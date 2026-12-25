@@ -706,6 +706,21 @@ test('a bill GymDesk may still collect has two answers, and each says what it is
   ]);
 });
 
+test('a bill with a GymDesk payment is not moved, a paid one goes back with the charge, and no next try is promised', async () => {
+  const paid = { gymdeskShows: null, gymdeskPaid: [{ ref: 'gd-9', cents: 14000, on: '2027-01-01' }], canMove: false };
+  const row = line({ action: 'decide', reason: 'partial_payment', reasonText: 'Part paid. GymDesk took $140.00.', blockedBy: null, chargeNow: { totalCents: 6180, tuitionCents: 6000, feeCents: 180, methodLabel: 'Visa ending 1111' }, ...paid });
+  const tried = item({ needsStaff: false, retryOn: '2027-01-05', ...paid });
+  const page = desk('#billing-run', all({ [B + 'config']: config({ chargingOn: true }), [B + 'attention']: { chargingOn: true, items: [tried], waiting: [row] }, ['POST ' + B + 'schedules/s1/decide']: { status: 'charged', message: 'The payment went through.' } }));
+  await page.settle();
+  assert.doesNotMatch(page.text(), /Move to another day|Next try/);
+  assert.match(page.text(), /Waits for an answer about GymDesk\./);
+  page.click('br-ask', { 'data-kind': 'charge', 'data-id': 's1', 'data-due': NEXT, 'data-tried': '' });
+  assert.match(page.text(), /GymDesk took \$140\.00/);
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent.map(sent => sent.body.gymdeskSeen), [[{ ref: 'gd-9', status: 'paid' }]]);
+});
+
 test('two open GymDesk payments: the page says which ones it showed, and asks which one went through', async () => {
   const rows = [{ ref: 'gd-1', status: 'pending', cents: 10000, on: '2027-01-01' }, { ref: 'gd-2', status: 'overdue', cents: 10000, on: '2027-01-02' }];
   const row = line({ action: 'decide', reason: 'gymdesk_pending', reasonText: 'GymDesk shows payments of ...', gymdeskShows: { ...rows[0], rows }, blockedBy: null,
@@ -770,6 +785,10 @@ test('a run that stopped early says so at the top and in the result box, with wh
   const some = await say({ chargedCount: 1, chargedCents: 10300, declinedCount: 1 });
   assert.match(some, /The declined ones are under Needs attention/);
   assert.doesNotMatch(some, /The run stopped early|not reached wait/);
+  const unclear = await say({ chargedCount: 1, unconfirmedCount: 1 });
+  assert.match(unclear, /The ones with no clear answer are under Needs attention\. They may have gone through\. Look them up in Authorize\.net first\./);
+  assert.doesNotMatch(unclear, /did not go through/);
+  assert.match(await say({ declinedCount: 1, unconfirmedCount: 1 }), /The declined ones are under Needs attention\. The ones with no clear answer are/);
   assert.doesNotMatch(await say({ chargedCount: 2, chargedCents: 20600 }), /ones are under Needs attention|The run stopped early/);
 
   const lost = desk('#billing-run', all({ [B + 'runs']: { status: 500, body: null } }));

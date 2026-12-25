@@ -181,10 +181,12 @@ export function retryStatusOf(input: {
 }
 
 /** What happens next with this payment. Only a bill of the daily run is ever tried again by itself. */
-export function retryLabel(bill: { status: string | null; needsStaff: boolean; retryOn: string | null }, billingOn: boolean, runOn: string): string {
+export function retryLabel(bill: { status: string | null; needsStaff: boolean; retryOn: string | null; gymdeskFirst?: boolean }, billingOn: boolean, runOn: string): string {
   if (!bill.status) return 'Not tried again by itself';
   if (bill.status === 'unconfirmed') return 'No clear answer yet. Look it up in Authorize.net';
   if (bill.needsStaff || !bill.retryOn) return 'Not tried again by itself';
+  // The run leaves it alone until a person says who collects the month.
+  if (bill.gymdeskFirst) return 'Waits for an answer about GymDesk';
   if (!billingOn) return 'Waiting. Automatic billing is off at this school';
   return `Next try ${prettyDay(bill.retryOn > runOn ? bill.retryOn : runOn)}`;
 }
@@ -832,6 +834,7 @@ export async function handleCardRescue(input: {
     const charging = await schoolsCharging(pool as unknown as Queryable, env, now);
     const bills = rows.some(row => row.recurring_item_id) ? (await billsWaiting(pool as unknown as Queryable, env, locations, chicagoToday(now))).items : [];
     const canQueue = new Set(bills.filter(bill => bill.canQueue).map(bill => bill.id));
+    const gymdeskFirst = new Set(bills.filter(bill => bill.gymdeskShows || bill.gymdeskPaid.length).map(bill => bill.id));
     return {
       status: 200,
       body: {
@@ -839,7 +842,7 @@ export async function handleCardRescue(input: {
         schools: SCHOOL_LIST.filter(s => canSeeLocation(actor, s.id)).map(s => ({ id: s.id, name: s.name, brand: s.brand })),
         cases: rows.map(raw => {
           const row = rowToCase(raw);
-          const bill = { status: raw.bill_status == null ? null : String(raw.bill_status), needsStaff: raw.bill_needs_staff === true, retryOn: dateOf(raw.bill_retry_on) };
+          const bill = { status: raw.bill_status == null ? null : String(raw.bill_status), needsStaff: raw.bill_needs_staff === true, retryOn: dateOf(raw.bill_retry_on), gymdeskFirst: gymdeskFirst.has(String(raw.recurring_item_id)) };
           return {
             ...row,
             schoolName: schoolName(row.locationId),

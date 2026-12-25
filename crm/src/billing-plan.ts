@@ -271,6 +271,9 @@ export type CountedSale = { ref: string; cents: number; whole: boolean };
 /** A payment that may be for this bill. cents is what no other bill has used. */
 export type OpenPayment = SettledPart & { on: string };
 
+/** `otherSchool`: at the school the student was at before. `oldDay`: around the day the bill was moved from. */
+export type GymdeskPaid = { ref: string; cents: number; on: string; otherSchool: boolean; oldDay: boolean };
+
 export type PlanLine = {
   kind: 'due' | 'retry';
   /** The stored bill behind a retry. */
@@ -329,6 +332,10 @@ export type PlanLine = {
   openPayments: OpenPayment[];
   /** What GymDesk's payment list shows for this bill, when it has not said paid and has not said it gave up. The first row is the nearest one. Nobody charges the bill without having seen all of them, whatever else it waits for. */
   gymdeskShows: { status: string; cents: number; on: string; rows: Array<{ ref: string; status: string; cents: number; on: string }> } | null;
+  /** Payments GymDesk did take that may be for this bill and do not close it by themselves. Always filled in, whatever else the bill waits for. Nobody charges the bill without having seen all of them. */
+  gymdeskPaid: GymdeskPaid[];
+  /** The days this bill was due before staff moved it, inside the same billing period. GymDesk's payment for it is still near one of those. */
+  movedFrom: string[];
   /** What else this bill waits for, when an open GymDesk payment is asked about first. */
   besides: PlanReason | null;
   /** Why no saved method can be charged. Null when there is one. */
@@ -594,6 +601,8 @@ type Payment = {
   rest?: number;
   /** What was paid, what the bank took back since, and each of those in the order it was saved. */
   money?: { paidCents: number; backCents: number; disputed: boolean; moves: Array<{ type: string; cents: number; at: number }> };
+  /** Of a GymDesk payment: the student here, whatever school the student is at now. */
+  studentId?: string | null;
   /** The membership whose bill the register took it for, on periodOn. */
   tiedTo?: string;
   /** When the desk looked at that bill. A card is charged after that, and saved after that. */
@@ -613,7 +622,7 @@ const pricesOf = (value: unknown): Payment['prices'] => (Array.isArray(value) ? 
  * merge two households, between the payment and the bill. `tied` is what the register saved for each
  * bill and still has, by "membership:day".
  */
-async function loadPayments(db: Queryable, input: { rows: ScheduleRow[]; families: string[]; gymdeskIds: string[]; from: string; on: string }): Promise<{ gymdesk: Payment[]; ledger: Payment[]; tied: Map<string, number> }> {
+async function loadPayments(db: Queryable, input: { rows: ScheduleRow[]; families: string[]; gymdeskIds: string[]; from: string; gymdeskFrom: string; on: string }): Promise<{ gymdesk: Payment[]; ledger: Payment[]; tied: Map<string, number> }> {
   // A household that was merged away, and the one it is part of now.
   const mergedInto = new Map((await db.query(
     `with recursive was as (select f.id, f.merged_into as now from families f where f.merged_into = any($1::uuid[])
@@ -631,7 +640,7 @@ async function loadPayments(db: Queryable, input: { rows: ScheduleRow[]; familie
     [input.from],
   )).rows.map(row => [`${row.source}:${row.ref}`, int(row.cents)]));
   const gymdesk = (await db.query(
-    `select p.gymdesk_ref as ref, p.location_id, p.gymdesk_member_id, m.family_id::text as family_id,
+    `select p.gymdesk_ref as ref, p.location_id, p.gymdesk_member_id, p.member_id::text as student_id, m.family_id::text as family_id,
             coalesce(p.scheduled_on, p.paid_on)::text as on_day, ${importedCentsSql('p')} as cents,
             (select jsonb_agg(jsonb_build_object('id', s.id, 'cents', c.cents))
                from imported_billing_schedules s, lateral (values (s.amount_cents), (s.rate_2027_cents)) c(cents)
@@ -643,12 +652,12 @@ async function loadPayments(db: Queryable, input: { rows: ScheduleRow[]; familie
         and (p.gymdesk_member_id = any($3::text[]) or m.family_id = any($4::uuid[]))
         and not ${importedInLedgerSql('p')}
       order by 5, 1`,
-    [input.from, input.on, input.gymdeskIds, input.families],
+    [input.gymdeskFrom, input.on, input.gymdeskIds, input.families],
   )).rows.map((row): Payment => {
     const cents = int(row.cents);
     return {
       source: 'gymdesk', ref: String(row.ref), familyId: text(row.family_id), locationId: String(row.location_id),
-      gymdeskMemberId: text(row.gymdesk_member_id), on: String(row.on_day), periodOn: null, cents,
+      gymdeskMemberId: text(row.gymdesk_member_id), studentId: text(row.student_id), on: String(row.on_day), periodOn: null, cents,
       ...(used.has(`gymdesk:${row.ref}`) ? { left: 0, rest: Math.max(0, cents - used.get(`gymdesk:${row.ref}`)!) } : { left: cents }), membershipId: null, memberId: null, prices: pricesOf(row.prices),
     };
   });
@@ -995,7 +1004,7 @@ function lineFor(row: ScheduleRow, dueOn: string, extra: Partial<PlanLine> = {})
     locationId: row.locationId, merchantLocationId: row.merchantId, dueOn, paidOnDay: dueOn, graceDays: matchDays(row.cadence), billOn: dueOn, priceCents: tuitionCents,
     creditCents: 0, creditUses: [], creditsSeen: [],
     tuitionCents, feeCents: 0, totalCents: tuitionCents, rateSource: chosen.rateSource,
-    method: null, action: 'skip', reason: null, blockedBy: null, moveTo: null, settledWith: [], openPayments: [], gymdeskShows: null, besides: null, noMethod: null, otherPlans: [], newMethod: false, until: null,
+    method: null, action: 'skip', reason: null, blockedBy: null, moveTo: null, settledWith: [], openPayments: [], gymdeskShows: null, gymdeskPaid: [], movedFrom: [], besides: null, noMethod: null, otherPlans: [], newMethod: false, until: null,
     nextOn: row.cadence ? advanceBillDate(dueOn, row.cadence, row.anchorDay) : null, deskOnly: false, deskPaidCents: 0, countedSales: [], deskSeenCents: 0, costsAgain: false,
     invoiceNumber: recurringInvoiceNumber(row.id, dueOn),
     ...extra,
@@ -1097,7 +1106,10 @@ export async function planBillingRun(db: Queryable, input: {
       where l.membership_id = any($2::uuid[]) and l.period_on >= $3::date`,
     [rows.map(row => row.id), memberships, firstDue],
   )).rows.map(row => String(row.key)));
-  const payments = await loadPayments(db, { rows, families, gymdeskIds: [...new Set(rows.map(row => row.gymdeskMemberId).filter(Boolean))], from: firstDue, on });
+  const moves = await movedBills(db, rows.map(row => row.id));
+  // GymDesk's payment for a bill staff moved is near the old day.
+  const gymdeskFrom = [firstDue, ...[...moves.values()].flat()].sort()[0];
+  const payments = await loadPayments(db, { rows, families, gymdeskIds: [...new Set(rows.map(row => row.gymdeskMemberId).filter(Boolean))], from: firstDue, gymdeskFrom, on });
   const profiles = await loadProfiles(db, families);
   const fees = new Map<string, FeeConfig | null>();
   for (const merchant of new Set([...rows.map(row => row.merchantId), ...items.map(item => merchantAccountId(item.locationId, null))])) {
@@ -1210,6 +1222,7 @@ export async function planBillingRun(db: Queryable, input: {
 
   for (const { row, line } of drafts) {
     line.deskOnly = deskTakes(schools, row, line.dueOn);
+    line.movedFrom = moves.get(`${row.id}:${line.dueOn}`) || [];
     line.deskSeenCents = payments.tied.get(`${row.membershipId}:${line.paidOnDay}`) || 0;
   }
 
@@ -1225,7 +1238,7 @@ export async function planBillingRun(db: Queryable, input: {
   const held = matchLedger(drafts, payments, lots);
   takeCredits(creditable.filter(draft => draft.open), lots, dayFor);
   holdUnclearGymdesk(drafts, payments.gymdesk, held);
-  holdPending(drafts.filter(draft => !beforeStart(schools, draft)), await loadPending(db, { gymdeskIds: [...new Set(rows.map(row => row.gymdeskMemberId).filter(Boolean))], families, from: firstDue, on }), held);
+  holdPending(drafts.filter(draft => !beforeStart(schools, draft)), await loadPending(db, { gymdeskIds: [...new Set(rows.map(row => row.gymdeskMemberId).filter(Boolean))], families, from: gymdeskFrom, on }), held);
   const unanswered = await unansweredBills(db, rows.map(row => row.id));
   for (const draft of drafts) {
     if (!unanswered.has(`${draft.row.id}:${draft.line.paidOnDay}`)) continue;
@@ -1247,7 +1260,7 @@ export async function planBillingRun(db: Queryable, input: {
     const twice = doubled.filter(row => row.gymdeskMemberId === draft.row.gymdeskMemberId && row.locationId === draft.row.locationId);
     if (!twice.length) continue;
     waitFor(draft, twice.every(row => row.hold) ? 'gymdesk_during_hold' : 'gymdesk_also_paid');
-    draft.line.openPayments = [...draft.line.openPayments, ...twice.map((row): OpenPayment => ({ source: 'gymdesk', ref: row.gymdeskRef, cents: row.gymdeskCents, on: row.gymdeskOn }))];
+    draft.line.openPayments = [...draft.line.openPayments, ...twice.filter(row => !draft.line.openPayments.some(payment => payment.source === 'gymdesk' && payment.ref === row.gymdeskRef)).map((row): OpenPayment => ({ source: 'gymdesk', ref: row.gymdeskRef, cents: row.gymdeskCents, on: row.gymdeskOn }))];
   }
 
   // 3. What is left is charged, or needs a person.
@@ -1434,6 +1447,47 @@ function matchGymdesk(drafts: Draft[], payments: Payment[], lots: TuitionLot[]):
 /** Is the payment inside the time a payment for this bill would come in? */
 const nearDate = (payment: Payment, draft: Draft) => Math.abs(daysApart(payment.on, draft.line.dueOn)) <= matchDays(draft.row.cadence);
 
+/** The days a GymDesk payment for this bill can be near: its own, and the ones staff moved it from. */
+const billDays = (line: PlanLine): string[] => [line.dueOn, ...line.movedFrom];
+const daysOff = (on: string, line: PlanLine): number => Math.min(...billDays(line).map(day => Math.abs(daysApart(on, day))));
+
+/**
+ * GymDesk took it, or may still, for this very student at the school the student was at before. When
+ * that school still bills a plan for that GymDesk number, the payment is for that plan.
+ */
+const fromOldSchool = (payment: { locationId: string; studentId?: string | null }, plansThere: unknown[], row: ScheduleRow): boolean =>
+  payment.locationId !== row.locationId && !!payment.studentId && row.memberIds.includes(payment.studentId) && !plansThere.length;
+
+/** The payments GymDesk has, open or paid, that may be for this very bill. While there are any, moving the bill away from them would only hide the question. */
+export const gymdeskNear = (line: PlanLine): OpenPayment[] => {
+  const refs = new Set([...line.gymdeskPaid, ...(line.gymdeskShows?.rows || [])].map(payment => payment.ref));
+  return line.openPayments.filter(payment => payment.source === 'gymdesk' && refs.has(payment.ref));
+};
+
+/** What the activity log calls a bill a person moved to another day. */
+export const BILL_MOVED = 'bill_date_moved';
+
+/**
+ * The days bills were due before staff moved them, by "schedule:day it is due now". Only days in the
+ * same billing period are saved: moved a whole period ahead, a payment on the old day paid the month before.
+ */
+export async function movedBills(db: Queryable, scheduleIds: string[]): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>();
+  for (const row of (await db.query(
+    `select a.entity_id::text as id, a.detail->>'to' as to_day, a.detail->'fromDays' as days from audit_log a
+      where a.entity_type = 'billing_schedule' and a.entity_id = any($1::uuid[]) and a.action = '${BILL_MOVED}' and jsonb_typeof(a.detail->'fromDays') = 'array' order by a.at`,
+    [scheduleIds],
+  )).rows) out.set(`${row.id}:${row.to_day}`, (row.days as unknown[]).map(String).filter(day => DAY.test(day)));
+  return out;
+}
+
+/** What to save as fromDays when a bill moves: the day it leaves, and the ones it had left before that. */
+export async function daysMovedFrom(db: Queryable, input: { scheduleId: string; from: string; to: string; cadence: string | null }): Promise<string[]> {
+  const cadence = cadenceOf(input.cadence);
+  const before = (await movedBills(db, [input.scheduleId])).get(`${input.scheduleId}:${input.from}`) || [];
+  return [...new Set([...before, input.from])].filter(day => day !== input.to && (!cadence || input.to < advanceBillDate(day, cadence, null)));
+}
+
 /** Half again as much as whoever it names is billed: it may cover somebody else, or another month. */
 function coversMore(payment: Payment): boolean {
   const own = new Map(payment.prices.map(price => [price.scheduleId, price.cents]));
@@ -1442,25 +1496,30 @@ function coversMore(payment: Payment): boolean {
 
 /**
  * A GymDesk payment for this student or family near the bill date, for an amount that fits
- * nothing: a part month, a changed discount, or a price changed here first. It may well be
- * for this bill, so a person looks before the card is charged.
+ * nothing: a part month, a changed discount, or a price changed here first. Or one near the day
+ * staff moved the bill from, or taken at the school the student was at before. It may well be
+ * for this bill, so a person looks before the card is charged. A bill that waits for something
+ * else too keeps that reason, and says both.
  */
 function holdUnclearGymdesk(drafts: Draft[], payments: Payment[], held: Map<Draft, PlanReason>): void {
   for (const draft of drafts) {
     const { row, line } = draft;
-    if (!draft.open || held.has(draft) || !(line.tuitionCents > 0)) continue;
+    if (!draft.open || !(line.tuitionCents > 0)) continue;
+    const oldSchool = (payment: Payment) => fromOldSchool(payment, payment.prices, row);
     const spare = (payment: Payment) => payment.left || (fitsBill(payment.rest || 0, line) ? payment.rest! : 0);
     const unclear = payments.filter(payment => {
-      const mine = payment.gymdeskMemberId === row.gymdeskMemberId;
-      if (!(spare(payment) > 0) || payment.locationId !== row.locationId || !(mine || payment.familyId === row.familyId)) return false;
-      if (!nearDate(payment, draft) || payment.cents * 10 < line.tuitionCents) return false;
+      const mine = payment.gymdeskMemberId === row.gymdeskMemberId || oldSchool(payment);
+      if (!(spare(payment) > 0) || (payment.locationId !== row.locationId && !oldSchool(payment)) || !(mine || payment.familyId === row.familyId)) return false;
+      if (daysOff(payment.on, line) > matchDays(row.cadence) || payment.cents * 10 < line.tuitionCents) return false;
       // The regular payment for another line or a brother or sister.
       if (payment.prices.some(price => price.scheduleId !== row.id && near(payment.cents, price.cents))) return false;
       return mine || !payment.prices.length || coversMore(payment);
     });
     if (!unclear.length) continue;
-    held.set(draft, 'gymdesk_unclear');
-    line.openPayments = unclear.map(payment => ({ ...openPayment(payment), cents: spare(payment) }));
+    line.gymdeskPaid = unclear.map(payment => ({ ref: payment.ref, cents: payment.cents, on: payment.on, otherSchool: oldSchool(payment), oldDay: !nearDate(payment, draft) }));
+    line.openPayments = [...line.openPayments, ...unclear.map(payment => ({ ...openPayment(payment), cents: spare(payment) }))];
+    // Money that went back is collected at the desk, whatever GymDesk has.
+    if (!held.has(draft) && !NEVER_CHARGED.has(draft.item?.reason)) held.set(draft, 'gymdesk_unclear');
   }
 }
 
@@ -1469,10 +1528,10 @@ export const CHARGED_BY_STAFF = 'bill_charged_by_staff';
 
 /** A payment GymDesk's list has for a student that is not paid, and is not surely over. */
 type Pending = {
-  ref: string; gymdeskMemberId: string; familyId: string | null; locationId: string; on: string; cents: number; status: string; answered: string[];
+  ref: string; gymdeskMemberId: string; studentId: string | null; familyId: string | null; locationId: string; on: string; cents: number; status: string; answered: string[];
   /** What bills closed with this payment used of it. */
   used: number;
-  /** Bills a person charged here instead, by schedule, and what each cost. */
+  /** Bills a person charged here instead, by schedule, and what each cost. One that was closed with this payment after all is in `used`, and not here too. */
   chargedHere: Map<string, number>;
   byHand: boolean; description: string; plans: Array<{ id: string; name: string; cents: number }>;
 };
@@ -1486,9 +1545,10 @@ type Pending = {
 async function loadPending(db: Queryable, input: { gymdeskIds: string[]; families: string[]; from: string; on: string }): Promise<Pending[]> {
   if (!input.gymdeskIds.length) return [];
   const rows = (await db.query(
-    `select p.gymdesk_ref as ref, p.gymdesk_member_id, m.family_id::text as family_id, p.location_id, coalesce(p.scheduled_on, p.paid_on)::text as on_day, ${importedPriceSql('p')} as cents,
+    `select p.gymdesk_ref as ref, p.gymdesk_member_id, p.member_id::text as student_id, m.family_id::text as family_id, p.location_id, coalesce(p.scheduled_on, p.paid_on)::text as on_day, ${importedPriceSql('p')} as cents,
             (select coalesce(sum((x->>'cents')::int), 0) from recurring_billing_items u, jsonb_array_elements(u.settled_with) x
               where u.settled_with @> jsonb_build_array(jsonb_build_object('source', 'gymdesk', 'ref', p.gymdesk_ref)) and x->>'source' = 'gymdesk' and x->>'ref' = p.gymdesk_ref) as used,
+            (select array_agg(u.schedule_id::text) from recurring_billing_items u where u.settled_with @> jsonb_build_array(jsonb_build_object('source', 'gymdesk', 'ref', p.gymdesk_ref))) as closed_with,
             lower(btrim(coalesce(p.status, ''))) as status, lower(coalesce(p.description, '')) as description,
             p.method_label ~* '(cash|che(ck|que)|manual|in person)' as by_hand,
             (select jsonb_agg(jsonb_build_object('id', s.id, 'name', s.plan_name, 'cents', c.cents))
@@ -1513,9 +1573,9 @@ async function loadPending(db: Queryable, input: { gymdeskIds: string[]; familie
     [rows.map(row => row.ref)],
   )).rows;
   return rows.map((row): Pending => ({
-    ref: String(row.ref), gymdeskMemberId: String(row.gymdesk_member_id), familyId: text(row.family_id), locationId: String(row.location_id), on: String(row.on_day), cents: int(row.cents), status: String(row.status),
+    ref: String(row.ref), gymdeskMemberId: String(row.gymdesk_member_id), studentId: text(row.student_id), familyId: text(row.family_id), locationId: String(row.location_id), on: String(row.on_day), cents: int(row.cents), status: String(row.status),
     answered: answered.filter(one => one.ref === row.ref && one.status === row.status).map(one => String(one.schedule)),
-    used: int(row.used), chargedHere: new Map(answered.filter(one => one.ref === row.ref).map(one => [String(one.schedule), int(one.cents)])), byHand: row.by_hand === true, description: String(row.description),
+    used: int(row.used), chargedHere: new Map(answered.filter(one => one.ref === row.ref && !((row.closed_with as string[] | null) || []).includes(String(one.schedule))).map(one => [String(one.schedule), int(one.cents)])), byHand: row.by_hand === true, description: String(row.description),
     plans: (Array.isArray(row.plans) ? row.plans : []).map((plan: any) => ({ id: String(plan.id), name: String(plan.name || '').trim().toLowerCase(), cents: int(plan.cents) })),
   }));
 }
@@ -1544,7 +1604,7 @@ const NEVER_CHARGED = new Set<string | null | undefined>(['payment_returned', 'p
  */
 function holdPending(drafts: Draft[], pending: Pending[], held: Map<Draft, PlanReason>): void {
   const may = ({ row, line, item }: Draft, payment: Pending) => !!row.gymdeskMemberId && row.source !== 'crm' && line.tuitionCents > 0 && item?.reason !== 'before_start'
-    && payment.locationId === row.locationId && Math.abs(daysApart(payment.on, line.dueOn)) <= matchDays(row.cadence)
+    && (payment.locationId === row.locationId || fromOldSchool(payment, payment.plans, row)) && daysOff(payment.on, line) <= matchDays(row.cadence)
     && !(payment.byHand && paysInPerson(row)) && !payment.answered.includes(row.id);
   // GymDesk does not know of a credit, or of a part paid here, so it collects the whole price.
   const whole = ({ line }: Draft) => line.tuitionCents + line.creditCents + (line.kind === 'due' ? line.deskPaidCents : 0);
@@ -1554,9 +1614,10 @@ function holdPending(drafts: Draft[], pending: Pending[], held: Map<Draft, PlanR
     const { row, line } = draft;
     if (!draft.open) continue;
     for (const payment of pending) {
-      if (payment.gymdeskMemberId !== row.gymdeskMemberId || !may(draft, payment)) continue;
+      if ((payment.gymdeskMemberId !== row.gymdeskMemberId && !fromOldSchool(payment, payment.plans, row)) || !may(draft, payment)) continue;
       const left = pendingLeft(payment, [row.id]);
-      if ((left === payment.cents ? left * 10 >= line.tuitionCents : fitsBill(left, line) || (left > 0 && near(left, whole(draft)))) && (!payment.plans.length || pendingFor(payment).has(row.id))) hold(draft, payment);
+      // Once a part of it is used, the rest holds the bill when it covers what is still owed.
+      if ((left === payment.cents ? left * 10 >= line.tuitionCents : left > 0 && left * 10 >= line.tuitionCents * 9) && (!payment.plans.length || pendingFor(payment).has(row.id))) hold(draft, payment);
     }
   }
   // One GymDesk payment for the whole family, as in matchGymdesk. After one child's bill is answered, what is left of it still holds the others.
@@ -1577,7 +1638,7 @@ function holdPending(drafts: Draft[], pending: Pending[], held: Map<Draft, PlanR
   }
   for (const [draft, payments] of found) {
     const { line, row, item } = draft;
-    const rows = [...payments].sort((a, b) => Math.abs(daysApart(a.on, line.dueOn)) - Math.abs(daysApart(b.on, line.dueOn)) || a.ref.localeCompare(b.ref));
+    const rows = [...payments].sort((a, b) => daysOff(a.on, line) - daysOff(b.on, line) || a.ref.localeCompare(b.ref));
     line.gymdeskShows = { status: rows[0].status, cents: rows[0].cents, on: rows[0].on, rows: rows.map(({ ref, status, cents, on }) => ({ ref, status, cents, on })) };
     line.openPayments = [...rows.map((payment): OpenPayment => ({ source: 'gymdesk', ref: payment.ref, cents: pendingLeft(payment, [row.id]), on: payment.on, status: payment.status })), ...line.openPayments];
     if (NEVER_CHARGED.has(held.get(draft)) || NEVER_CHARGED.has(item?.reason)) continue;

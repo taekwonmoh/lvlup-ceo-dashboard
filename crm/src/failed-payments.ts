@@ -90,7 +90,7 @@ export async function listFailedPayments(pool: SqlPool, env: RecurringBillingEnv
     ...items.filter(item => item.status !== 'unconfirmed').map(item => ({
       id: item.id, kind: 'bill' as const, memberId: item.memberId, familyId: item.familyId, memberName: item.memberNames || 'Member not known', locationId: item.locationId, planName: item.planName,
       dueOn: item.dueOn, amountCents: item.totalCents, reason: item.reasonText, attempt: item.attempt,
-      nextText: retryLabel(item, charging(item.locationId), nextRun(now).on), note: item.note, canRetry: item.canQueue,
+      nextText: retryLabel({ ...item, gymdeskFirst: !!item.gymdeskShows || item.gymdeskPaid.length > 0 }, charging(item.locationId), nextRun(now).on), note: item.note, canRetry: item.canQueue,
     })),
     // One row for each student, from the day of the load, and not one for each plan on the day it is due.
     ...plansToPick.map(pick => ({

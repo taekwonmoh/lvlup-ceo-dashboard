@@ -254,6 +254,11 @@
 
   /** The payments a bill waits for that GymDesk has not finished with, and whether there are others beside them. */
   function gymdeskOpen(row) { return row.gymdeskShows ? row.gymdeskShows.rows.map(function (pay) { return { source: 'gymdesk', ref: pay.ref, status: pay.status, cents: pay.cents, on: pay.on }; }) : []; }
+  /** Everything of GymDesk's the page shows for a bill, open or paid. A charge sends it back, so the server knows what the person saw. */
+  function gymdeskSeen(row) {
+    return gymdeskOpen(row).map(function (pay) { return { ref: pay.ref, status: pay.status }; })
+      .concat((row.gymdeskPaid || []).map(function (pay) { return { ref: pay.ref, status: 'paid' }; }));
+  }
   function othersOpen(row) {
     var refs = gymdeskOpen(row).map(function (pay) { return pay.ref; });
     return row.openPayments.some(function (pay) { return pay.source !== 'gymdesk' || refs.indexOf(pay.ref) < 0; });
@@ -277,13 +282,13 @@
       actions = (row.reason === 'second_plan' ? btn('br-ask', 'Both plans are right', attrs('both_right'), 'primary') : '') + (again ? '' : theirs) +
         (row.chargeNow ? btn('br-ask', row.gymdeskShows ? 'Charge it here, ' + esc(ctx.money(row.chargeNow.totalCents)) : 'Charge ' + esc(ctx.money(row.chargeNow.totalCents)) + ' now', attrs('charge'), row.reason === 'second_plan' || (row.gymdeskShows && !again) ? '' : 'primary') : '') + (again ? theirs : '') +
         (closes && (!row.gymdeskShows || othersOpen(row)) ? btn('br-ask', 'Already paid', attrs('paid')) : '') +
-        (tried ? '' : btn('br-ask', 'Move to another day', attrs('move_to'))) +
+        (tried || row.gymdeskShows || row.canMove === false ? '' : btn('br-ask', 'Move to another day', attrs('move_to'))) +
         (closes ? btn('br-ask', 'Do not collect', attrs('waive')) : '');
     }
     if (row.memberId) actions += btn('open', row.noMethod === 'no_default_method' ? 'Choose the default' : 'Open profile', ' data-id="' + esc(row.memberId) + '"');
     return '<div class="card"><div class="split"><strong>' + esc(row.memberNames || 'Member not known') + '</strong><strong class="tabular">' + esc(ctx.money(row.totalCents)) + '</strong></div>' +
       '<div class="meta">' + esc([schoolName(ctx, row.locationId), row.planName, 'due ' + day(row.dueOn), row.creditCents ? 'after a ' + ctx.money(row.creditCents) + ' credit' : '', row.paidCents ? ctx.money(row.paidCents) + ' is paid already' : '', tried ? row.methodLabel : ''].filter(Boolean).join(' · ')) + '</div>' +
-      '<p>' + esc(row.reasonText || '') + (tried && !row.needsStaff && row.retryOn ? ' Next try ' + esc(day(row.retryOn)) + '.' : '') + '</p>' +
+      '<p>' + esc(row.reasonText || '') + (tried && !row.needsStaff && row.retryOn ? (gymdeskSeen(row).length ? ' Waits for an answer about GymDesk.' : ' Next try ' + esc(day(row.retryOn)) + '.') : '') + '</p>' +
       (row.otherPlans && row.otherPlans.length ? '<p class="meta">The other plan is ' + esc(row.otherPlans.map(function (other) { return other.planName; }).join(' and ')) + '. If one is wrong, open the profile and cancel it.</p>' : '') +
       (row.note && row.note !== row.reasonText ? '<p class="meta">' + esc(row.note) + '</p>' : '') +
       (older && view.canAct ? '<p class="meta">Answer the older bill first.</p>' : '') +
@@ -434,11 +439,12 @@
     var stops = run.stops || [];
     // One that could not be saved is not on any list. It is due like before.
     var unsaved = (run.lines || []).filter(function (line) { return line.status === 'error' && line.reason === 'not_saved'; }).length;
-    var failed = run.declinedCount + run.unconfirmedCount + run.errorCount - unsaved;
+    var failed = run.declinedCount + run.errorCount - unsaved;
     return [
       runResult(ctx, run) + '.',
-      stops.length ? 'The run stopped early. ' + stops.map(function (stop) { return stop.text; }).join(' ') : '',
+      stops.length ? 'The run stopped early. ' + stops.map(function (stop) { return stop.text; }).filter(function (text, at, all) { return all.indexOf(text) === at; }).join(' ') : '',
       failed ? (run.declinedCount === failed ? 'The declined ones are' : 'The ones that did not go through are') + ' under Needs attention.' : '',
+      run.unconfirmedCount ? 'The ones with no clear answer are under Needs attention. They may have gone through. Look them up in Authorize.net first.' : '',
       run.leftoverCount ? (stops.length ? 'The ones not reached wait for the next run, under Who would be charged.' : 'The ones left wait for the next run.') : '',
       unsaved ? 'What could not be saved is looked at again by the next run.' : '',
     ].filter(Boolean).join(' ');
@@ -747,7 +753,7 @@
     var due = bill.tried || bill.pick ? {} : { dueOn: bill.row.dueOn };
     if (kind === 'charge') {
       var offer = bill.row.chargeNow;
-      return send(ctx, base + (bill.tried ? '/retry' : '/decide'), 'POST', Object.assign({ action: 'charge_now', confirm: true, expectedCents: offer.totalCents }, bill.row.gymdeskShows ? { gymdeskSeen: gymdeskOpen(bill.row).map(function (pay) { return { ref: pay.ref, status: pay.status }; }) } : {}, due), function (res, mine) {
+      return send(ctx, base + (bill.tried ? '/retry' : '/decide'), 'POST', Object.assign({ action: 'charge_now', confirm: true, expectedCents: offer.totalCents }, gymdeskSeen(bill.row).length ? { gymdeskSeen: gymdeskSeen(bill.row) } : {}, due), function (res, mine) {
         reload();
         if (res.ok) mine.done = res.body.message;
         else if (noAnswer(res)) mine.done = 'No answer came back. The card may have been charged. Close this and look at the bill before trying again.';

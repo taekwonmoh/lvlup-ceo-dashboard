@@ -23,7 +23,7 @@ import { markPaidTwiceSeen, paidTwice } from './billing-gymdesk-check.ts';
 import { answerBill, closeBill } from './billing-items.ts';
 import { liveGatesOpen, nextRun } from './billing-next-run.ts';
 import {
-  CHARGED_BY_STAFF, dueDateOf, loadBillingConfig, loadSchoolBilling, merchantAccountId, NOT_BILLED_HERE, OTHER_PLANS_SQL, planBillingRun, recurringInvoiceNumber, replacesSql,
+  BILL_MOVED, CHARGED_BY_STAFF, daysMovedFrom, dueDateOf, gymdeskNear, loadBillingConfig, loadSchoolBilling, merchantAccountId, NOT_BILLED_HERE, OTHER_PLANS_SQL, planBillingRun, recurringInvoiceNumber, replacesSql,
   type OtherPlan, type PlanLine,
 } from './billing-plan.ts';
 import { billingPreflight } from './billing-preflight.ts';
@@ -44,6 +44,7 @@ import { CrmError } from './errors.ts';
 import { leaveCanceled } from './gymdesk-canceled.ts';
 import { newestTriedSql } from './gymdesk-loaded.ts';
 import { dueMembershipChanges } from './membership-finish.ts';
+import type { Queryable } from './payment-link.ts';
 import { pickPlan, refuseLostChanges } from './plan-pick.ts';
 import { checkSavedMethods } from './saved-method-check.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
@@ -144,10 +145,10 @@ const chargeMessage: Record<string, string> = {
   leftover: 'The price or a credit changed since you looked. Nothing was charged.',
 };
 
-/** Did the page show every open GymDesk payment of this bill, with the word GymDesk has on it now? It sends back the ones it showed. */
+/** Did the page show every GymDesk payment that may be for this bill, open or paid, with the word GymDesk has on it now? It sends back the ones it showed. */
 function sawGymdesk(line: PlanLine, seen: unknown): boolean {
   const shown = Array.isArray(seen) ? seen as Array<{ ref?: unknown; status?: unknown } | null> : [];
-  return (line.gymdeskShows?.rows || []).every(row => shown.some(one => one?.ref === row.ref && one.status === row.status));
+  return [...(line.gymdeskShows?.rows || []), ...line.gymdeskPaid.map(({ ref }) => ({ ref, status: 'paid' }))].every(row => shown.some(one => one?.ref === row.ref && one.status === row.status));
 }
 
 /** Charge one bill a person approved. The whole family is planned again first, so its rules still hold. */
@@ -271,7 +272,7 @@ async function approveSecondPlans(client: Sql, scheduleId: string, actor: Actor,
 async function decideSchedule(pool: SqlPool, env: RecurringBillingEnv, deps: DailyRunDeps, actor: Actor, id: string, body: Record<string, unknown>) {
   const today = chicagoToday(deps.now || new Date());
   const schedule = (await pool.query(
-    `select id::text as id, location_id, schedule_status, membership_id::text as membership_id, crm_next_bill_on::text as crm_next_bill_on, gymdesk_next_bill_on::text as gymdesk_next_bill_on
+    `select id::text as id, location_id, schedule_status, membership_id::text as membership_id, billing_cadence, crm_next_bill_on::text as crm_next_bill_on, gymdesk_next_bill_on::text as gymdesk_next_bill_on
        from imported_billing_schedules where id = $1`, [assertUuid(id)],
   )).rows[0];
   if (!schedule || !canSeeLocation(actor, String(schedule.location_id))) throw new CrmError(404, 'not_found', 'That billing schedule was not found.');
@@ -294,9 +295,14 @@ async function decideSchedule(pool: SqlPool, env: RecurringBillingEnv, deps: Dai
   if (action === 'move_to') {
     const to = String(body.on || '');
     if (!DAY.test(to) || to < today || to > addDays(today, 400)) throw new CrmError(400, 'bad_date', 'Pick a day from today on.');
+    // On the new day GymDesk's payment would be too far away to stop the charge, so who collects this month is said first.
+    const now = (await planFamily(pool, { scheduleId: schedule.id, on: today })).lines.find(row => row.kind === 'due' && row.scheduleId === schedule.id && row.dueOn === dueOn);
+    if (now?.action === 'settle' && now.reason === 'gymdesk_payment') throw new CrmError(409, 'already_paid', 'GymDesk already took a payment for this bill. The next morning run closes it. Nothing was moved.');
+    if (now && gymdeskNear(now).length) throw new CrmError(409, 'gymdesk_pending', `${lineReason(now)} Say first who collects this month. Nothing was moved.`);
     const thenOn = await withTx(pool, async client => {
+      const fromDays = dueOn && dueOn !== to ? await daysMovedFrom(client as unknown as Queryable, { scheduleId: schedule.id, from: dueOn, to, cadence: schedule.billing_cadence }) : [];
       const after = await moveBillingDay(client, { scheduleId: schedule.id, from: dueOn, to });
-      await audit(client, actor, 'bill_date_moved', entity, { from: dueOn, to, thenOn: after, note: note || undefined });
+      await audit(client, actor, BILL_MOVED, entity, { from: dueOn, to, fromDays, thenOn: after, note: note || undefined });
       return after;
     });
     return { status: 'moved', nextBillOn: to, thenOn };
