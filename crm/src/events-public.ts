@@ -25,7 +25,9 @@
  * (`loadDiscounts` + `applyDiscounts`).
  */
 import { CrmError } from './errors.ts';
-import type { SqlPool, Sql } from './query.ts';
+import { withTx, type SqlPool, type Sql } from './query.ts';
+import { lockEventForSignup } from './event-seats.ts';
+import { assertPublicWriteLimits, type PublicGuardEnv } from './public-guard.ts';
 import { priceLabel, publicEventUrl, chicagoToday, eventBookingEnabled } from './event-links.ts';
 import { loadDiscounts, applyDiscounts, type Cart, type DiscountContext } from './discounts.ts';
 import { readCustomFields, type CustomField } from './event-custom-fields.ts';
@@ -111,8 +113,8 @@ function mapEvent(row: Record<string, unknown>, tiers: PublicTier[]): PublicEven
     description: row.description == null ? null : String(row.description),
     capacity: nullableInt(row.capacity),
     registered: intOr(row.registered, 0),
-    memberPriceCents: intOr(row.member_price_cents, 0),
-    nonMemberPriceCents: intOr(row.non_member_price_cents, 0),
+    memberPriceCents: intOr(row.member_price_cents ?? row.price_cents, 0),
+    nonMemberPriceCents: intOr(row.non_member_price_cents ?? row.price_cents, 0),
     published: row.published === true,
     tiers: tiers.slice().sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name)),
     spotsDisplay: (['precise', 'half', 'limited', 'none'].includes(String(row.spots_display))
@@ -124,7 +126,7 @@ function mapEvent(row: Record<string, unknown>, tiers: PublicTier[]): PublicEven
 const EVENT_SELECT =
   `select id, slug, name, brand, location_id, event_type, starts_on, ends_on,
           start_time, end_time, description, capacity, registered,
-          member_price_cents, non_member_price_cents, published, spots_display, custom_fields
+          price_cents, member_price_cents, non_member_price_cents, published, spots_display, custom_fields
    from events`;
 
 /** Shared loader: one event row by a unique column, plus its active price tiers. */
@@ -403,47 +405,56 @@ async function persistPublicBooking(
   preview: BookingPreview,
   body: Record<string, unknown>,
 ): Promise<PublicRegistration> {
-  let registrationId: string;
-  if (preview.buyer === 'member' && preview.memberId) {
-    const found = await pool.query('select family_id from members where id = $1 limit 1', [preview.memberId]);
-    const row = found.rows[0];
-    if (!row) throw new CrmError(404, 'member_not_found', 'That member was not found.');
-    const inserted = await pool.query(
-      `insert into event_registrations (event_id, member_id, family_id, status)
-       values ($1, $2, $3, $4) returning id`,
-      [event.id, preview.memberId, String(row.family_id), preview.status],
-    );
-    registrationId = String(inserted.rows[0].id);
-  } else {
-    const locationId = event.locationId || String(body.locationId ?? '').trim();
-    if (!locationId) throw new CrmError(400, 'location_required', 'This event has no single location to register under.');
-    const lead = await pool.query(
-      `insert into leads (location_id, guardian_name, email, child_name, child_age, source, status)
-       values ($1, $2, $3, $4, $5, 'event_page', 'new') returning id`,
-      [locationId, preview.guestName, preview.guestEmail, optionalChild(body.child ?? body.childName), optionalAge(body.age ?? body.childAge)],
-    );
-    const inserted = await pool.query(
-      `insert into event_registrations (event_id, lead_id, status)
-       values ($1, $2, $3) returning id`,
-      [event.id, String(lead.rows[0].id), preview.status],
-    );
-    registrationId = String(inserted.rows[0].id);
-  }
-  if (preview.status === 'registered') {
-    await pool.query('update events set registered = coalesce(registered, 0) + 1 where id = $1', [event.id]);
-  }
-  return {
-    status: preview.status,
-    buyer: preview.buyer,
-    memberId: preview.memberId,
-    guestName: preview.guestName,
-    guestEmail: preview.guestEmail,
-    tierId: preview.tierId,
-    quote: preview.quote,
-    registrationId,
-    persisted: true,
-    charges: false,
-  };
+  return withTx(pool, async client => {
+    const left = await lockEventForSignup(client, event.id);
+    const status = left > 0 ? 'registered' : 'waitlisted';
+    let registrationId: string;
+    if (preview.buyer === 'member' && preview.memberId) {
+      const found = await client.query('select family_id from members where id = $1 limit 1', [preview.memberId]);
+      const row = found.rows[0];
+      if (!row) throw new CrmError(404, 'member_not_found', 'That member was not found.');
+      const have = await client.query(
+        `select 1 from event_registrations where event_id = $1 and member_id = $2 and status <> 'cancelled'`,
+        [event.id, preview.memberId],
+      );
+      if (have.rowCount) throw new CrmError(409, 'already_registered', 'Already signed up for this event.');
+      const inserted = await client.query(
+        `insert into event_registrations (event_id, member_id, family_id, status)
+         values ($1, $2, $3, $4) returning id`,
+        [event.id, preview.memberId, String(row.family_id), status],
+      );
+      registrationId = String(inserted.rows[0].id);
+    } else {
+      const locationId = event.locationId || String(body.locationId ?? '').trim();
+      if (!locationId) throw new CrmError(400, 'location_required', 'This event has no single location to register under.');
+      const lead = await client.query(
+        `insert into leads (location_id, guardian_name, email, child_name, child_age, source, status)
+         values ($1, $2, $3, $4, $5, 'event_page', 'new') returning id`,
+        [locationId, preview.guestName, preview.guestEmail, optionalChild(body.child ?? body.childName), optionalAge(body.age ?? body.childAge)],
+      );
+      const inserted = await client.query(
+        `insert into event_registrations (event_id, lead_id, status)
+         values ($1, $2, $3) returning id`,
+        [event.id, String(lead.rows[0].id), status],
+      );
+      registrationId = String(inserted.rows[0].id);
+    }
+    if (status === 'registered') {
+      await client.query('update events set registered = coalesce(registered, 0) + 1 where id = $1', [event.id]);
+    }
+    return {
+      status,
+      buyer: preview.buyer,
+      memberId: preview.memberId,
+      guestName: preview.guestName,
+      guestEmail: preview.guestEmail,
+      tierId: preview.tierId,
+      quote: preview.quote,
+      registrationId,
+      persisted: true,
+      charges: false,
+    };
+  });
 }
 
 /** GET /v1/public/events/:slug (+ /quote, /book) for PERSISTED events. */
@@ -460,6 +471,7 @@ export async function handleEventsPublic(input: {
   if (parts[0] !== 'v1' || parts[1] !== 'public' || parts[2] !== 'events' || parts.length < 4) return null;
   const event = await loadPublicEvent(pool, parts[3] || '');
   if (!event) return null; // Not a persisted event — the caller falls back to the sample path.
+  if (!event.published) throw new CrmError(404, 'not_found', 'Event not found.');
 
   const on = String(body.on || search.get('on') || '') || undefined;
   const memberId = actor && actor.role === 'member' ? (actor.memberId || null) : null;
@@ -499,6 +511,10 @@ export async function handleEventsPublic(input: {
     if (!eventBookingEnabled(env)) {
       return { status: 200, body: { booking: preview, persisted: false, charges: false } };
     }
+    if (preview.quote.totalCents > 0) {
+      throw new CrmError(409, 'call_school', `This event is ${priceLabel(preview.quote.totalCents)}. Call the school to sign up and pay. Nothing was booked.`);
+    }
+    await assertPublicWriteLimits(pool, (env || {}) as PublicGuardEnv, { endpoint: 'event', email: preview.guestEmail, target: event.id, perTarget: 60 });
     const registration = await persistPublicBooking(pool, event, preview, body);
     return { status: 201, body: { booking: registration, persisted: true, charges: false } };
   }
@@ -522,9 +538,9 @@ export async function listMemberSiteEvents(pool: SqlPool, env: PublicListEnv | u
     return { status: 200, body: { enabled: false, source: 'crm', events: [], charges: false } };
   }
   const r = await pool.query(
-    `select id, slug, name, brand, location_id, event_type, starts_on, ends_on, published
+    `select id, slug, name, brand, location_id, event_type, starts_on::text as starts_on, ends_on::text as ends_on, published
        from events
-      where published = true
+      where published = true and cancelled_at is null and hidden_from_students is not true
       order by starts_on nulls last, name`,
   );
   const events = r.rows.map(row => ({

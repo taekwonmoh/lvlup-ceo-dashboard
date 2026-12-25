@@ -58,7 +58,7 @@
     return row.brand && row.name.indexOf(row.brand) !== 0 ? row.brand + ' ' + row.name : row.name;
   }
   function today() { return rules.chicagoToday(); }
-  function isMember() { return asMember; }
+  function isMember() { return asMember && !(model && model.live); }
 
   // The four availability DISPLAY modes (mirror of the server). Display only —
   // enforcement always uses the true spots-left.
@@ -231,15 +231,18 @@
     var membersOnly = m.audience === 'members' && !isMember();
     var blocked = !eligible(m);
     var label = full ? 'Join the waitlist' : (isMember() ? 'Book as member' : 'Book');
-    var action = membersOnly
+    var fee = m.live && !full && basePriceCents(m) > 0;
+    var action = m.live && membersOnly ? '<p class="note">This event is for members. Sign up in the member app.</p>'
+      : fee ? '<p class="note">Call the school to sign up and pay for this event.</p>'
+      : membersOnly
       ? '<button type="button" class="big primary" data-act="as-member">Sign in as a member</button><p class="quiet">This event is for members. The preview signs in Riley Sample. Nothing is charged.</p>'
       : (blocked ? '<p class="note">This event is for selected programs.</p>'
-        : '<button type="button" class="big primary" data-act="book"' + (closed ? ' disabled' : '') + '>' + label + '</button>' +
+        : '<button type="button" class="big primary" data-act="book"' + (closed ? ' disabled' : '') + '>' + label + '</button>' + (m.live ? '<p class="quiet">Members sign up in the member app.</p>' :
           '<div class="buyer-switch">' +
             (isMember()
               ? '<button type="button" class="text" data-act="as-guest">Continue as guest instead</button>'
               : '<button type="button" class="text" data-act="as-member">Sign in as a member for member pricing</button>') +
-          '</div>');
+          '</div>'));
     return rules.eventBannerMedia(m, esc, function (id) { return place(id).name || id; }) +
       '<div class="event-body"><p class="kicker">' + esc(m.type) + '</p><h1>' + esc(m.title) + '</h1>' +
       '<p class="when">' + esc(when(m)) + '</p>' +
@@ -249,7 +252,7 @@
       '<p class="blurb">' + esc(m.blurb || '') + '</p>' +
       (closed ? '<p class="note">' + esc(closed) + '</p>' : '') +
       action +
-      '<p class="quiet">' + (m.live ? 'Preview only. Nothing was charged.' : 'Preview only. Booking moves here on January 1, 2027. Nothing was charged.') + '</p></div>';
+      (m.live ? '' : '<p class="quiet">Preview only. Booking moves here on January 1, 2027. Nothing was charged.</p>') + '</div>';
   }
 
   // SmartPages custom registration fields (the event's custom_fields schema). Rendered on
@@ -297,7 +300,7 @@
       : '';
     return '<div class="event-body"><button type="button" class="text" data-act="back">Back</button><h1>Book</h1>' +
       '<p class="when">' + esc(m.title) + '</p>' +
-      '<p class="quiet">Booking as a guest. ' + esc(isMember() ? '' : 'Members: use “Sign in as a member” for member pricing.') + '</p>' +
+      (m.live ? '' : '<p class="quiet">Booking as a guest. ' + esc(isMember() ? '' : 'Members: use “Sign in as a member” for member pricing.') + '</p>') +
       tierPicker(m) +
       '<label>Your name<input id="guardian" autocomplete="name" value="' + esc(ui.guardian || '') + '"></label>' +
       '<label>Child name<input id="child" autocomplete="off" value="' + esc(ui.child || '') + '"></label>' +
@@ -399,7 +402,7 @@
       ? (result.persisted ? 'You’re on the waitlist' : 'You’re on the waitlist')
       : (result.persisted ? 'You’re registered' : 'You’re booked');
     var footnote = result.persisted
-      ? 'Registered. Payment is collected at the studio — nothing was charged online.'
+      ? 'The school has your sign-up.'
       : 'Preview only. This does not hold a live spot. Nothing was charged.';
     return '<div class="event-body"><p class="kicker">Confirmed</p><h1>' + esc(heading) + '</h1>' +
       '<p class="when">' + esc(m.title) + '</p><p>' + esc(when(m)) + '</p>' +
@@ -449,18 +452,21 @@
       ui.error = '';
       render();
     }
-    // Live guest self-registration: POST the gated public booking. The server records
-    // the registration only when EVENT_PUBLIC_BOOKING_ENABLED is on (else it previews);
-    // either way it never charges. Member bookings here stay a local preview — a real
-    // member books from the signed-in member app, which carries their token.
+    // A live page says "registered" only when the server saved it. A real member books
+    // from the signed-in member app, which carries their token.
+    function refuse(message) {
+      ui.step = 'form';
+      ui.error = message || 'That could not be saved. Nothing was booked. Try again, or call the school.';
+      render();
+    }
     if (m.live && apiBase && buyerKind === 'guest') {
       var body = { name: ui.guardian, child: ui.child, age: ui.age, email: ui.email, tierId: ui.tierId || null, code: ui.promo || null, on: today() };
       fetch(apiBase + '/v1/public/events/' + encodeURIComponent(slug) + '/book', {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
-      }).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
-        if (j && j.booking) show(j.booking.status, j.booking.persisted);
-        else show(localStatus, false);
-      }).catch(function () { show(localStatus, false); });
+      }).then(function (r) { return r.json(); }).then(function (j) {
+        if (j && j.booking && j.persisted === true) show(j.booking.status, true);
+        else refuse(j && j.error && j.error.message);
+      }).catch(function () { refuse(''); });
       return;
     }
     show(localStatus, false);
@@ -514,7 +520,7 @@
       if (missGuest) { ui.error = '“' + missGuest + '” is required.'; render(); return; }
       recompute();
       if (ui.quoteError) { ui.error = ui.quoteError; render(); return; }
-      if ((ui.dueCents || 0) > 0) { ui.step = 'pay'; render(); return; }
+      if ((ui.dueCents || 0) > 0 && !m.live) { ui.step = 'pay'; render(); return; }
       finish(m, ui.child.trim(), 'guest');
       return;
     }

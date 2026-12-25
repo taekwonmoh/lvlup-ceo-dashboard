@@ -230,7 +230,7 @@ test('Settings -> Bookings save round-trips days in advance', async () => {
   assert.equal(again.json.settings.booking.limitFutureBooking, true);
 });
 
-test('paid family event registration stays closed while charges are off', async () => {
+test('a paid family event says to call the school and saves nothing', async () => {
   const family = await pool.query(`insert into families (display_name) values ('Paid household') returning id`);
   const familyId = family.rows[0].id as string;
   const child = await pool.query(
@@ -248,5 +248,5 @@ test('paid family event registration stays closed while charges are off', async 
     memberIds: [child.rows[0].id],
   });
   assert.equal(paid.status, 409, JSON.stringify(paid.json));
-  assert.equal(paid.json.error.code, 'charges_disabled');
+  assert.equal(paid.json.error.code, 'call_school');
 });

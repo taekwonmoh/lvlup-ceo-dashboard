@@ -860,7 +860,8 @@
 
   function profile(who) {
     var contacts = store.contacts.filter(function (row) { return row.personId === who.id; });
-    var credits = window.CrmScheduler && who.role !== 'parent' ? window.CrmScheduler.progressHtml(who, store.today, esc) : '';
+    // The class bar runs on practice numbers, so a real family does not see it.
+    var credits = uiLib.dataMode() !== 'live' && window.CrmScheduler && who.role !== 'parent' ? window.CrmScheduler.progressHtml(who, store.today, esc) : '';
     var compete = who.role !== 'parent' && window.CrmCompete ? window.CrmCompete.entryCard(who, esc) : '';
     var progress = who.role === 'parent' ? '' :
       credits + rankCard(who) + compete;
@@ -2439,7 +2440,7 @@ function hostPanel() {
       if (uiLib.dataMode() === 'live' && uiLib.token()) {
         if (!liveEventIds.length) { toast('bad', 'Pick at least one person.'); return; }
         if (Number(feEvent.memberPriceCents) > 0) {
-          toast('bad', 'This event has a fee. Registration stays closed while charges are off.');
+          toast('bad', 'This event has a fee. Call the school to sign up and pay. Nothing was booked.');
           return;
         }
         uiLib.api('/v1/family/event-registrations', { method: 'POST', body: { eventId: feId, memberIds: liveEventIds } }).then(function (res) {
@@ -2458,7 +2459,8 @@ function hostPanel() {
           });
           ui.eventPick[feId] = {};
           save();
-          toast('ok', liveEventIds.length === 1 ? '1 person is signed up.' : liveEventIds.length + ' people are signed up.');
+          var waiting = Number(registration.waitlisted) || 0;
+          toast('ok', waiting === liveEventIds.length ? 'The event is full. You are on the waitlist.' : (liveEventIds.length - waiting === 1 ? '1 person is signed up.' : (liveEventIds.length - waiting) + ' people are signed up.') + (waiting ? ' ' + waiting + ' on the waitlist.' : ''));
           loadLiveReservations();
         });
         return;
@@ -2493,7 +2495,7 @@ function hostPanel() {
       var liveEvent = portalEvents(who).filter(function (e) { return e.id === eventId; })[0];
       if (uiLib.dataMode() === 'live' && uiLib.token() && act === 'event-go') {
         if (liveEvent && Number(liveEvent.memberPriceCents) > 0) {
-          toast('bad', 'This event has a fee. Registration stays closed while charges are off.');
+          toast('bad', 'This event has a fee. Call the school to sign up and pay. Nothing was booked.');
           return;
         }
         uiLib.api('/v1/family/event-registrations', { method: 'POST', body: { eventId: eventId, memberIds: [who.id] } }).then(function (res) {
@@ -2510,7 +2512,7 @@ function hostPanel() {
           store.eventSignups = store.eventSignups.filter(function (row) { return !(row.eventId === eventId && row.personId === who.id); });
           store.eventSignups.push({ eventId: eventId, personId: who.id });
           save();
-          toast('ok', who.first + ' is signed up.');
+          toast('ok', Number(registration.waitlisted) ? 'The event is full. ' + who.first + ' is on the waitlist.' : who.first + ' is signed up.');
           loadLiveReservations();
         });
         return;
