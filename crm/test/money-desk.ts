@@ -78,7 +78,7 @@ async function fakeFetch(url: any, init: any): Promise<Response> {
         amount: txn.amount, login, refTransId: txn.refTransId, invoice: txn.order?.invoiceNumber,
       });
     }
-    return reply({ messages: ok, transactionResponse: { responseCode: '1', transId, refTransID: txn.refTransId || '', messages: [{ code: '1', description: 'Approved.' }] } });
+    return reply({ messages: ok, transactionResponse: { responseCode: '1', transId, refTransID: txn.refTransId || '', accountNumber: 'XXXX1111', accountType: 'Visa', messages: [{ code: '1', description: 'Approved.' }] } });
   }
   if (gateway.reports === 'drop') throw new TypeError('network down');
   if (gateway.reports === 'off') return failed('E00011', 'Access denied. You do not have permissions to call the Transaction Details API.');

@@ -46,7 +46,7 @@ export const ADDS_PER_HOUR = 5;
 const CHANGES_PER_HOUR = 20;
 
 /** Families this login is a guardian of. Fails closed on anything else. */
-async function guardianFamilies(pool: SqlPool, actor: Actor): Promise<string[]> {
+export async function guardianFamilies(pool: SqlPool, actor: Actor): Promise<string[]> {
   if (actor.viewAs) {
     if (actor.role === 'guardian') return actor.familyIds;
   } else if (actor.familyIds.length) {
@@ -100,7 +100,7 @@ async function findMethod(pool: SqlPool, places: Place[], id: string, familyId: 
  * Counts attempts, not successes, so the form cannot be used to test stolen cards. Keyed
  * on the family: the members site sends every call from its own server, not the parent's.
  */
-export async function assertFamilyRate(pool: SqlPool, familyId: string, action: 'add' | 'change', limit: number): Promise<void> {
+export async function assertFamilyRate(pool: SqlPool, familyId: string, action: 'add' | 'change' | 'pay', limit: number): Promise<void> {
   const bucket = `wallet-${action}|${familyId}`;
   let used = 0;
   try {

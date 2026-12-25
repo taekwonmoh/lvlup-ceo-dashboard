@@ -344,9 +344,32 @@ export function merchantCredentials(
   };
 }
 
+/** Charges a card once from its Accept.js token. Nothing is saved for later. */
+export function buildOpaqueChargeRequest(input: {
+  apiLoginId: string;
+  transactionKey: string;
+  amountCents: number;
+  invoiceNumber: string;
+  opaqueData: AcceptOpaqueData;
+}) {
+  return {
+    createTransactionRequest: {
+      merchantAuthentication: { name: input.apiLoginId, transactionKey: input.transactionKey },
+      transactionRequest: {
+        transactionType: 'authCaptureTransaction',
+        amount: (input.amountCents / 100).toFixed(2),
+        payment: { opaqueData: input.opaqueData },
+        order: { invoiceNumber: input.invoiceNumber },
+      },
+    },
+  };
+}
+
 export type SubmitChargeInput = {
-  customerProfileId: string;
-  paymentProfileId: string;
+  customerProfileId?: string;
+  paymentProfileId?: string;
+  /** An Accept.js token to charge once, instead of a saved profile. */
+  opaqueData?: AcceptOpaqueData;
   amountCents: number;
   invoiceNumber: string;
   /** Overrides the api login id from env when supplied (e.g. a per-merchant login). */
@@ -374,6 +397,9 @@ export type ChargeResult = {
   authCode: string | null;
   avsResultCode: string | null;
   messages: { code: string; text: string }[];
+  /** "Visa" and the last four digits, as Authorize.net names them. */
+  brand?: string | null;
+  last4?: string | null;
   raw: unknown;
 };
 
@@ -384,6 +410,8 @@ type AuthNetTxnResponse = {
   avsResultCode?: string;
   cvvResultCode?: string;
   transId?: string;
+  accountNumber?: string;
+  accountType?: string;
   refTransID?: string;
   messages?: AuthNetMessage[];
   errors?: { errorCode?: string; errorText?: string }[];
@@ -471,17 +499,13 @@ export function submitCharge(
   }
   const customerProfileId = String(input.customerProfileId || '');
   const paymentProfileId = String(input.paymentProfileId || '');
-  if (!/^\d{1,20}$/.test(customerProfileId) || !/^\d{1,20}$/.test(paymentProfileId)) {
+  if (!input.opaqueData && (!/^\d{1,20}$/.test(customerProfileId) || !/^\d{1,20}$/.test(paymentProfileId))) {
     throw new CrmError(400, 'profile_required', 'An existing CIM profile id is required.');
   }
-  const request = buildChargeProfileRequest({
-    apiLoginId,
-    transactionKey,
-    customerProfileId,
-    paymentProfileId,
-    amountCents: input.amountCents,
-    invoiceNumber: input.invoiceNumber,
-  });
+  const { amountCents, invoiceNumber } = input;
+  const request = input.opaqueData
+    ? buildOpaqueChargeRequest({ apiLoginId, transactionKey, amountCents, invoiceNumber, opaqueData: input.opaqueData })
+    : buildChargeProfileRequest({ apiLoginId, transactionKey, customerProfileId, paymentProfileId, amountCents, invoiceNumber });
   const doFetch = deps.fetch || (globalThis.fetch as typeof fetch | undefined);
   if (!doFetch) {
     throw new CrmError(500, 'fetch_unavailable', 'No fetch implementation is available to submit the charge.');
@@ -510,6 +534,8 @@ async function postCharge(
       authCode: txn?.authCode != null ? String(txn.authCode) : null,
       avsResultCode: txn?.avsResultCode != null ? String(txn.avsResultCode) : null,
       messages,
+      brand: txn?.accountType ? String(txn.accountType).slice(0, 40) : null,
+      last4: /(\d{4})$/.exec(String(txn?.accountNumber || ''))?.[1] ?? null,
       raw: parsed,
     };
   }

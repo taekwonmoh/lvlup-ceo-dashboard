@@ -31,13 +31,15 @@
     payments: [
       { head: 'Sales tax' },
       { key: 'shopTaxMilli', label: 'Sales tax on shop sales', kind: 'decimal', scale: 1000, unit: '%', help: 'Added to taxable items at the register. Tuition is not taxed.' },
-      { head: 'Card and bank fees on tuition' },
-      { key: 'passFee', label: 'Families pay the fee', kind: 'switch', help: 'Added to tuition. Shop sales never carry this fee.' },
+      { head: 'Card and bank fees on tuition and events' },
+      { key: 'passFee', label: 'Families pay the fee', kind: 'switch', help: 'Added to tuition and to events paid online. Shop sales never carry this fee.' },
       { key: 'cardBps', label: 'Card fee', kind: 'decimal', scale: 100, unit: '%', when: 'passFee' },
       { key: 'cardFixedCents', label: 'Plus, each card payment', kind: 'decimal', scale: 100, unit: '$', when: 'passFee', help: 'The card fee always stops at 3% of the payment.' },
       { key: 'bankBps', label: 'Bank fee', kind: 'decimal', scale: 100, unit: '%', when: 'passFee' },
       { key: 'bankFixedCents', label: 'Plus, each bank payment', kind: 'decimal', scale: 100, unit: '$', when: 'passFee' },
       { example: true },
+      { head: 'Events' },
+      { key: 'eventPayments', label: 'Take payment online for events', kind: 'switch', help: 'Families and guests pay when they sign up for an event that costs money. The fee above is added if families pay it. When off, they are told to call the school.' },
       { head: 'Receipts' },
       { key: 'receipts', label: 'Email a receipt after each payment and refund', kind: 'switch' },
     ],
@@ -258,7 +260,7 @@
       after = '<p class="set-help">Class size and waitlist are set on each class. <a href="#schedule">Open the schedule</a></p>';
     } else if (page === 'payments') {
       intro = paymentStatus(status);
-      if (section.ownerOnly.length) intro += '<p class="set-help">Only an owner can change sales tax and fees.</p>';
+      if (section.ownerOnly.length) intro += '<p class="set-help">Only an owner can change sales tax, fees, and online event payments.</p>';
       if (!status.receiptsSending) after = '<p class="set-help">Receipts are not being sent from the CRM yet, whatever this is set to.</p>';
     } else if (page === 'checkin' && !section.distanceWorks) {
       after = '<p class="set-help">Phone check-in by distance is not set up at this school. Kiosk and staff check-in work as usual.</p>';

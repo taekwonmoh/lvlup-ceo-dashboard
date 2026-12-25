@@ -32,9 +32,10 @@ import { priceLabel, publicEventUrl, chicagoToday, eventBookingEnabled } from '.
 import { loadDiscounts, applyDiscounts, type Cart, type DiscountContext } from './discounts.ts';
 import { readCustomFields, type CustomField } from './event-custom-fields.ts';
 import { findCardPayload } from './card-guard.ts';
+import { handlePublicCheckout, isPublicCheckoutPath, publicPaymentOn, type CheckoutDeps, type CheckoutEnv } from './event-checkout.ts';
 import { cardRequiredToBook, enforceRegistration, type RegistrationBillingEnv } from './registration-eligibility.ts';
 
-export type PublicBookingEnv = RegistrationBillingEnv & { EVENT_PUBLIC_BOOKING_ENABLED?: string };
+export type PublicBookingEnv = RegistrationBillingEnv & CheckoutEnv;
 
 export type PublicTier = {
   id: string;
@@ -250,6 +251,7 @@ export function publicEventView(event: PublicEvent) {
       priceLabel: priceLabel(t.amountCents),
       memberOnly: t.memberOnly,
     })),
+    customFields: event.customFields,
     published: event.published,
   };
 }
@@ -314,7 +316,7 @@ export async function quotePublicBooking(
   };
 }
 
-function cleanName(value: unknown, label: string): string {
+export function cleanName(value: unknown, label: string): string {
   const text = String(value || '').trim().replace(/\s+/g, ' ');
   if (text.length < 2 || text.length > 60) throw new CrmError(400, 'bad_name', label + ' is required.');
   if (/@/.test(text) || /\d{3}[-.\s]?\d{3}[-.\s]?\d{4}/.test(text)) {
@@ -323,7 +325,7 @@ function cleanName(value: unknown, label: string): string {
   return text;
 }
 
-function cleanEmail(value: unknown): string {
+export function cleanEmail(value: unknown): string {
   const email = String(value || '').trim().toLowerCase();
   if (!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(email)) {
     throw new CrmError(400, 'bad_email', 'Add an email address.');
@@ -381,13 +383,13 @@ export type PublicRegistration = {
 };
 
 /** Optional single-word child name / age for a guest lead. Blank → null. */
-function optionalChild(value: unknown): string | null {
+export function optionalChild(value: unknown): string | null {
   const text = String(value ?? '').trim().replace(/\s+/g, ' ');
   if (!text) return null;
   if (text.length > 60 || /@/.test(text) || /\d{3}[-.\s]?\d{3}[-.\s]?\d{4}/.test(text)) return null;
   return text;
 }
-function optionalAge(value: unknown): string | null {
+export function optionalAge(value: unknown): string | null {
   if (value == null || value === '') return null;
   const age = Number(value);
   if (!Number.isInteger(age) || age < 2 || age > 99) return null;
@@ -404,9 +406,11 @@ async function persistPublicBooking(
   event: PublicEvent,
   preview: BookingPreview,
   body: Record<string, unknown>,
+  waitlistOnly = false,
 ): Promise<PublicRegistration> {
   return withTx(pool, async client => {
     const left = await lockEventForSignup(client, event.id);
+    if (waitlistOnly && left > 0) throw new CrmError(409, 'spots_open', 'There is room now. Pay to sign up. Nothing was booked.');
     const status = left > 0 ? 'registered' : 'waitlisted';
     let registrationId: string;
     if (preview.buyer === 'member' && preview.memberId) {
@@ -466,6 +470,8 @@ export async function handleEventsPublic(input: {
   actor: { role?: string; memberId?: string | null } | null;
   pool: SqlPool;
   env?: PublicBookingEnv;
+  clientIp?: string;
+  deps?: CheckoutDeps;
 }): Promise<{ status: number; body: unknown } | null> {
   const { method, parts, search, body, actor, pool, env } = input;
   if (parts[0] !== 'v1' || parts[1] !== 'public' || parts[2] !== 'events' || parts.length < 4) return null;
@@ -477,7 +483,11 @@ export async function handleEventsPublic(input: {
   const memberId = actor && actor.role === 'member' ? (actor.memberId || null) : null;
 
   if (method === 'GET' && parts.length === 4) {
-    return { status: 200, body: { event: publicEventView(event), persisted: false, charges: false } };
+    const payment = { online: await publicPaymentOn(pool, env, event) };
+    return { status: 200, body: { event: { ...publicEventView(event), payment }, persisted: false, charges: false } };
+  }
+  if (env && isPublicCheckoutPath(method, parts)) {
+    return await handlePublicCheckout({ parts, body, event, pool, env, clientIp: input.clientIp, deps: input.deps || {} });
   }
   if (method === 'POST' && parts.length === 5 && parts[4] === 'quote') {
     const buyer: Buyer = memberId || body.buyer === 'member' ? 'member' : 'guest';
@@ -511,11 +521,17 @@ export async function handleEventsPublic(input: {
     if (!eventBookingEnabled(env)) {
       return { status: 200, body: { booking: preview, persisted: false, charges: false } };
     }
-    if (preview.quote.totalCents > 0) {
+    // A full event that costs money: a place in line, and nothing is charged.
+    const online = preview.quote.totalCents > 0 && await publicPaymentOn(pool, env, event);
+    const waitlist = online && body.waitlist === true;
+    if (online && !waitlist) {
+      throw new CrmError(409, 'pay_online', `This event is ${priceLabel(preview.quote.totalCents)}. Pay for it to sign up. Nothing was booked. Refresh the page if you do not see a way to pay.`);
+    }
+    if (preview.quote.totalCents > 0 && !online) {
       throw new CrmError(409, 'call_school', `This event is ${priceLabel(preview.quote.totalCents)}. Call the school to sign up and pay. Nothing was booked.`);
     }
     await assertPublicWriteLimits(pool, (env || {}) as PublicGuardEnv, { endpoint: 'event', email: preview.guestEmail, target: event.id, perTarget: 60 });
-    const registration = await persistPublicBooking(pool, event, preview, body);
+    const registration = await persistPublicBooking(pool, event, preview, body, waitlist);
     return { status: 201, body: { booking: registration, persisted: true, charges: false } };
   }
   throw new CrmError(405, 'method_not_allowed', 'Use GET or POST.');

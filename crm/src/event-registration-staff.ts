@@ -41,6 +41,7 @@ import {
   type Buyer,
 } from './events-public.ts';
 import { chicagoToday, schoolLabel } from './event-links.ts';
+import { rosterPayments, type PaymentBeingChecked, type SignupPayment } from './event-orders.ts';
 import { dayLabel } from './dates.ts';
 import { deliverOutbound, outboundIdempotencyKey, type OutboundEnv } from './outbound.ts';
 import { dbOutboundLog } from './outbound-log.ts';
@@ -228,6 +229,8 @@ export type RosterAttendee = {
   rank_label: string | null;
   home_location_id: string | null;
   registered_at: string | null;
+  /** Paid online. Null for a sign-up staff or a free event made. */
+  payment?: SignupPayment | null;
 };
 
 export type RosterView = {
@@ -245,6 +248,8 @@ export type RosterView = {
   /** Registered and waitlisted rows. Cancelled spots live on `cancelled`. */
   active: RosterAttendee[];
   cancelled: RosterAttendee[];
+  /** Spots held while staff find out if a payment went through. */
+  checking: PaymentBeingChecked[];
   enabled: boolean;
   charged: false;
 };
@@ -387,7 +392,11 @@ export async function loadEventRosterRecords(pool: SqlPool, eventId: string): Pr
 
 async function loadRoster(pool: SqlPool, event: PublicEvent, enabled: boolean): Promise<RosterView> {
   const records = await loadEventRosterRecords(pool, event.id);
-  const attendees = records.map(toRosterAttendee);
+  const { paid, checking } = await rosterPayments(pool, event.id);
+  const attendees = records.map(row => {
+    const payment = paid.get(row.id) ?? null;
+    return { ...toRosterAttendee(row), name: payment?.guestName || row.name, payment };
+  });
   return {
     eventId: event.id,
     eventName: event.name,
@@ -402,6 +411,7 @@ async function loadRoster(pool: SqlPool, event: PublicEvent, enabled: boolean): 
     attendees,
     active: attendees.filter(row => row.status === 'registered' || row.status === 'waitlisted'),
     cancelled: attendees.filter(row => row.status === 'cancelled'),
+    checking,
     enabled,
     charged: false,
   };
@@ -1036,7 +1046,9 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
     }
     const cancelled = await cancelEventSpot(pool, eventId, regId);
     if (!cancelled) throw new CrmError(404, 'not_found', 'That registration was not found or is already cancelled.');
-    return { status: 200, body: { enabled: true, persisted: true, charged: false, registrationId: regId, cancelled: true } };
+    const payment = (await rosterPayments(pool, eventId)).paid.get(regId);
+    const paidCents = Math.max(0, (payment?.amountCents ?? 0) - (payment?.refundedCents ?? 0));
+    return { status: 200, body: { enabled: true, persisted: true, charged: false, registrationId: regId, cancelled: true, paidCents, refunded: false } };
   }
 
   throw new CrmError(405, 'method_not_allowed', 'Use GET or POST.');

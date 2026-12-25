@@ -13,5 +13,13 @@ export async function lockEventForSignup(client: Sql, eventId: string, draftOk =
   if (!event || (!draftOk && event.published !== true)) throw new CrmError(404, 'not_found', 'Event not found.');
   if (event.cancelled_at) throw new CrmError(409, 'cancelled', 'This event was canceled.');
   if (event.last_day && String(event.last_day) < chicagoToday()) throw new CrmError(409, 'event_over', 'This event is over.');
-  return event.capacity == null ? Infinity : Math.max(0, Number(event.capacity) - Number(event.registered));
+  if (event.capacity == null) return Infinity;
+  // The GymDesk refresh can write its own count over events.registered, so the people on the
+  // roster and the seats held for a payment are counted too. Read after the lock, so it is current.
+  const here = (await client.query(
+    `select (select count(*) from event_registrations where event_id = $1 and status = 'registered')
+          + (select coalesce(sum(seats), 0) from event_orders where event_id = $1 and status = 'checking') as taken`,
+    [eventId],
+  )).rows[0];
+  return Math.max(0, Number(event.capacity) - Math.max(Number(event.registered), Number(here?.taken) || 0));
 }

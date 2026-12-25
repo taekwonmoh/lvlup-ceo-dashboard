@@ -15,6 +15,7 @@
 import { createHash } from 'node:crypto';
 import { type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
+import { merchantCredentials } from './authorize.ts';
 import { merchantAccountKey } from './billing.ts';
 import { CARD_FEE_MAX_BPS, processingFeeCents } from './billing-wave2.ts';
 import {
@@ -27,6 +28,7 @@ import { prepaidTwelveMonthCents } from './conversion-enroll.ts';
 import { type RecurringBillingEnv } from './daily-recurring-billing.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { eventPaymentsOn, saveEventPayments } from './event-orders.ts';
 import { loadMerchantFee } from './pos-method.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { receiptEmailsOn, saveReceiptEmails } from './sale-receipt.ts';
@@ -36,6 +38,7 @@ import {
 } from './school-settings-read.ts';
 import { emailFromForSchool, emailReplyToForSchool, smsIdentityForSchool } from './school-senders.ts';
 import { assertSettingsAccess, isOwnerActor } from './staff-access.ts';
+import { loadAcceptPublicConfig } from './staff-payment-vault.ts';
 import { readSalesTaxSettings, shopTaxMilli } from './tax.ts';
 import { transactionalChannelOn } from './transactional.ts';
 
@@ -113,6 +116,7 @@ const CHECKS: Record<SettingsSection, Record<string, Check>> = {
     bankBps: whole('Bank fee percent', 0, FEE_LIMITS.bankBps),
     bankFixedCents: whole('Bank fee cents', 0, FEE_LIMITS.bankFixedCents),
     receipts: flag('Receipts'),
+    eventPayments: flag('Take payment online for events'),
   },
   memberships: {
     cancelNoticeDays: whole('Cancellation notice', 0, 365),
@@ -129,7 +133,7 @@ const CHECKS: Record<SettingsSection, Record<string, Check>> = {
 
 const FEE_KEYS = ['passFee', 'cardBps', 'cardFixedCents', 'bankBps', 'bankFixedCents'];
 /** Tax and fees change what every family pays, so only an owner edits them. */
-const OWNER_KEYS = [...FEE_KEYS, 'shopTaxMilli'];
+const OWNER_KEYS = [...FEE_KEYS, 'shopTaxMilli', 'eventPayments'];
 
 function cleanChanges(checks: Record<string, Check>, raw: unknown): Values {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new CrmError(400, 'no_changes', 'Send the settings that changed.');
@@ -183,6 +187,7 @@ async function inForce(db: Sql, env: Env, locationId: string, section: SettingsS
         bankBps: fee.achFeeBps,
         bankFixedCents: fee.achFeeCents,
         receipts: await receiptEmailsOn(db, locationId),
+        eventPayments: await eventPaymentsOn(db, locationId),
       },
       saved: true,
     };
@@ -251,6 +256,7 @@ async function store(db: Sql, locationId: string, section: SettingsSection, next
     }
     if (changed(['shopTaxMilli'])) await saveShopTax(db, locationId, next.shopTaxMilli as number, by);
     if (changed(['receipts'])) await saveReceiptEmails(db, locationId, next.receipts as boolean, by);
+    if (changed(['eventPayments'])) await saveEventPayments(db, locationId, next.eventPayments as boolean, by);
     return;
   }
 
@@ -312,6 +318,14 @@ async function lockSchool(db: Sql, locationId: string): Promise<void> {
   if (!found.rowCount) throw new CrmError(404, 'not_found', 'That school is not set up yet.');
 }
 
+/** Paying online needs this school's own Authorize.net login and the public key its card form uses. */
+async function assertCardsWorkOnline(db: Sql, env: Env, locationId: string): Promise<void> {
+  const login = merchantCredentials(env, merchantAccountKey(locationId));
+  const ready = env.BILLING_CHARGES_ENABLED === '1' && login.apiLoginId && login.transactionKey
+    && (await loadAcceptPublicConfig(db, env, locationId)).clientKeyConfigured;
+  if (!ready) throw new CrmError(409, 'no_card_account', 'This school cannot take cards online yet, so this was not turned on. Its Authorize.net account has to be connected first.');
+}
+
 export async function saveSettings(
   pool: SqlPool, actor: Actor | null, env: Env, locationId: string, section: string, body: Record<string, unknown>,
 ): Promise<Result> {
@@ -320,8 +334,9 @@ export async function saveSettings(
   const staff = assertSettingsAccess(actor, locationId, { money: name === 'payments' });
   const changes = cleanChanges(CHECKS[name], body.changes);
   if (OWNER_KEYS.some(key => key in changes) && !isOwnerActor(staff)) {
-    throw new CrmError(403, 'owner_only', 'Only an owner can change sales tax or fees.');
+    throw new CrmError(403, 'owner_only', 'Only an owner can change sales tax, fees, or online event payments.');
   }
+  if (changes.eventPayments === true) await assertCardsWorkOnline(pool, env, locationId);
   await withTx(pool, async db => {
     await lockSchool(db, locationId);
     const current = await inForce(db, env, locationId, name);

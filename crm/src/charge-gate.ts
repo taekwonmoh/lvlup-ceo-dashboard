@@ -14,6 +14,7 @@ import {
   createCimProfile,
   resolveChargeGateway,
   submitCharge,
+  type AcceptOpaqueData,
   type ChargeResult,
   type CreateCimProfileResult,
   type SubmitChargeDeps,
@@ -52,6 +53,8 @@ function merchantIdFor(body: { merchantLocationId?: string; locationId?: string 
 export type ChargeBody = {
   customerProfileId?: string;
   paymentProfileId?: string;
+  /** An Accept.js token to charge once, instead of a saved profile. */
+  opaqueData?: AcceptOpaqueData;
   amountCents?: number;
   invoiceNumber?: string;
   apiLoginId?: string;
@@ -132,7 +135,7 @@ function guardChargeSubmit(env: ChargeEnv, body: ChargeBody): {
   resolveChargeGateway(env);
   const customerProfileId = String(body.customerProfileId || '');
   const paymentProfileId = String(body.paymentProfileId || '');
-  if (!/^\d{1,12}$/.test(customerProfileId) || !/^\d{1,12}$/.test(paymentProfileId)) {
+  if (!body.opaqueData && (!/^\d{1,12}$/.test(customerProfileId) || !/^\d{1,12}$/.test(paymentProfileId))) {
     throw new CrmError(400, 'profile_required', 'An existing CIM profile id is required.');
   }
   const paymentProfileType = body.paymentProfileType === 'bank' || body.paymentProfileType === 'card'
@@ -158,6 +161,7 @@ export async function attemptCharge(
       merchantLocationId: merchantIdFor(body),
       customerProfileId,
       paymentProfileId,
+      opaqueData: body.opaqueData,
       amountCents: Number(body.amountCents),
       invoiceNumber: String(body.invoiceNumber || 'shadow'),
     },

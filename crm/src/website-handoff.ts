@@ -12,7 +12,7 @@
  */
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { assertFinance, signToken, type Actor } from './auth.ts';
-import { AUTHNET_SANDBOX_ENDPOINT, merchantCredentials, type AcceptOpaqueData } from './authorize.ts';
+import { AUTHNET_SANDBOX_ENDPOINT, buildOpaqueChargeRequest, merchantCredentials, type AcceptOpaqueData } from './authorize.ts';
 import { merchantAccountFor } from './billing.ts';
 import { findCardPayload } from './card-guard.ts';
 import { expandTemplates, openHours, type ClassTemplate } from './class-calendar.ts';
@@ -359,25 +359,7 @@ function opaqueOf(body: Record<string, unknown>): AcceptOpaqueData {
   return { dataDescriptor, dataValue };
 }
 
-export function buildOpaqueChargeRequest(input: {
-  apiLoginId: string;
-  transactionKey: string;
-  amountCents: number;
-  invoiceNumber: string;
-  opaqueData: AcceptOpaqueData;
-}) {
-  return {
-    createTransactionRequest: {
-      merchantAuthentication: { name: input.apiLoginId, transactionKey: input.transactionKey },
-      transactionRequest: {
-        transactionType: 'authCaptureTransaction',
-        amount: (input.amountCents / 100).toFixed(2),
-        payment: { opaqueData: input.opaqueData },
-        order: { invoiceNumber: input.invoiceNumber },
-      },
-    },
-  };
-}
+export { buildOpaqueChargeRequest };
 
 function sandboxEndpoint(env: WebsiteHandoffEnv): string {
   const mode = (env.AUTHORIZENET_MODE || 'sandbox').toLowerCase();

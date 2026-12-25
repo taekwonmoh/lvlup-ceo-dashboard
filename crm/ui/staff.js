@@ -4338,6 +4338,7 @@
       rankLabel: row && (row.rank_label || row.rankLabel) ? String(row.rank_label || row.rankLabel) : '',
       homeLocationId: row && (row.home_location_id || row.homeLocationId) ? String(row.home_location_id || row.homeLocationId) : '',
       registeredAt: row && (row.registered_at || row.registeredAt) ? String(row.registered_at || row.registeredAt) : '',
+      payment: row && row.payment ? row.payment : null,
     };
   }
 
@@ -4384,6 +4385,7 @@
         var source = Array.isArray(body.attendees) ? body.attendees : [];
         store.eventRoster = store.eventRoster || {};
         store.eventRoster[eventId] = source.map(function (item) { return mapLiveRosterAttendee(item, row); });
+        row.paymentsChecking = Array.isArray(body.checking) ? body.checking : [];
         if (body.registered != null) row.registered = Number(body.registered) || 0;
         if (body.capacity != null) row.capacity = body.capacity;
         setRosterLoadState(eventId, 'ready', '');
@@ -4511,9 +4513,24 @@
   function rosterSignupLabel(value) {
     var raw = String(value || '');
     if (!raw) return '';
-    var day = raw.slice(0, 10);
+    var at = raw.length > 10 ? new Date(raw) : null;
+    // The day in Wisconsin. An evening sign-up is already the next day in the stored time.
+    var day = at && !isNaN(at) ? at.toLocaleDateString('en-CA', { timeZone: 'America/Chicago' }) : raw.slice(0, 10);
     if (/^\d{4}-\d{2}-\d{2}$/.test(day)) return rules.prettyDate(day);
     return raw;
+  }
+
+  function rosterPaid(paid) {
+    var out = '';
+    if (paid.amountCents) {
+      out = '<span class="meta roster-paid"><strong>Paid ' + uiLib.money(paid.amountCents) + '</strong>' +
+        [paid.methodLabel, paid.invoiceNumber].filter(Boolean).map(function (part) { return ' · ' + esc(part); }).join('') +
+        (paid.refundedCents ? ' · ' + uiLib.money(paid.refundedCents) + ' refunded on this payment' : '') + '</span>';
+    } else out = '<span class="meta roster-paid">Free with a promo code</span>';
+    if (paid.paidBy) out += '<span class="meta roster-paid">Paid by ' + esc(paid.paidBy) + '</span>';
+    return out + (paid.answers || []).map(function (row) {
+      return '<span class="meta roster-paid">' + esc(row.label) + ': ' + esc(row.value) + '</span>';
+    }).join('');
   }
 
   function eventRoster(row) {
@@ -4532,14 +4549,20 @@
     var waits = list.filter(function (a) { return a.status === 'waitlisted'; });
     var cancelled = list.filter(function (a) { return a.status === 'cancelled'; });
     var cap = Math.max(0, Number(row.capacity) || 0);
-    var left = cap ? Math.max(0, cap - active.length) : null;
-    var full = cap && active.length >= cap;
+    var checking = row.paymentsChecking || [];
+    var held = checking.reduce(function (sum, order) { return sum + (order.names || []).length; }, 0);
+    var left = cap ? Math.max(0, cap - active.length - held) : null;
+    var full = cap && left === 0;
     var memberCents = Number(row.memberPriceCents) || 0;
     var guestCents = Number(row.nonMemberPriceCents) || 0;
 
     var summary = '<p class="meta roster-summary">' + active.length + ' registered' +
       (waits.length ? ' · ' + waits.length + ' waitlisted' : '') +
-      (cap ? ' · ' + (full ? 'Full' : left + ' spots left') : ' · No cap set') + '</p>';
+      (cap ? ' · ' + (full ? 'Full' : left + ' spots left') : ' · No cap set') + '</p>' +
+      checking.map(function (order) {
+        return '<p class="roster-checking" role="status"><strong>Payment being checked</strong> ' + esc((order.names || []).join(', ')) + ', ' + uiLib.money(order.totalCents) + '. ' +
+          ((order.names || []).length === 1 ? 'The spot is' : 'The spots are') + ' held. Look for ' + esc(order.invoiceNumber) + ' in Authorize.net, then answer it under Billing, Charges to check.</p>';
+      }).join('');
 
     function itemHtml(a) {
       var pill = a.status === 'waitlisted' ? '<span class="badge">Waitlisted</span>'
@@ -4551,7 +4574,7 @@
       var signed = rosterSignupLabel(a.registeredAt);
       var when = signed ? '<span class="meta roster-when">Signed up ' + esc(signed) + '</span>' : '';
       var flag = a.priceNote ? '<span class="meta roster-flag">' + esc(a.priceNote) + '</span>' : '';
-      var meta = [rank, school, when].filter(Boolean).join('');
+      var meta = [rank, school, when, a.payment ? rosterPaid(a.payment) : ''].filter(Boolean).join('');
       var move = a.status !== 'cancelled'
         ? '<button type="button" class="textbtn roster-move-btn" data-act="roster-move" data-event="' + esc(row.id) + '" data-rid="' + esc(a.rid) + '">Move</button>'
         : '';
@@ -4764,7 +4787,10 @@
     var note = 'Removed from the roster. Nothing was charged.';
     if (isLiveUuid(eventId) && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(rid))) {
       uiLib.api('/v1/events/' + encodeURIComponent(eventId) + '/registrations/' + encodeURIComponent(rid) + '/cancel', { method: 'POST', body: {} }).then(function (res) {
-        toast('ok', res.ok ? note : note);
+        var body = res.body || {};
+        if (!res.ok) toast('bad', (body.error && body.error.message) || 'That was not saved. They are still on the roster. Try again.');
+        else if (body.paidCents) toast('ok', 'Removed from the roster. ' + uiLib.money(body.paidCents) + ' was paid and has not been refunded. To give it back, open Transactions and refund the payment.');
+        else toast('ok', note);
         loadLiveEventRoster(eventId);
       });
       return;

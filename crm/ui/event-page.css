@@ -73,3 +73,21 @@ body[data-brand="goninja"] .event-body .text { color: #d80000; }
 .event-page .cf-fields label { display: flex; flex-direction: column; gap: 4px; }
 .event-page .cf-fields .req { color: #d7263d; }
 .ev-closed { max-width: 520px; margin: 0 auto; padding: 72px 20px; text-align: center; }
+
+/* Paying on the event link (event-pay.js) */
+.event-body h2 { font-size: 18px; margin: 22px 0 0; letter-spacing: -0.01em; }
+.event-body label .meta { font-weight: 500; }
+.event-body input { width: 100%; box-sizing: border-box; min-height: 48px; }
+.event-body input[type="checkbox"] { width: 22px; min-height: 22px; }
+.event-body input:focus-visible, .event-body select:focus-visible, .event-body button:focus-visible { outline: 3px solid rgba(0, 88, 248, 0.4); outline-offset: 1px; }
+.ep-promo { display: flex; gap: 8px; }
+.ep-promo input { flex: 1 1 auto; min-width: 0; }
+.event-body .ep-promo .big { width: auto; margin: 0; min-height: 48px; padding: 0 18px; flex: none; }
+.ep-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; align-items: end; }
+.ep-lines { display: grid; grid-template-columns: 1fr auto; gap: 8px 12px; margin: 14px 0; padding: 14px; border: 1px solid #d5deea; border-radius: 12px; }
+.ep-lines dt, .ep-lines dd { margin: 0; overflow-wrap: anywhere; }
+.ep-lines dd { text-align: right; font-variant-numeric: tabular-nums; }
+.ep-lines .ep-total { font-weight: 800; font-size: 18px; border-top: 1px solid #d5deea; padding-top: 8px; }
+.event-body #ep-pay { font-variant-numeric: tabular-nums; }
+@media (min-width: 700px) { .event-page[data-step="pay"] { width: min(560px, 100%); } }
+@media print { .event-body .big, .event-body .quiet { display: none; } .event-page { box-shadow: none; } }
