@@ -40,9 +40,30 @@ export async function addPaymentTask(db: Queryable, task: PaymentTask): Promise<
   return !!saved.rowCount;
 }
 
-/** What the task asked for has happened, so nobody has to do it. */
-export async function closePaymentTask(db: Queryable, key: string): Promise<void> {
-  await db.query(`update billing_staff_tasks set status = 'done', done_by = '${BY_ITSELF}', done_at = now() where idempotency_key = $1 and status = 'open'`, [key]);
+/** What these tasks asked for has happened, so nobody has to do it. `which` is SQL written here, never by a person. */
+export async function closePaymentTasks(db: Pick<Queryable, 'query'>, which: string, values: unknown[] = []): Promise<void> {
+  await db.query(`update billing_staff_tasks t set status = 'done', done_by = '${BY_ITSELF}', done_at = now() where t.status = 'open' and ${which}`, values);
+}
+
+export const closePaymentTask = (db: Pick<Queryable, 'query'>, key: string): Promise<void> => closePaymentTasks(db, 'idempotency_key = $1', [key]);
+
+/** A tuition bill was charged, paid, or closed, so nobody has to ask that family for a card or tell them about it. */
+export const closeBillTasks = (db: Pick<Queryable, 'query'>, invoiceNumber: string): Promise<void> =>
+  closePaymentTasks(db, 'idempotency_key = any($1::text[])', [[`no-saved-card:${invoiceNumber}`, `family-not-told:${invoiceNumber}`]]);
+
+/**
+ * The same for every bill that ended some other way: an answer from Authorize.net, a plan that was
+ * stopped, or a hold or a skipped payment that moved the bill date on. A bill still owed keeps its task.
+ */
+export async function closeDoneBillTasks(db: Pick<Queryable, 'query'>): Promise<void> {
+  // recurringInvoiceNumber in billing-plan.ts: the end of the schedule's id, and the bill's day.
+  const of = (id: string) => `'r' || right(replace(${id}::text, '-', ''), 12)`;
+  const bill = `from recurring_billing_items i where ${of('i.schedule_id')} || to_char(i.bill_date, 'YYMMDD') = t.invoice_number`;
+  await closePaymentTasks(db, `(t.idempotency_key like 'no-saved-card:%' or t.idempotency_key like 'family-not-told:%')
+    and (exists (select 1 ${bill} and (i.status in ('charged', 'settled', 'waived') or (i.status = 'skipped' and not i.needs_staff)))
+      or (not exists (select 1 ${bill})
+          and exists (select 1 from imported_billing_schedules s where ${of('s.id')} = left(t.invoice_number, 13)
+                        and (s.schedule_status = 'cancelled' or to_char(coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on), 'YYMMDD') > right(t.invoice_number, 6)))))`);
 }
 
 export function isPaymentTasksPath(method: string, parts: string[]): boolean {

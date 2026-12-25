@@ -135,6 +135,8 @@ export type PaymentEvent = {
   returnedOn?: string | null;
   /** Nothing was tried: the saved card has expired. `on` is the day the bill was due. */
   expired?: boolean;
+  /** With `expired`: a new card saved by this day is charged by itself the next morning. */
+  addCardBy?: string | null;
   /** The school adds a card fee, and `amountCents` is without it. */
   beforeCardFee?: boolean;
   /** Automatic tuition: whose it is, who reads the email, and "the Visa ending in 4242". */
@@ -352,6 +354,7 @@ export async function applyPaymentFollowUp(deps: FollowUpDeps, event: PaymentEve
         retryOn: event.retryOn,
         returnedOn: event.returnedOn,
         expired: event.expired,
+        addCardBy: event.addCardBy,
         beforeCardFee: event.beforeCardFee,
         tuition: event.tuition,
       };

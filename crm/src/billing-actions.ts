@@ -44,6 +44,7 @@ import { CrmError } from './errors.ts';
 import { leaveCanceled } from './gymdesk-canceled.ts';
 import { newestTriedSql } from './gymdesk-loaded.ts';
 import { dueMembershipChanges } from './membership-finish.ts';
+import { closeBillTasks } from './payment-tasks.ts';
 import { pickPlan, refuseLostChanges } from './plan-pick.ts';
 import { checkSavedMethods } from './saved-method-check.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
@@ -388,6 +389,7 @@ async function decideSchedule(pool: SqlPool, env: RecurringBillingEnv, deps: Dai
     await useCredit(client, closing, { on: today, by: actor.email });
     await client.query(`update recurring_billing_items set resolved_by = $2, resolved_at = now(), resolution_note = $3 where id = $1`, [itemId, actor.email, note]);
     await saveLedger(client, line, { status, amountCents: closing.tuitionCents });
+    await closeBillTasks(client, line.invoiceNumber);
     await setBillDate(client, { scheduleId: schedule.id, to: line.nextOn!, billedThrough: line.dueOn });
     await sawPaidTwice(client, line, today);
     await audit(client, actor, `bill_${action}`, entity, { dueOn: line.dueOn, tuitionCents: closing.tuitionCents, creditCents: creditCents || undefined, note });

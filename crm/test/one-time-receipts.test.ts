@@ -11,6 +11,7 @@ import { followUpDepsFromEnv } from '../src/payment-followup.ts';
 import { loadPaidPayment } from '../src/money-back.ts';
 import { emailRefundReceipt, emailSaleReceipt, sendLateSaleReceipts } from '../src/sale-receipt.ts';
 import { chicagoToday } from '../src/dates.ts';
+import { CrmError } from '../src/errors.ts';
 import { addPaymentTask, closePaymentTask } from '../src/payment-tasks.ts';
 import { allowRefunds, call, clearMoney, closeDesk, coach, desk, ENV, FAMILY, gateway, MEMBER, openDesk, owner, paidByCard, parent, pool, saveCard, TODAY, VERONA_MEMBER } from './money-desk.ts';
 import { recordBounce } from './receipt-help.ts';
@@ -327,4 +328,129 @@ test('nothing is sent while receipt emails are off, and nothing is sent for it l
   assert.equal(gateway.emails.length + (await tasks()).length, 0);
   const list = async (opts = {}) => (await ask(desk, 'GET', `/v1/billing/transactions?memberId=${MEMBER}`, undefined, opts)).body.transactions.map((row: any) => row.canEmail);
   assert.deepEqual([await list(), await list(off)], [[true], [false]]);
+});
+
+/** Two parents of one family, and both asked for tuition receipts. */
+async function twoParents() {
+  await pool.query(`with g as (insert into guardians (email, first_name, last_name)
+      select 'alex@example.test', 'Alex', 'Sample' where not exists (select 1 from guardians where email = 'alex@example.test') returning id)
+    insert into guardian_families (family_id, guardian_id, role) select $1, id, 'contact' from g`, [FAMILY]);
+  await pool.query(`insert into tuition_receipt_choices (email, wants, updated_by) values ('parent@example.test', true, 'test'), ('alex@example.test', true, 'test')`);
+}
+const month = (over = {}) => paidByCard({ lines: [{ category: 'tuition', description: 'January tuition', amountCents: 10000, taxCents: 0 }], periodOn: '2027-01-01', ...over } as any);
+const openTasks = async () => (await pool.query(`select title, body from billing_staff_tasks where status = 'open' order by title`)).rows;
+const refundStatus = async () => (await pool.query(`select receipt_status from manual_payments where entry_type in ('refund', 'void')`)).rows[0].receipt_status;
+/** The mail service says no to every try for these addresses. */
+const noTo = (...addresses: string[]) => {
+  const real = deps();
+  const tried: string[] = [];
+  return Object.assign({
+    ...real, retryWaits: [1, 1],
+    emailSender: async (mail: any) => {
+      const address = String([mail.to].flat()[0]);
+      tried.push(`${address} ${mail.idempotencyKey}`);
+      if (addresses.includes(address)) throw new CrmError(502, 'email_provider_error', 'No.', { providerStatus: 429, providerCode: 'daily_quota_exceeded' });
+      return real.emailSender!(mail);
+    },
+  }, { tried }) as any;
+};
+
+test('a month of tuition at the desk, two parents asked, one send fails: that parent gets it from the next morning job, with the same key, and nobody gets two', async () => {
+  await twoParents();
+  const sale = await month();
+  const mail = noTo('alex@example.test');
+  assert.equal(await emailSaleReceipt(pool as any, mail, sale.ref), 'part_sent');
+  assert.deepEqual([to(), await status(sale.ref)], [['parent@example.test'], null]);
+  await older();
+  assert.deepEqual(await late(), { found: 1, sent: 1 });
+  assert.deepEqual(to(), ['parent@example.test', 'alex@example.test']);
+  assert.equal(mail.tried.find((line: string) => line.startsWith('alex')), `alex@example.test ${gateway.mailKeys[1]}`);
+  assert.deepEqual([await late(), await status(sale.ref), await tasks()], [{ found: 0, sent: 0 }, 'sent', []]);
+});
+
+test('a parent the morning job cannot reach either: one task names that parent, and it closes when the desk emails them', async () => {
+  await twoParents();
+  const sale = await month();
+  await recordBounce(pool, 'alex@example.test');
+  assert.equal(await emailSaleReceipt(pool as any, deps(), sale.ref), 'part_sent');
+  await older();
+  await late();
+  await late();
+  assert.deepEqual([to(), await status(sale.ref)], [['parent@example.test'], 'part_sent']);
+  const [task, ...more] = await openTasks();
+  assert.equal(more.length, 0);
+  assert.equal(task.title, 'A receipt could not be emailed to Alex');
+  assert.match(task.body, /^\$100\.00 on [\d-]+\. Alex \(alex@example\.test\) asked for tuition receipts\. That address does not work\. To send this one, .*press Email receipt, and use this parent's email\.$/);
+  await emailIt(desk, sale.ref);
+  assert.equal((await openTasks()).length, 1, 'a copy to the other parent does not solve it');
+  await pool.query('truncate message_suppressions');
+  await emailIt(desk, sale.ref, 'alex@example.test');
+  assert.equal((await openTasks()).length, 0);
+});
+
+test('both parents missed it: the desk is told, and the morning job sends both, or names both', async () => {
+  await twoParents();
+  const [first, second] = [await month(), await month()];
+  const none = noTo('alex@example.test', 'parent@example.test');
+  for (const sale of [first, second]) assert.equal(await emailSaleReceipt(pool as any, none, sale.ref), 'not_sent');
+  await older();
+  await pool.query(`update manual_payments set recorded_at = now() where payment_ref = $1`, [second.ref]);
+  assert.deepEqual(await late(), { found: 1, sent: 1 });
+  assert.deepEqual([to().sort(), await tasks()], [['alex@example.test', 'parent@example.test'], []]);
+  await older();
+  await sendLateSaleReceipts(pool as any, none);
+  assert.deepEqual((await openTasks()).map(row => row.title), ['A receipt could not be emailed to Alex', 'A receipt could not be emailed to Jordan']);
+  assert.equal(await status(second.ref), 'not_sent');
+});
+
+test('the desk emails the parent who missed it before morning: the morning job does not send that parent a second one, and still looks after the other', async () => {
+  await twoParents();
+  const sale = await month();
+  assert.equal(await emailSaleReceipt(pool as any, noTo('alex@example.test', 'parent@example.test'), sale.ref), 'not_sent');
+  assert.equal((await emailIt(desk, sale.ref, 'alex@example.test')).body.receipt, 'sent');
+  await older();
+  await late();
+  assert.deepEqual([to(), await status(sale.ref)], [['alex@example.test', 'parent@example.test'], 'sent']);
+  // The message list shows what went out, and nothing else.
+  const shown = (await ask(owner, 'GET', '/v1/messages/history')).body.items;
+  assert.equal(shown.filter((row: any) => row.id.startsWith('tx:') && row.status === 'sent').length, 2);
+});
+
+test('a tuition refund, two parents asked, one send fails: the same, and a repeated request says what really happened', async () => {
+  await allowRefunds();
+  await twoParents();
+  const sale = await month();
+  await pool.query(`update manual_payments set receipt_status = 'sent'`);
+  const paid = (await loadPaidPayment(pool as any, { paymentRef: sale.ref }))!;
+  const body = { amountCents: 10000, reason: 'Moved away', idempotencyKey: 'refund-two-parents-01', confirm: true };
+  gateway.mail = ['busy', 'busy', 'busy'];
+  const first = await ask(owner, 'POST', `/v1/billing/payments/${sale.ref}/refund`, body);
+  assert.deepEqual([first.status, first.body.receipt, to(), await refundStatus()], [201, 'part_sent', ['parent@example.test'], null], JSON.stringify(first.body));
+  const again = await ask(owner, 'POST', `/v1/billing/payments/${sale.ref}/refund`, body);
+  assert.deepEqual([again.body.duplicate, again.body.receipt], [true, 'sending'], 'the morning job still has one to send');
+  await older();
+  await pool.query(`update billing_gateway_claims set created_at = now() - interval '20 minutes'`);
+  await late();
+  assert.deepEqual([to(), await refundStatus(), await tasks()], [['parent@example.test', 'alex@example.test'], 'sent', []]);
+  assert.equal((await ask(owner, 'POST', `/v1/billing/payments/${sale.ref}/refund`, body)).body.receipt, 'sent');
+
+  // The morning job cannot either.
+  const back = { kind: 'refund' as const, amountCents: 10000, on: TODAY, invoiceNumber: null, claimKey: 'refund:two-parents-two' };
+  await pool.query(`update manual_payments set claim_key = $1, receipt_status = null where entry_type in ('refund', 'void')`, [back.claimKey]);
+  const no = noTo('alex@example.test');
+  assert.equal(await emailRefundReceipt(pool as any, no, paid, back), 'part_sent');
+  await sendLateSaleReceipts(pool as any, no);
+  assert.deepEqual([(await openTasks()).map(row => row.title), await refundStatus()], [['A refund receipt could not be emailed to Alex'], 'part_sent']);
+});
+
+test('a repeated refund request returns the saved receipt status, whatever it was', async () => {
+  await allowRefunds();
+  const sale = await paidByCard();
+  const refund = (key: string) => ask(owner, 'POST', `/v1/billing/payments/${sale.ref}/refund`, { amountCents: 500, reason: 'Wrong size', idempotencyKey: key, confirm: true });
+  const saved = async (key: string) => { const [first, again] = [await refund(key), await refund(key)]; return [first.body.receipt, again.body.receipt, again.body.duplicate]; };
+  assert.deepEqual(await saved('refund-again-sent-01'), ['sent', 'sent', true]);
+  gateway.mail = ['busy', 'busy', 'busy'];
+  assert.deepEqual(await saved('refund-again-busy-01'), ['not_sent', 'not_sent', true]);
+  await recordBounce(pool, 'parent@example.test');
+  assert.deepEqual(await saved('refund-again-back-01'), ['bounced', 'bounced', true]);
 });

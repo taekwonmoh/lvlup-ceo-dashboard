@@ -46,6 +46,7 @@ import { cardOnFileEnabled } from './flexible-payments.ts';
 import { ADDS_PER_HOUR, assertFamilyRate } from './member-payment-methods.ts';
 import { cardIsExpired, type Queryable } from './payment-link.ts';
 import { recordAdded } from './payment-method-service.ts';
+import { closeBillTasks } from './payment-tasks.ts';
 import { savedMethodLabel } from './pos-method.ts';
 import { loadAcceptPublicConfig, vaultMemberPaymentMethod } from './staff-payment-vault.ts';
 import { parseRetryDelay } from './billing-rules.ts';
@@ -380,7 +381,7 @@ export async function openRescueFromDecline(
   }
 }
 
-/** The bill behind a case was paid or closed, so the family is not asked again. */
+/** A bill was paid or closed, so the family is not asked again: not by its case, and not by staff who still have a task to call. */
 export async function closeRescueForBill(db: Sql, bill: { itemId: string; locationId: string; invoiceNumber: string }, summary: string): Promise<void> {
   const rows = (await db.query(
     `update declined_card_rescues set status = 'paid', next_retry_on = null, updated_at = now()
@@ -388,6 +389,7 @@ export async function closeRescueForBill(db: Sql, bill: { itemId: string; locati
     [bill.itemId, bill.locationId, bill.invoiceNumber],
   )).rows;
   for (const row of rows) await appendEvent(db, String(row.id), 'paid', summary);
+  await closeBillTasks(db, bill.invoiceNumber);
 }
 
 /** The daily-run bill behind a case, if there is one. */
@@ -933,6 +935,7 @@ export async function handleCardRescue(input: {
       const { schedule_id: scheduleId } = (await pool.query(`select schedule_id::text as schedule_id from recurring_billing_items where id = $1`, [bill])).rows[0];
       const line = (await planFamily(pool, { scheduleId, on: chicagoToday() })).lines.find(row => row.itemId === bill);
       await closeBill(pool, { itemId: bill, status: 'settled', by: String(actor.email || ''), note: 'Marked paid in Card rescue.', settledWith: paymentsUsed(line) });
+      await closeBillTasks(pool, current.invoiceNumber);
     }
     if (bill && !paid) await stopRetry(pool, bill);
     const status = paid ? 'paid' : 'resolved';

@@ -38,6 +38,7 @@ import { followUpDepsFromEnv, type FollowUpDeps, type FollowUpEnv } from './paym
 import { recordGatewayPayment, recurringClaimKey, TUITION_KINDS } from './payments-ledger.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { creditedDescription, creditedItems, newCredit, settleCredits } from './tuition-credits.ts';
+import { closeDoneBillTasks } from './payment-tasks.ts';
 import { askForSavedCard, billOf, sendDeclineNotice, sendLateDeclines, sendLateReceipts, sendTuitionReceipts } from './tuition-notices.ts';
 
 export { liveGatesOpen } from './billing-next-run.ts';
@@ -584,10 +585,10 @@ async function tellNoCard(ctx: RunContext, line: PlanLine): Promise<void> {
   try {
     const now = await switchesNow(ctx.pool, line.merchantLocationId);
     if (!now.on || !now.schoolOn) return;
-    const { expired } = line.needsCard;
+    const { expired, addBy } = line.needsCard;
     const bill = { ...billOf(line, line.billOn), method: expired, beforeCardFee: line.needsCard.addsFee };
     if (!expired) await askForSavedCard(ctx.pool, bill);
-    else if (ctx.config.declineNotices) await sendDeclineNotice(ctx.pool, followUpOf(ctx), { ...bill, attempt: line.attempt, retryOn: null, expired: true });
+    else if (ctx.config.declineNotices) await sendDeclineNotice(ctx.pool, followUpOf(ctx), { ...bill, attempt: line.attempt, retryOn: null, expired: true, addCardBy: addBy });
   } catch (err) {
     // The bill waits either way, and the next run tells them.
     notSent(err);
@@ -864,6 +865,7 @@ export async function runDailyRecurringBilling(pool: SqlPool, env: RecurringBill
   if (live) {
     if (config.declineNotices) await sendLateDeclines(pool, followUp, now, on).catch(notSent);
     await sendLateReceipts(pool, followUp, on).catch(notSent);
+    await closeDoneBillTasks(pool).catch(notSent);
   }
   return { id: runId, runDate: on, mode, triggeredBy: input.triggeredBy, ...totals, lines, config };
 }

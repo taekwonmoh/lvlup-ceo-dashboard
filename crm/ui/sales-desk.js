@@ -414,7 +414,7 @@
       mine.message = (how === 'recorded' ? amount + ' is recorded as given back. Hand it over now.' : how === 'void' ? 'The ' + amount + ' charge was canceled before it settled.'
         : how ? amount + ' was refunded. It can take a few days to reach the card or bank account.' : 'The return is recorded.') +
         (body.refund && body.refund.recorded === false ? ' The payment history is still catching up. Do not refund it again.' : '') +
-        (body.refund && body.refund.receipt === 'sent' ? (how === 'void' ? ' An email about it was sent.' : ' A receipt was emailed.') : body.refund && ['no_email', 'bounced', 'not_sent'].indexOf(body.refund.receipt) >= 0 ? ' No receipt was emailed, so tell the family yourself.' : '') +
+        (body.refund && body.refund.receipt === 'sent' ? (how === 'void' ? ' An email about it was sent.' : ' A receipt was emailed.') : body.refund && body.refund.receipt === 'part_sent' ? ' One parent did not get the receipt email. The CRM tries again tomorrow morning.' : body.refund && body.refund.receipt === 'sending' ? ' The receipt email is still going out.' : body.refund && ['no_email', 'bounced', 'not_sent'].indexOf(body.refund.receipt) >= 0 ? ' No receipt was emailed, so tell the family yourself.' : '') +
         (body.stockDone ? '' : ' The stock did not update. Open this sale again to finish it. Do not refund it again.');
       return true;
     });
