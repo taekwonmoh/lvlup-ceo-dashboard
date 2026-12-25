@@ -238,7 +238,7 @@ test('send email/sms/both reuses a pending link and skips missing contact', asyn
   };
   const env = {
     CARD_UPDATE_LINKS_ENABLED: '1', EMAIL_DELIVERY_ENABLED: '1', SMS_DELIVERY_ENABLED: '1',
-    OUTBOUND_MODE: 'live', CRM_PUBLIC_BASE_URL: 'https://lvlupma.com',
+    OUTBOUND_MODE: 'live', CRM_PUBLIC_BASE_URL: 'https://lvlupma.com', QUIET_HOURS_START: '00:00', QUIET_HOURS_END: '00:00', // passes at night too
     TWILIO_MESSAGING_SERVICE_LVLUP: 'MGxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',
   };
   const both = await handleCardUpdateLinks({
