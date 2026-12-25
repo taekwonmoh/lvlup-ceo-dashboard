@@ -39,6 +39,7 @@
  */
 import { createHash } from 'node:crypto';
 import { assertFinance, assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { assertSettingsAccess, isOwnerActor } from './staff-access.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
@@ -480,7 +481,7 @@ export function receiptDedupeKey(input: {
 /**
  * Matches the ops-tax routes:
  *   GET  /v1/tax-rates   — read a location's active rate (staff + canSeeLocation)
- *   PUT  /v1/tax-rates   — set a location's rate            (finance + canSeeLocation)
+ *   PUT  /v1/tax-rates   — set a location's rate            (owner + finance)
  *   POST /v1/receipts    — issue a receipt                  (finance + canSeeLocation)
  */
 export function isTaxReceiptPath(method: string, parts: string[]): boolean {
@@ -677,12 +678,12 @@ function rateMilliFromBody(body: Record<string, unknown>): number {
   return normalizeRateBps(body.rateBps ?? body.rate_bps) * 10;
 }
 
-/** PUT /v1/tax-rates — set (upsert) a location's rate. Finance-scoped. */
+/** PUT /v1/tax-rates — set (upsert) a location's rate. Owners with the revenue right only. */
 async function setTaxRate(pool: SqlPool, actor: Actor, body: Record<string, unknown>): Promise<DispatchResult> {
-  assertFinance(actor);
   const locationId = String(body.locationId ?? '').trim();
   if (!isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Unknown school.');
-  if (!canSeeLocation(actor, locationId)) throw new CrmError(404, 'not_found', 'Not found.');
+  assertSettingsAccess(actor, locationId, { money: true });
+  if (!isOwnerActor(actor)) throw new CrmError(403, 'owner_only', 'Only an owner can change sales tax.');
 
   const billingSave = body.categories != null || body.ratePercent != null || body.rate_percent != null;
   const rateMilli = rateMilliFromBody(body);

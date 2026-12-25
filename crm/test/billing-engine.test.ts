@@ -134,8 +134,8 @@ test('card and bank fees differ when a school sets its own schedule', async () =
     fee,
   });
   assert.equal(combined.tuitionCents, 5000);
-  assert.equal(combined.feeCents, 155);
-  assert.equal(combined.totalCents, 5155);
+  assert.equal(combined.feeCents, 150, 'the card fee stops at 3% of the payment');
+  assert.equal(combined.totalCents, 5150);
 });
 
 test('a $249 card and a $249 bank charge use the Waunakee percents, and a decline retries once after 3 days', async () => {

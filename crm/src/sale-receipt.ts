@@ -1,5 +1,7 @@
 /**
- * The emailed receipt for a register sale or a one-off charge.
+ * The emailed receipt for a register sale or a one-off charge, and the one per-school switch
+ * every CRM receipt follows: sales, one-off charges, tuition, and refunds. Settings shows the
+ * same switch.
  *
  * It goes to the family's paying parent, through the same sender and the same switches
  * as every other receipt, and only for a school that has turned it on in
@@ -12,6 +14,8 @@ import { CrmError } from './errors.ts';
 import { loadPayer } from './family-payer.ts';
 import { applyPaymentFollowUp, paymentReceiptsEnabled, type FollowUpDeps } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
+import type { Sql } from './query.ts';
+import { recordSettingsChange } from './school-settings-read.ts';
 import { platformRoleOf } from './scope.ts';
 import type { ReceiptItem } from './transactional.ts';
 
@@ -20,6 +24,14 @@ export type ReceiptStatus = 'sent' | 'off' | 'no_email' | 'not_sent';
 export async function receiptEmailsOn(db: Queryable, locationId: string): Promise<boolean> {
   const row = (await db.query(`select email_receipts from payment_receipt_settings where location_id = $1`, [locationId])).rows[0];
   return row?.email_receipts === true;
+}
+
+export async function saveReceiptEmails(db: Queryable, locationId: string, on: boolean, by: string): Promise<void> {
+  await db.query(
+    `insert into payment_receipt_settings (location_id, email_receipts, updated_by) values ($1, $2, $3)
+     on conflict (location_id) do update set email_receipts = excluded.email_receipts, updated_by = excluded.updated_by, updated_at = now()`,
+    [locationId, on, by.slice(0, 120)],
+  );
 }
 
 export async function emailSaleReceipt(db: Queryable, followUp: FollowUpDeps | undefined, sale: {
@@ -94,11 +106,10 @@ export async function handleReceiptSettings(input: {
     if (!isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Unknown school.');
     if (!canSeeLocation(actor, locationId)) throw new CrmError(403, 'forbidden', 'That school is outside your schools.');
     if (typeof body.emailReceipts !== 'boolean') throw new CrmError(400, 'bad_setting', 'Choose on or off.');
-    await db.query(
-      `insert into payment_receipt_settings (location_id, email_receipts, updated_by) values ($1, $2, $3)
-       on conflict (location_id) do update set email_receipts = excluded.email_receipts, updated_by = excluded.updated_by, updated_at = now()`,
-      [locationId, body.emailReceipts, String(actor.email || '').slice(0, 120)],
-    );
+    const by = String(actor.email || '');
+    const before = await receiptEmailsOn(db, locationId);
+    await saveReceiptEmails(db, locationId, body.emailReceipts, by);
+    await recordSettingsChange(db as unknown as Sql, { locationId, section: 'payments', before: { receipts: before }, after: { receipts: body.emailReceipts }, by });
   }
   const on = new Set((await db.query(`select location_id from payment_receipt_settings where email_receipts`)).rows.map(row => String(row.location_id)));
   return {

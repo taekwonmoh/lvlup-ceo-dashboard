@@ -84,7 +84,7 @@ alter table billing_gateway_claims add column if not exists detail jsonb;
 comment on column billing_gateway_claims.detail is
   'Member, family, lines, tax, fee, and saved-method ids for the ledger. No card or bank number.';
 
--- Emailed receipts for register sales and one-off charges, school by school. No
+-- Emailed receipts for payments and refunds the CRM takes, school by school. No
 -- row means off, which is how the register behaves today. The Worker's own
 -- receipt and email switches still have to be on.
 create table if not exists payment_receipt_settings (
@@ -95,7 +95,7 @@ create table if not exists payment_receipt_settings (
 );
 
 comment on table payment_receipt_settings is
-  'Per school: email a receipt to the paying parent after a register sale or one-off charge. Off until turned on.';
+  'Per school: email a receipt to the paying parent after a payment or refund the CRM takes. Off until turned on.';
 
 alter table payment_receipt_settings enable row level security;
 

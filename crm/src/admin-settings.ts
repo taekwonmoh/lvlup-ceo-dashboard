@@ -34,7 +34,7 @@
  * never touch the pool. Billing controls stay off. Class-template cutoffs stay
  * at 120 minutes. Delivery and charges stay off.
  */
-import { assertStaff, type Actor } from './auth.ts';
+import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import {
   ACCESS_KEYS,
   ACCESS_LABELS,
@@ -42,16 +42,18 @@ import {
   PRESET_LABELS,
   accessFromStored,
   accessFromUnknown,
+  canEditSettings,
   dashRoleForPreset,
   firebaseRoleForPreset,
   inferPreset,
   isAccessPreset,
+  isOwnerActor,
   presetAccess,
+  staffAccessLookupEnabled,
   type AccessPreset,
   type StaffAccessMap,
 } from './staff-access.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
-import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import {
   applyAttendancePatch,
@@ -71,9 +73,10 @@ import {
   shopSettings,
 } from './gymdesk-policy.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
-import { categoryTaxableDefault, normalizeRateBps } from './tax.ts';
+import { recordSettingsChange } from './school-settings-read.ts';
+import { categoryTaxableDefault } from './tax.ts';
 
-export type AdminSettingsEnv = { ADMIN_SETTINGS_WRITE_ENABLED?: string };
+export type AdminSettingsEnv = { ADMIN_SETTINGS_WRITE_ENABLED?: string; STAFF_ACCESS_LOOKUP_ENABLED?: string };
 
 /** Admin-settings WRITES are on only for the exact string '1'. */
 export function adminSettingsWriteEnabled(env: AdminSettingsEnv | undefined): boolean {
@@ -193,15 +196,11 @@ function cleanHomeSchool(value: unknown, schools: string[]): string | null {
 // Access helpers.
 // ===========================================================================
 
-/** The settings console is admin-only — reads included. A saved settings switch counts. */
+/** The settings console needs the settings right — reads included. */
 function requireAdmin(actor: Actor | null): Actor {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
-  if (actor.access) {
-    if (actor.access.settings !== true) throw new CrmError(403, 'forbidden', 'Settings access required.');
-    return actor;
-  }
-  if (actor.role !== 'admin') throw new CrmError(403, 'forbidden', 'Only an admin can manage settings.');
+  if (!canEditSettings(actor)) throw new CrmError(403, 'forbidden', 'Settings access required.');
   return actor;
 }
 
@@ -251,7 +250,7 @@ function staffView(row: StaffRow) {
 }
 
 function presetMenu() {
-  return PRESET_IDS.map(code => ({ code, label: PRESET_LABELS[code] }));
+  return PRESET_IDS.map(code => ({ code, label: PRESET_LABELS[code], access: presetAccess(code) }));
 }
 
 function accessMenu() {
@@ -270,7 +269,7 @@ const STAFF_SELECT =
 
 /** GET /v1/admin/staff — admin-only list of staff logins + their switches. */
 export async function listStaff(pool: SqlPool, actor: Actor | null, env?: AdminSettingsEnv): Promise<DispatchResult> {
-  requireAdmin(actor);
+  const staff = requireAdmin(actor);
   const writeEnabled = adminSettingsWriteEnabled(env);
   const r = await pool.query(
     `${STAFF_SELECT}
@@ -280,15 +279,84 @@ export async function listStaff(pool: SqlPool, actor: Actor | null, env?: AdminS
   return {
     status: 200,
     body: {
-      staff: (r.rows as StaffRow[]).map(staffView),
+      staff: (r.rows as StaffRow[])
+        .filter(row => isOwnerActor(staff) || (!isOwnerLogin(row) && schoolsOf(row).some(id => canSeeLocation(staff, id))))
+        .map(row => ({ ...staffView(row), canEdit: writeEnabled && !staffEditBlock(staff, row) })),
       dashRoles: Array.from(DASH_ROLES).map(code => ({ code, label: DASH_ROLE_LABEL[code] })),
       presets: presetMenu(),
       accessKeys: accessMenu(),
-      schools: LOCATION_IDS.slice(),
+      schools: LOCATION_IDS.filter(id => canSeeLocation(staff, id)),
+      canGrant: isOwnerActor(staff) ? ACCESS_KEYS.slice() : ACCESS_KEYS.filter(key => staff.access?.[key] === true),
+      canAddOwner: isOwnerActor(staff),
       readOnly: !writeEnabled,
       writeEnabled,
+      // Off, the Worker never reads this list: the claim on the person's sign-in decides.
+      switchesEnforced: staffAccessLookupEnabled(env),
       live: false,
     },
+  };
+}
+
+function schoolsOf(row: StaffRow): string[] {
+  return Array.isArray(row.schools) ? row.schools.filter(Boolean).map(String) : [];
+}
+
+/** Owner in either column. One of these is what makes a login see every school. */
+function isOwnerLogin(row: StaffRow): boolean {
+  return row.firebase_role === 'admin' || row.dash_role === 'admin' || accessFromStored(row).preset === 'owner';
+}
+
+/** An owner who can open Settings for every school. The CRM always keeps one. */
+function runsEverySchool(row: StaffRow): boolean {
+  return row.active !== false && schoolsOf(row).length === 0
+    && (row.firebase_role === 'admin' || accessFromStored(row).preset === 'owner')
+    && accessFromStored(row).access.settings;
+}
+
+/**
+ * Why this login may not have, or be given, that row. Null when it may. An owner may
+ * do anything; everyone else stays inside their own switches and schools.
+ */
+function staffEditBlock(actor: Actor, row: StaffRow): CrmError | null {
+  if (isOwnerActor(actor)) return null;
+  if (isOwnerLogin(row)) return new CrmError(403, 'owner_only', 'Only an owner can add or change an owner.');
+  const access = accessFromStored(row).access;
+  const extra = ACCESS_KEYS.find(key => access[key] && actor.access?.[key] !== true);
+  if (extra) return new CrmError(403, 'more_access', `${ACCESS_LABELS[extra].label} is not on your own login, so you cannot give it or change someone who has it.`);
+  const schools = schoolsOf(row);
+  if (!schools.length) return new CrmError(403, 'school_required', 'Pick at least one of your schools for this person.');
+  if (schools.some(id => !canSeeLocation(actor, id))) return new CrmError(403, 'other_school', 'This person works at a school that is not on your login.');
+  return null;
+}
+
+function assertStaffEdit(actor: Actor, row: StaffRow): void {
+  const block = staffEditBlock(actor, row);
+  if (block) throw block;
+}
+
+/** One staff change at a time, so two owners cannot remove each other in the same moment. */
+async function lockStaffLogins(client: Sql): Promise<boolean> {
+  await client.query(`select pg_advisory_xact_lock(hashtext('staff_logins'))`);
+  return hasOwner(client);
+}
+
+async function hasOwner(client: Sql): Promise<boolean> {
+  const r = await client.query(`${STAFF_SELECT} group by s.id`);
+  return (r.rows as StaffRow[]).some(runsEverySchool);
+}
+
+/** What a history line shows about a login. */
+function loginFacts(row: StaffRow): Record<string, unknown> {
+  const view = staffView(row);
+  return {
+    name: view.name,
+    active: view.active,
+    preset: view.preset,
+    role: view.firebaseRole,
+    dashRole: view.dashRole,
+    homeSchool: view.homeSchool,
+    schools: view.schools.slice().sort(),
+    ...Object.fromEntries(ACCESS_KEYS.map(key => [ACCESS_LABELS[key].label, view.access[key]])),
   };
 }
 
@@ -371,7 +439,7 @@ export async function createStaff(
   input: CreateStaffInput,
   env: AdminSettingsEnv,
 ): Promise<DispatchResult> {
-  requireAdmin(actor);
+  const editor = requireAdmin(actor);
   if (!adminSettingsWriteEnabled(env)) return disabledResult();
 
   const email = cleanEmail(input.email);
@@ -384,6 +452,7 @@ export async function createStaff(
 
   try {
     return await withTx(pool, async (client) => {
+      await lockStaffLogins(client);
       const r = await client.query(
         `insert into staff_users (email, name, firebase_role, dash_role, can_finance, active, home_location_id,
             ${ACCESS_COLUMNS.join(', ')})
@@ -394,6 +463,9 @@ export async function createStaff(
       const staffId = String((r.rows[0] as { id: string }).id);
       await writeGrants(client, staffId, schools);
       const row = await loadStaff(client, staffId);
+      // Checked on the saved row, so what is judged is exactly what was written.
+      assertStaffEdit(editor, row);
+      await recordSettingsChange(client, { locationId: null, section: 'staff', subject: email, before: {}, after: loginFacts(row), by: editor.email });
       return { status: 201, body: { staff: staffView(row), charged: false, live: false } };
     });
   } catch (err) {
@@ -421,12 +493,14 @@ export async function updateStaff(
   input: UpdateStaffInput,
   env: AdminSettingsEnv,
 ): Promise<DispatchResult> {
-  requireAdmin(actor);
+  const editor = requireAdmin(actor);
   if (!adminSettingsWriteEnabled(env)) return disabledResult();
 
   try {
     return await withTx(pool, async (client) => {
+      const hadOwner = await lockStaffLogins(client);
       const existing = await loadStaff(client, staffId);
+      assertStaffEdit(editor, existing);
 
       const name = input.name === undefined ? (existing.name ?? null) : cleanName(input.name, false);
       const stored = accessFromStored(existing);
@@ -465,6 +539,19 @@ export async function updateStaff(
       if (input.schools !== undefined) await writeGrants(client, String(existing.id), schools);
 
       const row = await loadStaff(client, String(existing.id));
+      assertStaffEdit(editor, row);
+      const before = loginFacts(existing);
+      const after = loginFacts(row);
+      if (String(existing.email).toLowerCase() === editor.email.toLowerCase()) {
+        const own = ({ name: _name, homeSchool: _home, ...rest }: Record<string, unknown>) => JSON.stringify(rest);
+        if (own(before) !== own(after)) {
+          throw new CrmError(403, 'own_access', 'You cannot change your own access. Ask another owner.');
+        }
+      }
+      if (hadOwner && !await hasOwner(client)) {
+        throw new CrmError(409, 'last_owner', 'This is the last owner who can open Settings for every school. Make someone else an owner first.');
+      }
+      await recordSettingsChange(client, { locationId: null, section: 'staff', subject: String(existing.email), before, after, by: editor.email });
       return { status: 200, body: { staff: staffView(row), charged: false, live: false } };
     });
   } catch (err) {
@@ -482,12 +569,9 @@ export async function deactivateStaff(
   staffId: string,
   env: AdminSettingsEnv,
 ): Promise<DispatchResult> {
-  requireAdmin(actor);
-  if (!adminSettingsWriteEnabled(env)) return disabledResult();
-  const existing = await loadStaff(pool, staffId);
-  await pool.query(`update staff_users set active = false where id = $1`, [existing.id]);
-  const row = await loadStaff(pool, String(existing.id));
-  return { status: 200, body: { staff: staffView(row), deactivated: true, charged: false, live: false } };
+  const res = await updateStaff(pool, actor, staffId, { active: false }, env);
+  if (res.status !== 200) return res;
+  return { status: 200, body: { ...res.body as Record<string, unknown>, deactivated: true } };
 }
 
 // ===========================================================================
@@ -514,14 +598,14 @@ function locationView(row: LocationRow) {
 
 /** GET /v1/admin/locations — admin-only list of the canonical six. */
 export async function listLocations(pool: SqlPool, actor: Actor | null): Promise<DispatchResult> {
-  requireAdmin(actor);
+  const staff = requireAdmin(actor);
   const r = await pool.query(
     `select id, brand, name, active, timezone from locations order by brand, name`,
   );
   return {
     status: 200,
     body: {
-      locations: (r.rows as LocationRow[]).map(locationView),
+      locations: (r.rows as LocationRow[]).filter(row => canSeeLocation(staff, String(row.id))).map(locationView),
       readOnly: true,
       writeEnabled: false,
       live: false,
@@ -543,11 +627,13 @@ export async function updateLocation(
   input: UpdateLocationInput,
   env: AdminSettingsEnv,
 ): Promise<DispatchResult> {
-  requireAdmin(actor);
+  const staff = requireAdmin(actor);
   if (!adminSettingsWriteEnabled(env)) return disabledResult();
 
   const id = String(locationId ?? '').trim();
   if (!isLocationId(id)) throw new CrmError(404, 'not_found', 'Unknown school. Only the canonical schools can be edited.');
+  if (!canSeeLocation(staff, id)) throw new CrmError(403, 'forbidden', 'That school is not on this login.');
+  if (input.active !== undefined && !isOwnerActor(staff)) throw new CrmError(403, 'owner_only', 'Only an owner can open or close a school.');
 
   const r0 = await pool.query(`select id, brand, name, active, timezone from locations where id = $1`, [id]);
   if (!r0.rowCount) throw new CrmError(404, 'not_found', 'School not found.');
@@ -899,70 +985,6 @@ export async function listTaxRates(pool: SqlPool, actor: Actor | null, env: Admi
   };
 }
 
-export type UpdateTaxRateInput = {
-  rateBps?: unknown;
-  rate_bps?: unknown;
-  ratePercent?: unknown;
-  jurisdiction?: unknown;
-  effectiveOn?: unknown;
-  active?: unknown;
-};
-
-/**
- * PUT /v1/admin/tax-rates/:locationId — admin-only + gated. Upsert a school's rate
- * into the exact tax_rates columns (one row per location + effective_on, so a re-set
- * of the same date updates in place). While ADMIN_SETTINGS_WRITE_ENABLED is off this
- * returns disabled and persists NOTHING. Rate from rateBps or a percent. NEVER charges.
- */
-export async function updateTaxRate(
-  pool: SqlPool,
-  actor: Actor | null,
-  locationId: string,
-  input: UpdateTaxRateInput,
-  env: AdminSettingsEnv,
-): Promise<DispatchResult> {
-  const admin = requireAdmin(actor);
-  const id = String(locationId ?? '').trim();
-  if (!isLocationId(id)) throw new CrmError(404, 'not_found', 'Unknown school. Only the canonical schools have a tax rate.');
-  if (!adminSettingsWriteEnabled(env)) return disabledResult();
-
-  // Accept a basis-points value directly, or a percent (5.5 → 550 bps).
-  let rawBps: unknown = input.rateBps ?? input.rate_bps;
-  if (rawBps == null && input.ratePercent != null) {
-    const pct = Number(input.ratePercent);
-    if (!Number.isFinite(pct)) throw new CrmError(400, 'bad_rate', 'ratePercent must be a number.');
-    rawBps = Math.round(pct * 100);
-  }
-  const rateBps = normalizeRateBps(rawBps);
-
-  const jurisdiction = String(input.jurisdiction ?? '').trim();
-  if (!jurisdiction) throw new CrmError(400, 'jurisdiction_required', 'A jurisdiction label is required.');
-  if (jurisdiction.length > 200) throw new CrmError(400, 'jurisdiction_too_long', 'jurisdiction is too long.');
-
-  const effectiveOn = input.effectiveOn ? String(input.effectiveOn).trim() : chicagoToday();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveOn)) throw new CrmError(400, 'bad_date', 'effectiveOn must be YYYY-MM-DD.');
-  const active = input.active === false ? false : true;
-
-  let row: TaxRateRow | null = null;
-  try {
-    const r = await pool.query(
-      `insert into tax_rates (location_id, rate_bps, jurisdiction, effective_on, active, actor_email)
-       values ($1, $2, $3, $4::date, $5, $6)
-       on conflict (location_id, effective_on)
-         do update set rate_bps = excluded.rate_bps,
-                       jurisdiction = excluded.jurisdiction,
-                       active = excluded.active,
-                       actor_email = excluded.actor_email
-       returning location_id, rate_bps, jurisdiction, effective_on, active`,
-      [id, rateBps, jurisdiction, effectiveOn, active, admin.email],
-    );
-    row = r.rows[0] as TaxRateRow;
-  } catch (err) {
-    rethrowDb(err);
-  }
-  return { status: 200, body: { rate: taxRateView(id, row!), charged: false, live: false } };
-}
-
 // ===========================================================================
 // Routes.
 //   GET    /v1/admin/staff              — list staff (admin)
@@ -973,7 +995,6 @@ export async function updateTaxRate(
 //   PATCH  /v1/admin/locations/:id      — edit a location's name/active (admin + gated)
 //   GET    /v1/admin/programs           — program taxonomy + plan-catalog links (admin)
 //   GET    /v1/admin/tax-rates          — per-location sales-tax rates + taxable ref (admin)
-//   PUT    /v1/admin/tax-rates/:id       — set a school's sales-tax rate (admin + gated)
 //   GET    /v1/admin/bookings/:id       — sample booking policy (admin)
 //   PATCH  /v1/admin/bookings/:id       — gated echo, not stored
 //   GET    /v1/admin/membership/:id     — sample membership policy (admin)
@@ -1007,9 +1028,7 @@ export function isAdminSettingsPath(method: string, parts: string[]): boolean {
     return parts.length === 3 && method === 'GET';
   }
   if (kind === 'tax-rates') {
-    if (parts.length === 3) return method === 'GET';
-    if (parts.length === 4) return method === 'PUT';
-    return false;
+    return parts.length === 3 && method === 'GET';
   }
   if (kind === 'billing' && (parts[3] === 'runs' || parts[3] === 'run')) return false;
   if (kind === 'bookings' || kind === 'membership' || kind === 'attendance' || kind === 'billing' || kind === 'leads' || kind === 'shop' || kind === 'email') {
@@ -1049,7 +1068,6 @@ export async function handleAdminSettings(ctx: {
 
   if (kind === 'tax-rates') {
     if (ctx.method === 'GET') return listTaxRates(ctx.pool, ctx.actor, ctx.env);
-    if (ctx.method === 'PUT') return updateTaxRate(ctx.pool, ctx.actor, String(id), body as UpdateTaxRateInput, ctx.env);
   }
 
   if (kind === 'bookings') {

@@ -152,6 +152,8 @@ function makeMock(seed: { memberships?: Row[]; plans?: Row[]; holds?: Row[]; fre
     if (q.includes('imported_billing_schedules') || q.startsWith('update members ')) return { rows: [], rowCount: 0 };
     if (q.includes('hold-billing') || q.includes('hold-window')) return { rows: [{ n: 0 }], rowCount: 1 };
     if (q.startsWith('insert into audit_log')) return { rows: [], rowCount: 1 };
+    if (sql.includes('from school_settings')) return { rows: [], rowCount: 0 };
+
     throw new Error('unexpected SQL in membership-lifecycle test: ' + sql);
   };
 

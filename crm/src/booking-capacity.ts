@@ -43,7 +43,7 @@ import { sessionSeatCapacity } from './eligibility.ts';
 import { familyHasLocationAccess, promoteEarliestWaitlist } from './schedule-booking.ts';
 import { assertFamilyHomeSchoolClass } from './home-school.ts';
 import { waiverGate, type WaiverEnforcementEnv } from './waiver-enforcement.ts';
-import { classBookingRequiresPaymentMethod, enforceRegistration } from './registration-eligibility.ts';
+import { classBookingRules, enforceRegistration } from './registration-eligibility.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import {
   assertBookingWindow,
@@ -195,8 +195,7 @@ export async function bookClassSeat(pool: SqlPool, actor: Actor | null, body: Re
         targetKind: 'class',
         targetId: sessionId,
         overrideReason: body.overrideReason ?? body.override_reason,
-        // Pre-cutover: GymDesk still bills, and most families have no CRM card yet.
-        requirePaymentMethod: classBookingRequiresPaymentMethod(env),
+        ...classBookingRules(bookingSettings, env),
       });
 
       // Double-book guard, inside the locked transaction: a member already holding

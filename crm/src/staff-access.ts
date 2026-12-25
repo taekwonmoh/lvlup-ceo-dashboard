@@ -10,7 +10,7 @@
  * This module does not mint Firebase claims and does not call Firebase.
  */
 import type { Actor, Role } from './auth.ts';
-import { assertStaff } from './auth.ts';
+import { assertFinance, assertStaff, canSeeLocation } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { moneyRule } from './money-routes.ts';
 import { platformRoleOf, type PlatformRole } from './scope.ts';
@@ -256,6 +256,31 @@ export function assertSwitch(actor: Actor, key: AccessKey): void {
   }
 }
 
+/** Without switches, only an admin has the settings right. */
+export function canEditSettings(actor: Actor): boolean {
+  if (actor.role !== 'admin' && actor.role !== 'staff') return false;
+  return actor.access ? actor.access.settings === true : actor.role === 'admin';
+}
+
+/** An owner login: every school. A login limited to some schools carries the staff role. */
+export function isOwnerActor(actor: Actor): boolean {
+  return actor.role === 'admin' && !(actor.access && actor.locationIds.length);
+}
+
+/**
+ * The one check every settings read and write makes. `locationId` null means every
+ * school, which only an owner may touch. Money settings also need the revenue right.
+ */
+export function assertSettingsAccess(actor: Actor | null, locationId: string | null, opts: { money?: boolean } = {}): Actor {
+  if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+  if (!canEditSettings(actor)) throw new CrmError(403, 'forbidden', 'Settings access required.');
+  if (locationId ? !canSeeLocation(actor, locationId) : !isOwnerActor(actor)) {
+    throw new CrmError(403, 'forbidden', 'That school is not on this login.');
+  }
+  if (opts.money) assertFinance(actor);
+  return actor;
+}
+
 /** Daily billing, under /v1/admin/billing. Anything else there is a school's settings. */
 const DAILY_BILLING = new Set(['preview', 'attention', 'preflight', 'first-run', 'config', 'run', 'runs', 'items', 'schedules']);
 
@@ -264,7 +289,9 @@ export function capabilityForRoute(method: string, parts: string[]): AccessKey |
   if (parts[0] !== 'v1') return null;
   const head = parts[1] || '';
   if (head === 'admin' && parts[2] === 'billing' && DAILY_BILLING.has(parts[3])) return 'revenue';
-  if (head === 'admin') return 'settings';
+  // The automatic email list keeps its own check.
+  if (head === 'admin' || (head === 'settings' && parts[2] !== 'system-emails')) return 'settings';
+  if (method !== 'GET' && (head === 'tax-rates' || (head === 'households' && parts[2] === 'discount-rules'))) return 'settings';
   if (head === 'financials' || head === 'finance' || head === 'qbo' || head === 'accounting') return 'revenue';
   if (head === 'account-adjustments' || head === 'refunds') return 'billing';
   if (head === 'billing') return 'billing';

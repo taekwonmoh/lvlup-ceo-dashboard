@@ -90,16 +90,14 @@ test('growth routes stay staff-only and never send', async () => {
   assert.equal((await call('/v1/studio/growth?asOf=2026-11-27', { token: token('guardian') })).status, 403);
   const desk = await call('/v1/studio/growth?asOf=2026-11-27', { token: token('staff') });
   assert.equal(desk.status, 200);
-  assert.equal(desk.json.fees.cardShopFeeCents, 0);
-  assert.equal(desk.json.fees.beltTestFeeCents, 0);
+  assert.equal('fees' in desk.json, false);
   assert.equal(desk.json.sends, false);
   const saved = await call('/v1/studio/growth', {
     method: 'POST', token: token('staff'),
     body: { action: 'fees', schedule: { ...DEFAULT_FEE_SCHEDULE, events: true }, asOf: '2026-11-27' },
   });
-  assert.equal(saved.status, 200);
-  assert.equal(saved.json.proshopOn, false);
-  assert.equal(saved.json.cardShopFeeCents, 0);
+  // This wrote a table no charge read. Fees are per school in Settings now.
+  assert.equal(saved.status, 410);
   const note = await call('/v1/studio/growth', {
     method: 'POST', token: token('staff'),
     body: { action: 'birthday', personKey: 'riley', name: 'Riley Sample', asOf: '2026-11-27' },

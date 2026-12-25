@@ -3,19 +3,10 @@
  * DB-free and network-free (an injected in-memory pg mock that mutates its rows).
  *
  * Proves:
- *   - The route matcher accepts GET /v1/admin/tax-rates and PUT /v1/admin/tax-rates/:id
- *     only (no POST / DELETE, no write to the collection).
- *   - Every endpoint is ADMIN-ONLY: a non-admin (staff) is refused 403 on the read
- *     and the write alike; an admin is allowed.
- *   - The read returns one rate per canonical school (a school with no row ⇒ 0% /
- *     not configured) plus the read-only taxable-category reference (membership
- *     exempt, pro-shop taxable) — it never forks the engine's category map.
- *   - A write maps a percent OR basis points onto the exact tax_rates columns and
- *     upserts (insert ... on conflict (location_id, effective_on)); a non-canonical
- *     school is refused (404); a blank jurisdiction and an out-of-range rate are
- *     refused.
- *   - With ADMIN_SETTINGS_WRITE_ENABLED off the write returns disabled (503) and
- *     persists NOTHING — no insert SQL is issued at all.
+ *   - Only GET /v1/admin/tax-rates is served. The rate is saved in Settings, Payments.
+ *   - A login without the Settings right is refused 403.
+ *   - The read returns one rate per canonical school (a school with no row is 0% and
+ *     not configured) plus the read-only taxable-category reference.
  *   - NOTHING charges: no charge / gateway / invoice SQL is ever issued.
  */
 import { test } from 'node:test';
@@ -24,7 +15,6 @@ import {
   handleAdminSettings,
   isAdminSettingsPath,
   listTaxRates,
-  updateTaxRate,
 } from '../src/admin-settings.ts';
 import type { Actor } from '../src/auth.ts';
 import type { Sql, SqlPool } from '../src/query.ts';
@@ -94,7 +84,8 @@ function makeMock(seed: { rates?: Row[] } = {}) {
 
 test('isAdminSettingsPath matches the tax-rates surface only', () => {
   assert.equal(isAdminSettingsPath('GET', ['v1', 'admin', 'tax-rates']), true);
-  assert.equal(isAdminSettingsPath('PUT', ['v1', 'admin', 'tax-rates', 'waunakee']), true);
+  // Tax is saved in Settings, Payments. This list is read only.
+  assert.equal(isAdminSettingsPath('PUT', ['v1', 'admin', 'tax-rates', 'waunakee']), false);
   // No collection write, no per-school POST/DELETE, no GET of one id.
   assert.equal(isAdminSettingsPath('POST', ['v1', 'admin', 'tax-rates']), false);
   assert.equal(isAdminSettingsPath('PUT', ['v1', 'admin', 'tax-rates']), false);
@@ -144,79 +135,22 @@ test('listTaxRates surfaces the taxable reference straight from the engine', asy
 });
 
 // ===========================================================================
-// Write — gated, admin-only, upsert onto the exact columns, never charges.
-// ===========================================================================
-
-test('updateTaxRate is disabled (503) and persists nothing while the flag is off', async () => {
-  const { pool, rates, seenSql } = makeMock();
-  const res = await updateTaxRate(pool, ADMIN, 'waunakee', { ratePercent: 5.5, jurisdiction: 'WI' }, OFF);
-  assert.equal(res.status, 503);
-  assert.equal(rates.length, 0);
-  assert.equal(seenSql.some(s => /insert into tax_rates/i.test(s)), false);
-});
-
-test('updateTaxRate is admin-only even when the flag is on', async () => {
-  const { pool } = makeMock();
-  await assert.rejects(
-    () => updateTaxRate(pool, STAFF, 'waunakee', { ratePercent: 5.5, jurisdiction: 'WI' }, ON),
-    (e: unknown) => e instanceof CrmError && e.status === 403,
-  );
-});
-
-test('updateTaxRate upserts a percent onto the tax_rates columns when enabled', async () => {
-  const { pool, rates, seenSql } = makeMock();
-  const res = await updateTaxRate(pool, ADMIN, 'waunakee', { ratePercent: 5.5, jurisdiction: 'WI 5% + Dane 0.5%', effectiveOn: '2026-01-01' }, ON);
-  assert.equal(res.status, 200);
-  const body = res.body as any;
-  assert.equal(body.rate.rateBps, 550);
-  assert.equal(body.rate.ratePercent, 5.5);
-  assert.equal(body.charged, false);
-  assert.equal(rates.length, 1);
-  assert.equal(rates[0].rate_bps, 550);
-  assert.equal(rates[0].location_id, 'waunakee');
-  // A re-set of the same effective date updates in place (upsert), not a second row.
-  await updateTaxRate(pool, ADMIN, 'waunakee', { rateBps: 600, jurisdiction: 'WI 6%', effectiveOn: '2026-01-01' }, ON);
-  assert.equal(rates.length, 1);
-  assert.equal(rates[0].rate_bps, 600);
-  assert.equal(seenSql.some(s => /on conflict \(location_id, effective_on\)/i.test(s)), true);
-});
-
-test('updateTaxRate refuses a non-canonical school (404) and a bad rate / blank jurisdiction', async () => {
-  const { pool } = makeMock();
-  await assert.rejects(
-    () => updateTaxRate(pool, ADMIN, 'eastmadison', { ratePercent: 5, jurisdiction: 'WI' }, ON),
-    (e: unknown) => e instanceof CrmError && e.status === 404,
-  );
-  await assert.rejects(
-    () => updateTaxRate(pool, ADMIN, 'waunakee', { ratePercent: 5, jurisdiction: '' }, ON),
-    (e: unknown) => e instanceof CrmError && e.status === 400,
-  );
-  await assert.rejects(
-    () => updateTaxRate(pool, ADMIN, 'waunakee', { rateBps: 20000, jurisdiction: 'WI' }, ON),
-    (e: unknown) => e instanceof CrmError && e.status === 400,
-  );
-});
-
-// ===========================================================================
 // Dispatch + nothing charges.
 // ===========================================================================
 
-test('handleAdminSettings routes tax-rates GET + PUT and never issues a charge', async () => {
-  const { pool, seenSql } = makeMock();
+test('the school tax list is read only and never issues a charge', async () => {
+  const { pool, rates, seenSql } = makeMock();
   const getRes = await handleAdminSettings({
     method: 'GET', parts: ['v1', 'admin', 'tax-rates'], actor: ADMIN, body: {}, pool, env: ON,
   });
   assert.equal(getRes.status, 200);
-  const putRes = await handleAdminSettings({
-    method: 'PUT', parts: ['v1', 'admin', 'tax-rates', 'verona'], actor: ADMIN,
-    body: { ratePercent: 5, jurisdiction: 'WI' }, pool, env: ON,
-  });
-  assert.equal(putRes.status, 200);
-  // Gated-off PUT through the dispatcher is disabled and writes nothing.
-  const offRes = await handleAdminSettings({
-    method: 'PUT', parts: ['v1', 'admin', 'tax-rates', 'verona'], actor: ADMIN,
-    body: { ratePercent: 5, jurisdiction: 'WI' }, pool, env: OFF,
-  });
-  assert.equal(offRes.status, 503);
+  await assert.rejects(
+    () => handleAdminSettings({
+      method: 'PUT', parts: ['v1', 'admin', 'tax-rates', 'verona'], actor: ADMIN,
+      body: { ratePercent: 5, jurisdiction: 'WI' }, pool, env: ON,
+    }),
+    (e: unknown) => e instanceof CrmError && e.status === 404,
+  );
+  assert.equal(rates.length, 0);
   assert.equal(chargeOrGatewayMarkers(seenSql), false);
 });

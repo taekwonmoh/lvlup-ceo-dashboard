@@ -410,6 +410,7 @@
     ui.profileScreen = '';
     ui.drawer = '';
     if (SETTINGS_HASH[hash]) ui.adminTab = SETTINGS_HASH[hash];
+    if (settingsDesk()) settingsDesk().open(ui, SETTINGS_HASH[hash]);
     return true;
   }
 
@@ -572,12 +573,24 @@
     return '<a class="classic-dash" href="/?classic=1#home">Classic dashboard</a>';
   }
 
+  /** The live settings desk, or null in the preview studio. */
+  function settingsDesk() { return uiLib.dataMode() === 'live' ? window.CrmSettingsDesk || null : null; }
+  function settingsCtx() {
+    return {
+      ui: ui, esc: esc, api: uiLib.api, render: render, toast: toast, when: histWhen,
+      schools: schoolOptions(), scope: currentScope(), signedIn: liveSignedIn(), pickSchool: applyScope, importHtml: isAdminStaff() ? adminImportTab : null,
+      school: function (id) { return uiLib.school(id).name; },
+    };
+  }
+  /** Hides the way in for a login without the Settings right. The server checks it again. */
+  function canOpenSettings() { return settingsDesk() ? ui.settingsRight === true : isAdminStaff(); }
+
   function schoolBar() {
     var options = schoolOptions();
     var current = currentScope();
     if (!options.length) return '<div class="school-bar"><p>No school is assigned to this login.</p></div>';
     var classic = classicDashLink();
-    var gear = isAdminStaff()
+    var gear = canOpenSettings()
       ? '<button type="button" class="school-gear" data-act="people-view" data-view="settings" aria-label="Settings" title="Settings">' +
         '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg><span>Settings</span></button>'
       : '';
@@ -1151,7 +1164,7 @@
       { kind: 'page', tab: 'pulse', title: 'Class feedback', hint: 'How class went', hash: '#pulse' },
     ];
     if (seesMoney()) rows.push({ kind: 'page', tab: 'money', title: 'Billing run', hint: 'Who gets charged next, and what needs a decision', hash: '#billing-run', money: 'run' });
-    if (isAdminStaff()) {
+    if (canOpenSettings()) {
       rows.push({ kind: 'page', tab: 'people', title: 'Settings', hint: 'Staff access, schools, and each school’s settings', hash: '#settings', settings: true });
     }
     return rows;
@@ -1215,13 +1228,13 @@
     ui.profileScreen = '';
     ui.waiverScreen = '';
     if (item.settings) {
-      if (!isAdminStaff()) {
+      if (!canOpenSettings()) {
         toast('ok', 'Settings are for administrators.');
         return;
       }
       ui.tab = 'people';
       ui.peopleView = 'settings';
-      pullAdmin();
+      if (settingsDesk()) settingsDesk().open(ui); else pullAdmin();
       try { history.replaceState(null, '', '#settings'); } catch (err) { /* file preview */ }
       render();
       return;
@@ -5533,11 +5546,11 @@
       fin.soldBy.map(function (row) {
         return '<div class="sold-row" role="row"><span data-label="Name">' + esc(row.name) + '</span><span data-label="Memberships">' + esc(row.memberships) + '</span><span class="tabular" data-label="Amount">' + esc(uiLib.money(row.cents)) + '</span></div>';
       }).join('') + '</div>';
-    var settings = '<details class="fin-settings"' + (ui.billingSettingsOpen ? ' open' : '') + '><summary><span>Billing settings</span><span class="meta">Fees · sales tax · household discounts' + (liveDesk() ? '' : ' · QuickBooks') + ' · card campaign</span></summary>' +
+    var settings = '<details class="fin-settings"' + (ui.billingSettingsOpen ? ' open' : '') + '><summary><span>Billing settings</span><span class="meta">' + (settingsDesk() ? 'Refunds · household discounts' : 'Fees · sales tax · household discounts' + (liveDesk() ? '' : ' · QuickBooks')) + ' · card campaign</span></summary>' +
       '<div class="fin-settings-body">' +
-      (window.CrmGrowth ? window.CrmGrowth.feePanel(studioCtx()) : '') +
-      (window.CrmGrowth && window.CrmGrowth.taxPanel ? window.CrmGrowth.taxPanel(studioCtx()) : '') +
-      (window.CrmPaymentChecks ? window.CrmPaymentChecks.receiptsHtml(floorCtx()) : '') +
+      (settingsDesk() ? '<p>Sales tax, tuition fees, and receipts are in <a href="#settings-billing">Settings, Payments</a>.</p>' : '') +
+      (window.CrmGrowth && !settingsDesk() ? window.CrmGrowth.feePanel(studioCtx()) + window.CrmGrowth.taxPanel(studioCtx()) : '') +
+      (window.CrmPaymentChecks && !(settingsDesk() && canOpenSettings()) ? window.CrmPaymentChecks.receiptsHtml(floorCtx()) : '') +
       (window.CrmTransactions ? window.CrmTransactions.controlsHtml(moneyCtx()) : '') +
       (window.CrmHousehold ? window.CrmHousehold.panel(studioCtx()) : '') +
       (liveDesk() ? '' : qboCard()) +
@@ -6974,6 +6987,7 @@
       ui.actorName = res.body.name || '';
       ui.actorFirstName = res.body.firstName || '';
       ui.allowedSchools = res.body.allSchools ? null : (res.body.locationIds || []);
+      ui.settingsRight = res.body.access ? res.body.access.settings === true : res.body.allSchools === true || res.body.role === 'admin';
       render();
     });
     pullLiveToday();
@@ -7447,7 +7461,7 @@
       '<button type="button" class="hq-card" data-act="people-view" data-view="reviews">' + uiLib.icon('star') + '<span><strong>Reviews</strong><span class="meta">Asks &amp; reputation</span></span></button>' +
       '<button type="button" class="hq-card" data-act="people-view" data-view="map">' + uiLib.icon('pin') + '<span><strong>Student map</strong><span class="meta">Where students live</span></span></button>' +
       '<button type="button" class="hq-card" data-act="people-view" data-view="funnel">' + uiLib.icon('chart') + '<span><strong>Conversion funnel</strong><span class="meta">Lead → trial → member</span></span></button>' +
-      (isAdminStaff() ? '<button type="button" class="hq-card" data-act="people-view" data-view="settings">' + uiLib.icon('grid') + '<span><strong>Admin settings</strong><span class="meta">Staff, schools, settings</span></span></button>' : '') +
+      (canOpenSettings() ? '<button type="button" class="hq-card" data-act="people-view" data-view="settings">' + uiLib.icon('grid') + '<span><strong>Admin settings</strong><span class="meta">Staff, schools, settings</span></span></button>' : '') +
       '</div>';
   }
 
@@ -8291,7 +8305,7 @@
 
   function hqBackNav(active) {
     var items = [['members', 'Members'], ['pipeline', 'Pipeline'], ['ads', 'Ads'], ['social', 'Social'], ['audience', 'Messages'], ['reviews', 'Reviews']];
-    if (isAdminStaff()) items.push(['settings', 'Settings']);
+    if (canOpenSettings()) items.push(['settings', 'Settings']);
     return '<div class="chips hq-subnav" aria-label="HQ surfaces">' + items.map(function (it) {
       var on = it[0] === active;
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="people-view" data-view="' + it[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(it[1]) + '</button>';
@@ -8785,32 +8799,8 @@
     var lib = window.CrmGymdeskSettings;
     if (!lib) return null;
     if (!ui.policyDrafts) ui.policyDrafts = {};
-    if (uiLib.dataMode() === 'live' && uiLib.token()) loadGymdeskSettingsLive(school);
     if (!ui.policyDrafts[school]) ui.policyDrafts[school] = lib.canonical(school);
     return ui.policyDrafts[school];
-  }
-
-  // Load this school's saved settings once (GET /v1/gymdesk-settings). Reads need no
-  // gate, so saved settings show even while writes are gated off. The stored object is
-  // the canonical 7-category shape, so it merges cleanly over the defaults.
-  function loadGymdeskSettingsLive(school) {
-    if (!ui.policyServerLoaded) ui.policyServerLoaded = {};
-    if (ui.policyServerLoaded[school]) return;
-    ui.policyServerLoaded[school] = true;
-    uiLib.api('/v1/gymdesk-settings?locationId=' + encodeURIComponent(school)).then(function (res) {
-      ui.policySettingsEnabled = !!(res.ok && res.body && res.body.enabled);
-      if (res.ok && res.body) {
-        ui.policyMeta = ui.policyMeta || {};
-        ui.policyMeta[school] = { updatedBy: res.body.updatedBy || null, updatedAt: res.body.updatedAt || null };
-      }
-      if (res.ok && res.body && res.body.settings) {
-        var lib = window.CrmGymdeskSettings;
-        var base = lib ? lib.canonical(school) : {};
-        ui.policyDrafts = ui.policyDrafts || {};
-        ui.policyDrafts[school] = Object.assign({}, base, res.body.settings);
-      }
-      render();
-    });
   }
 
   function adminSchoolList() {
@@ -8852,19 +8842,9 @@
       schools: adminSchoolList(),
       draft: state[view.draft],
       notices: state.membership && state.membership.notices,
-      writeEnabled: panel === 'bookings' && uiLib.dataMode() === 'live' && !!uiLib.token(),
       omitChips: true,
     };
-    return policyAuditLine(id) + lib[view.html](opts);
-  }
-
-  // "Last saved by X" accountability line for the settings console (from GET
-  // /v1/gymdesk-settings updatedBy/updatedAt). Shown only in live mode once loaded.
-  function policyAuditLine(id) {
-    var meta = ui.policyMeta && ui.policyMeta[id];
-    if (!meta || !meta.updatedBy) return '';
-    var when = meta.updatedAt ? new Date(meta.updatedAt).toLocaleDateString() : '';
-    return '<p class="meta gd-audit">Last saved by ' + esc(meta.updatedBy) + (when ? ' · ' + esc(when) : '') + '</p>';
+    return lib[view.html](opts);
   }
 
   // GymDesk roster migration importer (Admin → GymDesk import). Paste a GymDesk export
@@ -8881,17 +8861,16 @@
         (pv.ranks ? totTile('Belt history', pv.ranks) : '') + (pv.attendance ? totTile('Attendance', pv.attendance) : '') + (pv.notes ? totTile('Notes', pv.notes) : '') + (pv.products ? totTile('Products', pv.products) : '') + '</div>'
       : '';
     return '<h2>Import from GymDesk</h2>' +
-      '<p class="lede">Paste a GymDesk export — a roster (families + members) and/or the class schedule. A dry run previews exactly what would be created or updated before anything is written. Re-running updates records instead of duplicating them.</p>' +
+      (live ? '<p class="lede">Paste a GymDesk export to see what is new and what would change.</p>' : '<p class="lede">Paste a GymDesk export — a roster (families + members) and/or the class schedule. A dry run previews exactly what would be created or updated before anything is written. Re-running updates records instead of duplicating them.</p>') +
       '<div class="card">' +
-      '<label>Export JSON<textarea id="gd-import" rows="10" placeholder="' + esc(GD_IMPORT_SAMPLE) + '">' + esc(ui.gdImportText) + '</textarea></label>' +
-      '<div class="pipe-actions"><button type="button" class="big" data-act="gd-sample">Load sample</button>' +
-      '<button type="button" class="big primary" data-act="gd-preview"' + (ui.gdImportBusy ? ' disabled' : '') + '>' + (ui.gdImportBusy ? 'Checking…' : 'Preview roster (dry run)') + '</button>' +
-      '<button type="button" class="big" data-act="gd-preview-classes"' + (ui.gdImportBusy ? ' disabled' : '') + '>Preview classes (dry run)</button>' +
-      '<button type="button" class="big" data-act="gd-preview-history"' + (ui.gdImportBusy ? ' disabled' : '') + '>Preview history (dry run)</button></div>' +
+      '<label>Export JSON<textarea id="gd-import" rows="10" placeholder="' + (live ? '' : esc(GD_IMPORT_SAMPLE)) + '">' + esc(ui.gdImportText) + '</textarea></label>' +
+      '<div class="pipe-actions">' + (live ? '' : '<button type="button" class="big" data-act="gd-sample">Load sample</button>') +
+      '<button type="button" class="big primary" data-act="gd-preview"' + (ui.gdImportBusy ? ' disabled' : '') + '>' + (ui.gdImportBusy ? 'Checking…' : (live ? 'Check families and members' : 'Preview roster (dry run)')) + '</button>' +
+      '<button type="button" class="big" data-act="gd-preview-classes"' + (ui.gdImportBusy ? ' disabled' : '') + '>' + (live ? 'Check classes' : 'Preview classes (dry run)') + '</button>' +
+      '<button type="button" class="big" data-act="gd-preview-history"' + (ui.gdImportBusy ? ' disabled' : '') + '>' + (live ? 'Check history' : 'Preview history (dry run)') + '</button></div>' +
       (ui.gdImportError ? '<p class="note">' + esc(ui.gdImportError) + '</p>' : '') +
       previewHtml +
-      '<p class="meta">' + (live ? 'Dry run reads your live data and writes nothing.' : 'Connect live data to preview against your real roster.') + '</p>' +
-      '<p class="meta">Importing is gated off (<code>GYMDESK_IMPORT_ENABLED=0</code>). While off, even a real import writes nothing.</p>' +
+      '<p class="meta">' + (live ? 'This compares the file with who is already here. It writes nothing. The import itself is not run from this page.' : 'Connect live data to preview against your real roster.') + '</p>' +
       '</div>';
   }
   function gdImportPreviewRun() {
@@ -8904,7 +8883,7 @@
     parsed.dryRun = true;
     uiLib.api('/v1/import/gymdesk', { method: 'POST', body: parsed }).then(function (res) {
       ui.gdImportBusy = false;
-      if (res.ok && res.body && res.body.preview) { ui.gdImportPreview = res.body; toast('ok', 'Dry run complete. Nothing was written.'); }
+      if (res.ok && res.body && res.body.preview) { ui.gdImportPreview = res.body; toast('ok', 'Checked. Nothing was written.'); }
       else ui.gdImportError = (res.body && res.body.error && res.body.error.message) || 'Could not preview the import.';
       render();
     });
@@ -8919,7 +8898,7 @@
     parsed.dryRun = true;
     uiLib.api('/v1/import/gymdesk/classes', { method: 'POST', body: parsed }).then(function (res) {
       ui.gdImportBusy = false;
-      if (res.ok && res.body && res.body.preview) { ui.gdImportPreview = res.body; toast('ok', 'Class dry run complete. Nothing was written.'); }
+      if (res.ok && res.body && res.body.preview) { ui.gdImportPreview = res.body; toast('ok', 'Classes checked. Nothing was written.'); }
       else ui.gdImportError = (res.body && res.body.error && res.body.error.message) || 'Could not preview the class import.';
       render();
     });
@@ -8934,7 +8913,7 @@
     parsed.dryRun = true;
     uiLib.api('/v1/import/gymdesk/history', { method: 'POST', body: parsed }).then(function (res) {
       ui.gdImportBusy = false;
-      if (res.ok && res.body && res.body.preview) { ui.gdImportPreview = res.body; toast('ok', 'History dry run complete. Nothing was written.'); }
+      if (res.ok && res.body && res.body.preview) { ui.gdImportPreview = res.body; toast('ok', 'History checked. Nothing was written.'); }
       else ui.gdImportError = (res.body && res.body.error && res.body.error.message) || 'Could not preview the history import.';
       render();
     });
@@ -9062,6 +9041,7 @@
   }
 
   function adminSettingsView() {
+    if (settingsDesk()) return settingsDesk().page(settingsCtx());
     if (!isAdminStaff()) {
       return hqBackNav('members') + '<h1>Admin · Settings</h1><p class="lede">This console is for administrators only.</p>';
     }
@@ -9514,7 +9494,7 @@
     // HQ surfaces — intercept navigation to our views so we can refresh live data.
     if (act === 'people-view') {
       var pv = el.getAttribute('data-view') || 'members';
-      if (pv === 'legacy' || pv === 'pipeline' || pv === 'ads' || pv === 'social' || pv === 'audience' || pv === 'reviews' || (pv === 'settings' && isAdminStaff())) {
+      if (pv === 'legacy' || pv === 'pipeline' || pv === 'ads' || pv === 'social' || pv === 'audience' || pv === 'reviews' || (pv === 'settings' && canOpenSettings())) {
         ui.tab = 'people';
         ui.peopleView = pv;
         ui.hqDetail = '';
@@ -9529,7 +9509,7 @@
           try { history.replaceState(null, '', '#legacy'); } catch (err) { /* file preview */ }
         }
         else if (pv === 'settings') {
-          pullAdmin();
+          if (settingsDesk()) settingsDesk().open(ui); else pullAdmin();
           try { history.replaceState(null, '', '#settings'); } catch (err) { /* file preview */ }
         }
         else if (pv === 'audience') {
@@ -9590,23 +9570,6 @@
       return;
     }
     if (act === 'gd-save') {
-      var saveSchool = ui.adminSchool || 'waunakee';
-      if (uiLib.dataMode() === 'live' && uiLib.token()) {
-        var draft = policyState(saveSchool);
-        uiLib.api('/v1/gymdesk-settings', { method: 'PUT', body: { locationId: saveSchool, settings: draft } }).then(function (res) {
-          if (res.offline) { toast('bad', 'The sandbox API is offline. Nothing was saved.'); return; }
-          if (!res.ok) { toast('bad', (res.body && res.body.error && res.body.error.message) || 'Settings could not be saved.'); return; }
-          if (res.body && res.body.persisted && res.body.updatedBy) {
-            ui.policyMeta = ui.policyMeta || {};
-            ui.policyMeta[saveSchool] = { updatedBy: res.body.updatedBy, updatedAt: new Date().toISOString() };
-            render();
-          }
-          toast('ok', res.body && res.body.persisted
-            ? 'Settings saved. Nothing was charged.'
-            : 'Settings editing is gated off (GYMDESK_SETTINGS_ENABLED=0). Validated but not saved.');
-        });
-        return;
-      }
       toast('ok', 'Writes are off. Nothing was saved, sent, or charged.');
       return;
     }
@@ -9812,6 +9775,7 @@
       },
     })) return;
     if (center() && center().handle(act, el, centerCtx())) return;
+    if (settingsDesk() && settingsDesk().handle(act, el, settingsCtx())) return;
     if (act === 'msg-send-cancel') { captureMsgDraft(); ui.msgReview = null; ui.holdScroll = true; render(); return; }
     if (act === 'thread-open') { openThread(el.getAttribute('data-id')); return; }
     if (act === 'thread-close') { ui.thread = null; ui.draft = ''; pullThreads(); render(); return; }
@@ -11657,6 +11621,7 @@
       if (planBox) { planBox.focus(); try { planBox.setSelectionRange(planBox.value.length, planBox.value.length); } catch (e) { /* number input */ } }
       return;
     }
+    if (settingsDesk() && settingsDesk().change(event.target, settingsCtx(), false)) return;
     if (event.target.id === 'gd-import') ui.gdImportText = event.target.value;
     if (event.target.getAttribute && event.target.getAttribute('data-act') === 'mp-field') {
       var mpEdit = mpForm(event.target.getAttribute('data-key'));
@@ -11842,6 +11807,7 @@
   }
   document.getElementById('app').addEventListener('change', function (event) {
     if (event.target.id && String(event.target.id).indexOf('hold-') === 0) { paintHoldPreview(); return; }
+    if (settingsDesk() && settingsDesk().change(event.target, settingsCtx(), true)) return;
     if (event.target.classList && event.target.classList.contains('gd-choice') && event.target.getAttribute('data-key') === 'cancelNoticeUnit') {
       var unitLib = window.CrmGymdeskSettings;
       var unitState = unitLib ? policyState(ui.adminSchool || 'waunakee') : null;

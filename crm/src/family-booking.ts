@@ -35,7 +35,7 @@ import type { Actor } from './auth.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { holdBlocksVisit, membershipFrozenOn } from './hold-gate.ts';
-import { classBookingRequiresPaymentMethod, getRegistrationEligibility, registrationBlockMessage } from './registration-eligibility.ts';
+import { classBookingRules, getRegistrationEligibility, registrationBlockMessage } from './registration-eligibility.ts';
 import { assertUuid, rethrowDb, type Sql, type SqlPool } from './query.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
 import { familyHasLocationAccess } from './schedule-booking.ts';
@@ -290,6 +290,7 @@ async function previewClassSeats(
   let waitlistCount = Number(waitRow.rows[0]?.n || 0);
   const capacity = sessionSeatCapacity(Number(session.capacity));
   const waitlistCapacity = Number(session.waitlist_capacity);
+  const rules = classBookingRules(await loadSchoolBookingSettings(db, school), env);
 
   const outcomes: ClassMemberOutcome[] = [];
   for (const member of members) {
@@ -318,7 +319,7 @@ async function previewClassSeats(
     }
     const gate = await getRegistrationEligibility(db, member.id, {
       locationId: school,
-      requirePaymentMethod: classBookingRequiresPaymentMethod(env),
+      ...rules,
     });
     if (!gate.allowed) {
       outcomes.push({ memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: registrationBlockMessage(gate.reasons).message, charged: false });
@@ -1049,6 +1050,8 @@ export async function getFamilySessionRoster(
   const bookedCount = attendees.filter(item => item.status === 'booked' || item.status === 'checked_in').length;
   const waitlistCount = attendees.filter(item => item.status === 'waitlisted').length;
   const capacity = Number(row.capacity || 0);
+  // Counts stay. A school that hides who booked shows a family only its own children.
+  const namesHidden = !staff && !(await loadSchoolBookingSettings(pool, locationId)).membersSeeWhoBooked;
   return {
     sessionId: String(row.id),
     title: String(row.title || ''),
@@ -1059,7 +1062,8 @@ export async function getFamilySessionRoster(
     bookedCount,
     spotsLeft: Math.max(0, capacity - bookedCount),
     waitlistCount,
-    attendees,
+    namesHidden,
+    attendees: namesHidden ? attendees.filter(item => item.isOwnFamily) : attendees,
   };
 }
 
@@ -1099,7 +1103,9 @@ function familyEventVisibleToHousehold(
 /**
  * Privacy-safe event roster for a signed-in family. Families see published events
  * their household can already open on GET /v1/family/events, with First L. names
- * and no ids. Staff and admin may read any event and see full names.
+ * and no ids. A school that hides who booked hides its events' names and its own
+ * students' names. An event with no school follows the viewing family's school.
+ * Staff and admin may read any event and see full names.
  */
 export async function getFamilyEventRoster(
   pool: SqlPool,
@@ -1121,10 +1127,11 @@ export async function getFamilyEventRoster(
   const staff = isStaffRosterActor(caller);
   const today = chicagoToday(now);
 
+  let household: FamilyMember[] = [];
   let ownIds = new Set<string>();
   let ownFamilies = new Set<string>();
   if (!staff) {
-    const household = await loadHouseholdMembers(pool, caller);
+    household = await loadHouseholdMembers(pool, caller);
     ownIds = new Set(household.map(member => member.id));
     ownFamilies = new Set(household.map(member => member.familyId).filter((id): id is string => Boolean(id)));
     if (!familyPortalEventRow(row, today)) {
@@ -1136,6 +1143,14 @@ export async function getFamilyEventRoster(
   }
 
   const records = await loadEventRosterRecords(pool, eventId);
+  const eventSchools = row.location_id ? [String(row.location_id)] : household.map(member => member.locationId);
+  const hiding = new Set<string>();
+  if (!staff) {
+    for (const school of new Set([...eventSchools, ...records.map(record => record.home_location_id || '')])) {
+      if (school && !(await loadSchoolBookingSettings(pool, school)).membersSeeWhoBooked) hiding.add(school);
+    }
+  }
+  const namesHidden = eventSchools.some(school => hiding.has(school));
   const attendees: Array<FamilyEventRosterAttendee | StaffFamilyEventRosterAttendee> = [];
   for (const record of records) {
     if (!staff && record.status === 'cancelled') continue;
@@ -1153,6 +1168,7 @@ export async function getFamilyEventRoster(
         home_location_id: record.home_location_id,
       });
     } else {
+      if (!own && (namesHidden || hiding.has(record.home_location_id || ''))) continue;
       const displayName = record.kind === 'member'
         ? familyRosterDisplayName(record.firstName, record.lastName)
         : familyLeadDisplayName(record);
@@ -1180,6 +1196,7 @@ export async function getFamilyEventRoster(
     locationId,
     all_schools: eventIsAllSchools(row),
     allSchools: eventIsAllSchools(row),
+    namesHidden,
     attendees,
   };
 }

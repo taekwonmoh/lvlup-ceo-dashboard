@@ -177,8 +177,8 @@
     if (!signedInKey(ctx)) return '';
     loadReceipts(ctx);
     if (!receipts.rows.length) return '';
-    return '<section class="fee-panel"><h2>Register receipts by email</h2>' +
-      '<p class="lede">When this is on, the paying parent gets an emailed receipt after a register sale or a one-time charge.</p>' +
+    return '<section class="fee-panel"><h2>Receipts by email</h2>' +
+      '<p class="lede">When this is on, the paying parent gets an emailed receipt after each payment and refund.</p>' +
       (receipts.emailOn ? '' : '<p class="note">Receipt emails are off for every school right now, so nothing is sent yet.</p>') + '<div class="fee-matrix">' +
       receipts.rows.map(function (row) {
         return '<div class="fee-row"><strong>' + esc(schoolName(row.locationId)) + '</strong>' +

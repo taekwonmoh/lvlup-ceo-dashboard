@@ -60,6 +60,7 @@ import {
   type HoldPreview,
 } from './hold-proration.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
+import { assertHoldLimits } from './school-settings-read.ts';
 
 // ===========================================================================
 // Flag — WRITES gated OFF by default. READS need no flag.
@@ -638,6 +639,7 @@ export async function freezeMembership(
   const clash = existing.find(f => f.status === 'active'
     && rangesOverlap(startOn, endOn, dateText(f.start_on) || startOn, f.indefinite || f.end_on == null ? null : dateText(f.end_on)));
   if (clash) throw new CrmError(409, 'hold_overlap', 'That membership already has a hold in this window.');
+  await assertHoldLimits(pool, { membershipId: membership.id, locationId: membership.location_id, startOn, endOn });
 
   const holdReason = holdReasonFor(reason || 'other');
   let freeze: FreezeRow;
@@ -775,6 +777,16 @@ async function endActiveFreeze(
   if (mode === 'ended' && resumeOn > today) {
     // resumeOn is the first day back.
     const scheduledEnd = resumeOn <= freezeStart ? freezeStart : addDays(resumeOn, -1);
+    const oldEnd = dateText(target.end_on);
+    if (oldEnd && scheduledEnd > oldEnd) {
+      await assertHoldLimits(pool, {
+        membershipId: membership.id,
+        locationId: membership.location_id,
+        startOn: freezeStart,
+        endOn: scheduledEnd,
+        exceptHoldId: target.hold_id ? String(target.hold_id) : null,
+      });
+    }
     let updated: FreezeRow;
     try {
       updated = await withTx(pool, async (client: Sql) => {
@@ -963,6 +975,15 @@ export async function patchFreeze(
   const clash = rows.find(row => row.status === 'active' && String(row.id) !== freezeId
     && rangesOverlap(startOn, endOn, dateText(row.start_on) || startOn, row.indefinite || row.end_on == null ? null : dateText(row.end_on)));
   if (clash) throw new CrmError(409, 'hold_overlap', 'That membership already has a hold in this window.');
+  if (endOn !== dateText(target.end_on)) {
+    await assertHoldLimits(pool, {
+      membershipId: membership.id,
+      locationId: membership.location_id,
+      startOn,
+      endOn,
+      exceptHoldId: target.hold_id ? String(target.hold_id) : null,
+    });
+  }
   const reason = input.reason === undefined ? (target.reason || '') : cleanReason(input.reason, false);
   const billingMode = input.billingMode === undefined ? normalizeBillingMode(target.billing_mode) : normalizeBillingMode(String(input.billingMode));
   const holdFeeCents = input.holdFeeCents === undefined ? moneyOf(target.hold_fee_cents) : holdFeeCentsOf(input.holdFeeCents);
@@ -1078,14 +1099,29 @@ async function savePipelineHold(client: Sql, membershipId: string, locationId: s
   actorEmail: string | null; reason?: string | null; resumeOn?: string | null; today: string;
 }): Promise<string> {
   const reason = input.reason || null;
-  const open = (await client.query(
+  // Rows whose last day has passed are finished holds, not the one being changed.
+  const rows = (await client.query(
     `select f.id::text as id, f.hold_id::text as hold_id, f.start_on::text as start_on
-       from membership_freezes f where f.membership_id = $1 and f.status = 'active' order by f.start_on limit 1`,
-    [membershipId],
-  )).rows[0];
+       from membership_freezes f
+      where f.membership_id = $1 and f.status = 'active' and (f.end_on is null or f.end_on >= $2::date or not f.auto_resume)
+      order by f.start_on, f.created_at`,
+    [membershipId, input.today],
+  )).rows;
+  const open = rows[0];
+  // Older edits left extra rows beside the hold they are on. They are the same hold, so they are voided.
+  const extra = rows.slice(1).filter(row => String(row.start_on) <= input.today);
+  if (extra.length) {
+    await client.query(`update holds set status = 'denied', end_on = start_on where id = any($1::uuid[])`, [extra.map(row => row.hold_id).filter(Boolean)]);
+    await client.query(
+      `update membership_freezes set status = 'cancelled', updated_at = now(), updated_by = $2 where id = any($1::uuid[])`,
+      [extra.map(row => row.id), input.actorEmail],
+    );
+  }
   const startOn = open && String(open.start_on) < input.today ? String(open.start_on) : input.today;
   const last = input.resumeOn ? addDays(input.resumeOn, -1) : null;
   const endOn = last && last < startOn ? startOn : last;
+  // The longest hold is counted from the day it began, and the hold being changed is not counted against itself.
+  await assertHoldLimits(client, { membershipId, locationId, startOn, endOn, exceptHoldId: open?.hold_id ? String(open.hold_id) : null });
   const values = [startOn, endOn, holdReasonFor(input.reason || 'other'), reason];
   let holdId = open?.hold_id ? String(open.hold_id) : '';
   if (holdId) {

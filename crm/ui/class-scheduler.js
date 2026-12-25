@@ -1238,8 +1238,6 @@ function accessOk(person, row) {
       field('Fee', '<select id="sch-fee"><option value="free"' + (draft.feeMode !== 'charge_everyone' ? ' selected' : '') + '>Free booking</option><option value="charge_everyone"' + (draft.feeMode === 'charge_everyone' ? ' selected' : '') + '>Charge everyone</option></select>') +
       field('Price, dollars', '<input id="sch-price" inputmode="decimal" value="' + esc(((draft.priceCents || 0) / 100).toFixed(2)) + '">') +
       field('Drop-in, dollars', '<input id="sch-drop" inputmode="decimal" placeholder="No drop-in" value="' + esc(draft.dropInCents == null ? '' : (draft.dropInCents / 100).toFixed(2)) + '">') +
-      field('Booking opens, hours before', '<input id="sch-open" inputmode="numeric" value="' + esc(draft.bookOpenHours == null ? 168 : draft.bookOpenHours) + '">') +
-      field('Booking closes, minutes before start', '<input id="sch-close" inputmode="numeric" value="' + esc(draft.bookCloseMin || 0) + '">') +
       field('Cancel cutoff, minutes before start', '<input id="sch-cancel" inputmode="numeric" value="' + esc(draft.cancelCutoffMin == null ? 120 : draft.cancelCutoffMin) + '">') +
       field('Kind', '<select id="sch-kind"><option value="class">Class</option><option value="private"' + (draft.kind === 'private' ? ' selected' : '') + '>Private</option><option value="belt_test"' + (draft.kind === 'belt_test' ? ' selected' : '') + '>Belt test</option><option value="seminar"' + (draft.kind === 'seminar' ? ' selected' : '') + '>Seminar</option><option value="open_mat"' + (draft.kind === 'open_mat' ? ' selected' : '') + '>Open mat</option></select>') +
       '<button type="button" class="big primary" data-act="sched-save">Save class</button><button type="button" class="big" data-act="sched-close">Close</button></form>';
@@ -1443,8 +1441,6 @@ function accessOk(person, row) {
     next.feeMode = val('sch-fee') || 'free';
     next.priceCents = Math.round(Number(val('sch-price') || 0) * 100);
     next.dropInCents = val('sch-drop') === '' ? null : Math.round(Number(val('sch-drop')) * 100);
-    next.bookOpenHours = Number(val('sch-open'));
-    next.bookCloseMin = Number(val('sch-close'));
     next.cancelCutoffMin = Number(val('sch-cancel'));
     next.kind = val('sch-kind') || 'class';
     return next;

@@ -18,7 +18,6 @@ process.env.AUTHORIZENET_MODE = 'sandbox';
 process.env.BILLING_CHARGES_ENABLED = '0';
 process.env.BOOKING_ENABLED = '1';
 process.env.EVENT_REGISTRATION_ENABLED = '1';
-process.env.GYMDESK_SETTINGS_ENABLED = '1';
 
 let pool: pg.Pool;
 let base = '';
@@ -214,20 +213,6 @@ test('booking windows and Go Ninja member-cancel block are enforced', async () =
   assert.equal(blocked.json.error.code, 'member_cancel_disabled');
   const staffCancel = await api('POST', '/v1/class-bookings/' + ninjaBook.json.id + '/cancel', admin, {});
   assert.equal(staffCancel.status, 200, JSON.stringify(staffCancel.json));
-});
-
-test('Settings -> Bookings save round-trips days in advance', async () => {
-  const admin = token('admin');
-  const current = await api('GET', '/v1/gymdesk-settings?locationId=waunakee', admin);
-  assert.equal(current.status, 200);
-  const settings = current.json.settings || { booking: {} };
-  settings.booking = { ...(settings.booking || {}), limitFutureBooking: true, daysInAdvance: 9, cancelNoticeUnit: 'hours', cancelNoticeValue: 0.2, cancelNoticeHours: 0.2 };
-  const saved = await api('PUT', '/v1/gymdesk-settings', admin, { locationId: 'waunakee', settings });
-  assert.equal(saved.status, 200, JSON.stringify(saved.json));
-  assert.equal(saved.json.persisted, true);
-  const again = await api('GET', '/v1/gymdesk-settings?locationId=waunakee', admin);
-  assert.equal(again.json.settings.booking.daysInAdvance, 9);
-  assert.equal(again.json.settings.booking.limitFutureBooking, true);
 });
 
 test('paid family event registration stays closed while charges are off', async () => {

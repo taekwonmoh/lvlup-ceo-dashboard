@@ -1,0 +1,584 @@
+/**
+ * The Settings area. One read for a school, one partial save per section.
+ *
+ *   GET   /v1/settings/:locationId
+ *   PATCH /v1/settings/:locationId/:section   { version, changes }
+ *   GET   /v1/settings/:locationId/history
+ *   POST  /v1/settings/:locationId/plans      a new membership
+ *   PATCH /v1/settings/:locationId/plans/:id  { version, changes }
+ *
+ * Every value shown is the one the CRM obeys now. A section that was never saved
+ * keeps today's behaviour, and the first save stores all of its values. The version
+ * is a fingerprint of those values, checked under a lock on the school's row, so a
+ * save from an old screen is refused instead of undoing somebody else's change.
+ */
+import { createHash } from 'node:crypto';
+import { type Actor } from './auth.ts';
+import { isLocationId } from './automations.ts';
+import { merchantAccountKey } from './billing.ts';
+import { CARD_FEE_MAX_BPS, processingFeeCents } from './billing-wave2.ts';
+import {
+  importedBookingSettings, loadSchoolBookingSettings, savedBookingOf, type SavedBooking,
+} from './booking-settings.ts';
+import { findCardPayload } from './card-guard.ts';
+import { loadBillingConfig } from './billing-plan.ts';
+import { schoolsCharging } from './billing-next-run.ts';
+import { loadSchoolChargeGates } from './charge-ledger.ts';
+import { prepaidTwelveMonthCents } from './conversion-enroll.ts';
+import { type RecurringBillingEnv } from './daily-recurring-billing.ts';
+import { chicagoToday } from './dates.ts';
+import { CrmError } from './errors.ts';
+import { loadMerchantFee } from './pos-method.ts';
+import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
+import { receiptEmailsOn, saveReceiptEmails } from './sale-receipt.ts';
+import { noticePolicyFromEnv, type HoldCancelEnv } from './scheduled-cancel.ts';
+import {
+  recordSettingsChange, savedSettings, settingsDiff, type SavedSection,
+} from './school-settings-read.ts';
+import { emailFromForSchool, emailReplyToForSchool, smsIdentityForSchool } from './school-senders.ts';
+import { assertSettingsAccess, isOwnerActor } from './staff-access.ts';
+import { readSalesTaxSettings, shopTaxMilli } from './tax.ts';
+import { transactionalChannelOn } from './transactional.ts';
+
+type Result = { status: number; body: Record<string, unknown> };
+type Values = Record<string, unknown>;
+type Env = RecurringBillingEnv & HoldCancelEnv;
+
+export type SettingsSection = SavedSection | 'info' | 'payments' | 'checkin' | 'messages';
+const SECTIONS: readonly SettingsSection[] = ['info', 'booking', 'payments', 'memberships', 'checkin', 'messages'];
+
+/** Highest fee a school may pass on. */
+export const FEE_LIMITS = { cardBps: CARD_FEE_MAX_BPS, cardFixedCents: 50, bankBps: 150, bankFixedCents: 100 } as const;
+
+const PLAN_PROGRAMS: Record<string, string> = {
+  taekwondo: 'Taekwondo',
+  mini_tigers: 'Mini Tigers',
+  tigers: 'Tigers',
+  leadership: 'ADP',
+  goninja: 'Go Ninja',
+};
+const PLAN_INTERVALS = ['monthly', 'every_4_weeks'];
+
+// ---------------------------------------------------------------------------
+// Field checks. Every key a section accepts is listed here; anything else is refused.
+// ---------------------------------------------------------------------------
+
+type Check = (value: unknown) => unknown;
+
+function bad(message: string): never {
+  throw new CrmError(400, 'bad_setting', message);
+}
+
+const flag = (label: string): Check => value => typeof value === 'boolean' ? value : bad(`${label} must be on or off.`);
+
+const whole = (label: string, min: number, max: number): Check => value =>
+  Number.isInteger(value) && (value as number) >= min && (value as number) <= max
+    ? value
+    : bad(`${label} must be a whole number from ${min} to ${max}.`);
+
+const orNone = (check: Check): Check => value => value === null ? null : check(value);
+
+const text = (label: string, max: number): Check => value => {
+  const cleaned = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
+  if (!cleaned) bad(`${label} cannot be blank.`);
+  return cleaned.length <= max ? cleaned : bad(`${label} is too long.`);
+};
+
+const reviewLink: Check = value => {
+  if (value === null || value === '') return null;
+  let url: URL;
+  try { url = new URL(String(value).trim()); } catch { return bad('That review link is not a web address.'); }
+  return url.protocol === 'https:' && url.href.length <= 500 ? url.href : bad('Use a review link that starts with https.');
+};
+
+const CHECKS: Record<SettingsSection, Record<string, Check>> = {
+  info: {
+    name: text('School name', 80),
+  },
+  booking: {
+    limitFutureBooking: flag('Limit how far ahead'),
+    daysInAdvance: whole('Days ahead', 1, 365),
+    bookingCutoffMinutes: whole('Booking cutoff', 0, 10_080),
+    allowBookAfterStart: flag('Book after class starts'),
+    allowMemberCancel: flag('Families can cancel'),
+    cancelNoticeMinutes: whole('Cancel notice', 0, 43_200),
+    requireCardOnFile: flag('Card on file'),
+    blockWhenOverdue: flag('Block when overdue'),
+    familiesSeeWhoBooked: flag('Who is booked'),
+  },
+  payments: {
+    shopTaxMilli: whole('Sales tax', 0, 20_000),
+    passFee: flag('Pass on the fee'),
+    cardBps: whole('Card fee percent', 0, FEE_LIMITS.cardBps),
+    cardFixedCents: whole('Card fee cents', 0, FEE_LIMITS.cardFixedCents),
+    bankBps: whole('Bank fee percent', 0, FEE_LIMITS.bankBps),
+    bankFixedCents: whole('Bank fee cents', 0, FEE_LIMITS.bankFixedCents),
+    receipts: flag('Receipts'),
+  },
+  memberships: {
+    cancelNoticeDays: whole('Cancellation notice', 0, 365),
+    holdMaxDays: orNone(whole('Longest hold', 1, 365)),
+    holdsPerYear: orNone(whole('Holds in a year', 0, 12)),
+  },
+  checkin: {
+    minutesBefore: whole('Minutes before class', 0, 180),
+    minutesAfter: whole('Minutes after class starts', 0, 180),
+    distanceM: whole('Distance', 50, 500),
+  },
+  messages: { reviewLink },
+};
+
+const FEE_KEYS = ['passFee', 'cardBps', 'cardFixedCents', 'bankBps', 'bankFixedCents'];
+/** Tax and fees change what every family pays, so only an owner edits them. */
+const OWNER_KEYS = [...FEE_KEYS, 'shopTaxMilli'];
+
+function cleanChanges(checks: Record<string, Check>, raw: unknown): Values {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new CrmError(400, 'no_changes', 'Send the settings that changed.');
+  const out: Values = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (!Object.hasOwn(checks, key)) throw new CrmError(400, 'unknown_setting', `${key.slice(0, 40)} is not a setting here.`);
+    out[key] = checks[key](value);
+  }
+  if (!Object.keys(out).length) throw new CrmError(400, 'no_changes', 'Nothing changed.');
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// The values in force now.
+// ---------------------------------------------------------------------------
+
+type InForce = { values: Values; saved: boolean };
+
+async function locationRow(db: Sql, locationId: string): Promise<Record<string, any>> {
+  const found = await db.query(
+    `select name, checkin_minutes_before, checkin_minutes_after, geofence_radius_m, latitude, longitude from locations where id = $1`,
+    [locationId],
+  );
+  if (!found.rows[0]) throw new CrmError(404, 'not_found', 'That school is not set up yet.');
+  return found.rows[0];
+}
+
+async function hasCardAccount(db: Sql, locationId: string): Promise<boolean> {
+  const found = await db.query(`select client_key from merchant_accounts where location_id = $1`, [merchantAccountKey(locationId)]);
+  return !!found.rows[0]?.client_key;
+}
+
+async function inForce(db: Sql, env: Env, locationId: string, section: SettingsSection): Promise<InForce> {
+  if (section === 'info') {
+    return { values: { name: String((await locationRow(db, locationId)).name) }, saved: true };
+  }
+  if (section === 'booking') {
+    return {
+      values: savedBookingOf(await loadSchoolBookingSettings(db, locationId)),
+      saved: !!await savedSettings(db, locationId, 'booking'),
+    };
+  }
+  if (section === 'payments') {
+    const fee = await loadMerchantFee(db, merchantAccountKey(locationId));
+    return {
+      values: {
+        shopTaxMilli: await shopTaxMilli(db, locationId, chicagoToday()),
+        passFee: fee.passThrough,
+        cardBps: fee.cardFeeBps,
+        cardFixedCents: fee.cardFeeFixedCents,
+        bankBps: fee.achFeeBps,
+        bankFixedCents: fee.achFeeCents,
+        receipts: await receiptEmailsOn(db, locationId),
+      },
+      saved: true,
+    };
+  }
+  if (section === 'memberships') {
+    const saved = await savedSettings(db, locationId, 'memberships');
+    return {
+      values: { cancelNoticeDays: noticePolicyFromEnv(env).noticeDays, holdMaxDays: null, holdsPerYear: null, ...saved },
+      saved: !!saved,
+    };
+  }
+  if (section === 'checkin') {
+    const row = await locationRow(db, locationId);
+    return {
+      values: { minutesBefore: row.checkin_minutes_before, minutesAfter: row.checkin_minutes_after, distanceM: row.geofence_radius_m },
+      saved: true,
+    };
+  }
+  const link = await db.query(`select url from review_links where location_id = $1`, [locationId]);
+  return { values: { reviewLink: link.rows[0]?.url ?? null }, saved: true };
+}
+
+function versionOf(value: unknown): string {
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16);
+}
+
+// ---------------------------------------------------------------------------
+// Saving.
+// ---------------------------------------------------------------------------
+
+async function storeSection(db: Sql, locationId: string, section: SavedSection, saved: Values, by: string): Promise<void> {
+  await db.query(
+    `insert into school_settings (location_id, section, saved, updated_at, updated_by)
+     values ($1, $2, $3::jsonb, now(), $4)
+     on conflict (location_id, section) do update
+       set saved = excluded.saved, updated_at = now(), updated_by = excluded.updated_by`,
+    [locationId, section, JSON.stringify(saved), by],
+  );
+}
+
+async function store(db: Sql, locationId: string, section: SettingsSection, next: Values, changes: Values, by: string): Promise<void> {
+  const changed = (keys: string[]) => keys.some(key => key in changes);
+
+  if (section === 'info') {
+    await db.query(`update locations set name = $2 where id = $1`, [locationId, next.name]);
+    return;
+  }
+
+  if (section === 'booking') {
+    const booking = next as SavedBooking;
+    if (booking.allowBookAfterStart && booking.bookingCutoffMinutes > 0) {
+      bad('Booking cannot close before class and stay open after it starts. Set the cutoff to 0 or turn off booking after class starts.');
+    }
+    return await storeSection(db, locationId, 'booking', next, by);
+  }
+
+  if (section === 'payments') {
+    if (changed(FEE_KEYS)) {
+      const updated = await db.query(
+        `update merchant_accounts
+            set pass_through = $2, card_fee_bps = $3, card_fee_fixed_cents = $4, ach_fee_bps = $5, ach_fee_cents = $6
+          where location_id = $1`,
+        [merchantAccountKey(locationId), next.passFee, next.cardBps, next.cardFixedCents, next.bankBps, next.bankFixedCents],
+      );
+      if (!updated.rowCount) throw new CrmError(409, 'no_card_account', 'This school has no card account set up yet, so its fee cannot be saved.');
+    }
+    if (changed(['shopTaxMilli'])) await saveShopTax(db, locationId, next.shopTaxMilli as number, by);
+    if (changed(['receipts'])) await saveReceiptEmails(db, locationId, next.receipts as boolean, by);
+    return;
+  }
+
+  if (section === 'memberships') return await storeSection(db, locationId, 'memberships', next, by);
+
+  if (section === 'checkin') {
+    await db.query(
+      `update locations set checkin_minutes_before = $2, checkin_minutes_after = $3, geofence_radius_m = $4 where id = $1`,
+      [locationId, next.minutesBefore, next.minutesAfter, next.distanceM],
+    );
+    return;
+  }
+
+  if (next.reviewLink) {
+    await db.query(
+      `insert into review_links (location_id, url, updated_by, updated_at) values ($1, $2, $3, now())
+       on conflict (location_id) do update set url = excluded.url, updated_by = excluded.updated_by, updated_at = now()`,
+      [locationId, next.reviewLink, by],
+    );
+  } else {
+    await db.query(`delete from review_links where location_id = $1`, [locationId]);
+  }
+}
+
+/** The register and shop read this row. The other category switches are left as they are. */
+async function saveShopTax(db: Sql, locationId: string, milli: number, by: string): Promise<void> {
+  const current = await readSalesTaxSettings(db, locationId);
+  await db.query(
+    `insert into sales_tax_settings (location_id, rate_milli, tuition_on, proshop_on, events_on, parties_on, jurisdiction, actor_email, updated_at)
+     values ($1, $2, $3, true, $4, $5, $6, $7, now())
+     on conflict (location_id) do update
+       set rate_milli = excluded.rate_milli, proshop_on = true, actor_email = excluded.actor_email, updated_at = now()`,
+    [locationId, milli, current?.tuition_on ?? false, current?.events_on ?? false, current?.parties_on ?? false, current?.jurisdiction ?? 'Sales tax', by],
+  );
+}
+
+const EXAMPLE_CENTS = 10_000;
+
+/** The fee a $100 tuition payment would carry, from the same function that charges it. */
+function exampleFee(values: Values, method: 'card' | 'ach'): number {
+  const fees = values as Record<string, number> & { passFee: boolean };
+  return processingFeeCents({
+    amountCents: EXAMPLE_CENTS, method,
+    cardFeeBps: fees.cardBps, cardFeeFixedCents: fees.cardFixedCents,
+    achFeeBps: fees.bankBps, achFeeCents: fees.bankFixedCents,
+    passThrough: fees.passFee,
+  });
+}
+
+function assertVersion(sent: unknown, current: string): void {
+  if (sent !== current) {
+    throw new CrmError(409, 'settings_changed', 'Someone else changed these settings while you had them open. Your change was not saved. Review the new values and try again.');
+  }
+}
+
+/** Every write takes this first, so two saves for one school run one after the other. */
+async function lockSchool(db: Sql, locationId: string): Promise<void> {
+  const found = await db.query(`select id from locations where id = $1 for no key update`, [locationId]);
+  if (!found.rowCount) throw new CrmError(404, 'not_found', 'That school is not set up yet.');
+}
+
+export async function saveSettings(
+  pool: SqlPool, actor: Actor | null, env: Env, locationId: string, section: string, body: Record<string, unknown>,
+): Promise<Result> {
+  if (!SECTIONS.includes(section as SettingsSection)) throw new CrmError(404, 'not_found', 'That settings page does not exist.');
+  const name = section as SettingsSection;
+  const staff = assertSettingsAccess(actor, locationId, { money: name === 'payments' });
+  const changes = cleanChanges(CHECKS[name], body.changes);
+  if (OWNER_KEYS.some(key => key in changes) && !isOwnerActor(staff)) {
+    throw new CrmError(403, 'owner_only', 'Only an owner can change sales tax or fees.');
+  }
+  await withTx(pool, async db => {
+    await lockSchool(db, locationId);
+    const current = await inForce(db, env, locationId, name);
+    assertVersion(body.version, versionOf(current));
+    const next = { ...current.values, ...changes };
+    await store(db, locationId, name, next, changes, staff.email);
+    await recordSettingsChange(db, { locationId, section: name, before: current.values, after: next, by: staff.email });
+  });
+  return { status: 200, body: { section: await sectionView(pool, staff, env, locationId, name) } };
+}
+
+// ---------------------------------------------------------------------------
+// Reading.
+// ---------------------------------------------------------------------------
+
+/** The booking values staff see in the old system that the CRM is not following yet. */
+async function bookingNotes(db: Sql, locationId: string, values: Values): Promise<Array<{ key: string; old: unknown }>> {
+  return settingsDiff(savedBookingOf(await importedBookingSettings(db, locationId)), values)
+    .map(row => ({ key: row.key, old: row.from }));
+}
+
+async function sectionView(db: Sql, actor: Actor, env: Env, locationId: string, section: SettingsSection): Promise<Values> {
+  const current = await inForce(db, env, locationId, section);
+  const view: Values = { ...current, version: versionOf(current) };
+  if (section === 'booking' && !current.saved) view.notes = await bookingNotes(db, locationId, current.values);
+  if (section === 'payments') {
+    view.limits = FEE_LIMITS;
+    view.ownerOnly = isOwnerActor(actor) ? [] : OWNER_KEYS;
+    view.example = { tuitionCents: EXAMPLE_CENTS, cardFeeCents: exampleFee(current.values, 'card'), bankFeeCents: exampleFee(current.values, 'ach') };
+  }
+  if (section === 'checkin') {
+    const row = await locationRow(db, locationId);
+    view.distanceWorks = row.latitude != null && row.longitude != null;
+  }
+  if (section === 'messages') {
+    view.emailFrom = emailFromForSchool(env, locationId);
+    view.replyTo = emailReplyToForSchool(env, locationId);
+  }
+  return view;
+}
+
+function canSeeMoney(actor: Actor): boolean {
+  return actor.access ? actor.access.revenue === true : actor.role === 'admin' || actor.canFinance;
+}
+
+async function statusView(db: Sql, env: Env, locationId: string) {
+  const on = (key: string) => (env as Record<string, unknown>)[key] === '1';
+  const has = (key: string) => !!(env as Record<string, unknown>)[key];
+  const gate = (await loadSchoolChargeGates(db)).get(merchantAccountKey(locationId));
+  const config = await loadBillingConfig(db);
+  const sms = smsIdentityForSchool(env, locationId);
+  // On only when the next morning run really charges this school, start date included.
+  const monthlyBilling = !config.enabled || !gate?.liveEnabled ? 'off'
+    : gate.paused ? 'paused'
+      : config.dryRun ? 'test'
+        : (await schoolsCharging(db, env, new Date()))(locationId) ? 'on' : 'off';
+  return {
+    charging: on('BILLING_CHARGES_ENABLED'),
+    monthlyBilling,
+    receiptsSending: on('PAYMENT_RECEIPTS_ENABLED') && has('RESEND_API_KEY') && transactionalChannelOn(env, 'email'),
+    connections: [
+      { id: 'cards', name: 'Card payments', connected: await hasCardAccount(db, locationId) },
+      { id: 'email', name: 'Email', connected: has('RESEND_API_KEY') },
+      { id: 'text', name: 'Text messages', connected: has('TWILIO_ACCOUNT_SID') && has('TWILIO_AUTH_TOKEN') && !!sms.messagingServiceSid },
+      { id: 'meta', name: 'Facebook and Instagram leads', connected: on('FB_LEADS_ENABLED') && has('FB_APP_SECRET') },
+      { id: 'google', name: 'Google Ads leads', connected: has('GOOGLE_ADS_WEBHOOK_KEY') },
+    ],
+  };
+}
+
+export async function readSettings(pool: SqlPool, actor: Actor | null, env: Env, locationId: string): Promise<Result> {
+  const staff = assertSettingsAccess(actor, locationId);
+  const money = canSeeMoney(staff);
+  const sections: Values = {};
+  for (const section of SECTIONS) {
+    if (section === 'payments' && !money) continue;
+    sections[section] = await sectionView(pool, staff, env, locationId, section);
+  }
+  return {
+    status: 200,
+    body: {
+      locationId,
+      sections,
+      status: await statusView(pool, env, locationId),
+      plans: await listPlans(pool, locationId),
+      can: { money, owner: isOwnerActor(staff) },
+    },
+  };
+}
+
+async function readHistory(pool: SqlPool, actor: Actor | null, locationId: string): Promise<Result> {
+  const staff = assertSettingsAccess(actor, locationId);
+  const found = await pool.query(
+    `select section, subject, changes, changed_by, changed_at
+       from school_settings_history
+      where (location_id = $1 or ($2 and location_id is null))
+        and ($3 or section not in ('payments', 'plans'))
+      order by changed_at desc
+      limit 200`,
+    [locationId, isOwnerActor(staff), canSeeMoney(staff)],
+  );
+  return {
+    status: 200,
+    body: {
+      history: found.rows.map(row => ({
+        section: row.section, subject: row.subject, changes: row.changes, by: row.changed_by, at: row.changed_at,
+      })),
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Memberships for sale.
+// ---------------------------------------------------------------------------
+
+const PLAN_CHECKS: Record<string, Check> = {
+  name: text('Name', 120),
+  priceCents: whole('Price', 0, 1_000_000),
+  active: flag('For sale'),
+};
+const NEW_PLAN_CHECKS: Record<string, Check> = {
+  ...PLAN_CHECKS,
+  program: value => Object.hasOwn(PLAN_PROGRAMS, String(value)) ? value : bad('Pick a program.'),
+  interval: value => PLAN_INTERVALS.includes(String(value)) ? value : bad('Pick how often it bills.'),
+};
+
+const PLAN_SELECT = `
+  select p.id, p.name, p.program::text as program, p.amount_cents, p.interval::text as interval, p.active,
+         p.billing_term,
+         (select count(*)::int from memberships ms where ms.plan_id = p.id and ms.status in ('active', 'hold')) as members,
+         exists (select 1 from memberships ms where ms.plan_id = p.id) as used
+    from plans p`;
+
+function planValues(row: Record<string, any>): Values {
+  return {
+    name: row.name,
+    priceCents: Number(row.amount_cents),
+    active: row.active !== false,
+  };
+}
+
+function planView(row: Record<string, any>) {
+  return {
+    id: String(row.id),
+    version: versionOf(planValues(row)),
+    ...planValues(row),
+    program: row.program,
+    programName: PLAN_PROGRAMS[row.program] || row.program,
+    interval: row.interval,
+    members: Number(row.members) || 0,
+  };
+}
+
+async function listPlans(db: Sql, locationId: string) {
+  const found = await db.query(`${PLAN_SELECT} where p.location_id = $1 order by p.active desc, p.name, p.amount_cents`, [locationId]);
+  return found.rows.map(planView);
+}
+
+async function onePlan(db: Sql, locationId: string, planId: string): Promise<Record<string, any>> {
+  const found = await db.query(`${PLAN_SELECT} where p.location_id = $1 and p.id = $2`, [locationId, planId]);
+  if (!found.rows[0]) throw new CrmError(404, 'not_found', 'That membership is not at this school.');
+  return found.rows[0];
+}
+
+async function createPlan(pool: SqlPool, actor: Actor | null, locationId: string, body: Record<string, unknown>): Promise<Result> {
+  const staff = assertSettingsAccess(actor, locationId, { money: true });
+  const plan = cleanChanges(NEW_PLAN_CHECKS, body.changes);
+  if (!('name' in plan) || !('priceCents' in plan) || !('program' in plan)) bad('A membership needs a name, a program, and a price.');
+  const row = await withTx(pool, async db => {
+    await lockSchool(db, locationId);
+    const made = await db.query(
+      `insert into plans (location_id, name, program, amount_cents, interval, active)
+       values ($1, $2, $3::program_code, $4, $5::plan_interval, $6) returning id`,
+      [locationId, plan.name, plan.program, plan.priceCents, plan.interval ?? 'monthly', plan.active ?? true],
+    );
+    const saved = await onePlan(db, locationId, String(made.rows[0].id));
+    await recordSettingsChange(db, { locationId, section: 'plans', subject: String(plan.name), before: {}, after: planValues(saved), by: staff.email });
+    return saved;
+  });
+  return { status: 201, body: { plan: planView(row) } };
+}
+
+/**
+ * Change one membership. The member profile, the overdue check, and the GymDesk
+ * import all read a member's plan by its name and price, so a new name or price on
+ * a plan somebody has goes on a copy that is sold from now on. People already on
+ * the old one keep it.
+ */
+async function savePlan(
+  pool: SqlPool, actor: Actor | null, locationId: string, planId: string, body: Record<string, unknown>,
+): Promise<Result> {
+  const staff = assertSettingsAccess(actor, locationId, { money: true });
+  assertUuid(planId);
+  const changes = cleanChanges(PLAN_CHECKS, body.changes);
+  const done = await withTx(pool, async db => {
+    await lockSchool(db, locationId);
+    const row = await onePlan(db, locationId, planId);
+    const before = planValues(row);
+    assertVersion(body.version, versionOf(before));
+    const next = { ...before, ...changes } as ReturnType<typeof planValues>;
+    const split = row.used && ['name', 'priceCents'].some(key => next[key] !== before[key]);
+    let id = planId;
+    if (split) {
+      const copy = await db.query(
+        `insert into plans
+           (location_id, name, program, amount_cents, interval, active, membership_frequency, tier, billing_term,
+            sessions_per_period, rollover_cap, attendance_period, session_rollover, membership_capacity, pricing_type,
+            billing_interval, billing_period, max_payments, start_on_first_checkin, signup_fee_cents, late_fee_cents, late_fee_days,
+            income_category_id, rate_rule)
+         select location_id, name, program, amount_cents, interval, active, membership_frequency, tier, billing_term,
+                sessions_per_period, rollover_cap, attendance_period, session_rollover, membership_capacity, pricing_type,
+                billing_interval, billing_period, max_payments, start_on_first_checkin, signup_fee_cents, late_fee_cents, late_fee_days,
+                income_category_id, rate_rule
+           from plans where id = $1
+         returning id`,
+        [planId],
+      );
+      id = String(copy.rows[0].id);
+      await db.query(`insert into plan_program_access (plan_id, program, all_sessions) select $2, program, all_sessions from plan_program_access where plan_id = $1`, [planId, id]);
+      await db.query(`update form_plan_options set plan_id = $2 where plan_id = $1`, [planId, id]);
+      await db.query(`update plans set active = false where id = $1`, [planId]);
+    }
+    await db.query(
+      `update plans
+          set name = $2, amount_cents = $3, active = $4,
+              prepaid_amount_cents = case when billing_term = 'prepaid_12mo' then $5::int else prepaid_amount_cents end
+        where id = $1`,
+      [id, next.name, next.priceCents, next.active, prepaidTwelveMonthCents(next.priceCents as number)],
+    );
+    await recordSettingsChange(db, { locationId, section: 'plans', subject: String(before.name), before, after: next, by: staff.email });
+    return { plan: planView(await onePlan(db, locationId, id)), keptMembers: split ? Number(row.members) : 0 };
+  });
+  return { status: 200, body: done };
+}
+
+// ---------------------------------------------------------------------------
+// Routes.
+// ---------------------------------------------------------------------------
+
+export function isSchoolSettingsPath(method: string, parts: string[]): boolean {
+  if (parts[0] !== 'v1' || parts[1] !== 'settings' || !parts[2]) return false;
+  if (method === 'GET') return parts.length === 3 || (parts.length === 4 && parts[3] === 'history');
+  if (method === 'POST') return parts.length === 4 && parts[3] === 'plans';
+  return method === 'PATCH' && (parts.length === 4 || (parts.length === 5 && parts[3] === 'plans'));
+}
+
+export async function handleSchoolSettings(ctx: {
+  method: string; parts: string[]; actor: Actor | null; body: Record<string, unknown>; pool: SqlPool; env: Env;
+}): Promise<Result> {
+  const { method, parts, actor, body, pool, env } = ctx;
+  if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+  const locationId = parts[2];
+  if (!isLocationId(locationId)) throw new CrmError(404, 'not_found', 'Unknown school.');
+  if (method !== 'GET' && findCardPayload(body)) throw new CrmError(400, 'card_not_allowed', 'Settings cannot hold card details.');
+  if (method === 'GET') return parts[3] ? readHistory(pool, actor, locationId) : readSettings(pool, actor, env, locationId);
+  if (method === 'POST') return createPlan(pool, actor, locationId, body);
+  if (parts[3] === 'plans') return savePlan(pool, actor, locationId, String(parts[4] || ''), body);
+  return saveSettings(pool, actor, env, locationId, parts[3], body);
+}

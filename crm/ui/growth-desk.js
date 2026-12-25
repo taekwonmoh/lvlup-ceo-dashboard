@@ -253,9 +253,10 @@
   function done(ctx, res, text) {
     ctx.ui.holdScroll = true;
     if (!ctx.live || !res || res.demo || res.ok) ctx.toast('ok', text);
-    else ctx.toast('ok', 'Saved on this device. The sandbox did not take it. Nothing was sent.');
+    else ctx.toast('bad', (res.body && res.body.error && res.body.error.message) || 'The CRM did not save that. It is only on this device.');
   }
 
+  /* The fee and tax panels are for the preview studio. The live CRM saves both in Settings. */
   function feePanel(ctx) {
     var esc = ctx.esc;
     var schedule = scheduleOf(ctx.store);
@@ -289,38 +290,8 @@
       '<p class="meta">The fee column on the export below follows this switch. Pro Shop stays $0 either way when the policy is on.</p></section>';
   }
 
-  function loadTaxSettings(ctx) {
-    if (!ctx.live || !ctx.api || ctx.ui.taxRatesLoaded || ctx.ui.taxRatesLoading) return;
-    ctx.ui.taxRatesLoading = true;
-    ctx.api('/v1/tax-rates').then(function (res) {
-      ctx.ui.taxRatesLoading = false;
-      ctx.ui.taxRatesLoaded = true;
-      if (!res || !res.ok || !res.body || !Array.isArray(res.body.rates)) return;
-      var g = bag(ctx.store);
-      g.tax = g.tax || {};
-      res.body.rates.forEach(function (row) {
-        if (!row || TAX_SCHOOLS.indexOf(row.locationId) < 0) return;
-        var cats = row.categories || {};
-        g.tax[row.locationId] = {
-          ratePercent: typeof row.ratePercent === 'number' ? row.ratePercent : ((Number(row.rateBps) || 0) / 100),
-          tuition: cats.tuition === true,
-          proshop: cats.proshop !== false,
-          events: cats.events === true,
-          parties: cats.parties === true,
-          configured: row.configured === true || row.active === true,
-        };
-      });
-      ctx.save();
-      ctx.render();
-    }).catch(function () {
-      ctx.ui.taxRatesLoading = false;
-      ctx.ui.taxRatesLoaded = true;
-    });
-  }
-
   function taxPanel(ctx) {
     var esc = ctx.esc;
-    loadTaxSettings(ctx);
     var school = taxSchoolOf(ctx);
     var settings = taxOf(ctx.store, school);
     var preview = taxPreviewCents(4500, settings);
@@ -769,9 +740,8 @@
       ctx.save();
       ctx.ui.qboRemote = null;
       ctx.ui.qboLiveKey = '';
-      post(ctx, { action: 'fees', schedule: g.schedule }).then(function (res) {
-        done(ctx, res, 'Fee settings saved. Pro Shop stays off. Nothing was charged.');
-      });
+      ctx.ui.holdScroll = true;
+      ctx.toast('ok', 'Fee settings saved. Pro Shop stays off. Nothing was charged.');
       return true;
     }
     if (act === 'tax-school') {
@@ -851,26 +821,8 @@
       ctx.ui.billingSettingsOpen = true;
       ctx.ui.taxSaveStatus = 'Tax settings saved. Nothing was charged.';
       ctx.save();
-      var payload = {
-        locationId: schoolId,
-        ratePercent: parsed.value,
-        jurisdiction: SCHOOLS[schoolId] + ' sales tax',
-        categories: { tuition: next.tuition, proshop: next.proshop, events: next.events, parties: next.parties },
-      };
-      if (!ctx.live || !ctx.api) {
-        ctx.toast('ok', 'Tax settings saved. Nothing was charged.');
-        ctx.render();
-        return true;
-      }
-      ctx.api('/v1/tax-rates', { method: 'PUT', body: payload }).then(function (res) {
-        ctx.ui.holdScroll = true;
-        if (res && res.ok) ctx.toast('ok', 'Tax settings saved. Nothing was charged.');
-        else ctx.toast('ok', 'Saved on this device. The sandbox did not take it. Nothing was charged.');
-        ctx.render();
-      }).catch(function () {
-        ctx.toast('ok', 'Saved on this device. The sandbox did not take it. Nothing was charged.');
-        ctx.render();
-      });
+      ctx.toast('ok', 'Tax settings saved. Nothing was charged.');
+      ctx.render();
       return true;
     }
     if (act === 'fee-export') {

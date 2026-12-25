@@ -480,7 +480,7 @@ async function sendEmailFanout(
  * AUTOMATION_DELIVERY_ENABLED value is used so an older caller that only set
  * that flag still reaches the queue. An explicit 0 stays off.
  */
-function transactionalChannelOn(env: TransactionalEnv | undefined, channel: 'email' | 'sms'): boolean {
+export function transactionalChannelOn(env: TransactionalEnv | undefined, channel: 'email' | 'sms'): boolean {
   const flag = channel === 'email' ? env?.EMAIL_DELIVERY_ENABLED : env?.SMS_DELIVERY_ENABLED;
   if (flag === '1') return true;
   if (flag === '0') return false;

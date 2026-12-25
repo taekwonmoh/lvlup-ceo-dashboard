@@ -88,6 +88,9 @@ export function upcomingPayments(input: {
   return out;
 }
 
+/** Card networks do not allow a card fee above 3% of the payment. */
+export const CARD_FEE_MAX_BPS = 300;
+
 export function processingFeeCents(input: {
   amountCents: number;
   method: 'card' | 'ach';
@@ -105,7 +108,8 @@ export function processingFeeCents(input: {
     return Math.round(input.amountCents * bps / 10000) + Math.max(0, Math.round(input.achFeeCents));
   }
   const bps = Math.min(10000, Math.max(0, input.cardFeeBps));
-  return Math.round(input.amountCents * bps / 10000) + Math.max(0, Math.round(input.cardFeeFixedCents));
+  const fee = Math.round(input.amountCents * bps / 10000) + Math.max(0, Math.round(input.cardFeeFixedCents));
+  return Math.min(fee, Math.max(0, Math.floor(input.amountCents * CARD_FEE_MAX_BPS / 10000)));
 }
 
 export function equalShares(count: number): number[] {

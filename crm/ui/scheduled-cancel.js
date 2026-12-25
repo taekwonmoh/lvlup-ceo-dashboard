@@ -59,7 +59,7 @@
   function profileHtml(cancel, esc) {
     if (!cancel || cancel.status !== 'scheduled') {
       return '<h2>Cancellation</h2><div class="card"><p>No cancellation is scheduled.</p>' +
-        '<p class="meta">A future cancel needs 30 days from the written request. Billing stops on the effective date. The CRM path is off until cutover.</p></div>';
+        '<p class="meta">A cancellation needs the school’s full notice, counted from the written request. Billing stops on the effective date.</p></div>';
     }
     return '<h2>Cancellation</h2><div class="card"><div class="split"><div><strong>Cancels ' + esc(cancel.effectiveOn) + '</strong>' +
       '<span class="meta">' + esc(schoolName(cancel.locationId)) + ' · notice from ' + esc(cancel.receivedOn || '') + '</span></div>' +
@@ -80,7 +80,7 @@
     var queueHtml = queue.length ? queue.map(function (row) {
       var when = row.kind === 'hold'
         ? (row.requestedOn || '') + ' – ' + (row.holdEndOn || '')
-        : (row.requestedOn || row.earliestOn || '30 days');
+        : (row.requestedOn || row.earliestOn || '');
       var actions = row.status === 'pending'
         ? '<div class="pipe-actions"><button type="button" class="big primary" data-act="cancel-decide" data-id="' + esc(row.id) + '" data-decision="approved">Approve</button>' +
           '<button type="button" class="big" data-act="cancel-decide" data-id="' + esc(row.id) + '" data-decision="denied">Deny</button></div>'
@@ -90,7 +90,7 @@
         '<span class="badge">' + esc(row.status || 'pending') + '</span></div>' + actions + '</div>';
     }).join('') : '<p class="quiet">The approval queue is empty.</p>';
     return '<h1>Cancels</h1>' +
-      '<p class="lede">Upcoming cancellations and the hold/cancel queue. Notice is 30 days from the written request. The live form still writes to Firebase until the CRM path is turned on. Nothing is charged.</p>' +
+      '<p class="lede">Upcoming cancellations and the hold/cancel queue. Notice is counted from the written request. Each school’s notice is in Settings, Memberships. Nothing is charged here.</p>' +
       '<h2>Upcoming</h2>' + upcomingHtml +
       '<h2>Approval queue</h2>' + queueHtml;
   }

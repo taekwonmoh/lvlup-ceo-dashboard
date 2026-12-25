@@ -133,6 +133,8 @@ function mock(seed?: { start?: string; end?: string | null; status?: string }) {
     if (q.includes('hold-billing')) return { rows: [], rowCount: 1 };
     if (q.startsWith('insert into audit_log')) return { rows: [], rowCount: 1 };
     if (q.includes('from membership_transfers')) return { rows: [], rowCount: 0 };
+    if (sql.includes('from school_settings')) return { rows: [], rowCount: 0 };
+
     throw new Error('unexpected SQL in hold-lifecycle test: ' + sql);
   };
   const pool = { query, connect: async () => ({ query, release() {} }) } as unknown as SqlPool;

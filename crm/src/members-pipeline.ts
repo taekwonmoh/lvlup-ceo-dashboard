@@ -612,6 +612,7 @@ export async function placeHold(
     && String(row.hold_reason || '') === reason
     && dateText(row.hold_resume_on) === resumeOn;
   if (!idempotent) {
+    // One transaction: a hold the school's limits refuse must not leave the member marked on hold.
     await withTx(pool, async client => {
       await client.query(
         `update members

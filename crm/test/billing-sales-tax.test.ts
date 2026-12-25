@@ -21,7 +21,7 @@ import { CrmError } from '../src/errors.ts';
 
 const root = dirname(fileURLToPath(import.meta.url));
 
-test('Billing settings markup includes a Sales tax section beside fee pass-through', () => {
+test('the preview studio keeps its fee and tax panels; the live desk links to Settings', () => {
   const staff = readFileSync(join(root, '../ui/staff.js'), 'utf8');
   const growth = readFileSync(join(root, '../ui/growth-desk.js'), 'utf8');
   assert.match(staff, /Billing settings/);
@@ -32,7 +32,8 @@ test('Billing settings markup includes a Sales tax section beside fee pass-throu
   assert.match(growth, /Pro Shop Purchases/);
   assert.match(growth, /Events \/ Clinics/);
   assert.match(growth, /Birthday Parties/);
-  assert.match(growth, /\/v1\/tax-rates/);
+  assert.doesNotMatch(growth, /\/v1\/tax-rates/);
+  assert.match(staff, /!settingsDesk\(\) \? window\.CrmGrowth\.feePanel/);
   assert.match(growth, /Sales tax report/);
 });
 
