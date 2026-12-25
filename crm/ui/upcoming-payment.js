@@ -33,6 +33,7 @@
 
   var NO_BILL = {
     two_schedules: 'This member has two billing schedules. Neither is charged here until an owner stops one under Billing, Billing run.',
+    plan_replaced: 'GymDesk changed this student’s plan, so there are two here. Neither is charged until an owner picks the right one under Billing, Billing run.',
     unavailable: 'The next payment did not load. Close this profile and open it again.',
   };
 

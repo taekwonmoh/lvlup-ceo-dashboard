@@ -268,6 +268,35 @@ test('a bill is charged, closed, and answered with exactly what the person saw',
 const payment = (over: Record<string, unknown> = {}) => ({ id: 'i1', kind: 'bill', memberId: 'm1', familyId: 'f1', memberName: '<i>Harper</i>', locationId: 'waunakee', planName: 'Standard', dueOn: '2027-01-02', amountCents: 10300, reason: 'Declined.', attempt: 3, nextText: 'Not tried again by itself', note: null, canRetry: true, ...over });
 const FAILED = '/v1/billing/failed-payments';
 
+test('a plan GymDesk replaced is one question for the student, and one press bills the right plan', async () => {
+  const plan = (over: Record<string, unknown>) => ({ scheduleId: 'p1', planName: 'Standard', amountCents: 10000, nextBillOn: '2027-02-05', goneSince: '2027-01-10', since: '2026-12-01', ...over });
+  const pick = (over: Record<string, unknown> = {}) => ({ gymdeskMemberId: '1', memberId: 'm7', memberNames: '<b>Avery</b>', familyId: 'f7', locationId: 'waunakee', keepsId: 'p1', simple: true,
+    plans: [plan({}), plan({ scheduleId: 'p2', planName: 'Standard 2027', amountCents: 11000, goneSince: null })], ...over });
+  const waiting = ['p1', 'p2'].map(id => line({ scheduleId: id, action: 'decide', reason: 'plan_replaced', reasonText: 'Old words.' }));
+  const replies = (row: unknown) => all({ [B + 'attention']: { chargingOn: true, items: [], waiting, plansToPick: [row] },
+    ['POST ' + B + 'schedules/p2/decide']: { status: 'picked', planName: 'Standard 2027', nextBillOn: '2027-02-05', charged: false } });
+  const page = desk('#billing-run', replies(pick()));
+  await page.settle();
+  assert.match(page.text(), /Which plan is right\? GymDesk changed this student’s plan\. Nobody is billed for either one until you pick\./);
+  assert.match(page.text(), /Not in GymDesk since [A-Za-z, ]*Jan 10[, 0-9]* · next bill [A-Za-z, ]*Feb 5/);
+  assert.match(page.html(), /&lt;b&gt;Avery/);
+  assert.doesNotMatch(page.text(), /Old words/, 'not asked again for each plan');
+  page.click('br-ask', { 'data-kind': 'use_plan', 'data-pick': '1', 'data-id': 'p2' });
+  assert.match(page.text(), /billed \$110\.00 for Standard 2027\. The next bill is [A-Za-z, ]*Feb 5[, 0-9]*\. Standard is stopped here\..* Nothing is charged now\./);
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent.pop(), { path: B + 'schedules/p2/decide', body: { action: 'use_plan' } });
+
+  const closer = desk('#billing-run', replies(pick({ simple: false })));
+  await closer.settle();
+  assert.doesNotMatch(closer.html(), /data-kind="use_plan"/);
+  assert.match(closer.html(), /data-kind="stop_duplicate" data-pick="1" data-id="p1"/);
+  const manager = desk('#billing-run', { ...replies(pick()), [B + 'config']: config({ canAct: false }) }, MANAGER);
+  await manager.settle();
+  assert.match(manager.text(), /until an owner picks/);
+  assert.doesNotMatch(manager.html(), /data-pick="1"/);
+});
+
 test('a student with two plans can be answered once, from the bill', async () => {
   const waiting = line({ scheduleId: 's7', memberNames: 'Harper Sample', planName: 'Standard', action: 'decide', reason: 'second_plan', reasonText: 'This student is billed for two plans.', blockedBy: null,
     chargeNow: null, openPayments: [], otherPlans: [{ scheduleId: 's8', planName: 'Tiger Leaders' }] });
@@ -406,7 +435,7 @@ test('a price already set to change later is shown, and a change asks what happe
 
 test('nobody is offered a price change that would not reach the bill', async () => {
   for (const [over, shows] of [[{ canChangePrice: false }, /\$108\.00/], [{ scheduleId: undefined, noBill: 'none' }, /No automatic payment is set up/],
-    [{ scheduleId: undefined, noBill: 'two_schedules' }, /two billing schedules\. Neither is charged here until an owner stops one/], [{ scheduleId: undefined, noBill: 'unavailable' }, /The next payment did not load/], [{ membershipStatus: 'hold' }, /On hold, so it is not billed/]] as const) {
+    [{ scheduleId: undefined, noBill: 'two_schedules' }, /two billing schedules\. Neither is charged here until an owner stops one/], [{ scheduleId: undefined, noBill: 'plan_replaced' }, /there are two here\. Neither is charged until an owner picks the right one/], [{ scheduleId: undefined, noBill: 'unavailable' }, /The next payment did not load/], [{ membershipStatus: 'hold' }, /On hold, so it is not billed/]] as const) {
     const page = desk('#members', profile(over));
     await page.settle();
     page.click('open', { 'data-id': MEMBER });

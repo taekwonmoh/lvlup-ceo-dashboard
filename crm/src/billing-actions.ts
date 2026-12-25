@@ -41,6 +41,7 @@ import {
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { dueMembershipChanges } from './membership-finish.ts';
+import { pickPlan } from './plan-pick.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { returnCredits } from './tuition-credits.ts';
 
@@ -271,6 +272,13 @@ async function decideSchedule(pool: SqlPool, env: RecurringBillingEnv, deps: Dai
       return after;
     });
     return { status: 'moved', nextBillOn: to, thenOn };
+  }
+  if (action === 'use_plan') {
+    return withTx(pool, async client => {
+      const kept = await pickPlan(client, schedule.id);
+      await audit(client, actor, 'billing_plan_picked', { ...entity, id: kept.scheduleId }, { planName: kept.planName, amountCents: kept.amountCents, stopped: kept.stopped, note: note || undefined });
+      return { status: 'picked', planName: kept.planName, amountCents: kept.amountCents, nextBillOn: kept.nextBillOn, charged: false };
+    });
   }
   if (action === 'stop_duplicate') {
     if (!note) throw new CrmError(400, 'note_required', 'Add a short note about why.');

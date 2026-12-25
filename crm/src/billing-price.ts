@@ -16,6 +16,7 @@ import { findCardPayload } from './card-guard.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import type { Queryable } from './payment-link.ts';
+import { plansToPick } from './plan-pick.ts';
 import { TUITION_KINDS } from './payments-ledger.ts';
 import { loadMerchantFee } from './pos-method.ts';
 import { assertUuid, withTx, type SqlPool } from './query.ts';
@@ -177,6 +178,7 @@ export async function upcomingBill(db: Queryable, actor: Actor, membershipId: st
 
 async function readBill(db: Queryable, actor: Actor, membershipId: string) {
   const rows: Array<Record<string, any>> = (await db.query(`${SCHEDULE} where s.membership_id = $1 and s.schedule_status = 'active'`, [membershipId])).rows;
+  if (rows.length === 1 && (await plansToPick(db, [String(rows[0].location_id)], membershipId)).length) return { noBill: 'plan_replaced' as const };
   if (rows.length !== 1) return { noBill: rows.length ? 'two_schedules' as const : 'none' as const };
   const { dueOn, cents } = priceOf(rows[0]);
   const once = dueOn ? (await db.query(

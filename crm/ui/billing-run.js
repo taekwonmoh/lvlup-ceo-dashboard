@@ -183,6 +183,33 @@
     return row ? { id: id, tried: tried, row: row } : null;
   }
 
+  /** A plan GymDesk replaced. One press bills the right one, and the student keeps the same billing day. */
+  function pickHtml(ctx, view, pick) {
+    var esc = ctx.esc;
+    var stop = !pick.simple;
+    return '<div class="card"><strong>' + esc(pick.memberNames || 'Member not known') + '</strong><div class="meta">' + esc(schoolName(ctx, pick.locationId)) + '</div>' +
+      '<p><strong>Which plan is right?</strong> GymDesk changed this student’s plan. Nobody is billed for either one until ' + (view.canAct ? 'you pick' : 'an owner picks') + '.</p>' +
+      pick.plans.map(function (plan) {
+        return '<div class="split"><div><strong>' + esc(plan.planName) + '</strong><div class="meta">' + esc([plan.goneSince ? 'Not in GymDesk since ' + day(plan.goneSince) : 'In GymDesk now', plan.nextBillOn ? 'next bill ' + day(plan.nextBillOn) : ''].filter(Boolean).join(' · ')) + '</div></div>' +
+          '<strong class="tabular">' + esc(ctx.money(plan.amountCents)) + '</strong></div>' +
+          (view.canAct ? '<div class="profile-actions">' + btn('br-ask', esc((stop ? 'Stop ' : 'Bill ') + plan.planName), ' data-kind="' + (stop ? 'stop_duplicate' : 'use_plan') + '" data-pick="1" data-id="' + esc(plan.scheduleId) + '"', plan.goneSince || stop ? '' : 'primary') + '</div>' : '');
+      }).join('') +
+      (stop ? '<p class="meta">Look at the bills of both plans before you stop one.</p>' : '') +
+      '<div class="profile-actions">' + (view.canAct ? btn('br-ask', 'Bill both plans', ' data-kind="keep_both" data-pick="1" data-id="' + esc(pick.plans[pick.plans.length - 1].scheduleId) + '"') : '') +
+      (pick.memberId ? btn('open', 'Open profile', ' data-id="' + esc(pick.memberId) + '"') : '') + '</div></div>';
+  }
+
+  function findPlan(id) {
+    var found = null;
+    ((cells.attention && cells.attention.body && cells.attention.body.plansToPick) || []).forEach(function (pick) {
+      pick.plans.forEach(function (plan) {
+        if (plan.scheduleId !== id) return;
+        found = { id: id, tried: false, pick: pick, row: { memberNames: pick.memberNames, locationId: pick.locationId, planName: plan.planName, tuitionCents: plan.amountCents, dueOn: plan.nextBillOn, openPayments: [] } };
+      });
+    });
+    return found;
+  }
+
   /** `older`: this member has an older open bill. Only the oldest one can be answered. */
   function billHtml(ctx, view, row, tried, older) {
     var esc = ctx.esc;
@@ -236,9 +263,12 @@
       return billHtml(ctx, view, row, false, cell.body.waiting.some(function (other) { return other.scheduleId === row.scheduleId && other.dueOn < row.dueOn; }));
     };
     var twice = cell.body.paidTwice || [];
+    var picks = cell.body.plansToPick || [];
+    var inPick = function (row) { return picks.some(function (pick) { return pick.plans.some(function (plan) { return plan.scheduleId === row.scheduleId; }); }); };
     var atDesk = cell.body.waiting.filter(function (row) { return row.reason === 'pays_in_person'; });
     var bills = cell.body.items.map(function (row) { return billHtml(ctx, view, row, true); })
-      .concat(cell.body.waiting.filter(function (row) { return row.reason !== 'pays_in_person'; }).map(untried));
+      .concat(cell.body.waiting.filter(function (row) { return row.reason !== 'pays_in_person' && !inPick(row); }).map(untried));
+    bills = picks.map(function (pick) { return pickHtml(ctx, view, pick); }).concat(bills);
     return head + (view.canAct || !bills.length ? '' : '<p class="meta">Only an owner can charge or close these.</p>') +
       (bills.length ? bills.join('') : twice.length ? '' : '<p class="quiet">Nothing is waiting for you.</p>') + twice.map(function (row) { return twiceHtml(ctx, row); }).join('') +
       (atDesk.length ? fold(ctx, 'at-desk', 'Collect at the desk (' + atDesk.length + ')', function () {
@@ -365,7 +395,7 @@
 
   var TITLES = {
     charge: 'Charge this bill now?', went_through: 'It went through', did_not: 'It did not go through?', paid: 'Already paid', waive: 'Do not collect this bill?',
-    move_to: 'Move to another day', stop_duplicate: 'Stop this billing schedule?', keep_both: 'Bill both plans?', both_right: 'Are both plans right?', run: 'Charge these now?', start: 'Turn on automatic billing',
+    move_to: 'Move to another day', stop_duplicate: 'Stop this billing schedule?', keep_both: 'Bill both plans?', use_plan: 'Bill this plan?', both_right: 'Are both plans right?', run: 'Charge these now?', start: 'Turn on automatic billing',
     pause: 'Pause all payments?', finish: 'End holds and cancellations each morning?', unpause: 'Start payments again?',
   };
 
@@ -436,6 +466,10 @@
     } else if (ask.kind === 'stop_duplicate') {
       body = '<p>' + esc([row.planName, ctx.money(row.tuitionCents), 'due ' + day(row.dueOn)].filter(Boolean).join(' · ')) + '</p><p>This member has two billing schedules. Stop the wrong one, and the other keeps billing.</p>' + noteField(ctx, 'Why this one?');
       go = 'Stop this schedule';
+    } else if (ask.kind === 'use_plan') {
+      var others = ask.target.pick.plans.filter(function (plan) { return plan.scheduleId !== ask.target.id; }).map(function (plan) { return plan.planName; });
+      body = '<p>From now on the student is billed ' + esc(ctx.money(row.tuitionCents)) + ' for ' + esc(row.planName) + '. The next bill is ' + esc(day(row.dueOn)) + '.</p><p>' + esc(others.join(' and ')) + ' is stopped here. Holds, payments, and a last day that were saved stay. Nothing is charged now.</p>' + noteField(ctx, 'Note (you can leave this empty)');
+      go = 'Bill ' + esc(row.planName);
     } else if (ask.kind === 'both_right') {
       body = '<p>' + esc([row.planName].concat(row.otherPlans.map(function (other) { return other.planName; })).join(' and ')) + '</p><p>The student is billed for both from now on, and this is not asked again. Nothing is charged now.</p>' + noteField(ctx, 'Note (you can leave this empty)');
       go = 'Bill both plans';
@@ -563,7 +597,7 @@
       });
     }
     var base = (bill.tried ? 'items/' : 'schedules/') + encodeURIComponent(bill.id);
-    var due = bill.tried ? {} : { dueOn: bill.row.dueOn };
+    var due = bill.tried || bill.pick ? {} : { dueOn: bill.row.dueOn };
     if (kind === 'charge') {
       var offer = bill.row.chargeNow;
       return send(ctx, base + (bill.tried ? '/retry' : '/decide'), 'POST', Object.assign({ action: 'charge_now', confirm: true, expectedCents: offer.totalCents }, due), function (res, mine) {
@@ -587,7 +621,7 @@
       }
     }
     send(ctx, base + (bill.tried ? '/resolve' : '/decide'), 'POST', body, function (res, mine) {
-      if (res.ok) finish(ctx, res.body && res.body.status === 'moved' ? 'Moved to ' + day(res.body.nextBillOn) + '.' + (res.body.thenOn ? ' The bill after that is ' + day(res.body.thenOn) + '.' : '') : 'Saved.');
+      if (res.ok) finish(ctx, res.body && res.body.status === 'moved' ? 'Moved to ' + day(res.body.nextBillOn) + '.' + (res.body.thenOn ? ' The bill after that is ' + day(res.body.thenOn) + '.' : '') : res.body && res.body.status === 'picked' ? res.body.planName + ' is billed from now on. Nothing was charged.' : 'Saved.');
       else if (noAnswer(res)) lost(mine);
       else mine.message = messageOf(res, 'That was not saved.');
     });
@@ -658,7 +692,7 @@
         var totals = cells.preview.body.totals;
         ask = { kind: kind, id: oneSchool(ctx), message: '', count: totals.readyCount, cents: totals.readyCents };
       } else {
-        var found = findBill(id, el.getAttribute('data-tried') === '1', el.getAttribute('data-due'));
+        var found = el.getAttribute('data-pick') === '1' ? findPlan(id) : findBill(id, el.getAttribute('data-tried') === '1', el.getAttribute('data-due'));
         if (!found) return true;
         ask = { kind: kind, target: found, message: '' };
       }

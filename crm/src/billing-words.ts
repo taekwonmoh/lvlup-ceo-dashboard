@@ -21,7 +21,7 @@ export const REASON_TEXT: Record<PlanReason | SchoolBlock, string> = {
   over_day_cap: 'The school reached its limit for the day.',
   two_schedules: 'This membership has two billing schedules. Neither is charged until one is stopped.',
   second_plan: 'This student is billed for two plans. Say whether both are right.',
-  plan_replaced: 'GymDesk stopped listing this student\'s other plan when this one appeared. It looks like a plan change, so neither is charged until somebody says which is right.',
+  plan_replaced: 'GymDesk stopped listing this student\'s other plan when this one appeared. It looks like a plan change, so neither is charged until somebody picks the right one.',
   other_plan_charged: 'This month was already billed on the plan this one replaced.',
   gymdesk_also_paid: 'GymDesk also took a payment for a month that was already paid here, by the family or by a credit. Make sure GymDesk has stopped billing this family, and give one of the two back.',
   gymdesk_during_hold: 'GymDesk took a payment while this student was on hold. Make sure GymDesk has stopped billing this family. Then give that payment back, or use it for this bill.',

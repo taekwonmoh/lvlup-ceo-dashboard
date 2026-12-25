@@ -18,6 +18,7 @@ import { locationIdFromName, matchCimProfiles, type CimProfile } from './gymdesk
 import type { GuardianRow, EmergencyContactRow, BillingScheduleRow, AccountBalanceRow, CheckinRow, RankHistoryRow, ExportRejection } from './gymdesk-export.ts';
 import { findCardPayload } from './charge-gate.ts';
 import { asDay } from './dates.ts';
+import { plansToPick } from './plan-pick.ts';
 import { planCimLinks, type CimLinkState, type CimUnlinkedReason, type CimProfileRejection } from './payment-link.ts';
 import { resolveRank, programByCode, rankById, type RankDef } from './ranks.ts';
 import type { RankLabelMap } from './gymdesk-rank-map.ts';
@@ -1860,6 +1861,8 @@ export type BillingScheduleRejection = {
 export type BillingSchedulesSummary = {
   /** Older lines of a complete load's school that GymDesk no longer has. They stop billing. */
   stopped: number;
+  /** Students whose plan GymDesk replaced where the CRM bills. Neither plan is billed until somebody picks one. */
+  plansToPick: string[];
   inserted: number;
   updated: number;
   unchanged: number;
@@ -2006,6 +2009,8 @@ export async function importBillingSchedules(client: Db, input: {
   }
 
   const seenLines = new Set<string>();
+  /** Students who got a line that was not here before. */
+  const fresh: Array<{ locationId: string; memberId: string }> = [];
   for (const s of input.schedules) {
     const memberId = String(s.memberId || '').trim();
 
@@ -2181,6 +2186,7 @@ export async function importBillingSchedules(client: Db, input: {
       scheduleId = String(saved.rows[0]?.id || '');
       write = 'inserted';
       inserted += 1;
+      fresh.push({ locationId: membership.locationId, memberId });
     } else if (!scheduleRowMatches(prev, next)) {
       await client.query(
         `update imported_billing_schedules set
@@ -2279,8 +2285,21 @@ export async function importBillingSchedules(client: Db, input: {
     );
   }
 
+  // The same when a row could not be read, for a student who got a new line: the unread row may be the old
+  // line, so a person is asked. A later load that lists both answers it.
+  if (fresh.length) {
+    await client.query(
+      `update imported_billing_schedules set gymdesk_missing_at = now()
+        where source = 'gymdesk' and schedule_status = 'active' and gymdesk_missing_at is null and not (id = any($1::uuid[]))
+          and (location_id, gymdesk_member_id) in (select * from unnest($2::text[], $3::text[]))`,
+      [kept, fresh.map(row => row.locationId), fresh.map(row => row.memberId)],
+    );
+  }
+  const picks = await plansToPick(client, [...new Set(outcomes.filter(row => row.membershipId).map(row => row.locationId))]);
+
   const summary: BillingSchedulesSummary = {
     stopped,
+    plansToPick: picks.map(pick => pick.gymdeskMemberId),
     inserted,
     updated,
     unchanged,

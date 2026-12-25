@@ -1,0 +1,156 @@
+/**
+ * GymDesk renames or changes a plan after the CRM started billing the school. Staff are asked
+ * right after the load, and one plan is billed from then on: never both, and never none without
+ * anybody knowing. A real local database, invented people.
+ */
+import { after, before, beforeEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { handleBillingActions } from '../src/billing-actions.ts';
+import { upcomingBill } from '../src/billing-price.ts';
+import { listFailedPayments } from '../src/failed-payments.ts';
+import { importBillingSchedules, importStaging, supersedeImportedMemberships, type StagingMember } from '../src/import-job.ts';
+import { withTx } from '../src/query.ts';
+import { ENV, makeWorld, type World } from './billing-world.ts';
+
+let w: World;
+before(async () => { w = await makeWorld('crm_plan_pick_test'); });
+after(async () => { await w.pool.end(); });
+// The load looks at the real date, so the school has been billed here for long.
+beforeEach(async () => { await w.reset(); await w.pool.query(`update merchant_accounts set billing_start_on = '2026-12-01' where location_id = 'waunakee'`); });
+
+const owner = { role: 'admin', email: 'owner@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: true, exp: 9e9 } as any;
+const ask = async (method: string, path: string, body: Record<string, unknown> = {}) => {
+  const url = new URL('http://x' + path);
+  return (await handleBillingActions({ method, parts: url.pathname.split('/').filter(Boolean), search: url.searchParams, actor: owner, body, pool: w.pool as any, env: ENV as any, deps: w.deps() })).body as any;
+};
+const attention = () => ask('GET', '/v1/admin/billing/attention');
+const use = (scheduleId: string) => ask('POST', `/v1/admin/billing/schedules/${scheduleId}/decide`, { action: 'use_plan' });
+
+type Line = { id: string; plan: string; cents?: number; next?: string; sub?: string };
+const STUDENT = '10000901';
+const OLD: Line = { id: STUDENT, plan: 'Standard' };
+const NEW: Line = { id: STUDENT, plan: 'Standard 2027', cents: 11000 };
+const OTHER: Line = { id: '10000902', plan: 'Standard', next: '2027-09-20' };
+const staged = (line: Line): StagingMember => ({
+  memberId: line.id, firstName: 'Kid' + line.id, lastName: 'Sample', status: 'active', joined: '2025-01-01', rank: '', email: `p${line.id}@example.test`,
+  locationId: 'waunakee', plan: line.plan, amountCents: line.cents ?? 10000, nextBillOn: line.next || '2027-01-05', paidThroughOn: null, prepaid: false, discountBps: 0,
+  discountBlank: true, billingCadence: 'monthly', lastPaidOn: null, manualPayment: false, cardOnFile: true, autopayMethod: 'card', paymentMethodOnFile: true, noPaymentMethod: false,
+  firebaseFamilyId: null, firebaseFamilyScheme: '', firebaseStudentKey: 'waunakee:' + line.id, subscriptionId: line.sub || '', explicitNextBillOn: line.next || '2027-01-05',
+});
+const load = (lines: Line[], unread: string[] = []) => withTx(w.pool as any, async client => {
+  const done = await importStaging(client as any, { members: [...lines, OTHER].map(staged), profiles: [], holds: [], waivers: [], rejected: [] });
+  await supersedeImportedMemberships(client as any, done.keptByLocation, unread);
+  return importBillingSchedules(client as any, {
+    schedules: [...lines, OTHER].map(line => ({
+      memberId: line.id, planName: line.plan, amountCents: line.cents ?? 10000, frequency: 'monthly', nextBillOn: line.next || '2027-01-05', paymentMethodType: 'card',
+      status: 'active', discountBps: 0, locationId: 'waunakee', locationName: 'LVLUP Waunakee', subscriptionId: line.sub || '', anchorDay: null,
+    })),
+    matchLine: true, completeFor: ['waunakee'], unreadMemberIds: unread,
+  });
+});
+const lines = () => w.rows(
+  `select s.id::text as id, s.plan_name, s.amount_cents, s.schedule_status as status, ms.status::text as membership, ms.id::text as membership_id, ms.family_id::text as family_id, p.name as plan,
+          coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on)::text as next
+     from imported_billing_schedules s join memberships ms on ms.id = s.membership_id join plans p on p.id = ms.plan_id where s.gymdesk_member_id = $1 order by s.schedule_status, s.plan_name`, [STUDENT]);
+const active = async () => (await lines()).filter(row => row.status === 'active' || row.membership === 'active').map(row => [row.plan_name, row.plan, row.amount_cents, row.status, row.membership, row.next]);
+const idOf = async (plan: string) => String((await lines()).find(row => row.plan_name === plan && row.status === 'active')!.id);
+const charged = () => w.charges.map(charge => [charge.at, charge.cents]);
+/** January is charged here. Then GymDesk lists the student another way. */
+async function start(first: Line = OLD) {
+  await load([first]);
+  await w.card((await lines())[0].family_id, 'waunakee', '81800001');
+  await w.at('2027-01-05').run();
+  w.at('2027-01-10');
+}
+const refuses = (promise: Promise<unknown>, code: string) => assert.rejects(promise, (err: any) => err.code === code || assert.fail(`${err.code}: ${err.message}`));
+
+for (const [name, was, now] of [['no GymDesk number', OLD, NEW], ['a new GymDesk number', { ...OLD, sub: 'sub-1' }, { ...NEW, sub: 'sub-2' }]] as Array<[string, Line, Line]>) {
+  test(`a renamed plan with ${name}: staff see it the same day, pick the new one, and each month is charged once`, async () => {
+    await start(was);
+    assert.deepEqual((await load([now])).plansToPick, [STUDENT]);
+    const [pick, ...more] = (await attention()).plansToPick;
+    assert.equal(more.length, 0);
+    assert.deepEqual([pick.simple, pick.memberNames, pick.plans.map((plan: any) => [plan.planName, plan.amountCents, plan.nextBillOn, plan.goneSince !== null])],
+      [true, `Kid${STUDENT} Sample`, [['Standard', 10000, '2027-02-05', true], ['Standard 2027', 11000, '2027-02-05', false]]]);
+    const failed = await listFailedPayments(w.pool as any, ENV as any, ['waunakee'], new Date('2027-01-10T18:00:00Z'));
+    assert.deepEqual(failed.payments.map(row => [row.planName, row.nextText]), [['Standard or Standard 2027', 'Waiting for a decision']]);
+    for (const row of await lines()) assert.deepEqual(await upcomingBill(w.pool as any, owner, row.membership_id), { noBill: 'plan_replaced' });
+    await w.through('2027-01-11', '2027-02-04');
+    assert.deepEqual(charged(), [['2027-01-05', 10000]]);
+
+    const done = await use(await idOf('Standard 2027'));
+    assert.deepEqual([done.status, done.nextBillOn, done.charged], ['picked', '2027-02-05', false]);
+    assert.deepEqual(await active(), [['Standard 2027', 'Standard 2027', 11000, 'active', 'active', '2027-02-05']]);
+    await w.through('2027-02-04', '2027-02-10');
+    // GymDesk still has the old date. The next loads find the same line.
+    for (let again = 0; again < 2; again += 1) assert.deepEqual((await load([now])).plansToPick, []);
+    assert.deepEqual(await active(), [['Standard 2027', 'Standard 2027', 11000, 'active', 'active', '2027-03-05']]);
+    await w.through('2027-02-11', '2027-03-10');
+    assert.deepEqual(charged(), [['2027-01-05', 10000], ['2027-02-05', 11000], ['2027-03-05', 11000]]);
+    const list = await attention();
+    assert.deepEqual([list.plansToPick, list.waiting, list.items], [[], [], []]);
+  });
+}
+
+test('the old plan was right: it goes on, and the next load does not ask again', async () => {
+  await start();
+  await load([NEW]);
+  await use(await idOf('Standard'));
+  assert.deepEqual((await load([NEW])).plansToPick, []);
+  await w.through('2027-01-11', '2027-02-10');
+  assert.deepEqual(charged(), [['2027-01-05', 10000], ['2027-02-05', 10000]]);
+  assert.deepEqual(await active(), [['Standard', 'Standard', 10000, 'active', 'active', '2027-03-05']]);
+});
+
+test('nothing was billed here yet: the new plan comes with the day GymDesk has for it', async () => {
+  await load([OLD]);
+  await w.card((await lines())[0].family_id, 'waunakee', '81800001');
+  await load([{ ...NEW, next: '2027-01-20' }]);
+  await use(await idOf('Standard 2027'));
+  await w.through('2027-01-01', '2027-02-21');
+  assert.deepEqual(charged(), [['2027-01-20', 11000], ['2027-02-20', 11000]]);
+});
+
+test('a month paid ahead at the desk, and a last day, stay with the student', async () => {
+  await start();
+  const [line] = await lines();
+  const member = (await w.one('select member_id::text as id from membership_members where membership_id = $1', [line.membership_id])).id;
+  await w.deskPaid(line.family_id, '2027-01-09', 10000, { memberId: member, membershipId: line.membership_id, periodOn: '2027-02-05' });
+  await w.pool.query(`insert into scheduled_cancellations (membership_id, location_id, received_on, earliest_completion_on, effective_on) values ($1, 'waunakee', '2027-01-09', '2027-04-01', '2027-04-01')`, [line.membership_id]);
+  await load([{ ...NEW, cents: 10000 }]);
+  await use(await idOf('Standard 2027'));
+  await w.through('2027-01-11', '2027-05-10');
+  assert.deepEqual(charged(), [['2027-01-05', 10000], ['2027-03-05', 10000]]);
+});
+
+test('a row that could not be read does not let two plans through, even with an add-on name', async () => {
+  await start({ ...OLD, plan: 'Sibling add-on' });
+  const now = { ...NEW, plan: 'Family add-on', cents: 10000 };
+  assert.deepEqual((await load([now], [''])).plansToPick, [STUDENT]);
+  await w.through('2027-01-11', '2027-02-10');
+  assert.deepEqual(charged(), [['2027-01-05', 10000]]);
+  // A load that lists both says they are two plans.
+  assert.deepEqual((await load([{ ...OLD, plan: 'Sibling add-on' }, now])).plansToPick, []);
+});
+
+test('a plan that became two is not one answer, and two people picking at once save one', async () => {
+  await start();
+  await load([NEW, { id: STUDENT, plan: 'Weapons', cents: 3000 }]);
+  const [pick] = (await attention()).plansToPick;
+  assert.deepEqual([pick.simple, pick.plans.length], [false, 3]);
+  await refuses(use(await idOf('Standard 2027')), 'not_simple');
+  assert.equal((await active()).length, 3);
+  await w.through('2027-01-11', '2027-02-10');
+  assert.equal(w.charges.length, 1);
+
+  await w.reset();
+  await w.pool.query(`update merchant_accounts set billing_start_on = '2026-12-01' where location_id = 'waunakee'`);
+  await start();
+  await load([NEW]);
+  const ids = [await idOf('Standard'), await idOf('Standard 2027')];
+  const both = await Promise.allSettled(ids.map(use));
+  assert.deepEqual(both.map(row => row.status).sort(), ['fulfilled', 'rejected']);
+  assert.equal((await active()).length, 1);
+  await w.through('2027-01-11', '2027-02-10');
+  assert.equal(w.charges.length, 2);
+});

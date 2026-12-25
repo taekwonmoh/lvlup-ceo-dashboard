@@ -687,6 +687,9 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
             loadNotes.push(`scheduleSkip ${row.memberId} ${row.reason || 'skipped'}`);
           }
           counts.scheduleSkipped = scheduleLoad.skipped;
+          counts.plansToPick = scheduleLoad.plansToPick.length;
+          // The CRM bills them, and neither plan is charged until somebody answers under Billing, Billing run.
+          for (const id of scheduleLoad.plansToPick) loadNotes.push(`pickPlan ${id}`);
         }
         const liveCheckins = checkins.rows.filter(row => people.some(person => person.kind === 'member' && !person.former && person.id === row.memberId));
         if (options.tier === 'full' && balances.rows.length) {

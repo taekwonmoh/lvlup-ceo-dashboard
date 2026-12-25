@@ -14,6 +14,7 @@
  */
 import { nextRun, schoolsCharging } from './billing-next-run.ts';
 import { billsWaiting, tryNextRun } from './billing-waiting.ts';
+import { REASON_TEXT } from './billing-words.ts';
 import { canSeeLocation, type Actor } from './auth.ts';
 import { retryLabel } from './card-rescue.ts';
 import { LOCATION_IDS } from './automations.ts';
@@ -82,7 +83,8 @@ async function expiredCards(pool: SqlPool, locationIds: string[], today: string)
 
 export async function listFailedPayments(pool: SqlPool, env: RecurringBillingEnv, locationIds: string[], now: Date) {
   const today = chicagoToday(now);
-  const { chargingOn, items, waiting } = await billsWaiting(pool, env, locationIds, today);
+  const { chargingOn, items, waiting, plansToPick } = await billsWaiting(pool, env, locationIds, today);
+  const toPick = new Set(plansToPick.flatMap(pick => pick.plans.map(plan => plan.scheduleId)));
   const charging = await schoolsCharging(pool, env, now);
   const payments: FailedPayment[] = [
     ...items.filter(item => item.status !== 'unconfirmed').map(item => ({
@@ -90,7 +92,13 @@ export async function listFailedPayments(pool: SqlPool, env: RecurringBillingEnv
       dueOn: item.dueOn, amountCents: item.totalCents, reason: item.reasonText, attempt: item.attempt,
       nextText: retryLabel(item, charging(item.locationId), nextRun(now).on), note: item.note, canRetry: item.canQueue,
     })),
-    ...waiting.filter(isAlert).map(line => ({
+    // One row for each student, from the day of the load, and not one for each plan on the day it is due.
+    ...plansToPick.map(pick => ({
+      id: `pick:${pick.keepsId}`, kind: 'waiting' as const, memberId: pick.memberId, familyId: pick.familyId, memberName: pick.memberNames || 'Member not known', locationId: pick.locationId,
+      planName: pick.plans.map(plan => plan.planName).join(' or '), dueOn: pick.plans.map(plan => plan.nextBillOn).filter(Boolean).sort()[0] ?? null, amountCents: pick.plans.find(plan => !plan.goneSince)?.amountCents ?? null,
+      reason: REASON_TEXT.plan_replaced, attempt: 0, nextText: 'Waiting for a decision', note: null, canRetry: false,
+    })),
+    ...waiting.filter(line => isAlert(line) && !toPick.has(line.scheduleId)).map(line => ({
       id: `${line.scheduleId}:${line.dueOn}`, kind: 'waiting' as const, memberId: line.memberId, familyId: line.familyId, memberName: line.memberNames || 'Member not known', locationId: line.locationId,
       planName: line.planName, dueOn: line.dueOn, amountCents: line.totalCents, reason: line.reasonText || '', attempt: 0,
       nextText: 'Waiting for a decision', note: null, canRetry: false,
