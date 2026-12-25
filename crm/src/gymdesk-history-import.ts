@@ -153,7 +153,7 @@ export async function handleGymdeskHistoryImport(input: {
     ranks: { created: 0, updated: 0, skippedUnknownMember: 0, skippedUnknownRank: 0 },
     attendance: { created: 0, updated: 0, skippedUnknownMember: 0 },
     notes: { created: 0, updated: 0, skippedUnknownMember: 0 },
-    products: { created: 0, updated: 0 },
+    products: { created: 0, updated: 0, kept: 0 },
   };
   try {
     await client.query('begin');
@@ -222,7 +222,10 @@ export async function handleGymdeskHistoryImport(input: {
 
     for (const pr of h.products) {
       const existing = (await client.query(`select id from pro_shop_items where sku = $1`, [pr.sku])).rows[0];
-      if (existing) {
+      if (existing && input.body.overwriteProducts !== true) {
+        // Staff may have changed the price, name, or hidden it since. Keep theirs.
+        result.products.kept += 1;
+      } else if (existing) {
         await client.query(`update pro_shop_items set name=$2, brand=$3, category=$4, description=$5, price_cents=$6, fulfillment_modes=$7, active=$8 where sku=$1`, [pr.sku, pr.name, pr.brand, pr.category, pr.description, pr.priceCents, pr.fulfillmentModes, pr.active]);
         result.products.updated += 1;
       } else {
