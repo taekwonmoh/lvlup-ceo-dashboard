@@ -2339,15 +2339,22 @@
   var LIFE_DONE = {
     freeze: 'Membership frozen — billing suspended and set to auto-resume.',
     resume: 'Freeze ended — billing resumes.',
-    transfer: 'Membership transferred — the next draft bills the new plan.',
   };
+
+  function transferDone(body) {
+    if (body.idempotent) return 'They are already on that plan. Nothing was changed.';
+    if (body.waiting) return 'Saved. The change happens on ' + mpDate(body.effectiveOn) + '. Until then they are billed as they are now.';
+    if (!body.billingFollowThrough) return 'Membership moved. No billing schedule was updated, so check how this member is billed.';
+    if (!body.nextBillOn) return 'Membership moved. No more bills are scheduled.';
+    return 'Membership moved. The next bill is ' + uiLib.money(body.amountCents) + ' on ' + mpDate(body.nextBillOn) + '.';
+  }
 
   // Freeze / resume / transfer on a member's record. Wired to the
   // membership-lifecycle routes; gated OFF (MEMBERSHIP_LIFECYCLE_ENABLED=0) ⇒ preview.
   // A freeze SUSPENDS billing (auto-resume); a transfer repoints the plan. Never charges.
   function lifecycleAction(kind, who, body) {
     var membershipId = who && who.membershipId;
-    if (uiLib.dataMode() !== 'live' || !uiLib.token() || !membershipId) {
+    if (uiLib.dataMode() !== 'live' || !liveSignedIn() || !membershipId) {
       toast('ok', (LIFE_PREVIEW[kind] || 'Updated.') + ' This practice screen did not change the membership, and nothing was charged.');
       ui.lifeForm = '';
       ui.holdScroll = true;
@@ -2356,10 +2363,10 @@
     }
     uiLib.api('/v1/memberships/' + encodeURIComponent(membershipId) + '/' + kind, { method: 'POST', body: body || {} }).then(function (res) {
       if (res.status === 503) toast('ok', 'Membership freeze and transfer are turned off. Nothing was changed, and nothing was charged.');
-      else if (res.ok) toast('ok', (LIFE_DONE[kind] || 'Updated.') + ' Nothing was charged.');
+      else if (res.ok) toast('ok', (kind === 'transfer' ? transferDone(res.body || {}) : LIFE_DONE[kind] || 'Updated.') + ' Nothing was charged.');
       else if (res.status === 400 || res.status === 409) toast('bad', (res.body && res.body.error && res.body.error.message) || 'That change was not accepted. Nothing was charged.');
-      else toast('bad', 'The sandbox did not accept that change. Nothing was charged.');
-      ui.lifeForm = '';
+      else toast('bad', 'That change was not saved. Nothing was charged.');
+      if (kind !== 'transfer' || res.ok || res.status === 503) ui.lifeForm = '';
       ui.holdScroll = true;
       render();
     });
@@ -2390,7 +2397,14 @@
       var toPlanId = (document.getElementById('life-plan') || {}).value || '';
       var effectiveOn = (document.getElementById('life-eff') || {}).value || '';
       var reason2 = (document.getElementById('life-reason2') || {}).value || '';
-      lifecycleAction('transfer', who, { toProgram: toProgram, toLocationId: toLocationId, toPlanId: toPlanId, effectiveOn: effectiveOn, reason: reason2 });
+      var price = (document.getElementById('life-price') || {}).value || '';
+      // Every message redraws the page, so keep what was typed.
+      ui.transferDraft = { program: toProgram, locationId: toLocationId, planId: toPlanId, effectiveOn: effectiveOn, reason: reason2, price: price };
+      if (price.trim() && !/^\$?\d[\d,]*(\.\d{1,2})?$/.test(price.trim())) { ui.holdScroll = true; toast('bad', 'Enter the agreed price as dollars and cents, like 120.00.'); return; }
+      lifecycleAction('transfer', who, {
+        toProgram: toProgram, toLocationId: toLocationId, toPlanId: toPlanId, effectiveOn: effectiveOn, reason: reason2,
+        amountCents: price.trim() ? dollarsToCents(price) : null,
+      });
       return;
     }
   }
@@ -2463,12 +2477,16 @@
 
   function memberLifecyclePanel(who) {
     if (!who || who.role === 'parent') return '';
+    // Without the membership this can only pretend. Hold and Resume on the Members list work.
+    if (uiLib.dataMode() === 'live' && !who.membershipId) return '';
     var form = ui.lifeForm || '';
     var today = store.today;
     var resumeDefault = rules.addDays(today, 30);
+    var draft = ui.transferDraft || { program: who.program, locationId: who.school };
+    var picked = function (value, now) { return '<option value="' + esc(value) + '"' + (value === now ? ' selected' : '') + '>'; };
     var progOptions = [['taekwondo', 'Taekwondo'], ['mini_tigers', 'Mini Tigers'], ['tigers', 'Tigers'], ['leadership', 'ADP'], ['goninja', 'Go Ninja']]
-      .map(function (p) { return '<option value="' + p[0] + '">' + esc(p[1]) + '</option>'; }).join('');
-    var locOptions = (data.schools || []).map(function (s) { return '<option value="' + esc(s.id) + '">' + esc(s.name) + '</option>'; }).join('');
+      .map(function (p) { return picked(p[0], draft.program) + esc(p[1]) + '</option>'; }).join('');
+    var locOptions = (data.schools || []).map(function (s) { return picked(s.id, draft.locationId) + esc(s.name) + '</option>'; }).join('');
     var holdState = ui.holdDraft || {};
     var activeHold = (who && who.membershipHold) || (ui.lifeHold && ui.lifeHold[who && who.id]) || null;
     var freezeForm = form === 'freeze' && window.CrmHoldSheet
@@ -2510,10 +2528,11 @@
       ? '<div class="card life-form">' +
         '<div class="life-row"><label>To program<select id="life-prog">' + progOptions + '</select></label>' +
         '<label>To school<select id="life-loc">' + locOptions + '</select></label></div>' +
-        '<div class="life-row"><label>Target plan id<input id="life-plan" type="text" placeholder="plan id at the new school"></label>' +
-        '<label>Effective<input id="life-eff" type="date" value="' + esc(today) + '"></label></div>' +
-        '<label>Reason<input id="life-reason2" type="text" placeholder="optional"></label>' +
-        '<p class="meta">Repoints the plan so the next draft bills the new rate. No proration is charged here.</p>' +
+        '<div class="life-row"><label>Target plan id<input id="life-plan" type="text" placeholder="plan id at the new school" value="' + esc(draft.planId || '') + '"></label>' +
+        '<label>Effective<input id="life-eff" type="date" value="' + esc(draft.effectiveOn || today) + '"></label></div>' +
+        '<div class="life-row"><label>Agreed price<input id="life-price" type="text" inputmode="decimal" placeholder="plan price" value="' + esc(draft.price || '') + '"></label>' +
+        '<label>Reason<input id="life-reason2" type="text" placeholder="optional" value="' + esc(draft.reason || '') + '"></label></div>' +
+        '<p class="meta">Bills from the change date on use the new plan and price. The bill date stays the same, and nothing is charged now.</p>' +
         '<div class="pipe-actions"><button type="button" class="big primary" data-act="life-submit" data-kind="transfer">Transfer membership</button>' +
         '<button type="button" class="ghost" data-act="life-cancel">Cancel</button></div></div>'
       : '';
@@ -2528,7 +2547,7 @@
       '<button type="button" class="big" data-act="life-submit" data-kind="resume">Resume / cancel freeze</button>' +
       '</div>' +
       freezeForm + transferForm +
-      '<p class="meta">Freeze and transfer stay on this practice screen. The membership is not changed, and nothing is charged.</p>' +
+      (uiLib.dataMode() === 'live' ? '' : '<p class="meta">Freeze and transfer stay on this practice screen. The membership is not changed, and nothing is charged.</p>') +
       '</div>';
   }
 
@@ -10125,7 +10144,7 @@
       return;
     }
     if (act === 'close') { ui.drawer = ''; ui.lifeForm = ''; ui.incidentForm = false; ui.incidentOpen = ''; render(); return; }
-    if (act === 'life-open') { ui.lifeForm = el.getAttribute('data-form') || ''; ui.holdScroll = true; render(); return; }
+    if (act === 'life-open') { ui.transferDraft = null; ui.lifeForm = el.getAttribute('data-form') || ''; ui.holdScroll = true; render(); return; }
     if (act === 'life-cancel') { ui.lifeForm = ''; ui.holdScroll = true; render(); return; }
     if (act === 'life-submit') { lifecycleSubmit(el.getAttribute('data-kind') || ''); return; }
     if (act === 'hold-save' || act === 'hold-edit') { lifecycleSubmit('freeze'); return; }
@@ -10245,6 +10264,7 @@
       ui.quickId = '';
       ui.editPay = false;
       ui.lifeForm = '';
+      ui.transferDraft = null;
       ui.incidentForm = false;
       ui.incidentOpen = '';
       ui.noteEditId = '';
