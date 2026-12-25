@@ -258,7 +258,7 @@ test('a failed-payment notice is sent transactional', async () => {
   assert.equal(store.records[0].idempotencyKey, 'inv-2026-12:2');
 });
 
-test('failedPaymentFromDunning carries attempt + final flag from the ladder', async () => {
+test('failedPaymentFromDunning carries the attempt and the next try from the ladder', async () => {
   const s = senders();
   const deps: TransactionalDeps = { env: ON, emailSender: s.emailSender, smsSender: s.smsSender };
   const record: DunningRecord = {
@@ -276,11 +276,11 @@ test('failedPaymentFromDunning carries attempt + final flag from the ladder', as
   };
   const info = failedPaymentFromDunning(record, { brand: 'lvlup', locationName: 'Waunakee', amountCents: 6000 });
   assert.equal(info.attempt, 4);
-  assert.equal(info.final, true);
+  assert.equal(info.retryOn, null);
   const result = await sendPaymentFailed(deps, { payer: PAYER, payment: info });
   assert.equal(result.status, 'sent');
-  // Final attempt uses the firmer "update your payment method" copy.
-  assert.match(String(s.emails[0].text), /update your payment method/i);
+  // Nothing is tried again by itself, and the email says so.
+  assert.match(String(s.emails[0].text), /We will not try this payment again by ourselves\. Please add a card that works, then call us\./);
 });
 
 // ---------------------------------------------------------------------------

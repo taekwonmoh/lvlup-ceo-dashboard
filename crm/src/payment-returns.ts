@@ -4,8 +4,9 @@
  *
  * Authorize.net sends no notice for a return or a dispute, so each school's settled batches
  * are read once a day. What went back is saved in the payments ledger as its own negative
- * entry, once, and a staff note says so. Nothing is charged again and the family is not
- * written to: a person decides what happens next.
+ * entry, once, and a staff note says so. Nothing is charged again: a person decides what
+ * happens next. The family hears about it only when the bank sent back automatic tuition the
+ * CRM took. A dispute, or a payment GymDesk took, is never written about.
  *
  * Off until an owner turns on "Check for returned payments". Each Authorize.net account
  * also needs the Transaction Details API turned on by its administrator.
@@ -13,13 +14,16 @@
 import { fetchBatchTransactions, fetchSettledBatches, fetchTransactionDetails, type ReportEnv, type TransactionDetails } from './authnet-reports.ts';
 import { merchantCredentials, type SubmitChargeDeps } from './authorize.ts';
 import { MERCHANT_ACCOUNTS, MERCHANT_ROUTES } from './billing.ts';
-import { chicagoToday } from './dates.ts';
+import { loadBillingConfig, recurringInvoiceNumber } from './billing-plan.ts';
+import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { finishRefund, loadPaidPayment, saveOutsideMoneyBack, UNCLEAR_REFUND, type PaidPayment, type RefundClaim } from './money-back.ts';
 import type { Queryable } from './payment-link.ts';
+import { followUpDepsFromEnv, type FollowUpDeps, type FollowUpEnv } from './payment-followup.ts';
 import { addPaymentTask } from './payment-tasks.ts';
 import { withTx, type SqlPool } from './query.ts';
 import { loadPaymentControls } from './refund-access.ts';
+import { sendDeclineNotice } from './tuition-notices.ts';
 
 const DAY_MS = 86_400_000;
 /** The first check looks back this far. */
@@ -49,8 +53,11 @@ async function gymdeskPayment(db: Queryable, transactionId: string) {
   return row ? { locationId: String(row.location_id), memberId: row.member_id == null ? null : String(row.member_id) } : null;
 }
 
-/** Save one return or dispute and its note together. False when an earlier check did. */
-async function saveReturn(pool: SqlPool, account: string, back: Back): Promise<boolean> {
+/** The money that went back, when it was automatic tuition the bank returned. */
+type ReturnedTuition = { paid: PaidPayment; cents: number; on: string };
+
+/** Save one return or dispute and its note together. Not new when an earlier check did. */
+async function saveReturn(pool: SqlPool, account: string, back: Back): Promise<{ isNew: boolean; tuition: ReturnedTuition | null }> {
   // A return can be listed twice, as its own transaction and on the payment. Both are one return.
   const id = back.kind === 'return' ? back.originalId || back.id : back.id;
   return withTx(pool, async client => {
@@ -72,7 +79,7 @@ async function saveReturn(pool: SqlPool, account: string, back: Back): Promise<b
           : saved ? `Only ${dollars(saved)} of it was still counted as paid, so that is what the payment history shows. Part of this payment was already given back, so the school may have paid that part twice.`
             : 'This payment was already given back in the CRM, so the school may have paid it twice. Look it up in Authorize.net.'
       : gymdesk ? 'GymDesk took this payment, so the CRM payment history was not changed.' : 'The CRM does not have this payment. Look it up in Authorize.net.';
-    return addPaymentTask(client, {
+    const isNew = await addPaymentTask(client, {
       key: `${back.kind}:${account}:${id}`,
       locationId: paid?.locationId ?? gymdesk?.locationId ?? Object.entries(MERCHANT_ROUTES).find(([, id]) => id === account)![0],
       memberId: paid?.memberId ?? gymdesk?.memberId ?? null,
@@ -81,7 +88,28 @@ async function saveReturn(pool: SqlPool, account: string, back: Back): Promise<b
       title,
       body: `${dollars(amount)}, transaction ${back.originalId || back.id}. ${back.reason ? `Reason given: ${back.reason.replace(/\.+$/, '')}. ` : ''}${where}`,
     });
+    const tuition = isNew && back.kind === 'return' && paid?.source === 'recurring' && saved > 0 ? { paid, cents: saved, on: back.on } : null;
+    return { isNew, tuition };
   });
+}
+
+/** Tell the family. Never throws: the return is already saved. Staff get their own note either way. */
+async function tellReturned(pool: SqlPool, followUp: FollowUpDeps, back: ReturnedTuition): Promise<void> {
+  try {
+    if (!(await loadBillingConfig(pool)).declineNotices) return;
+    const { paid } = back;
+    const row = (await pool.query(
+      `select claim_key, paid_on from manual_payments where payment_ref = $1 and entry_type = 'payment' order by line_no limit 1`, [paid.paymentRef])).rows[0];
+    const [kind, scheduleId, billDate] = String(row?.claim_key || '').split(':');
+    if (kind !== 'recurring' || !billDate) return;
+    await sendDeclineNotice(pool, followUp, {
+      locationId: paid.locationId, familyId: paid.familyId, memberId: paid.memberId, membershipId: null,
+      invoiceNumber: recurringInvoiceNumber(scheduleId, billDate), amountCents: back.cents, on: asDay(row.paid_on) || back.on,
+      method: { type: paid.method, brand: paid.brand, last4: paid.last4 }, attempt: 1, retryOn: null, returnedOn: back.on,
+    });
+  } catch (err) {
+    console.error(JSON.stringify({ event: 'return_notice_failed', paymentRef: back.paid.paymentRef, message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
+  }
 }
 
 /**
@@ -110,7 +138,7 @@ async function saveRefund(pool: SqlPool, details: TransactionDetails, on: string
   });
 }
 
-async function checkAccount(pool: SqlPool, env: ReportEnv, account: string, now: Date, deps: SubmitChargeDeps): Promise<Omit<SchoolReturns, 'problem' | 'merchantLocationId'>> {
+async function checkAccount(pool: SqlPool, env: ReportEnv, account: string, now: Date, deps: SubmitChargeDeps, followUp: FollowUpDeps): Promise<Omit<SchoolReturns, 'problem' | 'merchantLocationId'>> {
   const last = (await pool.query(`select checked_through from payment_return_checks where merchant_location_id = $1`, [account])).rows[0]?.checked_through;
   const start = last ? new Date(last as string).getTime() - OVERLAP_DAYS * DAY_MS : now.getTime() - FIRST_DAYS * DAY_MS;
   const from = new Date(Math.max(start, now.getTime() - MOST_DAYS * DAY_MS));
@@ -140,7 +168,11 @@ async function checkAccount(pool: SqlPool, env: ReportEnv, account: string, now:
         : details.returnedItems.map(item => ({
           id: item.id, kind: 'return' as const, originalId: txn.transactionId, amountCents: details.amountCents, reason: item.reason, on: item.on || today,
         }));
-      for (const back of found) if (await saveReturn(pool, account, back)) returned += 1;
+      for (const back of found) {
+        const saved = await saveReturn(pool, account, back);
+        if (saved.isNew) returned += 1;
+        if (saved.tuition) await tellReturned(pool, followUp, saved.tuition);
+      }
     }
   }
   return { returned, refunds };
@@ -148,7 +180,7 @@ async function checkAccount(pool: SqlPool, env: ReportEnv, account: string, now:
 
 /** The daily job calls this. Does nothing while the switch is off. One school's problem does not stop the others. */
 export async function checkReturnsForSchools(
-  pool: SqlPool, env: ReportEnv, options: { now?: Date; deps?: SubmitChargeDeps } = {},
+  pool: SqlPool, env: ReportEnv & FollowUpEnv, options: { now?: Date; deps?: SubmitChargeDeps; followUp?: FollowUpDeps } = {},
 ): Promise<{ on: boolean; schools: SchoolReturns[] }> {
   if (!(await loadPaymentControls(pool)).checkReturns) return { on: false, schools: [] };
   const now = options.now || new Date();
@@ -162,7 +194,7 @@ export async function checkReturnsForSchools(
     let result = { returned: 0, refunds: 0 };
     let problem: string | null = null;
     try {
-      result = await checkAccount(pool, env, account, now, options.deps || {});
+      result = await checkAccount(pool, env, account, now, options.deps || {}, options.followUp || followUpDepsFromEnv(env, pool));
     } catch (err) {
       problem = (err instanceof CrmError ? err.message : 'The check stopped before it finished.').slice(0, 300);
       console.error(JSON.stringify({ event: 'returns_check_failed', account, code: err instanceof CrmError ? err.code : 'error', message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));

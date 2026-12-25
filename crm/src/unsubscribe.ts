@@ -165,7 +165,7 @@ const CONFIRM_HTML = (scope: UnsubscribeScope) => `<!doctype html>
 <body style="font-family:system-ui,-apple-system,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem;color:#1a1a1a">
 <h1 style="font-size:1.25rem">You're unsubscribed</h1>
 <p>${scope === 'all'
-    ? 'You will no longer receive messages at this address.'
+    ? 'You will no longer receive messages at this address, except about your own tuition payments, such as a payment that was declined.'
     : 'You will no longer receive marketing email at this address. Account and billing notices still apply.'}</p>
 </body></html>`;
 

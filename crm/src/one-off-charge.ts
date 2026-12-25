@@ -126,14 +126,8 @@ export async function handleOneOffCharge(input: {
     && (result.unconfirmed === true || result.inFlight || result.staffReason === 'unconfirmed');
   let receiptEmail: ReceiptStatus | null = null;
   if (result.charged) {
-    await recordGatewayPayment(db, { ...payment, transactionId: result.transactionId });
-    receiptEmail = await emailSaleReceipt(db, input.followUp, {
-      source: 'one_off', locationId, memberId, familyId: saved.familyId, on, invoiceNumber,
-      transactionId: result.transactionId,
-      items: [{ description, qty: 1, amountCents }],
-      taxCents: 0, feeCents: priced.feeCents, totalCents: priced.totalCents,
-      cardBrand: saved.brand, last4: saved.last4,
-    });
+    const saved = await recordGatewayPayment(db, { ...payment, transactionId: result.transactionId });
+    receiptEmail = await emailSaleReceipt(db, input.followUp, saved.paymentRef);
   } else if (input.followUp && !unconfirmed) {
     await followUpCollectResult(input.followUp, result, {
       source: 'one_off', locationId, on, invoiceNumber, purpose: description, email: null, memberId,

@@ -16,15 +16,15 @@ import { isLocationId } from './automations.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { cashKey } from './earlier-charge.ts';
 import { CrmError } from './errors.ts';
-import { loadPayer } from './family-payer.ts';
+import { buyerEmail } from './family-payer.ts';
 import { loadMoneyTaken, type PaidPayment } from './money-back.ts';
 import { orderItemsSql, shopRowCountsSql } from './gymdesk-orders.ts';
-import { paymentReceiptsEnabled, type FollowUpDeps } from './payment-followup.ts';
+import { receiptEmailsSending, type FollowUpDeps } from './payment-followup.ts';
 import { importedInLedgerSql, importedPriceSql } from './payments-ledger.ts';
 import { actorSchools } from './pos-fulfillment.ts';
 import type { Sql, SqlPool } from './query.ts';
 import { canRefund, cardRefundsOffText, cardRefundsOn, type RefundEnv } from './refund-access.ts';
-import { emailSaleReceipt } from './sale-receipt.ts';
+import { receiptNumber, sendAskedReceipt } from './sale-receipt.ts';
 import {
   assertShopStaff, buyerName, exchangeItem, loadRegisterSale, loadSaleState, refundItems, refundedUnits, REGISTER_SALE, savedWithoutItems, settleReturns,
 } from './sale-returns.ts';
@@ -223,7 +223,6 @@ async function readSale(pool: SqlPool, actor: Actor, paymentRef: string, env: Re
     `select request_key, qty, status from pro_shop_desk_lines where request_key = any($1::text[]) and status not in ('picked_up', 'canceled')`, [keys])).rows : [];
   const items = (await pool.query(`select id::text as id, price_cents from pro_shop_items where id::text = any($1::text[])`, [state.held.flatMap(piece => piece.itemId ?? [])])).rows;
   const name = await staffNames(pool, [head.sold_by, ...state.returns.map(row => row.actor_email), ...moneyBack.map(row => row.by)]);
-  const payer = paid.familyId ? await loadPayer(pool, paid.familyId) : null;
   const byHand = paid.method === 'cash' || paid.method === 'check';
   let refundNote = '';
   if (!canRefund(actor)) refundNote = 'Only an owner or a manager can refund.';
@@ -248,7 +247,7 @@ async function readSale(pool: SqlPool, actor: Actor, paymentRef: string, env: Re
       sale: {
         paymentRef: paid.paymentRef, soldOn: asDay(head.paid_on), soldAt: new Date(head.at).toISOString(), locationId: paid.locationId,
         buyerName: await buyerName(pool, state), memberId: paid.memberId, method: paid.method, methodLabel: paid.methodLabel, last4: paid.last4,
-        receiptNumber: paid.invoiceNumber || paid.paymentRef.slice(0, 8).toUpperCase(), soldBy: name(head.sold_by), note: String(head.note), itemsSaved,
+        receiptNumber: receiptNumber(paid), soldBy: name(head.sold_by), note: String(head.note), itemsSaved,
         lines: lines.map(line => ({
           lineNo: line.lineNo, description: line.description, qty: line.qty, amountCents: line.amountCents,
           totalCents: line.amountCents + line.taxCents + line.feeCents, refundedQty: refundedUnits(state.returns, line.lineNo),
@@ -264,30 +263,11 @@ async function readSale(pool: SqlPool, actor: Actor, paymentRef: string, env: Re
         returns: [...itemReturns, ...otherReturns],
         saleKey: state.sale?.sale_key ?? null,
         stockWaiting: state.sale?.status === 'open',
-        canRefund: !refundNote, refundNote, canEmail: paymentReceiptsEnabled(followUp?.env) && followUp?.env?.EMAIL_DELIVERY_ENABLED === '1',
-        email: payer?.email ?? null,
+        canRefund: !refundNote, refundNote, canEmail: receiptEmailsSending(followUp),
+        email: await buyerEmail(pool, paid),
       },
     },
   };
-}
-
-async function sendReceipt(pool: SqlPool, actor: Actor, paymentRef: string, body: Record<string, unknown>, followUp?: FollowUpDeps) {
-  const paid = await loadRegisterSale(pool, actor, paymentRef);
-  const key = String(body.sendKey ?? '');
-  if (!/^[A-Za-z0-9_-]{8,64}$/.test(key)) throw new CrmError(400, 'bad_key', 'Refresh the page and try again. Nothing was sent.');
-  const email = String(body.email ?? '').trim();
-  if (email && (email.length > 120 || !/^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(email))) throw new CrmError(400, 'bad_email', 'Check the email address. Nothing was sent.');
-  const head = await saleHead(pool, paid.paymentRef);
-  const lines = receiptLines(paid, String(head.note));
-  const receipt = await emailSaleReceipt(pool, followUp, {
-    source: 'pos', locationId: paid.locationId, memberId: paid.memberId, familyId: paid.familyId, on: asDay(head.paid_on)!,
-    invoiceNumber: paid.invoiceNumber || paid.paymentRef.slice(0, 8).toUpperCase(), transactionId: paid.transactionId,
-    items: lines.map(line => ({ description: line.description, qty: line.qty, amountCents: line.amountCents })),
-    taxCents: lines.reduce((sum, line) => sum + line.taxCents, 0), feeCents: lines.reduce((sum, line) => sum + line.feeCents, 0), totalCents: paid.totalCents,
-    cardBrand: paid.brand, last4: paid.last4, paidBy: paid.method === 'cash' ? 'Cash' : paid.method === 'check' ? 'Check' : null,
-    asked: { receiptKey: `sale-receipt:${paid.paymentRef}:${key}`, email: email || null },
-  });
-  return { status: 200, body: { receipt } };
 }
 
 export async function handleSales(input: {
@@ -299,7 +279,7 @@ export async function handleSales(input: {
   if (parts.length === 3) return listSales({ actor, search, pool });
   if (parts[3] === 'till') return readTill({ actor, search, pool });
   const paymentRef = parts[3];
-  if (parts[4] === 'receipt') return sendReceipt(pool, actor, paymentRef, body, followUp);
+  if (parts[4] === 'receipt') return sendAskedReceipt(pool, followUp, (await loadRegisterSale(pool, actor, paymentRef)).paymentRef, body);
   if (parts[4] === 'refund') return { status: 200, body: await refundItems({ actor, paymentRef, body, pool, env, followUp }) };
   if (parts[4] === 'exchange') return { status: 200, body: await exchangeItem({ actor, paymentRef, body, pool }) };
   return readSale(pool, actor, paymentRef, env, followUp);

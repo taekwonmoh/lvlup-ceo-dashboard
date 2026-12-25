@@ -34,6 +34,12 @@ export function schoolSender(locationId: string): SchoolSender | null {
   return SCHOOL_SENDERS.find(school => school.id === locationId) || null;
 }
 
+/** The number families call. The same ones as on lvlupma.com. Go Ninja has none on file yet. */
+const SCHOOL_PHONES: Record<string, string> = {
+  waunakee: '(608) 850-7094', eastmad: '(608) 400-0048', verona: '(608) 497-8118', deforest: '(608) 571-1990',
+};
+export const schoolPhone = (locationId: string): string | null => SCHOOL_PHONES[locationId] || null;
+
 function readEnv(env: object | undefined, key: string): string {
   if (!env) return '';
   const value = (env as Record<string, unknown>)[key];

@@ -33,7 +33,6 @@ import { inGroups, TUITION_INTERVALS } from './plan-offers.ts';
 import { loadMerchantFee } from './pos-method.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { reviewLinkInForce, saveReviewLink } from './review-link.ts';
-import { receiptEmailsOn, saveReceiptEmails } from './sale-receipt.ts';
 import { noticePolicyFromEnv, type HoldCancelEnv } from './scheduled-cancel.ts';
 import {
   FAMILY_HOLD_DEFAULTS, recordSettingsChange, savedSettings, settingsDiff, type SavedSection,
@@ -134,7 +133,6 @@ const CHECKS: Record<SettingsSection, Record<string, Check>> = {
     cardFixedCents: cents('The fixed part of the card fee', FEE_LIMITS.cardFixedCents),
     bankBps: percent('The bank fee', FEE_LIMITS.bankBps, 100),
     bankFixedCents: cents('The fixed part of the bank fee', FEE_LIMITS.bankFixedCents),
-    receipts: flag('Receipts'),
     eventPayments: flag('Take payment online for events'),
   },
   memberships: {
@@ -211,7 +209,6 @@ async function inForce(db: Sql, env: Env, locationId: string, section: SettingsS
         cardFixedCents: fee.cardFeeFixedCents,
         bankBps: fee.achFeeBps,
         bankFixedCents: fee.achFeeCents,
-        receipts: await receiptEmailsOn(db, locationId),
         eventPayments: await eventPaymentsOn(db, locationId),
       },
       saved: true,
@@ -279,7 +276,6 @@ async function store(db: Sql, env: Env, locationId: string, section: SettingsSec
       if (!updated.rowCount) throw new CrmError(409, 'no_card_account', 'This school has no card account set up yet, so its fee cannot be saved.');
     }
     if (changed(['shopTaxMilli'])) await saveShopTax(db, locationId, next.shopTaxMilli as number, by);
-    if (changed(['receipts'])) await saveReceiptEmails(db, locationId, next.receipts as boolean, by);
     if (changed(['eventPayments'])) await saveEventPayments(db, locationId, next.eventPayments as boolean, by);
     return;
   }

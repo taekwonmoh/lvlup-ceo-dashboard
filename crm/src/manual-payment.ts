@@ -40,7 +40,7 @@ import type { Queryable } from './payment-link.ts';
 import { saveCountedSql, TUITION_KINDS } from './payments-ledger.ts';
 import { isUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { assertAgreedTotal, priceSale, type PricedSale } from './sale-pricing.ts';
-import { emailSaleReceipt, type ReceiptStatus } from './sale-receipt.ts';
+import { emailSaleReceipt, savedReceipt } from './sale-receipt.ts';
 import { findPossibleDuplicates, type PossibleDuplicate } from './manual-payment-duplicates.ts';
 import { posCategoryOk, posCategoryLabel, type PosCategoryId } from './pos-charge.ts';
 
@@ -446,7 +446,7 @@ async function answerEarlierCash(
     status: 200,
     body: {
       enabled: true as const, persisted: true as const, charged: false as const, duplicate: true as const,
-      paymentRef: saved.paymentRef, rows: saved.rows, taxCents: saved.taxCents, totalCents: saved.totalCents, receiptEmail: null, draft,
+      paymentRef: saved.paymentRef, rows: saved.rows, taxCents: saved.taxCents, totalCents: saved.totalCents, receiptEmail: await savedReceipt(pool, saved.paymentRef), draft,
     },
   };
 }
@@ -543,24 +543,7 @@ export async function handleManualPayment(input: {
     throw new CrmError(409, 'key_in_use', 'That sale number was used for another sale. Refresh the page and start again.');
   }
   await settleAfterDeskPayment(pool, { familyId: target.familyId, memberId: draft.memberId, kinds: sale.lines.map(line => line.category) });
-  let receiptEmail: ReceiptStatus | null = null;
-  if (register) {
-    receiptEmail = await emailSaleReceipt(pool, input.followUp, {
-      source: 'pos',
-      locationId: target.locationId,
-      memberId: draft.memberId,
-      familyId: target.familyId,
-      on: draft.paidOn,
-      invoiceNumber: result.paymentRef.slice(0, 8).toUpperCase(),
-      // The whole ref, so two sales never share a receipt.
-      transactionId: result.paymentRef,
-      items: sale.lines.map(line => ({ description: line.description, qty: line.qty, amountCents: line.lineTotalCents })),
-      taxCents: sale.taxCents,
-      feeCents: 0,
-      totalCents: sale.totalCents,
-      paidBy: draft.methodLabel,
-    });
-  }
+  const receiptEmail = await emailSaleReceipt(pool, input.followUp, result.paymentRef);
   return {
     status: 201,
     body: {

@@ -183,6 +183,9 @@ function safeLast4(last4: unknown): string | null {
 /** One line on an itemized receipt. The amount is for the whole line, before tax and fee. */
 export type ReceiptItem = { description: string; qty: number; amountCents: number };
 
+/** Automatic tuition: whose it is, who reads the email, and how it was paid ("the Visa ending in 4242"). */
+export type TuitionWords = { students: string; parentName: string; paidWith: string };
+
 /** The data a receipt renders from. Amount/invoice are derived upstream, never re-priced. */
 export type ReceiptInfo = {
   brand: Brand;
@@ -208,8 +211,14 @@ export type ReceiptInfo = {
   items?: ReceiptItem[];
   taxCents?: number;
   feeCents?: number;
-  /** "Cash" or "Check" when no card was used. */
+  /** "Cash", "Check", or "Visa ending in 4242". */
   paidBy?: string | null;
+  /** What went back on the sale since, on a copy sent later. */
+  givenBackCents?: number;
+  schoolPhone?: string | null;
+  /** A receipt for automatic tuition, which a parent asked for on their profile. */
+  tuition?: TuitionWords;
+  membersUrl?: string;
 };
 
 /** The data a failed-payment notice renders from. */
@@ -224,8 +233,12 @@ export type FailedPaymentInfo = {
   attempt?: number | null;
   /** Optional link where the family can update their card. */
   updateCardUrl?: string | null;
-  /** True once the retry ladder is exhausted — the copy asks for action to keep the membership. */
-  final?: boolean;
+  /** The day it is tried again. Empty when it is not. */
+  retryOn?: string | null;
+  /** The bank sent the payment back on this day. */
+  returnedOn?: string | null;
+  schoolPhone?: string | null;
+  tuition?: TuitionWords;
 };
 
 /** The data a waiver request renders from. */
@@ -244,52 +257,89 @@ type RenderedMessage = {
   sms: { body: string } | null;
 };
 
+/** "January 5", or "Friday, January 8" with the weekday. The date as given when it is not a date. */
+function dayWords(on: string, weekday = false): string {
+  const at = new Date(`${on}T12:00:00Z`);
+  if (Number.isNaN(at.getTime())) return on;
+  return at.toLocaleDateString('en-US', { timeZone: 'UTC', month: 'long', day: 'numeric', ...(weekday ? { weekday: 'long' } : {}) });
+}
+
+const oneLine = (value: unknown, max: number) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+const possessive = (name: string) => `${name}'s`;
+
+function tuitionReceipt(info: ReceiptInfo, tuition: TuitionWords): RenderedMessage {
+  const school = info.locationName || brandName(info.brand);
+  const students = oneLine(tuition.students, 120);
+  const subject = `Tuition receipt from ${school}`;
+  const paidWith = oneLine(tuition.paidWith, 80).replace(/^the /, '');
+  const lines = [
+    tuition.parentName ? `Hi ${oneLine(tuition.parentName, 60)},` : 'Hi,', '',
+    `Thank you. We received ${students ? `${possessive(students)} tuition payment` : 'your tuition payment'}.`, '',
+    ...(info.items || []).map(item => `${oneLine(item.description, 200)}: ${formatMoney(item.amountCents)}`),
+    ...(info.feeCents ? [`Payment fee: ${formatMoney(info.feeCents)}`] : []),
+    `Total: ${formatMoney(info.amountCents)}`, '',
+    `Date: ${dayWords(info.on)}, ${info.on.slice(0, 4)}`,
+    `School: ${school}`,
+    ...(paidWith ? [`Paid with: ${paidWith[0].toUpperCase()}${paidWith.slice(1)}`] : []),
+    `Receipt number: ${info.invoiceNumber}`, '',
+    questions(school, info.schoolPhone), '',
+    `You asked for an email each time tuition is paid. To turn it off, sign in and open your profile: ${info.membersUrl || 'https://lvlupma.com/members'}`,
+  ];
+  return {
+    email: { subject, text: lines.join('\n'), html: receiptHtml({ title: subject, logo: info.logoUrl && /^https:\/\//.test(info.logoUrl) ? info.logoUrl : '', alt: brandName(info.brand), lines }) },
+    sms: null,
+  };
+}
+
+/** "Questions? Call LVLUP Verona at (608) 555-0100. We are happy to help." */
+const questions = (school: string, phone?: string | null) =>
+  phone ? `Questions? Call ${school} at ${phone}. We are happy to help.` : 'Questions? Reply to this email. We are happy to help.';
+
 function renderReceipt(info: ReceiptInfo): RenderedMessage {
-  const who = info.locationName || brandName(info.brand);
+  if (info.tuition) return tuitionReceipt(info, info.tuition);
+  const school = info.locationName || brandName(info.brand);
   const amount = formatMoney(info.amountCents);
   const last4 = safeLast4(info.last4);
   const brand = String(info.cardBrand || '').replace(/[^A-Za-z ]/g, '').trim().slice(0, 20);
-  const purpose = String(info.purpose || '').replace(/[\r\n]/g, ' ').trim().slice(0, 120);
+  const paidWith = oneLine(info.paidBy, 80) || (last4 ? `${brand || 'Card'} ending in ${last4}` : '');
+  const purpose = oneLine(info.purpose, 120);
   const refund = info.refund === true;
-  const lines = [refund ? `Refund from ${who}.` : `Thanks for your payment to ${who}.`, ''];
+  const byHand = paidWith === 'Cash' || paidWith === 'Check';
+  const lines = ['Hi,', '', refund ? `We gave back ${amount} from a payment to ${school}.` : `Thank you. We received your payment to ${school}.`, ''];
   if (info.items?.length) {
     for (const item of info.items) {
-      const name = String(item.description || 'Item').replace(/[\r\n]/g, ' ').trim().slice(0, 200);
-      lines.push(`${name}${item.qty > 1 ? ` x ${item.qty}` : ''}: ${formatMoney(item.amountCents)}`);
+      lines.push(`${oneLine(item.description, 200) || 'Item'}${item.qty > 1 ? ` x ${item.qty}` : ''}: ${formatMoney(item.amountCents)}`);
     }
-    lines.push('', `Subtotal: ${formatMoney(info.items.reduce((sum, item) => sum + item.amountCents, 0))}`);
+    lines.push('');
+    if (info.taxCents || info.feeCents) lines.push(`Subtotal: ${formatMoney(info.items.reduce((sum, item) => sum + item.amountCents, 0))}`);
     if (info.taxCents) lines.push(`Sales tax: ${formatMoney(info.taxCents)}`);
-    if (info.feeCents) lines.push(`Card fee: ${formatMoney(info.feeCents)}`);
-    lines.push(`Total: ${amount}`, '');
+    if (info.feeCents) lines.push(`${paidWith.startsWith('Bank') ? 'Bank' : 'Card'} fee: ${formatMoney(info.feeCents)}`);
+    lines.push(`Total: ${amount}`);
+    if (info.givenBackCents) lines.push(`Given back since then: ${formatMoney(info.givenBackCents)}`);
   } else {
-    lines.push(`Amount: ${amount}`);
+    lines.push(`${refund ? 'Refund' : 'Total'}: ${amount}`);
+    if (purpose) lines.push(`For: ${purpose}`);
   }
-  lines.push(`Date: ${info.on}`, `School: ${who}`);
-  if (purpose && !info.items?.length) lines.push(`For: ${purpose}`);
-  lines.push(`Invoice: ${info.invoiceNumber}`);
-  if (last4) lines.push(`Card: ${brand ? brand + ' ' : ''}ending ${last4}`);
-  else if (info.paidBy) lines.push(`Paid by: ${info.paidBy}`);
-  lines.push('', refund ? 'This confirms the refund. No reply is needed.' : 'This is a receipt for your records. No reply is needed.');
-  const subject = refund
-    ? `Your ${brandName(info.brand)} refund receipt`
-    : `Your ${brandName(info.brand)} payment receipt`;
-  const text = lines.join('\n');
-  const logo = info.logoUrl && /^https:\/\//.test(info.logoUrl) ? info.logoUrl : '';
-  const html = receiptHtml({
-    title: subject,
-    logo,
-    alt: brandName(info.brand),
-    lines,
-  });
-  const textBody = refund
-    ? `${brandName(info.brand)}: a refund of ${amount} was issued on ${info.on}.`
-    : `${brandName(info.brand)}: we received your payment of ${amount} on ${info.on}. Thank you!`;
-  const rendered = { email: { subject, text, html } } as RenderedMessage;
-  rendered.sms = { body: textBody };
-  return rendered;
+  lines.push('', `Date: ${dayWords(info.on)}, ${info.on.slice(0, 4)}`, `School: ${school}`);
+  if (paidWith) lines.push(`${refund && !byHand ? 'Refunded to' : 'Paid with'}: ${paidWith}`);
+  lines.push(`${refund ? 'Refund' : 'Receipt'} number: ${info.invoiceNumber}`, '');
+  if (refund && !byHand) lines.push('It can take a few days for the money to show on your card or bank account.', '');
+  lines.push(questions(school, info.schoolPhone));
+  const subject = `Your ${refund ? 'refund' : 'receipt'} from ${school}`;
+  return {
+    email: {
+      subject, text: lines.join('\n'),
+      html: receiptHtml({ title: subject, logo: info.logoUrl && /^https:\/\//.test(info.logoUrl) ? info.logoUrl : '', alt: brandName(info.brand), lines }),
+    },
+    sms: {
+      body: refund
+        ? `${brandName(info.brand)}: a refund of ${amount} was issued on ${info.on}.`
+        : `${brandName(info.brand)}: we received your payment of ${amount} on ${info.on}. Thank you!`,
+    },
+  };
 }
 
-/** HTML receipt. The logo is a transparent-background PNG. No phone number and no contact-scheme link. */
+/** HTML receipt. The logo is a transparent-background PNG. No contact-scheme link. */
 function receiptHtml(input: { title: string; logo: string; alt: string; lines: string[] }): string {
   const esc = (value: string) => value
     .replace(/&/g, '&amp;')
@@ -302,21 +352,32 @@ function receiptHtml(input: { title: string; logo: string; alt: string; lines: s
   return `<div style="font-family:sans-serif;color:#1a1a1a;background:transparent">${img}${body}</div>`;
 }
 
+/** Says what happened, what happens next, and what to do. It never blames and never warns. */
 function renderFailedPayment(info: FailedPaymentInfo): RenderedMessage {
-  const who = info.locationName || brandName(info.brand);
-  const amountPhrase = info.amountCents != null ? ` of ${formatMoney(info.amountCents)}` : '';
-  const lines = [`Hi — we weren't able to process your recent ${who} payment${amountPhrase}.`, ''];
-  if (info.final) {
-    lines.push('We\'ve stopped retrying for now. Please update your payment method so we can keep your membership active.');
+  const school = info.locationName || brandName(info.brand);
+  const students = oneLine(info.tuition?.students, 120);
+  const parent = oneLine(info.tuition?.parentName, 60);
+  const paidWith = oneLine(info.tuition?.paidWith, 80);
+  const what = students ? `${possessive(students)} tuition payment` : info.tuition ? 'your tuition payment' : 'a payment';
+  const capital = what[0].toUpperCase() + what.slice(1);
+  const amount = info.amountCents != null ? ` of ${formatMoney(info.amountCents)}` : '';
+  const on = info.on ? ` on ${dayWords(info.on)}` : '';
+  const lines = [parent ? `Hi ${parent},` : 'Hi,', ''];
+  if (info.returnedOn) {
+    lines.push(`The bank sent back ${what}${amount} to ${school}. We took it${paidWith ? ` from ${paidWith}` : ''}${on}, and the bank returned it on ${dayWords(info.returnedOn)}.`, '',
+      'This happens to many families. Often a bank account was changed or closed.');
   } else {
-    lines.push('No action may be needed — we\'ll automatically try again in a few days.');
+    lines.push(`${capital}${amount} to ${school} did not go through${on}.${paidWith ? ` We tried ${paidWith}.` : ''}`, '',
+      `This happens to many families. ${paidWith.includes('bank account') ? 'Often a bank account was changed or closed.' : 'Often a card expired, or the bank sent a new one.'}`);
   }
-  if (info.updateCardUrl) lines.push('', `Update your card here: ${info.updateCardUrl}`);
-  lines.push('', `Invoice: ${info.invoiceNumber}`, 'Questions? Just reply or reach out to your school.');
-  const smsTail = info.updateCardUrl ? ` Update your card: ${info.updateCardUrl}` : ' We\'ll try again soon.';
+  lines.push('', info.retryOn
+    ? `What happens next: We will try again on ${dayWords(info.retryOn, true)}. If your card or account is fine, you do not need to do anything.`
+    : 'What happens next: We will not try this payment again by ourselves. Please add a card that works, then call us. We will finish it together.');
+  if (info.updateCardUrl) lines.push('', `To ${info.retryOn ? 'use a different card' : 'add a card'}, sign in and open Payments: ${info.updateCardUrl}`, 'Please do not send card numbers by email.');
+  lines.push('', questions(school, info.schoolPhone), '', 'Thank you,', school);
   return {
-    email: { subject: `A ${brandName(info.brand)} payment didn't go through`, text: lines.join('\n') },
-    sms: { body: `${brandName(info.brand)}: a payment${amountPhrase} didn't go through.${smsTail}` },
+    email: { subject: info.returnedOn ? `The bank returned a payment to ${school}` : `${capital} did not go through`, text: lines.join('\n') },
+    sms: { body: `${school}: ${what}${amount} did not go through. ${info.retryOn ? `We will try again on ${dayWords(info.retryOn)}.` : 'Please call us.'}${info.updateCardUrl ? ` Your card: ${info.updateCardUrl}` : ''}` },
   };
 }
 
@@ -763,7 +824,7 @@ export async function notifyChargeRun(
  * Build a failed-payment notice input straight from a dunning record — the other
  * place a `past_due` / retry can trigger a notice. The caller supplies brand +
  * location name (not on the ladder record) and the attempt rides along so the
- * notice is idempotent per attempt and the final attempt gets the firmer copy.
+ * notice is idempotent per attempt, and it says when the next try is.
  */
 export function failedPaymentFromDunning(
   record: DunningRecord,
@@ -778,7 +839,7 @@ export function failedPaymentFromDunning(
     on: extra.on ?? record.lastAttemptOn,
     attempt: record.attempt,
     updateCardUrl: extra.updateCardUrl ?? null,
-    final: record.status === 'exhausted',
+    retryOn: record.nextRetryOn,
   };
 }
 

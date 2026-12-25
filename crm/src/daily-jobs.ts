@@ -21,10 +21,12 @@ import { finishEventOrders } from './event-orders.ts';
 import { FINISHED_HOLDS_SQL } from './membership-finish.ts';
 import { applyDueTransfers, backFromHold } from './membership-lifecycle.ts';
 import { sweepUnrecordedRefunds } from './money-back.ts';
+import { followUpDepsFromEnv } from './payment-followup.ts';
 import { checkReturnsForSchools } from './payment-returns.ts';
 import { retryGatewayDeletes, type WalletEnv } from './payment-method-service.ts';
 import { sweepUnrecordedPayments } from './payments-ledger.ts';
 import { withTx, type SqlPool } from './query.ts';
+import { sendLateSaleReceipts } from './sale-receipt.ts';
 import { settleReturns } from './sale-returns.ts';
 import { runDueCancellations } from './scheduled-cancel.ts';
 import { finishPaidSales } from './shop-sales.ts';
@@ -111,9 +113,11 @@ export async function runDailyJobs(pool: SqlPool, env: RecurringBillingEnv & Wal
     { job: 'payment_sweep', run: async () => ({ partial: false, detail: { ...await sweepUnrecordedPayments(pool) } }) },
     { job: 'event_orders', run: async () => ({ partial: false, detail: { ...await finishEventOrders(pool) } }) },
     { job: 'refund_sweep', run: async () => ({ partial: false, detail: { ...await sweepUnrecordedRefunds(pool) } }) },
+    // Receipts for one-time purchases and refunds that were saved after the desk had its answer.
+    { job: 'sale_receipts', run: async () => ({ partial: false, detail: { ...await sendLateSaleReceipts(pool, deps.followUp || followUpDepsFromEnv(env, pool)) } }) },
     // Does nothing until an owner turns it on. A school whose login failed is read again on the next run.
     { job: 'returns_check', run: async () => {
-      const out = await checkReturnsForSchools(pool, env, { now, deps: { fetch: deps.fetch } });
+      const out = await checkReturnsForSchools(pool, env, { now, deps: { fetch: deps.fetch }, followUp: deps.followUp });
       return { partial: out.schools.some(school => school.problem), detail: { ...out } };
     } },
     // Does nothing unless a school's merchant_accounts.delete_removed_cards is on.

@@ -13,6 +13,7 @@ import { isValidEmail } from './email-send.ts';
 import { CrmError } from './errors.ts';
 import { isUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { platformRoleOf } from './scope.ts';
+import { moveReceiptChoice } from './tuition-receipts.ts';
 
 type Row = Record<string, unknown>;
 
@@ -121,6 +122,8 @@ export async function handleGuardianEdit(input: {
       `update guardians set ${sets} where id = $1 returning ${SELECT}`,
       [guardianId, ...changed.map(row => row.to)],
     )).rows[0] as Row;
+    const moved = changed.find(row => row.field === 'email');
+    if (moved?.from && moved.to) await moveReceiptChoice(tx, moved.from, moved.to);
     for (const row of changed) {
       await tx.query(
         `insert into profile_audit

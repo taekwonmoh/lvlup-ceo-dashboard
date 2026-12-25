@@ -138,6 +138,12 @@ export async function patchBillingConfig(pool: SqlPool, env: RecurringBillingEnv
     maxDaysLate: maxDaysLate ?? config.maxDaysLate, retryDays: retryDays ?? config.retryDays,
   };
 
+  // A family is always told when a tuition payment is declined, so billing never runs without the notices.
+  if (next.enabled && !next.dryRun) {
+    if (asked.declineNotices === false) throw new CrmError(409, 'notices_stay_on', 'Families are always told when a payment is declined, so this stays on while billing is on. Nothing was changed.');
+    if (!config.declineNotices) next.declineNotices = asked.declineNotices = true;
+  }
+
   const starting: SchoolToStart[] = [];
   const schools = (Array.isArray(body.schools) ? body.schools : []).map(raw => {
     const row = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
@@ -192,7 +198,7 @@ export async function patchBillingConfig(pool: SqlPool, env: RecurringBillingEnv
   }
 
   await withTx(pool, async client => {
-    if (changesMain) {
+    if (changesMain || asked.declineNotices) {
       await client.query(`insert into recurring_billing_config (id) values (1) on conflict (id) do nothing`);
       // Only what was asked. Saving retry days from an old page must not turn billing back on.
       await client.query(

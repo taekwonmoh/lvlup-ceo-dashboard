@@ -61,6 +61,7 @@ import { handleOutbound, isOutboundPath } from '../../src/outbound-routes.ts';
 import { handleStaffMessages, isStaffMessagePath } from '../../src/staff-messages.ts';
 import { handleFamilyContacts, handleStaffContacts, isFamilyContactPath, isStaffContactPath } from '../../src/family-contacts.ts';
 import { handleGuardianEdit, isGuardianEditPath } from '../../src/guardian-edit.ts';
+import { handleMyReceipts, handleStaffReceipts, isMyReceiptsPath, isStaffReceiptsPath } from '../../src/tuition-receipts.ts';
 import { handleDesk } from '../../src/desk.ts';
 import { handleProductivity } from '../../src/productivity.ts';
 import { handleStudio } from '../../src/studio-ops.ts';
@@ -69,7 +70,7 @@ import { bookClassSeat, cancelClassSeat, isBookingPath } from '../../src/booking
 import { isAccountAdjustmentPath, isOldRefundPath, postAccountAdjustment, refuseOldRefund } from '../../src/refunds.ts';
 import { handleOneOffCharge, isOneOffChargePath } from '../../src/one-off-charge.ts';
 import { handleChargesToCheck, isChargesToCheckPath } from '../../src/charges-to-check.ts';
-import { handleReceiptSettings, isReceiptSettingsPath } from '../../src/sale-receipt.ts';
+import { handlePaymentReceipt, isPaymentReceiptPath } from '../../src/sale-receipt.ts';
 import { assertStaffFamilyScope, canSeeStatements } from '../../src/family-scope.ts';
 import { followUpDepsFromEnv } from '../../src/payment-followup.ts';
 import { handleFailedPayments, isFailedPaymentsPath } from '../../src/failed-payments.ts';
@@ -1229,6 +1230,10 @@ export async function dispatchCrm(input: {
     if (isGuardianEditPath(method, parts)) {
       return await handleGuardianEdit({ parts, actor, body: await readJson(), pool: pool as unknown as SqlPool });
     }
+    // Whether a parent gets an email each time tuition is paid. Off until a parent asks. Sends nothing.
+    if (isStaffReceiptsPath(method, parts)) {
+      return await handleStaffReceipts({ parts, actor, body: await readJson(), pool: pool as unknown as SqlPool });
+    }
     // Extra phones and emails for a family, such as a parent in another home. Saves
     // contact details only. It sends nothing and grants no sign-in.
     if (isStaffContactPath(method, parts) || isFamilyContactPath(method, parts)) {
@@ -1596,8 +1601,9 @@ export async function dispatchCrm(input: {
         method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool,
       });
     }
-    if (isReceiptSettingsPath(method, parts)) {
-      return await handleReceiptSettings({ method, actor, body: method === 'GET' ? {} : await readJson(), db: pool as unknown as Queryable, env });
+    // Staff email the receipt of a payment the CRM took, however old.
+    if (isPaymentReceiptPath(method, parts)) {
+      return await handlePaymentReceipt({ paymentRef: parts[3], actor, body: await readJson(), db: pool as unknown as Queryable, followUp: followUpDepsFromEnv(env, pool as unknown as Queryable) });
     }
     // Per-school billing pause. Finance-only. Sets billing_paused and nothing
     // else: it cannot turn on live Authorize.net or the global charge flag.
@@ -2568,6 +2574,9 @@ export async function dispatchCrm(input: {
         pool: pool as unknown as SqlPool,
         env,
       });
+    }
+    if (isMyReceiptsPath(method, parts)) {
+      return await handleMyReceipts({ method, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool });
     }
     // A family places its own hold (family-holds). Off at each school until staff turn it on in
     // Settings. Moves the next payment; never charges. No family route cancels a membership.

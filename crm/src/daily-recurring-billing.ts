@@ -27,18 +27,17 @@ import { chargeUnconfirmed } from './billing-collect.ts';
 import { liveGatesOpen } from './billing-next-run.ts';
 import { lockHolds, markHoldMove, moveWithHold, setBillDate } from './billing-schedule.ts';
 import { runText } from './billing-words.ts';
-import { closeRescueForBill, maybeSendRescueOutreach, openRescueFromDecline, type CardRescueEnv } from './card-rescue.ts';
+import { closeRescueForBill, openRescueFromDecline, type CardRescueEnv } from './card-rescue.ts';
 import { findCardPayload } from './card-guard.ts';
 import { attemptCharge, type ChargeEnv } from './charge-gate.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
-import { loadPayer } from './family-payer.ts';
 import { lockPayment } from './money-back.ts';
-import { applyPaymentFollowUp, followUpDepsFromEnv, type FollowUpDeps, type FollowUpEnv } from './payment-followup.ts';
+import { followUpDepsFromEnv, type FollowUpDeps, type FollowUpEnv } from './payment-followup.ts';
 import { recordGatewayPayment, recurringClaimKey, TUITION_KINDS } from './payments-ledger.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
-import { receiptEmailsOn } from './sale-receipt.ts';
 import { creditedDescription, creditedItems, newCredit, settleCredits } from './tuition-credits.ts';
+import { billOf, sendDeclineNotice, sendLateReceipts, sendTuitionReceipts } from './tuition-notices.ts';
 
 export { liveGatesOpen } from './billing-next-run.ts';
 export {
@@ -350,7 +349,7 @@ async function claimLine(ctx: RunContext, line: PlanLine): Promise<Claim | Chang
         ? await client.query(
           `update recurring_billing_items
               set run_id = $1, amount_cents = $2, fee_cents = $3, total_cents = $4, attempted_at = $5, payment_profile_id = $6, method_label = $7, credit_cents = $8,
-                  status = 'planned', live_claim = true, attempt_count = attempt_count + 1, needs_staff = false, retry_on = null, reason = null, updated_at = now()
+                  status = 'planned', live_claim = true, attempt_count = attempt_count + 1, needs_staff = false, retry_on = null, reason = null, notification_status = null, updated_at = now()
             where id = $9 and status in ('declined', 'error', 'skipped') and attempt_count = $10 and attempt_count < 9
             returning id::text as id, attempt_count, first_failed_on::text as first_failed_on`,
           [...values, line.itemId, line.attempt - 1],
@@ -363,7 +362,7 @@ async function claimLine(ctx: RunContext, line: PlanLine): Promise<Claim | Chang
            on conflict (schedule_id, bill_date) do update
               set run_id = excluded.run_id, amount_cents = excluded.amount_cents, fee_cents = excluded.fee_cents, total_cents = excluded.total_cents,
                   attempted_at = excluded.attempted_at, payment_profile_id = excluded.payment_profile_id, method_label = excluded.method_label, credit_cents = excluded.credit_cents,
-                  rate_source = excluded.rate_source, settled_with = recurring_billing_items.settled_with || excluded.settled_with, status = 'planned', live_claim = true, attempt_count = 1, reason = null, updated_at = now()
+                  rate_source = excluded.rate_source, settled_with = recurring_billing_items.settled_with || excluded.settled_with, status = 'planned', live_claim = true, attempt_count = 1, reason = null, notification_status = null, updated_at = now()
             where not recurring_billing_items.live_claim and not recurring_billing_items.needs_staff
               and recurring_billing_items.status in ('planned', 'skipped', 'missing_profile', 'error')
            returning id::text as id, attempt_count, first_failed_on::text as first_failed_on`,
@@ -528,52 +527,38 @@ export async function finishCharged(ctx: RunContext, line: PlanLine, claim: { it
     console.error(JSON.stringify({ event: 'recurring_charge_not_marked', itemId: claim.itemId, message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
     return;
   }
-  await tellFamily(ctx, line, claim.itemId, async (followUp, payer) => {
-    if (!payer.email || !(await receiptEmailsOn(pool, line.locationId))) return null;
-    const sent = await applyPaymentFollowUp(followUp, {
-      outcome: 'charged', source: 'recurring', locationId: line.locationId, amountCents: line.totalCents, on: ctx.on, invoiceNumber: line.invoiceNumber,
-      transactionId, purpose: line.planName || 'Tuition', cardBrand: line.method?.brand ?? null, last4: line.method?.last4 ?? null,
-      memberId: line.memberId, familyId: line.familyId, email: payer.email, items: creditedItems(line.planName || 'Tuition', line), feeCents: line.feeCents,
-    });
-    return sent.receipt?.status ?? null;
-  });
+  await tellFamily(ctx, claim.itemId, followUp => sendTuitionReceipts(pool, followUp, {
+    ...billOf(line, ctx.on), transactionId, feeCents: line.feeCents, items: creditedItems(line.planName || 'Tuition', line),
+  }));
 }
 
 async function followDecline(ctx: RunContext, line: PlanLine, claim: Claim, decline: { reason: string; retryOn: string | null; firstFailedOn: string }): Promise<void> {
   const last4 = line.method?.last4 ?? null;
   try {
-    const rescue = await openRescueFromDecline(ctx.pool, ctx.env, {
+    await openRescueFromDecline(ctx.pool, ctx.env, {
       locationId: line.locationId, memberId: line.memberId, familyId: line.familyId, membershipId: line.membershipId, invoiceNumber: line.invoiceNumber,
       amountCents: line.totalCents, declinedOn: decline.firstFailedOn, declineReason: decline.reason, cardLast4: last4, attempt: claim.attempt,
       nextRetryOn: decline.retryOn, recurringItemId: claim.itemId,
     });
-    if (ctx.config.declineNotices) await maybeSendRescueOutreach(ctx.pool, ctx.env, rescue);
   } catch {
     // The bill itself is already on the staff list.
   }
-  await tellFamily(ctx, line, claim.itemId, async (followUp, payer) => {
-    const notice = !ctx.config.declineNotices ? 'none' : claim.attempt === 1 ? 'first' : decline.retryOn ? 'none' : 'final';
-    const sent = await applyPaymentFollowUp(followUp, {
-      outcome: 'failed', source: 'recurring', locationId: line.locationId, amountCents: line.totalCents, on: ctx.on, invoiceNumber: line.invoiceNumber,
-      transactionId: null, purpose: 'Tuition', last4, memberId: line.memberId, familyId: line.familyId, email: payer.email, phone: payer.phone,
-      attempt: claim.attempt, final: !decline.retryOn, notice,
-    });
-    return sent.declineEmail?.status ?? null;
-  });
+  // Every try that is declined, first, middle, and last. Off only while billing is off.
+  if (!ctx.config.declineNotices) return;
+  await tellFamily(ctx, claim.itemId, followUp => sendDeclineNotice(ctx.pool, followUp, { ...billOf(line, ctx.on), attempt: claim.attempt, retryOn: decline.retryOn }));
 }
 
 /** A receipt or notice never changes what happened to the money. */
-async function tellFamily(
-  ctx: RunContext, line: PlanLine, itemId: string,
-  send: (followUp: FollowUpDeps, payer: { email: string | null; phone: string | null }) => Promise<string | null>,
-): Promise<void> {
+async function tellFamily(ctx: RunContext, itemId: string, send: (followUp: FollowUpDeps) => Promise<string>): Promise<void> {
   try {
-    const status = await send(ctx.deps.followUp || followUpDepsFromEnv(ctx.env, ctx.pool), await loadPayer(ctx.pool, line.familyId));
-    if (status) await ctx.pool.query(`update recurring_billing_items set notification_status = $2 where id = $1`, [itemId, status]);
+    const status = await send(followUpOf(ctx));
+    await ctx.pool.query(`update recurring_billing_items set notification_status = $2 where id = $1`, [itemId, status]);
   } catch {
     // Nothing to undo.
   }
 }
+
+const followUpOf = (ctx: { deps: DailyRunDeps; env: RecurringBillingEnv; pool: SqlPool }) => ctx.deps.followUp || followUpDepsFromEnv(ctx.env, ctx.pool);
 
 /** Claims whose run stopped before an answer was saved. Paid if the ledger has the payment, otherwise unclear. */
 export async function closeStaleClaims(pool: SqlPool, now: Date): Promise<number> {
@@ -774,6 +759,7 @@ export async function runDailyRecurringBilling(pool: SqlPool, env: RecurringBill
   if (live) ({ lines, notes } = await executePlan({ pool, env, deps, runId, on, now, config }, plan, locationIds));
   else lines = plan.lines.map(line => runLine(line, plannedStatus(line), line.blockedBy ? { reason: line.reason || line.blockedBy } : {}));
   const totals = await finishRun(pool, runId, lines, notes);
+  if (live) await sendLateReceipts(pool, followUpOf({ deps, env, pool }), on).catch(() => {});
   return { id: runId, runDate: on, mode, triggeredBy: input.triggeredBy, ...totals, lines, config };
 }
 
