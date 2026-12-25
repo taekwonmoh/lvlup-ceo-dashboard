@@ -8093,7 +8093,7 @@
     }
     if (row.status === 'active') return btn('hold', 'Place on hold') + btn('cancel', 'Cancel');
     // The family's own hold is changed on that hold, on the student's profile.
-    if (row.familyHold) return btn('cancel', 'Cancel');
+    if (row.familyHold) return btn('cancel', 'Cancel membership');
     if (row.status === 'hold') return btn('resume', 'Resume');
     return btn('reactivate', 'Reactivate');
   }

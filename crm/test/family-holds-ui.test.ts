@@ -160,7 +160,7 @@ test('a student whose family put them on hold is under On Hold, with a day back 
     return page;
   };
   const page = await open([staffHold({ state: 'now', gymdesk: null })], [{ kind: 'member', id: MEMBER, locationId: 'waunakee', status: 'hold', familyHold: true, name: 'Lane Sample', holdResumeOn: '2027-03-01' }]);
-  assert.match(page.text(), /On Hold 1 .*Placed online by families .*Everyone on hold today Lane Sample .*placed online by the family · resumes .* Cancel/);
+  assert.match(page.text(), /On Hold 1 .*Placed online by families .*Everyone on hold today Lane Sample .*placed online by the family · resumes .* Cancel membership/);
   assert.doesNotMatch(page.html(), /data-tx="resume"/);
   assert.doesNotMatch(page.text(), /No one/);
   // Coming up, and nobody away yet.

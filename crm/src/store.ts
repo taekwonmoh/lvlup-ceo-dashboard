@@ -132,21 +132,17 @@ const MEMBER_LIST_SQL = `
 `;
 
 export async function listMembers(pool: pg.Pool, locationId?: string) {
-  const params: string[] = [];
-  let where = '';
-  if (locationId) { params.push(locationId); where = 'where m.location_id = $1'; }
-  params.push(chicagoToday());
   const res = await pool.query(
     // The same word as on the profile: a hold the family placed counts from its first day to its last.
     `select roster.*, case when roster.status::text = 'active' and away.member_id is not null then 'hold' else roster.status::text end as status from (
        ${MEMBER_LIST_SQL}
-       ${where}
+       where ($1::text is null or m.location_id = $1)
        order by m.id,
                 case ms.status when 'active' then 0 when 'past_due' then 1 when 'hold' then 2 else 3 end,
                 ms.started_on desc nulls last
-     ) roster left join ${familyHoldsNowSql(`$${params.length}::date`)} away on away.member_id = roster.id
+     ) roster left join ${familyHoldsNowSql('$2::date')} away on away.member_id = roster.id
      order by last_name, first_name`,
-    params);
+    [locationId || null, chicagoToday()]);
   return res.rows;
 }
 
