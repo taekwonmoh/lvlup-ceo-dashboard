@@ -1260,14 +1260,22 @@
         '<h2>Past</h2>' +
         (pastRows.length ? pastRows.slice(0, 8).map(function (row) {
           var pastStatus = row.kind === 'class' && (row.status === 'booked' || row.status === 'checked_in') ? 'Attended' : row.status;
-          return '<div class="card"><strong>' + esc(row.title) + '</strong><div class="meta">' + esc(row.memberName || '') + ' · ' + esc(pastStatus) + '</div></div>';
+          return '<div class="card"><strong>' + esc(row.title) + '</strong><div class="meta">' + esc(row.memberName || '') + ' · ' + esc(row.classCanceled ? 'Class canceled by the school' + (row.cancelReason ? ': ' + row.cancelReason : '') : pastStatus) + '</div></div>';
         }).join('') : '<p class="quiet">No past reservations.</p>');
     }
     return '<h1>Classes</h1><p class="lede">' + esc(who.first) + ' · ' + esc(who.program) + ' · ' + esc(who.belt) + ' belt. Only classes this membership can book.</p>' + reservations +
       '<div class="chips">' + days.map(function (iso) {
         return '<button type="button" class="chip' + (ui.day === iso ? ' on' : '') + '" data-act="day" data-date="' + iso + '">' + esc(rules.prettyDate(iso)) + '</button>';
       }).join('') + '</div>' +
+      canceledHere(who) +
       (rows.length ? rows.map(classCard).join('') : '<div class="card"><p>Nothing for this day. Try another day.</p></div>');
+  }
+
+  function canceledHere(who) {
+    if (uiLib.dataMode() !== 'live') return '';
+    return (ui.liveCanceled || []).filter(function (row) { return row.date === ui.day && row.locationId === who.school; }).map(function (row) {
+      return '<div class="card"><h3>' + esc(row.title) + '</h3><div>' + esc(rules.prettyTime(row.time)) + '</div><div class="note">Canceled' + (row.reason ? ': ' + esc(row.reason) : '') + '</div></div>';
+    }).join('');
   }
 
   function bookingFor(classId) {
@@ -2896,6 +2904,9 @@ function hostPanel() {
     uiLib.api('/v1/family/schedule?from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to)).then(function (res) {
       if (res.ok && res.body && res.body.sessions) {
         ui.liveSessions = res.body.sessions.map(mapLiveSession);
+        ui.liveCanceled = (res.body.canceled || []).map(function (row) {
+          return { date: chicagoParts(row.startsAt).date, time: chicagoParts(row.startsAt).time, title: row.title, locationId: row.locationId, reason: row.reason || '' };
+        });
         render();
       }
     });

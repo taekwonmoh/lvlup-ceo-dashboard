@@ -808,7 +808,11 @@
   }
 
   function schedCtx() {
-    return Object.assign({ rules: rules, classById: classById }, studioCtx());
+    var allowed = ui.allowedSchools;
+    return Object.assign({
+      rules: rules, classById: classById, sessions: ui.liveSessions, reloadSessions: pullLiveSessions,
+      schools: previewSchools().map(function (row) { return row.id; }).filter(function (id) { return !allowed || !allowed.length || allowed.indexOf(id) >= 0; }),
+    }, studioCtx());
   }
 
   function posCtx() {
@@ -964,7 +968,7 @@
   function upcomingHere() {
     if (liveDesk()) {
       return (ui.liveSessions || []).filter(function (cls) {
-        return inView(cls.locationId) && cls.date >= store.today;
+        return inView(cls.locationId) && cls.date >= store.today && cls.status !== 'cancelled';
       }).sort(function (a, b) { return (a.date + a.time).localeCompare(b.date + b.time); });
     }
     var monday = rules.mondayOf(store.today);
@@ -3656,7 +3660,7 @@
   function nextClassFor(who) {
     if (liveDesk()) {
       var liveRows = (ui.liveSessions || []).filter(function (cls) {
-        return cls.locationId === who.school && cls.date >= store.today;
+        return cls.locationId === who.school && cls.date >= store.today && cls.status !== 'cancelled';
       });
       liveRows.sort(function (a, b) { return (a.date + a.time).localeCompare(b.date + b.time); });
       return liveRows[0] || null;
@@ -4931,16 +4935,15 @@
   }
 
   function schedule() {
-    // Live mode: load the real class_templates into the builder once. reloadLive
-    // re-renders when the templates arrive; the guard stops it re-fetching every
-    // render. In demo mode this is a no-op and the sample schedule shows.
+    // Live mode: load the calendar and the weekly classes once. The guard stops a
+    // re-fetch on every render.
     if (liveDesk() && liveSignedIn() && !ui.sessionsLiveLoaded) {
       ui.sessionsLiveLoaded = true;
       pullLiveSessions();
     }
-    if (window.CrmScheduler && uiLib.dataMode() === 'live' && !ui.schedLiveLoaded) {
+    if (window.CrmScheduleLive && uiLib.dataMode() === 'live' && !ui.schedLiveLoaded) {
       ui.schedLiveLoaded = true;
-      window.CrmScheduler.reloadLive(schedCtx());
+      window.CrmScheduleLive.load(schedCtx());
       // Rank-events: load the real private-lesson credit setting into the card.
       uiLib.api('/v1/rank-events/private-lesson').then(function (res) {
         if (res && res.ok && res.body && res.body.classesPerLesson != null && !res.body.placeholder) {
@@ -4958,8 +4961,8 @@
     }).join('');
     var scheduleWhere = (store.schoolScope || 'all') === 'all' ? 'All Schools' : uiLib.school(schoolId()).name;
     var manager = window.CrmScheduler ? window.CrmScheduler.panelHtml(schedCtx()) : '';
-    var ready = window.CrmScheduler ? window.CrmScheduler.readyHtml(deskPeople(), store.today, esc, inView) : '';
-    var formOpen = ui.schedOpen === 'new' || ui.schedOpen === 'edit' || ui.schedOpen === 'exceptions';
+    var ready = window.CrmScheduler && !liveDesk() ? window.CrmScheduler.readyHtml(deskPeople(), store.today, esc, inView) : '';
+    var formOpen = ui.schedOpen === 'new' || ui.schedOpen === 'edit' || ui.schedOpen === 'exceptions' || (liveDesk() && window.CrmScheduleLive.formOpen());
     var head = '<div class="sched-head"><div class="sched-title"><h1>Schedule</h1>' +
       '<p class="lede">' + esc(scheduleWhere) + (liveDesk() ? '. Tap a class for the roster. Camps, tests, and parties live in Events.' : '. Tap a class for the sample roster. Camps, tests, and parties live in Events.') + '</p></div></div>';
     var classPane = '<p class="note sched-note">' + (uiLib.dataMode() === 'live'
@@ -5014,7 +5017,8 @@
   function anyOpen(iso) {
     return previewSchools().some(function (school) {
       if (!inView(school.id) || !rules.schoolOpen(school.id, iso)) return false;
-      if (window.CrmScheduler && window.CrmScheduler.dayClosed(school.id, iso)) return false;
+      var closures = liveDesk() ? window.CrmScheduleLive : window.CrmScheduler;
+      if (closures && closures.dayClosed(school.id, iso)) return false;
       return true;
     });
   }
@@ -5140,7 +5144,7 @@
 
   function signupCounts(cls) {
     if (liveDesk()) {
-      return { enrolled: Number(cls.booked) || 0, capacity: Number(cls.capacity) || 0, waitlist: Number(cls.waitlist) || 0 };
+      return { enrolled: Number(cls.booked) || 0, capacity: Number(cls.capacity) || 0, waitlist: Number(cls.waitlisted) || 0 };
     }
     return rules.classHeadcount(cls, store.bookings || []);
   }
@@ -5152,7 +5156,8 @@
     var wait = counts.waitlist ? '<span class="signup-wait">' + counts.waitlist + ' waitlist</span>' : '';
     // The membership/credit gate is the same on nearly every class, so it stays on the
     // tap-through class detail rather than repeating on every dense day-list row.
-    var cancelled = cls.status === 'cancelled' ? '<span class="meta">Cancelled · ' + (cls.bookingsPolicy === 'cancel' ? 'bookings cancelled' : 'bookings kept') + '</span>' : '';
+    var cancelled = cls.status === 'cancelled' && liveDesk() ? '<span class="meta">Canceled' + (cls.cancelReason ? ' · ' + esc(cls.cancelReason) : '') + '</span>'
+      : cls.status === 'cancelled' ? '<span class="meta">Cancelled · ' + (cls.bookingsPolicy === 'cancel' ? 'bookings cancelled' : 'bookings kept') + '</span>' : '';
     return '<button type="button" class="card signup-row' + (full ? ' full' : '') + (cls.status === 'cancelled' ? ' off' : '') + '" data-act="class-open" data-id="' + esc(cls.id) + '">' +
       '<span class="signup-time">' + esc(rules.prettyTime(cls.time)) + '</span>' +
       '<span class="signup-name"><strong>' + esc(cls.title) + '</strong> <span class="meta">' + esc(uiLib.school(cls.locationId).name) + '</span>' + cancelled + '</span>' +
@@ -5220,7 +5225,7 @@
       classComposeActions(cls) +
       '<ul class="roster-list">' + names + '</ul>' + wait +
       (window.CrmScheduler ? window.CrmScheduler.rosterExtra(cls, schedCtx()) : '') +
-      '<button type="button" class="big" data-act="duplicate" data-id="' + esc(cls.id) + '">Duplicate session</button></div>';
+      (liveDesk() ? '' : '<button type="button" class="big" data-act="duplicate" data-id="' + esc(cls.id) + '">Duplicate session</button>') + '</div>';
   }
 
   function classRosterSheet() {
