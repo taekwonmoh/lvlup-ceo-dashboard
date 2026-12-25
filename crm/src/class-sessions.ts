@@ -101,6 +101,11 @@ export async function waitingFor(db: Sql, sessionIds: string[]): Promise<number>
   return Number(found.rows[0].n);
 }
 
+/** Class, then leads, then bookings: the order a family booking online locks in, so neither waits on the other. */
+async function lockLeads(db: Sql, sessionId: string): Promise<void> {
+  await db.query(`select id from leads where id in (select lead_id from bookings where session_id = $1 and lead_id is not null) order by id for update`, [sessionId]);
+}
+
 /** Cancels a locked class and frees its seats. Returns how many people were booked. */
 export async function cancelLockedSession(db: Sql, actor: Actor, sessionId: string, locationId: string, reason: string, closureId: string | null = null): Promise<number> {
   await db.query(
@@ -110,6 +115,7 @@ export async function cancelLockedSession(db: Sql, actor: Actor, sessionId: stri
       where id = $1`,
     [sessionId, actor.email, reason || null, closureId],
   );
+  await lockLeads(db, sessionId);
   const freed = await db.query(
     `update bookings set cancelled_with_class = status, status = 'cancelled'
       where session_id = $1 and status in ('booked', 'waitlist') returning id`,
@@ -139,6 +145,7 @@ export async function restoreLockedSession(db: Sql, actor: Actor, sessionId: str
       where id = $1`,
     [sessionId],
   );
+  await lockLeads(db, sessionId);
   const seats = await db.query(
     `select b.id, b.member_id, b.lead_id, b.cancelled_with_class, b.credit_ledger_id, b.credit_returned_at,
             coalesce(m.first_name || ' ' || m.last_name, l.child_name, 'A student') as who
@@ -267,11 +274,12 @@ async function closeDay(pool: SqlPool, actor: Actor | null, body: Row) {
       `insert into class_closures (location_id, closed_on, bookings_policy, note) values ($1, $2::date, 'cancel', $3) returning id`,
       [locationId, on, reason || null],
     )).rows[0]).id);
+    // Locked in id order, as a family booking two classes does.
     const sessions = await db.query(
       `select id, title from class_sessions
         where location_id = $1 and status = 'scheduled' and ends_at > now()
           and (starts_at at time zone 'America/Chicago')::date = $2::date
-        order by starts_at, id for update`,
+        order by id for update`,
       [locationId, on],
     );
     const canceled: string[] = [];
@@ -298,7 +306,7 @@ async function openDay(pool: SqlPool, actor: Actor | null, body: Row, env: Notic
     if (!closures.rowCount) throw new CrmError(404, 'not_closed', 'That day is not closed.');
     const ids = closures.rows.map(row => row.id);
     const sessions = await db.query(
-      `select id from class_sessions where cancelled_closure_id = any($1::uuid[]) and status = 'cancelled' and ends_at > now() order by starts_at, id for update`,
+      `select id from class_sessions where cancelled_closure_id = any($1::uuid[]) and status = 'cancelled' and ends_at > now() order by id for update`,
       [ids],
     );
     let rebooked = 0;

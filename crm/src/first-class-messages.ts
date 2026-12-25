@@ -16,9 +16,11 @@ import { ageNumber, firstClassSettings, FIRST_CLASS_PLACES, linkToken, notMigrat
 import { isFirstClassSchool, type FirstClassSchool } from './first-class-titles.ts';
 import { noticeDepsFor, sendMemberNotice, type NoticeEnv } from './member-notices.ts';
 import { splitName } from './names.ts';
-import { emailChannelEnabled, flushDeferred, inQuietHours, outboundIdempotencyKey, smsChannelEnabled, type OutboundDeps } from './outbound.ts';
+import { emailChannelEnabled, flushDeferred, inQuietHours, outboundIdempotencyKey, recipientKey, smsChannelEnabled, type OutboundDeps } from './outbound.ts';
+import type { OutboundLog } from './outbound-log.ts';
 import type { OutboundKind } from './outbound-templates.ts';
-import type { Sql } from './query.ts';
+import { assertRateLimit } from './public-guard.ts';
+import { isUuid, type Sql } from './query.ts';
 import { unsubscribeSecret, unsubscribeToken } from './unsubscribe.ts';
 
 export type FirstClassMessageEnv = NoticeEnv & FirstClassEnv & { CRM_PUBLIC_BASE_URL?: string };
@@ -204,6 +206,15 @@ export function messageSamples(school: FirstClassSchool, creditCents: number): A
   ];
 }
 
+/** What the log says instead of the words, which can hold a private link. A held text is also known by it. */
+const NOTES = {
+  confirm: 'Free class confirmation.', reminder: 'Free class reminder.', moved: 'Free class: new time.', canceled: 'Free class: canceled.',
+  after: 'Free class: thank you.', missed: 'Free class: we missed you.', unfinished: 'Free class: still want to try?',
+} as const;
+const SWITCH: Record<string, MessageKey> = {
+  [NOTES.confirm]: 'confirm_text', [NOTES.reminder]: 'reminder_text', [NOTES.moved]: 'changed', [NOTES.canceled]: 'changed', [NOTES.after]: 'after_class', [NOTES.missed]: 'missed', [NOTES.unfinished]: 'unfinished',
+};
+
 // --- sending ----------------------------------------------------------------------------
 
 type Row = {
@@ -215,9 +226,8 @@ const clock = (at: Date) => new Intl.DateTimeFormat('en-US', { timeZone: 'Americ
 const same = (a: unknown, b: unknown) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
 
 const SELECT = `select b.id, b.status, s.location_id, s.starts_at, s.ends_at, s.trial_program, l.id as lead_id, l.child_name, l.child_age, l.first_name, l.guardian_name, l.guardian_first_name,
-       coalesce(r.other_email, l.email) as email, case when l.text_consent_at is not null then l.phone end as phone
-  from bookings b join class_sessions s on s.id = b.session_id join leads l on l.id = b.lead_id
-  left join first_class_requests r on r.id = b.first_class_request_id`;
+       l.email, case when l.text_consent_at is not null then l.phone end as phone
+  from bookings b join class_sessions s on s.id = b.session_id join leads l on l.id = b.lead_id`;
 
 function rowOf(env: FirstClassMessageEnv, row: Record<string, any>): Row | null {
   if (!isFirstClassSchool(row.location_id)) return null;
@@ -247,20 +257,37 @@ function footer(env: FirstClassMessageEnv, to: string): string {
   return token ? `\n\nStop these emails: ${base}/v1/unsubscribe?t=${encodeURIComponent(token)}` : '\n\nTo stop these emails, reply STOP.';
 }
 
-type Send = { school: FirstClassSchool; entity: string; occurrence: string; kind: OutboundKind; note: string; followUp?: boolean; email?: { to: string; words: Words } | null; text?: { to: string | null; words: string } | null };
+/** An address was only typed in, so it gets a few of these a day, however many bookings name it. */
+const NOTICES_PER_DAY = 8;
+async function hadEnough(db: Sql, channel: string, to: string): Promise<boolean> {
+  try {
+    await assertRateLimit(db, {}, { ip: recipientKey(to), endpoint: `first-class:told:${channel}`, limit: NOTICES_PER_DAY, windowSec: 86_400 });
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+type Send = { school: FirstClassSchool; entity: string; occurrence: string; kind: OutboundKind; note: string; followUp?: boolean;
+  /** Set off by somebody on the website, so it counts toward the daily limit of that address. */
+  typed?: boolean; email?: { to: string; words: Words } | null; text?: { to: string | null; words: string } | null };
+
+const noticeOccurrence = (occurrence: string, to: string) => `${recipientKey(to)} ${occurrence}`;
 
 /** True only when it really went to the family: not held for quiet hours, not a test, not stopped. */
-async function send(env: FirstClassMessageEnv, deps: OutboundDeps, input: Send, now: Date): Promise<Told> {
+async function send(db: Sql, env: FirstClassMessageEnv, deps: OutboundDeps, input: Send, now: Date): Promise<Told> {
   const told: Told = { email: false, text: false };
   const reached = (out: { sent: boolean; status: string; reason: string | null }) =>
     (out.sent || (out.status === 'duplicate' && out.reason === 'sent')) && String(env.OUTBOUND_MODE || '').trim() !== 'redirect';
-  const base = { template: input.kind, locationId: input.school, entityId: input.entity, occurrence: input.occurrence, fields: {}, previewNote: input.note, now, requiresAutomation: input.followUp };
-  if (input.email && isValidEmail(input.email.to)) {
+  // Who it goes to is part of the key. "Already sent" to another address is not sent to this one.
+  const once = (to: string) => noticeOccurrence(input.occurrence, to);
+  const base = { template: input.kind, locationId: input.school, entityId: input.entity, fields: {}, previewNote: input.note, now, requiresAutomation: input.followUp };
+  if (input.email && isValidEmail(input.email.to) && !(input.typed && await hadEnough(db, 'email', input.email.to))) {
     const text = input.followUp ? input.email.words.text + footer(env, input.email.to) : input.email.words.text;
-    told.email = reached(await sendMemberNotice(env, { ...base, channel: 'email', to: input.email.to, ...(input.followUp ? { marketing: true, marketingOptIn: true } : {}), renderedOverride: { subject: input.email.words.subject, text, textBody: text } }, deps));
+    told.email = reached(await sendMemberNotice(env, { ...base, occurrence: once(input.email.to), channel: 'email', to: input.email.to, ...(input.followUp ? { marketing: true, marketingOptIn: true } : {}), renderedOverride: { subject: input.email.words.subject, text, textBody: text } }, deps));
   }
-  if (input.text?.to) {
-    told.text = reached(await sendMemberNotice(env, { ...base, channel: 'sms', to: input.text.to, renderedOverride: { subject: '', text: input.text.words, textBody: input.text.words } }, deps));
+  if (input.text?.to && !(input.typed && await hadEnough(db, 'sms', input.text.to))) {
+    told.text = reached(await sendMemberNotice(env, { ...base, occurrence: once(input.text.to), channel: 'sms', to: input.text.to, renderedOverride: { subject: '', text: input.text.words, textBody: input.text.words } }, deps));
   }
   return told;
 }
@@ -283,11 +310,11 @@ export async function sendConfirmation(db: Sql, env: FirstClassMessageEnv, booki
     const key = confirmKey(rows);
     const told: Told = { email: false, text: false };
     if (messages.confirm_email === true) {
-      told.email = (await send(env, deps, { ...key, school: rows[0].school, kind: 'trial_confirmation', note: 'Free class confirmation.', email: { to: rows[0].email, words: confirmEmail(rows.map(row => row.person)) } }, now)).email;
+      told.email = (await send(db, env, deps, { ...key, school: rows[0].school, kind: 'trial_confirmation', note: NOTES.confirm, typed: true, email: { to: rows[0].email, words: confirmEmail(rows.map(row => row.person)) } }, now)).email;
     }
     if (messages.confirm_text === true) {
       const all = [];
-      for (const row of rows) all.push((await send(env, deps, { ...confirmKey([row]), school: row.school, kind: 'trial_confirmation', note: 'Free class confirmation.', text: { to: row.phone, words: confirmText(row.person) } }, now)).text);
+      for (const row of rows) all.push((await send(db, env, deps, { ...confirmKey([row]), school: row.school, kind: 'trial_confirmation', note: NOTES.confirm, typed: true, text: { to: row.phone, words: confirmText(row.person) } }, now)).text);
       told.text = all.every(Boolean);
     }
     return told;
@@ -300,14 +327,15 @@ export async function sendConfirmation(db: Sql, env: FirstClassMessageEnv, booki
 export async function confirmationSent(db: Sql, env: FirstClassMessageEnv, bookingIds: string[]): Promise<Told & { tried: boolean }> {
   const rows = await rowsFor(db, env, bookingIds);
   if (!rows.length) return { email: false, text: false, tried: true };
-  const keyOf = (one: Row[]) => outboundIdempotencyKey('trial_confirmation', confirmKey(one).entity, confirmKey(one).occurrence);
-  const texts = rows.map(row => keyOf([row]));
+  const keyOf = (one: Row[], to: string | null) => outboundIdempotencyKey('trial_confirmation', confirmKey(one).entity, noticeOccurrence(confirmKey(one).occurrence, to || ''));
+  const texts = rows.map(row => keyOf([row], row.phone));
+  const mail = keyOf(rows, rows[0].email);
   const log = (await db.query(
-    `select channel, status, idempotency_key from outbound_message_log where kind = 'trial_confirmation' and idempotency_key = any($1::text[])`, [[keyOf(rows), ...texts]],
+    `select channel, status, idempotency_key from outbound_message_log where kind = 'trial_confirmation' and idempotency_key = any($1::text[])`, [[mail, ...texts]],
   )).rows;
   const live = String(env.OUTBOUND_MODE || '').trim() !== 'redirect';
   const went = (channel: string, key: string) => live && log.some(row => row.channel === channel && row.status === 'sent' && row.idempotency_key === key);
-  return { email: went('email', keyOf(rows)), text: texts.every(key => went('sms', key)), tried: log.length > 0 };
+  return { email: went('email', mail), text: texts.every(key => went('sms', key)), tried: log.length > 0 };
 }
 
 export type Change = 'moved' | 'canceled' | 'canceled_by_school';
@@ -318,8 +346,9 @@ export async function sendChange(db: Sql, env: FirstClassMessageEnv, bookingId: 
     const [row] = await rowsFor(db, env, [bookingId]);
     if (!row || new Date(row.startsAt) <= now || (await firstClassSettings(db, row.school)).messages.changed !== true) return { email: false, text: false };
     const p = row.person;
-    return await send(env, deps, {
-      school: row.school, entity: row.id, kind: 'class_change', note: change === 'moved' ? 'Free class: new time.' : 'Free class: canceled.',
+    return await send(db, env, deps, {
+      school: row.school, entity: row.id, kind: 'class_change', note: change === 'moved' ? NOTES.moved : NOTES.canceled,
+      typed: change !== 'canceled_by_school',
       // The minute is in the key: moving to Thursday, back to Tuesday, and to Thursday again tells them each time.
       occurrence: `${change} ${row.startsAt.slice(0, 16)} ${once}`,
       email: { to: row.email, words: change === 'moved' ? changedEmail(p) : canceledEmail(p, change === 'canceled_by_school') },
@@ -339,6 +368,41 @@ export async function introCreditCents(db: Sql, school: string): Promise<number>
     if (notMigrated(err)) return 0;
     throw err;
   }
+}
+
+/**
+ * Texts held for the night that are not true any more: the class was moved or canceled, the
+ * message was switched off, or the family took back the yes to texts. They are dropped, not sent.
+ */
+export async function dropStaleTexts(db: Sql, log: OutboundLog, now: Date): Promise<void> {
+  for (const held of await log.due(now.toISOString())) {
+    const key = SWITCH[String(held.preview || '')];
+    if (!key || !held.id || !isFirstClassSchool(held.locationId)) continue;
+    const [, entity, occurrence = ''] = held.idempotencyKey.split(':');
+    if (!isUuid(entity) || !await stillTrue(db, key, { note: String(held.preview), school: held.locationId, entity, occurrence, to: String(held.payload?.to || '') }, now)) await log.markDropped(held.id, 'out_of_date');
+  }
+}
+
+async function stillTrue(db: Sql, key: MessageKey, held: { note: string; school: FirstClassSchool; entity: string; occurrence: string; to: string }, now: Date): Promise<boolean> {
+  if ((await firstClassSettings(db, held.school)).messages[key] !== true) return false;
+  if (key === 'unfinished') {
+    const row = (await db.query(
+      `select case when l.text_consent_at is not null then l.phone end as phone from first_class_requests r join leads l on l.id = r.lead_ids[1]
+        where r.id = $1 and r.kind = 'unfinished' and r.handled_at is null and not exists (select 1 from bookings b where b.lead_id = any(r.lead_ids) and b.created_at > r.created_at)`, [held.entity],
+    )).rows[0];
+    return !!row && toE164(row.phone) === held.to;
+  }
+  const row = (await db.query(
+    `select b.status = 'booked' and s.status = 'scheduled' as booked, b.status, s.starts_at, case when l.text_consent_at is not null then l.phone end as phone
+       from bookings b join class_sessions s on s.id = b.session_id join leads l on l.id = b.lead_id where b.id = $1`, [held.entity],
+  )).rows[0];
+  if (!row || toE164(row.phone) !== held.to) return false;
+  const at = new Date(row.starts_at);
+  // The key holds the class time the words were written for.
+  if (!held.occurrence.includes(at.toISOString().slice(0, 16).replace(/:/g, '-'))) return false;
+  if (key === 'after_class') return row.booked && chicagoToday(at) === chicagoToday(now);
+  if (key === 'missed') return row.status === 'no_show';
+  return at > now && (held.note === NOTES.canceled ? !row.booked : row.booked);
 }
 
 // --- the timed scan ------------------------------------------------------------------------
@@ -361,6 +425,7 @@ export async function runFirstClassMessages(db: Sql, env: FirstClassMessageEnv, 
   // Texts that waited for morning. Only ours: other features have their own way to send theirs.
   if (deps.log && !inQuietHours(now, env)) {
     const log = deps.log;
+    await dropStaleTexts(db, log, now);
     const mine = new Set<string>(['trial_confirmation', 'class_change', 'class_reminder', 'automation']);
     const flushed = await flushDeferred(env, {
       ...deps,
@@ -383,8 +448,8 @@ export async function runFirstClassMessages(db: Sql, env: FirstClassMessageEnv, 
       and (s.starts_at at time zone 'America/Chicago')::date = $2::date + 1 and coalesce(b.booked_at, b.created_at) < $3::timestamptz - interval '6 hours'
       and coalesce(b.family_changed_at, b.created_at) < $3::timestamptz - interval '6 hours'`, [today, now.toISOString()]);
     for (const row of due) {
-      count(await send(env, deps, {
-        school: row.school, entity: row.id, occurrence: `reminder ${row.startsAt.slice(0, 16)}`, kind: 'class_reminder', note: 'Free class reminder.',
+      count(await send(db, env, deps, {
+        school: row.school, entity: row.id, occurrence: `reminder ${row.startsAt.slice(0, 16)}`, kind: 'class_reminder', note: NOTES.reminder,
         email: on('reminder_email').includes(row.school) ? { to: row.email, words: reminderEmail(row.person) } : null,
         text: on('reminder_text').includes(row.school) ? { to: row.phone, words: reminderText(row.person) } : null,
       }, now));
@@ -395,16 +460,16 @@ export async function runFirstClassMessages(db: Sql, env: FirstClassMessageEnv, 
       and exists (select 1 from attendance a where a.session_id = s.id and a.lead_id = l.id and a.status in ('present', 'late')) and ${NEWER}`, [now.toISOString()])) {
     // "Thanks for coming in today" is wrong tomorrow.
     if (chicagoToday(new Date(row.startsAt)) !== today) continue;
-    count(await send(env, deps, {
-      school: row.school, entity: row.id, occurrence: `after ${row.startsAt.slice(0, 16)}`, kind: 'automation', note: 'Free class: thank you.', followUp: true,
+    count(await send(db, env, deps, {
+      school: row.school, entity: row.id, occurrence: `after ${row.startsAt.slice(0, 16)}`, kind: 'automation', note: NOTES.after, followUp: true,
       email: { to: row.email, words: afterClassEmail(row.person, await introCreditCents(db, row.school)) }, text: { to: row.phone, words: afterClassText(row.person) },
     }, now));
   }
   if (hour >= 10) {
     for (const row of await find(on('missed'), `b.status = 'no_show' and l.converted_member_id is null and b.call_done_at is null and ${NEWER}
         and (s.starts_at at time zone 'America/Chicago')::date = $2::date - 1`, [today])) {
-      count(await send(env, deps, {
-        school: row.school, entity: row.id, occurrence: `missed ${row.startsAt.slice(0, 16)}`, kind: 'automation', note: 'Free class: we missed you.', followUp: true,
+      count(await send(db, env, deps, {
+        school: row.school, entity: row.id, occurrence: `missed ${row.startsAt.slice(0, 16)}`, kind: 'automation', note: NOTES.missed, followUp: true,
         email: { to: row.email, words: missedEmail(row.person) }, text: { to: row.phone, words: missedText(row.person) },
       }, now));
     }
@@ -412,7 +477,7 @@ export async function runFirstClassMessages(db: Sql, env: FirstClassMessageEnv, 
   const unfinished = on('unfinished');
   if (unfinished.length) {
     const open = (await db.query(
-      `select r.id, r.location_id, l.guardian_first_name, l.guardian_name, coalesce(r.other_email, l.email) as email, case when l.text_consent_at is not null then l.phone end as phone
+      `select r.id, r.location_id, l.guardian_first_name, l.guardian_name, l.email, case when l.text_consent_at is not null then l.phone end as phone
          from first_class_requests r join leads l on l.id = r.lead_ids[1]
         where r.kind = 'unfinished' and r.handled_at is null and r.location_id = any($1::text[]) and l.pipeline_status = 'new'
           and r.created_at between $2::timestamptz - interval '18 hours' and $2::timestamptz - interval '15 minutes'
@@ -422,8 +487,8 @@ export async function runFirstClassMessages(db: Sql, env: FirstClassMessageEnv, 
     for (const row of open) {
       const school = row.location_id as FirstClassSchool;
       const parent = String(row.guardian_first_name || splitName(row.guardian_name).firstName || 'there');
-      count(await send(env, deps, {
-        school, entity: String(row.id), occurrence: 'unfinished', kind: 'automation', note: 'Free class: still want to try?', followUp: true,
+      count(await send(db, env, deps, {
+        school, entity: String(row.id), occurrence: 'unfinished', kind: 'automation', note: NOTES.unfinished, followUp: true,
         email: { to: String(row.email || ''), words: unfinishedEmail(school, parent) }, text: { to: toE164(row.phone) || null, words: unfinishedText(school) },
       }, now));
     }

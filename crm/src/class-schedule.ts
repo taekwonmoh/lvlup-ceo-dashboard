@@ -288,6 +288,8 @@ const NOT_ON_SCHEDULE = 'No longer on the schedule';
  * longer runs is canceled and its bookings freed. Spots never drop below the people booked.
  */
 async function applyToFuture(db: Sql, actor: Actor, templateId: string, t: TemplateFields, from: string) {
+  // Locked in id order, as a family booking two classes does. The list below is by day.
+  await db.query(`select id from class_sessions where template_id = $1 and occurrence_on >= $2::date and starts_at > now() order by id for update`, [templateId, from]);
   const rows = (await db.query(
     `select id, occurrence_on::text as on_day, status, detached, cancel_reason, location_id,
             starts_at <> (occurrence_on + $3::time) at time zone 'America/Chicago' as moves

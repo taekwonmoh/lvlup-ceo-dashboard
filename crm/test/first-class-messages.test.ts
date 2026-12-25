@@ -74,6 +74,73 @@ test('a text at night waits, is not claimed, and goes in the morning', async () 
   assert.equal(texts.length, 1);
 });
 
+test('a text held for the night is dropped when it is no longer true', async () => {
+  const cases: Array<[string, (id: string) => Promise<unknown>]> = [
+    ['canceled', id => kit.pool.query(`update bookings set status = 'cancelled' where id = $1`, [id])],
+    ['moved', async id => kit.pool.query(`update bookings set session_id = $2 where id = $1`, [id, await kit.klass({ at: await noon(4), capacity: 9 })])],
+    ['switched off', () => turn({})],
+    ['no more yes to texts', () => kit.pool.query(`update leads set text_consent_at = null`)],
+    ['another phone', () => kit.pool.query(`update leads set phone = '+16085550155'`)],
+  ];
+  for (const [name, change] of cases) {
+    await kit.wipe(); await kit.pool.query(`truncate outbound_message_log`);
+    await turn({ confirm_text: true });
+    const id = await booked(await noon(3), { texts: true });
+    await sendConfirmation(kit.pool, ENV, [id], await noon(0, '23:00'), deps());
+    assert.equal(await kit.count(`outbound_message_log where status = 'deferred'`), 1, name);
+    await change(id);
+    await runFirstClassMessages(kit.pool, ENV, await noon(1, '08:15'), deps());
+    if (name === 'switched off') { await turn({ after_class: true }); await runFirstClassMessages(kit.pool, ENV, await noon(1, '08:30'), deps()); }
+    assert.equal(texts.length, 0, name);
+    assert.equal((await kit.one(`select reason from outbound_message_log`)).reason, 'out_of_date', name);
+  }
+});
+
+test('each press writes to the address typed in it, whichever child is first', async () => {
+  await turn({ confirm_email: true });
+  const at = await noon(3); const id = await kit.klass({ at, capacity: 9 });
+  const now = await noon(0);
+  const ids = async (email: string) => (await kit.pool.query(`select b.id from bookings b join leads l on l.id = b.lead_id where l.email = $1 order by b.created_at`, [email])).rows.map(row => String(row.id));
+  for (const [n, students] of [['Ava', 'Ben'], ['Ben', 'Ava']].entries()) {
+    const email = `new${n}@example.test`;
+    await kit.pool.query(`truncate first_class_requests, bookings, attendance, leads cascade`);
+    await kit.book([{ first: 'Ava', classId: id }]);
+    mail = [];
+    // The phone is the one on the old lead, the email is new.
+    const got = await kit.book(students.map(first => ({ first, classId: id })), { parent: { email } });
+    assert.equal(got.status, 200, got.text);
+    const made = await ids(email);
+    assert.equal(made.length, 2);
+    await sendConfirmation(kit.pool, ENV, made, now, deps());
+    assert.deepEqual(mail.map(row => row.to), [email], students.join());
+  }
+});
+
+test('sent to somebody else is not sent to this family', async () => {
+  await turn({ confirm_email: true });
+  const id = await booked(await noon(3));
+  const now = await noon(0);
+  await sendConfirmation(kit.pool, ENV, [id], now, deps());
+  await kit.pool.query(`update leads set email = 'typo-fixed@example.test'`);
+  assert.deepEqual(await sendConfirmation(kit.pool, { ...ENV, EMAIL_DELIVERY_ENABLED: '0' }, [id], now, deps()), { email: false, text: false });
+  assert.equal((await sendConfirmation(kit.pool, ENV, [id], now, deps())).email, true);
+  assert.deepEqual(mail.map(row => row.to), ['dana@example.test', 'typo-fixed@example.test']);
+});
+
+test('one address gets a few of these a day, however many bookings name it', async () => {
+  await turn({ changed: true });
+  const now = await noon(0);
+  for (let n = 0; n < 3; n++) {
+    const id = await booked(await noon(3 + n), { parent: { email: 'dana@example.test', phone: `608555011${n}` } });
+    for (let hour = 0; hour < 5; hour++) {
+      await kit.pool.query(`update bookings set family_changed_at = $2 where id = $1`, [id, new Date(now.getTime() + hour * 1000)]);
+      await kit.pool.query(`update class_sessions set starts_at = starts_at + interval '1 minute' where id = (select session_id from bookings where id = $1)`, [id]);
+      await sendChange(kit.pool, ENV, id, 'moved', now, deps());
+    }
+  }
+  assert.equal(mail.length, 8);
+});
+
 test('the reminder goes the day before, once, and not after a cancel', async () => {
   await turn(all);
   const id = await booked(await noon(3), { texts: true });

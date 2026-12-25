@@ -231,6 +231,7 @@ export async function returnSessionCredits(db: Sql, bookingIds: string[]): Promi
   );
 }
 
+/** The caller holds the class. A free first class lead that gets the place is put on the desk's list to be called. */
 export async function promoteEarliestWaitlist(db: Sql, sessionId: string): Promise<{ id: string; memberId: string | null; leadId: string | null } | null> {
   const next = await db.query(
     `update bookings set status = 'booked'
@@ -245,6 +246,13 @@ export async function promoteEarliestWaitlist(db: Sql, sessionId: string): Promi
   );
   if (!next.rowCount) return null;
   const row = next.rows[0];
+  if (row.lead_id) {
+    const lvlup = await db.query(
+      `update bookings b set call_reason = 'promoted', confirmed_at = null, confirmed_by = null from class_sessions s
+        where b.id = $1 and s.id = b.session_id and b.kind = 'trial' and s.location_id in ('waunakee', 'eastmad', 'verona', 'deforest') returning b.id`, [row.id],
+    );
+    if (lvlup.rowCount) await syncLead(db, String(row.lead_id));
+  }
   return {
     id: String(row.id),
     memberId: row.member_id ? String(row.member_id) : null,

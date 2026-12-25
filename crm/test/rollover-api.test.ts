@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { signToken } from '../src/auth.ts';
 import { migrate } from '../src/migrate.ts';
 import { createApp } from '../src/server.ts';
+import { onlineTrial } from './book-online.ts';
 import { bootstrapDatabase, grantCrmApp } from './bootstrap.ts';
 
 const URL = 'postgres://crm:crm@127.0.0.1:5432/crm_rollover_test';
@@ -252,20 +253,18 @@ test('a referral code attributes a trial, rewards once, and dry-runs the thanks 
      values ('waunakee', 'Fixture trial', $1, $2, 8, 'scheduled', true, 'tigers', 5, 12) returning id`,
     [starts, new Date(Date.now() + 3 * 86400000 + 3600000).toISOString()],
   );
-  const trial = await api('POST', '/v1/public/trials', undefined, {
+  const trial = await onlineTrial(pool, 'waunakee', {
     sessionId: session.rows[0].id,
     guardianName: 'Jordan Sample',
     email: 'jordan.sample.refer@example.test',
     childName: 'Parker Sample',
     childAge: '8',
-    source: 'website',
     referralCode: code.json.code,
   });
-  assert.equal(trial.status, 201, JSON.stringify(trial.json));
-  assert.equal(trial.json.referral.status, 'trial_booked');
+  assert.equal(trial.referral, 'trial_booked');
 
   const lead = token('staff', { platformRole: 'school_lead', locationIds: ['waunakee'] });
-  const converted = await api('POST', '/v1/leads/' + trial.json.leadId + '/convert', lead);
+  const converted = await api('POST', '/v1/leads/' + trial.leadId + '/convert', lead);
   assert.equal(converted.status, 200, JSON.stringify(converted.json));
   assert.equal(converted.json.referral.status, 'rewarded');
   assert.equal(converted.json.referral.thanks.sent, false);
@@ -277,7 +276,7 @@ test('a referral code attributes a trial, rewards once, and dry-runs the thanks 
   const newBalance = await api('GET', '/v1/families/' + converted.json.familyId + '/credits', admin);
   assert.equal(newBalance.json.balanceCents, 500);
 
-  const second = await api('POST', '/v1/leads/' + trial.json.leadId + '/convert', lead);
+  const second = await api('POST', '/v1/leads/' + trial.leadId + '/convert', lead);
   assert.equal(second.status, 200);
   const still = await api('GET', '/v1/families/' + referrer.familyId + '/credits', admin);
   assert.equal(still.json.balanceCents, 2000);
@@ -374,7 +373,7 @@ test('first paid membership is the referral trigger when the rule says so', asyn
      values ('waunakee', 'Fixture trial two', $1, $2, 8, 'scheduled', true, 'tigers', 5, 12) returning id`,
     [starts, new Date(Date.now() + 4 * 86400000 + 3600000).toISOString()],
   );
-  const trial = await api('POST', '/v1/public/trials', undefined, {
+  const trial = await onlineTrial(pool, 'waunakee', {
     sessionId: session.rows[0].id,
     guardianName: 'Taylor Sample',
     email: 'taylor.sample.refer@example.test',
@@ -382,9 +381,8 @@ test('first paid membership is the referral trigger when the rule says so', asyn
     childAge: '9',
     referralCode: code.json.code,
   });
-  assert.equal(trial.status, 201, JSON.stringify(trial.json));
   const lead = token('staff', { platformRole: 'school_lead', locationIds: ['waunakee'] });
-  const converted = await api('POST', '/v1/leads/' + trial.json.leadId + '/convert', lead);
+  const converted = await api('POST', '/v1/leads/' + trial.leadId + '/convert', lead);
   assert.equal(converted.json.referral.status, 'converted');
   assert.equal(converted.json.referral.thanks, null);
   const before = await api('GET', '/v1/families/' + referrer.familyId + '/credits', admin);

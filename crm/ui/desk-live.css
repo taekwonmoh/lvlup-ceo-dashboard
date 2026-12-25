@@ -35,11 +35,16 @@
 .fc-pick select { display: block; width: 100%; min-height: 44px; margin-top: 4px; }
 .fc-missed, .fc-warn { color: var(--bad); font-weight: 600; }
 .fc-roster { flex-wrap: wrap; }
+.fc-notes { flex-basis: 100%; order: 1; overflow-wrap: anywhere; }
+.fc-roster > .fc-acts, .fc-roster > .fc-ask, .fc-roster > .fc-pick, .fc-roster > .info-error { order: 2; }
+.fc-flag { white-space: normal; border-radius: 12px; }
+.fc-other { display: flex; gap: 10px; align-items: center; min-height: 44px; }
+.fc-other input { width: 22px; height: 22px; flex: none; margin: 0; }
 .fc-roster .fc-ask, .fc-roster .fc-pick, .fc-roster .info-error { flex-basis: 100%; }
 [data-fc-spot]:focus { outline: none; }
 [data-fc-spot]:focus-visible { outline: 3px solid var(--focus, currentColor); outline-offset: 2px; }
 .pipe-actions > .fc-acts, .pipe-actions > .fc-lead-when, .pipe-actions > .fc-pick, .pipe-actions > .fc-ask { flex-basis: 100%; }
-@media (max-width: 480px) { .fc-row { flex-direction: column; gap: 4px; } .fc-time { width: auto; } }
+@media (max-width: 480px) { .fc-row { flex-direction: column; gap: 4px; } .fc-time { width: auto; } .fc-roster > .ci-who, .fc-roster > .fc-acts { flex-basis: 100%; margin-top: 0; } }
 a.big, a.railbtn, a.kpi { text-decoration: none; }
 a.kpi { color: inherit; }
 a.big { display: flex; align-items: center; justify-content: center; gap: 8px; }

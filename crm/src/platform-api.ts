@@ -49,7 +49,6 @@ import { canOverrideRegistrationBlock, classBookingRules, getRegistrationEligibi
 import { assertStaffFamilyScope, assertStatementAccess } from './family-scope.ts';
 import { assertHoldLimits } from './school-settings-read.ts';
 import { sendConfirmation } from './first-class-messages.ts';
-import { trialsBook, trialsList, type FirstClassRouteEnv } from './first-class-routes.ts';
 import { isFirstClassSchool } from './first-class-titles.ts';
 import { assertUuid, type Sql, type SqlPool } from './query.ts';
 
@@ -1122,8 +1121,8 @@ async function publicRoutes(input: {
   if (method === 'GET' && parts[2] === 'trials') {
     const age = Number(search.get('age') || 0);
     const locationId = search.get('locationId') || '';
-    // The LVLUP schools show what the free class page shows, and nothing until their switch is on.
-    if (isFirstClassSchool(locationId)) return trialsList(pool, (input.env || {}) as FirstClassRouteEnv, locationId, age);
+    // The LVLUP schools have their own page. Its form, limits, and private link are not here.
+    if (isFirstClassSchool(locationId)) return { status: 200, body: { sessions: [] } };
     const rows = await pool.query(
       `select id, title, starts_at, capacity, age_min, age_max from class_sessions
        where location_id = $1 and trial_open and status = 'scheduled'
@@ -1146,6 +1145,8 @@ async function publicRoutes(input: {
     );
     if (!session.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
     const row = session.rows[0];
+    // Nothing is saved, signed, or sent from here for an LVLUP school. lvlupma.com/book checks the form first.
+    if (isFirstClassSchool(row.location_id)) throw new CrmError(409, 'book_online', 'Book free classes for this school at lvlupma.com/book.');
     await assertPublicWriteLimits(pool as unknown as SqlPool, guardEnv, { endpoint: 'trial', ip: input.clientIp, email, target: sessionId, perTarget: 30 });
     if ((row.age_min != null && age < row.age_min) || (row.age_max != null && age > row.age_max)) {
       throw new CrmError(422, 'age', 'That class is for a different age group.');
@@ -1165,14 +1166,6 @@ async function publicRoutes(input: {
       });
     }
     const attribution = captureWebsiteAttribution(body);
-    if (isFirstClassSchool(row.location_id)) {
-      const env = (input.env || {}) as FirstClassRouteEnv;
-      const booked = await trialsBook(pool as unknown as SqlPool, env, { locationId: row.location_id, body, attribution, referral: referralCodeFrom(body, search), key: randomUUID() });
-      const { leadId, bookingId } = booked.classes[0];
-      await saveTrialWaiver(pool as unknown as Sql, leadId, body, minor);
-      await sendConfirmation(pool, env, [bookingId]);
-      return { status: 201, body: { leadId, bookingId, referral: booked.referral ?? null, accountRequired: false } };
-    }
     const saved = await withTx(pool, async client => {
       const open = (await client.query(
         `select status, starts_at, capacity from class_sessions where id = $1 and trial_open for update`,

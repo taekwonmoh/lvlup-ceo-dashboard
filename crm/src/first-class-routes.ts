@@ -20,8 +20,8 @@ import { previewGymdesk, saveGymdesk } from './first-class-gymdesk.ts';
 import { confirmationOn, confirmationSent, sendChange, sendConfirmation, type FirstClassMessageEnv, type Told } from './first-class-messages.ts';
 import { readFirstClassSettings, saveFirstClassSettings } from './first-class-settings.ts';
 import {
-  FIRST_CLASS_PLACES, ageNumber, askForTime, assertNotFlooded, bookingFromToken, bookOnline, cancelByLink, findByKey, firstClassSettings, formStamp, formStampOk, linkedBooking, linksReady, linkToken, moveByLink,
-  openClasses, publicClass, readForm, schoolsOn, showLink, tooMany, type Booked,
+  FIRST_CLASS_PLACES, askForTime, bookingFromToken, bookOnline, cancelByLink, formStamp, formStampOk, linkedBooking, linksReady, linkToken, moveByLink,
+  openClasses, publicClass, readForm, repeatOf, schoolsOn, showLink, tooMany, visitorKey, type Booked,
 } from './first-class.ts';
 import { isFirstClassSchool, type FirstClassSchool } from './first-class-titles.ts';
 import { joinName, splitName } from './names.ts';
@@ -41,11 +41,20 @@ export function isPublicFirstClassPath(parts: string[]): boolean {
 }
 
 const DAY = 86_400;
-/** The visitor's own address, as the website passes it on. It can only add a limit, never lift one. */
-async function limitVisitor(pool: Sql, env: PublicGuardEnv, ctx: { clientIp?: string; visitor?: string }, endpoint: string, ten: number, day?: number): Promise<void> {
-  const direct = String(ctx.clientIp || '').trim();
-  for (const ip of new Set([direct === WEBSITE_PROXY_IP ? '' : direct, String(ctx.visitor || '').trim().slice(0, 60)])) {
-    if (!ip) continue;
+type Caller = { clientIp?: string; visitor?: string };
+/**
+ * Who is asking: the caller's own address, and the one the website passes on. Any Worker can send
+ * that header, so it only ever adds a limit. A call through the website's address that does not say
+ * who is behind it shares one small limit with every other call like it.
+ */
+function callers({ clientIp, visitor }: Caller): string[] {
+  const direct = String(clientIp || '').trim();
+  const passed = String(visitor || '').trim().slice(0, 60);
+  const out = [...new Set([direct === WEBSITE_PROXY_IP ? '' : direct, passed])].filter(Boolean);
+  return out.length || !direct ? out : ['unknown visitor'];
+}
+async function limitVisitor(pool: Sql, env: PublicGuardEnv, ctx: Caller, endpoint: string, ten: number, day?: number): Promise<void> {
+  for (const ip of callers(ctx)) {
     await assertRateLimit(pool, env, { ip, endpoint: `first-class:${endpoint}`, limit: ten, windowSec: 600 });
     if (day) await assertRateLimit(pool, env, { ip, endpoint: `first-class:${endpoint}:day`, limit: day, windowSec: DAY });
   }
@@ -95,12 +104,10 @@ async function answer(ctx: Parameters<typeof handleFirstClassPublic>[0], now: Da
       return { status: 200, body: { ok: true } };
     }
     // The same press again gets its answer whatever the limits say: the class is already booked.
-    const before = await findByKey(pool, form.key);
-    if (!before) {
-      await limitVisitor(pool, env, ctx, 'book', 6, 12);
-      await assertNotFlooded(pool, form);
-    }
-    return { status: 200, body: await bookedAnswer(pool, env, before || await bookOnline(pool, env, form, now), now) };
+    const before = await repeatOf(pool, form);
+    const visitor = visitorKey(env, callers(ctx)[0] || '');
+    if (!before) await limitVisitor(pool, env, ctx, 'book', 6, 12);
+    return { status: 200, body: await bookedAnswer(pool, env, before || await bookOnline(pool, env, form, now, visitor), now) };
   }
   if (action !== 'mine') throw new CrmError(404, 'not_found', 'Not found.');
   await limitVisitor(pool, env, ctx, 'mine', 30);
@@ -131,7 +138,7 @@ async function bookedAnswer(pool: SqlPool, env: FirstClassRouteEnv, booked: Book
     told = log.tried || !saved?.settled ? log : await sendConfirmation(pool, env, ids, now);
   } else told = await sendConfirmation(pool, env, ids, now);
   return {
-    ok: true, again: booked.again, event: booked.event,
+    ok: true, again: booked.again, ...(booked.changed ? { changed: true } : {}), event: booked.event,
     classes: booked.classes.map((row, student) => ({ student, startsAt: row.startsAt, endsAt: row.endsAt, program: row.program, link: linkToken(env, row.bookingId) })),
     told: { email: told.email, text: told.text }, waiver: await waiverReady(pool),
   };
@@ -197,32 +204,6 @@ async function signed(db: Sql, leadId: string): Promise<boolean> {
   return !!(await db.query(`select 1 from lead_waivers where lead_id = $1 and coalesce(signature_data, '') <> '' limit 1`, [leadId])).rowCount;
 }
 
-// --- the older trial route, for the four LVLUP schools -------------------------------------
-
-/** GET /v1/public/trials for a school on this page: nothing unless its switch is on. */
-export async function trialsList(pool: Sql, env: FirstClassRouteEnv, locationId: string, age: number, now = new Date()): Promise<Answer> {
-  const on = linksReady(env) && (await schoolsOn(pool)).some(school => school === locationId);
-  const rows = on ? (await openClasses(pool, locationId, now)).filter(row => (row.ageMin == null || age >= row.ageMin) && (row.ageMax == null || age <= row.ageMax)) : [];
-  return { status: 200, body: { sessions: rows.map(row => ({ id: row.id, title: row.title, starts_at: row.startsAt, capacity: row.capacity, age_min: row.ageMin, age_max: row.ageMax })) } };
-}
-
-/** The booking behind POST /v1/public/trials. Same rules and same tables as the new page, so a referral link cannot make a double. */
-export async function trialsBook(pool: SqlPool, env: FirstClassRouteEnv, input: { locationId: string; body: Row; attribution: Record<string, string>; referral: string | null; key: string }, now = new Date()): Promise<Booked> {
-  if (!isFirstClassSchool(input.locationId) || !linksReady(env) || !(await firstClassSettings(pool, input.locationId)).on) throw new CrmError(409, 'school_off', 'This school books free classes another way. Go to lvlupma.com/book.');
-  const { body } = input;
-  const parent = splitName(String(body.guardianName || ''));
-  const child = splitName(String(body.childName || ''));
-  const years = ageNumber(String(body.childAge ?? '').replace(/[^0-9].*$/, ''));
-  if (years == null) throw new CrmError(400, 'bad_age', 'Enter the student’s age.');
-  if (!child.firstName || !parent.firstName) throw new CrmError(400, 'bad_lead', 'Guardian and child names are required.');
-  const phone = /\d{10}/.test(String(body.phone || '').replace(/\D/g, '')) ? String(body.phone) : '';
-  return bookOnline(pool, env, {
-    key: input.key, locationId: input.locationId, parent: { first: parent.firstName, last: parent.lastName, email: String(body.email || '').trim().toLowerCase(), phone },
-    students: [{ self: false, first: child.firstName, last: child.lastName, age: years >= 18 ? '18+' : String(years), years, classId: String(body.sessionId).toLowerCase() }],
-    note: '', texts: false, askedFor: '', from: { ...input.attribution, ...(input.referral ? { referral: input.referral } : {}) },
-  }, now);
-}
-
 // --- staff ------------------------------------------------------------------------------------
 
 export function isFirstClassStaffPath(parts: string[]): boolean {
@@ -274,7 +255,7 @@ export async function handleFirstClassStaff(ctx: {
       if (id === 'here' || id === 'absent' || id === 'undo') return ok(await markFirstClass(pool, actor, booking, id as Mark, body, now));
       if (id === 'confirm') return ok(await confirmFirstClass(pool, actor, booking));
       if (id === 'called') return ok(await calledFirstClass(pool, actor, booking));
-      if (id === 'not-real') return ok(await notRealFirstClass(pool, actor, booking));
+      if (id === 'not-real') return ok(await notRealFirstClass(pool, actor, booking, body, now));
       if (id === 'move') {
         const out = await moveFirstClass(pool, actor, booking, body, now);
         const told = out.moved === undefined ? { email: false, text: false } : out.moved ? await sendChange(pool, env, out.bookingId, 'moved', now) : await sendConfirmation(pool, env, [out.bookingId], now);

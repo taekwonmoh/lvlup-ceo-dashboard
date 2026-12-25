@@ -110,7 +110,8 @@
       '<div class="set-bar">' + button(st, 'fcs-off', st.busy ? 'Saving…' : 'Turn off booking', 'danger') + button(st, 'fcs-step', 'Keep it on', '', ' data-step=""') + '</div></div>';
   }
 
-  var WORDS = { add: 'Add', cancel: 'Cancel here too', here: 'Already here', no_class: 'Class not found', no_name: 'No name', waiting: 'On the waitlist, left out' };
+  var WORDS = { add: 'Add', cancel: 'Cancel here too', here: 'Already here', no_class: 'Class not found', no_name: 'No name', waiting: 'On the waitlist, left out', canceled_here: 'Canceled here', was_member: 'Was a member. Book by hand if this is a first class' };
+  var CLOSED = { closed: ' · The lead is closed here. Saving opens it again', not_real: ' · Taken off here as not real. Check before saving' };
 
   function gymdeskStep(ctx, st) {
     var esc = ctx.esc;
@@ -123,11 +124,11 @@
     if (p) {
       var ig = p.ignored;
       var left = [ig.members ? many(ig.members, 'member booking') : '', ig.otherClasses ? many(ig.otherClasses, 'booking') + ' in other classes' : '', ig.otherSchool ? ig.otherSchool + ' at another school' : '', ig.past ? ig.past + ' in the past' : '', ig.canceled ? ig.canceled + ' canceled' : ''].filter(Boolean);
-      out = '<div class="card set-card"><h3 id="set-fcs-plan" tabindex="-1">' + esc(many(p.add, 'first class', 'first classes') + ' to add, ' + p.here + ' already here' + (p.cancel ? ', ' + p.cancel + ' to cancel' : '') + (p.noClass ? ', ' + many(p.noClass, 'class', 'classes') + ' not found' : '') + (p.noPhone ? ', ' + p.noPhone + ' with no phone' : '')) + '</h3>' +
+      out = '<div class="card set-card"><h3 id="set-fcs-plan" tabindex="-1">' + esc(many(p.add, 'first class', 'first classes') + ' to add, ' + p.here + ' already here' + (p.cancel ? ', ' + p.cancel + ' to cancel' : '') + (p.noClass ? ', ' + many(p.noClass, 'class', 'classes') + ' not found' : '') + (p.wasMember ? ', ' + p.wasMember + ' to decide' : '') + (p.canceledHere ? ', ' + p.canceledHere + ' canceled here' : '') + (p.noPhone ? ', ' + p.noPhone + ' with no phone' : '')) + '</h3>' +
         (left.length ? '<p class="set-help">Left out: ' + esc(left.join(', ')) + '.</p>' : '') + (p.unreadable ? '<p class="set-note">' + many(p.unreadable, 'line') + ' could not be read.</p>' : '') +
         '<ul class="set-list">' + p.rows.map(function (row) {
           return '<li class="set-event"><span><strong>' + esc(row.name || 'No name') + '</strong> <span class="badge' + (row.action === 'add' || row.action === 'here' ? ' ok' : '') + '">' + esc(WORDS[row.action] || row.action) + '</span><span class="set-help">' +
-            esc([row.what, row.when, row.age ? 'age ' + row.age : '', row.parent, row.phone ? root.CrmFirstClass.phone(row.phone) : (row.action === 'add' ? 'no phone' : ''), row.email].filter(Boolean).join(' · ')) + (row.overFull ? ' · This class is over full in GymDesk' : '') + '</span></span></li>';
+            esc([row.what, row.when, row.age ? 'age ' + row.age : '', row.parent, row.phone ? root.CrmFirstClass.phone(row.phone) : (row.action === 'add' ? 'no phone' : ''), row.email].filter(Boolean).join(' · ')) + (row.overFull ? ' · This class is over full in GymDesk' : '') + (CLOSED[row.closed] || '') + '</span></span></li>';
         }).join('') + '</ul></div>';
     }
     var work = p ? [p.add ? 'Add ' + p.add : '', p.cancel ? 'cancel ' + p.cancel : ''].filter(Boolean).join(' and ') : '';

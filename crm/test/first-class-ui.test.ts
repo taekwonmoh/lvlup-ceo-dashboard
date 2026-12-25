@@ -53,7 +53,7 @@ test('nothing to show is nothing on the page', async () => {
 
 test('what a family typed is shown as text, never as page code', async () => {
   const bad = '<img src=x onerror=alert(1)>';
-  const row = booking({ name: bad, first: bad, note: bad, parent: bad, email: bad, flags: [bad], phone: bad, otherEmail: bad });
+  const row = booking({ name: bad, first: bad, note: bad, parent: bad, email: bad, flags: [bad], phone: bad });
   const p = page({ '/v1/first-classes/desk': desk({ today: [row], tasks: [task('ask', { requestId: 'r1', askedFor: bad }, [row])] }) });
   await p.first.load(p.ctx);
   const html = p.first.todayHtml(p.ctx) + p.first.tasksHtml(p.ctx) + p.first.rosterHtml({ id: 'b1', leadId: 'l1', firstName: bad, lastName: bad, note: bad, age: bad, startsAt: row.startsAt }, 'verona', true) +
@@ -127,6 +127,45 @@ const settings = (over: Record<string, unknown> = {}) => ({
   messages: [{ key: 'confirm_email', name: 'Booking confirmation, email', when: 'Right after they book', on: false, timed: false, followUp: false, samples: [{ about: 'Child', subject: 'Ava’s first class', text: 'Hi <b>Dana</b>' }] }],
   sending: { email: true, text: false, scheduled: false, followUps: false, test: false },
   checks: { kinds: ['Tigers, ages 5 to 7'], spots: 4, classes: 2, unread: [], waiver: false, links: true, gymdeskChecked: null, gymdeskClosed: null }, ...over,
+});
+
+test('Here asks about the older class, marks it, and then marks today', async () => {
+  const row = booking();
+  const answers: Record<string, any> = { '/v1/first-classes/desk': desk({ today: [row] }), '/v1/first-classes/b0/absent': { ok: true, mark: 'absent' }, '/v1/first-classes/b1/here': { status: 409, body: { error: { code: 'mark_first', message: 'Did Ava come on Dec 10?' }, mark: { bookingId: 'b0', startsAt: 'old', first: 'Ava' } } } };
+  const p = page(answers);
+  await p.first.load(p.ctx);
+  p.first.handle('fc-here', el({ 'data-id': 'b1', 'data-at': row.startsAt, 'data-name': 'Ava' }), p.ctx);
+  await tick(); await tick();
+  assert.match(plain(p.first.todayHtml(p.ctx)), /Did Ava come on Dec 10\? Yes, they came No Never mind/);
+  answers['/v1/first-classes/b1/here'] = { ok: true, mark: 'here' };
+  p.first.handle('fc-first', el({ 'data-mark': 'absent' }), p.ctx);
+  for (let n = 0; n < 6; n++) await tick();
+  assert.deepEqual(p.calls.filter(call => call.method === 'POST').map(call => [call.path.replace('/v1/first-classes/', ''), call.body.startsAt]), [['b1/here', row.startsAt], ['b0/absent', 'old'], ['b1/here', row.startsAt]]);
+  assert.deepEqual(p.said.at(-1), ['ok', 'Ava is marked here.']);
+});
+
+test('a waiting list and a moved class each say who to call', async () => {
+  const p = page({ '/v1/first-classes/desk': desk({ tasks: [task('promoted'), task('school_moved')] }) });
+  await p.first.load(p.ctx);
+  const text = plain(p.first.tasksHtml(p.ctx));
+  assert.match(text, /A spot opened: Ava Example was on the waiting list and is now booked for Tue, Jan 5 at 4:30 PM\. Call them/);
+  assert.match(text, /The class time changed: Ava Example is now booked/);
+});
+
+test('Not real offers the rest of the burst, with only the matching ones ticked', async () => {
+  const others = [{ bookingId: 'b7', name: 'Kay <b>', when: 'Thu', same: true }, { bookingId: 'b8', name: 'Real Family', when: 'Fri', same: false }];
+  const p = page({ '/v1/first-classes/desk': desk({ tasks: [task('new')] }), '/v1/first-classes/b1/not-real': { ok: true, removed: 1, others }, '/v1/first-classes/b7/not-real': { ok: true, removed: 1, others: [] } });
+  await p.first.load(p.ctx);
+  p.first.handle('fc-ask', el({ 'data-id': 'b1', 'data-ask': 'not-real', 'data-name': 'Ava', 'data-at': booking().startsAt }), p.ctx);
+  p.first.handle('fc-sure', el({}), p.ctx);
+  for (let n = 0; n < 4; n++) await tick();
+  const html = p.first.tasksHtml(p.ctx);
+  assert.match(html, /data-id="b7" checked/); assert.doesNotMatch(html, /data-id="b8" checked/); assert.doesNotMatch(html, /Kay <b>/);
+  p.first.handle('fc-others', el({}), p.ctx);
+  for (let n = 0; n < 4; n++) await tick();
+  const call = p.calls.filter(item => item.method === 'POST').at(-1)!;
+  assert.deepEqual([call.path, call.body], ['/v1/first-classes/b7/not-real', { also: [] }]);
+  assert.doesNotMatch(p.first.tasksHtml(p.ctx), /made up too/);
 });
 
 test('only the owner sees the switch, and turning it on asks about messages first with every one off', async () => {

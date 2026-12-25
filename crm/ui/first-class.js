@@ -3,7 +3,7 @@
 (function (root) {
   var LVLUP = ['waunakee', 'eastmad', 'verona', 'deforest'];
   var HERE_FROM = 2 * 3600000;
-  var state = { data: null, error: '', scope: '', asked: 0, all: false, more: '', ask: null, busy: '', note: null, focus: '' };
+  var state = { data: null, error: '', scope: '', asked: 0, all: false, more: '', ask: null, first: null, others: null, busy: '', note: null, focus: '' };
   var pick = null; // { key, mode, leadId, bookingId, locationId, requestId, name, classes, error, classId, warn, first }
 
   function esc(value) {
@@ -63,10 +63,10 @@
     var el = root.document.activeElement;
     var typing = el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
     var scope = ctx.scope || 'all';
-    if (pick || state.ask || state.busy || typing || !state.data || (scope !== 'all' && !here(scope))) return;
+    if (pick || state.ask || state.first || state.others || state.busy || typing || !state.data || (scope !== 'all' && !here(scope))) return;
     var asked = ++state.asked;
     ctx.api('/v1/first-classes/desk?locationId=' + encodeURIComponent(scope)).then(function (res) {
-      if (asked !== state.asked || pick || state.ask || state.busy || !(res.ok && res.body && res.body.today)) return;
+      if (asked !== state.asked || pick || state.ask || state.first || state.others || state.busy || !(res.ok && res.body && res.body.today)) return;
       var same = function (d) { return JSON.stringify([d.today, d.unmarked, d.tasks]); };
       if (same(res.body) === same(state.data)) return;
       state.data = res.body;
@@ -78,8 +78,7 @@
 
   /** Safe to put on the page as it is. */
   function contact(row) {
-    var typed = [phone(row.otherPhone), row.otherEmail].filter(Boolean).map(esc).join(' or ');
-    return [row.parent, phone(row.phone), row.email].filter(Boolean).map(esc).join(' · ') + (typed ? ' · Also gave ' + typed : '');
+    return [row.parent, phone(row.phone), row.email].filter(Boolean).map(esc).join(' · ');
   }
 
   /** The buttons for one booking. Used on Today, on a class list, and on a lead. */
@@ -104,7 +103,13 @@
         button('fc-ask', 'Cancel class', id + ' data-ask="cancel"') + button('fc-ask', 'Not real', id + ' data-ask="not-real"') + '</span>' : '') + '</div>' + askHtml(row.bookingId) + pickerHtml('b:' + row.bookingId);
   }
 
+  /** An older class nobody marked is asked about before today's, on a row or while picking a class. */
+  function firstHtml(first) {
+    return '<div class="card fc-ask" role="group"><p tabindex="-1" data-fc-spot="first">' + esc(first.message) + '</p><div class="fc-acts">' + button('fc-first', 'Yes, they came', ' data-mark="here"', 'big primary') + button('fc-first', 'No', ' data-mark="absent"') + button('fc-first-no', 'Never mind', '', 'textbtn') + '</div></div>';
+  }
+
   function askHtml(id) {
+    if (state.first && state.first.row.id === id) return firstHtml(state.first);
     var a = state.ask;
     if (!a || a.id !== id) return '';
     var cancel = a.what === 'cancel';
@@ -148,7 +153,9 @@
     var different = many && t.people.some(function (row) { return row.when !== p.when; });
     if (t.kind === 'new') return ['New first class booked: ' + (different ? t.people.map(function (row) { return row.name + ', ' + row.when; }).join('; ') : names(t.people) + ', ' + p.when), 'Call or text to confirm.'];
     if (t.kind === 'moved') return ['The family moved ' + p.name + ' to ' + p.when + '.', ''];
-    if (t.kind === 'back_on') return ['The class is back on: ' + p.name + ', ' + p.when + '. They were told it was canceled.', 'Call them.'];
+    if (t.kind === 'back_on') return ['The class is back on: ' + p.name + ', ' + p.when + '. They may think it is canceled.', 'Call them.'];
+    if (t.kind === 'promoted') return ['A spot opened: ' + p.name + ' was on the waiting list and is now booked for ' + p.when + '.', 'Call them. Nobody has told them.'];
+    if (t.kind === 'school_moved') return ['The class time changed: ' + p.name + ' is now booked for ' + p.when + '.', 'Call them. Nobody has told them.'];
     if (t.kind === 'missed') return ['Call back: ' + p.name + ' did not come ' + p.when + '.', ''];
     if (t.kind === 'canceled') return ['Call back: ' + p.name + ' canceled ' + p.when + '.', ''];
     if (t.kind === 'school_canceled') return ['Call back: we canceled ' + p.name + '’s class on ' + p.when + '.', ''];
@@ -159,7 +166,7 @@
   function taskHtml(t, ctx) {
     var words = taskWords(t);
     var p = t.people[0];
-    var acts = t.kind === 'new' || t.kind === 'back_on' ? button('fc-confirm', 'Confirmed', ' data-id="' + esc(t.id) + '"', 'big primary')
+    var acts = ['new', 'back_on', 'promoted', 'school_moved'].indexOf(t.kind) >= 0 ? button('fc-confirm', 'Confirmed', ' data-id="' + esc(t.id) + '"', 'big primary')
       : t.kind === 'moved' ? button('fc-confirm', 'Got it', ' data-id="' + esc(t.id) + '"')
       : t.people.map(function (person) {
         return button('fc-book', t.requestId ? 'Book a class' + (t.people.length > 1 ? ' for ' + esc(person.first) : '') : 'Book a new time',
@@ -171,12 +178,22 @@
       '<div class="fc-acts">' + acts + '</div>' + t.people.map(function (person) { return pickerHtml('t:' + t.id + person.leadId); }).join('') + '</li>';
   }
 
+  /** After "Not real": the other bookings that may be from the same person. */
+  function othersHtml() {
+    var o = state.others;
+    if (!o) return '';
+    return '<div class="card fc-ask" role="group" aria-labelledby="fc-others"><p id="fc-others" tabindex="-1" data-fc-spot="others">Are these made up too? The ticked ones came from the same visitor, phone or email. The others were booked within the same hour.</p>' + noteHtml('others') +
+      '<ul class="fc-list">' + o.rows.map(function (row) {
+        return '<li><label class="fc-other"><input type="checkbox" data-act="fc-other" data-id="' + esc(row.bookingId) + '"' + (o.picked[row.bookingId] ? ' checked' : '') + '> <span>' + esc(row.name + ', ' + row.when) + '</span></label></li>';
+      }).join('') + '</ul><div class="fc-acts">' + button('fc-others', 'Take the ticked ones off', '', 'big danger') + button('fc-others-no', 'Leave them') + '</div></div>';
+  }
+
   /** Rows for "What needs you", or '' when there is nothing. */
   function tasksHtml(ctx) {
     var tasks = (state.data && state.data.tasks) || [];
-    if (!tasks.length) return '';
+    if (!tasks.length) return othersHtml();
     var shown = state.all ? tasks : tasks.slice(0, 5);
-    return '<ul class="fc-list fc-tasks" tabindex="-1" data-fc-spot="tasks" aria-label="First class families to call">' + shown.map(function (t) { return taskHtml(t, ctx); }).join('') + '</ul>' +
+    return othersHtml() + '<ul class="fc-list fc-tasks" tabindex="-1" data-fc-spot="tasks" aria-label="First class families to call">' + shown.map(function (t) { return taskHtml(t, ctx); }).join('') + '</ul>' +
       (tasks.length > 5 ? button('fc-all', state.all ? 'Show fewer' : 'Show all ' + tasks.length, '', 'textbtn') : '');
   }
 
@@ -215,9 +232,7 @@
     if (!pick || pick.key !== key) return '';
     var row = (pick.classes || []).filter(function (item) { return item.id === pick.classId; })[0];
     var warn = warning(row, pick.name);
-    if (pick.first) {
-      return '<div class="card fc-pick" role="group"><p tabindex="-1" data-fc-spot="pick">' + esc(pick.first.message) + '</p><div class="fc-acts">' + button('fc-first', 'Yes, they came', ' data-mark="here"', 'big primary') + button('fc-first', 'No', ' data-mark="absent"') + button('fc-close', 'Never mind', '', 'textbtn') + '</div></div>';
-    }
+    if (pick.first) return firstHtml(pick.first);
     return '<div class="card fc-pick"><label>' + (pick.mode === 'move' ? 'Move ' + esc(pick.name) + ' to' : 'First class for ' + esc(pick.name)) +
       (pick.classes ? '<select id="fc-class" data-fc="classId" data-fc-spot="pick">' + optionsHtml(pick.classes, pick.classId, 'Pick a class') + '</select>' : '<span class="meta" tabindex="-1" data-fc-spot="pick">' + (pick.error ? '' : 'Loading classes…') + '</span>') + '</label>' +
       (pick.classes && !pick.classes.length ? '<p>There are no first classes in the next 4 weeks. Mark one in Schedule.</p>' : '') +
@@ -226,6 +241,7 @@
   }
 
   function onInput(target, ctx) {
+    if (state.others && target && target.getAttribute && target.getAttribute('data-act') === 'fc-other') { state.others.picked[target.getAttribute('data-id')] = target.checked; return true; }
     if (!pick || !target || !target.getAttribute || target.getAttribute('data-fc') !== 'classId') return false;
     if (pick.classId === target.value) return true;
     pick.classId = target.value;
@@ -280,11 +296,28 @@
       focus: move ? mine.bookingId : 'tasks',
       failed: function (res) {
         var error = (res.body && res.body.error) || {};
-        if (error.code === 'mark_first' && res.body.mark) mine.first = Object.assign({ message: error.message }, res.body.mark);
-        else mine.error = said(res, 'That did not save. Try again.');
+        if (error.code === 'mark_first' && res.body.mark) { mine.first = Object.assign({ message: error.message }, res.body.mark); state.focus = 'first'; return true; }
+        mine.error = said(res, 'That did not save. Try again.');
         state.focus = 'pick';
         // Somebody took a spot meanwhile. Show the counts as they are now.
         if (error.code === 'full' && row) { row.full = true; row.taken = Math.max(row.taken, row.spots); mine.error = ''; }
+        return true;
+      },
+    });
+  }
+
+  function mark(ctx, how, row) {
+    state.first = null;
+    return post(ctx, encodeURIComponent(row.id) + '/' + how, { startsAt: row.at }, function (saved) {
+      ctx.toast('ok', how === 'undo' ? 'Undone. ' + row.name + ' is not marked.' : saved.mark === 'here' ? row.name + ' is marked here.' : row.name + ' did not come. They are on the call list.');
+    }, {
+      id: row.id, focus: row.id,
+      failed: function (res) {
+        var error = (res.body && res.body.error) || {};
+        if (error.code !== 'mark_first' || !res.body.mark) return false;
+        state.first = Object.assign({ message: error.message, row: row }, res.body.mark);
+        state.ask = null;
+        this.focus = 'first';
         return true;
       },
     });
@@ -301,20 +334,33 @@
     if (act === 'fc-more') { state.more = state.more === id ? '' : id; state.ask = null; state.focus = id; draw(ctx); return true; }
     if (act === 'fc-walkin' || act === 'fc-new') { ctx.book(act === 'fc-walkin'); return true; }
     if (act === 'fc-enroll') { ctx.enroll(id); return true; }
-    if (act === 'fc-here' || act === 'fc-absent' || act === 'fc-undo') {
-      return post(ctx, encodeURIComponent(id) + '/' + act.slice(3), { startsAt: at }, function (saved) {
-        ctx.toast('ok', act === 'fc-undo' ? 'Undone. ' + name + ' is not marked.' : saved.mark === 'here' ? name + ' is marked here.' : name + ' did not come. They are on the call list.');
-      }, { id: id, focus: id });
-    }
+    if (act === 'fc-here' || act === 'fc-absent' || act === 'fc-undo') return mark(ctx, act.slice(3), { id: id, at: at, name: name });
     if (act === 'fc-ask') { state.ask = { id: id, what: el.getAttribute('data-ask'), name: name, when: words(at) }; pick = null; state.focus = 'ask'; draw(ctx); return true; }
     if (act === 'fc-ask-no') { state.focus = state.ask ? state.ask.id : ''; state.ask = null; draw(ctx); return true; }
     if (act === 'fc-sure' && state.ask) {
       var asked = state.ask;
+      var spot = { id: asked.id };
       return post(ctx, encodeURIComponent(asked.id) + '/' + asked.what, {}, function (saved) {
         state.ask = null;
         state.more = '';
+        if (saved.others && saved.others.length) {
+          state.others = { id: asked.id, rows: saved.others, picked: {} };
+          // The ones from the same visitor, phone, or email are ticked. The rest only came in around the same time.
+          saved.others.forEach(function (row) { state.others.picked[row.bookingId] = !!row.same; });
+          spot.focus = 'others';
+        }
         ctx.toast('ok', asked.what === 'cancel' ? asked.name + '’s class is canceled.' + toldText(saved.told) : asked.name + ' is off the list.');
-      }, { id: asked.id });
+      }, spot);
+    }
+    if (act === 'fc-others-no') { state.others = null; draw(ctx); return true; }
+    if (act === 'fc-other') return true; // the box is read as it changes
+    if (act === 'fc-others' && state.others) {
+      var also = state.others.rows.map(function (row) { return row.bookingId; }).filter(function (one) { return state.others.picked[one]; });
+      if (!also.length) { state.others = null; draw(ctx); return true; }
+      return post(ctx, encodeURIComponent(also[0]) + '/not-real', { also: also.slice(1) }, function (saved) {
+        state.others = null;
+        ctx.toast('ok', saved.removed + (saved.removed === 1 ? ' booking is' : ' bookings are') + ' off the list.');
+      }, { id: 'others', focus: 'tasks' });
     }
     if (act === 'fc-confirm' || act === 'fc-called') return post(ctx, encodeURIComponent(id) + '/' + act.slice(3), {}, function () { ctx.toast('ok', 'Done.'); }, { id: id, focus: 'tasks' });
     if (act === 'fc-done') return post(ctx, 'requests/' + encodeURIComponent(id) + '/done', {}, function () { ctx.toast('ok', 'Done.'); }, { id: id, focus: 'tasks' });
@@ -328,6 +374,12 @@
     }
     if (act === 'fc-close') { pick = null; draw(ctx); return true; }
     if (act === 'fc-go' && pick) return go(ctx);
+    if (act === 'fc-first-no') { state.focus = state.first ? state.first.row.id : 'pick'; state.first = null; if (pick) pick = null; draw(ctx); return true; }
+    if (act === 'fc-first' && state.first) {
+      var first = state.first;
+      // Then the press they made in the first place. Its own toast says how it went.
+      return post(ctx, encodeURIComponent(first.bookingId) + '/' + el.getAttribute('data-mark'), { startsAt: first.startsAt }, function () { mark(ctx, 'here', first.row); }, { id: first.row.id, focus: first.row.id });
+    }
     if (act === 'fc-first' && pick && pick.first) {
       var mine = pick;
       return post(ctx, encodeURIComponent(mine.first.bookingId) + '/' + el.getAttribute('data-mark'), { startsAt: mine.first.startsAt }, function () { mine.first = null; ctx.toast('ok', 'Marked. Now book the new class.'); }, { id: '', focus: 'pick' });
@@ -344,7 +396,7 @@
   function rosterHtml(row, locationId, desk) {
     var name = [row.firstName, row.lastName].filter(Boolean).join(' ') || 'Student';
     var line = { bookingId: row.id, leadId: row.leadId, locationId: locationId, name: name, first: row.firstName, startsAt: row.startsAt, mark: row.mark, enrolled: row.enrolled };
-    return '<div class="ci-row fc-roster"><span class="ci-who"><strong>' + esc(name + (row.age ? ', ' + row.age : '')) + '</strong> <span class="badge">First class</span>' + details(row) + '</span>' + noteHtml(row.id) + (row.canceled || row.status === 'waitlist' ? '' : marks(line, { desk: desk })) + '</div>';
+    return '<div class="ci-row fc-roster"><span class="ci-who"><strong>' + esc(name + (row.age ? ', ' + row.age : '')) + '</strong> <span class="badge">First class</span></span>' + (details(row) ? '<div class="fc-notes">' + details(row) + '</div>' : '') + noteHtml(row.id) + (row.canceled || row.status === 'waitlist' ? '' : marks(line, { desk: desk })) + '</div>';
   }
 
   /** What a lead on the pipeline shows and can do, for an LVLUP school. */

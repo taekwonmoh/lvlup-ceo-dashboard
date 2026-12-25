@@ -31,20 +31,19 @@ const count = async (sql: string, params: unknown[] = []) => Number((await pool.
 async function trialClass(over: { capacity?: number; status?: string; hours?: number } = {}) {
   const starts = new Date(Date.now() + (over.hours ?? 48 + seq++) * 3600000);
   return String((await pool.query(
-    `insert into class_sessions (location_id, title, starts_at, ends_at, capacity, status, trial_open, trial_program, age_min, age_max)
-     values ('waunakee', 'Trial class', $1, $2, $3, $4, true, 'beginners', 7, 12) returning id`,
+    `insert into class_sessions (location_id, title, starts_at, ends_at, capacity, status, trial_open)
+     values ('goninjaW', 'Trial class', $1, $2, $3, $4, true) returning id`,
     [starts.toISOString(), new Date(starts.getTime() + 2700000).toISOString(), over.capacity ?? 5, over.status || 'scheduled'],
   )).rows[0].id);
 }
 const trial = (sessionId: string, n: number, over: Record<string, unknown> = {}) => api('POST', '/v1/public/trials', {
-  sessionId, guardianName: 'Pat Parent', email: `pat${n}@example.test`, childName: 'Kit Child' + 'abcdefgh'[n], childAge: '7', ...over,
+  sessionId, guardianName: 'Pat Parent', email: `pat${n}@example.test`, childName: 'Kit Child' + n, childAge: '7', ...over,
 });
 
 before(async () => {
   bootstrapDatabase(NAME);
   pool = new pg.Pool({ connectionString: `postgres://crm:crm@127.0.0.1:5432/${NAME}` });
   await migrate(pool);
-  await pool.query(`update first_class_settings set booking_on = true where location_id = 'waunakee'`);
 });
 beforeEach(() => pool.query(`delete from public_rate_events`));
 after(() => pool.end());
@@ -54,21 +53,18 @@ test('two visitors cannot both take the last trial seat', async () => {
   const got = await Promise.all([trial(id, 1), trial(id, 2)]);
   assert.deepEqual(got.map(r => r.status).sort(), [201, 409]);
   assert.equal(await count(`select count(*)::int n from bookings where session_id = $1`, [id]), 1);
-  // The one who missed out is a family the desk can call, not a booked trial.
-  assert.deepEqual((await pool.query(`select pipeline_status, count(*)::int n from leads where email in ('pat1@example.test', 'pat2@example.test') group by 1 order by 1`)).rows, [{ pipeline_status: 'new', n: 1 }, { pipeline_status: 'trial_booked', n: 1 }]);
+  assert.equal(await count(`select count(*)::int n from leads where email in ('pat1@example.test', 'pat2@example.test')`), 1, 'a refused visitor leaves no lead behind');
 });
 
 test('a trial cannot be booked into a canceled or finished class, or twice for one child', async () => {
   for (const id of [await trialClass({ status: 'cancelled' }), await trialClass({ hours: -2 })]) {
     const got = await trial(id, 3);
     assert.equal(got.status, 409);
-    assert.equal(got.json.error.code, 'class_closed');
+    assert.match(got.json.error.message, /no longer open/);
   }
   const id = await trialClass();
-  const first = await trial(id, 4);
-  assert.equal(first.status, 201);
-  const again = await trial(id, 4, { email: 'PAT4@example.test' });
-  assert.equal(again.json.bookingId, first.json.bookingId, 'asking twice is the same spot, not a second one');
+  assert.equal((await trial(id, 4)).status, 201);
+  assert.equal((await trial(id, 4, { email: 'PAT4@example.test' })).status, 409);
   assert.equal((await trial(id, 4, { childName: 'Second Child' })).status, 201, 'a brother or sister is fine');
 });
 

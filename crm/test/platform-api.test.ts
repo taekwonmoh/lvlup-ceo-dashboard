@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { signToken } from '../src/auth.ts';
 import { migrate } from '../src/migrate.ts';
 import { createApp } from '../src/server.ts';
+import { onlineTrial } from './book-online.ts';
 import { bootstrapDatabase, grantCrmApp } from './bootstrap.ts';
 
 const URL = 'postgres://crm:crm@127.0.0.1:5432/crm_platform_test';
@@ -220,20 +221,15 @@ test('import, shadow billing, journey, booking, geofence, party, and trial conve
      values ('waunakee', 'Fixture trial', $1, $2, 8, 'scheduled', true, 'tigers', 5, 7) returning id`,
     [new Date(Date.now() + 2 * 86400000).toISOString(), new Date(Date.now() + 2 * 86400000 + 3600000).toISOString()],
   );
-  const trial = await api('POST', '/v1/public/trials', undefined, {
+  const trial = await onlineTrial(pool, 'waunakee', {
     sessionId: trialSession.rows[0].id,
     guardianName: 'Jordan Sample',
     email: 'jordan.sample@example.test',
     childName: 'Parker Sample',
     childAge: '6',
-    source: 'website',
-    utm: { source: 'fixture' },
-    waiver: { version: 'fixture-2026-09', signerName: 'Jordan Sample', signature: 'Jordan Sample', signedOn: '2026-11-01' },
   });
-  assert.equal(trial.status, 201, JSON.stringify(trial.json));
-  assert.equal(trial.json.accountRequired, false);
   const lead = token('staff', { platformRole: 'school_lead', locationIds: ['waunakee'] });
-  const converted = await api('POST', '/v1/leads/' + trial.json.leadId + '/convert', lead);
+  const converted = await api('POST', '/v1/leads/' + trial.leadId + '/convert', lead);
   assert.equal(converted.status, 200, JSON.stringify(converted.json));
   const timeline = await api('GET', '/v1/families/' + converted.json.familyId + '/timeline', admin);
   assert.ok(timeline.json.events.length >= 1);

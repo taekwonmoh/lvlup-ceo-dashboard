@@ -159,6 +159,38 @@ test('the class roster carries what the desk needs, and only for a free first cl
   assert.deepEqual([row.id, row.firstName, row.lastName, row.age, row.mark, row.waiver], [id, 'Ava', 'Example', '6', '', false]);
 });
 
+test('Here today asks about an older class nobody marked, whatever its age, so the credit is not lost', async () => {
+  const old = await booked();
+  await startedAt(old.id, '20 days');
+  assert.equal((await list()).unmarked.length, 0, 'too old to ask about on its own');
+  // They book again online, which is not stopped, and come.
+  const today = await booked({ hours: 2 });
+  assert.equal((await list()).unmarked[0]?.bookingId, old.id, 'a class today makes the old one matter');
+  await startedAt(today.id, '10 minutes');
+  const asked = await api(`${today.id}/here`, {});
+  assert.equal(asked.json.error?.code, 'mark_first', asked.text);
+  assert.equal(asked.json.mark.bookingId, old.id);
+  assert.equal(await kit.count(`attendance`), 0);
+  // The old one can be marked Here although it was more than two weeks ago.
+  const was = await api(`${old.id}/here`, { startsAt: asked.json.mark.startsAt });
+  assert.equal(was.status, 200, was.text);
+  await api(`${old.id}/undo`, {});
+  assert.equal((await api(`${old.id}/absent`, {})).status, 200);
+  assert.equal((await api(`${today.id}/here`, {})).status, 200);
+});
+
+test('a new time for a missed class is a new class', async () => {
+  const { id, classId } = await booked();
+  await startedAt(id, '5 minutes');
+  await api(`${id}/absent`, {});
+  const lead = (await kit.one(`select id from leads`)).id;
+  const open = (await api(`open?locationId=verona&leadId=${lead}`)).json.classes;
+  assert.ok(!open.some((row: any) => row.id === classId));
+  const again = await api('book', { leadId: lead, classId });
+  assert.equal(again.json.error?.code, 'marked_absent', again.text);
+  assert.equal(await kit.count(`bookings`), 1);
+});
+
 test('move, cancel and not real from the desk', async () => {
   const { id, link } = await booked();
   const other = await kit.klass();

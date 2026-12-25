@@ -52,9 +52,11 @@ create table if not exists first_class_requests (
   lead_ids uuid[] not null default '{}',
   booking_ids uuid[] not null default '{}',
   asked_for text check (asked_for is null or char_length(asked_for) <= 300),
-  -- What was typed, only when the lead already had a different email or phone.
-  other_email text,
-  other_phone text,
+  -- What was typed: the email, the phone, the students and their classes. The same press sent
+  -- again is compared with it. "made" is the leads this press added.
+  typed jsonb,
+  -- The visitor's address, signed so it cannot be read back. One visitor gets a few spots a day.
+  visitor text,
   created_at timestamptz not null default now(),
   handled_at timestamptz,
   handled_by text
@@ -69,6 +71,15 @@ alter table bookings add column if not exists family_changed_at timestamptz;
 alter table bookings add column if not exists moved_from timestamptz;
 alter table bookings add column if not exists call_done_at timestamptz;
 alter table bookings add column if not exists desk_edited_at timestamptz;
+-- Why the desk should call about a booked class nobody has confirmed: a place on the waiting
+-- list came free, or GymDesk moved the class to another time or put a canceled one back.
+alter table bookings add column if not exists call_reason text;
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'bookings_call_reason_check') then
+    alter table bookings add constraint bookings_call_reason_check check (call_reason is null or call_reason in ('promoted', 'school_moved', 'back_on'));
+  end if;
+end $$;
 create index if not exists first_class_requests_recent_idx on first_class_requests (location_id, created_at desc);
 create index if not exists bookings_first_class_request_idx
   on bookings (first_class_request_id) where first_class_request_id is not null;

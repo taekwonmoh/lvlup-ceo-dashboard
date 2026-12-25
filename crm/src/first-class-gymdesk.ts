@@ -11,7 +11,7 @@ import { chicagoToday, chicagoWhen } from './dates.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
 import { CrmError } from './errors.ts';
 import { deskAt } from './first-class-desk.ts';
-import { familyLeads, lockFamily, sameChild, syncLead } from './first-class.ts';
+import { familyLeads, fillSpots, lockFamily, sameChild, syncLead } from './first-class.ts';
 import { firstClassLabel, isFirstClassSchool } from './first-class-titles.ts';
 import { parseBookingsCsv } from './gymdesk-export.ts';
 import { leadRef, normName, parseClock, registrationRef } from './gymdesk-refs.ts';
@@ -21,6 +21,7 @@ import { normalizeDeliveryAddress } from './parked-access.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
 
 const MAX_CHARS = 900_000;
+const CANCELED = /^cancell?ed$/;
 type Row = Record<string, any>;
 type Person = { child: string; parent: string; email: string; phone: string; age: string };
 
@@ -61,10 +62,13 @@ function schoolIn(name: string, known: string): string {
   return found.length === 1 ? found[0][1] : '';
 }
 
-type Action = 'add' | 'cancel' | 'here' | 'no_class' | 'no_name' | 'waiting';
+/** `canceled_here`: GymDesk still has it, and staff or the family took it off here. `was_member`: staff decide. */
+type Action = 'add' | 'cancel' | 'here' | 'no_class' | 'no_name' | 'waiting' | 'canceled_here' | 'was_member';
 type Planned = {
   action: Action; ref: string; personId: string; person: Person; sessionId: string; bookingId: string; leadId: string;
   name: string; what: string; when: string; overFull: boolean;
+  /** The lead is closed here, and adding the class opens it again. */
+  closed: '' | 'closed' | 'not_real';
 };
 export type GymdeskPlan = { rows: Planned[]; ignored: { members: number; otherClasses: number; otherSchool: number; past: number; canceled: number }; unreadable: number };
 
@@ -83,34 +87,48 @@ async function plan(db: Sql, locationId: string, bookings: string, leads: string
     [locationId, now.toISOString()],
   )).rows;
   const ids = [...new Set(parsed.rows.map(row => row.memberId || row.leadId))];
-  // Somebody with a membership is booking an ordinary class, whatever it is called.
-  const members = new Set((await db.query(
-    `select e.value from external_ids e join membership_members mm on mm.member_id = e.entity_id where e.system = 'gymdesk' and e.entity_type = 'member' and e.value = any($1::text[])`, [ids],
-  )).rows.map(row => String(row.value)));
+  // Somebody with a running membership is booking an ordinary class, whatever it is called. A trial or an ended one may be a real first class.
+  const members = new Map((await db.query(
+    `select e.value, bool_or(ms.status::text in ('active', 'hold', 'past_due', 'pending_cancel') and coalesce(p.name, '') !~* '\\mtrial\\M') as running
+       from external_ids e join membership_members mm on mm.member_id = e.entity_id join memberships ms on ms.id = mm.membership_id left join plans p on p.id = ms.plan_id
+      where e.system = 'gymdesk' and e.entity_type = 'member' and e.value = any($1::text[]) group by 1`, [ids],
+  )).rows.map(row => [String(row.value), row.running === true]));
   const refs = new Map((await db.query(
-    `select gymdesk_ref, id, lead_id, status, desk_edited_at from bookings where gymdesk_ref is not null and session_id in (select id from class_sessions where location_id = $1 and starts_at > $2::timestamptz)`,
+    `select gymdesk_ref, id, lead_id, status, desk_edited_at, family_changed_at from bookings where gymdesk_ref is not null and session_id in (select id from class_sessions where location_id = $1 and starts_at > $2::timestamptz)`,
     [locationId, now.toISOString()],
   )).rows.map(row => [String(row.gymdesk_ref), row]));
   const known = new Map((await db.query(
-    `select value, entity_id from external_ids where system = 'gymdesk' and entity_type = 'lead' and value = any($1::text[])`, [ids.map(id => leadRef(locationId, id))],
-  )).rows.map(row => [String(row.value), String(row.entity_id)]));
-  const seen = new Set<string>();
+    `select e.value, e.entity_id, l.pipeline_status, l.converted_member_id is not null or l.pipeline_status = 'converted' as enrolled,
+            exists (select 1 from audit_log a join bookings b on b.id = a.entity_id where a.action = 'first_class_not_real' and b.lead_id = l.id) as not_real
+       from external_ids e join leads l on l.id = e.entity_id where e.system = 'gymdesk' and e.entity_type = 'lead' and e.value = any($1::text[])`, [ids.map(id => leadRef(locationId, id))],
+  )).rows.map(row => [String(row.value), row]));
+  // One person can be in the file twice for one class: canceled, then booked again. The row that still stands is the answer.
+  const standing = new Map<string, { row: (typeof parsed.rows)[number]; rank: number }>();
   for (const row of parsed.rows) {
     if (row.locationName && schoolIn(row.locationName, row.locationId) !== locationId) { out.ignored.otherSchool += 1; continue; }
     if (row.bookedOn < today) { out.ignored.past += 1; continue; }
     const personId = row.memberId || row.leadId;
-    if (members.has(personId)) { out.ignored.members += 1; continue; }
+    if (members.get(personId)) { out.ignored.members += 1; continue; }
+    const ref = registrationRef(locationId, personId, row.className.replace(/\s+/g, ' '), row.bookedOn, parseClock(row.classTime || '') || '');
+    const rank = CANCELED.test(row.status) ? 0 : /^wait/.test(row.status) ? 1 : 2;
+    const had = standing.get(ref);
+    if (!had) standing.set(ref, { row, rank });
+    else if (rank > had.rank) { had.row = row; had.rank = rank; }
+  }
+  for (const [ref, { row, rank }] of standing) {
+    const personId = row.memberId || row.leadId;
     const clock = parseClock(row.classTime || '') || '';
     const title = normName(row.className);
-    const ref = registrationRef(locationId, personId, row.className.replace(/\s+/g, ' '), row.bookedOn, clock);
-    if (seen.has(ref)) continue;
-    seen.add(ref);
     const day = sessions.filter(item => item.day === row.bookedOn);
     const session = day.find(item => row.sessionId && String(item.gymdesk_session_ref) === row.sessionId)
       || day.find(item => item.clock === clock && [normName(item.title), normName(item.series)].includes(title));
     const person = who.get(personId) || { child: '', parent: '', email: '', phone: '', age: '' };
-    const canceled = /^cancell?ed$/.test(row.status);
-    const base = { ref, personId, person, name: person.child || person.parent, bookingId: '', leadId: known.get(leadRef(locationId, personId)) || '', overFull: false };
+    const canceled = rank === 0;
+    const lead = known.get(leadRef(locationId, personId));
+    const base = {
+      ref, personId, person, name: person.child || person.parent, bookingId: '', leadId: lead ? String(lead.entity_id) : '', overFull: false,
+      closed: (lead?.pipeline_status !== 'lost' ? '' : lead.not_real ? 'not_real' : 'closed') as Planned['closed'],
+    };
     if (!session) {
       // Only a class whose name looks like a first class is worth staff looking at.
       if (canceled) out.ignored.canceled += 1;
@@ -126,13 +144,21 @@ async function plan(db: Sql, locationId: string, bookings: string, leads: string
       else out.ignored.canceled += 1;
       continue;
     }
-    if (mine) { out.rows.push({ ...base, ...at, action: 'here', bookingId: String(mine.id) }); continue; }
-    if (/^wait/.test(row.status)) { out.rows.push({ ...base, ...at, action: 'waiting' }); continue; }
+    const ours = mine && ['booked', 'waitlist'].includes(String(mine.status));
+    if (mine && (ours ? mine.status === 'booked' || mine.desk_edited_at || rank === 1 : false)) { out.rows.push({ ...base, ...at, action: 'here', bookingId: String(mine.id), leadId: String(mine.lead_id || base.leadId) }); continue; }
+    if (mine && !ours && (mine.desk_edited_at || mine.family_changed_at)) { out.rows.push({ ...base, ...at, action: 'canceled_here' }); continue; }
+    if (rank === 1) { out.rows.push({ ...base, ...at, action: 'waiting' }); continue; }
     if (!base.name) { out.rows.push({ ...base, ...at, action: 'no_name', name: `GymDesk person ${personId}` }); continue; }
+    if (members.has(personId) || lead?.enrolled) { out.rows.push({ ...base, ...at, action: 'was_member' }); continue; }
     const child = splitName(person.child || person.parent);
-    if (!base.leadId) base.leadId = (await familyLeads(db, locationId, person)).find(lead => lead.first && sameChild(lead, { first: child.firstName, last: child.lastName }))?.id || '';
-    const booked = base.leadId && (await db.query(`select id from bookings where session_id = $1 and lead_id = $2 and status = 'booked'`, [session.id, base.leadId])).rows[0];
-    if (booked) { out.rows.push({ ...base, ...at, action: 'here', bookingId: String(booked.id) }); continue; }
+    if (!base.leadId) base.leadId = (await familyLeads(db, locationId, person)).find(row => row.first && sameChild(row, { first: child.firstName, last: child.lastName }))?.id || '';
+    const held = base.leadId ? (await db.query(
+      `select id, status from bookings where session_id = $1 and lead_id = $2 and (status = 'booked' or (status = 'cancelled' and (desk_edited_at is not null or family_changed_at is not null))) order by status = 'booked' desc limit 1`, [session.id, base.leadId],
+    )).rows[0] : null;
+    if (held?.status === 'booked') { out.rows.push({ ...base, ...at, action: 'here', bookingId: String(held.id) }); continue; }
+    if (held) { out.rows.push({ ...base, ...at, action: 'canceled_here' }); continue; }
+    // Canceled in GymDesk and booked there again: the row we have goes back, so nobody is counted twice.
+    if (mine) base.bookingId = String(mine.id);
     session.taken += 1;
     out.rows.push({ ...base, ...at, action: 'add', overFull: session.taken > sessionSeatCapacity(Number(session.capacity)) });
   }
@@ -142,9 +168,9 @@ async function plan(db: Sql, locationId: string, bookings: string, leads: string
 function view(found: GymdeskPlan): Row {
   const count = (action: Action) => found.rows.filter(row => row.action === action).length;
   return {
-    add: count('add'), here: count('here'), cancel: count('cancel'), noClass: count('no_class'), noName: count('no_name'), waiting: count('waiting'),
+    add: count('add'), here: count('here'), cancel: count('cancel'), noClass: count('no_class'), noName: count('no_name'), waiting: count('waiting'), canceledHere: count('canceled_here'), wasMember: count('was_member'),
     noPhone: found.rows.filter(row => row.action === 'add' && !row.person.phone).length, ignored: found.ignored, unreadable: found.unreadable,
-    rows: found.rows.slice(0, 300).map(row => ({ action: row.action, name: row.name, parent: row.person.parent, phone: row.person.phone, email: row.person.email, age: row.person.age, what: row.what, when: row.when, overFull: row.overFull })),
+    rows: found.rows.slice(0, 300).map(row => ({ action: row.action, name: row.name, parent: row.person.parent, phone: row.person.phone, email: row.person.email, age: row.person.age, what: row.what, when: row.when, overFull: row.overFull, closed: row.action === 'add' || row.action === 'here' ? row.closed : '' })),
   };
 }
 
@@ -164,6 +190,12 @@ export async function previewGymdesk(pool: SqlPool, actor: Actor | null, body: R
   return view(await plan(pool, locationId, bookings, leads, now));
 }
 
+/** A closed lead with a class coming: the desk has to see them. */
+async function reopen(db: Sql, leadId: string): Promise<void> {
+  await db.query(`update leads set pipeline_status = 'new', status = 'new' where id = $1 and pipeline_status = 'lost'`, [leadId]);
+  await syncLead(db, leadId);
+}
+
 /** Adds what the preview showed. No message goes out and nobody is asked to call: these families already booked. */
 export async function saveGymdesk(pool: SqlPool, actor: Actor | null, body: Row, now: Date): Promise<Row> {
   const { locationId, bookings, leads, staff } = input(actor, body);
@@ -172,14 +204,17 @@ export async function saveGymdesk(pool: SqlPool, actor: Actor | null, body: Row,
     await db.query(`select location_id from first_class_settings where location_id = $1 for update`, [locationId]);
     const found = await plan(db, locationId, bookings, leads, now);
     await db.query(`select id from class_sessions where id = any($1::uuid[]) order by id for update`, [[...new Set(found.rows.map(row => row.sessionId).filter(Boolean))]]);
+    const freed: string[] = [];
     for (const row of found.rows) {
       if (row.action === 'cancel') {
         await db.query(`update bookings set status = 'cancelled' where id = $1 and desk_edited_at is null`, [row.bookingId]);
         if (row.leadId) await syncLead(db, row.leadId);
+        freed.push(row.sessionId);
       }
       if (row.action === 'here' && row.bookingId) {
         // Booked here first: give our row GymDesk's name, so the importer does not add it again.
         await db.query(`update bookings set gymdesk_ref = $2, desk_edited_at = coalesce(desk_edited_at, now()) where id = $1 and gymdesk_ref is null`, [row.bookingId, row.ref]);
+        if (row.leadId && row.closed) await reopen(db, row.leadId);
       }
       if (row.action !== 'add') continue;
       const { person } = row;
@@ -200,13 +235,17 @@ export async function saveGymdesk(pool: SqlPool, actor: Actor | null, body: Row,
         )).rows[0].id);
       }
       await db.query(`insert into external_ids (entity_type, entity_id, system, value) values ('lead', $1, 'gymdesk', $2) on conflict do nothing`, [leadId, leadRef(locationId, row.personId)]);
-      await db.query(
+      await db.query(`update leads set pipeline_status = 'new', status = 'new' where id = $1 and pipeline_status = 'lost'`, [leadId]);
+      if (row.bookingId) {
+        await db.query(`update bookings set session_id = $2, status = 'booked', cancelled_with_class = null, confirmed_at = now(), confirmed_by = 'GymDesk' where id = $1 and desk_edited_at is null`, [row.bookingId, row.sessionId]);
+      } else await db.query(
         `insert into bookings (session_id, kind, lead_id, status, source, gymdesk_ref, booked_at, confirmed_at, confirmed_by) values ($1, 'trial', $2, 'booked', 'gymdesk_import', $3, now(), now(), 'GymDesk')
          on conflict do nothing`,
         [row.sessionId, leadId, row.ref],
       );
       await syncLead(db, leadId);
     }
+    await fillSpots(db, freed, now);
     await db.query(`update first_class_settings set gymdesk_checked_at = now(), gymdesk_checked_by = $2 where location_id = $1`, [locationId, staff.email || 'staff']);
     const out = view(found);
     await db.query(

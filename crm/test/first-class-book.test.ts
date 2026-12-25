@@ -110,17 +110,247 @@ test('an ad lead with no child name is taken once, and lost or enrolled leads ar
   assert.equal(await kit.count(`leads where pipeline_status = 'trial_booked'`), 1);
 });
 
-test('email and phone both matching moves the class. Only one of them adds a class and leaves the first', async () => {
-  const a = await kit.klass(); const b = await kit.klass(); const c = await kit.klass();
-  await kit.book([{ classId: a }]);
-  await kit.book([{ classId: b }]);
+const bookedNow = (where = 'true') => kit.count(`bookings where status = 'booked' and ${where}`);
+const send = (form: unknown) => kit.api('POST', '/v1/public/first-classes/book', form);
+
+test('email and phone both matching moves the class', async () => {
+  const a = await kit.klass(); const b = await kit.klass();
+  const first = await kit.book([{ classId: a }]);
+  const second = await kit.book([{ classId: b }]);
+  assert.equal(second.json.classes[0].link, first.json.classes[0].link);
   assert.equal(await kit.count(`bookings`), 1);
   assert.equal((await kit.one(`select session_id from bookings`)).session_id, b);
-  await kit.book([{ classId: c }], { parent: { phone: '6085550222' } });
-  assert.equal(await kit.count(`bookings where status = 'booked'`), 2);
-  assert.equal(await kit.count(`leads`), 1);
-  assert.equal((await kit.one(`select phone from leads`)).phone, '+16085550100', 'a stranger with the email cannot change the phone');
-  assert.equal((await kit.one(`select other_phone from first_class_requests where other_phone is not null`)).other_phone, '+16085550222');
+});
+
+test('a phone or an email with a child’s name never gives out that child’s link, on an open or a full class', async () => {
+  for (const over of [{ phone: '6085550222' }, { email: 'other@example.test' }]) {
+    const open = await kit.klass({ capacity: 2 });
+    const family = await kit.book([{ classId: open }]);
+    const stranger = await kit.book([{ classId: open }], { parent: over });
+    assert.equal(stranger.status, 200, stranger.text);
+    assert.notEqual(stranger.json.classes[0].link, family.json.classes[0].link);
+    assert.equal((await mine(stranger.json.classes[0].link, '/cancel')).status, 200);
+    assert.equal((await mine(family.json.classes[0].link)).json.state, 'booked', 'their own link still works');
+    assert.deepEqual(await kit.one(`select email, phone from leads order by created_at limit 1`), { email: 'dana@example.test', phone: '+16085550100' }, 'and their contact is as it was');
+    // A full class says the same whether the child is in it or not.
+    await kit.wipe();
+    const full = await kit.klass({ capacity: 1 });
+    await kit.book([{ classId: full }]);
+    const known = await kit.book([{ classId: full }], { parent: { ...over, last: 'Other' } });
+    const unknown = await kit.book([{ first: 'Nobody', classId: full }], { parent: { ...over, last: 'Other' } });
+    assert.deepEqual([known.status, known.text], [unknown.status, unknown.text]);
+    assert.equal(known.json.error, 'spot_taken');
+    await kit.wipe();
+  }
+});
+
+test('staff see that two leads may be one child', async () => {
+  const id = await kit.klass();
+  await kit.book([{ classId: id }]);
+  await kit.book([{ classId: id }], { parent: { phone: '6085550222' } });
+  const { tasks } = (await kit.api('GET', '/v1/first-classes/desk?locationId=verona', undefined, kit.login('front_desk'))).json;
+  assert.equal(tasks.length, 2);
+  for (const task of tasks) assert.match(task.people[0].flags.join(), /another phone or email\. Same child\?/);
+});
+
+test('a lead with only a phone, or only an email, is the same family. The class moves and the old spot is free', async () => {
+  for (const have of [{ phone: '+16085550100', email: null }, { phone: null, email: 'dana@example.test' }]) {
+    const a = await kit.klass({ capacity: 1 }); const b = await kit.klass();
+    await kit.pool.query(`with l as (insert into leads (location_id, guardian_name, phone, email, child_name, first_name, source, pipeline_status) values ('verona', 'Dana Example', $2, $3, 'Ava', 'Ava', 'x', 'trial_booked') returning id)
+      insert into bookings (session_id, kind, lead_id, status) select $1, 'trial', id, 'booked' from l`, [a, have.phone, have.email]);
+    const got = await kit.book([{ classId: b }]);
+    assert.equal(got.status, 200, got.text);
+    assert.equal(await kit.count(`leads`), 1);
+    assert.equal(await bookedNow(), 1);
+    assert.equal(await bookedNow(`session_id = '${b}'`), 1);
+    assert.deepEqual(await kit.one(`select phone, email from leads`), { phone: '+16085550100', email: 'dana@example.test' }, 'and the missing one is filled in');
+    await kit.wipe();
+  }
+});
+
+test('a full name in the one box is a first and a last name, so the child is known next time', async () => {
+  const id = await kit.klass({ capacity: 5 });
+  const twice = async (first: string, second: string) => {
+    assert.equal((await kit.book([{ first, last: '', classId: id }])).status, 200);
+    assert.equal((await kit.book([{ first: second, last: '', classId: id }])).status, 200);
+    assert.deepEqual([await kit.count(`leads`), await kit.count(`bookings`)], [1, 1], `${first}, then ${second}`);
+  };
+  await twice('Ava Example', 'Ava');
+  assert.deepEqual(await kit.one(`select first_name, last_name, child_name from leads`), { first_name: 'Ava', last_name: 'Example', child_name: 'Ava Example' });
+  await kit.pool.query(`truncate first_class_requests, bookings, attendance, leads cascade`);
+  await twice('Ava', 'Ava Example');
+  await kit.pool.query(`truncate first_class_requests, bookings, attendance, leads cascade`);
+  // Added by the desk with two boxes, and one saved the old way with everything in the first name.
+  const desk = kit.login('front_desk');
+  const lead = { student: { first: 'Ava', last: 'Example', age: '6' }, parent: { first: 'Dana', last: 'Example', phone: '6085550100', email: 'dana@example.test' } };
+  assert.equal((await kit.api('POST', '/v1/first-classes/book', { classId: id, locationId: 'verona', ...lead }, desk)).status, 200);
+  await kit.book([{ first: 'Ava Example', last: '', classId: id }]);
+  assert.deepEqual([await kit.count(`leads`), await kit.count(`bookings`)], [1, 1]);
+  await kit.pool.query(`update leads set first_name = 'Ava Example', last_name = null`);
+  await kit.book([{ first: 'Ava', last: 'Example', classId: id }]);
+  assert.deepEqual([await kit.count(`leads`), await kit.count(`bookings`)], [1, 1]);
+  await kit.book([{ first: 'Ava Other', last: '', classId: id }]);
+  assert.equal(await kit.count(`leads`), 2, 'another last name is another child');
+});
+
+test('the age typed now replaces the old one, and the old one is on record', async () => {
+  const id = await kit.klass(); const older = await kit.klass({ ageMin: 8, ageMax: 12, program: 'beginners' });
+  await kit.pool.query(`insert into leads (location_id, guardian_name, phone, email, child_name, child_age, source) values ('verona', 'Dana Example', '+16085550100', 'dana@example.test', 'Ava', '4', 'x')`);
+  const got = await kit.book([{ age: '9', classId: older }]);
+  assert.equal(got.status, 200, got.text);
+  assert.equal((await kit.one(`select child_age from leads`)).child_age, '9');
+  const shown = await mine(got.json.classes[0].link);
+  assert.ok(!shown.json.classes.some((row: any) => row.id === id), 'the link offers classes for the new age');
+  assert.deepEqual((await kit.one(`select detail from audit_log where action = 'lead_age_from_family' order by at desc limit 1`)).detail, { was: '4', now: '9' });
+});
+
+test('the same press with a new time and a brother changes the booking, all or nothing', async () => {
+  const a = await kit.klass(); const b = await kit.klass(); const full = await kit.klass({ capacity: 1 });
+  await kit.book([{ first: 'Zed', classId: full }], { parent: { phone: '6085550199', email: 'zed@example.test' } });
+  const form = kit.form([{ classId: a }]);
+  const first = await send(form);
+  const more = { ...form, students: [{ ...form.students[0], classId: b }, { ...form.students[0], first: 'Ben', classId: full }] };
+  assert.equal((await send(more)).json.error, 'spot_taken');
+  assert.equal(await bookedNow(`session_id = '${a}'`), 1, 'nothing moved');
+  more.students[1].classId = b;
+  const got = await send(more);
+  assert.equal(got.status, 200, got.text);
+  assert.equal(got.json.classes.length, 2);
+  assert.equal(got.json.changed, true, 'so the page does not count a second ad conversion');
+  assert.equal(got.json.classes[0].link, first.json.classes[0].link);
+  assert.equal(await bookedNow(`session_id = '${b}'`), 2);
+  assert.equal(await bookedNow(), 3);
+  // And without the brother again, his spot is given back.
+  assert.equal((await send({ ...more, students: [more.students[0]] })).status, 200);
+  assert.equal(await bookedNow(`session_id = '${b}'`), 1);
+});
+
+test('the same press after staff canceled does not say booked', async () => {
+  const form = kit.form([{ classId: await kit.klass() }]);
+  await send(form);
+  const { id } = await kit.one(`select id from bookings`);
+  assert.equal((await kit.api('POST', `/v1/first-classes/${id}/cancel`, {}, kit.login('front_desk'))).status, 200);
+  const got = await send(form);
+  assert.equal(got.status, 409);
+  assert.equal(got.json.error, 'canceled');
+  assert.equal(await bookedNow(), 0);
+});
+
+test('a family may swap its own two children between full classes', async () => {
+  const a = await kit.klass({ capacity: 1 }); const b = await kit.klass({ capacity: 1 });
+  await kit.book([{ first: 'Ava', classId: a }, { first: 'Ben', classId: b }]);
+  const got = await kit.book([{ first: 'Ava', classId: b }, { first: 'Ben', classId: a }]);
+  assert.equal(got.status, 200, got.text);
+  assert.equal(await kit.count(`bookings`), 2);
+  assert.equal(await bookedNow(), 2);
+});
+
+test('a spot that opens goes to whoever is waiting, not to the website, and the desk is told to call', async () => {
+  const cl = await kit.klass({ capacity: 1 }); const other = await kit.klass({ capacity: 9 });
+  const wait = async (n: number) => String((await kit.one(
+    `with l as (insert into leads (location_id, guardian_name, phone, child_name, first_name, source) values ('verona', 'Pat Waiting', $2, $3, $3, 'x') returning id)
+     insert into bookings (session_id, kind, lead_id, status, created_at) select $1, 'trial', id, 'waitlist', now() + $4 * interval '1 second' from l returning id`, [cl, `+1608555019${n}`, 'Wait' + 'abc'[n], n])).id);
+  const link = (await kit.book([{ classId: cl }])).json.classes[0].link;
+  const [one, two, three] = [await wait(0), await wait(1), await wait(2)];
+  const status = async (id: string) => (await kit.one(`select status from bookings where id = $1`, [id])).status;
+  await mine(link, '/cancel');
+  assert.deepEqual([await status(one), await status(two)], ['booked', 'waitlist']);
+  assert.equal((await kit.one(`select l.pipeline_status from leads l join bookings b on b.lead_id = l.id where b.id = $1`, [one])).pipeline_status, 'trial_booked');
+  const desk = kit.login('front_desk');
+  const { tasks } = (await kit.api('GET', '/v1/first-classes/desk?locationId=verona', undefined, desk)).json;
+  assert.ok(tasks.some((task: any) => task.kind === 'promoted' && task.people[0].bookingId === one), JSON.stringify(tasks));
+  await kit.api('POST', `/v1/first-classes/${one}/move`, { classId: other }, desk);
+  assert.equal(await status(two), 'booked', 'a move at the desk frees the place too');
+  await kit.api('POST', `/v1/first-classes/${two}/not-real`, {}, desk);
+  assert.equal(await status(three), 'booked', 'and so does taking off a made-up one');
+  // A free place while somebody waits is not offered or sold to the website.
+  await wait(0); await kit.pool.query(`update class_sessions set capacity = 5 where id = $1`, [cl]);
+  assert.ok(!(await kit.api('GET', '/v1/public/first-classes?school=verona')).json.classes.some((row: any) => row.id === cl));
+  assert.equal((await kit.book([{ first: 'New', classId: cl }], { parent: { phone: '6085550177', email: 'new@example.test' } })).json.error, 'spot_taken');
+});
+
+test('one visitor gets six coming spots in a day, a school twenty in an hour, and staff take a burst off at once', async () => {
+  const id = await kit.klass({ capacity: 200 });
+  const four = (n: number, over = {}, ip = '198.51.100.8') => kit.book(['a', 'b', 'c', 'd'].map(x => ({ first: `K${x}${'abcdefgh'[n]}`, classId: id })), { parent: { phone: `60855501${10 + n}`, email: `f${n}@example.test` }, ...over }, { headers: { 'x-lvlup-visitor': ip } });
+  assert.equal((await four(0)).status, 200);
+  assert.deepEqual((await Promise.all([four(1), four(2), four(3)])).map(row => row.status), [429, 429, 429], 'four and four are more than six, sent together too');
+  assert.equal(await bookedNow(), 4);
+  for (let n = 4; n < 8; n++) assert.equal((await four(n, {}, `198.51.100.${20 + n}`)).status, 200);
+  assert.equal(await bookedNow(), 20);
+  assert.equal((await kit.book([{ classId: id }], {}, { headers: { 'x-lvlup-visitor': '198.51.100.99' } })).status, 429);
+  const desk = kit.login('front_desk');
+  const one = (await kit.one(`select b.id from bookings b join leads l on l.id = b.lead_id where l.email = 'f0@example.test' limit 1`)).id;
+  const { others } = (await kit.api('POST', `/v1/first-classes/${one}/not-real`, {}, desk)).json;
+  assert.equal(others.length, 19);
+  assert.equal(others.filter((row: any) => row.same).length, 3);
+  const rest = others.map((row: any) => row.bookingId);
+  assert.equal((await kit.api('POST', `/v1/first-classes/${rest[0]}/not-real`, { also: rest.slice(1) }, kit.login('front_desk', ['waunakee']))).status, 404);
+  assert.equal((await kit.api('POST', `/v1/first-classes/${rest[0]}/not-real`, { also: rest.slice(1) }, desk)).json.removed, 19);
+  assert.equal(await bookedNow(), 0);
+});
+
+test('the website’s address with nobody named behind it shares one small limit', async () => {
+  const id = await kit.klass({ capacity: 200 });
+  const seen = [];
+  for (let n = 0; n < 7; n++) seen.push((await kit.book([{ first: 'K' + 'abcdefgh'[n], classId: id }], { parent: { phone: `60855501${10 + n}`, email: `f${n}@example.test` } }, { headers: { 'cf-connecting-ip': '2a06:98c0:3600::103' } })).status);
+  assert.deepEqual(seen, [200, 200, 200, 200, 200, 200, 429]);
+});
+
+test('one booking can be changed online five times a day', async () => {
+  const a = await kit.klass(); const b = await kit.klass();
+  const link = (await kit.book([{ classId: a }])).json.classes[0].link;
+  for (let n = 0; n < 5; n++) assert.equal((await mine(link, '/move', { classId: n % 2 ? a : b })).status, 200, String(n));
+  const got = await mine(link, '/move', { classId: a });
+  assert.equal(got.status, 429);
+  assert.equal(got.json.error, 'too_many_changes');
+});
+
+test('a link never says the child’s age, and an old link cannot undo a newer booking', async () => {
+  const a = await kit.klass(); const b = await kit.klass(); const old = await kit.klass({ ageMin: 8, ageMax: 12 });
+  const link = (await kit.book([{ classId: a }])).json.classes[0].link;
+  const wrong = await mine(link, '/move', { classId: old });
+  assert.equal(wrong.json.error, 'wrong_age');
+  assert.doesNotMatch(wrong.text, /\b6\b/);
+  await mine(link, '/cancel');
+  const newer = (await kit.book([{ classId: b }])).json.classes[0].link;
+  assert.notEqual(newer, link);
+  const got = await mine(link, '/move', { classId: a });
+  assert.equal(got.json.error, 'have_newer');
+  assert.equal((await mine(newer)).json.state, 'booked');
+});
+
+test('a child marked Here before class starts cannot be moved off it', async () => {
+  const a = await kit.klass({ hours: 2 }); const b = await kit.klass({ hours: 60 });
+  const link = (await kit.book([{ classId: a }])).json.classes[0].link;
+  const { id } = await kit.one(`select id from bookings`);
+  await kit.pool.query(`update class_sessions set starts_at = now() + interval '30 minutes' where id = $1`, [a]);
+  assert.equal((await kit.api('POST', `/v1/first-classes/${id}/here`, {}, kit.login('front_desk'))).status, 200);
+  assert.equal((await mine(link)).json.state, 'over');
+  assert.equal((await mine(link, '/cancel')).status, 409);
+  await kit.book([{ classId: b }]);
+  assert.equal((await kit.one(`select session_id from bookings where id = $1`, [id])).session_id, a);
+});
+
+test('a class canceled while a family books it: neither waits on the other', async () => {
+  const manager = kit.login('school_lead');
+  for (let n = 0; n < 6; n++) {
+    const a = await kit.klass(); const b = await kit.klass();
+    await kit.book([{ classId: a }]);
+    const [moved, off] = await Promise.all([kit.book([{ classId: b }]), kit.api('POST', `/v1/schedule/sessions/${a}/cancel`, { reason: 'Snow' }, manager)]);
+    assert.equal(off.status, 200, off.text);
+    assert.equal(moved.status, 200, moved.text);
+    assert.equal(await bookedNow(), 1);
+    await kit.wipe();
+  }
+});
+
+test('the older trial address saves, signs, and sends nothing for an LVLUP school', async () => {
+  const id = await kit.klass();
+  const got = await kit.api('POST', '/v1/public/trials', { sessionId: id, guardianName: 'Dana buy now example.test', email: 'dana@example.test', childName: 'Ava', childAge: '6', signerName: 'Dana', acceptTerms: true });
+  assert.equal(got.status, 409);
+  assert.match(got.text, /lvlupma\.com\/book/);
+  assert.deepEqual([await kit.count(`leads`), await kit.count(`bookings`), await kit.count(`outbound_message_log`), await kit.count(`waiver_signatures`)], [0, 0, 0, 0]);
+  assert.deepEqual((await kit.api('GET', '/v1/public/trials?locationId=verona')).json.sessions, []);
 });
 
 test('an adult books for themselves', async () => {
@@ -177,6 +407,7 @@ test('the hidden field, a missing or fresh stamp, and floods are stopped without
   const seen = [];
   for (let n = 0; n < 8; n++) seen.push((await kit.book([{ first: 'K' + 'abcdefgh'[n], classId: id }], { parent: { phone: `60855501${10 + n}`, email: `f${n}@example.test` } }, { headers: { 'x-lvlup-visitor': '198.51.100.7' } })).status);
   assert.deepEqual(seen, [200, 200, 200, 200, 200, 200, 429, 429]);
+  await kit.pool.query(`truncate first_class_requests, bookings, leads cascade`);
   const same = [];
   for (let n = 0; n < 6; n++) same.push((await kit.book([{ first: 'M' + 'abcdefgh'[n], classId: id }])).json.error || 'ok');
   assert.deepEqual(same, ['ok', 'ok', 'ok', 'ok', 'busy', 'busy']);

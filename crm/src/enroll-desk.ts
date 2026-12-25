@@ -346,7 +346,7 @@ function maskingLog(inner: OutboundLog, masked: string): OutboundLog {
     due: (nowIso) => inner.due(nowIso),
     markSent: (id, providerMessageId) => inner.markSent(id, providerMessageId),
     markFailed: (id, reason) => inner.markFailed(id, reason),
-    markDropped: (id) => inner.markDropped(id),
+    markDropped: (id, reason) => inner.markDropped(id, reason),
     markSuppressed: (id) => inner.markSuppressed(id),
     claim: (id) => inner.claim(id),
     expire: (beforeIso) => inner.expire(beforeIso),

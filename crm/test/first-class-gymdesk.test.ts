@@ -67,6 +67,100 @@ test('canceled in GymDesk cancels here, unless staff changed ours', async () => 
   assert.deepEqual(rows, [{ first_name: 'Ava', status: 'cancelled', pipeline_status: 'new' }, { first_name: 'Ben', status: 'booked', pipeline_status: 'trial_booked' }]);
 });
 
+test('canceled and booked again in GymDesk is booked, in one file or over three, and never twice', async () => {
+  const day = on(7); await klass(day, '16:30', 5);
+  const leads = [LEADS, lead('p1', 'Ava')].join('\n');
+  const file = (...rows: string[]) => [HEAD, ...rows].join('\n');
+  const off = row('p1', day, { status: 'Canceled' });
+  assert.equal((await send('save', file(off, row('p1', day)), leads)).json.add, 1);
+  assert.equal((await send('save', file(off), leads)).json.cancel, 1);
+  const seen = (await send('preview', file(off, row('p1', day)), leads)).json;
+  assert.deepEqual([seen.add, seen.here], [1, 0]);
+  await send('save', file(row('p1', day)), leads);
+  assert.equal(await kit.count(`bookings`), 1, 'the same row is back');
+  assert.equal(await kit.count(`bookings where status = 'booked'`), 1);
+  assert.equal(await kit.count(`leads where pipeline_status = 'trial_booked'`), 1);
+  // Staff took them off here. GymDesk still has them, and that is said, not undone.
+  const { id } = await kit.one(`select id from bookings`);
+  await kit.api('POST', `/v1/first-classes/${id}/cancel`, {}, desk);
+  const ours = (await send('save', file(row('p1', day)), leads)).json;
+  assert.deepEqual([ours.add, ours.here, ours.canceledHere], [0, 0, 1]);
+  assert.equal(await kit.count(`bookings where status = 'booked'`), 0);
+});
+
+test('a closed lead with a class in GymDesk is open again, and one closed as not real is named', async () => {
+  const day = on(6); await klass(day, '16:30', 5);
+  const files: [string, string] = [[HEAD, row('p1', day)].join('\n'), [LEADS, lead('p1', 'Ava')].join('\n')];
+  await send('save', ...files);
+  await kit.pool.query(`delete from bookings`);
+  await kit.pool.query(`update leads set pipeline_status = 'lost', trial_on = null`);
+  assert.equal((await send('preview', ...files)).json.rows[0].closed, 'closed');
+  await send('save', ...files);
+  assert.deepEqual(await kit.one(`select pipeline_status, trial_on is not null as day from leads`), { pipeline_status: 'trial_booked', day: true });
+  const { id } = await kit.one(`select id from bookings`);
+  await kit.api('POST', `/v1/first-classes/${id}/not-real`, {}, desk);
+  await kit.pool.query(`update bookings set desk_edited_at = null, gymdesk_ref = null`);
+  assert.equal((await send('preview', ...files)).json.rows[0].closed, 'not_real');
+});
+
+test('only a running membership is skipped. Anybody else who had one is named for staff', async () => {
+  const day = on(6); await klass(day, '16:30', 9);
+  const seen: Record<string, any> = {};
+  for (const status of ['active', 'hold', 'cancelled', 'trial']) {
+    await kit.pool.query(
+      `with p as (insert into plans (location_id, name, program, amount_cents, interval) values ('verona', $1, 'tigers', 1000, 'monthly') returning id), f as (insert into families (display_name) values ('Sample') returning id), m as (insert into members (family_id, first_name, last_name, location_id) select id, 'Ava', 'Sample', 'verona' from f returning id, family_id),
+        x as (insert into external_ids (system, entity_type, entity_id, value) select 'gymdesk', 'member', id, $1 from m),
+        ms as (insert into memberships (family_id, location_id, plan_id, status, started_on, anchor_on) select family_id, 'verona', (select id from p), $2, current_date, current_date from m returning id)
+       insert into membership_members (membership_id, member_id) select ms.id, m.id from ms, m`, ['m-' + status, status]);
+    seen[status] = (await send('preview', [HEAD, row('', day, { member: 'm-' + status })].join('\n'), [LEADS, lead('m-' + status, 'Ava')].join('\n'))).json;
+  }
+  assert.deepEqual([seen.active.ignored.members, seen.hold.ignored.members, seen.cancelled.ignored.members, seen.trial.ignored.members], [1, 1, 0, 0]);
+  for (const status of ['cancelled', 'trial']) assert.deepEqual([seen[status].wasMember, seen[status].rows[0].action, seen[status].rows[0].name], [1, 'was_member', 'Ava Sample']);
+});
+
+async function importer(schedule: string[], people: string[], leads: string[]) {
+  const text = ['id,title,date,start,duration_min,capacity,cost,cost_apply,pricing_settings,parent_id,cancelled', ...schedule].join('\n');
+  const school = { locationId: 'verona', schedule: parseScheduleCsv(text, 'verona'), bookings: readBookingsCsv([HEAD, ...people].join('\n'), 'verona').rows, bookingRejected: 0, payments: [], roster: parseRosterCsv([LEADS, ...leads].join('\n'), 'verona', 'lead') } as never;
+  const context = await loadContext(kit.pool as never, [school] as never);
+  return applyRegistrationsImport(kit.pool as never, planRegistrations({ batch: 'b' + Math.random(), asOf: chicagoToday(), schools: [school], overrides: new Map(), testPasses: [], context, campPass: 'single' } as never));
+}
+const tasks = async () => (await kit.api('GET', '/v1/first-classes/desk?locationId=verona', undefined, desk)).json.tasks;
+
+test('the importer brings a class at a new time: the families move with it and the desk calls them', async () => {
+  const day = on(8);
+  await importer([`s1,1st Class - Tigers,${day},16:30,45,5,0,members,"[]",sch1,`], [row('p1', day)], [lead('p1', 'Ava')]);
+  const id = (await kit.one(`select id from class_sessions`)).id;
+  await kit.book([{ first: 'Web', classId: id }]);
+  await importer([`s1,1st Class - Tigers,${day},17:30,45,5,0,members,"[]",sch1,`], [row('p1', day, { time: '5:30 PM' })], [lead('p1', 'Ava')]);
+  assert.equal(await kit.count(`class_sessions`), 1, 'the class moved. A second one was not added');
+  assert.equal(await kit.count(`bookings`), 2);
+  assert.equal(await kit.count(`bookings where status = 'booked' and session_id = $1`, [id]), 2);
+  assert.deepEqual((await tasks()).map((task: any) => [task.kind, task.people[0].when.slice(-7)]), [['school_moved', '5:30 PM'], ['school_moved', '5:30 PM']]);
+});
+
+test('the importer brings a canceled class: its families are on the call list, and back when it is back', async () => {
+  const day = on(8);
+  const line = (status: string) => [`s1,1st Class - Tigers,${day},16:30,45,5,0,members,"[]",sch1,${status}`];
+  await importer(line(''), [row('p1', day)], [lead('p1', 'Ava')]);
+  await kit.book([{ first: 'Web', classId: (await kit.one(`select id from class_sessions`)).id }]);
+  await importer(line('1'), [row('p1', day)], [lead('p1', 'Ava')]);
+  assert.equal((await kit.one(`select status from class_sessions`)).status, 'cancelled');
+  assert.equal(await kit.count(`bookings where status = 'cancelled' and cancelled_with_class = 'booked'`), 2);
+  assert.equal(await kit.count(`leads where pipeline_status = 'new' and trial_on is null`), 2);
+  assert.deepEqual((await tasks()).map((task: any) => task.kind), ['school_canceled', 'school_canceled']);
+  await importer(line(''), [row('p1', day)], [lead('p1', 'Ava')]);
+  assert.equal(await kit.count(`bookings where status = 'booked'`), 2);
+  assert.equal(await kit.count(`leads where pipeline_status = 'trial_booked'`), 2);
+});
+
+test('the importer opens a closed lead who has a class coming', async () => {
+  const day = on(8);
+  await kit.pool.query(`with l as (insert into leads (location_id, guardian_name, child_name, first_name, source, pipeline_status) values ('verona', 'Casey Sample', 'Ava Sample', 'Ava', 'x', 'lost') returning id)
+    insert into external_ids (system, entity_type, entity_id, value) select 'gymdesk', 'lead', id, 'reglead:verona:p1' from l`);
+  await importer([`s1,1st Class - Tigers,${day},16:30,45,5,0,members,"[]",sch1,`], [row('p1', day)], [lead('p1', 'Ava')]);
+  assert.deepEqual((await kit.pool.query(`select pipeline_status from leads`)).rows, [{ pipeline_status: 'trial_booked' }]);
+});
+
 test('the big importer afterwards changes nothing it should not, and new classes follow the title', async () => {
   const day = on(8);
   const schedule = ['id,title,date,start,duration_min,capacity,cost,cost_apply,pricing_settings,parent_id',
