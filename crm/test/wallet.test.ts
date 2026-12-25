@@ -14,6 +14,7 @@ import { retryGatewayDeletes } from '../src/payment-method-service.ts';
 import { resolveSavedMethod } from '../src/pos-method.ts';
 import { runDailyRecurringBilling } from '../src/daily-recurring-billing.ts';
 import { assertFamilyProfile } from '../src/conversion-enroll.ts';
+import { handlePublicCardRescue, openRescueFromDecline, rescuePublicUrl, signRescueToken } from '../src/card-rescue.ts';
 import { cardsOnFile } from '../src/member-billing.ts';
 import { importCimLinks } from '../src/import-job.ts';
 import { lookupParentByEmail } from '../src/parent-identity.ts';
@@ -625,4 +626,30 @@ test('the paying parent is emailed only when the school switch is on, and a fail
   } finally {
     await pool.query(`update merchant_accounts set email_card_changes = false`);
   }
+});
+
+test('a parent saves a card from the link for a failed payment, once, and a failed save leaves the link working', async () => {
+  const f = await family('Ozzy');
+  const live = { ...ON, AUTHORIZENET_MODE: 'live', AUTHORIZENET_LIVE: '1', CRM_TOKEN_SECRET: 'test-only-rescue-secret' };
+  await pool.query(`update merchant_accounts set api_login_id = 'login-1', client_key = 'public-key-1' where location_id = 'waunakee'`);
+  const rescue = await openRescueFromDecline(pool as never, live, { locationId: 'waunakee', memberId: f.member, familyId: f.id, invoiceNumber: 'INV-OZZY', amountCents: 10000, declinedOn: '2027-01-04' });
+  const nonce = String((await pool.query(`select link_nonce from declined_card_rescues where id = $1`, [rescue!.id])).rows[0].link_nonce);
+  const token = signRescueToken('test-only-rescue-secret', nonce, Math.floor(Date.now() / 1000) + 3600);
+  const page = async (method: string, tail: string[] = [], body: object = {}, more: object = {}) => (await handlePublicCardRescue({
+    method, parts: ['v1', 'public', 'card-rescue', token, ...tail], body: body as Record<string, unknown>, pool: pool as never, env: live, ...more,
+  } as never)).body as any;
+  const opened = await page('GET');
+  assert.deepEqual([opened.valid, opened.vaultEnabled, opened.environment, opened.apiLoginId, opened.clientKey], [true, true, 'live', 'login-1', 'public-key-1']);
+  assert.equal(rescuePublicUrl(token), 'https://staff.lvlupma.com/crm/preview/card-rescue.html?t=' + token);
+
+  const status = async () => (await pool.query(`select status, link_used_at is not null as used from declined_card_rescues where id = $1`, [rescue!.id])).rows[0];
+  await assert.rejects(() => page('POST', ['complete'], { opaqueData: OPAQUE }, { vault: async () => { throw new CrmError(402, 'card_refused', 'That card was not accepted.'); } }));
+  assert.deepEqual(await status(), { status: 'open', used: false });
+  const done = await page('POST', ['complete'], { opaqueData: OPAQUE }, vaulting('81999901'));
+  assert.deepEqual([done.completed, done.stored, done.charged], [true, true, false]);
+  assert.equal((await status()).used, true);
+  const [card] = await cardsOnFile(pool as never, { actor: await parent(f.email) });
+  assert.deepEqual([card.brand, card.isDefault, card.linkStatus], ['Visa', true, 'confirmed']);
+  await assert.rejects(() => page('POST', ['complete'], { opaqueData: OPAQUE }, vaulting('81999902')), code('link_unusable'));
+  assert.equal((await page('GET')).valid, false);
 });

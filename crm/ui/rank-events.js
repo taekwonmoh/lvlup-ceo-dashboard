@@ -1036,7 +1036,6 @@
       '<p class="meta">Students who attended move up one rank. Their promotion attendance starts over on this date. Earlier check-ins stay on the record. Running it again does not move them a second time.</p>' +
       '<label class="checkline"><input id="event-tournament" type="checkbox"' + (tourneyOn ? ' checked' : '') + '>Tournament</label>' +
       '<p class="meta">A black belt who was checked in can log which requirement this tournament fulfills. Champion division counts. Recreational does not. This toggle does not change a rank and does not reset attendance. A rank-advancement event does not move a black belt who is missing a requirement.</p>' +
-      '<p class="meta">Preview only. Nothing is written to the studio database.</p>' +
       rows + '</fieldset>';
   }
 
@@ -1363,7 +1362,7 @@
       '<ul class="cycle-list" id="testing-cycle-list">' + testing + '</ul>' +
       '<p class="meta">The next testing cycle starts Monday, ' + esc(longDate(schedule.nextCycleStartOn)) + nextSkill + '.</p>' +
       '<p class="meta">Color belts on this reset: Mini Tigers, Tigers, Songahm color belts, and Red/Black. Degree black belts (1st through 9th) keep their promotion attendance across a cycle. Go Ninja, Legacy, and instructor collars are not on this rule.</p>' +
-      '<p class="meta">Preview only. Nothing is written to the studio database.</p></section>';
+      '</section>';
   }
 
   function privateLessonHtml(esc, setting, opts) {

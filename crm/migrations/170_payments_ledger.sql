@@ -70,7 +70,7 @@ create index if not exists manual_payments_refund_of_idx
 comment on table manual_payments is
   'Payments ledger. Cash and checks recorded by staff, and card or bank payments the CRM charged. One row per line; payment_ref groups a payment. amount_cents is the price before sales tax and card fee; total_cents is what the family paid. Refunds, voids, returns, and chargebacks are negative rows with refund_of. No full card or bank number. The GymDesk refresh never touches this table.';
 comment on column manual_payments.claim_key is
-  'The idempotency key of the gateway charge. Null for cash and checks.';
+  'The idempotency key of the gateway charge. For cash or a check taken at the register, ''cash:'' and the sale number. Null for any other cash or check.';
 comment on column manual_payments.period_on is
   'The billing date a tuition charge was for. Null for a one-time sale.';
 comment on column manual_payments.refund_of is

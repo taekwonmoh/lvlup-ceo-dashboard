@@ -9,8 +9,7 @@
  * Reuses:
  *   - billing_dunning for the open failed draft
  *   - CRM_TOKEN_SECRET for the HMAC (same secret as sessions / photos)
- *   - Accept.js CIM vault (attemptCreateProfile), gated by
- *     BILLING_CHARGES_ENABLED and AUTHORIZENET_MODE
+ *   - the family wallet's card save (vaultMemberPaymentMethod), with the wallet's switches
  *   - one automatic retry at 3 days (BILLING_DECLINE_RETRY_DELAY)
  *   - EMAIL_DELIVERY_ENABLED / SMS_DELIVERY_ENABLED / OUTBOUND_MODE /
  *     CRM_PARKED / PAYMENT_DECLINE_NOTICES_ENABLED for outreach
@@ -41,13 +40,19 @@ import {
   type FollowUpEnv,
 } from './payment-followup.ts';
 import { sendPaymentFailed, type TransactionalDeps } from './transactional.ts';
-import { attemptCreateProfile, type ChargeEnv } from './charge-gate.ts';
-import { merchantAccountFor } from './billing.ts';
-import { storeVaultedProfile, type Queryable } from './payment-link.ts';
+import type { ChargeEnv } from './charge-gate.ts';
+import { cardOnFileEnabled } from './flexible-payments.ts';
+import { ADDS_PER_HOUR, assertFamilyRate } from './member-payment-methods.ts';
+import { cardIsExpired, type Queryable } from './payment-link.ts';
+import { recordAdded } from './payment-method-service.ts';
+import { savedMethodLabel } from './pos-method.ts';
+import { loadAcceptPublicConfig, vaultMemberPaymentMethod } from './staff-payment-vault.ts';
 import { parseRetryDelay } from './billing-rules.ts';
 
 export const RESCUE_PURPOSE = 'card-rescue';
 export const RESCUE_TTL_SEC = 14 * 24 * 60 * 60;
+const PAGE_HOST = 'https://staff.lvlupma.com';
+type RescueVaultDeps = Pick<Parameters<typeof vaultMemberPaymentMethod>[0], 'vault' | 'fetchProfile' | 'gatewayDeps'>;
 const NONCE_RE = /^[A-Za-z0-9_-]{24,64}$/;
 const TOKEN_RE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 const LAST4_RE = /^[0-9]{4}$/;
@@ -64,6 +69,7 @@ export type CardRescueEnv = FollowUpEnv & ChargeEnv & {
   OUTBOUND_MODE?: string;
   CRM_PARKED?: string;
   AUTHORIZENET_LIVE?: string;
+  CARD_ON_FILE_ENABLED?: string;
 };
 
 export type RescueStatus = 'open' | 'card_updated' | 'resolved' | 'paid';
@@ -147,13 +153,13 @@ export function readRescueToken(token: string, secret: string, nowSec = Math.flo
   return { nonce, exp };
 }
 
+/** The parent page is served from the CRM's own site, next to the event sign-up page. */
 export function rescuePublicPath(token: string): string {
-  return '/pay/rescue?t=' + encodeURIComponent(token);
+  return '/crm/preview/card-rescue.html?t=' + encodeURIComponent(token);
 }
 
-export function rescuePublicUrl(env: CardRescueEnv | undefined, token: string): string {
-  const base = String(env?.CRM_PUBLIC_BASE_URL || 'https://lvlupma.com').replace(/\/$/, '');
-  return `${base}${rescuePublicPath(token)}`;
+export function rescuePublicUrl(token: string): string {
+  return PAGE_HOST + rescuePublicPath(token);
 }
 
 function retryDelayDays(env: CardRescueEnv | undefined): number {
@@ -428,8 +434,9 @@ function visibleSchools(actor: Actor, school: string): string[] {
   return SCHOOL_LIST.map(row => row.id as string).filter(id => canSeeLocation(actor, id));
 }
 
-/** The page behind the link loads the sandbox card form only. With live cards on, it cannot save one. */
-const linkSavesCards = (env: CardRescueEnv): boolean => env.BILLING_CHARGES_ENABLED === '1' && (env.AUTHORIZENET_MODE || 'sandbox') === 'sandbox';
+/** Whether the page behind the link can save a card: the same switches the family's own wallet needs. */
+const linkSavesCards = (env: CardRescueEnv): boolean => cardOnFileEnabled(env) && env.BILLING_CHARGES_ENABLED === '1'
+  && ((env.AUTHORIZENET_MODE || 'sandbox') !== 'live' || env.AUTHORIZENET_LIVE === '1');
 
 async function mintLink(pool: Sql, env: CardRescueEnv, row: RescueCase, actorEmail?: string | null) {
   if (!linkSavesCards(env)) throw new CrmError(409, 'card_link_off', 'Families cannot save a card from this link yet. Add the card on the family\'s profile.');
@@ -457,7 +464,7 @@ async function mintLink(pool: Sql, env: CardRescueEnv, row: RescueCase, actorEma
   return {
     token,
     path: rescuePublicPath(token),
-    url: rescuePublicUrl(env, token),
+    url: rescuePublicUrl(token),
     expiresAt: new Date(expMs).toISOString(),
   };
 }
@@ -629,65 +636,35 @@ function publicSafe(row: RescueCase) {
   };
 }
 
-async function vaultIfEnabled(
-  pool: SqlPool,
-  env: CardRescueEnv,
-  row: RescueCase,
-  body: Record<string, unknown>,
-  vault: typeof attemptCreateProfile,
-) {
-  if (findCardPayload(body)) throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted. Use Accept.js.');
-  const opaque = body.opaqueData && typeof body.opaqueData === 'object'
-    ? body.opaqueData as { dataDescriptor?: string; dataValue?: string }
-    : { dataDescriptor: String(body.dataDescriptor || ''), dataValue: String(body.dataValue || '') };
-  const dataDescriptor = String(opaque.dataDescriptor || '');
-  const dataValue = String(opaque.dataValue || '');
-  if (!dataDescriptor || dataValue.length < 8) throw new CrmError(400, 'bad_token', 'An Accept.js token is required.');
+/** The family a case belongs to. Older cases were saved with only the student. */
+async function rescueFamily(pool: Sql, row: RescueCase): Promise<string | null> {
+  if (row.familyId || !row.memberId) return row.familyId;
+  const member = (await pool.query(`select family_id from members where id = $1`, [row.memberId])).rows[0] as { family_id: string } | undefined;
+  return member?.family_id || null;
+}
 
-  if (env.BILLING_CHARGES_ENABLED !== '1') {
-    return { stored: false as const, charged: false as const, reason: 'charges_disabled' as const };
-  }
-  if ((env.AUTHORIZENET_MODE || 'sandbox') === 'live' && env.AUTHORIZENET_LIVE !== '1') {
-    throw new CrmError(403, 'live_disabled', 'Live Authorize.net is off.');
-  }
-  let merchantLocationId: string;
-  try {
-    merchantLocationId = merchantAccountFor(row.locationId).merchantLocationId;
-  } catch {
-    throw new CrmError(400, 'bad_location', 'No merchant account for that school.');
-  }
-  let familyId = row.familyId;
-  if (!familyId && row.memberId) {
-    const m = (await pool.query(`select family_id from members where id = $1`, [row.memberId])).rows[0] as { family_id: string } | undefined;
-    familyId = m?.family_id || null;
-  }
-  if (!familyId) throw new CrmError(409, 'no_family', 'This billing account cannot store a card yet.');
-  const existing = (await pool.query(
-    `select customer_profile_id from payment_profiles
-      where family_id = $1 and location_id = $2
-      order by is_default desc nulls last limit 1`,
-    [familyId, merchantLocationId],
-  )).rows[0] as { customer_profile_id: string } | undefined;
-  const result = await vault(env, {
-    opaqueData: { dataDescriptor, dataValue },
-    customerProfileId: existing?.customer_profile_id,
-    locationId: row.locationId,
-    merchantLocationId,
-    description: 'card-rescue',
+/**
+ * Save the card the parent entered as this family's default, through the same service as the
+ * family's wallet. It throws in plain words when the card was not saved, so nothing after it
+ * can say that it was.
+ */
+async function saveRescueCard(pool: SqlPool, env: CardRescueEnv, row: RescueCase, body: Record<string, unknown>, deps: RescueVaultDeps) {
+  if (!linkSavesCards(env)) throw new CrmError(409, 'card_link_off', `A card cannot be saved here right now. Please contact the front desk at ${schoolName(row.locationId)}.`);
+  const familyId = await rescueFamily(pool, row);
+  if (!familyId) throw new CrmError(409, 'no_family', `A card cannot be saved here for this account. Please contact the front desk at ${schoolName(row.locationId)}.`);
+  await assertFamilyRate(pool, familyId, 'add', ADDS_PER_HOUR);
+  const saved = await vaultMemberPaymentMethod({
+    pool, env, body,
+    member: { id: String(row.memberId || ''), family_id: familyId, location_id: row.locationId },
+    methodType: 'card', setAsDefault: true, description: 'card-rescue',
+    vault: deps.vault, fetchProfile: deps.fetchProfile, gatewayDeps: deps.gatewayDeps,
   });
-  if (result.customerPaymentProfileId) {
-    const paymentProfileId = result.customerPaymentProfileId;
-    await withTx(pool, tx => storeVaultedProfile(tx, {
-      merchantLocationId,
-      familyId: String(familyId),
-      customerProfileId: result.customerProfileId,
-      paymentProfileId,
-      methodType: 'card',
-      environment: result.mode,
-    }));
-    return { stored: true as const, charged: false as const, reason: null };
+  await recordAdded(pool, env, { familyId, schoolId: row.locationId, email: 'card link', by: 'family' },
+    { id: saved.profileId, label: savedMethodLabel(saved.brand, saved.last4, saved.methodType) });
+  // Authorize.net keeps the old date of a card it already had.
+  if (cardIsExpired(saved.expMonth, saved.expYear, chicagoToday())) {
+    throw new CrmError(409, 'card_expired', 'That card has expired. Please use another one.');
   }
-  return { stored: false as const, charged: false as const, reason: 'no_profile' as const };
 }
 
 async function markCardUpdated(pool: Sql, env: CardRescueEnv, row: RescueCase) {
@@ -758,8 +735,7 @@ export async function handlePublicCardRescue(input: {
   body: Record<string, unknown>;
   pool: SqlPool;
   env: CardRescueEnv;
-  vault?: typeof attemptCreateProfile;
-}): Promise<{ status: number; body: unknown }> {
+} & RescueVaultDeps): Promise<{ status: number; body: unknown }> {
   const token = String(input.parts[3] || '').trim();
   let parsed: { nonce: string; exp: number };
   try {
@@ -775,11 +751,18 @@ export async function handlePublicCardRescue(input: {
 
   if (input.method === 'GET' && input.parts.length === 4) {
     if (!usable || !row) return { status: 200, body: { valid: false as const, charged: false as const } };
+    const accept = linkSavesCards(input.env) && await rescueFamily(input.pool, row)
+      ? await loadAcceptPublicConfig(input.pool, input.env, row.locationId, input.gatewayDeps) : null;
+    const ready = accept?.clientKeyConfigured === true;
     return {
       status: 200,
       body: {
         ...publicSafe(row),
-        vaultEnabled: linkSavesCards(input.env),
+        /** The page shows a card form only when this is true. */
+        vaultEnabled: ready,
+        environment: ready ? accept!.environment : null,
+        apiLoginId: ready ? accept!.apiLoginId : '',
+        clientKey: ready ? accept!.clientKey : '',
       },
     };
   }
@@ -799,15 +782,14 @@ export async function handlePublicCardRescue(input: {
   if (input.method === 'POST' && input.parts[4] === 'complete') {
     if (findCardPayload(input.body)) throw new CrmError(400, 'card_not_allowed', 'Card details go to the processor, never to this endpoint.');
     if (!usable || !row) throw new CrmError(409, 'link_unusable', 'This link has expired or was already used.');
-    const vaulted = await vaultIfEnabled(input.pool, input.env, row, input.body, input.vault || attemptCreateProfile);
+    await saveRescueCard(input.pool, input.env, row, input.body, input);
     await markCardUpdated(input.pool, input.env, row);
     return {
       status: 200,
       body: {
         completed: true as const,
-        stored: vaulted.stored,
+        stored: true as const,
         charged: false as const,
-        retryQueued: true as const,
         billingEnabled: input.env.BILLING_CHARGES_ENABLED === '1',
       },
     };

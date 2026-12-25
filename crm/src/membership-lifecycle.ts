@@ -516,6 +516,25 @@ async function applySchedule(client: Sql, membershipId: string, preview: HoldPre
   );
 }
 
+/**
+ * A hold just ended. The membership and its students are active again, unless another hold
+ * covers today. The morning job leaves a student whose own return date is still ahead.
+ */
+export async function backFromHold(client: Sql, membershipId: string, today: string, how: { early: boolean }): Promise<void> {
+  const more = (await client.query(
+    `select 1 from holds where membership_id = $1 and status::text in ('approved', 'active') and start_on <= $2::date and (end_on is null or end_on >= $2::date) limit 1`,
+    [membershipId, today],
+  )).rows.length;
+  if (more) return;
+  await client.query(`update memberships set status = 'active' where id = $1 and status = 'hold'`, [membershipId]);
+  await client.query(
+    `update members m set status = 'active', hold_reason = null, hold_resume_on = null, status_changed_at = now()
+       from membership_members mm
+      where mm.membership_id = $1 and m.id = mm.member_id and m.status = 'hold' and ($3 or m.hold_resume_on is null or m.hold_resume_on <= $2::date)`,
+    [membershipId, today, how.early],
+  );
+}
+
 /** After a hold changes: the bill date the daily run uses, then the one shown on the membership. */
 async function syncBillDate(client: Sql, membershipId: string): Promise<void> {
   await refreshHoldDate(client, membershipId);
@@ -879,7 +898,7 @@ async function endActiveFreeze(
       }
       const r = await client.query(
         `update membership_freezes
-         set status = $2, end_on = $3::date, updated_at = now(),
+         set status = $2, end_on = $3::date, indefinite = false, updated_at = now(),
              proration_credit_cents = $4, resume_proration_cents = $5, updated_by = $6
          where id = $1
          returning ${FREEZE_COLS}`,
@@ -892,6 +911,7 @@ async function endActiveFreeze(
           String(actor.email || '').trim().toLowerCase() || null,
         ],
       );
+      if (freezeStart <= today) await backFromHold(client, membership.id, today, { early: true });
       if (math) await applySchedule(client, membership.id, math, dateText(membership.ends_on), dateText(membership.paid_through_on));
       await syncBillDate(client, membership.id);
       await auditFreeze(client, String(actor.email || ''), mode === 'ended' ? 'membership_resumed' : 'membership_freeze_cancelled', String(target.id), membership.location_id, {

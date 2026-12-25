@@ -181,7 +181,14 @@ async function dropOwed(client: Sql, orderKey: string | null | undefined, qty: n
   const order = (await client.query(
     `select id, qty, status, exists (select 1 from pro_shop_desk_events e where e.line_id = l.id and e.note = any($2::text[])) as all_returned
        from pro_shop_desk_lines l where request_key = $1 for update`, [orderKey, Object.values(RETURN_NOTES)])).rows[0];
-  if (!order || order.status === 'picked_up' || (order.status === 'canceled' && order.all_returned)) return 0;
+  if (!order || (order.status === 'canceled' && order.all_returned)) return 0;
+  if (order.status === 'picked_up') {
+    // The family had it, so the return moves the stock. The note keeps Orders from moving it again.
+    await client.query(
+      `insert into pro_shop_desk_events (line_id, from_status, to_status, note, actor_email) values ($1, 'picked_up', 'picked_up', $2, $3)`,
+      [order.id, shelf.note, shelf.actorEmail]);
+    return 0;
+  }
   const owed = Math.min(qty, Number(order.qty));
   if (owed < Number(order.qty)) {
     // Pieces that already arrived stay on the shelf to sell.

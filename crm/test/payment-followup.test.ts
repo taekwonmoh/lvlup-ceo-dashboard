@@ -178,7 +178,7 @@ test('decline notices go out on the first and final failure, with a staff task',
   });
   assert.equal(first.declineEmail?.status, 'sent');
   assert.equal(first.task, true);
-  assert.match(String(d.emails[0].text), /lvlupma\.com\/pay\/card\?t=tok_abc_1234567890abcd/);
+  assert.match(String(d.emails[0].text), /staff\.lvlupma\.com\/crm\/preview\/card-update\.html\?t=tok_abc_1234567890abcd/);
   assert.equal(d.texts.length, 0);
   const middle = await applyPaymentFollowUp(d, {
     ...charge,

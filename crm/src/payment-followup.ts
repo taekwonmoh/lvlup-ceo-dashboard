@@ -87,13 +87,15 @@ export function schoolName(locationId: string): string {
   return row ? row.name : locationId;
 }
 
+export const cardUpdatePath = (token: string): string => `/crm/preview/card-update.html?t=${token}`;
+
 /**
- * Card-update link. A token uses the existing public path `/pay/card?t=`.
+ * Card-update link. With a token it opens the card page on the CRM's own site.
  * Without a token, the link is the member portal home.
  */
 export function memberCardUpdateUrl(env: FollowUpEnv | undefined, token?: string | null): string {
   const base = String(env?.CRM_PUBLIC_BASE_URL || 'https://lvlupma.com').replace(/\/$/, '');
-  if (token && /^[A-Za-z0-9_-]{8,80}$/.test(token)) return `${base}/pay/card?t=${token}`;
+  if (token && /^[A-Za-z0-9_-]{8,80}$/.test(token)) return `https://staff.lvlupma.com${cardUpdatePath(token)}`;
   return `${base}/members`;
 }
 

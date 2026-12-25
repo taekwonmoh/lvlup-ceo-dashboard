@@ -187,7 +187,7 @@ test('public resolve shows school, amount, date, and last4 only', async () => {
   assert.equal(JSON.stringify(body).includes('parent@'), false);
 });
 
-test('complete rejects a card number, marks resolved, and does not charge when billing is off', async () => {
+test('complete rejects a card number, and never says a card was saved when it was not', async () => {
   const p = pool();
   await openRescueFromDecline(p, env(), {
     locationId: 'waunakee', memberId: MEMBER, familyId: FAMILY, invoiceNumber: 'INV-SAMPLE-1',
@@ -195,23 +195,15 @@ test('complete rejects a card number, marks resolved, and does not charge when b
   });
   const nonce = [...p.cases.values()][0].link_nonce;
   const token = signRescueToken(SECRET, nonce, Math.floor(Date.now() / 1000) + 3600);
+  const complete = (body: Record<string, unknown>) => handlePublicCardRescue({ method: 'POST', parts: ['v1', 'public', 'card-rescue', token, 'complete'], body, pool: p, env: env() });
+  await assert.rejects(() => complete({ cardNumber: ['4111', '1111', '1111', '1111'].join('') }), (err: unknown) => err instanceof CrmError && err.code === 'card_not_allowed');
+  // Saving cards is off, so the case stays open and the link still works later.
   await assert.rejects(
-    () => handlePublicCardRescue({
-      method: 'POST', parts: ['v1', 'public', 'card-rescue', token, 'complete'],
-      body: { cardNumber: ['4111', '1111', '1111', '1111'].join('') }, pool: p, env: env(),
-    }),
-    (err: unknown) => err instanceof CrmError && err.code === 'card_not_allowed',
+    () => complete({ opaqueData: { dataDescriptor: 'COMMON.ACCEPT.INAPP.PAYMENT', dataValue: 'opaque-token-value' } }),
+    (err: unknown) => err instanceof CrmError && err.code === 'card_link_off' && /front desk at Waunakee/.test(err.message),
   );
-  const done = await handlePublicCardRescue({
-    method: 'POST', parts: ['v1', 'public', 'card-rescue', token, 'complete'],
-    body: { opaqueData: { dataDescriptor: 'COMMON.ACCEPT.INAPP.PAYMENT', dataValue: 'sandbox-accept-rescue' } },
-    pool: p, env: env(),
-  });
-  assert.equal((done.body as { charged: boolean }).charged, false);
-  assert.equal((done.body as { stored: boolean }).stored, false);
-  assert.equal([...p.cases.values()][0].status, 'resolved');
-  assert.ok(p.events.some(e => e.kind === 'card_updated'));
-  assert.ok(p.events.some(e => e.kind === 'resolved'));
+  const [row] = [...p.cases.values()];
+  assert.deepEqual([row.status, row.link_used_at, p.events.some(e => e.kind === 'card_updated')], ['open', null, false]);
 });
 
 test('staff queue is school-scoped and send stays off when delivery flags are off', async () => {

@@ -549,6 +549,23 @@ test('an order canceled by a refund cannot be reopened', async () => {
   assert.equal((await order()).status, 'canceled');
 });
 
+test('an order that was picked up and then returned cannot add its stock twice', async () => {
+  const tee = await item('Twice Tee', 0);
+  const { ref } = await sell([{ id: tee, name: 'Twice Tee', qty: 1 }]);
+  const { id } = (await pool.query(`select id from pro_shop_desk_lines`)).rows[0];
+  const status = (body: Record<string, unknown>) => call(desk, 'POST', '/v1/pro-shop/desk/status', { ids: [id], ...body });
+  await status({ status: 'received' });
+  await status({ status: 'picked_up' });
+  assert.equal(await shelf(tee), 0);
+  // Before the return, a wrong tap can still be undone and done again.
+  assert.equal((await status({ undo: true })).status, 200);
+  await status({ status: 'picked_up' });
+  await refund(ref, [{ from: '1', qty: 1 }], 2110);
+  assert.equal(await shelf(tee), 1);
+  const res = await status({ undo: true });
+  assert.deepEqual([res.status, res.body.error.message, await shelf(tee)], [409, 'This was refunded, so it cannot be reopened.', 1]);
+});
+
 test('a sale paid but never finished takes its stock before a return puts it back', async () => {
   const tee = await item('Order Tee', 5);
   const { ref } = await sell([{ id: tee, name: 'Order Tee', qty: 2 }], { finish: false });

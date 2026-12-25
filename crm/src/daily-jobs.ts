@@ -14,7 +14,7 @@
 import { refreshHoldDate } from './billing-schedule.ts';
 import { runDailyRecurringBilling, type DailyRunDeps, type RecurringBillingEnv } from './daily-recurring-billing.ts';
 import { chicagoToday } from './dates.ts';
-import { applyDueTransfers } from './membership-lifecycle.ts';
+import { applyDueTransfers, backFromHold } from './membership-lifecycle.ts';
 import { sweepUnrecordedRefunds } from './money-back.ts';
 import { checkReturnsForSchools } from './payment-returns.ts';
 import { retryGatewayDeletes, type WalletEnv } from './payment-method-service.ts';
@@ -46,19 +46,7 @@ export async function endFinishedHolds(pool: SqlPool, today: string): Promise<{ 
       await withTx(pool, async client => {
         await client.query(`update holds set status = 'ended' where id = $1`, [row.id]);
         await client.query(`update membership_freezes set status = 'ended', updated_at = now() where hold_id = $1 and status = 'active'`, [row.id]);
-        const more = (await client.query(
-          `select 1 from holds where membership_id = $1 and status::text in ('approved', 'active') and start_on <= $2::date and (end_on is null or end_on >= $2::date) limit 1`,
-          [row.membership_id, today],
-        )).rowCount;
-        if (!more) {
-          await client.query(`update memberships set status = 'active' where id = $1 and status = 'hold'`, [row.membership_id]);
-          await client.query(
-            `update members m set status = 'active', hold_reason = null, hold_resume_on = null, status_changed_at = now()
-               from membership_members mm
-              where mm.membership_id = $1 and m.id = mm.member_id and m.status = 'hold' and (m.hold_resume_on is null or m.hold_resume_on <= $2::date)`,
-            [row.membership_id, today],
-          );
-        }
+        await backFromHold(client, row.membership_id, today, { early: false });
         await refreshHoldDate(client, row.membership_id);
         await client.query(
           `insert into audit_log (actor_email, action, entity_type, entity_id, location_id) select $1, 'hold_ended', 'membership', id, location_id from memberships where id = $2`,

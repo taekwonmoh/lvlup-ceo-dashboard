@@ -14,9 +14,6 @@ const refuse = (status: number, code: string) => (): Reply => ({ status, body: {
 const MODES: Record<string, (path: string) => Reply> = {
   normal: full, empty, '403': refuse(403, 'forbidden'), '500': refuse(500, 'server_error'), offline: () => { throw new Error('offline'); },
 };
-/** Schedule and Events are reworded on their own branch: take each off once it is in. Billing still draws the
- * household discount and collect-cards panels, which talk about samples and never say that they failed to load. */
-const REWORDED_ELSEWHERE = ['#schedule', '#events', '#billing'];
 /** Words that belong to a test studio, a developer, or a made-up family. */
 const WRONG = /sandbox|preview|practice (list|screen|schedule)|_ENABLED|\bsample\b|gated|\bAPI\b|Firebase|cutover|CRM path|id token|Worker|\b(Riley|Casey|Avery|Quinn|Skyler|Indigo|Harper|Blake)\b|undefined|\bNaN\b|\[object|Invalid Date|T\d\d:\d\d:\d\d/i;
 
@@ -40,8 +37,8 @@ for (const [mode, answer] of Object.entries(MODES)) {
         const html = desk.html();
         assert.match(html, /<h1>[^<]+<\/h1>/, hash + ' drew no page');
         assert.equal(html.includes('<img src=x'), false, hash + ' did not escape a name');
-        if (!REWORDED_ELSEWHERE.includes(hash)) for (const line of wrongLines(html)) wrong.push(`${hash}: ${line}`);
-        if (stuck.includes(mode) && !REWORDED_ELSEWHERE.includes(hash)) assert.equal(/Loading|Connecting/.test(words(html)), false, `${hash} still says it is loading`);
+        for (const line of wrongLines(html)) wrong.push(`${hash}: ${line}`);
+        if (stuck.includes(mode) && /Loading|Connecting/.test(words(html))) wrong.push(`${hash} still says it is loading`);
         assert.ok(desk.total() < 60, `${hash} made ${desk.total()} calls`);
       }
       assert.deepEqual(wrong, []);
@@ -86,9 +83,21 @@ test('pages that run on made-up people are not in the menu, Find, or behind an o
       assert.equal(desk.html().includes(gone), false, `${hash} still offers ${gone}`);
     }
   }
-  for (const hash of ['#shift', '#metrics', '#camp', '#academy', '#legacy', '#cancels', '#photos', '#referrals', '#reviews', '#social', '#member-profile', '#member-household', '#quizzes', '#feedback']) {
+  for (const hash of ['#shift', '#metrics', '#camp', '#academy', '#legacy', '#cancels', '#photos', '#referrals', '#reviews', '#social', '#member-profile', '#member-household', '#member-add', '#member-history', '#member-view', '#member-refund', '#money', '#household', '#proshop', '#dunning', '#rescue', '#quizzes', '#feedback']) {
     const desk = bootDesk(hash, full);
     await desk.settle();
     assert.deepEqual(wrongLines(desk.html()), [], hash);
   }
+});
+
+test('Billing shows no totals until the server answers, and says so when it does not', async () => {
+  const mode = (reply: Reply | null) => (path: string) => (path.startsWith('/v1/financials/summary') && reply ? reply : full(path));
+  const refused = bootDesk('#billing', mode({ status: 500, body: {} }), 1280);
+  await refused.settle();
+  assert.match(refused.html(), /These totals did not load\.[\s\S]*retry-billing/);
+  assert.doesNotMatch(refused.html(), />Past due</);
+  const tile = { cents: 12300 };
+  const shown = bootDesk('#billing', mode({ status: 200, body: { asOf: '2027-01-05', tiles: { collected: tile, stillExpected: tile, pastDue: tile }, months: [], categories: [] } }), 1280);
+  await shown.settle();
+  assert.match(shown.html(), />Past due<[\s\S]*\$123\.00/);
 });

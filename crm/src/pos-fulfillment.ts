@@ -263,7 +263,7 @@ export async function insertDeskLine(db: Sql, line: NewDeskLine, actorEmail: str
   return present(saved);
 }
 
-/** The history note on an order that came off the list because its sale was refunded or swapped. */
+/** The history note on an order whose sale was refunded or swapped. That step cannot be undone. */
 export const RETURN_NOTES = { refund: 'Refunded on a sale', exchange: 'Exchanged on a sale' };
 
 type ShortCount = { itemName: string; qty: number };
@@ -299,9 +299,10 @@ async function changeStatus(
           order by created_at desc limit 1`,
         [line.id, line.status, DESK_STATUSES],
       )).rows[0];
-      const returned = line.status === 'canceled' && (await client.query(
-        `select note from pro_shop_desk_events where line_id = $1 and to_status = 'canceled' and note = any($2::text[]) limit 1`,
-        [line.id, Object.values(RETURN_NOTES)],
+      // The return already moved these pieces. Going back a step would move them again.
+      const returned = !isDeskOpen(line.status) && (await client.query(
+        `select note from pro_shop_desk_events where line_id = $1 and to_status = $2 and note = any($3::text[]) limit 1`,
+        [line.id, line.status, Object.values(RETURN_NOTES)],
       )).rows[0];
       if (returned) {
         throw new CrmError(409, 'already_returned', `This was ${returned.note === RETURN_NOTES.refund ? 'refunded' : 'exchanged'}, so it cannot be reopened.`);

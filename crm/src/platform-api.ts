@@ -12,6 +12,7 @@ import { asDay, chicagoToday } from './dates.ts';
 import { findCardPayload, type ChargeEnv } from './charge-gate.ts';
 import { compareShadowDay, type ShadowMember } from './shadow-billing.ts';
 import { membershipCadence, merchantAccountFor } from './billing.ts';
+import { refreshHoldDate } from './billing-schedule.ts';
 import { billingRunGates } from './billing-run.ts';
 import { blankMemberIdReport, importAccountBalances, importAttendanceAndRankHistory, importBillingSchedules, importCimLinks, importHouseholdsAndContacts, importStaging, parsePayments, parseStagingImport, type AccountBalancesSummary, type AttendanceRankHistorySummary, type BillingSchedulesSummary, type CimLinksSummary, type HouseholdContactsSummary, type StagingHold, type StagingWaiver } from './import-job.ts';
 import { parseGuardiansCsv, parseEmergencyContactsCsv, parseBillingSchedulesCsv, parseBalancesCsv, parseBookingsCsv, parseCheckinsCsv, parseLeadsCsv, parseMemberNotesCsv, parseOptOutsCsv, parsePaymentHistoryCsv, parseProShopCsv, parseRankHistoryCsv, parseWaiverDocumentsCsv } from './gymdesk-export.ts';
@@ -925,7 +926,10 @@ export async function handlePlatform(input: {
         exceptHoldId: String(row.id),
       });
     }
-    await pool.query(`update holds set status = $2 where id = $1`, [parts[2], status]);
+    await withTx(pool, async client => {
+      await client.query(`update holds set status = $2 where id = $1`, [parts[2], status]);
+      await refreshHoldDate(client, String(hold.rows[0].membership_id));
+    });
     await pool.query(
       `insert into audit_log (actor_email, action, entity_type, entity_id, location_id) values ($1, $2, 'hold', $3, $4)`,
       [actor.email, status, parts[2], hold.rows[0].location_id],

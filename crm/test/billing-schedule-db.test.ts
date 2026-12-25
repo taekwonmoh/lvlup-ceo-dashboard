@@ -72,6 +72,41 @@ test('an open hold stops billing until someone presses Resume, and nobody pays f
   assert.deepEqual([await student(kid), (await membership(kid)).status, await w.nextBill(kid)], ['active', 'active', plus(3)]);
 });
 
+test('coming back moves the bill the same way from the pipeline and from the membership page', async () => {
+  // Thirty-five days on hold: the bill that fell inside is moved, not charged on the first day back.
+  const next: (string | null)[] = [];
+  for (const path of ['pipeline', 'membership']) {
+    const kid = await w.kid({ dueOn: plus(3) });
+    if (path === 'pipeline')
+      await post('/v1/members/pipeline/hold', { memberId: kid.member, reason: 'injury' });
+    else await post(`/v1/memberships/${kid.membership}/freeze`, { startOn: TODAY, indefinite: true, reason: 'injury' }, 201);
+    await w.pool.query(`update holds set start_on = $2::date where membership_id = $1`, [kid.membership, plus(-35)]);
+    await w.pool.query(`update membership_freezes set start_on = $2::date where membership_id = $1`, [kid.membership, plus(-35)]);
+    await w.pool.query(`update imported_billing_schedules set crm_next_bill_on = $2::date, gymdesk_next_bill_on = $2::date where id = $1`, [kid.schedule, plus(-32)]);
+    if (path === 'pipeline') await post('/v1/members/pipeline/resume', { memberId: kid.member });
+    else await post(`/v1/memberships/${kid.membership}/resume`, {});
+    next.push(await w.nextBill(kid));
+    assert.equal((await membership(kid)).status, 'active');
+  }
+  assert.equal(next[0], next[1]);
+  assert.ok(String(next[0]) >= TODAY, String(next[0]));
+
+  // Put on hold from one page and brought back from the other: the student is not left on hold.
+  const kid = await w.kid({ dueOn: plus(3) });
+  await post('/v1/members/pipeline/hold', { memberId: kid.member, reason: 'injury' });
+  await post(`/v1/memberships/${kid.membership}/resume`, {});
+  assert.deepEqual([await student(kid), (await membership(kid)).status, await w.nextBill(kid)], ['active', 'active', plus(3)]);
+});
+
+test('a hold request moves the bill when it is approved, and back when that is turned down', async () => {
+  const kid = await w.kid({ dueOn: plus(10) });
+  const hold = (await w.one(`insert into holds (membership_id, start_on, end_on, reason, status) values ($1, $2, $3, 'travel', 'requested') returning id::text as id`, [kid.membership, plus(5), plus(20)])).id;
+  await post(`/v1/holds/${hold}/decision`, { decision: 'approved' });
+  assert.equal(await w.nextBill(kid), monthsAfter(plus(10), 1));
+  await post(`/v1/holds/${hold}/decision`, { decision: 'denied' });
+  assert.equal(await w.nextBill(kid), plus(10));
+});
+
 test('a hold with an end date ends by itself, and an open one does not', async () => {
   const dated = await w.kid({ dueOn: plus(5) });
   const open = await w.kid({ dueOn: plus(5) });

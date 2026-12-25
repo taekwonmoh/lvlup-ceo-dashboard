@@ -165,6 +165,7 @@
     memberSearchQuery: '',
     memberSearchSeq: 0,
     liveBilling: null,
+    billingError: '',
     liveShifts: null,
     signOpen: false,
     qboEntity: 'all',
@@ -2891,13 +2892,11 @@
   function cardLinkLive(id) {
     return uiLib.dataMode() === 'live' && uiLib.token() && cardLinkUuid(id);
   }
-  // The member-facing URL for a link. Under /preview/ it points at the sample page so
-  // the flow is openable here; in production it uses the backend's canonical path.
+  // The member-facing URL for a link: the card page next to this one.
   function cardLinkHref(l) {
     var token = l && l.token ? l.token : '';
     try {
-      if (location.pathname.indexOf('/preview/') !== -1) return location.origin + '/preview/card-update.html?t=' + encodeURIComponent(token);
-      return location.origin + (l && l.path ? l.path : '/pay/card?t=' + token);
+      return new URL((location.pathname.indexOf('/preview/') !== -1 ? '' : 'preview/') + 'card-update.html?t=' + encodeURIComponent(token), location.href).href;
     } catch (err) { return (l && l.path) || ''; }
   }
   function loadCardLinksLive(id) {
@@ -2919,7 +2918,7 @@
     return status === 'used' ? 'ok' : status === 'expired' || status === 'void' ? 'warn' : '';
   }
   function cardUpdateLinkPanel(who) {
-    if (!who || who.role === 'parent') return '';
+    if (!who || who.role === 'parent' || (liveDesk() && !ui.cardUpdateLinksOn)) return '';
     if (cardLinkLive(who.id)) loadCardLinksLive(who.id);
     var links = (cardLinkLive(who.id) ? (ui.cardLinks[who.id] || []) : []).slice();
     var fresh = ui.cardLinkNew[who.id];
@@ -2979,7 +2978,7 @@
     }
     // Preview mode: a sample token on this device only, so the flow demos.
     var token = 'demo' + Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 12);
-    ui.cardLinkNew[who.id] = { token: token, path: '/pay/card?t=' + token, status: 'pending' };
+    ui.cardLinkNew[who.id] = { token: token, status: 'pending' };
     toast('ok', 'Sample card-update link created (preview only).');
     render();
   }
@@ -3476,8 +3475,9 @@
       if (res.ok && res.body) { ui.cardCampaign = res.body; render(); }
     });
   }
+  // The links are made but nobody is told about them yet, so the live desk does not offer this.
   function cardCampaignPanel() {
-    if (!isAdminStaff()) return '';
+    if (!isAdminStaff() || liveDesk()) return '';
     if (cardCampaignLive()) loadCardCampaign();
     var schools = [['waunakee', 'Waunakee'], ['eastmad', 'East Madison'], ['verona', 'Verona'], ['deforest', 'DeForest'], ['goninjaW', 'Go Ninja Waunakee'], ['goninjaV', 'Go Ninja Verona']];
     var sel = '<select id="cc-school" data-act="cc-school">' + schools.map(function (s) {
@@ -3490,7 +3490,7 @@
         '<div class="card"><div class="meta">Expired</div><div class="price">' + (c.expired || 0) + '</div></div></div>'
       : '<p class="quiet">' + (cardCampaignLive() ? 'Loading campaign status…' : 'Connect live data to run a real campaign.') + '</p>';
     return '<h2>Collect cards (cutover)</h2>' +
-      '<div class="card"><p class="meta">Send every member at a school a secure link to add their card on file. They enter it at the processor — no card data passes through here.</p>' +
+      '<div class="card"><p class="meta">Make a secure link for every member at a school to add their card on file. They enter it at the processor — no card data passes through here.</p>' +
       '<div class="split"><label>School' + sel + '</label>' +
       '<button type="button" class="big primary" data-act="cc-issue"' + (ui.cardCampaignBusy ? ' disabled' : '') + '>' + (ui.cardCampaignBusy ? 'Issuing…' : 'Issue links to all members') + '</button></div>' +
       status +
@@ -5806,7 +5806,7 @@
       fin.soldBy.map(function (row) {
         return '<div class="sold-row" role="row"><span data-label="Name">' + esc(row.name) + '</span><span data-label="Memberships">' + esc(row.memberships) + '</span><span class="tabular" data-label="Amount">' + esc(uiLib.money(row.cents)) + '</span></div>';
       }).join('') + '</div>';
-    var settings = '<details class="fin-settings"' + (ui.billingSettingsOpen ? ' open' : '') + '><summary><span>Billing settings</span><span class="meta">' + (settingsDesk() ? 'Refunds · household discounts' : 'Fees · sales tax · household discounts' + (liveDesk() ? '' : ' · QuickBooks')) + ' · card campaign</span></summary>' +
+    var settings = '<details class="fin-settings"' + (ui.billingSettingsOpen ? ' open' : '') + '><summary><span>Billing settings</span><span class="meta">' + (settingsDesk() ? 'Refunds' : 'Fees · sales tax · refunds' + (liveDesk() ? '' : ' · household discounts · QuickBooks · card campaign')) + '</span></summary>' +
       '<div class="fin-settings-body">' +
       (settingsDesk() ? '<p>Sales tax, tuition fees, and receipts are in <a href="#settings-billing">Settings, Payments</a>.</p>' : '') +
       (window.CrmGrowth && !settingsDesk() ? window.CrmGrowth.feePanel(studioCtx()) + window.CrmGrowth.taxPanel(studioCtx()) : '') +
@@ -5818,12 +5818,12 @@
       '</div></details>';
     var taxReport = window.CrmGrowth && window.CrmGrowth.taxReportHtml ? window.CrmGrowth.taxReportHtml(studioCtx()) : '';
     return '<h1>Billing</h1>' + uiLib.liveNote(ui.liveNote) + liveMoney + scopeNote +
-      '<p class="lede">' + (liveDesk() ? ('Payments collected, before sales tax and card fees. Scheduled and pending payments are not counted. ' + (ui.chargesOn ? 'Live charging is on.' : 'Live charging stays parked.')) : 'Sign in with finance access to load the live summary. Nothing is charged.') + '</p>' +
+      '<p class="lede">' + (liveDesk() ? ('Payments collected, before sales tax and card fees. Scheduled and pending payments are not counted. ' + (ui.chargesOn ? 'Card charges are on.' : 'Card charges are off.')) : 'Sign in with finance access to load the live summary. Nothing is charged.') + '</p>' +
       '<div class="note">' + esc((data && data.tuitionNote) || 'Belt testing is included with tuition.') + '</div>' +
       '<div class="fin-section-head"><h2>This month</h2><button type="button" class="textbtn" data-act="mp-walkin-open">Record cash or a check</button><button type="button" class="textbtn" data-act="money-view" data-view="transactions">See all transactions →</button></div>' +
-      tiles +
-      '<h2>Income by category</h2>' + categories +
-      '<h2>Sold by</h2>' + soldBy +
+      (!liveDesk() ? tiles + '<h2>Income by category</h2>' + categories + '<h2>Sold by</h2>' + soldBy
+        : ui.liveBilling ? tiles + '<h2>Income by category</h2>' + categories
+        : ui.billingError ? tryAgainHtml(ui.billingError, 'retry-billing') : '<p class="quiet">Loading totals…</p>') +
       settings +
       taxReport;
   }
@@ -9705,6 +9705,7 @@
     if (act === 'retry-incidents') { ui.incidentsLoaded[el.getAttribute('data-id')] = false; ui.incidentsError = {}; ui.holdScroll = true; render(); return; }
     if (act === 'retry-profile') { ui.memberDeskError = ''; ui.notesError = ''; ui.holdScroll = true; loadMemberDesk(findPerson(ui.drawer)); loadMemberNotes(findPerson(ui.drawer)); loadBlackBeltCard(findPerson(ui.drawer)); render(); return; }
     if (act === 'retry-cancel') { ui.cancelProfileLoaded[ui.drawer] = ''; ui.holdScroll = true; render(); return; }
+    if (act === 'retry-billing') { pullBillingSummary(); render(); return; }
     if (act === 'retry-cardlinks') { ui.cardLinksLoaded[ui.drawer] = false; ui.cardLinksError[ui.drawer] = false; ui.holdScroll = true; render(); return; }
     if (act === 'retry-roster') { ui.holdScroll = true; pullSessionRoster(ui.classOpen); render(); return; }
     if (act === 'retry-members') { ui.holdScroll = true; pullLiveMembers(); render(); return; }
@@ -10816,7 +10817,8 @@
     var order = store.orders.filter(function (row) { return row.id === id; })[0];
     if (!order) return;
     var next = rules.nextFulfillmentStatus(order.fulfillmentMethod, order.fulfillmentStatus);
-    if (!next) return;
+    // Real orders are moved on Pro shop, Orders. This list is the sample desk only.
+    if (!next || liveDesk() || order.live) return;
     if (next === 'shipped') {
       var box = document.getElementById('track-' + id);
       var tracking = box ? box.value.trim() : '';
@@ -10824,19 +10826,7 @@
     }
     order.fulfillmentStatus = next;
     save();
-    if (uiLib.dataMode() === 'live' && uiLib.token() && /^[0-9a-f-]{36}$/i.test(order.id)) {
-      uiLib.api('/v1/pro-shop/orders/' + order.id + '/fulfillment', {
-        method: 'PATCH',
-        body: { status: next, trackingNumber: order.trackingNumber || null },
-      }).then(function (res) {
-        if (res.offline) toast('bad', 'Updated on this device. The sandbox API is offline.');
-        else if (!res.ok) toast('ok', rules.orderStatusLabel(order, uiLib.names()) + ' The sandbox copy was left as it was. Nothing was charged.');
-        else toast('ok', (res.body && res.body.statusLabel) || rules.orderStatusLabel(order, uiLib.names()));
-      });
-      return;
-    }
-    var offline = uiLib.dataMode() === 'live' && !uiLib.token() ? ' Sign in to update the sandbox copy.' : '';
-    toast('ok', rules.orderStatusLabel(order, uiLib.names()) + offline);
+    toast('ok', rules.orderStatusLabel(order, uiLib.names()));
   }
 
   function duplicate(id) {
@@ -11699,9 +11689,16 @@
   }
 
   function pullBillingSummary() {
+    ui.billingError = '';
     uiLib.api('/v1/financials/summary?scope=all&period=month').then(function (res) {
       if (res.ok && res.body && res.body.tiles) { ui.liveBilling = res.body; ui.holdScroll = true; render(); }
-      else if (res.status === 403) ui.liveBilling = null;
+      else {
+        // Never zeros in place of an answer.
+        ui.liveBilling = null;
+        ui.billingError = res.status === 403 ? 'Your login cannot see these totals.' : 'These totals did not load.';
+        ui.holdScroll = true;
+        render();
+      }
     });
   }
 

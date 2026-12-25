@@ -44,7 +44,7 @@ alter table pro_shop_desk_events add column if not exists is_undo boolean not nu
 -- 'assigned' puts pieces that were counted but not placed onto a school. The total stays.
 alter table pro_shop_stock_moves drop constraint if exists pro_shop_stock_moves_reason_check;
 alter table pro_shop_stock_moves add constraint pro_shop_stock_moves_reason_check
-  check (reason in ('received', 'sold', 'damaged', 'transfer', 'adjust', 'assigned'));
+  check (reason in ('received', 'sold', 'damaged', 'transfer', 'adjust', 'assigned', 'returned'));
 
 -- One row per register sale, written before the money is taken and closed when the
 -- stock is updated. A row left open is a sale whose stock still has to be finished.

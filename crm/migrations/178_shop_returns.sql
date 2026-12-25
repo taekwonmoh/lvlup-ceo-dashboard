@@ -34,13 +34,6 @@ create index if not exists pro_shop_returns_open_idx on pro_shop_returns (create
 comment on table pro_shop_returns is
   'Items that came back on a register sale, or were swapped. payment_ref is manual_payments.payment_ref. open: the refund or the stock is not finished. failed: no money went back and nothing moved. No card data and no contact fields.';
 
-alter table pro_shop_stock_moves drop constraint if exists pro_shop_stock_moves_reason_check;
-alter table pro_shop_stock_moves add constraint pro_shop_stock_moves_reason_check
-  check (reason in ('received', 'sold', 'damaged', 'transfer', 'adjust', 'assigned', 'returned'));
-
-comment on column manual_payments.claim_key is
-  'The idempotency key of the gateway charge. For cash or a check taken at the register, ''cash:'' and the sale number. Null for any other cash or check.';
-
 alter table pro_shop_returns enable row level security;
 
 drop policy if exists pro_shop_returns_select on pro_shop_returns;

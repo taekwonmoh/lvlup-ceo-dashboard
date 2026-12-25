@@ -97,3 +97,10 @@ alter table outbound_message_log add constraint outbound_message_log_kind_check
     'automation', 'class_reminder', 'dunning_notice', 'camp_confirmation', 'party_confirmation',
     'broadcast', 'waiver_request', 'registration_moved', 'retention_checkin', 'class_change'
   ));
+
+-- Supabase grants public tables to these two roles by default.
+do $$ begin
+  if exists (select 1 from pg_roles where rolname = 'anon') then
+    execute 'revoke all on waiver_settings, message_schedule_settings, enrollment_requests from anon, authenticated';
+  end if;
+end $$;

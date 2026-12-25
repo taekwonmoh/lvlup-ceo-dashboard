@@ -151,6 +151,8 @@ function makeMock(seed: { memberships?: Row[]; plans?: Row[]; holds?: Row[]; fre
     if (q.startsWith('update imported_billing_schedules')) return { rows: [], rowCount: 1 };
     if (q.includes('imported_billing_schedules') || q.startsWith('update members ')) return { rows: [], rowCount: 0 };
     if (q.includes('hold-billing') || q.includes('hold-window')) return { rows: [{ n: 0 }], rowCount: 1 };
+    // billing-schedule-db.test.ts covers putting the student back to active.
+    if (q.startsWith('select 1 from holds where membership_id')) return { rows: [{ '?column?': 1 }], rowCount: 1 };
     if (q.startsWith('insert into audit_log')) return { rows: [], rowCount: 1 };
     if (sql.includes('from school_settings')) return { rows: [], rowCount: 0 };
 
