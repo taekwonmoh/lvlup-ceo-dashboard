@@ -82,6 +82,7 @@ export const WRITES: WriteRoute[] = [
   ['owner', 'PATCH', '/v1/settings/waunakee/messages', {}],
   ['owner', 'POST', '/v1/settings/waunakee/plans', {}],
   ['owner', 'PATCH', `/v1/settings/waunakee/plans/${ID}`, {}],
+  ['owner', 'POST', '/v1/settings/waunakee/placements', {}],
   ['owner', 'POST', '/v1/plan-catalog/plans', school],
   ['owner', 'PATCH', `/v1/plan-catalog/plans/${ID}`, {}],
   ['owner', 'DELETE', `/v1/plan-catalog/plans/${ID}`],

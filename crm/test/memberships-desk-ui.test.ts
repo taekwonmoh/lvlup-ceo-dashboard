@@ -155,3 +155,155 @@ test('a saved change shows at once, and the buttons wait for the new list', asyn
   await desk.settle();
   assert.equal(desk.sent.length, 2);
 });
+
+/* ---- everybody in a membership ---- */
+
+const who = (id: string, name: string, over = {}) => ({ id, name, notes: [], ...over });
+const PLACED = {
+  sorts: true, members: 8, choices: [{ key: 'adp', name: 'ADP' }, { key: 'standard', name: 'Standard <b>' }],
+  cards: [
+    { key: 'standard', name: 'Standard <b>', members: 4, sale: [{ planId: 'a', members: 2, people: [who('m1', 'Ana Alder'), who('m2', '<img src=x>', { byHand: true, notes: ['Also Boxing <i>'] })] }, { planId: 'b', members: 0, people: [] }],
+      other: [{ pays: [{ cents: 15000, interval: 'monthly', words: 'a month' }], names: ['Old Rate', 'Older Rate'], members: 1, people: [who('m3', 'Cal Cedar')], planId: 'c' },
+        { pays: [{ cents: 17000, interval: 'monthly', words: 'a month' }], names: ['Loose Rate'], members: 1, people: [who('m4', 'Dee Dogwood')] }] },
+    { key: 'adp', name: 'ADP', members: 0, sale: [], other: [] },
+  ],
+  notPlaced: [
+    { key: '', name: '', members: 3, people: [who('n1', 'Eli Elm', { notes: ['No bill here'], suggestion: { category: 'adp', name: 'ADP', on: 'Jun 3, 2026', from: 'ADP Old', sure: true } }),
+      who('n2', 'Fay Fir', { suggestion: { category: 'standard', name: 'Standard <b>', on: 'Jun 3, 2024', from: 'Old Rate', sure: false } }), who('n3', 'Gus Ginkgo')] },
+    { key: 'extra', name: 'Extra', members: 1, people: [who('n4', 'Hal Hazel')] },
+  ],
+  byName: [{ name: 'Odd Name', category: 'adp', categoryName: 'ADP' }],
+};
+const placed = (over: { can?: object; placement?: object; write?: any; list?: any } = {}) => boot({
+  list: over.list || (() => ok({ locationId: 'waunakee', plans: PLANS, can: { change: true, oldPrices: true, ...over.can }, placement: { ...PLACED, ...over.placement } })),
+  write: over.write || (() => ok({ saved: true, placed: 1 })),
+});
+
+test('each membership shows its members, who pays each price, and the old prices closed under it', async () => {
+  const desk = placed();
+  await desk.settle();
+  const html = desk.html();
+  assert.match(html, /<strong>8 members<\/strong> at this school\. 4 are in a membership below, and <button[^>]*>4 are not placed yet/);
+  assert.match(html, /<h3>Standard &lt;b&gt;<\/h3><strong>4 members<\/strong>/);
+  assert.match(html, /\$200\.00<\/strong><span>every 4 weeks<\/span><details class="mem-names"><summary[^>]*>2 members pay this<\/summary>/);
+  assert.match(html, /\$1,100\.00[\s\S]*?Nobody pays this yet/);
+  assert.match(html, /<details class="set-more"><summary[^>]*>Other prices members pay \(2 prices, 2 members\)/, 'closed');
+  assert.match(html, /\$150\.00 a month<\/strong><span>1 member<\/span><span class="set-help">Old Rate, Older Rate/);
+  assert.match(html, /Placed by hand · Also Boxing &lt;i&gt;/);
+  assert.doesNotMatch(html, /<img src=x>|Boxing <i>|Standard <b>/);
+  assert.doesNotMatch(html, /Old prices still in use/);
+  assert.match(html, /Old prices nobody is on \(1\)/);
+});
+
+test('an older API without categories still gets the old list', async () => {
+  const desk = boot();
+  await desk.settle();
+  assert.match(desk.html(), /Old prices still in use \(1 price, 41 members\)/);
+  assert.doesNotMatch(desk.html(), /Not placed yet|data-act="mem-move"/);
+});
+
+test('one student is moved by hand, only after a choice, and can go back to what the name says', async () => {
+  const desk = placed();
+  await desk.settle();
+  desk.click('mem-move', { 'data-id': 'm3' });
+  assert.match(desk.html(), /<select id="set-plan-move"/);
+  assert.doesNotMatch(desk.html(), /Let the plan name decide/);
+  desk.click('mem-place');
+  assert.match(desk.html(), /Pick a membership first\./);
+  assert.equal(desk.sent.length, 0);
+  desk.type('mem-to', {}, 'adp');
+  desk.click('mem-place');
+  desk.click('mem-place');
+  await desk.settle();
+  assert.deepEqual(desk.sent, [{ path: '/v1/settings/waunakee/placements', body: { members: [{ memberId: 'm3', category: 'adp' }] } }], 'one save for two taps');
+  assert.doesNotMatch(desk.html(), /<select id="set-plan-move"/);
+  assert.match(desk.html(), /Now in ADP\. What they pay is the same\./);
+  assert.equal(desk.count('/v1/enroll/memberships'), 2, 'the list is read again');
+  desk.click('mem-move', { 'data-id': 'm2', 'data-hand': '1' });
+  assert.match(desk.html(), /Let the plan name decide/);
+  desk.type('mem-to', {}, 'auto');
+  desk.click('mem-place');
+  await desk.settle();
+  assert.deepEqual(desk.sent[1].body, { members: [{ memberId: 'm2', category: null }] });
+});
+
+test('a whole row: a real name is kept as a rule, and a row without a name is only these students', async () => {
+  const desk = placed();
+  await desk.settle();
+  for (const [row, to] of [['extra', 'standard'], ['', 'adp']]) {
+    desk.click('mem-row', { 'data-id': row });
+    desk.type('mem-to', {}, to);
+    desk.click('mem-place');
+    await desk.settle();
+  }
+  desk.click('mem-unname', { 'data-name': 'Odd Name' });
+  await desk.settle();
+  assert.deepEqual(desk.sent.map(row => row.body), [
+    { name: 'Extra', category: 'standard' }, { members: ['n1', 'n2', 'n3'].map(memberId => ({ memberId, category: 'adp' })) }, { name: 'Odd Name', category: null },
+  ]);
+});
+
+test('one press accepts only the sure suggestions, and an unsure one says to check it', async () => {
+  const desk = placed();
+  await desk.settle();
+  assert.match(desk.html(), /The latest paid tuition of 1 student says it: 1 in ADP\./);
+  assert.match(desk.html(), /Last paid tuition: Old Rate, Jun 3, 2024\. Check this one first/);
+  desk.click('mem-sure');
+  await desk.settle();
+  desk.click('mem-say', { 'data-id': 'n2', 'data-to': 'standard' });
+  await desk.settle();
+  assert.deepEqual(desk.sent.map(row => row.body), [{ suggested: true, members: [{ memberId: 'n1', category: 'adp' }] }, { members: [{ memberId: 'n2', category: 'standard' }] }]);
+});
+
+test('a refused move says why and stays open', async () => {
+  const desk = placed({ write: () => ({ status: 400, body: { error: { message: 'Pick a membership from the list.' } } }) });
+  await desk.settle();
+  desk.click('mem-move', { 'data-id': 'm3' });
+  desk.type('mem-to', {}, 'adp');
+  desk.click('mem-place');
+  await desk.settle();
+  assert.match(desk.html(), /role="alert">Pick a membership from the list\.<\/p>/);
+  assert.doesNotMatch(desk.html(), /Now in ADP/);
+});
+
+test('an opened part stays open when the page is drawn again', async () => {
+  const desk = placed();
+  await desk.settle();
+  desk.click('mem-open', { 'data-id': 'other:standard' });
+  desk.click('mem-move', { 'data-id': 'm3' });
+  assert.match(desk.html(), /<details class="set-more" open><summary data-act="mem-open" data-id="other:standard">/);
+});
+
+test('an old price can still be put up for sale, from its own row or as a new membership', async () => {
+  const desk = placed({ write: () => ok({ plan: { name: 'Old Rate' } }) });
+  await desk.settle();
+  assert.match(desk.html(), /data-act="mem-edit" data-id="c" data-cents="15000"/);
+  desk.click('mem-edit', { 'data-id': 'c' });
+  desk.click('mem-save');
+  await desk.settle();
+  assert.deepEqual(desk.sent[0], { path: '/v1/settings/waunakee/plans/c', body: { version: 'v-c', changes: { offered: true } } });
+  desk.click('mem-edit', { 'data-id': '', 'data-cents': '17000', 'data-interval': 'monthly', 'data-name': 'Loose Rate', 'data-program': 'taekwondo' });
+  desk.click('mem-save');
+  await desk.settle();
+  assert.equal(desk.sent[1].path, '/v1/settings/waunakee/plans');
+  assert.deepEqual([desk.sent[1].body.changes.name, desk.sent[1].body.changes.priceCents, desk.sent[1].body.changes.interval], ['Loose Rate', 17000, 'monthly']);
+});
+
+test('a login without money rights sees names and counts, no old prices and no way to move anybody', async () => {
+  const desk = placed({ can: { change: false, oldPrices: false }, placement: { cards: [{ key: 'standard', name: 'Standard', members: 3, sale: [{ planId: 'a', members: 2 }], people: [who('m1', 'Ana Alder'), who('m2', 'Ben Birch'), who('m3', 'Cal Cedar')] }], byName: [] } });
+  await desk.settle();
+  const html = desk.html();
+  assert.match(html, /2 members pay this/);
+  assert.match(html, /1 member pays another price\./);
+  assert.match(html, /Names \(3\)/);
+  assert.doesNotMatch(html, /data-act="mem-(move|row|sure|say|edit|unname)"|Other prices members pay|Old prices/);
+  assert.match(html, /A login with Settings and Revenue access can place them\./);
+});
+
+test('Go Ninja shows what people are on and nothing to sort', async () => {
+  const desk = placed({ placement: { sorts: false, members: 3, choices: [], cards: [{ key: 'own:after school', name: 'After School', members: 1, sale: [], other: [{ pays: [{ cents: 30000, interval: 'monthly', words: 'a month' }], names: ['After School'], members: 1, people: [who('g1', 'Ivy Ivywood')] }] }],
+    notPlaced: [{ key: '', name: '', members: 2, people: [who('g2', 'Jon Juniper'), who('g3', 'Kai Koa')] }], byName: [] } });
+  await desk.settle();
+  assert.match(desk.html(), /Go Ninja is sold by the session, so there is nothing to sort\./);
+  assert.doesNotMatch(desk.html(), /data-act="mem-(move|row|sure|say)"|Not placed yet|not placed yet/);
+});
