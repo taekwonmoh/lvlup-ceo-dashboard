@@ -73,7 +73,7 @@ test('crm/index.html is the live Staff CRM and defaults to the production API', 
   assert.match(html, /window\.CRM_LIVE_DESK = true/);
   assert.match(html, /window\.CRM_API_BASE = 'https:\/\/lvlup-crm-api-prod\.mike-moh\.workers\.dev'/);
   assert.equal(html.includes(SANDBOX), false);
-  assert.match(html, /src="\.\/ui\/staff\.js\?v=20261225-refunds"/);
+  assert.match(html, /src="\.\/ui\/staff\.js\?v=20261230-release"/);
   assert.match(html, /href="\.\/ui\/portal\.css\?v=20261228-guards"/);
   assert.match(html, /src="\.\/ui\/staff-env\.js\?v=20261225-readiness"/);
   assert.match(html, /src="\.\/ui\/live-desk-data\.js\?v=20261225-readiness"/);

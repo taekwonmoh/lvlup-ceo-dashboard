@@ -20,14 +20,14 @@ import { assertFinance, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { addDays, isGoNinjaAfterschool } from './billing.ts';
 import {
-  gatewayInvoiceNumber, loadBillingConfig, methodStillChosen, planBillingRun, scheduledCents,
+  gatewayInvoiceNumber, loadBillingConfig, merchantAccountId, methodStillChosen, planBillingRun, scheduledCents,
   type BillingPlan, type PlanLine, type RecurringConfig,
 } from './billing-plan.ts';
 import { chargeUnconfirmed } from './billing-collect.ts';
 import { reopenGivenUp } from './billing-items.ts';
 import { liveGatesOpen } from './billing-next-run.ts';
 import { lockHolds, markHoldMove, moveWithHold, setBillDate } from './billing-schedule.ts';
-import { reasonText, runText } from './billing-words.ts';
+import { reasonText, runText, STOPS_A_RUN } from './billing-words.ts';
 import { closeRescueForBill, openRescueFromDecline, type CardRescueEnv } from './card-rescue.ts';
 import { findCardPayload } from './card-guard.ts';
 import { attemptCharge, type ChargeEnv } from './charge-gate.ts';
@@ -665,7 +665,9 @@ function totalsOf(lines: RunLine[]) {
 
 export async function finishRun(pool: SqlPool, runId: string, lines: RunLine[], notes: string[]): Promise<ReturnType<typeof totalsOf> & { errorSummary: string | null }> {
   const totals = totalsOf(lines);
-  const errorSummary = notes.length ? [...new Set(notes)].slice(0, 20).join('; ').slice(0, 1000) : null;
+  // Why it stopped comes first, so a long list of small problems never cuts it off.
+  const kept = [...new Set(notes)].sort((a, b) => Number(STOPS_A_RUN.has(b.split(':')[0])) - Number(STOPS_A_RUN.has(a.split(':')[0])));
+  const errorSummary = kept.length ? kept.slice(0, 20).join('; ').slice(0, 1000) : null;
   await pool.query(
     `update recurring_billing_runs
         set planned_count = $2, charged_count = $3, declined_count = $4, skipped_count = $5, missing_profile_count = $6, error_count = $7,
@@ -866,6 +868,51 @@ export async function runDailyRecurringBilling(pool: SqlPool, env: RecurringBill
   return { id: runId, runDate: on, mode, triggeredBy: input.triggeredBy, ...totals, lines, config };
 }
 
+/** A run that left bills it was going to charge: where, why, and how many. No school means all of them. */
+export type RunStop = { locationId: string | null; text: string; notReached: number };
+
+function stopsOf(errorSummary: string | null, lines: RunLine[], sees: (locationId: string) => boolean = () => true): RunStop[] {
+  const stops = [...new Set((errorSummary || '').split('; '))].map(note => note.split(':')).filter(([code]) => STOPS_A_RUN.has(code))
+    .map(([code, merchant]) => ({ code, locationId: merchant ? LOCATION_IDS.find(id => id === merchant || merchantAccountId(id, null) === merchant) ?? merchant : null }));
+  const named = new Set(stops.map(stop => stop.locationId));
+  // One the day's limit or a changed price left has its own reason.
+  const left = lines.filter(line => line.status === 'leftover' && (!line.reason || SCHOOL_OFF.has(line.reason)) && sees(line.locationId));
+  return stops.filter(stop => stop.locationId === null || sees(stop.locationId)).map(({ code, locationId }) => ({
+    locationId, text: runText(code)!, notReached: left.filter(line => (locationId ? line.locationId === locationId : !named.has(line.locationId))).length,
+  }));
+}
+
+/** A run still going is not one that ended early. No run lasts this long. */
+const STILL_GOING_MS = 15 * 60 * 1000;
+
+/**
+ * The stops nobody has gotten past yet, for the top of the Billing run page: of the newest morning
+ * run, and of the ones started by hand since. Charging one bill by hand does not get past a stop.
+ * Another run at that school does.
+ */
+async function openStops(pool: SqlPool, actor: Actor, now: Date): Promise<Array<RunStop & { runId: string; runDate: string | null; triggeredBy: string }>> {
+  const runs = (await pool.query(
+    `select id::text as id, run_date::text as run_date, triggered_by, started_at, finished_at, error_summary, lines from recurring_billing_runs r
+      where r.mode = 'live' and r.actor_email is distinct from 'system:desk-payments' and r.run_date >= $1::date - 7 and (r.location_ids is null or r.location_ids && $2::text[])
+        and r.started_at >= coalesce((select max(c.started_at) from recurring_billing_runs c where c.mode = 'live' and c.triggered_by = 'cron'), '-infinity')
+      order by r.started_at desc`,
+    [chicagoToday(now), seesRun(actor)],
+  )).rows.map(row => ({
+    id: String(row.id), runDate: asDay(row.run_date), triggeredBy: String(row.triggered_by), errorSummary: row.error_summary as string | null, lines: (Array.isArray(row.lines) ? row.lines : []) as RunLine[],
+    gone: !row.finished_at && now.getTime() - new Date(row.started_at as string).getTime() > STILL_GOING_MS,
+  }));
+  return runs.flatMap((run, at) => {
+    const since = runs.slice(0, at);
+    const passed = (stop: RunStop) => since.some(later => {
+      const there = later.lines.filter(line => !stop.locationId || line.locationId === stop.locationId);
+      return there.length > 1 || there.some(line => line.status !== 'leftover' && run.lines.some(was => was.status === 'leftover' && was.scheduleId === line.scheduleId));
+    });
+    return stopsOf(run.gone ? 'not_finished' : run.errorSummary, run.lines, id => canSeeLocation(actor, id))
+      .filter(stop => (stop.locationId !== null || run.gone || stop.notReached > 0) && !passed(stop))
+      .map(stop => ({ ...stop, runId: run.id, runDate: run.runDate, triggeredBy: run.triggeredBy }));
+  });
+}
+
 const RUN_COLUMNS = `id, run_date::text as run_date, mode, triggered_by, planned_count, charged_count, declined_count, skipped_count, missing_profile_count, error_count,
   unconfirmed_count, leftover_count, planned_cents, charged_cents, started_at, finished_at, error_summary, actor_email, location_ids, lines`;
 
@@ -906,7 +953,7 @@ export function isDailyRecurringBillingPath(method: string, parts: string[]): bo
 
 const seesRun = (actor: Actor) => LOCATION_IDS.filter(id => canSeeLocation(actor, id));
 
-async function listRuns(pool: SqlPool, actor: Actor, search: URLSearchParams) {
+async function listRuns(pool: SqlPool, actor: Actor, search: URLSearchParams, now: Date) {
   const asked = Number(search.get('limit'));
   const limit = Number.isInteger(asked) && asked > 0 && asked <= 200 ? asked : 50;
   const config = await loadBillingConfig(pool);
@@ -914,7 +961,7 @@ async function listRuns(pool: SqlPool, actor: Actor, search: URLSearchParams) {
     `select ${RUN_COLUMNS} from recurring_billing_runs where (location_ids is null or location_ids && $1::text[]) and actor_email is distinct from 'system:desk-payments' order by run_date desc, started_at desc limit ${limit}`,
     [seesRun(actor)],
   );
-  return { status: 200, body: { config, runs: runs.rows.map(row => runView(row, actor, false)) } };
+  return { status: 200, body: { config, runs: runs.rows.map(row => runView(row, actor, false)), /** Runs that stopped early and nobody has run again since. */ stopped: await openStops(pool, actor, now) } };
 }
 
 /** Names are joined when a run is opened, never saved with it. */
@@ -958,7 +1005,7 @@ async function triggerRun(pool: SqlPool, actor: Actor, body: Record<string, unkn
     expectedCount: optionalInt(body.expectedCount),
     expectedCents: optionalInt(body.expectedCents),
   }, deps);
-  return { status: 200, body: result };
+  return { status: 200, body: { ...result, stops: stopsOf(result.errorSummary, result.lines) } };
 }
 
 export async function handleDailyRecurringBilling(ctx: {
@@ -976,7 +1023,7 @@ export async function handleDailyRecurringBilling(ctx: {
   try {
     if (ctx.parts.length === 5) return await getRun(ctx.pool, ctx.actor, ctx.parts[4]);
     if (ctx.method === 'POST') return await triggerRun(ctx.pool, ctx.actor, ctx.body, ctx.env, ctx.deps || {});
-    return await listRuns(ctx.pool, ctx.actor, ctx.search);
+    return await listRuns(ctx.pool, ctx.actor, ctx.search, ctx.deps?.now || new Date());
   } catch (err) {
     rethrowDb(err);
   }

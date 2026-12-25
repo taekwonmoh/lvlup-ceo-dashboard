@@ -262,11 +262,23 @@ test('the Today count has failed, unclear, and undecided families once each, and
   await w.card(declined.family, 'waunakee', '81999992', { expYear: 2026 });
   const list = await listFailedPayments(w.pool as any, {}, ['waunakee'], w.deps().now!);
   assert.deepEqual([list.families, list.expired.map(row => row.familyId)], [4, [old.family]]);
+  // Only one card was really tried and refused. One charge has no answer, one family has no card, and one has only an expired card.
+  assert.deepEqual([list.declinedFamilies, list.expiredFamilies], [1, 1]);
   await w.card(old.family, 'waunakee', '81999993');
   assert.equal(await count(), 3, 'a newer card is on file');
   // The Today page uses the real clock, so only who sees a number is checked here.
   assert.equal(typeof await today(desk), 'number');
   assert.equal(await today(coach), undefined);
+  const body = async (actor: any) => (await deskToday(w.pool as any, actor, new URLSearchParams('locationId='))).body as any;
+  assert.deepEqual([typeof (await body(desk)).failedDeclined, typeof (await body(desk)).failedExpired, (await body(coach)).failedDeclined], ['number', 'number', undefined]);
+});
+
+test('a bill that was never tried is not counted as a payment that did not go through', async () => {
+  const kid = await w.kid();
+  await w.gymdeskPaid(kid, '2027-01-01', 10000, { status: 'pending' });
+  await w.run();
+  const list = await listFailedPayments(w.pool as any, {}, ['waunakee'], w.deps().now!);
+  assert.deepEqual([w.charges.length, list.families, list.declinedFamilies, list.expiredFamilies], [0, 1, 0, 0]);
 });
 
 const price = (kid: Kid, body: Record<string, unknown>, actor: any = lead) => call('POST', `/v1/admin/billing/schedules/${kid.schedule}/price`, { confirm: true, reason: 'Agreed at the desk', ...body }, actor);

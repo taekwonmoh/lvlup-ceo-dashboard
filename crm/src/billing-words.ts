@@ -37,7 +37,7 @@ export const REASON_TEXT: Record<PlanReason | SchoolBlock, string> = {
   gymdesk_unclear: 'GymDesk took a payment around this date for a different amount. Check whether it was for this bill.',
   gymdesk_pending: 'GymDesk may still collect this, or already has. Look it up in GymDesk before you charge it here.',
   gymdesk_let_go: 'GymDesk no longer shows an open payment for this bill. Charge it here if it was never collected.',
-  gymdesk_gave_up: 'This bill was closed because GymDesk collected it. GymDesk now shows that the payment did not go through, so the month is owed again.',
+  gymdesk_gave_up: 'This bill was closed as collected by GymDesk. GymDesk does not show that payment as paid any more, and shows no other open one, so the month is open again. Charge it here if the family still owes it.',
   gymdesk_hold: 'The family put this student on hold while GymDesk collected the tuition, and nobody ticked that it was frozen there. Look up the next payment date in GymDesk, then charge this bill or move it to that day.',
   other_school_payment: 'A payment for about this amount was recorded at another school. Check whether it was for this bill.',
   declined: 'The payment was declined and will not be tried again by itself.',
@@ -71,12 +71,34 @@ const GYMDESK_WORD: Record<string, string> = {
   pending: 'pending', overdue: 'overdue', declined: 'declined', failed: 'failed', held: 'held', 'on hold': 'on hold', processing: 'still processing',
 };
 
-/** Why this bill waits, with what GymDesk shows for it when that is why. */
+const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+
+/** The open payments GymDesk shows for a bill, each with its own word. */
+function showsText(rows: NonNullable<PlanLine['gymdeskShows']>['rows']): string {
+  const said = rows.map(({ status, cents, on }) => {
+    const word = GYMDESK_WORD[status];
+    return `${dollars(cents)} for ${prettyDay(on)} ${word ? `as ${word}` : status ? `with the status "${status.slice(0, 40)}"` : 'with no status'}`;
+  });
+  return said.length > 1 ? `payments of ${said.slice(0, -1).join(', ')} and ${said[said.length - 1]}` : `a payment of ${said[0]}`;
+}
+
+/** GymDesk's words for a payment it has not come to yet. */
+const STILL_COMING = new Set(['pending', 'processing', 'held', 'on hold']);
+
+/** Why this bill waits, with what GymDesk shows for it. One text that says all of it. */
 export function lineReason(line: PlanLine): string {
-  const shows = line.reason === 'gymdesk_pending' ? line.gymdeskShows : null;
-  if (!shows) return reasonText(line.reason);
-  const word = GYMDESK_WORD[shows.status];
-  return `GymDesk shows a payment of $${(shows.cents / 100).toFixed(2)} for ${prettyDay(shows.on)} ${word ? `as ${word}` : shows.status ? `with the status "${shows.status.slice(0, 40)}"` : 'with no status'}. It may still collect it, or already has. Look it up in GymDesk first, so the family does not pay twice.`;
+  const rows = line.gymdeskShows?.rows || [];
+  if (line.reason === 'gymdesk_gave_up' || line.besides === 'gymdesk_gave_up') {
+    if (!rows.length) return REASON_TEXT.gymdesk_gave_up;
+    const last = rows.some(row => STILL_COMING.has(row.status)) ? 'Look it up in GymDesk first, so the family does not pay twice.' : 'Make sure GymDesk will not try again. Then charge it here.';
+    return `This bill was closed as collected by GymDesk. GymDesk now shows ${showsText(rows)}, so the month is open again. ${last}`;
+  }
+  if (!rows.length) return reasonText(line.reason);
+  return [
+    line.reason === 'gymdesk_pending' ? '' : reasonText(line.reason),
+    `GymDesk shows ${showsText(rows)}. It may still collect ${rows.length > 1 ? 'them' : 'it'}, or already has. Look ${rows.length > 1 ? 'them' : 'it'} up in GymDesk first, so the family does not pay twice.`,
+    line.besides ? REASON_TEXT[line.besides] : '',
+  ].filter(Boolean).join(' ');
 }
 
 /** A saved run can also hold these, and the card network's own words, which are shown as they are. */
@@ -93,8 +115,12 @@ const RUN_TEXT: Record<string, string> = {
   price_changed: 'The price changed while the run was working on this bill. The next run looks at it again.',
   method_changed: 'The family changed their payment method while the run was working. The next run uses the new one.',
   plan_failed: 'One family could not be read, so its bills wait for the next run.',
+  not_finished: 'It ended before it was done, and nothing says why. Look at Past runs, and look here for charges with no clear answer.',
 };
 export const runText = (code: string | null): string | null => (code ? RUN_TEXT[code] || reasonText(code) : null);
+
+/** What a run writes down when it leaves bills it was going to charge. */
+export const STOPS_A_RUN = new Set(['school_login_failed', 'too_many_declines', 'records_not_found', 'gateway_not_answering', 'out_of_time', 'turned_off', 'school_turned_off', 'not_finished']);
 
 /** A person can approve these. Everything else has to be fixed first. */
 export const CAN_APPROVE = new Set<string>([
@@ -115,7 +141,7 @@ export function chargeOffer(line: PlanLine | undefined): ChargeOffer | null {
 
 /** A bill as the screen gets it. No card network ids, and not which credits pay it. */
 export function lineView(line: PlanLine) {
-  const { method, creditUses: _uses, creditsSeen: _seen, memberIds: _members, graceDays: _grace, paidOnDay: _stored, countedSales: _counted, deskSeenCents: _kept, costsAgain: _again, deskPaidCents, ...rest } = line;
+  const { method, besides: _besides, creditUses: _uses, creditsSeen: _seen, memberIds: _members, graceDays: _grace, paidOnDay: _stored, countedSales: _counted, deskSeenCents: _kept, costsAgain: _again, deskPaidCents, ...rest } = line;
   return {
     ...rest,
     paidCents: line.kind === 'due' ? deskPaidCents : 0,

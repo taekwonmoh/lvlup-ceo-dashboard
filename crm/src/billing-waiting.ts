@@ -69,13 +69,19 @@ export function itemView(row: Record<string, any>) {
   };
 }
 
-/** What changed since the bill was put on the list. */
-function noteFor(line: PlanLine): string | null {
+/**
+ * Why the bill is on the list, and what changed since it was put there. What GymDesk shows can change
+ * every day, so for a bill that waits because of GymDesk the plan's words take the place of the saved
+ * ones. Two texts about one payment could disagree.
+ */
+function wordsFor(item: { reason: string | null }, line: PlanLine | undefined): { reasonText?: string; note: string | null } {
+  if (!line) return { note: null };
+  const now = (item.reason === 'gymdesk_pending' && !!line.reason) || (!!item.reason && line.besides === item.reason) || (item.reason === 'gymdesk_gave_up' && line.reason === item.reason);
   const parts = [
-    line.openPayments.length ? lineReason(line) : '',
+    !now && line.openPayments.length ? lineReason(line) : '',
     line.newMethod ? 'The family has a new payment method on file.' : line.noMethod ? REASON_TEXT[line.noMethod] : '',
   ];
-  return parts.filter(Boolean).join(' ') || null;
+  return { ...(now ? { reasonText: lineReason(line) } : {}), note: parts.filter(Boolean).join(' ') || null };
 }
 
 /** What a month costs now that its payment went back, when that is not what was saved with it. */
@@ -123,11 +129,9 @@ export async function billsWaiting(pool: Queryable, env: ChargeEnv, locationIds:
       const line = item.status === 'unconfirmed' ? undefined : lineOf.get(item.id);
       return {
         ...item, ...owedNow(item, line),
-        // What GymDesk shows can change after the bill was put here.
-        ...(item.reason === 'gymdesk_pending' && line?.reason ? { reasonText: lineReason(line) } : {}),
-        note: line ? noteFor(line) : null, openPayments: line?.openPayments ?? [], noMethod: line?.noMethod ?? null,
-        /** Set when GymDesk may still collect this one, so a person has to say who does. */
-        gymdeskShows: line?.reason === 'gymdesk_pending' ? line.gymdeskShows : null,
+        ...wordsFor(item, line), openPayments: line?.openPayments ?? [], noMethod: line?.noMethod ?? null,
+        /** Set when GymDesk may still collect this one, so a person has to say who does. The page sends it back with a charge. */
+        gymdeskShows: line?.gymdeskShows ?? null,
         /** Paid at the register since the bill was opened again. totalCents is still without it. */
         paidSinceCents: line?.deskPaidCents ?? 0,
         /** The total a person says yes to. Null when it cannot be charged now. */

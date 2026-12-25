@@ -23,13 +23,20 @@
     // Left out for a login without billing access. Null means it could not be counted.
     var failed = today ? today.failedPayments : undefined;
     var away = quiet(ctx);
-    if (failed) rows.push(item(esc, people(failed, 'family has a card that did not go through', 'families have a card that did not go through'), 'Open the list and call them', 'data-act="cmd-go" data-kind="page" data-tab="floor" data-hash="#failed-payments" data-floor="#failed-payments"'));
+    var list = 'data-act="cmd-go" data-kind="page" data-tab="floor" data-hash="#failed-payments" data-floor="#failed-payments"';
+    // Only a payment that was really tried is called one that did not go through. A server that does not say how many were tried gets words that fit them all.
+    var declined = Number(today && today.failedDeclined) || 0;
+    var expired = Number(today && today.failedExpired) || 0;
+    var look = failed ? failed - declined - expired : 0;
+    if (failed && declined) rows.push(item(esc, people(declined, 'family has a payment that did not go through', 'families have a payment that did not go through'), 'Open the list and call them', list));
+    if (failed && expired) rows.push(item(esc, people(expired, 'family has only expired cards', 'families have only expired cards'), 'Open the list and ask for a new card', list));
+    if (look > 0) rows.push(item(esc, people(look, 'family has a tuition payment that needs a look', 'families have a tuition payment that needs a look'), 'Open the list before you call anybody', list));
     if (ctx.leads) rows.push(item(esc, people(ctx.leads, 'new lead', 'new leads'), 'Call or book a trial', 'data-act="member-stage" data-stage="leads"'));
     if (away) rows.push(item(esc, people(away, 'student has', 'students have') + ' been away 14 days or more', 'Open Retention Radar', 'data-act="tab" data-tab="radar"'));
     var known = today && (away != null || ctx.radarError);
     return '<section class="needs-you" aria-label="What needs you"><h2>What needs you</h2>' +
       (rows.join('') || (known ? (ctx.radarError || failed === null ? '' : '<p class="quiet">Nothing is waiting.</p>') : ctx.todayError ? '<p class="quiet">This did not load.</p>' : '<p class="quiet">Loading…</p>')) +
-      (failed === null ? '<p class="quiet">Failed payments could not be counted. Open the list to check.</p>' : '') +
+      (failed === null ? '<p class="quiet">Tuition to look at could not be counted. Open Failed payments to check.</p>' : '') +
       (ctx.radarError ? '<p class="quiet">The list of quiet students did not load. Open Retention Radar to try again.</p>' : '') + '</section>';
   }
 
@@ -58,7 +65,7 @@
       (ctx.canEnroll === false ? '' : '<button type="button" class="big" data-act="open-enroll">Enroll a student</button>') + (ctx.canSell === false ? '' : '<button type="button" class="big" data-act="open-pos">Sell something</button><button type="button" class="big" data-act="mp-walkin-open">Record cash or a check</button>') +
       '<a class="big" href="' + esc(ctx.clockUrl) + '" target="_blank" rel="noopener">Clock in or out</a></div>' +
       '<div class="kpis"><div class="kpi"><span>Classes today</span><strong>' + (ctx.sessions ? ctx.classes.filter(function (cls) { return cls.status !== 'cancelled'; }).length : '—') + '</strong></div>' +
-      tile(esc, 'Checked in', today ? today.attendanceToday : null) + (failed === undefined ? '' : '<a class="kpi" href="#failed-payments"><span>Failed payments</span><strong>' + esc(failed === null ? '—' : String(failed)) + '</strong></a>') + '</div>' +
+      tile(esc, 'Checked in', today ? today.attendanceToday : null) + (failed === undefined ? '' : '<a class="kpi" href="#failed-payments"><span>Tuition to look at</span><strong>' + esc(failed === null ? '—' : String(failed)) + '</strong></a>') + '</div>' +
       needsHtml(ctx) + classesHtml(ctx) + '</section>';
   }
 

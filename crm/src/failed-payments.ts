@@ -115,10 +115,17 @@ export async function listFailedPayments(pool: SqlPool, env: RecurringBillingEnv
   const unclear = items.filter(item => item.status === 'unconfirmed');
   const listed = new Set([...payments, ...unclear].map(row => row.familyId));
   const expired = (await expiredCards(pool, locationIds, today)).filter(row => !listed.has(row.familyId));
+  // Tried, and the bank or the card said no, or the bank took the money back. Anything else on the list was never tried, or says nothing about the family's card.
+  const refused = new Set(items.filter(item => (item.status === 'declined' && item.reason !== 'payment_disputed') || (item.status === 'error' && item.firstFailedOn)).map(item => item.id));
+  const declined = new Set(payments.filter(row => row.kind === 'old' || refused.has(row.id)).map(row => row.familyId || row.id));
   return {
     payments, expired, chargingOn, unclearCount: unclear.length, charged: false,
     /** For the Today tile. A family with two failed payments, or a failed payment and an old card, counts once. */
     families: new Set([...payments.filter(row => !disputed.has(row.id)), ...unclear].map(row => row.familyId || row.id)).size + expired.length,
+    /** Of those, the ones to call: a card or bank account was really tried and said no. */
+    declinedFamilies: declined.size,
+    /** And the ones with only expired cards, before the next try. The rest wait for somebody to look. */
+    expiredFamilies: expired.length,
   };
 }
 

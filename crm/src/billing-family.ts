@@ -45,9 +45,9 @@ export function paymentsUsed(line: PlanLine | undefined, pick?: unknown): Settle
 export function partKept(line: PlanLine | undefined): SettledPart[] {
   if (!line || line.action === 'settle') return [];
   if (line.kind === 'due') return line.settledWith;
-  // An older bill has them first among its open payments. See keepPart in billing-plan.ts.
+  // An older bill has them first among the register's open payments. See keepPart in billing-plan.ts.
   let left = line.deskPaidCents;
-  return line.openPayments.flatMap(({ source, ref, cents }) => {
+  return line.openPayments.filter(payment => payment.source === 'ledger').flatMap(({ source, ref, cents }) => {
     const here = left > 0;
     left -= cents;
     return here ? [{ source, ref, cents }] : [];
