@@ -4,11 +4,9 @@
  *      rate-limiting at Cloudflare is the primary layer and is a provisioning step).
  *   2. CAPTCHA — Cloudflare Turnstile token verification. Active only when TURNSTILE_SECRET
  *      is configured; otherwise skipped (dev/sandbox), so it auto-engages at go-live.
- *   3. Email OTP — a one-time code proving the submitter controls the email, required before
- *      the public enroll WRITE creates a member + vaults a card.
  *
  * None of this charges, and the public endpoints stay gated OFF until their own flags are on.
- * Codes are stored hashed with a short TTL; no card data is ever handled here.
+ * No card data is ever handled here.
  */
 import { CrmError } from './errors.ts';
 import type { Sql } from './query.ts';
@@ -17,7 +15,6 @@ export type PublicGuardEnv = {
   TURNSTILE_SECRET?: string;
   PUBLIC_RATE_LIMIT?: string;       // max requests per window per IP+endpoint (default 12)
   PUBLIC_RATE_WINDOW_SEC?: string;  // window length in seconds (default 600)
-  OTP_TTL_SEC?: string;             // OTP lifetime (default 600)
 };
 
 function intEnv(v: string | undefined, def: number, min: number, max: number): number {
@@ -96,63 +93,4 @@ export async function assertCaptcha(env: PublicGuardEnv, token: string, remoteIp
   if (!env.TURNSTILE_SECRET) return;
   const ok = await verifyTurnstile(env, token, remoteIp, fetchImpl);
   if (!ok) throw new CrmError(403, 'captcha_failed', 'Please complete the verification and try again.');
-}
-
-// --- 3. Email OTP -----------------------------------------------------------
-
-function sixDigit(): string {
-  // 6 digits, zero-padded. Uses crypto for unpredictability.
-  const a = new Uint32Array(1);
-  (globalThis.crypto as Crypto).getRandomValues(a);
-  return String(a[0] % 1000000).padStart(6, '0');
-}
-
-async function hashCode(email: string, code: string): Promise<string> {
-  const data = new TextEncoder().encode(email.toLowerCase() + ':' + code);
-  const digest = await (globalThis.crypto as Crypto).subtle.digest('SHA-256', data);
-  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
-}
-
-/**
- * Issue an OTP for an email. Stores only the hash + a short TTL and returns the plaintext code
- * to the CALLER so the caller can deliver it by email (delivery is gated by the comms layer).
- * The code is never returned to the public client.
- */
-export async function issueOtp(pool: Sql, env: PublicGuardEnv, input: { email: string; purpose?: 'enroll' }): Promise<{ code: string; expiresAt: string }> {
-  const email = String(input.email || '').trim().toLowerCase();
-  const purpose = input.purpose || 'enroll';
-  const ttl = intEnv(env.OTP_TTL_SEC, 600, 60, 3600);
-  const code = sixDigit();
-  const codeHash = await hashCode(email, code);
-  const row = (await pool.query(
-    `insert into public_otp (purpose, email, code_hash, expires_at)
-     values ($1, $2, $3, now() + ($4 || ' seconds')::interval) returning expires_at`,
-    [purpose, email, codeHash, String(ttl)],
-  )).rows[0];
-  return { code, expiresAt: String(row?.expires_at ?? '') };
-}
-
-/**
- * Verify an OTP for an email. Throws 400 when it is wrong/expired/too many attempts. On success
- * it consumes the code (one-time). Increments attempts on a wrong guess.
- */
-export async function verifyOtp(pool: Sql, input: { email: string; code: string; purpose?: 'enroll' }): Promise<void> {
-  const email = String(input.email || '').trim().toLowerCase();
-  const purpose = input.purpose || 'enroll';
-  const code = String(input.code || '').trim();
-  if (!/^\d{6}$/.test(code)) throw new CrmError(400, 'bad_otp', 'Enter the 6-digit code we emailed you.');
-  const row = (await pool.query(
-    `select id, code_hash, expires_at, attempts, consumed_at from public_otp
-     where purpose = $1 and lower(email) = $2 and consumed_at is null and expires_at > now()
-     order by created_at desc limit 1`,
-    [purpose, email],
-  )).rows[0] as { id: string; code_hash: string; attempts: number } | undefined;
-  if (!row) throw new CrmError(400, 'otp_expired', 'That code has expired. Request a new one.');
-  if (Number(row.attempts) >= 5) throw new CrmError(400, 'otp_attempts', 'Too many attempts. Request a new code.');
-  const codeHash = await hashCode(email, code);
-  if (codeHash !== String(row.code_hash)) {
-    await pool.query(`update public_otp set attempts = attempts + 1 where id = $1`, [row.id]);
-    throw new CrmError(400, 'otp_wrong', 'That code is not right. Try again.');
-  }
-  await pool.query(`update public_otp set consumed_at = now() where id = $1`, [row.id]);
 }

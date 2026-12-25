@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { SqlPool } from '../src/query.ts';
 import { CrmError } from '../src/errors.ts';
-import { handlePublicEnrollPlans, isPublicEnrollPlansPath, handlePublicEnroll, isPublicEnrollPath, publicEnrollEnabled, enrollQuote, handlePublicEnrollOtp, isPublicEnrollOtpPath } from '../src/public-enroll.ts';
+import { handlePublicEnrollPlans, isPublicEnrollPlansPath, handlePublicEnroll, isPublicEnrollPath, publicEnrollEnabled, enrollQuote } from '../src/public-enroll.ts';
 
 function search(q: Record<string, string>) { return new URLSearchParams(q); }
 
@@ -82,8 +82,8 @@ test('enrollQuote prices monthly vs 12-month prepaid and shows the trial credit'
   assert.equal(prepaid.discountPct, 15);
 });
 
-/** Mock pool that returns one active plan and, optionally, a matching trial lead. */
-function enrollPool(opts: { noPlan?: boolean; trial?: Record<string, unknown>; otpHash?: string } = {}) {
+/** Mock pool that returns one active plan. */
+function enrollPool(opts: { noPlan?: boolean } = {}) {
   const calls: string[] = [];
   const plan = { id: 'p1', name: 'FLEX — Unlimited', program: 'taekwondo', amount_cents: 20000, interval: 'every_4_weeks' };
   const api: any = {
@@ -91,21 +91,11 @@ function enrollPool(opts: { noPlan?: boolean; trial?: Record<string, unknown>; o
     query: async (sql: string) => {
       calls.push(sql);
       if (/from plans where id/i.test(sql)) return { rows: opts.noPlan ? [] : [plan], rowCount: opts.noPlan ? 0 : 1 };
-      // A verified OTP, when the test opts in (otpHash precomputed to match the code it sends).
-      if (/from public_otp/i.test(sql)) return { rows: opts.otpHash ? [{ id: 'o1', code_hash: opts.otpHash, attempts: 0 }] : [], rowCount: opts.otpHash ? 1 : 0 };
-      if (/update public_otp/i.test(sql)) return { rows: [], rowCount: 1 };
-      if (/from leads\s+where location_id/i.test(sql)) return { rows: opts.trial ? [opts.trial] : [], rowCount: opts.trial ? 1 : 0 };
       return { rows: [], rowCount: 0 };
     },
     connect: async () => ({ query: async () => ({ rows: [], rowCount: 0 }), release() {} }),
   };
   return api as SqlPool & { calls: string[] };
-}
-
-async function otpHashFor(email: string, code: string): Promise<string> {
-  const data = new TextEncoder().encode(email.toLowerCase() + ':' + code);
-  const digest = await crypto.subtle.digest('SHA-256', data);
-  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
 test('enroll gated off: returns the quote, writes nothing, and does not look up any trial', async () => {
@@ -128,42 +118,16 @@ test('enroll validation: card payload, bad school, missing plan, bad email, unkn
   await assert.rejects(() => handlePublicEnroll({ body: { school: 'waunakee', planId: 'missing', email: 'p@e.com' }, pool: enrollPool({ noPlan: true }), env: {} }), (e: unknown) => e instanceof CrmError && e.code === 'plan_not_found');
 });
 
-test('enroll (enabled) requires a verified OTP before anything is written', async () => {
-  const p = enrollPool({ trial: undefined });
+test('enroll (enabled): a website signup saves one request and never a member', async () => {
+  const p = enrollPool();
+  const body = { school: 'waunakee', planId: 'p1', email: 'Pat@Example.com', guardianName: 'Pat Vale', childName: 'Ivy Vale', childAge: '8' };
+  const res = await handlePublicEnroll({ body, pool: p, env: { PUBLIC_ENROLL_ENABLED: '1' } });
+  assert.equal(res.status, 201);
+  assert.deepEqual({ ...(res.body as any), quote: null }, { enabled: true, persisted: true, pending: true, quote: null, charged: false });
+  assert.equal(p.calls.filter(c => /insert into enrollment_requests/i.test(c)).length, 1);
+  assert.ok(!p.calls.some(c => /insert into (members|memberships|families|guardians)|from (leads|guardians)/i.test(c)));
   await assert.rejects(
-    () => handlePublicEnroll({ body: { school: 'waunakee', planId: 'p1', email: 'pat@example.com' /* no otp */ }, pool: p, env: { PUBLIC_ENROLL_ENABLED: '1' } }),
-    (e: unknown) => e instanceof CrmError && (e.code === 'bad_otp' || e.code === 'otp_expired'),
+    () => handlePublicEnroll({ body: { ...body, childName: '' }, pool: enrollPool(), env: { PUBLIC_ENROLL_ENABLED: '1' } }),
+    (e: unknown) => e instanceof CrmError && e.code === 'bad_student',
   );
-  assert.ok(!p.calls.some(c => /from leads/i.test(c)), 'OTP must gate before the trial lookup');
-});
-
-test('enroll (enabled, OTP ok) refuses when the email has no attended trial', async () => {
-  const code = '123456';
-  const p = enrollPool({ trial: undefined, otpHash: await otpHashFor('stranger@example.com', code) });
-  await assert.rejects(
-    () => handlePublicEnroll({ body: { school: 'waunakee', planId: 'p1', email: 'stranger@example.com', otp: code }, pool: p, env: { PUBLIC_ENROLL_ENABLED: '1' } }),
-    (e: unknown) => e instanceof CrmError && e.code === 'no_trial',
-  );
-  // OTP passed, it looked up the trial, but never created a member.
-  assert.ok(p.calls.some(c => /from leads/i.test(c)));
-  assert.ok(!p.calls.some(c => /insert into members/i.test(c)));
-});
-
-test('OTP request: path helper, gated-off disabled, enabled issues (code never returned)', async () => {
-  assert.equal(isPublicEnrollOtpPath('POST', ['v1', 'public', 'enroll', 'otp']), true);
-  assert.equal(isPublicEnrollOtpPath('POST', ['v1', 'public', 'enroll', 'member']), false);
-  // Gated off: no code issued.
-  const off = enrollPool();
-  const ro = await handlePublicEnrollOtp({ body: { email: 'pat@example.com' }, pool: off, env: { PUBLIC_ENROLL_ENABLED: '0' } });
-  assert.equal((ro.body as any).disabled, true);
-  assert.ok(!off.calls.some(c => /insert into public_otp/i.test(c)));
-  // Enabled: a code is issued (stored), and the response never carries it.
-  const on = enrollPool();
-  const res = await handlePublicEnrollOtp({ body: { email: 'pat@example.com' }, pool: on, env: { PUBLIC_ENROLL_ENABLED: '1' } });
-  const body = res.body as any;
-  assert.equal(body.issued, true);
-  assert.equal(body.charged, false);
-  assert.equal(body.code, undefined);
-  assert.equal(body.otp, undefined);
-  assert.ok(on.calls.some(c => /insert into public_otp/i.test(c)));
 });

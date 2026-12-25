@@ -86,6 +86,7 @@ import { handleTimeclock, isTimeclockPath } from '../../src/timeclock.ts';
 import { handlePayroll, isPayrollPath } from '../../src/payroll.ts';
 import { handleConversionEnroll, isConversionEnrollPath } from '../../src/conversion-enroll.ts';
 import { handleFamilyEnroll, isFamilyEnrollPath } from '../../src/family-enroll.ts';
+import { handleEnrollHousehold, isEnrollHouseholdPath } from '../../src/enroll-household.ts';
 import { handleMembershipLifecycle, isMembershipLifecyclePath } from '../../src/membership-lifecycle.ts';
 import { handleHoldCancelStaff, handlePublicHoldCancel, isHoldCancelStaffPath, isPublicHoldCancelPath } from '../../src/scheduled-cancel.ts';
 import { chicagoToday } from '../../src/dates.ts';
@@ -141,7 +142,7 @@ import { handleFamilyBooking, isFamilyBookingPath } from '../../src/family-booki
 import { handlePartyRsvp, handlePartyBooking, isPartyBookingPath, isStaffPartyListPath, listStaffPartyBookings } from '../../src/parties.ts';
 import { handlePartyFlowHttp } from '../../src/party-flow-http.ts';
 import { handlePublicJoin, isPublicJoinPath } from '../../src/join-pages.ts';
-import { handlePublicEnrollPlans, isPublicEnrollPlansPath, handlePublicEnroll, isPublicEnrollPath, handlePublicEnrollOtp, isPublicEnrollOtpPath } from '../../src/public-enroll.ts';
+import { handlePublicEnrollPlans, isPublicEnrollPlansPath, handlePublicEnroll, isPublicEnrollPath } from '../../src/public-enroll.ts';
 import { handleFinanceSnapshot, handleWebsiteHandoff, isFinanceSnapshotPath, isWebsiteHandoffPath } from '../../src/website-handoff.ts';
 import { handleMemberMedia, isMemberMediaPath, isRawPhotoUpload } from '../../src/photos.ts';
 import { handleProfileEdit, isProfilePath, profileFlags } from '../../src/profile-routes.ts';
@@ -238,11 +239,10 @@ export type CrmRuntimeEnv = {
   ROSTER_FEED_TOKEN?: string;
   /** Public-endpoint hardening (public-guard): Cloudflare Turnstile secret (a SECRET, not set
    *  in wrangler) — when present, the public join/enroll POSTs require a valid CAPTCHA token.
-   *  The rate-limit + OTP knobs have safe defaults. */
+   *  The rate-limit knobs have safe defaults. */
   TURNSTILE_SECRET?: string;
   PUBLIC_RATE_LIMIT?: string;
   PUBLIC_RATE_WINDOW_SEC?: string;
-  OTP_TTL_SEC?: string;
   /** Go Ninja public camp-registration COMPLETION (camp-registration). Off ('0') ships
    *  the complete step dark: it returns {disabled:true}, writes nothing, and can never
    *  charge. Listing weeks, pricing a cart, starting a pending registration, the ICS,
@@ -1089,13 +1089,8 @@ export async function dispatchCrm(input: {
     // Public enroll WRITE for the join pages (POST /v1/public/enroll/member — namespaced so it
     // does not shadow the existing /v1/public/enroll lead endpoint). A post-trial prospect
     // picks a plan and enrolls. No auth. Gated OFF by PUBLIC_ENROLL_ENABLED (default '0') —
-    // while off it returns the quote/preview and writes nothing; when on it creates a member +
-    // membership (via the self-serve converter, tied to their own attended trial) and
-    // sandbox-vaults the card. Never charges; the live gateway is always refused.
-    // Request a one-time email code for the public enroll flow (rate-limited + CAPTCHA).
-    if (isPublicEnrollOtpPath(method, parts)) {
-      return await handlePublicEnrollOtp({ body: await readJson(), pool: pool as unknown as SqlPool, env, clientIp: input.clientIp });
-    }
+    // while off it returns the price and writes nothing; when on it saves a request that
+    // staff finish at the desk. It never creates a member, takes a card, or charges.
     if (isPublicEnrollPath(method, parts)) {
       return await handlePublicEnroll({ body: await readJson(), pool: pool as unknown as SqlPool, env, clientIp: input.clientIp });
     }
@@ -2078,6 +2073,12 @@ export async function dispatchCrm(input: {
     // shared charge gate stays the only money path and is closed by default. Checked
     // before the generic /v1/members routes and alongside the pipeline routes
     // (convert-with-plan is not a pipeline action, so the two never collide).
+    // The desk's enrollment form, and website signups waiting for staff.
+    if (isEnrollHouseholdPath(method, parts)) {
+      return await handleEnrollHousehold({
+        parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env,
+      });
+    }
     if (isConversionEnrollPath(method, parts)) {
       return await handleConversionEnroll({
         method,

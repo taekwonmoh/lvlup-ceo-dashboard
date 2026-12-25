@@ -38,6 +38,7 @@ import { chicagoToday } from './dates.ts';
 import { syncPipelineHold } from './membership-lifecycle.ts';
 import { CrmError } from './errors.ts';
 import { adsConversionsEnabled, queueAdStage, type AdsEnv } from './ads-leads.ts';
+import { copyLeadWaivers, matchHousehold, nameParts, saveStudent } from './enroll-household.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 // ===========================================================================
@@ -387,8 +388,8 @@ export async function listPipeline(
 async function loadLeadForWrite(pool: SqlPool, actor: Actor, leadId: string): Promise<LeadRow & { converted_member_id: string | null }> {
   const id = assertUuid(leadId);
   const r = await pool.query(
-    `select id, location_id, pipeline_status, guardian_name, first_name, last_name,
-            child_name, child_age, email, source, trial_on, created_at, converted_member_id
+    `select id, location_id, pipeline_status, guardian_name, guardian_first_name, guardian_last_name, first_name, last_name,
+            child_name, child_age, email, phone, source, trial_on, created_at, converted_member_id
      from leads where id = $1`,
     [id],
   );
@@ -466,53 +467,36 @@ export type ConvertibleLead = {
   last_name: string | null;
   child_name: string | null;
   guardian_name: string | null;
+  guardian_first_name?: string | null;
+  guardian_last_name?: string | null;
   email: string | null;
+  phone?: string | null;
 };
 
 /**
- * Create the family + guardian + member for a converting lead and flip the lead
- * to `converted`, inside the caller's transaction. Mirrors the forms.ts signup
- * path. This sets up NO billing and moves NO money — attaching a plan and setting
+ * Find or create the family + guardian + member for a converting lead and flip the lead
+ * to `converted`, inside the caller's transaction, through the shared household
+ * match (enroll-household.ts). This sets up NO billing and moves NO money — attaching a plan and setting
  * up (gated-off) recurring billing is conversion-enroll.ts's job. Returns the new
  * member id and its family id. The caller owns the transaction and idempotency (a
  * lead already `converted` should not reach here).
  */
-export async function insertConvertedMember(client: Sql, row: ConvertibleLead): Promise<{ memberId: string; familyId: string }> {
+export async function insertConvertedMember(client: Sql, row: ConvertibleLead): Promise<{ memberId: string; familyId: string; enrolledAt: string }> {
   const name = leadToMemberName(row);
-  const email = String(row.email || '').trim().toLowerCase();
-  // Guardian + family (mirror the forms.ts signup path). No billing is set up.
-  let guardianId: string | null = null;
-  if (email && email.includes('@')) {
-    const existing = await client.query(`select id from guardians where email = $1`, [email]);
-    guardianId = existing.rowCount
-      ? String(existing.rows[0].id)
-      : String((await client.query(
-          `insert into guardians (email, first_name, last_name) values ($1, $2, $3) returning id`,
-          [email, name.first, name.last],
-        )).rows[0].id);
-  }
-  const family = await client.query(
-    `insert into families (display_name) values ($1) returning id`,
-    [[name.first, name.last].filter(Boolean).join(' ') || name.first],
-  );
-  const familyId = String(family.rows[0].id);
-  if (guardianId) {
-    await client.query(
-      `insert into guardian_families (family_id, guardian_id, role) values ($1, $2, 'payer') on conflict do nothing`,
-      [familyId, guardianId],
-    );
-  }
-  const member = await client.query(
-    `insert into members (family_id, location_id, first_name, last_name, status, status_changed_at)
-     values ($1, $2, $3, $4, 'active', now()) returning id`,
-    [familyId, String(row.location_id), name.first, name.last],
-  );
-  const newMemberId = String(member.rows[0].id);
+  const parent = nameParts(row.guardian_name);
+  const { familyId } = await matchHousehold(client, {
+    first: String(row.guardian_first_name || '').trim() || parent.first,
+    last: String(row.guardian_last_name || '').trim() || parent.last,
+    email: String(row.email || '').trim(),
+    phone: String(row.phone || ''),
+  }, [name.first, name.last].join(' '));
+  const { memberId, enrolledAt } = await saveStudent(client, familyId, String(row.location_id), { ...name, birthDate: null });
+  await copyLeadWaivers(client, row.id, familyId, memberId, String(row.location_id));
   await client.query(
     `update leads set pipeline_status = 'converted', converted_member_id = $2 where id = $1`,
-    [row.id, newMemberId],
+    [row.id, memberId],
   );
-  return { memberId: newMemberId, familyId };
+  return { memberId, familyId, enrolledAt };
 }
 
 function leadToMemberName(row: ConvertibleLead): { first: string; last: string } {

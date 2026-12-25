@@ -1619,7 +1619,7 @@
     var body = frontDesk();
     var enrollCta = '<div class="quick-wrap"><button type="button" class="enroll-cta" data-act="new-menu" aria-expanded="' + (ui.newMenuOpen ? 'true' : 'false') + '">＋ New</button>' +
       (ui.newMenuOpen ? '<div class="quick-menu">' +
-        '<button type="button" data-act="open-enroll">🥋 Enroll or upgrade someone</button>' +
+        '<button type="button" data-act="open-enroll">🥋 ' + (liveDesk() ? 'Enroll a student' : 'Enroll or upgrade someone') + '</button>' +
         '<button type="button" data-act="open-giftcards">🎁 Issue a gift card</button>' +
         '<button type="button" data-act="mp-walkin-open">💵 Record cash or a check</button>' +
         '</div>' : '') + '</div>';
@@ -9446,6 +9446,16 @@
     if (act === 'retry-members') { ui.holdScroll = true; pullLiveMembers(); render(); return; }
     if (act === 'retry-private-lessons') { ui.holdScroll = true; pullPrivateLessons(); render(); return; }
     if (act === 'new-menu') { ui.newMenuOpen = !ui.newMenuOpen; render(); return; }
+    if (act === 'open-enroll' && liveDesk()) {
+      ui.newMenuOpen = false;
+      render();
+      window.CrmEnrollLive.open({
+        api: uiLib.api, apiBase: uiLib.apiBase, today: store.today, reload: pullLiveMembers,
+        schools: schoolOptions().filter(function (row) { return row.id !== 'all'; }),
+        openProfile: function (id) { ui.drawer = id; render(); },
+      }, schoolId());
+      return;
+    }
     if (act === 'open-enroll') { ui.newMenuOpen = false; if (window.CrmEnroll) window.CrmEnroll.openDesk({ school: schoolId() }); render(); return; }
     if (act === 'open-giftcards') { ui.newMenuOpen = false; if (window.CrmGiftCards) { if (window.CrmGiftCards.configure) window.CrmGiftCards.configure({ api: uiLib.api, live: uiLib.dataMode() === 'live' && !!uiLib.token() }); window.CrmGiftCards.openDesk(); } render(); return; }
     if (act === 'toast-off') { ui.toast = null; render(); return; }

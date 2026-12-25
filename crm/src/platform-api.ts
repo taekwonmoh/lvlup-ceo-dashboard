@@ -33,7 +33,8 @@ import { curriculumForRank, presentLesson } from './curriculum.ts';
 import { handleComms } from './comms-routes.ts';
 import { advanceReferral, attributeReferral, creditBalance, handleRolloverRoutes } from './rollover-routes.ts';
 import { referralCodeFrom } from './referral-bonus.ts';
-import { assertMinorGuardian, splitName } from './names.ts';
+import { copyLeadWaivers, matchHousehold, nameParts, saveStudent } from './enroll-household.ts';
+import { assertMinorGuardian, joinName, splitName } from './names.ts';
 import { assertPublicWriteLimits, type PublicGuardEnv } from './public-guard.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
 import { billingStart } from './billing-wave2.ts';
@@ -1397,23 +1398,21 @@ async function publicRoutes(input: {
 }
 
 async function convertLead(client: Db, lead: any, body: Record<string, any> = {}, actorEmail: string | null = null) {
-  let guardian = await client.query(`select id from guardians where email = $1`, [lead.email]);
-  if (!guardian.rowCount) {
-    guardian = await client.query(
-      `insert into guardians (email, first_name, last_name) values ($1, $2, $3) returning id`,
-      [lead.email, lead.guardian_name, lead.guardian_name],
-    );
-  }
-  const family = await client.query(`insert into families (display_name) values ($1) returning id`, [lead.child_name]);
-  await client.query(
-    `insert into guardian_families (family_id, guardian_id, role) values ($1, $2, 'payer') on conflict do nothing`,
-    [family.rows[0].id, guardian.rows[0].id],
-  );
-  const member = await client.query(
-    `insert into members (family_id, location_id, first_name, last_name, status, prospect_age)
-     values ($1, $2, $3, $4, 'trial', $5) returning id`,
-    [family.rows[0].id, lead.location_id, lead.child_name, lead.guardian_name, lead.child_age],
-  );
+  await client.query(`select 1 from leads where id = $1 for update`, [lead.id]);
+  const now = (await client.query(
+    `select l.converted_member_id, m.family_id from leads l join members m on m.id = l.converted_member_id where l.id = $1`,
+    [lead.id],
+  )).rows[0];
+  if (now) return { familyId: now.family_id, memberId: now.converted_member_id, leadId: lead.id, referral: null };
+  const parent = nameParts(lead.guardian_name);
+  const child = lead.first_name ? { first: lead.first_name, last: lead.last_name || '' } : nameParts(lead.child_name);
+  const student = { first: child.first || parent.first, last: child.last || parent.last, birthDate: null };
+  const { familyId } = await matchHousehold(client, {
+    first: lead.guardian_first_name || parent.first, last: lead.guardian_last_name || parent.last, email: lead.email || '', phone: lead.phone || '',
+  }, joinName(student.first, student.last));
+  const { memberId, enrolledAt } = await saveStudent(client, familyId, lead.location_id, student);
+  if (enrolledAt) throw new CrmError(409, 'already_member', `${student.first} already has a membership at ${enrolledAt}.`);
+  await client.query(`update members set status = 'trial', prospect_age = coalesce(prospect_age, $2) where id = $1`, [memberId, lead.child_age]);
   let plan = await client.query(`select id from plans where location_id = $1 and name = 'Trial' limit 1`, [lead.location_id]);
   if (!plan.rowCount) {
     plan = await client.query(
@@ -1425,34 +1424,22 @@ async function convertLead(client: Db, lead: any, body: Record<string, any> = {}
   const membership = await client.query(
     `insert into memberships (family_id, location_id, plan_id, status, biller, started_on, anchor_on)
      values ($1, $2, $3, 'trial', 'gymdesk', $4, $4) returning id`,
-    [family.rows[0].id, lead.location_id, plan.rows[0].id, today],
+    [familyId, lead.location_id, plan.rows[0].id, today],
   );
   await client.query(
     `insert into membership_members (membership_id, member_id) values ($1, $2)`,
-    [membership.rows[0].id, member.rows[0].id],
+    [membership.rows[0].id, memberId],
   );
-  const waivers = await client.query(`select * from lead_waivers where lead_id = $1`, [lead.id]);
-  for (const waiver of waivers.rows) {
-    await client.query(
-      `insert into waivers (family_id, member_id, location_id, waiver_version, signed_on, minor)
-       values ($1, $2, $3, $4, $5, true)`,
-      [family.rows[0].id, member.rows[0].id, lead.location_id, waiver.waiver_version, waiver.signed_on],
-    );
-    await client.query(
-      `insert into member_documents (family_id, member_id, kind, title, signed_on, minor)
-       values ($1, $2, 'waiver', $3, $4, true)`,
-      [family.rows[0].id, member.rows[0].id, waiver.waiver_version, waiver.signed_on],
-    );
-  }
+  await copyLeadWaivers(client, lead.id, familyId, memberId, lead.location_id);
   await client.query(
     `update attributions set family_id = $2, member_id = $3 where lead_id = $1`,
-    [lead.id, family.rows[0].id, member.rows[0].id],
+    [lead.id, familyId, memberId],
   );
-  await client.query(`update leads set pipeline_status = 'converted', status = 'enrolled' where id = $1`, [lead.id]);
+  await client.query(`update leads set pipeline_status = 'converted', status = 'enrolled', converted_member_id = $2 where id = $1`, [lead.id, memberId]);
   await client.query(
     `insert into ledger_entries (occurred_on, family_id, member_id, location_id, source_type, source_id, amount_cents, memo)
      values ($1, $2, $3, $4, 'membership', $5, 0, 'trial conversion')`,
-    [today, family.rows[0].id, member.rows[0].id, lead.location_id, membership.rows[0].id],
+    [today, familyId, memberId, lead.location_id, membership.rows[0].id],
   );
   const referralCode = referralCodeFrom(body);
   if (referralCode) {
@@ -1467,13 +1454,13 @@ async function convertLead(client: Db, lead: any, body: Record<string, any> = {}
   }
   const referral = await advanceReferral(client, {
     leadId: lead.id,
-    familyId: family.rows[0].id,
-    memberId: member.rows[0].id,
+    familyId,
+    memberId,
     locationId: lead.location_id,
     guardianName: lead.guardian_name || '',
     actorEmail,
   });
-  return { familyId: family.rows[0].id, memberId: member.rows[0].id, leadId: lead.id, referral };
+  return { familyId, memberId, leadId: lead.id, referral };
 }
 
 async function checkInFamily(pool: PoolLike, input: {

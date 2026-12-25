@@ -64,6 +64,8 @@ create table if not exists enrollment_requests (
   id uuid primary key default gen_random_uuid(),
   location_id text not null references locations (id),
   plan_id uuid references plans (id) on delete set null,
+  term text not null default 'monthly' check (term in ('monthly', 'prepaid_12mo')),
+  lead_id uuid references leads (id) on delete set null,
   guardian_first_name text not null,
   guardian_last_name text not null default '',
   email text not null,

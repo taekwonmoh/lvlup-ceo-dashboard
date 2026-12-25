@@ -146,10 +146,14 @@ function makeMock(seed: { leads?: Row[]; members?: Row[]; registrations?: Row[] 
       row.trial_on = params[1];
       return { rows: [], rowCount: 1 };
     }
-    if (q.startsWith('select id from guardians where email')) {
+    // --- household match and student match (enroll-household.ts) ---
+    if (q.startsWith('select pg_advisory_xact_lock') || q.startsWith('update guardians')) return { rows: [], rowCount: 0 };
+    if (q.startsWith('select g.id, lower(g.email) = $1 as by_email')) {
       const g = guardians.find(x => x.email === params[0]);
-      return { rows: g ? [{ id: g.id }] : [], rowCount: g ? 1 : 0 };
+      return { rows: g ? [{ id: g.id, by_email: true, family_id: null }] : [], rowCount: g ? 1 : 0 };
     }
+    if (q.startsWith('select m.id, l.name as school')) return { rows: [], rowCount: 0 };
+    if (q.includes('from lead_waivers')) return { rows: [], rowCount: 0 };
     if (q.startsWith('insert into guardians')) {
       const id = uuid();
       guardians.push({ id, email: params[0], first_name: params[1], last_name: params[2] });
