@@ -744,6 +744,8 @@
       ui.liveSessionsError = '';
       ui.crmToday = null;
       ui.crmTodayError = '';
+      // These are the last school's numbers too.
+      ui.crmVitals = null;
       ui.liveLeads = null;
       ui.hqLive = null;
       pullForSchool();
@@ -7467,7 +7469,10 @@
 
   function pullLiveToday() {
     if (!liveDesk() || !liveSignedIn()) { ui.crmToday = null; ui.crmTodayError = ''; return; }
+    var asked = store.schoolScope || 'all';
     uiLib.api('/v1/desk/today?' + liveScopeQuery()).then(function (res) {
+      // Another school was picked since. Its own answer is on the way.
+      if (asked !== (store.schoolScope || 'all')) return;
       if (res.ok && res.body && (res.body.source === 'crm' || res.body.live === true)) {
         ui.crmToday = res.body;
         ui.crmTodayError = '';

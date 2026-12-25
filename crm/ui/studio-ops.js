@@ -847,7 +847,8 @@
     var trialsValue = liveToday ? liveToday.trialsThisWeek : (deskLive ? null : sum(function (school) { return school.trialsThisWeek; }));
     var attendanceValue = liveToday ? liveToday.attendanceToday : (deskLive ? null : sum(function (school) { return school.attendanceToday; }));
     var noMoney = !!liveToday && liveToday.revenueCents == null;
-    var took = crm && crm.revenueCents != null ? collectedOf(crm) : null;
+    // Without today's answer for this school the tile is a dash, so nothing goes under it.
+    var took = !missingLive && crm && crm.revenueCents != null ? collectedOf(crm) : null;
     var tiles = (noMoney ? '' : tile(missingLive || (crm && crm.revenueCents == null) || revenueValue == null ? '—' : moneyText(revenueValue), revenueLabel, took ? 'Total collected ' + moneyText(took.totalCents) : '')) +
       tile(missingLive || memberValue == null ? '—' : String(memberValue), 'Active members') +
       tile(missingLive || trialsValue == null ? '—' : String(trialsValue), 'Trials this week') +

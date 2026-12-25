@@ -56,3 +56,36 @@ test('a login without Revenue sees neither number', async () => {
   assert.match(page.text(), /Active students/);
   assert.doesNotMatch(page.text(), /Total revenue|Revenue this month|Total collected/);
 });
+
+test('another school never shows the last school\'s Total collected, while it loads, if it fails, or if the old answer is late', async () => {
+  const VERONA = month('2026-12', 1000000, 5000, 20000, 0);
+  const verona = ok(today(body => { body.revenueCents = VERONA.revenueCents; body.collected = VERONA.collected; body.months = [VERONA]; }));
+  const waiting: Record<string, (reply: any) => void> = {};
+  let held = false;
+  const page = bootDesk('#today', (path, _body, _method, query) => {
+    if (path !== '/v1/desk/today') return full(path);
+    return held ? new Promise(resolve => { waiting[query?.get('locationId') || 'all'] = resolve; }) : ok(today());
+  });
+  const text = () => page.html().replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+  const pick = async (id: string) => { page.click('school', { 'data-id': id }); await page.settle(); };
+  await page.settle();
+  assert.match(text(), /Revenue this month \$75,000 Total collected \$77,315/);
+  held = true;
+  await pick('verona');
+  assert.match(text(), /Revenue this month — Active members/);
+  assert.doesNotMatch(text(), /Total collected|\$77,315/);
+  waiting.verona({ status: 500, body: null });
+  await page.settle();
+  assert.match(text(), /could not be loaded/);
+  assert.match(text(), /Revenue this month — Active members/);
+  assert.doesNotMatch(text(), /Total collected|\$77,315/);
+  // All schools is asked for and Verona is picked before that answers.
+  await pick('all');
+  await pick('verona');
+  waiting.verona(verona);
+  await page.settle();
+  waiting.all(ok(today()));
+  await page.settle();
+  assert.match(text(), /Revenue this month \$10,000 Total collected \$10,250/);
+  assert.doesNotMatch(text(), /\$77,315/);
+});
