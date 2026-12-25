@@ -38,7 +38,7 @@ import { recordGatewayPayment, recurringClaimKey, TUITION_KINDS } from './paymen
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { creditedDescription, creditedItems, newCredit, settleCredits } from './tuition-credits.ts';
 import { closeDoneBillTasks } from './payment-tasks.ts';
-import { askForSavedCard, billOf, sendDeclineNotice, sendLateDeclines, sendLateReceipts, sendTuitionReceipts } from './tuition-notices.ts';
+import { askForSavedCard, askToChargeNewCard, billOf, sendDeclineNotice, sendLateDeclines, sendLateReceipts, sendTuitionReceipts } from './tuition-notices.ts';
 
 export { liveGatesOpen } from './billing-next-run.ts';
 export {
@@ -552,13 +552,15 @@ async function followDecline(ctx: RunContext, line: PlanLine, claim: Claim, decl
 }
 
 /**
- * No saved method works for a bill this run would have charged. The family is told once when a card
- * has expired, and the desk gets one task when there is no card at all. It is looked at again each
- * morning until the bill is late, and both keep the bill's own key, so nobody hears twice.
+ * What a saved card means for a bill this run does not charge. When no method works, a family whose
+ * card has expired is told once, and the desk gets one task when there is no card at all. It is looked
+ * at again each morning until the bill is late, and both keep the bill's own key, so nobody hears
+ * twice. A bill that is late although the family has saved a new card since goes to the desk.
  */
-async function tellNoCard(ctx: RunContext, line: PlanLine): Promise<void> {
-  if (!line.needsCard) return;
+async function tellAboutCard(ctx: RunContext, line: PlanLine): Promise<void> {
   try {
+    if ((line.reason === 'late' || line.reason === 'older_period') && line.method) await askToChargeNewCard(ctx.pool, billOf(line, line.billOn));
+    if (!line.needsCard) return;
     const now = await switchesNow(ctx.pool, line.merchantLocationId);
     if (!now.on || !now.schoolOn) return;
     const { expired, addBy } = line.needsCard;
@@ -721,12 +723,12 @@ export async function executePlan(ctx: RunContext, plan: BillingPlan, locationId
         else if (line.action === 'settle') lines.push(await settleLine(ctx, line));
         else if (line.action === 'decide') {
           // First, so a run that stops here tells them the next time.
-          await tellNoCard(ctx, line);
+          await tellAboutCard(ctx, line);
           lines.push(await saveDecision(ctx, line));
         }
         else if (line.action === 'skip') lines.push(await skipLine(ctx, line));
         else if (line.action === 'no_method') {
-          await tellNoCard(ctx, line);
+          await tellAboutCard(ctx, line);
           lines.push(runLine(line, 'missing_profile'));
         }
         else if (stopped.has(school)) lines.push(runLine(line, 'leftover'));

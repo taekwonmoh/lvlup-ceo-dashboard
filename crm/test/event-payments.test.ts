@@ -143,7 +143,7 @@ test('an online receipt that did not go out is sent by the morning job, once, or
     assert.equal((await family()).body.status, 'paid');
     await morning();
     assert.equal(gateway.emails.length, 0);
-    assert.match((await tasks()).map(row => row.body).join('|'), /^\$51\.50 on [^|]*The email on file does not work\. To send the receipt, find the payment in Billing, Transactions and press Email receipt\.$/);
+    assert.match((await tasks()).map(row => row.body).join('|'), /^\$51\.50 on [^|]*The email on file does not work\. Ask the family for an email that works\. Then find the payment in Billing, Transactions, press Email receipt, and type the new email\.$/);
   } finally {
     await pool.query('delete from message_suppressions');
   }
