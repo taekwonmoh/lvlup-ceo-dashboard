@@ -21,7 +21,7 @@ import { chosenDefault, linkDefaultSql, pickPaymentWithFallback, type Queryable 
 import { importedCentsSql, importedCoversSql, importedInLedgerSql, splitCents, TUITION_KINDS } from './payments-ledger.ts';
 import { loadMerchantFee, savedMethodLabel } from './pos-method.ts';
 import { netTuitionCents } from './shadow-billing.ts';
-import { loadLots, unuse, usedCents, useLots, type CreditBill, type CreditUse, type TuitionLot } from './tuition-credits.ts';
+import { introCentsSql, loadLots, unuse, usedCents, useLots, type CreditBill, type CreditUse, type TuitionLot } from './tuition-credits.ts';
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -284,6 +284,8 @@ export type PlanLine = {
   priceCents: number;
   /** Credit taken off this bill. The price after a one-time change is tuitionCents + creditCents. */
   creditCents: number;
+  /** The part of it an earlier try took from the same-day intro credit. */
+  heldIntroCents?: number;
   /** The credits that would be used now. An earlier try of this bill already holds the rest. */
   creditUses: CreditUse[];
   /** Every credit this plan knew about, so one added later is noticed. */
@@ -683,7 +685,7 @@ function daysApart(a: string, b: string): number {
 type Draft = { line: PlanLine; row: ScheduleRow; open: boolean; item: OpenItem | null };
 
 type OpenItem = {
-  id: string; scheduleId: string; locationId: string; dueOn: string; status: string; reason: string | null; amountCents: number; creditCents: number;
+  id: string; scheduleId: string; locationId: string; dueOn: string; status: string; reason: string | null; amountCents: number; creditCents: number; introCents: number;
   attempts: number; retryOn: string | null; needsStaff: boolean; profileId: string | null;
 };
 
@@ -752,6 +754,7 @@ export async function planBillingRun(db: Queryable, input: {
   const schools = await loadSchoolBilling(db, on, input.assume);
   const items = (await db.query(
     `select i.id::text as id, i.schedule_id::text as schedule_id, i.location_id, i.bill_date::text as due_on, i.status, i.reason, i.amount_cents, i.credit_cents,
+            case when i.credit_cents > 0 then ${introCentsSql('i.schedule_id', 'i.bill_date')} else 0 end as intro_cents,
             i.attempt_count, i.retry_on::text as retry_on, i.needs_staff, i.payment_profile_id::text as profile_id
        from recurring_billing_items i
       where i.location_id = any($1::text[]) and ($2::uuid[] is null or i.schedule_id = any($2::uuid[]))
@@ -761,7 +764,7 @@ export async function planBillingRun(db: Queryable, input: {
     [input.locationIds, input.scheduleIds ?? null, input.since || on],
   )).rows.map((row): OpenItem => ({
     id: String(row.id), scheduleId: String(row.schedule_id), locationId: String(row.location_id), dueOn: String(row.due_on), status: String(row.status), reason: text(row.reason),
-    amountCents: int(row.amount_cents), creditCents: int(row.credit_cents), attempts: int(row.attempt_count), retryOn: asDay(row.retry_on), needsStaff: row.needs_staff === true, profileId: text(row.profile_id),
+    amountCents: int(row.amount_cents), creditCents: int(row.credit_cents), introCents: int(row.intro_cents), attempts: int(row.attempt_count), retryOn: asDay(row.retry_on), needsStaff: row.needs_staff === true, profileId: text(row.profile_id),
   }));
   const rows = (await db.query(
     `${SCHEDULE_SQL}
@@ -821,7 +824,7 @@ export async function planBillingRun(db: Queryable, input: {
       || (holds.get(row.membershipId || '')?.some(hold => hold.startOn <= on && (!hold.endOn || hold.endOn >= on)) ? { reason: 'on_hold' as const } : null);
     const line = lineFor(row, item.dueOn, {
       kind: 'retry', itemId: item.id, attempt: item.attempts + 1, retryOn: item.retryOn,
-      tuitionCents: item.amountCents, totalCents: item.amountCents, creditCents: item.creditCents,
+      tuitionCents: item.amountCents, totalCents: item.amountCents, creditCents: item.creditCents, heldIntroCents: item.introCents,
     });
     // The bill is still owed after a cancel or a hold. It only stops being tried by itself.
     drafts.push({ line: stop ? { ...line, action: 'decide', reason: stop.reason, until: null } : line, row, open: true, item });

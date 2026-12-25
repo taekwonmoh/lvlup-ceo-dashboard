@@ -80,6 +80,9 @@
 .en-review-row { display: flex; justify-content: space-between; gap: 10px; font-size: 13.5px; color: #3a4154; padding: 3px 0; }
 .en-review-row.off { color: #166534; }
 .en-review-row.big { border-top: 1px solid #e4ebfb; margin-top: 4px; padding-top: 8px; font-size: 15px; font-weight: 800; color: #10131c; }
+.enl-intro { margin: 6px 0; padding: 10px 12px; background: #fff; border: 1px solid #c9d4f5; border-radius: 11px; font-size: 13.5px; }
+.enl-intro-picks { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.enl-intro-picks .en-chip { min-height: 44px; }
 .en-actions { display: flex; gap: 10px; }
 .en-btn { flex: 1; border: none; border-radius: 12px; padding: 13px 14px; font-size: 14px; font-weight: 800; cursor: pointer; font-family: inherit; }
 .en-btn.primary { background: #2c4bff; color: #fff; }

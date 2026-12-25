@@ -169,3 +169,31 @@ test('a login that cannot see billing is not shown credits, and the desk does no
   assert.doesNotMatch(page.text(), /Tuition credits/);
   assert.equal(page.paths().some((path: string) => path.startsWith(CREDITS)), false);
 });
+
+test('the same-day intro credit has its own line, and one the desk took off is told apart', async () => {
+  const intro = { on: '2026-12-24', introOn: '2026-12-24', amountCents: 10000, takenBy: 'crm', locationId: 'waunakee', undone: false };
+  const crm = await open({ [CREDITS]: view({ introCredit: intro, credits: [{ ...saved, owner: 'student', dueOn: null, amountCents: 10000, remainingCents: 10000, kind: 'promo', note: 'Same-day intro credit' }], payments: [pay('2027-01-05', { creditCents: 14100, introCents: 10000, totalCents: 9800 }), pay('2027-02-05')] }) });
+  assert.match(crm.text(), /Normal price \$239\.00 Same-day intro credit −\$100\.00 Credit −\$41\.00 Will be charged \$98\.00/);
+  assert.match(crm.text(), /Lane’s payments \$100\.00 Not used yet · Same-day intro credit .* Cancel this credit/);
+  assert.doesNotMatch(crm.text(), /Taken off at the desk/);
+  const only = await open({ [CREDITS]: view({ introCredit: intro, payments: [pay('2027-01-05', { creditCents: 10000, introCents: 10000, totalCents: 13900 })] }) });
+  assert.doesNotMatch(only.text(), / Credit −/);
+
+  const desk = await open({ [CREDITS]: view({ introCredit: { ...intro, takenBy: 'desk' } }), ['POST ' + CREDITS]: { added: false, charged: false, lowered: [], laterCents: 5000 } });
+  assert.match(desk.text(), /Same-day intro credit \$100\.00 Dec 24, 2026 · Taken off at the desk or in GymDesk, not here\./);
+  desk.click('uc-add', { 'data-member': MEMBER });
+  desk.fields['uc-amount'] = '50';
+  desk.fields['uc-reason'] = 'Extra';
+  desk.click('uc-next');
+  await desk.settle();
+  assert.match(desk.text(), /Add a \$50\.00 credit\? Lane already had the \$100\.00 same-day intro credit\./);
+});
+
+test('the profile asks the desk for the same amount the enrollment did', async () => {
+  const payments = [pay('2027-01-05', { creditCents: 10000, introCents: 10000, feeCents: 417, totalCents: 14317 })];
+  const text = (await due({ deskCollects: true, gymdeskCollects: false, paidAtDesk: false }, { payments, deskCollects: ['waunakee'] })).text();
+  assert.match(text, /Normal price \$239\.00 Same-day intro credit −\$100\.00 Take at the desk \$139\.00 Nobody collects this by itself yet\. Take it at the desk\. /);
+  assert.doesNotMatch(text, /not used on a payment|Will be charged/);
+  const covered = (await due({ deskCollects: true, gymdeskCollects: false, paidAtDesk: false }, { payments: [pay('2027-01-05', { creditCents: 23900, introCents: 10000, totalCents: 0 })], deskCollects: ['waunakee'] })).text();
+  assert.match(covered, /Nothing to take \$0\.00 Nobody collects this by itself yet\. (?!Take it)/);
+});

@@ -31,7 +31,11 @@ let desk = '';
 let manager = '';
 let coach = '';
 
-before(async () => { w = await makeWorld('crm_membership_offers_test'); });
+before(async () => {
+  w = await makeWorld('crm_membership_offers_test');
+  // With the same-day intro credit off, enrolling is as it always was. intro-credit-db.test.ts turns it on.
+  await w.pool.query('update intro_credit_settings set is_on = false');
+});
 after(async () => { await w.pool.end(); });
 beforeEach(async () => {
   await w.reset();

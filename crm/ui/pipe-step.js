@@ -15,6 +15,9 @@
 
   /** What the server answered, in words. A date is said only when it sent one. */
   function doneText(tx, body) {
+    return stepText(tx, body) + (tx === 'cancel' && body.introCreditDeskCents ? ' The same-day intro credit was canceled too. If $' + (body.introCreditDeskCents / 100).toFixed(2) + ' was set up in GymDesk, take it out there.' : '');
+  }
+  function stepText(tx, body) {
     if (tx === 'cancel' && body.scheduled === true) {
       return 'Set to end ' + longDay(body.canceledOn) + '. ' + (body.status === 'active' ? 'They stay active and are billed until then.' : 'Nothing else changes until then.');
     }

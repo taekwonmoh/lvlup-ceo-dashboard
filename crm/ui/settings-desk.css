@@ -94,3 +94,7 @@
 @media (max-width: 560px) { .set-desk .fcs-checks li { grid-template-columns: minmax(0, 1fr); } .set-desk .fcs-checks li > .big { justify-self: start; } }
 .set-desk .set-head h3 { margin: 0; }
 .set-desk .set-body .badge:not(.ok):not(.bad) { background: var(--accent-soft); }
+.mem-desk .mem-intro h4 { margin: 18px 0 6px; font-size: .95rem; }
+.mem-desk .mem-given { width: 100%; max-width: 460px; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.mem-desk .mem-given th, .mem-desk .mem-given td { padding: 8px 8px 8px 0; border-bottom: 1px solid var(--line); text-align: left; }
+.mem-desk .mem-given th:last-child, .mem-desk .mem-given td:last-child { padding-right: 0; text-align: right; }

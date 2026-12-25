@@ -10,6 +10,7 @@
 import { addDays, type Cadence } from './billing.ts';
 import { advanceBillDate, cadenceOf, dateAfterHold, dueDateOf, holdOn, loadHolds, longPriceSql, merchantAccountId } from './billing-plan.ts';
 import { asDay } from './dates.ts';
+import { dropIntroCredit } from './intro-credit.ts';
 import type { Sql } from './query.ts';
 import { moveChosenCredit } from './tuition-credits.ts';
 
@@ -230,8 +231,9 @@ export async function changeBillingPlan(client: Sql, input: {
 /**
  * End a membership today: stop its billing, close its holds and any scheduled cancellation.
  * A declined or unclear bill from before stays on the staff list, but is not tried again.
+ * A same-day intro credit that was not used ends too. deskCents is what staff may have set up in GymDesk.
  */
-export async function endMembership(client: Sql, input: { membershipId: string; endsOn: string; today: string }): Promise<void> {
+export async function endMembership(client: Sql, input: { membershipId: string; endsOn: string; today: string; by?: string }): Promise<{ deskCents: number }> {
   await client.query(
     `update memberships set status = 'cancelled', next_bill_on = null, ends_on = least(ends_on, $2::date) where id = $1`,
     [input.membershipId, input.endsOn],
@@ -256,6 +258,7 @@ export async function endMembership(client: Sql, input: { membershipId: string; 
       where membership_id = $1 and status = 'declined' and not needs_staff`,
     [input.membershipId],
   );
+  return dropIntroCredit(client, { membershipId: input.membershipId, endsOn: input.endsOn, by: input.by || 'system' });
 }
 
 /**

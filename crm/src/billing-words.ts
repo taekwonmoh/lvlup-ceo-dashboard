@@ -87,7 +87,7 @@ export function chargeOffer(line: PlanLine | undefined): ChargeOffer | null {
 
 /** A bill as the screen gets it. No card network ids, and not which credits pay it. */
 export function lineView(line: PlanLine) {
-  const { method, creditUses: _uses, creditsSeen: _seen, memberIds: _members, graceDays: _grace, ...rest } = line;
+  const { method, creditUses: _uses, heldIntroCents: _held, creditsSeen: _seen, memberIds: _members, graceDays: _grace, ...rest } = line;
   return {
     ...rest,
     method: method ? { label: method.label, type: method.type, expires: method.expires, isDefault: method.isDefault } : null,
