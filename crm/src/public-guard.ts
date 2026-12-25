@@ -32,10 +32,10 @@ function intEnv(v: string | undefined, def: number, min: number, max: number): n
  * otherwise records this request. A blank IP (unknown) is not limited here — the edge layer
  * covers that case. Opportunistically prunes old rows for the bucket.
  */
-export async function assertRateLimit(pool: Sql, env: PublicGuardEnv, input: { ip: string; endpoint: string }): Promise<void> {
+export async function assertRateLimit(pool: Sql, env: PublicGuardEnv, input: { ip: string; endpoint: string; limit?: number }): Promise<void> {
   const ip = String(input.ip || '').trim();
   if (!ip) return; // unknown IP — leave it to the edge layer; never key the whole world into one bucket
-  const limit = intEnv(env.PUBLIC_RATE_LIMIT, 12, 1, 10000);
+  const limit = input.limit ?? intEnv(env.PUBLIC_RATE_LIMIT, 12, 1, 10000);
   const windowSec = intEnv(env.PUBLIC_RATE_WINDOW_SEC, 600, 10, 86400);
   const bucket = input.endpoint + '|' + ip.slice(0, 120);
   try {
@@ -52,6 +52,17 @@ export async function assertRateLimit(pool: Sql, env: PublicGuardEnv, input: { i
     // A rate-limit storage error must not open the gate on a public money path: fail closed.
     throw new CrmError(503, 'rate_check_failed', 'Please try again in a moment.');
   }
+}
+
+/**
+ * Limits for public writes that reach the Worker through the website's own proxy, where the
+ * caller's IP is the proxy's. Keyed on the email typed in, then on what is being filled up
+ * (a class, a party slot, a school's lead list).
+ */
+export async function assertPublicWriteLimits(pool: Sql, env: PublicGuardEnv, input: { endpoint: string; email: unknown; target: string; perTarget: number }): Promise<void> {
+  const email = String(input.email || '').trim().toLowerCase();
+  if (email) await assertRateLimit(pool, env, { ip: email, endpoint: input.endpoint + ':email' });
+  await assertRateLimit(pool, env, { ip: input.target, endpoint: input.endpoint + ':target', limit: input.perTarget });
 }
 
 // --- 2. Turnstile CAPTCHA ---------------------------------------------------

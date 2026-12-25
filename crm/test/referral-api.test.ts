@@ -139,7 +139,7 @@ test('ref on the trial and enroll forms attributes a code and blocks self and du
     sessionId: session,
     guardianName: 'Parker Sample',
     email: 'parker.sample@example.test',
-    childName: 'Rowan Sample',
+    childName: 'Robin Sample',
     childAge: '8',
   });
   assert.equal(again.status, 409);

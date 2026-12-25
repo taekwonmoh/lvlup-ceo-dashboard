@@ -158,7 +158,7 @@ import { handleEmailInbound, isEmailInboundPath, type SvixHeaders } from '../../
 import { handleTwilioInbound, isTwilioInboundPath } from '../../src/sms-inbound.ts';
 import { handleUnsubscribe, isUnsubscribePath } from '../../src/unsubscribe.ts';
 import type { SqlPool } from '../../src/query.ts';
-import { clientMessage } from './redact.ts';
+import { clientMessage, redactText } from './redact.ts';
 
 export type DispatchResult = { status: number; body: unknown; text?: string; contentType?: string; bytes?: Uint8Array };
 
@@ -693,12 +693,22 @@ export async function dispatchCrm(input: {
     }
     const raw = err instanceof Error ? err.message : 'error';
     const message = clientMessage(raw, secrets, redact);
-    const status = /unknown code|does not apply|cannot be combined|used up|expired|not active|current members|new customers/i.test(message) ? 422 : 500;
-    if (status === 500) {
-      if (redact) console.error(JSON.stringify({ code: 'error', message }));
-      else console.error(err);
+    // Database errors carry a five-character code. Their text names tables and columns, so
+    // it goes to the log and never to the screen.
+    const pg = String((err as { code?: unknown } | null)?.code || '');
+    const fromDatabase = /^[0-9A-Z]{5}$/.test(pg);
+    if (!fromDatabase && /unknown code|does not apply|cannot be combined|used up|expired|not active|current members|new customers/i.test(message)) {
+      return { status: 422, body: { error: { code: 'invalid_code', message } } };
     }
-    return { status, body: { error: { code: status === 422 ? 'invalid_code' : 'error', message } } };
+    if (redact) console.error(JSON.stringify({ code: 'error', message: redactText(raw, secrets) }));
+    else console.error(err);
+    if (['22P02', '22007', '22008'].includes(pg)) {
+      return { status: 400, body: { error: { code: 'bad_request', message: 'Check the link and try again.' } } };
+    }
+    if (pg === '23503') {
+      return { status: 409, body: { error: { code: 'conflict', message: 'Something this depends on is missing or still in use. Refresh and try again.' } } };
+    }
+    return { status: 500, body: { error: { code: 'error', message: 'Something went wrong. Try again.' } } };
   };
 
   try {

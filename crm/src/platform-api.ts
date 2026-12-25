@@ -3,7 +3,7 @@
  * Public guest routes do not require a token and do not collect phone numbers.
  */
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import type { Actor } from './auth.ts';
+import { assertAdmin, type Actor } from './auth.ts';
 import { canApproveHolds, platformRoleOf } from './scope.ts';
 import { CrmError } from './errors.ts';
 import { adsConversionsEnabled, captureWebsiteAttribution, hasAdClick, queueAdStage, saveWebsiteAttribution } from './ads-leads.ts';
@@ -33,25 +33,18 @@ import { handleComms } from './comms-routes.ts';
 import { advanceReferral, attributeReferral, creditBalance, handleRolloverRoutes } from './rollover-routes.ts';
 import { referralCodeFrom } from './referral-bonus.ts';
 import { assertMinorGuardian, splitName } from './names.ts';
+import { assertPublicWriteLimits, type PublicGuardEnv } from './public-guard.ts';
+import { sessionSeatCapacity } from './eligibility.ts';
 import { billingStart } from './billing-wave2.ts';
 import {
   activeKioskSession,
-  consumeSessionCredit,
   familyHasLocationAccess,
   noteFirstCheckin,
-  promoteEarliestWaitlist,
 } from './schedule-booking.ts';
 import { bookMembersIntoClass, cancelMemberBooking } from './class-booking.ts';
 import type { WaiverEnforcementEnv } from './waiver-enforcement.ts';
 import { canOverrideRegistrationBlock, getRegistrationEligibility } from './registration-eligibility.ts';
-import { assertFamilyHomeSchoolClass } from './home-school.ts';
-import { assertUuid } from './query.ts';
-import {
-  assertBookingWindow,
-  assertCancelWindow,
-  loadSchoolBookingSettings,
-  sessionWindowFromRow,
-} from './booking-settings.ts';
+import { assertUuid, type SqlPool } from './query.ts';
 
 export type Db = {
   query: (sql: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount: number | null }>;
@@ -390,7 +383,7 @@ export async function handlePlatform(input: {
   }
 
   if (method === 'POST' && parts[1] === 'imports' && parts[2] === 'gymdesk-staging') {
-    if (role === 'family' || role === 'coach') throw new CrmError(403, 'forbidden', 'Staff only.');
+    assertAdmin(actor);
     if (!input.loadStaging) throw new CrmError(403, 'import_local_only', 'Staging import reads fixture files from the job.');
     const fx = await input.loadStaging();
     const parsed = parseStagingImport(fx.membersCsv);
@@ -1129,6 +1122,7 @@ async function publicRoutes(input: {
   env?: PlatformEnv;
 }): Promise<{ status: number; body: unknown }> {
   const { method, parts, search, pool } = input;
+  const guardEnv = (input.env || {}) as PublicGuardEnv;
   const body = (input.body || {}) as Record<string, any>;
   if (method === 'GET' && parts[2] === 'goninja' && parts[3] === 'packages') {
     const locationId = search.get('locationId') || '';
@@ -1151,9 +1145,13 @@ async function publicRoutes(input: {
   }
   if (method === 'POST' && parts[2] === 'goninja' && parts[3] === 'bookings' && !parts[4]) {
     const accessKey = randomUUID();
+    assertUuid(String(body.slotId || ''));
+    assertUuid(String(body.packageId || ''));
+    if (!String(body.hostName || '').trim() || !String(body.hostEmail || '').includes('@')) throw new CrmError(400, 'bad_booking', 'A name and email are required.');
+    await assertPublicWriteLimits(pool as unknown as SqlPool, guardEnv, { endpoint: 'party_booking', email: body.hostEmail, target: 'all', perTarget: 20 });
     try {
       const saved = await withTx(pool, async client => {
-        const slot = await client.query(`select id, location_id from party_slots where id = $1 and status = 'open' for update`, [body.slotId]);
+        const slot = await client.query(`select id, location_id from party_slots where id = $1 and status = 'open' and starts_at > now() for update`, [body.slotId]);
         if (!slot.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
         const taken = await client.query(`select 1 from party_bookings where slot_id = $1 and status not in ('cancelled', 'canceled')`, [body.slotId]);
         if (taken.rowCount) throw new CrmError(409, 'slot_taken', 'That party time is already booked.');
@@ -1219,12 +1217,17 @@ async function publicRoutes(input: {
   }
   if (method === 'POST' && parts[2] === 'trials') {
     const age = Number(String(body.childAge).replace(/[^0-9].*$/, ''));
+    const sessionId = assertUuid(String(body.sessionId || ''));
+    const email = String(body.email || '').trim().toLowerCase();
+    if (!String(body.guardianName || '').trim() || !String(body.childName || '').trim()) throw new CrmError(400, 'bad_lead', 'Guardian and child names are required.');
+    if (!email.includes('@') || email.includes(' ')) throw new CrmError(400, 'bad_email', 'An email is required.');
     const session = await pool.query(
-      `select id, location_id, age_min, age_max, capacity from class_sessions where id = $1 and trial_open`,
-      [body.sessionId],
+      `select id, location_id, age_min, age_max from class_sessions where id = $1 and trial_open`,
+      [sessionId],
     );
     if (!session.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
     const row = session.rows[0];
+    await assertPublicWriteLimits(pool as unknown as SqlPool, guardEnv, { endpoint: 'trial', email, target: sessionId, perTarget: 30 });
     if ((row.age_min != null && age < row.age_min) || (row.age_max != null && age > row.age_max)) {
       throw new CrmError(422, 'age', 'That class is for a different age group.');
     }
@@ -1244,6 +1247,24 @@ async function publicRoutes(input: {
     }
     const attribution = captureWebsiteAttribution(body);
     const saved = await withTx(pool, async client => {
+      const open = (await client.query(
+        `select status, starts_at, capacity from class_sessions where id = $1 and trial_open for update`,
+        [sessionId],
+      )).rows[0];
+      if (!open || open.status !== 'scheduled' || new Date(open.starts_at) <= new Date()) {
+        throw new CrmError(409, 'session_closed', 'That class is no longer open. Choose another time.');
+      }
+      const seats = (await client.query(
+        `select count(*)::int as taken,
+                count(*) filter (where lower(l.email) = $2 and lower(l.child_name) = lower($3))::int as mine
+           from bookings b left join leads l on l.id = b.lead_id
+          where b.session_id = $1 and b.status = 'booked'`,
+        [sessionId, email, String(body.childName).trim()],
+      )).rows[0];
+      if (Number(seats.mine)) throw new CrmError(409, 'already_booked', 'That child already has a spot in this class.');
+      if (Number(seats.taken) >= sessionSeatCapacity(Number(open.capacity))) {
+        throw new CrmError(409, 'full', 'That class is full. Choose another time.');
+      }
       const lead = await client.query(
         `insert into leads
            (location_id, guardian_name, email, child_name, child_age, source, status, pipeline_status, utm,
@@ -1332,6 +1353,7 @@ async function publicRoutes(input: {
     const childName = String(body.childName || '').trim();
     if (!guardianName || !childName) throw new CrmError(400, 'bad_lead', 'Guardian and child names are required.');
     if (!email.includes('@') || email.includes(' ')) throw new CrmError(400, 'bad_email', 'An email is required.');
+    await assertPublicWriteLimits(pool as unknown as SqlPool, guardEnv, { endpoint: 'enroll_lead', email, target: locationId, perTarget: 60 });
     const attribution = captureWebsiteAttribution(body);
     const saved = await withTx(pool, async client => {
       const lead = await client.query(
