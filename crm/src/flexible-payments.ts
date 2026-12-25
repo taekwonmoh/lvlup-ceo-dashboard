@@ -28,7 +28,7 @@ import { assertUuid, rethrowDb, type Sql } from './query.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { findCardPayload } from './card-guard.ts';
 import { chicagoToday } from './dates.ts';
-import { matchPlanPayments } from './plan-payments.ts';
+import { canTakePlanPayments, matchPlanPayments } from './plan-payments.ts';
 import { isLocationId } from './automations.ts';
 import { merchantAccountFor } from './billing.ts';
 import { savedMethodLabel } from './pos-method.ts';
@@ -396,7 +396,7 @@ export async function handleInstallmentPlans(input: {
       plans = (await pool.query(
         `select p.id, p.total_cents, p.note, p.status, p.created_at,
                 coalesce(json_agg(json_build_object('id', i.id, 'seq', i.seq, 'dueDate', i.due_date, 'amountCents', i.amount_cents, 'status', i.status,
-                         'paidOn', i.paid_on, 'returned', exists (select 1 from manual_payments b where b.refund_of = i.payment_ref)) order by i.seq)
+                         'paidOn', i.paid_on, 'closedByHand', i.status <> 'scheduled' and i.payment_ref is null, 'returned', exists (select 1 from manual_payments b where b.refund_of = i.payment_ref)) order by i.seq)
                          filter (where i.id is not null), '[]') as payments
            from installment_plans p left join installment_payments i on i.plan_id = p.id
           where p.member_id = $1 group by p.id order by p.created_at desc limit 50`,
@@ -407,7 +407,7 @@ export async function handleInstallmentPlans(input: {
       status: 200,
       body: {
         plans: plans.map(p => ({ id: String(p.id), totalCents: Number(p.total_cents), note: p.note || null, status: p.status, createdAt: p.created_at, payments: p.payments || [] })),
-        enabled, charged: false as const,
+        canTake: canTakePlanPayments(input.actor), enabled, charged: false as const,
       },
     };
   }

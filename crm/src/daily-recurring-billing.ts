@@ -359,29 +359,45 @@ export async function chargeLine(ctx: RunContext, line: PlanLine): Promise<RunLi
     await finishCharged(ctx, line, claim, transactionId);
     return runLine(line, 'charged', { ...done, transactionId });
   }
+  // A notice from Authorize.net can confirm the charge while this run still waits for the answer.
+  const confirmed = async (saved: Finished): Promise<RunLine | null> => {
+    if (saved.done) return null;
+    await finishCharged(ctx, line, claim, saved.transactionId);
+    return runLine(line, 'charged', { ...done, transactionId: saved.transactionId });
+  };
   const outcome = chargeOutcome(failure);
   const reason = (failure instanceof Error ? failure.message : 'No answer').replace(/\d{13,19}/g, '[redacted]').slice(0, 500);
   const code = failure instanceof CrmError ? String(failure.details?.gatewayCode ?? failure.code) : null;
   if (outcome === 'unconfirmed') {
-    await finishItem(ctx.pool, line, claim.itemId, { status: 'unconfirmed', needsStaff: true, reason });
-    return runLine(line, 'unconfirmed', { ...done, reason });
+    return await confirmed(await finishItem(ctx.pool, line, claim.itemId, { status: 'unconfirmed', needsStaff: true, reason }))
+      ?? runLine(line, 'unconfirmed', { ...done, reason });
   }
   const firstFailedOn = claim.firstFailedOn || ctx.on;
   if (outcome === 'setup') {
-    await finishItem(ctx.pool, line, claim.itemId, { status: 'error', needsStaff: true, reason, code, firstFailedOn });
-    return runLine(line, 'error', { ...done, reason });
+    return await confirmed(await finishItem(ctx.pool, line, claim.itemId, { status: 'error', needsStaff: true, reason, code, firstFailedOn }))
+      ?? runLine(line, 'error', { ...done, reason });
   }
   const retryOn = claim.attempt >= 9 ? null : ctx.config.retryDays.map(days => addDays(firstFailedOn, days)).find(day => day > ctx.on) ?? null;
-  await finishItem(ctx.pool, line, claim.itemId, { status: 'declined', needsStaff: !retryOn, retryOn, reason, code, firstFailedOn, retries: claim.attempt - 1 });
+  const paid = await confirmed(await finishItem(ctx.pool, line, claim.itemId, {
+    status: 'declined', needsStaff: !retryOn, retryOn, reason, code, firstFailedOn, retries: claim.attempt - 1,
+  }));
+  if (paid) return paid;
   await followDecline(ctx, line, claim, { reason, retryOn, firstFailedOn });
   return runLine(line, 'declined', { ...done, reason, retryOn });
 }
 
-/** Save what the gateway said. A failure here leaves the claim, which the next run reports as unconfirmed. */
+type Finished = { done: true } | { done: false; transactionId: string | null };
+
+/**
+ * Save what the gateway said. A bill that is already marked charged is left alone and its
+ * transaction comes back. A failure here leaves the claim, which the next run reports as unconfirmed.
+ */
 export async function finishItem(pool: SqlPool, line: PlanLine, itemId: string, row: {
   status: 'declined' | 'error' | 'unconfirmed'; needsStaff: boolean; retryOn?: string | null; reason: string; code?: string | null; firstFailedOn?: string | null; retries?: number;
-}): Promise<void> {
-  await withTx(pool, async client => {
+}): Promise<Finished> {
+  return withTx(pool, async (client): Promise<Finished> => {
+    const item = (await client.query(`select status, gateway_transaction_id from recurring_billing_items where id = $1 for update`, [itemId])).rows[0];
+    if (item?.status === 'charged') return { done: false, transactionId: item.gateway_transaction_id == null ? null : String(item.gateway_transaction_id) };
     await client.query(
       `update recurring_billing_items
           set status = $2, needs_staff = $3, retry_on = $4::date, reason = $5, first_failed_on = coalesce(first_failed_on, $6::date), updated_at = now()
@@ -400,6 +416,7 @@ export async function finishItem(pool: SqlPool, line: PlanLine, itemId: string, 
         code: row.code, firstFailedOn: row.firstFailedOn, retries: row.retries,
       });
     }
+    return { done: true };
   });
 }
 
@@ -433,13 +450,17 @@ export async function finishCharged(ctx: RunContext, line: PlanLine, claim: { it
   });
   try {
     await withTx(pool, async client => {
+      const before = (await client.query(`select status from recurring_billing_items where id = $1 for update`, [claim.itemId])).rows[0];
       await client.query(
         `update recurring_billing_items
             set status = 'charged', gateway_transaction_id = coalesce($2, gateway_transaction_id), needs_staff = false, retry_on = null, reason = null, updated_at = now()
           where id = $1`,
         [claim.itemId, transactionId],
       );
-      await saveLedger(client, line, { status: 'charged', amountCents: line.totalCents, feeCents: line.feeCents, transactionId, retries: claim.attempt - 1 });
+      // A notice from Authorize.net may have closed the bill first, and its ledger row with it.
+      if (before?.status !== 'charged') {
+        await saveLedger(client, line, { status: 'charged', amountCents: line.totalCents, feeCents: line.feeCents, transactionId, retries: claim.attempt - 1 });
+      }
       await closeRescueForBill(client, { itemId: claim.itemId, locationId: line.locationId, invoiceNumber: line.invoiceNumber }, 'The card went through.');
     });
   } catch (err) {

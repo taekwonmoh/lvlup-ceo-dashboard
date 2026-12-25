@@ -1,7 +1,7 @@
 /**
  * The morning job, in order: plan changes whose day came, cancellations whose day came,
  * holds that ended, tuition, then payments and refunds that went through but were not saved,
- * and payments the bank took back.
+ * payments the bank took back, and Pro Shop stock for paid sales and returns left half done.
  *
  * Each step runs on its own. A step that fails is logged and does not stop the next one,
  * because billing checks every member again before it charges. job_runs keeps one row per
@@ -18,7 +18,9 @@ import { sweepUnrecordedRefunds } from './money-back.ts';
 import { checkReturnsForSchools } from './payment-returns.ts';
 import { sweepUnrecordedPayments } from './payments-ledger.ts';
 import { withTx, type SqlPool } from './query.ts';
+import { settleReturns } from './sale-returns.ts';
 import { runDueCancellations } from './scheduled-cancel.ts';
+import { finishPaidSales } from './shop-sales.ts';
 
 /** Written to the audit log in place of a person. */
 export const SYSTEM_ACTOR = 'system:daily-jobs';
@@ -112,6 +114,11 @@ export async function runDailyJobs(pool: SqlPool, env: RecurringBillingEnv, deps
     { job: 'returns_check', run: async () => {
       const out = await checkReturnsForSchools(pool, env, { now, deps: { fetch: deps.fetch } });
       return { partial: out.schools.some(school => school.problem), detail: { ...out } };
+    } },
+    // Stock only. It never charges, refunds, or sends anything.
+    { job: 'shop_stock', run: async () => {
+      const sales = await finishPaidSales(pool);
+      return { partial: sales.finished < sales.found, detail: { ...sales, returns: await settleReturns(pool) } };
     } },
   ];
   const out: JobResult[] = [];

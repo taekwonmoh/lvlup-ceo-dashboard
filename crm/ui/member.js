@@ -291,7 +291,6 @@
     connect: false,
     toast: null,
     cart: [],
-    shopPromo: '',
     contentLib: null,       // live rank-gated content items
     contentLibLoaded: false,
     practice: null,         // GET /v1/members/:id/resources
@@ -370,6 +369,8 @@
 
   function ordersFor(who) {
     return store.orders.filter(function (order) {
+      // Signed in for real, only orders the school saved. Not ones left on this device.
+      if (shopAtDesk() && !/^[0-9a-f-]{36}$/i.test(order.id)) return false;
       if (who.role === 'parent') return true;
       return order.personId === who.id;
     });
@@ -426,7 +427,7 @@
     return fit[0] ? fit[0].date : store.today;
   }
 
-  function catalog() { return ui.catalog || data.catalog; }
+  function catalog() { return ui.catalog || (uiLib.dataMode() === 'live' ? [] : data.catalog); }
 
   function beltOf(row) {
     if (!row || row.role === 'parent') return 'belt-parent';
@@ -652,7 +653,7 @@
       '<div class="tiles">' +
       tile('classes', 'Book a Class', 'See this week') +
       tile('practice', 'Practice Videos', rules.cycleTheme(store.today)) +
-      tile('shop', 'Pro Shop', 'Pickup or ship') +
+      tile('shop', 'Pro Shop', shopAtDesk() ? 'See gear and sizes' : 'Pickup or ship') +
       tile('events', 'Events', 'Tests and nights out') +
       '</div>';
   }
@@ -1087,12 +1088,15 @@
       : '<span class="ful pickup">Lobby pickup</span>';
   }
 
+  /** Families do not order here yet. An order placed on this page would never reach the front desk. */
+  function shopAtDesk() {
+    return uiLib.dataMode() === 'live';
+  }
+
   function shopLiveHead() {
     if (uiLib.dataMode() !== 'live') return '';
-    var head = uiLib.liveNote(ui.liveNote || 'Live sandbox catalog. Charges are off.');
-    if (!uiLib.token()) head += ui.signOpen ? uiLib.signCard('member') : '<button type="button" class="big" data-act="sign-open">Sign in to the sandbox</button>';
-    else head += uiLib.signCard('member');
-    return head;
+    if (uiLib.token()) return '';
+    return ui.signOpen ? uiLib.signCard('member') : '<button type="button" class="big" data-act="sign-open">Sign in</button>';
   }
 
   function shop(who) {
@@ -1111,9 +1115,9 @@
           '<span class="product-tile-foot"><span class="price">' + esc(uiLib.money(item.priceCents)) + '</span>' + stockBadge(item) + '</span>' +
           '<span class="product-add">' + uiLib.icon('bag') + 'View</span></span></button>';
       }).join('') + '</div>'
-      : '<p class="quiet">Nothing in this category yet.</p>';
+      : '<p class="quiet">' + (shopAtDesk() && !ui.catalog ? 'The shop list is not loaded. The front desk can show you what is in stock.' : 'Nothing in this category yet.') + '</p>';
     return '<h1>Pro Shop</h1>' + shopLiveHead() +
-      '<p class="lede">Shop ' + esc(brandName(who)) + ' gear. Tap an item for sizes, then pick up at your studio, ship it, or send it digitally. Preview only — nothing is charged.</p>' +
+      '<p class="lede">Shop ' + esc(brandName(who)) + ' gear. ' + (shopAtDesk() ? 'Tap an item to see its sizes. To buy something, ask at the front desk.' : 'Tap an item for sizes, then pick up at your studio, ship it, or send it digitally. Preview only — nothing is charged.') + '</p>' +
       '<div class="chips shop-cats">' + cats.map(function (cat) {
         return '<button type="button" class="chip' + (ui.category === cat ? ' on' : '') + '" data-act="shop-cat" data-cat="' + esc(cat) + '">' + esc(cat) + '</button>';
       }).join('') + '</div>' +
@@ -1139,7 +1143,7 @@
         return '<button type="button" class="chip' + (size === label ? ' on' : '') + '" data-act="size" data-sku="' + esc(item.sku) + '" data-size="' + esc(label) + '">' + dot + esc(label) + '</button>';
       }).join('') + '</div>'
       : '';
-    var btn = out
+    var btn = shopAtDesk() ? '<p class="note" role="note"><strong>Ask at the front desk</strong> to buy this or to order your size.</p>' : out
       ? '<button type="button" class="big" disabled>Out of stock</button>'
       : '<button type="button" class="big primary" data-act="add-item" data-sku="' + esc(item.sku) + '"' + (needSize ? ' disabled' : '') + '>' + (needSize ? 'Tap a size' : 'Add to bag') + '</button>';
     return '<button type="button" class="textbtn shop-back" data-act="product-back">‹ Back to the shop</button>' +
@@ -1149,7 +1153,7 @@
       '<div class="product-detail-meta"><span class="price">' + esc(uiLib.money(item.priceCents)) + '</span>' + stockBadge(item) + '</div>' +
       '<p>' + esc(item.description) + '</p>' +
       sizeChips +
-      '<div class="mode-tags">' + modeLine + '</div>' +
+      (shopAtDesk() ? '' : '<div class="mode-tags">' + modeLine + '</div>') +
       btn + '</div></article>' + cartBlock(who) + orderList(who);
   }
 
@@ -1202,6 +1206,7 @@
   }
 
   function cartBlock(who) {
+    if (shopAtDesk()) return '';
     if (!ui.cart.length) return '<h2>Bag</h2><p class="quiet">Your bag is empty.</p>';
     var groups = cartGroups();
     var grand = 0;
@@ -1218,8 +1223,7 @@
     }).join('');
     return '<h2>Your bag</h2>' + blocks +
       '<div class="card cart-total"><div class="split"><span>Total</span><strong>' + esc(uiLib.money(grand)) + '</strong></div>' +
-      '<label class="promo-field">Promo code<input id="shop-promo" value="' + esc(ui.shopPromo || '') + '" placeholder="e.g. BLACK26" autocapitalize="characters"></label>' +
-      '<p class="meta">Preview checkout. No card is charged. A valid code is applied when the order is placed.</p>' +
+      '<p class="meta">Preview checkout. No card is charged.</p>' +
       '<button type="button" class="big primary" data-act="place-order">Place sandbox preview order</button></div>';
   }
 
@@ -2753,6 +2757,7 @@ function hostPanel() {
   }
 
   function placeOrder(who) {
+    if (shopAtDesk()) { toast('bad', 'Ask at the front desk to buy this.'); return; }
     if (!ui.cart.length) { toast('bad', 'Add an item first.'); return; }
     if (who.role === 'parent') { toast('bad', 'Tap a student first, then place the order for them.'); return; }
     var groups = cartGroups();
@@ -2767,7 +2772,6 @@ function hostPanel() {
     var pickup = ui.pickupSchool;
     // One preview order per fulfillment group — pickup, ship, and digital stay
     // separate the way they would in real fulfillment.
-    var madeLive = [];
     MODE_GROUPS.forEach(function (mode) {
       var entries = groups[mode];
       if (!entries) return;
@@ -2777,7 +2781,7 @@ function hostPanel() {
       var subtotal = lines.reduce(function (sum, l) { return sum + l.lineCents; }, 0);
       var shipping = mode === 'ship_to_home' ? data.shippingCents : 0;
       store.orders.unshift({
-        id: 'local-' + mode + '-' + Date.now() + '-' + madeLive.length,
+        id: 'local-' + mode + '-' + Date.now(),
         personId: who.id,
         lines: lines,
         // orderStatusLabel only knows pickup/ship; a digital item reads as delivered.
@@ -2791,38 +2795,10 @@ function hostPanel() {
         totalCents: subtotal + shipping,
         digital: mode === 'digital',
       });
-      if (mode !== 'digital') madeLive.push({ mode: mode, lines: lines });
     });
     ui.cart = [];
     save();
-    if (uiLib.dataMode() !== 'live' || !uiLib.token()) {
-      toast('ok', 'Preview order placed. Nothing was charged.' + (uiLib.dataMode() === 'live' ? ' Sign in to send it to the sandbox.' : ''));
-      return;
-    }
-    if (!madeLive.length) { toast('ok', 'Preview order placed. Nothing was charged.'); return; }
-    var pending = madeLive.length;
-    var failed = false;
-    madeLive.forEach(function (g) {
-      var payload = { memberId: who.id, fulfillmentMethod: g.mode, lines: uiLines(g.lines) };
-      if (g.mode === 'studio_pickup') payload.pickupLocationId = pickup;
-      else payload.shippingAddress = address;
-      if (ui.shopPromo && String(ui.shopPromo).trim()) payload.promoCode = String(ui.shopPromo).trim();
-      uiLib.api('/v1/pro-shop/orders', { method: 'POST', body: payload }).then(function (res) {
-        if (res.offline || !res.ok) failed = true;
-        if (--pending === 0) {
-          toast('ok', failed
-            ? 'Saved on this device. The sandbox did not take every group (preview family). Nothing was charged.'
-            : 'Sandbox order saved. Nothing was charged.');
-        }
-      });
-    });
-  }
-
-  function uiLines(lines) {
-    return lines.map(function (line) {
-      var item = catalog().filter(function (row) { return row.name === line.name; })[0];
-      return { sku: item ? item.sku : line.name, variant: line.variant, qty: line.qty };
-    });
+    toast('ok', 'Preview order placed. Nothing was charged.');
   }
 
   function confirmParty(who) {
@@ -3094,7 +3070,6 @@ function hostPanel() {
       return;
     }
     if (event.target.id === 'msg-draft') ui.draft = event.target.value;
-    if (event.target.id === 'shop-promo') ui.shopPromo = event.target.value;
     if (event.target.id === 'party-guest') { setPartyGuestCount(event.target.value); updatePartyGuestDependents(); }
   });
   render();

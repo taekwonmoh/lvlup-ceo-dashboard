@@ -126,6 +126,7 @@ import { handleContent, isContentPath } from '../../src/content-library.ts';
 import { handleTestingEvents, isTestingEventsPath } from '../../src/belt-testing.ts';
 import { handleConciergeConfig, handleConciergeHandle, isConciergeConfigPath, isConciergeHandlePath } from '../../src/concierge.ts';
 import { handlePaymentMethods, handleInstallmentPlans, isPaymentMethodsPath, isInstallmentPlansPath } from '../../src/flexible-payments.ts';
+import { saleClaimStore } from '../../src/earlier-charge.ts';
 import { handlePosCharge, isPosChargePath } from '../../src/pos-charge.ts';
 import { handleManualPayment, isManualPaymentPath } from '../../src/manual-payment.ts';
 import { handleShopPromos, isShopPromosPath } from '../../src/shop-promos.ts';
@@ -1388,6 +1389,7 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         pool: pool as unknown as SqlPool,
         env,
+        followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
       });
     }
     // Staff storefront: inventory add/edit, per-school stock moves, and the GymDesk
@@ -1958,7 +1960,7 @@ export async function dispatchCrm(input: {
         body: method === 'GET' ? {} : await readJson(),
         env,
         db: pool as unknown as Queryable,
-        store: sqlClaimStore(pool as unknown as Queryable),
+        store: saleClaimStore(pool as unknown as SqlPool),
         followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
       });
     }

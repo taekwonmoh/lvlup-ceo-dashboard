@@ -185,16 +185,25 @@ export type ShopImportSummary = {
   upserted: number;
   inserted: number;
   updated: number;
+  /** Already in the catalog and left as staff have it. */
+  kept: number;
   rejected: number;
   deactivated: number;
   byCategory: Record<string, number>;
 };
 
-const UPSERT_SQL = `
+const INSERT_SQL = `
   insert into pro_shop_items
     (sku, name, brand, category, description, price_cents, fulfillment_modes, photo_url, gymdesk_product_id, sort_order, active)
   values ($1,$2,$3,$4,$5,$6,$7::text[],$8,$9,$10,true)
-  on conflict (gymdesk_product_id) where gymdesk_product_id is not null
+  on conflict (gymdesk_product_id) where gymdesk_product_id is not null`;
+
+const ADD_SQL = INSERT_SQL + `
+  do nothing
+  returning true as inserted
+`;
+
+const OVERWRITE_SQL = INSERT_SQL + `
   do update set
     name = excluded.name,
     brand = excluded.brand,
@@ -208,8 +217,9 @@ const UPSERT_SQL = `
 `;
 
 /**
- * UPSERT already-fetched category HTML into pro_shop_items, keyed on
- * gymdesk_product_id (idempotent — re-running produces no duplicate). Never
+ * Add already-fetched category HTML to pro_shop_items, keyed on gymdesk_product_id
+ * (idempotent — re-running produces no duplicate). A product already here keeps the
+ * name, price, photo, and hidden mark staff gave it, unless `overwrite` is set. Never
  * deletes. When markMissingInactive is set, imported items (non-null gymdesk id)
  * that were NOT in this run are flagged inactive so the storefront drops them.
  * Hand-entered items (null gymdesk id) and the 014 samples are never touched.
@@ -217,13 +227,14 @@ const UPSERT_SQL = `
  */
 export async function importShopCatalog(
   pool: SqlPool,
-  input: { categories: ShopImportCategoryInput[]; markMissingInactive?: boolean },
+  input: { categories: ShopImportCategoryInput[]; markMissingInactive?: boolean; overwrite?: boolean },
 ): Promise<ShopImportSummary> {
   const categories = input.categories || [];
   const summary: ShopImportSummary = {
     upserted: 0,
     inserted: 0,
     updated: 0,
+    kept: 0,
     rejected: 0,
     deactivated: 0,
     byCategory: {},
@@ -236,7 +247,7 @@ export async function importShopCatalog(
     const parsed = parseShopCategory(cat.html, { category: base });
     summary.rejected += parsed.rejected.length;
     for (const p of parsed.products) {
-      const row = await pool.query(UPSERT_SQL, [
+      const row = await pool.query(input.overwrite ? OVERWRITE_SQL : ADD_SQL, [
         importSku(p.gymdeskId),
         p.name.slice(0, 80),
         brandFromName(p.name),
@@ -248,12 +259,16 @@ export async function importShopCatalog(
         p.gymdeskId,
         sortOrder++,
       ]);
-      const inserted = !!row.rows[0]?.inserted;
+      seenIds.push(p.gymdeskId);
+      if (!row.rows[0]) {
+        summary.kept++;
+        continue;
+      }
+      const inserted = !!row.rows[0].inserted;
       summary.upserted++;
       if (inserted) summary.inserted++;
       else summary.updated++;
       summary.byCategory[p.category] = (summary.byCategory[p.category] || 0) + 1;
-      seenIds.push(p.gymdeskId);
     }
   }
 
@@ -289,6 +304,7 @@ export async function fetchShopCatalog(
     storeBase?: string;
     fetchImpl?: (url: string) => Promise<{ ok: boolean; status: number; text: () => Promise<string> }>;
     markMissingInactive?: boolean;
+    overwrite?: boolean;
   } = {},
 ): Promise<ShopImportSummary> {
   const ids = opts.gymdeskCategoryIds && opts.gymdeskCategoryIds.length ? opts.gymdeskCategoryIds : DEFAULT_SHOP_CATEGORIES;
@@ -299,5 +315,5 @@ export async function fetchShopCatalog(
     if (!res.ok) throw new Error(`gymdesk shop fetch failed: ${id} (${res.status})`);
     categories.push({ gymdeskCategoryId: id, html: await res.text() });
   }
-  return importShopCatalog(pool, { categories, markMissingInactive: opts.markMissingInactive });
+  return importShopCatalog(pool, { categories, markMissingInactive: opts.markMissingInactive, overwrite: opts.overwrite });
 }

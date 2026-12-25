@@ -23,11 +23,14 @@
  *
  * A register sale (register: true) sends its items, promo code, and the total on the
  * screen. The server works out shop prices, the discount, and sales tax, and keeps the
- * tax apart from the price. Any other payment is recorded as the amount received.
+ * tax apart from the price. With its sale number (saleKey) it is recorded once, however
+ * many times it is sent. Any other payment is recorded as the amount received.
  */
 import { CrmError } from './errors.ts';
 import { assertFinance, assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { findCardPayload } from './card-guard.ts';
+import { assertNoCardCharge, cashKey, earlierCash, itemList, lockSaleNumber } from './earlier-charge.ts';
+import { claimKeyOk } from './gateway-claim.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { chicagoToday } from './dates.ts';
 import type { FollowUpDeps } from './payment-followup.ts';
@@ -71,6 +74,8 @@ export type ManualPaymentBody = {
   confirmDuplicate?: boolean;
   /** A sale rung up at the register just now. */
   register?: boolean;
+  /** The register's number for this sale. The same number is never recorded twice. */
+  saleKey?: string;
   promoCode?: string;
   /** Register sales: the total on the screen, sales tax included. */
   expectedTotalCents?: number;
@@ -247,26 +252,37 @@ export async function resolvePaymentTarget(pool: SqlPool, draft: ManualPaymentDr
   return { locationId, familyId };
 }
 
-/** Insert one manual_payments row per line, sharing a payment_ref, all or nothing. */
+/**
+ * Insert one manual_payments row per line, sharing a payment_ref, all or nothing. Null
+ * means the same sale number was saved a moment ago by another request.
+ */
 export async function persistManualPayment(
   pool: SqlPool,
   draft: ManualPaymentDraft,
   target: PaymentTarget,
   actor: Actor,
   sale: PricedSale<NormalizedManualLine>,
-): Promise<{ paymentRef: string; rows: number }> {
+  saleKey: string | null = null,
+): Promise<{ paymentRef: string; rows: number } | null> {
   const paymentRef = crypto.randomUUID();
   // A promo can bring a small line down to nothing.
   const lines = sale.lines.filter(line => line.lineTotalCents > 0);
   if (!lines.length) throw new CrmError(400, 'nothing_due', 'There is nothing to pay on this sale.');
-  await withTx(pool, async client => {
+  const claimKey = saleKey ? cashKey(saleKey) : null;
+  const saved = await withTx(pool, async client => {
+    if (saleKey) {
+      await lockSaleNumber(client, saleKey);
+      // A card charge may have started since the first look.
+      await assertNoCardCharge(client, saleKey);
+    }
     for (const [index, line] of lines.entries()) {
-      await client.query(
+      const row = await client.query(
         `insert into manual_payments
            (payment_ref, location_id, member_id, family_id, paid_on, amount_cents, status, kind,
             method, method_label, check_number, note, source, recorded_by,
-            tax_cents, description, ref_id, qty, line_no)
-         values ($1, $2, $3, $4, $5::date, $6, 'paid', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+            tax_cents, description, ref_id, qty, line_no, claim_key)
+         values ($1, $2, $3, $4, $5::date, $6, 'paid', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+         on conflict (claim_key, entry_type, line_no) where claim_key is not null do nothing`,
         [
           paymentRef,
           target.locationId,
@@ -286,11 +302,14 @@ export async function persistManualPayment(
           line.refId || null,
           line.qty,
           index + 1,
+          claimKey,
         ],
       );
+      if (claimKey && !row.rowCount) return false;
     }
+    return true;
   });
-  return { paymentRef, rows: lines.length };
+  return saved ? { paymentRef, rows: lines.length } : null;
 }
 
 export type ManualPaymentRow = {
@@ -393,6 +412,28 @@ export function isManualPaymentPath(method: string, parts: string[]): boolean {
   return false;
 }
 
+/** The same sale again after a dropped connection. It is answered from what was saved. */
+async function answerEarlierCash(
+  pool: SqlPool, saleKey: string, draft: ManualPaymentDraft, target: PaymentTarget, expectedTotalCents: unknown,
+): Promise<{ status: number; body: unknown } | null> {
+  const saved = await earlierCash(pool, saleKey);
+  if (!saved) return null;
+  if (saved.locationId !== target.locationId || saved.memberId !== draft.memberId) {
+    throw new CrmError(409, 'key_in_use', 'That sale number was used for another sale. Refresh the page and start again.');
+  }
+  if (Number(expectedTotalCents) !== saved.totalCents || saved.method !== draft.method || saved.items !== itemList(draft.lines)) {
+    throw new CrmError(409, 'earlier_sale_recorded',
+      `The first try was recorded: $${(saved.totalCents / 100).toFixed(2)} ${saved.methodLabel.toLowerCase()}${saved.items ? ` for ${saved.items}` : ''}. What is on the register now is different, so it was not recorded.`);
+  }
+  return {
+    status: 200,
+    body: {
+      enabled: true as const, persisted: true as const, charged: false as const, duplicate: true as const,
+      paymentRef: saved.paymentRef, rows: saved.rows, taxCents: saved.taxCents, totalCents: saved.totalCents, receiptEmail: null, draft,
+    },
+  };
+}
+
 export async function handleManualPayment(input: {
   method: string;
   parts: string[];
@@ -435,11 +476,19 @@ export async function handleManualPayment(input: {
   }
   const target = await resolvePaymentTarget(pool, draft, actor);
   const register = (body as ManualPaymentBody).register === true;
+  const saleKey = register ? String((body as ManualPaymentBody).saleKey ?? '') : '';
+  if (saleKey) {
+    if (!claimKeyOk(saleKey)) throw new CrmError(400, 'bad_key', 'This sale has no sale number. Refresh the page and try again. Nothing was recorded.');
+    const earlier = await answerEarlierCash(pool, saleKey, draft, target, (body as ManualPaymentBody).expectedTotalCents);
+    if (earlier) return earlier;
+    await assertNoCardCharge(pool, saleKey);
+  }
   const sale = await priceSale(pool, {
     lines: draft.lines, locationId: target.locationId, promoCode: (body as ManualPaymentBody).promoCode, on: draft.paidOn,
   });
   if (register) assertAgreedTotal((body as ManualPaymentBody).expectedTotalCents, sale.totalCents, 'Nothing was recorded.');
-  if ((body as ManualPaymentBody).confirmDuplicate !== true) {
+  // The sale number already answers whether this sale was recorded.
+  if (!saleKey && (body as ManualPaymentBody).confirmDuplicate !== true) {
     const duplicates = await findPossibleDuplicates(pool, actor, {
       ...draft, ...target, lines: sale.lines, priceCents: sale.priceCents, totalCents: sale.totalCents,
     });
@@ -457,7 +506,12 @@ export async function handleManualPayment(input: {
       };
     }
   }
-  const result = await persistManualPayment(pool, draft, target, actor, sale);
+  const result = await persistManualPayment(pool, draft, target, actor, sale, saleKey || null);
+  if (!result) {
+    const earlier = await answerEarlierCash(pool, saleKey, draft, target, (body as ManualPaymentBody).expectedTotalCents);
+    if (earlier) return earlier;
+    throw new CrmError(409, 'key_in_use', 'That sale number was used for another sale. Refresh the page and start again.');
+  }
   let receiptEmail: ReceiptStatus | null = null;
   if (register) {
     receiptEmail = await emailSaleReceipt(pool, input.followUp, {

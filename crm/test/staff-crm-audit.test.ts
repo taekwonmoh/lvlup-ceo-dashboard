@@ -94,10 +94,10 @@ test('billing summary reads imported payments and the payments ledger', () => {
 });
 
 test('pro shop sales history reads imported_pro_shop_sales', () => {
-  const shop = read('../src/pro-shop.ts');
+  const shop = read('../src/shop-sales-history.ts');
   const ui = read('../ui/pos-desk.js');
   assert.match(shop, /imported_pro_shop_sales/);
-  assert.match(shop, /parts\[2\] === 'sales'/);
+  assert.match(shop, /parts\[2\] !== 'sales'/);
   assert.match(ui, /\/v1\/pro-shop\/sales/);
   assert.match(ui, /tab\('sales', 'Sales'\)/);
 });

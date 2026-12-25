@@ -10,6 +10,7 @@ import { queueRetry } from '../src/billing-items.ts';
 import { planBillingRun } from '../src/billing-plan.ts';
 import { handleAuthnetWebhook } from '../src/authnet-webhook.ts';
 import { loadPaidPayment, saveOutsideMoneyBack } from '../src/money-back.ts';
+import { CrmError } from '../src/errors.ts';
 import { withTx } from '../src/query.ts';
 import { closeStaleClaims, runDailyRecurringBilling } from '../src/daily-recurring-billing.ts';
 import { billingHistory } from '../src/member-billing.ts';
@@ -534,6 +535,41 @@ test('an unclear charge is settled once, by a notice from Authorize.net or from 
   assert.deepEqual([missedBill.status, missedBill.needs_staff, await w.ledger(missed, '2027-01-01')], ['declined', true, 'failed']);
   assert.deepEqual((await w.rows(`select status, count(*)::int as n from declined_card_rescues group by 1 order by 1`)).map(row => [row.status, row.n]), [['open', 1], ['paid', 2]]);
   assert.deepEqual((await w.rows(`select method, gateway_trans_id, paid_on::text as day from manual_payments order by 2`)).map(row => [row.method, row.gateway_trans_id]), [['card', '40077700002'], ['bank', '40077700003']]);
+});
+
+test('a notice that arrives while the run still waits settles the bill, whatever the run hears after', async () => {
+  const plain = await w.kid();
+  await w.run();
+  const [answered, dropped] = [await w.kid(), await w.kid({ bank: true })];
+  await w.pool.query(`insert into payment_receipt_settings (location_id, email_receipts) values ('waunakee', true) on conflict (location_id) do update set email_receipts = true`);
+  const sent: any[] = [];
+  const followUp = { env: { PAYMENT_RECEIPTS_ENABLED: '1', EMAIL_DELIVERY_ENABLED: '1', OUTBOUND_MODE: 'live', RESEND_FROM_LVLUP: 'LVLUP <desk@example.test>' }, emailSender: async (mail: any) => { sent.push(mail); return { id: 'x' }; } } as any;
+  const heard: string[] = [];
+  const attemptCharge = async (_env: unknown, body: any) => {
+    const first = body.paymentProfileId === answered.profile;
+    const transactionId = first ? '40077700011' : '40077700012';
+    heard.push(await notice('authcapture.created', transactionId, { invoiceNumber: body.invoiceNumber, authAmount: body.amountCents / 100, responseCode: 1 }));
+    if (!first) throw new CrmError(502, 'gateway_unreachable', 'Could not reach Authorize.net.');
+    return { transactionId };
+  };
+  const run = await w.run({}, { followUp, attemptCharge: attemptCharge as any });
+  await w.pool.query(`update payment_receipt_settings set email_receipts = false`);
+  assert.deepEqual([heard, run.chargedCount, run.unconfirmedCount], [['settled', 'settled'], 2, 0]);
+  assert.equal(sent.length, 2, 'each family gets one receipt');
+  for (const kid of [answered, dropped]) {
+    const item = await w.item(kid, '2027-01-01');
+    assert.deepEqual([item.status, item.needs_staff, item.gateway_transaction_id, await w.ledger(kid, '2027-01-01'), await w.nextBill(kid)],
+      ['charged', false, kid === answered ? '40077700011' : '40077700012', 'charged', '2027-02-01']);
+  }
+  // The payment has the same details as one the run saved itself, so it can be found and refunded.
+  const saved = async (kid: typeof plain) => await w.one(
+    `select amount_cents, fee_cents, kind, description, method, method_label, brand, last4, merchant_location_id, customer_profile_id, payment_profile_id, invoice_number is not null as has_invoice, period_on::text as period
+       from manual_payments where membership_id = $1`, [kid.membership]);
+  assert.deepEqual(await saved(answered), {
+    ...await saved(plain), last4: answered.profile.slice(-4), customer_profile_id: '91' + answered.profile.slice(2), payment_profile_id: answered.profile,
+    method_label: (await saved(plain)).method_label.replace(plain.profile.slice(-4), answered.profile.slice(-4)),
+  });
+  assert.equal((await w.one('select count(*)::int as n from manual_payments')).n, 3);
 });
 
 test('a family the CRM charged can book, a stale GymDesk date does not block, and a failed bill does', async () => {

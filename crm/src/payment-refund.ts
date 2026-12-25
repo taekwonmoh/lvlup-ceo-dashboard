@@ -26,7 +26,7 @@ import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { loadPayer } from './family-payer.ts';
 import {
-  finishRefund, linesTotal, loadMoneyTaken, loadPaidPayment, lockPayment, saveMoneyBack, splitRefund,
+  finishRefund, linesTotal, loadMoneyTaken, loadPaidPayment, lockPayment, saveMoneyBack, splitItemRefund, splitRefund,
   type PaidPayment, type RefundDetail,
 } from './money-back.ts';
 import { applyPaymentFollowUp, type FollowUpDeps } from './payment-followup.ts';
@@ -83,8 +83,19 @@ function chooseAction(paid: PaidPayment, details: TransactionDetails, amountCent
   return 'void';
 }
 
+/** Ask Authorize.net about the payment. Nothing is saved or sent yet, so a failure here is a clear no. */
+async function readStatus(env: ReportEnv, input: { merchantLocationId: string; transactionId: string }, deps: SubmitChargeDeps): Promise<TransactionDetails> {
+  try {
+    return await fetchTransactionDetails(env, input, deps);
+  } catch (err) {
+    if (err instanceof CrmError && err.code === 'reports_not_allowed') throw err;
+    const reason = err instanceof CrmError ? err.message : '';
+    throw new CrmError(409, 'status_unknown', `Authorize.net could not look this payment up, so nothing was sent. ${reason}`.trim());
+  }
+}
+
 async function emailRefundReceipt(pool: SqlPool, followUp: FollowUpDeps | undefined, paid: PaidPayment, sent: {
-  kind: 'refund' | 'void'; amountCents: number; on: string; invoiceNumber: string; transactionId: string | null;
+  kind: 'refund' | 'void'; amountCents: number; on: string; invoiceNumber: string; transactionId: string | null; claimKey: string;
 }): Promise<ReceiptStatus> {
   if (!followUp) return 'off';
   try {
@@ -98,6 +109,7 @@ async function emailRefundReceipt(pool: SqlPool, followUp: FollowUpDeps | undefi
       amountCents: sent.amountCents,
       on: sent.on,
       invoiceNumber: sent.invoiceNumber,
+      receiptKey: sent.claimKey,
       transactionId: sent.transactionId,
       purpose: paid.lines.map(line => line.description).filter(Boolean).join(', ').slice(0, 120) || 'Payment',
       cardBrand: paid.brand,
@@ -161,6 +173,8 @@ export async function handlePaymentRefund(input: {
   body: Record<string, unknown>;
   pool: SqlPool;
   env: RefundEnv & ReportEnv;
+  /** Returned shop items: the lines the money comes off. Set by the server, never by the request. */
+  lineNos?: number[];
   followUp?: FollowUpDeps;
   deps?: SubmitChargeDeps;
 }): Promise<{ status: number; body: RefundAnswer }> {
@@ -190,7 +204,8 @@ export async function handlePaymentRefund(input: {
       throw new CrmError(409, 'refund_exceeds_original', left
         ? `Only ${dollars(left)} of this payment is left to give back.` : 'This whole payment was already given back.');
     }
-    return { left, lines: splitRefund(paid.lines, taken.lines, amountCents) };
+    const lines = input.lineNos ? splitItemRefund(paid.lines, taken.lines, amountCents, input.lineNos) : splitRefund(paid.lines, taken.lines, amountCents);
+    return { left, lines };
   };
 
   if (byHand) {
@@ -203,7 +218,8 @@ export async function handlePaymentRefund(input: {
       return held.left - amountCents;
     });
     const receipt = await emailRefundReceipt(pool, input.followUp, paid, {
-      kind: 'refund', amountCents, on, invoiceNumber: claimKey, transactionId: null,
+      // The number on the family's cash receipt.
+      kind: 'refund', amountCents, on, invoiceNumber: paid.invoiceNumber || paid.paymentRef.slice(0, 8).toUpperCase(), transactionId: null, claimKey,
     });
     return {
       status: 201,
@@ -214,7 +230,7 @@ export async function handlePaymentRefund(input: {
   if (!(await cardRefundsOn(pool, env))) throw new CrmError(403, 'refunds_off', 'Card refunds are turned off. An owner can turn them on in Billing. Nothing was sent.');
   if (!paid.transactionId) throw new CrmError(409, 'no_transaction', 'This payment has no Authorize.net transaction ID, so it must be refunded there. Nothing was sent.');
   const merchantLocationId = paid.merchantLocationId || merchantAccountFor(paid.locationId).merchantLocationId;
-  const details = await fetchTransactionDetails(env, { merchantLocationId, transactionId: paid.transactionId }, deps);
+  const details = await readStatus(env, { merchantLocationId, transactionId: paid.transactionId }, deps);
   const kind = chooseAction(paid, details, amountCents);
   const payment = details.payment || (paid.method === 'card' && paid.last4 ? { kind: 'card' as const, last4: paid.last4 } : null);
   if (kind === 'refund' && !payment) {
@@ -269,7 +285,7 @@ export async function handlePaymentRefund(input: {
   } catch (err) {
     console.error(JSON.stringify({ event: 'refund_ledger_write_failed', claimKey, message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
   }
-  const receipt = await emailRefundReceipt(pool, input.followUp, paid, { kind, amountCents, on, invoiceNumber, transactionId });
+  const receipt = await emailRefundReceipt(pool, input.followUp, paid, { kind, amountCents, on, invoiceNumber, transactionId, claimKey });
   return {
     status: 201,
     body: {

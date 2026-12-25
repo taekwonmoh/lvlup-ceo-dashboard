@@ -2,9 +2,9 @@
    A plan is a list of dates and amounts. Nothing collects it: a person takes each payment
    here, sees the total first, and the server charges the saved card once. */
 (function (root) {
-  var plans = {}; // member id → { state: 'loading' | 'ready' | 'error', rows, enabled }
+  var plans = {}; // member id → { state: 'loading' | 'ready' | 'error', rows, enabled, canTake }
   var due = null; // { key, at, state, rows }
-  var form = null; // { memberId, paymentId, step: 'pick' | 'total' | 'done', method, category, quote, message, busy }
+  var form = null; // { memberId, paymentId, step: 'pick' | 'total' | 'done' | 'close', outcome, method, category, quote, message, busy }
   var draft = null; // { memberId, total, count, cadence, start, schedule, message, busy }
 
   var CATEGORIES = {
@@ -26,22 +26,29 @@
 
   function load(ctx, memberId) {
     if (plans[memberId]) return;
-    var mine = plans[memberId] = { state: 'loading', rows: [], enabled: false };
+    var mine = plans[memberId] = { state: 'loading', rows: [], enabled: false, canTake: false };
     ctx.api('/v1/installment-plans?memberId=' + encodeURIComponent(memberId)).then(function (res) {
       var ok = res && res.ok && res.body && Array.isArray(res.body.plans);
       mine.state = ok ? 'ready' : 'error';
       mine.rows = ok ? res.body.plans : [];
       mine.enabled = ok && res.body.enabled === true;
+      mine.canTake = ok && res.body.canTake === true;
       ctx.render();
     });
   }
 
-  function takeHtml(ctx, who, methods) {
+  function formHtml(ctx, who, methods, row) {
     var esc = ctx.esc;
     var off = form.busy ? ' disabled' : '';
     var note = form.message ? '<p class="note" role="alert">' + esc(form.message) + '</p>' : '';
     var cancel = '<button type="button" class="textbtn" data-act="plan-take-close"' + off + '>' + (form.step === 'done' ? 'Close' : 'Cancel') + '</button>';
     if (form.step === 'done') return note + '<div class="profile-actions">' + cancel + '</div>';
+    if (form.step === 'close') {
+      var paid = form.outcome === 'paid';
+      return '<p><strong>' + esc('Mark ' + ctx.money(row.amountCents) + ', due ' + row.dueDate + ', as ' + (paid ? 'paid another way' : 'not owed') + '?') + '</strong></p>' +
+        '<p class="meta">' + (paid ? 'Use this only if the family already paid it in cash, by check, or some other way.' : 'The family will not be asked for this money.') + '</p>' + note +
+        '<div class="profile-actions"><button type="button" class="big primary" data-act="plan-close-send"' + off + '>' + (form.busy ? 'Saving…' : paid ? 'Mark as paid' : 'Mark as not owed') + '</button>' + cancel + '</div>';
+    }
     if (form.step === 'total') {
       var priced = form.quote.priced;
       return '<p><strong>Charge ' + esc(ctx.money(priced.totalCents)) + ' to ' + esc(form.quote.methodLabel) + '?</strong></p>' +
@@ -56,15 +63,15 @@
       '<div class="profile-actions"><button type="button" class="big primary" data-act="plan-take-quote"' + off + '>' + (form.busy ? 'Working it out…' : 'See the total') + '</button>' + cancel + '</div>';
   }
 
-  function paymentHtml(ctx, who, methods, row, count) {
+  function paymentHtml(ctx, who, methods, row, count, canTake) {
     var esc = ctx.esc;
     var state = row.status === 'paid' ? 'Paid' + (row.paidOn ? ' ' + row.paidOn : '') + (row.returned ? ' · some or all was given back' : '')
       : row.status === 'skipped' ? 'Not owed' : (row.dueDate < today() ? 'Late. Was due ' : 'Due ') + row.dueDate;
     var html = '<div class="split"><span>' + row.seq + ' of ' + count + ' <span class="meta">' + esc(state) + '</span></span><strong>' + esc(ctx.money(row.amountCents)) + '</strong></div>';
-    if (row.status !== 'scheduled') return html;
-    if (form && form.paymentId === row.id) return html + takeHtml(ctx, who, methods);
     function button(act, label) { return '<button type="button" class="chip" data-act="' + act + '" data-id="' + esc(row.id) + '" data-member="' + esc(who.id) + '">' + label + '</button>'; }
-    return html + '<div class="chips">' + button('plan-take', 'Take this payment') + button('plan-paid', 'Paid another way') + button('plan-not-owed', 'Not owed') + '</div>';
+    if (row.status !== 'scheduled') return html + (row.closedByHand && (canTake || row.status === 'paid') ? '<div class="chips">' + button('plan-reopen', 'Undo') + '</div>' : '');
+    if (form && form.paymentId === row.id) return html + formHtml(ctx, who, methods, row);
+    return html + '<div class="chips">' + (canTake ? button('plan-take', 'Take this payment') : '') + button('plan-paid', 'Paid another way') + (canTake ? button('plan-not-owed', 'Not owed') : '') + '</div>';
   }
 
   function builderHtml(ctx, who) {
@@ -94,10 +101,10 @@
     if (mine.state === 'error') return '<div class="card"><div class="meta">Payment plans</div><p class="note">The plans did not load. <button type="button" class="textbtn" data-act="plan-reload" data-id="' + ctx.esc(who.id) + '">Try again</button></p></div>';
     if (!mine.rows.length && !mine.enabled) return '';
     return '<div class="card plan-build"><div class="meta">Payment plans</div>' +
-      '<p class="note">A plan does not charge anyone by itself. Someone has to take each payment here when it is due.</p>' +
+      '<p class="note">A plan does not charge anyone by itself. Someone has to take each payment here when it is due.' + (mine.canTake ? '' : ' Only an owner or a school lead can charge the card.') + '</p>' +
       mine.rows.map(function (plan) {
         return '<div class="card plan-card"><strong>' + ctx.esc(ctx.money(plan.totalCents)) + (plan.note ? ' · ' + ctx.esc(plan.note) : '') + '</strong>' +
-          (plan.status === 'cancelled' ? '<p class="meta">Canceled</p>' : plan.payments.map(function (row) { return paymentHtml(ctx, who, methods || [], row, plan.payments.length); }).join('')) + '</div>';
+          (plan.status === 'cancelled' ? '<p class="meta">Canceled</p>' : plan.payments.map(function (row) { return paymentHtml(ctx, who, methods || [], row, plan.payments.length, mine.canTake); }).join('')) + '</div>';
       }).join('') + (mine.enabled ? builderHtml(ctx, who) : '') + '</div>';
   }
 
@@ -162,15 +169,37 @@
     });
   }
 
-  function close(ctx, el, outcome) {
-    var memberId = el.getAttribute('data-member');
-    ctx.api('/v1/installment-plans/payments/' + encodeURIComponent(el.getAttribute('data-id')) + '/close', { method: 'POST', body: { outcome: outcome } }).then(function (res) {
-      var ok = res && res.ok && res.body && res.body.closed;
-      if (ok) { delete plans[memberId]; due = null; }
-      ctx.toast(ok ? 'ok' : 'bad', !ok ? messageOf(res, 'That was not saved. Try again.')
-        : outcome === 'paid' ? 'Marked as paid. If it was cash or a check, record it above too.' : 'Marked as not owed.');
+  function close(ctx) {
+    var mine = form;
+    if (mine.busy) return;
+    mine.busy = true;
+    mine.message = '';
+    ctx.render();
+    ctx.api('/v1/installment-plans/payments/' + encodeURIComponent(mine.paymentId) + '/close', { method: 'POST', body: { outcome: mine.outcome } }).then(function (res) {
+      mine.busy = false;
+      if (res && res.ok && res.body && res.body.closed) {
+        form = null;
+        delete plans[mine.memberId];
+        due = null;
+        ctx.toast('ok', mine.outcome === 'paid' ? 'Marked as paid. If it was cash or a check, record it above too.' : 'Marked as not owed.');
+      } else mine.message = messageOf(res, 'The connection dropped, so this may not be saved. Press the button again.');
       ctx.render();
     });
+  }
+
+  function reopen(ctx, id, memberId) {
+    ctx.api('/v1/installment-plans/payments/' + encodeURIComponent(id) + '/reopen', { method: 'POST', body: {} }).then(function (res) {
+      var ok = res && res.ok && res.body && res.body.reopened;
+      if (ok) { delete plans[memberId]; due = null; }
+      ctx.toast(ok ? 'ok' : 'bad', ok ? 'This payment is open again.' : messageOf(res, 'The connection dropped, so this may not be saved. Reload the page to check.'));
+      ctx.render();
+    });
+  }
+
+  function openForm(ctx, el, step, outcome) {
+    if (form && form.busy) return;
+    form = { memberId: el.getAttribute('data-member'), paymentId: el.getAttribute('data-id'), step: step, outcome: outcome, method: '', category: '', quote: null, message: '', busy: false };
+    ctx.render();
   }
 
   function build(ctx, save) {
@@ -206,9 +235,11 @@
   function handle(act, el, ctx) {
     if (!signedIn(ctx)) return false;
     var id = el.getAttribute('data-id');
-    if (act === 'plan-take') { form = { memberId: el.getAttribute('data-member'), paymentId: id, step: 'pick', method: '', category: '', quote: null, message: '', busy: false }; ctx.render(); return true; }
-    if (act === 'plan-paid') { close(ctx, el, 'paid'); return true; }
-    if (act === 'plan-not-owed') { close(ctx, el, 'not_owed'); return true; }
+    if (act === 'plan-take') { openForm(ctx, el, 'pick', ''); return true; }
+    if (act === 'plan-paid') { openForm(ctx, el, 'close', 'paid'); return true; }
+    if (act === 'plan-not-owed') { openForm(ctx, el, 'close', 'not_owed'); return true; }
+    if (act === 'plan-reopen') { reopen(ctx, id, el.getAttribute('data-member')); return true; }
+    if (form && act === 'plan-close-send') { close(ctx); return true; }
     if (act === 'plan-reload') { delete plans[id]; ctx.render(); return true; }
     if (act === 'plan-new') { draft = { memberId: id, total: '', count: '3', cadence: 'monthly', start: today(), schedule: null, message: '', busy: false }; ctx.render(); return true; }
     if (form && act === 'plan-take-quote') { take(ctx, true); return true; }

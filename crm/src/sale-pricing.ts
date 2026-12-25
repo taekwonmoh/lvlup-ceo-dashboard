@@ -9,7 +9,7 @@ import { CrmError } from './errors.ts';
 import type { Queryable } from './payment-link.ts';
 import { spreadTaxAndFee, splitCents } from './payments-ledger.ts';
 import type { Sql } from './query.ts';
-import { normalizePromoCode, promoDiscountCents } from './shop-promos.ts';
+import { normalizePromoCode, promoDiscountCents, requirePromo } from './shop-promos.ts';
 import { shopTaxCents, shopTaxMilli } from './tax.ts';
 
 export type SaleLine = {
@@ -55,22 +55,6 @@ async function catalogPrices<T extends SaleLine>(db: Queryable, lines: T[]): Pro
   });
 }
 
-/** The code, if it is on, in date, and for this school's brand. A shared code works everywhere. */
-async function salePromo(db: Queryable, code: string, locationId: string, now: Date) {
-  const row = (await db.query(
-    `select kind, percent, amount_cents, brand, active, starts_at, ends_at from shop_promo_codes where code = $1`,
-    [code],
-  )).rows[0];
-  const brand = locationId.startsWith('goninja') ? 'goninja' : 'lvlup';
-  if (!row || row.active !== true
-    || (row.starts_at && new Date(row.starts_at as string) > now)
-    || (row.ends_at && new Date(row.ends_at as string) < now)
-    || (row.brand && row.brand !== 'shared' && row.brand !== brand)) {
-    throw new CrmError(409, 'promo_not_valid', `The promo code ${code} has ended or is not for this school. Remove it and try again.`);
-  }
-  return { kind: String(row.kind), percent: row.percent as number | null, amount_cents: row.amount_cents as number | null };
-}
-
 export async function priceSale<T extends SaleLine>(db: Queryable, input: {
   lines: T[];
   locationId: string;
@@ -83,7 +67,7 @@ export async function priceSale<T extends SaleLine>(db: Queryable, input: {
   const code = normalizePromoCode(input.promoCode).slice(0, 24);
   let discountCents = 0;
   if (code) {
-    const promo = await salePromo(db, code, input.locationId, input.now ?? new Date());
+    const promo = await requirePromo(db as unknown as Sql, code, input.locationId, input.now);
     const weights = lines.map(line => (line.kind === 'item' ? line.lineTotalCents : 0));
     discountCents = promoDiscountCents(promo, weights.reduce((sum, part) => sum + part, 0));
     const off = splitCents(discountCents, weights);

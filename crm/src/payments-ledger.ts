@@ -11,6 +11,7 @@
  *
  * Nothing here charges a card or calls the network.
  */
+import { isGoNinjaAfterschool } from './billing.ts';
 import { chicagoToday } from './dates.ts';
 import type { Queryable } from './payment-link.ts';
 import { isUuid } from './query.ts';
@@ -218,12 +219,16 @@ export const CLAIM_COLUMNS = `c.idempotency_key, c.location_id, c.amount_cents, 
 /** SQL: a bill of the daily run, with what paymentFromDailyBill needs. */
 export const DAILY_BILL_SELECT = `select i.id, i.schedule_id, to_char(i.bill_date, 'YYYY-MM-DD') as bill_date, i.location_id, i.membership_id,
        i.amount_cents, i.fee_cents, i.gateway_transaction_id, i.attempt_count, i.method_label, ms.family_id,
+       s.plan_name, pp.location_id as merchant_location_id, pp.customer_profile_id, pp.payment_profile_id, pp.brand, pp.last4,
        (select mm.member_id from membership_members mm where mm.membership_id = i.membership_id order by mm.member_id limit 1) as member_id,
        to_char(coalesce(i.attempted_at, i.updated_at) at time zone 'America/Chicago', 'YYYY-MM-DD') as paid_on
   from recurring_billing_items i
-  left join memberships ms on ms.id = i.membership_id`;
+  left join memberships ms on ms.id = i.membership_id
+  left join imported_billing_schedules s on s.id = i.schedule_id
+  left join payment_profiles pp on pp.id = i.payment_profile_id`;
 
 export function paymentFromDailyBill(row: Record<string, any>): GatewayPayment {
+  const planName = String(row.plan_name || '');
   return {
     claimKey: recurringClaimKey(String(row.schedule_id), String(row.bill_date)),
     locationId: String(row.location_id),
@@ -235,10 +240,16 @@ export function paymentFromDailyBill(row: Record<string, any>): GatewayPayment {
     method: /^(Bank account|Checking|Savings)/.test(String(row.method_label || '')) ? 'bank' : 'card',
     methodLabel: String(row.method_label || 'Saved payment method'),
     transactionId: row.gateway_transaction_id == null ? null : String(row.gateway_transaction_id),
+    merchantLocationId: row.merchant_location_id == null ? null : String(row.merchant_location_id),
+    customerProfileId: row.customer_profile_id == null ? null : String(row.customer_profile_id),
+    paymentProfileId: row.payment_profile_id == null ? null : String(row.payment_profile_id),
+    brand: row.brand == null ? null : String(row.brand),
+    last4: row.last4 == null ? null : String(row.last4),
     source: 'recurring',
     lines: [{
-      category: String(row.location_id).startsWith('goninja') ? 'gn_classes' : 'tuition',
-      description: 'Tuition',
+      // The same words and category the daily run saves.
+      category: isGoNinjaAfterschool(String(row.location_id), planName) ? 'gn_after_school' : String(row.location_id).startsWith('goninja') ? 'gn_classes' : 'tuition',
+      description: planName || 'Tuition',
       amountCents: Number(row.amount_cents),
       feeCents: Number(row.fee_cents) || 0,
     }],

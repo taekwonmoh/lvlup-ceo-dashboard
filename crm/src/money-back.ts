@@ -171,6 +171,13 @@ export function splitRefund(lines: MoneyLine[], taken: MoneyLine[], refundCents:
     .filter(line => lineTotal(line) > 0);
 }
 
+/** A refund for certain items comes off their own lines. When those no longer have enough left, it is spread over all of them. */
+export function splitItemRefund(lines: MoneyLine[], taken: MoneyLine[], refundCents: number, lineNos: number[]): MoneyLine[] {
+  const own = lines.filter(line => lineNos.includes(line.lineNo));
+  const left = linesTotal(own) - linesTotal(taken.filter(line => lineNos.includes(line.lineNo)));
+  return splitRefund(left >= refundCents ? own : lines, taken, refundCents);
+}
+
 export type MoneyBack = {
   /** One refund, void, or return. The same key is never saved twice. */
   claimKey: string;

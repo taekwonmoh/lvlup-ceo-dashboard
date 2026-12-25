@@ -504,7 +504,7 @@ test('a card or phone payload is refused on both write paths before any DB write
   assert.equal(mock.seenSql.some(s => s.toLowerCase().startsWith('update')), false);
 });
 
-test('the charge gate stays shut: no write carries charged=true and charges_disabled stops a charge attempt', async () => {
+test('no board write charges, and orders keep moving while card charging is on', async () => {
   const mock = makeMock();
   const id = uuid(50);
   mock.addOrder({ id, location_id: 'waunakee', lines: [{ id: uuid(5000), backordered: false }] });
@@ -514,13 +514,11 @@ test('the charge gate stays shut: no write carries charged=true and charges_disa
     patch(mock.pool, staff, id, { action: 'mark_ready', charged: true }),
     (e: unknown) => e instanceof CrmError && e.code === 'charges_disabled',
   );
-  // With the flag ON, every write path still refuses (this build never charges).
-  await assert.rejects(
-    handleProShop({ method: 'PATCH', parts: ['v1', 'pro-shop', 'orders', id, 'fulfillment'], search: new URLSearchParams(), actor: staff, body: { action: 'mark_ready' }, pool: mock.pool, env: { BILLING_CHARGES_ENABLED: '1' } }),
-    (e: unknown) => e instanceof CrmError && e.code === 'charges_disabled',
-  );
-  // A successful transition presents charged=false / preview=true and never sends charged=true.
-  const ok = await patch(mock.pool, staff, id, { action: 'mark_ready' });
+  // With charging on for the register, the board still works and still charges nothing.
+  const on = { BILLING_CHARGES_ENABLED: '1' };
+  const line = await handleProShop({ method: 'PATCH', parts: ['v1', 'pro-shop', 'orders', id, 'lines', uuid(5000), 'backorder'], search: new URLSearchParams(), actor: staff, body: { backordered: true }, pool: mock.pool, env: on });
+  assert.equal((line.body as any).fulfillmentStatus, 'backorder');
+  const ok = await handleProShop({ method: 'PATCH', parts: ['v1', 'pro-shop', 'orders', id, 'fulfillment'], search: new URLSearchParams(), actor: staff, body: { action: 'mark_ready' }, pool: mock.pool, env: on });
   assert.equal((ok.body as any).charged, false);
   assert.equal((ok.body as any).preview, true);
   assert.equal(mock.seenSql.some(s => s.toLowerCase().includes('charged = true') || s.toLowerCase().includes("charged = 't'")), false);
@@ -620,9 +618,9 @@ function makeItemStore(seed: Partial<ItemRow>[] = []) {
       row.fulfillment_modes = params[6] as string[];
       row.variants = JSON.parse(String(params[7]));
       row.photo_url = params[8] as string | null;
-      row.stock_qty = params[9] as number | null;
-      row.low_stock_at = Number(params[10]);
-      row.active = params[11] !== false;
+      assert.equal(q.includes('stock_qty = $'), false, 'an edit never writes stock');
+      row.low_stock_at = Number(params[9]);
+      row.active = params[10] !== false;
       return { rows: [row], rowCount: 1 };
     }
     if (q.includes('from pro_shop_location_stock')) {
@@ -753,7 +751,7 @@ test('inventory add validates and inserts; a card/phone field is refused before 
   assert.equal(store.items.length, before);
 });
 
-test('inventory edit updates stock in place and never writes charged=true', async () => {
+test('inventory edit works with charging on, leaves stock alone, and never writes charged=true', async () => {
   const store = makeItemStore([{ id: uuid(77), name: 'Hoodies', category: 'Apparel', stock_qty: 40, sku: 'lvlup-hoodie' }]);
   const staff = staffActor(['waunakee']);
   const edited = await saveItem(store.pool, staff, {
@@ -766,21 +764,16 @@ test('inventory edit updates stock in place and never writes charged=true', asyn
     fulfillmentModes: ['studio_pickup', 'ship_to_home'],
     stockQty: 2,
     lowStockAt: 5,
-  });
+  }, { BILLING_CHARGES_ENABLED: '1' });
   assert.equal(edited.status, 200);
-  assert.equal((edited.body as any).item.stockStatus, 'low');
-  assert.equal((edited.body as any).item.stockQty, 2);
-  assert.equal(store.items[0].stock_qty, 2);
+  assert.equal((edited.body as any).item.name, 'LVLUP Hoodie');
+  assert.equal((edited.body as any).item.stockStatus, 'in');
+  assert.equal((edited.body as any).item.stockQty, 40);
+  assert.equal(store.items[0].stock_qty, 40);
   assert.equal(store.seenSql.some(s => /charged\s*=\s*true/i.test(s)), false);
-
-  // The charge gate flipping on still refuses an inventory write (this build never charges).
-  await assert.rejects(
-    saveItem(store.pool, staff, { id: uuid(77), name: 'X', brand: 'lvlup', category: 'Apparel', description: 'd', priceCents: 1, fulfillmentModes: ['studio_pickup'] }, { BILLING_CHARGES_ENABLED: '1' }),
-    (e: unknown) => e instanceof CrmError && e.code === 'charges_disabled',
-  );
 });
 
-test('shop import route: HTML categories upsert; live fetch is gated off; staff only', async () => {
+test('shop import route: HTML categories upsert; live fetch is gated off; admins only', async () => {
   // A tiny inline category page (one product) exercises the route end to end.
   const html = '<a href="product/lvlup-beanie/202020"><img src="https://files.gymdesk.com/18793/products/p-aa-large.jpg"><h3>LVLUP Beanie</h3><div>$18</div></a>';
   // Reuse the catalog mock's upsert shape via a minimal importer-aware store.
@@ -806,6 +799,7 @@ test('shop import route: HTML categories upsert; live fetch is gated off; staff 
 
   // A live fetch is refused while the dev flag is off — no network reached.
   await assert.rejects(importer(adminActor(), { fetchLive: true }), (e: unknown) => e instanceof CrmError && e.code === 'live_fetch_disabled');
-  // Family actor is refused; staff is fine.
+  // It can replace the whole catalog, so a front desk login is refused too.
+  await assert.rejects(importer(staffActor(['waunakee']), { categories: [{ gymdeskCategoryId: '104075', html }] }), (e: unknown) => e instanceof CrmError && e.status === 403);
   await assert.rejects(importer(familyActor(uuid(9)) as any, { categories: [{ gymdeskCategoryId: '104075', html }] }), (e: unknown) => e instanceof CrmError && e.status === 403);
 });

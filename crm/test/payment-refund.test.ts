@@ -148,9 +148,25 @@ test('without permission to look a payment up, the owner is told what to turn on
   const off = await refund(owner, sale.ref, 2110);
   assert.equal(off.status, 409);
   assert.match(JSON.stringify(off.body), /Transaction Details API/);
-  gateway.reports = 'drop';
-  assert.ok((await refund(owner, sale.ref, 2110)).status >= 500);
   await nothingHappened(sale.ref);
+});
+
+test('when the payment cannot be looked up, the answer is a clear no with the reason', async () => {
+  await allowRefunds();
+  const sale = await paidByCard();
+  gateway.reports = 'drop';
+  const dropped = await refund(owner, sale.ref, 2110);
+  assert.deepEqual([dropped.status, dropped.body.error.code], [409, 'status_unknown']);
+  assert.match(dropped.body.error.message, /nothing was sent\. Could not reach the Authorize\.net/);
+  gateway.reports = 'on';
+  const kept = gateway.transactions.get(sale.transactionId)!;
+  gateway.transactions.delete(sale.transactionId);
+  assert.match((await refund(owner, sale.ref, 2110)).body.error.message, /nothing was sent\. The record cannot be found/);
+  gateway.transactions.set(sale.transactionId, kept);
+  const noLogin = await refund(owner, sale.ref, 2110, {}, { env: { AUTHORIZENET_API_LOGIN_ID__WAUNAKEE: '', AUTHORIZENET_TRANSACTION_KEY__WAUNAKEE: '' } });
+  assert.deepEqual([noLogin.status, noLogin.body.error.code], [409, 'status_unknown']);
+  await nothingHappened(sale.ref);
+  assert.equal((await refund(owner, sale.ref, 2110)).status, 201);
 });
 
 test('the refund uses the Authorize.net account that took the money', async () => {
@@ -272,6 +288,25 @@ test('a cash refund is recorded and nothing is sent, even with card refunds off'
   const rows = await returned(ref);
   assert.deepEqual(rows.map(row => [row.entry_type, row.method, row.total_cents]), [['refund', 'cash', -1000]]);
   assert.equal(gateway.sent.length, 0);
+});
+
+test('the receipt for a cash refund has a readable number, and each refund gets its own', async () => {
+  await pool.query(`insert into payment_receipt_settings (location_id, email_receipts) values ('waunakee', true)`);
+  const cash = await call(desk, 'POST', '/v1/pos/manual-payment', {
+    method: 'cash', memberId: MEMBER, locationId: 'waunakee', expectedTotalCents: 2110,
+    lineItems: [{ kind: 'item', category: 'retail', description: 'Hair Bow', amountCents: 2000, qty: 1, taxable: true }],
+  });
+  gateway.emails = [];
+  const key = newKey();
+  for (const idempotencyKey of [key, newKey()]) assert.equal((await refund(owner, cash.body.paymentRef, 500, { idempotencyKey })).body.receipt, 'sent');
+  assert.equal(gateway.emails.length, 2);
+  for (const email of gateway.emails) {
+    const words = String(email.text) + String(email.html);
+    assert.doesNotMatch(words, /refund:|refund-request/);
+    assert.match(words, new RegExp(cash.body.paymentRef.slice(0, 8), 'i'));
+  }
+  assert.equal((await refund(owner, cash.body.paymentRef, 500, { idempotencyKey: key })).body.duplicate, true);
+  assert.equal(gateway.emails.length, 2);
 });
 
 // ---- Who, and when ---------------------------------------------------------

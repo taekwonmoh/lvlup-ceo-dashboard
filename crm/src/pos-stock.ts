@@ -8,7 +8,7 @@
 import { CrmError } from './errors.ts';
 import { isLocationId } from './automations.ts';
 
-export const STOCK_MOVE_REASONS = ['received', 'sold', 'damaged', 'transfer', 'adjust'] as const;
+export const STOCK_MOVE_REASONS = ['received', 'sold', 'damaged', 'transfer', 'adjust', 'assigned', 'returned'] as const;
 export type StockReason = (typeof STOCK_MOVE_REASONS)[number];
 
 export type StockLocation = { locationId: string; qty: number };
@@ -23,7 +23,7 @@ export type StockMoveSpec = {
   reason: string;
   locationId: string;
   toLocationId?: string;
-  /** Positive count for received, sold, damaged, and transfer. */
+  /** Positive count for received, returned, sold, damaged, transfer, and assigned. */
   qty?: number;
   /** Signed change for adjust. */
   delta?: number;
@@ -80,7 +80,7 @@ function positiveQty(raw: number | undefined): number {
 
 function asReason(raw: string): StockReason {
   if ((STOCK_MOVE_REASONS as readonly string[]).includes(raw)) return raw as StockReason;
-  throw new CrmError(400, 'bad_reason', 'Reason must be received, sold, damaged, transfer, or adjust.');
+  throw new CrmError(400, 'bad_reason', 'Reason must be received, returned, sold, damaged, transfer, adjust, or assigned.');
 }
 
 /**
@@ -107,7 +107,7 @@ export function applyStockMove(book: StockBook, spec: StockMoveSpec): AppliedSto
     if (toLocationId === locationId) throw new CrmError(400, 'bad_location', 'Pick a different school.');
     const qty = positiveQty(spec.qty);
     if (locations.length === 0) {
-      throw new CrmError(409, 'stock_unsplit', 'Split this item onto schools before transferring.');
+      throw new CrmError(409, 'stock_unsplit', 'No school has a count for this item yet. Assign the pieces to a school first.');
     }
     const fromQty = readQty(locations, locationId);
     if (fromQty < qty) throw new CrmError(409, 'stock_short', 'That school does not have enough on hand.');
@@ -130,12 +130,13 @@ export function applyStockMove(book: StockBook, spec: StockMoveSpec): AppliedSto
       throw new CrmError(400, 'bad_qty', 'Enter a stock change other than zero.');
     }
     if (stockQty == null) stockQty = sumLocationQty(locations);
-    if (locations.length === 0) {
-      const nextQty = stockQty + delta;
-      if (nextQty < 0) throw new CrmError(409, 'stock_short', 'That would take stock below zero.');
+    // With no count at this school, pieces come off the ones not at a school yet.
+    // Added pieces always land at the school staff chose.
+    if (delta < 0 && !locations.some(row => row.locationId === locationId)) {
+      if (stockQty - sumLocationQty(locations) + delta < 0) throw new CrmError(409, 'stock_short', 'That would take stock below zero.');
       return {
-        stockQty: nextQty,
-        locations: [],
+        stockQty: stockQty + delta,
+        locations,
         skipped: false,
         ledger: [{ locationId, toLocationId: null, delta, reason }],
       };
@@ -150,10 +151,24 @@ export function applyStockMove(book: StockBook, spec: StockMoveSpec): AppliedSto
     };
   }
 
+  if (reason === 'assigned') {
+    const qty = positiveQty(spec.qty);
+    const free = unassignedQty({ stockQty, locations }) || 0;
+    if (qty > free) {
+      throw new CrmError(409, 'stock_short', free > 0 ? `Only ${free} not yet at a school.` : 'Every piece is already at a school. Use Received to add more.');
+    }
+    return {
+      stockQty,
+      locations: writeQty(locations, locationId, readQty(locations, locationId) + qty),
+      skipped: false,
+      ledger: [{ locationId, toLocationId: null, delta: qty, reason }],
+    };
+  }
+
   const qty = positiveQty(spec.qty);
   if (stockQty == null) stockQty = sumLocationQty(locations);
 
-  if (reason === 'received') {
+  if (reason === 'received' || reason === 'returned') {
     return {
       stockQty: stockQty + qty,
       locations: writeQty(locations, locationId, readQty(locations, locationId) + qty),
@@ -191,4 +206,33 @@ export function applyStockMove(book: StockBook, spec: StockMoveSpec): AppliedSto
     };
   }
   throw new CrmError(409, 'stock_short', 'That school does not have enough on hand.');
+}
+
+/** Pieces a register at this school can sell: its own count, or what is not at a school yet. */
+export function sellableQty(book: StockBook, locationId: string): number | null {
+  if (book.stockQty == null && !book.locations.length) return null;
+  const row = book.locations.find(item => item.locationId === locationId);
+  if (row) return row.qty;
+  return Math.max(0, unassignedQty(book) ?? 0);
+}
+
+/**
+ * Set a school's shelf to the number just counted. Extra pieces come from the ones not
+ * at a school yet before the company total goes up. A lower count lowers the total.
+ */
+export function applyStockCount(book: StockBook, locationId: string, counted: number): AppliedStockMove {
+  if (!isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Unknown school.');
+  if (!Number.isInteger(counted) || counted < 0 || counted > 9999) {
+    throw new CrmError(400, 'bad_qty', 'The count must be a whole number from 0 to 9999.');
+  }
+  const locations = cloneLocs(book.locations);
+  const total = book.stockQty == null ? sumLocationQty(locations) : book.stockQty;
+  const have = readQty(locations, locationId);
+  const change = counted - have;
+  const placed = Math.max(0, Math.min(change, total - sumLocationQty(locations)));
+  const rest = change - placed;
+  const ledger: StockLedgerLine[] = [];
+  if (placed) ledger.push({ locationId, toLocationId: null, delta: placed, reason: 'assigned' });
+  if (rest) ledger.push({ locationId, toLocationId: null, delta: rest, reason: 'adjust' });
+  return { stockQty: total + rest, locations: writeQty(locations, locationId, counted), skipped: false, ledger };
 }

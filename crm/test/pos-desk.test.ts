@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+await import('../ui/shop-groups.js');
 await import('../ui/pos-desk.js');
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -24,6 +25,7 @@ const desk = (globalThis as typeof globalThis & {
     quoteCart: (lines: Array<{ priceCents: number; qty: number }>, promo: { kind: string; percent?: number; amountCents?: number | null } | null) => { subtotalCents: number; discountCents: number; totalCents: number; charged: boolean };
     applySaleToStock: (items: Array<Record<string, unknown>>, locationId: string, lines: Array<{ itemId: string; qty: number }>) => { ok: boolean; items: Array<Record<string, unknown>>; error: string };
     sampleItems: () => Array<{ id: string; stockQty: number | null; locations: Array<{ locationId: string; qty: number }> }>;
+    onInput: (event: { target: { id?: string; value: string; getAttribute: (name: string) => string | null } }) => boolean;
     ownsHash: (hash: string) => boolean;
     openHash: (hash: string) => boolean;
     planSale: (items: Array<Record<string, unknown>>, locationId: string, lines: Array<{ itemId: string; qty: number; variant?: string }>) => { ok: boolean; items: Array<Record<string, unknown>>; short: Array<{ qty: number }>; error: string };
@@ -104,6 +106,7 @@ test('completing a preview sale updates stock and states that nothing was charge
   const notes: string[] = [];
   const local = ctx();
   local.toast = (_tone: string, text: string) => { notes.push(text); };
+  desk.onInput({ target: { value: 'pos-tee\tYM / Navy', getAttribute: (name) => (name === 'data-act' ? 'pos-variant' : 'pos-tee') } });
   assert.equal(desk.handle('pos-add', { getAttribute: (name) => (name === 'data-id' ? 'pos-tee' : '') }, local), true);
   assert.equal(desk.handle('pos-checkout', { getAttribute: () => '' }, local), true);
   const html = desk.page(local);
