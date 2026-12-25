@@ -55,7 +55,7 @@ test('the list shows real rows with names escaped, and refund only where the ser
   assert.match(html, /Dec 1, 2026 · School waunakee · Visa ending 1111 · Paid/);
   assert.match(html, /Sales tax \$1\.10/);
   assert.match(html, /data-act="tx-refund"/);
-  assert.doesNotMatch(html, /spreadsheet|Kept/);
+  assert.doesNotMatch(html, /spreadsheet|Total collected/);
   assert.doesNotMatch(await desk(() => null, { ...ROW, canRefund: false }).show('page'), /data-act="tx-refund"/);
   const returned = await desk(() => null, { ...ROW, type: 'return', status: 'return', amountCents: -2110, canRefund: false }).show('page');
   assert.match(returned, /Returned by the bank/);
@@ -91,7 +91,9 @@ test('a payment found voided ends the refund, and the confirm step says a new ch
 test('search sends the filters, and paging moves by fifty', async () => {
   const page = boot('transactions-desk.js', 'CrmTransactions', () => listed([ROW], { count: 120, canExport: true, totals: { paidCents: 5000, returnedCents: 1000, netCents: 4000 } }));
   const html = await page.show('page');
-  assert.match(html, /120 entries · Paid \$50\.00 · Given back \$10\.00/);
+  assert.match(html, /120 entries · Paid \$50\.00 · Refunds taken off \$10\.00/);
+  assert.match(html, /Total collected<\/span><strong class="tabular">\$40\.00/);
+  assert.match(html, /with sales tax and card fees, after refunds/);
   assert.match(html, /spreadsheet/);
   Object.assign(page.fields, { 'tx-from': { value: '2026-12-01' }, 'tx-to': { value: '2026-11-01' }, 'tx-method': { value: 'card' }, 'tx-type': { value: 'returned' }, 'tx-q': { value: ' riley ' } });
   await page.press('tx-live-filter');
@@ -100,6 +102,10 @@ test('search sends the filters, and paging moves by fifty', async () => {
   await page.press('tx-live-filter');
   await page.show('page');
   assert.equal(page.calls.at(-1)!.path, '/v1/billing/transactions?from=2026-12-01&to=2026-12-31&method=card&type=returned&q=riley&locationId=waunakee&limit=50&offset=0');
+  // A list of only refunds has no total collected.
+  const back = await page.show('page');
+  assert.match(back, /Given back<\/span><strong class="tabular">\$10\.00/);
+  assert.doesNotMatch(back, /Total collected|Paid \$/);
   await page.press('tx-live-page', { 'data-offset': '50' });
   await page.show('page');
   assert.match(page.calls.at(-1)!.path, /offset=50$/);

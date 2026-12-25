@@ -7475,6 +7475,7 @@
         ui.crmVitals = {
           enabled: true,
           revenueCents: res.body.revenueCents,
+          collected: res.body.collected,
           headcount: res.body.headcount,
         };
         render();

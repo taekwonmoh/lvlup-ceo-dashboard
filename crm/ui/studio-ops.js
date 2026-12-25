@@ -604,6 +604,24 @@
     };
   }
 
+  /** What families paid beside a revenue number. An API from before this was added sends nothing, and then only Revenue shows. */
+  function collectedOf(row) {
+    var parts = row && row.collected;
+    var whole = parts && ['taxCents', 'feeCents', 'totalCents', 'refundedCents'].every(function (key) { return typeof parts[key] === 'number' && isFinite(parts[key]); });
+    return whole ? parts : null;
+  }
+
+  function collectedPartsHtml(esc, row) {
+    var parts = collectedOf(row);
+    if (!parts) return '';
+    // Cents on every line, so they can be added up by eye.
+    function exact(cents) { return (cents < 0 ? '-$' : '$') + (Math.abs(cents) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+    function line(label, cents, cls) { return '<div' + (cls ? ' class="' + cls + '"' : '') + '><dt>' + label + '</dt><dd>' + esc(exact(cents)) + '</dd></div>'; }
+    return '<dl class="vital-parts">' + line('Revenue', row.revenueCents) + line('Sales tax', parts.taxCents) + line('Card fees', parts.feeCents) +
+      line('Total collected', parts.totalCents, 'sum') + line('Refunds already taken off', parts.refundedCents, 'off') + '</dl>' +
+      '<p class="vital-parts-note">Revenue is what was sold, before sales tax and card fees. Total collected is what families paid. Compare that one with the Overview in GymDesk.</p>';
+  }
+
   function trendSvg(kind, rows, pick, tall) {
     var w = 300;
     var h = tall ? 148 : 58;
@@ -714,6 +732,7 @@
       { id: 'flow', title: 'New enrollments vs cancels', kind: 'paired', good: 'up', pick: function (row) { return row.newEnrollments; }, text: function (row) { return String(row.newEnrollments); }, tip: function (row) { return row.newEnrollments + ' new, ' + row.cancels + ' cancels'; } },
       { id: 'conversion', title: liveToday ? 'Trials who became members' : 'Trial-to-member conversion', kind: 'line', good: 'up', pick: function (row) { return row.conversionPct; }, text: function (row) { return trendRound1(row.conversionPct).toFixed(1) + '%'; }, tip: function (row) { return trendRound1(row.conversionPct).toFixed(1) + '% converted'; } },
     ].filter(function (metric) { return metric.id !== 'revenue' || !noMoney; });
+    function monthOf(row) { return row.yearLabel || trendMonthMeta(row.key).yearLabel; }
     var cards = metrics.map(function (metric) {
       var last = rows[rows.length - 1];
       var prior = rows.length > 1 ? rows[rows.length - 2] : null;
@@ -723,18 +742,20 @@
       var flowExtra = metric.id === 'flow' ? '<span class="vital-aside">' + last.cancels + ' cancels</span>' : '';
       var sampleMark = metric.sample ? '<em>Sample</em>' : '';
       var legend = metric.kind === 'paired' ? '<span class="vital-legend"><i class="new"></i>New <i class="cancel"></i>Cancels</span>' : '';
+      var took = metric.id === 'revenue' ? collectedOf(last) : null;
       var expand = '';
       if (open) {
+        var parts = metric.id === 'revenue' ? collectedPartsHtml(esc, chosen) : '';
         var hits = rows.map(function (row) {
           var on = row.key === chosen.key ? ' on' : '';
-          return '<button type="button" class="' + on.trim() + '" data-act="vital-point" data-id="' + metric.id + '" data-month="' + esc(row.key) + '" data-value="' + esc(metric.tip(row)) + '" aria-label="' + esc(row.yearLabel + ', ' + metric.tip(row)) + '" aria-pressed="' + (on ? 'true' : 'false') + '"></button>';
+          return '<button type="button" class="' + on.trim() + '" data-act="vital-point" data-id="' + metric.id + '" data-month="' + esc(row.key) + '" data-value="' + esc(metric.tip(row)) + '" aria-label="' + esc(monthOf(row) + ', ' + metric.tip(row)) + '" aria-pressed="' + (on ? 'true' : 'false') + '"></button>';
         }).join('');
         var axis = rows.map(function (row) { return '<span>' + esc(row.label) + '</span>'; }).join('');
         expand = '<div class="vital-expand"><div class="vital-plot">' + trendSvg(metric.kind, rows, metric.pick, true) +
           '<div class="vital-hits" style="--n:' + rows.length + '">' + hits + '</div></div>' +
           '<div class="vital-axis" style="--n:' + rows.length + '">' + axis + '</div>' +
           legend +
-          '<p class="vital-readout">' + esc(chosen.yearLabel) + ' · ' + esc(metric.tip(chosen)) + '</p></div>';
+          '<p class="vital-readout">' + esc(monthOf(chosen)) + (parts ? '' : ' · ' + esc(metric.tip(chosen))) + '</p>' + parts + '</div>';
       }
       // Hover (pointer devices): each bar / point carries its month and exact value
       // in a small tooltip right on the chart — no second chart. The hit columns are
@@ -749,6 +770,7 @@
         '<span class="vital-k">' + esc(metric.title) + sampleMark + '</span>' +
         '<span class="vital-top"><strong>' + esc(metric.text(last)) + '</strong>' + flowExtra +
         (prior ? trendDelta(esc, metric.pick(last), metric.pick(prior), metric.good) : '') + '</span>' +
+        (took ? '<span class="vital-also">Total collected <b>' + esc(moneyText(took.totalCents)) + '</b></span>' : '') +
         (open ? '' : spark + legend) +
         '<span class="vital-hint"><span class="vital-hint-tap">' + (open ? 'Tap to close' : 'Tap for months') + '</span><span class="vital-hint-hover">Hover a bar for its month</span></span></button>' +
         expand + '</article>';
@@ -800,8 +822,8 @@
     }
     var projected = picked.lib ? picked.lib.projectMonth(collected, remaining) : collected;
     var title = picked.scope === 'all' ? 'All Schools' : ((schools[0] && (schools[0].short || schools[0].name)) || 'School');
-    function tile(value, label) {
-      return '<div class="kpi"><span>' + esc(label) + '</span><strong>' + esc(value) + '</strong></div>';
+    function tile(value, label, also) {
+      return '<div class="kpi"><span>' + esc(label) + '</span><strong>' + esc(value) + '</strong>' + (also ? '<span class="kpi-also">' + esc(also) + '</span>' : '') + '</div>';
     }
     var metricTiles = '';
     if (gp && gp.rollup) {
@@ -825,7 +847,8 @@
     var trialsValue = liveToday ? liveToday.trialsThisWeek : (deskLive ? null : sum(function (school) { return school.trialsThisWeek; }));
     var attendanceValue = liveToday ? liveToday.attendanceToday : (deskLive ? null : sum(function (school) { return school.attendanceToday; }));
     var noMoney = !!liveToday && liveToday.revenueCents == null;
-    var tiles = (noMoney ? '' : tile(missingLive || (crm && crm.revenueCents == null) || revenueValue == null ? '—' : moneyText(revenueValue), revenueLabel)) +
+    var took = crm && crm.revenueCents != null ? collectedOf(crm) : null;
+    var tiles = (noMoney ? '' : tile(missingLive || (crm && crm.revenueCents == null) || revenueValue == null ? '—' : moneyText(revenueValue), revenueLabel, took ? 'Total collected ' + moneyText(took.totalCents) : '')) +
       tile(missingLive || memberValue == null ? '—' : String(memberValue), 'Active members') +
       tile(missingLive || trialsValue == null ? '—' : String(trialsValue), 'Trials this week') +
       tile(missingLive || attendanceValue == null ? '—' : String(attendanceValue), 'Attendance today') +
