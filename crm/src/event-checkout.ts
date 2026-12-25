@@ -353,7 +353,7 @@ async function chargeOrder(pool: SqlPool, env: CheckoutEnv, deps: CheckoutDeps, 
         return null;
       });
     // To the email whoever paid gave, or signed in with.
-    if (saved) await emailSaleReceipt(pool, deps.followUp, paymentRef);
+    if (saved) await emailSaleReceipt(pool, deps.followUp, paymentRef, undefined, true);
     if (saved) return orderAnswer(saved);
   }
   const unknown = result.charged || result.unconfirmed === true || result.inFlight || result.staffReason === 'unconfirmed';

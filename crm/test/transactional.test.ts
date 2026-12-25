@@ -27,6 +27,7 @@ import {
   type Recipient,
   type SentRecord,
 } from '../src/transactional.ts';
+import { CrmError } from '../src/errors.ts';
 import type { EmailMessage } from '../src/email-send.ts';
 import type { SmsMessage } from '../src/sms-send.ts';
 import type { ChargeRunItem } from '../src/recurring-billing.ts';
@@ -62,12 +63,12 @@ const RECEIPT_CHARGE = {
 };
 
 /** Recording email + sms senders; an optional throw. */
-function senders(opts: { emailThrows?: boolean; smsThrows?: boolean } = {}) {
+function senders(opts: { emailThrows?: boolean; emailError?: Error; smsThrows?: boolean } = {}) {
   const emails: EmailMessage[] = [];
   const sms: SmsMessage[] = [];
   const emailSender = async (msg: EmailMessage) => {
     emails.push(msg);
-    if (opts.emailThrows) throw new Error('provider down');
+    if (opts.emailThrows) throw opts.emailError ?? new CrmError(502, 'email_provider_error', 'No.', { providerStatus: 422 });
     return { providerMessageId: 'em_1' };
   };
   const smsSender = async (msg: SmsMessage) => {
@@ -223,6 +224,22 @@ test('a receipt send that throws ⇒ failed outcome + one monitoring event, neve
   assert.equal(store.records[0].status, 'failed');
   const retry = await sendReceipt(deps, { payer: PAYER, charge: RECEIPT_CHARGE });
   assert.equal(retry.status, 'failed'); // not 'duplicate'
+  assert.equal(s.emails.length, 2, 'a clear no is not asked again in the same send');
+});
+
+test('a lost answer or a busy mail service is tried twice more with the same key; a text never is', async () => {
+  const busy = new CrmError(502, 'email_provider_error', 'No.', { providerStatus: 429, providerCode: 'rate_limit_exceeded' });
+  const full = new CrmError(502, 'email_provider_error', 'No.', { providerStatus: 429, providerCode: 'daily_quota_exceeded' });
+  const down = new CrmError(502, 'email_provider_error', 'No.', { providerStatus: 503, providerCode: 'http_error' });
+  for (const [emailError, status, tries] of [[new Error('reset'), 'unclear', 3], [down, 'unclear', 3], [busy, 'failed', 3], [full, 'failed', 1]] as const) {
+    const s = senders({ emailThrows: true, emailError });
+    const cap = captureLog();
+    const result = await sendReceipt({ env: ON, ...s, log: cap.log, retryWaits: [1, 1] }, { payer: PAYER, charge: RECEIPT_CHARGE });
+    assert.deepEqual([result.status, s.emails.length, new Set(s.emails.map(mail => mail.idempotencyKey)).size, cap.lines.length], [status, tries, 1, 1], emailError.message);
+  }
+  const s = senders({ smsThrows: true });
+  const text = await sendReceipt({ env: ON, ...s, log: () => {} }, { payer: { email: null, phone: '+16085551234' }, charge: RECEIPT_CHARGE });
+  assert.deepEqual([text.status, s.sms.length], ['unclear', 1]);
 });
 
 // ---------------------------------------------------------------------------

@@ -50,8 +50,13 @@ alter table transactional_messages drop constraint if exists transactional_messa
 alter table transactional_messages add constraint transactional_messages_status_check
   check (status in ('sent', 'failed', 'sending'));
 
+alter table transactional_messages add column if not exists taken_at timestamptz;
+
+comment on column transactional_messages.taken_at is
+  'On a sending row: when a request last took it. Null: that send is over and nobody can tell if it went out. created_at stays the first time the mail service was asked, because it forgets a key 24 hours after that.';
+
 comment on column transactional_messages.status is
-  'sent, failed, or sending: one request took this message and is sending it. The row is removed when that ends. One left behind means the send stopped half way.';
+  'sent, failed, or sending: one request took this message and is sending it. The row is removed when the answer is clear. One left behind means the message may have gone out.';
 
 comment on column recurring_billing_items.notification_status is
   'What happened to the email about the last try: sent, not_asked (a receipt nobody turned on), no_email, bounced, disabled, skipped, failed, late (the run stopped, and staff were asked to call), or unclear (it stopped while the email went out, and staff were asked). Null: not looked at yet.';

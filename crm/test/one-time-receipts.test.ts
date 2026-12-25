@@ -11,6 +11,7 @@ import { followUpDepsFromEnv } from '../src/payment-followup.ts';
 import { loadPaidPayment } from '../src/money-back.ts';
 import { emailRefundReceipt, emailSaleReceipt, sendLateSaleReceipts } from '../src/sale-receipt.ts';
 import { chicagoToday } from '../src/dates.ts';
+import { addPaymentTask, closePaymentTask } from '../src/payment-tasks.ts';
 import { allowRefunds, call, clearMoney, closeDesk, coach, desk, ENV, FAMILY, gateway, MEMBER, openDesk, owner, paidByCard, parent, pool, saveCard, TODAY, VERONA_MEMBER } from './money-desk.ts';
 import { recordBounce } from './receipt-help.ts';
 
@@ -276,10 +277,10 @@ test('a request that stopped while it sent a receipt: the morning job sends it o
   let current = '';
   for (const sale of [fresh, waiting, old]) { current = sale.ref; await stopped(); }
   const claimed = (sale: { transactionId: string }, ago: string) => pool.query(
-    `update transactional_messages set created_at = now() - $2::interval where status = 'sending' and idempotency_key = $1`, [`sale:${sale.transactionId}`, ago]);
+    `update transactional_messages set created_at = now() - $2::interval, taken_at = now() - $2::interval where status = 'sending' and idempotency_key = $1`, [`sale:${sale.transactionId}`, ago]);
   await older();
   await claimed(waiting, '16 hours');
-  await claimed(old, '25 hours');
+  await claimed(old, '23 hours 56 minutes');
   await pool.query(`update manual_payments set recorded_at = now() where payment_ref = $1`, [fresh.ref]);
   assert.deepEqual(await late(), { found: 2, sent: 1 });
   assert.deepEqual([await status(fresh.ref), await status(waiting.ref), await status(old.ref)], [null, 'sent', 'not_sent']);
@@ -287,6 +288,33 @@ test('a request that stopped while it sent a receipt: the morning job sends it o
   const [task] = await tasks();
   assert.match(task.body, /The email may not have gone out\. To send the receipt/);
   assert.deepEqual([(await late()).sent, gateway.emails.length, (await tasks()).length], [0, 1, 1]);
+});
+
+test('a receipt the mail service was too busy for is tried again at once, and a lost answer never makes two', async () => {
+  gateway.mail = ['busy', 'lost'];
+  const sale = await charge();
+  assert.deepEqual([sale.body.receiptEmail, gateway.emails.length], ['sent', 1]);
+  // It says no to every try. The desk sees that.
+  gateway.mail = ['busy', 'busy', 'busy'];
+  const second = await cash();
+  assert.deepEqual([second.body.receiptEmail, gateway.emails.length, (await tasks()).length], ['not_sent', 1, 0]);
+  assert.equal((await pool.query(`select 1 from transactional_messages where status = 'sending'`)).rowCount, 0);
+});
+
+test('a task about a receipt closes when the desk emails it, and one that somebody closed stays closed', async () => {
+  const guest = await paidByCard({ memberId: null, familyId: null } as any);
+  await older();
+  await late();
+  const open = async () => (await pool.query(`select 1 from billing_staff_tasks where status = 'open'`)).rowCount;
+  assert.equal(await open(), 1);
+  await emailIt(desk, guest.ref, 'kim@example.test');
+  assert.equal(await open(), 0);
+  const task = { key: 'family-not-told:one', locationId: 'waunakee', memberId: null, title: 'Call', body: 'Please call.' };
+  await addPaymentTask(pool as any, task);
+  await closePaymentTask(pool as any, task.key);
+  assert.equal(await addPaymentTask(pool as any, task), true, 'it closed by itself, and there is something new to tell');
+  await pool.query(`update billing_staff_tasks set status = 'done', done_by = 'desk@example.test'`);
+  assert.equal(await addPaymentTask(pool as any, task), false);
 });
 
 test('nothing is sent while receipt emails are off, and nothing is sent for it later', async () => {

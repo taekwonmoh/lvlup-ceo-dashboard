@@ -135,6 +135,8 @@ export type PaymentEvent = {
   returnedOn?: string | null;
   /** Nothing was tried: the saved card has expired. `on` is the day the bill was due. */
   expired?: boolean;
+  /** The school adds a card fee, and `amountCents` is without it. */
+  beforeCardFee?: boolean;
   /** Automatic tuition: whose it is, who reads the email, and "the Visa ending in 4242". */
   tuition?: TuitionWords;
   updateCardToken?: string | null;
@@ -348,6 +350,7 @@ export async function applyPaymentFollowUp(deps: FollowUpDeps, event: PaymentEve
         retryOn: event.retryOn,
         returnedOn: event.returnedOn,
         expired: event.expired,
+        beforeCardFee: event.beforeCardFee,
         tuition: event.tuition,
       };
       out.declineEmail = await sendPaymentFailed(deps, { payer: payerOf(event, 'email'), channels: ['email'], idempotencyKey: noticeKey, payment });

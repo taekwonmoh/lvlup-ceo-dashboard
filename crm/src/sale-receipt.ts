@@ -20,7 +20,7 @@ import { loadMoneyTaken, loadPaidPayment, type PaidPayment } from './money-back.
 import { recipientKey } from './outbound.ts';
 import { accountEmailDeps, applyPaymentFollowUp, receiptEmailsSending, type FollowUpDeps, type PaymentEvent } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
-import { addPaymentTask } from './payment-tasks.ts';
+import { addPaymentTask, closePaymentTask } from './payment-tasks.ts';
 import { PART_COUNTED, TUITION_KINDS } from './payments-ledger.ts';
 import { assertUuid } from './query.ts';
 import { platformRoleOf } from './scope.ts';
@@ -89,11 +89,13 @@ const failed = (event: string, ref: string, err: unknown): ReceiptStatus => {
 /**
  * Email the receipt of a payment that was just saved. The same payment never sends two, also when
  * several requests ask at once: one takes it first (transactional.ts) and the others wait for it.
+ * `online`: nobody at a desk sees the answer. One that did not go out is left for the morning job,
+ * which tries once more with the same key and gives the desk a task when it still cannot.
  */
 export async function emailSaleReceipt(db: Queryable, followUp: FollowUpDeps | undefined, paymentRef: string | null, asked?: {
   /** Staff pressed Email receipt. It goes out again, to the address they typed or to whoever paid. */
   sendKey: string; email: string | null;
-}): Promise<ReceiptStatus> {
+}, online = false): Promise<ReceiptStatus> {
   // The payment is not in the ledger yet. The morning job saves it, and then emails the receipt.
   if (!paymentRef) return 'not_sent';
   let status: ReceiptStatus = 'off';
@@ -120,9 +122,11 @@ export async function emailSaleReceipt(db: Queryable, followUp: FollowUpDeps | u
         // A card payment keeps its key if the ledger saves it again under another id.
         : await toEach(db, paid, tuition, (email, who) => send(db, followUp!, { ...receipt, email, receiptKey: `sale:${paid.transactionId || paymentRef}${who}` }, paid));
     }
-    if (status !== 'sending' && (!asked || status === 'sent')) {
+    const waits = online && (status === 'not_sent' || status === 'no_email' || status === 'bounced');
+    if (status !== 'sending' && !waits && (!asked || status === 'sent')) {
       await db.query(`update manual_payments set receipt_status = $2 where payment_ref = $1 and entry_type = 'payment' and receipt_status is distinct from 'sent'`, [paymentRef, status]);
     }
+    if (asked && status === 'sent') await closePaymentTask(db, `receipt-not-sent:${paymentRef}`);
     return status;
   } catch (err) {
     return status === 'sent' ? status : failed('sale_receipt_failed', paymentRef, err);
@@ -158,8 +162,8 @@ export async function emailRefundReceipt(db: Queryable, followUp: FollowUpDeps |
 
 /**
  * Receipts for payments and refunds that were saved with nobody at the desk: Authorize.net confirmed one
- * later, a person settled it, or the page closed. The morning job calls this. It never looks
- * further back than a week. A receipt whose request stopped half way is sent here too, once. When it
+ * later, a person settled it, the page closed, or an online receipt did not go out. The morning job
+ * calls this. It never looks further back than a week. A receipt whose request stopped half way is sent here too, once. When it
  * cannot reach the family, or cannot tell, the desk gets a note.
  */
 export async function sendLateSaleReceipts(db: Queryable, followUp: FollowUpDeps): Promise<{ found: number; sent: number }> {

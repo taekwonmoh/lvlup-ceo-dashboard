@@ -20,7 +20,7 @@ import { asDay } from './dates.ts';
 import { recipientKey } from './outbound.ts';
 import { accountEmailDeps, applyPaymentFollowUp, type FollowUpDeps } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
-import { addPaymentTask } from './payment-tasks.ts';
+import { addPaymentTask, closePaymentTask } from './payment-tasks.ts';
 import { receiptParents } from './tuition-receipts.ts';
 
 /** One bill, as both emails need it. */
@@ -35,6 +35,8 @@ export type TuitionBill = {
   /** The day it was paid, or tried. */
   on: string;
   method: { type: string; brand: string | null; last4: string | null } | null;
+  /** The school adds a card fee, and `amountCents` is without it: no card is picked yet. */
+  beforeCardFee?: boolean;
 };
 
 export const billOf = (line: PlanLine, on: string): TuitionBill => ({
@@ -61,6 +63,7 @@ async function studentNames(db: Queryable, bill: TuitionBill): Promise<string> {
 }
 
 const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+const owed = (bill: TuitionBill) => `${dollars(bill.amountCents)}${bill.beforeCardFee ? ' before the card fee,' : ''}`;
 
 type Reach = { email: string; firstName: string; phone: string | null; bounced: boolean };
 
@@ -91,8 +94,11 @@ export type PaidBill = TuitionBill & {
   items: Array<{ description: string; qty: number; amountCents: number }>;
 };
 
-/** Answers what happened, for the bill. 'not_asked' when no parent turned receipts on. */
-export async function sendTuitionReceipts(db: Queryable, deps: FollowUpDeps, bill: PaidBill): Promise<string> {
+/**
+ * Answers what happened, for the bill. 'not_asked' when no parent turned receipts on. `later`:
+ * sendLateReceipts tries again what did not work, so it is not for the desk yet.
+ */
+export async function sendTuitionReceipts(db: Queryable, deps: FollowUpDeps, bill: PaidBill, later = false): Promise<string> {
   const parents = await receiptParents(db, bill.familyId);
   if (!parents.length) return 'not_asked';
   const students = await studentNames(db, bill);
@@ -107,13 +113,14 @@ export async function sendTuitionReceipts(db: Queryable, deps: FollowUpDeps, bil
       items: bill.items, feeCents: bill.feeCents,
       tuition: { students, parentName: parent.firstName, paidWith: methodWords(bill.method) },
     });
-    const status = sent.receipt?.status ?? 'failed';
+    let status = sent.receipt?.status ?? 'failed';
+    if (status === 'unclear' && later) status = 'failed';
     statuses.push(status === 'duplicate' ? 'sent' : status);
     if (status === 'unclear') {
       await addPaymentTask(db, {
         key: `receipt-not-sent:${bill.invoiceNumber}:${who}`, locationId: bill.locationId, memberId: bill.memberId, invoiceNumber: bill.invoiceNumber,
         title: 'A receipt could not be emailed',
-        body: `${dollars(bill.amountCents)} on ${bill.on}. The billing run stopped while the email was going out, so it may not have arrived. To send the receipt, find the payment in Billing, Transactions and press Email receipt.`,
+        body: `${dollars(bill.amountCents)} on ${bill.on}. The CRM could not tell if the email went out, so it may not have arrived. To send the receipt, find the payment in Billing, Transactions and press Email receipt.`,
       });
     }
   }
@@ -121,11 +128,15 @@ export async function sendTuitionReceipts(db: Queryable, deps: FollowUpDeps, bil
   return statuses.find(status => status === 'sending') || statuses.find(status => status === 'failed') || statuses.find(status => status === 'sent') || statuses[0];
 }
 
+/** The charges, and the Worker's own limit, never wait longer than this for late emails. The rest goes next time. */
+const LATE_MS = 60_000;
+
 /**
  * Receipts for bills that turned out to be paid after the charge gave no clear answer: Authorize.net
  * confirmed them later, or the run had stopped. And for receipts the mail service did not take.
+ * The run calls it before the charges (`later`), while yesterday's key still counts, and after them.
  */
-export async function sendLateReceipts(db: Queryable, deps: FollowUpDeps, on: string): Promise<void> {
+export async function sendLateReceipts(db: Queryable, deps: FollowUpDeps, on: string, later = false): Promise<void> {
   const rows = (await db.query(
     `select i.id::text as id, i.location_id, i.membership_id::text as membership_id, i.schedule_id::text as schedule_id, i.bill_date::text as bill_date, p.*
        from recurring_billing_items i
@@ -139,14 +150,16 @@ export async function sendLateReceipts(db: Queryable, deps: FollowUpDeps, on: st
       order by i.id limit 200`,
     [on],
   )).rows;
+  const until = Date.now() + LATE_MS;
   for (const row of rows) {
+    if (Date.now() > until) return;
     const status = await sendTuitionReceipts(db, deps, {
       locationId: String(row.location_id), familyId: row.family_id as string | null, memberId: row.member_id as string | null, membershipId: row.membership_id as string | null,
       invoiceNumber: recurringInvoiceNumber(String(row.schedule_id), String(row.bill_date)), amountCents: Number(row.cents) + Number(row.fee_cents), on: asDay(row.paid_on) || on,
       method: { type: String(row.method), brand: row.brand as string | null, last4: row.last4 as string | null },
       transactionId: row.transaction_id as string | null, feeCents: Number(row.fee_cents),
       items: [{ description: String(row.description || 'Tuition'), qty: 1, amountCents: Number(row.cents) }],
-    });
+    }, later);
     if (status !== 'sending') await db.query(`update recurring_billing_items set notification_status = $2 where id = $1`, [row.id, status]);
   }
 }
@@ -156,7 +169,7 @@ const WHY_NOT: Record<string, string> = {
   bounced: 'The email on file does not work. Messages to it come back.',
   disabled: 'Declined payment emails are turned off for the whole CRM.',
   skipped: 'Emails from the CRM are held back right now.',
-  unclear: 'The CRM stopped while the email was going out, so they may not have it.',
+  unclear: 'The CRM could not tell if the email went out, so they may not have it.',
   late: 'The billing run stopped before the email went out, and the day of the next try is here.',
 };
 
@@ -186,10 +199,11 @@ export async function sendDeclineNotice(db: Queryable, deps: FollowUpDeps, bill:
         invoiceNumber: bill.invoiceNumber, transactionId: null, purpose: 'Tuition',
         memberId: bill.memberId, familyId: bill.familyId, email: to.email, phone: to.phone,
         attempt: bill.attempt, notice: 'always', noticeKey: `${bill.invoiceNumber}:${bill.expired ? 'expired' : bill.returnedOn ? 'returned' : bill.attempt}`,
-        retryOn: bill.retryOn, returnedOn: bill.returnedOn ?? null, expired: bill.expired,
+        retryOn: bill.retryOn, returnedOn: bill.returnedOn ?? null, expired: bill.expired, beforeCardFee: bill.beforeCardFee,
         tuition: { students: await studentNames(db, bill), parentName: to.firstName, paidWith: methodWords(bill.method) },
       });
       status = sent.declineEmail?.status ?? 'failed';
+      if (status === 'sent') await closePaymentTask(db, `family-not-told:${bill.invoiceNumber}`).catch(() => undefined);
       if (status === 'sent' || status === 'duplicate') return 'sent';
       // Another run is telling them right now, and says so if it cannot.
       if (status === 'sending') return status;
@@ -209,8 +223,8 @@ async function askToCall(db: Queryable, bill: TuitionBill & { returnedOn?: strin
     locationId: bill.locationId,
     memberId: bill.memberId,
     invoiceNumber: bill.invoiceNumber,
-    title: bill.expired ? 'A family was not told their saved card expired' : 'A family was not told their tuition payment failed',
-    body: `${dollars(bill.amountCents)} ${bill.expired ? `due ${bill.on}. It was not charged, because ${card} has expired` : `on ${bill.returnedOn || bill.on}`}. ${WHY_NOT[status] || 'The email could not be sent.'} Please call them.`,
+    title: `A family ${status === 'unclear' ? 'may not know' : 'was not told'} their ${bill.expired ? 'saved card expired' : 'tuition payment failed'}`,
+    body: `${owed(bill)} ${bill.expired ? `due ${bill.on}. It was not charged, because ${card} has expired` : `on ${bill.returnedOn || bill.on}`}. ${WHY_NOT[status] || 'The email could not be sent.'} Please call them.`,
   }).catch(() => false);
 }
 
@@ -219,7 +233,7 @@ export async function askForSavedCard(db: Queryable, bill: TuitionBill): Promise
   await addPaymentTask(db, {
     key: `no-saved-card:${bill.invoiceNumber}`, locationId: bill.locationId, memberId: bill.memberId, invoiceNumber: bill.invoiceNumber,
     title: 'A tuition bill has no saved card',
-    body: `${dollars(bill.amountCents)} due ${bill.on}. It was not charged, because this family has no saved card or bank account that works at this school. Please call them to add one.`,
+    body: `${owed(bill)} due ${bill.on}. It was not charged, because this family has no saved card or bank account that works at this school. Please call them to add one.`,
   });
 }
 
@@ -227,8 +241,9 @@ export async function askForSavedCard(db: Queryable, bill: TuitionBill): Promise
  * Declined tries nobody was told about, because the run stopped between saving the answer and
  * sending the email. Each keeps its own key, so an email that did go out is not sent again. A bill
  * paid or closed since is left alone, and so is one that is open because money went back.
+ * `only`: just these bills, before the charges. The others wait until the run has looked at them.
  */
-export async function sendLateDeclines(db: Queryable, deps: FollowUpDeps, now: Date, on: string): Promise<void> {
+export async function sendLateDeclines(db: Queryable, deps: FollowUpDeps, now: Date, on: string, only: string[] | null = null): Promise<void> {
   const rows = (await db.query(
     `select i.id::text as id, i.location_id, i.membership_id::text as membership_id, i.schedule_id::text as schedule_id, i.bill_date::text as bill_date,
             i.total_cents, i.attempt_count, i.retry_on::text as retry_on, to_char(i.attempted_at at time zone 'America/Chicago', 'YYYY-MM-DD') as tried_on,
@@ -242,10 +257,13 @@ export async function sendLateDeclines(db: Queryable, deps: FollowUpDeps, now: D
         and coalesce(i.reason, '') not in ('payment_returned', 'payment_disputed', 'payment_refunded', 'answered_not_charged')
         -- Not one another run may be sending right now.
         and i.attempted_at > $1::timestamptz - interval '14 days' and i.attempted_at < $1::timestamptz - interval '20 minutes'
+        and ($2::text[] is null or i.id::text = any($2::text[]))
       order by i.id limit 200`,
-    [now.toISOString()],
+    [now.toISOString(), only],
   )).rows;
+  const until = Date.now() + LATE_MS;
   for (const row of rows) {
+    if (Date.now() > until) return;
     const retryOn = asDay(row.retry_on);
     const bill: TuitionBill = {
       locationId: String(row.location_id), familyId: row.family_id as string | null, memberId: row.member_id as string | null, membershipId: row.membership_id as string | null,

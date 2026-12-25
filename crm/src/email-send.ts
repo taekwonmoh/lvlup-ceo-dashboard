@@ -110,6 +110,21 @@ export function emailDeliveryEnabled(env: SendEmailEnv | undefined): boolean {
   return env?.AUTOMATION_DELIVERY_ENABLED === '1';
 }
 
+/**
+ * What an error while sending means. refused: the service did not take the message. busy: it did
+ * not take it and says to ask again in a moment. unclear: the answer was lost, or the service had
+ * a problem of its own, so the message may have gone out.
+ */
+export type SendProblem = 'refused' | 'busy' | 'unclear';
+
+export function sendProblem(err: unknown): SendProblem {
+  if (!(err instanceof CrmError) || /_provider_(unreachable|bad_response)$/.test(err.code)) return 'unclear';
+  if (!err.code.endsWith('_provider_error')) return 'refused';
+  const status = Number(err.details?.providerStatus);
+  if (status === 429) return /quota/.test(String(err.details?.providerCode)) ? 'refused' : 'busy';
+  return status >= 400 && status < 500 && status !== 408 && status !== 409 ? 'refused' : 'unclear';
+}
+
 /** The GymDesk load gives a parent with no email a made-up address (guardianEmailKey in import-job.ts). Nobody reads it. */
 export const isMadeUpEmail = (value: unknown): boolean => /@placeholder\.invalid$/i.test(String(value ?? '').trim());
 

@@ -16,7 +16,7 @@ import { platformRoleOf } from './scope.ts';
 import { assertSwitch } from './staff-access.ts';
 
 export type PaymentTask = {
-  /** The same key is never added twice, even after it is closed. */
+  /** The same key is never added twice, even after somebody closed it. */
   key: string;
   locationId: string;
   memberId: string | null;
@@ -26,14 +26,23 @@ export type PaymentTask = {
   body: string;
 };
 
-/** False when this task was already added. */
+const BY_ITSELF = 'system:solved';
+
+/** False when this task was already added. One that closed by itself opens again. */
 export async function addPaymentTask(db: Queryable, task: PaymentTask): Promise<boolean> {
   const saved = await db.query(
     `insert into billing_staff_tasks (location_id, member_id, payment_ref, invoice_number, title, body, idempotency_key)
-     values ($1, $2, $3, $4, $5, $6, $7) on conflict (idempotency_key) do nothing`,
+     values ($1, $2, $3, $4, $5, $6, $7)
+     on conflict (idempotency_key) do update set status = 'open', title = excluded.title, body = excluded.body, created_at = now(), done_by = null, done_at = null
+       where billing_staff_tasks.status = 'done' and billing_staff_tasks.done_by = '${BY_ITSELF}'`,
     [task.locationId, task.memberId, task.paymentRef ?? null, task.invoiceNumber ?? '', task.title, task.body, task.key],
   );
   return !!saved.rowCount;
+}
+
+/** What the task asked for has happened, so nobody has to do it. */
+export async function closePaymentTask(db: Queryable, key: string): Promise<void> {
+  await db.query(`update billing_staff_tasks set status = 'done', done_by = '${BY_ITSELF}', done_at = now() where idempotency_key = $1 and status = 'open'`, [key]);
 }
 
 export function isPaymentTasksPath(method: string, parts: string[]): boolean {

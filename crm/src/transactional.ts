@@ -99,9 +99,10 @@ export type TransactionalKind = 'receipt' | 'payment_failed' | 'waiver_request';
  *   - `suppressed` — recipient hard-opted-out; nothing sent (expected, not an alert).
  *   - `skipped`    — no deliverable channel / no sender / no from-address; `reason` set.
  *   - `disabled`   — the delivery gate is off; nothing sent.
- *   - `failed`     — a send threw; `reason` is a short code, a monitoring event was raised.
+ *   - `failed`     — it did not go out; `reason` is a short code, a monitoring event was raised.
  *   - `sending`    — another request is sending this same message right now.
- *   - `unclear`    — a send stopped too long ago to repeat safely. Nobody can tell if it went out.
+ *   - `unclear`    — nobody can tell if it went out: the answer was lost each time, or an earlier
+ *                    send stopped too long ago to repeat safely.
  */
 export type TransactionalStatus = 'sent' | 'duplicate' | 'suppressed' | 'skipped' | 'disabled' | 'failed' | 'sending' | 'unclear';
 
@@ -136,12 +137,12 @@ export type TransactionalStore = {
   record(rec: SentRecord): Promise<void>;
   /**
    * Take this message before it is sent, so of several requests at once only one sends it. One
-   * that stopped half way can be taken again after a few minutes, for as long as the mail service
-   * would refuse a second copy.
+   * that stopped half way can be taken again after a few minutes, and one with no clear answer
+   * right away, for as long as the mail service would refuse a second copy.
    */
   claim?(message: Omit<SentRecord, 'status' | 'providerMessageId' | 'reason'>, now: Date): Promise<'taken' | 'busy' | 'unclear'>;
-  /** The send is over: written down as sent, or not sent and free to be tried again. */
-  release?(kind: TransactionalKind, idempotencyKey: string): Promise<void>;
+  /** The send is over. The first time the service was asked is kept until it is clear what happened. */
+  release?(kind: TransactionalKind, idempotencyKey: string, how: 'sent' | 'not_sent' | 'unclear'): Promise<void>;
 };
 
 export type TransactionalDeps = {
@@ -152,6 +153,8 @@ export type TransactionalDeps = {
   smsSender?: SmsSender;
   /** The time, for tests. */
   clock?: () => Date;
+  /** Pauses, in ms, before an email is tried again with the same key. One more try for each. */
+  retryWaits?: number[];
   /** Idempotency ledger. Without it, idempotency is not enforced (every call may send). */
   store?: TransactionalStore;
   /** Monitoring sink for send-failure events. Defaults to `console.error`. */
@@ -252,6 +255,8 @@ export type FailedPaymentInfo = {
   returnedOn?: string | null;
   /** The saved card has expired, so nothing was tried. `on` is the day the bill was due. */
   expired?: boolean;
+  /** The school adds a card fee, and `amountCents` is without it. */
+  beforeCardFee?: boolean;
   schoolPhone?: string | null;
   tuition?: TuitionWords;
 };
@@ -382,7 +387,7 @@ function renderFailedPayment(info: FailedPaymentInfo): RenderedMessage {
     lines.push(`The bank sent back ${what}${amount} to ${school}. We took it${paidWith ? ` from ${paidWith}` : ''}${on}, and the bank returned it on ${dayWords(info.returnedOn)}.`, '',
       'This happens to many families. Often a bank account was changed or closed.');
   } else if (info.expired) {
-    lines.push(`${capital}${amount} to ${school}${info.on ? ` was due on ${dayWords(info.on)}. It` : ''} is not paid yet, because ${paidWith || 'your saved card'} has expired.`, '',
+    lines.push(`${capital}${amount} to ${school}${info.on ? ` was due on ${dayWords(info.on)}. It` : ''} is not paid yet, because ${paidWith || 'your saved card'} has expired.${info.beforeCardFee ? ' This amount is before the card fee, which is added when a card is charged.' : ''}`, '',
       'This happens to many families. Cards expire every few years, and the bank sends a new one.');
   } else {
     lines.push(`${capital}${amount} to ${school} did not go through${on}.${paidWith ? ` We tried ${paidWith}.` : ''}`, '',
@@ -396,7 +401,7 @@ function renderFailedPayment(info: FailedPaymentInfo): RenderedMessage {
   if (info.expired) {
     return {
       email: { subject: `${capital} needs a new card`, text: lines.join('\n') },
-      sms: { body: `${school}: ${what}${amount} is not paid yet, because ${paidWith || 'your saved card'} has expired. Please add your new card, then call us.${info.updateCardUrl ? ` Your card: ${info.updateCardUrl}` : ''}` },
+      sms: { body: `${school}: ${what}${amount} is not paid yet, because ${paidWith || 'your saved card'} has expired.${info.beforeCardFee ? ' This amount is before the card fee.' : ''} Please add your new card, then call us.${info.updateCardUrl ? ` Your card: ${info.updateCardUrl}` : ''}` },
     };
   }
   return {
@@ -506,6 +511,10 @@ async function deliver(deps: TransactionalDeps, spec: DeliverSpec): Promise<Tran
   return outcome(spec.kind, 'skipped', null, skipReason);
 }
 
+/** Two more tries when the mail service is busy or its answer was lost. The key keeps it one email. */
+const RETRY_WAITS = [300, 1_000];
+const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
 /** How long a request waits for another one that is sending the same message. */
 const WAIT_MS = 5_000;
 
@@ -514,23 +523,24 @@ async function sendOnce(deps: TransactionalDeps, spec: DeliverSpec, channel: 'em
   const { store } = deps;
   if (!store?.claim || !store.release) return sendIt();
   const { kind, idempotencyKey, locationId, invoiceNumber } = spec;
-  const letGo = () => store.release!(kind, idempotencyKey).catch(() => undefined);
+  const letGo = (how: 'sent' | 'not_sent' | 'unclear') => store.release!(kind, idempotencyKey, how).catch(() => undefined);
   const until = Date.now() + WAIT_MS;
   for (;;) {
     const claim = await store.claim({ kind, idempotencyKey, channel, locationId, invoiceNumber }, deps.clock?.() ?? new Date());
     // Asked after the claim, so one that finished a moment ago is always seen.
     if (await store.wasSent(kind, idempotencyKey)) {
-      if (claim === 'taken') await letGo();
+      if (claim === 'taken') await letGo('sent');
       return outcome(kind, 'duplicate');
     }
     if (claim === 'taken') break;
     if (claim === 'unclear') return outcome(kind, 'unclear', channel, 'stopped_while_sending');
     if (Date.now() >= until) return outcome(kind, 'sending', channel);
-    await new Promise(resolve => setTimeout(resolve, 100));
+    await pause(100);
   }
   const result = await sendIt();
   // Sent, but not written down: the claim stays, so nobody sends a second one.
-  if (result.status !== 'sent' || await store.wasSent(kind, idempotencyKey).catch(() => false)) await letGo();
+  if (result.status === 'sent') { if (await store.wasSent(kind, idempotencyKey).catch(() => false)) await letGo('sent'); }
+  else await letGo(result.status === 'unclear' ? 'unclear' : 'not_sent');
   return result;
 }
 
@@ -561,6 +571,7 @@ function emailFanout(recipient: Recipient): string[] {
  * outcomes into one. Each `send` consults the suppression store on its own, so a
  * suppressed address is dropped while the others still land. Aggregate:
  *   - `sent`       — at least one address was delivered (its provider id is reported);
+ *   - `unclear`    — no address was delivered for sure, and one of them may have been;
  *   - `failed`     — no address was delivered and at least one hit a real failure;
  *   - `suppressed` — no address was delivered and every one was hard-suppressed.
  * Idempotency is unaffected: `deliver` already checked the ledger once for the whole
@@ -576,14 +587,17 @@ async function sendEmailFanout(
 ): Promise<TransactionalOutcome> {
   let sent: TransactionalOutcome | null = null;
   let failed: TransactionalOutcome | null = null;
+  let unclear: TransactionalOutcome | null = null;
   let anySuppressed = false;
   for (const to of tos) {
     const result = await send(deps, spec, 'email', to, subject, body, from);
     if (result.status === 'sent') { if (!sent) sent = result; continue; }
     if (result.status === 'suppressed') { anySuppressed = true; continue; }
+    if (result.status === 'unclear') unclear = result;
     if (result.status === 'failed' && !failed) failed = result;
   }
   if (sent) return sent;
+  if (unclear) return unclear;
   if (failed) return failed;
   if (anySuppressed) return outcome(spec.kind, 'suppressed', null, 'hard_suppressed');
   return outcome(spec.kind, 'skipped', null, 'no_contact');
@@ -623,7 +637,7 @@ async function send(
       EMAIL_DELIVERY_ENABLED: transactionalChannelOn(deps.env, 'email') ? '1' as const : '0' as const,
       SMS_DELIVERY_ENABLED: transactionalChannelOn(deps.env, 'sms') ? '1' as const : '0' as const,
     };
-    const delivered = await deliverOutbound(queueEnv, {
+    const ask = () => deliverOutbound(queueEnv, {
       kind: outboundKindFor(spec.kind),
       channel,
       locationId: spec.locationId || '',
@@ -646,6 +660,15 @@ async function send(
       smsSender: deps.smsSender,
       ...(deps.checkSuppressed ? { checkSuppressed: deps.checkSuppressed } : {}),
     });
+    let delivered = await ask();
+    let unclear = delivered.problem === 'unclear';
+    // A text has no key that keeps it to one, so it is never tried again.
+    for (const ms of channel === 'email' ? deps.retryWaits ?? RETRY_WAITS : []) {
+      if (delivered.problem !== 'unclear' && delivered.problem !== 'busy') break;
+      await pause(ms);
+      delivered = await ask();
+      unclear ||= delivered.problem === 'unclear';
+    }
     if (!delivered.sent) {
       if (delivered.status === 'suppressed') return outcome(spec.kind, 'suppressed', null, 'hard_suppressed');
       if (delivered.status === 'duplicate') return outcome(spec.kind, 'duplicate');
@@ -671,7 +694,7 @@ async function send(
           });
         } catch { /* ledger write is best-effort */ }
       }
-      return outcome(spec.kind, 'failed', channel, reason, null);
+      return outcome(spec.kind, unclear ? 'unclear' : 'failed', channel, reason, null);
     }
     const providerMessageId = delivered.providerMessageId || '';
     if (deps.store) {
@@ -901,6 +924,9 @@ export function failedPaymentFromDunning(
 // DB-backed helpers (used by a route/run; the tests inject fakes instead).
 // ---------------------------------------------------------------------------
 
+/** The mail service forgets a key after 24 hours. A few minutes less, so a slow request is never past it. */
+const KEY_LASTS = `interval '23 hours 55 minutes'`;
+
 /**
  * The real idempotency ledger over `transactional_messages` (migration 032). The
  * run is the only writer; RLS locks clients out.
@@ -925,12 +951,12 @@ export function dbTransactionalStore(db: Queryable): TransactionalStore {
       );
     },
     async claim(message, now) {
-      // The next morning's run starts a day after this one, give or take its few minutes.
       const taken = await db.query(
-        `insert into transactional_messages as t (kind, channel, idempotency_key, location_id, invoice_number, status, created_at)
-         values ($1, $2, $3, $4, $5, 'sending', $6::timestamptz)
-         on conflict (kind, idempotency_key, status) do update set created_at = excluded.created_at
-           where t.channel = 'email' and t.created_at < excluded.created_at - interval '5 minutes' and t.created_at > excluded.created_at - interval '24 hours 15 minutes'
+        `insert into transactional_messages as t (kind, channel, idempotency_key, location_id, invoice_number, status, created_at, taken_at)
+         values ($1, $2, $3, $4, $5, 'sending', $6::timestamptz, $6::timestamptz)
+         on conflict (kind, idempotency_key, status) do update set taken_at = excluded.taken_at
+           where t.channel = 'email' and (t.taken_at is null or t.taken_at < excluded.taken_at - interval '5 minutes')
+             and t.created_at > excluded.created_at - ${KEY_LASTS}
          returning 1`,
         [message.kind, message.channel, message.idempotencyKey, message.locationId, message.invoiceNumber, now.toISOString()],
       );
@@ -938,13 +964,17 @@ export function dbTransactionalStore(db: Queryable): TransactionalStore {
       // A text service has no such memory, so a text that stopped half way is never sent again.
       const old = await db.query(
         `select 1 from transactional_messages where kind = $1 and idempotency_key = $2 and status = 'sending'
-            and created_at < $3::timestamptz - case channel when 'email' then interval '24 hours 15 minutes' else interval '5 minutes' end`,
+            and (taken_at is null or taken_at < $3::timestamptz - interval '5 minutes')
+            and (channel <> 'email' or created_at <= $3::timestamptz - ${KEY_LASTS})`,
         [message.kind, message.idempotencyKey, now.toISOString()],
       );
       return old.rowCount ? 'unclear' : 'busy';
     },
-    async release(kind, idempotencyKey) {
-      await db.query(`delete from transactional_messages where kind = $1 and idempotency_key = $2 and status = 'sending'`, [kind, idempotencyKey]);
+    async release(kind, idempotencyKey, how) {
+      const row = `where kind = $1 and idempotency_key = $2 and status = 'sending'`;
+      // A clear no is only about this try. An earlier one that was unclear may still have gone out.
+      if (how !== 'unclear') await db.query(`delete from transactional_messages ${row} ${how === 'sent' ? '' : 'and created_at = taken_at'}`, [kind, idempotencyKey]);
+      if (how !== 'sent') await db.query(`update transactional_messages set taken_at = null ${row}`, [kind, idempotencyKey]);
     },
   };
 }

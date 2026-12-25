@@ -531,7 +531,7 @@ export async function finishCharged(ctx: RunContext, line: PlanLine, claim: { it
   }
   await tellFamily(ctx, claim.itemId, followUp => sendTuitionReceipts(pool, followUp, {
     ...billOf(line, ctx.on), transactionId, feeCents: line.feeCents, items: creditedItems(line.planName || 'Tuition', line),
-  }));
+  }, true), []); // One try, so a mail service in trouble does not hold up the charges. sendLateReceipts tries again.
 }
 
 async function followDecline(ctx: RunContext, line: PlanLine, claim: Claim, decline: { reason: string; retryOn: string | null; firstFailedOn: string }): Promise<void> {
@@ -561,7 +561,7 @@ async function tellNoCard(ctx: RunContext, line: PlanLine): Promise<void> {
     const now = await switchesNow(ctx.pool, line.merchantLocationId);
     if (!now.on || !now.schoolOn) return;
     const { expired } = line.needsCard;
-    const bill = { ...billOf(line, line.billOn), method: expired };
+    const bill = { ...billOf(line, line.billOn), method: expired, beforeCardFee: line.needsCard.addsFee };
     if (!expired) await askForSavedCard(ctx.pool, bill);
     else if (ctx.config.declineNotices) await sendDeclineNotice(ctx.pool, followUpOf(ctx), { ...bill, attempt: line.attempt, retryOn: null, expired: true });
   } catch (err) {
@@ -571,9 +571,9 @@ async function tellNoCard(ctx: RunContext, line: PlanLine): Promise<void> {
 }
 
 /** A receipt or notice never changes what happened to the money. */
-async function tellFamily(ctx: RunContext, itemId: string, send: (followUp: FollowUpDeps) => Promise<string>): Promise<void> {
+async function tellFamily(ctx: RunContext, itemId: string, send: (followUp: FollowUpDeps) => Promise<string>, retryWaits?: number[]): Promise<void> {
   try {
-    const status = await send(followUpOf(ctx));
+    const status = await send({ ...followUpOf(ctx), ...(retryWaits ? { retryWaits } : {}) });
     // Whoever is sending it writes it down.
     if (status === 'sending') return;
     await ctx.pool.query(`update recurring_billing_items set notification_status = $2 where id = $1`, [itemId, status]);
@@ -794,11 +794,18 @@ export async function runDailyRecurringBilling(pool: SqlPool, env: RecurringBill
   const runId = await startRun(pool, { on, mode, triggeredBy: input.triggeredBy, actorEmail: input.actorEmail || null, locationIds });
   let lines: RunLine[];
   let notes: string[] = [];
+  const followUp = followUpOf({ deps, env, pool });
+  if (live) {
+    // First, while the mail service still knows the emails of a run that stopped yesterday. Only bills
+    // that stay as they are today: one the run may charge or close now is told about afterwards.
+    const same = plan.lines.filter(line => line.itemId && ((line.action === 'skip' && line.reason === 'retry_later') || (line.action === 'decide' && line.reason === 'declined')));
+    if (config.declineNotices && same.length) await sendLateDeclines(pool, followUp, now, on, same.map(line => line.itemId!)).catch(notSent);
+    await sendLateReceipts(pool, followUp, on, true).catch(notSent);
+  }
   if (live) ({ lines, notes } = await executePlan({ pool, env, deps, runId, on, now, config }, plan, locationIds));
   else lines = plan.lines.map(line => runLine(line, plannedStatus(line), line.blockedBy ? { reason: line.reason || line.blockedBy } : {}));
   const totals = await finishRun(pool, runId, lines, notes);
   if (live) {
-    const followUp = followUpOf({ deps, env, pool });
     if (config.declineNotices) await sendLateDeclines(pool, followUp, now, on).catch(notSent);
     await sendLateReceipts(pool, followUp, on).catch(notSent);
   }

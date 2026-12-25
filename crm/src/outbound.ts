@@ -11,7 +11,7 @@
  */
 import { createHash } from 'node:crypto';
 import { CrmError } from './errors.ts';
-import { sendEmail, isValidEmail, isValidFromAddress, type EmailSender } from './email-send.ts';
+import { sendEmail, sendProblem, isValidEmail, isValidFromAddress, type EmailSender, type SendProblem } from './email-send.ts';
 import { sendSms, isValidE164, type SmsSender } from './sms-send.ts';
 import { deliveryRestricted, planDelivery, type DeliveryGuardEnv } from './parked-access.ts';
 import { emailFromForSchool, emailReplyTargets, schoolSender, smsIdentityForSchool } from './school-senders.ts';
@@ -74,6 +74,8 @@ export type OutboundResult = {
   providerMessageId: string | null;
   sent: boolean;
   notBefore: string | null;
+  /** Only when the mail or text service was asked and it failed. */
+  problem?: SendProblem;
 };
 
 export type OutboundDeps = {
@@ -389,7 +391,7 @@ export async function deliverOutbound(
       return result(req, status, logged);
     }
     await writeLog(deps.log, baseEntry(req, 'failed', reason, { preview, payload: record }));
-    return result(req, 'failed', reason);
+    return { ...result(req, 'failed', reason), problem: sendProblem(err) };
   }
 }
 

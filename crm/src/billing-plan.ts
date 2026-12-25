@@ -327,8 +327,8 @@ export type PlanLine = {
   otherPlans: OtherPlan[];
   /** A declined bill whose family has saved another payment method since. */
   newMethod: boolean;
-  /** The CRM would charge this bill now, and no saved method works. The card that has expired, or null for no saved method at all. Never for a family that pays in person. */
-  needsCard?: { expired: { type: string; brand: string | null; last4: string | null } | null };
+  /** The CRM would charge this bill now, and no saved method works. The card that has expired, or null for no saved method at all. Never for a family that pays in person. addsFee: the school adds a card fee, and totalCents is without it. */
+  needsCard?: { expired: { type: string; brand: string | null; last4: string | null } | null; addsFee: boolean };
   /** Skipped for a hold: its last day, when it has one. */
   until: string | null;
   invoiceNumber: string;
@@ -1248,7 +1248,7 @@ export async function planBillingRun(db: Queryable, input: {
     const cash = paysInPerson(row);
     const askForCard = () => {
       if (cash || line.deskOnly || !(line.tuitionCents > 0)) return;
-      line.needsCard = { expired: picked.expired ? { type: 'card', brand: picked.expired.brand, last4: picked.expired.last4 } : null };
+      line.needsCard = { expired: picked.expired ? { type: 'card', brand: picked.expired.brand, last4: picked.expired.last4 } : null, addsFee: !!fee && feeCentsFor(line.tuitionCents, 'card', fee) > 0 };
     };
     const decide = (reason: PlanReason, move = false) => { line.action = 'decide'; line.reason = reason; if (!move) line.moveTo = null; };
     if (item) {
