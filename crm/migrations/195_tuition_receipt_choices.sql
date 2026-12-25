@@ -33,9 +33,6 @@ alter table manual_payments alter column receipt_status drop default;
 comment on column manual_payments.receipt_status is
   'What happened to the emailed receipt: sent, off (receipt emails are off for the whole CRM), not_asked (tuition, and no parent turned receipts on), no_email, bounced, not_sent, or before (older than migration 195). Null: not looked at yet.';
 
-comment on table payment_receipt_settings is
-  'Not used since migration 195. One-time purchases always email a receipt, and each parent chooses for tuition.';
-
 alter table message_suppressions drop constraint if exists message_suppressions_reason_check;
 alter table message_suppressions add constraint message_suppressions_reason_check
   check (reason in ('sms_stop', 'email_unsubscribe', 'manual', 'bounced'));

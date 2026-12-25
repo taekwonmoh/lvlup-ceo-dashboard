@@ -243,6 +243,7 @@ test('a failed-payment notice is sent transactional', async () => {
       amountCents: 6000,
       on: '2026-12-02',
       attempt: 2,
+      retryOn: '2026-12-09',
       updateCardUrl: 'https://pay.example.test/update/abc',
     },
   });
@@ -252,8 +253,7 @@ test('a failed-payment notice is sent transactional', async () => {
   const body = String(s.emails[0].text);
   assert.ok(body.includes('$60.00'));
   assert.ok(body.includes('https://pay.example.test/update/abc'));
-  // Non-alarming copy: it reassures rather than threatens for a non-final attempt.
-  assert.match(body, /try again/i);
+  assert.match(body, /We will try again on Wednesday, December 9\./);
   // Keyed on invoice + attempt.
   assert.equal(store.records[0].idempotencyKey, 'inv-2026-12:2');
 });
