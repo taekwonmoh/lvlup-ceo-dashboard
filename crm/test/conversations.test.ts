@@ -454,6 +454,27 @@ test('after one child leaves, a parent’s next text goes to the child who still
   }
 });
 
+test('a town named in passing does not send a first text to the school of a child who left', async () => {
+  for (const left of ['cancelled', 'inactive']) {
+    for (const leftFirst of [true, false]) {
+      const tag = left + leftFirst;
+      const here: [string, string] = ['Hal' + tag, 'waunakee'];
+      const gone: [string, string] = ['Gil' + tag, 'verona'];
+      const from = phone();
+      await family('Fam' + tag, { phone: from, email: tag.toLowerCase() + '@example.test' }, leftFirst ? [gone, here] : [here, gone]);
+      await pool.query(`update members set status = $2 where id = $1`, [kids[gone[0]], left]);
+      await text(from, 'Hi, we live on Verona Road and are running late');
+      await text(from, 'Hello?');
+      assert.deepEqual((await filed(from)).map((row: any) => [row.location_id, row.member_id]), Array(2).fill(['waunakee', kids[here[0]]]));
+      // When both children still train, the town named decides.
+      const other = phone();
+      await family('Web' + tag, { phone: other, email: 'w' + tag.toLowerCase() + '@example.test' }, [['Wes' + tag, 'verona'], ['Wyn' + tag, 'waunakee']]);
+      await text(other, 'Can Wes come to the Verona class tonight?');
+      assert.equal((await filed(other))[0].location_id, 'verona', 'both still train, so the town decides');
+    }
+  }
+});
+
 test('a message with no school is for an owner or staff who have every school, everywhere it is read', async () => {
   const from = phone();
   await text(from, 'How much is it?');
