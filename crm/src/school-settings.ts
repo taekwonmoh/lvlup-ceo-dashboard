@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto';
 import { type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
 import { merchantAccountKey } from './billing.ts';
-import { processingFeeCents } from './billing-wave2.ts';
+import { CARD_FEE_MAX_BPS, processingFeeCents } from './billing-wave2.ts';
 import {
   importedBookingSettings, loadSchoolBookingSettings, savedBookingOf, type SavedBooking,
 } from './booking-settings.ts';
@@ -36,17 +36,16 @@ import { emailFromForSchool, emailReplyToForSchool, smsIdentityForSchool } from 
 import { assertSettingsAccess, isOwnerActor } from './staff-access.ts';
 import { readSalesTaxSettings, shopTaxMilli } from './tax.ts';
 import { transactionalChannelOn } from './transactional.ts';
-import { hoursFor, SCHOOL_ADDRESS } from './website-handoff.ts';
 
 type Result = { status: number; body: Record<string, unknown> };
 type Values = Record<string, unknown>;
 type Env = RecurringBillingEnv & HoldCancelEnv;
 
-export type SettingsSection = SavedSection | 'checkin' | 'messages';
+export type SettingsSection = SavedSection | 'info' | 'checkin' | 'messages';
 const SECTIONS: readonly SettingsSection[] = ['info', 'booking', 'payments', 'memberships', 'checkin', 'messages'];
 
-/** Highest fee a school may pass on. Card networks do not allow more than 3%. */
-export const FEE_LIMITS = { cardBps: 300, cardFixedCents: 50, bankBps: 150, bankFixedCents: 100 } as const;
+/** Highest fee a school may pass on. */
+export const FEE_LIMITS = { cardBps: CARD_FEE_MAX_BPS, cardFixedCents: 50, bankBps: 150, bankFixedCents: 100 } as const;
 
 const PLAN_PROGRAMS: Record<string, string> = {
   taekwondo: 'Taekwondo',
@@ -92,11 +91,6 @@ const reviewLink: Check = value => {
 const CHECKS: Record<SettingsSection, Record<string, Check>> = {
   info: {
     name: text('School name', 80),
-    address: text('Address', 160),
-    monThu: text('Monday to Thursday hours', 60),
-    fri: text('Friday hours', 60),
-    sat: text('Saturday hours', 60),
-    sun: text('Sunday hours', 60),
   },
   booking: {
     limitFutureBooking: flag('Limit how far ahead'),
@@ -168,10 +162,7 @@ async function hasCardAccount(db: Sql, locationId: string): Promise<boolean> {
 
 async function inForce(db: Sql, env: Env, locationId: string, section: SettingsSection): Promise<InForce> {
   if (section === 'info') {
-    const [location, saved] = [await locationRow(db, locationId), await savedSettings(db, locationId, 'info')];
-    const { monThu, fri, sat, sun } = hoursFor(locationId as keyof typeof SCHOOL_ADDRESS);
-    const own = { address: SCHOOL_ADDRESS[locationId as keyof typeof SCHOOL_ADDRESS], hours: { monThu, fri, sat, sun }, ...saved };
-    return { values: { name: String(location.name), address: own.address, ...own.hours }, saved: !!saved };
+    return { values: { name: String((await locationRow(db, locationId)).name) }, saved: true };
   }
   if (section === 'booking') {
     return {
@@ -235,9 +226,8 @@ async function store(db: Sql, locationId: string, section: SettingsSection, next
   const changed = (keys: string[]) => keys.some(key => key in changes);
 
   if (section === 'info') {
-    if (changed(['name'])) await db.query(`update locations set name = $2 where id = $1`, [locationId, next.name]);
-    const { address, monThu, fri, sat, sun } = next;
-    return await storeSection(db, locationId, 'info', { address, hours: { monThu, fri, sat, sun } }, by);
+    await db.query(`update locations set name = $2 where id = $1`, [locationId, next.name]);
+    return;
   }
 
   if (section === 'booking') {
@@ -250,9 +240,6 @@ async function store(db: Sql, locationId: string, section: SettingsSection, next
 
   if (section === 'payments') {
     if (changed(FEE_KEYS)) {
-      if (exampleFee(next, 'card') > EXAMPLE_CENTS * FEE_LIMITS.cardBps / 10_000) {
-        bad('The card fee cannot come to more than 3% of a $100 payment. Lower the percent or the cents.');
-      }
       const updated = await db.query(
         `update merchant_accounts
             set pass_through = $2, card_fee_bps = $3, card_fee_fixed_cents = $4, ach_fee_bps = $5, ach_fee_cents = $6
@@ -451,8 +438,6 @@ async function readHistory(pool: SqlPool, actor: Actor | null, locationId: strin
 const PLAN_CHECKS: Record<string, Check> = {
   name: text('Name', 120),
   priceCents: whole('Price', 0, 1_000_000),
-  sessionsPerMonth: orNone(whole('Classes a month', 1, 100)),
-  startOnFirstCheckin: flag('Start billing at the first class'),
   active: flag('For sale'),
 };
 const NEW_PLAN_CHECKS: Record<string, Check> = {
@@ -463,7 +448,7 @@ const NEW_PLAN_CHECKS: Record<string, Check> = {
 
 const PLAN_SELECT = `
   select p.id, p.name, p.program::text as program, p.amount_cents, p.interval::text as interval, p.active,
-         p.sessions_per_period, p.start_on_first_checkin, p.billing_term,
+         p.billing_term,
          (select count(*)::int from memberships ms where ms.plan_id = p.id and ms.status in ('active', 'hold')) as members,
          exists (select 1 from memberships ms where ms.plan_id = p.id) as used
     from plans p`;
@@ -472,8 +457,6 @@ function planValues(row: Record<string, any>): Values {
   return {
     name: row.name,
     priceCents: Number(row.amount_cents),
-    sessionsPerMonth: row.sessions_per_period,
-    startOnFirstCheckin: row.start_on_first_checkin === true,
     active: row.active !== false,
   };
 }
@@ -508,9 +491,9 @@ async function createPlan(pool: SqlPool, actor: Actor | null, locationId: string
   const row = await withTx(pool, async db => {
     await lockSchool(db, locationId);
     const made = await db.query(
-      `insert into plans (location_id, name, program, amount_cents, interval, active, sessions_per_period, start_on_first_checkin)
-       values ($1, $2, $3::program_code, $4, $5::plan_interval, $6, $7, $8) returning id`,
-      [locationId, plan.name, plan.program, plan.priceCents, plan.interval ?? 'monthly', plan.active ?? true, plan.sessionsPerMonth ?? null, plan.startOnFirstCheckin ?? false],
+      `insert into plans (location_id, name, program, amount_cents, interval, active)
+       values ($1, $2, $3::program_code, $4, $5::plan_interval, $6) returning id`,
+      [locationId, plan.name, plan.program, plan.priceCents, plan.interval ?? 'monthly', plan.active ?? true],
     );
     const saved = await onePlan(db, locationId, String(made.rows[0].id));
     await recordSettingsChange(db, { locationId, section: 'plans', subject: String(plan.name), before: {}, after: planValues(saved), by: staff.email });
@@ -521,9 +504,9 @@ async function createPlan(pool: SqlPool, actor: Actor | null, locationId: string
 
 /**
  * Change one membership. The member profile, the overdue check, and the GymDesk
- * import all read a member's plan by its name and price, so a new name, price, or
- * billing start on a plan somebody has goes on a copy that is sold from now on.
- * People already on the old one keep it.
+ * import all read a member's plan by its name and price, so a new name or price on
+ * a plan somebody has goes on a copy that is sold from now on. People already on
+ * the old one keep it.
  */
 async function savePlan(
   pool: SqlPool, actor: Actor | null, locationId: string, planId: string, body: Record<string, unknown>,
@@ -537,17 +520,19 @@ async function savePlan(
     const before = planValues(row);
     assertVersion(body.version, versionOf(before));
     const next = { ...before, ...changes } as ReturnType<typeof planValues>;
-    const split = row.used && ['name', 'priceCents', 'startOnFirstCheckin'].some(key => next[key] !== before[key]);
+    const split = row.used && ['name', 'priceCents'].some(key => next[key] !== before[key]);
     let id = planId;
     if (split) {
       const copy = await db.query(
         `insert into plans
            (location_id, name, program, amount_cents, interval, active, membership_frequency, tier, billing_term,
             sessions_per_period, rollover_cap, attendance_period, session_rollover, membership_capacity, pricing_type,
-            billing_interval, billing_period, max_payments, signup_fee_cents, late_fee_cents, late_fee_days, income_category_id, rate_rule)
+            billing_interval, billing_period, max_payments, start_on_first_checkin, signup_fee_cents, late_fee_cents, late_fee_days,
+            income_category_id, rate_rule)
          select location_id, name, program, amount_cents, interval, active, membership_frequency, tier, billing_term,
                 sessions_per_period, rollover_cap, attendance_period, session_rollover, membership_capacity, pricing_type,
-                billing_interval, billing_period, max_payments, signup_fee_cents, late_fee_cents, late_fee_days, income_category_id, rate_rule
+                billing_interval, billing_period, max_payments, start_on_first_checkin, signup_fee_cents, late_fee_cents, late_fee_days,
+                income_category_id, rate_rule
            from plans where id = $1
          returning id`,
         [planId],
@@ -559,10 +544,10 @@ async function savePlan(
     }
     await db.query(
       `update plans
-          set name = $2, amount_cents = $3, sessions_per_period = $4, start_on_first_checkin = $5, active = $6,
-              prepaid_amount_cents = case when billing_term = 'prepaid_12mo' then $7::int else prepaid_amount_cents end
+          set name = $2, amount_cents = $3, active = $4,
+              prepaid_amount_cents = case when billing_term = 'prepaid_12mo' then $5::int else prepaid_amount_cents end
         where id = $1`,
-      [id, next.name, next.priceCents, next.sessionsPerMonth, next.startOnFirstCheckin, next.active, prepaidTwelveMonthCents(next.priceCents as number)],
+      [id, next.name, next.priceCents, next.active, prepaidTwelveMonthCents(next.priceCents as number)],
     );
     await recordSettingsChange(db, { locationId, section: 'plans', subject: String(before.name), before, after: next, by: staff.email });
     return { plan: planView(await onePlan(db, locationId, id)), keptMembers: split ? Number(row.members) : 0 };

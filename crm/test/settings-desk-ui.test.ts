@@ -14,7 +14,7 @@ const booking = {
 const body = () => ({
   locationId: 'waunakee',
   sections: {
-    info: { values: { name: 'Waunakee', address: '1 "Main" <St>', monThu: '4-8', fri: '4-7', sat: '9-12', sun: 'Closed' }, saved: false, version: 'i1' },
+    info: { values: { name: '1 "Main" <St>' }, saved: true, version: 'i1' },
     booking: structuredClone(booking),
     payments: { values: { shopTaxMilli: 5500, passFee: true, cardBps: 290, cardFixedCents: 0, bankBps: 80, bankFixedCents: 0, receipts: true }, saved: false, version: 'p1', limits: {}, ownerOnly: [], example: { tuitionCents: 10000, cardFeeCents: 290, bankFeeCents: 80 } },
     memberships: { values: { cancelNoticeDays: 30, holdMaxDays: null, holdsPerYear: null }, saved: false, version: 'm1' },
@@ -22,7 +22,7 @@ const body = () => ({
     messages: { values: { reviewLink: null }, saved: false, version: 'g1', emailFrom: 'hello@example.test', replyTo: null },
   } as Record<string, any>,
   status: { charging: true, monthlyBilling: 'off', receiptsSending: true, connections: [{ id: 'cards', name: 'Card payments', connected: true }, { id: 'text', name: 'Texts', connected: false }] },
-  plans: [{ id: 'p-1', version: 'v1', name: 'Standard <b>', priceCents: 17900, sessionsPerMonth: 8, startOnFirstCheckin: false, active: true, program: 'taekwondo', programName: 'Taekwondo', interval: 'monthly', members: 3 }],
+  plans: [{ id: 'p-1', version: 'v1', name: 'Standard <b>', priceCents: 17900, active: true, program: 'taekwondo', programName: 'Taekwondo', interval: 'monthly', members: 3 }],
   can: { money: true, owner: true },
 });
 const KEYS = ['revenue', 'billing', 'payroll', 'reports', 'pos', 'events', 'messaging', 'settings'];
@@ -33,7 +33,7 @@ const staff = (over = {}) => ({
     { staffId: 's2', email: 'own@example.test', name: 'Bo Birch', firebaseRole: 'admin', dashRoleLabel: 'Admin', active: true, schools: [], preset: 'owner', presetLabel: 'Owner', access: { ...none, settings: true }, canEdit: false },
   ],
   presets: [{ code: 'owner', label: 'Owner', access: Object.fromEntries(KEYS.map(k => [k, true])) }, { code: 'manager', label: 'Manager', access: { ...none, revenue: true, pos: true } }, { code: 'front_desk', label: 'Front desk', access: { ...none, pos: true } }],
-  accessKeys: KEYS.map(code => ({ code, label: 'Can ' + code, note: '' })), canGrant: ['pos', 'settings'], canAddOwner: false, schools: ['waunakee'], writeEnabled: true, ...over,
+  accessKeys: KEYS.map(code => ({ code, label: 'Can ' + code, note: '' })), canGrant: ['pos', 'settings'], canAddOwner: false, schools: ['waunakee'], writeEnabled: true, switchesEnforced: true, ...over,
 });
 
 function boot(hash: string, opts: { me?: object; load?: () => Reply; write?: (path: string, body: any) => Reply; staff?: object; home?: string } = {}) {
@@ -93,7 +93,8 @@ test('a failed load says so, does not loop, and Try again works', async () => {
   broken = false;
   desk.click('set-retry');
   await desk.settle();
-  assert.match(desk.html(), /Hours on the website/);
+  assert.match(desk.html(), /id="set-info-name"/);
+  assert.doesNotMatch(desk.html(), /Address|Hours/, 'the website does not read these yet');
 });
 
 test('one Save sends only what changed, and says saved only after the server answers', async () => {
@@ -137,6 +138,10 @@ test('a failed or unanswered save never says saved, and a bad number is not sent
   await desk.settle();
   await desk.go('payments');
   assert.match(desk.html(), /Card: \$100\.00 \+ \$2\.90 = \$102\.90/);
+  desk.set('payments', 'cardFixedCents', '0.50');
+  await desk.go('payments');
+  assert.match(desk.html(), /Card: \$100\.00 \+ \$3\.00 = \$103\.00/, 'the example stops at 3%, like the charge');
+  desk.set('payments', 'cardFixedCents', '0');
   assert.match(desk.html(), /Shop sales never carry this fee/);
   assert.match(desk.html(), /href="#billing"/);
   desk.set('payments', 'shopTaxMilli', '5,5');
@@ -176,6 +181,7 @@ test('a membership price change goes to that one plan and says who keeps the old
   assert.ok(desk.html().includes('Standard &lt;b&gt;'));
   desk.click('set-plan-edit', { 'data-id': 'p-1' });
   assert.match(desk.html(), /The 3 on it now keep what they have\./);
+  assert.doesNotMatch(desk.html(), /first class|Classes a month|class limit/i, 'only what billing and booking obey is offered');
   desk.set('plan', 'priceCents', '189.00');
   desk.click('set-plan-save');
   await desk.settle();
@@ -204,6 +210,40 @@ test('staff access sends only what was touched, and offers only what this login 
   desk.click('set-login-save');
   await desk.settle();
   assert.deepEqual((desk.sent[1].body as any).access, { ...none, pos: true }, 'revenue is not granted by a login that lacks it');
+});
+
+test('turning a login off sends only that, even with no name, no school, and half-made edits', async () => {
+  const rows = staff({ canGrant: KEYS });
+  Object.assign(rows.staff[0], { name: null, schools: [] });
+  const desk = boot('#settings', { staff: rows, write: () => ok({ staff: { name: null, email: 'pat@example.test', active: false } }) });
+  await desk.settle();
+  await desk.go('staff');
+  desk.click('set-login-edit', { 'data-id': 's1' });
+  desk.type('set-login', { 'data-key': 'preset' }, 'manager');
+  desk.click('set-login-off');
+  assert.equal(desk.sent.length, 0);
+  desk.click('set-login-off');
+  await desk.settle();
+  assert.deepEqual(desk.sent, [{ path: '/v1/admin/staff/s1', body: { active: false } }]);
+  assert.match(desk.html(), /pat@example\.test can no longer sign in here\./);
+});
+
+test('while the staff list is not enforced, the page says so and never claims someone is locked out', async () => {
+  const desk = boot('#settings', { staff: staff({ switchesEnforced: false }), write: () => ok({ staff: { name: 'Pat Alder', active: false } }) });
+  await desk.settle();
+  await desk.go('staff');
+  assert.match(desk.html(), /saved but do not limit anyone yet/);
+  desk.click('set-login-edit', { 'data-id': 's1' });
+  assert.match(desk.html(), /saved but do not limit anyone yet/);
+  desk.click('set-login-off');
+  desk.click('set-login-off');
+  await desk.settle();
+  assert.match(desk.html(), /Pat Alder saved\. This does not limit anyone yet\./);
+  assert.doesNotMatch(desk.html(), /can no longer sign in/);
+  const live = boot('#settings');
+  await live.settle();
+  await live.go('staff');
+  assert.doesNotMatch(live.html(), /do not limit anyone/);
 });
 
 test('staff access is look-only while changes are off', async () => {

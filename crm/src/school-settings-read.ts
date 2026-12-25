@@ -7,7 +7,7 @@
 import { CrmError } from './errors.ts';
 import type { Sql } from './query.ts';
 
-export type SavedSection = 'info' | 'booking' | 'payments' | 'memberships';
+export type SavedSection = 'booking' | 'payments' | 'memberships';
 
 export async function savedSettings(db: Sql, locationId: string, section: SavedSection): Promise<Record<string, unknown> | null> {
   const found = await db.query(
@@ -33,7 +33,9 @@ const dayNumber = (iso: string) => Math.round(Date.parse(iso + 'T00:00:00Z') / 8
 
 /**
  * Refuse a hold that is longer than the school allows, or one more than it allows
- * in twelve months. A school that never saved a limit has none.
+ * in twelve months. A school that never saved a limit has none. A hold that was
+ * voided, or ended before its first day, never happened and is not counted. Rows
+ * that overlap are one hold: the members pipeline used to add a row on every edit.
  */
 export async function assertHoldLimits(db: Sql, input: {
   membershipId: string;
@@ -54,10 +56,22 @@ export async function assertHoldLimits(db: Sql, input: {
   const maxCount = saved?.holdsPerYear;
   if (typeof maxCount === 'number') {
     const found = await db.query(
-      `select count(*)::int as n from holds
-        where membership_id = $1 and status in ('approved', 'active', 'ended')
-          and start_on > $2::date - interval '1 year' and start_on < $2::date + interval '1 year'
-          and ($3::uuid is null or id <> $3::uuid)`,
+      `with taken as (
+         select h.id, h.start_on, h.end_on from holds h
+          where h.membership_id = $1 and h.status in ('approved', 'active', 'ended')
+            and h.start_on > $2::date - interval '1 year' and h.start_on < $2::date + interval '1 year'
+            and ($3::uuid is null or h.id <> $3::uuid)
+            and not exists (
+              select 1 from membership_freezes f
+               where f.hold_id = h.id
+                 and (f.status = 'cancelled'
+                   or (f.status = 'ended' and (f.updated_at at time zone 'America/Chicago')::date < h.start_on)))
+       )
+       select count(*)::int as n from taken t
+        where not exists (
+          select 1 from taken e
+           where (e.start_on, e.id) < (t.start_on, t.id)
+             and (e.start_on = t.start_on or e.end_on is null or e.end_on > t.start_on))`,
       [input.membershipId, input.startOn, input.exceptHoldId || null],
     );
     if (Number(found.rows[0]?.n || 0) >= maxCount) {

@@ -1040,14 +1040,46 @@ export async function syncPipelineHold(pool: Sql, input: {
     );
     return { freezeId: null };
   }
-  const startOn = input.today;
   const endOn = input.resumeOn || null;
-  const current = await pool.query(
+  const open = await pool.query(
     `/* hold-billing */
-     select id::text as id from holds where membership_id = $1 and status = 'active' order by start_on desc limit 1`,
-    [membershipId],
+     select h.id::text as id, h.start_on::text as start_on, f.id::text as freeze_id
+       from holds h
+       join membership_freezes f on f.hold_id = h.id and f.status = 'active'
+      where h.membership_id = $1 and h.status in ('active', 'approved')
+        and h.start_on <= $2::date and (h.end_on is null or h.end_on >= $2::date)
+      order by h.start_on, f.created_at`,
+    [membershipId, input.today],
   );
-  await assertHoldLimits(pool, { membershipId, locationId, startOn, endOn, exceptHoldId: current.rows[0]?.id ?? null });
+  const current = open.rows[0] as { id: string; start_on: string; freeze_id: string } | undefined;
+  if (current) {
+    // A new return date moves the hold they are on. It is not another hold, so rows
+    // that older edits left beside it are voided.
+    const extra = open.rows.slice(1);
+    if (extra.length) {
+      await pool.query(`update holds set status = 'ended', end_on = start_on where id = any($1::uuid[])`, [extra.map(row => row.id)]);
+      await pool.query(
+        `update membership_freezes set status = 'cancelled', updated_at = now(), updated_by = $2 where id = any($1::uuid[])`,
+        [extra.map(row => row.freeze_id), input.actorEmail],
+      );
+    }
+    await assertHoldLimits(pool, { membershipId, locationId, startOn: current.start_on, endOn, exceptHoldId: current.id });
+    await pool.query(
+      `update holds set end_on = $2::date, reason = $3::hold_reason, note = $4 where id = $1`,
+      [current.id, endOn, holdReasonFor(input.reason || 'other'), input.reason || null],
+    );
+    await pool.query(
+      `update membership_freezes
+          set end_on = $2::date, indefinite = $2::date is null, auto_resume = $2::date is not null,
+              reason = $3, updated_by = $4, updated_at = now()
+        where id = $1`,
+      [current.freeze_id, endOn, input.reason || null, input.actorEmail],
+    );
+    await auditFreeze(pool, input.actorEmail, 'membership_hold_edited', current.freeze_id, locationId, { source: 'members_pipeline', endOn });
+    return { freezeId: current.freeze_id };
+  }
+  const startOn = input.today;
+  await assertHoldLimits(pool, { membershipId, locationId, startOn, endOn });
   const inserted = await pool.query(
     `insert into holds (membership_id, start_on, end_on, reason, status, note)
      values ($1, $2::date, $3::date, $4::hold_reason, 'active', $5)

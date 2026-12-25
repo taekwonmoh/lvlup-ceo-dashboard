@@ -8,8 +8,10 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import pg from 'pg';
 import { signToken, type Actor } from '../src/auth.ts';
+import { fireAutomation } from '../src/automation-run.ts';
 import { runDailyRecurringBilling } from '../src/daily-recurring-billing.ts';
-import { freezeMembership } from '../src/membership-lifecycle.ts';
+import { placeHold, resumeHold } from '../src/members-pipeline.ts';
+import { cancelFreeze, freezeMembership, resumeMembership } from '../src/membership-lifecycle.ts';
 import { applyPaymentFollowUp, followUpDepsFromEnv } from '../src/payment-followup.ts';
 import { handlePosCharge } from '../src/pos-charge.ts';
 import { migrate } from '../src/migrate.ts';
@@ -18,7 +20,6 @@ import { scheduleCancellation, scheduledCancelForMembership, submitHoldCancelReq
 import { handleSchoolSettings } from '../src/school-settings.ts';
 import { createApp } from '../src/server.ts';
 import { assertRouteAccess, type AccessKey, type StaffAccessMap } from '../src/staff-access.ts';
-import { handleWebsiteHandoff } from '../src/website-handoff.ts';
 import { bootstrapDatabase, grantCrmApp } from './bootstrap.ts';
 
 const URL_ = 'postgres://crm:crm@127.0.0.1:5432/crm_school_settings_test';
@@ -211,11 +212,11 @@ test('unknown keys and bad values are refused and nothing is stored', async () =
     ['booking', { noShowFee: 500 }], ['booking', { daysInAdvance: '7' }], ['booking', { daysInAdvance: 0 }], ['booking', {}],
     ['booking', { __proto__x: 1 }], ['booking', { constructor: true }], ['booking', { allowMemberCancel: 'yes' }],
     ['booking', { allowBookAfterStart: true, bookingCutoffMinutes: 30 }],
-    ['payments', { cardBps: 301 }], ['payments', { cardBps: 300, cardFixedCents: 30 }], ['payments', { bankBps: 151 }], ['payments', { shopTaxMilli: 20_001 }],
+    ['payments', { cardBps: 301 }], ['payments', { bankBps: 151 }], ['payments', { shopTaxMilli: 20_001 }],
     ['payments', { cardBps: -1 }], ['memberships', { cancelNoticeDays: 366 }], ['memberships', { holdMaxDays: 0 }],
     ['checkin', { distanceM: 49 }], ['checkin', { minutesBefore: 181 }], ['checkin', { distanceM: null }],
     ['messages', { reviewLink: 'javascript:alert(1)' }], ['messages', { reviewLink: 'http://example.test/r' }],
-    ['info', { name: '   ' }], ['info', { address: 'x'.repeat(161) }],
+    ['info', { name: '   ' }], ['info', { name: 'x'.repeat(81) }],
   ];
   const before = await read('verona');
   for (const [section, changes] of tries) assert.equal((await save('verona', section, changes)).status, 400, section + JSON.stringify(changes));
@@ -304,12 +305,40 @@ test('families stop seeing other names when the school hides them', async () => 
   assert.equal(hidden.namesHidden, true);
 });
 
+test('hidden names are hidden on event lists too, by the event’s school, the family’s, or the child’s', async () => {
+  const [mine, near, away] = [await household('verona'), await household('verona'), await household('waunakee')];
+  const event = async (loc: string | null) => {
+    const id = String((await pool.query(
+      `insert into events (name, brand, location_id, all_schools, event_type, starts_on, published, capacity, registered)
+       values ('Sample clinic', 'lvlup', $1, $2, 'clinic', current_date + 20, true, 20, 3) returning id`,
+      [loc, loc === null],
+    )).rows[0].id);
+    for (const home of [mine, near, away]) {
+      await pool.query(`insert into event_registrations (event_id, member_id, family_id, status) values ($1, $2, $3, 'registered')`, [id, home.member, home.family]);
+    }
+    return id;
+  };
+  const [local, all] = [await event('verona'), await event(null)];
+  const roster = async (id: string, who = mine) => {
+    const json = (await api('GET', `/v1/family/events/${id}/roster`, who.guardian)).json;
+    return { names: json.attendees.length, own: json.attendees.filter((row: any) => row.own_family).length, hidden: json.namesHidden, registered: json.registered, left: json.spotsLeft };
+  };
+  await saved('verona', 'booking', { familiesSeeWhoBooked: true });
+  assert.equal((await roster(local)).names, 3);
+  assert.equal((await roster(all)).names, 3);
+  await saved('verona', 'booking', { familiesSeeWhoBooked: false });
+  const own = { names: 1, own: 1, hidden: true, registered: 3, left: 17 };
+  assert.deepEqual(await roster(local), own);
+  assert.deepEqual(await roster(all), own);
+  assert.deepEqual(await roster(all, away), { ...own, hidden: false }, 'a Waunakee family does not get the Verona names');
+});
+
 // ---- Payments --------------------------------------------------------------------------
 
-async function tuitionFee(loc: string) {
+async function tuitionFee(loc: string, amountCents = 15000) {
   const run = await runDailyRecurringBilling(db, {}, { billDate: '2027-01-15', locationId: loc, triggeredBy: 'cron' });
   assert.equal(run.mode, 'dry_run');
-  const item = run.items.find(row => row.amountCents === 15000);
+  const item = run.items.find(row => row.amountCents === amountCents);
   assert.ok(item, JSON.stringify(run.items));
   return { fee: item.feeCents, total: item.totalCents };
 }
@@ -348,6 +377,14 @@ test('a fee change moves the tuition charge and never the shop, and tax moves th
   assert.equal(start.values.cardBps, 290);
   assert.deepEqual(await tuitionFee('eastmad'), { fee: 435, total: 15435 });
   assert.equal(await registerTotal('eastmad', home.member), '105.50');
+
+  assert.equal((await saved('eastmad', 'payments', { cardBps: 300, cardFixedCents: 50 })).example.cardFeeCents, 300, 'the example stops at 3% too');
+  await saved('eastmad', 'payments', { cardBps: 250 });
+  await pool.query(`update plans set amount_cents = 5000 where id = $1`, [home.plan]);
+  await pool.query(`update imported_billing_schedules set amount_cents = 5000 where membership_id = $1`, [home.membership]);
+  assert.deepEqual(await tuitionFee('eastmad', 5000), { fee: 150, total: 5150 }, '3% of $50.00, not $1.75');
+  await pool.query(`update plans set amount_cents = 15000 where id = $1`, [home.plan]);
+  await pool.query(`update imported_billing_schedules set amount_cents = 15000 where membership_id = $1`, [home.membership]);
 
   const after = await saved('eastmad', 'payments', { cardBps: 200, cardFixedCents: 20 });
   assert.equal(after.example.cardFeeCents, 220);
@@ -421,6 +458,54 @@ test('hold limits stop a hold that is too long or one too many', async () => {
   assert.equal((await hold('2027-06-01', '2027-06-10')).status, 201);
 });
 
+test('a hold removed before it starts does not use up the yearly hold', async () => {
+  const env = { MEMBERSHIP_LIFECYCLE_ENABLED: '1' };
+  await saved('waunakee', 'memberships', { holdMaxDays: null, holdsPerYear: 1 });
+  for (const remove of [cancelFreeze, resumeMembership]) {
+    const home = await household('waunakee');
+    const hold = (startOn: string, endOn: string) => freezeMembership(db, env, { actor: OWNER, membershipId: home.membership, startOn, endOn });
+    await hold('2099-02-01', '2099-02-20');
+    await remove(db, env, { actor: OWNER, membershipId: home.membership });
+    assert.equal((await hold('2099-03-01', '2099-03-20')).status, 201, remove.name);
+    await assert.rejects(hold('2099-06-01', '2099-06-10'), { code: 'hold_limit' });
+  }
+});
+
+test('changing the return date on the pipeline moves the one hold', async () => {
+  const env = { MEMBERS_PIPELINE_WRITE_ENABLED: '1' };
+  await saved('waunakee', 'memberships', { holdMaxDays: null, holdsPerYear: 1 });
+  const home = await household('waunakee');
+  const day = (n: number) => new Date(Date.now() + n * 24 * HOUR).toISOString().slice(0, 10);
+  const place = (n: number | null) => placeHold(db, OWNER, { memberId: home.member, reason: 'travel', resumeOn: n == null ? null : day(n) }, env);
+  const rows = async () => (await pool.query(
+    `select h.status, h.end_on::text as ends, f.end_on::text as freeze_ends, f.status as freeze, f.indefinite
+       from holds h join membership_freezes f on f.hold_id = h.id where h.membership_id = $1 order by h.requested_at, h.id`, [home.membership])).rows;
+  for (const n of [30, 40, 20, null, 25]) {
+    assert.equal((await place(n)).status, 200);
+    const ends = n == null ? null : day(n);
+    assert.deepEqual(await rows(), [{ status: 'active', ends, freeze_ends: ends, freeze: 'active', indefinite: n == null }]);
+  }
+
+  // Rows the old code left beside the hold: they are one hold, and the next edit clears them.
+  const extra = (await pool.query(
+    `insert into holds (membership_id, start_on, end_on, reason, status) select membership_id, start_on, $2::date, 'travel', 'active' from holds where membership_id = $1 returning id, start_on`,
+    [home.membership, day(90)],
+  )).rows[0];
+  await pool.query(`insert into membership_freezes (membership_id, hold_id, start_on, end_on, status) values ($1, $2, $3, $4, 'active')`, [home.membership, extra.id, extra.start_on, day(90)]);
+  assert.equal((await place(35)).status, 200);
+  const open = (await rows()).filter(row => row.status === 'active');
+  assert.deepEqual(open.map(row => row.ends), [day(35)]);
+
+  // The longest hold is measured from the day it began, not from today.
+  await saved('waunakee', 'memberships', { holdMaxDays: 45 });
+  await pool.query(`update holds set start_on = start_on - 20 where membership_id = $1 and status = 'active'`, [home.membership]);
+  await assert.rejects(place(40), { code: 'hold_too_long' });
+  assert.deepEqual((await rows()).filter(row => row.status === 'active').map(row => row.ends), [day(35)], 'a refused edit changes nothing');
+
+  await resumeHold(db, OWNER, { memberId: home.member }, env);
+  await assert.rejects(place(10), { code: 'hold_limit' });
+});
+
 test('a new price goes on a new plan and people on the old one keep theirs', async () => {
   const made = await call(OWNER, 'POST', 'waunakee/plans', { changes: { name: 'Unlimited', program: 'taekwondo', priceCents: 17900 } });
   assert.equal(made.status, 201, JSON.stringify(made.body));
@@ -432,6 +517,7 @@ test('a new price goes on a new plan and people on the old one keep theirs', asy
   assert.equal(unused.body.plan.id, plan.id, 'nobody is on it, so it is simply changed');
   assert.equal((await patch(plan, { priceCents: 1 })).status, 409, 'an old screen is refused');
 
+  await pool.query(`update plans set sessions_per_period = 8, start_on_first_checkin = true where id = $1`, [plan.id]);
   const home = await household('waunakee', { plan: plan.id });
   const raised = await patch(unused.body.plan, { priceCents: 19900 });
   assert.equal(raised.status, 200);
@@ -439,6 +525,8 @@ test('a new price goes on a new plan and people on the old one keep theirs', asy
   assert.equal(raised.body.keptMembers, 1);
   const kept = await pool.query(`select p.amount_cents, p.active from memberships ms join plans p on p.id = ms.plan_id where ms.id = $1`, [home.membership]);
   assert.deepEqual(kept.rows[0], { amount_cents: 18900, active: false });
+  const copy = await pool.query(`select sessions_per_period, start_on_first_checkin from plans where id = $1`, [raised.body.plan.id]);
+  assert.deepEqual(copy.rows[0], { sessions_per_period: 8, start_on_first_checkin: true }, 'the copy keeps what this page does not edit');
   const live = (await read('waunakee')).plans.filter((row: any) => row.active && row.name === 'Unlimited');
   assert.deepEqual(live.map((row: any) => row.priceCents), [19900]);
 
@@ -446,7 +534,9 @@ test('a new price goes on a new plan and people on the old one keep theirs', asy
   assert.equal(stopped.body.plan.id, raised.body.plan.id);
   assert.equal((await patch(stopped.body.plan, { active: true }, LEAD)).status, 403, 'prices need the money right');
   assert.equal((await call(OWNER, 'PATCH', `verona/plans/${plan.id}`, { version: 'x', changes: { active: true } })).status, 404, 'a plan belongs to one school');
-  assert.equal((await patch(stopped.body.plan, { interval: 'monthly' })).status, 400);
+  for (const changes of [{ interval: 'monthly' }, { startOnFirstCheckin: true }, { sessionsPerMonth: 4 }]) {
+    assert.equal((await patch(stopped.body.plan, changes)).status, 400, 'nothing is offered that billing or booking would not obey');
+  }
   const lines = (await call(OWNER, 'GET', 'waunakee/history')).body.history.filter((row: any) => row.section === 'plans');
   assert.ok(lines.some((row: any) => row.changes.some((c: any) => c.key === 'priceCents' && c.from === 18900 && c.to === 19900)));
   const leadSees = (await call(LEAD, 'GET', 'waunakee/history')).body.history;
@@ -478,20 +568,13 @@ test('the review link is stored where review requests read it, and can be remove
   assert.equal((await pool.query(`select 1 from review_links where location_id = 'verona'`)).rowCount, 0);
 });
 
-test('a saved address and hours show on the website schedule', async () => {
-  const site = async () => (await handleWebsiteHandoff({
-    method: 'GET', parts: ['v1', 'public', 'schedule'], search: new URLSearchParams('school=verona'), body: {}, env: {}, pool: db,
-  } as any)).body as any;
-  const before = await site();
-  const shown = (await read('verona')).sections.info.values;
-  assert.equal(before.address, shown.address);
-  assert.equal(before.hours.sat, shown.sat);
-  await saved('verona', 'info', { address: '12 Sample Street, Verona, WI', sat: 'Closed' });
-  const now = await site();
-  assert.equal(now.address, '12 Sample Street, Verona, WI');
-  assert.deepEqual({ ...now.hours }, { monThu: shown.monThu, fri: shown.fri, sat: 'Closed', sun: shown.sun });
+test('the school name is the one automations use, and address and hours are not offered', async () => {
   await saved('verona', 'info', { name: 'Verona Sample' });
-  assert.equal((await pool.query(`select name from locations where id = 'verona'`)).rows[0].name, 'Verona Sample');
+  assert.deepEqual((await read('verona')).sections.info.values, { name: 'Verona Sample' });
+  assert.equal((await save('verona', 'info', { address: '12 Sample Street' })).body.code, 'unknown_setting', 'the website does not read it yet');
+  await fireAutomation(db, { trigger: 'class_reminder', locationId: 'verona', context: { first_name: 'Riley' } });
+  const runs = await pool.query(`select rendered::text as text from automation_step_runs`);
+  assert.ok(runs.rows.some(row => String(row.text).includes('Verona Sample')), JSON.stringify(runs.rows));
 });
 
 test('the status is what the database says, and no key or account number is sent', async () => {

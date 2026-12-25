@@ -119,6 +119,7 @@ function makeMock() {
     if (q.includes('from camp_registration_items')) {
       return empty;
     }
+    if (q.includes('from school_settings')) return empty;
     throw new Error('unexpected SQL: ' + text);
   };
 

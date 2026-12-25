@@ -11,13 +11,7 @@
   /* kind: switch, whole, decimal (scale), span (minutes), text, limit (whole or no limit) */
   var FIELDS = {
     info: [
-      { key: 'name', label: 'School name', kind: 'text', help: 'Used in automatic messages.' },
-      { key: 'address', label: 'Address', kind: 'text', help: 'Shown on the website’s schedule and shop pages.' },
-      { head: 'Hours on the website' },
-      { key: 'monThu', label: 'Monday to Thursday', kind: 'text' },
-      { key: 'fri', label: 'Friday', kind: 'text' },
-      { key: 'sat', label: 'Saturday', kind: 'text' },
-      { key: 'sun', label: 'Sunday', kind: 'text', help: 'Write Closed for a day off.' },
+      { key: 'name', label: 'School name', kind: 'text', help: 'Used where an automation says the school’s name. Receipts and the website keep their own.' },
     ],
     booking: [
       { head: 'When families can book' },
@@ -32,7 +26,7 @@
       { key: 'requireCardOnFile', label: 'A saved card or bank account is needed to book', kind: 'switch', help: 'Applies only while card charging is on.' },
       { key: 'blockWhenOverdue', label: 'Stop bookings when a payment is overdue', kind: 'switch', help: 'Staff can still book them with a reason.' },
       { head: 'Privacy' },
-      { key: 'familiesSeeWhoBooked', label: 'Families can see who else is booked', kind: 'switch', help: 'When off, they see their own family and how many spots are left.' },
+      { key: 'familiesSeeWhoBooked', label: 'Families can see who else is booked', kind: 'switch', help: 'For classes and events. When off, they see their own family and how many spots are left.' },
     ],
     payments: [
       { head: 'Sales tax' },
@@ -40,7 +34,7 @@
       { head: 'Card and bank fees on tuition' },
       { key: 'passFee', label: 'Families pay the fee', kind: 'switch', help: 'Added to tuition. Shop sales never carry this fee.' },
       { key: 'cardBps', label: 'Card fee', kind: 'decimal', scale: 100, unit: '%', when: 'passFee' },
-      { key: 'cardFixedCents', label: 'Plus, each card payment', kind: 'decimal', scale: 100, unit: '$', when: 'passFee' },
+      { key: 'cardFixedCents', label: 'Plus, each card payment', kind: 'decimal', scale: 100, unit: '$', when: 'passFee', help: 'The card fee always stops at 3% of the payment.' },
       { key: 'bankBps', label: 'Bank fee', kind: 'decimal', scale: 100, unit: '%', when: 'passFee' },
       { key: 'bankFixedCents', label: 'Plus, each bank payment', kind: 'decimal', scale: 100, unit: '$', when: 'passFee' },
       { example: true },
@@ -64,8 +58,6 @@
   var PLAN_FIELDS = [
     { key: 'name', label: 'Name', kind: 'text' },
     { key: 'priceCents', label: 'Price', kind: 'decimal', scale: 100, unit: '$' },
-    { key: 'sessionsPerMonth', label: 'Classes a month', kind: 'limit', help: 'Leave blank for no limit. A change applies to everyone on this membership.' },
-    { key: 'startOnFirstCheckin', label: 'Billing starts at the first class', kind: 'switch' },
     { key: 'active', label: 'For sale to new members', kind: 'switch' },
   ];
   var PROGRAMS = [['taekwondo', 'Taekwondo'], ['mini_tigers', 'Mini Tigers'], ['tigers', 'Tigers'], ['leadership', 'ADP'], ['goninja', 'Go Ninja']];
@@ -232,6 +224,7 @@
     if (now.passFee !== true) return 'On $100.00 of tuition the family pays $100.00 by card or bank.';
     var fee = function (bps, cents) { return bps == null || cents == null ? null : Math.round(10000 * bps / 10000) + cents; };
     var card = fee(now.cardBps, now.cardFixedCents);
+    if (card > 300) card = 300; // 3% of the $100 example
     var bank = fee(now.bankBps, now.bankFixedCents);
     if (card == null || bank == null) return 'Finish the numbers to see an example.';
     return 'On $100.00 of tuition the family pays<br>' + feeLine('Card', card) + '<br>' + feeLine('Bank', bank);
@@ -308,7 +301,7 @@
     return '<div class="card set-card"><h3>' + (isNew ? 'New membership' : 'Change ' + esc(plan.name)) + '</h3>' +
       (isNew ? pick('program', 'Program', PROGRAMS) + pick('interval', 'Bills', [['monthly', 'Every month'], ['every_4_weeks', 'Every 4 weeks']]) : '') +
       PLAN_FIELDS.map(function (field) { return fieldHtml(ctx, field, plan, st.plan.draft, { form: 'plan' }); }).join('') +
-      (isNew ? '' : '<p class="set-help">A new name, price, or billing start is for people who join from now on.' +
+      (isNew ? '' : '<p class="set-help">A new name or price is for people who join from now on.' +
         (plan.members ? ' The ' + plan.members + ' on it now keep what they have.' : '') + '</p>') +
       '<p class="set-problem" id="set-problem" role="alert">' + esc(st.plan.problem || '') + '</p>' +
       '<div class="set-bar"><button type="button" class="big" data-act="set-plan-close">Cancel</button><button type="button" class="big primary" data-act="set-plan-save"' + (st.busy ? ' disabled' : '') + '>' + (st.busy ? 'Saving…' : 'Save') + '</button></div></div>';
@@ -325,8 +318,7 @@
     }
     var list = function (rows) {
       return rows.map(function (row) {
-        var classes = row.sessionsPerMonth ? row.sessionsPerMonth + ' classes a month' : 'No class limit';
-        return '<li><span><strong>' + esc(row.name) + '</strong><span class="set-help">' + esc([row.programName, classes, row.members === 1 ? '1 member' : row.members + ' members'].join(' · ')) + '</span></span>' +
+        return '<li><span><strong>' + esc(row.name) + '</strong><span class="set-help">' + esc([row.programName, row.members === 1 ? '1 member' : row.members + ' members'].join(' · ')) + '</span></span>' +
           '<span class="set-price">' + money(row.priceCents) + ' ' + esc(INTERVALS[row.interval] || '') + '</span>' +
           (can ? '<button type="button" class="big" data-act="set-plan-edit" data-id="' + esc(row.id) + '" aria-label="Change ' + esc(row.name) + '">Change</button>' : '') + '</li>';
       }).join('');
@@ -337,9 +329,11 @@
       '<div class="card set-card">' + (live.length ? '<ul class="set-list">' + list(live) + '</ul>' : '<p>Nothing is for sale at this school yet.</p>') + '</div>' +
       (old.length ? '<details class="set-more"><summary>Not for sale (' + old.length + ')</summary><div class="card set-card"><ul class="set-list">' + list(old) + '</ul></div></details>' : '');
   }
-  var NEW_PLAN = { name: '', priceCents: null, sessionsPerMonth: null, startOnFirstCheckin: false, active: true, members: 0 };
+  var NEW_PLAN = { name: '', priceCents: null, active: true, members: 0 };
 
   /* ---- staff access ---- */
+
+  var NOT_ENFORCED = '<p class="set-note">These changes are saved but do not limit anyone yet. A person whose login is turned off here can still sign in and open what they open today, and adding someone here does not let them in yet.</p>';
 
   function schoolNames(ctx, ids) { return ids.length ? ids.map(ctx.school).join(', ') : 'All schools'; }
 
@@ -362,6 +356,7 @@
     var off = body.staff.filter(function (person) { return !person.active; });
     return '<div class="set-head"><p class="set-help">Who can sign in, which schools they see, and what they can open.</p>' +
       (body.writeEnabled ? '<button type="button" class="big" data-act="set-login-edit">Add a person</button>' : '') + '</div>' +
+      (body.switchesEnforced ? '' : NOT_ENFORCED) +
       (body.writeEnabled ? '' : '<p class="set-note">Changing logins is turned off right now. You can look but not edit.</p>') +
       '<div class="card set-card"><ul class="set-list">' + on.map(row).join('') + '</ul></div>' +
       (off.length ? '<details class="set-more"><summary>Turned off (' + off.length + ')</summary><div class="card set-card"><ul class="set-list">' + off.map(row).join('') + '</ul></div></details>' : '');
@@ -376,7 +371,7 @@
       return '<label class="set-switch"><span>' + esc(label) + (note ? '<span class="set-help">' + esc(note) + '</span>' : '') + '</span>' +
         '<input type="checkbox" role="switch" id="' + act + '-' + esc(code) + '" data-act="' + act + '" data-key="' + esc(code) + '"' + (on ? ' checked' : '') + (off ? ' disabled' : '') + '></label>';
     };
-    return '<div class="card set-card"><h3>' + (login.staffId ? 'Change ' + esc(login.name || login.email) : 'Add a person') + '</h3>' +
+    return '<div class="card set-card"><h3>' + (login.staffId ? 'Change ' + esc(login.name || login.email) : 'Add a person') + '</h3>' + (body.switchesEnforced ? '' : NOT_ENFORCED) +
       '<div class="set-row"><label for="set-login-name">Name</label><span class="set-box"><input id="set-login-name" data-act="set-login" data-key="name" value="' + esc(login.name) + '"></span></div>' +
       (login.staffId ? '' : '<div class="set-row"><label for="set-login-email">Google email they sign in with</label><span class="set-box"><input id="set-login-email" type="email" autocomplete="off" data-act="set-login" data-key="email" value="' + esc(login.email) + '"></span></div>') +
       '<div class="set-row"><label for="set-login-preset">Role<span class="set-help">Fills in the switches below. You can change them after.</span></label><select id="set-login-preset" data-act="set-login" data-key="preset">' +
@@ -584,7 +579,7 @@
     return out;
   }
 
-  function saveLogin(ctx, extra) {
+  function saveLogin(ctx) {
     var st = state(ctx.ui);
     var login = st.login;
     if (st.busy || !login) return;
@@ -602,14 +597,26 @@
       if (login.schools.length === 1) send.homeSchool = login.schools[0];
     }
     if (!login.staffId) send.email = login.email.trim();
-    Object.assign(send, extra || {});
+    sendLogin(ctx, send);
+  }
+
+  /** Nothing else on the form goes with it, so a login with no name or school can still be turned off. */
+  function turnLogin(ctx, on) {
+    if (!state(ctx.ui).busy) sendLogin(ctx, { active: on });
+  }
+
+  function sendLogin(ctx, send) {
+    var st = state(ctx.ui);
+    var login = st.login;
+    var enforced = st.staff.body.switchesEnforced;
+    login.problem = '';
     st.busy = true;
     redraw(ctx);
     ctx.api('/v1/admin/staff' + (login.staffId ? '/' + login.staffId : ''), { method: login.staffId ? 'PATCH' : 'POST', body: send }).then(function (res) {
       finish(ctx, res, function (saved) {
         st.login = null;
         loadStaff(ctx);
-        ctx.toast('ok', (saved.staff.name || saved.staff.email) + (saved.staff.active ? ' saved.' : ' can no longer sign in here.'));
+        ctx.toast('ok', (saved.staff.name || saved.staff.email) + (!enforced ? ' saved. This does not limit anyone yet.' : saved.staff.active ? ' saved.' : ' can no longer sign in here.'));
       }, function (text) { if (st.login) st.login.problem = text; });
     });
   }
@@ -640,7 +647,7 @@
     else if (act === 'set-login-save') saveLogin(ctx);
     else if (act === 'set-login-off') {
       if (st.login.active && !st.login.sure) { st.login.sure = true; redraw(ctx); }
-      else saveLogin(ctx, { active: !st.login.active });
+      else turnLogin(ctx, !st.login.active);
     }
     else return isField(act);
     return true;

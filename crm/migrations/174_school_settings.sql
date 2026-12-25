@@ -4,13 +4,14 @@
 -- Additive and idempotent. Safe to re-run. Does not charge, send, or delete rows.
 --
 -- school_settings holds only values that have no other home. Card and bank fees
--- stay in merchant_accounts, sales tax in sales_tax_settings, the check-in window
--- and distance in locations, and the review link in review_links. A school with no
--- row for a section has never saved it, and the CRM keeps doing what it did before.
+-- stay in merchant_accounts, sales tax in sales_tax_settings, the school name and
+-- check-in window and distance in locations, and the review link in review_links.
+-- A school with no row for a section has never saved it, and the CRM keeps doing
+-- what it did before.
 
 create table if not exists school_settings (
   location_id text not null references locations (id),
-  section text not null check (section in ('info', 'booking', 'payments', 'memberships')),
+  section text not null check (section in ('booking', 'payments', 'memberships')),
   saved jsonb not null check (jsonb_typeof(saved) = 'object'),
   updated_at timestamptz not null default now(),
   updated_by text,

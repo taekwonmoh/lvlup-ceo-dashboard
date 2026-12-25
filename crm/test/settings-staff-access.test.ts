@@ -28,9 +28,9 @@ const actor = (role: 'admin' | 'staff', email: string, over: Partial<Actor> = {}
 const OWNERS = [actor('admin', 'owner@example.test', { access: flags(...ACCESS_KEYS) }), actor('admin', 'owner@example.test')];
 const LEAD = actor('staff', 'lead@example.test', { locationIds: ['waunakee'], access: flags('settings', 'pos') });
 
-async function call(who: Actor, method: string, path: string, body: Record<string, unknown> = {}, on = '1') {
+async function call(who: Actor, method: string, path: string, body: Record<string, unknown> = {}, on = '1', enforced = '1') {
   try {
-    const res = await handleAdminSettings({ method, parts: ('v1/admin/' + path).split('/'), actor: who, body, pool: db, env: { ADMIN_SETTINGS_WRITE_ENABLED: on } });
+    const res = await handleAdminSettings({ method, parts: ('v1/admin/' + path).split('/'), actor: who, body, pool: db, env: { ADMIN_SETTINGS_WRITE_ENABLED: on, STAFF_ACCESS_LOOKUP_ENABLED: enforced } });
     return { status: res.status, body: res.body as any };
   } catch (err) {
     const e = err as { status?: number; code?: string };
@@ -131,6 +131,20 @@ test('nobody can give more access than they have, or work outside their schools'
   assert.equal((await row('desk')).access_billing, false);
   assert.equal(await edit('desk', { name: 'Desk Sample' }), undefined);
   assert.equal((await row('desk')).name, 'Desk Sample');
+});
+
+test('the staff list says whether the Worker obeys it', async () => {
+  assert.equal((await call(OWNERS[0], 'GET', 'staff')).body.switchesEnforced, true);
+  assert.equal((await call(OWNERS[0], 'GET', 'staff', {}, '1', '0')).body.switchesEnforced, false);
+});
+
+test('a login with no name and no school can be turned off and back on', async () => {
+  await login('blank');
+  await pool.query(`update staff_users set name = null where id = $1`, [ids.blank]);
+  for (const active of [false, true]) {
+    assert.equal((await call(OWNERS[0], 'PATCH', 'staff/' + ids.blank, { active })).status, 200);
+    assert.equal((await row('blank')).active, active);
+  }
 });
 
 test('nobody changes their own access', async () => {

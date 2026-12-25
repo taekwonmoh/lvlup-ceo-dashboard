@@ -49,6 +49,7 @@ import {
   isAccessPreset,
   isOwnerActor,
   presetAccess,
+  staffAccessLookupEnabled,
   type AccessPreset,
   type StaffAccessMap,
 } from './staff-access.ts';
@@ -75,7 +76,7 @@ import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.t
 import { recordSettingsChange } from './school-settings-read.ts';
 import { categoryTaxableDefault } from './tax.ts';
 
-export type AdminSettingsEnv = { ADMIN_SETTINGS_WRITE_ENABLED?: string };
+export type AdminSettingsEnv = { ADMIN_SETTINGS_WRITE_ENABLED?: string; STAFF_ACCESS_LOOKUP_ENABLED?: string };
 
 /** Admin-settings WRITES are on only for the exact string '1'. */
 export function adminSettingsWriteEnabled(env: AdminSettingsEnv | undefined): boolean {
@@ -289,6 +290,8 @@ export async function listStaff(pool: SqlPool, actor: Actor | null, env?: AdminS
       canAddOwner: isOwnerActor(staff),
       readOnly: !writeEnabled,
       writeEnabled,
+      // Off, the Worker never reads this list: the claim on the person's sign-in decides.
+      switchesEnforced: staffAccessLookupEnabled(env),
       live: false,
     },
   };
