@@ -117,8 +117,34 @@ export function buildChargeProfileRequest(input: {
   };
 }
 
+/** The card or bank account a payment was made with, as Authorize.net masks it. Never a full number. */
+export type OriginalPayment =
+  | { kind: 'card'; last4: string }
+  | { kind: 'bank'; accountType: string | null; maskedRouting: string; maskedAccount: string; holder: string };
+
 /**
- * `refundTransaction` referencing a PRIOR transaction and a stored CIM profile.
+ * Authorize.net refunds to the method on the original transaction when it is given that
+ * transaction's id and the last four digits. The expiration date is sent as XXXX.
+ */
+function originalPaymentBody(payment: OriginalPayment) {
+  if (payment.kind === 'card') {
+    if (!/^\d{4}$/.test(payment.last4)) throw new CrmError(400, 'bad_last4', 'The last four digits of the card are required to refund.');
+    return { creditCard: { cardNumber: payment.last4, expirationDate: 'XXXX' } };
+  }
+  if (!/^X+\d{4}$/.test(payment.maskedAccount)) throw new CrmError(400, 'bad_last4', 'The last four digits of the bank account are required to refund.');
+  return {
+    bankAccount: {
+      ...(payment.accountType ? { accountType: payment.accountType } : {}),
+      routingNumber: payment.maskedRouting,
+      accountNumber: payment.maskedAccount,
+      nameOnAccount: payment.holder,
+    },
+  };
+}
+
+/**
+ * `refundTransaction` referencing a PRIOR transaction, sent to a stored CIM profile or to
+ * the method on that transaction.
  *
  * Mirrors `buildChargeProfileRequest` exactly, except the transactionType is
  * `refundTransaction` and the body carries `refTransId` (the original
@@ -133,8 +159,10 @@ export function buildChargeProfileRequest(input: {
  */
 export function buildRefundProfileRequest(input: {
   apiLoginId: string;
-  customerProfileId: string;
-  paymentProfileId: string;
+  customerProfileId?: string;
+  paymentProfileId?: string;
+  /** Used in place of the saved profile, which may have been removed since. */
+  payment?: OriginalPayment;
   amountCents: number;
   /** The original Authorize.net transaction id being refunded. */
   refTransId: string;
@@ -153,10 +181,12 @@ export function buildRefundProfileRequest(input: {
       transactionRequest: {
         transactionType: 'refundTransaction',
         amount: (input.amountCents / 100).toFixed(2),
-        profile: {
-          customerProfileId: input.customerProfileId,
-          paymentProfile: { paymentProfileId: input.paymentProfileId },
-        },
+        ...(input.payment ? { payment: originalPaymentBody(input.payment) } : {
+          profile: {
+            customerProfileId: input.customerProfileId,
+            paymentProfile: { paymentProfileId: input.paymentProfileId },
+          },
+        }),
         refTransId: String(input.refTransId),
         order: { invoiceNumber: input.invoiceNumber },
       },
@@ -377,11 +407,11 @@ function txnMessages(txn: AuthNetTxnResponse | undefined): { code: string; text:
 }
 
 /** POST one JSON request. The body is not logged. HTTP failures carry no payload. */
-async function postAuthNet(
+export async function postAuthNet(
   doFetch: typeof fetch,
   target: GatewayTarget,
   request: unknown,
-  kind: 'charge' | 'refund' | 'void' | 'merchant details',
+  kind: 'charge' | 'refund' | 'void' | 'merchant details' | 'report',
 ): Promise<AuthNetResponse> {
   const host = target.mode === 'live' ? 'Authorize.net' : 'the Authorize.net sandbox';
   let res: Response;
@@ -502,8 +532,10 @@ async function postCharge(
 }
 
 export type SubmitRefundInput = {
-  customerProfileId: string;
-  paymentProfileId: string;
+  customerProfileId?: string;
+  paymentProfileId?: string;
+  /** Used in place of the saved profile, which may have been removed since. */
+  payment?: OriginalPayment;
   amountCents: number;
   /** The original Authorize.net transaction id being refunded. */
   refTransId: string;
@@ -553,7 +585,7 @@ export function submitRefund(
   }
   const customerProfileId = String(input.customerProfileId || '');
   const paymentProfileId = String(input.paymentProfileId || '');
-  if (!/^\d{1,20}$/.test(customerProfileId) || !/^\d{1,20}$/.test(paymentProfileId)) {
+  if (!input.payment && (!/^\d{1,20}$/.test(customerProfileId) || !/^\d{1,20}$/.test(paymentProfileId))) {
     throw new CrmError(400, 'profile_required', 'An existing CIM profile id is required.');
   }
   const refTransId = String(input.refTransId || '');
@@ -565,6 +597,7 @@ export function submitRefund(
     transactionKey,
     customerProfileId,
     paymentProfileId,
+    payment: input.payment,
     amountCents: input.amountCents,
     refTransId,
     invoiceNumber: input.invoiceNumber,
@@ -1021,7 +1054,7 @@ export function profileReadConfigured(env?: ProfileReadEnv): boolean {
 }
 
 /** Where a read may go. It needs no charge flag, but live needs both live settings. */
-function resolveReadGateway(env: ProfileReadEnv): GatewayTarget {
+export function resolveReadGateway(env: ProfileReadEnv): GatewayTarget {
   if ((env.AUTHORIZENET_MODE || 'sandbox').toLowerCase() === 'live') {
     if (env.AUTHORIZENET_LIVE !== '1') {
       throw new CrmError(403, 'live_disabled', 'Live Authorize.net is off. AUTHORIZENET_LIVE=1 is required with AUTHORIZENET_MODE=live.');

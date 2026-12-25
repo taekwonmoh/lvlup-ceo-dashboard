@@ -27,7 +27,6 @@ import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.t
 import { assertQboOffline, type QboEnv } from './qbo.ts';
 import {
   QBO_CATEGORY_IDS,
-  QBO_SANDBOX_LINES,
   defaultCatalog,
   formatDollars,
   type QboLedgerLine,
@@ -199,9 +198,7 @@ export function reconcileQboWindow(
   return { ourTotalCents, gymdeskTotalCents, varianceCents, lineVariances, lineVarianceCount: lineVariances.length, status };
 }
 
-/** Our-side ledger scoped to a window (+ optional school). The default source is the
- *  gated-off engine's QBO ledger (QBO_SANDBOX_LINES); a gated-on build would pass the
- *  real would-be journal lines instead. */
+/** Our-side ledger scoped to a window (+ optional school). */
 export function ourLedgerForWindow(
   lines: QboLedgerLine[],
   windowStart: string,
@@ -309,8 +306,9 @@ export async function prepareQboReconciliation(
   const location = readScope(actor, input.location);
   const gymdeskLines = readGymdeskLines(actor, input.gymdeskLines, location);
 
-  const source = input.sourceLines ?? QBO_SANDBOX_LINES;
-  const ourLines = ourLedgerForWindow(source, windowStart, windowEnd, location);
+  // Comparing GymDesk with made-up sales would save a difference that is not real.
+  if (!input.sourceLines) throw new CrmError(409, 'not_ready', 'Comparing with GymDesk is not ready yet. Nothing was saved.');
+  const ourLines = ourLedgerForWindow(input.sourceLines, windowStart, windowEnd, location);
   const result = reconcileQboWindow(ourLines, gymdeskLines, input.tolerance ?? DEFAULT_QBO_RECON_TOLERANCE);
 
   let row: Record<string, any> | null = null;
@@ -510,6 +508,7 @@ export async function handleQboParallel(ctx: {
       windowEnd: ctx.body.windowEnd,
       location: ctx.body.locationId,
       gymdeskLines: ctx.body.gymdeskLines,
+      sourceLines: undefined,
     },
     ctx.env,
   );

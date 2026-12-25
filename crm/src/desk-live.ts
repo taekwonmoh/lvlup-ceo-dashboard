@@ -4,12 +4,15 @@
  * Read-only. Nothing here charges, sends, or writes.
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
-import { isLocationId } from './automations.ts';
+import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { contactView, loadFamilyContacts } from './family-contacts.ts';
 import { attachPortalRanks } from './member-portal-rank.ts';
+import { importedInLedgerSql } from './payments-ledger.ts';
 import type { SqlPool } from './query.ts';
+import type { RefundEnv } from './refund-access.ts';
+import { listTransactions } from './transactions.ts';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const PAID_ONLY = `lower(coalesce(status, '')) = 'paid'`;
@@ -149,7 +152,8 @@ async function revenueCents(pool: SqlPool, scope: string[] | null, start: string
       where ($1::text[] is null or location_id = any ($1::text[]))
         and paid_on >= $2::date and paid_on < $3::date
         and paid_on <= $4::date
-        and ${PAYMENT_REVENUE}`,
+        and ${PAYMENT_REVENUE}
+        and not ${importedInLedgerSql('imported_payments')}`,
     [scope, start, end, asOf],
   );
   // GymDesk pro shop sales are a separate export from payment history.
@@ -179,9 +183,8 @@ async function revenueCents(pool: SqlPool, scope: string[] | null, start: string
         and (c.created_at at time zone 'America/Chicago')::date <= $4::date`,
     [scope, start, end, asOf],
   );
-  // Cash/check payments recorded in the CRM. Record-only (never charged); a
-  // sibling of imported_payments kept out of the imported_* tables (see
-  // migration 165). Paid rows only, same pre-tax amount_cents base.
+  // Payments the CRM took: cash, checks, and card charges. Refund rows are negative.
+  // Same base as above, before tax and fees.
   const manual = await safeQuery(
     pool,
     `select coalesce(sum(amount_cents), 0)::bigint as cents
@@ -305,6 +308,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
           and paid_on >= $2::date and paid_on < $3::date
           and paid_on <= $4::date
           and ${PAYMENT_REVENUE}
+        and not ${importedInLedgerSql('imported_payments')}
         group by 1`,
       [scope, trendStart, trendEnd, asOf],
     )
@@ -317,6 +321,19 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
         where ($1::text[] is null or location_id = any ($1::text[]))
           and sold_on >= $2::date and sold_on < $3::date
           and sold_on <= $4::date
+          and ${PAID_ONLY}
+        group by 1`,
+      [scope, trendStart, trendEnd, asOf],
+    )
+    : [];
+  const ledgerByMonth = showRevenue
+    ? await safeQuery(
+      pool,
+      `select to_char(paid_on, 'YYYY-MM') as month, coalesce(sum(amount_cents), 0)::bigint as cents
+         from manual_payments
+        where ($1::text[] is null or location_id = any ($1::text[]))
+          and paid_on >= $2::date and paid_on < $3::date
+          and paid_on <= $4::date
           and ${PAID_ONLY}
         group by 1`,
       [scope, trendStart, trendEnd, asOf],
@@ -431,6 +448,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
   const revenueMap = new Map<string, number>();
   for (const row of revenueByMonth) revenueMap.set(String(row.month), num(row.cents));
   for (const row of shopByMonth) revenueMap.set(String(row.month), (revenueMap.get(String(row.month)) || 0) + num(row.cents));
+  for (const row of ledgerByMonth) revenueMap.set(String(row.month), (revenueMap.get(String(row.month)) || 0) + num(row.cents));
   for (const row of liveByMonth) revenueMap.set(String(row.month), (revenueMap.get(String(row.month)) || 0) + num(row.cents));
   const enrolledMap = new Map<string, number>();
   addMaps(enrolledMap, enrolledByMonth);
@@ -757,7 +775,7 @@ export async function deskLeads(pool: SqlPool, actor: Actor | null, search: URLS
   };
 }
 
-export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memberId: string): Promise<{ status: number; body: unknown }> {
+export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memberId: string, env: RefundEnv = {}): Promise<{ status: number; body: unknown }> {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
   const members = await safeQuery(
@@ -789,28 +807,8 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
       limit 1`,
     [memberId],
   );
-  const importedPayments = await safeQuery(
-    pool,
-    `select paid_on, amount_cents, status, kind, method_label
-       from imported_payments
-      where member_id = $1
-      order by paid_on desc
-      limit 24`,
-    [memberId],
-  );
-  // Recorded cash/check payments (migration 165) show in the member's history too.
-  const manualPayments = await safeQuery(
-    pool,
-    `select paid_on, amount_cents, status, kind, method_label
-       from manual_payments
-      where member_id = $1
-      order by paid_on desc
-      limit 24`,
-    [memberId],
-  );
-  const payments = [...importedPayments, ...manualPayments]
-    .sort((a, b) => dayOf(b.paid_on).localeCompare(dayOf(a.paid_on)))
-    .slice(0, 24);
+  // The same rows as Billing, Transactions.
+  const { transactions: payments } = await listTransactions(pool, actor, env, { locations: [...LOCATION_IDS], memberId, limit: 24 });
   const checkins = await safeQuery(
     pool,
     `select checkin_on, class_name, location_id
@@ -898,13 +896,7 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
           membershipStatus: String(membership[0].status || ''),
         }
         : { amountCents: 0, nextBillOn: null, planName: '', membershipStatus: '' },
-      payments: payments.map(row => ({
-        paidOn: dayOf(row.paid_on),
-        amountCents: num(row.amount_cents),
-        status: String(row.status || ''),
-        kind: String(row.kind || ''),
-        method: String(row.method_label || ''),
-      })),
+      payments,
       attendance,
       family: {
         members: familyMembers.map(row => ({
@@ -982,12 +974,13 @@ export async function handleDeskLive(input: {
   search: URLSearchParams;
   actor: Actor | null;
   pool: SqlPool;
+  env?: RefundEnv;
 }): Promise<{ status: number; body: unknown }> {
   const { parts, search, actor, pool } = input;
   if (parts[1] === 'desk' && parts[2] === 'today') return deskToday(pool, actor, search);
   if (parts[1] === 'desk' && parts[2] === 'events') return deskEvents(pool, actor, search);
   if (parts[1] === 'desk' && parts[2] === 'leads') return deskLeads(pool, actor, search);
-  if (parts[1] === 'desk' && parts[2] === 'members' && parts[3]) return deskMemberProfile(pool, actor, parts[3]);
+  if (parts[1] === 'desk' && parts[2] === 'members' && parts[3]) return deskMemberProfile(pool, actor, parts[3], input.env);
   if (parts[1] === 'schedule' && parts[2] === 'sessions' && parts.length === 3) return deskSessions(pool, actor, search);
   if (parts[1] === 'schedule' && parts[2] === 'sessions' && parts[4] === 'roster') {
     return deskSessionRoster(pool, actor, parts[3] || '');

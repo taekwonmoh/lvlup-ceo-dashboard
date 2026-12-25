@@ -1,15 +1,16 @@
 /**
  * Today / Vital Stats from CRM invoices and memberships.
  *
- * Revenue is the same billed total the HQ summary uses: non-shadow invoices
- * in open or paid status, line amounts, America/Chicago month. It is not a
- * GymDesk snapshot. Headcount is distinct members on an active or past-due
+ * Revenue is the same total the HQ summary uses: non-shadow invoices in open or
+ * paid status, plus payments collected (src/collected-revenue.ts), America/Chicago
+ * month, before sales tax and card fees. Headcount is distinct members on an active or past-due
  * membership. Pending bills are not added on top of an open invoice.
  *
  * CRM_VITALS_ENABLED defaults off. While off, the route returns enabled:false
  * and the desk keeps its sample chart. Nothing here charges.
  */
 import { assertStaff, type Actor } from './auth.ts';
+import { collectedRevenue } from './collected-revenue.ts';
 import { CrmError } from './errors.ts';
 import { chicagoToday } from './dates.ts';
 import type { SqlPool } from './query.ts';
@@ -49,7 +50,8 @@ async function revenueCents(pool: SqlPool, scope: string[] | null, start: string
         and (i.created_at at time zone 'America/Chicago')::date < $3::date`,
     [scope, start, end],
   );
-  return Number(r.rows[0]?.cents) || 0;
+  const collected = await collectedRevenue(pool, scope, start, end);
+  return collected.reduce((sum, row) => sum + row.cents, Number(r.rows[0]?.cents) || 0);
 }
 
 async function headcount(pool: SqlPool, scope: string[] | null): Promise<number> {

@@ -8,7 +8,7 @@ import { canApproveHolds, platformRoleOf } from './scope.ts';
 import { CrmError } from './errors.ts';
 import { adsConversionsEnabled, captureWebsiteAttribution, hasAdClick, queueAdStage, saveWebsiteAttribution } from './ads-leads.ts';
 import { asDay, chicagoToday } from './dates.ts';
-import { attemptCharge, attemptCreateProfile, findCardPayload, type ChargeEnv } from './charge-gate.ts';
+import { attemptCreateProfile, findCardPayload, type ChargeEnv } from './charge-gate.ts';
 import { fetchCustomerProfile, maskStoredProfile, profileReadConfigured } from './authorize.ts';
 import { compareShadowDay, type ShadowMember } from './shadow-billing.ts';
 import { membershipCadence, merchantAccountFor } from './billing.ts';
@@ -44,6 +44,7 @@ import {
 import { canOverrideRegistrationBlock, classBookingRequiresPaymentMethod, enforceRegistration, getRegistrationEligibility } from './registration-eligibility.ts';
 import { assertFamilyHomeSchoolClass } from './home-school.ts';
 import { assertUuid } from './query.ts';
+import { assertStaffFamilyScope, assertStatementAccess } from './family-scope.ts';
 import {
   assertBookingWindow,
   assertCancelWindow,
@@ -447,13 +448,13 @@ export async function handlePlatform(input: {
   if (method === 'POST' && parts[1] === 'members' && parts[3] === 'geofence-opt-in') {
     const member = await pool.query(`select family_id from members where id = $1`, [parts[2]]);
     if (!member.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
-    if (role === 'family' && !actor.familyIds.includes(member.rows[0].family_id)) throw new CrmError(404, 'not_found', 'Not found.');
+    await assertStaffFamilyScope(pool, actor, member.rows[0].family_id);
     await pool.query(`update members set geofence_checkin_opt_in = $2 where id = $1`, [parts[2], !!body.enabled]);
     return { status: 200, body: { enabled: !!body.enabled } };
   }
 
   if (method === 'POST' && parts[1] === 'families' && parts[3] === 'geofence-opt-in') {
-    if (role === 'family' && !actor.familyIds.includes(parts[2])) throw new CrmError(404, 'not_found', 'Not found.');
+    await assertStaffFamilyScope(pool, actor, parts[2]);
     await pool.query(`update families set geofence_checkin_opt_in = $2 where id = $1`, [parts[2], !!body.enabled]);
     return { status: 200, body: { enabled: !!body.enabled } };
   }
@@ -838,7 +839,8 @@ export async function handlePlatform(input: {
   }
 
   if (method === 'GET' && parts[1] === 'families' && parts[3] === 'statements') {
-    if (role === 'family' && !actor.familyIds.includes(parts[2])) throw new CrmError(404, 'not_found', 'Not found.');
+    assertStatementAccess(actor);
+    await assertStaffFamilyScope(pool, actor, parts[2]);
     const year = search.get('year') || '2026';
     const rows = await pool.query(
       `select to_char(occurred_on, 'YYYY-MM') as month,
@@ -856,7 +858,7 @@ export async function handlePlatform(input: {
   }
 
   if (method === 'GET' && parts[1] === 'families' && parts[3] === 'timeline') {
-    if (role === 'family' && !actor.familyIds.includes(parts[2])) throw new CrmError(404, 'not_found', 'Not found.');
+    await assertStaffFamilyScope(pool, actor, parts[2]);
     const events = await loadFamilyTimeline(pool, parts[2]);
     return { status: 200, body: { events: events.rows } };
   }
@@ -874,7 +876,7 @@ export async function handlePlatform(input: {
   }
 
   if (method === 'GET' && parts[1] === 'families' && parts[3] === 'switcher') {
-    if (role === 'family' && !actor.familyIds.includes(parts[2])) throw new CrmError(404, 'not_found', 'Not found.');
+    await assertStaffFamilyScope(pool, actor, parts[2]);
     const rows = await pool.query(
       `select id, first_name, last_name, location_id from members where family_id = $1 order by first_name`,
       [parts[2]],
@@ -1118,14 +1120,6 @@ export async function handlePlatform(input: {
       [actor.email, status, parts[2], hold.rows[0].location_id],
     );
     return { status: 200, body: { status } };
-  }
-
-  if (method === 'POST' && parts[1] === 'charges' && parts[2] === 'attempt') {
-    if (role !== 'owner' && !actor.canFinance) throw new CrmError(403, 'forbidden', 'Finance access required.');
-    // Default off: attemptCharge's gate throws `charges_disabled` before any
-    // network call, so this stays a no-op until the sandbox flag is flipped on.
-    const result = await attemptCharge(env, body);
-    return { status: 200, body: result };
   }
 
   const comms = await handleComms({ method, parts, search, actor, body, pool, env });

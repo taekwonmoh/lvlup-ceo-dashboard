@@ -364,13 +364,13 @@ test('billing preview, sold-by, credits, fees, and categories stay dry-run', asy
   const category = await pool.query(`select id from income_categories where name = 'Tuition'`);
   await pool.query(`update plans set income_category_id = $2 where id = $1`, [home.planId, category.rows[0].id]);
   const invoice = await pool.query(
-    `insert into invoices (membership_id, location_id, family_id, status, total_cents)
-     values ($1, 'waunakee', $2, 'draft', 6000) returning id`,
+    `insert into invoices (membership_id, location_id, family_id, status, shadow, total_cents)
+     values ($1, 'waunakee', $2, 'open', false, 6000) returning id`,
     [home.membershipId, home.familyId],
   );
   await pool.query(
     `insert into invoice_lines (invoice_id, kind, description, amount_cents, income_category_id)
-     values ($1, 'tuition', 'Tuition preview', 6000, $2)`,
+     values ($1, 'tuition', 'Tuition', 6000, $2)`,
     [invoice.rows[0].id, category.rows[0].id],
   );
   const report = await api('GET', '/v1/reports/income.csv?locationId=waunakee', admin);

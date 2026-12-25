@@ -50,7 +50,7 @@ function boot(items: Row[], over: { answer?: (path: string, body: any) => any; s
       if (path.startsWith('/v1/pos/categories')) return Promise.resolve(ok({ taxRateMilli: 5500 }));
       if (path === '/v1/pro-shop/desk' && !body) return Promise.resolve(ok({ lines: server.lines, more: false }));
       if (path === '/v1/pro-shop/sales/unfinished') return Promise.resolve(ok({ sales: server.open }));
-      if (path === '/v1/pos/manual-payment') return Promise.resolve(ok({ persisted: true, paymentRef: 'abcdef12-0000' }));
+      if (path === '/v1/pos/manual-payment') return Promise.resolve(ok({ persisted: true, paymentRef: 'abcdef12-0000', taxCents: body.expectedTotalCents - body.lineItems.reduce((sum: number, line: Row) => sum + line.amountCents * line.qty, 0), totalCents: body.expectedTotalCents }));
       if (path === '/v1/pro-shop/sales/stock') return Promise.resolve(ok(body.action === 'finish' ? { done: true, already: false, items: [], queued: [] } : { saved: true }));
       return Promise.resolve({ ok: false, status: 404, body: {} });
     },

@@ -18,10 +18,11 @@ function admin(): Actor {
   return { role: 'admin', email: 'mike@lvlupma.com', locationIds: [], familyIds: [], memberId: null, canFinance: true, exp: 9999999999 };
 }
 
-function reportPool(payments: Array<Record<string, unknown>>): SqlPool {
+function reportPool(payments: Array<Record<string, unknown>>, ledger: Array<Record<string, unknown>> = []): SqlPool {
   const query = async (sql: string) => {
     const q = sql.toLowerCase();
     if (q.includes('from imported_payments')) return { rows: payments, rowCount: payments.length };
+    if (q.includes('from manual_payments')) return { rows: ledger, rowCount: ledger.length };
     if (q.includes('from sales_tax_settings') || q.includes('from tax_rates')) return { rows: [], rowCount: 0 };
     throw new Error('unexpected sql: ' + sql);
   };

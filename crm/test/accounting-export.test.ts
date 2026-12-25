@@ -333,19 +333,16 @@ test('handleAccounting rejects an unauthenticated caller (401)', async () => {
   );
 });
 
-test('handleAccounting export runs end to end for an admin', async () => {
-  const res = await handleAccounting({
-    method: 'GET',
-    parts: ['v1', 'accounting', 'export'],
-    search: new URLSearchParams('from=2026-11-01&to=2026-11-30&format=qbo_journal'),
-    actor: admin(),
-    // No catalog/lines injected → it reads the catalog; an unconfigured pool falls back
-    // to the default catalog, then builds from the real sample ledger.
-    pool: { query: async () => { const e = new Error('unconfigured') as Error & { code: string }; e.code = 'database_unconfigured'; throw e; }, connect: async () => { throw new Error('no'); } } as unknown as SqlPool,
-  });
-  const body = res.body as { balanced: boolean; debitCents: number; creditCents: number };
-  assert.equal(body.balanced, true);
-  assert.equal(body.debitCents, body.creditCents);
+test('handleAccounting never hands out the QuickBooks files built from sample sales', async () => {
+  for (const format of ['qbo_journal', 'preview', '']) {
+    await assert.rejects(handleAccounting({
+      method: 'GET',
+      parts: ['v1', 'accounting', 'export'],
+      search: new URLSearchParams({ from: '2026-11-01', to: '2026-11-30', format }),
+      actor: admin(),
+      pool: noDbPool(),
+    }), (err: unknown) => err instanceof CrmError && err.status === 409 && err.code === 'not_ready');
+  }
 });
 
 test('the OFF posture marks the export read-only, offline, and not charged', () => {

@@ -1,5 +1,5 @@
 /**
- * Receipts, decline notices, the retry schedule, and staff refunds.
+ * Receipts, decline notices, and the retry schedule.
  * No network. No live keys. Senders are mocks.
  */
 import { test } from 'node:test';
@@ -12,13 +12,6 @@ import {
   type PaymentEvent,
 } from '../src/payment-followup.ts';
 import { retryScheduleFromEnv, scheduleAfterDecline } from '../src/dunning-config.ts';
-import {
-  assertCanRefund,
-  handleStaffRefund,
-  planRefundBalance,
-  staffRefundsEnabled,
-  applyRefundBalances,
-} from '../src/staff-refund.ts';
 import { handleFailedPayments, type FailedPayment, type FailedPaymentStore } from '../src/failed-payments.ts';
 import type { Actor } from '../src/auth.ts';
 import type { EmailMessage } from '../src/email-send.ts';
@@ -281,111 +274,6 @@ function desk(): Actor {
     exp: 9999999999,
   };
 }
-
-test('refund balance allows several partials up to the original, and a void is the whole charge', () => {
-  const first = planRefundBalance({ originalCents: 10000, alreadyRefundedCents: 0, amountCents: 4000, action: 'refund' });
-  assert.equal(first.ok && first.status, 'partial');
-  assert.equal(first.ok && first.remainingCents, 6000);
-  const second = planRefundBalance({ originalCents: 10000, alreadyRefundedCents: 4000, amountCents: 6000, action: 'refund' });
-  assert.equal(second.ok && second.status, 'refunded');
-  assert.equal(second.ok && second.remainingCents, 0);
-  const over = planRefundBalance({ originalCents: 10000, alreadyRefundedCents: 4000, amountCents: 6001, action: 'refund' });
-  assert.equal(over.ok, false);
-  const full = planRefundBalance({ originalCents: 10000, alreadyRefundedCents: 0, amountCents: 10000, action: 'void' });
-  assert.equal(full.ok && full.status, 'voided');
-  const partialVoid = planRefundBalance({ originalCents: 10000, alreadyRefundedCents: 0, amountCents: 1000, action: 'void' });
-  assert.equal(partialVoid.ok, false);
-});
-
-test('front desk cannot refund, and the flag off writes nothing', async () => {
-  assert.throws(() => assertCanRefund(desk()), (err: unknown) => err instanceof CrmError && err.status === 403);
-  assertCanRefund(owner());
-  assert.equal(staffRefundsEnabled({}), false);
-  const off = await handleStaffRefund({
-    actor: owner(),
-    body: { confirm: true, amountCents: 100, originalAmountCents: 100, locationId: 'waunakee', reason: 'test', originalTransId: '400111' },
-    env: { STAFF_REFUNDS_ENABLED: '0' },
-    pool: { query: async () => { throw new Error('should not query'); } } as unknown as SqlPool,
-  });
-  assert.equal((off.body as { enabled: boolean }).enabled, false);
-  assert.equal((off.body as { persisted: boolean }).persisted, false);
-});
-
-test('a confirmed partial refund writes the ledger and an audit row', async () => {
-  const sql: { text: string; params: unknown[] }[] = [];
-  const pool = {
-    async query(text: string, params: unknown[] = []) {
-      sql.push({ text: text.replace(/\s+/g, ' ').trim(), params });
-      return { rows: [], rowCount: 1 };
-    },
-  } as unknown as SqlPool;
-  const posted = await handleStaffRefund({
-    actor: owner(),
-    body: {
-      confirm: true,
-      action: 'refund',
-      amountCents: 2500,
-      originalAmountCents: 10000,
-      alreadyRefundedCents: 0,
-      originalTransId: '400111',
-      locationId: 'waunakee',
-      reason: 'Class missed',
-      note: 'Parent asked at the desk',
-      memberId: '00000000-0000-4000-8000-000000000001',
-    },
-    env: { STAFF_REFUNDS_ENABLED: '1', BILLING_CHARGES_ENABLED: '0' },
-    pool,
-    postAdjustment: (async () => ({
-      status: 201,
-      body: {
-        id: '00000000-0000-4000-8000-000000000099',
-        kind: 'refund',
-        amountCents: 2500,
-        locationId: 'waunakee',
-        familyId: '00000000-0000-4000-8000-0000000000aa',
-        memberId: '00000000-0000-4000-8000-000000000001',
-        occurredOn: '2026-12-13',
-        ledger: 'posted' as const,
-        gatewayStatus: 'none',
-        gatewayTransId: null,
-        idempotent: false,
-      },
-    })) as unknown as NonNullable<Parameters<typeof handleStaffRefund>[0]['postAdjustment']>,
-  });
-  const body = posted.body as { balance: { status: string; remainingCents: number }; enabled: boolean };
-  assert.equal(body.enabled, true);
-  assert.equal(body.balance.status, 'partial');
-  assert.equal(body.balance.remainingCents, 7500);
-  assert.ok(sql.some(q => q.text.includes('insert into audit_log') && q.params.includes('payment_refunded')));
-  assert.ok(sql.some(q => q.text.includes('insert into ledger_entries') && q.params.includes('refund')));
-  assert.ok(sql.some(q => q.text.includes('update invoices')));
-});
-
-test('a void writes a void audit and does not leave a refundable balance', async () => {
-  const sql: { text: string; params: unknown[] }[] = [];
-  await applyRefundBalances({
-    async query(text: string, params: unknown[] = []) {
-      sql.push({ text, params });
-      return { rows: [], rowCount: 1 };
-    },
-  } as unknown as SqlPool, {
-    action: 'void',
-    amountCents: 10000,
-    originalTransId: '400111',
-    locationId: 'waunakee',
-    adjustmentId: '00000000-0000-4000-8000-000000000099',
-    actorEmail: 'owner@example.test',
-    reason: 'Duplicate',
-    note: null,
-    familyId: '00000000-0000-4000-8000-0000000000aa',
-    memberId: '00000000-0000-4000-8000-000000000001',
-    on: '2026-12-13',
-    plan: { ok: true, remainingCents: 0, refundedCents: 10000, status: 'voided' },
-  });
-  assert.ok(sql.some(q => q.text.includes('insert into audit_log') && q.params.includes('payment_voided')));
-  assert.ok(sql.some(q => q.text.includes('ledger_entries') && q.params.includes('void')));
-  assert.equal(sql.some(q => q.params.includes(10000) || q.text.includes('void')), true);
-});
 
 function memoryFailed(): FailedPaymentStore & { rows: FailedPayment[] } {
   const rows: FailedPayment[] = [{

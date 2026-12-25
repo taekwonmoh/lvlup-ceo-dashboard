@@ -1,7 +1,8 @@
-/* Staff refund dialog. Preview posts stay on this device. A live post uses
-   POST /v1/billing/staff-refunds and does not call Authorize.net unless that
-   flag and the charge flag are both on in the sandbox. */
+/* Sample refund dialog. It never leaves this screen and never shows in live mode.
+   Real refunds are in transactions-desk.js. */
 (function (root) {
+  function live() { return !!(root.CrmUi && root.CrmUi.dataMode() === 'live'); }
+
   var open = null;
   var step = 'edit';
   var amount = '';
@@ -53,7 +54,7 @@
   }
 
   function dialog(ctx) {
-    if (!open) return '';
+    if (!open || live()) return '';
     var esc = ctx.esc;
     var money = ctx.money;
     var left = remaining(open);
@@ -101,7 +102,7 @@
   }
 
   function handle(act, el, ctx) {
-    if (!act || act.indexOf('refund-') !== 0) return false;
+    if (!act || act.indexOf('refund-') !== 0 || live()) return false;
     if (act === 'refund-open') {
       var payment = {
         id: el.getAttribute('data-id') || '',
@@ -136,39 +137,6 @@
       var checked = validate(open);
       if (!checked.ok) { message = checked.message; step = 'edit'; if (ctx.render) ctx.render(); return true; }
       var payment = open;
-      var body = {
-        confirm: true,
-        action: unsettled ? 'void' : 'refund',
-        unsettled: unsettled,
-        amountCents: checked.amountCents,
-        originalAmountCents: payment.originalCents,
-        alreadyRefundedCents: payment.originalCents - remaining(payment),
-        originalTransId: payment.transId,
-        originalInvoiceNumber: payment.invoice,
-        reason: reason,
-        note: note,
-        locationId: payment.locationId,
-        memberId: payment.memberId,
-        cardBrand: payment.cardBrand,
-        last4: payment.last4,
-        idempotencyKey: 'staff-' + payment.id + '-' + checked.amountCents + '-' + (history[payment.id] || []).length,
-      };
-      if (ctx.live && ctx.api && payment.memberId && /^[0-9a-f-]{36}$/i.test(payment.memberId)) {
-        ctx.api('/v1/billing/staff-refunds', { method: 'POST', body: body }).then(function (res) {
-          var enabled = res.body && res.body.enabled;
-          if (res.ok && enabled !== false) {
-            saveLocal(payment, checked);
-            message = unsettled ? 'Void saved.' : 'Refund saved.';
-            step = 'edit';
-            if (ctx.toast) ctx.toast('ok', message + ' Nothing else was charged.');
-          } else if (res.ok && enabled === false) {
-            message = 'Staff refunds are turned off. Nothing was refunded.';
-            if (ctx.toast) ctx.toast('ok', message);
-          } else if (ctx.toast) ctx.toast('bad', 'The refund was not saved. Nothing was refunded.');
-          if (ctx.render) ctx.render();
-        });
-        return true;
-      }
       saveLocal(payment, checked);
       message = (unsettled ? 'Void' : (checked.partial ? 'Partial refund' : 'Full refund')) + ' saved on this screen. The card was not refunded.';
       step = 'edit';
@@ -187,6 +155,7 @@
   }
 
   function profilePayments(row, ctx) {
+    if (live()) return '';
     var esc = ctx.esc;
     var payment = {
       id: 'profile-' + row.id,

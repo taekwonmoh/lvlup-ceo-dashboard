@@ -219,6 +219,7 @@
   }
 
   function refundsPage(ctx) {
+    if (ctx.live) return '<h1>Refunds</h1><p class="lede">Refund a payment from the payment history.</p><a class="big primary" href="#transactions">Open transactions</a>';
     var esc = ctx.esc;
     var money = ctx.money;
     var options = payments.map(function (row) {
@@ -276,7 +277,11 @@
     var note = live
       ? '<div class="note" role="note">These are open failed payments. Retry now does not charge a card from this screen.</div>'
       : banner();
-    return '<h1>Failed payments</h1><p class="lede">Cards that did not go through. Retry, mark resolved, or open the profile. Nothing is charged from this screen.</p>' + note + list;
+    return '<h1>Failed payments</h1><p class="lede">Cards that did not go through. Retry, mark resolved, or open the profile. Nothing is charged from this screen.</p>' +
+      (root.CrmPaymentChecks ? root.CrmPaymentChecks.chargesHtml(ctx) + root.CrmPaymentChecks.tasksHtml(ctx) : '') +
+      (root.CrmPlanDesk ? root.CrmPlanDesk.dueHtml(ctx) : '') +
+      // Never sample names next to real charges.
+      (ctx.live && !live ? '<p class="quiet">Loading failed payments. If this stays here, refresh the page.</p>' : note + list);
   }
 
   function rescueSource() {

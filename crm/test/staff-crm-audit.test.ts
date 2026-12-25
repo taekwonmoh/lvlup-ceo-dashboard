@@ -83,14 +83,14 @@ test('compose FAB sits above the tab bar and badges do not cover icons', () => {
   assert.equal(css.includes('bottom: calc(78px + env(safe-area-inset-bottom'), false);
 });
 
-test('billing summary reads imported payments and charging stays parked', () => {
+test('billing summary reads imported payments and the payments ledger', () => {
   const live = read('../src/financials-live.ts');
   const routes = read('../worker/src/routes.ts');
   const staff = read('../ui/staff.js');
   assert.match(live, /from imported_payments/);
-  assert.match(live, /BILLING_CHARGES_ENABLED=0/);
+  assert.match(live, /from manual_payments/);
   assert.match(routes, /liveFinancialsSummary/);
-  assert.match(staff, /BILLING_CHARGES_ENABLED=0/);
+  assert.doesNotMatch(staff, /BILLING_CHARGES_ENABLED=/);
 });
 
 test('pro shop sales history reads imported_pro_shop_sales', () => {

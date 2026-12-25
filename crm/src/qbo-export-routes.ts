@@ -1,21 +1,17 @@
 /**
- * HTTP for the QuickBooks export. Files only. No Intuit call.
+ * HTTP for the QuickBooks account names. The export itself is not ready. No Intuit call.
  * QBO_SYNC_ENABLED and QBO_ENABLED stay off. charged stays false.
  */
 import { assertFinance, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
-import { readFeeSchedule } from './growth-desk.ts';
 import {
   SELECT_QBO_MAPPINGS,
   UPSERT_QBO_MAPPING,
   applyMappingEdits,
-  buildQuickbooksExport,
   catalogFromRows,
   catalogRows,
   defaultCatalog,
-  journalFiles,
   type QboCatalog,
-  type QboExport,
   type StoredMapRow,
 } from './qbo-export.ts';
 
@@ -84,30 +80,6 @@ function publicCatalog(catalog: QboCatalog) {
   };
 }
 
-function publicExport(report: QboExport) {
-  return {
-    ...OFF,
-    fixture: report.fixture,
-    entity: report.entity,
-    period: report.period,
-    entities: report.entities.map(entity => ({
-      id: entity.id,
-      legalName: entity.legalName,
-      schools: entity.schools,
-      categories: entity.categories,
-      totals: entity.totals,
-      journal: entity.journal,
-      csv: entity.csv,
-      journalCsv: entity.journalCsv,
-      files: entity.files,
-    })),
-    summary: report.summary,
-    summaryCsv: report.summaryCsv,
-    files: report.files,
-    journalFiles: journalFiles(report),
-  };
-}
-
 export async function handleQuickbooksHttp(input: {
   method: string;
   parts: string[];
@@ -117,7 +89,7 @@ export async function handleQuickbooksHttp(input: {
   pool: MapPool;
   env: QboHttpEnv;
 }): Promise<{ status: number; body: unknown; text?: string; contentType?: string } | null> {
-  const { method, parts, search, actor, body, pool } = input;
+  const { method, parts, actor, body, pool } = input;
   if (parts[0] !== 'v1' || parts[1] !== 'financials') return null;
   if (parts[2] !== 'quickbooks-export' && parts[2] !== 'quickbooks-categories') return null;
   assertFinance(actor);
@@ -139,32 +111,8 @@ export async function handleQuickbooksHttp(input: {
     return { status: 200, body: publicCatalog(saved) };
   }
   if (parts[2] === 'quickbooks-export' && method === 'GET') {
-    const catalog = await readCatalog(pool);
-    const report = buildQuickbooksExport({
-      entity: search.get('entity') || 'all',
-      period: search.get('period') || 'month',
-      from: search.get('from') || undefined,
-      through: search.get('through') || undefined,
-      asOf: search.get('asOf') || undefined,
-      catalog,
-      feeSchedule: search.get('passThrough') === '1' ? await readFeeSchedule(pool) : undefined,
-    });
-    const format = search.get('format') || 'preview';
-    if (format === 'csv') {
-      if (report.entities.length === 1) {
-        return { status: 200, body: { ...OFF, filename: report.files[0].filename }, text: report.entities[0].csv, contentType: 'text/csv; charset=utf-8' };
-      }
-      return { status: 200, body: { ...OFF, format: 'bundle', files: report.files, summary: report.summary } };
-    }
-    if (format === 'journal') {
-      const journals = journalFiles(report);
-      if (journals.length === 1) {
-        return { status: 200, body: { ...OFF, filename: journals[0].filename }, text: journals[0].body, contentType: 'text/csv; charset=utf-8' };
-      }
-      return { status: 200, body: { ...OFF, format: 'bundle', files: journals, summary: report.summary } };
-    }
-    if (format !== 'preview') throw new CrmError(400, 'bad_format', 'Format must be preview, csv, or journal.');
-    return { status: 200, body: publicExport(report) };
+    // The journal engine has only ever run on made-up sales. Never hand those out as books.
+    throw new CrmError(409, 'not_ready', 'QuickBooks files are not ready yet.');
   }
   return null;
 }

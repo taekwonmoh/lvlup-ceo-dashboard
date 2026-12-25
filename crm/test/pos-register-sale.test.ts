@@ -202,14 +202,69 @@ test('a dropped connection keeps the same sale number, and a decline moves no st
 });
 
 test('a cash sale is recorded as income before stock moves', async () => {
-  const desk = register(call => (/manual/.test(call.path) ? { ok: true, status: 200, body: { persisted: true, paymentRef: 'abcdef12-0000' } } : { ok: true, body: {} }));
+  const desk = register(call => (/manual/.test(call.path) ? { ok: true, status: 200, body: { persisted: true, paymentRef: 'abcdef12-0000', taxCents: 33, totalCents: 633 } } : { ok: true, body: {} }));
   assert.match(await ringUp(desk, 'cash'), /Record \$6\.33 cash/);
   desk.tap('pos-checkout');
   assert.match(await desk.settle(), /\$6\.33 cash recorded/);
   assert.deepEqual(desk.calls.map(call => call.path), ['/v1/pos/manual-payment', '/v1/shop/inventory/adjust']);
-  const { method, memberId, locationId, note, lineItems } = desk.calls[0].body;
+  const { method, memberId, locationId, note, lineItems, register: rung, expectedTotalCents } = desk.calls[0].body;
   assert.deepEqual([method, memberId, locationId, note], ['cash', MEMBER, 'waunakee', 'Hair Bow']);
-  assert.equal(lineItems.map((line: any) => `${line.description} ${line.amountCents}`).join(), 'Hair Bow 600,Sales tax 33');
+  // The server works out the sales tax, so there is no tax line. The total on the screen goes along to be checked.
+  assert.equal(lineItems.map((line: any) => `${line.kind} ${line.description} ${line.amountCents} ${line.taxable}`).join(), 'item Hair Bow 600 true');
+  assert.deepEqual([rung, expectedTotalCents], [true, 633]);
+});
+
+test('cash is called recorded only when the server saved the tax and total on the screen', async () => {
+  // The Worker from before this change saves the sale without its tax, and answers with no totals.
+  for (const amounts of [{}, { taxCents: 0, totalCents: 600 }]) {
+    const desk = register(call => (/manual/.test(call.path) ? { ok: true, status: 201, body: { persisted: true, paymentRef: 'abcdef12-0000', ...amounts } } : { ok: true, body: {} }));
+    await ringUp(desk, 'cash');
+    desk.tap('pos-checkout');
+    const html = await desk.settle();
+    assert.doesNotMatch(html, /cash recorded/);
+    assert.match(html, /payment was saved, but the saved amount may not be \$6\.33/);
+    assert.match(html, /Cart is empty/, 'it is saved, so it must not be rung up again');
+  }
+});
+
+test('when the first try went through for another total, the paid items cannot be charged again', async () => {
+  let answer: unknown = { offline: true };
+  const desk = register(() => answer);
+  await ringUp(desk, 'card');
+  desk.tap('pos-checkout');
+  await desk.settle();
+  desk.tap('pos-add', BOW);
+  answer = { ok: false, status: 409, body: { error: { code: 'earlier_sale_charged', message: 'The first try went through: $6.33 was charged to Visa ending 1111 for Hair Bow. This different total was not charged.' } } };
+  desk.tap('pos-checkout');
+  const html = await desk.settle();
+  assert.match(html, /\$6\.33 was charged/);
+  assert.match(html, /Ring up only what was not in the first try/);
+  assert.match(html, /Start a new sale/);
+  assert.match(html, /Cart is empty/);
+  desk.tap('pos-checkout');
+  await desk.settle();
+  assert.equal(desk.calls.length, 2, 'another tap sends no charge');
+  // The extra item is a new sale with its own number.
+  answer = paid;
+  desk.tap('pos-add', BOW);
+  desk.tap('pos-checkout');
+  assert.match(await desk.settle(), /\$6\.33 charged to Visa/);
+  assert.notEqual(desk.calls[2].body.idempotencyKey, desk.calls[0].body.idempotencyKey);
+  assert.equal(desk.calls[2].body.expectedTotalCents, 633);
+});
+
+test('a sale moved to another buyer or school after an unclear try stays stopped', async () => {
+  let answer: unknown = { offline: true };
+  const desk = register(() => answer);
+  await ringUp(desk, 'card');
+  desk.tap('pos-checkout');
+  await desk.settle();
+  answer = { ok: false, status: 409, body: { error: { code: 'key_in_use', message: 'That sale number was used for another sale.' } } };
+  desk.tap('pos-checkout');
+  assert.match(await desk.settle(), /Start a new sale/);
+  desk.tap('pos-checkout');
+  await desk.settle();
+  assert.equal(new Set(desk.calls.map(call => call.body.idempotencyKey)).size, 1, 'no new sale number, so the server keeps refusing');
 });
 
 test('a guest card sale and a sale with no school are stopped', async () => {

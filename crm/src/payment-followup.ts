@@ -36,6 +36,7 @@ import {
   type TransactionalOutcome,
   type Recipient,
   type Brand,
+  type ReceiptItem,
 } from './transactional.ts';
 import { retryScheduleFromEnv, type RetrySchedule } from './dunning-config.ts';
 
@@ -103,6 +104,8 @@ export type PaymentEvent = {
   amountCents: number;
   on: string;
   invoiceNumber: string;
+  /** Tells two refunds of one payment apart, so each gets its own receipt. */
+  receiptKey?: string;
   transactionId: string | null;
   purpose: string;
   cardBrand?: string | null;
@@ -121,6 +124,12 @@ export type PaymentEvent = {
   notice?: 'first' | 'final' | 'none' | null;
   updateCardToken?: string | null;
   phone?: string | null;
+  /** An itemized receipt. Item amounts are before tax and fee. */
+  items?: ReceiptItem[];
+  taxCents?: number;
+  feeCents?: number;
+  /** "Cash" or "Check" when no card was used. */
+  paidBy?: string | null;
 };
 
 export type ActivityEntry = {
@@ -231,7 +240,7 @@ export async function applyPaymentFollowUp(deps: FollowUpDeps, event: PaymentEve
       }
       const refund = event.outcome !== 'charged';
       const key = refund
-        ? `refund:${event.transactionId || event.invoiceNumber}:${event.amountCents}`
+        ? `refund:${event.transactionId || event.receiptKey || event.invoiceNumber}:${event.amountCents}`
         : String(event.transactionId || event.invoiceNumber);
       out.receipt = await sendReceipt(deps, {
         payer: payerOf(event, 'email'),
@@ -250,6 +259,10 @@ export async function applyPaymentFollowUp(deps: FollowUpDeps, event: PaymentEve
           purpose: event.purpose,
           logoUrl: receiptLogoUrl(brand, env),
           refund,
+          items: event.items,
+          taxCents: event.taxCents,
+          feeCents: event.feeCents,
+          paidBy: event.paidBy,
         },
       });
       if (out.receipt.status === 'sent' || out.receipt.status === 'duplicate') {

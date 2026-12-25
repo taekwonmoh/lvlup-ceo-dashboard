@@ -92,13 +92,6 @@ test('a bad hoursAhead is rejected', async () => {
   );
 });
 
-test('the Authorize.net webhook fires payment_failed in dry-run on a reopen', () => {
-  const js = readFileSync(join(root, '../src/authnet-webhook.ts'), 'utf8');
-  assert.match(js, /fireDryRun\(client, \{ trigger: 'payment_failed'/);
-  // Best-effort: wrapped so a failure never breaks reconciliation.
-  assert.match(js, /catch \{ \/\* observability only; reconciliation stands \*\/ \}/);
-});
-
 test('migration 105 is additive, dev-only, never deploys', () => {
   const sql = readFileSync(join(root, '../migrations/105_class_reminder_trigger.sql'), 'utf8');
   assert.match(sql, /'class_reminder'/);

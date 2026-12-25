@@ -1,0 +1,256 @@
+/**
+ * The payment history: what the CRM took, what went back, and what GymDesk recorded before.
+ *
+ * GET /v1/billing/transactions
+ *   ?from=&to=&locationId=&method=cash|check|card|bank&type=payment|returned&q=&limit=&offset=
+ *   &format=csv
+ *
+ * One row per payment and one per refund, void, return, or dispute. A GymDesk row that is
+ * also in the ledger is listed once, as the ledger row. Billing and the member's page read
+ * the same rows. Read-only. Nothing here calls the network.
+ */
+import { assertFinance, assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { isLocationId, LOCATION_IDS } from './automations.ts';
+import { asDay, chicagoToday } from './dates.ts';
+import { CrmError } from './errors.ts';
+import { toCsv } from './financials.ts';
+import { loadMoneyTaken } from './money-back.ts';
+import type { Queryable } from './payment-link.ts';
+import { plain } from './payments-export.ts';
+import { importedInLedgerSql } from './payments-ledger.ts';
+import { assertUuid } from './query.ts';
+import { canRefund, cardRefundsOn, type RefundEnv } from './refund-access.ts';
+import { platformRoleOf } from './scope.ts';
+import { assertSwitch } from './staff-access.ts';
+import { locationLabel } from './tax.ts';
+
+export function isTransactionsPath(method: string, parts: string[]): boolean {
+  return method === 'GET' && parts[0] === 'v1' && parts[1] === 'billing' && parts[2] === 'transactions' && parts.length === 3;
+}
+
+export type Transaction = {
+  /** The payment to refund. Null for a GymDesk row. */
+  paymentRef: string | null;
+  source: 'crm' | 'gymdesk';
+  type: 'payment' | 'refund' | 'void' | 'return' | 'chargeback';
+  /** paid, refunded, partly_refunded, or GymDesk's own word. */
+  status: string;
+  paidOn: string;
+  locationId: string;
+  memberId: string | null;
+  memberName: string;
+  description: string;
+  kind: string;
+  method: string;
+  priceCents: number;
+  /** Null when the CRM never learned how much of the total was tax. */
+  taxCents: number | null;
+  feeCents: number;
+  /** What the family paid. Negative when money went back. */
+  amountCents: number;
+  invoiceNumber: string;
+  transactionId: string;
+  note: string;
+  recordedBy: string;
+  refundedCents: number;
+  /** A refund with no clear answer yet. */
+  waitingCents: number;
+  refundableCents: number;
+  /** This login can refund this payment here, now. */
+  canRefund: boolean;
+};
+
+export type TransactionFilter = {
+  locations: string[];
+  from?: string | null;
+  to?: string | null;
+  memberId?: string | null;
+  method?: string | null;
+  type?: string | null;
+  q?: string | null;
+  limit: number;
+  offset?: number;
+};
+
+/** Neither has happened yet, so neither is history. */
+const NOT_YET = `('scheduled', 'pending', 'overdue', 'upcoming', 'canceled', 'cancelled')`;
+
+const ROWS = `
+  select mp.payment_ref, mp.entry_type as type, 'crm' as source, 'paid' as status, mp.paid_on, max(mp.recorded_at) as at, mp.location_id,
+         max(mp.member_id::text) as member_id, '' as billed_to, coalesce(string_agg(mp.description, ', ' order by mp.line_no), '') as description,
+         string_agg(distinct mp.kind, ', ') as kind, max(mp.method) as method, max(mp.method_label) as method_label,
+         sum(mp.amount_cents)::int as price_cents, case when bool_or(mp.needs_details) then null else sum(mp.tax_cents)::int end as tax_cents,
+         sum(mp.fee_cents)::int as fee_cents, sum(mp.total_cents)::int as total_cents,
+         coalesce(max(mp.invoice_number), '') as invoice, coalesce(max(mp.gateway_trans_id), '') as txn,
+         coalesce(max(mp.note), '') as note, max(mp.recorded_by) as recorded_by, 0 as imported_refund
+    from manual_payments mp
+   where mp.status = 'paid' and mp.location_id = any($1::text[]) and mp.paid_on between $2::date and $3::date
+     and ($4::uuid is null or mp.member_id = $4::uuid)
+   group by mp.payment_ref, mp.entry_type, mp.paid_on, mp.location_id
+  union all
+  select null, 'payment', 'gymdesk', lower(ip.status), ip.paid_on, ip.imported_at, ip.location_id,
+         ip.member_id::text, coalesce(ip.billed_to, ''), coalesce(ip.description, ''), coalesce(ip.kind, ''),
+         case when ip.method_label ~* 'cash' then 'cash' when ip.method_label ~* 'che(ck|que)' then 'check'
+              when ip.method_label ~* 'bank|ach' then 'bank' when ip.method_label ~* 'card|visa|master|amex|discover' then 'card' else '' end,
+         ip.method_label, ip.amount_cents, ip.tax_cents, coalesce(ip.fee_cents, 0),
+         coalesce(ip.total_cents, ip.amount_cents + coalesce(ip.tax_cents, 0) + coalesce(ip.fee_cents, 0)),
+         coalesce(ip.invoice_ref, ''), coalesce(ip.gateway_txn_ref, ''), '', '', coalesce(ip.refunded_cents, 0)
+    from imported_payments ip
+   where ip.location_id = any($1::text[]) and ip.paid_on between $2::date and $3::date
+     and ($4::uuid is null or ip.member_id = $4::uuid)
+     and lower(coalesce(ip.status, '')) not in ${NOT_YET} and not ${importedInLedgerSql('ip')}`;
+
+const RETURNED = `(t.type <> 'payment' or t.imported_refund > 0 or t.status in ('refunded', 'void', 'voided'))`;
+
+const FOUND = `
+  select t.*, coalesce(nullif(btrim(concat_ws(' ', m.first_name, m.last_name)), ''), t.billed_to) as member_name
+    from (${ROWS}) t left join members m on m.id::text = t.member_id
+   where ($5::text is null or t.method = $5)
+     and ($6::text is null or ($6 = 'payment' and t.type = 'payment') or ($6 = 'returned' and ${RETURNED}))
+     and ($7::text is null or concat_ws(' ', m.first_name, m.last_name, t.billed_to, t.description, t.method_label, t.invoice, t.txn, t.note)
+          ilike '%' || $7 || '%')`;
+
+const params = (filter: TransactionFilter) => [
+  filter.locations, filter.from || '1990-01-01', filter.to || '2999-12-31', filter.memberId || null, filter.method || null, filter.type || null,
+  filter.q ? filter.q.replace(/[\\%_]/g, '\\$&') : null,
+];
+
+export type TransactionPage = {
+  transactions: Transaction[];
+  count: number;
+  /** Everything the filters match. GymDesk rows count only when they were paid. */
+  totals: { paidCents: number; returnedCents: number; netCents: number };
+};
+
+export async function listTransactions(db: Queryable, actor: Actor, env: RefundEnv, filter: TransactionFilter): Promise<TransactionPage> {
+  const values = params(filter);
+  const rows = (await db.query(
+    `select * from (${FOUND}) f order by paid_on desc, at desc, source, payment_ref, txn limit $8 offset $9`, [...values, filter.limit, filter.offset || 0])).rows;
+  const sums = (await db.query(
+    `select count(*)::int as n,
+            coalesce(sum(total_cents) filter (where type = 'payment' and status in ('paid', 'approved', 'refunded')), 0)::bigint as paid,
+            coalesce(sum(case when type <> 'payment' then -total_cents
+                              when status = 'refunded' then coalesce(nullif(imported_refund, 0), total_cents)
+                              when status in ('paid', 'approved') then imported_refund else 0 end), 0)::bigint as returned
+       from (${FOUND}) f`, values)).rows[0];
+  const taken = await loadMoneyTaken(db, rows.filter(row => row.payment_ref && row.type === 'payment').map(row => String(row.payment_ref)));
+  const mayRefund = canRefund(actor);
+  const cards = mayRefund && await cardRefundsOn(db, env);
+  const transactions = rows.map((row): Transaction => {
+    const paymentRef = row.payment_ref == null ? null : String(row.payment_ref);
+    const amountCents = Number(row.total_cents) || 0;
+    const back = paymentRef && row.type === 'payment' ? taken.get(paymentRef) : undefined;
+    const waitingCents = back?.waitingCents ?? 0;
+    const refundedCents = back ? back.cents - waitingCents : Number(row.imported_refund) || 0;
+    const refundableCents = paymentRef && row.type === 'payment' ? Math.max(0, amountCents - refundedCents - waitingCents) : 0;
+    const byHand = row.method === 'cash' || row.method === 'check';
+    let status = String(row.status || '');
+    if (row.type !== 'payment') status = String(row.type);
+    else if (paymentRef && refundedCents) status = refundedCents >= amountCents ? 'refunded' : 'partly_refunded';
+    return {
+      paymentRef: row.type === 'payment' ? paymentRef : null,
+      source: row.source as Transaction['source'],
+      type: row.type as Transaction['type'],
+      status,
+      paidOn: asDay(row.paid_on) || '',
+      locationId: String(row.location_id),
+      memberId: row.member_id == null ? null : String(row.member_id),
+      memberName: String(row.member_name || ''),
+      description: String(row.description || ''),
+      kind: String(row.kind || ''),
+      method: String(row.method_label || ''),
+      priceCents: Number(row.price_cents) || 0,
+      taxCents: row.tax_cents == null ? null : Number(row.tax_cents),
+      feeCents: Number(row.fee_cents) || 0,
+      amountCents,
+      invoiceNumber: String(row.invoice || ''),
+      transactionId: String(row.txn || ''),
+      note: String(row.note || ''),
+      recordedBy: String(row.recorded_by || ''),
+      refundedCents,
+      waitingCents,
+      refundableCents,
+      canRefund: mayRefund && refundableCents > 0 && canSeeLocation(actor, String(row.location_id)) && (byHand || (cards && !!row.txn)),
+    };
+  });
+  const paidCents = Number(sums.paid) || 0;
+  const returnedCents = Number(sums.returned) || 0;
+  return { transactions, count: Number(sums.n) || 0, totals: { paidCents, returnedCents, netCents: paidCents - returnedCents } };
+}
+
+const TYPE_LABEL: Record<Transaction['type'], string> = {
+  payment: 'Payment', refund: 'Refund', void: 'Void', return: 'Returned by the bank', chargeback: 'Card dispute',
+};
+const HEADER = ['Date', 'School', 'Type', 'Member', 'For', 'Price', 'Sales tax', 'Card fee', 'Total', 'Paid with', 'Status', 'Invoice', 'Transaction', 'Taken by', 'Note', 'From'];
+/** A spreadsheet file, not a page. Past this the dates have to be narrowed. */
+const CSV_ROWS = 20000;
+
+function csv(rows: Transaction[]): string {
+  const money = (cents: number | null) => (cents == null ? '' : (cents / 100).toFixed(2));
+  return toCsv(HEADER, rows.map(row => [
+    row.paidOn, locationLabel(row.locationId), TYPE_LABEL[row.type], plain(row.memberName), plain(row.description || row.kind),
+    money(row.priceCents), money(row.taxCents), money(row.feeCents), money(row.amountCents), plain(row.method), plain(row.status.replace('_', ' ')),
+    plain(row.invoiceNumber), plain(row.transactionId), plain(row.recordedBy), plain(row.note), row.source === 'crm' ? 'CRM' : 'GymDesk',
+  ]));
+}
+
+export async function handleTransactions(input: { actor: Actor | null; search: URLSearchParams; db: Queryable; env: RefundEnv }): Promise<{
+  status: number; body: unknown; text?: string; contentType?: string;
+}> {
+  const { actor, search, db, env } = input;
+  if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+  assertStaff(actor);
+  if (actor.access) assertSwitch(actor, 'billing');
+  else if (platformRoleOf(actor) === 'coach') throw new CrmError(403, 'forbidden', 'An instructor login cannot open billing.');
+  const asked = search.get('locationId') || '';
+  if (asked && !isLocationId(asked)) throw new CrmError(400, 'bad_location', 'Unknown school.');
+  if (asked && !canSeeLocation(actor, asked)) throw new CrmError(403, 'forbidden', 'That school is outside your schools.');
+  const day = (name: string) => {
+    const value = search.get(name) || '';
+    if (value && (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(value)))) throw new CrmError(400, 'bad_date', 'Choose a date.');
+    return value || null;
+  };
+  const choice = (name: string, allowed: string[]) => {
+    const value = search.get(name) || '';
+    if (value && !allowed.includes(value)) throw new CrmError(400, 'bad_filter', `Unknown ${name}.`);
+    return value || null;
+  };
+  const whole = (name: string, fallback: number, max: number) => {
+    const value = Number(search.get(name) ?? fallback);
+    return Number.isInteger(value) && value >= 0 ? Math.min(value, max) : fallback;
+  };
+  const filter: TransactionFilter = {
+    locations: asked ? [asked] : LOCATION_IDS.filter(id => canSeeLocation(actor, id)),
+    from: day('from'),
+    to: day('to'),
+    memberId: search.get('memberId') ? assertUuid(search.get('memberId')!) : null,
+    method: choice('method', ['cash', 'check', 'card', 'bank']),
+    type: choice('type', ['payment', 'returned']),
+    q: (search.get('q') || '').trim().slice(0, 80) || null,
+    limit: Math.max(1, whole('limit', 50, 100)),
+    offset: whole('offset', 0, 1_000_000),
+  };
+  let finance = true;
+  try { assertFinance(actor); } catch { finance = false; }
+  if (search.get('format') === 'csv') {
+    assertFinance(actor);
+    const page = await listTransactions(db, actor, env, { ...filter, limit: CSV_ROWS, offset: 0 });
+    if (page.count > CSV_ROWS) throw new CrmError(400, 'too_many', `That is more than ${CSV_ROWS.toLocaleString('en-US')} payments. Choose fewer days.`);
+    return {
+      status: 200,
+      body: { format: 'csv', filename: `transactions-${asked || 'all-schools'}-${filter.from || 'start'}-to-${filter.to || chicagoToday()}.csv` },
+      text: csv(page.transactions),
+      contentType: 'text/csv; charset=utf-8',
+    };
+  }
+  const page = await listTransactions(db, actor, env, filter);
+  return {
+    status: 200,
+    body: {
+      transactions: page.transactions, count: page.count, limit: filter.limit, offset: filter.offset,
+      // How much a school took is for people who may see revenue.
+      totals: finance ? page.totals : null,
+      canExport: finance,
+    },
+  };
+}

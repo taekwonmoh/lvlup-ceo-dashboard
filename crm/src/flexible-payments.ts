@@ -18,6 +18,7 @@
  *   - POST /v1/installment-plans/preview              → compute a schedule (read, no write)
  *   - POST /v1/installment-plans                      → persist a plan + payments; GATED
  *   - GET  /v1/installment-plans?memberId=uuid        → list a member's plans (read)
+ *   Nothing collects a plan by itself. Staff take each payment through plan-payments.ts.
  *
  * While CARD_ON_FILE_ENABLED / INSTALLMENTS_ENABLED are off (the shipped state) every write
  * returns { disabled, persisted:false } and nothing is stored. Reads work ungated.
@@ -26,6 +27,8 @@ import { CrmError } from './errors.ts';
 import { assertUuid, rethrowDb, type Sql } from './query.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { findCardPayload } from './card-guard.ts';
+import { chicagoToday } from './dates.ts';
+import { canTakePlanPayments, matchPlanPayments } from './plan-payments.ts';
 import { isLocationId } from './automations.ts';
 import { merchantAccountFor } from './billing.ts';
 import { savedMethodLabel } from './pos-method.ts';
@@ -53,7 +56,7 @@ export type ScheduleInput = {
   totalCents: number;
   count?: number;
   cadence?: 'weekly' | 'biweekly' | 'monthly';
-  startDate?: string;        // ISO yyyy-mm-dd; default today (UTC date)
+  startDate?: string;        // ISO yyyy-mm-dd; default today in Chicago
   customDates?: string[];    // explicit due dates; overrides cadence; length must equal count
 };
 export type ScheduleRow = { seq: number; dueDate: string; amountCents: number };
@@ -62,7 +65,7 @@ function ymd(d: Date): string {
   return d.toISOString().slice(0, 10);
 }
 function parseDate(s: string | undefined): Date {
-  if (!s) return new Date(ymd(new Date()) + 'T00:00:00Z');
+  if (!s) return new Date(chicagoToday() + 'T00:00:00Z');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) throw new CrmError(400, 'bad_date', 'Dates must be yyyy-mm-dd.');
   const d = new Date(s + 'T00:00:00Z');
   if (Number.isNaN(d.getTime())) throw new CrmError(400, 'bad_date', 'Not a valid date.');
@@ -389,9 +392,11 @@ export async function handleInstallmentPlans(input: {
     await requireMemberInScope(pool, input.actor, memberId);
     let plans: Record<string, any>[] = [];
     try {
+      await matchPlanPayments(pool, memberId);
       plans = (await pool.query(
         `select p.id, p.total_cents, p.note, p.status, p.created_at,
-                coalesce(json_agg(json_build_object('seq', i.seq, 'dueDate', i.due_date, 'amountCents', i.amount_cents, 'status', i.status) order by i.seq)
+                coalesce(json_agg(json_build_object('id', i.id, 'seq', i.seq, 'dueDate', i.due_date, 'amountCents', i.amount_cents, 'status', i.status,
+                         'paidOn', i.paid_on, 'closedByHand', i.status <> 'scheduled' and i.payment_ref is null, 'returned', exists (select 1 from manual_payments b where b.refund_of = i.payment_ref)) order by i.seq)
                          filter (where i.id is not null), '[]') as payments
            from installment_plans p left join installment_payments i on i.plan_id = p.id
           where p.member_id = $1 group by p.id order by p.created_at desc limit 50`,
@@ -402,7 +407,7 @@ export async function handleInstallmentPlans(input: {
       status: 200,
       body: {
         plans: plans.map(p => ({ id: String(p.id), totalCents: Number(p.total_cents), note: p.note || null, status: p.status, createdAt: p.created_at, payments: p.payments || [] })),
-        enabled, charged: false as const,
+        canTake: canTakePlanPayments(input.actor), enabled, charged: false as const,
       },
     };
   }

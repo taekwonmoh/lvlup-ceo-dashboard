@@ -3,7 +3,7 @@
  * SQL and validators stay in crm/src. This file only routes.
  */
 import type pg from 'pg';
-import { verifyToken, assertStaff, assertFinance, canSeeFamily, canSeeLocation, type Actor } from '../../src/auth.ts';
+import { verifyToken, assertStaff, assertFinance, canSeeLocation, type Actor } from '../../src/auth.ts';
 import { assertRouteAccess } from '../../src/staff-access.ts';
 import { actorViewingAsFamily, viewAsFamilyDecision } from '../../src/parked-access.ts';
 import { familyHouseholdActor } from '../../src/parent-identity.ts';
@@ -60,11 +60,18 @@ import { handleProductivity } from '../../src/productivity.ts';
 import { handleStudio } from '../../src/studio-ops.ts';
 import { isCheckinPath, recordCheckin } from '../../src/door-checkin.ts';
 import { bookClassSeat, cancelClassSeat, isBookingPath } from '../../src/booking-capacity.ts';
-import { isRefundPath, isVoidPath, postAccountAdjustment, postVoid } from '../../src/refunds.ts';
-import { handleOneOffCharge, isOneOffChargePath } from '../../src/billing-collect.ts';
+import { isAccountAdjustmentPath, isOldRefundPath, postAccountAdjustment, refuseOldRefund } from '../../src/refunds.ts';
+import { handleOneOffCharge, isOneOffChargePath } from '../../src/one-off-charge.ts';
+import { handleChargesToCheck, isChargesToCheckPath } from '../../src/charges-to-check.ts';
+import { handleReceiptSettings, isReceiptSettingsPath } from '../../src/sale-receipt.ts';
+import { assertStaffFamilyScope } from '../../src/family-scope.ts';
 import { followUpDepsFromEnv } from '../../src/payment-followup.ts';
 import { handleFailedPayments, isFailedPaymentsPath, sqlFailedPaymentStore } from '../../src/failed-payments.ts';
-import { handleStaffRefund, isStaffRefundPath } from '../../src/staff-refund.ts';
+import { handlePaymentRefund, isPaymentRefundPath } from '../../src/payment-refund.ts';
+import { handleTransactions, isTransactionsPath } from '../../src/transactions.ts';
+import { handlePlanPayments, isPlanPaymentPath } from '../../src/plan-payments.ts';
+import { handlePaymentTasks, isPaymentTasksPath } from '../../src/payment-tasks.ts';
+import { handlePaymentControls, isPaymentControlsPath } from '../../src/payment-controls.ts';
 import { sqlClaimStore } from '../../src/gateway-claim.ts';
 import type { Queryable } from '../../src/payment-link.ts';
 import { handleSchoolGates, isSchoolGatePath } from '../../src/charge-ledger.ts';
@@ -1485,30 +1492,47 @@ export async function dispatchCrm(input: {
         followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
       });
     }
-    if (isStaffRefundPath(method, parts)) {
-      const sqlPool = pool as unknown as SqlPool;
-      return await handleStaffRefund({
+    if (isPaymentRefundPath(method, parts)) {
+      return await handlePaymentRefund({
+        paymentRef: parts[3],
         actor,
         body: await readJson(),
+        pool: pool as unknown as SqlPool,
         env,
-        pool: sqlPool,
         followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
       });
     }
-    if (isRefundPath(method, parts)) {
-      return await postAccountAdjustment(pool as unknown as SqlPool, actor, await readJson(), env);
+    if (isTransactionsPath(method, parts)) {
+      return await handleTransactions({ actor, search: url.searchParams, db: pool as unknown as Queryable, env });
     }
-    if (isVoidPath(method, parts)) {
-      return await postVoid(pool as unknown as SqlPool, actor, await readJson(), env);
+    if (isPaymentTasksPath(method, parts)) {
+      return await handlePaymentTasks({ method, parts, actor, db: pool as unknown as Queryable });
+    }
+    if (isPaymentControlsPath(method, parts)) {
+      return await handlePaymentControls({ method, actor, body: method === 'GET' ? {} : await readJson(), db: pool as unknown as Queryable, env });
+    }
+    if (isOldRefundPath(method, parts)) refuseOldRefund(actor);
+    if (isAccountAdjustmentPath(method, parts)) {
+      return await postAccountAdjustment(pool as unknown as SqlPool, actor, await readJson());
     }
     if (isOneOffChargePath(method, parts)) {
       return await handleOneOffCharge({
         actor,
         body: await readJson(),
         env,
+        db: pool as unknown as Queryable,
         store: sqlClaimStore(pool as unknown as Queryable),
         followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
       });
+    }
+    // Card charges and refunds with no clear answer, for staff to look up. Nothing here charges a card.
+    if (isChargesToCheckPath(method, parts)) {
+      return await handleChargesToCheck({
+        method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool,
+      });
+    }
+    if (isReceiptSettingsPath(method, parts)) {
+      return await handleReceiptSettings({ method, actor, body: method === 'GET' ? {} : await readJson(), db: pool as unknown as Queryable, env });
     }
     // Per-school billing pause. Finance-only. Sets billing_paused and nothing
     // else: it cannot turn on live Authorize.net or the global charge flag.
@@ -1949,11 +1973,18 @@ export async function dispatchCrm(input: {
         body: method === 'GET' ? {} : await readJson(),
         pool: pool as unknown as SqlPool,
         env,
+        followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
       });
     }
     // Installment plans: split a total into scheduled future payments. Preview + list are
     // reads; creating a plan is gated OFF by INSTALLMENTS_ENABLED (default '0'). charged is
     // always false — this schedules, it never charges.
+    if (isPlanPaymentPath(method, parts)) {
+      return await handlePlanPayments({
+        method, parts, actor, body: method === 'GET' ? {} : await readJson(), env, db: pool as unknown as Queryable,
+        store: sqlClaimStore(pool as unknown as Queryable), followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
+      });
+    }
     if (isInstallmentPlansPath(method, parts)) {
       return await handleInstallmentPlans({
         method,
@@ -2270,6 +2301,7 @@ export async function dispatchCrm(input: {
         search: url.searchParams,
         actor,
         pool: pool as unknown as SqlPool,
+        env,
       });
     }
     if (isStaffMePath(method, parts)) {
@@ -2578,9 +2610,7 @@ export async function dispatchCrm(input: {
     if (method === 'GET' && parts[0] === 'v1' && parts[1] === 'members' && parts[2]) {
       const row = await getMember(pool, parts[2]);
       if (!row) return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
-      if (!canSeeFamily(actor, row.family_id) && !canSeeLocation(actor, row.location_id)) {
-        return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
-      }
+      if (!canSeeLocation(actor, row.location_id)) await assertStaffFamilyScope(pool as unknown as Queryable, actor, row.family_id);
       if (actor.role === 'member' && actor.memberId !== row.id) {
         return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
       }
@@ -2589,9 +2619,7 @@ export async function dispatchCrm(input: {
     }
 
     if (method === 'GET' && parts[0] === 'v1' && parts[1] === 'families' && parts[2]) {
-      if (!canSeeFamily(actor, parts[2])) {
-        return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
-      }
+      await assertStaffFamilyScope(pool as unknown as Queryable, actor, parts[2]);
       const fam = await getFamily(pool, parts[2]);
       if (!fam) return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
       const members = actor.role === 'member'
@@ -2684,7 +2712,7 @@ export async function dispatchCrm(input: {
       const body = JSON.parse(await readBody() || '{}');
       if (actor.role !== 'admin' && !actor.canFinance) throw new CrmError(403, 'forbidden', 'Finance access required.');
       // Preview only: build the request body and never submit, whatever the
-      // charge flags are. The real submit path lives behind /v1/charges/attempt.
+      // charge flags are.
       const request = buildChargeProfileRequest({
         apiLoginId: 'sandbox-login',
         customerProfileId: body.customerProfileId,

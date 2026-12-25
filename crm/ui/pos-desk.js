@@ -161,7 +161,7 @@
   // One number per sale. The server charges a number once, so a second tap cannot charge twice.
   var saleKey = '';
   var saleBusy = false;
-  /** 'charge' or 'cash' after an answer that does not say whether the money moved. */
+  /** 'charge' or 'cash' after an answer that does not say whether the money moved. 'charged' when an earlier try already took it. */
   var saleUnsure = '';
   /** The buyer's saved methods at the school making the sale. */
   var saved = null;
@@ -1526,22 +1526,22 @@
     };
     saleNote = note;
     clearSaleState();
-    toast(ctx, paid && paid.stockFailed ? 'bad' : 'ok', note);
+    toast(ctx, paid && (paid.stockFailed || paid.amountUnsure) ? 'bad' : 'ok', note);
   }
 
-  /** What each line costs after a promo. The parts always add up to the total shown. */
-  function paymentLines(lines, quote, category) {
-    var left = quote.totalCents;
-    return lines.map(function (line, index) {
-      var name = line.name + (line.variant ? ' · ' + line.variant : '');
-      if (!quote.discountCents) {
-        return { category: category, description: name, amountCents: line.priceCents, qty: line.qty, refId: line.sku || '' };
-      }
-      var full = line.priceCents * line.qty;
-      var part = index === lines.length - 1 ? left : Math.min(left, Math.round(full * quote.totalCents / quote.subtotalCents));
-      left -= part;
-      return { category: category, description: name + (line.qty > 1 ? ' × ' + line.qty : ''), amountCents: part, qty: 1, refId: line.sku || '' };
+  /** The items at their shop price. The server takes off the promo and adds the tax. */
+  function paymentLines(lines, category) {
+    return lines.map(function (line) {
+      return { category: category, description: line.name + (line.variant ? ' · ' + line.variant : ''), amountCents: line.priceCents, qty: line.qty, refId: line.sku || '' };
     }).filter(function (line) { return line.amountCents > 0; });
+  }
+
+  /** The same sale details for a card charge and for cash or a check. */
+  function saleBody(input, body) {
+    body.expectedTotalCents = input.quote.totalCents + input.taxCents;
+    body.lineItems = input.lines.map(function (line) { return Object.assign({ kind: input.kind, taxable: input.taxCents > 0 }, line); });
+    if (input.quote.discountCents) body.promoCode = input.payer.promo;
+    return body;
   }
 
   function stopSale(ctx, message, unsure) {
@@ -1583,21 +1583,30 @@
   function chargeSaved(ctx, input, member) {
     var method = input.payer.saved;
     if (!saleKey) saleKey = 'pos-' + root.crypto.randomUUID();
-    return ctx.api('/v1/pos/charge', { method: 'POST', body: {
+    return ctx.api('/v1/pos/charge', { method: 'POST', body: saleBody(input, {
       memberId: member.id,
       locationId: input.locationId,
       paymentMethodId: method.id,
       idempotencyKey: saleKey,
-      expectedTotalCents: input.quote.totalCents + input.taxCents,
-      lineItems: input.lines.map(function (line) { return Object.assign({ kind: input.kind, taxable: input.taxCents > 0 }, line); }),
-    } }).then(function (res) {
+    }) }).then(function (res) {
       var body = (res && res.body) || {};
       if (res && res.ok && body.charged) {
-        return { charged: true, methodLabel: body.methodLabel || method.label, taxCents: input.taxCents, reference: body.invoiceNumber || '' };
+        return { charged: true, methodLabel: body.methodLabel || method.label, taxCents: body.taxCents == null ? input.taxCents : body.taxCents, reference: body.invoiceNumber || '', receiptEmail: body.receiptEmail };
       }
       // The sale number is kept, so trying again cannot charge a second time.
       if (!res || res.offline || body.unconfirmed || res.status >= 500) {
         return stopSale(ctx, errorText(res, 'The connection dropped, so this card may or may not have been charged. Tap the charge button again to check. It will not charge twice.'), 'charge');
+      }
+      var code = body.error && body.error.code;
+      // The buyer or school changed after a first try that may have been charged. Keep the number, so only a new sale can go on.
+      if (code === 'key_in_use') return stopSale(ctx, 'This sale changed after the first try, and that try may have been charged. Nothing was charged this time. Check the first one before you start a new sale.', 'charge');
+      if (code === 'earlier_sale_charged') {
+        // These items are partly paid for. Leaving them up would charge the family for them again.
+        cart = [];
+        miscDraft = null;
+        miscOpen = false;
+        clearSaleState();
+        return stopSale(ctx, errorText(res, '') + ' Ring up only what was not in the first try. Stock did not change for the first try, so correct any shop items in Inventory.', 'charged');
       }
       saleKey = '';
       if (res.demo) return stopSale(ctx, 'Sign in to charge a card. Nothing was charged.');
@@ -1609,21 +1618,22 @@
   function recordCash(ctx, input, member) {
     var retry = saleUnsure === 'cash';
     var names = input.lines.map(function (line) { return line.description + (line.qty > 1 ? ' × ' + line.qty : ''); }).join(', ');
-    var payload = {
+    var payload = saleBody(input, {
       method: input.payer.method,
       locationId: input.locationId,
+      register: true,
       note: ((input.note ? input.note + ' · ' : '') + names).slice(0, 300),
-      // Sales tax is its own line, so it can be told apart from the sale.
-      lineItems: input.lines.concat(input.taxCents ? [{ category: input.lines[0].category, description: 'Sales tax', amountCents: input.taxCents, qty: 1 }] : []),
       // The items are in front of staff, so the same price earlier this week is not a duplicate.
       // After a dropped connection it might be this very sale, so the server checks.
       confirmDuplicate: !retry,
-    };
+    });
     if (member && isUuid(member.id)) payload.memberId = member.id;
     return ctx.api('/v1/pos/manual-payment', { method: 'POST', body: payload }).then(function (res) {
       var body = (res && res.body) || {};
       if (res && res.ok && body.persisted) {
-        return { charged: false, methodLabel: METHOD_LABELS[input.payer.method], taxCents: input.taxCents, reference: String(body.paymentRef || '').slice(0, 8).toUpperCase() };
+        // It is saved either way. Say the amount is right only when the server confirmed it.
+        var matched = Number.isInteger(body.taxCents) && body.totalCents === payload.expectedTotalCents;
+        return { charged: false, amountUnsure: !matched, methodLabel: METHOD_LABELS[input.payer.method], taxCents: matched ? body.taxCents : input.taxCents, reference: String(body.paymentRef || '').slice(0, 8).toUpperCase(), receiptEmail: body.receiptEmail };
       }
       if (res && res.status === 409 && body.error && body.error.code === 'possible_duplicate') {
         return stopSale(ctx, 'A matching payment is already recorded, so this one was not recorded again. If that was this sale, start a new sale.', 'cash');
@@ -1669,9 +1679,17 @@
     }, Promise.resolve()).then(function () { return failed; });
   }
 
+  /** Only what the server said happened. Nothing is said when the school does not email receipts. */
+  function receiptText(status) {
+    if (status === 'sent') return ' The receipt was emailed.';
+    if (status === 'no_email') return ' There is no email on file, so no receipt was sent.';
+    return status === 'not_sent' ? ' The receipt email did not go out.' : '';
+  }
+
   function paidNote(ctx, paid, totalCents) {
-    if (paid.charged) return ctx.money(totalCents + paid.taxCents) + ' charged to ' + paid.methodLabel + '.';
-    if (paid.reference) return ctx.money(totalCents + paid.taxCents) + ' ' + paid.methodLabel.toLowerCase() + ' recorded.';
+    if (paid.charged) return ctx.money(totalCents + paid.taxCents) + ' charged to ' + paid.methodLabel + '.' + receiptText(paid.receiptEmail);
+    if (paid.amountUnsure) return 'The ' + paid.methodLabel.toLowerCase() + ' payment was saved, but the saved amount may not be ' + ctx.money(totalCents + paid.taxCents) + '. Ask the owner to check it. Do not ring this sale up again.';
+    if (paid.reference) return ctx.money(totalCents + paid.taxCents) + ' ' + paid.methodLabel.toLowerCase() + ' recorded.' + receiptText(paid.receiptEmail);
     return 'Sale completed with no charge.';
   }
 
@@ -1749,6 +1767,8 @@
     var live = ctx && ctx.live && ctx.api;
     var payer = currentPayer(ctx);
     if (live) {
+      var badCode = promoFor(locationId).problem;
+      if (badCode) { stopSale(ctx, badCode + ' Nothing was charged.', saleUnsure); return; }
       var problem = saleProblem(ctx, locationId, quote.totalCents, true);
       if (problem) { stopSale(ctx, problem, saleUnsure); return; }
     }
@@ -1784,7 +1804,7 @@
         locationId: locationId,
         quote: quote,
         taxCents: taxOn(quote.totalCents),
-        lines: paymentLines(lines, quote, String(locationId).indexOf('goninja') === 0 ? 'gn_retail' : 'retail'),
+        lines: paymentLines(lines, String(locationId).indexOf('goninja') === 0 ? 'gn_retail' : 'retail'),
       }).then(function (paid) {
         if (!paid) {
           if (!saleUnsure) {
@@ -2247,7 +2267,7 @@
       quote: quote,
       note: draft.note,
       taxCents: taxCents,
-      lines: paymentLines(lines, quote, miscRevenue(draft.cat, draft.locationId)),
+      lines: paymentLines(lines, miscRevenue(draft.cat, draft.locationId)),
     }).then(function (paid) {
       if (paid) done(paid, paidNote(ctx, paid, cents));
     }).catch(function () { saleBroke(ctx, payer, settled); });

@@ -8,9 +8,6 @@
  * Flags default off: with charging disabled this returns a priced preview and
  * does not touch the network.
  */
-import type { Actor } from './auth.ts';
-import { assertSwitch } from './staff-access.ts';
-import { isLocationId } from './automations.ts';
 import { attemptCharge, type ChargeEnv } from './charge-gate.ts';
 import { CrmError } from './errors.ts';
 import { findCardPayload } from './card-guard.ts';
@@ -28,9 +25,8 @@ import {
   type PricedCharge,
 } from './billing-rules.ts';
 import type { FamilyMember } from './billing.ts';
-import { claimKeyOk, decideClaim, type ClaimStore } from './gateway-claim.ts';
+import { claimKeyOk, decideClaim, type ClaimRecord, type ClaimStore } from './gateway-claim.ts';
 import type { SubmitChargeDeps } from './authorize.ts';
-import { followUpCollectResult, type FollowUpDeps } from './payment-followup.ts';
 
 export type CollectEnv = ChargeEnv & {
   BILLING_DECLINE_RETRY_DELAY?: string;
@@ -53,6 +49,8 @@ export type CollectInput = {
   fee?: FeeConfig | null;
   runOn?: string;
   merchantLocationId?: string;
+  /** Saved with the claim, so an approved charge can be written to the ledger later. */
+  detail?: object | null;
 };
 
 export type CollectResult = {
@@ -148,6 +146,7 @@ export async function chargeStoredProfile(
     invoiceNumber: input.invoiceNumber,
     asOf: input.runOn || null,
     maxAutomaticRetries: dunningOn ? retrySchedule.days.length : 1,
+    detail: input.detail ?? null,
   });
   if (decision.action === 'replay') {
     return {
@@ -183,19 +182,24 @@ export async function chargeStoredProfile(
     paymentProfileType: input.method,
   };
   const claimedAsRetry = decision.record.automaticRetries >= 1;
+  const store = deps.store;
+  // The money has moved. A database problem here must not report it as a failed charge.
+  const saveApproval = async (transactionId: string | null, patch: Partial<ClaimRecord>): Promise<CollectResult> => {
+    try {
+      await store.update(key, { status: 'approved', transactionId, needsStaff: false, staffReason: null, ...patch });
+    } catch {
+      console.error(JSON.stringify({ event: 'charge_claim_update_failed', claimKey: key, locationId: input.locationId }));
+    }
+    return { ...preview, charged: true, submitted: true, transactionId, outcome: 'charged' };
+  };
   let failure: unknown = null;
+  let approved: { transactionId: string | null } | null = null;
   try {
-    const result = await charge(env, body, { fetch: deps.fetch });
-    await deps.store.update(key, {
-      status: 'approved',
-      transactionId: result.transactionId,
-      needsStaff: false,
-      staffReason: null,
-    });
-    return { ...preview, charged: true, submitted: true, transactionId: result.transactionId, outcome: 'charged' };
+    approved = await charge(env, body, { fetch: deps.fetch });
   } catch (err) {
     failure = err;
   }
+  if (approved) return saveApproval(approved.transactionId, {});
 
   const decline = isDecline(failure);
   const failureMessage = failure instanceof Error ? failure.message : 'Charge was not approved.';
@@ -223,16 +227,9 @@ export async function chargeStoredProfile(
   if (decline && plan.action !== 'flag_staff') {
     const follow = plan;
     if (follow.action === 'retry_now') {
+      let second: { transactionId: string | null } | null = null;
       try {
-        const second = await charge(env, body, { fetch: deps.fetch });
-        await deps.store.update(key, {
-          status: 'approved',
-          transactionId: second.transactionId,
-          automaticRetries: 1,
-          attemptCount: 2,
-          needsStaff: false,
-        });
-        return { ...preview, charged: true, submitted: true, transactionId: second.transactionId, outcome: 'charged' };
+        second = await charge(env, body, { fetch: deps.fetch });
       } catch (err2) {
         const reason = err2 instanceof Error ? err2.message : String(err2);
         await deps.store.update(key, {
@@ -245,6 +242,7 @@ export async function chargeStoredProfile(
         });
         return { ...preview, submitted: true, needsStaff: true, staffReason: reason, outcome: 'failed' };
       }
+      return saveApproval(second.transactionId, { automaticRetries: 1, attemptCount: 2 });
     }
     if (follow.action === 'retry_later') {
       await deps.store.update(key, {
@@ -277,74 +275,4 @@ export async function chargeStoredProfile(
     transactionId: null,
   });
   return { ...preview, submitted: true, needsStaff: true, staffReason: reason, outcome: 'failed', failureMessage, unconfirmed };
-}
-
-/** `POST /v1/billing/charges` — one misc / one-off CIM charge. Off until the charge flag is on. */
-export function isOneOffChargePath(method: string, parts: string[]): boolean {
-  return method === 'POST' && parts[0] === 'v1' && parts[1] === 'billing' && parts[2] === 'charges' && parts.length === 3;
-}
-
-export async function handleOneOffCharge(input: {
-  actor: Actor | null;
-  body: Record<string, unknown>;
-  env: CollectEnv;
-  store?: ClaimStore;
-  fetch?: typeof fetch;
-  followUp?: FollowUpDeps;
-}): Promise<{ status: number; body: unknown }> {
-  if (!input.actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
-  assertSwitch(input.actor, 'billing');
-  const body = input.body;
-  const locationId = String(body.locationId || '').trim();
-  if (!isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Unknown school.');
-  const listCents = Number(body.amountCents ?? body.listCents);
-  if (!Number.isInteger(listCents) || listCents <= 0) {
-    throw new CrmError(400, 'bad_amount', 'amountCents must be a positive integer.');
-  }
-  const method: PayMethod = body.method === 'bank' ? 'bank' : 'card';
-  const result = await chargeStoredProfile(input.env, {
-    idempotencyKey: body.idempotencyKey == null ? undefined : String(body.idempotencyKey),
-    customerProfileId: body.customerProfileId == null ? undefined : String(body.customerProfileId),
-    paymentProfileId: body.paymentProfileId == null ? undefined : String(body.paymentProfileId),
-    listCents,
-    invoiceNumber: String(body.invoiceNumber || 'oneoff'),
-    locationId,
-    method,
-    membershipId: body.membershipId == null ? undefined : String(body.membershipId),
-    family: Array.isArray(body.family) ? body.family as CollectInput['family'] : undefined,
-    household: body.household && typeof body.household === 'object' ? body.household as HouseholdChargeContext : null,
-    fee: body.fee && typeof body.fee === 'object' ? body.fee as FeeConfig : null,
-    runOn: body.runOn == null ? undefined : String(body.runOn),
-    merchantLocationId: body.merchantLocationId == null ? undefined : String(body.merchantLocationId),
-  }, { store: input.store, fetch: input.fetch });
-  if (input.followUp) {
-    await followUpCollectResult(input.followUp, result, {
-      source: 'one_off',
-      locationId,
-      on: body.runOn == null ? new Date().toISOString().slice(0, 10) : String(body.runOn).slice(0, 10),
-      invoiceNumber: String(body.invoiceNumber || 'oneoff'),
-      purpose: body.purpose == null ? 'Payment' : String(body.purpose).slice(0, 120),
-      email: body.email == null ? null : String(body.email),
-      memberId: body.memberId == null ? null : String(body.memberId),
-      cardBrand: body.cardBrand == null ? null : String(body.cardBrand),
-      last4: body.last4 == null ? null : String(body.last4),
-      hardSuppressed: body.hardSuppressed === true,
-    });
-  }
-  return {
-    status: input.env.BILLING_CHARGES_ENABLED === '1' && result.outcome === 'failed' ? 402 : 200,
-    body: {
-      enabled: input.env.BILLING_CHARGES_ENABLED === '1',
-      charged: result.charged,
-      submitted: result.submitted,
-      duplicate: result.duplicate,
-      inFlight: result.inFlight,
-      needsStaff: result.needsStaff,
-      staffReason: result.staffReason,
-      transactionId: result.transactionId,
-      outcome: result.outcome,
-      retryOn: result.retryOn,
-      priced: result.priced,
-    },
-  };
 }
