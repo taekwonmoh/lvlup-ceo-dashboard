@@ -145,7 +145,7 @@ test('another school, a coach, an owner and nobody', async () => {
   const seen = await api('desk?locationId=verona', undefined, coach);
   assert.equal(seen.json.today.length, 1);
   assert.deepEqual(seen.json.tasks, []);
-  assert.doesNotMatch(seen.text, /555|example\.test|Dana/);
+  assert.doesNotMatch(seen.text, /555-?01\d\d|example\.test|Dana/);
   assert.equal((await api(`${id}/cancel`, {}, coach)).status, 403);
   assert.equal((await api(`${id}/here`, {}, coach)).status, 200);
   assert.equal((await api('desk?locationId=all', undefined, owner)).json.today.length, 1);

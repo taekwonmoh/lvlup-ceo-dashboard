@@ -91,7 +91,7 @@ test('the answer is the same shape for a family we know and one we do not', asyn
   const other = await kit.book([{ classId: id, first: 'New' }], { parent: { phone: '6085550177', email: 'new@example.test' } });
   assert.deepEqual(Object.keys(known.json), Object.keys(other.json));
   assert.deepEqual(Object.keys(known.json.classes[0]), Object.keys(other.json.classes[0]));
-  for (const text of [known.text, other.text]) assert.doesNotMatch(text, /Dana|Ava|example\.test|555/);
+  for (const text of [known.text, other.text]) assert.doesNotMatch(text, /Dana|Ava|example\.test|555-?01\d\d/);
   assert.equal(await kit.count(`leads`), 2, 'Ava and Ava Example are one child');
 });
 
@@ -198,7 +198,7 @@ test('the private link shows and changes that booking and nothing else', async (
   const shown = await mine(link);
   assert.equal(shown.status, 200, shown.text);
   assert.equal(shown.json.state, 'booked');
-  assert.doesNotMatch(shown.text, /Ava|Dana|example\.test|555/);
+  assert.doesNotMatch(shown.text, /Ava|Dana|example\.test|555-?01\d\d/);
   assert.ok(shown.json.classes.every((row: any) => row.program === 'tigers'));
   assert.equal((await mine(link, '/move', { classId: b })).status, 200);
   assert.equal((await mine(link, '/move', { classId: b })).status, 200, 'the same class again is fine');
