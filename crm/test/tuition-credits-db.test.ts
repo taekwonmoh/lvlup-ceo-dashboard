@@ -5,7 +5,10 @@ import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { handleBillingActions } from '../src/billing-actions.ts';
+import { paidTwice } from '../src/billing-gymdesk-check.ts';
 import { planBillingRun } from '../src/billing-plan.ts';
+import { CHECKS } from '../src/billing-preflight.ts';
+import { collectedRevenue } from '../src/collected-revenue.ts';
 import { closeStaleClaims, runDailyRecurringBilling } from '../src/daily-recurring-billing.ts';
 import { billingHistory, currentBalance } from '../src/member-billing.ts';
 import { loadPaidPayment, saveMoneyBack, saveOutsideMoneyBack, splitRefund } from '../src/money-back.ts';
@@ -307,6 +310,57 @@ test('GymDesk took the whole price: the credit is kept', async () => {
   await w.gymdeskPaid(kid, '2027-01-01', 23900);
   await w.run();
   assert.deepEqual([cents(), (await w.item(kid, '2027-01-01')).credit_cents, await left()], [[], 0, 16000]);
+});
+
+test('GymDesk collects a month a credit already covered: it is on the paid twice list, and the next bill waits', async () => {
+  const kid = await w.kid({ cents: 23900 });
+  await credit(kid, 23900);
+  await w.run();
+  assert.deepEqual([cents(), (await w.item(kid, '2027-01-01')).status, await left()], [[], 'settled', 0]);
+  const twice = () => paidTwice(w.pool as any, { locationIds: ['waunakee'], on: w.today() });
+  assert.deepEqual(await twice(), []);
+  // Cash typed into GymDesk counts too: no payment was taken here that it could be a copy of.
+  await w.gymdeskPaid(kid, '2027-01-02', 23900);
+  await w.pool.query(`update imported_payments set method_label = 'Cash'`);
+  assert.deepEqual((await twice()).map(row => [row.dueOn, row.chargedCents, row.creditCents, row.paidAtDesk, row.gymdeskCents]), [['2027-01-01', 0, 23900, false, 23900]]);
+  const check = CHECKS.find(row => row.id === 'gymdesk_also_paid')!;
+  const [found] = (await w.pool.query(check.sql, [['waunakee'], '2027-01-05'])).rows;
+  assert.match(found.detail, /^A credit of \$239\.00 covered 2027-01-01, and GymDesk took \$239\.00 on 2027-01-02\. .*give the payment or the credit back\.$/);
+  await w.at('2027-02-01').run();
+  assert.deepEqual(cents(), [], 'February waits for a person');
+  const plan = await planBillingRun(w.pool as any, { on: '2027-02-01', locationIds: ['waunakee'] });
+  assert.equal(plan.lines.find(line => line.dueOn === '2027-02-01')!.reason, 'gymdesk_also_paid');
+});
+
+test('GymDesk collected a discounted month: the credit pays only the rest, and every page shows what the family paid', async () => {
+  const kid = await w.kid({ cents: 23900 });
+  await credit(kid, 16000);
+  // The list price is $239. The family paid $79 and a $3 card fee.
+  await w.gymdeskPaid(kid, '2027-01-01', 23900, { total: 8200, fee: 300 });
+  await w.run();
+  const item = await w.item(kid, '2027-01-01');
+  assert.deepEqual([cents(), item.status, item.amount_cents, item.credit_cents, item.settled_with[0].cents, await left()], [[], 'settled', 7900, 16000, 7900, 0]);
+  const revenue = await collectedRevenue(w.pool as any, null, '2027-01-01', '2027-02-01');
+  assert.equal(revenue.reduce((sum, row) => sum + row.cents, 0), 7900);
+  const rows = (await paymentsCsv(w.pool as any, { from: '2020-01-01', to: '2099-12-31', locations: ['waunakee'] })).trim().split(/\r?\n/).slice(1);
+  assert.match(rows.find(row => row.includes('GymDesk') && row.startsWith('2027-01-01'))!, /,79\.00,.*,3\.00,82\.00,/);
+  assert.match(rows.find(row => /,credit,/i.test(row))!, /,0\.00,.*160\.00$/);
+  assert.deepEqual(await paidTwice(w.pool as any, { locationIds: ['waunakee'], on: '2027-01-10' }), []);
+});
+
+test('a disputed payment does not use up a credit by itself, but a credit chosen for it closes it', async () => {
+  const kid = await w.kid({ cents: 23900 });
+  await w.run();
+  const paid = await paidFor();
+  await withTx(w.pool as any, client => saveOutsideMoneyBack(client, paid, { claimKey: 'dispute-1', type: 'chargeback', transactionId: '70000000011', on: '2027-01-05', reason: 'Dispute' }));
+  await credit(kid, 23900);
+  await w.at('2027-01-06').run();
+  const open = await w.item(kid, '2027-01-01');
+  assert.deepEqual([open.status, open.reason, open.credit_cents, await left()], ['declined', 'payment_disputed', 0, 23900], 'the bank may still side with the studio');
+  await w.pool.query(`update tuition_credits set schedule_id = $1, due_on = '2027-01-01'`, [kid.schedule]);
+  await w.at('2027-01-07').run();
+  assert.deepEqual([(await w.item(kid, '2027-01-01')).status, await left(), cents()], ['settled', 0, [23900]]);
+  await balanced();
 });
 
 test('works with a one-time price, a skipped payment, a moved payment, and a hold', async () => {

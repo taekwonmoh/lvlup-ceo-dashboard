@@ -21,11 +21,11 @@ const view = (over: Record<string, unknown> = {}) => ({
 const saved = { id: 'c1', owner: 'payment', dueOn: '2027-01-05', locationId: 'waunakee', amountCents: 16000, remainingCents: 16000, kind: 'manual_staff', note: 'Cleans <the> studio', expiresOn: null, status: 'unused', canCancel: true,
   events: [{ action: 'issued', cents: 16000, remainingCents: 16000, note: 'Cleans <the> studio', by: 'lead@example.test', on: '2026-12-24', billDate: null }] };
 
-function desk(answers: Record<string, any>, hash = '#members', upcoming: Record<string, unknown> = {}) {
+function desk(answers: Record<string, any>, hash = '#members', upcoming: Record<string, unknown> = {}, me: unknown = ME) {
   const sent: Array<{ path: string; body: any }> = [];
   const page = bootDesk(hash, (path, body) => {
     if (body) sent.push({ path, body });
-    if (path === '/v1/me') return { status: 200, body: ME };
+    if (path === '/v1/me') return { status: 200, body: me };
     if (path === '/v1/members') return { status: 200, body: { members: [{ id: MEMBER, firstName: 'Lane', lastName: 'Sample', locationId: 'waunakee', status: 'active' }] } };
     if (path === '/v1/desk/members/' + MEMBER) return { status: 200, body: { memberId: MEMBER, payments: [], attendance: [], upcoming: { amountCents: 23900, nextBillOn: '2027-01-05', planName: 'Standard', membershipStatus: 'active', scheduleId: 's1', canChangePrice: false, onlyNext: null, ...upcoming } } };
     const answer = answers[(body ? 'POST ' : '') + path];
@@ -158,4 +158,14 @@ test('a payment the desk takes by hand never says the credit lowers it, or that 
   assert.match(page.text(), /The desk takes some payments by hand at Waunakee\. A credit added here is not used on those\./);
   assert.doesNotMatch(page.text(), /GymDesk still collects/);
   assert.match((await due({}, credited)).text(), /Will be charged \$79\.00/);
+});
+
+test('a login that cannot see billing is not shown credits, and the desk does not ask for them', async () => {
+  const page = desk({ [CREDITS]: view() }, '#members', {}, { ...ME, canFinance: false, access: { revenue: false, billing: false, pos: true } });
+  await page.settle();
+  page.click('open', { 'data-id': MEMBER });
+  await page.settle();
+  assert.match(page.text(), /Upcoming payment/);
+  assert.doesNotMatch(page.text(), /Tuition credits/);
+  assert.equal(page.paths().some((path: string) => path.startsWith(CREDITS)), false);
 });

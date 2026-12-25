@@ -565,3 +565,11 @@ test('ending holds and cancellations each morning shows who is waiting before it
   assert.deepEqual(page.sent.map(row => row.body), [{ finishMemberships: true, confirm: true, expectedChanges: 2 }]);
   assert.match(page.text(), /The list changed since you looked/);
 });
+
+test('a month GymDesk also collected says whether a payment or a credit had covered it', async () => {
+  const twice = { itemId: 'i5', memberId: 'm5', memberNames: 'Ellis Sample', locationId: 'waunakee', dueOn: '2027-01-02', chargedCents: 10300, creditCents: 0, paidAtDesk: false, gymdeskCents: 10000, gymdeskOn: '2027-01-03' };
+  const page = desk('#billing-run', all({ [B + 'attention']: { chargingOn: true, items: [], waiting: [], paidTwice: [twice, { ...twice, itemId: 'i6', chargedCents: 0, creditCents: 10000 }] } }));
+  await page.settle();
+  assert.match(page.text(), /Paid twice\. \$103\.00 was charged here, and GymDesk took \$100\.00 on .*give one payment back/);
+  assert.match(page.text(), /Paid twice\. A credit of \$100\.00 covered this month, and GymDesk took \$100\.00 on .*give the payment or the credit back/);
+});

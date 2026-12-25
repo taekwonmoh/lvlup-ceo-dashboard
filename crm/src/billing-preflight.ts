@@ -28,7 +28,7 @@ const MONEY = (cents: string) => `'$' || to_char(${cents} / 100.0, 'FM999990.00'
 const MEMBERSHIP = `ms.location_id, ms.id::text as membership_id, ms.family_id::text as family_id, ${FIRST} as member_id, ${NAMES} as names`;
 
 /** $1: schools. $2: today. */
-const CHECKS: Array<{ id: string; title: string; sql: string }> = [
+export const CHECKS: Array<{ id: string; title: string; sql: string }> = [
   {
     id: 'cancelled_still_active',
     title: 'Cancelled students whose membership is still active',
@@ -130,7 +130,7 @@ const CHECKS: Array<{ id: string; title: string; sql: string }> = [
     id: 'gymdesk_also_paid',
     title: 'Families GymDesk charged for a month paid here',
     sql: `select q.location_id, q.membership_id, q.family_id, q.member_id, q.names,
-                 case when q.at_desk then 'Paid ' || ${MONEY('q.total_cents')} || ' at the desk for ' else 'Charged ' || ${MONEY('q.total_cents')} || ' here for ' end || q.due_on || ', and GymDesk took ' || ${MONEY('q.cents')} || ' on ' || q.on_day || '. Stop GymDesk for this family and give one payment back.' as detail
+                 case when q.total_cents = 0 then 'A credit of ' || ${MONEY('q.credit_cents')} || ' covered ' when q.at_desk then 'Paid ' || ${MONEY('q.total_cents')} || ' at the desk for ' else 'Charged ' || ${MONEY('q.total_cents')} || ' here for ' end || q.due_on || ', and GymDesk took ' || ${MONEY('q.cents')} || ' on ' || q.on_day || '. Stop GymDesk for this family and give ' || case when q.total_cents = 0 then 'the payment or the credit' else 'one payment' end || ' back.' as detail
             from (${PAID_TWICE_SQL}) q where q.due_on::date between $2::date - 120 and $2::date`,
   },
   {

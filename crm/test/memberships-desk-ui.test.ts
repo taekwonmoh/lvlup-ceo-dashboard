@@ -54,6 +54,7 @@ test('someone who only enrolls sees the list and no way to change it, and an ins
   await coach.settle();
   assert.doesNotMatch(coach.html(), /data-tab="memberships"/);
   assert.doesNotMatch(coach.html(), /\$200\.00/);
+  assert.match(coach.html(), /Your login does not enroll students/, 'a saved link says why');
 });
 
 test('a price change says who keeps the old one, and says saved only after the server does', async () => {

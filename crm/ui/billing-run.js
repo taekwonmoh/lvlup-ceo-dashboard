@@ -216,8 +216,8 @@
     var esc = ctx.esc;
     return '<div class="card"><div class="split"><strong>' + esc(row.memberNames || 'Member not known') + '</strong><strong class="tabular">' + esc(ctx.money(row.gymdeskCents)) + '</strong></div>' +
       '<div class="meta">' + esc([schoolName(ctx, row.locationId), 'due ' + day(row.dueOn)].filter(Boolean).join(' · ')) + '</div>' +
-      '<p>Paid twice. ' + esc(ctx.money(row.chargedCents)) + ' was ' + (row.paidAtDesk ? 'paid at the desk' : 'charged here') + ', and GymDesk took ' + esc(ctx.money(row.gymdeskCents)) + ' on ' + esc(day(row.gymdeskOn)) + '.</p>' +
-      '<p class="meta">Stop GymDesk for this family and give one payment back. The next bill here waits until somebody looks.</p>' +
+      '<p>Paid twice. ' + (row.chargedCents ? esc(ctx.money(row.chargedCents)) + ' was ' + (row.paidAtDesk ? 'paid at the desk' : 'charged here') : 'A credit of ' + esc(ctx.money(row.creditCents)) + ' covered this month') + ', and GymDesk took ' + esc(ctx.money(row.gymdeskCents)) + ' on ' + esc(day(row.gymdeskOn)) + '.</p>' +
+      '<p class="meta">Stop GymDesk for this family and give ' + (row.chargedCents ? 'one payment' : 'the payment or the credit') + ' back. The next bill here waits until somebody looks.</p>' +
       (row.memberId ? '<div class="profile-actions">' + btn('open', 'Open profile', ' data-id="' + esc(row.memberId) + '"') + '</div>' : '') + '</div>';
   }
 
