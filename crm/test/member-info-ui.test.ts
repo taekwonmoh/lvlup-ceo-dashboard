@@ -23,7 +23,7 @@ const TO = [
   { address: '+15555550107', name: 'Dana Alder', relation: 'Dad', on: true, optedOut: false },
 ];
 
-function net(over: { profile?: object | null; save?: (body: any) => Reply } = {}) {
+function net(over: { profile?: object | null; upcoming?: object; save?: (body: any) => Reply } = {}) {
   const posts: { path: string; body: any }[] = [];
   return {
     posts,
@@ -32,7 +32,7 @@ function net(over: { profile?: object | null; save?: (body: any) => Reply } = {}
       if (path === '/v1/members') return ok({ members: [{ id: ana, firstName: 'Ana', lastName: 'Alder', locationId: 'waunakee', status: 'active', planName: 'Standard' }] });
       if (path === '/v1/desk/members/' + ana) {
         return ok({
-          memberId: ana, upcoming: { amountCents: 17900, nextBillOn: '2027-01-02', planName: 'Standard' }, payments: [], attendance: [],
+          memberId: ana, upcoming: { amountCents: 17900, nextBillOn: '2027-01-02', planName: 'Standard', ...over.upcoming }, payments: [], attendance: [],
           family: {
             members: [{ id: ana, firstName: 'Ana', lastName: 'Alder', status: 'active' }],
             guardians: [{ firstName: 'Pat', lastName: 'Alder', role: 'payer', phones: ['+15555550101'], emails: ['pat@example.test'], gets: ['+15555550101', 'pat@example.test'] }],
@@ -70,6 +70,13 @@ test('a profile shows the student facts, the parent and every phone, with gaps m
   }
   assert.match(html, /<dt>Belt size<\/dt><dd class="quiet">Not on file/);
   assert.equal(html.includes('Emergency and pickup'), false);
+});
+
+test('the next payment shows the same-day intro credit the desk takes off, and what is left', async () => {
+  const next = async (paidAtDesk: boolean) => (await open({ upcoming: { deskCollects: true, paidAtDesk, introCredit: { creditCents: 10000, dueCents: 7900 } } })).desk.html();
+  assert.match(await next(false), /<dt>Next payment<\/dt><dd[^>]*>Jan 2, 2027 · \$179\.00 · Same-day intro credit −\$100\.00 · \$79\.00 left to pay</);
+  assert.match(await next(true), /· \$79\.00 paid</);
+  assert.match((await open()).desk.html(), /<dt>Next payment<\/dt><dd[^>]*>Jan 2, 2027 · \$179\.00</);
 });
 
 test('an older API without profile details shows no made-up contacts', async () => {

@@ -189,6 +189,18 @@ test('the same-day intro credit has its own line, and one the desk took off is t
   assert.match(desk.text(), /Add a \$50\.00 credit\? Lane already had the \$100\.00 same-day intro credit\./);
 });
 
+test('a credit the desk takes off itself is on the payment, until it is paid and after', async () => {
+  const hand = { deskCollects: true, gymdeskCollects: false, introCredit: { creditCents: 10000, dueCents: 13900 } };
+  // The ledger knows nothing about it: the credits below would say the full price.
+  const text = (await due({ ...hand, paidAtDesk: false }, { deskCollects: ['waunakee'] })).text();
+  assert.match(text, /Normal price \$239\.00 Same-day intro credit −\$100\.00 Take at the desk \$139\.00 Nobody collects this by itself yet\. Take it at the desk\. /);
+  const paid = (await due({ ...hand, paidAtDesk: true }, { deskCollects: ['waunakee'] })).text();
+  assert.match(paid, /Same-day intro credit −\$100\.00 Paid at the desk \$139\.00 This payment is already recorded as paid\./);
+  assert.doesNotMatch(paid, /Take it at the desk/);
+  const part = await open({ [CREDITS]: view({ introCredit: { on: '2026-12-24', introOn: '2026-12-24', amountCents: 10000, takenBy: 'desk', crmCents: 4100, locationId: 'waunakee', undone: false } }) });
+  assert.match(part.text(), /\$59\.00 is taken off at the desk or in GymDesk, not here\. The other \$41\.00 is a credit here\./);
+});
+
 test('the profile asks the desk for the same amount the enrollment did', async () => {
   const payments = [pay('2027-01-05', { creditCents: 10000, introCents: 10000, feeCents: 417, totalCents: 14317 })];
   const text = (await due({ deskCollects: true, gymdeskCollects: false, paidAtDesk: false }, { payments, deskCollects: ['waunakee'] })).text();

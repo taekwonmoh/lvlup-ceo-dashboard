@@ -30,7 +30,9 @@
   function factsHtml(esc, pack, st) {
     var p = pack.profile;
     var up = pack.upcoming || {};
-    var dollars = up.amountCents ? '$' + (up.amountCents / 100).toFixed(2) : '';
+    var money = function (cents) { return '$' + (cents / 100).toFixed(2); };
+    var intro = up.introCredit;
+    var dollars = up.amountCents ? money(up.amountCents) + (intro ? ' · Same-day intro credit −' + money(intro.creditCents) + ' · ' + money(intro.dueCents) + (up.paidAtDesk ? ' paid' : ' left to pay') : '') : '';
     var rows = [
       ['Age', p.age == null ? '' : String(p.age)],
       ['Birthday', day(p.birthDate)],

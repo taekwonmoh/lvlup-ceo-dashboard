@@ -517,7 +517,7 @@ export function dateAfterHold(dueOn: string, hold: Hold & { endOn: string }, cad
   return day;
 }
 
-type Payment = {
+export type Payment = {
   source: 'gymdesk' | 'ledger'; ref: string; familyId: string | null; locationId: string; gymdeskMemberId: string | null;
   on: string; periodOn: string | null; cents: number; left: number;
   /** Who a register payment was taken for. Both null: the family. */
@@ -529,7 +529,7 @@ type Payment = {
 const pricesOf = (value: unknown): Payment['prices'] => (Array.isArray(value) ? value : []).map(row => ({ scheduleId: String(row.id), cents: int(row.cents) }));
 
 
-async function loadPayments(db: Queryable, input: { families: string[]; gymdeskIds: string[]; from: string; on: string }): Promise<{ gymdesk: Payment[]; ledger: Payment[] }> {
+export async function loadPayments(db: Queryable, input: { families: string[]; gymdeskIds: string[]; from: string; on: string }): Promise<{ gymdesk: Payment[]; ledger: Payment[] }> {
   const used = new Map((await db.query(
     `select x->>'source' as source, x->>'ref' as ref, sum((x->>'cents')::int)::int as cents
        from recurring_billing_items i, jsonb_array_elements(i.settled_with) x
@@ -1111,9 +1111,10 @@ function matchLedger(drafts: Draft[], payments: { gymdesk: Payment[]; ledger: Pa
     const { familyId, merchantId } = family[0].row;
     const paid = payments.ledger.filter(payment => payment.familyId === familyId && payment.left > 0);
     const here = paid.filter(payment => merchantAccountId(payment.locationId, null) === merchantId);
+    const together = oneSale(family, here, payments.gymdesk, held, lots);
     for (const who of new Set(here.filter(payment => !forFamily(payment)).map(payment => payment.membershipId || payment.memberId))) {
-      const pool = here.filter(payment => (payment.membershipId || payment.memberId) === who);
-      cover(family.filter(draft => draft.open && isNamed(pool[0], draft.row)), pool, payments.gymdesk, held, lots);
+      const pool = here.filter(payment => (payment.membershipId || payment.memberId) === who && !together.has(payment));
+      if (pool.length) cover(family.filter(draft => draft.open && isNamed(pool[0], draft.row)), pool, payments.gymdesk, held, lots);
     }
     cover(family.filter(draft => draft.open), here.filter(forFamily), payments.gymdesk, held, lots);
 
@@ -1123,6 +1124,7 @@ function matchLedger(drafts: Draft[], payments: { gymdesk: Payment[]; ledger: Pa
       // One check for everybody, rung up under one child.
       const shared = here.filter(payment => !forFamily(payment) && !isNamed(payment, draft.row) && coversMore(payment)
         && payment.left * 10 >= draft.line.tuitionCents && timely(payment));
+      shared.push(...[...together].filter(([payment, bills]) => payment.left > 0 && bills.has(draft) && !isNamed(payment, draft.row) && !shared.includes(payment)).map(([payment]) => payment));
       // Rung up at a school where nobody it could be for is billed.
       const elsewhere = paid.filter(payment => !here.includes(payment) && !payment.prices.length && (forFamily(payment) || isNamed(payment, draft.row))
         && near(payment.left, draft.line.tuitionCents) && timely(payment));
@@ -1134,6 +1136,52 @@ function matchLedger(drafts: Draft[], payments: { gymdesk: Payment[]; ledger: Pa
     }
   }
   return held;
+}
+
+/** Every way this amount pays the bills in `own` and at least one of the others. `near` also takes an amount within 10%. */
+export function billsTogether<T>(cents: number, own: T[], others: T[], need: (bill: T) => number, close = false): T[][] {
+  // A family has a handful of bills. Past that nobody can say which ones one payment was for.
+  if (!own.length || !others.length || others.length > 8) return [];
+  const out: T[][] = [];
+  for (let pick = 1; pick < 1 << others.length; pick += 1) {
+    const bills = [...own, ...others.filter((_, i) => pick & (1 << i))];
+    const sum = bills.reduce((total, bill) => total + need(bill), 0);
+    if (close ? near(cents, sum) : cents === sum) out.push(bills);
+  }
+  return out;
+}
+
+/**
+ * Brothers and sisters paid in one sale, rung up under one of them. With a credit on their bills
+ * the total can look like one child's own price, and the other card would be charged again. The
+ * exact total of one set of bills pays that set. Anything else that could be such a total is held
+ * for a person. Answers the payments this looked after, and the bills each could be for.
+ */
+function oneSale(family: Draft[], here: Payment[], gymdesk: Payment[], held: Map<Draft, PlanReason>, lots: TuitionLot[]): Map<Payment, Set<Draft>> {
+  const out = new Map<Payment, Set<Draft>>();
+  const need = (draft: Draft) => draft.line.tuitionCents;
+  for (const payment of here) {
+    if (forFamily(payment) || payment.left !== payment.cents) continue;
+    const bills = family.filter(draft => draft.open && need(draft) > 0 && isFor(payment, draft, gymdesk) !== 'no');
+    const own = bills.filter(draft => isNamed(payment, draft.row));
+    const others = bills.filter(draft => !own.includes(draft));
+    const credited = (set: Draft[]) => set.some(draft => draft.line.creditCents > 0);
+    const net = own.reduce((sum, draft) => sum + need(draft), 0);
+    const full = net + own.reduce((sum, draft) => sum + draft.line.creditCents, 0);
+    const exact = billsTogether(payment.cents, own, others, need).filter(credited);
+    const mine = payment.cents === net || payment.cents === full;
+    if (!exact.length && (mine || !credited(own))) continue;
+    if (exact.length === 1 && !mine && exact[0].every(draft => isFor(payment, draft, gymdesk) === 'yes')) {
+      out.set(payment, new Set(exact[0]));
+      spend(exact[0], [payment], lots);
+      continue;
+    }
+    const maybe = exact.length ? exact : billsTogether(payment.cents, own, others, need, true).filter(credited);
+    if (!maybe.length) continue;
+    out.set(payment, new Set(maybe.flat()));
+    for (const draft of out.get(payment)!) held.set(draft, 'paid_ahead');
+  }
+  return out;
 }
 
 /** Settle these bills together when the payments cover them all. Otherwise hold them, if the payments could be for them. */

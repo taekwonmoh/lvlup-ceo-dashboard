@@ -17,7 +17,7 @@ import { findCardPayload } from './card-guard.ts';
 import { hasTwelveMonthTerm, listPlans, PREPAID_12MO_DISCOUNT_BPS, PUBLIC_PLAN } from './conversion-enroll.ts';
 import { nameParts, saveEnrollmentRequest } from './enroll-household.ts';
 import { normalizeDeliveryAddress } from './parked-access.ts';
-import { introMaybe, introSetting } from './intro-credit.ts';
+import { introMaybe, introPlan, introSetting } from './intro-credit.ts';
 import type { Queryable } from './payment-link.ts';
 import { payWords } from './plan-offers.ts';
 import { assertRateLimit, assertCaptcha, assertPublicWriteLimits, type PublicGuardEnv } from './public-guard.ts';
@@ -137,7 +137,7 @@ export async function handlePublicEnroll(input: {
   const intro = await introSetting(input.pool as unknown as Queryable, school);
   return {
     status: 201,
-    body: { enabled: true as const, persisted: true as const, pending: true as const, quote, ...(intro.on && quote.dueTodayCents > 0 ? { introWords: introMaybe(intro.amountCents) } : {}), charged: false as const },
+    body: { enabled: true as const, persisted: true as const, pending: true as const, quote, ...(intro.on && introPlan(plan.name, quote.dueTodayCents) ? { introWords: introMaybe(intro.amountCents) } : {}), charged: false as const },
   };
 }
 

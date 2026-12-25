@@ -546,7 +546,7 @@ export async function convertWithPlan(
       const ask: IntroAsk = {
         locationId: String(lead.location_id), planName: String(plan.name), amountCents: billingAmountCents, memberId, familyId, guardianEmail: String(lead.email || ''),
         child: { ...leadToMemberName(lead), birthDate: null }, leadId: String(lead.id), requestId: null, attended: current === 'trial_attended',
-        answer: input.mode === 'staff' ? input.introOn || null : null, who: input.mode === 'staff' ? 'staff' : 'parent', now: new Date(),
+        answer: input.mode === 'staff' ? input.introOn || null : null, who: input.mode === 'staff' ? 'staff' : 'parent', now: new Date(), onlyStudent: true,
       };
       const intro = await decideIntro(client, ask);
       if (paymentProfileRef) await assertFamilyProfile(client, paymentProfileRef, familyId, String(lead.location_id));

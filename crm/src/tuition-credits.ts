@@ -34,7 +34,11 @@ export type TuitionLot = {
   left: number;
   /** The same-day intro credit, which bills and receipts name. */
   intro?: boolean;
+  /** An intro credit is for the first membership with one brand, so the other brand's bills never use it. */
+  goninja?: boolean;
 };
+
+const isGoNinja = (locationId: string) => locationId.startsWith('goninja');
 
 export type CreditUse = { creditId: string; cents: number; intro?: boolean };
 
@@ -51,7 +55,7 @@ const LIVE = `c.voided = false and c.remaining_cents > 0 and (c.expires_on is nu
 export async function loadLots(db: Queryable, input: { on: string; families: string[]; members: string[]; schedules: string[] }): Promise<TuitionLot[]> {
   const rows = (await db.query(
     `select c.id::text as id, c.family_id::text as family_id, c.member_id::text as member_id, c.schedule_id::text as schedule_id, c.due_on::text as due_on,
-            c.expires_on::text as expires_on, c.created_at, c.remaining_cents, exists (select 1 from intro_credits i where i.credit_id = c.id) as intro,
+            c.expires_on::text as expires_on, c.created_at, c.remaining_cents, c.location_id as given_at, exists (select 1 from intro_credits i where i.credit_id = c.id) as intro,
             case when exists (select 1 from imported_billing_schedules s join memberships ms on ms.id = s.membership_id
                                where s.location_id = c.location_id and s.schedule_status in ('active', 'paused')
                                  and case when c.member_id is null then ms.family_id = c.family_id
@@ -66,12 +70,13 @@ export async function loadLots(db: Queryable, input: { on: string; families: str
   return rows.map(row => ({
     id: String(row.id), familyId: String(row.family_id), memberId: text(row.member_id), scheduleId: text(row.schedule_id), dueOn: text(row.due_on),
     locationId: text(row.location_id), expiresOn: text(row.expires_on), createdAt: new Date(row.created_at as string).toISOString(), left: Number(row.remaining_cents) || 0,
-    ...(row.intro === true ? { intro: true } : {}),
+    ...(row.intro === true ? { intro: true, goninja: isGoNinja(String(row.given_at || '')) } : {}),
   }));
 }
 
 /** Is this credit for this bill? A chosen payment that was skipped or closed passes its credit to the next one. */
 export function creditFits(lot: TuitionLot, bill: CreditBill): boolean {
+  if (lot.intro && lot.goninja !== isGoNinja(bill.locationId)) return false;
   if (lot.scheduleId) return lot.scheduleId === bill.scheduleId && bill.dueOn >= addDays(lot.dueOn!, -bill.graceDays);
   if (lot.locationId && lot.locationId !== bill.locationId) return false;
   return lot.memberId ? bill.memberIds.includes(lot.memberId) : lot.familyId === bill.familyId;

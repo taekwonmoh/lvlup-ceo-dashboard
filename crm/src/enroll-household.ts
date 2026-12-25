@@ -21,7 +21,7 @@ import type { ChargeEnv } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
 import { startBilling } from './enroll-billing.ts';
 import { CrmError, priceMoved } from './errors.ts';
-import { afterIntro, decideIntro, giveIntroCredit, introCredit, introTakenBy, saveIntroSetting, type IntroAsk } from './intro-credit.ts';
+import { afterIntro, decideIntro, familyEmails, giveIntroCredit, introCredit, placeIntro, saveIntroSetting, startOnAt, WAITING_REQUEST, type IntroAsk } from './intro-credit.ts';
 import type { MembersPipelineEnv } from './members-pipeline.ts';
 import { assertNoPhoneText, joinName, splitName } from './names.ts';
 import { normalizeDeliveryAddress } from './parked-access.ts';
@@ -261,7 +261,7 @@ async function quoteEnrollment(pool: SqlPool, actor: Actor | null, body: Record<
     const plan = await planToSell(pool, who, planId, locationId);
     const amountCents = lessDiscount(plan.amount_cents, discount);
     lines.push({
-      planId: plan.id, planName: plan.name, amountCents, pays: payWords(plan.interval), nextPaymentOn: billAfter(firstPaymentOn, plan.interval),
+      planId: plan.id, planName: plan.name, amountCents, pays: payWords(plan.interval), nextPaymentOn: billAfter(firstPaymentOn, plan.interval), interval: plan.interval,
       cardCents: amountCents + feeCentsFor(amountCents, 'card', fee), bankCents: amountCents + feeCentsFor(amountCents, 'bank', fee),
     });
   }
@@ -269,11 +269,11 @@ async function quoteEnrollment(pool: SqlPool, actor: Actor | null, body: Record<
   const sum = (key: 'amountCents' | 'cardCents' | 'bankCents') => lines.reduce((total, line) => total + line[key], 0);
   return {
     status: 200,
-    body: { firstPaymentOn, lines, amountCents: sum('amountCents'), cardCents: sum('cardCents'), bankCents: sum('bankCents'), ...(dueCents === null ? {} : { dueCents }), charged: false },
+    body: { firstPaymentOn, lines: lines.map(({ interval: _interval, ...line }) => line), amountCents: sum('amountCents'), cardCents: sum('cardCents'), bankCents: sum('bankCents'), ...(dueCents === null ? {} : { dueCents }), charged: false },
   };
 }
 
-type QuoteLine = { amountCents: number; cardCents: number; bankCents: number } & Record<string, unknown>;
+type QuoteLine = { amountCents: number; cardCents: number; bankCents: number; interval: string } & Record<string, unknown>;
 
 /** Add the same-day intro credit, and other credit on the account, to each line. Null, and nothing added, when the offer applies to nobody on the form. */
 async function quoteIntro(pool: SqlPool, input: {
@@ -288,6 +288,7 @@ async function quoteIntro(pool: SqlPool, input: {
   const [family, asked] = [guardian.email || guardian.phone ? await findHousehold(pool, guardian) : undefined, await requestChild(pool, requestId)];
   const familyId = family?.family_id ? String(family.family_id) : null;
   const now = new Date();
+  const startOn = await startOnAt(db, locationId, firstPaymentOn);
   const rows = [];
   for (const [index, student] of students.entries()) {
     const line = lines[index];
@@ -295,19 +296,20 @@ async function quoteIntro(pool: SqlPool, input: {
     const intro = await introCredit(db, {
       locationId, planName: String(line.planName), amountCents: line.amountCents, memberId: member ? String(member.id) : null, familyId, guardianEmail: guardian.email, child: student,
       leadId: id(body.leadId), requestId: students.length === 1 || student.first.toLowerCase() === asked ? requestId : null, answer: student.introOn, who: 'staff', now,
+      onlyStudent: students.length === 1,
     });
-    const takenBy = await introTakenBy(db, { locationId, firstPaymentOn, hasSchedule: line.amountCents > 0 });
-    rows.push({ line, intro, takenBy, memberId: member ? String(member.id) : '' });
+    const place = placeIntro({ startOn, firstPaymentOn, cadence: line.amountCents > 0 ? line.interval : null, priceCents: line.amountCents, creditCents: intro.creditCents });
+    rows.push({ line, intro, place, memberId: member ? String(member.id) : '' });
   }
   if (rows.every(row => row.intro.code === 'off' || row.intro.code === 'free')) return null;
   const other = await otherCredit(pool, { familyId, locationId, on: firstPaymentOn, bills: rows.map(row => ({
-    memberId: row.memberId, cents: row.takenBy === 'crm' ? afterIntro(row.line.amountCents, row.intro.creditCents).dueCents : 0,
+    memberId: row.memberId, cents: row.place.takenBy === 'crm' ? afterIntro(row.line.amountCents, row.intro.creditCents).dueCents : 0,
   })) });
-  return rows.reduce((total, { line, intro, takenBy }, index) => {
+  return rows.reduce((total, { line, intro, place }, index) => {
     const { dueCents, carryCents } = afterIntro(line.amountCents, intro.creditCents);
     const due = dueCents - other[index];
     Object.assign(line, {
-      ...(intro.code === 'off' || intro.code === 'free' ? {} : { intro: { code: intro.code, words: intro.words, hint: intro.hint, question: intro.question, days: intro.days, creditCents: intro.creditCents, takenBy } }),
+      ...(intro.code === 'off' || intro.code === 'free' ? {} : { intro: { code: intro.code, words: intro.words, hint: intro.hint, question: intro.question, days: intro.days, creditCents: intro.creditCents, ...place } }),
       otherCreditCents: other[index], dueCents: due, carryCents, cardCents: due + feeCentsFor(due, 'card', fee), bankCents: due + feeCentsFor(due, 'bank', fee),
     });
     return total + due;
@@ -384,7 +386,7 @@ export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: 
         if (request.status !== 'new') throw new CrmError(409, 'already_done', 'Someone already finished this request.');
       }
       const { familyId, existing } = await matchHousehold(client, guardian, joinName(students[0].first, students[0].last));
-      const members = [];
+      const members: Array<{ memberId: string; introCredit?: unknown } & Record<string, unknown>> = [];
       let billingReady = true;
       const asked = await requestChild(client, requestId);
       const now = new Date();
@@ -401,6 +403,7 @@ export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: 
         const ask: IntroAsk = {
           locationId, planName: plan.name, amountCents, memberId, familyId, guardianEmail: guardian.email, child: student,
           leadId, requestId: students.length === 1 || student.first.toLowerCase() === asked ? requestId : null, answer: student.introOn, who: 'staff', now,
+          onlyStudent: students.length === 1,
         };
         const intro = await decideIntro(client, ask, student.quotedCreditCents);
         await client.query(
@@ -442,6 +445,15 @@ export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: 
           [requestId, familyId, who.email],
         );
       }
+      // Each child has a request of their own. One that somebody else is finishing now is left to them.
+      const emails = await familyEmails(client as unknown as Queryable, familyId, guardian.email);
+      for (const student of students.filter((_, i) => members[i].introCredit)) {
+        await client.query(
+          `update enrollment_requests set status = 'enrolled', family_id = $4, decided_by = $5, decided_at = now()
+            where id in (select r.id from enrollment_requests r where ${WAITING_REQUEST} for update skip locked)`,
+          [locationId, emails, student.first.toLowerCase(), familyId, who.email],
+        );
+      }
       return { familyId, existing, members, billingReady };
     });
   } catch (err) {
@@ -462,8 +474,8 @@ export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: 
   const saved = out.members as Array<{ membershipId: string; amountCents: number; dueCents?: number; otherCreditCents?: number; introCredit?: { takenBy: string; creditCents: number } }>;
   if (saved.some(row => row.introCredit)) {
     const due = await firstPayments(pool, { familyId: out.familyId, locationId, on: firstPaymentOn }).catch(() => new Map());
-    const byCrm = await introTakenBy(pool as unknown as Queryable, { locationId, firstPaymentOn, hasSchedule: true }).catch(() => 'desk');
-    for (const row of saved) if (byCrm === 'crm' && row.introCredit && due.has(row.membershipId)) Object.assign(row, due.get(row.membershipId));
+    const startOn = await startOnAt(pool as unknown as Queryable, locationId, firstPaymentOn).catch(() => null);
+    for (const row of saved) if (startOn && firstPaymentOn >= startOn && row.introCredit && due.has(row.membershipId)) Object.assign(row, due.get(row.membershipId));
   }
   return {
     status: 201,

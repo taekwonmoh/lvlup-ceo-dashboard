@@ -15,7 +15,7 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { chicagoToday } from './dates.ts';
 import { nameParts, saveEnrollmentRequest } from './enroll-household.ts';
-import { introCredit, introDollars, introMaybe, introSetting } from './intro-credit.ts';
+import { introMaybe, introPlan, introSetting } from './intro-credit.ts';
 import { bookTrial, membersPipelineWriteEnabled, type MembersPipelineEnv } from './members-pipeline.ts';
 import { birthDay } from './public-enroll.ts';
 import { assertUuid, isUuid, type Sql, type SqlPool } from './query.ts';
@@ -287,22 +287,16 @@ export async function publicEnrollComplete(
     guardian: { ...guardian, email, phone: normalizeDeliveryAddress(body.phone) },
     child: { firstName: child.first, lastName: child.last || guardian.last, birthDate: birthDay(body.birthDate), age: '' },
   });
-  const introWords = await introForLink(pool, { school: claims.school, plan: String(claims.plan || ''), leadId: claims.leadId, child });
+  const introWords = await introForLink(pool, { school: claims.school, plan: String(claims.plan || '') });
   return { status: 201, body: { persisted: true, pending: true, ...(introWords ? { introWords } : {}), charged: false } };
 }
 
-/** The link names one lead, so only that lead can prove the class. What is typed on the page is never looked up. Nothing is given until staff finish it. */
-async function introForLink(pool: SqlPool, input: { school: string; plan: string; leadId: string; child: { first: string; last: string } }): Promise<string> {
-  const db = pool as unknown as Queryable;
-  const setting = await introSetting(db, input.school);
+/** The same sentence for everybody, like the public page. Staff look at the class when they finish it. */
+async function introForLink(pool: SqlPool, input: { school: string; plan: string }): Promise<string> {
+  const setting = await introSetting(pool as unknown as Queryable, input.school);
   if (!setting.on) return '';
   const plan = isUuid(input.plan) ? (await pool.query(`select name, amount_cents from plans where id = $1`, [input.plan])).rows[0] : null;
-  const answer = await introCredit(db, {
-    locationId: input.school, planName: String(plan?.name || ''), amountCents: plan ? Number(plan.amount_cents) : 1, memberId: null, familyId: null, guardianEmail: '',
-    child: { ...input.child, birthDate: null }, leadId: input.leadId, requestId: null, answer: null, who: 'parent', now: new Date(),
-  });
-  if (answer.code === 'free') return '';
-  return answer.code === 'given' ? `Your intro class was today, so we will take ${introDollars(answer.creditCents)} off when we confirm it.` : introMaybe(setting.amountCents);
+  return !plan || introPlan(String(plan.name), Number(plan.amount_cents)) ? introMaybe(setting.amountCents) : '';
 }
 
 async function phoneOnLead(pool: Queryable, leadId: string, locationId: string): Promise<string> {

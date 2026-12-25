@@ -398,6 +398,16 @@ test('the live desk enrolls on the real form, never the practice one', async () 
   assert.deepEqual(opened, ['live']);
 });
 
+test('the enrollment form offers the register only to a login that can open it', async () => {
+  for (const pos of [true, false]) {
+    const page = await desk('#today', call => call.path === '/v1/me' ? ok({ role: 'staff', platformRole: 'front_desk', email: 'desk@example.test', locationIds: ['waunakee'], access: { pos } }) : undefined);
+    const given: unknown[] = [];
+    Object.assign(page.context, { CrmEnrollLive: { open: (context: { takePayment: unknown }) => given.push(typeof context.takePayment) } });
+    await page.click('open-enroll');
+    assert.deepEqual(given, [pos ? 'function' : 'object']);
+  }
+});
+
 test('a live profile shows the real waiver, classes since the last belt, and one way to book', async () => {
   const cls = (id: string, title: string, ageMin: number | null, ageMax: number | null) => ({
     id, title, ageMin, ageMax, locationId: 'waunakee', date: TODAY, time: '23:59', dur: 45, capacity: 20, booked: 0, waitlisted: 0, status: 'scheduled', instructor: '', program: 'Taekwondo',

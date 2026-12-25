@@ -9634,7 +9634,7 @@
       schools: schoolOptions().filter(function (row) { return row.id !== 'all'; }),
       openProfile: function (id) { openMember(id); },
       // The first payment, less the intro credit, filled in at the register.
-      takePayment: window.CrmPosDesk ? function (memberId, school, draft) { window.CrmPosDesk.startCharge(memberId, school, draft); openRegister('register'); } : null,
+      takePayment: window.CrmPosDesk && can('pos') ? function (memberId, school, draft) { window.CrmPosDesk.startCharge(memberId, school, draft); openRegister('register'); } : null,
       leadSaved: function () { if (ui.peopleView === 'pipeline') { ui.pipelineLive = null; pullPipeline(); } pullLiveDesk(); render(); },
     }, (lead && (lead.locationId || lead.school)) || schoolId(), leadId, kind);
   }

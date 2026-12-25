@@ -34,6 +34,7 @@ create table if not exists intro_credits (
   birth_date date,
   guardian_email text not null default '',
   amount_cents integer not null check (amount_cents > 0),
+  first_price_cents integer not null check (first_price_cents > 0),
   taken_by text not null check (taken_by in ('crm', 'desk')),
   credit_id uuid unique references tuition_credits (id),
   first_payment_on date not null,
@@ -44,18 +45,17 @@ create table if not exists intro_credits (
   request_id uuid references enrollment_requests (id),
   recorded_by text not null,
   undone_at timestamptz,
-  created_at timestamptz not null default now(),
-  check (taken_by = 'crm' or credit_id is null)
+  created_at timestamptz not null default now()
 );
 
 create unique index if not exists intro_credits_member_idx on intro_credits (member_id, brand);
-create unique index if not exists intro_credits_email_idx on intro_credits (brand, guardian_email, first_key) where guardian_email <> '';
+create unique index if not exists intro_credits_email_idx on intro_credits (brand, guardian_email, first_key, coalesce(birth_date, date '0001-01-01')) where guardian_email <> '';
 create unique index if not exists intro_credits_birth_idx on intro_credits (brand, first_key, last_key, birth_date) where birth_date is not null;
 create index if not exists intro_credits_school_idx on intro_credits (location_id, created_at);
 create index if not exists intro_credits_membership_idx on intro_credits (membership_id);
 
 comment on table intro_credits is
-  'Who got the same-day intro credit, for which intro class, and who said so. taken_by crm: credit_id is the tuition credit. taken_by desk: the CRM does not collect the first payment, so staff take it off and there is no tuition credit.';
+  'Who got the same-day intro credit, for which intro class, and who said so. taken_by crm: credit_id is the tuition credit. taken_by desk: the CRM does not collect the first payment, so staff take the credit off it. credit_id is then only the part left for payments the CRM does collect, or null.';
 
 -- Every day the family sent this request. A second try updates the request and keeps created_at.
 alter table enrollment_requests add column if not exists sent_days date[] not null default '{}';

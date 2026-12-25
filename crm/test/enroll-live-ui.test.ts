@@ -15,12 +15,14 @@ async function form(answer: (path: string, body: any) => Res | undefined, leadId
   const sent: { path: string; body: any }[] = [];
   const opened: string[] = [];
   const register: unknown[] = [];
+  const focused: string[] = [];
   const parts: Record<string, any> = { '.en-scroll': { scrollTop: 0 }, '[role=alert]': { scrollIntoView() {} }, '[data-enl-quote]': { innerHTML: '' } };
   const host: any = { id: '', innerHTML: '', remove() {}, querySelector: (sel: string) => parts[sel] ?? null };
   let there = false;
   const context: any = {
     console, Date, Promise, Number, setTimeout: (fn: () => void) => { setImmediate(fn); return 1; }, clearTimeout() {}, confirm: () => true,
-    document: { getElementById: () => (there ? host : null), createElement: () => host, body: { appendChild() { there = true; } }, addEventListener() {}, removeEventListener() {}, querySelector: () => null },
+    document: { getElementById: () => (there ? host : null), createElement: () => host, body: { appendChild() { there = true; } }, addEventListener() {}, removeEventListener() {}, activeElement: null,
+      querySelector: (sel: string) => (sel.startsWith('.enl-intro') ? { focus: () => focused.push(sel) } : null) },
   };
   context.window = context;
   vm.runInNewContext(readFileSync(new URL('../ui/enroll-live.js', import.meta.url), 'utf8'), context);
@@ -35,10 +37,13 @@ async function form(answer: (path: string, body: any) => Res | undefined, leadId
   }, 'waunakee', leadId);
   await settle();
   return {
-    sent, opened, register, price: () => String(parts['[data-enl-quote]'].innerHTML), html: () => host.innerHTML + parts['[data-enl-quote]'].innerHTML,
+    sent, opened, register, focused,
+    /** The keyboard is on this answer button. */
+    standOn: (i: string, id: string) => { context.document.activeElement = { getAttribute: (name: string) => ({ 'data-enl-act': 'intro', 'data-i': i, 'data-id': id } as Record<string, string>)[name] ?? null }; },
+    price: () => String(parts['[data-enl-quote]'].innerHTML), html: () => host.innerHTML + parts['[data-enl-quote]'].innerHTML,
     type: async (key: string, value: string) => { host.oninput({ target: { value, getAttribute: () => key } }); await settle(); },
     typeNow: (key: string, value: string) => host.oninput({ target: { value, getAttribute: () => key } }),
-    click: async (act: string, id = '') => { host.onclick({ target: { classList: { contains: () => false }, closest: () => ({ getAttribute: (name: string) => (name === 'data-id' ? id : name === 'data-i' ? '0' : act) }) } }); await settle(); },
+    click: async (act: string, id = '', i = '0') => { host.onclick({ target: { classList: { contains: () => false }, closest: () => ({ getAttribute: (name: string) => (name === 'data-id' ? id : name === 'data-i' ? i : act) }) } }); await settle(); },
     saves: () => sent.filter(row => row.path === '/v1/enroll/household'),
   };
 }
@@ -111,7 +116,7 @@ test('unused credit on file is said after enrolling, because the payment is less
 /* ---- the same-day intro credit ---- */
 
 const TODAY = '2026-12-24';
-type Intro = { code: string; words: string; question?: string; hint?: string; days?: string[]; creditCents?: number; takenBy?: string };
+type Intro = { code: string; words: string; question?: string; hint?: string; days?: string[]; creditCents?: number; takenBy?: string; crmCents?: number };
 const quoted = (intros: Intro[], over: Record<string, any> = {}, price = 20900) => {
   const lines = intros.map(intro => {
     const creditCents = intro.creditCents || 0;
@@ -184,8 +189,8 @@ test('while GymDesk collects, the form and the done screen tell the desk to take
 });
 
 test('a price below the credit never goes under $0 and says where the rest goes', async () => {
-  const at = async (takenBy: string) => {
-    const f = await form(path => path === '/v1/enroll/quote' ? quoted([{ code: 'given', words: 'Intro class today: $100 off.', creditCents: 10000, takenBy }], {}, 5900) : undefined);
+  const at = async (takenBy: string, crmCents = 0) => {
+    const f = await form(path => path === '/v1/enroll/quote' ? quoted([{ code: 'given', words: 'Intro class today: $100 off.', creditCents: 10000, takenBy, crmCents }], {}, 5900) : undefined);
     f.typeNow('s0.firstName', 'Ana');
     await f.type('s0.planId', 'p6');
     return text(f.html());
@@ -195,6 +200,47 @@ test('a price below the credit never goes under $0 and says where the rest goes'
   assert.match(crm, /\$41\.00 is left for the next payment\./);
   assert.match(crm, /First payment \$0\.00/);
   assert.match(await at('desk'), /Take \$59\.00 off Ana’s first payment and \$41\.00 off the next one yourself/);
+  const split = await at('desk', 4100);
+  assert.match(split, /GymDesk still collects this payment.*Take \$59\.00 off Ana’s first payment yourself, one time: .*Collect \$0\.00, not \$59\.00\. The CRM takes the other \$41\.00 off by itself when it collects the next payment\. Do not take that part off\./);
+  assert.doesNotMatch(split, /off the next one/);
+});
+
+test('two children are paid in one sale for exactly what they owe together', async () => {
+  const kid = (memberId: string, name: string, over: Record<string, unknown> = {}) => ({ memberId, name, planName: 'LVLUP Monthly', amountCents: 20900, pays: 'a month', dueCents: 10900, carryCents: 0, introCredit: { code: 'given', words: '', creditCents: 10000, takenBy: 'crm' }, ...over });
+  const done = async (members: unknown[]) => {
+    const f = await form(path => path === '/v1/enroll/household' ? ok({ persisted: true, firstPaymentOn: TODAY, billingReady: true, autoBilling: false, creditCents: 0, members }) : undefined);
+    await f.type('s0.planId', 'p6');
+    await f.click('enroll');
+    return f;
+  };
+  const both = await done([kid('m1', 'Ana Sample'), kid('m2', '<i>Ben Sample')]);
+  assert.equal(both.html().split('data-enl-act="register"').length, 2, 'one button, not one for each child');
+  assert.match(text(both.html()), /Take \$218\.00 for Ana and &lt;i&gt;Ben at the register/);
+  await both.click('register');
+  assert.deepEqual(both.register, [['m1', 'waunakee', { cat: 'tuition', amount: '218.00', desc: 'First payments: Ana $109.00, <i>Ben $109.00. Same-day intro credit -$200.00.' }]]);
+  // A brother who did not get the credit still owes his price today.
+  const mixed = await done([kid('m1', 'Ana Sample'), kid('m2', 'Ben Sample', { dueCents: 20900, introCredit: { code: 'said_no', words: 'No intro credit: the intro class was not today.', creditCents: 0, takenBy: 'crm' } })]);
+  assert.match(text(mixed.html()), /Take \$318\.00 for Ana and Ben at the register/);
+  // Nothing to take for one of them: the other is one sale.
+  const one = await done([kid('m1', 'Ana Sample', { amountCents: 5900, dueCents: 0, carryCents: 4100 }), kid('m2', 'Ben Sample')]);
+  assert.match(text(one.html()), /Take \$109\.00 at the register/);
+  await one.click('register', '', '1');
+  assert.equal((one.register[0] as unknown[])[0], 'm2');
+});
+
+test('answering for the second child keeps the keyboard on the second child', async () => {
+  const f = await form(introServer('crm'));
+  await f.type('s0.planId', 'p6');
+  await f.type('s0.firstName', 'Ana');
+  await f.click('student-add');
+  await f.type('s1.planId', 'p6');
+  await f.type('s1.firstName', 'Ben');
+  await f.click('intro', TODAY, '0');
+  f.focused.length = 0;
+  f.standOn('1', 'no');
+  await f.click('intro', 'no', '1');
+  assert.ok(f.focused.length);
+  assert.deepEqual([...new Set(f.focused)], ['.enl-intro [data-i="1"][data-id="no"]']);
 });
 
 test('changing the student drops the answer, and other credit has its own line', async () => {

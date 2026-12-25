@@ -23,7 +23,7 @@ import { lineView } from './billing-words.ts';
 import type { RecurringBillingEnv } from './daily-recurring-billing.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
-import { introCreditsToLedger } from './intro-credit.ts';
+import { placeIntroCredits } from './intro-credit.ts';
 import { dueMembershipChanges } from './membership-finish.ts';
 import { withTx, type SqlPool } from './query.ts';
 
@@ -208,8 +208,8 @@ export async function patchBillingConfig(pool: SqlPool, env: RecurringBillingEnv
     }
     for (const school of schools) {
       if (school.startOn !== undefined) await client.query(`update merchant_accounts set billing_start_on = $2::date where location_id = $1`, [school.merchant, school.startOn]);
-      // The desk was going to take these first payments, and now the CRM will.
-      if (school.startOn) await introCreditsToLedger(client, { merchantId: school.merchant, startOn: school.startOn, today, by: String(actor.email || '') });
+      // Who collects a first payment can be somebody else now.
+      if (school.startOn !== undefined) await placeIntroCredits(client, { merchantId: school.merchant, startOn: school.startOn, by: String(actor.email || '') });
       if (school.cap !== undefined) await client.query(`update merchant_accounts set billing_day_cap_cents = $2 where location_id = $1`, [school.merchant, school.cap]);
       if (school.on !== undefined) await client.query(`update merchant_accounts set tuition_billing_on = $2 where location_id = $1`, [school.merchant, school.on]);
       if (school.paused !== undefined) await client.query(`update merchant_accounts set billing_paused = $2 where location_id = $1`, [school.merchant, school.paused]);

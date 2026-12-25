@@ -82,6 +82,8 @@ function makeMock(seed: { memberships?: Row[]; holds?: Row[]; links?: Array<{ me
     // in billing-schedule-db.test.ts.
     if (/^(update|select)[^]*(imported_billing_schedules|recurring_billing_items|membership_freezes)/.test(q) || q.startsWith('update members m')
       || (q.startsWith('update holds') && q.includes("set status = 'ended'"))) return { rows: [], rowCount: 0 };
+    // No same-day intro credit here. It has its own file, intro-credit-db.test.ts.
+    if (q.includes('from intro_credits')) return { rows: [], rowCount: 0 };
     if (q.startsWith('insert into scheduled_cancellations')) {
       const [membership_id, location_id, received_on, earliest_completion_on, effective_on, reason, notice_days, notice_anchor, prorate_final, prior_hold_days, resume_status, prior_ends_on, source, request_id, created_by] = params;
       const row = {

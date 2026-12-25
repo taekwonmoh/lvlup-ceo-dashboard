@@ -66,12 +66,14 @@
           '<option value="drop"' + (typed('up-later', mine.keepLater ? 'keep' : 'drop') === 'drop' ? ' selected' : '') + '>Cancel it. The price typed here stays.</option></select></label>' : '') + alert +
         '<div class="profile-actions"><button type="button" class="big primary" data-act="up-next">Next</button><button type="button" class="big" data-act="up-cancel">Cancel</button></div></div>';
     }
-    var due = nextPayment(who, next);
+    // Staff take this one off themselves, so it is on the payment and not in the credits below.
+    var hand = next.deskCollects && next.introCredit;
+    var due = hand ? { priceCents: next.amountCents, oncePriceCents: next.onlyNext ? next.onlyNext.amountCents : null, introCents: hand.creditCents, creditCents: hand.creditCents, feeCents: 0, totalCents: hand.dueCents } : nextPayment(who, next);
     // The desk was told to take this much less, and the bill counts as paid when it does.
-    var byHand = !!(due && due.introCents && next.deskCollects && !next.paidAtDesk);
+    var byHand = !!(due && due.introCents && next.deskCollects && (hand || !next.paidAtDesk));
     return head + '<div class="split"><div><div class="meta">' + esc([next.planName, next.nextBillOn ? 'due ' + day(next.nextBillOn) : ''].filter(Boolean).join(' · ')) + '</div><strong>' + esc(ctx.money(next.amountCents)) + '</strong></div>' +
       (next.canChangePrice ? '<button type="button" class="ghost" data-act="up-edit" data-id="' + esc(who.id) + '">Change price</button>' : '') + '</div>' +
-      (due && due.creditCents && !next.deskCollects ? sums(ctx, due) : byHand ? sums(ctx, Object.assign({}, due, { feeCents: 0, totalCents: due.totalCents - due.feeCents }), true) : '') +
+      (due && due.creditCents && !next.deskCollects ? sums(ctx, due) : byHand ? sums(ctx, Object.assign({}, due, { feeCents: 0, totalCents: due.totalCents - due.feeCents }), next.paidAtDesk ? 'Paid at the desk' : 'Take at the desk') : '') +
       (STOPPED[next.membershipStatus] ? '<p class="note">' + STOPPED[next.membershipStatus] + '</p>' : '') +
       (next.onlyNext ? '<p class="meta">' + esc(onceText(ctx, next.onlyNext, next.nextBillOn)) + '</p>' : '') +
       (next.later ? '<p class="meta">' + esc(laterText(ctx, next)) + '</p>' : '') +
@@ -106,7 +108,7 @@
       (row.introCents ? line(ctx, 'Same-day intro credit', '−' + ctx.money(row.introCents)) : '') +
       (row.creditCents - (row.introCents || 0) ? line(ctx, 'Credit', '−' + ctx.money(row.creditCents - (row.introCents || 0))) : '') +
       (row.feeCents ? line(ctx, 'Card fee', ctx.money(row.feeCents)) : '') +
-      line(ctx, byDesk ? (row.totalCents ? 'Take at the desk' : 'Nothing to take') : row.totalCents ? 'Will be charged' : 'Nothing will be charged', ctx.money(row.totalCents), true) + '</div>';
+      line(ctx, byDesk ? (row.totalCents ? byDesk : 'Nothing to take') : row.totalCents ? 'Will be charged' : 'Nothing will be charged', ctx.money(row.totalCents), true) + '</div>';
   }
 
   function schoolName(ctx, id) { var school = ctx.school ? ctx.school(id) : null; return (school && school.name) || id; }
@@ -186,7 +188,7 @@
     var adding = add && add.memberId === who.id;
     var intro = body.introCredit;
     var byDesk = intro && intro.takenBy === 'desk' ? '<div class="card up-credit"><div class="split"><strong>Same-day intro credit</strong><strong class="tabular">' + ctx.esc(ctx.money(intro.amountCents)) + '</strong></div><div class="meta">' +
-      ctx.esc(day(intro.on)) + (intro.undone ? ' · Canceled with the enrollment' : ' · Taken off at the desk or in GymDesk, not here.') + '</div></div>' : '';
+      ctx.esc(day(intro.on)) + (intro.undone ? ' · Canceled with the enrollment' : intro.crmCents ? ' · ' + ctx.money(intro.amountCents - intro.crmCents) + ' is taken off at the desk or in GymDesk, not here. The other ' + ctx.money(intro.crmCents) + ' is a credit here.' : ' · Taken off at the desk or in GymDesk, not here.') + '</div></div>' : '';
     return head + byDesk + (adding ? addHtml(ctx, body) : (body.credits.length || byDesk ? '' : '<p class="quiet">No credits. A credit takes money off a tuition payment and leaves the price alone.</p>') +
         (body.choices.length ? '<button type="button" class="big" data-act="uc-add" data-member="' + ctx.esc(who.id) + '">Add a credit</button>' : '')) +
       open.map(function (row) { return creditRow(ctx, who, body, row); }).join('') +

@@ -4,11 +4,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { withTx } from '../src/query.ts';
 import { signToken } from '../src/auth.ts';
+import { planBillingRun } from '../src/billing-plan.ts';
 import { endMembership } from '../src/billing-schedule.ts';
 import { collectedRevenue } from '../src/collected-revenue.ts';
 import { chicagoToday, dayLabel } from '../src/dates.ts';
+import { issueEnrollLink, publicEnrollComplete } from '../src/enroll-desk.ts';
 import { saveEnrollmentRequest } from '../src/enroll-household.ts';
-import { introCredit, introCreditsToLedger, introMonths, type IntroAsk } from '../src/intro-credit.ts';
+import { introCredit, introMonths, placeIntroCredits, type IntroAsk } from '../src/intro-credit.ts';
 import { loadPaidPayment, saveMoneyBack, splitRefund } from '../src/money-back.ts';
 import { listTransactions } from '../src/transactions.ts';
 import { creditedDescription, creditedItems } from '../src/tuition-credits.ts';
@@ -141,19 +143,65 @@ test('the day is the day in Chicago', async () => {
   assert.equal(await code({ leadId: id, now: new Date('2026-12-25T01:00:00Z') }), 'given', '6 PM class, enrolled at 7 PM, already the 25th in UTC');
   assert.equal(await code({ leadId: id, now: new Date('2026-12-25T05:30:00Z') }), 'given', '11:30 PM');
   const late = await decide({ leadId: id, now: new Date('2026-12-25T06:30:00Z') });
-  assert.deepEqual([late.code, late.words], ['other_day', 'No intro credit: our records show Avery’s intro class on Thu, Dec 24.'], '12:30 AM is the next day');
+  assert.deepEqual([late.code, late.hint], ['ask', 'They were booked on Thu, Dec 24.'], '12:30 AM is the next day');
   await w.pool.query(`update class_sessions set starts_at = '2026-11-01T06:30:00Z', ends_at = '2026-11-01T07:30:00Z'`);
   assert.equal(await code({ leadId: id, now: new Date('2026-11-02T05:30:00Z') }), 'given', 'the day the clocks go back has 25 hours');
 });
 
-test('the first class that happened decides, on every lead with that email and child', async () => {
+test('an earlier class with proof decides, on every lead with that email and child', async () => {
   const [first, second] = [await lead(), await lead()];
-  await booking(first, '2026-12-10T23:00:00Z');
   await booking(second, '2026-12-24T17:00:00Z');
+  await w.pool.query(`insert into attendance (lead_id, location_id, attended_on, status, source) values ($1, 'waunakee', '2026-12-10', 'present', 'staff')`, [first]);
   const row = await decide({ leadId: second });
-  assert.deepEqual([row.code, row.introOn, row.creditCents], ['other_day', '2026-12-10', 0]);
+  assert.deepEqual([row.code, row.introOn, row.creditCents, row.words], ['other_day', '2026-12-10', 0, 'No intro credit: our records show Avery’s intro class on Thu, Dec 10.']);
+  assert.equal(await code({ leadId: second, answer: '2026-12-24' }), 'other_day', 'a Yes does not beat it');
   // Another child in the same family is another story, even when their brother's lead is on the form.
   assert.equal(await code({ leadId: second, child: { first: 'Ben', last: 'Vale', birthDate: '2018-01-01' } }), 'ask');
+});
+
+test('an earlier booking nobody marked never takes the credit away: staff are asked, with the date', async () => {
+  const id = await lead();
+  await booking(id, '2026-12-22T23:00:00Z');
+  assert.deepEqual(await decide({ leadId: id }).then(row => [row.code, row.hint]), ['ask', 'They were booked on Tue, Dec 22.']);
+  const book = await booking(id, '2026-12-24T17:00:00Z');
+  const row = await decide({ leadId: id });
+  assert.deepEqual([row.code, row.days, row.hint], ['ask', ['2026-12-24'], 'They were also booked on Tue, Dec 22.']);
+  assert.deepEqual(await decide({ leadId: id, answer: '2026-12-24' }).then(item => [item.code, item.creditCents]), ['given', 10000]);
+  assert.equal(await code({ leadId: id, answer: 'no' }), 'said_no');
+  assert.equal(await code({ leadId: id, who: 'parent' }), 'parent_maybe');
+  // Marked as not here on the first day: today's class is the intro class, and nobody has to answer.
+  for (const status of ['released', 'no_show', 'cancelled']) {
+    await w.pool.query(`update bookings set status = $1 where id <> $2`, [status, book]);
+    assert.deepEqual(await decide({ leadId: id }).then(item => [item.code, item.bookingId]), ['given', book], status);
+  }
+});
+
+test('a trial date that passed, a missed class, or a later date is not an intro class: staff are asked, with the date', async () => {
+  const id = await lead({ trial_on: '2026-12-15' });
+  const hint = async () => { const row = await decide({ leadId: id }); assert.deepEqual([row.code, row.question, row.days], ['ask', 'Was Avery’s intro class today?', ['2026-12-24']]); return row.hint; };
+  assert.equal(await hint(), 'Their lead says the trial was Tue, Dec 15.');
+  assert.equal((await decide({ leadId: id, answer: '2026-12-24' })).creditCents, 10000);
+  await booking(id, '2026-12-15T23:00:00Z', 'cancelled');
+  assert.equal(await hint(), 'Their lead says the trial was Tue, Dec 15.');
+  for (const status of ['released', 'no_show']) {
+    await w.pool.query(`update bookings set status = $1`, [status]);
+    assert.equal(await hint(), 'They were booked on Tue, Dec 15 but not marked here.', status);
+  }
+  await w.pool.query(`delete from bookings`);
+  await w.pool.query(`update leads set trial_on = '2027-01-08'`);
+  assert.equal(await hint(), 'Their lead says the trial is Fri, Jan 8.');
+  await w.pool.query(`update leads set pipeline_status = 'trial_attended'`);
+  assert.equal(await code({ leadId: id }), 'ask', 'nobody was at a class that is still to come');
+});
+
+test('a lead with no child’s name is about the only student on the form, and nobody when there are two', async () => {
+  const id = await lead({ child_name: null, email: null });
+  await booking(id, new Date(Date.now() - 60000).toISOString());
+  assert.equal((await quote({}, { leadId: id })).json.lines[0].intro.code, 'given');
+  const two = form({}, { leadId: id });
+  two.students.push({ ...two.students[0], firstName: 'Ben', birthDate: '2018-02-02' });
+  assert.deepEqual((await api('POST', '/v1/enroll/quote', two)).json.lines.map((line: any) => line.intro.code), ['ask', 'ask']);
+  assert.equal((await api('POST', '/v1/enroll/household', two)).json.error.code, 'intro_answer_needed');
 });
 
 test('a lead’s trial date, a check-in, and a class mark', async () => {
@@ -162,7 +210,7 @@ test('a lead’s trial date, a check-in, and a class mark', async () => {
   await w.pool.query(`update leads set pipeline_status = 'trial_attended'`);
   assert.deepEqual(await decide({ leadId: id }).then(row => [row.code, row.knownFrom]), ['given', 'lead']);
   await w.pool.query(`update leads set trial_on = '2026-12-20', pipeline_status = 'trial_booked'`);
-  assert.equal((await decide({ leadId: id })).words, 'No intro credit: our records show Avery’s intro class on Sun, Dec 20.');
+  assert.equal((await decide({ leadId: id })).hint, 'Their lead says the trial was Sun, Dec 20.');
   await w.pool.query(`insert into attendance (lead_id, location_id, attended_on, status, source) values ($1, 'waunakee', '2026-12-24', 'present', 'staff')`, [id]);
   assert.deepEqual(await decide({ leadId: id }).then(row => [row.code, row.knownFrom]), ['given', 'check_in']);
 });
@@ -174,7 +222,12 @@ test('a trial student who checked in today gets it, and nobody who was a member 
   assert.deepEqual(await decide(mine).then(row => [row.code, row.knownFrom]), ['given', 'check_in']);
   await w.pool.query(`update memberships set status = 'superseded'`);
   assert.equal(await code(mine), 'given', 'the trial was replaced');
-  await w.pool.query(`update plans set name = 'Standard' where id = (select plan_id from memberships limit 1)`);
+  await w.pool.query(`update memberships set status = 'cancelled'`);
+  for (const [name, price] of [['Free Class', 0], ['Intro Class', 1000], ['Free Trials', 1000], ['Complimentary Week', 0]]) {
+    await w.pool.query(`update plans set name = $1, amount_cents = $2 where id = (select plan_id from memberships limit 1)`, [name, price]);
+    assert.equal(await code(mine), 'given', String(name));
+  }
+  await w.pool.query(`update plans set name = 'Standard', amount_cents = 10000 where id = (select plan_id from memberships limit 1)`);
   await w.pool.query(`update memberships set status = 'cancelled'`);
   assert.deepEqual(await decide(mine).then(row => [row.code, row.words]), ['not_first', 'No intro credit: Avery had a membership before.']);
   assert.equal(await code({ ...mine, answer: '2026-12-24' }), 'not_first', 'a Yes does not beat it');
@@ -184,13 +237,21 @@ test('a trial student who checked in today gets it, and nobody who was a member 
   assert.equal(await code({ guardianEmail: 'new@example.test', child: { first: 'Avery', last: 'Vale', birthDate: '2015-01-01' } }), 'ask');
 });
 
-test('a former GymDesk member is not new, and somebody who only tried a class there is', async () => {
-  const former = (planName: string) => w.pool.query(
-    `insert into imported_former_members (location_id, gymdesk_member_id, status, first_name, last_name, email, plan_name) values ('verona', 'g1', 'inactive', 'Avery', 'Vale', 'PAT@example.test', $1)
-     on conflict (location_id, gymdesk_member_id) do update set plan_name = excluded.plan_name`, [planName]);
+test('a former GymDesk member is not new, somebody who only tried a class there is, and a blank record is for staff to judge', async () => {
+  const former = (planName: string, joined: string | null = null, canceled: string | null = null) => w.pool.query(
+    `insert into imported_former_members (location_id, gymdesk_member_id, status, first_name, last_name, email, plan_name, joined_on, canceled_on) values ('verona', 'g1', 'inactive', 'Avery', 'Vale', 'PAT@example.test', $1, $2, $3)
+     on conflict (location_id, gymdesk_member_id) do update set plan_name = excluded.plan_name, joined_on = excluded.joined_on, canceled_on = excluded.canceled_on`, [planName, joined, canceled]);
   await former('Tigers 2x');
   assert.equal(await code(), 'not_first');
-  for (const name of ['', 'Free Trial', 'Intro class']) { await former(name); assert.equal(await code(), 'ask', name); }
+  for (const name of ['Free Trial', 'Free Trials', 'Intro class']) { await former(name); assert.deepEqual(await decide().then(row => [row.code, row.hint]), ['ask', ''], name); }
+  await former('', '2021-01-10', '2024-06-30');
+  const doubt = 'GymDesk shows them as a former member, joined Jan 2021, canceled Jun 2024.';
+  assert.deepEqual(await decide().then(row => [row.code, row.hint]), ['ask', doubt]);
+  const id = await lead();
+  await booking(id, '2026-12-24T17:00:00Z');
+  assert.deepEqual(await decide({ leadId: id }).then(row => [row.code, row.hint]), ['ask', doubt], 'a class today does not settle it either');
+  await former('');
+  assert.equal((await decide()).hint, 'GymDesk shows them as a former member.');
 });
 
 test('GymDesk collects: staff are told, the fact is saved once, and there is no credit to spend', async () => {
@@ -205,7 +266,7 @@ test('GymDesk collects: staff are told, the fact is saved once, and there is no 
   const done = await enroll({ introOn: today, quotedCents: 20900, quotedCreditCents: 10000 });
   assert.equal(done.status, 201, JSON.stringify(done.json));
   const kid = done.json.members[0];
-  assert.deepEqual([kid.introCredit, kid.dueCents, kid.carryCents, kid.amountCents], [{ code: 'given', words: 'Intro class today: $100 off.', creditCents: 10000, takenBy: 'desk' }, 10900, 0, 20900]);
+  assert.deepEqual([kid.introCredit, kid.dueCents, kid.carryCents, kid.amountCents], [{ code: 'given', words: 'Intro class today: $100 off.', creditCents: 10000, takenBy: 'desk', crmCents: 0 }, 10900, 0, 20900]);
   assert.equal(await n('tuition_credits'), 0);
   const row = await w.one(`select brand, taken_by, known_from, intro_on::text, recorded_by, guardian_email, credit_id from intro_credits`);
   assert.deepEqual(row, { brand: 'lvlup', taken_by: 'desk', known_from: 'staff', intro_on: today, recorded_by: 'desk@example.test', guardian_email: 'pat@example.test', credit_id: null });
@@ -357,12 +418,13 @@ test('the same child under another email is caught by the name and birthday, eve
 test('each unique index refuses a second row by itself', async () => {
   const made = (await enroll({ introOn: today })).json.members[0];
   const add = (over: Record<string, string>) => {
-    const row: Record<string, string> = { brand: `'lvlup'`, member_id: 'gen_random_uuid()', first_key: `'zed'`, last_key: `'other'`, birth_date: `'2010-01-01'`, guardian_email: `'zed@example.test'`, ...over };
+    const row: Record<string, string> = { brand: `'lvlup'`, member_id: 'gen_random_uuid()', first_key: `'zed'`, last_key: `'other'`, birth_date: `'2010-01-01'`, first_price_cents: '100', guardian_email: `'zed@example.test'`, ...over };
     return w.pool.query(`insert into intro_credits (membership_id, location_id, amount_cents, taken_by, first_payment_on, intro_on, known_from, recorded_by, ${Object.keys(row).join(', ')})
       values ('${made.membershipId}', 'waunakee', 100, 'desk', now(), now(), 'staff', 'x', ${Object.values(row).join(', ')})`);
   };
   await assert.rejects(add({ member_id: `'${made.memberId}'` }), /intro_credits_member_idx/);
-  await assert.rejects(add({ first_key: `'avery'`, guardian_email: `'pat@example.test'` }), /intro_credits_email_idx/);
+  await assert.rejects(add({ first_key: `'avery'`, guardian_email: `'pat@example.test'`, birth_date: `'2016-05-01'` }), /intro_credits_(email|birth)_idx/);
+  await assert.rejects(add({ first_key: `'avery'`, last_key: `'other'`, guardian_email: `'pat@example.test'`, birth_date: `'2016-05-01'` }), /intro_credits_email_idx/);
   await assert.rejects(add({ first_key: `'avery'`, last_key: `'vale'`, birth_date: `'2016-05-01'` }), /intro_credits_birth_idx/);
 });
 
@@ -438,7 +500,7 @@ test('part used, then canceled: only the rest is canceled', async () => {
 test('the owner sets the start date after somebody enrolled: only a later first payment moves to the CRM, once', async () => {
   await enroll({ introOn: today });
   await enroll({ firstName: 'Ben', birthDate: '2018-02-02', introOn: today }, { firstPaymentOn: plus(20) });
-  const move = () => withTx(w.pool as any, client => introCreditsToLedger(client, { merchantId: 'waunakee', startOn: plus(8), today, by: 'owner@example.test' }));
+  const move = () => withTx(w.pool as any, client => placeIntroCredits(client, { merchantId: 'waunakee', startOn: plus(8), by: 'owner@example.test' }));
   assert.equal(await move(), 1);
   assert.equal(await move(), 0);
   assert.deepEqual(await w.rows(`select first_key, taken_by from intro_credits order by first_key`), [{ first_key: 'avery', taken_by: 'desk' }, { first_key: 'ben', taken_by: 'crm' }]);
@@ -462,7 +524,7 @@ test('a request keeps every day it was sent, and staff who approve it later see 
   await assert.rejects(decide({ requestId: request.id, answer: '2026-12-20' }), (err: any) => err.code === 'bad_intro_day');
   await booking(await lead(), '2026-12-21T17:00:00Z');
   assert.equal(await code({ requestId: request.id }), 'given', 'the booking matches a day they sent it');
-  assert.equal(await code({ requestId: request.id, locationId: 'verona' }), 'other_day', 'a request at another school says nothing here');
+  assert.equal(await code({ requestId: request.id, locationId: 'verona' }), 'ask', 'a request at another school says nothing here');
 });
 
 test('the public form says the same thing to everybody and cannot claim it', async () => {
@@ -539,6 +601,284 @@ test('only the right to change prices changes the offer, and it is kept in the h
   await enroll({ introOn: today });
   const page = (await api('GET', '/v1/enroll/memberships?locationId=waunakee')).json;
   assert.deepEqual([page.introCredit.on, page.introCredit.amountCents, page.introCredit.months, page.can.change], [true, 5000, [{ month: today.slice(0, 7), students: 1, amountCents: 5000, canceled: 0 }], false]);
+});
+
+// ---- found in review ----
+
+let sales = 1;
+/** The register's own tuition sale, in cash. */
+async function sale(memberId: string, amountCents: number) {
+  const res = await handleWorkerRequest(new Request('https://crm.test/v1/pos/manual-payment', {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + signToken({ role: 'admin', platformRole: 'owner', email: 'owner@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: true, exp: 9999999999 } as never, SECRET) },
+    body: JSON.stringify({ method: 'cash', locationId: 'waunakee', register: true, saleKey: `pos-test-0000-${String(++sales).padStart(4, '0')}`, memberId, expectedTotalCents: amountCents,
+      lineItems: [{ kind: 'misc', taxable: false, category: 'tuition', description: 'Tuition', amountCents, qty: 1, refId: '' }] }),
+  }), { ...env, MANUAL_PAYMENTS_ENABLED: '1' } as never, undefined, { pool: w.pool });
+  assert.equal((await res.json() as any).persisted, true);
+}
+const patch = async (startOn: string | null) => {
+  const res = await api('PATCH', '/v1/admin/billing/config', { schools: [{ locationId: 'waunakee', startOn }] }, { role: 'owner' });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+};
+const billingOff = () => w.pool.query(`update merchant_accounts set tuition_billing_on = false where location_id = 'waunakee'`);
+const items = () => w.rows(`select bill_date::text as day, status, needs_staff as staff, amount_cents::int as amount, credit_cents::int as credit from recurring_billing_items order by bill_date, amount_cents`);
+/** A GymDesk payment of somebody else's, so the pull looks fresh on that day. */
+const fresh = (day: string) => w.pool.query(`insert into imported_payments (location_id, gymdesk_member_id, gymdesk_ref, paid_on, amount_cents, status, kind) values ('waunakee', 'gd-other', $1, $2::date - 1, 4200, 'paid', 'tuition')`, ['fresh-' + day, day]);
+async function billedLater(familyId: string, day: string) { await fresh(day); return billed('waunakee', familyId, day); }
+const sample = { birthDate: '2016-05-01', lastName: 'Vale' };
+async function siblings(names: string[], planId = plan.waunakee) {
+  const body = form();
+  body.students = names.map((firstName, i) => ({ ...sample, firstName, birthDate: `201${i + 2}-02-02`, planId, introOn: today })) as never;
+  const done = await api('POST', '/v1/enroll/household', body);
+  assert.equal(done.status, 201, JSON.stringify(done.json));
+  return done.json;
+}
+const profileOf = async (memberId: string) => (await api('GET', `/v1/desk/members/${memberId}`, undefined, { role: 'owner' })).json.upcoming;
+
+/** What a person sees: each open bill, why it waits, and the payment it might belong to. */
+const waiting = async () => (await planBillingRun(w.pool as any, { on: today, locationIds: ['waunakee'] })).lines.map(line => [line.action, line.reason, line.openPayments[0]?.cents]);
+
+test('two children paid in one $218.00 sale under one of them: both bills are paid and no card is charged', async () => {
+  await crmBills();
+  const done = await siblings(['Avery', 'Ben']);
+  await sale(done.members[0].memberId, 21800);
+  await billed('waunakee', done.familyId, today);
+  assert.deepEqual(w.charges, []);
+  const paid = { day: today, status: 'settled', staff: false, amount: 10900, credit: 10000 };
+  assert.deepEqual([await items(), await cents()], [[paid, paid], 0]);
+});
+
+for (const [name, kids, amount] of [['$220.00 for two', ['Avery', 'Ben'], 22000], ['the total of two when there are three', ['Avery', 'Ben', 'Cam'], 21800]] as const) {
+  test(`one sale that could be for several children is for a person to look at: ${name}`, async () => {
+    await crmBills();
+    const done = await siblings([...kids]);
+    await sale(done.members[0].memberId, amount);
+    await billed('waunakee', done.familyId, today);
+    assert.deepEqual(w.charges, []);
+    assert.deepEqual(await waiting(), kids.map(() => ['decide', 'paid_ahead', amount]));
+  });
+}
+
+test('a price where two children’s total is also one child’s full price is not guessed', async () => {
+  await crmBills();
+  plan.even = String((await w.one(`insert into plans (location_id, name, program, amount_cents, interval, offered) values ('waunakee', 'LVLUP even', 'taekwondo', 20000, 'monthly', true) returning id`)).id);
+  const done = await siblings(['Avery', 'Ben'], plan.even);
+  await sale(done.members[0].memberId, 20000);
+  await billed('waunakee', done.familyId, today);
+  assert.deepEqual([w.charges, await waiting()], [[], [0, 1].map(() => ['decide', 'paid_ahead', 20000])]);
+});
+
+test('one child paid at the desk, the other by card: each gets their own credit once', async () => {
+  await crmBills();
+  const done = await siblings(['Avery', 'Ben']);
+  await sale(done.members[0].memberId, 10900);
+  await billed('waunakee', done.familyId, today);
+  assert.deepEqual([w.charges.length, (await items()).map(row => [row.status, row.amount, row.credit]).sort(), await cents()], [1, [['charged', 10900, 10000], ['settled', 10900, 10000]], 0]);
+});
+
+for (const when of ['before they enroll', 'after they enroll']) {
+  test(`a price under $100, the first payment at the desk and the next one here, start date set ${when}: the rest comes off by itself`, async () => {
+    await billingOff();
+    if (when === 'before they enroll') await patch(plus(15));
+    const seen = (await quote({ planId: plan.small, introOn: today })).json.lines[0];
+    const done = (await enroll({ planId: plan.small, introOn: today })).json;
+    if (when === 'after they enroll') await patch(plus(15));
+    else assert.deepEqual([seen.intro.crmCents, done.members[0].introCredit.crmCents, done.members[0].introCredit.takenBy], [4100, 4100, 'desk']);
+    assert.deepEqual([seen.intro.takenBy, done.members[0].dueCents, done.members[0].carryCents, await cents()], ['desk', 0, 4100, 4100]);
+    await patch(plus(15));
+    assert.equal(await cents(), 4100, 'saving the same date again adds nothing');
+    const next = done.members[0].nextPaymentOn;
+    await billedLater(done.familyId, next);
+    assert.deepEqual((await items()).filter(row => row.day === next), [{ day: next, status: 'charged', staff: false, amount: 1800, credit: 4100 }]);
+    const given = (await api('GET', `/v1/tuition-credits?memberId=${done.members[0].memberId}`, undefined, { role: 'owner' })).json.introCredit;
+    assert.deepEqual([given.takenBy, given.amountCents, given.crmCents], ['desk', 10000, 4100]);
+    const [month] = await introMonths(w.pool as any, 'waunakee');
+    assert.deepEqual([month.students, month.amountCents], [1, 10000]);
+  });
+}
+
+test('the start date is set to today, after somebody enrolled today: the credit counts whoever took the payment', async () => {
+  const day = async (paid: number) => {
+    await w.reset();
+    await w.pool.query('truncate intro_credits, tuition_credits, tuition_credit_events, manual_payments, guardians cascade');
+    await w.pool.query(`update merchant_accounts set billing_start_on = null, tuition_billing_on = false`);
+    await w.pool.query(`update recurring_billing_config set enabled = false`);
+    plan.waunakee = String((await w.one(`insert into plans (location_id, name, program, amount_cents, interval) values ('waunakee', 'LVLUP waunakee', 'taekwondo', 20900, 'monthly') returning id`)).id);
+    const before = w.charges.length;
+    const done = (await enroll({ introOn: today })).json;
+    assert.equal(done.members[0].introCredit.takenBy, 'desk');
+    if (paid) await w.deskPaid(done.familyId, today, paid, { memberId: done.members[0].memberId });
+    await patch(today);
+    await billed('waunakee', done.familyId, today);
+    return [w.charges.length - before, (await items()).map(row => [row.status, row.amount, row.credit]), await cents()];
+  };
+  assert.deepEqual(await day(0), [1, [['charged', 10900, 10000]], 0], 'nobody took it yet');
+  assert.deepEqual(await day(10900), [0, [['settled', 10900, 10000]], 0], 'the desk took $109.00');
+  assert.deepEqual(await day(20900), [0, [['settled', 20900, 0]], 10000], 'the desk took the whole price, so the credit is still there');
+});
+
+test('the start date moves later after the desk took $109.00: $100 comes off once', async () => {
+  await crmBills();
+  await billingOff();
+  const done = (await enroll({ introOn: today })).json;
+  await w.deskPaid(done.familyId, today, 10900, { memberId: done.members[0].memberId });
+  await patch(plus(40));
+  assert.deepEqual([await w.one(`select taken_by, credit_id from intro_credits`), await cents()], [{ taken_by: 'desk', credit_id: null }, 0]);
+  await billedLater(done.familyId, plus(40));
+  for (const item of await w.rows(`select id::text as id from recurring_billing_items where needs_staff order by bill_date`)) {
+    await api('POST', `/v1/admin/billing/items/${item.id}/resolve`, { action: 'paid_elsewhere', note: 'Paid at the desk' }, { role: 'owner' });
+  }
+  await fresh(plus(62));
+  await w.through(plus(58), plus(63));
+  const charged = (await items()).filter(row => row.status === 'charged');
+  assert.deepEqual(charged.map(row => [row.amount, row.credit]), [[20900, 0]]);
+});
+
+test('the start date moves later and nobody paid yet: the desk is told, and moving it back gives one credit', async () => {
+  await crmBills();
+  await billingOff();
+  const kid = (await enroll({ introOn: today })).json.members[0];
+  assert.equal((await profileOf(kid.memberId)).introCredit, null, 'the credit is in the ledger');
+  await patch(plus(40));
+  assert.deepEqual([await cents(), (await profileOf(kid.memberId)).introCredit], [0, { creditCents: 10000, dueCents: 10900 }]);
+  await patch(today);
+  assert.deepEqual([await cents(), (await w.one(`select taken_by from intro_credits`)).taken_by, await n('tuition_credits where not voided')], [10000, 'crm', 1]);
+  await patch(null);
+  assert.deepEqual([await cents(), (await w.one(`select taken_by from intro_credits`)).taken_by], [0, 'desk']);
+});
+
+test('the start date moves later after the desk took the whole price: the credit still waits for them', async () => {
+  await crmBills();
+  await billingOff();
+  const done = (await enroll({ introOn: today })).json;
+  await w.deskPaid(done.familyId, today, 20900, { memberId: done.members[0].memberId });
+  await patch(plus(40));
+  assert.equal(await cents(), 10000);
+});
+
+test('one sale for two children, and then the start date moves or one of them leaves: neither credit is left over', async () => {
+  await crmBills();
+  await billingOff();
+  const done = await siblings(['Avery', 'Ben']);
+  await sale(done.members[0].memberId, 21800);
+  await patch(plus(40));
+  assert.deepEqual([await cents(), await n(`intro_credits where taken_by = 'desk'`)], [0, 2]);
+  const gone = await api('POST', '/v1/members/pipeline/cancel', { memberId: done.members[1].memberId, reason: 'Moved' });
+  assert.equal(gone.json.introCreditDeskCents, undefined);
+  assert.equal(await n('intro_credits where undone_at is null'), 2);
+});
+
+test('a credit staff canceled does not come back when the start date moves', async () => {
+  await crmBills();
+  await billingOff();
+  const kid = (await enroll({ introOn: today })).json.members[0];
+  const credit = (await w.one(`select id::text as id from tuition_credits`)).id;
+  const gone = await api('POST', `/v1/tuition-credits/${credit}/cancel`, { reason: 'Mistake' }, { role: 'owner' });
+  assert.equal(gone.status, 200, JSON.stringify(gone.json));
+  await patch(plus(40));
+  await patch(today);
+  assert.equal(await cents(), 0);
+  assert.equal((await profileOf(kid.memberId)).introCredit, null);
+});
+
+test('the desk is told $109.00 on the profile, and that it is paid once it is', async () => {
+  const kid = (await enroll({ introOn: today })).json.members[0];
+  const before = await profileOf(kid.memberId);
+  assert.deepEqual([before.amountCents, before.deskCollects, before.introCredit, before.paidAtDesk], [20900, true, { creditCents: 10000, dueCents: 10900 }, false]);
+  await sale(kid.memberId, 5000);
+  assert.equal((await profileOf(kid.memberId)).paidAtDesk, false, 'part of it');
+  await sale(kid.memberId, 5900);
+  assert.equal((await profileOf(kid.memberId)).paidAtDesk, true);
+  const plain = (await enroll({ firstName: 'Zed', birthDate: '2015-05-05', introOn: 'no' }, { guardian: { firstName: 'Lee', lastName: 'Oak', email: 'lee@example.test', phone: '' } })).json.members[0];
+  assert.deepEqual(await profileOf(plain.memberId).then(row => [row.introCredit, row.paidAtDesk]), [null, false]);
+});
+
+test('two children paid in one sale at the desk are both shown as paid, and a smaller sale pays one', async () => {
+  const done = await siblings(['Avery', 'Ben']);
+  const paid = () => Promise.all(done.members.map((row: any) => profileOf(row.memberId).then(up => up.paidAtDesk)));
+  await sale(done.members[0].memberId, 10900);
+  assert.deepEqual(await paid(), [true, false]);
+  await w.pool.query('truncate manual_payments cascade');
+  await sale(done.members[0].memberId, 21800);
+  assert.deepEqual(await paid(), [true, true]);
+});
+
+test('two children asked to join on their intro day, approved later on one form: each has their own days, and both requests are done', async () => {
+  const sent = plus(-3);
+  for (const firstName of ['Avery', 'Ben']) {
+    await saveEnrollmentRequest(w.pool as never, { locationId: 'waunakee', planId: plan.waunakee, term: 'monthly', leadId: null, guardian: { first: 'Pat', last: 'Vale', email: 'pat@example.test', phone: '' },
+      child: { firstName, lastName: 'Vale', birthDate: '', age: '' } }, new Date(sent + 'T18:00:00Z'));
+  }
+  await w.pool.query(`update enrollment_requests set created_at = $1::timestamptz`, [sent + 'T18:00:00Z']);
+  const requestId = (await w.one(`select id::text as id from enrollment_requests where children->0->>'firstName' = 'Avery'`)).id;
+  const body = form({ introOn: sent }, { requestId });
+  body.students.push({ ...body.students[0], firstName: 'Ben', birthDate: '2018-02-02' });
+  assert.deepEqual((await api('POST', '/v1/enroll/quote', { ...body, students: body.students.map(row => ({ ...row, introOn: '' })) })).json.lines.map((line: any) => line.intro.days), [[sent, today], [sent, today]]);
+  const done = await api('POST', '/v1/enroll/household', body);
+  assert.equal(done.status, 201, JSON.stringify(done.json));
+  assert.deepEqual(done.json.members.map((row: any) => row.introCredit.creditCents), [10000, 10000]);
+  assert.deepEqual(await w.rows(`select status, family_id::text as family from enrollment_requests`), [0, 1].map(() => ({ status: 'enrolled', family: done.json.familyId })));
+});
+
+test('a request of another family with the same first name is left alone', async () => {
+  await saveEnrollmentRequest(w.pool as never, { locationId: 'waunakee', planId: plan.waunakee, term: 'monthly', leadId: null, guardian: { first: 'Lee', last: 'Oak', email: 'lee@example.test', phone: '' },
+    child: { firstName: 'Avery', lastName: 'Oak', birthDate: '', age: '' } }, new Date(plus(-3) + 'T18:00:00Z'));
+  assert.deepEqual((await quote()).json.lines[0].intro.days, [today]);
+  await enroll({ introOn: today });
+  assert.equal((await w.one(`select status from enrollment_requests`)).status, 'new');
+});
+
+test('moved to Go Ninja: the LVLUP credit is not used there, and it ends with the membership', async () => {
+  await crmBills();
+  const done = (await enroll({ introOn: today })).json;
+  await w.pool.query(`update memberships set location_id = 'goninjaW'`);
+  await w.pool.query(`update imported_billing_schedules set location_id = 'goninjaW', merchant_location_id = 'goninjaW'`);
+  const plans = async () => (await planBillingRun(w.pool as any, { on: today, locationIds: ['goninjaW'] })).lines.map(line => [line.tuitionCents, line.creditCents]);
+  assert.deepEqual(await plans(), [[20900, 0]]);
+  await withTx(w.pool as any, client => endMembership(client, { membershipId: done.members[0].membershipId, endsOn: today, today, by: 'desk@example.test' }));
+  assert.equal(await cents(), 0);
+  assert.ok((await w.one(`select undone_at from intro_credits`)).undone_at);
+});
+
+test('a parent and a child with the same first name each get their own', async () => {
+  await crmBills();
+  assert.equal((await enroll({ firstName: 'Pat', birthDate: '1985-01-01', introOn: today })).json.members[0].introCredit.code, 'given');
+  const child = await enroll({ firstName: 'Pat', birthDate: '2017-01-01', introOn: today });
+  assert.deepEqual([child.status, child.json.members[0]?.introCredit.code, await n('intro_credits')], [201, 'given', 2], JSON.stringify(child.json));
+});
+
+test('the desk took $109.00 and they left before the bill was closed: the credit counts as used', async () => {
+  for (const [who, start] of [['Avery', today], ['Blake', null]] as const) {
+    await w.pool.query(`update merchant_accounts set billing_start_on = $1::date where location_id = 'waunakee'`, [start]);
+    const done = (await enroll({ firstName: who, birthDate: '2015-03-03', introOn: today }, { guardian: { firstName: 'Pat', lastName: 'Vale', email: who.toLowerCase() + '@example.test', phone: '' } })).json;
+    await sale(done.members[0].memberId, 10900);
+    const gone = await api('POST', '/v1/members/pipeline/cancel', { memberId: done.members[0].memberId, reason: 'Moved' });
+    assert.equal(gone.json.introCreditDeskCents, undefined, who);
+  }
+  assert.equal(await cents(), 0);
+  assert.equal(await n('intro_credits where undone_at is null'), 2);
+  assert.deepEqual(await w.rows(`select action, amount_cents::int as amount from tuition_credit_events order by created_at, id`), [{ action: 'issued', amount: 10000 }, { action: 'applied', amount: 10000 }]);
+  const [month] = await introMonths(w.pool as any, 'waunakee');
+  assert.deepEqual([month.students, month.amountCents, month.canceled], [2, 20000, 0]);
+});
+
+test('the public form promises nothing on a plan that cannot get it', async () => {
+  const send = async (planId: string) => (await api('POST', '/v1/public/enroll/member', { school: 'waunakee', planId, email: 'pat@example.test', guardianName: 'Pat Vale', childName: 'Avery Vale' }, { anon: true })).json;
+  assert.equal((await send(plan.waunakee)).introWords, 'If your intro class was today, we will take $100 off when we confirm it.');
+  const trial = await send(plan.trialPlan);
+  assert.deepEqual([trial.persisted, trial.introWords], [true, undefined]);
+  assert.equal((await quote({ planId: plan.trialPlan })).json.lines[0].intro, undefined, 'and the form at the desk agrees');
+});
+
+test('the texted form says the same sentence to everybody, and nothing on a plan that cannot get it', async () => {
+  const send = async (planId: string) => {
+    const id = await lead({ first_name: 'Avery', last_name: 'Vale', email: 'other@example.test' });
+    await booking(id, new Date(Date.now() - 60000).toISOString());
+    const { token } = (await issueEnrollLink(w.pool as never, owner, { leadId: id, path: 'new', school: 'waunakee', plan: planId }, SECRET)).body as { token: string };
+    const done = await publicEnrollComplete(w.pool as never, { token, parent: 'Pat Vale', child: 'Avery Vale', email: 'pat@example.test' }, { MEMBERS_PIPELINE_WRITE_ENABLED: '1' } as never, SECRET);
+    return (done.body as { introWords?: string }).introWords;
+  };
+  assert.equal(await send(plan.waunakee), 'If your intro class was today, we will take $100 off when we confirm it.', 'even with a class today on file, because they may have been a member');
+  assert.equal(await send(plan.trialPlan), undefined);
 });
 
 test('nothing is sent to anybody', async () => {

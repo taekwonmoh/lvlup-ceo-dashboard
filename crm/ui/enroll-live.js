@@ -144,9 +144,13 @@
   /** Who has to take the credit off. While GymDesk collects, that is the person at the desk. */
   function introWhere(name, priceCents, dueCents, carryCents, intro) {
     if (intro.takenBy === 'crm') return carryCents ? '<p class="en-note">' + money(carryCents) + ' is left for the next payment.</p>' : '';
-    return '<p class="en-need">GymDesk still collects tuition at this school, so the CRM will not take this off. ' +
-      (carryCents ? 'Take ' + money(priceCents) + ' off ' + esc(name) + '’s first payment and ' + money(carryCents) + ' off the next one yourself' : 'Take ' + money(intro.creditCents) + ' off ' + esc(name) + '’s first payment yourself, one time') +
-      ': in GymDesk if you set them up there, or at the desk. Collect ' + money(dueCents) + ', not ' + money(priceCents) + '.</p>';
+    // The CRM takes this much off by itself, once it starts to collect here.
+    var later = intro.crmCents || 0;
+    var hand = carryCents - later;
+    return '<p class="en-need">GymDesk still collects ' + (later ? 'this payment' : 'tuition at this school') + ', so the CRM will not take this off. ' +
+      'Take ' + money(intro.creditCents - carryCents) + ' off ' + esc(name) + '’s first payment' + (hand ? ' and ' + money(hand) + ' off the next ' + (hand > priceCents ? 'ones' : 'one') + ' yourself' : ' yourself, one time') +
+      ': in GymDesk if you set them up there, or at the desk. Collect ' + money(dueCents) + ', not ' + money(priceCents) + '.' +
+      (later ? ' The CRM takes the other ' + money(later) + ' off by itself when it collects ' + (hand ? 'later payments' : 'the next payment') + '. Do not take that part off.' : '') + '</p>';
   }
   function quoteHtml() {
     var q = at.quote;
@@ -165,13 +169,14 @@
     var host = document.getElementById('enroll-desk-root');
     var box = host && host.querySelector('[data-enl-quote]');
     if (!box) return;
-    var held = document.activeElement && document.activeElement.getAttribute && document.activeElement.getAttribute('data-enl-act') === 'intro';
+    var on = document.activeElement;
+    var held = on && on.getAttribute && on.getAttribute('data-enl-act') === 'intro' ? on : null;
     box.innerHTML = quoteHtml();
-    if (held) focusPick();
+    if (held) focusPick(held.getAttribute('data-i'), held.getAttribute('data-id'));
   }
-  /** Drawing the box again takes the focus off the answer somebody just picked. */
-  function focusPick() {
-    var pick = document.querySelector('.enl-intro [aria-pressed="true"]');
+  /** Drawing the box again takes the focus off the answer somebody was on. It goes back to that same one. */
+  function focusPick(i, id) {
+    var pick = document.querySelector('.enl-intro [data-i="' + i + '"][data-id="' + id + '"]');
     if (pick) pick.focus({ preventScroll: true });
   }
 
@@ -272,7 +277,7 @@
     if (d.trialOn) return '<div class="en-done"><div class="en-done-mark">✓</div><div><strong>' + esc(d.name) + ' has a trial on ' + esc(day(d.trialOn)) + '.</strong></div></div>' + '<div class="en-actions">' + button('close', 'Done', 'primary') + '</div>';
     return '<div class="en-done"><div class="en-done-mark">✓</div><div>' + d.members.map(function (m) {
       return '<strong>' + esc(m.name) + ' is enrolled.</strong><span class="en-note">' + esc(m.planName + ', ' + money(m.amountCents) + (m.pays ? ' ' + m.pays : '')) + '</span>';
-    }).join('') + '</div></div>' + d.members.map(function (m, i) { return introDone(d, m, i); }).join('') +
+    }).join('') + '</div></div>' + d.members.map(function (m, i) { return introDone(d, m, i); }).join('') + togetherHtml(d) +
       (d.existingFamily ? '<p>Added to the family already on file. The contact details on file were kept.</p>' : '') +
       (d.members.every(function (m) { return m.amountCents === 0; }) ? '<p>Nothing to pay with this discount.</p>'
         : d.members.every(function (m) { return (m.dueCents == null ? m.amountCents : m.dueCents) === 0; }) ? '<p>Nothing is due ' + esc(day(d.firstPaymentOn)) + '.' + nextPayments(d) + '</p>'
@@ -284,18 +289,33 @@
       '<div class="en-actions">' + button('profile', 'Open the profile', 'primary') + button('again', 'Enroll another', 'ghost') + '</div>';
   }
 
+  function firstName(m) { return String(m.name).split(' ')[0]; }
+  function dueOf(m) { return m.dueCents == null ? m.amountCents : m.dueCents; }
+  /** The payment is due today, somebody at the desk has to take it, and this login can. */
+  function takeNow(d, m) {
+    return !!(ctx.takePayment && d.firstPaymentOn === ctx.today && m.introCredit && m.introCredit.creditCents && (m.introCredit.takenBy !== 'crm' || !d.autoBilling));
+  }
+  function payers(d) { return d.members.filter(function (m) { return dueOf(m) > 0; }); }
+  function together(d) { return payers(d).length > 1 && d.members.some(function (m) { return takeNow(d, m); }); }
+  /** One sale for brothers and sisters, for exactly what they owe together, so every one of them counts as paid. */
+  function togetherHtml(d) {
+    if (!together(d)) return '';
+    var cents = payers(d).reduce(function (sum, m) { return sum + dueOf(m); }, 0);
+    return '<div class="en-actions">' + button('register', 'Take ' + money(cents) + ' for ' + esc(payers(d).map(firstName).join(' and ')) + ' at the register', 'ghost') + '</div>';
+  }
+
   /** What the desk has to do about the intro credit, once the student is enrolled. */
   function introDone(d, m, i) {
     var intro = m.introCredit;
     if (!intro) return '';
     if (!intro.creditCents) return '<p>' + esc(m.name + '. ' + intro.words) + '</p>';
     var hand = intro.takenBy !== 'crm' || !d.autoBilling;
-    var first = String(m.name).split(' ')[0];
+    var first = firstName(m);
     return (intro.takenBy === 'crm'
       ? '<p><strong>' + esc(!m.dueCents ? 'Nothing to pay now for ' + first : hand ? 'Collect ' + money(m.dueCents) + ' for ' + first : 'First payment for ' + first + ': ' + money(m.dueCents)) + '</strong>. That is ' + money(m.amountCents) + ' less the ' + money(intro.creditCents - m.carryCents) + ' same-day intro credit' +
         (m.otherCreditCents ? ' and ' + money(m.otherCreditCents) + ' of other credit' : '') + '.' + (m.carryCents ? ' ' + money(m.carryCents) + ' is left for the next payment.' : '') + '</p>'
       : introWhere(first, m.amountCents, m.dueCents, m.carryCents, intro)) +
-      (hand && m.dueCents && ctx.takePayment && d.firstPaymentOn === ctx.today ? '<div class="en-actions">' + button('register', 'Take ' + money(m.dueCents) + ' at the register', 'ghost', ' data-i="' + i + '"') + '</div>' : '');
+      (m.dueCents && takeNow(d, m) && !together(d) ? '<div class="en-actions">' + button('register', 'Take ' + money(m.dueCents) + ' at the register', 'ghost', ' data-i="' + i + '"') + '</div>' : '');
   }
   function lessText(m) {
     return 'Same-day intro credit -' + money(m.introCredit.creditCents - m.carryCents) + (m.otherCreditCents ? '. Other credit -' + money(m.otherCreditCents) : '');
@@ -421,7 +441,7 @@
     if (act === 'student-add') { at.students.push({ lastName: at.students[0].lastName, planId: '' }); render(); return; }
     if (act === 'student-drop') { at.students.splice(Number(el.getAttribute('data-i')), 1); render(); askQuote(); return; }
     if (act === 'old-prices') { oldPrices(); return; }
-    if (act === 'intro') { at.students[Number(el.getAttribute('data-i'))].introOn = id; at.error = ''; render(); askQuote(true); focusPick(); return; }
+    if (act === 'intro') { at.students[Number(el.getAttribute('data-i'))].introOn = id; at.error = ''; render(); askQuote(true); focusPick(el.getAttribute('data-i'), id); return; }
     if (act === 'lead-clear') { at.leadId = ''; at.leadQuery = ''; at.hits = null; render(); askIntro(); return; }
     if (act === 'lead-pick') {
       pickLead(id);
@@ -498,8 +518,16 @@
     }
     if (act === 'again') { var kind = at.kind; at = blank(at.schoolId); at.kind = kind; loadSchool(); return; }
     if (act === 'register') {
-      var payer = at.done.members[Number(el.getAttribute('data-i'))];
       var school = at.schoolId;
+      var all = payers(at.done);
+      if (together(at.done)) {
+        var off = all.reduce(function (sum, m) { return sum + m.amountCents - dueOf(m); }, 0);
+        close();
+        ctx.takePayment(all[0].memberId, school, { cat: 'tuition', amount: (all.reduce(function (sum, m) { return sum + dueOf(m); }, 0) / 100).toFixed(2),
+          desc: 'First payments: ' + all.map(function (m) { return firstName(m) + ' ' + money(dueOf(m)); }).join(', ') + '. Same-day intro credit' + (all.some(function (m) { return m.otherCreditCents; }) ? ' and other credit' : '') + ' -' + money(off) + '.' });
+        return;
+      }
+      var payer = at.done.members[Number(el.getAttribute('data-i'))];
       close();
       ctx.takePayment(payer.memberId, school, { cat: 'tuition', amount: (payer.dueCents / 100).toFixed(2), desc: payer.planName + ' ' + money(payer.amountCents) + '. ' + lessText(payer) + '.' });
       return;

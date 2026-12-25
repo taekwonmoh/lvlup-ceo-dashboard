@@ -9,10 +9,13 @@
  * charges a card.
  */
 import { canSeeLocation, type Actor } from './auth.ts';
-import { applyImportedDiscount, dueDateOf, loadSchoolBilling, merchantAccountId, planBillingRun, scheduledCents } from './billing-plan.ts';
+import { matchDays } from './billing-gymdesk-check.ts';
+import { applyImportedDiscount, billsTogether, dueDateOf, loadPayments, loadSchoolBilling, merchantAccountId, planBillingRun, scheduledCents } from './billing-plan.ts';
+import { addDays } from './billing.ts';
 import { findCardPayload } from './card-guard.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { introByHand } from './intro-credit.ts';
 import type { Queryable } from './payment-link.ts';
 import { assertUuid, withTx, type SqlPool } from './query.ts';
 
@@ -47,10 +50,10 @@ const seesMoney = (actor: Actor) => (actor.access ? actor.access.revenue === tru
  * Who takes a bill due before the school's start date. GymDesk does, for a membership that
  * came from there. A membership made here is unknown to GymDesk, so only the desk can.
  */
-async function whoCollects(db: Queryable, row: Record<string, any>, dueOn: string | null): Promise<{ gymdeskCollects: boolean; deskCollects: boolean }> {
+async function whoCollects(db: Queryable, row: Record<string, any>, dueOn: string | null): Promise<{ gymdeskCollects: boolean; deskCollects: boolean; startOn: string | null }> {
   const school = (await loadSchoolBilling(db, chicagoToday())).get(merchantAccountId(String(row.location_id), row.merchant_location_id));
   const notHere = !school?.startOn || !school.gate.liveEnabled || (dueOn !== null && dueOn < school.startOn);
-  return { gymdeskCollects: notHere && row.source !== 'crm', deskCollects: notHere && row.source === 'crm' };
+  return { gymdeskCollects: notHere && row.source !== 'crm', deskCollects: notHere && row.source === 'crm', startOn: school?.startOn || null };
 }
 
 /** True when a payment taken at the desk already covers this bill, by the billing run's own matching. A credit is not a payment. */
@@ -59,6 +62,39 @@ async function paidAtDesk(db: Queryable, row: Record<string, any>, dueOn: string
   const today = chicagoToday();
   const { lines } = await planBillingRun(db, { on: dueOn > today ? dueOn : today, locationIds: [String(row.location_id)], scheduleIds: [String(row.id)] });
   return lines.some(line => line.dueOn === dueOn && line.action === 'settle' && line.reason !== 'account_credit');
+}
+
+/**
+ * The same-day intro credit staff take off this payment themselves, and whether the desk already
+ * took what is left. Brothers and sisters can be paid in one sale under one name. Null when there
+ * is none on this payment.
+ */
+async function byHand(db: Queryable, row: Record<string, any>, input: { dueOn: string | null; cents: number; startOn: string | null }): Promise<{ creditCents: number; dueCents: number; paid: boolean } | null> {
+  const { dueOn } = input;
+  if (!dueOn) return null;
+  // The bills of this family due on that day, the one being looked at first.
+  const bills = (await db.query(
+    `${SCHEDULE.replace('select ', `select f.family_id::text as family_id, array(select mm.member_id::text from membership_members mm where mm.membership_id = f.id) as member_ids, s.billing_cadence, `)}
+       join memberships f on f.id = s.membership_id
+      where f.family_id = (select family_id from memberships where id = $1) and s.schedule_status = 'active' and s.location_id = $2
+      order by s.membership_id = $1 desc, s.id`,
+    [row.membership_id, row.location_id],
+  )).rows.map(bill => ({ ...priceOf(bill), familyId: String(bill.family_id), membershipId: String(bill.membership_id), members: bill.member_ids as string[], cadence: bill.billing_cadence as string | null }))
+    .filter(bill => bill.dueOn === dueOn)
+    .map(bill => (bill.membershipId === String(row.membership_id) ? { ...bill, cents: input.cents } : bill));
+  const credits = await introByHand(db, { memberIds: bills.flatMap(bill => bill.members), dueOn, startOn: input.startOn });
+  const creditOf = (bill: typeof bills[number]) => Math.min(bill.cents, bill.members.reduce((sum, id) => sum + (credits.get(id)?.cents || 0), 0));
+  const need = (bill: typeof bills[number]) => bill.cents - creditOf(bill);
+  const [mine, ...others] = bills;
+  const creditCents = mine ? creditOf(mine) : 0;
+  if (!creditCents) return null;
+  const since = mine.members.map(id => credits.get(id)?.since || '').find(Boolean) || addDays(dueOn, -matchDays(mine.cadence));
+  const { ledger } = await loadPayments(db, { families: [mine.familyId], gymdeskIds: [], from: since, on: [dueOn, chicagoToday()].sort()[1] });
+  const taken = ledger.filter(payment => payment.locationId === row.location_id && (payment.periodOn ? payment.periodOn === dueOn : payment.on >= since));
+  const isFor = (payment: typeof taken[number], bill: typeof mine) => (payment.membershipId ? payment.membershipId === bill.membershipId : !payment.memberId || bill.members.includes(payment.memberId));
+  const paid = need(mine) > 0 && (taken.filter(payment => isFor(payment, mine)).reduce((sum, payment) => sum + payment.left, 0) >= need(mine)
+    || taken.some(payment => payment.left === payment.cents && billsTogether(payment.cents, [mine], others, need).some(set => set.some(bill => isFor(payment, bill)))));
+  return { creditCents, dueCents: need(mine), paid };
 }
 
 /** What this membership is billed next, from its billing schedule, or why that cannot be said. */
@@ -78,7 +114,9 @@ async function readBill(db: Queryable, actor: Actor, membershipId: string) {
     `select new_amount_cents, new_due_on::text as new_due_on, skip from scheduled_payment_overrides where membership_id = $1 and due_on = $2::date and undone_at is null`,
     [membershipId, dueOn],
   )).rows[0] : undefined;
-  const who = await whoCollects(db, rows[0], dueOn);
+  const { startOn, ...who } = await whoCollects(db, rows[0], dueOn);
+  const priced = once?.skip === true ? 0 : once?.new_amount_cents == null ? cents : Number(once.new_amount_cents);
+  const intro = who.deskCollects ? await byHand(db, rows[0], { dueOn, cents: priced, startOn }) : null;
   return {
     amountCents: cents,
     nextBillOn: dueOn,
@@ -88,7 +126,9 @@ async function readBill(db: Queryable, actor: Actor, membershipId: string) {
     scheduleId: String(rows[0].id),
     canChangePrice: seesMoney(actor),
     ...who,
-    paidAtDesk: who.deskCollects && await paidAtDesk(db, rows[0], dueOn),
+    /** The same-day intro credit staff take off this payment themselves. It is not in the ledger. */
+    introCredit: intro ? { creditCents: intro.creditCents, dueCents: intro.dueCents } : null,
+    paidAtDesk: who.deskCollects && (intro?.paid || await paidAtDesk(db, rows[0], dueOn)),
     /** Somebody changed only the next payment. */
     onlyNext: once ? { skip: once.skip === true, amountCents: once.new_amount_cents == null ? null : Number(once.new_amount_cents), dueOn: asDay(once.new_due_on) } : null,
   };
