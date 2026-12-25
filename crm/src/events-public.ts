@@ -466,6 +466,7 @@ export async function handleEventsPublic(input: {
   actor: { role?: string; memberId?: string | null } | null;
   pool: SqlPool;
   env?: PublicBookingEnv;
+  clientIp?: string;
 }): Promise<{ status: number; body: unknown } | null> {
   const { method, parts, search, body, actor, pool, env } = input;
   if (parts[0] !== 'v1' || parts[1] !== 'public' || parts[2] !== 'events' || parts.length < 4) return null;
@@ -514,7 +515,7 @@ export async function handleEventsPublic(input: {
     if (preview.quote.totalCents > 0) {
       throw new CrmError(409, 'call_school', `This event is ${priceLabel(preview.quote.totalCents)}. Call the school to sign up and pay. Nothing was booked.`);
     }
-    await assertPublicWriteLimits(pool, (env || {}) as PublicGuardEnv, { endpoint: 'event', email: preview.guestEmail, target: event.id, perTarget: 60 });
+    await assertPublicWriteLimits(pool, (env || {}) as PublicGuardEnv, { endpoint: 'event', ip: input.clientIp, email: preview.guestEmail, target: event.id, perTarget: 60 });
     const registration = await persistPublicBooking(pool, event, preview, body);
     return { status: 201, body: { booking: registration, persisted: true, charges: false } };
   }

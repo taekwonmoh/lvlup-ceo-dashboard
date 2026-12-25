@@ -19,10 +19,11 @@ import { assertFinance, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { addDays } from './billing.ts';
 import { paymentsUsed, planFamily } from './billing-family.ts';
+import { markPaidTwiceSeen, paidTwice } from './billing-gymdesk-check.ts';
 import { answerBill, closeBill } from './billing-items.ts';
 import { liveGatesOpen, nextRun } from './billing-next-run.ts';
 import {
-  dueDateOf, loadBillingConfig, loadSchoolBilling, merchantAccountId, NOT_BILLED_HERE, planBillingRun, recurringInvoiceNumber,
+  dueDateOf, loadBillingConfig, loadSchoolBilling, merchantAccountId, NOT_BILLED_HERE, planBillingRun, recurringInvoiceNumber, replacesSql,
   type PlanLine,
 } from './billing-plan.ts';
 import { billingPreflight } from './billing-preflight.ts';
@@ -39,6 +40,7 @@ import {
 } from './daily-recurring-billing.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { dueMembershipChanges } from './membership-finish.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -114,6 +116,14 @@ function cleanNote(value: unknown): string {
   return note.slice(0, 300);
 }
 
+/** The bill was held because GymDesk also took a payment for an earlier month. The person has answered it, so that payment stops holding the next one. */
+async function sawPaidTwice(db: Sql, line: PlanLine | undefined, on: string): Promise<void> {
+  if (line?.reason !== 'gymdesk_also_paid') return;
+  const refs = new Set(line.openPayments.map(payment => payment.ref));
+  const found = await paidTwice(db as unknown as SqlPool, { locationIds: [line.locationId], on });
+  await markPaidTwiceSeen(db, found.filter(row => refs.has(row.gymdeskRef)));
+}
+
 const chargeMessage: Record<string, string> = {
   charged: 'The payment went through.',
   declined: 'The payment was declined. Nothing was charged.',
@@ -145,6 +155,7 @@ async function chargeNow(pool: SqlPool, env: RecurringBillingEnv, deps: DailyRun
   const runId = await startRun(pool, { on, mode: 'live', triggeredBy: 'manual', actorEmail: actor.email, locationIds: [input.locationId] });
   const result = await chargeLine({ pool, env, deps, runId, on, now, config }, { ...line, action: 'charge', reason: null });
   await finishRun(pool, runId, [result], []);
+  if (result.status === 'charged' || result.status === 'unconfirmed') await sawPaidTwice(pool, line, on);
   await audit(pool, actor, 'bill_charged_by_staff', { type: 'billing_schedule', id: line.scheduleId, locationId: line.locationId }, {
     dueOn: line.dueOn, totalCents: line.totalCents, why: line.reason, status: result.status,
   });
@@ -197,12 +208,13 @@ async function resolveItem(pool: SqlPool, env: RecurringBillingEnv, deps: DailyR
   } else if (action === 'paid_elsewhere' || action === 'waive') {
     if (item.status === 'unconfirmed') throw new CrmError(409, 'answer_first', 'First say whether the charge went through in Authorize.net.');
     if (!note) throw new CrmError(400, 'note_required', 'Add a short note about why.');
-    const line = action === 'waive' ? undefined
-      : (await planFamily(pool, { scheduleId: item.scheduleId, on: chicagoToday(now) })).lines.find(found => found.itemId === item.id);
+    const on = chicagoToday(now);
+    const line = (await planFamily(pool, { scheduleId: item.scheduleId, on })).lines.find(found => found.itemId === item.id);
     const settledWith = action === 'waive' ? [] : paymentsUsed(line, body.payment);
     await withTx(pool, async client => {
       const closed = await closeBill(client, { itemId: item.id, status: action === 'waive' ? 'waived' : 'settled', by: String(actor.email || ''), note, settledWith });
       if (!closed) throw new CrmError(409, 'already_closed', 'This bill is already closed.');
+      await sawPaidTwice(client, line, on);
       await closeRescueForBill(client, { itemId: item.id, locationId: item.locationId, invoiceNumber: recurringInvoiceNumber(item.scheduleId, item.dueOn) }, note);
     });
   } else {
@@ -245,18 +257,42 @@ async function decideSchedule(pool: SqlPool, env: RecurringBillingEnv, deps: Dai
         `update imported_billing_schedules s set schedule_status = 'cancelled', crm_date_owned = true
           where s.id = $1 and s.schedule_status = 'active'
             and exists (select 1 from (select o.id from imported_billing_schedules o
-                                        where o.membership_id = s.membership_id and o.id <> s.id and o.schedule_status = 'active' for update) other)`,
+                                        where ((o.membership_id = s.membership_id and o.id <> s.id) or ${replacesSql('s', 'o')}) and o.schedule_status = 'active' for update) other)
+          returning s.membership_id`,
         [schedule.id],
       );
       if (!stopped.rowCount) throw new CrmError(409, 'only_schedule', 'This is the member\'s only billing schedule. To stop it, cancel or hold the membership.');
+      // The plan the other one replaced. A membership with nothing left to bill would be listed as one nobody bills.
+      await client.query(
+        `update memberships ms set status = 'superseded', next_bill_on = null
+          where ms.id = $1 and ms.biller = 'gymdesk' and ms.status in ('active', 'past_due', 'pending_cancel', 'hold')
+            and not exists (select 1 from imported_billing_schedules o where o.membership_id = ms.id and o.schedule_status in ('active', 'paused'))`,
+        [stopped.rows[0].membership_id],
+      );
       await audit(client, actor, 'billing_duplicate_stopped', entity, { note });
     });
     return { status: 'stopped', nextBillOn: null };
   }
+  if (action === 'keep_both') {
+    if (!note) throw new CrmError(400, 'note_required', 'Add a short note about why.');
+    await withTx(pool, async client => {
+      // As if GymDesk had listed the two side by side today.
+      const kept = await client.query(
+        `update imported_billing_schedules x set gymdesk_seen_at = now()
+           from imported_billing_schedules s, imported_billing_schedules o
+          where s.id = $1 and s.schedule_status = 'active' and o.schedule_status = 'active' and ${replacesSql('s', 'o')} and x.id in (s.id, o.id)
+          returning x.id`,
+        [schedule.id],
+      );
+      if (!kept.rowCount) throw new CrmError(409, 'only_schedule', 'This student has no other plan that this one could have replaced.');
+      await audit(client, actor, 'billing_both_plans_kept', entity, { note });
+    });
+    return { status: 'kept', nextBillOn: dueOn };
+  }
   if (action !== 'paid' && action !== 'waive') throw new CrmError(400, 'bad_action', 'Choose what to do with this bill.');
   if (!note) throw new CrmError(400, 'note_required', 'Add a short note about why.');
   const plan = await planFamily(pool, { scheduleId: schedule.id, on: today });
-  const line = plan.lines.find(row => row.kind === 'due' && row.scheduleId === schedule.id && row.membershipId && row.nextOn && row.reason !== 'two_schedules');
+  const line = plan.lines.find(row => row.kind === 'due' && row.scheduleId === schedule.id && row.membershipId && row.nextOn && row.reason !== 'two_schedules' && row.reason !== 'plan_replaced');
   if (!line) throw new CrmError(409, 'not_due', 'No bill is due for this member.');
   if (NOT_BILLED_HERE.has(line.blockedBy)) throw new CrmError(409, line.blockedBy!, `${REASON_TEXT[line.blockedBy!]} Nothing was changed.`);
   const status = action === 'waive' ? 'waived' : 'settled';
@@ -268,6 +304,7 @@ async function decideSchedule(pool: SqlPool, env: RecurringBillingEnv, deps: Dai
     await client.query(`update recurring_billing_items set resolved_by = $2, resolved_at = now(), resolution_note = $3 where id = $1`, [itemId, actor.email, note]);
     await saveLedger(client, line, { status, amountCents: line.tuitionCents });
     await setBillDate(client, { scheduleId: schedule.id, to: line.nextOn!, billedThrough: line.dueOn });
+    await sawPaidTwice(client, line, today);
     await audit(client, actor, `bill_${action}`, entity, { dueOn: line.dueOn, tuitionCents: line.tuitionCents, note });
   });
   await finishRun(pool, runId, [], []);
@@ -277,7 +314,7 @@ async function decideSchedule(pool: SqlPool, env: RecurringBillingEnv, deps: Dai
 export function isBillingActionPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'admin' || parts[2] !== 'billing') return false;
   if (parts.length === 4) {
-    return (method === 'GET' && ['preview', 'attention', 'preflight', 'config', 'first-run'].includes(parts[3])) || (method === 'PATCH' && parts[3] === 'config');
+    return (method === 'GET' && ['preview', 'attention', 'preflight', 'config', 'first-run', 'membership-changes'].includes(parts[3])) || (method === 'PATCH' && parts[3] === 'config');
   }
   return parts.length === 6 && method === 'POST'
     && ((parts[3] === 'items' && (parts[5] === 'retry' || parts[5] === 'resolve')) || (parts[3] === 'schedules' && (parts[5] === 'decide' || parts[5] === 'price')));
@@ -303,6 +340,7 @@ export async function handleBillingActions(ctx: {
     if (parts[3] === 'preview') return { status: 200, body: await preview(pool, env, actor, ctx.search, now) };
     if (parts[3] === 'attention') return { status: 200, body: await billsWaiting(pool, env, schoolsFor(actor, ctx.search.get('location')), today) };
     if (parts[3] === 'config' && ctx.method === 'GET') return { status: 200, body: await billingConfigView(pool, env, actor, now) };
+    if (parts[3] === 'membership-changes') return { status: 200, body: { changes: (await dueMembershipChanges(pool, today)).filter(row => canSeeLocation(actor, row.locationId)) } };
     if (parts[3] === 'first-run') return { status: 200, body: await firstRunPreview(pool, actor, ctx.search, now) };
     if (parts[3] === 'preflight') {
       return { status: 200, body: { checks: await billingPreflight(pool, { locationIds: schoolsFor(actor, ctx.search.get('location')), today }) } };

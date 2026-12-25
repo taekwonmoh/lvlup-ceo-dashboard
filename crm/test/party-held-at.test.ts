@@ -83,6 +83,7 @@ function memoryPartyDb() {
 
   const query = async (sql: string, params: unknown[] = []) => {
     const text = String(sql);
+    if (/public_rate_events/.test(text) || /^(begin|commit|rollback)$/i.test(text)) return { rows: [], rowCount: 0 };
     if (/update party_slots s/.test(text) && /held_at = null/.test(text)) {
       const cutoff = Date.now() - 15 * 60 * 1000;
       for (const slot of slots) {

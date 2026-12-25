@@ -2,8 +2,8 @@
  * Public enrollment reads for the join pages.
  *
  * The join page (preview/join.html) lists a school's membership options so a post-trial
- * prospect can pick one and enroll. This exposes the SAME plan catalog the signed-in
- * conversion flow reads (conversion-enroll.listPlans), with no auth, scoped to one school.
+ * prospect can pick one and enroll. No auth, one school, and only the plans an owner marked
+ * for the website in Settings (PUBLIC_PLAN).
  *
  *   GET /v1/public/enroll/plans?school=waunakee → { plans, terms, paymentMethods, ... }
  *
@@ -14,7 +14,7 @@ import { CrmError } from './errors.ts';
 import type { Sql, SqlPool } from './query.ts';
 import { isLocationId } from './automations.ts';
 import { findCardPayload } from './card-guard.ts';
-import { listPlans, PREPAID_12MO_DISCOUNT_BPS } from './conversion-enroll.ts';
+import { listPlans, PREPAID_12MO_DISCOUNT_BPS, PUBLIC_PLAN } from './conversion-enroll.ts';
 import { nameParts, saveEnrollmentRequest } from './enroll-household.ts';
 import { normalizeDeliveryAddress } from './parked-access.ts';
 import { assertRateLimit, assertCaptcha, assertPublicWriteLimits, type PublicGuardEnv } from './public-guard.ts';
@@ -45,9 +45,8 @@ export async function handlePublicEnrollPlans(input: {
 }): Promise<{ status: number; body: unknown }> {
   const school = String(input.search.get('school') || input.search.get('locationId') || input.search.get('location') || '').trim();
   if (!isLocationId(school)) throw new CrmError(400, 'bad_location', 'Please choose a school.');
-  // Reuse the signed-in conversion catalog read, scoped to this one school. It already
-  // returns only active plans + the term and payment-method options; charged:false below.
-  const result = await listPlans(input.pool, { locationId: school });
+  // The signed-in catalog read, for this one school and only the plans an owner put on the website.
+  const result = await listPlans(input.pool, { locationId: school, publicOnly: true });
   const body = (result.body && typeof result.body === 'object') ? result.body as Record<string, unknown> : {};
   return { status: result.status, body: { ...body, school, charged: false as const } };
 }
@@ -83,7 +82,7 @@ export function enrollQuote(plan: PlanRow, term: string) {
 
 async function loadActivePlan(pool: Sql, school: string, planId: string): Promise<PlanRow> {
   const row = (await pool.query(
-    `select id, name, program, amount_cents, interval from plans where id = $1 and location_id = $2 and active = true`,
+    `select p.id, p.name, p.program, p.amount_cents, p.interval from plans p where p.id::text = $1 and p.location_id = $2 and ${PUBLIC_PLAN}`,
     [planId, school],
   )).rows[0] as PlanRow | undefined;
   if (!row) throw new CrmError(404, 'plan_not_found', 'That membership is not available at this school.');
@@ -127,7 +126,7 @@ export async function handlePublicEnroll(input: {
   const child = nameParts(str(input.body.childName, 160));
   if (!guardian.first) throw new CrmError(400, 'bad_guardian', 'Please enter your name.');
   if (!child.first) throw new CrmError(400, 'bad_student', 'Please enter the student’s name.');
-  await assertPublicWriteLimits(input.pool, input.env, { endpoint: 'enroll_request', email, target: school, perTarget: 60 });
+  await assertPublicWriteLimits(input.pool, input.env, { endpoint: 'enroll_request', ip, email, target: school, perTarget: 60 });
   await saveEnrollmentRequest(db, {
     locationId: school, planId, term, leadId: null,
     guardian: { ...guardian, email, phone: normalizeDeliveryAddress(input.body.phone) },

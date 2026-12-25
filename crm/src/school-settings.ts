@@ -443,6 +443,7 @@ const PLAN_CHECKS: Record<string, Check> = {
   name: text('Name', 120),
   priceCents: whole('Price', 0, 1_000_000),
   active: flag('For sale'),
+  publicSale: flag('On the website'),
 };
 const NEW_PLAN_CHECKS: Record<string, Check> = {
   ...PLAN_CHECKS,
@@ -451,7 +452,7 @@ const NEW_PLAN_CHECKS: Record<string, Check> = {
 };
 
 const PLAN_SELECT = `
-  select p.id, p.name, p.program::text as program, p.amount_cents, p.interval::text as interval, p.active,
+  select p.id, p.name, p.program::text as program, p.amount_cents, p.interval::text as interval, p.active, p.public_sale,
          p.billing_term,
          (select count(*)::int from memberships ms where ms.plan_id = p.id and ms.status in ('active', 'hold')) as members,
          exists (select 1 from memberships ms where ms.plan_id = p.id) as used
@@ -462,6 +463,7 @@ function planValues(row: Record<string, any>): Values {
     name: row.name,
     priceCents: Number(row.amount_cents),
     active: row.active !== false,
+    publicSale: row.public_sale === true,
   };
 }
 
@@ -495,9 +497,9 @@ async function createPlan(pool: SqlPool, actor: Actor | null, locationId: string
   const row = await withTx(pool, async db => {
     await lockSchool(db, locationId);
     const made = await db.query(
-      `insert into plans (location_id, name, program, amount_cents, interval, active)
-       values ($1, $2, $3::program_code, $4, $5::plan_interval, $6) returning id`,
-      [locationId, plan.name, plan.program, plan.priceCents, plan.interval ?? 'monthly', plan.active ?? true],
+      `insert into plans (location_id, name, program, amount_cents, interval, active, public_sale)
+       values ($1, $2, $3::program_code, $4, $5::plan_interval, $6, $7) returning id`,
+      [locationId, plan.name, plan.program, plan.priceCents, plan.interval ?? 'monthly', plan.active ?? true, plan.publicSale ?? false],
     );
     const saved = await onePlan(db, locationId, String(made.rows[0].id));
     await recordSettingsChange(db, { locationId, section: 'plans', subject: String(plan.name), before: {}, after: planValues(saved), by: staff.email });
@@ -544,14 +546,14 @@ async function savePlan(
       id = String(copy.rows[0].id);
       await db.query(`insert into plan_program_access (plan_id, program, all_sessions) select $2, program, all_sessions from plan_program_access where plan_id = $1`, [planId, id]);
       await db.query(`update form_plan_options set plan_id = $2 where plan_id = $1`, [planId, id]);
-      await db.query(`update plans set active = false where id = $1`, [planId]);
+      await db.query(`update plans set active = false, public_sale = false where id = $1`, [planId]);
     }
     await db.query(
       `update plans
-          set name = $2, amount_cents = $3, active = $4,
+          set name = $2, amount_cents = $3, active = $4, public_sale = $6,
               prepaid_amount_cents = case when billing_term = 'prepaid_12mo' then $5::int else prepaid_amount_cents end
         where id = $1`,
-      [id, next.name, next.priceCents, next.active, prepaidTwelveMonthCents(next.priceCents as number)],
+      [id, next.name, next.priceCents, next.active, prepaidTwelveMonthCents(next.priceCents as number), next.publicSale],
     );
     await recordSettingsChange(db, { locationId, section: 'plans', subject: String(before.name), before, after: next, by: staff.email });
     return { plan: planView(await onePlan(db, locationId, id)), keptMembers: split ? Number(row.members) : 0 };

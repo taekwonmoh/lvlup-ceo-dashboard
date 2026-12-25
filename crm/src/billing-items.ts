@@ -39,7 +39,7 @@ export async function closeBill(db: Sql, input: { itemId: string; status: 'settl
   const row = (await db.query(
     `update recurring_billing_items
         set status = $2, live_claim = false, needs_staff = false, retry_on = null, resolved_by = $3, resolved_at = now(), resolution_note = $4,
-            settled_with = $5::jsonb, updated_at = now()
+            settled_with = settled_with || $5::jsonb, updated_at = now()
       where id = $1 and (status in ('declined', 'error') or (status = 'skipped' and needs_staff))
       returning membership_id, location_id, bill_date::text as bill_date, total_cents`,
     [input.itemId, input.status, input.by, input.note.slice(0, 300), JSON.stringify(input.settledWith || [])],
@@ -74,7 +74,7 @@ export async function answerBill(db: Sql, input: { itemId: string; transactionId
 }
 
 /**
- * The bank took the money back, or Authorize.net stopped the charge, so the month is still
+ * The bank took the money back for a bill the daily run charged, so the month is still
  * owed. A person collects it: another try by itself could cost the family another bank fee.
  */
 export async function reopenReturnedBill(db: Sql, transactionId: string): Promise<boolean> {
@@ -90,4 +90,58 @@ export async function reopenReturnedBill(db: Sql, transactionId: string): Promis
     [row.membership_id, row.bill_date],
   );
   return true;
+}
+
+/**
+ * The same for bills a register, one-off, or plan payment had settled. Only what the payment
+ * no longer covers is owed again: `backCents` is the tuition that went back, and a payment
+ * can have paid several bills. Call it after the money back is saved. Answers how many
+ * bills are open again.
+ */
+export async function reopenSettledBills(db: Sql, input: { paymentRef: string; kinds: string[]; backCents: number }): Promise<number> {
+  const part = JSON.stringify([{ source: 'ledger', ref: input.paymentRef }]);
+  const bills = (await db.query(
+    `select id::text as id, membership_id, bill_date::text as bill_date, settled_with from recurring_billing_items
+      where settled_with @> $1::jsonb and status = 'settled' order by bill_date desc, id for update`,
+    [part],
+  )).rows;
+  if (!bills.length) return 0;
+  const left = Number((await db.query(
+    `select coalesce(sum(amount_cents), 0)::int as cents from manual_payments
+      where (payment_ref = $1::uuid or refund_of = $1::uuid) and status = 'paid' and kind = any($2::text[])`,
+    [input.paymentRef, input.kinds],
+  )).rows[0].cents);
+  type Part = { source: string; ref: string; cents: number };
+  const mine = (row: Part) => row.source === 'ledger' && row.ref === input.paymentRef;
+  const used = bills.reduce((sum, bill) => sum + (bill.settled_with as Part[]).filter(mine).reduce((n, row) => n + Number(row.cents), 0), 0);
+  let short = Math.min(used - Math.max(0, left), input.backCents);
+  let opened = 0;
+  // The newest month first: the payment paid the older ones before it.
+  for (const bill of bills) {
+    if (short <= 0) break;
+    let owed = 0;
+    const parts = (bill.settled_with as Part[]).map(row => {
+      const take = mine(row) ? Math.min(Number(row.cents), short) : 0;
+      short -= take;
+      owed += take;
+      return { ...row, cents: Number(row.cents) - take };
+    }).filter(row => row.cents > 0);
+    if (!owed) continue;
+    // What another payment covered stays on the bill, so it is not used twice.
+    await db.query(
+      `update recurring_billing_items
+          set status = 'declined', live_claim = false, needs_staff = true, retry_on = null, reason = 'payment_returned', settled_with = $2::jsonb,
+              amount_cents = $3, fee_cents = 0, total_cents = $3, updated_at = now()
+        where id = $1`,
+      [bill.id, JSON.stringify(parts), owed],
+    );
+    await db.query(
+      `update billing_charge_ledger set status = 'failed', needs_staff = true, retry_on = null, failure_reason = 'payment_returned',
+              amount_cents = $3, fee_cents = 0, updated_at = now()
+        where membership_id = $1 and period_on = $2::date and status = 'settled'`,
+      [bill.membership_id, bill.bill_date, owed],
+    );
+    opened += 1;
+  }
+  return opened;
 }

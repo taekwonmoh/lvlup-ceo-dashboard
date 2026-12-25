@@ -6,7 +6,8 @@
  * Sends stay off unless outbound is live. Live Authorize.net is refused.
  */
 import { CrmError } from './errors.ts';
-import type { Sql, SqlPool } from './query.ts';
+import { assertPublicWriteLimits, type PublicGuardEnv } from './public-guard.ts';
+import { withTx, type Sql, type SqlPool } from './query.ts';
 import {
   addPartyTip,
   assignPartyStaff,
@@ -35,6 +36,11 @@ import {
 } from './party-flow.ts';
 
 type Queryable = Sql | SqlPool;
+
+/** Party times one email can hold at once before paying. */
+const OPEN_HOLDS = 2;
+
+const inTx = <T>(db: Queryable, fn: (client: Sql) => Promise<T>): Promise<T> => 'connect' in db ? withTx(db as SqlPool, fn) : fn(db as Sql);
 
 async function q(db: Queryable, sql: string, params: unknown[] = []) {
   return db.query(sql, params);
@@ -68,9 +74,20 @@ function staffOnly(actor?: { role?: string } | null) {
   }
 }
 
+/** One statement, so a hold is canceled and its time opens together or not at all. */
 export async function expireHeldSlots(db: Queryable) {
   await q(db,
-    `update party_slots s
+    `with lapsed as (
+       update party_bookings b
+          set status = 'canceled', flow_state = 'canceled', held_at = null,
+              flow_json = b.flow_json || jsonb_build_object('state', 'canceled', 'heldAt', '')
+        where b.flow_json is not null
+          and b.payment_status = 'unpaid'
+          and coalesce(b.flow_state, 'booked') = 'booked'
+          and b.status not in ('cancelled', 'canceled')
+          and (b.held_at is null or b.held_at < now() - interval '15 minutes')
+     )
+     update party_slots s
         set status = 'open', held_at = null
       where s.status = 'held'
         and (
@@ -151,8 +168,14 @@ export async function loadPartyStore(db: Queryable, locationId = ''): Promise<Pa
   return store;
 }
 
-async function persistExpired(db: Queryable, store: PartyStore) {
+type SlotState = Pick<FlowSlot, 'status' | 'heldAt'>;
+const slotStates = (store: PartyStore) => new Map<string, SlotState>(store.slots.map(slot => [slot.id, { status: slot.status, heldAt: slot.heldAt }]));
+
+/** Only the times this request changed. Writing the rest back would undo a hold somebody else just made. */
+async function persistSlots(db: Queryable, store: PartyStore, before: Map<string, SlotState>) {
   for (const slot of store.slots) {
+    const was = before.get(slot.id);
+    if (was && was.status === slot.status && was.heldAt === slot.heldAt) continue;
     await q(db, `update party_slots set status = $2, held_at = $3 where id = $1`, [slot.id, slot.status, toIsoTimestamp(slot.heldAt) || null]);
   }
 }
@@ -167,7 +190,7 @@ async function persist(db: Queryable, store: PartyStore, booking: FlowBooking) {
             child_name = $5, child_age = $6, host_email = $7, public_url = $8, short_url = $9,
             short_alias = $10, short_status = $11, sandbox_txn_id = $12, slug = $13,
             assigned_staff_name = $14, details_complete = $15, host_phone = $16, held_at = $17,
-            refund_status = $18, refund_txn_id = $19, status = $20
+            refund_status = $18, refund_txn_id = $19, status = $20, slot_id = $21
       where booking_key = $1`,
     [
       booking.bookingKey, JSON.stringify(booking), persistedFlowState(booking.state),
@@ -176,7 +199,7 @@ async function persist(db: Queryable, store: PartyStore, booking: FlowBooking) {
       booking.publicUrl || null, booking.shortUrl, booking.shortAlias || null, booking.shortStatus || null,
       booking.sandboxTxnId || null, booking.slug || null, booking.assignedStaffName, Boolean(booking.childFirst),
       booking.hostPhone || '', toIsoTimestamp(booking.heldAt) || null, booking.refundStatus || '', booking.refundTxnId || null,
-      booking.state === 'canceled' ? 'canceled' : 'booked',
+      booking.state === 'canceled' ? 'canceled' : 'booked', booking.slotId,
     ]);
   await persistChanges(db, store);
 }
@@ -255,6 +278,7 @@ export async function handlePartyFlowHttp(input: {
   env: PartyFlowEnv;
   pool: Queryable;
   actor?: { role?: string } | null;
+  clientIp?: string;
 }): Promise<{ status: number; body: unknown; text?: string; contentType?: string } | null> {
   const { method, parts, body, search, env, pool } = input;
   const secret = env.CRM_TOKEN_SECRET || '';
@@ -270,7 +294,6 @@ export async function handlePartyFlowHttp(input: {
   if (isRoster || (method === 'GET' && parts[1] === 'parties' && parts[2] === 'waivers')) {
     staffOnly(input.actor);
     const store = await loadPartyStore(pool, search.get('locationId') || '');
-    await persistExpired(pool, store);
     const roster = await rosterFromDb(pool, store, search.get('locationId') || '', search.get('date') || '');
     if (parts[2] === 'waivers' || parts[3] === 'sheet') {
       return { status: 200, body: parts[2] === 'waivers' ? roster : null, text: parts[3] === 'sheet' || parts[2] === 'waivers' ? printableHeadcount(roster) : undefined, contentType: 'text/plain; charset=utf-8' };
@@ -297,37 +320,47 @@ export async function handlePartyFlowHttp(input: {
       return { status: 200, body: { refundStatus: refund.refundStatus, refundTxnId: refund.refundTxnId, charged: false, sent: false } };
     }
     if (parts[2] === 'change-requests' && (parts[4] === 'approve' || parts[4] === 'deny')) {
+      const before = slotStates(store);
       const change = await decidePartyChange(store, env, parts[3], parts[4] === 'approve' ? 'approved' : 'denied');
       const booking = store.bookings.find(row => row.id === change.bookingId);
       if (booking) await persist(pool, store, booking);
       else await persistChanges(pool, store);
-      await persistExpired(pool, store);
+      await persistSlots(pool, store, before);
       return { status: 200, body: { change, charged: false, sent: false } };
     }
   }
 
   if (isHold) {
     const locationId = String(body.locationId || '');
+    const email = String(body.hostEmail || '').trim().toLowerCase();
+    await assertPublicWriteLimits(pool as Sql, env as PublicGuardEnv, { endpoint: 'party_hold', ip: input.clientIp, perIp: 6, email, target: 'all', perTarget: 60 });
     const store = await loadPartyStore(pool, locationId);
-    await persistExpired(pool, store);
+    if (store.bookings.filter(row => row.heldAt && row.state === 'booked' && row.hostEmail === email).length >= OPEN_HOLDS) {
+      throw new CrmError(409, 'too_many_holds', 'You are already holding two party times. Finish one, or wait 15 minutes.');
+    }
     const booking = holdPartySlot(store, {
       slotId: String(body.slotId || ''),
       hostName: String(body.hostName || ''),
       hostEmail: String(body.hostEmail || ''),
       hostPhone: String(body.hostPhone || body.phone || ''),
     });
-    await q(pool,
-      `insert into party_bookings
+    await inTx(pool, async db => {
+      await q(db,
+        `insert into party_bookings
          (slot_id, location_id, host_name, host_email, child_name, child_age, guest_count, status, payment_status, access_key_hash, booking_key, flow_state, flow_json, charged, host_phone, held_at)
        values ($1, $2, $3, $4, '', '', 1, 'booked', 'unpaid', $5, $6, 'booked', $7::jsonb, false, $8, now())
        returning id`,
-      [booking.slotId, booking.locationId, booking.hostFirst + ' ' + booking.hostLast, booking.hostEmail, booking.bookingKey, booking.bookingKey, JSON.stringify(booking), booking.hostPhone]);
-    await q(pool, `update party_slots set status = 'held', held_at = now() where id = $1 and status = 'open'`, [booking.slotId]);
+        [booking.slotId, booking.locationId, booking.hostFirst + ' ' + booking.hostLast, booking.hostEmail, booking.bookingKey, booking.bookingKey, JSON.stringify(booking), booking.hostPhone]);
+      const held = await q(db, `update party_slots set status = 'held', held_at = now() where id = $1 and status = 'open'`, [booking.slotId]);
+      if (!held.rowCount) throw new CrmError(409, 'slot_taken', 'That party time was just taken.');
+    }).catch(err => {
+      if ((err as { code?: string }).code === '23505') throw new CrmError(409, 'slot_taken', 'That party time was just taken.');
+      throw err;
+    });
     return { status: 201, body: { bookingKey: booking.bookingKey, state: 'booked', holdMinutes: 15, charged: false, sent: false } };
   }
 
   const store = await loadPartyStore(pool, '');
-  await persistExpired(pool, store);
   if (isDetails) {
     const booking = savePartyDetails(store, parts[4], body);
     await persist(pool, store, booking);

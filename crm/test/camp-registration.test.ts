@@ -146,6 +146,7 @@ function makePool(): { pool: SqlPool; state: MockState } {
       return { rows, rowCount: rows.length };
     }
 
+    if (sql.includes('public_rate_events') || /^(begin|commit|rollback)$/.test(sql)) return { rows: [], rowCount: 0 };
     throw new Error('unexpected SQL: ' + sql);
   };
 

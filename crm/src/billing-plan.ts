@@ -14,10 +14,11 @@ import { processingFeeCents } from './billing-wave2.ts';
 import { schoolBlockReason, schoolChargeAllowed, type SchoolGate } from './charge-ledger.ts';
 import { asDay } from './dates.ts';
 import { parseRetryDays } from './dunning-config.ts';
+import { GYMDESK_PAID, gymdeskTuitionSql, matchDays, paidTwice } from './billing-gymdesk-check.ts';
 import { inclusiveDays } from './hold-proration.ts';
 import { classifyPaymentMethod } from './import-job.ts';
 import { chosenDefault, linkDefaultSql, pickPaymentWithFallback, type Queryable } from './payment-link.ts';
-import { importedInLedgerSql, splitCents } from './payments-ledger.ts';
+import { importedCentsSql, importedInLedgerSql, splitCents, TUITION_KINDS } from './payments-ledger.ts';
 import { loadMerchantFee, savedMethodLabel } from './pos-method.ts';
 import { netTuitionCents } from './shadow-billing.ts';
 
@@ -137,15 +138,17 @@ export type RecurringConfig = {
   maxDaysLate: number;
   retryDays: number[];
   declineNotices: boolean;
+  /** The morning job ends holds and cancellations whose day came. */
+  finishMemberships: boolean;
 };
 
-const CONFIG_OFF: RecurringConfig = { enabled: false, dryRun: true, maxDaysLate: 5, retryDays: [3, 7], declineNotices: false };
+const CONFIG_OFF: RecurringConfig = { enabled: false, dryRun: true, maxDaysLate: 5, retryDays: [3, 7], declineNotices: false, finishMemberships: false };
 
 /** Settings that cannot be read mean billing is off. */
 export async function loadBillingConfig(db: Queryable): Promise<RecurringConfig> {
   try {
     const row = (await db.query(
-      `select enabled, dry_run, max_days_late, retry_days, decline_notices from recurring_billing_config where id = 1`,
+      `select enabled, dry_run, max_days_late, retry_days, decline_notices, finish_memberships from recurring_billing_config where id = 1`,
     )).rows[0];
     if (!row) return { ...CONFIG_OFF };
     return {
@@ -154,6 +157,7 @@ export async function loadBillingConfig(db: Queryable): Promise<RecurringConfig>
       maxDaysLate: int(row.max_days_late, 5),
       retryDays: parseRetryDays(text(row.retry_days)),
       declineNotices: row.decline_notices === true,
+      finishMemberships: row.finish_memberships === true,
     };
   } catch {
     return { ...CONFIG_OFF };
@@ -224,7 +228,7 @@ export type PlanReason =
   | 'change_waiting' | 'skipped_by_staff' | 'moved_by_staff' | 'no_charge' | 'already_paid' | 'already_handled' | 'pays_in_person'
   | 'retry_later' | 'over_day_cap'
   // decide
-  | 'two_schedules' | 'unknown_cadence' | 'before_start' | 'older_period' | 'late' | 'unpaid_in_person'
+  | 'two_schedules' | 'plan_replaced' | 'other_plan_charged' | 'gymdesk_also_paid' | 'unknown_cadence' | 'before_start' | 'older_period' | 'late' | 'unpaid_in_person'
   | 'partial_payment' | 'payment_month_unclear' | 'paid_ahead' | 'gymdesk_unclear' | 'other_school_payment' | 'declined' | 'charge_error' | 'answered_not_charged' | 'payment_returned'
   // no_method, or decide when the bill was tried before
   | 'no_saved_method' | 'card_expired'
@@ -311,7 +315,23 @@ type ScheduleRow = {
   membershipStatus: string; familyId: string | null; startedOn: string | null; endsOn: string | null; cancelOn: string | null; changeOn: string | null;
   manualPayment: boolean; autopayMethod: string | null;
   names: string; memberId: string | null; memberIds: string[]; students: number; liveStudents: number; heldStudents: number; twins: number;
+  /** A new GymDesk line and the line it seems to have replaced are both still billed. */
+  replaces: boolean;
+  /** Bill dates the replaced line already has an answer for. */
+  otherBilled: string[];
+  /** Bill dates of this schedule that are paid or closed. */
+  closedOn: string[];
 };
+
+/**
+ * SQL: one of these two lines was first seen after GymDesk stopped listing the other, for the
+ * same student. That is what a plan change made in GymDesk looks like, so charging both would
+ * bill one month twice. Two plans GymDesk listed side by side never match.
+ */
+export const replacesSql = (a: string, b: string) => `(${a}.id <> ${b}.id and ${a}.source = 'gymdesk' and ${b}.source = 'gymdesk'
+  and ${a}.gymdesk_member_id = ${b}.gymdesk_member_id and ${a}.gymdesk_member_id <> ''
+  and ((${a}.gymdesk_missing_at is not null and ${b}.gymdesk_missing_at is null and ${b}.gymdesk_first_seen_at > ${a}.gymdesk_seen_at)
+    or (${b}.gymdesk_missing_at is not null and ${a}.gymdesk_missing_at is null and ${a}.gymdesk_first_seen_at > ${b}.gymdesk_seen_at)))`;
 
 const SCHEDULE_SQL = `
   select s.id::text as id, s.location_id, s.gymdesk_member_id, s.source, s.membership_id::text as membership_id, s.plan_name,
@@ -325,7 +345,13 @@ const SCHEDULE_SQL = `
          (select min(t.effective_on)::text from membership_transfers t where t.membership_id = ms.id and t.applied_at is null) as change_on,
          kid.names, kid.member_id, kid.member_ids, kid.students, kid.live_students, kid.held_students,
          (select count(*)::int from imported_billing_schedules o
-           where o.membership_id = s.membership_id and o.id <> s.id and o.schedule_status = 'active') as twins
+           where o.membership_id = s.membership_id and o.id <> s.id and o.schedule_status = 'active') as twins,
+         exists (select 1 from imported_billing_schedules o join memberships oms on oms.id = o.membership_id
+                  where o.schedule_status = 'active' and oms.status::text in ('active', 'past_due', 'hold', 'pending_cancel') and ${replacesSql('s', 'o')}) as replaces,
+         (select array_agg(i.bill_date::text) from imported_billing_schedules o join recurring_billing_items i on i.schedule_id = o.id
+           where ${replacesSql('s', 'o')} and (i.live_claim or i.status in ('charged', 'settled', 'waived')) and i.bill_date > $1::date - 120) as other_billed,
+         (select array_agg(i.bill_date::text) from recurring_billing_items i
+           where (i.schedule_id = s.id or i.membership_id = s.membership_id) and i.status in ('charged', 'settled', 'waived') and i.bill_date > $1::date - 800) as closed_on
     from imported_billing_schedules s
     left join memberships ms on ms.id = s.membership_id
     left join lateral (
@@ -376,6 +402,9 @@ function scheduleRow(row: Record<string, unknown>): ScheduleRow {
     liveStudents: int(row.live_students),
     heldStudents: int(row.held_students),
     twins: int(row.twins),
+    replaces: row.replaces === true,
+    otherBilled: Array.isArray(row.other_billed) ? row.other_billed.map(String) : [],
+    closedOn: Array.isArray(row.closed_on) ? row.closed_on.map(String) : [],
   };
 }
 
@@ -446,9 +475,6 @@ type Payment = {
 
 const pricesOf = (value: unknown): Payment['prices'] => (Array.isArray(value) ? value : []).map(row => ({ scheduleId: String(row.id), cents: int(row.cents) }));
 
-const PAID = `('paid', 'settled', 'approved', 'captured', 'success', 'succeeded', 'charged')`;
-/** The ledger categories that pay a monthly bill. */
-export const TUITION_KINDS = ['tuition', 'gn_classes', 'gn_after_school'];
 
 async function loadPayments(db: Queryable, input: { families: string[]; gymdeskIds: string[]; from: string; on: string }): Promise<{ gymdesk: Payment[]; ledger: Payment[] }> {
   const used = new Map((await db.query(
@@ -460,13 +486,13 @@ async function loadPayments(db: Queryable, input: { families: string[]; gymdeskI
   )).rows.map(row => [`${row.source}:${row.ref}`, int(row.cents)]));
   const gymdesk = (await db.query(
     `select p.gymdesk_ref as ref, p.location_id, p.gymdesk_member_id, m.family_id::text as family_id,
-            coalesce(p.scheduled_on, p.paid_on)::text as on_day, p.amount_cents - coalesce(p.refunded_cents, 0) as cents,
+            coalesce(p.scheduled_on, p.paid_on)::text as on_day, ${importedCentsSql('p')} as cents,
             (select jsonb_agg(jsonb_build_object('id', s.id, 'cents', c.cents))
                from imported_billing_schedules s, lateral (values (s.amount_cents), (s.rate_2027_cents)) c(cents)
               where s.location_id = p.location_id and s.gymdesk_member_id = p.gymdesk_member_id and s.schedule_status = 'active' and c.cents is not null) as prices
        from imported_payments p left join members m on m.id = p.member_id
-      where lower(p.status) in ${PAID} and p.amount_cents > coalesce(p.refunded_cents, 0)
-        and coalesce(p.payment_class, p.kind) !~* '(retail|merch|product|shop|point of sale|event|camp|party|testing|tournament)'
+      where lower(p.status) in ${GYMDESK_PAID} and ${importedCentsSql('p')} > 0
+        and ${gymdeskTuitionSql('p')}
         and p.paid_on between $1::date - 45 and $2::date
         and (p.gymdesk_member_id = any($3::text[]) or m.family_id = any($4::uuid[]))
         and not ${importedInLedgerSql('p')}
@@ -597,11 +623,6 @@ function feeCentsFor(tuitionCents: number, method: PayMethod, fee: FeeConfig): n
     achFeeCents: fee.achFeeCents,
     passThrough: fee.passThrough,
   });
-}
-
-/** How far from a bill date a payment can be and still clearly be for it. */
-function matchDays(cadence: Cadence | null): number {
-  return cadence === 'weekly' ? 3 : cadence === 'every_2_weeks' ? 6 : 10;
 }
 
 function daysApart(a: string, b: string): number {
@@ -764,6 +785,8 @@ export async function planBillingRun(db: Queryable, input: {
         add({ reason: stop.reason, until: stop.until ?? null, moveTo });
       } else if (row.twins) {
         add({ action: 'decide', reason: 'two_schedules' });
+      } else if (row.replaces) {
+        add({ action: 'decide', reason: 'plan_replaced' });
       } else if (!next) {
         add({ action: 'decide', reason: 'unknown_cadence' });
       } else if (handled.has(`${row.id}:${dueOn}`)) {
@@ -794,6 +817,19 @@ export async function planBillingRun(db: Queryable, input: {
   matchGymdesk(drafts, payments.gymdesk);
   const held = matchLedger(drafts, payments);
   holdUnclearGymdesk(drafts, payments.gymdesk, held);
+  for (const draft of drafts) {
+    const { row, line } = draft;
+    if (draft.open && !held.has(draft) && row.otherBilled.some(day => Math.abs(daysApart(day, line.dueOn)) <= matchDays(row.cadence))) held.set(draft, 'other_plan_charged');
+  }
+  // GymDesk drafted a month the CRM charged, so it may still be billing this student.
+  const doubled = await paidTwice(db, { locationIds: input.locationIds, on, gymdeskIds: [...new Set(rows.map(row => row.gymdeskMemberId).filter(Boolean))] });
+  for (const draft of drafts) {
+    if (!draft.open || held.has(draft)) continue;
+    const twice = doubled.filter(row => row.gymdeskMemberId === draft.row.gymdeskMemberId && row.locationId === draft.row.locationId);
+    if (!twice.length) continue;
+    held.set(draft, 'gymdesk_also_paid');
+    draft.line.openPayments = twice.map(row => ({ source: 'gymdesk', ref: row.gymdeskRef, cents: row.gymdeskCents, on: row.gymdeskOn }));
+  }
 
   // 3. What is left is charged, or needs a person.
   const lastDue = new Map<string, string>();
@@ -831,6 +867,8 @@ export async function planBillingRun(db: Queryable, input: {
     const cash = paysInPerson(row);
     const lateFrom = line.until || line.dueOn;
     if (school?.startOn && line.dueOn < school.startOn) decide('before_start', true);
+    // Not an older bill nobody collected: it was, on the other plan.
+    else if (held.get(draft) === 'other_plan_charged') decide('other_plan_charged', lastDue.get(row.id)! > line.dueOn);
     else if (lastDue.get(row.id)! > line.dueOn) decide(cash ? 'unpaid_in_person' : 'older_period', true);
     else if (daysApart(lateFrom, on) > config.maxDaysLate) decide(cash ? 'unpaid_in_person' : 'late', true);
     else if (held.has(draft)) decide(held.get(draft)!);
@@ -1006,20 +1044,26 @@ function cover(bills: Draft[], pool: Payment[], gymdesk: Payment[], held: Map<Dr
   if (reason) for (const draft of bills) held.set(draft, reason);
 }
 
-/** Is this register payment for this bill? 'maybe' when it could be for the month before. */
+/** Is this register payment for this bill? 'maybe' when it could be for the month before, or paid well ahead. */
 function isFor(payment: Payment, draft: Draft, gymdesk: Payment[]): 'yes' | 'maybe' | 'no' {
   const { row, line } = draft;
   const days = matchDays(row.cadence);
   if (payment.periodOn) return Math.abs(daysApart(payment.periodOn, line.dueOn)) <= days ? 'yes' : 'no';
   const early = daysApart(payment.on, line.dueOn);
   if (early <= 0) return 'yes';
-  if (early > (days === 10 ? 21 : days)) return 'no';
-  if (early > days || !row.cadence) return 'maybe';
+  const far = early > (days === 10 ? 21 : days);
+  if (!row.cadence) return far ? 'no' : 'maybe';
   const previous = previousBillDate(line.dueOn, row.cadence, row.anchorDay);
+  const gymdeskTook = gymdesk.some(paid => paid.gymdeskMemberId === row.gymdeskMemberId && paid.locationId === row.locationId
+    && Math.abs(daysApart(paid.on, previous)) <= days && nearPrice(paid.cents, draft));
+  // Long before this bill, it is for the one before, unless that one is already paid and none of this payment went to it.
+  if (far) {
+    const spare = payment.on >= previous && payment.left === payment.cents && payment.left * 10 >= line.tuitionCents;
+    return spare && (row.closedOn.some(day => Math.abs(daysApart(day, previous)) <= days) || gymdeskTook) ? 'maybe' : 'no';
+  }
+  if (early > days) return 'maybe';
   const covered = (row.billedThroughOn && row.billedThroughOn >= previous) || (row.startedOn && row.startedOn > previous)
-    || (row.paidThroughOn && row.paidThroughOn >= previous)
-    || gymdesk.some(paid => paid.gymdeskMemberId === row.gymdeskMemberId && paid.locationId === row.locationId
-      && Math.abs(daysApart(paid.on, previous)) <= days && nearPrice(paid.cents, draft));
+    || (row.paidThroughOn && row.paidThroughOn >= previous) || gymdeskTook;
   return covered ? 'yes' : 'maybe';
 }
 

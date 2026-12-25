@@ -5,7 +5,7 @@
  */
 import { asDay } from './dates.ts';
 import { toCsv } from './financials.ts';
-import { importedInLedgerSql } from './payments-ledger.ts';
+import { importedCentsSql, importedInLedgerSql, importedPaidSql } from './payments-ledger.ts';
 import type { SqlPool } from './query.ts';
 import { locationLabel } from './tax.ts';
 
@@ -29,7 +29,15 @@ export async function paymentsCsv(pool: SqlPool, input: { from: string; to: stri
               coalesce(ip.method_label, '') as method, '' as invoice, coalesce(ip.gateway_txn_ref, '') as txn, 'GymDesk' as source,
               ip.id::text as ref, 1 as line_no
          from imported_payments ip
-        where lower(coalesce(ip.status, '')) = 'paid' and not ${importedInLedgerSql('ip')}
+        where ${importedPaidSql('ip')} and not ${importedInLedgerSql('ip')}
+       union all
+       -- What GymDesk gave back. Its list does not say which day, so it sits on the day of the payment.
+       select ip.paid_on, ip.location_id, 'refund', coalesce(ip.kind, ''), '',
+              ${importedCentsSql('ip')} - ip.amount_cents, ${importedCentsSql('ip', 'tax_cents')} - ip.tax_cents,
+              coalesce(${importedCentsSql('ip', 'fee_cents')} - ip.fee_cents, 0),
+              coalesce(ip.method_label, ''), '', coalesce(ip.gateway_txn_ref, ''), 'GymDesk', ip.id::text, 2
+         from imported_payments ip
+        where ${importedPaidSql('ip')} and ip.refunded_cents > 0 and not ${importedInLedgerSql('ip')}
        union all
        select mp.paid_on, mp.location_id, mp.entry_type, mp.kind, coalesce(mp.description, ''),
               mp.amount_cents, case when mp.needs_details then null else mp.tax_cents end, mp.fee_cents,

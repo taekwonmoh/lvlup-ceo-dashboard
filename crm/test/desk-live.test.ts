@@ -39,7 +39,7 @@ test('live desk paths cover today, events, leads, and sessions', () => {
 test('today totals come from CRM tables and stay zero when history is empty', async () => {
   const { db, seen } = pool((sql) => {
     if (sql.includes('from memberships') && sql.includes('headcount')) return [{ headcount: 12 }];
-    if (sql.includes('from imported_payments') && sql.includes('sum(amount_cents)')) {
+    if (sql.includes('from imported_payments') && sql.includes('sum((case when')) {
       if (!sql.includes("= 'paid'")) throw new Error('revenue must count paid rows only');
       return [{ cents: 4500 }];
     }
@@ -77,12 +77,11 @@ test('today totals come from CRM tables and stay zero when history is empty', as
 test('today revenue adds paid pro shop sales and keeps the payments base amount', async () => {
   const { db, seen } = pool((sql) => {
     if (sql.includes('from memberships') && sql.includes('headcount')) return [{ headcount: 12 }];
-    if (sql.includes('from imported_payments') && sql.includes('sum(amount_cents)')) {
+    if (sql.includes('from imported_payments') && sql.includes('sum((case when')) {
       if (!sql.includes("= 'paid'")) throw new Error('payments must be paid');
       if (!sql.includes("not like '%referral%'")) throw new Error('referral rewards must stay out');
       if (!sql.includes("not like '%skip%'")) throw new Error('skipped invoices must stay out');
       if (!sql.includes("'retail'")) throw new Error('shop-kind payments must stay out of imported_payments');
-      if (sql.includes('total_cents')) throw new Error('tile uses amount_cents, not total_cents');
       if (sql.includes('group by')) return [{ month: '2026-12', cents: 4500 }];
       return [{ cents: 4500 }];
     }
@@ -112,7 +111,7 @@ test('today revenue adds paid pro shop sales and keeps the payments base amount'
   assert.equal(december?.revenueCents, 6000);
   assert.equal(seen.some(sql => sql.includes('from imported_pro_shop_sales')), true);
   assert.equal(seen.some(sql => sql.includes('from pro_shop_orders')), false);
-  assert.equal(seen.some(sql => /status.*=.*'(skipped|unpaid|canceled|refunded)'/.test(sql) && sql.includes('sum(')), false);
+  assert.equal(seen.some(sql => /status.*=.*'(skipped|unpaid|canceled)'/.test(sql) && sql.includes('sum(')), false);
 });
 
 test('sessions, events, and leads read live tables', async () => {

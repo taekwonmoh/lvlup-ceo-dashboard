@@ -27,6 +27,9 @@ alter table recurring_billing_config add column if not exists max_days_late inte
 alter table recurring_billing_config add column if not exists retry_days text not null default '3,7'
   check (retry_days ~ '^[0-9]{1,2}(,[0-9]{1,2}){0,3}$');
 alter table recurring_billing_config add column if not exists decline_notices boolean not null default false;
+alter table recurring_billing_config add column if not exists finish_memberships boolean not null default false;
+comment on column recurring_billing_config.finish_memberships is
+  'Whether the morning job ends holds and cancellations whose day came. Off until the owner has looked at the list and turned it on.';
 comment on column recurring_billing_config.max_days_late is
   'A bill later than this waits for a person instead of being charged.';
 comment on column recurring_billing_config.retry_days is
@@ -50,6 +53,15 @@ comment on column imported_billing_schedules.crm_billed_through_on is
   'Latest bill date the CRM has claimed, settled, or closed.';
 comment on column imported_billing_schedules.family_count is
   'Active memberships in the family when the amount was last set. A different count now means a sibling discount may need a look.';
+-- When GymDesk's list first and last had this line. A new line for a student whose other line
+-- dropped off the list is usually the same tuition under a new plan name.
+alter table imported_billing_schedules add column if not exists gymdesk_first_seen_at timestamptz not null default now();
+alter table imported_billing_schedules add column if not exists gymdesk_seen_at timestamptz not null default now();
+alter table imported_billing_schedules add column if not exists gymdesk_missing_at timestamptz;
+comment on column imported_billing_schedules.gymdesk_seen_at is
+  'The last load that listed this line, or the day staff said it is a separate plan.';
+comment on column imported_billing_schedules.gymdesk_missing_at is
+  'The first load of the member or the school that no longer listed this line. Null while GymDesk still lists it. A line first seen after gymdesk_seen_at is held with this one until a person looks.';
 create index if not exists imported_billing_schedules_due_idx
   on imported_billing_schedules (coalesce(crm_next_bill_on, gymdesk_next_bill_on)) where schedule_status = 'active';
 create index if not exists imported_billing_schedules_membership_idx

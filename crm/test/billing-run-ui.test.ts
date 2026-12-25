@@ -44,7 +44,7 @@ function desk(hash: string, replies: Record<string, unknown>, me: unknown = ADMI
 }
 const B = '/v1/admin/billing/';
 const refused = (code: string, message: string, status = 409): Reply => ({ status, body: { error: { code, message } } });
-const all = (over: Record<string, unknown> = {}) => ({ [B + 'config']: config(), [B + 'preview']: preview(), [B + 'attention']: { chargingOn: false, items: [], waiting: [] }, ...over });
+const all = (over: Record<string, unknown> = {}) => ({ [B + 'config']: config(), [B + 'preview']: preview(), [B + 'attention']: { chargingOn: false, items: [], waiting: [] }, [B + 'membership-changes']: { changes: [] }, ...over });
 
 test('the page says billing is off, who would be charged by family, and why the rest wait', async () => {
   const page = desk('#billing-run', all());
@@ -505,4 +505,27 @@ test('Card rescue hides the link when a family cannot save a card from it', asyn
   assert.doesNotMatch(page.html(), /data-act="fp-(link|send)"/);
   assert.doesNotMatch(page.text(), /[Ll]ink/);
   assert.match(page.html(), /data-act="fp-rescue-retry"/);
+});
+
+test('ending holds and cancellations each morning shows who is waiting before it can be turned on', async () => {
+  const changes = [
+    { id: 'c1', kind: 'cancel', locationId: 'waunakee', on: '2026-12-01', names: '<b>Avery</b> Sample', staying: '' },
+    { id: 'h1', kind: 'hold', locationId: 'waunakee', on: '2026-12-02', names: 'Blair Sample', staying: 'Blair Sample' },
+  ];
+  let answer: any = refused('preview_changed', 'The list changed since you looked. Check it again. Nothing was changed.');
+  const page = desk('#billing-run', all({ [B + 'membership-changes']: { changes }, ['POST ' + B + 'config']: () => answer }));
+  await page.settle();
+  page.click('br-fold', { 'data-id': 'settings' });
+  assert.match(page.text(), /End holds and cancellations on their day/);
+  await page.settle();
+  page.click('br-fold', { 'data-id': 'changes' });
+  assert.match(page.text(), /Waiting now: 2 changes/);
+  assert.match(page.html(), /&lt;b&gt;Avery/);
+  assert.match(page.text(), /Blair Sample stays on hold until staff look/);
+  page.click('br-ask', { 'data-kind': 'finish' });
+  assert.equal(page.sent.length, 0);
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent.map(row => row.body), [{ finishMemberships: true, confirm: true, expectedChanges: 2 }]);
+  assert.match(page.text(), /The list changed since you looked/);
 });

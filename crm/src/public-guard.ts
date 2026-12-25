@@ -52,11 +52,19 @@ export async function assertRateLimit(pool: Sql, env: PublicGuardEnv, input: { i
 }
 
 /**
- * Limits for public writes that reach the Worker through the website's own proxy, where the
- * caller's IP is the proxy's. Keyed on the email typed in, then on what is being filled up
- * (a class, a party slot, a school's lead list).
+ * The one address Cloudflare reports for every call another Worker makes, so for every visitor who
+ * comes through the website's own proxy. A limit on it would lock out the whole website.
  */
-export async function assertPublicWriteLimits(pool: Sql, env: PublicGuardEnv, input: { endpoint: string; email: unknown; target: string; perTarget: number }): Promise<void> {
+const WEBSITE_PROXY_IP = '2a06:98c0:3600::103';
+
+/**
+ * Limits for public writes: the visitor's address, then the email typed in, then what is being
+ * filled up (a class, a party slot, a school's lead list). The shared one is counted last, so one
+ * visitor who is already refused cannot use it up for everybody else.
+ */
+export async function assertPublicWriteLimits(pool: Sql, env: PublicGuardEnv, input: { endpoint: string; ip?: string; perIp?: number; email?: unknown; target: string; perTarget: number }): Promise<void> {
+  const ip = String(input.ip || '').trim();
+  if (ip && ip !== WEBSITE_PROXY_IP) await assertRateLimit(pool, env, { ip, endpoint: input.endpoint + ':ip', limit: input.perIp });
   const email = String(input.email || '').trim().toLowerCase();
   if (email) await assertRateLimit(pool, env, { ip: email, endpoint: input.endpoint + ':email' });
   await assertRateLimit(pool, env, { ip: input.target, endpoint: input.endpoint + ':target', limit: input.perTarget });

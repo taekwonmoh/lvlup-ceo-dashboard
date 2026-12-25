@@ -47,7 +47,7 @@ import {
   type QboLedgerLine,
 } from './qbo-export.ts';
 import { readCatalog, type MapPool } from './qbo-export-routes.ts';
-import { importedInLedgerSql } from './payments-ledger.ts';
+import { importedCentsSql, importedInLedgerSql, importedPaidSql } from './payments-ledger.ts';
 import { paymentsCsv } from './payments-export.ts';
 import type { SqlPool } from './query.ts';
 import {
@@ -580,9 +580,9 @@ async function readLedgerPayments(pool: SqlPool, from: string, to: string, locat
 async function readPaidPayments(pool: SqlPool, from: string, to: string, locations: string[]) {
   try {
     const res = await pool.query(
-      `select location_id, kind, amount_cents, tax_cents
+      `select location_id, kind, ${importedCentsSql('imported_payments')} as amount_cents, ${importedCentsSql('imported_payments', 'tax_cents')} as tax_cents
          from imported_payments
-        where lower(coalesce(status, '')) = 'paid'
+        where ${importedPaidSql('imported_payments')}
           and paid_on >= $1::date and paid_on <= $2::date
           and location_id = any($3::text[])
           and not ${importedInLedgerSql('imported_payments')}`,

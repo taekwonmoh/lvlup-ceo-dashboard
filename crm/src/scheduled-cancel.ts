@@ -20,6 +20,7 @@ import { addDays } from './holds.ts';
 import { endMembership, ownMemberships } from './billing-schedule.ts';
 import { recordApprovedHoldFreeze } from './membership-lifecycle.ts';
 import { CrmError } from './errors.ts';
+import { assertPublicWriteLimits, type PublicGuardEnv } from './public-guard.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { assertHoldLimits, cancelNoticeDays } from './school-settings-read.ts';
 
@@ -1053,7 +1054,11 @@ export async function handlePublicHoldCancel(ctx: {
   pool: SqlPool;
   env: HoldCancelEnv;
   today: string;
+  clientIp?: string;
 }): Promise<DispatchResult> {
+  if (holdCancelCrmEnabled(ctx.env)) {
+    await assertPublicWriteLimits(ctx.pool, ctx.env as PublicGuardEnv, { endpoint: 'hold_cancel', ip: ctx.clientIp, email: ctx.body.email, target: 'all', perTarget: 120 });
+  }
   return submitHoldCancelRequest(ctx.pool, ctx.env, { ...ctx.body, today: ctx.today });
 }
 

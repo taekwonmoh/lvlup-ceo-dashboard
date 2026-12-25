@@ -2239,6 +2239,19 @@ export async function importBillingSchedules(client: Db, input: {
       [input.completeFor, kept, unread],
     )).rowCount || 0;
   }
+  // The daily run holds a new line for a student whose old line this load no longer has. See replacesSql in billing-plan.ts.
+  if (kept.length && unread.every(id => id)) {
+    await client.query(
+      `update imported_billing_schedules set gymdesk_seen_at = now(), gymdesk_missing_at = null where id = any($1::uuid[])`, [kept],
+    );
+    const loaded = outcomes.filter(row => row.membershipId);
+    await client.query(
+      `update imported_billing_schedules set gymdesk_missing_at = now()
+        where source = 'gymdesk' and gymdesk_missing_at is null and not (id = any($1::uuid[])) and not (gymdesk_member_id = any($2::text[]))
+          and (location_id = any($3::text[]) or (location_id = any($4::text[]) and gymdesk_member_id = any($5::text[])))`,
+      [kept, unread, input.completeFor || [], [...new Set(loaded.map(row => row.locationId))], [...new Set(loaded.map(row => row.memberId))]],
+    );
+  }
 
   const summary: BillingSchedulesSummary = {
     stopped,

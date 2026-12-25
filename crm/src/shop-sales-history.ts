@@ -21,7 +21,7 @@ import { loadMoneyTaken, type PaidPayment } from './money-back.ts';
 import { paymentReceiptsEnabled, type FollowUpDeps } from './payment-followup.ts';
 import { actorSchools } from './pos-fulfillment.ts';
 import type { Sql, SqlPool } from './query.ts';
-import { canRefund, cardRefundsOn, type RefundEnv } from './refund-access.ts';
+import { canRefund, cardRefundsOffText, cardRefundsOn, type RefundEnv } from './refund-access.ts';
 import { emailSaleReceipt } from './sale-receipt.ts';
 import {
   assertShopStaff, buyerName, exchangeItem, loadRegisterSale, loadSaleState, refundItems, refundedUnits, REGISTER_SALE, savedWithoutItems, settleReturns,
@@ -219,7 +219,7 @@ async function readSale(pool: SqlPool, actor: Actor, paymentRef: string, env: Re
   let refundNote = '';
   if (!canRefund(actor)) refundNote = 'Only an owner or a manager can refund.';
   else if (!itemsSaved) refundNote = 'This sale was saved without its items. Refund it by amount in Billing.';
-  else if (!byHand && !(await cardRefundsOn(pool, env))) refundNote = 'Card refunds are turned off. An owner can turn them on in Billing.';
+  else if (!byHand && !(await cardRefundsOn(pool, env))) refundNote = await cardRefundsOffText(pool);
   else if (!byHand && !paid.transactionId) refundNote = 'This sale has no Authorize.net transaction ID, so refund it there.';
   else if (state.waitingCents) refundNote = 'A refund on this sale has no clear answer yet. Settle it under Billing, Charges to check.';
   const itemReturns = state.returns.filter(row => row.status !== 'failed').map(row => ({

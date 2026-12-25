@@ -6,6 +6,7 @@
  * charges a card.
  */
 import { planFamily } from './billing-family.ts';
+import { paidTwice } from './billing-gymdesk-check.ts';
 import { queueRetry } from './billing-items.ts';
 import { liveGatesOpen, nextRun, prettyDay, schoolsCharging } from './billing-next-run.ts';
 import {
@@ -112,6 +113,8 @@ export async function billsWaiting(pool: Queryable, env: ChargeEnv, locationIds:
       };
     }),
     waiting: waiting.map(line => ({ ...lineView(line), chargeNow: offer(line) })),
+    /** Months both GymDesk and the CRM collected. The student's next bill waits for a person. */
+    paidTwice: await paidTwice(pool, { locationIds, on: today }),
   };
 }
 

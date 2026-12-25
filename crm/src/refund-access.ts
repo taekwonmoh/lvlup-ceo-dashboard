@@ -46,3 +46,10 @@ export async function cardRefundsOn(db: Queryable, env: RefundEnv): Promise<bool
   if (!staffRefundsEnabled(env) || env.BILLING_CHARGES_ENABLED !== '1') return false;
   return (await loadPaymentControls(db)).allowCardRefunds;
 }
+
+/** Why card refunds are off. Turning on the owner's switch does nothing while the server blocks them. */
+export async function cardRefundsOffText(db: Queryable): Promise<string> {
+  return (await loadPaymentControls(db)).allowCardRefunds
+    ? 'Card refunds are still blocked on the server.'
+    : 'Card refunds are turned off. An owner can turn them on in Billing.';
+}

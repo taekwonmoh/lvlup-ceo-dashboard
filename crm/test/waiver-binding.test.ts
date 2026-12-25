@@ -294,6 +294,7 @@ test('flag on writes a binding row and serves its PDF', async () => {
     parts: ['v1', 'waivers', 'sign'],
     actor: staff,
     body: signInput(false),
+    clientIp: '203.0.113.9',
     env: { WAIVER_BINDING_ENABLED: '1', WAIVER_SIGN_PERSIST_ENABLED: '1' },
     pool,
   });

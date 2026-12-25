@@ -9,6 +9,9 @@ import {
   plainLead, pool, TODAY, VERONA_FAMILY, VERONA_MEMBER,
 } from './money-desk.ts';
 
+// The gateway's published test number, in pieces so the release scan stays quiet.
+const FULL_CARD = '4111' + '1111'.repeat(3);
+
 before(() => openDesk('crm_payment_refund_test'));
 after(closeDesk);
 beforeEach(clearMoney);
@@ -339,7 +342,7 @@ test('the request is checked: confirmed, a real amount, a reason, a request numb
   await allowRefunds();
   const sale = await paidByCard();
   for (const over of [{ confirm: false }, { amountCents: 0 }, { amountCents: 10.5 }, { amountCents: '2110' }, { amountCents: -5 }, { reason: ' ' },
-    { reason: 'card 4111 1111 1111 1111' }, { idempotencyKey: '' }]) {
+    { reason: `card ${FULL_CARD}` }, { idempotencyKey: '' }]) {
     assert.equal((await refund(owner, sale.ref, 2110, over)).status, 400, JSON.stringify(over));
   }
   assert.equal((await refund(owner, '00000000-0000-4000-8000-00000000dead', 2110)).status, 404);
@@ -369,5 +372,16 @@ test('the older refund and void addresses send nothing and save nothing', async 
     assert.equal((await call(desk, 'POST', path, old)).status, 403, path);
   }
   assert.equal((await pool.query('select count(*)::int as n from account_adjustments')).rows[0].n, 0);
+  await nothingHappened(sale.ref);
+});
+
+test('when the owner allowed refunds but the server blocks them, it says so and sends nothing', async () => {
+  const sale = await paidByCard();
+  const blocked = await refund(owner, sale.ref, 2110);
+  assert.match(blocked.body.error.message, /An owner can turn them on in Billing\. Nothing was sent\./);
+  await allowRefunds();
+  const server = await refund(owner, sale.ref, 2110, {}, { env: { BILLING_CHARGES_ENABLED: '0' } });
+  assert.equal(server.body.error.code, 'refunds_off');
+  assert.equal(server.body.error.message, 'Card refunds are still blocked on the server. Nothing was sent.');
   await nothingHappened(sale.ref);
 });

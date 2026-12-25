@@ -31,7 +31,7 @@ import {
 } from './money-back.ts';
 import { applyPaymentFollowUp, type FollowUpDeps } from './payment-followup.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
-import { assertCanRefund, cardRefundsOn, type RefundEnv } from './refund-access.ts';
+import { assertCanRefund, cardRefundsOffText, cardRefundsOn, type RefundEnv } from './refund-access.ts';
 import { receiptEmailsOn, type ReceiptStatus } from './sale-receipt.ts';
 
 export function isPaymentRefundPath(method: string, parts: string[]): boolean {
@@ -227,7 +227,7 @@ export async function handlePaymentRefund(input: {
     };
   }
 
-  if (!(await cardRefundsOn(pool, env))) throw new CrmError(403, 'refunds_off', 'Card refunds are turned off. An owner can turn them on in Billing. Nothing was sent.');
+  if (!(await cardRefundsOn(pool, env))) throw new CrmError(403, 'refunds_off', `${await cardRefundsOffText(pool)} Nothing was sent.`);
   if (!paid.transactionId) throw new CrmError(409, 'no_transaction', 'This payment has no Authorize.net transaction ID, so it must be refunded there. Nothing was sent.');
   const merchantLocationId = paid.merchantLocationId || merchantAccountFor(paid.locationId).merchantLocationId;
   const details = await readStatus(env, { merchantLocationId, transactionId: paid.transactionId }, deps);

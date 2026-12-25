@@ -226,6 +226,9 @@ function planView(row: PlanRow) {
   };
 }
 
+/** The plans (alias `p`) a visitor to the website may see and pick. */
+export const PUBLIC_PLAN = `p.active and p.public_sale and not p.grandfathered and p.amount_cents > 0`;
+
 /**
  * listPlans — the plan options a converting trial can choose. Returns the
  * program+tier tuition plans (one rate each) and the one-time per-season team
@@ -233,7 +236,7 @@ function planView(row: PlanRow) {
  */
 export async function listPlans(
   pool: SqlPool,
-  opts: { brand?: string; locationId?: string },
+  opts: { brand?: string; locationId?: string; publicOnly?: boolean },
 ): Promise<DispatchResult> {
   const brand = String(opts.brand || '').trim().toLowerCase();
   if (brand && brand !== 'lvlup' && brand !== 'goninja') {
@@ -250,7 +253,7 @@ export async function listPlans(
      join locations l on l.id = p.location_id
      where p.active = true
        and ($1::text is null or l.brand::text = $1::text)
-       and ($2::text is null or p.location_id = $2::text)
+       and ($2::text is null or p.location_id = $2::text)${opts.publicOnly ? ` and ${PUBLIC_PLAN}` : ''}
      order by l.brand, p.program, p.amount_cents, p.name`,
     [brand || null, locationId || null],
   );
@@ -355,12 +358,12 @@ function assertCanEnrollLead(actor: Actor, mode: EnrollActorMode, selfEmail: str
   }
 }
 
-async function loadPlan(pool: SqlPool, planId: string, locationId: string): Promise<PlanRow> {
+async function loadPlan(pool: SqlPool, planId: string, locationId: string, publicOnly: boolean): Promise<PlanRow> {
   const id = assertUuid(planId);
   const r = await pool.query(
     `select p.id, p.location_id, p.name, p.program, p.amount_cents, p.interval, l.brand
      from plans p join locations l on l.id = p.location_id
-     where p.id = $1 and p.active = true`,
+     where p.id = $1 and p.active = true${publicOnly ? ` and ${PUBLIC_PLAN}` : ''}`,
     [id],
   );
   if (!r.rowCount) throw new CrmError(404, 'bad_plan', 'That plan is not available.');
@@ -465,7 +468,7 @@ export async function convertWithPlan(
     throw new CrmError(409, 'bad_transition', `A ${current} lead cannot be enrolled — book a trial first.`);
   }
 
-  const plan = await loadPlan(pool, String(input.planId ?? ''), String(lead.location_id));
+  const plan = await loadPlan(pool, String(input.planId ?? ''), String(lead.location_id), input.mode === 'self_serve');
   const teamAddonIds = await loadTeamAddons(pool, input.teamAddons, String(lead.location_id));
 
   const paymentProfileRef = input.paymentProfileRef == null || input.paymentProfileRef === ''
@@ -624,11 +627,12 @@ export async function handleConversionEnroll(ctx: {
 }): Promise<DispatchResult> {
   if (!ctx.actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
 
-  // GET /v1/enroll/plans — any signed-in actor may read the options.
+  // GET /v1/enroll/plans — staff see every plan for sale. A family sees what the website shows.
   if (ctx.parts[1] === 'enroll' && ctx.parts[2] === 'plans') {
     return listPlans(ctx.pool, {
       brand: ctx.search.get('brand') || undefined,
       locationId: ctx.search.get('locationId') || ctx.search.get('location') || undefined,
+      publicOnly: ctx.actor.role !== 'staff' && ctx.actor.role !== 'admin',
     });
   }
 

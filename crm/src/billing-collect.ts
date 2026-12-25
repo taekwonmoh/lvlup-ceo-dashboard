@@ -70,11 +70,15 @@ export type CollectResult = {
   unconfirmed?: boolean;
 };
 
-/** No answer, an unreadable answer, or held for review: the money may still move. */
+/**
+ * No answer, an unreadable answer, held for review (4), "duplicate" (11, so an earlier try may
+ * have gone through), or a fault on their side (E00001): the money may still move. The daily
+ * run, the register, one-off charges, and refunds all ask this.
+ */
 export function chargeUnconfirmed(err: unknown): boolean {
   if (!(err instanceof CrmError)) return true;
   if (err.code === 'gateway_unreachable' || err.code === 'gateway_http_error' || err.code === 'gateway_bad_response') return true;
-  return String(err.details?.responseCode ?? '') === '4';
+  return String(err.details?.responseCode ?? '') === '4' || ['11', 'E00001'].includes(String(err.details?.gatewayCode ?? ''));
 }
 
 function isDecline(err: unknown): boolean {

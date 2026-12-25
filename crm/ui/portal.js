@@ -496,8 +496,8 @@
   }
 
   function liveNote(text) {
-    if (dataMode() !== 'live') return '';
-    return '<div class="note live-note" role="status">' + esc(text || (liveDesk() ? 'Live CRM. Charges are off.' : 'Live sandbox. Charges are off.')) + '</div>';
+    if (dataMode() !== 'live' || !text) return '';
+    return '<div class="note live-note" role="status">' + esc(text) + '</div>';
   }
 
   function rememberEmail(email) {

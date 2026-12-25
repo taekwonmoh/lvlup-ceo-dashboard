@@ -50,7 +50,7 @@ before(async () => {
   await migrate(pool);
   for (const [school, program] of [['waunakee', 'taekwondo'], ['verona', 'taekwondo'], ['goninjaW', 'goninja']]) {
     plan[school] = String((await pool.query(
-      `insert into plans (location_id, name, program, amount_cents, interval) values ($1, 'Standard', $2, 15000, 'monthly') returning id`, [school, program],
+      `insert into plans (location_id, name, program, amount_cents, interval, public_sale) values ($1, 'Standard', $2, 15000, 'monthly', true) returning id`, [school, program],
     )).rows[0].id);
   }
 });

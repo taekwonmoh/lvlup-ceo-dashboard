@@ -35,6 +35,7 @@
     var esc = ctx.esc;
     var head = '<h2>Upcoming payment</h2><div class="card">';
     if (!desk) return head + '<p class="quiet">Loading.</p></div>';
+    if (desk.canSeeMoney === false) return '';
     var next = desk.upcoming;
     if (next && NO_BILL[next.noBill]) return head + '<p class="note">' + NO_BILL[next.noBill] + '</p></div>';
     if (!next || !next.scheduleId) return head + '<p class="quiet">No automatic payment is set up' + (next && next.amountCents ? '. The plan costs ' + esc(ctx.money(next.amountCents)) : '') + '.</p></div>';

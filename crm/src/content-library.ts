@@ -18,6 +18,7 @@ import { CrmError } from './errors.ts';
 import { rethrowDb, assertUuid, type Sql } from './query.ts';
 import { assertStaff, type Actor } from './auth.ts';
 import { findCardPayload } from './card-guard.ts';
+import { platformRoleOf } from './scope.ts';
 
 export type ContentLibraryEnv = { CONTENT_LIBRARY_ENABLED?: string };
 
@@ -62,6 +63,13 @@ function row(r: Record<string, unknown>): ContentItem {
 
 function clean(v: unknown, max: number): string { return String(v == null ? '' : v).trim().slice(0, max); }
 
+/** Families see these videos, so adding, changing, and removing them is for an owner or a manager. */
+function assertVideoManager(actor: Actor): void {
+  assertStaff(actor);
+  const role = platformRoleOf(actor);
+  if (role !== 'owner' && role !== 'school_lead' && role !== 'ops') throw new CrmError(403, 'forbidden', 'Only an owner or a manager can change videos.');
+}
+
 export async function handleContent(input: {
   method: string; parts: string[]; search?: URLSearchParams;
   actor: Actor | null; body: Record<string, unknown>; pool: Sql; env: ContentLibraryEnv;
@@ -102,7 +110,7 @@ export async function handleContent(input: {
   // POST — create / update (staff, gated)
   if (method === 'POST' && parts.length === 2) {
     if (!isStaff) throw new CrmError(403, 'forbidden', 'Staff only.');
-    assertStaff(input.actor);
+    assertVideoManager(input.actor);
     if (findCardPayload(input.body as unknown)) throw new CrmError(400, 'card_not_allowed', 'Content carries no card data.');
     const title = clean(input.body.title, 160);
     if (!title) throw new CrmError(400, 'no_title', 'Give the item a title.');
@@ -139,7 +147,7 @@ export async function handleContent(input: {
   // DELETE — remove (staff, gated)
   if (method === 'DELETE' && parts.length === 3) {
     if (!isStaff) throw new CrmError(403, 'forbidden', 'Staff only.');
-    assertStaff(input.actor);
+    assertVideoManager(input.actor);
     const id = assertUuid(parts[2]);
     if (!enabled) return { status: 200, body: { enabled: false as const, persisted: false as const, disabled: true as const, charged: false as const } };
     try { await pool.query(`delete from content_items where id = $1`, [id]); } catch (err) { rethrowDb(err); }

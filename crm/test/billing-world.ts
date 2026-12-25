@@ -69,7 +69,7 @@ export async function makeWorld(database: string) {
       answers.clear();
       await pool.query(`truncate families, members, memberships, guardians, plans, imported_billing_schedules, imported_payments, recurring_billing_runs, recurring_billing_items,
         billing_charge_ledger, manual_payments, declined_card_rescues, job_runs, audit_log, payment_profiles, imported_cim_links cascade`);
-      await pool.query(`update recurring_billing_config set enabled = true, dry_run = false, max_days_late = 5, retry_days = '3,7', decline_notices = false`);
+      await pool.query(`update recurring_billing_config set enabled = true, dry_run = false, max_days_late = 5, retry_days = '3,7', decline_notices = false, finish_memberships = true`);
       await pool.query(`update merchant_accounts set environment = 'live', billing_paused = false, billing_day_cap_cents = null, pass_through = false, card_fee_bps = 300, ach_fee_bps = 0, ach_fee_cents = 50,
         tuition_billing_on = location_id in ('waunakee', 'eastmad'), billing_start_on = null`);
       for (const location of ['waunakee', 'eastmad']) await world.startOn(location, '2027-01-01');
@@ -83,7 +83,7 @@ export async function makeWorld(database: string) {
     async plan(location: string, name: string, cents: number, interval = 'monthly') {
       const found = await world.one(`select id::text as id from plans where location_id = $1 and name = $2 and amount_cents = $3 and interval::text = $4`, [location, name, cents, interval]);
       return (found || await world.one(
-        `insert into plans (location_id, name, program, amount_cents, interval) values ($1, $2, 'taekwondo', $3, $4::plan_interval) returning id::text as id`, [location, name, cents, interval],
+        `insert into plans (location_id, name, program, amount_cents, interval, public_sale) values ($1, $2, 'taekwondo', $3, $4::plan_interval, true) returning id::text as id`, [location, name, cents, interval],
       )).id as string;
     },
     async kid(input: KidInput = {}): Promise<Kid> {

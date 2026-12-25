@@ -59,6 +59,7 @@
     { key: 'name', label: 'Name', kind: 'text' },
     { key: 'priceCents', label: 'Price', kind: 'decimal', scale: 100, unit: '$' },
     { key: 'active', label: 'For sale to new members', kind: 'switch' },
+    { key: 'publicSale', label: 'Show on the website join page', kind: 'switch' },
   ];
   var PROGRAMS = [['taekwondo', 'Taekwondo'], ['mini_tigers', 'Mini Tigers'], ['tigers', 'Tigers'], ['leadership', 'ADP'], ['goninja', 'Go Ninja']];
   var INTERVALS = { monthly: 'a month', every_4_weeks: 'every 4 weeks', weekly: 'a week', every_2_weeks: 'every 2 weeks', every_6_months: 'every 6 months', yearly: 'a year', prepaid_term: 'prepaid' };
@@ -329,7 +330,7 @@
       '<div class="card set-card">' + (live.length ? '<ul class="set-list">' + list(live) + '</ul>' : '<p>Nothing is for sale at this school yet.</p>') + '</div>' +
       (old.length ? '<details class="set-more"><summary>Not for sale (' + old.length + ')</summary><div class="card set-card"><ul class="set-list">' + list(old) + '</ul></div></details>' : '');
   }
-  var NEW_PLAN = { name: '', priceCents: null, active: true, members: 0 };
+  var NEW_PLAN = { name: '', priceCents: null, active: true, publicSale: false, members: 0 };
 
   /* ---- staff access ---- */
 
