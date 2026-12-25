@@ -2,7 +2,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import worker from '../worker/src/index.ts';
+import { runTimer } from '../worker/src/timers.ts';
 import { firstClassKit, type Kit } from './first-class-kit.ts';
 
 let kit: Kit;
@@ -10,11 +10,7 @@ before(async () => { kit = await firstClassKit('crm_fc_cron'); });
 after(() => kit.pool.end());
 
 const crons = JSON.parse(readFileSync(new URL('../worker/wrangler.jsonc', import.meta.url), 'utf8').match(/"crons":\s*(\[[^\]]*\])/)![1]) as string[];
-async function ring(cron: string) {
-  const work: Array<Promise<unknown>> = [];
-  await worker.scheduled({ cron, scheduledTime: Date.now() }, kit.env({ DATABASE_URL: 'postgres://crm:crm@127.0.0.1:5432/crm_fc_cron' }), { waitUntil: promise => { work.push(promise); } });
-  await Promise.all(work);
-}
+const ring = (cron: string) => runTimer(cron, kit.pool as never, kit.env());
 
 test('each timer runs its own work, whatever its text in the settings file', async () => {
   assert.equal(crons.length, 2);

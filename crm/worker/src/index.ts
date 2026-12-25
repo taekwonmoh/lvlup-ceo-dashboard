@@ -11,12 +11,10 @@
 import { handleWorkerRequest, type CrmWorkerEnv } from './app.ts';
 import { workerLoaders } from './fixtures.ts';
 import { createCrmPool, resolveDatabase } from './db.ts';
-import { runDailyJobs } from '../../src/daily-jobs.ts';
-import { runFirstClassMessages } from '../../src/first-class-messages.ts';
 import type { SqlPool } from '../../src/query.ts';
+import { runTimer } from './timers.ts';
 
 const loaders = workerLoaders();
-const FIRST_CLASS_CRON = '*/15 * * * *';
 
 export default {
   async fetch(request: Request, env: CrmWorkerEnv, ctx: { waitUntil(promise: Promise<unknown>): void }): Promise<Response> {
@@ -36,14 +34,7 @@ export default {
     const pool = createCrmPool(source.connectionString);
     const work = (async () => {
       try {
-        // Every 15 minutes: free first class messages that go out at a set time. Nothing else runs then.
-        if (event.cron === FIRST_CLASS_CRON) {
-          await runFirstClassMessages(pool as unknown as SqlPool, env);
-          return;
-        }
-        for (const result of await runDailyJobs(pool as unknown as SqlPool, env)) {
-          console[result.status === 'failed' ? 'error' : 'log'](JSON.stringify({ event: 'daily_job', ...result }));
-        }
+        await runTimer(event.cron, pool as unknown as SqlPool, env);
       } catch (err) {
         const message = err instanceof Error ? err.message : 'cron_failed';
         console.error(JSON.stringify({ event: 'daily_jobs_failed', message }));
