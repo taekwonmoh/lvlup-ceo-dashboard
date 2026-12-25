@@ -233,7 +233,7 @@
       var messages = {};
       messages[key] = el.checked;
       var item = st.body.messages.filter(function (row) { return row.key === key; })[0];
-      save(ctx, id, { messages: messages }, item.name + (el.checked ? ' is on.' : ' is off.'));
+      save(ctx, id, { messages: messages }, 'The message “' + item.name + '” is ' + (el.checked ? 'on.' : 'off.'));
     } else if (el.files && el.files[0]) {
       el.files[0].text().then(function (text) { st[key] = text; st.plan = null; draw(ctx); });
     }
