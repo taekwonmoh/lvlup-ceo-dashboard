@@ -78,7 +78,7 @@ function makeDb(): { db: Db; state: MockState } {
       const q = sql.toLowerCase();
 
       // --- imported_billing_schedules --------------------------------------
-      if (q.includes('set family_count')) return empty;
+      if (q.includes('set family_count') || q.includes('set gymdesk_')) return empty;
       if (q.includes('from imported_billing_schedules')) {
         const key = `${params[0]}|${params[1]}`;
         const row = state.schedulesByKey.get(key);

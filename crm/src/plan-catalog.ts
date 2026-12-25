@@ -587,7 +587,7 @@ export async function listPlans(
             p.start_on_first_checkin, p.signup_fee_cents, p.late_fee_cents, p.late_fee_days, l.brand
      from plans p
      join locations l on l.id = p.location_id
-     where ($1::text is null or l.brand = $1::text)
+     where ($1::text is null or l.brand::text = $1::text)
        and ($2::text is null or p.location_id = $2::text)
        and ($3::text[] is null or p.location_id = any ($3::text[]))
        and ($4::boolean = false or p.active = true)
@@ -956,7 +956,7 @@ export async function listAddons(
     `select a.id, a.location_id, a.name, a.kind, a.team_kind, a.amount_cents, a.one_time, a.active, l.brand
      from membership_addons a
      join locations l on l.id = a.location_id
-     where ($1::text is null or l.brand = $1::text)
+     where ($1::text is null or l.brand::text = $1::text)
        and ($2::text is null or a.location_id = $2::text)
        and ($3::text[] is null or a.location_id = any ($3::text[]))
        and ($4::boolean = false or a.active = true)

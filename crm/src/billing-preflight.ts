@@ -2,6 +2,7 @@
  * What to clean up before a school's daily billing is turned on, and to look at every so
  * often after. Reads only: it finds records that disagree and changes nothing.
  */
+import { PAID_TWICE_SQL } from './billing-gymdesk-check.ts';
 import { OTHER_PLANS_SQL } from './billing-plan.ts';
 import type { Queryable } from './payment-link.ts';
 
@@ -124,6 +125,13 @@ const CHECKS: Array<{ id: string; title: string; sql: string }> = [
             join imported_billing_schedules s on s.membership_id = ms.id and s.schedule_status = 'active'
            where m.location_id = any($1) and $2::date is not null and ${OTHER_PLANS_SQL} is not null
            group by m.id having count(distinct ms.id) > 1`,
+  },
+  {
+    id: 'gymdesk_also_paid',
+    title: 'Families GymDesk charged after the CRM did',
+    sql: `select q.location_id, q.membership_id, q.family_id, q.member_id, q.names,
+                 'Charged ' || ${MONEY('q.total_cents')} || ' here for ' || q.due_on || ', and GymDesk took ' || ${MONEY('q.cents')} || ' on ' || q.on_day || '. Stop GymDesk for this family and give one payment back.' as detail
+            from (${PAID_TWICE_SQL}) q where q.due_on::date between $2::date - 120 and $2::date`,
   },
   {
     id: 'several_default_cards',

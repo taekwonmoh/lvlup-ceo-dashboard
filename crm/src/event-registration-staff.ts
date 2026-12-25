@@ -28,7 +28,7 @@
  *     endpoint's own gate. Every response pins `charged:false`.
  */
 import { CrmError } from './errors.ts';
-import { assertStaff, type Actor } from './auth.ts';
+import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { cardRequiredToBook, enforceRegistration, type RegistrationBillingEnv } from './registration-eligibility.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { findCardPayload } from './card-guard.ts';
@@ -865,11 +865,13 @@ async function transferRegistration(
   const enabled = eventRegistrationEnabled(env);
   if (!enabled) {
     const loaded = await loadMovePair(pool, regId, targetEventId, false, today);
+    for (const row of [loaded.source, loaded.target]) assertEventSchool(actor, row.location_id);
     const plan = decideMove(loaded, override);
     return { status: 200, body: moveBody(plan, false, NOTICE_OFF) };
   }
   const plan = await withTx(pool, async client => {
     const loaded = await loadMovePair(client, regId, targetEventId, true, today);
+    for (const row of [loaded.source, loaded.target]) assertEventSchool(actor, row.location_id);
     const decided = decideMove(loaded, override);
     await writeMove(client, loaded, decided, actor);
     return decided;
@@ -878,7 +880,12 @@ async function transferRegistration(
   return { status: 200, body: moveBody(plan, true, notice) };
 }
 
-async function listTransferTargets(pool: SqlPool, regId: string): Promise<{ status: number; body: unknown }> {
+/** An event every school shares has no school of its own. Any other belongs to the schools on the login. */
+function assertEventSchool(actor: Actor, locationId: string | null | undefined): void {
+  if (locationId && !canSeeLocation(actor, locationId)) throw new CrmError(404, 'event_not_found', 'Event not found.');
+}
+
+async function listTransferTargets(pool: SqlPool, actor: Actor, regId: string): Promise<{ status: number; body: unknown }> {
   const today = chicagoToday();
   const found = await pool.query(
     `select er.event_id, e.location_id
@@ -891,6 +898,7 @@ async function listTransferTargets(pool: SqlPool, regId: string): Promise<{ stat
   const current = found.rows[0] as { event_id?: string; location_id?: string | null } | undefined;
   if (!current?.event_id) throw new CrmError(404, 'not_found', 'That registration was not found.');
   const school = current.location_id == null ? null : String(current.location_id);
+  assertEventSchool(actor, school);
   const listed = await pool.query(
     `select id, name, location_id, starts_on, ends_on, capacity, registered,
             member_price_cents, non_member_price_cents
@@ -901,7 +909,7 @@ async function listTransferTargets(pool: SqlPool, regId: string): Promise<{ stat
       order by (location_id is not distinct from $3) desc, starts_on nulls last, name`,
     [String(current.event_id), today, school],
   );
-  const targets = (listed.rows as Record<string, unknown>[]).map(row => {
+  const targets = (listed.rows as Record<string, unknown>[]).filter(row => row.location_id == null || canSeeLocation(actor, String(row.location_id))).map(row => {
     const capacity = wholeOrNull(row.capacity);
     const registered = whole(row.registered);
     const spots = capacity == null ? null : Math.max(0, capacity - registered);
@@ -966,7 +974,7 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
 
   if (parts[2] === 'registrations' && parts.length === 5) {
     const regId = assertUuid(String(parts[3] || ''));
-    if (method === 'GET' && parts[4] === 'targets') return await listTransferTargets(pool, regId);
+    if (method === 'GET' && parts[4] === 'targets') return await listTransferTargets(pool, actor, regId);
     if (method === 'POST' && parts[4] === 'move') {
       if (findCardPayload(input.body)) {
         throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted here.');
@@ -981,6 +989,7 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
 
   const event = await loadEventById(pool, eventId);
   if (!event) throw new CrmError(404, 'event_not_found', 'Event not found.');
+  assertEventSchool(actor, event.locationId);
 
   // GET /v1/events/:id/roster — always available (read-only).
   if (method === 'GET' && parts[3] === 'roster') {
@@ -1034,7 +1043,7 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
     if (!enabled) {
       return { status: 200, body: { enabled: false, disabled: true, persisted: false, charged: false, registrationId: regId } };
     }
-    const cancelled = await cancelEventSpot(pool, eventId, regId);
+    const cancelled = await cancelEventSpot(pool, event, regId, actor);
     if (!cancelled) throw new CrmError(404, 'not_found', 'That registration was not found or is already cancelled.');
     return { status: 200, body: { enabled: true, persisted: true, charged: false, registrationId: regId, cancelled: true } };
   }
@@ -1042,28 +1051,20 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
   throw new CrmError(405, 'method_not_allowed', 'Use GET or POST.');
 }
 
-/**
- * Cancel a spot and release a held seat atomically-enough: read the prior status,
- * flip to cancelled, and decrement events.registered only when the spot was seated.
- */
-async function cancelEventSpot(pool: SqlPool, eventId: string, regId: string): Promise<boolean> {
-  const prior = await pool.query(
-    `select status from event_registrations where id = $1 and event_id = $2 limit 1`,
-    [regId, eventId],
-  );
-  const row = prior.rows[0] as { status?: string } | undefined;
-  if (!row || row.status === 'cancelled') return false;
-  const updated = await pool.query(
-    `update event_registrations set status = 'cancelled'
-     where id = $1 and event_id = $2 and status <> 'cancelled'`,
-    [regId, eventId],
-  );
-  if ((updated.rowCount ?? 0) === 0) return false;
-  if (row.status === 'registered') {
-    await pool.query(
-      'update events set registered = greatest(coalesce(registered, 0) - 1, 0) where id = $1',
-      [eventId],
+/** Cancel a spot, give back the seat it held, and record who did it, all or nothing. */
+async function cancelEventSpot(pool: SqlPool, event: { id: string; locationId: string | null }, regId: string, actor: Actor): Promise<boolean> {
+  return withTx(pool, async client => {
+    const row = (await client.query(`select status from event_registrations where id = $1 and event_id = $2 for update`, [regId, event.id])).rows[0];
+    if (!row || row.status === 'cancelled') return false;
+    await client.query(`update event_registrations set status = 'cancelled' where id = $1`, [regId]);
+    if (row.status === 'registered') {
+      await client.query('update events set registered = greatest(coalesce(registered, 0) - 1, 0) where id = $1', [event.id]);
+    }
+    await client.query(
+      `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail)
+       values ($1, 'registration_cancelled', 'event_registration', $2, $3, $4::jsonb)`,
+      [actor.email || null, regId, event.locationId || null, JSON.stringify({ eventId: event.id, was: row.status })],
     );
-  }
-  return true;
+    return true;
+  });
 }

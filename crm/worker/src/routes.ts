@@ -966,15 +966,21 @@ export async function dispatchCrm(input: {
         body: raw,
         pool,
         env,
+        clientIp: input.clientIp,
         loadStaging: () => loaders.loadPlatformFixtures(),
       });
     };
     if (isPublicWaiverPath(method, parts)) {
+      // Nobody has to sign in, but a parent who has may sign for their own child.
+      let signer: Actor | null = null;
+      if (parts[3] === 'sign' && input.authorization.startsWith('Bearer ')) {
+        try { signer = await signIn(); } catch { signer = null; }
+      }
       return await handleWaivers({
         method,
         parts,
         search: url.searchParams,
-        actor: null,
+        actor: signer,
         body: await readJson(),
         env,
         pool: pool as unknown as SqlPool,
@@ -1010,6 +1016,7 @@ export async function dispatchCrm(input: {
           actor: viewer ? { role: viewer.role, memberId: viewer.memberId } : null,
           pool: pool as unknown as SqlPool,
           env,
+          clientIp: input.clientIp,
         });
       } catch (err) {
         if (!isCode(err, DATABASE_UNCONFIGURED)) throw err;
@@ -1037,6 +1044,7 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         env,
         pool: pool as unknown as SqlPool,
+        clientIp: input.clientIp,
       });
     }
     if (parts[0] === 'v1' && parts[1] === 'public' && (parts[2] === 'parties' || parts[2] === 'party-host')) {
@@ -1069,6 +1077,7 @@ export async function dispatchCrm(input: {
         env,
         pool: pool as unknown as SqlPool,
         actor: flowActor,
+        clientIp: input.clientIp,
       });
       if (flow) return flow;
       return await handlePartyBooking({
@@ -1078,6 +1087,7 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         env,
         pool: pool as unknown as SqlPool,
+        clientIp: input.clientIp,
       });
     }
     // Remaining GymDesk website links (schedule, shop, prepaid, party widgets,
@@ -1131,10 +1141,11 @@ export async function dispatchCrm(input: {
     // On, the request lands in the staff queue. It does not approve, pause billing,
     // or charge. Checked before the session so the form does not need a staff token.
     if (isPublicHoldCancelPath(method, parts)) {
-      return handlePublicHoldCancel({
+      return await handlePublicHoldCancel({
         body: await readJson(),
         pool: pool as unknown as SqlPool,
         env,
+        clientIp: input.clientIp,
         today: chicagoToday(),
       });
     }
@@ -1168,7 +1179,7 @@ export async function dispatchCrm(input: {
     }
     actor = actorForFamilySelfService(actor, method, parts);
     if (isFinanceSnapshotPath(method, parts)) {
-      return handleFinanceSnapshot({
+      return await handleFinanceSnapshot({
         method,
         parts,
         search: url.searchParams,

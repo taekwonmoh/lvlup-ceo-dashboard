@@ -5,6 +5,7 @@
 import { randomBytes } from 'node:crypto';
 import type { Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
+import { assertStatementAccess } from './family-scope.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { platformRoleOf, type PlatformRole } from './scope.ts';
 import { isLocationId, matchingWorkflows, planEnrollment, type AutomationWorkflow, type LocationAutomationSettings } from './automations.ts';
@@ -987,6 +988,7 @@ export async function handleRolloverRoutes(input: {
     assertFamilyRead(actor, role, familyId, locations);
 
     if (method === 'GET') {
+      assertStatementAccess(actor);
       const credits = await listCredits(pool, familyId);
       return {
         status: 200,

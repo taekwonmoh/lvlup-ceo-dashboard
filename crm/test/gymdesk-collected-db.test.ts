@@ -70,3 +70,14 @@ test('revenue, the sales tax report, the export, and the duplicate check use wha
   assert.deepEqual((await same(7900)).map(row => row.amountCents), [7900]);
   assert.deepEqual(await same(23900), [], 'nobody paid the list price');
 });
+
+test('part of a discounted payment given back comes off what was paid, not off the list price', async () => {
+  await w.pool.query('delete from imported_payments');
+  const kid = await w.kid({ name: 'Ann' });
+  await w.gymdeskPaid(kid, '2027-01-06', 23900, { total: 8000, fee: 0, refunded: 2000 });
+  await w.pool.query(`update imported_payments set status = 'refunded'`);
+  const cells = await collectedRevenue(w.pool as any, null, '2027-01-01', '2027-02-01');
+  assert.equal(cells.reduce((sum, cell) => sum + cell.cents, 0), 6000);
+  const csv = (await paymentsCsv(w.pool as any, { from: '2027-01-01', to: '2027-01-31', locations: ['waunakee'] })).split(/\r?\n/).slice(1, 3).map(line => line.split(',')[8]);
+  assert.deepEqual(csv.map(Number).sort((a, b) => a - b), [-20, 80]);
+});

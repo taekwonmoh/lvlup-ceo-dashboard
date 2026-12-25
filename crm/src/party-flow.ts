@@ -553,7 +553,8 @@ export function expireAbandonedHolds(store: PartyStore, now = new Date()): strin
       slot.status = 'open';
       slot.heldAt = undefined;
     }
-    booking.state = 'booked';
+    // The slot's unique index counts every booking that is not canceled, so a dead hold must be.
+    booking.state = 'canceled';
     booking.heldAt = '';
     log(booking, 'hold_expired', 'The unpaid hold expired and the time opened again.', now);
     released.push(booking.bookingKey);

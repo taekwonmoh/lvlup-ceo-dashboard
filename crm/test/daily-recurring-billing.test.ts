@@ -20,7 +20,7 @@ const LIVE_ENV = {
   BILLING_CHARGES_ENABLED: '1', AUTHORIZENET_MODE: 'live', AUTHORIZENET_LIVE: '1',
   AUTHORIZENET_API_LOGIN_ID: 'live-login', AUTHORIZENET_TRANSACTION_KEY: 'live-transaction-key',
 };
-const config = (enabled: boolean, dryRun: boolean) => ({ enabled, dryRun, maxDaysLate: 5, retryDays: [3, 7], declineNotices: false });
+const config = (enabled: boolean, dryRun: boolean) => ({ enabled, dryRun, maxDaysLate: 5, retryDays: [3, 7], declineNotices: false, finishMemberships: false });
 
 test('migration 166 defaults the runner off and dry-run, with RLS and the unique bill key', () => {
   assert.match(MIGRATION, /create table if not exists recurring_billing_config/);

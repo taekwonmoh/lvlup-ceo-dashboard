@@ -4,7 +4,7 @@
  * Staff/admin only. Reads and writes instructor records. Slot rows stay on
  * events. Nothing here registers a member or charges a card.
  */
-import { assertStaff, type Actor } from './auth.ts';
+import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { STUDIO_LOCATIONS } from './cross-brand-events.ts';
@@ -18,6 +18,8 @@ import {
   timeOf,
 } from './private-lessons.ts';
 import { assertUuid, rethrowDb, type SqlPool } from './query.ts';
+import { platformRoleOf } from './scope.ts';
+import { isOwnerActor } from './staff-access.ts';
 
 const CANONICAL = new Set<string>(STUDIO_LOCATIONS);
 const HTTP_SCHEME_OK = new RegExp('^https?:' + '//', 'i');
@@ -221,7 +223,15 @@ export async function listPrivateLessonInstructors(pool: SqlPool, today = chicag
   return rows.rows.map(row => instructorView(row, counts.get(String(row.id)) || 0));
 }
 
-export async function createPrivateLessonInstructor(pool: SqlPool, input: InstructorInput) {
+/** A listing carries a price and shows on the website, so it needs an owner or a manager at every school it covers. */
+function assertListingManager(actor: Actor, locationIds: string[]): void {
+  const role = platformRoleOf(actor);
+  if (role !== 'owner' && role !== 'school_lead' && role !== 'ops') throw new CrmError(403, 'forbidden', 'Only an owner or a manager can change instructor listings.');
+  if (isOwnerActor(actor)) return;
+  if (!locationIds.length || !locationIds.every(id => canSeeLocation(actor, id))) throw new CrmError(403, 'forbidden', 'That listing covers a school that is not on this login.');
+}
+
+export async function createPrivateLessonInstructor(pool: SqlPool, input: InstructorInput, actor: Actor) {
   const displayName = displayNameOf(input, true)!;
   const slugRaw = str(input.slug).trim().toLowerCase();
   const slug = slugRaw || slugifyInstructor(displayName);
@@ -229,6 +239,7 @@ export async function createPrivateLessonInstructor(pool: SqlPool, input: Instru
     throw new CrmError(400, 'bad_slug', 'Use a short slug like maya-moh.');
   }
   const locationIds = locationIdsOf(input.locationIds ?? input.location_ids, true) || [];
+  assertListingManager(actor, locationIds);
   const photoUrl = optionalInstructorPhoto(input.photoUrl ?? input.photo_url);
   const title = optionalText(input.title, 80, 'bad_title', 'Title');
   const bio = optionalText(input.bio, 2000, 'bad_bio', 'Bio');
@@ -258,7 +269,7 @@ export async function createPrivateLessonInstructor(pool: SqlPool, input: Instru
   return instructorView(inserted.rows[0], 0);
 }
 
-export async function patchPrivateLessonInstructor(pool: SqlPool, idRaw: string, input: InstructorInput) {
+export async function patchPrivateLessonInstructor(pool: SqlPool, idRaw: string, input: InstructorInput, actor: Actor) {
   const id = assertUuid(idRaw);
   const found = await pool.query(
     `select id, slug, display_name, title, bio, photo_url, banner_accent, staff_user_id,
@@ -286,6 +297,8 @@ export async function patchPrivateLessonInstructor(pool: SqlPool, idRaw: string,
     input.locationIds !== undefined ? input.locationIds : input.location_ids,
     false,
   ) ?? (Array.isArray(current.location_ids) ? current.location_ids.map(item => String(item)) : []);
+  // The schools it covers now, and the ones it would cover.
+  assertListingManager(actor, [...(Array.isArray(current.location_ids) ? current.location_ids.map(item => String(item)) : []), ...locationIds]);
   const defaultPriceCents = (input.defaultPriceCents !== undefined || input.default_price_cents !== undefined)
     ? (optionalCents(input.defaultPriceCents ?? input.default_price_cents) ?? null)
     : intOrNull(current.default_price_cents);
@@ -361,11 +374,11 @@ export async function handlePrivateLessonsAdmin(input: {
       return { status: 200, body: { instructors: await listPrivateLessonInstructors(pool), charges: false } };
     }
     if (method === 'POST' && parts.length === 3 && parts[2] === 'instructors') {
-      const instructor = await createPrivateLessonInstructor(pool, input.body as InstructorInput);
+      const instructor = await createPrivateLessonInstructor(pool, input.body as InstructorInput, actor);
       return { status: 201, body: { instructor, charges: false } };
     }
     if (method === 'PATCH' && parts.length === 4 && parts[2] === 'instructors') {
-      const instructor = await patchPrivateLessonInstructor(pool, parts[3] || '', input.body as InstructorInput);
+      const instructor = await patchPrivateLessonInstructor(pool, parts[3] || '', input.body as InstructorInput, actor);
       return { status: 200, body: { instructor, charges: false } };
     }
     if (method === 'GET' && parts.length === 3 && parts[2] === 'slots') {

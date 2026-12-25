@@ -11,8 +11,9 @@ import { upcomingBill } from './billing-price.ts';
 import { CrmError } from './errors.ts';
 import { listFailedPayments } from './failed-payments.ts';
 import { contactView, loadFamilyContacts } from './family-contacts.ts';
+import { canSeeStatements } from './family-scope.ts';
 import { attachPortalRanks } from './member-portal-rank.ts';
-import { importedInLedgerSql, importedKeptSql } from './payments-ledger.ts';
+import { importedCentsSql, importedInLedgerSql, importedPaidSql } from './payments-ledger.ts';
 import type { SqlPool } from './query.ts';
 import type { RefundEnv } from './refund-access.ts';
 import { listTransactions } from './transactions.ts';
@@ -23,11 +24,11 @@ const PAID_ONLY = `lower(coalesce(status, '')) = 'paid'`;
 // imported_payments that comes from total_cents, because amount_cents there is the
 // list price before discounts. The shop export's amount_cents is already the sale.
 // Paid imported_payments stay in: memberships, bookings/events, casual/misc.
-// Skipped invoices, referral rewards, unpaid, canceled, refunded, declined,
+// Skipped invoices, referral rewards, unpaid, canceled, fully refunded, declined,
 // void, pending, scheduled, and overdue rows stay out (status is not paid, or
 // kind names a skip / referral). Shop-kind payment rows stay out here because
 // the same sale is counted from imported_pro_shop_sales.
-const PAYMENT_REVENUE = `${PAID_ONLY}
+const PAYMENT_REVENUE = `${importedPaidSql('imported_payments')}
         and lower(coalesce(kind, '')) not like '%referral%'
         and lower(coalesce(kind, '')) not like '%skip%'
         and lower(coalesce(kind, '')) not in ('retail', 'proshop', 'pro shop', 'pro_shop', 'shop')`;
@@ -156,7 +157,7 @@ export function attritionPct(cancels: number, activeStudents: number): number {
 async function revenueCents(pool: SqlPool, scope: string[] | null, start: string, end: string, asOf: string): Promise<number> {
   const imported = await safeQuery(
     pool,
-    `select coalesce(sum(${importedKeptSql('imported_payments')}), 0)::bigint as cents
+    `select coalesce(sum(${importedCentsSql('imported_payments')}), 0)::bigint as cents
        from imported_payments
       where ($1::text[] is null or location_id = any ($1::text[]))
         and paid_on >= $2::date and paid_on < $3::date
@@ -321,7 +322,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
   const revenueByMonth = showRevenue
     ? await safeQuery(
       pool,
-      `select to_char(paid_on, 'YYYY-MM') as month, coalesce(sum(${importedKeptSql('imported_payments')}), 0)::bigint as cents
+      `select to_char(paid_on, 'YYYY-MM') as month, coalesce(sum(${importedCentsSql('imported_payments')}), 0)::bigint as cents
          from imported_payments
         where ($1::text[] is null or location_id = any ($1::text[]))
           and paid_on >= $2::date and paid_on < $3::date
@@ -850,9 +851,11 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
       limit 1`,
     [memberId],
   );
-  const bill = membership[0] ? await upcomingBill(pool, actor, String(membership[0].id)) : null;
+  // An instructor login cannot open billing, so the profile leaves the money out.
+  const money = canSeeStatements(actor);
+  const bill = money && membership[0] ? await upcomingBill(pool, actor, String(membership[0].id)) : null;
   // The same rows as Billing, Transactions.
-  const { transactions: payments } = await listTransactions(pool, actor, env, { locations: [...LOCATION_IDS], memberId, limit: 24 });
+  const { transactions: payments } = !money ? { transactions: [] } : await listTransactions(pool, actor, env, { locations: [...LOCATION_IDS], memberId, limit: 24 });
   const checkins = await safeQuery(
     pool,
     `select distinct on (v.on_day) v.on_day as checkin_on, v.class_name, v.location_id
@@ -935,10 +938,11 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
       memberId,
       familyId,
       locationId,
+      canSeeMoney: money,
       upcoming: membership[0]
         ? {
-          amountCents: num(membership[0].amount_cents),
-          nextBillOn: membership[0].next_bill_on ? dayOf(membership[0].next_bill_on) : null,
+          amountCents: money ? num(membership[0].amount_cents) : null,
+          nextBillOn: money && membership[0].next_bill_on ? dayOf(membership[0].next_bill_on) : null,
           planName: membership[0].plan_name ? String(membership[0].plan_name) : '',
           membershipStatus: String(membership[0].status || ''),
           ...bill,

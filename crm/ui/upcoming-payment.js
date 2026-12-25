@@ -45,6 +45,7 @@
     var esc = ctx.esc;
     var head = '<h2>Upcoming payment</h2><div class="card">';
     if (!desk) return head + '<p class="quiet">Loading.</p></div>';
+    if (desk.canSeeMoney === false) return '';
     var next = desk.upcoming;
     if (next && NO_BILL[next.noBill]) return head + '<p class="note">' + NO_BILL[next.noBill] + '</p></div>';
     if (!next || !next.scheduleId) return head + '<p class="quiet">No automatic payment is set up' + (next && next.amountCents ? '. The plan costs ' + esc(ctx.money(next.amountCents)) : '') + '.</p></div>';
@@ -110,7 +111,7 @@
     if (row.appliesTo === 'student') return body.firstName + '’s next payments' + at + ', until it is used up';
     if (row.appliesTo === 'family') return 'Any payment for ' + row.names.join(', ') + at + ', until it is used up';
     var pay = body.payments.filter(function (item) { return item.scheduleId === row.scheduleId && item.dueOn === row.dueOn; })[0] || {};
-    return 'Only the ' + day(row.dueOn) + ' payment' + (pay.planName ? ' (' + pay.planName + ', ' : ' (') + ctx.money(row.mostCents) + (pay.waiting ? ', not paid yet' : '') + ')';
+    return 'Only the ' + day(row.dueOn) + ' payment, ' + ctx.money(row.mostCents) + ([pay.planName, pay.waiting ? 'not paid yet' : ''].some(Boolean) ? ' (' + [pay.planName, pay.waiting ? 'not paid yet' : ''].filter(Boolean).join(', ') + ')' : '');
   }
 
   var OWNER = { payment: 'Only the ', student: '’s payments', family: 'The whole family’s payments' };
@@ -167,7 +168,7 @@
   function creditsHtml(ctx, who, desk) {
     var got = credits[who.id];
     if (!got || got.state === 'hidden' || (desk.upcoming && desk.upcoming.noBill === 'unavailable')) return '';
-    var head = '<h3>Tuition credits</h3>';
+    var head = '<h2>Tuition credits</h2>';
     if (got.state === 'error' && !got.body) return head + '<p class="note">' + ctx.esc(got.message) + ' <button type="button" class="textbtn" data-act="uc-reload" data-member="' + ctx.esc(who.id) + '">Try again</button></p>';
     if (!got.body) return head + '<p class="quiet">Loading credits.</p>';
     var body = got.body;

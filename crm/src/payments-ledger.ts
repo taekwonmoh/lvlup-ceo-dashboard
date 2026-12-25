@@ -17,6 +17,9 @@ import type { Queryable } from './payment-link.ts';
 import { isUuid } from './query.ts';
 import { creditedDescription } from './tuition-credits.ts';
 
+/** The ledger categories that pay a monthly bill. */
+export const TUITION_KINDS = ['tuition', 'gn_classes', 'gn_after_school'];
+
 export type LedgerLine = {
   /** A revenue category id from pos-charge.ts, such as tuition, retail, or gn_classes. */
   category: string;
@@ -111,6 +114,10 @@ export function importedInLedgerSql(alias: string): string {
   return `exists (select 1 from manual_payments lp where lp.gateway_trans_id = ${alias}.gateway_txn_ref and lp.entry_type = 'payment')`;
 }
 
+/** SQL: everything GymDesk took for an imported row. A total of 0 is somebody who trains for free. */
+const importedTotalSql = (a: string) =>
+  `coalesce(${a}.total_cents, ${a}.amount_cents + coalesce(${a}.tax_cents, 0) + coalesce(${a}.fee_cents, 0))`;
+
 /**
  * SQL: the price GymDesk really took for an imported row, before sales tax and the card fee.
  *
@@ -118,13 +125,26 @@ export function importedInLedgerSql(alias: string): string {
  * has a full price there and a total of 0. A row with no total has only its amount.
  */
 export function importedPriceSql(alias: string): string {
-  return `case when ${alias}.total_cents is null then ${alias}.amount_cents
-               else greatest(0, ${alias}.total_cents - coalesce(${alias}.fee_cents, 0) - coalesce(${alias}.tax_cents, 0)) end`;
+  return `(case when ${alias}.total_cents is null then ${alias}.amount_cents
+               else greatest(0, ${alias}.total_cents - coalesce(${alias}.fee_cents, 0) - coalesce(${alias}.tax_cents, 0)) end)`;
 }
 
-/** SQL: the same price, less what GymDesk has already given back. */
-export function importedKeptSql(alias: string): string {
-  return `greatest(0, ${importedPriceSql(alias)} - coalesce(${alias}.refunded_cents, 0))`;
+/** SQL: an imported GymDesk payment that was collected. GymDesk calls one it gave part of back "refunded". */
+export function importedPaidSql(alias: string): string {
+  return `(lower(coalesce(${alias}.status, '')) = 'paid' or (lower(coalesce(${alias}.status, '')) = 'refunded'
+    and ${alias}.refunded_cents > 0 and ${alias}.refunded_cents < ${importedTotalSql(alias)}))`;
+}
+
+/**
+ * SQL: the price GymDesk really took, after what it gave back. A refund comes off the price,
+ * tax, and fee in the same proportion, like a refund made here. Every page that adds
+ * imported payments up uses this, so they agree with each other.
+ */
+export function importedCentsSql(alias: string, column: 'amount_cents' | 'tax_cents' | 'fee_cents' = 'amount_cents'): string {
+  const cents = column === 'amount_cents' ? importedPriceSql(alias) : `${alias}.${column}`;
+  const total = importedTotalSql(alias);
+  return `(case when coalesce(${alias}.refunded_cents, 0) <= 0 or ${total} <= 0 then ${cents}
+    else greatest(0, ${cents} - round(${alias}.refunded_cents::numeric * ${cents} / ${total}))::int end)`;
 }
 
 function text(value: unknown, max: number): string | null {

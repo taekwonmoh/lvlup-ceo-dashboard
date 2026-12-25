@@ -113,7 +113,7 @@ test('today revenue adds paid pro shop sales to what GymDesk payments really too
   assert.equal(december?.revenueCents, 6000);
   assert.equal(seen.some(sql => sql.includes('from imported_pro_shop_sales')), true);
   assert.equal(seen.some(sql => sql.includes('from pro_shop_orders')), false);
-  assert.equal(seen.some(sql => /status.*=.*'(skipped|unpaid|canceled|refunded)'/.test(sql) && sql.includes('sum(')), false);
+  assert.equal(seen.some(sql => /status.*=.*'(skipped|unpaid|canceled)'/.test(sql) && sql.includes('sum(')), false);
 });
 
 test('sessions, events, and leads read live tables', async () => {

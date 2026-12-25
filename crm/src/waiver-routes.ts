@@ -16,7 +16,11 @@ import '../ui/waivers.js';
 import type { Actor } from './auth.ts';
 import { assertStaff, canSeeLocation } from './auth.ts';
 import { CrmError } from './errors.ts';
+import { LOCATION_IDS } from './automations.ts';
+import { chicagoToday } from './dates.ts';
+import { assertPublicWriteLimits, type PublicGuardEnv } from './public-guard.ts';
 import { rethrowDb, type Sql, type SqlPool } from './query.ts';
+import { isOwnerActor } from './staff-access.ts';
 import { isExampleText, loadWaiverText } from './waiver-text.ts';
 import {
   bindingEnabled,
@@ -136,11 +140,22 @@ function pdfBytesOf(value: unknown): Uint8Array {
   throw new CrmError(404, 'pdf_unavailable', 'That signed copy has no PDF.');
 }
 
-function ipForBinding(bodyIp: unknown, clientIp?: string): string {
-  const body = String(bodyIp || '').trim();
-  if (body && body !== 'sample') return bindingIp(body);
-  if (clientIp) return bindingIp(clientIp);
-  return bindingIp(body);
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/**
+ * A signature that names a real student counts as that student's waiver. Only that family's own
+ * login, or staff at the student's school, may send one. Everyone else signs by name.
+ */
+async function assertMaySignFor(pool: SqlPool, actor: Actor | null, body: Record<string, unknown>): Promise<void> {
+  const people = [body, ...(Array.isArray(body.children) ? body.children : [])].flatMap(row => {
+    const child = (row && typeof row === 'object' ? row : {}) as Record<string, any>;
+    return [child.id, child.subjectId, child.memberId, child.participantId, child.participant?.id];
+  }).map(id => String(id ?? '').trim().toLowerCase()).filter(id => UUID.test(id));
+  if (!people.length) return;
+  const found = (await pool.query(`select family_id::text as family_id, location_id from members where id = any($1::uuid[])`, [[...new Set(people)]])).rows;
+  const staff = actor?.role === 'staff' || actor?.role === 'admin';
+  const mine = (row: Record<string, unknown>) => !!actor && (staff ? canSeeLocation(actor, String(row.location_id)) : actor.familyIds.includes(String(row.family_id)));
+  if (!found.every(mine)) throw new CrmError(403, 'sign_in_to_sign', 'Sign in to your family’s account to sign for this student, or sign at the front desk. Nothing was signed.');
 }
 
 type SignatureOverlay = {
@@ -213,7 +228,12 @@ function fail(err: unknown): never {
   if (err instanceof CrmError) throw err;
   const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: string }).code || '') : '';
   const message = err instanceof Error ? err.message : 'Waiver request failed.';
-  if (code) throw new CrmError(400, code, message);
+  // The waiver library's own codes are lowercase words and its messages are for people. Anything else is the database.
+  if (/^[a-z][a-z_]*$/.test(code)) throw new CrmError(400, code, message);
+  if (code) {
+    console.error('waiver request failed', code);
+    throw new CrmError(500, 'waiver_failed', 'That did not work. Try again in a minute.');
+  }
   throw err instanceof Error ? err : new CrmError(400, 'bad_waiver', message);
 }
 
@@ -322,13 +342,19 @@ export async function handleWaivers(input: {
           throw new CrmError(409, 'example_text', 'The school’s waiver is not ready yet. Call the school. Nothing was signed.');
         }
       }
-      const signed = api.signGroup(input.body, state);
+      const stores = !!input.pool && (bindingEnabled(input.env) || input.env?.WAIVER_SIGN_PERSIST_ENABLED === '1');
+      if (stores) {
+        if (input.public) await assertPublicWriteLimits(input.pool!, input.env as PublicGuardEnv, { endpoint: 'waiver_sign', ip: input.clientIp, target: 'all', perTarget: 300 });
+        await assertMaySignFor(input.pool!, input.actor, input.body);
+      }
+      // The time and the address are part of the record, so they come from here and not from the page.
+      const signed = api.signGroup({ ...input.body, signedAt: new Date().toISOString(), date: chicagoToday(), ip: input.clientIp || '' }, state);
       const record = signed.records[0] || {};
       if (bindingEnabled(input.env)) {
         if (!input.pool) {
           throw new CrmError(503, 'database_unavailable', 'Waiver records are not saved because the database is not configured.');
         }
-        const sealed = await storeSignedRecords(input.pool, signed.records, { ip: ipForBinding(input.body.ip, input.clientIp), userAgent: input.body.userAgent })
+        const sealed = await storeSignedRecords(input.pool, signed.records, { ip: input.clientIp, userAgent: input.body.userAgent })
           .catch(err => { throw rethrowDb(err); });
         const first = sealed[0]?.record;
         return {
@@ -406,12 +432,14 @@ export async function handleWaivers(input: {
       const ref = String((input.search && input.search.get('memberId')) || '');
       try {
         const res = await input.pool.query(
-          `select id, member_id, participant_ref, archive_key, content_sha256, label, signed_on, template_code, location_id
-             from member_waiver_imports
-            where ($1 = '' or participant_ref = $1 or member_id::text = $1)
-            order by attached_at desc
+          // The student's school when the copy has none. A copy with neither is for an owner.
+          `select i.id, i.member_id, i.participant_ref, i.archive_key, i.content_sha256, i.label, i.signed_on, i.template_code, i.location_id
+             from member_waiver_imports i left join members m on m.id = i.member_id
+            where ($1 = '' or i.participant_ref = $1 or i.member_id::text = $1)
+              and ($2::text[] is null or coalesce(m.location_id, i.location_id) = any($2::text[]))
+            order by i.attached_at desc
             limit 50`,
-          [ref],
+          [ref, isOwnerActor(input.actor!) ? null : LOCATION_IDS.filter(id => canSeeLocation(input.actor!, id))],
         );
         return { status: 200, body: { imports: res.rows, binding: true, dryRun: false, enforced: false, sends: false } };
       } catch (err) { throw rethrowDb(err); }
@@ -423,6 +451,12 @@ export async function handleWaivers(input: {
       }
       if (!input.pool) {
         throw new CrmError(503, 'database_unavailable', 'Imported waivers are not saved because the database is not configured.');
+      }
+      const school = attachment.memberId
+        ? (await input.pool.query(`select location_id from members where id = $1`, [attachment.memberId])).rows[0]?.location_id
+        : attachment.locationId;
+      if (!isOwnerActor(input.actor!) && !(school && canSeeLocation(input.actor!, String(school)))) {
+        throw new CrmError(404, 'not_found', 'That student is not at a school on this login. Nothing was saved.');
       }
       try {
         const res = await input.pool.query(

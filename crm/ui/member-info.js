@@ -46,7 +46,7 @@
       ['Belt size', p.beltSize],
       ['Address', p.address],
       ['GymDesk ID', p.gymdeskMemberId],
-    ];
+    ].filter(function (row) { return pack.canSeeMoney !== false || row[0] !== 'Next payment'; });
     // Shown only when there is something to show. The rows above always appear, so gaps are easy to spot.
     var extra = [
       ['Goes by', p.preferredName], ['Gender', title(p.gender)], ['Uniform size', p.uniformSize], ['Student email', p.email],

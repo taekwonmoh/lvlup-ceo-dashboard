@@ -20,7 +20,8 @@
  * deferred credit, and the still-pending referrer bonus are all visible, inert.
  */
 import { CrmError } from './errors.ts';
-import { assertStaff, type Actor } from './auth.ts';
+import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { assertUuid } from './query.ts';
 import { scheduleDeferredDiscount, type Queryable, type DiscountValue, type DispatchResult } from './discounts.ts';
 
 // ---------------------------------------------------------------------------
@@ -441,10 +442,13 @@ export async function handleReferrals(ctx: {
   // Internal hooks — staff/admin only.
   assertStaff(ctx.actor);
   const body = ctx.body || {};
+  const inviteId = assertUuid(String(body.inviteId ?? body.invite_id ?? ''));
+  const invite = (await ctx.pool.query(`select location_id from referral_invites where id = $1`, [inviteId])).rows[0];
+  if (!invite || !canSeeLocation(ctx.actor, String(invite.location_id))) throw new CrmError(404, 'not_found', 'Invite not found.');
 
   if (ctx.parts[3] === 'enrolled') {
     const result = await recordFriendEnrollment(ctx.pool, {
-      inviteId: String(body.inviteId ?? body.invite_id ?? ''),
+      inviteId,
       referredMembershipId: String(body.membershipId ?? body.referredMembershipId ?? ''),
       referredFamilyId: String(body.familyId ?? body.referredFamilyId ?? ''),
       referredMemberId: body.memberId == null ? null : String(body.memberId),
@@ -457,7 +461,7 @@ export async function handleReferrals(ctx: {
 
   // payment-success
   const result = await releaseReferrerBonus(ctx.pool, ctx.env, {
-    inviteId: String(body.inviteId ?? body.invite_id ?? ''),
+    inviteId,
     on: String(body.on || new Date().toISOString().slice(0, 10)),
     actorEmail,
   });

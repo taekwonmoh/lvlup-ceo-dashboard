@@ -90,7 +90,7 @@ function enrollPool(opts: { noPlan?: boolean } = {}) {
     calls,
     query: async (sql: string) => {
       calls.push(sql);
-      if (/from plans where id/i.test(sql)) return { rows: opts.noPlan ? [] : [plan], rowCount: opts.noPlan ? 0 : 1 };
+      if (/from plans p where p.id/i.test(sql)) return { rows: opts.noPlan ? [] : [plan], rowCount: opts.noPlan ? 0 : 1 };
       return { rows: [], rowCount: 0 };
     },
     connect: async () => ({ query: async () => ({ rows: [], rowCount: 0 }), release() {} }),

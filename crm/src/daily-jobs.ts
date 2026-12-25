@@ -9,11 +9,14 @@
  * step and day. Running the job again the same day is safe and picks up what was left:
  * finished steps are skipped, and failed or partial ones run again.
  *
- * Only the billing step can charge anyone, and only when the owner has turned it on.
+ * Only the billing step can charge anyone, and only when the owner has turned it on. Ending holds
+ * and cancellations waits for its own switch, recurring_billing_config.finish_memberships.
  */
+import { loadBillingConfig } from './billing-plan.ts';
 import { refreshHoldDate } from './billing-schedule.ts';
 import { runDailyRecurringBilling, type DailyRunDeps, type RecurringBillingEnv } from './daily-recurring-billing.ts';
 import { chicagoToday } from './dates.ts';
+import { FINISHED_HOLDS_SQL } from './membership-finish.ts';
 import { applyDueTransfers, backFromHold } from './membership-lifecycle.ts';
 import { sweepUnrecordedRefunds } from './money-back.ts';
 import { checkReturnsForSchools } from './payment-returns.ts';
@@ -34,10 +37,7 @@ type Step = { job: string; run: () => Promise<{ partial: boolean; detail: Record
 /** Holds with an end date are over the day after it. The student and the membership go back to active. */
 export async function endFinishedHolds(pool: SqlPool, today: string): Promise<{ ended: number; failed: string[] }> {
   const due = (await pool.query(
-    `select h.id::text as id, h.membership_id::text as membership_id
-       from holds h left join membership_freezes f on f.hold_id = h.id and f.status = 'active'
-      where h.status::text in ('approved', 'active') and h.end_on < $1::date and coalesce(f.auto_resume, true)
-      order by h.end_on, h.id`,
+    `select h.id::text as id, h.membership_id::text as membership_id ${FINISHED_HOLDS_SQL} order by h.end_on, h.id`,
     [today],
   )).rows;
   const failed: string[] = [];
@@ -46,7 +46,7 @@ export async function endFinishedHolds(pool: SqlPool, today: string): Promise<{ 
       await withTx(pool, async client => {
         await client.query(`update holds set status = 'ended' where id = $1`, [row.id]);
         await client.query(`update membership_freezes set status = 'ended', updated_at = now() where hold_id = $1 and status = 'active'`, [row.id]);
-        await backFromHold(client, row.membership_id, today, { early: false });
+        await backFromHold(client, row.membership_id, today, { early: false, holdId: row.id });
         await refreshHoldDate(client, row.membership_id);
         await client.query(
           `insert into audit_log (actor_email, action, entity_type, entity_id, location_id) select $1, 'hold_ended', 'membership', id, location_id from memberships where id = $2`,
@@ -81,11 +81,14 @@ export async function runDailyJobs(pool: SqlPool, env: RecurringBillingEnv & Wal
       const out = await applyDueTransfers(pool, today);
       return { partial: out.failed.length > 0, detail: { applied: out.applied, failed: out.failed } };
     } },
+    // These two do nothing until an owner has seen who they would change and turned them on.
     { job: 'cancellations', run: async () => {
+      if (!(await loadBillingConfig(pool)).finishMemberships) return { partial: false, detail: { off: true } };
       const out = await runDueCancellations(pool, { asOf: today, actorEmail: SYSTEM_ACTOR });
       return { partial: out.failed.length > 0, detail: { ended: out.executed.length, failed: out.failed } };
     } },
     { job: 'holds', run: async () => {
+      if (!(await loadBillingConfig(pool)).finishMemberships) return { partial: false, detail: { off: true } };
       const out = await endFinishedHolds(pool, today);
       return { partial: out.failed.length > 0, detail: { ended: out.ended, failed: out.failed } };
     } },

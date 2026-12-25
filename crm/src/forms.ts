@@ -191,7 +191,7 @@ function answerValue(field: { key: string; type: string; required: boolean; opti
   return text;
 }
 
-export async function submitPublicForm(pool: SqlPool, slug: string, body: Record<string, unknown>, env: PublicGuardEnv = {}, today = chicagoToday()) {
+export async function submitPublicForm(pool: SqlPool, slug: string, body: Record<string, unknown>, env: PublicGuardEnv = {}, today = chicagoToday(), clientIp = '') {
   if (findCardPayload(body)) throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted.');
   for (const key of Object.keys(body)) {
     if (/phone|sms|^tel$/i.test(key)) throw new CrmError(400, 'phone_not_accepted', 'This form does not collect phone numbers.');
@@ -244,7 +244,7 @@ export async function submitPublicForm(pool: SqlPool, slug: string, body: Record
   }
   const emailOptIn = body.emailOptIn === true || body.email_optin === true;
   const optInAnswer = form.email_optin_enabled === true ? emailOptIn : null;
-  await assertPublicWriteLimits(pool, env, { endpoint: 'form', email, target: String(form.id), perTarget: 60 });
+  await assertPublicWriteLimits(pool, env, { endpoint: 'form', ip: clientIp, email, target: String(form.id), perTarget: 60 });
   const saved = await withTx(pool, async client => {
     const guardianName = joinName(guardianFirst, guardianLast) || joinName(firstName, lastName);
     const lead = await client.query(

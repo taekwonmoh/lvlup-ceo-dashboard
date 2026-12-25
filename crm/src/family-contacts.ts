@@ -107,6 +107,7 @@ function readName(value: unknown, which: string): string {
   const text = str(value).replace(/\s+/g, ' ');
   if (!text || text.length > 80) throw new CrmError(400, 'bad_name', `Add a ${which} name under 80 characters.`);
   if (LINK_TEXT.test(text)) throw new CrmError(400, 'bad_name', 'Names cannot include a phone number, email, or link.');
+  if (/[<>]/.test(text)) throw new CrmError(400, 'bad_name', 'Names cannot include < or >.');
   return text;
 }
 

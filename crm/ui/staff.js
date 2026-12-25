@@ -1785,10 +1785,11 @@
 
   function partyTeaser() {
     if (liveDesk()) {
+      if (ui.livePartiesError) return tryAgainHtml(ui.livePartiesError, 'retry-parties');
       var live = (ui.liveParties || []).filter(function (row) { return inView(row.locationId); });
       if (!live.length) return '';
       var firstLive = live[0];
-      return '<button type="button" class="card party-card" data-act="party-list"><strong>Parties</strong><span>' + live.length + ' booked</span><span class="meta">' + esc(firstLive.childName || 'Birthday') + ' · ' + esc(firstLive.when || '') + '</span></button>';
+      return '<button type="button" class="card party-card" data-act="party-list"><strong>Parties</strong><span>' + live.length + ' booked</span><span class="meta">' + esc([firstLive.childName || 'Birthday', firstLive.when].filter(Boolean).join(' · ')) + '</span></button>';
     }
     var lib = window.CrmParties;
     if (!lib) return '';
@@ -1811,13 +1812,22 @@
     if (uiLib.dataMode() === 'live') {
       if (!ui.partyLiveLoaded) {
         ui.partyLiveLoaded = true;
-        uiLib.api('/v1/parties/bookings').then(function (res) {
-          if (res && res.ok && res.body) { ui.liveParties = res.body.bookings || []; render(); }
-        });
+        pullParties();
       }
+      if (ui.livePartiesError) return '<section class="card"><h2>Parties</h2>' + tryAgainHtml(ui.livePartiesError, 'retry-parties') + '</section>';
       return livePartyListHtml(ui.liveParties);
     }
     return lib.staffListHtml(lib.staffGroups(new Date(), inView));
+  }
+
+  function pullParties() {
+    ui.partyLiveLoaded = true;
+    uiLib.api('/v1/parties/bookings').then(function (res) {
+      var ok = !!(res && res.ok && res.body && Array.isArray(res.body.bookings));
+      ui.livePartiesError = ok ? '' : 'The party list did not load.';
+      if (ok) ui.liveParties = res.body.bookings;
+      render();
+    });
   }
 
   function livePartyListHtml(rows) {
@@ -1826,8 +1836,8 @@
     var items = rows.map(function (r) {
       var pay = r.charged ? 'Paid' : (r.paymentStatus === 'full_intent' ? 'Deposit intent' : 'Unpaid');
       return '<div class="card party-card"><strong>' + esc(r.childName || 'Birthday') + '</strong>' +
-        '<span class="meta">' + esc(r.school) + ' · ' + esc(r.packageName) + '</span>' +
-        '<span class="meta">' + esc(r.when) + ' · ' + esc(String(r.guestCount)) + ' guests</span>' +
+        '<span class="meta">' + esc([r.school, r.packageName].filter(Boolean).join(' · ')) + '</span>' +
+        '<span class="meta">' + esc([r.when, r.guestCount + ' guests'].filter(Boolean).join(' · ')) + '</span>' +
         '<span class="meta">' + esc(r.status) + ' · ' + esc(pay) + '</span></div>';
     }).join('');
     return '<section class="sched-manager"><h2>Parties</h2><p class="meta">Live bookings. Nothing here charges a card.</p>' + items + '</section>';
@@ -3769,6 +3779,7 @@
     var attendance = (desk.attendance || []).slice(0, 12).map(function (row) {
       return '<div class="card"><strong>' + esc(row.className || 'Class') + '</strong><div class="meta">' + esc((row.date ? rules.prettyDate(row.date) : '') + (row.source === 'booking' ? ' · booked' : ' · checked in')) + '</div></div>';
     }).join('') || '<p class="quiet">No attendance on file yet.</p>';
+    if (desk.canSeeMoney === false) return '<h2>Attendance</h2>' + attendance;
     return '<h2>Attendance</h2>' + attendance + '<h2>Payment history</h2>' + window.CrmTransactions.memberHtml(moneyCtx(), desk.payments);
   }
 
@@ -6861,7 +6872,7 @@
     var rows = ui.thread && ui.thread.destinations && ui.thread.destinations[channel];
     if (!rows) return 'This goes to the family’s contact on file right away.';
     if (!rows.length) return channel === 'sms' ? 'No mobile number on file for this family.' : 'No email on file for this family.';
-    return 'Goes right away to ' + rows.map(function (row) { return row.name + ', ' + window.CrmMessageSend.show(row.address); }).join('; ') + '.';
+    return 'Goes right away to ' + rows.map(function (row) { return esc(row.name) + ', ' + esc(window.CrmMessageSend.show(row.address)); }).join('; ') + '.';
   }
 
   function sendLiveReply() {
@@ -7286,11 +7297,7 @@
       render();
     });
     pullForSchool();
-    uiLib.api('/v1/parties/bookings').then(function (res) {
-      ui.liveParties = (res && res.ok && res.body && Array.isArray(res.body.bookings)) ? res.body.bookings : [];
-      ui.partyLiveLoaded = true;
-      render();
-    });
+    pullParties();
   }
 
   /** Everything on screen that changes with the school picker. */
@@ -9706,6 +9713,7 @@
     if (act === 'retry-incidents') { ui.incidentsLoaded[el.getAttribute('data-id')] = false; ui.incidentsError = {}; ui.holdScroll = true; render(); return; }
     if (act === 'retry-profile') { ui.memberDeskError = ''; ui.notesError = ''; ui.holdScroll = true; loadMemberDesk(findPerson(ui.drawer)); loadMemberNotes(findPerson(ui.drawer)); loadBlackBeltCard(findPerson(ui.drawer)); render(); return; }
     if (act === 'retry-cancel') { ui.cancelProfileLoaded[ui.drawer] = ''; ui.holdScroll = true; render(); return; }
+    if (act === 'retry-parties') { ui.livePartiesError = ''; pullParties(); render(); return; }
     if (act === 'retry-billing') { pullBillingSummary(); render(); return; }
     if (act === 'retry-cardlinks') { ui.cardLinksLoaded[ui.drawer] = false; ui.cardLinksError[ui.drawer] = false; ui.holdScroll = true; render(); return; }
     if (act === 'retry-roster') { ui.holdScroll = true; pullSessionRoster(ui.classOpen); render(); return; }

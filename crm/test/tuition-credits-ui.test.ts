@@ -47,7 +47,7 @@ test('a credit: say how much and why, see normal price, credit, and charge, then
   const page = await open({ [CREDITS]: view(), ['POST ' + CREDITS]: () => reply });
   assert.match(page.text(), /Tuition credits No credits\. A credit takes money off a tuition payment and leaves the price alone\. Add a credit/);
   page.click('uc-add', { 'data-member': MEMBER });
-  assert.match(page.text(), /Only the Jan 5, 2027 payment \(Standard, \$239\.00\).*Lane’s next payments, until it is used up.*Any payment for Lane, Remy, until it is used up/);
+  assert.match(page.text(), /Only the Jan 5, 2027 payment, \$239\.00 \(Standard\).*Lane’s next payments, until it is used up.*Any payment for Lane, Remy, until it is used up/);
   page.fields['uc-amount'] = '0';
   page.click('uc-next');
   assert.match(page.text(), /Enter the credit in dollars and cents/);

@@ -517,21 +517,39 @@ async function applySchedule(client: Sql, membershipId: string, preview: HoldPre
 }
 
 /**
- * A hold just ended. The membership and its students are active again, unless another hold
- * covers today. The morning job leaves a student whose own return date is still ahead.
+ * SQL: hold `h`, over on day $2, is why student `m` is on hold. Either the student's own return
+ * date has come, or staff here put the student on hold before this hold ran out. A student GymDesk
+ * froze, or one frozen again later, is on hold for some other reason and stays there.
  */
-export async function backFromHold(client: Sql, membershipId: string, today: string, how: { early: boolean }): Promise<void> {
+export const HOLD_EXPLAINS = `(m.hold_resume_on <= $2::date or (m.hold_resume_on is null
+  and (m.status_changed_at at time zone 'America/Chicago')::date <= h.end_on
+  and exists (select 1 from membership_freezes hf where hf.hold_id = h.id)))`;
+
+/**
+ * A hold just ended. The membership and its students are active again, unless another hold
+ * covers today. The morning job passes the hold that ended, and only wakes the students it explains.
+ */
+export async function backFromHold(client: Sql, membershipId: string, today: string, how: { early: true } | { early: false; holdId: string }): Promise<void> {
   const more = (await client.query(
     `select 1 from holds where membership_id = $1 and status::text in ('approved', 'active') and start_on <= $2::date and (end_on is null or end_on >= $2::date) limit 1`,
     [membershipId, today],
   )).rows.length;
   if (more) return;
-  await client.query(`update memberships set status = 'active' where id = $1 and status = 'hold'`, [membershipId]);
   await client.query(
     `update members m set status = 'active', hold_reason = null, hold_resume_on = null, status_changed_at = now()
        from membership_members mm
-      where mm.membership_id = $1 and m.id = mm.member_id and m.status = 'hold' and ($3 or m.hold_resume_on is null or m.hold_resume_on <= $2::date)`,
-    [membershipId, today, how.early],
+      where mm.membership_id = $1 and m.id = mm.member_id and m.status = 'hold'
+        and ($3::uuid is null or exists (select 1 from holds h where h.id = $3::uuid and ${HOLD_EXPLAINS}))`,
+    [membershipId, today, how.early ? null : how.holdId],
+  );
+  // With every student still on hold for another reason, the membership is too.
+  await client.query(
+    `update memberships ms set status = 'active'
+      where ms.id = $1 and ms.status = 'hold'
+        and ($2::boolean
+          or not exists (select 1 from membership_members mm join members m on m.id = mm.member_id where mm.membership_id = ms.id and m.status = 'hold' and m.hold_resume_on is null)
+          or exists (select 1 from membership_members mm join members m on m.id = mm.member_id where mm.membership_id = ms.id and m.status = 'active'))`,
+    [membershipId, how.early],
   );
 }
 

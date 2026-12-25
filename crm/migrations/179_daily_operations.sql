@@ -89,6 +89,12 @@ create index if not exists enrollment_requests_school_idx
   on enrollment_requests (location_id, created_at desc);
 alter table enrollment_requests enable row level security;
 
+-- The website's join page lists only these. Every other plan, such as one loaded from GymDesk,
+-- stays between the school and the family that has it. Off until an owner turns it on in Settings.
+alter table plans add column if not exists public_sale boolean not null default false;
+comment on column plans.public_sale is
+  'Shown on the website join page, and accepted from it. Never for a grandfathered or $0 plan.';
+
 -- The canceled-class notice staff can choose to send.
 alter table outbound_message_log drop constraint if exists outbound_message_log_kind_check;
 alter table outbound_message_log add constraint outbound_message_log_kind_check

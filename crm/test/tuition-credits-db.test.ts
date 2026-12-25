@@ -286,6 +286,21 @@ test('staff take a payment by card at the register for what is left, then refund
   assert.equal(await left(), 16000);
 });
 
+test('a register payment for a credited bill comes back from the bank: what was paid is owed, and the credit stays', async () => {
+  const kid = await w.kid({ cents: 23900 });
+  await credit(kid, 16000);
+  await w.deskPaid(kid.family, '2027-01-01', 7900, { method: 'card', transactionId: '61000000002', source: 'pos' });
+  await w.run();
+  assert.equal((await w.item(kid, '2027-01-01')).status, 'settled');
+  const paid = await paidFor();
+  await withTx(w.pool as any, client => saveOutsideMoneyBack(client, paid, { claimKey: 'desk-return', type: 'return', transactionId: '70000000009', on: '2027-01-05', reason: 'R01' }));
+  const item = await w.item(kid, '2027-01-01');
+  assert.deepEqual([item.status, item.amount_cents, item.credit_cents, await left()], ['declined', 7900, 16000, 0]);
+  await billing(`/v1/admin/billing/items/${item.id}/resolve`, { action: 'waive', note: 'Free month' });
+  assert.equal(await left(), 16000);
+  await balanced();
+});
+
 test('GymDesk took the whole price: the credit is kept', async () => {
   const kid = await w.kid({ cents: 23900 });
   await credit(kid, 16000);

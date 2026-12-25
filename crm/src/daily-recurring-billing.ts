@@ -23,6 +23,7 @@ import {
   gatewayInvoiceNumber, loadBillingConfig, methodStillChosen, planBillingRun, scheduledCents,
   type BillingPlan, type PlanLine, type RecurringConfig,
 } from './billing-plan.ts';
+import { chargeUnconfirmed } from './billing-collect.ts';
 import { liveGatesOpen } from './billing-next-run.ts';
 import { markHoldMove, setBillDate } from './billing-schedule.ts';
 import { runText } from './billing-words.ts';
@@ -204,7 +205,7 @@ export async function saveItem(client: Sql, ctx: Pick<RunContext, 'runId'>, line
             fee_cents = case when recurring_billing_items.credit_cents <> excluded.credit_cents then 0 else recurring_billing_items.fee_cents end,
             total_cents = case when recurring_billing_items.credit_cents <> excluded.credit_cents then excluded.total_cents else recurring_billing_items.total_cents end,
             credit_cents = excluded.credit_cents, run_id = excluded.run_id, status = excluded.status, live_claim = false, needs_staff = excluded.needs_staff, retry_on = null,
-            reason = excluded.reason, settled_with = excluded.settled_with, updated_at = now()
+            reason = excluded.reason, settled_with = recurring_billing_items.settled_with || excluded.settled_with, updated_at = now()
       where recurring_billing_items.status not in ('charged', 'settled', 'waived')
         and not (recurring_billing_items.live_claim and recurring_billing_items.status in ('planned', 'unconfirmed'))
      returning id::text as id`,
@@ -349,11 +350,8 @@ async function claimLine(ctx: RunContext, line: PlanLine): Promise<Claim | Chang
 
 /** What a failed charge call means for the money. */
 export function chargeOutcome(err: unknown): 'declined' | 'unconfirmed' | 'setup' {
-  if (!(err instanceof CrmError)) return 'unconfirmed';
+  if (!(err instanceof CrmError) || chargeUnconfirmed(err)) return 'unconfirmed';
   const code = String(err.details?.gatewayCode ?? '');
-  if (['gateway_unreachable', 'gateway_http_error', 'gateway_bad_response'].includes(err.code)) return 'unconfirmed';
-  // 4 is held for review. 11 is "duplicate", so an earlier try may have gone through. E00001 is a fault on their side.
-  if (String(err.details?.responseCode ?? '') === '4' || code === '11' || code === 'E00001') return 'unconfirmed';
   if (['charges_disabled', 'live_disabled', 'bad_mode', 'gateway_credentials_missing', 'fetch_unavailable'].includes(err.code)) return 'setup';
   // The school's Authorize.net login was refused. The family's card is fine.
   return /^E0000[5-9]$|^E0001[01]$/.test(code) ? 'setup' : 'declined';

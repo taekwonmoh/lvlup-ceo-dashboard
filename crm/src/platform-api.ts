@@ -137,6 +137,8 @@ export async function handlePlatform(input: {
   body: unknown;
   pool: PoolLike;
   env: PlatformEnv;
+  /** The visitor's address, for the limits on public writes. */
+  clientIp?: string;
   loadStaging?: () => Promise<{
     membersCsv: string;
     paymentsCsv: string;
@@ -1005,6 +1007,7 @@ async function publicRoutes(input: {
   body: unknown;
   pool: PoolLike;
   env?: PlatformEnv;
+  clientIp?: string;
 }): Promise<{ status: number; body: unknown }> {
   const { method, parts, search, pool } = input;
   const guardEnv = (input.env || {}) as PublicGuardEnv;
@@ -1033,7 +1036,7 @@ async function publicRoutes(input: {
     assertUuid(String(body.slotId || ''));
     assertUuid(String(body.packageId || ''));
     if (!String(body.hostName || '').trim() || !String(body.hostEmail || '').includes('@')) throw new CrmError(400, 'bad_booking', 'A name and email are required.');
-    await assertPublicWriteLimits(pool as unknown as SqlPool, guardEnv, { endpoint: 'party_booking', email: body.hostEmail, target: 'all', perTarget: 20 });
+    await assertPublicWriteLimits(pool as unknown as SqlPool, guardEnv, { endpoint: 'party_booking', ip: input.clientIp, email: body.hostEmail, target: 'all', perTarget: 20 });
     try {
       const saved = await withTx(pool, async client => {
         const slot = await client.query(`select id, location_id from party_slots where id = $1 and status = 'open' and starts_at > now() for update`, [body.slotId]);
@@ -1112,7 +1115,7 @@ async function publicRoutes(input: {
     );
     if (!session.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
     const row = session.rows[0];
-    await assertPublicWriteLimits(pool as unknown as SqlPool, guardEnv, { endpoint: 'trial', email, target: sessionId, perTarget: 30 });
+    await assertPublicWriteLimits(pool as unknown as SqlPool, guardEnv, { endpoint: 'trial', ip: input.clientIp, email, target: sessionId, perTarget: 30 });
     if ((row.age_min != null && age < row.age_min) || (row.age_max != null && age > row.age_max)) {
       throw new CrmError(422, 'age', 'That class is for a different age group.');
     }
@@ -1238,7 +1241,7 @@ async function publicRoutes(input: {
     const childName = String(body.childName || '').trim();
     if (!guardianName || !childName) throw new CrmError(400, 'bad_lead', 'Guardian and child names are required.');
     if (!email.includes('@') || email.includes(' ')) throw new CrmError(400, 'bad_email', 'An email is required.');
-    await assertPublicWriteLimits(pool as unknown as SqlPool, guardEnv, { endpoint: 'enroll_lead', email, target: locationId, perTarget: 60 });
+    await assertPublicWriteLimits(pool as unknown as SqlPool, guardEnv, { endpoint: 'enroll_lead', ip: input.clientIp, email, target: locationId, perTarget: 60 });
     const attribution = captureWebsiteAttribution(body);
     const saved = await withTx(pool, async client => {
       const lead = await client.query(

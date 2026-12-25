@@ -63,11 +63,12 @@ export async function handleWave1(input: {
   body: Record<string, unknown>;
   pool: SqlPool;
   env: Wave1Env;
+  clientIp?: string;
 }): Promise<{ status: number; body: unknown }> {
   const { method, parts, search, actor, body, pool, env } = input;
   if (parts[1] === 'public' && parts[2] === 'forms' && parts[3]) {
     if (method === 'GET' && !parts[4]) return getPublicForm(pool, parts[3]);
-    if (method === 'POST' && parts[4] === 'submit') return submitPublicForm(pool, parts[3], body, env);
+    if (method === 'POST' && parts[4] === 'submit') return submitPublicForm(pool, parts[3], body, env, undefined, input.clientIp);
   }
   if (parts[1] === 'public' && parts[2] === 'invites' && parts[4] === 'accept' && method === 'POST') {
     return acceptLeadInvite(pool, parts[3]);

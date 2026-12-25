@@ -7,10 +7,10 @@
  *
  * Nothing here calls the network.
  */
-import { reopenReturnedBill } from './billing-items.ts';
+import { reopenReturnedBill, reopenSettledBills } from './billing-items.ts';
 import { asDay } from './dates.ts';
 import type { Queryable } from './payment-link.ts';
-import { splitCents } from './payments-ledger.ts';
+import { splitCents, TUITION_KINDS } from './payments-ledger.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
 import { returnCredits } from './tuition-credits.ts';
 
@@ -312,12 +312,17 @@ export async function saveOutsideMoneyBack(client: Sql, paid: PaidPayment, back:
   const taken = (await loadMoneyTaken(client, [paid.paymentRef])).get(paid.paymentRef) || { cents: 0, lines: [] };
   const cents = Math.min(back.amountCents ?? paid.totalCents, paid.totalCents - taken.cents);
   if (cents <= 0) return 0;
+  const lines = splitRefund(paid.lines, taken.lines, cents);
   const saved = await saveMoneyBack(client, {
-    claimKey: back.claimKey, type: back.type, paid, lines: splitRefund(paid.lines, taken.lines, cents), on: back.on,
+    claimKey: back.claimKey, type: back.type, paid, lines, on: back.on,
     transactionId: back.transactionId, invoiceNumber: null, reason: back.reason, actorEmail: 'authorize.net',
   });
   // The month is owed again. A void or refund was somebody's choice, so that bill stays closed.
-  if (saved && paid.transactionId && (back.type === 'return' || back.type === 'chargeback')) await reopenReturnedBill(client, paid.transactionId);
+  if (saved && (back.type === 'return' || back.type === 'chargeback')) {
+    if (paid.transactionId) await reopenReturnedBill(client, paid.transactionId);
+    const tuition = lines.filter(line => TUITION_KINDS.includes(line.kind)).reduce((sum, line) => sum + line.amountCents, 0);
+    await reopenSettledBills(client, { paymentRef: paid.paymentRef, kinds: TUITION_KINDS, backCents: tuition });
+  }
   return saved ? cents : 0;
 }
 
