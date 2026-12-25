@@ -242,18 +242,28 @@ paths:
                 $ref: '#/components/schemas/Refund'
         '403':
           $ref: '#/components/responses/Forbidden'
-  /payment-profiles/accept:
+  /me/payment-methods:
+    get:
+      tags: [Billing]
+      operationId: listMyPaymentMethods
+      summary: The signed-in guardian's saved cards and bank accounts, by school.
+      responses:
+        '200':
+          description: Brand, last four and expiry date only.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentMethodList'
+        '403':
+          $ref: '#/components/responses/Forbidden'
     post:
       tags: [Billing]
-      operationId: acceptPaymentProfile
-      summary: Turn an Accept.js token into a stored CIM profile id.
+      operationId: addMyPaymentMethod
+      summary: Save an Accept.js token as a payment method. Nothing is charged.
       description: |
-        Exchange an Authorize.net Accept.js opaque token for a CIM payment
-        profile on that school's merchant account. The token is not stored.
-        Sandbox tokens are rejected once the location is live, and live
-        tokens are rejected while live billing is off.
-      parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
+        The token is exchanged for a stored profile on that school's merchant
+        account and is not kept. Send replaceId to take the old one off file
+        once the new one is saved.
       requestBody:
         required: true
         content:
@@ -262,13 +272,13 @@ paths:
               $ref: '#/components/schemas/AcceptPaymentInput'
       responses:
         '201':
-          description: Profile stored. Response has brand only. A last-4 is not returned.
+          description: Saved. Returns the whole list again.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PaymentMethod'
-        '422':
-          $ref: '#/components/responses/Unprocessable'
+                $ref: '#/components/schemas/PaymentMethodList'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /sessions:
     get:
       tags: [Schedule]
@@ -906,30 +916,58 @@ components:
           enum: [voided, refunded]
     AcceptPaymentInput:
       type: object
-      required: [locationId, familyId, opaqueDataDescriptor, opaqueDataValue]
+      required: [schoolId, opaqueData]
       properties:
-        locationId:
+        schoolId:
           $ref: '#/components/schemas/LocationId'
         familyId:
           type: string
           format: uuid
-        opaqueDataDescriptor:
+          description: Only needed when the guardian has two families at one school.
+        methodType:
           type: string
-          description: Accept.js dataDescriptor. Not a card number.
-        opaqueDataValue:
+          enum: [card, bank]
+        setAsDefault:
+          type: boolean
+        replaceId:
           type: string
-          description: Accept.js dataValue. Single use. Not stored.
+          format: uuid
+        opaqueData:
+          type: object
+          required: [dataDescriptor, dataValue]
+          description: From Accept.js. Never a card number. Single use. Not stored.
+          properties:
+            dataDescriptor:
+              type: string
+            dataValue:
+              type: string
+    PaymentMethodList:
+      type: object
+      required: [methods]
+      properties:
+        methods:
+          type: array
+          items:
+            $ref: '#/components/schemas/PaymentMethod'
     PaymentMethod:
       type: object
-      required: [id, locationId, brand]
+      required: [id, schoolId, label, isDefault]
       properties:
         id:
           type: string
           format: uuid
-        locationId:
+        schoolId:
           $ref: '#/components/schemas/LocationId'
+        label:
+          type: string
         brand:
           type: string
+        last4:
+          type: string
+        isDefault:
+          type: boolean
+        shared:
+          type: boolean
         expMonth:
           type: integer
           minimum: 1

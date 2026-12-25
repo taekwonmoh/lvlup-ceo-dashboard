@@ -150,7 +150,7 @@ async function chargeNow(pool: SqlPool, env: RecurringBillingEnv, deps: DailyRun
   });
   return {
     status: result.status, transactionId: result.transactionId, retryOn: result.retryOn, totalCents: result.totalCents,
-    message: chargeMessage[result.status] || 'Nothing was charged.',
+    message: result.reason === 'method_changed' ? 'The family changed their payment method since you looked. Nothing was charged.' : chargeMessage[result.status] || 'Nothing was charged.',
   };
 }
 

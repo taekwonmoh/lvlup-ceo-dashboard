@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Sql } from '../src/query.ts';
+import type { SqlPool } from '../src/query.ts';
 import { CrmError } from '../src/errors.ts';
 import type { Actor } from '../src/auth.ts';
 import {
@@ -38,8 +38,10 @@ function pool() {
     [MEMBER]: { id: MEMBER, location_id: 'waunakee', family_id: FAMILY, email: 'riley@example.test' },
     [OTHER]: { id: OTHER, location_id: 'verona', family_id: FAMILY_OTHER, email: 'devon@example.test' },
   };
-  return {
+  const db = {
     _profiles: profiles, _links: links, _plans: plans, _payments: payments,
+    release() {},
+    connect: async (): Promise<unknown> => db,
     query: async (sql: string, params: unknown[] = []) => {
       if (/from members where id/i.test(sql)) {
         const row = members[params[0] as string];
@@ -71,32 +73,11 @@ function pool() {
         }
         return { rows: [row], rowCount: 1 };
       }
-      if (/select id from payment_profiles/i.test(sql)) {
-        const row = profiles.find(p => p.location_id === params[0] && p.customer_profile_id === params[1] && p.payment_profile_id === params[2]);
-        return { rows: row ? [{ id: row.id }] : [], rowCount: row ? 1 : 0 };
-      }
-      if (/^\s*insert into payment_profile_links/i.test(sql)) {
-        links.push({ profile_id: params[0], family_id: params[1], location_id: params[2], merchant_location_id: params[3] });
-        return { rows: [], rowCount: 1 };
-      }
-      if (/from payment_profiles pp/i.test(sql) && /join members m/i.test(sql)) {
-        const p = profiles.find(x => x.id === params[0]);
-        if (!p) return { rows: [], rowCount: 0 };
-        const member = Object.values(members).find(m => m.family_id === p.family_id);
-        return { rows: member ? [{ family_id: p.family_id, location_id: p.location_id, member_id: member.id }] : [], rowCount: member ? 1 : 0 };
-      }
       if (/from payment_profiles pp/i.test(sql)) {
         const rows = profiles.filter(p => p.family_id === params[0] && p.location_id === params[1] && p.link_status === 'confirmed');
         return { rows, rowCount: rows.length };
       }
-      if (/^\s*delete from payment_profile_links/i.test(sql)) {
-        for (let i = links.length - 1; i >= 0; i--) if (links[i].profile_id === params[0]) links.splice(i, 1);
-        return { rows: [], rowCount: 1 };
-      }
-      if (/^\s*delete from payment_profiles/i.test(sql)) {
-        const i = profiles.findIndex(x => x.id === params[0]); if (i >= 0) profiles.splice(i, 1);
-        return { rows: [], rowCount: 1 };
-      }
+      if (/insert into audit_log/i.test(sql)) return { rows: [{ id: 1 }], rowCount: 1 };
       if (/^\s*insert into installment_plans/i.test(sql)) { const row = { id: uid(), member_id: params[0], total_cents: params[1], note: params[2], status: 'scheduled', created_at: new Date() }; plans.push(row); return { rows: [row], rowCount: 1 }; }
       if (/^\s*insert into installment_payments/i.test(sql)) { payments.push({ plan_id: params[0], seq: params[1], due_date: params[2], amount_cents: params[3], status: 'scheduled' }); return { rows: [], rowCount: 1 }; }
       if (/from installment_plans p/i.test(sql)) {
@@ -105,7 +86,8 @@ function pool() {
       }
       return { rows: [], rowCount: 0 };
     },
-  } as unknown as Sql & { _profiles: any[]; _links: any[]; _plans: any[]; _payments: any[] };
+  };
+  return db as unknown as SqlPool & { _profiles: any[]; _links: any[]; _plans: any[]; _payments: any[] };
 }
 
 const vaultOk = async () => ({
@@ -155,6 +137,9 @@ test('path + flag helpers', () => {
   assert.equal(isPaymentMethodsPath('GET', ['v1', 'payment-methods']), true);
   assert.equal(isPaymentMethodsPath('GET', ['v1', 'payment-methods', 'accept-config']), true);
   assert.equal(isPaymentMethodsPath('POST', ['v1', 'payment-methods', 'x', 'default']), true);
+  assert.equal(isPaymentMethodsPath('GET', ['v1', 'payment-methods', 'x', 'removal']), true);
+  assert.equal(isPaymentMethodsPath('POST', ['v1', 'payment-methods', 'x', 'remove']), true);
+  assert.equal(isPaymentMethodsPath('GET', ['v1', 'payment-methods', 'x', 'remove']), false);
   assert.equal(isInstallmentPlansPath('POST', ['v1', 'installment-plans', 'preview']), true);
   assert.equal(cardOnFileEnabled({ CARD_ON_FILE_ENABLED: '1' }), true);
   assert.equal(installmentsEnabled({ INSTALLMENTS_ENABLED: '0' }), false);
@@ -182,7 +167,7 @@ test('add payment method: gated off disabled; on vaults opaqueData; card number 
   assert.equal((on.body as any).method.brand, 'Visa');
   assert.equal(p._profiles.length, 1);
   assert.equal(p._profiles[0].is_default, true);
-  assert.equal(p._links.length, 1);
+  assert.equal(p._links.length, 0, 'the family that owns the card needs no link');
 
   const testCard = '4111' + '1111' + '1111' + '1111';
   await assert.rejects(
@@ -207,7 +192,7 @@ test('accept-config asks Authorize.net for the key when none is saved, and expla
   const env = { AUTHORIZENET_MODE: 'live', AUTHORIZENET_LIVE: '1', AUTHORIZENET_API_LOGIN_ID__WAUNAKEE: 'login-w', AUTHORIZENET_TRANSACTION_KEY__WAUNAKEE: 'secret-w' };
   const base = pool();
   const p = { query: async (sql: string, params?: unknown[]) => /from merchant_accounts/i.test(sql)
-    ? { rows: [{ api_login_id: null, client_key: null, environment: 'live' }], rowCount: 1 } : base.query(sql, params) } as unknown as Sql;
+    ? { rows: [{ api_login_id: null, client_key: null, environment: 'live' }], rowCount: 1 } : base.query(sql, params) } as unknown as SqlPool;
   const sent: { url: string; body: any }[] = [];
   const ask = async (reply: object | null, use: Record<string, string> = env) => (await handlePaymentMethods({
     method: 'GET', parts: ['v1', 'payment-methods', 'accept-config'], search: new URLSearchParams({ memberId: MEMBER }),
@@ -253,7 +238,7 @@ test('a family already on file at the processor gets the card added to that cust
   assert.ok(asked[0].description.includes(FAMILY), 'another family can never match');
 });
 
-test('list is a read; staff cannot see another school; default and delete are gated', async () => {
+test('list is a read; staff cannot see another school; delete is gated and needs the member', async () => {
   const p = pool() as any;
   await handlePaymentMethods({
     method: 'POST', parts: ['v1', 'payment-methods'], actor: actor('admin'),
@@ -269,29 +254,15 @@ test('list is a read; staff cannot see another school; default and delete are ga
     (e: unknown) => e instanceof CrmError && e.status === 404,
   );
 
+  // Changing a saved method against real rows is in wallet.test.ts.
   const id = p._profiles[0].id;
-  const delOff = await handlePaymentMethods({ method: 'DELETE', parts: ['v1', 'payment-methods', id], actor: actor('admin'), body: {}, pool: p, env: { CARD_ON_FILE_ENABLED: '0' } });
-  assert.equal((delOff.body as any).disabled, true);
-  assert.equal(p._profiles.length, 1);
-
-  const secondVault = async () => ({ ...await vaultOk(), customerPaymentProfileId: '333333' });
-  const secondFetch = async () => ({
-    ...await fetchOk(),
-    paymentMethods: [{ customerPaymentProfileId: '333333', type: 'bank' as const, brand: 'checking', last4: '6789', expMonth: null, expYear: null, isDefault: false }],
-  });
-  await handlePaymentMethods({
-    method: 'POST', parts: ['v1', 'payment-methods'], actor: actor('admin'),
-    body: { memberId: MEMBER, opaqueData: OPAQUE, setAsDefault: false, methodType: 'bank' },
-    pool: p, env: onEnv, vault: secondVault as any, fetchProfile: secondFetch as any,
-  });
-  const newer = p._profiles.find((row: any) => row.payment_profile_id === '333333');
-  const switched = await handlePaymentMethods({ method: 'POST', parts: ['v1', 'payment-methods', newer.id, 'default'], actor: actor('admin'), body: {}, pool: p, env: onEnv });
-  assert.equal((switched.body as any).updated, true);
-  assert.equal(p._profiles.find((row: any) => row.id === newer.id).is_default, true);
-  assert.equal(p._profiles.find((row: any) => row.payment_profile_id === '222222').is_default, false);
-
-  const removed = await handlePaymentMethods({ method: 'DELETE', parts: ['v1', 'payment-methods', newer.id], actor: actor('admin'), body: {}, pool: p, env: onEnv });
-  assert.equal((removed.body as any).removed, true);
+  const parts = ['v1', 'payment-methods', id];
+  const off = await handlePaymentMethods({ method: 'POST', parts: [...parts, 'remove'], actor: actor('admin'), body: { memberId: MEMBER }, pool: p, env: { CARD_ON_FILE_ENABLED: '0' } });
+  assert.equal((off.body as any).disabled, true);
+  await assert.rejects(
+    () => handlePaymentMethods({ method: 'DELETE', parts, search: new URLSearchParams({ memberId: MEMBER }), actor: actor('admin'), body: {}, pool: p, env: onEnv }),
+    (e: unknown) => e instanceof CrmError && e.code === 'refresh_needed',
+  );
   assert.equal(p._profiles.length, 1);
 });
 

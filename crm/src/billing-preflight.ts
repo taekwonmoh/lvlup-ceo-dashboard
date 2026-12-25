@@ -134,7 +134,11 @@ const CHECKS: Array<{ id: string; title: string; sql: string }> = [
                                  string_agg(btrim(concat_ws(' ', m.first_name, m.last_name)), ', ' order by m.first_name) as names
                             from members m join merchant_routes r on r.location_id = m.location_id and r.merchant_location_id = n.merchant
                            where m.family_id = f.id and m.status::text not in ('cancelled', 'inactive')) a on a.location_id = any($1)
-           where $2::date is not null`,
+           where $2::date is not null
+             -- Choosing a card shared from another family settles it. See chosenDefault.
+             and (select count(*) from payment_profile_links l join payment_profiles sp on sp.id = l.profile_id
+                   where l.family_id = n.family_id and l.merchant_location_id = n.merchant and l.is_default
+                     and sp.link_status = 'confirmed' and sp.location_id = n.merchant and sp.family_id is distinct from l.family_id) <> 1`,
   },
   {
     id: 'no_saved_method',

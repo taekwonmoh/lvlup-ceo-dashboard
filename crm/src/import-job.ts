@@ -2766,9 +2766,19 @@ export async function importCimLinks(client: Db, input: {
   let updated = 0;
   let unchanged = 0;
 
-  for (const row of plan.rows) {
-    const member = resolved.get(row.gymdeskMemberId);
+  // A payment method the family took off file stays off, whatever the export still lists.
+  const removals = new Set((await client.query(
+    `select family_id, merchant_location_id, customer_profile_id, payment_profile_id from payment_method_removals`,
+  )).rows.map(r => `${r.family_id}|${r.merchant_location_id}|${r.customer_profile_id}|${r.payment_profile_id}`));
+
+  for (const planned of plan.rows) {
+    const member = resolved.get(planned.gymdeskMemberId);
     if (!member) continue; // planCimLinks only returns members we passed in.
+    const removed = planned.linkState === 'linked' && removals.has(
+      `${member.familyId}|${merchantAccountFor(planned.locationId).merchantLocationId}|${planned.customerProfileId}|${planned.paymentProfileId}`);
+    const row = removed
+      ? { ...planned, linkState: 'unlinked' as const, unlinkedReason: 'no_payment_method' as const, paymentProfileId: null }
+      : planned;
 
     const next = {
       member_id: member.memberDbId,

@@ -12,7 +12,7 @@ import { netTuitionCents } from './shadow-billing.ts';
 import { billingDecision } from './holds.ts';
 import { CUTOVER_ON, membershipCadence, merchantAccountFor, periodEndOn } from './billing.ts';
 import { paymentMethodMissing } from './billing-run.ts';
-import { pickPaymentWithFallback, profileServesMembershipSql } from './payment-link.ts';
+import { linkDefaultSql, pickPaymentWithFallback, profileServesMembershipSql } from './payment-link.ts';
 import {
   applyTuitionCredits,
   firstRolloverOn,
@@ -682,7 +682,8 @@ export async function buildMembershipDraft(client: Db, input: {
     const merchantLocationId = merchantAccountFor(String(ms.location_id)).merchantLocationId;
     const linked = await client.query(
       `select pp.location_id, pp.customer_profile_id, pp.payment_profile_id, pp.method_type, pp.link_status,
-              pp.exp_month, pp.exp_year, pp.is_default, pp.family_id <> $1 as shared
+              pp.exp_month, pp.exp_year, pp.is_default, pp.family_id <> $1 as shared,
+              ${linkDefaultSql('$1')} as link_default
        from payment_profiles pp
        where pp.link_status = 'confirmed'
          and (
@@ -708,6 +709,7 @@ export async function buildMembershipDraft(client: Db, input: {
       linkStatus: 'confirmed' as const,
       isDefault: row.is_default === true,
       shared: row.shared === true,
+      linkDefault: row.link_default === true,
     }));
     const choice = pickPaymentWithFallback(profiles, {
       merchantLocationId,

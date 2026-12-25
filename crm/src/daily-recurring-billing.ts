@@ -20,7 +20,7 @@ import { assertFinance, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { addDays, isGoNinjaAfterschool } from './billing.ts';
 import {
-  gatewayInvoiceNumber, loadBillingConfig, planBillingRun, scheduledCents,
+  gatewayInvoiceNumber, loadBillingConfig, methodStillChosen, planBillingRun, scheduledCents,
   type BillingPlan, type PlanLine, type RecurringConfig,
 } from './billing-plan.ts';
 import { liveGatesOpen } from './billing-next-run.ts';
@@ -156,8 +156,8 @@ function plannedStatus(line: PlanLine): LineStatus {
 
 /** Somebody else changed or claimed this bill since the plan was made. */
 export class Changed extends Error {
-  readonly reason: 'already_handled' | 'price_changed';
-  constructor(reason: 'already_handled' | 'price_changed' = 'already_handled') {
+  readonly reason: 'already_handled' | 'price_changed' | 'method_changed';
+  constructor(reason: Changed['reason'] = 'already_handled') {
     super(reason);
     this.reason = reason;
   }
@@ -179,8 +179,8 @@ export async function lockDue(client: Sql, line: PlanLine): Promise<void> {
   if (amountCents !== line.priceCents) throw new Changed('price_changed');
 }
 
-/** A price that changed under the run is looked at again next time. Anything else was dealt with elsewhere. */
-const changedLine = (line: PlanLine, { reason }: Changed): RunLine => runLine(line, reason === 'price_changed' ? 'leftover' : 'skipped', { reason });
+/** A price or payment method that changed under the run is looked at again next time. Anything else was dealt with elsewhere. */
+const changedLine = (line: PlanLine, { reason }: Changed): RunLine => runLine(line, reason === 'already_handled' ? 'skipped' : 'leftover', { reason });
 
 /** Save the answer for a bill that is not charged here. */
 export async function saveItem(client: Sql, ctx: Pick<RunContext, 'runId'>, line: PlanLine, item: { status: 'settled' | 'skipped' | 'waived'; needsStaff: boolean }): Promise<string> {
@@ -284,6 +284,7 @@ async function claimLine(ctx: RunContext, line: PlanLine): Promise<Claim | Chang
   try {
     return await withTx(ctx.pool, async client => {
       if (line.kind === 'due') await lockDue(client, line);
+      if (!(await methodStillChosen(client, line))) throw new Changed('method_changed');
       const row = (line.itemId
         ? await client.query(
           `update recurring_billing_items

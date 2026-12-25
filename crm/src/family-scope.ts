@@ -35,3 +35,13 @@ export function assertStatementAccess(actor: Actor): void {
   }
   if (actor.access.revenue !== true) assertSwitch(actor, 'billing');
 }
+
+/** The same rule as a yes or no. */
+export function canSeeStatements(actor: Actor): boolean {
+  try {
+    assertStatementAccess(actor);
+    return true;
+  } catch {
+    return false;
+  }
+}

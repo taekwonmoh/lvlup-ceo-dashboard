@@ -16,7 +16,7 @@ import { asDay } from './dates.ts';
 import { parseRetryDays } from './dunning-config.ts';
 import { inclusiveDays } from './hold-proration.ts';
 import { classifyPaymentMethod } from './import-job.ts';
-import { pickPaymentWithFallback, type Queryable } from './payment-link.ts';
+import { chosenDefault, linkDefaultSql, pickPaymentWithFallback, type Queryable } from './payment-link.ts';
 import { importedInLedgerSql, splitCents } from './payments-ledger.ts';
 import { loadMerchantFee, savedMethodLabel } from './pos-method.ts';
 import { netTuitionCents } from './shadow-billing.ts';
@@ -513,7 +513,7 @@ async function loadPayments(db: Queryable, input: { families: string[]; gymdeskI
 
 type SavedProfile = {
   id: string; locationId: string; customerProfileId: string; paymentProfileId: string; methodType: PayMethod | null;
-  brand: string | null; last4: string | null; expMonth: number | null; expYear: number | null; isDefault: boolean; shared: boolean;
+  brand: string | null; last4: string | null; expMonth: number | null; expYear: number | null; isDefault: boolean; shared: boolean; linkDefault: boolean;
 };
 
 /**
@@ -523,7 +523,8 @@ type SavedProfile = {
 async function loadProfiles(db: Queryable, families: string[]): Promise<Map<string, SavedProfile[]>> {
   const rows = (await db.query(
     `select f.id::text as for_family, pp.id::text as id, pp.location_id, pp.customer_profile_id, pp.payment_profile_id, pp.method_type,
-            pp.brand, pp.last4, pp.exp_month, pp.exp_year, pp.is_default, pp.family_id is distinct from f.id as shared
+            pp.brand, pp.last4, pp.exp_month, pp.exp_year, pp.is_default, pp.family_id is distinct from f.id as shared,
+            ${linkDefaultSql('f.id')} as link_default
        from unnest($1::uuid[]) as f(id)
        join payment_profiles pp on pp.link_status = 'confirmed' and pp.payment_profile_id is not null
         and (pp.family_id = f.id or exists (select 1 from payment_profile_links ppl
@@ -546,9 +547,21 @@ async function loadProfiles(db: Queryable, families: string[]): Promise<Map<stri
       expYear: row.exp_year == null ? null : int(row.exp_year),
       isDefault: row.is_default === true,
       shared: row.shared === true,
+      linkDefault: row.link_default === true,
     }]);
   }
   return out;
+}
+
+/**
+ * Whether this line's method is still the one to charge. A family can remove it, or choose
+ * another, in the minutes between the plan and the charge.
+ */
+export async function methodStillChosen(db: Queryable, line: Pick<PlanLine, 'familyId' | 'merchantLocationId' | 'method'>): Promise<boolean> {
+  if (!line.familyId || !line.method) return false;
+  const here = ((await loadProfiles(db, [line.familyId])).get(line.familyId) || []).filter(profile => profile.locationId === line.merchantLocationId);
+  const chosen = chosenDefault(here);
+  return chosen ? chosen.id === line.method.profileId : here.some(profile => profile.id === line.method!.profileId);
 }
 
 function pickMethod(profiles: SavedProfile[], row: ScheduleRow, on: string): { method: PlanMethod | null; reason: 'no_saved_method' | 'card_expired' } {
@@ -568,7 +581,7 @@ function pickMethod(profiles: SavedProfile[], row: ScheduleRow, on: string): { m
       brand: profile.brand,
       last4: profile.last4,
       expires: profile.expMonth && profile.expYear ? `${String(profile.expMonth).padStart(2, '0')}/${profile.expYear}` : null,
-      isDefault: profile.isDefault,
+      isDefault: chosenDefault(here) === profile,
     },
   };
 }

@@ -368,6 +368,7 @@ export async function patchMembership(db: Sql, actor: Actor | null, id: string, 
       `select pp.id
          from payment_profiles pp
         where pp.id = $1
+          and pp.link_status is distinct from 'removed'
           and (
             pp.family_id = $2
             or exists (
@@ -474,7 +475,7 @@ export async function filteredMembers(db: Sql, actor: Actor | null, search: URLS
       : `${endExpr} >= ${mark}::date and ${endExpr} <= (date_trunc('month', ${mark}::date) + interval '2 month' - interval '1 day')::date`;
     where.push(`exists (
       select 1 from payment_profiles pp
-      where pp.family_id = m.family_id and pp.exp_month is not null and pp.exp_year is not null and ${compare}
+      where pp.family_id = m.family_id and pp.link_status is distinct from 'removed' and pp.exp_month is not null and pp.exp_year is not null and ${compare}
     )`);
   }
   const rows = await db.query(

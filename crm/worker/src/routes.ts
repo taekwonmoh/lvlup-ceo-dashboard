@@ -5,6 +5,8 @@
 import type pg from 'pg';
 import { verifyToken, assertStaff, assertFinance, canSeeLocation, type Actor } from '../../src/auth.ts';
 import { assertRouteAccess } from '../../src/staff-access.ts';
+import { dispatchViewAs, startViewAs, viewAsToken } from '../../src/view-as.ts';
+import { handleMemberPaymentMethods, isMemberPaymentMethodsPath } from '../../src/member-payment-methods.ts';
 import { actorViewingAsFamily, viewAsFamilyDecision } from '../../src/parked-access.ts';
 import { familyHouseholdActor } from '../../src/parent-identity.ts';
 import { actorForFamilySelfService, familyScopedMemberList } from '../../src/portal-scope.ts';
@@ -75,7 +77,7 @@ import { handlePaymentControls, isPaymentControlsPath } from '../../src/payment-
 import { sqlClaimStore } from '../../src/gateway-claim.ts';
 import type { Queryable } from '../../src/payment-link.ts';
 import { handleSchoolGates, isSchoolGatePath } from '../../src/charge-ledger.ts';
-import { memberBillingSummary, payBalance, updateCardOnFile } from '../../src/member-billing.ts';
+import { memberBillingSummary, payBalance } from '../../src/member-billing.ts';
 import { handleJan1Amounts, isJan1AmountPath } from '../../src/jan1-amounts.ts';
 import { handleTaxReceipts, isTaxReceiptPath } from '../../src/tax.ts';
 import { handleRank, isRankPath } from '../../src/rank.ts';
@@ -679,6 +681,8 @@ export async function dispatchCrm(input: {
   loaders?: CrmLoaders;
   redact?: boolean;
   secrets?: string[];
+  /** Set only by the view-as branch below, never from a request. */
+  viewAsActor?: Actor;
 }): Promise<DispatchResult> {
   const { method, url, pool, env } = input;
   const loaders = input.loaders || unavailableLoaders;
@@ -709,7 +713,16 @@ export async function dispatchCrm(input: {
     return { status, body: { error: { code: status === 422 ? 'invalid_code' : 'error', message } } };
   };
 
+  const signIn = async () => input.viewAsActor
+    || actorFrom(input.authorization, input.tokenSecret, input.allowLocalTokens, input.verifyFirebase);
+
   try {
+    // A "View as family" link. First, so no route can run before its read-only rule.
+    const viewToken = input.viewAsActor ? null : viewAsToken(input.authorization);
+    if (viewToken) {
+      return await dispatchViewAs({ token: viewToken, method, url, pool: pool as unknown as SqlPool }, viewAsActor =>
+        dispatchCrm({ ...input, viewAsActor, viewAsFamily: '', portalHeader: 'members' }));
+    }
     if (method === 'GET' && url.pathname === '/v1/health') {
       // Node (`src/server.ts`) serves this fallback. The Cloudflare Worker answers
       // `/v1/health` in `app.ts` before `dispatchCrm`, so production never hits this.
@@ -966,7 +979,7 @@ export async function dispatchCrm(input: {
       // never REQUIRES a login.
       let viewer: Actor | null = null;
       if (input.authorization && input.authorization.startsWith('Bearer ')) {
-        try { viewer = await actorFrom(input.authorization, input.tokenSecret, input.allowLocalTokens, input.verifyFirebase); }
+        try { viewer = await signIn(); }
         catch { viewer = null; }
       }
       // Persisted CRM events (events-admin) resolve by slug here — the staff
@@ -1032,7 +1045,7 @@ export async function dispatchCrm(input: {
     if (isPartyBookingPath(parts)) {
       let flowActor: { role?: string } | null = null;
       if (parts[3] === 'host' && parts[5] === 'staff') {
-        try { flowActor = await actorFrom(input.authorization, input.tokenSecret, input.allowLocalTokens, input.verifyFirebase); }
+        try { flowActor = await signIn(); }
         catch { flowActor = null; }
       }
       const flow = await handlePartyFlowHttp({
@@ -1127,7 +1140,7 @@ export async function dispatchCrm(input: {
     if (method === 'POST' && url.pathname === '/v1/auth/session') {
       return handleSandboxSession(await readJson(), env, input.tokenSecret, input.allowLocalTokens);
     }
-    let actor = await actorFrom(input.authorization, input.tokenSecret, input.allowLocalTokens, input.verifyFirebase);
+    let actor = await signIn();
     assertRouteAccess(method, parts, actor);
     const viewAs = viewAsFamilyDecision(env, actor, input.viewAsFamily || url.searchParams.get('viewAsFamily'));
     if ('error' in viewAs) {
@@ -2483,12 +2496,20 @@ export async function dispatchCrm(input: {
     // Member-facing billing self-service (member-billing). Member/guardian scoped:
     // a signed-in member or guardian sees ONLY their own family's billing, and a
     // staff/admin/anonymous actor with no member identity is rejected inside
-    // memberFamilyScope. GET returns history + balance + masked cards. The pay and
-    // card routes are GATED, PREVIEW-ONLY: pay routes through the existing gated
-    // charge builder and charges NOTHING while the charge gate is off; card routes
-    // through the existing CIM vault builder with an Accept.js token and writes no
-    // live gateway profile. No new flag — the existing BILLING_CHARGES_ENABLED
-    // charge gate governs both.
+    // memberFamilyScope. GET returns history + balance + masked cards. Pay is
+    // PREVIEW-ONLY: it goes through the gated charge builder and never submits.
+    // Saved cards are changed on /v1/me/payment-methods.
+    if (isMemberPaymentMethodsPath(method, parts)) {
+      return await handleMemberPaymentMethods({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
     if (parts[0] === 'v1' && parts[1] === 'me' && parts[2] === 'billing') {
       const billingPool = pool as unknown as SqlPool;
       if (method === 'GET' && parts.length === 3) {
@@ -2501,16 +2522,6 @@ export async function dispatchCrm(input: {
           body: await payBalance(billingPool, env, { actor, amountCents: Number(payBody.amountCents) }),
         };
       }
-      if (method === 'POST' && parts.length === 4 && parts[3] === 'card') {
-        const cardBody = await readJson();
-        return {
-          status: 200,
-          body: await updateCardOnFile(billingPool, env, {
-            actor,
-            paymentNonce: cardBody.paymentNonce ?? cardBody.opaqueData ?? null,
-          }),
-        };
-      }
     }
     if (parts[0] === 'v1' && parts[1] === 'desk' && parts[2] === 'productivity') {
       return handleProductivity({
@@ -2521,6 +2532,9 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         env,
       });
+    }
+    if (method === 'POST' && url.pathname === '/v1/desk/view-as') {
+      return await startViewAs(pool as unknown as SqlPool, actor, await readJson());
     }
     if (parts[0] === 'v1' && parts[1] === 'desk') {
       return handleDesk({
@@ -2597,7 +2611,7 @@ export async function dispatchCrm(input: {
         scope: url.searchParams.get('scope'),
       };
       const familyActor = familyScopedMemberList(actor, portalScope)
-        ? (familyHouseholdActor(actor) || actor)
+        ? (familyHouseholdActor(actor) || { ...actor, role: 'guardian' as const, familyIds: [] })
         : actor;
       if (familyActor.role === 'guardian' || familyActor.role === 'member') {
         const rows = [];

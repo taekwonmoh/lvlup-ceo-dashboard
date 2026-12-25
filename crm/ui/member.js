@@ -317,7 +317,6 @@
     liveNote: 'Live sandbox. Charges are off.',
     signOpen: false,
     billingLive: null,
-    cardOnFile: null,
     memberBilling: null,   // GET /v1/me/billing: { items, balance, cardsOnFile }
     payPreview: null,      // last POST /v1/me/billing/pay preview result
     product: '',          // Pro Shop: open product detail (sku), '' = storefront grid
@@ -883,7 +882,7 @@
       (window.CrmWaivers ? window.CrmWaivers.profileCard(who) : '<h2>Documents</h2><div class="card"><p>Sample documents stay in this preview.</p></div>');
   }
 
-  // A masked payment method from /v1/me/payment-method, rendered read-only.
+  // A masked payment method from /v1/me/billing, rendered read-only.
   // Never a full number: last4 only, and the dots are decorative.
   function maskedMethodLine(method) {
     var brand = method.brand || (method.type === 'bank' ? 'Bank account' : 'Card');
@@ -898,34 +897,19 @@
     return '<p>' + esc(brand) + tail + exp + flag + '</p>';
   }
 
-  // The read-only "Card on file" card: live masked methods when the endpoint
-  // answered, a graceful empty state when the sandbox is configured but nothing
-  // is vaulted, otherwise the local sandbox token preview.
+  // The read-only "Card on file" card: the masked methods when the server answered,
+  // otherwise the sample card outside live mode.
   function cardOnFileCard() {
-    var open = '<button type="button" class="big" data-act="card-open">Update payment method</button>';
+    var live = uiLib.dataMode() === 'live';
+    var open = live ? '' : '<button type="button" class="big" data-act="card-open">Update payment method</button>';
     // Prefer the member-scoped masked cards from GET /v1/me/billing when present.
     var mb = ui.memberBilling;
     if (mb && mb.cardsOnFile && mb.cardsOnFile.length) {
       var lines = mb.cardsOnFile.map(maskedMethodLine).join('');
       return '<div class="card"><h3>Card on file</h3>' + lines +
-        '<p class="meta">Masked — the card number is never stored here. Updating is a preview; nothing is charged.</p>' + open + '</div>';
+        '<p class="meta">The card number is never stored here.</p>' + open + '</div>';
     }
-    if (mb && mb.cardsOnFile && uiLib.dataMode() === 'live' && uiLib.token()) {
-      return '<div class="card"><h3>Card on file</h3><p class="quiet">No card on file.</p>' +
-        '<p class="meta">Add one below. Nothing is charged here.</p>' + open + '</div>';
-    }
-    var live = ui.cardOnFile;
-    if (live && live.methods && live.methods.length) {
-      var lines = live.methods.map(maskedMethodLine).join('');
-      var note = live.source === 'stored'
-        ? '<p class="meta">From your stored profile. Sign-in refreshes it.</p>'
-        : '<p class="meta">On file in the Authorize.net sandbox vault. Nothing is charged here.</p>';
-      return '<div class="card"><h3>Card on file</h3>' + lines + note + open + '</div>';
-    }
-    if (live && live.configured) {
-      return '<div class="card"><h3>Card on file</h3><p class="quiet">No card on file.</p>' +
-        '<p class="meta">Add one below. Nothing is charged here.</p>' + open + '</div>';
-    }
+    if (live) return '<div class="card"><h3>Card on file</h3><p class="quiet">No card on file.</p></div>';
     var card = store.card;
     return '<div class="card"><h3>Card on file</h3><p>' + esc(card.brand) + (card.exp ? ' · ' + esc(card.exp) : '') + '</p><p class="meta">Token ' + esc(card.token) + '</p>' + open + '</div>';
   }
@@ -2605,56 +2589,6 @@ function hostPanel() {
     toast('ok', 'Contact saved in this preview.');
   }
 
-  // Load the Authorize.net SANDBOX Accept.js and resolve window.Accept.
-  function loadAcceptJs() {
-    return new Promise(function (resolve, reject) {
-      if (window.Accept && typeof window.Accept.dispatchData === 'function') { resolve(window.Accept); return; }
-      var existing = document.getElementById('accept-js-sandbox');
-      if (existing) {
-        existing.addEventListener('load', function () { resolve(window.Accept); });
-        existing.addEventListener('error', function () { reject(new Error('Accept.js did not load')); });
-        if (window.Accept) resolve(window.Accept);
-        return;
-      }
-      var s = document.createElement('script');
-      s.id = 'accept-js-sandbox';
-      s.src = 'https://jstest.authorize.net/v1/Accept.js';
-      s.charset = 'utf-8';
-      s.onload = function () { resolve(window.Accept); };
-      s.onerror = function () { reject(new Error('Accept.js did not load')); };
-      document.head.appendChild(s);
-    });
-  }
-
-  // Tokenize a card in-browser. The PAN goes straight to Authorize.net; only the
-  // returned opaque token comes back here. The number never reaches our server.
-  function dispatchAccept(cfg, cardData) {
-    return loadAcceptJs().then(function (Accept) {
-      return new Promise(function (resolve, reject) {
-        if (!Accept || typeof Accept.dispatchData !== 'function') { reject(new Error('Accept.js unavailable')); return; }
-        Accept.dispatchData(
-          { authData: { clientKey: cfg.clientKey, apiLoginID: cfg.apiLoginId }, cardData: cardData },
-          function (response) {
-            if (response && response.messages && response.messages.resultCode === 'Ok' && response.opaqueData) {
-              resolve(response.opaqueData);
-            } else {
-              var msg = response && response.messages && response.messages.message && response.messages.message[0];
-              reject(new Error(msg ? msg.text : 'The card could not be tokenized.'));
-            }
-          }
-        );
-      });
-    });
-  }
-
-  function parseExp(raw) {
-    var m = String(raw || '').match(/^(\d{1,2})\s*\/\s*(\d{2,4})$/);
-    if (!m) return { month: '', year: '' };
-    var month = m[1].length === 1 ? '0' + m[1] : m[1];
-    var year = m[2].length === 2 ? '20' + m[2] : m[2];
-    return { month: month, year: year };
-  }
-
   // Preview a payment of the outstanding balance. The server routes this through
   // the existing gated charge path, which stays blocked while charges are off, so
   // nothing is ever charged. We only surface the preview.
@@ -2683,77 +2617,14 @@ function hostPanel() {
     });
   }
 
+  // Sample family only. Real families change cards on the members site.
   function saveCard() {
-    var panEl = document.getElementById('card-pan');
     var expEl = document.getElementById('card-exp');
-    var cvvEl = document.getElementById('card-cvv');
-    var pan = ((panEl && panEl.value) || '').replace(/[ -]/g, '');
-    var expRaw = (expEl && expEl.value.trim()) || '';
-    var cvv = ((cvvEl && cvvEl.value) || '').trim();
-    // The number never leaves this box as plaintext: clear it right away.
-    if (panEl) panEl.value = '';
-    if (cvvEl) cvvEl.value = '';
-
-    // Tokenize with the member's OWN merchant account keys — a token is bound to
-    // the account that issued it, and the card is vaulted into that same account.
-    // Prefer the account a card already lives under; else the member's home school.
-    var mb = store.memberBilling;
-    var acctLoc = (mb && mb.cardsOnFile && mb.cardsOnFile[0] && mb.cardsOnFile[0].locationId) || '';
-    if (!acctLoc) {
-      var self = person();
-      acctLoc = (self && self.locationId) || '';
-    }
-    var cfg = uiLib.acceptConfig ? uiLib.acceptConfig(acctLoc) : null;
-    var live = uiLib.dataMode() === 'live';
-
-    // Real Accept.js path: tokenize in-browser, then POST only the opaque token.
-    if (cfg && live && uiLib.token() && pan.length >= 12) {
-      var exp = parseExp(expRaw);
-      toast('ok', 'Tokenizing the card with the Authorize.net sandbox…');
-      dispatchAccept(cfg, { cardNumber: pan, month: exp.month, year: exp.year, cardCode: cvv })
-        .then(function (opaqueData) {
-          store.card = { brand: 'Card', exp: expRaw || store.card.exp, token: String(opaqueData.dataValue || '').slice(0, 12) + '…' };
-          ui.cardOpen = false;
-          save();
-          return uiLib.api('/v1/me/billing/card', {
-            method: 'POST',
-            body: { paymentNonce: opaqueData },
-          });
-        })
-        .then(function (res) {
-          if (!res) return;
-          if (res.offline) toast('bad', 'Token made. The sandbox API is offline. The card number was not stored.');
-          else if (!res.ok) toast('ok', 'Token sent. The sandbox did not update the card. Nothing was charged.');
-          else toast('ok', 'Update preview sent. Updating is gated — no live card was changed, and nothing was charged.');
-          render();
-        })
-        .catch(function (err) {
-          toast('bad', 'The card could not be tokenized (' + ((err && err.message) || 'try again') + '). The card number was not stored.');
-        });
-      return;
-    }
-
-    // Fallback: fixture token, so the preview works without Accept.js config.
-    var opaque = 'sandbox-accept-preview';
-    store.card = { brand: 'Visa', exp: expRaw || store.card.exp, token: opaque };
+    store.card = { brand: 'Visa', exp: (expEl && expEl.value.trim()) || store.card.exp, token: 'sandbox-accept-preview' };
     ui.cardOpen = false;
     save();
-    if (!live) {
-      toast('ok', 'Sandbox token saved. The card number was not stored.');
-      return;
-    }
-    if (!uiLib.token()) {
-      toast('ok', 'Sandbox token saved on this device. Sign in to send the Accept.js token. The card number was not stored.');
-      return;
-    }
-    uiLib.api('/v1/payment-profiles/accept', {
-      method: 'POST',
-      body: { opaqueData: { dataDescriptor: 'COMMON.ACCEPT.INAPP.PAYMENT', dataValue: opaque }, methodType: 'card' },
-    }).then(function (res) {
-      if (res.offline) toast('bad', 'Token saved on this device. The sandbox API is offline. The card number was not stored.');
-      else if (!res.ok) toast('ok', 'Token saved on this device. The sandbox did not store a profile. Nothing was charged.');
-      else toast('ok', 'Accept.js sandbox token sent. Nothing was charged.');
-    });
+    toast('ok', 'Sample card saved. The card number was not stored.');
+    render();
   }
 
   function placeOrder(who) {
@@ -2905,7 +2776,6 @@ function hostPanel() {
       ui.liveNote = '';
       ui.catalog = null;
       ui.billingLive = null;
-      ui.cardOnFile = null;
       ui.practice = null;
       ui.practiceFor = '';
       ui.practiceLoading = false;
@@ -2982,9 +2852,6 @@ function hostPanel() {
     })();
     uiLib.api('/v1/financials/summary?scope=all&period=month').then(function (res) {
       if (res.ok && res.body && res.body.tiles) { ui.billingLive = res.body; render(); }
-    });
-    uiLib.api('/v1/me/payment-method').then(function (res) {
-      if (res.ok && res.body && res.body.methods) { ui.cardOnFile = res.body; render(); }
     });
     // Member-scoped billing self-service: history + balance + masked cards.
     uiLib.api('/v1/me/billing').then(function (res) {

@@ -411,7 +411,7 @@ export async function postAuthNet(
   doFetch: typeof fetch,
   target: GatewayTarget,
   request: unknown,
-  kind: 'charge' | 'refund' | 'void' | 'merchant details' | 'report',
+  kind: 'charge' | 'refund' | 'void' | 'merchant details' | 'report' | 'payment method',
 ): Promise<AuthNetResponse> {
   const host = target.mode === 'live' ? 'Authorize.net' : 'the Authorize.net sandbox';
   let res: Response;

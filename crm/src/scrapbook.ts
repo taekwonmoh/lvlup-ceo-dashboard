@@ -261,7 +261,8 @@ async function milestonePhotos(db: Sql, ids: string[], staff: boolean, secret: s
 }
 
 async function readJourney(db: Sql, actor: Actor, member: MemberRow, secret: string) {
-  await syncJourney(db, member);
+  // Looking as a parent must not write their journey for them.
+  if (!actor.viewAs) await syncJourney(db, member);
   const staff = isStaff(actor);
   const header = await db.query(
     `select public.member_is_minor(m.birth_date) as minor,

@@ -139,6 +139,8 @@ export type LinkedSavedProfile = {
   linkFamilyId: string | null;
   linkSchoolId: string | null;
   linkMerchantId: string | null;
+  /** The linked family chose this shared card as its default. */
+  linkDefault?: boolean;
 };
 
 export type DueLineReason = 'zero_amount' | 'manual_pay' | 'no_saved_payment' | 'duplicate_line';
@@ -365,6 +367,7 @@ type ServedProfile = {
   linkStatus: 'confirmed' | null;
   isDefault: boolean;
   shared: boolean;
+  linkDefault: boolean;
 };
 
 function profilesForMembership(row: DueMembership, profiles: LinkedSavedProfile[], merchantLocationId: string): ServedProfile[] {
@@ -390,6 +393,7 @@ function profilesForMembership(row: DueMembership, profiles: LinkedSavedProfile[
       linkStatus: 'confirmed',
       isDefault: profile.isDefault === true,
       shared: !owns,
+      linkDefault: linkedHere && profile.linkDefault === true,
     });
   }
   return out;
@@ -713,6 +717,7 @@ function mapProfile(row: Record<string, unknown>): LinkedSavedProfile {
     linkFamilyId: row.link_family_id == null ? null : String(row.link_family_id),
     linkSchoolId: row.link_school_id == null ? null : String(row.link_school_id),
     linkMerchantId: row.link_merchant_id == null ? null : String(row.link_merchant_id),
+    linkDefault: row.link_default === true,
   };
 }
 
@@ -802,7 +807,8 @@ async function loadProfiles(client: Queryable, merchantLocationId: string, famil
             pp.is_default,
             ppl.family_id::text as link_family_id,
             ppl.location_id as link_school_id,
-            ppl.merchant_location_id as link_merchant_id
+            ppl.merchant_location_id as link_merchant_id,
+            ppl.is_default as link_default
        from payment_profiles pp
        left join payment_profile_links ppl
          on ppl.profile_id = pp.id

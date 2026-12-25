@@ -59,6 +59,7 @@ const RUN_TEXT: Record<string, string> = {
   turned_off: 'Automatic billing was turned off during this run, so the rest were not charged.',
   school_turned_off: 'A school was turned off during this run, so the rest of its bills were not charged.',
   price_changed: 'The price changed while the run was working on this bill. The next run looks at it again.',
+  method_changed: 'The family changed their payment method while the run was working. The next run uses the new one.',
   plan_failed: 'One family could not be read, so its bills wait for the next run.',
 };
 export const runText = (code: string | null): string | null => (code ? RUN_TEXT[code] || reasonText(code) : null);

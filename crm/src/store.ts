@@ -119,6 +119,7 @@ const MEMBER_LIST_SQL = `
          exists (
            select 1 from payment_profiles pp
             where pp.family_id = m.family_id
+              and pp.link_status is distinct from 'removed'
               and pp.exp_month is not null and pp.exp_year is not null
               and (make_date(pp.exp_year::int, pp.exp_month::int, 1) + interval '1 month' - interval '1 day')::date < current_date
          ) as card_expired
