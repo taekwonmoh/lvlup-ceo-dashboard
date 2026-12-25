@@ -55,7 +55,7 @@ export async function importMembers(pool: pg.Pool, members: MemberRow[], profile
         ? parseBillingFrequency(m.billingFrequency)
         : cadenceForPlan({ name: m.plan, grandfathered });
       let plan = await client.query(
-        `select id from plans where location_id = $1 and name = $2 and amount_cents = $3 and interval = $4 limit 1`,
+        `select id from plans where location_id = $1 and name = $2 and amount_cents = $3 and interval = $4 and not offered limit 1`,
         [m.locationId, m.plan, m.amountCents, interval]);
       if (!plan.rowCount) {
         const program = /mini/i.test(m.plan) ? 'mini_tigers' : 'taekwondo';

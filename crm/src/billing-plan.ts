@@ -15,7 +15,7 @@ import { schoolBlockReason, schoolChargeAllowed, type SchoolGate } from './charg
 import { asDay } from './dates.ts';
 import { parseRetryDays } from './dunning-config.ts';
 import { GYMDESK_PAID, gymdeskTuitionSql, matchDays, paidTwice } from './billing-gymdesk-check.ts';
-import { inclusiveDays } from './hold-proration.ts';
+import { inclusiveDays, LONG_CYCLES } from './hold-proration.ts';
 import { classifyPaymentMethod } from './import-job.ts';
 import { chosenDefault, linkDefaultSql, pickPaymentWithFallback, type Queryable } from './payment-link.ts';
 import { importedCentsSql, importedInLedgerSql, splitCents, TUITION_KINDS } from './payments-ledger.ts';
@@ -463,19 +463,27 @@ function autopayOf(row: ScheduleRow): PayMethod | null {
   return kind === 'card' || kind === 'bank' ? kind : null;
 }
 
-/** endOn is the last day on hold. skippedFrom is the bill date the hold already moved. */
-export type Hold = { id: string | null; startOn: string; endOn: string | null; shift: boolean; skippedFrom: string | null };
+/**
+ * endOn is the last day on hold. skippedFrom is the bill date the hold already moved. `shift`
+ * moves a bill by the days on hold. `anyDay` does it for the first bill after the hold starts,
+ * even one due after the hold ends.
+ */
+export type Hold = { id: string | null; startOn: string; endOn: string | null; shift: boolean; anyDay: boolean; skippedFrom: string | null };
+
+/** SQL: this membership pays 6 or 12 months at a time. */
+export const longPriceSql = (membership: string) => `exists (select 1 from imported_billing_schedules ls where ls.membership_id = ${membership}
+  and ls.schedule_status = 'active' and ls.billing_cadence in (${LONG_CYCLES.map(name => `'${name}'`).join(', ')}))`;
 
 export async function loadHolds(db: Queryable, membershipIds: string[]): Promise<Map<string, Hold[]>> {
   const rows = (await db.query(
     `select h.id::text as id, h.membership_id::text as membership_id, h.start_on::text as start_on, h.skipped_from::text as skipped_from,
-            case when f.status = 'active' and not f.auto_resume then null else h.end_on::text end as end_on, f.billing_mode
+            case when f.status = 'active' and not f.auto_resume then null else h.end_on::text end as end_on, f.billing_mode, ${longPriceSql('h.membership_id')} as long_price
        from holds h left join membership_freezes f on f.hold_id = h.id
       where h.membership_id = any($1::uuid[]) and h.status::text in ('approved', 'active', 'ended')
         and not (h.status::text = 'ended' and h.end_on is null)
      union all
      select null, f.membership_id::text, f.start_on::text, null,
-            case when f.status = 'active' and not f.auto_resume then null else f.end_on::text end, f.billing_mode
+            case when f.status = 'active' and not f.auto_resume then null else f.end_on::text end, f.billing_mode, ${longPriceSql('f.membership_id')}
        from membership_freezes f
       where f.membership_id = any($1::uuid[]) and f.hold_id is null and f.status in ('active', 'ended')
         and not (f.status = 'ended' and f.end_on is null)`,
@@ -485,16 +493,17 @@ export async function loadHolds(db: Queryable, membershipIds: string[]): Promise
   for (const row of rows) {
     const id = String(row.membership_id);
     out.set(id, [...(out.get(id) || []), {
-      id: text(row.id), startOn: String(row.start_on), endOn: asDay(row.end_on), shift: row.billing_mode === 'shift', skippedFrom: asDay(row.skipped_from),
+      id: text(row.id), startOn: String(row.start_on), endOn: asDay(row.end_on), shift: row.billing_mode === 'shift' || row.long_price === true,
+      anyDay: row.billing_mode === 'shift', skippedFrom: asDay(row.skipped_from),
     }]);
   }
   return out;
 }
 
-/** The hold that stops a bill on this day. A shift hold moves the first bill after it starts, even one due after it ends. */
+/** The hold that stops a bill on this day. */
 export function holdOn(holds: Hold[] | undefined, day: string): Hold | null {
   const hits = (holds || []).filter(hold => hold.startOn <= day
-    && (!hold.endOn || hold.endOn >= day || (hold.shift && !hold.skippedFrom && hold.id !== null)));
+    && (!hold.endOn || hold.endOn >= day || (hold.anyDay && !hold.skippedFrom && hold.id !== null)));
   return hits.find(hold => !hold.endOn) || hits.sort((a, b) => String(b.endOn).localeCompare(String(a.endOn)))[0] || null;
 }
 
@@ -655,7 +664,7 @@ function pickMethod(profiles: SavedProfile[], row: ScheduleRow, on: string): { m
   };
 }
 
-function feeCentsFor(tuitionCents: number, method: PayMethod, fee: FeeConfig): number {
+export function feeCentsFor(tuitionCents: number, method: PayMethod, fee: FeeConfig): number {
   return processingFeeCents({
     amountCents: tuitionCents,
     method: method === 'bank' ? 'ach' : 'card',

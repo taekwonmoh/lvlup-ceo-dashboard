@@ -191,10 +191,10 @@ function seed() {
       { id: OTHER_LEAD_ID, location_id: WAUNAKEE, pipeline_status: 'trial_booked', first_name: 'Sam', last_name: 'Jones', child_name: 'Sam Jones', guardian_name: 'Lee Jones', email: 'lee@example.com', converted_member_id: null },
     ],
     plans: [
-      { id: PLAN_TKD, location_id: WAUNAKEE, name: 'Taekwondo', program: 'taekwondo', amount_cents: 16900, interval: 'every_4_weeks', active: true },
-      { id: PLAN_LEG, location_id: WAUNAKEE, name: 'Taekwondo — Legacy', program: 'leadership', amount_cents: 24900, interval: 'monthly', active: true },
-      { id: PLAN_TEAM, location_id: WAUNAKEE, name: 'Competition Team (Season)', program: 'taekwondo', amount_cents: 20000, interval: 'prepaid_term', active: true },
-      { id: PLAN_GONINJA, location_id: GONINJA, name: 'Go Ninja Monthly', program: 'goninja', amount_cents: 12900, interval: 'monthly', active: true },
+      { id: PLAN_TKD, location_id: WAUNAKEE, name: 'Taekwondo', program: 'taekwondo', amount_cents: 16900, interval: 'every_4_weeks', active: true, listed: true },
+      { id: PLAN_LEG, location_id: WAUNAKEE, name: 'Taekwondo — Legacy', program: 'leadership', amount_cents: 24900, interval: 'monthly', active: true, listed: true },
+      { id: PLAN_TEAM, location_id: WAUNAKEE, name: 'Competition Team (Season)', program: 'taekwondo', amount_cents: 20000, interval: 'prepaid_term', active: true, listed: true },
+      { id: PLAN_GONINJA, location_id: GONINJA, name: 'Go Ninja Monthly', program: 'goninja', amount_cents: 12900, interval: 'monthly', active: true, listed: true },
     ],
   };
 }
@@ -336,9 +336,9 @@ const PLAN_UNL_LEG = '00000000-0000-4000-9000-0000000000b3';
 /** Add frequency-variant plans to a mock without changing the base listPlans counts. */
 function withFrequencyPlans(mock: ReturnType<typeof makeMock>) {
   mock.plans.push(
-    { id: PLAN_2X, location_id: WAUNAKEE, name: 'Taekwondo 2x/week', program: 'taekwondo', amount_cents: 16900, interval: 'every_4_weeks', active: true },
-    { id: PLAN_UNL, location_id: WAUNAKEE, name: 'Taekwondo Unlimited', program: 'taekwondo', amount_cents: 22900, interval: 'monthly', active: true },
-    { id: PLAN_UNL_LEG, location_id: WAUNAKEE, name: 'Taekwondo Unlimited — Legacy', program: 'leadership', amount_cents: 29900, interval: 'monthly', active: true },
+    { id: PLAN_2X, location_id: WAUNAKEE, name: 'Taekwondo 2x/week', program: 'taekwondo', amount_cents: 16900, interval: 'every_4_weeks', active: true, listed: true },
+    { id: PLAN_UNL, location_id: WAUNAKEE, name: 'Taekwondo Unlimited', program: 'taekwondo', amount_cents: 22900, interval: 'monthly', active: true, listed: true },
+    { id: PLAN_UNL_LEG, location_id: WAUNAKEE, name: 'Taekwondo Unlimited — Legacy', program: 'leadership', amount_cents: 29900, interval: 'monthly', active: true, listed: true },
   );
 }
 

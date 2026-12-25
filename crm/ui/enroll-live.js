@@ -9,14 +9,16 @@
   var at = null;
   var ctx = null;
   var timer = null;
+  var quoteTimer = null;
 
   function esc(value) {
     return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; });
   }
-  function money(cents) { return '$' + (Number(cents || 0) / 100).toFixed(2); }
+  function money(cents) { return '$' + (Number(cents || 0) / 100).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
   function day(iso) { return new Date(iso + 'T12:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }); }
-  function said(res, fallback) { return res.offline ? 'You are offline. Nothing was saved.' : (res.body && res.body.error && res.body.error.message) || fallback; }
-  function price(plan) { return money(plan.amountCents) + (plan.interval === 'every_4_weeks' ? ' every 4 weeks' : ' a month'); }
+  function said(res, fallback) { return res.offline ? 'The CRM did not answer. ' + fallback : (res.body && res.body.error && res.body.error.message) || fallback; }
+  function price(plan) { return money(plan.amountCents) + ' ' + plan.pays; }
+  function listed(id) { return (at.plans || []).concat(at.oldPlans || []).filter(function (p) { return p.planId === id; })[0]; }
   function field(label, key, value, attrs) {
     return '<label class="en-field"><span>' + label + '</span><input data-enl="' + key + '" value="' + esc(value) + '"' + (attrs || '') + '></label>';
   }
@@ -24,13 +26,13 @@
 
   function blank(schoolId) {
     return {
-      kind: 'member', schoolId: schoolId, plans: null, plansFailed: false, requests: [], requestId: '', leadId: '', leadName: '', leadQuery: '', hits: null,
-      guardian: { firstName: '', lastName: '', email: '', phone: '' }, students: [{}], firstPaymentOn: ctx.today, trialOn: ctx.today, discountPercent: '',
+      kind: 'member', schoolId: schoolId, plans: null, canSeeOld: false, oldPlans: null, quote: null, plansFailed: false, requests: [], requestId: '', leadId: '', leadName: '', leadQuery: '', hits: null,
+      guardian: { firstName: '', lastName: '', email: '', phone: '' }, existing: '', students: [{}], firstPaymentOn: ctx.today, trialOn: ctx.today, discountPercent: '',
       busy: false, error: '', done: null, note: '',
     };
   }
 
-  function open(context, schoolId) {
+  function open(context, schoolId, leadId) {
     ctx = context;
     at = blank(schoolId && schoolId !== 'all' ? schoolId : ctx.schools[0].id);
     var host = document.getElementById('enroll-desk-root');
@@ -40,6 +42,7 @@
     host.onclick = onClick;
     document.addEventListener('keydown', onKey);
     loadSchool();
+    if (leadId) pickLead(leadId);
   }
   function close() {
     var host = document.getElementById('enroll-desk-root');
@@ -49,16 +52,19 @@
   }
   function onKey(event) { if (event.key === 'Escape' && !(at && at.busy)) close(); }
 
-  function loadSchool() {
+  function loadSchool(old) {
     var mine = at;
     var school = at.schoolId;
     at.plans = null;
+    at.oldPlans = null;
+    at.quote = null;
     at.plansFailed = false;
     render();
-    ctx.api('/v1/enroll/plans?locationId=' + encodeURIComponent(school)).then(function (res) {
+    ctx.api('/v1/enroll/plans?locationId=' + encodeURIComponent(school) + (old ? '&old=1' : '')).then(function (res) {
       if (at !== mine || at.schoolId !== school) return;
-      if (res.ok && res.body && res.body.plans) at.plans = res.body.plans; else at.plansFailed = true;
+      if (res.ok && res.body && res.body.plans) { at.plans = res.body.plans; at.oldPlans = res.body.oldPlans || null; at.canSeeOld = res.body.canSeeOld === true; dropUnlisted(''); } else at.plansFailed = true;
       render();
+      askQuote();
     });
     ctx.api('/v1/enroll/requests?locationId=' + encodeURIComponent(school)).then(function (res) {
       if (at !== mine || at.schoolId !== school) return;
@@ -67,11 +73,62 @@
     });
   }
 
+  /** A request can name a price that is no longer for sale. Nobody is enrolled in it without picking it. */
+  function dropUnlisted(asked) {
+    if (!at.plans) return;
+    at.students.forEach(function (s) {
+      if (!s.planId || listed(s.planId)) return;
+      s.planId = '';
+      at.note = 'They asked for ' + (asked || at.askedFor || 'a membership') + ', which is not on the list now. Pick a membership.';
+    });
+  }
+
+  /** What will be billed, and when, worked out by the server from the boxes on the form now. */
+  function askQuote() {
+    clearTimeout(quoteTimer);
+    var mine = at;
+    if (!at || at.done || at.kind !== 'member') return;
+    var ids = at.students.map(function (s) { return s.planId; }).filter(Boolean);
+    var ask = at.quoteAsked = (at.quoteAsked || 0) + 1;
+    at.quote = null;
+    paintQuote();
+    if (!ids.length || !at.firstPaymentOn) return;
+    quoteTimer = setTimeout(function () {
+      ctx.api('/v1/enroll/quote', { method: 'POST', body: { locationId: mine.schoolId, planIds: ids, firstPaymentOn: mine.firstPaymentOn, discountPercent: mine.discountPercent } }).then(function (res) {
+        if (at !== mine || at.quoteAsked !== ask) return;
+        at.quote = res.ok && res.body && res.body.lines ? res.body : { error: said(res, 'The price could not be worked out.') };
+        paintQuote();
+      });
+    }, 250);
+  }
+  function quoteHtml() {
+    var q = at.quote;
+    if (!q) return '';
+    if (q.error) return '<p class="en-need" role="alert">' + esc(q.error) + '</p>';
+    return '<div class="en-review"><div class="en-label">What they will pay</div>' + q.lines.map(function (line) {
+      return '<div class="en-review-row"><span>' + esc(line.planName) + '</span><span>' + money(line.amountCents) + '</span></div>' +
+        (line.amountCents ? '<p class="en-note">First payment ' + esc(day(q.firstPaymentOn)) + '. Next payment ' + esc(day(line.nextPaymentOn)) + ', then ' + esc(line.pays.split(',')[0].replace(/^a /, 'every ')) + '.</p>' : '');
+    }).join('') + '<div class="en-review-row big"><span>First payment</span><span>' + money(q.amountCents) + '</span></div>' +
+      (q.cardCents > q.amountCents || q.bankCents > q.amountCents ? '<p class="en-note">With the fee: ' + money(q.cardCents) + ' by card, ' + money(q.bankCents) + ' by bank account.</p>' : '') + '</div>';
+  }
+  function paintQuote() {
+    var host = document.getElementById('enroll-desk-root');
+    var box = host && host.querySelector('[data-enl-quote]');
+    if (box) box.innerHTML = quoteHtml();
+  }
+
+  /** What was already picked on the form stays when the lead does not say otherwise. */
   function fill(from) {
+    var was = at.students[0] || {};
     at.guardian = Object.assign({ firstName: '', lastName: '', email: '', phone: '' }, from.guardian);
     at.students = (from.students && from.students.length ? from.students : [{}]).map(function (s) {
       return { firstName: s.firstName, lastName: s.lastName, birthDate: s.birthDate || '', planId: from.planId || '' };
     });
+    var kid = at.students[0];
+    // Another child's birthday is never carried over.
+    if (was.firstName && was.firstName !== kid.firstName) return;
+    kid.planId = kid.planId || was.planId || '';
+    kid.birthDate = kid.birthDate || was.birthDate || '';
   }
 
   function waitingHtml() {
@@ -95,13 +152,23 @@
     return field(at.kind === 'trial' ? 'Find the lead' : 'Already a lead? <em>(optional)</em>', 'leadQuery', at.leadQuery, ' placeholder="Type a name" autocomplete="off"') + '<div data-enl-hits>' + hits + '</div>';
   }
 
+  /** One heading per membership, with every way to pay for it under that heading. */
+  function optionsHtml(plans, picked, label) {
+    var last = null;
+    return plans.map(function (p) {
+      var head = label || p.group;
+      var open = head !== last ? (last === null ? '' : '</optgroup>') + '<optgroup label="' + esc(head) + '">' : '';
+      last = head;
+      return open + '<option value="' + esc(p.planId) + '"' + (p.planId === picked ? ' selected' : '') + '>' + esc((p.offered ? p.group : p.name) + ', ' + price(p)) + '</option>';
+    }).join('') + (last === null ? '' : '</optgroup>');
+  }
+
   function studentHtml(s, i) {
-    var plans = at.plans || [];
     return '<div class="en-review"><div class="en-label">' + (at.students.length > 1 ? 'Student ' + (i + 1) : 'Student') + '</div>' +
       field('First name', 's' + i + '.firstName', s.firstName) + field('Last name', 's' + i + '.lastName', s.lastName) +
       field('Birthday', 's' + i + '.birthDate', s.birthDate, ' type="date" max="' + ctx.today + '"') +
       '<label class="en-field"><span>Membership</span><select data-enl="s' + i + '.planId"><option value="">' + (at.plans ? 'Pick one' : at.plansFailed ? 'Could not load memberships' : 'Loading…') + '</option>' +
-      plans.map(function (p) { return '<option value="' + esc(p.planId) + '"' + (p.planId === s.planId ? ' selected' : '') + '>' + esc(p.name + ', ' + price(p)) + '</option>'; }).join('') + '</select></label>' +
+      optionsHtml(at.plans || [], s.planId) + optionsHtml(at.oldPlans || [], s.planId, 'Old prices') + '</select></label>' +
       (at.students.length > 1 ? '<button type="button" class="en-drop" data-enl-act="student-drop" data-i="' + i + '">Remove this student</button>' : '') + '</div>';
   }
 
@@ -112,16 +179,18 @@
       field('Email', 'g.email', g.email, ' type="email"') + field('Phone', 'g.phone', g.phone, ' type="tel"') +
       '<p class="en-note">If this parent is already on file, the student is added to the same family.</p>' +
       at.students.map(studentHtml).join('') +
-      '<div class="en-actions">' + button('student-add', 'Add another child', 'ghost') + '</div>' +
+      '<div class="en-actions">' + button('student-add', 'Add another child', 'ghost') + (at.canSeeOld ? button('old-prices', at.oldPlans ? 'Hide old prices' : 'Show old prices', 'ghost') : '') + '</div>' +
+      (at.plans && !at.plans.length ? '<p class="en-need">Nothing is for sale at this school yet. Add a membership on the Memberships page.</p>' : '') +
       (at.plansFailed ? '<div class="en-actions">' + button('plans-retry', 'Load memberships again', 'ghost') + '</div>' : '') +
       field('First payment date', 'firstPaymentOn', at.firstPaymentOn, ' type="date" min="' + ctx.today + '"') +
       field('Discount % <em>(school lead or admin)</em>', 'discountPercent', at.discountPercent, ' inputmode="numeric" placeholder="0"') +
+      '<div data-enl-quote>' + quoteHtml() + '</div>' +
       '<p class="en-note">Nothing is charged when you press Enroll.</p>' + errorHtml() +
       '<div class="en-actions">' + button('enroll', at.busy ? 'Saving…' : 'Enroll', 'primary') + '</div>' +
       (at.leadId ? '<div class="en-actions">' + button('text-link', 'Text the form to the parent', 'ghost') + '</div>' : '');
   }
   function errorHtml() {
-    return (at.error ? '<p class="en-need" role="alert">' + esc(at.error) + '</p>' : '') + (at.note ? '<p class="en-text-note" role="status">' + esc(at.note) + '</p>' : '');
+    return (at.error ? '<p class="en-need" role="alert">' + esc(at.error) + '</p>' + (at.existing ? '<div class="en-actions">' + button('open-existing', 'Open their profile', 'ghost') + '</div>' : '') : '') + (at.note ? '<p class="en-text-note" role="status">' + esc(at.note) + '</p>' : '');
   }
   function trialHtml() {
     return leadHtml() + field('Trial class date', 'trialOn', at.trialOn, ' type="date" min="' + ctx.today + '"') + errorHtml() +
@@ -131,11 +200,11 @@
     var d = at.done;
     if (d.trialOn) return '<div class="en-done"><div class="en-done-mark">✓</div><div><strong>' + esc(d.name) + ' has a trial on ' + esc(day(d.trialOn)) + '.</strong></div></div>' + '<div class="en-actions">' + button('close', 'Done', 'primary') + '</div>';
     return '<div class="en-done"><div class="en-done-mark">✓</div><div>' + d.members.map(function (m) {
-      return '<strong>' + esc(m.name) + ' is enrolled.</strong><span class="en-note">' + esc(m.planName + ', ' + money(m.amountCents)) + '</span>';
+      return '<strong>' + esc(m.name) + ' is enrolled.</strong><span class="en-note">' + esc(m.planName + ', ' + money(m.amountCents) + (m.pays ? ' ' + m.pays : '')) + '</span>';
     }).join('') + '</div></div>' +
       (d.existingFamily ? '<p>Added to the family already on file. The contact details on file were kept.</p>' : '') +
       (d.members.every(function (m) { return m.amountCents === 0; }) ? '<p>Nothing to pay with this discount.</p>'
-        : d.billingReady && d.autoBilling ? '<p>First payment: ' + esc(day(d.firstPaymentOn)) + '. Save a card on the profile before then.</p>'
+        : d.billingReady && d.autoBilling ? '<p>First payment: ' + esc(day(d.firstPaymentOn)) + '.' + nextPayments(d) + ' Save a card on the profile before then.</p>'
         : d.billingReady ? '<p class="en-need">First payment due: ' + esc(day(d.firstPaymentOn)) + '. Automatic billing is not on at this school yet, so no card will be charged. Take the payment at the desk.</p>'
         : '<p class="en-need">Payments are not set up yet. This membership will not be charged until billing is set up for it.</p>') +
       '<p>Next: open the profile to sign the waiver and save a card.</p>' +
@@ -168,12 +237,18 @@
     else if (/^s\d+$/.test(parts[0])) at.students[Number(parts[0].slice(1))][parts[1]] = value;
     else if (key !== 'schoolId') at[key] = value;
     if (key === 'leadQuery') findLeads(value);
+    if (/\.planId$/.test(key) || key === 'firstPaymentOn' || key === 'discountPercent') askQuote();
+  }
+  function nextPayments(d) {
+    var dates = d.members.filter(function (m) { return m.amountCents > 0 && m.nextPaymentOn; }).map(function (m) { return m.nextPaymentOn; });
+    var same = dates.every(function (iso) { return iso === dates[0]; });
+    return !dates.length ? '' : same ? ' The next one is ' + esc(day(dates[0])) + '.' : ' Next: ' + d.members.filter(function (m) { return m.amountCents > 0; }).map(function (m) { return esc(m.name + ' ' + day(m.nextPaymentOn)); }).join(', ') + '.';
   }
   function onChange(event) {
     if (event.target.getAttribute('data-enl') !== 'schoolId') return;
     at.schoolId = event.target.value;
     at.students.forEach(function (s) { s.planId = ''; });
-    at.leadId = ''; at.requestId = ''; at.requests = []; at.hits = null; at.leadQuery = ''; at.error = '';
+    at.leadId = ''; at.requestId = ''; at.requests = []; at.hits = null; at.leadQuery = ''; at.error = ''; at.note = '';
     loadSchool();
   }
   function findLeads(value) {
@@ -192,17 +267,38 @@
     }, 250);
   }
 
-  function send(path, options, fallback, done) {
+  function send(path, options, fallback, done, lost, refused) {
     var mine = at;
     at.busy = true;
+    at.existing = '';
     at.error = '';
     at.note = '';
     render();
     ctx.api(path, options).then(function (res) {
       if (at !== mine) return;
       at.busy = false;
-      if (res.ok && res.body && !res.body.error && !res.body.disabled) done(res.body); else at.error = said(res, fallback);
+      if (res.ok && res.body && !res.body.error && !res.body.disabled) done(res.body);
+      // A save with no answer may have gone through. Never say it did not.
+      else { at.error = res.offline && lost ? lost : said(res, fallback); if (refused) refused(res); }
       render();
+    });
+  }
+  function pickLead(id) {
+    send('/v1/enroll/lead/' + encodeURIComponent(id), {}, 'That lead could not be opened. Try again.', function (body) {
+      var moved = body.locationId !== at.schoolId && ctx.schools.some(function (s) { return s.id === body.locationId; });
+      if (moved) { at.schoolId = body.locationId; at.requests = []; }
+      fill(body);
+      at.leadId = body.leadId;
+      at.leadName = [body.students[0].firstName, body.students[0].lastName].filter(Boolean).join(' ') || body.guardian.firstName;
+      at.hits = null;
+      if (moved) { at.students.forEach(function (s) { s.planId = ''; }); loadSchool(); }
+      else { dropUnlisted(''); askQuote(); }
+    });
+  }
+  function oldPrices() {
+    if (at.oldPlans) { at.oldPlans = null; at.students.forEach(function (s) { if (s.planId && !listed(s.planId)) s.planId = ''; }); render(); askQuote(); return; }
+    send('/v1/enroll/plans?old=1&locationId=' + encodeURIComponent(at.schoolId), {}, 'The old prices did not load. Try again.', function (body) {
+      at.oldPlans = body.oldPlans || [];
     });
   }
   function textLink() {
@@ -214,7 +310,7 @@
       send('/v1/enroll/text-link', { method: 'POST', body: { locationId: at.schoolId, url: url, leadId: at.leadId, path: 'new' } }, 'The text was not sent. Try again.', function (sent) {
         if (sent.sent) at.note = 'Text sent. When the parent finishes, it shows here under Sign-ups waiting.';
         else at.error = 'The text was not sent.' + (sent.status === 'deferred' ? ' It is outside texting hours.' : '');
-      });
+      }, 'No answer came back, so the text may have gone out. Check their messages before you send it again.');
     });
   }
 
@@ -226,18 +322,15 @@
     var id = el.getAttribute('data-id');
     if (act === 'close') { if (!at.busy) close(); return; }
     if (at.busy) return;
-    if (act === 'kind') { at.kind = id; at.error = ''; render(); return; }
+    if (act === 'kind') { at.kind = id; at.error = ''; render(); askQuote(); return; }
     if (act === 'plans-retry') { loadSchool(); return; }
+    if (act === 'open-existing') { var known = at.existing; close(); ctx.reload(); ctx.openProfile(known); return; }
     if (act === 'student-add') { at.students.push({ lastName: at.students[0].lastName, planId: '' }); render(); return; }
-    if (act === 'student-drop') { at.students.splice(Number(el.getAttribute('data-i')), 1); render(); return; }
+    if (act === 'student-drop') { at.students.splice(Number(el.getAttribute('data-i')), 1); render(); askQuote(); return; }
+    if (act === 'old-prices') { oldPrices(); return; }
     if (act === 'lead-clear') { at.leadId = ''; at.leadQuery = ''; at.hits = null; render(); return; }
     if (act === 'lead-pick') {
-      send('/v1/enroll/lead/' + encodeURIComponent(id), {}, 'That lead could not be opened. Try again.', function (body) {
-        fill(body);
-        at.leadId = body.leadId;
-        at.leadName = [body.students[0].firstName, body.students[0].lastName].filter(Boolean).join(' ') || body.guardian.firstName;
-        at.hits = null;
-      });
+      pickLead(id);
       return;
     }
     if (act === 'use-request') {
@@ -246,14 +339,18 @@
       at.requestId = picked.id;
       at.leadId = picked.leadId || '';
       at.leadName = picked.students[0].firstName + ' ' + picked.students[0].lastName;
+      at.note = '';
+      at.askedFor = picked.planName || '';
+      dropUnlisted(picked.planName);
       render();
+      askQuote();
       return;
     }
     if (act === 'drop-request') {
       if (!root.confirm('Remove this sign-up? The family is not told.')) return;
       send('/v1/enroll/requests/' + encodeURIComponent(id) + '/decline', { method: 'POST', body: {} }, 'That was not removed. Try again.', function () {
         at.requests = at.requests.filter(function (r) { return r.id !== id; });
-      });
+      }, 'No answer came back, so it may have been removed. Open this form again to check.');
       return;
     }
     if (act === 'text-link') { textLink(); return; }
@@ -261,17 +358,30 @@
       if (!at.leadId) { at.error = 'Find the lead first. New families can be added under Leads.'; render(); return; }
       send('/v1/enroll/from-lead', { method: 'POST', body: { leadId: at.leadId, path: 'trial', trialOn: at.trialOn } }, 'The trial was not saved. Try again.', function (body) {
         at.done = { trialOn: body.trialOn, name: at.leadName };
-      });
+      }, 'No answer came back, so the trial may have been saved. Look the lead up before you try again.');
       return;
     }
     if (act === 'enroll') {
+      // The server saves the price that was on the screen, or nothing. So the price has to be on the screen.
+      var priced = at.firstPaymentOn && at.students.every(function (s) { return s.planId; });
+      var lines = (at.quote && at.quote.lines) || [];
+      if (priced && lines.length !== at.students.length) {
+        at.error = at.quote && at.quote.error ? 'Nothing was saved. ' + at.quote.error + ' Check the price below, then press Enroll again.' : 'The price is still being worked out. Check it, then press Enroll.';
+        if (at.quote) askQuote();
+        render();
+        return;
+      }
       send('/v1/enroll/household', { method: 'POST', body: {
-        locationId: at.schoolId, guardian: at.guardian, students: at.students, firstPaymentOn: at.firstPaymentOn, discountPercent: at.discountPercent,
+        locationId: at.schoolId, guardian: at.guardian, firstPaymentOn: at.firstPaymentOn, discountPercent: at.discountPercent,
+        students: at.students.map(function (s, i) { return Object.assign({}, s, priced ? { quotedCents: lines[i].amountCents } : {}); }),
         leadId: at.leadId || null, requestId: at.requestId || null,
       } }, 'Nothing was saved. Try again.', function (body) {
         if (!body.persisted) { at.error = 'Nothing was saved. Try again.'; return; }
         at.done = body;
         ctx.reload();
+      }, 'No answer came back, so this may have been saved. Look the student up before you try again.', function (res) {
+        at.existing = (res.body && res.body.memberId) || '';
+        if (res.body && res.body.error && res.body.error.code === 'price_changed') loadSchool(!!at.oldPlans);
       });
       return;
     }
@@ -325,5 +435,5 @@
     return true;
   }
 
-  root.CrmEnrollLive = { open: open, mountPhone: mountPhone };
+  root.CrmEnrollLive = { open: open, mountPhone: mountPhone, optionsHtml: optionsHtml };
 })(window);

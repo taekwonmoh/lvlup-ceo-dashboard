@@ -10,3 +10,8 @@ export class CrmError extends Error {
     if (details) this.details = details;
   }
 }
+
+/** The price on the screen is not the price on file any more. */
+export function priceMoved(now = ''): CrmError {
+  return new CrmError(409, 'price_changed', `The price changed since you looked.${now ? ` It is ${now} now.` : ''} Nothing was saved. Check it and try again.`);
+}

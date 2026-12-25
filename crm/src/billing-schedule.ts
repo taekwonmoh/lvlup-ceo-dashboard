@@ -8,7 +8,7 @@
  * Nothing here charges a card or calls the network.
  */
 import { addDays, type Cadence } from './billing.ts';
-import { advanceBillDate, cadenceOf, dateAfterHold, dueDateOf, holdOn, loadHolds, merchantAccountId } from './billing-plan.ts';
+import { advanceBillDate, cadenceOf, dateAfterHold, dueDateOf, holdOn, loadHolds, longPriceSql, merchantAccountId } from './billing-plan.ts';
 import { asDay } from './dates.ts';
 import type { Sql } from './query.ts';
 import { moveChosenCredit } from './tuition-credits.ts';
@@ -79,7 +79,7 @@ export async function refreshHoldDate(client: Sql, membershipId: string): Promis
   if (!schedules.length) return;
   const moved = (await client.query(
     `select min(skipped_from)::text as skipped_from,
-            bool_or(exists (select 1 from membership_freezes f where f.hold_id = h.id and f.billing_mode = 'shift')) as shifted
+            bool_or(exists (select 1 from membership_freezes f where f.hold_id = h.id and f.billing_mode = 'shift') or ${longPriceSql('h.membership_id')}) as shifted
        from holds h
       where membership_id = $1 and skipped_from >= start_on
         and not exists (select 1 from imported_billing_schedules s

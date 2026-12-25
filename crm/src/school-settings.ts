@@ -13,7 +13,7 @@
  * save from an old screen is refused instead of undoing somebody else's change.
  */
 import { createHash } from 'node:crypto';
-import { type Actor } from './auth.ts';
+import { canSeeMoney, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
 import { hasOwnMerchantLogin, merchantCredentials } from './authorize.ts';
 import { merchantAccountKey } from './billing.ts';
@@ -29,6 +29,7 @@ import { type RecurringBillingEnv } from './daily-recurring-billing.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { eventPaymentsOn, saveEventPayments } from './event-orders.ts';
+import { inGroups, TUITION_INTERVALS } from './plan-offers.ts';
 import { loadMerchantFee } from './pos-method.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { receiptEmailsOn, saveReceiptEmails } from './sale-receipt.ts';
@@ -59,7 +60,7 @@ const PLAN_PROGRAMS: Record<string, string> = {
   leadership: 'ADP',
   goninja: 'Go Ninja',
 };
-const PLAN_INTERVALS = ['monthly', 'every_4_weeks'];
+const PLAN_INTERVALS = TUITION_INTERVALS;
 
 // ---------------------------------------------------------------------------
 // Field checks. Every key a section accepts is listed here; anything else is refused.
@@ -379,10 +380,6 @@ async function sectionView(db: Sql, actor: Actor, env: Env, locationId: string, 
   return view;
 }
 
-function canSeeMoney(actor: Actor): boolean {
-  return actor.access ? actor.access.revenue === true : actor.role === 'admin' || actor.canFinance;
-}
-
 async function statusView(db: Sql, env: Env, locationId: string) {
   const on = (key: string) => (env as Record<string, unknown>)[key] === '1';
   const has = (key: string) => !!(env as Record<string, unknown>)[key];
@@ -460,6 +457,7 @@ const PLAN_CHECKS: Record<string, Check> = {
   priceCents: whole('Price', 0, 1_000_000),
   active: flag('For sale'),
   publicSale: flag('On the website'),
+  offered: flag('On the enrollment list'),
 };
 const NEW_PLAN_CHECKS: Record<string, Check> = {
   ...PLAN_CHECKS,
@@ -468,9 +466,9 @@ const NEW_PLAN_CHECKS: Record<string, Check> = {
 };
 
 const PLAN_SELECT = `
-  select p.id, p.name, p.program::text as program, p.amount_cents, p.interval::text as interval, p.active, p.public_sale,
+  select p.id, p.name, p.program::text as program, p.amount_cents, p.interval::text as interval, p.active, p.public_sale, p.offered, p.grandfathered,
          p.billing_term,
-         (select count(*)::int from memberships ms where ms.plan_id = p.id and ms.status in ('active', 'hold')) as members,
+         (select count(*)::int from memberships ms where ms.plan_id = p.id and ms.status::text in ('active', 'past_due', 'hold', 'pending_cancel')) as members,
          exists (select 1 from memberships ms where ms.plan_id = p.id) as used
     from plans p`;
 
@@ -480,14 +478,17 @@ function planValues(row: Record<string, any>): Values {
     priceCents: Number(row.amount_cents),
     active: row.active !== false,
     publicSale: row.public_sale === true,
+    offered: row.offered === true,
   };
 }
 
 function planView(row: Record<string, any>) {
   return {
+    ...planValues(row),
     id: String(row.id),
     version: versionOf(planValues(row)),
-    ...planValues(row),
+    name: String(row.name),
+    priceCents: Number(row.amount_cents),
     program: row.program,
     programName: PLAN_PROGRAMS[row.program] || row.program,
     interval: row.interval,
@@ -500,11 +501,37 @@ async function listPlans(db: Sql, locationId: string) {
   return found.rows.map(planView);
 }
 
+/** What the Memberships page shows. Anyone who enrolls people can look. Changing needs the settings and money rights. */
+export async function membershipsView(pool: SqlPool, actor: Actor, locationId: string): Promise<Result> {
+  let canChange = true;
+  try { assertSettingsAccess(actor, locationId, { money: true }); } catch { canChange = false; }
+  const plans = (await listPlans(pool, locationId)).map(plan => ({ ...plan, amountCents: plan.priceCents, name: plan.name }));
+  return {
+    status: 200,
+    body: { locationId, plans: inGroups(plans), can: { change: canChange, oldPrices: canSeeMoney(actor) } },
+  };
+}
+
+/**
+ * Two memberships for sale with the same name and way to pay cannot be told apart on the list.
+ * This also stops a second tap from making a second copy.
+ */
+async function assertNotForSaleTwice(db: Sql, locationId: string, plan: { name: unknown; interval: unknown }, exceptId: string | null): Promise<void> {
+  const same = await db.query(
+    `select 1 from plans where location_id = $1 and offered and active and lower(btrim(name)) = lower(btrim($2)) and interval::text = $3 and id::text is distinct from $4 limit 1`,
+    [locationId, plan.name, plan.interval, exceptId],
+  );
+  if (same.rowCount) throw new CrmError(409, 'already_for_sale', 'A membership with this name and way to pay is already for sale. Change that one, or use another name.');
+}
+
 async function onePlan(db: Sql, locationId: string, planId: string): Promise<Record<string, any>> {
   const found = await db.query(`${PLAN_SELECT} where p.location_id = $1 and p.id = $2`, [locationId, planId]);
   if (!found.rows[0]) throw new CrmError(404, 'not_found', 'That membership is not at this school.');
   return found.rows[0];
 }
+
+const NO_FREE_ON_WEBSITE = 'A $0 membership cannot be on the website.';
+const PUT_ON_SALE_FIRST = 'Put this membership up for sale before it goes on the website.';
 
 async function createPlan(pool: SqlPool, actor: Actor | null, locationId: string, body: Record<string, unknown>): Promise<Result> {
   const staff = assertSettingsAccess(actor, locationId, { money: true });
@@ -512,10 +539,16 @@ async function createPlan(pool: SqlPool, actor: Actor | null, locationId: string
   if (!('name' in plan) || !('priceCents' in plan) || !('program' in plan)) bad('A membership needs a name, a program, and a price.');
   const row = await withTx(pool, async db => {
     await lockSchool(db, locationId);
+    const active = plan.active ?? true;
+    // Somebody typed this one in to sell it, so it goes on the enrollment list unless they say not to.
+    const offered = active === true && (plan.offered ?? true) === true;
+    if (plan.publicSale && !offered) bad(PUT_ON_SALE_FIRST);
+    if (plan.publicSale && plan.priceCents === 0) bad(NO_FREE_ON_WEBSITE);
+    if (offered) await assertNotForSaleTwice(db, locationId, { name: plan.name, interval: plan.interval ?? 'monthly' }, null);
     const made = await db.query(
-      `insert into plans (location_id, name, program, amount_cents, interval, active, public_sale)
-       values ($1, $2, $3::program_code, $4, $5::plan_interval, $6, $7) returning id`,
-      [locationId, plan.name, plan.program, plan.priceCents, plan.interval ?? 'monthly', plan.active ?? true, plan.publicSale ?? false],
+      `insert into plans (location_id, name, program, amount_cents, interval, active, public_sale, offered)
+       values ($1, $2, $3::program_code, $4, $5::plan_interval, $6, $7, $8) returning id`,
+      [locationId, plan.name, plan.program, plan.priceCents, plan.interval ?? 'monthly', active, plan.publicSale ?? false, offered],
     );
     const saved = await onePlan(db, locationId, String(made.rows[0].id));
     await recordSettingsChange(db, { locationId, section: 'plans', subject: String(plan.name), before: {}, after: planValues(saved), by: staff.email });
@@ -528,7 +561,8 @@ async function createPlan(pool: SqlPool, actor: Actor | null, locationId: string
  * Change one membership. The member profile, the overdue check, and the GymDesk
  * import all read a member's plan by its name and price, so a new name or price on
  * a plan somebody has goes on a copy that is sold from now on. People already on
- * the old one keep it.
+ * the old one keep it. Putting an old price somebody pays up for sale makes a copy
+ * too, so the GymDesk import never finds the row on the enrollment list.
  */
 async function savePlan(
   pool: SqlPool, actor: Actor | null, locationId: string, planId: string, body: Record<string, unknown>,
@@ -538,11 +572,27 @@ async function savePlan(
   const changes = cleanChanges(PLAN_CHECKS, body.changes);
   const done = await withTx(pool, async db => {
     await lockSchool(db, locationId);
+    // Waits for an enrollment being saved at this price, and then sees the new member on it.
+    await db.query(`select 1 from plans where id = $1 and location_id = $2 for update`, [planId, locationId]);
     const row = await onePlan(db, locationId, planId);
     const before = planValues(row);
     assertVersion(body.version, versionOf(before));
     const next = { ...before, ...changes } as ReturnType<typeof planValues>;
-    const split = row.used && ['name', 'priceCents'].some(key => next[key] !== before[key]);
+    // Off the list and no longer for sale are the same thing to the desk, whichever one was sent.
+    if (changes.offered === true) next.active = true;
+    else if (before.offered && changes.offered === false) next.active = changes.active ?? false;
+    if (next.active === false) next.offered = false;
+    if (changes.publicSale === true && !next.offered) bad(PUT_ON_SALE_FIRST);
+    if (!next.offered) next.publicSale = false;
+    if (next.publicSale && next.priceCents === 0) bad(NO_FREE_ON_WEBSITE);
+    const forSale = next.offered === true && !before.offered;
+    // The website never lists a row GymDesk called grandfathered. Sold to new people, it is not one.
+    const plain = row.grandfathered === true && (forSale || (next.publicSale === true && !before.publicSale));
+    if (next.offered) {
+      if (!TUITION_INTERVALS.includes(String(row.interval))) bad('Only a membership that bills every 4 weeks, every month, or every 6 months can be for sale.');
+      await assertNotForSaleTwice(db, locationId, { name: next.name, interval: row.interval }, planId);
+    }
+    const split = row.used && (forSale || plain || ['name', 'priceCents'].some(key => next[key] !== before[key]));
     let id = planId;
     if (split) {
       const copy = await db.query(
@@ -561,15 +611,18 @@ async function savePlan(
       );
       id = String(copy.rows[0].id);
       await db.query(`insert into plan_program_access (plan_id, program, all_sessions) select $2, program, all_sessions from plan_program_access where plan_id = $1`, [planId, id]);
-      await db.query(`update form_plan_options set plan_id = $2 where plan_id = $1`, [planId, id]);
-      await db.query(`update plans set active = false, public_sale = false where id = $1`, [planId]);
+      // An old price put up for sale stays as it is for the people who pay it.
+      if (!forSale) {
+        await db.query(`update form_plan_options set plan_id = $2 where plan_id = $1`, [planId, id]);
+        await db.query(`update plans set active = false, public_sale = false, offered = false where id = $1`, [planId]);
+      }
     }
     await db.query(
       `update plans
-          set name = $2, amount_cents = $3, active = $4, public_sale = $6,
+          set name = $2, amount_cents = $3, active = $4, public_sale = $6, offered = $7, grandfathered = grandfathered and not $8,
               prepaid_amount_cents = case when billing_term = 'prepaid_12mo' then $5::int else prepaid_amount_cents end
         where id = $1`,
-      [id, next.name, next.priceCents, next.active, prepaidTwelveMonthCents(next.priceCents as number), next.publicSale],
+      [id, next.name, next.priceCents, next.active, prepaidTwelveMonthCents(next.priceCents as number), next.publicSale, next.offered, plain],
     );
     await recordSettingsChange(db, { locationId, section: 'plans', subject: String(before.name), before, after: next, by: staff.email });
     return { plan: planView(await onePlan(db, locationId, id)), keptMembers: split ? Number(row.members) : 0 };

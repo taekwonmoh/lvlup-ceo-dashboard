@@ -432,6 +432,7 @@
   if (PEOPLE_HASH[location.hash]) { ui.tab = 'people'; ui.peopleView = PEOPLE_HASH[location.hash]; }
   if (location.hash === '#signin') { ui.signOpen = true; ui.tab = 'today'; }
   if (location.hash === '#waivers') ui.tab = 'waivers';
+  if (location.hash === '#memberships' && membershipsDesk()) ui.tab = 'memberships';
   if (location.hash === '#lobby') {
     ui.tab = 'today';
     ui.todayView = 'desk';
@@ -523,13 +524,14 @@
     ['shift', 'My Shift', 'clock', 'Shift', 'desk'],
     ['pulse', 'Class feedback', 'star', 'Feedback', 'desk'],
     ['people', 'Members', 'users', 'Members', 'people'],
+    ['memberships', 'Memberships', 'card', 'Plans', 'people'],
     ['events', 'Events', 'calendar', 'Events', 'people'],
     ['private-lessons', 'Private Lessons', 'star', 'Lessons', 'people'],
     ['inbox', 'Messages', 'message', 'Messages', 'people'],
     ['pos', 'Pro Shop', 'bag', 'Shop', 'shop'],
     ['floor', 'Door desk', 'check', 'Door', 'shop'],
     ['money', 'Billing', 'chart', 'Billing', 'shop'],
-  ].filter(function (tab) { return pageReady('tab', tab[0]); });
+  ].filter(function (tab) { return pageReady('tab', tab[0]) && (tab[0] !== 'memberships' || membershipsDesk()); });
   var BOTTOM = ['today', 'people', 'schedule', 'events'];
   var RAIL_GROUPS = [
     ['desk', 'Desk'],
@@ -581,6 +583,8 @@
 
   /** The live settings desk, or null in the preview studio. */
   function settingsDesk() { return uiLib.dataMode() === 'live' ? window.CrmSettingsDesk || null : null; }
+  /** What each school sells. It runs on real prices, so the preview studio does not have it. */
+  function membershipsDesk() { return liveDesk() && settingsDesk() ? window.CrmMembershipsDesk || null : null; }
   function settingsCtx() {
     return {
       ui: ui, esc: esc, api: uiLib.api, render: render, toast: toast, when: histWhen,
@@ -643,6 +647,7 @@
       ['schedule', 'Schedule', 'calendar'],
       ['people', 'Members', 'users'],
       ['leads', 'Leads', 'star'],
+      ['memberships', 'Memberships', 'card'],
       ['events', 'Events', 'calendar'],
       ['private-lessons', 'Private Lessons', 'star'],
       ['inbox', 'Messages', 'message'],
@@ -659,7 +664,7 @@
     }).join('');
     if (!railIsExpanded()) return html;
     var extra = TABS.filter(function (tab) {
-      return ['today', 'schedule', 'people', 'events', 'private-lessons', 'inbox', 'pos'].indexOf(tab[0]) < 0;
+      return ['today', 'schedule', 'people', 'memberships', 'events', 'private-lessons', 'inbox', 'pos'].indexOf(tab[0]) < 0;
     }).map(function (tab) { return tabButton(tab, 'full'); }).join('');
     return html + '<p class="rail-label">More</p>' + extra + leadsRailButton() + clockLink('railbtn');
   }
@@ -1040,6 +1045,7 @@
     if (ui.tab === 'waivers' && window.CrmWaivers) return window.CrmWaivers.staffPage(staffWaiverCtx());
     if (ui.partyScreen && ui.tab === 'today') return partyScreen();
     if (ui.tab === 'people') return people();
+    if (ui.tab === 'memberships' && membershipsDesk()) return membershipsDesk().page(settingsCtx());
     if (ui.tab === 'schedule') return schedule();
     if (ui.tab === 'events') return eventsHome();
     if (ui.tab === 'private-lessons') return privateLessonsHome();
@@ -1206,7 +1212,7 @@
     var primary = BOTTOM.map(function (id) {
       return TABS.filter(function (tab) { return tab[0] === id; })[0];
     }).filter(Boolean);
-    var moreOn = ui.moreOpen || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse' || ui.tab === 'radar' || ui.tab === 'private-lessons';
+    var moreOn = ui.moreOpen || ui.tab === 'memberships' || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse' || ui.tab === 'radar' || ui.tab === 'private-lessons';
     return primary.map(function (tab) { return tabButton(tab, 'short'); }).join('') +
       '<button type="button" class="navbtn' + (moreOn ? ' on' : '') + '" data-act="more"' + (moreOn ? ' aria-current="page"' : '') + '>' +
       '<span class="nav-ico">' + uiLib.icon('grid') + (center() ? countBadge(center().badge(ui)) : '') + '</span><span>More</span></button>';
@@ -1255,6 +1261,7 @@
       rows = rows.filter(function (row) { return pageReady('tab', row.tab) && !(row.hash === '#legacy'); });
       rows.push({ kind: 'clock', title: 'Clock in or out', hint: 'Opens the staff time clock' });
     }
+    if (TABS.some(function (tab) { return tab[0] === 'memberships'; })) rows.push({ kind: 'page', tab: 'memberships', title: 'Memberships', hint: 'Prices for sale, and who is on each', hash: '#memberships' });
     if (seesMoney()) rows.push({ kind: 'page', tab: 'money', title: 'Billing run', hint: 'Who gets charged next, and what needs a decision', hash: '#billing-run', money: 'run' });
     if (canOpenSettings()) {
       rows.push({ kind: 'page', tab: 'people', title: 'Settings', hint: 'Staff access, schools, and each school’s settings', hash: '#settings', settings: true });
@@ -1357,6 +1364,7 @@
       return;
     }
     ui.tab = item.tab || 'today';
+    if (ui.tab === 'memberships' && membershipsDesk()) membershipsDesk().open(ui);
     if (ui.tab === 'people') ui.peopleView = item.hash === '#legacy' ? 'legacy' : 'members';
     if (item.pos && window.CrmPosDesk) window.CrmPosDesk.openTab(item.pos);
     if (item.floor && window.CrmFloorDesk) window.CrmFloorDesk.openHash(item.floor);
@@ -2524,6 +2532,14 @@
     resume: 'Freeze ended — billing resumes.',
   };
 
+  function planChangeCtx() {
+    return Object.assign(moneyCtx(), {
+      today: store.today, schoolName: function (id) { return uiLib.school(id).name; },
+      schools: schoolOptions().filter(function (row) { return row.id !== 'all'; }),
+      memberChanged: function (id) { if (ui.drawer === id) loadMemberDesk(findPerson(id)); pullLiveMembers(); },
+    });
+  }
+
   function transferDone(body) {
     if (body.idempotent) return 'They are already on that plan. Nothing was changed.';
     if (body.waiting) return 'Saved. The change happens on ' + mpDate(body.effectiveOn) + '. Until then they are billed as they are now.';
@@ -2575,17 +2591,13 @@
       return;
     }
     if (kind === 'transfer') {
-      var toProgram = (document.getElementById('life-prog') || {}).value || '';
-      var toLocationId = (document.getElementById('life-loc') || {}).value || '';
-      var toPlanId = (document.getElementById('life-plan') || {}).value || '';
-      var effectiveOn = (document.getElementById('life-eff') || {}).value || '';
-      var reason2 = (document.getElementById('life-reason2') || {}).value || '';
-      var price = (document.getElementById('life-price') || {}).value || '';
       // Every message redraws the page, so keep what was typed.
-      ui.transferDraft = { program: toProgram, locationId: toLocationId, planId: toPlanId, effectiveOn: effectiveOn, reason: reason2, price: price };
+      var move = ui.transferDraft = readTransfer();
+      var price = move.price;
+      if (!move.planId) { ui.holdScroll = true; toast('bad', 'Pick the new membership.'); return; }
       if (price.trim() && !/^\$?\d[\d,]*(\.\d{1,2})?$/.test(price.trim())) { ui.holdScroll = true; toast('bad', 'Enter the agreed price as dollars and cents, like 120.00.'); return; }
       lifecycleAction('transfer', who, {
-        toProgram: toProgram, toLocationId: toLocationId, toPlanId: toPlanId, effectiveOn: effectiveOn, reason: reason2,
+        toLocationId: move.locationId, toPlanId: move.planId, effectiveOn: move.effectiveOn, reason: move.reason,
         amountCents: price.trim() ? dollarsToCents(price) : null,
       });
       return;
@@ -2662,6 +2674,36 @@
     render();
   }
 
+  var SAMPLE_PLANS = [
+    { planId: 'sample-4wk', group: 'Standard', name: 'Standard', offered: true, amountCents: 20000, pays: 'every 4 weeks' },
+    { planId: 'sample-6mo', group: 'Standard', name: 'Standard', offered: true, amountCents: 110000, pays: 'every 6 months, paid up front' },
+  ];
+  /** The memberships someone can move to: what that school sells, and old prices only when asked for. */
+  function transferPlanSelect(locationId, picked) {
+    var list = ui.transferPlans && ui.transferPlans.school === locationId ? ui.transferPlans : null;
+    if (uiLib.dataMode() !== 'live') list = { plans: SAMPLE_PLANS };
+    else if (!list) list = pullTransferPlans(locationId, false);
+    var options = window.CrmEnrollLive.optionsHtml;
+    return '<label>New membership<select id="life-plan"><option value="">' + (list.plans ? 'Pick one' : list.failed ? 'Could not load memberships' : 'Loading…') + '</option>' +
+      options(list.plans || [], picked) + options(list.old || [], picked, 'Old prices') + '</select></label>' +
+      (list.failed ? '<button type="button" class="ghost" data-act="life-plans">Try again</button>' : list.canSeeOld && !list.old ? '<button type="button" class="ghost" data-act="life-plans" data-old="1">Show old prices</button>' : '');
+  }
+  function pullTransferPlans(locationId, old) {
+    var mine = ui.transferPlans = { school: locationId, plans: null, old: null, canSeeOld: false, failed: false };
+    uiLib.api('/v1/enroll/plans?locationId=' + encodeURIComponent(locationId) + (old ? '&old=1' : '')).then(function (res) {
+      if (ui.transferPlans !== mine) return;
+      if (res.ok && res.body && res.body.plans) { mine.plans = res.body.plans; mine.old = res.body.oldPlans || null; mine.canSeeOld = res.body.canSeeOld === true; }
+      else mine.failed = true;
+      ui.holdScroll = true;
+      render();
+    });
+    return mine;
+  }
+  function readTransfer() {
+    var value = function (id) { return (document.getElementById(id) || {}).value || ''; };
+    return { locationId: value('life-loc'), planId: value('life-plan'), effectiveOn: value('life-eff'), reason: value('life-reason2'), price: value('life-price') };
+  }
+
   function memberLifecyclePanel(who) {
     if (!who || who.role === 'parent') return '';
     // Without the membership this can only pretend. Hold and Resume on the Members list work.
@@ -2669,10 +2711,8 @@
     var form = ui.lifeForm || '';
     var today = store.today;
     var resumeDefault = rules.addDays(today, 30);
-    var draft = ui.transferDraft || { program: who.program, locationId: who.school };
+    var draft = ui.transferDraft || { locationId: who.school };
     var picked = function (value, now) { return '<option value="' + esc(value) + '"' + (value === now ? ' selected' : '') + '>'; };
-    var progOptions = [['taekwondo', 'Taekwondo'], ['mini_tigers', 'Mini Tigers'], ['tigers', 'Tigers'], ['leadership', 'ADP'], ['goninja', 'Go Ninja']]
-      .map(function (p) { return picked(p[0], draft.program) + esc(p[1]) + '</option>'; }).join('');
     var locOptions = (data.schools || []).map(function (s) { return picked(s.id, draft.locationId) + esc(s.name) + '</option>'; }).join('');
     var holdState = ui.holdDraft || {};
     var activeHold = (who && who.membershipHold) || (ui.lifeHold && ui.lifeHold[who && who.id]) || null;
@@ -2713,9 +2753,9 @@
       : '';
     var transferForm = form === 'transfer'
       ? '<div class="card life-form">' +
-        '<div class="life-row"><label>To program<select id="life-prog">' + progOptions + '</select></label>' +
-        '<label>To school<select id="life-loc">' + locOptions + '</select></label></div>' +
-        '<div class="life-row"><label>Target plan id<input id="life-plan" type="text" placeholder="plan id at the new school" value="' + esc(draft.planId || '') + '"></label>' +
+        '<div class="life-row"><label>To school<select id="life-loc">' + locOptions + '</select></label>' +
+        transferPlanSelect(draft.locationId, draft.planId) + '</div>' +
+        '<div class="life-row">' +
         '<label>Effective<input id="life-eff" type="date" value="' + esc(draft.effectiveOn || today) + '"></label></div>' +
         '<div class="life-row"><label>Agreed price<input id="life-price" type="text" inputmode="decimal" placeholder="plan price" value="' + esc(draft.price || '') + '"></label>' +
         '<label>Reason<input id="life-reason2" type="text" placeholder="optional" value="' + esc(draft.reason || '') + '"></label></div>' +
@@ -3870,7 +3910,7 @@
       (ui.memberDeskError && !desk ? '' : memberHistoryHtml(who)) +
       cardUpdateLinkPanel(who) +
       paymentToolsPanel(who) +
-      '<h2>Membership</h2><div class="card"><strong>' + esc(who.plan) + '</strong><p class="meta">To put this student on hold, bring them back, or cancel, use Pipeline.</p><button type="button" class="big" data-act="member-stage" data-stage="' + (status === 'hold' ? 'hold' : status === 'cancelled' ? 'canceled' : 'active') + '">Open Pipeline</button></div>' +
+      '<h2>Membership</h2><div class="card">' + (ui.memberDeskError && !desk ? '<strong>' + esc(who.plan) + '</strong>' : window.CrmPlanChange.html(planChangeCtx(), who, desk)) + '<p class="meta">To put this student on hold, bring them back, or cancel, use Pipeline.</p><button type="button" class="big" data-act="member-stage" data-stage="' + (status === 'hold' ? 'hold' : status === 'cancelled' ? 'canceled' : 'active') + '">Open Pipeline</button></div>' +
       scheduledCancelPanel(who) +
       incidentsPanel(who);
   }
@@ -7377,6 +7417,8 @@
       ui.schoolsKnown = true;
       ui.settingsRight = res.body.access ? res.body.access.settings === true : res.body.allSchools === true || res.body.role === 'admin';
       ui.canFinance = res.body.canFinance === true;
+      // Instructors do not enroll anyone, so they do not get the page.
+      if (res.body.canEnroll === false) TABS = TABS.filter(function (tab) { return tab[0] !== 'memberships'; });
       render();
     });
     pullForSchool();
@@ -9493,8 +9535,24 @@
     cancel: 'Canceled (preview)', reactivate: 'Reactivated (preview)',
   };
 
+  /** The live enrollment form. With a lead it opens filled in, so a trial becomes a member with a membership. */
+  function openEnrollment(leadId) {
+    var lead = leadId ? ((ui.pipelineLive && ui.pipelineLive.rows) || []).concat(ui.liveLeads || []).filter(function (row) { return row.id === leadId; })[0] : null;
+    window.CrmEnrollLive.open({
+      api: uiLib.api, apiBase: uiLib.apiBase, today: store.today, reload: function () {
+        pullLiveMembers();
+        if (leadId) pullPipeline();
+        // The Memberships page counts who is on each price.
+        if (ui.tab === 'memberships' && membershipsDesk()) { membershipsDesk().open(ui); render(); }
+      },
+      schools: schoolOptions().filter(function (row) { return row.id !== 'all'; }),
+      openProfile: function (id) { openMember(id); },
+    }, (lead && (lead.locationId || lead.school)) || schoolId(), leadId);
+  }
+
   function pipeTransition(tx, id) {
     if (!tx || !id) return;
+    if (liveDesk() && tx === 'convert') { openEnrollment(id); return; }
     if (liveDesk()) { window.CrmPipeStep.open(ui, tx, id, store.today); ui.holdScroll = true; render(); return; }
     ui.pipelineBusy = id;
     if (uiLib.dataMode() !== 'live' || !uiLib.token()) {
@@ -9806,11 +9864,7 @@
     if (act === 'open-enroll' && liveDesk()) {
       ui.newMenuOpen = false;
       render();
-      window.CrmEnrollLive.open({
-        api: uiLib.api, apiBase: uiLib.apiBase, today: store.today, reload: pullLiveMembers,
-        schools: schoolOptions().filter(function (row) { return row.id !== 'all'; }),
-        openProfile: function (id) { openMember(id); },
-      }, schoolId());
+      openEnrollment('');
       return;
     }
     if (act === 'open-giftcards' && liveDesk()) return;
@@ -10219,6 +10273,7 @@
     })) return;
     if (center() && center().handle(act, el, centerCtx())) return;
     if (settingsDesk() && settingsDesk().handle(act, el, settingsCtx())) return;
+    if (membershipsDesk() && membershipsDesk().handle(act, el, settingsCtx())) return;
     if (act === 'msg-send-cancel') { captureMsgDraft(); ui.msgReview = null; ui.holdScroll = true; render(); return; }
     if (act === 'thread-open') { openThread(el.getAttribute('data-id')); return; }
     if (act === 'thread-close') { ui.thread = null; ui.draft = ''; pullThreads(); render(); return; }
@@ -10410,6 +10465,7 @@
     if (window.CrmPlanDesk && window.CrmPlanDesk.handle(act, el, moneyCtx())) return;
     if (window.CrmBillingRun && window.CrmBillingRun.handle(act, el, moneyCtx())) return;
     if (window.CrmUpcomingPayment && window.CrmUpcomingPayment.handle(act, el, moneyCtx(), (ui.memberDesk || {})[ui.drawer])) return;
+    if (window.CrmPlanChange && window.CrmPlanChange.handle(act, el, planChangeCtx(), ui.drawer, (ui.memberDesk || {})[ui.drawer])) return;
     if (window.CrmRefundDesk && window.CrmRefundDesk.handle(act, el, { esc: esc, money: uiLib.money, toast: toast, render: render })) return;
     if (window.CrmScheduler && window.CrmScheduler.handle(act, el, schedCtx())) return;
     if (window.CrmHousehold && window.CrmHousehold.handle(act, el, studioCtx())) return;
@@ -10449,8 +10505,9 @@
         today: '#today', radar: '#radar', people: '#members', schedule: '#schedule', events: '#events',
         'private-lessons': '#private-lessons',
         shift: '#shift', floor: '#floor', pos: '#pos', money: '#billing', inbox: '#messages',
-        waivers: '#waivers', pulse: '#pulse',
+        waivers: '#waivers', pulse: '#pulse', memberships: '#memberships',
       };
+      if (ui.tab === 'memberships' && membershipsDesk()) membershipsDesk().open(ui);
       if (ui.tab === 'people' && ui.peopleView === 'pipeline') ui.peopleView = 'members';
       if (ui.tab === 'people' && ui.peopleView === 'metrics') tabHash.people = '#metrics';
       if (ui.tab === 'inbox') {
@@ -10547,8 +10604,9 @@
       pullLiveLeads();
       return;
     }
-    if (act === 'close') { ui.drawer = ''; ui.lifeForm = ''; ui.incidentForm = false; ui.incidentOpen = ''; render(); return; }
-    if (act === 'life-open') { ui.transferDraft = null; ui.lifeForm = el.getAttribute('data-form') || ''; ui.holdScroll = true; render(); return; }
+    if (act === 'close') { ui.drawer = ''; if (window.CrmPlanChange) window.CrmPlanChange.close(); ui.lifeForm = ''; ui.incidentForm = false; ui.incidentOpen = ''; render(); return; }
+    if (act === 'life-plans') { ui.transferDraft = readTransfer(); pullTransferPlans(ui.transferDraft.locationId, el.getAttribute('data-old') === '1'); ui.holdScroll = true; render(); return; }
+    if (act === 'life-open') { ui.transferDraft = null; ui.transferPlans = null; ui.lifeForm = el.getAttribute('data-form') || ''; ui.holdScroll = true; render(); return; }
     if (act === 'life-cancel') { ui.lifeForm = ''; ui.holdScroll = true; render(); return; }
     if (act === 'life-submit') { lifecycleSubmit(el.getAttribute('data-kind') || ''); return; }
     if (act === 'hold-save' || act === 'hold-edit') { lifecycleSubmit('freeze'); return; }
@@ -12012,6 +12070,8 @@
       return;
     }
     if (settingsDesk() && settingsDesk().change(event.target, settingsCtx(), false)) return;
+    if (membershipsDesk() && membershipsDesk().change(event.target, settingsCtx())) return;
+    if (window.CrmPlanChange && window.CrmPlanChange.change(event.target, planChangeCtx(), false)) return;
     if (event.target.id === 'gd-import') ui.gdImportText = event.target.value;
     if (event.target.getAttribute && event.target.getAttribute('data-act') === 'mp-field') {
       var mpEdit = mpForm(event.target.getAttribute('data-key'));
@@ -12197,7 +12257,10 @@
   }
   document.getElementById('app').addEventListener('change', function (event) {
     if (event.target.id && String(event.target.id).indexOf('hold-') === 0) { paintHoldPreview(); return; }
+    if (event.target.id === 'life-loc') { ui.transferDraft = readTransfer(); ui.transferDraft.planId = ''; ui.holdScroll = true; render(); return; }
     if (settingsDesk() && settingsDesk().change(event.target, settingsCtx(), true)) return;
+    if (membershipsDesk() && membershipsDesk().change(event.target, settingsCtx())) return;
+    if (window.CrmPlanChange && window.CrmPlanChange.change(event.target, planChangeCtx(), true)) return;
     if (event.target.classList && event.target.classList.contains('gd-choice') && event.target.getAttribute('data-key') === 'cancelNoticeUnit') {
       var unitLib = window.CrmGymdeskSettings;
       var unitState = unitLib ? policyState(ui.adminSchool || 'waunakee') : null;
@@ -12578,6 +12641,14 @@
       window.CrmPosDesk.openHash(hash);
       ui.tab = 'pos';
       ui.moreOpen = false;
+      render();
+      return;
+    }
+    if (hash === '#memberships' && membershipsDesk()) {
+      ui.tab = 'memberships';
+      ui.drawer = '';
+      ui.moreOpen = false;
+      membershipsDesk().open(ui);
       render();
       return;
     }

@@ -71,11 +71,11 @@ test('enroll path + flag helpers', () => {
   assert.equal(publicEnrollEnabled({ PUBLIC_ENROLL_ENABLED: '0' }), false);
 });
 
-test('enrollQuote prices monthly vs 12-month prepaid and shows the trial credit', () => {
+test('enrollQuote prices monthly vs 12-month prepaid and promises no credit', () => {
   const plan = { id: 'p1', name: 'FLEX', program: 'taekwondo', amount_cents: 20000, interval: 'every_4_weeks' };
   const monthly = enrollQuote(plan, 'monthly');
   assert.equal(monthly.dueTodayCents, 20000);
-  assert.equal(monthly.trialCreditCents, 10000);
+  assert.equal('trialCreditCents' in monthly, false, 'no credit is promised that enrollment does not take off');
   const prepaid = enrollQuote(plan, 'prepaid_12mo');
   assert.equal(prepaid.dueTodayCents, Math.round(20000 * 12 * 0.85)); // 204000
   assert.equal(prepaid.prepaid12moSavingsCents, 20000 * 12 - prepaid.dueTodayCents);

@@ -14,9 +14,10 @@ import { CrmError } from './errors.ts';
 import type { Sql, SqlPool } from './query.ts';
 import { isLocationId } from './automations.ts';
 import { findCardPayload } from './card-guard.ts';
-import { listPlans, PREPAID_12MO_DISCOUNT_BPS, PUBLIC_PLAN } from './conversion-enroll.ts';
+import { hasTwelveMonthTerm, listPlans, PREPAID_12MO_DISCOUNT_BPS, PUBLIC_PLAN } from './conversion-enroll.ts';
 import { nameParts, saveEnrollmentRequest } from './enroll-household.ts';
 import { normalizeDeliveryAddress } from './parked-access.ts';
+import { payWords } from './plan-offers.ts';
 import { assertRateLimit, assertCaptcha, assertPublicWriteLimits, type PublicGuardEnv } from './public-guard.ts';
 
 export type PublicEnrollEnv = PublicGuardEnv & { PUBLIC_ENROLL_ENABLED?: string };
@@ -24,9 +25,6 @@ export type PublicEnrollEnv = PublicGuardEnv & { PUBLIC_ENROLL_ENABLED?: string 
 export function publicEnrollEnabled(env: PublicEnrollEnv | undefined): boolean {
   return env?.PUBLIC_ENROLL_ENABLED === '1';
 }
-
-/** The same-day-as-trial tuition credit the join page advertises ($100). Display only here. */
-const TRIAL_CREDIT_CENTS = 10000;
 
 export function isPublicEnrollPlansPath(method: string, parts: string[]): boolean {
   return method === 'GET' && parts[0] === 'v1' && parts[1] === 'public' && parts[2] === 'enroll' && parts[3] === 'plans' && parts.length === 4;
@@ -55,14 +53,14 @@ function str(v: unknown, max: number): string {
   return String(v == null ? '' : v).replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max);
 }
 
-type PlanRow = { id: string; name: string; program: string; amount_cents: number; interval: string };
+type PlanRow = { id: string; name: string; program: string; amount_cents: number; interval: string; offered?: boolean };
 
 /** Price a chosen plan + term for display. Pure. monthly/every_4_weeks → the recurring rate;
- *  prepaid_12mo → 12 months up front at −15%. The trial credit is shown, never deducted here
- *  (billing is gated). */
+ *  prepaid_12mo → 12 months up front at −15%. What it says is
+ *  what staff will see: no credit is shown, because nothing here takes one off. */
 export function enrollQuote(plan: PlanRow, term: string) {
   const monthlyCents = Math.max(0, Number(plan.amount_cents) || 0);
-  const isPrepaid = term === 'prepaid_12mo';
+  const isPrepaid = term === 'prepaid_12mo' && hasTwelveMonthTerm(plan);
   const prepaid12moCents = Math.round(monthlyCents * 12 * (1 - PREPAID_12MO_DISCOUNT_BPS / 10000));
   const dueCents = isPrepaid ? prepaid12moCents : monthlyCents;
   return {
@@ -71,18 +69,18 @@ export function enrollQuote(plan: PlanRow, term: string) {
     program: String(plan.program),
     term: isPrepaid ? 'prepaid_12mo' : 'monthly',
     termLabel: isPrepaid ? '12-month prepaid' : 'Monthly',
+    pays: isPrepaid ? 'for 12 months, paid up front' : payWords(plan.interval),
     monthlyCents,
     dueTodayCents: dueCents,
     prepaid12moCents,
     prepaid12moSavingsCents: isPrepaid ? monthlyCents * 12 - prepaid12moCents : 0,
-    trialCreditCents: TRIAL_CREDIT_CENTS,
     discountPct: isPrepaid ? PREPAID_12MO_DISCOUNT_BPS / 100 : 0,
   };
 }
 
 async function loadActivePlan(pool: Sql, school: string, planId: string): Promise<PlanRow> {
   const row = (await pool.query(
-    `select p.id, p.name, p.program, p.amount_cents, p.interval from plans p where p.id::text = $1 and p.location_id = $2 and ${PUBLIC_PLAN}`,
+    `select p.id, p.name, p.program, p.amount_cents, p.interval, p.offered from plans p where p.id::text = $1 and p.location_id = $2 and ${PUBLIC_PLAN}`,
     [planId, school],
   )).rows[0] as PlanRow | undefined;
   if (!row) throw new CrmError(404, 'plan_not_found', 'That membership is not available at this school.');
@@ -112,11 +110,11 @@ export async function handlePublicEnroll(input: {
   if (!isLocationId(school)) throw new CrmError(400, 'bad_location', 'Please choose a school.');
   const planId = str(input.body.planId ?? input.body.plan_id, 64);
   if (!planId) throw new CrmError(400, 'no_plan', 'Please choose a membership.');
-  const term = input.body.term === 'prepaid_12mo' ? 'prepaid_12mo' : 'monthly';
   const email = str(input.body.email, 200).toLowerCase();
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new CrmError(400, 'bad_email', 'Please enter a valid email.');
 
   const plan = await loadActivePlan(db, school, planId);
+  const term = input.body.term === 'prepaid_12mo' && hasTwelveMonthTerm(plan) ? 'prepaid_12mo' : 'monthly';
   const quote = enrollQuote(plan, term);
   if (!publicEnrollEnabled(input.env)) {
     return { status: 200, body: { enabled: false as const, persisted: false as const, disabled: true as const, quote, charged: false as const } };
