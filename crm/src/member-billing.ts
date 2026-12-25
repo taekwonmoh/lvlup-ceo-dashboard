@@ -3,21 +3,11 @@
  *
  * A signed-in member or guardian sees ONLY their own family's billing: their
  * charge history, any past-due balance, and the card on file (masked). They can
- * PREVIEW a payment of a past-due balance and PREVIEW an update of the card on
- * file. Both money paths are GATED and PREVIEW-ONLY:
+ * PREVIEW a payment of a past-due balance: payBalance goes through the gated charge
+ * builder (prepareCharge in charge-gate.ts), which never calls the network and never
+ * submits. Changing a saved card lives in member-payment-methods.ts.
  *
- *   - payBalance routes through the EXISTING gated charge path (prepareCharge in
- *     charge-gate.ts). prepareCharge never calls the network and never submits;
- *     while BILLING_CHARGES_ENABLED is off (the default) the gate throws before a
- *     request is even built, which is the point — nothing is charged. This module
- *     surfaces that blocked gate as a preview, never an error, and never calls
- *     attemptCharge.
- *   - updateCardOnFile routes through the EXISTING CIM vault path
- *     (prepareCreateProfile in charge-gate.ts) with an Accept.js opaque token.
- *     While gated it previews/validates but never calls attemptCreateProfile and
- *     never writes a live gateway profile (no payment_profiles write here).
- *
- * This module never accepts a raw card number (card-guard), never calls the
+ * This module never accepts a card number, never calls the
  * network, and never writes a charge or a vaulted profile. The read queries are
  * scoped by the actor's family ids, so a member cannot read another family's
  * billing. A staff / admin / anonymous actor with no member identity is rejected;
@@ -25,13 +15,10 @@
  */
 import type { Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
-import { findCardPayload } from './card-guard.ts';
 import {
   prepareCharge,
-  prepareCreateProfile,
   type ChargeBody,
   type ChargeEnv,
-  type CreateProfileBody,
 } from './charge-gate.ts';
 import type { SqlPool } from './query.ts';
 
@@ -232,13 +219,14 @@ export async function cardsOnFile(pool: SqlPool, input: MemberBillingActor): Pro
   const res = await pool.query(
     `select brand, method_type, exp_month, exp_year, is_default, link_status
        from payment_profiles
-      where family_id = any($1::uuid[])
+      where link_status is distinct from 'removed'
+        and (family_id = any($1::uuid[])
          or exists (
            select 1 from payment_profile_links ppl
             where ppl.profile_id = payment_profiles.id
               and ppl.family_id = any($1::uuid[])
               and ppl.merchant_location_id = payment_profiles.location_id
-         )
+         ))
       order by is_default desc, created_at desc`,
     [familyIds],
   );
@@ -369,91 +357,6 @@ async function payBalanceImpl(
     outstandingCents: balance.outstandingCents,
     hasProfile: !!profile,
     intent: { kind: 'pay_balance', amountCents: cents, outstandingCents: balance.outstandingCents },
-  };
-}
-
-export type PaymentNonce = { dataDescriptor?: string; dataValue?: string };
-
-export type UpdateCardPreview = {
-  /** Always false. No live gateway profile is written from here. */
-  stored: false;
-  /** Always false. attemptCreateProfile (the live vault) is never called. */
-  submitted: false;
-  preview: true;
-  gate: GateState;
-  /** Whether the Accept.js token looked structurally present (descriptor + value). */
-  hasToken: boolean;
-  /** Whether a confirmed CIM customer already exists to attach the new card to. */
-  attachToExisting: boolean;
-};
-
-const CARD_GATE_CODES = new Set(['charges_disabled', 'live_disabled', 'live_network_disabled', 'bad_mode', 'bad_token', 'card_not_allowed', 'profile_required']);
-
-/**
- * Preview an update of the card on file. The ONLY acceptable input is an
- * Accept.js opaque token (dataDescriptor + dataValue); a raw card number is
- * refused by card-guard before anything else. Routes through the EXISTING CIM
- * vault builder (prepareCreateProfile): while gated it builds/validates but never
- * calls the live vault (attemptCreateProfile) and never writes payment_profiles,
- * so no live gateway profile is created. `stored` and `submitted` are always
- * false.
- */
-export function updateCardOnFile(
-  pool: SqlPool,
-  env: ChargeEnv,
-  input: MemberBillingActor & { paymentNonce: unknown },
-): Promise<UpdateCardPreview> {
-  return updateCardOnFileImpl(pool, env, input);
-}
-
-async function updateCardOnFileImpl(
-  pool: SqlPool,
-  env: ChargeEnv,
-  input: MemberBillingActor & { paymentNonce: unknown },
-): Promise<UpdateCardPreview> {
-  const familyIds = memberFamilyScope(input.actor);
-  // Card-guard first: a raw card/account number never reaches the vault path.
-  if (findCardPayload(input.paymentNonce)) {
-    throw new CrmError(400, 'card_not_allowed', 'A card number is not accepted. Tokenize it with Accept.js first.');
-  }
-  const nonce: PaymentNonce = input.paymentNonce && typeof input.paymentNonce === 'object'
-    ? (input.paymentNonce as PaymentNonce)
-    : {};
-  const dataDescriptor = String(nonce.dataDescriptor || '');
-  const dataValue = String(nonce.dataValue || '');
-  const hasToken = dataDescriptor !== '' && dataValue.length >= 8;
-
-  const existing = await resolveChargeProfile(pool, familyIds);
-  const body: CreateProfileBody = {
-    opaqueData: { dataDescriptor, dataValue },
-    customerProfileId: existing ? existing.customerProfileId : undefined,
-    // Add the new payment method to the SAME merchant account the family's CIM
-    // customer already lives under. (First-ever card for a family with no profile
-    // yet routes to the global default for now — see follow-up in the PR.)
-    merchantLocationId: existing ? (existing.locationId || undefined) : undefined,
-    description: 'member-self-update',
-  };
-
-  let gate: GateState = { blocked: true, reason: 'charges_disabled' };
-  try {
-    // Never calls the network and never writes a profile. On success it has only
-    // BUILT the vault request body (stored:false).
-    prepareCreateProfile(env, body);
-    gate = { blocked: false, reason: null };
-  } catch (err) {
-    if (err instanceof CrmError && CARD_GATE_CODES.has(err.code)) {
-      gate = { blocked: true, reason: err.code };
-    } else {
-      throw err;
-    }
-  }
-  return {
-    stored: false,
-    submitted: false,
-    preview: true,
-    gate,
-    hasToken,
-    attachToExisting: !!existing,
   };
 }
 

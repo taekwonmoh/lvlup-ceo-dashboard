@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Sql } from '../src/query.ts';
+import type { SqlPool } from '../src/query.ts';
 import { CrmError } from '../src/errors.ts';
 import type { Actor } from '../src/auth.ts';
 import {
@@ -45,9 +45,11 @@ function pool() {
     [OTHER, { id: OTHER, first_name: 'Devon', last_name: 'Ortiz', location_id: 'verona', family_id: '00000000-0000-4000-8000-0000000000f2', email: null }],
   ]);
   const profiles: Record<string, any>[] = [];
-  return {
+  const db = {
     _links: links,
     _profiles: profiles,
+    release() {},
+    connect: async (): Promise<unknown> => db,
     query: async (sql: string, params: unknown[] = []) => {
       if (/from members where id/i.test(sql)) {
         const row = members.get(params[0] as string);
@@ -96,7 +98,8 @@ function pool() {
       }
       return { rows: [], rowCount: 0 };
     },
-  } as unknown as Sql & { _links: Map<string, Record<string, any>> };
+  };
+  return db as unknown as SqlPool & { _links: Map<string, Record<string, any>> };
 }
 
 test('path + flag helpers', () => {

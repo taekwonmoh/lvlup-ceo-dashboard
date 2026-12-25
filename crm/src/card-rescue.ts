@@ -20,7 +20,7 @@
  */
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { CrmError } from './errors.ts';
-import { rethrowDb, type Sql } from './query.ts';
+import { rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { assertSwitch } from './staff-access.ts';
 import { findCardPayload } from './card-guard.ts';
@@ -41,7 +41,6 @@ import { attemptCreateProfile, type ChargeEnv } from './charge-gate.ts';
 import { merchantAccountFor } from './billing.ts';
 import { storeVaultedProfile } from './payment-link.ts';
 import { parseRetryDelay } from './billing-rules.ts';
-import type { Queryable } from './payment-link.ts';
 
 export const RESCUE_PURPOSE = 'card-rescue';
 export const RESCUE_TTL_SEC = 14 * 24 * 60 * 60;
@@ -589,7 +588,7 @@ function publicSafe(row: RescueCase) {
 }
 
 async function vaultIfEnabled(
-  pool: Sql,
+  pool: SqlPool,
   env: CardRescueEnv,
   row: RescueCase,
   body: Record<string, unknown>,
@@ -635,13 +634,15 @@ async function vaultIfEnabled(
     description: 'card-rescue',
   });
   if (result.customerPaymentProfileId) {
-    await storeVaultedProfile(pool as unknown as Queryable, {
+    const paymentProfileId = result.customerPaymentProfileId;
+    await withTx(pool, tx => storeVaultedProfile(tx, {
       merchantLocationId,
-      familyId,
+      familyId: String(familyId),
       customerProfileId: result.customerProfileId,
-      paymentProfileId: result.customerPaymentProfileId,
+      paymentProfileId,
       methodType: 'card',
-    });
+      environment: result.mode,
+    }));
     return { stored: true as const, charged: false as const, reason: null };
   }
   return { stored: false as const, charged: false as const, reason: 'no_profile' as const };
@@ -699,7 +700,7 @@ export async function handlePublicCardRescue(input: {
   method: string;
   parts: string[];
   body: Record<string, unknown>;
-  pool: Sql;
+  pool: SqlPool;
   env: CardRescueEnv;
   vault?: typeof attemptCreateProfile;
 }): Promise<{ status: number; body: unknown }> {

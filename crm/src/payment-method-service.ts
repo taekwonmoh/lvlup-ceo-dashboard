@@ -1,0 +1,495 @@
+/**
+ * Saved payment methods: list, default, edit, remove. Staff and families use the same rules.
+ *
+ * - Removing keeps the row as link_status 'removed'. No charge path reads it, and an import
+ *   cannot bring it back. Only saving the card again does.
+ * - A card can be shared by several families. Only the family that owns it can change or
+ *   remove it for everyone. Any other family only stops using it.
+ * - One default per family and school, read everywhere through chosenDefault.
+ * - The stored card is deleted at Authorize.net only when the school's delete_removed_cards
+ *   switch is on, because GymDesk drafts the same stored cards until billing moves over.
+ *
+ * Nothing here charges.
+ */
+import { deletePaymentProfile, updateCardProfile, type BillTo } from './authorize-profiles.ts';
+import type { SubmitChargeDeps } from './authorize.ts';
+import { loadMerchantFee, savedMethodLabel } from './pos-method.ts';
+import { merchantAccountFor } from './billing.ts';
+import { processingFeeCents } from './billing-wave2.ts';
+import { applyImportedDiscount, chooseTuitionCents, dueDateOf, liveGatesOpen } from './daily-recurring-billing.ts';
+import { asDay, chicagoToday } from './dates.ts';
+import { resendSender } from './email-resend.ts';
+import { CrmError } from './errors.ts';
+import { isSuppressed } from './message-suppressions.ts';
+import { dbOutboundLog } from './outbound-log.ts';
+import { deliverOutbound, recipientKey, type OutboundDeps, type OutboundEnv } from './outbound.ts';
+import { schoolName } from './payment-followup.ts';
+import { cardIsExpired, chosenDefault, clearFamilyDefault, linkDefaultSql, type Queryable } from './payment-link.ts';
+import { rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
+import type { VaultEnv } from './staff-payment-vault.ts';
+
+export type WalletEnv = VaultEnv & OutboundEnv & { RESEND_API_KEY?: string };
+export type WalletDeps = { gateway?: SubmitChargeDeps; outbound?: OutboundDeps };
+
+/** Who is acting, and for which family at which school. */
+export type WalletActor = { familyId: string; schoolId: string; email: string; by: 'staff' | 'family' };
+
+export type FamilyMethod = {
+  id: string;
+  customerProfileId: string;
+  paymentProfileId: string;
+  methodType: 'card' | 'bank';
+  brand: string | null;
+  last4: string | null;
+  label: string;
+  expMonth: number | null;
+  expYear: number | null;
+  expired: boolean;
+  /** Chosen, or one of several marks when nobody has chosen (see chosenDefault). */
+  isDefault: boolean;
+  /** Owned by another family. */
+  shared: boolean;
+  /** How many other families can use this method. */
+  otherFamilies: number;
+  createdAt: unknown;
+};
+
+export function merchantOf(schoolId: string): string {
+  try { return merchantAccountFor(schoolId).merchantLocationId; }
+  catch { throw new CrmError(400, 'bad_location', 'No merchant account for that school.'); }
+}
+
+/** The usable methods of one family at one school. The default comes first. */
+export async function familyMethods(db: Queryable, familyId: string, schoolId: string, on = chicagoToday()): Promise<FamilyMethod[]> {
+  const rows = (await db.query(
+    `select pp.id, pp.customer_profile_id, pp.payment_profile_id, pp.method_type, pp.brand, pp.last4,
+            pp.exp_month, pp.exp_year, pp.is_default, pp.created_at,
+            pp.family_id is distinct from $1::uuid as shared,
+            ${linkDefaultSql('$1::uuid')} as link_default,
+            (select count(distinct f.family_id)::int
+               from (select pp.family_id union select ppl.family_id from payment_profile_links ppl where ppl.profile_id = pp.id) f
+              where f.family_id is distinct from $1::uuid) as other_families
+       from payment_profiles pp
+      where pp.location_id = $2
+        and pp.link_status = 'confirmed'
+        and (pp.family_id = $1::uuid
+          or exists (select 1 from payment_profile_links ppl
+                      where ppl.profile_id = pp.id and ppl.family_id = $1::uuid
+                        and ppl.merchant_location_id = pp.location_id))
+      order by pp.created_at desc, pp.id`,
+    [familyId, merchantOf(schoolId)],
+  )).rows;
+  const marks = rows.map(row => ({
+    row,
+    isDefault: row.is_default === true,
+    shared: row.shared === true,
+    linkDefault: row.link_default === true,
+  }));
+  const chosen = chosenDefault(marks);
+  const ownMark = marks.some(mark => mark.isDefault && !mark.shared);
+  const methods = marks.map((mark): FamilyMethod => {
+    const row = mark.row;
+    const methodType = row.method_type === 'bank' ? 'bank' : 'card';
+    const last4 = /^\d{4}$/.test(String(row.last4 ?? '')) ? String(row.last4) : null;
+    const brand = row.brand ? String(row.brand) : null;
+    const expMonth = row.exp_month == null ? null : Number(row.exp_month);
+    const expYear = row.exp_year == null ? null : Number(row.exp_year);
+    return {
+      id: String(row.id),
+      customerProfileId: String(row.customer_profile_id),
+      paymentProfileId: String(row.payment_profile_id),
+      methodType, brand, last4,
+      label: savedMethodLabel(brand, last4, methodType),
+      expMonth, expYear,
+      expired: methodType === 'card' && cardIsExpired(expMonth, expYear, on),
+      isDefault: chosen ? chosen === mark : mark.isDefault && !(mark.shared && ownMark),
+      shared: mark.shared,
+      otherFamilies: Number(row.other_families) || 0,
+      createdAt: row.created_at,
+    };
+  });
+  return [...methods.filter(m => m.isDefault), ...methods.filter(m => !m.isDefault)];
+}
+
+/** Does this family have tuition at this school that is paid from a saved method? */
+export async function hasAutopay(db: Queryable, familyId: string, schoolId: string): Promise<boolean> {
+  return !!(await db.query(
+    `select 1 from memberships ms
+      where ms.family_id = $1 and ms.location_id = $2
+        and not ms.manual_payment
+        and ms.status::text in ('trial', 'active', 'hold', 'pending_cancel', 'past_due')
+        and (ms.ends_on is null or ms.ends_on >= $3::date)
+        and (ms.next_bill_on is not null or ms.autopay_method is not null
+          or exists (select 1 from imported_billing_schedules s
+                      where s.schedule_status in ('active', 'paused')
+                        and (s.membership_id = ms.id
+                          or (s.membership_id is null and s.location_id = ms.location_id and s.gymdesk_member_id = ms.gymdesk_member_id))))
+      limit 1`,
+    [familyId, schoolId, chicagoToday()],
+  )).rowCount;
+}
+
+/** True once the CRM itself drafts tuition. Until then GymDesk does. */
+export async function crmDraftsTuition(db: Queryable, env: VaultEnv): Promise<boolean> {
+  const row = (await db.query(`select enabled, dry_run from recurring_billing_config where id = 1`)).rows[0];
+  return !!row && liveGatesOpen(env, { enabled: row.enabled === true, dryRun: row.dry_run !== false });
+}
+
+/** The next tuition draft the CRM will make for this family and school, priced for this method. */
+export async function nextDraft(db: Queryable, familyId: string, schoolId: string, methodType: 'card' | 'bank'): Promise<{ nextOn: string; amountCents: number } | null> {
+  const rows = (await db.query(
+    `select s.amount_cents, s.discount_bps, s.rate_2027_cents,
+            to_char(s.rate_effective_on, 'YYYY-MM-DD') as rate_effective_on,
+            to_char(s.crm_next_bill_on, 'YYYY-MM-DD') as crm_next_bill_on,
+            to_char(s.gymdesk_next_bill_on, 'YYYY-MM-DD') as gymdesk_next_bill_on
+       from imported_billing_schedules s
+       join memberships ms on ms.id = s.membership_id
+      where ms.family_id = $1 and s.location_id = $2 and s.schedule_status = 'active'
+        and ms.status = 'active' and not ms.manual_payment`,
+    [familyId, schoolId],
+  )).rows.map(row => ({
+    on: dueDateOf({ crm_next_bill_on: asDay(row.crm_next_bill_on), gymdesk_next_bill_on: asDay(row.gymdesk_next_bill_on) }),
+    row,
+  })).filter(item => item.on != null);
+  if (!rows.length) return null;
+  const nextOn = rows.map(item => String(item.on)).sort()[0];
+  const fee = await loadMerchantFee(db, merchantOf(schoolId));
+  const amountCents = rows.filter(item => item.on === nextOn).reduce((sum, { row }) => {
+    const rate = chooseTuitionCents({
+      amountCents: Number(row.amount_cents),
+      rate2027Cents: row.rate_2027_cents == null ? null : Number(row.rate_2027_cents),
+      rateEffectiveOn: asDay(row.rate_effective_on),
+      billDate: nextOn,
+    });
+    const tuition = applyImportedDiscount(rate.amountCents, Number(row.discount_bps) || 0);
+    return sum + tuition + processingFeeCents({
+      amountCents: tuition,
+      method: methodType === 'bank' ? 'ach' : 'card',
+      cardFeeBps: fee.cardFeeBps, cardFeeFixedCents: fee.cardFeeFixedCents,
+      achFeeBps: fee.achFeeBps, achFeeCents: fee.achFeeCents, passThrough: fee.passThrough,
+    });
+  }, 0);
+  return { nextOn, amountCents };
+}
+
+/** One change at a time per family, so two taps cannot each remove "not the last" card. */
+async function lockFamily(tx: Sql, familyId: string): Promise<void> {
+  await tx.query(`select 1 from families where id = $1 for no key update`, [familyId]);
+}
+
+const notFound = () => new CrmError(404, 'not_found', 'No such payment method.');
+
+async function audit(db: Queryable, who: WalletActor, action: string, method: Pick<FamilyMethod, 'id' | 'label'>, detail: Record<string, unknown> = {}): Promise<string> {
+  const row = (await db.query(
+    `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail)
+     values ($1, $2, 'payment_profile', $3, $4, $5::jsonb) returning id`,
+    [who.email, action, method.id, who.schoolId, JSON.stringify({ by: who.by, familyId: who.familyId, method: method.label, ...detail })],
+  )).rows[0];
+  return String(row.id);
+}
+
+async function markDefault(tx: Sql, who: WalletActor, method: FamilyMethod): Promise<void> {
+  const merchantLocationId = merchantOf(who.schoolId);
+  await clearFamilyDefault(tx, who.familyId, merchantLocationId);
+  if (method.shared) {
+    await tx.query(
+      `update payment_profile_links set is_default = true where profile_id = $1 and family_id = $2 and merchant_location_id = $3`,
+      [method.id, who.familyId, merchantLocationId],
+    );
+  } else {
+    await tx.query(`update payment_profiles set is_default = true where id = $1`, [method.id]);
+  }
+}
+
+export async function setDefaultMethod(pool: SqlPool, who: WalletActor, profileId: string): Promise<FamilyMethod> {
+  return withTx(pool, async tx => {
+    await lockFamily(tx, who.familyId);
+    const method = (await familyMethods(tx, who.familyId, who.schoolId)).find(m => m.id === profileId);
+    if (!method) throw notFound();
+    if (method.expired) throw new CrmError(409, 'card_expired', 'That card has expired. Change its expiry date first, or choose another one.');
+    await markDefault(tx, who, method);
+    await audit(tx, who, 'payment_method_default', method);
+    return method;
+  }).catch(rethrowDb);
+}
+
+export type RemovalChoice = { id: string; label: string };
+export type RemovalResult =
+  | { removed: true; method: FamilyMethod; next: FamilyMethod | null; stillWith: number }
+  | {
+    removed: false;
+    code: 'autopay_needs_method' | 'choose_replacement' | 'shared_with_others' | 'used_by_your_family' | 'confirm';
+    message: string;
+    /** Plain sentences for staff to read before confirming. */
+    warnings: string[];
+    choices: RemovalChoice[];
+  };
+
+/** Who else can use it, for staff only. */
+async function otherFamilyNames(db: Queryable, profileId: string, familyId: string): Promise<{ familyId: string; name: string }[]> {
+  return (await db.query(
+    `select f.family_id::text as family_id,
+            coalesce((select string_agg(m.first_name || ' ' || m.last_name, ', ' order by m.first_name) from members m where m.family_id = f.family_id), 'another family') as name
+       from (select pp.family_id from payment_profiles pp where pp.id = $1
+             union select ppl.family_id from payment_profile_links ppl where ppl.profile_id = $1) f
+      where f.family_id <> $2::uuid
+      order by 2`,
+    [profileId, familyId],
+  )).rows.map(row => ({ familyId: String(row.family_id), name: String(row.name) }));
+}
+
+/**
+ * Take a method off file for this family. `confirm` is the staff person's answer to the
+ * warnings; without it nothing changes. A family never gets past a refusal, and never
+ * learns which other family uses the card.
+ */
+export async function removeMethod(pool: SqlPool, env: WalletEnv, who: WalletActor, input: {
+  profileId: string;
+  replacementId?: string | null;
+  confirm?: boolean;
+  /** The guardian's other families. They are named instead of refused as strangers. */
+  ownFamilyIds?: string[];
+  /** Only say what would happen. */
+  dryRun?: boolean;
+}, deps: WalletDeps = {}): Promise<RemovalResult> {
+  const result = await withTx(pool, async (tx): Promise<RemovalResult & { auditId?: string }> => {
+    await lockFamily(tx, who.familyId);
+    await tx.query(`select 1 from payment_profiles where id = $1 for update`, [input.profileId]);
+    const methods = await familyMethods(tx, who.familyId, who.schoolId);
+    const method = methods.find(m => m.id === input.profileId);
+    if (!method) throw notFound();
+    const usable = methods.filter(m => m !== method && !m.expired);
+    let next: FamilyMethod | null = null;
+    if (input.replacementId) {
+      next = usable.find(m => m.id === input.replacementId) || null;
+      if (!next) throw new CrmError(400, 'bad_replacement', 'Choose another saved payment method that has not expired.');
+    } else {
+      const kept = method.isDefault ? [] : usable.filter(m => m.isDefault);
+      next = kept.length === 1 ? kept[0] : usable.length === 1 ? usable[0] : null;
+    }
+
+    const refuse = (code: Exclude<RemovalResult, { removed: true }>['code'], message: string, warnings: string[] = []): RemovalResult =>
+      ({ removed: false, code, message, warnings, choices: usable.map(m => ({ id: m.id, label: m.label })) });
+    const autopay = await hasAutopay(tx, who.familyId, who.schoolId);
+    const others = method.shared ? [] : await otherFamilyNames(tx, method.id, who.familyId);
+    const school = schoolName(who.schoolId);
+
+    if (who.by === 'family') {
+      const strangers = others.filter(o => !(input.ownFamilyIds || []).includes(o.familyId));
+      if (strangers.length) return refuse('shared_with_others', 'Another family also uses this payment method. Please call the front desk to remove it.');
+      if (others.length) return refuse('used_by_your_family', 'This payment method is also used for your other children. Remove it there first.');
+      if (autopay && !usable.length) return refuse('autopay_needs_method', `Tuition at ${school} is paid from this. Add another payment method first.`);
+    }
+    const mustChoose = autopay && usable.length > 0 && !next;
+    if (who.by === 'staff' && !input.confirm) {
+      const warnings: string[] = [];
+      if (method.shared) warnings.push('This belongs to another family. It is only taken off this family. The other family keeps it.');
+      if (others.length) warnings.push(`It is also used by ${others.map(o => o.name).join('; ')}. They lose it too.`);
+      if (autopay && !usable.length) warnings.push('It is the only payment method for this family’s tuition. Tuition cannot be charged until another one is added.');
+      if (autopay && next && !next.isDefault) warnings.push(`Tuition will use ${next.label} instead.`);
+      if (!await crmDraftsTuition(tx, env)) warnings.push('GymDesk still drafts tuition and may still charge it. Remove it in GymDesk too.');
+      return refuse(mustChoose ? 'choose_replacement' : 'confirm', `Remove ${method.label}?`, warnings);
+    }
+    if (mustChoose) return refuse('choose_replacement', 'Choose which payment method to use for tuition instead.');
+    if (input.dryRun) return { removed: true, method, next, stillWith: 0 };
+
+    const merchantLocationId = merchantOf(who.schoolId);
+    const families = [who.familyId, ...others.map(o => o.familyId)];
+    if (next && (input.replacementId || method.isDefault || usable.length === 1)) await markDefault(tx, who, next);
+    if (method.shared) {
+      await tx.query(
+        `delete from payment_profile_links where profile_id = $1 and family_id = $2 and merchant_location_id = $3`,
+        [method.id, who.familyId, merchantLocationId],
+      );
+    } else {
+      await tx.query(
+        `update payment_profiles
+            set link_status = 'removed', is_default = false, removed_at = now(), removed_by = $2, gateway_removed_at = null
+          where id = $1`,
+        [method.id, who.email],
+      );
+      await tx.query(`delete from payment_profile_links where profile_id = $1`, [method.id]);
+    }
+    await tx.query(
+      `update memberships set payment_profile_id = case when family_id = $2 then $3::uuid end
+        where payment_profile_id = $1 and family_id = any($4::uuid[])`,
+      [method.id, who.familyId, next?.id ?? null, families],
+    );
+    await tx.query(
+      `insert into payment_method_removals (family_id, merchant_location_id, customer_profile_id, payment_profile_id, removed_by)
+       select unnest($1::uuid[]), $2, $3, $4, $5
+       on conflict (family_id, merchant_location_id, customer_profile_id, payment_profile_id)
+       do update set removed_at = now(), removed_by = excluded.removed_by`,
+      [families, merchantLocationId, method.customerProfileId, method.paymentProfileId, who.email],
+    );
+    // The daily billing run falls back to the GymDesk import rows, one per student.
+    await tx.query(
+      `update imported_cim_links cim
+          set link_state = 'unlinked', unlinked_reason = 'no_payment_method', payment_profile_id = null
+         from merchant_routes mr
+        where mr.location_id = cim.location_id and mr.merchant_location_id = $1
+          and cim.link_state = 'linked'
+          and cim.customer_profile_id = $2 and cim.payment_profile_id = $3
+          and (not $4::boolean or cim.family_id = $5::uuid
+            or exists (select 1 from memberships ms
+                        where ms.family_id = $5::uuid and ms.location_id = cim.location_id
+                          and ms.gymdesk_member_id = cim.gymdesk_member_id))`,
+      [merchantLocationId, method.customerProfileId, method.paymentProfileId, method.shared, who.familyId],
+    );
+    const auditId = await audit(tx, who, method.shared ? 'payment_method_unshared' : 'payment_method_removed', method, {
+      next: next?.label ?? null, otherFamilies: others.length,
+    });
+    return { removed: true, method, next, stillWith: method.shared ? method.otherFamilies : 0, auditId };
+  }).catch(rethrowDb);
+
+  if (result.removed && result.auditId) {
+    if (!result.method.shared) await deleteAtGateway(pool, env, result.method.id, deps);
+    await emailPayer(pool, env, who, 'removed', result.method.label, result.auditId, deps);
+  }
+  return result;
+}
+
+/**
+ * Delete one removed card at Authorize.net when its school allows it. The card is already
+ * unusable here, so a failure only means trying again later.
+ */
+async function deleteAtGateway(pool: SqlPool, env: WalletEnv, profileId: string, deps: WalletDeps): Promise<boolean> {
+  try {
+    return await withTx(pool, async tx => {
+      const row = (await tx.query(
+        `select pp.location_id, pp.customer_profile_id, pp.payment_profile_id
+           from payment_profiles pp
+           join merchant_accounts ma on ma.location_id = pp.location_id and ma.delete_removed_cards
+          where pp.id = $1 and pp.link_status = 'removed' and pp.gateway_removed_at is null
+          for update of pp skip locked`,
+        [profileId],
+      )).rows[0];
+      if (!row) return false;
+      await deletePaymentProfile(env, {
+        merchantLocationId: String(row.location_id),
+        customerProfileId: String(row.customer_profile_id),
+        paymentProfileId: String(row.payment_profile_id),
+      }, deps.gateway);
+      await tx.query(`update payment_profiles set gateway_removed_at = now() where id = $1`, [profileId]);
+      return true;
+    });
+  } catch (err) {
+    console.warn('stored card not deleted yet', profileId, err instanceof CrmError ? err.code : 'error');
+    return false;
+  }
+}
+
+/** Daily: finish deletions Authorize.net did not confirm. Schools with the switch off are skipped. */
+export async function retryGatewayDeletes(pool: SqlPool, env: WalletEnv, deps: WalletDeps = {}): Promise<{ tried: number; deleted: number }> {
+  const rows = (await pool.query(
+    `select pp.id from payment_profiles pp
+       join merchant_accounts ma on ma.location_id = pp.location_id and ma.delete_removed_cards
+      where pp.link_status = 'removed' and pp.gateway_removed_at is null
+      order by pp.removed_at limit 25`,
+  )).rows;
+  let deleted = 0;
+  for (const row of rows) if (await deleteAtGateway(pool, env, String(row.id), deps)) deleted += 1;
+  return { tried: rows.length, deleted };
+}
+
+const BILLING_MAX: Record<string, number> = { firstName: 50, lastName: 50, address: 60, city: 40, state: 40, zip: 20 };
+
+/** Only what was filled in. A blank box leaves the stored value alone. */
+export function readCardEdit(body: Record<string, unknown>, today = chicagoToday()): { expMonth: number | null; expYear: number | null; billing: BillTo } {
+  const billing: BillTo = {};
+  const given = body.billing && typeof body.billing === 'object' ? body.billing as Record<string, unknown> : {};
+  for (const [key, max] of Object.entries(BILLING_MAX)) {
+    const value = String(given[key] ?? '').trim();
+    if (value.length > max || /[<>\u0000-\u001f]/.test(value)) throw new CrmError(400, 'bad_billing', 'Check the billing name and address.');
+    if (value) billing[key as keyof BillTo] = value;
+  }
+  const blank = (value: unknown) => value == null || String(value).trim() === '';
+  if (blank(body.expMonth) && blank(body.expYear)) {
+    if (!Object.keys(billing).length) throw new CrmError(400, 'nothing_to_change', 'Enter a new expiry date or billing address.');
+    return { expMonth: null, expYear: null, billing };
+  }
+  const expMonth = Number(body.expMonth);
+  const expYear = Number(body.expYear);
+  const thisYear = Number(today.slice(0, 4));
+  if (!Number.isInteger(expMonth) || expMonth < 1 || expMonth > 12 || !Number.isInteger(expYear) || expYear > thisYear + 20
+    || cardIsExpired(expMonth, expYear, today)) {
+    throw new CrmError(400, 'bad_expiry', 'Enter the month and four-digit year printed on the card. It cannot be in the past.');
+  }
+  return { expMonth, expYear, billing };
+}
+
+/** Change a card's expiry date or billing details at Authorize.net, then here. */
+export async function editMethod(pool: SqlPool, env: WalletEnv, who: WalletActor, profileId: string, body: Record<string, unknown>, deps: WalletDeps = {}): Promise<FamilyMethod> {
+  const edit = readCardEdit(body);
+  const method = (await familyMethods(pool, who.familyId, who.schoolId)).find(m => m.id === profileId);
+  if (!method) throw notFound();
+  if (method.shared) {
+    throw new CrmError(409, 'shared_card', who.by === 'staff'
+      ? 'This card belongs to another family. Open that family to change it.'
+      : 'This card is saved under another family, so it cannot be changed here. Please call the front desk.');
+  }
+  if (method.methodType === 'bank') throw new CrmError(409, 'not_a_card', 'A bank account cannot be edited. Add it again instead.');
+  const { last4 } = await updateCardProfile(env, {
+    merchantLocationId: merchantOf(who.schoolId),
+    customerProfileId: method.customerProfileId,
+    paymentProfileId: method.paymentProfileId,
+  }, { ...edit, expectLast4: method.last4 }, deps.gateway);
+  const auditId = await withTx(pool, async tx => {
+    await tx.query(
+      `update payment_profiles set exp_month = coalesce($2, exp_month), exp_year = coalesce($3, exp_year), last4 = coalesce(last4, $4) where id = $1`,
+      [profileId, edit.expMonth, edit.expYear, last4],
+    );
+    return audit(tx, who, 'payment_method_edited', method, { expiry: edit.expMonth != null, billing: Object.keys(edit.billing) });
+  }).catch(rethrowDb);
+  await emailPayer(pool, env, who, 'changed', method.label, auditId, deps);
+  return method;
+}
+
+/** After a method was saved through Accept.js. The card is saved, so a log failure is not an error. */
+export async function recordAdded(pool: SqlPool, env: WalletEnv, who: WalletActor, method: Pick<FamilyMethod, 'id' | 'label'>, deps: WalletDeps = {}): Promise<void> {
+  try {
+    const auditId = await audit(pool, who, 'payment_method_added', method);
+    await emailPayer(pool, env, who, 'added', method.label, auditId, deps);
+  } catch (err) {
+    console.error('payment method saved but not logged', method.id, err instanceof Error ? err.message : 'error');
+  }
+}
+
+/**
+ * Tell the paying parent. Off until the school's email_card_changes switch is on, and it
+ * still goes through the normal sender with its own switches. Never fails the change.
+ */
+async function emailPayer(pool: SqlPool, env: WalletEnv, who: WalletActor, what: 'added' | 'changed' | 'removed', label: string, auditId: string, deps: WalletDeps): Promise<void> {
+  try {
+    const on = (await pool.query(`select email_card_changes from merchant_accounts where location_id = $1`, [merchantOf(who.schoolId)])).rows[0];
+    if (on?.email_card_changes !== true) return;
+    // GymDesk households with no email were imported with a made-up placeholder address.
+    const payers = (await pool.query(
+      `select distinct lower(g.email) as email, gf.role::text as role from guardian_families gf join guardians g on g.id = gf.guardian_id
+        where gf.family_id = $1 and g.email like '%@%' and g.email not like '%@placeholder.invalid'`,
+      [who.familyId],
+    )).rows;
+    const paying = payers.filter(row => row.role === 'payer');
+    const school = schoolName(who.schoolId);
+    const line = `A payment method was ${what} on your account at ${school}: ${label}.`;
+    const words = `${line}\n\nIf you did not expect this, please contact the school. Nothing was charged.`;
+    const outbound = deps.outbound || {
+      ...(env.RESEND_API_KEY ? { emailSender: resendSender({ apiKey: env.RESEND_API_KEY }) } : {}),
+      log: dbOutboundLog(pool),
+      checkSuppressed: (channel: 'email' | 'sms', address: string) => isSuppressed(pool, channel, address),
+    };
+    for (const email of new Set((paying.length ? paying : payers).map(row => String(row.email)))) {
+      await deliverOutbound(env, {
+        kind: 'broadcast',
+        channel: 'email',
+        locationId: who.schoolId,
+        to: email,
+        idempotencyKey: `card-change:${auditId}:${recipientKey(email)}`,
+        fields: { schoolName: school, detail: words },
+        renderedOverride: { subject: `Payment method ${what} at ${school}`, text: words, textBody: line },
+      }, outbound);
+    }
+  } catch (err) {
+    console.warn('payment method email not sent', err instanceof Error ? err.message : 'error');
+  }
+}

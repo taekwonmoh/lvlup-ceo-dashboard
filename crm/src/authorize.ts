@@ -377,11 +377,11 @@ function txnMessages(txn: AuthNetTxnResponse | undefined): { code: string; text:
 }
 
 /** POST one JSON request. The body is not logged. HTTP failures carry no payload. */
-async function postAuthNet(
+export async function postAuthNet(
   doFetch: typeof fetch,
   target: GatewayTarget,
   request: unknown,
-  kind: 'charge' | 'refund' | 'void' | 'merchant details',
+  kind: 'charge' | 'refund' | 'void' | 'merchant details' | 'payment method',
 ): Promise<AuthNetResponse> {
   const host = target.mode === 'live' ? 'Authorize.net' : 'the Authorize.net sandbox';
   let res: Response;
@@ -1021,7 +1021,7 @@ export function profileReadConfigured(env?: ProfileReadEnv): boolean {
 }
 
 /** Where a read may go. It needs no charge flag, but live needs both live settings. */
-function resolveReadGateway(env: ProfileReadEnv): GatewayTarget {
+export function resolveReadGateway(env: ProfileReadEnv): GatewayTarget {
   if ((env.AUTHORIZENET_MODE || 'sandbox').toLowerCase() === 'live') {
     if (env.AUTHORIZENET_LIVE !== '1') {
       throw new CrmError(403, 'live_disabled', 'Live Authorize.net is off. AUTHORIZENET_LIVE=1 is required with AUTHORIZENET_MODE=live.');

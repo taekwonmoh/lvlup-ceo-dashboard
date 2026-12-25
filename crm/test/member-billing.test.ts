@@ -1,10 +1,9 @@
 /**
  * Member-facing billing self-service. No network, no live credentials, no DB:
  * an in-memory query mock scopes every read by the family ids in the SQL params,
- * so a member can never read another family's rows. The pay and card paths are
- * asserted GATED (charges/stores NOTHING) while the charge gate is off, and never
- * reach a live submitter. No raw card number appears anywhere — the Accept.js
- * token is an opaque non-card placeholder and the CIM ids are short.
+ * so a member can never read another family's rows. The pay path is
+ * asserted GATED (charges NOTHING) while the charge gate is off, and never
+ * reaches a live submitter. No card number appears anywhere and the CIM ids are short.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,7 +13,6 @@ import {
   cardsOnFile,
   memberBillingSummary,
   payBalance,
-  updateCardOnFile,
   memberFamilyScope,
 } from '../src/member-billing.ts';
 import type { Actor } from '../src/auth.ts';
@@ -23,9 +21,6 @@ import { CrmError } from '../src/errors.ts';
 
 const FAM_A = '00000000-0000-4000-8000-00000000000a';
 const FAM_B = '00000000-0000-4000-8000-00000000000b';
-
-// Opaque Accept.js token stand-ins — never a card/account number.
-const SANDBOX_TOKEN = { dataDescriptor: 'COMMON.ACCEPT.INAPP.PAYMENT', dataValue: 'sandbox-opaque-token-value' };
 
 // Short, non-card CIM ids (4 digits) attached to each family's confirmed profile.
 type Profile = { familyId: string; locationId: string; customerProfileId: string; paymentProfileId: string; methodType: string; isDefault: boolean; linkStatus: string; brand: string; expMonth: number; expYear: number };
@@ -201,35 +196,12 @@ test('pay rejects a non-positive amount', async () => {
   );
 });
 
-test('update-card is gated → no live profile write while the charge gate is off', async () => {
-  const pool = makePool(seeded());
-  const res = await updateCardOnFile(pool, GATE_OFF, { actor: member([FAM_A]), paymentNonce: SANDBOX_TOKEN });
-  assert.equal(res.stored, false);
-  assert.equal(res.submitted, false);
-  assert.equal(res.preview, true);
-  assert.equal(res.gate.blocked, true);
-  assert.equal(res.hasToken, true);
-  assert.equal(res.attachToExisting, true);
-  // The mock pool never saw an INSERT/UPDATE into payment_profiles.
-  assert.ok(!pool.seen.some(s => /insert into payment_profiles|update payment_profiles/i.test(s)));
-});
-
-test('update-card refuses a raw card number (card-guard)', async () => {
-  const pool = makePool(seeded());
-  // A field named like a card number is rejected before the vault path.
-  await assert.rejects(
-    () => updateCardOnFile(pool, GATE_OFF, { actor: member([FAM_A]), paymentNonce: { cardNumber: 'xxxx', dataValue: 'nope' } }),
-    (err: unknown) => err instanceof CrmError && err.code === 'card_not_allowed',
-  );
-});
-
 test('staff, admin, and anonymous actors without member identity are rejected', async () => {
   const pool = makePool(seeded());
   const staff: Actor = { role: 'staff', email: 's@example.com', locationIds: ['waunakee'], familyIds: [], memberId: null, canFinance: true, exp: 9999999999 };
   await assert.rejects(() => billingHistory(pool, { actor: staff }), (e: unknown) => e instanceof CrmError && e.status === 403);
   await assert.rejects(() => currentBalance(pool, { actor: staff }), (e: unknown) => e instanceof CrmError && e.status === 403);
   await assert.rejects(() => payBalance(pool, GATE_OFF, { actor: staff, amountCents: 100 }), (e: unknown) => e instanceof CrmError && e.status === 403);
-  await assert.rejects(() => updateCardOnFile(pool, GATE_OFF, { actor: staff, paymentNonce: SANDBOX_TOKEN }), (e: unknown) => e instanceof CrmError && e.status === 403);
   // Anonymous.
   await assert.rejects(() => billingHistory(pool, { actor: null }), (e: unknown) => e instanceof CrmError && e.status === 401);
   // A member/guardian with no linked family (synchronous guard).

@@ -12,7 +12,7 @@ import { isLocationId } from './automations.ts';
 import { merchantAccountFor } from './billing.ts';
 import { DEFAULT_PROCESSING_FEE, type FeeConfig, type PayMethod } from './billing-rules.ts';
 import { CrmError } from './errors.ts';
-import { cardIsExpired, chosenDefault, type Queryable } from './payment-link.ts';
+import { cardIsExpired, chosenDefault, linkDefaultSql, type Queryable } from './payment-link.ts';
 import { isUuid } from './query.ts';
 
 export type SavedMethod = {
@@ -73,7 +73,8 @@ export async function resolveSavedMethod(db: Queryable, actor: Actor, input: {
   const merchantLocationId = merchantAccountFor(input.locationId).merchantLocationId;
   const rows = (await db.query(
     `select pp.id, pp.customer_profile_id, pp.payment_profile_id, pp.method_type, pp.brand, pp.last4,
-            pp.exp_month, pp.exp_year, pp.is_default, pp.family_id is distinct from $1::uuid as shared
+            pp.exp_month, pp.exp_year, pp.is_default, pp.family_id is distinct from $1::uuid as shared,
+            ${linkDefaultSql('$1::uuid')} as link_default
        from payment_profiles pp
       where pp.location_id = $2
         and pp.link_status = 'confirmed'
@@ -93,7 +94,7 @@ export async function resolveSavedMethod(db: Queryable, actor: Actor, input: {
     row = rows.find(candidate => String(candidate.id) === input.paymentMethodId);
     if (!row) throw new CrmError(404, 'method_not_found', 'That payment method is not saved for this member at the school making the sale. Nothing was charged.');
   } else {
-    const candidates = rows.map(candidate => ({ row: candidate, isDefault: candidate.is_default === true, shared: candidate.shared === true }));
+    const candidates = rows.map(candidate => ({ row: candidate, isDefault: candidate.is_default === true, shared: candidate.shared === true, linkDefault: candidate.link_default === true }));
     row = rows.length === 1 ? rows[0] : chosenDefault(candidates)?.row;
     if (!row) throw new CrmError(409, 'choose_method', 'This family has more than one payment method. Choose which one to charge. Nothing was charged.');
   }

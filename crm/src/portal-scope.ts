@@ -55,11 +55,13 @@ export function membersPortalRequest(input: PortalScopeInput): boolean {
 
 /**
  * Staff CRM keeps the school roster. A staff-parent on the Members Portal,
- * including a proxied call with no Origin, sees only their own family.
- * Staff who are not parents still get the staff roster.
+ * including a proxied call with no Origin, sees only their own family. The proxy sends
+ * `X-CRM-Portal: members`, which wins over everything else: on the members site a staff
+ * login with no family gets an empty list, never the school roster.
  */
 export function familyScopedMemberList(actor: Actor, input: PortalScopeInput): boolean {
   if (actor.role === 'guardian' || actor.role === 'member') return true;
+  if (String(input.portalHeader || '').trim().toLowerCase() === 'members') return true;
   if (!familyHouseholdActor(actor)) return false;
   if (staffCrmRequest(input)) return false;
   return true;
@@ -76,7 +78,7 @@ export function familySelfServicePath(method: string, parts: string[]): boolean 
     || head === 'members'
     || head === 'journey'
     || head === 'referral'
-    || head === 'payment-method';
+    || head === 'payment-methods';
 }
 
 /** Family routes act as the household. Staff CRM routes keep the staff actor. */

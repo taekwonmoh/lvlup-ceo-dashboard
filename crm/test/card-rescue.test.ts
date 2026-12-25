@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Sql } from '../src/query.ts';
+import type { SqlPool } from '../src/query.ts';
 import { CrmError } from '../src/errors.ts';
 import type { Actor } from '../src/auth.ts';
 import {
@@ -54,9 +54,11 @@ function pool() {
   const events: Record<string, any>[] = [];
   const members = new Map([[MEMBER, { id: MEMBER, first_name: 'Riley', last_name: 'Sample', location_id: 'waunakee', family_id: FAMILY }]]);
   const templates = new Map<string, Record<string, any>>();
-  return {
+  const db = {
     cases,
     events,
+    release() {},
+    connect: async (): Promise<unknown> => db,
     query: async (sql: string, params: unknown[] = []) => {
       if (/from billing_dunning/i.test(sql)) return { rows: [], rowCount: 0 };
       if (/from members where id/i.test(sql)) {
@@ -137,11 +139,13 @@ function pool() {
         return { rows: [], rowCount: 1 };
       }
       if (/update billing_dunning/i.test(sql)) return { rows: [], rowCount: 0 };
+      if (/insert into payment_profiles/i.test(sql)) return { rows: [{ id: 'saved', family_id: params[1] }], rowCount: 1 };
       if (/from payment_profiles/i.test(sql)) return { rows: [], rowCount: 0 };
       if (/from guardian_families/i.test(sql)) return { rows: [{ email: 'parent@example.test', phone: null }], rowCount: 1 };
       return { rows: [], rowCount: 0 };
     },
-  } as unknown as Sql & { cases: Map<string, Record<string, any>>; events: Record<string, any>[] };
+  };
+  return db as unknown as SqlPool & { cases: Map<string, Record<string, any>>; events: Record<string, any>[] };
 }
 
 test('HMAC rescue tokens are purpose-scoped, time-limited, and reject tampering', () => {

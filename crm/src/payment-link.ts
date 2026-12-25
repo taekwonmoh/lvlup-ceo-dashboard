@@ -40,7 +40,7 @@ export type PaymentCrosswalkRow = {
 export type CrosswalkRejection = {
   row: number;
   gymdeskMemberId: string;
-  reason: 'bad_row' | 'bad_location' | 'bad_method' | 'bad_id' | 'bad_exp' | 'card_not_allowed' | 'cross_merchant' | 'unknown_member';
+  reason: 'bad_row' | 'bad_location' | 'bad_method' | 'bad_id' | 'bad_exp' | 'card_not_allowed' | 'cross_merchant' | 'unknown_member' | 'removed_by_family';
   message: string;
 };
 
@@ -334,7 +334,15 @@ export async function importPaymentCrosswalk(
   for (const group of scope.households || []) {
     for (const id of group) siblingOf.set(id, group.filter(other => other !== id));
   }
-  async function writeProfile(familyId: string, schoolId: string, row: PaymentCrosswalkRow) {
+  /** False when this family took the card off file. An import never puts one back. */
+  async function writeProfile(familyId: string, schoolId: string, row: PaymentCrosswalkRow): Promise<boolean> {
+    const removed = await client.query(
+      `select 1 from payment_method_removals
+        where family_id = $1 and merchant_location_id = $2
+          and customer_profile_id = $3 and payment_profile_id = $4`,
+      [familyId, row.merchantLocationId, row.customerProfileId, row.paymentProfileId],
+    );
+    if (removed.rowCount) return false;
     await client.query(
       `insert into payment_profiles
          (location_id, family_id, customer_profile_id, payment_profile_id, method_type, exp_month, exp_year, is_default, environment, link_status)
@@ -343,14 +351,17 @@ export async function importPaymentCrosswalk(
                not exists (select 1 from payment_profiles kept
                             where kept.family_id = $2 and kept.location_id = $1
                               and kept.is_default and kept.link_status = 'confirmed'
-                              and kept.created_at < now()),
+                              and kept.created_at < now())
+                 and not exists (select 1 from payment_profile_links chosen
+                                  where chosen.family_id = $2 and chosen.merchant_location_id = $1
+                                    and chosen.is_default),
                'sandbox', 'confirmed')
        on conflict (location_id, customer_profile_id, payment_profile_id)
        do update set
          method_type = excluded.method_type,
          exp_month = coalesce(excluded.exp_month, payment_profiles.exp_month),
          exp_year = coalesce(excluded.exp_year, payment_profiles.exp_year),
-         link_status = 'confirmed'`,
+         link_status = case when payment_profiles.link_status = 'removed' then 'removed' else 'confirmed' end`,
       [row.merchantLocationId, familyId, row.customerProfileId, row.paymentProfileId, row.methodType, row.expMonth, row.expYear],
     );
     await client.query(
@@ -360,9 +371,11 @@ export async function importPaymentCrosswalk(
         where pp.location_id = $3
           and pp.customer_profile_id = $4
           and pp.payment_profile_id = $5
+          and pp.link_status is distinct from 'removed'
        on conflict (profile_id, family_id, location_id) do nothing`,
       [familyId, schoolId, row.merchantLocationId, row.customerProfileId, row.paymentProfileId],
     );
+    return true;
   }
   for (const row of parsed.rows) {
     if (scope.merchantLocationId && row.merchantLocationId !== scope.merchantLocationId) continue;
@@ -399,7 +412,15 @@ export async function importPaymentCrosswalk(
     }
     const familyId = String(home.family_id);
     const schoolId = String(home.location_id);
-    await writeProfile(familyId, schoolId, row);
+    if (!await writeProfile(familyId, schoolId, row)) {
+      rejected.push({
+        row: row.row,
+        gymdeskMemberId: row.gymdeskMemberId,
+        reason: 'removed_by_family',
+        message: `Row ${row.row} is a payment method this family took off file.`,
+      });
+      continue;
+    }
     await client.query(
       `update crm_private.identity_crosswalk
        set customer_profile_id = $3, payment_profile_id = $4
@@ -422,7 +443,7 @@ export async function importPaymentCrosswalk(
         if (siblingMerchant !== row.merchantLocationId) continue;
         const siblingFamily = String(found.family_id);
         if (!siblingFamily || siblingFamily === familyId) continue;
-        await writeProfile(siblingFamily, schoolId, row);
+        if (!await writeProfile(siblingFamily, schoolId, row)) continue;
         await client.query(
           `update crm_private.identity_crosswalk
            set customer_profile_id = $3, payment_profile_id = $4
@@ -461,25 +482,51 @@ export type VaultedProfileInput = {
 };
 
 /**
+ * SQL fragment: this family picked this shared card as its default. `pp` is payment_profiles.
+ * Feeds `linkDefault` in chosenDefault.
+ */
+export function linkDefaultSql(familySql: string, profileAlias = 'pp'): string {
+  return `exists (
+    select 1 from payment_profile_links dl
+     where dl.profile_id = ${profileAlias}.id
+       and dl.family_id = ${familySql}
+       and dl.merchant_location_id = ${profileAlias}.location_id
+       and dl.is_default
+  )`;
+}
+
+/** Leave a family with no default at one school, before marking the new one. */
+export async function clearFamilyDefault(client: Queryable, familyId: string, merchantLocationId: string): Promise<void> {
+  await client.query(
+    `update payment_profiles set is_default = false where family_id = $1 and location_id = $2 and is_default`,
+    [familyId, merchantLocationId],
+  );
+  await client.query(
+    `update payment_profile_links set is_default = false where family_id = $1 and merchant_location_id = $2 and is_default`,
+    [familyId, merchantLocationId],
+  );
+}
+
+/**
  * Persist a freshly vaulted CIM customer+payment profile into `payment_profiles`,
  * the same table and conflict key the charge path reads. The ids come from
  * Authorize.net `createCustomerProfile`. No card number or bank number is stored.
  * last4 is four digits when the gateway returned a masked number.
+ *
+ * Saving is the only thing that brings a removed method back. A method another family
+ * already has keeps its owner, and this family is linked to it instead. Several
+ * statements: pass a transaction client.
  */
-export async function storeVaultedProfile(client: Queryable, input: VaultedProfileInput): Promise<void> {
+export async function storeVaultedProfile(client: Queryable, input: VaultedProfileInput): Promise<{ id: string; shared: boolean }> {
   if (!/^\d{1,12}$/.test(input.customerProfileId) || !/^\d{1,12}$/.test(input.paymentProfileId)) {
     throw new CrmError(400, 'profile_required', 'A numeric CIM customer and payment profile id are required.');
   }
   const last4 = input.last4 && /^[0-9]{4}$/.test(input.last4) ? input.last4 : null;
   const environment = input.environment === 'live' ? 'live' : 'sandbox';
+  const makeDefault = input.isDefault ?? true;
   // Billing charges the default, so a family has one per merchant account.
-  if (input.isDefault ?? true) {
-    await client.query(
-      `update payment_profiles set is_default = false where family_id = $1 and location_id = $2`,
-      [input.familyId, input.merchantLocationId],
-    );
-  }
-  await client.query(
+  if (makeDefault) await clearFamilyDefault(client, input.familyId, input.merchantLocationId);
+  const saved = (await client.query(
     `insert into payment_profiles
        (location_id, family_id, customer_profile_id, payment_profile_id, method_type, brand, last4, exp_month, exp_year, is_default, environment, link_status)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'confirmed')
@@ -490,10 +537,16 @@ export async function storeVaultedProfile(client: Queryable, input: VaultedProfi
        last4 = coalesce(excluded.last4, payment_profiles.last4),
        exp_month = coalesce(excluded.exp_month, payment_profiles.exp_month),
        exp_year = coalesce(excluded.exp_year, payment_profiles.exp_year),
-       is_default = excluded.is_default,
+       is_default = payment_profiles.is_default
+         or (excluded.is_default
+             and (payment_profiles.family_id = excluded.family_id or payment_profiles.link_status = 'removed')),
        environment = excluded.environment,
+       family_id = case when payment_profiles.link_status = 'removed' then excluded.family_id else payment_profiles.family_id end,
        link_status = 'confirmed',
-       family_id = excluded.family_id`,
+       removed_at = null,
+       removed_by = null,
+       gateway_removed_at = null
+     returning id, family_id`,
     [
       input.merchantLocationId,
       input.familyId,
@@ -504,10 +557,34 @@ export async function storeVaultedProfile(client: Queryable, input: VaultedProfi
       last4,
       input.expMonth ?? null,
       input.expYear ?? null,
-      input.isDefault ?? true,
+      makeDefault,
       environment,
     ],
+  )).rows[0];
+  const id = String(saved?.id || '');
+  const shared = !!saved && String(saved.family_id) !== input.familyId;
+  if (shared) {
+    const linked = await client.query(
+      `insert into payment_profile_links (profile_id, family_id, location_id, merchant_location_id, is_default)
+       select $1, $2, mr.location_id, mr.merchant_location_id, $4
+         from merchant_routes mr
+        where mr.merchant_location_id = $3
+          and exists (select 1 from memberships ms where ms.family_id = $2 and ms.location_id = mr.location_id)
+       on conflict (profile_id, family_id, location_id)
+       do update set is_default = payment_profile_links.is_default or excluded.is_default`,
+      [id, input.familyId, input.merchantLocationId, makeDefault],
+    );
+    if (!linked.rowCount) {
+      throw new CrmError(409, 'saved_elsewhere', 'That payment method is already saved for another family.');
+    }
+  }
+  await client.query(
+    `delete from payment_method_removals
+      where family_id = $1 and merchant_location_id = $2
+        and customer_profile_id = $3 and payment_profile_id = $4`,
+    [input.familyId, input.merchantLocationId, input.customerProfileId, input.paymentProfileId],
   );
+  return { id, shared };
 }
 
 export type HouseholdForLink = {
@@ -599,7 +676,7 @@ export function proposeUnlinkedProfiles(input: {
   return proposals;
 }
 
-/** Stores proposals. A confirmed row stays confirmed. */
+/** Stores proposals. A confirmed row stays confirmed, and a removed one stays removed. */
 export async function saveProfileProposals(client: Queryable, proposals: ProfileProposal[]) {
   await client.query(`select crm_private.set_actor('import', '', '')`);
   for (const proposal of proposals) {
@@ -612,7 +689,7 @@ export async function saveProfileProposals(client: Queryable, proposals: Profile
        do update set
          method_type = coalesce(payment_profiles.method_type, excluded.method_type),
          link_status = case
-           when payment_profiles.link_status = 'confirmed' then 'confirmed'
+           when payment_profiles.link_status in ('confirmed', 'removed') then payment_profiles.link_status
            else excluded.link_status
          end`,
       [
@@ -708,11 +785,15 @@ export function pickSavedPayment<T extends {
 }
 
 /**
- * The one method marked Default, or null when nobody has chosen one. A family's own
- * default beats one shared from another family. The GymDesk import marked every
- * method it loaded, so several marks together are not a choice.
+ * The one method this family charges by default, or null when nobody has chosen one.
+ * Every reader uses this rule. A shared card the family itself picked (linkDefault)
+ * wins alone, whatever its owner marked. Otherwise the family's own default beats one
+ * shared from another family. The GymDesk import marked every method it loaded, so
+ * several marks together are not a choice.
  */
-export function chosenDefault<T extends { isDefault?: boolean; shared?: boolean }>(profiles: T[]): T | null {
+export function chosenDefault<T extends { isDefault?: boolean; shared?: boolean; linkDefault?: boolean }>(profiles: T[]): T | null {
+  const picked = profiles.filter(row => row.shared && row.linkDefault);
+  if (picked.length) return picked.length === 1 ? picked[0] : null;
   const marked = profiles.filter(row => row.isDefault);
   const own = marked.filter(row => !row.shared);
   const chosen = own.length ? own : marked;
@@ -739,6 +820,8 @@ export function pickPaymentWithFallback<T extends {
   isDefault?: boolean;
   /** Saved by another family and shared with this one. */
   shared?: boolean;
+  /** Shared, and this family chose it as its default. */
+  linkDefault?: boolean;
 }>(profiles: T[], input: {
   merchantLocationId: string;
   autopayMethod: CimMethodType | null;

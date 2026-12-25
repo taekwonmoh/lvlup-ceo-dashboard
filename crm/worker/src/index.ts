@@ -12,6 +12,7 @@ import { handleWorkerRequest, type CrmWorkerEnv } from './app.ts';
 import { workerLoaders } from './fixtures.ts';
 import { createCrmPool, resolveDatabase } from './db.ts';
 import { runDailyRecurringBillingCron } from '../../src/daily-recurring-billing.ts';
+import { retryGatewayDeletes } from '../../src/payment-method-service.ts';
 import type { SqlPool } from '../../src/query.ts';
 
 const loaders = workerLoaders();
@@ -50,6 +51,12 @@ export default {
       } catch (err) {
         const message = err instanceof Error ? err.message : 'cron_failed';
         console.error(JSON.stringify({ event: 'recurring_billing_cron_failed', message }));
+      }
+      try {
+        // Does nothing unless a school's merchant_accounts.delete_removed_cards is on.
+        await retryGatewayDeletes(pool as unknown as SqlPool, env);
+      } catch (err) {
+        console.error(JSON.stringify({ event: 'removed_card_sweep_failed', message: err instanceof Error ? err.message : 'cron_failed' }));
       } finally {
         await pool.end().catch(() => undefined);
       }

@@ -8,8 +8,8 @@ import { findCardPayload } from './card-guard.ts';
 import { merchantAccountFor } from './billing.ts';
 import { merchantCredentials, fetchCustomerProfile, fetchPublicClientKey, type SubmitChargeDeps } from './authorize.ts';
 import { attemptCreateProfile, type ChargeEnv } from './charge-gate.ts';
-import { storeVaultedProfile, type Queryable } from './payment-link.ts';
-import { rethrowDb, type Sql } from './query.ts';
+import { storeVaultedProfile } from './payment-link.ts';
+import { rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 export type OpaqueData = { dataDescriptor?: string; dataValue?: string };
 
@@ -112,7 +112,7 @@ export type VaultMember = {
 };
 
 export async function vaultMemberPaymentMethod(input: {
-  pool: Sql;
+  pool: SqlPool;
   env: VaultEnv;
   member: VaultMember;
   body: Record<string, unknown>;
@@ -130,6 +130,8 @@ export async function vaultMemberPaymentMethod(input: {
   expYear: number | null;
   methodType: 'card' | 'bank';
   isDefault: boolean;
+  /** Authorize.net already had it, so it kept the old expiry date. */
+  alreadySaved: boolean;
 }> {
   const opaque = readOpaqueData(input.body);
   if (input.env.BILLING_CHARGES_ENABLED !== '1') {
@@ -203,11 +205,13 @@ export async function vaultMemberPaymentMethod(input: {
     // Masked metadata is optional. The CIM ids are what billing charges.
   }
 
-  await storeVaultedProfile(input.pool as unknown as Queryable, {
+  const customerProfileId = result.customerProfileId;
+  const paymentProfileId = result.customerPaymentProfileId;
+  const saved = await withTx(input.pool, tx => storeVaultedProfile(tx, {
     merchantLocationId,
     familyId,
-    customerProfileId: result.customerProfileId,
-    paymentProfileId: result.customerPaymentProfileId,
+    customerProfileId,
+    paymentProfileId,
     methodType,
     expMonth,
     expYear,
@@ -215,36 +219,17 @@ export async function vaultMemberPaymentMethod(input: {
     brand,
     last4,
     environment: result.mode,
-  });
-
-  let profileId = '';
-  try {
-    const saved = (await input.pool.query(
-      `select id from payment_profiles
-        where location_id = $1 and customer_profile_id = $2 and payment_profile_id = $3`,
-      [merchantLocationId, result.customerProfileId, result.customerPaymentProfileId],
-    )).rows[0] as { id?: string } | undefined;
-    profileId = saved?.id ? String(saved.id) : '';
-    if (profileId) {
-      await input.pool.query(
-        `insert into payment_profile_links (profile_id, family_id, location_id, merchant_location_id)
-         values ($1, $2, $3, $4)
-         on conflict (profile_id, family_id, location_id) do nothing`,
-        [profileId, familyId, input.member.location_id, merchantLocationId],
-      );
-    }
-  } catch (err) {
-    rethrowDb(err);
-  }
+  }));
 
   return {
-    profileId,
+    profileId: saved.id,
     brand,
     last4,
     expMonth,
     expYear,
     methodType,
     isDefault: input.setAsDefault,
+    alreadySaved: result.duplicate,
   };
 }
 

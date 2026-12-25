@@ -39,7 +39,7 @@ import {
   schoolChargeAllowed,
   type SchoolGate,
 } from './charge-ledger.ts';
-import { pickPaymentWithFallback, type Queryable } from './payment-link.ts';
+import { linkDefaultSql, pickPaymentWithFallback, type Queryable } from './payment-link.ts';
 import { classifyPaymentMethod } from './import-job.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { assertFinance, canSeeLocation, type Actor } from './auth.ts';
@@ -166,6 +166,7 @@ type SavedProfile = {
   expYear: number | null;
   isDefault?: boolean;
   shared?: boolean;
+  linkDefault?: boolean;
 };
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -419,7 +420,8 @@ async function loadProfiles(
               pp.exp_month,
               pp.exp_year,
               pp.is_default,
-              pp.family_id <> $2::uuid as shared
+              pp.family_id <> $2::uuid as shared,
+              ${linkDefaultSql('$2::uuid')} as link_default
          from payment_profiles pp
          left join payment_profile_links ppl
            on ppl.profile_id = pp.id
@@ -445,18 +447,33 @@ async function loadProfiles(
         expYear: row.exp_year == null ? null : int(row.exp_year),
         isDefault: row.is_default === true,
         shared: row.shared === true,
+        linkDefault: row.link_default === true,
       });
     }
   }
   if (!out.length && input.gymdeskMemberId) {
     try {
+      // A family that has, or had, a method in the CRM chose what is on file. The import
+      // row may name a card they removed, so it is only for families with neither.
       const cim = await db.query(
-        `select customer_profile_id, payment_profile_id, method_type, exp_month, exp_year
-           from imported_cim_links
-          where location_id = $1
-            and gymdesk_member_id = $2
-            and link_state = 'linked'`,
-        [input.locationId, input.gymdeskMemberId],
+        `select cim.customer_profile_id, cim.payment_profile_id, cim.method_type, cim.exp_month, cim.exp_year
+           from imported_cim_links cim
+          where cim.location_id = $1
+            and cim.gymdesk_member_id = $2
+            and cim.link_state = 'linked'
+            and not exists (
+              select 1 from payment_profiles pp
+               where pp.location_id = $3 and pp.family_id in (cim.family_id, $4::uuid)
+            )
+            and not exists (
+              select 1 from payment_profile_links ppl
+               where ppl.merchant_location_id = $3 and ppl.family_id in (cim.family_id, $4::uuid)
+            )
+            and not exists (
+              select 1 from payment_method_removals pmr
+               where pmr.merchant_location_id = $3 and pmr.family_id in (cim.family_id, $4::uuid)
+            )`,
+        [input.locationId, input.gymdeskMemberId, input.merchantLocationId, input.familyId],
       );
       for (const row of cim.rows) {
         const paymentProfileId = String(row.payment_profile_id || '');

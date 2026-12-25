@@ -157,7 +157,7 @@ Resources in the draft contract:
 - class sessions, bookings, attendance
 - leads and trials
 - invoices, charges (read), refunds (staff, finance)
-- `POST /v1/payment-profiles/accept` — body is an Accept.js opaque token plus `location_id`. Response is brand. The token is not logged and not stored. A last-4 is not returned.
+- `/v1/me/payment-methods` — a guardian lists, adds, edits, and removes the family's saved cards. A new card is an Accept.js opaque token plus `schoolId`. The token is not logged and not stored.
 - webhooks: `POST /v1/webhooks/authorize/{location_id}` verified with that merchant’s signature key
 
 List endpoints filter by the caller’s schools. A front-desk token for Verona that asks for Waunakee gets 404, not an empty list that leaks counts.
@@ -197,7 +197,7 @@ Rules for every phase:
 
 - Card number and CVV are typed into Authorize.net hosted fields. They never hit a Worker, a Pages Function, Firebase, or Postgres.
 - The Worker sends the opaque token once, to `createCustomerPaymentProfile`, and discards it.
-- Logs drop request bodies on `/payment-profiles/accept` and on the charge path.
+- Logs drop request bodies on `/me/payment-methods` and on the charge path.
 - Stored fields are the two profile ids, brand, expiry month and year, and the merchant account id. A PAN is not stored, and a last-4 is not stored.
 - CVV is never stored, including in a ticket or a Slack message. The hold form already strips long digit runs; the CRM API rejects a body that looks like a card number.
 - Each school’s API login and transaction key live in Worker secrets, named by location. A Waunakee charge cannot be routed at East Madison by swapping an id in the client. The server loads the merchant from the membership’s location.

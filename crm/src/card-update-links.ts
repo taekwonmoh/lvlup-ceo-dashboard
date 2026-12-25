@@ -21,7 +21,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { CrmError } from './errors.ts';
-import { assertUuid, rethrowDb, type Sql } from './query.ts';
+import { assertUuid, rethrowDb, type Sql, type SqlPool } from './query.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { findCardPayload } from './card-guard.ts';
 import { attemptCreateProfile, type ChargeEnv } from './charge-gate.ts';
@@ -469,7 +469,7 @@ export async function handlePublicCardUpdate(input: {
   method: string;
   parts: string[];
   body: Record<string, unknown>;
-  pool: Sql;
+  pool: SqlPool;
   env: CardUpdateLinksEnv;
   vault?: typeof attemptCreateProfile;
   fetchProfile?: typeof fetchCustomerProfile;
