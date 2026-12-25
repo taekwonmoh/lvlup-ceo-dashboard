@@ -53,6 +53,13 @@ async function form(memberId: string, over: Record<string, unknown> = {}) {
 const sign = async (memberId: string, over: Record<string, unknown> = {}, token = DESK) => api('POST', `/v1/waivers/member/${memberId}/sign`, await form(memberId, over), token);
 const status = async (memberId: string) => (await api('GET', `/v1/waivers/member/${memberId}`)).json.status;
 
+/** The owner's wording, so a signature is on a real waiver. */
+async function ownWording(code: string) {
+  const now = (await api('GET', '/v1/waivers/text')).json.templates.find((t: any) => t.code === code);
+  const saved = await api('PUT', `/v1/waivers/text/${code}`, { versionId: now.versionId, body: 'I agree that {participant_name} may train at {school}. Sample classes count too.', sections: {}, requireResign: true }, OWNER);
+  assert.equal(saved.status, 201, JSON.stringify(saved.json));
+}
+
 before(async () => {
   bootstrapDatabase(NAME);
   pool = new pg.Pool({ connectionString: `postgres://crm:crm@127.0.0.1:5432/${NAME}` });
@@ -79,6 +86,8 @@ before(async () => {
 beforeEach(async () => {
   for (const table of ['waiver_signatures', 'waiver_signed_records', 'imported_waiver_documents', 'member_waiver_imports', 'waivers', 'member_documents']) await pool.query(`delete from ${table}`);
   await pool.query(`update waiver_settings set paused = false, accept_older = false`);
+  await pool.query(`delete from waiver_template_versions where body like 'I agree that%' or body like 'The real wording%'`);
+  await ownWording('lvlup_membership');
 });
 after(() => pool.end());
 
@@ -102,6 +111,20 @@ test('signing at the desk is stored and lets the student book', async () => {
   const copy = await api('GET', '/v1/waivers/signed/' + view.signed[0].recordId);
   assert.equal(copy.json.signature?.typed_name, 'Pat Parent', JSON.stringify(copy));
   assert.equal((await api('GET', '/v1/waivers/signed/' + view.signed[0].recordId, undefined, login('front_desk', ['verona']))).status, 404);
+});
+
+test('nobody can sign the example wording, at the desk or from a link', async () => {
+  const view = (await api('GET', `/v1/waivers/member/${NINJA}`)).json;
+  assert.equal(view.needs[0].sample, true);
+  const desk = await sign(NINJA);
+  assert.deepEqual([desk.status, desk.json.error.code], [409, 'example_text']);
+  const open = await api('POST', '/v1/public/waivers/sign', { children: [{ participant: { id: NINJA, name: 'Nat Ninja', minor: true }, templateCode: 'goninja_membership' }] });
+  assert.deepEqual([open.status, open.json.error.code], [409, 'example_text']);
+  assert.equal(await count(`select count(*)::int n from waiver_signed_records`), 0);
+  assert.equal(await status(NINJA), 'missing');
+  await ownWording('goninja_membership');
+  assert.equal((await sign(NINJA)).status, 201);
+  assert.equal(await status(NINJA), 'covered');
 });
 
 test('two taps on Sign store one waiver', async () => {
@@ -176,6 +199,7 @@ test('the missing list shows only this login’s schools and agrees with the che
 });
 
 test('new wording is the owner’s, is what the next family signs, and can ask everyone again', async () => {
+  await ownWording('goninja_membership');
   await sign(NINJA);
   const now = (await api('GET', '/v1/waivers/text')).json.templates.find((t: any) => t.code === 'goninja_membership');
   const body = { versionId: now.versionId, body: 'The real wording for {participant_name} at {school}, written by the owner.', sections: {}, requireResign: true };

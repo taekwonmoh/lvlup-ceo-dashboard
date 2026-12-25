@@ -5,6 +5,14 @@ export type WaiverSection = { id: string; title: string; mark: string; body: str
 export type WaiverVersion = { id: string; number: number; requireResign: boolean; published: true; body: string; sections: WaiverSection[] };
 export type WaiverTemplate = { code: string; title: string; brand: string; optional: boolean; versions: WaiverVersion[] };
 
+const EXAMPLE = /^sample [a-z ]*waiver for|\bthis (?:is the |adult )?sample\b|not a live waiver/i;
+
+/** The wording the CRM came with. Nobody should sign it as the school's waiver. */
+export function isExampleText(template: WaiverTemplate): boolean {
+  const version = template.versions.at(-1)!;
+  return EXAMPLE.test(version.body.trim());
+}
+
 export async function loadWaiverText(db: Sql): Promise<WaiverTemplate[]> {
   const rows = (await db.query(
     `select t.code, t.title, t.brand, t.optional, v.id, v.version_number, v.require_resign, v.body, v.sections

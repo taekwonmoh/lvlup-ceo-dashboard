@@ -12,14 +12,13 @@ import { evaluateCoverage, loadCoverageInput, type MemberCoverage } from './waiv
 import { loadWaiverSettings, waiverEnforcementEnabled, waiverStatusBlocks } from './waiver-enforcement.ts';
 import { storeSignedRecords, type WaiverEnv } from './waiver-routes.ts';
 import { loadMembershipSignatures } from './waiver-signatures.ts';
-import { loadWaiverText, type WaiverTemplate, type WaiverVersion } from './waiver-text.ts';
+import { isExampleText, loadWaiverText, type WaiverTemplate, type WaiverVersion } from './waiver-text.ts';
 
 type SignEngine = {
   isMinor: (person: Record<string, unknown>) => boolean;
   signGroup: (input: Record<string, unknown>, state: Record<string, unknown>) => { records: Array<Record<string, unknown>> };
 };
 
-const SAMPLE = /\bsample\b|not a live waiver/i;
 const CONTACT = /(?:tel|sms):|(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}/i;
 
 export function isMemberWaiverPath(method: string, parts: string[]): boolean {
@@ -114,7 +113,7 @@ function textView(template: WaiverTemplate) {
   const version = template.versions.at(-1)!;
   return {
     code: template.code, title: template.title, brand: template.brand, versionId: version.id, versionNumber: version.number, body: version.body, sections: version.sections,
-    sample: SAMPLE.test(version.body + version.sections.map(row => row.body).join(' ')),
+    sample: isExampleText(template),
   };
 }
 
@@ -163,6 +162,9 @@ async function signAtDesk(pool: SqlPool, actor: Actor, memberId: string, body: R
     const due = (coverage?.templates || []).filter(row => isOpen(row.status));
     if (!due.length) throw new CrmError(409, 'already_signed', 'This waiver is already signed.');
     const templates = await loadWaiverText(client);
+    if (due.some(row => templates.some(t => t.code === row.templateCode && isExampleText(t)))) {
+      throw new CrmError(409, 'example_text', 'Ask the owner to add the school’s waiver first. Nothing was signed.');
+    }
     const seen = body.versions && typeof body.versions === 'object' ? body.versions : {};
     for (const row of due) {
       if (seen[row.templateCode] !== row.currentVersionId) throw new CrmError(409, 'text_changed', 'The waiver wording changed. Open it again before signing.');

@@ -139,8 +139,11 @@
     if (person.id !== id) loadPerson(ctx, id);
     if (!person.data) return button('waiver-back', 'Back', '', 'textbtn') + '<p class="quiet">' + (person.failed ? 'This waiver could not be loaded. Go back and try again.' : 'Loading the waiver…') + '</p>';
     if (!person.data.needs.length) return button('waiver-back', 'Back', '', 'textbtn') + '<h1>Waiver signed</h1>';
-    return (person.data.needs.some(function (t) { return t.sample; }) ? '<div class="note" role="status">This is still the example wording. Ask the owner to add the school’s own waiver first.</div>' : '') +
-      (person.data.member.birthDate ? '' : '<label class="checkline"><input type="checkbox" data-act="waiver-live-adult"' + (at.adult ? ' checked' : '') + '>This student is 18 or older and signs for themselves</label>') +
+    if (person.data.needs.some(function (t) { return t.sample; })) {
+      return button('waiver-back', 'Back', '', 'textbtn') + '<h1>Waiver not ready</h1><p>This is still the example wording, so nobody can sign it yet.</p>' +
+        (ctx.isAdmin ? button('waiver-live-texts', 'Add the school’s waiver', '', 'big primary') : '<p>Ask the owner to add the school’s waiver first.</p>');
+    }
+    return (person.data.member.birthDate ? '' : '<label class="checkline"><input type="checkbox" data-act="waiver-live-adult"' + (at.adult ? ' checked' : '') + '>This student is 18 or older and signs for themselves</label>') +
       root.CrmWaivers.signingHtml(plan(person.data));
   }
 
@@ -262,6 +265,9 @@
     else if (act === 'waiver-live-text') { at.text = Object.assign({ requireResign: true }, at.texts.filter(function (row) { return row.code === el.getAttribute('data-code'); })[0]); ctx.render(); }
     else if (act === 'waiver-live-publish') publish(ctx);
     else if (act === 'waiver-live-texts') {
+      close(ctx);
+      ctx.ui.tab = 'waivers';
+      ctx.ui.drawer = '';
       at.view = 'text';
       at.text = null;
       ctx.render();

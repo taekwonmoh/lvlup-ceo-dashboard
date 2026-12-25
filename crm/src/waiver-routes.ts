@@ -17,7 +17,7 @@ import type { Actor } from './auth.ts';
 import { assertStaff, canSeeLocation } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { rethrowDb, type Sql, type SqlPool } from './query.ts';
-import { loadWaiverText } from './waiver-text.ts';
+import { isExampleText, loadWaiverText } from './waiver-text.ts';
 import {
   bindingEnabled,
   bindingIp,
@@ -317,6 +317,10 @@ export async function handleWaivers(input: {
       if (bindingEnabled(input.env) && input.pool) {
         const published = await loadWaiverText(input.pool).catch(err => { throw rethrowDb(err); });
         if (published.length) state.templates = published;
+        const asked = (Array.isArray(input.body.children) ? input.body.children : []).map(row => String(row?.templateCode));
+        if (published.some(row => asked.includes(row.code) && isExampleText(row))) {
+          throw new CrmError(409, 'example_text', 'The school’s waiver is not ready yet. Call the school. Nothing was signed.');
+        }
       }
       const signed = api.signGroup(input.body, state);
       const record = signed.records[0] || {};
