@@ -88,6 +88,7 @@ import { attachPortalRanks } from '../../src/member-portal-rank.ts';
 import { handleShadowRuns, isShadowBillingPath } from '../../src/shadow-billing.ts';
 import { handleDailyRecurringBilling, isDailyRecurringBillingPath } from '../../src/daily-recurring-billing.ts';
 import { handleBillingActions, isBillingActionPath } from '../../src/billing-actions.ts';
+import { handleTuitionCredits, isTuitionCreditPath } from '../../src/tuition-credit-routes.ts';
 import { handleParallelReconcile, isParallelReconcilePath } from '../../src/parallel-reconcile.ts';
 import { handleQboParallel, isQboParallelPath } from '../../src/qbo-parallel.ts';
 import { handleWaiverCoverage, isWaiverCoveragePath } from '../../src/waiver-coverage.ts';
@@ -2244,6 +2245,17 @@ export async function dispatchCrm(input: {
         body: method === 'GET' ? {} : await readJson(),
         pool: pool as unknown as SqlPool,
         env,
+      });
+    }
+    // Credits on tuition, from a student's profile. Never charges a card.
+    if (isTuitionCreditPath(method, parts)) {
+      return await handleTuitionCredits({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
       });
     }
     if (isDailyRecurringBillingPath(method, parts)) {

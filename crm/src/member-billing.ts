@@ -20,6 +20,7 @@ import {
   type ChargeBody,
   type ChargeEnv,
 } from './charge-gate.ts';
+import { chicagoToday } from './dates.ts';
 import { chosenDefault, linkDefaultSql } from './payment-link.ts';
 import type { SqlPool } from './query.ts';
 
@@ -115,6 +116,18 @@ function adjustmentHistoryItem(row: Record<string, unknown>): BillingHistoryItem
   };
 }
 
+function creditHistoryItem(row: Record<string, unknown>): BillingHistoryItem {
+  const due = new Date(`${row.bill_date}T12:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' });
+  return {
+    id: String(row.id || ''),
+    kind: 'credit',
+    date: String(row.occurred_on || ''),
+    amountCents: num(row.amount_cents),
+    status: 'posted',
+    label: row.action === 'applied' ? `Credit used on the ${due} tuition payment` : `Credit given back from the ${due} tuition payment`,
+  };
+}
+
 /**
  * The member's billing history: recurring tuition charges (from the write-ahead
  * charge ledger, scoped to their family's memberships) and any refunds / credits
@@ -166,10 +179,21 @@ export async function billingHistory(pool: SqlPool, input: MemberBillingActor): 
       limit 300`,
     [familyIds],
   );
+  // A bill shows what was collected. The credit on it is its own line, without the staff note.
+  const credits = await pool.query(
+    `select e.id::text as id, e.action, e.amount_cents, to_char(e.bill_date, 'YYYY-MM-DD') as bill_date,
+            to_char(e.created_at at time zone 'America/Chicago', 'YYYY-MM-DD') as occurred_on
+       from tuition_credit_events e
+      where e.family_id = any($1::uuid[]) and e.action in ('applied', 'returned') and e.bill_date is not null
+      order by e.created_at desc
+      limit 300`,
+    [familyIds],
+  );
   const items = [
     ...charges.rows.map(chargeHistoryItem),
     ...payments.rows.map(paymentHistoryItem),
     ...adjustments.rows.map(adjustmentHistoryItem),
+    ...credits.rows.map(creditHistoryItem),
   ].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.id.localeCompare(b.id)));
   return { items };
 }
@@ -180,7 +204,7 @@ export type MemberBalance = {
   pastDueCount: number;
   /** Opening balance owed, carried over at cutover (imported, verbatim). */
   openingOwedCents: number;
-  /** Credit the family holds (account credit + prepaid), drawable later. */
+  /** Credit the family holds and has not used: what came over at cutover, and tuition credits, which come off the next payments. */
   creditCents: number;
   /** What the family owes right now: past-due drafts plus the opening owed balance. */
   outstandingCents: number;
@@ -210,10 +234,15 @@ export async function currentBalance(pool: SqlPool, input: MemberBillingActor): 
       where family_id = any($1::uuid[])`,
     [familyIds],
   );
+  const credits = await pool.query(
+    `select coalesce(sum(remaining_cents), 0)::int as cents from tuition_credits
+      where family_id = any($1::uuid[]) and voided = false and remaining_cents > 0 and (expires_on is null or expires_on >= $2::date)`,
+    [familyIds, chicagoToday()],
+  );
   const pastDueCents = num(failed.rows[0]?.past_due_cents);
   const pastDueCount = num(failed.rows[0]?.past_due_count);
   const openingOwedCents = num(opening.rows[0]?.owed_cents);
-  const creditCents = num(opening.rows[0]?.creditable_cents);
+  const creditCents = num(opening.rows[0]?.creditable_cents) + num(credits.rows[0]?.cents);
   return {
     pastDueCents,
     pastDueCount,

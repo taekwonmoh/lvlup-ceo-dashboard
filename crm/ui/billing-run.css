@@ -27,3 +27,10 @@ body[data-app="staff"] .br-page .profile-actions .big { width: auto; flex: 0 1 a
 @media (min-width: 561px) {
   body[data-app="staff"] .br-form > .big, body[data-app="staff"] .br-page .card > .big { width: auto; justify-self: start; }
 }
+
+/* Credits on a profile, next to the next tuition payment */
+body[data-app="staff"] .up-sums { margin: 8px 0; max-width: 420px; }
+body[data-app="staff"] .up-sum { flex-wrap: nowrap; padding: 4px 0; }
+body[data-app="staff"] .up-sum:last-child { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 8px; }
+body[data-app="staff"] .up-credit { margin-top: 8px; }
+body[data-app="staff"] .up-credit summary, body[data-app="staff"] .up-past > summary { min-height: 44px; padding: 12px 0; box-sizing: border-box; cursor: pointer; font-weight: 600; }

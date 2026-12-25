@@ -103,7 +103,7 @@
   }
 
   function amounts(ctx, line) {
-    return ctx.money(line.tuitionCents) + (line.feeCents ? ' + ' + ctx.money(line.feeCents) + ' card fee' : '');
+    return (line.creditCents ? ctx.money(line.tuitionCents + line.creditCents) + ' less a ' + ctx.money(line.creditCents) + ' credit' : ctx.money(line.tuitionCents)) + (line.feeCents ? ' + ' + ctx.money(line.feeCents) + ' card fee' : '');
   }
 
   function familyHtml(ctx, lines) {
@@ -130,7 +130,7 @@
       return fold(ctx, id + ':' + why, why + ' (' + groups[why].length + ')', function () {
         return groups[why].map(function (line) {
           return '<div class="br-line"><strong>' + ctx.esc(line.memberNames || 'Member not known') + '</strong><span class="meta">' +
-            ctx.esc([schoolName(ctx, line.locationId), 'due ' + day(line.dueOn), ctx.money(line.tuitionCents), line.until ? 'until ' + day(line.until) : ''].filter(Boolean).join(' · ')) + '</span></div>';
+            ctx.esc([schoolName(ctx, line.locationId), 'due ' + day(line.dueOn), line.creditCents ? ctx.money(line.tuitionCents + line.creditCents) + ' less a ' + ctx.money(line.creditCents) + ' credit' : ctx.money(line.tuitionCents), line.until ? 'until ' + day(line.until) : ''].filter(Boolean).join(' · ')) + '</span></div>';
         }).join('');
       });
     }).join('');
@@ -160,6 +160,7 @@
       '<div class="kpis">' + tile('Would be charged', totals.chargeCount.toLocaleString('en-US')) + tile('Total', esc(ctx.money(totals.totalCents))) +
       tile('Not charged', totals.skippedCount.toLocaleString('en-US')) + tile('Needs a decision', totals.decisionCount.toLocaleString('en-US')) + '</div>' +
       (totals.chargeCount ? '<p class="meta">' + esc(ctx.money(totals.tuitionCents)) + ' tuition and ' + esc(ctx.money(totals.feeCents)) + ' in card fees.</p>' : '') +
+      (totals.creditCents ? '<p class="meta">Credits take ' + esc(ctx.money(totals.creditCents)) + ' off.' + (totals.coveredCount ? ' ' + count(totals.coveredCount, 'payment') + (totals.coveredCount === 1 ? ' is' : ' are') + ' covered whole, with no charge.' : '') + '</p>' : '') +
       (Object.keys(blocks).length ? '<div class="note" role="note"><strong>' + (totals.readyCount ? 'Some of these will not be charged.' : 'None of these will be charged as things are now.') + '</strong><ul class="br-why"><li>' + Object.keys(blocks).map(esc).join('</li><li>') + '</li></ul></div>' : '') +
       runButton(ctx, view, body, school) +
       (charges.length ? chargesHtml(ctx, charges, 'all-charges') : '<p class="quiet">Nobody would be charged on this day.</p>') +
@@ -200,7 +201,7 @@
     }
     if (row.memberId) actions += btn('open', 'Open profile', ' data-id="' + esc(row.memberId) + '"');
     return '<div class="card"><div class="split"><strong>' + esc(row.memberNames || 'Member not known') + '</strong><strong class="tabular">' + esc(ctx.money(row.totalCents)) + '</strong></div>' +
-      '<div class="meta">' + esc([schoolName(ctx, row.locationId), row.planName, 'due ' + day(row.dueOn), tried ? row.methodLabel : ''].filter(Boolean).join(' · ')) + '</div>' +
+      '<div class="meta">' + esc([schoolName(ctx, row.locationId), row.planName, 'due ' + day(row.dueOn), row.creditCents ? 'after a ' + ctx.money(row.creditCents) + ' credit' : '', tried ? row.methodLabel : ''].filter(Boolean).join(' · ')) + '</div>' +
       '<p>' + esc(row.reasonText || '') + (tried && !row.needsStaff && row.retryOn ? ' Next try ' + esc(day(row.retryOn)) + '.' : '') + '</p>' +
       (row.otherPlans && row.otherPlans.length ? '<p class="meta">The other plan is ' + esc(row.otherPlans.map(function (other) { return other.planName; }).join(' and ')) + '. If one is wrong, open the profile and cancel it.</p>' : '') +
       (row.note && row.note !== row.reasonText ? '<p class="meta">' + esc(row.note) + '</p>' : '') +
@@ -387,7 +388,7 @@
         '<p class="meta">This closes the bill. It does not record money. To record cash or a check, do that first.</p>';
       go = 'Close this bill';
     } else if (ask.kind === 'waive') {
-      body = '<p>Nobody will be asked for ' + esc(ctx.money(row.totalCents)) + '. The next bill is not changed.</p>' + noteField(ctx, 'Why?');
+      body = '<p>Nobody will be asked for ' + esc(ctx.money(row.totalCents)) + '. The next bill is not changed.' + (row.creditCents ? ' The ' + esc(ctx.money(row.creditCents)) + ' credit goes back on the account.' : '') + '</p>' + noteField(ctx, 'Why?');
       go = 'Do not collect';
     } else if (ask.kind === 'move_to') {
       body = '<label>Bill on<input id="br-move" type="date" min="' + today() + '" value="' + esc(typed('br-move', today())) + '"></label>' + noteField(ctx, 'Why? (you can leave this empty)') + '<p class="meta">This changes the billing day for good. Later bills are counted from the new day. Any other bill due before then is not collected.</p>';

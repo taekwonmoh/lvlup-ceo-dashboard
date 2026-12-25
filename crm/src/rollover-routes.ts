@@ -111,7 +111,7 @@ function assertStaffSchool(actor: Actor, role: PlatformRole, locationId: string)
   }
 }
 
-async function staffId(db: Db, email: string) {
+export async function staffId(db: Db, email: string) {
   const row = await db.query(`select id from staff_users where lower(email) = lower($1) limit 1`, [email]);
   return row.rows[0]?.id || null;
 }
@@ -151,7 +151,8 @@ async function listCredits(db: Db, familyId: string) {
   }));
 }
 
-async function insertCredit(client: Db, input: {
+/** Every credit is added here. `scheduleId` with `dueOn` makes it for one chosen payment. */
+export async function insertCredit(client: Db, input: {
   familyId: string;
   memberId: string | null;
   locationId: string;
@@ -161,6 +162,9 @@ async function insertCredit(client: Db, input: {
   issuedBy: string | null;
   actorEmail: string | null;
   note: string | null;
+  scheduleId?: string | null;
+  dueOn?: string | null;
+  requestKey?: string | null;
 }) {
   if (input.amountCents <= 0) throw new CrmError(400, 'bad_amount', 'Credit amount must be greater than zero.');
   if (!CREDIT_REASONS.has(input.reason)) throw new CrmError(400, 'bad_reason', 'Unknown credit reason.');
@@ -173,12 +177,12 @@ async function insertCredit(client: Db, input: {
   }
   const saved = await client.query(
     `insert into tuition_credits
-       (family_id, member_id, location_id, amount_cents, remaining_cents, reason, expires_on, issued_by, note)
-     values ($1, $2, $3, $4, $4, $5, $6, $7, $8)
+       (family_id, member_id, location_id, amount_cents, remaining_cents, reason, expires_on, issued_by, note, schedule_id, due_on, request_key)
+     values ($1, $2, $3, $4, $4, $5, $6, $7, $8, $9, $10::date, $11)
      returning id, remaining_cents`,
     [
       input.familyId, input.memberId, input.locationId, input.amountCents, input.reason,
-      input.expiresOn, input.issuedBy, input.note,
+      input.expiresOn, input.issuedBy, input.note, input.scheduleId ?? null, input.dueOn ?? null, input.requestKey ?? null,
     ],
   );
   await client.query(
@@ -205,13 +209,18 @@ async function insertCredit(client: Db, input: {
   return saved.rows[0].id as string;
 }
 
-async function loadLots(client: Db, familyId: string): Promise<CreditLot[]> {
+/**
+ * The credits a draft invoice can use. A membership the daily run bills has none here: its
+ * credits belong to real tuition payments (tuition-credits.ts), and a draft collects nothing.
+ */
+async function loadLots(client: Db, familyId: string, membershipId: string): Promise<CreditLot[]> {
   const rows = await client.query(
     `select id, remaining_cents, to_char(expires_on, 'YYYY-MM-DD') as expires_on, created_at
      from tuition_credits
-     where family_id = $1 and voided = false and remaining_cents > 0
+     where family_id = $1 and voided = false and remaining_cents > 0 and schedule_id is null
+       and not exists (select 1 from imported_billing_schedules s where s.membership_id = $2 and s.schedule_status in ('active', 'paused'))
      for update`,
-    [familyId],
+    [familyId, membershipId],
   );
   return rows.rows.map(row => ({
     id: row.id,
@@ -801,7 +810,7 @@ export async function buildMembershipDraft(client: Db, input: {
     return { action: 'skip', charged: false, submitted: false, reason, invoice: null, referralRewards: [], bonusMonths: [] };
   }
 
-  const lots = await loadLots(client, ms.family_id);
+  const lots = await loadLots(client, ms.family_id, ms.id);
   const applied = applyTuitionCredits(gross, input.on, lots);
   const pendingBonus = await lockPendingBonus(client, ms.family_id);
   const bonus = applyBonusMonth({
@@ -990,6 +999,8 @@ export async function handleRolloverRoutes(input: {
       assertStaffSchool(actor, role, locationId);
       if (locations.length && !locations.includes(locationId)) throw new CrmError(404, 'not_found', 'Not found.');
       const action = body.action === 'adjust' ? 'adjust' : 'issue';
+      // A credit lowers what the family is charged, so it always says why.
+      if (!String(body.note || '').trim()) throw new CrmError(400, 'note_required', 'Add a short note about why.');
       const saved = await withTx(pool, async client => {
         const issuer = await staffId(client, actor.email);
         if (action === 'adjust') {

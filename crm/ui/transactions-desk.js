@@ -64,6 +64,7 @@
   }
 
   function statusText(ctx, row) {
+    if (row.type === 'credit') return row.creditCents < 0 ? 'Given back' : 'No money moved';
     if (row.type !== 'payment') return WENT_BACK[row.type] || row.type;
     if (row.status === 'partly_refunded') return ctx.money(row.refundedCents) + ' given back';
     return STATUS[row.status] || row.status;
@@ -82,7 +83,7 @@
     var facts = [row.paidOn, where === 'list' ? (school && school.name) || row.locationId : '', row.method, statusText(ctx, row)].filter(Boolean).join(' · ');
     var more = [parts(ctx, row), row.invoiceNumber ? 'Invoice ' + row.invoiceNumber : '', row.note].filter(Boolean).join(' · ');
     var title = where === 'list' ? [row.memberName || 'No name', row.description || row.kind].filter(Boolean).join(' · ') : row.description || row.kind || 'Payment';
-    return '<div class="card tx-live"><div class="split"><strong>' + esc(title) + '</strong><strong class="tabular' + (row.amountCents < 0 ? ' tx-neg' : '') + '">' + esc(ctx.money(row.amountCents)) + '</strong></div>' +
+    return '<div class="card tx-live"><div class="split"><strong>' + esc(title) + '</strong><strong class="tabular' + (row.amountCents < 0 ? ' tx-neg' : '') + '">' + esc(ctx.money(row.type === 'credit' ? Math.abs(row.creditCents) : row.amountCents)) + '</strong></div>' +
       '<div class="meta">' + esc(facts) + '</div>' + (more ? '<div class="meta">' + esc(more) + '</div>' : '') +
       (row.waitingCents ? '<p class="note">A refund of ' + esc(ctx.money(row.waitingCents)) + ' has no clear answer yet. It is listed under Charges to check.</p>' : '') +
       (row.canRefund ? '<button type="button" class="textbtn" data-act="tx-refund" data-where="' + where + '" data-index="' + index + '" data-ref="' + esc(row.paymentRef) + '">Refund</button>' : '') + '</div>';

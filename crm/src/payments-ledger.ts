@@ -15,6 +15,7 @@ import { isGoNinjaAfterschool } from './billing.ts';
 import { chicagoToday } from './dates.ts';
 import type { Queryable } from './payment-link.ts';
 import { isUuid } from './query.ts';
+import { creditedDescription } from './tuition-credits.ts';
 
 export type LedgerLine = {
   /** A revenue category id from pos-charge.ts, such as tuition, retail, or gn_classes. */
@@ -234,7 +235,7 @@ export const CLAIM_COLUMNS = `c.idempotency_key, c.location_id, c.amount_cents, 
 
 /** SQL: a bill of the daily run, with what paymentFromDailyBill needs. */
 export const DAILY_BILL_SELECT = `select i.id, i.schedule_id, to_char(i.bill_date, 'YYYY-MM-DD') as bill_date, i.location_id, i.membership_id,
-       i.amount_cents, i.fee_cents, i.gateway_transaction_id, i.attempt_count, i.method_label, ms.family_id,
+       i.amount_cents, i.credit_cents, i.fee_cents, i.gateway_transaction_id, i.attempt_count, i.method_label, ms.family_id,
        s.plan_name, pp.location_id as merchant_location_id, pp.customer_profile_id, pp.payment_profile_id, pp.brand, pp.last4,
        (select mm.member_id from membership_members mm where mm.membership_id = i.membership_id order by mm.member_id limit 1) as member_id,
        to_char(coalesce(i.attempted_at, i.updated_at) at time zone 'America/Chicago', 'YYYY-MM-DD') as paid_on
@@ -265,7 +266,7 @@ export function paymentFromDailyBill(row: Record<string, any>): GatewayPayment {
     lines: [{
       // The same words and category the daily run saves.
       category: isGoNinjaAfterschool(String(row.location_id), planName) ? 'gn_after_school' : String(row.location_id).startsWith('goninja') ? 'gn_classes' : 'tuition',
-      description: planName || 'Tuition',
+      description: creditedDescription(planName || 'Tuition', Number(row.credit_cents) || 0),
       amountCents: Number(row.amount_cents),
       feeCents: Number(row.fee_cents) || 0,
     }],

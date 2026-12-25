@@ -11,6 +11,7 @@ import { addDays, type Cadence } from './billing.ts';
 import { advanceBillDate, cadenceOf, dateAfterHold, dueDateOf, holdOn, loadHolds, merchantAccountId } from './billing-plan.ts';
 import { asDay } from './dates.ts';
 import type { Sql } from './query.ts';
+import { moveChosenCredit } from './tuition-credits.ts';
 
 /** Move a schedule to a new bill date, and mark the date as the CRM's so an import leaves it alone. */
 export async function setBillDate(client: Sql, input: {
@@ -39,6 +40,8 @@ export async function setBillDate(client: Sql, input: {
  * from there. Returns the bill date after that one.
  */
 export async function moveBillingDay(client: Sql, input: { scheduleId: string; to: string }): Promise<string | null> {
+  const was = (await client.query(`select coalesce(crm_next_bill_on, gymdesk_next_bill_on)::text as due_on from imported_billing_schedules where id = $1 for update`, [input.scheduleId])).rows[0];
+  if (was?.due_on && was.due_on !== input.to) await moveChosenCredit(client, { scheduleId: input.scheduleId, from: String(was.due_on), to: input.to });
   await setBillDate(client, input);
   const row = (await client.query(`select membership_id, billing_cadence from imported_billing_schedules where id = $1`, [input.scheduleId])).rows[0];
   if (row?.membership_id) await setAnchorDay(client, String(row.membership_id), dayOf(input.to));

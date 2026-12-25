@@ -12,6 +12,7 @@ import { asDay } from './dates.ts';
 import type { Queryable } from './payment-link.ts';
 import { splitCents } from './payments-ledger.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
+import { returnCredits } from './tuition-credits.ts';
 
 export type MoneyLine = {
   lineNo: number;
@@ -223,6 +224,7 @@ export async function saveMoneyBack(client: Sql, back: MoneyBack): Promise<boole
       [paid.transactionId, cents],
     );
   }
+  await returnBillCredits(client, back);
   await client.query(
     `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail)
      values ($1, $2, 'payment', $3, $4, $5::jsonb)`,
@@ -232,6 +234,32 @@ export async function saveMoneyBack(client: Sql, back: MoneyBack): Promise<boole
     ],
   );
   return true;
+}
+
+/**
+ * A tuition payment that was given back whole takes its credit back too: the family is where
+ * it was before the payment. Part of a refund leaves the credit used. A returned draft or a
+ * dispute does as well, because that month is still owed, less the credit.
+ */
+async function returnBillCredits(client: Sql, back: MoneyBack): Promise<void> {
+  if (back.type !== 'refund' && back.type !== 'void') return;
+  const { paid } = back;
+  const taken = (await loadMoneyTaken(client as unknown as Queryable, [paid.paymentRef])).get(paid.paymentRef);
+  if (!taken || taken.cents - taken.waitingCents < paid.totalCents) return;
+  const bills = (await client.query(
+    `select i.schedule_id::text as schedule_id, i.bill_date::text as bill_date, i.location_id
+       from recurring_billing_items i
+      where i.credit_cents > 0
+        and ((i.status = 'charged' and $1::text is not null and i.gateway_transaction_id = $1)
+             -- Cash, a check, or a card at the register that paid this bill by itself.
+             or (i.status = 'settled' and jsonb_array_length(i.settled_with) = 1 and i.settled_with->0->>'source' = 'ledger' and i.settled_with->0->>'ref' = $2))`,
+    [paid.transactionId, paid.paymentRef],
+  )).rows;
+  for (const row of bills) {
+    await returnCredits(client, { scheduleId: String(row.schedule_id), dueOn: String(row.bill_date), locationId: String(row.location_id) }, {
+      by: back.actorEmail.slice(0, 120), note: back.type === 'void' ? 'The payment was voided.' : 'The payment was refunded.', fixBill: false,
+    });
+  }
 }
 
 /** SQL: a refund or void that was sent and has no clear answer. */

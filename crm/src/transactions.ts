@@ -6,8 +6,8 @@
  *   &format=csv
  *
  * One row per payment and one per refund, void, return, or dispute. A GymDesk row that is
- * also in the ledger is listed once, as the ledger row. Billing and the member's page read
- * the same rows. Read-only. Nothing here calls the network.
+ * also in the ledger is listed once, as the ledger row. A credit used on a tuition bill is a row
+ * of its own with no amount, because no money moved. Billing and the member's page read the same rows. Read-only. Nothing here calls the network.
  */
 import { assertFinance, assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
@@ -23,6 +23,7 @@ import { canRefund, cardRefundsOn, type RefundEnv } from './refund-access.ts';
 import { platformRoleOf } from './scope.ts';
 import { assertSwitch } from './staff-access.ts';
 import { locationLabel } from './tax.ts';
+import { CREDITS_USED } from './tuition-credits.ts';
 
 export function isTransactionsPath(method: string, parts: string[]): boolean {
   return method === 'GET' && parts[0] === 'v1' && parts[1] === 'billing' && parts[2] === 'transactions' && parts.length === 3;
@@ -32,7 +33,7 @@ export type Transaction = {
   /** The payment to refund. Null for a GymDesk row. */
   paymentRef: string | null;
   source: 'crm' | 'gymdesk';
-  type: 'payment' | 'refund' | 'void' | 'return' | 'chargeback';
+  type: 'payment' | 'refund' | 'void' | 'return' | 'chargeback' | 'credit';
   /** paid, refunded, partly_refunded, or GymDesk's own word. */
   status: string;
   paidOn: string;
@@ -48,6 +49,8 @@ export type Transaction = {
   feeCents: number;
   /** What the family paid. Negative when money went back. */
   amountCents: number;
+  /** On a credit row: how much of it was used. Negative when it was given back. */
+  creditCents: number;
   invoiceNumber: string;
   transactionId: string;
   note: string;
@@ -82,7 +85,7 @@ const ROWS = `
          sum(mp.amount_cents)::int as price_cents, case when bool_or(mp.needs_details) then null else sum(mp.tax_cents)::int end as tax_cents,
          sum(mp.fee_cents)::int as fee_cents, sum(mp.total_cents)::int as total_cents,
          coalesce(max(mp.invoice_number), '') as invoice, coalesce(max(mp.gateway_trans_id), '') as txn,
-         coalesce(max(mp.note), '') as note, max(mp.recorded_by) as recorded_by, 0 as imported_refund
+         coalesce(max(mp.note), '') as note, max(mp.recorded_by) as recorded_by, 0 as imported_refund, 0 as credit_cents
     from manual_payments mp
    where mp.status = 'paid' and mp.location_id = any($1::text[]) and mp.paid_on between $2::date and $3::date
      and ($4::uuid is null or mp.member_id = $4::uuid)
@@ -94,13 +97,17 @@ const ROWS = `
               when ip.method_label ~* 'bank|ach' then 'bank' when ip.method_label ~* 'card|visa|master|amex|discover' then 'card' else '' end,
          ip.method_label, ${importedPriceSql('ip')}, ip.tax_cents, coalesce(ip.fee_cents, 0),
          coalesce(ip.total_cents, ip.amount_cents + coalesce(ip.tax_cents, 0) + coalesce(ip.fee_cents, 0)),
-         coalesce(ip.invoice_ref, ''), coalesce(ip.gateway_txn_ref, ''), '', '', coalesce(ip.refunded_cents, 0)
+         coalesce(ip.invoice_ref, ''), coalesce(ip.gateway_txn_ref, ''), '', '', coalesce(ip.refunded_cents, 0), 0
     from imported_payments ip
    where ip.location_id = any($1::text[]) and ip.paid_on between $2::date and $3::date
      and ($4::uuid is null or ip.member_id = $4::uuid)
-     and lower(coalesce(ip.status, '')) not in ${NOT_YET} and not ${importedInLedgerSql('ip')}`;
+     and lower(coalesce(ip.status, '')) not in ${NOT_YET} and not ${importedInLedgerSql('ip')}
+  union all
+  select null, 'credit', 'crm', 'credit', c.used_on, c.at, c.location_id, c.member_id, '', c.description, c.kind, 'credit', 'Credit', 0, 0, 0, 0, '', '', coalesce(c.note, ''), c.actor_email, 0, c.credit_cents
+    from (${CREDITS_USED}) c
+   where c.location_id = any($1::text[]) and c.used_on between $2::date and $3::date and ($4::uuid is null or c.member_id = $4::uuid::text)`;
 
-const RETURNED = `(t.type <> 'payment' or t.imported_refund > 0 or t.status in ('refunded', 'void', 'voided'))`;
+const RETURNED = `(t.type not in ('payment', 'credit') or t.imported_refund > 0 or t.status in ('refunded', 'void', 'voided'))`;
 
 const FOUND = `
   select t.*, coalesce(nullif(btrim(concat_ws(' ', m.first_name, m.last_name)), ''), t.billed_to) as member_name
@@ -129,7 +136,7 @@ export async function listTransactions(db: Queryable, actor: Actor, env: RefundE
   const sums = (await db.query(
     `select count(*)::int as n,
             coalesce(sum(total_cents) filter (where type = 'payment' and status in ('paid', 'approved', 'refunded')), 0)::bigint as paid,
-            coalesce(sum(case when type <> 'payment' then -total_cents
+            coalesce(sum(case when type not in ('payment', 'credit') then -total_cents
                               when status = 'refunded' then coalesce(nullif(imported_refund, 0), total_cents)
                               when status in ('paid', 'approved') then imported_refund else 0 end), 0)::bigint as returned
        from (${FOUND}) f`, values)).rows[0];
@@ -163,6 +170,7 @@ export async function listTransactions(db: Queryable, actor: Actor, env: RefundE
       taxCents: row.tax_cents == null ? null : Number(row.tax_cents),
       feeCents: Number(row.fee_cents) || 0,
       amountCents,
+      creditCents: Number(row.credit_cents) || 0,
       invoiceNumber: String(row.invoice || ''),
       transactionId: String(row.txn || ''),
       note: String(row.note || ''),
@@ -179,9 +187,9 @@ export async function listTransactions(db: Queryable, actor: Actor, env: RefundE
 }
 
 const TYPE_LABEL: Record<Transaction['type'], string> = {
-  payment: 'Payment', refund: 'Refund', void: 'Void', return: 'Returned by the bank', chargeback: 'Card dispute',
+  payment: 'Payment', refund: 'Refund', void: 'Void', return: 'Returned by the bank', chargeback: 'Card dispute', credit: 'Credit',
 };
-const HEADER = ['Date', 'School', 'Type', 'Member', 'For', 'Price', 'Sales tax', 'Card fee', 'Total', 'Paid with', 'Status', 'Invoice', 'Transaction', 'Taken by', 'Note', 'From'];
+const HEADER = ['Date', 'School', 'Type', 'Member', 'For', 'Price', 'Sales tax', 'Card fee', 'Total', 'Paid with', 'Status', 'Invoice', 'Transaction', 'Taken by', 'Note', 'From', 'Credit'];
 /** A spreadsheet file, not a page. Past this the dates have to be narrowed. */
 const CSV_ROWS = 20000;
 
@@ -190,7 +198,7 @@ function csv(rows: Transaction[]): string {
   return toCsv(HEADER, rows.map(row => [
     row.paidOn, locationLabel(row.locationId), TYPE_LABEL[row.type], plain(row.memberName), plain(row.description || row.kind),
     money(row.priceCents), money(row.taxCents), money(row.feeCents), money(row.amountCents), plain(row.method), plain(row.status.replace('_', ' ')),
-    plain(row.invoiceNumber), plain(row.transactionId), plain(row.recordedBy), plain(row.note), row.source === 'crm' ? 'CRM' : 'GymDesk',
+    plain(row.invoiceNumber), plain(row.transactionId), plain(row.recordedBy), plain(row.note), row.source === 'crm' ? 'CRM' : 'GymDesk', row.creditCents ? money(row.creditCents) : '',
   ]));
 }
 

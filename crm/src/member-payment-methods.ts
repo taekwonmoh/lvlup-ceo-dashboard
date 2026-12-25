@@ -144,7 +144,7 @@ async function wallet(pool: SqlPool, env: FlexiblePaymentsEnv, places: Place[], 
         shared: method.shared,
         expired: method.expired,
         editable: canEdit && !method.shared && method.methodType === 'card',
-        autopay: next?.profileId === method.id ? { nextOn: next.nextOn, amountCents: next.amountCents } : null,
+        autopay: next?.profileId === method.id ? { nextOn: next.nextOn, amountCents: next.amountCents, creditCents: next.creditCents || 0, coveredOn: next.coveredOn || null } : null,
       });
     }
   }

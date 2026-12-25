@@ -21,7 +21,7 @@ import type { Sql } from './query.ts';
 
 export const ITEM_SQL = `
   select i.id::text as id, i.schedule_id::text as schedule_id, i.membership_id::text as membership_id, i.location_id, i.bill_date::text as bill_date,
-         i.amount_cents, i.fee_cents, i.total_cents, i.status, i.reason, i.attempt_count, i.first_failed_on::text as first_failed_on,
+         i.amount_cents, i.credit_cents, i.fee_cents, i.total_cents, i.status, i.reason, i.attempt_count, i.first_failed_on::text as first_failed_on,
          i.retry_on::text as retry_on, i.needs_staff, i.attempted_at, i.method_label, i.payment_profile_id::text as payment_profile_id,
          ms.family_id::text as family_id, s.plan_name,
          (select min(mm.member_id::text) from membership_members mm where mm.membership_id = i.membership_id) as member_id,
@@ -44,6 +44,8 @@ export function itemView(row: Record<string, any>) {
     locationId: String(row.location_id),
     dueOn: row.bill_date as string,
     tuitionCents: Number(row.amount_cents),
+    /** Already used on this bill. tuitionCents is what is left. */
+    creditCents: Number(row.credit_cents) || 0,
     feeCents: Number(row.fee_cents),
     totalCents: Number(row.total_cents),
     status: String(row.status),

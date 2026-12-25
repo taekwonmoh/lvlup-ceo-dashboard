@@ -1,9 +1,15 @@
-/* The next tuition payment on a live profile, and changing its price. The price is the one
-   the morning billing run charges, so a change is confirmed, needs a reason, and is only
-   called saved when POST /v1/admin/billing/schedules/:id/price says so. */
+/* The next tuition payment on a live profile, changing its price, and credits.
+   The price is the one the morning billing run charges, so a change is confirmed, needs a
+   reason, and is only called saved when POST /v1/admin/billing/schedules/:id/price says so.
+   A credit never changes the price. GET and POST /v1/tuition-credits say what each payment
+   comes to with it, and those amounts are shown before anything is added. */
 (function (root) {
   var STOPPED = { cancelled: 'This membership is cancelled, so it is not billed.', hold: 'On hold, so it is not billed until the hold ends.' };
   var edit = null; // { memberId, confirm, cents, reason, keepLater, message, busy }
+
+  var credits = {}; // by member: { state: 'loading' | 'ready' | 'hidden' | 'error', body, message }
+  var add = null; // { memberId, cents, choice, reason, effect, key, message, busy }
+  var cancel = null; // { memberId, id, reason, message, busy }
 
   function typed(id, saved) {
     var node = document.getElementById(id);
@@ -33,7 +39,9 @@
   /** A one-time skip or amount wins over the new price for that one payment. */
   function onceFirst(once) { return !!once && (once.skip || once.amountCents != null); }
 
-  function html(ctx, who, desk) {
+  function html(ctx, who, desk) { return payment(ctx, who, desk) + (desk ? creditsHtml(ctx, who, desk) : ''); }
+
+  function payment(ctx, who, desk) {
     var esc = ctx.esc;
     var head = '<h2>Upcoming payment</h2><div class="card">';
     if (!desk) return head + '<p class="quiet">Loading.</p></div>';
@@ -57,8 +65,10 @@
           '<option value="drop"' + (typed('up-later', mine.keepLater ? 'keep' : 'drop') === 'drop' ? ' selected' : '') + '>Cancel it. The price typed here stays.</option></select></label>' : '') + alert +
         '<div class="profile-actions"><button type="button" class="big primary" data-act="up-next">Next</button><button type="button" class="big" data-act="up-cancel">Cancel</button></div></div>';
     }
+    var due = nextPayment(who, next);
     return head + '<div class="split"><div><div class="meta">' + esc([next.planName, next.nextBillOn ? 'due ' + day(next.nextBillOn) : ''].filter(Boolean).join(' · ')) + '</div><strong>' + esc(ctx.money(next.amountCents)) + '</strong></div>' +
       (next.canChangePrice ? '<button type="button" class="ghost" data-act="up-edit" data-id="' + esc(who.id) + '">Change price</button>' : '') + '</div>' +
+      (due && due.creditCents ? sums(ctx, due) : '') +
       (STOPPED[next.membershipStatus] ? '<p class="note">' + STOPPED[next.membershipStatus] + '</p>' : '') +
       (next.onlyNext ? '<p class="meta">' + esc(onceText(ctx, next.onlyNext, next.nextBillOn)) + '</p>' : '') +
       (next.later ? '<p class="meta">' + esc(laterText(ctx, next)) + '</p>' : '') +
@@ -67,6 +77,208 @@
 
   function gymdesk(next) {
     return next.gymdeskCollects ? '<p class="note">GymDesk still collects the next payment. Change the price in GymDesk too, or the family pays the old one.</p>' : '';
+  }
+
+  // ---- Credits ----------------------------------------------------------------
+
+  /** The next payment on this profile's plan, with any credit on it. */
+  function nextPayment(who, next) {
+    var got = credits[who.id];
+    if (!got || !got.body || !next) return null;
+    return got.body.payments.filter(function (row) { return row.scheduleId === next.scheduleId && !row.waiting; })[0] || null;
+  }
+
+  function line(ctx, label, amount, strong) {
+    var tag = strong ? 'strong' : 'span';
+    return '<div class="split up-sum"><' + tag + '>' + ctx.esc(label) + '</' + tag + '><' + tag + ' class="tabular">' + ctx.esc(amount) + '</' + tag + '></div>';
+  }
+
+  /** Normal price, the credit, and what will be charged. */
+  function sums(ctx, row) {
+    return '<div class="up-sums">' + line(ctx, 'Normal price', ctx.money(row.priceCents)) +
+      (row.oncePriceCents == null ? '' : line(ctx, 'Price this time', ctx.money(row.oncePriceCents))) +
+      line(ctx, 'Credit', '−' + ctx.money(row.creditCents)) +
+      (row.feeCents ? line(ctx, 'Card fee', ctx.money(row.feeCents)) : '') +
+      line(ctx, row.totalCents ? 'Will be charged' : 'Nothing will be charged', ctx.money(row.totalCents), true) + '</div>';
+  }
+
+  function schoolName(ctx, id) { var school = ctx.school ? ctx.school(id) : null; return (school && school.name) || id; }
+
+  function choiceText(ctx, body, row) {
+    var many = body.choices.some(function (other) { return other.locationId !== row.locationId; });
+    var at = many ? ' at ' + schoolName(ctx, row.locationId) : '';
+    if (row.appliesTo === 'student') return body.firstName + '’s next payments' + at + ', until it is used up';
+    if (row.appliesTo === 'family') return 'Any payment for ' + row.names.join(', ') + at + ', until it is used up';
+    var pay = body.payments.filter(function (item) { return item.scheduleId === row.scheduleId && item.dueOn === row.dueOn; })[0] || {};
+    return 'Only the ' + day(row.dueOn) + ' payment' + (pay.planName ? ' (' + pay.planName + ', ' : ' (') + ctx.money(row.mostCents) + (pay.waiting ? ', not paid yet' : '') + ')';
+  }
+
+  var OWNER = { payment: 'Only the ', student: '’s payments', family: 'The whole family’s payments' };
+  var CREDIT_STATUS = { unused: 'Not used yet', partly_used: 'Partly used', used: 'Used', canceled: 'Canceled', expired: 'Expired' };
+  var KIND = { referral_reward: 'Referral reward', promo: 'Promotion', refund_credit: 'Refund', adjustment: 'Adjustment' };
+
+  function ownerText(body, row) {
+    return row.owner === 'payment' ? OWNER.payment + day(row.dueOn) + ' payment' : row.owner === 'student' ? body.firstName + OWNER.student : OWNER.family;
+  }
+
+  function eventText(ctx, event) {
+    var bill = event.billDate ? [event.memberNames, day(event.billDate)].filter(Boolean).join(', ') : '';
+    var what = event.action === 'issued' ? 'Added ' + ctx.money(event.cents) : event.action === 'applied' ? ctx.money(event.cents) + ' used on the ' + bill + ' payment'
+      : event.action === 'returned' ? ctx.money(event.cents) + ' given back from the ' + bill + ' payment' : event.action === 'voided' ? 'Canceled ' + ctx.money(event.cents) : 'Changed by ' + ctx.money(event.cents);
+    return [day(event.on), what, event.by, event.action === 'issued' ? '' : event.note].filter(Boolean).join(' · ');
+  }
+
+  function creditRow(ctx, who, body, row) {
+    var esc = ctx.esc;
+    var mine = cancel && cancel.memberId === who.id && cancel.id === row.id ? cancel : null;
+    var off = mine && mine.busy ? ' disabled' : '';
+    var left = row.remainingCents && row.remainingCents !== row.amountCents ? ctx.money(row.remainingCents) + ' of ' + ctx.money(row.amountCents) + ' left' : CREDIT_STATUS[row.status];
+    return '<div class="card up-credit"><div class="split"><strong>' + esc(ownerText(body, row)) + '</strong><strong class="tabular">' + esc(ctx.money(row.amountCents)) + '</strong></div>' +
+      '<div class="meta">' + esc([left, row.note || KIND[row.kind] || '', row.expiresOn ? 'ends ' + day(row.expiresOn) : ''].filter(Boolean).join(' · ')) + '</div>' +
+      '<details><summary>History</summary>' + row.events.map(function (event) { return '<div class="meta">' + esc(eventText(ctx, event)) + '</div>'; }).join('') + '</details>' +
+      (mine ? '<label>Why cancel ' + esc(ctx.money(row.remainingCents)) + '?<input id="uc-why" maxlength="300" autocomplete="off" value="' + esc(typed('uc-why', mine.reason)) + '"></label>' +
+        (mine.message ? '<p class="note" role="alert">' + esc(mine.message) + '</p>' : '') +
+        '<div class="profile-actions"><button type="button" class="big primary" data-act="uc-cancel-save"' + off + '>' + (mine.busy ? 'Canceling…' : 'Cancel the credit') + '</button><button type="button" class="big" data-act="uc-cancel-close"' + off + '>Keep it</button></div>'
+        : row.canCancel ? '<button type="button" class="textbtn" data-act="uc-cancel" data-id="' + esc(row.id) + '" data-member="' + esc(who.id) + '">Cancel this credit</button>' : '') + '</div>';
+  }
+
+  function addHtml(ctx, body) {
+    var esc = ctx.esc;
+    var off = add.busy ? ' disabled' : '';
+    var alert = add.message ? '<p class="note" role="alert">' + esc(add.message) + '</p>' : '';
+    var gymdesk = body.gymdeskCollects.length ? '<p class="note">GymDesk still collects some payments at ' + esc(body.gymdeskCollects.map(function (id) { return schoolName(ctx, id); }).join(' and ')) + '. A credit added here does not change those. Lower them in GymDesk.</p>' : '';
+    if (add.effect) {
+      var rows = add.effect.lowered;
+      return '<div class="card"><p><strong>Add a ' + esc(ctx.money(add.cents)) + ' credit?</strong></p><p class="meta">' + esc([choiceText(ctx, body, add.choice), add.reason].join(' · ')) + '</p>' +
+        rows.map(function (row) { return '<div class="meta">' + esc([row.memberNames, row.planName, 'due ' + day(row.dueOn)].filter(Boolean).join(' · ')) + '</div>' + sums(ctx, row); }).join('') +
+        (add.effect.laterCents ? '<p class="meta">' + esc(ctx.money(add.effect.laterCents)) + ' stays on the account for payments after that.</p>' : rows.length ? '<p class="meta">Payments after that are back to the normal price.</p>' : '') +
+        '<p class="meta">The normal price does not change. Nothing is charged now.</p>' + gymdesk + alert +
+        '<div class="profile-actions"><button type="button" class="big primary" data-act="uc-save"' + off + '>' + (add.busy ? 'Adding…' : 'Add the credit') + '</button><button type="button" class="big" data-act="uc-back"' + off + '>Back</button></div></div>';
+    }
+    var chosen = typed('uc-choice', String(body.choices.indexOf(add.choice) < 0 ? 0 : body.choices.indexOf(add.choice)));
+    return '<div class="card"><label>Credit, in dollars<input id="uc-amount" inputmode="decimal" autocomplete="off" value="' + esc(typed('uc-amount', add.cents ? (add.cents / 100).toFixed(2) : '')) + '"></label>' +
+      '<label>Use it for<select id="uc-choice">' + body.choices.map(function (row, index) {
+        return '<option value="' + index + '"' + (String(index) === chosen ? ' selected' : '') + '>' + esc(choiceText(ctx, body, row)) + '</option>';
+      }).join('') + '</select></label>' +
+      '<label>Why? Only staff see this.<input id="uc-reason" maxlength="300" autocomplete="off" value="' + esc(typed('uc-reason', add.reason)) + '"></label>' + gymdesk + alert +
+      '<div class="profile-actions"><button type="button" class="big primary" data-act="uc-next"' + off + '>' + (add.busy ? 'Checking…' : 'Next') + '</button><button type="button" class="big" data-act="uc-close"' + off + '>Close</button></div></div>';
+  }
+
+  function creditsHtml(ctx, who, desk) {
+    var got = credits[who.id];
+    if (!got || got.state === 'hidden' || (desk.upcoming && desk.upcoming.noBill === 'unavailable')) return '';
+    var head = '<h3>Tuition credits</h3>';
+    if (got.state === 'error' && !got.body) return head + '<p class="note">' + ctx.esc(got.message) + ' <button type="button" class="textbtn" data-act="uc-reload" data-member="' + ctx.esc(who.id) + '">Try again</button></p>';
+    if (!got.body) return head + '<p class="quiet">Loading credits.</p>';
+    var body = got.body;
+    var open = body.credits.filter(function (row) { return row.canCancel; });
+    var past = body.credits.filter(function (row) { return !row.canCancel; });
+    var adding = add && add.memberId === who.id;
+    return head + (adding ? addHtml(ctx, body) : (body.credits.length ? '' : '<p class="quiet">No credits. A credit takes money off a tuition payment and leaves the price alone.</p>') +
+        (body.choices.length ? '<button type="button" class="big" data-act="uc-add" data-member="' + ctx.esc(who.id) + '">Add a credit</button>' : '')) +
+      open.map(function (row) { return creditRow(ctx, who, body, row); }).join('') +
+      (past.length ? '<details class="up-past"><summary>Used and canceled credits (' + past.length + ')</summary>' + past.map(function (row) { return creditRow(ctx, who, body, row); }).join('') + '</details>' : '');
+  }
+
+  /** Read again each time the profile is. A login without billing access gets no credits section. */
+  function load(ctx, memberId) {
+    var before = credits[memberId];
+    var mine = credits[memberId] = { state: 'loading', body: before ? before.body : null, message: '' };
+    return ctx.api('/v1/tuition-credits?memberId=' + encodeURIComponent(memberId)).then(function (res) {
+      if (credits[memberId] !== mine) return;
+      if (res && res.ok && res.body && Array.isArray(res.body.payments)) keep(memberId, res.body);
+      else if (res && res.status === 403) credits[memberId] = { state: 'hidden', body: null, message: '' };
+      else credits[memberId] = { state: 'error', body: mine.body, message: 'The credits did not load.' };
+      ctx.render();
+    });
+  }
+
+  function keep(memberId, body) {
+    // The choices are new objects, so the one being looked at is found again.
+    if (add && add.memberId === memberId && add.choice) add.choice = sameChoice(body, add.choice) || null;
+    if (add && add.memberId === memberId && add.effect && !add.choice) add.effect = null;
+    credits[memberId] = { state: 'ready', body: body, message: '' };
+  }
+
+  function sameChoice(body, want) {
+    return body.choices.filter(function (row) {
+      return row.appliesTo === want.appliesTo && row.locationId === want.locationId && row.scheduleId === want.scheduleId && row.dueOn === want.dueOn;
+    })[0];
+  }
+
+  function refusal(res) { return (res && res.body && res.body.error && res.body.error.message) || 'No answer came back. Open the profile again to see what was saved.'; }
+
+  function sendCredit(ctx, confirm) {
+    var mine = add;
+    var choice = mine.choice;
+    mine.busy = true;
+    mine.message = '';
+    ctx.render();
+    var body = { memberId: mine.memberId, appliesTo: choice.appliesTo, locationId: choice.locationId, scheduleId: choice.scheduleId, dueOn: choice.dueOn, amountCents: mine.cents, reason: mine.reason };
+    if (confirm) {
+      body.confirm = true;
+      body.requestKey = mine.key;
+      body.expectedCents = mine.effect.lowered.length ? mine.effect.lowered[0].totalCents : null;
+    }
+    ctx.api('/v1/tuition-credits', { method: 'POST', body: body }).then(function (res) {
+      mine.busy = false;
+      var ok = res && res.ok && res.body;
+      if (ok && confirm && res.body.added) {
+        if (add === mine) add = null;
+        keep(mine.memberId, res.body);
+        ctx.toast('ok', 'The credit is added. Nothing was charged.');
+      } else if (ok && !confirm) {
+        mine.effect = res.body;
+      } else {
+        mine.message = refusal(res);
+        // The amounts are out of date. The same key is kept, so trying again cannot add it twice.
+        if (res && res.status === 409) { mine.effect = null; load(ctx, mine.memberId); }
+      }
+      ctx.render();
+    });
+  }
+
+  function sendCancel(ctx) {
+    var mine = cancel;
+    mine.busy = true;
+    mine.message = '';
+    ctx.render();
+    ctx.api('/v1/tuition-credits/' + encodeURIComponent(mine.id) + '/cancel', { method: 'POST', body: { reason: mine.reason } }).then(function (res) {
+      mine.busy = false;
+      if (res && res.ok) {
+        if (cancel === mine) cancel = null;
+        ctx.toast('ok', 'The credit is canceled.');
+      } else mine.message = refusal(res);
+      load(ctx, mine.memberId);
+      ctx.render();
+    });
+  }
+
+  function handleCredit(act, el, ctx) {
+    var id = el.getAttribute('data-member');
+    if ((add && add.busy) || (cancel && cancel.busy)) return;
+    if (act === 'uc-reload') { load(ctx, id); }
+    else if (act === 'uc-add') { cancel = null; add = { memberId: id, cents: 0, choice: null, reason: '', effect: null, key: '', message: '', busy: false }; }
+    else if (act === 'uc-close') add = null;
+    else if (act === 'uc-back' && add) { add.effect = null; add.message = ''; }
+    else if (act === 'uc-next' && add) {
+      var body = credits[add.memberId].body;
+      var cents = centsOf(typed('uc-amount', ''));
+      add.reason = String(typed('uc-reason', '')).trim();
+      add.choice = body.choices[Number(typed('uc-choice', '0'))] || body.choices[0];
+      add.cents = cents || 0;
+      add.message = !cents ? 'Enter the credit in dollars and cents.' : !add.reason ? 'Say why.' : '';
+      add.key = add.key || root.crypto.randomUUID();
+      if (!add.message) return sendCredit(ctx, false);
+    } else if (act === 'uc-save' && add && add.effect) return sendCredit(ctx, true);
+    else if (act === 'uc-cancel') cancel = { memberId: id, id: el.getAttribute('data-id'), reason: '', message: '', busy: false };
+    else if (act === 'uc-cancel-close') cancel = null;
+    else if (act === 'uc-cancel-save' && cancel) {
+      cancel.reason = String(typed('uc-why', '')).trim();
+      if (cancel.reason) return sendCancel(ctx);
+      cancel.message = 'Say why.';
+    }
+    ctx.render();
   }
 
   function save(ctx, next) {
@@ -97,6 +309,7 @@
 
   /** `desk` is the profile that is open now. */
   function handle(act, el, ctx, desk) {
+    if (act.slice(0, 3) === 'uc-') { handleCredit(act, el, ctx); return true; }
     if (act.slice(0, 3) !== 'up-') return false;
     var next = desk && desk.upcoming;
     if ((edit && edit.busy) || !next || !next.canChangePrice) return true;
@@ -117,5 +330,5 @@
     return true;
   }
 
-  root.CrmUpcomingPayment = { html: html, handle: handle };
+  root.CrmUpcomingPayment = { html: html, handle: handle, load: load };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

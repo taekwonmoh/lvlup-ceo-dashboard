@@ -138,9 +138,15 @@ export async function crmDraftsTuition(db: Queryable, env: VaultEnv, schoolId: s
 /**
  * The next tuition payment the morning run will take from this family at this school, and
  * the method it will use. It asks the run's own plan, so holds, skipped or moved payments,
- * one-time prices, and payments already made count. Null when nothing is sure to be charged.
+ * one-time prices, credits, and payments already made count. Null when nothing is sure to be charged.
  */
-export async function nextDraft(db: Queryable, familyId: string, schoolId: string): Promise<{ profileId: string; nextOn: string; amountCents: number } | null> {
+export async function nextDraft(db: Queryable, familyId: string, schoolId: string): Promise<{
+  profileId: string; nextOn: string; amountCents: number;
+  /** Credit already taken off amountCents. */
+  creditCents?: number;
+  /** A payment before that one which a credit covers whole, so nothing is charged for it. */
+  coveredOn?: string;
+} | null> {
   const schedules = (await db.query(
     `select s.id::text as id, coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on)::text as due_on
        from imported_billing_schedules s join memberships ms on ms.id = s.membership_id
@@ -151,11 +157,19 @@ export async function nextDraft(db: Queryable, familyId: string, schoolId: strin
   if (!schedules.length) return null;
   const run = nextRun(new Date()).on;
   let on = [run, String(schedules[0].due_on)].sort()[1];
+  let coveredOn: string | undefined;
   // One look per day on which something could be charged. A skipped payment leads to the one after it.
   for (let look = 0; look < 12; look += 1) {
     const { lines } = await planBillingRun(db, { on, locationIds: [schoolId], scheduleIds: schedules.map(row => String(row.id)) });
     const charged = lines.filter(line => line.kind === 'due' && line.action === 'charge' && !line.blockedBy && line.method);
-    if (charged.length) return { profileId: charged[0].method!.profileId, nextOn: on, amountCents: charged.reduce((sum, line) => sum + line.totalCents, 0) };
+    if (charged.length) {
+      const creditCents = charged.reduce((sum, line) => sum + line.creditCents, 0);
+      return {
+        profileId: charged[0].method!.profileId, nextOn: on, amountCents: charged.reduce((sum, line) => sum + line.totalCents, 0),
+        ...(creditCents ? { creditCents } : {}), ...(coveredOn ? { coveredOn } : {}),
+      };
+    }
+    if (lines.some(line => line.reason === 'account_credit')) coveredOn ??= on;
     const later = [...lines.flatMap(line => [line.until, line.moveTo]), ...schedules.map(row => String(row.due_on))].filter((day): day is string => !!day && day > on).sort()[0];
     if (!later) return null;
     on = later;

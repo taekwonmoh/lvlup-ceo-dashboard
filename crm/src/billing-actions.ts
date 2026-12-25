@@ -18,7 +18,7 @@
 import { assertFinance, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { addDays } from './billing.ts';
-import { paymentsUsed, planFamily } from './billing-family.ts';
+import { paidCents, paymentsUsed, planFamily, withCredit } from './billing-family.ts';
 import { answerBill, closeBill } from './billing-items.ts';
 import { liveGatesOpen, nextRun } from './billing-next-run.ts';
 import {
@@ -34,12 +34,13 @@ import { CAN_APPROVE, lineView, REASON_TEXT, reasonText } from './billing-words.
 import { closeRescueForBill } from './card-rescue.ts';
 import { findCardPayload } from './card-guard.ts';
 import {
-  Changed, chargeLine, closeStaleClaims, finishCharged, finishRun, lockDue, saveItem, saveLedger, startRun,
+  Changed, chargeLine, closeStaleClaims, finishCharged, finishRun, lockDue, saveItem, saveLedger, startRun, useCredit,
   type DailyRunDeps, type RecurringBillingEnv,
 } from './daily-recurring-billing.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
+import { returnCredits } from './tuition-credits.ts';
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -79,6 +80,9 @@ async function preview(pool: SqlPool, env: RecurringBillingEnv, actor: Actor, se
     totals: {
       chargeCount: charges.length,
       tuitionCents: sum(line => line.tuitionCents),
+      /** Taken off by credits, on these charges and on bills a credit covers whole. */
+      creditCents: sum(line => line.creditCents) + lines.filter(line => line.reason === 'account_credit').reduce((total, line) => total + line.creditCents, 0),
+      coveredCount: lines.filter(line => line.reason === 'account_credit').length,
       feeCents: sum(line => line.feeCents),
       totalCents: sum(line => line.totalCents),
       /** Of those, what the switches allow today. */
@@ -120,7 +124,7 @@ const chargeMessage: Record<string, string> = {
   unconfirmed: 'No clear answer came back. Look it up in Authorize.net before trying again.',
   error: 'The charge could not be sent. Nothing was charged.',
   skipped: 'Somebody else is already working on this bill. Nothing was charged here.',
-  leftover: 'The price changed since you looked. Nothing was charged.',
+  leftover: 'The price or a credit changed since you looked. Nothing was charged.',
 };
 
 /** Charge one bill a person approved. The whole family is planned again first, so its rules still hold. */
@@ -136,6 +140,7 @@ async function chargeNow(pool: SqlPool, env: RecurringBillingEnv, deps: DailyRun
   const line = plan.lines.find(row => (input.itemId ? row.itemId === input.itemId : row.kind === 'due' && row.scheduleId === input.scheduleId && row.dueOn === input.dueOn && (row.action === 'charge' || CAN_APPROVE.has(row.reason || ''))));
   if (!line) throw new CrmError(409, 'not_chargeable', 'This bill cannot be charged now. Nothing was charged.');
   if (line.blockedBy) throw new CrmError(409, line.blockedBy, `${REASON_TEXT[line.blockedBy]} Nothing was charged.`);
+  if (line.reason === 'account_credit') throw new CrmError(409, 'covered_by_credit', 'A credit covers this whole bill, so there is nothing to charge. The next morning run closes it.');
   if (line.action === 'settle') throw new CrmError(409, 'already_paid', 'A payment for this bill was already found. Nothing was charged.');
   if (line.action !== 'charge' && !CAN_APPROVE.has(line.reason || '')) throw new CrmError(409, 'not_chargeable', `${reasonText(line.reason)} Nothing was charged.`);
   if (!line.method) throw new CrmError(409, 'no_saved_method', 'This family has no saved payment method that works here. Nothing was charged.');
@@ -146,7 +151,7 @@ async function chargeNow(pool: SqlPool, env: RecurringBillingEnv, deps: DailyRun
   const result = await chargeLine({ pool, env, deps, runId, on, now, config }, { ...line, action: 'charge', reason: null });
   await finishRun(pool, runId, [result], []);
   await audit(pool, actor, 'bill_charged_by_staff', { type: 'billing_schedule', id: line.scheduleId, locationId: line.locationId }, {
-    dueOn: line.dueOn, totalCents: line.totalCents, why: line.reason, status: result.status,
+    dueOn: line.dueOn, totalCents: line.totalCents, creditCents: line.creditCents || undefined, why: line.reason, status: result.status,
   });
   return {
     status: result.status, transactionId: result.transactionId, retryOn: result.retryOn, totalCents: result.totalCents,
@@ -180,7 +185,7 @@ async function resolveItem(pool: SqlPool, env: RecurringBillingEnv, deps: DailyR
     const line = {
       scheduleId: item.scheduleId, membershipId: item.membershipId, familyId: item.familyId, memberId: item.memberId, planName: item.planName,
       locationId: item.locationId, merchantLocationId: merchantAccountId(item.locationId, null), dueOn: item.dueOn,
-      tuitionCents: item.tuitionCents, feeCents: item.feeCents, totalCents: item.totalCents, invoiceNumber: recurringInvoiceNumber(item.scheduleId, item.dueOn),
+      tuitionCents: item.tuitionCents, creditCents: item.creditCents, feeCents: item.feeCents, totalCents: item.totalCents, invoiceNumber: recurringInvoiceNumber(item.scheduleId, item.dueOn),
       method: {
         profileId: String(row.payment_profile_id || ''), customerProfileId: String(card?.customer_profile_id || ''), paymentProfileId: String(card?.payment_profile_id || ''),
         type: card?.method_type === 'bank' ? 'bank' : 'card', label: item.methodLabel, brand: card?.brand ?? null, last4: card?.last4 ?? null, expires: null, isDefault: false,
@@ -203,6 +208,9 @@ async function resolveItem(pool: SqlPool, env: RecurringBillingEnv, deps: DailyR
     await withTx(pool, async client => {
       const closed = await closeBill(client, { itemId: item.id, status: action === 'waive' ? 'waived' : 'settled', by: String(actor.email || ''), note, settledWith });
       if (!closed) throw new CrmError(409, 'already_closed', 'This bill is already closed.');
+      // Nobody owes it, so nobody's credit pays for it. A payment for the whole price does not need the credit either.
+      const back = action === 'waive' ? item.creditCents : Math.min(item.creditCents, Math.max(0, paidCents(settledWith) - item.tuitionCents));
+      if (back) await returnCredits(client, item, { cents: back, by: String(actor.email || ''), note });
       await closeRescueForBill(client, { itemId: item.id, locationId: item.locationId, invoiceNumber: recurringInvoiceNumber(item.scheduleId, item.dueOn) }, note);
     });
   } else {
@@ -279,13 +287,17 @@ async function decideSchedule(pool: SqlPool, env: RecurringBillingEnv, deps: Dai
   const status = action === 'waive' ? 'waived' : 'settled';
   const settledWith = action === 'waive' ? [] : paymentsUsed(line, body.payment);
   const runId = await startRun(pool, { on: today, mode: 'live', triggeredBy: 'manual', actorEmail: actor.email, locationIds: [locationId] });
+  // Not owed: no credit is used. Paid: the credit covers only what the payment did not.
+  const creditCents = action === 'waive' ? 0 : line.creditCents - Math.min(line.creditCents, Math.max(0, paidCents(settledWith) - line.tuitionCents));
+  const closing = withCredit(line, creditCents);
   await withTx(pool, async client => {
     await lockDue(client, line);
-    const itemId = await saveItem(client, { runId }, { ...line, settledWith }, { status, needsStaff: false });
+    const itemId = await saveItem(client, { runId }, { ...closing, settledWith }, { status, needsStaff: false });
+    await useCredit(client, closing, { on: today, by: actor.email });
     await client.query(`update recurring_billing_items set resolved_by = $2, resolved_at = now(), resolution_note = $3 where id = $1`, [itemId, actor.email, note]);
-    await saveLedger(client, line, { status, amountCents: line.tuitionCents });
+    await saveLedger(client, line, { status, amountCents: closing.tuitionCents });
     await setBillDate(client, { scheduleId: schedule.id, to: line.nextOn!, billedThrough: line.dueOn });
-    await audit(client, actor, `bill_${action}`, entity, { dueOn: line.dueOn, tuitionCents: line.tuitionCents, note });
+    await audit(client, actor, `bill_${action}`, entity, { dueOn: line.dueOn, tuitionCents: closing.tuitionCents, creditCents: creditCents || undefined, note });
   });
   await finishRun(pool, runId, [], []);
   return { status, nextBillOn: line.nextOn };

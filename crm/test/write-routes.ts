@@ -41,6 +41,8 @@ export const WRITES: WriteRoute[] = [
   ['owner', 'POST', `/v1/admin/billing/items/${ID}/resolve`, {}],
   ['owner', 'POST', `/v1/admin/billing/schedules/${ID}/decide`, {}],
   ['manager', 'POST', `/v1/admin/billing/schedules/${ID}/price`, {}],
+  ['desk', 'POST', '/v1/tuition-credits', {}],
+  ['desk', 'POST', `/v1/tuition-credits/${ID}/cancel`, {}],
   ['desk', 'POST', '/v1/payment-methods', school],
   ['desk', 'PATCH', `/v1/payment-methods/${ID}`, school],
   ['desk', 'POST', `/v1/payment-methods/${ID}/default`, school],

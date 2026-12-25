@@ -39,6 +39,7 @@ export const REASON_TEXT: Record<PlanReason | SchoolBlock, string> = {
   card_expired: 'The saved card has expired.',
   gymdesk_payment: 'GymDesk already collected this.',
   crm_payment: 'Already paid here.',
+  account_credit: 'Covered by a credit. Nothing is charged.',
   school_billing_off: 'Monthly tuition is turned off for this school.',
   school_paused: 'All card and bank payments are paused for this school.',
   school_environment_mismatch: 'This school\'s card account is not ready for real charges.',
@@ -59,6 +60,7 @@ const RUN_TEXT: Record<string, string> = {
   out_of_time: 'The run ran out of time. The rest wait for the next run.',
   turned_off: 'Automatic billing was turned off during this run, so the rest were not charged.',
   school_turned_off: 'A school was turned off during this run, so the rest of its bills were not charged.',
+  credit_changed: 'A credit was added, used, or canceled while the run was working on this bill. The next run looks at it again.',
   price_changed: 'The price changed while the run was working on this bill. The next run looks at it again.',
   method_changed: 'The family changed their payment method while the run was working. The next run uses the new one.',
   plan_failed: 'One family could not be read, so its bills wait for the next run.',
@@ -71,17 +73,17 @@ export const CAN_APPROVE = new Set<string>([
   'gymdesk_unclear', 'other_school_payment', 'declined', 'charge_error', 'answered_not_charged', 'retry_later', 'over_day_cap',
 ]);
 
-export type ChargeOffer = { totalCents: number; tuitionCents: number; feeCents: number; methodLabel: string };
+export type ChargeOffer = { totalCents: number; tuitionCents: number; creditCents: number; feeCents: number; methodLabel: string };
 
 /** What a person would charge by saying yes to this bill now. Null when it cannot be charged. */
 export function chargeOffer(line: PlanLine | undefined): ChargeOffer | null {
   if (!line || line.blockedBy || !line.method || (line.action !== 'charge' && !CAN_APPROVE.has(line.reason || ''))) return null;
-  return { totalCents: line.totalCents, tuitionCents: line.tuitionCents, feeCents: line.feeCents, methodLabel: line.method.label };
+  return { totalCents: line.totalCents, tuitionCents: line.tuitionCents, creditCents: line.creditCents, feeCents: line.feeCents, methodLabel: line.method.label };
 }
 
-/** A bill as the screen gets it. No card network ids. */
+/** A bill as the screen gets it. No card network ids, and not which credits pay it. */
 export function lineView(line: PlanLine) {
-  const { method, ...rest } = line;
+  const { method, creditUses: _uses, creditsSeen: _seen, memberIds: _members, graceDays: _grace, ...rest } = line;
   return {
     ...rest,
     method: method ? { label: method.label, type: method.type, expires: method.expires, isDefault: method.isDefault } : null,

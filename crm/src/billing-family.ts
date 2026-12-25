@@ -23,14 +23,14 @@ export async function planFamily(db: Queryable, input: { scheduleId: string; on:
 /**
  * The payments used up by a bill somebody marks paid, so none of them pays a second bill.
  * `pick` is one of the bill's open payments, as "source:ref". Null means none of them, and
- * leaving it out uses the open ones in date order, up to the price of the bill.
+ * leaving it out uses the open ones in date order, up to the price of the bill before any credit.
  */
 export function paymentsUsed(line: PlanLine | undefined, pick?: unknown): SettledPart[] {
   if (pick === null || (!line && pick === undefined)) return [];
   if (line?.action === 'settle' && pick === undefined) return line.settledWith;
   const open = pick === undefined ? line!.openPayments : (line?.openPayments || []).filter(payment => `${payment.source}:${payment.ref}` === pick);
   if (pick !== undefined && !open.length) throw new CrmError(400, 'bad_payment', 'That payment is not one this family has left to use for this bill.');
-  let need = line!.tuitionCents;
+  let need = line!.tuitionCents + line!.creditCents;
   const parts: SettledPart[] = [];
   for (const { source, ref, cents } of open) {
     const take = Math.min(need, cents);
@@ -38,4 +38,18 @@ export function paymentsUsed(line: PlanLine | undefined, pick?: unknown): Settle
     need -= take;
   }
   return parts;
+}
+
+export const paidCents = (parts: SettledPart[]): number => parts.reduce((sum, part) => sum + part.cents, 0);
+
+/** The same bill using only this much of its credit. */
+export function withCredit(line: PlanLine, creditCents: number): PlanLine {
+  let left = creditCents;
+  const creditUses = line.creditUses.flatMap(use => {
+    const cents = Math.min(left, use.cents);
+    left -= cents;
+    return cents > 0 ? [{ ...use, cents }] : [];
+  });
+  const tuitionCents = line.tuitionCents + line.creditCents - creditCents;
+  return { ...line, creditCents, creditUses, tuitionCents, feeCents: 0, totalCents: tuitionCents };
 }

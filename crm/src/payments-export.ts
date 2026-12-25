@@ -1,16 +1,18 @@
 /**
  * Every payment in a date range as one CSV for the accountant: GymDesk payments and the
  * CRM's own ledger, one row per item, with price, sales tax, and card fee in their own
- * columns. A payment that is in both is listed once. Read-only.
+ * columns. A payment that is in both is listed once. A credit used on tuition is its own row:
+ * no money moved, so its price and total are 0 and the credit is in the last column. Read-only.
  */
 import { asDay } from './dates.ts';
 import { toCsv } from './financials.ts';
 import { importedInLedgerSql, importedPriceSql } from './payments-ledger.ts';
 import type { SqlPool } from './query.ts';
 import { locationLabel } from './tax.ts';
+import { CREDITS_USED } from './tuition-credits.ts';
 
 const HEADER = [
-  'Date', 'School', 'Type', 'Category', 'Item', 'Price', 'Sales tax', 'Card fee', 'Total', 'Paid with', 'Invoice', 'Transaction', 'From',
+  'Date', 'School', 'Type', 'Category', 'Item', 'Price', 'Sales tax', 'Card fee', 'Total', 'Paid with', 'Invoice', 'Transaction', 'From', 'Credit',
 ];
 
 /** A spreadsheet runs a cell that starts with one of these. Item names are typed by people. */
@@ -27,16 +29,19 @@ export async function paymentsCsv(pool: SqlPool, input: { from: string; to: stri
        select ip.paid_on, ip.location_id, 'payment' as type, coalesce(ip.kind, '') as kind, '' as item,
               ${importedPriceSql('ip')} as amount_cents, ip.tax_cents, coalesce(ip.fee_cents, 0) as fee_cents,
               coalesce(ip.method_label, '') as method, '' as invoice, coalesce(ip.gateway_txn_ref, '') as txn, 'GymDesk' as source,
-              ip.id::text as ref, 1 as line_no
+              ip.id::text as ref, 1 as line_no, 0 as credit_cents
          from imported_payments ip
         where lower(coalesce(ip.status, '')) = 'paid' and not ${importedInLedgerSql('ip')}
        union all
        select mp.paid_on, mp.location_id, mp.entry_type, mp.kind, coalesce(mp.description, ''),
               mp.amount_cents, case when mp.needs_details then null else mp.tax_cents end, mp.fee_cents,
               mp.method_label, coalesce(mp.invoice_number, ''), coalesce(mp.gateway_trans_id, ''), 'CRM',
-              mp.payment_ref::text, mp.line_no
+              mp.payment_ref::text, mp.line_no, 0
          from manual_payments mp
         where mp.status = 'paid'
+       union all
+       select c.used_on, c.location_id, 'credit', c.kind, c.description, 0, 0, 0, '', '', '', 'CRM', c.id::text, 1, c.credit_cents
+         from (${CREDITS_USED}) c
      ) p
      where p.paid_on >= $1::date and p.paid_on <= $2::date and p.location_id = any($3::text[])
      order by p.paid_on, p.location_id, p.ref, p.line_no`,
@@ -56,5 +61,6 @@ export async function paymentsCsv(pool: SqlPool, input: { from: string; to: stri
     plain(row.invoice),
     plain(row.txn),
     String(row.source),
+    Number(row.credit_cents) ? dollars(row.credit_cents) : '',
   ]));
 }

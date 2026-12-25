@@ -3756,6 +3756,7 @@
         if (known && named) { known.first = named.firstName; known.last = named.lastName; }
       }
       if (res.body.upcoming && res.body.upcoming.amountCents) who.planCents = res.body.upcoming.amountCents;
+      if (window.CrmUpcomingPayment) window.CrmUpcomingPayment.load(moneyCtx(), who.id);
       ui.holdScroll = true;
       render();
     });

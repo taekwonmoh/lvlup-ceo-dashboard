@@ -36,6 +36,7 @@ import { applyPaymentFollowUp, followUpDepsFromEnv, type FollowUpDeps, type Foll
 import { recordGatewayPayment, recurringClaimKey } from './payments-ledger.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { receiptEmailsOn } from './sale-receipt.ts';
+import { creditedDescription, creditedItems, newCredit, settleCredits } from './tuition-credits.ts';
 
 export { liveGatesOpen } from './billing-next-run.ts';
 export {
@@ -70,7 +71,10 @@ export type RunLine = {
   memberId: string | null;
   locationId: string;
   dueOn: string;
+  /** Collected before the card fee, after any credit. */
   tuitionCents: number;
+  /** Credit taken off the price. Missing on runs saved before credits. */
+  creditCents?: number;
   feeCents: number;
   totalCents: number;
   attempt: number;
@@ -139,7 +143,7 @@ export type RunContext = {
 function runLine(line: PlanLine, status: LineStatus, extra: Partial<RunLine> = {}): RunLine {
   return {
     scheduleId: line.scheduleId, membershipId: line.membershipId, familyId: line.familyId, memberId: line.memberId, locationId: line.locationId,
-    dueOn: line.dueOn, tuitionCents: line.tuitionCents, feeCents: line.feeCents, totalCents: line.totalCents, attempt: line.attempt,
+    dueOn: line.dueOn, tuitionCents: line.tuitionCents, creditCents: line.creditCents, feeCents: line.feeCents, totalCents: line.totalCents, attempt: line.attempt,
     itemId: line.itemId, invoiceNumber: line.invoiceNumber, status, reason: line.reason, nextOn: line.moveTo, until: line.until,
     retryOn: line.retryOn, transactionId: null, ...extra,
   };
@@ -156,7 +160,7 @@ function plannedStatus(line: PlanLine): LineStatus {
 
 /** Somebody else changed or claimed this bill since the plan was made. */
 export class Changed extends Error {
-  readonly reason: 'already_handled' | 'price_changed' | 'method_changed';
+  readonly reason: 'already_handled' | 'price_changed' | 'method_changed' | 'credit_changed';
   constructor(reason: Changed['reason'] = 'already_handled') {
     super(reason);
     this.reason = reason;
@@ -179,7 +183,13 @@ export async function lockDue(client: Sql, line: PlanLine): Promise<void> {
   if (amountCents !== line.priceCents) throw new Changed('price_changed');
 }
 
-/** A price or payment method that changed under the run is looked at again next time. Anything else was dealt with elsewhere. */
+/** Use the credit the plan took off this bill, or stop when it is not there any more. */
+export async function useCredit(client: Sql, line: PlanLine, input: { on: string; by?: string }): Promise<void> {
+  if (!line.creditCents && !line.creditUses.length && line.kind === 'due') return;
+  if (!(await settleCredits(client, line, { on: input.on, by: input.by || 'billing run' }))) throw new Changed('credit_changed');
+}
+
+/** A price, credit, or payment method that changed under the run is looked at again next time. Anything else was dealt with elsewhere. */
 const changedLine = (line: PlanLine, { reason }: Changed): RunLine => runLine(line, reason === 'already_handled' ? 'skipped' : 'leftover', { reason });
 
 /** Save the answer for a bill that is not charged here. */
@@ -187,16 +197,19 @@ export async function saveItem(client: Sql, ctx: Pick<RunContext, 'runId'>, line
   const saved = (await client.query(
     `insert into recurring_billing_items
        (run_id, schedule_id, bill_date, location_id, membership_id, amount_cents, fee_cents, total_cents, rate_source, status, live_claim,
-        needs_staff, reason, settled_with)
-     values ($1, $2, $3::date, $4, $5, $6, 0, $6, $7, $8, false, $9, $10, $11::jsonb)
+        needs_staff, reason, settled_with, credit_cents)
+     values ($1, $2, $3::date, $4, $5, $6, 0, $6, $7, $8, false, $9, $10, $11::jsonb, $12)
      on conflict (schedule_id, bill_date) do update
-        set run_id = excluded.run_id, status = excluded.status, live_claim = false, needs_staff = excluded.needs_staff, retry_on = null,
+        set amount_cents = case when recurring_billing_items.credit_cents <> excluded.credit_cents then excluded.amount_cents else recurring_billing_items.amount_cents end,
+            fee_cents = case when recurring_billing_items.credit_cents <> excluded.credit_cents then 0 else recurring_billing_items.fee_cents end,
+            total_cents = case when recurring_billing_items.credit_cents <> excluded.credit_cents then excluded.total_cents else recurring_billing_items.total_cents end,
+            credit_cents = excluded.credit_cents, run_id = excluded.run_id, status = excluded.status, live_claim = false, needs_staff = excluded.needs_staff, retry_on = null,
             reason = excluded.reason, settled_with = excluded.settled_with, updated_at = now()
       where recurring_billing_items.status not in ('charged', 'settled', 'waived')
         and not (recurring_billing_items.live_claim and recurring_billing_items.status in ('planned', 'unconfirmed'))
      returning id::text as id`,
     [ctx.runId, line.scheduleId, line.dueOn, line.locationId, line.membershipId, line.tuitionCents, line.rateSource, item.status,
-      item.needsStaff, line.reason, JSON.stringify(line.settledWith)],
+      item.needsStaff, line.reason, JSON.stringify(line.settledWith), line.creditCents],
   )).rows[0];
   if (!saved) throw new Changed();
   return String(saved.id);
@@ -206,7 +219,16 @@ export async function saveLedger(client: Sql, line: { membershipId: string | nul
   status: 'pending' | 'failed' | 'charged' | 'settled' | 'waived'; amountCents: number; feeCents?: number; needsStaff?: boolean; retryOn?: string | null;
   reason?: string | null; firstFailedOn?: string | null; transactionId?: string | null; code?: string | null; retries?: number;
 }): Promise<void> {
-  if (!line.membershipId || !(row.amountCents > 0)) return;
+  if (!line.membershipId) return;
+  if (!(row.amountCents > 0)) {
+    // A credit covered all that was left. An earlier try has a row here, and it is not owed any more.
+    if (row.status === 'settled' || row.status === 'waived') {
+      await client.query(
+        `update billing_charge_ledger set status = $3, needs_staff = false, retry_on = null, updated_at = now()
+          where membership_id = $1 and period_on = $2::date and status in ('failed', 'pending')`, [line.membershipId, line.dueOn, row.status]);
+    }
+    return;
+  }
   const saved = await client.query(
     `insert into billing_charge_ledger
        (membership_id, location_id, period_on, invoice_number, amount_cents, fee_cents, status, needs_staff, retry_on, failure_reason,
@@ -228,14 +250,15 @@ export async function saveLedger(client: Sql, line: { membershipId: string | nul
   if (!saved.rowCount) throw new Changed();
 }
 
-/** Another payment covered this bill. */
+/** Another payment, or a credit, covered this bill. */
 async function settleLine(ctx: RunContext, line: PlanLine): Promise<RunLine> {
   const itemId = await withTx(ctx.pool, async client => {
     if (line.kind === 'due') await lockDue(client, line);
     const id = await saveItem(client, ctx, line, { status: 'settled', needsStaff: false });
+    await useCredit(client, line, ctx);
     await saveLedger(client, line, { status: 'settled', amountCents: line.tuitionCents });
     if (line.kind === 'due' && line.moveTo) await setBillDate(client, { scheduleId: line.scheduleId, to: line.moveTo, billedThrough: line.dueOn });
-    await closeRescueForBill(client, { itemId: id, locationId: line.locationId, invoiceNumber: line.invoiceNumber }, 'Paid another way.');
+    await closeRescueForBill(client, { itemId: id, locationId: line.locationId, invoiceNumber: line.invoiceNumber }, line.reason === 'account_credit' ? 'Covered by a credit.' : 'Paid another way.');
     return id;
   });
   return runLine(line, 'settled', { itemId });
@@ -253,6 +276,7 @@ async function saveDecision(ctx: RunContext, line: PlanLine): Promise<RunLine> {
   const itemId = await withTx(ctx.pool, async client => {
     await lockDue(client, line);
     const id = await saveItem(client, ctx, line, { status: 'skipped', needsStaff: true });
+    await useCredit(client, line, ctx);
     // GymDesk's month may be paid there, so it is not called owed here.
     if (line.reason !== 'before_start') {
       await saveLedger(client, line, { status: 'failed', amountCents: line.tuitionCents, needsStaff: true, reason: line.reason, firstFailedOn: ctx.on });
@@ -280,28 +304,29 @@ type Claim = { itemId: string; attempt: number; firstFailedOn: string | null };
 /** Take the bill before the card is charged. Changed when it was already taken, or is not what the plan saw. */
 async function claimLine(ctx: RunContext, line: PlanLine): Promise<Claim | Changed> {
   const method = line.method!;
-  const values = [ctx.runId, line.tuitionCents, line.feeCents, line.totalCents, ctx.now.toISOString(), method.profileId, method.label];
+  const values = [ctx.runId, line.tuitionCents, line.feeCents, line.totalCents, ctx.now.toISOString(), method.profileId, method.label, line.creditCents];
   try {
     return await withTx(ctx.pool, async client => {
       if (line.kind === 'due') await lockDue(client, line);
       if (!(await methodStillChosen(client, line))) throw new Changed('method_changed');
+      if (await newCredit(client, line, ctx.on)) throw new Changed('credit_changed');
       const row = (line.itemId
         ? await client.query(
           `update recurring_billing_items
-              set run_id = $1, amount_cents = $2, fee_cents = $3, total_cents = $4, attempted_at = $5, payment_profile_id = $6, method_label = $7,
+              set run_id = $1, amount_cents = $2, fee_cents = $3, total_cents = $4, attempted_at = $5, payment_profile_id = $6, method_label = $7, credit_cents = $8,
                   status = 'planned', live_claim = true, attempt_count = attempt_count + 1, needs_staff = false, retry_on = null, reason = null, updated_at = now()
-            where id = $8 and status in ('declined', 'error', 'skipped') and attempt_count = $9 and attempt_count < 9
+            where id = $9 and status in ('declined', 'error', 'skipped') and attempt_count = $10 and attempt_count < 9
             returning id::text as id, attempt_count, first_failed_on::text as first_failed_on`,
           [...values, line.itemId, line.attempt - 1],
         )
         : await client.query(
           `insert into recurring_billing_items
-             (run_id, amount_cents, fee_cents, total_cents, attempted_at, payment_profile_id, method_label,
+             (run_id, amount_cents, fee_cents, total_cents, attempted_at, payment_profile_id, method_label, credit_cents,
               schedule_id, bill_date, location_id, membership_id, rate_source, status, live_claim, attempt_count)
-           values ($1, $2, $3, $4, $5, $6, $7, $8, $9::date, $10, $11, $12, 'planned', true, 1)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::date, $11, $12, $13, 'planned', true, 1)
            on conflict (schedule_id, bill_date) do update
               set run_id = excluded.run_id, amount_cents = excluded.amount_cents, fee_cents = excluded.fee_cents, total_cents = excluded.total_cents,
-                  attempted_at = excluded.attempted_at, payment_profile_id = excluded.payment_profile_id, method_label = excluded.method_label,
+                  attempted_at = excluded.attempted_at, payment_profile_id = excluded.payment_profile_id, method_label = excluded.method_label, credit_cents = excluded.credit_cents,
                   rate_source = excluded.rate_source, status = 'planned', live_claim = true, attempt_count = 1, reason = null, updated_at = now()
             where not recurring_billing_items.live_claim and not recurring_billing_items.needs_staff
               and recurring_billing_items.status in ('planned', 'skipped', 'missing_profile', 'error')
@@ -309,6 +334,7 @@ async function claimLine(ctx: RunContext, line: PlanLine): Promise<Claim | Chang
           [...values, line.scheduleId, line.dueOn, line.locationId, line.membershipId, line.rateSource],
         )).rows[0];
       if (!row) throw new Changed();
+      await useCredit(client, line, ctx);
       await saveLedger(client, line, { status: 'pending', amountCents: line.totalCents, feeCents: line.feeCents, retries: line.attempt - 1 });
       if (line.kind === 'due') await setBillDate(client, { scheduleId: line.scheduleId, to: line.moveTo || line.nextOn!, billedThrough: line.dueOn });
       return { itemId: String(row.id), attempt: Number(row.attempt_count), firstFailedOn: asDay(row.first_failed_on) };
@@ -444,7 +470,8 @@ export async function finishCharged(ctx: RunContext, line: PlanLine, claim: { it
     source: 'recurring',
     lines: [{
       category: isGoNinjaAfterschool(line.locationId, line.planName) ? 'gn_after_school' : line.locationId.startsWith('goninja') ? 'gn_classes' : 'tuition',
-      description: line.planName || 'Tuition',
+      // The amount is what was collected. The credit is said, never booked as money.
+      description: creditedDescription(line.planName || 'Tuition', line.creditCents),
       amountCents: line.tuitionCents,
       feeCents: line.feeCents,
     }],
@@ -473,7 +500,7 @@ export async function finishCharged(ctx: RunContext, line: PlanLine, claim: { it
     const sent = await applyPaymentFollowUp(followUp, {
       outcome: 'charged', source: 'recurring', locationId: line.locationId, amountCents: line.totalCents, on: ctx.on, invoiceNumber: line.invoiceNumber,
       transactionId, purpose: line.planName || 'Tuition', cardBrand: line.method?.brand ?? null, last4: line.method?.last4 ?? null,
-      memberId: line.memberId, familyId: line.familyId, email: payer.email, items: [{ description: line.planName || 'Tuition', qty: 1, amountCents: line.tuitionCents }], feeCents: line.feeCents,
+      memberId: line.memberId, familyId: line.familyId, email: payer.email, items: creditedItems(line.planName || 'Tuition', line), feeCents: line.feeCents,
     });
     return sent.receipt?.status ?? null;
   });
