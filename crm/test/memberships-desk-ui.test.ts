@@ -80,7 +80,7 @@ test('stopping a sale takes two taps, an old price goes up for sale on purpose, 
   desk.click('mem-edit', { 'data-id': 'a' });
   desk.click('mem-stop');
   assert.equal(desk.sent.length, 0);
-  assert.match(desk.html(), /The 3 members on it keep it and keep paying\. It is the last one for sale here/);
+  assert.match(desk.html(), /The 3 members on it keep it and keep paying\. You can put it back up for sale later, further down this page\. It is the last one for sale here/);
   desk.click('mem-stop');
   await desk.settle();
   assert.deepEqual(desk.sent[0].body.changes, { offered: false });
@@ -119,4 +119,38 @@ test('the enrollment list has one heading per membership and escapes names', () 
   const html = (desk.context.CrmEnrollLive as any).optionsHtml(PLANS.map(row => ({ ...row, planId: row.id })), 'b');
   assert.deepEqual(html.match(/<optgroup label="[^"]*"/g), ['<optgroup label="Standard &lt;b&gt;"', '<optgroup label="Old Rate"', '<optgroup label="Dusty Rate"']);
   assert.match(html, /<option value="b" selected>Standard &lt;b&gt;, \$1,100\.00 every 6 months, paid up front/);
+});
+
+test('a stopped membership can be put back, one-time items stay off the page, and prices take commas', async () => {
+  const desk = boot({ plans: [PLANS[0], plan('s', 'Stopped One', 'every_4_weeks', 19000, { offered: false, active: false }), plan('t', 'Demo Team', 'prepaid_term', 25000, { offered: false })] });
+  await desk.settle();
+  assert.match(desk.html(), /Stopped \(1\)<\/summary>[\s\S]*Stopped One[\s\S]*Put up for sale/);
+  assert.doesNotMatch(desk.html(), /Demo Team/);
+  desk.click('mem-edit', { 'data-id': 's' });
+  desk.set('priceCents', '1,10');
+  desk.click('mem-save');
+  assert.match(desk.html(), /Price: enter dollars, like 1100 or 1100\.50\./);
+  desk.set('priceCents', '$1,100.00');
+  desk.click('mem-save');
+  await desk.settle();
+  assert.deepEqual(desk.sent[0].body.changes, { priceCents: 110000, offered: true });
+});
+
+test('a saved change shows at once, and the buttons wait for the new list', async () => {
+  let lists = 0;
+  let answer: (reply: Reply) => void = () => {};
+  const body = { locationId: 'waunakee', plans: PLANS.map(row => ({ ...row })), can: { change: true, oldPrices: true } };
+  const desk = boot({ list: (() => (++lists === 1 ? ok(body) : new Promise<Reply>(resolve => { answer = resolve; }))) as any, write: () => ok({ plan: { ...PLANS[0], publicSale: true, version: 'v2' } }) });
+  await desk.settle();
+  desk.click('mem-web', { 'data-id': 'a' });
+  await desk.settle();
+  assert.match(desk.html(), /aria-label="Take Standard &lt;b&gt; off the website"/);
+  desk.click('mem-web', { 'data-id': 'a' });
+  await desk.settle();
+  assert.equal(desk.sent.length, 1, 'a tap before the list is back does nothing');
+  answer(ok(body));
+  await desk.settle();
+  desk.click('mem-web', { 'data-id': 'b' });
+  await desk.settle();
+  assert.equal(desk.sent.length, 2);
 });

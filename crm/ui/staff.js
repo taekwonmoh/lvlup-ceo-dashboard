@@ -2522,6 +2522,14 @@
     resume: 'Freeze ended — billing resumes.',
   };
 
+  function planChangeCtx() {
+    return Object.assign(moneyCtx(), {
+      today: store.today, schoolName: function (id) { return uiLib.school(id).name; },
+      schools: schoolOptions().filter(function (row) { return row.id !== 'all'; }),
+      memberChanged: function (id) { if (ui.drawer === id) loadMemberDesk(findPerson(id)); pullLiveMembers(); },
+    });
+  }
+
   function transferDone(body) {
     if (body.idempotent) return 'They are already on that plan. Nothing was changed.';
     if (body.waiting) return 'Saved. The change happens on ' + mpDate(body.effectiveOn) + '. Until then they are billed as they are now.';
@@ -3890,7 +3898,7 @@
       (ui.memberDeskError && !desk ? '' : memberHistoryHtml(who)) +
       cardUpdateLinkPanel(who) +
       paymentToolsPanel(who) +
-      '<h2>Membership</h2><div class="card"><strong>' + esc(who.plan) + '</strong><p class="meta">To put this student on hold, bring them back, or cancel, use Pipeline.</p><button type="button" class="big" data-act="member-stage" data-stage="' + (status === 'hold' ? 'hold' : status === 'cancelled' ? 'canceled' : 'active') + '">Open Pipeline</button></div>' +
+      '<h2>Membership</h2><div class="card">' + (ui.memberDeskError && !desk ? '<strong>' + esc(who.plan) + '</strong>' : window.CrmPlanChange.html(planChangeCtx(), who, desk)) + '<p class="meta">To put this student on hold, bring them back, or cancel, use Pipeline.</p><button type="button" class="big" data-act="member-stage" data-stage="' + (status === 'hold' ? 'hold' : status === 'cancelled' ? 'canceled' : 'active') + '">Open Pipeline</button></div>' +
       scheduledCancelPanel(who) +
       incidentsPanel(who);
   }
@@ -9440,7 +9448,12 @@
   function openEnrollment(leadId) {
     var lead = leadId ? ((ui.pipelineLive && ui.pipelineLive.rows) || []).concat(ui.liveLeads || []).filter(function (row) { return row.id === leadId; })[0] : null;
     window.CrmEnrollLive.open({
-      api: uiLib.api, apiBase: uiLib.apiBase, today: store.today, reload: function () { pullLiveMembers(); if (leadId) pullPipeline(); },
+      api: uiLib.api, apiBase: uiLib.apiBase, today: store.today, reload: function () {
+        pullLiveMembers();
+        if (leadId) pullPipeline();
+        // The Memberships page counts who is on each price.
+        if (ui.tab === 'memberships' && membershipsDesk()) { membershipsDesk().open(ui); render(); }
+      },
       schools: schoolOptions().filter(function (row) { return row.id !== 'all'; }),
       openProfile: function (id) { openMember(id); },
     }, (lead && (lead.locationId || lead.school)) || schoolId(), leadId);
@@ -10360,6 +10373,7 @@
     if (window.CrmPlanDesk && window.CrmPlanDesk.handle(act, el, moneyCtx())) return;
     if (window.CrmBillingRun && window.CrmBillingRun.handle(act, el, moneyCtx())) return;
     if (window.CrmUpcomingPayment && window.CrmUpcomingPayment.handle(act, el, moneyCtx(), (ui.memberDesk || {})[ui.drawer])) return;
+    if (window.CrmPlanChange && window.CrmPlanChange.handle(act, el, planChangeCtx(), ui.drawer, (ui.memberDesk || {})[ui.drawer])) return;
     if (window.CrmRefundDesk && window.CrmRefundDesk.handle(act, el, { esc: esc, money: uiLib.money, toast: toast, render: render })) return;
     if (window.CrmScheduler && window.CrmScheduler.handle(act, el, schedCtx())) return;
     if (window.CrmHousehold && window.CrmHousehold.handle(act, el, studioCtx())) return;
@@ -10498,7 +10512,7 @@
       pullLiveLeads();
       return;
     }
-    if (act === 'close') { ui.drawer = ''; ui.lifeForm = ''; ui.incidentForm = false; ui.incidentOpen = ''; render(); return; }
+    if (act === 'close') { ui.drawer = ''; if (window.CrmPlanChange) window.CrmPlanChange.close(); ui.lifeForm = ''; ui.incidentForm = false; ui.incidentOpen = ''; render(); return; }
     if (act === 'life-plans') { ui.transferDraft = readTransfer(); pullTransferPlans(ui.transferDraft.locationId, el.getAttribute('data-old') === '1'); ui.holdScroll = true; render(); return; }
     if (act === 'life-open') { ui.transferDraft = null; ui.transferPlans = null; ui.lifeForm = el.getAttribute('data-form') || ''; ui.holdScroll = true; render(); return; }
     if (act === 'life-cancel') { ui.lifeForm = ''; ui.holdScroll = true; render(); return; }
@@ -11965,6 +11979,7 @@
     }
     if (settingsDesk() && settingsDesk().change(event.target, settingsCtx(), false)) return;
     if (membershipsDesk() && membershipsDesk().change(event.target, settingsCtx())) return;
+    if (window.CrmPlanChange && window.CrmPlanChange.change(event.target, planChangeCtx(), false)) return;
     if (event.target.id === 'gd-import') ui.gdImportText = event.target.value;
     if (event.target.getAttribute && event.target.getAttribute('data-act') === 'mp-field') {
       var mpEdit = mpForm(event.target.getAttribute('data-key'));
@@ -12153,6 +12168,7 @@
     if (event.target.id === 'life-loc') { ui.transferDraft = readTransfer(); ui.transferDraft.planId = ''; ui.holdScroll = true; render(); return; }
     if (settingsDesk() && settingsDesk().change(event.target, settingsCtx(), true)) return;
     if (membershipsDesk() && membershipsDesk().change(event.target, settingsCtx())) return;
+    if (window.CrmPlanChange && window.CrmPlanChange.change(event.target, planChangeCtx(), true)) return;
     if (event.target.classList && event.target.classList.contains('gd-choice') && event.target.getAttribute('data-key') === 'cancelNoticeUnit') {
       var unitLib = window.CrmGymdeskSettings;
       var unitState = unitLib ? policyState(ui.adminSchool || 'waunakee') : null;

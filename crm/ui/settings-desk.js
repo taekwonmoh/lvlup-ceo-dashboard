@@ -151,9 +151,14 @@
     }
     var typed = String(field.kind === 'span' ? raw.n : raw).trim();
     if (field.kind === 'limit' && !typed) return { value: null };
+    if (field.unit === '$') {
+      // "1,100.00" and "$1100" are how people write a price. "1,10" is not a price.
+      if (/^\$?\s*\d{1,3}(,\d{3})+(\.\d*)?$/.test(typed)) typed = typed.replace(/,/g, '');
+      typed = typed.replace(/^\$\s*/, '');
+    }
     if (field.kind === 'decimal') {
       var scaled = Number(typed) * field.scale;
-      if (!/^\d+(\.\d+)?$|^\.\d+$/.test(typed) || Math.abs(scaled - Math.round(scaled)) > 1e-6) return { error: field.label + ' is not a number the CRM can use.' };
+      if (!/^\d+(\.\d+)?$|^\.\d+$/.test(typed) || Math.abs(scaled - Math.round(scaled)) > 1e-6) return { error: field.label + (field.unit === '$' ? ': enter dollars, like 1100 or 1100.50.' : ' is not a number the CRM can use.') };
       return { value: Math.round(scaled) };
     }
     if (!/^\d+$/.test(typed)) return { error: field.label + ' must be a whole number.' };

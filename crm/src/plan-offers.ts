@@ -78,12 +78,15 @@ export function assertMaySell(actor: Actor, plan: { listed?: unknown }): void {
   throw new CrmError(403, 'old_price', 'That is an old price. Pick a membership that is for sale, or ask a manager.');
 }
 
-/** The one check every staff enrollment makes on the membership it was sent. */
-export async function planToSell(db: Sql, actor: Actor, planId: string, locationId: string): Promise<PlanForSale> {
+/**
+ * The one check every staff enrollment makes on the membership it was sent. `hold` keeps the
+ * price from being edited until this transaction ends, so what is read is what is saved.
+ */
+export async function planToSell(db: Sql, actor: Actor, planId: string, locationId: string, how: { hold?: boolean } = {}): Promise<PlanForSale> {
   const row = (await db.query(
     `select p.id, p.name, p.program::text as program, p.amount_cents, p.interval::text as interval, p.offered, p.start_on_first_checkin, ${ON_THE_LIST} as listed
        from plans p
-      where p.id = $1 and p.location_id = $2 and p.active and p.interval::text in ${inSql(TUITION_INTERVALS)}`,
+      where p.id = $1 and p.location_id = $2 and p.active and p.interval::text in ${inSql(TUITION_INTERVALS)}${how.hold ? ' for share of p' : ''}`,
     [assertUuid(planId), locationId],
   )).rows[0];
   if (!row) throw new CrmError(404, 'bad_plan', 'That membership is not offered at this school.');

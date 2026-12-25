@@ -56,7 +56,9 @@
       (next.canChangePrice ? '<button type="button" class="ghost" data-act="up-edit" data-id="' + esc(who.id) + '">Change price</button>' : '') + '</div>' +
       (STOPPED[next.membershipStatus] ? '<p class="note">' + STOPPED[next.membershipStatus] + '</p>' : '') +
       (next.onlyNext ? '<p class="meta">' + esc(onceText(ctx, next.onlyNext, next.nextBillOn)) + '</p>' : '') +
-      (next.gymdeskCollects ? '<p class="meta">GymDesk collects this payment for now.</p>' : '') + '</div>';
+      (next.gymdeskCollects ? '<p class="meta">GymDesk collects this payment for now.</p>'
+        : next.paidAtDesk ? '<p class="meta">This payment is already recorded as paid.</p>'
+        : next.deskCollects && !STOPPED[next.membershipStatus] ? '<p class="note">Nobody collects this by itself yet. Take it at the desk.</p>' : '') + '</div>';
   }
 
   function gymdesk(next) {

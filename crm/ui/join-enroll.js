@@ -79,7 +79,7 @@
       var body = { school: school, planId: state.planId, term: state.term, email: state.email, guardianName: state.name, childName: state.childName, childAge: state.childAge };
       if (!live) {
         var plan = selectedPlan();
-        state.result = { preview: true, quote: { planName: plan && plan.name, dueTodayCents: dueFor(plan), trialCreditCents: 10000, pays: plan && paysFor(plan) } };
+        state.result = { preview: true, quote: { planName: plan && plan.name, dueTodayCents: dueFor(plan), pays: plan && paysFor(plan) } };
         render(); return;
       }
       state.busy = true; render();
@@ -100,7 +100,6 @@
           '<div><dt>Membership</dt><dd>' + esc(q.planName || '') + '</dd></div>' +
           '<div><dt>Pays</dt><dd>' + esc(money(q.dueTodayCents) + ' ' + (q.pays || q.termLabel || '')) + '</dd></div>' +
           '<div><dt>Due</dt><dd>' + money(q.dueTodayCents) + '</dd></div>' +
-          (q.trialCreditCents ? '<div><dt>Trial credit</dt><dd>−' + money(q.trialCreditCents) + '</dd></div>' : '') +
         '</dl>' +
         '<p class="jn-note">' + (r.sent
           ? 'The school will finish it with you. You are not enrolled yet, and nothing was charged.'
@@ -114,7 +113,7 @@
       var h = '<div class="jn-card">';
       h += '<div class="jn-brand' + (/goninja/.test(school) ? ' ninja' : '') + '">' + (/goninja/.test(school) ? 'GO NINJA' : 'LVLUP') + '</div>';
       h += '<h1>Join ' + esc(SCHOOLS[school] || 'LVLUP') + '</h1>';
-      h += '<p class="jn-lede">You finished your trial — pick your membership to get started. Sign up today and keep your <strong>$100 tuition credit</strong>. No payment on this page.</p>';
+      h += '<p class="jn-lede">You finished your trial — pick your membership to get started. No payment on this page.</p>';
       if (state.error) h += '<div class="jn-error">' + esc(state.error) + '</div>';
 
       if (terms.length > 1) h += '<div class="jn-terms">' + terms.map(function (t) {

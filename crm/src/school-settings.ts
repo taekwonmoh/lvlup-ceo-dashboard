@@ -450,9 +450,9 @@ const NEW_PLAN_CHECKS: Record<string, Check> = {
 };
 
 const PLAN_SELECT = `
-  select p.id, p.name, p.program::text as program, p.amount_cents, p.interval::text as interval, p.active, p.public_sale, p.offered,
+  select p.id, p.name, p.program::text as program, p.amount_cents, p.interval::text as interval, p.active, p.public_sale, p.offered, p.grandfathered,
          p.billing_term,
-         (select count(*)::int from memberships ms where ms.plan_id = p.id and ms.status in ('active', 'hold')) as members,
+         (select count(*)::int from memberships ms where ms.plan_id = p.id and ms.status::text in ('active', 'past_due', 'hold', 'pending_cancel')) as members,
          exists (select 1 from memberships ms where ms.plan_id = p.id) as used
     from plans p`;
 
@@ -514,6 +514,7 @@ async function onePlan(db: Sql, locationId: string, planId: string): Promise<Rec
   return found.rows[0];
 }
 
+const NO_FREE_ON_WEBSITE = 'A $0 membership cannot be on the website.';
 const PUT_ON_SALE_FIRST = 'Put this membership up for sale before it goes on the website.';
 
 async function createPlan(pool: SqlPool, actor: Actor | null, locationId: string, body: Record<string, unknown>): Promise<Result> {
@@ -526,6 +527,7 @@ async function createPlan(pool: SqlPool, actor: Actor | null, locationId: string
     // Somebody typed this one in to sell it, so it goes on the enrollment list unless they say not to.
     const offered = active === true && (plan.offered ?? true) === true;
     if (plan.publicSale && !offered) bad(PUT_ON_SALE_FIRST);
+    if (plan.publicSale && plan.priceCents === 0) bad(NO_FREE_ON_WEBSITE);
     if (offered) await assertNotForSaleTwice(db, locationId, { name: plan.name, interval: plan.interval ?? 'monthly' }, null);
     const made = await db.query(
       `insert into plans (location_id, name, program, amount_cents, interval, active, public_sale, offered)
@@ -554,6 +556,8 @@ async function savePlan(
   const changes = cleanChanges(PLAN_CHECKS, body.changes);
   const done = await withTx(pool, async db => {
     await lockSchool(db, locationId);
+    // Waits for an enrollment being saved at this price, and then sees the new member on it.
+    await db.query(`select 1 from plans where id = $1 and location_id = $2 for update`, [planId, locationId]);
     const row = await onePlan(db, locationId, planId);
     const before = planValues(row);
     assertVersion(body.version, versionOf(before));
@@ -564,12 +568,15 @@ async function savePlan(
     if (next.active === false) next.offered = false;
     if (changes.publicSale === true && !next.offered) bad(PUT_ON_SALE_FIRST);
     if (!next.offered) next.publicSale = false;
+    if (next.publicSale && next.priceCents === 0) bad(NO_FREE_ON_WEBSITE);
     const forSale = next.offered === true && !before.offered;
+    // The website never lists a row GymDesk called grandfathered. Sold to new people, it is not one.
+    const plain = row.grandfathered === true && (forSale || (next.publicSale === true && !before.publicSale));
     if (next.offered) {
       if (!TUITION_INTERVALS.includes(String(row.interval))) bad('Only a membership that bills every 4 weeks, every month, or every 6 months can be for sale.');
       await assertNotForSaleTwice(db, locationId, { name: next.name, interval: row.interval }, planId);
     }
-    const split = row.used && (forSale || ['name', 'priceCents'].some(key => next[key] !== before[key]));
+    const split = row.used && (forSale || plain || ['name', 'priceCents'].some(key => next[key] !== before[key]));
     let id = planId;
     if (split) {
       const copy = await db.query(
@@ -596,10 +603,10 @@ async function savePlan(
     }
     await db.query(
       `update plans
-          set name = $2, amount_cents = $3, active = $4, public_sale = $6, offered = $7,
+          set name = $2, amount_cents = $3, active = $4, public_sale = $6, offered = $7, grandfathered = grandfathered and not $8,
               prepaid_amount_cents = case when billing_term = 'prepaid_12mo' then $5::int else prepaid_amount_cents end
         where id = $1`,
-      [id, next.name, next.priceCents, next.active, prepaidTwelveMonthCents(next.priceCents as number), next.publicSale, next.offered],
+      [id, next.name, next.priceCents, next.active, prepaidTwelveMonthCents(next.priceCents as number), next.publicSale, next.offered, plain],
     );
     await recordSettingsChange(db, { locationId, section: 'plans', subject: String(before.name), before, after: next, by: staff.email });
     return { plan: planView(await onePlan(db, locationId, id)), keptMembers: split ? Number(row.members) : 0 };

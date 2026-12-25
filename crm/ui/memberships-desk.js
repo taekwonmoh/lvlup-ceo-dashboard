@@ -39,6 +39,8 @@
       redraw(ctx);
     });
   }
+  /** The buttons wait for the new list, so the next change starts from what was just saved. */
+  function waiting(ctx, sc) { var st = state(ctx.ui); return !!(st.web || st.busy || sc.status === 'loading'); }
   function redraw(ctx) {
     if (ctx.ui.tab !== 'memberships') return;
     var doc = root.document;
@@ -68,8 +70,8 @@
     var busy = st.web === plan.id;
     return '<li class="mem-way"><strong class="mem-price">' + money(plan.priceCents) + '</strong><span>' + esc(plan.pays) + '</span>' +
       '<span class="mem-meta">' + people(plan.members) + ' · ' + (plan.publicSale ? 'On the website' : 'Not on the website') + '</span>' +
-      (sc.body.can.change ? '<span class="mem-acts"><button type="button" class="big" data-act="mem-edit" data-id="' + esc(plan.id) + '" aria-label="Change ' + esc(plan.name) + '">Change</button>' +
-        '<button type="button" class="big" data-act="mem-web" data-id="' + esc(plan.id) + '"' + (st.web || st.busy ? ' disabled' : '') + ' aria-label="' + (plan.publicSale ? 'Take ' + esc(plan.name) + ' off the website' : 'Put ' + esc(plan.name) + ' on the website') + '">' +
+      (sc.body.can.change ? '<span class="mem-acts"><button type="button" class="big" data-act="mem-edit" data-id="' + esc(plan.id) + '" aria-label="Change ' + esc(plan.name) + '"' + (waiting(ctx, sc) ? ' disabled' : '') + '>Change</button>' +
+        '<button type="button" class="big" data-act="mem-web" data-id="' + esc(plan.id) + '"' + (waiting(ctx, sc) ? ' disabled' : '') + ' aria-label="' + (plan.publicSale ? 'Take ' + esc(plan.name) + ' off the website' : 'Put ' + esc(plan.name) + ' on the website') + '">' +
         (busy ? 'Saving…' : plan.publicSale ? 'Take off website' : 'Put on website') + '</button></span>' : '') + '</li>';
   }
 
@@ -92,7 +94,7 @@
       return '<li><span><strong>' + esc(plan.name) + '</strong><span class="set-help">' + people(plan.members) + '</span></span>' +
         '<span class="set-price">' + money(plan.priceCents) + ' ' + esc(plan.pays) + '</span>' +
         (sc.body.can.change && BILLS.some(function (row) { return row[0] === plan.interval; })
-          ? '<button type="button" class="big" data-act="mem-edit" data-id="' + esc(plan.id) + '" aria-label="Put ' + esc(plan.name) + ' up for sale">Put up for sale</button>' : '') + '</li>';
+          ? '<button type="button" class="big" data-act="mem-edit" data-id="' + esc(plan.id) + '" aria-label="Put ' + esc(plan.name) + ' up for sale"' + (waiting(ctx, sc) ? ' disabled' : '') + '>Put up for sale</button>' : '') + '</li>';
     }).join('') + '</ul></div></details>';
   }
 
@@ -120,7 +122,7 @@
       (plan ? '<p class="set-help">Bills ' + esc(plan.pays) + '</p>' : pick('program', 'Program', PROGRAMS) + pick('interval', 'Bills', BILLS)) +
       FIELDS.map(function (field) { return kit().fieldHtml(ctx, field, plan || {}, form.draft, { form: 'plan', act: 'mem-field' }); }).join('') +
       notes.map(function (text) { return '<p class="set-help">' + text + '</p>'; }).join('') +
-      (stopping ? '<p class="set-note">Nobody new can be enrolled in this after you stop selling it. ' + (plan.members ? 'The ' + people(plan.members) + ' on it keep it and keep paying.' : 'Nobody is on it.') +
+      (stopping ? '<p class="set-note">Nobody new can be enrolled in this after you stop selling it. ' + (plan.members ? 'The ' + people(plan.members) + ' on it keep it and keep paying.' : 'Nobody is on it.') + ' You can put it back up for sale later, further down this page.' +
         (last ? ' It is the last one for sale here, so the enrollment form goes back to listing old prices.' : '') + '</p>' : '') +
       '<p class="set-problem" id="set-problem" role="alert">' + esc(form.problem || '') + '</p>' +
       '<div class="set-bar">' + (plan && plan.offered ? '<button type="button" class="big danger" data-act="mem-stop"' + (st.busy ? ' disabled' : '') + '>' + (stopping ? 'Yes, stop selling it' : 'Stop selling') + '</button>' : '') +
@@ -137,6 +139,8 @@
       st.web = '';
       if (res.ok && res.body && res.body.plan) {
         st.form = null;
+        // Shows what was saved right away. The list still loads, for the counts and the order.
+        if (sc.body && plan && res.body.plan.id === plan.id) Object.assign(plan, res.body.plan, { amountCents: res.body.plan.priceCents });
         load(ctx, sc);
         ctx.toast('ok', words(res.body));
       } else {
@@ -177,7 +181,7 @@
     if (act === 'mem-school') { ctx.pickSchool(id); return true; }
     if (!sc) return true;
     if (act === 'mem-retry') { load(ctx, sc); ctx.render(); return true; }
-    if (!sc.body || st.busy || st.web) return true;
+    if (!sc.body || st.busy || st.web || (sc.status === 'loading' && /^mem-(edit|web)$/.test(act))) return true;
     if (act === 'mem-edit') {
       st.problem = '';
       st.form = { school: sc.id, id: id, stop: false, problem: '', draft: id ? {} : { program: sc.id.indexOf('goninja') === 0 ? 'goninja' : 'taekwondo', interval: 'every_4_weeks', name: '', priceCents: '', publicSale: false } };
@@ -236,7 +240,9 @@
     var selling = plans.filter(function (row) { return row.offered && row.active; });
     var rest = plans.filter(function (row) { return selling.indexOf(row) < 0; });
     var used = rest.filter(function (row) { return row.members > 0; });
-    var unused = rest.filter(function (row) { return !row.members && row.active; });
+    // One-time items and the free trial are not a price somebody could be sold every month.
+    var unused = rest.filter(function (row) { return !row.members && row.active && row.interval !== 'prepaid_term'; });
+    var stopped = rest.filter(function (row) { return !row.members && !row.active && row.interval !== 'prepaid_term'; });
     var onOld = used.reduce(function (sum, row) { return sum + row.members; }, 0);
     return wrap(
       (sc.status === 'error' ? '<p class="set-problem" role="alert">' + esc(sc.error) + ' This list may be out of date. <button type="button" class="big" data-act="mem-retry">Try again</button></p>' : '') +
@@ -246,6 +252,7 @@
       forSaleHtml(ctx, sc, selling) +
       oldHtml(ctx, sc, used, 'Old prices still in use (' + used.length + (used.length === 1 ? ' price, ' : ' prices, ') + people(onOld) + ')') +
       oldHtml(ctx, sc, unused, 'Old prices nobody is on (' + unused.length + ')') +
+      oldHtml(ctx, sc, stopped, 'Stopped (' + stopped.length + ')') +
       (can ? '<p class="set-help">Hold and cancellation rules are in <a href="#settings-membership">Settings, Memberships</a>.</p>' : ''), enroll);
   }
 

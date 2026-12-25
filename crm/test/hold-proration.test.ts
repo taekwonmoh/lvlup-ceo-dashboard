@@ -243,3 +243,20 @@ test('the monthly hold fee lands on the anchor day inside the window', () => {
     anchorOn: '2026-03-15',
   }), false);
 });
+
+test('a price paid 6 or 12 months at a time moves by the days on hold, whatever way was asked for', async () => {
+  const context: any = {};
+  context.window = context;
+  const { readFileSync } = await import('node:fs');
+  const vm = await import('node:vm');
+  vm.runInNewContext(readFileSync(new URL('../ui/hold-sheet.js', import.meta.url), 'utf8'), context);
+  for (const cycle of ['every_6_months', 'yearly']) {
+    for (const [startOn, endOn, after] of [['2027-06-22', '2027-07-22', '2027-07-28'], ['2027-02-01', '2027-04-02', '2027-08-27'], ['2027-07-01', '2027-07-10', '2027-06-27']]) {
+      const ask = { startOn, endOn, cycle, amountCents: 110000, nextBillOn: '2027-06-27', paidThroughOn: '2027-06-26', billingMode: 'keep_day_prorate', applyCredit: true };
+      const server = previewHold(ask as any);
+      assert.deepEqual([server.billingMode, server.nextBillAfter, server.resumeProrationCents, server.prorationCreditCents, server.skippedCharges.length], ['shift', after, 0, 0, 0]);
+      const screen = context.CrmHoldSheet.preview(ask);
+      assert.deepEqual([screen.nextBillAfter, screen.resumeProrationCents, screen.prorationCreditCents], [after, 0, 0], 'the screen shows the same');
+    }
+  }
+});

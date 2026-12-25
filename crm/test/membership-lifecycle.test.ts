@@ -137,6 +137,7 @@ function makeMock(seed: { memberships?: Row[]; plans?: Row[]; holds?: Row[]; fre
       if (m) { m.plan_id = params[1]; m.location_id = params[2]; }
       return { rows: [], rowCount: m ? 1 : 0 };
     }
+    if (q.startsWith('/* price-held */')) return { rows: [{}], rowCount: plans.some(p => p.id === params[0] && p.amount_cents === params[1]) ? 1 : 0 };
     // insert membership_transfers
     if (q.startsWith('insert into membership_transfers')) {
       const [membership_id, from_program, to_program, from_location_id, to_location_id, from_plan_id, to_plan_id, effective_on, reason, created_by] = params as any[];

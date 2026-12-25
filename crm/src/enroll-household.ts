@@ -18,21 +18,20 @@ import { findCardPayload } from './card-guard.ts';
 import type { ChargeEnv } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
 import { startBilling } from './enroll-billing.ts';
-import { CrmError } from './errors.ts';
+import { CrmError, priceMoved } from './errors.ts';
 import { assertNoPhoneText, joinName, splitName } from './names.ts';
 import { normalizeDeliveryAddress } from './parked-access.ts';
 import { billAfter, payWords, planToSell } from './plan-offers.ts';
 import { loadMerchantFee } from './pos-method.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { membershipsView } from './school-settings.ts';
-import { canEnroll, platformRoleOf } from './scope.ts';
+import { canDiscount, canEnroll, platformRoleOf } from './scope.ts';
 
 export type Guardian = { first: string; last: string; email: string; phone: string };
 export type Student = { first: string; last: string; birthDate: string | null };
 
 type DispatchResult = { status: number; body: unknown };
 
-const DISCOUNTERS = new Set(['owner', 'school_lead', 'ops']);
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -100,11 +99,11 @@ export async function matchHousehold(client: Sql, guardian: Guardian, familyName
 
 /**
  * Find this student in the family, or add them. A student who left comes back on the same record.
- * `enrolledAt` is the school name when they already have a membership with this brand.
+ * `enrolledAt` is the school when they already have a membership with this brand.
  */
-export async function saveStudent(client: Sql, familyId: string, locationId: string, student: Student): Promise<{ memberId: string; enrolledAt: string }> {
+export async function saveStudent(client: Sql, familyId: string, locationId: string, student: Student): Promise<{ memberId: string; enrolledAt: string; enrolledSchool?: string }> {
   const found = await client.query(
-    `select m.id, l.name as school,
+    `select m.id, l.name as school, m.location_id,
             exists (select 1 from membership_members mm join memberships ms on ms.id = mm.membership_id
                      where mm.member_id = m.id and ms.status in ('active', 'hold', 'pending_cancel', 'past_due')) as enrolled
        from members m
@@ -117,7 +116,7 @@ export async function saveStudent(client: Sql, familyId: string, locationId: str
     [familyId, locationId, student.first, student.birthDate],
   );
   const row = found.rows[0];
-  if (row?.enrolled) return { memberId: String(row.id), enrolledAt: String(row.school) };
+  if (row?.enrolled) return { memberId: String(row.id), enrolledAt: String(row.school), enrolledSchool: String(row.location_id) };
   if (row) {
     await client.query(
       `update members
@@ -176,9 +175,9 @@ function realDay(value: string): boolean {
   return DATE_RE.test(value) && !Number.isNaN(Date.parse(value)) && new Date(value + 'T12:00:00Z').toISOString().slice(0, 10) === value;
 }
 
-function cleanStudent(raw: unknown, today: string): Student & { planId: string } {
+function cleanStudent(raw: unknown, today: string): Student & { planId: string; quotedCents: number | null } {
   const s = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  const student = { first: text(s.firstName), last: text(s.lastName), birthDate: text(s.birthDate), planId: text(s.planId) };
+  const student = { first: text(s.firstName), last: text(s.lastName), birthDate: text(s.birthDate), planId: text(s.planId), quotedCents: s.quotedCents == null ? null : Number(s.quotedCents) };
   if (!student.first || !student.last) throw new CrmError(400, 'bad_student', 'Enter the student’s first and last name.');
   assertNoPhoneText(joinName(student.first, student.last));
   if (!realDay(student.birthDate) || student.birthDate >= today || student.birthDate < '1900-01-01') {
@@ -198,7 +197,7 @@ function cleanTerms(body: Record<string, unknown>, who: Actor, today: string): {
   }
   const discount = body.discountPercent == null || body.discountPercent === '' ? 0 : Number(body.discountPercent);
   if (!Number.isInteger(discount) || discount < 0 || discount > 100) throw new CrmError(400, 'bad_discount', 'Enter a discount from 0 to 100 percent.');
-  if (discount && !DISCOUNTERS.has(platformRoleOf(who))) throw new CrmError(403, 'forbidden', 'Ask a school lead to give a discount.');
+  if (discount && !canDiscount(platformRoleOf(who))) throw new CrmError(403, 'forbidden', 'Ask a school lead to give a discount.');
   return { firstPaymentOn, discount };
 }
 
@@ -219,7 +218,6 @@ async function quoteEnrollment(pool: SqlPool, actor: Actor | null, body: Record<
     lines.push({
       planId: plan.id, planName: plan.name, amountCents, pays: payWords(plan.interval), nextPaymentOn: billAfter(firstPaymentOn, plan.interval),
       cardCents: amountCents + feeCentsFor(amountCents, 'card', fee), bankCents: amountCents + feeCentsFor(amountCents, 'bank', fee),
-      startsOnFirstClass: plan.start_on_first_checkin === true,
     });
   }
   const sum = (key: 'amountCents' | 'cardCents' | 'bankCents') => lines.reduce((total, line) => total + line[key], 0);
@@ -244,9 +242,9 @@ export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: 
   try {
     out = await withTx(pool, async (client: Sql) => {
       if (leadId) {
-        const lead = (await client.query(`select location_id, pipeline_status, email from leads where id = $1 for update`, [leadId])).rows[0];
+        const lead = (await client.query(`select location_id, pipeline_status, email, converted_member_id::text as member_id from leads where id = $1 for update`, [leadId])).rows[0];
         if (!lead || String(lead.location_id) !== locationId) throw new CrmError(404, 'not_found', 'That lead is not at this school.');
-        if (lead.pipeline_status === 'converted') throw new CrmError(409, 'already_member', 'This lead is already a member.');
+        if (lead.pipeline_status === 'converted') throw new CrmError(409, 'already_member', 'This lead is already a member.', lead.member_id ? { memberId: lead.member_id } : {});
         leadEmail = String(lead.email || '');
       }
       if (requestId) {
@@ -258,9 +256,14 @@ export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: 
       const members = [];
       let billingReady = true;
       for (const student of students) {
-        const plan = await planToSell(client, who, student.planId, locationId);
-        const { memberId, enrolledAt } = await saveStudent(client, familyId, locationId, student);
-        if (enrolledAt) throw new CrmError(409, 'already_member', `${student.first} already has a membership at ${enrolledAt}. Nothing was saved.`);
+        const plan = await planToSell(client, who, student.planId, locationId, { hold: true });
+        const amountCents = lessDiscount(plan.amount_cents, discount);
+        if (student.quotedCents !== null && student.quotedCents !== amountCents) throw priceMoved();
+        const { memberId, enrolledAt, enrolledSchool } = await saveStudent(client, familyId, locationId, student);
+        if (enrolledAt) {
+          throw new CrmError(409, 'already_member', `${student.first} already has a membership at ${enrolledAt}. Nothing new was saved.`,
+            canSeeLocation(who, String(enrolledSchool)) ? { memberId } : {});
+        }
         await client.query(
           `update memberships set status = 'superseded'
             where status = 'trial' and id in (select membership_id from membership_members where member_id = $1)`,
@@ -273,14 +276,14 @@ export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: 
           [familyId, locationId, plan.id, today, firstPaymentOn, discount * 100, plan.start_on_first_checkin === true],
         )).rows[0].id);
         await client.query(`insert into membership_members (membership_id, member_id) values ($1, $2)`, [membershipId, memberId]);
-        if (!await startBilling(client, membershipId)) billingReady = false;
+        if (!await startBilling(client, membershipId, amountCents)) billingReady = false;
         await client.query(
           `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail)
            values ($1, 'member_enrolled', 'member', $2, $3, $4::jsonb)`,
-          [who.email, memberId, locationId, JSON.stringify({ membershipId, planId: plan.id, discountPercent: discount, leadId, requestId })],
+          [who.email, memberId, locationId, JSON.stringify({ membershipId, planId: plan.id, amountCents, discountPercent: discount, leadId, requestId })],
         );
         members.push({
-          memberId, membershipId, name: joinName(student.first, student.last), planName: plan.name, amountCents: lessDiscount(plan.amount_cents, discount),
+          memberId, membershipId, name: joinName(student.first, student.last), planName: plan.name, amountCents,
           pays: payWords(plan.interval), nextPaymentOn: billAfter(firstPaymentOn, plan.interval),
         });
       }
@@ -299,6 +302,10 @@ export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: 
       return { familyId, existing, members, billingReady };
     });
   } catch (err) {
+    // An answer can get lost after the save. The desk opens the student instead of typing them in again.
+    if (err instanceof CrmError && err.code === 'already_member' && err.details?.memberId) {
+      return { status: 409, body: { error: { code: err.code, message: err.message }, memberId: err.details.memberId } };
+    }
     rethrowDb(err);
   }
   if (leadId && adsConversionsEnabled(env)) {

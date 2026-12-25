@@ -31,12 +31,15 @@
     if (value === 'every_4_weeks' || value === '4_week' || value === '4_weeks') return 'every_4_weeks';
     if (value === 'every_2_weeks' || value === '2_week' || value === '2_weeks') return 'every_2_weeks';
     if (value === 'prepaid' || value === 'prepaid_term' || value === 'fixed_term') return 'prepaid';
+    if (value === 'every_6_months' || value === 'yearly') return value;
     return 'monthly';
   }
   function step(iso, cycle, dir) {
     if (cycle === 'every_4_weeks') return addDays(iso, 28 * dir);
     if (cycle === 'every_2_weeks') return addDays(iso, 14 * dir);
     if (cycle === 'prepaid') return iso;
+    if (cycle === 'every_6_months') return addMonths(iso, 6 * dir);
+    if (cycle === 'yearly') return addMonths(iso, 12 * dir);
     return addMonths(iso, dir);
   }
   function money(cents) {
@@ -52,7 +55,8 @@
   }
   function preview(input) {
     var cycle = cycleOf(input.cycle);
-    var mode = input.billingMode === 'shift' ? 'shift' : 'keep_day_prorate';
+    // A price paid 6 or 12 months at a time always moves by the days on hold.
+    var mode = input.billingMode === 'shift' || cycle === 'every_6_months' || cycle === 'yearly' ? 'shift' : 'keep_day_prorate';
     var indefinite = input.indefinite === true || !input.endOn;
     var startOn = input.startOn;
     var endOn = indefinite ? null : input.endOn;
@@ -63,7 +67,7 @@
     var skipped = [];
     var nextAfter = nextBefore;
     if (mode === 'shift') {
-      nextAfter = !nextBefore || indefinite ? null : addDays(nextBefore, holdDays);
+      nextAfter = !nextBefore || indefinite ? null : startOn <= nextBefore ? addDays(nextBefore, holdDays) : nextBefore;
     } else if (nextBefore && cycle !== 'prepaid' && endOn) {
       var cursor = nextBefore;
       var guard = 0;

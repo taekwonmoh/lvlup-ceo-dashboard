@@ -3430,7 +3430,7 @@ body[data-app="staff"] .bday-list .card.bday-row { margin: 0; }
 /* Membership lifecycle (freeze / transfer) on a member's record. */
 .life-card { gap: 8px; }
 .life-form { gap: 8px; margin-top: 4px; background: var(--surface-2); }
-.life-form label { display: flex; flex-direction: column; gap: 4px; font-size: .82rem; color: var(--muted); }
+.life-form label { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; font-size: .82rem; color: var(--muted); }
 .life-form input, .life-form select { width: 100%; }
 .life-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; }
 @media (max-width: 540px) {

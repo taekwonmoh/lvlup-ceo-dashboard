@@ -26,9 +26,6 @@ export function publicEnrollEnabled(env: PublicEnrollEnv | undefined): boolean {
   return env?.PUBLIC_ENROLL_ENABLED === '1';
 }
 
-/** The same-day-as-trial tuition credit the join page advertises ($100). Display only here. */
-const TRIAL_CREDIT_CENTS = 10000;
-
 export function isPublicEnrollPlansPath(method: string, parts: string[]): boolean {
   return method === 'GET' && parts[0] === 'v1' && parts[1] === 'public' && parts[2] === 'enroll' && parts[3] === 'plans' && parts.length === 4;
 }
@@ -59,8 +56,8 @@ function str(v: unknown, max: number): string {
 type PlanRow = { id: string; name: string; program: string; amount_cents: number; interval: string; offered?: boolean };
 
 /** Price a chosen plan + term for display. Pure. monthly/every_4_weeks → the recurring rate;
- *  prepaid_12mo → 12 months up front at −15%. The trial credit is shown, never deducted here
- *  (billing is gated). */
+ *  prepaid_12mo → 12 months up front at −15%. What it says is
+ *  what staff will see: no credit is shown, because nothing here takes one off. */
 export function enrollQuote(plan: PlanRow, term: string) {
   const monthlyCents = Math.max(0, Number(plan.amount_cents) || 0);
   const isPrepaid = term === 'prepaid_12mo' && hasTwelveMonthTerm(plan);
@@ -77,7 +74,6 @@ export function enrollQuote(plan: PlanRow, term: string) {
     dueTodayCents: dueCents,
     prepaid12moCents,
     prepaid12moSavingsCents: isPrepaid ? monthlyCents * 12 - prepaid12moCents : 0,
-    trialCreditCents: TRIAL_CREDIT_CENTS,
     discountPct: isPrepaid ? PREPAID_12MO_DISCOUNT_BPS / 100 : 0,
   };
 }

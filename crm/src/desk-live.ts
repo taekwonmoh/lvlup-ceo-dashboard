@@ -13,8 +13,10 @@ import { listFailedPayments } from './failed-payments.ts';
 import { contactView, loadFamilyContacts } from './family-contacts.ts';
 import { attachPortalRanks } from './member-portal-rank.ts';
 import { importedInLedgerSql } from './payments-ledger.ts';
+import { maySetPrice, membershipLifecycleEnabled, type MembershipLifecycleEnv } from './membership-lifecycle.ts';
 import type { SqlPool } from './query.ts';
 import type { RefundEnv } from './refund-access.ts';
+import { canEnroll, platformRoleOf } from './scope.ts';
 import { listTransactions } from './transactions.ts';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -818,7 +820,7 @@ export async function deskLeads(pool: SqlPool, actor: Actor | null, search: URLS
   };
 }
 
-export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memberId: string, env: RefundEnv = {}): Promise<{ status: number; body: unknown }> {
+export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memberId: string, env: RefundEnv & MembershipLifecycleEnv = {}): Promise<{ status: number; body: unknown }> {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
   const members = await safeQuery(
@@ -851,6 +853,23 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
     [memberId],
   );
   const bill = membership[0] ? await upcomingBill(pool, actor, String(membership[0].id)) : null;
+  // Each membership this student is on now, so staff can move one of them to another price.
+  const current = await safeQuery(
+    pool,
+    `/* current-memberships */ select ms.id::text as id, ms.location_id, ms.status::text as status, ms.plan_id::text as plan_id, p.name as plan_name,
+            (select string_agg(btrim(concat_ws(' ', o.first_name, o.last_name)), ', ' order by o.first_name, o.id)
+               from membership_members x join members o on o.id = x.member_id
+              where x.membership_id = ms.id and o.id <> $1 and o.status::text not in ('cancelled', 'inactive')) as with_names,
+            (select t.effective_on::text from membership_transfers t where t.membership_id = ms.id and t.applied_at is null limit 1) as change_on,
+            (select q.name from membership_transfers t join plans q on q.id = t.to_plan_id where t.membership_id = ms.id and t.applied_at is null limit 1) as change_to
+       from membership_members mm
+       join memberships ms on ms.id = mm.membership_id
+       left join plans p on p.id = ms.plan_id
+      where mm.member_id = $1 and ms.status::text in ('active', 'past_due', 'hold', 'pending_cancel')
+      order by ms.started_on desc nulls last, ms.id`,
+    [memberId],
+  );
+  const mayMove = membershipLifecycleEnabled(env) && canEnroll(platformRoleOf(actor));
   // The same rows as Billing, Transactions.
   const { transactions: payments } = await listTransactions(pool, actor, env, { locations: [...LOCATION_IDS], memberId, limit: 24 });
   const checkins = await safeQuery(
@@ -944,6 +963,13 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
           ...bill,
         }
         : { amountCents: 0, nextBillOn: null, planName: '', membershipStatus: '' },
+      memberships: current.map(row => ({
+        id: String(row.id), locationId: String(row.location_id), status: String(row.status), planId: String(row.plan_id || ''),
+        planName: String(row.plan_name || ''), withNames: String(row.with_names || ''),
+        changeOn: row.change_on ? dayOf(row.change_on) : null, changeTo: String(row.change_to || ''),
+        canChange: mayMove && canSeeLocation(actor, String(row.location_id)),
+      })),
+      canSetPrice: maySetPrice(actor),
       payments,
       attendance,
       family: {

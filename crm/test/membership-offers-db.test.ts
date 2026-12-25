@@ -145,10 +145,17 @@ test('a plan change follows the same list, and a member can stay on their own ol
   const other = await w.plan('waunakee', 'Another Old', 12000);
   assert.equal((await move(desk, { toPlanId: other })).body.error?.code, 'old_price');
   await w.pool.query('update plans set active = false where id = $1', [ids.old]);
-  const stayed = await move(desk, { toPlanId: ids.old, amountCents: 14000 });
+  const refused = await move(desk, { toPlanId: ids.old, amountCents: 14000 });
+  assert.deepEqual([refused.status, refused.body.error?.code], [403, 'price_right'], 'the front desk cannot set its own price');
+  const stayed = await move(manager, { toPlanId: ids.old, amountCents: 14000 });
   assert.equal(stayed.status, 200, JSON.stringify(stayed.body));
+  const ask = await move(desk, { toPlanId: ids.std6 });
+  assert.deepEqual([ask.status, ask.body.error?.code], [409, 'price_required'], 'they pay less than their plan, so a different way to pay needs a price');
+  assert.equal(ask.body.error.message, 'Ask a manager to set the agreed price. They pay $140.00 a month now, and the new plan is $1,100.00 every 6 months.');
   const moved = await move(desk, { toPlanId: ids.std6, amountCents: 110000 });
   assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  const log = await w.rows(`select actor_email, detail from audit_log where action = 'membership_changed' and entity_id = $1 order by (detail->>'amountCents')::int`, [kid.membership]);
+  assert.deepEqual(log.map((row: any) => [row.actor_email, row.detail.amountCents, row.detail.specialPrice]), [['school_lead@example.test', 14000, true], ['front_desk@example.test', 110000, false]]);
   const line = await w.one('select billing_cadence, amount_cents from imported_billing_schedules where id = $1', [kid.schedule]);
   assert.deepEqual([line.billing_cadence, line.amount_cents], ['every_6_months', 110000]);
 });
@@ -267,4 +274,164 @@ test('each way to pay is quoted, enrolled, previewed, and billed once per period
     assert.deepEqual(got.map(charge => [charge.at, charge.cents]), due.map(on => [on, Math.round(kid.cents * 1.029)]), `${kid.cents}`);
   }
   assert.equal(w.charges.filter(charge => charge.profile === joined[2].profile).length, 2, 'the 6-month price is taken on day one and six months later');
+});
+
+const schedule = async (membership: string) => w.one(
+  `select coalesce(crm_next_bill_on, gymdesk_next_bill_on)::text as next, amount_cents, billing_cadence from imported_billing_schedules where membership_id = $1 and schedule_status = 'active'`, [membership]);
+const kidOf = (out: any) => out.body.members[0] as { memberId: string; membershipId: string };
+
+test('a hold on six months paid up front moves the next bill by the days on hold, and it is charged once', async () => {
+  await w.startOn('waunakee', TODAY);
+  const out = await enroll(desk, ids.std6);
+  const kid = kidOf(out);
+  await w.card(out.body.familyId, 'waunakee', '81001');
+  await w.through(TODAY, TODAY);
+  assert.equal(w.charges.length, 1);
+  const due = months(TODAY, 6);
+  assert.equal((await schedule(kid.membershipId)).next, due);
+  const call = (path: string, body: object) => w.call(owner, 'POST', `/v1/memberships/${kid.membershipId}/${path}`, body);
+
+  // 31 days over the bill date, asked for the other way. It used to wait for the bill after: 6 free months.
+  const over = { startOn: plus(-5, due), endOn: plus(25, due), reason: 'travel', billingMode: 'keep_day_prorate' };
+  const shown = await call('freeze/preview', over);
+  assert.equal(shown.status, 200, JSON.stringify(shown.body));
+  assert.equal((shown.body.preview ?? shown.body).nextBillAfter, plus(31, due), 'the preview shows the same date');
+  const held = await call('freeze', over);
+  assert.equal(held.status, 201, JSON.stringify(held.body));
+  assert.equal((await schedule(kid.membershipId)).next, plus(31, due));
+  await w.through(plus(-2, due), plus(33, due));
+  assert.deepEqual(w.charges.map(c => c.cents), [w.charges[0].cents, w.charges[0].cents], 'charged once, after the hold');
+});
+
+test('a hold in the middle of six paid months still gives the days back', async () => {
+  const kid = kidOf(await enroll(desk, ids.std6));
+  await w.pool.query('update imported_billing_schedules set crm_next_bill_on = $2 where membership_id = $1', [kid.membershipId, months(TODAY, 6)]);
+  await w.pool.query('update memberships set next_bill_on = $2 where id = $1', [kid.membershipId, months(TODAY, 6)]);
+  const body = { startOn: plus(10), endOn: plus(70), reason: 'travel' };
+  const call = (path: string) => w.call(owner, 'POST', `/v1/memberships/${kid.membershipId}/${path}`, body);
+  const shown = await call('freeze/preview');
+  const after = plus(61, months(TODAY, 6));
+  assert.equal((shown.body.preview ?? shown.body).nextBillAfter, after);
+  assert.equal((await call('freeze')).status, 201);
+  await w.startOn('waunakee', TODAY);
+  await w.through(plus(-1, months(TODAY, 6)), plus(1, months(TODAY, 6)));
+  assert.equal((await schedule(kid.membershipId)).next, after);
+});
+
+test('the price saved is the price that was shown, or nothing is saved', async () => {
+  const quoted = (await w.call(desk, 'POST', '/v1/enroll/quote', { locationId: 'waunakee', planIds: [ids.std6] })).body.lines[0].amountCents;
+  assert.equal((await edit(ids.std6, { priceCents: 130000 })).status, 200);
+  const student = (quotedCents: number) => ({ students: [{ firstName: 'Kit', lastName: 'Sample', birthDate: '2016-05-04', planId: ids.std6, quotedCents }] });
+  const before = (await w.one('select count(*)::int as n from members')).n;
+  const stale = await enroll(desk, ids.std6, student(quoted));
+  assert.deepEqual([stale.status, stale.body.error?.code], [409, 'price_changed']);
+  assert.equal((await w.one('select count(*)::int as n from members')).n, before, 'nothing was saved');
+  const now = await enroll(desk, ids.std6, student(130000));
+  assert.equal(now.status, 201, JSON.stringify(now.body));
+  assert.equal((await schedule(kidOf(now).membershipId)).amount_cents, 130000);
+});
+
+test('a price edited while people are being enrolled never bills an amount nobody was shown', async () => {
+  const [changed, ...outs] = await Promise.all([edit(ids.std, { priceCents: 21000 }), ...Array.from({ length: 5 }, () => enroll(desk, ids.std))]);
+  assert.equal(changed.status, 200, JSON.stringify(changed.body));
+  for (const out of outs.filter(row => row.status === 201)) {
+    const kid = kidOf(out) as any;
+    const saved = await w.one('select p.amount_cents from memberships ms join plans p on p.id = ms.plan_id where ms.id = $1', [kid.membershipId]);
+    assert.deepEqual([(await schedule(kid.membershipId)).amount_cents, saved.amount_cents], [kid.amountCents, kid.amountCents]);
+  }
+  assert.ok(outs.every(row => [201, 404].includes(row.status)), JSON.stringify(outs.map(row => row.status)));
+});
+
+test('a second press after a lost answer names the student it already saved', async () => {
+  const guardian = { firstName: 'Pat', lastName: 'Lost', email: 'lost@example.test' };
+  const first = await enroll(desk, ids.std, { guardian });
+  const again = await enroll(desk, ids.std, { guardian });
+  assert.deepEqual([again.status, again.body.error?.code, again.body.memberId], [409, 'already_member', kidOf(first).memberId]);
+});
+
+test('the desk is shown a plan change before it is made, and a price that moved in between stops it', async () => {
+  const kid = kidOf(await enroll(desk, ids.std));
+  const move = (body: object) => w.call(desk, 'POST', `/v1/memberships/${kid.membershipId}/transfer`, { toPlanId: ids.tl, ...body });
+  const shown = await move({ preview: true });
+  assert.deepEqual([shown.status, shown.body.amountCents, shown.body.pays, shown.body.nowCents, shown.body.nextBillOn], [200, 22000, 'every 4 weeks', 20000, TODAY]);
+  assert.equal((await schedule(kid.membershipId)).amount_cents, 20000, 'looking changes nothing');
+  assert.equal((await edit(ids.tl, { priceCents: 22500 })).status, 200);
+  const stale = await move({ expectedCents: 22000 });
+  assert.deepEqual([stale.status, stale.body.error?.code], [409, 'price_changed']);
+  assert.equal((await move({ expectedCents: 22500 })).status, 200);
+  assert.equal((await schedule(kid.membershipId)).amount_cents, 22500);
+  const coachTry = await w.call(coach, 'POST', `/v1/memberships/${kid.membershipId}/transfer`, { toPlanId: ids.std });
+  assert.equal(coachTry.status, 403);
+});
+
+test('a live profile gives the membership to the desk to change, and to an instructor to read', async () => {
+  const kid = kidOf(await enroll(desk, ids.std));
+  const see = async (who: string) => (await w.call(who, 'GET', '/v1/desk/members/' + kid.memberId)).body;
+  const seen = await see(desk);
+  assert.deepEqual(seen.memberships.map((row: any) => [row.id, row.planName, row.canChange]), [[kid.membershipId, '2027 Standard (Black Belt Journey)', true]]);
+  assert.deepEqual([seen.canSetPrice, (await see(manager)).canSetPrice], [false, true]);
+  assert.equal((await see(coach)).memberships[0].canChange, false);
+});
+
+test('a membership made here is never said to be collected by GymDesk', async () => {
+  const kid = kidOf(await enroll(desk, ids.std));
+  const imported = await w.kid({ planName: 'Old Standard', cents: 15000, dueOn: TODAY });
+  const next = async (member: string) => (await w.call(owner, 'GET', '/v1/desk/members/' + member)).body.upcoming;
+  const ours = await next(kid.memberId);
+  assert.deepEqual([ours.gymdeskCollects, ours.deskCollects], [false, true]);
+  const theirs = await next(imported.member);
+  assert.deepEqual([theirs.gymdeskCollects, theirs.deskCollects], [true, false]);
+});
+
+test('counts include people who owe or are leaving, and a $0 or grandfathered price follows the website rules', async () => {
+  for (const status of ['active', 'past_due', 'hold', 'pending_cancel', 'cancelled']) {
+    const kid = kidOf(await enroll(desk, ids.mini));
+    await w.pool.query('update memberships set status = $2::membership_status where id = $1', [kid.membershipId, status]);
+  }
+  const rows = (await w.call(owner, 'GET', '/v1/enroll/memberships?locationId=waunakee')).body.plans;
+  assert.equal(rows.find((p: any) => p.id === ids.mini).members, 4);
+  assert.equal((await edit(ids.tl, { priceCents: 0, publicSale: true })).body.error?.message, 'A $0 membership cannot be on the website.');
+  await w.pool.query('update plans set grandfathered = true where id = $1', [ids.tl]);
+  assert.equal((await edit(ids.tl, { publicSale: true })).status, 200);
+  const sold = (await w.call('', 'GET', '/v1/public/enroll/plans?locationId=waunakee')).body.plans || [];
+  assert.ok(JSON.stringify(sold).includes('Tiger Leaders'), 'marked for the website means it is on the website');
+});
+
+test('an open-ended hold on six paid months gives back the days when they return, from either screen', async () => {
+  const start = async () => {
+    const kid = kidOf(await enroll(desk, ids.std6));
+    const due = plus(20);
+    await w.pool.query('update imported_billing_schedules set crm_next_bill_on = $2 where membership_id = $1', [kid.membershipId, due]);
+    await w.pool.query('update memberships set next_bill_on = $2 where id = $1', [kid.membershipId, due]);
+    return { ...kid, due };
+  };
+  const mode = async (id: string) => (await w.one('select billing_mode from membership_freezes where membership_id = $1', [id])).billing_mode;
+  const a = await start();
+  const held = await w.call(owner, 'POST', `/v1/memberships/${a.membershipId}/freeze`, { startOn: TODAY, indefinite: true, reason: 'travel' });
+  assert.equal(held.status, 201, JSON.stringify(held.body));
+  assert.equal(await mode(a.membershipId), 'shift');
+  assert.equal((await schedule(a.membershipId)).next, a.due, 'no date is guessed while the hold is open');
+  const back = await w.call(owner, 'POST', `/v1/memberships/${a.membershipId}/resume`, {});
+  assert.equal(back.status, 200, JSON.stringify(back.body));
+  const moved = (await schedule(a.membershipId)).next;
+  assert.ok(moved >= a.due && moved <= plus(1, a.due), `moved by the days on hold, not by a term: ${moved}`);
+
+  const b = await start();
+  const pipe = await w.call(owner, 'POST', '/v1/members/pipeline/hold', { memberId: b.memberId, reason: 'travel', resumeOn: plus(31) });
+  assert.equal(pipe.status, 200, JSON.stringify(pipe.body));
+  assert.equal(await mode(b.membershipId), 'shift');
+  assert.equal((await schedule(b.membershipId)).next, plus(31, b.due), 'today through 30 days out is 31 days');
+});
+
+test('an old hold that is over does not move a six-month bill later on', async () => {
+  const out = await enroll(desk, ids.std6);
+  const kid = kidOf(out);
+  await w.card(out.body.familyId, 'waunakee', '81002');
+  const due = plus(20);
+  await w.pool.query('update imported_billing_schedules set crm_next_bill_on = $2 where membership_id = $1', [kid.membershipId, due]);
+  await w.pool.query('update memberships set anchor_day = $2 where id = $1', [kid.membershipId, Number(due.slice(8, 10))]);
+  await w.pool.query(`insert into holds (membership_id, start_on, end_on, reason, status) values ($1, $2, $3, 'travel', 'ended')`, [kid.membershipId, plus(-60), plus(-30)]);
+  await w.startOn('waunakee', TODAY);
+  await w.through(plus(19), due);
+  assert.equal((await schedule(kid.membershipId)).next, months(due, 6), 'billed on its day');
 });
