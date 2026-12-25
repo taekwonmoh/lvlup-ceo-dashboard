@@ -134,7 +134,7 @@
 
   var WHY = {
     membership_frozen: 'membership is on hold', inactive_membership: 'no active membership at this school', waiver_required: 'needs to sign a waiver',
-    moved_up: 'moved up from the waitlist after class started',
+    moved_up: 'moved up from the waitlist after class started', booked_again: 'staff said “Did not come” before this booking',
   };
 
   function markHtml(esc, who, row, came, label) {
@@ -184,6 +184,51 @@
       } else card.text = res.offline ? 'The CRM did not answer. Try again to be sure it saved.' : res.status < 500 && error.message ? error.message : 'That did not save. Try again.';
       draw(ctx);
     });
+  }
+
+  /* ---- owners and leads: coming bookings the system would leave out. Only a list; nothing here saves. ---- */
+
+  var ahead = null; // { students, days, more, error }
+  var aheadOpen = false;
+  var aheadAsked = 0;
+
+  function loadAhead(ctx) {
+    var asked = aheadAsked += 1;
+    ctx.api('/v1/schedule/will-not-check-in').then(function (res) {
+      if (asked !== aheadAsked) return;
+      var ok = res.ok && res.body && Array.isArray(res.body.students);
+      ahead = ok ? res.body : { students: [], error: res.offline ? 'The CRM did not answer.' : 'The list did not load.' };
+      draw(ctx);
+    });
+  }
+
+  function dayWord(on) { return new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric' }).format(new Date(on + 'T12:00:00Z')); }
+
+  function aheadWhy(row) {
+    var first = row.classes[0].on;
+    if (row.reason === 'membership_frozen') {
+      if (!row.lastDay) return 'Membership is on hold';
+      return row.lastDay < first ? 'On hold now. The hold is set to end ' + dayWord(row.lastDay) + ', so make sure it has ended before class' : 'Membership is on hold through ' + dayWord(row.lastDay);
+    }
+    if (row.reason === 'inactive_membership') return row.lastDay ? 'Membership ends ' + dayWord(row.lastDay) + ', before this class' : 'No active membership at this school';
+    return 'Needs to sign a waiver';
+  }
+
+  /** Under "What needs you". Empty while nothing is loaded, and when everyone booked can be checked in. */
+  function aheadHtml(esc, school, scope) {
+    if (!ahead) return '';
+    if (ahead.error) return '<p class="quiet">Bookings that will not check in: ' + esc(ahead.error) + ' <button type="button" class="textbtn" data-act="ci-ahead-load">Try again</button></p>';
+    var rows = ahead.students.filter(function (row) { return scope === 'all' || row.locationId === scope; });
+    if (!rows.length) return '';
+    var head = '<button type="button" class="rowbtn need-row" data-act="ci-ahead" aria-expanded="' + aheadOpen + '"><span><strong>Bookings that will not check in</strong><span class="meta">' +
+      esc(rows.length + (rows.length === 1 ? ' student' : ' students') + ' in the next ' + ahead.days + ' days. ' + (aheadOpen ? 'Hide the list' : 'See who and why')) + '</span></span></button>';
+    if (!aheadOpen) return head;
+    return head + '<div class="card ci-ahead"><p class="meta">The system would not check these students in when class starts. Fix the membership first.</p>' + rows.map(function (row) {
+      var next = row.classes[0];
+      var more = row.classes.length - 1;
+      return '<div class="ci-row"><button type="button" class="ci-who" data-act="ci-profile"' + attrs(esc, { id: row.memberId, name: row.name, school: row.locationId }) + '><strong>' + esc(row.name) + '</strong><span class="meta">' + esc(aheadWhy(row)) + '</span><span class="meta">' +
+        esc([school(row.locationId).name, dayWord(next.on) + ', ' + clock(next.startsAt) + ', ' + next.title + (more ? ' and ' + more + ' more' : '')].join(' · ')) + '</span></button></div>';
+    }).join('') + (ahead.more ? '<p class="quiet">There are more bookings than this list can show. The soonest are here.</p>' : '') + '</div>';
   }
 
   function find(ctx) {
@@ -239,6 +284,8 @@
     if (act === 'ci-go') start(ctx, who, { sessionId: el.getAttribute('data-session') || '' });
     else if (act === 'ci-anyway') start(ctx, who, { sessionId: el.getAttribute('data-session') || '', anyway: true });
     else if (act === 'ci-mark') mark(ctx, who, el.getAttribute('data-booking') || '', el.getAttribute('data-came') === '1', el.getAttribute('data-anyway') === '1');
+    else if (act === 'ci-ahead') { aheadOpen = !aheadOpen; draw(ctx); if (aheadOpen) loadAhead(ctx); }
+    else if (act === 'ci-ahead-load') loadAhead(ctx);
     else if (act === 'ci-undo') undo(ctx);
     else if (act === 'ci-close') { card = null; draw(ctx); }
     else if (act === 'ci-find') find(ctx);
@@ -248,6 +295,6 @@
 
   root.CrmCheckIn = {
     start: start, seed: seed, clock: clock, handle: handle, onInput: onInput,
-    cardHtml: cardHtml, buttonHtml: buttonHtml, rosterHtml: rosterHtml, doorHtml: doorHtml,
+    cardHtml: cardHtml, buttonHtml: buttonHtml, rosterHtml: rosterHtml, doorHtml: doorHtml, loadAhead: loadAhead, aheadHtml: aheadHtml,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

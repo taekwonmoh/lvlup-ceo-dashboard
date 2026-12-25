@@ -23,7 +23,7 @@ alter table bookings add column if not exists auto_checkin_note text;
 comment on column bookings.auto_checkin_at is
   'When the system or staff settled whether this student came. The system never looks at the booking again.';
 comment on column bookings.auto_checkin_note is
-  'Why the system did not check the student in: inactive_membership, membership_frozen, waiver_required, or moved_up (from the waitlist after class started).';
+  'Why the system did not check the student in: inactive_membership, membership_frozen, waiver_required, moved_up (from the waitlist after class started), or booked_again (after staff said Did not come).';
 
 create index if not exists bookings_auto_checkin_idx on bookings (session_id)
   where status = 'booked' and auto_checkin_at is null and member_id is not null;

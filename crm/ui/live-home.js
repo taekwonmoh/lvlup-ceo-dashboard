@@ -26,6 +26,7 @@
     if (failed) rows.push(item(esc, people(failed, 'family has a card that did not go through', 'families have a card that did not go through'), 'Open the list and call them', 'data-act="cmd-go" data-kind="page" data-tab="floor" data-hash="#failed-payments" data-floor="#failed-payments"'));
     if (ctx.leads) rows.push(item(esc, people(ctx.leads, 'new lead', 'new leads'), 'Call or book a trial', 'data-act="member-stage" data-stage="leads"'));
     if (away) rows.push(item(esc, people(away, 'student has', 'students have') + ' been away 14 days or more', 'Open Retention Radar', 'data-act="tab" data-tab="radar"'));
+    if (ctx.ahead) rows.push(ctx.ahead);
     var known = today && (away != null || ctx.radarError);
     return '<section class="needs-you" aria-label="What needs you"><h2>What needs you</h2>' +
       (rows.join('') || (known ? (ctx.radarError || failed === null ? '' : '<p class="quiet">Nothing is waiting.</p>') : ctx.todayError ? '<p class="quiet">This did not load.</p>' : '<p class="quiet">Loading…</p>')) +

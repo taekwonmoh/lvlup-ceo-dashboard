@@ -35,6 +35,7 @@
  * path is seat capacity + waitlist + double-book + ownership only.
  */
 import { canSeeLocation, type Actor } from './auth.ts';
+import { bookedAgain, leaveCheckinToStaff } from './booking-again.ts';
 import { platformRoleOf } from './scope.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
@@ -148,7 +149,7 @@ export async function bookClassSeat(pool: SqlPool, actor: Actor | null, body: Re
       // transaction commits, then counts the already-updated seats. Without this
       // lock a plain count-then-insert lets two requests both see the last seat.
       const session = await client.query(
-        `select id, location_id, capacity, waitlist_capacity, status, starts_at,
+        `select id, location_id, capacity, waitlist_capacity, status, starts_at, ends_at,
                 cancel_cutoff_min, book_close_min, book_open_hours
          from class_sessions where id = $1 for update`,
         [sessionId],
@@ -207,6 +208,7 @@ export async function bookClassSeat(pool: SqlPool, actor: Actor | null, body: Re
       if (held.rowCount) {
         throw new CrmError(409, 'already_booked', 'That member is already on this class.');
       }
+      const again = await bookedAgain(client, sessionId, memberId, !staffVisit);
 
       const booked = await client.query(
         `select count(*)::int as n from bookings where session_id = $1 and status = 'booked'`,
@@ -239,6 +241,7 @@ export async function bookClassSeat(pool: SqlPool, actor: Actor | null, body: Re
       if (!row.rowCount) {
         throw new CrmError(409, 'already_booked', 'That member is already on this class.');
       }
+      if (again) await leaveCheckinToStaff(client, String(row.rows[0].id));
       return {
         status: 201,
         body: {

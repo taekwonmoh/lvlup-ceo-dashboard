@@ -1898,6 +1898,7 @@
       scope: store.schoolScope || 'all', school: uiLib.school, time: rules.prettyTime,
       sessions: ui.liveSessions, sessionsError: ui.liveSessionsError, classes: liveClassesToday(),
       clockUrl: window.CrmLivePages.clockUrl, canSell: can('pos'), canEnroll: !ui.actorCoach,
+      ahead: ui.actorLead ? window.CrmCheckIn.aheadHtml(esc, uiLib.school, store.schoolScope || 'all') : '',
     }) + birthdaysInClassHtml(hqData()) + partyTeaser();
     var note = ui.liveNote ? uiLib.liveNote(ui.liveNote) : '';
     return note + (ui.canFinance ? pulse + desk : desk + pulse) + uiLib.signCard('staff');
@@ -12246,6 +12247,7 @@
       ui.access = res.body.access || null;
       ui.mayPublish = !res.body.platformRole || ['owner', 'school_lead', 'ops'].indexOf(res.body.platformRole) >= 0;
       ui.actorLead = res.body.role === 'admin' || res.body.platformRole === 'owner' || res.body.platformRole === 'school_lead';
+      if (ui.actorLead && liveDesk()) window.CrmCheckIn.loadAhead(checkInCtx());
       uiLib.api('/v1/me/prefs').then(function (prefs) {
         var saved = prefs.ok && prefs.body ? prefs.body.home_school : '';
         if (saved && saved !== (store.schoolScope || 'all')) applyScope(saved, true);

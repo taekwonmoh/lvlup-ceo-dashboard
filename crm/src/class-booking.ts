@@ -4,6 +4,7 @@
  * transaction as the seat, so a refused booking never costs one. Nothing is charged.
  */
 import { canSeeLocation, type Actor } from './auth.ts';
+import { bookedAgain, leaveCheckinToStaff } from './booking-again.ts';
 import { seatDecision } from './booking-capacity.ts';
 import { assertBookingWindow, assertCancelWindow, loadSchoolBookingSettings, sessionWindowFromRow } from './booking-settings.ts';
 import { chicagoToday } from './dates.ts';
@@ -63,6 +64,7 @@ export async function bookMembersIntoClass(
         if (held.rowCount) {
           throw new CrmError(409, 'already_booked', held.rows[0].status === 'waitlist' ? 'Already on the waitlist for this class.' : 'Already booked in this class.');
         }
+        const again = await bookedAgain(client, sessionId, memberId, family);
         if (holdBlocksVisit(await membershipFrozenOn(client, memberId, on), !family && staffOverrideRequested(body))) {
           throw new CrmError(409, 'membership_frozen', 'That membership is on hold and cannot book a class.');
         }
@@ -97,6 +99,7 @@ export async function bookMembersIntoClass(
           [sessionId, memberId, status],
         );
         if (status === 'booked') await consumeSessionCredit(client, memberId, on, String(saved.rows[0].id));
+        if (again) await leaveCheckinToStaff(client, String(saved.rows[0].id));
         results.push({ id: String(saved.rows[0].id), status: String(saved.rows[0].status) });
       }
       return { status: 201, body: { bookings: results } };

@@ -3,6 +3,7 @@
  *
  *   runAutoCheckins                             the 5 minute timer (worker/src/timers.ts)
  *   POST /v1/schedule/bookings/:id/came         { came: true | false } from the class list
+ * Who will be left out in the coming days is in auto-checkin-ahead.ts.
  *
  * An automatic check-in writes the same one row a front desk check-in writes, with source
  * 'system', on the day of the class. After it, the same first check-in rule runs that the desk
@@ -14,6 +15,7 @@
  */
 import { ORDINARY_CLASS } from './attendance-days.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { BOOKED_AGAIN, markedAbsent } from './booking-again.ts';
 import { chicagoToday } from './dates.ts';
 import { visitRefusal, checkinEnabled, type DoorCheckinEnv } from './door-checkin.ts';
 import { CrmError } from './errors.ts';
@@ -28,23 +30,30 @@ type Env = DoorCheckinEnv & WaiverEnforcementEnv;
 /** One run stops here and the next one, 5 minutes later, goes on. */
 const MOST_PER_RUN = 200;
 
-const CLASS_DAY = `(s.starts_at at time zone 'America/Chicago')::date`;
+export const CLASS_DAY = `(s.starts_at at time zone 'America/Chicago')::date`;
 
-/** $1 is now. Only a member's own seat: a free class lead needs a person to say they came. */
-const READY = `
+/**
+ * The seats the system settles, before asking about the time or the school's switch. Only a member's own
+ * seat: a free class lead needs a person to say they came.
+ */
+export const SYSTEM_SEATS = `
   from bookings b
   join class_sessions s on s.id = b.session_id
   join locations l on l.id = s.location_id
+  join members m on m.id = b.member_id
  where b.status = 'booked' and b.auto_checkin_at is null
    and b.kind = 'member' and b.member_id is not null and b.lead_id is null
    and s.status = 'scheduled'
-   and s.starts_at <= $1::timestamptz and s.starts_at > $1::timestamptz - interval '24 hours'
-   and l.auto_checkin_on and ${CLASS_DAY} >= l.auto_checkin_from
    and ${ORDINARY_CLASS}
    and not exists (
      select 1 from class_closures c
       where c.closed_on = ${CLASS_DAY} and (c.location_id is null or c.location_id = s.location_id)
         and (c.template_id is null or c.template_id = s.template_id))`;
+
+/** $1 is now. */
+const READY = `${SYSTEM_SEATS}
+   and s.starts_at <= $1::timestamptz and s.starts_at > $1::timestamptz - interval '24 hours'
+   and l.auto_checkin_on and ${CLASS_DAY} >= l.auto_checkin_from`;
 
 type Outcome = 'checked_in' | 'already' | 'refused' | 'skipped';
 export type AutoCheckinRun = { checkedIn: number; already: number; refused: number; failed: number };
@@ -76,18 +85,19 @@ async function settle(pool: SqlPool, env: Env, due: { id: string; session_id: st
     if (!mine.rowCount) return 'skipped';
     // Asked again now that both are held: it may have been canceled, moved, or settled meanwhile.
     const row = (await db.query(
-      `select b.id, b.member_id, b.session_id, s.location_id, s.starts_at, s.program, ${CLASS_DAY}::text as on_day,
-              (select family_id from members where id = b.member_id) as family_id ${READY} and b.id = $2 and s.id = $3`,
+      `select b.id, b.member_id, b.session_id, s.location_id, s.starts_at, s.program, ${CLASS_DAY}::text as on_day, m.family_id
+              ${READY} and b.id = $2 and s.id = $3`,
       [now, due.id, due.session_id],
     )).rows[0];
     if (!row) return 'skipped';
     let outcome: Outcome = 'already';
     let why: string | null = null;
     if (!await settledByAPerson(db, row.session_id, row.member_id)) {
-      const refused = await visitRefusal(db, env, { memberId: row.member_id, locationId: row.location_id, on: row.on_day, staffOverride: false });
-      why = refused ? refused.code : null;
-      outcome = refused ? 'refused' : 'checked_in';
-      if (!refused) await writeCheckin(db, row, 'system');
+      // Staff said this student did not come. A newer seat, such as one from a GymDesk file, does not change that.
+      why = await markedAbsent(db, row.session_id, row.member_id) ? BOOKED_AGAIN
+        : (await visitRefusal(db, env, { memberId: row.member_id, locationId: row.location_id, on: row.on_day, staffOverride: false }))?.code ?? null;
+      outcome = why ? 'refused' : 'checked_in';
+      if (!why) await writeCheckin(db, row, 'system');
     }
     await db.query(`update bookings set auto_checkin_at = now(), auto_checkin_note = $2 where id = $1`, [row.id, why]);
     return outcome;

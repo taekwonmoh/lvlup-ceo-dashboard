@@ -49,6 +49,7 @@ const FULL: Record<string, unknown> = {
   '/v1/hq/summary': { live: true, revenue: {}, brands: [], classesToday: [], upcomingEvents: [], birthdaysInClass: [{ name: 'Ana Alder', date: TODAY, turnsAge: 11, locationId: 'waunakee' }] },
   '/v1/retention-radar': { rows: [{ memberId: ANA, name: 'Ana Alder', locationId: 'waunakee', schoolLabel: 'LVLUP Waunakee', program: 'Taekwondo', rank: 'Orange Belt', daysSince: 16, lastCheckinOn: '2026-12-05', risk: 'urgent', riskLabel: '14+ days absent', snoozed: false, template: { subject: 'We miss you', text: 'Hi Pat, we have missed Ana in class.' } }], summary: { urgent: 1, warning: 0, newMember: 0, snoozed: 0, all: 1, holdReturn: 0, bySchool: [{ locationId: 'waunakee', label: 'LVLUP Waunakee', all: 1, urgent: 1, warning: 0, newMember: 0, holdReturn: 0, snoozed: 0 }] } },
   '/v1/parties/bookings': { bookings: [] },
+  '/v1/schedule/will-not-check-in': { days: 14, more: false, students: [] },
   '/v1/desk/events': { charges: false, events: [{ id: EVENT, title: 'Winter Camp', name: 'Winter Camp', type: 'summer_camp', eventType: 'summer_camp', date: '2027-01-20', endDate: '2027-01-22', time: '', locationId: 'waunakee', capacity: 20, registered: 3 }] },
   // Dates with a time on them once stopped every pipeline page from drawing.
   '/v1/events/admin': { events: [{ id: EVENT, name: 'Winter Camp', startsOn: '2027-01-20T06:00:00.000Z', locationId: 'waunakee', eventType: 'summer_camp' }], persisted: true, charges: false },

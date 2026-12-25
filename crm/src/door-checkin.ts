@@ -74,27 +74,37 @@ export async function resolveCheckinMember(pool: SqlPool, body: Record<string, u
   return { id: String(row.rows[0].id), familyId: row.rows[0].family_id ? String(row.rows[0].family_id) : null, locationId: String(row.rows[0].location_id) };
 }
 
+const IN_THE_DOOR = ['active', 'trial', 'past_due'];
+
 /**
  * True when the member has an active-enough membership that reaches this school,
  * by the membership's home location or an explicit cross-location grant. Trial
  * and past_due still get in the door; cancelled/hold/pending_cancel do not.
  */
 export function hasActiveMembershipAt(pool: SqlPool, memberId: string, locationId: string): Promise<boolean> {
-  return hasMembershipAt(pool, memberId, locationId, ['active', 'trial', 'past_due']);
+  return hasMembershipAt(pool, memberId, locationId, IN_THE_DOOR);
 }
 
-async function hasMembershipAt(pool: SqlPool, memberId: string, locationId: string, statuses: string[]): Promise<boolean> {
-  const row = await pool.query(
-    `select exists (
+/** SQL that is true when this member has a membership in one of these statuses that reaches this school. */
+function membershipReaches(member: string, location: string, statuses: string): string {
+  return `exists (
        select 1
        from membership_members mm
        join memberships ms on ms.id = mm.membership_id
        left join membership_location_access a
-         on a.membership_id = ms.id and a.location_id = $2
-       where mm.member_id = $1
-         and ms.status::text = any ($3::text[])
-         and (ms.location_id = $2 or a.location_id = $2)
-     ) as ok`,
+         on a.membership_id = ms.id and a.location_id = ${location}
+       where mm.member_id = ${member}
+         and ms.status::text = any (${statuses})
+         and (ms.location_id = ${location} or a.location_id = ${location})
+     )`;
+}
+
+/** hasActiveMembershipAt for a whole list of bookings at once. */
+export const activeMembershipSql = (member: string, location: string) => membershipReaches(member, location, `array['${IN_THE_DOOR.join("', '")}']`);
+
+async function hasMembershipAt(pool: SqlPool, memberId: string, locationId: string, statuses: string[]): Promise<boolean> {
+  const row = await pool.query(
+    `select ${membershipReaches('$1', '$2', '$3::text[]')} as ok`,
     [memberId, locationId, statuses],
   );
   return row.rows[0]?.ok === true;
