@@ -763,6 +763,8 @@ export async function releaseNoShows(pool: SqlPool, actor: Actor | null, asOf: D
       if (seat?.memberId) {
         await consumeSessionCredit(client, seat.memberId, chicagoToday(new Date(row.starts_at)), seat.id);
       }
+      // Class has started, so nobody knows yet if the one moved up is there. Staff check that student in.
+      if (seat) await client.query(`update bookings set auto_checkin_at = now(), auto_checkin_note = 'moved_up' where id = $1`, [seat.id]);
       await client.query(
         `insert into audit_log (actor_email, action, entity_type, entity_id, location_id)
          values ($1, 'booking_released', 'booking', $2, $3)`,

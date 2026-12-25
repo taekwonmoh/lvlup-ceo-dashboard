@@ -45,6 +45,16 @@ test('someone who could not be checked in is shown with the reason and a way in'
   assert.match(page.text(), /Cal Sample Not checked in: no active membership at this school Check in/);
 });
 
+test('any booked student can be marked as not there once class has started, before anyone checked them in', async () => {
+  const page = await openClass([seat('b1', ANA, 'Ana'), seat('b2', BEN, 'Ben', { notInBecause: 'moved_up' })]);
+  assert.match(page.text(), /Ana Sample Check in Did not come/);
+  assert.match(page.text(), /Ben Sample Not checked in: moved up from the waitlist after class started Check in/);
+  await page.click('ci-mark', who(ANA, 'Ana Sample', 'b1', ''));
+  assert.deepEqual(page.sent[0].body, { came: false });
+  const before = await openClass([seat('b1', ANA, 'Ana')], { canMark: false });
+  assert.doesNotMatch(before.text(), /Did not come/);
+});
+
 test('a login that may no longer change it sees what happened and no button', async () => {
   const page = await openClass([seat('b1', ANA, 'Ana', { bySystem: true, inThisClass: true, checkedInAt: START }), seat('b2', BEN, 'Ben', { status: 'no_show' })], { canMark: false });
   assert.doesNotMatch(page.html(), /data-act="ci-mark"/);
@@ -73,4 +83,19 @@ test('being in for an earlier class today is not being in for this one', async (
   const page = await openClass([seat('b1', ANA, 'Ana')]);
   await page.click('ci-close');
   assert.match(page.html(), new RegExp(`data-act="ci-go"[^>]*data-id="${ANA}"[^>]*data-session="${CLASS}"`));
+});
+
+test('the profile says what happened to each class', async () => {
+  const row = (className: string, more: Record<string, unknown>) => ({ className, date: '2026-12-22', source: 'booking', status: 'booked', ...more });
+  const page = bootDesk('#today', path => path === `/v1/desk/members/${ANA}` ? ok({
+    ...(full(path) as any).body,
+    attendance: [row('One', { source: 'checkin' }), row('Two', {}), row('Three', { status: 'no_show' }), row('Four', { notCheckedIn: true }), row('Five', { status: 'cancelled' }), row('Six', { status: 'waitlist' })],
+  }) : full(path), 1280);
+  await page.settle();
+  page.click('open-member', { 'data-id': ANA, 'data-name': 'Ana Alder' });
+  await page.settle();
+  const text = page.html().replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+  for (const [name, word] of [['One', 'checked in'], ['Two', 'booked'], ['Three', 'did not come'], ['Four', 'not checked in'], ['Five', 'canceled'], ['Six', 'on the waitlist']]) {
+    assert.match(text, new RegExp(`${name} [^·]*· ${word} `));
+  }
 });

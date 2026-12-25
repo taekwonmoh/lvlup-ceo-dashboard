@@ -3,9 +3,9 @@
  * come from CRM PROD tables. Missing history is 0, never a sample figure.
  * Read-only. Nothing here charges, sends, or writes.
  */
-import { ATTENDANCE_VISITS } from './attendance-days.ts';
+import { ATTENDANCE_VISITS, ORDINARY_CLASS } from './attendance-days.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
-import { canMarkCame, ORDINARY_CLASS } from './auto-checkin.ts';
+import { canMarkCame } from './auto-checkin.ts';
 import { canSeeRevenue } from './desk-vitals.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { chicagoToday } from './dates.ts';
@@ -666,6 +666,9 @@ export async function deskSessionRoster(pool: SqlPool, actor: Actor | null, sess
        left join leads l on l.id = b.lead_id
       where b.session_id = $1
         and coalesce(b.status, 'booked') <> 'cancelled'
+        -- Marked "Did not come", then booked in again: only the newer reservation is shown.
+        and not (b.status = 'no_show' and exists (
+          select 1 from bookings o where o.session_id = b.session_id and o.member_id = b.member_id and o.id <> b.id and o.status in ('booked', 'waitlist')))
       order by first_name, last_name`,
     [sessionId],
   );
@@ -912,16 +915,16 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
   const { transactions: payments } = !money ? { transactions: [] } : await listTransactions(pool, actor, env, { locations: [...LOCATION_IDS], memberId, limit: 24 });
   const checkins = await safeQuery(
     pool,
-    `select distinct on (v.on_day) v.on_day as checkin_on, v.class_name, v.location_id
+    `select distinct on (v.on_day, v.session_id) v.on_day as checkin_on, v.class_name, v.location_id, v.session_id
        from ${ATTENDANCE_VISITS} v
       where v.member_id = $1
-      order by v.on_day desc, v.at desc nulls last
+      order by v.on_day desc, v.session_id, v.at desc nulls last
       limit 24`,
     [memberId],
   );
   const bookings = await safeQuery(
     pool,
-    `select b.status, cs.starts_at, cs.title, cs.location_id
+    `select b.status, b.session_id, b.auto_checkin_note, cs.starts_at, cs.title, cs.location_id
        from bookings b
        join class_sessions cs on cs.id = b.session_id
       where b.member_id = $1
@@ -978,19 +981,27 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
   ))[0];
   const person = away ? { ...members[0], status: 'hold', hold_reason: null, hold_resume_on: away.back_on } : members[0];
 
+  // One row per class. A door check-in or a GymDesk row names no class, so on a day with a class it is that class.
+  const inClass = new Set(checkins.filter(row => row.session_id).map(row => String(row.session_id)));
+  const atSchool = new Set(checkins.map(row => dayOf(row.checkin_on)));
+  const bookedDay = (row: Record<string, unknown>) => chicagoToday(new Date(row.starts_at as string));
+  const other = bookings.filter(row => !row.session_id || !inClass.has(String(row.session_id)));
+  const cameToo = (row: Record<string, unknown>) => row.status === 'booked' && !row.auto_checkin_note && new Date(row.starts_at as string) <= new Date() && atSchool.has(bookedDay(row));
+  const classDays = new Set([...checkins.filter(row => row.session_id).map(row => dayOf(row.checkin_on)), ...other.filter(cameToo).map(bookedDay)]);
   const attendance = [
-    ...checkins.map(row => ({
+    ...checkins.filter(row => row.session_id || !classDays.has(dayOf(row.checkin_on))).map(row => ({
       date: dayOf(row.checkin_on),
       className: row.class_name ? String(row.class_name) : 'Class',
       locationId: String(row.location_id || locationId),
       source: 'checkin',
     })),
-    ...bookings.map(row => ({
-      date: chicagoToday(new Date(row.starts_at as string)),
+    ...other.map(row => ({
+      date: bookedDay(row),
       className: row.title ? String(row.title) : 'Class',
       locationId: String(row.location_id || locationId),
-      source: 'booking',
+      source: cameToo(row) ? 'checkin' : 'booking',
       status: String(row.status || 'booked'),
+      notCheckedIn: row.status === 'booked' && Boolean(row.auto_checkin_note),
     })),
   ].sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 24);
 

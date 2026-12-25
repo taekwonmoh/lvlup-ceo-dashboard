@@ -3856,12 +3856,20 @@
     });
   }
 
+  function attendanceWord(row) {
+    if (row.source !== 'booking') return 'checked in';
+    if (row.status === 'no_show' || row.status === 'released') return 'did not come';
+    if (row.status === 'cancelled' || row.status === 'late_cancel') return 'canceled';
+    if (row.status === 'waitlist') return 'on the waitlist';
+    return row.notCheckedIn ? 'not checked in' : 'booked';
+  }
+
   function memberHistoryHtml(who) {
     if (!who || !who.live) return '';
     var desk = (ui.memberDesk && ui.memberDesk[who.id]) || null;
     if (!desk) return '<h2>Attendance</h2><p class="quiet">Loading attendance.</p><h2>Payment history</h2><p class="quiet">Loading payments.</p>';
     var attendance = (desk.attendance || []).slice(0, 12).map(function (row) {
-      return '<div class="card"><strong>' + esc(row.className || 'Class') + '</strong><div class="meta">' + esc((row.date ? rules.prettyDate(row.date) : '') + (row.source === 'booking' ? ' · booked' : ' · checked in')) + '</div></div>';
+      return '<div class="card"><strong>' + esc(row.className || 'Class') + '</strong><div class="meta">' + esc((row.date ? rules.prettyDate(row.date) : '') + ' · ' + attendanceWord(row)) + '</div></div>';
     }).join('') || '<p class="quiet">No attendance on file yet.</p>';
     if (desk.canSeeMoney === false) return '<h2>Attendance</h2>' + attendance;
     return '<h2>Attendance</h2>' + attendance + '<h2>Payment history</h2>' + window.CrmTransactions.memberHtml(moneyCtx(), desk.payments);

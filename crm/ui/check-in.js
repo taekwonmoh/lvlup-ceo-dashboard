@@ -134,6 +134,7 @@
 
   var WHY = {
     membership_frozen: 'membership is on hold', inactive_membership: 'no active membership at this school', waiver_required: 'needs to sign a waiver',
+    moved_up: 'moved up from the waitlist after class started',
   };
 
   function markHtml(esc, who, row, came, label) {
@@ -155,9 +156,14 @@
       };
     }
     var why = row.notInBecause ? 'Not checked in: ' + (WHY[row.notInBecause] || 'ask a school lead') : '';
-    if (about.today) return { note: why, action: buttonHtml(esc, who, { sessionId: about.sessionId, inAt: row.checkedInAt }) };
-    if (row.checkedInAt) return { note: 'Came', good: true, action: '' };
-    return { note: why, action: why && about.canMark ? markHtml(esc, who, row, true, 'Check in') : '' };
+    // A reservation counts once class has started, so staff can always say the student did not come.
+    var absent = !why && about.canMark && row.status === 'booked' && (row.kind || 'member') === 'member' ? markHtml(esc, who, row, false, 'Did not come') : '';
+    if (about.today) {
+      var go = buttonHtml(esc, who, { sessionId: about.sessionId, inAt: row.checkedInAt });
+      return { note: why, action: absent ? '<span class="ci-acts">' + go + absent + '</span>' : go };
+    }
+    if (row.checkedInAt) return { note: 'Came', good: true, action: absent };
+    return { note: why, action: why && about.canMark ? markHtml(esc, who, row, true, 'Check in') : absent };
   }
 
   /** Staff say a booked student came or did not. One tap, and the list says so once the server answers. */

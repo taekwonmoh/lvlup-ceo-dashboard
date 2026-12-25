@@ -302,6 +302,165 @@ test('a class the desk takes back after it started stays taken back', async () =
   assert.equal((await run()).checkedIn, 0);
 });
 
+test('Did not come leaves the check-in of someone who missed this class and walked in to a later one', async () => {
+  await turnOn();
+  const day = dayOf(ago(3));
+  const tap = (hours: number) => pool.query(
+    `insert into checkins (member_id, family_id, location_id, checked_in_at, checkin_on, source, dedupe_key) values ($1, $2, 'waunakee', $3, $4, 'staff', 'day:tap')`, [ANA, FAMILY, ago(hours), day]);
+  const missed = await makeClass({ hours: 3 }); // over 2.25 hours ago
+  const booking = await book(missed);
+  const later = await makeClass({ hours: 2 });
+  // In the door after the first class ended, then in its last minutes but nearer to the next one.
+  for (const hours of [2.1, 2.3]) {
+    await run();
+    await tap(hours);
+    assert.equal((await came(booking, false)).status, 200);
+    assert.deepEqual((await checkins()).map(row => [row.source, row.class_session_id]), [['staff', null]], `in the door ${hours} hours ago`);
+    assert.equal(await countClassCredits(pool, ANA), 1, 'the later class still counts');
+    assert.equal((await came(booking, true)).status, 200);
+    await pool.query(`delete from checkins`);
+    await pool.query(`update bookings set status = 'booked', auto_checkin_at = null`);
+  }
+  // At the door for the class staff say they missed: early, and a little late.
+  for (const hours of [3.2, 2.8]) {
+    await tap(hours);
+    await came(booking, false);
+    assert.equal((await checkins()).length, 0, `in the door ${hours} hours ago`);
+    await pool.query(`update bookings set status = 'booked'`);
+  }
+  await pool.query(`update class_sessions set status = 'cancelled' where id = $1`, [later]);
+  await tap(4.5);
+  await came(booking, false);
+  assert.equal((await checkins()).length, 1, 'here long before this class');
+});
+
+test('undoing a check-in takes the class away, and puts back why the system refused it', async () => {
+  await turnOn();
+  const id = await makeClass({ hours: 0.01 });
+  await book(id, ANA);
+  await book(id, BEN);
+  await pool.query(`insert into holds (membership_id, status, start_on, end_on, reason) values ($1, 'approved', $2, $3, 'travel')`, [membershipOf(ANA), plus(chicagoToday(), -2), plus(chicagoToday(), 9)]);
+  assert.deepEqual(await run(), { checkedIn: 1, already: 0, refused: 1, failed: 0 });
+  await pool.query(`delete from checkins`);
+  for (const member of [ANA, BEN]) {
+    const saved = await api('POST', '/v1/checkins', { memberId: member, locationId: 'waunakee', sessionId: id, source: 'staff', checkinOverride: true });
+    assert.equal(saved.status, 201, JSON.stringify(saved.json));
+    assert.equal(await countClassCredits(pool, member), 1);
+    assert.equal((await api('DELETE', '/v1/checkins/' + saved.json.id)).status, 200);
+    assert.equal(await countClassCredits(pool, member), 0);
+  }
+  assert.deepEqual((await roster(id)).roster.map((row: any) => [row.firstName, row.status, row.notInBecause]), [['Ana', 'booked', 'membership_frozen'], ['Ben', 'no_show', '']]);
+  assert.equal((await run()).checkedIn, 0);
+  // Before class it is only a double tap: the reservation stands.
+  const soon = await makeClass({ hours: -1 });
+  await book(soon, CAL);
+  const early = await api('POST', '/v1/checkins', { memberId: CAL, locationId: 'waunakee', sessionId: soon, source: 'staff' });
+  await api('DELETE', '/v1/checkins/' + early.json.id);
+  assert.deepEqual(await one(`select status, auto_checkin_at from bookings where session_id = $1`, [soon]), { status: 'booked', auto_checkin_at: null });
+});
+
+test('closing the day after a class started cancels it when only the system checked students in', async () => {
+  await turnOn();
+  const id = await makeClass({ hours: 0.01 });
+  const kept = await makeClass({ hours: 0.01, title: 'Tigers' });
+  await book(id);
+  await book(kept, BEN);
+  await run();
+  await pool.query(`update checkins set source = 'staff' where class_session_id = $1`, [kept]);
+  const shut = await api('POST', '/v1/schedule/close-day', { locationId: 'waunakee', on: chicagoToday(), reason: 'Snow' });
+  assert.equal(shut.status, 200, JSON.stringify(shut.json));
+  assert.deepEqual([shut.json.sessions, shut.json.kept], [[id], ['Tigers']]);
+  assert.deepEqual((await checkins()).map(row => row.class_session_id), [kept]);
+  assert.equal(await countClassCredits(pool, ANA), 0);
+  assert.equal((await run()).checkedIn, 0);
+  assert.equal((await api('POST', '/v1/schedule/open-day', { locationId: 'waunakee', on: chicagoToday() })).status, 200);
+  assert.equal((await run()).checkedIn, 1);
+});
+
+test('a student whose family gave notice is checked in through the last day, and not after it', async () => {
+  await turnOn();
+  const day = dayOf(ago(0.5));
+  const leave = (member: string, endsOn: string | null) => pool.query(`update memberships set status = 'pending_cancel', ends_on = $2 where id = $1`, [membershipOf(member), endsOn]);
+  await leave(ANA, day);
+  await leave(BEN, plus(day, -1));
+  await leave(CAL, plus(day, 20));
+  await pool.query(`update members set status = 'hold' where id = $1`, [CAL]); // on hold in GymDesk when they gave notice
+  const id = await makeClass();
+  try {
+    for (const member of [ANA, BEN, CAL]) await book(id, member);
+    assert.deepEqual(await run(), { checkedIn: 1, already: 0, refused: 2, failed: 0 });
+    assert.deepEqual((await roster(id)).roster.map((row: any) => [row.firstName, row.bySystem, row.notInBecause]), [['Ana', true, ''], ['Ben', false, 'inactive_membership'], ['Cal', false, 'membership_frozen']]);
+    assert.deepEqual([await countClassCredits(pool, ANA), await countClassCredits(pool, BEN)], [1, 0]);
+  } finally {
+    await pool.query(`update members set status = 'active' where id = $1`, [CAL]);
+    await pool.query(`update memberships set ends_on = null`);
+  }
+});
+
+test('the profile lists each class once and says what happened', async () => {
+  await turnOn();
+  const list = async () => (await api('GET', '/v1/desk/members/' + ANA)).json.attendance.map((row: any) => [row.className, row.source, row.status || '', row.notCheckedIn === true]);
+  const [first, second] = [await makeClass({ hours: 0.6 }), await makeClass({ hours: 0.5, title: 'Leadership' })];
+  const booking = await book(first);
+  await book(second);
+  await run();
+  assert.deepEqual((await list()).sort(), [['Kids', 'checkin', '', false], ['Leadership', 'checkin', '', false]]);
+  await came(booking, false);
+  assert.deepEqual((await list()).sort(), [['Kids', 'booking', 'no_show', false], ['Leadership', 'checkin', '', false]]);
+  await pool.query(`delete from checkins`);
+  await pool.query(`delete from bookings`);
+  // GymDesk or the door has the same day, with no class on it.
+  await book(first);
+  await pool.query(`insert into imported_checkins (location_id, gymdesk_ref, gymdesk_member_id, member_id, checkin_on, class_name) values ('waunakee', 'r9', 'g1', $1, $2, 'Kids Class')`, [ANA, dayOf(ago(0.6))]);
+  assert.deepEqual(await list(), [['Kids', 'checkin', 'booked', false]]);
+  await pool.query(`update bookings set auto_checkin_at = now(), auto_checkin_note = 'membership_frozen'`);
+  assert.deepEqual((await list()).sort(), [['Kids Class', 'checkin', '', false], ['Kids', 'booking', 'booked', true]]);
+});
+
+test('a seat freed after class started moves nobody up to be checked in', async () => {
+  await turnOn();
+  const cancel = (id: string) => api('POST', `/v1/class-bookings/${id}/cancel`);
+  const status = async (id: string) => (await one(`select status from bookings where id = $1`, [id])).status;
+  const started = await makeClass();
+  const [ana, ben] = [await book(started, ANA), await book(started, BEN, 'waitlist')];
+  assert.equal((await cancel(ana)).json.promotedBookingId, null);
+  assert.deepEqual([await status(ana), await status(ben), (await run()).checkedIn], ['cancelled', 'waitlist', 0]);
+  const again = await book(started, ANA);
+  assert.equal((await run()).checkedIn, 1);
+  assert.equal((await cancel(again)).json.error.code, 'already_attended');
+  assert.equal(await status(again), 'booked');
+  const soon = await makeClass({ hours: -2 });
+  const [early, next] = [await book(soon, ANA), await book(soon, BEN, 'waitlist')];
+  assert.equal((await cancel(early)).json.promotedBookingId, next, 'before class the next student still gets the seat');
+  // Giving a no-show's seat away happens after class started, so staff say if the next student is there.
+  await pool.query(`update locations set no_show_grace_min = 10 where id = 'waunakee'`);
+  await pool.query(`delete from checkins`);
+  const owner = { role: 'admin', email: 'o@example.test', locationIds: [], familyIds: [] } as unknown as Actor;
+  assert.deepEqual((await releaseNoShows(pool, owner, new Date())).body.promoted, [ben]);
+  assert.equal((await run()).checkedIn, 0);
+  assert.equal(await countClassCredits(pool, BEN), 0);
+  assert.equal((await roster(started)).roster.find((row: any) => row.memberId === BEN).notInBecause, 'moved_up');
+  assert.equal((await came(ben, true)).status, 200);
+  assert.equal(await countClassCredits(pool, BEN), 1);
+});
+
+test('a student marked Did not come and then booked in again has one place on the list, and the old one cannot be changed', async () => {
+  await turnOn();
+  const id = await makeClass();
+  const old = await book(id);
+  await run();
+  await came(old, false);
+  const fresh = await book(id);
+  assert.equal((await run()).checkedIn, 1);
+  for (const value of [true, false]) {
+    const tried = await came(old, value);
+    assert.deepEqual([tried.status, tried.json.error.code], [409, 'booked_again']);
+    assert.match(tried.json.error.message, /newer reservation/);
+  }
+  assert.equal((await checkins()).length, 1);
+  assert.deepEqual((await roster(id)).roster.map((row: any) => [row.id, row.bySystem]), [[fresh, true]]);
+});
+
 test('a class canceled just after it started loses the automatic check-ins, and gets them again when it is put back', async () => {
   await turnOn();
   const id = await makeClass({ hours: 0.2 });

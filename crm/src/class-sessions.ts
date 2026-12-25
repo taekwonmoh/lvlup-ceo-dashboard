@@ -81,10 +81,10 @@ async function note(db: Sql, actor: Actor, action: string, sessionId: string, lo
   );
 }
 
-/** `byAPerson` leaves out the automatic check-ins: they only say the class time came, not that anyone was there. */
-async function someoneCheckedIn(db: Sql, sessionId: string, byAPerson = false): Promise<boolean> {
+/** By a person. An automatic check-in only says the class time came, not that anyone was there. */
+async function someoneCheckedIn(db: Sql, sessionId: string): Promise<boolean> {
   const found = await db.query(
-    `select 1 where exists (select 1 from checkins where class_session_id = $1${byAPerson ? ` and source <> 'system'` : ''})
+    `select 1 where exists (select 1 from checkins where class_session_id = $1 and source <> 'system')
                  or exists (select 1 from attendance where session_id = $1 and status = 'present')`,
     [sessionId],
   );
@@ -184,7 +184,7 @@ async function cancelSession(pool: SqlPool, actor: Actor | null, id: string, bod
     const session = await lockSession(db, actor, id);
     if (session.status === 'cancelled') return { status: 200, body: { persisted: true, id, status: 'cancelled', people: 0 } };
     if (new Date(session.ends_at) <= new Date()) throw new CrmError(409, 'class_over', 'That class is already over.');
-    if (await someoneCheckedIn(db, id, true)) throw new CrmError(409, 'has_checkins', 'Students are already checked in to that class, so it cannot be canceled.');
+    if (await someoneCheckedIn(db, id)) throw new CrmError(409, 'has_checkins', 'Students are already checked in to that class, so it cannot be canceled.');
     const people = await cancelLockedSession(db, actor!, id, String(session.location_id), reason);
     return { status: 200, body: { persisted: true, id, status: 'cancelled', people } };
   });

@@ -12,13 +12,14 @@
  * one-per-student-per-class key on checkins keep it to one check-in when two runs overlap, when a
  * run is late, and when the desk or the kiosk was first.
  */
+import { ORDINARY_CLASS } from './attendance-days.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { chicagoToday } from './dates.ts';
 import { visitRefusal, checkinEnabled, type DoorCheckinEnv } from './door-checkin.ts';
 import { CrmError } from './errors.ts';
 import { moveAnchorOffVisit, promoteFirstCheckinAnchor } from './first-checkin-anchor.ts';
 import { staffOverrideRequested } from './hold-gate.ts';
-import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
+import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { platformRoleOf } from './scope.ts';
 import type { WaiverEnforcementEnv } from './waiver-enforcement.ts';
 
@@ -28,17 +29,6 @@ type Env = DoorCheckinEnv & WaiverEnforcementEnv;
 const MOST_PER_RUN = 200;
 
 const CLASS_DAY = `(s.starts_at at time zone 'America/Chicago')::date`;
-
-/**
- * Staff check in private lessons and belt tests themselves. GymDesk only told them apart by
- * name. A test prep class is still a class. testing_event_id is read this way because the belt
- * test booking pages add it. The class is `s`.
- */
-export const ORDINARY_CLASS = `(
-  coalesce(s.session_kind, (select t.session_kind from class_templates t where t.id = s.template_id), 'class') not in ('private', 'belt_test')
-  and to_jsonb(s)->>'testing_event_id' is null
-  and s.title !~* 'private\\s+lesson'
-  and not (s.title ~* '(belt test|\\mtesting\\M|make-?up test)' and s.title !~* '(prep|practice)'))`;
 
 /** $1 is now. Only a member's own seat: a free class lead needs a person to say they came. */
 const READY = `
@@ -171,6 +161,10 @@ export async function markCame(pool: SqlPool, actor: Actor | null, bookingId: st
     if (session.status !== 'scheduled') throw new CrmError(409, 'class_canceled', 'That class was canceled.');
     if (!session.started) throw new CrmError(409, 'not_started', 'That class has not started yet.');
     if (booking.status !== 'booked' && booking.status !== 'no_show') throw new CrmError(409, 'not_booked', 'This student does not have a place in that class.');
+    // Staff booked the student in again since. That newer reservation is the one to mark.
+    if (booking.status === 'no_show' && (await db.query(
+      `select 1 from bookings where session_id = $1 and member_id = $2 and id <> $3 and status in ('booked', 'waitlist')`, [session.id, booking.member_id, bookingId],
+    )).rowCount) throw new CrmError(409, 'booked_again', 'This student has a newer reservation in this class. Open the class again and use that one.');
     if (!canMarkCame(actor, session.on_day)) throw new CrmError(403, 'too_late', 'This can be changed until the end of the day after class. A school lead can still change it.');
     const row = { ...session, session_id: session.id, member_id: booking.member_id, family_id: booking.family_id };
     if (came) await setCame(db, row, env, staffOverrideRequested(body));
@@ -183,7 +177,7 @@ export async function markCame(pool: SqlPool, actor: Actor | null, bookingId: st
       [actor.email, came ? 'class.came' : 'class.did_not_come', bookingId, session.location_id],
     );
     return String(booking.member_id);
-  });
+  }).catch(rethrowDb);
   if (came) await firstVisit(pool, memberId, env);
   return { status: 200, body: { id: bookingId, memberId, came } };
 }
@@ -198,10 +192,18 @@ async function setCame(db: Sql, row: Record<string, any>, env: Env, staffOverrid
 async function setDidNotCome(db: Sql, row: Record<string, any>): Promise<void> {
   await db.query(`delete from checkins where class_session_id = $1 and member_id = $2`, [row.session_id, row.member_id]);
   await db.query(`update attendance set status = 'absent' where session_id = $1 and member_id = $2 and status <> 'absent'`, [row.session_id, row.member_id]);
-  // A door check-in names no class. It was for this one when the student had no other class there that day.
+  // A door check-in names no class. It was for this one when the student had no other class there that day, it
+  // came between an hour before class and the end of it, and no other class there started nearer to it. Someone
+  // who missed this class and walked in to a later one was here, so that check-in stays.
   await db.query(
     `delete from checkins c
       where c.member_id = $2 and c.class_session_id is null and c.location_id = $3 and c.checkin_on = $4::date
+        and exists (
+          select 1 from class_sessions s where s.id = $1 and c.checked_in_at between s.starts_at - interval '60 minutes' and s.ends_at
+             and not exists (
+               select 1 from class_sessions n where n.location_id = s.location_id and n.id <> s.id and n.status = 'scheduled'
+                  and n.starts_at between s.starts_at - interval '1 day' and s.starts_at + interval '1 day'
+                  and abs(extract(epoch from n.starts_at - c.checked_in_at)) < abs(extract(epoch from s.starts_at - c.checked_in_at))))
         and not exists (select 1 from checkins o where o.member_id = $2 and o.class_session_id is not null and o.checkin_on = $4::date)
         and not exists (
           select 1 from bookings o join class_sessions s on s.id = o.session_id

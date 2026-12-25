@@ -22,6 +22,7 @@
  * as the shipped kiosk_sessions), so the recorder is staff-authenticated and
  * school-scoped.
  */
+import { ORDINARY_CLASS } from './attendance-days.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
 import { chicagoToday } from './dates.ts';
@@ -99,6 +100,20 @@ async function hasMembershipAt(pool: SqlPool, memberId: string, locationId: stri
   return row.rows[0]?.ok === true;
 }
 
+/** A family that gave notice still pays and still comes, through the last day. GymDesk may say the student was on hold when they gave it. */
+async function leavingAt(pool: SqlPool, memberId: string, locationId: string, on: string): Promise<{ here: boolean; onHold: boolean }> {
+  const row = (await pool.query(
+    `/* hold-window */ select count(*)::int as leaving, coalesce(bool_or(m.status = 'hold'), false) as on_hold
+       from membership_members mm
+       join memberships ms on ms.id = mm.membership_id
+       join members m on m.id = mm.member_id
+      where mm.member_id = $1 and ms.status = 'pending_cancel' and (ms.ends_on is null or ms.ends_on >= $3::date)
+        and (ms.location_id = $2 or exists (select 1 from membership_location_access a where a.membership_id = ms.id and a.location_id = $2))`,
+    [memberId, locationId, on],
+  )).rows[0];
+  return { here: Number(row?.leaving) > 0, onHold: row?.on_hold === true };
+}
+
 export type VisitRefusalCode = 'inactive_membership' | 'membership_frozen' | 'waiver_required';
 
 /**
@@ -114,9 +129,11 @@ export async function visitRefusal(
   db: Sql, env: WaiverEnforcementEnv, visit: { memberId: string; locationId: string; on: string; staffOverride: boolean },
 ): Promise<CrmError | null> {
   const pool = db as SqlPool;
-  const heldByStatus = !await hasActiveMembershipAt(pool, visit.memberId, visit.locationId);
-  if (heldByStatus && !await hasMembershipAt(pool, visit.memberId, visit.locationId, ['hold'])) {
-    return new CrmError(409, 'inactive_membership', 'That membership is not active at this school.');
+  let heldByStatus = false;
+  if (!await hasActiveMembershipAt(pool, visit.memberId, visit.locationId)) {
+    const leaving = await leavingAt(pool, visit.memberId, visit.locationId, visit.on);
+    heldByStatus = leaving.onHold || await hasMembershipAt(pool, visit.memberId, visit.locationId, ['hold']);
+    if (!heldByStatus && !leaving.here) return new CrmError(409, 'inactive_membership', 'That membership is not active at this school.');
   }
   const frozen = await membershipFrozenOn(pool, visit.memberId, visit.on);
   if (holdBlocksVisit({ ...frozen, frozen: frozen.frozen || heldByStatus }, visit.staffOverride)) {
@@ -240,10 +257,12 @@ export async function undoCheckin(pool: SqlPool, actor: Actor | null, checkinId:
     if (!row || !canSeeLocation(actor, String(row.location_id))) throw new CrmError(404, 'not_found', 'That check-in is no longer there.');
     if (row.checkin_on !== chicagoToday()) throw new CrmError(409, 'not_today', "Only today's check-ins can be undone.");
     await client.query(`delete from checkins where id = $1`, [id]);
-    // Staff took it back after class started, so the automatic check-in leaves this student alone.
+    // Staff took it back after class started, so the automatic check-in leaves this student alone and
+    // the class does not count: a reason the system gave still stands, and anyone else did not come.
     if (row.class_session_id) {
       await client.query(
-        `update bookings b set auto_checkin_at = now(), auto_checkin_note = null
+        `update bookings b set auto_checkin_at = now(),
+                status = case when b.status = 'booked' and b.auto_checkin_note is null and ${ORDINARY_CLASS} then 'no_show' else b.status end
            from class_sessions s
           where s.id = b.session_id and s.starts_at <= now() and b.session_id = $1 and b.member_id = $2`,
         [row.class_session_id, row.member_id],
