@@ -27,6 +27,7 @@ import {
   type Recipient,
   type SentRecord,
 } from '../src/transactional.ts';
+import { CrmError } from '../src/errors.ts';
 import type { EmailMessage } from '../src/email-send.ts';
 import type { SmsMessage } from '../src/sms-send.ts';
 import type { ChargeRunItem } from '../src/recurring-billing.ts';
@@ -62,12 +63,12 @@ const RECEIPT_CHARGE = {
 };
 
 /** Recording email + sms senders; an optional throw. */
-function senders(opts: { emailThrows?: boolean; smsThrows?: boolean } = {}) {
+function senders(opts: { emailThrows?: boolean; emailError?: Error; smsThrows?: boolean } = {}) {
   const emails: EmailMessage[] = [];
   const sms: SmsMessage[] = [];
   const emailSender = async (msg: EmailMessage) => {
     emails.push(msg);
-    if (opts.emailThrows) throw new Error('provider down');
+    if (opts.emailThrows) throw opts.emailError ?? new CrmError(502, 'email_provider_error', 'No.', { providerStatus: 422 });
     return { providerMessageId: 'em_1' };
   };
   const smsSender = async (msg: SmsMessage) => {
@@ -223,6 +224,22 @@ test('a receipt send that throws ⇒ failed outcome + one monitoring event, neve
   assert.equal(store.records[0].status, 'failed');
   const retry = await sendReceipt(deps, { payer: PAYER, charge: RECEIPT_CHARGE });
   assert.equal(retry.status, 'failed'); // not 'duplicate'
+  assert.equal(s.emails.length, 2, 'a clear no is not asked again in the same send');
+});
+
+test('a lost answer or a busy mail service is tried twice more with the same key; a text never is', async () => {
+  const busy = new CrmError(502, 'email_provider_error', 'No.', { providerStatus: 429, providerCode: 'rate_limit_exceeded' });
+  const full = new CrmError(502, 'email_provider_error', 'No.', { providerStatus: 429, providerCode: 'daily_quota_exceeded' });
+  const down = new CrmError(502, 'email_provider_error', 'No.', { providerStatus: 503, providerCode: 'http_error' });
+  for (const [emailError, status, tries] of [[new Error('reset'), 'unclear', 3], [down, 'unclear', 3], [busy, 'failed', 3], [full, 'failed', 1]] as const) {
+    const s = senders({ emailThrows: true, emailError });
+    const cap = captureLog();
+    const result = await sendReceipt({ env: ON, ...s, log: cap.log, retryWaits: [1, 1] }, { payer: PAYER, charge: RECEIPT_CHARGE });
+    assert.deepEqual([result.status, s.emails.length, new Set(s.emails.map(mail => mail.idempotencyKey)).size, cap.lines.length], [status, tries, 1, 1], emailError.message);
+  }
+  const s = senders({ smsThrows: true });
+  const text = await sendReceipt({ env: ON, ...s, log: () => {} }, { payer: { email: null, phone: '+16085551234' }, charge: RECEIPT_CHARGE });
+  assert.deepEqual([text.status, s.sms.length], ['unclear', 1]);
 });
 
 // ---------------------------------------------------------------------------
@@ -243,6 +260,7 @@ test('a failed-payment notice is sent transactional', async () => {
       amountCents: 6000,
       on: '2026-12-02',
       attempt: 2,
+      retryOn: '2026-12-09',
       updateCardUrl: 'https://pay.example.test/update/abc',
     },
   });
@@ -252,13 +270,12 @@ test('a failed-payment notice is sent transactional', async () => {
   const body = String(s.emails[0].text);
   assert.ok(body.includes('$60.00'));
   assert.ok(body.includes('https://pay.example.test/update/abc'));
-  // Non-alarming copy: it reassures rather than threatens for a non-final attempt.
-  assert.match(body, /try again/i);
+  assert.match(body, /We will try again on Wednesday, December 9\./);
   // Keyed on invoice + attempt.
   assert.equal(store.records[0].idempotencyKey, 'inv-2026-12:2');
 });
 
-test('failedPaymentFromDunning carries attempt + final flag from the ladder', async () => {
+test('failedPaymentFromDunning carries the attempt and the next try from the ladder', async () => {
   const s = senders();
   const deps: TransactionalDeps = { env: ON, emailSender: s.emailSender, smsSender: s.smsSender };
   const record: DunningRecord = {
@@ -276,11 +293,11 @@ test('failedPaymentFromDunning carries attempt + final flag from the ladder', as
   };
   const info = failedPaymentFromDunning(record, { brand: 'lvlup', locationName: 'Waunakee', amountCents: 6000 });
   assert.equal(info.attempt, 4);
-  assert.equal(info.final, true);
+  assert.equal(info.retryOn, null);
   const result = await sendPaymentFailed(deps, { payer: PAYER, payment: info });
   assert.equal(result.status, 'sent');
-  // Final attempt uses the firmer "update your payment method" copy.
-  assert.match(String(s.emails[0].text), /update your payment method/i);
+  // Nothing is tried again by itself, and the email says so.
+  assert.match(String(s.emails[0].text), /We will not try this payment again by ourselves\. Please add a card that works, then call us\./);
 });
 
 // ---------------------------------------------------------------------------

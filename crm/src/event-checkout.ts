@@ -55,7 +55,7 @@ import { isPrivateLessonRow, timeOf } from './private-lessons.ts';
 import { assertCaptcha, assertRateLimit, type PublicGuardEnv } from './public-guard.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { getRegistrationEligibility, registrationBlockMessage } from './registration-eligibility.ts';
-import { emailSaleReceipt, receiptEmailsOn } from './sale-receipt.ts';
+import { emailSaleReceipt } from './sale-receipt.ts';
 import { loadAcceptPublicConfig, readOpaqueData, type VaultEnv } from './staff-payment-vault.ts';
 
 export type CheckoutEnv = CollectEnv & VaultEnv & PublicGuardEnv & {
@@ -345,22 +345,15 @@ async function chargeOrder(pool: SqlPool, env: CheckoutEnv, deps: CheckoutDeps, 
     const last4 = result.last4 || pay.last4;
     const brand = result.brand && pay.opaqueData ? result.brand : pay.brand;
     const methodLabel = pay.opaqueData ? savedMethodLabel(brand, last4, 'card') : pay.label;
-    await recordGatewayPayment(pool, { ...payment, methodLabel, brand, last4, transactionId: result.transactionId });
+    const { paymentRef } = await recordGatewayPayment(pool, { ...payment, methodLabel, brand, last4, transactionId: result.transactionId });
     const saved = await withTx(pool, client => settleEventOrder(client, draft.claimKey, { charged: true, transactionId: result.transactionId, methodLabel, last4 }))
       .catch(err => {
         // The claim is approved, so the next look at this order, or the daily job, finishes it.
         console.error(JSON.stringify({ event: 'event_order_settle_failed', claimKey: draft.claimKey, message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
         return null;
       });
-    if (saved && !result.duplicate) {
-      const toGuest = !order.familyId && order.email && await receiptEmailsOn(pool, school).catch(() => false);
-      await emailSaleReceipt(pool, deps.followUp, {
-        source: 'event', locationId: school, memberId: people[0].memberId, familyId: order.familyId, on, invoiceNumber, transactionId: result.transactionId,
-        items: payment.lines.map(line => ({ description: String(line.description), qty: 1, amountCents: line.amountCents })),
-        taxCents: 0, feeCents: quote.feeCents, totalCents: quote.totalCents, cardBrand: brand, last4,
-        ...(toGuest ? { asked: { receiptKey: draft.claimKey, email: order.email } } : {}),
-      });
-    }
+    // To the email whoever paid gave, or signed in with.
+    if (saved) await emailSaleReceipt(pool, deps.followUp, paymentRef, undefined, true);
     if (saved) return orderAnswer(saved);
   }
   const unknown = result.charged || result.unconfirmed === true || result.inFlight || result.staffReason === 'unconfirmed';

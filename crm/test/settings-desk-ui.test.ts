@@ -16,7 +16,7 @@ const body = () => ({
   sections: {
     info: { values: { name: '1 "Main" <St>' }, saved: true, version: 'i1' },
     booking: structuredClone(booking),
-    payments: { values: { shopTaxMilli: 5500, passFee: true, cardBps: 290, cardFixedCents: 0, bankBps: 80, bankFixedCents: 0, receipts: true }, saved: false, version: 'p1', limits: {}, ownerOnly: [], example: { tuitionCents: 10000, cardFeeCents: 290, bankFeeCents: 80 } },
+    payments: { values: { shopTaxMilli: 5500, passFee: true, cardBps: 290, cardFixedCents: 0, bankBps: 80, bankFixedCents: 0 }, saved: false, version: 'p1', limits: {}, ownerOnly: [], example: { tuitionCents: 10000, cardFeeCents: 290, bankFeeCents: 80 } },
     memberships: { values: { cancelNoticeDays: 30, holdMaxDays: null, holdsPerYear: null }, saved: false, version: 'm1' },
     checkin: { values: { minutesBefore: 30, minutesAfter: 15, distanceM: 150 }, saved: false, version: 'c1', distanceWorks: false },
     messages: { values: { reviewLink: null }, saved: false, version: 'g1', emailFrom: 'hello@example.test', replyTo: null },
@@ -170,7 +170,6 @@ test('money settings are not shown to a login without them, and fees are locked 
   await lead.settle();
   await lead.go('payments');
   assert.match(lead.html(), /id="set-payments-shopTaxMilli"[^>]*disabled/);
-  assert.doesNotMatch(lead.html().match(/id="set-payments-receipts"[^>]*>/)![0], /disabled/);
 });
 
 test('Settings keeps the hold and cancel rules and sends prices to the Memberships page', async () => {
@@ -288,4 +287,15 @@ test('holds families place: off, with its numbers hidden, until the switch is on
   await desk.save('memberships');
   const last = desk.sent.at(-1)!;
   assert.deepEqual(last.body.changes, { familyHolds: true, familyHoldNoticeDays: 10, familyEmail: 'school@example.test' });
+});
+
+test('payment settings say how receipts work, with no switch to set', async () => {
+  const desk = boot('#settings');
+  await desk.settle();
+  await desk.go('payments');
+  const html = desk.html();
+  assert.match(html, /One-time purchases always email a receipt/);
+  assert.match(html, /Monthly tuition receipts go only to parents who turn them on/);
+  assert.match(html, /A declined tuition payment always emails the family/);
+  assert.doesNotMatch(html, /data-key="receipts"|not being sent from the CRM yet/);
 });

@@ -3,12 +3,10 @@
    payment history is missing, for staff to look up in Authorize.net.
    Payments to look at: returned bank payments, card disputes, and changes made in
    Authorize.net. Each is a note that staff close when it is dealt with.
-   Emailed receipts: which schools email a receipt after a register sale or one-time charge.
-   None of them charges or refunds a card. */
+   Neither one charges or refunds a card. */
 (function (root) {
   var charges = null; // { key, at, state: 'loading' | 'ready' | 'error' | 'hidden', rows }
   var tasks = null; // { key, at, state, rows }
-  var receipts = null; // { key, state, rows, emailOn }
   var openKey = '';
   var busy = false;
   var formNote = '';
@@ -163,47 +161,6 @@
     });
   }
 
-  function loadReceipts(ctx) {
-    var key = signedInKey(ctx);
-    if (receipts && receipts.key === key) return;
-    receipts = { key: key, state: 'loading', rows: [] };
-    ctx.api('/v1/billing/receipt-settings').then(function (res) {
-      if (receipts.key !== key) return;
-      var ok = res && res.ok && res.body && Array.isArray(res.body.schools);
-      receipts = { key: key, state: ok ? 'ready' : 'hidden', rows: ok ? res.body.schools : [], emailOn: ok && res.body.emailOn === true };
-      ctx.render();
-    });
-  }
-
-  function receiptsHtml(ctx) {
-    var esc = ctx.esc;
-    if (!signedInKey(ctx)) return '';
-    loadReceipts(ctx);
-    if (!receipts.rows.length) return '';
-    return '<section class="fee-panel"><h2>Receipts by email</h2>' +
-      '<p class="lede">When this is on, the paying parent gets an emailed receipt after each payment and refund.</p>' +
-      (receipts.emailOn ? '' : '<p class="note">Receipt emails are off for every school right now, so nothing is sent yet.</p>') + '<div class="fee-matrix">' +
-      receipts.rows.map(function (row) {
-        return '<div class="fee-row"><strong>' + esc(schoolName(row.locationId)) + '</strong>' +
-          '<button type="button" class="chip' + (row.emailReceipts ? ' on' : '') + '" data-act="receipt-toggle" data-id="' + esc(row.locationId) + '" aria-pressed="' + (row.emailReceipts ? 'true' : 'false') + '"' + (busy ? ' disabled' : '') + '>' + (row.emailReceipts ? 'On' : 'Off') + '</button></div>';
-      }).join('') + '</div></section>';
-  }
-
-  function toggleReceipt(ctx, id) {
-    var row = receipts.rows.filter(function (school) { return school.locationId === id; })[0];
-    if (!row) return;
-    busy = true;
-    ctx.render();
-    ctx.api('/v1/billing/receipt-settings', { method: 'PUT', body: { locationId: id, emailReceipts: !row.emailReceipts } }).then(function (res) {
-      busy = false;
-      if (res && res.ok && res.body && Array.isArray(res.body.schools)) {
-        receipts.rows = res.body.schools;
-        ctx.toast('ok', 'Saved.');
-      } else ctx.toast('bad', (res && res.body && res.body.error && res.body.error.message) || 'That was not saved. Try again.');
-      ctx.render();
-    });
-  }
-
   function handle(act, el, ctx) {
     var key = el.getAttribute('data-key') || '';
     if (act === 'check-open') { openKey = key; formNote = ''; ctx.render(); return true; }
@@ -216,12 +173,11 @@
     }
     if (act === 'task-reload') { tasks = null; ctx.render(); return true; }
     if (act === 'task-done') { if (!busy) closeTask(ctx, key); return true; }
-    if (act === 'receipt-toggle') { if (!busy) toggleReceipt(ctx, el.getAttribute('data-id') || ''); return true; }
     return false;
   }
 
   /** A refund was just left without an answer, so the list is read again. */
   function readAgain() { if (charges) charges.at = 0; }
 
-  root.CrmPaymentChecks = { readAgain: readAgain, chargesHtml: chargesHtml, tasksHtml: tasksHtml, receiptsHtml: receiptsHtml, handle: handle };
+  root.CrmPaymentChecks = { readAgain: readAgain, chargesHtml: chargesHtml, tasksHtml: tasksHtml, handle: handle };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

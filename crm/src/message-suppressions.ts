@@ -6,7 +6,8 @@
  * inbound SMS STOP (`sms-inbound.ts`) or an email one-click unsubscribe
  * (`unsubscribe.ts`), and it is consulted by the outbound choke points
  * (`email-send.ts` / `sms-send.ts`) so a STOP / unsubscribe is honored on EVERY
- * path.
+ * path. One exception: the emails about a family's own automatic tuition
+ * (`tuition-notices.ts`) are held back only for an address that bounced.
  *
  * How it relates to the softer marketing opt-out (`notification_preferences`):
  *
@@ -32,7 +33,8 @@ export type Queryable = {
 };
 
 export type SuppressionChannel = 'email' | 'sms';
-export type SuppressionReason = 'sms_stop' | 'email_unsubscribe' | 'manual';
+/** `bounced` is not an opt-out: the address does not work. It holds back every email, the declined payment notice included. */
+export type SuppressionReason = 'sms_stop' | 'email_unsubscribe' | 'manual' | 'bounced';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 /** A plausible E.164 number — same shape check `sms-send.ts` uses. */
@@ -103,7 +105,7 @@ export async function suppress(
     `insert into message_suppressions (channel, address, reason)
      values ($1, $2, $3)
      on conflict (channel, address) do update
-       set reason = excluded.reason, updated_at = now()`,
+       set reason = case when message_suppressions.reason = 'bounced' then 'bounced' else excluded.reason end, updated_at = now()`,
     [channel, normalized, reason],
   );
   return normalized;

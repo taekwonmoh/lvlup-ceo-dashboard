@@ -12,6 +12,7 @@ import { lockDue } from './desk-due.ts';
 import type { Queryable } from './payment-link.ts';
 import { recordGatewayPayment, type GatewayPayment } from './payments-ledger.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
+import { savedReceipt } from './sale-receipt.ts';
 
 const dollars = (cents: number) => '$' + (cents / 100).toFixed(2);
 
@@ -162,7 +163,7 @@ export async function earlierCharge(input: {
     transactionId: claim.transactionId, invoiceNumber: claim.invoiceNumber, methodLabel: label,
   };
   if (claim.status === 'approved') {
-    if (detail) await recordGatewayPayment(input.db, { ...detail, transactionId: claim.transactionId });
+    const saved = detail ? await recordGatewayPayment(input.db, { ...detail, transactionId: claim.transactionId }) : null;
     if (Number(input.expectedTotalCents) !== claim.amountCents) {
       const items = itemList(detail?.lines || []);
       throw new CrmError(409, 'earlier_sale_charged',
@@ -174,7 +175,8 @@ export async function earlierCharge(input: {
         ...base, charged: true, unconfirmed: false, pending: false, duplicate: true, inFlight: false, outcome: 'replay',
         taxCents: (detail?.lines || []).reduce((sum, line) => sum + (line.taxCents || 0), 0),
         totalCents: claim.amountCents,
-        receiptEmail: null,
+        paymentRef: saved?.paymentRef ?? null,
+        receiptEmail: await savedReceipt(input.db, saved?.paymentRef ?? null),
       },
     };
   }

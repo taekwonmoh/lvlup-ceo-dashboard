@@ -52,7 +52,6 @@ test('migration 176 runs twice and both switches start off', async () => {
 
 test('a settled card payment is refunded in full: price and sales tax go back, once', async () => {
   await allowRefunds();
-  await pool.query(`insert into payment_receipt_settings (location_id, email_receipts) values ('waunakee', true)`);
   const sale = await paidByCard();
   const key = newKey();
   const first = await refund(owner, sale.ref, 2110, { idempotencyKey: key });
@@ -139,21 +138,20 @@ test('a payment that has not settled is voided whole, and a part of it has to wa
 test('the email about a canceled charge says it was canceled, not refunded, and goes only when receipts are on', async () => {
   await allowRefunds();
   const unsettled = await paidByCard({ status: 'capturedPendingSettlement' });
-  assert.equal((await refund(owner, unsettled.ref, 2110)).body.receipt, 'off');
+  assert.equal((await refund(owner, unsettled.ref, 2110, {}, { env: { PAYMENT_RECEIPTS_ENABLED: '0' } })).body.receipt, 'off');
   assert.equal(gateway.emails.length, 0);
-  await pool.query(`insert into payment_receipt_settings (location_id, email_receipts) values ('waunakee', true)`);
   const sale = await paidByCard({ status: 'capturedPendingSettlement' });
   assert.equal((await refund(owner, sale.ref, 2110)).body.receipt, 'sent');
   const [mail] = gateway.emails;
-  assert.equal(mail.subject, 'Your LVLUP charge was canceled');
+  assert.equal(mail.subject, 'Your charge from LVLUP Waunakee was canceled');
   for (const part of [mail.text, mail.html]) {
     assert.match(part, /canceled before it settled.*pending charge will drop off your card.*Your bank decides when/s);
-    assert.doesNotMatch(part, /confirms the refund|Refund from|refund receipt/i);
+    assert.doesNotMatch(part, /We gave back|Refund:|Refunded to|Refund number|can take a few days for the money/i);
   }
   const settled = await paidByCard();
   await refund(owner, settled.ref, 2110);
-  assert.equal(gateway.emails[1].subject, 'Your LVLUP refund receipt');
-  assert.match(gateway.emails[1].text, /This confirms the refund/);
+  assert.equal(gateway.emails[1].subject, 'Your refund from LVLUP Waunakee');
+  assert.match(gateway.emails[1].text, /We gave back \$21\.10/);
 });
 
 test('nothing is sent when Authorize.net says the money is already back, or has another amount', async () => {
@@ -223,7 +221,6 @@ test('a bank payment is refunded to the masked account Authorize.net has', async
 
 test('a refusal saves no refund, sends no receipt, and leaves the whole amount to try again', async () => {
   await allowRefunds();
-  await pool.query(`insert into payment_receipt_settings (location_id, email_receipts) values ('waunakee', true)`);
   const sale = await paidByCard();
   gateway.answer = 'decline';
   const key = newKey();
@@ -494,7 +491,6 @@ test('a cash refund is recorded and nothing is sent, even with card refunds off'
 });
 
 test('the receipt for a cash refund has a readable number, and each refund gets its own', async () => {
-  await pool.query(`insert into payment_receipt_settings (location_id, email_receipts) values ('waunakee', true)`);
   const cash = await call(desk, 'POST', '/v1/pos/manual-payment', {
     method: 'cash', memberId: MEMBER, locationId: 'waunakee', expectedTotalCents: 2110,
     lineItems: [{ kind: 'item', category: 'retail', description: 'Hair Bow', amountCents: 2000, qty: 1, taxable: true }],

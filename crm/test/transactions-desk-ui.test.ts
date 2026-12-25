@@ -444,3 +444,26 @@ test('a check that does not load says so and can be tried again', async () => {
   await page.press('tx-history-again');
   assert.match(await page.show('page'), /Months that do not match/);
 });
+
+test('any payment can be emailed again: to the email on file, or to one staff type', async () => {
+  let answer: any = { ok: false, status: 503, body: null };
+  const page = desk(() => answer, { ...ROW, canEmail: true });
+  assert.match(await page.show('page'), /data-act="tx-receipt"/);
+  assert.doesNotMatch(await desk(() => null).show('page'), /data-act="tx-receipt"/);
+  await page.press('tx-receipt', { 'data-ref': ROW.paymentRef, 'data-about': 'Riley · $21.10' });
+  await page.press('tx-receipt-send');
+  assert.match(await page.show('dialog'), /may or may not have gone out/);
+  answer = ok({ receipt: 'no_email' });
+  await page.press('tx-receipt-send');
+  assert.match(await page.show('dialog'), /There is no email on file\. Enter an address/);
+  page.fields['tx-receipt-to'] = { value: 'kim@example.test' };
+  answer = ok({ receipt: 'sent' });
+  await page.press('tx-receipt-send');
+  assert.match(await page.show('dialog'), /The receipt was emailed to kim@example\.test\./);
+  const sent = posts(page);
+  assert.equal(sent.at(-1)!.path, `/v1/billing/payments/${ROW.paymentRef}/receipt`);
+  assert.deepEqual(sent.map(call => call.body.email), ['', '', 'kim@example.test']);
+  assert.equal(new Set(sent.map(call => call.body.sendKey)).size, 1, 'one press of Email receipt is one receipt, even after a dropped answer');
+  await page.press('tx-receipt-close');
+  assert.equal(await page.show('dialog'), '');
+});

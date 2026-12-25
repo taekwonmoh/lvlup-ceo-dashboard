@@ -10,9 +10,11 @@ import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { chicagoToday } from './dates.ts';
 import { upcomingBill } from './billing-price.ts';
 import { CrmError } from './errors.ts';
+import { isMadeUpEmail } from './email-send.ts';
 import { schoolsTakingPayment, type CheckoutEnv } from './event-checkout.ts';
 import { listFailedPayments } from './failed-payments.ts';
 import { contactView, loadFamilyContacts } from './family-contacts.ts';
+import { wantingReceipts } from './tuition-receipts.ts';
 import { familyHoldsNowSql } from './family-hold-now.ts';
 import { canSeeStatements } from './family-scope.ts';
 import { attachPortalRanks } from './member-portal-rank.ts';
@@ -940,6 +942,7 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
       [familyId],
     )
     : [];
+  const wanting = await wantingReceipts(pool, guardians.flatMap(row => [row.email, row.secondary_email]));
   const contacts = familyId ? await loadFamilyContacts(pool, familyId, memberId) : [];
   const facts = (await safeQuery(
     pool,
@@ -1028,6 +1031,8 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
           relationship: String(row.relationship || ''),
           phones: distinct([row.phone, row.phone_2]),
           emails: distinct([row.email, row.secondary_email, row.email_2]),
+          /** Each email this parent signs in with, and whether it asked for tuition receipts. */
+          tuitionReceipts: distinct([row.email, row.secondary_email]).filter(email => !isMadeUpEmail(email)).map(email => ({ email, on: wanting.has(email.trim().toLowerCase()) })),
           gets: index === 0 ? distinct([row.phone, row.email, row.secondary_email]) : [],
         })),
       },

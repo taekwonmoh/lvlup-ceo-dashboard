@@ -335,6 +335,8 @@ export type PlanLine = {
   otherPlans: OtherPlan[];
   /** A declined bill whose family has saved another payment method since. */
   newMethod: boolean;
+  /** The CRM would charge this bill now, and no saved method works. The card that has expired, or null for no saved method at all. Never for a family that pays in person. addsFee: the school adds a card fee, and totalCents is without it. */
+  needsCard?: { expired: { type: string; brand: string | null; last4: string | null } | null; addsFee: boolean };
   /** Skipped for a hold: its last day, when it has one. */
   until: string | null;
   invoiceNumber: string;
@@ -863,12 +865,16 @@ function needsDefault(here: SavedProfile[], on: string): boolean {
   return new Set(usable.map(profile => profile.paymentProfileId)).size > 1;
 }
 
-function pickMethod(profiles: SavedProfile[], row: ScheduleRow, on: string): { method: PlanMethod | null; reason: 'no_saved_method' | 'card_expired' | 'no_default_method' } {
+function pickMethod(profiles: SavedProfile[], row: ScheduleRow, on: string): { method: PlanMethod | null; reason: 'no_saved_method' | 'card_expired' | 'no_default_method'; expired?: SavedProfile } {
   const here = profiles.filter(profile => profile.locationId === row.merchantId);
   if (needsDefault(here, on)) return { method: null, reason: 'no_default_method' };
   const picked = pickPaymentWithFallback(here, { merchantLocationId: row.merchantId, autopayMethod: autopayOf(row), on });
   const profile = picked.profile;
-  if (!profile || !profile.customerProfileId) return { method: null, reason: here.length ? 'card_expired' : 'no_saved_method' };
+  if (!profile || !profile.customerProfileId) {
+    // The one that would have been charged, or the newest.
+    const old = here.filter(row => row.methodType !== 'bank' && cardIsExpired(row.expMonth, row.expYear, on));
+    return { method: null, reason: here.length ? 'card_expired' : 'no_saved_method', expired: old.find(row => row === chosenDefault(here)) || old[0] };
+  }
   const type: PayMethod = picked.method === 'bank' ? 'bank' : 'card';
   return {
     reason: 'no_saved_method',
@@ -1265,6 +1271,12 @@ export async function planBillingRun(db: Queryable, input: {
       line.feeCents = feeCentsFor(line.tuitionCents, picked.method.type, fee);
       line.totalCents = line.tuitionCents + line.feeCents;
     }
+    const cash = paysInPerson(row);
+    const askForCard = () => {
+      // Several saved methods and no default: staff choose one, and no family is asked for a new card.
+      if (cash || line.deskOnly || !(line.tuitionCents > 0) || picked.reason === 'no_default_method') return;
+      line.needsCard = { expired: picked.expired ? { type: 'card', brand: picked.expired.brand, last4: picked.expired.last4 } : null, addsFee: !!fee && feeCentsFor(line.tuitionCents, 'card', fee) > 0 };
+    };
     const decide = (reason: PlanReason, move = false) => { line.action = 'decide'; line.reason = reason; if (!move) line.moveTo = null; };
     if (item) {
       line.newMethod = !!picked.method && !!item.profileId && picked.method.profileId !== item.profileId;
@@ -1283,11 +1295,10 @@ export async function planBillingRun(db: Queryable, input: {
       else if (item.needsStaff || !item.retryOn) decide(item.status === 'error' ? (item.reason === 'record_not_found' ? 'record_not_found' : 'charge_error') : item.reason === 'answered_not_charged' ? 'answered_not_charged' : 'declined');
       else if (item.retryOn <= on && daysApart(item.retryOn, on) > config.maxDaysLate) decide('late');
       else if (item.retryOn > on && (!line.newMethod || trying.has(row.membershipId))) { line.action = 'skip'; line.reason = 'retry_later'; }
-      else if (!picked.method) decide(picked.reason);
+      else if (!picked.method) { decide(picked.reason); askForCard(); }
       else { line.action = 'charge'; line.reason = null; trying.add(row.membershipId); }
       continue;
     }
-    const cash = paysInPerson(row);
     const lateFrom = line.until || line.dueOn;
     // Never charged by itself, however old it is. It stays until somebody ticks the freeze or answers.
     if (draft.holdUnclear) decide('gymdesk_hold');
@@ -1306,7 +1317,7 @@ export async function planBillingRun(db: Queryable, input: {
     else if (held.has(draft)) decide(held.get(draft)!);
     else if (row.otherPlans.length) { decide('second_plan'); line.otherPlans = row.otherPlans; }
     else if (cash) { line.action = 'skip'; line.reason = 'pays_in_person'; line.moveTo = null; }
-    else if (!picked.method) { line.action = 'no_method'; line.reason = picked.reason; line.moveTo = null; }
+    else if (!picked.method) { line.action = 'no_method'; line.reason = picked.reason; line.moveTo = null; askForCard(); }
     else { line.action = 'charge'; line.reason = null; }
     line.until = null;
   }

@@ -182,7 +182,7 @@ A decline stores Authorize.net’s response code and a short reason (`declined`,
 
 ## Receipts
 
-On approval, email the payer: school name, student names on the membership, period dates, amount, brand, invoice id, and `trans_id`. The same payload is available as `GET /v1/invoices/{id}` for the family. A PDF is optional later; the email is the receipt the current GymDesk habit provides. The receipt does not include a card number or a last-4.
+A tuition receipt is emailed only to a parent who turned receipts on in their profile. A one-time purchase always emails one, and a declined tuition payment always emails the family. The rules and the switches are in [OUTBOUND.md](OUTBOUND.md).
 
 ## Refunds and voids
 

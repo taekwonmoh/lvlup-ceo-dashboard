@@ -17,6 +17,7 @@ import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { toCsv } from './financials.ts';
 import { loadMoneyTaken, waitingText } from './money-back.ts';
+import { receiptEmailsSending, type FollowUpEnv } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
 import { plain } from './payments-export.ts';
 import { orderItemsSql, orderListedSql } from './gymdesk-orders.ts';
@@ -68,6 +69,8 @@ export type Transaction = {
   refundableCents: number;
   /** This login can refund this payment here, now. */
   canRefund: boolean;
+  /** Its receipt can be emailed again. */
+  canEmail: boolean;
 };
 
 export type TransactionFilter = {
@@ -173,6 +176,7 @@ export async function listTransactions(db: Queryable, actor: Actor, env: RefundE
     `select distinct payment_ref::text as ref from manual_payments where payment_ref = any($1::uuid[]) and entry_type = 'payment' and source = 'recurring'`,
     [rows.flatMap(row => (row.payment_ref && row.type === 'payment' ? [String(row.payment_ref)] : []))])).rows.map(row => String(row.ref)));
   const mayRefund = canRefund(actor);
+  const emails = receiptEmailsSending({ env: env as FollowUpEnv });
   const cards = mayRefund && await cardRefundsOn(db, env);
   const transactions = rows.map((row): Transaction => {
     const paymentRef = row.payment_ref == null ? null : String(row.payment_ref);
@@ -214,6 +218,7 @@ export async function listTransactions(db: Queryable, actor: Actor, env: RefundE
           : 'If you give all of it back, this month can show as owed again.',
       refundableCents,
       canRefund: mayRefund && refundableCents > 0 && !waitingCents && canSeeLocation(actor, String(row.location_id)) && (byHand || (cards && !!row.txn)),
+      canEmail: emails && !!paymentRef && row.type === 'payment',
     };
   });
   const paidCents = Number(sums.paid) || 0;

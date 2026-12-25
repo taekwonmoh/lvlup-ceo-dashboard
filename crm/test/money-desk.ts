@@ -48,6 +48,11 @@ export const gateway = {
   transactions: new Map<string, FakeTransaction>(),
   batches: [] as Array<{ batchId: string; login: string; settledAt: string }>,
   emails: [] as Array<Record<string, any>>,
+  /** How long the mail service takes, and the key each email came with. */
+  mailMs: 0,
+  mailKeys: [] as string[],
+  /** What the mail service does with the next emails, one word each. lost: it sends, and its answer never arrives. busy, down: it sends nothing. */
+  mail: [] as Array<'lost' | 'busy' | 'down'>,
   nextTrans: 40056780000,
   moneySent() { return this.sent.filter(call => call.name === 'createTransactionRequest').map(call => call.body.transactionRequest); },
 };
@@ -59,7 +64,16 @@ const failed = (code: string, text: string) => reply({ messages: { resultCode: '
 async function fakeFetch(url: any, init: any): Promise<Response> {
   const request = JSON.parse(String(init?.body || '{}'));
   if (String(url).includes('resend.com')) {
+    if (gateway.mailMs) await new Promise(resolve => setTimeout(resolve, gateway.mailMs));
+    const key = String(init.headers['idempotency-key'] || '');
+    const trouble = gateway.mail.shift();
+    if (trouble === 'busy') return new Response(JSON.stringify({ name: 'rate_limit_exceeded' }), { status: 429 });
+    if (trouble === 'down') return new Response(JSON.stringify({ name: 'internal_server_error' }), { status: 500 });
+    // Like the real one: the same key again gets the first answer and sends nothing.
+    if (key && gateway.mailKeys.includes(key)) return reply({ id: 'email-' + (gateway.mailKeys.indexOf(key) + 1) });
     gateway.emails.push(request);
+    gateway.mailKeys.push(key);
+    if (trouble === 'lost') throw new TypeError('connection reset');
     return reply({ id: 'email-' + gateway.emails.length });
   }
   assert.match(String(url), /apitest\.authorize\.net/);
@@ -174,12 +188,12 @@ export async function closeDesk() {
 }
 
 export async function clearMoney() {
-  for (const table of ['manual_payments', 'billing_gateway_claims', 'imported_payments', 'payment_receipt_settings', 'billing_staff_tasks',
+  for (const table of ['manual_payments', 'billing_gateway_claims', 'imported_payments', 'billing_staff_tasks',
     'billing_webhook_events', 'payment_return_checks', 'account_adjustments', 'audit_log',
     'recurring_billing_items', 'imported_billing_schedules']) await pool.query(`delete from ${table}`);
   await pool.query(`update payment_controls set allow_card_refunds = false, check_returns = false, updated_by = null`);
   await pool.query(`update merchant_accounts set billing_paused = false`);
-  Object.assign(gateway, { sent: [], answer: 'approve', bankRefund: 'refundPendingSettlement', reports: 'on', leftOut: 0, transactions: new Map(), batches: [], emails: [] });
+  Object.assign(gateway, { sent: [], answer: 'approve', bankRefund: 'refundPendingSettlement', reports: 'on', leftOut: 0, transactions: new Map(), batches: [], emails: [], mailMs: 0, mailKeys: [], mail: [] });
 }
 
 export const allowRefunds = () => pool.query(`update payment_controls set allow_card_refunds = true`);

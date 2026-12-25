@@ -39,6 +39,7 @@ import {
   paymentDeclineSmsEnabled,
   type FollowUpEnv,
 } from './payment-followup.ts';
+import { schoolPhone } from './school-senders.ts';
 import { sendPaymentFailed, type TransactionalDeps } from './transactional.ts';
 import type { ChargeEnv } from './charge-gate.ts';
 import { cardOnFileEnabled } from './flexible-payments.ts';
@@ -562,7 +563,8 @@ async function sendRescue(
         on: row.declinedOn,
         attempt: row.attempt,
         updateCardUrl: link.url,
-        final: row.retryStatus === 'needs_followup',
+        retryOn: row.nextRetryOn,
+        schoolPhone: schoolPhone(row.locationId),
       },
     });
     emailOutcome = { status: sent.status, reason: sent.reason };
@@ -583,7 +585,8 @@ async function sendRescue(
         on: row.declinedOn,
         attempt: row.attempt,
         updateCardUrl: link.url,
-        final: row.retryStatus === 'needs_followup',
+        retryOn: row.nextRetryOn,
+        schoolPhone: schoolPhone(row.locationId),
       },
     });
     smsOutcome = { status: sent.status, reason: sent.reason };

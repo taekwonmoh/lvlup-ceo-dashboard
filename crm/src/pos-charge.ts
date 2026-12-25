@@ -341,27 +341,15 @@ export async function handlePosCharge(input: {
     && (result.unconfirmed === true || result.inFlight || result.staffReason === 'unconfirmed');
   const source = draft.lines.some(line => line.kind === 'event') ? 'event' as const : 'pos' as const;
   let receiptEmail: ReceiptStatus | null = null;
+  let paymentRef: string | null = null;
   if (result.charged) {
     const row = await recordGatewayPayment(input.db, { ...payment, transactionId: result.transactionId });
     await tellIfSpotCanceled(input.db, due, {
       locationId: draft.locationId, memberId: draft.memberId, paymentRef: row.paymentRef ?? null, invoiceNumber, totalCents, what: draft.lines[0].description || 'an event',
     });
     await settleAfterDeskPayment(input.db as unknown as SqlPool, { familyId: saved.familyId, memberId: draft.memberId, kinds: sale.lines.map(line => line.category) });
-    receiptEmail = await emailSaleReceipt(input.db, input.followUp, {
-      source,
-      locationId: draft.locationId,
-      memberId: draft.memberId,
-      familyId: saved.familyId,
-      on,
-      invoiceNumber,
-      transactionId: result.transactionId,
-      items: sale.lines.map(line => ({ description: line.description, qty: line.qty, amountCents: line.lineTotalCents })),
-      taxCents,
-      feeCents,
-      totalCents,
-      cardBrand: saved.brand,
-      last4: saved.last4,
-    });
+    receiptEmail = await emailSaleReceipt(input.db, input.followUp, row.paymentRef);
+    paymentRef = row.paymentRef;
   } else if (input.followUp && !unconfirmed) {
     await followUpCollectResult(input.followUp, result, {
       source,
@@ -403,6 +391,7 @@ export async function handlePosCharge(input: {
       feeCents,
       totalCents,
       receiptEmail,
+      paymentRef,
       draft: { ...draft, lines: sale.lines, totalCents: sale.priceCents },
     },
   };

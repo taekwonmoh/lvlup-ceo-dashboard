@@ -110,9 +110,9 @@ test('a receipt email includes the school, amount, purpose, brand, and last 4', 
   const text = String(d.emails[0].text);
   assert.match(text, /\$189\.00/);
   assert.match(text, /Tuition/);
-  assert.match(text, /Visa ending 4242/);
+  assert.match(text, /Paid with: Visa ending in 4242/);
   assert.match(text, /Waunakee/);
-  assert.match(text, /2026-12-13/);
+  assert.match(text, /December 13, 2026/);
   assert.equal(/\d{13,}/.test(text), false);
   assert.match(String(d.emails[0].html), /staff\.lvlupma\.com\/images\/lvlup-logo\.png/);
   assert.match(String(d.emails[0].html), /background:transparent/);
@@ -199,7 +199,7 @@ test('decline notices go out on the first and final failure, with a staff task',
     phone: '+16085550100',
   });
   assert.equal(final.declineEmail?.status, 'sent');
-  assert.match(String(d.emails[1].text), /stopped retrying/i);
+  assert.match(String(d.emails[1].text), /We will not try this payment again by ourselves/);
 });
 
 test('decline SMS stays off unless its own flag is on', async () => {

@@ -399,6 +399,8 @@ test('opening a sale shows its receipt', async () => {
 test('a receipt is emailed when staff ask, and the answer says what happened', async () => {
   const tee = await item('Mail Tee', 5);
   const { ref } = await sell([{ id: tee, name: 'Mail Tee', qty: 1 }]);
+  assert.deepEqual(gateway.emails.map((mail: any) => [mail.to].flat()), [['parent@example.test']], 'the sale itself already emailed one');
+  gateway.emails.length = 0;
   const send = (body: Record<string, unknown>, env?: Record<string, string>) => call(desk, 'POST', `/v1/pro-shop/sales/${ref}/receipt`, body, { env });
   assert.equal((await send({ sendKey: 'send-0001' })).body.receipt, 'sent');
   assert.deepEqual([gateway.emails.length, [gateway.emails[0].to].flat()], [1, ['parent@example.test']]);
@@ -409,7 +411,7 @@ test('a receipt is emailed when staff ask, and the answer says what happened', a
   assert.equal((await send({ sendKey: 'send-0004', email: 'a@example.test, b@example.test' })).body.error.code, 'bad_email');
   assert.equal((await send({ sendKey: 'send-0005' }, { EMAIL_DELIVERY_ENABLED: '0' })).body.receipt, 'off');
   assert.equal(gateway.emails.length, 2);
-  assert.equal((await pool.query(`select count(*)::int as n from member_activity where kind = 'receipt'`)).rows[0].n, 2);
+  assert.equal((await pool.query(`select count(*)::int as n from member_activity where kind = 'receipt'`)).rows[0].n, 3);
 });
 
 test('refunding one item gives back its price and tax, and puts it back on the shelf once', async () => {

@@ -107,6 +107,11 @@
         phones.map(function (value) { return reachHtml(esc, value, name, gets(value) ? 'Gets our texts' : 'Not on our texts'); }).join('') +
         emails.map(function (value) { return reachHtml(esc, value, name, gets(value) ? 'Gets our emails' : 'Not on our emails'); }).join('') +
         (phones.length ? '' : '<p class="quiet">No phone on file.</p>') + (emails.length ? '' : '<p class="quiet">No email on file.</p>') +
+        (g.id ? (g.tuitionReceipts || []) : []).map(function (row) {
+          return '<div class="info-reach"><span><strong>Tuition receipts by email</strong><span class="meta">' + (row.on ? 'On. ' : 'Off. ') + esc(row.email) + '</span></span><span class="info-reach-acts">' +
+            '<button type="button" class="chip' + (row.on ? ' on' : '') + '" data-act="info-receipts" data-id="' + esc(g.id) + '" data-email="' + esc(row.email) + '" aria-pressed="' + (row.on ? 'true' : 'false') + '"' + (st.busy ? ' disabled' : '') + '>' + (row.on ? 'Turn off' : 'Turn on') + '</button></span></div>';
+        }).join('') +
+        (g.id && (g.tuitionReceipts || []).length ? '<p class="meta">Change this only when the family asks. One-time receipts and declined payment emails always go out.</p>' : '') +
         (editor && g.id ? '<div class="info-row-acts"><button type="button" class="textbtn" data-act="me-parent" data-id="' + esc(g.id) + '">Edit</button></div>' : '') + '</div>';
     }).join('');
     var contacts = (pack.contacts || []).map(function (c) {
@@ -177,7 +182,7 @@
         if (!res.ok) {
           var error = res.body && res.body.error;
           st.error = res.offline ? 'The CRM did not answer. Nothing was saved.' : ((error && error.message) || 'That did not save.');
-          if (options.method === 'DELETE') { st.removing = ''; ui.holdScroll = true; ctx.toast('bad', st.error); st.error = ''; return; }
+          if (options.method === 'DELETE' || act === 'info-receipts') { st.removing = ''; ui.holdScroll = true; ctx.toast('bad', st.error); st.error = ''; return; }
           draw();
           return;
         }
@@ -195,6 +200,17 @@
         st.ata = false;
         ui.holdScroll = true;
         ctx.toast('ok', 'ATA number saved.');
+      });
+      return true;
+    }
+    if (act === 'info-receipts') {
+      var parent = ((pack.family && pack.family.guardians) || []).filter(function (g) { return g.id === contactId; })[0];
+      var choice = ((parent && parent.tuitionReceipts) || []).filter(function (row) { return row.email === el.getAttribute('data-email'); })[0];
+      if (!choice) return true;
+      save('/v1/desk/members/' + encodeURIComponent(id) + '/guardians/' + encodeURIComponent(contactId) + '/receipts', { method: 'PUT', body: { email: choice.email, on: !choice.on } }, function (body) {
+        choice.on = body.on === true;
+        ui.holdScroll = true;
+        ctx.toast('ok', 'Tuition receipts are ' + (choice.on ? 'on' : 'off') + ' for ' + choice.email + '.');
       });
       return true;
     }

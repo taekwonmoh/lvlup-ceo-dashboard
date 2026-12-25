@@ -414,7 +414,7 @@
       mine.message = (how === 'recorded' ? amount + ' is recorded as given back. Hand it over now.' : how === 'void' ? 'The ' + amount + ' charge was canceled before it settled.'
         : how ? amount + ' was refunded. It can take a few days to reach the card or bank account.' : 'The return is recorded.') +
         (body.refund && body.refund.recorded === false ? ' The payment history is still catching up. Do not refund it again.' : '') +
-        (body.refund && body.refund.receipt === 'sent' ? (how === 'void' ? ' An email about it was sent.' : ' A receipt was emailed.') : '') +
+        (body.refund && body.refund.receipt === 'sent' ? (how === 'void' ? ' An email about it was sent.' : ' A receipt was emailed.') : body.refund && ['no_email', 'bounced', 'not_sent'].indexOf(body.refund.receipt) >= 0 ? ' No receipt was emailed, so tell the family yourself.' : '') +
         (body.stockDone ? '' : ' The stock did not update. Open this sale again to finish it. Do not refund it again.');
       return true;
     });
@@ -450,6 +450,8 @@
         mine.message = 'The receipt was emailed to ' + mine.values.email + '.';
       } else {
         mine.message = status === 'off' ? 'Receipt emails are turned off. Nothing was sent.'
+          : status === 'bounced' ? 'Email to that address comes back. Enter a different one.'
+          : status === 'sending' ? 'The receipt is being sent right now. Look for it in a minute before you send another.'
           : status ? 'The receipt did not go out. Check the address and try again.'
             : messageOf(res, 'The connection dropped, so the receipt may or may not have gone out.');
       }

@@ -231,6 +231,18 @@ test('sendViaResend POSTs the right request and parses the id', async () => {
   assert.equal(JSON.stringify(sent).includes(RESEND_KEY), false);
 });
 
+test('a key goes along in its own header, and "sent before with other words" counts as sent', async () => {
+  const msg = { to: 'a@b.com', from: 'c@d.com', subject: 's', text: 't', idempotencyKey: 'receipt:sale-1:email-abc' };
+  const { fetchImpl, calls } = mockFetch('{"id":"re_msg_1"}');
+  await sendViaResend(msg, { apiKey: RESEND_KEY, fetch: fetchImpl });
+  assert.equal((calls[0].init?.headers as Record<string, string>)['idempotency-key'], msg.idempotencyKey);
+  assert.equal(String(calls[0].init?.body).includes('receipt:sale-1'), false);
+  const answered = (name: string) => (async () => new Response(JSON.stringify({ name, statusCode: 409 }), { status: 409 })) as unknown as typeof fetch;
+  assert.deepEqual(await sendViaResend(msg, { apiKey: RESEND_KEY, fetch: answered('invalid_idempotent_request') }), { providerMessageId: 'sent-before' });
+  // The first one is still going out, so nobody knows yet.
+  await assert.rejects(sendViaResend(msg, { apiKey: RESEND_KEY, fetch: answered('concurrent_idempotent_requests') }), (err: any) => err.code === 'email_provider_error');
+});
+
 test('sendViaResend omits optional fields that are not set', async () => {
   const { fetchImpl, calls } = mockFetch('{"id":"re_1"}');
   await sendViaResend(

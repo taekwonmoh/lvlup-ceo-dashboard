@@ -36,7 +36,7 @@
 import { CrmError } from './errors.ts';
 import {
   emailDeliveryEnabled,
-  fromAddressFor,
+  isMadeUpEmail,
   isValidEmail,
   type EmailSender,
   type SendEmailEnv,
@@ -49,6 +49,7 @@ import {
   type SmsFromEnv,
 } from './sms-send.ts';
 import { deliverOutbound, outboundIdempotencyKey, recipientKey } from './outbound.ts';
+import { emailFromForSchool } from './school-senders.ts';
 import type { OutboundKind } from './outbound-templates.ts';
 import { resolveRecipient, resolveEmailRecipients, resolveFamilyId, toE164, type AutomationInput } from './automation-run.ts';
 import { reportTransactionalSendFailure, type AlertLog } from './monitoring.ts';
@@ -98,9 +99,12 @@ export type TransactionalKind = 'receipt' | 'payment_failed' | 'waiver_request';
  *   - `suppressed` — recipient hard-opted-out; nothing sent (expected, not an alert).
  *   - `skipped`    — no deliverable channel / no sender / no from-address; `reason` set.
  *   - `disabled`   — the delivery gate is off; nothing sent.
- *   - `failed`     — a send threw; `reason` is a short code, a monitoring event was raised.
+ *   - `failed`     — it did not go out; `reason` is a short code, a monitoring event was raised.
+ *   - `sending`    — another request is sending this same message right now.
+ *   - `unclear`    — nobody can tell if it went out: the answer was lost each time, or an earlier
+ *                    send stopped too long ago to repeat safely.
  */
-export type TransactionalStatus = 'sent' | 'duplicate' | 'suppressed' | 'skipped' | 'disabled' | 'failed';
+export type TransactionalStatus = 'sent' | 'duplicate' | 'suppressed' | 'skipped' | 'disabled' | 'failed' | 'sending' | 'unclear';
 
 export type TransactionalOutcome = {
   kind: TransactionalKind;
@@ -131,6 +135,14 @@ export type TransactionalStore = {
   wasSent(kind: TransactionalKind, idempotencyKey: string): Promise<boolean>;
   /** Persist a send attempt's outcome. */
   record(rec: SentRecord): Promise<void>;
+  /**
+   * Take this message before it is sent, so of several requests at once only one sends it. One
+   * that stopped half way can be taken again after a few minutes, and one with no clear answer
+   * right away, for as long as the mail service would refuse a second copy.
+   */
+  claim?(message: Omit<SentRecord, 'status' | 'providerMessageId' | 'reason'>, now: Date): Promise<'taken' | 'busy' | 'unclear'>;
+  /** The send is over. The first time the service was asked is kept until it is clear what happened. */
+  release?(kind: TransactionalKind, idempotencyKey: string, how: 'sent' | 'not_sent' | 'unclear'): Promise<void>;
 };
 
 export type TransactionalDeps = {
@@ -139,6 +151,10 @@ export type TransactionalDeps = {
   emailSender?: EmailSender;
   /** Concrete SMS transport (e.g. `twilioSender({ ... })`). */
   smsSender?: SmsSender;
+  /** The time, for tests. */
+  clock?: () => Date;
+  /** Pauses, in ms, before an email is tried again with the same key. One more try for each. */
+  retryWaits?: number[];
   /** Idempotency ledger. Without it, idempotency is not enforced (every call may send). */
   store?: TransactionalStore;
   /** Monitoring sink for send-failure events. Defaults to `console.error`. */
@@ -183,6 +199,9 @@ function safeLast4(last4: unknown): string | null {
 /** One line on an itemized receipt. The amount is for the whole line, before tax and fee. */
 export type ReceiptItem = { description: string; qty: number; amountCents: number };
 
+/** Automatic tuition: whose it is, who reads the email, and how it was paid ("the Visa ending in 4242"). */
+export type TuitionWords = { students: string; parentName: string; paidWith: string };
+
 /** The data a receipt renders from. Amount/invoice are derived upstream, never re-priced. */
 export type ReceiptInfo = {
   brand: Brand;
@@ -210,8 +229,14 @@ export type ReceiptInfo = {
   items?: ReceiptItem[];
   taxCents?: number;
   feeCents?: number;
-  /** "Cash" or "Check" when no card was used. */
+  /** "Cash", "Check", or "Visa ending in 4242". */
   paidBy?: string | null;
+  /** What went back on the sale since, on a copy sent later. */
+  givenBackCents?: number;
+  schoolPhone?: string | null;
+  /** A receipt for automatic tuition, which a parent asked for on their profile. */
+  tuition?: TuitionWords;
+  membersUrl?: string;
 };
 
 /** The data a failed-payment notice renders from. */
@@ -226,8 +251,16 @@ export type FailedPaymentInfo = {
   attempt?: number | null;
   /** Optional link where the family can update their card. */
   updateCardUrl?: string | null;
-  /** True once the retry ladder is exhausted — the copy asks for action to keep the membership. */
-  final?: boolean;
+  /** The day it is tried again. Empty when it is not. */
+  retryOn?: string | null;
+  /** The bank sent the payment back on this day. */
+  returnedOn?: string | null;
+  /** The saved card has expired, so nothing was tried. `on` is the day the bill was due. */
+  expired?: boolean;
+  /** The school adds a card fee, and `amountCents` is without it. */
+  beforeCardFee?: boolean;
+  schoolPhone?: string | null;
+  tuition?: TuitionWords;
 };
 
 /** The data a waiver request renders from. */
@@ -246,61 +279,93 @@ type RenderedMessage = {
   sms: { body: string } | null;
 };
 
+/** "January 5", or "Friday, January 8" with the weekday. The date as given when it is not a date. */
+function dayWords(on: string, weekday = false): string {
+  const at = new Date(`${on}T12:00:00Z`);
+  if (Number.isNaN(at.getTime())) return on;
+  return at.toLocaleDateString('en-US', { timeZone: 'UTC', month: 'long', day: 'numeric', ...(weekday ? { weekday: 'long' } : {}) });
+}
+
+const oneLine = (value: unknown, max: number) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+const possessive = (name: string) => `${name}'s`;
+
+function tuitionReceipt(info: ReceiptInfo, tuition: TuitionWords): RenderedMessage {
+  const school = info.locationName || brandName(info.brand);
+  const students = oneLine(tuition.students, 120);
+  const subject = `Tuition receipt from ${school}`;
+  const paidWith = oneLine(tuition.paidWith, 80).replace(/^the /, '');
+  const lines = [
+    tuition.parentName ? `Hi ${oneLine(tuition.parentName, 60)},` : 'Hi,', '',
+    `Thank you. We received ${students ? `${possessive(students)} tuition payment` : 'your tuition payment'}.`, '',
+    ...(info.items || []).map(item => `${oneLine(item.description, 200)}: ${formatMoney(item.amountCents)}`),
+    ...(info.feeCents ? [`Payment fee: ${formatMoney(info.feeCents)}`] : []),
+    `Total: ${formatMoney(info.amountCents)}`, '',
+    `Date: ${dayWords(info.on)}, ${info.on.slice(0, 4)}`,
+    `School: ${school}`,
+    ...(paidWith ? [`Paid with: ${paidWith[0].toUpperCase()}${paidWith.slice(1)}`] : []),
+    `Receipt number: ${info.invoiceNumber}`, '',
+    questions(school, info.schoolPhone), '',
+    `You asked for an email each time tuition is paid. To turn it off, sign in and open your profile: ${info.membersUrl || 'https://lvlupma.com/members'}`,
+  ];
+  return {
+    email: { subject, text: lines.join('\n'), html: receiptHtml({ title: subject, logo: info.logoUrl && /^https:\/\//.test(info.logoUrl) ? info.logoUrl : '', alt: brandName(info.brand), lines }) },
+    sms: null,
+  };
+}
+
+/** "Questions? Call LVLUP Verona at (608) 555-0100. We are happy to help." */
+const questions = (school: string, phone?: string | null) =>
+  phone ? `Questions? Call ${school} at ${phone}. We are happy to help.` : 'Questions? Reply to this email. We are happy to help.';
+
 function renderReceipt(info: ReceiptInfo): RenderedMessage {
-  const who = info.locationName || brandName(info.brand);
+  if (info.tuition) return tuitionReceipt(info, info.tuition);
+  const school = info.locationName || brandName(info.brand);
   const amount = formatMoney(info.amountCents);
   const last4 = safeLast4(info.last4);
   const brand = String(info.cardBrand || '').replace(/[^A-Za-z ]/g, '').trim().slice(0, 20);
-  const purpose = String(info.purpose || '').replace(/[\r\n]/g, ' ').trim().slice(0, 120);
+  const paidWith = oneLine(info.paidBy, 80) || (last4 ? `${brand || 'Card'} ending in ${last4}` : '');
+  const purpose = oneLine(info.purpose, 120);
   const refund = info.refund === true;
+  const byHand = paidWith === 'Cash' || paidWith === 'Check';
   const canceled = refund && info.canceled === true;
-  const lines = [canceled ? `${who} canceled this charge.` : refund ? `Refund from ${who}.` : `Thanks for your payment to ${who}.`, ''];
+  const lines = ['Hi,', '', canceled ? `We canceled a charge of ${amount} from ${school}.` : refund ? `We gave back ${amount} from a payment to ${school}.` : `Thank you. We received your payment to ${school}.`, ''];
   if (info.items?.length) {
     for (const item of info.items) {
-      const name = String(item.description || 'Item').replace(/[\r\n]/g, ' ').trim().slice(0, 200);
-      lines.push(`${name}${item.qty > 1 ? ` x ${item.qty}` : ''}: ${formatMoney(item.amountCents)}`);
+      lines.push(`${oneLine(item.description, 200) || 'Item'}${item.qty > 1 ? ` x ${item.qty}` : ''}: ${formatMoney(item.amountCents)}`);
     }
-    lines.push('', `Subtotal: ${formatMoney(info.items.reduce((sum, item) => sum + item.amountCents, 0))}`);
+    lines.push('');
+    if (info.taxCents || info.feeCents) lines.push(`Subtotal: ${formatMoney(info.items.reduce((sum, item) => sum + item.amountCents, 0))}`);
     if (info.taxCents) lines.push(`Sales tax: ${formatMoney(info.taxCents)}`);
-    if (info.feeCents) lines.push(`Card fee: ${formatMoney(info.feeCents)}`);
-    lines.push(`Total: ${amount}`, '');
+    if (info.feeCents) lines.push(`${paidWith.startsWith('Bank') ? 'Bank' : 'Card'} fee: ${formatMoney(info.feeCents)}`);
+    lines.push(`Total: ${amount}`);
+    if (info.givenBackCents) lines.push(`Given back since then: ${formatMoney(info.givenBackCents)}`);
   } else {
-    lines.push(`Amount: ${amount}`);
+    lines.push(`${canceled ? 'Canceled charge' : refund ? 'Refund' : 'Total'}: ${amount}`);
+    if (purpose) lines.push(`For: ${purpose}`);
   }
-  lines.push(`Date: ${info.on}`, `School: ${who}`);
-  if (purpose && !info.items?.length) lines.push(`For: ${purpose}`);
-  lines.push(`Invoice: ${info.invoiceNumber}`);
-  if (last4) lines.push(`Card: ${brand ? brand + ' ' : ''}ending ${last4}`);
-  else if (info.paidBy) lines.push(`Paid by: ${info.paidBy}`);
-  if (canceled) {
-    lines.push('', 'The charge was canceled before it settled, so you did not pay it. The pending charge will drop off your card or bank account. Your bank decides when, often in a few days. You will not see a separate refund.', 'No reply is needed.');
-  } else {
-    lines.push('', refund ? 'This confirms the refund. No reply is needed.' : 'This is a receipt for your records. No reply is needed.');
-  }
-  const subject = canceled
-    ? `Your ${brandName(info.brand)} charge was canceled`
-    : refund
-    ? `Your ${brandName(info.brand)} refund receipt`
-    : `Your ${brandName(info.brand)} payment receipt`;
-  const text = lines.join('\n');
-  const logo = info.logoUrl && /^https:\/\//.test(info.logoUrl) ? info.logoUrl : '';
-  const html = receiptHtml({
-    title: subject,
-    logo,
-    alt: brandName(info.brand),
-    lines,
-  });
-  const textBody = canceled
-    ? `${brandName(info.brand)}: a charge of ${amount} was canceled before it settled. The pending charge will drop off. Your bank decides when.`
-    : refund
-    ? `${brandName(info.brand)}: a refund of ${amount} was issued on ${info.on}.`
-    : `${brandName(info.brand)}: we received your payment of ${amount} on ${info.on}. Thank you!`;
-  const rendered = { email: { subject, text, html } } as RenderedMessage;
-  rendered.sms = { body: textBody };
-  return rendered;
+  lines.push('', `Date: ${dayWords(info.on)}, ${info.on.slice(0, 4)}`, `School: ${school}`);
+  if (paidWith) lines.push(`${canceled ? 'Charged to' : refund && !byHand ? 'Refunded to' : 'Paid with'}: ${paidWith}`);
+  lines.push(`${canceled ? 'Reference' : refund ? 'Refund' : 'Receipt'} number: ${info.invoiceNumber}`, '');
+  if (canceled) lines.push('The charge was canceled before it settled, so you did not pay it. The pending charge will drop off your card or bank account. Your bank decides when, often in a few days. You will not see a separate refund.', '');
+  else if (refund && !byHand) lines.push('It can take a few days for the money to show on your card or bank account.', '');
+  lines.push(questions(school, info.schoolPhone));
+  const subject = canceled ? `Your charge from ${school} was canceled` : `Your ${refund ? 'refund' : 'receipt'} from ${school}`;
+  return {
+    email: {
+      subject, text: lines.join('\n'),
+      html: receiptHtml({ title: subject, logo: info.logoUrl && /^https:\/\//.test(info.logoUrl) ? info.logoUrl : '', alt: brandName(info.brand), lines }),
+    },
+    sms: {
+      body: canceled
+        ? `${brandName(info.brand)}: a charge of ${amount} was canceled before it settled. The pending charge will drop off. Your bank decides when.`
+        : refund
+        ? `${brandName(info.brand)}: a refund of ${amount} was issued on ${info.on}.`
+        : `${brandName(info.brand)}: we received your payment of ${amount} on ${info.on}. Thank you!`,
+    },
+  };
 }
 
-/** HTML receipt. The logo is a transparent-background PNG. No phone number and no contact-scheme link. */
+/** HTML receipt. The logo is a transparent-background PNG. No contact-scheme link. */
 function receiptHtml(input: { title: string; logo: string; alt: string; lines: string[] }): string {
   const esc = (value: string) => value
     .replace(/&/g, '&amp;')
@@ -313,21 +378,41 @@ function receiptHtml(input: { title: string; logo: string; alt: string; lines: s
   return `<div style="font-family:sans-serif;color:#1a1a1a;background:transparent">${img}${body}</div>`;
 }
 
+/** Says what happened, what happens next, and what to do. It never blames and never warns. */
 function renderFailedPayment(info: FailedPaymentInfo): RenderedMessage {
-  const who = info.locationName || brandName(info.brand);
-  const amountPhrase = info.amountCents != null ? ` of ${formatMoney(info.amountCents)}` : '';
-  const lines = [`Hi — we weren't able to process your recent ${who} payment${amountPhrase}.`, ''];
-  if (info.final) {
-    lines.push('We\'ve stopped retrying for now. Please update your payment method so we can keep your membership active.');
+  const school = info.locationName || brandName(info.brand);
+  const students = oneLine(info.tuition?.students, 120);
+  const parent = oneLine(info.tuition?.parentName, 60);
+  const paidWith = oneLine(info.tuition?.paidWith, 80);
+  const what = students ? `${possessive(students)} tuition payment` : info.tuition ? 'your tuition payment' : 'a payment';
+  const capital = what[0].toUpperCase() + what.slice(1);
+  const amount = info.amountCents != null ? ` of ${formatMoney(info.amountCents)}` : '';
+  const on = info.on ? ` on ${dayWords(info.on)}` : '';
+  const lines = [parent ? `Hi ${parent},` : 'Hi,', ''];
+  if (info.returnedOn) {
+    lines.push(`The bank sent back ${what}${amount} to ${school}. We took it${paidWith ? ` from ${paidWith}` : ''}${on}, and the bank returned it on ${dayWords(info.returnedOn)}.`, '',
+      'This happens to many families. Often a bank account was changed or closed.');
+  } else if (info.expired) {
+    lines.push(`${capital}${amount} to ${school}${info.on ? ` was due on ${dayWords(info.on)}. It` : ''} is not paid yet, because ${paidWith || 'your saved card'} has expired.${info.beforeCardFee ? ' This amount is before the card fee, which is added when a card is charged.' : ''}`, '',
+      'This happens to many families. Cards expire every few years, and the bank sends a new one.');
   } else {
-    lines.push('No action may be needed — we\'ll automatically try again in a few days.');
+    lines.push(`${capital}${amount} to ${school} did not go through${on}.${paidWith ? ` We tried ${paidWith}.` : ''}`, '',
+      `This happens to many families. ${paidWith.includes('bank account') ? 'Often a bank account was changed or closed.' : 'Often a card expired, or the bank sent a new one.'}`);
   }
-  if (info.updateCardUrl) lines.push('', `Update your card here: ${info.updateCardUrl}`);
-  lines.push('', `Invoice: ${info.invoiceNumber}`, 'Questions? Just reply or reach out to your school.');
-  const smsTail = info.updateCardUrl ? ` Update your card: ${info.updateCardUrl}` : ' We\'ll try again soon.';
+  lines.push('', info.expired ? 'What happens next: Please add your new card, then call us. We will finish this payment together.' : info.retryOn
+    ? `What happens next: We will try again on ${dayWords(info.retryOn, true)}. If your card or account is fine, you do not need to do anything.`
+    : 'What happens next: We will not try this payment again by ourselves. Please add a card that works, then call us. We will finish it together.');
+  if (info.updateCardUrl) lines.push('', `To ${info.retryOn ? 'use a different card' : 'add a card'}, ${/[?&#]t=/.test(info.updateCardUrl) ? 'open this page' : 'sign in and open Payments'}: ${info.updateCardUrl}`, 'Please do not send card numbers by email.');
+  lines.push('', questions(school, info.schoolPhone), '', 'Thank you,', school);
+  if (info.expired) {
+    return {
+      email: { subject: `${capital} needs a new card`, text: lines.join('\n') },
+      sms: { body: `${school}: ${what}${amount} is not paid yet, because ${paidWith || 'your saved card'} has expired.${info.beforeCardFee ? ' This amount is before the card fee.' : ''} Please add your new card, then call us.${info.updateCardUrl ? ` Your card: ${info.updateCardUrl}` : ''}` },
+    };
+  }
   return {
-    email: { subject: `A ${brandName(info.brand)} payment didn't go through`, text: lines.join('\n') },
-    sms: { body: `${brandName(info.brand)}: a payment${amountPhrase} didn't go through.${smsTail}` },
+    email: { subject: info.returnedOn ? `The bank returned a payment to ${school}` : `${capital} did not go through`, text: lines.join('\n') },
+    sms: { body: `${school}: ${what}${amount} did not go through. ${info.retryOn ? `We will try again on ${dayWords(info.retryOn)}.` : 'Please call us.'}${info.updateCardUrl ? ` Your card: ${info.updateCardUrl}` : ''}` },
   };
 }
 
@@ -415,9 +500,10 @@ async function deliver(deps: TransactionalDeps, spec: DeliverSpec): Promise<Tran
       if (!tos.length) continue;
       if (!transactionalChannelOn(deps.env, 'email')) { skipReason = 'delivery_off'; continue; }
       if (typeof deps.emailSender !== 'function') { skipReason = 'no_sender'; continue; }
-      const from = fromAddressFor(deps.env, spec.brand);
+      // The same address outbound.ts sends from.
+      const from = emailFromForSchool(deps.env, spec.locationId || '');
       if (!from) { skipReason = 'no_from_address'; continue; }
-      return await sendEmailFanout(deps, spec, tos, content.subject, content.text, from);
+      return await sendOnce(deps, spec, 'email', () => sendEmailFanout(deps, spec, tos, content.subject, content.text, from));
     } else {
       const content = spec.rendered.sms;
       if (!content) continue;
@@ -425,10 +511,43 @@ async function deliver(deps: TransactionalDeps, spec: DeliverSpec): Promise<Tran
       if (!to) continue;
       if (!transactionalChannelOn(deps.env, 'sms')) { skipReason = 'delivery_off'; continue; }
       if (typeof deps.smsSender !== 'function') { skipReason = 'no_sender'; continue; }
-      return await send(deps, spec, 'sms', to, '', content.body, smsFromFor(deps.env, spec.brand));
+      return await sendOnce(deps, spec, 'sms', () => send(deps, spec, 'sms', to, '', content.body, smsFromFor(deps.env, spec.brand)));
     }
   }
   return outcome(spec.kind, 'skipped', null, skipReason);
+}
+
+/** Two more tries when the mail service is busy or its answer was lost. The key keeps it one email. */
+const RETRY_WAITS = [300, 1_000];
+const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+/** How long a request waits for another one that is sending the same message. */
+const WAIT_MS = 5_000;
+
+/** Claim, send, write down, let go. Requests that come in together wait for the one that sends. */
+async function sendOnce(deps: TransactionalDeps, spec: DeliverSpec, channel: 'email' | 'sms', sendIt: () => Promise<TransactionalOutcome>): Promise<TransactionalOutcome> {
+  const { store } = deps;
+  if (!store?.claim || !store.release) return sendIt();
+  const { kind, idempotencyKey, locationId, invoiceNumber } = spec;
+  const letGo = (how: 'sent' | 'not_sent' | 'unclear') => store.release!(kind, idempotencyKey, how).catch(() => undefined);
+  const until = Date.now() + WAIT_MS;
+  for (;;) {
+    const claim = await store.claim({ kind, idempotencyKey, channel, locationId, invoiceNumber }, deps.clock?.() ?? new Date());
+    // Asked after the claim, so one that finished a moment ago is always seen.
+    if (await store.wasSent(kind, idempotencyKey)) {
+      if (claim === 'taken') await letGo('sent');
+      return outcome(kind, 'duplicate');
+    }
+    if (claim === 'taken') break;
+    if (claim === 'unclear') return outcome(kind, 'unclear', channel, 'stopped_while_sending');
+    if (Date.now() >= until) return outcome(kind, 'sending', channel);
+    await pause(100);
+  }
+  const result = await sendIt();
+  // Sent, but not written down: the claim stays, so nobody sends a second one.
+  if (result.status === 'sent') { if (await store.wasSent(kind, idempotencyKey).catch(() => false)) await letGo('sent'); }
+  else await letGo(result.status === 'unclear' ? 'unclear' : 'not_sent');
+  return result;
 }
 
 /**
@@ -443,7 +562,7 @@ function emailFanout(recipient: Recipient): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   for (const value of raw) {
-    if (!value || !isValidEmail(value)) continue;
+    if (!value || !isValidEmail(value) || isMadeUpEmail(value)) continue;
     const addr = String(value).trim();
     const key = addr.toLowerCase();
     if (seen.has(key)) continue;
@@ -458,6 +577,7 @@ function emailFanout(recipient: Recipient): string[] {
  * outcomes into one. Each `send` consults the suppression store on its own, so a
  * suppressed address is dropped while the others still land. Aggregate:
  *   - `sent`       — at least one address was delivered (its provider id is reported);
+ *   - `unclear`    — no address was delivered for sure, and one of them may have been;
  *   - `failed`     — no address was delivered and at least one hit a real failure;
  *   - `suppressed` — no address was delivered and every one was hard-suppressed.
  * Idempotency is unaffected: `deliver` already checked the ledger once for the whole
@@ -473,14 +593,17 @@ async function sendEmailFanout(
 ): Promise<TransactionalOutcome> {
   let sent: TransactionalOutcome | null = null;
   let failed: TransactionalOutcome | null = null;
+  let unclear: TransactionalOutcome | null = null;
   let anySuppressed = false;
   for (const to of tos) {
     const result = await send(deps, spec, 'email', to, subject, body, from);
     if (result.status === 'sent') { if (!sent) sent = result; continue; }
     if (result.status === 'suppressed') { anySuppressed = true; continue; }
+    if (result.status === 'unclear') unclear = result;
     if (result.status === 'failed' && !failed) failed = result;
   }
   if (sent) return sent;
+  if (unclear) return unclear;
   if (failed) return failed;
   if (anySuppressed) return outcome(spec.kind, 'suppressed', null, 'hard_suppressed');
   return outcome(spec.kind, 'skipped', null, 'no_contact');
@@ -520,13 +643,14 @@ async function send(
       EMAIL_DELIVERY_ENABLED: transactionalChannelOn(deps.env, 'email') ? '1' as const : '0' as const,
       SMS_DELIVERY_ENABLED: transactionalChannelOn(deps.env, 'sms') ? '1' as const : '0' as const,
     };
-    const delivered = await deliverOutbound(queueEnv, {
+    const ask = () => deliverOutbound(queueEnv, {
       kind: outboundKindFor(spec.kind),
       channel,
       locationId: spec.locationId || '',
       to,
       idempotencyKey: outboundIdempotencyKey(outboundKindFor(spec.kind), spec.idempotencyKey, `${channel}:${recipientKey(to)}`),
       hardSuppressed: spec.recipient.hardSuppressed === true,
+      sendOnce: true,
       fields: {
         schoolName: spec.locationId || undefined,
         memberName: undefined,
@@ -542,6 +666,15 @@ async function send(
       smsSender: deps.smsSender,
       ...(deps.checkSuppressed ? { checkSuppressed: deps.checkSuppressed } : {}),
     });
+    let delivered = await ask();
+    let unclear = delivered.problem === 'unclear';
+    // A text has no key that keeps it to one, so it is never tried again.
+    for (const ms of channel === 'email' ? deps.retryWaits ?? RETRY_WAITS : []) {
+      if (delivered.problem !== 'unclear' && delivered.problem !== 'busy') break;
+      await pause(ms);
+      delivered = await ask();
+      unclear ||= delivered.problem === 'unclear';
+    }
     if (!delivered.sent) {
       if (delivered.status === 'suppressed') return outcome(spec.kind, 'suppressed', null, 'hard_suppressed');
       if (delivered.status === 'duplicate') return outcome(spec.kind, 'duplicate');
@@ -567,7 +700,7 @@ async function send(
           });
         } catch { /* ledger write is best-effort */ }
       }
-      return outcome(spec.kind, 'failed', channel, reason, null);
+      return outcome(spec.kind, unclear ? 'unclear' : 'failed', channel, reason, null);
     }
     const providerMessageId = delivered.providerMessageId || '';
     if (deps.store) {
@@ -580,7 +713,7 @@ async function send(
         invoiceNumber: spec.invoiceNumber,
         providerMessageId,
         reason: null,
-      });
+      }).catch(() => undefined); // It went out all the same.
     }
     return outcome(spec.kind, 'sent', channel, null, providerMessageId);
   } catch (err) {
@@ -774,7 +907,7 @@ export async function notifyChargeRun(
  * Build a failed-payment notice input straight from a dunning record — the other
  * place a `past_due` / retry can trigger a notice. The caller supplies brand +
  * location name (not on the ladder record) and the attempt rides along so the
- * notice is idempotent per attempt and the final attempt gets the firmer copy.
+ * notice is idempotent per attempt, and it says when the next try is.
  */
 export function failedPaymentFromDunning(
   record: DunningRecord,
@@ -789,13 +922,16 @@ export function failedPaymentFromDunning(
     on: extra.on ?? record.lastAttemptOn,
     attempt: record.attempt,
     updateCardUrl: extra.updateCardUrl ?? null,
-    final: record.status === 'exhausted',
+    retryOn: record.nextRetryOn,
   };
 }
 
 // ---------------------------------------------------------------------------
 // DB-backed helpers (used by a route/run; the tests inject fakes instead).
 // ---------------------------------------------------------------------------
+
+/** The mail service forgets a key after 24 hours. A few minutes less, so a slow request is never past it. */
+const KEY_LASTS = `interval '23 hours 55 minutes'`;
 
 /**
  * The real idempotency ledger over `transactional_messages` (migration 032). The
@@ -819,6 +955,32 @@ export function dbTransactionalStore(db: Queryable): TransactionalStore {
          on conflict (kind, idempotency_key, status) do nothing`,
         [rec.kind, rec.channel, rec.idempotencyKey, rec.locationId, rec.invoiceNumber, rec.status, rec.reason, rec.providerMessageId],
       );
+    },
+    async claim(message, now) {
+      const taken = await db.query(
+        `insert into transactional_messages as t (kind, channel, idempotency_key, location_id, invoice_number, status, created_at, taken_at)
+         values ($1, $2, $3, $4, $5, 'sending', $6::timestamptz, $6::timestamptz)
+         on conflict (kind, idempotency_key, status) do update set taken_at = excluded.taken_at
+           where t.channel = 'email' and (t.taken_at is null or t.taken_at < excluded.taken_at - interval '5 minutes')
+             and t.created_at > excluded.created_at - ${KEY_LASTS}
+         returning 1`,
+        [message.kind, message.channel, message.idempotencyKey, message.locationId, message.invoiceNumber, now.toISOString()],
+      );
+      if (taken.rowCount) return 'taken';
+      // A text service has no such memory, so a text that stopped half way is never sent again.
+      const old = await db.query(
+        `select 1 from transactional_messages where kind = $1 and idempotency_key = $2 and status = 'sending'
+            and (taken_at is null or taken_at < $3::timestamptz - interval '5 minutes')
+            and (channel <> 'email' or created_at <= $3::timestamptz - ${KEY_LASTS})`,
+        [message.kind, message.idempotencyKey, now.toISOString()],
+      );
+      return old.rowCount ? 'unclear' : 'busy';
+    },
+    async release(kind, idempotencyKey, how) {
+      const row = `where kind = $1 and idempotency_key = $2 and status = 'sending'`;
+      // A clear no is only about this try. An earlier one that was unclear may still have gone out.
+      if (how !== 'unclear') await db.query(`delete from transactional_messages ${row} ${how === 'sent' ? '' : 'and created_at = taken_at'}`, [kind, idempotencyKey]);
+      if (how !== 'sent') await db.query(`update transactional_messages set taken_at = null ${row}`, [kind, idempotencyKey]);
     },
   };
 }

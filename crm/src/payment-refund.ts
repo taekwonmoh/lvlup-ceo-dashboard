@@ -26,16 +26,15 @@ import { chargeUnconfirmed } from './billing-collect.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { canceledLines } from './event-orders.ts';
-import { loadPayer } from './family-payer.ts';
 import {
   finishRefund, linesTotal, loadMoneyTaken, loadPaidPayment, lockPayment, saveMoneyBack, saveVoidedPayment, splitItemRefund, splitRefund,
   sweepUnrecordedRefunds, waitingText,
   type PaidPayment, type RefundDetail,
 } from './money-back.ts';
-import { applyPaymentFollowUp, type FollowUpDeps } from './payment-followup.ts';
+import type { FollowUpDeps } from './payment-followup.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { assertCanRefund, cardRefundsOffText, cardRefundsOn, type RefundEnv } from './refund-access.ts';
-import { receiptEmailsOn, type ReceiptStatus } from './sale-receipt.ts';
+import { emailRefundReceipt, receiptNumber, type ReceiptStatus } from './sale-receipt.ts';
 
 export function isPaymentRefundPath(method: string, parts: string[]): boolean {
   return method === 'POST' && parts[0] === 'v1' && parts[1] === 'billing' && parts[2] === 'payments'
@@ -94,37 +93,6 @@ async function readStatus(env: ReportEnv, input: { merchantLocationId: string; t
     if (err instanceof CrmError && err.code === 'reports_not_allowed') throw new CrmError(409, err.code, `${err.message} Nothing was sent and no money moved.`);
     const reason = err instanceof CrmError ? err.message : '';
     throw new CrmError(409, 'status_unknown', `Authorize.net could not look this payment up, so nothing was sent. ${reason}`.trim());
-  }
-}
-
-async function emailRefundReceipt(pool: SqlPool, followUp: FollowUpDeps | undefined, paid: PaidPayment, sent: {
-  kind: 'refund' | 'void'; amountCents: number; on: string; invoiceNumber: string; transactionId: string | null; claimKey: string;
-}): Promise<ReceiptStatus> {
-  if (!followUp) return 'off';
-  try {
-    if (!(await receiptEmailsOn(pool, paid.locationId))) return 'off';
-    const payer = await loadPayer(pool, paid.familyId);
-    if (!payer.email) return 'no_email';
-    const { receipt } = await applyPaymentFollowUp(followUp, {
-      outcome: sent.kind === 'void' ? 'voided' : 'refunded',
-      source: sent.kind,
-      locationId: paid.locationId,
-      amountCents: sent.amountCents,
-      on: sent.on,
-      invoiceNumber: sent.invoiceNumber,
-      receiptKey: sent.claimKey,
-      transactionId: sent.transactionId,
-      purpose: paid.lines.map(line => line.description).filter(Boolean).join(', ').slice(0, 120) || 'Payment',
-      cardBrand: paid.brand,
-      last4: paid.last4,
-      memberId: paid.memberId,
-      familyId: paid.familyId,
-      email: payer.email,
-    });
-    if (receipt?.status === 'sent' || receipt?.status === 'duplicate') return 'sent';
-    return receipt?.status === 'disabled' ? 'off' : 'not_sent';
-  } catch {
-    return 'not_sent';
   }
 }
 
@@ -233,7 +201,7 @@ export async function handlePaymentRefund(input: {
     if (typeof left !== 'number') return { status: 200, body: left };
     const receipt = await emailRefundReceipt(pool, input.followUp, paid, {
       // The number on the family's cash receipt.
-      kind: 'refund', amountCents, on, invoiceNumber: paid.invoiceNumber || paid.paymentRef.slice(0, 8).toUpperCase(), transactionId: null, claimKey,
+      kind: 'refund', amountCents, on, invoiceNumber: receiptNumber(paid), claimKey,
     });
     return {
       status: 201,
@@ -333,7 +301,7 @@ export async function handlePaymentRefund(input: {
   } catch (err) {
     console.error(JSON.stringify({ event: 'refund_ledger_write_failed', claimKey, message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
   }
-  const receipt = await emailRefundReceipt(pool, input.followUp, paid, { kind, amountCents, on, invoiceNumber, transactionId, claimKey });
+  const receipt = await emailRefundReceipt(pool, input.followUp, paid, { kind, amountCents, on, invoiceNumber, claimKey });
   return {
     status: 201,
     body: {

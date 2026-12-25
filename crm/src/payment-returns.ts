@@ -4,8 +4,9 @@
  *
  * Authorize.net sends no notice for a return or a dispute, so each school's settled batches
  * are read once a day. What went back is saved in the payments ledger as its own negative
- * entry, once, and a staff note says so. Nothing is charged again and the family is not
- * written to: a person decides what happens next.
+ * entry, once, and a staff note says so. Nothing is charged again: a person decides what
+ * happens next. The family hears about it only when the bank sent back automatic tuition the
+ * CRM took. A dispute, or a payment GymDesk took, is never written about.
  *
  * Off until an owner turns on "Check for returned payments". Each Authorize.net account
  * also needs the Transaction Details API turned on by its administrator.
@@ -13,13 +14,16 @@
 import { fetchBatchTransactions, fetchSettledBatches, fetchTransactionDetails, type ReportEnv, type TransactionDetails } from './authnet-reports.ts';
 import { merchantCredentials, type SubmitChargeDeps } from './authorize.ts';
 import { MERCHANT_ACCOUNTS, MERCHANT_ROUTES } from './billing.ts';
-import { chicagoToday } from './dates.ts';
+import { loadBillingConfig, recurringInvoiceNumber } from './billing-plan.ts';
+import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { DENIED_REFUND, loadPaidPayment, lockPayment, refundSaved, saveOutsideMoneyBack, takeFoundRefund, UNCLEAR_REFUND, type PaidPayment, type RefundClaim } from './money-back.ts';
 import type { Queryable } from './payment-link.ts';
+import { followUpDepsFromEnv, type FollowUpDeps, type FollowUpEnv } from './payment-followup.ts';
 import { addPaymentTask } from './payment-tasks.ts';
 import { withTx, type SqlPool } from './query.ts';
 import { loadPaymentControls } from './refund-access.ts';
+import { sendDeclineNotice } from './tuition-notices.ts';
 
 const DAY_MS = 86_400_000;
 /** The first check looks back this far. */
@@ -49,7 +53,7 @@ async function gymdeskPayment(db: Queryable, transactionId: string) {
   return row ? { locationId: String(row.location_id), memberId: row.member_id == null ? null : String(row.member_id) } : null;
 }
 
-/** Save one return or dispute and its note together. False when an earlier check did. */
+/** Save one return or dispute and its note together. Not new when an earlier check did. */
 async function saveReturn(pool: SqlPool, account: string, back: Back): Promise<boolean> {
   // A return can be listed twice, as its own transaction and on the payment. Both are one return.
   const id = back.kind === 'return' ? back.originalId || back.id : back.id;
@@ -82,6 +86,35 @@ async function saveReturn(pool: SqlPool, account: string, back: Back): Promise<b
       body: `${dollars(amount)}, transaction ${back.originalId || back.id}. ${back.reason ? `Reason given: ${back.reason.replace(/\.+$/, '')}. ` : ''}${where}`,
     });
   });
+}
+
+/**
+ * Tell the families whose automatic tuition the bank sent back. Read from the ledger, so a check that
+ * stopped before it told somebody does it the next time. Staff got their own note with the return.
+ */
+async function tellReturned(pool: SqlPool, followUp: FollowUpDeps): Promise<void> {
+  const rows = (await pool.query(
+    `select r.payment_ref::text as ref, r.refund_of::text as paid_ref, min(r.paid_on) as returned_on, abs(sum(r.total_cents))::int as cents, min(p.claim_key) as claim_key, min(p.paid_on) as paid_on
+       from manual_payments r join manual_payments p on p.payment_ref = r.refund_of and p.entry_type = 'payment' and p.line_no = 1
+      where r.entry_type = 'return' and r.source = 'recurring' and r.receipt_status is null and r.recorded_at > now() - interval '14 days'
+      group by r.payment_ref, r.refund_of order by min(r.recorded_at) limit 200`)).rows;
+  if (!rows.length) return;
+  const { declineNotices } = await loadBillingConfig(pool);
+  for (const row of rows) {
+    const paid = await loadPaidPayment(pool as unknown as Queryable, { paymentRef: String(row.paid_ref) });
+    const [kind, scheduleId, billDate] = String(row.claim_key || '').split(':');
+    let status = 'off';
+    if (declineNotices && paid && kind === 'recurring' && billDate) {
+      status = await sendDeclineNotice(pool, followUp, {
+        locationId: paid.locationId, familyId: paid.familyId, memberId: paid.memberId, membershipId: null,
+        invoiceNumber: recurringInvoiceNumber(scheduleId, billDate), amountCents: Number(row.cents), on: asDay(row.paid_on)!,
+        method: { type: paid.method, brand: paid.brand, last4: paid.last4 }, attempt: 1, retryOn: null, returnedOn: asDay(row.returned_on),
+      });
+    }
+    if (status === 'sending') continue;
+    await pool.query(`update manual_payments set receipt_status = $2 where payment_ref = $1 and entry_type = 'return'`,
+      [row.ref, ({ disabled: 'off', skipped: 'not_sent', failed: 'not_sent', unclear: 'not_sent' } as Record<string, string>)[status] || status]);
+  }
 }
 
 /**
@@ -143,7 +176,9 @@ async function checkAccount(pool: SqlPool, env: ReportEnv, account: string, now:
         : details.returnedItems.map(item => ({
           id: item.id, kind: 'return' as const, originalId: txn.transactionId, amountCents: details.amountCents, reason: item.reason, on: item.on || today,
         }));
-      for (const back of found) if (await saveReturn(pool, account, back)) returned += 1;
+      for (const back of found) {
+        if (await saveReturn(pool, account, back)) returned += 1;
+      }
     }
   }
   return { returned, refunds };
@@ -151,7 +186,7 @@ async function checkAccount(pool: SqlPool, env: ReportEnv, account: string, now:
 
 /** The daily job calls this. Does nothing while the switch is off. One school's problem does not stop the others. */
 export async function checkReturnsForSchools(
-  pool: SqlPool, env: ReportEnv, options: { now?: Date; deps?: SubmitChargeDeps } = {},
+  pool: SqlPool, env: ReportEnv & FollowUpEnv, options: { now?: Date; deps?: SubmitChargeDeps; followUp?: FollowUpDeps } = {},
 ): Promise<{ on: boolean; schools: SchoolReturns[] }> {
   if (!(await loadPaymentControls(pool)).checkReturns) return { on: false, schools: [] };
   const now = options.now || new Date();
@@ -178,5 +213,8 @@ export async function checkReturnsForSchools(
     );
     schools.push({ merchantLocationId: account, ...result, problem });
   }
+  // The returns are saved, so nothing here undoes them.
+  await tellReturned(pool, { ...(options.followUp || followUpDepsFromEnv(env, pool)), ...(options.now ? { clock: () => now } : {}) }).catch(err =>
+    console.error(JSON.stringify({ event: 'return_notice_failed', message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' })));
   return { on: true, schools };
 }
