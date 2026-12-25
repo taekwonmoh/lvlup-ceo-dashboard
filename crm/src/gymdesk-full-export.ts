@@ -101,6 +101,8 @@ export type FullExportOptions = {
   importDate?: string;
   /** The day somebody downloaded these files. Without it only the day of the load is known, and the files may be older. */
   exportedOn?: string;
+  /** How many payment rows that could not be loaded somebody looked up in GymDesk. It has to be the number in the report. */
+  paymentRowsChecked?: string;
   /** Nov 29 recurring plans, when the full-export folder does not include recurring.csv. */
   recurringPath?: string;
   /** Approved belt labels. The file stays outside git. */
@@ -464,7 +466,13 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
   });
   for (const skip of archive.skipped) {
     const reason = SKIP_REASONS.has(skip.reason) ? skip.reason : 'person_not_in_export';
-    skips.push({ entity: skip.entity, sourceFile: '', row: 0, reason, gymdeskId: '' });
+    const gymdeskId = skip.entity === 'payments' ? payments.rows.find(row => row.ref === skip.ref)?.memberId || '' : '';
+    skips.push({ entity: skip.entity, sourceFile: '', row: 0, reason, gymdeskId });
+  }
+  // Rows of the payment file that are not in the CRM after this load. The same payment listed twice is not one.
+  const paymentsSkipped = paymentsParsed.rejected.length + archive.skipped.filter(skip => skip.entity === 'payments' && skip.reason !== 'dedup_duplicate_invoice').length;
+  if (options.paymentRowsChecked && options.paymentRowsChecked !== String(paymentsSkipped)) {
+    return { code: 1, text: `payment-rows-checked is the number of payment rows somebody looked up. This export has ${paymentsSkipped} that cannot be loaded\n` };
   }
   if (adapted.rankPromotionIds) {
     skips.push({
@@ -532,6 +540,7 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
     balances: options.tier === 'full' ? balances.rows.length : 0,
     balancesParsed: balancesParsed.rows.length,
     paymentsParsed: paymentsParsed.rows.length,
+    paymentsSkipped,
     ranks: ranks.rows.length,
     rankUnmapped: 0,
     rankMapRows: rankLabelMap.rows.length,
@@ -609,13 +618,16 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
     return { code: 1, text: 'manifest could not be written\n' };
   }
   if (options.rejectPath) {
-    const body = rejectCsv(school, skips) + rateDiffCsv(overlay.rateDiff);
+    const body = rejectCsv(school, [...skips, ...paymentsParsed.rejected.map(row => ({ entity: 'payments', sourceFile: 'payments', row: row.row, reason: row.reason, gymdeskId: '' }))]) + rateDiffCsv(overlay.rateDiff);
     await writeFile(options.rejectPath, body, { encoding: 'utf8', mode: 0o600 });
     await chmod(options.rejectPath, 0o600);
   }
   if (acceptanceFailed) return { code: 1, text: report(manifest, counts, summaryLines(schoolSummary)) };
 
   const loadNotes: string[] = [];
+  if (options.tier === 'full' && paymentsSkipped && !options.paymentRowsChecked) {
+    loadNotes.push(`paymentsSkipped ${paymentsSkipped}: tuition cannot start here from this load. Look each row up in GymDesk (--reject-file lists them), fix the file or enter what is missing, and load again with --payment-rows-checked ${paymentsSkipped}`);
+  }
   const historyIncoming = fullHistoryIncoming(school, archive, checkins.rows, people);
   if (options.refresh && !options.commit) {
     if (!options.databaseUrl) {
@@ -789,7 +801,7 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
         }
         await client.query(
           `insert into import_runs (source, status, summary, finished_at) values ('gymdesk-full-export', 'ok', $1::jsonb, now())`,
-          [JSON.stringify(redactRunSummary(options.tier === 'full' ? { ...counts, school, asOf: importDate, ...(exportedOn ? { exportedOn } : {}), ...(firstPaymentOn ? { firstPaymentOn } : {}) } : counts))],
+          [JSON.stringify(redactRunSummary(options.tier === 'full' ? { ...counts, school, asOf: importDate, ...(exportedOn ? { exportedOn } : {}), ...(firstPaymentOn ? { firstPaymentOn } : {}), ...(options.paymentRowsChecked ? { paymentRowsChecked: paymentsSkipped } : {}) } : counts))],
         );
         await client.query('commit');
         if (options.tier === 'full' && !exportedOn) loadNotes.push('exportedOn missing: pass --exported-on near the first billing day, or a school with few payments cannot start');

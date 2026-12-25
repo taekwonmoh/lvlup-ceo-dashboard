@@ -130,7 +130,7 @@ const somebodyPaid = (on: string) => gymdeskRow({ on, status: 'paid' });
 const isLoaded = async (on = '2027-01-01', school = 'waunakee') => (await loadSchoolBilling(w.pool as any, on)).get(school)!.gymdeskLoaded;
 const noRows = () => w.pool.query('delete from gymdesk_history_rows; delete from gymdesk_history_loads; delete from imported_payments; delete from import_runs');
 const wholeLoad = (summary: Record<string, unknown>) => w.pool.query(
-  `insert into import_runs (source, status, summary, finished_at) values ('gymdesk-full-export', 'ok', $1, now())`, [JSON.stringify({ school: 'waunakee', firstPaymentOn: '2024-01-01', ...summary })]);
+  `insert into import_runs (source, status, summary, finished_at) values ('gymdesk-full-export', 'ok', $1, now())`, [JSON.stringify({ school: 'waunakee', paymentsSkipped: 0, firstPaymentOn: '2024-01-01', ...summary })]);
 
 test('GymDesk payments that are only planned, canceled, or dated ahead never count as loaded', async () => {
   // The shape of the real data: the newest payment really taken is weeks old, and GymDesk lists others years ahead.

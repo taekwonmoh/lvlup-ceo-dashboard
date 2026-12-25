@@ -314,7 +314,9 @@ A dry run with `CRM_TEST_DATABASE_URL` prints inserted, updated, and removed cou
 - the load brought a payment GymDesk really took or tried (paid, refunded, declined, or waiting with a transaction number), dated on the start date or later. Rows that are only planned, and canceled rows, never count
 - it was loaded with `--exported-on` on the start date or later. That is refused when the files have no payment in them
 
-A load from before this rule, or payments put in some other way, do not count. Load the files once more with this command.
+Every payment row has to come in too. A row with no amount, no member id, no date, or a person who is not in the files is left out, and it could be a tuition payment. The report then says `paymentsSkipped` and how many, and `--reject-file` lists them. Until that is 0 the load proves nothing, whichever way the day is shown. Look each row up in GymDesk. Fix the file, or enter what is missing, and load again with `--payment-rows-checked` and the number from the report.
+
+A load from before December 25, 2026 did not count the rows it left out, so it does not count, and neither do payments put in some other way. Load the files once more with this command.
 
 A payment that was still scheduled in the files, for a day before the start, shows that the files are older than somebody said. Then nobody is charged there either. So make the export on the start date or later, load it with all payments, and pass the real day. Give the day of the download, never the day of the load.
 
@@ -353,7 +355,7 @@ node --experimental-strip-types scripts/gymdesk-history.ts --dir $OUT/files --ex
 
 Compare the counts of the first command with GymDesk before the second one. Delete `/private/tmp/gymdesk-load` when everything is loaded: it holds names and payments.
 
-That folder has Waunakee, East Madison, Verona, and DeForest. The two Go Ninja schools have no history files yet. Download theirs before GymDesk is closed; they can be loaded on another day. Until then Transactions says their history has not been loaded yet.
+That folder has Waunakee, East Madison, Verona, and DeForest. The two Go Ninja schools have no history files yet. Download theirs before GymDesk is closed; they can be loaded on another day. Do not give Go Ninja Waunakee or Go Ninja Verona a billing start date before their payments are loaded: without them nobody there can be charged, and nobody can see what a family already paid. Until then Transactions says their history has not been loaded yet.
 
 The first command only says what is in the files. The second writes numbered SQL files, each under 700 KB and each one transaction. Run them in order in the SQL editor. A `rows` file only stores what the export says. A `finish` file matches, adds, and attaches, and stops with nothing changed when an earlier file was not run or a later export is already in. Running any of them again changes nothing. No file has to be cut into pieces: paste each one whole. The last file, `check`, only reads. It answers about a thousand rows and the parts to read by eye come last, so set the editor's row limit to no limit and download the answer. Look for any "1 not covered" line and any line of part 2 that does not say yes, then read parts 3 to 5. `--compare` does the same on the test copy and undoes it, and `--commit` keeps it there. Both need `CRM_TEST_DATABASE_URL` and `--expect-host`.
 

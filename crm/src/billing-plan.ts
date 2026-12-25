@@ -19,7 +19,7 @@ import { gymdeskLoadedSql } from './gymdesk-loaded.ts';
 import { inclusiveDays, LONG_CYCLES } from './hold-proration.ts';
 import { classifyPaymentMethod } from './import-job.ts';
 import { chosenDefault, linkDefaultSql, pickPaymentWithFallback, type Queryable } from './payment-link.ts';
-import { importedCentsSql, importedCoversSql, importedInLedgerSql, splitCents, TUITION_KINDS } from './payments-ledger.ts';
+import { countedSalesSql, importedCentsSql, importedCoversSql, importedInLedgerSql, PART_COUNTED, splitCents, TUITION_KINDS } from './payments-ledger.ts';
 import { loadMerchantFee, savedMethodLabel } from './pos-method.ts';
 import { netTuitionCents } from './shadow-billing.ts';
 import { loadLots, unuse, usedCents, useLots, type CreditBill, type CreditUse, type TuitionLot } from './tuition-credits.ts';
@@ -258,8 +258,11 @@ export type SettledPart = {
   backCents?: number;
 };
 
-/** An ordinary tuition sale that pays part of a bill, and how much of it is still here. */
-export type CountedSale = { ref: string; cents: number };
+/**
+ * An ordinary tuition sale that pays part of a bill, and how much of it counts there. `whole` is
+ * all that is left of a sale nothing else has used. The rest of one that paid an older month is not.
+ */
+export type CountedSale = { ref: string; cents: number; whole: boolean };
 
 /** A payment that may be for this bill. cents is what no other bill has used. */
 export type OpenPayment = SettledPart & { on: string };
@@ -347,6 +350,8 @@ type ScheduleRow = {
   otherBilled: string[];
   /** Bill dates of this schedule that are paid or closed. */
   closedOn: string[];
+  /** The last bill date a card was charged for or a person answered for. An older payment is not asked about again. */
+  answeredOn: string | null;
 };
 
 export type OtherPlan = { scheduleId: string; planName: string };
@@ -404,7 +409,9 @@ const SCHEDULE_SQL = `
          (select array_agg(i.bill_date::text) from imported_billing_schedules o join recurring_billing_items i on i.schedule_id = o.id
            where ${replacesSql('s', 'o')} and (i.live_claim or i.status in ('charged', 'settled', 'waived')) and i.bill_date > $1::date - 120) as other_billed,
          (select array_agg(i.bill_date::text) from recurring_billing_items i
-           where (i.schedule_id = s.id or i.membership_id = s.membership_id) and i.status in ('charged', 'settled', 'waived') and i.bill_date > $1::date - 800) as closed_on
+           where (i.schedule_id = s.id or i.membership_id = s.membership_id) and i.status in ('charged', 'settled', 'waived') and i.bill_date > $1::date - 800) as closed_on,
+         (select max(i.bill_date)::text from recurring_billing_items i
+           where (i.schedule_id = s.id or i.membership_id = s.membership_id) and (i.status = 'waived' or i.attempted_at is not null or i.resolved_by is not null)) as answered_on
     from imported_billing_schedules s
     left join memberships ms on ms.id = s.membership_id
     left join lateral (
@@ -459,6 +466,7 @@ function scheduleRow(row: Record<string, unknown>): ScheduleRow {
     replaces: row.replaces === true,
     otherBilled: Array.isArray(row.other_billed) ? row.other_billed.map(String) : [],
     closedOn: Array.isArray(row.closed_on) ? row.closed_on.map(String) : [],
+    answeredOn: asDay(row.answered_on),
   };
 }
 
@@ -611,7 +619,7 @@ async function loadPayments(db: Queryable, input: { families: string[]; gymdeskI
       left: used.has(`gymdesk:${row.ref}`) ? 0 : cents, membershipId: null, memberId: null, prices: pricesOf(row.prices),
     };
   });
-  const ledger = (await db.query(
+  const ledger: Array<Record<string, any>> = (await db.query(
     `select q.*,
             (select jsonb_agg(jsonb_build_object('id', s.id, 'cents', s.amount_cents))
                from imported_billing_schedules s join memberships ms on ms.id = s.membership_id
@@ -620,7 +628,11 @@ async function loadPayments(db: Queryable, input: { families: string[]; gymdeskI
                          when q.member_id is not null then exists (select 1 from membership_members mm where mm.membership_id = ms.id and mm.member_id = q.member_id)
                          else true end) as prices
        from (
-         select p.payment_ref::text as ref, max(p.location_id) as location_id, p.family_id, min(p.paid_on)::text as on_day, max(p.period_on)::text as period_on,
+         select p.payment_ref::text as ref, ${countedSalesSql('p.payment_ref')} as counted,
+                exists (select 1 from recurring_billing_items i left join recurring_billing_runs r on r.id = i.run_id
+                         where i.membership_id::text = max(p.membership_id::text) and i.bill_date = max(p.period_on)
+                           and greatest(i.created_at, i.resolved_at, r.started_at) > min(p.recorded_at)) as saved,
+                max(p.location_id) as location_id, p.family_id, min(p.paid_on)::text as on_day, max(p.period_on)::text as period_on,
                 (max(p.member_id::text))::uuid as member_id,
                 max(p.membership_id::text) as tied_to, sum(p.amount_cents)::int as paid_cents,
                 coalesce((select -sum(r.amount_cents) from manual_payments r
@@ -636,11 +648,14 @@ async function loadPayments(db: Queryable, input: { families: string[]; gymdeskI
           where p.entry_type = 'payment' and p.status = 'paid' and p.kind = any($3::text[]) and p.source is distinct from 'recurring'
             and p.family_id = any($4::uuid[]) and p.paid_on <= $2::date
             -- Somebody who paid many months at once paid some of them long before their day.
-            and (p.paid_on >= $1::date - 190 or p.period_on >= $1::date - 45)
+            and (p.paid_on >= $1::date - 190 or p.period_on >= $1::date - 45
+                 or p.payment_ref in (select (a.detail->>'ref')::uuid from audit_log a where a.entity_type = 'payment' and a.action = '${PART_COUNTED}'
+                                        and a.entity_id in (select t.payment_ref from manual_payments t where t.family_id = any($4::uuid[]) and t.period_on >= $1::date - 45)))
           group by p.payment_ref, p.family_id) q
       order by q.on_day, q.ref`,
     [input.from, input.on, TUITION_KINDS, input.families],
-  )).rows.map((row): Payment => {
+  )).rows;
+  const payments = ledger.map((row): Payment => {
     const cents = Math.max(0, int(row.cents));
     return {
       source: 'ledger', ref: String(row.ref), familyId: text(row.family_id), locationId: String(row.location_id), gymdeskMemberId: null,
@@ -653,7 +668,59 @@ async function loadPayments(db: Queryable, input: { families: string[]; gymdeskI
       ...(row.period_on && row.tied_to ? { tiedTo: String(row.tied_to) } : {}),
     };
   });
-  return { gymdesk, ledger };
+  // Once the month is closed, the bill itself says which payments paid it.
+  const counted = ledger.flatMap(row => (row.saved || !row.counted ? [] : (row.counted as CountedSale[]).map(sale => ({ by: String(row.ref), ref: sale.ref, cents: int(sale.cents) }))));
+  return { gymdesk, ledger: withCounted(payments, counted, used) };
+}
+
+/** What the school got for a payment, whatever it was used for: what is kept, and what staff gave back of it as a favor. Nothing when staff gave back all of it. */
+function countsFor(payment: Payment): { cents: number; givenBack: boolean } {
+  let kept = 0;
+  let favor = 0;
+  for (const { type, cents } of inOrder(payment.money!.moves)) {
+    kept += type === 'payment' ? cents : -cents;
+    if (type === 'refund' || type === 'void') favor = kept > 0 ? favor + cents : 0;
+  }
+  const last = inOrder(payment.money!.moves).pop();
+  return { cents: Math.max(0, kept) + favor, givenBack: kept <= 0 && (last?.type === 'refund' || last?.type === 'void') };
+}
+
+const inOrder = <T extends { type: string; at: number }>(moves: T[]): T[] => [...moves].sort((a, b) => a.at - b.at || Number(b.type === 'payment') - Number(a.type === 'payment'));
+
+/**
+ * When the register took the rest of a month, it saved which ordinary sales had paid the first
+ * part, and how much of each. That much is set aside here as a payment for that month, so it is
+ * not counted for another one. What has gone of it since, whenever and however it went, is missing
+ * from that month again. A sale loses the newest month it paid first, as in billing-items.ts.
+ */
+function withCounted(payments: Payment[], counted: Array<{ by: string; ref: string; cents: number }>, used: Map<string, number>): Payment[] {
+  const parts: Payment[] = [];
+  const replaced = new Set<Payment>();
+  const free = new Map(payments.map(payment => [payment, Math.max(0, countsFor(payment).cents - (used.get(`ledger:${payment.ref}`) || 0))]));
+  const byRef = new Map(payments.map(payment => [payment.ref, payment]));
+  const oldestFirst = counted.map(row => ({ ...row, rest: byRef.get(row.by), sale: byRef.get(row.ref) }))
+    .sort((a, b) => String(a.rest?.periodOn).localeCompare(String(b.rest?.periodOn)));
+  for (const { cents, rest, sale } of oldestFirst) {
+    if (!sale || !rest?.tiedTo) continue;
+    const have = Math.min(cents, free.get(sale)!);
+    free.set(sale, free.get(sale)! - have);
+    const here = Math.min(have, sale.left);
+    sale.left -= here;
+    const gone = cents - have;
+    const byBank = countsFor(sale).givenBack ? Math.min(gone, sale.money!.backCents) : gone;
+    // It was counted when the rest was taken, so what is gone is missing from then on at the earliest.
+    const at = paidAt(rest);
+    const wentAt = Math.max(at, ...sale.money!.moves.map(move => move.at));
+    const moves = [{ type: 'payment', cents, at }];
+    if (byBank) moves.push({ type: 'return', cents: byBank, at: wentAt });
+    if (gone > byBank) moves.push({ type: 'refund', cents: gone - byBank, at: wentAt });
+    parts.push({
+      ...sale, periodOn: rest.periodOn, tiedTo: rest.tiedTo, membershipId: rest.membershipId, cents: here, left: here,
+      money: { paidCents: cents, backCents: byBank, disputed: sale.money!.disputed && byBank > 0, moves },
+    });
+    if (sale.tiedTo) replaced.add(sale);
+  }
+  return [...payments.filter(payment => !replaced.has(payment)), ...parts];
 }
 
 /**
@@ -934,8 +1001,9 @@ export async function planBillingRun(db: Queryable, input: {
       : { ...current, locationId: item.locationId, merchantId: merchantAccountId(item.locationId, null) };
     // Looking ahead to a day inside a hold does not put an older bill on hold today.
     const now = input.since || on;
+    // One only the desk takes is never tried by itself, so a hold after its day does not stop the desk either.
     const stop = notBillable(row, item.dueOn, on, holds.get(row.membershipId || ''))
-      || (holds.get(row.membershipId || '')?.some(hold => hold.startOn <= now && (!hold.endOn || hold.endOn >= now)) ? { reason: 'on_hold' as const } : null);
+      || (!deskTakes(schools, row, item.dueOn) && holds.get(row.membershipId || '')?.some(hold => hold.startOn <= now && (!hold.endOn || hold.endOn >= now)) ? { reason: 'on_hold' as const } : null);
     const line = lineFor(row, item.dueOn, {
       kind: 'retry', itemId: item.id, attempt: item.attempts + 1, retryOn: item.retryOn,
       tuitionCents: item.amountCents, totalCents: item.amountCents, creditCents: item.creditCents,
@@ -1013,10 +1081,7 @@ export async function planBillingRun(db: Queryable, input: {
     }
   }
 
-  for (const { row, line } of drafts) {
-    const school = schools.get(row.merchantId);
-    line.deskOnly = row.source === 'crm' && (!school?.startOn || !school.gate.liveEnabled || line.dueOn < school.startOn);
-  }
+  for (const { row, line } of drafts) line.deskOnly = deskTakes(schools, row, line.dueOn);
 
   // 2. Credits, then payments that already came in. Each cent is used once. A payment for the
   // whole price leaves the credit alone, so what it did not need goes to the bills still open.
@@ -1118,6 +1183,12 @@ export async function planBillingRun(db: Queryable, input: {
     else room.set(line.merchantLocationId, left - line.totalCents);
   }
   return { on, config, schools, lines };
+}
+
+/** Made in the CRM and not charged by it on that date, so GymDesk does not know of it and only the desk can take it. */
+function deskTakes(schools: Map<string, SchoolBilling>, row: ScheduleRow, dueOn: string): boolean {
+  const school = schools.get(row.merchantId);
+  return row.source === 'crm' && (!school?.startOn || !school.gate.liveEnabled || dueOn < school.startOn);
 }
 
 const beforeStart = (schools: Map<string, SchoolBilling>, { row, line }: Draft): boolean => {
@@ -1276,19 +1347,24 @@ function matchLedger(drafts: Draft[], payments: { gymdesk: Payment[]; ledger: Pa
     }
     cover(family.filter(draft => draft.open), here.filter(forFamily), payments.gymdesk, held, lots);
 
+    const oldest = new Map<string, Draft>();
+    for (const draft of [...family].sort((a, b) => b.line.dueOn.localeCompare(a.line.dueOn))) if (draft.open && owedOn(draft) > 0) oldest.set(draft.row.id, draft);
     for (const draft of family) {
       if (!draft.open || !(owedOn(draft) > 0)) continue;
       const timely = (payment: Payment) => payment.left > 0 && isFor(payment, draft, payments.gymdesk) !== 'no';
+      const nobodyAsked = (payment: Payment, bill: Draft) => oldest.get(bill.row.id) === bill && payment.left * 10 >= owedOn(bill) && isOpenQuestion(payment, bill, payments.ledger);
       // One check for everybody, rung up under one child.
       const shared = here.filter(payment => !forFamily(payment) && !isNamed(payment, draft.row) && coversMore(payment)
         && payment.left * 10 >= owedOn(draft) && timely(payment));
       // Rung up at a school where nobody it could be for is billed.
       const elsewhere = paid.filter(payment => !here.includes(payment) && !payment.prices.length && (forFamily(payment) || isNamed(payment, draft.row))
-        && near(payment.left, owedOn(draft)) && timely(payment));
+        && ((near(payment.left, owedOn(draft)) && timely(payment)) || nobodyAsked(payment, draft)));
       if (!held.has(draft) && !draft.part && (shared.length || elsewhere.length)) held.set(draft, shared.length ? 'paid_ahead' : 'other_school_payment');
+      const mine = here.filter(payment => payment.left > 0 && (forFamily(payment) || isNamed(payment, draft.row)) && !draft.part?.kept.includes(payment));
+      // A hold or a new day can put the bill far behind a payment that was made for it.
+      if (!held.has(draft) && draft.part?.why !== 'payment_disputed' && mine.some(payment => nobodyAsked(payment, draft))) held.set(draft, 'paid_ahead');
       if (!held.has(draft)) continue;
-      const own = here.filter(payment => payment.left > 0 && (forFamily(payment) || isNamed(payment, draft.row))
-        && (held.get(draft) === 'paid_ahead' || timely(payment)));
+      const own = mine.filter(payment => held.get(draft) === 'paid_ahead' || timely(payment));
       draft.line.openPayments = [...own, ...shared, ...elsewhere].map(openPayment);
     }
   }
@@ -1302,7 +1378,7 @@ function keepPart(draft: Draft, part: Part, held: Map<Draft, PlanReason>, lots: 
   // A payment that may be for the rest is looked at first.
   if (!held.has(draft)) held.set(draft, part.why);
   line.deskPaidCents = part.kept.reduce((sum, payment) => sum + payment.left, 0);
-  line.countedSales = part.kept.filter(payment => !payment.tiedTo && payment.left === payment.cents).map(payment => ({ ref: payment.ref, cents: payment.left }));
+  line.countedSales = part.kept.filter(payment => !payment.tiedTo).map(payment => ({ ref: payment.ref, cents: payment.left, whole: payment.left === payment.cents }));
   // An older bill keeps its amount, and has the payments beside it.
   if (item) line.openPayments = [...part.kept.map(openPayment), ...line.openPayments];
   else {
@@ -1335,12 +1411,7 @@ function takeTied(drafts: Draft[], payments: { gymdesk: Payment[]; ledger: Payme
     const price = line.tuitionCents + (item ? 0 : line.creditCents);
     const owed = item ? Math.max(0, price - have) : tiedOwed(mine, price);
     if (kept.length && owed === 0) {
-      // An ordinary sale that paid an older bill as well is never tied to this one. It is what was missing when the register took the rest.
-      const first = Math.min(...mine.map(paidAt));
-      const rest = have >= price ? [] : payments.ledger.filter(payment => !payment.tiedTo && payment.familyId === row.familyId && payment.left > 0 && payment.left < payment.cents
-        && paidAt(payment) < first && (forFamily(payment) || isNamed(payment, row)) && isFor(payment, draft, payments.gymdesk) === 'yes');
-      const exact = rest.reduce((sum, payment) => sum + payment.left, 0) === price - have;
-      spend([draft], exact ? [...kept, ...rest] : kept, lots, true);
+      spend([draft], kept, lots, true);
       continue;
     }
     const back = mine.filter(payment => payment.money!.backCents > 0);
@@ -1367,8 +1438,7 @@ const worth = (payment: Payment): number => (payment.money && payment.left > 0 &
  * the price can go down after the payment.
  */
 function tiedOwed(payments: Payment[], price: number): number | null {
-  const moves = payments.flatMap(payment => payment.money!.moves.map(move => ({ ...move, payment })))
-    .sort((a, b) => a.at - b.at || Number(b.type === 'payment') - Number(a.type === 'payment'));
+  const moves = inOrder(payments.flatMap(payment => payment.money!.moves.map(move => ({ ...move, payment }))));
   const state = new Map(payments.map(payment => [payment, { paid: 0, back: 0, left: 0 }]));
   let owed: number | null = null;
   for (const { type, cents, payment } of moves) {
@@ -1468,6 +1538,18 @@ function cover(bills: Draft[], pool: Payment[], gymdesk: Payment[], held: Map<Dr
   }
   const reason = have > 0 ? 'partial_payment' : unclear;
   if (reason) for (const draft of bills) if (owedOn(draft) > 0 && !draft.part) held.set(draft, reason);
+}
+
+/**
+ * An ordinary payment that paid nothing yet, and that nobody was asked about. Whatever the desk took
+ * from the profile, a card was charged for, or a person answered since, somebody saw this one first.
+ * For a membership from GymDesk only what came in after the last bill closed here can be told.
+ */
+function isOpenQuestion(payment: Payment, { row, line }: Draft, ledger: Payment[]): boolean {
+  if (payment.tiedTo || payment.periodOn || (row.answeredOn && payment.on < row.answeredOn)) return false;
+  const closed = row.closedOn.filter(day => day < line.dueOn).sort().pop();
+  if (row.source === 'crm' ? !!row.startedOn && payment.on < addDays(row.startedOn, -21) : !closed || payment.on < closed) return false;
+  return ledger.every(other => other.tiedTo !== row.membershipId || paidAt(other) < paidAt(payment));
 }
 
 /** Is this register payment for this bill? 'maybe' when it could be for the month before, or paid well ahead. */

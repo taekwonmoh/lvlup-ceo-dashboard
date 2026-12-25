@@ -88,6 +88,8 @@ export type GymdeskLoadOptions = {
   plainPrices?: boolean;
   /** The day somebody downloaded these files. Full export only. */
   exportedOn?: string;
+  /** See FullExportOptions. */
+  paymentRowsChecked?: string;
 };
 
 type Db = {
@@ -242,8 +244,10 @@ export async function executeGymdeskLoad(options: GymdeskLoadOptions): Promise<{
       refresh: options.refresh,
       plainPrices: options.plainPrices,
       exportedOn: options.exportedOn,
+      paymentRowsChecked: options.paymentRowsChecked,
     });
   }
+  if (options.paymentRowsChecked) return { code: 1, text: 'payment-rows-checked is only for a full export folder\n' };
   if (options.exportedOn) return { code: 1, text: 'exported-on is only for a full export folder\n' };
   let read: { files: FileText[]; cardLike: number; scrubbedCells: number };
   try {

@@ -151,12 +151,14 @@ async function assertStillCounted(client: Queryable, sales: CountedSale[], nothi
   for (const ref of refs) await lockPayment(client, ref);
   const rows = (await client.query(
     `select r.ref, coalesce(sum(p.amount_cents), 0)::int as cents, max(p.period_on)::text as period_on,
-            exists (select 1 from recurring_billing_items i where i.settled_with @> jsonb_build_array(jsonb_build_object('source', 'ledger', 'ref', r.ref))) as used
+            (select coalesce(sum((x->>'cents')::int), 0)::int from recurring_billing_items i, jsonb_array_elements(i.settled_with) x
+              where i.settled_with @> jsonb_build_array(jsonb_build_object('source', 'ledger', 'ref', r.ref)) and x->>'ref' = r.ref) as used
        from unnest($1::text[]) as r(ref) join manual_payments p on r.ref::uuid in (p.payment_ref, p.refund_of)
       where p.status = 'paid' and p.kind = any($2::text[]) group by r.ref`,
     [refs, TUITION_KINDS],
   )).rows;
-  const same = sales.every(sale => rows.some(row => row.ref === sale.ref && Number(row.cents) === sale.cents && !row.period_on && !row.used));
+  const same = sales.every(sale => rows.some(row => row.ref === sale.ref && !row.period_on
+    && (sale.whole ? Number(row.cents) === sale.cents && !Number(row.used) : Number(row.cents) - Number(row.used) >= sale.cents)));
   if (!same) throw new CrmError(409, 'total_changed', `Another payment for this bill changed. Open the profile again. ${nothing}`);
 }
 

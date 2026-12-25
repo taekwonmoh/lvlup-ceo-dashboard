@@ -32,7 +32,9 @@ export const FILE_GOES_BACK_DAYS = 31;
  * about the days it left out.
  */
 const wholeFilesSql = (school: string, startOn: string) => `(
-  select r.finished_at as loaded_at, r.summary->>'exportedOn' as made_on, true as complete
+  select r.finished_at as loaded_at, r.summary->>'exportedOn' as made_on,
+         -- Every payment row came in, or somebody looked up the ones that did not. An older load did not count them.
+         coalesce((r.summary->>'paymentsSkipped')::int <= coalesce((r.summary->>'paymentRowsChecked')::int, 0), false) as complete
     from import_runs r
    where r.source = 'gymdesk-full-export' and r.status = 'ok' and r.summary->>'school' = ${school}
      and r.summary->>'firstPaymentOn' <= (${startOn} - ${FILE_GOES_BACK_DAYS})::text
@@ -47,8 +49,8 @@ const wholeFilesSql = (school: string, startOn: string) => `(
 
 /**
  * SQL: every GymDesk payment from before `startOn` is known here. It takes one file that goes back
- * a month before the start (wholeFilesSql) and was made on the start date or later. Two things say
- * when it was made:
+ * a month before the start (wholeFilesSql), was loaded without leaving a payment row out, and was
+ * made on the start date or later. Two things say when it was made:
  *
  * 1. It brought a payment GymDesk tried on the start date or later. One from the day before does
  *    not do: more could be taken that afternoon. A row has the moment of the file that wrote it.
@@ -59,8 +61,9 @@ const wholeFilesSql = (school: string, startOn: string) => `(
  */
 export const gymdeskLoadedSql = (school: string, startOn: string, on: string) => `(exists (
   select 1 from ${wholeFilesSql(school, startOn)} f
-   where exists (select 1 from imported_payments tp where tp.location_id = ${school} and tp.imported_at = f.loaded_at
+   where f.complete
+     and (exists (select 1 from imported_payments tp where tp.location_id = ${school} and tp.imported_at = f.loaded_at
                     and tp.paid_on between ${startOn} and ${on} and ${gymdeskTriedSql('tp')})
-      or (f.complete and f.made_on between (${startOn})::text and (${on})::text
+      or (f.made_on between (${startOn})::text and (${on})::text
           and not exists (select 1 from imported_payments wp where wp.location_id = ${school} and lower(wp.status) in ('scheduled', 'upcoming')
-                            and wp.paid_on < ${startOn} and wp.paid_on > coalesce(${newestTriedSql(school, on)}, '-infinity'::date)))))`;
+                            and wp.paid_on < ${startOn} and wp.paid_on > coalesce(${newestTriedSql(school, on)}, '-infinity'::date))))))`;

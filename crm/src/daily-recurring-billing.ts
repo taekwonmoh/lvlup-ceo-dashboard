@@ -274,8 +274,10 @@ export async function settleLine(ctx: RunContext, line: PlanLine, first?: (clien
 export async function stillPaid(client: Sql, line: PlanLine): Promise<void> {
   for (const part of line.settledWith.filter(row => row.source === 'ledger').sort((a, b) => a.ref.localeCompare(b.ref))) {
     await lockPayment(client, part.ref);
+    // Part of it given back on purpose still counts, as long as some of it is here.
     const { left } = (await client.query(
-      `select (select coalesce(sum(p.amount_cents), 0) from manual_payments p where (p.payment_ref = $1::uuid or p.refund_of = $1::uuid) and p.status = 'paid' and p.kind = any($2::text[]))
+      `select (select case when coalesce(sum(p.amount_cents), 0) <= 0 then 0 else sum(p.amount_cents) filter (where p.entry_type not in ('refund', 'void')) end
+                 from manual_payments p where (p.payment_ref = $1::uuid or p.refund_of = $1::uuid) and p.status = 'paid' and p.kind = any($2::text[]))
             - (select coalesce(sum((x->>'cents')::int), 0) from recurring_billing_items i, jsonb_array_elements(i.settled_with) x
                 where i.settled_with @> jsonb_build_array(jsonb_build_object('source', 'ledger', 'ref', $1::text)) and x->>'source' = 'ledger' and x->>'ref' = $1::text) as left`,
       [part.ref, TUITION_KINDS],

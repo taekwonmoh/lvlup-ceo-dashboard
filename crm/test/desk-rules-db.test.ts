@@ -14,8 +14,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { settleDeskBills } from '../src/desk-settle.ts';
-import { at, bankTakes, byCard, cash, code, credit, deskMonths, hold, items, membership, next, offered, paid, refOf, refund, sale, shown, takeOffered } from './desk-months.ts';
-import { allowRefunds, FAMILY, pool } from './money-desk.ts';
+import { transferMembership } from '../src/membership-lifecycle.ts';
+import { ask, at, bankTakes, byCard, cash, charged, code, credit, deskMonths, hold, items, lists, membership, next, offered, owner, ownerActor, paid, refOf, refund, run, sale, schedule, shown, takeOffered, turnOn } from './desk-months.ts';
+import { allowRefunds, FAMILY, gateway, MEMBER, pool } from './money-desk.ts';
 
 deskMonths('crm_desk_rules_test');
 
@@ -226,5 +227,269 @@ test('a brother or sister has a month taken back: the other one\'s ordinary part
     assert.equal(await offered(), '2026-12-19 15000');
   } finally {
     for (const sql of [`delete from recurring_billing_items where membership_id = $1`, `delete from imported_billing_schedules where membership_id = $1`, `delete from membership_members where membership_id = $1`, `delete from memberships where id = $1`]) await pool.query(sql, [second]);
+  }
+});
+
+// ---------------------------------------------------------------- a hold that is running now
+
+for (const mode of ['keep_day_prorate', 'shift']) {
+  for (const back of ['bounced', 'refunded', 'bounced in part'] as const) {
+    for (const how of ['cash', 'card'] as const) {
+      test(`a month from before a hold ${back} while the student is on hold (${mode}): the desk takes it by ${how}`, async () => {
+        await allowRefunds();
+        await cash('2026-11-19');
+        await close();
+        at('2026-12-01');
+        await hold('2026-12-02', '2027-01-10', mode);
+        at('2026-12-03');
+        const owed = back === 'bounced in part' ? 6000 : 15000;
+        if (back === 'refunded') assert.equal((await refund(await refOf('2026-11-19'), 15000)).status, 201);
+        else await bankTakes(await refOf('2026-11-19'), owed, 'return', '2026-12-03');
+        at('2026-12-04');
+        assert.equal(await offered(), `2026-11-19 ${owed}`);
+        assert.equal((await next()).deskOpen.why, null);
+        assert.equal((await (how === 'cash' ? cash : byCard)('2026-11-19', owed)).status < 300, true);
+        await close();
+        assert.deepEqual([(await items()).map(row => row.slice(0, 2)), await kept()], [[['2026-11-19', 'settled']], 15000]);
+        // The first month after the hold, and never one inside it.
+        assert.equal(await offered(), mode === 'shift' ? '2027-01-28 15000' : '2027-01-19 15000');
+      });
+    }
+  }
+}
+
+test('a month inside a hold is not taken at the desk, given back or not', async () => {
+  await cash('2026-11-19');
+  await hold('2026-12-02', '2027-01-10');
+  at('2026-12-20');
+  assert.equal((await cash('2026-12-19')).status, 409);
+});
+
+// ---------------------------------------------------------------- one ordinary sale that paid an older month too
+
+for (const [sold, first] of [[20000, 5000], [17000, 2000]]) {
+  for (const back of ['refunded', 'returned', 'returned in part'] as const) {
+    for (const when of ['before the month is closed', 'after it'] as const) {
+      for (const how of ['cash', 'card'] as const) {
+        test(`one ordinary sale of ${sold / 100} paid an older month and part of the next, the rest was taken by ${how}, and it is ${back} ${when}: every cent that went is asked for`, async () => {
+          await allowRefunds();
+          at('2026-12-12');
+          const big = await plainSale(sold);
+          assert.equal(await offered(), `2026-12-19 ${15000 - first}`);
+          assert.equal((await (how === 'cash' ? cash : byCard)('2026-12-19', 15000 - first)).status < 300, true);
+          await close();
+          if (when === 'after it') { at('2026-12-19'); await close(); }
+          const went = back === 'returned in part' ? 1000 : sold;
+          if (back === 'refunded') assert.equal((await refund(big, sold)).status, 201);
+          else await bankTakes(big, went, 'return', '2026-12-12');
+          at('2026-12-19');
+          for (let round = 0; round < 2; round += 1) {
+            const before = await offered();
+            await close();
+            assert.equal(await offered(), before);
+            await takeOffered();
+            if ((await kept()) === 30000) break;
+          }
+          await close();
+          assert.deepEqual([await kept(), await offered()], [30000, '2027-01-19 15000']);
+        });
+      }
+    }
+  }
+}
+
+test('the rest is given back and taken again, and then the bank takes the ordinary first part: that much is asked for', async () => {
+  await allowRefunds();
+  const first = await plainSale(5000);
+  assert.equal(await takeOffered(), '2026-11-19 10000');
+  assert.equal((await refund((await paid()).find(row => row.cents === 10000)!.ref, 10000)).status, 201);
+  assert.equal(await takeOffered(), '2026-11-19 10000');
+  await bankTakes(first, 5000, 'return', '2026-11-19');
+  assert.equal(await offered(), '2026-11-19 5000');
+  await close();
+  assert.equal(await takeOffered(), '2026-11-19 5000');
+  assert.deepEqual([await kept(), await offered()], [15000, '2026-12-19 15000']);
+});
+
+test('a long hold puts the month more than half a year behind the ordinary sale that paid its first part, and the bank takes that sale back: every cent is asked for', async () => {
+  at('2026-12-12');
+  const big = await plainSale(20000);
+  assert.equal(await takeOffered(), '2026-12-19 10000');
+  await close();
+  await hold('2026-12-15', '2027-07-31', 'shift');
+  assert.deepEqual(await shown(), ['2027-08-05', 'paid', '2027-09-05 15000']);
+  at('2027-08-02');
+  await bankTakes(big, 20000, 'return', '2027-08-02');
+  assert.equal(await takeOffered(), '2026-11-19 15000');
+  assert.equal(await takeOffered(), '2027-08-05 5000');
+  at('2027-08-15');
+  await close();
+  assert.deepEqual([await offered(), await kept()], ['2027-09-05 15000', 30000]);
+});
+
+test('part of such a sale is given back on purpose: nothing more is asked for', async () => {
+  await allowRefunds();
+  at('2026-12-12');
+  const big = await plainSale(20000);
+  assert.equal(await takeOffered(), '2026-12-19 10000');
+  assert.equal((await refund(big, 3000)).status, 201);
+  assert.equal(await offered(), '2027-01-19 15000');
+  at('2026-12-19');
+  await close();
+  assert.deepEqual([await offered(), (await items()).map(row => row.slice(0, 2))], ['2027-01-19 15000', [['2026-11-19', 'settled'], ['2026-12-19', 'settled']]]);
+});
+
+test('part of a month paid ahead is given back on purpose: the month still closes on its day', async () => {
+  await allowRefunds();
+  at('2026-11-10');
+  await cash('2026-11-19');
+  assert.equal((await refund(await refOf('2026-11-19'), 4000)).status, 201);
+  at('2026-11-19');
+  await close();
+  assert.deepEqual([(await items()).map(row => row.slice(0, 2)), await offered()], [[['2026-11-19', 'settled']], '2026-12-19 15000']);
+});
+
+// ---------------------------------------------------------------- the first part goes back while a card is being charged
+
+for (const back of ['refunded', 'returned'] as const) {
+  test(`a card has no answer, the ordinary first part is ${back}, and the answer is that the card was charged: the first part is asked for again`, async () => {
+    await allowRefunds();
+    const part = await plainSale(5000);
+    gateway.answer = 'drop';
+    assert.equal(code(await byCard('2026-11-19', 10000)), 'charge_unconfirmed');
+    gateway.answer = 'approve';
+    // Old enough for a person to answer.
+    await pool.query(`update billing_gateway_claims set created_at = '2026-11-12T18:00:00Z', updated_at = '2026-11-12T18:00:00Z'`);
+    if (back === 'refunded') assert.equal((await refund(part, 5000)).status, 201);
+    else await bankTakes(part, 5000, 'return', '2026-11-19');
+    const claim = (await pool.query(`select idempotency_key as key from billing_gateway_claims where kind = 'charge'`)).rows[0].key;
+    const answered = await ask(owner, `/v1/billing/charges-to-check/${claim}`, { outcome: 'charged', transactionId: '61000000001' });
+    assert.equal(answered.status, 200, JSON.stringify(answered.body));
+    for (let round = 0; round < 2; round += 1) {
+      assert.deepEqual([await offered(), (await next()).deskOpen.paidCents], ['2026-11-19 5000', 10000]);
+      await close();
+    }
+    assert.equal(await takeOffered(), '2026-11-19 5000');
+    assert.deepEqual([await kept(), await offered()], [15000, '2026-12-19 15000']);
+  });
+}
+
+// ---------------------------------------------------------------- an ordinary payment made early, and then the day moves
+
+const looks = async () => ((await next()).deskOpen || (await next()).deskAhead).look.map((row: any) => [row.on, row.cents]);
+
+for (const cents of [15000, 5000]) {
+  for (const what of ['a hold that keeps the day', 'a hold that moves it', 'a moved payment day'] as const) {
+    test(`${cents / 100} rung up as an ordinary sale before ${what}: staff are told before they take the next month`, async () => {
+      await cash('2026-11-19');
+      at('2026-12-12');
+      await plainSale(cents);
+      if (what === 'a moved payment day') {
+        const res = await ask(owner, `/v1/admin/billing/schedules/${schedule}/decide`, { action: 'move_to', dueOn: '2026-12-19', on: '2027-01-05' });
+        assert.equal(res.status, 200, JSON.stringify(res.body));
+      } else await hold('2026-12-15', '2026-12-31', what === 'a hold that keeps the day' ? 'keep_day_prorate' : 'shift');
+      const day = what === 'a hold that keeps the day' ? '2027-01-19' : '2027-01-05';
+      for (const on of ['2026-12-20', '2027-01-05', day]) {
+        at(on);
+        assert.deepEqual([await offered(), await looks()], [`${day} 15000`, [['2026-12-12', cents]]], on);
+        await close();
+      }
+      // They looked. They are not asked about the same payment again the month after.
+      assert.equal(code(await cash(day)), 'look_first');
+      assert.equal((await cash(day, 15000, { due: { scheduleId: schedule, dueOn: day, looked: true } })).status, 201);
+      await close();
+      assert.deepEqual(await looks(), []);
+    });
+  }
+}
+
+test('the first month is paid early by an ordinary sale, and a hold follows: staff are told', async () => {
+  at('2026-11-12');
+  await plainSale(15000);
+  await hold('2026-11-15', '2026-11-30');
+  at('2026-12-19');
+  assert.deepEqual([await offered(), await looks()], ['2026-12-19 15000', [['2026-11-12', 15000]]]);
+});
+
+test('part of a month is rung up as an ordinary sale, and the student moves to another school: staff there are told', async () => {
+  // What the move changes, put back after it for the other tests.
+  const was = (await pool.query(`select ms.plan_id, ms.location_id, m.location_id as home from memberships ms, members m where ms.id = $1 and m.id = $2`, [membership, MEMBER])).rows[0];
+  const plan = (await pool.query(`insert into plans (location_id, name, program, amount_cents, interval, public_sale) values ('verona', 'Standard', 'taekwondo', 15000, 'monthly', true) returning id::text as id`)).rows[0].id;
+  await cash('2026-11-19');
+  at('2026-12-15');
+  await plainSale(5000);
+  assert.equal(await offered(), '2026-12-19 10000');
+  try {
+    const moved: any = await transferMembership(pool as any, { MEMBERSHIP_LIFECYCLE_ENABLED: '1' } as any, { actor: ownerActor, membershipId: membership, toPlanId: plan, toLocationId: 'verona' } as any);
+    assert.equal(moved.status, 200, JSON.stringify(moved.body));
+    assert.deepEqual([await offered(), await looks()], ['2026-12-19 15000', [['2026-12-15', 5000]]]);
+  } finally {
+    await pool.query('update memberships set plan_id = $2, location_id = $3 where id = $1', [membership, was.plan_id, was.location_id]);
+    await pool.query('update members set location_id = $2 where id = $1', [MEMBER, was.home]);
+  }
+});
+
+test('two months paid ahead bounce and one ordinary sale pays both: the second one is not asked for without a word', async () => {
+  await cash('2026-11-19');
+  await cash('2026-12-19');
+  await cash('2027-01-19');
+  at('2026-12-19');
+  await close();
+  await bankTakes(await refOf('2026-12-19'), 15000, 'return', '2026-12-19');
+  await bankTakes(await refOf('2027-01-19'), 15000, 'return', '2026-12-19');
+  await plainSale(30000);
+  await close();
+  assert.deepEqual([await offered(), await looks()], ['2027-01-19 15000', [['2026-12-19', 15000]]]);
+});
+
+test('recurring billing is on, and an early ordinary payment is unused after a hold: no card is charged, staff decide', async () => {
+  await cash('2026-11-19');
+  at('2026-12-12');
+  await plainSale(15000);
+  await hold('2026-12-15', '2026-12-31');
+  await turnOn('2026-12-20');
+  at('2027-01-19');
+  await run();
+  assert.deepEqual([charged, (await lists()).attention.map(row => row.slice(0, 2))], [[], [['2027-01-19', 'paid_ahead']]]);
+});
+
+for (const back of ['refunded', 'returned'] as const) {
+  test(`the ordinary first part is ${back} at the very moment a card is charged for the rest: what is missing is asked for`, async () => {
+    await allowRefunds();
+    const part = await plainSale(5000);
+    // The money goes back after the desk checked it and before Authorize.net answers.
+    const pretend = globalThis.fetch;
+    let went = 0;
+    globalThis.fetch = (async (url: any, init: any) => {
+      if (String(init?.body).includes('createTransactionRequest') && !went) {
+        went += 1;
+        if (back === 'refunded') assert.equal((await refund(part, 5000)).status, 201);
+        else await bankTakes(part, 5000, 'return', '2026-11-19');
+      }
+      return pretend(url, init);
+    }) as typeof fetch;
+    try { assert.equal((await byCard('2026-11-19', 10000)).status, 200); } finally { globalThis.fetch = pretend; }
+    assert.deepEqual([went, await kept()], [1, 10000]);
+    for (let round = 0; round < 2; round += 1) {
+      assert.equal(await offered(), '2026-11-19 5000');
+      await close();
+    }
+    assert.equal(await takeOffered(), '2026-11-19 5000');
+    assert.deepEqual([await kept(), await offered()], [15000, '2026-12-19 15000']);
+  });
+}
+
+test('a card for the rest and a refund of the first part start together: whichever is first, the month is owed what is not here', async () => {
+  await allowRefunds();
+  for (let round = 0; round < 8; round += 1) {
+    const day = (await offered()).split(' ')[0];
+    at(day);
+    const part = await plainSale(5000);
+    await Promise.all([byCard(day, 10000), new Promise(done => { setTimeout(done, round * 3); }).then(() => refund(part, 5000))]);
+    const owed = 15000 - (await kept() - round * 15000);
+    assert.equal(await offered(), `${day} ${owed}`, `round ${round}`);
+    await close();
+    assert.equal(await takeOffered(), `${day} ${owed}`);
+    await close();
   }
 });

@@ -17,7 +17,7 @@ const SECRET = 'local-secret';
 
 /** The load that brought every GymDesk payment saved at this moment: a whole file, back to `from`. */
 export const gymdeskFile = (pool: { query: (sql: string, args: unknown[]) => Promise<unknown> }, school: string, loadedAt: string, from = '2024-01-01') => pool.query(
-  `insert into import_runs (source, status, summary, finished_at) values ('gymdesk-full-export', 'ok', $1, $2::timestamptz)`, [JSON.stringify({ school, firstPaymentOn: from }), loadedAt]);
+  `insert into import_runs (source, status, summary, finished_at) values ('gymdesk-full-export', 'ok', $1, $2::timestamptz)`, [JSON.stringify({ school, paymentsSkipped: 0, firstPaymentOn: from }), loadedAt]);
 
 export const ENV: Record<string, string> = {
   BILLING_CHARGES_ENABLED: '1', AUTHORIZENET_MODE: 'live', AUTHORIZENET_LIVE: '1',

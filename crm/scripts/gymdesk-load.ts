@@ -20,6 +20,10 @@
  * billing start. The CRM charges nobody there until files made on the start date or later are
  * loaded, and a small school with no payment that week can only be cleared this way.
  *
+ * `--payment-rows-checked N` says somebody looked up every payment row that could not be loaded.
+ * N is the number in the report. Without it a load that left payment rows out proves nothing about
+ * that school's payments, and the CRM charges nobody there because of it.
+ *
  * Each of the six schools drafts on its own Authorize.net account
  * (`MERCHANT_ROUTES`). Go Ninja Waunakee is `goninja_waunakee`. Go Ninja Verona
  * is `goninja_verona`. The load stores that account id; it does not charge.
@@ -39,7 +43,7 @@ function unknownArg(argv: string[]): boolean {
   const known = new Set([
     '--dir', '--manifest', '--tier', '--expect-host', '--commit', '--school', '--layout',
     '--overrides', '--rates-final', '--rates-live', '--crosswalk', '--reject-file', '--expect-counts',
-    '--recurring', '--rank-map', '--dry-run', '--refresh', '--plain-prices', '--exported-on',
+    '--recurring', '--rank-map', '--dry-run', '--refresh', '--plain-prices', '--exported-on', '--payment-rows-checked',
   ]);
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
@@ -86,6 +90,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     refresh: argv.includes('--refresh'),
     plainPrices: argv.includes('--plain-prices'),
     exportedOn: arg(argv, '--exported-on'),
+    paymentRowsChecked: arg(argv, '--payment-rows-checked'),
     layout: layout === 'full-export' || layout === 'flat' ? layout : undefined,
     school: arg(argv, '--school'),
     overridesPath: arg(argv, '--overrides'),

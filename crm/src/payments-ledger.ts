@@ -173,14 +173,30 @@ function cents(value: unknown): number {
   return n;
 }
 
+/** In audit_log: the ordinary sale and how much of it a register payment counted when it took the rest of a month. */
+export const PART_COUNTED = 'payment_part_counted';
+
+/** SQL: the sales a payment counted, as saveCountedSql wrote them down. */
+export const countedSalesSql = (paymentRef: string) =>
+  `(select jsonb_agg(jsonb_build_object('ref', a.detail->>'ref', 'cents', (a.detail->>'cents')::int) order by a.id) from audit_log a
+     where a.entity_type = 'payment' and a.entity_id = ${paymentRef} and a.action = '${PART_COUNTED}')`;
+
 /**
- * SQL: ordinary tuition sales that paid part of a bill belong to that bill from the moment the
- * register takes the rest. A refund, a return, or a hold later then finds them like any payment
- * taken for it, and they are never counted for another month.
+ * SQL, as two statements for one WITH: ordinary tuition sales that paid part of a bill belong to that
+ * bill from the moment the register takes the rest. How much of each was counted is written down
+ * with the payment that took the rest, so when it goes back later, or went back while a card
+ * had no answer yet, that much is owed again. One that is still whole also gets the month, so a
+ * refund, a return, or a hold finds it like any payment taken for it. `sales` is CountedSale[].
  */
-export const tieSalesSql = (refs: string, membershipId: string, periodOn: string, kinds: string) =>
-  `update manual_payments p set membership_id = ${membershipId}::uuid, period_on = ${periodOn}::date
-    where (p.payment_ref = any(${refs}::uuid[]) or p.refund_of = any(${refs}::uuid[])) and p.period_on is null and p.kind = any(${kinds}::text[])`;
+export const saveCountedSql = (at: { sales: string; paymentRef: string; membershipId: string; periodOn: string; kinds: string; actor: string; locationId: string; when?: string }) =>
+  `counted as (insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail)
+     select ${at.actor}, '${PART_COUNTED}', 'payment', ${at.paymentRef}::uuid, ${at.locationId}, jsonb_build_object('ref', x->>'ref', 'cents', (x->>'cents')::int, 'dueOn', ${at.periodOn}::date)
+       from jsonb_array_elements(${at.sales}::jsonb) x where ${at.when || 'true'}),
+   tied as (update manual_payments p set membership_id = ${at.membershipId}::uuid, period_on = ${at.periodOn}::date
+      from jsonb_array_elements(${at.sales}::jsonb) x
+     where ${at.when || 'true'} and x->>'whole' = 'true' and (x->>'ref')::uuid in (p.payment_ref, p.refund_of) and p.period_on is null and p.kind = any(${at.kinds}::text[])
+       and (select sum(k.amount_cents) from manual_payments k where (x->>'ref')::uuid in (k.payment_ref, k.refund_of) and k.status = 'paid' and k.kind = any(${at.kinds}::text[])) = (x->>'cents')::int
+       and not exists (select 1 from recurring_billing_items i where i.settled_with @> jsonb_build_array(jsonb_build_object('source', 'ledger', 'ref', x->>'ref'))))`;
 
 const PAID_SELECT = `select payment_ref from manual_payments
   where entry_type = 'payment' and (claim_key = $1 or ($2::text is not null and gateway_trans_id = $2)) limit 1`;
@@ -205,7 +221,7 @@ export async function recordGatewayPayment(db: Queryable, payment: GatewayPaymen
     const member = payment.memberId && isUuid(payment.memberId) ? payment.memberId : null;
     const family = payment.familyId && isUuid(payment.familyId) ? payment.familyId : null;
     const last4 = /^\d{4}$/.test(String(payment.last4 ?? '')) ? payment.last4 : null;
-    const counted = payment.membershipId && payment.periodOn ? (payment.due?.countedSales || []).map(sale => sale.ref) : [];
+    const counted = payment.membershipId && payment.periodOn ? payment.due?.countedSales || [] : [];
     // One statement, so either every line is saved or none is.
     const saved = await db.query(
       `with saved as (insert into manual_payments
@@ -222,7 +238,7 @@ export async function recordGatewayPayment(db: Queryable, payment: GatewayPaymen
         where not exists (select 1 from manual_payments p
                            where p.entry_type = 'payment' and $14::text is not null and p.gateway_trans_id = $14)
        on conflict do nothing
-       returning payment_ref)${counted.length ? `, tied as (${tieSalesSql('$23', '$5', '$7', '$24')} and exists (select 1 from saved))` : ''}
+       returning payment_ref)${counted.length ? `, ${saveCountedSql({ sales: '$23', paymentRef: '$1', membershipId: '$5', periodOn: '$7', kinds: '$24', actor: '$12', locationId: '$2', when: 'exists (select 1 from saved)' })}` : ''}
        select payment_ref from saved`,
       [
         crypto.randomUUID(), payment.locationId, member, family,
@@ -232,7 +248,7 @@ export async function recordGatewayPayment(db: Queryable, payment: GatewayPaymen
         text(payment.note, 300), payment.source, String(payment.recordedBy || '').slice(0, 120),
         payment.claimKey, transactionId, text(payment.invoiceNumber, 40), text(payment.merchantLocationId, 60),
         text(payment.customerProfileId, 40), text(payment.paymentProfileId, 40), text(payment.brand, 40), last4,
-        payment.needsDetails === true, JSON.stringify(lines), ...(counted.length ? [counted, TUITION_KINDS] : []),
+        payment.needsDetails === true, JSON.stringify(lines), ...(counted.length ? [JSON.stringify(counted), TUITION_KINDS] : []),
       ],
     );
     if (saved.rowCount) return { recorded: true, inserted: true, paymentRef: String(saved.rows[0].payment_ref) };

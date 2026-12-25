@@ -47,14 +47,15 @@ async function exportFiles(rows: Row[], rates: Array<[string, string, string]> =
 type Payment = [day: string, status?: string];
 
 /** The dry run and then the real load, as a person types it. */
-async function load(rows: Row[], options: { rates?: Array<[string, string, string]>; exportedOn?: string; plainPrices?: boolean; payments?: Payment[] } = {}) {
+async function load(rows: Row[], options: { rates?: Array<[string, string, string]>; exportedOn?: string; plainPrices?: boolean; payments?: Payment[]; badRows?: string[]; checked?: string } = {}) {
   const ratesFinalPath = await exportFiles(rows, options.rates);
   await writeFile(join(dir, 'payments-all.csv'), ['Scheduled,Charge Date,Member ID,Name,Description,Invoice #,Status,Type,Payment Class,Amount,Tax,Processing Fee,Total,Refunded,Transaction ID',
-    ...(options.payments || []).map(([day, status = 'Approved'], n) => `${us(day)},${status === 'Scheduled' ? '' : us(day)},${OTHER.id},Kid${OTHER.id} Sample,Standard,${day.replaceAll('-', '')}${n},${status},Payment Card,Recurring,100.00,0,0,100.00,0,${status === 'Scheduled' ? '' : `t${day}`}`)].join('\n') + '\n');
+    ...(options.payments || []).map(([day, status = 'Approved'], n) => `${us(day)},${status === 'Scheduled' ? '' : us(day)},${OTHER.id},Kid${OTHER.id} Sample,Standard,${day.replaceAll('-', '')}${n},${status},Payment Card,Recurring,100.00,0,0,100.00,0,${status === 'Scheduled' ? '' : `t${day}`}`),
+    ...(options.badRows || [])].join('\n') + '\n');
   const manifestPath = join(dir, 'manifest.json');
   const run = (commit: boolean, loadConfirm = '') => executeGymdeskLoad({
     dir, manifestPath, tier: 'full', commit, expectHost: '127.0.0.1', layout: 'full-export', school: 'waunakee', loadConfirm, ratesFinalPath,
-    exportedOn: options.exportedOn, plainPrices: options.plainPrices,
+    exportedOn: options.exportedOn, plainPrices: options.plainPrices, paymentRowsChecked: options.checked,
     databaseUrl: commit ? `postgres://crm:crm@127.0.0.1:5432/${DB}?application_name=${ALLOWED_PROJECT_REF}` : '',
   });
   const dry = await run(false);
@@ -144,6 +145,35 @@ test('a load counts by its own payments: none, or only the newest days, proves n
   await clean();
   for (let i = 0; i < 2; i += 1) await loaded([OLD], { payments: [[back(60)], [NEW]] });
   assert.equal(await isLoaded(NEW), true);
+});
+
+test('a load that left a payment row out proves nothing, until somebody looked the rows up', async () => {
+  const NEW = chicagoToday();
+  const back = (days: number) => new Date(Date.parse(NEW) - days * 86400000).toISOString().slice(0, 10);
+  const row = (memberId: string, amount: string) => `${us(back(2))},${us(back(2))},${memberId},Kid Sample,Standard,991,Approved,Payment Card,Recurring,${amount},0,0,${amount},0,t991`;
+  const bad: Array<[string, string, string]> = [['no amount', row(OTHER.id, ''), 'missing_amount'], ['no member id', row('', '100.00'), 'missing_id'], ['a student who is not in the files', row('20000777', '100.00'), 'person_not_in_export']];
+  // Both ways of knowing the day the files were made.
+  for (const how of [{ exportedOn: NEW, payments: [[back(60)], [back(9)]] as Payment[] }, { payments: [[back(60)], [NEW]] as Payment[] }]) {
+    for (const [name, line] of bad) {
+      await clean();
+      const text = await loaded([OLD], { ...how, badRows: [line] });
+      assert.match(text, /^paymentsSkipped 1: tuition cannot start here/m, name);
+      assert.equal(await isLoaded(NEW), false, name);
+    }
+    await clean();
+    const wrong = await load([OLD], { ...how, badRows: bad.map(([, line]) => line), checked: '2' });
+    assert.deepEqual([wrong.code, wrong.text], [1, 'payment-rows-checked is the number of payment rows somebody looked up. This export has 3 that cannot be loaded\n']);
+    await loaded([OLD], { ...how, badRows: bad.map(([, line]) => line), checked: '3' });
+    assert.equal(await isLoaded(NEW), true);
+    // One from before the rows were counted.
+    await w.pool.query(`update import_runs set summary = summary - 'paymentsSkipped'`);
+    assert.equal(await isLoaded(NEW), false);
+  }
+  // Which rows, for the person who looks them up.
+  const rejectPath = join(dir, 'reject.csv');
+  await executeGymdeskLoad({ dir, manifestPath: join(dir, 'manifest.json'), tier: 'full', commit: false, expectHost: '', databaseUrl: '', layout: 'full-export', school: 'waunakee', rejectPath });
+  const listed = (await readFile(rejectPath, 'utf8')).split('\n').filter(line => line.startsWith('waunakee,payments,'));
+  assert.deepEqual(listed, ['waunakee,payments,,0,person_not_in_export,20000777', 'waunakee,payments,payments,4,missing_amount,', 'waunakee,payments,payments,5,missing_id,']);
 });
 
 // ---------------------------------------------------------------- prepaid families, first bill in 2028
