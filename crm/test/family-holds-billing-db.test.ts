@@ -792,6 +792,36 @@ test('a skip or a one-time price staff gave a payment goes along when the mornin
   assert.deepEqual((await world.rows(`select due_on::text as on from scheduled_payment_overrides`)).map(row => row.on), ['2027-03-17', '2027-03-17', '2027-03-17']);
 });
 
+test('a bill the desk already took is not asked for again when a hold, or staff, moves it to another day', async () => {
+  // Made here, and the school does not bill yet, so the desk takes the first payments by hand.
+  await world.startOn('waunakee', '2027-03-01');
+  const made = async () => {
+    const kid = await world.kid({ dueOn: '2027-02-15' });
+    await world.pool.query(`update imported_billing_schedules set source = 'crm', crm_date_owned = true where id = $1`, [kid.schedule]);
+    await world.deskPaid(kid.family, '2027-02-01', 10000, { memberId: kid.member, membershipId: kid.membership, periodOn: '2027-02-15' });
+    return kid;
+  };
+  const [held, takenBack, moved] = [await made(), await made(), await made()];
+  // The card for this one was sent and nobody knows yet if it went through.
+  await world.pool.query(`insert into billing_gateway_claims (idempotency_key, kind, location_id, amount_cents, invoice_number, status, detail) values ('desk-open-1', 'charge', 'waunakee', 10000, 'pos1', 'pending', $1::jsonb)`,
+    [JSON.stringify({ periodOn: '2027-02-15', due: { key: `bill:${held.schedule}:2027-02-15`, periodOn: '2027-02-15' } })]);
+  world.at('2027-02-02');
+  for (const kid of [held, takenBack]) assert.equal((await place(kid, '2027-02-10', { returnOn: '2027-03-12' })).status, 201);
+  const month = async (kid: Kid) => (await world.one(`select period_on::text as on from manual_payments where membership_id = $1`, [kid.membership])).on;
+  assert.deepEqual([await world.nextBill(held), await month(held)], ['2027-03-17', '2027-03-17']);
+  assert.deepEqual((await world.one(`select detail from billing_gateway_claims where idempotency_key = 'desk-open-1'`)).detail,
+    { periodOn: '2027-03-17', due: { key: `bill:${held.schedule}:2027-03-17`, periodOn: '2027-03-17' } });
+  // Taken back before it began: the bill and the payment are both back on the old day.
+  const hold = (await world.one(`select id::text as id from family_holds where member_id = $1`, [takenBack.member])).id;
+  assert.equal((await ask(takenBack, `${hold}/withdraw`, {})).status, 200);
+  assert.deepEqual([await world.nextBill(takenBack), await month(takenBack)], ['2027-02-15', '2027-02-15']);
+  await withTx(world.pool as any, client => moveBillingDay(client as any, { scheduleId: moved.schedule, to: '2027-03-20' }));
+  await world.through('2027-03-01', '2027-04-21');
+  assert.deepEqual(charged(held), ['2027-04-17 10000'], 'March 17 is the payment the desk took');
+  assert.deepEqual(charged(takenBack), ['2027-03-15 10000', '2027-04-15 10000']);
+  assert.deepEqual(charged(moved), ['2027-04-20 10000']);
+});
+
 test('right after placing it the page says that was the one hold for the year, and leaves the address to the card', async () => {
   // Next year's first day is more than 12 months away, so there is nothing to plan yet.
   const kid = await world.at('2026-12-24').kid({ dueOn: '2027-02-05', name: 'Ana' });

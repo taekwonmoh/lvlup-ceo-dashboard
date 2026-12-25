@@ -320,8 +320,8 @@ export async function saveOutsideMoneyBack(client: Sql, paid: PaidPayment, back:
   // The month is owed again. A void or refund was somebody's choice, so that bill stays closed.
   if (saved && (back.type === 'return' || back.type === 'chargeback')) {
     const why = back.type === 'chargeback' ? 'payment_disputed' : 'payment_returned';
-    if (paid.transactionId) await reopenReturnedBill(client, paid.transactionId, why);
     const tuition = lines.filter(line => TUITION_KINDS.includes(line.kind)).reduce((sum, line) => sum + line.amountCents, 0);
+    if (paid.transactionId) await reopenReturnedBill(client, paid.transactionId, why, tuition);
     await reopenSettledBills(client, { paymentRef: paid.paymentRef, kinds: TUITION_KINDS, backCents: tuition, why });
   }
   return saved ? cents : 0;

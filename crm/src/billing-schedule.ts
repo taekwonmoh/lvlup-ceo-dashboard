@@ -38,12 +38,57 @@ export async function setBillDate(client: Sql, input: {
 }
 
 /**
+ * A price or a skip for one payment belongs to that payment, so it goes where the payment goes.
+ * The new day replaces a one-time day. Refuses when the new day already has a change of its own.
+ */
+async function moveOneTimeChange(client: Sql, input: { scheduleId: string; from: string; to: string }): Promise<void> {
+  const open = `membership_id = (select membership_id from imported_billing_schedules where id = $1) and undone_at is null`;
+  const found = (await client.query(
+    `select id, due_on::text as due_on, skip, new_amount_cents from scheduled_payment_overrides
+      where ${open} and due_on in ($2::date, $3::date) for update`, [input.scheduleId, input.from, input.to],
+  )).rows;
+  const mine = found.find(row => row.due_on === input.from);
+  if (!mine) return;
+  if (!mine.skip && mine.new_amount_cents == null) {
+    await client.query(`update scheduled_payment_overrides set undone_at = now(), undone_by = 'moved' where id = $1`, [mine.id]);
+    return;
+  }
+  if (found.length > 1) {
+    throw new CrmError(409, 'one_time_change', 'Both this payment and one already on that day have a one-time price or skip. Undo one of them first. Nothing was changed.');
+  }
+  await client.query(`update scheduled_payment_overrides set due_on = $2::date, new_due_on = null where id = $1`, [mine.id, input.to]);
+}
+
+/**
+ * The desk may have taken this bill already, before its day. The payment is kept by the bill's day, so it
+ * goes along, or the family would be asked for the same month twice. A card charge with no answer yet, too.
+ */
+async function moveDeskPayment(client: Sql, input: { scheduleId: string; from: string; to: string }): Promise<void> {
+  await client.query(
+    `/* hold-billing */ update manual_payments p set period_on = $3::date from imported_billing_schedules s
+      where s.id = $1 and p.membership_id = s.membership_id and p.period_on = $2::date and p.source is distinct from 'recurring'`,
+    [input.scheduleId, input.from, input.to],
+  );
+  await client.query(
+    `/* hold-billing */ update billing_gateway_claims
+        set detail = jsonb_set(jsonb_set(jsonb_set(detail, '{periodOn}', to_jsonb($3::text)), '{due,periodOn}', to_jsonb($3::text)), '{due,key}', to_jsonb($2::text))
+      where kind = 'charge' and detail->'due'->>'key' = $1`,
+    [`bill:${input.scheduleId}:${input.from}`, `bill:${input.scheduleId}:${input.to}`, input.to],
+  );
+}
+
+/**
  * Move a member's billing to another day for good: this bill, and every one after it counted
  * from there. Returns the bill date after that one.
  */
 export async function moveBillingDay(client: Sql, input: { scheduleId: string; to: string }): Promise<string | null> {
   const was = (await client.query(`select coalesce(crm_next_bill_on, gymdesk_next_bill_on)::text as due_on from imported_billing_schedules where id = $1 for update`, [input.scheduleId])).rows[0];
-  if (was?.due_on && was.due_on !== input.to) await moveChosenCredit(client, { scheduleId: input.scheduleId, from: String(was.due_on), to: input.to });
+  if (was?.due_on && was.due_on !== input.to) {
+    const move = { scheduleId: input.scheduleId, from: String(was.due_on), to: input.to };
+    await moveChosenCredit(client, move);
+    await moveOneTimeChange(client, move);
+    await moveDeskPayment(client, move);
+  }
   await setBillDate(client, input);
   // A person picked a day after the hold. The hold does not move the bill again from there.
   await client.query(
@@ -77,10 +122,13 @@ export async function markHoldMove(client: Sql, membershipId: string, from: stri
 
 /**
  * A hold moved the next payment to another day. A credit chosen for that payment goes along, and
- * so does a skip or a one-time price staff gave it. A day that has its own change keeps that one.
+ * so does a skip or a one-time price staff gave it, and money the desk already took for it. A day
+ * that has its own change keeps that one: unlike moveOneTimeChange this never refuses, because
+ * the morning run cannot stop to ask.
  */
 export async function moveWithHold(client: Sql, input: { scheduleId: string; membershipId: string; from: string; to: string }): Promise<void> {
   await moveChosenCredit(client, input);
+  await moveDeskPayment(client, input);
   await client.query(
     `/* hold-billing */ update scheduled_payment_overrides o set due_on = $3::date
       where o.membership_id = $1 and o.due_on = $2::date and o.undone_at is null

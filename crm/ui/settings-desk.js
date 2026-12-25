@@ -283,7 +283,7 @@
     } else if (page === 'messages') {
       after = '<h3>Who messages come from</h3><dl class="set-facts"><dt>Email</dt><dd>' + ctx.esc(section.emailFrom || 'Not set') + '</dd><dt>Replies go to</dt><dd>' + ctx.esc(section.replyTo || 'Not set') + '</dd><dt>Texts</dt><dd>' +
         (connected(status, 'text') ? 'Your school’s text number' : 'Not connected') + '</dd></dl>' +
-        '<p class="set-help">These come from the email and text accounts and are not edited here. <a href="#messages-system">See the automatic emails</a></p>';
+        '<p class="set-help">These come from the email and text accounts and are not edited here.</p>';
     }
     var opts = { form: page, locked: section.ownerOnly, notes: notesFor(section) };
     var rows = FIELDS[page].map(function (field) {

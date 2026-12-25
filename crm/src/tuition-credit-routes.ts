@@ -87,6 +87,8 @@ export type CreditPayment = {
   totalCents: number;
   /** Tried before and declined, or waiting for a person. */
   waiting: boolean;
+  /** False while GymDesk or the desk still takes it. The amounts above are then not what the family pays. */
+  chargedHere: boolean;
 };
 
 function paymentOf(line: PlanLine, student: Student): CreditPayment {
@@ -96,8 +98,12 @@ function paymentOf(line: PlanLine, student: Student): CreditPayment {
     mine: student.schedules.some(row => row.mine && row.id === line.scheduleId),
     priceCents: line.priceCents, oncePriceCents: line.kind === 'due' && before !== line.priceCents ? before : null,
     creditCents: line.creditCents, feeCents: line.feeCents, totalCents: line.totalCents, waiting: line.kind === 'retry',
+    chargedHere: !takenElsewhere(line),
   };
 }
+
+/** The school has no start date, billing is off there, or this bill is from before the start. Like whoCollects in billing-price.ts. */
+const takenElsewhere = (line: PlanLine) => line.reason === 'before_start' || line.blockedBy === 'no_start_date' || line.blockedBy === 'school_billing_off';
 
 const owed = (line: PlanLine) => !NOT_OWED.has(line.reason || '');
 
@@ -132,7 +138,7 @@ function choicesFor(student: Student, payments: CreditPayment[], actor: Actor): 
     return kids.size > 1 ? [{ appliesTo: 'family', locationId, scheduleId: null, dueOn: null, names, mostCents: MOST_CENTS }] : [];
   });
   return [
-    ...payments.filter(row => row.mine && row.totalCents > 0).map((row): CreditChoice => ({
+    ...payments.filter(row => row.mine && row.chargedHere && row.totalCents > 0).map((row): CreditChoice => ({
       appliesTo: 'payment', locationId: row.locationId, scheduleId: row.scheduleId, dueOn: row.dueOn, names: [], mostCents: Math.min(MOST_CENTS, row.totalCents - row.feeCents),
     })),
     ...schools.map((locationId): CreditChoice => ({ appliesTo: 'student', locationId, scheduleId: null, dueOn: null, names: [student.firstName], mostCents: MOST_CENTS })),
@@ -184,7 +190,7 @@ async function loadCredits(db: Queryable, student: Student, actor: Actor, today:
  * those. GymDesk collects them, or the desk does when the membership was made here.
  */
 function notHere(lines: PlanLine[], student: Student, actor: Actor) {
-  const early = lines.filter(line => (line.blockedBy === 'no_start_date' || line.reason === 'before_start') && canSeeLocation(actor, line.locationId));
+  const early = lines.filter(line => takenElsewhere(line) && canSeeLocation(actor, line.locationId));
   const schools = (madeHere: boolean) => [...new Set(early.filter(line => isMadeHere(student, line) === madeHere).map(line => line.locationId))];
   return { gymdeskCollects: schools(false), deskCollects: schools(true) };
 }
@@ -255,11 +261,10 @@ async function creditEffect(db: Queryable, actor: Actor, student: Student, body:
     && (appliesTo !== 'payment' || (row.scheduleId === scheduleId && row.dueOn === dueOn)));
   if (!choice) {
     const line = before.find(row => row.scheduleId === scheduleId && row.dueOn === dueOn);
-    if (appliesTo === 'payment' && line?.reason === 'before_start' && isMadeHere(student, line)) {
-      throw new CrmError(409, 'desk_collects', 'The desk takes that payment by hand, so a credit cannot go on it. Choose a later payment. Nothing was changed.');
-    }
-    if (appliesTo === 'payment' && line?.reason === 'before_start') {
-      throw new CrmError(409, 'gymdesk_collects', 'GymDesk still collects that payment. Give the credit there, or choose a later payment. Nothing was changed.');
+    if (appliesTo === 'payment' && line && takenElsewhere(line)) {
+      throw isMadeHere(student, line)
+        ? new CrmError(409, 'desk_collects', 'The desk takes that payment by hand, so a credit cannot go on it. Choose the next payments, until it is used up. Nothing was changed.')
+        : new CrmError(409, 'gymdesk_collects', 'GymDesk still collects that payment. Lower it there, or choose the next payments, until it is used up. Nothing was changed.');
     }
     throw new CrmError(409, 'not_there', appliesTo === 'payment' ? 'That payment cannot take a credit any more. Load the profile again. Nothing was changed.' : 'Choose what the credit is for.');
   }
@@ -275,7 +280,7 @@ async function creditEffect(db: Queryable, actor: Actor, student: Student, body:
   const was = new Map(before.map(line => [`${line.kind}:${line.scheduleId}:${line.dueOn}`, line.creditCents]));
   const lowered = (await planAhead(db, student, today, lot))
     .map(line => ({ line, addedCents: line.creditCents - (was.get(`${line.kind}:${line.scheduleId}:${line.dueOn}`) ?? 0) }))
-    .filter(row => owed(row.line) && row.addedCents > 0).sort((a, b) => a.line.dueOn.localeCompare(b.line.dueOn))
+    .filter(row => owed(row.line) && !takenElsewhere(row.line) && row.addedCents > 0).sort((a, b) => a.line.dueOn.localeCompare(b.line.dueOn))
     .map(row => ({ ...paymentOf(row.line, student), addedCents: row.addedCents }));
   const usedCents = lowered.reduce((sum, row) => sum + row.addedCents, 0);
   return { lot, effect: { appliesTo, locationId, amountCents, lowered, laterCents: Math.max(0, amountCents - usedCents) } };

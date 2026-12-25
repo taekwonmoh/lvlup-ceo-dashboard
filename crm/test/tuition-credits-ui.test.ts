@@ -127,7 +127,23 @@ test('a login without billing access sees no credits; a failed read says so', as
 test('GymDesk still collects there: the form says to lower it in GymDesk', async () => {
   const page = await open({ [CREDITS]: view({ gymdeskCollects: ['waunakee'] }) });
   page.click('uc-add', { 'data-member': MEMBER });
-  assert.match(page.text(), /GymDesk still collects some payments at Waunakee\. A credit added here does not change those/);
+  assert.match(page.text(), /GymDesk still collects some payments at Waunakee\. A credit added here does not change those\. GymDesk still takes the full price\./);
+});
+
+test('a payment GymDesk takes never shows a lower charge, or that nothing will be charged', async () => {
+  const collected = { payments: [pay('2027-01-05', { creditCents: 23900, totalCents: 0, chargedHere: false })], leftCents: 26000, gymdeskCollects: ['waunakee'] };
+  const page = await due({ gymdeskCollects: true }, collected);
+  assert.doesNotMatch(page.text(), /charged \$|Nothing will be charged/);
+  assert.match(page.text(), /GymDesk collects this payment for now and takes the full price\. The \$260\.00 credit waits for the first payment charged here\. To give it sooner, lower the payment in GymDesk and cancel the credit here\./);
+  assert.match((await due({ gymdeskCollects: true }, { gymdeskCollects: ['waunakee'] })).text(), /GymDesk collects this payment for now\./);
+  // Adding one: the review does not promise a lower payment either.
+  const adding = await open({ [CREDITS]: view({ ...collected, choices: view().choices.slice(2) }), ['POST ' + CREDITS]: { added: false, lowered: [], laterCents: 16000 } });
+  adding.click('uc-add', { 'data-member': MEMBER });
+  Object.assign(adding.fields, { 'uc-amount': '160', 'uc-reason': 'Cleans', 'uc-choice': '0' });
+  adding.click('uc-next');
+  await adding.settle();
+  assert.match(adding.text(), /Add a \$160\.00 credit\?.*\$160\.00 waits on the account for the first payment charged here\./);
+  assert.doesNotMatch(adding.text(), /Will be charged|Nothing will be charged/);
 });
 
 test('the billing run shows the price, the credit, and payments covered whole', async () => {

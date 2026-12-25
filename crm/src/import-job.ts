@@ -1899,6 +1899,14 @@ function toIntOrNull(value: unknown): number | null {
   return Number.isFinite(n) ? Math.round(n) : null;
 }
 
+/** Prices that came from a file next to the export, not from GymDesk. See RateSource in rate-overlay.ts. */
+const RATE_FILE_SOURCES = new Set<unknown>(['override', 'option_c_final', 'option_c_live']);
+
+/** A load without the rate files would put last year's price back on these students. Nothing of it is saved. */
+const ratePricesLost = (students: number) => new Error(
+  `refused, ${students} student${students === 1 ? ' has a price' : 's have prices'} from a rate file that this load does not have. Load again with the rate files, or with --plain-prices to use the prices in GymDesk`,
+);
+
 /**
  * Load the authoritative recurring billing schedules for the members
  * importStaging kept. Call it after importStaging, in the same transaction.
@@ -1921,6 +1929,8 @@ export async function importBillingSchedules(client: Db, input: {
   completeFor?: string[];
   /** Members with a line that could not be read. Theirs is never stopped. */
   unreadMemberIds?: string[];
+  /** Somebody chose to go back to GymDesk's own prices. Without it, a load that would drop prices set by a rate file is refused. */
+  plainPricesOk?: boolean;
 }): Promise<BillingSchedulesSummary> {
   await client.query(`select crm_private.set_actor('import', '', '')`);
   const cutover = input.cutoverOn || CUTOVER_ON;
@@ -1935,6 +1945,7 @@ export async function importBillingSchedules(client: Db, input: {
   let skipped = 0;
   const weekdaysFor = draftWeekdayLoader(client);
   const kept: string[] = [];
+  const lostRates: string[] = [];
 
   // Resolve a GymDesk member id to the membership importStaging created. A miss
   // means the member was not imported (inactive, unknown location, out of scope)
@@ -2197,6 +2208,9 @@ export async function importBillingSchedules(client: Db, input: {
 
     if (reconciliation === 'conflict') conflicts += 1;
     if (scheduleId) kept.push(scheduleId);
+    if (s.rateSource === 'gymdesk' && RATE_FILE_SOURCES.has(prev?.rate_source) && !prev?.crm_amount_owned && next.schedule_status === 'active' && prev?.plan_name === next.plan_name) {
+      lostRates.push(memberId);
+    }
     if (!prev?.crm_amount_owned && (s.subscriptionId || s.rateSource || s.rate2027Cents != null)) {
       await client.query(
         `update imported_billing_schedules
@@ -2225,6 +2239,8 @@ export async function importBillingSchedules(client: Db, input: {
       membershipId: membership.id,
     });
   }
+
+  if (lostRates.length && !input.plainPricesOk) throw ratePricesLost(new Set(lostRates).size);
 
   for (const school of paySchools) await fillAutopayFromSavedProfiles(client, school);
   if (kept.length) {
@@ -2292,7 +2308,7 @@ async function findSchedule(client: Db, membership: ResolvedMembership, memberId
   const found = await client.query(
     `select s.id::text as id, s.amount_cents, s.billing_cadence, s.discount_bps, s.payment_method_type, s.schedule_status,
             s.merchant_location_id, s.gymdesk_next_bill_on, s.paid_through_on, s.crm_next_bill_on,
-            s.reconciliation, s.conflict_fields, s.membership_id, s.plan_name, s.crm_date_owned, s.crm_amount_owned,
+            s.reconciliation, s.conflict_fields, s.membership_id, s.plan_name, s.crm_date_owned, s.crm_amount_owned, s.rate_source,
             s.membership_amount_cents, s.membership_cadence, s.membership_next_bill_on
        from imported_billing_schedules s left join memberships ms on ms.id = s.membership_id
       where s.location_id = $1 and s.gymdesk_member_id = $2 and s.source = 'gymdesk'

@@ -29,12 +29,14 @@ import { priceCharge, type PayMethod } from './billing-rules.ts';
 import { findCardPayload } from './card-guard.ts';
 import { assertSchoolNotPaused } from './charge-ledger.ts';
 import { chicagoToday } from './dates.ts';
+import { deskEventPayments } from './desk-due.ts';
+import type { Queryable } from './payment-link.ts';
 import { applyDiscounts, loadDiscounts, normalizeCode } from './discounts.ts';
 import { CrmError } from './errors.ts';
 import { validateEventFormData } from './event-custom-fields.ts';
 import { eventBookingEnabled } from './event-links.ts';
 import {
-  holdEventSeats, loadEventOrder, ORDER_REFUNDED, promoUses, readEventOrder, schoolsTakingEventPayments, settleEventOrder,
+  holdEventSeats, loadEventOrder, ORDER_MONEY_BACK, promoUses, readEventOrder, schoolsTakingEventPayments, settleEventOrder,
   type EventOrder, type EventOrderDraft, type OrderAttendee, type OrderQuote,
 } from './event-orders.ts';
 import { lockEventForSignup } from './event-seats.ts';
@@ -474,24 +476,42 @@ export async function readFamilyOrder(pool: SqlPool, actor: Actor, key: string):
 
 export const familyPayConfig = (pool: SqlPool, env: CheckoutEnv, school: string, deps: CheckoutDeps) => payConfig(pool, env, school, deps);
 
-/** What was paid for a spot that is being given up, and what has already come back. */
-export type SpotMoney = { paidCents: number; paymentCents: number; refundedCents: number; leftCents: number; people: number };
+/** What was paid for a spot that is being given up, and what already went back: refunded, returned by the bank, or disputed. */
+export type SpotMoney = {
+  paidCents: number; paymentCents: number; refundedCents: number; returnedCents: number; disputedCents: number;
+  /** What the school still has. */
+  leftCents: number;
+  people: number;
+};
 
-export function spotMoney(paidCents: number, order: { total: unknown; refunded: unknown; seats: unknown }): SpotMoney {
+export function spotMoney(paidCents: number, order: { total: unknown; refunded: unknown; returned: unknown; disputed: unknown; seats: unknown }): SpotMoney {
   const paymentCents = Number(order.total) || paidCents;
-  const refundedCents = paidCents ? Math.min(paymentCents, Number(order.refunded) || 0) : 0;
-  return { paidCents, paymentCents, refundedCents, leftCents: paidCents ? paymentCents - refundedCents : 0, people: Number(order.seats) || 1 };
+  const back = (cents: unknown) => (paidCents ? Math.min(paymentCents, Number(cents) || 0) : 0);
+  const [refundedCents, returnedCents, disputedCents] = [back(order.refunded), back(order.returned), back(order.disputed)];
+  return {
+    paidCents, paymentCents, refundedCents, returnedCents, disputedCents, people: Number(order.seats) || 1,
+    leftCents: paidCents ? Math.max(0, paymentCents - refundedCents - returnedCents - disputedCents) : 0,
+  };
 }
 
-/** A refund is made on the whole payment, so with two students it is never pinned on one of them. */
+/** Money goes back on the whole payment, so with two students it is never pinned on one of them. */
 function moneyStory(spot: SpotMoney): string {
   const shared = spot.people > 1;
   if (!spot.paidCents) return '';
-  if (!spot.leftCents) return `The ${money(spot.paymentCents)} payment${shared ? ` for ${spot.people} people` : ''} was refunded.`;
-  if (!spot.refundedCents) return `${money(spot.paidCents)} was paid and has not been refunded.`;
-  return shared
-    ? `The payment was ${money(spot.paymentCents)} for ${spot.people} people, and ${money(spot.refundedCents)} of it was refunded.`
-    : `${money(spot.paidCents)} was paid and ${money(spot.refundedCents)} of it was refunded.`;
+  const back = ([[spot.refundedCents, 'refunded'], [spot.returnedCents, 'returned by the bank'], [spot.disputedCents, 'taken back in a card dispute']] as const)
+    .filter(([cents]) => cents > 0);
+  if (!back.length) return `${money(spot.paidCents)} was paid and has not been refunded.`;
+  if (!spot.leftCents && back.length === 1) return `The ${money(spot.paymentCents)} payment${shared ? ` for ${spot.people} people` : ''} was ${back[0][1]}.`;
+  const parts = back.map(([cents, how]) => `${money(cents)} of it was ${how}`).join(' and ');
+  return shared ? `The payment was ${money(spot.paymentCents)} for ${spot.people} people, and ${parts}.` : `${money(spot.paidCents)} was paid and ${parts}.`;
+}
+
+/** The note for staff when a paid spot is given up. Null when the school refunded all of it, because then nothing is left to decide. */
+export function givenUpNote(spot: SpotMoney, untouched: string): string | null {
+  const story = spot.refundedCents || spot.returnedCents || spot.disputedCents ? `${moneyStory(spot)} That was before the spot was given up.` : untouched;
+  const dispute = spot.disputedCents ? ' The dispute still has to be answered in Authorize.net.' : '';
+  if (spot.leftCents) return `${story} Decide about the money and tell the family.${dispute}`;
+  return spot.returnedCents || spot.disputedCents ? `${story} There is nothing to refund. Decide if they still owe anything.${dispute}` : null;
 }
 
 /** A family gives a spot back. Money is never moved: the school is told, and so is the family. */
@@ -505,7 +525,7 @@ export async function cancelFamilyRegistration(pool: SqlPool, actor: Actor, memb
       `select name, location_id, coalesce(starts_on, ends_on)::text as day, instructor_id from events where id = $1 for update`, [found.event_id])).rows[0];
     const row = (await client.query(
       `select r.status, r.source, r.member_id, r.order_id, r.payment_status, r.amount_paid_cents, m.location_id as home, btrim(concat_ws(' ', m.first_name, m.last_name)) as name,
-              o.method_label, o.invoice_number, o.total_cents, o.seats, ${ORDER_REFUNDED} as refunded, (select p.payment_ref from manual_payments p where p.claim_key = o.claim_key and p.entry_type = 'payment' limit 1) as payment_ref
+              o.method_label, o.invoice_number, o.total_cents, o.seats, ${ORDER_MONEY_BACK}, (select p.payment_ref from manual_payments p where p.claim_key = o.claim_key and p.entry_type = 'payment' limit 1) as payment_ref
          from event_registrations r join members m on m.id = r.member_id left join event_orders o on o.id = r.order_id
         where r.id = $1 for update of r`, [id])).rows[0];
     if (row.status === 'cancelled') return { status: 200, body: { cancelled: true, already: true, message: 'This sign-up is already canceled.' } };
@@ -513,21 +533,27 @@ export async function cancelFamilyRegistration(pool: SqlPool, actor: Actor, memb
     if (event.day && String(event.day) <= chicagoToday()) throw refuse(409, 'too_late', 'It is too late to cancel this online. Call the school. Nothing was changed.');
     await client.query(`update event_registrations set status = 'cancelled' where id = $1`, [id]);
     if (row.status === 'registered') await client.query(`update events set registered = greatest(coalesce(registered, 0) - 1, 0) where id = $1`, [found.event_id]);
-    const spot = spotMoney(row.order_id && row.payment_status === 'paid' ? Number(row.amount_paid_cents) || 0 : 0, { total: row.total_cents, refunded: row.refunded, seats: row.seats });
+    // Taken at the register from the roster, when it was not paid online.
+    const desk = row.order_id ? undefined : (await deskEventPayments(client as unknown as Queryable, [id])).get(id);
+    const spot = desk ? spotMoney(desk.totalCents, { total: desk.totalCents, refunded: desk.refundedCents, returned: desk.returnedCents, disputed: desk.disputedCents, seats: 1 })
+      : spotMoney(row.order_id && row.payment_status === 'paid' ? Number(row.amount_paid_cents) || 0 : 0, {
+        total: row.total_cents, refunded: row.refunded, returned: row.returned, disputed: row.disputed, seats: row.seats,
+      });
+    const how = String(desk?.methodLabel || row.method_label || '');
+    const paymentRef = desk?.paymentRef || row.payment_ref;
     const { paidCents } = spot;
-    if (spot.leftCents) {
+    const note = givenUpNote(spot, `${money(paidCents)} was paid${how ? ` with ${how}` : ''}. Nothing was refunded.`);
+    if (note) {
       await addPaymentTask(client, {
         key: `event-cancel:${id}`, locationId: String(event.location_id || row.home), memberId: String(row.member_id),
-        paymentRef: row.payment_ref == null ? null : String(row.payment_ref), invoiceNumber: row.invoice_number == null ? null : String(row.invoice_number),
+        paymentRef: paymentRef == null ? null : String(paymentRef), invoiceNumber: desk?.invoiceNumber || (row.invoice_number == null ? null : String(row.invoice_number)),
         title: 'A family canceled a paid event',
-        body: `${row.name} canceled ${event.name}${event.day ? ` on ${event.day}` : ''}. ${spot.refundedCents
-          ? `${moneyStory(spot)} That was before they canceled.`
-          : `${money(paidCents)} was paid${row.method_label ? ` with ${row.method_label}` : ''}. Nothing was refunded.`} Decide about the money and tell the family.`,
+        body: `${row.name} canceled ${event.name}${event.day ? ` on ${event.day}` : ''}. ${note}`,
       });
     }
     await client.query(
       `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail) values ($1, 'event_canceled_by_family', 'event_registration', $2, $3, $4::jsonb)`,
-      [actor.email, id, String(event.location_id || row.home), JSON.stringify({ eventId: found.event_id, paidCents, refundedCents: spot.refundedCents })]);
+      [actor.email, id, String(event.location_id || row.home), JSON.stringify({ eventId: found.event_id, paidCents, refundedCents: spot.refundedCents, returnedCents: spot.returnedCents, disputedCents: spot.disputedCents })]);
     return {
       status: 200,
       body: {

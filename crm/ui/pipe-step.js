@@ -20,7 +20,12 @@
     }
     if (tx === 'cancel' && body.sharedMembershipIds && body.sharedMembershipIds.length) return 'Canceled. A brother or sister is still on the same membership, so it goes on at the same price.';
     if (tx === 'keep') return STEPS[tx].done + (body.nextBillOn && body.status !== 'hold' ? ' Next payment ' + longDay(body.nextBillOn) + '.' : '');
-    if (tx === 'resume' || tx === 'reactivate') return STEPS[tx].done + (body.nextBillOn ? ' Next payment ' + longDay(body.nextBillOn) + '.' : ' No payment is scheduled for them.');
+    if (tx === 'hold') {
+      return STEPS[tx].done + (body.nextBillOn ? ' Next payment ' + longDay(body.nextBillOn) + '.' : '') +
+        (body.gymdeskCharges ? ' Put them on hold in GymDesk too, or it will still charge them.' : '');
+    }
+    if (tx === 'resume' || tx === 'reactivate') return STEPS[tx].done + (body.nextBillOn ? ' Next payment ' + longDay(body.nextBillOn) + '.' : ' No payment is scheduled for them.') +
+      (tx === 'resume' && body.gymdeskCharges ? ' End the hold in GymDesk too, or it may not charge them.' : '');
     return STEPS[tx].done;
   }
 

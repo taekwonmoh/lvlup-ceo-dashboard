@@ -6,9 +6,11 @@ import { after, afterEach, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';
 import { signToken } from '../src/auth.ts';
+import { handleClassSession } from '../src/class-sessions.ts';
 import { chicagoToday } from '../src/dates.ts';
 import { migrate } from '../src/migrate.ts';
 import { statementsFor, type RegistrationDiff, type RegistrationPlan } from '../src/registrations-import.ts';
+import { presetAccess } from '../src/staff-access.ts';
 import { handleWorkerRequest, type CrmWorkerEnv } from '../worker/src/app.ts';
 import { bootstrapDatabase } from './bootstrap.ts';
 
@@ -369,4 +371,19 @@ test('a GymDesk import does not undo what staff changed here', async () => {
   await run(30);
   assert.deepEqual([(await sessionOn(made.id, plus(3))).title, (await sessionOn(made.id, plus(3))).capacity], ['Kids A', 20]);
   assert.equal((await one(`select instructor from class_templates where id = $1`, [made.id])).instructor, 'Casey Coach');
+});
+
+test('a login without the messages switch cannot email or text a class', async () => {
+  const id = String((await sessionOn(await makeClass())).id);
+  await book(id, ANA);
+  const on = { EMAIL_DELIVERY_ENABLED: '1', OUTBOUND_MODE: 'live', RESEND_API_KEY: 'test' } as never;
+  const actor = { role: 'staff', platformRole: 'coach', email: 'coach@example.test', locationIds: ['waunakee'], familyIds: [], memberId: null, canFinance: false } as any;
+  const notify = (messaging: boolean) => handleClassSession({
+    method: 'POST', parts: ['v1', 'schedule', 'sessions', id, 'notify'], actor: { ...actor, access: { ...presetAccess('instructor'), messaging } }, pool: pool as any, env: env(on) as any, search: new URLSearchParams(), body: {},
+  });
+  await api('POST', `/v1/schedule/sessions/${id}/cancel`, { reason: 'Weather' });
+  await assert.rejects(notify(false), (err: any) => err.status === 403);
+  assert.equal(sent.length, 0);
+  assert.equal((await notify(true)).status, 200);
+  assert.equal(sent.length, 1);
 });

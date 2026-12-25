@@ -11,6 +11,7 @@
  *
  * Nothing here charges a card or calls the network.
  */
+import type { DeskDue } from './desk-due.ts';
 import { isGoNinjaAfterschool } from './billing.ts';
 import { chicagoToday } from './dates.ts';
 import type { Queryable } from './payment-link.ts';
@@ -62,6 +63,8 @@ export type GatewayPayment = {
   note?: string | null;
   recordedBy?: string | null;
   needsDetails?: boolean;
+  /** The bill or event spot this pays for, when the register was opened from one. */
+  due?: DeskDue | null;
 };
 
 export type RecordResult = {

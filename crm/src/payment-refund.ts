@@ -24,6 +24,7 @@ import { merchantAccountFor } from './billing.ts';
 import { chargeUnconfirmed } from './billing-collect.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { canceledLines } from './event-orders.ts';
 import { loadPayer } from './family-payer.ts';
 import {
   finishRefund, linesTotal, loadMoneyTaken, loadPaidPayment, lockPayment, saveMoneyBack, splitItemRefund, splitRefund,
@@ -204,7 +205,9 @@ export async function handlePaymentRefund(input: {
       throw new CrmError(409, 'refund_exceeds_original', left
         ? `Only ${dollars(left)} of this payment is left to give back.` : 'This whole payment was already given back.');
     }
-    const lines = input.lineNos ? splitItemRefund(paid.lines, taken.lines, amountCents, input.lineNos) : splitRefund(paid.lines, taken.lines, amountCents);
+    const leftOn = (lineNo: number) => linesTotal(paid.lines.filter(line => line.lineNo === lineNo)) - linesTotal(taken.lines.filter(line => line.lineNo === lineNo));
+    const lineNos = input.lineNos || (paid.source === 'event' && paid.lines.length > 1 ? await canceledLines(client, paid, leftOn, amountCents) : null);
+    const lines = lineNos ? splitItemRefund(paid.lines, taken.lines, amountCents, lineNos) : splitRefund(paid.lines, taken.lines, amountCents);
     return { left, lines };
   };
 

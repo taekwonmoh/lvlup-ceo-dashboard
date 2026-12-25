@@ -35,6 +35,7 @@ import { findCardPayload } from './card-guard.ts';
 import {
   loadEventById,
   basePriceCents,
+  tiersForBuyer,
   spotsLeft,
   isFull,
   type PublicEvent,
@@ -42,7 +43,7 @@ import {
 } from './events-public.ts';
 import { chicagoToday, schoolLabel } from './event-links.ts';
 import { finishOrdersFor, rosterPayments, type PaymentBeingChecked, type SignupPayment } from './event-orders.ts';
-import { spotMoney } from './event-checkout.ts';
+import { givenUpNote, spotMoney } from './event-checkout.ts';
 import { lockEventForStaff, seatsTaken } from './event-seats.ts';
 import { canSeeStatements } from './family-scope.ts';
 import { addPaymentTask } from './payment-tasks.ts';
@@ -236,8 +237,10 @@ export type RosterAttendee = {
   rank_label: string | null;
   home_location_id: string | null;
   registered_at: string | null;
-  /** Paid online. Null for a sign-up staff or a free event made, and for a login that cannot see money. */
+  /** Paid online, or at the register from this roster. Null when nothing was, and for a login that cannot see money. */
   payment?: SignupPayment | null;
+  /** On the roster of a paid event with no payment here. The price is null when there is more than one to pick from. */
+  unpaid?: { amountCents: number | null } | null;
 };
 
 export type RosterView = {
@@ -402,14 +405,32 @@ function seesPayment(actor: Actor, payment: { locationId: string }): boolean {
   return canSeeStatements(actor) && canSeeLocation(actor, payment.locationId);
 }
 
+const keptOf = (payment: SignupPayment) => payment.paymentCents - payment.refundedCents - payment.returnedCents - payment.disputedCents;
+
+/** What the desk takes for one spot. Null when it is free. */
+function spotPrice(event: PublicEvent, buyer: Buyer): { amountCents: number | null } | null {
+  const options = tiersForBuyer(event, buyer);
+  const prices = [...new Set(options.length ? options.map(tier => tier.amountCents) : [basePriceCents(event, buyer)])];
+  if (prices.every(cents => cents <= 0)) return null;
+  return { amountCents: prices.length === 1 ? prices[0] : null };
+}
+
 async function loadRoster(pool: SqlPool, actor: Actor, found: PublicEvent, enabled: boolean): Promise<RosterView> {
   await finishOrdersFor(pool, found.id);
   const event = await loadEventById(pool, found.id) ?? found;
   const records = await loadEventRosterRecords(pool, event.id);
   const { paid, checking } = await rosterPayments(pool, event.id);
+  // Not a sign-up from GymDesk: its payment may be there and not here.
+  const noPayment = new Set((await pool.query(
+    `select id::text as id from event_registrations where event_id = $1 and order_id is null and source is null
+        and coalesce(amount_paid_cents, 0) = 0 and coalesce(payment_status, '') not in ('paid', 'free')`, [event.id],
+  )).rows.map(row => String(row.id)));
   const attendees = records.map(row => {
     const payment = paid.get(row.id) ?? null;
-    return { ...toRosterAttendee(row), name: payment?.guestName || row.name, payment: payment && seesPayment(actor, payment) ? payment : null };
+    return {
+      ...toRosterAttendee(row), name: payment?.guestName || row.name, payment: payment && seesPayment(actor, payment) ? payment : null,
+      unpaid: row.status === 'registered' && noPayment.has(row.id) && !(payment && keptOf(payment) > 0) ? spotPrice(event, row.kind === 'member' ? 'member' : 'guest') : null,
+    };
   });
   return {
     eventId: event.id,
@@ -1089,20 +1110,26 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
     const cancelled = await cancelEventSpot(pool, event, regId, actor);
     if (!cancelled) throw new CrmError(404, 'not_found', 'That registration was not found or is already cancelled.');
     const payment = (await rosterPayments(pool, eventId)).paid.get(regId);
-    const spot = payment && spotMoney(payment.amountCents, { total: payment.paymentCents, refunded: payment.refundedCents, seats: payment.people });
+    const spot = payment && spotMoney(payment.amountCents, {
+      total: payment.paymentCents, refunded: payment.refundedCents, returned: payment.returnedCents, disputed: payment.disputedCents, seats: payment.people,
+    });
     const paid = !!spot?.paidCents;
     const shown = !payment || seesPayment(actor, payment);
-    if (payment && spot?.leftCents && !shown) {
+    const note = spot && givenUpNote(spot, 'The payment was not refunded.');
+    if (payment && note && !shown) {
       // This login cannot see the money, so someone who can is told.
       await addPaymentTask(pool, {
         key: `event-cancel:${regId}`, locationId: payment.locationId, memberId: null, paymentRef: payment.paymentRef, invoiceNumber: payment.invoiceNumber,
         title: 'Staff removed someone who paid for an event',
-        body: `${payment.name} was taken off ${event.name}. The payment was not refunded. Decide about the money and tell the family.`,
+        body: `${payment.name} was taken off ${event.name}. ${note}`,
       });
     }
+    // Nothing left to refund is not the same as refunded: the bank or the cardholder may have taken it back.
+    const gone = paid && !spot!.leftCents;
+    const refunded = gone && !spot!.returnedCents && !spot!.disputedCents;
     return {
       status: 200,
-      body: { enabled: true, persisted: true, charged: false, registrationId: regId, cancelled: true, paid, refunded: paid && !spot!.leftCents, ...(shown ? spot : {}) },
+      body: { enabled: true, persisted: true, charged: false, registrationId: regId, cancelled: true, paid, refunded, wentBack: gone && !refunded, ...(shown ? spot : {}) },
     };
   }
 

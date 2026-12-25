@@ -592,6 +592,7 @@ function memberView(row: Record<string, unknown>, actor: Actor) {
     lastName: row.last_name,
     status: row.status,
     planName: row.plan_name || null,
+    program: row.program || null,
     beltRank: row.beltRank ?? null,
     rankName: row.rankName ?? null,
     legacyLevel: row.legacyLevel ?? null,

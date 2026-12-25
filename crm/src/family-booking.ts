@@ -33,6 +33,8 @@
  */
 import type { Actor } from './auth.ts';
 import { chicagoToday } from './dates.ts';
+import { deskEventPayments } from './desk-due.ts';
+import type { Queryable } from './payment-link.ts';
 import { CrmError } from './errors.ts';
 import { holdBlocksVisit, membershipFrozenOn, refuseEventOnHold } from './hold-gate.ts';
 import { classBookingRules, getRegistrationEligibility, registrationBlockMessage } from './registration-eligibility.ts';
@@ -75,7 +77,7 @@ import {
   cancelFamilyRegistration, familyPayConfig, handleFamilyCheckout, joinEventWaitlist, readFamilyOrder, schoolsTakingPayment, takesPayment,
   type CheckoutDeps, type CheckoutEnv,
 } from './event-checkout.ts';
-import { ORDER_REFUNDED, readEventOrder } from './event-orders.ts';
+import { ORDER_MONEY_BACK, readEventOrder } from './event-orders.ts';
 import {
   assertBookingWindow,
   loadSchoolBookingSettings,
@@ -850,8 +852,8 @@ export async function listFamilyReservations(
   const checking = await paymentsBeingChecked(pool, family.familyIds, members, today);
   const eventRows = await pool.query(
     `select r.id, r.event_id, r.member_id, r.status, r.source, r.order_id, r.payment_status, r.amount_paid_cents,
-            o.total_cents as order_total, o.seats, ${ORDER_REFUNDED} as refunded,
-            o.method_label, o.invoice_number, coalesce(e.starts_on, e.ends_on)::text > $2 as before_day, e.instructor_id,
+            o.total_cents as order_total, o.seats, ${ORDER_MONEY_BACK},
+            o.method_label, o.invoice_number, coalesce(e.starts_on, e.ends_on)::text > $2 as before_day, e.instructor_id, e.cancelled_at is not null as event_canceled,
             e.name, e.starts_on, e.ends_on, e.start_time, e.end_time, e.location_id,
             m.first_name, m.last_name
        from event_registrations r
@@ -864,6 +866,14 @@ export async function listFamilyReservations(
     [ids, today],
   );
 
+  const desk = await deskEventPayments(pool as unknown as Queryable, eventRows.rows.filter(row => row.order_id == null).map(row => String(row.id)));
+  const deskPaid = (id: string) => {
+    const pay = desk.get(id);
+    return !pay ? null : {
+      amountCents: pay.totalCents, methodLabel: pay.methodLabel, invoiceNumber: pay.invoiceNumber,
+      payment: { totalCents: pay.totalCents, refundedCents: pay.refundedCents, returnedCents: pay.returnedCents, disputedCents: pay.disputedCents, people: 1 },
+    };
+  };
   const bookings = bookingRows.rows.map(row => {
     const startsAt = iso(row.starts_at);
     const status = String(row.status || '');
@@ -909,12 +919,17 @@ export async function listFamilyReservations(
       paid: row.order_id != null && row.payment_status === 'paid'
         ? {
           amountCents: Number(row.amount_paid_cents) || 0, methodLabel: String(row.method_label || ''), invoiceNumber: String(row.invoice_number || ''),
-          // The whole payment, which can cover more than one student. A refund is made on all of it.
-          payment: { totalCents: Number(row.order_total) || 0, refundedCents: Number(row.refunded) || 0, people: Number(row.seats) || 1 },
+          // The whole payment, which can cover more than one student. What went back comes off all of it.
+          payment: {
+            totalCents: Number(row.order_total) || 0, refundedCents: Number(row.refunded) || 0, returnedCents: Number(row.returned) || 0,
+            disputedCents: Number(row.disputed) || 0, people: Number(row.seats) || 1,
+          },
         }
-        : null,
+        : deskPaid(String(row.id)),
+      /** The school called the whole event off. */
+      eventCanceled: row.event_canceled === true,
       // The same rule cancelFamilyRegistration enforces.
-      canCancel: row.source == null && status !== 'cancelled' && row.before_day !== false && !isPrivateLessonRow({ instructor_id: row.instructor_id, name: row.name }),
+      canCancel: row.source == null && row.event_canceled !== true && status !== 'cancelled' && row.before_day !== false && !isPrivateLessonRow({ instructor_id: row.instructor_id, name: row.name }),
       when: isUpcoming(startsOn, today) ? 'upcoming' : 'past',
     };
   });
@@ -922,13 +937,13 @@ export async function listFamilyReservations(
   return {
     upcoming: {
       bookings: bookings.filter(row => row.when === 'upcoming' && row.status !== 'cancelled'),
-      events: events.filter(row => row.when === 'upcoming' && row.status !== 'cancelled'),
+      events: events.filter(row => row.when === 'upcoming' && row.status !== 'cancelled' && !row.eventCanceled),
       // Not on the roster yet, so these are never mixed in with the sign-ups.
       checking,
     },
     past: {
       bookings: bookings.filter(row => row.when === 'past' || row.status === 'cancelled'),
-      events: events.filter(row => row.when === 'past' || row.status === 'cancelled'),
+      events: events.filter(row => row.when === 'past' || row.status === 'cancelled' || row.eventCanceled),
     },
     charges: false as const,
   };

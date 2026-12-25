@@ -84,6 +84,8 @@ export type GymdeskLoadOptions = {
   rankMapPath?: string;
   /** Upsert GymDesk history and drop rows this export no longer has, per school. */
   refresh?: boolean;
+  /** Use GymDesk's own prices even where a rate file set one before. */
+  plainPrices?: boolean;
 };
 
 type Db = {
@@ -236,6 +238,7 @@ export async function executeGymdeskLoad(options: GymdeskLoadOptions): Promise<{
       recurringPath: options.recurringPath,
       rankMapPath: options.rankMapPath,
       refresh: options.refresh,
+      plainPrices: options.plainPrices,
     });
   }
   let read: { files: FileText[]; cardLike: number; scrubbedCells: number };

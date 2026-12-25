@@ -103,6 +103,8 @@ export type FullExportOptions = {
   rankMapPath?: string;
   /** Upsert GymDesk history and reconcile rows the new export no longer has. */
   refresh?: boolean;
+  /** Use GymDesk's own prices even where a rate file set one before. */
+  plainPrices?: boolean;
 };
 
 type Skip = { entity: string; sourceFile: string; row: number; reason: string; gymdeskId: string };
@@ -678,6 +680,7 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
             matchLine: true,
             completeFor: [school],
             unreadMemberIds,
+            plainPricesOk: options.plainPrices,
           });
           for (const row of scheduleLoad.outcomes) {
             if (row.outcome !== 'skipped') continue;

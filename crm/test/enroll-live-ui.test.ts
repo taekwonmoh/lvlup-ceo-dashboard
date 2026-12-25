@@ -19,7 +19,8 @@ async function form(answer: (path: string, body: any) => Res | undefined, leadId
   let there = false;
   const context: any = {
     console, Date, Promise, Number, setTimeout: (fn: () => void) => { setImmediate(fn); return 1; }, clearTimeout() {}, confirm: () => true,
-    document: { getElementById: () => (there ? host : null), createElement: () => host, body: { appendChild() { there = true; } }, addEventListener() {}, removeEventListener() {}, querySelector: () => null },
+    document: { getElementById: () => (there ? host : null), createElement: () => host, body: { appendChild() { there = true; } }, addEventListener() {}, removeEventListener() {},
+      querySelector: (sel: string) => (sel.includes('data-enl-error') && host.innerHTML.includes('data-enl-error') ? { remove() { host.innerHTML = host.innerHTML.replace(/<div data-enl-error>.*?<\/p>/, ''); } } : sel === '[data-enl-hits]' ? { innerHTML: '' } : null) },
   };
   context.window = context;
   vm.runInNewContext(readFileSync(new URL('../ui/enroll-live.js', import.meta.url), 'utf8'), context);
@@ -104,4 +105,17 @@ test('unused credit on file is said after enrolling, because the payment is less
   assert.match(await done(5000), /\$50\.00 of unused tuition credit on file\. It comes off their next payments charged here/);
   assert.doesNotMatch(await done(0), /unused tuition credit/);
   assert.doesNotMatch(await done(5000, 0), /unused tuition credit/);
+});
+
+test('a message goes away when somebody fixes what it was about, and the box being typed in is left alone', async () => {
+  const f = await form(path => path === '/v1/enroll/household' ? no(400, 'bad_email', 'Enter the parent’s email.') : undefined);
+  await f.type('s0.planId', 'p6');
+  await f.click('enroll');
+  assert.match(f.html(), /Enter the parent’s email/);
+  const before = f.html().length;
+  f.typeNow('leadQuery', 'k');
+  assert.match(f.html(), /Enter the parent’s email/, 'looking for a lead fixes nothing');
+  f.typeNow('g.email', 'pat@example.test');
+  assert.doesNotMatch(f.html(), /Enter the parent’s email/);
+  assert.ok(f.html().length > before - 200, 'only the message was taken off');
 });

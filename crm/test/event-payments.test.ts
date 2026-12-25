@@ -7,9 +7,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { reconcileWebhookEvent } from '../src/authnet-webhook.ts';
 import { finishEventOrders, holdEventSeats, settleEventOrder } from '../src/event-orders.ts';
+import { checkReturnsForSchools } from '../src/payment-returns.ts';
 import { withTx } from '../src/query.ts';
 import {
-  allowRefunds, call as rawCall, clearMoney, closeDesk, coach, desk, FAMILY, gateway, login, manager, MEMBER, openDesk, owner, parent, pool, saveCard, TODAY,
+  allowRefunds, call as rawCall, clearMoney, closeDesk, coach, desk, ENV, FAMILY, gateway, login, manager, MEMBER, openDesk, owner, parent, pool, saveCard, TODAY,
   VERONA_FAMILY, VERONA_MEMBER,
 } from './money-desk.ts';
 
@@ -711,7 +712,7 @@ test('canceling after a full refund says it was refunded, and leaves staff nothi
   await pay(parent, event, { opaqueData: token, expectedTotalCents: 5150 });
   await refund(5150, 'full-refund-before-cancel');
   const mine = (await ask(parent, 'GET', '/v1/family/reservations')).body.upcoming.events[0].paid;
-  assert.deepEqual(mine.payment, { totalCents: 5150, refundedCents: 5150, people: 1 });
+  assert.deepEqual(mine.payment, { totalCents: 5150, refundedCents: 5150, returnedCents: 0, disputedCents: 0, people: 1 });
   const res = await cancel(event, MEMBER);
   assert.equal(res.message, 'Canceled. The $51.50 payment was refunded.');
   assert.deepEqual([res.refundedCents, res.leftCents, (await tasks()).length], [5150, 0, 0]);
@@ -731,6 +732,24 @@ test('canceling after part of the payment was refunded tells the family and staf
   assert.deepEqual([staff.paid, staff.refunded, staff.paidCents, staff.paymentCents, staff.refundedCents, staff.leftCents, staff.people], [true, false, 5150, 10300, 4000, 6300, 2]);
 });
 
+test('a refund for the child who canceled comes off that child, and the history names the event once', async () => {
+  await turnOn('waunakee');
+  await allowRefunds();
+  const event = await addEvent({ name: 'Movie, Pizza Night' });
+  await pay(parent, event, { memberIds: [MEMBER, SIBLING], opaqueData: token, expectedTotalCents: 10300 });
+  await cancel(event, SIBLING);
+  await refund(5150, 'refund-for-the-sibling');
+  const back = (await ledger()).filter(row => row.entry_type === 'refund');
+  assert.deepEqual(back.map(row => [row.description, -row.total_cents]), [['Movie, Pizza Night, Morgan Sample', 5150]]);
+  const history = (await ask(parent, 'GET', '/v1/me/billing')).body.items.map((row: any) => row.label.split(' · ')[0]);
+  assert.deepEqual(history.sort(), ['Money returned: Movie, Pizza Night, Morgan Sample', 'Payment: Movie, Pizza Night, Riley Sample and Morgan Sample']);
+  // An event the school calls off is not in the list of what is coming, and says so.
+  await pool.query(`update events set cancelled_at = now() where id = $1`, [event.id]);
+  const mine = (await ask(parent, 'GET', '/v1/family/reservations')).body;
+  assert.deepEqual(mine.upcoming.events, []);
+  assert.deepEqual(mine.past.events.filter((row: any) => row.eventId === event.id).map((row: any) => [row.eventCanceled, row.canCancel, row.when]), [[true, false, 'upcoming'], [true, false, 'upcoming']]);
+});
+
 test('staff removing someone whose payment was all refunded is told so', async () => {
   await turnOn('waunakee');
   await allowRefunds();
@@ -739,6 +758,104 @@ test('staff removing someone whose payment was all refunded is told so', async (
   await refund(5150, 'full-refund-staff-cancel');
   const staff = (await ask(desk, 'POST', `/v1/events/${event.id}/registrations/${(await roster(event.id))[0].id}/cancel`, {})).body;
   assert.deepEqual([staff.paid, staff.refunded, staff.leftCents], [true, true, 0]);
+});
+
+/** The daily check finds that the bank or the cardholder took the event payment back. */
+let took = 0;
+const takeBack = async (status: 'returnedItem' | 'chargeback', cents: number) => {
+  const paid = (await ledger()).find(row => row.entry_type === 'payment')!;
+  const batchId = `back-${++took}`;
+  gateway.batches.push({ batchId, login: 'login-waunakee', settledAt: new Date(Date.now() - 86400000).toISOString() });
+  gateway.transactions.set(`88000${took}`, { status, amount: (cents / 100).toFixed(2), login: 'login-waunakee', refTransId: paid.gateway_trans_id, batchId });
+  await pool.query(`update payment_controls set check_returns = true`);
+  const found = await checkReturnsForSchools(pool as any, ENV as any);
+  assert.equal(found.schools.find(school => school.merchantLocationId === 'waunakee')!.returned, 1);
+};
+const seenBy = async (who: string, event: { id: string }) => (await ask(who, 'GET', `/v1/events/${event.id}/roster`)).body;
+const familyPayment = async () => (await ask(parent, 'GET', '/v1/family/reservations')).body.upcoming.events[0].paid.payment;
+/** Every total, history, and export the school reads, for this month. */
+async function schoolTotals() {
+  const month = TODAY.slice(0, 7);
+  const { collectedRevenue } = await import('../src/collected-revenue.ts');
+  const { paymentsCsv } = await import('../src/payments-export.ts');
+  const next = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)), 1)).toISOString().slice(0, 10);
+  const revenue = await collectedRevenue(pool as any, ['waunakee'], `${month}-01`, next);
+  const totals = (await ask(owner, 'GET', '/v1/billing/transactions')).body.totals;
+  return {
+    events: revenue.filter(row => row.category === 'events').reduce((sum, row) => sum + row.cents, 0),
+    netCents: totals.netCents,
+    history: (await call(owner, 'GET', '/v1/billing/transactions?format=csv')).text!,
+    accountant: await paymentsCsv(pool as any, { from: `${month}-01`, to: next, locations: ['waunakee'] }),
+  };
+}
+
+for (const [status, field, type, label, problem, story, note] of [
+  ['returnedItem', 'returnedCents', 'return', 'Returned by the bank', 'The bank returned this payment. Collect it at the register.', 'returned by the bank',
+    /There is nothing to refund\. Decide if they still owe anything\.$/],
+  ['chargeback', 'disputedCents', 'chargeback', 'Card dispute', 'The cardholder disputed this payment. Answer it in Authorize.net before you collect it again.', 'taken back in a card dispute',
+    /There is nothing to refund\. Decide if they still owe anything\. The dispute still has to be answered in Authorize\.net\.$/],
+] as const) {
+  test(`an event payment that comes back as "${label}" is not shown as paid, or as refunded, anywhere`, async () => {
+    await turnOn('waunakee');
+    const event = await addEvent();
+    await pay(parent, event, { opaqueData: token, expectedTotalCents: 5150 });
+    assert.deepEqual([(await seenBy(desk, event)).active[0].payment.problem, (await schoolTotals()).events], [null, 5000]);
+
+    await takeBack(status, 5150);
+    const { active: [row] } = await seenBy(desk, event);
+    assert.deepEqual([row.payment.refundedCents, row.payment[field], row.payment.problem], [0, 5150, problem]);
+    assert.equal(await registered(event.id), 1, 'they keep the spot until a person decides');
+    assert.equal((await seenBy(coach, event)).active[0].payment, null);
+    assert.deepEqual(await familyPayment(), { totalCents: 5150, refundedCents: 0, returnedCents: 0, disputedCents: 0, people: 1, [field]: 5150 });
+
+    const totals = await schoolTotals();
+    assert.deepEqual([totals.events, totals.netCents], [0, 0]);
+    assert.match(totals.history, new RegExp(`${label},.*-51\\.50`));
+    assert.match(totals.accountant, new RegExp(`,${type},events,.*-50\\.00,0\\.00,-1\\.50,-51\\.50`));
+
+    const res = await cancel(event, MEMBER);
+    assert.equal(res.message, `Canceled. The $51.50 payment was ${story}.`);
+    assert.deepEqual([res.leftCents, res.refundedCents, res[field]], [0, 0, 5150]);
+    const task = (await tasks()).find((item: any) => item.title === 'A family canceled a paid event');
+    assert.match(task.body, note);
+    assert.doesNotMatch(task.body, /not refunded|Nothing was refunded|Decide about the money/);
+    assert.equal((await seenBy(desk, event)).cancelled[0].payment.problem, null, 'nobody is told to collect it for a spot that was given up');
+    assert.equal(gateway.moneySent().length, 1, 'nothing was charged or refunded');
+  });
+}
+
+test('staff removing someone whose payment the bank returned: nothing to refund, and billing is told when they cannot see money', async () => {
+  await turnOn('waunakee');
+  const event = await addEvent();
+  await pay(parent, event, { memberIds: [MEMBER, SIBLING], opaqueData: token, expectedTotalCents: 10300 });
+  await takeBack('returnedItem', 10300);
+  const [first, second] = await roster(event.id);
+  const seen = (await ask(desk, 'POST', `/v1/events/${event.id}/registrations/${first.id}/cancel`, {})).body;
+  assert.deepEqual([seen.paid, seen.refunded, seen.wentBack, seen.leftCents, seen.returnedCents, seen.people], [true, false, true, 0, 10300, 2]);
+  assert.equal((await tasks()).length, 1, 'only the note about the return itself');
+  const hidden = (await ask(coach, 'POST', `/v1/events/${event.id}/registrations/${second.id}/cancel`, {})).body;
+  assert.deepEqual([hidden.paid, hidden.refunded, hidden.wentBack, hidden.leftCents, hidden.returnedCents], [true, false, true, undefined, undefined]);
+  const task = (await tasks()).find((item: any) => item.title === 'Staff removed someone who paid for an event');
+  assert.match(task.body, /was taken off Spring Camp\. The \$103\.00 payment for 2 people was returned by the bank\..*There is nothing to refund/);
+});
+
+test('a refund and then a dispute on one payment are told apart, and what is left is right', async () => {
+  await turnOn('waunakee');
+  await allowRefunds();
+  const event = await addEvent();
+  await pay(parent, event, { memberIds: [MEMBER, SIBLING], opaqueData: token, expectedTotalCents: 10300 });
+  await refund(4000, 'refund-before-dispute');
+  await takeBack('chargeback', 2000);
+  assert.deepEqual(await familyPayment(), { totalCents: 10300, refundedCents: 4000, returnedCents: 0, disputedCents: 2000, people: 2 });
+  const res = await cancel(event, MEMBER);
+  assert.equal(res.leftCents, 4300);
+  assert.equal(res.message, 'Canceled. The payment was $103.00 for 2 people, and $40.00 of it was refunded and $20.00 of it was taken back in a card dispute. The school will be in touch about the money.');
+  assert.match((await tasks()).find((item: any) => item.title === 'A family canceled a paid event').body, /Decide about the money and tell the family\. The dispute still has to be answered/);
+  // The rest is disputed too, for more than is left. Only what was still counted as paid goes back.
+  await takeBack('chargeback', 10300);
+  const last = (await roster(event.id)).find(row => row.member_id === SIBLING)!;
+  const staff = (await ask(desk, 'POST', `/v1/events/${event.id}/registrations/${last.id}/cancel`, {})).body;
+  assert.deepEqual([staff.refundedCents, staff.disputedCents, staff.leftCents, staff.refunded, staff.wentBack], [4000, 6300, 0, false, true]);
 });
 
 test('editing an event keeps each price option and what was sold of it; one taken out is refused with today’s list', async () => {

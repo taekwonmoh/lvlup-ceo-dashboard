@@ -8,6 +8,7 @@
 import { canSeeLocation, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { sqlClaimStore, type ClaimRecord, type ClaimStore } from './gateway-claim.ts';
+import { lockDue } from './desk-due.ts';
 import type { Queryable } from './payment-link.ts';
 import { recordGatewayPayment, type GatewayPayment } from './payments-ledger.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
@@ -75,6 +76,8 @@ export function saleClaimStore(pool: SqlPool): ClaimStore {
     insertPending: row => withTx(pool, async client => {
       await lockSaleNumber(client, row.key);
       await assertNoCash(client, row.key);
+      const due = (row.detail as GatewayPayment | null | undefined)?.due;
+      if (due) await lockDue(client as unknown as Queryable, due, 'Nothing was charged.', row.key);
       return sqlClaimStore(client).insertPending(row);
     }),
   };
