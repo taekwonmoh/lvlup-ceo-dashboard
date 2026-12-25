@@ -104,7 +104,7 @@ export type PaymentEvent = {
   amountCents: number;
   on: string;
   invoiceNumber: string;
-  /** Tells two refunds of one payment apart, so each gets its own receipt. */
+  /** Tells two receipts for one payment apart: two refunds, or one staff asked to send again. */
   receiptKey?: string;
   transactionId: string | null;
   purpose: string;
@@ -241,7 +241,7 @@ export async function applyPaymentFollowUp(deps: FollowUpDeps, event: PaymentEve
       const refund = event.outcome !== 'charged';
       const key = refund
         ? `refund:${event.transactionId || event.receiptKey || event.invoiceNumber}:${event.amountCents}`
-        : String(event.transactionId || event.invoiceNumber);
+        : String(event.receiptKey || event.transactionId || event.invoiceNumber);
       out.receipt = await sendReceipt(deps, {
         payer: payerOf(event, 'email'),
         channels: ['email'],

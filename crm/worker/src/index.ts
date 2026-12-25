@@ -15,6 +15,8 @@ import { runDailyRecurringBillingCron } from '../../src/daily-recurring-billing.
 import { sweepUnrecordedPayments } from '../../src/payments-ledger.ts';
 import { sweepUnrecordedRefunds } from '../../src/money-back.ts';
 import { checkReturnsForSchools } from '../../src/payment-returns.ts';
+import { settleReturns } from '../../src/sale-returns.ts';
+import { finishPaidSales } from '../../src/shop-sales.ts';
 import type { SqlPool } from '../../src/query.ts';
 
 const loaders = workerLoaders();
@@ -71,6 +73,14 @@ export default {
       } catch (err) {
         const message = err instanceof Error ? err.message : 'returns_failed';
         console.error(JSON.stringify({ event: 'returns_check_failed', message }));
+      }
+      try {
+        // Stock only: paid Pro Shop sales and approved returns whose last step never ran.
+        const sales = await finishPaidSales(pool as unknown as SqlPool);
+        console.log(JSON.stringify({ event: 'shop_sale_sweep', ...sales, returns: await settleReturns(pool as unknown as SqlPool) }));
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'shop_sales_failed';
+        console.error(JSON.stringify({ event: 'shop_sale_sweep_failed', message }));
       } finally {
         await pool.end().catch(() => undefined);
       }

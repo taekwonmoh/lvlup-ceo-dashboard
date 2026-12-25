@@ -1387,6 +1387,7 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         pool: pool as unknown as SqlPool,
         env,
+        followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
       });
     }
     // Staff storefront: inventory add/edit, per-school stock moves, and the GymDesk

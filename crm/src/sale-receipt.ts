@@ -3,7 +3,7 @@
  *
  * It goes to the family's paying parent, through the same sender and the same switches
  * as every other receipt, and only for a school that has turned it on in
- * payment_receipt_settings. The answer says what really happened, so a screen only says
+ * payment_receipt_settings, or when staff press Email on a sale. The answer says what really happened, so a screen only says
  * a receipt was emailed when it was. Never throws: the payment is already done.
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
@@ -38,12 +38,14 @@ export async function emailSaleReceipt(db: Queryable, followUp: FollowUpDeps | u
   last4?: string | null;
   /** "Cash" or "Check" when no card was used. */
   paidBy?: string | null;
+  /** Staff pressed Email on this sale. It goes out whether or not the school emails every receipt. */
+  asked?: { receiptKey: string; email: string | null };
 }): Promise<ReceiptStatus> {
   if (!followUp) return 'off';
   try {
-    if (!(await receiptEmailsOn(db, sale.locationId))) return 'off';
-    const payer = await loadPayer(db, sale.familyId);
-    if (!payer.email) return 'no_email';
+    if (!sale.asked && !(await receiptEmailsOn(db, sale.locationId))) return 'off';
+    const email = sale.asked?.email || (await loadPayer(db, sale.familyId)).email;
+    if (!email) return 'no_email';
     const sent = await applyPaymentFollowUp(followUp, {
       outcome: 'charged',
       source: sale.source,
@@ -57,7 +59,8 @@ export async function emailSaleReceipt(db: Queryable, followUp: FollowUpDeps | u
       last4: sale.last4 ?? null,
       memberId: sale.memberId,
       familyId: sale.familyId,
-      email: payer.email,
+      email,
+      receiptKey: sale.asked?.receiptKey,
       items: sale.items,
       taxCents: sale.taxCents,
       feeCents: sale.feeCents,

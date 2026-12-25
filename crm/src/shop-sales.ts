@@ -7,12 +7,14 @@
  * The register sends 'start' before it takes the money and 'finish' after. Finish takes
  * what is on the shelf and puts the rest on Orders in one transaction, so a retry never
  * takes stock twice. A sale left open shows on Orders until staff finish it or say it
- * did not happen. Nothing here charges, records money, or stores an amount.
+ * did not happen, and the daily job finishes the ones that were paid. Nothing here
+ * charges, records money, or stores an amount.
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
 import { findCardPayload } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
+import { cashKey } from './earlier-charge.ts';
 import { CrmError } from './errors.ts';
 import { actorSchools, insertDeskLine, type DeskLine } from './pos-fulfillment.ts';
 import { applyStockMove, sellableQty, type StockLocation } from './pos-stock.ts';
@@ -24,7 +26,7 @@ const LINK = /(tel|sms):/i;
 
 export type SaleLine = { itemId: string; name: string; variant: string; qty: number };
 
-type SaleRow = {
+export type SaleRow = {
   sale_key: string;
   location_id: string;
   buyer_name: string;
@@ -38,6 +40,9 @@ export function isSaleStockPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'pro-shop' || parts[2] !== 'sales' || parts.length !== 4) return false;
   return (method === 'POST' && parts[3] === 'stock') || (method === 'GET' && parts[3] === 'unfinished');
 }
+
+/** The Orders line for pieces a sale still owes, by the item's place in the sale. */
+export const saleOrderKey = (saleKey: string, index: number) => `sale:${saleKey}:${index}`;
 
 function clip(raw: unknown, max: number): string {
   const text = String(raw ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -56,7 +61,10 @@ function readLines(raw: unknown): SaleLine[] {
   });
 }
 
-/** Save the sale while it is open. A closed sale is left as it is. */
+/**
+ * Save the sale while it is open. A closed sale is left as it is. So is one whose payment
+ * was already sent: its items are what the family paid for, whatever the cart holds now.
+ */
 async function openSale(db: Sql, actor: Actor, saleKey: string, body: Record<string, unknown>): Promise<void> {
   const locationId = String(body.locationId || '');
   if (!isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Choose the school making the sale.');
@@ -68,22 +76,23 @@ async function openSale(db: Sql, actor: Actor, saleKey: string, body: Record<str
      values ($1,$2,$3,$4,$5::jsonb,$6)
      on conflict (sale_key) do update
        set location_id = excluded.location_id, buyer_name = excluded.buyer_name, method = excluded.method, lines = excluded.lines
-       where pro_shop_sale_stock.status = 'open'`,
-    [saleKey, locationId, clip(body.buyerName, 80) || 'Guest', method, JSON.stringify(readLines(body.lines)), actor.email || null],
+       where pro_shop_sale_stock.status = 'open'
+         and not exists (select 1 from billing_gateway_claims c where c.idempotency_key = excluded.sale_key)
+         and not exists (select 1 from manual_payments p where p.claim_key = $7)`,
+    [saleKey, locationId, clip(body.buyerName, 80) || 'Guest', method, JSON.stringify(readLines(body.lines)), actor.email || null, cashKey(saleKey)],
   );
 }
 
 async function lockSale(client: Sql, actor: Actor, saleKey: string): Promise<SaleRow> {
   const sale = (await client.query(
-    `select sale_key, location_id, buyer_name, method, lines, status, created_at
-       from pro_shop_sale_stock where sale_key = $1 for update`,
+    `select ${SALE_COLS} from pro_shop_sale_stock where sale_key = $1 for update`,
     [saleKey],
   )).rows[0] as SaleRow | undefined;
   if (!sale || !canSeeLocation(actor, sale.location_id)) throw new CrmError(404, 'not_found', 'That sale was not found.');
   return sale;
 }
 
-async function finishSale(client: Sql, actor: Actor, sale: SaleRow) {
+async function finishSale(client: Sql, actorEmail: string | null, sale: SaleRow) {
   const books = await lockStock(client, sale.lines.map(line => line.itemId));
   const uniforms = new Set((await client.query(
     `select id from pro_shop_items where id = any($1::uuid[]) and category = 'Uniforms'`,
@@ -98,7 +107,7 @@ async function finishSale(client: Sql, actor: Actor, sale: SaleRow) {
     const take = Math.min(have, line.qty);
     if (take > 0) {
       const applied = applyStockMove(book, { reason: 'sold', locationId: sale.location_id, qty: take });
-      await saveStock(client, line.itemId, book, applied, { actorEmail: actor.email, note: 'POS register', variant: line.variant });
+      await saveStock(client, line.itemId, book, applied, { actorEmail, note: 'POS register', variant: line.variant });
       books.set(line.itemId, applied);
     }
     if (line.qty > take) {
@@ -112,8 +121,8 @@ async function finishSale(client: Sql, actor: Actor, sale: SaleRow) {
         note: 'Sold with none left at this school.',
         soldOn,
         qty: line.qty - take,
-        requestKey: `sale:${sale.sale_key}:${index}`,
-      }, actor.email || null));
+        requestKey: saleOrderKey(sale.sale_key, index),
+      }, actorEmail));
     }
   }
   await client.query(
@@ -125,13 +134,50 @@ async function finishSale(client: Sql, actor: Actor, sale: SaleRow) {
   return { items, queued };
 }
 
+const SALE_COLS = 'sale_key, location_id, buyer_name, method, lines, status, created_at';
+
+/** The items saved for a sale, or null when it had none. */
+export async function loadSale(db: Sql, saleKey: string): Promise<SaleRow | null> {
+  return ((await db.query(`select ${SALE_COLS} from pro_shop_sale_stock where sale_key = $1`, [saleKey])).rows[0] as SaleRow) || null;
+}
+
+/** Do the stock step of a paid sale if it never ran. True when this call did it. */
+export async function finishPaidSale(pool: SqlPool, saleKey: string, actorEmail: string | null): Promise<boolean> {
+  return withTx(pool, async client => {
+    const sale = (await client.query(`select ${SALE_COLS} from pro_shop_sale_stock where sale_key = $1 for update`, [saleKey])).rows[0] as SaleRow | undefined;
+    if (!sale || sale.status !== 'open') return false;
+    await finishSale(client, actorEmail, sale);
+    return true;
+  });
+}
+
+/** The daily job: paid sales nobody finished. The payment has to be in the ledger. */
+export async function finishPaidSales(pool: SqlPool): Promise<{ found: number; finished: number }> {
+  const open = (await pool.query(
+    `select s.sale_key, s.actor_email from pro_shop_sale_stock s
+      where s.status = 'open' and s.created_at < now() - interval '1 hour'
+        and exists (select 1 from manual_payments p where p.entry_type = 'payment' and p.claim_key in (s.sale_key, '${cashKey('')}' || s.sale_key))
+      order by s.created_at limit 200`,
+  )).rows;
+  let finished = 0;
+  for (const row of open) {
+    try {
+      if (await finishPaidSale(pool, String(row.sale_key), row.actor_email == null ? null : String(row.actor_email))) finished += 1;
+    } catch (err) {
+      console.error(JSON.stringify({ event: 'sale_stock_failed', saleKey: row.sale_key, message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
+    }
+  }
+  return { found: open.length, finished };
+}
+
 /**
  * Open sales staff should settle. A card sale counts once the charge went through, or when
  * nobody knows if it did: no clear answer came back, or the claim was never closed.
  */
 async function listUnfinished(pool: SqlPool, actor: Actor) {
   const rows = (await pool.query(
-    `select s.sale_key, s.location_id, s.buyer_name, s.method, s.lines, s.created_at, c.status as claim_status, c.invoice_number
+    `select s.sale_key, s.location_id, s.buyer_name, s.method, s.lines, s.created_at, c.status as claim_status, c.invoice_number,
+            exists (select 1 from manual_payments p where p.claim_key = '${cashKey('')}' || s.sale_key and p.entry_type = 'payment') as recorded
        from pro_shop_sale_stock s
        left join billing_gateway_claims c on c.idempotency_key = s.sale_key and s.method = 'card'
       where s.status = 'open' and s.location_id = any($1::text[])
@@ -149,6 +195,8 @@ async function listUnfinished(pool: SqlPool, actor: Actor) {
       method: String(row.method),
       lines: row.lines as SaleLine[],
       startedAt: new Date(row.created_at).toISOString(),
+      /** False: the cash or check was never recorded, so this may not be a sale at all. */
+      paid: row.method === 'cash' || row.method === 'check' ? row.recorded === true : row.method === 'none' || row.claim_status === 'approved',
       /** Set when the card may or may not have been charged: what to look for in Authorize.net. */
       checkInvoice: row.claim_status && row.claim_status !== 'approved' ? String(row.invoice_number) : null,
     })),
@@ -184,7 +232,7 @@ export async function handleSaleStock(input: {
         return { status: 200, body: { dropped: true } };
       }
       if (sale.status === 'dropped') throw new CrmError(409, 'sale_removed', 'This sale was removed from the list. Change the count in Inventory instead.');
-      return { status: 200, body: { done: true, already: false, ...(await finishSale(client, actor, sale)) } };
+      return { status: 200, body: { done: true, already: false, ...(await finishSale(client, actor.email || null, sale)) } };
     });
   } catch (err) {
     if (missingSchema(err, 'pro_shop_sale_stock')) {

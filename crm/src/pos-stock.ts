@@ -8,7 +8,7 @@
 import { CrmError } from './errors.ts';
 import { isLocationId } from './automations.ts';
 
-export const STOCK_MOVE_REASONS = ['received', 'sold', 'damaged', 'transfer', 'adjust', 'assigned'] as const;
+export const STOCK_MOVE_REASONS = ['received', 'sold', 'damaged', 'transfer', 'adjust', 'assigned', 'returned'] as const;
 export type StockReason = (typeof STOCK_MOVE_REASONS)[number];
 
 export type StockLocation = { locationId: string; qty: number };
@@ -23,7 +23,7 @@ export type StockMoveSpec = {
   reason: string;
   locationId: string;
   toLocationId?: string;
-  /** Positive count for received, sold, damaged, transfer, and assigned. */
+  /** Positive count for received, returned, sold, damaged, transfer, and assigned. */
   qty?: number;
   /** Signed change for adjust. */
   delta?: number;
@@ -80,7 +80,7 @@ function positiveQty(raw: number | undefined): number {
 
 function asReason(raw: string): StockReason {
   if ((STOCK_MOVE_REASONS as readonly string[]).includes(raw)) return raw as StockReason;
-  throw new CrmError(400, 'bad_reason', 'Reason must be received, sold, damaged, transfer, adjust, or assigned.');
+  throw new CrmError(400, 'bad_reason', 'Reason must be received, returned, sold, damaged, transfer, adjust, or assigned.');
 }
 
 /**
@@ -168,7 +168,7 @@ export function applyStockMove(book: StockBook, spec: StockMoveSpec): AppliedSto
   const qty = positiveQty(spec.qty);
   if (stockQty == null) stockQty = sumLocationQty(locations);
 
-  if (reason === 'received') {
+  if (reason === 'received' || reason === 'returned') {
     return {
       stockQty: stockQty + qty,
       locations: writeQty(locations, locationId, readQty(locations, locationId) + qty),

@@ -26,7 +26,7 @@ import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { loadPayer } from './family-payer.ts';
 import {
-  finishRefund, linesTotal, loadMoneyTaken, loadPaidPayment, lockPayment, saveMoneyBack, splitRefund,
+  finishRefund, linesTotal, loadMoneyTaken, loadPaidPayment, lockPayment, saveMoneyBack, splitItemRefund, splitRefund,
   type PaidPayment, type RefundDetail,
 } from './money-back.ts';
 import { applyPaymentFollowUp, type FollowUpDeps } from './payment-followup.ts';
@@ -173,6 +173,8 @@ export async function handlePaymentRefund(input: {
   body: Record<string, unknown>;
   pool: SqlPool;
   env: RefundEnv & ReportEnv;
+  /** Returned shop items: the lines the money comes off. Set by the server, never by the request. */
+  lineNos?: number[];
   followUp?: FollowUpDeps;
   deps?: SubmitChargeDeps;
 }): Promise<{ status: number; body: RefundAnswer }> {
@@ -202,7 +204,8 @@ export async function handlePaymentRefund(input: {
       throw new CrmError(409, 'refund_exceeds_original', left
         ? `Only ${dollars(left)} of this payment is left to give back.` : 'This whole payment was already given back.');
     }
-    return { left, lines: splitRefund(paid.lines, taken.lines, amountCents) };
+    const lines = input.lineNos ? splitItemRefund(paid.lines, taken.lines, amountCents, input.lineNos) : splitRefund(paid.lines, taken.lines, amountCents);
+    return { left, lines };
   };
 
   if (byHand) {

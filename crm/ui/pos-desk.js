@@ -114,8 +114,6 @@
   var liveDeskBoot = typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true;
   var items = liveDeskBoot ? [] : cloneItems(SEED);
   var liveItems = liveDeskBoot ? [] : null;
-  var liveSales = liveDeskBoot ? [] : null;
-  var liveSalesTotal = 0;
   var liveKey = '';
   var liveShopState = liveDeskBoot ? 'idle' : '';
   var liveShopError = '';
@@ -209,6 +207,7 @@
     openSales = [];
     dropKey = '';
     orderForm = null;
+    if (root.CrmSalesDesk) root.CrmSalesDesk.reset();
     deskFilter = 'open';
     deskSchool = '';
     deskSelected = {};
@@ -1249,11 +1248,15 @@
       '<p class="meta">Stock did not change for these sales. Update stock takes the pieces off the shelf and adds what is missing to Orders. It never charges.</p>' +
       openSales.map(function (sale) {
         var lines = (sale.lines || []).map(function (line) { return line.name + (line.variant ? ' · ' + line.variant : '') + ' × ' + line.qty; }).join(', ');
+        var byHand = sale.method === 'cash' || sale.method === 'check';
+        var unpaid = byHand && sale.paid === false;
+        var said = unpaid ? 'No ' + sale.method + ' payment was saved for this sale. If the family paid, ring it up again, then remove this one.'
+          : byHand && sale.paid ? 'The ' + sale.method + ' was recorded.' : how[sale.method] || '';
         return '<div class="pos-open-sale"><div><strong>' + esc(sale.buyerName) + '</strong> · ' + esc(schoolName(sale.locationId)) + ' · ' + esc(showWhen(sale.startedAt)) +
-          '<div class="meta">' + esc(lines) + '. ' + (sale.checkInvoice ? '' : esc(how[sale.method] || '')) + '</div>' +
+          '<div class="meta">' + esc(lines) + '. ' + (sale.checkInvoice ? '' : esc(said)) + '</div>' +
           (sale.checkInvoice ? '<p class="note">This card may or may not have been charged. Look for ' + esc(sale.checkInvoice) + ' in Authorize.net first. If it is there, press Update stock.</p>' : '') + '</div>' +
-          '<div class="event-actions"><button type="button" class="big primary" data-act="pos-sale-finish" data-id="' + esc(sale.saleKey) + '"' + (deskBusy ? ' disabled' : '') + '>Update stock</button>' +
-          '<button type="button" class="big" data-act="pos-sale-drop" data-id="' + esc(sale.saleKey) + '"' + (deskBusy ? ' disabled' : '') + '>' + (dropKey === sale.saleKey ? 'Remove without changing stock?' : 'This sale did not happen') + '</button></div></div>';
+          '<div class="event-actions">' + (unpaid ? '' : '<button type="button" class="big primary" data-act="pos-sale-finish" data-id="' + esc(sale.saleKey) + '"' + (deskBusy ? ' disabled' : '') + '>Update stock</button>') +
+          '<button type="button" class="big" data-act="pos-sale-drop" data-id="' + esc(sale.saleKey) + '"' + (deskBusy ? ' disabled' : '') + '>' + (dropKey === sale.saleKey ? 'Remove without changing stock?' : unpaid ? 'Remove' : 'This sale did not happen') + '</button></div></div>';
       }).join('') + '</section>';
   }
 
@@ -1268,6 +1271,7 @@
       openSales = openSales.filter(function (sale) { return sale.saleKey !== saleKey; });
       putCounts(res.body && res.body.items);
       deskState = '';
+      salesChanged();
       toast(ctx, 'ok', action === 'finish' ? 'Stock updated for that sale.' : 'Removed. Stock was not changed.');
     });
   }
@@ -1367,20 +1371,46 @@
   }
 
   function salesPage(ctx) {
-    var esc = ctx.esc;
-    var money = ctx.money;
-    var scope = ctx && ctx.schoolId ? ctx.schoolId() : 'all';
-    var rows = (liveSales || []).filter(function (row) {
-      return !scope || scope === 'all' || row.locationId === scope;
-    });
-    if (liveSales == null) return '<section class="card"><h2>Sales history</h2><p class="meta">Sales history loads with the live catalog.</p></section>';
-    if (!rows.length) return '<section class="card"><h2>Sales history</h2><p class="meta">No imported Pro Shop sales for this school yet.</p></section>';
-    return '<section class="card" aria-label="Sales history"><h2>Sales history</h2>' +
-      '<p class="meta">' + liveSalesTotal + ' imported sale' + (liveSalesTotal === 1 ? '' : 's') + '.</p>' +
-      rows.map(function (row) {
-        var school = ctx.school ? ctx.school(row.locationId).name : row.locationId;
-        return '<div class="split"><span><strong>' + esc(row.itemName) + '</strong><div class="meta">' + esc(showWhen(row.soldOn) + ' · ' + school + (row.sku ? ' · ' + row.sku : '') + ' · qty ' + row.qty) + '</div></span><strong>' + esc(money(row.amountCents || 0)) + '</strong></div>';
-      }).join('') + '</section>';
+    if (!(ctx.live && ctx.api && root.CrmSalesDesk)) {
+      return '<section class="card"><h2>Sales history</h2><p class="meta">Sales history loads with the live catalog.</p></section>';
+    }
+    loadDesk(ctx);
+    return root.CrmSalesDesk.page(ctx, salesShop(ctx));
+  }
+
+  /** What the Sales page borrows from this one. */
+  function salesShop(ctx) {
+    return {
+      schoolName: schoolName,
+      showWhen: showWhen,
+      unfinishedHtml: function () { return openSalesHtml(ctx); },
+      /** Every item and size on the register, for an exchange. */
+      choices: function (schoolId) {
+        var out = [];
+        cards(books().filter(function (item) { return item.active !== false; }), schoolId).forEach(function (card) {
+          card.options.forEach(function (option) {
+            var item = findItem(option.itemId);
+            out.push({ itemId: option.itemId, name: item.name, variant: option.variant, priceCents: option.priceCents, here: onHand(item, schoolId) });
+          });
+        });
+        return out;
+      },
+      stockChanged: function () { liveKey = ''; deskState = ''; },
+      /** Back to the register with the same buyer and school. */
+      sellTo: function (sale) {
+        if (saleBusy || saleUnsure) { toast(ctx, 'bad', 'The last sale on the register is not settled. Finish it first.'); return; }
+        view = 'register';
+        buyer = sale.memberId ? { kind: 'member', id: sale.memberId } : { kind: 'guest', id: '' };
+        saleSchool = sale.locationId;
+        saleNote = '';
+        receipt = null;
+        clearSaved();
+      },
+    };
+  }
+
+  function salesChanged() {
+    if (root.CrmSalesDesk) root.CrmSalesDesk.changed();
   }
 
   function page(ctx) {
@@ -1419,7 +1449,6 @@
     liveKey = key;
     if ((ctx && ctx.live ? 'live' : 'demo') !== 'live' || !ctx.api) {
       liveItems = liveDeskNow() ? [] : null;
-      liveSales = liveDeskNow() ? [] : null;
       promos = liveDeskNow() ? [] : [SAMPLE_PROMO];
       if (liveDeskNow()) items = [];
       liveShopState = liveDeskNow() ? 'idle' : '';
@@ -1427,13 +1456,6 @@
     }
     liveShopState = 'loading';
     liveShopError = '';
-    var scope = ctx && ctx.schoolId ? ctx.schoolId() : 'all';
-    var salesQ = scope && scope !== 'all' ? ('?locationId=' + encodeURIComponent(scope) + '&limit=80') : '?limit=80';
-    ctx.api('/v1/pro-shop/sales' + salesQ).then(function (res) {
-      liveSales = (res && res.ok && res.body && Array.isArray(res.body.sales)) ? res.body.sales : [];
-      liveSalesTotal = (res && res.ok && res.body && res.body.total != null) ? Number(res.body.total) || 0 : liveSales.length;
-      if (ctx.render) ctx.render();
-    });
     ctx.api('/v1/shop/inventory').then(function (res) {
       if (res && res.ok && res.body && Array.isArray(res.body.items)) {
         liveItems = res.body.items.map(normalizeLive);
@@ -1526,6 +1548,7 @@
     };
     saleNote = note;
     clearSaleState();
+    salesChanged();
     toast(ctx, paid && (paid.stockFailed || paid.amountUnsure) ? 'bad' : 'ok', note);
   }
 
@@ -1600,14 +1623,8 @@
       var code = body.error && body.error.code;
       // The buyer or school changed after a first try that may have been charged. Keep the number, so only a new sale can go on.
       if (code === 'key_in_use') return stopSale(ctx, 'This sale changed after the first try, and that try may have been charged. Nothing was charged this time. Check the first one before you start a new sale.', 'charge');
-      if (code === 'earlier_sale_charged') {
-        // These items are partly paid for. Leaving them up would charge the family for them again.
-        cart = [];
-        miscDraft = null;
-        miscOpen = false;
-        clearSaleState();
-        return stopSale(ctx, errorText(res, '') + ' Ring up only what was not in the first try. Stock did not change for the first try, so correct any shop items in Inventory.', 'charged');
-      }
+      if (code === 'earlier_sale_charged' || code === 'earlier_sale_recorded') return earlierSale(ctx, res);
+      if (signInProblem(res)) return stopSale(ctx, errorText(res, '') + ' The first try may still have gone through.', saleUnsure);
       saleKey = '';
       if (res.demo) return stopSale(ctx, 'Sign in to charge a card. Nothing was charged.');
       if (res.ok) return stopSale(ctx, 'Card charges are turned off. Nothing was charged.');
@@ -1615,13 +1632,40 @@
     });
   }
 
+  /** Being signed out says nothing about a first try that had no clear answer. */
+  function signInProblem(res) { return saleUnsure && (res.status === 401 || res.status === 403); }
+
+  /**
+   * A first try under this sale number was paid. Its items are what the family paid for, so
+   * its stock is finished here, and the cart is emptied so they are not charged again.
+   */
+  function earlierSale(ctx, res) {
+    var first = saleKey;
+    cart = [];
+    miscDraft = null;
+    miscOpen = false;
+    clearSaleState();
+    saleBusy = true;
+    salesChanged();
+    var text = errorText(res, '') + ' Ring up only what was not in the first try.';
+    return shelf(ctx, { action: 'finish', saleKey: first }).then(function (stock) {
+      deskState = '';
+      if (stock.ok && stock.body && stock.body.done) putCounts(stock.body.items);
+      return stopSale(ctx, text + (stock.ok && stock.body && stock.body.done ? ' Stock is updated for the first try.' + owedNote(stock.body.queued || [])
+        : stock.status === 404 ? ' If it had shop items, check their count in Inventory.'
+          : ' Stock did not update for the first try. Open Orders and press Update stock on it.'), 'charged');
+    });
+  }
+
   function recordCash(ctx, input, member) {
     var retry = saleUnsure === 'cash';
+    if (!saleKey) saleKey = 'pos-' + root.crypto.randomUUID();
     var names = input.lines.map(function (line) { return line.description + (line.qty > 1 ? ' × ' + line.qty : ''); }).join(', ');
     var payload = saleBody(input, {
       method: input.payer.method,
       locationId: input.locationId,
       register: true,
+      saleKey: saleKey,
       note: ((input.note ? input.note + ' · ' : '') + names).slice(0, 300),
       // The items are in front of staff, so the same price earlier this week is not a duplicate.
       // After a dropped connection it might be this very sale, so the server checks.
@@ -1641,6 +1685,12 @@
       if (!res || res.offline || res.status >= 500) {
         return stopSale(ctx, 'The connection dropped, so this payment may or may not be recorded. Try again. A match will not be recorded twice.', 'cash');
       }
+      var code = body.error && body.error.code;
+      if (code === 'earlier_sale_charged' || code === 'earlier_sale_recorded') return earlierSale(ctx, res);
+      if (code === 'key_in_use') return stopSale(ctx, 'This sale changed after the first try, and that try was recorded for another buyer or school. Nothing was recorded this time. Check it under Sales before you start a new sale.', 'cash');
+      if (code === 'charge_unconfirmed') return stopSale(ctx, errorText(res, ''), 'charge');
+      if (signInProblem(res)) return stopSale(ctx, errorText(res, '') + ' The first try may still have been recorded.', saleUnsure);
+      saleKey = '';
       if (res.demo) return stopSale(ctx, 'Sign in to record a payment. Nothing was recorded.');
       if (res.ok) return stopSale(ctx, 'Recording cash and checks is turned off. Nothing was recorded.');
       return stopSale(ctx, errorText(res, 'The payment was not recorded.'));
@@ -2041,6 +2091,7 @@
 
   function onInput(event) {
     var id = event && event.target ? event.target.id : '';
+    if (view === 'sales' && root.CrmSalesDesk && event && event.target) return root.CrmSalesDesk.onInput(event.target);
     if (id === 'pos-q') { productQuery = event.target.value; shown = PAGE_SIZE; return true; }
     if (id === 'pos-member-q') { memberQuery = event.target.value; return true; }
     if (id === 'pos-inv-q') { invQuery = event.target.value; shown = PAGE_SIZE; return true; }
@@ -2071,6 +2122,7 @@
 
   function handle(act, el, ctx) {
     if (!act || act.indexOf('pos-') !== 0) return false;
+    if (act.indexOf('pos-sales-') === 0) return root.CrmSalesDesk ? root.CrmSalesDesk.handle(act, el, ctx, salesShop(ctx)) : false;
     if (act === 'pos-retry') { clearLoadError(); if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-tab') {
       var nextTab = el.getAttribute('data-tab');

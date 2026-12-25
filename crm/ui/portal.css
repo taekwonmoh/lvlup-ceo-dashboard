@@ -4427,3 +4427,17 @@ button.mc-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .pos-saved-row:disabled { opacity: .55; cursor: not-allowed; }
 .inv-form label.check { display: flex; align-items: center; gap: 10px; }
 .inv-form label.check input { width: auto; min-height: 22px; }
+
+/* Pro Shop → Sales */
+.till-day { display: flex; align-items: center; gap: 8px; }
+.till-day input { width: auto; }
+.till-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 10px 0; }
+.till-type { display: flex; flex-direction: column; gap: 2px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; }
+.till-type strong { font-size: 1.3rem; }
+.sale-form > label { display: block; margin-top: 10px; }
+.sale-form .split { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.sale-form .back-qty { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.sale-form .back-qty select { width: auto; }
+.sale-form .check-row { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.sale-form .check-row input { width: 20px; height: 20px; flex: 0 0 auto; }
+.pos-sales .tx-summary .big { width: auto; margin-top: 0; }
