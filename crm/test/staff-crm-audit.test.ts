@@ -33,7 +33,7 @@ test('desk today counts paid revenue and historical enrollments from started_on'
   assert.match(src, /reconstructActiveMonths/);
   assert.equal(src.includes('index === months.length - 1 ? members : 0'), false);
   assert.match(src, /joined_on/);
-  assert.match(src, /coalesce\(joined_on, trial_on, imported_at::date\)/);
+  assert.match(src, /coalesce\(joined_on, trial_on, \(imported_at at time zone 'America\/Chicago'\)::date\)/);
 });
 
 test('members list is one row per student and includes amount and card status', () => {

@@ -293,11 +293,14 @@ test('loading GymDesk again after a charge keeps one schedule and the date the C
 });
 
 test('a renamed plan keeps the bill date and never bills the old and the new line', async () => {
+  // GymDesk still bills when these are loaded, whatever today's date is. The CRM starts after.
+  await w.pool.query(`update merchant_accounts set billing_start_on = null where location_id = 'waunakee'`);
   await load([{ id: '10000510', sub: '' }]);
   await w.card((await lines('10000510'))[0].family_id, 'waunakee', '81333333');
   await load([{ id: '10000510', plan: 'Standard 2027', cents: 11000, sub: '' }]);
   const rows = await lines('10000510');
   assert.deepEqual(rows.filter(row => row.status === 'active').map(row => [row.plan_name, row.amount_cents, row.membership]), [['Standard 2027', 11000, 'active']]);
+  await w.startOn('waunakee', '2027-01-01');
   await w.at('2027-01-05').run();
   assert.deepEqual(w.charges.map(charge => charge.cents), [11000]);
 });

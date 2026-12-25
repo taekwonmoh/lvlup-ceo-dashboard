@@ -311,8 +311,8 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       `select count(*)::int as n from leads
         where pipeline_status in ('trial_booked', 'trial_attended')
           and ($1::text[] is null or location_id = any ($1::text[]))
-          and coalesce(trial_on, created_at::date) >= ($2::date - 6)
-          and coalesce(trial_on, created_at::date) <= $2::date`,
+          and coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) >= ($2::date - 6)
+          and coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) <= $2::date`,
       [scope, weekStart],
     ),
     countWhere(
@@ -434,14 +434,14 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
   );
   const trialsLive = await safeQuery(
     pool,
-    `select to_char(coalesce(trial_on, created_at::date), 'YYYY-MM') as month, count(*)::int as n,
+    `select to_char(coalesce(trial_on, (created_at at time zone 'America/Chicago')::date), 'YYYY-MM') as month, count(*)::int as n,
             count(*) filter (where pipeline_status = 'converted')::int as joined
        from leads
       where pipeline_status in ('trial_booked', 'trial_attended', 'converted')
         and ($1::text[] is null or location_id = any ($1::text[]))
-        and coalesce(trial_on, created_at::date) >= $2::date
-        and coalesce(trial_on, created_at::date) < $3::date
-        and coalesce(trial_on, created_at::date) <= $4::date
+        and coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) >= $2::date
+        and coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) < $3::date
+        and coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) <= $4::date
       group by 1`,
     [scope, trendStart, trendEnd, asOf],
   );
@@ -460,11 +460,11 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
   );
   const leadsLiveByMonth = await safeQuery(
     pool,
-    `select to_char(created_at::date, 'YYYY-MM') as month, count(*)::int as n
+    `select to_char((created_at at time zone 'America/Chicago')::date, 'YYYY-MM') as month, count(*)::int as n
        from leads
       where ($1::text[] is null or location_id = any ($1::text[]))
-        and created_at::date >= $2::date and created_at::date < $3::date
-        and created_at::date <= $4::date
+        and (created_at at time zone 'America/Chicago')::date >= $2::date and (created_at at time zone 'America/Chicago')::date < $3::date
+        and (created_at at time zone 'America/Chicago')::date <= $4::date
       group by 1`,
     [scope, trendStart, trendEnd, asOf],
   );
@@ -782,22 +782,22 @@ export async function deskLeads(pool: SqlPool, actor: Actor | null, search: URLS
   const live = await safeQuery(
     pool,
     `select id, location_id, pipeline_status, child_name, first_name, last_name, source, trial_on, created_at,
-            coalesce(trial_on, created_at::date) as sort_on
+            coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) as sort_on
        from leads
       where ($1::text[] is null or location_id = any ($1::text[]))
         and ($2::text is null or lower(coalesce(child_name, '') || ' ' || coalesce(first_name, '') || ' ' || coalesce(last_name, '')) like $2)
-      order by coalesce(trial_on, created_at::date) desc nulls last, created_at desc
+      order by coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) desc nulls last, created_at desc
       limit $3`,
     [scope, like, fetchCount],
   );
   const imported = await safeQuery(
     pool,
     `select gymdesk_lead_id, location_id, child_name, source, status, trial_on, joined_on, imported_at,
-            coalesce(joined_on, trial_on, imported_at::date) as sort_on
+            coalesce(joined_on, trial_on, (imported_at at time zone 'America/Chicago')::date) as sort_on
        from imported_leads
       where ($1::text[] is null or location_id = any ($1::text[]))
         and ($2::text is null or lower(coalesce(child_name, '')) like $2)
-      order by coalesce(joined_on, trial_on, imported_at::date) desc nulls last
+      order by coalesce(joined_on, trial_on, (imported_at at time zone 'America/Chicago')::date) desc nulls last
       limit $3`,
     [scope, like, fetchCount],
   );
@@ -973,7 +973,7 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
       source: 'checkin',
     })),
     ...bookings.map(row => ({
-      date: dayOf(row.starts_at),
+      date: chicagoToday(new Date(row.starts_at as string)),
       className: row.title ? String(row.title) : 'Class',
       locationId: String(row.location_id || locationId),
       source: 'booking',

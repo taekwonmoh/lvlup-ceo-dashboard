@@ -376,6 +376,8 @@ test('a live profile gives the membership to the desk to change, and to an instr
 
 test('a membership made here is never said to be collected by GymDesk', async () => {
   const kid = kidOf(await enroll(desk, ids.std));
+  // GymDesk collects at this school, whatever today's date is.
+  await w.pool.query(`update merchant_accounts set billing_start_on = null where location_id = 'waunakee'`);
   const imported = await w.kid({ planName: 'Old Standard', cents: 15000, dueOn: TODAY });
   const next = async (member: string) => (await w.call(owner, 'GET', '/v1/desk/members/' + member)).body.upcoming;
   const ours = await next(kid.memberId);

@@ -71,8 +71,14 @@ async function billDue(db: Queryable, actor: Actor, due: Record<string, unknown>
 
 async function eventDue(db: Queryable, actor: Actor, id: string, sale: Wanted): Promise<DeskDue> {
   const row = (await db.query(
-    `select r.member_id::text as member_id, r.status, r.order_id, r.payment_status, r.amount_paid_cents, e.location_id
-       from event_registrations r join events e on e.id = r.event_id where r.id = $1`,
+    `select r.member_id::text as member_id, r.status, r.order_id, r.payment_status, r.amount_paid_cents, e.location_id,
+            -- An online payment for this person with no answer yet. A guest is matched by name.
+            (select o.invoice_number from event_orders o, jsonb_array_elements(o.attendees) a
+              where o.event_id = r.event_id and o.status = 'checking'
+                and (a->>'memberId' = r.member_id::text
+                     or lower(btrim(a->>'name')) = lower(btrim(coalesce(l.child_name, l.guardian_name, concat_ws(' ', m.first_name, m.last_name))))) limit 1) as checking
+       from event_registrations r join events e on e.id = r.event_id
+       left join members m on m.id = r.member_id left join leads l on l.id = r.lead_id where r.id = $1`,
     [id],
   )).rows[0];
   if (!row || (row.location_id && !canSeeLocation(actor, String(row.location_id)))) {
@@ -84,6 +90,10 @@ async function eventDue(db: Queryable, actor: Actor, id: string, sale: Wanted): 
   if (row.order_id || Number(row.amount_paid_cents) > 0 || row.payment_status === 'paid' || row.payment_status === 'free') {
     throw new CrmError(409, 'already_paid', `This spot is already paid for. ${sale.nothing}`);
   }
+  if (row.checking) {
+    throw new CrmError(409, 'charge_unanswered',
+      `They may have already paid online for this. Look for ${row.checking} in Authorize.net, then answer it under Billing, Charges to check. ${sale.nothing}`);
+  }
   return { key: `event:${id}`, category: goNinja(sale.locationId) ? 'gn_events' : 'events', addsFee: false, membershipId: null, periodOn: null, refId: id };
 }
 
@@ -92,14 +102,7 @@ async function eventDue(db: Queryable, actor: Actor, id: string, sale: Wanted): 
  * that went back in full counts as not paid. `saleKey` is the sale asking, which is not its own rival.
  */
 export async function assertNotPaid(db: Queryable, due: DeskDue, nothing: string, saleKey: string | null = null): Promise<void> {
-  const kept = (await db.query(
-    due.refId
-      ? `select coalesce(sum(amount_cents), 0)::int as cents from manual_payments where ref_id = $1 and status = 'paid'`
-      : `select coalesce(sum(amount_cents), 0)::int as cents from manual_payments
-          where membership_id = $1::uuid and period_on = $2::date and kind = any($3::text[]) and status = 'paid'`,
-    due.refId ? [due.refId] : [due.membershipId, due.periodOn, TUITION_KINDS],
-  )).rows[0];
-  if (Number(kept.cents) > 0) throw new CrmError(409, 'already_paid', `This is already recorded as paid. ${nothing}`);
+  // Charges with no answer first, then the ledger. One saved between the two looks is then seen in both, not missed.
   const open = (await db.query(
     `select c.invoice_number from billing_gateway_claims c
       where c.kind = 'charge' and c.detail->'due'->>'key' = $1 and c.idempotency_key <> $2
@@ -108,6 +111,14 @@ export async function assertNotPaid(db: Queryable, due: DeskDue, nothing: string
       limit 1`,
     [due.key, saleKey || ''],
   )).rows[0];
+  const kept = (await db.query(
+    due.refId
+      ? `select coalesce(sum(amount_cents), 0)::int as cents from manual_payments where ref_id = $1 and status = 'paid'`
+      : `select coalesce(sum(amount_cents), 0)::int as cents from manual_payments
+          where membership_id = $1::uuid and period_on = $2::date and kind = any($3::text[]) and status = 'paid'`,
+    due.refId ? [due.refId] : [due.membershipId, due.periodOn, TUITION_KINDS],
+  )).rows[0];
+  if (Number(kept.cents) > 0) throw new CrmError(409, 'already_paid', `This is already recorded as paid. ${nothing}`);
   if (open) {
     throw new CrmError(409, 'charge_unanswered',
       `A card may already have been charged for this. Look for ${open.invoice_number} in Authorize.net, then answer it under Billing, Charges to check. ${nothing}`);

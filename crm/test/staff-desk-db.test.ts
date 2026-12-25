@@ -103,6 +103,15 @@ test('a check-in is saved once, counts today, and becomes the last class', async
   assert.deepEqual([profile.totalClasses, profile.classesLast30], [1, 1]);
 });
 
+test('an evening class is on its own day in Attendance on the profile', async () => {
+  const evening = (await pool.query(
+    `insert into class_sessions (location_id, title, starts_at, ends_at, capacity, status)
+     values ('waunakee', 'Evening class', '2026-12-29T18:30:00-06', '2026-12-29T19:15:00-06', 12, 'scheduled') returning id`)).rows[0].id;
+  await pool.query(`insert into bookings (session_id, member_id, status, kind) values ($1, $2, 'booked', 'member')`, [evening, ANA]);
+  const { attendance } = (await api('GET', '/v1/desk/members/' + ANA)).json;
+  assert.deepEqual(attendance.filter((row: any) => row.className === 'Evening class').map((row: any) => row.date), ['2026-12-29']);
+});
+
 test('one person counts once a day, whichever of the three places it was written', async () => {
   await checkIn(ANA);
   await checkIn(ANA, { sessionId: CLASS_NOW });
@@ -280,6 +289,14 @@ test('Today counts families with a failed payment once, and only for staff who c
   assert.equal((await api('GET', '/v1/desk/today')).json.failedPayments, 1);
   assert.equal((await api('GET', '/v1/desk/today', undefined, login('owner', []))).json.failedPayments, 2);
   await pool.query(`delete from billing_dunning`);
+});
+
+test('a lead that comes in after 6 PM counts on that day and in that month', async () => {
+  await pool.query(`insert into leads (location_id, guardian_name, child_name, pipeline_status, created_at) values ('verona', 'Pat Sample', 'Late Sample', 'trial_booked', '2026-12-31T19:30:00-06')`);
+  const board = (await api('GET', '/v1/desk/today?asOf=2026-12-31&locationId=verona', undefined, login('owner', []))).json;
+  const december = (rows: any[]) => rows.find(row => row.key === '2026-12');
+  assert.equal(board.trialsThisWeek, 1);
+  assert.deepEqual([december(board.months)?.trials, december(board.months)?.leads], [1, 1]);
 });
 
 test('a profile sends the address in parts, so an edit can change one of them', async () => {
