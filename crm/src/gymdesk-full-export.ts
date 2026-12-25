@@ -657,6 +657,7 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
           ? planSchoolRefresh(await readHistorySnapshot(client, school), historyIncoming)
           : null;
         const liveMembers = staged.filter(member => member.status === 'active' || member.status === 'hold');
+        const billedBefore = await activeLines(client, school);
         const stagedLoad = await importStaging(client, { members: liveMembers, profiles: [], holds: [], waivers: [], rejected: roster.rejected });
         const unreadMemberIds = [
           ...(roster.rejected || []).map(row => row.memberId || ''),
@@ -690,7 +691,8 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
             plainPricesOk: options.plainPrices,
           });
           for (const row of scheduleLoad.outcomes) {
-            if (row.outcome !== 'skipped') continue;
+            // Listed below, with the other canceled students.
+            if (row.outcome !== 'skipped' || row.reason === 'canceled_here') continue;
             loadNotes.push(`scheduleSkip ${row.memberId} ${row.reason || 'skipped'}`);
           }
           counts.scheduleSkipped = scheduleLoad.skipped;
@@ -698,6 +700,14 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
           // The CRM bills them, and neither plan is charged until somebody answers under Billing, Billing run.
           for (const id of scheduleLoad.plansToPick) loadNotes.push(`pickPlan ${id}`);
         }
+        // Canceled in the CRM and still active in GymDesk. They stay canceled. Stop them in GymDesk, or reactivate them in the CRM.
+        counts.canceledHere = stagedLoad.canceledHere.length;
+        for (const id of stagedLoad.canceledHere) loadNotes.push(`canceledHere ${id}`);
+        // GymDesk no longer lists these plans, so they are not billed any more.
+        const billedNow = await activeLines(client, school);
+        const dropped = [...new Set([...billedBefore].filter(([line]) => !billedNow.has(line)).map(([, id]) => id))].sort();
+        counts.plansDropped = dropped.length;
+        for (const id of dropped) loadNotes.push(`planDropped ${id}`);
         const liveCheckins = checkins.rows.filter(row => people.some(person => person.kind === 'member' && !person.former && person.id === row.memberId));
         if (options.tier === 'full' && balances.rows.length) {
           await importAccountBalances(client, {
@@ -794,6 +804,14 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
   }
 
   return { code: 0, text: report({ ...manifest, dryRun: !options.commit }, counts, [...summaryLines(schoolSummary), ...loadNotes]) };
+}
+
+/** The billing lines of this school that would be charged, with the GymDesk member of each. */
+async function activeLines(client: pg.PoolClient, school: string): Promise<Map<string, string>> {
+  const rows = (await client.query(
+    `select id::text as id, gymdesk_member_id from imported_billing_schedules where location_id = $1 and source = 'gymdesk' and schedule_status = 'active'`, [school],
+  )).rows;
+  return new Map(rows.map(row => [String(row.id), String(row.gymdesk_member_id)]));
 }
 
 function fullHistoryIncoming(

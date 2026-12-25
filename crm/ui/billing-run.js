@@ -201,8 +201,22 @@
       (pick.memberId ? btn('open', 'Open profile', ' data-id="' + esc(pick.memberId) + '"') : '') + '</div></div>';
   }
 
+  /** Canceled here, and GymDesk still has the student on a plan the CRM does not know. */
+  function canceledHtml(ctx, view, row) {
+    var esc = ctx.esc;
+    return '<div class="card"><div class="split"><strong>' + esc(row.memberNames || 'Member not known') + '</strong><strong class="tabular">' + esc(ctx.money(row.amountCents)) + '</strong></div>' +
+      '<div class="meta">' + esc([schoolName(ctx, row.locationId), row.planName, row.canceledOn ? 'canceled here ' + day(row.canceledOn) : 'canceled here', row.nextBillOn ? 'next GymDesk bill ' + day(row.nextBillOn) : ''].filter(Boolean).join(' · ')) + '</div>' +
+      '<p><strong>Did this student leave?</strong> The student is canceled here, but GymDesk still has this plan. Nobody is billed here.</p>' +
+      '<p class="meta">If the student left, stop the plan in GymDesk too, or the family is still charged there. If the student is back, open the profile and reactivate the student. The next GymDesk load brings this plan in.</p>' +
+      '<div class="profile-actions">' + (view.canAct ? btn('br-ask', 'Leave canceled', ' data-kind="leave_canceled" data-pick="1" data-id="' + esc(row.scheduleId) + '"') : '') +
+      btn('open', 'Open profile', ' data-id="' + esc(row.memberId) + '"') + '</div></div>';
+  }
+
   function findPlan(id) {
     var found = null;
+    ((cells.attention && cells.attention.body && cells.attention.body.canceledButListed) || []).forEach(function (row) {
+      if (row.scheduleId === id) found = { id: id, tried: false, pick: { plans: [] }, row: { memberNames: row.memberNames, locationId: row.locationId, planName: row.planName, tuitionCents: row.amountCents, dueOn: row.nextBillOn, openPayments: [] } };
+    });
     ((cells.attention && cells.attention.body && cells.attention.body.plansToPick) || []).forEach(function (pick) {
       pick.plans.forEach(function (plan) {
         if (plan.scheduleId !== id) return;
@@ -270,7 +284,8 @@
     var atDesk = cell.body.waiting.filter(function (row) { return row.reason === 'pays_in_person'; });
     var bills = cell.body.items.map(function (row) { return billHtml(ctx, view, row, true); })
       .concat(cell.body.waiting.filter(function (row) { return row.reason !== 'pays_in_person' && !inPick(row); }).map(untried));
-    bills = picks.map(function (pick) { return pickHtml(ctx, view, pick); }).concat(bills);
+    bills = picks.map(function (pick) { return pickHtml(ctx, view, pick); })
+      .concat((cell.body.canceledButListed || []).map(function (row) { return canceledHtml(ctx, view, row); }), bills);
     return head + (view.canAct || !bills.length ? '' : '<p class="meta">Only an owner can charge or close these.</p>') +
       (bills.length ? bills.join('') : twice.length ? '' : '<p class="quiet">Nothing is waiting for you.</p>') + twice.map(function (row) { return twiceHtml(ctx, row); }).join('') +
       (atDesk.length ? fold(ctx, 'at-desk', 'Collect at the desk (' + atDesk.length + ')', function () {
@@ -397,7 +412,7 @@
 
   var TITLES = {
     charge: 'Charge this bill now?', went_through: 'It went through', did_not: 'It did not go through?', paid: 'Already paid', waive: 'Do not collect this bill?',
-    move_to: 'Move to another day', stop_duplicate: 'Stop this billing schedule?', keep_both: 'Bill both plans?', use_plan: 'Bill this plan?', both_right: 'Are both plans right?', run: 'Charge these now?', start: 'Turn on automatic billing',
+    move_to: 'Move to another day', stop_duplicate: 'Stop this billing schedule?', keep_both: 'Bill both plans?', use_plan: 'Bill this plan?', both_right: 'Are both plans right?', leave_canceled: 'Leave this student canceled?', run: 'Charge these now?', start: 'Turn on automatic billing',
     pause: 'Pause all payments?', finish: 'End holds and cancellations each morning?', unpause: 'Start payments again?',
   };
 
@@ -472,6 +487,9 @@
       var others = ask.target.pick.plans.filter(function (plan) { return plan.scheduleId !== ask.target.id; }).map(function (plan) { return plan.planName; });
       body = '<p>From now on the student is billed ' + esc(ctx.money(row.tuitionCents)) + ' for ' + esc(row.planName) + '. The next bill is ' + esc(day(row.dueOn)) + '.</p><p>' + esc(others.join(' and ')) + ' is stopped here. Holds, payments, and a last day that were saved stay. Nothing is charged now.</p>' + noteField(ctx, 'Note (you can leave this empty)');
       go = 'Bill ' + esc(row.planName);
+    } else if (ask.kind === 'leave_canceled') {
+      body = '<p>The student stays canceled and is not billed here. This is not asked again.</p><p>This does not stop GymDesk. Stop ' + esc(row.planName) + ' there too, or the family is still charged.</p>' + noteField(ctx, 'Note (you can leave this empty)');
+      go = 'Leave canceled';
     } else if (ask.kind === 'both_right') {
       body = '<p>' + esc([row.planName].concat(row.otherPlans.map(function (other) { return other.planName; })).join(' and ')) + '</p><p>The student is billed for both from now on, and this is not asked again. Nothing is charged now.</p>' + noteField(ctx, 'Note (you can leave this empty)');
       go = 'Bill both plans';
@@ -498,7 +516,7 @@
     }
     var title = ask.kind === 'start' && ask.id ? (ask.isOn ? 'New start date for ' : 'Turn on ') + schoolName(ctx, ask.id) : TITLES[ask.kind];
     return '<div class="sheet"><button type="button" class="sheet-back" data-act="br-close" aria-label="Close"' + off + '></button><div class="panel" role="dialog" aria-modal="true" aria-label="' + esc(title) + '"><h2>' + esc(title) + '</h2>' +
-      (row ? '<p class="lede">' + esc([row.memberNames, schoolName(ctx, row.locationId), 'due ' + day(row.dueOn)].filter(Boolean).join(' · ')) + '</p>' : '') + body +
+      (row ? '<p class="lede">' + esc([row.memberNames, schoolName(ctx, row.locationId), ask.kind === 'leave_canceled' ? '' : 'due ' + day(row.dueOn)].filter(Boolean).join(' · ')) + '</p>' : '') + body +
       (ask.message ? '<p class="note" role="alert">' + esc(ask.message) + '</p>' : '') +
       '<div class="pipe-actions">' + (go && !ask.done ? '<button type="button" class="big primary" data-act="br-go"' + off + '>' + (busy ? 'Working…' : go) + '</button>' : '') +
       '<button type="button" class="ghost" data-act="br-close"' + off + '>' + (ask.done || !go ? 'Close' : 'Cancel') + '</button></div></div></div>';

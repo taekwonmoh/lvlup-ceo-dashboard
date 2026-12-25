@@ -18,6 +18,7 @@ import type { ChargeEnv } from './charge-gate.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import type { Queryable } from './payment-link.ts';
+import { canceledButListed } from './gymdesk-canceled.ts';
 import { plansToPick } from './plan-pick.ts';
 import type { Sql } from './query.ts';
 
@@ -127,6 +128,8 @@ export async function billsWaiting(pool: Queryable, env: ChargeEnv, locationIds:
     waiting: waiting.map(line => ({ ...lineView(line), chargeNow: offer(line) })),
     /** Students whose plan GymDesk replaced, from the day of the load. Neither plan is billed until somebody picks one. */
     plansToPick: await plansToPick(pool, locationIds),
+    /** Students canceled here whom GymDesk lists on a plan the CRM does not know. Nobody is billed. */
+    canceledButListed: await canceledButListed(pool, locationIds),
     /** Months both GymDesk and the CRM collected, and payments GymDesk took during a hold. The student's next bill waits for a person. */
     paidTwice: await paidTwice(pool, { locationIds, on: today }),
   };

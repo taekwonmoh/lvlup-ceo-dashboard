@@ -309,6 +309,22 @@ A recurring row with a blank frequency, a blank member name, or an unknown frequ
 
 A dry run with `CRM_TEST_DATABASE_URL` prints inserted, updated, and removed counts and rolls back. Without that URL the dry run says the database was not read. Commit applies the same counts. A payment or shop row that comes back under another id (its transaction number is known now, or its row number moved) updates the stored row, and a blank in the export never clears a stored value. Live `charges`, `attendance`, `bookings`, and `leads` are not deleted. A row that did not come from GymDesk is not deleted. The command does not charge and it does not deploy.
 
+`--exported-on YYYY-MM-DD` is the day somebody downloaded the files. It is saved with the load. A school's first billing run charges nobody until the CRM can tell that every GymDesk payment from before the start date is here. Rows that are only planned, and canceled rows, never prove it. One of these does:
+
+- a payment GymDesk really took or tried (paid, refunded, declined, or waiting with a transaction number), dated on the start date or later
+- a load with `--exported-on` on the start date or later
+- payment history files (section 8) with `--exported-on` on the start date or later, once they are merged
+
+A payment that was still scheduled in the files, for a day before the start, shows that the files are older than somebody said. Then nobody is charged there either. So make the export on the start date or later, load it with all payments, and pass the real day. Give the day of the download, never the day of the load.
+
+The load report ends with one line for each student staff should look at, by GymDesk member id:
+
+| Line | Meaning |
+|---|---|
+| `canceledHere` | Canceled in the CRM, still active in GymDesk. The load leaves the student canceled. Stop the plan in GymDesk, or reactivate the student in the CRM and load again. A plan the CRM does not know is also asked about under Billing, Billing run. |
+| `planDropped` | GymDesk no longer lists this plan, so the CRM stopped it too. A family who paid ahead has to be kept: see the price and date marks (`crm_amount_owned`, `crm_date_owned`). |
+| `pickPlan` | GymDesk replaced a plan the CRM bills. Billing run asks which one is right. |
+
 ## 8. Complete payment history
 
 `crm/scripts/gymdesk-history.ts` reads GymDesk's own payments and Sales exports so payments can be checked after GymDesk is closed. It only adds or fills in `imported_payments`, `imported_shop_orders`, `imported_shop_order_lines`, and the two `gymdesk_history_*` tables, and marks an `imported_pro_shop_sales` row as replaced when the full order is here. It deletes nothing and changes no schedule, price, bill date, membership, status, opt-out, or note.

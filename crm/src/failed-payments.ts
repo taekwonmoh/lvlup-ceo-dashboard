@@ -83,7 +83,7 @@ async function expiredCards(pool: SqlPool, locationIds: string[], today: string)
 
 export async function listFailedPayments(pool: SqlPool, env: RecurringBillingEnv, locationIds: string[], now: Date) {
   const today = chicagoToday(now);
-  const { chargingOn, items, waiting, plansToPick } = await billsWaiting(pool, env, locationIds, today);
+  const { chargingOn, items, waiting, plansToPick, canceledButListed } = await billsWaiting(pool, env, locationIds, today);
   const toPick = new Set(plansToPick.flatMap(pick => pick.plans.map(plan => plan.scheduleId)));
   const charging = await schoolsCharging(pool, env, now);
   const payments: FailedPayment[] = [
@@ -97,6 +97,11 @@ export async function listFailedPayments(pool: SqlPool, env: RecurringBillingEnv
       id: `pick:${pick.keepsId}`, kind: 'waiting' as const, memberId: pick.memberId, familyId: pick.familyId, memberName: pick.memberNames || 'Member not known', locationId: pick.locationId,
       planName: pick.plans.map(plan => plan.planName).join(' or '), dueOn: pick.plans.map(plan => plan.nextBillOn).filter(Boolean).sort()[0] ?? null, amountCents: pick.plans.find(plan => !plan.goneSince)?.amountCents ?? null,
       reason: REASON_TEXT.plan_replaced, attempt: 0, nextText: 'Waiting for a decision', note: null, canRetry: false,
+    })),
+    ...canceledButListed.map(row => ({
+      id: `canceled:${row.scheduleId}`, kind: 'waiting' as const, memberId: row.memberId, familyId: row.familyId, memberName: row.memberNames || 'Member not known', locationId: row.locationId,
+      planName: row.planName, dueOn: null, amountCents: row.amountCents, reason: 'Canceled in the CRM, but still active in GymDesk. Nobody is billed here.', attempt: 0,
+      nextText: 'Waiting for a decision', note: null, canRetry: false,
     })),
     ...waiting.filter(line => isAlert(line) && !toPick.has(line.scheduleId)).map(line => ({
       id: `${line.scheduleId}:${line.dueOn}`, kind: 'waiting' as const, memberId: line.memberId, familyId: line.familyId, memberName: line.memberNames || 'Member not known', locationId: line.locationId,

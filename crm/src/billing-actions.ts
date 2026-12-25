@@ -40,6 +40,7 @@ import {
 } from './daily-recurring-billing.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { leaveCanceled } from './gymdesk-canceled.ts';
 import { newestTriedSql } from './gymdesk-loaded.ts';
 import { dueMembershipChanges } from './membership-finish.ts';
 import { pickPlan, refuseLostChanges } from './plan-pick.ts';
@@ -264,8 +265,15 @@ async function decideSchedule(pool: SqlPool, env: RecurringBillingEnv, deps: Dai
   const dueOn = dueDateOf(schedule);
   if (body.dueOn !== undefined && body.dueOn !== dueOn) throw new CrmError(409, 'other_bill', 'That is not this member\'s oldest open bill any more. Nothing was changed. Load it again.');
   if (action === 'charge_now') return chargeNow(pool, env, deps, actor, { scheduleId: schedule.id, locationId, itemId: null, dueOn, body });
-  if (schedule.schedule_status !== 'active') throw new CrmError(409, 'not_active', 'This billing schedule is not active.');
   const entity = { type: 'billing_schedule', id: schedule.id, locationId };
+  if (action === 'leave_canceled') {
+    await withTx(pool, async client => {
+      if (!await leaveCanceled(client, schedule.id)) throw new CrmError(409, 'nothing_to_answer', 'This student is not waiting for an answer any more. Nothing was changed. Load it again.');
+      await audit(client, actor, 'billing_left_canceled', entity, { note: note || undefined });
+    });
+    return { status: 'left_canceled', charged: false };
+  }
+  if (schedule.schedule_status !== 'active') throw new CrmError(409, 'not_active', 'This billing schedule is not active.');
   if (action === 'move_to') {
     const to = String(body.on || '');
     if (!DAY.test(to) || to < today || to > addDays(today, 400)) throw new CrmError(400, 'bad_date', 'Pick a day from today on.');

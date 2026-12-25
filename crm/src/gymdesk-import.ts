@@ -177,7 +177,7 @@ export async function handleGymdeskImport(input: {
       if (existing) {
         await client.query(
           `update members set first_name = $2, last_name = $3, preferred_name = $4, birth_date = $5,
-                 location_id = $6, status = $7::member_status, family_id = coalesce($8, family_id)
+                 location_id = $6, status = case when status = 'cancelled' then status else $7::member_status end, family_id = coalesce($8, family_id)
              where id = $1`,
           [existing, m.firstName, m.lastName, m.preferredName, m.birthDate, m.locationId, m.status, familyId],
         );

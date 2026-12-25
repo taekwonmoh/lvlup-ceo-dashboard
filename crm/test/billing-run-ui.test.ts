@@ -627,3 +627,26 @@ test('the newest GymDesk payment is shown as only that, and a school with none i
   assert.match(old.text(), /Newest GymDesk payment in the CRM: Waunakee/);
   assert.doesNotMatch(old.text(), /No GymDesk payment is in the CRM/);
 });
+
+const STILL = { scheduleId: 's77', memberId: 'm77', familyId: 'f77', memberNames: '<i>Gale</i> Sample', locationId: 'waunakee', planName: 'Standard 2027', amountCents: 11000, nextBillOn: '2027-02-01', canceledOn: '2027-01-02' };
+test('a canceled student GymDesk still lists is asked about, and "Leave canceled" sends one answer', async () => {
+  const page = desk('#billing-run', all({
+    [B + 'attention']: { chargingOn: false, items: [], waiting: [], plansToPick: [], canceledButListed: [STILL] },
+    ['POST ' + B + 'schedules/s77/decide']: { status: 'left_canceled', charged: false },
+  }));
+  await page.settle();
+  assert.match(page.text(), /Did this student leave\? The student is canceled here, but GymDesk still has this plan\. Nobody is billed here\./);
+  assert.match(page.text(), /Standard 2027 · canceled here Sat, Jan 2 · next GymDesk bill Mon, Feb 1/);
+  assert.match(page.html(), /&lt;i&gt;Gale/);
+  assert.doesNotMatch(page.text(), /Nothing is waiting for you/);
+  page.click('br-ask', { 'data-id': 's77', 'data-kind': 'leave_canceled', 'data-pick': '1' });
+  assert.match(page.text(), /This does not stop GymDesk\. Stop Standard 2027 there too, or the family is still charged\./);
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent.filter(row => /decide/.test(row.path)).map(row => [row.path, row.body.action]), [[B + 'schedules/s77/decide', 'leave_canceled']]);
+
+  const lead = desk('#billing-run', all({ [B + 'config']: config({ canAct: false, canChangeAll: false }), [B + 'attention']: { chargingOn: false, items: [], waiting: [], canceledButListed: [STILL] } }), MANAGER);
+  await lead.settle();
+  assert.match(lead.text(), /Did this student leave/);
+  assert.doesNotMatch(lead.html(), /data-kind="leave_canceled"/);
+});
