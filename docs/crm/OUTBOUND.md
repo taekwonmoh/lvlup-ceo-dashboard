@@ -42,7 +42,7 @@ Providers: Resend (`crm/src/email-resend.ts`) and Twilio (`crm/src/sms-twilio.ts
 ## Receipts and declined notices
 
 - **One-time purchases** (register, single charge, plan payment, event, party, lesson, tuition paid once; card, cash, or check) always email one receipt to the paying parent, or to the email an online buyer gave. A refund emails its own. No family or school setting turns this off. Code: `crm/src/sale-receipt.ts`.
-- **Monthly tuition** receipts go only to parents who turned them on (`tuition_receipt_choices`, off for everyone at first). `GET` and `PUT /v1/me/receipts` for the parent, `PUT /v1/desk/members/:id/guardians/:gid/receipts` for staff. A month the desk takes, and a refund of tuition, follow the same choice.
+- **Monthly tuition** receipts go only to parents who turned them on (`tuition_receipt_choices`, off for everyone at first). `GET` and `PUT /v1/me/receipts` for the parent (`sending` is false until receipts, declined notices, and email are all switched on, and the family page then says these emails have not started), `PUT /v1/desk/members/:id/guardians/:gid/receipts` for staff. A month the desk takes, and a refund of tuition, follow the same choice.
 - **Declined tuition** always emails the family, for each declined try and for a bank payment sent back later. When nobody can be reached, staff get a task.
 - `manual_payments.receipt_status` says what happened. The `sale_receipts` morning job sends receipts for payments that were saved after the desk had its answer. Payments from before migration 195 say `before` and are only sent with the **Email receipt** button (Billing, Transactions).
 - `payment_receipt_settings` (the old per-school switch) is not used.
