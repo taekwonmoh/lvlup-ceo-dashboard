@@ -31,7 +31,7 @@ test('staff queue is in the floor desk with all-schools filters and preview link
   assert.match(js, /Send Rescue Link/);
   assert.match(js, /Log Follow-Up Note/);
   assert.match(js, /Retry Draft/);
-  assert.match(js, /\/v1\/billing\/card-rescue/);
+  assert.match(read('../ui/failed-desk.js'), /\/v1\/billing\/card-rescue/);
   assert.match(js, /card-rescue-staff\.html/);
   assert.equal(new RegExp(['t', 'e', 'l'].join('') + ':|' + ['s', 'm', 's'].join('') + ':', 'i').test(js), false);
 });

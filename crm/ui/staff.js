@@ -489,6 +489,10 @@
     ui.tab = 'money';
     if (location.hash === '#transactions' || location.hash === '#transactions-refund') ui.moneyView = 'transactions';
   }
+  if (location.hash === '#billing-run') {
+    ui.tab = 'money';
+    ui.moneyView = 'run';
+  }
   if (window.CrmPosDesk && window.CrmPosDesk.ownsHash(location.hash)) {
     window.CrmPosDesk.openHash(location.hash);
     ui.tab = 'pos';
@@ -730,6 +734,7 @@
       bottomNav() +
       '</nav>' + composeFab() + moreSheet() + walkinPaymentSheet() + connectSheet() + drawer() + classRosterSheet() + eventDetailSheet() + qboDrawer() +
       (window.CrmTransactions ? window.CrmTransactions.dialog(moneyCtx()) : '') +
+      (window.CrmBillingRun ? window.CrmBillingRun.dialog(moneyCtx()) : '') +
       composeSheet() +
       (window.CrmMessageCompose ? window.CrmMessageCompose.pickerHtml(composeLinkState()) : '') +
       cmdPalette() +
@@ -940,7 +945,7 @@
     if (ui.tab === 'shift') return myShift();
     if (ui.tab === 'money') {
       var mv = ui.moneyView || 'billing';
-      return moneyNav() + (mv === 'payroll' ? payrollView() : mv === 'transactions' ? (uiLib.dataMode() === 'live' && window.CrmTransactions ? window.CrmTransactions.page(moneyCtx()) : transactionsView()) : mv === 'tax' ? (window.CrmGrowth && window.CrmGrowth.taxReportHtml ? window.CrmGrowth.taxReportHtml(studioCtx()) : money()) : money());
+      return moneyNav() + (mv === 'run' && window.CrmBillingRun ? window.CrmBillingRun.page(moneyCtx()) : mv === 'payroll' ? payrollView() : mv === 'transactions' ? (uiLib.dataMode() === 'live' && window.CrmTransactions ? window.CrmTransactions.page(moneyCtx()) : transactionsView()) : mv === 'tax' ? (window.CrmGrowth && window.CrmGrowth.taxReportHtml ? window.CrmGrowth.taxReportHtml(studioCtx()) : money()) : money());
     }
     if (ui.tab === 'inbox') return inbox();
     if (ui.tab === 'pos' && window.CrmPosDesk) return window.CrmPosDesk.page(posCtx());
@@ -1145,6 +1150,7 @@
       { kind: 'page', tab: 'money', title: 'Billing', hint: 'Payments and balances', hash: '#billing' },
       { kind: 'page', tab: 'pulse', title: 'Class feedback', hint: 'How class went', hash: '#pulse' },
     ];
+    if (seesMoney()) rows.push({ kind: 'page', tab: 'money', title: 'Billing run', hint: 'Who gets charged next, and what needs a decision', hash: '#billing-run', money: 'run' });
     if (isAdminStaff()) {
       rows.push({ kind: 'page', tab: 'people', title: 'Settings', hint: 'Staff access, schools, and each school’s settings', hash: '#settings', settings: true });
     }
@@ -1228,6 +1234,11 @@
     if (ui.tab === 'people') ui.peopleView = item.hash === '#legacy' ? 'legacy' : 'members';
     if (item.pos && window.CrmPosDesk) window.CrmPosDesk.openTab(item.pos);
     if (item.floor && window.CrmFloorDesk) window.CrmFloorDesk.openHash(item.floor);
+    if (item.floor && window.CrmFailedDesk) window.CrmFailedDesk.reload();
+    if (item.tab === 'money') {
+      ui.moneyView = item.money || 'billing';
+      if (window.CrmBillingRun) window.CrmBillingRun.reload();
+    }
     if (ui.tab === 'pulse' && window.CrmPulse) window.CrmPulse.openHash('#pulse');
     try { if (item.hash) history.replaceState(null, '', item.hash); } catch (err) { /* file preview */ }
     render();
@@ -1707,7 +1718,9 @@
     var readyCount = store.orders.filter(function (order) {
       return order.fulfillmentMethod === 'studio_pickup' && order.fulfillmentStatus === 'ready_for_pickup' && inView(order.pickupLocationId);
     }).length;
-    var alerts = deskPeople().filter(function (row) { return inView(row.school) && row.card === 'expired'; }).length;
+    // Live: families the server counted with a failed, unclear, or undecided bill, or only expired cards. A dash until it answers.
+    var failed = ui.crmToday && ui.crmToday.failedPayments;
+    var alerts = liveDesk() ? (failed == null ? '–' : failed) : deskPeople().filter(function (row) { return inView(row.school) && row.card === 'expired'; }).length;
     var sign = '';
     if (uiLib.dataMode() === 'live') sign += uiLib.liveNote(ui.liveNote);
     if (ui.signOpen) {
@@ -1724,7 +1737,7 @@
       '<div class="kpis"><div class="kpi"><span>Classes Today</span><strong>' + (classesHere(store.today).length) + '</strong></div>' +
       '<div class="kpi"><span>Checked In</span><strong>' + checked + '</strong></div>' +
       '<div class="kpi"><span>Pro Shop Pickups Ready</span><strong>' + readyCount + '</strong></div>' +
-      '<div class="kpi"><span>Billing Alerts</span><strong>' + alerts + '</strong></div></div>' +
+      (liveDesk() ? '<a class="kpi" href="#failed-payments"><span>Billing Alerts</span><strong>' + alerts + '</strong></a></div>' : '<div class="kpi"><span>Billing Alerts</span><strong>' + alerts + '</strong></div></div>') +
       '<h2>' + heading + '</h2>' + (rows.length ? frontClassList(rows) : '<div class="card empty-state"><strong>No classes at this school today.</strong><p>Open Schedule for the rest of the week.</p></div>') +
       '<h2>Pro Shop pickup queue</h2>' + queue('studio_pickup') +
       '<h2>Shipping</h2>' + queue('ship_to_home');
@@ -3601,7 +3614,7 @@
     who.stripesNeed = who.stripesNeed || 1;
     var contacts = store.contacts.filter(function (row) { return row.personId === who.id; });
     var desk = (ui.memberDesk && ui.memberDesk[who.id]) || null;
-    var cents = store.paymentPreview[who.id] != null ? store.paymentPreview[who.id] : ((desk && desk.upcoming && desk.upcoming.amountCents) || who.planCents || 0);
+    var cents = store.paymentPreview[who.id] != null ? store.paymentPreview[who.id] : (who.planCents || 0);
     var pay = ui.editPay
       ? '<label>Draft amount, dollars<input id="pay-amt" inputmode="decimal" value="' + esc((cents / 100).toFixed(2)) + '"></label><button type="button" class="big primary" data-act="pay-save">Save preview</button>'
       : '<div class="split"><div><div class="meta">Upcoming draft</div><strong>' + esc(uiLib.money(cents)) + '</strong></div><button type="button" class="ghost" data-act="pay-edit">Edit</button></div>' +
@@ -3633,7 +3646,7 @@
       (window.CrmScheduler ? window.CrmScheduler.progressHtml(who, store.today, esc) : '') +
       '<h2>Tags</h2><span class="badge">' + esc(who.tag) + '</span> <span class="badge">' + esc(who.soldBy) + '</span>' +
       (window.CrmWaivers ? window.CrmWaivers.profileCard(who, null, 'staff') : '') +
-      '<h2>Upcoming payment</h2><div class="card">' + pay + '<p class="meta">' + (who.live ? 'Live membership amount. Charges stay off.' : 'Preview only. Nothing was charged.') + '</p></div>' +
+      (who.live ? window.CrmUpcomingPayment.html(moneyCtx(), who, desk) : '<h2>Upcoming payment</h2><div class="card">' + pay + '<p class="meta">Preview only. Nothing was charged.</p></div>') +
       memberHistoryHtml(who) +
       cardUpdateLinkPanel(who) +
       paymentToolsPanel(who) +
@@ -5559,8 +5572,12 @@
       taxReport;
   }
 
+  /** Finance access. The server decides; this only hides a page that would refuse. */
+  function seesMoney() { return liveDesk() && ui.seesMoney === true; }
+
   function moneyNav() {
     var items = [['billing', 'Billing'], ['transactions', 'Transactions'], ['tax', 'Sales tax'], ['payroll', 'Payroll']];
+    if (seesMoney()) items.splice(1, 0, ['run', 'Billing run']);
     return '<div class="chips hq-subnav" aria-label="Billing">' + items.map(function (it) {
       var on = (ui.moneyView || 'billing') === it[0];
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="money-view" data-view="' + it[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(it[1]) + '</button>';
@@ -9836,7 +9853,8 @@
     // --- Financials → Payroll (record / calc / export only; never pays) ---
     if (act === 'money-view') {
       var mvPick = el.getAttribute('data-view');
-      ui.moneyView = (mvPick === 'payroll' || mvPick === 'transactions' || mvPick === 'tax') ? mvPick : 'billing';
+      ui.moneyView = (mvPick === 'run' || mvPick === 'payroll' || mvPick === 'transactions' || mvPick === 'tax') ? mvPick : 'billing';
+      if (window.CrmBillingRun) window.CrmBillingRun.reload();
       render();
       return;
     }
@@ -10003,9 +10021,12 @@
     }
     if (window.CrmPosDesk && window.CrmPosDesk.handle(act, el, posCtx())) return;
     if (window.CrmFloorDesk && window.CrmFloorDesk.handle(act, el, floorCtx())) return;
+    if (window.CrmFailedDesk && window.CrmFailedDesk.handle(act, el, moneyCtx())) return;
     if (window.CrmPaymentChecks && window.CrmPaymentChecks.handle(act, el, floorCtx())) return;
     if (window.CrmTransactions && window.CrmTransactions.handle(act, el, moneyCtx())) return;
     if (window.CrmPlanDesk && window.CrmPlanDesk.handle(act, el, moneyCtx())) return;
+    if (window.CrmBillingRun && window.CrmBillingRun.handle(act, el, moneyCtx())) return;
+    if (window.CrmUpcomingPayment && window.CrmUpcomingPayment.handle(act, el, moneyCtx(), (ui.memberDesk || {})[ui.drawer])) return;
     if (window.CrmRefundDesk && window.CrmRefundDesk.handle(act, el, { esc: esc, money: uiLib.money, toast: toast, render: render })) return;
     if (window.CrmScheduler && window.CrmScheduler.handle(act, el, schedCtx())) return;
     if (window.CrmHousehold && window.CrmHousehold.handle(act, el, studioCtx())) return;
@@ -11583,6 +11604,7 @@
     uiLib.api('/v1/me').then(function (res) {
       if (!res.ok || !res.body) return;
       ui.allowedSchools = (res.body.role === 'admin' && !(res.body.locationIds && res.body.locationIds.length)) ? null : (res.body.locationIds || []);
+      ui.seesMoney = res.body.access ? res.body.access.revenue === true : res.body.role === 'admin' || res.body.canFinance === true;
       ui.actorEmail = res.body.email || '';
       ui.actorName = res.body.name || '';
       ui.actorFirstName = res.body.firstName || '';
@@ -12205,6 +12227,14 @@
       render();
       return;
     }
+    if (hash === '#billing-run') {
+      ui.tab = 'money';
+      ui.moneyView = 'run';
+      if (window.CrmBillingRun) window.CrmBillingRun.reload();
+      ui.moreOpen = false;
+      render();
+      return;
+    }
     if (hash === '#today') {
       ui.tab = 'today';
       ui.todayView = 'desk';
@@ -12227,8 +12257,7 @@
     }
     if (window.CrmFloorDesk && window.CrmFloorDesk.ownsHash(hash)) {
       window.CrmFloorDesk.openHash(hash);
-      if (window.CrmFloorDesk.pullFailed && (hash === '#failed-payments' || hash === '#dunning')) window.CrmFloorDesk.pullFailed(floorCtx());
-      if (window.CrmFloorDesk.pullRescue && (hash === '#card-rescue' || hash === '#rescue')) window.CrmFloorDesk.pullRescue(floorCtx());
+      if (window.CrmFailedDesk) window.CrmFailedDesk.reload();
       ui.tab = 'floor';
       ui.moreOpen = false;
       render();

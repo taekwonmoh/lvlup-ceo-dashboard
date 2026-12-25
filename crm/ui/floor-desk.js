@@ -50,8 +50,6 @@
     { id: 'dun-quinn', personId: 'quinn', memberName: '', locationId: 'deforest', invoiceNumber: 'SAMPLE-INV-2', attempt: 1, status: 'open', nextRetryOn: '2026-12-16', membershipStatus: 'active', reason: 'Card expired', amountCents: 19900, lastNoticeAt: '2026-12-13T15:00:00Z' },
     { id: 'dun-blake', personId: 'blake', memberName: '', locationId: 'waunakee', invoiceNumber: 'SAMPLE-INV-3', attempt: 3, status: 'open', nextRetryOn: null, membershipStatus: 'past due', reason: 'Declined', amountCents: 18900, lastNoticeAt: '2026-12-20T15:00:00Z' },
   ];
-  var liveFailed = null;
-  var liveRescue = null;
   var rescueSchool = 'all';
   var rescueNoteId = '';
   var rescueSample = [
@@ -62,23 +60,6 @@
     { id: 'rsc-morgan', memberName: 'Morgan Sample', locationId: 'verona', schoolName: 'Verona', amountCents: 20900, declinedOn: '2026-12-14', declineReason: 'Card expired', retryLabel: 'Card updated · retry queued', retryStatus: 'queued', linkSent: true, linkOpened: true, cardUpdatedAt: '2026-12-18T15:00:00Z', status: 'card_updated' },
     { id: 'rsc-jamie', memberName: 'Jamie Sample', locationId: 'goninjaV', schoolName: 'Go Ninja Verona', amountCents: 11900, declinedOn: '2026-12-18', declineReason: 'Declined', retryLabel: '3-day retry scheduled · 2026-12-21', retryStatus: 'scheduled', linkSent: false, linkOpened: false, cardUpdatedAt: null, status: 'open' },
   ];
-
-  function pullFailed(ctx) {
-    if (!ctx.live || !ctx.token || !ctx.token() || !ctx.api) { liveFailed = null; return; }
-    ctx.api('/v1/billing/failed-payments').then(function (res) {
-      if (res.ok && res.body && res.body.payments) { liveFailed = res.body; if (ctx.render) ctx.render(); }
-      else liveFailed = null;
-    });
-  }
-
-  function pullRescue(ctx) {
-    if (!ctx.live || !ctx.token || !ctx.token() || !ctx.api) { liveRescue = null; return; }
-    var school = rescueSchool || 'all';
-    ctx.api('/v1/billing/card-rescue?school=' + encodeURIComponent(school)).then(function (res) {
-      if (res.ok && res.body && res.body.cases) { liveRescue = res.body; if (ctx.render) ctx.render(); }
-      else liveRescue = null;
-    });
-  }
 
   function dollarsToCents(text) {
     var cleaned = String(text == null ? '' : text).trim();
@@ -248,10 +229,6 @@
       history;
   }
 
-  function failedSource() {
-    return liveFailed && liveFailed.payments ? liveFailed.payments : dunning;
-  }
-
   function failedName(ctx, row) {
     if (row.memberName) return row.memberName;
     if (row.personId) return personName(ctx, row.personId);
@@ -259,10 +236,13 @@
   }
 
   function dunningPage(ctx) {
+    if (ctx.live && root.CrmFailedDesk) {
+      return '<h1>Failed payments</h1><p class="lede">Cards that did not go through, and cards that will not. Nothing is charged from this page.</p>' +
+        root.CrmPaymentChecks.chargesHtml(ctx) + root.CrmPaymentChecks.tasksHtml(ctx) + root.CrmPlanDesk.dueHtml(ctx) + root.CrmFailedDesk.failedHtml(ctx);
+    }
     var esc = ctx.esc;
     var money = ctx.money;
-    var rows = failedSource();
-    var live = !!(liveFailed && liveFailed.payments);
+    var rows = dunning;
     var list = rows.length ? rows.map(function (row) {
       var next = row.nextRetryOn || 'None';
       var notice = row.lastNoticeAt ? String(row.lastNoticeAt).slice(0, 10) : 'Not sent';
@@ -281,22 +261,13 @@
         '<div class="meta">Last notice ' + esc(notice) + ' · ' + esc(row.membershipStatus || '') + '</div>' +
         actions + '</div>';
     }).join('') : '<p class="quiet">No failed payments.</p>';
-    var note = live
-      ? '<div class="note" role="note">These are open failed payments. Retry now does not charge a card from this screen.</div>'
-      : banner();
-    return '<h1>Failed payments</h1><p class="lede">Cards that did not go through. Retry, mark resolved, or open the profile. Nothing is charged from this screen.</p>' +
-      (root.CrmPaymentChecks ? root.CrmPaymentChecks.chargesHtml(ctx) + root.CrmPaymentChecks.tasksHtml(ctx) : '') +
-      (root.CrmPlanDesk ? root.CrmPlanDesk.dueHtml(ctx) : '') +
-      // Never sample names next to real charges.
-      (ctx.live && !live ? '<p class="quiet">Loading failed payments. If this stays here, refresh the page.</p>' : note + list);
-  }
-
-  function rescueSource() {
-    if (liveRescue && liveRescue.cases) return liveRescue.cases;
-    return rescueSample;
+    return '<h1>Failed payments</h1><p class="lede">Cards that did not go through. Retry, mark resolved, or open the profile. Nothing is charged from this screen.</p>' + banner() + list;
   }
 
   function rescuePage(ctx) {
+    if (ctx.live && root.CrmFailedDesk) {
+      return '<h1>Card rescue</h1><p class="lede">Families whose card was declined. Give them a link to save a new one.</p>' + root.CrmFailedDesk.rescueHtml(ctx);
+    }
     var esc = ctx.esc;
     var money = ctx.money;
     var schools = [
@@ -311,7 +282,7 @@
     var chips = schools.map(function (item) {
       return '<button type="button" class="chip' + (rescueSchool === item[0] ? ' on' : '') + '" data-act="rescue-school" data-school="' + item[0] + '">' + esc(item[1]) + '</button>';
     }).join('');
-    var rows = rescueSource().filter(function (row) {
+    var rows = rescueSample.filter(function (row) {
       return rescueSchool === 'all' || row.locationId === rescueSchool;
     }).slice().sort(function (a, b) {
       return String(a.declinedOn || '').localeCompare(String(b.declinedOn || ''));
@@ -334,10 +305,7 @@
         (rescueNoteId === row.id ? '<label>Follow-up note<input id="rescue-note" maxlength="1000"></label><button type="button" class="big primary" data-act="rescue-note-save" data-id="' + esc(row.id) + '">Save note</button>' : '') +
         '</div>';
     }).join('') : '<p class="quiet">No declined drafts need rescue.</p>';
-    var live = !!(liveRescue && liveRescue.cases);
-    var note = live
-      ? '<div class="note" role="note">Open declined drafts. Sending a link stays off while delivery flags are off. Retry does not charge from this screen.</div>'
-      : '<div class="note" role="note">Sample queue for phone and iPad. Names are fixtures. Nothing is charged or sent. Open <a href="card-rescue.html?sample=1">the parent update page</a> or <a href="card-rescue-staff.html">the compact staff preview</a>.</div>';
+    var note = '<div class="note" role="note">Sample queue for phone and iPad. Names are fixtures. Nothing is charged or sent. Open <a href="card-rescue.html?sample=1">the parent update page</a> or <a href="card-rescue-staff.html">the compact staff preview</a>.</div>';
     return '<h1>Declined card rescue</h1><p class="lede">Declined tuition drafts across the schools. Copy a one-tap update link, send it when delivery is on, or log a follow-up.</p>' +
       note + '<div class="chips" role="tablist" aria-label="Schools">' + chips + '</div>' + list;
   }
@@ -569,14 +537,12 @@
     if (act === 'floor-view') {
       view = el.getAttribute('data-view') || 'door';
       if (view === 'proshop') pullShop(ctx);
-      if (view === 'dunning') pullFailed(ctx);
-      if (view === 'rescue') pullRescue(ctx);
+      if (root.CrmFailedDesk) root.CrmFailedDesk.reload();
       if (ctx.render) ctx.render();
       return true;
     }
     if (act === 'rescue-school') {
       rescueSchool = el.getAttribute('data-school') || 'all';
-      if (ctx.live) pullRescue(ctx);
       if (ctx.render) ctx.render();
       return true;
     }
@@ -682,15 +648,6 @@
     if (act === 'floor-dunning-retry' || act === 'floor-dunning-resolve') {
       var id = el.getAttribute('data-id');
       var resolving = act === 'floor-dunning-resolve';
-      if (ctx.live && ctx.api && /^[0-9a-f-]{36}$/i.test(String(id || ''))) {
-        ctx.api('/v1/billing/failed-payments/' + encodeURIComponent(id) + (resolving ? '/resolve' : '/retry'), { method: 'POST', body: {} }).then(function (res) {
-          if (res.ok) {
-            if (ctx.toast) ctx.toast('ok', resolving ? 'Marked resolved. Nothing was charged.' : 'Retry is set for today. Nothing was charged.');
-            pullFailed(ctx);
-          } else if (ctx.toast) ctx.toast('bad', 'That update was not saved. Nothing was charged.');
-        });
-        return true;
-      }
       dunning.forEach(function (row) {
         if (row.id !== id || row.status !== 'open') return;
         if (resolving) { row.status = 'resolved'; row.nextRetryOn = null; return; }
@@ -707,48 +664,23 @@
 
   function handleRescue(act, el, ctx) {
     var id = el.getAttribute('data-id');
-    var live = !!(ctx.live && ctx.api && ctx.token && ctx.token() && /^[0-9a-f-]{36}$/i.test(String(id || '')));
     if (act === 'rescue-note') {
       rescueNoteId = id;
       if (ctx.render) ctx.render();
       return true;
     }
     if (act === 'rescue-copy') {
-      if (live) {
-        ctx.api('/v1/billing/card-rescue/' + encodeURIComponent(id) + '/link', { method: 'POST', body: {} }).then(function (res) {
-          var path = res.ok && res.body && res.body.link ? (res.body.link.url || res.body.link.path) : '';
-          if (path && navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(path);
-          if (ctx.toast) ctx.toast(res.ok ? 'ok' : 'bad', res.ok ? 'Update link copied. Nothing was charged.' : 'The link was not created.');
-        });
-        return true;
-      }
       var sampleUrl = (typeof location !== 'undefined' ? location.origin + location.pathname.replace(/staff\.html.*/, 'card-rescue.html?sample=1') : 'card-rescue.html?sample=1');
       if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(sampleUrl);
       if (ctx.toast) ctx.toast('ok', 'Sample update link copied. Nothing was charged.');
       return true;
     }
     if (act === 'rescue-send') {
-      if (live) {
-        ctx.api('/v1/billing/card-rescue/' + encodeURIComponent(id) + '/send', { method: 'POST', body: {} }).then(function (res) {
-          var disabled = res.body && res.body.disabled;
-          if (ctx.toast) ctx.toast(res.ok && !disabled ? 'ok' : 'bad', disabled ? 'Delivery is off. Nothing was sent.' : (res.ok ? 'Rescue send finished. Check the flags if nothing arrived.' : 'The rescue link was not sent.'));
-          pullRescue(ctx);
-        });
-        return true;
-      }
       if (ctx.toast) ctx.toast('ok', 'Sample send stays off. Nothing was sent.');
       return true;
     }
     if (act === 'rescue-note-save') {
       var note = readValue('rescue-note');
-      if (live) {
-        ctx.api('/v1/billing/card-rescue/' + encodeURIComponent(id) + '/note', { method: 'POST', body: { note: note } }).then(function (res) {
-          rescueNoteId = '';
-          if (ctx.toast) ctx.toast(res.ok ? 'ok' : 'bad', res.ok ? 'Follow-up note saved.' : 'The note was not saved.');
-          pullRescue(ctx);
-        });
-        return true;
-      }
       rescueSample.forEach(function (row) { if (row.id === id) row.followupNote = note; });
       rescueNoteId = '';
       if (ctx.toast) ctx.toast('ok', 'Sample note saved on this screen.');
@@ -756,26 +688,12 @@
       return true;
     }
     if (act === 'rescue-resolve' || act === 'rescue-paid') {
-      if (live) {
-        ctx.api('/v1/billing/card-rescue/' + encodeURIComponent(id) + '/resolve', { method: 'POST', body: { paid: act === 'rescue-paid' } }).then(function (res) {
-          if (ctx.toast) ctx.toast(res.ok ? 'ok' : 'bad', res.ok ? 'Marked closed. Nothing was charged.' : 'That update was not saved.');
-          pullRescue(ctx);
-        });
-        return true;
-      }
       rescueSample = rescueSample.filter(function (row) { return row.id !== id; });
       if (ctx.toast) ctx.toast('ok', 'Removed from the sample queue. Nothing was charged.');
       else if (ctx.render) ctx.render();
       return true;
     }
     if (act === 'rescue-retry') {
-      if (live) {
-        ctx.api('/v1/billing/card-rescue/' + encodeURIComponent(id) + '/retry', { method: 'POST', body: {} }).then(function (res) {
-          if (ctx.toast) ctx.toast(res.ok ? 'ok' : 'bad', res.ok ? ((res.body && res.body.message) || 'Retry set. Nothing was charged.') : 'Retry needs an updated card.');
-          pullRescue(ctx);
-        });
-        return true;
-      }
       if (ctx.toast) ctx.toast('ok', 'Sample retry recorded. Nothing was charged.');
       return true;
     }
@@ -784,8 +702,6 @@
 
   root.CrmFloorDesk = {
     page: page,
-    pullFailed: pullFailed,
-    pullRescue: pullRescue,
     handle: handle,
     ownsHash: ownsHash,
     openHash: openHash,

@@ -177,12 +177,12 @@ test('failed payments are the daily run bills, and trying again waits for the mo
   await w.kid({ cash: true, name: 'Cash' });
   await w.run();
   const first = await call('GET', FAILED, {}, desk);
-  assert.deepEqual(first.payments.map((row: any) => [row.memberName, row.kind, row.nextTryOn, row.canRetry]), [['Declined Sample', 'bill', '2027-01-04', false], ['Bare Sample', 'waiting', null, false]]);
+  assert.deepEqual(first.payments.map((row: any) => [row.memberName, row.kind, row.nextText, row.canRetry]), [['Declined Sample', 'bill', 'Next try Jan 4', false], ['Bare Sample', 'waiting', 'Waiting for a decision', false]]);
   assert.deepEqual([first.unclearCount, first.families], [1, 3]);
   await w.through('2027-01-02', '2027-01-08');
   const item = String((await w.item(kid, '2027-01-01')).id);
   const failed = (await call('GET', FAILED, {}, desk)).payments.find((row: any) => row.id === item);
-  assert.deepEqual([failed.canRetry, failed.nextTryOn, failed.attempt], [true, null, 3]);
+  assert.deepEqual([failed.canRetry, failed.nextText, failed.attempt], [true, 'Not tried again by itself', 3]);
   const before = w.charges.length;
   const said = await call('POST', `${FAILED}/${item}/retry`, {}, desk);
   assert.match(said.message, /morning billing run on Jan 9/);
@@ -214,7 +214,7 @@ test('a failed payment from before the daily run can be closed, and is never sai
      values ($1, $2, $3, $4, 1, '2026-12-20', '2026-12-20', '2026-12-23', 'open', 'active', 9900) returning id::text as id`, [kid.membership, kid.member, location, invoice]);
   const [mine, theirs] = [await add('waunakee', 'OLD-1'), await add('eastmad', 'OLD-2')];
   const list = await call('GET', FAILED, {}, desk);
-  assert.deepEqual(list.payments.map((row: any) => [row.id, row.kind, row.nextTryOn, row.canRetry]), [[mine.id, 'old', null, false]]);
+  assert.deepEqual(list.payments.map((row: any) => [row.id, row.kind, row.nextText, row.canRetry]), [[mine.id, 'old', 'Not tried again by itself', false]]);
   await refuses(call('POST', `${FAILED}/${mine.id}/retry`, {}, desk), 'not_found');
   await refuses(call('POST', `${FAILED}/${theirs.id}/resolve`, {}, desk), 'not_found');
   assert.equal((await call('POST', `${FAILED}/${mine.id}/resolve`, {}, desk)).resolved, true);

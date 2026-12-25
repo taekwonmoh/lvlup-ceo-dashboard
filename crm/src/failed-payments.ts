@@ -13,8 +13,9 @@
  * Nothing here charges a card.
  */
 import { billsWaiting } from './billing-actions.ts';
-import { tryNextRun } from './billing-next-run.ts';
+import { nextRun, schoolsCharging, tryNextRun } from './billing-next-run.ts';
 import { canSeeLocation, type Actor } from './auth.ts';
+import { retryLabel } from './card-rescue.ts';
 import { LOCATION_IDS } from './automations.ts';
 import type { RecurringBillingEnv } from './daily-recurring-billing.ts';
 import { chicagoToday } from './dates.ts';
@@ -35,7 +36,8 @@ export type FailedPayment = {
   amountCents: number | null;
   reason: string;
   attempt: number;
-  nextTryOn: string | null;
+  /** What happens next, in plain words. */
+  nextText: string;
   note: string | null;
   canRetry: boolean;
 };
@@ -54,7 +56,7 @@ async function oldFailures(pool: SqlPool, locationIds: string[]): Promise<Failed
   )).rows.map(row => ({
     id: row.id, kind: 'old' as const, memberId: row.member_id, familyId: row.family_id, memberName: row.name || 'Member not known', locationId: row.location_id, planName: '',
     dueOn: row.failed_on, amountCents: row.amount_cents == null ? null : Number(row.amount_cents), reason: row.reason, attempt: Number(row.attempt || 0),
-    nextTryOn: null, note: null, canRetry: false,
+    nextText: 'Not tried again by itself', note: null, canRetry: false,
   }));
 }
 
@@ -81,16 +83,17 @@ async function expiredCards(pool: SqlPool, locationIds: string[], today: string)
 export async function listFailedPayments(pool: SqlPool, env: RecurringBillingEnv, locationIds: string[], now: Date) {
   const today = chicagoToday(now);
   const { chargingOn, items, waiting } = await billsWaiting(pool, env, locationIds, today);
+  const charging = await schoolsCharging(pool, env, now);
   const payments: FailedPayment[] = [
     ...items.filter(item => item.status !== 'unconfirmed').map(item => ({
       id: item.id, kind: 'bill' as const, memberId: item.memberId, familyId: item.familyId, memberName: item.memberNames || 'Member not known', locationId: item.locationId, planName: item.planName,
       dueOn: item.dueOn, amountCents: item.totalCents, reason: item.reasonText, attempt: item.attempt,
-      nextTryOn: item.needsStaff ? null : item.retryOn, note: item.note, canRetry: item.canQueue && item.needsStaff,
+      nextText: retryLabel(item, charging(item.locationId), nextRun(now).on), note: item.note, canRetry: item.canQueue && item.needsStaff,
     })),
     ...waiting.filter(isAlert).map(line => ({
       id: `${line.scheduleId}:${line.dueOn}`, kind: 'waiting' as const, memberId: line.memberId, familyId: line.familyId, memberName: line.memberNames || 'Member not known', locationId: line.locationId,
       planName: line.planName, dueOn: line.dueOn, amountCents: line.totalCents, reason: line.reasonText || '', attempt: 0,
-      nextTryOn: null, note: null, canRetry: false,
+      nextText: 'Waiting for a decision', note: null, canRetry: false,
     })),
     ...await oldFailures(pool, locationIds),
   ];

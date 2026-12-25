@@ -1,0 +1,354 @@
+/** Billing run, Failed payments, Card rescue, and the price on a profile, as the live desk draws them. */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { bootDesk, type Reply } from './live-desk-harness.ts';
+
+const ADMIN = { role: 'admin', email: 'owner@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: true };
+const MANAGER = { role: 'staff', email: 'lead@example.test', locationIds: ['waunakee'], canFinance: true, access: { revenue: true, billing: true } };
+const DESK = { ...MANAGER, canFinance: false, access: { revenue: false, billing: true } };
+const NEXT = '2027-01-05';
+
+const config = (over: Record<string, unknown> = {}) => ({
+  config: { enabled: false, dryRun: true, declineNotices: false, maxDaysLate: 10, retryDays: [3, 5, 7] }, chargingOn: false, nextRun: { on: NEXT, at: '2027-01-05T12:00:00.000Z' },
+  schools: [{ locationId: 'waunakee', on: false, paused: false, startOn: '2027-01-05', dayCapCents: null }, { locationId: 'verona', on: false, paused: false, startOn: null, dayCapCents: null }],
+  canAct: true, canChangeAll: true, ...over,
+});
+const line = (over: Record<string, unknown> = {}) => ({
+  kind: 'due', itemId: null, attempt: 0, retryOn: null, scheduleId: 's1', membershipId: 'ms1', familyId: 'f1', memberId: 'm1', memberNames: '<b>Avery</b>', planName: 'Standard',
+  locationId: 'waunakee', dueOn: NEXT, tuitionCents: 10000, feeCents: 300, totalCents: 10300, method: { label: 'Visa ending 1111' }, action: 'charge', reason: null, reasonText: null,
+  blockedBy: 'school_billing_off', blockedText: 'Automatic billing is off for this school.', nextOn: '2027-02-05', openPayments: [], until: null, ...over,
+});
+const preview = (over: Record<string, unknown> = {}) => ({
+  on: NEXT, asOf: '2027-01-04T18:00:00Z', nextRun: config().nextRun, gymdeskPaymentsThrough: { waunakee: '2027-01-03' }, live: {},
+  totals: { chargeCount: 2, tuitionCents: 20000, feeCents: 600, totalCents: 20600, readyCount: 0, readyCents: 0, skippedCount: 1, decisionCount: 0 },
+  lines: [line(), line({ scheduleId: 's2', memberNames: 'Blair Sample' }), line({ scheduleId: 's3', familyId: 'f3', memberNames: 'Casey Sample', action: 'skip', reasonText: 'On hold.' })], ...over,
+});
+const item = (over: Record<string, unknown> = {}) => ({
+  id: 'i1', scheduleId: 's9', membershipId: 'ms9', familyId: 'f9', memberId: 'm9', memberNames: 'Devon Sample', planName: 'Standard', locationId: 'waunakee', dueOn: '2027-01-02',
+  tuitionCents: 10000, feeCents: 300, totalCents: 10300, status: 'declined', reasonText: 'Declined.', attempt: 3, retryOn: null, needsStaff: true, methodLabel: 'Visa ending 2222',
+  invoiceNumber: 'rb123', note: null, openPayments: [], chargeNow: { totalCents: 10300, tuitionCents: 10000, feeCents: 300, methodLabel: 'Visa ending 2222' }, canQueue: true, ...over,
+});
+
+type Sent = Array<{ path: string; body: any }>;
+function desk(hash: string, replies: Record<string, unknown>, me: unknown = ADMIN) {
+  const sent: Sent = [];
+  const page = bootDesk(hash, (path, body) => {
+    if (body) sent.push({ path, body });
+    if (path === '/v1/me') return { status: 200, body: me };
+    const reply = body && replies['POST ' + path] !== undefined ? replies['POST ' + path] : replies[path];
+    if (typeof reply === 'function') return reply(body);
+    if (reply && typeof reply === 'object' && 'status' in reply && 'body' in reply) return reply as Reply;
+    return { status: 200, body: reply ?? {} };
+  });
+  return { ...page, sent, text: () => page.html().replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ') };
+}
+const B = '/v1/admin/billing/';
+const refused = (code: string, message: string, status = 409): Reply => ({ status, body: { error: { code, message } } });
+const all = (over: Record<string, unknown> = {}) => ({ [B + 'config']: config(), [B + 'preview']: preview(), [B + 'attention']: { chargingOn: false, items: [], waiting: [] }, ...over });
+
+test('the page says billing is off, who would be charged by family, and why the rest wait', async () => {
+  const page = desk('#billing-run', all());
+  await page.settle();
+  assert.match(page.html(), /data-view="run" aria-pressed="true">Billing run/);
+  assert.match(page.text(), /Automatic billing is off\. Nobody is charged by itself/);
+  assert.match(page.text(), /Would be charged 2 Total \$206\.00/);
+  assert.match(page.html(), /&lt;b&gt;Avery/);
+  assert.doesNotMatch(page.html(), /<b>Avery/);
+  assert.match(page.text(), /Family total \$206\.00/);
+  assert.match(page.text(), /None of these will be charged as things are now\. Waunakee: Automatic billing is off for this school/);
+  assert.match(page.text(), /On hold\. \(1\)/);
+  assert.doesNotMatch(page.text(), /Casey/, 'the names are under the reason');
+  page.click('br-fold', { 'data-id': 'skip:On hold.' });
+  assert.match(page.text(), /Casey Sample/);
+  assert.doesNotMatch(page.html(), /data-kind="run"/);
+  assert.match(page.text(), /Nothing is waiting for you/);
+  assert.deepEqual([page.count(B + 'preview'), page.count(B + 'config'), page.count(B + 'preflight'), page.count(B + 'runs')], [1, 1, 0, 0]);
+  assert.doesNotMatch(page.text(), /_ENABLED|sandbox|dry run|dry_run/i);
+});
+
+test('a refused page asks once and offers another try', async () => {
+  const page = desk('#billing-run', { [B + 'config']: refused('forbidden', 'You cannot open this.', 403) });
+  await page.settle();
+  assert.match(page.text(), /You cannot open this\. Try again/);
+  assert.equal(page.count(B + 'config'), 1);
+  page.click('br-again', { 'data-name': 'config' });
+  await page.settle();
+  assert.equal(page.count(B + 'config'), 2);
+});
+
+test('front desk logins do not get the page, and a manager sees it without buttons that act', async () => {
+  const front = desk('#billing', {}, DESK);
+  await front.settle();
+  assert.doesNotMatch(front.html(), /data-view="run"/);
+  const page = desk('#billing-run', all({
+    [B + 'config']: config({ canAct: false, canChangeAll: false, schools: config().schools.slice(0, 1) }),
+    [B + 'attention']: { chargingOn: true, items: [item()], waiting: [] },
+  }), MANAGER);
+  await page.settle();
+  page.click('br-fold', { 'data-id': 'settings' });
+  assert.match(page.text(), /Devon Sample/);
+  assert.match(page.text(), /Only an owner can charge or close these/);
+  assert.doesNotMatch(page.html(), /data-act="br-(ask|off|save-main|save-school|go)"/);
+});
+
+const FIRST = { chargeCount: 2, tuitionCents: 20000, feeCents: 600, totalCents: 20600, schools: [{ locationId: 'waunakee', on: NEXT, chargeCount: 2, totalCents: 20600, gymdeskOld: false, problem: null, problemText: null }], lines: [line(), line({ scheduleId: 's2' })] };
+
+test('turning a school on shows the first run and needs its total typed', async () => {
+  let answer: any = refused('preview_changed', 'The first run changed since you looked. Check it again. Nothing was changed.');
+  const page = desk('#billing-run', all({ [B + 'first-run']: FIRST, ['POST ' + B + 'config']: () => answer }));
+  await page.settle();
+  page.click('br-fold', { 'data-id': 'settings' });
+  page.fields['br-start-waunakee'] = '2027-01-05';
+  page.fields['br-cap-waunakee'] = '500';
+  page.click('br-ask', { 'data-kind': 'start', 'data-id': 'waunakee' });
+  assert.match(page.text(), /Working out the first run/);
+  assert.doesNotMatch(page.html(), /data-act="br-go"/);
+  await page.settle();
+  assert.match(page.text(), /The first run would charge 2 payments, \$206\.00 in all/);
+  page.fields['br-total'] = '200';
+  page.click('br-go');
+  await page.settle();
+  assert.match(page.text(), /Type the total shown above: 206\.00/);
+  assert.equal(page.sent.length, 0);
+  page.fields['br-total'] = '$206.00';
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent.map(row => row.body), [{ confirm: true, expectedCount: 2, expectedCents: 20600, schools: [{ locationId: 'waunakee', on: true, startOn: '2027-01-05', dayCapCents: 50000 }] }]);
+  assert.match(page.text(), /The first run changed since you looked/);
+  assert.equal(page.count(B + 'first-run'), 2, 'the new list is loaded');
+  assert.doesNotMatch(page.text(), /is turned on/);
+  answer = { status: 200, body: config({ schools: [{ ...config().schools[0], on: true }] }) };
+  page.click('br-go');
+  await page.settle();
+  assert.match(page.text(), /Waunakee is turned on\. Nobody is charged while automatic billing is off/);
+});
+
+test('a school with a problem cannot be turned on, and the main switch sends both settings', async () => {
+  const stuck = { ...FIRST, schools: [{ ...FIRST.schools[0], problem: 'school_paused', problemText: 'Billing is paused for this school.' }] };
+  const page = desk('#billing-run', all({ [B + 'first-run']: () => ({ status: 200, body: stuck }), ['POST ' + B + 'config']: config({ chargingOn: true }) }));
+  await page.settle();
+  page.click('br-fold', { 'data-id': 'settings' });
+  page.fields['br-start-waunakee'] = '2027-01-05';
+  page.click('br-ask', { 'data-kind': 'start', 'data-id': 'waunakee' });
+  await page.settle();
+  assert.match(page.text(), /Billing is paused for this school/);
+  assert.doesNotMatch(page.html(), /data-act="br-go"/);
+  page.click('br-close');
+  page.click('br-ask', { 'data-kind': 'start', 'data-id': '' });
+  await page.settle();
+  page.fields['br-total'] = '206';
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent.map(row => row.body), [{ confirm: true, expectedCount: 2, expectedCents: 20600, enabled: true, dryRun: false }]);
+  page.click('br-off', { 'data-id': '' });
+  await page.settle();
+  assert.deepEqual(page.sent[1].body, { enabled: false });
+});
+
+test('saving a school that is off sends its date and limit, and a new date on one that is on needs the total', async () => {
+  const on = config({ schools: [{ locationId: 'waunakee', on: true, paused: false, startOn: '2027-01-05', dayCapCents: null }, config().schools[1]] });
+  const page = desk('#billing-run', all({ [B + 'config']: on, [B + 'first-run']: FIRST, ['POST ' + B + 'config']: on }));
+  await page.settle();
+  page.click('br-fold', { 'data-id': 'settings' });
+  page.fields['br-start-verona'] = '2027-02-01';
+  page.fields['br-cap-verona'] = '-4';
+  page.click('br-save-school', { 'data-id': 'verona' });
+  assert.equal(page.sent.length, 0);
+  page.fields['br-cap-verona'] = '';
+  page.click('br-save-school', { 'data-id': 'verona' });
+  await page.settle();
+  assert.deepEqual(page.sent[0].body, { schools: [{ locationId: 'verona', startOn: '2027-02-01', dayCapCents: null }] });
+  page.fields['br-start-waunakee'] = '2027-01-20';
+  page.click('br-save-school', { 'data-id': 'waunakee' });
+  await page.settle();
+  assert.equal(page.sent.length, 1);
+  assert.match(page.text(), /New start date for Waunakee/);
+});
+
+test('charging now names one school and the count and total that were shown', async () => {
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
+  const live = { [B + 'config']: config({ chargingOn: true, nextRun: { on: today, at: today + 'T12:00:00.000Z' } }), [B + 'preview']: preview({ on: today, totals: { ...preview().totals, readyCount: 2, readyCents: 20600 } }) };
+  const every = desk('#billing-run', all(live));
+  await every.settle();
+  assert.match(every.text(), /To charge these now, pick one school at the top/);
+  assert.doesNotMatch(every.html(), /data-kind="run"/);
+
+  let answer: any = refused('preview_changed', 'The list changed since you looked. Check it again. Nothing was charged.');
+  const page = desk('#billing-run', all({ ...live, [B + 'config']: config({ ...(live[B + 'config'] as object), schools: config().schools.slice(0, 1) }), ['POST ' + B + 'run']: () => answer }));
+  await page.settle();
+  page.click('br-ask', { 'data-kind': 'run' });
+  assert.match(page.text(), /Waunakee: 2 payments, \$206\.00/);
+  assert.equal(page.sent.length, 0, 'asking sends nothing');
+  page.click('br-go');
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent.map(row => row.body), [{ dryRun: false, confirm: true, locationId: 'waunakee', expectedCount: 2, expectedCents: 20600 }]);
+  assert.match(page.text(), /Nothing was charged/);
+  answer = { status: 502, body: null };
+  page.click('br-close');
+  page.click('br-ask', { 'data-kind': 'run' });
+  page.click('br-go');
+  await page.settle();
+  assert.match(page.text(), /No answer came back\. Some cards may have been charged/);
+  assert.doesNotMatch(page.html(), /data-act="br-go"/, 'no second press');
+});
+
+test('a bill is charged, closed, and answered with exactly what the person saw', async () => {
+  const unclear = item({ id: 'i2', status: 'unconfirmed', reasonText: 'No clear answer came back.', chargeNow: null, memberNames: 'Emery Sample' });
+  const waiting = line({ scheduleId: 's5', memberNames: 'Finley Sample', action: 'decide', reason: 'partial_payment', reasonText: 'The family paid part of what is due.', blockedBy: null, chargeNow: null, openPayments: [{ source: 'gymdesk', ref: 'p7', cents: 4000, on: '2027-01-01' }] });
+  const twins = line({ scheduleId: 's6', memberNames: 'Gray Sample', action: 'decide', reason: 'two_schedules', reasonText: 'Two schedules.', chargeNow: null });
+  const page = desk('#billing-run', all({
+    [B + 'attention']: { chargingOn: true, items: [item(), unclear], waiting: [waiting, twins] },
+    ['POST ' + B + 'items/i1/retry']: { status: 'declined', message: 'The payment was declined. Nothing was charged.' },
+  }));
+  await page.settle();
+  const open = (kind: string, id: string, tried = '1') => page.click('br-ask', { 'data-kind': kind, 'data-id': id, 'data-tried': tried });
+  open('charge', 'i1');
+  assert.match(page.text(), /Charge \$103\.00 to Visa ending 2222\?/);
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent.pop(), { path: B + 'items/i1/retry', body: { action: 'charge_now', confirm: true, expectedCents: 10300 } });
+  assert.match(page.text(), /The payment was declined\. Nothing was charged/);
+  page.click('br-close');
+
+  open('waive', 'i1');
+  page.click('br-go');
+  await page.settle();
+  assert.match(page.text(), /Add a short note first/);
+  assert.equal(page.sent.length, 0);
+  page.fields['br-note'] = 'Moved away';
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent.pop(), { path: B + 'items/i1/resolve', body: { action: 'waive', note: 'Moved away' } });
+
+  assert.doesNotMatch(page.html(), /data-kind="(charge|waive|paid)" data-id="i2"/, 'an unclear charge is answered first');
+  open('went_through', 'i2');
+  page.fields['br-txn'] = '40050000009';
+  delete page.fields['br-note'];
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent.pop(), { path: B + 'items/i2/resolve', body: { action: 'went_through', transactionId: '40050000009' } });
+
+  open('paid', 's5', '');
+  assert.match(page.html(), /value="gymdesk:p7"/);
+  page.fields['br-note'] = 'Paid in GymDesk';
+  page.click('br-go');
+  await page.settle();
+  assert.match(page.text(), /Pick the payment, or None of these/);
+  assert.equal(page.sent.length, 0);
+  page.fields['br-payment'] = 'gymdesk:p7';
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent.pop(), { path: B + 'schedules/s5/decide', body: { action: 'paid', note: 'Paid in GymDesk', payment: 'gymdesk:p7' } });
+  assert.match(page.html(), /data-kind="stop_duplicate" data-id="s6"/);
+  assert.doesNotMatch(page.html(), /data-kind="(paid|waive|move_to)" data-id="s6"/);
+});
+
+const payment = (over: Record<string, unknown> = {}) => ({ id: 'i1', kind: 'bill', memberId: 'm1', familyId: 'f1', memberName: '<i>Harper</i>', locationId: 'waunakee', planName: 'Standard', dueOn: '2027-01-02', amountCents: 10300, reason: 'Declined.', attempt: 3, nextText: 'Not tried again by itself', note: null, canRetry: true, ...over });
+const FAILED = '/v1/billing/failed-payments';
+
+test('Failed payments opened by link loads real rows once and repeats what the server said', async () => {
+  const page = desk('#failed-payments', {
+    [FAILED]: { payments: [payment(), payment({ id: 'o1', kind: 'old', memberName: 'Indigo Sample', canRetry: false })], expired: [{ familyId: 'f3', memberId: 'm3', memberName: 'Jules Sample', locationId: 'waunakee' }], chargingOn: false, unclearCount: 0, families: 3 },
+    ['POST ' + FAILED + '/i1/retry']: { queued: true, billingEnabled: false, message: 'Automatic billing is off at this school, so this will not be tried until it is turned on.' },
+  }, DESK);
+  await page.settle();
+  assert.equal(page.count(FAILED), 1);
+  assert.match(page.html(), /&lt;i&gt;Harper/);
+  assert.match(page.text(), /Automatic billing is off, so nothing is tried again by itself/);
+  assert.match(page.text(), /Expired cards .*Jules Sample/);
+  assert.doesNotMatch(page.text(), /Practice list|sample names|Quinn Sample|SAMPLE-INV/);
+  assert.equal((page.html().match(/data-act="fp-retry"/g) || []).length, 1, 'an old failure has no retry button');
+  page.click('fp-retry', { 'data-id': 'i1' });
+  await page.settle();
+  assert.match(page.text(), /this will not be tried until it is turned on/);
+  assert.equal(page.count(FAILED), 2);
+});
+
+test('a refused failed payments list asks once and shows no sample names', async () => {
+  const page = desk('#failed-payments', { [FAILED]: refused('forbidden', 'Not allowed.', 403) });
+  await page.settle();
+  assert.equal(page.count(FAILED), 1);
+  assert.match(page.text(), /Not allowed\. Try again/);
+  assert.doesNotMatch(page.text(), /Quinn|Blake|No failed payments/);
+});
+
+test('Card rescue shows this login\'s schools, hides Send when nothing can be sent, and asks before marking paid', async () => {
+  const row = { id: 'r1', memberId: 'm1', memberName: 'Kai Sample', locationId: 'waunakee', schoolName: 'Waunakee', amountCents: 10300, declinedOn: '2027-01-02', declineReason: 'Declined', retryLabel: 'Not tried again by itself', canRetry: false, linkSent: false, linkOpened: false, cardUpdatedAt: null };
+  const RESCUE = '/v1/billing/card-rescue';
+  const page = desk('#card-rescue', {
+    [RESCUE]: { cases: [row], schools: [{ id: 'waunakee', name: 'Waunakee' }], canSend: false },
+    ['POST ' + RESCUE + '/r1/link']: { link: { url: 'https://example.test/card?t=1' } }, ['POST ' + RESCUE + '/r1/resolve']: { resolved: true, paid: true },
+  }, DESK);
+  await page.settle();
+  assert.match(page.text(), /Kai Sample/);
+  assert.doesNotMatch(page.html(), /data-act="fp-send"|data-act="fp-rescue-retry"/);
+  assert.doesNotMatch(page.text(), /Verona|DeForest|Riley Sample|flags/);
+  page.click('fp-link', { 'data-id': 'r1' });
+  await page.settle();
+  assert.match(page.html(), /value="https:\/\/example\.test\/card\?t=1"/);
+  page.click('fp-paid', { 'data-id': 'r1' });
+  assert.match(page.text(), /Was this really paid\?/);
+  assert.equal(page.sent.length, 1);
+  page.click('fp-paid-yes', { 'data-id': 'r1' });
+  await page.settle();
+  assert.deepEqual(page.sent.pop(), { path: RESCUE + '/r1/resolve', body: { paid: true } });
+});
+
+test('the Today tile counts what the server counted, and a dash when it did not answer', async () => {
+  const today = (failedPayments: number | null) => ({ '/v1/desk/today': { source: 'crm', live: true, failedPayments } });
+  const page = desk('#today', today(4));
+  await page.settle();
+  assert.match(page.html(), /href="#failed-payments"><span>Billing Alerts<\/span><strong>4</);
+  const none = desk('#today', today(null));
+  await none.settle();
+  assert.match(none.html(), /<span>Billing Alerts<\/span><strong>–</);
+});
+
+const MEMBER = '00000000-0000-4000-8000-000000000001';
+const upcoming = { amountCents: 10800, nextBillOn: NEXT, planName: 'Standard', membershipStatus: 'active', scheduleId: 's1', canChangePrice: true, gymdeskCollects: true, onlyNext: null };
+const profile = (over: Record<string, unknown> = {}) => ({
+  '/v1/members': { members: [{ id: MEMBER, firstName: 'Lane', lastName: 'Sample', locationId: 'waunakee', status: 'active' }] },
+  ['/v1/desk/members/' + MEMBER]: { memberId: MEMBER, upcoming: { ...upcoming, ...over }, payments: [], attendance: [] },
+});
+
+test('a price on a profile changes only when the server saved it', async () => {
+  const PRICE = B + 'schedules/s1/price';
+  let answer: any = refused('changed', 'The price changed since you looked. Nothing was changed here.');
+  const page = desk('#members', { ...profile(), ['POST ' + PRICE]: () => answer });
+  await page.settle();
+  page.click('open', { 'data-id': MEMBER });
+  await page.settle();
+  assert.match(page.text(), /Upcoming payment Standard · due Jan 5, 2027 \$108\.00/);
+  assert.doesNotMatch(page.text(), /Charges stay off|Draft amount|Upcoming draft/);
+  page.click('up-edit', { 'data-id': MEMBER });
+  page.fields['up-amount'] = '90';
+  page.fields['up-reason'] = '';
+  page.click('up-next');
+  assert.match(page.text(), /Say why the price changes/);
+  page.fields['up-reason'] = 'Agreed at the desk';
+  page.click('up-next');
+  assert.match(page.text(), /Change \$108\.00 to \$90\.00 from the Jan 5, 2027 payment on\?/);
+  assert.match(page.text(), /Change the price in GymDesk too/);
+  assert.equal(page.sent.length, 0);
+  page.click('up-save');
+  await page.settle();
+  assert.deepEqual(page.sent.pop(), { path: PRICE, body: { amountCents: 9000, expectedCents: 10800, reason: 'Agreed at the desk', confirm: true } });
+  assert.match(page.text(), /The price changed since you looked/);
+  assert.doesNotMatch(page.text(), /new price is saved/);
+  answer = { status: 200, body: { amountCents: 9000, nextBillOn: NEXT, gymdeskCollects: true, charged: false } };
+  page.click('up-save');
+  await page.settle();
+  assert.match(page.text(), /The new price is saved\. Nothing was charged/);
+});
+
+test('nobody is offered a price change that would not reach the bill', async () => {
+  for (const [over, shows] of [[{ canChangePrice: false }, /\$108\.00/], [{ scheduleId: undefined }, /No automatic payment is set up/], [{ membershipStatus: 'hold' }, /On hold, so it is not billed/]] as const) {
+    const page = desk('#members', profile(over));
+    await page.settle();
+    page.click('open', { 'data-id': MEMBER });
+    await page.settle();
+    assert.match(page.text(), shows);
+    if (!('membershipStatus' in over)) assert.doesNotMatch(page.html(), /data-act="up-edit"/);
+  }
+});

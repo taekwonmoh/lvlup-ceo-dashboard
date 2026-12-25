@@ -1,0 +1,29 @@
+/* Billing → Billing run */
+body[data-app="staff"] .br-fold { margin: 8px 0; border: 1px solid var(--line); border-radius: 12px; background: var(--surface, #fff); }
+body[data-app="staff"] .br-fold-head {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 10px 14px;
+  border: 0; background: transparent; color: inherit; font: inherit; font-weight: 700; text-align: left; cursor: pointer;
+}
+body[data-app="staff"] .br-fold-body { padding: 0 14px 14px; }
+body[data-app="staff"] .br-day { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+body[data-app="staff"] .br-day label { flex: 1 1 180px; max-width: 260px; }
+body[data-app="staff"] .br-day .big, body[data-app="staff"] .br-run { width: auto; flex: 0 0 auto; margin: 0; }
+body[data-app="staff"] .br-run { margin: 0 0 12px; }
+body[data-app="staff"] .br-why { margin: 6px 0 0; padding-left: 18px; }
+body[data-app="staff"] .br-family { margin-bottom: 8px; }
+body[data-app="staff"] .br-family .meta + .split { margin-top: 10px; }
+body[data-app="staff"] .br-family-total { border-top: 1px solid var(--line); padding-top: 8px; }
+body[data-app="staff"] .br-line { padding: 8px 0; border-top: 1px solid var(--line); }
+body[data-app="staff"] .br-line .meta { display: block; }
+body[data-app="staff"] .br-form { display: grid; gap: 10px; margin-bottom: 8px; }
+body[data-app="staff"] .br-form label { max-width: 420px; }
+body[data-app="staff"] .br-scroll { max-height: 40vh; overflow: auto; margin: 0 0 12px; }
+body[data-app="staff"] .br-page .profile-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+body[data-app="staff"] .br-page .profile-actions .big { width: auto; flex: 0 1 auto; margin: 0; }
+@media (max-width: 560px) {
+  body[data-app="staff"] .br-page .profile-actions .big, body[data-app="staff"] .br-day .big, body[data-app="staff"] .br-run { flex: 1 1 100%; width: 100%; }
+  body[data-app="staff"] .br-day label { flex: 1 1 100%; max-width: none; }
+}
+@media (min-width: 561px) {
+  body[data-app="staff"] .br-form > .big, body[data-app="staff"] .br-page .card > .big { width: auto; justify-self: start; }
+}
