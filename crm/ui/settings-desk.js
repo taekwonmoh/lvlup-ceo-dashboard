@@ -343,7 +343,7 @@
       '<h3>What they can open</h3>' + body.accessKeys.map(function (key) {
         return check('set-login-access', key.code, key.label, key.note, login.access[key.code], body.canGrant.indexOf(key.code) < 0);
       }).join('') +
-      '<h3>Schools</h3>' + (login.preset === 'owner' ? '<p class="set-help">Pick none for every school.</p>' : '') + body.schools.map(function (id) {
+      '<h3>Schools</h3>' + (login.preset === 'owner' ? '<p class="set-help">Pick none, or all of them, for every school.</p>' : '') + body.schools.map(function (id) {
         return check('set-login-school', id, ctx.school(id), '', login.schools.indexOf(id) >= 0, false);
       }).join('') +
       '<p class="set-problem" id="set-problem" role="alert">' + esc(login.problem || '') + '</p>' +
