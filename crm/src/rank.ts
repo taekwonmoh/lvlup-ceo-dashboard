@@ -14,7 +14,7 @@
  *     Orange→Yellow→Green→Purple→Blue→Red.
  *
  * This module is the RUNTIME AUTHORITY for the member-facing ladder (ordering +
- * visual descriptors + the testing cycle). Migration 057 mirrors this catalog
+ * visual descriptors). Migration 057 mirrors this catalog
  * into `belt_ranks` and `rank_programs.testing_cycle_weeks` for queryability; the
  * member state it persists (`member_belt_status`, `rank_change_requests`) stores
  * stable TEXT keys (belt_system + rank_key), not row UUIDs, so this code stays the
@@ -65,13 +65,6 @@ export const PROGRAM_FOR_SYSTEM: Record<BeltSystem, string> = {
 
 /** How many ranks a member may self-correct in either direction. Instructor-only beyond. */
 export const MAX_SELF_DELTA = 2;
-
-/**
- * Stripe milestones inside one testing cycle (the ATA color-belt stripe rhythm:
- * the three required skill stripes + the "set to test" marker). Used only to
- * scale the projected test date by how far into the cycle the member already is.
- */
-export const STRIPES_PER_CYCLE = 4;
 
 const PALETTE = {
   white: '#f1f5f9',
@@ -232,13 +225,6 @@ const CATALOG: Record<BeltSystem, BeltRank[]> = {
   mini_tigers: miniTigerRanks(),
 };
 
-/** Per-program testing cycle, in weeks. Configurable; this is the default rhythm. */
-export const TESTING_CYCLE_WEEKS: Record<BeltSystem, number> = {
-  taekwondo: 9,
-  tigers: 8,
-  mini_tigers: 6,
-};
-
 // ===========================================================================
 // Pure catalog helpers
 // ===========================================================================
@@ -277,49 +263,30 @@ export function nextRank(system: BeltSystem, idx: number): BeltRank | null {
   return CATALOG[system][idx + 1] ?? null;
 }
 
-export function testingCycleWeeks(system: BeltSystem): number {
-  return TESTING_CYCLE_WEEKS[system];
-}
-
-/** Add whole days to a YYYY-MM-DD date (UTC math, no TZ drift). */
-function addDays(day: string, days: number): string {
-  const [y, m, d] = day.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  dt.setUTCDate(dt.getUTCDate() + days);
-  return dt.toISOString().slice(0, 10);
-}
-
 export type ProjectedTest = { date: string; weeksOut: number };
 
+/** 1st Degree Black Belt. From here on, tests follow time in rank, not the cycles. */
+const FIRST_DEGREE_IDX = CATALOG.taekwondo.findIndex(rank => rank.key === 'bb1');
+
 /**
- * Projected next-test date. The formula (documented, pure):
- *   - A member tests out of their current rank after one testing cycle of
- *     `testingCycleWeeks(system)` weeks.
- *   - Stripes already earned this cycle shorten the wait linearly. With
- *     STRIPES_PER_CYCLE milestones, `remaining = max(0, SPC - stripesEarned)` and
- *       weeksOut = ceil(cycleWeeks * remaining / SPC)
- *     so 0 stripes ⇒ a full cycle out, SPC (or more) stripes ⇒ test due `asOf`.
- *   - date = asOf + weeksOut*7 days (America/Chicago calendar date).
- * Returns null when there is no next rank (already at the top of the ladder).
+ * The next belt test this student can take: its first day, from ui/cycles.js.
+ * Stripes do not move it. A student promoted shortly before a test gets the one
+ * after it (see testFor in ui/cycles.js).
+ * Null when no test is on the list, at the top of the ladder, for Mini Tigers
+ * (no belt test), and for degree black belts (years in rank decide, and the
+ * black belt card shows that date).
  */
 export function projectedTestDate(
   system: BeltSystem,
   currentRankIdx: number,
-  stripesEarned: number,
+  promotedOn: string | null = null,
   asOf: string = chicagoToday(),
 ): ProjectedTest | null {
-  if (nextRank(system, currentRankIdx) == null) return null; // top of ladder
-  const cycleWeeks = testingCycleWeeks(system);
-  const earned = Math.max(0, Math.min(STRIPES_PER_CYCLE, Math.floor(stripesEarned) || 0));
-  const remaining = STRIPES_PER_CYCLE - earned;
-  const weeksOut = Math.ceil((cycleWeeks * remaining) / STRIPES_PER_CYCLE);
-  return { date: addDays(asOf, weeksOut * 7), weeksOut };
-}
-
-/** Belt tests only happen on the days in ui/cycles.js. Move an estimate to the first test on or after it. */
-export function onTestCalendar(projected: ProjectedTest | null): ProjectedTest | null {
-  const test = projected && cycleBook.nextTest(projected.date);
-  return test ? { ...projected, date: test.testFrom } : projected;
+  if (system === 'mini_tigers' || nextRank(system, currentRankIdx) == null) return null;
+  if (system === 'taekwondo' && currentRankIdx >= FIRST_DEGREE_IDX) return null;
+  const test = cycleBook.testFor(asOf, promotedOn);
+  if (!test) return null;
+  return { date: test.testFrom, weeksOut: Math.max(0, Math.ceil(cycleBook.daysBetween(asOf, test.testFrom) / 7)) };
 }
 
 // ===========================================================================
@@ -475,7 +442,7 @@ export async function getMemberRank(pool: SqlPool, actor: Actor, memberId: strin
     // rank so the portal does not invent a White belt.
     if (portal.catalog && portal.system) {
       const verifiedIdx = portal.catalog.index;
-      const projected = onTestCalendar(projectedTestDate(portal.system, verifiedIdx, 0));
+      const projected = projectedTestDate(portal.system, verifiedIdx, portal.promotedOn);
       const next = nextRank(portal.system, verifiedIdx);
       const pend = await pool.query(
         `select id, member_id, belt_system, from_rank_key, to_rank_key, source, status,
@@ -516,7 +483,7 @@ export async function getMemberRank(pool: SqlPool, actor: Actor, memberId: strin
   // Projection uses the SELF-REPORTED rank when present (so the ETA reflects where
   // the member says they are), else the verified rank.
   const projectFromIdx = selfReported ? selfReported.index : verifiedIdx;
-  const projected = projectFromIdx >= 0 ? onTestCalendar(projectedTestDate(system, projectFromIdx, stripes)) : null;
+  const projected = projectFromIdx >= 0 ? projectedTestDate(system, projectFromIdx, portal.promotedOn) : null;
   const next = projectFromIdx >= 0 ? nextRank(system, projectFromIdx) : null;
 
   const pend = await pool.query(

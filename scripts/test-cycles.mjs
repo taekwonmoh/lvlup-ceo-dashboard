@@ -187,6 +187,37 @@ same(on('2027-12-25', ROWS_2027), [5, 'break', 11, 11, 0, null], 'the undecided 
 check(/Test done The next cycle.s dates are not set yet/.test(text(grab('renderTestingPrepPage')())), 'Testing Prep keeps the finished list and says so');
 same(on('2026-02-20', ROWS_2026), [1, 'training', 7, 8, 1, 8], 'an 8-week 2026 cycle counts as before');
 
+// Row 5 also says when the next cycle starts. The owner has not picked its life skill or test days.
+const ROWS_NEXT = { ...ROWS_2027, 5: { ...ROWS_2027[5], nextStartDate: '2027-12-20' } };
+same(on('2027-10-04', ROWS_NEXT), [5, 'training', 1, 11, 10, 74], 'the extra field changes nothing during Self-Esteem');
+on('2027-12-19', ROWS_NEXT);
+check(/Belt test done Self-Esteem/.test(text(grab('renderHomePage')())) && /The next cycle starts Monday, December 20/.test(text(grab('renderHomePage')())), 'the day before, Home gives the next start date');
+for (const [day, week] of [['2027-12-20', 1], ['2028-01-10', 4], ['2028-02-28', 11]]) {
+  same(on(day, ROWS_NEXT), [6, 'training', week, null, null, null], day + ' is week ' + week + ' of the new cycle, with nothing made up');
+  home = text(grab('renderHomePage')());
+  check(home.includes('New cycle Week ' + week + ' Life skill not set yet Started Monday, December 20') && !/Self-Esteem|null|undefined|Cycle 6|Infinity|Class Playbook|60-Second Story/.test(home), 'and Home says so');
+}
+check(grab('getCycleChecklistKey')() === '2027-C6', 'its checkmarks do not go to Self-Esteem or to 2027 cycle 1');
+check(/New cycle Checklist/.test(text(grab('renderCycleChecklistSection')('ash', {}))) && !/null|undefined/.test(text(grab('renderTestingPrepPage')())), 'the checklist and Testing Prep still open');
+same(on('2027-12-27', { ...ROWS_NEXT, 6: { lifeSkill: 'Honesty', motto: 'm', startDate: '2027-12-20', testDate: '2028-02-26' } }), [6, 'training', 2, 10, 8, 61], 'once row 6 is filled in, it takes over');
+check(grab('getCycleChecklistKey')() === '2027-C6', 'and keeps the same checkmarks');
+
+// Go Ninja does not follow the LVLUP cycles. Same 8 weeks as the CRM, from Monday, Oct 19, 2026.
+const ninja = day => { on(day, ROWS_NEXT); const n = grab('ninjaCycleInfo')(); return [n.weekNum, n.key]; };
+same(ninja('2026-10-19'), [1, '2026-C6'], 'Go Ninja round 1 keeps its saved key');
+same(ninja('2026-12-13'), [8, '2026-C6'], 'and ends on Dec 13');
+same(ninja('2026-12-25'), [2, '2026-C2'], 'today is week 2, as the live sheet shows, under the key it uses now');
+same(ninja('2027-01-02'), [3, '2026-C2'], 'the LVLUP start on Jan 2 does not move it');
+same(ninja('2027-02-07'), [8, '2026-C2'], 'round 2 ends on Feb 7');
+same(ninja('2027-02-08'), [1, 'GN-2027-02-08'], 'round 3 gets its own key');
+on('2026-12-25', ROWS_2027);
+check(grab('getCycleChecklistKey')('mirandaS') === '2026-C2' && grab('getCycleChecklistKey')('ash') === '2026-C6', 'the two brands save apart');
+state.tasksLoc = 'mirandaS'; state.tasksDate = '2026-12-25'; state.tasksCycleWeekManual = false;
+state.tasksData = { mirandaS: { cycle: { '2026-C2': { w2a1: { ts: 1, proofV: 1 } } } } };
+let sheet = text(grab('renderTasksPage')());
+check(/Week 2: Engagement Push 1\/4/.test(sheet) && !/Cycle Close/.test(sheet), 'the Go Ninja sheet opens on week 2 and keeps the checkmark made this week');
+same(grab('taskPathFor')('cycle').sKey, '2026-C2', 'new checkmarks save to the same place');
+
 const weeks = n => Array.from({ length: n }, (_, i) => grab('matChatWeekFor')({ weeksInCycle: n }, i + 1));
 same(weeks(8), [1, 2, 3, 4, 5, 6, 7, 8], '8 weeks use the 8 chats in order');
 same(weeks(9), [1, 2, 3, 4, 5, 6, 2, 7, 8], '9 weeks go back over one');

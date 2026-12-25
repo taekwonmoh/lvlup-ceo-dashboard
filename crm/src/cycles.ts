@@ -41,6 +41,8 @@ type CycleBook = {
   at: (iso: string) => ActiveCycle;
   byId: (id: string) => Cycle | null;
   nextTest: (iso: string) => Cycle | null;
+  testFor: (iso: string, promotedOn?: string | null) => Cycle | null;
+  daysBetween: (from: string, to: string) => number;
   testLabel: (row: Cycle | null) => string;
   firstMonday: (startOn: string) => string;
 };

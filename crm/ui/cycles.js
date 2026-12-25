@@ -7,6 +7,7 @@
  *   crm/ui/rules.js            life skill shown to staff and families
  *   crm/ui + src/productivity  week of the LVLUP cycle task sheet
  *   crm/ui/studio-ops.js + src/testing-participation.ts   test sign-up countdown
+ *   crm/ui/member.js + src/rank.ts   next belt test shown to families
  * To change a date, change it here. The curriculum_cycles table is a copy
  * (migration 192). A test fails if the table and this list differ.
  *
@@ -142,6 +143,19 @@
     return row ? copy(row) : null;
   }
 
+  /**
+   * The belt test a student can take next. Ten classes are needed after a
+   * promotion, about five weeks at two a week, so a student promoted less than
+   * five weeks before a test waits for the one after it. Null when no test is on
+   * the list for them.
+   */
+  function testFor(iso, promotedOn) {
+    var ahead = CYCLES.filter(function (item) { return item.testOn >= iso; });
+    var row = ahead[0];
+    if (row && promotedOn && daysBetween(promotedOn, row.testFrom) < 35) row = ahead[1];
+    return row ? copy(row) : null;
+  }
+
   function theme(iso) { return at(iso).theme || NOT_SET; }
 
   function longDate(iso) {
@@ -166,6 +180,8 @@
     at: at,
     byId: byId,
     nextTest: nextTest,
+    testFor: testFor,
+    daysBetween: daysBetween,
     theme: theme,
     testLabel: testLabel,
     longDate: longDate,

@@ -7,13 +7,16 @@ import pg from 'pg';
 import { bootstrapDatabase, grantCrmApp } from './bootstrap.ts';
 import { migrate } from '../src/migrate.ts';
 import { CYCLES, activeCycle } from '../src/cycles.ts';
-import { curriculumForRank, cycleHasVideos } from '../src/curriculum.ts';
+import { curriculumForRank, cycleHasVideos, presentLesson } from '../src/curriculum.ts';
+import { loadPortalRanks } from '../src/member-portal-rank.ts';
 import { homeSummary } from '../src/home.ts';
 import { signupTracker } from '../src/testing-participation.ts';
-import { onTestCalendar, projectedTestDate } from '../src/rank.ts';
+import { getMemberRank, projectedTestDate } from '../src/rank.ts';
+import type { Actor } from '../src/auth.ts';
 import { cycleStart, cycleWeekIndex, dueDate, periodKey, scheduledOn, type ProdTask } from '../src/productivity.ts';
 
 await import('../ui/rank-events.js');
+await import(new URL('../ui/studio-ops.js', import.meta.url).href);
 type RankEvents = {
   effectiveProgressSince: (input: Record<string, unknown>) => { since: string | null; cycleApplied: boolean };
   cycleCardHtml: (esc: (v: unknown) => string, today?: string) => string;
@@ -81,6 +84,12 @@ test('the videos follow the cycle, Discipline says coming soon, and Go Ninja has
   assert.equal(belief.comingSoon, false);
   assert.ok(belief.sections[0].lessons.every(row => row.cycleNo === 2));
   assert.ok(belief.sections[0].lessons.some(row => row.vimeoId));
+  const advanced = pack('2027-03-15', 'songahm', 'Red').sections[0].lessons.map(presentLesson);
+  assert.deepEqual(advanced.filter(row => /Part \d/.test(row.title)).map(row => [row.title, row.clips[0].playerUrl]), [
+    ['Choong Jung 2B — Part 1', 'https://www.youtube.com/embed/unjCsfC8aTQ'],
+    ['Choong Jung 2B — Part 2', 'https://www.youtube.com/embed/lmJ5i690vN4'],
+    ['Choong Jung 2B — Part 3', 'https://www.youtube.com/embed/6V3gNEmRKLY'],
+  ]);
   assert.equal(pack('2027-12-20').comingSoon, true, 'no life skill picked yet');
   assert.deepEqual(pack('2027-12-20').sections[0].lessons, []);
   for (const row of CYCLES) assert.equal(row.videos, cycleHasVideos(row.cycleNo), row.id + ' video flag matches the catalog');
@@ -110,14 +119,78 @@ test('the staff card says where today is in plain words', () => {
   assert.equal(now('2027-12-21'), 'Now: A new cycle started Monday, December 20, 2027. Its life skill and test days are not set yet.');
 });
 
-test('sign-up countdown and the estimated test date land on real test days', () => {
-  assert.equal(signupTracker('2026-12-19').cycle.id, '2026-c6');
-  assert.equal(signupTracker('2026-12-20').cycle.id, '2027-c1');
-  assert.equal(signupTracker('2027-09-20').cycle.testFrom, '2027-10-01');
-  assert.equal(onTestCalendar(projectedTestDate('taekwondo', 0, 0, '2026-12-25'))!.date, '2027-03-12');
-  assert.equal(onTestCalendar(projectedTestDate('taekwondo', 0, 0, '2027-09-01'))!.date, '2027-12-17');
-  assert.equal(onTestCalendar(projectedTestDate('taekwondo', 0, 0, '2027-12-01'))!.date, '2028-02-02', 'past the list, the estimate stays');
-  assert.equal(onTestCalendar(null), null);
+test('the sign-up countdown follows the list and stops when no test is on it', () => {
+  assert.equal(signupTracker('2026-12-19').cycle?.id, '2026-c6');
+  assert.equal(signupTracker('2026-12-20').cycle?.id, '2027-c1');
+  assert.equal(signupTracker('2027-09-20').cycle?.testFrom, '2027-10-01');
+  const studio = (globalThis as unknown as { CrmStudio: { testingHtml: (ctx: unknown) => string } }).CrmStudio;
+  const page = (asOf: string) => studio.testingHtml({ asOf, esc: String, icon: () => '', ui: {}, store: {} });
+  assert.match(page('2027-12-18'), /Sign-up countdown · Cycle 5 · Self-Esteem/);
+  for (const day of ['2027-12-19', '2027-12-20', '2028-01-10']) {
+    const none = signupTracker(day);
+    assert.deepEqual([none.cycle, none.current, none.total.count, none.ramp], [null, null, 0, null], day);
+    assert.ok(none.weeks.every(week => !week.open && !week.current), day);
+    assert.match(page(day), /The next test days are not set yet\./);
+    assert.doesNotMatch(page(day), /Self-Esteem|Test week/);
+  }
+  assert.doesNotMatch(page('2027-03-01').split('Ramp')[0], /Go Ninja/);
+});
+
+/** Only the belt part of member.js. The rest of that file needs a page. */
+function belts() {
+  const file = read('../ui/member.js');
+  const box: Record<string, any> = {};
+  vm.createContext(box);
+  vm.runInContext(read('../ui/cycles.js'), box);
+  const end = "})(typeof window !== 'undefined' ? window : this);";
+  vm.runInContext(file.slice(0, file.indexOf(end) + end.length), box);
+  return box.CrmBelts;
+}
+
+test('families see the next real belt test, on the server and on the page', () => {
+  const page = belts();
+  // [today, last promotion, first day of the test shown]
+  const cases: Array<[string, string | null, string | null]> = [
+    ['2027-01-09', null, '2027-03-12'],
+    ['2027-01-10', null, '2027-03-12'],
+    ['2027-02-22', '2026-12-19', '2027-03-12'],
+    ['2027-03-12', '2026-12-19', '2027-03-12'],
+    ['2027-03-13', '2026-12-19', '2027-03-12'],
+    ['2027-03-13', '2027-03-12', '2027-05-21'], // promoted on the Friday
+    ['2027-03-13', '2027-03-13', '2027-05-21'],
+    ['2027-03-14', '2026-12-19', '2027-05-21'],
+    ['2027-03-20', '2027-03-16', '2027-05-21'], // the promotion was typed in a few days late
+    ['2027-05-10', '2027-05-08', '2027-07-30'], // promoted too close to the next test
+    ['2027-08-01', null, '2027-10-01'],
+    ['2027-10-23', null, '2027-12-17'],
+    ['2027-12-18', '2027-12-17', null],
+    ['2027-12-19', null, null],
+    ['2028-01-10', null, null],
+  ];
+  for (const [today, promoted, expected] of cases) {
+    const note = today + ' promoted ' + promoted;
+    assert.equal(projectedTestDate('taekwondo', 0, promoted, today)?.date ?? null, expected, note);
+    for (const stripes of [0, 3]) {
+      const shown = page.stateFor({ role: 'student', programCode: 'songahm', rankId: 'white', stripes, lastPromotionOn: promoted }, { today });
+      assert.equal(shown.projectedTestDate, expected, 'page ' + note);
+    }
+  }
+  assert.equal(page.stateFor({ role: 'student', programCode: 'mini_tiger' }, { today: '2027-01-10' }).projectedTestDate, null, 'Mini Tigers have no belt test');
+  assert.equal(page.stateFor({ role: 'student', programCode: 'songahm', rankKey: 'bb1' }, { today: '2027-01-10' }).projectedTestDate, null);
+  assert.equal(page.stateFor({ role: 'student', programCode: 'goninja' }, { today: '2027-01-10' }).projectedTestDate, null);
+});
+
+test('the rank route uses the last belt promotion on file, not a Legacy level', async () => {
+  const id = '00000000-0000-4000-8000-00000000c1c1';
+  const staff = { role: 'staff', email: 'sample@example.test', locationIds: ['waunakee'], familyIds: [], memberId: null, canFinance: false } as unknown as Actor;
+  await pool.query(`insert into families (id, display_name) values ($1, 'Sample family')`, [id]);
+  await pool.query(`insert into members (id, family_id, location_id, first_name, last_name, status) values ($1, $1, 'waunakee', 'Casey', 'Sample', 'active')`, [id]);
+  for (const [rank, day] of [['songahm.white', '2026-08-22'], ['songahm.orange', '2026-10-17'], ['legacy.l1', '2026-12-01']]) {
+    await pool.query(`insert into member_rank_events (member_id, rank_id, awarded_on, source) select $1, id, $2::date, 'staff' from ranks where canonical_id = $3`, [id, day, rank]);
+  }
+  assert.equal((await loadPortalRanks(pool as never, [id])).get(id)!.promotedOn, '2026-10-17');
+  const body = (await getMemberRank(pool as never, staff, id)).body as Record<string, unknown>;
+  assert.equal(body.projectedTestDate, projectedTestDate('taekwondo', 1, '2026-10-17')?.date ?? null);
 });
 
 test('the LVLUP cycle task list follows the cycle and the Go Ninja list keeps its own 8 weeks', () => {

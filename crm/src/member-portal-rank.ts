@@ -16,6 +16,8 @@ export type PortalRank = {
   system: BeltSystem | null;
   rankKey: string | null;
   catalog: BeltRank | null;
+  /** Last belt promotion on file, not counting Legacy levels. YYYY-MM-DD. */
+  promotedOn: string | null;
 };
 
 const EMPTY: PortalRank = {
@@ -26,6 +28,7 @@ const EMPTY: PortalRank = {
   system: null,
   rankKey: null,
   catalog: null,
+  promotedOn: null,
 };
 
 const BELT_PROGRAMS = new Set(['songahm', 'taekwondo', 'tiger', 'tigers', 'mini_tiger', 'mini_tigers', 'goninja', 'mpk']);
@@ -42,6 +45,7 @@ type EventRow = {
   program_code: string;
   name: string;
   canonical_id: string | null;
+  awarded_on: string | null;
 };
 
 type LegacyRow = {
@@ -224,7 +228,7 @@ async function loadEvents(pool: Sql, ids: string[]): Promise<EventRow[]> {
   const withCanonical = await queryOrEmpty<EventRow>(
     pool,
     `select e.member_id::text as member_id, r.program_code, r.name, r.canonical_id,
-            e.awarded_on, e.created_at
+            e.awarded_on::text as awarded_on, e.created_at
        from member_rank_events e
        join ranks r on r.id = e.rank_id
       where e.member_id = any($1::uuid[])
@@ -235,7 +239,7 @@ async function loadEvents(pool: Sql, ids: string[]): Promise<EventRow[]> {
   return queryOrEmpty<EventRow>(
     pool,
     `select e.member_id::text as member_id, r.program_code, r.name, null::text as canonical_id,
-            e.awarded_on, e.created_at
+            e.awarded_on::text as awarded_on, e.created_at
        from member_rank_events e
        join ranks r on r.id = e.rank_id
       where e.member_id = any($1::uuid[])
@@ -299,6 +303,7 @@ export async function loadPortalRanks(pool: Sql, memberIds: string[]): Promise<M
 
   for (const id of ids) {
     const rank = emptyPortalRank();
+    rank.promotedOn = beltEventById.get(id)?.awarded_on ?? null;
     const status = statusById.get(id);
     if (status) {
       const system = normalizeSystem(status.belt_system);

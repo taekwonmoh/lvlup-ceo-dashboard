@@ -6517,6 +6517,9 @@ function renderHeader() {
    testStartDate (first test day, optional). A row stays current until the next one starts, so the
    days between a test and the next start still show the cycle that just finished. When no later row
    is stored, the page says the next dates are not set. It never makes a cycle up.
+   The last row can also hold nextStartDate, for a next cycle that has a start date and nothing else.
+   From that day it is current with no life skill and no test days (unset: true). It counts as row 6,
+   so save the real one in row 6 and the checkmarks made before then stay with it.
    Weeks run Monday to Sunday. A weekend start belongs to the week that follows it. */
 function cycleDayNum(iso){ const p = String(iso).split('-').map(Number); return Math.round(Date.UTC(p[0], p[1] - 1, p[2]) / 86400000); }
 function cycleWeekOf(startIso, iso){
@@ -6530,20 +6533,23 @@ function getCurrentCycleInfo() {
   const rows = [];
   for (let i = 1; i <= 6; i++) if (cycles[i] && cycles[i].startDate) rows.push({ cycleNum: i, ...cycles[i] });
   rows.sort((a, b) => a.startDate < b.startDate ? -1 : 1);
+  const last = rows[rows.length - 1];
+  if (last && last.nextStartDate > last.startDate) rows.push({ cycleNum: 6, unset: true, startDate: last.nextStartDate });
   const row = rows.filter(c => c.startDate <= today).pop();
   if (!row) return null;
   const next = rows.find(c => c.startDate > today) || null;
   const testFrom = row.testStartDate || row.testDate || null;
   const phase = !testFrom || today < testFrom ? 'training' : today <= row.testDate ? 'test' : 'break';
-  const weeksInCycle = row.testDate ? cycleWeekOf(row.startDate, row.testDate) : 8;
-  const weekNum = Math.min(weeksInCycle, cycleWeekOf(row.startDate, today));
+  const weeksInCycle = row.testDate ? cycleWeekOf(row.startDate, row.testDate) : null;
+  const weekNum = Math.min(weeksInCycle || Infinity, cycleWeekOf(row.startDate, today));
   return {
     ...row, phase, weekNum, weeksInCycle,
-    weeksLeft: phase === 'break' ? 0 : weeksInCycle - weekNum,
+    weeksLeft: !weeksInCycle ? null : phase === 'break' ? 0 : weeksInCycle - weekNum,
     daysUntilTest: !testFrom || phase === 'break' ? null : Math.max(0, cycleDayNum(testFrom) - cycleDayNum(today)),
     nextCycle: next ? { cycleNum: next.cycleNum, lifeSkill: next.lifeSkill || '', startDate: next.startDate } : null,
   };
 }
+function cycleName(c){ return c.unset ? 'New cycle' : 'Cycle ' + c.cycleNum; }
 function cycleTestLabel(c){
   if (!c.testDate) return 'Not set yet';
   return (c.testStartDate && c.testStartDate !== c.testDate ? formatTestDate(c.testStartDate) + ' and ' : '') + formatTestDate(c.testDate);
@@ -6672,17 +6678,17 @@ function renderHomePage() {
   // Hero section - current cycle info
   html += '<div class="home-hero">';
   html += '<div class="home-hero-cycle">';
-  html += '<span class="home-cycle-badge">Cycle ' + cycle.cycleNum + '</span>';
-  html += '<span class="home-week-badge">' + (cycle.phase === 'break' ? 'Belt test done' : 'Week ' + cycle.weekNum + ' of ' + cycle.weeksInCycle) + '</span>';
+  html += '<span class="home-cycle-badge">' + cycleName(cycle) + '</span>';
+  html += '<span class="home-week-badge">' + (cycle.phase === 'break' ? 'Belt test done' : 'Week ' + cycle.weekNum + (cycle.weeksInCycle ? ' of ' + cycle.weeksInCycle : '')) + '</span>';
   html += '</div>';
-  html += '<h2>' + esc(cycle.lifeSkill) + '</h2>';
-  html += '<div class="home-motto">' + esc(cycle.lifeSkill) + ' ' + esc(cycle.motto) + '</div>';
+  html += '<h2>' + esc(cycle.lifeSkill || 'Life skill not set yet') + '</h2>';
+  html += '<div class="home-motto">' + (cycle.unset ? 'Started ' + formatTestDate(cycle.startDate) : esc(cycle.lifeSkill) + ' ' + esc(cycle.motto)) + '</div>';
   html += '<div class="home-test-info">';
   html += '<div class="home-test-chip"><span class="chip-icon">\uD83D\uDCC5</span><div><div class="chip-label">Test Date</div><div class="chip-value">' + cycleTestLabel(cycle) + '</div></div></div>';
   if (cycle.phase === 'break') {
     html += '<div class="home-test-chip"><span class="chip-icon">\u27A1\uFE0F</span><div><div class="chip-label">Next Cycle</div><div class="chip-value">' + esc(cycleNextLabel(cycle)) + '</div></div></div>';
   } else {
-    html += '<div class="home-test-chip"><span class="chip-icon">\u23F3</span><div><div class="chip-label">Weeks Left After This One</div><div class="chip-value">' + cycle.weeksLeft + ' week' + (cycle.weeksLeft !== 1 ? 's' : '') + '</div></div></div>';
+    html += '<div class="home-test-chip"><span class="chip-icon">\u23F3</span><div><div class="chip-label">Weeks Left After This One</div><div class="chip-value">' + (cycle.weeksLeft == null ? 'Not set yet' : cycle.weeksLeft + ' week' + (cycle.weeksLeft !== 1 ? 's' : '')) + '</div></div></div>';
     html += '<div class="home-test-chip"><span class="chip-icon">\uD83D\uDCC6</span><div><div class="chip-label">Days Until Test</div><div class="chip-value">' + (cycle.phase === 'test' ? 'Test day' : cycle.daysUntilTest == null ? 'Not set yet' : cycle.daysUntilTest + ' day' + (cycle.daysUntilTest !== 1 ? 's' : '')) + '</div></div></div>';
   }
   html += '</div></div>';
@@ -6713,16 +6719,16 @@ function renderHomePage() {
       html += '</div>';
     });
   } else {
-    html += '<div style="color:var(--gray-400);font-size:13px;font-style:italic;">Set the life skill for Cycle ' + cycle.cycleNum + ' to see mat chat scripts here.</div>';
+    html += '<div style="color:var(--gray-400);font-size:13px;font-style:italic;">' + (cycle.unset ? 'Mat chats show here once the life skill for the new cycle is set.' : 'Set the life skill for Cycle ' + cycle.cycleNum + ' to see mat chat scripts here.') + '</div>';
   }
   html += '</div></div>';
 
-  html += renderClassPlaybook(cycle);
+  if (!cycle.unset) html += renderClassPlaybook(cycle); // saved by cycle number, so it would open older notes
 
   html += '</div>'; // close home-grid
 
   // 60-Second Story — a kid-friendly story tied to this cycle's life skill / mat chat
-  html += renderMatStory(cycle);
+  if (cycle.lifeSkill) html += renderMatStory(cycle);
 
   // Weekly L10 agenda stays on Home for admin, school leads, and ops. Front desk does not see it.
   if (dashCan('l10')) html += '<div style="margin-top:8px">' + renderL10Page() + '</div>';
@@ -12235,7 +12241,17 @@ function getMonthlyTasks(empId){return isGoNinja(empId)?GONINJA_MONTHLY:isFrontD
 function getAsNeededTasks(empId){return isGoNinja(empId)?[]:isFrontDesk(empId)?FRONTDESK_ASNEEDED:LVLUP_ASNEEDED;}
 function getCycleTasks(locId){return isGoNinja(locId)?GONINJA_CYCLE:LVLUP_CYCLE;}
 function getCycleChecklist(empId){return isFrontDesk(empId)?FRONTDESK_CYCLE_CHECKLIST:empId==='bryanG'?BRYAN_CYCLE_CHECKLIST:LVLUP_CYCLE_CHECKLIST;}
-function getCycleChecklistKey(){
+/* Go Ninja does not follow the LVLUP cycles. Its list repeats every 8 weeks from Monday, Oct 19, 2026,
+   the same as the CRM's (NINJA_ANCHOR in crm/src/productivity.ts). The first two rounds keep the keys the
+   sheet already saved under, so checkmarks made then still show. */
+const NINJA_CYCLE_START='2026-10-19';
+function ninjaCycleInfo(){
+  const first=cycleDayNum(NINJA_CYCLE_START),days=cycleDayNum(ctDateKey(taskNow()))-first,round=Math.floor(days/56);
+  const start=new Date((first+round*56)*86400000).toISOString().slice(0,10);
+  return {weekNum:Math.floor((days-round*56)/7)+1,key:round===0?'2026-C6':round===1?'2026-C2':'GN-'+start};
+}
+function getCycleChecklistKey(empId){
+  if(empId&&isGoNinja(empId))return ninjaCycleInfo().key;
   const c=getCurrentCycleInfo();
   if(!c)return 'cycle-current';
   const yr=(c.startDate||String(new Date().getFullYear())).substring(0,4);
@@ -12291,7 +12307,7 @@ function listenTasks(){
   const weeklyRef=fbRef(base+'/weekly/'+weekKey);
   watch(weeklyRef, function(snap){ applyTaskSnap(emp, 'weekly', weekKey, snap.val()); render(); });
   const _isGN=isGoNinja(emp);
-  const cycleKey=getCycleChecklistKey();
+  const cycleKey=getCycleChecklistKey(emp);
   const cycleRef=_isGN?fbRef(base+'/cycle/'+cycleKey):fbRef(base+'/cycle_checklist/'+cycleKey);
   const cyclePath=_isGN?'cycle':'cycle_checklist';
   watch(cycleRef, function(snap){ applyTaskSnap(emp, cyclePath, cycleKey, snap.val()); render(); });
@@ -12333,7 +12349,7 @@ function completeTask(section,taskId){
 }
 // Resolve the Firebase path + current completion record for a task in a section
 function taskPathFor(section){
-  const dateKey=state.tasksDate,weekKey=getTaskWeekKey(dateKey),monthKey=getTaskMonthKey(),cycleKey=getCycleChecklistKey();
+  const dateKey=state.tasksDate,weekKey=getTaskWeekKey(dateKey),monthKey=getTaskMonthKey(),cycleKey=getCycleChecklistKey(state.tasksLoc);
   const sPath=section==='cycle_checklist'?'cycle_checklist':section==='cycle'?'cycle':section==='weekly'?'weekly':section==='monthly'?'monthly':'daily';
   const sKey=(section==='cycle_checklist'||section==='cycle')?cycleKey:section==='monthly'?monthKey:section==='weekly'?weekKey:dateKey;
   return {sPath,sKey,base:empPath(state.tasksLoc)+'/'+sPath+'/'+sKey+'/'};
@@ -12555,7 +12571,7 @@ function taskFieldScope(id){
   if(id==='customTaskInput_monthly'||id.indexOf('notes_monthly_')===0||id.indexOf('pf_monthly_')===0||id.indexOf('post_monthly_')===0)
     return emp+'|m|'+getTaskMonthKey();
   if(id.indexOf('notes_cycle_checklist_')===0||id.indexOf('pf_cycle_checklist_')===0||id.indexOf('count_cycle_checklist_')===0||id.indexOf('notes_cycle_')===0||id.indexOf('pf_cycle_')===0)
-    return emp+'|c|'+getCycleChecklistKey();
+    return emp+'|c|'+getCycleChecklistKey(emp);
   return emp+'|x|'+(state.tasksDate||'');
 }
 function taskDraftValue(id){
@@ -13399,13 +13415,13 @@ function renderTasksPage(){
   const locData=state.tasksData[loc]||{};
   const dailyData=(locData.daily||{})[dateKey]||{};
   const weeklyData=(locData.weekly||{})[weekKey]||{};
-  const cycleKey=getCycleChecklistKey();
+  const cycleKey=getCycleChecklistKey(loc);
   const cycleData=(locData.cycle||{})[cycleKey]||{};
   const monthKey=getTaskMonthKey();
   const monthlyData=(locData.monthly||{})[monthKey]||{};
   const dailyTasks=dailyTasksForDate(loc,dateKey),weeklyRec=weeklyTasksFor(loc,weekKey),monthlyTasks=getMonthlyTasks(loc);
   const cycleDefs=getCycleTasks(loc);
-  const _cInfo=getCurrentCycleInfo();
+  const _cInfo=isGoNinja(loc)?ninjaCycleInfo():getCurrentCycleInfo();
   const curCycleWeek=_cInfo?Math.min(8,_cInfo.weekNum):1; // eight weeks of tasks are written
   // Default the cycle-week selector to the current cycle week; keep manual selection if the user clicked one
   const cycleWeek=state.tasksCycleWeekManual?state.tasksCycleWeek:curCycleWeek;
@@ -13746,7 +13762,7 @@ function renderCycleChecklistSection(empId,locData){
   const collapsed=state.collapsedSections[key];
   const c=getCurrentCycleInfo();
   const currentWeek=c?Math.min(8,c.weekNum):0; // the checklist is written for eight weeks
-  const title='Cycle '+(c?c.cycleNum:'')+' Checklist';
+  const title=(c?cycleName(c):'Cycle')+' Checklist';
   let html='<div class="task-section">';
   html+='<div class="task-section-header" onclick="toggleSection(\''+key+'\')"><h3><span class="chevron '+(collapsed?'':'open')+'">&#9654;</span>'+title+'</h3><span class="progress-pill '+pillCls+'">'+completed+'/'+total+'</span></div>';
   html+='<div class="task-list '+(collapsed?'collapsed':'')+'">';

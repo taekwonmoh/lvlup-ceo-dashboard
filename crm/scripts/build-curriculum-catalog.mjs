@@ -14,8 +14,9 @@
  *   node crm/scripts/build-curriculum-catalog.mjs --dir /path/to/lvlupma-website --write
  *
  * --dir is a checkout of the pinned commit. The default iframe on a cycle
- * card duplicates cycle 4 and is skipped. YouTube embeds are not Vimeo and
- * are not imported.
+ * card duplicates cycle 4 and is skipped. The three YouTube bonus videos in
+ * Belief go in the TypeScript catalog, which is what the CRM reads. They stay
+ * out of the SQL, which has already run and only has room for Vimeo ids.
  * bb_weapons_html_snippet.html, portal-model.js, lv-video.js, and welcome.html
  * are not read.
  *
@@ -81,6 +82,11 @@ function parseVimeo(url) {
     vimeoHash: hash ? hash[1] : null,
     texttrack: /[?&]texttrack=false(?:&|$)/.test(String(url)),
   };
+}
+
+function parseYoutube(url) {
+  const id = String(url || '').match(/youtube(?:-nocookie)?\.com\/embed\/([\w-]+)/);
+  return id ? id[1] : null;
 }
 
 function categoryFor(label, title) {
@@ -208,14 +214,29 @@ function buildCycleLessons(membersHtml, skipped) {
     let slot = mainCards.length;
     for (const card of splitCards(bonusHtml).map(cardParts)) {
       const parsed = parseVimeo(card.iframe);
-      if (!parsed) {
-        if (/youtube\.com|youtu\.be/i.test(card.iframe)) {
-          skipped.push(`youtube bonus ${level}: ${card.title}`);
-        }
-        continue;
-      }
+      const youtubeId = parsed ? null : parseYoutube(card.iframe);
+      if (youtubeId) skipped.push(`youtube bonus ${level}: ${card.title}`);
+      if (!parsed && !youtubeId) continue;
       slot += 1;
       const label = card.metaAttrs['data-cycle-meta'] || card.metaText || 'Bonus';
+      if (youtubeId) {
+        lessons.push({
+          level,
+          cycleNo: bonusCycle || 2,
+          slot,
+          category: 'form',
+          title: card.title,
+          meta: `${THEMES[bonusCycle || 2]} · ${label}`,
+          vimeoId: null,
+          vimeoHash: null,
+          titleConfidence: 'high',
+          sample: false,
+          note: null,
+          clips: [{ clipNo: 1, vimeoId: null, vimeoHash: null, youtubeId, label: null }],
+          texttracks: [],
+        });
+        continue;
+      }
       lessons.push({
         level,
         cycleNo: bonusCycle || 2,
@@ -379,7 +400,7 @@ function summarize(lessons, items) {
     else byCycle[row.cycleNo] = (byCycle[row.cycleNo] || 0) + row.clips.length;
   }
   const ids = new Set();
-  for (const clip of cycleClips) ids.add(clip.vimeoId);
+  for (const clip of cycleClips) if (clip.vimeoId) ids.add(clip.vimeoId);
   for (const item of items) if (item.vimeoId) ids.add(item.vimeoId);
   const contentVideos = items.filter(item => item.vimeoId).length;
   const comingSoon = items.filter(item => !item.vimeoId).length;
@@ -430,7 +451,8 @@ function emitCatalog(lessons, items, summary) {
  *  All-cycle videos ${summary.contentVideos}. Coming soon placeholders ${summary.comingSoon}. Unique Vimeo ids ${summary.uniqueVimeoIds}.
  *  Low-confidence titles ${summary.lowConfidence}: cycles 2 and 3 keep the card default when data-cN-title is absent.
  *  Gaps: no cycle 1 videos, no Mini Tigers videos, no Go Ninja videos.
- *  Player URLs are built with vimeoPlayerUrl and always include texttrack=false.
+ *  YouTube videos ${lessons.flatMap(row => row.clips).filter(clip => clip.youtubeId).length}, all in the cycle-2 bonus.
+ *  Vimeo player URLs are built with vimeoPlayerUrl and always include texttrack=false.
  */
 
 export const CATALOG_SOURCE = {
@@ -444,8 +466,10 @@ export const RED_BLACK_RANK_INDEX = ${RED_BLACK_RANK_INDEX};
 
 export type CatalogClip = {
   clipNo: number;
-  vimeoId: string;
+  /** Null only for a YouTube clip. */
+  vimeoId: string | null;
   vimeoHash: string | null;
+  youtubeId?: string;
   label: string | null;
 };
 
@@ -624,6 +648,7 @@ async function main() {
   }
   const skipped = [];
   const lessons = buildCycleLessons(membersHtml, skipped);
+  const vimeoLessons = lessons.filter(row => !row.clips.some(clip => clip.youtubeId));
   const items = buildContent(membersHtml, readPage, skipped);
   const summary = summarize(lessons, items);
   const long = items.filter(item => item.title.length > 160);
@@ -633,7 +658,7 @@ async function main() {
   await mkdir(join(root, 'src'), { recursive: true });
   await mkdir(join(root, 'migrations'), { recursive: true });
   await writeFile(join(root, 'src/curriculum-catalog.ts'), emitCatalog(lessons, items, summary));
-  await writeFile(join(root, 'migrations/132_curriculum_video_catalog.sql'), emitSql(lessons, items, summary, skipped));
+  await writeFile(join(root, 'migrations/132_curriculum_video_catalog.sql'), emitSql(vimeoLessons, items, summarize(vimeoLessons, items), skipped));
 }
 
 main().catch(err => {

@@ -6,7 +6,7 @@
  */
 import catalog from '../fixtures/studio-ops.json' with { type: 'json' };
 import { assertStaff, type Actor } from './auth.ts';
-import { gridFromRows, participationCsv, participationReport, signupTracker } from './testing-participation.ts';
+import { gridFromRows, participationCsv, participationReport, signupTracker, upcomingCycle } from './testing-participation.ts';
 import { findCardPayload } from './charge-gate.ts';
 import { CrmError } from './errors.ts';
 import type { SqlPool } from './query.ts';
@@ -499,7 +499,8 @@ export async function handleStudio(input: {
   const head = parts[2] || '';
 
   if (method === 'GET' && head === 'testing-signup' && parts.length === 3) {
-    const res = await optionalQuery(pool, 'select location_id, week_key, signed_up from testing_signups where cycle_id = $1', [signupTracker(asOf).cycle.id]);
+    const cycle = upcomingCycle(asOf);
+    const res = cycle && await optionalQuery(pool, 'select location_id, week_key, signed_up from testing_signups where cycle_id = $1', [cycle.id]);
     const grid = gridFromRows(res?.rows || []);
     return { status: 200, body: { ...signupTracker(asOf, {}, grid || undefined), charges: false, sends: false } };
   }

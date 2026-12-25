@@ -87,8 +87,6 @@
   }
 
   var CATALOG = { taekwondo: taekwondoRanks(), tigers: tigerRanks(), mini_tigers: miniTigerRanks() };
-  var CYCLE = { taekwondo: 9, tigers: 8, mini_tigers: 6 };
-  var SPC = 4;
   var MAX_SELF_DELTA = 2;
 
   function ladder(system) { return CATALOG[system] ? CATALOG[system].map(function (r) { return assign({}, r); }) : []; }
@@ -100,19 +98,13 @@
   function rankIndexOf(system, key) { var r = rankByKey(system, key); return r ? r.index : -1; }
   function nextRank(system, idx) { var list = CATALOG[system] || []; return list[idx + 1] ? assign({}, list[idx + 1]) : null; }
 
-  function addDays(day, days) {
-    var p = String(day).split('-').map(Number);
-    var dt = new Date(Date.UTC(p[0], p[1] - 1, p[2]));
-    dt.setUTCDate(dt.getUTCDate() + days);
-    return dt.toISOString().slice(0, 10);
-  }
-  // Mirror of projectedTestDate() in rank.ts: weeksOut = ceil(cycleWeeks*(SPC-earned)/SPC).
-  function projectedTest(system, currentIdx, stripesEarned, asOf) {
-    if (!nextRank(system, currentIdx)) return null;
-    var cycleWeeks = CYCLE[system] || 9;
-    var earned = Math.max(0, Math.min(SPC, Math.floor(stripesEarned) || 0));
-    var weeksOut = Math.ceil((cycleWeeks * (SPC - earned)) / SPC);
-    return { date: addDays(asOf, weeksOut * 7), weeksOut: weeksOut };
+  // Mirror of projectedTestDate() in rank.ts. The dates and the rule live in ui/cycles.js.
+  function projectedTest(system, currentIdx, promotedOn, asOf) {
+    if (system === 'mini_tigers' || !nextRank(system, currentIdx) || !root.CrmCycles) return null;
+    if (system === 'taekwondo' && currentIdx >= rankIndexOf('taekwondo', 'bb1')) return null;
+    var test = root.CrmCycles.testFor(asOf, promotedOn);
+    if (!test) return null;
+    return { date: test.testFrom, weeksOut: Math.max(0, Math.ceil(root.CrmCycles.daysBetween(asOf, test.testFrom) / 7)) };
   }
 
   function prettyDate(iso) {
@@ -249,10 +241,7 @@
       selfReported = opts.pending.toKey === '' ? syntheticWhite(system) : rankByKey(system, opts.pending.toKey);
       if (selfReported) projIdx = selfReported.index;
     }
-    // Belt tests only happen on the days in ui/cycles.js. Mirror of onTestCalendar() in rank.ts.
-    var proj = projectedTest(system, projIdx, stripes, asOf);
-    var test = proj && root.CrmCycles && root.CrmCycles.nextTest(proj.date);
-    if (test) proj.date = test.testFrom;
+    var proj = projectedTest(system, projIdx, who && who.lastPromotionOn, asOf);
     return {
       system: system, hasLadder: true,
       verified: verified, selfReported: selfReported, nextRank: nextRank(system, projIdx),
@@ -739,7 +728,7 @@
         '<span class="belt-arrow" aria-hidden="true">›</span>' +
         beltCell(state.nextRank, 'belt-next', 'Next belt') +
       '</div>' +
-      (state.projectedTestDate ? '<p class="belt-eta">🥋 Projected test · <strong>' + esc(fmtTestDate(state.projectedTestDate)) + '</strong></p>' : '') +
+      (state.projectedTestDate ? '<p class="belt-eta">🥋 Next belt test · <strong>' + esc(fmtTestDate(state.projectedTestDate)) + '</strong></p>' : '') +
       pendingNote(state, who) + '</section>';
   }
 
@@ -756,7 +745,7 @@
     }
     var nextLine = state.hasLadder && state.nextRank
       ? '<div class="belt-next-row">' + belts.beltIcon(state.nextRank) + '<div><strong>Next · ' + esc(state.nextRank.name) + '</strong>' +
-        (state.projectedTestDate ? '<div class="meta">Projected test ' + esc(fmtTestDate(state.projectedTestDate)) + '</div>' : '') + '</div></div>'
+        (state.projectedTestDate ? '<div class="meta">Next belt test ' + esc(fmtTestDate(state.projectedTestDate)) + '</div>' : '') + '</div></div>'
       : (state.hasLadder ? '<p class="meta">🎉 Top of the ladder — degree tests are set by your instructor.</p>'
         : '<p class="meta">Go Ninja progresses by skill level. Your coach sets the next level.</p>');
     var editBtn = state.hasLadder

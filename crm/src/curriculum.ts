@@ -2,7 +2,7 @@
  *  Cycle dates live in crm/ui/cycles.js. Go Ninja has a level but no cycle.
  *  Tigers, Beginners, Intermediate, and Advanced read crm/src/curriculum-catalog.ts,
  *  generated from the members site. Mini Tigers and Go Ninja still have no videos.
- *  Any player URL this module builds sets texttrack=false, and h= when the clip has a hash.
+ *  Any Vimeo player URL this module builds sets texttrack=false, and h= when the clip has a hash.
  */
 
 import { CURRICULUM_LESSONS, type CatalogLesson } from './curriculum-catalog.ts';
@@ -27,8 +27,10 @@ export type LessonCategory = 'kick' | 'one_step' | 'form' | 'weapon' | 'sparring
 
 export type LessonClip = {
   clipNo: number;
-  vimeoId: string;
+  /** Null only for a YouTube clip. */
+  vimeoId: string | null;
   vimeoHash: string | null;
+  youtubeId?: string;
   label: string | null;
 };
 
@@ -131,16 +133,18 @@ function catalogLesson(row: CatalogLesson): Lesson {
   };
 }
 
-/** A lesson plus the player URL for every clip. texttrack=false is always set. */
+function clipPlayerUrl(clip: LessonClip) {
+  if (clip.youtubeId) return `https://www.youtube.com/embed/${encodeURIComponent(clip.youtubeId)}`;
+  return clip.vimeoId ? vimeoPlayerUrl(clip.vimeoId, clip.vimeoHash) : null;
+}
+
+/** A lesson plus the player URL for every clip. Vimeo URLs always set texttrack=false. */
 export function presentLesson(lesson: Lesson) {
-  const clips = (lesson.clips || []).map(clip => ({
-    ...clip,
-    playerUrl: vimeoPlayerUrl(clip.vimeoId, clip.vimeoHash),
-  }));
+  const clips = (lesson.clips || []).map(clip => ({ ...clip, playerUrl: clipPlayerUrl(clip) }));
   return {
     ...lesson,
     clips,
-    playerUrl: lesson.vimeoId ? vimeoPlayerUrl(lesson.vimeoId, lesson.vimeoHash) : null,
+    playerUrl: lesson.vimeoId ? vimeoPlayerUrl(lesson.vimeoId, lesson.vimeoHash) : clips[0]?.playerUrl || null,
   };
 }
 
