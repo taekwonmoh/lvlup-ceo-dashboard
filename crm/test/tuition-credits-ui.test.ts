@@ -179,7 +179,7 @@ test('the same-day intro credit has its own line, and one the desk took off is t
   const only = await open({ [CREDITS]: view({ introCredit: intro, payments: [pay('2027-01-05', { creditCents: 10000, introCents: 10000, totalCents: 13900 })] }) });
   assert.doesNotMatch(only.text(), / Credit −/);
 
-  const desk = await open({ [CREDITS]: view({ introCredit: { ...intro, takenBy: 'desk' } }), ['POST ' + CREDITS]: { added: false, charged: false, lowered: [], laterCents: 5000 } });
+  const desk = await open({ [CREDITS]: view({ introCredit: { ...intro, takenBy: 'desk', id: 'intro-1', canCancel: true } }), ['POST ' + CREDITS]: { added: false, charged: false, lowered: [], laterCents: 5000 } });
   assert.match(desk.text(), /Same-day intro credit \$100\.00 Dec 24, 2026 · Taken off at the desk or in GymDesk, not here\./);
   desk.click('uc-add', { 'data-member': MEMBER });
   desk.fields['uc-amount'] = '50';
@@ -197,7 +197,7 @@ test('a credit the desk takes off itself is on the payment, until it is paid and
   const paid = (await due({ ...hand, paidAtDesk: true }, { deskCollects: ['waunakee'] })).text();
   assert.match(paid, /Same-day intro credit −\$100\.00 Paid at the desk \$139\.00 This payment is already recorded as paid\./);
   assert.doesNotMatch(paid, /Take it at the desk/);
-  const part = await open({ [CREDITS]: view({ introCredit: { on: '2026-12-24', introOn: '2026-12-24', amountCents: 10000, takenBy: 'desk', crmCents: 4100, locationId: 'waunakee', undone: false } }) });
+  const part = await open({ [CREDITS]: view({ introCredit: { on: '2026-12-24', introOn: '2026-12-24', amountCents: 10000, takenBy: 'desk', canCancel: true, crmCents: 4100, locationId: 'waunakee', undone: false } }) });
   assert.match(part.text(), /\$59\.00 is taken off at the desk or in GymDesk, not here\. The other \$41\.00 is a credit here\./);
 });
 
@@ -208,4 +208,25 @@ test('the profile asks the desk for the same amount the enrollment did', async (
   assert.doesNotMatch(text, /not used on a payment|Will be charged/);
   const covered = (await due({ deskCollects: true, gymdeskCollects: false, paidAtDesk: false }, { payments: [pay('2027-01-05', { creditCents: 23900, introCents: 10000, totalCents: 0 })], deskCollects: ['waunakee'] })).text();
   assert.match(covered, /Nothing to take \$0\.00 Nobody collects this by itself yet\. (?!Take it)/);
+});
+
+test('staff cancel a credit the desk takes off, say why, and are told to take it out of GymDesk', async () => {
+  const intro = { id: 'intro-1', on: '2026-12-24', introOn: '2026-12-24', amountCents: 10000, takenBy: 'desk', crmCents: 0, locationId: 'waunakee', undone: false, undoneReason: '', canCancel: true };
+  const page = await open({ [CREDITS]: view({ introCredit: intro }), ['POST ' + CREDITS + '/intro-1/cancel']: { creditId: 'intro-1', canceledCents: 10000, deskCents: 10000, charged: false } });
+  assert.match(page.text(), /not here\. Cancel this credit/);
+  page.click('uc-cancel', { 'data-id': 'intro-1', 'data-member': MEMBER });
+  await page.settle();
+  assert.match(page.text(), /Why cancel \$100\.00\?/);
+  page.click('uc-cancel-save');
+  await page.settle();
+  assert.match(page.text(), /Say why\./);
+  page.fields['uc-why'] = 'Not their first class';
+  page.click('uc-cancel-save');
+  await page.settle();
+  assert.match(page.html() + page.text(), /The credit is canceled\. If \$100\.00 off was set up in GymDesk, take it out there too\./);
+  const used = await open({ [CREDITS]: view({ introCredit: { ...intro, canCancel: false } }) });
+  assert.match(used.text(), /Already taken off the first payment\./);
+  assert.doesNotMatch(used.text(), /Cancel this credit/);
+  const gone = await open({ [CREDITS]: view({ introCredit: { ...intro, canCancel: false, undone: true, undoneReason: '<b>Mistake</b>' } }) });
+  assert.match(gone.html(), /Canceled: &lt;b&gt;Mistake&lt;\/b&gt;/);
 });

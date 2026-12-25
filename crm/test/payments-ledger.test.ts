@@ -697,3 +697,29 @@ test('a charge that never went through is closed without a payment, and one tran
   assert.equal((await ledger()).length, 1);
   assert.deepEqual((await call(lead, 'GET', '/v1/billing/charges-to-check')).body.charges, []);
 });
+
+test('a card sale for two children saves which membership each line paid, also when the answer came late', async () => {
+  const plan = (await pool.query(`insert into plans (location_id, name, program, amount_cents, interval) values ('waunakee', 'Two children', 'taekwondo', 10000, 'monthly') returning id`)).rows[0].id;
+  const add = async (family: string, location = 'waunakee') => String((await pool.query(
+    `insert into memberships (family_id, location_id, plan_id, status, started_on, anchor_on, next_bill_on) values ($1, $2, $3, 'active', $4::date, $4::date, $4::date) returning id`, [family, location, plan, TODAY])).rows[0].id);
+  const ids = [await add(FAMILY), await add(FAMILY)];
+  const line = (membershipId: string) => ({ kind: 'misc', category: 'tuition', description: 'First payment', amountCents: 10000, qty: 1, membershipId });
+  const both = () => sale({ expectedTotalCents: 20000, lineItems: ids.map(line) });
+  assert.equal((await call(desk, 'POST', '/v1/pos/charge', both())).body.charged, true);
+  assert.deepEqual((await ledger()).map(row => [row.membership_id, row.amount_cents]).sort(), ids.map(id => [id, 10000]).sort());
+  await pool.query('delete from manual_payments');
+  await pool.query('delete from billing_gateway_claims');
+  gateway = 'drop';
+  await settled(call(lead, 'POST', '/v1/pos/charge', both()));
+  await pool.query(`update billing_gateway_claims set updated_at = now() - interval '10 minutes'`);
+  const [open] = (await call(lead, 'GET', '/v1/billing/charges-to-check')).body.charges;
+  await call(lead, 'POST', '/v1/billing/charges-to-check/' + open.key, { outcome: 'charged', transactionId: '40050000021' });
+  assert.deepEqual((await ledger()).map(row => row.membership_id).sort(), [...ids].sort());
+  gateway = 'approve';
+  const before = charges.length;
+  for (const wrong of [await add(OTHER_FAMILY), 'nobody']) {
+    const no = await settled(call(desk, 'POST', '/v1/pos/charge', sale({ expectedTotalCents: 10000, lineItems: [line(wrong)] })));
+    assert.ok(no.status >= 400, wrong);
+  }
+  assert.equal(charges.length, before, 'nothing was charged');
+});

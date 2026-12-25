@@ -39,6 +39,7 @@ import { assertAgreedTotal, priceSale, type PricedSale } from './sale-pricing.ts
 import { emailSaleReceipt, type ReceiptStatus } from './sale-receipt.ts';
 import { findPossibleDuplicates } from './manual-payment-duplicates.ts';
 import { posCategoryOk, posCategoryLabel, type PosCategoryId } from './pos-charge.ts';
+import { assertTuitionLines, lineMembership } from './tuition-lines.ts';
 
 export type ManualPaymentEnv = {
   /** Gates persistence of a recorded cash/check payment. Default off → draft-only. */
@@ -61,6 +62,8 @@ export type ManualLineInput = {
   kind?: string;
   refId?: string;
   taxable?: boolean;
+  /** Register sales only, on tuition: the membership this line pays. See tuition-lines.ts. */
+  membershipId?: string;
 };
 
 export type ManualPaymentBody = {
@@ -92,6 +95,7 @@ export type NormalizedManualLine = {
   kind: 'misc' | 'event' | 'item';
   refId: string;
   taxable: boolean;
+  membershipId: string | null;
 };
 
 const MAX_LINES = 50;
@@ -138,6 +142,7 @@ function normalizeLine(raw: ManualLineInput, index: number): NormalizedManualLin
     kind,
     refId: String(raw.refId || '').slice(0, 64),
     taxable: kind === 'item' || (kind === 'misc' && raw.taxable === true),
+    membershipId: lineMembership(raw.membershipId),
   };
 }
 
@@ -280,8 +285,8 @@ export async function persistManualPayment(
         `insert into manual_payments
            (payment_ref, location_id, member_id, family_id, paid_on, amount_cents, status, kind,
             method, method_label, check_number, note, source, recorded_by,
-            tax_cents, description, ref_id, qty, line_no, claim_key)
-         values ($1, $2, $3, $4, $5::date, $6, 'paid', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+            tax_cents, description, ref_id, qty, line_no, claim_key, membership_id)
+         values ($1, $2, $3, $4, $5::date, $6, 'paid', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
          on conflict (claim_key, entry_type, line_no) where claim_key is not null do nothing`,
         [
           paymentRef,
@@ -303,6 +308,7 @@ export async function persistManualPayment(
           line.qty,
           index + 1,
           claimKey,
+          line.membershipId,
         ],
       );
       if (claimKey && !row.rowCount) return false;
@@ -483,6 +489,7 @@ export async function handleManualPayment(input: {
     if (earlier) return earlier;
     await assertNoCardCharge(pool, saleKey);
   }
+  await assertTuitionLines(pool as never, { lines: draft.lines, ...target }, 'Nothing was recorded.');
   const sale = await priceSale(pool, {
     lines: draft.lines, locationId: target.locationId, promoCode: (body as ManualPaymentBody).promoCode, on: draft.paidOn,
   });

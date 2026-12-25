@@ -31,6 +31,8 @@ export type LedgerLine = {
   qty?: number;
   /** Shop item, event, or other record this line was for. */
   refId?: string | null;
+  /** The membership this line pays, when the payment covers several. */
+  membershipId?: string | null;
 };
 
 export type GatewayPayment = {
@@ -182,6 +184,7 @@ export async function recordGatewayPayment(db: Queryable, payment: GatewayPaymen
         kind: line.category,
         description: text(line.description, 200),
         ref_id: text(line.refId, 64),
+        membership_id: line.membershipId && isUuid(line.membershipId) ? line.membershipId : null,
         qty: line.qty ?? 1,
         amount_cents: cents(line.amountCents),
         tax_cents: cents(line.taxCents),
@@ -201,11 +204,11 @@ export async function recordGatewayPayment(db: Queryable, payment: GatewayPaymen
           claim_key, gateway_trans_id, invoice_number, merchant_location_id, customer_profile_id, payment_profile_id,
           brand, last4, needs_details)
        select $1::uuid, $2, (select m.id from members m where m.id = $3::uuid),
-              coalesce($4::uuid, (select m.family_id from members m where m.id = $3::uuid)), $5::uuid, $6::date, $7::date,
+              coalesce($4::uuid, (select m.family_id from members m where m.id = $3::uuid)), coalesce(l.membership_id, $5::uuid), $6::date, $7::date,
               l.amount_cents, l.tax_cents, l.fee_cents, 'paid', l.kind, l.description, l.ref_id, l.qty, l.line_no,
               $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21
          from jsonb_to_recordset($22::jsonb) as l(line_no int, kind text, description text, ref_id text, qty int,
-              amount_cents int, tax_cents int, fee_cents int)
+              amount_cents int, tax_cents int, fee_cents int, membership_id uuid)
         where not exists (select 1 from manual_payments p
                            where p.entry_type = 'payment' and $14::text is not null and p.gateway_trans_id = $14)
        on conflict do nothing

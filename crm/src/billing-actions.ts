@@ -267,7 +267,7 @@ async function decideSchedule(pool: SqlPool, env: RecurringBillingEnv, deps: Dai
     const to = String(body.on || '');
     if (!DAY.test(to) || to < today || to > addDays(today, 400)) throw new CrmError(400, 'bad_date', 'Pick a day from today on.');
     const thenOn = await withTx(pool, async client => {
-      const after = await moveBillingDay(client, { scheduleId: schedule.id, to });
+      const after = await moveBillingDay(client, { scheduleId: schedule.id, to, by: String(actor.email || '') });
       await audit(client, actor, 'bill_date_moved', entity, { from: dueOn, to, thenOn: after, note: note || undefined });
       return after;
     });

@@ -446,7 +446,7 @@ test('canceled before it is used: the credit goes too, and enrolling again does 
   assert.deepEqual(await w.one(`select voided, remaining_cents::int as left, void_reason from tuition_credits`), { voided: true, left: 0, void_reason: 'Enrollment canceled' });
   assert.ok((await w.one(`select undone_at from intro_credits`)).undone_at);
   const again = (await quote({ introOn: today })).json.lines[0];
-  assert.equal(again.intro.words, `No intro credit: Avery already had it on ${dayLabel(today)}. It was canceled with that enrollment.`);
+  assert.equal(again.intro.words, `No intro credit: Avery already had it on ${dayLabel(today)}. It was canceled.`);
   const back = await enroll({ introOn: today });
   assert.deepEqual([back.status, back.json.members[0].dueCents], [201, 20900]);
   const verona = { schools: ['verona'] };
@@ -607,14 +607,18 @@ test('only the right to change prices changes the offer, and it is kept in the h
 
 let sales = 1;
 /** The register's own tuition sale, in cash. */
-async function sale(memberId: string, amountCents: number) {
+async function sale(memberId: string, amountCents: number, lines: Array<Record<string, unknown>> = [{ amountCents }], locationId = 'waunakee') {
   const res = await handleWorkerRequest(new Request('https://crm.test/v1/pos/manual-payment', {
     method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + signToken({ role: 'admin', platformRole: 'owner', email: 'owner@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: true, exp: 9999999999 } as never, SECRET) },
-    body: JSON.stringify({ method: 'cash', locationId: 'waunakee', register: true, saleKey: `pos-test-0000-${String(++sales).padStart(4, '0')}`, memberId, expectedTotalCents: amountCents,
-      lineItems: [{ kind: 'misc', taxable: false, category: 'tuition', description: 'Tuition', amountCents, qty: 1, refId: '' }] }),
+    body: JSON.stringify({ method: 'cash', locationId, register: true, saleKey: `pos-test-0000-${String(++sales).padStart(4, '0')}`, memberId, expectedTotalCents: amountCents,
+      lineItems: lines.map(line => ({ kind: 'misc', taxable: false, category: 'tuition', description: 'Tuition', qty: 1, refId: '', ...line })) }),
   }), { ...env, MANUAL_PAYMENTS_ENABLED: '1' } as never, undefined, { pool: w.pool });
-  assert.equal((await res.json() as any).persisted, true);
+  const saved = await res.json() as any;
+  if (res.status < 400) assert.equal(saved.persisted, true);
+  return { status: res.status, json: saved };
 }
+/** What the button after enrolling sends: one line for each child, naming the membership. */
+const familySale = (members: any[]) => sale(members[0].memberId, members.reduce((sum, row) => sum + row.dueCents, 0), members.map(row => ({ amountCents: row.dueCents, membershipId: row.membershipId })));
 const patch = async (startOn: string | null) => {
   const res = await api('PATCH', '/v1/admin/billing/config', { schools: [{ locationId: 'waunakee', startOn }] }, { role: 'owner' });
   assert.equal(res.status, 200, JSON.stringify(res.json));
@@ -879,6 +883,409 @@ test('the texted form says the same sentence to everybody, and nothing on a plan
   };
   assert.equal(await send(plan.waunakee), 'If your intro class was today, we will take $100 off when we confirm it.', 'even with a class today on file, because they may have been a member');
   assert.equal(await send(plan.trialPlan), undefined);
+});
+
+// ---- the first bill moves, or its school does ----
+
+const HEAD = { role: 'owner' };
+const intro = () => w.one(`select taken_by, first_payment_on::text as first, credit_id is not null as ledger, undone_at is not null as undone from intro_credits`);
+const schedule = () => w.one(`select id::text as id, coalesce(crm_next_bill_on, gymdesk_next_bill_on)::text as due from imported_billing_schedules`);
+const decideOn = async (body: Record<string, unknown>) => {
+  const res = await api('POST', `/v1/admin/billing/schedules/${(await schedule()).id}/decide`, { note: 'They asked', ...body }, HEAD);
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+};
+const collects = async (school = 'waunakee') => {
+  await w.pool.query(`update merchant_accounts set billing_paused = false, tuition_billing_on = true, environment = 'live' where location_id = $1`, [school]);
+  await w.pool.query(`update recurring_billing_config set enabled = true, dry_run = false where id = 1`);
+};
+/** The card on file pays every bill from here to there. */
+async function charge(familyId: string, from: string, to: string, school = 'waunakee') {
+  await collects(school);
+  await w.card(familyId, school, '81777001');
+  await w.pool.query(`insert into imported_payments (location_id, gymdesk_member_id, gymdesk_ref, paid_on, amount_cents, status, kind) values ($1, 'gd-other', $2, $3::date - 1, 4200, 'paid', 'tuition')`, [school, 'fresh-' + from + school, from]);
+  await w.through(from, to);
+  return w.charges.map(row => row.cents);
+}
+const freeze = async (membershipId: string, startOn: string, endOn: string) => {
+  const res = await api('POST', `/v1/memberships/${membershipId}/freeze`, { startOn, endOn, reason: 'medical' }, HEAD);
+  assert.ok(res.status < 300, JSON.stringify(res.json));
+};
+const transfer = async (membershipId: string, toLocationId: string) => {
+  const res = await api('POST', `/v1/memberships/${membershipId}/transfer`, { toLocationId, toPlanId: plan[toLocationId] }, HEAD);
+  assert.ok(res.status < 300, JSON.stringify(res.json));
+};
+const reach: Record<string, (kid: any) => Promise<void>> = {
+  hold: kid => freeze(kid.membershipId, plus(3), plus(34)),
+  move: () => decideOn({ action: 'move_to', on: plus(36) }),
+};
+for (const [how, change] of Object.entries(reach)) {
+  test(`a ${how} moves the first payment: the desk still takes $109.00 for it`, async () => {
+    await billingOff();
+    const done = (await enroll({ introOn: today }, { firstPaymentOn: plus(5) })).json;
+    await change(done.members[0]);
+    const due = (await schedule()).due;
+    assert.ok(due > plus(30), due);
+    assert.equal((await intro()).first, due);
+    assert.deepEqual((await profileOf(done.members[0].memberId)).introCredit, { creditCents: 10000, dueCents: 10900 });
+    await sale(done.members[0].memberId, 10900);
+    assert.equal((await profileOf(done.members[0].memberId)).paidAtDesk, true, 'paid early, for the first payment');
+  });
+
+  test(`a ${how} moves the first payment, and then the start date is set before it: the card is charged $109.00 once`, async () => {
+    await billingOff();
+    const done = (await enroll({ introOn: today }, { firstPaymentOn: plus(5) })).json;
+    await change(done.members[0]);
+    const due = (await schedule()).due;
+    await patch(plus(20));
+    assert.deepEqual([(await intro()).taken_by, await cents()], ['crm', 10000]);
+    assert.deepEqual(await charge(done.familyId, due, plus(2, due)), [10900]);
+    assert.equal(await cents(), 0);
+  });
+
+  test(`the start date is known, and a ${how} moves the first payment past it: the card is charged $109.00`, async () => {
+    await billingOff();
+    await patch(plus(20));
+    const done = (await enroll({ introOn: today }, { firstPaymentOn: plus(5) })).json;
+    assert.equal((await intro()).taken_by, 'desk');
+    await change(done.members[0]);
+    const due = (await schedule()).due;
+    assert.deepEqual([(await intro()).taken_by, await cents(), (await profileOf(done.members[0].memberId)).introCredit], ['crm', 10000, null]);
+    assert.deepEqual(await charge(done.familyId, due, plus(2, due)), [10900]);
+  });
+
+  test(`the desk took $109.00, and then a ${how} moves the bill past a later start date: $100 came off once`, async () => {
+    await billingOff();
+    const done = (await enroll({ introOn: today }, { firstPaymentOn: plus(5) })).json;
+    await sale(done.members[0].memberId, 10900);
+    await change(done.members[0]);
+    const due = (await schedule()).due;
+    await patch(plus(20));
+    assert.deepEqual(await charge(done.familyId, due, plus(2, due)), [], 'the $109.00 pays the moved bill');
+    assert.deepEqual([(await items()).map(row => [row.status, row.amount, row.credit]), await cents()], [[['settled', 10900, 10000]], 0]);
+  });
+}
+
+test('moved to a day before the start date and back: one credit, and the last place decides', async () => {
+  await billingOff();
+  await patch(plus(20));
+  await enroll({ introOn: today }, { firstPaymentOn: plus(25) });
+  assert.equal(await cents(), 10000);
+  await decideOn({ action: 'move_to', on: plus(10) });
+  assert.deepEqual([await cents(), (await intro()).taken_by], [0, 'desk']);
+  await decideOn({ action: 'move_to', on: plus(28) });
+  assert.deepEqual([await cents(), (await intro()).taken_by, await n('tuition_credits where not voided')], [10000, 'crm', 1]);
+});
+
+test('a hold that ends early brings the first payment back, and the credit with it', async () => {
+  await billingOff();
+  const done = (await enroll({ introOn: today }, { firstPaymentOn: plus(5) })).json;
+  await freeze(done.members[0].membershipId, today, plus(40));
+  const held = (await schedule()).due;
+  const res = await api('POST', `/v1/memberships/${done.members[0].membershipId}/resume`, { resumeOn: plus(10) }, HEAD);
+  assert.ok(res.status < 300, JSON.stringify(res.json));
+  const due = (await schedule()).due;
+  assert.ok(due < held, `${due} is before ${held}`);
+  assert.equal((await intro()).first, due);
+  assert.deepEqual((await profileOf(done.members[0].memberId)).introCredit, { creditCents: 10000, dueCents: 10900 });
+});
+
+test('a one-time day for the first payment leaves the credit on it', async () => {
+  await crmBills(plus(20));
+  await billingOff();
+  const done = (await enroll({ introOn: today }, { firstPaymentOn: plus(5) })).json;
+  await w.pool.query(`insert into scheduled_payment_overrides (membership_id, due_on, original_amount_cents, new_due_on, reason, created_by) select membership_id, $1::date, 20900, $2::date, 'They asked', 'owner@example.test' from imported_billing_schedules`, [plus(5), plus(25)]);
+  assert.equal((await intro()).first, plus(5));
+  assert.deepEqual((await profileOf(done.members[0].memberId)).introCredit, { creditCents: 10000, dueCents: 10900 });
+});
+
+test('the price changes before the first payment: $100 still comes off the new one, and what is left goes on', async () => {
+  await billingOff();
+  await patch(plus(20));
+  const done = (await enroll({ introOn: today }, { firstPaymentOn: plus(5) })).json;
+  const reprice = async (amountCents: number, expectedCents: number) => {
+    const res = await api('POST', `/v1/admin/billing/schedules/${(await schedule()).id}/price`, { amountCents, expectedCents, reason: 'They asked', confirm: true }, HEAD);
+    assert.equal(res.status, 200, JSON.stringify(res.json));
+  };
+  await reprice(18900, 20900);
+  assert.deepEqual([(await profileOf(done.members[0].memberId)).introCredit, await cents()], [{ creditCents: 10000, dueCents: 8900 }, 0]);
+  await reprice(5900, 18900);
+  assert.deepEqual([(await profileOf(done.members[0].memberId)).introCredit, await cents()], [{ creditCents: 5900, dueCents: 0 }, 4100]);
+  await reprice(20900, 5900);
+  assert.deepEqual([(await profileOf(done.members[0].memberId)).introCredit, await cents()], [{ creditCents: 10000, dueCents: 10900 }, 0]);
+});
+
+test('staff skip the first payment: the credit goes to the next one, and only that one', async () => {
+  await crmBills();
+  const done = (await enroll({ introOn: today })).json;
+  await w.pool.query(`insert into scheduled_payment_overrides (membership_id, due_on, original_amount_cents, skip, reason, created_by) select membership_id, $1::date, 20900, true, 'They asked', 'owner@example.test' from imported_billing_schedules`, [today]);
+  await billed('waunakee', done.familyId, today);
+  const next = (await schedule()).due;
+  assert.ok(next > today);
+  assert.deepEqual([(await intro()).first, await cents()], [next, 10000]);
+  assert.deepEqual(await charge(done.familyId, next, plus(1, next)), [10900]);
+});
+
+for (const [name, start] of [['the CRM bills', today], ['the desk collects', null]] as const) {
+  test(`moved to another school before the first payment, where ${name}: they still pay $109.00`, async () => {
+    if (start) await crmBills(start, 'verona');
+    const done = (await enroll({ introOn: today }, { firstPaymentOn: plus(5) })).json;
+    await transfer(done.members[0].membershipId, 'verona');
+    if (!start) {
+      assert.deepEqual([(await profileOf(done.members[0].memberId)).introCredit, await cents()], [{ creditCents: 10000, dueCents: 10900 }, 0]);
+      await sale(done.members[0].memberId, 10900, undefined, 'verona');
+      assert.equal((await profileOf(done.members[0].memberId)).paidAtDesk, true);
+    } else {
+      assert.deepEqual([(await intro()).taken_by, await cents()], ['crm', 10000]);
+      assert.deepEqual(await charge(done.familyId, today, plus(6), 'verona'), [10900]);
+    }
+    assert.deepEqual([(await introMonths(w.pool as any, 'waunakee')).length, (await introMonths(w.pool as any, 'verona')).length], [1, 0], 'it counts at the school that gave it');
+  });
+}
+
+test('moved from a school the CRM bills to one the desk collects for, which starts later: $100 comes off once', async () => {
+  await crmBills();
+  await billingOff();
+  const done = (await enroll({ introOn: today })).json;
+  assert.equal(await cents(), 10000);
+  await transfer(done.members[0].membershipId, 'verona');
+  assert.deepEqual([await cents(), (await profileOf(done.members[0].memberId)).introCredit], [0, { creditCents: 10000, dueCents: 10900 }]);
+  await sale(done.members[0].memberId, 10900, undefined, 'verona');
+  const res = await api('PATCH', '/v1/admin/billing/config', { schools: [{ locationId: 'verona', startOn: plus(20) }] }, HEAD);
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  const next = done.members[0].nextPaymentOn;
+  assert.deepEqual(await charge(done.familyId, plus(20), plus(1, next), 'verona'), [20900], 'the next month, at the normal price');
+  assert.equal(await cents(), 0);
+});
+
+test('moved to another school, and its start date is set after that: the first payment is charged $109.00 there', async () => {
+  await w.pool.query(`update merchant_accounts set tuition_billing_on = false`);
+  const done = (await enroll({ introOn: today }, { firstPaymentOn: plus(25) })).json;
+  await transfer(done.members[0].membershipId, 'verona');
+  await patch(plus(3));
+  assert.equal(await cents(), 0, 'the old school’s start date is not theirs any more');
+  await api('PATCH', '/v1/admin/billing/config', { schools: [{ locationId: 'verona', startOn: plus(20) }] }, HEAD);
+  assert.equal(await cents(), 10000);
+  assert.deepEqual(await charge(done.familyId, plus(25), plus(26), 'verona'), [10900]);
+});
+
+for (const who of ['the desk', 'GymDesk'] as const) {
+  test(`${who} took $109.00 last month, and a hold moves this month’s bill: the credit is not given again`, async () => {
+    await billingOff();
+    const done = (await enroll({ introOn: today })).json;
+    const [kid] = done.members;
+    const was = plus(-20);
+    await w.pool.query(`update intro_credits set first_payment_on = $1::date, created_at = now() - interval '21 days'`, [was]);
+    await w.pool.query(`update imported_billing_schedules set crm_next_bill_on = $1::date`, [was]);
+    await w.pool.query(`update memberships set next_bill_on = $1::date, started_on = $1::date - 1`, [was]);
+    if (who === 'the desk') await w.deskPaid(done.familyId, was, 10900, { memberId: kid.memberId });
+    else await w.pool.query(`insert into imported_payments (location_id, member_id, gymdesk_member_id, gymdesk_ref, paid_on, amount_cents, status, kind) values ('waunakee', $1, 'gd-avery', 'gd-1', $2::date, 10900, 'paid', 'tuition')`, [kid.memberId, was]);
+    await decideOn({ action: 'move_to', on: plus(30) });
+    assert.deepEqual([(await intro()).first, (await profileOf(kid.memberId)).introCredit], [was, null]);
+    await patch(plus(20));
+    assert.equal(await cents(), 0);
+  });
+}
+
+test('canceled and started again: the credit is not given a second time', async () => {
+  await billingOff();
+  const done = (await enroll({ introOn: today })).json;
+  await sale(done.members[0].memberId, 10900);
+  await withTx(w.pool, client => endMembership(client, { membershipId: done.members[0].membershipId, endsOn: today, by: 'owner@example.test' } as never));
+  await patch(plus(3));
+  assert.deepEqual([await cents(), await n('intro_credits')], [0, 1]);
+});
+
+// ---- one child, two pages ----
+
+test('the same child enrolled at once from the family page and from their lead gets one credit', async () => {
+  const family = (await enroll({ firstName: 'Sib', birthDate: '2012-01-01', introOn: 'no' })).json.familyId;
+  let given = 0;
+  for (let i = 0; i < 8; i += 1) {
+    const first = 'Kid' + String.fromCharCode(97 + i);
+    const id = await lead({ first_name: first, last_name: 'Vale', child_name: `${first} Vale` });
+    const both = await Promise.all([
+      api('POST', `/v1/families/${family}/members`, { person: { firstName: first, lastName: 'Vale', birthDate: '2016-05-01' }, planId: plan.waunakee, introOn: today }),
+      api('POST', '/v1/members/pipeline/convert-with-plan', { leadId: id, planId: plan.waunakee, introOn: today }),
+    ]);
+    assert.ok(both.some(res => res.status < 300), JSON.stringify(both.map(res => res.json)));
+    for (const res of both) if (res.status >= 300) assert.equal(res.json.error.code, 'intro_credit_changed', JSON.stringify(res.json));
+    assert.equal(await n('intro_credits where first_key = $1', [first.toLowerCase()]), 1, first);
+    given += 1;
+  }
+  assert.equal(given, 8);
+});
+
+// ---- the school goes live after the desk took the lower amount ----
+
+test('the desk took $109.00 and the school’s first start date is set after that: next month is charged by itself', async () => {
+  await billingOff();
+  const done = (await enroll({ introOn: today })).json;
+  await sale(done.members[0].memberId, 10900);
+  await patch(plus(20));
+  const next = done.members[0].nextPaymentOn;
+  assert.deepEqual(await charge(done.familyId, plus(20), plus(1, next)), [20900]);
+  assert.deepEqual((await items()).map(row => [row.day, row.status, row.staff, row.amount, row.credit]), [[today, 'settled', false, 10900, 0], [next, 'charged', false, 20900, 0]]);
+  assert.deepEqual(w.charges.map(row => row.cents), [20900]);
+});
+
+test('the start date slips after the desk took $109.00: next month is charged by itself, with nobody deciding', async () => {
+  await crmBills(plus(4));
+  await billingOff();
+  const done = (await enroll({ introOn: today })).json;
+  await sale(done.members[0].memberId, 10900);
+  await patch(plus(20));
+  assert.deepEqual(await charge(done.familyId, plus(20), plus(1, done.members[0].nextPaymentOn)), [20900]);
+  assert.equal(await n('recurring_billing_items where needs_staff'), 0);
+});
+
+test('nobody took the first payment before the start date: staff are asked about $109.00, not $209.00', async () => {
+  await billingOff();
+  const done = (await enroll({ introOn: today })).json;
+  await patch(plus(20));
+  const [line] = (await planBillingRun(w.pool as any, { on: plus(20), locationIds: ['waunakee'] })).lines;
+  assert.deepEqual([line.dueOn, line.action, line.reason, line.tuitionCents, line.creditCents, line.priceCents], [today, 'decide', 'before_start', 10900, 0, 20900]);
+  await sale(done.members[0].memberId, 20900);
+  const [paid] = (await planBillingRun(w.pool as any, { on: plus(20), locationIds: ['waunakee'] })).lines;
+  assert.deepEqual([paid.action, paid.reason, paid.tuitionCents], ['settle', 'crm_payment', 20900], 'the whole price pays it too');
+});
+
+test('a price the credit covers: before the start date there is nothing to take and nobody to ask', async () => {
+  await billingOff();
+  const done = (await enroll({ planId: plan.small, introOn: today })).json;
+  await patch(plus(20));
+  const next = done.members[0].nextPaymentOn;
+  assert.deepEqual(await charge(done.familyId, plus(20), plus(1, next)), [1800]);
+  assert.deepEqual((await items()).map(row => [row.day, row.status, row.staff]), [[today, 'settled', false], [next, 'charged', false]]);
+});
+
+// ---- one sale that says whose payment it is ----
+
+const paidFor = (members: any[]) => Promise.all(members.map(row => profileOf(row.memberId).then(up => up.paidAtDesk)));
+for (const school of ['the desk collects', 'the CRM bills, automatic billing off']) {
+  test(`two children at $200 every 4 weeks, paid together, where ${school}: both are paid and both credits are used`, async () => {
+    if (school !== 'the desk collects') await crmBills();
+    await billingOff();
+    const even = String((await w.one(`insert into plans (location_id, name, program, amount_cents, interval, offered) values ('waunakee', '2027 Standard', 'taekwondo', 20000, 'every_4_weeks', true) returning id`)).id);
+    const done = await siblings(['Avery', 'Ben'], even);
+    assert.deepEqual(done.members.map((row: any) => row.dueCents), [10000, 10000]);
+    assert.equal((await familySale(done.members)).status, 201);
+    assert.deepEqual(await w.rows(`select amount_cents, membership_id::text as id from manual_payments order by line_no`), done.members.map((row: any) => ({ amount_cents: 10000, id: row.membershipId })));
+    assert.deepEqual(await paidFor(done.members), [true, true]);
+    if (school === 'the desk collects') await patch(plus(10));
+    const next = done.members[0].nextPaymentOn;
+    assert.deepEqual(await charge(done.familyId, school === 'the desk collects' ? plus(10) : today, plus(1, next)), [20000, 20000]);
+    assert.deepEqual([(await items()).filter(row => row.day === today).map(row => [row.status, row.staff, row.amount]), await cents()], [[['settled', false, 10000], ['settled', false, 10000]], 0]);
+  });
+}
+
+test('one child with the credit and one without, in one $318.00 sale: both are paid', async () => {
+  await billingOff();
+  const body = form({ introOn: today });
+  body.students.push({ ...body.students[0], firstName: 'Cara', birthDate: '2019-02-02', introOn: 'no' } as never);
+  const done = (await api('POST', '/v1/enroll/household', body)).json;
+  const members = done.members.map((row: any) => ({ ...row, dueCents: row.dueCents ?? row.amountCents }));
+  assert.deepEqual(members.map((row: any) => row.dueCents), [10900, 20900]);
+  await familySale(members);
+  assert.deepEqual(await paidFor(members), [true, true]);
+  await patch(plus(10));
+  assert.deepEqual(await charge(done.familyId, plus(10), plus(12)), []);
+  assert.deepEqual((await items()).map(row => [row.status, row.staff, row.amount]), [['settled', false, 10900], ['settled', false, 20900]]);
+});
+
+test('one child with the credit and one without, and staff type the total in themselves: both are paid', async () => {
+  await billingOff();
+  const body = form({ introOn: today });
+  body.students.push({ ...body.students[0], firstName: 'Cara', birthDate: '2019-02-02', introOn: 'no' } as never);
+  const done = (await api('POST', '/v1/enroll/household', body)).json;
+  await sale(done.members[0].memberId, 31800);
+  assert.deepEqual(await paidFor(done.members), [true, true]);
+  assert.equal((await profileOf(done.members[1].memberId)).introCredit, null);
+});
+
+test('a line paid for one child is never counted for the other, and a refund of it opens only that bill', async () => {
+  await crmBills();
+  await billingOff();
+  const done = await siblings(['Avery', 'Ben']);
+  await sale(done.members[0].memberId, 10900, [{ amountCents: 10900, membershipId: done.members[1].membershipId }]);
+  assert.deepEqual(await paidFor(done.members), [false, true]);
+  await sale(done.members[0].memberId, 10900, [{ amountCents: 10900, membershipId: done.members[0].membershipId }]);
+  assert.deepEqual(await paidFor(done.members), [true, true]);
+  await w.pool.query('truncate manual_payments cascade');
+  await familySale(done.members);
+  const ref = (await w.one(`select payment_ref::text as ref from manual_payments limit 1`)).ref;
+  await withTx(w.pool, async client => {
+    const paid = (await loadPaidPayment(client as never, { paymentRef: ref } as never))!;
+    const lines = splitRefund(paid.lines, [], 10900).length ? [paid.lines[1]] : [];
+    assert.equal(await saveMoneyBack(client, { type: 'refund', paid, lines, on: today, reason: 'Changed their mind', actorEmail: 'owner@example.test', claimKey: null, transactionId: null, invoiceNumber: null } as never), true);
+  });
+  assert.deepEqual(await w.rows(`select amount_cents, membership_id::text as id from manual_payments where refund_of is not null`), [{ amount_cents: -10900, id: done.members[1].membershipId }]);
+  assert.deepEqual(await paidFor(done.members), [true, false]);
+});
+
+test('a line can only name a membership of this family, at this school, on tuition', async () => {
+  const done = await siblings(['Avery', 'Ben']);
+  const other = (await enroll({ firstName: 'Zed', introOn: 'no' }, { guardian: { firstName: 'Lee', lastName: 'Oak', email: 'lee@example.test', phone: '' } })).json.members[0];
+  const [kid] = done.members;
+  for (const [name, line] of [
+    ['another family', { membershipId: other.membershipId }], ['not tuition', { membershipId: kid.membershipId, category: 'other' }], ['two of it', { membershipId: kid.membershipId, qty: 2 }], ['no such id', { membershipId: 'abc' }],
+  ] as const) {
+    const res = await sale(kid.memberId, 10900 * ('qty' in line ? 2 : 1), [{ amountCents: 10900, ...line }]);
+    assert.ok(res.status >= 400, `${name} ${JSON.stringify(res.json)}`);
+  }
+  assert.ok((await sale(kid.memberId, 10900, [{ amountCents: 10900, membershipId: kid.membershipId }], 'verona')).status >= 400, 'another school');
+  assert.equal(await n('manual_payments'), 0);
+});
+
+// ---- staff cancel one the desk takes off ----
+
+const givenTo = async (memberId: string) => (await api('GET', `/v1/tuition-credits?memberId=${memberId}`, undefined, HEAD)).json.introCredit;
+const cancelIt = (id: string, who: Who = HEAD, reason = 'Not their first class') => api('POST', `/v1/tuition-credits/${id}/cancel`, { reason }, who);
+
+test('staff cancel a credit the desk was going to take off: the price is whole again, and it is never given twice', async () => {
+  await billingOff();
+  const done = (await enroll({ introOn: today })).json;
+  const [kid] = done.members;
+  const given = await givenTo(kid.memberId);
+  assert.deepEqual([given.canCancel, given.undone], [true, false]);
+  assert.equal((await cancelIt(given.id, { role: 'coach' })).status, 403);
+  assert.equal((await cancelIt(given.id, { schools: ['verona'] })).status, 404, 'staff of another school');
+  assert.equal((await cancelIt(given.id, HEAD, ' ')).status, 400, 'a reason is needed');
+  const gone = await cancelIt(given.id);
+  assert.deepEqual([gone.status, gone.json], [200, { creditId: given.id, canceledCents: 10000, deskCents: 10000, charged: false }]);
+  assert.deepEqual([(await profileOf(kid.memberId)).introCredit, await givenTo(kid.memberId).then(row => [row.undone, row.undoneReason, row.canCancel])], [null, [true, 'Not their first class', false]]);
+  assert.equal((await cancelIt(given.id)).json.error.code, 'already_canceled');
+  assert.equal(await n(`audit_log where action = 'intro_credit_canceled' and entity_id = $1`, [given.id]), 1);
+  assert.deepEqual((await introMonths(w.pool as any, 'waunakee')).map(row => [row.students, row.canceled]), [[1, 1]]);
+  await patch(plus(5));
+  await decideOn({ action: 'move_to', on: plus(15) });
+  assert.equal(await cents(), 0, 'a later start date does not bring it back');
+  const again = (await quote({ introOn: today })).json.lines[0].intro;
+  assert.equal(again.code, 'already_given');
+});
+
+test('cancel also takes back the part that waits here, and is refused once the desk took the lower payment', async () => {
+  await billingOff();
+  await patch(plus(15));
+  const part = (await enroll({ planId: plan.small, introOn: today })).json.members[0];
+  assert.equal(await cents(), 4100);
+  const gone = await cancelIt((await givenTo(part.memberId)).id);
+  assert.deepEqual([gone.json.canceledCents, gone.json.deskCents, await cents()], [10000, 5900, 0]);
+  const paid = (await enroll({ firstName: 'Zed', introOn: today }, { guardian: { firstName: 'Lee', lastName: 'Oak', email: 'lee@example.test', phone: '' } })).json.members[0];
+  await sale(paid.memberId, 10900);
+  const given = await givenTo(paid.memberId);
+  assert.equal(given.canCancel, false);
+  const no = await cancelIt(given.id);
+  assert.deepEqual([no.status, no.json.error.code], [409, 'already_used']);
+  assert.match(no.json.error.message, /collect \$100/);
+  assert.equal((await givenTo(paid.memberId)).undone, false);
+});
+
+test('GymDesk took the lower payment: the credit is used, so it cannot be canceled', async () => {
+  const kid = (await enroll({ introOn: today })).json.members[0];
+  await w.pool.query(`insert into imported_payments (location_id, member_id, gymdesk_member_id, gymdesk_ref, paid_on, amount_cents, status, kind) values ('waunakee', $1, 'gd-avery', 'gd-1', $2::date, 10900, 'paid', 'tuition')`, [kid.memberId, today]);
+  const given = await givenTo(kid.memberId);
+  assert.equal(given.canCancel, false);
+  assert.equal((await cancelIt(given.id)).json.error.code, 'already_used');
 });
 
 test('nothing is sent to anybody', async () => {

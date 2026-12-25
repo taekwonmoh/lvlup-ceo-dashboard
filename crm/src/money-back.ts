@@ -23,6 +23,8 @@ export type MoneyLine = {
   amountCents: number;
   taxCents: number;
   feeCents: number;
+  /** Whose tuition it was. Missing on a refund started before lines had their own. */
+  membershipId?: string | null;
 };
 
 export type PaidPayment = {
@@ -70,6 +72,7 @@ export async function loadPaidPayment(db: Queryable, where: { paymentRef: string
     amountCents: Number(row.amount_cents),
     taxCents: Number(row.tax_cents),
     feeCents: Number(row.fee_cents),
+    membershipId: maybe(row.membership_id),
   }));
   return {
     paymentRef: String(head.payment_ref),
@@ -201,18 +204,18 @@ export async function saveMoneyBack(client: Sql, back: MoneyBack): Promise<boole
        (payment_ref, refund_of, entry_type, location_id, member_id, family_id, membership_id, paid_on, period_on,
         amount_cents, tax_cents, fee_cents, status, kind, description, ref_id, qty, line_no, method, method_label, note,
         source, recorded_by, claim_key, gateway_trans_id, invoice_number, merchant_location_id, brand, last4)
-     select $1::uuid, $2::uuid, $3, $4, $5::uuid, $6::uuid, $7::uuid, $8::date, $9::date,
+     select $1::uuid, $2::uuid, $3, $4, $5::uuid, $6::uuid, l."membershipId", $7::date, $8::date,
             -l."amountCents", -l."taxCents", -l."feeCents", 'paid', l.kind, l.description, l."refId", l.qty, l."lineNo",
-            $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20
-       from jsonb_to_recordset($21::jsonb) as l("lineNo" int, kind text, description text, "refId" text, qty int,
-            "amountCents" int, "taxCents" int, "feeCents" int)
+            $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19
+       from jsonb_to_recordset($20::jsonb) as l("lineNo" int, kind text, description text, "refId" text, qty int,
+            "amountCents" int, "taxCents" int, "feeCents" int, "membershipId" uuid)
      on conflict do nothing
      returning id`,
     [
-      crypto.randomUUID(), paid.paymentRef, back.type, paid.locationId, paid.memberId, paid.familyId, paid.membershipId,
+      crypto.randomUUID(), paid.paymentRef, back.type, paid.locationId, paid.memberId, paid.familyId,
       back.on, paid.periodOn, paid.method, paid.methodLabel, back.reason.slice(0, 300), paid.source,
       back.actorEmail.slice(0, 120), back.claimKey, back.transactionId, back.invoiceNumber, paid.merchantLocationId,
-      paid.brand, paid.last4, JSON.stringify(back.lines),
+      paid.brand, paid.last4, JSON.stringify(back.lines.map(line => ({ ...line, membershipId: line.membershipId === undefined ? paid.membershipId : line.membershipId }))),
     ],
   );
   if (!saved.rowCount) return false;

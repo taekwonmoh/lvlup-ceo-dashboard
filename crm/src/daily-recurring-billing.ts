@@ -26,6 +26,7 @@ import {
 import { chargeUnconfirmed } from './billing-collect.ts';
 import { liveGatesOpen } from './billing-next-run.ts';
 import { markHoldMove, setBillDate } from './billing-schedule.ts';
+import { moveIntroCredit } from './intro-credit.ts';
 import { runText } from './billing-words.ts';
 import { closeRescueForBill, maybeSendRescueOutreach, openRescueFromDecline, type CardRescueEnv } from './card-rescue.ts';
 import { findCardPayload } from './card-guard.ts';
@@ -295,6 +296,8 @@ async function skipLine(ctx: RunContext, line: PlanLine): Promise<RunLine> {
       await lockDue(client, line);
       if (line.reason === 'on_hold' && line.membershipId) await markHoldMove(client, line.membershipId, line.dueOn, moveTo);
       await setBillDate(client, { scheduleId: line.scheduleId, to: moveTo, billedThrough: line.reason === 'on_hold' ? null : line.dueOn });
+      // Nobody paid this one, so an intro credit that was for it goes to the next.
+      if (line.membershipId && (line.reason === 'skipped_by_staff' || line.reason === 'no_charge')) await moveIntroCredit(client, { membershipId: line.membershipId, from: line.dueOn, to: moveTo, on: ctx.on });
     });
   }
   return runLine(line, plannedStatus(line));

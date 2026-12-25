@@ -45,6 +45,8 @@ create table if not exists intro_credits (
   request_id uuid references enrollment_requests (id),
   recorded_by text not null,
   undone_at timestamptz,
+  undone_by text,
+  undone_reason text,
   created_at timestamptz not null default now()
 );
 
@@ -55,7 +57,7 @@ create index if not exists intro_credits_school_idx on intro_credits (location_i
 create index if not exists intro_credits_membership_idx on intro_credits (membership_id);
 
 comment on table intro_credits is
-  'Who got the same-day intro credit, for which intro class, and who said so. taken_by crm: credit_id is the tuition credit. taken_by desk: the CRM does not collect the first payment, so staff take the credit off it. credit_id is then only the part left for payments the CRM does collect, or null.';
+  'Who got the same-day intro credit, for which intro class, and who said so. taken_by crm: credit_id is the tuition credit. taken_by desk: the CRM does not collect the first payment, so staff take the credit off it. credit_id is then only the part left for payments the CRM does collect, or null. location_id is the school that gave it. first_payment_on and first_price_cents are the first bill it comes off, and follow that bill until it is paid.';
 
 -- Every day the family sent this request. A second try updates the request and keeps created_at.
 alter table enrollment_requests add column if not exists sent_days date[] not null default '{}';

@@ -15,7 +15,8 @@ import { addDays } from './billing.ts';
 import { findCardPayload } from './card-guard.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
-import { introByHand } from './intro-credit.ts';
+import { introByHand, introSince, loadIntroBills } from './intro-bills.ts';
+import { followIntroCredit } from './intro-credit.ts';
 import type { Queryable } from './payment-link.ts';
 import { assertUuid, withTx, type SqlPool } from './query.ts';
 
@@ -66,8 +67,8 @@ async function paidAtDesk(db: Queryable, row: Record<string, any>, dueOn: string
 
 /**
  * The same-day intro credit staff take off this payment themselves, and whether the desk already
- * took what is left. Brothers and sisters can be paid in one sale under one name. Null when there
- * is none on this payment.
+ * took what is left. Brothers and sisters can be paid in one sale under one name, so a child with
+ * no credit of their own is looked at too when one of the others has it. Null when nobody does.
  */
 async function byHand(db: Queryable, row: Record<string, any>, input: { dueOn: string | null; cents: number; startOn: string | null }): Promise<{ creditCents: number; dueCents: number; paid: boolean } | null> {
   const { dueOn } = input;
@@ -82,18 +83,19 @@ async function byHand(db: Queryable, row: Record<string, any>, input: { dueOn: s
   )).rows.map(bill => ({ ...priceOf(bill), familyId: String(bill.family_id), membershipId: String(bill.membership_id), members: bill.member_ids as string[], cadence: bill.billing_cadence as string | null }))
     .filter(bill => bill.dueOn === dueOn)
     .map(bill => (bill.membershipId === String(row.membership_id) ? { ...bill, cents: input.cents } : bill));
-  const credits = await introByHand(db, { memberIds: bills.flatMap(bill => bill.members), dueOn, startOn: input.startOn });
-  const creditOf = (bill: typeof bills[number]) => Math.min(bill.cents, bill.members.reduce((sum, id) => sum + (credits.get(id)?.cents || 0), 0));
+  const intros = await loadIntroBills(db, bills.flatMap(bill => bill.members));
+  const creditOf = (bill: typeof bills[number]) => Math.min(bill.cents, introByHand(intros, { membershipId: bill.membershipId, dueOn, startOn: input.startOn }));
   const need = (bill: typeof bills[number]) => bill.cents - creditOf(bill);
   const [mine, ...others] = bills;
-  const creditCents = mine ? creditOf(mine) : 0;
-  if (!creditCents) return null;
-  const since = mine.members.map(id => credits.get(id)?.since || '').find(Boolean) || addDays(dueOn, -matchDays(mine.cadence));
+  if (!mine || !bills.some(bill => creditOf(bill) > 0)) return null;
+  const creditCents = creditOf(mine);
+  // Brothers and sisters who enrolled together are paid for from the day they did.
+  const since = [mine, ...others].map(bill => introSince(intros, { membershipId: bill.membershipId, dueOn })).find(Boolean) || addDays(dueOn, -matchDays(mine.cadence));
   const { ledger } = await loadPayments(db, { families: [mine.familyId], gymdeskIds: [], from: since, on: [dueOn, chicagoToday()].sort()[1] });
   const taken = ledger.filter(payment => payment.locationId === row.location_id && (payment.periodOn ? payment.periodOn === dueOn : payment.on >= since));
   const isFor = (payment: typeof taken[number], bill: typeof mine) => (payment.membershipId ? payment.membershipId === bill.membershipId : !payment.memberId || bill.members.includes(payment.memberId));
   const paid = need(mine) > 0 && (taken.filter(payment => isFor(payment, mine)).reduce((sum, payment) => sum + payment.left, 0) >= need(mine)
-    || taken.some(payment => payment.left === payment.cents && billsTogether(payment.cents, [mine], others, need).some(set => set.some(bill => isFor(payment, bill)))));
+    || taken.some(payment => !payment.named && payment.left === payment.cents && billsTogether(payment.cents, [mine], others, need).some(set => set.some(bill => isFor(payment, bill)))));
   return { creditCents, dueCents: need(mine), paid };
 }
 
@@ -127,7 +129,7 @@ async function readBill(db: Queryable, actor: Actor, membershipId: string) {
     canChangePrice: seesMoney(actor),
     ...who,
     /** The same-day intro credit staff take off this payment themselves. It is not in the ledger. */
-    introCredit: intro ? { creditCents: intro.creditCents, dueCents: intro.dueCents } : null,
+    introCredit: intro?.creditCents ? { creditCents: intro.creditCents, dueCents: intro.dueCents } : null,
     paidAtDesk: who.deskCollects && (intro?.paid || await paidAtDesk(db, rows[0], dueOn)),
     /** Somebody changed only the next payment. */
     onlyNext: once ? { skip: once.skip === true, amountCents: once.new_amount_cents == null ? null : Number(once.new_amount_cents), dueOn: asDay(once.new_due_on) } : null,
@@ -168,6 +170,7 @@ export async function changePrice(pool: SqlPool, actor: Actor, rawId: string, bo
         where s.id = $1`,
       [row.id, amountCents, kept?.cents ?? null, kept?.on ?? null],
     );
+    await followIntroCredit(client, { membershipId: String(row.membership_id), by: actor.email });
     await client.query(
       `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail) values ($1, 'billing_price_changed', 'billing_schedule', $2, $3, $4::jsonb)`,
       [actor.email, row.id, row.location_id, JSON.stringify({

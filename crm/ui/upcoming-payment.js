@@ -139,16 +139,31 @@
 
   function creditRow(ctx, who, body, row) {
     var esc = ctx.esc;
-    var mine = cancel && cancel.memberId === who.id && cancel.id === row.id ? cancel : null;
-    var off = mine && mine.busy ? ' disabled' : '';
     var left = row.remainingCents && row.remainingCents !== row.amountCents ? ctx.money(row.remainingCents) + ' of ' + ctx.money(row.amountCents) + ' left' : CREDIT_STATUS[row.status];
     return '<div class="card up-credit"><div class="split"><strong>' + esc(ownerText(body, row)) + '</strong><strong class="tabular">' + esc(ctx.money(row.amountCents)) + '</strong></div>' +
       '<div class="meta">' + esc([left, row.note || KIND[row.kind] || '', row.expiresOn ? 'ends ' + day(row.expiresOn) : ''].filter(Boolean).join(' · ')) + '</div>' +
       '<details><summary>History</summary>' + row.events.map(function (event) { return '<div class="meta">' + esc(eventText(ctx, event)) + '</div>'; }).join('') + '</details>' +
-      (mine ? '<label>Why cancel ' + esc(ctx.money(row.remainingCents)) + '?<input id="uc-why" maxlength="300" autocomplete="off" value="' + esc(typed('uc-why', mine.reason)) + '"></label>' +
-        (mine.message ? '<p class="note" role="alert">' + esc(mine.message) + '</p>' : '') +
-        '<div class="profile-actions"><button type="button" class="big primary" data-act="uc-cancel-save"' + off + '>' + (mine.busy ? 'Canceling…' : 'Cancel the credit') + '</button><button type="button" class="big" data-act="uc-cancel-close"' + off + '>Keep it</button></div>'
-        : row.canCancel ? '<button type="button" class="textbtn" data-act="uc-cancel" data-id="' + esc(row.id) + '" data-member="' + esc(who.id) + '">Cancel this credit</button>' : '') + '</div>';
+      cancelHtml(ctx, who, row, row.remainingCents) + '</div>';
+  }
+
+  /** The button that cancels a credit, and the reason it asks for. */
+  function cancelHtml(ctx, who, row, cents) {
+    var esc = ctx.esc;
+    var mine = cancel && cancel.memberId === who.id && cancel.id === row.id ? cancel : null;
+    var off = mine && mine.busy ? ' disabled' : '';
+    if (!mine) return row.canCancel ? '<button type="button" class="textbtn" data-act="uc-cancel" data-id="' + esc(row.id) + '" data-member="' + esc(who.id) + '">Cancel this credit</button>' : '';
+    return '<label>Why cancel ' + esc(ctx.money(cents)) + '?<input id="uc-why" maxlength="300" autocomplete="off" value="' + esc(typed('uc-why', mine.reason)) + '"></label>' +
+      (mine.message ? '<p class="note" role="alert">' + esc(mine.message) + '</p>' : '') +
+      '<div class="profile-actions"><button type="button" class="big primary" data-act="uc-cancel-save"' + off + '>' + (mine.busy ? 'Canceling…' : 'Cancel the credit') + '</button><button type="button" class="big" data-act="uc-cancel-close"' + off + '>Keep it</button></div>';
+  }
+
+  /** An intro credit the desk or GymDesk takes off, with the part that waits here if there is one. */
+  function deskCredit(ctx, who, intro) {
+    var where = intro.undone ? 'Canceled' + (intro.undoneReason ? ': ' + intro.undoneReason : '')
+      : !intro.canCancel ? 'Already taken off the first payment.' + (intro.crmCents ? ' ' + ctx.money(intro.crmCents) + ' of it is a credit here.' : '')
+      : intro.crmCents ? ctx.money(intro.amountCents - intro.crmCents) + ' is taken off at the desk or in GymDesk, not here. The other ' + ctx.money(intro.crmCents) + ' is a credit here.'
+      : 'Taken off at the desk or in GymDesk, not here.';
+    return '<div class="card up-credit"><div class="split"><strong>Same-day intro credit</strong><strong class="tabular">' + ctx.esc(ctx.money(intro.amountCents)) + '</strong></div><div class="meta">' + ctx.esc(day(intro.on) + ' · ' + where) + '</div>' + cancelHtml(ctx, who, intro, intro.amountCents) + '</div>';
   }
 
   function addHtml(ctx, body) {
@@ -187,8 +202,7 @@
     var past = body.credits.filter(function (row) { return !row.canCancel; });
     var adding = add && add.memberId === who.id;
     var intro = body.introCredit;
-    var byDesk = intro && intro.takenBy === 'desk' ? '<div class="card up-credit"><div class="split"><strong>Same-day intro credit</strong><strong class="tabular">' + ctx.esc(ctx.money(intro.amountCents)) + '</strong></div><div class="meta">' +
-      ctx.esc(day(intro.on)) + (intro.undone ? ' · Canceled with the enrollment' : intro.crmCents ? ' · ' + ctx.money(intro.amountCents - intro.crmCents) + ' is taken off at the desk or in GymDesk, not here. The other ' + ctx.money(intro.crmCents) + ' is a credit here.' : ' · Taken off at the desk or in GymDesk, not here.') + '</div></div>' : '';
+    var byDesk = intro && intro.takenBy === 'desk' ? deskCredit(ctx, who, intro) : '';
     return head + byDesk + (adding ? addHtml(ctx, body) : (body.credits.length || byDesk ? '' : '<p class="quiet">No credits. A credit takes money off a tuition payment and leaves the price alone.</p>') +
         (body.choices.length ? '<button type="button" class="big" data-act="uc-add" data-member="' + ctx.esc(who.id) + '">Add a credit</button>' : '')) +
       open.map(function (row) { return creditRow(ctx, who, body, row); }).join('') +
@@ -263,7 +277,10 @@
       mine.busy = false;
       if (res && res.ok) {
         if (cancel === mine) cancel = null;
-        ctx.toast('ok', 'The credit is canceled.');
+        var hand = res.body && res.body.deskCents;
+        ctx.toast('ok', 'The credit is canceled.' + (hand ? ' If ' + ctx.money(hand) + ' off was set up in GymDesk, take it out there too.' : ''));
+        // The desk collects the normal price again, and the profile says so.
+        if (hand && ctx.memberChanged) ctx.memberChanged(mine.memberId);
       } else mine.message = refusal(res);
       load(ctx, mine.memberId);
       ctx.render();

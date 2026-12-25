@@ -36,6 +36,7 @@ import { emailSaleReceipt, type ReceiptStatus } from './sale-receipt.ts';
 import { shopTaxMilli } from './tax.ts';
 import { followUpCollectResult, type FollowUpDeps } from './payment-followup.ts';
 import { claimKeyOk, type ClaimStore } from './gateway-claim.ts';
+import { assertTuitionLines, lineMembership } from './tuition-lines.ts';
 
 export type PosChargeEnv = {
   /** Gates persistence of a POS charge. Default off. While off, draft-only. */
@@ -95,6 +96,8 @@ export type PosLineItem = {
   refId?: string;
   /** Sales tax applies to a misc line. Shop items are always taxed and events never are. */
   taxable?: boolean;
+  /** On a tuition line: the membership it pays. See tuition-lines.ts. */
+  membershipId?: string;
 };
 
 export type NormalizedLine = {
@@ -109,6 +112,7 @@ export type NormalizedLine = {
   lineTotalCents: number;
   refId: string;
   taxable: boolean;
+  membershipId: string | null;
 };
 
 export type PosChargeBody = {
@@ -152,6 +156,7 @@ function normalizeLine(raw: PosLineItem, index: number): NormalizedLine {
     lineTotalCents: amountCents * qty,
     refId: String(raw.refId || '').slice(0, 64),
     taxable: kind === 'item' || (kind === 'misc' && raw.taxable === true),
+    membershipId: lineMembership(raw.membershipId),
   };
 }
 
@@ -280,6 +285,7 @@ export async function handlePosCharge(input: {
     memberId: draft.memberId, locationId: draft.locationId, paymentMethodId: draft.paymentMethodId, on,
   });
   await assertSchoolNotPaused(input.db, saved.merchantLocationId);
+  await assertTuitionLines(input.db, { lines: draft.lines, familyId: saved.familyId, locationId: draft.locationId }, 'Nothing was charged.');
   const sale = await priceSale(input.db, { lines: draft.lines, locationId: draft.locationId, promoCode: body.promoCode, on });
   const { taxCents, taxRateMilli, totalCents } = sale;
   assertAgreedTotal(body.expectedTotalCents, totalCents, 'Nothing was charged.');
@@ -310,7 +316,7 @@ export async function handlePosCharge(input: {
     recordedBy: actor.email,
     lines: sale.lines.map(line => ({
       category: line.category, description: line.description, amountCents: line.lineTotalCents,
-      taxCents: line.taxCents, qty: line.qty, refId: line.refId,
+      taxCents: line.taxCents, qty: line.qty, refId: line.refId, ...(line.membershipId ? { membershipId: line.membershipId } : {}),
     })),
   };
   // The family is at the counter, so a decline is final. Nothing retries it days later.

@@ -2328,10 +2328,22 @@
     else view = 'register';
   }
 
+  /** One line per membership when this is still the payment the enrollment asked for. Null when staff changed it. */
+  function dueLines(draft, cents, payer) {
+    var due = draft.due;
+    if (!due || draft.cat !== 'tuition' || draft.taxable || draft.locationId !== due.locationId || !payer.member || payer.member.id !== due.memberId) return null;
+    if (due.parts.reduce(function (sum, part) { return sum + part.cents; }, 0) !== cents) return null;
+    return due.parts.map(function (part) {
+      return { category: miscRevenue(draft.cat, draft.locationId), description: due.parts.length > 1 ? part.desc : draft.desc, amountCents: part.cents, qty: 1, refId: '', membershipId: part.membershipId };
+    });
+  }
+
   function saveMisc(ctx) {
     if (saleBusy) return;
+    var due = miscDraft && miscDraft.due;
     var draft = miscDraft = {
       total: 0,
+      due: due,
       desc: readValue('pos-misc-desc').trim(),
       amount: readValue('pos-misc-amt').trim(),
       locationId: readValue('pos-misc-school') || sellingSchool(ctx),
@@ -2378,7 +2390,7 @@
       quote: quote,
       note: draft.note,
       taxCents: taxCents,
-      lines: paymentLines(lines, miscRevenue(draft.cat, draft.locationId)),
+      lines: dueLines(draft, cents, payer) || paymentLines(lines, miscRevenue(draft.cat, draft.locationId)),
     }).then(function (paid) {
       if (paid) done(paid, paidNote(ctx, paid, cents));
     }).catch(function () { saleBroke(ctx, payer, settled); });
@@ -2397,7 +2409,7 @@
     if (locationId) saleSchool = locationId;
     payMethod = 'card';
     miscOpen = true;
-    miscDraft = draft ? Object.assign({ locationId: saleSchool }, draft) : null;
+    miscDraft = draft ? Object.assign({ locationId: saleSchool }, draft, draft.parts ? { due: { memberId: memberId, locationId: saleSchool, parts: draft.parts } } : {}) : null;
     miscFresh = !!draft;
     saleNote = '';
     receipt = null;

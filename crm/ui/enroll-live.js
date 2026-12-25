@@ -295,6 +295,10 @@
   function takeNow(d, m) {
     return !!(ctx.takePayment && d.firstPaymentOn === ctx.today && m.introCredit && m.introCredit.creditCents && (m.introCredit.takenBy !== 'crm' || !d.autoBilling));
   }
+  /** Whose payment it is, saved with the sale. The total alone cannot say which child is paid. */
+  function partOf(m) {
+    return { membershipId: m.membershipId, cents: dueOf(m), desc: m.name + '. ' + m.planName + ' ' + money(m.amountCents) + (m.introCredit && m.introCredit.creditCents ? '. ' + lessText(m) : m.otherCreditCents ? '. Other credit -' + money(m.otherCreditCents) : '') + '.' };
+  }
   function payers(d) { return d.members.filter(function (m) { return dueOf(m) > 0; }); }
   function together(d) { return payers(d).length > 1 && d.members.some(function (m) { return takeNow(d, m); }); }
   /** One sale for brothers and sisters, for exactly what they owe together, so every one of them counts as paid. */
@@ -523,13 +527,13 @@
       if (together(at.done)) {
         var off = all.reduce(function (sum, m) { return sum + m.amountCents - dueOf(m); }, 0);
         close();
-        ctx.takePayment(all[0].memberId, school, { cat: 'tuition', amount: (all.reduce(function (sum, m) { return sum + dueOf(m); }, 0) / 100).toFixed(2),
+        ctx.takePayment(all[0].memberId, school, { cat: 'tuition', parts: all.map(partOf), amount: (all.reduce(function (sum, m) { return sum + dueOf(m); }, 0) / 100).toFixed(2),
           desc: 'First payments: ' + all.map(function (m) { return firstName(m) + ' ' + money(dueOf(m)); }).join(', ') + '. Same-day intro credit' + (all.some(function (m) { return m.otherCreditCents; }) ? ' and other credit' : '') + ' -' + money(off) + '.' });
         return;
       }
       var payer = at.done.members[Number(el.getAttribute('data-i'))];
       close();
-      ctx.takePayment(payer.memberId, school, { cat: 'tuition', amount: (payer.dueCents / 100).toFixed(2), desc: payer.planName + ' ' + money(payer.amountCents) + '. ' + lessText(payer) + '.' });
+      ctx.takePayment(payer.memberId, school, { cat: 'tuition', parts: [partOf(payer)], amount: (payer.dueCents / 100).toFixed(2), desc: payer.planName + ' ' + money(payer.amountCents) + '. ' + lessText(payer) + '.' });
       return;
     }
     if (act === 'profile') { var memberId = at.done.members[0].memberId; close(); ctx.openProfile(memberId); }

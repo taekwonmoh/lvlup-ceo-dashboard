@@ -522,3 +522,27 @@ test('a first tuition payment opens filled in, is booked as tuition, and beats b
   assert.deepEqual([paid.memberId, paid.expectedTotalCents, paid.lineItems[0].category, paid.lineItems[0].description, paid.lineItems[0].amountCents],
     [OTHER, 10900, 'tuition', 'LVLUP Monthly $209.00. Same-day intro credit -$100.00.', 10900]);
 });
+
+for (const how of ['as it opened', 'with another amount', 'for something else', 'by card'] as const) {
+  test('a first payment for two children names each membership, unless staff change what it is for: ' + how, async () => {
+    const desk = boot([row(1, 'Bow', '')]);
+    await desk.settle();
+    const parts = [{ membershipId: 'ms-1', cents: 10000, desc: 'Avery. 2027 Standard $200.00.' }, { membershipId: 'ms-2', cents: 10000, desc: 'Ben. 2027 Standard $200.00.' }];
+    desk.desk.startCharge(OTHER, 'waunakee', { cat: 'tuition', amount: '200.00', desc: 'First payments', parts });
+    desk.fill({ 'pos-misc-desc': 'First payments', 'pos-misc-amt': how === 'with another amount' ? '150.00' : '200.00', 'pos-misc-cat': how === 'for something else' ? '' : 'tuition', 'pos-misc-note': '' });
+    if (how === 'by card') {
+      desk.tap('pos-misc-save');
+      await desk.settle();
+      assert.equal(desk.calls.some(call => call.path === '/v1/pos/manual-payment'), false, 'no card is chosen, so nothing is taken');
+      desk.fill({ 'pos-misc-desc': 'First payments', 'pos-misc-amt': '200.00', 'pos-misc-cat': 'tuition', 'pos-misc-note': '' });
+    }
+    desk.tap('pos-pay', { 'data-id': 'cash' });
+    desk.tap('pos-misc-save');
+    await desk.settle();
+    const paid = desk.calls.find(call => call.path === '/v1/pos/manual-payment')!.body;
+    const lines = JSON.parse(JSON.stringify(paid.lineItems)).map((line: any) => [line.membershipId, line.amountCents, line.description]);
+    assert.deepEqual(lines, how === 'with another amount' ? [[undefined, 15000, 'First payments']] : how === 'for something else' ? [[undefined, 20000, 'First payments']]
+      : [['ms-1', 10000, 'Avery. 2027 Standard $200.00.'], ['ms-2', 10000, 'Ben. 2027 Standard $200.00.']]);
+    assert.equal(paid.expectedTotalCents, how === 'with another amount' ? 15000 : 20000);
+  });
+}

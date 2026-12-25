@@ -138,6 +138,17 @@ export function parseBillingFrequency(raw: string): RecurringCadence {
   return found;
 }
 
+/** A stored frequency, or null when there is none or it is not one we know. */
+export function cadenceOf(raw: string | null | undefined): RecurringCadence | null {
+  const value = String(raw || '').trim();
+  if (!value) return null;
+  try {
+    return parseBillingFrequency(value);
+  } catch {
+    return null;
+  }
+}
+
 export function isRecurringCadence(value: string | null | undefined): value is RecurringCadence {
   return !!value && (RECURRING_CADENCES as string[]).includes(value);
 }

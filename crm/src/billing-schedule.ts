@@ -10,7 +10,7 @@
 import { addDays, type Cadence } from './billing.ts';
 import { advanceBillDate, cadenceOf, dateAfterHold, dueDateOf, holdOn, loadHolds, longPriceSql, merchantAccountId } from './billing-plan.ts';
 import { asDay } from './dates.ts';
-import { dropIntroCredit } from './intro-credit.ts';
+import { dropIntroCredit, moveIntroCredit } from './intro-credit.ts';
 import type { Sql } from './query.ts';
 import { moveChosenCredit } from './tuition-credits.ts';
 
@@ -18,14 +18,18 @@ import { moveChosenCredit } from './tuition-credits.ts';
 export async function setBillDate(client: Sql, input: {
   scheduleId: string;
   to: string;
-  /** The bill date that is now dealt with. */
+  /** The bill date that is now dealt with. Left out: the same bill, unpaid, on another day. */
   billedThrough?: string | null;
+  /** Another bill, not the one that was due before. */
+  newBill?: boolean;
+  by?: string;
 }): Promise<void> {
   const row = (await client.query(
-    `update imported_billing_schedules
+    `update imported_billing_schedules s
         set crm_next_bill_on = $2::date, crm_date_owned = true,
             crm_billed_through_on = greatest(crm_billed_through_on, $3::date)
-      where id = $1 returning membership_id`,
+       from (select id, coalesce(crm_next_bill_on, gymdesk_next_bill_on)::text as was from imported_billing_schedules where id = $1 for update) old
+      where s.id = old.id returning s.membership_id, old.was`,
     [input.scheduleId, input.to, input.billedThrough ?? null],
   )).rows[0];
   if (!row?.membership_id) return;
@@ -34,13 +38,16 @@ export async function setBillDate(client: Sql, input: {
       where id = $1 and (paid_through_on is null or paid_through_on <= $2::date)`,
     [row.membership_id, input.to],
   );
+  if (!input.billedThrough && !input.newBill && row.was && row.was !== input.to) {
+    await moveIntroCredit(client, { membershipId: String(row.membership_id), from: String(row.was), to: input.to, by: input.by });
+  }
 }
 
 /**
  * Move a member's billing to another day for good: this bill, and every one after it counted
  * from there. Returns the bill date after that one.
  */
-export async function moveBillingDay(client: Sql, input: { scheduleId: string; to: string }): Promise<string | null> {
+export async function moveBillingDay(client: Sql, input: { scheduleId: string; to: string; by?: string }): Promise<string | null> {
   const was = (await client.query(`select coalesce(crm_next_bill_on, gymdesk_next_bill_on)::text as due_on from imported_billing_schedules where id = $1 for update`, [input.scheduleId])).rows[0];
   if (was?.due_on && was.due_on !== input.to) await moveChosenCredit(client, { scheduleId: input.scheduleId, from: String(was.due_on), to: input.to });
   await setBillDate(client, input);
@@ -285,7 +292,7 @@ export async function restartMembership(client: Sql, input: { membershipId: stri
   const anchor = row.anchor_day ?? (asDay(schedule.gymdesk_next_bill_on) ? Number(String(schedule.gymdesk_next_bill_on).slice(8, 10)) : row.start_day);
   const next = regularDateFrom(last, cadence, anchor, addDays(input.today, 1));
   await client.query(`update imported_billing_schedules set schedule_status = 'active' where id = $1`, [schedule.id]);
-  await setBillDate(client, { scheduleId: schedule.id, to: next });
+  await setBillDate(client, { scheduleId: schedule.id, to: next, newBill: true });
   return next;
 }
 

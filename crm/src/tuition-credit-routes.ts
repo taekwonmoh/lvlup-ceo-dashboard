@@ -4,7 +4,8 @@
  *   GET   /v1/tuition-credits?memberId=      upcoming payments, where a credit can go, and the credits with their history
  *   POST  /v1/tuition-credits                { memberId, appliesTo, scheduleId, dueOn, locationId, amountCents, reason }
  *           without confirm: what it would do. With { confirm: true, expectedCents, requestKey }: adds it.
- *   POST  /v1/tuition-credits/:id/cancel     { reason }   cancels what is not used yet
+ *   POST  /v1/tuition-credits/:id/cancel     { reason }   cancels what is not used yet. Also takes the id of a
+ *           same-day intro credit the desk was going to take off, and answers deskCents: what to put back in GymDesk
  *
  * What is shown comes from the plan the morning run makes, so the amounts are the ones that
  * will be charged. Needs the billing switch (money-routes.ts) and covers the login's own
@@ -15,7 +16,7 @@ import { isLocationId } from './automations.ts';
 import { addDays } from './billing.ts';
 import { planFamily } from './billing-family.ts';
 import { planBillingRun, type PlanLine } from './billing-plan.ts';
-import { introGivenTo } from './intro-credit.ts';
+import { cancelIntroCredit, introGivenTo } from './intro-credit.ts';
 import { findCardPayload } from './card-guard.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
@@ -102,7 +103,8 @@ function paymentOf(line: PlanLine, student: Student): CreditPayment {
   };
 }
 
-const owed = (line: PlanLine) => !NOT_OWED.has(line.reason || '');
+/** The desk settled its own part of an intro credit, so nothing here is owed on that one either. */
+const owed = (line: PlanLine) => !NOT_OWED.has(line.reason || '') && !line.byHandCents;
 
 function upcoming(lines: PlanLine[], student: Student, actor: Actor): CreditPayment[] {
   const seen = new Map<string, number>();
@@ -348,7 +350,13 @@ async function cancelCredit(pool: SqlPool, actor: Actor, rawId: string, body: Re
   let familyId = '';
   const done = await withTx(pool, async client => {
     const row = (await client.query(`select id::text as id, family_id, location_id, remaining_cents, voided from tuition_credits where id = $1 for update`, [assertUuid(rawId)])).rows[0];
-    if (!row || !canSeeLocation(actor, String(row.location_id))) throw new CrmError(404, 'not_found', 'That credit was not found.');
+    if (!row) {
+      const intro = await cancelIntroCredit(client, { id: rawId, by: String(actor.email || ''), reason, sees: id => canSeeLocation(actor, id) });
+      if (!intro) throw new CrmError(404, 'not_found', 'That credit was not found.');
+      familyId = intro.familyId;
+      return { creditId: rawId, canceledCents: intro.canceledCents, deskCents: intro.deskCents, charged: false };
+    }
+    if (!canSeeLocation(actor, String(row.location_id))) throw new CrmError(404, 'not_found', 'That credit was not found.');
     if (row.voided) throw new CrmError(409, 'already_canceled', 'That credit was already canceled.');
     const cents = Number(row.remaining_cents);
     if (!cents) throw new CrmError(409, 'already_used', 'That credit was already used. Nothing was changed.');

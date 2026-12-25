@@ -60,6 +60,7 @@ import {
   type BillingMode,
   type HoldPreview,
 } from './hold-proration.ts';
+import { followIntroCredit } from './intro-credit.ts';
 import { assertMaySell, ON_THE_LIST, payWords } from './plan-offers.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { assertHoldLimits } from './school-settings-read.ts';
@@ -1301,7 +1302,7 @@ const dollars = (cents: number) => '$' + (cents / 100).toFixed(2).replace(/\B(?=
  * date stays. Says whether a billing schedule changed, and the next bill date if there is one.
  */
 async function applyTransfer(client: Sql, transfer: {
-  id: string; membershipId: string; planId: string; locationId: string; amountCents: number; today: string;
+  id: string; membershipId: string; planId: string; locationId: string; amountCents: number; today: string; by?: string;
 }): Promise<{ updated: boolean; nextBillOn: string | null }> {
   const before = (await client.query(
     `select ms.location_id, ms.next_bill_on::text as next_bill_on, old.interval::text as old_interval, p.interval::text as new_interval, p.name as plan_name, p.offered and p.id <> ms.plan_id as sold_now,
@@ -1338,8 +1339,10 @@ async function applyTransfer(client: Sql, transfer: {
     });
     if (!scheduleId && transfer.amountCents > 0) throw new CrmError(409, 'no_billing_schedule', 'Billing could not be set up for the new plan. Nothing was changed.');
     if (scheduleId) await client.query(`update memberships set next_bill_on = $2::date where id = $1`, [transfer.membershipId, firstBillOn]);
+    await followIntroCredit(client, transfer);
     return { updated: !!scheduleId, nextBillOn: scheduleId ? firstBillOn : null };
   }
+  await followIntroCredit(client, transfer);
   const next = (await client.query(
     `select min(coalesce(crm_next_bill_on, gymdesk_next_bill_on))::text as on from imported_billing_schedules where membership_id = $1 and schedule_status = 'active'`,
     [transfer.membershipId],
@@ -1550,7 +1553,7 @@ export async function transferMembership(
       );
       if (waits) return row;
       billing = await applyTransfer(client, {
-        id: String(row.id), membershipId: String(membership.id), planId: String(plan.id), locationId: toLocationId, amountCents, today: chicagoToday(),
+        id: String(row.id), membershipId: String(membership.id), planId: String(plan.id), locationId: toLocationId, amountCents, today: chicagoToday(), by: String(actor.email || ''),
       });
       return { ...row, applied_at: new Date() };
     });

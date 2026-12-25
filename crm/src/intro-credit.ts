@@ -5,20 +5,23 @@
  *   introCredit       decides, and says why in words. Reads only.
  *   giveIntroCredit   records it, inside the enrollment's own transaction.
  *   dropIntroCredit   the membership ended: cancels what was not used.
+ *   cancelIntroCredit   staff take back one the desk was going to take off.
  *   placeIntroCredits   the school's billing start date changed after they enrolled.
+ *   moveIntroCredit, followIntroCredit   the first bill, its price, or its school changed.
  *
  * One row in intro_credits per student and brand, ever. When the CRM collects the first payment
  * the money is an ordinary tuition credit. When GymDesk or the desk collects it, staff take it
  * off themselves, and only what is left for payments the CRM will collect is a tuition credit.
  */
 import type { Actor } from './auth.ts';
-import { billsTogether, cadenceOf, loadSchoolBilling, merchantAccountId } from './billing-plan.ts';
-import { stepCadence, type Cadence } from './billing.ts';
+import { billsTogether, loadSchoolBilling, merchantAccountId } from './billing-plan.ts';
+import { addDays, cadenceOf } from './billing.ts';
 import { asDay, chicagoToday, dayLabel } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { INTRO_BILL, introDates } from './intro-bills.ts';
 import type { Queryable } from './payment-link.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
-import { TUITION_KINDS } from './payments-ledger.ts';
+import { importedCentsSql, importedCoversSql, TUITION_KINDS } from './payments-ledger.ts';
 import { insertCredit, staffId } from './rollover-routes.ts';
 import { recordSettingsChange } from './school-settings-read.ts';
 import { assertSettingsAccess } from './staff-access.ts';
@@ -233,7 +236,7 @@ export async function introCredit(db: Queryable, ask: IntroAsk): Promise<IntroAn
   const emails = await familyEmails(db, ask.familyId, ask.guardianEmail);
   const had = await alreadyGiven(db, ask, brand, emails);
   // The credit is the reason worth saying when both are true, because it names the day.
-  if (had) return answer('already_given', `No intro credit: ${name} already had it on ${dayLabel(had.on)}.${had.undone ? ' It was canceled with that enrollment.' : ''}`);
+  if (had) return answer('already_given', `No intro credit: ${name} already had it on ${dayLabel(had.on)}.${had.undone ? ' It was canceled.' : ''}`);
   const { before, unsure } = await memberBefore(db, ask, brand, emails);
   if (before) return answer('not_first', `No intro credit: ${name} had a membership before.`);
 
@@ -284,10 +287,27 @@ function introHint(rows: IntroRecord[], days: string[], today: string, taken: In
  * credit that was on the screen.
  */
 export async function decideIntro(client: Sql, ask: IntroAsk, quotedCents: number | null = null): Promise<IntroAnswer> {
+  await takeTurns(client, ask);
   const answer = await introCredit(client as unknown as Queryable, ask);
   if (ask.who === 'staff') assertIntroAnswered(answer, ask.child.first);
   if (quotedCents !== null && quotedCents !== answer.creditCents) throw introChanged();
   return answer;
+}
+
+/**
+ * Two enrollments of one family take turns, whichever page each came from, so the second one
+ * sees what the first one gave. A lead has no birthday and the family page does, so no index can
+ * tell that they are one child. Held until the transaction ends.
+ */
+async function takeTurns(client: Sql, ask: IntroAsk): Promise<void> {
+  const db = client as unknown as Queryable;
+  if (!introPlan(ask.planName, ask.amountCents) || !(await introSetting(db, ask.locationId)).on) return;
+  const brand = String((await client.query(`select brand::text as brand from locations where id = $1`, [ask.locationId])).rows[0]?.brand || '');
+  const emails = await familyEmails(db, ask.familyId, ask.guardianEmail);
+  const before = await alreadyGiven(db, ask, brand, emails);
+  // One order for everybody, so two enrollments cannot wait for each other.
+  for (const who of [...emails, ...(ask.familyId ? [ask.familyId] : [])].sort()) await client.query(`select pg_advisory_xact_lock(hashtext($1))`, [`intro:${brand}:${who}`]);
+  if (!before && await alreadyGiven(db, ask, brand, emails)) throw introChanged();
 }
 
 function assertIntroAnswered(answer: IntroAnswer, name: string): void {
@@ -312,18 +332,6 @@ export function placeIntro(input: { startOn: string | null; firstPaymentOn: stri
   if (!startOn || !cadence) return { takenBy: 'desk', crmCents: 0 };
   if (firstPaymentOn >= startOn) return { takenBy: 'crm', crmCents: creditCents };
   return { takenBy: 'desk', crmCents: introDates(firstPaymentOn, cadence, priceCents, creditCents, startOn).left };
-}
-
-/** The payments before `until` that the credit lowers, and what is left of it on that day. */
-function introDates(firstOn: string, cadence: Cadence, priceCents: number, creditCents: number, until: string): { dates: Array<{ on: string; cents: number }>; left: number } {
-  const dates = [];
-  let left = creditCents;
-  for (let on = firstOn; left > 0 && on < until; on = stepCadence(on, cadence, Number(firstOn.slice(8, 10)))) {
-    const cents = Math.min(left, priceCents);
-    dates.push({ on, cents });
-    left -= cents;
-  }
-  return { dates, left };
 }
 
 export const startOnAt = async (db: Queryable, locationId: string, on: string): Promise<string | null> =>
@@ -405,28 +413,52 @@ async function deskTook(client: Sql, row: Record<string, any>): Promise<'less' |
     `select s.amount_cents, coalesce((select i.amount_cents from intro_credits i where i.membership_id = f.id and i.undone_at is null), 0) as credit_cents
        from memberships f join imported_billing_schedules s on s.membership_id = f.id
       where f.family_id = $1 and f.id <> $2 and f.started_on = $3::date and s.location_id = $4`,
-    [row.family_id, row.membership_id, row.since, row.location_id],
+    [row.family_id, row.membership_id, row.since, row.bill_location || row.location_id],
   )).rows.map(other => Math.max(0, Number(other.amount_cents) - Number(other.credit_cents))).filter(cents => cents > 0);
+  // One sale can name the membership on each of its lines. Each of those is a payment of its own.
   const paid = (await client.query(
-    `select bool_or(p.member_id = $2 or p.membership_id = $3) as mine,
-            (sum(p.amount_cents) + coalesce((select sum(r.amount_cents) from manual_payments r where r.refund_of = p.payment_ref and r.kind = any($5::text[])), 0))::int as cents
+    `select p.membership_id is not null as named, case when p.membership_id is null then p.member_id = $2 else p.membership_id = $3 end as mine,
+            (sum(p.amount_cents) + coalesce((select sum(r.amount_cents) from manual_payments r
+              where r.refund_of = p.payment_ref and r.kind = any($5::text[]) and r.membership_id is not distinct from p.membership_id), 0))::int as cents
        from manual_payments p
       where p.entry_type = 'payment' and p.status = 'paid' and p.kind = any($5::text[]) and p.source is distinct from 'recurring' and p.family_id = $1 and p.paid_on >= $4::date
-      group by p.payment_ref`,
+      group by p.payment_ref, p.membership_id, p.member_id`,
     [row.family_id, row.member_id, row.membership_id, row.since, TUITION_KINDS],
-  )).rows.map(payment => ({ mine: payment.mine === true, cents: Number(payment.cents) }));
+  )).rows.map(payment => ({ named: payment.named === true, mine: payment.mine === true, cents: Number(payment.cents) }));
   const price = Number(row.first_price_cents);
   const less = price - Math.min(price, Number(row.amount_cents));
   const own = paid.filter(payment => payment.mine).map(payment => payment.cents);
   const all = own.reduce((sum, cents) => sum + cents, 0);
-  if (less > 0 && (own.includes(less) || all === less || paid.some(({ cents }) => billsTogether(cents, [less], family, need => need).length))) return 'less';
+  if (less > 0 && (own.includes(less) || all === less || paid.some(({ named, cents }) => !named && billsTogether(cents, [less], family, need => need).length))) return 'less';
   return all >= price ? 'whole' : '';
 }
 
+/** The same question about payments GymDesk took from this student since they enrolled. */
+async function gymdeskTook(client: Sql, row: Record<string, any>): Promise<'less' | 'whole' | ''> {
+  const price = Number(row.first_price_cents);
+  const less = price - Math.min(price, Number(row.amount_cents));
+  const paid = (await client.query(
+    `select ${importedCentsSql('ip')}::int as cents from imported_payments ip where ip.member_id = $1 and ip.paid_on >= $2::date and ${importedCoversSql('ip')}`,
+    [row.member_id, row.since],
+  )).rows.map(payment => Number(payment.cents));
+  return less > 0 && paid.includes(less) ? 'less' : paid.some(cents => cents >= price) ? 'whole' : '';
+}
+
+/** What staff already collected for the first payment, at the desk or in GymDesk. */
+const firstTook = async (client: Sql, row: Record<string, any>) => await deskTook(client, row) || await gymdeskTook(client, row);
+
 const INTRO_ROW = `select i.id::text as id, i.member_id::text as member_id, i.membership_id::text as membership_id, m.family_id::text as family_id, i.location_id, i.amount_cents, i.first_price_cents,
         i.taken_by, i.first_payment_on::text as first_on, to_char(i.created_at at time zone 'America/Chicago', 'YYYY-MM-DD') as since,
-        i.credit_id::text as credit_id, c.amount_cents as credit_cents, c.remaining_cents, c.voided
-   from intro_credits i join members m on m.id = i.member_id left join tuition_credits c on c.id = i.credit_id`;
+        i.credit_id::text as credit_id, c.amount_cents as credit_cents, c.remaining_cents, c.voided,
+        i.intro_on::text as intro_on, i.undone_at is not null as undone, i.undone_reason,
+        b.location_id as bill_location, b.cadence, b.amount_cents as bill_cents, b.due_on
+   from intro_credits i join members m on m.id = i.member_id left join tuition_credits c on c.id = i.credit_id left join ${INTRO_BILL} b on true`;
+
+const undo = (client: Sql, id: string, by: string, reason: string) =>
+  client.query(`update intro_credits set undone_at = now(), undone_by = $2, undone_reason = $3 where id = $1`, [id, by.slice(0, 120), reason]);
+
+/** What staff were told to take off by hand. The rest of the credit is in the ledger. */
+const handCents = (row: Record<string, any>) => Number(row.amount_cents) - (row.credit_id ? Number(row.credit_cents) : 0);
 
 /**
  * A membership ended. A student with no other membership in the credit's brand keeps none of the
@@ -450,11 +482,38 @@ export async function dropIntroCredit(client: Sql, input: { membershipId: string
     // The desk took the price less the credit, so the credit was worth that much to them.
     const took = unused && await deskTook(client, row) === 'less';
     if (took && row.taken_by === 'crm') await useOnFirst(client, row, Math.min(amount, Number(row.first_price_cents)), input);
-    if (unused && !took && row.taken_by === 'desk') deskCents += amount - (row.credit_id ? Number(row.credit_cents) : 0);
+    if (unused && !took && row.taken_by === 'desk') deskCents += handCents(row);
     if (row.credit_id) await voidCredit(client, { creditId: String(row.credit_id), by: input.by, reason: 'Enrollment canceled' });
-    if (unused && !took) await client.query(`update intro_credits set undone_at = now() where id = $1`, [row.id]);
+    if (unused && !took) await undo(client, String(row.id), input.by, 'Enrollment canceled');
   }
   return { deskCents };
+}
+
+/** Is the credit staff take off by hand still to come? Not once its payment was taken or its bill was closed. */
+const handOpen = async (client: Sql, row: Record<string, any>): Promise<boolean> =>
+  !(row.due_on && String(row.due_on) > String(row.first_on)) && await firstTook(client, row) !== 'less';
+
+/**
+ * Staff take back a credit the desk or GymDesk was going to take off, before it is used. What
+ * waited in the ledger for a later payment goes too. The student still counts as having had it, so
+ * it is never given again. Null when there is no such credit. deskCents is what staff may have set
+ * up in GymDesk.
+ */
+export async function cancelIntroCredit(client: Sql, input: { id: string; by: string; reason: string; sees: (locationId: string) => boolean }): Promise<{ canceledCents: number; deskCents: number; familyId: string } | null> {
+  const row = (await client.query(`${INTRO_ROW} where i.id = $1 and i.taken_by = 'desk' for update of i`, [input.id])).rows[0];
+  const locationId = String(row?.bill_location || row?.location_id || '');
+  if (!row || !input.sees(locationId)) return null;
+  if (row.undone === true) throw new CrmError(409, 'already_canceled', 'That credit was already canceled.');
+  if (!await handOpen(client, row)) {
+    throw new CrmError(409, 'already_used', `The first payment was already taken with this credit off it, so it is used. Nothing was changed. To take it back, collect ${introDollars(Math.min(handCents(row), Number(row.first_price_cents)))} from the family.`);
+  }
+  if (row.credit_id) await voidCredit(client, { creditId: String(row.credit_id), by: input.by, reason: input.reason });
+  await undo(client, String(row.id), input.by, input.reason);
+  await client.query(
+    `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail) values ($1, 'intro_credit_canceled', 'intro_credit', $2, $3, $4::jsonb)`,
+    [input.by, row.id, locationId, JSON.stringify({ amountCents: Number(row.amount_cents), reason: input.reason, memberId: row.member_id, membershipId: row.membership_id })],
+  );
+  return { canceledCents: Number(row.amount_cents), deskCents: handCents(row), familyId: String(row.family_id) };
 }
 
 /** Record the credit as used on the first bill, which nobody will close any more. */
@@ -469,69 +528,91 @@ async function useOnFirst(client: Sql, row: Record<string, any>, cents: number, 
 }
 
 /**
- * The owner set, moved, or cleared the day the CRM starts billing a school, so who takes the
- * credit off can be somebody else now. What was used, or canceled by staff, stays as it is.
- * Safe to repeat. Answers how many changed.
+ * Who takes the credit off this student's first payment now, and how much of it is in the ledger.
+ * What was used, or canceled by staff, stays as it is. Safe to repeat. True when it changed.
  */
+async function placeRow(client: Sql, row: Record<string, any>, input: { startOn: string | null; by: string; why: string }): Promise<boolean> {
+  const has = row.credit_id ? Number(row.credit_cents) : 0;
+  if (!row.cadence || !row.due_on || (row.credit_id && (row.voided === true || Number(row.remaining_cents) !== has))) return false;
+  const passed = String(row.due_on) > String(row.first_on);
+  // Nobody used it on the first bill, so it waits in the ledger for the next one.
+  const waits = passed && row.taken_by === 'crm' && Number(row.bill_cents) > 0;
+  const firstOn = String(waits ? row.due_on : row.first_on);
+  const price = Number(waits ? row.bill_cents : row.first_price_cents);
+  // Staff already took it off the first payment. An earlier start date never gives that part again.
+  const startOn = input.startOn && passed && !waits && input.startOn <= firstOn ? addDays(firstOn, 1) : input.startOn;
+  const place = placeIntro({ startOn, firstPaymentOn: firstOn, cadence: String(row.cadence), priceCents: price, creditCents: Number(row.amount_cents) });
+  if (place.takenBy === row.taken_by && place.crmCents === has) return false;
+  // They already paid the whole price, so the credit still waits for a payment here.
+  if (!waits && place.crmCents < has && await deskTook(client, row) === 'whole') return false;
+  if (row.credit_id) await voidCredit(client, { creditId: String(row.credit_id), by: input.by, reason: input.why });
+  await client.query(`update intro_credits set credit_id = null, taken_by = $2, first_payment_on = $3::date, first_price_cents = $4 where id = $1`, [row.id, place.takenBy, firstOn, price]);
+  if (place.crmCents) {
+    await toLedger(client, { id: String(row.id), familyId: String(row.family_id), memberId: String(row.member_id), locationId: String(row.bill_location), amountCents: place.crmCents, by: input.by });
+  }
+  return true;
+}
+
+/** The owner set, moved, or cleared the day the CRM starts billing a school, so who takes the credit off can be somebody else now. Answers how many changed. */
 export async function placeIntroCredits(client: Sql, input: { merchantId: string; startOn: string | null; by: string }): Promise<number> {
   const rows = (await client.query(
-    `${INTRO_ROW.replace('c.voided', `c.voided, (select max(s.billing_cadence) from membership_members mm join imported_billing_schedules s on s.membership_id = mm.membership_id
-                     where mm.member_id = i.member_id and s.schedule_status in ('active', 'paused') and s.location_id = i.location_id) as cadence`)}
-      where i.undone_at is null and coalesce((select mr.merchant_location_id from merchant_routes mr where mr.location_id = i.location_id), i.location_id) = $1
+    `${INTRO_ROW}
+      where i.undone_at is null and coalesce((select mr.merchant_location_id from merchant_routes mr where mr.location_id = b.location_id), b.location_id) = $1
       order by i.id for update of i`,
     [input.merchantId],
   )).rows;
   let moved = 0;
-  for (const row of rows) {
-    const price = Number(row.first_price_cents);
-    const amount = Number(row.amount_cents);
-    const has = row.credit_id ? Number(row.credit_cents) : 0;
-    if (!row.cadence || (row.credit_id && (row.voided === true || Number(row.remaining_cents) !== has))) continue;
-    const place = placeIntro({ startOn: input.startOn, firstPaymentOn: String(row.first_on), cadence: String(row.cadence), priceCents: price, creditCents: amount });
-    if (place.takenBy === row.taken_by && place.crmCents === has) continue;
-    // They already paid the whole price, so the credit still waits for a payment here.
-    if (place.crmCents < has && await deskTook(client, row) === 'whole') continue;
-    if (row.credit_id) await voidCredit(client, { creditId: String(row.credit_id), by: input.by, reason: 'The day billing starts here was changed' });
-    await client.query(`update intro_credits set credit_id = null, taken_by = $2 where id = $1`, [row.id, place.takenBy]);
-    if (place.crmCents) await toLedger(client, { id: String(row.id), familyId: String(row.family_id), memberId: String(row.member_id), locationId: String(row.location_id), amountCents: place.crmCents, by: input.by });
-    moved += 1;
-  }
+  for (const row of rows) if (await placeRow(client, row, { ...input, why: 'The day billing starts here was changed' })) moved += 1;
   return moved;
 }
 
-/** What staff take off a payment themselves, by member, for a bill the CRM does not collect. */
-export async function introByHand(db: Queryable, input: { memberIds: string[]; dueOn: string; startOn: string | null }): Promise<Map<string, { cents: number; since: string }>> {
-  const out = new Map<string, { cents: number; since: string }>();
-  if (input.startOn && input.dueOn >= input.startOn) return out;
-  const rows = (await db.query(
-    `select i.member_id::text as member_id, i.amount_cents, i.first_price_cents, i.first_payment_on::text as first_on, to_char(i.created_at at time zone 'America/Chicago', 'YYYY-MM-DD') as since,
-            (select max(s.billing_cadence) from membership_members mm join imported_billing_schedules s on s.membership_id = mm.membership_id
-              where mm.member_id = i.member_id and s.schedule_status in ('active', 'paused') and s.location_id = i.location_id) as cadence
-       from intro_credits i where i.member_id = any($1::uuid[]) and i.taken_by = 'desk' and i.undone_at is null`,
-    [input.memberIds],
-  )).rows;
-  for (const row of rows) {
-    const cadence = cadenceOf(row.cadence == null ? null : String(row.cadence));
-    if (!cadence || input.dueOn < String(row.first_on)) continue;
-    const { dates } = introDates(String(row.first_on), cadence, Number(row.first_price_cents), Number(row.amount_cents), '9999-12-31');
-    const hit = dates.find(date => date.on === input.dueOn);
-    if (hit) out.set(String(row.member_id), { cents: hit.cents, since: hit.on === String(row.first_on) ? String(row.since) : '' });
+const introRowsOf = async (client: Sql, membershipId: string) =>
+  (await client.query(`${INTRO_ROW} where i.undone_at is null and b.membership_id = $1 order by i.id for update of i`, [membershipId])).rows;
+
+/** The first bill was moved to another day and nobody paid it, so the credit goes along: a hold, a new billing day, or a skipped month. */
+export async function moveIntroCredit(client: Sql, input: { membershipId: string; from: string; to: string; by?: string; on?: string }): Promise<void> {
+  for (const row of await introRowsOf(client, input.membershipId)) {
+    if (String(row.first_on) !== input.from || input.from === input.to) continue;
+    // Staff took that payment and its day has passed, so the credit was used with it.
+    if (input.from < (input.on || chicagoToday()) && await firstTook(client, row)) continue;
+    await client.query(`update intro_credits set first_payment_on = $2::date where id = $1`, [row.id, input.to]);
+    await placeHere(client, { ...row, first_on: input.to }, input.by, 'The first payment was moved');
   }
-  return out;
 }
 
-export type IntroGiven = { on: string; introOn: string; amountCents: number; takenBy: 'crm' | 'desk'; /** The part that is a tuition credit here. */ crmCents: number; locationId: string; undone: boolean };
+/** The membership moved to another school, or its price changed. An unpaid first bill has the new price, and the new school collects it. */
+export async function followIntroCredit(client: Sql, input: { membershipId: string; by?: string }): Promise<void> {
+  for (const row of await introRowsOf(client, input.membershipId)) {
+    const cents = Number(row.bill_cents);
+    if (row.due_on === row.first_on && cents > 0 && cents !== Number(row.first_price_cents) && !await firstTook(client, row)) {
+      await client.query(`update intro_credits set first_price_cents = $2 where id = $1`, [row.id, cents]);
+      row.first_price_cents = cents;
+    }
+    await placeHere(client, row, input.by, 'The membership was changed');
+  }
+}
 
-/** The student's own row, for the profile. Null when they never had it. */
+async function placeHere(client: Sql, row: Record<string, any>, by: string | undefined, why: string): Promise<void> {
+  await placeRow(client, row, { startOn: await startOnAt(client as unknown as Queryable, String(row.bill_location), String(row.first_on)), by: by || 'system', why });
+}
+
+export type IntroGiven = {
+  id: string; on: string; introOn: string; amountCents: number; takenBy: 'crm' | 'desk';
+  /** The part that is a tuition credit here. */
+  crmCents: number;
+  locationId: string; undone: boolean; undoneReason: string;
+  /** Staff take it off by hand and it is not used yet. One in the ledger is canceled there. */
+  canCancel: boolean;
+};
+
+/** The student's own row, for the profile. Null when they never had it. `locationId` is the school that bills them now. */
 export async function introGivenTo(db: Queryable, memberId: string): Promise<IntroGiven | null> {
-  const row = (await db.query(
-    `select to_char(created_at at time zone 'America/Chicago', 'YYYY-MM-DD') as on_day, intro_on::text as intro_on, amount_cents, taken_by, location_id, undone_at is not null as undone,
-            (select c.amount_cents from tuition_credits c where c.id = credit_id) as crm_cents
-       from intro_credits where member_id = $1 order by created_at desc limit 1`, [memberId],
-  )).rows[0];
+  const client = db as unknown as Sql;
+  const row = (await client.query(`${INTRO_ROW} where i.member_id = $1 order by i.created_at desc limit 1`, [memberId])).rows[0];
   return row ? {
-    on: String(row.on_day), introOn: asDay(row.intro_on)!, amountCents: Number(row.amount_cents), takenBy: row.taken_by === 'crm' ? 'crm' : 'desk', crmCents: Number(row.crm_cents) || 0,
-    locationId: String(row.location_id), undone: row.undone === true,
+    id: String(row.id), on: String(row.since), introOn: asDay(row.intro_on)!, amountCents: Number(row.amount_cents), takenBy: row.taken_by === 'crm' ? 'crm' : 'desk', crmCents: Number(row.credit_cents) || 0,
+    locationId: String(row.bill_location || row.location_id), undone: row.undone === true, undoneReason: String(row.undone_reason || ''),
+    canCancel: row.undone !== true && row.taken_by === 'desk' && await handOpen(client, row),
   } : null;
 }
 

@@ -175,7 +175,7 @@ test('while GymDesk collects, the form and the done screen tell the desk to take
   const answer = introServer('desk');
   const f = await form((path, body) => path === '/v1/enroll/household' ? ok({
     persisted: true, firstPaymentOn: TODAY, billingReady: false, autoBilling: false, creditCents: 0,
-    members: [{ memberId: 'm1', name: 'Ana Sample', planName: 'LVLUP Monthly', amountCents: 20900, pays: 'a month', dueCents: 10900, carryCents: 0, introCredit: { code: 'given', words: '', creditCents: 10000, takenBy: 'desk' } }],
+    members: [{ memberId: 'm1', membershipId: 'ms-1', name: 'Ana Sample', planName: 'LVLUP Monthly', amountCents: 20900, pays: 'a month', dueCents: 10900, carryCents: 0, introCredit: { code: 'given', words: '', creditCents: 10000, takenBy: 'desk' } }],
   }) : answer(path, body));
   await f.type('s0.planId', 'p6');
   await f.type('s0.firstName', 'Ana');
@@ -185,7 +185,7 @@ test('while GymDesk collects, the form and the done screen tell the desk to take
   await f.click('enroll');
   assert.match(text(f.html()), sentence);
   await f.click('register');
-  assert.deepEqual(f.register, [['m1', 'waunakee', { cat: 'tuition', amount: '109.00', desc: 'LVLUP Monthly $209.00. Same-day intro credit -$100.00.' }]]);
+  assert.deepEqual(f.register, [['m1', 'waunakee', { cat: 'tuition', amount: '109.00', parts: [{ membershipId: 'ms-1', cents: 10900, desc: 'Ana Sample. LVLUP Monthly $209.00. Same-day intro credit -$100.00.' }], desc: 'LVLUP Monthly $209.00. Same-day intro credit -$100.00.' }]]);
 });
 
 test('a price below the credit never goes under $0 and says where the rest goes', async () => {
@@ -206,7 +206,7 @@ test('a price below the credit never goes under $0 and says where the rest goes'
 });
 
 test('two children are paid in one sale for exactly what they owe together', async () => {
-  const kid = (memberId: string, name: string, over: Record<string, unknown> = {}) => ({ memberId, name, planName: 'LVLUP Monthly', amountCents: 20900, pays: 'a month', dueCents: 10900, carryCents: 0, introCredit: { code: 'given', words: '', creditCents: 10000, takenBy: 'crm' }, ...over });
+  const kid = (memberId: string, name: string, over: Record<string, unknown> = {}) => ({ memberId, name, membershipId: 'ms-' + memberId, planName: 'LVLUP Monthly', amountCents: 20900, pays: 'a month', dueCents: 10900, carryCents: 0, introCredit: { code: 'given', words: '', creditCents: 10000, takenBy: 'crm' }, ...over });
   const done = async (members: unknown[]) => {
     const f = await form(path => path === '/v1/enroll/household' ? ok({ persisted: true, firstPaymentOn: TODAY, billingReady: true, autoBilling: false, creditCents: 0, members }) : undefined);
     await f.type('s0.planId', 'p6');
@@ -217,10 +217,14 @@ test('two children are paid in one sale for exactly what they owe together', asy
   assert.equal(both.html().split('data-enl-act="register"').length, 2, 'one button, not one for each child');
   assert.match(text(both.html()), /Take \$218\.00 for Ana and &lt;i&gt;Ben at the register/);
   await both.click('register');
-  assert.deepEqual(both.register, [['m1', 'waunakee', { cat: 'tuition', amount: '218.00', desc: 'First payments: Ana $109.00, <i>Ben $109.00. Same-day intro credit -$200.00.' }]]);
+  assert.deepEqual(both.register, [['m1', 'waunakee', { cat: 'tuition', amount: '218.00', desc: 'First payments: Ana $109.00, <i>Ben $109.00. Same-day intro credit -$200.00.',
+    parts: [{ membershipId: 'ms-m1', cents: 10900, desc: 'Ana Sample. LVLUP Monthly $209.00. Same-day intro credit -$100.00.' }, { membershipId: 'ms-m2', cents: 10900, desc: '<i>Ben Sample. LVLUP Monthly $209.00. Same-day intro credit -$100.00.' }] }]]);
   // A brother who did not get the credit still owes his price today.
   const mixed = await done([kid('m1', 'Ana Sample'), kid('m2', 'Ben Sample', { dueCents: 20900, introCredit: { code: 'said_no', words: 'No intro credit: the intro class was not today.', creditCents: 0, takenBy: 'crm' } })]);
   assert.match(text(mixed.html()), /Take \$318\.00 for Ana and Ben at the register/);
+  await mixed.click('register');
+  assert.deepEqual((mixed.register[0] as any[])[2].parts.map((part: any) => [part.membershipId, part.cents, part.desc]), [
+    ['ms-m1', 10900, 'Ana Sample. LVLUP Monthly $209.00. Same-day intro credit -$100.00.'], ['ms-m2', 20900, 'Ben Sample. LVLUP Monthly $209.00.']]);
   // Nothing to take for one of them: the other is one sale.
   const one = await done([kid('m1', 'Ana Sample', { amountCents: 5900, dueCents: 0, carryCents: 4100 }), kid('m2', 'Ben Sample')]);
   assert.match(text(one.html()), /Take \$109\.00 at the register/);
