@@ -35,7 +35,9 @@ const NEAR = `case s.billing_cadence when 'weekly' then ${matchDays('weekly')} w
  * both systems is one payment, so a bill paid at the desk counts only GymDesk's own card and
  * bank payments. GymDesk does not know about credits given here, so it takes the whole price
  * of a bill a credit covered. A bill staff moved is compared with the day it was moved from too, and
- * one of a student who changed schools with what GymDesk took at the school before. $1: schools.
+ * one of a student who changed schools with what GymDesk took at the school before. A student who was
+ * canceled and enrolled again has a new plan GymDesk does not know, so what it took for the old plan is
+ * found by the student. $1: schools.
  *
  * seen_on is the first day the row is worth showing, and last_on the day it starts to age.
  */
@@ -48,9 +50,13 @@ export const PAID_TWICE_SQL = `
     from recurring_billing_items i
     join imported_billing_schedules s on s.id = i.schedule_id and s.gymdesk_member_id <> ''
     left join memberships ms on ms.id = i.membership_id
+    left join lateral (select array_agg(mm.member_id) as ids from membership_members mm where mm.membership_id = i.membership_id) kids on true
     join lateral (
       select i.location_id as school
       union select t.from_location_id from membership_transfers t where t.membership_id = i.membership_id and t.applied_at is not null
+      -- Canceled at one school and enrolled again at another one of the same brand.
+      union select o.location_id from membership_members a join membership_members b on b.member_id = a.member_id join memberships o on o.id = b.membership_id
+             where a.membership_id = i.membership_id and o.id <> i.membership_id and o.status::text = 'cancelled' and (o.location_id like 'goninja%') = (i.location_id like 'goninja%')
     ) at on true
     -- The days staff moved this bill from.
     left join lateral (
@@ -61,9 +67,9 @@ export const PAID_TWICE_SQL = `
       select ip.gymdesk_ref, ${importedCentsSql('ip')} as cents, coalesce(ip.scheduled_on, ip.paid_on) as on_day
         from imported_payments ip
        where ip.location_id = at.school and ${importedCoversSql('ip')}
-         and case when at.school = i.location_id then ip.gymdesk_member_id = s.gymdesk_member_id
-                  else ip.member_id in (select mm.member_id from membership_members mm where mm.membership_id = i.membership_id)
-                   -- That school still bills a plan for this number, so it is for that one.
+         and case when at.school = i.location_id and ip.gymdesk_member_id = s.gymdesk_member_id then true
+                  else ip.member_id = any(kids.ids)
+                   -- Somebody is still billed for this number there, so it is for that plan.
                    and not exists (select 1 from imported_billing_schedules o where o.location_id = ip.location_id and o.gymdesk_member_id = ip.gymdesk_member_id and o.schedule_status = 'active') end
          and ip.paid_on between least(i.bill_date, moved.first_day) - 45 and i.bill_date + 45
          and (abs(coalesce(ip.scheduled_on, ip.paid_on) - i.bill_date) <= ${NEAR}

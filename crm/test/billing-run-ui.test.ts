@@ -88,7 +88,7 @@ test('front desk logins do not get the page, and a manager sees it without butto
   await page.settle();
   page.click('br-fold', { 'data-id': 'settings' });
   assert.match(page.text(), /Devon Sample/);
-  assert.match(page.text(), /Only an owner can charge or close these/);
+  assert.match(page.text(), /Only an owner of every school can charge or close these/);
   assert.doesNotMatch(page.html(), /data-act="br-(ask|off|save-main|save-school|go)"/);
 });
 
@@ -797,6 +797,52 @@ test('a run that stopped early says so at the top and in the result box, with wh
   const none = desk('#billing-run', all());
   await none.settle();
   assert.doesNotMatch(none.text(), /stopped early/);
+});
+
+test('a run that was stopped by turning billing off does not say the next run takes the rest', async () => {
+  const why = 'A school was turned off during this run, so the rest of its bills were not charged.';
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
+  const off = { locationId: 'waunakee', text: why, turnedOff: true, notReached: 5 };
+  const say = async (stops: unknown[], leftoverCount: number) => {
+    const page = desk('#billing-run', all({
+      [B + 'config']: config({ chargingOn: true, schools: config().schools.slice(0, 1) }), [B + 'preview']: preview({ on: today, totals: { ...preview().totals, readyCount: 2, readyCents: 20600 } }),
+      [B + 'runs']: { runs: [], stopped: [{ ...off, runDate: '2027-01-01', triggeredBy: 'manual' }, { ...off, notReached: 1, runDate: '2027-01-01', triggeredBy: 'manual' }] },
+      ['POST ' + B + 'run']: { mode: 'live', chargedCount: 1, chargedCents: 10300, declinedCount: 0, unconfirmedCount: 0, errorCount: 0, leftoverCount, errorSummary: 'school_turned_off:waunakee', lines: [], stops },
+    }));
+    await page.settle();
+    assert.match(page.text(), /5 payments were not reached\. They are not charged until billing is turned on again\..*1 payment was not reached\. It is not charged until billing is turned on again\./);
+    page.click('br-ask', { 'data-kind': 'run' });
+    page.click('br-go');
+    await page.settle();
+    return page.text();
+  };
+  const all5 = await say([off], 5);
+  assert.match(all5, /\$103\.00 · 5 not reached\. The run stopped early\. A school was turned off [^.]*\. The ones not reached are not charged until billing is turned on again\./);
+  assert.doesNotMatch(all5, /next run, under|left for the next run/);
+  assert.match(await say([off, { locationId: 'verona', text: 'The run ran out of time.', turnedOff: false, notReached: 2 }], 7),
+    /Where billing was turned off, the ones not reached are not charged until billing is turned on again\. The others wait for the next run, under Who would be charged\./);
+});
+
+test('a move or an answer that is refused loads the list again behind the box', async () => {
+  const bill = { ...line(), action: 'decide', reason: 'no_default_method', reasonText: 'More than one saved payment method.', gymdeskPaid: [], canMove: true, chargeNow: null };
+  const shows = { status: 'pending', cents: 10000, on: NEXT, rows: [{ ref: 'g1', status: 'pending', cents: 10000, on: NEXT }] };
+  let waiting: any = bill;
+  let reply: any = refused('gymdesk_pending', 'GymDesk shows a payment of $100.00 for Jan 5 as pending. Say first who collects this month. Nothing was moved.');
+  const page = desk('#billing-run', all({ [B + 'attention']: () => ({ status: 200, body: { chargingOn: true, items: [], waiting: [waiting] } }), ['POST ' + B + 'schedules/s1/decide']: () => reply }));
+  await page.settle();
+  waiting = { ...bill, reason: 'gymdesk_pending', reasonText: 'GymDesk shows a payment of $100.00 for Jan 5 as pending.', gymdeskShows: shows, openPayments: shows.rows.map(row => ({ ...row, source: 'gymdesk' })), canMove: false };
+  page.click('br-ask', { 'data-kind': 'move_to', 'data-id': 's1', 'data-due': NEXT, 'data-tried': '' });
+  page.click('br-go');
+  await page.settle();
+  assert.match(page.text(), /Say first who collects this month\. Nothing was moved\./, 'the box still says why');
+  assert.equal(page.count(B + 'attention'), 2);
+  assert.match(page.html(), /data-kind="gymdesk_paid"/);
+  assert.doesNotMatch(page.html(), /data-act="br-ask"[^>]*data-kind="move_to"/);
+  // One that is only filled in wrong changes nothing on the page.
+  reply = refused('note_required', 'Add a short note about why.', 400);
+  page.click('br-go');
+  await page.settle();
+  assert.equal(page.count(B + 'attention'), 2);
 });
 
 test('checking saved cards goes batch by batch, can stop and go on, and lists who to call', async () => {

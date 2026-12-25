@@ -92,6 +92,8 @@
     return '<div class="note" role="note"><strong>Automatic billing is on for ' + esc(on.join(', ')) + '.</strong> Next run: ' + esc(clock(view.nextRun.at)) + '.</div>';
   }
 
+  var NOT_UNTIL_ON = ' not charged until billing is turned on again.';
+
   /** A run that stopped before the end. The bills it did not get to are due like before, and not under Needs attention. Shown until another run at that school gets past it. */
   function stopsHtml(ctx) {
     var esc = ctx.esc;
@@ -100,7 +102,8 @@
     if (cell.state === 'error') return '<p class="note" role="alert">It could not be checked whether the last run stopped early. <button type="button" class="textbtn" data-act="br-again" data-name="stops">Try again</button></p>';
     return (cell.body.stopped || []).map(function (stop) {
       return '<div class="note" role="alert"><strong>The ' + (stop.triggeredBy === 'cron' ? 'morning run' : 'run') + ' on ' + esc(day(stop.runDate)) + ' stopped early' + (stop.locationId ? ' at ' + esc(schoolName(ctx, stop.locationId)) : '') + '.</strong> ' + esc(stop.text) +
-        (stop.notReached ? ' ' + count(stop.notReached, 'payment was', 'payments were') + ' not reached. ' + (stop.notReached === 1 ? 'It waits' : 'They wait') + ' for the next run, under Who would be charged.' : '') + '</div>';
+        (stop.notReached ? ' ' + count(stop.notReached, 'payment was', 'payments were') + ' not reached. ' + (stop.turnedOff ? (stop.notReached === 1 ? 'It is' : 'They are') + NOT_UNTIL_ON
+          : (stop.notReached === 1 ? 'It waits' : 'They wait') + ' for the next run, under Who would be charged.') : '') + '</div>';
     }).join('');
   }
 
@@ -328,7 +331,7 @@
       .concat(cell.body.waiting.filter(function (row) { return row.reason !== 'pays_in_person' && !inPick(row); }).map(untried));
     bills = picks.map(function (pick) { return pickHtml(ctx, view, pick); })
       .concat((cell.body.canceledButListed || []).map(function (row) { return canceledHtml(ctx, view, row); }), bills);
-    return head + (view.canAct || !bills.length ? '' : '<p class="meta">Only an owner can charge or close these.</p>') +
+    return head + (view.canAct || !bills.length ? '' : '<p class="meta">Only an owner of every school can charge or close these.</p>') +
       (bills.length ? bills.join('') : twice.length ? '' : '<p class="quiet">Nothing is waiting for you.</p>') + twice.map(function (row) { return twiceHtml(ctx, row); }).join('') +
       (atDesk.length ? fold(ctx, 'at-desk', 'Collect at the desk (' + atDesk.length + ')', function () {
         return atDesk.map(untried).join('');
@@ -430,13 +433,18 @@
     return [
       count(run.chargedCount, 'payment') + ' charged, ' + ctx.money(run.chargedCents),
       run.declinedCount ? run.declinedCount + ' declined' : '', run.unconfirmedCount ? run.unconfirmedCount + ' with no clear answer' : '',
-      run.errorCount ? run.errorCount + ' not sent' : '', run.leftoverCount ? run.leftoverCount + ' left for the next run' : '',
+      run.errorCount ? run.errorCount + ' not sent' : '', run.leftoverCount ? run.leftoverCount + (/turned_off/.test(run.errorSummary || '') ? ' not reached' : ' left for the next run') : '',
     ].filter(Boolean).join(' · ');
   }
 
   /** What the box says after a run: what happened, why it stopped, and where each bill is now. */
   function runDone(ctx, run) {
     var stops = run.stops || [];
+    var off = stops.filter(function (stop) { return stop.turnedOff; });
+    var left = !stops.length ? 'The ones left wait for the next run.'
+      : !off.length ? 'The ones not reached wait for the next run, under Who would be charged.'
+      : off.length === stops.length ? 'The ones not reached are' + NOT_UNTIL_ON
+      : 'Where billing was turned off, the ones not reached are' + NOT_UNTIL_ON + ' The others wait for the next run, under Who would be charged.';
     // One that could not be saved is not on any list. It is due like before.
     var unsaved = (run.lines || []).filter(function (line) { return line.status === 'error' && line.reason === 'not_saved'; }).length;
     var failed = run.declinedCount + run.errorCount - unsaved;
@@ -445,7 +453,7 @@
       stops.length ? 'The run stopped early. ' + stops.map(function (stop) { return stop.text; }).filter(function (text, at, all) { return all.indexOf(text) === at; }).join(' ') : '',
       failed ? (run.declinedCount === failed ? 'The declined ones are' : 'The ones that did not go through are') + ' under Needs attention.' : '',
       run.unconfirmedCount ? 'The ones with no clear answer are under Needs attention. They may have gone through. Look them up in Authorize.net first.' : '',
-      run.leftoverCount ? (stops.length ? 'The ones not reached wait for the next run, under Who would be charged.' : 'The ones left wait for the next run.') : '',
+      run.leftoverCount ? left : '',
       unsaved ? 'What could not be saved is looked at again by the next run.' : '',
     ].filter(Boolean).join(' ');
   }
@@ -785,7 +793,11 @@
     send(ctx, base + (bill.tried ? '/resolve' : '/decide'), 'POST', body, function (res, mine) {
       if (res.ok) finish(ctx, res.body && res.body.status === 'moved' ? 'Moved to ' + day(res.body.nextBillOn) + '.' + (res.body.thenOn ? ' The bill after that is ' + day(res.body.thenOn) + '.' : '') : res.body && res.body.status === 'picked' ? res.body.planName + ' is billed from now on. Nothing was charged.' : 'Saved.');
       else if (noAnswer(res)) lost(mine);
-      else mine.message = messageOf(res, 'That was not saved.');
+      else {
+        mine.message = messageOf(res, 'That was not saved.');
+        // The bill is not what the page showed, so the list behind the box is old.
+        if (res.status === 409) reload();
+      }
     });
   }
 

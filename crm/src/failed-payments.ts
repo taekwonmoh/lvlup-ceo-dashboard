@@ -116,7 +116,8 @@ export async function listFailedPayments(pool: SqlPool, env: RecurringBillingEnv
   const listed = new Set([...payments, ...unclear].map(row => row.familyId));
   const expired = (await expiredCards(pool, locationIds, today)).filter(row => !listed.has(row.familyId));
   // Tried, and the bank or the card said no, or the bank took the money back. Anything else on the list was never tried, or says nothing about the family's card.
-  const refused = new Set(items.filter(item => (item.status === 'declined' && item.reason !== 'payment_disputed') || (item.status === 'error' && item.firstFailedOn)).map(item => item.id));
+  // While GymDesk may have this month, or may still collect it, somebody looks there before anybody calls.
+  const refused = new Set(items.filter(item => !item.gymdeskShows && !item.gymdeskPaid.length).filter(item => (item.status === 'declined' && item.reason !== 'payment_disputed') || (item.status === 'error' && item.firstFailedOn)).map(item => item.id));
   const declined = new Set(payments.filter(row => row.kind === 'old' || refused.has(row.id)).map(row => row.familyId || row.id));
   return {
     payments, expired, chargingOn, unclearCount: unclear.length, charged: false,

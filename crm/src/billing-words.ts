@@ -34,7 +34,7 @@ export const REASON_TEXT: Record<PlanReason | SchoolBlock, string> = {
   partial_payment: 'The family paid part of what is due.',
   payment_month_unclear: 'The family made a payment that could be for this month or the one before.',
   paid_ahead: 'The family may have paid ahead.',
-  gymdesk_unclear: 'GymDesk took a payment around this date for a different amount. Check whether it was for this bill.',
+  gymdesk_unclear: 'GymDesk took a payment around this date. Check whether it was for this bill.',
   gymdesk_pending: 'GymDesk may still collect this, or already has. Look it up in GymDesk before you charge it here.',
   gymdesk_let_go: 'What GymDesk shows for this bill changed, and it does not hold the bill any more. Look in GymDesk for a new try before you charge it here.',
   gymdesk_gave_up: 'This bill was closed as collected by GymDesk. GymDesk does not show that payment as paid any more, so the month is open again. Look in GymDesk for a new try before you charge it here.',
@@ -88,12 +88,17 @@ const STILL_COMING = new Set(['pending', 'processing', 'held', 'on hold']);
 /** What GymDesk did take that may be for this bill, each with its amount and day. */
 function paidText(line: PlanLine): string {
   const told = (rows: GymdeskPaid[], why: string) => (!rows.length ? ''
-    : `GymDesk took ${rows.map(({ cents, on }) => `${dollars(cents)} for ${prettyDay(on)}`).join(' and ')}, ${why}. Check whether ${rows.length > 1 ? 'they were' : 'it was'} for this bill.`);
+    : `GymDesk took ${rows.map(({ cents, on }) => `${dollars(cents)} for ${prettyDay(on)}`).join(' and ')}${why}. Check whether ${rows.length > 1 ? 'they were' : 'it was'} for this bill.`);
   const rows = line.gymdeskPaid;
+  const here = rows.filter(row => !row.otherSchool && !row.oldDay);
+  // With or without the credit, and with what the desk has of it already.
+  const price = line.tuitionCents + line.creditCents;
+  const same = (cents: number) => [line.tuitionCents, price, price + (line.kind === 'due' ? line.deskPaidCents : 0)].includes(cents);
   return [
-    told(rows.filter(row => row.otherSchool), 'at the school this student was at before'),
-    told(rows.filter(row => !row.otherSchool && row.oldDay), 'around the day this bill was moved from'),
-    told(rows.filter(row => !row.otherSchool && !row.oldDay), 'a different amount than this bill'),
+    told(rows.filter(row => row.otherSchool), ', at the school this student was at before'),
+    told(rows.filter(row => !row.otherSchool && row.oldDay), ', around the day this bill was moved from'),
+    told(here.filter(row => same(row.cents)), ' for this family'),
+    told(here.filter(row => !same(row.cents)), ', a different amount than this bill'),
   ].filter(Boolean).join(' ');
 }
 
@@ -127,7 +132,7 @@ const RUN_TEXT: Record<string, string> = {
   too_many_declines: 'Many payments in a row were declined at this school, so the run stopped there. Check the school\'s Authorize.net account before you charge anyone else.',
   records_not_found: 'Authorize.net could not use the saved payment methods for this school, so the run stopped there. This is about the account or the cards brought over from GymDesk, not the families. Check the account and check the saved cards.',
   gateway_not_answering: 'Authorize.net stopped answering for this school, so the run stopped there.',
-  out_of_time: 'The run ran out of time. The rest wait for the next run.',
+  out_of_time: 'The run ran out of time.',
   turned_off: 'Automatic billing was turned off during this run, so the rest were not charged.',
   school_turned_off: 'A school was turned off during this run, so the rest of its bills were not charged.',
   credit_changed: 'A credit was added, used, or canceled while the run was working on this bill. The next run looks at it again.',
@@ -136,6 +141,8 @@ const RUN_TEXT: Record<string, string> = {
   plan_failed: 'One family could not be read, so its bills wait for the next run.',
   not_finished: 'It ended before it was done, and nothing says why. Look at Past runs, and look here for charges with no clear answer.',
 };
+/** Billing was turned off during the run, so the next run does not take what it left either. */
+export const TURNED_OFF = new Set(['turned_off', 'school_turned_off']);
 export const runText = (code: string | null): string | null => (code ? RUN_TEXT[code] || reasonText(code) : null);
 
 /** What a run writes down when it leaves bills it was going to charge. */

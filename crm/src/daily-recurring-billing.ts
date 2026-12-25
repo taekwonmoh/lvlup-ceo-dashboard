@@ -27,7 +27,7 @@ import { chargeUnconfirmed } from './billing-collect.ts';
 import { reopenGivenUp } from './billing-items.ts';
 import { liveGatesOpen } from './billing-next-run.ts';
 import { lockHolds, markHoldMove, moveWithHold, setBillDate } from './billing-schedule.ts';
-import { reasonText, runText, STOPS_A_RUN } from './billing-words.ts';
+import { reasonText, runText, STOPS_A_RUN, TURNED_OFF } from './billing-words.ts';
 import { closeRescueForBill, maybeSendRescueOutreach, openRescueFromDecline, type CardRescueEnv } from './card-rescue.ts';
 import { findCardPayload } from './card-guard.ts';
 import { attemptCharge, type ChargeEnv } from './charge-gate.ts';
@@ -833,8 +833,8 @@ export async function runDailyRecurringBilling(pool: SqlPool, env: RecurringBill
   return { id: runId, runDate: on, mode, triggeredBy: input.triggeredBy, ...totals, lines, config };
 }
 
-/** A run that left bills it was going to charge: where, why, and how many. No school: it is not known which bills it left. */
-export type RunStop = { locationId: string | null; text: string; notReached: number };
+/** A run that left bills it was going to charge: where, why, and how many. No school: it is not known which bills it left. `turnedOff`: nothing charges them until billing is turned on again. */
+export type RunStop = { locationId: string | null; text: string; turnedOff: boolean; notReached: number };
 
 function stopsOf(errorSummary: string | null, lines: RunLine[], sees: (locationId: string) => boolean = () => true): RunStop[] {
   const stops = [...new Set((errorSummary || '').split('; '))].map(note => note.split(':')).filter(([code]) => STOPS_A_RUN.has(code))
@@ -846,7 +846,7 @@ function stopsOf(errorSummary: string | null, lines: RunLine[], sees: (locationI
     const rest = left.filter(line => (locationId ? line.locationId === locationId : !named.has(line.locationId)));
     // One that ended for every school is told for each school it left bills at, so another school's run does not answer it.
     const schools = locationId || !rest.length ? [locationId] : [...new Set(rest.map(line => line.locationId))];
-    return schools.map(school => ({ locationId: school, text: runText(code)!, notReached: rest.filter(line => !school || line.locationId === school).length }));
+    return schools.map(school => ({ locationId: school, text: runText(code)!, turnedOff: TURNED_OFF.has(code), notReached: rest.filter(line => !school || line.locationId === school).length }));
   });
 }
 
@@ -965,7 +965,7 @@ async function triggerRun(pool: SqlPool, actor: Actor, body: Record<string, unkn
   if (locationId && !isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Unknown school.');
   if (locationId && !canSeeLocation(actor, locationId)) throw new CrmError(404, 'not_found', 'Not found.');
   if (live) {
-    if (actor.role !== 'admin') throw new CrmError(403, 'forbidden', 'Only an owner can run billing.');
+    if (actor.role !== 'admin') throw new CrmError(403, 'forbidden', 'Only an owner of every school can run billing.');
     if (!locationId) throw new CrmError(400, 'bad_location', 'Pick one school.');
     if (optionalInt(body.expectedCount) == null || optionalInt(body.expectedCents) == null) {
       throw new CrmError(400, 'confirm_required', 'Look at the list and confirm the total before charging.');

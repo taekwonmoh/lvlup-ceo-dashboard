@@ -106,7 +106,7 @@ async function preview(pool: SqlPool, env: RecurringBillingEnv, actor: Actor, se
 }
 
 function assertOwner(actor: Actor): void {
-  if (actor.role !== 'admin') throw new CrmError(403, 'forbidden', 'Only an owner can change billing.');
+  if (actor.role !== 'admin') throw new CrmError(403, 'forbidden', 'Only an owner of every school can change billing.');
 }
 
 async function audit(db: Sql, actor: Actor, action: string, entity: { type: string; id: string | null; locationId: string }, detail: Record<string, unknown>) {

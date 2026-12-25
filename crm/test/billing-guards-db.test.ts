@@ -7,6 +7,8 @@ import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { handleBillingActions } from '../src/billing-actions.ts';
 import { handleDailyRecurringBilling } from '../src/daily-recurring-billing.ts';
+import { movedBills, planBillingRun } from '../src/billing-plan.ts';
+import { endMembership, ensureBillingSchedule } from '../src/billing-schedule.ts';
 import { listFailedPayments } from '../src/failed-payments.ts';
 import { ENV, makeWorld, type Kid, type World } from './billing-world.ts';
 
@@ -652,6 +654,169 @@ for (const status of ['pending', 'paid']) {
     assert.equal((await attention()).paidTwice.length, 0);
   });
 }
+
+/** The desk cancels a student and enrolls the same one again with a new plan, made here. GymDesk only knows the old one. */
+const again = async (over: { kid?: Kid; cents?: number; firstBillOn?: string; location?: string } = {}) => {
+  const old = over.kid || await w.kid();
+  const [location, cents, first] = [over.location || 'waunakee', over.cents ?? 11900, over.firstBillOn || '2027-01-01'];
+  await endMembership(w.pool as any, { membershipId: old.membership, endsOn: '2026-12-25', today: '2026-12-25' });
+  const membership = (await w.one(
+    `insert into memberships (family_id, location_id, plan_id, status, biller, started_on, anchor_on, next_bill_on, autopay_method) values ($1, $2, $3, 'active', 'lvlup', '2026-12-26', $4::date, $4::date, 'card') returning id::text as id`,
+    [old.family, location, await w.plan(location, 'Leadership', cents), first])).id as string;
+  await w.pool.query('insert into membership_members (membership_id, member_id) values ($1, $2)', [membership, old.member]);
+  const schedule = (await ensureBillingSchedule(w.pool as any, { membershipId: membership, amountCents: cents, cadence: 'monthly', firstBillOn: first }))!;
+  return { old, now: { ...old, membership, schedule } as Kid };
+};
+
+for (const status of ['pending', 'overdue', 'paid']) {
+  test(`a student canceled and enrolled again waits while GymDesk's payment for the old plan is ${status}`, async () => {
+    const { old, now } = await again();
+    await w.gymdeskPaid(old, '2027-01-01', 10000, { status });
+    await w.run();
+    assert.equal(w.charges.length, 0);
+    const listed = await shownFor(now);
+    assert.match(listed.reasonText, status === 'paid' ? /GymDesk took \$100\.00 for Jan 1, a different amount/ : new RegExp(`\\$100\\.00 for Jan 1 as ${status}`));
+    await refuses(charge(now), 'gymdesk_pending', /\$100\.00 for Jan 1/);
+    assert.equal((await charge(now, { gymdeskSeen: await seen(now) })).status, 'charged');
+    await w.pool.query(`update imported_payments set status = 'paid' where gymdesk_member_id = $1`, [old.gymdesk]);
+    assert.deepEqual((await attention()).paidTwice.map((one: any) => [one.scheduleId, one.dueOn, one.gymdeskCents]), [[now.schedule, '2027-01-01', 10000]]);
+    await w.through('2027-01-02', '2027-02-01');
+    assert.deepEqual(chargesFor(now), ['2027-01-01']);
+    assert.match((await shownFor(now)).reasonText, /GymDesk also took a payment for a month that was already paid here/);
+  });
+}
+
+test('a student canceled and enrolled again: a payment loaded after the charge is on the paid twice list, and another month holds nothing', async () => {
+  const [late, months, moved] = [await again(), await again(), await again({ location: 'eastmad' })];
+  await w.card(moved.now.family, 'eastmad', '83100009');
+  await w.gymdeskPaid(months.old, '2026-12-15', 10000, { status: 'overdue' });
+  await w.gymdeskPaid(months.old, '2026-12-01', 10000);
+  await w.run();
+  assert.deepEqual(w.charges.map(row => row.profile).sort(), [late.now.profile, months.now.profile, '83100009'].sort());
+  assert.deepEqual((await attention()).paidTwice, []);
+  for (const { old } of [late, moved]) await w.gymdeskPaid(old, '2027-01-02', 10000);
+  assert.deepEqual((await attention()).paidTwice.map((one: any) => one.scheduleId).sort(), [late.now.schedule, moved.now.schedule].sort());
+});
+
+test('a student canceled at one school and enrolled again at another waits for the open payment at the old one', async () => {
+  const { old, now } = await again({ location: 'eastmad' });
+  await w.card(now.family, 'eastmad', '83100008');
+  await w.gymdeskPaid(old, '2027-01-01', 10000, { status: 'pending' });
+  await w.run();
+  assert.equal(w.charges.length, 0);
+  assert.match((await shownFor(now)).reasonText, /as pending/);
+});
+
+test('one open GymDesk payment for the family holds the child who was enrolled again too, and a sibling\'s own payment does not', async () => {
+  const one = await w.kid({ cents: 17900 });
+  const { now } = await again({ kid: await w.kid({ family: one.family, card: false, cents: 9000 }), cents: 11900 });
+  const other = await w.kid();
+  const { now: free } = await again({ kid: await w.kid({ family: other.family, card: false, cents: 9000 }), cents: 11900 });
+  await w.gymdeskPaid(one, '2027-01-01', 26900, { status: 'pending' });
+  await w.gymdeskPaid(other, '2027-01-01', 10000, { status: 'pending' });
+  await w.run();
+  for (const kid of [one, now, other]) assert.match((await shownFor(kid)).reasonText, /as pending/);
+  assert.equal(await shownFor(free), undefined);
+  assert.deepEqual(w.charges.map(row => [row.profile, row.cents]), [[other.profile, 11900]]);
+});
+
+const freeze = (kid: Kid, startOn: string, endOn: string, billingMode: string) => w.call(w.login(), 'POST', `/v1/memberships/${kid.membership}/freeze`, { startOn, endOn, reason: 'medical', billingMode });
+
+for (const status of ['pending', 'paid']) {
+  test(`a hold that moves a bill by days: GymDesk's ${status} payment around the old day holds it on the new day`, async () => {
+    const [kid, free] = [await w.kid(), await w.kid()];
+    for (const one of [kid, free]) assert.equal((await freeze(one, '2026-12-31', '2027-01-15', 'shift')).status, 201);
+    assert.equal(await w.nextBill(kid), '2027-01-17');
+    await w.gymdeskPaid(kid, '2027-01-01', 10000, { status });
+    await w.through('2027-01-01', '2027-01-17');
+    assert.deepEqual(w.charges.map(row => [row.profile, row.at]), [[free.profile, '2027-01-17']]);
+    const listed = await shownFor(kid);
+    assert.equal(listed.canMove, false);
+    assert.match(listed.reasonText, status === 'paid' ? /while this student was on hold.*GymDesk took \$100\.00 for Jan 1, around the day this bill was moved from/ : /\$100\.00 for Jan 1 as pending/);
+    await refuses(charge(kid), 'gymdesk_pending', /\$100\.00 for Jan 1/);
+    // Answered once, and February is charged by itself.
+    await decide(kid, { action: 'paid', payment: `gymdesk:${listed.openPayments[0].ref}`, note: 'GymDesk collected it', dueOn: '2027-01-17' });
+    await w.pool.query(`update imported_payments set status = 'paid' where gymdesk_member_id = $1`, [kid.gymdesk]);
+    await w.through('2027-01-18', '2027-02-17');
+    assert.deepEqual(chargesFor(kid), ['2027-02-17']);
+    assert.deepEqual((await attention()).paidTwice, []);
+  });
+}
+
+test('the old days of a bill are kept when staff and holds move it in turn, and a hold the run itself works out counts', async () => {
+  const kid = await w.kid();
+  await decide(kid, { action: 'move_to', on: '2027-01-05', dueOn: '2027-01-01' });
+  assert.equal((await freeze(kid, '2027-01-04', '2027-01-20', 'shift')).status, 201);
+  assert.equal(await w.nextBill(kid), '2027-01-22');
+  const daysOf = async (one: Kid, day: string) => [...(await movedBills(w.pool as any, [one.schedule])).get(`${one.schedule}:${day}`) || []].sort();
+  assert.deepEqual(await daysOf(kid, '2027-01-22'), ['2027-01-01', '2027-01-05']);
+  // The hold was a day of its own, so it stays however far staff move the bill after that.
+  await decide(kid, { action: 'move_to', on: '2027-02-10', dueOn: '2027-01-22' });
+  assert.deepEqual(await daysOf(kid, '2027-02-10'), ['2027-01-01', '2027-01-05', '2027-01-22']);
+  const ahead = await w.kid();
+  await freeze(ahead, '2026-12-31', '2027-01-15', 'shift');
+  await w.pool.query(`update holds set skipped_from = null, moved_to = null where membership_id = $1`, [ahead.membership]);
+  await w.pool.query(`update imported_billing_schedules set crm_next_bill_on = '2027-01-01' where id = $1`, [ahead.schedule]);
+  await w.gymdeskPaid(ahead, '2027-01-01', 10000, { status: 'pending' });
+  const plan = await planBillingRun(w.pool as any, { on: '2027-01-17', locationIds: ['waunakee'], scheduleIds: [ahead.schedule] });
+  assert.deepEqual(plan.lines.map(line => [line.dueOn, line.action, line.reason]), [['2027-01-01', 'skip', 'on_hold'], ['2027-01-17', 'decide', 'gymdesk_pending']]);
+});
+
+test('a hold that keeps the billing day skips that month, so its GymDesk payment does not hold the next one', async () => {
+  const kid = await w.kid();
+  assert.equal((await freeze(kid, '2026-12-31', '2027-01-15', 'keep_day_prorate')).status, 201);
+  const next = await w.nextBill(kid);
+  assert.ok(next >= '2027-01-31', next);
+  await w.gymdeskPaid(kid, '2027-01-01', 10000, { status: 'pending' });
+  await w.through('2027-01-01', next);
+  assert.deepEqual(chargesFor(kid), [next]);
+});
+
+test('a GymDesk payment of the same amount is not called a different amount', async () => {
+  const kid = await w.kid();
+  const parent = await w.kid({ family: kid.family, card: false, schedule: false });
+  await w.pool.query(`update memberships set status = 'cancelled' where id = $1`, [parent.membership]);
+  await w.gymdeskPaid(parent, '2027-01-01', 10000);
+  await w.run();
+  assert.equal(w.charges.length, 0);
+  assert.equal((await shownFor(kid)).reasonText, 'GymDesk took $100.00 for Jan 1 for this family. Check whether it was for this bill.');
+  await w.gymdeskPaid(parent, '2026-12-31', 7000);
+  assert.match((await shownFor(kid)).reasonText, /\$100\.00 for Jan 1 for this family\. .*\$70\.00 for Dec 31, a different amount than this bill\./);
+});
+
+test('Today does not tell the desk to call about a declined month GymDesk may still have', async () => {
+  const [open, paid, call1] = await manyKids(3, 'decline');
+  await w.run();
+  const counts = async () => { const list = await listFailedPayments(w.pool as any, ENV as any, ['waunakee'], w.deps().now!); return [list.families, list.declinedFamilies]; };
+  assert.deepEqual(await counts(), [3, 3]);
+  await w.gymdeskPaid(open, '2027-01-01', 10000, { status: 'pending' });
+  await w.gymdeskPaid(paid, '2027-01-01', 14000);
+  assert.deepEqual(await counts(), [3, 1], 'they still need a look');
+  await w.pool.query(`update imported_payments set status = 'canceled' where gymdesk_member_id = $1`, [open.gymdesk]);
+  assert.deepEqual(await counts(), [3, 2]);
+  assert.ok(call1);
+});
+
+test('an owner of one school is told whose answer it takes', async () => {
+  const kid = await w.kid();
+  const east = { ...owner, role: 'staff', email: 'east@example.test', locationIds: ['waunakee'] };
+  const words = /Only an owner of every school can/;
+  await refuses(call('POST', `/v1/admin/billing/schedules/${kid.schedule}/decide`, { action: 'waive', note: 'x' }, {}, east), 'forbidden', words);
+  await refuses(call('POST', '/v1/admin/billing/run', { dryRun: false, confirm: true, locationId: 'waunakee' }, {}, east), 'forbidden', words);
+});
+
+test('a stop says whether the next run takes the rest, and says it once', async () => {
+  await manyKids(2, null);
+  await w.run({}, { budgetMs: 0 });
+  const [late] = (await call('GET', '/v1/admin/billing/runs')).stopped;
+  assert.deepEqual([late.text, late.turnedOff, late.notReached], ['The run ran out of time.', false, 2]);
+  for (const note of ['turned_off', 'school_turned_off:waunakee']) {
+    await w.pool.query('update recurring_billing_runs set error_summary = $1', [note]);
+    const [off] = (await call('GET', '/v1/admin/billing/runs')).stopped;
+    assert.deepEqual([off.turnedOff, off.notReached], [true, 2], note);
+    assert.doesNotMatch(off.text, /next run/);
+  }
+});
 
 // ---------------------------------------------------------------------------
 // A run of declines, or a wrong account
