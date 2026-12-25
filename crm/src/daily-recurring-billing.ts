@@ -806,7 +806,7 @@ export async function runDailyRecurringBilling(pool: SqlPool, env: RecurringBill
   const live = (manualLive || (input.triggeredBy === 'cron' && on === today)) && liveGatesOpen(env, config);
   if (live) {
     await closeStaleClaims(pool, now);
-    await withTx(pool, client => reopenGivenUp(client, on));
+    await reopenGivenUp(pool, on);
   }
 
   const plan = await planBillingRun(pool, { on, locationIds, config, env });

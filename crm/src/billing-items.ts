@@ -288,8 +288,10 @@ const NOT_COLLECTED = `('declined', 'failed', 'overdue', 'canceled', 'cancelled'
  * A word the person already saw on that payment opens nothing. Answers how many are open again.
  */
 export async function reopenGivenUp(db: Sql, on: string): Promise<number> {
-  const rows = (await db.query(
-    `update recurring_billing_items i
+  // One statement, so the bill and its ledger row change together.
+  return (await db.query(
+    `with opened as (
+     update recurring_billing_items i
         set status = 'skipped', needs_staff = true, live_claim = false, retry_on = null, reason = 'gymdesk_gave_up', settled_with = k.parts,
             amount_cents = k.owed, fee_cents = 0, total_cents = k.owed, updated_at = now()
        from (select b.id, coalesce(jsonb_agg(y.x) filter (where not y.gone), '[]'::jsonb) as parts,
@@ -305,13 +307,11 @@ export async function reopenGivenUp(db: Sql, on: string): Promise<number> {
              -- A payment that only doubled one the bill already had is not missed.
              having bool_or(y.gone) and coalesce(sum((y.x->>'cents')::int) filter (where not y.gone), 0) < b.amount_cents) k
       where k.id = i.id and i.status = 'settled'
-      returning i.membership_id, i.bill_date::text as bill_date, i.amount_cents`,
+      returning i.membership_id, i.bill_date, i.amount_cents),
+     ledger as (
+     update billing_charge_ledger l set status = 'failed', needs_staff = true, retry_on = null, failure_reason = 'gymdesk_gave_up', amount_cents = o.amount_cents, fee_cents = 0, updated_at = now()
+       from opened o where l.membership_id = o.membership_id and l.period_on = o.bill_date and l.status = 'settled')
+     select membership_id from opened`,
     [on],
-  )).rows;
-  for (const row of rows) await db.query(
-    `update billing_charge_ledger set status = 'failed', needs_staff = true, retry_on = null, failure_reason = 'gymdesk_gave_up', amount_cents = $3, fee_cents = 0, updated_at = now()
-      where membership_id = $1 and period_on = $2::date and status = 'settled'`,
-    [row.membership_id, row.bill_date, row.amount_cents],
-  );
-  return rows.length;
+  )).rows.length;
 }
