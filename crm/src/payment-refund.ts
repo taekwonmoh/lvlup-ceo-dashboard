@@ -26,7 +26,7 @@ import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { loadPayer } from './family-payer.ts';
 import {
-  finishRefund, linesTotal, loadMoneyTaken, loadPaidPayment, saveMoneyBack, splitRefund,
+  finishRefund, linesTotal, loadMoneyTaken, loadPaidPayment, lockPayment, saveMoneyBack, splitRefund,
   type PaidPayment, type RefundDetail,
 } from './money-back.ts';
 import { applyPaymentFollowUp, type FollowUpDeps } from './payment-followup.ts';
@@ -37,11 +37,6 @@ import { receiptEmailsOn, type ReceiptStatus } from './sale-receipt.ts';
 export function isPaymentRefundPath(method: string, parts: string[]): boolean {
   return method === 'POST' && parts[0] === 'v1' && parts[1] === 'billing' && parts[2] === 'payments'
     && parts[4] === 'refund' && parts.length === 5;
-}
-
-/** Refunds, voids, and returns on one payment take turns. */
-export function lockPayment(client: Sql, paymentRef: string) {
-  return client.query(`select pg_advisory_xact_lock(hashtext($1))`, [`refund:${paymentRef}`]);
 }
 
 export type RefundAnswer = {
@@ -269,7 +264,7 @@ export async function handlePaymentRefund(input: {
       `update billing_gateway_claims set status = 'approved', gateway_trans_id = $2, updated_at = now() where idempotency_key = $1`,
       [claimKey, transactionId],
     );
-    await finishRefund(pool, claim, { transactionId, on });
+    await withTx(pool, client => finishRefund(client, claim, { transactionId, on }));
     recorded = true;
   } catch (err) {
     console.error(JSON.stringify({ event: 'refund_ledger_write_failed', claimKey, message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));

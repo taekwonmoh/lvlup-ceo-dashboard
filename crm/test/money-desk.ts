@@ -153,7 +153,8 @@ export async function closeDesk() {
 
 export async function clearMoney() {
   for (const table of ['manual_payments', 'billing_gateway_claims', 'imported_payments', 'payment_receipt_settings', 'billing_staff_tasks',
-    'billing_webhook_events', 'payment_return_checks', 'account_adjustments', 'audit_log']) await pool.query(`delete from ${table}`);
+    'billing_webhook_events', 'payment_return_checks', 'account_adjustments', 'audit_log',
+    'recurring_billing_items', 'imported_billing_schedules']) await pool.query(`delete from ${table}`);
   await pool.query(`update payment_controls set allow_card_refunds = false, check_returns = false, updated_by = null`);
   await pool.query(`update merchant_accounts set billing_paused = false`);
   Object.assign(gateway, { sent: [], answer: 'approve', reports: 'on', transactions: new Map(), batches: [], emails: [] });
@@ -187,4 +188,23 @@ export async function paidByCard(over: Partial<GatewayPayment> & { status?: stri
     status, amount: (total / 100).toFixed(2), login: `login-${String(row.merchantLocationId).replace('_', '-')}`, invoice: row.invoiceNumber || undefined,
   });
   return { ref: saved.paymentRef!, transactionId, total, claimKey: row.claimKey };
+}
+
+/** A tuition bill the daily run has claimed, due today. */
+export async function dailyBill(over: { status?: string; transactionId?: string | null } = {}) {
+  const plan = (await pool.query(
+    `insert into plans (location_id, name, program, amount_cents, interval) values ('waunakee', 'Standard', 'taekwondo', 10000, 'monthly') returning id`)).rows[0].id;
+  const membership = (await pool.query(
+    `insert into memberships (family_id, location_id, plan_id, status, started_on, anchor_on, next_bill_on, autopay_method)
+     values ($1, 'waunakee', $2, 'active', '2026-01-15', '2026-01-15', '2027-01-15', 'card') returning id`, [FAMILY, plan])).rows[0].id;
+  await pool.query('insert into membership_members (membership_id, member_id) values ($1, $2)', [membership, MEMBER]);
+  const schedule = (await pool.query(
+    `insert into imported_billing_schedules (location_id, gymdesk_member_id, membership_id, amount_cents, billing_cadence, schedule_status, gymdesk_next_bill_on)
+     values ('waunakee', gen_random_uuid()::text, $1, 10000, 'monthly', 'active', '2027-01-15') returning id`, [membership])).rows[0].id;
+  const run = (await pool.query(`insert into recurring_billing_runs (run_date, mode, triggered_by) values ('2027-01-15', 'live', 'cron') returning id`)).rows[0].id;
+  await pool.query(
+    `insert into recurring_billing_items (run_id, schedule_id, bill_date, location_id, membership_id, amount_cents, fee_cents, total_cents, status, live_claim, gateway_transaction_id, reason, updated_at)
+     values ($1, $2, '2027-01-15', 'waunakee', $3, 10000, 300, 10300, $4, true, $5, 'Could not reach Authorize.net.', now() - interval '10 minutes')`,
+    [run, schedule, membership, over.status ?? 'error', over.transactionId ?? null]);
+  return { schedule, key: `recurring:${schedule}:2027-01-15` };
 }

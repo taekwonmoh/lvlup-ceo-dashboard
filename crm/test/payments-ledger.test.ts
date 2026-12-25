@@ -330,7 +330,7 @@ test('a tuition charge the billing run made but did not save is swept in once, a
     [recurringClaimKey(schedule, TODAY), 10000, 300, MEMBER, FAMILY, membership, 'tuition'],
   );
   const listed = (await call(owner, 'GET', '/v1/billing/charges-to-check')).body.charges;
-  assert.deepEqual(listed.map((charge: any) => [charge.memberName, charge.amountCents, charge.canSettle]), [['Riley Sample', 10300, false]]);
+  assert.deepEqual(listed.map((charge: any) => [charge.memberName, charge.amountCents, charge.canSettle]), [['Riley Sample', 10300, true]]);
   await pool.query('delete from recurring_billing_items');
 });
 
@@ -360,7 +360,7 @@ test('a daily tuition charge with a dropped connection is listed for staff, and 
     assert.equal(rest.length, 0);
     assert.deepEqual(
       [row.kind, row.memberName, row.amountCents, row.reason, row.invoiceNumber, row.canSettle],
-      ['tuition', 'Riley Sample', result.items[0].totalCents, 'Authorize.net did not give an answer.', result.items[0].invoiceNumber, false],
+      ['tuition', 'Riley Sample', result.items[0].totalCents, 'Authorize.net did not give an answer.', result.items[0].invoiceNumber, true],
     );
     // The billing change saves this as its own status. A payment in the ledger is an answer.
     await pool.query(`alter table recurring_billing_items drop constraint recurring_billing_items_status_check`);

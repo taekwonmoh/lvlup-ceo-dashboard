@@ -226,30 +226,61 @@ export async function saveMoneyBack(client: Sql, back: MoneyBack): Promise<boole
   return true;
 }
 
-type RefundClaim = { idempotency_key: string; kind: 'refund' | 'void'; invoice_number: string; detail: RefundDetail };
+/** SQL: a refund or void that was sent and has no clear answer. */
+export const UNCLEAR_REFUND = `c.kind in ('refund', 'void') and c.detail ? 'refundOf' and (c.status = 'pending' or c.staff_reason = 'unconfirmed')`;
+
+export type RefundClaim = { idempotency_key: string; kind: 'refund' | 'void'; invoice_number: string; detail: RefundDetail };
 
 /**
- * Authorize.net approved this refund or void: mark the claim and save the ledger rows
- * together. Safe to repeat. False means the ledger already had it.
+ * Authorize.net approved this refund or void: mark the claim and save the ledger rows, in
+ * the caller's transaction. Safe to repeat. False means the ledger already had it.
  */
-export async function finishRefund(
-  pool: SqlPool, claim: RefundClaim, answer: { transactionId: string | null; on: string },
-): Promise<boolean> {
-  const paid = await loadPaidPayment(pool, { paymentRef: claim.detail.refundOf });
+export async function finishRefund(client: Sql, claim: RefundClaim, answer: { transactionId: string | null; on: string }): Promise<boolean> {
+  const paid = await loadPaidPayment(client, { paymentRef: claim.detail.refundOf });
   if (!paid) throw new Error('refunded payment is missing from the ledger');
-  return withTx(pool, async client => {
-    await client.query(
-      `update billing_gateway_claims
-          set status = 'approved', gateway_trans_id = $2, needs_staff = false, staff_reason = null, updated_at = now()
-        where idempotency_key = $1`,
-      [claim.idempotency_key, answer.transactionId],
-    );
-    return saveMoneyBack(client, {
-      claimKey: claim.idempotency_key, type: claim.kind, paid, lines: claim.detail.lines, on: answer.on,
-      transactionId: answer.transactionId, invoiceNumber: claim.invoice_number,
-      reason: claim.detail.reason, actorEmail: claim.detail.actorEmail,
-    });
+  await client.query(
+    `update billing_gateway_claims
+        set status = 'approved', gateway_trans_id = $2, needs_staff = false, staff_reason = null, updated_at = now()
+      where idempotency_key = $1`,
+    [claim.idempotency_key, answer.transactionId],
+  );
+  return saveMoneyBack(client, {
+    claimKey: claim.idempotency_key, type: claim.kind, paid, lines: claim.detail.lines, on: answer.on,
+    transactionId: answer.transactionId, invoiceNumber: claim.invoice_number,
+    reason: claim.detail.reason, actorEmail: claim.detail.actorEmail,
   });
+}
+
+/** Refunds, voids, and returns on one payment take turns. */
+export function lockPayment(client: Sql, paymentRef: string) {
+  return client.query(`select pg_advisory_xact_lock(hashtext($1))`, [`refund:${paymentRef}`]);
+}
+
+export type OutsideMoneyBack = {
+  claimKey: string;
+  type: MoneyBack['type'];
+  transactionId: string;
+  on: string;
+  reason: string;
+  /** Left out when it is the whole payment. */
+  amountCents?: number | null;
+};
+
+/**
+ * Money that went back outside the CRM, in Authorize.net or at the bank. Takes what is left
+ * of the payment and no more, so two notices about one return count once. Answers how much
+ * was saved.
+ */
+export async function saveOutsideMoneyBack(client: Sql, paid: PaidPayment, back: OutsideMoneyBack): Promise<number> {
+  await lockPayment(client, paid.paymentRef);
+  const taken = (await loadMoneyTaken(client, [paid.paymentRef])).get(paid.paymentRef) || { cents: 0, lines: [] };
+  const cents = Math.min(back.amountCents ?? paid.totalCents, paid.totalCents - taken.cents);
+  if (cents <= 0) return 0;
+  const saved = await saveMoneyBack(client, {
+    claimKey: back.claimKey, type: back.type, paid, lines: splitRefund(paid.lines, taken.lines, cents), on: back.on,
+    transactionId: back.transactionId, invoiceNumber: null, reason: back.reason, actorEmail: 'authorize.net',
+  });
+  return saved ? cents : 0;
 }
 
 /** Approved refunds whose ledger rows were not saved. The daily job calls this. It refunds nobody. */
@@ -265,7 +296,7 @@ export async function sweepUnrecordedRefunds(pool: SqlPool): Promise<{ found: nu
   for (const row of missing) {
     try {
       const transactionId = row.gateway_trans_id == null ? null : String(row.gateway_trans_id);
-      if (await finishRefund(pool, row as unknown as RefundClaim, { transactionId, on: String(row.day) })) recorded += 1;
+      if (await withTx(pool, client => finishRefund(client, row as unknown as RefundClaim, { transactionId, on: String(row.day) }))) recorded += 1;
     } catch (err) {
       console.error(JSON.stringify({
         event: 'refund_ledger_write_failed', claimKey: row.idempotency_key,

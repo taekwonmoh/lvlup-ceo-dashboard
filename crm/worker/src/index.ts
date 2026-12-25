@@ -13,6 +13,8 @@ import { workerLoaders } from './fixtures.ts';
 import { createCrmPool, resolveDatabase } from './db.ts';
 import { runDailyRecurringBillingCron } from '../../src/daily-recurring-billing.ts';
 import { sweepUnrecordedPayments } from '../../src/payments-ledger.ts';
+import { sweepUnrecordedRefunds } from '../../src/money-back.ts';
+import { checkReturnsForSchools } from '../../src/payment-returns.ts';
 import type { SqlPool } from '../../src/query.ts';
 
 const loaders = workerLoaders();
@@ -59,6 +61,16 @@ export default {
       } catch (err) {
         const message = err instanceof Error ? err.message : 'sweep_failed';
         console.error(JSON.stringify({ event: 'payment_ledger_sweep_failed', message }));
+      }
+      try {
+        // Refunds nobody and charges nobody. The returns check does nothing until an owner turns it on.
+        const swept = await sweepUnrecordedRefunds(pool as unknown as SqlPool);
+        console.log(JSON.stringify({ event: 'refund_ledger_sweep', ...swept }));
+        const returns = await checkReturnsForSchools(pool as unknown as SqlPool, env);
+        console.log(JSON.stringify({ event: 'returns_check', ...returns }));
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'returns_failed';
+        console.error(JSON.stringify({ event: 'returns_check_failed', message }));
       } finally {
         await pool.end().catch(() => undefined);
       }

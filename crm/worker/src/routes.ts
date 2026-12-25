@@ -69,6 +69,7 @@ import { followUpDepsFromEnv } from '../../src/payment-followup.ts';
 import { handleFailedPayments, isFailedPaymentsPath, sqlFailedPaymentStore } from '../../src/failed-payments.ts';
 import { handlePaymentRefund, isPaymentRefundPath } from '../../src/payment-refund.ts';
 import { handleTransactions, isTransactionsPath } from '../../src/transactions.ts';
+import { handlePaymentTasks, isPaymentTasksPath } from '../../src/payment-tasks.ts';
 import { handlePaymentControls, isPaymentControlsPath } from '../../src/payment-controls.ts';
 import { sqlClaimStore } from '../../src/gateway-claim.ts';
 import type { Queryable } from '../../src/payment-link.ts';
@@ -1503,6 +1504,9 @@ export async function dispatchCrm(input: {
     if (isTransactionsPath(method, parts)) {
       return await handleTransactions({ actor, search: url.searchParams, db: pool as unknown as Queryable, env });
     }
+    if (isPaymentTasksPath(method, parts)) {
+      return await handlePaymentTasks({ method, parts, actor, db: pool as unknown as Queryable });
+    }
     if (isPaymentControlsPath(method, parts)) {
       return await handlePaymentControls({ method, actor, body: method === 'GET' ? {} : await readJson(), db: pool as unknown as Queryable, env });
     }
@@ -1520,10 +1524,10 @@ export async function dispatchCrm(input: {
         followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
       });
     }
-    // Card charges with no clear answer, for staff to look up. Nothing here charges a card.
+    // Card charges and refunds with no clear answer, for staff to look up. Nothing here charges a card.
     if (isChargesToCheckPath(method, parts)) {
       return await handleChargesToCheck({
-        method, parts, actor, body: method === 'GET' ? {} : await readJson(), db: pool as unknown as Queryable,
+        method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool,
       });
     }
     if (isReceiptSettingsPath(method, parts)) {
