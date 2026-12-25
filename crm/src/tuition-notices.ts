@@ -141,6 +141,20 @@ export type PaidBill = TuitionBill & {
 /** What makes one parent's automatic receipt for one bill different from every other email. */
 export const tuitionReceiptKey = (invoiceNumber: string, email: string) => `tuition:${invoiceNumber}:${recipientKey(email)}`;
 
+/** Email is switched on, and a setting it cannot go without is missing. */
+const NOT_SET_UP: Record<string, string> = {
+  no_sender: 'the key of the mail service is missing',
+  no_from_address: 'this school has no From address',
+  bad_sender: 'the From address of this school is not a real address',
+};
+
+/** One task for the school, the first day. Each receipt is still tried again every morning. */
+const setupTask = (locationId: string, why: string): PaymentTask => ({
+  key: `email-not-set-up:${locationId}`, locationId, memberId: null,
+  title: 'Tuition receipts cannot be emailed',
+  body: `Email is on, but ${NOT_SET_UP[why]}. Parents who asked for tuition receipts are not getting them. Please tell the owner. The CRM tries again each morning, for 30 days.`,
+});
+
 /** A receipt the mail service has not taken for this many days goes to the desk as well. */
 const REFUSED_DAYS = 3;
 
@@ -165,6 +179,10 @@ export async function sendTuitionReceipts(db: Queryable, deps: FollowUpDeps, bil
     });
     let status = sent.receipt?.status ?? 'failed';
     if (status === 'unclear' && later) status = 'failed';
+    // Off on purpose is off. Anything else that held it back is not: it is tried again, and the desk hears.
+    const why = sent.receipt?.reason ?? '';
+    if (status === 'skipped') status = why === 'delivery_off' ? 'disabled' : 'failed';
+    if (NOT_SET_UP[why]) await addPaymentTask(db, setupTask(bill.locationId, why));
     statuses.push(status === 'duplicate' ? 'sent' : status);
     // One task for this parent, and not one a month: the address stays wrong until somebody changes it.
     const task = (why: string | null) => missedReceiptTask({
@@ -173,7 +191,10 @@ export async function sendTuitionReceipts(db: Queryable, deps: FollowUpDeps, bil
     if (status === 'suppressed') await addPaymentTask(db, task(null));
     else if (status === 'unclear') await addPaymentTask(db, task('The CRM could not tell if the email went out, so it may not have arrived.'));
     else if (status === 'failed' && tooLong) await addPaymentTask(db, task(`The CRM tried for ${REFUSED_DAYS} days and could not send it.`));
-    else if (statuses.at(-1) === 'sent') await closePaymentTask(db, task('Sent.').key);
+    else if (statuses.at(-1) === 'sent') {
+      await closePaymentTask(db, task('Sent.').key);
+      if (status === 'sent') await closePaymentTask(db, setupTask(bill.locationId, '').key);
+    }
   }
   // One that failed is tried again (sendLateReceipts), and the parents who got theirs are not emailed twice.
   return statuses.find(status => status === 'sending') || statuses.find(status => status === 'failed') || statuses.find(status => status === 'sent') || statuses[0];
@@ -301,16 +322,40 @@ export async function askForSavedCard(db: Queryable, bill: TuitionBill): Promise
 
 /**
  * The family was told their card had expired, and they saved a new one. The bill was still not charged
- * in time, because the school had reached its limit for the day or was paused, and now it is too late
- * to charge by itself. They think it is paid, or will be, so the desk gets one task.
+ * in time, because the school had reached its limit for the day or was paused, or the bill had already
+ * been declined, and now the CRM does not charge it by itself. They think it is paid, or will be, so the desk gets one task.
  */
-export async function askToChargeNewCard(db: Queryable, bill: TuitionBill): Promise<void> {
-  const told = await db.query(`select 1 from transactional_messages where kind = 'payment_failed' and idempotency_key = $1 and status = 'sent'`, [expiredKey(bill.invoiceNumber)]);
+export async function askToChargeNewCard(db: Queryable, bill: TuitionBill, itemId: string | null = null): Promise<void> {
+  const told = await db.query(
+    `select 1 from transactional_messages t where t.kind = 'payment_failed' and t.idempotency_key = $1 and t.status = 'sent'
+        -- Tried again after that email: that try has its own answer, and its own email.
+        and not exists (select 1 from recurring_billing_items i where i.id = $2::uuid and i.attempted_at > t.created_at)`,
+    [expiredKey(bill.invoiceNumber), itemId]);
   if (!told.rows.length) return;
+  await closePaymentTask(db, `card-still-expired:${bill.invoiceNumber}`);
   await addPaymentTask(db, {
     key: `new-card-waiting:${bill.invoiceNumber}`, locationId: bill.locationId, memberId: bill.memberId, invoiceNumber: bill.invoiceNumber,
     title: 'A family added a new card, and their tuition was not charged',
-    body: `${owed(bill)} due ${bill.on}. We emailed this family that their card had expired, and they have a card or bank account that works now. The bill is too late to be charged by itself. Please charge it in Billing.`,
+    body: `${owed(bill)} due ${bill.on}. We emailed this family that their card had expired, and they have a card or bank account that works now. The bill will not be charged by itself any more. Please charge it in Billing.`,
+  });
+}
+
+/**
+ * The family was told their card had expired, and still no card works. The desk gets one task for the
+ * bill: the morning after somebody added a card and it kept the old date, or once the bill is `late`.
+ */
+export async function askAboutExpiredCard(db: Queryable, bill: TuitionBill, late: boolean): Promise<void> {
+  const told = (await db.query(
+    `select exists (select 1 from audit_log l
+                     where l.entity_type = 'payment_profile' and l.action = 'payment_method_added' and l.at > t.created_at
+                       and l.detail->>'familyId' = $2 and l.location_id = $3) as tried
+       from transactional_messages t where t.kind = 'payment_failed' and t.idempotency_key = $1 and t.status = 'sent'`,
+    [expiredKey(bill.invoiceNumber), bill.familyId, bill.locationId])).rows[0];
+  if (!told || (!told.tried && !late)) return;
+  await addPaymentTask(db, {
+    key: `card-still-expired:${bill.invoiceNumber}`, locationId: bill.locationId, memberId: bill.memberId, invoiceNumber: bill.invoiceNumber,
+    title: 'A tuition bill waits, and the saved card is still expired',
+    body: `${owed(bill)} due ${bill.on}. We emailed this family that their card had expired. ${told.tried ? 'They saved a card since then, but the CRM still has an old date for it.' : 'They have not saved one that works.'} It was not charged. Please call them. If the new card has the same number, press Edit on the saved card and enter the new date.`,
   });
 }
 

@@ -949,9 +949,10 @@ async function postCreateProfile(
     const customerProfileId = existingCustomerProfileId
       || (parsed.customerProfileId != null ? String(parsed.customerProfileId) : '')
       || fromText;
+    // For a customer we named, the number in the text is the payment method's, not the customer's.
     const paymentId = parsed.customerPaymentProfileId != null
       ? String(parsed.customerPaymentProfileId)
-      : firstPaymentProfileId(parsed.customerPaymentProfileIdList);
+      : firstPaymentProfileId(parsed.customerPaymentProfileIdList) || (existingCustomerProfileId && fromText !== existingCustomerProfileId ? fromText : '');
     return {
       created: true,
       mode: gateway.mode,

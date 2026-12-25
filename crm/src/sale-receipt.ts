@@ -85,6 +85,8 @@ type Told = {
   status: ReceiptStatus;
   /** Of several parents, the ones this did not reach. No screen says who, so the morning job looks after them. */
   missed: Array<{ email: string; firstName: string; status: ReceiptStatus }>;
+  /** The morning job writes the answer down itself, after its tasks. Until then the next morning looks at this payment again. */
+  save?: () => Promise<unknown>;
 };
 
 const NOT_REACHED = new Set<ReceiptStatus>(['not_sent', 'no_email', 'bounced']);
@@ -171,7 +173,9 @@ async function sendReceiptOf(db: Queryable, followUp: FollowUpDeps | undefined, 
     }
     const waits = open || (!how.last && (missed.length > 0 || (how.online === true && NOT_REACHED.has(status))));
     if (status !== 'sending' && !waits && (!asked || status === 'sent')) {
-      await db.query(`update manual_payments set receipt_status = $2 where payment_ref = $1 and entry_type = 'payment' and receipt_status is distinct from 'sent'`, [paymentRef, status]);
+      const save = () => db.query(`update manual_payments set receipt_status = $2 where payment_ref = $1 and entry_type = 'payment' and receipt_status is distinct from 'sent'`, [paymentRef, status]);
+      if (how.last) return { status, missed, save };
+      await save();
     }
     return { status, missed };
   } catch (err) {
@@ -222,7 +226,11 @@ async function sendRefundOf(db: Queryable, followUp: FollowUpDeps | undefined, p
       }, paid)));
     }
     // Left empty when a parent missed it, so the morning job tries once more.
-    if (status !== 'sending' && (last || !missed.length)) await db.query(`update manual_payments set receipt_status = $2 where claim_key = $1 and entry_type in ('refund', 'void') and receipt_status is distinct from 'sent'`, [back.claimKey, status]);
+    if (status !== 'sending' && (last || !missed.length)) {
+      const save = () => db.query(`update manual_payments set receipt_status = $2 where claim_key = $1 and entry_type in ('refund', 'void') and receipt_status is distinct from 'sent'`, [back.claimKey, status]);
+      if (last) return { status, missed, save };
+      await save();
+    }
     return { status, missed };
   } catch (err) {
     return { status: status === 'sent' ? status : failed('refund_receipt_failed', back.claimKey, err), missed: [] };
@@ -253,7 +261,7 @@ export async function sendLateSaleReceipts(db: Queryable, followUp: FollowUpDeps
     const refund = row.entry_type !== 'payment';
     const paid = await loadPaidPayment(db, { paymentRef: String(refund ? row.refund_of : row.ref) });
     if (!paid) continue;
-    const { status, missed } = refund
+    const { status, missed, save } = refund
       ? await sendRefundOf(db, followUp, paid, {
         kind: row.entry_type as 'refund' | 'void', amountCents: Number(row.cents), on: asDay(row.paid_on)!, invoiceNumber: row.invoice_number as string | null, claimKey: String(row.claim_key),
       }, true)
@@ -265,13 +273,15 @@ export async function sendLateSaleReceipts(db: Queryable, followUp: FollowUpDeps
         cents: Number(row.cents), on: asDay(row.paid_on)!, refund,
       }, parent, parent.status === 'bounced' ? null : 'The email may not have gone out.'));
     }
-    if (missed.length || !NOT_REACHED.has(status)) continue;
-    await addPaymentTask(db, {
+    if (!missed.length && NOT_REACHED.has(status)) await addPaymentTask(db, {
       key: `receipt-not-sent:${row.ref}`, locationId: paid.locationId, memberId: paid.memberId, paymentRef: paid.paymentRef, invoiceNumber: paid.invoiceNumber,
       title: refund ? 'A refund receipt could not be emailed' : 'A receipt could not be emailed',
       body: `$${(Number(row.cents) / 100).toFixed(2)} on ${asDay(row.paid_on)}. ${status === 'not_sent' ? 'The email may not have gone out. To send the receipt, find the payment in Billing, Transactions and press Email receipt.'
         : `${status === 'bounced' ? 'The email on file does not work.' : 'There is no email on file.'} Ask the family for an email that works. Then ${NEW_EMAIL_WORDS}`}`,
     });
+    if (status === 'sent') await closePaymentTasks(db, 'starts_with(t.idempotency_key, $1)', [`receipt-not-sent:${row.ref}`]);
+    // Last: a job that stops before this looks at the payment again, and no task or email is made twice.
+    await save?.();
   }
   return { found: rows.length, sent };
 }

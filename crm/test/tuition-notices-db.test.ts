@@ -310,7 +310,7 @@ test('a card the CRM knows is expired: nothing is charged, and the family is tol
     'Thanks for your continued support of LVLUP Waunakee!', '', '- Team LVLUP',
   ].join('\n'));
   assert.doesNotMatch(sent[0].text, /try again|overdue|suspend|must/i);
-  assert.equal((await tasks()).length, 0);
+  assert.deepEqual((await openTasks()).map(row => row.title), ['A tuition bill waits, and the saved card is still expired'], 'they never answered, and the bill is late now');
   // The next month is another bill.
   await w.at('2027-02-01').run({}, { followUp: followUp() });
   assert.equal(sent.length, 2);
@@ -873,9 +873,9 @@ test('a new card added in time, and the school reached its limit that day: the d
   await everyDay(7, 10);
   assert.equal((await w.item(kid, '2027-01-01')).reason, 'late');
   assert.equal((await w.item(never, '2027-01-02')).reason, 'late', 'late as well, but nobody was told anything');
-  assert.deepEqual(await openTasks(), [{
+  assert.deepEqual((await openTasks()).filter(row => !/still expired/.test(row.title)), [{
     title: 'A family added a new card, and their tuition was not charged',
-    body: '$100.00 due 2027-01-01. We emailed this family that their card had expired, and they have a card or bank account that works now. The bill is too late to be charged by itself. Please charge it in Billing.',
+    body: '$100.00 due 2027-01-01. We emailed this family that their card had expired, and they have a card or bank account that works now. The bill will not be charged by itself any more. Please charge it in Billing.',
   }]);
   await w.pool.query(`update merchant_accounts set billing_day_cap_cents = null`);
   const charged = await handleBillingActions({
@@ -883,5 +883,33 @@ test('a new card added in time, and the school reached its limit that day: the d
     actor: { role: 'admin', email: 'owner@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: true, platformRole: 'owner' }, pool: w.pool, env: ENV, deps: w.deps(),
   } as any) as any;
   assert.equal(charged.body.status, 'charged', JSON.stringify(charged.body));
-  assert.deepEqual([w.charges.map(row => row.profile), await openTasks()], [['89990051'], []]);
+  assert.deepEqual([w.charges.map(row => row.profile), (await openTasks()).map(row => row.title)], [['89990051'], ['A tuition bill waits, and the saved card is still expired']], 'that one is the family with no new card');
+});
+
+test('a missing mail key or From address is never silent: the school has a task the first day, the receipt is tried again, becomes a task after three days, and goes out when it is fixed', async () => {
+  for (const [broken, words] of [
+    [{ env: MAIL }, 'the key of the mail service is missing'],
+    [{ ...followUp({ RESEND_FROM_LVLUP: 'not an address' }) }, 'the From address of this school is not a real address'],
+  ] as const) {
+    await w.reset();
+    await w.pool.query('truncate tuition_receipt_choices, transactional_messages, billing_staff_tasks');
+    sent = [];
+    const [kid, quiet] = [await w.kid(), await w.kid()];
+    const mine = await wants(kid);
+    await everyDay(1, 2, broken as any);
+    assert.deepEqual([(await w.item(kid, '2027-01-01')).notification_status, (await w.item(quiet, '2027-01-01')).notification_status], ['failed', 'not_asked']);
+    assert.deepEqual(await openTasks(), [{ title: 'Tuition receipts cannot be emailed', body: `Email is on, but ${words}. Parents who asked for tuition receipts are not getting them. Please tell the owner. The CRM tries again each morning, for 30 days.` }]);
+    await everyDay(3, 5, broken as any);
+    assert.deepEqual((await openTasks()).map(row => row.title), ['A receipt could not be emailed to Pat', 'Tuition receipts cannot be emailed']);
+    await everyDay(6, 7);
+    assert.deepEqual([to(), await openTasks()], [[mine], []]);
+  }
+});
+
+test('email switched off on purpose is off, also while texts are on: no task, and no old receipts when it comes on', async () => {
+  const kid = await w.kid();
+  await wants(kid);
+  await everyDay(1, 5, followUp({ EMAIL_DELIVERY_ENABLED: '0', SMS_DELIVERY_ENABLED: '1' }));
+  await everyDay(6, 7);
+  assert.deepEqual([sent.length, await openTasks(), (await w.item(kid, '2027-01-01')).notification_status], [0, [], 'disabled']);
 });

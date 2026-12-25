@@ -84,7 +84,7 @@ test('the parent page says a card was saved only after the server says so', asyn
   const good = await openLink();
   await good.press();
   assert.match(good.html(), /The new card is saved\. Nothing was charged/);
-  assert.equal(JSON.parse(good.sent.at(-1)!.body).opaqueData.dataValue, 'opaque-value');
+  assert.deepEqual(JSON.parse(good.sent.at(-1)!.body), { opaqueData: { dataDescriptor: 'd', dataValue: 'opaque-value' }, expMonth: 5, expYear: 2031 }, 'the date goes with the token, for a new card with the old number');
   assert.doesNotMatch(good.sent.map(call => call.body).join(), /4{12}/, 'the number never leaves the page');
 
   const refused = await openLink({ answer: { error: { code: 'card_refused', message: 'That card was not accepted.' } } });

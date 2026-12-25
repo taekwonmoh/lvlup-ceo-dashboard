@@ -9,7 +9,10 @@ import { merchantAccountFor } from './billing.ts';
 import { merchantCredentials, fetchCustomerProfile, fetchPublicClientKey, type SubmitChargeDeps } from './authorize.ts';
 import { attemptCreateProfile, type ChargeEnv } from './charge-gate.ts';
 import { inPlainWords } from './gateway-words.ts';
-import { storeVaultedProfile } from './payment-link.ts';
+import { updateCardProfile } from './authorize-profiles.ts';
+import { chicagoToday } from './dates.ts';
+import { cardIsExpired, storeVaultedProfile } from './payment-link.ts';
+import { readCardEdit } from './payment-method-service.ts';
 import { rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 export type OpaqueData = { dataDescriptor?: string; dataValue?: string };
@@ -112,6 +115,42 @@ export type VaultMember = {
   email?: string | null;
 };
 
+/**
+ * The date typed on the form, sent next to the token. Banks often send a new card with the same
+ * number and a new date. Authorize.net answers that it has that card, keeps the old date, and does
+ * not say which date the token held, and a token can be used only once. So the page sends the date.
+ */
+function typedDate(body: Record<string, unknown>): { expMonth: number; expYear: number } | null {
+  if (String(body.expMonth ?? '').trim() === '' && String(body.expYear ?? '').trim() === '') return null;
+  const { expMonth, expYear } = readCardEdit({ expMonth: body.expMonth, expYear: body.expYear });
+  return expMonth && expYear ? { expMonth, expYear } : null;
+}
+
+export type SavedMethod = {
+  profileId: string;
+  brand: string | null;
+  last4: string | null;
+  expMonth: number | null;
+  expYear: number | null;
+  methodType: 'card' | 'bank';
+  isDefault: boolean;
+  /** Authorize.net already had it. */
+  alreadySaved: boolean;
+  /** It had it, and the date typed now is the one it has. */
+  dateSaved: boolean;
+  /** It had it, and the card has expired by the date it kept. It cannot be charged. */
+  stillExpired: boolean;
+};
+
+/** What to say about a method that was on file already. Null for a new one. */
+export function onFileNote(saved: SavedMethod): string | null {
+  if (!saved.alreadySaved) return null;
+  if (saved.methodType === 'bank') return 'That bank account was already saved.';
+  if (saved.stillExpired) return 'That card was already saved, and it still has its old date, so it cannot be charged. Tap Edit on that card and enter the new date.';
+  if (saved.dateSaved) return `That card was already saved. Its date is now ${String(saved.expMonth).padStart(2, '0')}/${String(saved.expYear).slice(-2)}.`;
+  return 'That one was already saved, so its old expiry date was kept. Tap Edit if the date has changed.';
+}
+
 export async function vaultMemberPaymentMethod(input: {
   pool: SqlPool;
   env: VaultEnv;
@@ -123,18 +162,10 @@ export async function vaultMemberPaymentMethod(input: {
   vault?: typeof attemptCreateProfile;
   fetchProfile?: typeof fetchCustomerProfile;
   gatewayDeps?: SubmitChargeDeps;
-}): Promise<{
-  profileId: string;
-  brand: string | null;
-  last4: string | null;
-  expMonth: number | null;
-  expYear: number | null;
-  methodType: 'card' | 'bank';
-  isDefault: boolean;
-  /** Authorize.net already had it, so it kept the old expiry date. */
-  alreadySaved: boolean;
-}> {
+}): Promise<SavedMethod> {
   const opaque = readOpaqueData(input.body);
+  // Before the token is used, so a date that cannot be right costs nothing.
+  const typed = input.methodType === 'card' ? typedDate(input.body) : null;
   if (input.env.BILLING_CHARGES_ENABLED !== '1') {
     throw new CrmError(403, 'charges_disabled', 'Saving a payment method needs billing vaulting to be on.');
   }
@@ -178,6 +209,14 @@ export async function vaultMemberPaymentMethod(input: {
     result = await save(result.customerProfileId);
   }
 
+  const read = input.fetchProfile || fetchCustomerProfile;
+  // Authorize.net does not always say which one it already has. With one of that kind on file, it is that one.
+  if (result.duplicate && result.customerProfileId && !result.customerPaymentProfileId) {
+    const there = await read(input.env, { customerProfileId: result.customerProfileId, merchantLocationId, showExpiry: true }, input.gatewayDeps).catch(() => null);
+    const same = (there?.paymentMethods || []).filter(m => m.type === input.methodType);
+    if (same.length !== 1) throw new CrmError(409, 'already_saved', input.methodType === 'bank' ? 'That bank account is already saved.' : 'That card is already saved. If its date has changed, change the date on the saved card.');
+    result = { ...result, customerPaymentProfileId: same[0].customerPaymentProfileId };
+  }
   if (!result.customerProfileId || !result.customerPaymentProfileId) {
     throw new CrmError(502, 'no_profile', 'The payment method could not be saved. Please try again.');
   }
@@ -187,14 +226,25 @@ export async function vaultMemberPaymentMethod(input: {
   let expMonth: number | null = null;
   let expYear: number | null = null;
   let methodType: 'card' | 'bank' = input.methodType;
+  let dateSaved = false;
+  if (result.duplicate && typed) {
+    try {
+      await updateCardProfile(input.env, { merchantLocationId, customerProfileId: result.customerProfileId, paymentProfileId: result.customerPaymentProfileId },
+        { ...typed, billing: {}, expectLast4: null }, input.gatewayDeps);
+      dateSaved = true;
+    } catch (err) {
+      // The card keeps its old date, and whoever added it is told so.
+      console.warn('card date not changed', err instanceof CrmError ? err.code : 'error');
+    }
+  }
   try {
-    const read = input.fetchProfile || fetchCustomerProfile;
     const view = await read(input.env, {
       customerProfileId: result.customerProfileId,
       merchantLocationId,
+      showExpiry: true,
     }, input.gatewayDeps);
     const match = view.paymentMethods.find(m => m.customerPaymentProfileId === result.customerPaymentProfileId)
-      || view.paymentMethods[view.paymentMethods.length - 1];
+      || (result.duplicate ? undefined : view.paymentMethods[view.paymentMethods.length - 1]);
     if (match) {
       brand = match.brand;
       last4 = match.last4;
@@ -208,6 +258,17 @@ export async function vaultMemberPaymentMethod(input: {
 
   const customerProfileId = result.customerProfileId;
   const paymentProfileId = result.customerPaymentProfileId;
+  if (typed && (dateSaved || (!result.duplicate && expMonth == null))) ({ expMonth, expYear } = typed);
+  if (result.duplicate && (expMonth == null || expYear == null)) {
+    // Authorize.net could not be read, so the date we have is the one it keeps.
+    const known = (await input.pool.query(
+      `select exp_month, exp_year from payment_profiles where location_id = $1 and customer_profile_id = $2 and payment_profile_id = $3`,
+      [merchantLocationId, customerProfileId, paymentProfileId])).rows[0] as { exp_month?: number | null; exp_year?: number | null } | undefined;
+    [expMonth, expYear] = [known?.exp_month ?? null, known?.exp_year ?? null];
+  }
+  const stillExpired = result.duplicate && methodType === 'card' && cardIsExpired(expMonth, expYear, chicagoToday());
+  // A card that cannot be charged never takes the place of one that can.
+  const isDefault = input.setAsDefault && !stillExpired;
   const saved = await withTx(input.pool, tx => storeVaultedProfile(tx, {
     merchantLocationId,
     familyId,
@@ -216,7 +277,7 @@ export async function vaultMemberPaymentMethod(input: {
     methodType,
     expMonth,
     expYear,
-    isDefault: input.setAsDefault,
+    isDefault,
     brand,
     last4,
     environment: result.mode,
@@ -229,8 +290,10 @@ export async function vaultMemberPaymentMethod(input: {
     expMonth,
     expYear,
     methodType,
-    isDefault: input.setAsDefault,
+    isDefault,
     alreadySaved: result.duplicate,
+    dateSaved,
+    stillExpired,
   };
 }
 

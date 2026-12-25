@@ -157,7 +157,7 @@ Resources in the draft contract:
 - class sessions, bookings, attendance
 - leads and trials
 - invoices, charges (read), refunds (staff, finance)
-- `/v1/me/payment-methods` — a guardian lists, adds, edits, and removes the family's saved cards. A new card is an Accept.js opaque token plus `schoolId`. The token is not logged and not stored.
+- `/v1/me/payment-methods` — a guardian lists, adds, edits, and removes the family's saved cards. A new card is an Accept.js opaque token plus `schoolId`, with the typed expiry date for a card whose number is already on file. The token is not logged and not stored.
 - webhooks: `POST /v1/webhooks/authorize/{location_id}` verified with that merchant’s signature key
 
 List endpoints filter by the caller’s schools. A front-desk token for Verona that asks for Waunakee gets 404, not an empty list that leaks counts.

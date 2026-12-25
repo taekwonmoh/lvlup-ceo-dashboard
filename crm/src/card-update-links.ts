@@ -27,6 +27,8 @@ import { findCardPayload } from './card-guard.ts';
 import { attemptCreateProfile, type ChargeEnv } from './charge-gate.ts';
 import { fetchCustomerProfile, type SubmitChargeDeps } from './authorize.ts';
 import { loadAcceptPublicConfig, vaultMemberPaymentMethod } from './staff-payment-vault.ts';
+import { recordAdded } from './payment-method-service.ts';
+import { savedMethodLabel } from './pos-method.ts';
 import { schoolName } from './payment-followup.ts';
 import { cardUpdatePath, memberCardUpdateUrl } from './payment-followup.ts';
 import { toE164 } from './automation-run.ts';
@@ -534,6 +536,10 @@ export async function handlePublicCardUpdate(input: {
       fetchProfile: input.fetchProfile,
       gatewayDeps: input.gatewayDeps,
     });
+    await recordAdded(pool, input.env, { familyId: String(member.family_id), schoolId: member.location_id, email: 'card link', by: 'family' },
+      { id: saved.profileId, label: savedMethodLabel(saved.brand, saved.last4, saved.methodType) }, {}, saved.dateSaved);
+    // The link stays open, so the parent can try again.
+    if (saved.stillExpired) throw new CrmError(409, 'card_expired', `That card was already saved with its old date, and the new date could not be saved. Please try again, or contact the front desk at ${schoolName(member.location_id)}.`);
     const processorRef = String(saved.profileId || 'cim').slice(0, 128);
 
     let updated = 0;

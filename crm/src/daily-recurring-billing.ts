@@ -38,8 +38,8 @@ import { followUpDepsFromEnv, type FollowUpDeps, type FollowUpEnv } from './paym
 import { recordGatewayPayment, recurringClaimKey, TUITION_KINDS } from './payments-ledger.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { creditedDescription, creditedItems, newCredit, settleCredits } from './tuition-credits.ts';
-import { closeDoneBillTasks } from './payment-tasks.ts';
-import { askForSavedCard, askToChargeNewCard, billOf, sendDeclineNotice, sendLateDeclines, sendLateReceipts, sendTuitionReceipts } from './tuition-notices.ts';
+import { closeDoneBillTasks, closeCardTasks } from './payment-tasks.ts';
+import { askAboutExpiredCard, askForSavedCard, askToChargeNewCard, billOf, sendDeclineNotice, sendLateDeclines, sendLateReceipts, sendTuitionReceipts } from './tuition-notices.ts';
 
 export { liveGatesOpen } from './billing-next-run.ts';
 export {
@@ -562,6 +562,7 @@ export async function finishCharged(ctx: RunContext, line: PlanLine, claim: { it
 async function followDecline(ctx: RunContext, line: PlanLine, claim: Claim, decline: { reason: string; retryOn: string | null; firstFailedOn: string }): Promise<void> {
   const last4 = line.method?.last4 ?? null;
   try {
+    await closeCardTasks(ctx.pool, line.invoiceNumber);
     await openRescueFromDecline(ctx.pool, ctx.env, {
       locationId: line.locationId, memberId: line.memberId, familyId: line.familyId, membershipId: line.membershipId, invoiceNumber: line.invoiceNumber,
       amountCents: line.totalCents, declinedOn: decline.firstFailedOn, declineReason: decline.reason, cardLast4: last4, attempt: claim.attempt,
@@ -585,7 +586,9 @@ async function followDecline(ctx: RunContext, line: PlanLine, claim: Claim, decl
  */
 async function tellAboutCard(ctx: RunContext, line: PlanLine): Promise<void> {
   try {
-    if ((line.reason === 'late' || line.reason === 'older_period') && line.method) await askToChargeNewCard(ctx.pool, billOf(line, line.billOn));
+    const late = line.reason === 'late' || line.reason === 'older_period';
+    if ((late || line.reason === 'declined') && line.method) await askToChargeNewCard(ctx.pool, billOf(line, line.billOn), line.itemId);
+    else if (line.noMethod === 'card_expired') await askAboutExpiredCard(ctx.pool, billOf(line, line.billOn), late || addDays(line.dueOn, ctx.config.maxDaysLate) < ctx.on);
     if (!line.needsCard) return;
     const now = await switchesNow(ctx.pool, line.merchantLocationId);
     if (!now.on || !now.schoolOn) return;

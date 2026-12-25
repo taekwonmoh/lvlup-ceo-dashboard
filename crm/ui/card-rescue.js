@@ -180,7 +180,8 @@
       return fetch(data.api + '/v1/public/card-rescue/' + encodeURIComponent(data.token) + '/complete', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ opaqueData: opaque }),
+        // The date goes too: a new card can have the old number, and then only its date changes.
+        body: JSON.stringify({ opaqueData: opaque, expMonth: Number(month), expYear: Number(year) }),
       }).then(function (r) { return r.json(); }).then(function (body) {
         if (body && body.completed && body.stored) render(el, { state: 'done' });
         else again((body && body.error && body.error.message) || 'The card was not saved. Try again, or contact the front desk.');

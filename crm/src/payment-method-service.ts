@@ -521,10 +521,10 @@ export async function editMethod(pool: SqlPool, env: WalletEnv, who: WalletActor
 }
 
 /** After a method was saved through Accept.js. The card is saved, so a log failure is not an error. */
-export async function recordAdded(pool: SqlPool, env: WalletEnv, who: WalletActor, method: Pick<FamilyMethod, 'id' | 'label'>, deps: WalletDeps = {}): Promise<void> {
+export async function recordAdded(pool: SqlPool, env: WalletEnv, who: WalletActor, method: Pick<FamilyMethod, 'id' | 'label'>, deps: WalletDeps = {}, newDate = false): Promise<void> {
   try {
-    const auditId = await audit(pool, who, 'payment_method_added', method);
-    await emailPayer(pool, env, who, 'added', method.label, auditId, deps);
+    const auditId = await audit(pool, who, 'payment_method_added', method, newDate ? { expiry: true } : {});
+    await emailPayer(pool, env, who, newDate ? 'changed' : 'added', method.label, auditId, deps);
   } catch (err) {
     console.error('payment method saved but not logged', method.id, err instanceof Error ? err.message : 'error');
   }

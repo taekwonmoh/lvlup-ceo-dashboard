@@ -3362,7 +3362,9 @@
         );
       });
     }).then(function (opaqueData) {
-      return uiLib.api('/v1/payment-methods', { method: 'POST', body: { memberId: who.id, opaqueData: opaqueData, methodType: kind, setAsDefault: sheet.setAsDefault } });
+      return uiLib.api('/v1/payment-methods', { method: 'POST', body: Object.assign({ memberId: who.id, opaqueData: opaqueData, methodType: kind, setAsDefault: sheet.setAsDefault },
+        // A new card can have the old number, and then only its date changes.
+        payload.cardData ? { expMonth: Number(payload.cardData.month), expYear: Number(payload.cardData.year) } : {}) });
     }).then(function (res) {
       ui.payBusy = false;
       if (res.ok && res.body && res.body.disabled) {
@@ -3370,7 +3372,9 @@
       } else if (res.ok && res.body && res.body.method) {
         ui.pmSheet = null;
         ui.pmLoaded[who.id] = false;
-        toast('ok', 'Payment method saved.' + (res.body.message ? ' ' + res.body.message : ''));
+        if (res.body.needsDate) {
+          ui.walletSheet = { kind: 'edit', memberId: who.id, card: Object.assign({}, res.body.method, { id: res.body.needsDate }), note: res.body.message };
+        } else toast('ok', res.body.alreadySaved && res.body.message ? res.body.message : 'Payment method saved.' + (res.body.message ? ' ' + res.body.message : ''));
       } else {
         sheet.error = (res.body && res.body.error && res.body.error.message) || 'Could not save that payment method.';
       }

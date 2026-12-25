@@ -665,8 +665,8 @@ async function saveRescueCard(pool: SqlPool, env: CardRescueEnv, row: RescueCase
     vault: deps.vault, fetchProfile: deps.fetchProfile, gatewayDeps: deps.gatewayDeps,
   });
   await recordAdded(pool, env, { familyId, schoolId: row.locationId, email: 'card link', by: 'family' },
-    { id: saved.profileId, label: savedMethodLabel(saved.brand, saved.last4, saved.methodType) });
-  // Authorize.net keeps the old date of a card it already had.
+    { id: saved.profileId, label: savedMethodLabel(saved.brand, saved.last4, saved.methodType) }, {}, saved.dateSaved);
+  if (saved.stillExpired) throw new CrmError(409, 'card_expired', `That card was already saved with its old date, and the new date could not be saved. Please try again, or contact the front desk at ${schoolName(row.locationId)}.`);
   if (cardIsExpired(saved.expMonth, saved.expYear, chicagoToday())) {
     throw new CrmError(409, 'card_expired', 'That card has expired. Please use another one.');
   }

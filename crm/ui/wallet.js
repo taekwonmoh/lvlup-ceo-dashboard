@@ -50,7 +50,7 @@
     var c = sheet.card, year = new Date().getFullYear(), years = c.expYear && c.expYear < year ? [c.expYear] : [];
     for (var y = year; y <= year + 20; y += 1) years.push(y);
     function option(value, on) { return '<option value="' + value + '"' + (on ? ' selected' : '') + '>' + value + '</option>'; }
-    return '<p class="lede">To change the card number, add the new card and remove this one.</p>' +
+    return (sheet.note ? '<p class="wallet-warn" role="alert">' + esc(sheet.note) + '</p>' : '') + '<p class="lede">To change the card number, add the new card and remove this one.</p>' +
       '<div class="wallet-pair"><label>Expires, month<select id="wallet-month"><option value="">Month</option>' + MONTHS.map(function (m) { return option(m, Number(m) === c.expMonth); }).join('') + '</select></label>' +
       '<label>Year<select id="wallet-year"><option value="">Year</option>' + years.map(function (n) { return option(n, n === c.expYear); }).join('') + '</select></label></div>' +
       '<p class="meta">Billing address. Leave a box empty to keep what is saved.</p>' +

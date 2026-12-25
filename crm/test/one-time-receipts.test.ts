@@ -454,3 +454,34 @@ test('a repeated refund request returns the saved receipt status, whatever it wa
   await recordBounce(pool, 'parent@example.test');
   assert.deepEqual(await saved('refund-again-back-01'), ['bounced', 'bounced', true]);
 });
+
+/** The same database, gone at the n-th thing the morning job asks of it. */
+const stopsAt = (n: number) => { let asked = 0; return { get asked() { return asked; }, query: (...args: any[]) => { if (++asked >= n) throw new Error('stopped'); return (pool as any).query(...args); } }; };
+
+test('the morning job stops at any step: the next morning still leaves one task for each receipt nobody got, and sends none twice', async () => {
+  await twoParents();
+  for (const refund of [false, true]) {
+    for (let step = 1, over = false; !over; step += 1) {
+      await clearMoney();
+      await allowRefunds();
+      await pool.query('truncate transactional_messages, message_suppressions');
+      await recordBounce(pool, 'alex@example.test');
+      const sale = await month();
+      if (refund) {
+        await pool.query(`update manual_payments set receipt_status = 'sent'`);
+        const back = await ask(owner, 'POST', `/v1/billing/payments/${sale.ref}/refund`, { amountCents: 10000, reason: 'Moved away', idempotencyKey: `refund-stopped-${String(step).padStart(4, '0')}`, confirm: true });
+        assert.equal(back.body.receipt, 'part_sent', JSON.stringify(back.body));
+        await pool.query(`update billing_gateway_claims set created_at = now() - interval '20 minutes'`);
+      }
+      await older();
+      over = await sendLateSaleReceipts(stopsAt(step) as any, deps()).then(() => true, () => false);
+      // The next two mornings. A send that was cut off is let go after some minutes.
+      for (const _ of [1, 2]) {
+        await pool.query(`update transactional_messages set created_at = created_at - interval '10 minutes', taken_at = taken_at - interval '10 minutes' where status = 'sending'`);
+        await late();
+      }
+      assert.deepEqual([to(), (await openTasks()).map(row => row.title)], [['parent@example.test'], [`A ${refund ? 'refund ' : ''}receipt could not be emailed to Alex`]], `stopped at step ${step}`);
+      if (over) assert.ok(step > 8, 'it really was stopped on the way');
+    }
+  }
+});

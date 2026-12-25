@@ -47,9 +47,13 @@ export async function closePaymentTasks(db: Pick<Queryable, 'query'>, which: str
 
 export const closePaymentTask = (db: Pick<Queryable, 'query'>, key: string): Promise<void> => closePaymentTasks(db, 'idempotency_key = $1', [key]);
 
+/** A card was tried for this bill, so "still expired" and "not charged" are not true any more. The decline has its own words. */
+export const closeCardTasks = (db: Pick<Queryable, 'query'>, invoiceNumber: string): Promise<void> =>
+  closePaymentTasks(db, 'idempotency_key = any($1::text[])', [[`new-card-waiting:${invoiceNumber}`, `card-still-expired:${invoiceNumber}`]]);
+
 /** A tuition bill was charged, paid, or closed, so nobody has to ask that family for a card or tell them about it. */
 export const closeBillTasks = (db: Pick<Queryable, 'query'>, invoiceNumber: string): Promise<void> =>
-  closePaymentTasks(db, 'idempotency_key = any($1::text[])', [[`no-saved-card:${invoiceNumber}`, `family-not-told:${invoiceNumber}`, `new-card-waiting:${invoiceNumber}`]]);
+  closePaymentTasks(db, 'idempotency_key = any($1::text[])', [[`no-saved-card:${invoiceNumber}`, `family-not-told:${invoiceNumber}`, `new-card-waiting:${invoiceNumber}`, `card-still-expired:${invoiceNumber}`]]);
 
 /**
  * The same for every bill that ended some other way: an answer from Authorize.net, a plan that was
@@ -59,7 +63,7 @@ export async function closeDoneBillTasks(db: Pick<Queryable, 'query'>): Promise<
   // recurringInvoiceNumber in billing-plan.ts: the end of the schedule's id, and the bill's day.
   const of = (id: string) => `'r' || right(replace(${id}::text, '-', ''), 12)`;
   const bill = `from recurring_billing_items i where ${of('i.schedule_id')} || to_char(i.bill_date, 'YYMMDD') = t.invoice_number`;
-  await closePaymentTasks(db, `split_part(t.idempotency_key, ':', 1) in ('no-saved-card', 'family-not-told', 'new-card-waiting')
+  await closePaymentTasks(db, `split_part(t.idempotency_key, ':', 1) in ('no-saved-card', 'family-not-told', 'new-card-waiting', 'card-still-expired')
     and (exists (select 1 ${bill} and (i.status in ('charged', 'settled', 'waived') or (i.status = 'skipped' and not i.needs_staff)))
       or (not exists (select 1 ${bill})
           and exists (select 1 from imported_billing_schedules s where ${of('s.id')} = left(t.invoice_number, 13)

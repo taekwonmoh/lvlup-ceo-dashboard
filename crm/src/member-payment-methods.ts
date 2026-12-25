@@ -3,7 +3,10 @@
  *
  *   GET   /v1/me/payment-methods                     every method, by school
  *   GET   /v1/me/payment-methods/accept-config       public keys for the secure card form
- *   POST  /v1/me/payment-methods                     add, or replace one (replaceId)
+ *   POST  /v1/me/payment-methods                     add, or replace one (replaceId). A card's
+ *         expMonth and expYear go with the token: a new card with the same number keeps its old
+ *         date at Authorize.net until it is told the new one. `needsDate` in the answer is the id
+ *         of a card that still has an old date, for the page to open Edit on.
  *   POST  /v1/me/payment-methods/:id/default
  *   PATCH /v1/me/payment-methods/:id                 expiry date and billing address
  *   POST  /v1/me/payment-methods/:id/remove
@@ -30,7 +33,7 @@ import {
 import { savedMethodLabel } from './pos-method.ts';
 import { assertUuid, isUuid, type SqlPool } from './query.ts';
 import { SCHOOL_LIST } from './school-scope.ts';
-import { fillMissingCardDetails, loadAcceptPublicConfig, vaultMemberPaymentMethod } from './staff-payment-vault.ts';
+import { fillMissingCardDetails, loadAcceptPublicConfig, onFileNote, vaultMemberPaymentMethod } from './staff-payment-vault.ts';
 
 export function isMemberPaymentMethodsPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'me' || parts[2] !== 'payment-methods') return false;
@@ -225,7 +228,8 @@ export async function handleMemberPaymentMethods(input: {
     }
     await assertFamilyRate(pool, place.familyId, 'add', ADDS_PER_HOUR);
     const wanted = typeof body.setAsDefault === 'boolean' ? body.setAsDefault : old?.method.isDefault ? true : null;
-    const { setAsDefault, message: defaultNote } = defaultForNew(await familyMethods(pool, place.familyId, place.schoolId), wanted);
+    const before = await familyMethods(pool, place.familyId, place.schoolId);
+    const { setAsDefault, message: defaultNote } = defaultForNew(before, wanted);
     const saved = await vaultMemberPaymentMethod({
       pool, env, body,
       member: { id: '', family_id: place.familyId, location_id: place.schoolId, email: actor.email },
@@ -235,27 +239,35 @@ export async function handleMemberPaymentMethods(input: {
       vault: input.vault, fetchProfile: input.fetchProfile, gatewayDeps: input.gatewayDeps,
     });
     const label = savedMethodLabel(saved.brand, saved.last4, saved.methodType);
-    await recordAdded(pool, env, who, { id: saved.profileId, label }, deps);
+    await recordAdded(pool, env, who, { id: saved.profileId, label }, deps, saved.dateSaved);
     let replaced = false;
-    // Authorize.net keeps the old date of a card it already had. An expired one replaces nothing.
+    // An expired one replaces nothing.
     if (old && old.method.id !== saved.profileId && !cardIsExpired(saved.expMonth, saved.expYear, chicagoToday())) {
       const result = await removeMethod(pool, env, who, {
         profileId: old.method.id,
-        replacementId: setAsDefault ? saved.profileId : null,
+        replacementId: saved.isDefault ? saved.profileId : null,
         ownFamilyIds: families,
       }, deps);
       replaced = result.removed;
     }
     const after = await wallet(pool, env, places, canEdit);
+    const now = after.methods.find(m => m.id === saved.profileId && m.familyId === place.familyId) ?? null;
+    // Its own old date is not another card that had expired.
+    const wasDefault = before.some(m => m.id === saved.profileId && m.isDefault);
     return {
       status: 201,
       body: {
-        method: after.methods.find(m => m.id === saved.profileId && m.familyId === place.familyId) ?? null,
+        method: now,
         methods: after.methods,
         replaced,
-        message: saved.alreadySaved
-          ? 'That one was already saved, so its old expiry date was kept. Tap Edit if the date has changed.'
-          : [old && !replaced ? 'The new one is saved. The old one could not be removed yet.' : null, defaultNote].filter(Boolean).join(' ') || null,
+        message: saved.stillExpired && now && !now.editable
+          ? 'That card was already saved, and it still has its old date, so it cannot be charged. Please call the front desk to change the date.'
+          : [
+            onFileNote(saved),
+            old && !replaced && !saved.alreadySaved ? 'The new one is saved. The old one could not be removed yet.' : null,
+            saved.stillExpired || wasDefault || (saved.alreadySaved && !saved.dateSaved) ? null : defaultNote,
+          ].filter(Boolean).join(' ') || null,
+        needsDate: saved.stillExpired && now?.editable ? saved.profileId : null,
         charged: false as const,
       },
     };
