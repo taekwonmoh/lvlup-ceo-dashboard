@@ -41,7 +41,7 @@ import {
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { dueMembershipChanges } from './membership-finish.ts';
-import { pickPlan } from './plan-pick.ts';
+import { pickPlan, refuseLostChanges } from './plan-pick.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { returnCredits } from './tuition-credits.ts';
 
@@ -275,7 +275,7 @@ async function decideSchedule(pool: SqlPool, env: RecurringBillingEnv, deps: Dai
   }
   if (action === 'use_plan') {
     return withTx(pool, async client => {
-      const kept = await pickPlan(client, schedule.id);
+      const kept = await pickPlan(client, schedule.id, today);
       await audit(client, actor, 'billing_plan_picked', { ...entity, id: kept.scheduleId }, { planName: kept.planName, amountCents: kept.amountCents, stopped: kept.stopped, note: note || undefined });
       return { status: 'picked', planName: kept.planName, amountCents: kept.amountCents, nextBillOn: kept.nextBillOn, charged: false };
     });
@@ -283,6 +283,13 @@ async function decideSchedule(pool: SqlPool, env: RecurringBillingEnv, deps: Dai
   if (action === 'stop_duplicate') {
     if (!note) throw new CrmError(400, 'note_required', 'Add a short note about why.');
     await withTx(pool, async client => {
+      const replaced = (await client.query(
+        `select array_agg(distinct o.membership_id::text) as kept from imported_billing_schedules s join imported_billing_schedules o on ${replacesSql('s', 'o')} and o.schedule_status = 'active'
+          where s.id = $1 and s.schedule_status = 'active' and o.membership_id <> s.membership_id
+            and not exists (select 1 from imported_billing_schedules t where t.membership_id = s.membership_id and t.id <> s.id and t.schedule_status in ('active', 'paused'))`,
+        [schedule.id],
+      )).rows[0]?.kept as string[] | null;
+      if (replaced?.length) await refuseLostChanges(client, { stopped: [String(schedule.membership_id)], kept: replaced, today });
       const stopped = await client.query(
         `update imported_billing_schedules s set schedule_status = 'cancelled', crm_date_owned = true
           where s.id = $1 and s.schedule_status = 'active'

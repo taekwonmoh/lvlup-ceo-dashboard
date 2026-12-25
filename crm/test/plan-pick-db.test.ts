@@ -154,3 +154,111 @@ test('a plan that became two is not one answer, and two people picking at once s
   await w.through('2027-01-11', '2027-02-10');
   assert.equal(w.charges.length, 2);
 });
+
+const THIRD: Line = { id: STUDENT, plan: 'Standard 2028', cents: 12000 };
+/** The question staff see now: each plan, and whether GymDesk dropped it. */
+const question = async () => (await attention()).plansToPick.map((pick: any) => [pick.simple, pick.plans.map((plan: any) => [plan.planName, plan.goneSince !== null]).sort()]);
+
+for (const numbers of ['no GymDesk numbers', 'a GymDesk number for each plan', 'one GymDesk number for all of them']) {
+  const as = (line: Line, sub: string): Line => ({ ...line, sub: numbers === 'no GymDesk numbers' ? '' : numbers.startsWith('one') ? 'sub-1' : sub });
+  const [one, two, three] = [as(OLD, 'sub-1'), as(NEW, 'sub-2'), as(THIRD, 'sub-3')];
+  // With one number GymDesk says itself that it is the same line, so nobody has to answer.
+  const asks = !numbers.startsWith('one');
+  for (const [name, pickFirst, then] of [
+    ['picked the new plan, and it is renamed again', 'Standard 2027', three],
+    ['picked the old plan, and it is renamed again', 'Standard', three],
+    ['picked the new plan, and GymDesk goes back to the old one', 'Standard 2027', one],
+    ['picked the old plan, and GymDesk goes back to it, then to the new one', 'Standard', two],
+  ] as Array<[string, string, Line]>) {
+    if (!asks && pickFirst === 'Standard') continue;
+    test(`${name}, with ${numbers}: ${asks ? 'staff are asked every time' : 'the price follows'}, and no month is missed or billed twice`, async () => {
+      await start(one);
+      await load([two]);
+      if (asks) await use(await idOf(pickFirst));
+      if (then === two) { await load([one]); await load([one]); }
+      // The day itself, and again: the question stays until it is answered.
+      for (let again = 0; again < 2; again += 1) assert.deepEqual((await load([then])).plansToPick, asks ? [STUDENT] : []);
+      if (asks) {
+        assert.deepEqual(await question(), [[true, [[pickFirst, true], [then.plan, false]].sort()]]);
+        await w.through('2027-01-11', '2027-02-04');
+        assert.deepEqual(charged(), [['2027-01-05', 10000]]);
+        await use(await idOf(then.plan));
+      }
+      for (let again = 0; again < 2; again += 1) assert.deepEqual((await load([then])).plansToPick, []);
+      assert.deepEqual((await active()).map(row => [row[0], row[2]]), [[then.plan, then.cents ?? 10000]]);
+      await w.through('2027-02-04', '2027-03-10');
+      assert.deepEqual(charged(), [['2027-01-05', 10000], ['2027-02-05', then.cents ?? 10000], ['2027-03-05', then.cents ?? 10000]]);
+      // And once more, to a plan that was stopped before.
+      const back = then === two ? one : two;
+      if (!asks) return;
+      assert.deepEqual((await load([back])).plansToPick, [STUDENT]);
+      await use(await idOf(back.plan));
+      await w.through('2027-03-11', '2027-04-10');
+      assert.deepEqual(charged().slice(3), [['2027-04-05', back.cents ?? 10000]]);
+      const list = await attention();
+      assert.deepEqual([list.plansToPick, list.waiting, list.items], [[], [], []]);
+    });
+  }
+}
+
+test('the plan nobody picked gets another price in GymDesk: staff are asked again', async () => {
+  await start();
+  await load([NEW]);
+  await use(await idOf('Standard'));
+  assert.deepEqual((await load([NEW])).plansToPick, []);
+  assert.deepEqual((await load([{ ...NEW, cents: 11500 }])).plansToPick, [STUDENT]);
+  await use(await idOf('Standard 2027'));
+  await w.through('2027-01-11', '2027-02-10');
+  assert.deepEqual(charged(), [['2027-01-05', 10000], ['2027-02-05', 11500]]);
+});
+
+test('the old plan was stopped by hand as the wrong one, and the next rename is asked about as well', async () => {
+  const stop = async (plan: string) => ask('POST', `/v1/admin/billing/schedules/${await idOf(plan)}/decide`, { action: 'stop_duplicate', note: 'Renamed' });
+  await start();
+  await load([NEW]);
+  await stop('Standard');
+  assert.deepEqual((await load([NEW])).plansToPick, []);
+  assert.deepEqual((await load([THIRD])).plansToPick, [STUDENT]);
+  await use(await idOf('Standard 2028'));
+  // Back to the very first name.
+  assert.deepEqual((await load([OLD])).plansToPick, [STUDENT]);
+  await use(await idOf('Standard'));
+  await w.through('2027-02-01', '2027-02-10');
+  assert.deepEqual(charged(), [['2027-01-05', 10000], ['2027-02-05', 10000]]);
+});
+
+/** Something staff set on the new plan while the question is open. */
+const SETS: Record<string, { put: string; says: RegExp }> = {
+  hold: {
+    put: `insert into membership_freezes (membership_id, start_on, end_on, reason) values ($1, '2027-02-01', '2027-03-15', 'travel')`,
+    says: /Standard 2027 has a hold from February 1, 2027 to March 15, 2027/,
+  },
+  'last day': {
+    put: `insert into scheduled_cancellations (membership_id, location_id, received_on, earliest_completion_on, effective_on) values ($1, 'waunakee', '2027-01-09', '2027-04-01', '2027-04-01')`,
+    says: /Standard 2027 has a last day, April 1, 2027/,
+  },
+  'skipped payment': {
+    put: `insert into scheduled_payment_overrides (membership_id, due_on, original_amount_cents, skip) values ($1, '2027-02-05', 11000, true)`,
+    says: /Standard 2027 has a skipped payment for the February 5, 2027 payment/,
+  },
+};
+for (const [name, { put, says }] of Object.entries(SETS)) {
+  test(`a ${name} that is only on the plan about to be stopped is not lost without a word`, async () => {
+    await start();
+    await load([NEW]);
+    const rows = await lines();
+    const [kept, stopped] = ['Standard', 'Standard 2027'].map(plan => rows.find(row => row.plan_name === plan)!);
+    await w.pool.query(put, [stopped.membership_id]);
+    const before = await lines();
+    for (const plan of ['Standard', 'Standard 2027']) {
+      const id = await idOf(plan);
+      await assert.rejects(use(id), (err: any) => { assert.equal(err.code, 'set_it_again', err.message); assert.match(err.message, says); return true; });
+    }
+    await assert.rejects(ask('POST', `/v1/admin/billing/schedules/${stopped.id}/decide`, { action: 'stop_duplicate', note: 'Renamed' }), { code: 'set_it_again' });
+    assert.deepEqual(await lines(), before);
+    // On both plans there is nothing to lose.
+    await w.pool.query(put, [kept.membership_id]);
+    await use(await idOf('Standard 2027'));
+    assert.deepEqual((await active()).map(row => row[0]), ['Standard 2027']);
+  });
+}

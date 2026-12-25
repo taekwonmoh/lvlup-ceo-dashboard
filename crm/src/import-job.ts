@@ -2011,6 +2011,8 @@ export async function importBillingSchedules(client: Db, input: {
   const seenLines = new Set<string>();
   /** Students who got a line that was not here before. */
   const fresh: Array<{ locationId: string; memberId: string }> = [];
+  /** Lines a person stopped here that GymDesk lists again, or lists at another name or price. */
+  const back: Array<{ scheduleId: string; nextBillOn: string | null; locationId: string; memberId: string }> = [];
   for (const s of input.schedules) {
     const memberId = String(s.memberId || '').trim();
 
@@ -2115,6 +2117,12 @@ export async function importBillingSchedules(client: Db, input: {
       });
     }
 
+    // Stopped because another plan was picked. The answer was about what GymDesk listed then.
+    if (prev && !membership.cancelled && prev.membership_status === 'superseded' && prev.schedule_status === 'cancelled' && (prev.crm_date_owned || prev.crm_amount_owned)
+      && (prev.gymdesk_missing_at || (!prev.crm_amount_owned && (prev.plan_name !== (s.planName || 'Standard') || Number(prev.amount_cents) !== s.amountCents)))) {
+      back.push({ scheduleId: String(prev.id), nextBillOn: crmNextBillOn, locationId: membership.locationId, memberId });
+    }
+
     // The CRM moved this date. GymDesk's older one would bill a month twice or skip one.
     if (prev?.crm_date_owned) crmNextBillOn = isoOrNull(prev.crm_next_bill_on);
 
@@ -2211,6 +2219,11 @@ export async function importBillingSchedules(client: Db, input: {
       write = 'unchanged';
       unchanged += 1;
     }
+    // An old line that starts again is as new to the student as one that was never here.
+    if (prev?.schedule_status === 'superseded' && next.schedule_status === 'active') {
+      await client.query(`update imported_billing_schedules set gymdesk_first_seen_at = now() where id = $1`, [scheduleId]);
+      fresh.push({ locationId: membership.locationId, memberId });
+    }
 
     if (reconciliation === 'conflict') conflicts += 1;
     if (scheduleId) kept.push(scheduleId);
@@ -2285,6 +2298,13 @@ export async function importBillingSchedules(client: Db, input: {
     );
   }
 
+  for (const line of back) {
+    const again = await askAgain(client, line, kept);
+    if (!again) continue;
+    kept.push(again);
+    fresh.push(line);
+  }
+
   // The same when a row could not be read, for a student who got a new line: the unread row may be the old
   // line, so a person is asked. A later load that lists both answers it.
   if (fresh.length) {
@@ -2317,23 +2337,69 @@ export async function importBillingSchedules(client: Db, input: {
 }
 
 /**
+ * Somebody picked another plan and stopped this one, and GymDesk has changed the student since:
+ * it lists the stopped line again, or at another price, and does not list the plan the CRM bills.
+ * Nobody has answered for that, so it comes in as a new line and "Which plan is right?" is asked
+ * once more. Answers the new line, or null when the billed plan is still listed. Then the stopped
+ * line is marked as not answered for, so the day GymDesk drops the billed plan it is asked.
+ */
+async function askAgain(client: Db, line: { scheduleId: string; nextBillOn: string | null }, kept: string[]): Promise<string | null> {
+  const unlisted = await client.query(
+    `select 1 from imported_billing_schedules s join imported_billing_schedules o on o.location_id = s.location_id and o.gymdesk_member_id = s.gymdesk_member_id
+       join memberships ms on ms.id = o.membership_id and ms.status::text in ('active', 'past_due', 'hold', 'pending_cancel')
+      where s.id = $1 and o.id <> s.id and o.source = 'gymdesk' and o.schedule_status = 'active'
+     having bool_and(not (o.id = any($2::uuid[])))`,
+    [line.scheduleId, kept],
+  );
+  if (!unlisted.rows.length) {
+    await client.query(`update imported_billing_schedules set gymdesk_missing_at = now() where id = $1`, [line.scheduleId]);
+    return null;
+  }
+  // The stopped line keeps its own bills and is never matched again. One GymDesk number, or one plan and price, is one line per student.
+  const was = (await client.query(
+    `update imported_billing_schedules s set gymdesk_subscription_id = 'replaced:' || s.id, schedule_status = 'superseded', crm_date_owned = false, crm_amount_owned = false
+       from (select id, gymdesk_subscription_id, crm_amount_owned from imported_billing_schedules where id = $1) was
+      where s.id = was.id returning was.gymdesk_subscription_id as sub, was.crm_amount_owned as amount_owned`,
+    [line.scheduleId],
+  )).rows[0];
+  const made = (await client.query(
+    `insert into imported_billing_schedules
+       (location_id, gymdesk_member_id, membership_id, plan_name, amount_cents, billing_cadence, discount_bps, payment_method_type, schedule_status, merchant_location_id,
+        gymdesk_next_bill_on, paid_through_on, crm_next_bill_on, reconciliation, conflict_fields, membership_amount_cents, membership_cadence, membership_next_bill_on,
+        gymdesk_subscription_id, rate_2027_cents, rate_source, rate_effective_on, family_count, crm_amount_owned)
+     select location_id, gymdesk_member_id, membership_id, plan_name, amount_cents, billing_cadence, discount_bps, payment_method_type, 'active', merchant_location_id,
+            gymdesk_next_bill_on, paid_through_on, $2::date, reconciliation, conflict_fields, membership_amount_cents, membership_cadence, membership_next_bill_on,
+            $3, rate_2027_cents, rate_source, rate_effective_on, family_count, $4
+       from imported_billing_schedules where id = $1
+     returning id::text as id, membership_id::text as membership_id`,
+    [line.scheduleId, line.nextBillOn, was.sub, was.amount_owned],
+  )).rows[0];
+  await client.query(`update memberships set status = 'active', next_bill_on = $2::date where id = $1 and status = 'superseded'`, [made.membership_id, line.nextBillOn]);
+  return String(made.id);
+}
+
+/**
  * The stored schedule this line is. The subscription id decides when both have one, then
  * the membership, then the same plan and price. Last, the schedule of a membership this
  * load replaced (a renamed plan), so its bill date and history carry over. A schedule an
  * earlier line of this load already is (`taken`) is never this one: a member can have two
- * lines on one plan.
+ * lines on one plan. Neither is a line a person stopped here to bill another plan: taking it
+ * would leave the renamed plan stopped as well, and the student on the old one for good.
  */
 async function findSchedule(client: Db, membership: ResolvedMembership, memberId: string, line: BillingScheduleRow, taken: string[]): Promise<Record<string, any> | undefined> {
   const found = await client.query(
     `select s.id::text as id, s.amount_cents, s.billing_cadence, s.discount_bps, s.payment_method_type, s.schedule_status,
             s.merchant_location_id, s.gymdesk_next_bill_on, s.paid_through_on, s.crm_next_bill_on,
             s.reconciliation, s.conflict_fields, s.membership_id, s.plan_name, s.crm_date_owned, s.crm_amount_owned, s.rate_source,
-            s.membership_amount_cents, s.membership_cadence, s.membership_next_bill_on
+            s.membership_amount_cents, s.membership_cadence, s.membership_next_bill_on, s.gymdesk_missing_at, ms.status::text as membership_status
        from imported_billing_schedules s left join memberships ms on ms.id = s.membership_id
       where s.location_id = $1 and s.gymdesk_member_id = $2 and s.source = 'gymdesk'
         and ($3 = '' or s.gymdesk_subscription_id is null or s.gymdesk_subscription_id = $3)
         and (s.gymdesk_subscription_id = $3 or s.membership_id = $4 or (s.plan_name = $5 and s.amount_cents = $6)
-             or s.membership_id is null or ms.status = 'superseded')
+             or s.membership_id is null or (ms.status = 'superseded' and not (s.schedule_status = 'cancelled' and (s.crm_date_owned or s.crm_amount_owned)
+                  and exists (select 1 from imported_billing_schedules o where o.location_id = s.location_id and o.gymdesk_member_id = s.gymdesk_member_id and o.id <> s.id
+                               and o.source = 'gymdesk' and o.schedule_status in ('active', 'paused', 'superseded') and coalesce(o.gymdesk_subscription_id, '') not like 'replaced:%'))))
+        and coalesce(s.gymdesk_subscription_id, '') not like 'replaced:%'
         and not (s.id = any($7::uuid[]))
       order by (s.gymdesk_subscription_id is not null and s.gymdesk_subscription_id = $3) desc, (s.membership_id is not distinct from $4::uuid) desc,
                (s.plan_name = $5 and s.amount_cents = $6) desc, s.crm_date_owned desc, (s.schedule_status = 'active') desc, s.imported_at desc, s.id

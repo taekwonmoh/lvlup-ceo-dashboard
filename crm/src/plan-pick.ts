@@ -9,6 +9,7 @@
 import { assertUuid, type Sql } from './query.ts';
 import { matchDays } from './billing-gymdesk-check.ts';
 import { dueDateOf, replacesSql, scheduledCents } from './billing-plan.ts';
+import { lockHolds, longDay } from './billing-schedule.ts';
 import { asDay } from './dates.ts';
 import { CrmError } from './errors.ts';
 import type { Queryable } from './payment-link.ts';
@@ -99,13 +100,53 @@ export async function plansToPick(db: Queryable, locationIds: string[], membersh
 }
 
 /**
+ * A hold, a last day, a one-time price, or a credit for one payment that is only on a plan about to
+ * be stopped. It would be lost, and the student charged on days they were promised none. Moving it by
+ * itself is not safe: the bill dates of the two plans can differ, and a hold may have moved one already.
+ */
+export async function refuseLostChanges(client: Sql, input: { stopped: string[]; kept: string[]; today: string }): Promise<void> {
+  for (const id of [...new Set([...input.stopped, ...input.kept])].sort()) await lockHolds(client, id);
+  const row = (await client.query(
+    `with away as (
+       select h.membership_id, h.start_on, h.end_on from holds h where h.status::text in ('approved', 'active')
+       union all select f.membership_id, f.start_on, f.end_on from membership_freezes f where f.status = 'active' and f.hold_id is null)
+     select q.what, q.on_day::text as on_day, q.end_day::text as end_day,
+            (select s.plan_name from imported_billing_schedules s where s.membership_id = q.membership_id and s.schedule_status = 'active' order by s.id limit 1) as plan_name
+       from (
+         select 1 as n, 'hold' as what, a.membership_id, a.start_on as on_day, a.end_on as end_day from away a
+          where (a.end_on is null or a.end_on >= $3::date) and not exists (select 1 from away k where k.membership_id = any($2::uuid[])
+            and k.start_on <= greatest(a.start_on, $3::date) and (k.end_on is null or k.end_on >= a.end_on))
+         union all
+         select 2, 'last day', c.membership_id, c.effective_on, null from scheduled_cancellations c
+          where c.status = 'scheduled' and not exists (select 1 from scheduled_cancellations k where k.membership_id = any($2::uuid[]) and k.status = 'scheduled' and k.effective_on <= c.effective_on)
+         union all
+         select 3, case when o.skip then 'skip' else 'one-time change' end, o.membership_id, o.due_on, null from scheduled_payment_overrides o
+          where o.undone_at is null and o.due_on >= $3::date and not exists (select 1 from scheduled_payment_overrides k where k.membership_id = any($2::uuid[]) and k.undone_at is null and k.due_on = o.due_on)
+         union all
+         select 4, 'credit', s.membership_id, c.due_on, null from tuition_credits c join imported_billing_schedules s on s.id = c.schedule_id
+          where c.remaining_cents > 0 and not c.voided and c.due_on >= $3::date and s.schedule_status = 'active') q
+      where q.membership_id = any($1::uuid[]) order by q.n, q.on_day limit 1`,
+    [input.stopped, input.kept, input.today],
+  )).rows[0];
+  if (!row) return;
+  const day = longDay(String(row.on_day));
+  const what = row.what === 'hold' ? `a hold from ${day}${row.end_day ? ` to ${longDay(String(row.end_day))}` : ''}`
+    : row.what === 'last day' ? `a last day, ${day}` : `a ${row.what === 'credit' ? 'credit' : row.what === 'skip' ? 'skipped payment' : 'one-time change'} for the ${day} payment`;
+  throw new CrmError(409, 'set_it_again', `${row.plan_name} has ${what}, and the other plan does not. It would be lost. Take it off on the profile, answer this, then set it again. Nothing was changed.`);
+}
+
+/**
  * Bill this plan, and only this one. The line the student had first goes on with its own bill
  * date, history, holds, and last day, so no month is billed twice or missed. When the new plan
  * is picked, that line takes over its name and price, and the next GymDesk load finds it there.
  * Runs in the caller's transaction and charges nothing.
  */
-export async function pickPlan(client: Sql, scheduleId: string): Promise<{ scheduleId: string; planName: string; amountCents: number; nextBillOn: string | null; stopped: string[]; memberId: string | null }> {
+export async function pickPlan(client: Sql, scheduleId: string, today: string): Promise<{ scheduleId: string; planName: string; amountCents: number; nextBillOn: string | null; stopped: string[]; memberId: string | null }> {
   const picked = (await client.query(`select gymdesk_member_id from imported_billing_schedules where id = $1`, [assertUuid(scheduleId)])).rows[0];
+  // A hold being placed takes these first as well, so the two take turns.
+  for (const { id } of (await client.query(
+    `select distinct membership_id::text as id from imported_billing_schedules where gymdesk_member_id = $1 and source = 'gymdesk' and membership_id is not null order by 1`, [picked?.gymdesk_member_id ?? ''],
+  )).rows) await lockHolds(client, String(id));
   await client.query(`select 1 from imported_billing_schedules where gymdesk_member_id = $1 and source = 'gymdesk' order by id for update`, [picked?.gymdesk_member_id ?? '']);
   const rows = (await client.query(
     `${LINES()} and s.gymdesk_member_id = $2`, [TUITION_KINDS, picked?.gymdesk_member_id ?? ''],
@@ -115,6 +156,7 @@ export async function pickPlan(client: Sql, scheduleId: string): Promise<{ sched
   if (!group || !choice) throw new CrmError(409, 'nothing_to_pick', 'This student has no plan waiting for an answer any more. Nothing was changed. Load it again.');
   if (!group.pick.simple) throw new CrmError(409, 'not_simple', 'These plans need a closer look. Stop the wrong one instead. Nothing was changed.');
   const [first, ...others] = group.rows;
+  await refuseLostChanges(client, { stopped: others.map(row => String(row.membership_id)), kept: [String(first.membership_id)], today });
   if (first.id !== scheduleId) await takeOver(client, first, others.find(row => row.id === scheduleId)!);
   const stopped = others.map(row => String(row.id));
   await client.query(`update imported_billing_schedules set schedule_status = 'cancelled', crm_date_owned = true where id = any($1::uuid[])`, [stopped]);
