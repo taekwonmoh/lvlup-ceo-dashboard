@@ -7,7 +7,7 @@ import { ATTENDANCE_VISITS } from './attendance-days.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { canSeeRevenue } from './desk-vitals.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
-import { classAccessFor, classNote } from './class-access.ts';
+import { classAccessFor, classNote, usesUpClass } from './class-access.ts';
 import { chicagoToday } from './dates.ts';
 import { upcomingBill } from './billing-price.ts';
 import { CrmError } from './errors.ts';
@@ -657,6 +657,7 @@ export async function deskSessionRoster(pool: SqlPool, actor: Actor | null, sess
               where c.member_id = b.member_id
                 and (c.class_session_id = b.session_id or c.checkin_on = (cs.starts_at at time zone 'America/Chicago')::date)) as checked_in_at,
             (select a.status from attendance a where a.member_id = b.member_id and a.session_id = b.session_id limit 1) as attendance,
+            (b.status in ('released', 'no_show') or (coalesce(b.status, 'booked') = 'booked' and cs.ends_at <= now())) as missed,
             coalesce(m.first_name, l.child_name, l.first_name, '') as first_name,
             coalesce(m.last_name, l.last_name, '') as last_name
        from bookings b
@@ -684,7 +685,11 @@ export async function deskSessionRoster(pool: SqlPool, actor: Actor | null, sess
         attendance: row.attendance ? String(row.attendance) : '',
         firstName: String(row.first_name || ''),
         lastName: String(row.last_name || ''),
-        ...(access && row.member_id ? { accessNote: classNote(access, String(row.member_id), row.status === 'waitlist') } : {}),
+        ...(access && row.member_id ? {
+          accessNote: classNote(access, String(row.member_id), row.status === 'waitlist'),
+          // A missed class uses up a class of the week until staff cancel the booking.
+          missed: row.missed === true && !row.checked_in_at && !['present', 'late'].includes(String(row.attendance || '')) && usesUpClass(access, String(row.member_id)),
+        } : {}),
       })),
       charges: false,
     },

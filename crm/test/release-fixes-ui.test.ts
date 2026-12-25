@@ -253,3 +253,11 @@ test('an instructor login is not offered Add a lead or Enroll, which the server 
   assert.match((await desk('#today', me({}, null, 'front_desk'))).html(), /data-act="open-enroll"/);
   assert.doesNotMatch((await desk('#today', me({}, null, 'coach'))).html(), /data-act="open-enroll"/);
 });
+
+test('a class put back names who stays off in the old words, and in new ones only where classes are limited', async () => {
+  for (const [limited, says] of [[undefined, 'No class credits left, so not booked: Ana Alder.'], [true, 'No class left on the membership, so not booked: Ana Alder.']] as const) {
+    const page = await desk('#schedule', call => call.path === `/v1/schedule/sessions/${CLASS}/restore` ? ok({ persisted: true, rebooked: 0, notRebooked: ['Ana Alder'], told: [], limited }) : undefined);
+    await page.click('sched-restore', { 'data-id': CLASS });
+    assert.ok(page.text().includes(says), says);
+  }
+});

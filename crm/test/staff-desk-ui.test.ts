@@ -46,6 +46,24 @@ test('a class list checks a student into that class', async () => {
   assert.equal(page.posts('/v1/checkins')[0].body.sessionId, CLASS);
 });
 
+test('a missed class that counts can be canceled on the class list, after a second press', async () => {
+  const SEAT = 'b0000000-0000-4000-8000-0000000000b7';
+  let gone = false;
+  const row = (over = {}) => ({ id: SEAT, memberId: ANA, firstName: 'Ana', lastName: '<b>Alder', status: 'released', checkedInAt: null, attendance: null, ...over });
+  const page = await desk('#today', call => call.path === `/v1/schedule/sessions/${CLASS}/roster` ? ok({ roster: gone ? [] : [row({ missed: true, accessNote: '' }), row({ id: 'x', memberId: 'x', firstName: 'Old', lastName: 'Way' })] })
+    : call.path === `/v1/bookings/${SEAT}/cancel` ? (gone = true, ok({ cancelled: true, promotedBookingId: null })) : undefined);
+  await page.click('class-open', { 'data-id': CLASS });
+  assert.equal(page.html().split('data-act="missed-ask"').length - 1, 1, 'only on the row the server marked');
+  assert.doesNotMatch(page.html(), /<b>Alder/);
+  await page.click('missed-ask', { 'data-id': SEAT });
+  assert.equal(page.posts(`/v1/bookings/${SEAT}/cancel`).length, 0);
+  assert.match(page.text(), /Cancel this booking\? Then it does not use up a class\./);
+  await page.click('missed-cancel', { 'data-id': SEAT });
+  assert.equal(page.posts(`/v1/bookings/${SEAT}/cancel`).length, 1);
+  assert.match(page.text(), /Booking canceled\. It does not use up a class now\./);
+  assert.doesNotMatch(page.html(), /missed-ask/);
+});
+
 test('the door desk finds a real student and checks them in', async () => {
   const page = await desk('#door', checkin(() => recorded));
   page.typeInto('ci-q', 'ald');

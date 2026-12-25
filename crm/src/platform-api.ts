@@ -44,6 +44,7 @@ import {
   noteFirstCheckin,
 } from './schedule-booking.ts';
 import { doorNote } from './class-access.ts';
+import { settleWaitlist } from './class-seats.ts';
 import { bookMembersIntoClass, cancelMemberBooking } from './class-booking.ts';
 import type { WaiverEnforcementEnv } from './waiver-enforcement.ts';
 import { canOverrideRegistrationBlock, classBookingRules, getRegistrationEligibility } from './registration-eligibility.ts';
@@ -1136,6 +1137,7 @@ async function publicRoutes(input: {
       });
     }
     const attribution = captureWebsiteAttribution(body);
+    await settleWaitlist(pool as unknown as SqlPool, sessionId);
     const saved = await withTx(pool, async client => {
       const open = (await client.query(
         `select status, starts_at, capacity from class_sessions where id = $1 and trial_open for update`,

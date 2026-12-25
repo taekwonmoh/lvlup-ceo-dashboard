@@ -115,7 +115,15 @@ test('every plan name in use gets the right first guess, however it is typed', a
     ['Grandfathered Monthly Leadership Membership Fees', 'adp', null], ['Leadership Team Add-On', 'adp', null], ['LVLUP Athlete Development Program', 'adp', null],
     ['Grandfathered Monthly LVLUP Athlete Development Program', 'adp', null], ['LVLUP - Athelete  Development Program (Fees)', 'adp', null], ['ADP Add On for MPK students', 'adp', null], ['LVLUP - ADP Add-On', 'adp', null],
     ['Grandfathered Monthly LEGACY Membership Fees', 'legacy', null], ['Legacy Training Team', 'legacy', null], ['Legacy Upgrade', 'legacy', null],
-    ['LVLUP - Mini-Tigers 1X', 'other', 1], ['Tiger Leaders', 'other', null], ['Tiger Leaders Team', 'other', null],
+    ['LVLUP - Mini-Tigers 1X', 'other', 1],
+    ['Athlete Development Program', 'adp', null], ['LVLUP ATHLETE DEVELOPMENT PROGRAM (ADP)', 'adp', null], ['LVLUP Leadership Team', 'adp', null], ['LVLUP Leadership Team Add-On', 'adp', null],
+    ['Leadership Supplement from previous prepaid membership', 'adp', null],
+    ['Tiger Leaders', 'tigers', null], ['Tiger Leaders Team', 'tigers', null], ['Tiger Leadership Team', 'tigers', null], ['2. Tiger Leaders Team', 'tigers', null],
+    ['Tiger Leaders Team Fees', 'tigers', null], ['Tiger Leaders (grandfathered monthly)', 'tigers', null], ['2027 Tiger Leaders - 6 months prepaid', 'tigers', null],
+    ['2026-2027 Competition Team', 'competition', null], ['2026-2027 Competition Team (ADP members)', 'competition', null], ['2026–2027 COMPETITION TEAM (Tiger Leaders)', 'competition', null],
+    ['2026-2027 Competition Team (Legacy, 1 payment)', 'competition', null], ['Competition Team (Season)', 'competition', null],
+    ['Legacy Level 1 Collar Certification', 'fee', null], ['Legacy Booking Fee', 'fee', null],
+    ['2027 Standard (Black Belt Journey)', 'standard', 2],
     ['LVLUP Fitboxing : Unlimited', 'fitboxing', null], ['Fitboxing 1X / Week', 'fitboxing', 1],
     ['Standard', null, null], ['Summer Special', null, null],
   ];
@@ -131,15 +139,48 @@ test('every plan name in use gets the right first guess, however it is typed', a
     assert.deepEqual([row?.plan_group ?? null, row?.per_week ?? null, row?.checked_at ?? null], [group, perWeek, null], name);
   }
   const kinds = Object.fromEntries((await pool.query(`select title, kind || ' ' || counts as says from class_access_titles`)).rows.map(row => [row.title, row.says]));
-  for (const title of ['LVLUP - ADP Combat Weapons (Kids 12 and Under)', 'Athlete Development (Sparring & Combat)', 'LVLUP Athlete Development (XMA)', 'LVLUP - Athlete Development (Strength&Conditiioning)', 'LVLUP - LEGACY', 'LVLUP - Competition Team', 'Competition Team Class']) {
-    assert.equal(kinds[title], 'adp true', title);
-  }
-  assert.equal(kinds.Fitboxing, 'fitboxing true');
   for (const title of ['LVLUP - Beginners', 'LVLUP Tigers', 'Teen & Adult Taekwondo']) assert.equal(kinds[title], 'regular true', title);
-  assert.equal(kinds['Family Class (members only)'], 'everybody true');
   assert.equal(kinds['First Class - Kids'], 'everybody false');
   assert.equal(kinds['Color Belt Testing'], 'everybody false');
   assert.equal(kinds['Movie Night'], undefined, 'not set yet');
+});
+
+/** Every class title on the calendars of the four schools on December 25, 2026, by kind. */
+const TITLES: Record<string, string[]> = {
+  'everybody false': [
+    '1st Class - TIGERS', '1st Class : Ages 8 - Adult', '1st Class : Mini Tigers', '1st Class : Teen/Adults (13+)', 'First Class - Adults (18+)', 'First Class - Ages 8+', 'First Class - Beginners',
+    'First Class - Mini Tigers', 'First Class - Tigers', 'First Class : Ages 8 - Adult', 'FIRST CLASS: Beginners (ages 8+)', 'First Class: Mini-Tigers (ages 3-4)', 'FIRST CLASS: Tigers (ages 4-7)',
+    'Trial Class - Fitboxing', 'Holiday Family Class (ages 8+, guests welcome)', 'Holiday Family Class', 'Leadership/Xtreme Preview', 'Night of 500 Kicks (ages 8+)', 'Night of 500 Kicks', 'Private Test (Reserved for Tigers)',
+  ],
+  'everybody true': ['Family Class (members only)'],
+  'fitboxing true': ['Fitboxing'],
+  'legacy true': ['LVLUP - LEGACY'],
+  'competition false': ['Competition Team Class', 'LVLUP - Competition Team'],
+  'tigers true': ['Tiger Leaders'],
+  'adp true': [
+    'Athlete Development (Sparring & Combat)', 'LVLUP - ADP Combat Weapons (Ages 13-Adult)', 'LVLUP - ADP Combat Weapons (Kids 12 and Under)', 'LVLUP - Athlete Development (Combat Weapons)', 'LVLUP - Athlete Development (Sparring)',
+    'LVLUP - Athlete Development (Strength&Conditiioning)', 'LVLUP - Athlete Development (XMA)', 'LVLUP Athlete Development (Combat Weapons)', 'LVLUP Athlete Development', 'LVLUP Athlete Development (XMA)',
+  ],
+  'regular true': [
+    'Advanced', 'Ages 8-12 Sparring', 'Ages 8-12 Strength & Conditioning', 'Ages 8-12 Taekwondo Workout', 'All Ranks, Ages 8+', 'Black Belt / Red-Black', 'LVLUP - Advance', 'LVLUP - Advanced', 'LVLUP - Beginners (Ages 8+)',
+    'LVLUP - Beginners', 'LVLUP - Black Belts', 'LVLUP - Intermediate', 'LVLUP - Intermediate / Advanced', 'LVLUP - Intermediate/Advance', 'LVLUP - Mini Tigers', 'LVLUP - Tigers (4-7)', 'LVLUP - Tigers (Ages 4-7)',
+    'LVLUP - Tigers', 'LVLUP Adults', 'LVLUP Beginners', 'LVLUP INT / ADV', 'LVLUP INT/ADV', 'LVLUP Intermediate', 'LVLUP Intermediate / Advanced', 'LVLUP Mini - Tigers', 'LVLUP Mini-Tigers', 'LVLUP Tigers',
+    'LVLVUP - Tigers (4-7)', 'Mini Tigers', 'Sparring: Ages 8-12, all ranks', 'Sparring: Teens/Adults, all ranks (sparring gear)', 'Strength & Conditioning: Ages 8-12, all ranks', 'Strength & Conditioning: Teens/Adults, all ranks',
+    'Taekwondo Workout: Ages 8-12, all ranks', 'Taekwondo Workout: Teens/Adults, all ranks', 'Teen/Adult Class (Ages 13+)', 'Teens/Adults', 'Teens/Adults Sparring', 'Teens/Adults Strength & Conditioning', 'Tigers (ages 4-7)',
+  ],
+  'not set yet': ['Specialty Class: Combat Weapons', 'Specialty Class: Sparring (gear required)', 'Specialty Class: XMA'],
+};
+
+test('every class title on the live calendars gets the right first guess', async () => {
+  await pool.query(`delete from class_access_titles`);
+  for (const title of Object.values(TITLES).flat()) await lesson(MON, { title });
+  await pool.query(MIGRATION);
+  for (const [says, titles] of Object.entries(TITLES)) {
+    for (const title of titles) {
+      const row = await one(`select kind || ' ' || counts as says, checked_at from class_access_titles where title_key = public.class_name_key($1)`, [title]);
+      assert.deepEqual([row?.says ?? 'not set yet', row?.checked_at ?? null], [says, null], title);
+    }
+  }
 });
 
 test('running the migration again never changes what an owner saved', async () => {
@@ -308,7 +349,7 @@ test('a plan or class that is not set yet, and a student with no plan, are never
 test('the schedule says for each student how many are left, and why a class is closed', async () => {
   const ivy = await kid('Ivy', [STANDARD]);
   const max = await kid('Max', ['Legacy Training Team'], { family: ivy.family });
-  const [mon, wed, adp, box] = [await lesson(MON), await lesson(WED), await lesson(THU, { title: 'LVLUP - LEGACY' }), await lesson(FRI, { title: 'Fitboxing' })];
+  const [mon, wed, adp, box] = [await lesson(MON), await lesson(WED), await lesson(THU, { title: 'LVLUP Athlete Development' }), await lesson(FRI, { title: 'Fitboxing' })];
   await result(ivy, mon);
   const seen = await api('GET', `/v1/family/schedule?from=${MON}&to=${LATER}`, undefined, ivy.who);
   assert.equal(seen.status, 200, JSON.stringify(seen.json));
@@ -376,7 +417,7 @@ test('staff see the same limit, and can book once with a short reason that is ke
 test('one student without a reason stops the whole group, and nobody is booked', async () => {
   const ivy = await kid('Ivy', [STANDARD]);
   const max = await kid('Max', ['LVLUP Athlete Development Program']);
-  const adp = await lesson(TUE, { title: 'LVLUP - LEGACY' });
+  const adp = await lesson(TUE, { title: 'LVLUP Athlete Development' });
   assert.equal((await api('POST', '/v1/bookings', { sessionId: adp, memberIds: [max.id, ivy.id] })).status, 409);
   assert.equal((await one(`select count(*)::int as n from bookings`)).n, 0);
 });
@@ -452,7 +493,7 @@ test('nobody is turned away at the door, and staff see a note', async () => {
   assert.equal((await row(b)).accessNote, '');
   await pool.query(`insert into class_access_overrides (member_id, session_id, location_id, rule, staff_reason, actor_email, actor_role) values ($1, $2, 'waunakee', 'week_limit', 'Makeup', 'pat@example.test', 'front_desk')`, [ivy.id, c]);
   assert.equal((await row(c)).accessNote, 'Allowed by pat@example.test: Makeup');
-  const adp = await lesson(today, { time: '11:00', title: 'LVLUP - LEGACY' });
+  const adp = await lesson(today, { time: '11:00', title: 'LVLUP Athlete Development' });
   const ben = await kid('Ben', [STANDARD]);
   assert.equal((await punch(adp, ben)).json.accessNote, 'This class is for ADP and Legacy members only.');
 });
@@ -525,8 +566,8 @@ test('a plan change that waits for its day opens ADP from that day on', async ()
   const plan = next();
   await pool.query(`insert into plans (id, location_id, name, program, amount_cents, interval) values ($1, 'waunakee', 'LVLUP Athlete Development Program', 'leadership', 9000, 'monthly')`, [plan]);
   await pool.query(`insert into membership_transfers (membership_id, to_plan_id, to_location_id, effective_on, applied_at) values ($1, $2, 'waunakee', $3, null)`, [ivy.membership, plan, WED]);
-  assert.equal((await result(ivy, await lesson(TUE, { title: 'LVLUP - LEGACY' }))).reason, 'adp_class');
-  assert.equal((await result(ivy, await lesson(WED, { title: 'LVLUP - LEGACY' }))).result, 'booked');
+  assert.equal((await result(ivy, await lesson(TUE, { title: 'LVLUP Athlete Development' }))).reason, 'adp_class');
+  assert.equal((await result(ivy, await lesson(WED, { title: 'LVLUP Athlete Development' }))).result, 'booked');
 });
 
 test('a trial has no limit, and a plan only in the CRM is found by its own name', async () => {
@@ -603,7 +644,7 @@ test('the preview names who it would stop, and turning on needs the list the own
     const id = await lesson(day);
     for (const who of [ivy, max]) assert.equal((await desk(id, who.id)).status, 201);
   }
-  await desk(await lesson(THU, { title: 'LVLUP - LEGACY' }), ben.id);
+  await desk(await lesson(THU, { title: 'LVLUP Athlete Development' }), ben.id);
   const look = (await api('GET', PAGE + '/preview', undefined, LEAD)).json;
   assert.deepEqual([look.counts.students, look.counts.pastLimit, look.counts.closedClass, look.counts.booked], [2, 1, 1, 3]);
   assert.deepEqual(look.students.map((row: any) => [row.name, row.seats.map((seat: any) => seat.why)]), [
@@ -631,4 +672,371 @@ test('families, the front desk, and another school cannot open these settings', 
   assert.equal((await api('GET', PAGE, undefined, token({ platformRole: 'school_lead', locationIds: ['verona'], access: { ...presetAccess('manager'), settings: true } }))).status, 403);
   assert.equal((await api('GET', PAGE + '/preview', undefined, DESK)).status, 403);
   assert.equal((await api('GET', PAGE, undefined, LEAD)).json.can.change, false);
+});
+
+// ---------------------------------------------------------------------------
+// LEGACY, Competition Team, and Tiger Leaders classes.
+// ---------------------------------------------------------------------------
+
+const ADP = 'LVLUP Athlete Development Program';
+const LEGACY = 'Grandfathered Monthly LEGACY Membership Fees';
+const TIGERS = '2. Tiger Leaders Team';
+const TEAM = '2026-2027 Competition Team (ADP members)';
+
+test('each closed class opens only for its own plan, whatever else the student has', async () => {
+  const classes = {
+    adp: await lesson(TUE, { title: 'LVLUP Athlete Development (XMA)' }), legacy: await lesson(TUE, { title: 'LVLUP - LEGACY', time: '18:00' }),
+    team: await lesson(TUE, { title: 'Competition Team Class', time: '19:00' }), tigers: await lesson(TUE, { title: 'Tiger Leaders', time: '16:00' }),
+  };
+  const open = async (plans: string[], over = {}) => {
+    const who = await kid('Kit', plans, over);
+    const says = [];
+    for (const [name, id] of Object.entries(classes)) says.push((await result(who, id)).result === 'booked' ? name : '');
+    return says.filter(Boolean).join(' ');
+  };
+  assert.equal(await open([STANDARD]), '');
+  assert.equal(await open([ADP]), 'adp');
+  assert.equal(await open(['Leadership Supplement from previous prepaid membership']), 'adp');
+  assert.equal(await open([LEGACY]), 'adp legacy');
+  assert.equal(await open([STANDARD, 'Legacy Upgrade']), 'adp legacy');
+  assert.equal(await open([STANDARD, TEAM]), 'team');
+  assert.equal(await open([ADP, TEAM]), 'adp team');
+  assert.equal(await open([LEGACY, TEAM]), 'adp legacy team');
+  assert.equal(await open([TIGERS]), 'tigers');
+  assert.equal(await open(['LVLUP Fitboxing : Unlimited']), '');
+  assert.equal(await open([STANDARD, 'Legacy Level 1 Collar Certification']), '', 'a certification is not a Legacy membership');
+  assert.equal(await open([]), 'adp', 'no plan has no limit, but these three are only for who has them');
+  assert.equal(await open([STANDARD], { status: 'trial' }), 'adp');
+  assert.equal(await open(['Summer Special']), 'adp legacy team tigers', 'a plan nobody has set yet closes nothing');
+});
+
+test('the Competition Team add-on opens those classes and changes nothing else, and they use up no class', async () => {
+  const ivy = await kid('Ivy', [STANDARD, TEAM]);
+  for (const day of [MON, TUE, WED]) assert.equal((await result(ivy, await lesson(day, { title: 'LVLUP - Competition Team' }))).result, 'booked');
+  for (const day of [MON, TUE]) assert.equal((await result(ivy, await lesson(day, { time: '18:00' }))).result, 'booked');
+  const third = await result(ivy, await lesson(WED, { time: '18:00' }));
+  assert.deepEqual([third.reason, third.week.limit, third.week.used], ['week_limit', 2, 2]);
+  assert.equal((await result(ivy, await lesson(THU, { title: 'LVLUP - Competition Team' }))).result, 'booked', 'also when the week is full');
+  const only = await kid('Tam', [TEAM]);
+  assert.equal((await result(only, await lesson(FRI, { title: 'LVLUP - Competition Team' }))).result, 'booked');
+  // A certification beside a Standard membership does not lift the limit.
+  const ben = await kid('Ben', [STANDARD, 'Legacy Level 1 Collar Certification']);
+  for (const day of [MON, TUE]) await result(ben, await lesson(day));
+  assert.equal((await result(ben, await lesson(WED))).reason, 'week_limit');
+});
+
+test('families read why, and what they can do instead', async () => {
+  const says = async (plans: string[], title: string) => { const row = await result(await kid('Ivy', plans), await lesson(WED, { title })); return [row.reason, row.message]; };
+  assert.deepEqual(await says([STANDARD], 'LVLUP - LEGACY'), ['legacy_class', 'This class is for Legacy members. Ivy can book a regular class. Ask the front desk about joining Legacy.']);
+  assert.deepEqual(await says([ADP], 'LVLUP - LEGACY'), ['legacy_class', 'This class is for Legacy members. Ivy can book any regular or ADP class. Ask the front desk about joining Legacy.']);
+  assert.deepEqual(await says([LEGACY], 'Competition Team Class'), ['competition_class', 'This class is for the Competition Team. Ivy can book any regular or ADP class. Ask the front desk about joining the team.']);
+  assert.deepEqual(await says(['LVLUP Fitboxing : Unlimited'], 'Tiger Leaders'), ['tigers_class', 'This class is for Tiger Leaders. Ivy can book a Fitboxing class. Ask the front desk about joining Tiger Leaders.']);
+  const full = await kid('Ivy', [STANDARD]);
+  for (const day of [MON, TUE]) await result(full, await lesson(day));
+  assert.equal((await result(full, await lesson(WED, { title: 'LVLUP Athlete Development' }))).message,
+    `This class is for ADP and Legacy members. Ivy can book a regular class again from ${longDay(LATER)}. Ask the front desk about joining ADP.`);
+  const ivy = await kid('Ivy', [ADP]);
+  const team = await lesson(THU, { title: 'Competition Team Class' });
+  assert.equal((await desk(team, ivy.id)).json.error.message, 'Ivy Test: This class is only for students with the Competition Team add-on. Write a short reason to book anyway.');
+  assert.equal((await desk(team, ivy.id, { accessReason: 'Trying out for the team' })).status, 201);
+  assert.equal((await one(`select rule from class_access_overrides where session_id = $1`, [team])).rule, 'competition_class');
+});
+
+// ---------------------------------------------------------------------------
+// With the switch off, and at Go Ninja.
+// ---------------------------------------------------------------------------
+
+test('canceling a missed class changes nothing while the switch is off, and never at Go Ninja', async () => {
+  await limitsOn('waunakee', false);
+  for (const school of ['waunakee', 'goninjaW']) {
+    const ivy = await kid('Ivy', [STANDARD], { school });
+    for (const missed of ['released', 'no_show']) {
+      const id = await lesson(MON, { school, time: missed === 'released' ? '17:00' : '18:00' });
+      const seat = (await desk(id, ivy.id)).json.bookings[0].id;
+      await pool.query(`update bookings set status = $2 where id = $1`, [seat, missed]);
+      const first = await api('POST', `/v1/bookings/${seat}/cancel`, {});
+      assert.deepEqual([first.status, first.json], [200, { cancelled: true, promotedBookingId: null }]);
+      const second = await api('POST', `/v1/class-bookings/${seat}/cancel`, {});
+      assert.deepEqual([second.status, second.json], [200, { cancelled: true, wasActive: false, sessionId: id, promotedBookingId: null, charged: false }]);
+      assert.equal(await status(id, ivy.id), missed, school);
+    }
+  }
+});
+
+test('with the switch off the waitlist works as before, and no answer has a new field', async () => {
+  await limitsOn('waunakee', false);
+  const [ada, ivy, ben] = [await kid('Ada', [STANDARD]), await kid('Ivy', [STANDARD]), await kid('Ben', [STANDARD])];
+  const full = await lesson(FRI, { capacity: 1 });
+  await result(ada, full);
+  await result(ivy, full);
+  await pool.query(`update class_sessions set capacity = 2 where id = $1`, [full]);
+  assert.equal((await result(ivy, full)).result, 'already');
+  assert.equal((await result(ben, full)).result, 'booked', 'the seat is not kept for the one waiting');
+  assert.equal(await status(full, ivy.id), 'waitlist');
+  const roster = (await api('GET', `/v1/schedule/sessions/${full}/roster`)).json.roster[0];
+  assert.deepEqual(['missed' in roster, 'accessNote' in roster], [false, false]);
+  await api('POST', `/v1/schedule/sessions/${full}/cancel`, {});
+  assert.equal('limited' in (await api('POST', `/v1/schedule/sessions/${full}/restore`)).json, false);
+});
+
+// ---------------------------------------------------------------------------
+// After the last day of a membership.
+// ---------------------------------------------------------------------------
+
+test('after the last day the rule of the membership stays, in that week and in later ones', async () => {
+  const ivy = await kid('Ivy', [STANDARD]);
+  await pool.query(`update memberships set status = 'pending_cancel', ends_on = $2 where id = $1`, [ivy.membership, TUE]);
+  for (const day of [MON, TUE]) assert.equal((await result(ivy, await lesson(day))).result, 'booked');
+  const [wed, thu, box] = [await lesson(WED), await lesson(THU, { title: 'LVLUP Athlete Development' }), await lesson(FRI, { title: 'Fitboxing' })];
+  const check = async (when: string) => {
+    assert.deepEqual([(await result(ivy, wed)).reason, (await result(ivy, thu)).reason, (await result(ivy, box)).reason], ['week_limit', 'adp_class', 'fitboxing_class'], when);
+  };
+  await check('still in its notice');
+  for (const n of [0, 1]) assert.equal((await result(ivy, await lesson(addDays(LATER, n)))).result, 'booked');
+  assert.equal((await result(ivy, await lesson(addDays(LATER, 2)))).reason, 'week_limit', 'the week after');
+  await pool.query(`update memberships set status = 'cancelled', next_bill_on = null where id = $1`, [ivy.membership]);
+  await pool.query(`update imported_billing_schedules set schedule_status = 'cancelled' where membership_id = $1`, [ivy.membership]);
+  await check('after the daily job ended it');
+});
+
+test('the membership that ended last decides, with the add-ons it had at the end', async () => {
+  const end = async (who: Kid, membership: string, on: string) => {
+    await pool.query(`update memberships set status = 'cancelled', started_on = '2026-01-01', ends_on = $2 where id = $1`, [membership, on]);
+    await pool.query(`update imported_billing_schedules set schedule_status = 'cancelled' where membership_id = $1`, [membership]);
+  };
+  const adp = await lesson(WED, { title: 'LVLUP Athlete Development' });
+  // ADP long ago, Standard at the end.
+  const ivy = await kid('Ivy', [ADP]);
+  const later = await kid('Gone', [STANDARD]);
+  await pool.query(`update membership_members set member_id = $2 where membership_id = $1`, [later.membership, ivy.id]);
+  await end(ivy, ivy.membership, '2026-06-30');
+  await end(ivy, later.membership, '2026-12-01');
+  assert.equal((await result(ivy, adp)).reason, 'adp_class');
+  // One membership: an ADP add-on that stopped months before the Standard line.
+  const ben = await kid('Ben', [STANDARD, 'LVLUP - ADP Add-On']);
+  await pool.query(`update imported_billing_schedules set schedule_status = 'cancelled', gymdesk_next_bill_on = '2026-07-01' where membership_id = $1 and plan_name like '%ADP%'`, [ben.membership]);
+  await end(ben, ben.membership, '2026-12-01');
+  assert.equal((await result(ben, adp)).reason, 'adp_class');
+  // Stopped together: the add-on counts.
+  const max = await kid('Max', [STANDARD, 'LVLUP - ADP Add-On']);
+  await end(max, max.membership, '2026-12-01');
+  assert.equal((await result(max, adp)).result, 'booked');
+  // A trial starts fresh, and so does a new membership.
+  const eli = await kid('Eli', [STANDARD]);
+  await end(eli, eli.membership, '2026-12-01');
+  const again = await kid('New', [STANDARD], { status: 'trial' });
+  await pool.query(`update membership_members set member_id = $2 where membership_id = $1`, [again.membership, eli.id]);
+  for (const day of [MON, TUE, WED]) assert.equal((await result(eli, await lesson(day))).result, 'booked');
+});
+
+// ---------------------------------------------------------------------------
+// Room in the week again.
+// ---------------------------------------------------------------------------
+
+/** A class with one seat that Ivy waits for. Her week is full, and the seat is open. */
+async function passedOver(others: string[] = []) {
+  const [ada, ivy] = [await kid('Ada', [TIGERS]), await kid('Ivy', [STANDARD])];
+  const full = await lesson(FRI, { capacity: 1 });
+  const seat = await result(ada, full);
+  assert.equal((await result(ivy, full)).result, 'waitlisted');
+  const rest: Kid[] = [];
+  for (const name of others) { const who = await kid(name, [STANDARD]); await result(who, full); rest.push(who); }
+  const [mon, tue] = [await result(ivy, await lesson(MON)), await result(ivy, await lesson(TUE))];
+  assert.deepEqual([mon.result, tue.result], ['booked', 'booked']);
+  return { ada, ivy, full, rest, mon: mon.bookingId as string, tue: tue.bookingId as string, open: () => api('POST', `/v1/bookings/${seat.bookingId}/cancel`, {}) };
+}
+
+test('a student who gets room in the week again gets the open seat they wait for', async () => {
+  for (const path of ['/v1/bookings', '/v1/class-bookings']) {
+    for (const who of ['family', 'staff']) {
+      const at = await passedOver();
+      await at.open();
+      assert.equal(await status(at.full, at.ivy.id), 'waitlist', 'her week is full');
+      assert.equal((await api('POST', `${path}/${at.mon}/cancel`, {}, who === 'family' ? at.ivy.who : DESK)).status, 200);
+      assert.equal(await status(at.full, at.ivy.id), 'booked', `${who} ${path}`);
+      assert.equal((await result(at.ivy, await lesson(WED))).reason, 'week_limit', 'that seat is her second class');
+    }
+  }
+});
+
+test('she also gets it when staff cancel a missed class, or the school calls a class or a day off', async () => {
+  const free: Record<string, (at: Awaited<ReturnType<typeof passedOver>>) => Promise<unknown>> = {
+    missed: async at => { await pool.query(`update bookings set status = 'no_show' where id = $1`, [at.mon]); return api('POST', `/v1/bookings/${at.mon}/cancel`, {}); },
+    'missed, the other path': async at => { await pool.query(`update bookings set status = 'released' where id = $1`, [at.mon]); return api('POST', `/v1/class-bookings/${at.mon}/cancel`, {}); },
+    class: async at => api('POST', `/v1/schedule/sessions/${(await one(`select session_id from bookings where id = $1`, [at.mon])).session_id}/cancel`, {}),
+    day: () => api('POST', '/v1/schedule/close-day', { locationId: 'waunakee', on: MON }),
+  };
+  for (const [name, run] of Object.entries(free)) {
+    await pool.query(`delete from class_closures`);
+    const at = await passedOver();
+    await at.open();
+    const res = await run(at) as { status: number };
+    assert.equal(res.status, 200, name);
+    assert.equal(await status(at.full, at.ivy.id), 'booked', name);
+  }
+});
+
+test('she also gets it when a series no longer runs on that day', async () => {
+  const at = await passedOver();
+  await at.open();
+  const fields = { locationId: 'waunakee', program: 'taekwondo', title: 'LVLUP - Beginners', weekdays: [1, 3], startLocal: '19:00', durationMin: 45, capacity: 20, waitlistCapacity: 4, instructors: ['Casey Coach'] };
+  const template = next();
+  await pool.query(
+    `insert into class_templates (id, location_id, program, title, weekday, weekdays, start_local, duration_min, capacity, waitlist_capacity) values ($1, 'waunakee', 'taekwondo', $2, 1, '{1,3}', '19:00', 45, 20, 4)`,
+    [template, fields.title],
+  );
+  await pool.query(`update class_sessions set template_id = $1, occurrence_on = $2 where id = (select session_id from bookings where id = $3)`, [template, MON, at.mon]);
+  const edit = await api('PATCH', `/v1/schedule/templates/${template}`, { ...fields, weekdays: [3], applyTo: 'future', from: today }, OWNER);
+  assert.equal(edit.status, 200, JSON.stringify(edit.json));
+  assert.equal((await one(`select status from bookings where id = $1`, [at.mon])).status, 'cancelled');
+  assert.equal(await status(at.full, at.ivy.id), 'booked');
+});
+
+test('open seats go in the order of the waitlist, and only to who may have them', async () => {
+  const at = await passedOver(['Ben', 'Cal']);
+  const [ben, cal] = at.rest;
+  // Ben fills his week too. The seat opens: Cal is the only one who may have it.
+  const bens = [await result(ben, await lesson(MON)), await result(ben, await lesson(TUE))];
+  await at.open();
+  assert.equal(await status(at.full, cal.id), 'booked');
+  await pool.query(`update class_sessions set capacity = 2 where id = $1`, [at.full]);
+  // Both get room: Ivy waited longer.
+  await pool.query(`update bookings set status = 'cancelled' where id = $1`, [at.mon]);
+  await api('POST', `/v1/bookings/${bens[0].bookingId}/cancel`, {}, ben.who);
+  assert.deepEqual([await status(at.full, at.ivy.id), await status(at.full, ben.id)], ['booked', 'waitlist']);
+  assert.equal((await one(`select count(*)::int as n from bookings where session_id = $1 and status = 'booked'`, [at.full])).n, 2);
+});
+
+test('one freed class fills one waiting seat, the earlier class', async () => {
+  const ivy = await kid('Ivy', [STANDARD]);
+  const ada = await kid('Ada', [TIGERS]);
+  const waits = [await lesson(THU, { capacity: 1 }), await lesson(FRI, { capacity: 1 })];
+  const seats = [];
+  for (const id of waits) { seats.push(await result(ada, id)); await result(ivy, id); }
+  const mon = await result(ivy, await lesson(MON));
+  await result(ivy, await lesson(TUE));
+  for (const seat of seats) await api('POST', `/v1/bookings/${seat.bookingId}/cancel`, {});
+  await api('POST', `/v1/bookings/${mon.bookingId}/cancel`, {}, ivy.who);
+  assert.deepEqual([await status(waits[0], ivy.id), await status(waits[1], ivy.id)], ['booked', 'waitlist']);
+});
+
+test('a waiting student who books an open seat gets it, or reads why not', async () => {
+  const at = await passedOver();
+  await at.open();
+  const no = await result(at.ivy, at.full);
+  assert.deepEqual([no.result, no.reason], ['unavailable', 'week_limit']);
+  // Her membership changes while she waits. Nothing was canceled, so pressing Book is what gives her the seat.
+  await pool.query(`update imported_billing_schedules set plan_name = $2 where membership_id = $1`, [at.ivy.membership, ADP]);
+  const yes = await result(at.ivy, at.full);
+  assert.deepEqual([yes.result, yes.message], ['booked', 'Ivy Test is booked.']);
+  assert.equal((await one(`select count(*)::int as n from bookings where session_id = $1 and member_id = $2 and status <> 'cancelled'`, [at.full, at.ivy.id])).n, 1);
+  assert.equal((await result(at.ivy, at.full)).result, 'already');
+});
+
+test('the older paths and the desk give the seat too, and staff can give it with a reason', async () => {
+  for (const path of ['/v1/sessions', '/v1/bookings']) {
+    const at = await passedOver();
+    await at.open();
+    const book = (more = {}) => path === '/v1/sessions' ? desk(at.full, at.ivy.id, more) : api('POST', path, { sessionId: at.full, memberIds: [at.ivy.id], ...more });
+    assert.equal((await book()).json.error.code, 'class_access_reason', path);
+    const given = await book({ accessReason: 'Last class before testing' });
+    assert.deepEqual([given.status, given.json.bookings[0].status], [201, 'booked'], path);
+    assert.equal(await status(at.full, at.ivy.id), 'booked');
+  }
+  const waits = await passedOver();
+  assert.equal((await desk(waits.full, waits.ivy.id)).json.error.code, 'already_booked', 'no seat is open');
+});
+
+test('nobody gets ahead of a waiting student who may have the seat', async () => {
+  for (const who of ['member', 'waiting', 'staff', 'refused']) {
+    const at = await passedOver(who === 'waiting' ? ['Ben'] : []);
+    if (who === 'waiting') for (const day of [MON, TUE]) await result(at.rest[0], await lesson(day));
+    await at.open();
+    await pool.query(`update imported_billing_schedules set plan_name = $2 where membership_id = $1`, [at.ivy.membership, ADP]);
+    const ben = at.rest[0] || await kid('Ben', [STANDARD]);
+    if (who === 'refused') for (const day of [MON, TUE]) await result(ben, await lesson(day));
+    if (who === 'staff') assert.equal((await desk(at.full, ben.id)).json.bookings[0].status, 'waitlist');
+    else assert.equal((await result(ben, at.full)).result, { member: 'waitlisted', waiting: 'already', refused: 'unavailable' }[who], who);
+    assert.equal(await status(at.full, at.ivy.id), 'booked', `${who}: Ivy waited first`);
+  }
+});
+
+test('many at once: no class is overfilled, no week goes past its limit, and nobody waits forever', async () => {
+  for (let round = 0; round < 6; round++) {
+    const kids = await Promise.all(['Ada', 'Ben', 'Cal', 'Dee', 'Eva', 'Fay'].map(name => kid(name, [STANDARD])));
+    const days = [MON, TUE, WED, THU];
+    const small = await Promise.all(days.map(day => lesson(day, { capacity: 2 })));
+    await Promise.all(kids.flatMap((who, n) => [0, 1, 2].map(k => result(who, small[(n + k) % 4]))));
+    const held = async () => (await pool.query(`select b.id, b.session_id, b.member_id, b.status, s.starts_at from bookings b join class_sessions s on s.id = b.session_id where b.session_id = any($1::uuid[]) and b.status in ('booked', 'waitlist')`, [small])).rows;
+    const rows = await held();
+    const answers = await Promise.all([
+      ...rows.filter((_, n) => n % 2 === round % 2).map((row, n) => api('POST', `/v1/${n % 2 ? 'bookings' : 'class-bookings'}/${row.id}/cancel`, {}, n % 3 ? DESK : kids.find(who => who.id === row.member_id)!.who)),
+      ...kids.map((who, n) => family(who, small[(n + 3) % 4])),
+      ...kids.map((who, n) => desk(small[(n + round) % 4], who.id)),
+      api('POST', `/v1/schedule/sessions/${small[round % 4]}/cancel`, {}).then(() => api('POST', `/v1/schedule/sessions/${small[round % 4]}/restore`)),
+      api('POST', '/v1/schedule/close-day', { locationId: 'waunakee', on: days[(round + 1) % 4] }).then(() => api('POST', '/v1/schedule/open-day', { locationId: 'waunakee', on: days[(round + 1) % 4] })),
+    ]);
+    assert.deepEqual(answers.filter(res => res.status >= 500).map(res => res.json), [], 'nothing was blocked');
+    const now = await held();
+    for (const id of small) assert.ok(now.filter(row => row.session_id === id && row.status === 'booked').length <= 2, 'overfilled');
+    for (const who of kids) assert.ok(now.filter(row => row.member_id === who.id && row.status === 'booked').length <= 2, 'past the week');
+    for (const id of small) {
+      const booked = now.filter(row => row.session_id === id && row.status === 'booked').length;
+      const could = now.filter(row => row.session_id === id && row.status === 'waitlist' && now.filter(other => other.member_id === row.member_id && other.status === 'booked').length < 2);
+      assert.ok(booked === 2 || !could.length, `round ${round}: a seat is open and somebody who may have it still waits`);
+    }
+  }
+});
+
+// ---------------------------------------------------------------------------
+// The class list, and a shared membership.
+// ---------------------------------------------------------------------------
+
+test('the class list marks a missed class that counts, and canceling it there gives the class back', async () => {
+  const [ivy, max, sam] = [await kid('Ivy', [STANDARD]), await kid('Max', [ADP]), await kid('Sam', [STANDARD])];
+  const past = await lesson(MON);
+  for (const who of [ivy, max, sam]) await desk(past, who.id);
+  const list = async () => Object.fromEntries((await api('GET', `/v1/schedule/sessions/${past}/roster`)).json.roster.map((row: any) => [row.firstName, row]));
+  assert.equal((await list()).Ivy.missed, false, 'the class is not over');
+  await pool.query(`update class_sessions set starts_at = now() - interval '2 hours', ends_at = now() - interval '1 hour' where id = $1`, [past]);
+  await pool.query(`insert into attendance (session_id, member_id, location_id, attended_on, status, source) values ($1, $2, 'waunakee', $3, 'present', 'staff')`, [past, sam.id, today]);
+  await pool.query(`update bookings set status = 'released' where session_id = $1 and member_id = $2`, [past, ivy.id]);
+  const seen = await list();
+  assert.deepEqual([seen.Ivy.missed, seen.Max.missed, seen.Sam.missed], [true, false, false]);
+  assert.equal((await loadStudents(pool, [ivy.id], today, today)).get(ivy.id)!.visits.length, 1);
+  assert.equal((await api('POST', `/v1/bookings/${seen.Ivy.id}/cancel`, {})).json.cancelled, true);
+  assert.equal((await list()).Ivy, undefined);
+  assert.equal((await loadStudents(pool, [ivy.id], today, today)).get(ivy.id)!.visits.length, 0);
+});
+
+test('two students on one membership: the add-on goes to the one on its billing line', async () => {
+  const [ivy, sam] = [await kid('Ivy', [STANDARD]), await kid('Sam', [])];
+  await pool.query(`insert into membership_members (membership_id, member_id) values ($1, $2)`, [ivy.membership, sam.id]);
+  const ref = (await one(`select gymdesk_member_id from memberships where id = $1`, [ivy.membership])).gymdesk_member_id;
+  await pool.query(`insert into imported_billing_schedules (location_id, gymdesk_member_id, membership_id, plan_name, amount_cents, gymdesk_next_bill_on, gymdesk_subscription_id) values ('waunakee', 'g-sam', $1, 'LVLUP - ADP Add-On', 4000, $2, 's-sam')`, [ivy.membership, addDays(today, 20)]);
+  const adp = await lesson(TUE, { title: 'LVLUP Athlete Development' });
+  await desk(adp, sam.id);
+  const shared = async () => (await api('GET', `/v1/settings/waunakee/class-access/preview`, undefined, OWNER)).json.shared;
+  await desk(adp, ivy.id, { accessReason: 'not known yet' });
+  assert.deepEqual(await shared(), ['Ivy Test', 'Sam Test'], 'nobody can tell whose it is, and the page says so');
+  await pool.query(`update members set firebase_student_key = 'gymdesk_' || $2 where id = $1`, [ivy.id, ref]);
+  await pool.query(`insert into external_ids (entity_type, entity_id, system, value) values ('member', $1, 'gymdesk', 'g-sam')`, [sam.id]);
+  assert.deepEqual(await shared(), []);
+  const next = await lesson(WED, { title: 'LVLUP Athlete Development' });
+  assert.equal((await result(ivy, next)).reason, 'adp_class');
+  assert.equal((await family(sam, next)).json.booking.results[0].result, 'booked');
+  await pool.query(`delete from membership_members where membership_id = $1 and member_id = $2`, [ivy.membership, sam.id]);
+});
+
+test('the read-only check lists names the two lists do not cover, and no people', async () => {
+  const sql = readFileSync(new URL('../../docs/crm/class-limits-check.sql', import.meta.url), 'utf8');
+  await kid('Zed', ['Quokka Plan']);
+  await lesson(TUE, { title: 'Specialty Class: XMA' });
+  await lesson(TUE, { title: 'Movie Night', school: 'goninjaW' });
+  const rows = (await pool.query(sql)).rows;
+  assert.deepEqual(Object.keys(rows[0]), ['list', 'name', 'schools', 'how_many']);
+  assert.ok(rows.some(row => row.list === 'membership' && row.name === 'Quokka Plan' && row.how_many === 1 && row.schools === 'waunakee'));
+  assert.ok(rows.some(row => row.list === 'class' && row.name === 'Specialty Class: XMA'));
+  assert.equal(rows.some(row => /Movie Night|Zed|Fitboxing$/.test(row.name)), false);
+  assert.doesNotMatch(sql, /insert|update|delete|first_name|last_name/i);
 });

@@ -364,7 +364,7 @@
   function restoredText(body) {
     if (body.told && body.told.length) backOn = body.told;
     return (body.told && body.told.length ? ' ' + STILL_OFF : '') + (body.rebooked ? ' ' + people(body.rebooked) + ' booked again.' : '') +
-      (body.notRebooked && body.notRebooked.length ? ' No class left on the membership, so not booked: ' + body.notRebooked.join(', ') + '.' : '');
+      (body.notRebooked && body.notRebooked.length ? (body.limited ? ' No class left on the membership, so not booked: ' : ' No class credits left, so not booked: ') + body.notRebooked.join(', ') + '.' : '');
   }
 
   function handle(act, el, ctx) {

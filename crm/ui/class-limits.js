@@ -2,8 +2,10 @@
  * schools, the switch is for one school. A row marked "Please check" is a first guess. Nothing
  * counts as saved until the server answers with it. */
 (function (root) {
-  var GROUPS = [['standard', 'Standard'], ['adp', 'ADP'], ['legacy', 'Legacy'], ['fitboxing', 'Fitboxing only'], ['other', 'Other']];
-  var KINDS = [['regular', 'Regular'], ['adp', 'ADP only'], ['fitboxing', 'Fitboxing'], ['everybody', 'Everybody']];
+  var GROUPS = [['standard', 'Standard'], ['adp', 'ADP'], ['legacy', 'Legacy'], ['tigers', 'Tiger Leaders'], ['competition', 'Competition Team add-on'], ['fitboxing', 'Fitboxing only'], ['other', 'Other'], ['fee', 'Fee, not a membership']];
+  var KINDS = [['regular', 'Regular'], ['adp', 'ADP and Legacy'], ['legacy', 'LEGACY'], ['competition', 'Competition Team'], ['tigers', 'Tiger Leaders'], ['fitboxing', 'Fitboxing'], ['everybody', 'Everybody']];
+  // Beside a membership. They say nothing about how many classes a week.
+  var EXTRAS = { competition: 'Opens Competition Team classes. Changes nothing else.', fee: 'Gives no classes and limits nobody.' };
   var STATES = { guess: 'Please check', 'new': 'Not set yet' };
 
   function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
@@ -48,7 +50,7 @@
   }
   function planChanged(at, row) {
     var now = planNow(at, row);
-    return !!now.group && (now.group !== (row.group || '') || now.perWeek.trim() !== (row.perWeek == null ? '' : String(row.perWeek)));
+    return !!now.group && (now.group !== (row.group || '') || !EXTRAS[now.group] && now.perWeek.trim() !== (row.perWeek == null ? '' : String(row.perWeek)));
   }
   function classChanged(at, row) {
     var now = classNow(at, row);
@@ -56,13 +58,13 @@
   }
   function planBody(at, row) {
     var now = planNow(at, row);
-    var typed = now.perWeek.trim();
+    var typed = EXTRAS[now.group] ? '' : now.perWeek.trim();
     if (typed && !/^\d+$/.test(typed)) return { error: row.name + ': type how many classes a week, or leave it blank for no limit.' };
     return { key: row.key, group: now.group, perWeek: typed ? Number(typed) : null };
   }
   function classBody(at, row) {
     var now = classNow(at, row);
-    return { key: row.key, kind: now.kind, counts: now.kind === 'everybody' ? now.counts : true };
+    return { key: row.key, kind: now.kind, counts: now.kind === 'everybody' ? now.counts : now.kind !== 'competition' };
   }
   function anyChanged(at) {
     return at.body.plans.some(function (row) { return planChanged(at, row); }) || at.body.classes.some(function (row) { return classChanged(at, row); });
@@ -87,7 +89,7 @@
     var off = at.body.can.change ? '' : ' disabled';
     return '<li>' + head(ctx, at, 'plans', row, row.name, students(row.students)) +
       '<div class="lim-boxes">' + pick(ctx, 'plans', row, 'group', now.group, GROUPS, 'What ' + row.name + ' is', off) +
-      '<label>Classes a week<input id="set-lim-plans-perWeek-' + ctx.esc(row.key) + '" inputmode="numeric" placeholder="No limit" value="' + ctx.esc(now.perWeek) + '" data-act="lim-field" data-list="plans" data-key="perWeek" data-row="' + ctx.esc(row.key) + '" aria-label="Classes a week for ' + ctx.esc(row.name) + '"' + off + '></label></div></li>';
+      (EXTRAS[now.group] ? '<span class="set-help">' + EXTRAS[now.group] + '</span></div></li>' : '<label>Classes a week<input id="set-lim-plans-perWeek-' + ctx.esc(row.key) + '" inputmode="numeric" placeholder="No limit" value="' + ctx.esc(now.perWeek) + '" data-act="lim-field" data-list="plans" data-key="perWeek" data-row="' + ctx.esc(row.key) + '" aria-label="Classes a week for ' + ctx.esc(row.name) + '"' + off + '></label></div></li>');
   }
 
   function classHtml(ctx, at, row) {
@@ -122,6 +124,7 @@
     return '<div class="lim-preview" id="lim-preview"><h3>The next 14 days at ' + esc(ctx.school(sc.id)) + '</h3>' +
       '<p>' + students(n.booked) + ' booked. ' + (n.students ? students(n.students) + (on ? ' past what the membership gives' : ' would be stopped') + ': ' + n.pastLimit + ' with too many classes in a week, ' + n.closedClass + ' in a class the membership does not open.' : 'Nobody ' + (on ? 'is past what the membership gives.' : 'would be stopped.')) + '</p>' +
       (n.noPlanSet ? '<p class="set-help">' + n.noPlanSet + ' of them ' + (n.noPlanSet === 1 ? 'has' : 'have') + ' no limit, because there is no membership or it is not set yet.</p>' : '') +
+      (body.shared && body.shared.length ? '<p class="set-note">These students share a membership with somebody else, and the billing does not say whose add-on it is, so both get it: ' + esc(body.shared.join(', ')) + '. Give each their own membership to fix it.</p>' : '') +
       (check ? '<p class="set-note">Still a first guess: ' + check + '. Check them below, because a wrong guess stops the wrong student.</p>' : '') +
       (unset ? '<p class="set-help">Not set yet: ' + unset + '. They limit nobody.</p>' : '') +
       (body.students.length ? '<ul class="set-list lim-names">' + body.students.map(function (row) {
@@ -142,11 +145,11 @@
     var on = at.body.on;
     var can = at.body.can.change;
     return top + '<div class="card set-card"><p><strong>' + (on ? 'On at ' : 'Off at ') + ctx.esc(ctx.school(sc.id)) + '.</strong> ' + (on ? 'Families cannot book past what their membership gives.' : 'Nobody is limited.') + '</p>' +
-      '<p class="set-help">A week is Monday to Sunday. ADP and Legacy members can go to every class, and to Fitboxing for free from age 18. A missed class counts, unless staff cancel that booking. Nobody is turned away at the door. Staff see a note.</p>' +
+      '<p class="set-help">A week is Monday to Sunday. ADP and Legacy members have no weekly limit, and Fitboxing is free for them from age 18. LEGACY classes are only for Legacy members, Tiger Leaders classes only for Tiger Leaders, and Competition Team classes only for students with that add-on. A missed class counts, unless staff cancel that booking. To do that, open the class on the schedule. Nobody is turned away at the door. Staff see a note.</p>' +
       '<div class="set-bar">' + (on && can ? '<button type="button" class="big" data-act="lim-off"' + (at.busy ? ' disabled' : '') + '>Turn off</button>' : '') +
       '<button type="button" class="big" data-act="lim-look">' + (on ? 'See who is past the limit' : 'See who this would stop') + '</button></div>' + previewHtml(ctx, sc, at) + '</div>' +
       '<p class="set-help">These two lists are the same for all four LVLUP schools.' + (can ? '' : ' Only an owner can change them.') + '</p>' +
-      listHtml(ctx, at, 'plans', 'What each membership gives', 'Leave the number blank for no limit. ADP and Legacy open every class. A membership that is not set yet has no limit.', at.body.plans, function (row) { return planHtml(ctx, at, row); }) +
+      listHtml(ctx, at, 'plans', 'What each membership gives', 'Leave the number blank for no limit. The Competition Team add-on only opens Competition Team classes. A membership that is not set yet has no limit.', at.body.plans, function (row) { return planHtml(ctx, at, row); }) +
       listHtml(ctx, at, 'classes', 'What kind each class is', 'A new class with the same name is the same kind. A class that is not set yet is open to everyone and does not use up a class.', at.body.classes, function (row) { return classHtml(ctx, at, row); }) +
       '<p class="set-problem" id="lim-problem" role="alert">' + ctx.esc(at.problem) + '</p>' +
       (can ? '<div class="set-bar"><button type="button" class="big" data-act="lim-undo"' + (anyChanged(at) && !at.busy ? '' : ' disabled') + '>Undo changes</button>' +

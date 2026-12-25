@@ -142,3 +142,20 @@ test('a page that does not load says so and can be tried again', async () => {
   await page.click('lim-retry');
   assert.equal(page.count(PAGE), 2);
 });
+
+test('an add-on or a fee asks for no number, and a Competition Team class never uses up a class', async () => {
+  const page = await open({ answer: () => ok(view()) });
+  page.type('plans', 'flex', 'group', 'competition');
+  page.type('classes', 'legacy', 'kind', 'competition');
+  await page.click('lim-look');
+  assert.match(page.text(), /Opens Competition Team classes\. Changes nothing else\./);
+  await page.click('lim-save');
+  assert.deepEqual(page.sent[0].body, { version: 'v1', plans: [{ key: 'flex', group: 'competition', perWeek: null }], classes: [{ key: 'legacy', kind: 'competition', counts: false }] });
+  for (const word of ['LEGACY', 'Competition Team', 'Tiger Leaders', 'ADP and Legacy']) assert.ok(page.html().includes(`>${word}</option>`), word);
+});
+
+test('a membership shared by two students is named when nobody can tell whose add-on it is', async () => {
+  const page = await open({ look: { shared: ['Ivy <i>Test'] } });
+  await page.click('lim-look');
+  assert.match(page.text(), /share a membership with somebody else.*both get it: Ivy &lt;i&gt;Test\./);
+});

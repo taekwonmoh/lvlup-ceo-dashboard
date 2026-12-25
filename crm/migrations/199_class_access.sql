@@ -33,7 +33,9 @@ $$;
 create table if not exists class_access_plans (
   name_key text primary key check (name_key = public.class_name_key(name)),
   name text not null check (char_length(name) <= 200),
-  plan_group text not null check (plan_group in ('standard', 'adp', 'legacy', 'fitboxing', 'other')),
+  -- competition is an add-on: it opens Competition Team classes and changes nothing else.
+  -- fee is a line that is not a membership, such as a certification: it gives and limits nothing.
+  plan_group text not null check (plan_group in ('standard', 'adp', 'legacy', 'tigers', 'competition', 'fitboxing', 'other', 'fee')),
   -- Null: no limit.
   per_week integer check (per_week between 1 and 14),
   checked_at timestamptz,
@@ -47,12 +49,14 @@ comment on table class_access_plans is
 create table if not exists class_access_titles (
   title_key text primary key check (title_key = public.class_name_key(title)),
   title text not null check (char_length(title) <= 200),
-  kind text not null check (kind in ('regular', 'adp', 'fitboxing', 'everybody')),
+  kind text not null check (kind in ('regular', 'adp', 'legacy', 'competition', 'tigers', 'fitboxing', 'everybody')),
   -- False: going to it does not use up one of the week's classes, like a belt test or a first class.
   counts boolean not null default true,
   checked_at timestamptz,
   checked_by text,
-  updated_at timestamptz not null default now()
+  updated_at timestamptz not null default now(),
+  -- The add-on pays for a Competition Team class, so it never uses up a class of the membership.
+  check (kind <> 'competition' or not counts)
 );
 
 comment on table class_access_titles is
@@ -86,51 +90,59 @@ alter table locations add constraint locations_class_limits_lvlup_chk
 comment on column locations.class_limits_on is
   'Limit classes by membership. Off: nobody is limited. Only an LVLUP school can turn it on, because Go Ninja classes are sold by the session.';
 
--- The first guess for plans. The order matters: "ADP Add On for MPK students" is ADP, not MPK.
+-- The first guess for plans. The order matters: "ADP Add On for MPK students" is ADP, not MPK, and
+-- "Tiger Leadership Team" is Tiger Leaders, not Leadership.
 with names(name) as (
   values
     ('Grandfathered Monthly Standard Membership Fees'), ('Black Belt Journey — Flex (Fees)'), ('Black Belt Journey — Committed · 6 Months'),
     ('MPK Grandfathered Membership Fees'), ('Grandfathered Basic'), ('1x Basic'), ('3X/week Grandfathered Monthly Standard'),
-    ('Grandfathered Monthly Leadership Membership Fees'), ('Leadership Team Add-On'),
+    ('Grandfathered Monthly Leadership Membership Fees'), ('LVLUP Leadership Team'), ('Leadership Team Add-On'),
+    ('Leadership Supplement from previous prepaid membership'),
     ('LVLUP Athlete Development Program'), ('ADP Add On for MPK students'), ('LVLUP - ADP Add-On'),
     ('Grandfathered Monthly LEGACY Membership Fees'), ('Legacy Training Team'), ('Legacy Upgrade'),
+    ('2026-2027 Competition Team'), ('Legacy Level 1 Collar Certification'),
     ('LVLUP Fitboxing : Unlimited'), ('Fitboxing 1X / Week'),
-    ('LVLUP - Mini-Tigers 1X'), ('Tiger Leaders'), ('Tiger Leaders Team')
+    ('LVLUP - Mini-Tigers 1X'), ('Tiger Leaders'), ('Tiger Leaders Team'), ('Tiger Leadership Team')
   union
   select s.plan_name from imported_billing_schedules s
-   where s.location_id in ('waunakee', 'eastmad', 'verona', 'deforest') and s.schedule_status in ('active', 'paused')
+   where s.location_id in ('waunakee', 'eastmad', 'verona', 'deforest') and s.schedule_status in ('active', 'paused', 'cancelled')
   union
   select p.name from plans p
    where p.location_id in ('waunakee', 'eastmad', 'verona', 'deforest')
-     and (p.offered or exists (select 1 from memberships ms where ms.plan_id = p.id and ms.status::text not in ('cancelled', 'superseded')))
+     and (p.offered or exists (select 1 from memberships ms where ms.plan_id = p.id and ms.status::text <> 'superseded'))
 ), keyed as (
   select distinct on (public.class_name_key(name)) public.class_name_key(name) as name_key, left(btrim(name), 200) as name
     from names where char_length(btrim(name)) between 1 and 200 order by public.class_name_key(name), name
 ), guessed as (
   select name_key, name, substring(name_key from '(\d{1,2}) ?x')::int as times,
          case
+           when name_key ~ '\mcomp(etition)?[ -]team\M' then 'competition'
+           when name_key ~ '\mcertification\M|\mbooking fees?\M' then 'fee'
            when name_key ~ '\mlegacy\M' then 'legacy'
+           when name_key ~ '\mtigers? leader' then 'tigers'
            when name_key ~ '\madp\M|\math[a-z]* dev|\mleadership\M' then 'adp'
            when name_key ~ '\mfit[ -]?box' then 'fitboxing'
-           when name_key ~ '\mtiger leader|\mmini[ -]?tiger' then 'other'
+           when name_key ~ '\mmini[ -]*tiger' then 'other'
            when name_key ~ '\mblack belt journey\M|\mmpk\M|\mbasic\M' or (name_key ~ '\mstandard\M' and name_key <> 'standard') then 'standard'
          end as plan_group
     from keyed
 )
 insert into class_access_plans (name_key, name, plan_group, per_week)
 select name_key, name, plan_group,
-       case when plan_group in ('adp', 'legacy') or name_key ~ '\munlimited\M' then null
+       case when plan_group in ('adp', 'legacy', 'tigers', 'competition', 'fee') or name_key ~ '\munlimited\M' then null
             when times between 1 and 14 then times
             when plan_group = 'standard' then 2 end
   from guessed where plan_group is not null
 on conflict (name_key) do nothing;
 
--- The first guess for classes. Tests and first classes come first: they are for everybody and count for nothing.
+-- The first guess for classes. Tests, first classes, and special events come first: they are for
+-- everybody and count for nothing. "Specialty Class: ..." gets no guess, because nobody has said
+-- who those are for.
 with titles(title) as (
   values
     ('LVLUP - ADP Combat Weapons (Kids 12 and Under)'), ('Athlete Development (Sparring & Combat)'), ('LVLUP Athlete Development (XMA)'),
     ('LVLUP - Athlete Development (Strength&Conditiioning)'), ('LVLUP - LEGACY'), ('LVLUP - Competition Team'), ('Competition Team Class'),
-    ('Fitboxing'), ('LVLUP - Beginners'), ('LVLUP Tigers'), ('Family Class (members only)')
+    ('Tiger Leaders'), ('Fitboxing'), ('LVLUP - Beginners'), ('LVLUP Tigers'), ('Family Class (members only)')
   union
   select t.title from class_templates t where t.location_id in ('waunakee', 'eastmad', 'verona', 'deforest')
   union
@@ -141,16 +153,20 @@ with titles(title) as (
 ), guessed as (
   select title_key, title,
          case
-           when title_key ~ '\m(belt|rank|midterm)[a-z]* test|\mtesting\M|\mgraduation\M|\mfirst class\M|\mintro\M|\mtrial\M' then 'nothing'
+           when title_key ~ '\mspecialty\M' then null
+           when title_key ~ '\m(belt|rank|midterm|private)[a-z]* test|\mtesting\M|\mgraduation\M|\m(first|1st) class\M|\mintro\M|\mtrial\M|\mpreview\M|\m500 kicks\M|\mholiday family\M' then 'nothing'
            when title_key ~ '\mfit[ -]?box' then 'fitboxing'
-           when title_key ~ '\madp\M|\math[a-z]* dev|\mlegacy\M|\mcompetition\M|\mleadership\M' then 'adp'
+           when title_key ~ '\mcomp(etition)?[ -]team\M' then 'competition'
+           when title_key ~ '\mtigers? leader' then 'tigers'
+           when title_key ~ '\madp\M|\math[a-z]* dev|\mleadership\M' then 'adp'
+           when title_key ~ '\mlegacy\M' then 'legacy'
            when title_key ~ '\mfamily\M' then 'everybody'
-           when title_key ~ '\m(beginner|intermediate|advanced|tiger|taekwondo|tkd|kid|teen|adult|all level|all belt|black belt|color belt)' then 'regular'
+           when title_key ~ '\m(beginner|intermediate|advance|tiger|taekwondo|tkd|kid|teen|adult|all level|all belt|all rank|black belt|color belt|ages? \d)|\mint ?/ ?adv' then 'regular'
          end as guess
     from keyed
 )
 insert into class_access_titles (title_key, title, kind, counts)
-select title_key, title, case guess when 'nothing' then 'everybody' else guess end, guess <> 'nothing'
+select title_key, title, case guess when 'nothing' then 'everybody' else guess end, guess not in ('nothing', 'competition')
   from guessed where guess is not null
 on conflict (title_key) do nothing;
 

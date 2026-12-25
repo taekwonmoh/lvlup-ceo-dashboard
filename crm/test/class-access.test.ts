@@ -14,7 +14,9 @@ const LEGACY: Plan = { name: 'Legacy Upgrade', group: 'legacy', perWeek: null };
 const FIT: Plan = { name: 'LVLUP Fitboxing : Unlimited', group: 'fitboxing', perWeek: null };
 const FIT_ONE: Plan = { name: 'Fitboxing 1X / Week', group: 'fitboxing', perWeek: 1 };
 const MINI: Plan = { name: 'LVLUP - Mini-Tigers 1X', group: 'other', perWeek: 1 };
-const TIGERS: Plan = { name: 'Tiger Leaders', group: 'other', perWeek: null };
+const TIGERS: Plan = { name: 'Tiger Leaders', group: 'tigers', perWeek: null };
+const TEAM: Plan = { name: '2026-2027 Competition Team', group: 'competition', perWeek: null };
+const FEE: Plan = { name: 'Legacy Level 1 Collar Certification', group: 'fee', perWeek: null };
 const UNSET: Plan = { name: 'Something New', group: null, perWeek: null };
 
 const at = (day: string, hour = 23) => Date.parse(`${day}T${String(hour).padStart(2, '0')}:00:00Z`);
@@ -76,6 +78,36 @@ test('Mini-Tigers 1X is one a week, and Tiger Leaders have no limit but no ADP c
   assert.equal(rule(kid([MINI], [TWO[0]])), 'week_limit');
   assert.equal(rule(kid([TIGERS], TWO)), '');
   assert.equal(rule(kid([TIGERS]), { kind: 'adp' }), 'adp_class');
+});
+
+test('LEGACY, Competition Team, and Tiger Leaders classes open only for their own plan', () => {
+  const opens = (plans: Plan[]) => (['adp', 'legacy', 'competition', 'tigers'] as const).filter(kind => !rule(kid(plans, TWO), { kind }));
+  assert.deepEqual(opens([STANDARD]), []);
+  assert.deepEqual(opens([ADP]), ['adp']);
+  assert.deepEqual(opens([LEGACY]), ['adp', 'legacy']);
+  assert.deepEqual(opens([TIGERS]), ['tigers']);
+  assert.deepEqual(opens([STANDARD, TEAM]), ['competition']);
+  assert.deepEqual(opens([LEGACY, TEAM]), ['adp', 'legacy', 'competition']);
+  assert.deepEqual(opens([STANDARD, FEE]), []);
+  assert.deepEqual(opens([]), ['adp']);
+  assert.deepEqual(opens([UNSET]), ['adp', 'legacy', 'competition', 'tigers']);
+  assert.equal(rule(kid([STANDARD, TEAM], TWO)), 'week_limit', 'the add-on changes nothing else');
+  assert.equal(rule(kid([STANDARD, FEE], TWO)), 'week_limit');
+  assert.equal(poolOf('competition', true), null, 'its own add-on pays for it');
+});
+
+test('after the last day the membership that ended last still says what the student has', () => {
+  const row = (plan: Plan, endsOn: string | null, over = {}) => ({ endsOn, plans: [plan], changeOn: null, nextPlan: null, ...over });
+  const says = (memberships: Student['memberships'], kind: ClassFacts['kind'] = 'regular') => rule(kid([], TWO, { memberships }), { kind });
+  assert.equal(says([row(STANDARD, '2027-01-05')]), 'week_limit');
+  assert.equal(says([row(ADP, '2026-06-30', { ended: true }), row(STANDARD, '2027-01-05', { ended: true })]), 'week_limit');
+  assert.equal(says([row(STANDARD, '2026-06-30', { ended: true }), row(ADP, '2027-01-05', { ended: true })], 'adp'), '');
+  assert.equal(says([row(STANDARD, null, { ended: true }), row(ADP, null)], 'adp'), '', 'a running one comes first');
+  assert.equal(says([row(TEAM, null), row(STANDARD, '2027-01-05')]), 'week_limit', 'an add-on alone is not a membership');
+  assert.equal(says([row(STANDARD, '2027-01-05', { ended: true }), row(STANDARD, null, { trial: true })]), '');
+  assert.equal(says([row(TEAM, '2027-01-05'), row(STANDARD, null)], 'competition'), 'competition_class', 'the add-on ended');
+  const never = { endsOn: '2027-01-05', plans: [STANDARD], changeOn: '2027-01-07', nextPlan: ADP, ended: true };
+  assert.equal(says([never], 'adp'), 'adp_class', 'a change that was to come after the last day');
 });
 
 test('a plan or a class nobody has set yet limits nobody', () => {

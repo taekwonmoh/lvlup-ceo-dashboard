@@ -5695,6 +5695,33 @@
     return '<div class="note" role="alert"><p>' + esc(message) + '</p><button type="button" class="big" data-act="' + act + '">Try again</button></div>';
   }
 
+  /** Only where classes are limited by membership: a missed class counts until staff cancel the booking. */
+  function missedHtml(row, name) {
+    if (!row.missed) return '';
+    var ask = ui.missedAsk === row.id;
+    var off = ui.missedBusy ? ' disabled' : '';
+    return '<div class="ci-missed"><span>' + (ask ? 'Cancel this booking? Then it does not use up a class.' : 'Did not check in. It uses up a class of that week.') + '</span>' +
+      (ask ? '<button type="button" class="textbtn" data-act="missed-cancel" data-id="' + esc(row.id) + '" aria-label="Yes, cancel the booking of ' + esc(name) + '"' + off + '>Yes, cancel it</button><button type="button" class="textbtn" data-act="missed-ask" data-id=""' + off + '>Keep it</button>'
+        : '<button type="button" class="textbtn" data-act="missed-ask" data-id="' + esc(row.id) + '" aria-label="Cancel the booking of ' + esc(name) + '"' + off + '>Cancel booking</button>') + '</div>';
+  }
+
+  function cancelMissed(id) {
+    if (ui.missedBusy) return;
+    var open = ui.classOpen;
+    ui.missedBusy = true;
+    ui.holdScroll = true;
+    render();
+    uiLib.api('/v1/bookings/' + encodeURIComponent(id) + '/cancel', { method: 'POST', body: {} }).then(function (res) {
+      ui.missedBusy = false;
+      ui.missedAsk = '';
+      if (res.ok && res.body && res.body.cancelled) toast('ok', 'Booking canceled. It does not use up a class now.');
+      else toast('bad', res.offline ? 'The CRM did not answer. Open the class again to see if it was canceled.' : ((res.body && res.body.error && res.body.error.message) || 'The booking was not canceled.'));
+      ui.holdScroll = true;
+      render();
+      if (open && ui.classOpen === open) pullSessionRoster(open);
+    });
+  }
+
   /** One line per student with a check-in button on the day of the class. */
   function liveRosterHtml(cls) {
     if (ui.liveSessionRosterError) return tryAgainHtml(ui.liveSessionRosterError, 'retry-roster');
@@ -5706,7 +5733,7 @@
         : cls.date === store.today ? window.CrmCheckIn.buttonHtml(esc, { id: row.memberId, name: name, school: cls.locationId }, { sessionId: cls.id, inAt: row.checkedInAt })
         : (row.checkedInAt || row.attendance === 'present' || row.attendance === 'late') ? '<span class="ci-in">Came</span>' : '';
       var label = '<strong>' + esc(name) + '</strong>' + (row.accessNote ? '<span class="ci-note">' + esc(row.accessNote) + '</span>' : '');
-      return '<div class="ci-row">' + (row.memberId ? '<button type="button" class="ci-who" data-act="open-member" data-id="' + esc(row.memberId) + '" data-name="' + esc(name) + '">' + label + '</button>' : '<span class="ci-who">' + label + '</span>') + state + '</div>';
+      return '<div class="ci-row">' + (row.memberId ? '<button type="button" class="ci-who" data-act="open-member" data-id="' + esc(row.memberId) + '" data-name="' + esc(name) + '">' + label + '</button>' : '<span class="ci-who">' + label + '</span>') + state + '</div>' + missedHtml(row, name);
     }
     var waiting = ui.liveSessionRoster.filter(function (row) { return row.status === 'waitlist'; });
     return ui.liveSessionRoster.filter(function (row) { return row.status !== 'waitlist'; }).map(line).join('') +
@@ -11097,6 +11124,8 @@
       render();
       return;
     }
+    if (act === 'missed-ask') { ui.missedAsk = el.getAttribute('data-id') || ''; ui.holdScroll = true; render(); return; }
+    if (act === 'missed-cancel') { cancelMissed(el.getAttribute('data-id') || ''); return; }
     if (act === 'class-close') { ui.classOpen = ''; ui.liveSessionRoster = null; render(); return; }
     if (act === 'log-cat') { ui.logCategory = el.getAttribute('data-id') || 'other'; render(); return; }
     if (act === 'log-min') { ui.logMinutes = Number(el.getAttribute('data-min')) || 15; render(); return; }

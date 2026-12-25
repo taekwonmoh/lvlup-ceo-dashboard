@@ -5,6 +5,9 @@
 .ci-acts { display: inline-flex; gap: 12px; }
 .ci-note { display: block; color: var(--warn-ink); font-size: .85rem; font-weight: 500; }
 .ci-in { color: var(--green); font-weight: 600; white-space: nowrap; }
+.ci-missed { display: flex; flex-wrap: wrap; gap: 0 12px; align-items: center; padding: 4px 0 8px; border-bottom: 1px solid var(--line); color: var(--warn-ink); font-size: .85rem; }
+.ci-row:has(+ .ci-missed) { border-bottom: 0; }
+.ci-missed .textbtn { min-height: 44px; }
 .ci-row { display: flex; gap: 12px; align-items: center; justify-content: space-between; min-height: 48px; padding: 6px 0; border-bottom: 1px solid var(--line); }
 .ci-row > .chip { flex: none; min-height: 44px; }
 .ci-who { flex: 1; min-width: 0; padding: 4px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }

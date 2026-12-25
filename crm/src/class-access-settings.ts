@@ -15,7 +15,7 @@
 import { createHash } from 'node:crypto';
 import type { Actor } from './auth.ts';
 import {
-  addDays, CLASS_KINDS, isLvlupSchool, LIVE_MEMBERSHIP_SQL, loadClasses, loadStudents, LVLUP_SQL, PLAN_GROUPS, PLAN_NAMES_SQL,
+  addDays, CLASS_KINDS, isExtra, isLvlupSchool, LIVE_MEMBERSHIP_SQL, loadClasses, loadStudents, LVLUP_SQL, PLAN_GROUPS, PLAN_NAMES_SQL,
   placeInWeek, plansOn, staffWords, type ClassKind, type PlanGroup,
 } from './class-access.ts';
 import { chicagoToday, chicagoWhen } from './dates.ts';
@@ -31,8 +31,12 @@ export type PlanRow = { key: string; name: string; group: PlanGroup | null; perW
 export type ClassRow = { key: string; title: string; kind: ClassKind | null; counts: boolean; state: State; upcoming: number };
 
 const PREVIEW_DAYS = 14;
-const GROUP_NAMES: Record<PlanGroup, string> = { standard: 'Standard', adp: 'ADP', legacy: 'Legacy', fitboxing: 'Fitboxing only', other: 'Other' };
-const KIND_NAMES: Record<ClassKind, string> = { regular: 'Regular', adp: 'ADP only', fitboxing: 'Fitboxing', everybody: 'Everybody' };
+const GROUP_NAMES: Record<PlanGroup, string> = {
+  standard: 'Standard', adp: 'ADP', legacy: 'Legacy', tigers: 'Tiger Leaders', competition: 'Competition Team add-on', fitboxing: 'Fitboxing only', other: 'Other', fee: 'Fee, not a membership',
+};
+const KIND_NAMES: Record<ClassKind, string> = {
+  regular: 'Regular', adp: 'ADP and Legacy', legacy: 'LEGACY', competition: 'Competition Team', tigers: 'Tiger Leaders', fitboxing: 'Fitboxing', everybody: 'Everybody',
+};
 
 export function isClassAccessSettingsPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'settings' || parts[3] !== 'class-access') return false;
@@ -49,7 +53,8 @@ async function planRows(db: Sql): Promise<PlanRow[]> {
     `with used as (
        select public.class_name_key(n.name) as key, min(n.name) as name, count(distinct mm.member_id)::int as students
          from memberships ms join membership_members mm on mm.membership_id = ms.id
-         cross join lateral unnest(${PLAN_NAMES_SQL}) as n(name)
+         cross join lateral ${PLAN_NAMES_SQL} has
+         cross join lateral unnest(has.names) as n(name)
         where ${LIVE_MEMBERSHIP_SQL} and (ms.ends_on is null or ms.ends_on >= $1::date)
         group by 1
      ), sold as (
@@ -137,6 +142,7 @@ async function preview(db: Sql, locationId: string, now: Date) {
   const past = new Set<string>();
   const closed = new Set<string>();
   const unlimited = new Set<string>();
+  const unclear = [...students.values()].filter(student => student.memberships.some(row => row.unclear));
   for (const row of seats) {
     const cls = classes.get(String(row.session_id));
     const student = students.get(String(row.member_id));
@@ -157,6 +163,8 @@ async function preview(db: Sql, locationId: string, now: Date) {
   return {
     from: today, to: through, students: names,
     counts: { students: names.length, pastLimit: past.size, closedClass: closed.size, booked: students.size, noPlanSet: unlimited.size },
+    // They share a membership, and the billing lines do not say whose add-on it is. They get both.
+    shared: unclear.map(student => student.name || 'Student').sort(),
     toCheck: { plans: count(plans, 'guess'), classes: count(titles, 'guess') },
     notSet: { plans: count(plans, 'new'), classes: count(titles, 'new') },
     seen: hash(names.map(row => [row.memberId, row.seats.map(seat => [seat.sessionId, seat.why])])),
@@ -164,7 +172,7 @@ async function preview(db: Sql, locationId: string, now: Date) {
 }
 
 const planWords = (group: PlanGroup | null, perWeek: number | null, checked: boolean) =>
-  group ? `${GROUP_NAMES[group]}, ${perWeek === null ? 'no limit' : `${perWeek} a week`}${checked ? '' : ' (first guess)'}` : 'Not set yet';
+  group ? `${GROUP_NAMES[group]}${isExtra(group) ? '' : perWeek === null ? ', no limit' : `, ${perWeek} a week`}${checked ? '' : ' (first guess)'}` : 'Not set yet';
 const kindWords = (kind: ClassKind | null, counts: boolean, checked: boolean) =>
   kind ? `${KIND_NAMES[kind]}${counts ? '' : ', does not use up a class'}${checked ? '' : ' (first guess)'}` : 'Not set yet';
 
@@ -191,7 +199,7 @@ async function saveLists(pool: SqlPool, staff: Actor, locationId: string, body: 
       if (!was) throw new CrmError(404, 'not_found', 'That membership is no longer in use.');
       const group = String(row.group) as PlanGroup;
       if (!PLAN_GROUPS.includes(group)) throw new CrmError(400, 'bad_setting', `Pick what ${was.name} is.`);
-      const perWeek = row.perWeek === null ? null : Number(row.perWeek);
+      const perWeek = row.perWeek === null || isExtra(group) ? null : Number(row.perWeek);
       if (perWeek !== null && (typeof row.perWeek !== 'number' || !Number.isInteger(perWeek) || perWeek < 1 || perWeek > 14)) {
         throw new CrmError(400, 'bad_setting', `${was.name}: classes a week must be a whole number from 1 to 14, or blank for no limit.`);
       }
@@ -211,14 +219,16 @@ async function saveLists(pool: SqlPool, staff: Actor, locationId: string, body: 
       const kind = String(row.kind) as ClassKind;
       if (!CLASS_KINDS.includes(kind)) throw new CrmError(400, 'bad_setting', `Pick what kind of class ${was.title} is.`);
       if (typeof row.counts !== 'boolean') throw new CrmError(400, 'bad_setting', `Say if ${was.title} uses up a class.`);
+      // The Competition Team add-on pays for its own classes.
+      const counts = row.counts && kind !== 'competition';
       await db.query(
         `insert into class_access_titles (title_key, title, kind, counts, checked_at, checked_by) values ($1, $2, $3, $4, now(), $5)
          on conflict (title_key) do update set kind = excluded.kind, counts = excluded.counts, checked_at = now(), checked_by = excluded.checked_by, updated_at = now()`,
-        [was.key, was.title, kind, row.counts, staff.email],
+        [was.key, was.title, kind, counts, staff.email],
       );
       await recordSettingsChange(db, {
         locationId: null, section: 'memberships', subject: was.title, by: staff.email,
-        before: { 'Kind of class': kindWords(was.kind, was.counts, was.state === 'checked') }, after: { 'Kind of class': kindWords(kind, row.counts, true) },
+        before: { 'Kind of class': kindWords(was.kind, was.counts, was.state === 'checked') }, after: { 'Kind of class': kindWords(kind, counts, true) },
       });
     }
   });
@@ -229,7 +239,7 @@ async function saveSwitch(pool: SqlPool, staff: Actor, locationId: string, body:
   if (typeof body.on !== 'boolean') throw new CrmError(400, 'bad_setting', 'Say on or off.');
   const on = body.on;
   await withTx(pool, async db => {
-    const was = (await db.query(`select class_limits_on from locations where id = $1 for update`, [locationId])).rows[0];
+    const was = (await db.query(`select class_limits_on from locations where id = $1 for no key update`, [locationId])).rows[0];
     if (!was) throw new CrmError(404, 'not_found', 'That school is not set up yet.');
     if (on && !was.class_limits_on && String(body.seen || '') !== (await preview(db, locationId, now)).seen) {
       throw new CrmError(409, 'look_again', 'The list of students changed. Read it again before you turn this on.');
