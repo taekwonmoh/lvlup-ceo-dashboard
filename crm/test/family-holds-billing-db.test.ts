@@ -316,6 +316,7 @@ test('while GymDesk drafts the tuition nothing is promised, and staff have to fr
   assert.doesNotMatch(said, /Nothing is charged|next payment is|price stays/);
   const done = await place(kid, '2027-02-01', { length: 'month' });
   assert.equal(done.body.hold.payments, 'waiting');
+  assert.match(done.body.hold.takeBack, /^Payments carry on as they were\./);
   assert.match(done.body.message, /still has to pause your payments and will confirm/);
   const id = done.body.hold.id;
   const ticked = await staff(`${id}/gymdesk`, { done: true });
@@ -327,7 +328,9 @@ test('while GymDesk drafts the tuition nothing is promised, and staff have to fr
   assert.equal((await staff(`${id}/change`, { returnOn: '2027-03-08' })).body.hold.gymdesk.doneAt, null);
   await staff(`${id}/gymdesk`, { done: true });
   // Taken back after it was frozen there: it has to be unfrozen there.
-  await ask(kid, `${id}/withdraw`, {});
+  const back = await ask(kid, `${id}/withdraw`, {});
+  assert.match(back.body.message, /The school still has to start your payments again/);
+  assert.equal((await ask(kid, `${id}/withdraw`, {})).body.message, back.body.message, 'the same answer when it is sent twice');
   const open = await handleStaffFamilyHolds({ method: 'GET', parts: ['v1', 'family-holds'], search: new URLSearchParams(), actor: admin, body: {}, pool: world.pool as any, now: noon() }) as any;
   assert.deepEqual(open.body.holds.map((row: any) => [row.state, row.gymdesk.task, row.gymdesk.doneAt]), [['withdrawn', 'unfreeze', null]]);
   // A school that starts billing here before the hold begins charges the right day.

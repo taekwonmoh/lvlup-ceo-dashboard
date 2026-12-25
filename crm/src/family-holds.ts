@@ -614,6 +614,16 @@ async function savedHolds(db: Sql, today: string, where: string, params: unknown
   });
 }
 
+const NOT_BOOKED_AGAIN = 'Classes that were canceled are not booked again.';
+/** GymDesk was frozen for this hold, so taking it back means the school has to start it again there. */
+const restartsInGymdesk = (hold: SavedHold) => (hold.gymdeskTask === 'freeze' ? !!hold.gymdeskDoneAt : hold.gymdeskTask === 'unfreeze' && !hold.gymdeskDoneAt);
+
+function takeBackWords(hold: SavedHold): string {
+  if (!hold.gymdeskTask) return `Payments go back to their old dates. ${NOT_BOOKED_AGAIN}`;
+  if (restartsInGymdesk(hold)) return `The school then has to start your payments again and will confirm the dates with you. ${NOT_BOOKED_AGAIN}`;
+  return `Payments carry on as they were. ${NOT_BOOKED_AGAIN}`;
+}
+
 function familyView(hold: SavedHold, email: string, visible: Set<string>) {
   return {
     id: hold.id as string | null,
@@ -625,6 +635,8 @@ function familyView(hold: SavedHold, email: string, visible: Set<string>) {
     placedBy: hold.placedByEmail.toLowerCase() === email.toLowerCase() ? 'you' as const : 'family' as const,
     placedByName: hold.placedByName,
     canWithdraw: hold.state === 'upcoming',
+    /** What to say before the family takes it back. */
+    takeBack: hold.state === 'upcoming' ? takeBackWords(hold) : null,
     /** 'paused': the CRM bills this and has moved the dates. 'waiting': the school still has to do its part. */
     payments: hold.gymdeskTask === 'freeze' && !hold.gymdeskDoneAt ? 'waiting' as const : 'paused' as const,
   };
@@ -652,7 +664,7 @@ async function familyPage(pool: SqlPool, env: Env, actor: Actor, reach: Reach, t
     const bySchool = (group.spans.get(student.id) || []).filter(span => !span.hold).map(span => ({
       id: null, students: [{ memberId: student.id, firstName: student.firstName }], startOn: span.startOn, lastDay: span.endOn, returnOn: span.endOn && addDays(span.endOn, 1),
       state: (today < span.startOn ? 'upcoming' : !span.endOn || today <= span.endOn ? 'now' : 'over') as HoldState,
-      placedBy: 'school' as const, placedByName: null, canWithdraw: false, payments: 'paused' as const,
+      placedBy: 'school' as const, placedByName: null, canWithdraw: false, takeBack: null, payments: 'paused' as const,
     }));
     const shown = [...holds, ...bySchool].filter(hold => hold.state !== 'over' || hold.startOn.slice(0, 4) === today.slice(0, 4)).sort((a, b) => a.startOn.localeCompare(b.startOn));
     const last = addDays(today, MOST_DAYS_AHEAD);
@@ -708,7 +720,7 @@ function wording(placed: Placed, dates: { startOn: string; endOn: string }) {
   for (const event of effect.events) stops.push(event.testing
     ? `${event.firstName} is signed up to test on ${longDay(event.on)}, and nobody tests while on hold. Email the school to move it.`
     : `${event.firstName} stays signed up for ${event.title} on ${longDay(event.on)}. Email the school if that should change.`);
-  const keeps = [`${many ? 'Everyone comes' : `${names} comes`} back by itself on ${longDay(addDays(dates.endOn, 1))}.`, 'Your price stays the same.'];
+  const keeps = [`${many ? 'Everyone' : names} can come back to class on ${longDay(addDays(dates.endOn, 1))}. You do not have to do anything.`, 'Your price stays the same.'];
   if (!effect.billedHere) keeps.pop();
   keeps.push(effect.owedCents > 0 ? `The ${money(effect.owedCents)} you already owe is still due.` : 'Anything you already owe is still due.');
   return { payments, stops, keeps };
@@ -753,8 +765,9 @@ export async function handleFamilyHolds(input: {
     const id = assertUuid(parts[3]);
     if (!students.length) throw new CrmError(404, 'not_found', 'Not found.');
     await assertFamilyRate(pool, students[0].familyId, 'hold', CHANGES_PER_HOUR);
-    await withdraw(pool, id, reach, actor.email, today, env);
-    return { status: 200, body: { withdrawn: true, charged: false, ...await familyPage(pool, env, actor, reach, today) } };
+    const restart = await withdraw(pool, id, reach, actor.email, today, env);
+    const message = restart ? 'The hold is taken back. The school still has to start your payments again and will confirm it with you.' : 'The hold is taken back.';
+    return { status: 200, body: { withdrawn: true, message, charged: false, ...await familyPage(pool, env, actor, reach, today) } };
   }
 
   const memberId = assertUuid(String(body.memberId || ''));
@@ -795,8 +808,9 @@ export async function handleFamilyHolds(input: {
   };
 }
 
-async function withdraw(pool: SqlPool, id: string, reach: Reach, email: string, today: string, env: Env): Promise<void> {
-  await withTx(pool, async tx => {
+/** True when the school has to start the payments again in GymDesk. */
+async function withdraw(pool: SqlPool, id: string, reach: Reach, email: string, today: string, env: Env): Promise<boolean> {
+  return withTx(pool, async tx => {
     // The same order as placing one: the students first, then their memberships.
     await tx.query(`select m.id from members m join family_hold_students s on s.member_id = m.id where s.family_hold_id = $1 order by m.id for no key update of m`, [id]);
     const hold = (await savedHolds(tx, today, 'fh.id = $1', [id]))[0];
@@ -804,13 +818,14 @@ async function withdraw(pool: SqlPool, id: string, reach: Reach, email: string, 
     if (!hold || !hold.students.length || !hold.students.every(mine)) {
       throw new CrmError(404, 'not_found', 'Not found.');
     }
-    if (hold.state === 'withdrawn') return;
+    if (hold.state === 'withdrawn') return restartsInGymdesk(hold);
     if (hold.state !== 'upcoming') {
       const rules = await rulesFor(tx, env, hold.locationId);
       throw new Refused({ code: 'started', message: `This hold has already started. ${emailUs(rules)} to come back early.` });
     }
     await undo(tx, id, email);
     await audit(tx, email, 'family_hold_withdrawn', id, hold.locationId, { startOn: hold.startOn, endOn: hold.endOn });
+    return restartsInGymdesk(hold);
   }).catch(rethrowDb);
 }
 

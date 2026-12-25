@@ -92,7 +92,7 @@ const familyPage = (over: Record<string, unknown> = {}, school: Record<string, u
   readOnly: false, today: '2027-01-01', students: [student()],
   schools: [{ id: 'waunakee', name: 'Waunakee', familyHolds: true, rules: { minMonths: 1, maxDays: 70, noticeDays: 7, perYear: 1, cycleDays: 70 }, email: 'waunakee@example.test', cancelNoticeDays: 30, ...school }], ...over,
 });
-const upcoming = { id: HOLD, students: [{ memberId: MEMBER, firstName: 'Lane' }], startOn: '2027-02-01', lastDay: '2027-02-28', returnOn: '2027-03-01', state: 'upcoming', placedBy: 'you', placedByName: 'Pat', canWithdraw: true, payments: 'paused' };
+const upcoming = { id: HOLD, students: [{ memberId: MEMBER, firstName: 'Lane' }], startOn: '2027-02-01', lastDay: '2027-02-28', returnOn: '2027-03-01', state: 'upcoming', placedBy: 'you', placedByName: 'Pat', canWithdraw: true, takeBack: 'Payments go back to their old dates.', payments: 'paused' };
 
 function family(answers: (path: string, body?: any) => { status: number; body: any }, live = true) {
   const fields: Record<string, string> = {};
@@ -127,7 +127,7 @@ test('a parent picks dates, sees exactly what changes, confirms once, and can ta
   const text = { payments: ['Nothing is charged on February 5, 2027.', 'The next payment is $179.00 on March 5, 2027.'], stops: ['Lane cannot book classes.'], keeps: ['Anything you already owe is still due.'] };
   const page = family((path) => {
     if (path === '/v1/me/holds/preview') return { status: 200, body: { preview: { startOn: '2027-02-01', lastDay: '2027-02-28', returnOn: '2027-03-01', students: [{ firstName: 'Lane' }], text } } };
-    if (path === `/v1/me/holds/${HOLD}/withdraw`) return { status: 200, body: familyPage() };
+    if (path === `/v1/me/holds/${HOLD}/withdraw`) return { status: 200, body: { ...familyPage(), message: 'The hold is taken back.' } };
     return { status: 200, body: sentOnce ? { ...familyPage({ students: [student({ holds: [upcoming], canHold: false, message: null })] }), message: 'Your hold is saved.' } : familyPage() };
   });
   let sentOnce = false;
@@ -157,6 +157,7 @@ test('a parent picks dates, sees exactly what changes, confirms once, and can ta
   assert.equal(page.sent.length, 2, 'asked once more first');
   await page.click('mh-back-yes');
   assert.equal(page.sent.at(-1)!.path, `/v1/me/holds/${HOLD}/withdraw`);
+  assert.equal(page.toasts.at(-1), 'The hold is taken back.');
   assert.match(page.text(), /Put membership on hold/);
 });
 

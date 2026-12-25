@@ -57,7 +57,7 @@
     var mine = back && back.id === hold.id && back.memberId === student.memberId ? back : null;
     var take = !hold.canWithdraw || page.readOnly ? '' : !mine
       ? '<button type="button" class="big" data-act="mh-back" data-id="' + esc(hold.id) + '" data-member="' + esc(student.memberId) + '">Take this hold back</button>'
-      : '<p><strong>Take this hold back?</strong> Payments go back to their old dates. Classes that were canceled are not booked again.</p>' + (mine.message ? '<p class="note" role="alert">' + esc(mine.message) + '</p>' : '') +
+      : '<p><strong>Take this hold back?</strong> ' + esc(hold.takeBack) + '</p>' + (mine.message ? '<p class="note" role="alert">' + esc(mine.message) + '</p>' : '') +
         '<div class="fam-hold-actions"><button type="button" class="big primary" data-act="mh-back-yes"' + (mine.busy ? ' disabled' : '') + '>' + (mine.busy ? 'One moment…' : 'Yes, take it back') + '</button>' +
         '<button type="button" class="big" data-act="mh-back-no"' + (mine.busy ? ' disabled' : '') + '>Keep the hold</button></div>';
     return '<div class="fam-hold-row"><strong>' + esc(title) + '</strong><p>' + esc(when) + (others.length ? ' Together with ' + esc(names(others)) + '.' : '') + (by ? ' ' + esc(by) : '') + '</p>' + pay + take + '</div>';
@@ -151,7 +151,7 @@
         text: {
           payments: ['This is practice, so no real payment is shown here.'],
           stops: [ctx.who.first + ' cannot book classes, train, or test from ' + day(form.startOn) + ' through ' + day(last) + '.'],
-          keeps: [ctx.who.first + ' comes back by itself on ' + day(addDays(last, 1)) + '.', 'Anything you already owe is still due.'],
+          keeps: [ctx.who.first + ' can come back to class on ' + day(addDays(last, 1)) + '. You do not have to do anything.', 'Anything you already owe is still due.'],
         },
       } } };
     }
@@ -191,7 +191,7 @@
     send(ctx, '/v1/me/holds/' + encodeURIComponent(mine.id) + '/withdraw', {}).then(function (res) {
       if (back !== mine) return;
       mine.busy = false;
-      if (res && res.ok && res.body) { back = null; page = res.body; ctx.toast('ok', 'The hold is taken back.'); return; }
+      if (res && res.ok && res.body) { back = null; page = res.body; ctx.toast('ok', res.body.message); return; }
       mine.message = said(res, 'No answer came back. Look at this page again before you try once more.');
       ctx.render();
     });
