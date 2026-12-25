@@ -126,6 +126,11 @@ Run from `crm/`.
    production config. Do not deploy `worker/wrangler.jsonc` as production: that file
    is the sandbox Worker `lvlup-crm-api` and the sandbox Hyperdrive id.
 
+   The production file needs both daily timers: `"crons": ["0 11 * * *", "0 12 * * *"]`.
+   Automatic billing starts at 6:00 AM in Wisconsin, which is one of the two, depending on
+   the season. New timers can take 15 minutes to work and one can be missed until then, so
+   do not deploy between 4:30 and 7:30 AM.
+
    Because `workers_dev: true` and **no custom domain is attached**, this ships to the
    `workers.dev` subdomain first — the Worker answers at
    `https://lvlup-crm-api-prod.<your-subdomain>.workers.dev`, **not** at `api.lvlupma.com`.
@@ -250,6 +255,13 @@ Two independent levers — a **feature flag** is the fast one and needs no redep
    `wrangler rollback` with no id rolls back to the immediately previous version; pass a
    specific version id to target an earlier one. This is instant and does not rebuild.
 
+   **Then look at the timers** (Worker → *Settings* → *Trigger Events*). Do not count on a
+   rollback to change them. A version from before `src/daily-timer.ts` starts the daily jobs,
+   billing too, at every daily timer. Left with both, it bills at 5:00 AM in winter, and an
+   hour later it tries again what was left or had stopped. So with such a version set the
+   timers back to `"crons": ["0 12 * * *"]` (6:00 AM in winter, 7:00 AM in summer), before
+   the next 5:00 AM. Going forward again, put both back.
+
 3. **Redeploy a known-good commit** (when the fix is in the source, not just a prior
    version): check out the good commit and `wrangler deploy --config worker/wrangler.production.jsonc`
    again.
@@ -286,6 +298,8 @@ Gating (must all be OFF)
 Config & validation
 [ ] wrangler.jsonc has NO route/routes/custom_domain block (api.lvlupma.com stays unattached)
 [ ] workers_dev = true
+[ ] wrangler.production.jsonc has both daily timers, 0 11 * * * and 0 12 * * *
+[ ] it is not between 4:30 and 7:30 AM (the daily jobs start at 6:00 AM)
 [ ] npm run worker:dry-run is GREEN and shows every flag at 0 / sandbox
 
 After deploy
