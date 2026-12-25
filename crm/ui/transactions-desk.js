@@ -80,7 +80,7 @@
   function rowHtml(ctx, row, index, where) {
     var esc = ctx.esc;
     var school = ctx.school(row.locationId);
-    var facts = [row.paidOn, where === 'list' ? (school && school.name) || row.locationId : '', row.method, statusText(ctx, row)].filter(Boolean).join(' · ');
+    var facts = [row.paidOn, where === 'list' ? (school && school.name) || row.locationId : '', row.payerName ? (row.type === 'payment' ? 'paid by ' : 'paid back to ') + row.payerName : '', row.method, statusText(ctx, row)].filter(Boolean).join(' · ');
     var more = [parts(ctx, row), row.invoiceNumber ? 'Invoice ' + row.invoiceNumber : '', row.note].filter(Boolean).join(' · ');
     var title = where === 'list' ? [row.memberName || 'No name', row.description || row.kind].filter(Boolean).join(' · ') : row.description || row.kind || 'Payment';
     return '<div class="card tx-live"><div class="split"><strong>' + esc(title) + '</strong><strong class="tabular' + (row.amountCents < 0 ? ' tx-neg' : '') + '">' + esc(ctx.money(row.type === 'credit' ? Math.abs(row.creditCents) : row.amountCents)) + '</strong></div>' +
@@ -162,7 +162,7 @@
         '<label>Reason<input id="tx-refund-reason" maxlength="200" autocomplete="off" value="' + esc(typed('tx-refund-reason', refund.reason)) + '"></label>' + alert +
         '<div class="pipe-actions"><button type="button" class="big primary" data-act="tx-refund-review">Next</button>' + close + '</div>';
     } else if (refund.step === 'confirm') {
-      body = '<p><strong>' + (byHand ? 'Record ' + esc(ctx.money(centsOf(refund.amount))) + ' given back?' : 'Give back ' + esc(ctx.money(centsOf(refund.amount))) + ' to ' + esc(row.method) + '?') + '</strong></p>' +
+      body = '<p><strong>' + (byHand ? 'Record ' + esc(ctx.money(centsOf(refund.amount))) + ' given back?' : 'Give back ' + esc(ctx.money(centsOf(refund.amount))) + ' to ' + esc((row.payerName ? row.payerName + '’s ' : '') + row.method) + '?') + '</strong></p>' +
         '<p class="meta">' + esc(refund.reason) + '</p>' +
         (byHand ? '<p class="meta">This only records it. Hand over the money yourself.</p>' : '') + alert +
         '<div class="pipe-actions"><button type="button" class="big primary" data-act="tx-refund-send"' + off + '>' + (refund.busy ? 'Sending…' : byHand ? 'Record it' : 'Refund now') + '</button>' +
@@ -171,7 +171,7 @@
     } else body = alert + '<div class="pipe-actions">' + close + '</div>';
     return '<div class="sheet"><button type="button" class="sheet-back" data-act="tx-refund-close" aria-label="Close"' + off + '></button>' +
       '<div class="panel" role="dialog" aria-modal="true" aria-label="Refund"><h2>Refund</h2>' +
-      '<p class="lede">' + esc([row.memberName, row.description || row.kind, row.paidOn, ctx.money(row.amountCents)].filter(Boolean).join(' · ')) + '</p>' + body +
+      '<p class="lede">' + esc([row.memberName, row.description || row.kind, row.paidOn, row.payerName ? 'paid by ' + row.payerName : '', ctx.money(row.amountCents)].filter(Boolean).join(' · ')) + '</p>' + body +
       (refund.step === 'edit' ? '<p class="meta">A refund does not cancel a membership, class, event, or shop order. Do that separately.</p>' : '') + '</div></div>';
   }
 

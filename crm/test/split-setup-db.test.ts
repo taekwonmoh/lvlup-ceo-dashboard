@@ -421,3 +421,23 @@ test('a payment with no payer waits, then goes on the share staff pick', async (
   assert.deepEqual([pat.status, lee.status, lee.paid_cents], ['due', 'paid', 10450]);
   await assert.rejects(staff('POST', 'splits/place-payment', body), { status: 409 });
 });
+
+test('a link the school ends while the card is being saved says so, and the card is not kept as agreed', async () => {
+  await december();
+  const { kid, pat, lee } = await family();
+  const { split } = await save(halves(kid, pat, lee));
+  const token = String((await staff('POST', `splits/${split.id}/payers/1/link`)).url).split('#t=')[1];
+  const open = await link('open', token);
+  const vault = async () => {
+    await staff('POST', `splits/${split.id}/payers/1/link`);
+    return { customerProfileId: '95900', customerPaymentProfileId: '96900', mode: 'live' };
+  };
+  const answer = (await handlePublicSplitSetup({
+    parts: ['v1', 'public', 'split-setup', 'complete'], body: { token, agree: true, agreeKey: open.agreeKey, methodType: 'card', opaqueData: { dataDescriptor: 'COMMON.ACCEPT.INAPP.PAYMENT', dataValue: 'x'.repeat(40) } },
+    pool: w.pool as any, env, clientIp: '10.1.0.1', now: now(), vault: vault as any,
+    fetchProfile: (async () => ({ paymentMethods: [{ customerPaymentProfileId: '96900', type: 'card', brand: 'Visa', last4: '4242', expMonth: 12, expYear: 2099 }] })) as any,
+    gatewayDeps: { fetch: (async () => new Response('{}')) as any } as any,
+  })).body as any;
+  assert.equal(answer.state, 'ended');
+  assert.equal(await count('split_agreements'), 0);
+});

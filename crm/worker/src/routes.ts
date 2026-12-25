@@ -652,6 +652,9 @@ async function actorFrom(
   return verifyFirebase(token);
 }
 
+/** Refusals of the staff split payment routes that say what to do next: whom to pick, or the first day that works. */
+const SHOWN_DETAILS = new Set(['choose_payer', 'too_early', 'whose_card', 'already_here']);
+
 export async function dispatchCrm(input: {
   method: string;
   url: URL;
@@ -706,7 +709,9 @@ export async function dispatchCrm(input: {
   };
   const fail = (err: unknown) => {
     if (err instanceof CrmError) {
-      return { status: err.status, body: { error: { code: err.code, message: clientMessage(err.message, secrets, redact) } } };
+      // Details can hold what the card network said, so only these are sent.
+      const details = err.details && SHOWN_DETAILS.has(err.code) ? { details: err.details } : {};
+      return { status: err.status, body: { error: { code: err.code, message: clientMessage(err.message, secrets, redact), ...details } } };
     }
     if (isCode(err, 'body_too_large')) {
       return { status: 413, body: { error: { code: 'body_too_large', message: 'Request body is too large.' } } };

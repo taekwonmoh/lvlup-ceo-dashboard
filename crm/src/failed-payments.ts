@@ -133,6 +133,10 @@ export async function listFailedPayments(pool: SqlPool, env: RecurringBillingEnv
   const expired = [...await expiredCards(pool, locationIds, today), ...await expiredPayerCards(pool, locationIds, today)].filter(row => !listed.has(row.familyId));
   return {
     payments, expired, chargingOn, unclearCount: unclear.length, charged: false,
+    /** Shares of split bills nobody has paid, for the Today page. */
+    splitShares: shares.length,
+    /** Families here only for a share, which has its own line on that page. */
+    splitFamilies: new Set([...payments, ...unclear].map(row => row.familyId || row.id)).size - new Set([...payments.filter(row => row.kind !== 'share'), ...items.filter(item => item.status === 'unconfirmed')].map(row => row.familyId || row.id)).size,
     /** For the Today tile. A family with two failed payments, or a failed payment and an old card, counts once. */
     families: new Set([...payments, ...unclear].map(row => row.familyId || row.id)).size + expired.length,
   };

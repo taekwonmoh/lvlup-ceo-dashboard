@@ -233,8 +233,8 @@
 
   function dunningPage(ctx) {
     if (ctx.live && root.CrmFailedDesk) {
-      return '<h1>Failed payments</h1><p class="lede">Cards that did not go through, and cards that will not. Nothing is charged from this page.</p>' +
-        root.CrmPaymentChecks.chargesHtml(ctx) + root.CrmPaymentChecks.tasksHtml(ctx) + root.CrmPlanDesk.dueHtml(ctx) + root.CrmFailedDesk.failedHtml(ctx);
+      return '<h1>Failed payments</h1><p class="lede">Cards that did not go through, and cards that will not. Nothing is charged unless you press a Charge button.</p>' +
+        root.CrmPaymentChecks.chargesHtml(ctx) + (root.CrmSplitUnpaid ? root.CrmSplitUnpaid.pageHtml(ctx) : '') + root.CrmPaymentChecks.tasksHtml(ctx) + root.CrmPlanDesk.dueHtml(ctx) + root.CrmFailedDesk.failedHtml(ctx);
     }
     var esc = ctx.esc;
     var money = ctx.money;
@@ -352,6 +352,7 @@
     if (act === 'floor-view') {
       view = el.getAttribute('data-view') || 'door';
       if (root.CrmFailedDesk) root.CrmFailedDesk.reload();
+      if (root.CrmSplitUnpaid) root.CrmSplitUnpaid.reload();
       if (ctx.render) ctx.render();
       return true;
     }

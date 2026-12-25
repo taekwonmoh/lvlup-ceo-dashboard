@@ -338,6 +338,7 @@
     // GET/POST /v1/payment-methods, /v1/installment-plans. CARD_ON_FILE_ENABLED and
     // INSTALLMENTS_ENABLED both off → reads work, writes return disabled (nothing stored).
     pmLiveData: {},      // cards on file by member id
+    pmPayers: {},        // the two payers of a family with split payments, by member id
     pmLoaded: {},
     payBusy: false,
     pmSheet: null,       // { memberId, kind, setAsDefault, error, accept }
@@ -761,6 +762,8 @@
       bottomNav() +
       '</nav>' + composeFab() + moreSheet() + walkinPaymentSheet() + connectSheet() + drawer() + classRosterSheet() + eventDetailSheet() + qboDrawer() +
       (window.CrmTransactions ? window.CrmTransactions.dialog(moneyCtx()) : '') +
+      (window.CrmSplitPay ? window.CrmSplitPay.dialog(moneyCtx()) + window.CrmSplitUnpaid.dialog(moneyCtx()) : '') +
+      (window.CrmViewAs ? window.CrmViewAs.dialog(esc) : '') +
       (window.CrmBillingRun ? window.CrmBillingRun.dialog(moneyCtx()) : '') +
       composeSheet() +
       (window.CrmMessageCompose ? window.CrmMessageCompose.pickerHtml(composeLinkState()) : '') +
@@ -1361,9 +1364,11 @@
     if (item.pos && window.CrmPosDesk) window.CrmPosDesk.openTab(item.pos);
     if (item.floor && window.CrmFloorDesk) window.CrmFloorDesk.openHash(item.floor);
     if (item.floor && window.CrmFailedDesk) window.CrmFailedDesk.reload();
+    if (item.floor && window.CrmSplitUnpaid) window.CrmSplitUnpaid.reload();
     if (item.tab === 'money') {
       ui.moneyView = item.money || 'billing';
       if (window.CrmBillingRun) window.CrmBillingRun.reload();
+      if (window.CrmSplitUnpaid) window.CrmSplitUnpaid.reload();
     }
     if (ui.tab === 'pulse' && window.CrmPulse) window.CrmPulse.openHash('#pulse');
     try { if (item.hash) history.replaceState(null, '', item.hash); } catch (err) { /* file preview */ }
@@ -3062,7 +3067,7 @@
     ui.pmLoaded[id] = true;
     uiLib.api('/v1/payment-methods?memberId=' + encodeURIComponent(id)).then(function (res) {
       ui.pmError = ui.pmError || {};
-      if (res.ok && res.body && res.body.methods) { ui.pmLiveData[id] = res.body.methods; ui.pmGymdesk = res.body.gymdeskDrafts === true; ui.pmError[id] = false; }
+      if (res.ok && res.body && res.body.methods) { ui.pmLiveData[id] = res.body.methods; ui.pmGymdesk = res.body.gymdeskDrafts === true; ui.pmPayers[id] = res.body.payers || []; ui.pmError[id] = false; }
       else ui.pmError[id] = true;
       ui.holdScroll = true;
       render();
@@ -3121,6 +3126,8 @@
       '<button type="button" class="big primary" data-act="plan-save" data-id="' + esc(who.id) + '"' + (ui.payBusy || !preview.length ? ' disabled' : '') + '>Save payment plan</button>' +
       '<p class="meta">A plan schedules future amounts only — it never charges.</p></div>');
   }
+  /** Two people who pay separately, or nobody for every other family. */
+  function payersOf(id) { return ui.pmPayers[id] || []; }
   function paymentMethodSheet(who) {
     if (!who || !ui.pmSheet || ui.pmSheet.memberId !== who.id) return '';
     var sheet = ui.pmSheet;
@@ -3147,6 +3154,9 @@
         ? '<p class="note">' + esc(accept.message || 'The card form could not be loaded. Close this and try again.') + '</p>'
         : (accept.loaded ? fields : '<p class="quiet" role="status">Loading the secure form.</p>')) +
       '<label class="pm-default"><input type="checkbox" id="pm-set-default"' + (sheet.setAsDefault !== false ? ' checked' : '') + '> Set as default</label>' +
+      (payersOf(who.id).length ? '<label>Whose is it?<select id="pm-owner"><option value="">Choose</option>' + payersOf(who.id).map(function (row) {
+        return '<option value="' + esc(row.guardianId) + '"' + (sheet.owner === row.guardianId ? ' selected' : '') + '>' + esc(row.name) + '</option>';
+      }).join('') + '</select></label><p class="meta">For tuition, it is used only for this person’s share.</p>' : '') +
       (sheet.error ? '<p class="bad">' + esc(sheet.error) + '</p>' : '') +
       '<div class="pipe-actions"><button type="button" class="big primary" data-act="pm-sheet-save"' + (ui.payBusy || !accept.clientKeyConfigured ? ' disabled' : '') + '>' + (ui.payBusy ? 'Saving…' : 'Save payment method') + '</button>' +
       '<button type="button" class="ghost" data-act="pm-sheet-close">Cancel</button></div>' +
@@ -3202,7 +3212,7 @@
     });
   }
   /** Carries what was typed across a redraw, so an error or a refresh does not empty the form. Never saved. */
-  var PM_FIELDS = ['pm-card-pan', 'pm-card-exp', 'pm-card-cvv', 'pm-bank-name', 'pm-bank-routing', 'pm-bank-account', 'pm-bank-type', 'pm-set-default'];
+  var PM_FIELDS = ['pm-card-pan', 'pm-card-exp', 'pm-card-cvv', 'pm-bank-name', 'pm-bank-routing', 'pm-bank-account', 'pm-bank-type', 'pm-owner', 'pm-set-default'];
   function readPaymentFields() {
     var active = document.activeElement;
     return { focus: active && PM_FIELDS.indexOf(active.id) >= 0 ? active.id : '', rows: PM_FIELDS.map(function (id) {
@@ -3238,6 +3248,9 @@
     }
     var setDefaultEl = document.getElementById('pm-set-default');
     sheet.setAsDefault = !setDefaultEl || setDefaultEl.checked;
+    var ownerEl = document.getElementById('pm-owner');
+    if (ownerEl) sheet.owner = ownerEl.value;
+    if (payersOf(who.id).length && !sheet.owner) { sheet.error = 'Choose whose it is.'; render(); return; }
     var kind = sheet.kind === 'bank' ? 'bank' : 'card';
     var payload;
     if (kind === 'bank') {
@@ -3279,7 +3292,7 @@
         );
       });
     }).then(function (opaqueData) {
-      return uiLib.api('/v1/payment-methods', { method: 'POST', body: { memberId: who.id, opaqueData: opaqueData, methodType: kind, setAsDefault: sheet.setAsDefault } });
+      return uiLib.api('/v1/payment-methods', { method: 'POST', body: Object.assign({ memberId: who.id, opaqueData: opaqueData, methodType: kind, setAsDefault: sheet.setAsDefault }, sheet.owner ? { guardianId: sheet.owner } : {}) });
     }).then(function (res) {
       ui.payBusy = false;
       if (res.ok && res.body && res.body.disabled) {
@@ -3287,6 +3300,7 @@
       } else if (res.ok && res.body && res.body.method) {
         ui.pmSheet = null;
         ui.pmLoaded[who.id] = false;
+        if (sheet.owner && window.CrmSplitPay) window.CrmSplitPay.load(moneyCtx(), who.id);
         toast('ok', 'Payment method saved.' + (res.body.message ? ' ' + res.body.message : ''));
       } else {
         sheet.error = (res.body && res.body.error && res.body.error.message) || 'Could not save that payment method.';
@@ -3310,7 +3324,7 @@
   // ---------------------------------------------------------------------------
   var MP_WALKIN = 'walkin';
   function mpForm(key) {
-    if (!ui.mpForms[key]) ui.mpForms[key] = { method: 'cash', amount: '', category: null, checkNo: '', note: '', paidOn: null, shownOn: '', locationId: null, dupes: null, status: null };
+    if (!ui.mpForms[key]) ui.mpForms[key] = { method: 'cash', amount: '', category: null, checkNo: '', note: '', paidOn: null, shownOn: '', locationId: null, dupes: null, status: null, payer: '', payers: null };
     return ui.mpForms[key];
   }
   function mpSchools() {
@@ -3357,6 +3371,7 @@
     var today = rules.chicagoToday();
     form.shownOn = today;
     var category = mpCategory(key, who);
+    var payers = who ? form.payers || payersOf(who.id) : [];
     var attrs = ' data-act="mp-field" data-key="' + esc(key) + '" data-field="';
     var catOptions = (category ? '' : '<option value="">Choose one</option>') + ['LVLUP', 'GO NINJA'].map(function (brand) {
       return '<optgroup label="' + (brand === 'LVLUP' ? 'LVLUP' : 'Go Ninja') + '">' + TX_CATEGORIES.filter(function (c) { return c[2] === brand; }).map(function (c) {
@@ -3379,7 +3394,11 @@
       '<label>Date received<input type="date" max="' + esc(today) + '" value="' + esc(form.paidOn == null ? today : form.paidOn) + '"' + attrs + 'paidOn"></label>' +
       '<label>Goes to<select' + attrs + 'category">' + catOptions + '</select></label>' +
       (check ? '<label>Check #<input autocomplete="off" value="' + esc(form.checkNo) + '"' + attrs + 'checkNo"></label>' : '') +
-      '</div>' +
+      (payers.length ? '<label>Who paid?<select' + attrs + 'payer"><option value="">Choose one</option>' + payers.map(function (row) { return [row.guardianId, row.name]; })
+        .concat(payers.length === 2 ? [['both', 'Both, half each']] : [], [['unknown', 'I do not know']]).map(function (row) {
+          return '<option value="' + esc(row[0]) + '"' + (form.payer === row[0] ? ' selected' : '') + '>' + esc(row[1]) + '</option>';
+        }).join('') + '</select></label>' : '') +
+      '</div>' + (payers.length ? '<p class="meta">Two people pay for this family. For a tuition share, use Record a payment under Split payments, so it lands on the right bill.</p>' : '') +
       '<label class="mp-note">' + (who ? 'Note' : 'Who paid, and what for') + '<input maxlength="300" value="' + esc(form.note) + '"' + attrs + 'note" placeholder="Optional"></label>' +
       mpDupesHtml(key, form) +
       (form.status ? '<p class="mp-status ' + form.status.tone + '" role="status">' + esc(form.status.text) + '</p>' : '') +
@@ -3420,6 +3439,8 @@
     if (!/^\d{4}-\d{2}-\d{2}$/.test(paidOn)) { mpSay(key, 'bad', 'Enter the date you received the money.'); return; }
     if (paidOn > today) { mpSay(key, 'bad', 'The date received cannot be in the future.'); return; }
     if (!category) { mpSay(key, 'bad', 'Choose what the money goes to.'); return; }
+    var payers = who ? form.payers || payersOf(key) : [];
+    if (payers.length && !form.payer) { mpSay(key, 'bad', 'Choose who paid.'); return; }
     if (walkin ? !(uiLib.dataMode() === 'live' && liveSignedIn()) : !payLive(key)) {
       mpSay(key, 'ok', 'Preview only. Nothing was recorded.');
       return;
@@ -3434,9 +3455,31 @@
     };
     if (walkin) payload.locationId = locationId; else payload.memberId = key;
     if (confirmed) payload.confirmDuplicate = true;
+    if (payers.length) payload.payerGuardianId = form.payer;
+    var halves = payers.length === 2 && form.payer === 'both';
+    var secondCents = Math.floor(amountCents / 2);
+    if (halves) {
+      if (!secondCents) { mpSay(key, 'bad', 'That is too small to halve.'); return; }
+      payload.payerGuardianId = payers[0].guardianId;
+      payload.lineItems[0].amountCents = amountCents - secondCents;
+    }
     ui.mpBusy = true;
     mpRender();
     uiLib.api('/v1/pos/manual-payment', { method: 'POST', body: payload }).then(function (res) {
+      if (halves && res.ok && res.body && res.body.persisted) {
+        // Two payments, one for each payer. The second one is only said to be recorded when it is.
+        var second = Object.assign({}, payload, { payerGuardianId: payers[1].guardianId, lineItems: [Object.assign({}, payload.lineItems[0], { amountCents: secondCents })] });
+        uiLib.api('/v1/pos/manual-payment', { method: 'POST', body: second }).then(function (other) {
+          ui.mpBusy = false;
+          var saved = other.ok && other.body && other.body.persisted;
+          ui.mpForms[key] = Object.assign(mpForm(key), saved ? { amount: '', checkNo: '', note: '', paidOn: null, payer: '' } : { amount: (secondCents / 100).toFixed(2), payer: payers[1].guardianId });
+          mpSay(key, saved ? 'ok' : 'bad', uiLib.money(amountCents - secondCents) + ' is recorded for ' + payers[0].name + '. ' + uiLib.money(secondCents) + ' for ' + payers[1].name +
+            (saved ? ' is recorded too.' : other.offline ? ' may or may not be recorded. Check before you record it again.' : ' is not recorded. ' + ((other.body && other.body.error && other.body.error.message) || 'Try that one again.')));
+          loadMemberDesk(who);
+          pullBillingSummary();
+        });
+        return;
+      }
       ui.mpBusy = false;
       var b = res.body;
       if (b && typeof b.enabled === 'boolean') ui.manualPaymentsOn = b.enabled;
@@ -3445,10 +3488,13 @@
       } else if (res.ok && b && b.persisted) {
         // Keep the method, school, and category for the next one. The date goes back
         // to today so a past date is always a deliberate choice.
-        ui.mpForms[key] = Object.assign(mpForm(key), { amount: '', checkNo: '', note: '', paidOn: null });
+        ui.mpForms[key] = Object.assign(mpForm(key), { amount: '', checkNo: '', note: '', paidOn: null, payer: '' });
         mpSay(key, 'ok', uiLib.money(amountCents) + ' ' + method + ' recorded for ' + mpDate(paidOn) + '.');
         if (who) loadMemberDesk(who); // refetch so the payment shows in history
         pullBillingSummary();
+      } else if (res.status === 409 && b && b.error && b.error.code === 'choose_payer') {
+        form.payers = (b.error.details && b.error.details.choices) || [];
+        mpSay(key, 'bad', 'Two people pay for this family. Choose who paid. Nothing was recorded.');
       } else if (res.status === 409 && b && b.error && b.error.code === 'possible_duplicate') {
         form.dupes = b.duplicates || [];
         mpRender();
@@ -3767,6 +3813,7 @@
       }
       if (res.body.upcoming && res.body.upcoming.amountCents) who.planCents = res.body.upcoming.amountCents;
       if (window.CrmUpcomingPayment) window.CrmUpcomingPayment.load(moneyCtx(), who.id);
+      if (window.CrmSplitPay && res.body.canSeeMoney !== false) window.CrmSplitPay.load(moneyCtx(), who.id);
       if (window.CrmFamilyHolds) window.CrmFamilyHolds.load(moneyCtx(), who.id);
       ui.holdScroll = true;
       render();
@@ -3868,6 +3915,7 @@
       sinceLastBelt(desk && desk.profile) +
       window.CrmWaiversLive.profileCard(staffWaiverCtx(), who.id) +
       (ui.memberDeskError && !desk ? '' : window.CrmUpcomingPayment.html(moneyCtx(), who, desk)) +
+      (window.CrmSplitPay && desk ? window.CrmSplitPay.html(moneyCtx(), who.id) : '') +
       (ui.memberDeskError && !desk ? '' : memberHistoryHtml(who)) +
       cardUpdateLinkPanel(who) +
       paymentToolsPanel(who) +
@@ -10166,6 +10214,7 @@
       var mvPick = el.getAttribute('data-view');
       ui.moneyView = (mvPick === 'run' || mvPick === 'payroll' || mvPick === 'transactions' || mvPick === 'tax') ? mvPick : 'billing';
       if (window.CrmBillingRun) window.CrmBillingRun.reload();
+      if (window.CrmSplitUnpaid) window.CrmSplitUnpaid.reload();
       render();
       return;
     }
@@ -10237,7 +10286,7 @@
     if (act === 'pm-sheet-close') { ui.pmSheet = null; ui.holdScroll = true; render(); return; }
     if (act === 'pm-sheet-save') { savePaymentMethodSheet(); return; }
     if (window.CrmWallet && window.CrmWallet.click(act, el, walletCtx())) return;
-    if (act === 'view-as') { window.CrmViewAs.open(el.getAttribute('data-id'), { api: uiLib.api, toast: toast }); return; }
+    if (window.CrmViewAs && window.CrmViewAs.handle(act, el, moneyCtx())) return;
     if (act === 'plan-save') { ui.holdScroll = true; savePaymentPlan(); return; }
     if (act === 'mp-method') {
       var tenderForm = mpForm(el.getAttribute('data-key'));
@@ -10328,6 +10377,7 @@
     if (window.CrmFailedDesk && window.CrmFailedDesk.handle(act, el, moneyCtx())) return;
     if (window.CrmPaymentChecks && window.CrmPaymentChecks.handle(act, el, floorCtx())) return;
     if (window.CrmTransactions && window.CrmTransactions.handle(act, el, moneyCtx())) return;
+    if (window.CrmSplitPay && (window.CrmSplitPay.handle(act, el, moneyCtx()) || window.CrmSplitUnpaid.handle(act, el, moneyCtx()))) return;
     if (window.CrmPlanDesk && window.CrmPlanDesk.handle(act, el, moneyCtx())) return;
     if (window.CrmBillingRun && window.CrmBillingRun.handle(act, el, moneyCtx())) return;
     if (window.CrmFamilyHolds && window.CrmFamilyHolds.handle(act, el, moneyCtx(), ui.drawer)) return;
@@ -12486,6 +12536,7 @@
       ui.tab = 'money';
       ui.moneyView = 'run';
       if (window.CrmBillingRun) window.CrmBillingRun.reload();
+      if (window.CrmSplitUnpaid) window.CrmSplitUnpaid.reload();
       ui.moreOpen = false;
       render();
       return;
@@ -12513,6 +12564,7 @@
     if (window.CrmFloorDesk && window.CrmFloorDesk.ownsHash(hash)) {
       window.CrmFloorDesk.openHash(hash);
       if (window.CrmFailedDesk) window.CrmFailedDesk.reload();
+      if (window.CrmSplitUnpaid) window.CrmSplitUnpaid.reload();
       ui.tab = 'floor';
       ui.moreOpen = false;
       render();

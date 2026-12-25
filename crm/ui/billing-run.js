@@ -106,13 +106,20 @@
     return (line.creditCents ? ctx.money(line.tuitionCents + line.creditCents) + ' less a ' + ctx.money(line.creditCents) + ' credit' : ctx.money(line.tuitionCents)) + (line.feeCents ? ' + ' + ctx.money(line.feeCents) + ' card fee' : '');
   }
 
+  /** Two payers, two payments. A payer who cannot be charged owes their own share, and nobody else does. */
+  function sharesHtml(ctx, shares) {
+    return '<ul class="br-why">' + shares.map(function (share) {
+      return '<li>' + ctx.esc(share.name + ': ' + (share.method ? ctx.money(share.totalCents) + ' · ' + share.method.label : ctx.money(share.amountCents) + ' is not charged. ' + (share.reasonText || ''))) + '</li>';
+    }).join('') + '</ul>';
+  }
+
   function familyHtml(ctx, lines) {
     var esc = ctx.esc;
     var total = lines.reduce(function (sum, line) { return sum + line.totalCents; }, 0);
     return '<div class="card br-family">' + lines.map(function (line) {
       return '<div class="split"><strong>' + esc(line.memberNames || 'Member not known') + '</strong><strong class="tabular">' + esc(ctx.money(line.totalCents)) + '</strong></div>' +
         '<div class="meta">' + esc([schoolName(ctx, line.locationId), line.planName, 'due ' + day(line.dueOn), line.billOn && line.billOn !== line.dueOn ? 'moved to ' + day(line.billOn) : '', line.kind === 'retry' ? 'trying again' : '', amounts(ctx, line)].filter(Boolean).join(' · ')) + '</div>' +
-        '<div class="meta">' + esc(line.method ? line.method.label : '') + '</div>';
+        (line.split ? sharesHtml(ctx, line.split.shares) : '<div class="meta">' + esc([line.share ? line.share.name + '’s share' : '', line.method ? line.method.label : ''].filter(Boolean).join(' · ')) + '</div>');
     }).join('') + (lines.length > 1 ? '<div class="split br-family-total"><span class="meta">Family total</span><strong class="tabular">' + esc(ctx.money(total)) + '</strong></div>' : '') + '</div>';
   }
 
@@ -149,7 +156,8 @@
     var body = cell.body;
     var totals = body.totals;
     var of = function (actions) { return body.lines.filter(function (line) { return actions.indexOf(line.action) >= 0; }); };
-    var charges = of(['charge']);
+    var charges = of(['charge', 'split', 'share']).filter(function (line) { return line.totalCents > 0; });
+    var unready = of(['split']).filter(function (line) { return !line.totalCents; });
     var blocks = {};
     charges.forEach(function (line) {
       if (line.blockedText) blocks[schoolName(ctx, line.locationId) + ': ' + line.blockedText] = true;
@@ -164,6 +172,7 @@
       (Object.keys(blocks).length ? '<div class="note" role="note"><strong>' + (totals.readyCount ? 'Some of these will not be charged.' : 'None of these will be charged as things are now.') + '</strong><ul class="br-why"><li>' + Object.keys(blocks).map(esc).join('</li><li>') + '</li></ul></div>' : '') +
       runButton(ctx, view, body, school) +
       (charges.length ? chargesHtml(ctx, charges, 'all-charges') : '<p class="quiet">Nobody would be charged on this day.</p>') +
+      (unready.length ? '<h3>Split bills with nobody to charge</h3><p class="meta">Each share goes on the list of unpaid shares.</p>' + chargesHtml(ctx, unready, 'all-unready') : '') +
       (totals.decisionCount ? '<h3>Needs a decision first</h3>' + byReason(ctx, 'decide', of(['decide', 'no_method'])) : '') +
       (totals.skippedCount ? '<h3>Not charged</h3>' + byReason(ctx, 'skip', of(['skip', 'settle'])) : '') +
       (through.length ? '<p class="meta">GymDesk payments are loaded through ' + esc(through.join(', ')) + '. Later ones are not known here.</p>' : '');
@@ -183,6 +192,12 @@
     return row ? { id: id, tried: tried, row: row } : null;
   }
 
+  /** Payments saved here that nobody said the payer of. They can go on one payer's share of a split bill. */
+  function placeable(row) {
+    if (!row.split || ['partial_payment', 'payment_month_unclear', 'paid_ahead'].indexOf(row.reason) < 0) return [];
+    return (row.openPayments || []).filter(function (pay) { return pay.source === 'ledger'; });
+  }
+
   /** `older`: this member has an older open bill. Only the oldest one can be answered. */
   function billHtml(ctx, view, row, tried, older) {
     var esc = ctx.esc;
@@ -195,7 +210,8 @@
     else if (view.canAct && row.reason === 'plan_replaced') actions = btn('br-ask', 'Stop this plan', attrs('stop_duplicate')) + btn('br-ask', 'Bill both plans', attrs('keep_both'));
     else if (view.canAct) {
       var closes = tried || (row.membershipId && row.nextOn);
-      actions = (row.reason === 'second_plan' ? btn('br-ask', 'Both plans are right', attrs('both_right'), 'primary') : '') + (row.chargeNow ? btn('br-ask', 'Charge ' + esc(ctx.money(row.chargeNow.totalCents)) + ' now', attrs('charge'), row.reason === 'second_plan' ? '' : 'primary') : '') +
+      actions = (row.reason === 'second_plan' ? btn('br-ask', 'Both plans are right', attrs('both_right'), 'primary') : '') + (placeable(row).length ? btn('br-ask', 'Put a payment on a share', attrs('place')) : '') +
+        (row.chargeNow ? btn('br-ask', row.chargeNow.totalCents ? 'Charge ' + esc(ctx.money(row.chargeNow.totalCents)) + ' now' : 'Open both shares', attrs('charge'), row.reason === 'second_plan' ? '' : 'primary') : '') +
         (closes ? btn('br-ask', 'Already paid', attrs('paid')) : '') +
         (tried ? '' : btn('br-ask', 'Move to another day', attrs('move_to'))) +
         (closes ? btn('br-ask', 'Do not collect', attrs('waive')) : '');
@@ -203,7 +219,7 @@
     if (row.memberId) actions += btn('open', 'Open profile', ' data-id="' + esc(row.memberId) + '"');
     return '<div class="card"><div class="split"><strong>' + esc(row.memberNames || 'Member not known') + '</strong><strong class="tabular">' + esc(ctx.money(row.totalCents)) + '</strong></div>' +
       '<div class="meta">' + esc([schoolName(ctx, row.locationId), row.planName, 'due ' + day(row.dueOn), row.creditCents ? 'after a ' + ctx.money(row.creditCents) + ' credit' : '', tried ? row.methodLabel : ''].filter(Boolean).join(' · ')) + '</div>' +
-      '<p>' + esc(row.reasonText || '') + (tried && !row.needsStaff && row.retryOn ? ' Next try ' + esc(day(row.retryOn)) + '.' : '') + '</p>' +
+      (row.split ? sharesHtml(ctx, row.split.shares) : '') + '<p>' + esc(row.reasonText || '') + (tried && !row.needsStaff && row.retryOn ? ' Next try ' + esc(day(row.retryOn)) + '.' : '') + '</p>' +
       (row.otherPlans && row.otherPlans.length ? '<p class="meta">The other plan is ' + esc(row.otherPlans.map(function (other) { return other.planName; }).join(' and ')) + '. If one is wrong, open the profile and cancel it.</p>' : '') +
       (row.note && row.note !== row.reasonText ? '<p class="meta">' + esc(row.note) + '</p>' : '') +
       (older && view.canAct ? '<p class="meta">Answer the older bill first.</p>' : '') +
@@ -258,14 +274,18 @@
 
   var DID = {
     charged: 'Charged', declined: 'Declined', unconfirmed: 'No clear answer', error: 'Not sent', leftover: 'Waits for the next run', planned: 'Would be charged',
-    settled: 'Already paid', skipped: 'Not charged', decision: 'Needs a decision', missing_profile: 'No saved payment method',
+    settled: 'Already paid', skipped: 'Not charged', decision: 'Needs a decision', missing_profile: 'No saved payment method', opened: 'Nobody could be charged',
   };
+
+  /** What happened to each payer of one bill. */
+  function doneText(ctx, share) { return (share.payerName || share.name || 'Payer') + ': ' + (share.status === 'decision' ? 'Not charged' : DID[share.status] || share.status) + ', ' + ctx.money(share.totalCents || share.tuitionCents || 0) + (share.reasonText ? '. ' + share.reasonText : ''); }
+  function doneHtml(ctx, shares) { return '<ul class="br-why">' + shares.map(function (share) { return '<li>' + ctx.esc(doneText(ctx, share)) + '</li>'; }).join('') + '</ul>'; }
 
   function runResult(ctx, run) {
     if (run.mode !== 'live') return 'A look only. Nobody was charged.';
     return [
       count(run.chargedCount, 'payment') + ' charged, ' + ctx.money(run.chargedCents),
-      run.declinedCount ? run.declinedCount + ' declined' : '', run.unconfirmedCount ? run.unconfirmedCount + ' with no clear answer' : '',
+      run.partPaidCount ? count(run.partPaidCount, 'split bill') + ' part paid' : '', run.declinedCount ? run.declinedCount + ' declined' : '', run.unconfirmedCount ? run.unconfirmedCount + ' with no clear answer' : '',
       run.errorCount ? run.errorCount + ' not sent' : '', run.leftoverCount ? run.leftoverCount + ' left for the next run' : '',
     ].filter(Boolean).join(' · ');
   }
@@ -283,7 +303,8 @@
         var one = load(ctx, name, 'runs/' + encodeURIComponent(run.id));
         lines = one.state !== 'ready' ? waiting(ctx, one, name) : one.body.lines.map(function (line) {
           return '<div class="br-line"><strong>' + esc(line.memberNames || 'Member not known') + '</strong><span class="meta">' +
-            esc([DID[line.status] || line.status, ctx.money(line.totalCents), 'due ' + day(line.dueOn), schoolName(ctx, line.locationId), line.reasonText].filter(Boolean).join(' · ')) + '</span></div>';
+            esc([DID[line.status] || line.status, ctx.money(line.totalCents), 'due ' + day(line.dueOn), schoolName(ctx, line.locationId), line.payerName ? line.payerName + '’s share' : '', line.reasonText].filter(Boolean).join(' · ')) + '</span>' +
+            (line.shares ? doneHtml(ctx, line.shares) : '') + '</div>';
         }).join('') || '<p class="quiet">Nobody was due.</p>';
       }
       return '<div class="card"><div class="split"><strong>' + esc(day(run.runDate)) + '</strong><span class="meta">' + (run.triggeredBy === 'cron' ? 'Morning run' : 'Started by ' + esc(run.actorEmail || 'staff')) + '</span></div>' +
@@ -348,7 +369,7 @@
     var cell = load(ctx, 'config', 'config');
     if (cell.state !== 'ready') return html + waiting(ctx, cell, 'config');
     var view = cell.body;
-    return html + '<div class="br-page">' + statusHtml(ctx, view) + attentionHtml(ctx, view) + previewHtml(ctx, view) +
+    return html + '<div class="br-page">' + statusHtml(ctx, view) + (root.CrmSplitUnpaid ? root.CrmSplitUnpaid.pageHtml(ctx) : '') + attentionHtml(ctx, view) + previewHtml(ctx, view) +
       fold(ctx, 'preflight', 'Records to fix', function () { return preflightHtml(ctx); }) +
       fold(ctx, 'runs', 'Past runs', function () { return runsHtml(ctx); }) +
       fold(ctx, 'settings', view.canAct ? 'Turn billing on or off' : 'Billing settings', function () { return settingsHtml(ctx, view); }) + '</div>';
@@ -359,7 +380,7 @@
   var TITLES = {
     charge: 'Charge this bill now?', went_through: 'It went through', did_not: 'It did not go through?', paid: 'Already paid', waive: 'Do not collect this bill?',
     move_to: 'Move to another day', stop_duplicate: 'Stop this billing schedule?', keep_both: 'Bill both plans?', both_right: 'Are both plans right?', run: 'Charge these now?', start: 'Turn on automatic billing',
-    pause: 'Pause all payments?', finish: 'End holds and cancellations each morning?', unpause: 'Start payments again?',
+    pause: 'Pause all payments?', finish: 'End holds and cancellations each morning?', unpause: 'Start payments again?', place: 'Whose payment was it?',
   };
 
   function noteField(ctx, label) {
@@ -401,7 +422,17 @@
     var body = '';
     var go = '';
     if (ask.done) body = '<p role="status">' + esc(ask.done) + '</p>';
-    else if (ask.kind === 'charge') {
+    else if (ask.kind === 'place') {
+      body = '<label>Payment<select id="br-payment">' + placeable(row).map(function (pay) {
+        return '<option value="' + esc(pay.ref) + '"' + (typed('br-payment', '') === pay.ref ? ' selected' : '') + '>' + esc(ctx.money(pay.cents) + ' on ' + day(pay.on)) + '</option>';
+      }).join('') + '</select></label><label>Who paid it?<select id="br-payer"><option value="">Pick one</option>' + row.split.shares.map(function (share) {
+        return '<option value="' + share.slot + '"' + (typed('br-payer', '') === String(share.slot) ? ' selected' : '') + '>' + esc(share.name + ', share ' + ctx.money(share.amountCents)) + '</option>';
+      }).join('') + '</select></label><p class="meta">It goes on that person’s share of this bill. Nothing is charged now, and the other share stays open.</p>';
+      go = 'Put it on their share';
+    } else if (ask.kind === 'charge' && !row.chargeNow.totalCents) {
+      body = '<p>Neither payer can be charged by card for this bill now. This opens both shares and puts them on the list of unpaid shares, so staff can collect them.</p>' + sharesHtml(ctx, row.split.shares);
+      go = 'Open both shares';
+    } else if (ask.kind === 'charge') {
       body = '<p><strong>Charge ' + esc(ctx.money(row.chargeNow.totalCents)) + ' to ' + esc(row.chargeNow.methodLabel) + '?</strong></p><p class="meta">' + esc(amounts(ctx, row.chargeNow)) + '</p>' +
         (row.note ? '<p class="note">' + esc(row.note) + '</p>' : row.reasonText ? '<p class="meta">' + esc(row.reasonText) + '</p>' : '');
       go = 'Charge ' + esc(ctx.money(row.chargeNow.totalCents));
@@ -559,10 +590,27 @@
       var offer = bill.row.chargeNow;
       return send(ctx, base + (bill.tried ? '/retry' : '/decide'), 'POST', Object.assign({ action: 'charge_now', confirm: true, expectedCents: offer.totalCents }, due), function (res, mine) {
         reload();
-        if (res.ok) mine.done = res.body.message;
+        if (res.ok) mine.done = res.body.shares ? res.body.shares.map(function (share) { return doneText(ctx, share); }).join('. ') : res.body.message;
         else if (noAnswer(res)) mine.done = 'No answer came back. The card may have been charged. Close this and look at the bill before trying again.';
         else mine.done = messageOf(res, 'Nothing was charged.');
       });
+    }
+    if (kind === 'place') {
+      var payer = Number(typed('br-payer', ''));
+      if (!payer) return fail('Pick who paid it.');
+      var paid = typed('br-payment', '') || placeable(bill.row)[0].ref;
+      busy = true;
+      ctx.render();
+      ctx.api('/v1/billing/splits/place-payment', { method: 'POST', body: { paymentRef: paid, scheduleId: bill.row.scheduleId, dueOn: bill.row.dueOn, slot: payer } }).then(function (res) {
+        busy = false;
+        if (res && res.ok && res.body) {
+          if (root.CrmSplitUnpaid) root.CrmSplitUnpaid.reload();
+          finish(ctx, ctx.money(res.body.usedCents) + ' is on that share.');
+        } else if (noAnswer(res || {})) lost(ask);
+        else ask.message = messageOf(res, 'That was not saved.');
+        ctx.render();
+      });
+      return;
     }
     var body = Object.assign({ action: kind }, due);
     if (kind === 'went_through') body.transactionId = String(typed('br-txn', '')).trim();

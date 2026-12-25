@@ -381,7 +381,8 @@ export async function handlePublicSplitSetup(input: {
     return true;
   }).catch(rethrowDb);
   if (done) await recordAdded(pool, env, { familyId: link.familyId, schoolId: school, email: 'setup link', by: 'family', payerId: plan.payer.guardianId }, { id: saved.profileId, label });
-  return { status: 200, body: { state: 'done', message: 'This is done. Thank you.' } };
+  // Another tab finished first, or the school ended the link while the card was being saved. Say which.
+  return { status: 200, body: done ? over({ ...link, used: true }) : over(await linkFor(pool, body.token, now)) };
 }
 
 // ---------------------------------------------------------------------------

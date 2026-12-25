@@ -16,6 +16,7 @@ import { attachPortalRanks } from './member-portal-rank.ts';
 import { importedCentsSql, importedInLedgerSql, importedPaidSql } from './payments-ledger.ts';
 import type { SqlPool } from './query.ts';
 import type { RefundEnv } from './refund-access.ts';
+import { splitTasks } from './split-routes.ts';
 import { listTransactions } from './transactions.ts';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -246,7 +247,8 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     importedLeadCount,
     trialsThisWeek,
     importedTrialsThisWeek,
-    failedPayments,
+    failed,
+    splitChoices,
   ] = await Promise.all([
     headcount(pool, scope),
     showRevenue ? revenueCents(pool, scope, window.start, window.nextStart, asOf) : Promise.resolve(null),
@@ -312,8 +314,10 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     ),
     // How many families, never how much. Null, drawn as a dash, when this cannot be read. Left out for a login without billing.
     showBilling
-      ? listFailedPayments(pool, {}, scope || [...LOCATION_IDS], new Date()).then(list => list.families, () => null)
+      ? listFailedPayments(pool, {}, scope || [...LOCATION_IDS], new Date()).then(list => ({ families: list.families, splitShares: list.splitShares, splitFamilies: list.splitFamilies }), () => ({ families: null, splitShares: 0, splitFamilies: 0 }))
       : undefined,
+    // Split payments that ended, or lost a payer, and wait for somebody to choose who pays.
+    showBilling ? splitTasks(pool, scope || [...LOCATION_IDS], chicagoToday()).then(tasks => tasks.length, () => 0) : 0,
   ]);
 
   const months = monthKeys(asOf, 12);
@@ -530,7 +534,9 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       attendanceToday,
       trialsThisWeek: trialsThisWeek + importedTrialsThisWeek,
       leads: leadCount + importedLeadCount,
-      failedPayments,
+      failedPayments: failed?.families,
+      ...(failed?.splitShares ? { splitShares: failed.splitShares, splitFamilies: failed.splitFamilies } : {}),
+      ...(splitChoices ? { splitChoices } : {}),
       recentCheckins: recentCheckins.map(row => ({
         memberId: String(row.member_id || ''),
         date: dayOf(row.checkin_on),

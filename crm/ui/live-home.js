@@ -23,7 +23,12 @@
     // Left out for a login without billing access. Null means it could not be counted.
     var failed = today ? today.failedPayments : undefined;
     var away = quiet(ctx);
-    if (failed) rows.push(item(esc, people(failed, 'family has a card that did not go through', 'families have a card that did not go through'), 'Open the list and call them', 'data-act="cmd-go" data-kind="page" data-tab="floor" data-hash="#failed-payments" data-floor="#failed-payments"'));
+    // A family here only for its share of a split bill has the line below.
+    var cards = failed ? failed - (today.splitFamilies || 0) : 0;
+    if (cards) rows.push(item(esc, people(cards, 'family has a card that did not go through', 'families have a card that did not go through'), 'Open the list and call them', 'data-act="cmd-go" data-kind="page" data-tab="floor" data-hash="#failed-payments" data-floor="#failed-payments"'));
+    var bills = 'data-act="cmd-go" data-kind="page" data-tab="floor" data-hash="#failed-payments" data-floor="#failed-payments"';
+    if (today && today.splitChoices) rows.push(item(esc, 'Choose who pays for ' + people(today.splitChoices, 'family', 'families'), 'Nothing is billed until you do', bills));
+    if (today && today.splitShares) rows.push(item(esc, people(today.splitShares, 'share of a split bill is', 'shares of split bills are') + ' not paid', 'Open the list and call them', bills));
     if (ctx.leads) rows.push(item(esc, people(ctx.leads, 'new lead', 'new leads'), 'Call or book a trial', 'data-act="member-stage" data-stage="leads"'));
     if (away) rows.push(item(esc, people(away, 'student has', 'students have') + ' been away 14 days or more', 'Open Retention Radar', 'data-act="tab" data-tab="radar"'));
     var known = today && (away != null || ctx.radarError);

@@ -51,23 +51,26 @@
   function paymentHtml(ctx, row) {
     var esc = ctx.esc;
     return '<div class="card"><div class="split"><strong>' + esc(row.memberName) + '</strong><strong class="tabular">' + (row.amountCents == null ? '' : esc(ctx.money(row.amountCents))) + '</strong></div>' +
-      '<div class="meta">' + esc([schoolName(ctx, row.locationId), row.planName, row.dueOn ? (row.kind === 'old' ? 'failed ' : 'due ') + day(row.dueOn) : ''].filter(Boolean).join(' · ')) + '</div>' +
+      '<div class="meta">' + esc([row.payerName ? row.payerName + '’s share' : '', schoolName(ctx, row.locationId), row.planName, row.dueOn ? (row.kind === 'old' ? 'failed ' : 'due ') + day(row.dueOn) : ''].filter(Boolean).join(' · ')) + '</div>' +
       '<p>' + esc(row.reason) + '</p>' + (row.note && row.note !== row.reason ? '<p class="meta">' + esc(row.note) + '</p>' : '') +
       '<div class="meta">' + esc(row.nextText) + (row.attempt ? ' · Tried ' + (row.attempt === 1 ? 'once' : Number(row.attempt) + ' times') : '') + '</div>' +
-      '<div class="profile-actions">' + (row.canRetry ? btn('fp-retry', 'Try again with the next run', esc(row.id), ' primary') : '') +
+      '<div class="profile-actions">' + (row.canRetry ? btn(row.kind === 'share' ? 'fp-share-retry' : 'fp-retry', 'Try again with the next run', esc(row.id), ' primary') : '') +
       (row.kind === 'old' ? btn('fp-close', 'Mark resolved', esc(row.id)) : '') + profile(ctx, row.memberId) + '</div></div>';
   }
 
   function failedHtml(ctx) {
     var list = loadFailed(ctx);
     if (list.state !== 'ready') return waiting(ctx, list);
-    var payments = list.body.payments.filter(function (row) { return inScope(ctx, row); });
+    // Shares of a split bill are in their own list above this one, when that list loaded.
+    var apart = !!root.CrmSplitUnpaid && root.CrmSplitUnpaid.lists();
+    var payments = list.body.payments.filter(function (row) { return inScope(ctx, row) && !(apart && row.kind === 'share'); });
+    var hidden = apart && list.body.payments.some(function (row) { return row.kind === 'share' && inScope(ctx, row); });
     var expired = list.body.expired.filter(function (row) { return inScope(ctx, row); });
     return '<div class="br-page">' + (list.body.chargingOn ? '' : '<div class="note" role="note">Automatic billing is off, so nothing is tried again by itself.</div>') +
       (payments.length ? payments.map(function (row) { return paymentHtml(ctx, row); }).join('') +
-        (payments.some(function (row) { return row.kind !== 'old'; }) ? '<p class="meta">An owner can charge or close these under Billing, Billing run.</p>' : '') : '<p class="quiet">No failed payments.</p>') +
-      (expired.length ? '<h2>Expired cards</h2><p class="meta">These families have no card that still works, so the next payment will fail.</p>' + expired.map(function (row) {
-        return '<div class="card"><strong>' + ctx.esc(row.memberName) + '</strong><div class="meta">' + ctx.esc(schoolName(ctx, row.locationId)) + '</div><div class="profile-actions">' + profile(ctx, row.memberId) + '</div></div>';
+        (payments.some(function (row) { return row.kind !== 'old'; }) ? '<p class="meta">An owner can charge or close these under Billing, Billing run.</p>' : '') : '<p class="quiet">' + (hidden ? 'No other failed payments.' : 'No failed payments.') + '</p>') +
+      (expired.length ? '<h2>Expired cards</h2><p class="meta">No saved card works any more, so the next payment will fail.</p>' + expired.map(function (row) {
+        return '<div class="card"><strong>' + ctx.esc(row.memberName) + '</strong><div class="meta">' + ctx.esc([row.payerName ? row.payerName + '’s card' : '', schoolName(ctx, row.locationId)].filter(Boolean).join(' · ')) + '</div><div class="profile-actions">' + profile(ctx, row.memberId) + '</div></div>';
       }).join('') : '') + '</div>';
   }
 
@@ -138,7 +141,16 @@
     if (act === 'fp-reload') { school = 'all'; reload(); ctx.render(); }
     else if (act === 'fp-school') { school = id || 'all'; form = null; ctx.render(); }
     else if (act === 'fp-retry') post(ctx, 'failed-payments/' + encodeURIComponent(id) + '/retry', {}, queued);
-    else if (act === 'fp-close') post(ctx, 'failed-payments/' + encodeURIComponent(id) + '/resolve', {}, close('Marked resolved.'));
+    else if (act === 'fp-share-retry') {
+      busy = true;
+      ctx.render();
+      ctx.api('/v1/billing/shares/' + encodeURIComponent(id) + '/retry', { method: 'POST', body: {} }).then(function (res) {
+        busy = false;
+        if (res && res.ok && res.body) queued(res.body);
+        else ctx.toast('bad', messageOf(res, 'No answer came back. Load the page again to see what was saved.'));
+        ctx.render();
+      });
+    } else if (act === 'fp-close') post(ctx, 'failed-payments/' + encodeURIComponent(id) + '/resolve', {}, close('Marked resolved.'));
     else if (act === 'fp-rescue-retry') post(ctx, one + '/retry', {}, queued);
     else if (act === 'fp-link') {
       post(ctx, one + '/link', {}, function (body) { form = { id: id, kind: 'link', link: (body.link && (body.link.url || body.link.path)) || '' }; });

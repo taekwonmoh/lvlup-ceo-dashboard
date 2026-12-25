@@ -133,7 +133,7 @@ async function setupPage(pool: SqlPool, env: Env, actor: Actor, memberId: string
       };
     }),
     methods: cards.map(card => ({ id: card.id, label: card.label, type: card.methodType, expired: card.expired, owner: card.owner })),
-    tuition: (await loadTuition(pool, kid.familyId, today)).filter(row => canSeeLocation(actor, row.locationId)).map(row => ({ scheduleId: row.scheduleId, students: row.firstNames, planName: row.planName, schoolId: row.locationId, every: everyWords(row.cadence), nextOn: row.dueOn, collector: charging(row.locationId) ? 'crm' : 'gymdesk' })),
+    tuition: (await loadTuition(pool, kid.familyId, today)).filter(row => canSeeLocation(actor, row.locationId)).map(row => ({ scheduleId: row.scheduleId, memberIds: row.memberIds, students: row.firstNames, planName: row.planName, schoolId: row.locationId, every: everyWords(row.cadence), nextOn: row.dueOn, collector: charging(row.locationId) ? 'crm' : 'gymdesk' })),
     splits: await Promise.all(terms.map(row => splitView(pool, env, row, now))), twoPayers: family?.separate === true,
     unpaid: (await unpaidShares(pool, env, { locationIds: LOCATION_IDS.filter(id => canSeeLocation(actor, id)), today, familyId: kid.familyId })),
     can: { emailOn: emailChannelEnabled(env), cardsOnlineOn: linkSavesCards(env), recordByHand: manualPaymentsEnabled(env), changeEmails: isLead(actor), chargeAndWaive: canTakePlanPayments(actor), readOnly: !!actor.viewAs },
@@ -147,7 +147,7 @@ function schoolsAsked(actor: Actor, asked: string | null): string[] {
 }
 
 /** Splits nobody can bill until staff choose: one that ended, or one whose payer left the family. */
-async function splitTasks(db: Queryable, schools: string[], today: string) {
+export async function splitTasks(db: Queryable, schools: string[], today: string) {
   const families = (await db.query(
     `select distinct s.family_id::text as id from payment_splits s
       where exists (select 1 from members m where m.family_id = s.family_id and m.location_id = any($1::text[]) and (s.member_id is null or s.member_id = m.id))
@@ -269,7 +269,7 @@ export async function handleSplits(input: {
       if (parts.length === 3) return ok(await setupPage(pool, env, actor, assertUuid(String(search.get('memberId') || '')), now));
       if (id === 'unpaid') {
         const shares = await unpaidShares(pool, env, { locationIds: schoolsAsked(actor, search.get('location')), today });
-        return ok({ shares, count: shares.length, leftCents: shares.reduce((sum, share) => sum + share.leftCents, 0), recordByHand: manualPaymentsEnabled(env) });
+        return ok({ shares, count: shares.length, leftCents: shares.reduce((sum, share) => sum + share.leftCents, 0), recordByHand: manualPaymentsEnabled(env), chargeAndWaive: canTakePlanPayments(actor) });
       }
       if (id === 'tasks') return ok({ tasks: await splitTasks(pool, schoolsAsked(actor, search.get('location')), today) });
       const { terms } = await splitInScope(pool, actor, id);

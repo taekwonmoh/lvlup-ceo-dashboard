@@ -779,7 +779,10 @@ function runView(row: Record<string, unknown>, actor: Actor, withLines: boolean)
   const all = Array.isArray(row.lines) ? row.lines as RunLine[] : [];
   const mine = all.filter(line => canSeeLocation(actor, line.locationId));
   const everything = LOCATION_IDS.every(id => canSeeLocation(actor, id));
+  // Read from the saved lines: it has no column of its own.
+  const { partPaidCount } = totalsOf(mine);
   const saved = {
+    ...(partPaidCount ? { partPaidCount } : {}),
     plannedCount: Number(row.planned_count), chargedCount: Number(row.charged_count), declinedCount: Number(row.declined_count),
     skippedCount: Number(row.skipped_count), missingProfileCount: Number(row.missing_profile_count), errorCount: Number(row.error_count),
     unconfirmedCount: Number(row.unconfirmed_count), leftoverCount: Number(row.leftover_count),

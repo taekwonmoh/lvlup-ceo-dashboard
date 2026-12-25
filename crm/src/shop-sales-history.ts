@@ -36,6 +36,15 @@ export function isSalesPath(method: string, parts: string[]): boolean {
   return method === 'POST' && parts.length === 5 && ACTIONS.includes(parts[4]);
 }
 
+/** Which of a family's two payers paid, by payment. A family without a split has no entry. */
+async function payerNames(pool: Input['pool'], refs: string[]): Promise<Map<string, string>> {
+  if (!refs.length) return new Map();
+  return new Map((await pool.query(
+    `select distinct p.payment_ref::text as ref, btrim(concat_ws(' ', g.first_name, g.last_name)) as name
+       from manual_payments p join guardians g on g.id = p.payer_guardian_id where p.payment_ref::text = any($1::text[]) and p.entry_type = 'payment'`, [refs],
+  )).rows.map(row => [String(row.ref), String(row.name || 'Payer')]));
+}
+
 // Older cash and check sales have no items on their rows, only a note, and their sales tax may be one of the rows.
 const ROWS = `
   select mp.payment_ref::text as id, 'crm' as source, mp.paid_on as sold_on, max(mp.recorded_at) as at, mp.location_id,
@@ -121,6 +130,7 @@ async function listSales({ actor, search, pool }: Input) {
     [actorSchools(actor)])).rows;
   const paidRef = (row: Record<string, any>) => (row.source === 'crm' && row.method !== 'free' ? String(row.id) : null);
   const taken = await loadMoneyTaken(pool, rows.flatMap(row => paidRef(row) ?? []));
+  const paidBy = await payerNames(pool, rows.flatMap(row => paidRef(row) ?? []));
   const name = await staffNames(pool, rows.map(row => row.sold_by));
   let finance = true;
   try { assertFinance(actor); } catch { finance = false; }
@@ -135,7 +145,7 @@ async function listSales({ actor, search, pool }: Input) {
           sku: String(row.sku || ''), itemName: String(row.items || ''), qty: Number(row.qty) || 0,
           amountCents: Number(row.price_cents), taxCents: row.tax_cents == null ? null : Number(row.tax_cents), totalCents: Number(row.total_cents),
           method: row.method, methodLabel: row.method_label, last4: row.last4 == null ? null : String(row.last4), status: String(row.status || ''),
-          invoiceNumber: row.invoice, soldBy: name(row.sold_by),
+          invoiceNumber: row.invoice, soldBy: name(row.sold_by), ...(ref && paidBy.has(ref) ? { payerName: paidBy.get(ref) } : {}),
           refundedCents: back ? back.cents - back.waitingCents : 0, waitingCents: back?.waitingCents ?? 0,
         };
       }),
@@ -215,6 +225,7 @@ async function readSale(pool: SqlPool, actor: Actor, paymentRef: string, env: Re
   const items = (await pool.query(`select id::text as id, price_cents from pro_shop_items where id::text = any($1::text[])`, [state.held.flatMap(piece => piece.itemId ?? [])])).rows;
   const name = await staffNames(pool, [head.sold_by, ...state.returns.map(row => row.actor_email), ...moneyBack.map(row => row.by)]);
   const payer = paid.familyId ? await loadPayer(pool, paid.familyId, { payerGuardianId: paid.payerGuardianId }) : null;
+  const paidBy = paid.payerGuardianId ? (await payerNames(pool, [paid.paymentRef])).get(paid.paymentRef) : undefined;
   const byHand = paid.method === 'cash' || paid.method === 'check';
   let refundNote = '';
   if (!canRefund(actor)) refundNote = 'Only an owner or a manager can refund.';
@@ -236,7 +247,7 @@ async function readSale(pool: SqlPool, actor: Actor, paymentRef: string, env: Re
     body: {
       sale: {
         paymentRef: paid.paymentRef, soldOn: asDay(head.paid_on), soldAt: new Date(head.at).toISOString(), locationId: paid.locationId,
-        buyerName: await buyerName(pool, state), memberId: paid.memberId, method: paid.method, methodLabel: paid.methodLabel, last4: paid.last4,
+        buyerName: await buyerName(pool, state), memberId: paid.memberId, method: paid.method, methodLabel: paid.methodLabel, last4: paid.last4, ...(paidBy ? { payerName: paidBy } : {}),
         receiptNumber: paid.invoiceNumber || paid.paymentRef.slice(0, 8).toUpperCase(), soldBy: name(head.sold_by), note: String(head.note), itemsSaved,
         lines: lines.map(line => ({
           lineNo: line.lineNo, description: line.description, qty: line.qty, amountCents: line.amountCents,

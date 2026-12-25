@@ -126,6 +126,7 @@
     var gymdesk = row.source !== 'crm';
     var label = String(row.methodLabel || (gymdesk ? 'GymDesk' : ''));
     if (row.last4 && label.indexOf(row.last4) < 0) label += ' ending ' + row.last4;
+    if (row.payerName) label += ', paid by ' + row.payerName;
     var facts = [shop.showWhen(row.soldOn), shop.schoolName(row.locationId), label, row.soldBy ? 'Sold by ' + row.soldBy : ''].filter(Boolean).join(' · ');
     var more = [row.taxCents ? 'Sales tax ' + ctx.money(row.taxCents) : '', row.refundedCents ? ctx.money(row.refundedCents) + ' given back' : '',
       gymdesk && row.status && row.status !== 'paid' ? row.status.charAt(0).toUpperCase() + row.status.slice(1) : ''].filter(Boolean).join(' · ');
@@ -167,7 +168,7 @@
       var tag = strong ? 'strong' : 'span';
       return '<div class="split"><' + tag + '>' + esc(label) + '</' + tag + '><' + tag + ' class="tabular">' + esc(ctx.money(cents)) + '</' + tag + '></div>';
     }
-    var label = sale.methodLabel + (sale.last4 && sale.methodLabel.indexOf(sale.last4) < 0 ? ' ending ' + sale.last4 : '');
+    var label = sale.methodLabel + (sale.last4 && sale.methodLabel.indexOf(sale.last4) < 0 ? ' ending ' + sale.last4 : '') + (sale.payerName ? ', paid by ' + sale.payerName : '');
     // Cash and checks are saved with a note that repeats the items.
     var names = sale.lines.map(function (line) { return line.description + count(line.qty); }).join(', ');
     var given = sale.totalCents - sale.leftCents - sale.waitingCents;
@@ -240,7 +241,7 @@
     var byHand = sale.method === 'cash' || sale.method === 'check';
     var amount = ctx.money(values.cents);
     var names = sale.held.filter(function (piece) { return values.picks[piece.id]; }).map(function (piece) { return thing(piece) + count(values.picks[piece.id]); }).join(', ');
-    return '<h2>Refund items</h2><p><strong>' + esc(!values.cents ? 'Record these as returned?' : byHand ? 'Record ' + amount + ' given back?' : 'Give back ' + amount + ' to ' + sale.methodLabel + '?') + '</strong></p>' +
+    return '<h2>Refund items</h2><p><strong>' + esc(!values.cents ? 'Record these as returned?' : byHand ? 'Record ' + amount + ' given back?' : 'Give back ' + amount + ' to ' + (sale.payerName ? sale.payerName + '’s ' : '') + sale.methodLabel + '?') + '</strong></p>' +
       '<p class="meta">' + esc(names + '. ' + (values.restock ? 'They go back on the shelf. ' : 'They do not go back on the shelf. ') + values.reason) + '</p>' +
       (!values.cents ? '<p class="meta">The money for this sale was already given back, so none moves now.</p>' : byHand ? '<p class="meta">This only records it. Hand over the money yourself.</p>' : '') + alertHtml(ctx) +
       buttons('pos-sales-refund', !values.cents ? 'Record return' : byHand ? 'Record it' : 'Refund now', 'Sending…',

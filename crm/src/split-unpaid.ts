@@ -22,6 +22,8 @@ const SHARE_VIEW = `
          x.needs_staff, x.attempt_count, x.attempted_at, x.retry_on::text as retry_on, x.method_label, x.resolution_note, i.schedule_id::text as schedule_id, i.membership_id::text as membership_id,
          i.location_id, i.bill_date::text as bill_date, i.amount_cents as bill_cents, ms.family_id::text as family_id, s.plan_name, btrim(concat_ws(' ', g.first_name, g.last_name)) as payer_name,
          (select coalesce(sum(o.paid_cents), 0)::int from recurring_billing_shares o where o.item_id = i.id) as bill_paid_cents,
+         (select json_agg(json_build_object('name', btrim(concat_ws(' ', og.first_name, og.last_name)), 'paid', o.paid_cents, 'share', o.amount_cents, 'status', o.status) order by o.slot)
+            from recurring_billing_shares o join guardians og on og.id = o.guardian_id where o.item_id = i.id and o.id <> x.id) as others,
          (select min(mm.member_id::text) from membership_members mm where mm.membership_id = i.membership_id) as member_id,
          (select string_agg(btrim(concat_ws(' ', m.first_name, m.last_name)), ', ' order by m.first_name, m.id)
             from membership_members mm join members m on m.id = mm.member_id where mm.membership_id = i.membership_id) as names
@@ -48,6 +50,8 @@ function shareView(row: Record<string, any>, today: string) {
     memberNames: String(row.names || ''), planName: String(row.plan_name || ''), locationId: String(row.location_id), dueOn: String(row.bill_date),
     daysLate: Math.max(0, Math.round((Date.parse(today) - Date.parse(String(row.bill_date))) / 86_400_000)),
     billCents: Number(row.bill_cents), billPaidCents: Number(row.bill_paid_cents), billState: paidWords(Number(row.bill_paid_cents), Number(row.bill_cents)),
+    /** Who paid what of the same bill. Staff only: nothing here goes to a family. */
+    others: ((row.others as Array<{ name: string; paid: number; share: number; status: string }> | null) || []).map(other => ({ name: other.name || 'Payer', shareCents: Number(other.share), paidCents: Number(other.paid), waived: other.status === 'waived' })),
     shareCents, paidCents, leftCents: status === 'paid' || status === 'waived' ? 0 : shareCents - paidCents,
     mode: row.mode as 'auto' | 'hand', status, reason: row.reason as string | null,
     reasonText: status === 'unconfirmed' || status === 'planned' ? 'No clear answer came back. Look it up in Authorize.net before doing anything else.'

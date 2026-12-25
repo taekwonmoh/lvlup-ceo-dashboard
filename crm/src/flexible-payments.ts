@@ -29,7 +29,7 @@
  * returns { disabled, persisted:false } and nothing is stored. Reads work ungated.
  */
 import { CrmError } from './errors.ts';
-import { chooseWho, isSeparate } from './payer-scope.ts';
+import { chooseWho, isSeparate, twoPayers } from './payer-scope.ts';
 import { assertUuid, rethrowDb, type Sql, type SqlPool } from './query.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { findCardPayload } from './card-guard.ts';
@@ -253,7 +253,8 @@ export async function handlePaymentMethods(input: {
     const owned = await ownedMethods(pool, member.family_id, school);
     const ids = new Set(owned.map(row => row.id));
     const methods = [...owned, ...rows.filter(row => !ids.has(row.id))].map(row => publicMethod(row, memberId));
-    return { status: 200, body: { methods, ...(asked ? { locationId: asked } : {}), gymdeskDrafts: !await crmDraftsTuition(pool, input.env, school), enabled, charged: false as const } };
+    const payers = await twoPayers(pool, member.family_id);
+    return { status: 200, body: { methods, ...(payers.length ? { payers } : {}), ...(asked ? { locationId: asked } : {}), gymdeskDrafts: !await crmDraftsTuition(pool, input.env, school), enabled, charged: false as const } };
   }
 
   // POST add (gated) — Accept.js opaqueData only. Never a raw card or a placeholder ref.

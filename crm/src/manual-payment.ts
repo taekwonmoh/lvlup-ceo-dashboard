@@ -32,6 +32,7 @@ import { findCardPayload } from './card-guard.ts';
 import { assertNoCardCharge, cashKey, earlierCash, itemList, lockSaleNumber } from './earlier-charge.ts';
 import { claimKeyOk } from './gateway-claim.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
+import { twoPayers } from './payer-scope.ts';
 import { chicagoToday } from './dates.ts';
 import type { FollowUpDeps } from './payment-followup.ts';
 import { isUuid, withTx, type SqlPool } from './query.ts';
@@ -76,7 +77,7 @@ export type ManualPaymentBody = {
   register?: boolean;
   /** The register's number for this sale. The same number is never recorded twice. */
   saleKey?: string;
-  /** Which of two payers paid, where the family has split payments. */
+  /** Which of two payers paid, where the family has split payments. 'unknown' when staff cannot say. */
   payerGuardianId?: string;
   promoCode?: string;
   /** Register sales: the total on the screen, sales tax included. */
@@ -237,7 +238,12 @@ export type PaymentTarget = { locationId: string; familyId: string | null; payer
 /** The payer staff picked. Without a split there is one purse, so there is nothing to pick. */
 async function payerNamed(pool: SqlPool, familyId: string | null, asked: unknown): Promise<string | null> {
   const id = String(asked || '').trim();
-  if (!id || !familyId) return null;
+  if (!familyId || id === 'unknown') return null;
+  if (!id) {
+    const choices = await twoPayers(pool, familyId);
+    if (choices.length) throw new CrmError(409, 'choose_payer', 'Two people pay for this family. Choose who paid. Nothing was recorded.', { choices });
+    return null;
+  }
   if (!isUuid(id)) throw new CrmError(400, 'bad_payer', 'Choose who paid.');
   const found = (await pool.query(
     `select p.guardian_id::text as payer_id from payment_split_payers p join payment_splits s on s.id = p.split_id where s.family_id = $1 and p.guardian_id = $2 limit 1`, [familyId, id])).rows[0]?.payer_id;

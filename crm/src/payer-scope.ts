@@ -104,6 +104,17 @@ export async function isSeparate(db: Queryable, familyId: string | null): Promis
     `select true as two_payers from payment_splits where family_id = $1 and (ends_on is null or after_end is null) limit 1`, [familyId])).rows[0]?.two_payers === true;
 }
 
+/** The two payers of a family that has them, by name, for staff to pick from. Empty for every other family. */
+export async function twoPayers(db: Queryable, familyId: string | null): Promise<Array<{ guardianId: string; name: string }>> {
+  if (!familyId || !await isSeparate(db, familyId)) return [];
+  return (await db.query(
+    `select g.id::text as id, btrim(concat_ws(' ', g.first_name, g.last_name)) as name, min(p.slot) as slot
+       from payment_splits s join payment_split_payers p on p.split_id = s.id join guardians g on g.id = p.guardian_id
+      where s.family_id = $1 and (s.ends_on is null or s.after_end is null)
+        and exists (select 1 from guardian_families gf where gf.guardian_id = g.id and gf.family_id = s.family_id)
+      group by g.id, 2 order by 3, 2`, [familyId])).rows.map(row => ({ guardianId: String(row.id), name: String(row.name || 'Parent') }));
+}
+
 /** Said to staff when a money message has no payer to go to. */
 export const chooseWho = () => new CrmError(409, 'choose_payer', 'This family has two payers. Choose which one this is for.');
 /** Said to staff who ask for a link that saves one card for the whole family. */
