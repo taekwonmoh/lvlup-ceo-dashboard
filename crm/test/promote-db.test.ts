@@ -113,6 +113,50 @@ test('event results promote who came, once, and hold a black belt who is not rea
   assert.equal((await api('POST', '/v1/rank-events/results', { eventId, attended }, ['verona'])).status, 404);
 });
 
+test('one test saved on the roster and on the event moves a student up one belt, in either order', async () => {
+  const setup = async (first: string) => {
+    const id = await person(first, 'songahm.orange', '2026-03-01');
+    const eventId = String((await pool.query(
+      `insert into events (name, event_type, location_id, brand, starts_on, rank_advancement, published, show_in_lvlup_member_portal)
+       values ('Belt test', 'belt_test', 'waunakee', 'lvlup', '2026-06-20', true, true, false) returning id`,
+    )).rows[0].id);
+    await pool.query(`insert into event_registrations (event_id, member_id, family_id) values ($1, $2, $3)`, [eventId, id, fam]);
+    const testing = (await api('POST', '/v1/testing-events', { name: 'June test', testOn: '2026-06-20', locationId: 'waunakee' })).json.event.id;
+    const rid = (await api('POST', `/v1/testing-events/${testing}/registrations`, { memberId: id, override: true })).json.registration.id;
+    return {
+      id,
+      roster: (promoted: boolean) => api('PATCH', `/v1/testing-events/${testing}/registrations/${rid}`, { promoted }),
+      event: () => api('POST', '/v1/rank-events/results', { eventId, attended: [{ memberId: id }] }),
+    };
+  };
+  const yellow = { rank_label: 'Yellow', awards: 2, last: '2026-06-20' };
+
+  const a = await setup('Ana');
+  assert.equal((await a.roster(true)).json.award.already, false);
+  const saved = await a.event();
+  assert.equal(saved.status, 200, JSON.stringify(saved.json));
+  assert.deepEqual(saved.json.already, [{ memberId: a.id, name: 'Ana Vale', to: 'Yellow' }]);
+  assert.deepEqual([saved.json.skipped.length, saved.json.results[0].from, saved.json.results[0].to], [0, 'Orange', 'Yellow']);
+  assert.deepEqual(await belt(a.id), yellow);
+  assert.equal((await a.roster(false)).json.beltKept, false);
+  assert.equal((await belt(a.id)).rank_label, 'Orange', 'taking it back gives the belt from before');
+  assert.deepEqual((await a.event()).json.already, [], 'and the event can move them up again');
+  assert.deepEqual(await belt(a.id), yellow);
+
+  const b = await setup('Bo');
+  assert.deepEqual((await b.event()).json.already, []);
+  const late = await b.roster(true);
+  assert.equal(late.status, 200, JSON.stringify(late.json));
+  assert.deepEqual([late.json.award.already, late.json.award.changed, late.json.award.to], [true, false, 'Yellow']);
+  assert.deepEqual(await belt(b.id), yellow);
+  assert.equal((await b.roster(false)).json.beltKept, true, 'the event gave this belt, so staff are told it stays');
+  assert.deepEqual(await belt(b.id), yellow);
+
+  const c = await setup('Cy');
+  await Promise.all([c.roster(true), c.event()]);
+  assert.deepEqual(await belt(c.id), yellow, 'both at once');
+});
+
 test('a belt changed on the profile is what the profile shows, and other edits leave it alone', async () => {
   const id = await person('Kai', 'songahm.green_decided', '2026-02-01');
   const edit = (patch: unknown) => api('POST', '/v1/profile/edit', { memberId: id, patch });

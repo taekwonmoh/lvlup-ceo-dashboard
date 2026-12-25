@@ -3627,7 +3627,7 @@
       ? '<label>Draft amount, dollars<input id="pay-amt" inputmode="decimal" value="' + esc((cents / 100).toFixed(2)) + '"></label><button type="button" class="big primary" data-act="pay-save">Save preview</button>'
       : '<div class="split"><div><div class="meta">Upcoming draft</div><strong>' + esc(uiLib.money(cents)) + '</strong></div>' + (who.live ? '' : '<button type="button" class="ghost" data-act="pay-edit">Edit</button>') + '</div>' +
         (store.paymentPreview[who.id] != null ? '<button type="button" class="textbtn" data-act="pay-undo">Undo</button>' : '');
-    var next = nextClassFor(who);
+    var next = liveDesk() ? null : nextClassFor(who);
     var banner = (function () {
       var list = notesFor(who);
       if (list) {
@@ -3661,7 +3661,7 @@
       memberLifecyclePanel(who) +
       scheduledCancelPanel(who) +
       incidentsPanel(who) +
-      (next ? bookNextHtml(who, next) : '<p class="quiet">No open class this week for this program.</p>');
+      (liveDesk() ? window.CrmScheduleLive.bookCard(who, desk && desk.profile ? desk.profile.age : null, schedCtx()) : next ? bookNextHtml(who, next) : '<p class="quiet">No open class this week for this program.</p>');
   }
 
   function drawer() {
@@ -3674,13 +3674,6 @@
   }
 
   function nextClassFor(who) {
-    if (liveDesk()) {
-      var liveRows = (ui.liveSessions || []).filter(function (cls) {
-        return cls.locationId === who.school && cls.date >= store.today && cls.status !== 'cancelled';
-      });
-      liveRows.sort(function (a, b) { return (a.date + a.time).localeCompare(b.date + b.time); });
-      return liveRows[0] || null;
-    }
     var monday = rules.mondayOf(store.today);
     var rows = rules.classesForWeek(monday).concat(store.duplicated || []).filter(function (cls) {
       return rules.classFits(who, cls) && cls.date >= store.today && rules.seatsLeft(cls, store.bookings) > 0;
@@ -6236,7 +6229,9 @@
       if (res.ok && res.body && res.body.disabled) toast('bad', 'Testing is not turned on. Nothing was saved.');
       else if (res.ok && res.body && res.body.registration) {
         var award = res.body.award;
-        if (award) toast('ok', award.current ? 'Promoted to ' + award.to + '.' : award.to + ' was added to the belt history. A later belt is already on file.');
+        if (award && award.already) toast('ok', 'Already moved up on this day, to ' + award.to + '. The belt did not change again.');
+        else if (award) toast('ok', award.current ? 'Promoted to ' + award.to + '.' : award.to + ' was added to the belt history. A later belt is already on file.');
+        else if (patch.promoted === false && res.body.beltKept) toast('bad', 'The Promoted mark is off, but the belt did not change. It was given on an event or the profile. Change it on the profile.');
         else if (patch.promoted === false) toast('ok', 'Promotion taken back. The belt is back to what it was.');
         else ui.toast = null;
         if (ui.btSheetModel && patch.promoted != null) {

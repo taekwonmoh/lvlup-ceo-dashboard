@@ -11,7 +11,7 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { staffBlackBeltCard } from './black-belt-progression.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
-import { currentBelt, nextBelt, promoteMember } from './promote.ts';
+import { currentBelt, lockMember, nextBelt, promoteMember, testedOn } from './promote.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 
 export type RankEventEnv = { RANK_EVENT_APPLY_ENABLED?: string };
@@ -84,6 +84,7 @@ async function saveResults(pool: SqlPool, actor: Actor, eventId: string, attende
   if (attended.length > 200) throw new CrmError(400, 'too_many', 'Save 200 people or fewer at a time.');
   const api = engine();
   const skipped: Array<{ memberId: string; name: string; reason: string }> = [];
+  const already: Array<{ memberId: string; name: string; to: string }> = [];
   await withTx(pool, async client => {
     const event = (await client.query(
       `select id, name, location_id, starts_on::text as day, rank_advancement, tournament, cancelled_at from events where id = $1 for update`, [eventId],
@@ -103,6 +104,7 @@ async function saveResults(pool: SqlPool, actor: Actor, eventId: string, attende
       )).rows[0];
       if (!signup || !canSeeLocation(actor, String(signup.location_id))) throw new CrmError(409, 'not_signed_up', 'Add this student to the event roster first. Nothing was saved.');
       const name = `${signup.first_name || ''} ${signup.last_name || ''}`.trim();
+      await lockMember(client, actor, memberId);
       const belt = await currentBelt(client, memberId);
       const applied = api.applyEvent({
         event: { id: eventId, date: event.day, rankAdvancement: false, tournament: event.tournament === true },
@@ -121,6 +123,17 @@ async function saveResults(pool: SqlPool, actor: Actor, eventId: string, attende
       if (!event.rank_advancement) continue;
       const done = await client.query(`select 1 from rank_event_applications where event_id = $1 and member_id = $2 and kind = 'rank_advancement'`, [eventId, memberId]);
       if (done.rowCount) continue;
+      const save = (from: string | null, to: string) => client.query(
+        `insert into rank_event_applications (event_id, member_id, kind, from_canonical_id, to_canonical_id, progress_since, attended_on, counted)
+         values ($1, $2, 'rank_advancement', $3, $4, $5, $5, true) on conflict (event_id, member_id, kind) do nothing`,
+        [eventId, memberId, from, to, event.day],
+      );
+      const tested = await testedOn(client, memberId, belt.canonicalId, String(event.day));
+      if (tested) {
+        await save(tested.from, tested.to);
+        already.push({ memberId, name, to: tested.name });
+        continue;
+      }
       const to = nextBelt(belt.canonicalId);
       if (!to) { skipped.push({ memberId, name, reason: belt.canonicalId ? 'Already at the top belt.' : 'No belt on file. Set the belt on the profile first.' }); continue; }
       if (api.countsTournamentCredit(belt.canonicalId)) {
@@ -128,14 +141,10 @@ async function saveResults(pool: SqlPool, actor: Actor, eventId: string, attende
         if (!card?.progression.eligible) { skipped.push({ memberId, name, reason: 'Black belt requirements are not met yet.' }); continue; }
       }
       await promoteMember(client, actor, { memberId, canonicalId: to, awardedOn: String(event.day), source: 'testing', sourceRef: `event:${eventId}:${memberId}` });
-      await client.query(
-        `insert into rank_event_applications (event_id, member_id, kind, from_canonical_id, to_canonical_id, progress_since, attended_on, counted)
-         values ($1, $2, 'rank_advancement', $3, $4, $5, $5, true) on conflict (event_id, member_id, kind) do nothing`,
-        [eventId, memberId, belt.canonicalId, to, event.day],
-      );
+      await save(belt.canonicalId, to);
     }
   });
-  return { results: await savedResults(pool, eventId), skipped, persisted: true, charges: false };
+  return { results: await savedResults(pool, eventId), skipped, already, persisted: true, charges: false };
 }
 
 export async function handleRankEvents(input: {

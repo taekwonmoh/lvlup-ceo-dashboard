@@ -317,6 +317,7 @@ export async function handleTestingEvents(input: {
     const memberId = String(existing.member_id);
     const awardRef = `testing:${ev.id}:${memberId}`;
     let award: AwardResult | null = null;
+    let beltKept = false;
     try {
       await withTx(pool, async client => {
         if (input.body.promoted === true) {
@@ -324,10 +325,10 @@ export async function handleTestingEvents(input: {
           if (['not_passed', 'no_show', 'withdrawn'].includes(result)) {
             throw new CrmError(409, 'not_passed', 'This student did not pass. Change the result first. Nobody was promoted.');
           }
-          const canonicalId = await testingBelt(client, memberId, input.body.nextRank ?? existing.next_rank);
+          const canonicalId = await testingBelt(client, memberId, input.body.nextRank ?? existing.next_rank, dayOf(ev.held_on) || '');
           award = await promoteMember(client, actor, { memberId, canonicalId, awardedOn: dayOf(ev.held_on) || '', source: 'testing', sourceRef: awardRef });
         } else if (input.body.promoted === false && existing.promoted === true) {
-          await undoPromotion(client, actor, memberId, awardRef);
+          beltKept = !await undoPromotion(client, actor, memberId, awardRef);
         }
         const saved = await client.query(
           `update testing_registrations set ${sets.join(', ')} where id = $1${input.body.promoted === true ? ' and promoted = false' : ''}`, params,
@@ -337,7 +338,7 @@ export async function handleTestingEvents(input: {
     } catch (err) { rethrowDb(err); }
     updated = (await loadRoster(pool, ev.id)).find(r => String(r.id) === rid) || null;
     const asOf = dayOf(ev.held_on) || '';
-    return { status: 200, body: { registration: updated ? publicReg(updated, asOf) : null, award, enabled: true as const, persisted: true as const, charged: false as const } };
+    return { status: 200, body: { registration: updated ? publicReg(updated, asOf) : null, award, beltKept, enabled: true as const, persisted: true as const, charged: false as const } };
   }
 
   if (method === 'GET' && parts.length === 4 && parts[3] === 'score-sheet') {

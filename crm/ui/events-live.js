@@ -64,7 +64,7 @@
   }
 
   function loadResults(id, ctx) {
-    results[id] = { data: null, failed: false, skipped: [] };
+    results[id] = { data: null, failed: false, skipped: [], already: [] };
     ctx.api('/v1/rank-events/results?eventId=' + encodeURIComponent(id)).then(function (res) {
       if (res.ok && res.body && res.body.results) results[id].data = res.body.results; else results[id].failed = true;
       ctx.render();
@@ -97,6 +97,7 @@
       var why = pack.skipped.filter(function (item) { return item.memberId === a.memberId; })[0];
       var notes = [];
       if (moved) notes.push('Moved up: ' + (moved.from || 'no belt') + ' to ' + moved.to);
+      if (pack.already.some(function (item) { return item.memberId === a.memberId; })) notes.push('Already moved up on this day, so the belt did not change again');
       if (credit) notes.push(credit.counted ? 'Tournament credit saved' : 'Tournament saved, does not count toward rank');
       if (why) notes.push('Not moved up. ' + why.reason);
       var choices = row.tournament && !credit ? blackBeltChoices(a.rankLabel) : null;
@@ -120,9 +121,10 @@
     });
     if (!attended.length) { ctx.toast('bad', 'Check who came first.'); return; }
     send(ctx, '/v1/rank-events/results', { method: 'POST', body: { eventId: id, attended: attended } }, 'That was not saved. Nobody moved up. Try again.', function (body) {
-      results[id] = { data: body.results, failed: false, skipped: body.skipped || [] };
+      results[id] = { data: body.results, failed: false, skipped: body.skipped || [], already: body.already || [] };
       var held = (body.skipped || []).length;
-      ctx.toast(held ? 'bad' : 'ok', held ? 'Saved. ' + held + (held === 1 ? ' student' : ' students') + ' did not move up. The reason is next to the name.' : 'Saved.');
+      var same = (body.already || []).length;
+      ctx.toast(held ? 'bad' : 'ok', held ? 'Saved. ' + held + (held === 1 ? ' student' : ' students') + ' did not move up. The reason is next to the name.' : 'Saved.' + (same ? ' ' + same + (same === 1 ? ' student' : ' students') + ' already moved up on this day.' : ''));
       ctx.render();
     });
   }
