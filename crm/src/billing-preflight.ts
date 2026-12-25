@@ -27,6 +27,9 @@ const DUE = `coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on)`;
 const MONEY = (cents: string) => `'$' || to_char(${cents} / 100.0, 'FM999990.00')`;
 const MEMBERSHIP = `ms.location_id, ms.id::text as membership_id, ms.family_id::text as family_id, ${FIRST} as member_id, ${NAMES} as names`;
 
+/** A split payment covers this family. */
+const SPLIT_ON = `select 1 from payment_splits ps where ps.family_id = ms.family_id and (ps.ends_on is null or ps.after_end is null)`;
+
 /** $1: schools. $2: today. */
 const CHECKS: Array<{ id: string; title: string; sql: string }> = [
   {
@@ -161,7 +164,18 @@ const CHECKS: Array<{ id: string; title: string; sql: string }> = [
            where s.location_id = any($1) and s.schedule_status = 'active' and ms.status::text in ${LIVE} and not ms.manual_payment and $2::date is not null
              and lower(coalesce(s.payment_method_type, '')) !~ '(manual|cash|check)'
              and not exists (select 1 from payment_profiles pp where pp.link_status = 'confirmed' and pp.location_id = r.merchant_location_id
-                              and (pp.family_id = ms.family_id or exists (select 1 from payment_profile_links l where l.profile_id = pp.id and l.family_id = ms.family_id)))`,
+                              and (pp.family_id = ms.family_id or exists (select 1 from payment_profile_links l where l.profile_id = pp.id and l.family_id = ms.family_id)))
+             and not exists (${SPLIT_ON} and (ps.member_id is null or exists (select 1 from membership_members xm where xm.membership_id = ms.id and xm.member_id = ps.member_id)))
+          union all
+          select m.location_id, null, f.family_id::text, m.id::text, btrim(concat_ws(' ', m.first_name, m.last_name)),
+                 'Split payment: ' || btrim(concat_ws(' ', g.first_name, g.last_name)) || ' has none saved here.'
+            from (select distinct ps.family_id, p.guardian_id from payment_splits ps join payment_split_payers p on p.split_id = ps.id and not p.pays_by_hand
+                   where ps.ends_on is null and (p.slot = 2 or ps.first_percent is distinct from 0) and (p.slot = 1 or ps.first_percent is distinct from 100)) f
+            join guardians g on g.id = f.guardian_id
+            join lateral (select m.* from members m where m.family_id = f.family_id and m.location_id = any($1) and m.status::text not in ('cancelled', 'inactive') order by m.first_name, m.id limit 1) m on true
+            join merchant_routes r on r.location_id = m.location_id
+           where not exists (select 1 from payer_payment_methods o join payment_profiles pp on pp.id = o.payment_profile_id
+                              where o.family_id = f.family_id and o.guardian_id = f.guardian_id and pp.link_status = 'confirmed' and pp.location_id = r.merchant_location_id)`,
   },
   {
     id: 'family_size_changed',

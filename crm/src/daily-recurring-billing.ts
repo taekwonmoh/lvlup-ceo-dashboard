@@ -95,6 +95,7 @@ export type RunLine = {
   /** On a share's own line. */
   shareId?: string;
   slot?: 1 | 2;
+  payerName?: string;
 };
 
 export type DailyRunResult = {
@@ -156,7 +157,7 @@ export function runLine(line: PlanLine, status: LineStatus, extra: Partial<RunLi
     scheduleId: line.scheduleId, membershipId: line.membershipId, familyId: line.familyId, memberId: line.memberId, locationId: line.locationId,
     dueOn: line.dueOn, tuitionCents: line.tuitionCents, creditCents: line.creditCents, feeCents: line.feeCents, totalCents: line.totalCents, attempt: line.attempt,
     itemId: line.itemId, invoiceNumber: line.invoiceNumber, status, reason: line.reason, nextOn: line.moveTo, until: line.until,
-    retryOn: line.retryOn, transactionId: null, ...(line.share ? { shareId: line.share.id, slot: line.share.slot } : {}), ...extra,
+    retryOn: line.retryOn, transactionId: null, ...(line.share ? { shareId: line.share.id, slot: line.share.slot, payerName: line.share.name } : {}), ...extra,
   };
 }
 
@@ -753,7 +754,7 @@ export async function runDailyRecurringBilling(pool: SqlPool, env: RecurringBill
 
   const plan = await planBillingRun(pool, { on, locationIds, config });
   if (manualLive && (input.expectedCount != null || input.expectedCents != null)) {
-    const charges = plan.lines.filter(line => TAKES_MONEY.has(line.action) && !line.blockedBy);
+    const charges = plan.lines.filter(line => TAKES_MONEY.has(line.action) && line.totalCents > 0 && !line.blockedBy);
     const cents = charges.reduce((sum, line) => sum + line.totalCents, 0);
     if (charges.length !== input.expectedCount || cents !== input.expectedCents) {
       throw new CrmError(409, 'preview_changed', 'The list changed since you looked. Check it again. Nothing was charged.', { count: charges.length, totalCents: cents });
@@ -833,7 +834,8 @@ async function getRun(pool: SqlPool, actor: Actor, id: string) {
        from membership_members mm join members m on m.id = mm.member_id where mm.membership_id = any($1::uuid[]) group by 1`,
     [[...new Set(view.lines.flatMap(line => line.membershipId || []))]],
   )).rows.map(item => [String(item.id), String(item.names)]));
-  return { status: 200, body: { ...view, lines: view.lines.map(line => ({ ...line, memberNames: names.get(line.membershipId || '') || '', reasonText: runText(line.reason) })) } };
+  return { status: 200, body: { ...view, lines: view.lines.map(line => ({ ...line, memberNames: names.get(line.membershipId || '') || '', reasonText: runText(line.reason),
+    ...(line.shares ? { shares: line.shares.map(share => ({ ...share, reasonText: runText(share.reason) })) } : {}) })) } };
 }
 
 const optionalInt = (value: unknown): number | undefined => (value == null || value === '' ? undefined : Number(value));

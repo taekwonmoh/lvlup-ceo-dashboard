@@ -785,6 +785,8 @@ export async function planBillingRun(db: Queryable, input: {
   tryCredit?: TuitionLot;
   /** For a day ahead: leave out bills an earlier run will have dealt with, so they do not use up the daily limit. */
   only?: (line: PlanLine) => boolean;
+  /** A share that is not charged by itself, which staff want to charge now. */
+  shareId?: string;
 }): Promise<BillingPlan> {
   const { on } = input;
   const config = input.config || await loadBillingConfig(db);
@@ -809,9 +811,9 @@ export async function planBillingRun(db: Queryable, input: {
             x.status, x.reason, x.amount_cents, x.paid_cents, x.attempt_count, x.retry_on::text as retry_on, x.needs_staff, x.payment_profile_id::text as profile_id
        from recurring_billing_shares x join recurring_billing_items i on i.id = x.item_id
       where i.location_id = any($1::text[]) and ($2::uuid[] is null or i.schedule_id = any($2::uuid[]))
-        and i.status = 'split' and x.mode = 'auto' and x.status in ('due', 'declined', 'error') and i.bill_date >= $3::date - 90
+        and i.status = 'split' and (x.mode = 'auto' or x.id = $4::uuid) and x.status in ('due', 'declined', 'error') and i.bill_date >= $3::date - 90
       order by i.bill_date, i.id, x.slot`,
-    [input.locationIds, input.scheduleIds ?? null, input.since || on],
+    [input.locationIds, input.scheduleIds ?? null, input.since || on, input.shareId ?? null],
   )).rows.map((row): OpenShare => ({
     id: String(row.id), itemId: String(row.item_id), splitId: String(row.split_id), slot: int(row.slot) as Slot, scheduleId: String(row.schedule_id), locationId: String(row.location_id),
     dueOn: String(row.due_on), status: String(row.status), reason: text(row.reason), amountCents: int(row.amount_cents), paidCents: int(row.paid_cents),

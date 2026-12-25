@@ -336,13 +336,15 @@ export async function closeStaleShares(pool: SqlPool, before: Date): Promise<num
     `select x.id::text as id, p.payment_ref::text as payment_ref, p.gateway_trans_id, p.cents
        from recurring_billing_shares x
        left join lateral (select payment_ref, max(gateway_trans_id) as gateway_trans_id, sum(amount_cents)::int as cents from manual_payments
-                           where claim_key = x.claim_key and entry_type = 'payment' group by payment_ref limit 1) p on true
+                           where claim_key = x.claim_key and entry_type = 'payment'
+                             and not exists (select 1 from manual_payments r where r.refund_of = manual_payments.payment_ref and r.entry_type in ('return', 'chargeback'))
+                           group by payment_ref limit 1) p on true
       where x.status in ('planned', 'unconfirmed') and (p.payment_ref is not null or (x.status = 'planned' and coalesce(x.attempted_at, x.updated_at) < $1))
      union all
      select x.id::text, p.payment_ref::text, null, sum(p.amount_cents)::int
        from recurring_billing_shares x join recurring_billing_items i on i.id = x.item_id
        join manual_payments p on p.claim_key = x.claim_key and p.entry_type = 'payment'
-      where x.status = 'paid' and x.gateway_transaction_id is not null
+      where x.status = 'paid'
         and not i.settled_with @> jsonb_build_array(jsonb_build_object('ref', p.payment_ref::text, 'share', x.id::text))
         and not exists (select 1 from manual_payments r where r.refund_of = p.payment_ref and r.entry_type in ('return', 'chargeback'))
       group by x.id, p.payment_ref`,
@@ -372,6 +374,14 @@ export async function closeStaleShares(pool: SqlPool, before: Date): Promise<num
     });
   }
   return rows.length;
+}
+
+/** A payment that was approved and then stopped had paid this share, so it is owed again. The payment itself is left for a person. */
+export async function reopenStoppedShare(client: Sql, transactionId: string): Promise<boolean> {
+  const row = (await client.query(
+    `select x.item_id::text as item_id, x.id::text as id, (select payment_ref::text from manual_payments p where p.claim_key = x.claim_key and p.entry_type = 'payment' limit 1) as ref
+       from recurring_billing_shares x where x.gateway_transaction_id = $1 and x.status = 'paid'`, [transactionId])).rows[0];
+  return !!row?.ref && (await reopenShares(client, String(row.item_id), String(row.ref), Infinity)) > 0;
 }
 
 /** Why a share cannot be answered by hand now. Throws the words staff see. */
@@ -508,11 +518,13 @@ export async function shareNotCharged(client: Sql, shareId: string, on: string):
 export async function reopenShares(client: Sql, itemId: string, ref: string, cents: number): Promise<number> {
   const item = (await client.query(`select settled_with from recurring_billing_items where id = $1 for update`, [itemId])).rows[0];
   let left = cents;
+  let owedAgain = 0;
   const parts: SharePart[] = [];
   const back = new Map<string, number>();
   for (const part of item.settled_with as SharePart[]) {
     const take = part.source === 'ledger' && part.ref === ref ? Math.min(left, Number(part.cents)) : 0;
     left -= take;
+    owedAgain += take;
     if (take) back.set(part.share, (back.get(part.share) || 0) + take);
     if (part.cents > take) parts.push({ ...part, cents: Number(part.cents) - take });
   }
@@ -532,5 +544,5 @@ export async function reopenShares(client: Sql, itemId: string, ref: string, cen
     );
   }
   await settleParent(client, itemId);
-  return cents - left;
+  return owedAgain;
 }

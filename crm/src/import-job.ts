@@ -384,6 +384,8 @@ export async function fillAutopayFromSavedProfiles(client: Db, locationId: strin
         and ms.status = 'active'
         and ms.manual_payment = false
         and ms.autopay_method is null
+        -- Two payers: whose card pays is their choice, not a load's.
+        and not exists (select 1 from payment_splits sp where sp.family_id = ms.family_id and (sp.ends_on is null or sp.after_end is null))
         and exists (
           select 1
             from payment_profiles pp
@@ -1015,7 +1017,7 @@ const crmBillsSchoolSql = (locationId: string) => `exists (
 
 /** The CRM took a payment for this schedule, so it bills this member even if the school's start date is moved later. */
 const crmChargedSql = (scheduleId: string) => `exists (
-  select 1 from recurring_billing_items i where i.schedule_id = ${scheduleId} and i.status = 'charged')`;
+  select 1 from recurring_billing_items i where i.schedule_id = ${scheduleId} and (i.status in ('charged', 'split') or i.reason = 'split_paid'))`;
 
 /** Reads each merchant account's draft weekdays once. */
 function draftWeekdayLoader(client: Db): (locationId: string) => Promise<DraftWeekdayConfig> {

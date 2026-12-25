@@ -203,9 +203,10 @@ comment on column recurring_billing_shares.mode is
 comment on column recurring_billing_shares.paid_cents is 'Collected so far, before the card fee.';
 comment on column recurring_billing_shares.claim_key is 'recurring:{schedule}:{bill date}:{slot}. The same key is on its payment.';
 
--- The list from 171 with 'split' added. A split bill has live_claim, so every Worker sees its month as dealt with.
+-- Takes the place of the list from 171, with 'split' added. A split bill has live_claim, so every Worker sees its month as dealt with.
 alter table recurring_billing_items drop constraint if exists recurring_billing_items_status_check;
-alter table recurring_billing_items add constraint recurring_billing_items_status_check check (status in (
+alter table recurring_billing_items drop constraint if exists recurring_items_status_or_split_check;
+alter table recurring_billing_items add constraint recurring_items_status_or_split_check check (status in (
   'planned', 'charged', 'declined', 'skipped', 'missing_profile', 'error', 'unconfirmed', 'settled', 'waived', 'split'
 ));
 

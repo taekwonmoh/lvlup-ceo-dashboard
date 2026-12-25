@@ -17,6 +17,7 @@ import { billsWaiting, tryNextRun } from './billing-waiting.ts';
 import { canSeeLocation, type Actor } from './auth.ts';
 import { retryLabel } from './card-rescue.ts';
 import { LOCATION_IDS } from './automations.ts';
+import { loadBillingConfig } from './billing-plan.ts';
 import type { RecurringBillingEnv } from './daily-recurring-billing.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
@@ -25,8 +26,11 @@ import { assertSwitch } from './staff-access.ts';
 
 export type FailedPayment = {
   id: string;
-  /** bill: tried and failed. waiting: nobody has decided what to do with it yet. old: from before the daily run. */
-  kind: 'bill' | 'waiting' | 'old';
+  /**
+   * bill: tried and failed. waiting: nobody has decided what to do with it yet. old: from before the daily run.
+   * share: one payer's part of a split bill. Its actions are at /v1/billing/shares/:id.
+   */
+  kind: 'bill' | 'waiting' | 'old' | 'share';
   memberId: string | null;
   familyId: string | null;
   memberName: string;
@@ -40,6 +44,8 @@ export type FailedPayment = {
   nextText: string;
   note: string | null;
   canRetry: boolean;
+  /** Whose share it is. Only on kind share. */
+  payerName?: string;
 };
 
 /** Cash and check families inside their few days are not a problem yet. */
@@ -73,6 +79,7 @@ async function expiredCards(pool: SqlPool, locationIds: string[], today: string)
                join payment_profiles pp on pp.id = f.profile_id and pp.link_status = 'confirmed' and pp.payment_profile_id is not null
               group by 1) cards on cards.family_id = m.family_id and cards.all_expired
       where m.location_id = any($1::text[]) and m.status::text = 'active'
+        and not exists (select 1 from payment_splits sp where sp.family_id = m.family_id and (sp.ends_on is null or sp.after_end is null))
         and exists (select 1 from membership_members mm join memberships ms on ms.id = mm.membership_id
                      where mm.member_id = m.id and ms.status::text in ('active', 'past_due') and not ms.manual_payment)
       group by m.family_id order by 4`,
@@ -80,15 +87,39 @@ async function expiredCards(pool: SqlPool, locationIds: string[], today: string)
   )).rows.map(row => ({ familyId: String(row.family_id), memberId: String(row.member_id), memberName: String(row.names), locationId: String(row.location_id) }));
 }
 
+/** The same for one payer of a split payment, whose own cards have all expired. */
+async function expiredPayerCards(pool: SqlPool, locationIds: string[], today: string) {
+  return (await pool.query(
+    `select o.family_id::text as family_id, o.guardian_id::text as guardian_id, btrim(concat_ws(' ', g.first_name, g.last_name)) as payer_name, s.member_id, s.location_id, s.name
+       from payer_payment_methods o join payment_profiles pp on pp.id = o.payment_profile_id and pp.link_status = 'confirmed' and pp.payment_profile_id is not null
+       join guardians g on g.id = o.guardian_id
+       join lateral (select m.id::text as member_id, m.location_id, btrim(concat_ws(' ', m.first_name, m.last_name)) as name from members m
+                      where m.family_id = o.family_id and m.location_id = any($1::text[]) and m.status::text = 'active' order by m.first_name, m.id limit 1) s on true
+      where exists (select 1 from payment_splits ps join payment_split_payers p on p.split_id = ps.id
+                     where ps.family_id = o.family_id and ps.ends_on is null and p.guardian_id = o.guardian_id and not p.pays_by_hand)
+      group by 1, 2, 3, 4, 5, 6
+     having bool_and(pp.exp_month is not null and pp.exp_year is not null and (make_date(pp.exp_year::int, pp.exp_month::int, 1) + interval '1 month')::date <= $2::date)
+      order by 6, 3`,
+    [locationIds, today],
+  )).rows.map(row => ({ familyId: String(row.family_id), memberId: String(row.member_id), memberName: String(row.name), locationId: String(row.location_id), payerName: String(row.payer_name) }));
+}
+
 export async function listFailedPayments(pool: SqlPool, env: RecurringBillingEnv, locationIds: string[], now: Date) {
   const today = chicagoToday(now);
-  const { chargingOn, items, waiting } = await billsWaiting(pool, env, locationIds, today);
+  const { chargingOn, items, waiting, shares = [] } = await billsWaiting(pool, env, locationIds, today);
   const charging = await schoolsCharging(pool, env, now);
+  // A payer who pays by hand has the same few days as a cash family.
+  const lateDays = shares.length ? (await loadBillingConfig(pool)).maxDaysLate : 0;
   const payments: FailedPayment[] = [
     ...items.filter(item => item.status !== 'unconfirmed').map(item => ({
       id: item.id, kind: 'bill' as const, memberId: item.memberId, familyId: item.familyId, memberName: item.memberNames || 'Member not known', locationId: item.locationId, planName: item.planName,
       dueOn: item.dueOn, amountCents: item.totalCents, reason: item.reasonText, attempt: item.attempt,
       nextText: retryLabel(item, charging(item.locationId), nextRun(now).on), note: item.note, canRetry: item.canQueue,
+    })),
+    ...shares.filter(share => share.checkKey === null && (share.needsStaff || share.retryOn || share.reason !== 'pays_by_hand' || share.daysLate > lateDays)).map(share => ({
+      id: share.id, kind: 'share' as const, memberId: share.memberId, familyId: share.familyId, memberName: share.memberNames || 'Member not known', locationId: share.locationId, planName: share.planName,
+      dueOn: share.dueOn, amountCents: share.leftCents, reason: share.reasonText, attempt: share.attempt, payerName: share.payerName,
+      nextText: retryLabel(share, charging(share.locationId), nextRun(now).on), note: share.note, canRetry: share.canQueue,
     })),
     ...waiting.filter(isAlert).map(line => ({
       id: `${line.scheduleId}:${line.dueOn}`, kind: 'waiting' as const, memberId: line.memberId, familyId: line.familyId, memberName: line.memberNames || 'Member not known', locationId: line.locationId,
@@ -97,9 +128,9 @@ export async function listFailedPayments(pool: SqlPool, env: RecurringBillingEnv
     })),
     ...await oldFailures(pool, locationIds),
   ];
-  const unclear = items.filter(item => item.status === 'unconfirmed');
+  const unclear = [...items.filter(item => item.status === 'unconfirmed'), ...shares.filter(share => share.checkKey !== null)];
   const listed = new Set([...payments, ...unclear].map(row => row.familyId));
-  const expired = (await expiredCards(pool, locationIds, today)).filter(row => !listed.has(row.familyId));
+  const expired = [...await expiredCards(pool, locationIds, today), ...await expiredPayerCards(pool, locationIds, today)].filter(row => !listed.has(row.familyId));
   return {
     payments, expired, chargingOn, unclearCount: unclear.length, charged: false,
     /** For the Today tile. A family with two failed payments, or a failed payment and an old card, counts once. */

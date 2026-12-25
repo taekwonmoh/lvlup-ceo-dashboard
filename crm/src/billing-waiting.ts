@@ -19,6 +19,7 @@ import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import type { Queryable } from './payment-link.ts';
 import type { Sql } from './query.ts';
+import { unpaidShares } from './split-unpaid.ts';
 
 export const ITEM_SQL = `
   select i.id::text as id, i.schedule_id::text as schedule_id, i.membership_id::text as membership_id, i.location_id, i.bill_date::text as bill_date,
@@ -99,11 +100,14 @@ export async function billsWaiting(pool: Queryable, env: ChargeEnv, locationIds:
   const started = locationIds.some(id => (schools.get(merchantAccountId(id, null))?.startOn || '9') <= today);
   // Before any school starts there is nothing to decide, and the Today page asks for this often.
   const lines = items.length || started ? (await planBillingRun(pool, { on: today, locationIds, config })).lines : [];
-  const lineOf = new Map(lines.flatMap(line => (line.itemId ? [[line.itemId, line] as const] : [])));
+  const lineOf = new Map(lines.flatMap(line => (line.itemId && line.kind !== 'share' ? [[line.itemId, line] as const] : [])));
   const waiting = lines.filter(line => line.kind === 'due' && !NOT_BILLED_HERE.has(line.blockedBy) && (line.action === 'decide' || line.action === 'no_method' || line.reason === 'pays_in_person'));
   const offer = (line: PlanLine | undefined) => (chargingOn ? chargeOffer(line) : null);
+  const shares = await unpaidShares(pool, env, { locationIds, today, lines });
   return {
     chargingOn,
+    /** Split bills with a share nobody has paid, one row for each share. */
+    ...(shares.length ? { shares } : {}),
     items: items.map(item => {
       const line = item.status === 'unconfirmed' ? undefined : lineOf.get(item.id);
       return {

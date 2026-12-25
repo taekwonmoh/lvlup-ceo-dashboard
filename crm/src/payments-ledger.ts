@@ -302,6 +302,28 @@ export function paymentFromDailyBill(row: Record<string, any>): GatewayPayment {
   };
 }
 
+/** SQL: one payer's share, in the shape paymentFromDailyBill reads. The amounts are what the card was charged. */
+export const SHARE_BILL_SELECT = `select x.id, x.item_id, x.slot, x.guardian_id, i.schedule_id, to_char(i.bill_date, 'YYYY-MM-DD') as bill_date, i.location_id, i.membership_id,
+       x.total_cents - x.fee_cents as amount_cents, i.credit_cents, x.fee_cents, x.total_cents, x.gateway_transaction_id, x.attempt_count, x.method_label, x.status, x.reason, x.updated_at, ms.family_id,
+       s.plan_name, pp.location_id as merchant_location_id, pp.customer_profile_id, pp.payment_profile_id, pp.brand, pp.last4,
+       (select mm.member_id from membership_members mm where mm.membership_id = i.membership_id order by mm.member_id limit 1) as member_id,
+       to_char(coalesce(x.attempted_at, x.updated_at) at time zone 'America/Chicago', 'YYYY-MM-DD') as paid_on
+  from recurring_billing_shares x
+  join recurring_billing_items i on i.id = x.item_id
+  left join memberships ms on ms.id = i.membership_id
+  left join imported_billing_schedules s on s.id = i.schedule_id
+  left join payment_profiles pp on pp.id = x.payment_profile_id`;
+
+export function paymentFromShare(row: Record<string, any>): GatewayPayment {
+  const payment = paymentFromDailyBill(row);
+  return {
+    ...payment,
+    claimKey: shareClaimKey(String(row.schedule_id), String(row.bill_date), Number(row.slot) as 1 | 2),
+    payerGuardianId: String(row.guardian_id), billingShareId: String(row.id),
+    lines: payment.lines.map(line => ({ ...line, description: `${line.description} (split payment)` })),
+  };
+}
+
 /**
  * Save any approved charge that has no ledger row: the Worker stopped, or the database
  * was down, right after the card was charged. Safe to run at any time.
@@ -334,9 +356,18 @@ export async function sweepUnrecordedPayments(db: Queryable): Promise<{ found: n
                                or p.gateway_trans_id = i.gateway_transaction_id))
       order by i.bill_date limit 500`,
   );
+  // A share is paid by card when nothing on the bill says how. closeStaleShares() puts the payment on the bill.
+  const shares = await db.query(
+    `${SHARE_BILL_SELECT}
+      where x.status = 'paid' and x.attempted_at is not null and x.total_cents > x.fee_cents and x.updated_at < now() - interval '2 minutes'
+        and coalesce((select sum((part->>'cents')::int) from jsonb_array_elements(i.settled_with) part where part->>'share' = x.id::text), 0) < x.paid_cents
+        and not exists (select 1 from manual_payments p where p.entry_type = 'payment' and (p.claim_key = x.claim_key or p.gateway_trans_id = x.gateway_transaction_id))
+      order by i.bill_date limit 500`,
+  );
   const missing: GatewayPayment[] = [
     ...claims.rows.map(paymentFromClaim),
     ...recurring.rows.map(paymentFromDailyBill),
+    ...shares.rows.map(paymentFromShare),
   ];
   let recorded = 0;
   for (const payment of missing) {

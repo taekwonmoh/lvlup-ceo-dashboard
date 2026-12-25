@@ -24,15 +24,16 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { merchantEnvSuffix } from './authorize.ts';
 import { MERCHANT_ACCOUNTS } from './billing.ts';
 import { reopenReturnedBill } from './billing-items.ts';
-import { gatewayInvoiceNumber, recurringInvoiceNumber } from './billing-plan.ts';
-import { saveTuitionCharged } from './charges-to-check.ts';
+import { gatewayInvoiceNumber, recurringInvoiceNumber, shareInvoiceNumber } from './billing-plan.ts';
+import { saveShareCharged, saveTuitionCharged } from './charges-to-check.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { finishRefund, loadPaidPayment, saveOutsideMoneyBack, UNCLEAR_REFUND, type PaidPayment, type RefundClaim } from './money-back.ts';
 import type { Queryable } from './payment-link.ts';
 import { addPaymentTask } from './payment-tasks.ts';
-import { CLAIM_COLUMNS, DAILY_BILL_SELECT, paymentFromClaim, recordGatewayPayment } from './payments-ledger.ts';
+import { CLAIM_COLUMNS, DAILY_BILL_SELECT, paymentFromClaim, recordGatewayPayment, SHARE_BILL_SELECT } from './payments-ledger.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
+import { reopenStoppedShare } from './split-shares.ts';
 
 /** Lower-cased header name Authorize.net signs the body with. */
 export const WEBHOOK_SIGNATURE_HEADER = 'x-anet-signature';
@@ -229,6 +230,13 @@ async function findPayment(client: Queryable, transId: string): Promise<Match | 
       invoiceNumber: recurringInvoiceNumber(text(item.schedule_id), text(item.bill_date)), amountCents: Number(item.total_cents) || 0,
     };
   }
+  const share = (await client.query(`${SHARE_BILL_SELECT} where x.gateway_transaction_id = $1 limit 1`, [transId])).rows[0];
+  if (share) {
+    return {
+      locationId: text(share.location_id), memberId: share.member_id == null ? null : text(share.member_id), paymentRef: null,
+      invoiceNumber: shareInvoiceNumber(text(share.schedule_id), text(share.bill_date), Number(share.slot) as 1 | 2), amountCents: Number(share.total_cents) || 0,
+    };
+  }
   const claim = (await client.query(
     `select c.location_id, c.invoice_number, c.amount_cents, m.id as member_id
        from billing_gateway_claims c left join members m on m.id::text = c.detail->>'memberId'
@@ -275,6 +283,16 @@ async function settleTuition(client: Sql, event: ParsedWebhookEvent, on: string)
   if (rows.length !== 1) return false;
   await saveTuitionCharged(client, rows[0], event.transId, 'authorize.net', on);
   return true;
+}
+
+/** The same for one payer's share of a split bill. */
+async function settleShare(client: Sql, event: ParsedWebhookEvent): Promise<boolean> {
+  const { invoiceNumber, amountCents, approved } = facts(event);
+  if (!approved || !event.transId || !/^[st]/.test(invoiceNumber) || amountCents == null) return false;
+  const rows = (await client.query(
+    `${SHARE_BILL_SELECT} where x.status in ('planned', 'error', 'unconfirmed') and x.total_cents = $1 order by x.id`, [amountCents])).rows
+    .filter(row => gatewayInvoiceNumber(shareInvoiceNumber(text(row.schedule_id), text(row.bill_date), Number(row.slot) as 1 | 2), Number(row.attempt_count) || 1) === invoiceNumber);
+  return rows.length === 1 && saveShareCharged(client, text(rows[0].id), event.transId, 'authorize.net');
 }
 
 /** The payment behind a refund the CRM made, from the refund's own transaction id. */
@@ -326,7 +344,7 @@ export async function reconcileWebhookEvent(client: Sql, event: ParsedWebhookEve
 
   if (cls === 'settle') {
     if (await findPayment(client, event.transId)) return 'confirmed';
-    return await settleCharge(client, event) || await settleTuition(client, event, on) ? 'settled' : 'unmatched';
+    return await settleCharge(client, event) || await settleTuition(client, event, on) || await settleShare(client, event) ? 'settled' : 'unmatched';
   }
 
   if (cls === 'reversal') {
@@ -368,7 +386,7 @@ export async function reconcileWebhookEvent(client: Sql, event: ParsedWebhookEve
   const match = await findPayment(client, event.transId);
   if (!match) return 'unmatched';
   const held = event.eventType === 'net.authorize.payment.fraud.held';
-  if (!held) await reopenReturnedBill(client, event.transId);
+  if (!held && !(await reopenReturnedBill(client, event.transId))) await reopenStoppedShare(client, event.transId);
   return task(match,
     held ? 'A payment is on hold in Authorize.net' : 'An approved payment was stopped',
     held

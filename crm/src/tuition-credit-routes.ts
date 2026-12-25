@@ -95,7 +95,7 @@ function paymentOf(line: PlanLine, student: Student): CreditPayment {
     scheduleId: line.scheduleId, dueOn: line.dueOn, billOn: line.billOn, planName: line.planName, memberNames: line.memberNames, locationId: line.locationId,
     mine: student.schedules.some(row => row.mine && row.id === line.scheduleId),
     priceCents: line.priceCents, oncePriceCents: line.kind === 'due' && before !== line.priceCents ? before : null,
-    creditCents: line.creditCents, feeCents: line.feeCents, totalCents: line.totalCents, waiting: line.kind === 'retry',
+    creditCents: line.creditCents, feeCents: line.feeCents, totalCents: line.split ? line.tuitionCents + line.feeCents : line.totalCents, waiting: line.kind === 'retry',
   };
 }
 
@@ -103,7 +103,7 @@ const owed = (line: PlanLine) => !NOT_OWED.has(line.reason || '');
 
 function upcoming(lines: PlanLine[], student: Student, actor: Actor): CreditPayment[] {
   const seen = new Map<string, number>();
-  return lines.filter(line => owed(line) && canSeeLocation(actor, line.locationId)).map(line => paymentOf(line, student))
+  return lines.filter(line => line.kind !== 'share' && owed(line) && canSeeLocation(actor, line.locationId)).map(line => paymentOf(line, student))
     .sort((a, b) => a.dueOn.localeCompare(b.dueOn) || Number(b.mine) - Number(a.mine))
     .filter(row => {
       seen.set(row.scheduleId, (seen.get(row.scheduleId) || 0) + 1);

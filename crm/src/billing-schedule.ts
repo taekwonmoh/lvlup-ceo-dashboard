@@ -299,6 +299,11 @@ export async function endMembership(client: Sql, input: { membershipId: string; 
       where membership_id = $1 and status = 'declined' and not needs_staff`,
     [input.membershipId],
   );
+  await client.query(
+    `update recurring_billing_shares x set needs_staff = true, retry_on = null, updated_at = now()
+       from recurring_billing_items i where i.id = x.item_id and i.membership_id = $1 and i.status = 'split' and x.mode = 'auto' and x.status in ('due', 'declined', 'error') and not x.needs_staff`,
+    [input.membershipId],
+  );
 }
 
 /**
