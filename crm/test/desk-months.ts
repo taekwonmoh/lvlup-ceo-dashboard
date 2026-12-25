@@ -16,7 +16,7 @@ import { withTx } from '../src/query.ts';
 import { gymdeskFile } from './billing-world.ts';
 import { allowRefunds, call as rawCall, clearMoney, closeDesk, FAMILY, gateway, login, MEMBER, openDesk, pool, saveCard } from './money-desk.ts';
 
-export const LIVE = { BILLING_CHARGES_ENABLED: '1', AUTHORIZENET_MODE: 'live', AUTHORIZENET_LIVE: '1', AUTHORIZENET_API_LOGIN_ID: 'x', AUTHORIZENET_TRANSACTION_KEY: 'x' };
+export const LIVE = { BILLING_CHARGES_ENABLED: '1', AUTHORIZENET_MODE: 'live', AUTHORIZENET_LIVE: '1', AUTHORIZENET_API_LOGIN_ID__WAUNAKEE: 'x', AUTHORIZENET_TRANSACTION_KEY__WAUNAKEE: 'x' };
 export const ownerActor = { role: 'admin', email: 'owner@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: true, platformRole: 'owner' } as any;
 let n = 0;
 /** A number nobody used yet. */

@@ -658,3 +658,138 @@ test('a canceled student GymDesk still lists is asked about, and "Leave canceled
   assert.match(lead.text(), /Did this student leave/);
   assert.doesNotMatch(lead.html(), /data-kind="leave_canceled"/);
 });
+
+test('a bill GymDesk may still collect has two answers, and each says what it is', async () => {
+  const shows = { status: 'pending', cents: 10000, on: '2027-01-02', rows: [{ ref: 'gd-77', status: 'pending' }] };
+  const text = 'GymDesk shows a payment of $100.00 for Jan 2 as pending. It may still collect it, or already has.';
+  const row = line({ dueOn: '2027-01-02', action: 'decide', reason: 'gymdesk_pending', reasonText: text, gymdeskShows: shows, blockedBy: null, blockedText: null, openPayments: [{ source: 'gymdesk', ref: 'gd-77', cents: 10000, on: '2027-01-02' }],
+    chargeNow: { totalCents: 10300, tuitionCents: 10000, feeCents: 300, methodLabel: 'Visa ending 1111' } });
+  const old = item({ status: 'skipped', reasonText: 'GymDesk may still collect this, or already has.', note: text, gymdeskShows: shows });
+  const page = desk('#billing-run', all({
+    [B + 'config']: config({ chargingOn: true }), [B + 'attention']: { chargingOn: true, items: [old], waiting: [row] },
+    ['POST ' + B + 'schedules/s1/decide']: (body: any) => ({ status: 200, body: body.action === 'charge_now' ? { status: 'charged', message: 'The payment went through.' } : { status: 'settled' } }),
+    ['POST ' + B + 'items/i1/resolve']: { item: {} },
+  }));
+  await page.settle();
+  assert.match(page.text(), /GymDesk shows a payment of \$100\.00 for Jan 2 as pending/);
+  assert.match(page.text(), /GymDesk collected it Charge it here, \$103\.00/);
+  assert.doesNotMatch(page.text(), /Already paid /);
+  const due = { 'data-id': 's1', 'data-due': '2027-01-02', 'data-tried': '' };
+  page.click('br-ask', { 'data-kind': 'gymdesk_paid', ...due });
+  assert.match(page.text(), /Only say this after you saw in GymDesk that the payment went through/);
+  page.click('br-go');
+  await page.settle();
+  page.click('br-ask', { 'data-kind': 'charge', ...due });
+  assert.match(page.text(), /If GymDesk collects it too, the family pays twice/);
+  page.click('br-go');
+  await page.settle();
+  page.click('br-close');
+  page.click('br-ask', { 'data-kind': 'gymdesk_paid', 'data-id': 'i1', 'data-due': '2027-01-02', 'data-tried': '1' });
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent.map(sent => sent.body), [
+    { action: 'paid', dueOn: '2027-01-02', note: 'GymDesk collected it', payment: 'gymdesk:gd-77' },
+    { action: 'charge_now', confirm: true, expectedCents: 10300, gymdeskSeen: true, dueOn: '2027-01-02' },
+    { action: 'paid_elsewhere', note: 'GymDesk collected it', payment: 'gymdesk:gd-77' },
+  ]);
+});
+
+test('checking saved cards goes batch by batch, can stop and go on, and lists who to call', async () => {
+  const answers = [
+    { total: 30, before: 0, checked: 12, found: 11, noExpiry: 0, next: '9112', problems: [{ problem: 'not_found', names: 'Gone Sample', memberId: 'm7', method: 'Card', expires: null, nextBillOn: '2027-01-05' }] },
+    { total: 30, before: 12, checked: 12, found: 12, noExpiry: 1, next: '9124', problems: [{ problem: 'expired', names: '<i>Old</i>', memberId: 'm8', method: 'Visa ending 1111', expires: '12/2026', nextBillOn: '2027-01-15' }] },
+    { total: 30, before: 24, checked: 6, found: 6, noExpiry: 0, next: null, problems: [] },
+  ];
+  let failing = false;
+  let step = 0;
+  const one = config({ schools: config().schools.slice(0, 1) });
+  const page = desk('#billing-run', all({ [B + 'config']: one, ['POST ' + B + 'card-check']: () => {
+    if (failing) return { status: 502, body: { error: { code: 'school_login_refused', message: 'Authorize.net refused this school\'s login.' } } };
+    if (step === 0) page.click('br-cards-stop', { 'data-id': 'waunakee' });
+    return { status: 200, body: answers[step++] };
+  } }));
+  await page.settle();
+  page.click('br-fold', { 'data-id': 'cards' });
+  const redraw = () => { page.click('br-fold', { 'data-id': 'settings' }); };
+  assert.match(page.text(), /Nobody is charged, and nothing changes at Authorize\.net/);
+  page.click('br-cards', { 'data-id': 'waunakee' });
+  await page.settle();
+  redraw();
+  assert.match(page.text(), /12 of 30 saved methods checked\. Stopped\./);
+  assert.match(page.text(), /Authorize\.net has no record of these \(1\).*Gone Sample Card · next bill Tue, Jan 5/);
+  failing = true;
+  page.click('br-cards-more', { 'data-id': 'waunakee' });
+  await page.settle();
+  redraw();
+  assert.match(page.text(), /refused this school's login\./);
+  failing = false;
+  page.click('br-cards-more', { 'data-id': 'waunakee' });
+  await page.settle();
+  redraw();
+  assert.match(page.text(), /30 of 30 saved methods checked\. 2 need a look\./);
+  assert.match(page.html(), /&lt;i&gt;Old/);
+  assert.match(page.text(), /Visa ending 1111 · expires 12\/2026/);
+  assert.deepEqual(page.sent.map(row => row.body.after), [null, '9112', '9112', '9124']);
+
+  const manager = desk('#billing-run', all({ [B + 'config']: config({ canAct: false, canChangeAll: false, schools: one.schools }) }), MANAGER);
+  await manager.settle();
+  assert.doesNotMatch(manager.text(), /Check saved cards/);
+});
+
+const checked = async (answers: any[]) => {
+  let step = 0;
+  const page = desk('#billing-run', all({ [B + 'config']: config({ schools: config().schools.slice(0, 1) }), ['POST ' + B + 'card-check']: () => ({ status: 200, body: answers[step++] }) }));
+  await page.settle();
+  page.click('br-fold', { 'data-id': 'cards' });
+  page.click('br-cards', { 'data-id': 'waunakee' });
+  return page;
+};
+const bad = (problem: string, names: string, nextBillOn: string | null) => ({ problem, names, memberId: 'm', method: 'Card', expires: null, nextBillOn });
+
+test('the check of saved cards draws only its own part of the page, so nothing typed elsewhere is lost', async () => {
+  const page = await checked([
+    { total: 24, before: 0, checked: 12, found: 12, noExpiry: 0, next: '9112', problems: [] },
+    { total: 24, before: 12, checked: 12, found: 11, noExpiry: 0, next: null, problems: [bad('expired', 'Late Sample', '2027-01-20')] },
+  ]);
+  const box = { innerHTML: '' };
+  const doc = page.context.document as any;
+  const find = doc.getElementById;
+  doc.getElementById = (id: string) => (id === 'br-cards' ? box : find(id));
+  const before = page.html();
+  await page.settle();
+  assert.match(before, /<div id="br-cards">/);
+  assert.equal(page.html(), before, 'the page around it is left alone');
+  assert.match(box.innerHTML, /24 of 24 saved methods checked.*Late Sample/);
+});
+
+test('cards to call are in the order of the next bill, whatever batch they came in', async () => {
+  const page = await checked([
+    { total: 24, before: 0, checked: 12, found: 10, noExpiry: 0, next: '9112', problems: [bad('expired', 'B Sample', '2027-01-06'), bad('expired', 'D Sample', '2027-01-26')] },
+    { total: 24, before: 12, checked: 12, found: 9, noExpiry: 0, next: null, problems: [bad('expired', 'A Sample', '2027-01-02'), bad('expired', 'C Sample', '2027-01-10'), bad('expired', 'E Sample', null)] },
+  ]);
+  await page.settle();
+  page.click('br-fold', { 'data-id': 'settings' });
+  assert.deepEqual([...page.html().matchAll(/<strong>([A-E]) Sample/g)].map(row => row[1]), ['A', 'B', 'C', 'D', 'E']);
+});
+
+test('a school where nothing was found is not told to call the families, and no answer is not called an import problem', async () => {
+  const three = (problem: string) => [{ total: 3, before: 0, checked: 3, found: 0, noExpiry: 0, next: null, problems: ['A', 'B', 'C'].map(name => bad(problem, name, '2027-01-02')) }];
+  const none = await checked(three('not_found'));
+  await none.settle();
+  none.click('br-fold', { 'data-id': 'settings' });
+  assert.match(none.text(), /None of them could be found\. That points to the school’s account.*Do not call the families/);
+  assert.doesNotMatch(none.text(), /Ask the family/);
+  const silent = await checked(three('unreadable'));
+  await silent.settle();
+  silent.click('br-fold', { 'data-id': 'settings' });
+  assert.match(silent.text(), /Authorize\.net did not answer\. Try again later\./);
+  assert.doesNotMatch(silent.text(), /That points to|Ask the family/);
+});
+
+test('a family with no clear default is listed with the way to choose one', async () => {
+  const row = line({ action: 'no_method', reason: 'no_default_method', noMethod: 'no_default_method', reasonText: 'This family has more than one saved payment method and no single default.', method: null, chargeNow: null });
+  const page = desk('#billing-run', all({ [B + 'attention']: { chargingOn: true, items: [], waiting: [row] } }));
+  await page.settle();
+  assert.match(page.text(), /no single default\..*Choose the default/);
+  assert.doesNotMatch(page.html(), /data-kind="charge"/);
+});

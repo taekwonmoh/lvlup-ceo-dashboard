@@ -76,11 +76,14 @@ export function buildGetCustomerProfileRequest(input: {
    * can leak into a response body. Only the live sandbox read passes a real key.
    */
   transactionKey?: string;
+  /** Ask for the real expiry date of each card. Without it Authorize.net answers XXXX. */
+  showExpiry?: boolean;
 }) {
   return {
     getCustomerProfileRequest: {
       merchantAuthentication: { name: input.apiLoginId, transactionKey: input.transactionKey ?? '[secret]' },
       customerProfileId: input.customerProfileId,
+      ...(input.showExpiry ? { unmaskExpirationDate: true } : {}),
     },
   };
 }
@@ -1049,6 +1052,7 @@ export type FetchCustomerProfileInput = {
   apiLoginId?: string;
   /** Merchant ACCOUNT id so a six-account read uses that account's credentials. */
   merchantLocationId?: string;
+  showExpiry?: boolean;
 };
 
 /** A member's stored payment method, masked to what is safe to show. */
@@ -1234,7 +1238,7 @@ export function fetchCustomerProfile(
   if (!/^\d{1,20}$/.test(customerProfileId)) {
     throw new CrmError(400, 'profile_required', 'An existing CIM profile id is required.');
   }
-  const request = buildGetCustomerProfileRequest({ apiLoginId, transactionKey, customerProfileId });
+  const request = buildGetCustomerProfileRequest({ apiLoginId, transactionKey, customerProfileId, showExpiry: input.showExpiry });
   const doFetch = deps.fetch || (globalThis.fetch as typeof fetch | undefined);
   if (!doFetch) {
     throw new CrmError(500, 'fetch_unavailable', 'No fetch implementation is available to read the profile.');

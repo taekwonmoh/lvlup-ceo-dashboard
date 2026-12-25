@@ -173,10 +173,10 @@ export const CHECKS: Array<{ id: string; title: string; sql: string }> = [
   },
   {
     id: 'several_default_cards',
-    title: 'Families with more than one default payment method',
-    sql: `select a.location_id, null::text as membership_id, f.id::text as family_id, a.member_id, a.names, n.n || ' methods are marked as the default.' as detail
-            from (select family_id, location_id as merchant, count(*) as n from payment_profiles
-                   where is_default and link_status = 'confirmed' group by 1, 2 having count(*) > 1) n
+    title: 'Families with more than one payment method and no one default',
+    sql: `select a.location_id, null::text as membership_id, f.id::text as family_id, a.member_id, a.names, case when n.marked > 1 then n.marked || ' methods are marked as the default.' else n.n || ' methods are saved and none is the default.' end || ' Choose one on the profile. Nothing is charged until then.' as detail
+            from (select family_id, location_id as merchant, count(*) as n, count(*) filter (where is_default) as marked from payment_profiles
+                   where link_status = 'confirmed' group by 1, 2 having count(*) > 1 and count(*) filter (where is_default) <> 1) n
             join families f on f.id = n.family_id
             join lateral (select min(m.location_id) as location_id, min(m.id::text) as member_id,
                                  string_agg(btrim(concat_ws(' ', m.first_name, m.last_name)), ', ' order by m.first_name) as names

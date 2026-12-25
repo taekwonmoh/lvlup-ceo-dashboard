@@ -88,6 +88,19 @@ The job runs once a day after 06:00 Chicago. It also runs on demand for one memb
 
 A dry-run writes planned rows and does not call Authorize.net, advance `crm_next_bill_on`, or send a receipt. Live charging also needs `BILLING_CHARGES_ENABLED=1`, `AUTHORIZENET_MODE=live`, `AUTHORIZENET_LIVE=1`, and a live unpaused `merchant_accounts` row. Finance staff can preview with `POST /v1/admin/billing/run` (defaults to dry-run) and read `GET /v1/admin/billing/runs`.
 
+### What makes a bill or a school wait
+
+- **GymDesk may still collect it.** A payment in GymDesk's loaded history for the same student, plan, and billing period that is not paid, refunded, canceled, or voided holds the bill. An owner answers "GymDesk collected it" or "Charge it here" under Needs attention. The answer lasts until GymDesk's row changes. One payment close to a whole family's tuition holds each child's bill, and what is left of it after one is answered still holds the others. Once GymDesk's row is canceled or gone, a bill within its five days goes by itself; a later one can be charged from Needs attention.
+- **GymDesk gave up on a payment.** When a month was closed with a GymDesk payment and a newer file shows it as declined, failed, overdue, canceled, or voided, the live run puts the month back under Needs attention. It is never charged by itself.
+- **After GymDesk is turned off,** its open January payments keep holding bills until GymDesk's own rows say canceled and a new file is loaded. Do both within five days of the bill date, or each bill waits for a person.
+- **No clear default.** A family with several usable methods and not exactly one default is not charged until somebody picks the default.
+- **Own login.** Tuition is charged only on the school's own `AUTHORIZENET_API_LOGIN_ID__<SCHOOL>` and `AUTHORIZENET_TRANSACTION_KEY__<SCHOOL>`. Without both, or when two accounts share a login id, the switch and the run refuse.
+- **Too many bad answers.** A school's run stops after 8 declines in a row, 3 record or account errors in a row, 3 with no answer, or 1 refused login. Bills not reached stay ready. "Record not found" is never counted as the family's decline.
+
+**Check saved cards** on the Billing run page reads each saved method at one school's account (`getCustomerProfileRequest` only) and lists the ones that are missing, expired by the next bill, or not readable.
+
+A staff page left open while a newer one is published asks for a reload before it moves money (`ui/version-check.js`). While a payment on that page has no answer, the reload is not offered, because only that page can ask about it again. It compares the `?v=` tags in `crm/index.html`, so change the tag of every script or style a release changes.
+
 ## Who gets drafted
 
 All of these must be true:

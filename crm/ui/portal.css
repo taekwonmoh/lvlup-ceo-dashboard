@@ -586,6 +586,17 @@ body[data-app="staff"] .sheet, body[data-app="staff"] .drawer { position: fixed;
   margin: 0 auto;
   box-sizing: border-box;
 }
+/* A newer CRM was published while this page was open. It sits on the header, so it covers no message or button. */
+.new-version {
+  position: fixed; z-index: 95; box-sizing: border-box;
+  top: calc(2px + env(safe-area-inset-top)); left: 8px; right: 8px; max-width: 440px; margin: 0 auto;
+  display: flex; align-items: center; gap: 4px; padding: 6px 6px 6px 14px; border-radius: 12px; line-height: 1.2;
+  background: var(--ink); color: #ffffff; font-size: 14px; font-weight: 600; box-shadow: var(--shadow);
+}
+.new-version span { flex: 1; }
+.new-version button { min-height: 44px; padding: 0 10px; border: 0; background: transparent; color: inherit; font: inherit; white-space: nowrap; }
+.new-version .now { font-weight: 800; text-decoration: underline; }
+@media print { .new-version { display: none; } }
 .toast.ok { background: var(--green-bg); color: var(--green); }
 .toast.bad { background: var(--bad-soft); color: var(--bad); }
 .toast button, .ghost, .textbtn { background: transparent; border: 0; font-weight: 800; min-height: 40px; color: inherit; }

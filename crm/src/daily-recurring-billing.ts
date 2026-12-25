@@ -24,9 +24,10 @@ import {
   type BillingPlan, type PlanLine, type RecurringConfig,
 } from './billing-plan.ts';
 import { chargeUnconfirmed } from './billing-collect.ts';
+import { reopenGivenUp } from './billing-items.ts';
 import { liveGatesOpen } from './billing-next-run.ts';
 import { lockHolds, markHoldMove, moveWithHold, setBillDate } from './billing-schedule.ts';
-import { runText } from './billing-words.ts';
+import { reasonText, runText } from './billing-words.ts';
 import { closeRescueForBill, maybeSendRescueOutreach, openRescueFromDecline, type CardRescueEnv } from './card-rescue.ts';
 import { findCardPayload } from './card-guard.ts';
 import { attemptCharge, type ChargeEnv } from './charge-gate.ts';
@@ -88,6 +89,8 @@ export type RunLine = {
   until: string | null;
   retryOn: string | null;
   transactionId: string | null;
+  /** The charge was never asked for: the login was refused, or the account or saved record is wrong. */
+  stops?: 'setup' | 'record';
 };
 
 export type DailyRunResult = {
@@ -331,7 +334,7 @@ export async function skipLine(ctx: RunContext, line: PlanLine): Promise<RunLine
   return runLine(line, plannedStatus(line));
 }
 
-type Claim = { itemId: string; attempt: number; firstFailedOn: string | null };
+type Claim = { itemId: string; attempt: number; firstFailedOn: string | null; /** The family's list did not have this month before this try. */ newRow: boolean };
 
 /** Take the bill before the card is charged. Changed when it was already taken, or is not what the plan saw. */
 async function claimLine(ctx: RunContext, line: PlanLine): Promise<Claim | Changed> {
@@ -344,7 +347,7 @@ async function claimLine(ctx: RunContext, line: PlanLine): Promise<Claim | Chang
         await stillPaid(client, line);
         await lockDue(client, line);
       }
-      if (!(await methodStillChosen(client, line))) throw new Changed('method_changed');
+      if (!(await methodStillChosen(client, line, ctx.on))) throw new Changed('method_changed');
       if (await newCredit(client, line, ctx.on)) throw new Changed('credit_changed');
       const row = (line.itemId
         ? await client.query(
@@ -371,9 +374,10 @@ async function claimLine(ctx: RunContext, line: PlanLine): Promise<Claim | Chang
         )).rows[0];
       if (!row) throw new Changed();
       await useCredit(client, line, ctx);
+      const known = await client.query(`select 1 from billing_charge_ledger where membership_id = $1 and period_on = $2::date`, [line.membershipId, line.dueOn]);
       await saveLedger(client, line, { status: 'pending', amountCents: line.totalCents, feeCents: line.feeCents, retries: line.attempt - 1 });
       if (line.kind === 'due') await setBillDate(client, { scheduleId: line.scheduleId, to: line.moveTo || line.nextOn!, billedThrough: line.dueOn });
-      return { itemId: String(row.id), attempt: Number(row.attempt_count), firstFailedOn: asDay(row.first_failed_on) };
+      return { itemId: String(row.id), attempt: Number(row.attempt_count), firstFailedOn: asDay(row.first_failed_on), newRow: !known.rows.length };
     });
   } catch (err) {
     // 23505: another schedule for the same membership and date got there first.
@@ -383,13 +387,25 @@ async function claimLine(ctx: RunContext, line: PlanLine): Promise<Claim | Chang
   }
 }
 
-/** What a failed charge call means for the money. */
-export function chargeOutcome(err: unknown): 'declined' | 'unconfirmed' | 'setup' {
+/**
+ * Answers about the school's card account: login not valid or not active (13), no bank payments (18),
+ * not set up right at the bank (30, 31, 34, 35, 38, 43), not allowed (87, 103, 123).
+ */
+const ACCOUNT_CODES = new Set(['13', '18', '30', '31', '34', '35', '38', '43', '87', '103', '123']);
+
+/**
+ * What a failed charge call means for the money. setup: nobody at this school can be charged.
+ * record: the account or the saved payment method record is wrong, so no card was asked.
+ * Neither says anything about the family's card.
+ */
+export function chargeOutcome(err: unknown): 'declined' | 'unconfirmed' | 'setup' | 'record' {
   if (!(err instanceof CrmError) || chargeUnconfirmed(err)) return 'unconfirmed';
   const code = String(err.details?.gatewayCode ?? '');
   if (['charges_disabled', 'live_disabled', 'bad_mode', 'gateway_credentials_missing', 'fetch_unavailable'].includes(err.code)) return 'setup';
   // The school's Authorize.net login was refused. The family's card is fine.
-  return /^E0000[5-9]$|^E0001[01]$/.test(code) ? 'setup' : 'declined';
+  if (/^E0000[5-9]$|^E0001[01]$/.test(code)) return 'setup';
+  // E00027 is how Authorize.net says the card was declined. Any other E code is about the request, like E00040, record not found.
+  return ACCOUNT_CODES.has(code) || (/^E\d{5}$/.test(code) && code !== 'E00027') ? 'record' : 'declined';
 }
 
 /** Charge one line that the plan, or a person, said to charge. The caller has checked every rule. */
@@ -432,11 +448,12 @@ export async function chargeLine(ctx: RunContext, line: PlanLine): Promise<RunLi
     return await confirmed(await finishItem(ctx.pool, line, claim.itemId, { status: 'unconfirmed', needsStaff: true, reason }))
       ?? runLine(line, 'unconfirmed', { ...done, reason });
   }
-  const firstFailedOn = claim.firstFailedOn || ctx.on;
-  if (outcome === 'setup') {
-    return await confirmed(await finishItem(ctx.pool, line, claim.itemId, { status: 'error', needsStaff: true, reason, code, firstFailedOn }))
-      ?? runLine(line, 'error', { ...done, reason });
+  if (outcome === 'setup' || outcome === 'record') {
+    const why = code === 'E00040' ? 'record_not_found' : reason;
+    return await confirmed(await finishItem(ctx.pool, line, claim.itemId, { status: 'error', needsStaff: true, reason: why, code, notAsked: { newRow: claim.newRow } }))
+      ?? runLine(line, 'error', { ...done, reason: why, stops: outcome });
   }
+  const firstFailedOn = claim.firstFailedOn || ctx.on;
   const retryOn = claim.attempt >= 9 ? null : ctx.config.retryDays.map(days => addDays(firstFailedOn, days)).find(day => day > ctx.on) ?? null;
   const paid = await confirmed(await finishItem(ctx.pool, line, claim.itemId, {
     status: 'declined', needsStaff: !retryOn, retryOn, reason, code, firstFailedOn, retries: claim.attempt - 1,
@@ -454,16 +471,23 @@ type Finished = { done: true } | { done: false; transactionId: string | null };
  */
 export async function finishItem(pool: SqlPool, line: PlanLine, itemId: string, row: {
   status: 'declined' | 'error' | 'unconfirmed'; needsStaff: boolean; retryOn?: string | null; reason: string; code?: string | null; firstFailedOn?: string | null; retries?: number;
+  /** No card was asked, so this was not a try, and a family with nothing owed before still has nothing past due. */
+  notAsked?: { newRow: boolean };
 }): Promise<Finished> {
   return withTx(pool, async (client): Promise<Finished> => {
     const item = (await client.query(`select status, gateway_transaction_id from recurring_billing_items where id = $1 for update`, [itemId])).rows[0];
     if (item?.status === 'charged') return { done: false, transactionId: item.gateway_transaction_id == null ? null : String(item.gateway_transaction_id) };
     await client.query(
       `update recurring_billing_items
-          set status = $2, needs_staff = $3, retry_on = $4::date, reason = $5, first_failed_on = coalesce(first_failed_on, $6::date), updated_at = now()
+          set status = $2, needs_staff = $3, retry_on = $4::date, reason = $5, first_failed_on = coalesce(first_failed_on, $6::date),
+              attempt_count = greatest(0, attempt_count - $7), updated_at = now()
         where id = $1`,
-      [itemId, row.status, row.needsStaff, row.retryOn ?? null, row.reason, row.firstFailedOn ?? null],
+      [itemId, row.status, row.needsStaff, row.retryOn ?? null, row.reason, row.firstFailedOn ?? null, row.notAsked ? 1 : 0],
     );
+    if (row.notAsked?.newRow) {
+      await client.query(`delete from billing_charge_ledger where membership_id = $1 and period_on = $2::date and status = 'pending'`, [line.membershipId, line.dueOn]);
+      return { done: true };
+    }
     // An unclear charge stays pending: it is neither paid nor owed until somebody has looked.
     if (row.status === 'unconfirmed') {
       await client.query(
@@ -660,6 +684,28 @@ async function switchesNow(pool: SqlPool, merchantLocationId: string): Promise<{
   return { on: row?.on === true, schoolOn: row?.school_on === true };
 }
 
+/** This many declines in a row are not bad luck. Something is wrong with the school's account. */
+export const DECLINES_IN_A_ROW = 8;
+/** This many answers in a row that the account or the saved records are wrong, or that never came. */
+const PROBLEMS_IN_A_ROW = 3;
+
+/** Why the rest of a school waits after this bill, so a wrong account does not work through every family. A bill nobody tried to charge changes nothing. */
+function stopAfter(inRow: Map<string, { unclear: number; declined: number; record: number }>, school: string, result: RunLine): string | null {
+  const was = inRow.get(school) || { unclear: 0, declined: 0, record: 0 };
+  if (!['charged', 'declined', 'unconfirmed', 'error'].includes(result.status)) return null;
+  // One that never got an answer says nothing about the ones before it.
+  const now = {
+    unclear: result.status === 'unconfirmed' ? was.unclear + 1 : 0,
+    declined: result.status === 'declined' ? was.declined + 1 : result.status === 'unconfirmed' ? was.declined : 0,
+    record: result.stops === 'record' ? was.record + 1 : result.status === 'unconfirmed' ? was.record : 0,
+  };
+  inRow.set(school, now);
+  if (result.status === 'error' && result.stops !== 'record') return 'school_login_failed';
+  if (now.record >= PROBLEMS_IN_A_ROW) return 'records_not_found';
+  if (now.declined >= DECLINES_IN_A_ROW) return 'too_many_declines';
+  return now.unclear >= PROBLEMS_IN_A_ROW ? 'gateway_not_answering' : null;
+}
+
 /**
  * Carry the plan out, one family at a time. Each family is planned again just before its
  * turn, so a payment, hold, or cancellation from a moment ago counts.
@@ -670,7 +716,8 @@ export async function executePlan(ctx: RunContext, plan: BillingPlan, locationId
   const started = Date.now();
   const budget = ctx.deps.budgetMs ?? BUDGET_MS;
   const stopped = new Set<string>();
-  const unclear = new Map<string, number>();
+  /** How many bills in a row went wrong at a school, and how. */
+  const inRow = new Map<string, { unclear: number; declined: number; record: number }>();
   let off = false;
   const work = (line: PlanLine) => !line.blockedBy && (line.action === 'charge' || line.action === 'settle' || !!line.moveTo || line.kind === 'retry');
   for (const family of families(plan)) {
@@ -682,11 +729,12 @@ export async function executePlan(ctx: RunContext, plan: BillingPlan, locationId
     }
     if (!family.lines.some(work)) {
       lines.push(...family.lines.map(line => (line.blockedBy ? runLine(line, 'skipped', { reason: line.blockedBy }) : runLine(line, plannedStatus(line)))));
+      notes.push(...family.lines.flatMap(line => (line.blockedBy === 'no_own_login' ? [`no_own_login:${line.merchantLocationId}`] : [])));
       continue;
     }
     let fresh: PlanLine[];
     try {
-      fresh = (await planBillingRun(ctx.pool, { on: ctx.on, locationIds, scheduleIds: family.scheduleIds, config: ctx.config })).lines;
+      fresh = (await planBillingRun(ctx.pool, { on: ctx.on, locationIds, scheduleIds: family.scheduleIds, config: ctx.config, env: ctx.env })).lines;
     } catch {
       notes.push('plan_failed');
       lines.push(...family.lines.map(line => runLine(line, 'leftover')));
@@ -718,11 +766,10 @@ export async function executePlan(ctx: RunContext, plan: BillingPlan, locationId
           }
           const result = await chargeLine(ctx, line);
           lines.push(result);
-          unclear.set(school, result.status === 'unconfirmed' ? (unclear.get(school) || 0) + 1 : 0);
-          // The login is wrong, or Authorize.net is not answering. Do not work through every family.
-          if (result.status === 'error' || unclear.get(school)! >= 3) {
+          const stop = stopAfter(inRow, school, result);
+          if (stop) {
             stopped.add(school);
-            notes.push(result.status === 'error' ? `school_login_failed:${school}` : `gateway_not_answering:${school}`);
+            notes.push(`${stop}:${school}`);
           }
         }
       } catch (err) {
@@ -757,9 +804,16 @@ export async function runDailyRecurringBilling(pool: SqlPool, env: RecurringBill
     if (!liveGatesOpen(env, config)) throw new CrmError(403, 'live_gates_closed', 'Card charging is off. Nothing was charged.');
   }
   const live = (manualLive || (input.triggeredBy === 'cron' && on === today)) && liveGatesOpen(env, config);
-  if (live) await closeStaleClaims(pool, now);
+  if (live) {
+    await closeStaleClaims(pool, now);
+    await reopenGivenUp(pool, on);
+  }
 
-  const plan = await planBillingRun(pool, { on, locationIds, config });
+  const plan = await planBillingRun(pool, { on, locationIds, config, env });
+  if (manualLive) {
+    const noLogin = plan.lines.find(line => line.blockedBy === 'no_own_login');
+    if (noLogin) throw new CrmError(409, 'no_own_login', `${reasonText('no_own_login')} Nothing was charged.`);
+  }
   if (manualLive && (input.expectedCount != null || input.expectedCents != null)) {
     const charges = plan.lines.filter(line => line.action === 'charge' && !line.blockedBy);
     const cents = charges.reduce((sum, line) => sum + line.totalCents, 0);

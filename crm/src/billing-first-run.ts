@@ -2,9 +2,11 @@
  * What the first morning run would charge at a school that is about to be turned on. The
  * owner sees that total and types it before anything turns on. Reads only.
  */
+import type { SubmitChargeEnv } from './authorize.ts';
 import { addDays } from './billing.ts';
 import { merchantAccountId, planBillingRun, type AssumeOn, type PlanLine, type RecurringConfig, type SchoolBlock } from './billing-plan.ts';
 import { REASON_TEXT } from './billing-words.ts';
+import { chargesOnOwnLogin } from './own-login.ts';
 import type { Queryable } from './payment-link.ts';
 
 export type SchoolToStart = { locationId: string; startOn: string; dayCapCents: number | null };
@@ -21,7 +23,7 @@ export type FirstRun = {
 /** The GymDesk payments up to the start date are loaded later, so this does not hide what the run would charge. */
 export const wouldCharge = (line: PlanLine): boolean => line.action === 'charge' && (!line.blockedBy || line.blockedBy === 'gymdesk_payments_old');
 
-export async function firstRun(db: Queryable, input: { schools: SchoolToStart[]; nextOn: string; config: RecurringConfig }): Promise<FirstRun> {
+export async function firstRun(db: Queryable, input: { schools: SchoolToStart[]; nextOn: string; config: RecurringConfig; env: SubmitChargeEnv }): Promise<FirstRun> {
   const assume: AssumeOn = new Map(input.schools.map(school => [merchantAccountId(school.locationId, null), school]));
   const days = new Map<string, string[]>();
   for (const { locationId, startOn } of input.schools) {
@@ -31,7 +33,7 @@ export async function firstRun(db: Queryable, input: { schools: SchoolToStart[];
   const lines: PlanLine[] = [];
   const schools: FirstRun['schools'] = [];
   for (const [on, locationIds] of [...days].sort((a, b) => a[0].localeCompare(b[0]))) {
-    const plan = await planBillingRun(db, { on, locationIds, config: input.config, assume });
+    const plan = await planBillingRun(db, { on, locationIds, config: input.config, assume, env: input.env });
     lines.push(...plan.lines);
     for (const locationId of locationIds) {
       const merchant = merchantAccountId(locationId, null);
@@ -40,6 +42,7 @@ export async function firstRun(db: Queryable, input: { schools: SchoolToStart[];
       const charges = mine.filter(wouldCharge);
       const problem = !school || school.gate.environment !== 'live' ? 'school_environment_mismatch'
         : school.gate.paused ? 'school_paused'
+        : !chargesOnOwnLogin(input.env, merchant) ? 'no_own_login'
         : mine.some(line => line.blockedBy === 'fee_unavailable') ? 'fee_unavailable' : null;
       schools.push({
         locationId, on, chargeCount: charges.length, totalCents: charges.reduce((sum, line) => sum + line.totalCents, 0),

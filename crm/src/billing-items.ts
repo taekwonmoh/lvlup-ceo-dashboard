@@ -278,3 +278,40 @@ export async function reopenSettledBills(db: Sql, input: { paymentRef: string; k
   }
   return opened;
 }
+
+/** What GymDesk calls a payment that did not go through. */
+const NOT_COLLECTED = `('declined', 'failed', 'overdue', 'canceled', 'cancelled', 'void', 'voided')`;
+
+/**
+ * Bills closed because GymDesk collected them, or because a person said so, whose payment GymDesk now
+ * says did not go through. The month is owed again, and a person decides: nothing is charged by itself.
+ * A word the person already saw on that payment opens nothing. Answers how many are open again.
+ */
+export async function reopenGivenUp(db: Sql, on: string): Promise<number> {
+  // One statement, so the bill and its ledger row change together.
+  return (await db.query(
+    `with opened as (
+     update recurring_billing_items i
+        set status = 'skipped', needs_staff = true, live_claim = false, retry_on = null, reason = 'gymdesk_gave_up', settled_with = k.parts,
+            amount_cents = k.owed, fee_cents = 0, total_cents = k.owed, updated_at = now()
+       from (select b.id, coalesce(jsonb_agg(y.x) filter (where not y.gone), '[]'::jsonb) as parts,
+                    case when count(*) filter (where not y.gone) = 0 then b.amount_cents else least(b.amount_cents, sum((y.x->>'cents')::int) filter (where y.gone)) end::int as owed
+               from recurring_billing_items b
+               join merchant_routes mr on mr.location_id = b.location_id join merchant_accounts a on a.location_id = mr.merchant_location_id and b.bill_date >= a.billing_start_on
+               cross join lateral (
+                 select x, x->>'source' = 'gymdesk' and exists (select 1 from imported_payments p where p.gymdesk_ref = x->>'ref'
+                                                                  and lower(btrim(p.status)) in ${NOT_COLLECTED} and lower(btrim(p.status)) is distinct from x->>'status') as gone
+                   from jsonb_array_elements(b.settled_with) x) y
+              where b.status = 'settled' and b.bill_date >= $1::date - 90 and b.settled_with @> '[{"source": "gymdesk"}]'
+              group by b.id
+             -- A payment that only doubled one the bill already had is not missed.
+             having bool_or(y.gone) and coalesce(sum((y.x->>'cents')::int) filter (where not y.gone), 0) < b.amount_cents) k
+      where k.id = i.id and i.status = 'settled'
+      returning i.membership_id, i.bill_date, i.amount_cents),
+     ledger as (
+     update billing_charge_ledger l set status = 'failed', needs_staff = true, retry_on = null, failure_reason = 'gymdesk_gave_up', amount_cents = o.amount_cents, fee_cents = 0, updated_at = now()
+       from opened o where l.membership_id = o.membership_id and l.period_on = o.bill_date and l.status = 'settled')
+     select membership_id from opened`,
+    [on],
+  )).rows.length;
+}

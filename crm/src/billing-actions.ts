@@ -23,7 +23,7 @@ import { markPaidTwiceSeen, paidTwice } from './billing-gymdesk-check.ts';
 import { answerBill, closeBill } from './billing-items.ts';
 import { liveGatesOpen, nextRun } from './billing-next-run.ts';
 import {
-  dueDateOf, loadBillingConfig, loadSchoolBilling, merchantAccountId, NOT_BILLED_HERE, OTHER_PLANS_SQL, planBillingRun, recurringInvoiceNumber, replacesSql,
+  CHARGED_BY_STAFF, dueDateOf, loadBillingConfig, loadSchoolBilling, merchantAccountId, NOT_BILLED_HERE, OTHER_PLANS_SQL, planBillingRun, recurringInvoiceNumber, replacesSql,
   type OtherPlan, type PlanLine,
 } from './billing-plan.ts';
 import { billingPreflight } from './billing-preflight.ts';
@@ -31,7 +31,7 @@ import { changePrice } from './billing-price.ts';
 import { lockHolds, moveBillingDay, setBillDate } from './billing-schedule.ts';
 import { billingConfigView, firstRunPreview, patchBillingConfig, schoolStatus } from './billing-settings.ts';
 import { billsWaiting, ITEM_SQL, itemView } from './billing-waiting.ts';
-import { CAN_APPROVE, lineView, partPaidSince, REASON_TEXT, reasonText } from './billing-words.ts';
+import { CAN_APPROVE, lineReason, lineView, partPaidSince, REASON_TEXT, reasonText } from './billing-words.ts';
 import { closeRescueForBill } from './card-rescue.ts';
 import { findCardPayload } from './card-guard.ts';
 import {
@@ -45,6 +45,7 @@ import { leaveCanceled } from './gymdesk-canceled.ts';
 import { newestTriedSql } from './gymdesk-loaded.ts';
 import { dueMembershipChanges } from './membership-finish.ts';
 import { pickPlan, refuseLostChanges } from './plan-pick.ts';
+import { checkSavedMethods } from './saved-method-check.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { returnCredits } from './tuition-credits.ts';
 
@@ -69,7 +70,7 @@ async function preview(pool: SqlPool, env: RecurringBillingEnv, actor: Actor, se
   // A school's first run takes everything still open. After that, the runs before a day deal with what is due before it.
   const isFirst = (line: PlanLine) => on <= next.on || starts.get(line.merchantLocationId)?.startOn === on;
   const { lines } = await planBillingRun(pool, {
-    on, locationIds, config, only: line => isFirst(line) || (line.kind === 'retry' ? line.retryOn === on : line.billOn === on),
+    on, locationIds, config, env, only: line => isFirst(line) || (line.kind === 'retry' ? line.retryOn === on : line.billOn === on),
   });
   const charges = lines.filter(line => line.action === 'charge');
   const sum = (pick: (line: PlanLine) => number) => charges.reduce((total, line) => total + pick(line), 0);
@@ -152,13 +153,16 @@ async function chargeNow(pool: SqlPool, env: RecurringBillingEnv, deps: DailyRun
   if (!config.enabled || config.dryRun || !liveGatesOpen(env, config)) throw new CrmError(403, 'runner_disabled', 'Automatic billing is off. Nothing was charged.');
   const now = deps.now || new Date();
   const on = chicagoToday(now);
-  const plan = await planFamily(pool, { scheduleId: input.scheduleId, on, config });
-  const line = plan.lines.find(row => (input.itemId ? row.itemId === input.itemId : row.kind === 'due' && row.scheduleId === input.scheduleId && row.dueOn === input.dueOn && (row.action === 'charge' || CAN_APPROVE.has(row.reason || ''))));
+  const plan = await planFamily(pool, { scheduleId: input.scheduleId, on, config, env });
+  const line = plan.lines.find(row => (input.itemId ? row.itemId === input.itemId : row.kind === 'due' && row.scheduleId === input.scheduleId && row.dueOn === input.dueOn && (row.action === 'charge' || row.action === 'no_method' || CAN_APPROVE.has(row.reason || ''))));
   if (!line) throw new CrmError(409, 'not_chargeable', 'This bill cannot be charged now. Nothing was charged.');
   if (line.blockedBy) throw new CrmError(409, line.blockedBy, `${REASON_TEXT[line.blockedBy]} Nothing was charged.`);
+  if (line.noMethod === 'no_default_method' && line.reason !== 'account_credit' && line.action !== 'settle') throw new CrmError(409, 'no_default_method', `${REASON_TEXT.no_default_method} Nothing was charged.`);
   if (line.reason === 'account_credit') throw new CrmError(409, 'covered_by_credit', 'A credit covers this whole bill, so there is nothing to charge. The next morning run closes it.');
   if (line.action === 'settle') throw new CrmError(409, 'already_paid', 'A payment for this bill was already found. Nothing was charged.');
-  if (line.action !== 'charge' && !CAN_APPROVE.has(line.reason || '')) throw new CrmError(409, 'not_chargeable', `${reasonText(line.reason)} Nothing was charged.`);
+  if (line.action !== 'charge' && !CAN_APPROVE.has(line.reason || '')) throw new CrmError(409, 'not_chargeable', `${lineReason(line)} Nothing was charged.`);
+  // An older page may have shown the bill before GymDesk's payment was loaded.
+  if (line.reason === 'gymdesk_pending' && input.body.gymdeskSeen !== true) throw new CrmError(409, 'gymdesk_pending', `${lineReason(line)} Nothing was charged.`);
   if (partPaidSince(line)) {
     throw new CrmError(409, 'part_paid', 'The family paid part of this already. Take the rest at the register as tuition. The next morning run then closes this bill. Nothing was charged.');
   }
@@ -170,7 +174,9 @@ async function chargeNow(pool: SqlPool, env: RecurringBillingEnv, deps: DailyRun
   const result = await chargeLine({ pool, env, deps, runId, on, now, config }, { ...line, action: 'charge', reason: null });
   await finishRun(pool, runId, [result], []);
   if (result.status === 'charged' || result.status === 'unconfirmed') await sawPaidTwice(pool, line, on);
-  await audit(pool, actor, 'bill_charged_by_staff', { type: 'billing_schedule', id: line.scheduleId, locationId: line.locationId }, {
+  await audit(pool, actor, CHARGED_BY_STAFF, { type: 'billing_schedule', id: line.scheduleId, locationId: line.locationId }, {
+    // What GymDesk showed when the person said to charge it here, so another try of a declined card does not ask again.
+    gymdesk: line.gymdeskShows?.rows.map(row => ({ ...row, cents: line.tuitionCents + line.creditCents })),
     dueOn: line.dueOn, totalCents: line.totalCents, creditCents: line.creditCents || undefined, why: line.reason, status: result.status,
   });
   return {
@@ -387,7 +393,7 @@ async function decideSchedule(pool: SqlPool, env: RecurringBillingEnv, deps: Dai
 export function isBillingActionPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'admin' || parts[2] !== 'billing') return false;
   if (parts.length === 4) {
-    return (method === 'GET' && ['preview', 'attention', 'preflight', 'config', 'first-run', 'membership-changes'].includes(parts[3])) || (method === 'PATCH' && parts[3] === 'config');
+    return (method === 'GET' && ['preview', 'attention', 'preflight', 'config', 'first-run', 'membership-changes'].includes(parts[3])) || (method === 'PATCH' && parts[3] === 'config') || (method === 'POST' && parts[3] === 'card-check');
   }
   return parts.length === 6 && method === 'POST'
     && ((parts[3] === 'items' && (parts[5] === 'retry' || parts[5] === 'resolve')) || (parts[3] === 'schedules' && (parts[5] === 'decide' || parts[5] === 'price')));
@@ -414,7 +420,7 @@ export async function handleBillingActions(ctx: {
     if (parts[3] === 'attention') return { status: 200, body: await billsWaiting(pool, env, schoolsFor(actor, ctx.search.get('location')), today) };
     if (parts[3] === 'config' && ctx.method === 'GET') return { status: 200, body: await billingConfigView(pool, env, actor, now) };
     if (parts[3] === 'membership-changes') return { status: 200, body: { changes: (await dueMembershipChanges(pool, today)).filter(row => canSeeLocation(actor, row.locationId)) } };
-    if (parts[3] === 'first-run') return { status: 200, body: await firstRunPreview(pool, actor, ctx.search, now) };
+    if (parts[3] === 'first-run') return { status: 200, body: await firstRunPreview(pool, env, actor, ctx.search, now) };
     if (parts[3] === 'preflight') {
       return { status: 200, body: { checks: await billingPreflight(pool, { locationIds: schoolsFor(actor, ctx.search.get('location')), today }) } };
     }
@@ -426,6 +432,7 @@ export async function handleBillingActions(ctx: {
     }
     assertOwner(actor);
     if (parts[3] === 'config') return { status: 200, body: await patchBillingConfig(pool, env, actor, body, now) };
+    if (parts[3] === 'card-check') return { status: 200, body: await checkSavedMethods(pool, env, actor, body, { today, fetch: deps.fetch }) };
     if (parts[3] === 'schedules') return { status: 200, body: await decideSchedule(pool, env, deps, actor, parts[4], body) };
     if (parts[5] === 'resolve') return { status: 200, body: await resolveItem(pool, env, deps, actor, parts[4], body) };
     const { item } = await loadItem(pool, actor, parts[4]);

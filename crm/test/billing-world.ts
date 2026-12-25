@@ -22,11 +22,15 @@ export const gymdeskFile = (pool: { query: (sql: string, args: unknown[]) => Pro
 export const ENV: Record<string, string> = {
   BILLING_CHARGES_ENABLED: '1', AUTHORIZENET_MODE: 'live', AUTHORIZENET_LIVE: '1',
   AUTHORIZENET_API_LOGIN_ID: 'test-login', AUTHORIZENET_TRANSACTION_KEY: 'test-transaction-key-123',
+  // Every school has its own card login.
+  ...Object.fromEntries(['WAUNAKEE', 'EASTMAD', 'VERONA', 'DEFOREST', 'GONINJA_WAUNAKEE', 'GONINJA_VERONA'].flatMap(account => [
+    [`AUTHORIZENET_API_LOGIN_ID__${account}`, `test-login-${account}`], [`AUTHORIZENET_TRANSACTION_KEY__${account}`, 'test-transaction-key-123'],
+  ])),
   MEMBERS_PIPELINE_WRITE_ENABLED: '1', MEMBERSHIP_LIFECYCLE_ENABLED: '1', HOLD_CANCEL_CRM_ENABLED: '1', PROFILE_EDIT_ENABLED: '1',
 };
 
 export type Charge = { profile: string; cents: number; invoice: string; merchant: string; at: string };
-export type Answer = 'approve' | 'decline' | 'drop' | 'held' | 'login' | 'duplicate';
+export type Answer = 'approve' | 'decline' | 'drop' | 'held' | 'login' | 'duplicate' | 'gone' | 'inactive';
 export type Kid = { family: string; member: string; membership: string; schedule: string; gymdesk: string; profile: string; name: string };
 
 export type KidInput = {
@@ -54,6 +58,8 @@ export async function makeWorld(database: string) {
     if (answer === 'held') throw new CrmError(402, 'charge_error', 'Held for review.', { responseCode: '4' });
     if (answer === 'duplicate') throw new CrmError(402, 'charge_error', 'A duplicate transaction has been submitted.', { responseCode: '3', gatewayCode: '11' });
     if (answer === 'login') throw new CrmError(502, 'charge_error', 'User authentication failed.', { gatewayCode: 'E00007' });
+    if (answer === 'gone') throw new CrmError(402, 'charge_error', 'The record cannot be found.', { gatewayCode: 'E00040', responseCode: null, resultCode: 'Error' });
+    if (answer === 'inactive') throw new CrmError(402, 'charge_error', 'The merchant login ID or password is invalid or the account is inactive.', { gatewayCode: '13', responseCode: '3' });
     if (answer === 'decline') throw new CrmError(402, 'charge_declined', 'This transaction has been declined.', { responseCode: '2', gatewayCode: '2' });
     return { transactionId: String(++trans) };
   };

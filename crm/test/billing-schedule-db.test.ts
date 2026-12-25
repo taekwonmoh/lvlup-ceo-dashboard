@@ -420,6 +420,11 @@ test('the pre-flight report finds each kind of problem, changes nothing, and sta
     assert.ok(!(rows as string[]).includes(east.membership), id);
   }
   assert.ok((await read())['stale_due_date'].includes(east.membership));
+  // None marked is as unclear as two. One marked is an answer.
+  await w.pool.query('update payment_profiles set is_default = false where family_id = $1', [two.family]);
+  assert.ok((await read()).several_default_cards.includes(two.family));
+  await w.pool.query('update payment_profiles set is_default = true where id = (select id from payment_profiles where family_id = $1 limit 1)', [two.family]);
+  assert.ok(!(await read()).several_default_cards.includes(two.family));
   assert.equal((await w.rows('select 1 from audit_log')).length, 0);
 });
 
