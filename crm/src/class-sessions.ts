@@ -20,6 +20,7 @@ import { chicagoToday, chicagoWhen } from './dates.ts';
 import { isValidEmail } from './email-send.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
 import { CrmError } from './errors.ts';
+import { moveAnchorOffVisit } from './first-checkin-anchor.ts';
 import { memberNoticeContact, noticeDepsFor, sendMemberNotice, type NoticeEnv } from './member-notices.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { returnSessionCredits } from './schedule-booking.ts';
@@ -80,9 +81,10 @@ async function note(db: Sql, actor: Actor, action: string, sessionId: string, lo
   );
 }
 
-async function someoneCheckedIn(db: Sql, sessionId: string): Promise<boolean> {
+/** `byAPerson` leaves out the automatic check-ins: they only say the class time came, not that anyone was there. */
+async function someoneCheckedIn(db: Sql, sessionId: string, byAPerson = false): Promise<boolean> {
   const found = await db.query(
-    `select 1 where exists (select 1 from checkins where class_session_id = $1)
+    `select 1 where exists (select 1 from checkins where class_session_id = $1${byAPerson ? ` and source <> 'system'` : ''})
                  or exists (select 1 from attendance where session_id = $1 and status = 'present')`,
     [sessionId],
   );
@@ -97,6 +99,15 @@ export async function waitingFor(db: Sql, sessionIds: string[]): Promise<number>
     [sessionIds],
   );
   return Number(found.rows[0].n);
+}
+
+/** The class did not happen, so nobody was there. If it is put back in time, the system may check them in again. */
+async function takeBackAutoCheckins(db: Sql, sessionId: string): Promise<void> {
+  const gone = await db.query(
+    `delete from checkins where class_session_id = $1 and source = 'system' returning member_id, checkin_on::text as on_day`, [sessionId],
+  );
+  for (const row of gone.rows) await moveAnchorOffVisit(db, String(row.member_id), String(row.on_day));
+  await db.query(`update bookings set auto_checkin_at = null, auto_checkin_note = null where session_id = $1 and status = 'cancelled' and auto_checkin_at is not null`, [sessionId]);
 }
 
 /** Cancels a locked class and frees its seats. Returns how many people were booked. */
@@ -114,6 +125,7 @@ export async function cancelLockedSession(db: Sql, actor: Actor, sessionId: stri
     [sessionId],
   );
   await returnSessionCredits(db, freed.rows.map(row => String(row.id)));
+  await takeBackAutoCheckins(db, sessionId);
   await note(db, actor, 'class_canceled', sessionId, locationId);
   return freed.rowCount || 0;
 }
@@ -172,7 +184,7 @@ async function cancelSession(pool: SqlPool, actor: Actor | null, id: string, bod
     const session = await lockSession(db, actor, id);
     if (session.status === 'cancelled') return { status: 200, body: { persisted: true, id, status: 'cancelled', people: 0 } };
     if (new Date(session.ends_at) <= new Date()) throw new CrmError(409, 'class_over', 'That class is already over.');
-    if (await someoneCheckedIn(db, id)) throw new CrmError(409, 'has_checkins', 'Students are already checked in to that class, so it cannot be canceled.');
+    if (await someoneCheckedIn(db, id, true)) throw new CrmError(409, 'has_checkins', 'Students are already checked in to that class, so it cannot be canceled.');
     const people = await cancelLockedSession(db, actor!, id, String(session.location_id), reason);
     return { status: 200, body: { persisted: true, id, status: 'cancelled', people } };
   });

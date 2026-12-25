@@ -1237,6 +1237,15 @@
     }).join('') + '</ol>';
   }
 
+  /** What a family reads on a class. `booked` is what a reservation says when nobody was checked in. */
+  function classStatus(row, booked) {
+    if (row.kind !== 'class') return row.status;
+    if (row.checkedIn || row.status === 'checked_in') return 'Checked in';
+    if (row.notCheckedIn) return 'Not checked in. Ask the front desk.';
+    if (row.status === 'no_show') return 'Did not come';
+    return row.status === 'booked' ? booked : row.status;
+  }
+
   function classes(who) {
     if (who.role === 'parent') {
       return '<h1>Classes</h1><p class="lede">Tap a student at the top. Classes match their program.</p>';
@@ -1250,12 +1259,11 @@
       var pastRows = ((ui.liveReservations.past && ui.liveReservations.past.bookings) || []).concat((ui.liveReservations.past && ui.liveReservations.past.events) || []);
       reservations = '<h2>My reservations</h2>' +
         (up.length ? up.map(function (row) {
-          return '<div class="card"><strong>' + esc(row.title) + '</strong><div class="meta">' + esc(row.memberName || '') + ' · ' + esc(row.status) + (row.source === 'gymdesk_import' ? ' · GymDesk import' : '') + '</div></div>';
+          return '<div class="card"><strong>' + esc(row.title) + '</strong><div class="meta">' + esc(row.memberName || '') + ' · ' + esc(classStatus(row, row.status)) + (row.source === 'gymdesk_import' ? ' · GymDesk import' : '') + '</div></div>';
         }).join('') : '<p class="quiet">No upcoming reservations.</p>') +
         '<h2>Past</h2>' +
         (pastRows.length ? pastRows.slice(0, 8).map(function (row) {
-          var pastStatus = row.kind === 'class' && (row.status === 'booked' || row.status === 'checked_in') ? 'Attended' : row.status;
-          return '<div class="card"><strong>' + esc(row.title) + '</strong><div class="meta">' + esc(row.memberName || '') + ' · ' + esc(row.classCanceled ? 'Class canceled by the school' + (row.cancelReason ? ': ' + row.cancelReason : '') : pastStatus) + '</div></div>';
+          return '<div class="card"><strong>' + esc(row.title) + '</strong><div class="meta">' + esc(row.memberName || '') + ' · ' + esc(row.classCanceled ? 'Class canceled by the school' + (row.cancelReason ? ': ' + row.cancelReason : '') : classStatus(row, 'Attended')) + '</div></div>';
         }).join('') : '<p class="quiet">No past reservations.</p>');
     }
     return '<h1>Classes</h1><p class="lede">' + esc(who.first) + ' · ' + esc(who.program) + ' · ' + esc(who.belt) + ' belt. Only classes this membership can book.</p>' + reservations +

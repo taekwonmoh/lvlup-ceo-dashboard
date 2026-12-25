@@ -840,7 +840,9 @@ export async function listFamilyReservations(
     `select b.id, b.session_id, b.member_id, b.status, b.source,
             s.title, s.starts_at, s.ends_at, s.location_id,
             b.cancelled_with_class is not null as class_canceled, s.cancel_reason,
-            m.first_name, m.last_name
+            m.first_name, m.last_name, b.auto_checkin_note is not null as refused,
+            (exists (select 1 from checkins c where c.member_id = b.member_id and c.class_session_id = b.session_id)
+              or exists (select 1 from attendance a where a.member_id = b.member_id and a.session_id = b.session_id and a.status in ('present', 'late'))) as checked_in
        from bookings b
        join class_sessions s on s.id = b.session_id
        join members m on m.id = b.member_id
@@ -890,6 +892,9 @@ export async function listFamilyReservations(
       status,
       waitlisted: status === 'waitlist',
       confirmed: status === 'booked',
+      checkedIn: row.checked_in === true && status === 'booked',
+      // Class started and the school could not check the student in. Staff see why.
+      notCheckedIn: row.refused === true && row.checked_in !== true && status === 'booked',
       source: row.source == null ? null : String(row.source),
       classCanceled: row.class_canceled === true,
       cancelReason: row.class_canceled === true ? String(row.cancel_reason || '') : '',
@@ -1101,6 +1106,7 @@ export async function getFamilySessionRoster(
               )
               or (
                 b.status in ('booked', 'checked_in')
+                and b.auto_checkin_note is null
                 and exists (
                   select 1 from class_sessions s
                    where s.id = b.session_id

@@ -5671,7 +5671,7 @@
     ui.liveSessionRosterError = '';
     uiLib.api('/v1/schedule/sessions/' + encodeURIComponent(id) + '/roster').then(function (res) {
       if (ui.classOpen !== id) return;
-      if (res.ok && res.body && Array.isArray(res.body.roster)) ui.liveSessionRoster = res.body.roster;
+      if (res.ok && res.body && Array.isArray(res.body.roster)) { ui.liveSessionRoster = res.body.roster; ui.liveSessionCanMark = res.body.canMark === true; }
       else ui.liveSessionRosterError = res.offline ? 'The CRM did not answer. This list did not load.' : 'This list did not load.';
       ui.holdScroll = true;
       render();
@@ -5689,11 +5689,10 @@
     if (!ui.liveSessionRoster.length) return '<p class="quiet">No one is booked in this class yet.</p>';
     function line(row) {
       var name = ((row.firstName || '') + ' ' + (row.lastName || '')).trim() || 'Student';
-      var state = row.kind === 'trial' || !row.memberId ? '<span class="badge">Trial</span>'
-        : cls.date === store.today ? window.CrmCheckIn.buttonHtml(esc, { id: row.memberId, name: name, school: cls.locationId }, { sessionId: cls.id, inAt: row.checkedInAt })
-        : (row.checkedInAt || row.attendance === 'present' || row.attendance === 'late') ? '<span class="ci-in">Came</span>' : '';
-      var label = '<strong>' + esc(name) + '</strong>';
-      return '<div class="ci-row">' + (row.memberId ? '<button type="button" class="ci-who" data-act="open-member" data-id="' + esc(row.memberId) + '" data-name="' + esc(name) + '">' + label + '</button>' : '<span class="ci-who">' + label + '</span>') + state + '</div>';
+      var state = row.kind === 'trial' || !row.memberId ? { action: '<span class="badge">Trial</span>' }
+        : window.CrmCheckIn.rosterHtml(esc, { id: row.memberId, name: name, school: cls.locationId }, row, { sessionId: cls.id, today: cls.date === store.today, canMark: ui.liveSessionCanMark });
+      var label = '<strong>' + esc(name) + '</strong>' + (state.note ? '<span class="meta' + (state.good ? ' ci-in' : '') + '">' + esc(state.note) + '</span>' : '');
+      return '<div class="ci-row">' + (row.memberId ? '<button type="button" class="ci-who" data-act="open-member" data-id="' + esc(row.memberId) + '" data-name="' + esc(name) + '">' + label + '</button>' : '<span class="ci-who">' + label + '</span>') + state.action + '</div>';
     }
     var waiting = ui.liveSessionRoster.filter(function (row) { return row.status === 'waitlist'; });
     return ui.liveSessionRoster.filter(function (row) { return row.status !== 'waitlist'; }).map(line).join('') +

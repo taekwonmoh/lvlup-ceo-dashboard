@@ -26,7 +26,8 @@ import { loadBillingConfig, loadSchoolBilling, merchantAccountId } from './billi
 import { schoolsCharging } from './billing-next-run.ts';
 import { prepaidTwelveMonthCents } from './conversion-enroll.ts';
 import { type RecurringBillingEnv } from './daily-recurring-billing.ts';
-import { chicagoToday } from './dates.ts';
+import { asDay, chicagoToday } from './dates.ts';
+import { checkinEnabled, type DoorCheckinEnv } from './door-checkin.ts';
 import { CrmError } from './errors.ts';
 import { eventPaymentsOn, saveEventPayments } from './event-orders.ts';
 import { inGroups, TUITION_INTERVALS } from './plan-offers.ts';
@@ -126,6 +127,8 @@ const CHECKS: Record<SettingsSection, Record<string, Check>> = {
     requireCardOnFile: flag('Card on file'),
     blockWhenOverdue: flag('Block when overdue'),
     familiesSeeWhoBooked: flag('Who is booked'),
+    autoCheckin: flag('Automatic check-in'),
+    autoCheckinFrom: value => value === null || value === '' ? null : asDay(value) === value && new Date(value + 'T12:00:00Z').toJSON()?.slice(0, 10) === value ? value : bad('That first day does not look right.'),
   },
   payments: {
     shopTaxMilli: percent('Sales tax', 20_000, 1000),
@@ -159,6 +162,8 @@ const CHECKS: Record<SettingsSection, Record<string, Check>> = {
 const FEE_KEYS = ['passFee', 'cardBps', 'cardFixedCents', 'bankBps', 'bankFixedCents'];
 /** Tax and fees change what every family pays, so only an owner edits them. */
 const OWNER_KEYS = [...FEE_KEYS, 'shopTaxMilli', 'eventPayments'];
+/** Kept on the school's own row, not with the booking rules, so turning it on saves no booking rule. */
+const AUTO_CHECKIN_KEYS = ['autoCheckin', 'autoCheckinFrom'];
 
 function cleanChanges(checks: Record<string, Check>, raw: unknown): Values {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new CrmError(400, 'no_changes', 'Send the settings that changed.');
@@ -196,8 +201,12 @@ async function inForce(db: Sql, env: Env, locationId: string, section: SettingsS
     return { values: { name: String((await locationRow(db, locationId)).name) }, saved: true };
   }
   if (section === 'booking') {
+    const auto = (await db.query(`select auto_checkin_on, auto_checkin_from::text as auto_checkin_from from locations where id = $1`, [locationId])).rows[0];
     return {
-      values: savedBookingOf(await loadSchoolBookingSettings(db, locationId)),
+      values: {
+        ...savedBookingOf(await loadSchoolBookingSettings(db, locationId)),
+        autoCheckin: auto?.auto_checkin_on === true, autoCheckinFrom: auto?.auto_checkin_from ?? null,
+      },
       saved: !!await savedSettings(db, locationId, 'booking'),
     };
   }
@@ -261,11 +270,14 @@ async function store(db: Sql, env: Env, locationId: string, section: SettingsSec
   }
 
   if (section === 'booking') {
-    const booking = next as SavedBooking;
+    if (changed(AUTO_CHECKIN_KEYS)) await saveAutoCheckin(db, locationId, next.autoCheckin as boolean, next.autoCheckinFrom as string | null);
+    if (Object.keys(changes).every(key => AUTO_CHECKIN_KEYS.includes(key))) return;
+    const { autoCheckin: _on, autoCheckinFrom: _from, ...rules } = next;
+    const booking = rules as SavedBooking;
     if (booking.allowBookAfterStart && booking.bookingCutoffMinutes > 0) {
       bad('Booking cannot close before class and stay open after it starts. Set the cutoff to 0 or turn off booking after class starts.');
     }
-    return await storeSection(db, locationId, 'booking', next, by);
+    return await storeSection(db, locationId, 'booking', booking, by);
   }
 
   if (section === 'payments') {
@@ -301,6 +313,13 @@ async function store(db: Sql, env: Env, locationId: string, section: SettingsSec
   }
 
   await saveReviewLink(db, locationId, next.reviewLink as string | null, by);
+}
+
+/** The first day is never in the past when this is turned on or moved, so no old class is ever checked in. */
+async function saveAutoCheckin(db: Sql, locationId: string, on: boolean, from: string | null): Promise<void> {
+  if (on && !from) bad('Pick the first day for automatic check-in.');
+  if (on && from! < chicagoToday()) bad('The first day for automatic check-in has to be today or later.');
+  await db.query(`update locations set auto_checkin_on = $2, auto_checkin_from = $3::date where id = $1`, [locationId, on, from]);
 }
 
 /** The register and shop read this row. The other category switches are left as they are. */
@@ -359,6 +378,9 @@ export async function saveSettings(
   if (OWNER_KEYS.some(key => key in changes) && !isOwnerActor(staff)) {
     throw new CrmError(403, 'owner_only', 'Only an owner can change sales tax, fees, or online event payments.');
   }
+  if (AUTO_CHECKIN_KEYS.some(key => key in changes) && !isOwnerActor(staff)) {
+    throw new CrmError(403, 'owner_only', 'Only an owner can change automatic check-in.');
+  }
   if (changes.eventPayments === true) await assertCardsWorkOnline(pool, env, locationId);
   await withTx(pool, async db => {
     await lockSchool(db, locationId);
@@ -378,6 +400,7 @@ export async function saveSettings(
 /** The booking values staff see in the old system that the CRM is not following yet. */
 async function bookingNotes(db: Sql, locationId: string, values: Values): Promise<Array<{ key: string; old: unknown }>> {
   return settingsDiff(savedBookingOf(await importedBookingSettings(db, locationId)), values)
+    .filter(row => !AUTO_CHECKIN_KEYS.includes(row.key))
     .map(row => ({ key: row.key, old: row.from }));
 }
 
@@ -385,6 +408,10 @@ async function sectionView(db: Sql, actor: Actor, env: Env, locationId: string, 
   const current = await inForce(db, env, locationId, section);
   const view: Values = { ...current, version: versionOf(current) };
   if (section === 'booking' && !current.saved) view.notes = await bookingNotes(db, locationId, current.values);
+  if (section === 'booking') {
+    view.ownerOnly = isOwnerActor(actor) ? [] : AUTO_CHECKIN_KEYS;
+    view.checkinWorks = checkinEnabled(env as DoorCheckinEnv);
+  }
   if (section === 'payments') {
     view.limits = FEE_LIMITS;
     view.ownerOnly = isOwnerActor(actor) ? [] : OWNER_KEYS;

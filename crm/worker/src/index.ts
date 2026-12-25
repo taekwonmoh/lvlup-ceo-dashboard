@@ -4,14 +4,14 @@
  * DATABASE_URL is the local fallback. Neither value is logged or returned.
  * Charges, QuickBooks, and message delivery stay off unless a later approval flips them.
  *
- * scheduled() runs src/daily-jobs.ts. Its billing step only charges when the database
- * config is on (it defaults to enabled = false and dry_run = true), the school has a
+ * scheduled() runs timers.ts, which picks the work by which timer went off. The billing step
+ * of the daily jobs only charges when the database config is on (it defaults to enabled = false and dry_run = true), the school has a
  * start date, and the existing charge flags are on.
  */
 import { handleWorkerRequest, type CrmWorkerEnv } from './app.ts';
 import { workerLoaders } from './fixtures.ts';
 import { createCrmPool, resolveDatabase } from './db.ts';
-import { runDailyJobs } from '../../src/daily-jobs.ts';
+import { runTimer } from './timers.ts';
 import type { SqlPool } from '../../src/query.ts';
 
 const loaders = workerLoaders();
@@ -22,24 +22,22 @@ export default {
   },
 
   async scheduled(
-    _event: { cron?: string; scheduledTime?: number },
+    event: { cron?: string; scheduledTime?: number },
     env: CrmWorkerEnv,
     ctx: { waitUntil(promise: Promise<unknown>): void },
   ): Promise<void> {
     const source = resolveDatabase(env);
     if (!source.connectionString) {
-      console.error(JSON.stringify({ event: 'daily_jobs_skipped', reason: 'database_unconfigured' }));
+      console.error(JSON.stringify({ event: 'timer_skipped', cron: event.cron, reason: 'database_unconfigured' }));
       return;
     }
     const pool = createCrmPool(source.connectionString);
     const work = (async () => {
       try {
-        for (const result of await runDailyJobs(pool as unknown as SqlPool, env)) {
-          console[result.status === 'failed' ? 'error' : 'log'](JSON.stringify({ event: 'daily_job', ...result }));
-        }
+        await runTimer(event.cron, pool as unknown as SqlPool, env);
       } catch (err) {
         const message = err instanceof Error ? err.message : 'cron_failed';
-        console.error(JSON.stringify({ event: 'daily_jobs_failed', message }));
+        console.error(JSON.stringify({ event: 'timer_failed', cron: event.cron, message }));
       } finally {
         await pool.end().catch(() => undefined);
       }

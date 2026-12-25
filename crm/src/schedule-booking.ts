@@ -748,6 +748,8 @@ export async function releaseNoShows(pool: SqlPool, actor: Actor | null, asOf: D
                or (b.lead_id is not null and a.lead_id = b.lead_id)
              )
          )
+         -- The desk, the kiosk, and the automatic check-in write here instead.
+         and not exists (select 1 from checkins c where c.class_session_id = b.session_id and c.member_id = b.member_id)
        order by s.starts_at, b.created_at`,
       [asOf.toISOString()],
     );

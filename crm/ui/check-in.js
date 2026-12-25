@@ -16,7 +16,10 @@
   }
 
   /** GymDesk imports and class list marks say who came, not when. */
-  function inText(at) { return clock(at) ? 'In at ' + clock(at) : 'Came today'; }
+  function inText(at, bySystem) {
+    if (bySystem) return 'Checked in by the system' + (clock(at) ? ' at ' + clock(at) : '');
+    return clock(at) ? 'In at ' + clock(at) : 'Came today';
+  }
 
   function draw(ctx) { ctx.ui.holdScroll = true; ctx.render(); }
 
@@ -34,8 +37,13 @@
   /** Today's check-ins from the server, so a second person at the desk sees them too. */
   function seed(pack, today) {
     if (hereOn !== today) { here = {}; hereOn = today; }
-    ((pack && pack.recentCheckins) || []).forEach(function (row) {
-      if (row.date === today && row.memberId && !here[row.memberId]) here[row.memberId] = { at: row.at };
+    var rows = (pack && pack.recentCheckins) || [];
+    // Someone else may have said "Did not come" since. What a person here just saved is kept.
+    Object.keys(here).forEach(function (id) {
+      if (here[id].bySystem && !rows.some(function (row) { return row.memberId === id; })) delete here[id];
+    });
+    rows.forEach(function (row) {
+      if (row.date === today && row.memberId && !here[row.memberId]) here[row.memberId] = { at: row.at, bySystem: row.bySystem };
     });
   }
 
@@ -71,7 +79,7 @@
         draw(ctx);
         return;
       }
-      here[who.id] = { at: res.body.checkedInAt };
+      here[who.id] = { at: res.body.checkedInAt, sessionId: opts.sessionId || '' };
       card.tone = 'ok';
       card.checkinId = res.body.id || '';
       card.text = res.body.result === 'recorded' ? inText(res.body.checkedInAt) : 'Already in at ' + clock(res.body.checkedInAt);
@@ -109,7 +117,8 @@
     if (!card) return '';
     var act = card.action === 'undo' ? '<button type="button" class="textbtn" data-act="ci-undo">Undo</button>'
       : card.action === 'again' ? '<button type="button" class="textbtn" data-act="ci-go"' + attrs(esc, { id: card.memberId, name: card.name, school: card.school }, card.sessionId) + '>Try again</button>'
-      : card.action === 'anyway' ? '<button type="button" class="textbtn" data-act="ci-anyway"' + attrs(esc, { id: card.memberId, name: card.name, school: card.school }, card.sessionId) + '>Check in anyway</button>' : '';
+      : card.action === 'anyway' ? '<button type="button" class="textbtn" data-act="ci-anyway"' + attrs(esc, { id: card.memberId, name: card.name, school: card.school }, card.sessionId) + '>Check in anyway</button>'
+      : card.action === 'mark-anyway' ? '<button type="button" class="textbtn" data-act="ci-mark" data-came="1" data-anyway="1" data-booking="' + esc(card.bookingId) + '"' + attrs(esc, { id: card.memberId, name: card.name, school: card.school }) + '>Check in anyway</button>' : '';
     return '<div class="ci-card ' + card.tone + '" role="' + (card.tone === 'bad' ? 'alert"><span>' : 'status"><span><strong>' + esc(card.name) + '</strong> ') + esc(card.text) + '</span>' +
       '<span class="ci-acts">' + act + '<button type="button" class="textbtn" data-act="ci-close">Close</button></span></div>';
   }
@@ -117,8 +126,58 @@
   /** One button that turns into the time once the person is in. inAt is a time the page already knows. */
   function buttonHtml(esc, who, opts) {
     opts = opts || {};
-    if (opts.inAt || here[who.id]) return '<span class="ci-in">' + esc(inText(opts.inAt || here[who.id].at)) + '</span>';
+    // In a class list, being in for an earlier class today is not being in for this one.
+    var known = here[who.id] && (!opts.sessionId || here[who.id].sessionId === opts.sessionId) ? here[who.id] : null;
+    if (opts.inAt || known) return '<span class="ci-in">' + esc(opts.inAt ? inText(opts.inAt) : inText(known.at, known.bySystem)) + '</span>';
     return '<button type="button" class="' + (opts.cls || 'chip') + '" data-act="ci-go"' + attrs(esc, who, opts.sessionId) + (busy[who.id] ? ' disabled' : '') + '>' + (busy[who.id] ? 'Checking in…' : 'Check in') + '</button>';
+  }
+
+  var WHY = {
+    membership_frozen: 'membership is on hold', inactive_membership: 'no active membership at this school', waiver_required: 'needs to sign a waiver',
+  };
+
+  function markHtml(esc, who, row, came, label) {
+    return '<button type="button" class="chip" data-act="ci-mark" data-came="' + (came ? '1' : '') + '" data-booking="' + esc(row.id) + '"' + attrs(esc, who) +
+      ' aria-label="' + esc(label + ', ' + who.name) + '"' + (busy[who.id] ? ' disabled' : '') + '>' + label + '</button>';
+  }
+
+  /** One booked student in a class list: what happened, and the one thing staff can do about it.
+   * about: { sessionId, today, canMark }. canMark means class has started and this login may still say who came. */
+  function rosterHtml(esc, who, row, about) {
+    var booked = row.status !== 'waitlist';
+    if (row.status === 'no_show' && !row.inThisClass) {
+      return { note: 'Did not come', action: about.canMark ? markHtml(esc, who, row, true, 'Undo') : '' };
+    }
+    if (row.inThisClass) {
+      return {
+        note: inText(row.attendance && !row.checkedInAt ? '' : row.checkedInAt, row.bySystem).replace('Came today', 'Came'), good: true,
+        action: about.canMark && booked ? markHtml(esc, who, row, false, 'Did not come') : '',
+      };
+    }
+    var why = row.notInBecause ? 'Not checked in: ' + (WHY[row.notInBecause] || 'ask a school lead') : '';
+    if (about.today) return { note: why, action: buttonHtml(esc, who, { sessionId: about.sessionId, inAt: row.checkedInAt }) };
+    if (row.checkedInAt) return { note: 'Came', good: true, action: '' };
+    return { note: why, action: why && about.canMark ? markHtml(esc, who, row, true, 'Check in') : '' };
+  }
+
+  /** Staff say a booked student came or did not. One tap, and the list says so once the server answers. */
+  function mark(ctx, who, bookingId, came, anyway) {
+    if (!bookingId || busy[who.id]) return;
+    busy[who.id] = true;
+    card = null;
+    draw(ctx);
+    ctx.api('/v1/schedule/bookings/' + encodeURIComponent(bookingId) + '/came', { method: 'POST', body: anyway ? { came: came, checkinOverride: true } : { came: came } }).then(function (res) {
+      delete busy[who.id];
+      if (res.ok) { delete here[who.id]; draw(ctx); ctx.changed(who.id); return; }
+      var error = (res.body && res.body.error) || {};
+      card = { memberId: who.id, name: who.name, school: who.school, tone: 'bad', bookingId: bookingId };
+      if (came && error.code in WHY) {
+        var why = reasonFor(res, who.name, ctx.school(who.school).name);
+        card.text = why.text;
+        card.action = why.action ? 'mark-anyway' : '';
+      } else card.text = res.offline ? 'The CRM did not answer. Try again to be sure it saved.' : res.status < 500 && error.message ? error.message : 'That did not save. Try again.';
+      draw(ctx);
+    });
   }
 
   function find(ctx) {
@@ -153,7 +212,7 @@
     var list = arrivals.filter(function (row) { return row.date === ctx.todayOn; }).map(function (row) {
       var name = (row.firstName + ' ' + row.lastName).trim();
       return '<div class="ci-row"><button type="button" class="ci-who" data-act="ci-profile" data-id="' + esc(row.memberId) + '" data-name="' + esc(name) + '"><strong>' + esc(name) + '</strong><span class="meta">' + esc([row.className, ctx.school(row.locationId).name].filter(Boolean).join(' · ')) + '</span></button>' +
-        '<span class="ci-in">' + esc(inText(row.at)) + '</span></div>';
+        '<span class="ci-in">' + esc(inText(row.at, row.bySystem)) + '</span></div>';
     }).join('');
     return '<h1>Door check-in</h1><p class="lede">Find the student, then tap Check in.</p>' +
       '<div class="card"><label for="ci-q">Student, parent, or phone number</label><input id="ci-q" type="search" autocomplete="off" value="' + esc(door.q) + '">' + body + '</div>' +
@@ -173,6 +232,7 @@
     var who = { id: el.getAttribute('data-id') || '', name: el.getAttribute('data-name') || 'This student', school: el.getAttribute('data-school') || '' };
     if (act === 'ci-go') start(ctx, who, { sessionId: el.getAttribute('data-session') || '' });
     else if (act === 'ci-anyway') start(ctx, who, { sessionId: el.getAttribute('data-session') || '', anyway: true });
+    else if (act === 'ci-mark') mark(ctx, who, el.getAttribute('data-booking') || '', el.getAttribute('data-came') === '1', el.getAttribute('data-anyway') === '1');
     else if (act === 'ci-undo') undo(ctx);
     else if (act === 'ci-close') { card = null; draw(ctx); }
     else if (act === 'ci-find') find(ctx);
@@ -182,6 +242,6 @@
 
   root.CrmCheckIn = {
     start: start, seed: seed, clock: clock, handle: handle, onInput: onInput,
-    cardHtml: cardHtml, buttonHtml: buttonHtml, doorHtml: doorHtml,
+    cardHtml: cardHtml, buttonHtml: buttonHtml, rosterHtml: rosterHtml, doorHtml: doorHtml,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -959,6 +959,7 @@ async function loadFamilyTimeline(pool: PoolLike, familyId: string) {
        and s.status = 'scheduled'
        and s.starts_at <= now()
        and coalesce(b.counts_toward_rank, true) = true
+       and b.auto_checkin_note is null
        and not exists (
          select 1 from attendance a
           where a.member_id = b.member_id
