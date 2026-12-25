@@ -36,10 +36,10 @@ import { chicagoToday } from './dates.ts';
 import { lockDue, resolveDue, type DeskDue } from './desk-due.ts';
 import type { FollowUpDeps } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
-import { isUuid, withTx, type SqlPool } from './query.ts';
+import { isUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { assertAgreedTotal, priceSale, type PricedSale } from './sale-pricing.ts';
 import { emailSaleReceipt, type ReceiptStatus } from './sale-receipt.ts';
-import { findPossibleDuplicates } from './manual-payment-duplicates.ts';
+import { findPossibleDuplicates, type PossibleDuplicate } from './manual-payment-duplicates.ts';
 import { posCategoryOk, posCategoryLabel, type PosCategoryId } from './pos-charge.ts';
 
 export type ManualPaymentEnv = {
@@ -266,6 +266,8 @@ export async function persistManualPayment(
   sale: PricedSale<NormalizedManualLine>,
   saleKey: string | null = null,
   due: DeskDue | null = null,
+  /** Runs first, inside the same transaction. Throw to record nothing. */
+  first: ((client: Sql) => Promise<void>) | null = null,
 ): Promise<{ paymentRef: string; rows: number } | null> {
   const paymentRef = crypto.randomUUID();
   // A promo can bring a small line down to nothing.
@@ -273,6 +275,7 @@ export async function persistManualPayment(
   if (!lines.length) throw new CrmError(400, 'nothing_due', 'There is nothing to pay on this sale.');
   const claimKey = saleKey ? cashKey(saleKey) : null;
   const saved = await withTx(pool, async client => {
+    if (first) await first(client);
     if (saleKey) {
       await lockSaleNumber(client, saleKey);
       // A card charge may have started since the first look.
@@ -498,10 +501,19 @@ export async function handleManualPayment(input: {
   }) : null;
   if (register) assertAgreedTotal((body as ManualPaymentBody).expectedTotalCents, sale.totalCents, 'Nothing was recorded.');
   // The sale number already answers whether this sale was recorded.
-  if (!saleKey && (body as ManualPaymentBody).confirmDuplicate !== true) {
-    const duplicates = await findPossibleDuplicates(pool, actor, {
+  let duplicates: PossibleDuplicate[] = [];
+  const lookForTwin = saleKey || (body as ManualPaymentBody).confirmDuplicate === true ? null : async (client: Sql) => {
+    // The same payment sent twice at once takes turns, so the second one sees the first.
+    await client.query('select pg_advisory_xact_lock(hashtext($1))', [`manual:${target.familyId || draft.memberId || target.locationId}`]);
+    duplicates = await findPossibleDuplicates(client, actor, {
       ...draft, ...target, lines: sale.lines, priceCents: sale.priceCents, totalCents: sale.totalCents,
     });
+    if (duplicates.length) throw new CrmError(409, 'possible_duplicate', 'Nothing was recorded.');
+  };
+  let result: Awaited<ReturnType<typeof persistManualPayment>>;
+  try {
+    result = await persistManualPayment(pool, draft, target, actor, sale, saleKey || null, due, lookForTwin);
+  } catch (err) {
     if (duplicates.length) {
       return {
         status: 409,
@@ -515,8 +527,8 @@ export async function handleManualPayment(input: {
         },
       };
     }
+    throw err;
   }
-  const result = await persistManualPayment(pool, draft, target, actor, sale, saleKey || null, due);
   if (!result) {
     const earlier = await answerEarlierCash(pool, saleKey, draft, target, (body as ManualPaymentBody).expectedTotalCents);
     if (earlier) return earlier;

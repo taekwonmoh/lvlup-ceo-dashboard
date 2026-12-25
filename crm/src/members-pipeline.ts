@@ -349,7 +349,7 @@ export async function listPipeline(
          and ($3::text is null
               or guardian_name ilike $3 or first_name ilike $3 or last_name ilike $3
               or child_name ilike $3 or email ilike $3)${sourceClause}${eventClause}
-       order by coalesce(trial_on, created_at::date) desc nulls last, created_at desc
+       order by coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) desc nulls last, created_at desc
        limit 500`,
       params,
     );

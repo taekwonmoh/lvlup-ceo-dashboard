@@ -225,7 +225,7 @@ export async function arAging(pool: SqlPool, input: { actor: Actor; asOf?: strin
   const res = await pool.query(
     `select location_id,
             total_cents,
-            coalesce(period_end, created_at::date)::text as aged_on
+            coalesce(period_end, (created_at at time zone 'America/Chicago')::date)::text as aged_on
        from invoices
       where status = 'open'
         and shadow = false

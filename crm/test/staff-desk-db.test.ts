@@ -86,6 +86,26 @@ beforeEach(async () => {
 });
 after(async () => { await pool.end(); });
 
+test('the lead report counts an evening lead on its own day', async () => {
+  await pool.query(`insert into leads (location_id, guardian_name, child_name, created_at) values ('deforest', 'Pat Sample', 'Late Sample', '2026-12-31T19:30:00-06')`);
+  const leads = async (from: string, to: string) =>
+    (await api('GET', `/v1/reports/funnel?locationId=deforest&from=${from}&to=${to}`, undefined, login('owner', []))).json.leads;
+  assert.deepEqual([await leads('2026-12-01', '2026-12-31'), await leads('2027-01-01', '2027-01-31')], [1, 0]);
+});
+
+test('an evening lead is listed, and an evening invoice ages, by the school day', async () => {
+  // 7:30 in the evening here is already the next day in UTC.
+  await pool.query(`insert into leads (location_id, guardian_name, child_name, trial_on, created_at) values
+    ('deforest', 'Pat Sample', 'Evening Sample', null, '2026-11-30T19:30:00-06'), ('deforest', 'Pat Sample', 'Morning Sample', '2026-12-01', '2026-11-29T09:00:00-06')`);
+  const { rows } = (await api('GET', '/v1/members/pipeline?status=leads&locationId=deforest', undefined, login('owner', []))).json;
+  assert.deepEqual(rows.map((row: any) => row.name).filter((name: string) => /Morning|Evening/.test(name)), ['Morning Sample', 'Evening Sample']);
+  await pool.query(`insert into invoices (location_id, family_id, status, total_cents, created_at) values ('waunakee', $1, 'open', 5000, '2026-11-30T19:30:00-06')`, [FAMILY]);
+  const aging = (await api('GET', '/v1/reports/ar-aging?locationId=waunakee&asOf=2026-12-31', undefined, login('owner', []))).json;
+  await pool.query(`delete from invoices where family_id = $1`, [FAMILY]);
+  // 31 days old. By the UTC date it is 30.
+  assert.deepEqual(aging.report.buckets.filter((row: any) => row.count).map((row: any) => row.bucket), ['31-60'], JSON.stringify(aging));
+});
+
 test('a check-in is saved once, counts today, and becomes the last class', async () => {
   const first = await checkIn(ANA);
   assert.equal(first.status, 201);

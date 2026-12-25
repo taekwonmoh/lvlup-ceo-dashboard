@@ -14,6 +14,8 @@ import { billingPreflight } from '../src/billing-preflight.ts';
 import { chicagoToday } from '../src/dates.ts';
 import { addDays } from '../src/billing.ts';
 import type { Actor } from '../src/auth.ts';
+import { storeVaultedProfile } from '../src/payment-link.ts';
+import { withTx } from '../src/query.ts';
 import { ENV, makeWorld, type Kid } from './billing-world.ts';
 
 let w: Awaited<ReturnType<typeof makeWorld>>;
@@ -51,6 +53,20 @@ test('choosing a shared card settles several default marks in the pre-flight che
   const shared = await shareWith(owner.profile, kid);
   await w.pool.query('update payment_profile_links set is_default = true where profile_id = $1 and family_id = $2', [shared, kid.family]);
   assert.equal(await flagged(), false);
+});
+
+test('two cards saved at the same moment leave one default', async () => {
+  const kid = await w.kid({ card: false });
+  const save = (profile: string, wait = 0) => withTx(w.pool as any, async tx => {
+    await storeVaultedProfile(tx, {
+      merchantLocationId: 'waunakee', familyId: kid.family, customerProfileId: '91990003', paymentProfileId: profile,
+      methodType: 'card', brand: 'Visa', last4: profile.slice(-4), expMonth: 12, expYear: 2099, isDefault: true, environment: 'live',
+    });
+    await new Promise(resolve => setTimeout(resolve, wait));
+  });
+  await Promise.all([save('81990003', 200), save('81990004', 200)]);
+  const cards = await w.rows('select payment_profile_id, is_default from payment_profiles where family_id = $1', [kid.family]);
+  assert.deepEqual([cards.length, cards.filter(card => card.is_default).length], [2, 1]);
 });
 
 test('a family that changes its card between two children is not charged on the old one, and the next run uses the new one', async () => {

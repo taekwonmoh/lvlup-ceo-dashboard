@@ -125,6 +125,37 @@ test('a refund whose answer was lost is settled by the check', async () => {
   assert.deepEqual((await back(sale.ref)).map(entry => entry.cents), [-610]);
 });
 
+test('the check and a person settling the same lost refund at once: both finish, and it is saved once', async () => {
+  await allowRefunds();
+  const sale = await paidByCard();
+  gateway.answer = 'drop';
+  assert.equal((await call(owner, 'POST', `/v1/billing/payments/${sale.ref}/refund`, { amountCents: 610, reason: 'x', confirm: true, idempotencyKey: 'lost-refund-000002' })).status, 502);
+  const invoice = (await pool.query(`select invoice_number from billing_gateway_claims`)).rows[0].invoice_number;
+  await pool.query(`update billing_gateway_claims set updated_at = now() - interval '10 minutes'`);
+  batch('login-waunakee', 'b1');
+  settled('500007', { status: 'refundSettledSuccessfully', refTransId: sale.transactionId, amount: '6.10', invoice });
+  /** Holds one side just after the query that matches, for a moment, so the two overlap. */
+  const slow = (match: RegExp) => {
+    let arrived!: () => void; let used = false;
+    const reached = new Promise<void>(resolve => { arrived = resolve; });
+    const wrap = (db: any) => async (text: any, params?: any) => {
+      const answer = await db.query(text, params);
+      if (!used && match.test(String(text))) { used = true; arrived(); await new Promise(resolve => setTimeout(resolve, 400)); }
+      return answer;
+    };
+    return { reached, pool: { query: wrap(pool), connect: async () => { const client = await pool.connect(); return { query: wrap(client), release: () => client.release() }; } } };
+  };
+  // The person has the refund open. The check starts and takes the payment's turn, if it is free.
+  const person = slow(/for update$/);
+  const settling = call(owner, 'POST', '/v1/billing/charges-to-check/' + encodeURIComponent('refund:lost-refund-000002'), { outcome: 'charged', transactionId: '500007' }, { pool: person.pool });
+  const answered = settling.then(res => res.status, err => err.code);
+  await person.reached;
+  const job = await checkReturnsForSchools(pool as any, ENV as any, { now: NOW });
+  assert.equal(await answered, 200);
+  assert.deepEqual(job.schools.map(school => school.problem).filter(Boolean), []);
+  assert.deepEqual((await back(sale.ref)).map(entry => entry.cents), [-610]);
+});
+
 test('a return on a GymDesk payment, or on one nobody knows, is only a note', async () => {
   await pool.query(
     `insert into imported_payments (location_id, gymdesk_member_id, member_id, gymdesk_ref, paid_on, amount_cents, status, kind, gateway_txn_ref)

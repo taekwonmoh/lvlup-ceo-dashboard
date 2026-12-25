@@ -138,6 +138,17 @@ test('recording the same member payment twice warns; a different check number do
   assert.equal((await send({ method: 'cash' })).status, 409);
 });
 
+test('the same payment recorded twice at the same moment is saved once', async () => {
+  for (let i = 0; i < 5; i += 1) {
+    await pool.query('delete from manual_payments');
+    const both = await Promise.all([send({ method: 'cash' }), send({ method: 'cash' })]);
+    assert.deepEqual(both.map(res => res.status).sort(), [201, 409]);
+    assert.equal((await pool.query('select 1 from manual_payments')).rowCount, 1);
+  }
+  // Staff who say it is a second payment still record it.
+  assert.equal((await send({ method: 'cash', confirmDuplicate: true })).status, 201);
+});
+
 test('walk-ins paying the same cash price on one day are normal; the same note is not', async () => {
   const dropIn = { memberId: '', locationId: 'verona', method: 'cash', lineItems: [{ category: 'gn_events', amountCents: 2000 }] };
   assert.equal((await send(dropIn)).status, 201);

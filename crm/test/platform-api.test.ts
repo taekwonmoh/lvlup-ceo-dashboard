@@ -101,6 +101,10 @@ test('import, shadow billing, journey, booking, geofence, party, and trial conve
   const journey = await api('GET', '/v1/members/' + casey.id + '/journey', admin);
   assert.equal(journey.json.next.name, 'Baeoh the Tiger');
   assert.equal(journey.json.current.name, 'Orange');
+  // Made at 7:30 in the evening, which is already January in UTC.
+  await pool.query(`insert into certificate_jobs (member_id, rank_id, created_at) select $1, id, '2026-12-31T19:30:00-06' from ranks limit 1`, [casey.id]);
+  const book = await api('GET', '/v1/me/members/' + casey.id + '/journey', admin);
+  assert.equal(book.json.milestones.find((m: { type: string }) => m.type === 'certificate').date, '2026-12-31');
   const pathways = await api('GET', '/v1/pathways', admin);
   const owner = pathways.json.pathways.find((p: { code: string }) => p.code === 'school_owner');
   assert.equal(owner.needs_signoff, true);
@@ -234,8 +238,10 @@ test('import, shadow billing, journey, booking, geofence, party, and trial conve
   const lead = token('staff', { platformRole: 'school_lead', locationIds: ['waunakee'] });
   const converted = await api('POST', '/v1/leads/' + trial.json.leadId + '/convert', lead);
   assert.equal(converted.status, 200, JSON.stringify(converted.json));
+  await pool.query(`update leads set created_at = '2026-12-31T19:30:00-06' where id = $1`, [trial.json.leadId]);
   const timeline = await api('GET', '/v1/families/' + converted.json.familyId + '/timeline', admin);
   assert.ok(timeline.json.events.length >= 1);
+  assert.deepEqual(timeline.json.events.filter((row: { kind: string }) => row.kind === 'lead').map((row: { on: string }) => row.on.slice(0, 10)), ['2026-12-31']);
   const statement = await api('GET', '/v1/families/' + converted.json.familyId + '/statements?year=2026', admin);
   assert.equal(statement.json.delivery, 'not_sent');
 

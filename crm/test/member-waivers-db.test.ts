@@ -9,6 +9,7 @@ import pg from 'pg';
 import { signToken } from '../src/auth.ts';
 import { migrate } from '../src/migrate.ts';
 import { handleWorkerRequest, type CrmWorkerEnv } from '../worker/src/app.ts';
+import { loadMembershipSignatures } from '../src/waiver-signatures.ts';
 import { bootstrapDatabase } from './bootstrap.ts';
 
 const NAME = 'crm_member_waivers';
@@ -167,6 +168,14 @@ test('waivers from GymDesk, paper and the trial form are all seen, as older sign
   }
   await pool.query(`insert into waivers (family_id, member_id, location_id, waiver_version, signed_on) values ($2, $1, 'waunakee', 'trial class', '2024-02-03')`, [KID, FAMILY]);
   assert.equal(await status(KID), 'missing', 'a trial waiver is not a membership waiver');
+});
+
+test('a waiver signed in the evening shows the school day, not the next one', async () => {
+  assert.equal((await sign(KID)).status, 201);
+  const both = `template_code, version_id, version_number, participant_id, participant_name, minor, guardian_name, relationship, consent_text, consent_accepted, document_hash, signer_group_id, subject_kind, subject_id`;
+  await pool.query(`insert into waiver_signatures (id, signed_at, method, signature_data, ${both}) select id || '-evening', '2026-11-30T19:30:00-06', 'typed', 'Pat Parent', ${both} from waiver_signed_records where subject_id = $1`, [KID]);
+  const seen = await loadMembershipSignatures(pool as never, [], KID);
+  assert.deepEqual(seen.filter(row => !row.recordId).map(row => row.signedOn), ['2026-11-30']);
 });
 
 test('a Go Ninja student is checked for the Go Ninja waiver, with no brand on the profile', async () => {

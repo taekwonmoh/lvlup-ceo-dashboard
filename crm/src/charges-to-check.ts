@@ -24,7 +24,7 @@ import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { settleEventOrder } from './event-orders.ts';
 import { claimKeyOk } from './gateway-claim.ts';
-import { finishRefund, UNCLEAR_REFUND, type RefundClaim } from './money-back.ts';
+import { finishRefund, lockPayment, UNCLEAR_REFUND, type RefundClaim } from './money-back.ts';
 import type { Queryable } from './payment-link.ts';
 import { CLAIM_COLUMNS, DAILY_BILL_SELECT, paymentFromClaim, paymentFromDailyBill, recordGatewayPayment } from './payments-ledger.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
@@ -230,6 +230,9 @@ async function settleTuition(db: Sql, actor: Actor, scheduleId: string, billDate
 
 async function settleClaim(db: Sql, actor: Actor, key: string, body: Record<string, unknown>): Promise<Settled> {
   if (!claimKeyOk(key)) throw notListed();
+  // The payment's turn first, then the claim, as everything else that saves a refund does.
+  const refundOf = (await db.query(`select detail->>'refundOf' as ref from billing_gateway_claims where idempotency_key = $1`, [key])).rows[0]?.ref;
+  if (refundOf) await lockPayment(db, String(refundOf));
   const row = (await db.query(
     `select ${CLAIM_COLUMNS}, c.kind, c.status, c.ref_trans_id from billing_gateway_claims c
       where c.idempotency_key = $1 and ((${UNCLEAR}) or (${OLD_APPROVED}) or (${UNCLEAR_BACK})) for update`, [key])).rows[0];

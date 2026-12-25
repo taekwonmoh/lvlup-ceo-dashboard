@@ -315,11 +315,13 @@ test('storeVaultedProfile writes the confirmed sandbox row with the right confli
   });
   assert.deepEqual(saved, { id: 'saved', shared: false });
   // The family's earlier default is cleared first, its own and any shared one, so only one is ever the default.
-  assert.match(calls[0].sql, /set is_default = false where family_id = \$1 and location_id = \$2/);
-  assert.match(calls[1].sql, /update payment_profile_links set is_default = false/);
-  const insert = calls[2];
-  assert.match(calls[3].sql, /delete from payment_method_removals/);
-  assert.equal(calls.length, 4);
+  // The family is locked before that, so two cards saved at the same moment cannot both end up the default.
+  assert.match(calls[0].sql, /select 1 from families where id = \$1 for no key update/);
+  assert.match(calls[1].sql, /set is_default = false where family_id = \$1 and location_id = \$2/);
+  assert.match(calls[2].sql, /update payment_profile_links set is_default = false/);
+  const insert = calls[3];
+  assert.match(calls[4].sql, /delete from payment_method_removals/);
+  assert.equal(calls.length, 5);
   assert.match(insert.sql, /insert into payment_profiles/i);
   assert.match(insert.sql, /on conflict \(location_id, customer_profile_id, payment_profile_id\)/i);
   assert.match(insert.sql, /'confirmed'/);

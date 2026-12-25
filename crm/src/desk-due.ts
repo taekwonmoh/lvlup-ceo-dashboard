@@ -10,6 +10,7 @@ import { billToTake } from './billing-price.ts';
 import { asDay } from './dates.ts';
 import { CrmError } from './errors.ts';
 import type { Queryable } from './payment-link.ts';
+import { addPaymentTask } from './payment-tasks.ts';
 import { TUITION_KINDS } from './payments-ledger.ts';
 import type { PosCategoryId } from './pos-charge.ts';
 import { assertUuid } from './query.ts';
@@ -129,6 +130,22 @@ export async function assertNotPaid(db: Queryable, due: DeskDue, nothing: string
 export async function lockDue(client: Queryable, due: DeskDue, nothing: string, saleKey: string): Promise<void> {
   await client.query(`select pg_advisory_xact_lock(hashtext($1))`, [`due:${due.key}`]);
   await assertNotPaid(client, due, nothing, saleKey);
+}
+
+/** The spot was canceled while the card was being charged. The money is taken, so somebody is told. Never throws. */
+export async function tellIfSpotCanceled(db: Queryable, due: DeskDue | null, paid: { locationId: string; memberId: string | null; paymentRef: string | null; invoiceNumber: string; totalCents: number; what: string }): Promise<void> {
+  if (!due?.refId) return;
+  try {
+    const spot = (await db.query('select status from event_registrations where id = $1', [due.refId])).rows[0];
+    if (spot?.status !== 'cancelled') return;
+    await addPaymentTask(db, {
+      key: `event-paid-cancelled:${due.refId}:${paid.invoiceNumber}`, locationId: paid.locationId, memberId: paid.memberId, paymentRef: paid.paymentRef, invoiceNumber: paid.invoiceNumber,
+      title: 'Paid for an event spot that was canceled',
+      body: `$${(paid.totalCents / 100).toFixed(2)} was taken for ${paid.what} as the spot was being canceled. Nothing was refunded.`,
+    });
+  } catch (err) {
+    console.error(JSON.stringify({ event: 'canceled_spot_task_failed', invoice: paid.invoiceNumber, message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
+  }
 }
 
 export type DeskPayment = {

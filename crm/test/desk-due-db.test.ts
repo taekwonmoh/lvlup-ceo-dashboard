@@ -185,6 +185,22 @@ test('an event spot taken at the desk shows as paid on the roster, for a member 
   assert.match((await pool.query('select body from billing_staff_tasks')).rows[0].body, /\$35\.00 was paid with Visa ending 1111\. Nothing was refunded/);
 });
 
+test('a spot canceled while its payment is being taken: staff are told the money was not refunded', async () => {
+  const event = await clinic();
+  const mine = await sign(event);
+  const cancel = () => ask(desk, `/v1/events/${event}/registrations/${mine}/cancel`, {});
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (url: any, init: any) => {
+    const answer = await real(url, init);
+    if (String(init?.body).includes('createTransactionRequest')) assert.equal((await cancel()).body.paid, false);
+    return answer;
+  }) as typeof fetch;
+  try { assert.equal((await charge(spot(mine))).body.charged, true); } finally { globalThis.fetch = real; }
+  const told = (await pool.query('select title, body, payment_ref, member_id from billing_staff_tasks')).rows;
+  assert.deepEqual(told.map(row => [row.title, row.payment_ref, row.member_id]), [['Paid for an event spot that was canceled', (await saved())[0].payment_ref, MEMBER]]);
+  assert.match(told[0].body, /\$35\.00 .*Nothing was refunded/);
+});
+
 test('a spot paid and refunded is unpaid again, and a login without billing is told only that it is not unpaid', async () => {
   const event = await clinic();
   const mine = await sign(event);

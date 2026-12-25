@@ -28,7 +28,7 @@ import { chargeStoredProfile, type CollectEnv } from './billing-collect.ts';
 import { DEFAULT_PROCESSING_FEE, priceCharge } from './billing-rules.ts';
 import { assertSchoolNotPaused } from './charge-ledger.ts';
 import { chicagoToday } from './dates.ts';
-import { resolveDue } from './desk-due.ts';
+import { resolveDue, tellIfSpotCanceled } from './desk-due.ts';
 import { loadMerchantFee, resolveSavedMethod } from './pos-method.ts';
 import type { Queryable } from './payment-link.ts';
 import { recordGatewayPayment, spreadTaxAndFee, type GatewayPayment } from './payments-ledger.ts';
@@ -341,7 +341,10 @@ export async function handlePosCharge(input: {
   const source = draft.lines.some(line => line.kind === 'event') ? 'event' as const : 'pos' as const;
   let receiptEmail: ReceiptStatus | null = null;
   if (result.charged) {
-    await recordGatewayPayment(input.db, { ...payment, transactionId: result.transactionId });
+    const row = await recordGatewayPayment(input.db, { ...payment, transactionId: result.transactionId });
+    await tellIfSpotCanceled(input.db, due, {
+      locationId: draft.locationId, memberId: draft.memberId, paymentRef: row.paymentRef ?? null, invoiceNumber, totalCents, what: draft.lines[0].description || 'an event',
+    });
     receiptEmail = await emailSaleReceipt(input.db, input.followUp, {
       source,
       locationId: draft.locationId,

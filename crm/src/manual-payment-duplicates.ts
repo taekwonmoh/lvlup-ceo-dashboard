@@ -13,7 +13,7 @@ import { LOCATION_IDS } from './automations.ts';
 import { STORED_METHOD_LABELS } from './import-job.ts';
 import { orderItemsSql, orderListedSql, shopRowCountsSql } from './gymdesk-orders.ts';
 import { importedPriceSql } from './payments-ledger.ts';
-import type { SqlPool } from './query.ts';
+import type { Sql } from './query.ts';
 
 /** GymDesk may date a check when it was written, received, or deposited. */
 export const IMPORT_WINDOW_DAYS = 7;
@@ -46,7 +46,7 @@ export type DuplicateQuery = {
   note: string;
 };
 
-async function rowsOrNone(pool: SqlPool, sql: string, params: unknown[]): Promise<Record<string, unknown>[]> {
+async function rowsOrNone(pool: Sql, sql: string, params: unknown[]): Promise<Record<string, unknown>[]> {
   try {
     return (await pool.query(sql, params)).rows;
   } catch (err) {
@@ -74,7 +74,7 @@ function whoClause(alias: string): string {
 
 const NAME = `coalesce(nullif(btrim(concat_ws(' ', m.first_name, m.last_name)), ''), '')`;
 
-export async function findPossibleDuplicates(pool: SqlPool, actor: Actor, q: DuplicateQuery): Promise<PossibleDuplicate[]> {
+export async function findPossibleDuplicates(pool: Sql, actor: Actor, q: DuplicateQuery): Promise<PossibleDuplicate[]> {
   const visible = LOCATION_IDS.filter(id => canSeeLocation(actor, id));
   const who = [q.memberId, q.familyId, q.locationId, visible];
   // GymDesk may hold one row per line or one row for the whole payment.

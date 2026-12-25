@@ -90,7 +90,7 @@ async function upsertSeed(db: Sql, member: MemberRow, seed: MilestoneSeed) {
 
 export async function syncJourney(db: Sql, member: MemberRow) {
   const started = await db.query(
-    `select coalesce(min(ms.started_on), m.created_at::date)::text as occurred_on,
+    `select coalesce(min(ms.started_on), (m.created_at at time zone 'America/Chicago')::date)::text as occurred_on,
             m.location_id, l.name as school
      from members m
      join locations l on l.id = m.location_id
@@ -194,7 +194,7 @@ export async function syncJourney(db: Sql, member: MemberRow) {
   }
 
   const certificates = await db.query(
-    `select c.id::text as id, c.created_at::date::text as occurred_on, c.rank_id::text as rank_id, rk.name
+    `select c.id::text as id, (c.created_at at time zone 'America/Chicago')::date::text as occurred_on, c.rank_id::text as rank_id, rk.name
      from certificate_jobs c
      join ranks rk on rk.id = c.rank_id
      where c.member_id = $1`,
