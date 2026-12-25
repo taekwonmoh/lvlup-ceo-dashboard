@@ -580,7 +580,9 @@ async function finishItem(
             reason = $5,
             notification_status = coalesce($6, notification_status),
             updated_at = now()
-      where schedule_id = $1 and bill_date = $2::date`,
+      where schedule_id = $1 and bill_date = $2::date
+        -- A notice from Authorize.net can confirm the charge while this run still waits.
+        and (status <> 'charged' or $3 = 'charged')`,
     [
       scheduleId, billDate, patch.status,
       patch.gatewayTransactionId ?? null,

@@ -40,7 +40,7 @@ export type SchoolReturns = {
 
 const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 
-type Back = { id: string; kind: 'return' | 'chargeback' | 'reversal'; originalId: string | null; amountCents: number | null; reason: string };
+type Back = { id: string; kind: 'return' | 'chargeback' | 'reversal'; originalId: string | null; amountCents: number | null; reason: string; /** The day the money went back. */ on: string };
 
 /** The payment, when only GymDesk has it. */
 async function gymdeskPayment(db: Queryable, transactionId: string) {
@@ -50,7 +50,7 @@ async function gymdeskPayment(db: Queryable, transactionId: string) {
 }
 
 /** Save one return or dispute and its note together. False when an earlier check did. */
-async function saveReturn(pool: SqlPool, account: string, back: Back, on: string): Promise<boolean> {
+async function saveReturn(pool: SqlPool, account: string, back: Back): Promise<boolean> {
   // A return can be listed twice, as its own transaction and on the payment. Both are one return.
   const id = back.kind === 'return' ? back.originalId || back.id : back.id;
   return withTx(pool, async client => {
@@ -60,7 +60,7 @@ async function saveReturn(pool: SqlPool, account: string, back: Back, on: string
     let saved = 0;
     if (paid && back.kind !== 'reversal') {
       saved = await saveOutsideMoneyBack(client, paid, {
-        claimKey: `${back.kind}:${id}`, type: back.kind, transactionId: back.id, on, amountCents: back.amountCents,
+        claimKey: `${back.kind}:${id}`, type: back.kind, transactionId: back.id, on: back.on, amountCents: back.amountCents,
         reason: back.kind === 'chargeback' ? `Card dispute. ${back.reason}`.trim() : `Returned by the bank. ${back.reason}`.trim(),
       });
     }
@@ -84,15 +84,22 @@ async function saveReturn(pool: SqlPool, account: string, back: Back, on: string
   });
 }
 
-/** A settled refund the ledger does not have: ours with a lost answer, or one made in Authorize.net. */
+/**
+ * A settled refund the ledger does not have: ours with a lost answer, ours that was approved
+ * but not saved, or one made in Authorize.net.
+ */
 async function saveRefund(pool: SqlPool, details: TransactionDetails, on: string): Promise<boolean> {
   return withTx(pool, async client => {
-    const waiting = details.invoiceNumber
-      ? (await client.query(
-        `select c.idempotency_key, c.kind, c.invoice_number, c.detail from billing_gateway_claims c
-          where ${UNCLEAR_REFUND} and c.kind = 'refund' and c.invoice_number = $1 and c.amount_cents = $2`, [details.invoiceNumber, details.amountCents])).rows
-      : [];
-    if (waiting.length === 1) return finishRefund(client, waiting[0] as unknown as RefundClaim, { transactionId: details.transactionId, on });
+    const ours = (await client.query(
+      `select c.idempotency_key, c.kind, c.invoice_number, c.detail,
+              case when c.gateway_trans_id = $1 then to_char(c.updated_at at time zone 'America/Chicago', 'YYYY-MM-DD') end as approved_on
+         from billing_gateway_claims c
+        where c.kind = 'refund' and c.detail ? 'refundOf'
+          and (c.gateway_trans_id = $1 or (${UNCLEAR_REFUND} and c.invoice_number = $2 and c.amount_cents = $3))`,
+      [details.transactionId, details.invoiceNumber, details.amountCents])).rows;
+    if (ours.length === 1) {
+      return finishRefund(client, ours[0] as unknown as RefundClaim, { transactionId: details.transactionId, on: String(ours[0].approved_on || on) });
+    }
     const paid = details.refTransId ? await loadPaidPayment(client, { transactionId: details.refTransId }) : null;
     if (!paid) return false;
     const saved = await saveOutsideMoneyBack(client, paid, {
@@ -108,24 +115,32 @@ async function checkAccount(pool: SqlPool, env: ReportEnv, account: string, now:
   const start = last ? new Date(last as string).getTime() - OVERLAP_DAYS * DAY_MS : now.getTime() - FIRST_DAYS * DAY_MS;
   const from = new Date(Math.max(start, now.getTime() - MOST_DAYS * DAY_MS));
   const read = (transactionId: string) => fetchTransactionDetails(env, { merchantLocationId: account, transactionId }, deps);
+  const today = chicagoToday(now);
   let returned = 0;
   let refunds = 0;
   for (const batch of await fetchSettledBatches(env, { merchantLocationId: account, from, to: now }, deps)) {
-    const on = chicagoToday(batch.settledAt ? new Date(batch.settledAt) : now);
+    const settledOn = chicagoToday(batch.settledAt ? new Date(batch.settledAt) : now);
     for (const txn of await fetchBatchTransactions(env, { merchantLocationId: account, batchId: batch.batchId }, deps)) {
       if (txn.status === 'refundSettledSuccessfully') {
         const known = await pool.query(`select 1 from manual_payments where gateway_trans_id = $1 and entry_type <> 'payment' limit 1`, [txn.transactionId]);
-        if (!known.rowCount && await saveRefund(pool, await read(txn.transactionId), on)) refunds += 1;
+        if (!known.rowCount && await saveRefund(pool, await read(txn.transactionId), settledOn)) refunds += 1;
         continue;
       }
       const kind = txn.status === 'returnedItem' ? 'return' : txn.status === 'chargeback' ? 'chargeback' : txn.status === 'chargebackReversal' ? 'reversal' : null;
       if (!kind && !txn.hasReturnedItems) continue;
       const details = await read(txn.transactionId);
+      const item = details.returnedItems[0];
       const found: Back[] = kind
         // Some returns are listed as the payment itself, with no other transaction named.
-        ? [{ id: txn.transactionId, kind, originalId: details.refTransId || txn.transactionId, amountCents: details.amountCents, reason: details.returnedItems[0]?.reason || '' }]
-        : details.returnedItems.map(item => ({ id: item.id, kind: 'return' as const, originalId: txn.transactionId, amountCents: details.amountCents, reason: item.reason }));
-      for (const back of found) if (await saveReturn(pool, account, back, on)) returned += 1;
+        ? [{
+          id: txn.transactionId, kind, originalId: details.refTransId || txn.transactionId, amountCents: details.amountCents, reason: item?.reason || '',
+          // Then the batch is the payment's own, and says only when the family paid.
+          on: item?.on || (details.refTransId ? settledOn : today),
+        }]
+        : details.returnedItems.map(item => ({
+          id: item.id, kind: 'return' as const, originalId: txn.transactionId, amountCents: details.amountCents, reason: item.reason, on: item.on || today,
+        }));
+      for (const back of found) if (await saveReturn(pool, account, back)) returned += 1;
     }
   }
   return { returned, refunds };

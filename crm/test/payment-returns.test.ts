@@ -1,6 +1,7 @@
 /** The daily check for returned bank payments, card disputes, and refunds made outside the CRM. */
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { sweepUnrecordedRefunds } from '../src/money-back.ts';
 import { checkReturnsForSchools } from '../src/payment-returns.ts';
 import { allowRefunds, call, clearMoney, closeDesk, ENV, gateway, MEMBER, openDesk, owner, paidByCard, pool, type FakeTransaction } from './money-desk.ts';
 
@@ -29,9 +30,9 @@ test('nothing is read while the switch is off', async () => {
 test('a returned bank payment is saved as its own negative entry with a staff note, once', async () => {
   const sale = await paidByCard({ method: 'bank', methodLabel: 'Bank ending 6789', brand: null, last4: null });
   batch('login-waunakee', 'b1');
-  settled('500001', { status: 'returnedItem', refTransId: sale.transactionId, returnedItems: [{ id: '500001', code: 'R01', description: 'Insufficient funds.' }] });
+  settled('500001', { status: 'returnedItem', refTransId: sale.transactionId, returnedItems: [{ id: '500001', code: 'R01', description: 'Insufficient funds.', dateUTC: '2027-01-19T04:00:00Z' }] });
   // The payment is in the batch too, and it lists the same return under another number.
-  Object.assign(gateway.transactions.get(sale.transactionId)!, { batchId: 'b1', hasReturnedItems: true, returnedItems: { returnedItem: { id: '777', code: 'R01', description: 'Insufficient funds.' } } });
+  Object.assign(gateway.transactions.get(sale.transactionId)!, { batchId: 'b1', hasReturnedItems: true, returnedItems: { returnedItem: { id: '777', code: 'R01', description: 'Insufficient funds.', dateUTC: '2027-01-19T04:00:00Z' } } });
   const first = await check();
   assert.deepEqual(first.schools.find(school => school.merchantLocationId === 'waunakee'), { merchantLocationId: 'waunakee', returned: 1, refunds: 0, problem: null });
   assert.deepEqual(await back(sale.ref), [{ entry_type: 'return', cents: -2110, note: 'Returned by the bank. Insufficient funds.', day: '2027-01-18' }]);
@@ -46,6 +47,24 @@ test('a returned bank payment is saved as its own negative entry with a staff no
   // It cannot also be refunded.
   await allowRefunds();
   assert.equal((await call(owner, 'POST', `/v1/billing/payments/${sale.ref}/refund`, { amountCents: 1, reason: 'x', confirm: true, idempotencyKey: 'after-return-000001' })).status, 409);
+});
+
+test('a return is dated when the bank took the money back, not when the payment settled', async () => {
+  const days: string[] = [];
+  for (const [index, item] of [
+    // 2:00 in the morning UTC on the 4th is still the 3rd in Chicago.
+    { dateUTC: '2027-02-04T02:00:00Z', dateLocal: '2027-02-03T20:00:00' }, { dateUTC: '2027-02-04T02:00:00' }, { dateLocal: '2027-02-02T09:00:00' }, {},
+  ].entries()) {
+    const sale = await paidByCard({ method: 'bank', methodLabel: 'Bank ending 6789', brand: null, last4: null });
+    Object.assign(gateway.transactions.get(sale.transactionId)!, { batchId: 'jan', hasReturnedItems: true, returnedItems: [{ id: `70000${index}`, code: 'R01', ...item }] });
+    days.push(sale.ref);
+  }
+  // Listed as the payment itself: the batch is still the payment's own.
+  const itself = await paidByCard({ method: 'bank', methodLabel: 'Bank ending 6789', brand: null, last4: null });
+  Object.assign(gateway.transactions.get(itself.transactionId)!, { batchId: 'jan', status: 'returnedItem' });
+  batch('login-waunakee', 'jan', '2027-01-31T20:00:00Z');
+  await check(new Date('2027-02-05T12:00:00Z'));
+  assert.deepEqual(await Promise.all([...days, itself.ref].map(async ref => (await back(ref))[0].day)), ['2027-02-03', '2027-02-03', '2027-02-02', '2027-02-05', '2027-02-05']);
 });
 
 test('a card dispute takes only what was still counted as paid', async () => {
@@ -75,6 +94,21 @@ test('a refund made in Authorize.net is added, and our own is not added twice', 
   assert.equal((await check()).schools.find(school => school.merchantLocationId === 'waunakee')!.refunds, 1);
   await check();
   assert.deepEqual((await back(sale.ref)).map(row => row.cents), [-610, -500]);
+});
+
+test('our own approved refund that is missing from the ledger is saved once, as ours', async () => {
+  await allowRefunds();
+  const sale = await paidByCard();
+  const ours = await call(owner, 'POST', `/v1/billing/payments/${sale.ref}/refund`, { amountCents: 500, reason: 'x', confirm: true, idempotencyKey: 'missing-refund-0001' });
+  await pool.query(`delete from manual_payments where refund_of = $1`, [sale.ref]);
+  await pool.query(`update billing_gateway_claims set updated_at = '2027-01-18T18:00:00Z'`);
+  batch('login-waunakee', 'b1');
+  Object.assign(gateway.transactions.get(ours.body.transactionId)!, { status: 'refundSettledSuccessfully', batchId: 'b1' });
+  await check();
+  await pool.query(`update billing_gateway_claims set updated_at = now() - interval '1 day'`);
+  assert.deepEqual(await sweepUnrecordedRefunds(pool as any), { found: 0, recorded: 0 });
+  const rows = (await pool.query(`select claim_key, total_cents, to_char(paid_on, 'YYYY-MM-DD') as day from manual_payments where refund_of = $1`, [sale.ref])).rows;
+  assert.deepEqual(rows, [{ claim_key: 'refund:missing-refund-0001', total_cents: -500, day: '2027-01-18' }]);
 });
 
 test('a refund whose answer was lost is settled by the check', async () => {

@@ -176,7 +176,31 @@ function audit(db: Queryable, actor: Actor, action: string, locationId: string, 
 
 type Settled = { settled: true; charged: boolean; recorded: boolean };
 
-/** A tuition charge of the daily run. */
+/**
+ * A tuition charge of the daily run went through: save it, mark the bill charged, and move
+ * the next bill date. `bill` is a DAILY_BILL_SELECT row the caller has locked.
+ */
+export async function saveTuitionCharged(db: Sql, bill: Record<string, any>, transactionId: string | null, recordedBy: string): Promise<void> {
+  const billDate = String(bill.bill_date);
+  if (!(await recordGatewayPayment(db, { ...paymentFromDailyBill(bill), transactionId, recordedBy })).recorded) {
+    throw refuse(500, 'not_recorded', 'The payment could not be saved. Try again.');
+  }
+  await db.query(
+    `update recurring_billing_items set status = 'charged', gateway_transaction_id = $2, reason = null, updated_at = now() where id = $1`, [bill.id, transactionId]);
+  const plan = (await db.query(
+    `select s.billing_cadence, ms.anchor_day, to_char(s.gymdesk_next_bill_on, 'YYYY-MM-DD') as gymdesk_on,
+            to_char(coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on), 'YYYY-MM-DD') as due_on
+       from imported_billing_schedules s left join memberships ms on ms.id = s.membership_id where s.id = $1`, [bill.schedule_id])).rows[0];
+  const cadence = cadenceOf(plan?.billing_cadence as string | null);
+  // The run moves the next bill date when a charge is approved. This one was, so it moves now.
+  if (cadence && plan.due_on === billDate) {
+    const day = Number(plan.anchor_day);
+    const anchor = day >= 1 && day <= 31 ? day : Number(String(plan.gymdesk_on || billDate).slice(8, 10));
+    await db.query(`update imported_billing_schedules set crm_next_bill_on = $2::date where id = $1`, [bill.schedule_id, advanceBillDate(billDate, cadence, anchor)]);
+  }
+}
+
+/** Staff looked up a tuition charge of the daily run. */
 async function settleTuition(db: Sql, actor: Actor, scheduleId: string, billDate: string, body: Record<string, unknown>): Promise<Settled> {
   const bill = (await db.query(
     `${DAILY_BILL_SELECT} where i.schedule_id = $1::uuid and i.bill_date = $2::date and ${UNCLEAR_TUITION} for update of i`, [scheduleId, billDate])).rows[0];
@@ -191,22 +215,7 @@ async function settleTuition(db: Sql, actor: Actor, scheduleId: string, billDate
     return { settled: true, charged: false, recorded: false };
   }
   const transactionId = await foundTransaction(db, body);
-  if (!(await recordGatewayPayment(db, { ...paymentFromDailyBill(bill), transactionId, recordedBy: actor.email })).recorded) {
-    throw refuse(500, 'not_recorded', 'The payment could not be saved. Try again.');
-  }
-  await db.query(
-    `update recurring_billing_items set status = 'charged', gateway_transaction_id = $2, reason = null, updated_at = now() where id = $1`, [bill.id, transactionId]);
-  const plan = (await db.query(
-    `select s.billing_cadence, ms.anchor_day, to_char(s.gymdesk_next_bill_on, 'YYYY-MM-DD') as gymdesk_on,
-            to_char(coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on), 'YYYY-MM-DD') as due_on
-       from imported_billing_schedules s left join memberships ms on ms.id = s.membership_id where s.id = $1`, [scheduleId])).rows[0];
-  const cadence = cadenceOf(plan?.billing_cadence as string | null);
-  // The run moves the next bill date when a charge is approved. This one was, so it moves now.
-  if (cadence && plan.due_on === billDate) {
-    const day = Number(plan.anchor_day);
-    const anchor = day >= 1 && day <= 31 ? day : Number(String(plan.gymdesk_on || billDate).slice(8, 10));
-    await db.query(`update imported_billing_schedules set crm_next_bill_on = $2::date where id = $1`, [scheduleId, advanceBillDate(billDate, cadence, anchor)]);
-  }
+  await saveTuitionCharged(db, bill, transactionId, String(actor.email || ''));
   await audit(db, actor, 'charge_checked_charged', String(bill.location_id), { ...detail, transactionId });
   return { settled: true, charged: true, recorded: true };
 }

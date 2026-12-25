@@ -6,6 +6,7 @@ import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { classifyEvent, handleAuthnetWebhook, parseWebhookEvent, verifyWebhookSignature } from '../src/authnet-webhook.ts';
+import { recurringInvoiceNumber } from '../src/daily-recurring-billing.ts';
 import { allowRefunds, call, clearMoney, closeDesk, dailyBill, desk, gateway, MEMBER, openDesk, owner, paidByCard, pool, TODAY } from './money-desk.ts';
 
 before(() => openDesk('crm_authnet_webhook_test'));
@@ -163,6 +164,28 @@ test('a notice settles a register charge whose answer was lost, once', async () 
   assert.equal(await count('manual_payments'), 1);
 });
 
+test('a notice settles a daily tuition charge whose answer was lost, or that the run is still waiting for, once', async () => {
+  for (const [index, status] of ['error', 'planned'].entries()) {
+    const bill = await dailyBill({ status });
+    const invoiceNumber = recurringInvoiceNumber(bill.schedule, '2027-01-15');
+    const id = `4006660000${index}`;
+    assert.equal(await effect('authcapture.created', id, { invoiceNumber, authAmount: 99, responseCode: 1 }), 'unmatched');
+    assert.equal(await effect('authcapture.created', id, { invoiceNumber, authAmount: 103, responseCode: 2 }), 'unmatched');
+    assert.equal(await effect('authcapture.created', id, { invoiceNumber, authAmount: 103, responseCode: 1 }), 'settled');
+    assert.equal(await effect('authcapture.created', id, { invoiceNumber, authAmount: 103, responseCode: 1 }), 'confirmed');
+    const [item] = (await pool.query(`select status, gateway_transaction_id, reason from recurring_billing_items where schedule_id = $1`, [bill.schedule])).rows;
+    assert.deepEqual(item, { status: 'charged', gateway_transaction_id: id, reason: null });
+    const paid = (await pool.query(`select amount_cents, fee_cents, gateway_trans_id, member_id, source from manual_payments where claim_key = $1`, [bill.key])).rows;
+    assert.deepEqual(paid, [{ amount_cents: 10000, fee_cents: 300, gateway_trans_id: id, member_id: MEMBER, source: 'recurring' }]);
+    const next = (await pool.query(`select to_char(crm_next_bill_on, 'YYYY-MM-DD') as day from imported_billing_schedules where id = $1`, [bill.schedule])).rows[0].day;
+    assert.equal(next, '2027-02-15');
+  }
+  // One that was declined is not turned into a payment.
+  const declined = await dailyBill({ status: 'declined' });
+  assert.equal(await effect('authcapture.created', '40066600009', { invoiceNumber: recurringInvoiceNumber(declined.schedule, '2027-01-15'), authAmount: 103, responseCode: 1 }), 'unmatched');
+  assert.equal(await count('manual_payments'), 2);
+});
+
 test('our own refunds and voids are expected: no note, no retry, no second entry', async () => {
   await allowRefunds();
   const settled = await paidByCard();
@@ -197,6 +220,28 @@ test('a void made in Authorize.net is saved in the ledger once', async () => {
   assert.equal(await effect('void.created', sale.transactionId), 'confirmed');
   const back = (await pool.query(`select * from manual_payments where refund_of = $1`, [sale.ref])).rows;
   assert.deepEqual(back.map(row => [row.entry_type, row.total_cents, row.recorded_by]), [['void', -2110, 'authorize.net']]);
+  // Somebody has to decide whether it is still owed.
+  const [note, ...more] = await tasks();
+  assert.deepEqual([note.title, note.member_id, note.payment_ref, more.length], ['A payment was voided in Authorize.net', MEMBER, sale.ref, 0]);
+  assert.match(note.body, /\$21\.10.*Check whether it is still owed/);
+});
+
+test('a refund that is canceled in Authorize.net becomes a staff note, and the ledger is left alone', async () => {
+  await allowRefunds();
+  const sale = await paidByCard();
+  const saved = await refund(sale.ref, 2110);
+  assert.equal(await effect('void.created', saved.body.transactionId), 'staff_note');
+  assert.equal(await effect('void.created', saved.body.transactionId), 'staff_note');
+  // Approved, but its ledger row is not saved yet.
+  const other = await paidByCard();
+  const unsaved = await refund(other.ref, 500);
+  await pool.query('delete from manual_payments where refund_of = $1', [other.ref]);
+  assert.equal(await effect('void.created', unsaved.body.transactionId), 'staff_note');
+  const notes = await tasks();
+  assert.deepEqual(notes.map(row => [row.title, row.payment_ref]), [['A refund was canceled in Authorize.net', sale.ref], ['A refund was canceled in Authorize.net', other.ref]]);
+  assert.match(notes[0].body, /\$21\.10 refund.*did not get the money/);
+  assert.match(notes[1].body, /\$5\.00 refund/);
+  assert.equal(await count(`manual_payments where entry_type <> 'payment'`), 1);
 });
 
 test('an outside refund and a held payment become one staff note each, never a retry or a message', async () => {

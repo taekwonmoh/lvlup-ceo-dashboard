@@ -6,8 +6,10 @@
  *
  *   - A charge, refund, or void the CRM sent and never got an answer for is settled.
  *   - Our own refunds and voids are expected, so nothing happens.
- *   - A void made in Authorize.net is saved in the ledger, because the family was not charged.
- *   - A refund made there, or a payment held or declined after approval, becomes a staff note.
+ *   - A void made in Authorize.net is saved in the ledger, because the family was not charged,
+ *     with a staff note.
+ *   - A refund made or canceled there, or a payment held or declined after approval, becomes a
+ *     staff note.
  *     It never starts a retry and never writes to the family.
  *
  * Off (404) until AUTHORIZENET_WEBHOOK_SIGNATURE_KEY is set. The X-ANET-Signature HMAC over
@@ -21,13 +23,14 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { merchantEnvSuffix } from './authorize.ts';
 import { MERCHANT_ACCOUNTS } from './billing.ts';
+import { saveTuitionCharged } from './charges-to-check.ts';
 import { recurringInvoiceNumber } from './daily-recurring-billing.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
-import { finishRefund, loadPaidPayment, saveOutsideMoneyBack, UNCLEAR_REFUND, type RefundClaim } from './money-back.ts';
+import { finishRefund, loadPaidPayment, saveOutsideMoneyBack, UNCLEAR_REFUND, type PaidPayment, type RefundClaim } from './money-back.ts';
 import type { Queryable } from './payment-link.ts';
 import { addPaymentTask } from './payment-tasks.ts';
-import { CLAIM_COLUMNS, paymentFromClaim, recordGatewayPayment } from './payments-ledger.ts';
+import { CLAIM_COLUMNS, DAILY_BILL_SELECT, paymentFromClaim, recordGatewayPayment } from './payments-ledger.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
 
 /** Lower-cased header name Authorize.net signs the body with. */
@@ -207,12 +210,14 @@ type Match = {
 
 const text = (value: unknown) => (value == null ? '' : String(value));
 
+const matchOf = (paid: PaidPayment): Match => ({
+  locationId: paid.locationId, memberId: paid.memberId, paymentRef: paid.paymentRef, invoiceNumber: paid.invoiceNumber || '', amountCents: paid.totalCents,
+});
+
 /** The payment a notice is about: the ledger, then a daily billing item, then a claim. */
 async function findPayment(client: Queryable, transId: string): Promise<Match | null> {
   const paid = await loadPaidPayment(client, { transactionId: transId });
-  if (paid) {
-    return { locationId: paid.locationId, memberId: paid.memberId, paymentRef: paid.paymentRef, invoiceNumber: paid.invoiceNumber || '', amountCents: paid.totalCents };
-  }
+  if (paid) return matchOf(paid);
   const item = (await client.query(
     `select i.schedule_id, to_char(i.bill_date, 'YYYY-MM-DD') as bill_date, i.location_id, i.total_cents,
             (select mm.member_id from membership_members mm where mm.membership_id = i.membership_id order by mm.member_id limit 1) as member_id
@@ -258,6 +263,32 @@ async function settleCharge(client: Queryable, event: ParsedWebhookEvent): Promi
   return true;
 }
 
+/** A daily tuition charge whose answer was lost, or that the run is still waiting for. */
+async function settleTuition(client: Sql, event: ParsedWebhookEvent): Promise<boolean> {
+  const { invoiceNumber, amountCents, approved } = facts(event);
+  if (!approved || !invoiceNumber || amountCents == null) return false;
+  const rows = (await client.query(
+    `${DAILY_BILL_SELECT} where i.live_claim and i.status in ('planned', 'error', 'unconfirmed') and i.total_cents = $1
+      order by i.id for update of i`, [amountCents])).rows
+    .filter(row => recurringInvoiceNumber(text(row.schedule_id), text(row.bill_date)) === invoiceNumber);
+  if (rows.length !== 1) return false;
+  await saveTuitionCharged(client, rows[0], event.transId, 'authorize.net');
+  return true;
+}
+
+/** The payment behind a refund the CRM made, from the refund's own transaction id. */
+async function refundedPayment(client: Queryable, transId: string): Promise<{ paid: PaidPayment; amountCents: number } | null> {
+  const row = (await client.query(
+    `select refund_of::text as payment_ref, -sum(total_cents)::int as cents from manual_payments
+      where gateway_trans_id = $1 and entry_type = 'refund' group by refund_of
+      union all
+     select detail->>'refundOf', amount_cents from billing_gateway_claims
+      where gateway_trans_id = $1 and kind = 'refund' and status = 'approved' and detail ? 'refundOf'
+      limit 1`, [transId])).rows[0];
+  const paid = row ? await loadPaidPayment(client, { paymentRef: text(row.payment_ref) }) : null;
+  return paid ? { paid, amountCents: Number(row.cents) } : null;
+}
+
 /** A refund or void the CRM sent. A void keeps the payment's transaction id. A refund has its own. */
 async function ourRefund(client: Sql, event: ParsedWebhookEvent, on: string): Promise<'our_own' | 'settled' | null> {
   const isVoid = event.eventType === 'net.authorize.payment.void.created';
@@ -294,24 +325,32 @@ export async function reconcileWebhookEvent(client: Sql, event: ParsedWebhookEve
 
   if (cls === 'settle') {
     if (await findPayment(client, event.transId)) return 'confirmed';
-    return await settleCharge(client, event) ? 'settled' : 'unmatched';
+    return await settleCharge(client, event) || await settleTuition(client, event) ? 'settled' : 'unmatched';
   }
 
   if (cls === 'reversal') {
     const ours = await ourRefund(client, event, on);
     if (ours) return ours;
     if (event.eventType === 'net.authorize.payment.void.created') {
+      const voided = (match: Match) => task(match, 'A payment was voided in Authorize.net',
+        `${dollars(match.amountCents)} (transaction ${event.transId}) was voided there, so the money was not taken. Check whether it is still owed.`);
       const paid = await loadPaidPayment(client, { transactionId: event.transId });
       if (paid) {
         const saved = await saveOutsideMoneyBack(client, paid, {
           claimKey: `outside-void:${event.transId}`, type: 'void', transactionId: event.transId, on, reason: 'Voided in Authorize.net',
         });
-        return saved ? 'void_saved' : 'confirmed';
+        if (!saved) return 'confirmed';
+        await voided(matchOf(paid));
+        return 'void_saved';
+      }
+      // The refund stays in the ledger: a person decides how the family gets the money.
+      const refund = await refundedPayment(client, event.transId);
+      if (refund) {
+        return task(matchOf(refund.paid), 'A refund was canceled in Authorize.net',
+          `The ${dollars(refund.amountCents)} refund (transaction ${event.transId}) was canceled there, so the family did not get the money. The payment history still shows it as given back. Refund it in Authorize.net, or pay the family another way.`);
       }
       const match = await findPayment(client, event.transId);
-      if (!match) return 'unmatched';
-      return task(match, 'A payment was voided in Authorize.net',
-        `${dollars(match.amountCents)} (transaction ${event.transId}) was voided there, so the money was not taken. Check whether it is still owed.`);
+      return match ? voided(match) : 'unmatched';
     }
     // A refund notice has only the refund's own number. The invoice may point at the payment.
     const { invoiceNumber, amountCents } = facts(event);

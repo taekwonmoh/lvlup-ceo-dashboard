@@ -9,6 +9,7 @@ import {
   merchantCredentials, postAuthNet, resolveReadGateway,
   type OriginalPayment, type ProfileReadEnv, type SubmitChargeDeps, type SubmitChargeEnv,
 } from './authorize.ts';
+import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 
 export type ReportEnv = ProfileReadEnv & SubmitChargeEnv;
@@ -52,12 +53,19 @@ export type TransactionDetails = {
   invoiceNumber: string | null;
   payment: OriginalPayment | null;
   /** Bank returns that Authorize.net has attached to this payment. */
-  returnedItems: Array<{ id: string; reason: string }>;
+  returnedItems: Array<{ id: string; reason: string; /** The day the bank took it back, America/Chicago. */ on: string | null }>;
 };
 
 function centsOf(value: unknown): number | null {
   const amount = Number(value);
   return value == null || !Number.isFinite(amount) ? null : Math.round(Math.abs(amount) * 100);
+}
+
+function returnedOn(item: any): string | null {
+  const utc = String(item.dateUTC || '');
+  const at = new Date(/Z$|[+-]\d\d:?\d\d$/.test(utc) ? utc : utc + 'Z');
+  if (utc && !Number.isNaN(at.getTime())) return chicagoToday(at);
+  return String(item.dateLocal || '').match(/^\d{4}-\d{2}-\d{2}/)?.[0] ?? null;
 }
 
 function paymentOf(payment: any): OriginalPayment | null {
@@ -88,7 +96,7 @@ export async function fetchTransactionDetails(
     payment: paymentOf(txn.payment),
     returnedItems: listOf(txn.returnedItems, 'returnedItem')
       .filter(item => item?.id)
-      .map(item => ({ id: String(item.id), reason: String(item.description || item.code || '') })),
+      .map(item => ({ id: String(item.id), reason: String(item.description || item.code || ''), on: returnedOn(item) })),
   };
 }
 
