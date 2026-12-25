@@ -249,6 +249,29 @@ const PLAN = { id: 'p1', totalCents: 30000, note: null, status: 'scheduled', pay
 const WHO = { id: 'm-1', locationId: 'waunakee' };
 const CARDS = [{ id: 'c1', label: 'Visa ending 1111', isDefault: true }];
 
+test('a plan payment is charged again only from a button that says somebody checked the first one', async () => {
+  const quote = ok({ charged: false, methodLabel: 'Visa ending 1111', priced: { totalCents: 10300, feeCents: 300 } });
+  const unclear = { ok: false, status: 409, body: { charged: false, earlierInvoice: 'onefirst', error: { code: 'earlier_charge_unclear', message: 'An earlier charge has no answer yet. Nothing was charged this time.' } } };
+  let charge: any = unclear;
+  const page = boot('plan-desk.js', 'CrmPlanDesk', (_path, options) => options.method !== 'POST' ? ok({ plans: [PLAN], enabled: false, canTake: true }) : options.body.quote ? quote : charge);
+  await page.show('html', WHO, CARDS);
+  await page.press('plan-take', { 'data-id': 'i1', 'data-member': 'm-1' });
+  page.fields['plan-take-method'] = { value: 'c1' };
+  page.fields['plan-take-category'] = { value: 'events' };
+  await page.press('plan-take-quote');
+  await page.press('plan-take-send');
+  const sent = () => page.calls.filter(call => call.method === 'POST').at(-1)!.body;
+  assert.equal(sent().checkedInvoice, undefined);
+  assert.match(await page.show('html', WHO, CARDS), /no answer yet[\s\S]*We checked\. Charge \$103\.00 again/);
+  charge = { ok: false, status: 402, body: { error: { message: 'Visa ending 1111 was not charged.' } } };
+  await page.press('plan-take-send');
+  assert.equal(sent().checkedInvoice, 'onefirst');
+  await page.press('plan-take-quote');
+  assert.match(await page.show('html', WHO, CARDS), /Charge now/);
+  await page.press('plan-take-send');
+  assert.equal(sent().checkedInvoice, undefined, 'it is not remembered');
+});
+
 test('a plan says it charges nobody, and a payment is priced before it is charged', async () => {
   let charge: any = ok({ charged: true, methodLabel: 'Visa ending 1111', priced: { totalCents: 10300, feeCents: 300 } });
   const page = boot('plan-desk.js', 'CrmPlanDesk', (_path, options) => options.method !== 'POST' ? ok({ plans: [PLAN], enabled: false, canTake: true })

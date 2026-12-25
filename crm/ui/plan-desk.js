@@ -53,7 +53,7 @@
       var priced = form.quote.priced;
       return '<p><strong>Charge ' + esc(ctx.money(priced.totalCents)) + ' to ' + esc(form.quote.methodLabel) + '?</strong></p>' +
         (priced.feeCents ? '<p class="meta">Includes a card fee of ' + esc(ctx.money(priced.feeCents)) + '.</p>' : '') + note +
-        '<div class="profile-actions"><button type="button" class="big primary" data-act="plan-take-send"' + off + '>' + (form.busy ? 'Charging…' : 'Charge now') + '</button>' + cancel + '</div>';
+        '<div class="profile-actions"><button type="button" class="big primary" data-act="plan-take-send"' + off + '>' + (form.busy ? 'Charging…' : form.twin ? 'We checked. Charge ' + esc(ctx.money(priced.totalCents)) + ' again' : 'Charge now') + '</button>' + cancel + '</div>';
     }
     if (!methods.length) return '<p class="note">This family has no saved card or bank account. Add one above, or take cash or a check and mark this payment as paid.</p><div class="profile-actions">' + cancel + '</div>';
     var brand = /^goninja/.test(who.locationId || '') ? 'goninja' : 'lvlup';
@@ -69,6 +69,7 @@
       : row.status === 'skipped' ? 'Not owed' : (row.dueDate < today() ? 'Late. Was due ' : 'Due ') + row.dueDate;
     var html = '<div class="split"><span>' + row.seq + ' of ' + count + ' <span class="meta">' + esc(state) + '</span></span><strong>' + esc(ctx.money(row.amountCents)) + '</strong></div>';
     function button(act, label) { return '<button type="button" class="chip" data-act="' + act + '" data-id="' + esc(row.id) + '" data-member="' + esc(who.id) + '">' + label + '</button>'; }
+    if (!mayBill(ctx)) return html;
     if (row.status !== 'scheduled') return html + (row.closedByHand && (canTake || row.status === 'paid') ? '<div class="chips">' + button('plan-reopen', 'Undo') + '</div>' : '');
     if (form && form.paymentId === row.id) return html + formHtml(ctx, who, methods, row);
     return html + '<div class="chips">' + (canTake ? button('plan-take', 'Take this payment') : '') + button('plan-paid', 'Paid another way') + (canTake ? button('plan-not-owed', 'Not owed') : '') + '</div>';
@@ -92,6 +93,9 @@
       '<div class="profile-actions"><button type="button" class="big primary" data-act="plan-new-preview"' + off + '>See the payments</button>' + cancel + '</div>';
   }
 
+  /** Taking, closing, and making plans need the billing switch. Reading them does not. */
+  function mayBill(ctx) { return ctx.mayBill !== false; }
+
   /** Nothing at all for a member with no plan at a CRM where plans are turned off. */
   function html(ctx, who, methods) {
     if (!signedIn(ctx)) return '';
@@ -99,13 +103,13 @@
     var mine = plans[who.id];
     if (mine.state === 'loading') return '';
     if (mine.state === 'error') return '<div class="card"><div class="meta">Payment plans</div><p class="note">The plans did not load. <button type="button" class="textbtn" data-act="plan-reload" data-id="' + ctx.esc(who.id) + '">Try again</button></p></div>';
-    if (!mine.rows.length && !mine.enabled) return '';
+    if (!mine.rows.length && !(mine.enabled && mayBill(ctx))) return '';
     return '<div class="card plan-build"><div class="meta">Payment plans</div>' +
       '<p class="note">A plan does not charge anyone by itself. Someone has to take each payment here when it is due.' + (mine.canTake ? '' : ' Only an owner or a school lead can charge the card.') + '</p>' +
       mine.rows.map(function (plan) {
         return '<div class="card plan-card"><strong>' + ctx.esc(ctx.money(plan.totalCents)) + (plan.note ? ' · ' + ctx.esc(plan.note) : '') + '</strong>' +
           (plan.status === 'cancelled' ? '<p class="meta">Canceled</p>' : plan.payments.map(function (row) { return paymentHtml(ctx, who, methods || [], row, plan.payments.length, mine.canTake); }).join('')) + '</div>';
-      }).join('') + (mine.enabled ? builderHtml(ctx, who) : '') + '</div>';
+      }).join('') + (mine.enabled && mayBill(ctx) ? builderHtml(ctx, who) : '') + '</div>';
   }
 
   function dueHtml(ctx) {
@@ -142,6 +146,9 @@
     ctx.render();
     var body = { paymentMethodId: mine.method, category: mine.category };
     if (quote) body.quote = true; else body.expectedTotalCents = mine.quote.priced.totalCents;
+    // Set only when the button just tapped said "We checked".
+    if (!quote && mine.twin) body.checkedInvoice = mine.twin;
+    mine.twin = '';
     ctx.api('/v1/installment-plans/payments/' + encodeURIComponent(mine.paymentId) + '/take', { method: 'POST', body: body }).then(function (res) {
       mine.busy = false;
       var answer = (res && res.body) || {};
@@ -157,6 +164,9 @@
       } else if (res && res.ok) {
         mine.step = 'done';
         mine.message = 'Card charges are turned off. Nothing was charged.';
+      } else if (res && res.status === 409 && answer.error && answer.error.code === 'earlier_charge_unclear' && answer.earlierInvoice) {
+        mine.twin = String(answer.earlierInvoice);
+        mine.message = answer.error.message;
       } else if (res && res.status >= 400 && res.status < 500) {
         mine.step = 'pick';
         mine.message = messageOf(res, 'Nothing was charged.');
@@ -198,7 +208,7 @@
 
   function openForm(ctx, el, step, outcome) {
     if (form && form.busy) return;
-    form = { memberId: el.getAttribute('data-member'), paymentId: el.getAttribute('data-id'), step: step, outcome: outcome, method: '', category: '', quote: null, message: '', busy: false };
+    form = { memberId: el.getAttribute('data-member'), paymentId: el.getAttribute('data-id'), step: step, outcome: outcome, method: '', category: '', quote: null, twin: '', message: '', busy: false };
     ctx.render();
   }
 

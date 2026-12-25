@@ -552,7 +552,12 @@
   }
 
   /** What this login may use, from the switches the server sent. The server checks each one again. */
-  function can(key) { return !liveDesk() || !ui.access || ui.access[key] === true; }
+  function can(key) {
+    if (!liveDesk()) return true;
+    // The server refuses money pages to an instructor login that has no switches.
+    if (!ui.access) return !(ui.actorCoach && (key === 'pos' || key === 'billing' || key === 'revenue'));
+    return ui.access[key] === true;
+  }
   function tabAllowed(id) {
     if (id === 'pos') return can('pos');
     if (id === 'money') return can('billing') || can('revenue');
@@ -867,7 +872,7 @@
   function classBookCtx() {
     return {
       ui: ui, esc: esc, api: uiLib.api, render: render, rules: rules, sessions: ui.liveSessions, error: ui.liveSessionsError,
-      today: store.today, now: clockNow(),
+      today: store.today, now: clockNow(), mayAddCard: can('billing'),
       changed: function (id) { pullLiveSessions(); if (ui.drawer === id) loadMemberDesk(findPerson(id)); },
     };
   }
@@ -978,6 +983,7 @@
   function moneyCtx() {
     return Object.assign(floorCtx(), {
       render: function () { ui.holdScroll = true; render(); },
+      mayBill: can('billing'),
       memberChanged: function (id) { if (ui.drawer === id) loadMemberDesk(findPerson(id)); },
     });
   }
@@ -1880,7 +1886,7 @@
       leads: pipelineCounts().leads,
       scope: store.schoolScope || 'all', school: uiLib.school, time: rules.prettyTime,
       sessions: ui.liveSessions, sessionsError: ui.liveSessionsError, classes: liveClassesToday(),
-      clockUrl: window.CrmLivePages.clockUrl, canSell: can('pos'),
+      clockUrl: window.CrmLivePages.clockUrl, canSell: can('pos'), canEnroll: !ui.actorCoach,
     }) + birthdaysInClassHtml(hqData()) + partyTeaser();
     var note = ui.liveNote ? uiLib.liveNote(ui.liveNote) : '';
     return note + (ui.canFinance ? pulse + desk : desk + pulse) + uiLib.signCard('staff');
@@ -2643,7 +2649,11 @@
       if (ui.cancelProfileLoaded[id] === 'error') return '<h2>Cancellation</h2>' + tryAgainHtml('This did not load, so a cancellation may be scheduled.', 'retry-cancel');
     }
     var row = ui.cancelByMembership && (ui.cancelByMembership[id] || (who.membershipId && ui.cancelByMembership[who.membershipId])) || null;
-    return window.CrmScheduledCancel.profileHtml(row, esc);
+    // Keeping it asks first, on this card. The server takes the last day off while it is still ahead.
+    var step = !uuid || !liveDesk() || !row || !(row.effectiveOn > store.today) ? ''
+      : ui.pipeStep && ui.pipeStep.id === id && ui.pipeStep.tx === 'keep' ? window.CrmPipeStep.html(esc, ui, id, store.today)
+      : '<button type="button" class="big" data-act="pipe-transition" data-tx="keep" data-id="' + esc(id) + '">Keep the membership</button>';
+    return window.CrmScheduledCancel.profileHtml(row, esc, step);
   }
 
   function cancelsPage() {
@@ -2956,7 +2966,7 @@
     return status === 'used' ? 'ok' : status === 'expired' || status === 'void' ? 'warn' : '';
   }
   function cardUpdateLinkPanel(who) {
-    if (!who || who.role === 'parent' || (liveDesk() && !ui.cardUpdateLinksOn)) return '';
+    if (!who || who.role === 'parent' || (liveDesk() && !ui.cardUpdateLinksOn) || !can('billing')) return '';
     if (cardLinkLive(who.id)) loadCardLinksLive(who.id);
     var links = (cardLinkLive(who.id) ? (ui.cardLinks[who.id] || []) : []).slice();
     var fresh = ui.cardLinkNew[who.id];
@@ -3111,13 +3121,13 @@
     return out;
   }
   function paymentToolsPanel(who) {
-    if (!who || who.role === 'parent') return '';
+    if (!who || who.role === 'parent' || !(can('pos') || can('billing'))) return '';
     if (payLive(who.id)) loadPaymentMethodsLive(who.id);
     var cards = (payLive(who.id) ? (ui.pmLiveData[who.id] || []) : []).slice();
 
     var cardList = !cards.length && ui.pmError && ui.pmError[who.id] ? '<p class="info-error" role="alert">Saved payment methods did not load.</p><button type="button" class="big" data-act="retry-payments" data-id="' + esc(who.id) + '">Try again</button>'
       : !cards.length && payLive(who.id) && !ui.pmLiveData[who.id] ? '<p class="quiet">Loading payment methods…</p>'
-      : window.CrmWallet ? window.CrmWallet.listHtml(esc, cards, ui.pmGymdesk) : '';
+      : window.CrmWallet ? window.CrmWallet.listHtml(esc, cards, ui.pmGymdesk, !can('billing')) : '';
 
     // Plan builder preview (client-side math).
     var totalCents = Math.round((parseFloat(ui.planTotal) || 0) * 100);
@@ -3133,10 +3143,10 @@
     var cardGate = ui.cardOnFileOn
       ? 'Card and account numbers go straight to Authorize.net and are never saved here. Adding one charges nothing.'
       : 'Payment methods cannot be added right now.';
-    return '<h2>Payments</h2>' + manualPaymentCard(who) +
+    return '<h2>Payments</h2>' + (can('pos') ? manualPaymentCard(who) : '') +
       '<div class="card"><div class="meta">Payment methods on file</div>' + cardList +
-      '<button type="button" class="big primary" data-act="pm-add" data-id="' + esc(who.id) + '"' + (ui.payBusy ? ' disabled' : '') + '>Add a payment method</button>' +
-      '<p class="meta">' + cardGate + '</p></div>' +
+      (!can('billing') ? '' : '<button type="button" class="big primary" data-act="pm-add" data-id="' + esc(who.id) + '"' + (ui.payBusy ? ' disabled' : '') + '>Add a payment method</button>' +
+      '<p class="meta">' + cardGate + '</p>') + '</div>' +
       paymentMethodSheet(who) + (window.CrmWallet ? window.CrmWallet.sheetHtml(esc, ui, who.id) : '') +
       (payLive(who.id) && window.CrmPlanDesk ? window.CrmPlanDesk.html(moneyCtx(), who, cards) : liveDesk() ? '' : '<div class="card plan-build"><div class="meta">Payment plan</div>' +
       '<div class="plan-fields">' +
@@ -7941,7 +7951,10 @@
       if (row.pipelineStatus === 'trial_booked') return btn('convert', 'Convert to member');
       return btn('book-trial', 'Book a trial') + btn('convert', 'Convert');
     }
-    if (row.cancelsOn) return btn('cancel', 'Change last day');
+    if (row.cancelsOn) {
+      return (row.status === 'hold' ? btn('resume', 'Resume') : row.status === 'active' ? btn('hold', 'Place on hold') : '') +
+        (row.cancelsOn > store.today ? btn('keep', 'Keep the membership') : '') + btn('cancel', 'Change last day');
+    }
     if (row.status === 'active') return btn('hold', 'Place on hold') + btn('cancel', 'Cancel');
     if (row.status === 'hold') return btn('resume', 'Resume');
     return btn('reactivate', 'Reactivate');
@@ -7980,7 +7993,7 @@
       '<h1>Members pipeline</h1><p class="lede">' + (liveDesk() ? 'Everyone from first call to member, by stage. Nothing on this page charges a card.' : 'Lead to member, by stage. Leads carry the origin badge. Transitions preview the gated flow — nothing charges.') + '</p>' +
       flow +
       '<div class="chips pipe-buckets" role="tablist" aria-label="Pipeline stage">' + chips + '</div>' +
-      (liveDesk() && (bucket === 'leads' || bucket === 'trials') ? '<div class="profile-actions"><button type="button" class="big primary" data-act="add-lead">Add a lead</button></div>' : '') +
+      (liveDesk() && (bucket === 'leads' || bucket === 'trials') && !ui.actorCoach ? '<div class="profile-actions"><button type="button" class="big primary" data-act="add-lead">Add a lead</button></div>' : '') +
       pipeSourceFilter() +
       pipeEventFilter() +
       '<div class="stack pipe-list">' + body + '</div>';
@@ -10644,7 +10657,13 @@
     if (window.CrmClassBook && window.CrmClassBook.handle(act, el, classBookCtx())) return;
     if (window.CrmPipeStep && window.CrmPipeStep.handle(act, el, {
       ui: ui, api: uiLib.api, render: render, toast: toast,
-      reload: function () { pullPipeline(); pullLiveMembers(); },
+      reload: function (id) {
+        // The profile reads its cancellation again too.
+        if (ui.cancelProfileLoaded) ui.cancelProfileLoaded[id] = '';
+        if (ui.cancelByMembership) delete ui.cancelByMembership[id];
+        pullPipeline();
+        pullLiveMembers();
+      },
     })) return;
     if (act === 'retry-pipeline') { ui.pipelineError = ''; ui.holdScroll = true; pullPipeline(); render(); return; }
     if (act === 'retry-leads') { ui.liveLeadsError = ''; ui.liveLeads = null; ui.holdScroll = true; pullLiveLeads(); render(); return; }
@@ -11923,6 +11942,7 @@
       // Names, emails, and birthdays are changed by a lead or an admin. The server holds the rule.
       ui.access = res.body.access || null;
       ui.mayPublish = !res.body.platformRole || ['owner', 'school_lead', 'ops'].indexOf(res.body.platformRole) >= 0;
+      ui.actorCoach = res.body.platformRole === 'coach';
       ui.actorLead = res.body.role === 'admin' || res.body.platformRole === 'owner' || res.body.platformRole === 'school_lead';
       uiLib.api('/v1/me/prefs').then(function (prefs) {
         var saved = prefs.ok && prefs.body ? prefs.body.home_school : '';

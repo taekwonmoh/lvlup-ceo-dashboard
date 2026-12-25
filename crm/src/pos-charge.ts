@@ -18,7 +18,7 @@
  * approved sale is saved to the payments ledger. Staff/admin only. No card number is
  * accepted.
  */
-import { earlierCharge, unclearTwin } from './earlier-charge.ts';
+import { askAboutUnclearTwin, earlierCharge } from './earlier-charge.ts';
 import { CrmError } from './errors.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { findCardPayload } from './card-guard.ts';
@@ -283,19 +283,10 @@ export async function handlePosCharge(input: {
   const sale = await priceSale(input.db, { lines: draft.lines, locationId: draft.locationId, promoCode: body.promoCode, on });
   const { taxCents, taxRateMilli, totalCents } = sale;
   assertAgreedTotal(body.expectedTotalCents, totalCents, 'Nothing was charged.');
-  const twin = await unclearTwin(input.db, { key, memberId: draft.memberId, paymentProfileId: saved.paymentProfileId, amountCents: totalCents });
-  if (twin !== null && String(body.checkedInvoice ?? '') !== twin) {
-    return {
-      status: 409,
-      body: {
-        error: {
-          code: 'earlier_charge_unclear',
-          message: `An earlier charge of $${(totalCents / 100).toFixed(2)} to ${saved.label} has no answer yet, so it may have gone through. Ask the owner or a school lead to look for ${twin} in Authorize.net. Nothing was charged this time.`,
-        },
-        enabled: true as const, charged: false as const, earlierInvoice: twin,
-      },
-    };
-  }
+  const twin = await askAboutUnclearTwin(input.db, {
+    key, memberId: draft.memberId, paymentProfileId: saved.paymentProfileId, amountCents: totalCents, methodLabel: saved.label, checkedInvoice: body.checkedInvoice,
+  });
+  if (twin) return twin;
   // The register absorbs the processing cost. Only sales tax is added to the price.
   const fee = { ...DEFAULT_PROCESSING_FEE, passThrough: false };
   // Unique per sale, so a second sale of the same item is not refused as a duplicate.

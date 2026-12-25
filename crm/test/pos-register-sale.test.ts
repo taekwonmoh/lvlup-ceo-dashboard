@@ -110,11 +110,12 @@ test('a decline is final, and an unclear answer is never called a decline or cha
 // ---- The register -----------------------------------------------------------------------
 
 type Call = { path: string; body?: any };
-function register(answer: (call: Call) => unknown, school = 'waunakee') {
+function register(answer: (call: Call) => unknown, school = 'waunakee', fields?: Record<string, { value: string; checked?: boolean }>) {
   const calls: Call[] = [];
   const context: Record<string, any> = { CRM_LIVE_DESK: true, console, crypto: globalThis.crypto, Intl, Date, Promise };
   context.globalThis = context;
   context.window = context;
+  if (fields) context.document = { getElementById: (id: string) => fields[id] || null, querySelector: () => null, querySelectorAll: () => [] };
   vm.createContext(context);
   for (const file of ['shop-groups.js', 'pos-desk.js']) vm.runInContext(readFileSync(new URL('../ui/' + file, import.meta.url), 'utf8'), context);
   const desk = context.CrmPosDesk;
@@ -293,4 +294,83 @@ test('an earlier charge with no answer is asked about after a reload, and only a
   desk.tap('pos-checkout');
   assert.match(await desk.settle(), /charged to Visa ending 1111/);
   assert.equal(desk.calls[1].body.checkedInvoice, 'posfirst');
+});
+
+const UNCLEAR = { ok: false, status: 409, body: { charged: false, earlierInvoice: 'posfirst', error: { code: 'earlier_charge_unclear', message: 'An earlier charge has no answer yet. Nothing was charged this time.' } } };
+
+test('Other charge says somebody checked before it charges the same card again', async () => {
+  let answer: unknown = UNCLEAR;
+  const fields = { 'pos-misc-desc': { value: 'Replacement card' }, 'pos-misc-amt': { value: '15.00' }, 'pos-misc-cat': { value: '' }, 'pos-misc-note': { value: '' } };
+  const desk = register(() => answer, 'waunakee', fields);
+  await desk.settle();
+  desk.tap('pos-member', MEMBER);
+  desk.tap('pos-pay', 'card');
+  desk.tap('pos-misc');
+  await desk.settle();
+  desk.tap('pos-misc-save');
+  assert.match(await desk.settle(), /data-act="pos-misc-save">Charge \$15\.00 to Visa ending 1111</);
+  desk.tap('pos-misc-save');
+  const html = await desk.settle();
+  assert.match(html, /An earlier charge has no answer yet/);
+  assert.match(html, /data-act="pos-misc-save">We checked\. Charge \$15\.00 again</);
+  assert.equal(desk.calls[0].body.checkedInvoice, undefined);
+
+  // Another amount is another charge: nobody has checked anything about it.
+  fields['pos-misc-amt'].value = '20.00';
+  desk.tap('pos-misc-save');
+  assert.doesNotMatch(await desk.settle(), /We checked/);
+  desk.tap('pos-misc-save');
+  assert.match(await desk.settle(), /We checked\. Charge \$20\.00 again/);
+  assert.equal(desk.calls[1].body.checkedInvoice, undefined);
+  answer = paid;
+  desk.tap('pos-misc-save');
+  await desk.settle();
+  assert.equal(desk.calls[2].body.checkedInvoice, 'posfirst');
+});
+
+test('changing the sale drops "We checked", and the server is asked again', async () => {
+  for (const change of [['pos-add', BOW], ['pos-remove', ''], ['pos-guest', ''], ['pos-school', 'verona'], ['pos-pay', 'cash'], ['pos-saved', VISA]]) {
+    const desk = register(call => (call.path === '/v1/pos/charge' ? UNCLEAR : { ok: false, status: 409, body: {} }));
+    await ringUp(desk, 'card');
+    desk.tap('pos-checkout');
+    assert.match(await desk.settle(), /We checked\. Charge \$6\.33 again/);
+    desk.tap(change[0], change[1]);
+    assert.doesNotMatch(await desk.settle(), /We checked|An earlier charge has no answer/, change[0]);
+    if (change[0] !== 'pos-add') continue;
+    desk.tap('pos-checkout');
+    await desk.settle();
+    assert.deepEqual([desk.calls[1].body.expectedTotalCents, desk.calls[1].body.checkedInvoice], [1266, undefined]);
+  }
+});
+
+test('taking cash after a card charge with no answer keeps a warning until the sale is over', async () => {
+  const desk = register(call => (call.path === '/v1/pos/charge' ? UNCLEAR
+    : /manual/.test(call.path) ? { ok: true, status: 200, body: { persisted: true, paymentRef: 'abcdef12-0000', taxCents: 33, totalCents: 633 } } : { ok: true, body: {} }));
+  await ringUp(desk, 'card');
+  desk.tap('pos-checkout');
+  await desk.settle();
+  desk.tap('pos-pay', 'cash');
+  assert.match(await desk.settle(), /card may already have been charged\. Look for posfirst in Authorize\.net before you take cash/);
+  desk.tap('pos-pay', 'check');
+  assert.match(await desk.settle(), /before you take a check/);
+  desk.tap('pos-guest');
+  assert.doesNotMatch(await desk.settle(), /may already have been charged/, 'somebody else is paying');
+  desk.tap('pos-member', MEMBER);
+  desk.tap('pos-pay', 'cash');
+  assert.match(await desk.settle(), /may already have been charged/);
+  desk.tap('pos-checkout');
+  const after = await desk.settle();
+  assert.match(after, /\$6\.33 cash recorded/);
+  assert.doesNotMatch(after, /may already have been charged/);
+});
+
+test('a sample item somebody made into a real one is sold, and an untouched sample is not shown', async () => {
+  const context: Record<string, any> = { CRM_LIVE_DESK: true, console };
+  context.globalThis = context;
+  context.window = context;
+  vm.createContext(context);
+  for (const file of ['shop-groups.js', 'pos-desk.js']) vm.runInContext(readFileSync(new URL('../ui/' + file, import.meta.url), 'utf8'), context);
+  const row = (more: object) => ({ id: 'x', sku: 'bo-staff', name: 'Bo Staff', gymdeskProductId: '', ...more });
+  const kept = (more: object) => context.CrmPosDesk.gymdeskCatalog([row(more)]).length;
+  assert.deepEqual([kept({ sample: true }), kept({ sample: false, name: 'Bo Staff, 5 foot' }), kept({}), kept({ gymdeskProductId: '7' })], [0, 1, 0, 1]);
 });

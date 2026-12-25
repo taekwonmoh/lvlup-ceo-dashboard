@@ -174,6 +174,10 @@ export async function patchBillingConfig(pool: SqlPool, env: RecurringBillingEnv
     if (count !== body.expectedChanges) throw new CrmError(409, 'preview_changed', 'The list changed since you looked. Check it again. Nothing was changed.', { count });
   }
   const startsCharging = next.enabled && !next.dryRun && (!config.enabled || config.dryRun);
+  // Otherwise a student whose hold is over is charged while every screen still says on hold.
+  if (!next.finishMemberships && (startsCharging || (starting.length && next.enabled && !next.dryRun))) {
+    throw new CrmError(409, 'finish_first', 'Turn on "End holds and cancellations on their day" first, so nobody is charged while the CRM still shows them on hold. Nothing was changed.');
+  }
   if (startsCharging || starting.length) {
     const expected = [body.expectedCount, body.expectedCents];
     if (body.confirm !== true || !expected.every(Number.isInteger)) {

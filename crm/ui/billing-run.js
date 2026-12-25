@@ -209,12 +209,12 @@
       '<div class="profile-actions">' + actions + '</div></div>';
   }
 
-  /** GymDesk took a payment for a month that was charged here. */
+  /** GymDesk took a payment for a month that was already paid here. */
   function twiceHtml(ctx, row) {
     var esc = ctx.esc;
     return '<div class="card"><div class="split"><strong>' + esc(row.memberNames || 'Member not known') + '</strong><strong class="tabular">' + esc(ctx.money(row.gymdeskCents)) + '</strong></div>' +
       '<div class="meta">' + esc([schoolName(ctx, row.locationId), 'due ' + day(row.dueOn)].filter(Boolean).join(' · ')) + '</div>' +
-      '<p>Paid twice. ' + esc(ctx.money(row.chargedCents)) + ' was charged here, and GymDesk took ' + esc(ctx.money(row.gymdeskCents)) + ' on ' + esc(day(row.gymdeskOn)) + '.</p>' +
+      '<p>Paid twice. ' + esc(ctx.money(row.chargedCents)) + ' was ' + (row.paidAtDesk ? 'paid at the desk' : 'charged here') + ', and GymDesk took ' + esc(ctx.money(row.gymdeskCents)) + ' on ' + esc(day(row.gymdeskOn)) + '.</p>' +
       '<p class="meta">Stop GymDesk for this family and give one payment back. The next bill here waits until somebody looks.</p>' +
       (row.memberId ? '<div class="profile-actions">' + btn('open', 'Open profile', ' data-id="' + esc(row.memberId) + '"') + '</div>' : '') + '</div>';
   }
@@ -318,6 +318,7 @@
       html += '<div class="card"><div class="split"><strong>Automatic billing, every school</strong><span class="badge' + (mainOn ? ' ok' : '') + '">' + (mainOn ? 'On' : 'Off') + '</span></div>' +
         '<p class="meta">While this is off, nobody is charged at any school. While it is on, each school below still needs to be on.</p>' +
         (mainOn && !view.chargingOn ? '<p class="note">Card charging is turned off for the whole CRM, so nobody is charged.</p>' : '') +
+        (mainOn || config.finishMemberships ? '' : '<p class="note">Turn on "End holds and cancellations on their day" below first.</p>') +
         (mainOn ? btn('br-off', 'Turn off now', ' data-id=""') : btn('br-ask', 'Turn on', ' data-kind="start" data-id=""')) + '</div>' +
         '<div class="card br-form"><label>Try a declined card again after this many days<input id="br-retry" inputmode="numeric" autocomplete="off" value="' + esc(typed('br-retry', config.retryDays.join(', '))) + '"></label>' +
         '<label>Ask first when a bill is more than this many days late<input id="br-late" inputmode="numeric" autocomplete="off" value="' + esc(typed('br-late', String(config.maxDaysLate))) + '"></label>' +

@@ -56,7 +56,7 @@
     ];
   }
 
-  function profileHtml(cancel, esc) {
+  function profileHtml(cancel, esc, step) {
     if (!cancel || cancel.status !== 'scheduled') {
       return '<h2>Cancellation</h2><div class="card"><p>No cancellation is scheduled.</p>' +
         '<p class="meta">A cancellation needs the school’s full notice, counted from the written request. Billing stops on the effective date.</p></div>';
@@ -64,7 +64,7 @@
     return '<h2>Cancellation</h2><div class="card"><div class="split"><div><strong>Cancels ' + esc(cancel.effectiveOn) + '</strong>' +
       '<span class="meta">' + esc(schoolName(cancel.locationId)) + ' · notice from ' + esc(cancel.receivedOn || '') + '</span></div>' +
       '<span class="badge">Scheduled</span></div>' +
-      '<p class="meta">Billing stops on ' + esc(cancel.effectiveOn) + '. Earliest allowed date is ' + esc(cancel.earliestOn || '') + '. Nothing is charged here.</p></div>';
+      '<p class="meta">Billing stops on ' + esc(cancel.effectiveOn) + '. Earliest allowed date is ' + esc(cancel.earliestOn || '') + '. Nothing is charged here.</p>' + (step || '') + '</div>';
   }
 
   function pageHtml(input) {

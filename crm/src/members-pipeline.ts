@@ -37,7 +37,7 @@ import { findCardPayload } from './card-guard.ts';
 import { chicagoToday } from './dates.ts';
 import { endMembership, ownMemberships, restartMembership } from './billing-schedule.ts';
 import { syncPipelineHold } from './membership-lifecycle.ts';
-import { scheduleMemberCancel } from './scheduled-cancel.ts';
+import { keepMemberships, scheduleMemberCancel } from './scheduled-cancel.ts';
 import { CrmError } from './errors.ts';
 import { adsConversionsEnabled, queueAdStage, type AdsEnv } from './ads-leads.ts';
 import { copyLeadWaivers, matchHousehold, nameParts, saveStudent } from './enroll-household.ts';
@@ -678,7 +678,7 @@ async function hasActiveMembership(db: Sql, memberId: string): Promise<boolean> 
   const found = await db.query(
     `/* hold-billing */
      select 1 from membership_members mm join memberships ms on ms.id = mm.membership_id
-      where mm.member_id = $1 and ms.status in ('active', 'trial', 'past_due') limit 1`,
+      where mm.member_id = $1 and ms.status in ('active', 'trial', 'past_due', 'pending_cancel') limit 1`,
     [memberId],
   );
   return Boolean(found.rowCount);
@@ -690,7 +690,9 @@ async function nextBillOn(db: Sql, memberId: string): Promise<string | null> {
     `/* hold-billing */
      select min(coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on))::text as next_on
        from imported_billing_schedules s join membership_members mm on mm.membership_id = s.membership_id
-      where mm.member_id = $1 and s.schedule_status = 'active'`,
+      where mm.member_id = $1 and s.schedule_status = 'active'
+        and not exists (select 1 from scheduled_cancellations sc where sc.membership_id = s.membership_id and sc.status = 'scheduled'
+                         and sc.effective_on <= coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on))`,
     [memberId],
   )).rows[0];
   return row?.next_on ? String(row.next_on) : null;
@@ -764,6 +766,21 @@ export async function cancelMember(
   };
 }
 
+/** POST /v1/members/pipeline/keep — a last day was set and the student is staying. Uses the same switch that let the desk set it. */
+export async function keepMember(
+  pool: SqlPool,
+  actor: Actor | null,
+  body: Record<string, unknown>,
+  env: MembersPipelineEnv,
+): Promise<DispatchResult> {
+  const staff = requireStaff(actor);
+  assertCleanPayload(body);
+  if (!membersPipelineWriteEnabled(env)) return disabledResult();
+  const row = await loadMemberForWrite(pool, staff, String(body.memberId ?? body.member_id ?? ''));
+  await keepMemberships(pool, { memberId: String(row.id), actor: staff, today: chicagoToday() });
+  return { status: 200, body: { memberId: String(row.id), status: String(row.status), kept: true, nextBillOn: await nextBillOn(pool, String(row.id)), charged: false } };
+}
+
 /** POST /v1/members/pipeline/reactivate — reactivate a canceled member (cancelled -> active). */
 export async function reactivate(
   pool: SqlPool,
@@ -815,6 +832,7 @@ const ACTIONS: Record<string, (pool: SqlPool, actor: Actor | null, body: Record<
   hold: placeHold,
   resume: resumeHold,
   cancel: cancelMember,
+  keep: keepMember,
   reactivate,
 };
 

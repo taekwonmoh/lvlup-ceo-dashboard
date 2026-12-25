@@ -181,3 +181,74 @@ test('putting a class back tells staff who still thinks it is off, and sends not
   await page.click('sched-back-done');
   assert.doesNotMatch(page.html(), /sched-back-on/);
 });
+
+const LEAVING = { id: 'c1', membershipId: 'ms1', locationId: 'waunakee', receivedOn: '2026-12-20', earliestOn: '2027-01-19', effectiveOn: '2099-01-31', status: 'scheduled', reason: 'Moving' };
+const row = (status: string, cancelsOn = '2099-01-31') => (call: Sent) => call.path === '/v1/members/pipeline' && call.method === 'GET'
+  ? ok({ status, readOnly: false, counts: {}, rows: [{ id: ANA, kind: 'member', name: 'Ana Alder', status, locationId: 'waunakee', cancelsOn }] }) : undefined;
+
+test('a student with a last day set can be kept, and can still go on or off hold', async () => {
+  for (const [status, has, not] of [['active', 'hold', 'resume'], ['hold', 'resume', 'hold']]) {
+    const page = await desk('#pipeline', call => row(status)(call) ?? (call.path === '/v1/members/pipeline/keep' ? ok({ memberId: ANA, status, kept: true, nextBillOn: '2027-01-02', charged: false }) : undefined));
+    await page.click('pipe-bucket', { 'data-bucket': status });
+    for (const tx of [has, 'keep', 'cancel']) assert.match(page.html(), new RegExp(`data-tx="${tx}"`), status + ' ' + tx);
+    assert.doesNotMatch(page.html(), new RegExp(`data-tx="${not}"`));
+    await page.click('pipe-transition', { 'data-tx': 'keep', 'data-id': ANA });
+    assert.equal(page.sent.some(call => call.path.endsWith('/keep')), false, 'one tap changes nothing');
+    await page.click('ps-go');
+    assert.deepEqual(page.sent.filter(call => call.path.endsWith('/keep')).map(call => call.body), [{ memberId: ANA }]);
+    assert.match(page.text(), /They are staying\. The last day was taken off\./);
+  }
+  const late = await desk('#pipeline', row('active', '2026-01-01'));
+  await late.click('pipe-bucket', { 'data-bucket': 'active' });
+  assert.doesNotMatch(late.html(), /data-tx="keep"/);
+});
+
+test('the profile can take a last day back, and says so only after the server does', async () => {
+  let kept = false;
+  let reply: Reply = refuse(409, 'already_effective', 'Their last day has come.');
+  const page = await desk('#members', call => {
+    if (call.path === `/v1/members/${ANA}/scheduled-cancel`) return ok({ cancels: [{ membershipId: 'ms1', scheduled: !kept, cancel: kept ? null : LEAVING }] });
+    if (call.path !== '/v1/members/pipeline/keep') return undefined;
+    if (reply.status === 200) kept = true;
+    return reply;
+  });
+  await page.click('open', { 'data-id': ANA });
+  assert.match(page.html(), /data-tx="keep"/);
+  await page.click('pipe-transition', { 'data-tx': 'keep', 'data-id': ANA });
+  await page.click('ps-go');
+  assert.match(page.text(), /Their last day has come/);
+  assert.doesNotMatch(page.text(), /They are staying/);
+  reply = ok({ memberId: ANA, status: 'active', kept: true, nextBillOn: null, charged: false });
+  await page.click('ps-go');
+  assert.match(page.text(), /They are staying/);
+  assert.match(page.text(), /No cancellation is scheduled/);
+});
+
+test('a profile offers only the payment tools this login can use', async () => {
+  const open = async (access: Record<string, boolean> | null, role: string) => {
+    const page = await desk('#members', me({}, access, role));
+    await page.click('open', { 'data-id': ANA });
+    return page;
+  };
+  for (const access of [OFF, null]) {
+    const coach = await open(access, 'coach');
+    assert.doesNotMatch(coach.html(), /data-act="(mp-record|pm-add|cardlink-|plan-|profile-charge|wallet-)/);
+    assert.doesNotMatch(coach.text(), /Payment methods on file|Card-update link|did not load/);
+    assert.equal(coach.paths().some(path => /payment-methods|installment-plans|card-update-links/.test(path) && !path.endsWith('/due')), false, 'and does not ask for them');
+  }
+  const shop = await open({ ...OFF, pos: true }, 'front_desk');
+  assert.match(shop.html(), /data-act="mp-record"/);
+  assert.match(shop.text(), /Visa 1111/);
+  assert.doesNotMatch(shop.html(), /data-act="(pm-add|cardlink-|wallet-)/);
+  const billing = await open({ ...OFF, billing: true }, 'front_desk');
+  assert.match(billing.html(), /data-act="pm-add"/);
+  assert.match(billing.html(), /data-act="cardlink-send"/);
+  assert.doesNotMatch(billing.html(), /data-act="mp-record"/);
+});
+
+test('an instructor login is not offered Add a lead or Enroll, which the server refuses', async () => {
+  assert.match((await desk('#leads', me({}, null, 'front_desk'))).html(), /data-act="add-lead"/);
+  assert.doesNotMatch((await desk('#leads', me({}, null, 'coach'))).html(), /data-act="add-lead"/);
+  assert.match((await desk('#today', me({}, null, 'front_desk'))).html(), /data-act="open-enroll"/);
+  assert.doesNotMatch((await desk('#today', me({}, null, 'coach'))).html(), /data-act="open-enroll"/);
+});

@@ -1017,6 +1017,11 @@ const crmBillsSchoolSql = (locationId: string) => `exists (
 const crmChargedSql = (scheduleId: string) => `exists (
   select 1 from recurring_billing_items i where i.schedule_id = ${scheduleId} and i.status = 'charged')`;
 
+/** A person stopped this membership's billing here, and nothing of it is billed. GymDesk may still list the plan. */
+const stoppedHereSql = (membershipId: string) => `exists (
+  select 1 from imported_billing_schedules s where s.membership_id = ${membershipId}
+   having bool_or(s.schedule_status = 'cancelled' and (s.crm_date_owned or s.crm_amount_owned)) and not bool_or(s.schedule_status in ('active', 'paused')))`;
+
 /** Reads each merchant account's draft weekdays once. */
 function draftWeekdayLoader(client: Db): (locationId: string) => Promise<DraftWeekdayConfig> {
   const weekdayCache = new Map<string, DraftWeekdayConfig>();
@@ -1272,7 +1277,7 @@ export async function importStaging(client: Db, input: {
                 manual_payment = $4, autopay_method = $5, payment_method_on_file = $6,
                 plan_id = case when $7 then plan_id else $8::uuid end, discount_bps = case when $7 then discount_bps else $9 end,
                 next_bill_on = case when $10 then next_bill_on else $11::date end,
-                status = case when status = 'superseded' then 'active'::membership_status else status end
+                status = case when status = 'superseded' and not ${stoppedHereSql('memberships.id')} then 'active'::membership_status else status end
           where id = $1 and status <> 'cancelled'`,
         [
           membershipId, member.lastPaidOn, member.paidThroughOn && nextBill && member.paidThroughOn > nextBill ? null : member.paidThroughOn,
@@ -1286,7 +1291,7 @@ export async function importStaging(client: Db, input: {
          set plan_id = $2, billing_cadence = $3, next_bill_on = $4, last_paid_on = $5, manual_payment = $6,
              discount_bps = $7, paid_through_on = $8, anchor_on = $9,
              autopay_method = $10, payment_method_on_file = $11,
-             status = case when status = 'superseded' then 'active'::membership_status else status end
+             status = case when status = 'superseded' and not ${stoppedHereSql('memberships.id')} then 'active'::membership_status else status end
          where id = $1`,
         [
           membershipId,

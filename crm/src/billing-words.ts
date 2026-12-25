@@ -22,7 +22,7 @@ export const REASON_TEXT: Record<PlanReason | SchoolBlock, string> = {
   two_schedules: 'This membership has two billing schedules. Neither is charged until one is stopped.',
   plan_replaced: 'GymDesk stopped listing this student\'s other plan when this one appeared. It looks like a plan change, so neither is charged until somebody says which is right.',
   other_plan_charged: 'This month was already billed on the plan this one replaced.',
-  gymdesk_also_paid: 'GymDesk also took a payment for a month that was charged here. Make sure GymDesk has stopped billing this family, and give one payment back.',
+  gymdesk_also_paid: 'GymDesk also took a payment for a month that was already paid here. Make sure GymDesk has stopped billing this family, and give one payment back.',
   unknown_cadence: 'How often this member pays could not be read.',
   before_start: 'Due before the CRM took over billing here. Check whether GymDesk collected it.',
   older_period: 'An older bill that was never collected.',

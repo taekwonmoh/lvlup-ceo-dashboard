@@ -249,6 +249,38 @@ test('approving the bill anyway, or giving a payment back, clears a double payme
   assert.equal((await attention()).paidTwice.length, 0);
 });
 
+test('a month GymDesk took and gave part of back waits for a person instead of being charged in full', async () => {
+  const kid = await w.kid();
+  await w.gymdeskPaid(kid, '2027-01-01', 10000, { status: 'refunded' });
+  await w.pool.query(`update imported_payments set total_cents = amount_cents, refunded_cents = 2000 where member_id = $1`, [kid.member]);
+  await w.run();
+  assert.equal(w.charges.length, 0);
+  assert.deepEqual(await waitingFor(), [['Standard', 'gymdesk_unclear']]);
+});
+
+test('a month paid at the desk that GymDesk also collected is on the paid twice list', async () => {
+  const kid = await w.kid();
+  await w.deskPaid(kid.family, '2027-01-01', 10000);
+  await w.run();
+  assert.equal(w.charges.length, 0);
+  const twice = async () => (await attention()).paidTwice;
+  assert.deepEqual(await twice(), []);
+  await w.gymdeskPaid(kid, '2027-01-02');
+  const rows = await twice();
+  assert.deepEqual(rows.map((row: any) => [row.memberId, row.gymdeskCents, row.paidAtDesk]), [[kid.member, 10000, true]]);
+});
+
+test('billing cannot start while finished holds would stay on hold', async () => {
+  await w.kid();
+  await w.pool.query('update recurring_billing_config set enabled = false, finish_memberships = false');
+  const start = { enabled: true, dryRun: false, confirm: true, expectedCount: 1, expectedCents: 10000 };
+  const turnOn = () => staffCall('POST', '/v1/admin/billing/config', start).then(() => 'on', (err: CrmError) => err.code);
+  assert.equal(await turnOn(), 'finish_first');
+  assert.equal((await w.one('select enabled from recurring_billing_config')).enabled, false);
+  await w.pool.query('update recurring_billing_config set finish_memberships = true');
+  assert.notEqual(await turnOn(), 'finish_first');
+});
+
 test('every charge screen treats the same gateway answers as unclear', () => {
   const answer = (details: Record<string, string>) => new CrmError(402, 'charge_error', 'x', details);
   for (const [details, unclear] of [[{ gatewayCode: 'E00001' }, true], [{ gatewayCode: '11', responseCode: '3' }, true], [{ responseCode: '4' }, true],

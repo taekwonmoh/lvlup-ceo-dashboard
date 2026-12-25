@@ -113,8 +113,17 @@ export function importedInLedgerSql(alias: string): string {
   return `exists (select 1 from manual_payments lp where lp.gateway_trans_id = ${alias}.gateway_txn_ref and lp.entry_type = 'payment')`;
 }
 
-const importedTotalSql = (a: string) =>
-  `coalesce(nullif(${a}.total_cents, 0), ${a}.amount_cents + coalesce(${a}.tax_cents, 0) + coalesce(${a}.fee_cents, 0))`;
+/** SQL: everything a family paid on an imported GymDesk payment, tax and card fee included. $0 on a free one. */
+export const importedTotalSql = (a: string) =>
+  `coalesce(${a}.total_cents, ${a}.amount_cents + coalesce(${a}.tax_cents, 0) + coalesce(${a}.fee_cents, 0))`;
+
+/**
+ * SQL: the price before tax and card fee, as the family paid it. GymDesk's own amount is the
+ * list price before discounts, so it is used only when the row has no total.
+ */
+export const importedPriceSql = (a: string) =>
+  `(case when ${a}.total_cents is null then ${a}.amount_cents when ${a}.total_cents = 0 then 0
+    else ${a}.total_cents - coalesce(${a}.fee_cents, 0) - coalesce(${a}.tax_cents, 0) end)`;
 
 /** SQL: an imported GymDesk payment that was collected. GymDesk calls one it gave part of back "refunded". */
 export function importedPaidSql(alias: string): string {
@@ -122,13 +131,21 @@ export function importedPaidSql(alias: string): string {
     and ${alias}.refunded_cents > 0 and ${alias}.refunded_cents < ${importedTotalSql(alias)}))`;
 }
 
+/** GymDesk's words for a payment that went through. */
+const WENT_THROUGH = `('paid', 'settled', 'approved', 'captured', 'success', 'succeeded', 'charged')`;
+
+/** SQL: an imported GymDesk payment that may cover a bill: it went through, and GymDesk kept at least part of it. */
+export function importedCoversSql(alias: string): string {
+  return `((lower(${alias}.status) in ${WENT_THROUGH} or ${importedPaidSql(alias)}) and ${importedCentsSql(alias)} > 0)`;
+}
+
 /**
- * SQL: the price of an imported GymDesk payment, after what GymDesk gave back. A refund comes
+ * SQL: the price of an imported GymDesk payment, after discounts and what GymDesk gave back. A refund comes
  * off the price, tax, and fee in the same proportion, like a refund made here. Every page
  * that adds imported payments up uses this, so they agree with each other.
  */
 export function importedCentsSql(alias: string, column: 'amount_cents' | 'tax_cents' | 'fee_cents' = 'amount_cents'): string {
-  const cents = `${alias}.${column}`;
+  const cents = column === 'amount_cents' ? importedPriceSql(alias) : `${alias}.${column}`;
   const total = importedTotalSql(alias);
   return `(case when coalesce(${alias}.refunded_cents, 0) <= 0 or ${total} <= 0 then ${cents}
     else greatest(0, ${cents} - round(${alias}.refunded_cents::numeric * ${cents} / ${total}))::int end)`;

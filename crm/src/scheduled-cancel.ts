@@ -537,6 +537,57 @@ export async function changeScheduledCancellation(
   });
 }
 
+/** The membership goes on as it was before the last day was set. A hold that ended in between stays ended. */
+async function withdrawCancel(client: Sql, open: ScheduledRow, actorEmail: string): Promise<string> {
+  await client.query(
+    `update scheduled_cancellations
+        set status = 'withdrawn', withdrawn_at = now(), updated_by = $2, updated_at = now()
+      where id = $1 and status = 'scheduled'`,
+    [open.id, actorEmail],
+  );
+  let status = open.resume_status || 'active';
+  if (status === 'hold') {
+    const back = await client.query(
+      `/* hold-billing */
+       select 1 from membership_members mm join members m on m.id = mm.member_id where mm.membership_id = $1 and m.status = 'active' limit 1`,
+      [open.membership_id],
+    );
+    if (back.rowCount) status = 'active';
+  }
+  await client.query(
+    `update memberships
+        set status = $2, ends_on = $3
+      where id = $1 and status = 'pending_cancel'`,
+    [open.membership_id, status, open.prior_ends_on],
+  );
+  await audit(client, actorEmail, 'cancel_withdrawn', 'scheduled_cancellation', open.id, open.location_id);
+  return status;
+}
+
+/** Members list: the student is staying after all. Every last day still ahead of them is taken off. Returns how many. */
+export async function keepMemberships(pool: SqlPool, input: { memberId: string; actor: Actor; today: string }): Promise<number> {
+  return withTx(pool, async client => {
+    const ids = (await client.query(
+      `select ms.id::text as id, ms.location_id
+         from memberships ms join membership_members mm on mm.membership_id = ms.id
+        where mm.member_id = $1 and ms.status = 'pending_cancel' order by ms.id for update of ms`,
+      [input.memberId],
+    )).rows.filter(row => canSeeLocation(input.actor, String(row.location_id)));
+    let kept = 0;
+    let late = false;
+    for (const row of ids) {
+      const open = await loadOpen(client, String(row.id));
+      if (!open) continue;
+      if (input.today >= open.effective_on) { late = true; continue; }
+      await withdrawCancel(client, open, input.actor.email || '');
+      kept += 1;
+    }
+    if (!kept && late) throw new CrmError(409, 'already_effective', 'Their last day has come. Change the last day to a later one first.');
+    if (!kept) throw new CrmError(409, 'not_scheduled', 'No last day is set for this student.');
+    return kept;
+  });
+}
+
 export async function undoScheduledCancellation(
   pool: SqlPool,
   env: HoldCancelEnv | undefined,
@@ -552,24 +603,12 @@ export async function undoScheduledCancellation(
     const open = await loadOpen(client, membership.id);
     if (!open) throw new CrmError(404, 'not_scheduled', 'No cancellation is scheduled.');
     if (today >= open.effective_on) throw new CrmError(409, 'already_effective', 'The cancellation has reached its date.');
-    await client.query(
-      `update scheduled_cancellations
-          set status = 'withdrawn', withdrawn_at = now(), updated_by = $2, updated_at = now()
-        where id = $1 and status = 'scheduled'`,
-      [open.id, actor.email],
-    );
-    await client.query(
-      `update memberships
-          set status = $2, ends_on = $3
-        where id = $1 and status = 'pending_cancel'`,
-      [membership.id, open.resume_status || 'active', open.prior_ends_on],
-    );
-    await audit(client, actor.email, 'cancel_withdrawn', 'scheduled_cancellation', open.id, membership.location_id);
+    const membershipStatus = await withdrawCancel(client, open, actor.email);
     return {
       id: open.id,
       membershipId: membership.id,
       status: 'withdrawn',
-      membershipStatus: open.resume_status || 'active',
+      membershipStatus,
       persisted: true,
       charged: false,
       invoiceCreated: false,

@@ -97,11 +97,11 @@ export async function assertNoCardCharge(db: Queryable, saleKey: string): Promis
 }
 
 /**
- * An earlier register charge of the same total, to the same card, for the same member, that
+ * An earlier charge of the same total, to the same card, for the same member, that
  * nobody has an answer for yet. After a reload the page starts a new sale number, so the
  * number alone cannot catch it. Staff who checked send the earlier invoice number back.
  */
-export async function unclearTwin(db: Queryable, input: { key: string; memberId: string; paymentProfileId: string; amountCents: number }): Promise<string | null> {
+async function unclearTwin(db: Queryable, input: { key: string; memberId: string; paymentProfileId: string; amountCents: number }): Promise<string | null> {
   const row = (await db.query(
     `select c.invoice_number from billing_gateway_claims c
       where c.kind = 'charge' and c.idempotency_key <> $1
@@ -113,6 +113,24 @@ export async function unclearTwin(db: Queryable, input: { key: string; memberId:
     [input.key, input.memberId, input.paymentProfileId, input.amountCents],
   )).rows[0];
   return row ? String(row.invoice_number || '') : null;
+}
+
+/** The answer when such a charge is waiting and nobody has said they looked it up. Null: go on. */
+export async function askAboutUnclearTwin(db: Queryable, input: {
+  key: string; memberId: string; paymentProfileId: string; amountCents: number; methodLabel: string; checkedInvoice: unknown;
+}): Promise<{ status: number; body: Record<string, unknown> } | null> {
+  const twin = await unclearTwin(db, input);
+  if (twin === null || String(input.checkedInvoice ?? '') === twin) return null;
+  return {
+    status: 409,
+    body: {
+      error: {
+        code: 'earlier_charge_unclear',
+        message: `An earlier charge of ${dollars(input.amountCents)} to ${input.methodLabel} has no answer yet, so it may have gone through. Ask the owner or a school lead to look for ${twin} in Authorize.net. Nothing was charged this time.`,
+      },
+      enabled: true, charged: false, earlierInvoice: twin,
+    },
+  };
 }
 
 export async function earlierCharge(input: {

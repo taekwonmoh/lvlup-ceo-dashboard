@@ -69,7 +69,7 @@ import { isAccountAdjustmentPath, isOldRefundPath, postAccountAdjustment, refuse
 import { handleOneOffCharge, isOneOffChargePath } from '../../src/one-off-charge.ts';
 import { handleChargesToCheck, isChargesToCheckPath } from '../../src/charges-to-check.ts';
 import { handleReceiptSettings, isReceiptSettingsPath } from '../../src/sale-receipt.ts';
-import { assertStaffFamilyScope } from '../../src/family-scope.ts';
+import { assertStaffFamilyScope, canSeeStatements } from '../../src/family-scope.ts';
 import { followUpDepsFromEnv } from '../../src/payment-followup.ts';
 import { handleFailedPayments, isFailedPaymentsPath } from '../../src/failed-payments.ts';
 import { handlePaymentRefund, isPaymentRefundPath } from '../../src/payment-refund.ts';
@@ -601,7 +601,8 @@ function memberView(row: Record<string, unknown>, actor: Actor) {
     membershipId: row.membership_id || null,
     nextBillOn: row.next_bill_on || null,
     paidThroughOn: row.paid_through_on || null,
-    amountCents: actor.role === 'guardian' || actor.role === 'admin' || actor.canFinance || actor.role === 'staff' ? row.amount_cents || null : null,
+    // An instructor login sees no amounts, like the profile and the statements.
+    amountCents: actor.role === 'guardian' || canSeeStatements(actor) ? row.amount_cents || null : null,
     cardExpired: row.card_expired === true,
     interval: row.interval || null,
   };

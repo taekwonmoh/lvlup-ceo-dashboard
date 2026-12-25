@@ -25,16 +25,16 @@
   function blank(schoolId) {
     return {
       kind: 'member', schoolId: schoolId, plans: null, plansFailed: false, requests: [], requestId: '', leadId: '', leadName: '', leadQuery: '', hits: null, age: '',
-      guardian: { firstName: '', lastName: '', email: '', phone: '' }, students: [{}], firstPaymentOn: ctx.today, trialOn: ctx.today, discountPercent: '',
+      guardian: { firstName: '', lastName: '', email: '', phone: '' }, students: [{}], firstPaymentOn: ctx.today, trialOn: '', discountPercent: '',
       busy: false, error: '', done: null, note: '',
     };
   }
 
-  /** `kind` 'trial' opens on the lead form. Its date starts blank, because a lead may not want a trial yet. */
+  /** `kind` 'trial' opens on the lead form. The trial date always starts blank, because a lead may not want a trial yet. */
   function open(context, schoolId, kind) {
     ctx = context;
     at = blank(schoolId && schoolId !== 'all' ? schoolId : ctx.schools[0].id);
-    if (kind === 'trial') { at.kind = 'trial'; at.trialOn = ''; }
+    if (kind === 'trial') at.kind = 'trial';
     var host = document.getElementById('enroll-desk-root');
     if (!host) { host = document.createElement('div'); host.id = 'enroll-desk-root'; document.body.appendChild(host); }
     host.oninput = onInput;
@@ -274,6 +274,7 @@
     if (act === 'text-link') { textLink(); return; }
     if (act === 'trial') {
       if (!at.leadId) return;
+      if (!at.trialOn) { at.error = 'Pick the trial date.'; render(); return; }
       send('/v1/enroll/from-lead', { method: 'POST', body: { leadId: at.leadId, path: 'trial', trialOn: at.trialOn } }, 'The trial was not saved. Try again.', function (body) {
         at.done = { trialOn: body.trialOn, name: at.leadName };
         if (ctx.leadSaved) ctx.leadSaved();
@@ -301,7 +302,7 @@
       });
       return;
     }
-    if (act === 'again') { var kind = at.kind; at = blank(at.schoolId); at.kind = kind; if (kind === 'trial') at.trialOn = ''; loadSchool(); return; }
+    if (act === 'again') { var kind = at.kind; at = blank(at.schoolId); at.kind = kind; loadSchool(); return; }
     if (act === 'profile') { var memberId = at.done.members[0].memberId; close(); ctx.openProfile(memberId); }
   }
 

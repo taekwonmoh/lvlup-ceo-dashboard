@@ -161,8 +161,10 @@
   var saleBusy = false;
   /** 'charge' or 'cash' after an answer that does not say whether the money moved. 'charged' when an earlier try already took it. */
   var saleUnsure = '';
-  /** The invoice of an earlier charge with no answer. The next tap says staff checked it. */
-  var saleTwin = '';
+  /** An earlier charge with no answer: { invoice, sale }. Tapping the button again for that very sale says staff checked it. */
+  var saleTwin = null;
+  /** The same charge, kept until this sale is over or is for somebody else: { invoice, buyerId }. Cash could pay it a second time. */
+  var unclearCard = null;
   /** The buyer's saved methods at the school making the sale. */
   var saved = null;
   var savedId = '';
@@ -227,7 +229,8 @@
     var list = Array.isArray(rows) ? rows : [];
     return list.filter(function (item) {
       if (!item) return false;
-      if (SEED_SKUS[item.sku] && !item.gymdeskProductId) return false;
+      // The server says which rows are still untouched samples. An older one does not say, so go by the code.
+      if (item.sample == null ? SEED_SKUS[item.sku] && !item.gymdeskProductId : item.sample) return false;
       return true;
     });
   }
@@ -641,8 +644,38 @@
     saleKey = '';
     saleBusy = false;
     saleUnsure = '';
-    saleTwin = '';
+    saleTwin = null;
+    unclearCard = null;
     miscAgreed = '';
+  }
+
+  /** What a card charge is for. A different cart, buyer, card, school, or total is a different sale. */
+  function saleOf(kind, buyerId, methodId, locationId, cents) {
+    return [kind, buyerId, methodId, locationId, cents].join('|');
+  }
+
+  /** The invoice staff say they looked up when they tap this charge, or ''. */
+  function checkedFor(sale) {
+    return saleTwin && saleTwin.sale === sale ? saleTwin.invoice : '';
+  }
+
+  /** The sale changed, so "We checked" is no longer about it. The server asks again if it has to. */
+  function dropTwin() {
+    if (!saleTwin) return;
+    saleTwin = null;
+    saleNote = '';
+  }
+
+  function chargeLabel(ctx, kind, locationId, cents) {
+    var method = chosenMethod();
+    return checkedFor(saleOf(kind, buyer.id, method.id, locationId, cents)) ? 'We checked. Charge ' + ctx.money(cents) + ' again'
+      : 'Charge ' + ctx.money(cents) + ' to ' + method.label;
+  }
+
+  /** Before cash or a check is taken from a buyer whose card may already have paid. */
+  function unclearCardHtml(ctx) {
+    if (!unclearCard || (payMethod !== 'cash' && payMethod !== 'check') || unclearCard.buyerId !== buyer.id) return '';
+    return '<p class="note" role="alert">This buyer’s card may already have been charged. Look for ' + ctx.esc(unclearCard.invoice) + ' in Authorize.net before you take ' + (payMethod === 'cash' ? 'cash' : 'a check') + '.</p>';
   }
 
   var shopTax = null;
@@ -793,11 +826,10 @@
     return '';
   }
 
-  function checkoutLabel(ctx, cents) {
+  function checkoutLabel(ctx, locationId, cents) {
     if (saleBusy) return 'Working…';
     if (!ctx.live || !cents) return 'Complete sale';
-    if (payMethod === 'card' && saleTwin && chosenMethod()) return 'We checked. Charge ' + ctx.money(cents) + ' again';
-    if (payMethod === 'card') return chosenMethod() ? 'Charge ' + ctx.money(cents) + ' to ' + chosenMethod().label : 'Complete sale';
+    if (payMethod === 'card') return chosenMethod() ? chargeLabel(ctx, 'item', locationId, cents) : 'Complete sale';
     if (payMethod === 'cash' || payMethod === 'check') return 'Record ' + ctx.money(cents) + ' ' + payMethod;
     return 'Complete sale';
   }
@@ -910,8 +942,8 @@
       '<button type="button" class="chip' + (buyer.kind === 'guest' ? ' on' : '') + '" data-act="pos-guest">Guest</button></div>' +
       '<p class="meta">Sale for ' + esc(who) + '</p>' +
       '<div class="chips" role="group" aria-label="Payment">' + pay('cash', 'Cash') + pay('check', 'Check') + pay('card', 'Card on file') + pay('preview', 'No charge') + '</div>' +
-      savedPicker(ctx) +
-      '<button type="button" class="big primary" data-act="pos-checkout"' + (lines.length && !saleBusy ? '' : ' disabled') + '>' + esc(checkoutLabel(ctx, quote.totalCents + tax)) + '</button>' +
+      savedPicker(ctx) + unclearCardHtml(ctx) +
+      '<button type="button" class="big primary" data-act="pos-checkout"' + (lines.length && !saleBusy ? '' : ' disabled') + '>' + esc(checkoutLabel(ctx, schoolId, quote.totalCents + tax)) + '</button>' +
       '<button type="button" class="big" data-act="pos-misc">' + (miscOpen ? 'Hide other charge' : 'Other charge') + '</button>' +
       miscForm(ctx) +
       (saleNote ? '<p class="' + (saleUnsure || saleTwin ? 'note' : 'meta') + '" role="status">' + esc(saleNote) + '</p>' : '') +
@@ -1309,7 +1341,7 @@
       '<label>Note<input id="pos-misc-note" value="' + esc(draft.note || '') + '" placeholder="Optional" autocomplete="off"></label>' +
       (ctx.live ? '<label class="check"><input type="checkbox" id="pos-misc-tax"' + (draft.taxable ? ' checked' : '') + '> Add sales tax' + (taxReady(school) ? ' (' + Number((shopTax.rateMilli / 1000).toFixed(3)) + '%)' : '') + '. Use this for merchandise.</label>' : '') +
       '<p class="meta">Sale for ' + esc(buyerLabel(ctx)) + '. Uses the same payment choice as the cart. ' + (ctx.live ? '' : 'This does not charge a card.') + '</p>' +
-      '<button type="button" class="big primary" data-act="pos-misc-save"' + (saleBusy ? ' disabled' : '') + '>' + esc(saleBusy ? 'Working…' : draft.total && chosenMethod() && payMethod === 'card' ? 'Charge ' + ctx.money(draft.total) + ' to ' + chosenMethod().label : ctx.live && payMethod === 'card' ? 'Review charge' : 'Save charge') + '</button></form>';
+      '<button type="button" class="big primary" data-act="pos-misc-save"' + (saleBusy ? ' disabled' : '') + '>' + esc(saleBusy ? 'Working…' : draft.total && chosenMethod() && payMethod === 'card' ? chargeLabel(ctx, 'misc', school, draft.total) : ctx.live && payMethod === 'card' ? 'Review charge' : 'Save charge') + '</button></form>';
   }
 
   /** The school whose orders are shown. */
@@ -1506,6 +1538,7 @@
       locations: Array.isArray(row.locations) ? row.locations : [],
       photoUrl: row.photoUrl || row.photo_url || '',
       gymdeskProductId: row.gymdeskProductId || row.gymdesk_product_id || '',
+      sample: row.sample,
       fulfillmentModes: Array.isArray(row.fulfillmentModes) ? row.fulfillmentModes : ['studio_pickup'],
     };
   }
@@ -1614,8 +1647,10 @@
   function chargeSaved(ctx, input, member) {
     var method = input.payer.saved;
     if (!saleKey) saleKey = 'pos-' + root.crypto.randomUUID();
-    var checked = saleTwin;
-    saleTwin = '';
+    var sale = saleOf(input.kind, member.id, method.id, input.locationId, input.quote.totalCents + input.taxCents);
+    var checked = checkedFor(sale);
+    saleTwin = null;
+    if (checked) unclearCard = null;
     return ctx.api('/v1/pos/charge', { method: 'POST', body: saleBody(input, {
       checkedInvoice: checked || undefined,
       memberId: member.id,
@@ -1639,7 +1674,8 @@
       saleKey = '';
       if (code === 'earlier_charge_unclear') {
         stopSale(ctx, errorText(res, ''));
-        saleTwin = String(body.earlierInvoice || '');
+        saleTwin = { invoice: String(body.earlierInvoice || ''), sale: sale };
+        unclearCard = { invoice: saleTwin.invoice, buyerId: member.id };
         if (ctx.render) ctx.render();
         return null;
       }
@@ -2114,7 +2150,7 @@
     if (id === 'pos-inv-q') { invQuery = event.target.value; shown = PAGE_SIZE; return true; }
     // The rest of the stock form follows these two.
     if (id === 'pos-adj-school' || id === 'pos-adj-reason') return true;
-    if (id === 'pos-promo') { promoCode = event.target.value; return true; }
+    if (id === 'pos-promo') { promoCode = event.target.value; dropTwin(); return true; }
     if (id === 'pos-item-photo') {
       var preview = typeof document !== 'undefined' ? document.getElementById('pos-item-photo-preview') : null;
       if (preview) {
@@ -2155,6 +2191,7 @@
     }
     if (act === 'pos-more') { shown += PAGE_SIZE; if (ctx && ctx.render) ctx.render(); return true; }
     if (saleBusy && ['pos-school', 'pos-pay', 'pos-guest', 'pos-member', 'pos-add', 'pos-remove', 'pos-saved', 'pos-misc', 'pos-new-sale'].indexOf(act) >= 0) return true;
+    if (['pos-school', 'pos-pay', 'pos-guest', 'pos-member', 'pos-add', 'pos-remove', 'pos-saved', 'pos-misc'].indexOf(act) >= 0) dropTwin();
     if (act === 'pos-new-sale') { cart = []; miscDraft = null; miscOpen = false; saleNote = ''; clearSaleState(); clearSaved(); if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-saved') { savedId = el.getAttribute('data-id') || ''; if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-saved-retry') { clearSaved(); if (ctx && ctx.render) ctx.render(); return true; }

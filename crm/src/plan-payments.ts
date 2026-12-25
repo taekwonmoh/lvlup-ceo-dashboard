@@ -160,6 +160,7 @@ export async function handlePlanPayments(input: {
       description: `Plan payment ${payment.seq} of ${payment.payments}`,
       paymentMethodId: body.paymentMethodId,
       expectedTotalCents: body.expectedTotalCents,
+      checkedInvoice: body.checkedInvoice,
       idempotencyKey: quote ? undefined : await chargeKey(db, id),
     },
   });

@@ -14,11 +14,11 @@ import { processingFeeCents } from './billing-wave2.ts';
 import { schoolBlockReason, schoolChargeAllowed, type SchoolGate } from './charge-ledger.ts';
 import { asDay } from './dates.ts';
 import { parseRetryDays } from './dunning-config.ts';
-import { GYMDESK_PAID, gymdeskTuitionSql, matchDays, paidTwice } from './billing-gymdesk-check.ts';
+import { gymdeskTuitionSql, matchDays, paidTwice } from './billing-gymdesk-check.ts';
 import { inclusiveDays } from './hold-proration.ts';
 import { classifyPaymentMethod } from './import-job.ts';
 import { chosenDefault, linkDefaultSql, pickPaymentWithFallback, type Queryable } from './payment-link.ts';
-import { importedCentsSql, importedInLedgerSql, splitCents, TUITION_KINDS } from './payments-ledger.ts';
+import { importedCentsSql, importedCoversSql, importedInLedgerSql, splitCents, TUITION_KINDS } from './payments-ledger.ts';
 import { loadMerchantFee, savedMethodLabel } from './pos-method.ts';
 import { netTuitionCents } from './shadow-billing.ts';
 
@@ -491,7 +491,7 @@ async function loadPayments(db: Queryable, input: { families: string[]; gymdeskI
                from imported_billing_schedules s, lateral (values (s.amount_cents), (s.rate_2027_cents)) c(cents)
               where s.location_id = p.location_id and s.gymdesk_member_id = p.gymdesk_member_id and s.schedule_status = 'active' and c.cents is not null) as prices
        from imported_payments p left join members m on m.id = p.member_id
-      where lower(p.status) in ${GYMDESK_PAID} and ${importedCentsSql('p')} > 0
+      where ${importedCoversSql('p')}
         and ${gymdeskTuitionSql('p')}
         and p.paid_on between $1::date - 45 and $2::date
         and (p.gymdesk_member_id = any($3::text[]) or m.family_id = any($4::uuid[]))

@@ -8,6 +8,7 @@
     hold: { ask: 'Put this student on hold', go: 'Put on hold', done: 'On hold.' },
     resume: { ask: 'End the hold today', go: 'End hold', done: 'Off hold.' },
     cancel: { ask: 'Cancel this student', go: 'Cancel student', done: 'Canceled. This CRM will not bill them. If GymDesk still does, cancel them there too.' },
+    keep: { ask: 'Take the last day off, so they stay a member?', go: 'Keep the membership', done: 'They are staying. The last day was taken off.' },
     reactivate: { ask: 'Bring this student back', go: 'Bring back', done: 'Active again.' },
   };
 
@@ -19,6 +20,7 @@
       return 'Set to end ' + longDay(body.canceledOn) + '. ' + (body.status === 'active' ? 'They stay active and are billed until then.' : 'Nothing else changes until then.');
     }
     if (tx === 'cancel' && body.sharedMembershipIds && body.sharedMembershipIds.length) return 'Canceled. A brother or sister is still on the same membership, so it goes on at the same price.';
+    if (tx === 'keep') return STEPS[tx].done + (body.nextBillOn && body.status !== 'hold' ? ' Next payment ' + longDay(body.nextBillOn) + '.' : '');
     if (tx === 'resume' || tx === 'reactivate') return STEPS[tx].done + (body.nextBillOn ? ' Next payment ' + longDay(body.nextBillOn) + '.' : ' No payment is scheduled for them.');
     return STEPS[tx].done;
   }
@@ -47,7 +49,7 @@
     return '<div class="card pipe-step"><strong>' + step.ask + '</strong>' + fields +
       (st.error ? '<p class="info-error" role="alert">' + esc(st.error) + '</p>' : '') +
       '<div class="pipe-actions"><button type="button" class="big primary" data-act="ps-go"' + (st.busy ? ' disabled' : '') + '>' + (st.busy ? 'Saving…' : step.go) + '</button>' +
-      '<button type="button" class="big" data-act="ps-close">Never mind</button></div></div>';
+      '<button type="button" class="big" data-act="ps-close">' + (st.tx === 'keep' ? 'Back' : 'Never mind') + '</button></div></div>';
   }
 
   function onInput(target, ui) {
@@ -94,7 +96,7 @@
       ui.holdScroll = true;
       if (!res.ok) {
         var error = (res.body && res.body.error) || {};
-        st.error = res.offline ? 'The CRM did not answer. Check the list before you try again.'
+        st.error = res.offline ? 'The CRM did not answer. Check this student before you try again.'
           : res.status === 503 ? 'Changing stages is turned off, so nothing was saved. Ask an administrator.'
           : (error.message || 'That did not save.');
         ctx.render();
@@ -103,7 +105,7 @@
       if (ui.pipeStep === st) ui.pipeStep = null;
       if (st.tx === 'resume' && !(res.body && res.body.membershipActive === true)) ctx.toast('bad', 'The hold ended, but this student has no active membership. Set one up before they train.');
       else ctx.toast('ok', doneText(st.tx, res.body || {}));
-      ctx.reload();
+      ctx.reload(st.id);
     });
     return true;
   }
