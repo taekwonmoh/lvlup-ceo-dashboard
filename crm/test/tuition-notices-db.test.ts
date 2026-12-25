@@ -191,7 +191,7 @@ test('nothing goes out while the master switches are off, for a school the CRM d
   assert.equal(sent.length, 0);
 });
 
-test('a bank payment sent back days later is told once, and a refund of tuition is emailed only to a parent who asked', async () => {
+test('a bank payment sent back days later is told once, and a refund of tuition is always emailed, once', async () => {
   await notices();
   const kid = await w.kid({ name: 'Riley', bank: true });
   await w.run({}, { followUp: followUp() });
@@ -209,7 +209,10 @@ test('a bank payment sent back days later is told once, and a refund of tuition 
   const bill = (await loadPaidPayment(w.pool as any, { paymentRef: (await w.one(`select payment_ref::text as ref from manual_payments where family_id = $1`, [other.family])).ref }))!;
   const back = (claimKey: string) => emailRefundReceipt(w.pool as any, followUp(), bill, { kind: 'refund', amountCents: 2500, on: '2027-02-03', invoiceNumber: null, claimKey });
   sent = [];
-  assert.equal(await back('refund:one'), 'not_asked');
+  assert.equal(await back('refund:one'), 'sent', 'nobody asked for tuition receipts, and a refund is still told');
+  assert.equal(await back('refund:one'), 'sent');
+  assert.deepEqual(to(), [await payer(other)]);
+  sent = [];
   await w.call(family(other, await payer(other)), 'PUT', '/v1/me/receipts', { on: true });
   assert.equal(await back('refund:two'), 'sent');
   assert.equal(await back('refund:two'), 'sent');
@@ -335,6 +338,16 @@ test('an expired card and nobody to email is one staff task, no saved card at al
     { member: none.member, title: 'A tuition bill has no saved card',
       body: '$100.00 due 2027-01-01. It was not charged, because this family has no saved card or bank account that works at this school. Please call them to add one.' },
   ]);
+});
+
+test('a family with two good cards and no single default waits for staff, and is not asked for a card', async () => {
+  await notices();
+  const kid = await w.kid();
+  await w.card(kid.family, 'waunakee', '83000001');
+  await w.pool.query('update payment_profiles set is_default = true');
+  await everyDay(1, 9);
+  assert.deepEqual([sent.length, await tasks(), w.charges.length], [0, [], 0]);
+  assert.equal((await w.one('select reason from recurring_billing_items')).reason, 'no_default_method');
 });
 
 test('no word about a card for a school the CRM does not bill, a plan on hold or canceled, a free or covered bill, a family that pays in person, or a dry run', async () => {

@@ -6,7 +6,8 @@
  * Monthly tuition is different. It goes to the parents who asked for it (tuition-receipts.ts),
  * also when the desk takes the month. Tuition here means the daily run, a month opened from a
  * profile, or cash or a check written down on a profile as one month. Tuition sold any other way,
- * such as a year paid at once, is a one-time purchase.
+ * such as a year paid at once, is a one-time purchase. Money that goes back always emails, for
+ * tuition too: to the parents who asked for tuition receipts, or else to whoever pays.
  *
  * Everything is read from the payments ledger, so the desk, the morning job, and the Email
  * receipt button send the same thing. The answer says what really happened, so a screen
@@ -73,11 +74,13 @@ async function send(db: Queryable, followUp: FollowUpDeps, event: Partial<Paymen
   return receipt?.status === 'suppressed' ? 'bounced' : 'not_sent';
 }
 
-/** To every parent who asked for tuition emails, or to whoever bought it. */
-async function toEach(db: Queryable, paid: PaidPayment, tuition: boolean, one: (email: string | null, who: string) => Promise<ReceiptStatus>): Promise<ReceiptStatus> {
+/** To every parent who asked for tuition emails, or to whoever bought it. `always`: when no parent asked, to whoever pays. */
+async function toEach(db: Queryable, paid: PaidPayment, tuition: boolean, always: boolean, one: (email: string | null, who: string) => Promise<ReceiptStatus>): Promise<ReceiptStatus> {
   if (!tuition) return one(await buyerEmail(db, paid), '');
   const statuses: ReceiptStatus[] = [];
-  for (const parent of await receiptParents(db, paid.familyId)) statuses.push(await one(parent.email, `:${recipientKey(parent.email)}`));
+  const parents = await receiptParents(db, paid.familyId);
+  if (!parents.length && always) return one(await buyerEmail(db, paid), '');
+  for (const parent of parents) statuses.push(await one(parent.email, `:${recipientKey(parent.email)}`));
   return statuses.includes('sending') ? 'sending' : statuses.includes('sent') ? 'sent' : statuses[0] ?? 'not_asked';
 }
 
@@ -120,7 +123,7 @@ export async function emailSaleReceipt(db: Queryable, followUp: FollowUpDeps | u
       status = asked
         ? await send(db, followUp!, { ...receipt, email: asked.email || await buyerEmail(db, paid), receiptKey: `sale-receipt:${paymentRef}:${asked.sendKey}` }, paid)
         // A card payment keeps its key if the ledger saves it again under another id.
-        : await toEach(db, paid, tuition, (email, who) => send(db, followUp!, { ...receipt, email, receiptKey: `sale:${paid.transactionId || paymentRef}${who}` }, paid));
+        : await toEach(db, paid, tuition, false, (email, who) => send(db, followUp!, { ...receipt, email, receiptKey: `sale:${paid.transactionId || paymentRef}${who}` }, paid));
     }
     const waits = online && (status === 'not_sent' || status === 'no_email' || status === 'bounced');
     if (status !== 'sending' && !waits && (!asked || status === 'sent')) {
@@ -140,7 +143,7 @@ export async function savedReceipt(db: Queryable, paymentRef: string | null): Pr
   return status && status !== 'before' ? status as ReceiptStatus : null;
 }
 
-/** Email that money went back. For tuition, only to the parents who asked for tuition receipts. */
+/** Email that money went back. Always, for tuition too. */
 export async function emailRefundReceipt(db: Queryable, followUp: FollowUpDeps | undefined, paid: PaidPayment, back: {
   kind: 'refund' | 'void'; amountCents: number; on: string; invoiceNumber: string | null; claimKey: string;
 }): Promise<ReceiptStatus> {
@@ -148,7 +151,7 @@ export async function emailRefundReceipt(db: Queryable, followUp: FollowUpDeps |
   try {
     if (receiptEmailsSending(followUp)) {
       const { tuition } = await saleFacts(db, paid);
-      status = await toEach(db, paid, tuition, (email, who) => send(db, followUp!, {
+      status = await toEach(db, paid, tuition, true, (email, who) => send(db, followUp!, {
         outcome: back.kind === 'void' ? 'voided' : 'refunded', source: back.kind, amountCents: back.amountCents, on: back.on,
         invoiceNumber: back.invoiceNumber || receiptNumber(paid), email, receiptKey: `${back.claimKey}${who}`,
       }, paid));
