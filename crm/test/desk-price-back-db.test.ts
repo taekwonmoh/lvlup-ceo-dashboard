@@ -21,9 +21,9 @@ const price = async (amountCents: number) => {
   const res = await ask(owner, `/v1/admin/billing/schedules/${schedule}/price`, { amountCents, expectedCents: (await next()).amountCents, reason: 'Agreed', confirm: true });
   assert.equal(res.status, 200, JSON.stringify(res.body));
 };
-/** Until somebody else in this database waits for a lock. */
+/** Until somebody else in this database waits for a lock. By the real clock, because a busy computer takes many looks. */
 const waitsForLock = async () => {
-  for (let i = 0; i < 200; i += 1) {
+  for (const start = performance.now(); performance.now() - start < 20000;) {
     if ((await pool.query(`select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`)).rowCount) return;
     await new Promise(done => { setImmediate(done); });
   }
