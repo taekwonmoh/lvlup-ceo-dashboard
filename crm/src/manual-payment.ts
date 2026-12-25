@@ -4,7 +4,7 @@
  * This is a RECORD-ONLY ledger write: no processor, no card number, no gateway
  * call. It never touches BILLING_CHARGES_ENABLED and `charged` is always false.
  * A recorded payment lands in `manual_payments` (a sibling of imported_payments,
- * kept out of the imported_* tables so the GymDesk refresh never deletes it) and
+ * kept out of the imported_* tables so a GymDesk refresh never touches it) and
  * from there flows into the revenue views that already read paid payments
  * (Financials, Vital Stats, the member ledger).
  *

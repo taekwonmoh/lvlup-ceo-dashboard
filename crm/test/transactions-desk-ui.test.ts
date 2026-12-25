@@ -46,6 +46,7 @@ const openRefund = async (page: ReturnType<typeof desk>, amount = '5', reason = 
   page.fields['tx-refund-reason'] = { value: reason };
   await page.press('tx-refund-review');
 };
+const lists = (page: ReturnType<typeof desk>) => page.calls.filter(call => call.path.startsWith('/v1/billing/transactions?'));
 const posts = (page: ReturnType<typeof desk>) => page.calls.filter(call => call.method === 'POST');
 
 test('the list shows real rows with names escaped, and refund only where the server allows it', async () => {
@@ -84,7 +85,7 @@ test('a sale made after the list was opened shows on Search, after a minute, and
   let rows: object[] = [ROW];
   const page = boot('transactions-desk.js', 'CrmTransactions', () => listed(rows));
   await page.show('page');
-  assert.equal(page.calls.length, 1);
+  assert.equal(lists(page).length, 1);
   const added = async (name: string) => {
     rows = [{ ...ROW, description: name }, ...rows];
     assert.doesNotMatch(await page.show('page'), new RegExp(name));
@@ -92,7 +93,7 @@ test('a sale made after the list was opened shows on Search, after a minute, and
   await added('First sale');
   await page.press('tx-live-filter');
   assert.match(await page.show('page'), /First sale/);
-  assert.equal(page.calls.length, 2);
+  assert.equal(lists(page).length, 2);
 
   await added('Second sale');
   clock += 61_000;
@@ -102,12 +103,12 @@ test('a sale made after the list was opened shows on Search, after a minute, and
   // The page draws the list and then the dialog. Another page draws only the dialog.
   await page.show('dialog');
   assert.match(await page.show('page'), /Third sale/);
-  assert.equal(page.calls.length, 4);
+  assert.equal(lists(page).length, 4);
 });
 
 test('the old rows stay on screen while the list is read again', async () => {
   const answers: Array<(value: unknown) => void> = [];
-  const page = boot('transactions-desk.js', 'CrmTransactions', () => new Promise(resolve => answers.push(resolve)));
+  const page = boot('transactions-desk.js', 'CrmTransactions', path => path.includes('gymdesk-history') ? { ok: false, status: 403, body: null } : new Promise(resolve => answers.push(resolve)));
   assert.match(await page.show('page'), /Loading payments/);
   answers[0](listed([ROW]));
   await page.show('page');
@@ -316,4 +317,55 @@ test('the sample refund dialog never shows in live mode', () => {
   const ctx = { esc: String, money: String };
   assert.equal(root.CrmRefundDesk.dialog(ctx) + root.CrmRefundDesk.profilePayments({ id: 'x' }, ctx), '');
   assert.equal(root.CrmRefundDesk.handle('refund-open', { getAttribute: () => '' }, ctx), false);
+});
+
+const SCHOOL = { locationId: 'waunakee', completeThrough: '2026-12-19', payments: { from: '2019-01-02', through: '2026-12-19', rows: 10, notLoaded: 0 }, shop: { from: '2020-01-02', through: '2026-12-19', rows: 3, notLoaded: 0, missingList: null } };
+const REPORT = {
+  months: [
+    { locationId: 'waunakee', list: 'payments', month: '2026-11', kind: 'paid', gymdeskCount: 3, gymdeskCents: 9000, gymdeskRefundedCents: 0, crmCount: 3, crmCents: 9000, crmRefundedCents: 0, same: true },
+    { locationId: 'waunakee', list: 'payments', month: '2026-12', kind: 'paid', gymdeskCount: 2, gymdeskCents: 6000, gymdeskRefundedCents: 500, crmCount: 1, crmCents: 3000, crmRefundedCents: 0, same: false },
+  ],
+  differences: [{ problem: 'crm_only', list: 'payments', locationId: 'waunakee', day: '2026-12-02', name: '<img src=x>', invoice: '9<1', transactionId: '400<2', status: 'paid', cents: 3000, crmStatus: 'paid', crmCents: 3000 }],
+  differenceCount: 1,
+  unattached: [{ list: 'shop', locationId: 'waunakee', day: '2026-12-03', name: '<b>Ari</b>', invoice: '78', transactionId: '', status: 'paid', cents: 500 }], unattachedCount: 240,
+  noPayment: [{ memberId: 'm-9', locationId: 'waunakee', name: '<i>Jo</i>', status: 'hold', familyPaid: true }], noPaymentCount: 1,
+};
+const historyDesk = (answer: (path: string) => any) => boot('transactions-desk.js', 'CrmTransactions', path => path.includes('gymdesk-history') ? answer(path) : listed([ROW]));
+
+test('the page says how far the GymDesk history goes, and the check opens on demand with every name escaped', async () => {
+  const page = historyDesk(path => ok({ schools: [SCHOOL], ...(path.includes('detail=1') ? { report: REPORT } : {}) }));
+  const closed = await page.show('page');
+  assert.match(closed, /GymDesk history complete through 2026-12-19/);
+  assert.match(closed, /Transaction 400/);
+  assert.equal(page.calls.some(call => call.path.includes('detail=1')), false);
+  await page.press('tx-history');
+  const open = await page.show('page');
+  assert.equal(page.calls.at(-1)!.path, '/v1/billing/gymdesk-history?locationId=waunakee&detail=1');
+  assert.match(open, /Months that do not match \(1\)/);
+  assert.match(open, /GymDesk 2 · \$60\.00 · \$5\.00 given back · CRM 1 · \$30\.00/);
+  assert.match(open, /In the CRM, not in GymDesk/);
+  assert.match(open, /Not attached to a student or family \(240\)/);
+  assert.match(open, /On hold · Someone else in the family has paid/);
+  assert.doesNotMatch(open, /<img|<b>Ari|<i>Jo|9<1|400<2/);
+  await page.press('tx-history');
+  assert.doesNotMatch(await page.show('page'), /Months that do not match/);
+});
+
+test('an unfinished history never says complete, and a login that may not check it sees nothing', async () => {
+  const say = async (over: object) => await historyDesk(() => ok({ schools: [{ ...SCHOOL, completeThrough: null, ...over }] })).show('page');
+  assert.match(await say({ shop: { ...SCHOOL.shop, missingList: 'online' } }), /not complete: the online shop sales are not loaded/);
+  assert.match(await say({ payments: { ...SCHOOL.payments, notLoaded: 2 } }), /not complete: 2 payments could not be read/);
+  assert.match(await say({ payments: null, shop: null }), /has not been loaded yet/);
+  assert.doesNotMatch(await historyDesk(() => ({ ok: false, status: 403, body: null })).show('page'), /GymDesk history/);
+});
+
+test('a check that does not load says so and can be tried again', async () => {
+  let fail = true;
+  const page = historyDesk(path => path.includes('detail=1') && fail ? { ok: false, status: 0, body: null } : ok({ schools: [SCHOOL], report: REPORT }));
+  await page.show('page');
+  await page.press('tx-history');
+  assert.match(await page.show('page'), /The check did not load/);
+  fail = false;
+  await page.press('tx-history-again');
+  assert.match(await page.show('page'), /Months that do not match/);
 });

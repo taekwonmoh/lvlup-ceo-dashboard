@@ -13,6 +13,7 @@ import { listFailedPayments } from './failed-payments.ts';
 import { contactView, loadFamilyContacts } from './family-contacts.ts';
 import { canSeeStatements } from './family-scope.ts';
 import { attachPortalRanks } from './member-portal-rank.ts';
+import { orderRevenueSql, shopRowCountsSql } from './gymdesk-orders.ts';
 import { importedCentsSql, importedInLedgerSql, importedPaidSql } from './payments-ledger.ts';
 import type { SqlPool } from './query.ts';
 import type { RefundEnv } from './refund-access.ts';
@@ -27,11 +28,18 @@ const PAID_ONLY = `lower(coalesce(status, '')) = 'paid'`;
 // Skipped invoices, referral rewards, unpaid, canceled, fully refunded, declined,
 // void, pending, scheduled, and overdue rows stay out (status is not paid, or
 // kind names a skip / referral). Shop-kind payment rows stay out here because
-// the same sale is counted from imported_pro_shop_sales.
+// the same sale is counted from imported_pro_shop_sales, or from the full order that
+// replaced it.
 const PAYMENT_REVENUE = `${importedPaidSql('imported_payments')}
         and lower(coalesce(kind, '')) not like '%referral%'
         and lower(coalesce(kind, '')) not like '%skip%'
         and lower(coalesce(kind, '')) not in ('retail', 'proshop', 'pro shop', 'pro_shop', 'shop')`;
+
+/** GymDesk shop sales, each one once, at what was paid before tax and the card fee. */
+const SHOP_SALES = `
+  select s.location_id, s.sold_on, s.amount_cents, s.status from imported_pro_shop_sales s where ${shopRowCountsSql('s')}
+  union all
+  select o.location_id, o.sold_on, ${importedCentsSql('o')}, 'paid' from imported_shop_orders o where ${importedPaidSql('o')} and ${orderRevenueSql('o')}`;
 
 export function isDeskLivePath(method: string, parts: string[]): boolean {
   if (method !== 'GET' || parts[0] !== 'v1') return false;
@@ -166,12 +174,13 @@ async function revenueCents(pool: SqlPool, scope: string[] | null, start: string
         and not ${importedInLedgerSql('imported_payments')}`,
     [scope, start, end, asOf],
   );
-  // GymDesk pro shop sales are a separate export from payment history.
+  // GymDesk pro shop sales are a separate export from payment history. A full order
+  // stands for the older rows it replaced.
   // Native pro_shop_orders stay out: they are preview rows with charged=false.
   const shop = await safeQuery(
     pool,
     `select coalesce(sum(amount_cents), 0)::bigint as cents
-       from imported_pro_shop_sales
+       from (${SHOP_SALES}) shop_sales
       where ($1::text[] is null or location_id = any ($1::text[]))
         and sold_on >= $2::date and sold_on < $3::date
         and sold_on <= $4::date
@@ -337,7 +346,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     ? await safeQuery(
       pool,
       `select to_char(sold_on, 'YYYY-MM') as month, coalesce(sum(amount_cents), 0)::bigint as cents
-         from imported_pro_shop_sales
+         from (${SHOP_SALES}) shop_sales
         where ($1::text[] is null or location_id = any ($1::text[]))
           and sold_on >= $2::date and sold_on < $3::date
           and sold_on <= $4::date

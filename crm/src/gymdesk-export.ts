@@ -566,7 +566,7 @@ const PAYMENT_STATUS: Record<string, string> = {
   cancelled: 'canceled',
 };
 
-function paymentStatus(raw: string): string {
+export function paymentStatus(raw: string): string {
   const value = raw.trim().toLowerCase();
   if (!value) return 'approved';
   return PAYMENT_STATUS[value] || value;

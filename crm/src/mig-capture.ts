@@ -14,6 +14,9 @@
  * not create a membership, does not charge, does not delete, and does not
  * cancel GymDesk.
  */
+import { replaceShopRowsSql } from './gymdesk-history-sql.ts';
+import { pairPayments, pairShopRows } from './gymdesk-payment-pairs.ts';
+import { exportedPayment, STORED_PAYMENT_COLUMNS, storedPayment } from './gymdesk-refresh.ts';
 import { normalizeSuppressionAddress } from './message-suppressions.ts';
 import type {
   BookingExportRow,
@@ -792,7 +795,13 @@ export async function importGymdeskArchive(client: Db, input: ArchiveInput, opti
     tally(summary, outcome);
   }
 
+  const paymentSchools = [...new Set(plan.payments.map(row => row.locationId))];
+  // The same payment can come back under another id once its transaction number is known.
+  const heldPayments = paymentSchools.length
+    ? (await client.query(`select ${STORED_PAYMENT_COLUMNS} from imported_payments where location_id = any($1::text[])`, [paymentSchools])).rows.map(storedPayment) : [];
+  const paymentRefs = pairPayments(heldPayments, plan.payments.map(exportedPayment));
   for (const row of plan.payments) {
+    const ref = paymentRefs.get(row.ref) || row.ref;
     const memberId = await memberUuid(client, cache, row.personKind === 'lead' ? '' : row.memberId);
     const blank = (value: string | null | undefined) => value || '';
     const cents = (value: number | null | undefined) => value == null ? '' : String(value);
@@ -803,7 +812,8 @@ export async function importGymdeskArchive(client: Db, input: ArchiveInput, opti
       paid_on: row.paidOn,
       amount_cents: String(row.amountCents),
       status: row.status,
-      kind: row.kind,
+      // "other" is what a payment with no category is called, so it says nothing new.
+      kind: row.kind === 'other' ? '' : row.kind,
       method_label: row.methodLabel,
       scheduled_on: blank(row.scheduledOn),
       invoice_ref: blank(row.invoiceRef),
@@ -824,7 +834,7 @@ export async function importGymdeskArchive(client: Db, input: ArchiveInput, opti
                       scheduled_on, invoice_ref, tax_cents, fee_cents, total_cents, refunded_cents, payment_class,
                       gateway_txn_ref, signup_channel, description, billed_to, person_kind, gymdesk_lead_id
                  from imported_payments where gymdesk_ref = $1`,
-      selectParams: [row.ref],
+      selectParams: [ref],
       insert: `insert into imported_payments
                  (location_id, gymdesk_member_id, member_id, gymdesk_ref, paid_on, amount_cents, status, kind, method_label,
                   scheduled_on, invoice_ref, tax_cents, fee_cents, total_cents, refunded_cents, payment_class,
@@ -837,19 +847,22 @@ export async function importGymdeskArchive(client: Db, input: ArchiveInput, opti
         row.description || null, row.billedTo || null, row.personKind || null, row.gymdeskLeadId || null,
       ],
       update: `update imported_payments
-                  set location_id = $2, gymdesk_member_id = $3, member_id = $4, paid_on = $5,
-                      amount_cents = $6, status = $7, kind = $8, method_label = $9,
-                      scheduled_on = $10, invoice_ref = $11, tax_cents = $12, fee_cents = $13, total_cents = $14,
-                      refunded_cents = $15, payment_class = $16, gateway_txn_ref = $17, signup_channel = $18,
-                      description = $19, billed_to = $20, person_kind = $21, gymdesk_lead_id = $22, imported_at = now()
+                  set location_id = $2, gymdesk_member_id = $3, member_id = coalesce($4, member_id), paid_on = $5,
+                      amount_cents = $6, status = $7, kind = case when $8 = 'other' then kind else $8 end, method_label = coalesce(nullif($9, ''), method_label),
+                      scheduled_on = coalesce($10, scheduled_on), invoice_ref = coalesce($11, invoice_ref), tax_cents = coalesce($12, tax_cents),
+                      fee_cents = coalesce($13, fee_cents), total_cents = coalesce($14, total_cents), refunded_cents = coalesce($15, refunded_cents),
+                      payment_class = coalesce($16, payment_class), gateway_txn_ref = coalesce($17, gateway_txn_ref), signup_channel = coalesce($18, signup_channel),
+                      description = coalesce($19, description), billed_to = coalesce($20, billed_to), person_kind = coalesce($21, person_kind),
+                      gymdesk_lead_id = coalesce($22, gymdesk_lead_id), imported_at = now()
                 where gymdesk_ref = $1`,
       updateParams: [
-        row.ref, row.locationId, row.memberId, memberId, row.paidOn, row.amountCents, row.status, row.kind, row.methodLabel,
+        ref, row.locationId, row.memberId, memberId, row.paidOn, row.amountCents, row.status, row.kind, row.methodLabel,
         row.scheduledOn || null, row.invoiceRef || null, row.taxCents ?? null, row.feeCents ?? null, row.totalCents ?? null,
         row.refundedCents ?? null, row.paymentClass || null, row.gatewayTxnRef || null, row.signupChannel || null,
         row.description || null, row.billedTo || null, row.personKind || null, row.gymdeskLeadId || null,
       ],
-      same: prev => same(prev, fields, Object.keys(fields)),
+      // A blank in the export never clears what is here, so a blank is not a change.
+      same: prev => same(prev, fields, Object.entries(fields).flatMap(([name, value]) => (value === '' ? [] : name))),
     });
     tally(summary, outcome);
   }
@@ -918,7 +931,12 @@ export async function importGymdeskArchive(client: Db, input: ArchiveInput, opti
     tally(summary, outcome);
   }
 
+  const shopSchools = [...new Set(plan.proShop.map(row => row.locationId))];
+  const heldShopRows = shopSchools.length
+    ? (await client.query(`select gymdesk_ref as key from imported_pro_shop_sales where location_id = any($1::text[]) order by gymdesk_ref`, [shopSchools])).rows.map(row => String(row.key)) : [];
+  const shopRefs = pairShopRows(heldShopRows, plan.proShop.map(row => row.ref));
   for (const row of plan.proShop) {
+    const ref = shopRefs.get(row.ref) || row.ref;
     const memberId = await memberUuid(client, cache, row.memberId);
     const fields = {
       location_id: row.locationId,
@@ -934,19 +952,24 @@ export async function importGymdeskArchive(client: Db, input: ArchiveInput, opti
     const outcome = await saveByRef(client, {
       select: `select location_id, gymdesk_member_id, member_id, sold_on, sku, item_name, qty, amount_cents, status
                  from imported_pro_shop_sales where gymdesk_ref = $1`,
-      selectParams: [row.ref],
+      selectParams: [ref],
       insert: `insert into imported_pro_shop_sales
                  (location_id, gymdesk_member_id, member_id, gymdesk_ref, sold_on, sku, item_name, qty, amount_cents, status)
                values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
       insertParams: [row.locationId, row.memberId || null, memberId, row.ref, row.soldOn, row.sku, row.itemName, row.qty, row.amountCents, row.status],
       update: `update imported_pro_shop_sales
-                  set location_id = $2, gymdesk_member_id = $3, member_id = $4, sold_on = $5,
+                  set location_id = $2, gymdesk_member_id = coalesce($3, gymdesk_member_id), member_id = coalesce($4, member_id), sold_on = $5,
                       sku = $6, item_name = $7, qty = $8, amount_cents = $9, status = $10, imported_at = now()
                 where gymdesk_ref = $1`,
-      updateParams: [row.ref, row.locationId, row.memberId || null, memberId, row.soldOn, row.sku, row.itemName, row.qty, row.amountCents, row.status],
-      same: prev => same(prev, fields, Object.keys(fields)),
+      updateParams: [ref, row.locationId, row.memberId || null, memberId, row.soldOn, row.sku, row.itemName, row.qty, row.amountCents, row.status],
+      same: prev => same(prev, fields, Object.entries(fields).flatMap(([name, value]) => (value === '' ? [] : name))),
     });
     tally(summary, outcome);
+  }
+  // A sale that is already here as a full order is not counted a second time.
+  for (const school of shopSchools) {
+    const orders = await client.query(`select 1 from imported_shop_orders where location_id = $1 limit 1`, [school]);
+    if (orders.rows.length) await client.query(replaceShopRowsSql(`'${school.replace(/'/g, "''")}'`));
   }
 
   for (const row of plan.waiverDocuments) {

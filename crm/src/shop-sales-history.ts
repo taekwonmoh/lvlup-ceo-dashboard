@@ -18,7 +18,9 @@ import { cashKey } from './earlier-charge.ts';
 import { CrmError } from './errors.ts';
 import { loadPayer } from './family-payer.ts';
 import { loadMoneyTaken, type PaidPayment } from './money-back.ts';
+import { orderItemsSql, shopRowCountsSql } from './gymdesk-orders.ts';
 import { paymentReceiptsEnabled, type FollowUpDeps } from './payment-followup.ts';
+import { importedInLedgerSql, importedPriceSql } from './payments-ledger.ts';
 import { actorSchools } from './pos-fulfillment.ts';
 import type { Sql, SqlPool } from './query.ts';
 import { canRefund, cardRefundsOffText, cardRefundsOn, type RefundEnv } from './refund-access.ts';
@@ -64,7 +66,14 @@ const ROWS = `
          i.item_name || case when i.qty > 1 then ' × ' || i.qty else '' end, i.sku, i.qty, i.amount_cents, i.tax_cents,
          coalesce(i.total_cents, i.amount_cents + coalesce(i.tax_cents, 0) + coalesce(i.fee_cents, 0)), 'gymdesk', 'GymDesk', null, lower(i.status), '', null
     from imported_pro_shop_sales i left join members m on m.id = i.member_id
-   where i.location_id = any($1::text[]) and i.sold_on between $2::date and $3::date`;
+   where i.location_id = any($1::text[]) and i.sold_on between $2::date and $3::date and ${shopRowCountsSql('i')}
+  union all
+  select 'gymdesk-order:' || o.id, 'gymdesk', o.sold_on, coalesce(o.sold_at, o.imported_at), o.location_id, coalesce(nullif(btrim(concat_ws(' ', m.first_name, m.last_name)), ''), o.customer_name),
+         ${orderItemsSql('o')}, '', coalesce((select sum(ol.qty)::int from imported_shop_order_lines ol where ol.order_id = o.id), 0), ${importedPriceSql('o')}, o.tax_cents,
+         o.total_cents, 'gymdesk', case when o.method_label = '' then 'GymDesk' else 'GymDesk · ' || o.method_label end, null, lower(o.status),
+         coalesce(nullif(o.order_number, ''), nullif(o.invoice_ref, ''), o.gateway_txn_ref), nullif(o.sold_by, '')
+    from imported_shop_orders o left join members m on m.id = o.member_id
+   where o.location_id = any($1::text[]) and o.sold_on between $2::date and $3::date and not ${importedInLedgerSql('o')}`;
 
 const FOUND = `select * from (${ROWS}) r
   where ($4::text is null or r.method = $4)

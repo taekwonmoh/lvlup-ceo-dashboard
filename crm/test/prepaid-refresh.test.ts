@@ -329,11 +329,12 @@ test('--refresh is a known flag', async () => {
   }
 });
 
-test('refresh updates a changed payment, removes a missing GymDesk row, and leaves another school and a non-GymDesk row', async () => {
+test('refresh updates a changed payment, never deletes one or a shop sale, and leaves another school and a non-GymDesk row', async () => {
   const existing: HistorySnapshot = {
     payments: [
       { key: 'pay:txn:waunakee:aaa', status: 'scheduled', gymdesk: true },
       { key: 'pay:txn:waunakee:gone', status: 'scheduled', gymdesk: true },
+      { key: 'pay:txn:waunakee:kept', status: 'paid', gymdesk: true },
       { key: 'crm-native-payment', status: 'paid', gymdesk: false },
     ],
     bookings: [{ key: 'book:1', status: 'booked', gymdesk: true }],
@@ -356,15 +357,18 @@ test('refresh updates a changed payment, removes a missing GymDesk row, and leav
   const plan = planSchoolRefresh(existing, incoming);
   assert.equal(plan.payments.inserted, 1);
   assert.equal(plan.payments.updated, 1);
-  assert.deepEqual(plan.payments.removeKeys, ['pay:txn:waunakee:gone']);
+  // One that never happened is canceled. One that was paid is history and is left alone.
+  assert.deepEqual(plan.payments.removeKeys, []);
+  assert.deepEqual(plan.payments.cancelKeys, ['pay:txn:waunakee:gone']);
+  assert.equal(plan.payments.kept, 1);
   assert.equal(plan.bookings.updated, 1);
   assert.equal(plan.bookings.removed, 0);
   assert.equal(plan.checkins.unchanged, 1);
   assert.equal(plan.leads.inserted, 1);
   assert.equal(plan.leads.removed, 1);
   assert.deepEqual(plan.leads.removeKeys, ['lead-1']);
-  assert.equal(plan.proShop.removed, 1);
-  assert.equal(plan.payments.removeKeys.includes('crm-native-payment'), false);
+  assert.deepEqual([plan.proShop.removed, plan.proShop.kept, plan.proShop.removeKeys], [0, 1, []]);
+  assert.equal(plan.payments.cancelKeys.includes('crm-native-payment'), false);
 
   const veronaOnly = planHistoryRefresh(
     [{ key: 'pay:verona', status: 'paid', gymdesk: true }],
@@ -382,15 +386,16 @@ test('refresh updates a changed payment, removes a missing GymDesk row, and leav
   };
   await applyHistoryRemovals(db, 'waunakee', plan);
   const tables = sql.map(row => row.text);
-  assert.ok(tables.some(text => /delete from imported_payments/i.test(text)));
+  assert.equal(tables.some(text => /delete from imported_payments/i.test(text)), false);
   assert.ok(tables.some(text => /update imported_leads/i.test(text) && /inactive/i.test(text)));
-  assert.ok(tables.some(text => /delete from imported_pro_shop_sales/i.test(text)));
+  assert.equal(tables.some(text => /delete from imported_pro_shop_sales/i.test(text)), false);
   assert.equal(tables.some(text => /delete from charges/i.test(text)), false);
   assert.equal(tables.some(text => /delete from attendance/i.test(text)), false);
   assert.equal(tables.some(text => /\bdelete from bookings\b/i.test(text)), false);
   assert.equal(tables.some(text => /\bupdate leads\b/i.test(text)), false);
   assert.ok(sql.every(row => row.params[0] === 'waunakee'));
-  const paymentDelete = sql.find(row => /delete from imported_payments/i.test(row.text));
-  assert.deepEqual(paymentDelete?.params[1], ['pay:txn:waunakee:gone']);
-  assert.match(paymentDelete?.text || '', /gymdesk_ref is not null/);
+  const canceled = sql.find(row => /update imported_payments/i.test(row.text));
+  assert.deepEqual(canceled?.params[1], ['pay:txn:waunakee:gone']);
+  assert.match(canceled?.text || '', /gymdesk_ref is not null/);
+  assert.match(canceled?.text || '', /lower\(status\) in \('scheduled', 'pending', 'overdue', 'upcoming'\)/);
 });

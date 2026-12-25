@@ -57,10 +57,12 @@ import { importGymdeskArchive, planGymdeskArchive, type ArchiveDirectoryPerson, 
 import {
   applyHistoryRemovals,
   checkinFingerprint,
+  exportedPayment,
   planSchoolRefresh,
   readHistorySnapshot,
   refreshCountLines,
   refreshCounts,
+  type ExportedPayment,
   type HistoryIncoming,
 } from './gymdesk-refresh.ts';
 import { expandLinkedMemberIds, householdsAtSchool, importPaymentCrosswalk, parsePaymentCrosswalk } from './payment-link.ts';
@@ -783,7 +785,7 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
 function fullHistoryIncoming(
   school: string,
   archive: {
-    payments: { locationId: string; ref: string; status: string }[];
+    payments: ExportedPayment[];
     bookings: { locationId: string; ref: string; status: string }[];
     leads: { locationId: string; leadId: string; status: string }[];
     proShop: { locationId: string; ref: string; status: string }[];
@@ -802,7 +804,7 @@ function fullHistoryIncoming(
     leads: [],
     proShop: [],
   };
-  for (const row of archive.payments) if (row.locationId === school) incoming.payments.push({ key: row.ref, status: row.status });
+  for (const row of archive.payments) if (row.locationId === school) incoming.payments.push({ key: row.ref, status: row.status, payment: exportedPayment(row) });
   for (const row of archive.bookings) if (row.locationId === school) incoming.bookings.push({ key: row.ref, status: row.status });
   for (const row of archive.leads) if (row.locationId === school) incoming.leads.push({ key: row.leadId, status: row.status });
   for (const row of archive.proShop) if (row.locationId === school) incoming.proShop.push({ key: row.ref, status: row.status });

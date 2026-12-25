@@ -301,10 +301,35 @@ A recurring row with a blank frequency, a blank member name, or an unknown frequ
 
 | Table | Missing from the new export |
 |---|---|
-| `imported_payments` | deleted, this school, `gymdesk_ref` only |
+| `imported_payments` | kept. One still waiting to be paid (scheduled, pending, overdue, upcoming) is set to `canceled` |
 | `imported_bookings` | deleted, this school, `gymdesk_ref` only |
 | `imported_checkins` and `imported_former_checkins` | deleted, this school, `gymdesk_ref` only |
 | `imported_leads` | `status` set to `inactive` |
-| `imported_pro_shop_sales` | deleted, this school, `gymdesk_ref` only |
+| `imported_pro_shop_sales` | kept |
 
-A dry run with `CRM_TEST_DATABASE_URL` prints inserted, updated, and removed counts and rolls back. Without that URL the dry run says the database was not read. Commit applies the same counts. Live `charges`, `attendance`, `bookings`, and `leads` are not deleted. A row that did not come from GymDesk is not deleted. The command does not charge and it does not deploy.
+A dry run with `CRM_TEST_DATABASE_URL` prints inserted, updated, and removed counts and rolls back. Without that URL the dry run says the database was not read. Commit applies the same counts. A payment or shop row that comes back under another id (its transaction number is known now, or its row number moved) updates the stored row, and a blank in the export never clears a stored value. Live `charges`, `attendance`, `bookings`, and `leads` are not deleted. A row that did not come from GymDesk is not deleted. The command does not charge and it does not deploy.
+
+## 8. Complete payment history
+
+`crm/scripts/gymdesk-history.ts` reads GymDesk's own payments and Sales exports so payments can be checked after GymDesk is closed. It only adds or fills in `imported_payments`, `imported_shop_orders`, `imported_shop_order_lines`, and the two `gymdesk_history_*` tables, and marks an `imported_pro_shop_sales` row as replaced when the full order is here. It deletes nothing and changes no schedule, price, bill date, membership, status, opt-out, or note.
+
+Files, one folder outside the repo, all downloaded the same day:
+
+| Name | GymDesk page |
+|---|---|
+| `<school>-payments.csv` | Payments, all dates, all statuses, Export |
+| `<school>-sales-direct.csv` and `<school>-sales-online.csv` | Sales, the Direct list and the Online list, Export |
+| `<school>-sales.csv` | in place of those two, when one file has every sale |
+
+The Sales columns have not been seen. An unknown or missing column stops the run and every one is listed. Say what it is with `--map "sales:Column=field"`, leave it out with `--ignore "sales:Column"`, or say the file has none with `--without "sales:field"`.
+
+```
+node --experimental-strip-types scripts/gymdesk-history.ts --dir <folder> --exported-on YYYY-MM-DD
+node --experimental-strip-types scripts/gymdesk-history.ts --dir <folder> --exported-on YYYY-MM-DD --sql-out <new folder>
+```
+
+The first command only says what is in the files. The second writes numbered SQL files, each under 700 KB and each one transaction. Run them in order in the SQL editor. A `rows` file only stores what the export says. A `finish` file matches, adds, and attaches, and stops with nothing changed when an earlier file was not run or a later export is already in. Running any of them again changes nothing. The last file, `check`, only reads. `--compare` does the same on the test copy and undoes it, and `--commit` keeps it there. Both need `CRM_TEST_DATABASE_URL` and `--expect-host`.
+
+A payment is matched on school with transaction and invoice number, then on invoice number with the member, day, and amount, one row to one row. An invoice number alone never matches. A payment is attached to a student by GymDesk's member number only. An order is attached by member number, then by a payment with the same transaction number, then by an email only one family has, then by an older shop row of the same day and item whose name agrees. A name alone attaches nothing, and those are listed for staff.
+
+The history is complete through the day before the files were downloaded, and only when the payments and all of the shop sales are loaded with no unreadable row. Billing, then Transactions shows that date and the comparison to owners and managers (`GET /v1/billing/gymdesk-history`).

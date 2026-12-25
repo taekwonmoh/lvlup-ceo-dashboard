@@ -1,9 +1,10 @@
 /**
  * Money collected, by school and category: GymDesk payments, GymDesk shop sales, and the
- * CRM's payments ledger. What was really paid, before sales tax and card fees. A card payment that is both in
- * the ledger and in an import counts once. Read-only.
+ * CRM's payments ledger. What was really paid, before sales tax and card fees. A payment that
+ * is in more than one of them counts once. Read-only.
  */
 import { paymentTaxCategory } from './accounting-export.ts';
+import { orderRevenueSql, shopRowCountsSql } from './gymdesk-orders.ts';
 import { importedCentsSql, importedInLedgerSql, importedPaidSql } from './payments-ledger.ts';
 import type { SqlPool } from './query.ts';
 
@@ -25,6 +26,11 @@ export async function collectedRevenue(pool: SqlPool, scope: string[] | null, st
        select s.location_id, 'retail', s.amount_cents
          from imported_pro_shop_sales s
         where lower(coalesce(s.status, '')) = 'paid' and s.sold_on >= $2::date and s.sold_on < $3::date
+          and ${shopRowCountsSql('s')}
+       union all
+       select o.location_id, 'retail', ${importedCentsSql('o')}
+         from imported_shop_orders o
+        where ${importedPaidSql('o')} and o.sold_on >= $2::date and o.sold_on < $3::date and ${orderRevenueSql('o')}
        union all
        select mp.location_id, mp.kind, mp.amount_cents
          from manual_payments mp
