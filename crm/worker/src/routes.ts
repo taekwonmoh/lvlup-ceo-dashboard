@@ -73,6 +73,8 @@ import { handleReceiptSettings, isReceiptSettingsPath } from '../../src/sale-rec
 import { assertStaffFamilyScope } from '../../src/family-scope.ts';
 import { followUpDepsFromEnv } from '../../src/payment-followup.ts';
 import { handleFailedPayments, isFailedPaymentsPath } from '../../src/failed-payments.ts';
+import { handleMemberSplit, handleSplits, isMemberSplitPath, isPublicSplitSetupPath, isSplitPath } from '../../src/split-routes.ts';
+import { handlePublicSplitSetup } from '../../src/split-setup.ts';
 import { handlePaymentRefund, isPaymentRefundPath } from '../../src/payment-refund.ts';
 import { handleTransactions, isTransactionsPath } from '../../src/transactions.ts';
 import { handlePlanPayments, isPlanPaymentPath } from '../../src/plan-payments.ts';
@@ -1136,6 +1138,10 @@ export async function dispatchCrm(input: {
     // Family handoff page. The token is signed at the desk and carries no phone
     // or email. The page asks for those fields here, then complete reuses the
     // pipeline convert (still gated by MEMBERS_PIPELINE_WRITE_ENABLED).
+    // The private link a payer of a split gets. It shows their own share and nothing about the other payer.
+    if (isPublicSplitSetupPath(method, parts)) {
+      return await handlePublicSplitSetup({ parts, body: await readJson(), pool: pool as unknown as SqlPool, env, clientIp: input.clientIp });
+    }
     if (method === 'GET' && parts[0] === 'v1' && parts[1] === 'public' && parts[2] === 'enroll' && parts[3] === 'prefill' && parts.length === 4) {
       return await publicEnrollPrefill(pool, url.searchParams.get('t'), input.tokenSecret);
     }
@@ -1524,6 +1530,12 @@ export async function dispatchCrm(input: {
         actor,
         pool: pool as unknown as SqlPool,
         env,
+      });
+    }
+    // Two payers on one student's tuition. Only a share's own "charge" can take money.
+    if (isSplitPath(method, parts)) {
+      return await handleSplits({
+        method, parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env,
       });
     }
     // Refunds, credits, and account adjustments. The ledger write always works.
@@ -2568,6 +2580,9 @@ export async function dispatchCrm(input: {
     }
     // A family places its own hold (family-holds). Off at each school until staff turn it on in
     // Settings. Moves the next payment; never charges. No family route cancels a membership.
+    if (isMemberSplitPath(method, parts)) {
+      return await handleMemberSplit({ method, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env });
+    }
     if (isFamilyHoldPath(method, parts)) {
       return await handleFamilyHolds({ method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env });
     }

@@ -1103,9 +1103,10 @@ export async function importStaging(client: Db, input: {
              first_name = excluded.first_name,
              last_name = excluded.last_name,
              phone = coalesce(excluded.phone, guardians.phone),
-             secondary_email = coalesce(excluded.secondary_email, guardians.secondary_email),
-             email_2 = coalesce(excluded.email_2, guardians.email_2),
-             phone_2 = coalesce(excluded.phone_2, guardians.phone_2)
+             -- A second contact who is a payer of their own now is never put back.
+             secondary_email = case when guardians.second_contact_moved_to is null then coalesce(excluded.secondary_email, guardians.secondary_email) end,
+             email_2 = case when guardians.second_contact_moved_to is null then coalesce(excluded.email_2, guardians.email_2) end,
+             phone_2 = case when guardians.second_contact_moved_to is null then coalesce(excluded.phone_2, guardians.phone_2) end
            returning id`,
           [member.email, payer.first, payer.last, member.phone || null, member.email2 || null, member.email2 || null, member.phone2 || null],
         );

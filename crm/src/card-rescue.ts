@@ -436,7 +436,7 @@ function visibleSchools(actor: Actor, school: string): string[] {
 }
 
 /** Whether the page behind the link can save a card: the same switches the family's own wallet needs. */
-const linkSavesCards = (env: CardRescueEnv): boolean => cardOnFileEnabled(env) && env.BILLING_CHARGES_ENABLED === '1'
+export const linkSavesCards = (env: CardRescueEnv): boolean => cardOnFileEnabled(env) && env.BILLING_CHARGES_ENABLED === '1'
   && ((env.AUTHORIZENET_MODE || 'sandbox') !== 'live' || env.AUTHORIZENET_LIVE === '1');
 
 async function mintLink(pool: Sql, env: CardRescueEnv, row: RescueCase, actorEmail?: string | null) {
