@@ -923,7 +923,8 @@
     paid: ['ok', 'Paid'],
     due: ['wait', 'Upcoming'],
     failed: ['bad', 'Past due'],
-    returned: ['ok', 'Refunded'],
+    // A refund, a bank return, or a dispute. The label says which payment it was.
+    returned: ['ok', 'Returned'],
     posted: ['ok', 'Credit'],
   };
   function historyPill(status) {

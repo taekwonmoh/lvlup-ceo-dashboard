@@ -75,7 +75,7 @@ import {
   cancelFamilyRegistration, familyPayConfig, handleFamilyCheckout, joinEventWaitlist, readFamilyOrder, schoolsTakingPayment, takesPayment,
   type CheckoutDeps, type CheckoutEnv,
 } from './event-checkout.ts';
-import { ORDER_REFUNDED, readEventOrder } from './event-orders.ts';
+import { ORDER_MONEY_BACK, readEventOrder } from './event-orders.ts';
 import {
   assertBookingWindow,
   loadSchoolBookingSettings,
@@ -849,7 +849,7 @@ export async function listFamilyReservations(
   const checking = await paymentsBeingChecked(pool, family.familyIds, members, today);
   const eventRows = await pool.query(
     `select r.id, r.event_id, r.member_id, r.status, r.source, r.order_id, r.payment_status, r.amount_paid_cents,
-            o.total_cents as order_total, o.seats, ${ORDER_REFUNDED} as refunded,
+            o.total_cents as order_total, o.seats, ${ORDER_MONEY_BACK},
             o.method_label, o.invoice_number, coalesce(e.starts_on, e.ends_on)::text > $2 as before_day, e.instructor_id,
             e.name, e.starts_on, e.ends_on, e.start_time, e.end_time, e.location_id,
             m.first_name, m.last_name
@@ -908,8 +908,11 @@ export async function listFamilyReservations(
       paid: row.order_id != null && row.payment_status === 'paid'
         ? {
           amountCents: Number(row.amount_paid_cents) || 0, methodLabel: String(row.method_label || ''), invoiceNumber: String(row.invoice_number || ''),
-          // The whole payment, which can cover more than one student. A refund is made on all of it.
-          payment: { totalCents: Number(row.order_total) || 0, refundedCents: Number(row.refunded) || 0, people: Number(row.seats) || 1 },
+          // The whole payment, which can cover more than one student. What went back comes off all of it.
+          payment: {
+            totalCents: Number(row.order_total) || 0, refundedCents: Number(row.refunded) || 0, returnedCents: Number(row.returned) || 0,
+            disputedCents: Number(row.disputed) || 0, people: Number(row.seats) || 1,
+          },
         }
         : null,
       // The same rule cancelFamilyRegistration enforces.
