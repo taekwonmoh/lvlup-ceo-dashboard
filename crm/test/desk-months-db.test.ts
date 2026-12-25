@@ -241,6 +241,19 @@ test('what the bank takes back is owed again, and only that much. A dispute wait
   assert.deepEqual([now.deskBill, /disputed/.test(now.deskOpen.why), code(await cash('2026-12-19', 5000))], [null, true, 'not_at_desk']);
 });
 
+test('a payment the bank takes back in two parts: the desk is asked for each part once', async () => {
+  await byCard('2026-11-19');
+  const [{ ref }] = await paid();
+  await bankTakes(ref, 4000, 'return', '2026-11-24');
+  await bankTakes(ref, 3000, 'return', '2026-11-25');
+  assert.deepEqual(await shown(), ['2026-12-19', 'due', '2026-11-19 7000']);
+  assert.equal((await cash('2026-11-19', 7000)).status, 201);
+  await bankTakes(ref, 8000, 'return', '2026-11-26');
+  assert.deepEqual(await shown(), ['2026-12-19', 'due', '2026-11-19 8000']);
+  assert.equal((await cash('2026-11-19', 8000)).status, 201);
+  assert.deepEqual([await shown(), (await items()).map(row => row.slice(0, 2))], [['2026-12-19', 'due', '2026-12-19 15000'], [['2026-11-19', 'settled']]]);
+});
+
 test('a hold moves months paid ahead along, and none of them is taken again', async () => {
   for (const day of ['2026-11-19', '2026-12-19', '2027-01-19']) await cash(day);
   const held = await freezeMembership(pool as any, { MEMBERSHIP_LIFECYCLE_ENABLED: '1' } as any, { actor: ownerActor, membershipId: membership, startOn: '2026-12-01', endOn: '2026-12-31', reason: 'travel' } as any);

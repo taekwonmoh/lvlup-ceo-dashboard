@@ -3,6 +3,7 @@
  * Saves only. Nothing here charges a card.
  */
 import type { SettledPart } from './billing-plan.ts';
+import { TUITION_KINDS } from './payments-ledger.ts';
 import type { Sql } from './query.ts';
 
 /**
@@ -78,7 +79,7 @@ export async function answerBill(db: Sql, input: { itemId: string; transactionId
  * owed. A person collects it: another try by itself could cost the family another bank fee.
  * A disputed card payment says so, because collecting it again before the bank decides can
  * take the money twice. `backCents` is the tuition that went back. When that is less than
- * the bill, only that much is owed again.
+ * the bill, only that much is owed again, and a later part is added to it.
  */
 export type BackReason = 'payment_returned' | 'payment_disputed';
 export async function reopenReturnedBill(db: Sql, transactionId: string, why: BackReason = 'payment_returned', backCents: number | null = null): Promise<boolean> {
@@ -91,7 +92,7 @@ export async function reopenReturnedBill(db: Sql, transactionId: string, why: Ba
       where gateway_transaction_id = $1 and status = 'charged' returning membership_id, bill_date::text as bill_date`,
     [transactionId, why, backCents],
   )).rows[0];
-  if (!row) return false;
+  if (!row) return backCents === null ? false : askForMore(db, transactionId, why, backCents);
   await db.query(
     `update billing_charge_ledger set status = 'failed', needs_staff = true, retry_on = null, failure_reason = $3, updated_at = now(),
             amount_cents = least(amount_cents, coalesce($4::int, amount_cents)), fee_cents = case when $4::int < amount_cents then 0 else fee_cents end
@@ -102,6 +103,58 @@ export async function reopenReturnedBill(db: Sql, transactionId: string, why: Ba
 }
 
 /**
+ * Money went back once more on a payment whose bill is already open again, or was closed since.
+ * The new part is owed on top of what is still open. What the family paid at the desk after the
+ * first part stays paid, and the bill is never more than the payment was. False when nothing
+ * went back before this: then the whole bill was already asked for when the charge was stopped.
+ */
+async function askForMore(db: Sql, transactionId: string, why: BackReason, backCents: number): Promise<boolean> {
+  const bill = (await db.query(
+    `select id::text as id, status, needs_staff, reason, amount_cents, settled_with from recurring_billing_items
+      where gateway_transaction_id = $1 and status in ('declined', 'error', 'skipped', 'settled', 'waived') order by bill_date desc limit 1 for update`,
+    [transactionId],
+  )).rows[0];
+  if (!bill) return false;
+  const refs = (bill.settled_with as SettledPart[]).filter(part => part.source === 'ledger').map(part => part.ref);
+  const paid = (await db.query(
+    `select sum(p.amount_cents)::int as cents,
+            (select coalesce(-sum(r.amount_cents), 0)::int from manual_payments r
+              where r.refund_of = p.payment_ref and r.entry_type in ('return', 'chargeback') and r.status = 'paid' and r.kind = any($2::text[])) as back,
+            array(select distinct o.payment_ref::text from manual_payments o where o.payment_ref::text = any($3::text[]) and o.recorded_at > min(p.recorded_at)) as later
+       from manual_payments p
+      where p.gateway_trans_id = $1 and p.entry_type = 'payment' and p.kind = any($2::text[]) group by p.payment_ref limit 1`,
+    [transactionId, TUITION_KINDS, refs],
+  )).rows[0];
+  if (!paid || Number(paid.back) <= backCents) return false;
+  const since = (bill.settled_with as SettledPart[]).filter(part => part.source === 'ledger' && (paid.later as string[]).includes(part.ref)).reduce((sum, part) => sum + Number(part.cents), 0);
+  const open = isOpen(bill) ? Number(bill.amount_cents) : 0;
+  const owed = Math.min(open + backCents, Number(paid.cents) - since);
+  if (owed <= open) return false;
+  await reopenAt(db, String(bill.id), owed, bill.reason === 'payment_disputed' ? 'payment_disputed' : why);
+  return true;
+}
+
+/** Still owed, whoever has to answer it. */
+const isOpen = (bill: Record<string, any>) => bill.status === 'declined' || bill.status === 'error' || (bill.status === 'skipped' && bill.needs_staff === true);
+
+/** This much of the bill is owed, and a person collects it. */
+async function reopenAt(db: Sql, itemId: string, owedCents: number, why: BackReason, settledWith?: SettledPart[]): Promise<void> {
+  const bill = (await db.query(
+    `update recurring_billing_items
+        set status = 'declined', needs_staff = true, retry_on = null, reason = $3, settled_with = coalesce($4::jsonb, settled_with),
+            amount_cents = $2, fee_cents = 0, total_cents = $2, updated_at = now()
+      where id = $1 returning membership_id, bill_date::text as bill_date`,
+    [itemId, owedCents, why, settledWith ? JSON.stringify(settledWith) : null],
+  )).rows[0];
+  await db.query(
+    `update billing_charge_ledger set status = 'failed', needs_staff = true, retry_on = null, failure_reason = $4,
+            amount_cents = $3, fee_cents = 0, updated_at = now()
+      where membership_id = $1 and period_on = $2::date and status in ('settled', 'failed', 'waived')`,
+    [bill.membership_id, bill.bill_date, owedCents, why],
+  );
+}
+
+/**
  * A register payment for one bill was given back whole, or voided because it was rung up by
  * mistake, so that month is owed again and the desk can take it. Part of a refund, or a payment
  * that was not taken for one bill, leaves it closed. Call it after the refund is saved.
@@ -109,22 +162,28 @@ export async function reopenReturnedBill(db: Sql, transactionId: string, why: Ba
 export async function reopenRefundedBill(db: Sql, input: { paymentRef: string; membershipId: string; periodOn: string; kinds: string[] }): Promise<boolean> {
   const row = (await db.query(
     `update recurring_billing_items i
-        set status = 'skipped', live_claim = false, needs_staff = true, retry_on = null, reason = 'payment_refunded', settled_with = k.parts,
-            amount_cents = greatest(0, i.amount_cents - k.cents), fee_cents = 0, total_cents = greatest(0, i.amount_cents - k.cents), updated_at = now()
-       from (select b.id, coalesce(jsonb_agg(x) filter (where x->>'ref' <> $1::text), '[]'::jsonb) as parts, coalesce(sum((x->>'cents')::int) filter (where x->>'ref' <> $1::text), 0)::int as cents
+        set status = case when i.status = 'settled' then 'skipped' else i.status end, needs_staff = true, retry_on = null, settled_with = k.parts,
+            -- A card already paid this bill once, and one bill keeps one card payment. The register takes it.
+            reason = case when i.reason in ('payment_disputed', 'payment_returned') then i.reason when i.gateway_transaction_id is not null then 'payment_returned' else 'payment_refunded' end,
+            amount_cents = k.owed, fee_cents = 0, total_cents = k.owed, updated_at = now()
+       from (select b.id, coalesce(jsonb_agg(x) filter (where x->>'ref' <> $1::text), '[]'::jsonb) as parts,
+                    -- The rest of a bill that is still open stays owed too.
+                    case when b.status = 'settled'
+                         then greatest(sum((x->>'cents')::int) filter (where x->>'ref' = $1::text), b.amount_cents - coalesce(sum((x->>'cents')::int) filter (where x->>'ref' <> $1::text), 0))
+                         else b.amount_cents + sum((x->>'cents')::int) filter (where x->>'ref' = $1::text) end::int as owed
                from recurring_billing_items b, jsonb_array_elements(b.settled_with) x group by b.id) k
-      where k.id = i.id and i.membership_id = $2::uuid and i.bill_date = $3::date and i.status = 'settled'
+      where k.id = i.id and i.membership_id = $2::uuid and i.bill_date = $3::date and (i.status in ('settled', 'declined', 'error') or (i.status = 'skipped' and i.needs_staff))
         and i.settled_with @> jsonb_build_array(jsonb_build_object('source', 'ledger', 'ref', $1::text))
         and (select coalesce(sum(p.amount_cents), 0) from manual_payments p
               where (p.payment_ref = $1::uuid or p.refund_of = $1::uuid) and p.status = 'paid' and p.kind = any($4::text[])) <= 0
-      returning i.amount_cents`,
+      returning i.amount_cents, i.reason`,
     [input.paymentRef, input.membershipId, input.periodOn, input.kinds],
   )).rows[0];
   if (!row) return false;
   await db.query(
-    `update billing_charge_ledger set status = 'failed', needs_staff = true, retry_on = null, failure_reason = 'payment_refunded', amount_cents = $3, fee_cents = 0, updated_at = now()
-      where membership_id = $1 and period_on = $2::date and status = 'settled'`,
-    [input.membershipId, input.periodOn, row.amount_cents],
+    `update billing_charge_ledger set status = 'failed', needs_staff = true, retry_on = null, failure_reason = $4, amount_cents = $3, fee_cents = 0, updated_at = now()
+      where membership_id = $1 and period_on = $2::date and status in ('settled', 'failed')`,
+    [input.membershipId, input.periodOn, row.amount_cents, row.reason],
   );
   return true;
 }
@@ -139,8 +198,8 @@ export async function reopenSettledBills(db: Sql, input: { paymentRef: string; k
   const why = input.why || 'payment_returned';
   const part = JSON.stringify([{ source: 'ledger', ref: input.paymentRef }]);
   const bills = (await db.query(
-    `select id::text as id, membership_id, bill_date::text as bill_date, settled_with from recurring_billing_items
-      where settled_with @> $1::jsonb and status = 'settled' order by bill_date desc, id for update`,
+    `select id::text as id, status, needs_staff, reason, amount_cents, settled_with from recurring_billing_items
+      where settled_with @> $1::jsonb and status in ('settled', 'waived', 'declined', 'error', 'skipped') order by bill_date desc, id for update`,
     [part],
   )).rows;
   if (!bills.length) return 0;
@@ -149,36 +208,23 @@ export async function reopenSettledBills(db: Sql, input: { paymentRef: string; k
       where (payment_ref = $1::uuid or refund_of = $1::uuid) and status = 'paid' and kind = any($2::text[])`,
     [input.paymentRef, input.kinds],
   )).rows[0].cents);
-  type Part = { source: string; ref: string; cents: number };
-  const mine = (row: Part) => row.source === 'ledger' && row.ref === input.paymentRef;
-  const used = bills.reduce((sum, bill) => sum + (bill.settled_with as Part[]).filter(mine).reduce((n, row) => n + Number(row.cents), 0), 0);
+  const mine = (row: SettledPart) => row.source === 'ledger' && row.ref === input.paymentRef;
+  const used = bills.reduce((sum, bill) => sum + (bill.settled_with as SettledPart[]).filter(mine).reduce((n, row) => n + Number(row.cents), 0), 0);
   let short = Math.min(used - Math.max(0, left), input.backCents);
   let opened = 0;
   // The newest month first: the payment paid the older ones before it.
   for (const bill of bills) {
     if (short <= 0) break;
     let owed = 0;
-    const parts = (bill.settled_with as Part[]).map(row => {
+    const parts = (bill.settled_with as SettledPart[]).map(row => {
       const take = mine(row) ? Math.min(Number(row.cents), short) : 0;
       short -= take;
       owed += take;
       return { ...row, cents: Number(row.cents) - take };
     }).filter(row => row.cents > 0);
     if (!owed) continue;
-    // What another payment covered stays on the bill, so it is not used twice.
-    await db.query(
-      `update recurring_billing_items
-          set status = 'declined', live_claim = false, needs_staff = true, retry_on = null, reason = $4, settled_with = $2::jsonb,
-              amount_cents = $3, fee_cents = 0, total_cents = $3, updated_at = now()
-        where id = $1`,
-      [bill.id, JSON.stringify(parts), owed, why],
-    );
-    await db.query(
-      `update billing_charge_ledger set status = 'failed', needs_staff = true, retry_on = null, failure_reason = $4,
-              amount_cents = $3, fee_cents = 0, updated_at = now()
-        where membership_id = $1 and period_on = $2::date and status = 'settled'`,
-      [bill.membership_id, bill.bill_date, owed, why],
-    );
+    // What another payment covered stays on the bill, so it is not used twice. What an earlier part left open is still owed too.
+    await reopenAt(db, bill.id, owed + (isOpen(bill) ? Number(bill.amount_cents) : 0), bill.reason === 'payment_disputed' ? 'payment_disputed' : why, parts);
     opened += 1;
   }
   return opened;
