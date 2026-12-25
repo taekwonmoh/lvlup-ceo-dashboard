@@ -78,6 +78,10 @@ function makeMock(seed: { memberships?: Row[]; holds?: Row[]; links?: Array<{ me
     const q = sql.toLowerCase();
     if (q === 'begin' || q === 'commit' || q === 'rollback') return { rows: [], rowCount: 0 };
 
+    // Billing dates, freezes, and the student's own status are covered on a real database
+    // in billing-schedule-db.test.ts.
+    if (/^(update|select)[^]*(imported_billing_schedules|recurring_billing_items|membership_freezes)/.test(q) || q.startsWith('update members m')
+      || (q.startsWith('update holds') && q.includes("set status = 'ended'"))) return { rows: [], rowCount: 0 };
     if (q.startsWith('insert into scheduled_cancellations')) {
       const [membership_id, location_id, received_on, earliest_completion_on, effective_on, reason, notice_days, notice_anchor, prorate_final, prior_hold_days, resume_status, prior_ends_on, source, request_id, created_by] = params;
       const row = {
@@ -142,7 +146,7 @@ function makeMock(seed: { memberships?: Row[]; holds?: Row[]; links?: Array<{ me
       return { rows: [], rowCount: row ? 1 : 0 };
     }
     if (q.includes("set status = 'executed'")) {
-      const row = scheduled.find(item => item.id === params[0] && item.status === 'scheduled');
+      const row = scheduled.find(item => item.membership_id === params[0] && item.status === 'scheduled');
       if (row) row.status = 'executed';
       return { rows: [], rowCount: row ? 1 : 0 };
     }

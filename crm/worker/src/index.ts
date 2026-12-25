@@ -4,15 +4,14 @@
  * DATABASE_URL is the local fallback. Neither value is logged or returned.
  * Charges, QuickBooks, and message delivery stay off unless a later approval flips them.
  *
- * scheduled() runs the daily imported-schedule billing pass. The database config
- * defaults to enabled = false and dry_run = true, so the cron cannot charge
- * until those columns are flipped and the existing charge flags are on.
+ * scheduled() runs src/daily-jobs.ts. Its billing step only charges when the database
+ * config is on (it defaults to enabled = false and dry_run = true), the school has a
+ * start date, and the existing charge flags are on.
  */
 import { handleWorkerRequest, type CrmWorkerEnv } from './app.ts';
 import { workerLoaders } from './fixtures.ts';
 import { createCrmPool, resolveDatabase } from './db.ts';
-import { runDailyRecurringBillingCron } from '../../src/daily-recurring-billing.ts';
-import { sweepUnrecordedPayments } from '../../src/payments-ledger.ts';
+import { runDailyJobs } from '../../src/daily-jobs.ts';
 import type { SqlPool } from '../../src/query.ts';
 
 const loaders = workerLoaders();
@@ -29,36 +28,18 @@ export default {
   ): Promise<void> {
     const source = resolveDatabase(env);
     if (!source.connectionString) {
-      console.error(JSON.stringify({ event: 'recurring_billing_cron_skipped', reason: 'database_unconfigured' }));
+      console.error(JSON.stringify({ event: 'daily_jobs_skipped', reason: 'database_unconfigured' }));
       return;
     }
     const pool = createCrmPool(source.connectionString);
     const work = (async () => {
       try {
-        const result = await runDailyRecurringBillingCron(pool as unknown as SqlPool, env);
-        console.log(JSON.stringify({
-          event: 'recurring_billing_cron',
-          runId: result.id,
-          runDate: result.runDate,
-          mode: result.mode,
-          plannedCount: result.plannedCount,
-          chargedCount: result.chargedCount,
-          declinedCount: result.declinedCount,
-          skippedCount: result.skippedCount,
-          missingProfileCount: result.missingProfileCount,
-          errorCount: result.errorCount,
-        }));
+        for (const result of await runDailyJobs(pool as unknown as SqlPool, env)) {
+          console[result.status === 'failed' ? 'error' : 'log'](JSON.stringify({ event: 'daily_job', ...result }));
+        }
       } catch (err) {
         const message = err instanceof Error ? err.message : 'cron_failed';
-        console.error(JSON.stringify({ event: 'recurring_billing_cron_failed', message }));
-      }
-      try {
-        // Charges nobody: it only saves approved charges the ledger missed.
-        const swept = await sweepUnrecordedPayments(pool as unknown as SqlPool);
-        console.log(JSON.stringify({ event: 'payment_ledger_sweep', ...swept }));
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'sweep_failed';
-        console.error(JSON.stringify({ event: 'payment_ledger_sweep_failed', message }));
+        console.error(JSON.stringify({ event: 'daily_jobs_failed', message }));
       } finally {
         await pool.end().catch(() => undefined);
       }

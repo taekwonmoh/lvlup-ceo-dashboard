@@ -35,7 +35,9 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
 import { findCardPayload } from './card-guard.ts';
 import { chicagoToday } from './dates.ts';
+import { endMembership, ownMemberships, restartMembership } from './billing-schedule.ts';
 import { syncPipelineHold } from './membership-lifecycle.ts';
+import { scheduleMemberCancel } from './scheduled-cancel.ts';
 import { CrmError } from './errors.ts';
 import { adsConversionsEnabled, queueAdStage, type AdsEnv } from './ads-leads.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
@@ -610,20 +612,22 @@ export async function placeHold(
     && String(row.hold_reason || '') === reason
     && dateText(row.hold_resume_on) === resumeOn;
   if (!idempotent) {
-    await pool.query(
-      `update members
-       set status = 'hold', hold_reason = $2, hold_resume_on = $3::date,
-           cancel_reason = null, canceled_on = null, status_changed_at = now()
-       where id = $1`,
-      [row.id, reason, resumeOn],
-    );
-    await syncPipelineHold(pool, {
-      memberId: String(row.id),
-      actorEmail: staff.email,
-      action: 'hold',
-      reason,
-      resumeOn,
-      today: chicagoToday(),
+    await withTx(pool, async client => {
+      await client.query(
+        `update members
+         set status = 'hold', hold_reason = $2, hold_resume_on = $3::date,
+             cancel_reason = null, canceled_on = null, status_changed_at = now()
+         where id = $1`,
+        [row.id, reason, resumeOn],
+      );
+      await syncPipelineHold(client, {
+        memberId: String(row.id),
+        actorEmail: staff.email,
+        action: 'hold',
+        reason,
+        resumeOn,
+        today: chicagoToday(),
+      });
     });
   }
   return {
@@ -652,17 +656,19 @@ export async function resumeHold(
   if (current !== 'hold') {
     throw new CrmError(409, 'bad_transition', `A ${current} member is not on hold.`);
   }
-  await pool.query(
-    `update members
-     set status = 'active', hold_reason = null, hold_resume_on = null, status_changed_at = now()
-     where id = $1`,
-    [row.id],
-  );
-  await syncPipelineHold(pool, {
-    memberId: String(row.id),
-    actorEmail: staff.email,
-    action: 'resume',
-    today: chicagoToday(),
+  await withTx(pool, async client => {
+    await client.query(
+      `update members
+       set status = 'active', hold_reason = null, hold_resume_on = null, status_changed_at = now()
+       where id = $1`,
+      [row.id],
+    );
+    await syncPipelineHold(client, {
+      memberId: String(row.id),
+      actorEmail: staff.email,
+      action: 'resume',
+      today: chicagoToday(),
+    });
   });
   return { status: 200, body: { memberId: String(row.id), status: 'active', idempotent: false, charged: false } };
 }
@@ -697,16 +703,41 @@ export async function cancelMember(
   if (current !== 'active' && current !== 'hold') {
     throw new CrmError(409, 'bad_transition', `A ${current} member cannot be canceled.`);
   }
-  await pool.query(
-    `update members
-     set status = 'cancelled', cancel_reason = $2, canceled_on = $3::date,
-         hold_reason = null, hold_resume_on = null, status_changed_at = now()
-     where id = $1`,
-    [row.id, reason, canceledOn],
+  const today = chicagoToday();
+  if (canceledOn > today) {
+    const scheduled = await scheduleMemberCancel(pool, {
+      memberId: String(row.id), locationId: String(row.location_id), effectiveOn: canceledOn, reason, actorEmail: staff.email, today,
+    });
+    if (!scheduled) throw new CrmError(409, 'no_membership', 'This member has no membership to end later. Cancel them on the day they leave.');
+    return {
+      status: 200,
+      body: { memberId: String(row.id), status: current, scheduled: true, cancelReason: reason, canceledOn, idempotent: false, charged: false },
+    };
+  }
+  await withTx(pool, async client => {
+    for (const membershipId of await ownMemberships(client, String(row.id), ['trial', 'active', 'hold', 'past_due', 'pending_cancel'])) {
+      await endMembership(client, { membershipId, endsOn: canceledOn, today });
+    }
+    await client.query(
+      `update members
+       set status = 'cancelled', cancel_reason = $2, canceled_on = $3::date,
+           hold_reason = null, hold_resume_on = null, status_changed_at = now()
+       where id = $1`,
+      [row.id, reason, canceledOn],
+    );
+  });
+  // Siblings on the same membership keep it, at the same price, until staff change it.
+  const shared = await pool.query(
+    `select ms.id from memberships ms join membership_members mm on mm.membership_id = ms.id
+      where mm.member_id = $1 and ms.status::text in ('active', 'hold', 'past_due', 'pending_cancel')`,
+    [row.id],
   );
   return {
     status: 200,
-    body: { memberId: String(row.id), status: 'cancelled', cancelReason: reason, canceledOn, idempotent: false, charged: false },
+    body: {
+      memberId: String(row.id), status: 'cancelled', cancelReason: reason, canceledOn, idempotent: false, charged: false,
+      sharedMembershipIds: shared.rows.map(item => String(item.id)),
+    },
   };
 }
 
@@ -730,13 +761,25 @@ export async function reactivate(
   if (current !== 'cancelled') {
     throw new CrmError(409, 'bad_transition', `A ${current} member cannot be reactivated.`);
   }
-  await pool.query(
-    `update members
-     set status = 'active', cancel_reason = null, canceled_on = null, status_changed_at = now()
-     where id = $1`,
-    [row.id],
-  );
-  return { status: 200, body: { memberId: String(row.id), status: 'active', idempotent: false, charged: false } };
+  const nextBillOn = await withTx(pool, async client => {
+    await client.query(
+      `update members
+       set status = 'active', cancel_reason = null, canceled_on = null, status_changed_at = now()
+       where id = $1`,
+      [row.id],
+    );
+    // Only the membership that ended last comes back, not every plan they ever had.
+    const last = (await client.query(
+      `select ms.id::text as id from memberships ms join membership_members mm on mm.membership_id = ms.id
+        where mm.member_id = $1 and ms.status = 'cancelled'
+          and not exists (select 1 from memberships o join membership_members om on om.membership_id = o.id
+                           where om.member_id = $1 and o.status::text in ('active', 'past_due', 'hold', 'pending_cancel'))
+        order by ms.ends_on desc nulls last, ms.started_on desc, ms.id limit 1`,
+      [row.id],
+    )).rows[0];
+    return last ? restartMembership(client, { membershipId: last.id, today: chicagoToday() }) : null;
+  });
+  return { status: 200, body: { memberId: String(row.id), status: 'active', nextBillOn, idempotent: false, charged: false } };
 }
 
 // ===========================================================================

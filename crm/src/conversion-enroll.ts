@@ -59,6 +59,7 @@
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
+import { ensureBillingSchedule } from './billing-schedule.ts';
 import { findCardPayload } from './card-guard.ts';
 import { prepareCharge, type ChargeEnv } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
@@ -516,6 +517,8 @@ export async function convertWithPlan(
         `insert into membership_members (membership_id, member_id) values ($1, $2) on conflict do nothing`,
         [membershipId, memberId],
       );
+      // The first month is due today. If the family pays it at the desk, the daily run counts that payment.
+      if (!isPrepaid) await ensureBillingSchedule(client, { membershipId, amountCents: billingAmountCents, cadence: String(plan.interval), firstBillOn: today });
 
       const enrollment = await client.query(
         `insert into conversion_enrollments

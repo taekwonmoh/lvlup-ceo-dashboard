@@ -51,6 +51,7 @@
  * tuition charge per student; the sibling discount changes the single rate.
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { ensureBillingSchedule } from './billing-schedule.ts';
 import { findCardPayload } from './card-guard.ts';
 import {
   chargeGateBlocked,
@@ -461,6 +462,10 @@ export async function enrollFamily(
           `insert into membership_members (membership_id, member_id) values ($1, $2) on conflict do nothing`,
           [membershipId, memberId],
         );
+        // The agreed price, with the sibling discount. The first month is due today.
+        if (m.term !== 'prepaid_12mo') {
+          await ensureBillingSchedule(client, { membershipId, amountCents: m.billingAmountCents, cadence: String(m.plan.interval), firstBillOn: today });
+        }
 
         outMembers.push({
           memberId,

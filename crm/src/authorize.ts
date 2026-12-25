@@ -385,18 +385,21 @@ async function postAuthNet(
 ): Promise<AuthNetResponse> {
   const host = target.mode === 'live' ? 'Authorize.net' : 'the Authorize.net sandbox';
   let res: Response;
+  let text: string;
   try {
     res = await doFetch(target.endpoint, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(request),
+      // Without a limit, one hung connection would hold up everyone behind it.
+      signal: AbortSignal.timeout(30_000),
     });
+    text = await res.text();
   } catch (err) {
     throw new CrmError(502, 'gateway_unreachable', `Could not reach ${host}.`, {
       cause: err instanceof Error ? err.message : String(err),
     });
   }
-  const text = await res.text();
   if (!res.ok) {
     throw new CrmError(502, 'gateway_http_error', `${host} returned HTTP ${res.status}.`, {
       httpStatus: res.status,

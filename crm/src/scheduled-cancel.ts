@@ -17,6 +17,7 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { assertLocationId } from './automations.ts';
 import { findCardPayload } from './card-guard.ts';
 import { addDays } from './holds.ts';
+import { endMembership, ownMemberships } from './billing-schedule.ts';
 import { recordApprovedHoldFreeze } from './membership-lifecycle.ts';
 import { CrmError } from './errors.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
@@ -569,6 +570,93 @@ export async function undoScheduledCancellation(
   });
 }
 
+/**
+ * End every membership whose cancel date has come: billing, holds, and the student's own
+ * status. Each one is its own transaction, so one bad row does not keep the others billing.
+ * The daily job calls this for every school.
+ */
+export async function runDueCancellations(pool: SqlPool, input: {
+  asOf: string;
+  actorEmail: string;
+  canSee?: (locationId: string) => boolean;
+}): Promise<{ executed: Array<{ id: string; membershipId: string; locationId: string; effectiveOn: string; prorateFinal: boolean }>; failed: string[] }> {
+  const due = (await pool.query(
+    `select id::text as id, membership_id::text as membership_id, location_id,
+            effective_on::text as effective_on, prorate_final, reason,
+            prior_ends_on::text as prior_ends_on
+       from scheduled_cancellations
+      where status = 'scheduled' and effective_on <= $1
+      order by effective_on, id`,
+    [input.asOf],
+  )).rows;
+  const out = { executed: [] as Awaited<ReturnType<typeof runDueCancellations>>['executed'], failed: [] as string[] };
+  for (const row of due) {
+    if (input.canSee && !input.canSee(String(row.location_id))) continue;
+    try {
+      await withTx(pool, async client => {
+        await endMembership(client, {
+          membershipId: row.membership_id,
+          endsOn: endsOnForCancel(row.effective_on, row.prior_ends_on ? String(row.prior_ends_on) : null),
+          today: input.asOf,
+        });
+        // A student with no other plan has left. One with another plan is still a member.
+        await client.query(
+          `update members m
+              set status = 'cancelled', cancel_reason = coalesce($2, m.cancel_reason), canceled_on = $3::date,
+                  hold_reason = null, hold_resume_on = null, status_changed_at = now()
+             from membership_members mm
+            where mm.membership_id = $1 and m.id = mm.member_id and m.status in ('active', 'hold', 'trial')
+              and not exists (select 1 from membership_members om join memberships o on o.id = om.membership_id
+                               where om.member_id = m.id and o.status::text in ('trial', 'active', 'hold', 'past_due', 'pending_cancel'))`,
+          [row.membership_id, row.reason, row.effective_on],
+        );
+        await audit(client, input.actorEmail, 'cancel_executed', 'scheduled_cancellation', row.id, String(row.location_id));
+      });
+      out.executed.push({
+        id: row.id, membershipId: row.membership_id, locationId: String(row.location_id), effectiveOn: row.effective_on, prorateFinal: row.prorate_final === true,
+      });
+    } catch {
+      out.failed.push(row.id);
+    }
+  }
+  return out;
+}
+
+/**
+ * Members list: the member leaves on a later day. Billing stops from that day and the
+ * daily job ends the membership then. Returns how many memberships will end.
+ */
+export async function scheduleMemberCancel(pool: SqlPool, input: {
+  memberId: string; locationId: string; effectiveOn: string; reason: string; actorEmail: string | null; today: string;
+}): Promise<number> {
+  return withTx(pool, async client => {
+    const memberships = await ownMemberships(client, input.memberId, ['trial', 'active', 'hold', 'past_due', 'pending_cancel']);
+    for (const membershipId of memberships) {
+      const now = (await client.query(`select status::text as status, ends_on::text as ends_on, location_id from memberships where id = $1`, [membershipId])).rows[0];
+      const open = await loadOpen(client, membershipId);
+      const id = open
+        ? String((await client.query(
+          `update scheduled_cancellations set effective_on = $2, earliest_completion_on = least(earliest_completion_on, $2::date),
+                  received_on = least(received_on, $2::date), reason = $3, updated_by = $4, updated_at = now()
+            where id = $1 returning id::text as id`,
+          [open.id, input.effectiveOn, input.reason, input.actorEmail],
+        )).rows[0].id)
+        : String((await client.query(
+          `insert into scheduled_cancellations
+             (membership_id, location_id, received_on, earliest_completion_on, effective_on, status, reason, notice_days, resume_status, prior_ends_on, source, created_by)
+           values ($1, $2, $3, $4, $4, 'scheduled', $5, 0, $6, $7, 'staff', $8) returning id::text as id`,
+          [membershipId, now.location_id, input.today, input.effectiveOn, input.reason, now.status, now.ends_on, input.actorEmail],
+        )).rows[0].id);
+      await client.query(
+        `update memberships set status = 'pending_cancel', ends_on = $2 where id = $1`,
+        [membershipId, endsOnForCancel(input.effectiveOn, open ? open.prior_ends_on : now.ends_on)],
+      );
+      await audit(client, input.actorEmail || '', open ? 'cancel_changed' : 'cancel_scheduled', 'scheduled_cancellation', id, String(now.location_id));
+    }
+    return memberships.length;
+  });
+}
+
 export async function executeDueCancellations(
   pool: SqlPool,
   env: HoldCancelEnv | undefined,
@@ -580,51 +668,19 @@ export async function executeDueCancellations(
   const actor = requireStaff(input.actor);
   const asOf = assertDate(input.asOf, 'asOf');
   const policy = noticePolicyFromEnv(env);
-  const executed = await withTx(pool, async client => {
-    const due = await client.query(
-      `select id::text as id, membership_id::text as membership_id, location_id,
-              effective_on::text as effective_on, status, prorate_final,
-              prior_ends_on::text as prior_ends_on
-         from scheduled_cancellations
-        where status = 'scheduled' and effective_on <= $1
-        order by effective_on, id`,
-      [asOf],
-    );
-    const done: Array<Record<string, unknown>> = [];
-    for (const row of due.rows) {
-      if (!canSeeLocation(actor, String(row.location_id))) continue;
-      const effectiveOn = String(row.effective_on);
-      const endsOn = endsOnForCancel(effectiveOn, row.prior_ends_on ? String(row.prior_ends_on) : null);
-      await client.query(
-        `update memberships
-            set status = 'cancelled', next_bill_on = null, ends_on = $2
-          where id = $1`,
-        [row.membership_id, endsOn],
-      );
-      await client.query(
-        `update scheduled_cancellations
-            set status = 'executed', executed_at = now(), updated_at = now()
-          where id = $1 and status = 'scheduled'`,
-        [row.id],
-      );
-      await audit(client, actor.email, 'cancel_executed', 'scheduled_cancellation', String(row.id), String(row.location_id));
-      done.push({
-        id: String(row.id),
-        membershipId: String(row.membership_id),
-        locationId: String(row.location_id),
-        effectiveOn,
-        status: 'executed',
-        membershipStatus: 'cancelled',
-        nextBillOn: null,
-        finalCharge: policy.prorateFinalCharge || row.prorate_final === true ? 'deferred' : 'none',
-        invoiceCreated: false,
-      });
-    }
-    return done;
-  });
+  const run = await runDueCancellations(pool, { asOf, actorEmail: actor.email, canSee: locationId => canSeeLocation(actor, locationId) });
+  if (run.failed.length && !run.executed.length) throw new CrmError(500, 'cancel_failed', 'The cancellations could not be saved. Try again.');
+  const executed = run.executed.map(row => ({
+    ...row,
+    status: 'executed',
+    membershipStatus: 'cancelled',
+    nextBillOn: null,
+    finalCharge: policy.prorateFinalCharge || row.prorateFinal ? 'deferred' : 'none',
+    invoiceCreated: false,
+  }));
   return {
     status: 200,
-    body: { executed, count: executed.length, charged: false, invoiceCreated: false, persisted: true },
+    body: { executed, count: executed.length, failed: run.failed.length, charged: false, invoiceCreated: false, persisted: true },
   };
   });
 }
@@ -877,6 +933,7 @@ export async function decideHoldCancelRequest(
       const effectiveOn = request.requested_on || earliestCancelOn({
         receivedOn: request.received_on,
         approvedOn: today,
+        priorHoldDays: await priorHoldDays(client, membershipId, request.received_on),
         policy,
       }).earliestOn;
       const scheduled = await scheduleOn(client, {

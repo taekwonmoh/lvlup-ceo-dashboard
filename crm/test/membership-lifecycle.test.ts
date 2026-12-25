@@ -73,6 +73,11 @@ function makeMock(seed: { memberships?: Row[]; plans?: Row[]; holds?: Row[]; fre
 
     if (q === 'begin' || q === 'commit' || q === 'rollback') return { rows: [], rowCount: 0 };
 
+    if (q.startsWith('select ms.location_id, ms.next_bill_on')) {
+      const m = memberships.find(x => x.id === params[0])!;
+      return { rows: [{ location_id: m.location_id, next_bill_on: null, old_interval: 'monthly', new_interval: 'monthly', plan_name: plans.find(p => p.id === params[1])!.name }], rowCount: 1 };
+    }
+    if (q.startsWith('update membership_transfers') || q.startsWith('delete from membership_transfers')) return { rows: [], rowCount: 0 };
     // loadMembership
     if (q.startsWith('select ms.id') && q.includes('from memberships ms') && q.includes('where ms.id = $1')) {
       const m = memberships.find(x => x.id === params[0]);
@@ -142,6 +147,9 @@ function makeMock(seed: { memberships?: Row[]; plans?: Row[]; holds?: Row[]; fre
       transfers.push(row);
       return { rows: [{ ...row }], rowCount: 1 };
     }
+    // Billing dates are covered on a real database in billing-schedule-db.test.ts.
+    if (q.startsWith('update imported_billing_schedules')) return { rows: [], rowCount: 1 };
+    if (q.includes('imported_billing_schedules') || q.startsWith('update members ')) return { rows: [], rowCount: 0 };
     if (q.includes('hold-billing') || q.includes('hold-window')) return { rows: [{ n: 0 }], rowCount: 1 };
     if (q.startsWith('insert into audit_log')) return { rows: [], rowCount: 1 };
     throw new Error('unexpected SQL in membership-lifecycle test: ' + sql);

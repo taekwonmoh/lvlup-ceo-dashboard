@@ -37,6 +37,7 @@ import {
   importedCheckinRef,
   importStaging,
   importVisitors,
+  fillMonthEndAnchors,
   supersedeImportedMemberships,
   parseStagingImport,
   redactRunSummary,
@@ -646,7 +647,11 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
           : null;
         const liveMembers = staged.filter(member => member.status === 'active' || member.status === 'hold');
         const stagedLoad = await importStaging(client, { members: liveMembers, profiles: [], holds: [], waivers: [], rejected: roster.rejected });
-        await supersedeImportedMemberships(client, stagedLoad.keptByLocation);
+        const unreadMemberIds = [
+          ...(roster.rejected || []).map(row => row.memberId || ''),
+          ...skips.filter(row => row.entity === 'billing' && !['member_not_live', 'stopped_line', 'zero_amount_line'].includes(row.reason)).map(row => row.gymdeskId),
+        ];
+        await supersedeImportedMemberships(client, stagedLoad.keptByLocation, unreadMemberIds.filter(Boolean));
         await importVisitors(client, roster.visitors.map(visitor => ({ ...visitor, locationId: school })));
         if (options.tier === 'full') {
           const scheduleLoad = await importBillingSchedules(client, {
@@ -669,6 +674,8 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
               ignoreGymdeskNext: line.ignoreGymdeskNext,
             })),
             matchLine: true,
+            completeFor: [school],
+            unreadMemberIds,
           });
           for (const row of scheduleLoad.outcomes) {
             if (row.outcome !== 'skipped') continue;
@@ -703,6 +710,7 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
           ranks: ranks.rows,
           people,
         }, { refresh: options.refresh });
+        await fillMonthEndAnchors(client, school);
         if (refreshPlan) {
           await applyHistoryRemovals(client, school, refreshPlan);
           Object.assign(counts, refreshCounts(refreshPlan));

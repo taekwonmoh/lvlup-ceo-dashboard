@@ -288,7 +288,7 @@ const CATEGORY_SQL: Record<CaptureCategory, string> = {
   members: `select count(*)::int as n from crm_private.identity_crosswalk where gymdesk_member_id is not null`,
   guardians: `select count(*)::int as n from guardians`,
   emergencyContacts: `select count(*)::int as n from member_contacts where gymdesk_ref is not null`,
-  billingSchedules: `select count(*)::int as n from imported_billing_schedules`,
+  billingSchedules: `select count(*)::int as n from imported_billing_schedules where source = 'gymdesk'`,
   balances: `select count(*)::int as n from imported_account_balances`,
   checkins: `select count(*)::int as n from imported_checkins`,
   rankHistory: `select count(*)::int as n from imported_rank_history`,

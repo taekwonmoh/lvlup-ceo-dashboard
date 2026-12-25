@@ -307,7 +307,7 @@ test('a tuition charge the billing run made but did not save is swept in once, a
   )).rows[0].id;
   await pool.query('insert into membership_members (membership_id, member_id) values ($1, $2)', [membership, MEMBER]);
   const run = (await pool.query(`insert into recurring_billing_runs (run_date, mode, triggered_by) values ($1::date, 'live', 'cron') returning id`, [TODAY])).rows[0].id;
-  const item = async (gymdeskId: string, status: string, trans: string | null) => {
+  const item = async (gymdeskId: string, status: string, trans: string | null, billDate = TODAY) => {
     const schedule = (await pool.query(
       `insert into imported_billing_schedules (location_id, gymdesk_member_id, membership_id, amount_cents) values ('waunakee', $1, $2, 10000) returning id`,
       [gymdeskId, membership],
@@ -315,12 +315,13 @@ test('a tuition charge the billing run made but did not save is swept in once, a
     await pool.query(
       `insert into recurring_billing_items (run_id, schedule_id, bill_date, location_id, membership_id, amount_cents, fee_cents, total_cents, status, live_claim, gateway_transaction_id, updated_at)
        values ($1, $2, $3::date, 'waunakee', $4, 10000, 300, 10300, $5, true, $6, now() - interval '10 minutes')`,
-      [run, schedule, TODAY, membership, status, trans],
+      [run, schedule, billDate, membership, status, trans],
     );
     return schedule as string;
   };
   const schedule = await item('gd-21', 'charged', '40050000021');
-  await item('gd-22', 'planned', null);
+  // A membership is claimed once for a date, so this is its bill from a month before.
+  await item('gd-22', 'planned', null, '2026-11-24');
   assert.deepEqual(await sweepUnrecordedPayments(pool), { found: 1, recorded: 1 });
   assert.deepEqual(await sweepUnrecordedPayments(pool), { found: 0, recorded: 0 });
   const [row, ...rest] = await ledger();
@@ -345,27 +346,24 @@ test('a daily tuition charge with a dropped connection is listed for staff, and 
      values ('waunakee', 'gd-31', $1, 10000, 'monthly', 'active', $2::date) returning id`, [membership, TODAY],
   )).rows[0].id;
   await pool.query(`update recurring_billing_config set enabled = true, dry_run = false`);
-  await pool.query(`update merchant_accounts set environment = 'live', live_billing_enabled = true where location_id = 'waunakee'`);
+  await pool.query(`update merchant_accounts set environment = 'live', live_billing_enabled = true, billing_start_on = $1::date where location_id = 'waunakee'`, [TODAY]);
   const run = (env: Record<string, string> = {}) => runDailyRecurringBilling(pool as any, {
     ...ENV, AUTHORIZENET_MODE: 'live', AUTHORIZENET_LIVE: '1', PAYMENT_RECEIPTS_ENABLED: '0', EMAIL_DELIVERY_ENABLED: '0', ...env,
-  } as any, { billDate: TODAY, triggeredBy: 'cron' }, { fetch: (async () => { throw new TypeError('network down'); }) as unknown as typeof fetch, followUp: { env: {} } as any });
+  } as any, { triggeredBy: 'cron' }, { fetch: (async () => { throw new TypeError('network down'); }) as unknown as typeof fetch, followUp: { env: {} } as any });
   const list = async () => {
     await pool.query(`update recurring_billing_items set updated_at = now() - interval '10 minutes'`);
     return (await call(owner, 'GET', '/v1/billing/charges-to-check')).body.charges;
   };
   try {
     const result = await run();
-    assert.equal(result.errorCount, 1, JSON.stringify(result.items));
+    assert.equal(result.unconfirmedCount, 1, JSON.stringify(result.lines));
     const [row, ...rest] = await list();
     assert.equal(rest.length, 0);
     assert.deepEqual(
       [row.kind, row.memberName, row.amountCents, row.reason, row.invoiceNumber, row.canSettle],
-      ['tuition', 'Riley Sample', result.items[0].totalCents, 'Authorize.net did not give an answer.', result.items[0].invoiceNumber, false],
+      ['tuition', 'Riley Sample', result.lines[0].totalCents, 'Authorize.net did not give an answer.', result.lines[0].invoiceNumber, false],
     );
-    // The billing change saves this as its own status. A payment in the ledger is an answer.
-    await pool.query(`alter table recurring_billing_items drop constraint recurring_billing_items_status_check`);
-    await pool.query(`update recurring_billing_items set status = 'unconfirmed'`);
-    assert.equal((await list()).length, 1);
+    // A payment in the ledger is an answer.
     await recordGatewayPayment(pool, {
       claimKey: recurringClaimKey(schedule, TODAY), locationId: 'waunakee', paidOn: TODAY, method: 'card', transactionId: '40050000031',
       source: 'recurring', lines: [{ category: 'tuition', amountCents: 10000 }],
@@ -373,15 +371,18 @@ test('a daily tuition charge with a dropped connection is listed for staff, and 
     assert.deepEqual(await list(), []);
     await pool.query('delete from manual_payments');
     await pool.query('delete from recurring_billing_items');
+    await pool.query('delete from billing_charge_ledger');
+    await pool.query('update imported_billing_schedules set crm_next_bill_on = $2::date where id = $1', [schedule, TODAY]);
 
     // No login for the school, so nothing was sent and there is nothing to look up.
     assert.equal((await run({ AUTHORIZENET_API_LOGIN_ID: '', AUTHORIZENET_TRANSACTION_KEY: '' })).errorCount, 1);
     assert.deepEqual(await list(), []);
   } finally {
     await pool.query('delete from recurring_billing_items');
+    await pool.query('delete from billing_charge_ledger');
     await pool.query('delete from imported_billing_schedules where id = $1', [schedule]);
     await pool.query(`update recurring_billing_config set enabled = false, dry_run = true`);
-    await pool.query(`update merchant_accounts set environment = 'sandbox', live_billing_enabled = false where location_id = 'waunakee'`);
+    await pool.query(`update merchant_accounts set environment = 'sandbox', live_billing_enabled = false, billing_start_on = null where location_id = 'waunakee'`);
   }
 });
 

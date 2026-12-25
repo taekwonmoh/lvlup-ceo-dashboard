@@ -71,7 +71,7 @@ function mock(seed?: { start?: string; end?: string | null; status?: string }) {
         rowCount: 1,
       };
     }
-    if (q.includes('from membership_freezes') && q.includes('where membership_id = $1') && q.startsWith('select')) {
+    if (q.includes('from membership_freezes') && /where (f\.)?membership_id = \$1/.test(q) && q.startsWith('select')) {
       return { rows: freezes.map(row => ({ ...row })), rowCount: freezes.length };
     }
     if (q.includes('family_discount_rules') || q.includes('ms.status::text = \'active\'')) {
@@ -127,6 +127,8 @@ function mock(seed?: { start?: string; end?: string | null; status?: string }) {
       }
       return { rows: row ? [{ ...row }] : [], rowCount: row ? 1 : 0 };
     }
+    // This member has no billing schedule. billing-schedule-db.test.ts covers the dates.
+    if (q.includes('from imported_billing_schedules')) return { rows: [], rowCount: 0 };
     if (q.startsWith('update holds')) return { rows: [], rowCount: 1 };
     if (q.includes('hold-billing')) return { rows: [], rowCount: 1 };
     if (q.startsWith('insert into audit_log')) return { rows: [], rowCount: 1 };

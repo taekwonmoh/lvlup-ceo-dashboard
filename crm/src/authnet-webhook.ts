@@ -332,6 +332,40 @@ export type ReconcileResult = {
   reopened?: DunningRecord[];
 };
 
+type DailyBill = { id: string; membershipId: string | null; billDate: string; status: string };
+
+/** The daily billing run keeps its transaction ids on the bill itself. */
+async function dailyBillFor(client: Queryable, transId: string): Promise<DailyBill | null> {
+  const row = (await client.query(
+    `select id::text as id, membership_id::text as membership_id, bill_date::text as bill_date, status
+       from recurring_billing_items where gateway_transaction_id = $1 limit 1`,
+    [transId],
+  )).rows[0];
+  return row ? { id: String(row.id), membershipId: row.membership_id == null ? null : String(row.membership_id), billDate: String(row.bill_date), status: String(row.status) } : null;
+}
+
+/**
+ * A returned bank draft means the family still owes the month, so it goes to staff. It is
+ * not tried again by itself: another return costs the family another fee. A refund or void
+ * was somebody's choice, and staff-refund.ts already saved it, so the bill stays paid.
+ */
+async function reconcileDailyBill(client: Queryable, event: ParsedWebhookEvent, bill: DailyBill): Promise<ReconcileResult> {
+  const cls = classifyEvent(event.eventType);
+  if (cls === 'unknown') return { effect: 'ignored_unknown' };
+  if (bill.status !== 'charged') return { effect: 'unmatched' };
+  if (cls !== 'after_fail') return { effect: 'confirmed' };
+  await client.query(
+    `update recurring_billing_items set status = 'declined', needs_staff = true, retry_on = null, reason = 'payment_returned', updated_at = now() where id = $1`,
+    [bill.id],
+  );
+  await client.query(
+    `update billing_charge_ledger set status = 'failed', needs_staff = true, retry_on = null, failure_reason = 'payment_returned', updated_at = now()
+      where membership_id = $1 and period_on = $2::date and status = 'charged'`,
+    [bill.membershipId, bill.billDate],
+  );
+  return { effect: 'reopen', reopened: [] };
+}
+
 /**
  * DB reconciliation: match the event's transaction id against the recorded charge
  * outcomes, decide the effect with the pure core, and — only on a reopen — load
@@ -344,6 +378,8 @@ export async function reconcileWebhookEvent(
   onDate: string,
   env?: WebhookEnv,
 ): Promise<ReconcileResult> {
+  const bill = event.transId ? await dailyBillFor(client, event.transId) : null;
+  if (bill) return reconcileDailyBill(client, event, bill);
   const charge = event.transId ? await findChargeByTransId(client, event.transId) : null;
   const decision = decideReconcile(event, charge, onDate);
   if (decision.kind !== 'reopen') {

@@ -450,6 +450,7 @@ export async function readMigratedTotals(client: QueryClient): Promise<MigratedT
             coalesce(sum(amount_cents), 0)::bigint as amount_cents,
             coalesce(sum((reconciliation = 'conflict')::int), 0)::int as conflicts
        from imported_billing_schedules
+      where source = 'gymdesk'
       group by location_id`,
   );
   for (const row of billing.rows) {
@@ -461,7 +462,7 @@ export async function readMigratedTotals(client: QueryClient): Promise<MigratedT
   const billingConflictRows = await client.query(
     `select location_id, gymdesk_member_id, conflict_fields
        from imported_billing_schedules
-      where reconciliation = 'conflict'`,
+      where source = 'gymdesk' and reconciliation = 'conflict'`,
   );
   const billingConflicts: ConflictRef[] = billingConflictRows.rows.map(row => ({
     locationId: String(row.location_id),

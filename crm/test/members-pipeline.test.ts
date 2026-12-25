@@ -74,6 +74,9 @@ function makeMock(seed: { leads?: Row[]; members?: Row[]; registrations?: Row[] 
     if (q === 'begin' || q === 'commit' || q === 'rollback') return { rows: [], rowCount: 0 };
     if (q.includes('hold-billing') || q.includes('hold-window')) return { rows: [], rowCount: 0 };
 
+    // These members have no membership. What a cancel does to billing is in billing-schedule-db.test.ts.
+    if (/^select ms\.id(::text as id)? from memberships ms join membership_members/.test(q)) return { rows: [], rowCount: 0 };
+
     // --- counts ---
     if (q.includes('from leads') && q.includes("filter (where pipeline_status = 'new')")) {
       const scope = params[0] as string[] | null;

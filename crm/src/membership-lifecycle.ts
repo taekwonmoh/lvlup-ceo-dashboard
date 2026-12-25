@@ -47,6 +47,8 @@ import {
 } from './automations.ts';
 import { findCardPayload } from './card-guard.ts';
 import { chicagoToday } from './dates.ts';
+import { applyImportedDiscount } from './billing-plan.ts';
+import { changeBillingPlan, ensureBillingSchedule, refreshHoldDate } from './billing-schedule.ts';
 import { CrmError } from './errors.ts';
 import {
   addDays,
@@ -199,7 +201,11 @@ async function loadMembership(pool: SqlPool, actor: Actor, membershipId: string)
     `select ms.id, ms.location_id, ms.plan_id, ms.status::text as status, p.program::text as program,
             ms.family_id::text as family_id, ms.billing_cadence, p.interval::text as plan_interval,
             p.amount_cents, ms.discount_bps,
-            to_char(ms.next_bill_on, 'YYYY-MM-DD') as next_bill_on,
+            to_char(coalesce((select min(coalesce(h.skipped_from, s.crm_next_bill_on, s.gymdesk_next_bill_on))
+                                from imported_billing_schedules s
+                                left join holds h on h.membership_id = s.membership_id and h.status in ('active', 'approved')
+                                 and h.skipped_from >= h.start_on
+                               where s.membership_id = ms.id and s.schedule_status = 'active'), ms.next_bill_on), 'YYYY-MM-DD') as next_bill_on,
             to_char(ms.paid_through_on, 'YYYY-MM-DD') as paid_through_on,
             to_char(ms.ends_on, 'YYYY-MM-DD') as ends_on
      from memberships ms
@@ -319,7 +325,12 @@ type TransferRow = {
   reason: string | null;
   created_by: string | null;
   created_at: string | Date | null;
+  applied_at?: string | Date | null;
+  amount_cents?: number | null;
 };
+
+const TRANSFER_COLS = `id, membership_id, from_program, to_program, from_location_id, to_location_id,
+  from_plan_id, to_plan_id, effective_on, reason, created_by, created_at, applied_at, amount_cents`;
 
 function transferView(row: TransferRow) {
   return {
@@ -332,6 +343,8 @@ function transferView(row: TransferRow) {
     fromPlanId: row.from_plan_id ? String(row.from_plan_id) : null,
     toPlanId: row.to_plan_id ? String(row.to_plan_id) : null,
     effectiveOn: dateText(row.effective_on),
+    waiting: row.applied_at === null,
+    amountCents: row.amount_cents ?? null,
     reason: row.reason ? String(row.reason) : null,
     createdBy: row.created_by ? String(row.created_by) : null,
     createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at,
@@ -356,8 +369,7 @@ async function listFreezeRows(pool: SqlPool, membershipId: string): Promise<Free
 
 async function listTransferRows(pool: SqlPool, membershipId: string): Promise<TransferRow[]> {
   const r = await pool.query(
-    `select id, membership_id, from_program, to_program, from_location_id, to_location_id,
-            from_plan_id, to_plan_id, effective_on, reason, created_by, created_at
+    `select ${TRANSFER_COLS}
      from membership_transfers
      where membership_id = $1
      order by effective_on desc, created_at desc`,
@@ -500,6 +512,18 @@ async function applySchedule(client: Sql, membershipId: string, preview: HoldPre
             paid_through_on = coalesce($4::date, paid_through_on)
       where id = $1`,
     [membershipId, preview.nextBillAfter, nextEnds, nextPaid],
+  );
+}
+
+/** After a hold changes: the bill date the daily run uses, then the one shown on the membership. */
+async function syncBillDate(client: Sql, membershipId: string): Promise<void> {
+  await refreshHoldDate(client, membershipId);
+  await client.query(
+    `update memberships ms set next_bill_on = s.due
+       from (select min(coalesce(crm_next_bill_on, gymdesk_next_bill_on)) as due from imported_billing_schedules
+              where membership_id = $1 and schedule_status = 'active') s
+      where ms.id = $1 and s.due is not null and (ms.paid_through_on is null or ms.paid_through_on <= s.due)`,
+    [membershipId],
   );
 }
 
@@ -659,6 +683,7 @@ export async function freezeMembership(
         ],
       );
       await applySchedule(client, membership.id, preview, dateText(membership.ends_on), dateText(membership.paid_through_on));
+      await syncBillDate(client, membership.id);
       if (removeBookings && bookingsInWindow > 0) {
         await removeWindowBookings(client, membership.id, startOn, endOn);
         bookingsRemoved = bookingsInWindow;
@@ -744,7 +769,8 @@ async function endActiveFreeze(
   // A future resume date only moves the scheduled end. The hold stays active
   // until that date, so billing does not restart early.
   if (mode === 'ended' && resumeOn > today) {
-    const scheduledEnd = resumeOn < freezeStart ? freezeStart : resumeOn;
+    // resumeOn is the first day back.
+    const scheduledEnd = resumeOn <= freezeStart ? freezeStart : addDays(resumeOn, -1);
     let updated: FreezeRow;
     try {
       updated = await withTx(pool, async (client: Sql) => {
@@ -777,6 +803,7 @@ async function endActiveFreeze(
           [String(target.id), 'active', scheduledEnd, preview.prorationCreditCents, preview.resumeProrationCents, preview.nextBillAfter, String(actor.email || '').trim().toLowerCase() || null],
         );
         await applySchedule(client, membership.id, preview, dateText(membership.ends_on), dateText(membership.paid_through_on));
+        await syncBillDate(client, membership.id);
         await auditFreeze(client, String(actor.email || ''), 'membership_hold_scheduled', String(target.id), membership.location_id, {
           endOn: scheduledEnd,
         });
@@ -829,8 +856,9 @@ async function endActiveFreeze(
     updated = await withTx(pool, async (client: Sql) => {
       if (target.hold_id) {
         await client.query(
-          `update holds set status = 'ended', end_on = $2::date where id = $1`,
-          [String(target.hold_id), holdEnd],
+          `update holds set status = $3, end_on = $2::date where id = $1`,
+          // Ended on or before its first day: nobody was ever on hold.
+          [String(target.hold_id), holdEnd, resumeOn <= freezeStart ? 'denied' : 'ended'],
         );
       }
       const r = await client.query(
@@ -849,6 +877,7 @@ async function endActiveFreeze(
         ],
       );
       if (math) await applySchedule(client, membership.id, math, dateText(membership.ends_on), dateText(membership.paid_through_on));
+      await syncBillDate(client, membership.id);
       await auditFreeze(client, String(actor.email || ''), mode === 'ended' ? 'membership_resumed' : 'membership_freeze_cancelled', String(target.id), membership.location_id, {
         endOn: holdEnd,
         resumeOn,
@@ -971,6 +1000,7 @@ export async function patchFreeze(
         ],
       );
       await applySchedule(client, membership.id, preview, dateText(membership.ends_on), dateText(membership.paid_through_on));
+      await syncBillDate(client, membership.id);
       await auditFreeze(client, editor, 'membership_hold_edited', freezeId, membership.location_id, { endOn, indefinite, billingMode, holdFeeCents });
       return r.rows[0] as FreezeRow;
     });
@@ -980,69 +1010,109 @@ export async function patchFreeze(
   return { status: 200, body: { freeze: freezeView(updated!), charged: false, sent: false, live: false } };
 }
 
-/** Keep the member pipeline and the hold/cancel approval queue on the same freeze row. */
-export async function syncPipelineHold(pool: SqlPool, input: {
+/**
+ * Keep the Members list and the hold/cancel approval queue on the same freeze row. Covers
+ * every membership the student is on. A sibling's own membership is left alone.
+ */
+export async function syncPipelineHold(client: Sql, input: {
   memberId: string;
   actorEmail: string | null;
   action: 'hold' | 'resume';
   reason?: string | null;
+  /** First day back. */
   resumeOn?: string | null;
   today: string;
 }): Promise<{ freezeId: string | null }> {
-  const found = await pool.query(
+  const found = await client.query(
     `/* hold-billing */
      select ms.id::text as id, ms.location_id
        from memberships ms
        join membership_members mm on mm.membership_id = ms.id
       where mm.member_id = $1
-        and ms.status::text in ('active', 'hold', 'past_due')
-      order by ms.started_on desc
-      limit 1`,
+        and ms.status::text in ('active', 'hold', 'past_due', 'pending_cancel')
+        and not exists (select 1 from membership_members o join members m on m.id = o.member_id
+                         where o.membership_id = ms.id and o.member_id <> $1 and m.status::text in ('active', 'trial'))
+      order by ms.started_on desc, ms.id`,
     [input.memberId],
   );
-  if (!found.rowCount) return { freezeId: null };
-  const membershipId = String(found.rows[0].id);
-  const locationId = String(found.rows[0].location_id);
-  if (input.action === 'resume') {
-    await pool.query(
-      `/* hold-billing */
-       update membership_freezes
-          set status = 'ended', updated_at = now(), updated_by = $2
-        where membership_id = $1 and status = 'active'`,
-      [membershipId, input.actorEmail],
-    );
-    await pool.query(
-      `/* hold-billing */
-       update holds set status = 'ended', end_on = least(coalesce(end_on, $2::date), $2::date)
-        where membership_id = $1 and status in ('active', 'approved')`,
-      [membershipId, input.today],
-    );
-    return { freezeId: null };
+  const lastDay = addDays(input.today, -1);
+  let first: string | null = null;
+  for (const row of found.rows) {
+    const membershipId = String(row.id);
+    if (input.action === 'hold') {
+      // A changed reason or return date replaces the open hold instead of adding a second one.
+      const freezeId = await savePipelineHold(client, membershipId, String(row.location_id), input);
+      first ||= freezeId;
+    } else {
+      await client.query(
+        `/* hold-billing */
+         update membership_freezes
+            set status = 'ended', indefinite = false, end_on = greatest(start_on, least(coalesce(end_on, $3::date), $3::date)),
+                updated_at = now(), updated_by = $2
+          where membership_id = $1 and status = 'active'`,
+        [membershipId, input.actorEmail, lastDay],
+      );
+      await client.query(
+        `/* hold-billing */
+         update holds
+            set status = (case when start_on > $2::date then 'denied' else 'ended' end)::hold_status,
+                end_on = greatest(start_on, least(coalesce(end_on, $2::date), $2::date))
+          where membership_id = $1 and status in ('active', 'approved')`,
+        [membershipId, lastDay],
+      );
+      await client.query(`update memberships set status = 'active' where id = $1 and status = 'hold'`, [membershipId]);
+    }
+    await syncBillDate(client, membershipId);
   }
-  const startOn = input.today;
-  const endOn = input.resumeOn || null;
-  const inserted = await pool.query(
-    `insert into holds (membership_id, start_on, end_on, reason, status, note)
-     values ($1, $2::date, $3::date, $4::hold_reason, 'active', $5)
-     returning id`,
-    [membershipId, startOn, endOn, holdReasonFor(input.reason || 'other'), input.reason || null],
-  );
-  const holdId = String(inserted.rows[0].id);
-  const freeze = await pool.query(
-    `insert into membership_freezes
-       (membership_id, hold_id, start_on, end_on, reason, auto_resume, status, created_by,
-        indefinite, billing_mode, updated_by)
-     values ($1, $2, $3::date, $4::date, $5, $6, 'active', $7, $8, 'keep_day_prorate', $7)
-     returning id`,
-    [membershipId, holdId, startOn, endOn, input.reason || null, endOn != null, input.actorEmail, endOn == null],
-  );
-  const freezeId = String(freeze.rows[0].id);
-  await pool.query(
+  return { freezeId: first };
+}
+
+async function savePipelineHold(client: Sql, membershipId: string, locationId: string, input: {
+  actorEmail: string | null; reason?: string | null; resumeOn?: string | null; today: string;
+}): Promise<string> {
+  const reason = input.reason || null;
+  const open = (await client.query(
+    `select f.id::text as id, f.hold_id::text as hold_id, f.start_on::text as start_on
+       from membership_freezes f where f.membership_id = $1 and f.status = 'active' order by f.start_on limit 1`,
+    [membershipId],
+  )).rows[0];
+  const startOn = open && String(open.start_on) < input.today ? String(open.start_on) : input.today;
+  const last = input.resumeOn ? addDays(input.resumeOn, -1) : null;
+  const endOn = last && last < startOn ? startOn : last;
+  const values = [startOn, endOn, holdReasonFor(input.reason || 'other'), reason];
+  let holdId = open?.hold_id ? String(open.hold_id) : '';
+  if (holdId) {
+    await client.query(`update holds set start_on = $2::date, end_on = $3::date, reason = $4::hold_reason, status = 'active', note = $5 where id = $1`, [holdId, ...values]);
+  } else {
+    holdId = String((await client.query(
+      `insert into holds (membership_id, start_on, end_on, reason, status, note)
+       values ($1, $2::date, $3::date, $4::hold_reason, 'active', $5)
+       returning id`,
+      [membershipId, ...values],
+    )).rows[0].id);
+  }
+  const saved = open
+    ? await client.query(
+      `update membership_freezes
+          set hold_id = $2, start_on = $3::date, end_on = $4::date, reason = $5, auto_resume = $6, indefinite = $7, updated_by = $8, updated_at = now()
+        where id = $1 returning id`,
+      [open.id, holdId, startOn, endOn, reason, endOn != null, endOn == null, input.actorEmail],
+    )
+    : await client.query(
+      `insert into membership_freezes
+         (membership_id, hold_id, start_on, end_on, reason, auto_resume, status, created_by,
+          indefinite, billing_mode, updated_by)
+       values ($1, $2, $3::date, $4::date, $5, $6, 'active', $7, $8, 'keep_day_prorate', $7)
+       returning id`,
+      [membershipId, holdId, startOn, endOn, reason, endOn != null, input.actorEmail, endOn == null],
+    );
+  const freezeId = String(saved.rows[0].id);
+  await client.query(
     `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail)
      values ($1, 'membership_frozen', 'membership_freeze', $2, $3, $4::jsonb)`,
     [input.actorEmail, freezeId, locationId, JSON.stringify({ source: 'members_pipeline', charged: false, sent: false })],
   );
-  return { freezeId };
+  return freezeId;
 }
 
 export async function recordApprovedHoldFreeze(client: Sql, input: {
@@ -1063,6 +1133,7 @@ export async function recordApprovedHoldFreeze(client: Sql, input: {
     [input.membershipId, input.holdId, input.startOn, input.endOn, input.reason, input.actorEmail],
   );
   const freezeId = String(inserted.rows[0].id);
+  await syncBillDate(client, input.membershipId);
   await client.query(
     `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail)
      values ($1, 'membership_frozen', 'membership_freeze', $2, $3, $4::jsonb)`,
@@ -1107,13 +1178,68 @@ export type TransferInput = {
   toLocationId?: unknown;
   toPlanId?: unknown;
   effectiveOn?: unknown;
+  /** The agreed price in cents. Left out: the new plan's price less the member's saved discount. */
+  amountCents?: unknown;
   reason?: unknown;
 };
 
+/** Switch the membership, its students, and its billing to the new plan and school. The bill date stays. */
+async function applyTransfer(client: Sql, transfer: { id: string; membershipId: string; planId: string; locationId: string; amountCents: number }): Promise<boolean> {
+  const before = (await client.query(
+    `select ms.location_id, ms.next_bill_on::text as next_bill_on, old.interval::text as old_interval, p.interval::text as new_interval, p.name as plan_name
+       from memberships ms left join plans old on old.id = ms.plan_id join plans p on p.id = $2
+      where ms.id = $1 for update of ms`,
+    [transfer.membershipId, transfer.planId],
+  )).rows[0];
+  await client.query(
+    `update memberships set plan_id = $2, location_id = $3 where id = $1`,
+    [transfer.membershipId, transfer.planId, transfer.locationId],
+  );
+  if (transfer.locationId !== String(before.location_id)) {
+    await client.query(
+      `update members m set location_id = $3
+         from membership_members mm where mm.membership_id = $1 and m.id = mm.member_id and m.location_id = $2`,
+      [transfer.membershipId, before.location_id, transfer.locationId],
+    );
+  }
+  await client.query(`update membership_transfers set applied_at = now() where id = $1`, [transfer.id]);
+  const cadence = before.new_interval === before.old_interval ? null : String(before.new_interval);
+  const changed = await changeBillingPlan(client, {
+    membershipId: transfer.membershipId, locationId: transfer.locationId, planName: String(before.plan_name), amountCents: transfer.amountCents, cadence,
+  });
+  if (changed || !before.next_bill_on) return changed > 0;
+  return !!(await ensureBillingSchedule(client, {
+    membershipId: transfer.membershipId, amountCents: transfer.amountCents, cadence: String(before.new_interval), firstBillOn: String(before.next_bill_on),
+  }));
+}
+
+/** Plan and school changes whose day has come. One that fails is reported and does not stop the rest. */
+export async function applyDueTransfers(pool: SqlPool, today: string): Promise<{ applied: number; failed: string[] }> {
+  const due = (await pool.query(
+    `select t.id::text as id, t.membership_id::text as membership_id, t.to_plan_id::text as plan_id, t.to_location_id, t.amount_cents
+       from membership_transfers t join memberships ms on ms.id = t.membership_id
+      where t.applied_at is null and t.effective_on <= $1::date and ms.status::text not in ('cancelled', 'superseded')
+      order by t.effective_on, t.id`,
+    [today],
+  )).rows;
+  const failed: string[] = [];
+  for (const row of due) {
+    try {
+      await withTx(pool, client => applyTransfer(client, {
+        id: row.id, membershipId: row.membership_id, planId: row.plan_id, locationId: row.to_location_id, amountCents: Number(row.amount_cents),
+      }));
+    } catch {
+      failed.push(String(row.id));
+    }
+  }
+  return { applied: due.length - failed.length, failed };
+}
+
 /**
  * POST /v1/memberships/:id/transfer — move the student to a new program / location
- * / plan. Repoints the membership's plan_id (and location_id) so the NEXT scheduled
- * draft bills the new plan's rate (the billing engine joins the current plan). The
+ * / plan. Moves the membership, the student's school, and the daily billing schedule
+ * together, so the next bill is the new price at the new school. A later effective
+ * date waits in membership_transfers and the daily job applies it that morning. The
  * target is validated: canonical location, an active plan at that school, the
  * program matches the plan, and the program/tier combo is legal (no tier on an
  * Unlimited plan; a tier only on the 2x_week martial-arts track). Gated OFF ⇒
@@ -1174,8 +1300,15 @@ export async function transferMembership(
   const fromProgram = membership.program ? String(membership.program) : null;
   const toProgram = String(plan.program);
 
-  // Idempotent no-op: already on this plan at this school.
-  if (String(plan.id) === String(fromPlanId) && toLocationId === fromLocationId) {
+  const agreed = input.amountCents == null || input.amountCents === '' ? null : Number(input.amountCents);
+  if (agreed != null && (!Number.isInteger(agreed) || agreed < 0 || agreed > 10000000)) {
+    throw new CrmError(400, 'bad_amount', 'Enter the agreed price as dollars and cents.');
+  }
+  const amountCents = agreed ?? applyImportedDiscount(Number(plan.amount_cents), Number(membership.discount_bps || 0));
+
+  // Idempotent no-op: already on this plan at this school. Any change still waiting is dropped.
+  if (String(plan.id) === String(fromPlanId) && toLocationId === fromLocationId && agreed == null) {
+    await pool.query(`delete from membership_transfers where membership_id = $1 and applied_at is null`, [membership.id]);
     return {
       status: 200,
       body: {
@@ -1191,22 +1324,19 @@ export async function transferMembership(
     };
   }
 
+  const waits = effectiveOn > chicagoToday();
   let transfer: TransferRow;
+  let billingUpdated = false;
   try {
     transfer = await withTx(pool, async (client: Sql) => {
-      // Repoint the membership: plan (rate) + school. The billing engine reads the
-      // CURRENT plan, so the next draft bills the new rate — the follow-through.
-      await client.query(
-        `update memberships set plan_id = $2, location_id = $3 where id = $1`,
-        [String(membership.id), String(plan.id), toLocationId],
-      );
+      // One change can wait at a time. A new one takes its place.
+      await client.query(`delete from membership_transfers where membership_id = $1 and applied_at is null`, [membership.id]);
       const r = await client.query(
         `insert into membership_transfers
            (membership_id, from_program, to_program, from_location_id, to_location_id,
-            from_plan_id, to_plan_id, effective_on, reason, created_by)
-         values ($1, $2, $3, $4, $5, $6, $7, $8::date, $9, $10)
-         returning id, membership_id, from_program, to_program, from_location_id, to_location_id,
-                   from_plan_id, to_plan_id, effective_on, reason, created_by, created_at`,
+            from_plan_id, to_plan_id, effective_on, reason, created_by, applied_at, amount_cents)
+         values ($1, $2, $3, $4, $5, $6, $7, $8::date, $9, $10, null, $11)
+         returning ${TRANSFER_COLS}`,
         [
           String(membership.id),
           fromProgram,
@@ -1218,9 +1348,15 @@ export async function transferMembership(
           effectiveOn,
           reason || null,
           String(actor.email || '').trim().toLowerCase() || null,
+          amountCents,
         ],
       );
-      return r.rows[0] as TransferRow;
+      const row = r.rows[0] as TransferRow;
+      if (waits) return row;
+      billingUpdated = await applyTransfer(client, {
+        id: String(row.id), membershipId: String(membership.id), planId: String(plan.id), locationId: toLocationId, amountCents,
+      });
+      return { ...row, applied_at: new Date() };
     });
   } catch (err) {
     rethrowDb(err);
@@ -1235,10 +1371,12 @@ export async function transferMembership(
       locationId: toLocationId,
       program: toProgram,
       monthlyRateCents: Number(plan.amount_cents),
+      amountCents,
       effectiveOn,
+      waiting: waits,
       idempotent: false,
-      // The next draft bills the new rate. Nothing was charged by the transfer.
-      billingFollowThrough: true,
+      // Whether the daily billing schedule now has the new price. Nothing was charged.
+      billingFollowThrough: billingUpdated,
       charged: false,
       live: false,
     },

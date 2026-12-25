@@ -19,6 +19,8 @@
  * are on. Nothing here charges a card.
  */
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { closeBill, queueRetry, stopRetry } from './billing-items.ts';
+import { loadBillingConfig } from './billing-plan.ts';
 import { CrmError } from './errors.ts';
 import { rethrowDb, type Sql } from './query.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
@@ -280,6 +282,8 @@ export async function openRescueFromDecline(
     cardLast4?: string | null;
     attempt?: number;
     nextRetryOn?: string | null;
+    /** A bill of the daily run. Its own retry date is used as is, and null means no more tries. */
+    recurringItemId?: string | null;
   },
 ): Promise<RescueCase | null> {
   if (!isSchoolId(input.locationId)) return null;
@@ -287,7 +291,7 @@ export async function openRescueFromDecline(
   if (!invoice) return null;
   const today = chicagoToday();
   const delay = retryDelayDays(env);
-  const nextRetry = input.nextRetryOn || addDays(input.declinedOn, delay);
+  const nextRetry = input.nextRetryOn || (input.recurringItemId ? null : addDays(input.declinedOn, delay));
   const attempt = Math.max(1, Math.floor(Number(input.attempt) || 1));
   const retryStatus = retryStatusOf({
     attempt,
@@ -302,6 +306,20 @@ export async function openRescueFromDecline(
       `select id, status from declined_card_rescues where location_id = $1 and invoice_number = $2`,
       [input.locationId, invoice],
     )).rows[0] as { id: string; status: string } | undefined;
+    if (existing && input.recurringItemId) {
+      // The new card was declined too, so the family needs a working link again.
+      await pool.query(
+        `update declined_card_rescues
+            set decline_reason = coalesce($2, decline_reason), card_last4 = coalesce($3, card_last4), attempt = $4, next_retry_on = $5::date, retry_status = $6,
+                amount_cents = $7, recurring_item_id = $8, status = 'open', card_updated_at = null,
+                link_nonce = case when link_used_at is null then link_nonce else $9 end,
+                link_expires_at = case when link_used_at is null then link_expires_at else $10 end,
+                link_used_at = null, updated_at = now()
+          where id = $1`,
+        [existing.id, input.declineReason || null, cleanLast4(input.cardLast4), attempt, nextRetry, retryStatus, input.amountCents, input.recurringItemId, nonce, expires],
+      );
+      return loadCase(pool, existing.id);
+    }
     if (existing) {
       if (existing.status === 'resolved' || existing.status === 'paid') return loadCase(pool, existing.id);
       await pool.query(
@@ -322,8 +340,8 @@ export async function openRescueFromDecline(
       `insert into declined_card_rescues (
          location_id, member_id, family_id, membership_id, dunning_id, invoice_number,
          amount_cents, declined_on, decline_reason, card_last4, status, retry_status,
-         next_retry_on, attempt, link_nonce, link_expires_at
-       ) values ($1,$2,$3,$4,$5,$6,$7,$8::date,$9,$10,'open',$11,$12::date,$13,$14,$15)
+         next_retry_on, attempt, link_nonce, link_expires_at, recurring_item_id
+       ) values ($1,$2,$3,$4,$5,$6,$7,$8::date,$9,$10,'open',$11,$12::date,$13,$14,$15,$16)
        returning id`,
       [
         input.locationId,
@@ -341,6 +359,7 @@ export async function openRescueFromDecline(
         attempt,
         nonce,
         expires,
+        input.recurringItemId || null,
       ],
     )).rows[0] as { id: string };
     await appendEvent(pool, inserted.id, 'opened', `Declined draft opened for rescue at ${schoolName(input.locationId)}.`);
@@ -349,6 +368,22 @@ export async function openRescueFromDecline(
     rethrowDb(err);
     return null;
   }
+}
+
+/** The bill behind a case was paid or closed, so the family is not asked again. */
+export async function closeRescueForBill(db: Sql, bill: { itemId: string; locationId: string; invoiceNumber: string }, summary: string): Promise<void> {
+  const rows = (await db.query(
+    `update declined_card_rescues set status = 'paid', next_retry_on = null, updated_at = now()
+      where status in ('open', 'card_updated', 'resolved') and (recurring_item_id = $1 or (location_id = $2 and invoice_number = $3)) returning id`,
+    [bill.itemId, bill.locationId, bill.invoiceNumber],
+  )).rows;
+  for (const row of rows) await appendEvent(db, String(row.id), 'paid', summary);
+}
+
+/** The daily-run bill behind a case, if there is one. */
+async function billOf(db: Sql, rescueId: string): Promise<string | null> {
+  const id = (await db.query(`select recurring_item_id from declined_card_rescues where id = $1`, [rescueId])).rows[0]?.recurring_item_id;
+  return id == null ? null : String(id);
 }
 
 async function syncFromDunning(pool: Sql, env: CardRescueEnv | undefined) {
@@ -652,6 +687,20 @@ async function markCardUpdated(pool: Sql, env: CardRescueEnv, row: RescueCase) {
   const delay = retryDelayDays(env);
   const scheduled = row.nextRetryOn || addDays(row.declinedOn, delay);
   const retryOn = scheduled <= today ? today : scheduled;
+  const bill = await billOf(pool, row.id);
+  if (bill) {
+    // The case stays open until the new card is actually charged.
+    const queued = await queueRetry(pool, bill, today);
+    await pool.query(
+      `update declined_card_rescues
+          set status = 'card_updated', retry_status = 'queued', card_updated_at = now(), link_used_at = now(), next_retry_on = $2::date, updated_at = now()
+        where id = $1 and status in ('open', 'card_updated')`,
+      [row.id, queued ? today : null],
+    );
+    await appendEvent(pool, row.id, 'card_updated', 'Payment method updated from the rescue link.');
+    if (queued) await appendEvent(pool, row.id, 'retry_queued', 'The new card will be tried with the next billing run.');
+    return;
+  }
   await pool.query(
     `update declined_card_rescues
         set status = 'resolved',
@@ -880,6 +929,10 @@ export async function handleCardRescue(input: {
 
   if (action === 'resolve') {
     const paid = input.body.paid === true;
+    const bill = await billOf(pool, id);
+    // Paid by hand means the daily run must not collect it too.
+    if (bill && paid) await closeBill(pool, { itemId: bill, status: 'settled', by: String(actor.email || ''), note: 'Marked paid in Card rescue.' });
+    if (bill && !paid) await stopRetry(pool, bill);
     const status = paid ? 'paid' : 'resolved';
     await pool.query(
       `update declined_card_rescues
@@ -902,6 +955,25 @@ export async function handleCardRescue(input: {
   }
 
   if (action === 'retry') {
+    const bill = await billOf(pool, id);
+    if (bill) {
+      if (!(await queueRetry(pool, bill, chicagoToday()))) throw new CrmError(409, 'not_retryable', 'This bill cannot be tried again. Check whether it was already paid or closed.');
+      await pool.query(`update declined_card_rescues set next_retry_on = $2::date, retry_status = 'queued', updated_at = now() where id = $1`, [id, chicagoToday()]);
+      await appendEvent(pool, id, 'retry_queued', 'Set to try again with the next billing run.', actor.email);
+      const config = await loadBillingConfig(pool);
+      const billingEnabled = config.enabled && !config.dryRun && env.BILLING_CHARGES_ENABLED === '1';
+      return {
+        status: 200,
+        body: {
+          queued: true as const,
+          charged: false as const,
+          billingEnabled,
+          message: billingEnabled
+            ? 'This will be tried again with the next billing run. Nothing was charged now.'
+            : 'Automatic billing is off, so this will not be tried until it is turned on. Nothing was charged.',
+        },
+      };
+    }
     if (!current.cardUpdatedAt && current.status !== 'card_updated') {
       throw new CrmError(409, 'card_not_updated', 'Retry the draft after the card is updated.');
     }

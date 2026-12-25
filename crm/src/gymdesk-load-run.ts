@@ -433,7 +433,7 @@ export async function executeGymdeskLoad(options: GymdeskLoadOptions): Promise<{
           waivers: signed,
           rejected: parsed.rejected,
         });
-        await supersedeImportedMemberships(client, staging.keptByLocation);
+        await supersedeImportedMemberships(client, staging.keptByLocation, parsed.rejected.flatMap(row => row.memberId || []));
         const household = (guardians.rows.length || emergency.rows.length)
           ? await importHouseholdsAndContacts(client, { guardians: guardians.rows, emergencyContacts: emergency.rows })
           : null;

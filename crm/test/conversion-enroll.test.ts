@@ -152,6 +152,8 @@ function makeMock(seed: { leads?: Row[]; plans?: Row[]; enrollments?: Row[] } = 
       return { rows: [{ id }], rowCount: 1 };
     }
 
+    // The billing schedule is checked on a real database in billing-schedule-db.test.ts.
+    if (q.startsWith('select ms.location_id, p.name as plan_name')) return { rows: [], rowCount: 0 };
     throw new Error('unexpected sql: ' + sql);
   };
 

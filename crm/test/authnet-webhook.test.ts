@@ -236,6 +236,8 @@ class MockDb implements Queryable {
       });
       return { rows: [], rowCount: 1 };
     }
+    // The daily billing run's own bills are in daily-recurring-billing-db.test.ts.
+    if (/from recurring_billing_items/i.test(s)) return { rows: [], rowCount: 0 };
     throw new Error('unexpected SQL: ' + s);
   }
 }

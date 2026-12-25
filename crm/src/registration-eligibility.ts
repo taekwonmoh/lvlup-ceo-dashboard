@@ -77,6 +77,19 @@ type ProfileFact = {
 
 const BILLABLE = new Set(['active', 'hold', 'pending_cancel', 'past_due', 'trial']);
 
+/** The CRM's date once the CRM has moved it. GymDesk's own date stops changing after that. */
+const DUE = `(case when s.crm_date_owned then coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on)
+              else coalesce(s.gymdesk_next_bill_on, s.crm_next_bill_on) end)`;
+
+/** Tuition this family paid here for that day or later: the daily run, a card, cash, or a check. */
+const paidHere = (day: string) => `exists (
+          select 1 from manual_payments mp
+          where mp.family_id = m.family_id and mp.entry_type = 'payment' and mp.status = 'paid'
+            and mp.kind in ('tuition', 'gn_classes', 'gn_after_school')
+            and coalesce(mp.period_on, mp.paid_on) >= ${day}
+            and not exists (select 1 from manual_payments r where r.refund_of = mp.payment_ref)
+        )`;
+
 const FACTS_SQL = `
 /* registration-eligibility */
 select
@@ -126,7 +139,8 @@ select
         'retryOn', to_char(l.retry_on, 'YYYY-MM-DD'),
         'needsStaff', l.needs_staff,
         'automaticRetries', l.automatic_retries,
-        'paid', false
+        -- Paid at the desk since. The next billing run closes the bill itself.
+        'paid', ${paidHere("l.period_on and mp.source is distinct from 'recurring'")}
       ) as item
       from billing_charge_ledger l
       join memberships ms on ms.id = l.membership_id
@@ -164,30 +178,34 @@ select
       union all
       select json_build_object(
         'key', 'schedule:' || s.id::text,
-        'dueOn', to_char(coalesce(s.gymdesk_next_bill_on, s.crm_next_bill_on), 'YYYY-MM-DD'),
+        'dueOn', to_char(${DUE}, 'YYYY-MM-DD'),
         'amountCents', s.amount_cents,
-        'declinedOn', to_char(coalesce(s.gymdesk_next_bill_on, s.crm_next_bill_on), 'YYYY-MM-DD'),
+        'declinedOn', to_char(${DUE}, 'YYYY-MM-DD'),
         'retryOn', null,
         'needsStaff', false,
         'automaticRetries', 0,
         'paid', (
           s.paid_through_on is not null
-          and s.paid_through_on >= coalesce(s.gymdesk_next_bill_on, s.crm_next_bill_on)
+          and s.paid_through_on >= ${DUE}
         ) or exists (
           select 1 from imported_payments ip
           where lower(ip.status) in ('paid', 'settled', 'approved', 'captured', 'success', 'succeeded', 'charged')
-            and ip.paid_on >= coalesce(s.gymdesk_next_bill_on, s.crm_next_bill_on)
+            and ip.paid_on >= ${DUE}
             and (
               (s.membership_id is not null and ip.member_id in (
                 select mm.member_id from membership_members mm where mm.membership_id = s.membership_id
               ))
               or (ip.gymdesk_member_id = s.gymdesk_member_id and ip.location_id = s.location_id)
             )
+        ) or ${paidHere(`${DUE} - 10`)} or (
+          -- GymDesk still moves this date, and nothing newer has been loaded, so nobody knows.
+          not s.crm_date_owned
+          and (select max(ip.paid_on) from imported_payments ip where ip.location_id = s.location_id) < ${DUE} + ${REGISTRATION_RETRY_DAYS}
         )
       )
       from imported_billing_schedules s
       where s.schedule_status = 'active'
-        and coalesce(s.gymdesk_next_bill_on, s.crm_next_bill_on) is not null
+        and ${DUE} is not null
         and (
           s.membership_id in (select id from memberships where family_id = m.family_id)
           or (
@@ -213,7 +231,7 @@ select
           select 1 from billing_charge_ledger l
           where l.membership_id = dl.membership_id
             and l.period_on = dl.billing_on
-            and l.status = 'charged'
+            and l.status in ('charged', 'settled', 'waived')
         )
       )
       from due_billing_lines dl
@@ -240,7 +258,7 @@ select
               (p.member_id is not null and ok.member_id = p.member_id)
               or (p.gymdesk_member_id is not null and ok.gymdesk_member_id = p.gymdesk_member_id and ok.location_id = p.location_id)
             )
-        )
+        ) or ${paidHere('coalesce(p.scheduled_on, p.paid_on)')}
       )
       from imported_payments p
       where lower(p.status) in ('declined', 'failed', 'unpaid', 'past_due', 'pastdue')

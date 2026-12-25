@@ -37,11 +37,12 @@ const OLD_APPROVED = `c.kind = 'charge' and c.status = 'approved' and c.detail i
                     and (p.claim_key = c.idempotency_key or p.gateway_trans_id = c.gateway_trans_id))`;
 
 /**
- * A daily tuition charge that was claimed and has no clear answer. The run saves a dropped
- * connection as 'error'. An error raised before anything was sent moved no money.
+ * A daily tuition charge that was sent and has no clear answer. Rows from before the run
+ * tracked attempts saved a dropped connection as 'error'. An error raised before anything
+ * was sent moved no money.
  */
 const UNCLEAR_TUITION = `i.live_claim and i.updated_at < now() - ${WAIT}
-  and i.status in ('planned', 'error', 'unconfirmed')
+  and (i.status in ('planned', 'unconfirmed') or (i.status = 'error' and i.attempted_at is null))
   and coalesce(i.reason, '') !~ '^(An apiLoginId|An existing CIM|amountCents|No fetch|Live Authorize|AUTHORIZENET_|This backbone|Card numbers)'
   and not exists (select 1 from manual_payments p where p.entry_type = 'payment'
                     and p.claim_key = 'recurring:' || i.schedule_id || ':' || to_char(i.bill_date, 'YYYY-MM-DD'))`;

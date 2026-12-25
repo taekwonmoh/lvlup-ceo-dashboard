@@ -220,6 +220,17 @@ export async function applyRealProfileEdit(input: {
       after = result.member || (result.book && result.book.members[0]) || {};
     }
 
+    if ('locationId' in patch && String(after.locationId) !== String(row.location_id)) {
+      if (!canSeeLocation(input.actor, String(after.locationId))) throw new CrmError(403, 'forbidden', 'That school is outside your schools.');
+      // Changing only the student would leave the plan and the billing at the old school.
+      const billed = await input.pool.query(
+        `select 1 from membership_members mm join memberships ms on ms.id = mm.membership_id
+          where mm.member_id = $1 and ms.status::text in ('active', 'hold', 'past_due', 'pending_cancel') limit 1`,
+        [memberId],
+      );
+      if (billed.rowCount) throw new CrmError(409, 'use_transfer', 'This student has a membership. Use Transfer so the plan and billing move too.');
+    }
+
     // What changed, split into persistable scalar columns vs the rest.
     const changedFields: string[] = [];
     const unpersistedFields: string[] = [];
