@@ -48,7 +48,10 @@ import type { WaiverEnforcementEnv } from './waiver-enforcement.ts';
 import { canOverrideRegistrationBlock, classBookingRules, getRegistrationEligibility } from './registration-eligibility.ts';
 import { assertStaffFamilyScope, assertStatementAccess } from './family-scope.ts';
 import { assertHoldLimits } from './school-settings-read.ts';
-import { assertUuid, type SqlPool } from './query.ts';
+import { sendConfirmation } from './first-class-messages.ts';
+import { trialsBook, trialsList, type FirstClassRouteEnv } from './first-class-routes.ts';
+import { isFirstClassSchool } from './first-class-titles.ts';
+import { assertUuid, type Sql, type SqlPool } from './query.ts';
 
 export type Db = {
   query: (sql: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount: number | null }>;
@@ -1000,6 +1003,32 @@ async function loadFamilyTimeline(pool: PoolLike, familyId: string) {
   );
 }
 
+/** The waiver typed on the older trial form, when it sent one. */
+async function saveTrialWaiver(client: Sql, leadId: string, body: any, minor: boolean) {
+  if (!body.waiver?.version || !body.waiver?.signerName) return;
+  const child = splitName(String(body.childName || ''));
+  const signer = splitName(String(body.waiver.signerName));
+  await client.query(
+    `insert into lead_waivers
+       (lead_id, waiver_version, signer_name, signed_on, minor, first_name, last_name,
+        guardian_first_name, guardian_last_name, signature_data, signed_by_guardian_name)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+    [
+      leadId,
+      body.waiver.version,
+      body.waiver.signerName,
+      body.waiver.signedOn || chicagoToday(),
+      minor,
+      child.firstName || null,
+      child.lastName || null,
+      signer.firstName || null,
+      signer.lastName || null,
+      body.waiver.signature || body.waiver.signatureData || null,
+      body.waiver.signerName,
+    ],
+  );
+}
+
 async function publicRoutes(input: {
   method: string;
   parts: string[];
@@ -1093,6 +1122,8 @@ async function publicRoutes(input: {
   if (method === 'GET' && parts[2] === 'trials') {
     const age = Number(search.get('age') || 0);
     const locationId = search.get('locationId') || '';
+    // The LVLUP schools show what the free class page shows, and nothing until their switch is on.
+    if (isFirstClassSchool(locationId)) return trialsList(pool, (input.env || {}) as FirstClassRouteEnv, locationId, age);
     const rows = await pool.query(
       `select id, title, starts_at, capacity, age_min, age_max from class_sessions
        where location_id = $1 and trial_open and status = 'scheduled'
@@ -1134,6 +1165,14 @@ async function publicRoutes(input: {
       });
     }
     const attribution = captureWebsiteAttribution(body);
+    if (isFirstClassSchool(row.location_id)) {
+      const env = (input.env || {}) as FirstClassRouteEnv;
+      const booked = await trialsBook(pool as unknown as SqlPool, env, { locationId: row.location_id, body, attribution, referral: referralCodeFrom(body, search), key: randomUUID() });
+      const { leadId, bookingId } = booked.classes[0];
+      await saveTrialWaiver(pool as unknown as Sql, leadId, body, minor);
+      await sendConfirmation(pool, env, [bookingId]);
+      return { status: 201, body: { leadId, bookingId, referral: booked.referral ?? null, accountRequired: false } };
+    }
     const saved = await withTx(pool, async client => {
       const open = (await client.query(
         `select status, starts_at, capacity from class_sessions where id = $1 and trial_open for update`,
@@ -1183,28 +1222,7 @@ async function publicRoutes(input: {
         `insert into bookings (session_id, kind, lead_id, status) values ($1, 'trial', $2, 'booked') returning id`,
         [row.id, lead.rows[0].id],
       );
-      if (body.waiver?.version && body.waiver?.signerName) {
-        const signer = splitName(String(body.waiver.signerName));
-        await client.query(
-          `insert into lead_waivers
-             (lead_id, waiver_version, signer_name, signed_on, minor, first_name, last_name,
-              guardian_first_name, guardian_last_name, signature_data, signed_by_guardian_name)
-           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-          [
-            lead.rows[0].id,
-            body.waiver.version,
-            body.waiver.signerName,
-            body.waiver.signedOn || chicagoToday(),
-            minor,
-            child.firstName || null,
-            child.lastName || null,
-            signer.firstName || null,
-            signer.lastName || null,
-            body.waiver.signature || body.waiver.signatureData || null,
-            body.waiver.signerName,
-          ],
-        );
-      }
+      await saveTrialWaiver(client, String(lead.rows[0].id), body, minor);
       await client.query(
         `insert into attributions (lead_id, location_id, source_type, source_id) values ($1, $2, 'trial', $3)`,
         [lead.rows[0].id, row.location_id, booking.rows[0].id],

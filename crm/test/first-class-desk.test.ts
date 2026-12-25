@@ -1,0 +1,226 @@
+/** The front desk's side of free first classes: who came, moves, phone bookings, the call list, the mark on a series, and settings. */
+import { after, before, beforeEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { firstClassKit, type Kit } from './first-class-kit.ts';
+
+let kit: Kit; let desk: string; let coach: string; let owner: string;
+before(async () => { kit = await firstClassKit('crm_fc_desk'); desk = kit.login('front_desk'); coach = kit.login('coach'); owner = kit.login('owner'); });
+beforeEach(() => kit.wipe());
+after(() => kit.pool.end());
+const api = (path: string, body?: unknown, token = desk, method = body === undefined ? 'GET' : 'POST') => kit.api(method, '/v1/first-classes/' + path, body, token);
+const list = async (token = desk, school = 'verona') => (await api('desk?locationId=' + school, undefined, token)).json;
+const state = () => kit.one(
+  `select b.status as booking, l.pipeline_status as lead, l.trial_on::text as day, (select count(*)::int from attendance a where a.lead_id = l.id) as came,
+          (select attended_on::text from attendance a where a.lead_id = l.id limit 1) as came_on
+     from bookings b join leads l on l.id = b.lead_id order by b.created_at desc limit 1`);
+async function booked(over: Record<string, unknown> = {}, student: Record<string, unknown> = {}) {
+  const classId = await kit.klass(over);
+  const got = await kit.book([{ last: 'Example', classId, ...student }]);
+  assert.equal(got.status, 200, got.text);
+  return { classId, id: String((await kit.one(`select id from bookings where session_id = $1 order by created_at desc limit 1`, [classId])).id), link: got.json.classes[0].link as string };
+}
+const startedAt = (id: string, ago: string) => kit.pool.query(`update class_sessions set starts_at = now() - $2::interval, ends_at = now() - $2::interval + interval '45 minutes' where id = (select session_id from bookings where id = $1)`, [id, ago]);
+
+test('Here, undo, Did not come, undo: the booking, the attendance and the lead always agree', async () => {
+  const { id } = await booked();
+  const day = (await state()).day;
+  assert.equal((await api(`${id}/here`, {})).json.error.code, 'too_early');
+  await startedAt(id, '10 minutes');
+  const today = (await kit.one(`select (now() at time zone 'America/Chicago')::date::text as d, ((now() - interval '10 minutes') at time zone 'America/Chicago')::date::text as c`)).c;
+  const both = await Promise.all([api(`${id}/here`, {}), api(`${id}/here`, {})]);
+  assert.deepEqual(both.map(row => row.json.mark), ['here', 'here']);
+  let now = await state();
+  assert.deepEqual([now.booking, now.lead, now.came, now.came_on], ['booked', 'trial_attended', 1, today]);
+  await api(`${id}/undo`, {});
+  now = await state();
+  assert.deepEqual([now.booking, now.lead, now.came], ['booked', 'trial_booked', 0]);
+  assert.ok(now.day && day);
+  await api(`${id}/absent`, {});
+  now = await state();
+  assert.deepEqual([now.booking, now.lead, now.day, now.came], ['no_show', 'trial_booked', null, 0]);
+  await api(`${id}/undo`, {});
+  now = await state();
+  assert.deepEqual([now.booking, now.lead, now.day], ['booked', 'trial_booked', today]);
+});
+
+test('marked the next day, the day is still the class day', async () => {
+  const { id } = await booked();
+  await startedAt(id, '26 hours');
+  const day = (await kit.one(`select (starts_at at time zone 'America/Chicago')::date::text as d from class_sessions`)).d;
+  await kit.pool.query(`update class_sessions set occurrence_on = $1`, [day]);
+  assert.equal((await list()).unmarked.length, 1);
+  await api(`${id}/here`, {});
+  assert.equal((await state()).came_on, day);
+  assert.equal((await list()).unmarked.length, 0);
+});
+
+test('one booking is one thing to do, and it closes when confirmed', async () => {
+  const classId = await kit.klass();
+  await kit.book([{ classId }, { first: 'Ben', classId }]);
+  let tasks = (await list()).tasks;
+  assert.equal(tasks.length, 1);
+  assert.equal(tasks[0].kind, 'new');
+  assert.deepEqual(tasks[0].people.map((row: any) => row.name).sort(), ['Ava', 'Ben']);
+  assert.equal(tasks[0].people[0].phone, '+16085550100');
+  await api(`${tasks[0].id}/confirm`, {});
+  tasks = (await list()).tasks;
+  assert.equal(tasks.length, 0);
+});
+
+test('a family that moves or cancels online is on the list, and a stale Here is stopped', async () => {
+  const { id, link } = await booked();
+  const shown = (await kit.one(`select starts_at from class_sessions`)).starts_at.toISOString();
+  await api(`${id}/confirm`, {});
+  const other = await kit.klass();
+  await kit.api('POST', '/v1/public/first-classes/mine/move', { link, classId: other });
+  let tasks = (await list()).tasks;
+  assert.deepEqual(tasks.map((row: any) => row.kind), ['moved']);
+  const late = await api(`${id}/here`, { startsAt: shown });
+  assert.equal(late.json.error.code, 'moved');
+  assert.match(late.json.error.message, /moved to/);
+  await kit.api('POST', '/v1/public/first-classes/mine/cancel', { link });
+  tasks = (await list()).tasks;
+  assert.deepEqual(tasks.map((row: any) => row.kind), ['canceled']);
+  await api(`${id}/called`, {});
+  assert.equal((await list()).tasks.length, 0);
+});
+
+test('missed: on the call list until a new time is booked', async () => {
+  const { id } = await booked();
+  await startedAt(id, '1 hour');
+  await api(`${id}/absent`, {});
+  const [task] = (await list()).tasks;
+  assert.equal(task.kind, 'missed');
+  const next = await kit.klass();
+  const got = await api('book', { leadId: task.people[0].leadId, classId: next });
+  assert.equal(got.status, 200, got.text);
+  assert.equal(got.json.kind, 'booked');
+  assert.equal((await list()).tasks.length, 0);
+  assert.equal(await kit.count(`bookings where status = 'no_show'`), 1, 'the missed class stays on record');
+});
+
+test('an old class nobody marked must be marked before a new one is booked', async () => {
+  const { id } = await booked();
+  await startedAt(id, '3 days');
+  const lead = await kit.one(`select id from leads`);
+  const next = await kit.klass();
+  const got = await api('book', { leadId: lead.id, classId: next });
+  assert.equal(got.status, 409);
+  assert.equal(got.json.error.code, 'mark_first');
+  assert.equal(got.json.mark.bookingId, id);
+  assert.match(got.json.error.message, /Did Ava come/);
+  await api(`${id}/absent`, {});
+  assert.equal((await api('book', { leadId: lead.id, classId: next })).status, 200);
+});
+
+test('booking by phone and a walk-in, a full class, the wrong age, and the same child twice', async () => {
+  const classId = await kit.klass({ capacity: 1 });
+  const person = { parent: { first: 'Sam', last: 'Sample', phone: '608 555 0142' }, student: { first: 'Kit', last: 'Sample', age: '6' } };
+  const first = await api('book', { ...person, classId });
+  assert.equal(first.status, 200, first.text);
+  assert.deepEqual(first.json.told, { email: false, text: false });
+  assert.equal((await list()).tasks.length, 0, 'staff talked to them, so there is no first call');
+  const other = { parent: { first: 'Lee', phone: '6085550143' }, student: { first: 'Max', age: '6' } };
+  const full = await api('book', { ...other, classId });
+  assert.equal(full.json.error.code, 'full');
+  assert.equal(await kit.count(`leads`), 1, 'nothing is left behind');
+  assert.equal((await api('book', { ...other, classId, overFull: true })).status, 200);
+  const old = { parent: { first: 'Pat', phone: '6085550144' }, student: { first: 'Zoe', age: '11' } };
+  assert.equal((await api('book', { ...old, classId, overFull: true })).json.error.code, 'wrong_age');
+  const now = await kit.klass({ at: new Date(Date.now() - 5 * 60_000), capacity: 4 });
+  const walk = await api('book', { parent: { first: 'Ira', phone: '6085550145' }, student: { first: 'Joy', age: '5' }, classId: now, here: true });
+  assert.equal(walk.status, 200, walk.text);
+  assert.equal(walk.json.mark, 'here');
+  assert.equal((await kit.one(`select pipeline_status from leads where child_name = 'Joy'`)).pipeline_status, 'trial_attended');
+});
+
+test('another school, a coach, an owner and nobody', async () => {
+  const { id } = await booked();
+  await startedAt(id, '5 minutes');
+  const elsewhere = kit.login('front_desk', ['waunakee']);
+  assert.equal((await api(`${id}/here`, {}, elsewhere)).status, 404);
+  assert.equal((await api('desk?locationId=verona', undefined, elsewhere)).status, 404);
+  assert.equal((await api('desk?locationId=all', undefined, elsewhere)).json.today.length, 0);
+  assert.equal((await kit.api('GET', '/v1/first-classes/desk')).status, 401);
+  const seen = await api('desk?locationId=verona', undefined, coach);
+  assert.equal(seen.json.today.length, 1);
+  assert.deepEqual(seen.json.tasks, []);
+  assert.doesNotMatch(seen.text, /555|example\.test|Dana/);
+  assert.equal((await api(`${id}/cancel`, {}, coach)).status, 403);
+  assert.equal((await api(`${id}/here`, {}, coach)).status, 200);
+  assert.equal((await api('desk?locationId=all', undefined, owner)).json.today.length, 1);
+});
+
+test('the class roster carries what the desk needs, and only for a free first class', async () => {
+  const { classId, id } = await booked();
+  const got = await kit.api('GET', `/v1/schedule/sessions/${classId}/roster`, undefined, desk);
+  assert.equal(got.status, 200, got.text);
+  const row = got.json.roster[0];
+  assert.deepEqual([row.id, row.firstName, row.lastName, row.age, row.mark, row.waiver], [id, 'Ava', 'Example', '6', '', false]);
+});
+
+test('move, cancel and not real from the desk', async () => {
+  const { id, link } = await booked();
+  const other = await kit.klass();
+  const moved = await api(`${id}/move`, { classId: other });
+  assert.equal(moved.status, 200, moved.text);
+  assert.equal(await kit.count(`bookings`), 1);
+  assert.equal((await list()).tasks.length, 0);
+  await api(`${id}/cancel`, {});
+  assert.equal((await state()).booking, 'cancelled');
+  assert.equal((await kit.api('POST', '/v1/public/first-classes/mine/move', { link, classId: other })).json.state, 'booked', 'the family may pick again');
+  assert.equal((await api(`${id}/not-real`, {})).status, 200);
+  assert.equal((await kit.one(`select pipeline_status from leads`)).pipeline_status, 'lost');
+  assert.equal((await kit.api('POST', '/v1/public/first-classes/mine', { link })).status, 404);
+});
+
+test('a canceled class frees the seat and lists the family. Bringing it back seats them again', async () => {
+  const { classId } = await booked();
+  const manager = kit.login('school_lead');
+  assert.equal((await kit.api('POST', `/v1/schedule/sessions/${classId}/cancel`, { reason: 'Snow' }, manager)).status, 200);
+  let now = await state();
+  assert.deepEqual([now.booking, now.lead, now.day], ['cancelled', 'new', null]);
+  assert.deepEqual((await list()).tasks.map((row: any) => row.kind), ['school_canceled']);
+  assert.equal((await kit.api('POST', `/v1/schedule/sessions/${classId}/restore`, {}, manager)).status, 200);
+  now = await state();
+  assert.deepEqual([now.booking, now.lead], ['booked', 'trial_booked']);
+  assert.ok(now.day);
+});
+
+test('marking a series marks its coming classes, and later edits and new weeks keep it', async () => {
+  const manager = kit.login('school_lead');
+  const made = await kit.api('POST', '/v1/schedule/templates', { location_id: 'verona', program: 'tigers', title: 'New student class', weekdays: [2], start_local: '16:30', duration_min: 45, capacity: 2 }, manager, { env: { SCHEDULE_BUILDER_ENABLED: '1' } });
+  assert.ok([200, 201].includes(made.status), made.text);
+  const id = String((await kit.one(`select id from class_templates where title = 'New student class'`)).id);
+  const future = await kit.klass({ template: id, open: false, program: undefined, ageMin: null, ageMax: null });
+  assert.equal((await api('series/' + id, { on: true, program: 'tigers', ageMin: 5, ageMax: 7 }, desk, 'PATCH')).status, 403);
+  assert.equal((await api('series/' + id, { on: true, program: 'tigers', ageMin: '' }, manager, 'PATCH')).status, 400);
+  const got = await api('series/' + id, { on: true, program: 'tigers', ageMin: 5, ageMax: 7 }, manager, 'PATCH');
+  assert.equal(got.status, 200, got.text);
+  const row = await kit.one(`select trial_open, trial_program, age_min, age_max from class_sessions where id = $1`, [future]);
+  assert.deepEqual(row, { trial_open: true, trial_program: 'tigers', age_min: 5, age_max: 7 });
+  assert.equal((await api('series/' + id, undefined, manager)).json.on, true);
+  const sessions = await kit.api('GET', '/v1/schedule/sessions?locationId=verona&from=2026-01-01&through=2099-01-01', undefined, desk);
+  assert.equal(sessions.json.sessions.find((item: any) => item.id === future)?.firstClass, true, sessions.text.slice(0, 200));
+});
+
+test('only the owner switches booking on, steps left undone are named, and the change is on record', async () => {
+  const at = 'settings/waunakee';
+  const lead = kit.login('school_lead', ['waunakee']);
+  const seen = (await api(at, undefined, lead)).json;
+  assert.equal(seen.on, false);
+  assert.equal(seen.canChange, false);
+  assert.ok(seen.messages.length >= 8 && seen.messages.every((row: any) => row.on === false));
+  assert.equal((await api(at, { version: seen.version, booking: true }, lead, 'PATCH')).status, 403);
+  assert.equal((await api(at, { version: seen.version, booking: true }, owner, 'PATCH')).json.error.code, 'no_classes');
+  await kit.klass({ school: 'waunakee' });
+  assert.equal((await api(at, { version: seen.version, booking: true }, owner, 'PATCH')).json.error.code, 'not_done');
+  const on = await api(at, { version: seen.version, booking: true, anyway: true, messages: { confirm_email: true } }, owner, 'PATCH');
+  assert.equal(on.status, 200, on.text);
+  assert.equal(on.json.on, true);
+  assert.deepEqual(on.json.messages.filter((row: any) => row.on).map((row: any) => row.key), ['confirm_email']);
+  assert.equal((await api(at, { version: seen.version, booking: false }, owner, 'PATCH')).json.error.code, 'changed');
+  assert.equal(await kit.count(`school_settings_history where section = 'free_classes'`), 1);
+  await api(at, { version: on.json.version, booking: false, messages: { confirm_email: false } }, owner, 'PATCH');
+  assert.equal((await api('settings/goninjaW', undefined, owner)).status, 404);
+});

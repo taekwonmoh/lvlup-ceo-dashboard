@@ -1,0 +1,107 @@
+/** Bringing GymDesk's first class bookings in, twice, and then the big importer after it. */
+import { after, before, beforeEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { firstClassKit, type Kit } from './first-class-kit.ts';
+import { applyRegistrationsImport, loadContext, parseRosterCsv, parseScheduleCsv, planRegistrations, readBookingsCsv, registrationRef } from '../src/registrations-import.ts';
+import { chicagoToday } from '../src/dates.ts';
+
+let kit: Kit; let desk: string;
+before(async () => { kit = await firstClassKit('crm_fc_gymdesk'); desk = kit.login('front_desk'); });
+beforeEach(async () => { await kit.wipe(); await kit.pool.query(`delete from external_ids where system = 'gymdesk'`); });
+after(() => kit.pool.end());
+
+const HEAD = 'School,Session,Date,Time,Instructor,Member ID,Lead ID,Booked On,Checked In,Source,Status,Type';
+const LEADS = 'ID,First Name,Last Name,Phone,Email,Status,Created,Guardian First Name,Guardian Last Name,Age';
+const on = (days: number) => { const d = new Date(`${chicagoToday()}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + days); return d.toISOString().slice(0, 10); };
+const us = (iso: string) => `${Number(iso.slice(5, 7))}/${Number(iso.slice(8))}/${iso.slice(0, 4)}`;
+const row = (person: string, day: string, over: { session?: string; time?: string; status?: string; school?: string; member?: string } = {}) =>
+  [over.school || 'LVLUP Verona', over.session || '1st Class - Tigers', us(day), over.time || '4:30 PM', 'Coach A', over.member || '', over.member ? '' : person, '12/1/2026 9:00am', 'No', 'Website', over.status || 'Booked', over.member ? 'Member' : 'Lead'].join(',');
+const lead = (id: string, first: string, phone = '(608) 555-0101', email = `${id}@example.test`, age = '6') => [id, first, 'Sample', phone, email, 'Active', '2026-12-01', 'Casey', 'Sample', age].join(',');
+async function klass(day: string, clock = '16:30', capacity = 2, title = '1st Class - Tigers') {
+  const at = (await kit.one(`select (($1::date + $2::time) at time zone 'America/Chicago') as at`, [day, clock])).at as Date;
+  return kit.klass({ at, capacity, title });
+}
+const send = (step: string, bookings: string, leads = '', locationId = 'verona', token = desk) => kit.api('POST', '/v1/first-classes/gymdesk/' + step, { locationId, bookings, leads }, token);
+
+test('the preview says what saving does, saving adds it once, and nobody is messaged or asked to call', async () => {
+  const day = on(5);
+  const full = await klass(day);
+  const bookings = [HEAD, row('p1', day), row('p2', day), row('p3', day), row('m1', day, { session: 'Tigers All Belts', member: 'm1' }), row('p4', on(-3)), row('p5', day, { school: 'LVLUP Waunakee' }), row('p6', day, { session: 'Trial Class - New', time: '6:00 PM' })].join('\n');
+  const leads = [LEADS, lead('p1', 'Ava'), lead('p2', 'Ben', '', 'p2@example.test'), lead('p3', 'Cy')].join('\n');
+  const seen = (await send('preview', bookings, leads)).json;
+  assert.deepEqual([seen.add, seen.here, seen.noClass, seen.noPhone], [3, 0, 1, 1], JSON.stringify(seen));
+  assert.deepEqual([seen.ignored.otherClasses, seen.ignored.past, seen.ignored.otherSchool], [1, 1, 1]);
+  assert.equal(seen.rows.filter((item: any) => item.overFull).length, 1, 'GymDesk took three into two spots');
+  assert.equal(await kit.count(`leads`), 0);
+  const saved = await send('save', bookings, leads);
+  assert.equal(saved.status, 200, saved.text);
+  assert.equal(saved.json.add, 3);
+  assert.equal(await kit.count(`bookings where session_id = $1 and status = 'booked' and source = 'gymdesk_import'`, [full]), 3);
+  const again = (await send('save', bookings, leads)).json;
+  assert.deepEqual([again.add, again.here], [0, 3]);
+  assert.equal(await kit.count(`leads`), 3);
+  assert.equal(await kit.count(`leads where pipeline_status = 'trial_booked' and trial_on = $1::date`, [day]), 3);
+  assert.equal(await kit.count(`outbound_message_log`), 0);
+  assert.deepEqual((await kit.api('GET', '/v1/first-classes/desk?locationId=verona', undefined, desk)).json.tasks, []);
+  assert.equal((await kit.api('GET', '/v1/public/first-classes?school=verona')).json.classes.length, 0, 'the class is full for the website');
+  assert.ok((await kit.one(`select gymdesk_checked_at from first_class_settings where location_id = 'verona'`)).gymdesk_checked_at);
+});
+
+test('a child who already booked here is matched, not doubled', async () => {
+  const day = on(6); const id = await klass(day);
+  await kit.book([{ first: 'Ava', last: 'Sample', classId: id }], { parent: { phone: '6085550101', email: 'p1@example.test' } });
+  const files: [string, string] = [[HEAD, row('p1', day)].join('\n'), [LEADS, lead('p1', 'Ava')].join('\n')];
+  assert.equal((await send('preview', ...files)).json.here, 1);
+  await send('save', ...files);
+  assert.equal(await kit.count(`bookings`), 1);
+  assert.equal(await kit.count(`leads`), 1);
+});
+
+test('canceled in GymDesk cancels here, unless staff changed ours', async () => {
+  const day = on(7); await klass(day, '16:30', 5);
+  const leads = [LEADS, lead('p1', 'Ava'), lead('p2', 'Ben', '6085550102')].join('\n');
+  await send('save', [HEAD, row('p1', day), row('p2', day)].join('\n'), leads);
+  await kit.pool.query(`update bookings set desk_edited_at = now() where lead_id = (select id from leads where first_name = 'Ben')`);
+  await send('save', [HEAD, row('p1', day, { status: 'Canceled' }), row('p2', day, { status: 'Canceled' })].join('\n'), leads);
+  const rows = (await kit.pool.query(`select l.first_name, b.status, l.pipeline_status from bookings b join leads l on l.id = b.lead_id order by 1`)).rows;
+  assert.deepEqual(rows, [{ first_name: 'Ava', status: 'cancelled', pipeline_status: 'new' }, { first_name: 'Ben', status: 'booked', pipeline_status: 'trial_booked' }]);
+});
+
+test('the big importer afterwards changes nothing it should not, and new classes follow the title', async () => {
+  const day = on(8);
+  const schedule = ['id,title,date,start,duration_min,capacity,cost,cost_apply,pricing_settings,parent_id',
+    `s1,1st Class - Tigers,${day},16:30,45,2,0,members,"[]",sch1`, `s2,Tigers All Belts,${day},17:15,45,20,0,members,"[]",sch2`].join('\n');
+  const bookings = [HEAD, row('p1', day)].join('\n');
+  const leads = [LEADS, lead('p1', 'Ava')].join('\n');
+  const run = async (batch: string) => {
+    const school = { locationId: 'verona', schedule: parseScheduleCsv(schedule, 'verona'), bookings: readBookingsCsv(bookings, 'verona').rows, bookingRejected: 0, payments: [], roster: parseRosterCsv(leads, 'verona', 'lead') } as never;
+    const context = await loadContext(kit.pool as never, [school] as never);
+    return applyRegistrationsImport(kit.pool as never, planRegistrations({ batch, asOf: chicagoToday(), schools: [school], overrides: new Map(), testPasses: [], context, campPass: 'single' } as never));
+  };
+  await run('one');
+  const marks = (await kit.pool.query(`select title, trial_open, trial_program, age_min, age_max from class_sessions order by title`)).rows;
+  assert.deepEqual(marks, [
+    { title: '1st Class - Tigers', trial_open: true, trial_program: 'tigers', age_min: 5, age_max: 7 }, { title: 'Tigers All Belts', trial_open: false, trial_program: null, age_min: null, age_max: null },
+  ]);
+  const saved = await send('save', bookings, leads);
+  assert.deepEqual([saved.json.add, saved.json.here], [0, 1], 'the same names, so the paste finds what the importer added');
+  const other = await kit.klass({ capacity: 5 });
+  const booking = await kit.one(`select id from bookings`);
+  assert.equal((await kit.api('POST', `/v1/first-classes/${booking.id}/move`, { classId: other }, desk)).status, 200);
+  await run('two');
+  assert.equal((await kit.one(`select session_id from bookings where id = $1`, [booking.id])).session_id, other, 'a move by the desk stays moved');
+  assert.equal(await kit.count(`bookings`), 1);
+});
+
+test('both ways in name a booking the same, and another school or a bad file is refused', async () => {
+  const day = on(9);
+  const id = await klass(day);
+  await send('save', [HEAD, row('p1', day)].join('\n'), [LEADS, lead('p1', 'Ava')].join('\n'));
+  assert.equal((await kit.one(`select gymdesk_ref from bookings where session_id = $1`, [id])).gymdesk_ref, registrationRef('verona', 'p1', '1st Class - Tigers', day, '16:30'));
+  const text = [HEAD, row('p1', day)].join('\n');
+  assert.equal((await send('preview', text, '', 'waunakee')).status, 404);
+  assert.equal((await send('preview', text, '', 'goninjaW')).status, 404);
+  assert.equal((await send('preview', text, '', 'verona', kit.login('coach'))).status, 403);
+  assert.equal((await send('preview', '')).status, 400);
+  assert.equal((await send('preview', 'hello')).status, 400);
+});

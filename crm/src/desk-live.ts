@@ -10,6 +10,7 @@ import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { chicagoToday } from './dates.ts';
 import { upcomingBill } from './billing-price.ts';
 import { CrmError } from './errors.ts';
+import { isFirstClassSchool } from './first-class-titles.ts';
 import { schoolsTakingPayment, type CheckoutEnv } from './event-checkout.ts';
 import { listFailedPayments } from './failed-payments.ts';
 import { contactView, loadFamilyContacts } from './family-contacts.ts';
@@ -570,7 +571,7 @@ export async function deskSessions(pool: SqlPool, actor: Actor | null, search: U
   const rows = await safeQuery(
     pool,
     `select cs.id, cs.location_id, cs.title, cs.starts_at, cs.ends_at, cs.capacity, cs.status,
-            cs.template_id, cs.cancel_reason, cs.substitute_instructor, cs.age_min, cs.age_max,
+            cs.template_id, cs.cancel_reason, cs.substitute_instructor, cs.age_min, cs.age_max, cs.trial_open,
             coalesce(cs.substitute_instructor, ct.instructor) as instructor,
             (select count(*)::int from bookings b
               where b.session_id = cs.id and coalesce(b.status, 'booked') = 'booked') as booked,
@@ -616,6 +617,7 @@ export async function deskSessions(pool: SqlPool, actor: Actor | null, search: U
       ageMin: row.age_min == null ? null : num(row.age_min),
       ageMax: row.age_max == null ? null : num(row.age_max),
       program: String(row.location_id).startsWith('goninja') ? 'Go Ninja' : 'Taekwondo',
+      firstClass: row.trial_open === true && isFirstClassSchool(row.location_id),
     };
   });
   return { status: 200, body: { sessions, from: range.from, through: range.through, charges: false, sample: false } };
@@ -624,7 +626,7 @@ export async function deskSessions(pool: SqlPool, actor: Actor | null, search: U
 export async function deskSessionRoster(pool: SqlPool, actor: Actor | null, sessionId: string): Promise<{ status: number; body: unknown }> {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
-  const session = await safeQuery(pool, `select id, location_id, title from class_sessions where id = $1`, [sessionId]);
+  const session = await safeQuery(pool, `select id, location_id, title, starts_at, status from class_sessions where id = $1`, [sessionId]);
   if (!session[0]) throw new CrmError(404, 'not_found', 'Not found.');
   const locationId = String(session[0].location_id);
   if (!canSeeLocation(actor, locationId)) throw new CrmError(404, 'not_found', 'Not found.');
@@ -634,8 +636,10 @@ export async function deskSessionRoster(pool: SqlPool, actor: Actor | null, sess
             (select max(c.checked_in_at) from checkins c
               where c.member_id = b.member_id
                 and (c.class_session_id = b.session_id or c.checkin_on = (cs.starts_at at time zone 'America/Chicago')::date)) as checked_in_at,
-            (select a.status from attendance a where a.member_id = b.member_id and a.session_id = b.session_id limit 1) as attendance,
-            coalesce(m.first_name, l.child_name, l.first_name, '') as first_name,
+            (select a.status from attendance a where (a.member_id = b.member_id or a.lead_id = b.lead_id) and a.session_id = b.session_id limit 1) as attendance,
+            b.lead_id, l.child_age, l.converted_member_id, to_jsonb(l)->>'note' as note,
+            exists (select 1 from lead_waivers w where w.lead_id = l.id and coalesce(w.signature_data, '') <> '') as waiver,
+            coalesce(m.first_name, l.first_name, l.child_name, '') as first_name,
             coalesce(m.last_name, l.last_name, '') as last_name
        from bookings b
        join class_sessions cs on cs.id = b.session_id
@@ -661,6 +665,11 @@ export async function deskSessionRoster(pool: SqlPool, actor: Actor | null, sess
         attendance: row.attendance ? String(row.attendance) : '',
         firstName: String(row.first_name || ''),
         lastName: String(row.last_name || ''),
+        ...(row.lead_id && row.kind === 'trial' && isFirstClassSchool(locationId) ? {
+          leadId: String(row.lead_id), age: String(row.child_age || ''), note: String(row.note || ''), waiver: row.waiver === true, enrolled: !!row.converted_member_id,
+          startsAt: stamp(session[0].starts_at), canceled: session[0].status !== 'scheduled',
+          mark: ['present', 'late'].includes(String(row.attendance)) ? 'here' : row.status === 'no_show' ? 'absent' : '',
+        } : {}),
       })),
       charges: false,
     },

@@ -41,6 +41,7 @@ import { keepMemberships, scheduleMemberCancel } from './scheduled-cancel.ts';
 import { CrmError } from './errors.ts';
 import { adsConversionsEnabled, queueAdStage, type AdsEnv } from './ads-leads.ts';
 import { copyLeadWaivers, matchHousehold, nameParts, saveStudent } from './enroll-household.ts';
+import { moveBookedClass } from './first-class-desk.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 // ===========================================================================
@@ -444,6 +445,11 @@ export async function bookTrial(
     throw new CrmError(409, 'bad_transition', `A ${current} lead cannot book a trial.`);
   }
   const idempotent = current === 'trial_booked' && dateText(row.trial_on) === trialOn;
+  // A lead with a real class gets the real class moved, or the roster and the lead would disagree.
+  if (!idempotent) {
+    const moved = await moveBookedClass(pool, staff, String(row.id), String(row.location_id), trialOn);
+    if (moved) return { status: 200, body: { leadId: String(row.id), pipelineStatus: 'trial_booked', trialOn, idempotent: false, charged: false } };
+  }
   if (!idempotent) {
     await pool.query(
       `update leads set pipeline_status = 'trial_booked', trial_on = $2::date where id = $1`,

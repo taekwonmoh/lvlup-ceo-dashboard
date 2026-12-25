@@ -1,0 +1,670 @@
+/**
+ * The rules for a family's free first class: which classes are open, booking, the private
+ * link, moving and canceling. The website, the front desk, the pipeline, the enroll form,
+ * and the GymDesk paste step all come through here, so they cannot disagree.
+ *
+ * A free class is a trial booking for a lead on a class with the first-class mark. One child
+ * is one lead. Marks (here, did not come) and the desk list are in first-class-desk.ts.
+ *
+ * The same-day intro credit reads what this writes: the booking, leads.trial_on, and the
+ * attended mark. syncLead() is the one place that sets the last two on a lead.
+ */
+import { captureWebsiteAttribution, hasAdClick, phone10, queueAdStage, saveWebsiteAttribution, adsConversionsEnabled, type AdsEnv } from './ads-leads.ts';
+import { chicagoWhen } from './dates.ts';
+import { sessionSeatCapacity } from './eligibility.ts';
+import { CrmError } from './errors.ts';
+import { firstClassLabel, isFirstClassSchool, type FirstClassSchool } from './first-class-titles.ts';
+import { joinName, splitName } from './names.ts';
+import { normalizeDeliveryAddress } from './parked-access.ts';
+import { safeEqual, signParts } from './photo-sign.ts';
+import { isUuid, withTx, type Sql, type SqlPool } from './query.ts';
+import { attributeReferral } from './rollover-routes.ts';
+
+export const BOOK_CLOSES_MIN = 60;
+export const BOOK_OPENS_DAYS = 28;
+const MAX_LISTED = 60;
+const MAX_STUDENTS = 4;
+
+export const FIRST_CLASS_PLACES: Record<FirstClassSchool, { name: string; address: string; join: string }> = {
+  waunakee: { name: 'Waunakee', address: '1100 Frank H Street, Suite 8, Waunakee, WI 53597', join: 'waunakee' },
+  eastmad: { name: 'East Madison', address: '2554 Agriculture Dr, Madison, WI 53718', join: 'east-madison' },
+  verona: { name: 'Verona', address: '1155 Clarity Street, Suite 203, Verona, WI 53593', join: 'verona' },
+  deforest: { name: 'DeForest', address: '7125 River Rd, DeForest, WI 53532', join: 'deforest' },
+};
+
+export type FirstClassEnv = AdsEnv & { CRM_TOKEN_SECRET?: string };
+
+// --- private link -------------------------------------------------------------
+
+/** Without a secret a link could be forged, so there is no default. */
+function secretOf(env: FirstClassEnv): string {
+  return String(env.CRM_TOKEN_SECRET || '');
+}
+export function linksReady(env: FirstClassEnv): boolean {
+  return secretOf(env).length > 0;
+}
+
+export function linkToken(env: FirstClassEnv, bookingId: string): string {
+  return `${Buffer.from(bookingId).toString('base64url')}.${signParts(secretOf(env), ['first-class', bookingId])}`;
+}
+
+const badLink = () => new CrmError(404, 'bad_link', 'This link does not work. Call us and we will help.');
+
+export function bookingFromToken(env: FirstClassEnv, token: unknown): string {
+  const [encoded, sig, extra] = String(token ?? '').slice(0, 300).split('.');
+  if (!linksReady(env) || !encoded || !sig || extra !== undefined) throw badLink();
+  const id = Buffer.from(encoded, 'base64url').toString('utf8');
+  if (!isUuid(id) || !safeEqual(sig, signParts(secretOf(env), ['first-class', id]))) throw badLink();
+  return id;
+}
+
+/** Proof that the page was opened first. Signed, so a script cannot make one up. */
+export function formStamp(env: FirstClassEnv, now: Date): string {
+  const at = String(now.getTime());
+  return `${at}.${signParts(secretOf(env), ['first-class-form', at])}`;
+}
+
+export function formStampOk(env: FirstClassEnv, stamp: unknown, now: Date): boolean {
+  const [at, sig] = String(stamp ?? '').slice(0, 200).split('.');
+  if (!linksReady(env) || !/^\d{13}$/.test(at || '') || !sig || !safeEqual(sig, signParts(secretOf(env), ['first-class-form', at]))) return false;
+  const age = now.getTime() - Number(at);
+  return age >= 3_000 && age <= 12 * 3600_000;
+}
+
+// --- the switch ---------------------------------------------------------------
+
+export type FirstClassSettings = { on: boolean; messages: Record<string, boolean> };
+
+/** True when the error is a table or column that has not been added yet. */
+export function notMigrated(err: unknown): boolean {
+  return ['42P01', '42703'].includes(String((err as { code?: string })?.code));
+}
+
+export async function schoolsOn(db: Sql): Promise<FirstClassSchool[]> {
+  try {
+    const rows = (await db.query(`select location_id from first_class_settings where booking_on order by location_id`)).rows;
+    return rows.map(row => String(row.location_id)).filter(isFirstClassSchool);
+  } catch (err) {
+    if (notMigrated(err)) return [];
+    throw err;
+  }
+}
+
+export async function firstClassSettings(db: Sql, locationId: string): Promise<FirstClassSettings> {
+  const row = (await db.query(`select booking_on, messages from first_class_settings where location_id = $1`, [locationId])).rows[0];
+  return { on: row?.booking_on === true, messages: (row?.messages || {}) as Record<string, boolean> };
+}
+
+// --- open classes -------------------------------------------------------------
+
+export type OpenClass = {
+  id: string; program: string | null; ageMin: number | null; ageMax: number | null;
+  startsAt: string; endsAt: string; title: string; capacity: number; taken: number;
+};
+
+const NOT_CLOSED = `not exists (
+  select 1 from class_closures x
+   where x.closed_on = (s.starts_at at time zone 'America/Chicago')::date
+     and (x.template_id = s.template_id or (x.template_id is null and (x.location_id is null or x.location_id = s.location_id))))`;
+
+function openClass(row: Record<string, unknown>): OpenClass {
+  const num = (value: unknown) => (value == null ? null : Number(value));
+  return {
+    id: String(row.id), program: row.trial_program ? String(row.trial_program) : null, ageMin: num(row.age_min), ageMax: num(row.age_max),
+    startsAt: new Date(row.starts_at as string).toISOString(), endsAt: new Date(row.ends_at as string).toISOString(),
+    title: String(row.title), capacity: Number(row.capacity), taken: Number(row.taken || 0),
+  };
+}
+
+/** Marked classes from one hour to four weeks out with a free place, soonest first. Not the switch. */
+export async function openClasses(db: Sql, locationId: string, now: Date, staff = false): Promise<OpenClass[]> {
+  const rows = (await db.query(
+    `select s.id, s.title, s.trial_program, s.age_min, s.age_max, s.starts_at, s.ends_at, s.capacity,
+            (select count(*)::int from bookings b where b.session_id = s.id and b.status = 'booked') as taken
+       from class_sessions s
+      where s.location_id = $1 and s.trial_open and s.status = 'scheduled'
+        and s.starts_at >= $2::timestamptz and s.starts_at <= $3::timestamptz and ${NOT_CLOSED}
+        ${staff ? '' : 'and s.age_min is not null'}
+      order by s.starts_at, s.id limit 400`,
+    // Staff can book somebody who is standing there into a class that just began.
+    [locationId, new Date(now.getTime() + (staff ? -120 : BOOK_CLOSES_MIN) * 60_000).toISOString(), new Date(now.getTime() + BOOK_OPENS_DAYS * 86_400_000).toISOString()],
+  )).rows.map(openClass);
+  return staff ? rows : rows.filter(row => row.taken < sessionSeatCapacity(row.capacity)).slice(0, MAX_LISTED);
+}
+
+export function publicClass(row: OpenClass): Record<string, unknown> {
+  return {
+    id: row.id, program: row.program, ageMin: row.ageMin, ageMax: row.ageMax, startsAt: row.startsAt, endsAt: row.endsAt,
+    ...(sessionSeatCapacity(row.capacity) - row.taken === 1 ? { left: 1 } : {}),
+  };
+}
+
+/** "18+" is 18. Null when it is not an age. */
+export function ageNumber(value: unknown): number | null {
+  const found = /^\s*(\d{1,2})\s*\+?\s*$/.exec(String(value ?? ''));
+  return found ? Number(found[1]) : null;
+}
+
+export function ageFits(age: number, row: { ageMin: number | null; ageMax: number | null }): boolean {
+  return (row.ageMin == null || age >= row.ageMin) && (row.ageMax == null || age <= row.ageMax || (age >= 18 && row.ageMax >= 18));
+}
+
+/** Locks the classes in id order, so two bookings can never wait on each other. */
+async function lockClasses(db: Sql, ids: string[]): Promise<Map<string, OpenClass & { locationId: string; open: boolean }>> {
+  const rows = (await db.query(
+    `select s.*, (s.trial_open and s.status = 'scheduled' and ${NOT_CLOSED}) as open_now from class_sessions s where s.id = any($1::uuid[]) order by s.id for update of s`,
+    [[...new Set(ids)]],
+  )).rows;
+  const taken = new Map((await db.query(
+    `select session_id, count(*)::int as n from bookings where session_id = any($1::uuid[]) and status = 'booked' group by 1`, [ids],
+  )).rows.map(row => [String(row.session_id), Number(row.n)]));
+  return new Map(rows.map(row => [String(row.id), {
+    ...openClass({ ...row, taken: taken.get(String(row.id)) || 0 }), locationId: String(row.location_id), open: row.open_now === true,
+  }]));
+}
+
+// --- what a lead says about its first class -------------------------------------
+
+/**
+ * Sets the lead's stage and trial day from its bookings and marks. The intro credit reads both.
+ * An enrolled or lost lead is left alone. A lead already marked attended keeps its first day,
+ * unless `undo` says the mark was just taken back.
+ */
+export async function syncLead(db: Sql, leadId: string, opts: { undo?: boolean } = {}): Promise<void> {
+  const lead = (await db.query(`select pipeline_status, converted_member_id, trial_on::text as trial_on from leads where id = $1 for update`, [leadId])).rows[0];
+  if (!lead || lead.converted_member_id || lead.pipeline_status === 'converted' || lead.pipeline_status === 'lost') return;
+  const set = (stage: string, status: string, day: string | null) =>
+    db.query(`update leads set pipeline_status = $2, status = $3::lead_status, trial_on = $4::date where id = $1`, [leadId, stage, status, day]);
+  const came = (await db.query(`select min(attended_on)::text as day from attendance where lead_id = $1 and status in ('present', 'late')`, [leadId])).rows[0]?.day;
+  if (came) {
+    const first = lead.pipeline_status === 'trial_attended' && lead.trial_on && String(lead.trial_on) < String(came) ? String(lead.trial_on) : String(came);
+    await set('trial_attended', 'showed', first);
+    return;
+  }
+  if (lead.pipeline_status === 'trial_attended' && !opts.undo) return;
+  const rows = (await db.query(
+    `select b.status, (s.starts_at at time zone 'America/Chicago')::date::text as day, s.starts_at > now() as ahead
+       from bookings b join class_sessions s on s.id = b.session_id
+      where b.lead_id = $1 and b.kind = 'trial' and b.status in ('booked', 'waitlist', 'no_show') and s.status = 'scheduled'
+      order by s.starts_at`,
+    [leadId],
+  )).rows;
+  const booked = rows.filter(row => row.status === 'booked');
+  const next = booked.find(row => row.ahead) || booked.at(-1);
+  if (next) await set('trial_booked', 'booked', String(next.day));
+  else if (rows.some(row => row.status === 'waitlist')) await set('trial_booked', 'booked', null);
+  else if (rows.length) await set('trial_booked', 'no_show', null);
+  else await set('new', 'new', null);
+}
+
+export async function syncLeadsOfSession(db: Sql, sessionId: string): Promise<void> {
+  for (const row of (await db.query(`select distinct lead_id from bookings where session_id = $1 and lead_id is not null order by 1`, [sessionId])).rows) await syncLead(db, String(row.lead_id));
+}
+
+// --- the form -------------------------------------------------------------------
+
+export type Parent = { first: string; last: string; email: string; phone: string };
+export type Student = { self: boolean; first: string; last: string; age: string; years: number; classId: string };
+export type FirstClassForm = {
+  key: string; locationId: FirstClassSchool; parent: Parent; students: Student[]; note: string; texts: boolean; askedFor: string; from: Record<string, unknown>;
+};
+
+const bad = (field: string, message: string, student?: number) =>
+  new CrmError(400, `bad_${field}`, message, { field, ...(student === undefined ? {} : { student }) });
+const line = (value: unknown, max: number) => (typeof value === 'string' ? value : '').replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+const EMAIL = /^[^\s@,;<>"]+@[^\s@,;<>"]+\.[a-z]{2,}$/i;
+
+/** Letters, spaces, hyphens, apostrophes, and an initial's dot. A name goes into our emails, so never a link. */
+export function cleanName(value: unknown): string | null {
+  const name = line(value, 60);
+  if (!name || name.length > 40 || !/^[\p{L}\p{M}'’. -]+$/u.test(name) || /\p{L}{2,}\.\p{L}/u.test(name)) return null;
+  return name;
+}
+
+/** The parts of the form every booking needs, checked. Phone or email may be missing only at the desk. */
+export function readForm(body: Record<string, any>, need: { classes: boolean }): FirstClassForm {
+  if (!isUuid(String(body.key ?? ''))) throw new CrmError(400, 'press_again', 'That did not go through. Press the button again.');
+  if (!isFirstClassSchool(body.school)) throw bad('school', 'Pick a school.');
+  const p = body.parent && typeof body.parent === 'object' ? body.parent : {};
+  const first = cleanName(p.first);
+  if (!first) throw bad('parent_first', line(p.first, 60) ? 'Use only letters in the first name.' : 'Enter your first name.');
+  const last = cleanName(p.last);
+  if (!last) throw bad('parent_last', line(p.last, 60) ? 'Use only letters in the last name.' : 'Enter your last name.');
+  const phone = normalizeDeliveryAddress(line(p.phone, 40));
+  if (!/^\+1[2-9]\d{9}$/.test(phone)) throw bad('phone', 'Enter a 10-digit phone number.');
+  const email = line(p.email, 200).toLowerCase();
+  if (!EMAIL.test(email)) throw bad('email', email ? 'Check the email address.' : 'Enter your email.');
+  const raw = Array.isArray(body.students) ? body.students : [];
+  if (!raw.length) throw bad('child', 'Enter the name of the student.', 0);
+  if (raw.length > MAX_STUDENTS) throw bad('students', 'Book up to four people at a time. Call us for a bigger group.');
+  const students = raw.map((row: Record<string, unknown>, at: number): Student => {
+    const self = row?.self === true;
+    const years = self ? 18 : ageNumber(row?.age);
+    const name = self ? first : cleanName(row?.first);
+    if (!name) throw bad('child', line(row?.first, 60) ? 'Use only letters in the name.' : 'Enter the name of the student.', at);
+    const family = self ? last : line(row?.last, 60) ? cleanName(row?.last) : '';
+    if (family === null) throw bad('child', 'Use only letters in the name.', at);
+    if (years == null || years < 3 || years > 99) throw bad('age', 'Pick an age.', at);
+    const classId = String(row?.classId ?? '');
+    if (need.classes && !isUuid(classId)) throw bad('class', 'Pick a time.', at);
+    return { self, first: name, last: family, age: years >= 18 ? '18+' : String(years), years, classId: need.classes ? classId.toLowerCase() : '' };
+  });
+  students.forEach((row, at) => {
+    if (students.slice(0, at).some(other => sameChild(other, row))) throw bad('child', 'Enter each person once.', at);
+  });
+  return {
+    key: String(body.key).toLowerCase(), locationId: body.school, parent: { first, last, email, phone }, students,
+    note: String(typeof body.note === 'string' ? body.note : '').replace(/[\u0000-\u0009\u000b-\u001f\u007f]+/g, ' ').trim().slice(0, 500),
+    texts: body.texts === true, askedFor: line(body.askedFor, 300),
+    from: body.from && typeof body.from === 'object' && !Array.isArray(body.from) ? body.from : {},
+  };
+}
+
+// --- one child, one lead ----------------------------------------------------------
+
+const nameKey = (value: unknown) => String(value ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+
+/** Same first name, and the same last name when both have one: "Ava" and "Ava Example" are one child. */
+export function sameChild(a: { first: string; last: string }, b: { first: string; last: string }): boolean {
+  return nameKey(a.first) === nameKey(b.first) && (!nameKey(a.last) || !nameKey(b.last) || nameKey(a.last) === nameKey(b.last));
+}
+
+export type LeadMatch = { id: string; first: string; last: string; email: string; phone: string; both: boolean; sameEmail: boolean; samePhone: boolean };
+
+/** Open leads at this school that share the email or the last ten digits of the phone. Best match first. */
+export async function familyLeads(db: Sql, locationId: string, contact: { email: string; phone: string }): Promise<LeadMatch[]> {
+  const email = contact.email.trim().toLowerCase();
+  const digits = phone10(contact.phone);
+  if (!email && !digits) return [];
+  return (await db.query(
+    `select id, first_name, last_name, child_name, email, phone from leads
+      where location_id = $1 and pipeline_status not in ('lost', 'converted') and converted_member_id is null
+        and (($2 <> '' and lower(btrim(coalesce(email, ''))) = $2)
+          or ($3 <> '' and right(regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g'), 10) = $3))
+      order by created_at, id`,
+    [locationId, email, digits],
+  )).rows.map(row => {
+    const child = row.first_name ? { firstName: String(row.first_name), lastName: String(row.last_name || '') } : splitName(row.child_name);
+    const sameEmail = !!email && nameKey(row.email) === email;
+    const samePhone = !!digits && phone10(row.phone) === digits;
+    return { id: String(row.id), first: child.firstName, last: child.lastName, email: String(row.email || ''), phone: String(row.phone || ''), sameEmail, samePhone, both: sameEmail && samePhone };
+  }).sort((a, b) => Number(b.both) - Number(a.both));
+}
+
+/** One booking at a time for a family at a school, whichever door it comes through. */
+export async function lockFamily(db: Sql, locationId: string, contact: { email: string; phone: string }): Promise<void> {
+  const keys = [contact.email && `first-class:${locationId}:${contact.email.toLowerCase()}`, phone10(contact.phone) && `first-class:${locationId}:${phone10(contact.phone)}`];
+  for (const key of keys.filter(Boolean).sort()) await db.query(`select pg_advisory_xact_lock(hashtext($1))`, [key]);
+}
+
+const CONSENT_WORDS = 'I agree to receive text messages from LVLUP Martial Arts / Go Ninja about classes, scheduling, billing and events.';
+
+/** Finds or adds the lead for each student. What is already on a lead is never replaced. */
+async function leadsFor(db: Sql, form: FirstClassForm, attr: Record<string, string>): Promise<Array<{ id: string; both: boolean; created: boolean }>> {
+  const known = await familyLeads(db, form.locationId, form.parent);
+  const source = hasAdClick(attr) ? (attr.source || 'website') : 'website';
+  const used = new Set<string>();
+  const out: Array<{ id: string; both: boolean; created: boolean }> = [];
+  // Named matches first, so a lead with no child name cannot be taken by somebody's brother or sister.
+  const named = form.students.map(student => {
+    const found = known.find(row => !used.has(row.id) && row.first && sameChild(row, student));
+    if (found) used.add(found.id);
+    return found;
+  });
+  for (const [at, student] of form.students.entries()) {
+    const found = named[at] || known.find(row => !used.has(row.id) && !row.first);
+    const childName = joinName(student.first, student.last);
+    let id: string;
+    if (found) {
+      used.add(found.id);
+      id = found.id;
+      await db.query(
+        `update leads set
+           guardian_name = coalesce(nullif(btrim(guardian_name), ''), $2), guardian_first_name = coalesce(guardian_first_name, $3), guardian_last_name = coalesce(guardian_last_name, $4),
+           email = coalesce(nullif(email, ''), $5), phone = coalesce(nullif(phone, ''), $6),
+           child_name = case when coalesce(btrim(child_name), '') = '' or (position(' ' in btrim(child_name)) = 0 and $9 <> '') then $7 else child_name end,
+           first_name = coalesce(first_name, $8), last_name = coalesce(last_name, nullif($9, '')),
+           child_age = coalesce(nullif(child_age, ''), $10),
+           source = case when source in ('lvlupma.com', 'website', 'join_page') then $11 else source end, utm = $12::jsonb || utm
+         where id = $1`,
+        [id, joinName(form.parent.first, form.parent.last), form.parent.first, form.parent.last, form.parent.email, form.parent.phone,
+          childName, student.first, student.last, student.age, source, JSON.stringify(attr)],
+      );
+    } else {
+      id = String((await db.query(
+        `insert into leads (location_id, guardian_name, guardian_first_name, guardian_last_name, email, phone, child_name, first_name, last_name, child_age, source, status, pipeline_status, utm)
+         values ($1, $2, $3, nullif($4, ''), $5, nullif($6, ''), $7, $8, nullif($9, ''), $10, $11, 'new', 'new', $12::jsonb) returning id`,
+        [form.locationId, joinName(form.parent.first, form.parent.last), form.parent.first, form.parent.last, form.parent.email, form.parent.phone,
+          childName, student.first, student.last, student.age, source, JSON.stringify(attr)],
+      )).rows[0].id);
+    }
+    if (form.note) await addNote(db, id, form.note);
+    // Consent is for the number that was typed. A lead with another number keeps its own answer.
+    if (form.texts && (!found || !found.phone || found.samePhone)) {
+      await db.query(`update leads set text_consent_at = now(), text_consent_words = $2 where id = $1 and text_consent_at is null`, [id, CONSENT_WORDS]);
+    }
+    if (hasAdClick(attr)) await saveWebsiteAttribution(db, { leadId: id, locationId: form.locationId, attr });
+    out.push({ id, both: found?.both === true, created: !found });
+  }
+  return out;
+}
+
+export async function addNote(db: Sql, leadId: string, note: string): Promise<void> {
+  await db.query(
+    `update leads set note = left(case when coalesce(note, '') = '' then $2 when position($2 in note) > 0 then note else $2 || E'\\n' || note end, 1000) where id = $1`,
+    [leadId, note],
+  );
+}
+
+async function otherContact(db: Sql, leadId: string, parent: Parent): Promise<{ email: string | null; phone: string | null }> {
+  const row = (await db.query(`select email, phone from leads where id = $1`, [leadId])).rows[0];
+  return {
+    email: nameKey(row?.email) === parent.email ? null : parent.email,
+    phone: phone10(row?.phone ?? null) === phone10(parent.phone) ? null : parent.phone,
+  };
+}
+
+// --- booking ------------------------------------------------------------------------
+
+export type Booked = {
+  again: boolean; event: string; requestId: string;
+  /** Only the older trial route answers with this. */
+  referral?: unknown;
+  classes: Array<{ bookingId: string; leadId: string; startsAt: string; endsAt: string; program: string | null }>;
+};
+
+const spotTaken = (student: number) => new CrmError(409, 'spot_taken', 'That spot was just taken. Nothing you typed was lost. Pick another time.', { student });
+
+function checkClass(row: (OpenClass & { locationId: string; open: boolean }) | undefined, locationId: string, now: Date, student?: number) {
+  const at = student === undefined ? {} : { student };
+  if (!row || row.locationId !== locationId || !row.open) throw new CrmError(409, 'class_closed', 'That class was just canceled. Pick another time.', at);
+  if (new Date(row.startsAt).getTime() < now.getTime() + BOOK_CLOSES_MIN * 60_000) throw new CrmError(409, 'class_closed', 'It is too late to book that class online. Pick another time.', at);
+  return row;
+}
+
+export function wrongAge(row: OpenClass, age: string, student: number) {
+  const ages = `ages ${row.ageMin} ${row.ageMax == null ? 'and up' : `to ${row.ageMax}`}`;
+  return new CrmError(422, 'wrong_age', `This class is for ${ages}. Pick a time for age ${age}.`, { student });
+}
+
+/** The bookings a request made, in the order the students were typed. */
+async function bookedBy(db: Sql, requestId: string, again: boolean): Promise<Booked> {
+  const rows = (await db.query(
+    `select b.id, b.lead_id, b.first_class_request_id, s.starts_at, s.ends_at, s.trial_program
+       from first_class_requests r
+       cross join lateral unnest(r.booking_ids) with ordinality as x(booking_id, at)
+       join bookings b on b.id = x.booking_id join class_sessions s on s.id = b.session_id
+      where r.id = $1 order by x.at`,
+    [requestId],
+  )).rows;
+  const made = rows.map(row => (row.first_class_request_id ? String(row.first_class_request_id) : ''));
+  return {
+    again, requestId,
+    // The same classes booked again report the first booking, so an ad account never counts two.
+    event: made.includes(requestId) ? requestId : made.find(Boolean) || requestId,
+    classes: rows.map(row => ({
+      bookingId: String(row.id), leadId: String(row.lead_id), program: row.trial_program ? String(row.trial_program) : null,
+      startsAt: new Date(row.starts_at).toISOString(), endsAt: new Date(row.ends_at).toISOString(),
+    })),
+  };
+}
+
+/** Takes the key for this press. A second press of the same button waits here for the first. */
+async function takeKey(db: Sql, form: FirstClassForm, kind: 'booked' | 'ask'): Promise<{ id: string; done: boolean }> {
+  const made = (await db.query(
+    `insert into first_class_requests (request_key, location_id, kind, asked_for) values ($1, $2, $3, nullif($4, '')) on conflict (request_key) do nothing returning id`,
+    [form.key, form.locationId, kind, form.askedFor],
+  )).rows[0];
+  if (made) return { id: String(made.id), done: false };
+  const row = (await db.query(`select id, kind from first_class_requests where request_key = $1 for update`, [form.key])).rows[0];
+  if (row.kind === 'booked' || row.kind === kind) return { id: String(row.id), done: true };
+  await db.query(
+    `update first_class_requests set kind = $2, location_id = $3, asked_for = coalesce(nullif($4, ''), asked_for), handled_at = null, handled_by = null where id = $1`,
+    [row.id, kind, form.locationId, form.askedFor],
+  );
+  return { id: String(row.id), done: false };
+}
+
+export async function findByKey(db: Sql, key: string): Promise<Booked | null> {
+  const row = (await db.query(`select id from first_class_requests where request_key = $1 and kind = 'booked'`, [key])).rows[0];
+  return row ? bookedBy(db, String(row.id), true) : null;
+}
+
+/** Books every student, or nobody. */
+export async function bookOnline(pool: SqlPool, env: FirstClassEnv, form: FirstClassForm, now: Date): Promise<Booked> {
+  const attr = captureWebsiteAttribution({ utm: form.from });
+  let created = false;
+  let out: Booked;
+  try {
+    out = await withTx(pool, async db => {
+      if (!(await firstClassSettings(db, form.locationId)).on) throw new CrmError(409, 'school_off', 'Booking moved. Pick your time again.');
+      const request = await takeKey(db, form, 'booked');
+      if (request.done) return bookedBy(db, request.id, true);
+      await lockFamily(db, form.locationId, form.parent);
+      const classes = await lockClasses(db, form.students.map(row => row.classId));
+      form.students.forEach((student, at) => {
+        const row = checkClass(classes.get(student.classId), form.locationId, now, at);
+        if (!ageFits(student.years, row)) throw wrongAge(row, student.age, at);
+      });
+      const leads = await leadsFor(db, form, attr);
+      created = leads.some(row => row.created);
+      const other = await otherContact(db, leads[0].id, form.parent);
+      await db.query(`update first_class_requests set lead_ids = $2::uuid[], other_email = $3, other_phone = $4 where id = $1`, [request.id, leads.map(row => row.id), other.email, other.phone]);
+      const bookings: string[] = [];
+      for (const [at, student] of form.students.entries()) {
+        const target = classes.get(student.classId)!;
+        const { id: leadId, both } = leads[at];
+        const live = (await db.query(
+          `select b.id, b.session_id, b.status, s.starts_at from bookings b join class_sessions s on s.id = b.session_id
+            where b.lead_id = $1 and b.kind = 'trial' and b.status in ('booked', 'waitlist') and s.status = 'scheduled'
+              and (b.session_id = $2 or s.starts_at > $3::timestamptz) order by s.starts_at for update of b`,
+          [leadId, target.id, now.toISOString()],
+        )).rows;
+        const same = live.find(row => String(row.session_id) === target.id);
+        if (same?.status === 'booked') { bookings.push(String(same.id)); continue; }
+        if (target.taken >= sessionSeatCapacity(target.capacity)) throw spotTaken(at);
+        target.taken += 1;
+        const old = same || (both ? live[0] : undefined);
+        if (old) {
+          await putInClass(db, String(old.id), target.id, { requestId: request.id, byFamily: !same });
+          bookings.push(String(old.id));
+        } else {
+          const booking = String((await db.query(
+            `insert into bookings (session_id, kind, lead_id, status, booked_at, first_class_request_id) values ($1, 'trial', $2, 'booked', now(), $3) returning id`,
+            [target.id, leadId, request.id],
+          )).rows[0].id);
+          await db.query(`insert into attributions (lead_id, location_id, source_type, source_id) values ($1, $2, 'trial', $3)`, [leadId, form.locationId, booking]);
+          bookings.push(booking);
+        }
+        await syncLead(db, leadId);
+      }
+      await db.query(`update first_class_requests set booking_ids = $2::uuid[] where id = $1`, [request.id, bookings]);
+      const referral = await saveReferral(db, form, leads[0].id);
+      return { ...await bookedBy(db, request.id, false), referral };
+    });
+  } catch (err) {
+    if (err instanceof CrmError && (err.code === 'spot_taken' || err.code === 'class_closed')) await saveUnfinished(pool, form, attr).catch(() => {});
+    throw err;
+  }
+  if (!out.again && out.event === out.requestId && adsConversionsEnabled(env)) {
+    const base = { leadId: out.classes[0].leadId, locationId: form.locationId, actionSource: 'website' as const, email: form.parent.email, phone: form.parent.phone, sharedEventId: `fc-${out.event}` };
+    try {
+      if (created) await queueAdStage(pool, { ...base, stage: 'lead' });
+      await queueAdStage(pool, { ...base, stage: 'trial' });
+    } catch { /* the class is booked. A missed ad report must not undo that */ }
+  }
+  return out;
+}
+
+/** Moves a booking row into a class that the caller has locked and checked. The private link keeps working. */
+export async function putInClass(db: Sql, bookingId: string, sessionId: string, opts: { requestId?: string; byFamily?: boolean } = {}): Promise<void> {
+  await db.query(
+    `update bookings b set session_id = $2, status = 'booked', cancelled_with_class = null, credit_returned_at = null, desk_edited_at = now(), call_done_at = null,
+            moved_from = case when b.session_id = $2 then b.moved_from else (select starts_at from class_sessions where id = b.session_id) end,
+            family_changed_at = case when $4 then now() else b.family_changed_at end,
+            confirmed_at = case when $4 then null else b.confirmed_at end, confirmed_by = case when $4 then null else b.confirmed_by end,
+            first_class_request_id = coalesce($3::uuid, b.first_class_request_id)
+      where b.id = $1`,
+    [bookingId, sessionId, opts.requestId || null, opts.byFamily === true],
+  );
+}
+
+async function saveReferral(db: Sql, form: FirstClassForm, leadId: string): Promise<unknown> {
+  const code = line(form.from.referral, 20).toUpperCase();
+  if (!/^[A-Z0-9]{6,16}$/.test(code)) return null;
+  // A code that is old, mistyped, or already used must not stop the class.
+  await db.query('savepoint referral');
+  try {
+    const made = await attributeReferral(db, { code, leadId, locationId: form.locationId, stage: 'trial_booked', email: form.parent.email });
+    await db.query('release savepoint referral');
+    return made;
+  } catch {
+    await db.query('rollback to savepoint referral');
+    return null;
+  }
+}
+
+/** Pressed Book, but the time was gone. Staff can call them. The same key later turns this into a booking. */
+async function saveUnfinished(pool: SqlPool, form: FirstClassForm, attr: Record<string, string>): Promise<void> {
+  await withTx(pool, async db => {
+    const made = (await db.query(
+      `insert into first_class_requests (request_key, location_id, kind) values ($1, $2, 'unfinished') on conflict (request_key) do nothing returning id`, [form.key, form.locationId],
+    )).rows[0];
+    if (!made) return;
+    await lockFamily(db, form.locationId, form.parent);
+    const leads = await leadsFor(db, form, attr);
+    const other = await otherContact(db, leads[0].id, form.parent);
+    await db.query(`update first_class_requests set lead_ids = $2::uuid[], other_email = $3, other_phone = $4 where id = $1`, [made.id, leads.map(row => row.id), other.email, other.phone]);
+  });
+}
+
+/** "Ask us for a time": the leads and one line on the desk's list. */
+export async function askForTime(pool: SqlPool, form: FirstClassForm): Promise<void> {
+  const attr = captureWebsiteAttribution({ utm: form.from });
+  await withTx(pool, async db => {
+    if (!(await firstClassSettings(db, form.locationId)).on) throw new CrmError(409, 'school_off', 'Booking moved. Pick your time again.');
+    const request = await takeKey(db, form, 'ask');
+    if (request.done) return;
+    await lockFamily(db, form.locationId, form.parent);
+    const leads = await leadsFor(db, form, attr);
+    const other = await otherContact(db, leads[0].id, form.parent);
+    await db.query(`update first_class_requests set lead_ids = $2::uuid[], other_email = $3, other_phone = $4 where id = $1`, [request.id, leads.map(row => row.id), other.email, other.phone]);
+    await saveReferral(db, form, leads[0].id);
+  });
+}
+
+/** How many times this family, and this school, booked or tried lately. Counted from what was saved. */
+export async function assertNotFlooded(db: Sql, form: FirstClassForm): Promise<void> {
+  const row = (await db.query(
+    `select (select count(*)::int from first_class_requests where location_id = $1 and created_at > now() - interval '1 hour' and kind <> 'ask') as school,
+            (select count(distinct r.id)::int from first_class_requests r left join leads l on l.id = any(r.lead_ids)
+              where r.created_at > now() - interval '1 day'
+                and (lower(l.email) = $2 or r.other_email = $2 or r.other_phone = $4
+                  or right(regexp_replace(coalesce(l.phone, ''), '[^0-9]', '', 'g'), 10) = $3)) as family`,
+    [form.locationId, form.parent.email, phone10(form.parent.phone), form.parent.phone],
+  )).rows[0];
+  if (Number(row.school) >= 20 || Number(row.family) >= 4) throw tooMany();
+}
+export const tooMany = () => new CrmError(429, 'busy', 'We are getting a lot of bookings right now. Ask us for a time and we will call you.');
+
+// --- the private link ----------------------------------------------------------------
+
+export type LinkedBooking = {
+  id: string; leadId: string; locationId: FirstClassSchool; sessionId: string; program: string | null; ageMin: number | null; ageMax: number | null;
+  startsAt: string; endsAt: string; state: 'booked' | 'canceled' | 'over'; years: number | null; childName: string; guardianName: string; childAge: string;
+};
+
+/** Locks a booking's lead, then the booking. Everything that changes both goes in this order. */
+export async function lockBooking(db: Sql, bookingId: string): Promise<void> {
+  await db.query(`select id from leads where id = (select lead_id from bookings where id = $1) for update`, [bookingId]);
+  await db.query(`select id from bookings where id = $1 for update`, [bookingId]);
+}
+
+export async function linkedBooking(db: Sql, bookingId: string, now: Date, lock = false): Promise<LinkedBooking> {
+  if (lock) await lockBooking(db, bookingId);
+  const row = (await db.query(
+    `select b.id, b.status, b.session_id, s.location_id, s.trial_program, s.age_min, s.age_max, s.starts_at, s.ends_at, s.status as class_status,
+            l.id as lead_id, l.child_age, l.child_name, l.guardian_name, l.pipeline_status, l.converted_member_id
+       from bookings b join class_sessions s on s.id = b.session_id join leads l on l.id = b.lead_id
+      where b.id = $1 and b.kind = 'trial'`,
+    [bookingId],
+  )).rows[0];
+  if (!row || row.pipeline_status === 'lost' || !isFirstClassSchool(row.location_id)) throw badLink();
+  const gone = row.status === 'cancelled' || row.status === 'late_cancel' || row.class_status !== 'scheduled';
+  const over = new Date(row.starts_at) <= now || row.converted_member_id || !(gone || row.status === 'booked' || row.status === 'waitlist');
+  return {
+    id: String(row.id), leadId: String(row.lead_id), locationId: row.location_id, sessionId: String(row.session_id), program: row.trial_program ? String(row.trial_program) : null,
+    ageMin: row.age_min == null ? null : Number(row.age_min), ageMax: row.age_max == null ? null : Number(row.age_max),
+    startsAt: new Date(row.starts_at).toISOString(), endsAt: new Date(row.ends_at).toISOString(), state: over ? 'over' : gone ? 'canceled' : 'booked',
+    years: ageNumber(row.child_age), childName: String(row.child_name || ''), guardianName: String(row.guardian_name || ''), childAge: String(row.child_age || ''),
+  };
+}
+
+const fitsBooking = (booking: LinkedBooking, row: OpenClass) => (booking.years == null ? row.program === booking.program : ageFits(booking.years, row));
+
+/** What the private page shows. No name, phone, or email: a forwarded link must not give those away. */
+export async function showLink(db: Sql, bookingId: string, now: Date): Promise<Record<string, unknown>> {
+  const booking = await linkedBooking(db, bookingId, now);
+  const classes = booking.state === 'over' ? [] : (await openClasses(db, booking.locationId, now))
+    .filter(row => fitsBooking(booking, row) && !(booking.state === 'booked' && row.id === booking.sessionId));
+  return {
+    school: booking.locationId, program: booking.program, ageMin: booking.ageMin, ageMax: booking.ageMax,
+    startsAt: booking.startsAt, endsAt: booking.endsAt, state: booking.state, classes: classes.map(publicClass),
+  };
+}
+
+const over = () => new CrmError(409, 'over', 'This class has started or is over. Call the school to set up another.');
+
+/** The family picks another time. Also brings a canceled class back at a new time. */
+export async function moveByLink(pool: SqlPool, bookingId: string, sessionId: unknown, now: Date): Promise<{ changed: boolean }> {
+  const classId = String(sessionId ?? '').toLowerCase();
+  if (!isUuid(classId)) throw bad('class', 'Pick a time.');
+  return withTx(pool, async db => {
+    const target = (await lockClasses(db, [classId])).get(classId);
+    const booking = await linkedBooking(db, bookingId, now, true);
+    if (booking.state === 'over') throw over();
+    if (booking.state === 'booked' && booking.sessionId === classId) return { changed: false };
+    const row = checkClass(target, booking.locationId, now);
+    if (!fitsBooking(booking, row)) throw booking.years == null ? new CrmError(422, 'wrong_age', 'That class is for a different age. Pick another time.') : wrongAge(row, booking.childAge, 0);
+    // One child holds one place. Another class booked since then gives way to this one.
+    const others = (await db.query(
+      `update bookings b set status = 'cancelled', desk_edited_at = now(), call_done_at = now() from class_sessions s
+        where s.id = b.session_id and b.lead_id = $1 and b.id <> $2 and b.kind = 'trial' and b.status in ('booked', 'waitlist') and s.starts_at > $3::timestamptz
+          and ($4 or b.session_id = $5) returning b.session_id`,
+      [booking.leadId, bookingId, now.toISOString(), booking.state === 'canceled', classId],
+    )).rows;
+    const freed = others.filter(other => String(other.session_id) === classId).length;
+    if (row.taken - freed >= sessionSeatCapacity(row.capacity)) throw spotTaken(0);
+    await putInClass(db, bookingId, classId, { byFamily: true });
+    await syncLead(db, booking.leadId);
+    return { changed: true };
+  });
+}
+
+export async function cancelByLink(pool: SqlPool, bookingId: string, now: Date): Promise<{ changed: boolean }> {
+  return withTx(pool, async db => {
+    const booking = await linkedBooking(db, bookingId, now, true);
+    if (booking.state === 'over') throw over();
+    if (booking.state === 'canceled') return { changed: false };
+    await cancelBooking(db, bookingId, true);
+    await syncLead(db, booking.leadId);
+    return { changed: true };
+  });
+}
+
+export async function cancelBooking(db: Sql, bookingId: string, byFamily: boolean): Promise<void> {
+  await db.query(
+    `update bookings b set status = 'cancelled', desk_edited_at = now(), confirmed_at = null, confirmed_by = null, call_done_at = null,
+            moved_from = (select starts_at from class_sessions where id = b.session_id),
+            family_changed_at = case when $2 then now() else null end
+      where id = $1`,
+    [bookingId, byFamily],
+  );
+}
+
+/** "Tue, Jan 5 at 4:30 PM, Tigers, ages 5 to 7" for staff screens and errors. */
+export function classWords(row: { startsAt: string; program: string | null; ageMin: number | null; ageMax: number | null }): string {
+  return `${chicagoWhen(row.startsAt)}, ${firstClassLabel(row.program, row.ageMin, row.ageMax)}`;
+}
+
+export { lockClasses, checkClass, spotTaken };

@@ -308,6 +308,8 @@ export async function handleWorkerRequest(request: Request, env: CrmWorkerEnv, c
       fbSignature: request.headers.get('x-hub-signature-256') || '',
       // Client IP (Cloudflare sets cf-connecting-ip) for rate-limiting the public endpoints.
       clientIp: request.headers.get('cf-connecting-ip') || request.headers.get('x-forwarded-for') || '',
+      visitor: request.headers.get('x-lvlup-visitor') || '',
+      userAgent: request.headers.get('user-agent') || '',
       rosterFeedToken: request.headers.get('x-roster-feed-token') || '',
       adsIntakeToken: request.headers.get('x-ads-intake-token') || '',
       viewAsFamily: request.headers.get('x-crm-view-as-family') || url.searchParams.get('viewAsFamily') || '',

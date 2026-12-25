@@ -1,0 +1,130 @@
+/** What is sent about a free class, when, and mostly when nothing is. Fake senders, invented people, a fixed clock. */
+import { after, before, beforeEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { firstClassKit, SECRET, type Kit } from './first-class-kit.ts';
+import { afterClassEmail, confirmEmail, confirmText, messageSamples, MESSAGE_KEYS, runFirstClassMessages, sendChange, sendConfirmation, type Person } from '../src/first-class-messages.ts';
+import { noticeDepsFor } from '../src/member-notices.ts';
+
+let kit: Kit;
+let mail: any[] = []; let texts: any[] = [];
+const ENV = {
+  CRM_TOKEN_SECRET: SECRET, EMAIL_DELIVERY_ENABLED: '1', SMS_DELIVERY_ENABLED: '1', AUTOMATION_DELIVERY_ENABLED: '1', OUTBOUND_MODE: 'live',
+  EMAIL_FROM_LVLUP: 'desk@example.test', TWILIO_MESSAGING_SERVICE_SID: 'MG' + '0'.repeat(32),
+} as any;
+const deps = () => ({
+  ...noticeDepsFor(kit.pool as never, ENV),
+  emailSender: async (msg: any) => { mail.push(msg); return { providerMessageId: 'm' + mail.length }; },
+  smsSender: async (msg: any) => { texts.push(msg); return { providerMessageId: 't' + texts.length }; },
+}) as never;
+before(async () => { kit = await firstClassKit('crm_fc_messages'); await kit.pool.query(`update message_schedule_settings set scheduled_sending = true`); });
+beforeEach(async () => { mail = []; texts = []; await kit.wipe(); await kit.pool.query(`truncate outbound_message_log`); await turn({}); });
+after(() => kit.pool.end());
+const turn = (messages: Record<string, boolean>) => kit.pool.query(`update first_class_settings set messages = $1::jsonb where location_id = 'verona'`, [JSON.stringify(messages)]);
+/** Noon in Chicago, some days from now, so quiet hours never matter by accident. */
+const noon = async (days: number, clock = '12:00') => (await kit.one(`select (((now() at time zone 'America/Chicago')::date + $1::int + $2::time) at time zone 'America/Chicago') as at`, [days, clock])).at as Date;
+async function booked(at: Date, over: Record<string, unknown> = {}) {
+  const classId = await kit.klass({ at, capacity: 9 });
+  const got = await kit.book([{ classId }], over);
+  assert.equal(got.status, 200, got.text);
+  return String((await kit.one(`select id from bookings where session_id = $1`, [classId])).id);
+}
+const all = Object.fromEntries(MESSAGE_KEYS.map(key => [key, true]));
+
+test('everything is off at first, and off means nothing is sent', async () => {
+  const id = await booked(await noon(3), { texts: true });
+  assert.deepEqual(await sendConfirmation(kit.pool, ENV, [id], await noon(0), deps()), { email: false, text: false });
+  assert.deepEqual(await sendChange(kit.pool, ENV, id, 'moved', await noon(0), deps()), { email: false, text: false });
+  assert.deepEqual(await runFirstClassMessages(kit.pool, ENV, await noon(2), deps()), { ran: false, sent: 0 });
+  assert.equal(mail.length + texts.length, 0);
+});
+
+test('the confirmation has the real time and the private link, goes out once, and the log hides the link', async () => {
+  await turn({ confirm_email: true, confirm_text: true });
+  const id = await booked(await noon(3), { texts: true });
+  const now = await noon(0);
+  assert.deepEqual(await sendConfirmation(kit.pool, ENV, [id], now, deps()), { email: true, text: true });
+  assert.deepEqual(await sendConfirmation(kit.pool, ENV, [id], now, deps()), { email: true, text: true }, 'already sent is still a yes');
+  assert.equal(mail.length, 1); assert.equal(texts.length, 1);
+  assert.equal(mail[0].to, 'dana@example.test');
+  const body = JSON.stringify(mail[0]);
+  assert.match(body, /at 12:00 PM/); assert.match(body, /my-class#t=/);
+  assert.equal(await kit.count(`outbound_message_log where row_to_json(outbound_message_log)::text like '%my-class%'`), 0);
+});
+
+test('no yes to texts means no text, and only the switched-on channel is used', async () => {
+  await turn({ confirm_email: true, confirm_text: true });
+  const id = await booked(await noon(3));
+  assert.deepEqual(await sendConfirmation(kit.pool, ENV, [id], await noon(0), deps()), { email: true, text: false });
+  assert.equal(texts.length, 0);
+});
+
+test('a test copy or a redirect never claims the family was told', async () => {
+  await turn({ confirm_email: true });
+  const id = await booked(await noon(3));
+  assert.equal((await sendConfirmation(kit.pool, { ...ENV, OUTBOUND_MODE: '' }, [id], await noon(0), deps())).email, false);
+  assert.equal((await sendConfirmation(kit.pool, { ...ENV, EMAIL_DELIVERY_ENABLED: '0' }, [id], await noon(0), deps())).email, false);
+});
+
+test('a text at night waits, is not claimed, and goes in the morning', async () => {
+  await turn({ confirm_text: true });
+  const id = await booked(await noon(3), { texts: true });
+  assert.equal((await sendConfirmation(kit.pool, ENV, [id], await noon(0, '23:00'), deps())).text, false);
+  assert.equal(texts.length, 0);
+  await runFirstClassMessages(kit.pool, ENV, await noon(1, '08:15'), deps());
+  assert.equal(texts.length, 1);
+});
+
+test('the reminder goes the day before, once, and not after a cancel', async () => {
+  await turn(all);
+  const id = await booked(await noon(3), { texts: true });
+  await booked(await noon(3, '13:00'), { parent: { email: 'two@example.test', phone: '6085550111' } });
+  await kit.pool.query(`update bookings set status = 'cancelled' where id <> $1`, [id]);
+  await runFirstClassMessages(kit.pool, ENV, await noon(2, '09:00'), deps());
+  assert.equal(mail.length, 0, 'before 10');
+  await runFirstClassMessages(kit.pool, ENV, await noon(2, '10:15'), deps());
+  await runFirstClassMessages(kit.pool, ENV, await noon(2, '10:30'), deps());
+  assert.deepEqual([mail.length, texts.length], [1, 1]);
+  assert.match(JSON.stringify(mail[0]), /tomorrow/);
+});
+
+test('after class and did not come follow the mark, wait for automation sending, and stop when it is undone', async () => {
+  await turn(all);
+  const id = await booked(await noon(3), { texts: true });
+  const at = await noon(3, '14:00');
+  await runFirstClassMessages(kit.pool, ENV, at, deps());
+  assert.equal(mail.length, 0, 'nobody marked them');
+  const { lead_id, session_id } = await kit.one(`select lead_id, session_id from bookings where id = $1`, [id]);
+  await kit.pool.query(`insert into attendance (session_id, lead_id, location_id, attended_on, status, source) values ($1, $2, 'verona', $3, 'present', 'staff')`, [session_id, lead_id, at]);
+  await runFirstClassMessages(kit.pool, { ...ENV, AUTOMATION_DELIVERY_ENABLED: '0' }, at, deps());
+  assert.equal(mail.length, 0);
+  await runFirstClassMessages(kit.pool, ENV, at, deps());
+  assert.equal(mail.length, 1);
+  assert.match(JSON.stringify(mail[0]), /favorite part/);
+  assert.match(JSON.stringify(mail[0]), /[Ss]top these emails/);
+  await kit.pool.query(`delete from attendance`);
+  await kit.pool.query(`update bookings set status = 'no_show' where id = $1`, [id]);
+  await runFirstClassMessages(kit.pool, ENV, await noon(4, '10:15'), deps());
+  assert.equal(mail.length, 2);
+  assert.match(mail[1].subject, /We missed Ava/);
+});
+
+test('somebody who could not finish is asked once, at the email they typed', async () => {
+  await turn({ unfinished: true });
+  const id = await kit.klass({ at: await noon(3), capacity: 1 });
+  await kit.book([{ first: 'Zed', classId: id }], { parent: { phone: '6085550111', email: 'zed@example.test' } });
+  assert.equal((await kit.book([{ classId: id }])).status, 409);
+  await kit.pool.query(`update first_class_requests set created_at = $1::timestamptz - interval '20 minutes'`, [await noon(1)]);
+  for (let i = 0; i < 2; i++) await runFirstClassMessages(kit.pool, ENV, await noon(1), deps());
+  assert.deepEqual(mail.map(row => row.to), ['dana@example.test']);
+});
+
+test('the owner reads the same words families get, with the credit only when it is on', () => {
+  const kid: Person = { school: 'verona', parent: 'Dana', first: 'Ava', adult: false, program: 'tigers', when: 'Tue, Jan 5 at 4:30 PM', time: '4:30 PM', link: '(their private link)' };
+  const samples = messageSamples('verona', 0);
+  assert.deepEqual(samples.map(row => row.key), [...MESSAGE_KEYS]);
+  assert.equal(samples[0].samples[0].text, confirmEmail([kid]).text);
+  assert.equal(samples[1].samples[0].text, confirmText(kid));
+  assert.doesNotMatch(afterClassEmail(kid, 0).text, /credit|\$/);
+  assert.match(afterClassEmail(kid, 10000).text, /free uniform plus a \$100 tuition credit/);
+  for (const row of samples) for (const item of row.samples) assert.doesNotMatch(item.text, /undefined|null|\{|—/);
+});
