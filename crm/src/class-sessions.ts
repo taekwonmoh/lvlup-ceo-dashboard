@@ -4,7 +4,7 @@
  *   PATCH /v1/schedule/sessions/:id           change this day only (time, length, spots, name, substitute)
  *   POST  /v1/schedule/sessions/:id/cancel    { reason } cancel it, free the seats, give class credits back
  *   POST  /v1/schedule/sessions/:id/restore   put it back, with the people who were booked
- *   POST  /v1/schedule/sessions/:id/notify    tell the booked families it is canceled (only when staff ask)
+ *   POST  /v1/schedule/sessions/:id/notify    tell the booked families it is canceled (only when staff ask, and only with the messages switch)
  *   GET   /v1/schedule/closures?from&to       closed days
  *   POST  /v1/schedule/close-day              { locationId, on, reason }
  *   POST  /v1/schedule/open-day               { locationId, on }
@@ -23,6 +23,7 @@ import { CrmError } from './errors.ts';
 import { memberNoticeContact, noticeDepsFor, sendMemberNotice, type NoticeEnv } from './member-notices.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { returnSessionCredits } from './schedule-booking.ts';
+import { assertSwitch } from './staff-access.ts';
 
 type Row = Record<string, any>;
 
@@ -334,6 +335,7 @@ async function notifySession(pool: SqlPool, actor: Actor | null, id: string, env
   const session = (await pool.query(`select * from class_sessions where id = $1`, [assertUuid(id)])).rows[0];
   if (!session) throw new CrmError(404, 'not_found', 'Not found.');
   staffAt(actor, String(session.location_id));
+  assertSwitch(actor!, 'messaging');
   if (session.status !== 'cancelled' || !session.cancelled_at) throw new CrmError(409, 'not_canceled', 'That class is not canceled.');
   const seats = await pool.query(
     `select b.id, b.member_id, l.email, l.phone, l.child_name, l.guardian_name

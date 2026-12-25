@@ -34,6 +34,7 @@
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
 import { findCardPayload } from './card-guard.ts';
+import { gymdeskStillCharges } from './billing-price.ts';
 import { chicagoToday } from './dates.ts';
 import { endMembership, ownMemberships, restartMembership } from './billing-schedule.ts';
 import { syncPipelineHold } from './membership-lifecycle.ts';
@@ -629,7 +630,11 @@ export async function placeHold(
   }
   return {
     status: 200,
-    body: { memberId: String(row.id), status: 'hold', holdReason: reason, holdResumeOn: resumeOn, idempotent, charged: false },
+    body: {
+      memberId: String(row.id), status: 'hold', holdReason: reason, holdResumeOn: resumeOn, idempotent, charged: false,
+      nextBillOn: resumeOn && await nextBillOn(pool, String(row.id)),
+      gymdeskCharges: await gymdeskStillCharges(pool, { memberId: String(row.id) }),
+    },
   };
 }
 
@@ -649,7 +654,7 @@ export async function resumeHold(
 
   if (current === 'active') {
     const membershipActive = await hasActiveMembership(pool, String(row.id));
-    return { status: 200, body: { memberId: String(row.id), status: 'active', membershipActive, nextBillOn: await nextBillOn(pool, String(row.id)), idempotent: true, charged: false } };
+    return { status: 200, body: { memberId: String(row.id), status: 'active', membershipActive, nextBillOn: await nextBillOn(pool, String(row.id)), gymdeskCharges: await gymdeskStillCharges(pool, { memberId: String(row.id) }), idempotent: true, charged: false } };
   }
   if (current !== 'hold') {
     throw new CrmError(409, 'bad_transition', `A ${current} member is not on hold.`);
@@ -670,7 +675,7 @@ export async function resumeHold(
     });
     return hasActiveMembership(client, String(row.id));
   });
-  return { status: 200, body: { memberId: String(row.id), status: 'active', membershipActive, nextBillOn: await nextBillOn(pool, String(row.id)), idempotent: false, charged: false } };
+  return { status: 200, body: { memberId: String(row.id), status: 'active', membershipActive, nextBillOn: await nextBillOn(pool, String(row.id)), gymdeskCharges: await gymdeskStillCharges(pool, { memberId: String(row.id) }), idempotent: false, charged: false } };
 }
 
 /** So the desk says "Off hold" only when the student can really train again. */

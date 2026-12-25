@@ -3143,7 +3143,7 @@
     ui.pmLoaded[id] = true;
     uiLib.api('/v1/payment-methods?memberId=' + encodeURIComponent(id)).then(function (res) {
       ui.pmError = ui.pmError || {};
-      if (res.ok && res.body && res.body.methods) { ui.pmLiveData[id] = res.body.methods; ui.pmGymdesk = res.body.gymdeskDrafts === true; ui.pmError[id] = false; }
+      if (res.ok && res.body && res.body.methods) { ui.pmLiveData[id] = res.body.methods; ui.pmDrafts = res.body.gymdeskDrafts === true ? 'gymdesk' : res.body.tuitionDrafted === false ? 'none' : ''; ui.pmError[id] = false; }
       else ui.pmError[id] = true;
       ui.holdScroll = true;
       render();
@@ -3170,7 +3170,7 @@
 
     var cardList = !cards.length && ui.pmError && ui.pmError[who.id] ? '<p class="info-error" role="alert">Saved payment methods did not load.</p><button type="button" class="big" data-act="retry-payments" data-id="' + esc(who.id) + '">Try again</button>'
       : !cards.length && payLive(who.id) && !ui.pmLiveData[who.id] ? '<p class="quiet">Loading payment methods…</p>'
-      : window.CrmWallet ? window.CrmWallet.listHtml(esc, cards, ui.pmGymdesk, !can('billing')) : '';
+      : window.CrmWallet ? window.CrmWallet.listHtml(esc, cards, ui.pmDrafts, !can('billing')) : '';
 
     // Plan builder preview (client-side math).
     var totalCents = Math.round((parseFloat(ui.planTotal) || 0) * 100);
@@ -6017,7 +6017,7 @@
     var liveMoney = ui.liveBilling && ui.liveBilling.tiles
       ? '<div class="note">' + (liveDesk() ? 'Live paid collections from the CRM. ' : 'Billing summary. ') + (ui.chargesOn ? 'Card charges are on. ' : 'Card charges are off. ') + 'Collected ' + esc(uiLib.money(ui.liveBilling.tiles.collected.cents)) + '.</div>'
       : '';
-    var scopeNote = (store.schoolScope || 'all') === 'all' ? '' : '<div class="note">Vital Stats on Today follows ' + esc(uiLib.school(store.schoolScope).name) + '.</div>';
+    var scopeNote = (store.schoolScope || 'all') === 'all' || (liveDesk() && !seesTotals()) ? '' : '<div class="note">' + (liveDesk() ? 'These totals are for ' : 'Vital Stats on Today follows ') + esc(uiLib.school(store.schoolScope).name) + '.</div>';
     // Numbers first (This month → Income by category → Sold by → Transactions link),
     // then the configuration panels tucked into a collapsible Settings section so the
     // page reads as a report rather than a stack of mixed cards.
@@ -6045,10 +6045,11 @@
       '</div></details>';
     var taxReport = window.CrmGrowth && window.CrmGrowth.taxReportHtml && (!liveDesk() || seesMoney()) ? window.CrmGrowth.taxReportHtml(studioCtx()) : '';
     return '<h1>Billing</h1>' + uiLib.liveNote(ui.liveNote) + liveMoney + scopeNote +
-      '<p class="lede">' + (liveDesk() ? ('Payments collected, before sales tax and card fees. Scheduled and pending payments are not counted. ' + (ui.chargesOn ? 'Card charges are on.' : 'Card charges are off.')) : 'Sign in with finance access to load the live summary. Nothing is charged.') + '</p>' +
+      '<p class="lede">' + (liveDesk() ? ((seesTotals() ? 'Payments collected, before sales tax and card fees. Scheduled and pending payments are not counted. ' : '') + (ui.chargesOn ? 'Card charges are on.' : 'Card charges are off.')) : 'Sign in with finance access to load the live summary. Nothing is charged.') + '</p>' +
       '<div class="note">' + esc((data && data.tuitionNote) || 'Belt testing is included with tuition.') + '</div>' +
-      '<div class="fin-section-head"><h2>This month</h2>' + (can('pos') ? '<button type="button" class="textbtn" data-act="mp-walkin-open">Record cash or a check</button>' : '') + '<button type="button" class="textbtn" data-act="money-view" data-view="transactions">See all transactions →</button></div>' +
+      '<div class="fin-section-head"><h2>' + (seesTotals() ? 'This month' : 'Payments') + '</h2>' + (can('pos') ? '<button type="button" class="textbtn" data-act="mp-walkin-open">Record cash or a check</button>' : '') + '<button type="button" class="textbtn" data-act="money-view" data-view="transactions">See all transactions →</button></div>' +
       (!liveDesk() ? tiles + '<h2>Income by category</h2>' + categories + '<h2>Sold by</h2>' + soldBy
+        : !seesTotals() ? ''
         : ui.liveBilling ? tiles + '<h2>Income by category</h2>' + categories
         : ui.billingError ? tryAgainHtml(ui.billingError, 'retry-billing') : '<p class="quiet">Loading totals…</p>') +
       settings +
@@ -6977,7 +6978,7 @@
       tabBtn('history', 'All messages') +
       tabBtn('family', 'Conversations' + (center() ? countBadge(center().badge(ui)) : '')) +
       (can('messaging') ? tabBtn('compose', 'Compose') : '') +
-      tabBtn('system', 'System emails') +
+      (pageReady('inbox', 'system') ? tabBtn('system', 'System emails') : '') +
       '</div>';
     if (view === 'compose') {
       return '<h1>Messages</h1>' + subTabs + (ui.composeOpen ? '<p class="lede">Quick Compose is open. Close it to keep writing here.</p>' : composeFormHtml('page'));
@@ -7528,7 +7529,11 @@
   function pullLiveDesk() {
     if (!liveDesk() || !liveSignedIn()) return;
     uiLib.api('/v1/staff/me').then(function (res) {
-      if (!res.ok || !res.body) return;
+      if (!res.ok || !res.body) {
+        ui.billingError = ui.billingError || 'These totals did not load.';
+        render();
+        return;
+      }
       ui.actorEmail = res.body.email || ui.actorEmail;
       ui.actorName = res.body.name || '';
       ui.actorFirstName = res.body.firstName || '';
@@ -7539,6 +7544,7 @@
       ui.access = res.body.access || null;
       // Instructors do not enroll anyone, so they do not get the Memberships page.
       ui.mayEnroll = res.body.canEnroll !== false;
+      pullBillingSummary();
       render();
     });
     pullForSchool();
@@ -7552,6 +7558,7 @@
     pullLiveSessions();
     pullLiveLeads();
     pullHq();
+    if (ui.schoolsKnown) pullBillingSummary();
     ui.pipelineCountAsked = false;
     if (ui.peopleView === 'ads') pullAds();
     if (window.CrmRetentionRadar) window.CrmRetentionRadar.pull(radarCtx());
@@ -8372,7 +8379,35 @@
 
   /* ---- Segmented email recipient picker + basket ---- */
 
+  var AUD_PROGRAMS = [['taekwondo', 'Taekwondo'], ['mini_tigers', 'Mini Tigers'], ['tigers', 'Tigers'], ['leadership', 'ADP'], ['goninja', 'Go Ninja']];
+  var BELT_ORDER = ['White', 'Orange', 'Yellow', 'Camo', 'Green', 'Purple', 'Blue', 'Brown', 'Red', 'Red / Black', 'Black belt'];
+
+  /** "Blue - Decided" and "Blue - Recommended" are both Blue. Every degree is Black belt. */
+  function beltGroup(name) {
+    var text = String(name || '').replace(/\s+-\s+(recommended|decided).*$/i, '').trim();
+    return /degree|^black( belt)?$/i.test(text) ? 'Black belt' : text;
+  }
+
+  /** What the students of the chosen school really have, so no choice is missing and none finds nobody. */
+  function liveAudOptions() {
+    var codes = {};
+    var belts = {};
+    audStudents().forEach(function (s) {
+      if (s.row.status !== 'active') return;
+      if (s.program) codes[s.program] = true;
+      if (s.rank) belts[s.rank] = true;
+    });
+    if (ui.audProgram !== 'all') codes[ui.audProgram] = true;
+    if (ui.audRank !== 'all') belts[ui.audRank] = true;
+    function place(name) { var at = BELT_ORDER.indexOf(name); return at < 0 ? BELT_ORDER.length : at; }
+    return {
+      programs: [['all', 'All programs']].concat(AUD_PROGRAMS.filter(function (row) { return codes[row[0]]; })),
+      ranks: [['all', 'All ranks']].concat(Object.keys(belts).sort(function (a, b) { return place(a) - place(b) || a.localeCompare(b); }).map(function (name) { return [name, name]; })),
+    };
+  }
+
   function audOptions() {
+    if (liveDesk()) return liveAudOptions();
     return {
       programs: [['all', 'All programs'], ['songahm', 'Songahm TKD'], ['fitboxing', 'Fitboxing'], ['mini-tigers', 'Mini Tigers'], ['go-ninja', 'Go Ninja']],
       ranks: [['all', 'All ranks'], ['white', 'White'], ['orange', 'Orange'], ['camo', 'Camo'], ['green', 'Green'], ['gold', 'Gold'], ['black', 'Black']],
@@ -8391,8 +8426,8 @@
         memberId: row.id,
         name: names.name || 'Student',
         locationId: memberSchoolId(row),
-        program: row.program,
-        rank: row.belt,
+        program: liveDesk() ? row.programCode : row.program,
+        rank: liveDesk() ? beltGroup(row.rankName) : row.belt,
         age: row.age,
         familyName: row.familyName || row.familyLast || names.last,
         guardianName: row.guardianName || '',
@@ -8444,8 +8479,13 @@
         if (!s.row || s.row.status !== 'active') return false;
         if ((ageMin != null || ageMax != null) && (s.age == null || s.age === '' || isNaN(Number(s.age)))) return false;
       }
-      if (ui.audProgram !== 'all' && String(s.program || '').toLowerCase().indexOf(ui.audProgram) < 0) return false;
-      if (ui.audRank !== 'all' && String(s.rank || '').toLowerCase().indexOf(ui.audRank) < 0) return false;
+      if (liveDesk()) {
+        if (ui.audProgram !== 'all' && s.program !== ui.audProgram) return false;
+        if (ui.audRank !== 'all' && s.rank !== ui.audRank) return false;
+      } else {
+        if (ui.audProgram !== 'all' && String(s.program || '').toLowerCase().indexOf(ui.audProgram) < 0) return false;
+        if (ui.audRank !== 'all' && String(s.rank || '').toLowerCase().indexOf(ui.audRank) < 0) return false;
+      }
       if (ageMin != null && !isNaN(ageMin) && Number(s.age) < ageMin) return false;
       if (ageMax != null && !isNaN(ageMax) && Number(s.age) > ageMax) return false;
       if (q && !audStudentMatches(s, q)) return false;
@@ -8490,7 +8530,7 @@
       var on = inBasket[s.memberId];
       return '<button type="button" class="rowbtn aud-pick' + (on ? ' on' : '') + '" data-act="aud-basket" data-id="' + esc(s.memberId) + '" data-name="' + esc(s.name) + '">' +
         '<span class="box" aria-hidden="true"></span><span><strong>' + esc(s.name) + '</strong>' +
-        '<span class="meta">' + esc((s.program || '') + ' · ' + uiLib.school(s.locationId).name) + '</span></span></button>';
+        '<span class="meta">' + esc(((liveDesk() ? s.row && s.row.program : s.program) || '') + ' · ' + uiLib.school(s.locationId).name) + '</span></span></button>';
     }).join('');
     var basketList = ui.basket.length ? ui.basket.map(function (b) {
       return '<span class="basket-chip">' + esc(b.name) + '<button type="button" class="basket-x" data-act="aud-basket" data-id="' + esc(b.memberId) + '" data-name="' + esc(b.name) + '" aria-label="Remove ' + esc(b.name) + '">×</button></span>';
@@ -8739,7 +8779,7 @@
       var on = inBasket[s.memberId];
       return '<button type="button" class="rowbtn aud-pick' + (on ? ' on' : '') + '" data-act="aud-basket" data-id="' + esc(s.memberId) + '" data-name="' + esc(s.name) + '">' +
         '<span class="box" aria-hidden="true"></span><span><strong>' + esc(s.name) + '</strong>' +
-        '<span class="meta">' + esc((s.program || '') + ' · ' + uiLib.school(s.locationId).name) + '</span></span></button>';
+        '<span class="meta">' + esc(((liveDesk() ? s.row && s.row.program : s.program) || '') + ' · ' + uiLib.school(s.locationId).name) + '</span></span></button>';
     }).join('');
     var basketList = ui.basket.length ? ui.basket.map(function (b) {
       return '<span class="basket-chip">' + esc(b.name) + '<button type="button" class="basket-x" data-act="aud-basket" data-id="' + esc(b.memberId) + '" data-name="' + esc(b.name) + '" aria-label="Remove ' + esc(b.name) + '">×</button></span>';
@@ -11864,6 +11904,7 @@
       role: 'student',
       program: row.planName || row.plan_name || 'Member',
       programLabel: row.planName || row.plan_name || 'Member',
+      programCode: row.program || '',
       belt: rankLabel(row),
       beltRank: row.beltRank || 'color',
       rankName: row.rankName || '',
@@ -11976,17 +12017,58 @@
     pullLiveMembers();
   }
 
+  /** The month's totals are only for a login with Revenue. The server decides; this keeps from asking for a refusal. */
+  function seesTotals() {
+    return !liveDesk() || (ui.access ? ui.access.revenue === true : ui.canFinance === true || ui.allowedSchools == null);
+  }
+
+  /** The school in the top bar. "All schools" is one question for an owner, and one per school for anybody else. */
+  function totalScopes() {
+    if (!liveDesk()) return ['all'];
+    var scope = currentScope();
+    if (scope && scope !== 'all') return [scope];
+    return ui.allowedSchools == null ? ['all'] : ui.allowedSchools.slice();
+  }
+
+  /** One summary out of several schools' summaries. */
+  function addTotals(list) {
+    if (list.length === 1) return list[0];
+    function add(rows, idOf, field) {
+      var by = {};
+      rows.forEach(function (row) {
+        var id = idOf(row);
+        if (by[id]) by[id][field] += row[field] || 0;
+        else { by[id] = Object.assign({}, row); by[id][field] = row[field] || 0; }
+      });
+      return Object.keys(by).map(function (id) { return by[id]; });
+    }
+    function all(key) { return list.reduce(function (rows, one) { return rows.concat(one[key] || []); }, []); }
+    var tiles = {};
+    ['collected', 'stillExpected', 'pastDue'].forEach(function (key) {
+      tiles[key] = { cents: list.reduce(function (sum, one) { return sum + ((one.tiles[key] && one.tiles[key].cents) || 0); }, 0) };
+    });
+    return {
+      asOf: list[0].asOf, tiles: tiles, months: add(all('months'), function (row) { return row.key; }, 'collectedCents'),
+      categories: add(all('categories'), function (row) { return row.id || row.label; }, 'cents').sort(function (a, b) { return b.cents - a.cents; }),
+    };
+  }
+
   function pullBillingSummary() {
     ui.billingError = '';
-    uiLib.api('/v1/financials/summary?scope=all&period=month').then(function (res) {
-      if (res.ok && res.body && res.body.tiles) { ui.liveBilling = res.body; ui.holdScroll = true; render(); }
-      else {
-        // Never zeros in place of an answer.
-        ui.liveBilling = null;
-        ui.billingError = res.status === 403 ? 'Your login cannot see these totals.' : 'These totals did not load.';
-        ui.holdScroll = true;
-        render();
-      }
+    var seq = ui.billingSeq = (ui.billingSeq || 0) + 1;
+    if (!seesTotals()) { ui.liveBilling = null; return; }
+    var scopes = totalScopes();
+    if (!scopes.length) { ui.liveBilling = null; ui.billingError = 'This login has no school yet.'; return; }
+    if (ui.billingFor !== scopes.join()) ui.liveBilling = null;
+    ui.billingFor = scopes.join();
+    Promise.all(scopes.map(function (scope) { return uiLib.api('/v1/financials/summary?scope=' + encodeURIComponent(scope) + '&period=month'); })).then(function (replies) {
+      if (seq !== ui.billingSeq) return;
+      var good = replies.filter(function (res) { return res.ok && res.body && res.body.tiles; });
+      // Never zeros, or some of the schools, in place of an answer.
+      ui.liveBilling = good.length === replies.length ? addTotals(good.map(function (res) { return res.body; })) : null;
+      if (!ui.liveBilling) ui.billingError = 'These totals did not load.';
+      ui.holdScroll = true;
+      render();
     });
   }
 
@@ -12011,6 +12093,7 @@
       ui.liveMembersState = '';
       ui.liveMembersError = '';
       ui.liveBilling = null;
+      ui.billingSeq = (ui.billingSeq || 0) + 1;
       ui.liveShifts = null;
       ui.liveEvents = null;
       ui.liveEventsError = '';
@@ -12052,7 +12135,6 @@
       pullLiveDesk();
       pullLiveEvents();
       pullLiveMembers();
-      pullBillingSummary();
       pullAccount();
       if (center()) center().poll(centerCtx());
       if (ui.tab === 'inbox') pullInbox();

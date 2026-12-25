@@ -16,7 +16,8 @@
     return '<button type="button" class="wallet-act" data-act="' + act + '" data-id="' + esc(id) + '">' + text + '</button>';
   }
 
-  function listHtml(esc, cards, gymdeskDrafts, readOnly) {
+  /** drafts: 'gymdesk' when GymDesk still charges this family, 'none' when nothing here is charged by itself yet. */
+  function listHtml(esc, cards, drafts, readOnly) {
     if (!cards.length) return '<p class="quiet">No payment methods on file.</p>';
     // The GymDesk import marked every method Default. More than one mark means nobody has chosen.
     var undecided = cards.filter(function (c) { return c.isDefault; }).length > 1;
@@ -33,7 +34,8 @@
           (c.editable ? button(esc, 'wallet-edit', c.id, 'Edit') : '') +
           button(esc, 'wallet-remove', c.id, 'Remove') + '</div>') + '</div>';
       }).join('') + '</div>' +
-      (gymdeskDrafts && !readOnly ? '<p class="meta">GymDesk still drafts tuition. Changes here do not change what GymDesk charges.</p>' : '');
+      (readOnly ? '' : drafts === 'gymdesk' ? '<p class="meta">GymDesk still drafts tuition. Changes here do not change what GymDesk charges.</p>'
+        : drafts === 'none' ? '<p class="meta">Tuition is not charged to a saved card or bank account by itself yet.</p>' : '');
   }
 
   function removeBody(esc, sheet) {

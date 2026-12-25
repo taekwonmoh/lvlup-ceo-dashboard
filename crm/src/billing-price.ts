@@ -54,6 +54,28 @@ async function whoCollects(db: Queryable, row: Record<string, any>, dueOn: strin
   return { gymdeskCollects: notHere && row.source !== 'crm', deskCollects: notHere && row.source === 'crm' };
 }
 
+/**
+ * True when GymDesk still charges tuition for this student, or for anybody in this family at one school.
+ * It keeps its own date, so a hold here that moves the next payment does not count.
+ */
+export async function gymdeskStillCharges(db: Queryable, who: { memberId: string } | { familyId: string; schoolId: string }): Promise<boolean> {
+  const byMember = 'memberId' in who;
+  const { rows } = await db.query(
+    `/* hold-billing */
+     select distinct s.id, s.location_id, s.merchant_location_id, s.source,
+            least(s.crm_next_bill_on, s.gymdesk_next_bill_on)::text as due_on
+       from imported_billing_schedules s
+       join membership_members mm on mm.membership_id = s.membership_id
+       join members m on m.id = mm.member_id
+      where s.schedule_status = 'active' and s.source <> 'crm' and ${byMember ? 'm.id' : 'm.family_id'} = $1`,
+    [byMember ? who.memberId : who.familyId],
+  );
+  const here = rows.filter((row: Record<string, any>) => 'memberId' in who
+    || merchantAccountId(String(row.location_id), row.merchant_location_id) === merchantAccountId(who.schoolId, null));
+  for (const row of here) if ((await whoCollects(db, row, asDay(row.due_on))).gymdeskCollects) return true;
+  return false;
+}
+
 /** The billing run's reasons that still leave a bill somebody at the desk can take. Any other needs a look first. */
 const TAKEABLE = new Set<PlanReason | null>([
   null, 'before_start', 'older_period', 'late', 'unpaid_in_person', 'pays_in_person', 'second_plan', 'no_saved_method', 'card_expired', 'over_day_cap', 'account_credit',

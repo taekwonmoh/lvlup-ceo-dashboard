@@ -424,7 +424,8 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
   );
   const trialsLive = await safeQuery(
     pool,
-    `select to_char(coalesce(trial_on, created_at::date), 'YYYY-MM') as month, count(*)::int as n
+    `select to_char(coalesce(trial_on, created_at::date), 'YYYY-MM') as month, count(*)::int as n,
+            count(*) filter (where pipeline_status = 'converted')::int as joined
        from leads
       where pipeline_status in ('trial_booked', 'trial_attended', 'converted')
         and ($1::text[] is null or location_id = any ($1::text[]))
@@ -436,7 +437,8 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
   );
   const trialsImported = await safeQuery(
     pool,
-    `select to_char(coalesce(trial_on, joined_on), 'YYYY-MM') as month, count(*)::int as n
+    `select to_char(coalesce(trial_on, joined_on), 'YYYY-MM') as month, count(*)::int as n,
+            count(*) filter (where status = 'converted')::int as joined
        from imported_leads
       where coalesce(trial_on, joined_on) is not null
         and ($1::text[] is null or location_id = any ($1::text[]))
@@ -482,6 +484,9 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
   const trialsMap = new Map<string, number>();
   addMaps(trialsMap, trialsLive);
   addMaps(trialsMap, trialsImported);
+  /** Of the month's trials, the ones who joined. New members include brothers, sisters, and people who never had a trial. */
+  const joinedMap = new Map<string, number>();
+  for (const row of [...trialsLive, ...trialsImported]) joinedMap.set(String(row.month), (joinedMap.get(String(row.month)) || 0) + num(row.joined));
   const leadsMap = new Map<string, number>();
   addMaps(leadsMap, leadsLiveByMonth);
   addMaps(leadsMap, leadsImportedByMonth);
@@ -503,7 +508,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       trials,
       leads,
       attritionPct: attritionPct(cancels, activeStudents),
-      conversionPct: trials > 0 ? Math.round((newEnrollments / trials) * 1000) / 10 : 0,
+      conversionPct: trials > 0 ? Math.round(((joinedMap.get(key) || 0) / trials) * 1000) / 10 : 0,
     };
   });
 

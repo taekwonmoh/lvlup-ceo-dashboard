@@ -5,6 +5,7 @@
  * Minors stay household + staff. Nothing on the timeline is a public page.
  */
 import type { Actor } from './auth.ts';
+import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { assertNoPhoneText } from './names.ts';
 import { assertLocationId } from './automations.ts';
@@ -163,8 +164,18 @@ export async function syncJourney(db: Sql, member: MemberRow) {
      from event_registrations er
      join events e on e.id = er.event_id
      where er.member_id = $1
-       and coalesce(er.status, 'registered') = 'registered'`,
-    [member.id],
+       and coalesce(er.status, 'registered') = 'registered'
+       and e.cancelled_at is null
+       and coalesce(e.starts_on, $2::date) <= $2::date`,
+    [member.id, chicagoToday()],
+  );
+  // A page for a signup that was canceled, or for a day that has not come yet, comes off. One the family wrote on or put a photo on stays.
+  await db.query(
+    `update journey_milestones j set deleted_at = now()
+      where j.member_id = $1 and j.source = 'event_registrations' and j.deleted_at is null and not j.member_edited
+        and not (j.source_id = any($2::uuid[]))
+        and not exists (select 1 from journey_milestone_photos p where p.milestone_id = j.id)`,
+    [member.id, events.rows.map(row => String(row.id))],
   );
   for (const row of events.rows) {
     const eventType = String(row.event_type || '');

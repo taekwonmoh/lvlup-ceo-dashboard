@@ -10,7 +10,7 @@
     if (!ui.center) {
       ui.center = {
         unread: 0, channel: '', dir: '', log: null, logError: '', more: null, moreBusy: false,
-        list: null, listError: '', open: null, busy: false, school: '',
+        list: null, listError: '', open: null, busy: false, school: '', logKey: '', listKey: '',
       };
     }
     return ui.center;
@@ -85,6 +85,7 @@
   function reload(ctx) {
     var st = state(ctx.ui);
     st.log = null; st.more = null; st.moreBusy = false; st.list = null; st.logError = ''; st.listError = '';
+    st.logKey = ''; st.listKey = '';
     pull(ctx);
   }
 
@@ -181,6 +182,8 @@
     var st = state(ctx.ui);
     var filtered = st.channel || st.dir || (ctx.scope && ctx.scope !== 'all');
     var body;
+    // The page can land here by itself, from an old link or a login that may not write. Then nobody asked yet.
+    if (!st.log && !st.logError && !st.logKey) pullLog(ctx);
     if (st.logError && !st.log) body = errorCard(ctx, st.logError);
     else if (!st.log) body = '<p class="quiet">Loading messages.</p>';
     else if (!st.log.length) body = '<div class="card"><p class="meta">' + (filtered ? 'No messages match these filters.' : 'No messages yet. Texts and emails show here as they go out and come in.') + '</p></div>';
@@ -197,6 +200,7 @@
     var esc = ctx.esc;
     if (st.open) return openHtml(ctx);
     var body;
+    if (!st.list && !st.listError && !st.listKey) pullList(ctx);
     if (st.listError && !st.list) body = errorCard(ctx, st.listError);
     else if (!st.list) body = '<p class="quiet">Loading conversations.</p>';
     else if (!st.list.length) {

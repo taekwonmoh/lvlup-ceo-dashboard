@@ -83,10 +83,26 @@ function chargeHistoryItem(row: Record<string, unknown>): BillingHistoryItem {
   };
 }
 
+/** Two children at one event: the event once, then the children. Each line is saved as "Event, Child". */
+function whatFor(description: unknown): string {
+  const out: Array<{ event: string; names: string[] }> = [];
+  for (const line of String(description || '').split(LINE_BREAK).filter(Boolean)) {
+    const at = line.lastIndexOf(', ');
+    const event = at > 0 ? line.slice(0, at) : line;
+    const same = at > 0 && out.find(row => row.event === event && row.names.length);
+    if (same) same.names.push(line.slice(at + 2));
+    else out.push({ event, names: at > 0 ? [line.slice(at + 2)] : [] });
+  }
+  return out.map(row => [row.event, row.names.join(' and ')].filter(Boolean).join(', ')).join(', ');
+}
+
+/** Between the lines of one payment. No description has this character in it. */
+const LINE_BREAK = '\u001f';
+
 /** A payment the school took: card, cash, or check. The amount includes tax and fee. */
 function paymentHistoryItem(row: Record<string, unknown>): BillingHistoryItem {
   const back = String(row.entry_type || 'payment') !== 'payment';
-  const what = [String(row.description || ''), String(row.method_label || '')].filter(Boolean).join(' · ');
+  const what = [whatFor(row.description), String(row.method_label || '')].filter(Boolean).join(' · ');
   const label = back ? 'Money returned' : 'Payment';
   return {
     id: String(row.id || ''),
@@ -158,7 +174,7 @@ export async function billingHistory(pool: SqlPool, input: MemberBillingActor): 
             sum(total_cents)::int as amount_cents,
             min(invoice_number) as invoice_number,
             min(method_label) as method_label,
-            coalesce(string_agg(description, ', ' order by line_no), '') as description
+            coalesce(string_agg(description, chr(31) order by line_no), '') as description
        from manual_payments
       where family_id = any($1::uuid[]) and status = 'paid'
       group by payment_ref, entry_type, location_id, paid_on

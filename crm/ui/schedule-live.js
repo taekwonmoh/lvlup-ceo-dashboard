@@ -131,10 +131,12 @@
       button('sched-save', at.busy ? 'Saving…' : 'Save class', '', 'big primary') + button('sched-close', 'Close') + '</section>';
   }
 
+  /** `compose` is there only for a login that may send messages. */
   function reasonHtml(esc) {
     return '<div class="cc-reason">' + field('Reason families see', select(esc, 'reason', REASONS.concat(['Other']).map(function (row) { return [row, row]; }), at.reason)) +
       (at.reason === 'Other' ? field('Your reason', input(esc, 'reasonText', at.reasonText, 'maxlength="120"')) : '') + '</div>' +
-      '<label class="checkline"><input type="checkbox" data-sl="tell"' + (at.tell ? ' checked' : '') + '>Email and text the families who were booked</label>';
+      (host && host.compose ? '<label class="checkline"><input type="checkbox" data-sl="tell"' + (at.tell ? ' checked' : '') + '>Email and text the families who were booked</label>'
+        : '<p class="meta">Families are not told by itself. Ask a lead to message whoever was booked.</p>');
   }
 
   function cancelHtml(ctx) {
@@ -199,7 +201,7 @@
     var id = ' data-id="' + esc(cls.id) + '"';
     if (cls.status === 'cancelled') {
       return '<div class="card sched-session"><p><strong>Canceled.</strong> ' + esc(cls.cancelReason || '') + '</p>' +
-        (cls.date >= ctx.asOf ? button('sched-restore', 'Put this class back', id) + button('sched-tell', 'Tell the families who were booked', id) : '') + '</div>';
+        (cls.date >= ctx.asOf ? button('sched-restore', 'Put this class back', id) + (ctx.compose ? button('sched-tell', 'Tell the families who were booked', id) : '') : '') + '</div>';
     }
     if (cls.date < ctx.asOf) return '<div class="card sched-session"><p class="meta">Instructor: ' + esc(cls.instructor || 'None') + '</p></div>';
     var ask = at.ask === 'cancel:' + cls.id

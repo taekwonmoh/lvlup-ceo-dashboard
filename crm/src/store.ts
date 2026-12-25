@@ -115,7 +115,7 @@ const MEMBER_LIST_SQL = `
          m.ata_membership_number,
          ms.id as membership_id, ms.gymdesk_member_id, ms.biller, ms.status as membership_status,
          ms.next_bill_on, ms.paid_through_on, ms.started_on,
-         p.name as plan_name, p.amount_cents, p.interval,
+         p.name as plan_name, p.program::text as program, p.amount_cents, p.interval,
          exists (
            select 1 from payment_profiles pp
             where pp.family_id = m.family_id

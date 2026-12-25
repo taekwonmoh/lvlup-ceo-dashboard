@@ -315,6 +315,26 @@ const wentBack = (types: string) => `coalesce((select -sum(b.amount_cents + b.ta
  */
 export const ORDER_MONEY_BACK = `${wentBack("'refund', 'void'")} as refunded, ${wentBack("'return'")} as returned, ${wentBack("'chargeback'")} as disputed`;
 
+/**
+ * The payment lines of the students who canceled, when a refund is exactly what is left of one
+ * of them, or of all of them. The money then comes off their part and not the brother's or
+ * sister's who is still going. Null when it is any other amount.
+ */
+export async function canceledLines(db: Queryable, paid: { paymentRef: string; lines: Array<{ lineNo: number; description: string | null }> }, left: (lineNo: number) => number, refundCents: number): Promise<number[] | null> {
+  const gone = (await db.query(
+    `select coalesce(a.person->>'name', l.child_name) as name
+       from event_orders o join manual_payments p on p.claim_key = o.claim_key and p.entry_type = 'payment' and p.line_no = 1
+       join event_registrations r on r.order_id = o.id and r.status = 'cancelled'
+       left join leads l on l.id = r.lead_id
+       left join lateral (select person from jsonb_array_elements(o.attendees) person where person->>'memberId' = r.member_id::text limit 1) a on true
+      where p.payment_ref = $1`, [paid.paymentRef])).rows.map(row => String(row.name || ''));
+  const lines = paid.lines.filter(line => left(line.lineNo) > 0 && gone.some(name => name && String(line.description || '').endsWith(`, ${name}`))).map(line => line.lineNo);
+  if (!lines.length) return null;
+  if (lines.reduce((sum, lineNo) => sum + left(lineNo), 0) === refundCents) return lines;
+  const one = lines.find(lineNo => left(lineNo) === refundCents);
+  return one ? [one] : null;
+}
+
 export type SignupPayment = {
   /** The school that was paid. An event for every school has none of its own. */
   locationId: string;

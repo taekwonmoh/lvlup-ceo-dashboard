@@ -10,6 +10,7 @@
 import { addDays, type Cadence } from './billing.ts';
 import { advanceBillDate, cadenceOf, dateAfterHold, dueDateOf, holdOn, loadHolds, longPriceSql, merchantAccountId } from './billing-plan.ts';
 import { asDay } from './dates.ts';
+import { CrmError } from './errors.ts';
 import type { Sql } from './query.ts';
 import { moveChosenCredit } from './tuition-credits.ts';
 
@@ -36,12 +37,38 @@ export async function setBillDate(client: Sql, input: {
 }
 
 /**
+ * A price or a skip for one payment belongs to that payment, so it goes where the payment goes.
+ * The new day replaces a one-time day. Refuses when the new day already has a change of its own.
+ */
+async function moveOneTimeChange(client: Sql, input: { scheduleId: string; from: string; to: string }): Promise<void> {
+  const open = `membership_id = (select membership_id from imported_billing_schedules where id = $1) and undone_at is null`;
+  const found = (await client.query(
+    `select id, due_on::text as due_on, skip, new_amount_cents from scheduled_payment_overrides
+      where ${open} and due_on in ($2::date, $3::date) for update`, [input.scheduleId, input.from, input.to],
+  )).rows;
+  const mine = found.find(row => row.due_on === input.from);
+  if (!mine) return;
+  if (!mine.skip && mine.new_amount_cents == null) {
+    await client.query(`update scheduled_payment_overrides set undone_at = now(), undone_by = 'moved' where id = $1`, [mine.id]);
+    return;
+  }
+  if (found.length > 1) {
+    throw new CrmError(409, 'one_time_change', 'Both this payment and one already on that day have a one-time price or skip. Undo one of them first. Nothing was changed.');
+  }
+  await client.query(`update scheduled_payment_overrides set due_on = $2::date, new_due_on = null where id = $1`, [mine.id, input.to]);
+}
+
+/**
  * Move a member's billing to another day for good: this bill, and every one after it counted
  * from there. Returns the bill date after that one.
  */
 export async function moveBillingDay(client: Sql, input: { scheduleId: string; to: string }): Promise<string | null> {
   const was = (await client.query(`select coalesce(crm_next_bill_on, gymdesk_next_bill_on)::text as due_on from imported_billing_schedules where id = $1 for update`, [input.scheduleId])).rows[0];
-  if (was?.due_on && was.due_on !== input.to) await moveChosenCredit(client, { scheduleId: input.scheduleId, from: String(was.due_on), to: input.to });
+  if (was?.due_on && was.due_on !== input.to) {
+    const move = { scheduleId: input.scheduleId, from: String(was.due_on), to: input.to };
+    await moveChosenCredit(client, move);
+    await moveOneTimeChange(client, move);
+  }
   await setBillDate(client, input);
   const row = (await client.query(`select membership_id, billing_cadence from imported_billing_schedules where id = $1`, [input.scheduleId])).rows[0];
   if (row?.membership_id) await setAnchorDay(client, String(row.membership_id), dayOf(input.to));
@@ -113,7 +140,11 @@ export async function refreshHoldDate(client: Sql, membershipId: string): Promis
       to = next;
     }
     if (to === now) continue;
-    if (sameBill) await moveChosenCredit(client, { scheduleId: String(row.id), from: now, to });
+    if (sameBill) {
+      const move = { scheduleId: String(row.id), from: now, to };
+      await moveChosenCredit(client, move);
+      await moveOneTimeChange(client, move);
+    }
     await setBillDate(client, { scheduleId: row.id, to });
   }
 }

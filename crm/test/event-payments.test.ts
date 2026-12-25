@@ -732,6 +732,24 @@ test('canceling after part of the payment was refunded tells the family and staf
   assert.deepEqual([staff.paid, staff.refunded, staff.paidCents, staff.paymentCents, staff.refundedCents, staff.leftCents, staff.people], [true, false, 5150, 10300, 4000, 6300, 2]);
 });
 
+test('a refund for the child who canceled comes off that child, and the history names the event once', async () => {
+  await turnOn('waunakee');
+  await allowRefunds();
+  const event = await addEvent({ name: 'Movie, Pizza Night' });
+  await pay(parent, event, { memberIds: [MEMBER, SIBLING], opaqueData: token, expectedTotalCents: 10300 });
+  await cancel(event, SIBLING);
+  await refund(5150, 'refund-for-the-sibling');
+  const back = (await ledger()).filter(row => row.entry_type === 'refund');
+  assert.deepEqual(back.map(row => [row.description, -row.total_cents]), [['Movie, Pizza Night, Morgan Sample', 5150]]);
+  const history = (await ask(parent, 'GET', '/v1/me/billing')).body.items.map((row: any) => row.label.split(' · ')[0]);
+  assert.deepEqual(history.sort(), ['Money returned: Movie, Pizza Night, Morgan Sample', 'Payment: Movie, Pizza Night, Riley Sample and Morgan Sample']);
+  // An event the school calls off is not in the list of what is coming, and says so.
+  await pool.query(`update events set cancelled_at = now() where id = $1`, [event.id]);
+  const mine = (await ask(parent, 'GET', '/v1/family/reservations')).body;
+  assert.deepEqual(mine.upcoming.events, []);
+  assert.deepEqual(mine.past.events.filter((row: any) => row.eventId === event.id).map((row: any) => [row.eventCanceled, row.canCancel, row.when]), [[true, false, 'upcoming'], [true, false, 'upcoming']]);
+});
+
 test('staff removing someone whose payment was all refunded is told so', async () => {
   await turnOn('waunakee');
   await allowRefunds();

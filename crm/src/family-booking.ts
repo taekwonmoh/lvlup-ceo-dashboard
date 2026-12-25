@@ -852,7 +852,7 @@ export async function listFamilyReservations(
   const eventRows = await pool.query(
     `select r.id, r.event_id, r.member_id, r.status, r.source, r.order_id, r.payment_status, r.amount_paid_cents,
             o.total_cents as order_total, o.seats, ${ORDER_MONEY_BACK},
-            o.method_label, o.invoice_number, coalesce(e.starts_on, e.ends_on)::text > $2 as before_day, e.instructor_id,
+            o.method_label, o.invoice_number, coalesce(e.starts_on, e.ends_on)::text > $2 as before_day, e.instructor_id, e.cancelled_at is not null as event_canceled,
             e.name, e.starts_on, e.ends_on, e.start_time, e.end_time, e.location_id,
             m.first_name, m.last_name
        from event_registrations r
@@ -925,8 +925,10 @@ export async function listFamilyReservations(
           },
         }
         : deskPaid(String(row.id)),
+      /** The school called the whole event off. */
+      eventCanceled: row.event_canceled === true,
       // The same rule cancelFamilyRegistration enforces.
-      canCancel: row.source == null && status !== 'cancelled' && row.before_day !== false && !isPrivateLessonRow({ instructor_id: row.instructor_id, name: row.name }),
+      canCancel: row.source == null && row.event_canceled !== true && status !== 'cancelled' && row.before_day !== false && !isPrivateLessonRow({ instructor_id: row.instructor_id, name: row.name }),
       when: isUpcoming(startsOn, today) ? 'upcoming' : 'past',
     };
   });
@@ -934,13 +936,13 @@ export async function listFamilyReservations(
   return {
     upcoming: {
       bookings: bookings.filter(row => row.when === 'upcoming' && row.status !== 'cancelled'),
-      events: events.filter(row => row.when === 'upcoming' && row.status !== 'cancelled'),
+      events: events.filter(row => row.when === 'upcoming' && row.status !== 'cancelled' && !row.eventCanceled),
       // Not on the roster yet, so these are never mixed in with the sign-ups.
       checking,
     },
     past: {
       bookings: bookings.filter(row => row.when === 'past' || row.status === 'cancelled'),
-      events: events.filter(row => row.when === 'past' || row.status === 'cancelled'),
+      events: events.filter(row => row.when === 'past' || row.status === 'cancelled' || row.eventCanceled),
     },
     charges: false as const,
   };

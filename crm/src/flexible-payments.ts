@@ -35,6 +35,7 @@ import { findCardPayload } from './card-guard.ts';
 import { chicagoToday } from './dates.ts';
 import { canTakePlanPayments, matchPlanPayments } from './plan-payments.ts';
 import { isLocationId } from './automations.ts';
+import { gymdeskStillCharges } from './billing-price.ts';
 import { attemptCreateProfile } from './charge-gate.ts';
 import { fetchCustomerProfile, type SubmitChargeDeps } from './authorize.ts';
 import {
@@ -235,7 +236,8 @@ export async function handlePaymentMethods(input: {
       rows = await familyMethods(pool, member.family_id, school);
     }
     const methods = rows.map(row => publicMethod(row, memberId));
-    return { status: 200, body: { methods, ...(asked ? { locationId: asked } : {}), gymdeskDrafts: !await crmDraftsTuition(pool, input.env, school), enabled, charged: false as const } };
+    return { status: 200, body: { methods, ...(asked ? { locationId: asked } : {}), 
+      gymdeskDrafts: await gymdeskStillCharges(pool, { familyId: String(member.family_id), schoolId: school }), tuitionDrafted: await crmDraftsTuition(pool, input.env, school), enabled, charged: false as const } };
   }
 
   // POST add (gated) — Accept.js opaqueData only. Never a raw card or a placeholder ref.

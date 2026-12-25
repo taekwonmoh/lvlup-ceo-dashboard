@@ -77,20 +77,26 @@ export async function answerBill(db: Sql, input: { itemId: string; transactionId
  * The bank took the money back for a bill the daily run charged, so the month is still
  * owed. A person collects it: another try by itself could cost the family another bank fee.
  * A disputed card payment says so, because collecting it again before the bank decides can
- * take the money twice.
+ * take the money twice. `backCents` is the tuition that went back. When that is less than
+ * the bill, only that much is owed again.
  */
 export type BackReason = 'payment_returned' | 'payment_disputed';
-export async function reopenReturnedBill(db: Sql, transactionId: string, why: BackReason = 'payment_returned'): Promise<boolean> {
+export async function reopenReturnedBill(db: Sql, transactionId: string, why: BackReason = 'payment_returned', backCents: number | null = null): Promise<boolean> {
+  if (backCents !== null && backCents <= 0) return false;
   const row = (await db.query(
-    `update recurring_billing_items set status = 'declined', needs_staff = true, retry_on = null, reason = $2, updated_at = now()
+    `update recurring_billing_items set status = 'declined', needs_staff = true, retry_on = null, reason = $2, updated_at = now(),
+            amount_cents = least(amount_cents, coalesce($3::int, amount_cents)),
+            fee_cents = case when $3::int < amount_cents then 0 else fee_cents end,
+            total_cents = case when $3::int < amount_cents then $3::int else total_cents end
       where gateway_transaction_id = $1 and status = 'charged' returning membership_id, bill_date::text as bill_date`,
-    [transactionId, why],
+    [transactionId, why, backCents],
   )).rows[0];
   if (!row) return false;
   await db.query(
-    `update billing_charge_ledger set status = 'failed', needs_staff = true, retry_on = null, failure_reason = $3, updated_at = now()
+    `update billing_charge_ledger set status = 'failed', needs_staff = true, retry_on = null, failure_reason = $3, updated_at = now(),
+            amount_cents = least(amount_cents, coalesce($4::int, amount_cents)), fee_cents = case when $4::int < amount_cents then 0 else fee_cents end
       where membership_id = $1 and period_on = $2::date and status = 'charged'`,
-    [row.membership_id, row.bill_date, why],
+    [row.membership_id, row.bill_date, why, backCents],
   );
   return true;
 }

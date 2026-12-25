@@ -192,7 +192,7 @@
       (at.leadId ? '<div class="en-actions">' + button('text-link', 'Text the form to the parent', 'ghost') + '</div>' : '');
   }
   function errorHtml() {
-    return (at.error ? '<p class="en-need" role="alert">' + esc(at.error) + '</p>' + (at.existing ? '<div class="en-actions">' + button('open-existing', 'Open their profile', 'ghost') + '</div>' : '') : '') + (at.note ? '<p class="en-text-note" role="status">' + esc(at.note) + '</p>' : '');
+    return (at.error ? '<div data-enl-error><p class="en-need" role="alert">' + esc(at.error) + '</p>' + (at.existing ? '<div class="en-actions">' + button('open-existing', 'Open their profile', 'ghost') + '</div>' : '') + '</div>' : '') + (at.note ? '<p class="en-text-note" role="status">' + esc(at.note) + '</p>' : '');
   }
   function trialHtml() {
     if (at.leadId) {
@@ -227,6 +227,14 @@
       '<div class="en-actions">' + button('profile', 'Open the profile', 'primary') + button('again', 'Enroll another', 'ghost') + '</div>';
   }
 
+  /** The message was about what the boxes said before. Taken off the page itself, so the box being typed in stays put. */
+  function clearError() {
+    if (!at.error || at.busy) return;
+    at.error = '';
+    at.existing = '';
+    var node = document.querySelector('#enroll-desk-root [data-enl-error]');
+    if (node) node.remove();
+  }
   function render() {
     var host = document.getElementById('enroll-desk-root');
     if (!host || !at) return;
@@ -252,6 +260,7 @@
     if (parts[0] === 'g') at.guardian[parts[1]] = value;
     else if (/^s\d+$/.test(parts[0])) at.students[Number(parts[0].slice(1))][parts[1]] = value;
     else if (key !== 'schoolId') at[key] = value;
+    if (key !== 'leadQuery') clearError();
     if (key === 'leadQuery') findLeads(value);
     if (/\.planId$/.test(key) || key === 'firstPaymentOn' || key === 'discountPercent') askQuote();
   }
