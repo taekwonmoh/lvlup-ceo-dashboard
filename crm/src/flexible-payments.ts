@@ -13,9 +13,11 @@
  *   - POST   /v1/payment-methods                      → add (Accept.js opaqueData); GATED
  *   - POST   /v1/payment-methods/:id/default          → set default; GATED
  *   - PATCH  /v1/payment-methods/:id                  → expiry date and billing address; GATED
- *   - DELETE /v1/payment-methods/:id?memberId=&confirm=1&replacementId=
- *            → without confirm it only says what would happen; GATED
- *            The rules for all three live in payment-method-service.ts.
+ *   - GET    /v1/payment-methods/:id/removal?memberId= → what removing it would do (read)
+ *   - POST   /v1/payment-methods/:id/remove           → take it off file; GATED
+ *            The rules for all of these live in payment-method-service.ts.
+ *   DELETE /v1/payment-methods/:id used to erase the card at once. It is refused, and
+ *   removal has its own paths, so this page and an older Worker can never do that.
  *
  *   Installments (staff, school-scoped):
  *   - POST /v1/installment-plans/preview              → compute a schedule (read, no write)
@@ -33,7 +35,7 @@ import { isLocationId } from './automations.ts';
 import { attemptCreateProfile } from './charge-gate.ts';
 import { fetchCustomerProfile, type SubmitChargeDeps } from './authorize.ts';
 import {
-  crmDraftsTuition, editMethod, familyMethods, recordAdded, removeMethod, setDefaultMethod,
+  crmDraftsTuition, defaultForNew, editMethod, familyMethods, recordAdded, removeMethod, setDefaultMethod,
   type FamilyMethod, type WalletActor, type WalletDeps, type WalletEnv,
 } from './payment-method-service.ts';
 import { savedMethodLabel } from './pos-method.ts';
@@ -148,7 +150,8 @@ export function isPaymentMethodsPath(method: string, parts: string[]): boolean {
   if (parts.length === 2) return method === 'GET' || method === 'POST';
   if (parts.length === 3 && parts[2] === 'accept-config') return method === 'GET';
   if (parts.length === 3) return method === 'DELETE' || method === 'PATCH';
-  if (parts.length === 4 && parts[3] === 'default') return method === 'POST';
+  if (parts.length === 4 && parts[3] === 'removal') return method === 'GET';
+  if (parts.length === 4) return method === 'POST' && (parts[3] === 'default' || parts[3] === 'remove');
   return false;
 }
 
@@ -243,13 +246,14 @@ export async function handlePaymentMethods(input: {
 
     if (!enabled) return off;
 
+    const { setAsDefault, message } = defaultForNew(await familyMethods(pool, member.family_id, member.location_id), makeDefault);
     const saved = await vaultMemberPaymentMethod({
       pool,
       env: input.env,
       member,
       body: input.body,
       methodType,
-      setAsDefault: makeDefault,
+      setAsDefault,
       description: 'staff-add-payment-method',
       vault: input.vault,
       fetchProfile: input.fetchProfile,
@@ -266,6 +270,7 @@ export async function handlePaymentMethods(input: {
           methodType: saved.methodType, isDefault: saved.isDefault,
         },
         alreadySaved: saved.alreadySaved,
+        message,
         enabled: true as const,
         persisted: true as const,
         charged: false as const,
@@ -276,13 +281,19 @@ export async function handlePaymentMethods(input: {
   // One saved method. The member on screen decides whose family this is about, because a
   // card shared by two families means something different on each profile.
   const id = assertUuid(parts[2]);
-  const asked = String((method === 'DELETE' ? input.search?.get('memberId') : input.body.memberId) || '').trim();
-  if (!asked) throw new CrmError(400, 'refresh_needed', 'This page is out of date. Refresh it, then try again.');
+  const asked = String((method === 'GET' ? input.search?.get('memberId') : input.body.memberId) || '').trim();
+  if (method === 'DELETE' || !asked) throw new CrmError(400, 'refresh_needed', 'This page is out of date. Refresh it, then try again.');
   const who = viewing(await requireMemberInScope(pool, input.actor, assertUuid(asked)));
   if (!enabled) return off;
 
+  // GET :id/removal (read) — the question staff answer first. Nothing changes.
+  if (method === 'GET') {
+    const result = await removeMethod(pool, input.env, who, { profileId: id, confirm: false });
+    return { status: 200, body: { ...result, charged: false as const } };
+  }
+
   // POST :id/default (gated)
-  if (method === 'POST' && parts.length === 4 && parts[3] === 'default') {
+  if (method === 'POST' && parts[3] === 'default') {
     await setDefaultMethod(pool, who, id);
     return { status: 200, body: { updated: true as const, enabled: true as const, persisted: true as const, charged: false as const } };
   }
@@ -294,13 +305,12 @@ export async function handlePaymentMethods(input: {
     return { status: 200, body: { updated: true as const, charged: false as const } };
   }
 
-  // DELETE :id (gated)
-  if (method === 'DELETE' && parts.length === 3) {
-    const replacementId = String(input.search?.get('replacementId') || '').trim();
+  // POST :id/remove (gated). Staff have read the warnings.
+  if (method === 'POST' && parts[3] === 'remove') {
     const result = await removeMethod(pool, input.env, who, {
       profileId: id,
-      replacementId: replacementId ? assertUuid(replacementId) : null,
-      confirm: input.search?.get('confirm') === '1',
+      replacementId: input.body.replacementId ? assertUuid(String(input.body.replacementId)) : null,
+      confirm: true,
     }, deps);
     return {
       status: 200,

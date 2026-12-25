@@ -405,9 +405,13 @@ async function membershipOnHold(db: Queryable, membershipId: string, on: string)
   }
 }
 
+/**
+ * Only what the family's own payment methods list shows. A card known only from the
+ * GymDesk import is not charged: nobody could see it or remove it here.
+ */
 async function loadProfiles(
   db: Queryable,
-  input: { familyId: string | null; locationId: string; merchantLocationId: string; gymdeskMemberId: string; on: string },
+  input: { familyId: string | null; locationId: string; merchantLocationId: string },
 ): Promise<SavedProfile[]> {
   const out: SavedProfile[] = [];
   const seen = new Set<string>();
@@ -449,48 +453,6 @@ async function loadProfiles(
         shared: row.shared === true,
         linkDefault: row.link_default === true,
       });
-    }
-  }
-  if (!out.length && input.gymdeskMemberId) {
-    try {
-      // A family that has, or had, a method in the CRM chose what is on file. The import
-      // row may name a card they removed, so it is only for families with neither.
-      const cim = await db.query(
-        `select cim.customer_profile_id, cim.payment_profile_id, cim.method_type, cim.exp_month, cim.exp_year
-           from imported_cim_links cim
-          where cim.location_id = $1
-            and cim.gymdesk_member_id = $2
-            and cim.link_state = 'linked'
-            and not exists (
-              select 1 from payment_profiles pp
-               where pp.location_id = $3 and pp.family_id in (cim.family_id, $4::uuid)
-            )
-            and not exists (
-              select 1 from payment_profile_links ppl
-               where ppl.merchant_location_id = $3 and ppl.family_id in (cim.family_id, $4::uuid)
-            )
-            and not exists (
-              select 1 from payment_method_removals pmr
-               where pmr.merchant_location_id = $3 and pmr.family_id in (cim.family_id, $4::uuid)
-            )`,
-        [input.locationId, input.gymdeskMemberId, input.merchantLocationId, input.familyId],
-      );
-      for (const row of cim.rows) {
-        const paymentProfileId = String(row.payment_profile_id || '');
-        const customerProfileId = String(row.customer_profile_id || '');
-        if (!paymentProfileId || !customerProfileId || seen.has(paymentProfileId)) continue;
-        seen.add(paymentProfileId);
-        out.push({
-          locationId: input.merchantLocationId,
-          customerProfileId,
-          paymentProfileId,
-          methodType: row.method_type === 'bank' || row.method_type === 'card' ? row.method_type : null,
-          expMonth: row.exp_month == null ? null : int(row.exp_month),
-          expYear: row.exp_year == null ? null : int(row.exp_year),
-        });
-      }
-    } catch {
-      // imported_cim_links is a fallback. A missing table is a missing profile.
     }
   }
   return out;
@@ -844,8 +806,6 @@ export async function runDailyRecurringBilling(
         familyId: row.family_id,
         locationId: row.location_id,
         merchantLocationId: merchantId,
-        gymdeskMemberId: row.gymdesk_member_id,
-        on: dueOn,
       });
       const picked = pickPaymentWithFallback(profiles, {
         merchantLocationId: merchantId,

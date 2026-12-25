@@ -8,6 +8,7 @@ import { findCardPayload } from './card-guard.ts';
 import { merchantAccountFor } from './billing.ts';
 import { merchantCredentials, fetchCustomerProfile, fetchPublicClientKey, type SubmitChargeDeps } from './authorize.ts';
 import { attemptCreateProfile, type ChargeEnv } from './charge-gate.ts';
+import { inPlainWords } from './gateway-words.ts';
 import { storeVaultedProfile } from './payment-link.ts';
 import { rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
@@ -160,7 +161,7 @@ export async function vaultMemberPaymentMethod(input: {
   }
 
   const vault = input.vault || attemptCreateProfile;
-  const save = (customerProfileId?: string) => vault(input.env, {
+  const save = (customerProfileId?: string) => inPlainWords(vault(input.env, {
     opaqueData: opaque,
     customerProfileId,
     locationId: input.member.location_id,
@@ -169,7 +170,7 @@ export async function vaultMemberPaymentMethod(input: {
     // so the family id keeps one family from colliding with another.
     description: `${input.description} ${familyId}`,
     email: input.member.email || undefined,
-  }, input.gatewayDeps);
+  }, input.gatewayDeps));
   let result = await save(existingCustomer || undefined);
   // This family is still on file there, for example after a card was removed here.
   // Add the card to that customer.
@@ -178,7 +179,7 @@ export async function vaultMemberPaymentMethod(input: {
   }
 
   if (!result.customerProfileId || !result.customerPaymentProfileId) {
-    throw new CrmError(502, 'no_profile', 'The processor did not return a payment profile.');
+    throw new CrmError(502, 'no_profile', 'The payment method could not be saved. Please try again.');
   }
 
   let brand: string | null = input.methodType === 'bank' ? 'bank' : null;

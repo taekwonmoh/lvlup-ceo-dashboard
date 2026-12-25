@@ -84,7 +84,6 @@
   function click(act, el, ctx) {
     if (act.indexOf('wallet-') !== 0) return false;
     var ui = ctx.ui, sheet = ui.walletSheet;
-    var member = encodeURIComponent(ctx.memberId || '');
     function draw() { ui.holdScroll = true; ctx.render(); }
     function url(id) { return '/v1/payment-methods/' + encodeURIComponent(id); }
     // Errors go straight into the sheet, so what was typed stays.
@@ -134,7 +133,9 @@
       return true;
     }
     if (act === 'wallet-remove') {
-      send(url(id) + '?memberId=' + member, { method: 'DELETE' }, function (res) {
+      // Only a question, so never a DELETE: an older server treats that as the removal itself.
+      send(url(id) + '/removal?memberId=' + encodeURIComponent(ctx.memberId || ''), {}, function (res) {
+        if (!res.code || !res.message) { fail('That did not go through. Nothing was changed.'); return; }
         ui.walletSheet = { kind: 'remove', memberId: ctx.memberId, id: id, ask: res };
         draw();
       });
@@ -143,8 +144,9 @@
     if (act === 'wallet-remove-yes' && sheet) {
       var next = document.querySelector('input[name="wallet-next"]:checked');
       if (sheet.ask.code === 'choose_replacement' && !next) { fail('Choose which one to use for tuition.'); return true; }
-      send(url(sheet.id) + '?memberId=' + member + '&confirm=1' + (next ? '&replacementId=' + encodeURIComponent(next.value) : ''), { method: 'DELETE' }, function (res) {
+      send(url(sheet.id) + '/remove', { method: 'POST', body: { memberId: ctx.memberId, replacementId: next ? next.value : null } }, function (res) {
         if (res.removed) { changed('Payment method removed.' + (res.next ? ' The default is ' + res.next + '.' : '')); return; }
+        if (!res.code || !res.message) { fail(messageOf({ offline: true })); return; }
         // Something changed in between. Show the new question instead.
         ui.walletSheet = { kind: 'remove', memberId: ctx.memberId, id: sheet.id, ask: res };
         draw();

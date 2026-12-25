@@ -133,13 +133,13 @@ test('a removed card is kept as a record, and nothing can charge it or bring it 
     .items.filter(item => item.membershipId === f.membership).map(item => item.status);
   assert.deepEqual(await planned(), ['planned']);
 
-  const asked = await desk('DELETE', id, f);
+  const asked = await desk('GET', `${id}/removal`, f);
   assert.equal(asked.removed, false, 'nothing happens before staff confirm');
   assert.match(asked.warnings.join(' '), /only payment method for this family’s tuition/);
   assert.match(asked.warnings.join(' '), /GymDesk still drafts tuition/);
   assert.equal((await row(id)).link_status, 'confirmed');
 
-  assert.equal((await desk('DELETE', id, f, { query: { confirm: '1' } })).removed, true);
+  assert.equal((await desk('POST', `${id}/remove`, f)).removed, true);
   const gone = await row(id);
   assert.equal(gone.link_status, 'removed');
   assert.equal(gone.removed_by, 'desk@example.test');
@@ -149,7 +149,7 @@ test('a removed card is kept as a record, and nothing can charge it or bring it 
   await assert.rejects(() => resolveSavedMethod(pool, staff, { memberId: f.member, locationId: 'waunakee', paymentMethodId: 'default', on: '2026-12-24' }));
   await assert.rejects(() => resolveSavedMethod(pool, staff, { memberId: f.member, locationId: 'waunakee', paymentMethodId: id, on: '2026-12-24' }));
   assert.deepEqual(await cardsOnFile(pool as never, { actor: await parent(f.email) }), []);
-  assert.deepEqual(await planned(), ['missing_profile'], 'the daily run does not fall back to the imported row');
+  assert.deepEqual(await planned(), ['missing_profile'], 'the imported row is not charged either');
 
   // Both imports list the card again. It stays off.
   const csv = `location,gymdesk_member_id,customer_profile_id,payment_profile_id,method_type\nwaunakee,${f.gymdeskId},${saved.customer_profile_id},${saved.payment_profile_id},card\n`;
@@ -169,6 +169,31 @@ test('a removed card is kept as a record, and nothing can charge it or bring it 
   assert.deepEqual(await planned(), ['planned']);
 });
 
+test('the daily run charges only what the family’s own list shows', async () => {
+  const f = await family('Abe');
+  await pool.query(
+    `insert into imported_billing_schedules (location_id, gymdesk_member_id, membership_id, amount_cents, billing_cadence, payment_method_type, crm_next_bill_on, gymdesk_next_bill_on)
+     values ('waunakee', $1, $2, 10000, 'monthly', 'card', '2027-01-05', '2027-01-05')`, [f.gymdeskId, f.membership]);
+  // A card known only from the import, as it is after staff removed one before migration 173.
+  await pool.query(
+    `insert into imported_cim_links (location_id, gymdesk_member_id, member_id, family_id, link_state, customer_profile_id, payment_profile_id, method_type)
+     values ('waunakee', $1, $2, $3, 'linked', '91000001', '81000001', 'card')`, [f.gymdeskId, f.member, f.id]);
+  const run = async () => (await runDailyRecurringBilling(pool as never, {}, { billDate: '2027-01-05', triggeredBy: 'manual', dryRun: true, locationId: 'waunakee' } as never))
+    .items.filter(item => item.membershipId === f.membership).map(item => item.status);
+  assert.deepEqual([await run(), (await mine(await parent(f.email), 'GET')).body.methods], [['missing_profile'], []]);
+  await save(f);
+  assert.deepEqual([await run(), (await mine(await parent(f.email), 'GET')).body.methods.length], [['planned'], 1]);
+});
+
+test('an older page or Worker can never erase a card: DELETE is refused, and removal has its own paths', async () => {
+  const f = await family('Ben');
+  const id = await save(f);
+  await assert.rejects(() => desk('DELETE', id, f, { query: { confirm: '1' } }), code('refresh_needed'));
+  const asked = await desk('GET', `${id}/removal`, f);
+  assert.deepEqual([asked.removed, asked.code, asked.message], [false, 'confirm', 'Remove Visa ending 1111?']);
+  assert.equal((await row(id)).link_status, 'confirmed');
+});
+
 test('taking a shared card off one family never touches the family that owns it', async () => {
   const owner = await family('Bea'), cousin = await family('Cal');
   const id = await save(owner, { isDefault: true });
@@ -177,8 +202,8 @@ test('taking a shared card off one family never touches the family that owns it'
   const shown = await desk('GET', '', cousin);
   assert.deepEqual([shown.methods[0].shared, shown.methods[0].editable], [true, false]);
   assert.deepEqual([(await desk('GET', '', owner)).methods[0].shared, (await desk('GET', '', owner)).methods[0].otherFamilies], [false, 1]);
-  assert.match((await desk('DELETE', id, cousin)).warnings[0], /belongs to another family/);
-  assert.equal((await desk('DELETE', id, cousin, { query: { confirm: '1' } })).removed, true);
+  assert.match((await desk('GET', `${id}/removal`, cousin)).warnings[0], /belongs to another family/);
+  assert.equal((await desk('POST', `${id}/remove`, cousin)).removed, true);
 
   assert.equal((await row(id)).link_status, 'confirmed');
   assert.equal((await row(id)).is_default, true);
@@ -197,10 +222,66 @@ test('removing a card other families use warns staff by name and takes it off al
   const owner = await family('Dee'), cousin = await family('Eli');
   const id = await save(owner, { isDefault: true });
   await share(id, cousin);
-  assert.match((await desk('DELETE', id, owner)).warnings.join(' '), /also used by Eli Alder/);
-  await desk('DELETE', id, owner, { query: { confirm: '1' } });
+  assert.match((await desk('GET', `${id}/removal`, owner)).warnings.join(' '), /also used by Eli Alder/);
+  await desk('POST', `${id}/remove`, owner);
   assert.equal((await desk('GET', '', cousin)).methods.length, 0);
   assert.equal((await pool.query(`select 1 from payment_method_removals where payment_profile_id = $1`, [(await row(id)).payment_profile_id])).rowCount, 2);
+});
+
+test('staff are told what another family’s tuition is left with, and it moves to their one other method', async () => {
+  const owner = await family('Cam');
+  const one = await family('Dot'), two = await family('Eve'), none = await family('Flo'), own = await family('Gia');
+  const id = await save(owner, { isDefault: true });
+  for (const f of [one, two, none, own]) await share(id, f);
+  const spare = await save(one, { last4: '2222', isDefault: true });
+  await save(one, { last4: '3333', expMonth: 1, expYear: 2024 });
+  const pair = [await save(two, { last4: '4444', isDefault: true }), await save(two, { last4: '5555' })];
+  const kept = await save(own, { last4: '6666', isDefault: true });
+  for (const f of [one, two, none]) await desk('POST', `${id}/default`, f);
+  await pool.query(`update memberships set payment_profile_id = $1 where id = $2`, [id, one.membership]);
+
+  const warnings = (await desk('GET', `${id}/removal`, owner)).warnings.join('\n');
+  assert.match(warnings, /Tuition for Dot Alder will use Visa ending 2222 instead\./);
+  assert.match(warnings, /Tuition for Eve Alder uses it\. Choose another default on their profile\./);
+  assert.match(warnings, /no payment method for tuition for Flo Alder/);
+  assert.doesNotMatch(warnings, /[Tt]uition for Gia/, 'their tuition is paid from another card');
+  assert.equal((await desk('POST', `${id}/remove`, owner)).removed, true);
+
+  assert.equal((await row(spare)).is_default, true);
+  assert.equal((await pool.query(`select payment_profile_id from memberships where id = $1`, [one.membership])).rows[0].payment_profile_id, spare);
+  assert.deepEqual([(await row(pair[0])).is_default, (await row(pair[1])).is_default], [false, false], 'nobody picks between two for them');
+  assert.equal((await row(kept)).is_default, true);
+  assert.equal((await pool.query(`select 1 from audit_log where action = 'payment_method_default' and detail ->> 'familyId' = $1 and entity_id = $2`, [one.id, spare])).rowCount, 1);
+});
+
+test('choosing a shared card while its owner’s is being removed never costs a family its own default', async () => {
+  for (let i = 0; i < 6; i += 1) {
+    const owner = await family(`Ora${i}`), cousin = await family(`Pip${i}`);
+    const id = await save(owner);
+    const his = await save(cousin, { isDefault: true });
+    await share(id, cousin);
+    const remove = () => desk('POST', `${id}/remove`, owner), choose = () => desk('POST', `${id}/default`, cousin);
+    const done = await Promise.allSettled(i % 2 ? [remove(), choose()] : [choose(), remove()]);
+    const [removed, chose] = i % 2 ? done : done.reverse();
+    assert.equal(removed.status, 'fulfilled');
+    if (chose.status === 'rejected') assert.equal(chose.reason.code, 'not_found');
+    assert.equal((await row(his)).is_default, true);
+  }
+  // The removal gets there first and is still open: the choice waits, then finds nothing to choose.
+  const owner = await family('Rae'), cousin = await family('Sid');
+  const id = await save(owner), his = await save(cousin, { isDefault: true });
+  await share(id, cousin);
+  const client = await pool.connect();
+  await client.query('begin');
+  await client.query(`select 1 from payment_profiles where id = $1 for update`, [id]);
+  const waiting = desk('POST', `${id}/default`, cousin).then(() => 'chosen', err => err.code);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  await client.query(`update payment_profiles set link_status = 'removed' where id = $1`, [id]);
+  await client.query(`delete from payment_profile_links where profile_id = $1`, [id]);
+  await client.query('commit');
+  client.release();
+  assert.equal(await waiting, 'not_found');
+  assert.equal((await row(his)).is_default, true);
 });
 
 test('one default for every reader; choosing a shared card leaves the owner alone', async () => {
@@ -221,15 +302,15 @@ test('one default for every reader; choosing a shared card leaves the owner alon
 test('removing the default with several left asks which one tuition uses', async () => {
   const f = await family('Hal');
   const a = await save(f, { isDefault: true }), b = await save(f), c = await save(f, { expMonth: 1, expYear: 2024 }), d = await save(f);
-  const first = await desk('DELETE', a, f);
+  const first = await desk('GET', `${a}/removal`, f);
   assert.equal(first.code, 'choose_replacement');
   assert.match(first.warnings.join(' '), /GymDesk still drafts tuition/, 'the warnings come with the choice');
-  const asked = await desk('DELETE', a, f, { query: { confirm: '1' } });
+  const asked = await desk('POST', `${a}/remove`, f);
   assert.equal(asked.code, 'choose_replacement');
   assert.deepEqual(asked.choices.map((x: any) => x.id).sort(), [b, d].sort(), 'an expired card is not offered');
   assert.equal((await row(a)).link_status, 'confirmed');
-  await assert.rejects(() => desk('DELETE', a, f, { query: { confirm: '1', replacementId: c } }), code('bad_replacement'));
-  assert.equal((await desk('DELETE', a, f, { query: { confirm: '1', replacementId: d } })).removed, true);
+  await assert.rejects(() => desk('POST', `${a}/remove`, f, { body: { replacementId: c } }), code('bad_replacement'));
+  assert.equal((await desk('POST', `${a}/remove`, f, { body: { replacementId: d } })).removed, true);
   assert.deepEqual((await desk('GET', '', f)).methods.filter((m: any) => m.isDefault).map((m: any) => m.id), [d]);
   await assert.rejects(() => desk('POST', `${c}/default`, f), code('card_expired'));
 });
@@ -238,7 +319,7 @@ test('Authorize.net keeps the stored card unless the school switch is on; a fail
   const f = await family('Ivy');
   const kept = await save(f);
   const none = gateway();
-  await desk('DELETE', kept, f, { query: { confirm: '1' }, gatewayDeps: none.deps });
+  await desk('POST', `${kept}/remove`, f, { gatewayDeps: none.deps });
   assert.equal(none.sent.length, 0);
   assert.deepEqual(await retryGatewayDeletes(pool as never, ON, { gateway: none.deps }), { tried: 0, deleted: 0 });
 
@@ -246,7 +327,7 @@ test('Authorize.net keeps the stored card unless the school switch is on; a fail
   try {
     const id = await save(f);
     const down = gateway({ deleteCustomerPaymentProfileRequest: new Error('down') });
-    assert.equal((await desk('DELETE', id, f, { query: { confirm: '1' }, gatewayDeps: down.deps })).removed, true);
+    assert.equal((await desk('POST', `${id}/remove`, f, { gatewayDeps: down.deps })).removed, true);
     assert.equal(down.sent.length, 1);
     assert.equal((await row(id)).gateway_removed_at, null);
     assert.equal((await row(id)).link_status, 'removed');
@@ -312,8 +393,8 @@ test('staff can only change a card through a member they may see', async () => {
   const f = await family('Kit'), other = await family('Lea', 'verona'), stranger = await family('Moe');
   const id = await save(f);
   const notFound = (err: unknown) => err instanceof CrmError && err.status === 404;
-  await assert.rejects(() => desk('DELETE', id, other, { query: { confirm: '1' } }), notFound);
-  await assert.rejects(() => desk('DELETE', id, stranger, { query: { confirm: '1' } }), notFound);
+  await assert.rejects(() => desk('POST', `${id}/remove`, other), notFound);
+  await assert.rejects(() => desk('POST', `${id}/remove`, stranger), notFound);
   await assert.rejects(() => desk('POST', `${id}/default`, stranger), notFound);
   await assert.rejects(() => desk('PATCH', id, stranger, { body: { expMonth: 1, expYear: 2031 }, gatewayDeps: gateway().deps }), notFound);
   assert.equal((await row(id)).link_status, 'confirmed');
@@ -419,6 +500,72 @@ test('adding and replacing a card', async () => {
   assert.deepEqual([...new Set(log.map(r => r.action))].sort(), ['payment_method_added', 'payment_method_removed']);
 });
 
+test('adding a card when the default has expired makes the new one the default, and says so', async () => {
+  const f = await family('Tia');
+  await pool.query(
+    `insert into imported_billing_schedules (location_id, gymdesk_member_id, membership_id, amount_cents, billing_cadence, payment_method_type, crm_next_bill_on, gymdesk_next_bill_on)
+     values ('waunakee', $1, $2, 10000, 'monthly', 'card', '2027-01-06', '2027-01-06')`, [f.gymdeskId, f.membership]);
+  const run = async () => (await runDailyRecurringBilling(pool as never, {}, { billDate: '2027-01-06', triggeredBy: 'manual', dryRun: true, locationId: 'waunakee' } as never))
+    .items.filter(item => item.membershipId === f.membership).map(item => item.status);
+  const old = await save(f, { isDefault: true, expMonth: 1, expYear: 2024 });
+  const me = await parent(f.email);
+  assert.deepEqual(await run(), ['missing_profile']);
+  const added = (await mine(me, 'POST', '', { schoolId: 'waunakee', opaqueData: OPAQUE }, vaulting('82000031'))).body;
+  assert.match(added.message, /had expired, so this one is the default now/);
+  assert.deepEqual(added.methods.map((m: any) => [m.id, m.isDefault]), [[added.method.id, true], [old, false]]);
+  assert.deepEqual(await run(), ['planned']);
+
+  // Another usable card is there: said no, so it stays, with a warning. Said nothing, so it is fixed.
+  await pool.query(`update payment_profiles set is_default = (id = $1) where family_id = $2`, [old, f.id]);
+  const no = (await mine(me, 'POST', '', { schoolId: 'waunakee', setAsDefault: false, opaqueData: OPAQUE }, vaulting('82000032'))).body;
+  assert.equal(no.method.isDefault, false);
+  assert.match(no.message, /default card has expired.*Make another one the default/);
+  assert.equal((await mine(me, 'POST', '', { schoolId: 'waunakee', opaqueData: OPAQUE }, vaulting('82000033'))).body.method.isDefault, true);
+  const plain = (await mine(me, 'POST', '', { schoolId: 'waunakee', opaqueData: OPAQUE }, vaulting('82000034'))).body;
+  assert.deepEqual([plain.method.isDefault, plain.message], [false, null], 'a working default is left alone');
+
+  // Staff who untick "Set as default".
+  const g = await family('Uli');
+  await save(g, { isDefault: true, expMonth: 1, expYear: 2024 });
+  const byStaff = (await handlePaymentMethods({ method: 'POST', parts: ['v1', 'payment-methods'], actor: staff, body: { memberId: g.member, opaqueData: OPAQUE, setAsDefault: false }, pool, env: ON, ...vaulting('82000035') } as never)).body as any;
+  assert.equal(byStaff.method.isDefault, true);
+  assert.match(byStaff.message, /is the default now/);
+});
+
+test('a card Authorize.net already had, with its old expired date, replaces nothing', async () => {
+  const f = await family('Vic');
+  const old = await save(f, { isDefault: true });
+  const stale = vaulting('82000041', true);
+  const fetchProfile = async () => { const view = await stale.fetchProfile(); view.paymentMethods[0].expYear = 2024; return view; };
+  const res = await mine(await parent(f.email), 'POST', '', { schoolId: 'waunakee', replaceId: old, opaqueData: OPAQUE }, { ...stale, fetchProfile });
+  assert.deepEqual([res.status, res.body.replaced], [201, false]);
+  assert.match(res.body.message, /Tap Edit/);
+  assert.equal((await row(old)).link_status, 'confirmed');
+});
+
+test('Authorize.net’s own wording never reaches the screen', async () => {
+  const f = await family('Wyn');
+  const id = await save(f, { isDefault: true });
+  const me = await parent(f.email);
+  const raw = "The 'AnetApi/xml/v1/schema/AnetApiSchema.xsd:state' element is invalid";
+  const refusal = (gatewayCode: string) => ({ messages: { resultCode: 'Error', message: [{ code: gatewayCode, text: raw }] } });
+  const message = (work: Promise<unknown>) => work.then(() => assert.fail('should be refused'), err => { assert.ok(err instanceof CrmError); return err.message; });
+  const stored = { ...OK, paymentProfile: { payment: { creditCard: { cardNumber: 'XXXX1111', expirationDate: '2030-12' } } } };
+  const edit = gateway({ getCustomerPaymentProfileRequest: stored, updateCustomerPaymentProfileRequest: refusal('E00003') });
+  const said = [
+    await message(mine(me, 'PATCH', id, { billing: { state: 'WI' } }, { gatewayDeps: edit.deps })),
+    await message(desk('PATCH', id, f, { body: { billing: { state: 'WI' } }, gatewayDeps: edit.deps })),
+  ];
+  for (const gatewayCode of ['E00003', 'E00027', 'E00042', 'E00114']) {
+    const add = gateway({ createCustomerPaymentProfileRequest: refusal(gatewayCode) });
+    said.push(await message(mine(me, 'POST', '', { schoolId: 'waunakee', opaqueData: OPAQUE }, { gatewayDeps: add.deps })));
+  }
+  said.push(await message(desk('POST', '', f, { body: { opaqueData: OPAQUE }, gatewayDeps: gateway({ createCustomerPaymentProfileRequest: new Error('socket') }).deps })));
+  assert.equal(said[0], 'The bank did not accept that change. Check the date and address, or add the card again.');
+  for (const text of said) assert.doesNotMatch(text, /Anet|xsd|element|E000|sandbox|live|HTTP|Authorize/, text);
+  assert.equal(new Set(said).size, 5);
+});
+
 test('adds are limited per family, counting tries that failed', async () => {
   const f = await family('Wes');
   const me = await parent(f.email);
@@ -454,14 +601,14 @@ test('the paying parent is emailed only when the school switch is on, and a fail
   const sent: any[] = [];
   const outbound = (fail = false) => ({ emailSender: async (message: any) => { if (fail) throw new Error('down'); sent.push(message); return { status: 'sent', id: 'x' }; } });
   const env = { EMAIL_DELIVERY_ENABLED: '1', OUTBOUND_MODE: 'live', RESEND_API_KEY: 'test' };
-  await desk('DELETE', ids[0], f, { query: { confirm: '1' }, outbound: outbound(), env });
+  await desk('POST', `${ids[0]}/remove`, f, { outbound: outbound(), env });
   assert.equal(sent.length, 0);
   await pool.query(`update merchant_accounts set email_card_changes = true where location_id = 'waunakee'`);
   try {
     await desk('POST', `${ids[2]}/default`, f);
-    assert.equal((await desk('DELETE', ids[1], f, { query: { confirm: '1' }, outbound: outbound(true), env })).removed, true);
+    assert.equal((await desk('POST', `${ids[1]}/remove`, f, { outbound: outbound(true), env })).removed, true);
     await pool.query(`update memberships set status = 'cancelled' where id = $1`, [f.membership]);
-    await desk('DELETE', ids[2], f, { query: { confirm: '1' }, outbound: outbound(), env });
+    await desk('POST', `${ids[2]}/remove`, f, { outbound: outbound(), env });
     assert.deepEqual(sent.map(message => message.to), [f.email]);
     assert.match(JSON.stringify(sent[0]), /Payment method removed at/);
   } finally {

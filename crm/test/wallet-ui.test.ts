@@ -32,27 +32,39 @@ test('the list labels shared and expired cards, offers only what works, and esca
   assert.equal(CrmWallet.sheetHtml(esc, sheet, 'someone-else'), '');
 });
 
-test('nothing is called removed until the server says so', async () => {
+test('nothing is called removed until the server says so, and asking never sends a removal', async () => {
   const document = { getElementById: () => null, querySelector: () => null };
   const { CrmWallet } = load('wallet.js', { document });
   const said: string[] = [], asked: string[] = [];
   const state: any = {};
+  const ask = { removed: false, code: 'confirm', message: 'Remove it?', warnings: [], choices: [] };
   const replies: any[] = [
-    { ok: true, body: { removed: false, code: 'confirm', message: 'Remove it?', warnings: [], choices: [] } },
+    // An older Worker: no such page, then one that already removed the card. Neither opens the question.
+    { ok: false, body: { error: { code: 'not_found', message: 'Not found.' } } },
+    { ok: true, body: { removed: true } },
+    { ok: true, body: ask },
     { ok: false, offline: true },
     { ok: true, body: { disabled: true } },
+    { ok: true, body: {} },
     { ok: true, body: { removed: true, next: null } },
   ];
-  const ctx = { ui: state, api: async (url: string) => { asked.push(url); return replies.shift(); }, render() {}, reload() {}, toast: (_kind: string, text: string) => said.push(text), memberId: 'm', cards: [] };
-  CrmWallet.click('wallet-remove', { getAttribute: () => 'a' }, ctx);
-  await settle();
+  const ctx = { ui: state, api: async (url: string, options: any = {}) => { asked.push(`${options.method || 'GET'} ${url}`); return replies.shift(); }, render() {}, reload() {}, toast: (_kind: string, text: string) => said.push(text), memberId: 'm', cards: [] };
+  for (let i = 0; i < 3; i += 1) {
+    assert.equal(state.walletSheet, undefined);
+    CrmWallet.click('wallet-remove', { getAttribute: () => 'a' }, ctx);
+    await settle();
+  }
   assert.equal(state.walletSheet.kind, 'remove');
-  assert.deepEqual(said, []);
-  for (let i = 0; i < 3; i += 1) { CrmWallet.click('wallet-remove-yes', { getAttribute: () => null }, ctx); await settle(); }
-  assert.match(said[0], /connection dropped/);
-  assert.match(said[1], /Nothing was changed/);
-  assert.equal(said[2], 'Payment method removed.');
-  assert.deepEqual(asked.map(url => url.includes('confirm=1')), [false, true, true, true]);
+  assert.equal(said.length, 2);
+  assert.doesNotMatch(said.join(' '), /removed/i);
+  for (let i = 0; i < 4; i += 1) { CrmWallet.click('wallet-remove-yes', { getAttribute: () => null }, ctx); await settle(); }
+  assert.match(said[2], /connection dropped/);
+  assert.match(said[3], /Nothing was changed/);
+  assert.match(said[4], /check before you try again/);
+  assert.equal(said[5], 'Payment method removed.');
+  const question = 'GET /v1/payment-methods/a/removal?memberId=m', removal = 'POST /v1/payment-methods/a/remove';
+  assert.deepEqual(asked, [question, question, question, removal, removal, removal, removal]);
+  assert.doesNotMatch(read('wallet.js'), /'DELETE'/);
 });
 
 test('fixing the address on an expired card leaves its old date out of the request', async () => {

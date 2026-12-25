@@ -17,11 +17,13 @@ import type { Actor } from './auth.ts';
 import { fetchCustomerProfile, type SubmitChargeDeps } from './authorize.ts';
 import { findCardPayload } from './card-guard.ts';
 import type { attemptCreateProfile } from './charge-gate.ts';
+import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { cardOnFileEnabled, type FlexiblePaymentsEnv } from './flexible-payments.ts';
 import { schoolName } from './payment-followup.ts';
+import { cardIsExpired } from './payment-link.ts';
 import {
-  crmDraftsTuition, editMethod, familyMethods, nextDraft, recordAdded, removeMethod, setDefaultMethod,
+  crmDraftsTuition, defaultForNew, editMethod, familyMethods, nextDraft, recordAdded, removeMethod, setDefaultMethod,
   type FamilyMethod, type WalletActor, type WalletDeps,
 } from './payment-method-service.ts';
 import { savedMethodLabel } from './pos-method.ts';
@@ -218,8 +220,8 @@ export async function handleMemberPaymentMethods(input: {
       if (!check.removed && (check.code === 'shared_with_others' || check.code === 'used_by_your_family')) return refused(check);
     }
     await assertFamilyRate(pool, place.familyId, 'add', ADDS_PER_HOUR);
-    const first = !(await familyMethods(pool, place.familyId, place.schoolId)).length;
-    const setAsDefault = first || (typeof body.setAsDefault === 'boolean' ? body.setAsDefault : old?.method.isDefault === true);
+    const wanted = typeof body.setAsDefault === 'boolean' ? body.setAsDefault : old?.method.isDefault ? true : null;
+    const { setAsDefault, message: defaultNote } = defaultForNew(await familyMethods(pool, place.familyId, place.schoolId), wanted);
     const saved = await vaultMemberPaymentMethod({
       pool, env, body,
       member: { id: '', family_id: place.familyId, location_id: place.schoolId, email: actor.email },
@@ -231,7 +233,8 @@ export async function handleMemberPaymentMethods(input: {
     const label = savedMethodLabel(saved.brand, saved.last4, saved.methodType);
     await recordAdded(pool, env, who, { id: saved.profileId, label }, deps);
     let replaced = false;
-    if (old && old.method.id !== saved.profileId) {
+    // Authorize.net keeps the old date of a card it already had. An expired one replaces nothing.
+    if (old && old.method.id !== saved.profileId && !cardIsExpired(saved.expMonth, saved.expYear, chicagoToday())) {
       const result = await removeMethod(pool, env, who, {
         profileId: old.method.id,
         replacementId: setAsDefault ? saved.profileId : null,
@@ -248,7 +251,7 @@ export async function handleMemberPaymentMethods(input: {
         replaced,
         message: saved.alreadySaved
           ? 'That one was already saved, so its old expiry date was kept. Tap Edit if the date has changed.'
-          : old && !replaced ? 'The new one is saved. The old one could not be removed yet.' : null,
+          : [old && !replaced ? 'The new one is saved. The old one could not be removed yet.' : null, defaultNote].filter(Boolean).join(' ') || null,
         charged: false as const,
       },
     };

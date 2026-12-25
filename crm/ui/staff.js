@@ -3082,7 +3082,7 @@
       } else if (res.ok && res.body && res.body.method) {
         ui.pmSheet = null;
         ui.pmLoaded[who.id] = false;
-        toast('ok', 'Payment method saved.');
+        toast('ok', 'Payment method saved.' + (res.body.message ? ' ' + res.body.message : ''));
       } else {
         sheet.error = (res.body && res.body.error && res.body.error.message) || 'Could not save that payment method.';
       }

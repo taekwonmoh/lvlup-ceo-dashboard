@@ -137,6 +137,9 @@ test('path + flag helpers', () => {
   assert.equal(isPaymentMethodsPath('GET', ['v1', 'payment-methods']), true);
   assert.equal(isPaymentMethodsPath('GET', ['v1', 'payment-methods', 'accept-config']), true);
   assert.equal(isPaymentMethodsPath('POST', ['v1', 'payment-methods', 'x', 'default']), true);
+  assert.equal(isPaymentMethodsPath('GET', ['v1', 'payment-methods', 'x', 'removal']), true);
+  assert.equal(isPaymentMethodsPath('POST', ['v1', 'payment-methods', 'x', 'remove']), true);
+  assert.equal(isPaymentMethodsPath('GET', ['v1', 'payment-methods', 'x', 'remove']), false);
   assert.equal(isInstallmentPlansPath('POST', ['v1', 'installment-plans', 'preview']), true);
   assert.equal(cardOnFileEnabled({ CARD_ON_FILE_ENABLED: '1' }), true);
   assert.equal(installmentsEnabled({ INSTALLMENTS_ENABLED: '0' }), false);
@@ -254,10 +257,10 @@ test('list is a read; staff cannot see another school; delete is gated and needs
   // Changing a saved method against real rows is in wallet.test.ts.
   const id = p._profiles[0].id;
   const parts = ['v1', 'payment-methods', id];
-  const off = await handlePaymentMethods({ method: 'DELETE', parts, search: new URLSearchParams({ memberId: MEMBER, confirm: '1' }), actor: actor('admin'), body: {}, pool: p, env: { CARD_ON_FILE_ENABLED: '0' } });
+  const off = await handlePaymentMethods({ method: 'POST', parts: [...parts, 'remove'], actor: actor('admin'), body: { memberId: MEMBER }, pool: p, env: { CARD_ON_FILE_ENABLED: '0' } });
   assert.equal((off.body as any).disabled, true);
   await assert.rejects(
-    () => handlePaymentMethods({ method: 'DELETE', parts, search: new URLSearchParams({ confirm: '1' }), actor: actor('admin'), body: {}, pool: p, env: onEnv }),
+    () => handlePaymentMethods({ method: 'DELETE', parts, search: new URLSearchParams({ memberId: MEMBER }), actor: actor('admin'), body: {}, pool: p, env: onEnv }),
     (e: unknown) => e instanceof CrmError && e.code === 'refresh_needed',
   );
   assert.equal(p._profiles.length, 1);
