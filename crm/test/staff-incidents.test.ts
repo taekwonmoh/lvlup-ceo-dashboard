@@ -26,7 +26,7 @@ test('create POSTs and handles the gate: saved vs disabled', () => {
   assert.match(js, /uiLib\.api\('\/v1\/incidents', \{\s*\n?\s*method: 'POST'/);
   assert.match(js, /res\.body\.saved && res\.body\.incident/);
   assert.match(js, /res\.body\.disabled/);
-  assert.match(js, /gated off \(INCIDENTS_ENABLED=0\)/);
+  assert.match(js, /Incident reports are turned off, so nothing was saved/);
 });
 
 test('status and follow-up updates PATCH the real incident when live', () => {

@@ -35,18 +35,17 @@ import { assertMinorGuardian, splitName } from './names.ts';
 import { billingStart } from './billing-wave2.ts';
 import {
   activeKioskSession,
-  consumeSessionCredit,
   familyHasLocationAccess,
   noteFirstCheckin,
   promoteEarliestWaitlist,
 } from './schedule-booking.ts';
-import { canOverrideRegistrationBlock, classBookingRules, enforceRegistration, getRegistrationEligibility } from './registration-eligibility.ts';
-import { assertFamilyHomeSchoolClass } from './home-school.ts';
+import { bookMembersIntoClass } from './class-booking.ts';
+import type { WaiverEnforcementEnv } from './waiver-enforcement.ts';
+import { canOverrideRegistrationBlock, classBookingRules, getRegistrationEligibility } from './registration-eligibility.ts';
 import { assertUuid } from './query.ts';
 import { assertStaffFamilyScope, assertStatementAccess } from './family-scope.ts';
 import { assertHoldLimits } from './school-settings-read.ts';
 import {
-  assertBookingWindow,
   assertCancelWindow,
   loadSchoolBookingSettings,
   sessionWindowFromRow,
@@ -59,7 +58,7 @@ export type Db = {
 
 export type PoolLike = Db & { connect: () => Promise<Db> };
 
-export type PlatformEnv = ChargeEnv & { QBO_ENABLED?: string; ADS_CONVERSIONS_ENABLED?: string };
+export type PlatformEnv = ChargeEnv & WaiverEnforcementEnv & { QBO_ENABLED?: string; ADS_CONVERSIONS_ENABLED?: string };
 
 const PUBLIC = new Set(['packages', 'slots', 'bookings', 'trials']);
 
@@ -242,7 +241,7 @@ export async function handlePlatform(input: {
     const eligibility = await getRegistrationEligibility(pool, memberId, {
       locationId: school,
       asOf: chicagoToday(now),
-      ...classBookingRules(await loadSchoolBookingSettings(pool, school), env),
+      ...await classBookingRules(pool, env, school),
     });
     return {
       status: 200,
@@ -341,59 +340,7 @@ export async function handlePlatform(input: {
   }
 
   if (method === 'POST' && parts[1] === 'sessions' && parts[3] === 'bookings') {
-    const session = await pool.query(`select * from class_sessions where id = $1`, [parts[2]]);
-    if (!session.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
-    const bookingSettings = await loadSchoolBookingSettings(pool, String(session.rows[0].location_id));
-    assertBookingWindow(bookingSettings, sessionWindowFromRow(session.rows[0]), now, actor);
-    const memberIds: string[] = body.memberIds || (body.memberId ? [body.memberId] : []);
-    const results = [];
-    // Check every selected member before any seat is written, so a mixed-school
-    // household cannot leave a sibling booked when another child is refused.
-    for (const memberId of memberIds) {
-      const member = await pool.query(`select id, family_id, location_id from members where id = $1`, [memberId]);
-      if (!member.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
-      if (role === 'family' && !actor.familyIds.includes(member.rows[0].family_id)) throw new CrmError(404, 'not_found', 'Not found.');
-      if ((role as string) === 'member' && actor.memberId !== memberId) throw new CrmError(404, 'not_found', 'Not found.');
-      assertFamilyHomeSchoolClass(actor, member.rows[0].location_id, session.rows[0].location_id);
-    }
-    for (const memberId of memberIds) {
-      const member = await pool.query(`select id, family_id, location_id from members where id = $1`, [memberId]);
-      if (!member.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
-      if (role === 'family' && !actor.familyIds.includes(member.rows[0].family_id)) throw new CrmError(404, 'not_found', 'Not found.');
-      if ((role as string) === 'member' && actor.memberId !== memberId) throw new CrmError(404, 'not_found', 'Not found.');
-      await enforceRegistration(pool, {
-        actor,
-        memberId,
-        locationId: String(session.rows[0].location_id),
-        targetKind: 'class',
-        targetId: parts[2],
-        overrideReason: body.overrideReason ?? body.override_reason,
-        asOf: chicagoToday(now),
-        ...classBookingRules(bookingSettings, env),
-      });
-      const booked = await pool.query(
-        `select count(*)::int as n from bookings where session_id = $1 and status = 'booked'`,
-        [parts[2]],
-      );
-      const waiting = await pool.query(
-        `select count(*)::int as n from bookings where session_id = $1 and status = 'waitlist'`,
-        [parts[2]],
-      );
-      let status = 'booked';
-      if (booked.rows[0].n >= session.rows[0].capacity) {
-        if (waiting.rows[0].n >= session.rows[0].waitlist_capacity) {
-          throw new CrmError(409, 'full', 'That class is full.');
-        }
-        status = 'waitlist';
-      }
-      if (status === 'booked') await consumeSessionCredit(pool, memberId, chicagoToday(new Date(session.rows[0].starts_at)));
-      const saved = await pool.query(
-        `insert into bookings (session_id, kind, member_id, status) values ($1, 'member', $2, $3) returning id, status`,
-        [parts[2], memberId, status],
-      );
-      results.push(saved.rows[0]);
-    }
-    return { status: 201, body: { bookings: results } };
+    return bookMembersIntoClass(pool, actor, parts[2], body, env, now);
   }
 
   if (method === 'POST' && parts[1] === 'bookings' && parts[3] === 'cancel') {

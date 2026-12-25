@@ -1037,7 +1037,9 @@ export async function patchFreeze(
 
 /**
  * Keep the Members list and the hold/cancel approval queue on the same freeze row. Covers
- * every membership the student is on. A sibling's own membership is left alone.
+ * every membership the student is on. A sibling's own membership is left alone, except that
+ * ending a hold always opens a membership that is itself marked on hold: left there, everyone
+ * on it is refused at the door and skipped by billing.
  */
 export async function syncPipelineHold(client: Sql, input: {
   memberId: string;
@@ -1057,10 +1059,11 @@ export async function syncPipelineHold(client: Sql, input: {
        join membership_members mm on mm.membership_id = ms.id
       where mm.member_id = $1
         and ms.status::text in ('active', 'hold', 'past_due', 'pending_cancel')
-        and not exists (select 1 from membership_members o join members m on m.id = o.member_id
-                         where o.membership_id = ms.id and o.member_id <> $1 and m.status::text in ('active', 'trial'))
+        and (($2 = 'resume' and ms.status::text = 'hold')
+          or not exists (select 1 from membership_members o join members m on m.id = o.member_id
+                         where o.membership_id = ms.id and o.member_id <> $1 and m.status::text in ('active', 'trial')))
       order by ms.started_on desc, ms.id`,
-    [input.memberId],
+    [input.memberId, input.action],
   );
   const lastDay = addDays(input.today, -1);
   let first: string | null = null;

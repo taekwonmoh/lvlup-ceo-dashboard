@@ -284,13 +284,17 @@ test('card on file and overdue follow the school setting', async () => {
   assert.equal((await book(overdue, session)).status, 201);
 
   const noCard = await household('verona');
-  process.env.BILLING_CHARGES_ENABLED = '1';
+  Object.assign(process.env, { BILLING_CHARGES_ENABLED: '1', AUTHORIZENET_MODE: 'live', AUTHORIZENET_LIVE: '1' });
+  await pool.query(`update recurring_billing_config set enabled = true, dry_run = false`);
+  await pool.query(`update merchant_accounts set environment = 'live', live_billing_enabled = true, billing_paused = false, billing_start_on = '2026-01-01' where location_id = 'verona'`);
   try {
     assert.equal((await book(noCard, session)).json.error.code, 'no_payment_method');
     await saved('verona', 'booking', { requireCardOnFile: false });
     assert.equal((await book(noCard, session)).status, 201);
   } finally {
-    process.env.BILLING_CHARGES_ENABLED = '0';
+    Object.assign(process.env, { BILLING_CHARGES_ENABLED: '0', AUTHORIZENET_MODE: 'sandbox', AUTHORIZENET_LIVE: '0' });
+    await pool.query(`update recurring_billing_config set enabled = false, dry_run = true`);
+    await pool.query(`update merchant_accounts set live_billing_enabled = false, billing_start_on = null where location_id = 'verona'`);
   }
 });
 

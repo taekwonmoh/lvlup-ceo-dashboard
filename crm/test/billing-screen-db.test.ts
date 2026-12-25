@@ -266,7 +266,7 @@ test('the Today count has failed, unclear, and undecided families once each, and
   assert.equal(await count(), 3, 'a newer card is on file');
   // The Today page uses the real clock, so only who sees a number is checked here.
   assert.equal(typeof await today(desk), 'number');
-  assert.equal(await today(coach), null);
+  assert.equal(await today(coach), undefined);
 });
 
 const price = (kid: Kid, body: Record<string, unknown>, actor: any = lead) => call('POST', `/v1/admin/billing/schedules/${kid.schedule}/price`, { confirm: true, reason: 'Agreed at the desk', ...body }, actor);

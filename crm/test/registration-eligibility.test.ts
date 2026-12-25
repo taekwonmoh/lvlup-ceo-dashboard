@@ -6,13 +6,14 @@ import assert from 'node:assert/strict';
 import {
   addCalendarDays,
   canOverrideRegistrationBlock,
-  classBookingRequiresPaymentMethod,
+  cardRequiredToBook,
   cleanOverrideReason,
   evaluateRegistrationEligibility,
   obligationPastDue,
   registrationBlockMessage,
   type Obligation,
 } from '../src/registration-eligibility.ts';
+import { savedBookingOf, schoolBookingDefaults } from '../src/booking-settings.ts';
 
 const AS_OF = '2026-12-10';
 
@@ -87,11 +88,30 @@ test('a needs-staff decline is past due even without a retry date', () => {
   assert.equal(obligationPastDue(obligation({ needsStaff: true, declinedOn: AS_OF, dueOn: '2026-12-01' }), AS_OF), true);
 });
 
-test('class booking requires a card only when billing charges are on', () => {
-  assert.equal(classBookingRequiresPaymentMethod({ BILLING_CHARGES_ENABLED: '1' }), true);
-  assert.equal(classBookingRequiresPaymentMethod({ BILLING_CHARGES_ENABLED: '0' }), false);
-  assert.equal(classBookingRequiresPaymentMethod({}), false);
-  assert.equal(classBookingRequiresPaymentMethod(undefined), false);
+const LIVE_ENV = { BILLING_CHARGES_ENABLED: '1', AUTHORIZENET_MODE: 'live', AUTHORIZENET_LIVE: '1' };
+
+test('booking needs a card only once this CRM bills tuition at that school, and only if the school asks for one', async () => {
+  const db = (config: Record<string, unknown> | null, booking: Record<string, unknown> | null, account: Record<string, unknown> = {}) => ({
+    query: async (sql: string) => {
+      if (sql.includes('recurring_billing_config')) return { rows: config ? [config] : [], rowCount: config ? 1 : 0 };
+      if (sql.includes('merchant_accounts')) {
+        return { rows: [{ location_id: 'waunakee', environment: 'live', live_billing_enabled: true, billing_paused: false, start_on: '2026-01-01', ...account }], rowCount: 1 };
+      }
+      return { rows: [{ booking: null, saved: booking && { ...savedBookingOf(schoolBookingDefaults('waunakee')), ...booking } }], rowCount: 1 };
+    },
+  });
+  const live = { enabled: true, dry_run: false };
+  assert.equal(await cardRequiredToBook(db(live, null), LIVE_ENV, 'waunakee'), true);
+  assert.equal(await cardRequiredToBook(db(live, { requireCardOnFile: false }), LIVE_ENV, 'waunakee'), false);
+  assert.equal(await cardRequiredToBook(db({ enabled: true, dry_run: true }, null), LIVE_ENV, 'waunakee'), false);
+  assert.equal(await cardRequiredToBook(db({ enabled: false, dry_run: true }, null), LIVE_ENV, 'waunakee'), false);
+  assert.equal(await cardRequiredToBook(db(null, null), LIVE_ENV, 'waunakee'), false);
+  // Daily billing is on, but GymDesk still charges this school.
+  assert.equal(await cardRequiredToBook(db(live, null, { start_on: null }), LIVE_ENV, 'waunakee'), false);
+  assert.equal(await cardRequiredToBook(db(live, null, { start_on: '2099-01-01' }), LIVE_ENV, 'waunakee'), false);
+  assert.equal(await cardRequiredToBook(db(live, null, { live_billing_enabled: false }), LIVE_ENV, 'waunakee'), false);
+  assert.equal(await cardRequiredToBook(db(live, null), LIVE_ENV, 'verona'), false);
+  assert.equal(await cardRequiredToBook(db(live, null), {}, 'waunakee'), false);
 });
 
 test('a missing card is skipped when class booking is told not to require one', () => {

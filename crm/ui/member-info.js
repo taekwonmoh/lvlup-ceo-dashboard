@@ -93,17 +93,21 @@
       '<button type="button" class="big" data-act="info-contact-cancel">Cancel</button></div></div>';
   }
 
-  function peopleHtml(esc, pack, st) {
+  function peopleHtml(esc, pack, st, ui) {
     var kids = (pack.family && pack.family.members) || [];
     var parents = ((pack.family && pack.family.guardians) || []).map(function (g) {
       var name = (g.firstName + ' ' + g.lastName).trim() || 'Parent';
       var phones = g.phones || [];
       var emails = g.emails || [];
       function gets(value) { return (g.gets || []).indexOf(value) >= 0; }
+      var editor = root.CrmMemberEdit;
+      var form = editor && g.id ? editor.parentFormHtml(esc, ui, pack.memberId, g.id) : '';
+      if (form) return form;
       return '<div class="card info-person"><div class="info-person-head"><strong>' + esc(name) + '</strong><span class="meta">' + esc([g.relationship || 'Parent', g.role === 'payer' ? 'pays the bill' : ''].filter(Boolean).join(' · ')) + '</span></div>' +
         phones.map(function (value) { return reachHtml(esc, value, name, gets(value) ? 'Gets our texts' : 'Not on our texts'); }).join('') +
         emails.map(function (value) { return reachHtml(esc, value, name, gets(value) ? 'Gets our emails' : 'Not on our emails'); }).join('') +
-        (phones.length ? '' : '<p class="quiet">No phone on file.</p>') + (emails.length ? '' : '<p class="quiet">No email on file.</p>') + '</div>';
+        (phones.length ? '' : '<p class="quiet">No phone on file.</p>') + (emails.length ? '' : '<p class="quiet">No email on file.</p>') +
+        (editor && g.id ? '<div class="info-row-acts"><button type="button" class="textbtn" data-act="me-parent" data-id="' + esc(g.id) + '">Edit</button></div>' : '') + '</div>';
     }).join('');
     var contacts = (pack.contacts || []).map(function (c) {
       if (st.form && st.form.id === c.id) return formHtml(esc, st, kids);
@@ -127,7 +131,7 @@
     if (!pack) return '<h2>Student info</h2><p class="quiet">Loading student info.</p>';
     if (!pack.profile) return '';
     var st = state(ui, who.id);
-    return '<section class="member-info">' + factsHtml(esc, pack, st) + peopleHtml(esc, pack, st) + '</section>';
+    return '<section class="member-info">' + factsHtml(esc, pack, st) + peopleHtml(esc, pack, st, ui) + '</section>';
   }
 
   /** Keeps typed text when the profile redraws. */

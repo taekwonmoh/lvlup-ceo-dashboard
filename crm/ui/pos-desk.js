@@ -1471,7 +1471,7 @@
       liveItems = [];
       liveShopState = 'error';
       liveShopError = (res && res.offline)
-        ? 'The live CRM API is offline. The Pro Shop catalog could not be loaded.'
+        ? 'The CRM did not answer. The Pro Shop catalog could not be loaded.'
         : 'The GymDesk Pro Shop catalog could not be loaded.';
       if (ctx.render) ctx.render();
     });

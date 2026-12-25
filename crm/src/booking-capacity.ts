@@ -43,7 +43,7 @@ import { sessionSeatCapacity } from './eligibility.ts';
 import { familyHasLocationAccess, promoteEarliestWaitlist } from './schedule-booking.ts';
 import { assertFamilyHomeSchoolClass } from './home-school.ts';
 import { waiverGate, type WaiverEnforcementEnv } from './waiver-enforcement.ts';
-import { classBookingRules, enforceRegistration } from './registration-eligibility.ts';
+import { classBookingRules, enforceRegistration, type RegistrationBillingEnv } from './registration-eligibility.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import {
   assertBookingWindow,
@@ -52,7 +52,7 @@ import {
   sessionWindowFromRow,
 } from './booking-settings.ts';
 
-export type BookingEnv = { BOOKING_ENABLED?: string; BILLING_CHARGES_ENABLED?: string } & WaiverEnforcementEnv;
+export type BookingEnv = { BOOKING_ENABLED?: string } & RegistrationBillingEnv & WaiverEnforcementEnv;
 
 /** The flag is on only for the exact string '1'. Any other value stays off. */
 export function bookingEnabled(env: BookingEnv | undefined): boolean {
@@ -195,7 +195,7 @@ export async function bookClassSeat(pool: SqlPool, actor: Actor | null, body: Re
         targetKind: 'class',
         targetId: sessionId,
         overrideReason: body.overrideReason ?? body.override_reason,
-        ...classBookingRules(bookingSettings, env),
+        ...await classBookingRules(client, env, school, bookingSettings),
       });
 
       // Double-book guard, inside the locked transaction: a member already holding

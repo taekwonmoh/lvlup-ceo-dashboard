@@ -3,7 +3,7 @@
  * SQL and validators stay in crm/src. This file only routes.
  */
 import type pg from 'pg';
-import { verifyToken, assertStaff, assertFinance, canSeeLocation, type Actor } from '../../src/auth.ts';
+import { verifyToken, assertAdmin, assertStaff, assertFinance, canSeeLocation, type Actor } from '../../src/auth.ts';
 import { assertRouteAccess } from '../../src/staff-access.ts';
 import { dispatchViewAs, startViewAs, viewAsToken } from '../../src/view-as.ts';
 import { handleMemberPaymentMethods, isMemberPaymentMethodsPath } from '../../src/member-payment-methods.ts';
@@ -57,10 +57,11 @@ import { handleSandboxOtp, handleSandboxSession } from '../../src/sandbox-auth.t
 import { handleOutbound, isOutboundPath } from '../../src/outbound-routes.ts';
 import { handleStaffMessages, isStaffMessagePath } from '../../src/staff-messages.ts';
 import { handleFamilyContacts, handleStaffContacts, isFamilyContactPath, isStaffContactPath } from '../../src/family-contacts.ts';
+import { handleGuardianEdit, isGuardianEditPath } from '../../src/guardian-edit.ts';
 import { handleDesk } from '../../src/desk.ts';
 import { handleProductivity } from '../../src/productivity.ts';
 import { handleStudio } from '../../src/studio-ops.ts';
-import { isCheckinPath, recordCheckin } from '../../src/door-checkin.ts';
+import { isCheckinPath, isUndoCheckinPath, recordCheckin, undoCheckin } from '../../src/door-checkin.ts';
 import { bookClassSeat, cancelClassSeat, isBookingPath } from '../../src/booking-capacity.ts';
 import { isAccountAdjustmentPath, isOldRefundPath, postAccountAdjustment, refuseOldRefund } from '../../src/refunds.ts';
 import { handleOneOffCharge, isOneOffChargePath } from '../../src/one-off-charge.ts';
@@ -1201,6 +1202,9 @@ export async function dispatchCrm(input: {
         pool: pool as unknown as SqlPool,
       });
     }
+    if (isGuardianEditPath(method, parts)) {
+      return await handleGuardianEdit({ parts, actor, body: await readJson(), pool: pool as unknown as SqlPool });
+    }
     // Extra phones and emails for a family, such as a parent in another home. Saves
     // contact details only. It sends nothing and grants no sign-in.
     if (isStaffContactPath(method, parts) || isFamilyContactPath(method, parts)) {
@@ -1448,6 +1452,9 @@ export async function dispatchCrm(input: {
         } catch { /* attendance is recorded; anchor promotion is best-effort */ }
       }
       return res;
+    }
+    if (isUndoCheckinPath(method, parts)) {
+      return await undoCheckin(pool as unknown as SqlPool, actor, parts[2], env);
     }
     // Live booking & capacity enforcement (ops-booking). Self-service family
     // booking of a class seat, gated off by BOOKING_ENABLED. Enforces capacity
@@ -2563,7 +2570,7 @@ export async function dispatchCrm(input: {
     }
 
     if (method === 'POST' && url.pathname === '/v1/imports/gymdesk') {
-      assertStaff(actor);
+      assertAdmin(actor);
       const fx = await loaders.loadFixtures();
       const summary = await importMembers(pool, fx.members, fx.profiles, fx.leads);
       return { status: 200, body: summary };
@@ -2691,7 +2698,7 @@ export async function dispatchCrm(input: {
     }
 
     if (method === 'POST' && url.pathname === '/v1/promo-codes') {
-      assertStaff(actor);
+      assertAdmin(actor);
       const body = JSON.parse(await readBody() || '{}') as PromoCode;
       if (!body.code || !body.discountType) throw new CrmError(400, 'bad_code', 'code and discountType are required');
       const id = await savePromo(pool, body);
@@ -2751,7 +2758,7 @@ export async function dispatchCrm(input: {
     }
 
     if (method === 'POST' && url.pathname === '/v1/tasks/import') {
-      assertStaff(actor);
+      assertAdmin(actor);
       const n = await importTasks(pool, await loaders.loadTasks());
       return { status: 200, body: { imported: n } };
     }
@@ -2761,7 +2768,7 @@ export async function dispatchCrm(input: {
     }
 
     if (method === 'POST' && url.pathname === '/v1/staff-schedule/import') {
-      assertStaff(actor);
+      assertAdmin(actor);
       const summary = await importSchedule(pool, await loaders.loadSchedule());
       return { status: 200, body: summary };
     }

@@ -6,9 +6,8 @@
 import type { Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { holdBlocksVisit, membershipFrozenOn, staffOverrideRequested } from './hold-gate.ts';
-import { classBookingRules, enforceRegistration } from './registration-eligibility.ts';
+import { classBookingRules, enforceRegistration, type RegistrationBillingEnv } from './registration-eligibility.ts';
 import { assertStaff, canSeeLocation } from './auth.ts';
-import { loadSchoolBookingSettings } from './booking-settings.ts';
 import { billingAnchor, membershipCadence, stepCadence, type Cadence } from './billing.ts';
 import { SCHEDULE_VIEWS, scheduleRange, type ScheduleView } from './class-calendar.ts';
 import { asDay, chicagoToday } from './dates.ts';
@@ -248,7 +247,7 @@ async function seatStatus(db: Sql, sessionId: string, capacity: number, waitlist
   return 'waitlist';
 }
 
-export async function createStaffBookings(pool: SqlPool, actor: Actor | null, body: Record<string, unknown>, env?: NoticeEnv & { BILLING_CHARGES_ENABLED?: string }) {
+export async function createStaffBookings(pool: SqlPool, actor: Actor | null, body: Record<string, unknown>, env?: NoticeEnv & RegistrationBillingEnv) {
   const staff = requireStaff(actor);
   const sessionId = assertUuid(String(body.sessionId || body.session_id || ''));
   const memberIds = Array.isArray(body.memberIds) ? body.memberIds.map(id => assertUuid(String(id))) : [];
@@ -265,7 +264,7 @@ export async function createStaffBookings(pool: SqlPool, actor: Actor | null, bo
       requireSchool(staff, school);
       if (session.rows[0].status !== 'scheduled') throw new CrmError(409, 'session_closed', 'That class is not open for booking.');
       const on = chicagoToday(new Date(session.rows[0].starts_at));
-      const rules = classBookingRules(await loadSchoolBookingSettings(client, school), env);
+      const rules = await classBookingRules(client, env, school);
       const saved = [];
       for (const memberId of memberIds) {
         const member = await client.query(`select id, location_id from members where id = $1`, [memberId]);

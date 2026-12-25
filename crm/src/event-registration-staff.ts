@@ -29,7 +29,7 @@
  */
 import { CrmError } from './errors.ts';
 import { assertStaff, type Actor } from './auth.ts';
-import { enforceRegistration } from './registration-eligibility.ts';
+import { cardRequiredToBook, enforceRegistration, type RegistrationBillingEnv } from './registration-eligibility.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { findCardPayload } from './card-guard.ts';
 import {
@@ -46,7 +46,7 @@ import { dbOutboundLog } from './outbound-log.ts';
 import { resendSender } from './email-resend.ts';
 import { schoolSender } from './school-senders.ts';
 
-export type EventRegistrationEnv = OutboundEnv & {
+export type EventRegistrationEnv = OutboundEnv & RegistrationBillingEnv & {
   /** Gates the register / cancel / move WRITES. Default off. While off the writes draft only. */
   EVENT_REGISTRATION_ENABLED?: string;
   RESEND_API_KEY?: string;
@@ -440,6 +440,7 @@ async function createGuestLead(pool: SqlPool, guest: CleanGuest, locationId: str
 /** Persist a registration. Keeps events.registered in step for a seated (non-waitlist) spot. */
 async function persistRegistration(
   pool: SqlPool,
+  env: EventRegistrationEnv | undefined,
   event: PublicEvent,
   draft: RegistrationDraft,
   resolvedLocationId: string,
@@ -457,6 +458,7 @@ async function persistRegistration(
       targetKind: 'event',
       targetId: event.id,
       overrideReason,
+      requirePaymentMethod: draft.priceCents > 0 && await cardRequiredToBook(pool, env, school),
     });
     await assertNotAlreadyRegistered(pool, event.id, draft.attendee.memberId);
     const inserted = await pool.query(
@@ -1002,6 +1004,7 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
     }
     const { id } = await persistRegistration(
       pool,
+      env,
       event,
       draft,
       resolvedLocationId,

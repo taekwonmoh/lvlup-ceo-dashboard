@@ -97,8 +97,9 @@ test('search requires two characters, stays inside granted schools, and returns 
   assert.match(calls[0].sql, /m\.location_id = any\(\$1::text\[\]\)/);
   assert.deepEqual(calls[0].params[0], ['waunakee']);
   assert.equal(calls[0].params[1], '%ri\\%%');
-  assert.equal(calls[0].params[2], 10);
-  assert.equal(/phone|email|birth_date|gymdesk/i.test(calls[0].sql), false);
+  assert.equal(calls[0].params[2], null); // not a phone number, so phones are not searched
+  assert.equal(calls[0].params[3], 10);
+  assert.equal(/phone|email|birth_date|gymdesk/i.test(calls[0].sql.split(/\bfrom members\b/)[0]), false);
 
   const empty = await searchMembersForDesk(pool, staff({ locationIds: [] }), { q: 'riley' });
   assert.deepEqual(empty.body.members, []);

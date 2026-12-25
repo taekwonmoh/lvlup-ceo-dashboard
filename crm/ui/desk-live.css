@@ -1,0 +1,31 @@
+/* Live staff desk: check-in results, class lists, profile actions, and Today. */
+.ci-card { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; margin: 0 0 12px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 12px; }
+.ci-card.ok { background: var(--green-bg); border-color: var(--green); }
+.ci-card.bad { background: var(--bad-soft); border-color: var(--bad); }
+.ci-acts { display: inline-flex; gap: 12px; }
+.ci-in { color: var(--green); font-weight: 600; white-space: nowrap; }
+.ci-row { display: flex; gap: 12px; align-items: center; justify-content: space-between; min-height: 48px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.ci-row > .chip { flex: none; min-height: 44px; }
+.ci-who { flex: 1; min-width: 0; padding: 4px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.ci-who .meta { display: block; }
+
+.profile-bar { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 16px 0 12px; }
+.profile-bar > .big { width: 100%; min-width: 0; margin: 0; }
+.profile-bar > .ci-in { align-self: center; text-align: center; }
+.class-book label, .pipe-step label { display: block; margin-top: 8px; }
+
+.desk-now-acts { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; margin: 12px 0; }
+.desk-now-acts > .big { width: 100%; min-width: 0; margin: 0; padding-inline: 8px; white-space: normal; text-align: center; }
+a.big, a.railbtn, a.kpi { text-decoration: none; }
+a.kpi { color: inherit; }
+a.big { display: flex; align-items: center; justify-content: center; gap: 8px; }
+.need-row strong, .need-row .meta, .class-row strong, .class-row .meta { display: block; }
+.need-row, .class-row { margin-bottom: 8px; }
+.need-row strong, .class-row strong { white-space: normal; overflow-wrap: anywhere; }
+.need-row > span, .class-row > span { min-width: 0; }
+body[data-app="staff"] .railbtn.rail-sub { width: calc(100% - 28px); }
+
+@media (max-width: 760px) {
+  /* The Compose button floats over the page. Leave room so it never covers the last row. */
+  #app .page, #app main { padding-bottom: 160px; }
+}

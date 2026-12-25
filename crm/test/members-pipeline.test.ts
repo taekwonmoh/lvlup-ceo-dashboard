@@ -121,7 +121,7 @@ function makeMock(seed: { leads?: Row[]; members?: Row[]; registrations?: Row[] 
       rows = applyEventFilter(rows, q, params, 'lead_id');
       return { rows: rows.map(r => ({ ...r })), rowCount: rows.length };
     }
-    if (q.includes('from members m') && q.includes('left join membership_members')) {
+    if (q.includes('from members m') && q.includes('as plan_name')) {
       const [scope, status, like] = params as [string[] | null, string, string | null];
       let rows = members.filter(r => inScope(r, scope) && r.status === status);
       if (like) {

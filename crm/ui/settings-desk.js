@@ -23,7 +23,7 @@
       { key: 'allowMemberCancel', label: 'Families can cancel their own booking', kind: 'switch', help: 'When off, they have to ask the school.' },
       { key: 'cancelNoticeMinutes', label: 'Notice needed to cancel', kind: 'span', when: 'allowMemberCancel', help: 'A class with its own cancel time keeps it.' },
       { head: 'Who can book' },
-      { key: 'requireCardOnFile', label: 'A saved card or bank account is needed to book', kind: 'switch', help: 'Applies only while card charging is on.' },
+      { key: 'requireCardOnFile', label: 'A saved card or bank account is needed to book', kind: 'switch', help: 'Starts to apply when the CRM bills tuition at this school. Until then nobody needs one.' },
       { key: 'blockWhenOverdue', label: 'Stop bookings when a payment is overdue', kind: 'switch', help: 'Staff can still book them with a reason.' },
       { head: 'Privacy' },
       { key: 'familiesSeeWhoBooked', label: 'Families can see who else is booked', kind: 'switch', help: 'For classes and events. When off, they see their own family and how many spots are left.' },

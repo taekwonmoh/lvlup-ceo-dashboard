@@ -55,7 +55,7 @@ test('an API outage makes one roster request and says it is offline', async () =
   const desk = bootDesk('#members', () => { throw new Error('offline'); });
   await desk.settle();
   assert.equal(desk.count(MEMBERS), 1);
-  assert.match(desk.html(), /The live CRM API is offline\. The roster could not be loaded\./);
+  assert.match(desk.html(), /The CRM did not answer\. The roster could not be loaded\./);
   assert.match(desk.html(), /data-act="retry-members"/);
 });
 

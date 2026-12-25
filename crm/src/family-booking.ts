@@ -87,7 +87,6 @@ import {
 export type FamilyBookingEnv = BookingEnv & {
   EVENT_PUBLIC_BOOKING_ENABLED?: string;
   EVENT_REGISTRATION_ENABLED?: string;
-  BILLING_CHARGES_ENABLED?: string;
 };
 
 /** The live-event flag, read the same way as every other gate: on only for '1'. */
@@ -290,7 +289,7 @@ async function previewClassSeats(
   let waitlistCount = Number(waitRow.rows[0]?.n || 0);
   const capacity = sessionSeatCapacity(Number(session.capacity));
   const waitlistCapacity = Number(session.waitlist_capacity);
-  const rules = classBookingRules(await loadSchoolBookingSettings(db, school), env);
+  const rules = await classBookingRules(db, env, school);
 
   const outcomes: ClassMemberOutcome[] = [];
   for (const member of members) {

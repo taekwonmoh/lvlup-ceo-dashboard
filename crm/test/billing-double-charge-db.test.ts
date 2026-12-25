@@ -285,6 +285,15 @@ test('Resume on a hold that came from GymDesk bills from the next regular date, 
   assert.deepEqual([w.charges.length, (await w.rows('select bill_date::text as on from recurring_billing_items')).map(row => row.on)], [1, [next]]);
 });
 
+test('Resume ends the hold on a plan the student shares with an active sibling', async () => {
+  const kid = await w.kid({ status: 'hold', memberStatus: 'hold', dueOn: plus(10) });
+  const sibling = await w.kid({ family: kid.family, dueOn: plus(10) });
+  await w.pool.query('insert into membership_members (membership_id, member_id) values ($1, $2)', [kid.membership, sibling.member]);
+  const out = await w.call(w.login(), 'POST', '/v1/members/pipeline/resume', { memberId: kid.member });
+  assert.deepEqual([out.status, out.body.membershipActive], [200, true], JSON.stringify(out.body));
+  assert.equal((await w.one('select status::text as status from memberships where id = $1', [kid.membership])).status, 'active');
+});
+
 test('a plan or school change does not raise a lower price unless somebody enters it', async () => {
   const kid = await w.kid({ cents: 12000, planCents: 15000, dueOn: plus(10) });
   const plan = await w.plan('eastmad', 'Standard', 15000);

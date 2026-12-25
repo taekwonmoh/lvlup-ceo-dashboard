@@ -130,6 +130,8 @@ export function radarTemplate(input: {
   studentName: string;
   risk: RadarRisk;
   daysSince: number;
+  /** False when no visit is on file, so the message must not count days. */
+  hasVisit?: boolean;
 }): { subject: string; text: string; textBody: string } {
   const school = schoolLabel(input.locationId);
   const name = String(input.studentName || 'there').trim() || 'there';
@@ -164,18 +166,19 @@ export function radarTemplate(input: {
     ].join('\n');
     textBody = `${school}: ${first}'s hold is wrapping up. Reply with a class that works and we will look for them.`;
   } else {
+    const away = input.hasVisit === false ? 'lately' : `in ${input.daysSince} days`;
     subject = `Checking in on ${first} from ${school}`;
     text = [
       `Hi ${first} family,`,
       '',
-      `We have not seen ${first} at ${school} in ${input.daysSince} days and wanted to check in.`,
+      `We have not seen ${first} at ${school} ${away} and wanted to check in.`,
       'If they are out sick, traveling, or need a different class time, reply and we will help.',
       '',
       'We miss them on the mat.',
       '',
       school,
     ].join('\n');
-    textBody = `${school}: we have not seen ${first} in ${input.daysSince} days and wanted to check in. Reply if they need a different class time.`;
+    textBody = `${school}: we have not seen ${first} ${away} and wanted to check in. Reply if they need a different class time.`;
   }
   const blob = `${subject}\n${text}\n${textBody}`;
   if (containsPhoneText(blob) || CALL_SCHEME.test(blob) || TEXT_SCHEME.test(blob)) {
@@ -451,6 +454,7 @@ function presentRow(row: MemberScan, hit: RadarHit) {
     studentName: row.name,
     risk: hit.risk,
     daysSince: hit.daysSince,
+    hasVisit: hit.lastCheckinOn != null,
   });
   return {
     memberId: row.id,
@@ -707,6 +711,7 @@ export async function handleRetentionRadar(input: {
     studentName: String(member.name || 'Student'),
     risk: hit.risk,
     daysSince: hit.daysSince,
+    hasVisit: hit.lastCheckinOn != null,
   });
 
   if (input.method === 'GET' && action === 'template') {

@@ -154,6 +154,20 @@ function cleanPhotoPath(value: unknown): string | null {
   return s;
 }
 
+/** Brothers and sisters often share a parent's email. Another family's email would open that family's account. */
+async function assertEmailFree(tx: Sql, email: string, familyId: string): Promise<void> {
+  const taken = await tx.query(
+    `select 1 from members where lower(email) = $1 and family_id <> $2
+     union all
+     select 1 from guardians g
+      where (lower(g.email) = $1 or lower(g.secondary_email) = $1)
+        and not exists (select 1 from guardian_families gf where gf.guardian_id = g.id and gf.family_id = $2)
+     limit 1`,
+    [email, familyId],
+  );
+  if (taken.rowCount) throw new CrmError(409, 'email_in_use', 'Another family already uses that email.');
+}
+
 /**
  * Apply a real single-member profile edit. Returns null when `memberId` is not a
  * real uuid (a sample id) so the caller falls back to the preview engine path.
@@ -184,6 +198,14 @@ export async function applyRealProfileEdit(input: {
       if (!(input.actor.familyIds || []).includes(String(row.family_id))) throw new CrmError(403, 'forbidden', 'That member is outside your family.');
     } else if (!canSeeLocation(input.actor, String(row.location_id))) {
       throw new CrmError(403, 'forbidden', 'That member is outside your schools.');
+    }
+
+    // A student's email signs in to the family's account too (parent-identity.ts), so staff
+    // who are not leads cannot change it, the same rule guardian-edit.ts has for parents.
+    const emailOf = (value: unknown) => String(value ?? '').trim().toLowerCase();
+    const newEmail = 'email' in patch && emailOf(patch.email) !== emailOf(row.email) ? emailOf(patch.email) : null;
+    if (newEmail !== null && role === 'instructor') {
+      throw new CrmError(403, 'forbidden', 'Only an owner or a school lead can change a student’s email, because it opens the family’s account.');
     }
 
     // Validate + apply through the shared engine using a one-member book.
@@ -283,6 +305,7 @@ export async function applyRealProfileEdit(input: {
     const auditRows = (result.audit || []).filter(a => a.field && (a.field as string) in COLUMN);
     await withTx(input.pool, async (tx: Sql) => {
       if (sets.length) {
+        if (newEmail) await assertEmailFree(tx, newEmail, String(row.family_id));
         const assignments = sets.map((s, i) => `${s.col} = $${i + 2}`).join(', ');
         await tx.query(`update members set ${assignments} where id = $1`, [memberId, ...sets.map(s => s.val)]);
         for (const a of auditRows) {

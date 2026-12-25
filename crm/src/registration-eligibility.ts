@@ -14,6 +14,9 @@
  */
 import type { Actor } from './auth.ts';
 import { merchantAccountKey } from './billing.ts';
+import { schoolsCharging } from './billing-next-run.ts';
+import { loadSchoolBookingSettings } from './booking-settings.ts';
+import type { ChargeEnv } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { cardIsExpired } from './payment-link.ts';
@@ -34,27 +37,33 @@ export type RegistrationEligibility = {
   manualPayment: boolean;
 };
 
-export type RegistrationBillingEnv = {
-  BILLING_CHARGES_ENABLED?: string;
-};
+/** What says whether the morning run charges cards. */
+export type RegistrationBillingEnv = ChargeEnv;
 
 /**
- * Class booking asks for a saved card only after billing charges go live.
- * `'0'` and an unset flag both skip the card-on-file rule. Past due still blocks.
+ * A school's card-on-file and past-due rules for a class booking. Events keep their own.
+ *
+ * A saved card is needed only at a school that asks for one, and only once this CRM takes
+ * that school's tuition itself: daily billing on, out of its dry run, and past the school's
+ * start date. Until then GymDesk still charges those families, so most have no card here and
+ * must not be turned away.
  */
-export function classBookingRequiresPaymentMethod(env?: RegistrationBillingEnv | null): boolean {
-  return env?.BILLING_CHARGES_ENABLED === '1';
-}
-
-/** A school's card-on-file and past-due rules for a class booking. Events keep their own. */
-export function classBookingRules(
-  settings: { requireCardOnFile: boolean; disableOverdueBookings: boolean },
-  env?: RegistrationBillingEnv | null,
-): { requirePaymentMethod: boolean; blockPastDue: boolean } {
+export async function classBookingRules(
+  db: Sql,
+  env: RegistrationBillingEnv | null | undefined,
+  locationId: string,
+  known?: { requireCardOnFile: boolean; disableOverdueBookings: boolean },
+): Promise<{ requirePaymentMethod: boolean; blockPastDue: boolean }> {
+  const settings = known || await loadSchoolBookingSettings(db, locationId);
   return {
-    requirePaymentMethod: classBookingRequiresPaymentMethod(env) && settings.requireCardOnFile,
+    requirePaymentMethod: settings.requireCardOnFile && (await schoolsCharging(db, env || {}, new Date()))(locationId),
     blockPastDue: settings.disableOverdueBookings,
   };
+}
+
+/** The card half of classBookingRules, for an event that costs money. */
+export async function cardRequiredToBook(db: Sql, env: RegistrationBillingEnv | null | undefined, locationId: string): Promise<boolean> {
+  return (await classBookingRules(db, env, locationId)).requirePaymentMethod;
 }
 
 export type Obligation = {

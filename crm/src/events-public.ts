@@ -30,9 +30,9 @@ import { priceLabel, publicEventUrl, chicagoToday, eventBookingEnabled } from '.
 import { loadDiscounts, applyDiscounts, type Cart, type DiscountContext } from './discounts.ts';
 import { readCustomFields, type CustomField } from './event-custom-fields.ts';
 import { findCardPayload } from './card-guard.ts';
-import { enforceRegistration } from './registration-eligibility.ts';
+import { cardRequiredToBook, enforceRegistration, type RegistrationBillingEnv } from './registration-eligibility.ts';
 
-export type PublicBookingEnv = { EVENT_PUBLIC_BOOKING_ENABLED?: string };
+export type PublicBookingEnv = RegistrationBillingEnv & { EVENT_PUBLIC_BOOKING_ENABLED?: string };
 
 export type PublicTier = {
   id: string;
@@ -493,6 +493,7 @@ export async function handleEventsPublic(input: {
         targetKind: 'event',
         targetId: event.id,
         asOf: on,
+        requirePaymentMethod: preview.quote.totalCents > 0 && await cardRequiredToBook(pool, env, school),
       });
     }
     if (!eventBookingEnabled(env)) {

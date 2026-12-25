@@ -1,0 +1,107 @@
+/**
+ * Books people into one class: every seat is saved, or none is. The class row is locked
+ * first, so two desks cannot both take the last seat. A class credit is used in the same
+ * transaction as the seat, so a refused booking never costs one. Nothing is charged.
+ */
+import { canSeeLocation, type Actor } from './auth.ts';
+import { seatDecision } from './booking-capacity.ts';
+import { assertBookingWindow, loadSchoolBookingSettings, sessionWindowFromRow } from './booking-settings.ts';
+import { chicagoToday } from './dates.ts';
+import { sessionSeatCapacity } from './eligibility.ts';
+import { CrmError } from './errors.ts';
+import { holdBlocksVisit, membershipFrozenOn, staffOverrideRequested } from './hold-gate.ts';
+import { assertFamilyHomeSchoolClass } from './home-school.ts';
+import { assertUuid, rethrowDb, withTx, type SqlPool } from './query.ts';
+import { classBookingRules, enforceRegistration, type RegistrationBillingEnv } from './registration-eligibility.ts';
+import { consumeSessionCredit, familyHasLocationAccess } from './schedule-booking.ts';
+import { platformRoleOf } from './scope.ts';
+import { waiverGate, type WaiverEnforcementEnv } from './waiver-enforcement.ts';
+
+export async function bookMembersIntoClass(
+  pool: SqlPool,
+  actor: Actor,
+  sessionId: string,
+  body: Record<string, any>,
+  env: WaiverEnforcementEnv & RegistrationBillingEnv,
+  now: Date,
+) {
+  assertUuid(sessionId);
+  const asked: unknown[] = Array.isArray(body.memberIds) && body.memberIds.length ? body.memberIds : body.memberId ? [body.memberId] : [];
+  const memberIds = [...new Set(asked.map(id => assertUuid(String(id))))];
+  if (!memberIds.length) throw new CrmError(400, 'bad_booking', 'Choose who to book.');
+  const family = platformRoleOf(actor) === 'family';
+  try {
+    return await withTx(pool, async client => {
+      const found = await client.query(`select * from class_sessions where id = $1 for update`, [sessionId]);
+      const session = found.rows[0];
+      if (!session) throw new CrmError(404, 'not_found', 'Not found.');
+      const school = String(session.location_id);
+      if (!family && !canSeeLocation(actor, school)) throw new CrmError(404, 'not_found', 'Not found.');
+      if (session.status !== 'scheduled') throw new CrmError(409, 'session_closed', 'That class is not open for booking.');
+      const settings = await loadSchoolBookingSettings(client, school);
+      assertBookingWindow(settings, sessionWindowFromRow(session), now, actor);
+      // Every person is checked before any seat is written, so a household with children at
+      // two schools is refused as a whole.
+      for (const memberId of memberIds) {
+        const member = (await client.query(`select family_id, location_id from members where id = $1`, [memberId])).rows[0];
+        if (!member) throw new CrmError(404, 'not_found', 'Not found.');
+        if (family && !actor.familyIds.includes(member.family_id)) throw new CrmError(404, 'not_found', 'Not found.');
+        if (actor.role === 'member' && actor.memberId !== memberId) throw new CrmError(404, 'not_found', 'Not found.');
+        assertFamilyHomeSchoolClass(actor, member.location_id, school);
+        if (!family && !await familyHasLocationAccess(client, memberId, school)) {
+          throw new CrmError(403, 'no_location_access', 'That membership is not valid at this school.');
+        }
+      }
+      const rules = await classBookingRules(client, env, school, settings);
+      const on = chicagoToday(new Date(session.starts_at));
+      const results: Array<{ id: string; status: string }> = [];
+      for (const memberId of memberIds) {
+        const held = await client.query(
+          `select status from bookings where session_id = $1 and member_id = $2 and status in ('booked', 'waitlist') limit 1`,
+          [sessionId, memberId],
+        );
+        if (held.rowCount) {
+          throw new CrmError(409, 'already_booked', held.rows[0].status === 'waitlist' ? 'Already on the waitlist for this class.' : 'Already booked in this class.');
+        }
+        if (holdBlocksVisit(await membershipFrozenOn(client, memberId, on), !family && staffOverrideRequested(body))) {
+          throw new CrmError(409, 'membership_frozen', 'That membership is on hold and cannot book a class.');
+        }
+        const waiver = await waiverGate(client as SqlPool, env, memberId);
+        if (waiver.enforced && !waiver.allow) {
+          throw new CrmError(409, 'waiver_required', waiver.reason || 'A required waiver is not signed for this member.');
+        }
+        await enforceRegistration(client, {
+          actor,
+          memberId,
+          locationId: school,
+          targetKind: 'class',
+          targetId: sessionId,
+          overrideReason: body.overrideReason ?? body.override_reason,
+          asOf: chicagoToday(now),
+          ...rules,
+        });
+        const seats = (await client.query(
+          `select count(*) filter (where status = 'booked')::int as booked, count(*) filter (where status = 'waitlist')::int as waiting
+             from bookings where session_id = $1`,
+          [sessionId],
+        )).rows[0];
+        const status = seatDecision({
+          bookedCount: Number(seats.booked),
+          capacity: sessionSeatCapacity(Number(session.capacity)),
+          waitlistCount: Number(seats.waiting),
+          waitlistCapacity: Number(session.waitlist_capacity),
+        });
+        if (status === 'full') throw new CrmError(409, 'full', 'That class is full.');
+        const saved = await client.query(
+          `insert into bookings (session_id, kind, member_id, status) values ($1, 'member', $2, $3) returning id, status`,
+          [sessionId, memberId, status],
+        );
+        if (status === 'booked') await consumeSessionCredit(client, memberId, on);
+        results.push({ id: String(saved.rows[0].id), status: String(saved.rows[0].status) });
+      }
+      return { status: 201, body: { bookings: results } };
+    });
+  } catch (err) {
+    rethrowDb(err);
+  }
+}

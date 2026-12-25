@@ -299,10 +299,16 @@ test('the Today tile counts what the server counted, and a dash when it did not 
   const today = (failedPayments: number | null) => ({ '/v1/desk/today': { source: 'crm', live: true, failedPayments } });
   const page = desk('#today', today(4));
   await page.settle();
-  assert.match(page.html(), /href="#failed-payments"><span>Billing Alerts<\/span><strong>4</);
+  assert.match(page.html(), /href="#failed-payments"><span>Failed payments<\/span><strong>4</);
+  assert.match(page.text(), /4 families have a card that did not go through/);
   const none = desk('#today', today(null));
   await none.settle();
-  assert.match(none.html(), /<span>Billing Alerts<\/span><strong>–</);
+  assert.match(none.html(), /<span>Failed payments<\/span><strong>—</);
+  assert.match(none.text(), /Failed payments could not be counted/);
+  assert.doesNotMatch(none.text(), /Nothing is waiting/);
+  const hidden = desk('#today', { '/v1/desk/today': { source: 'crm', live: true } });
+  await hidden.settle();
+  assert.doesNotMatch(hidden.text(), /Failed payments could|Failed payments —/, 'a login without billing access is not shown the count');
 });
 
 const MEMBER = '00000000-0000-4000-8000-000000000001';

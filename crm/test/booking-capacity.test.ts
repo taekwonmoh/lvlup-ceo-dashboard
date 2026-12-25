@@ -164,6 +164,7 @@ function makeMock(): Mock {
       return { rows: [{ id: row.id, status: row.status }], rowCount: 1 };
     }
     if (q.includes('hold-window')) return { rows: [{ n: 0, checkin_override: false }], rowCount: 1 };
+    if (q.includes('from recurring_billing_config')) return { rows: [{ enabled: false, dry_run: true }], rowCount: 1 };
     if (q.includes('from gymdesk_settings')) return empty;
     throw new Error('unexpected SQL: ' + sql);
   };

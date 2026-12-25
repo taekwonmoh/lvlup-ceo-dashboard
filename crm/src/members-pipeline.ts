@@ -351,16 +351,18 @@ export async function listPipeline(
       `select m.id, m.family_id, m.location_id, m.first_name, m.last_name, m.status,
               m.program_label, m.rank_label, m.hold_reason, m.hold_resume_on,
               m.cancel_reason, m.canceled_on, m.status_changed_at,
-              p.name as plan_name
+              (select p.name from membership_members mm
+                 join memberships ms on ms.id = mm.membership_id
+                 join plans p on p.id = ms.plan_id
+                where mm.member_id = m.id
+                order by case when ms.status in ('active', 'past_due') then 0 else 1 end, ms.started_on desc nulls last
+                limit 1) as plan_name
        from members m
-       left join membership_members mm on mm.member_id = m.id
-       left join memberships ms on ms.id = mm.membership_id
-       left join plans p on p.id = ms.plan_id
        where ($1::text[] is null or m.location_id = any ($1::text[]))
          and m.status = $2
          and ($3::text is null or m.first_name ilike $3 or m.last_name ilike $3)${eventClause}
        order by m.last_name, m.first_name
-       limit 500`,
+       limit 5000`,
       params,
     );
     rows = (r.rows as MemberRow[]).map(memberRowView);
@@ -653,12 +655,13 @@ export async function resumeHold(
   const current = String(row.status);
 
   if (current === 'active') {
-    return { status: 200, body: { memberId: String(row.id), status: 'active', idempotent: true, charged: false } };
+    const membershipActive = await hasActiveMembership(pool, String(row.id));
+    return { status: 200, body: { memberId: String(row.id), status: 'active', membershipActive, idempotent: true, charged: false } };
   }
   if (current !== 'hold') {
     throw new CrmError(409, 'bad_transition', `A ${current} member is not on hold.`);
   }
-  await withTx(pool, async client => {
+  const membershipActive = await withTx(pool, async client => {
     await client.query(
       `update members
        set status = 'active', hold_reason = null, hold_resume_on = null, status_changed_at = now()
@@ -672,8 +675,20 @@ export async function resumeHold(
       wasOnHold: true,
       today: chicagoToday(),
     });
+    return hasActiveMembership(client, String(row.id));
   });
-  return { status: 200, body: { memberId: String(row.id), status: 'active', idempotent: false, charged: false } };
+  return { status: 200, body: { memberId: String(row.id), status: 'active', membershipActive, idempotent: false, charged: false } };
+}
+
+/** So the desk says "Off hold" only when the student can really train again. */
+async function hasActiveMembership(db: Sql, memberId: string): Promise<boolean> {
+  const found = await db.query(
+    `/* hold-billing */
+     select 1 from membership_members mm join memberships ms on ms.id = mm.membership_id
+      where mm.member_id = $1 and ms.status in ('active', 'trial', 'past_due') limit 1`,
+    [memberId],
+  );
+  return Boolean(found.rowCount);
 }
 
 /** POST /v1/members/pipeline/cancel — cancel a member. Status + reason + date only. */
