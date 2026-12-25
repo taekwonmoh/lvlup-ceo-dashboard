@@ -103,6 +103,38 @@ test('count, assign, damaged, and a minus correction', async () => {
   assert.deepEqual(await count(fresh), { total: 6, schools: { waunakee: 6 } });
 });
 
+test('a total below what the schools have is raised before stock moves', async () => {
+  // Earlier code could leave the company total under the sum of its schools.
+  const low = () => item(5, { verona: 10 });
+  const verona = staff('verona');
+  const counted = await low();
+  await adjust({ itemId: counted, locationId: 'verona', reason: 'count', counted: 0 }, verona);
+  assert.deepEqual(await count(counted), { total: 0, schools: { verona: 0 } });
+  const recount = await low();
+  await adjust({ itemId: recount, locationId: 'verona', reason: 'count', counted: 9 }, verona);
+  assert.deepEqual(await count(recount), { total: 9, schools: { verona: 9 } });
+  const same = await low();
+  await adjust({ itemId: same, locationId: 'verona', reason: 'count', counted: 10 }, verona);
+  assert.deepEqual(await count(same), { total: 10, schools: { verona: 10 } }, 'a count that agrees with the shelf fixes the total too');
+  const damaged = await low();
+  await adjust({ itemId: damaged, locationId: 'verona', reason: 'damaged', qty: 8 }, verona);
+  assert.deepEqual(await count(damaged), { total: 2, schools: { verona: 2 } });
+  const sold = await low();
+  const sale = { saleKey: 'pos-healed-0001', locationId: 'verona', method: 'cash', buyerName: 'Guest', lines: [{ itemId: sold, name: 'Tee', variant: '', qty: 8 }] };
+  const done = await call('POST', '/v1/pro-shop/sales/stock', verona, { action: 'finish', ...sale });
+  assert.deepEqual([done.body.done, done.body.queued.length], [true, 0]);
+  assert.deepEqual(await count(sold), { total: 2, schools: { verona: 2 } });
+});
+
+test('added pieces land at the school staff chose, and taken ones come from the unplaced pieces', async () => {
+  const id = await item(10);
+  await adjust({ itemId: id, locationId: 'waunakee', reason: 'adjust', delta: 5 });
+  assert.deepEqual(await count(id), { total: 15, schools: { waunakee: 5 } });
+  await adjust({ itemId: id, locationId: 'verona', reason: 'adjust', delta: -4 }, staff('verona'));
+  assert.deepEqual(await count(id), { total: 11, schools: { waunakee: 5 } });
+  await assert.rejects(adjust({ itemId: id, locationId: 'verona', reason: 'adjust', delta: -7 }, staff('verona')), code('stock_short'));
+});
+
 test('staff change stock at their own schools only', async () => {
   const id = await item(6, { waunakee: 3, verona: 3 });
   await assert.rejects(adjust({ itemId: id, locationId: 'verona', reason: 'damaged', qty: 1 }), code('forbidden'));
@@ -216,6 +248,31 @@ test('a paid sale that never finished is listed until staff settle it', async ()
   assert.equal((await count(id)).total, 4);
 });
 
+test('a card that may have been charged is listed with what to look for', async () => {
+  const id = await item(5, { waunakee: 5 });
+  const keys = ['pending', 'unsure', 'refused', 'noclaim', 'paid', 'freeone'].map(name => 'pos-claim-' + name);
+  for (const saleKey of keys) {
+    await call('POST', '/v1/pro-shop/sales/stock', desk, {
+      action: 'start', saleKey, method: saleKey.endsWith('freeone') ? 'none' : 'card', locationId: 'waunakee', buyerName: 'Claim Sample', lines: [{ itemId: id, name: 'Tee', variant: '', qty: 1 }],
+    });
+  }
+  const claim = (name: string, status: string, reason: string | null) => pool.query(
+    `insert into billing_gateway_claims (idempotency_key, kind, location_id, amount_cents, invoice_number, status, staff_reason)
+     values ($1, 'charge', 'waunakee', 2110, $2, $3, $4)`, ['pos-claim-' + name, 'pos' + name, status, reason]);
+  await claim('pending', 'pending', null);
+  await claim('unsure', 'declined', 'unconfirmed');
+  await claim('refused', 'declined', 'retry_exhausted');
+  await claim('paid', 'approved', null);
+  await pool.query(`update pro_shop_sale_stock set created_at = now() - interval '1 hour' where buyer_name = 'Claim Sample'`);
+  const list = async () => (await call('GET', '/v1/pro-shop/sales/unfinished', desk)).body.sales.filter((row: any) => row.buyerName === 'Claim Sample')
+    .map((row: any) => [row.saleKey, row.checkInvoice]).sort();
+  assert.deepEqual(await list(), [['pos-claim-freeone', null], ['pos-claim-paid', null], ['pos-claim-pending', 'pospending'], ['pos-claim-unsure', 'posunsure']]);
+  await call('POST', '/v1/pro-shop/sales/stock', desk, { action: 'finish', saleKey: 'pos-claim-unsure' });
+  await call('POST', '/v1/pro-shop/sales/stock', desk, { action: 'drop', saleKey: 'pos-claim-pending' });
+  assert.deepEqual(await list(), [['pos-claim-freeone', null], ['pos-claim-paid', null]]);
+  assert.equal((await count(id)).total, 4);
+});
+
 test('an item edit saves with charging on, keeps stock and sizes, and returns real counts', async () => {
   const id = await item(7, { waunakee: 7 }, { variants: [{ label: 'YM', size: 'YM' }, { label: 'YL', size: 'YL' }] });
   const res = await call('POST', '/v1/shop/inventory', desk, { id, name: 'Renamed Tee', brand: 'lvlup', priceCents: 2500, stockQty: 99 });
@@ -242,16 +299,30 @@ test('a product saves all its sizes at once, or none of them', async () => {
   assert.equal(made[1].variants[0].colorName, 'Red');
   const ids = made.map((row: any) => row.id);
   await adjust({ itemId: ids[0], locationId: 'waunakee', reason: 'received', qty: 4 });
-  const edited = (await call('POST', '/v1/shop/inventory/group', desk, { ids, shared: { name: 'LVLUP Rash Guard', category: 'Uniforms' }, sizes: [{ label: 'AM', size: 'AM' }] })).body.items;
+  const edited = (await call('POST', '/v1/shop/inventory/group', desk, { ids, shared: { name: 'LVLUP Rash Guard', category: 'Uniforms' }, sizes: [{ label: 'AM', size: 'AM', priceCents: 3200 }] })).body.items;
   assert.equal(edited.length, 4);
   assert.ok(edited.every((row: any) => row.name === 'LVLUP Rash Guard' && row.category === 'Uniforms'));
   assert.equal(edited.find((row: any) => row.id === ids[0]).stockQty, 4);
   assert.equal(edited.find((row: any) => row.id === ids[2]).priceCents, 3500, 'a price set on one size stays');
+  const am = edited.find((row: any) => row.variants[0].label === 'AM');
+  assert.deepEqual([am.priceCents, am.stockQty], [3200, 0]);
+  await assert.rejects(call('POST', '/v1/shop/inventory/group', desk, { ids, shared: {}, sizes: [{ label: 'A3XL' }] }), code('price_needed'));
   const before = (await pool.query(`select count(*)::int as n from pro_shop_items`)).rows[0].n;
-  await assert.rejects(call('POST', '/v1/shop/inventory/group', desk, { ids, shared: { name: 'Half Saved' }, sizes: [{ label: 'AL' }, { label: 'x'.repeat(41) }] }), code('bad_variants'));
+  await assert.rejects(call('POST', '/v1/shop/inventory/group', desk, { ids, shared: { name: 'Half Saved' }, sizes: [{ label: 'AL', priceCents: 3000 }, { label: 'x'.repeat(41), priceCents: 3000 }] }), code('bad_variants'));
   assert.equal((await pool.query(`select count(*)::int as n from pro_shop_items`)).rows[0].n, before);
   assert.equal((await pool.query(`select count(*)::int as n from pro_shop_items where name = 'Half Saved'`)).rows[0].n, 0);
   await assert.rejects(call('POST', '/v1/shop/inventory/group', parent, { ids, shared: { name: 'X' } }), code('forbidden'));
+});
+
+test('a new size starts at none, so a sale before the first count goes on Orders. Gift cards are not counted', async () => {
+  const shared = { name: 'Focus Mitt', brand: 'lvlup', category: 'Gear', priceCents: 3000 };
+  const mitt = (await call('POST', '/v1/shop/inventory/group', desk, { shared, sizes: [{ label: 'S' }] })).body.items[0];
+  const sold = await call('POST', '/v1/pro-shop/sales/stock', desk, {
+    action: 'finish', saleKey: 'pos-newsize-0001', locationId: 'waunakee', method: 'cash', buyerName: 'Guest', lines: [{ itemId: mitt.id, name: 'Focus Mitt', variant: 'S', qty: 3 }],
+  });
+  assert.deepEqual(sold.body.queued.map((line: any) => line.qty), [3]);
+  const card = (await call('POST', '/v1/shop/inventory/group', desk, { shared: { ...shared, name: 'Gift Card', category: 'Gift Cards' }, sizes: [{ label: '$25' }] })).body.items[0];
+  assert.equal(card.stockQty, null);
 });
 
 test('sale dates come back as calendar days', async () => {

@@ -5,7 +5,7 @@
  */
 import { CrmError } from './errors.ts';
 import type { Sql } from './query.ts';
-import type { AppliedStockMove, StockBook, StockLedgerLine } from './pos-stock.ts';
+import { sumLocationQty, type AppliedStockMove, type StockBook, type StockLedgerLine } from './pos-stock.ts';
 
 /** The table or column a query needed is not in the database yet. */
 export function missingSchema(err: unknown, token: string): boolean {
@@ -14,7 +14,11 @@ export function missingSchema(err: unknown, token: string): boolean {
   return (pg.message || '').includes(token);
 }
 
-/** Lock the items and read what is on hand. Unknown ids are left out of the map. */
+/**
+ * Lock the items and read what is on hand. Unknown ids are left out of the map.
+ * Earlier code could leave a total below the sum of the schools. The schools are what
+ * staff count, so the total is raised to match before anything is taken off it.
+ */
 export async function lockStock(client: Sql, itemIds: string[]): Promise<Map<string, StockBook>> {
   const books = new Map<string, StockBook>();
   const ids = [...new Set(itemIds)];
@@ -39,6 +43,12 @@ export async function lockStock(client: Sql, itemIds: string[]): Promise<Map<str
       throw new CrmError(503, 'migration_required', 'Stock at each school is not set up yet. Nothing was changed.');
     }
     throw err;
+  }
+  for (const [id, book] of books) {
+    const placed = sumLocationQty(book.locations);
+    if (book.stockQty == null || book.stockQty >= placed) continue;
+    book.stockQty = placed;
+    await client.query(`update pro_shop_items set stock_qty = $2 where id = $1`, [id, placed]);
   }
   return books;
 }

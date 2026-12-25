@@ -3291,6 +3291,7 @@ body[data-app="staff"] .bday-list .card.bday-row { margin: 0; }
 .pos-inv-actions .textbtn { min-height: 34px; }
 .pos-more { display: block; margin: 12px auto; }
 .pos-open-sale { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 0; border-top: 1px solid var(--line); }
+.pos-open-sale > div:first-child { flex: 1 1 320px; min-width: 0; }
 .pos-qty { display: flex; flex-direction: column; gap: 2px; font-weight: 700; }
 .pos-inv-actions { display: flex; flex-direction: column; gap: 4px; }
 .pos-desk { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }

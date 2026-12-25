@@ -130,12 +130,13 @@ export function applyStockMove(book: StockBook, spec: StockMoveSpec): AppliedSto
       throw new CrmError(400, 'bad_qty', 'Enter a stock change other than zero.');
     }
     if (stockQty == null) stockQty = sumLocationQty(locations);
-    if (locations.length === 0) {
-      const nextQty = stockQty + delta;
-      if (nextQty < 0) throw new CrmError(409, 'stock_short', 'That would take stock below zero.');
+    // With no count at this school, pieces come off the ones not at a school yet.
+    // Added pieces always land at the school staff chose.
+    if (delta < 0 && !locations.some(row => row.locationId === locationId)) {
+      if (stockQty - sumLocationQty(locations) + delta < 0) throw new CrmError(409, 'stock_short', 'That would take stock below zero.');
       return {
-        stockQty: nextQty,
-        locations: [],
+        stockQty: stockQty + delta,
+        locations,
         skipped: false,
         ledger: [{ locationId, toLocationId: null, delta, reason }],
       };

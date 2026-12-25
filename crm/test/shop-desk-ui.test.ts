@@ -11,6 +11,7 @@ import vm from 'node:vm';
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 const uid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const MEMBER = uid(901);
+const OTHER = uid(902);
 
 type Row = Record<string, any>;
 function row(n: number, name: string, label: string, over: Row = {}): Row {
@@ -20,7 +21,7 @@ function row(n: number, name: string, label: string, over: Row = {}): Row {
   };
 }
 
-function boot(items: Row[], over: { answer?: (path: string, body: any) => any; schools?: string[]; school?: string; promos?: Row[]; lines?: Row[] } = {}) {
+function boot(items: Row[], over: { answer?: (path: string, body: any) => any; schools?: string[]; school?: string | (() => string); promos?: Row[]; lines?: Row[] } = {}) {
   const fields: Record<string, { value: string }> = {};
   const context: Record<string, any> = {
     CRM_LIVE_DESK: true, console, crypto: globalThis.crypto, Intl, Date, Promise,
@@ -36,8 +37,8 @@ function boot(items: Row[], over: { answer?: (path: string, body: any) => any; s
     esc: (value: unknown) => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'),
     money: (cents: number) => '$' + (cents / 100).toFixed(2),
     school: (id: string) => ({ name: id }),
-    people: () => [{ id: MEMBER, first: 'Riley', last: 'Sample' }],
-    schoolId: () => over.school || 'waunakee', live: true, token: () => 'token', render() {},
+    people: () => [{ id: MEMBER, first: 'Riley', last: 'Sample' }, { id: OTHER, first: 'Avery', last: 'Sample' }],
+    schoolId: () => (typeof over.school === 'function' ? over.school() : over.school) || 'waunakee', live: true, token: () => 'token', render() {},
     toast: (_tone: string, text: string) => { toasts.push(text); },
     api(path: string, opts?: { method?: string; body?: any }) {
       const body = opts?.body;
@@ -62,7 +63,7 @@ function boot(items: Row[], over: { answer?: (path: string, body: any) => any; s
   const settle = async (): Promise<string> => { for (let i = 0; i < 60; i += 1) await Promise.resolve(); return desk.page(ctx); };
   const fill = (values: Record<string, string>) => { for (const [id, value] of Object.entries(values)) fields[id] = { value }; };
   const open = async (tab: string) => { await settle(); tap('pos-tab', { 'data-tab': tab }); await settle(); return settle(); };
-  return { groups: context.CrmShopGroups, calls, toasts, server, tap, change, type, settle, fill, fields, open };
+  return { desk, groups: context.CrmShopGroups, calls, toasts, server, tap, change, type, settle, fill, fields, open };
 }
 const count = (html: string, find: RegExp) => (html.match(find) || []).length;
 
@@ -155,6 +156,86 @@ test('a sale is noted before the money and finished after it, and short pieces a
   assert.match(html, /0 at this school/);
 });
 
+/** A stand-in answer that waits until the test lets it go. */
+function gate(value: any) {
+  let open = (_value?: any) => {};
+  const wait = new Promise(resolve => { open = () => resolve(value); });
+  return { wait, open };
+}
+const methodsFor = (path: string) => (path.startsWith('/v1/payment-methods') ? {
+  ok: true, status: 200, body: { methods: [{ id: path.includes(OTHER) ? 'card-other' : 'card-riley', label: path.includes(OTHER) ? 'Visa ending 2222' : 'Visa ending 1111', methodType: 'card', expMonth: 8, expYear: 2099, isDefault: true }] },
+} : null);
+
+test('Charge on another member while a sale is starting changes nothing about that sale', async () => {
+  for (const method of ['cash', 'card']) {
+    const start = gate({ ok: true, status: 200, body: { saved: true } });
+    const desk = boot([row(1, 'Bow', '')], {
+      answer: (path, body) => methodsFor(path) || (body?.action === 'start' ? start.wait : path === '/v1/pos/charge' ? { ok: true, status: 200, body: { charged: true, invoiceNumber: 'pos1', methodLabel: 'Visa ending 1111' } } : null),
+    });
+    await desk.settle();
+    desk.tap('pos-add', { 'data-id': uid(1) });
+    if (method === 'card') desk.tap('pos-member', { 'data-id': MEMBER });
+    desk.tap('pos-pay', { 'data-id': method });
+    await desk.settle();
+    desk.tap('pos-checkout');
+    await desk.settle();
+    desk.desk.startCharge(OTHER, 'waunakee');
+    assert.match(desk.toasts.at(-1) || '', /still being saved/);
+    desk.tap('pos-new-sale');
+    desk.tap('pos-member', { 'data-id': OTHER });
+    await desk.settle();
+    start.open();
+    const html = await desk.settle();
+    const money = desk.calls.filter(call => /\/v1\/pos\//.test(call.path));
+    assert.equal(money.length, 1);
+    assert.equal(money[0].path, method === 'card' ? '/v1/pos/charge' : '/v1/pos/manual-payment');
+    if (method === 'card') assert.deepEqual([money[0].body.memberId, money[0].body.paymentMethodId], [MEMBER, 'card-riley']);
+    else assert.deepEqual([money[0].body.method, money[0].body.memberId], ['cash', undefined]);
+    assert.match(html, method === 'card' ? /Riley Sample · Waunakee · Visa ending 1111/ : /Guest · Waunakee · Cash/);
+    assert.equal(desk.calls.at(-1)?.body.buyerName, method === 'card' ? 'Riley Sample' : 'Guest');
+    desk.desk.startCharge(OTHER, 'waunakee');
+    await desk.settle();
+    assert.match(await desk.settle(), /Visa ending 2222/, 'the next charge can start once the sale is done');
+  }
+});
+
+test('Charge waits while the last payment is unclear, and a page error frees the register', async () => {
+  const lost = boot([row(1, 'Bow', '')], { answer: path => (/manual/.test(path) ? { ok: false, status: 0, offline: true, body: null } : null) });
+  await lost.settle();
+  lost.tap('pos-add', { 'data-id': uid(1) });
+  lost.tap('pos-checkout');
+  await lost.settle();
+  lost.desk.startCharge(OTHER, 'waunakee');
+  assert.match(lost.toasts.at(-1) || '', /not settled/);
+  assert.match(await lost.settle(), /Sale for Guest/);
+
+  const broken = boot([row(1, 'Bow', '')], { answer: path => (/manual/.test(path) ? Promise.reject(new Error('broken')) : null) });
+  await broken.settle();
+  broken.tap('pos-add', { 'data-id': uid(1) });
+  broken.tap('pos-checkout');
+  const html = await broken.settle();
+  assert.match(html, /may or may not be saved/);
+  assert.doesNotMatch(html, /Working…/);
+  const after = boot([row(1, 'Bow', '')], { answer: (_path, body) => (body?.action === 'finish' ? Promise.reject(new Error('broken')) : null) });
+  await after.settle();
+  after.tap('pos-add', { 'data-id': uid(1) });
+  after.tap('pos-checkout');
+  assert.match(await after.settle(), /The sale went through[\s\S]*Do not ring it up again/);
+  assert.match(await after.settle(), /Cart is empty/);
+});
+
+test('a sale that comes to nothing is saved as no charge, even with Card on file chosen', async () => {
+  const desk = boot([row(1, 'Bow', '')], { promos: [{ code: 'FREE', kind: 'percent', percent: 100, amountCents: null, active: true, brand: 'shared', startsAt: null, endsAt: null }] });
+  await desk.settle();
+  desk.tap('pos-add', { 'data-id': uid(1) });
+  desk.tap('pos-pay', { 'data-id': 'card' });
+  desk.type('pos-promo', 'free');
+  await desk.settle();
+  desk.tap('pos-checkout');
+  assert.match(await desk.settle(), /Sale completed with no charge/);
+  assert.deepEqual(desk.calls.map(call => call.body.method), ['none', 'none']);
+});
+
 test('a refused start takes no payment, and a refused payment drops the sale', async () => {
   const refused = boot([row(1, 'Bow', '')], { answer: (_path, body) => (body?.action === 'start' ? { ok: false, status: 403, body: { error: { message: 'That school is outside your access.' } } } : null) });
   await refused.settle();
@@ -197,6 +278,17 @@ test('when the stock step never answers, staff are sent to Orders to finish it, 
   assert.deepEqual({ ...desk.calls.at(-1)?.body }, { action: 'finish', saleKey });
 });
 
+test('a card that may have been charged says what to look for, not that it was charged', async () => {
+  const desk = boot([row(1, 'Bow', '')]);
+  const sale = { locationId: 'waunakee', buyerName: 'Riley Sample', method: 'card', lines: [{ name: 'Bow', variant: '', qty: 1 }], startedAt: '2026-12-24T21:05:00Z' };
+  desk.server.open = [{ ...sale, saleKey: 'pos-unsure-01', checkInvoice: 'posabc<1' }];
+  const unsure = await desk.open('fulfillment');
+  assert.match(unsure, /may or may not have been charged\. Look for posabc&lt;1 in Authorize\.net first/);
+  assert.doesNotMatch(unsure, /The card was charged/);
+  desk.server.open = [{ ...sale, saleKey: 'pos-paid-0001', checkInvoice: null }];
+  assert.match(await desk.open('fulfillment'), /The card was charged\./);
+});
+
 const line = (over: Row = {}): Row => ({
   id: uid(50), buyerName: 'Avery Sample', itemName: 'Dobok', variant: 'YM', locationId: 'waunakee', soldOn: '2026-12-24', status: 'needs_ordering', note: '', kind: 'sold_short', qty: 1,
   itemId: uid(1), actor: 'desk@example.test', statusAt: '2026-12-24T21:05:00Z', fromSale: true, ...over,
@@ -228,6 +320,30 @@ test('orders come from the server after a reload, and a failed save is never sho
   assert.match(await down.open('fulfillment'), /Orders did not load[\s\S]*Try again/);
   const two = boot(dobok, { schools: ['waunakee'], lines: [line()] });
   assert.doesNotMatch(await two.open('fulfillment'), /data-act="pos-desk-school" data-id="verona"/);
+});
+
+test('a bulk change sends only the ticked orders on screen', async () => {
+  let school = 'verona';
+  const desk = boot(dobok, {
+    school: () => school,
+    lines: [line({ id: uid(51), locationId: 'verona', buyerName: 'Verona Sample' }), line()],
+    answer: (path, body) => (path === '/v1/pro-shop/desk/status' ? { ok: true, status: 200, body: { lines: [], moved: 0, short: [] } } : null),
+  });
+  await desk.open('fulfillment');
+  desk.tap('pos-desk-check', { 'data-id': uid(51) });
+  assert.match(await desk.settle(), /Move 1 selected to/);
+  school = 'waunakee';
+  desk.tap('pos-desk-check', { 'data-id': uid(50) });
+  await desk.settle();
+  desk.tap('pos-desk-check', { 'data-id': uid(50) });
+  assert.match(await desk.settle(), /Move 1 selected to/);
+  desk.fill({ 'pos-desk-bulk': 'canceled' });
+  desk.tap('pos-desk-bulk');
+  await desk.settle();
+  assert.deepEqual([...desk.calls.at(-1)!.body.ids], [uid(50)]);
+  desk.tap('pos-desk-check', { 'data-id': uid(50) });
+  assert.match(await desk.settle(), /Move 1 selected to/);
+  assert.doesNotMatch(await desk.open('fulfillment'), /selected to/, 'opening the tab starts with nothing ticked');
 });
 
 test('a special order links to the size picked, and a retry keeps the same number', async () => {
@@ -295,9 +411,43 @@ test('a product is saved once with all its sizes, and an edit sends only what ch
 
   desk.tap('pos-edit-card', { 'data-id': uid(1) });
   desk.fill({ ...base, 'pos-item-name': 'Team tee', 'pos-item-category': '__keep__', 'pos-item-price': '', 'pos-item-sizes': 'AS' });
+  assert.match(await desk.settle(), /Price for the new sizes/);
   desk.tap('pos-item-save');
   await desk.settle();
-  assert.deepEqual(JSON.parse(JSON.stringify(desk.calls[1].body)), { ids: [uid(1), uid(2)], shared: { name: 'Team tee', category: 'Uniforms' }, sizes: [{ label: 'AS', size: 'AS' }] }, 'the two prices are left alone');
+  assert.equal(desk.calls.length, 1, 'which of the two prices is never guessed');
+  assert.match(desk.toasts.at(-1) || '', /Enter the price for the new sizes/);
+  desk.fill({ 'pos-item-new-price': '62' });
+  desk.tap('pos-item-save');
+  await desk.settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(desk.calls[1].body)), { ids: [uid(1), uid(2)], shared: { name: 'Team tee', category: 'Uniforms' }, sizes: [{ label: 'AS', size: 'AS', priceCents: 6200 }] }, 'the two prices are left alone');
+});
+
+test('a color typed on a size is part of what staff choose', async () => {
+  const items = [row(1, 'Tee', 'YM', { variants: [{ label: 'YM', size: 'YM' }] }), row(2, 'Tee', 'YM', { variants: [{ label: 'YM', size: 'YM' }] })];
+  const desk = boot(items, {
+    answer: (path, body) => (path === '/v1/shop/inventory' && body ? { ok: true, status: 200, body: { item: { ...items[0], id: body.id, variants: body.variants } } } : null),
+  });
+  const form = { 'pos-item-name': 'Tee', 'pos-item-brand': 'lvlup', 'pos-item-category': '__keep__', 'pos-item-description': 'Tee', 'pos-item-photo': '', 'pos-item-cost': '', 'pos-item-low': '1', 'pos-item-price': '55', 'pos-item-size': 'YM', 'pos-item-rank': '', 'pos-item-group': '' };
+  await desk.open('inventory');
+  for (const [id, color] of [[uid(1), 'Navy'], [uid(2), 'Red']]) {
+    desk.tap('pos-edit', { 'data-id': id });
+    desk.fill({ ...form, 'pos-item-color': color });
+    desk.tap('pos-item-save');
+    await desk.settle();
+  }
+  assert.deepEqual([desk.calls[0].body.variants[0].label, desk.calls[1].body.variants[0].label], ['Navy, YM', 'Red, YM']);
+  const register = await desk.open('register');
+  assert.match(register, />Navy, YM · 3 here</);
+  assert.match(register, />Red, YM · 3 here</);
+  for (const id of Object.keys(desk.fields)) delete desk.fields[id];
+  desk.tap('pos-edit', { 'data-id': uid(1) });
+  const again = await desk.settle();
+  assert.match(again, /id="pos-item-size" value="YM"/);
+  assert.match(again, /id="pos-item-color" value="Navy"/);
+  desk.fill({ ...form, 'pos-item-color': 'Black' });
+  desk.tap('pos-item-save');
+  await desk.settle();
+  assert.equal(desk.calls[2].body.variants[0].label, 'Black, YM', 'a new color replaces the old one');
 });
 
 test('changing the price of a size sends no sizes, no count, and no card name', async () => {

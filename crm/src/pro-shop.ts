@@ -1330,6 +1330,10 @@ async function saveGroup(pool: SqlPool, actor: Actor, body: Record<string, unkno
         [ids],
       )).rows;
       if (found.length !== ids.length) throw new CrmError(404, 'not_found', 'One of those sizes was not found. Refresh the page.');
+      const prices = new Set(found.map(row => Number(row.price_cents)));
+      if (prices.size > 1 && !hasOwn(shared, 'priceCents') && sizes.some(size => size.priceCents == null)) {
+        throw new CrmError(400, 'price_needed', 'The sizes of this product have different prices. Type a price for the new sizes. Nothing was saved.');
+      }
       if (set.length) {
         const renamed = set.some(([column]) => column === 'name');
         await client.query(
@@ -1360,7 +1364,8 @@ async function saveGroup(pool: SqlPool, actor: Actor, body: Record<string, unkno
         modes: Array.isArray(first?.fulfillment_modes) ? first.fulfillment_modes as string[] : ['studio_pickup'],
         variants: cleanVariants([size]),
         photoUrl: cleanPhotoUrl(value('photo_url')),
-        stockQty: null,
+        // Starts at none, so a sale before the first count goes on Orders. Gift cards are not counted.
+        stockQty: value('category') === 'Gift Cards' ? null : 0,
         lowStockAt: Number(value('low_stock_at') ?? 5),
         productGroup: (first && !set.some(([column]) => column === 'name') ? first.product_group as string | null : null) ?? null,
         costCents: (set.find(([column]) => column === 'cost_cents')?.[1] as number | null | undefined) ?? null,

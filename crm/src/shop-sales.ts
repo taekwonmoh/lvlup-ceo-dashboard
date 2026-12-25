@@ -125,15 +125,19 @@ async function finishSale(client: Sql, actor: Actor, sale: SaleRow) {
   return { items, queued };
 }
 
-/** Open sales staff should settle. A card sale counts only once the charge went through. */
+/**
+ * Open sales staff should settle. A card sale counts once the charge went through, or when
+ * nobody knows if it did: no clear answer came back, or the claim was never closed.
+ */
 async function listUnfinished(pool: SqlPool, actor: Actor) {
   const rows = (await pool.query(
-    `select s.sale_key, s.location_id, s.buyer_name, s.method, s.lines, s.created_at
+    `select s.sale_key, s.location_id, s.buyer_name, s.method, s.lines, s.created_at, c.status as claim_status, c.invoice_number
        from pro_shop_sale_stock s
+       left join billing_gateway_claims c on c.idempotency_key = s.sale_key and s.method = 'card'
       where s.status = 'open' and s.location_id = any($1::text[])
         and s.created_at < now() - interval '1 minute'
-        and (s.method <> 'card' or exists (
-          select 1 from billing_gateway_claims c where c.idempotency_key = s.sale_key and c.status = 'approved'))
+        and (s.method <> 'card' or c.status in ('approved', 'pending')
+          or (c.status = 'declined' and c.staff_reason = 'unconfirmed'))
       order by s.created_at desc limit 100`,
     [actorSchools(actor)],
   )).rows;
@@ -145,6 +149,8 @@ async function listUnfinished(pool: SqlPool, actor: Actor) {
       method: String(row.method),
       lines: row.lines as SaleLine[],
       startedAt: new Date(row.created_at).toISOString(),
+      /** Set when the card may or may not have been charged: what to look for in Authorize.net. */
+      checkInvoice: row.claim_status && row.claim_status !== 'approved' ? String(row.invoice_number) : null,
     })),
   };
 }
