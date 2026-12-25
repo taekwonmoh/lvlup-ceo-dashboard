@@ -203,6 +203,19 @@ test('a hold or an ended membership keeps the student out, and the list says why
   assert.equal(await countClassCredits(pool, ANA), 1);
 });
 
+test('a missing waiver keeps the student out exactly when it would at the desk', async () => {
+  await turnOn();
+  const [first, second] = [await makeClass({ hours: 0.5 }), await makeClass({ hours: 0.4 })];
+  await book(first);
+  await pool.query(`update waiver_settings set paused = false, accept_older = false`);
+  const strict = { ...ON, WAIVER_ENFORCEMENT_ENABLED: '1' };
+  assert.deepEqual(await runAutoCheckins(pool, strict), { checkedIn: 0, already: 0, refused: 1, failed: 0 });
+  assert.equal((await roster(first)).roster[0].notInBecause, 'waiver_required');
+  await pool.query(`update waiver_settings set paused = true`);
+  await book(second);
+  assert.equal((await runAutoCheckins(pool, strict)).checkedIn, 1, 'checking waivers is paused, so nobody is turned away');
+});
+
 test('Did not come takes the class away for good, and one more tap puts it back', async () => {
   await turnOn();
   const id = await makeClass();
