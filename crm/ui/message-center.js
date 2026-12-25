@@ -219,7 +219,7 @@
 
   /** "Mom of Ana Alder", or just the student when the student wrote. */
   function about(who) {
-    if (!who.student) return who.name ? '' : 'Not on file';
+    if (!who.student) return who.relation === 'Lead' ? 'Lead' : who.name ? '' : 'Not on file';
     return who.relation === 'Student' ? 'Student' : (who.relation || 'Parent') + ' of ' + who.student;
   }
 
@@ -249,7 +249,7 @@
       return back + head + log + '<div class="card mc-assign"><label>Which school is this for?<select id="mc-assign"><option value="">Choose a school</option>' + ctx.schools.filter(function (row) { return row.id !== 'all'; }).map(function (row) {
         return '<option value="' + esc(row.id) + '"' + (st.school === row.id ? ' selected' : '') + '>' + esc(row.name) + '</option>';
       }).join('') + '</select></label><button type="button" class="big primary" data-act="mc-assign-save"' + (st.busy ? ' disabled' : '') + '>Save school</button>' +
-        '<p class="meta">This sender is not on file, so only owners see it. After you choose, that school’s staff can read and reply.</p></div>';
+        '<p class="meta">We could not tell which school this is for. Only owners, and staff who have every school, can see it. After you choose, that school’s staff can read and reply.</p></div>';
     }
     if (who.optedOut) {
       return back + head + log + '<p class="compose-warn">' + (sms ? 'This phone opted out of texts by replying STOP. We can text again after they reply START.' : 'This email unsubscribed, so we cannot email it.') + '</p>';

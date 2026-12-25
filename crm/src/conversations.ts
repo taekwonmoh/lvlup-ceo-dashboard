@@ -5,16 +5,17 @@
  * GET  /v1/messages/conversations/:id                    both sides, oldest first
  * POST /v1/messages/conversations/:id/read
  * POST /v1/messages/conversations/:id/reply    { body, sendId }
- * POST /v1/messages/conversations/:id/school   { locationId }   owner, unmatched only
+ * POST /v1/messages/conversations/:id/school   { locationId }   unmatched only
  *
  * :id is any message in the conversation (in_<uuid> or out_<uuid>). The address
  * comes from that stored message, so the browser cannot name a new one, and phone
  * numbers stay out of URLs. A reply goes to that one address: when a parent in one
  * home writes, the other home does not get the answer.
  *
- * Staff see their own schools. A message with no school yet is owner-only.
+ * Staff see their own schools. A message with no school yet is for an owner, or for
+ * staff whose own schools are every school. To anyone else it does not exist.
  */
-import { assertLocationId } from './automations.ts';
+import { assertLocationId, listsEverySchool } from './automations.ts';
 import { platformRoleOf, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { renderStaffMessage } from './message-merge.ts';
@@ -31,11 +32,11 @@ export function isConversationPath(method: string, parts: string[]): boolean {
   return parts.length === 5 && method === 'POST' && ['read', 'reply', 'school'].includes(parts[4]);
 }
 
-/** Null means every school. */
+/** Null means every school, and messages that have none yet. */
 function schoolsFor(actor: Actor): string[] | null {
   const role = platformRoleOf(actor);
   if (role === 'family') throw new CrmError(404, 'not_found', 'Not found.');
-  return role === 'owner' ? null : actor.locationIds;
+  return role === 'owner' || listsEverySchool(actor.locationIds) ? null : actor.locationIds;
 }
 
 const notFound = () => new CrmError(404, 'not_found', 'Not found.');
@@ -240,9 +241,8 @@ async function reply(input: Input, actor: Actor, id: string) {
   return { status: 200, body: { status: already ? 'already_sent' : 'sent', to: [anchor.address], sent: result.sent } };
 }
 
-/** An owner gives an unmatched sender a school. Their later messages follow it. */
+/** Gives an unmatched sender a school. Their later messages follow it. */
 async function chooseSchool(input: Input, actor: Actor, id: string) {
-  if (platformRoleOf(actor) !== 'owner') throw new CrmError(403, 'forbidden', 'Owner only.');
   const locationId = assertLocationId(String(input.body.locationId || ''));
   const anchor = await loadAnchor(input.pool, actor, id);
   if (anchor.locationId) throw new CrmError(409, 'has_school', 'This conversation already has a school.');

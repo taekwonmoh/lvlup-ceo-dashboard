@@ -7,6 +7,12 @@
  * families share), the student staff last messaged at that address wins, then an
  * active student. A school that is already known, such as the one an email was
  * addressed to, limits the match.
+ *
+ * All schools of a brand share one text number. A text goes to a school of the brand
+ * it was sent to, the first of these that fits: the family's school, the school the
+ * website's own sentence asks about, the school that already has the conversation, the
+ * newest lead with that phone, or the one school the text names. If none fits it has no
+ * school yet, and a person picks one.
  */
 import { SCHOOL_SENDERS } from './school-senders.ts';
 import type { Queryable } from './message-suppressions.ts';
@@ -31,11 +37,53 @@ export function schoolsOfBrand(brand: 'lvlup' | 'goninja'): string[] {
 /** Last ten digits, so a number matches however it was typed on file. */
 const digits = (column: string) => `right(regexp_replace(coalesce(${column}, ''), '[^0-9]', '', 'g'), 10)`;
 
-export async function matchSender(pool: Queryable, channel: InboundChannel, from: string, schools: string[] = []): Promise<Match> {
+/** 'east ?madison' and 'de ?forest', so a name matches with or without the space. */
+const townWords = (name: string) => name.replace(/^(LVLUP|Go Ninja) /, '').replace(/([a-z])(?=[A-Z])/g, '$1 ').toLowerCase().replace(/ /g, ' ?');
+
+/**
+ * The school a text names, among the schools of the brand it was sent to. `sure` is true
+ * for the sentence the website writes: "Hi! I have a question about LVLUP Verona."
+ * Two schools, or the other brand's name, is not an answer.
+ */
+export function schoolInText(body: string, schools: string[]): { locationId: string; sure: boolean } | null {
+  const mine = SCHOOL_SENDERS.filter(school => schools.includes(school.id));
+  const said = body.toLowerCase().replace(/\s+/g, ' ');
+  const asked = mine.filter(school => said.includes(`i have a question about ${school.name.toLowerCase()}.`));
+  if (asked.length === 1) return { locationId: asked[0].id, sure: true };
+  const words = said.replace(/[^a-z0-9]+/g, ' ');
+  const otherBrand = mine.some(school => school.brand === 'lvlup') ? /\bgo ?ninjas?\b/ : /\b(lvl|level) ?up\b/;
+  const named = mine.filter(school => new RegExp(`\\b${townWords(school.name)}\\b`).test(words));
+  if (named.length !== 1 || otherBrand.test(words)) return null;
+  return { locationId: named[0].id, sure: words.includes('i have a question for lvlup my school is ') };
+}
+
+/** The newest person with this phone who asked about a school but is not a family on file. */
+async function leadFor(pool: Queryable, key: string, schools: string[]): Promise<{ name: string | null; relation: string | null; locationId: string } | null> {
+  const row = (await pool.query(
+    `select location_id, name, joined from (
+       select location_id, coalesce(nullif(btrim(guardian_name), ''), btrim(child_name)) as name, pipeline_status = 'converted' as joined, created_at as at
+         from leads where ${digits('phone')} = $1
+       union all
+       select location_id, coalesce(nullif(btrim(guardian_name), ''), btrim(child_name)), status = 'converted', coalesce(joined_on, trial_on)::timestamptz
+         from imported_leads where ${digits('phone')} = $1
+       union all
+       select location_id, btrim(concat_ws(' ', guardian_first_name, guardian_last_name)), status = 'enrolled', created_at
+         from enrollment_requests where ${digits('phone')} = $1
+     ) people
+      where location_id = any($2::text[])
+      order by at desc nulls last, location_id, name limit 1`,
+    [key, schools],
+  )).rows[0];
+  // Someone who joined since is not called a lead.
+  return row ? { name: String(row.name || '') || null, relation: row.joined ? null : 'Lead', locationId: String(row.location_id) } : null;
+}
+
+export async function matchSender(pool: Queryable, channel: InboundChannel, from: string, schools: string[] = [], body = ''): Promise<Match> {
   const sms = channel === 'sms';
   const key = sms ? from.replace(/\D/g, '').slice(-10) : from.trim().toLowerCase();
   const on = (columns: string[]) => columns.map(column => `${sms ? digits(column) : `lower(btrim(${column}))`} = $1`).join(' or ');
   const usable = sms ? key.length === 10 : key.includes('@');
+  let who: Omit<Match, 'locationId'> = { memberId: null, name: null, relation: null };
   if (usable) {
     const row = (await pool.query(
       `with hits as (
@@ -65,11 +113,19 @@ export async function matchSender(pool: Queryable, channel: InboundChannel, from
     )).rows[0];
     if (row) {
       const only = schools.length === 1 ? schools[0] : String(row.location_id);
-      return { memberId: String(row.id), name: String(row.name || '') || null, relation: String(row.relation), locationId: only };
+      who = { memberId: String(row.id), name: String(row.name || '') || null, relation: String(row.relation) };
+      // A family of one brand can text the other brand's number. Say who it is, but find the school below.
+      if (!schools.length || schools.includes(only)) return { ...who, locationId: only };
     }
   }
-  // Not on file. Keep a stranger with the school that already has the conversation.
-  if (schools.length === 1) return { memberId: null, name: null, relation: null, locationId: schools[0] };
+  if (schools.length === 1) return { ...who, locationId: schools[0] };
+  // Without a brand, a town's name could mean either one.
+  const brandText = sms && schools.length > 0;
+  const named = brandText ? schoolInText(body, schools) : null;
+  const lead = brandText && usable ? await leadFor(pool, key, schools) : null;
+  if (lead && !who.memberId) who = { memberId: null, name: lead.name, relation: lead.relation };
+  if (named?.sure) return { ...who, locationId: named.locationId };
+  // Keep a stranger with the school that already has the conversation.
   const before = (await pool.query(
     `select location_id from inbound_messages
       where channel = $1 and lower(from_address) = $2 and location_id is not null
@@ -77,13 +133,13 @@ export async function matchSender(pool: Queryable, channel: InboundChannel, from
       order by received_at desc limit 1`,
     [channel, from.trim().toLowerCase(), schools],
   )).rows[0];
-  return { memberId: null, name: null, relation: null, locationId: before ? String(before.location_id) : null };
+  return { ...who, locationId: before ? String(before.location_id) : lead?.locationId ?? named?.locationId ?? null };
 }
 
 /** Store one incoming message. A repeat of the same provider id is ignored. */
 export async function recordInbound(pool: Queryable, message: InboundMessage): Promise<void> {
-  // A failed lookup must not lose the message. Owners see it as unmatched.
-  const match = await matchSender(pool, message.channel, message.from, message.schools)
+  // A failed lookup must not lose the message. It shows with no school.
+  const match = await matchSender(pool, message.channel, message.from, message.schools, message.body)
     .catch((): Match => ({ memberId: null, name: null, relation: null, locationId: message.schools?.length === 1 ? message.schools[0] : null }));
   await pool.query(
     `insert into inbound_messages

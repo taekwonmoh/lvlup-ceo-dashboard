@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { assertFinance, type Actor } from '../src/auth.ts';
+import { LOCATION_IDS } from '../src/automations.ts';
 import { CrmError } from '../src/errors.ts';
 import {
   actorFromStaffRow,
@@ -15,6 +16,7 @@ import {
   capabilityForRoute,
   classicDashboardOpen,
   claimsFromAccess,
+  isOwnerActor,
   presetAccess,
   staffAccessLookupEnabled,
   CLASSIC_DASHBOARD_UNTIL_MS,
@@ -140,6 +142,47 @@ test('a staff row becomes an actor whose switches limit schools and money', () =
   }, exp);
   assert.equal(inactive.role, 'member');
   assert.equal(inactive.access, undefined);
+});
+
+test('an owner with every school listed loads like an owner with none listed', () => {
+  const load = (over: object) => actorFromStaffRow({ email: 'owner@example.com', active: true, firebase_role: 'admin', dash_role: 'admin', access_preset: 'owner', access_settings: true, access_revenue: true, ...over }, exp);
+  const every = [...LOCATION_IDS];
+  const wide = load({ schools: [] });
+  assert.deepEqual(load({ schools: every }), wide);
+  assert.deepEqual(load({ schools: [...every].reverse() }), wide);
+  assert.deepEqual([wide.role, wide.platformRole, wide.locationIds, isOwnerActor(wide)], ['admin', 'owner', [], true]);
+  // A login saved before the switches existed.
+  const old = { access_preset: null, access_settings: null, access_revenue: null };
+  assert.deepEqual(load({ ...old, schools: every }), load({ ...old, schools: [] }));
+  assert.equal(load({ ...old, schools: every }).role, 'admin');
+  // The saved switches still decide.
+  const limited = load({ schools: every, access_revenue: false });
+  assert.deepEqual([limited.role, limited.access?.revenue, limited.access?.settings, limited.access?.payroll], ['admin', false, true, false]);
+  assert.throws(() => assertFinance(limited), { status: 403 });
+
+  // All but one school is still a limit, and a turned-off owner gets nothing.
+  const most = load({ schools: every.slice(1) });
+  assert.deepEqual([most.role, most.platformRole, most.locationIds], ['staff', 'school_lead', every.slice(1)]);
+  assert.equal(load({ schools: every, active: false }).role, 'member');
+
+  for (const [preset, platformRole] of [['manager', 'school_lead'], ['front_desk', 'front_desk'], ['instructor', 'coach']]) {
+    for (const firebase_role of ['staff', 'admin']) {
+      const other = load({ access_preset: preset, firebase_role, schools: every });
+      assert.deepEqual([other.role, other.platformRole, other.locationIds], ['staff', platformRole, every], preset);
+    }
+  }
+});
+
+test('claimsFromAccess agrees with the login the Worker builds', () => {
+  for (const preset of ['owner', 'manager', 'front_desk'] as const) {
+    for (const schools of [[], ['verona'], [...LOCATION_IDS]]) {
+      const claim = claimsFromAccess({ access: presetAccess(preset), schools, preset });
+      const login = actorFromStaffRow({
+        email: 'someone@example.com', active: true, firebase_role: preset === 'owner' ? 'admin' : 'staff', access_preset: preset, schools,
+      }, exp);
+      assert.deepEqual([claim.role, claim.platformRole, claim.schools || []], [login.role, login.platformRole, login.locationIds], preset + ' ' + schools.length);
+    }
+  }
 });
 
 test('switches are enforced only when the actor carries them', () => {

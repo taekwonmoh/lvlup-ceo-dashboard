@@ -60,6 +60,11 @@ export const PUBLIC_MERGE_TAGS = [
 
 export const LOCATION_IDS = ['waunakee', 'eastmad', 'verona', 'deforest', 'goninjaW', 'goninjaV'] as const;
 
+/** True when a login's own list names every school. */
+export function listsEverySchool(schools: readonly string[]): boolean {
+  return LOCATION_IDS.every(id => schools.includes(id));
+}
+
 export type TriggerType = (typeof TRIGGER_TYPES)[number];
 export type StepType = (typeof STEP_TYPES)[number];
 

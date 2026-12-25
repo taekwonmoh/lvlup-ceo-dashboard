@@ -83,6 +83,15 @@ test('a lost answer keeps the draft and retries with the same id', async () => {
   assert.equal(first.body.sendId, second.body.sendId);
 });
 
+test('a lead shows by name as a lead, not as a member', async () => {
+  const desk = bootDesk('#inbox', api({ who: { name: 'Lee Sample', relation: 'Lead', student: null, memberId: null } }).answer);
+  await desk.settle();
+  desk.click('mc-open', { 'data-id': IN });
+  await desk.settle();
+  assert.match(desk.html(), /<h2>Lee Sample<\/h2><p class="meta">Lead · /);
+  assert.ok(!desk.html().includes('Open profile'));
+});
+
 test('an opted-out phone has no reply box, and an unmatched sender asks for a school', async () => {
   for (const [who, expected] of [[{ optedOut: true }, /opted out of texts/], [{ locationId: null, name: null, student: null, memberId: null }, /Which school is this for\?/]] as const) {
     const desk = bootDesk('#inbox', api({ who }).answer);

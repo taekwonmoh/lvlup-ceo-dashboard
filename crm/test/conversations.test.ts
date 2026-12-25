@@ -6,6 +6,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac, randomUUID } from 'node:crypto';
 import pg from 'pg';
+import { LOCATION_IDS } from '../src/automations.ts';
 import { migrate } from '../src/migrate.ts';
 import type { Actor } from '../src/auth.ts';
 import { handleComms } from '../src/comms-routes.ts';
@@ -14,7 +15,7 @@ import { handleEmailInbound, newText } from '../src/email-inbound.ts';
 import type { EmailMessage } from '../src/email-send.ts';
 import { suppress } from '../src/message-suppressions.ts';
 import type { Sql } from '../src/query.ts';
-import { emailReplyTargets } from '../src/school-senders.ts';
+import { emailReplyTargets, SCHOOL_SENDERS } from '../src/school-senders.ts';
 import { handleTwilioInbound } from '../src/sms-inbound.ts';
 import type { SmsMessage } from '../src/sms-send.ts';
 import { handleStaffMessages } from '../src/staff-messages.ts';
@@ -185,11 +186,160 @@ test('an unknown sender is owner-only until an owner picks a school', async () =
   const [row] = await find(STRANGER);
   assert.deepEqual([row.locationId, row.student, row.name], [null, null, null]);
   await assert.rejects(api('GET', '/' + row.id), { status: 404 });
-  await assert.rejects(api('POST', `/${row.id}/school`, { body: { locationId: 'deforest' } }), { status: 403 });
+  await assert.rejects(api('POST', `/${row.id}/school`, { body: { locationId: 'deforest' } }), { status: 404 });
   await assert.rejects(api('POST', `/${row.id}/reply`, { actor: OWNER, body: { body: 'Yes', sendId: randomUUID() } }), { code: 'needs_school' });
   await api('POST', `/${row.id}/school`, { actor: OWNER, body: { locationId: 'deforest' } });
   await text(STRANGER, 'Thanks!');
   assert.deepEqual((await find(STRANGER)).map(item => [item.locationId, item.unread]), [['deforest', 2]]);
+});
+
+// --- a text from a phone that is not a family's -----------------------------
+
+const NINJA = { MessagingServiceSid: 'MGninja' };
+let nextPhone = 200;
+const phone = () => '+16085550' + (nextPhone += 1);
+/** The school and name each text from this phone was filed under, oldest first. */
+const filed = async (from: string) => (await pool.query(
+  `select location_id, contact_name, contact_relation, member_id from inbound_messages where from_address = $1 order by received_at`, [from],
+)).rows;
+const schoolOf = async (from: string) => (await filed(from)).at(-1)!.location_id;
+const sentence = (name: string) => `Hi! I have a question about ${name}.`;
+
+async function imported(school: string, number: string, name: string, on: string | null, status = 'trial') {
+  await pool.query(
+    `insert into imported_leads (location_id, gymdesk_lead_id, guardian_name, child_name, status, joined_on, phone) values ($1, $2, $3, 'Kid Sample', $4, $5, $6)`,
+    [school, randomUUID(), name, status, on, number],
+  );
+}
+
+test('the website’s ready-made text lands at the school it names, for all six', async () => {
+  for (const school of SCHOOL_SENDERS) {
+    const from = phone();
+    await text(from, sentence(school.name), school.brand === 'goninja' ? NINJA : {});
+    assert.equal(await schoolOf(from), school.id);
+    await text(from, 'Thanks!', school.brand === 'goninja' ? NINJA : {});
+    assert.equal(await schoolOf(from), school.id, 'the next text stays there');
+  }
+});
+
+test('a school named in a new person’s own words counts only when it is the one school named', async () => {
+  const cases: [string, string | null, Record<string, string>?][] = [
+    ['do you have classes in verona', 'verona'],
+    ['Is the East   Madison school open?', 'eastmad'],
+    ['eastmadison please', 'eastmad'],
+    ['De Forest trial?', 'deforest'],
+    ['Hi! I have a question for LVLUP. My school is: Waunakee', 'waunakee'],
+    ['Waunakee, the one by the Waunakee library', 'waunakee'],
+    ['is Waunakee or Verona closer?', null],
+    ['Do you have a school in Madison?', null],
+    ['Veronas mom here', null],
+    ['How much is it?', null],
+    ['Go Ninja Waunakee birthday party?', null],
+    ['is GoNinja in Verona?', null],
+    [sentence('Go Ninja Waunakee'), null],
+    ['Open gym in Waunakee?', 'goninjaW', NINJA],
+    ['Go Ninja Verona hours?', 'goninjaV', NINJA],
+    ['LVLUP Waunakee class times?', null, NINJA],
+    [sentence('LVLUP Verona'), null, NINJA],
+    ['East Madison?', null, NINJA],
+    // A number that is not set up as either brand's: a town could be either one.
+    ['do you have classes in verona', null, { MessagingServiceSid: 'MGother' }],
+  ];
+  for (const [body, school, extra] of cases) {
+    const from = phone();
+    await text(from, body, extra);
+    assert.equal(await schoolOf(from), school, body);
+  }
+});
+
+test('a text from a lead goes to the lead’s school, with their name and no member', async () => {
+  const from = phone();
+  await imported('verona', '608-555-0' + from.slice(-3), 'Lee Sample', '2026-12-01');
+  await imported('deforest', from, 'Lee Older', '2026-03-01');
+  await imported('waunakee', from, 'Lee Undated', null);
+  await imported('goninjaW', from, 'Lee Ninja', '2026-12-20');
+  await text(from, 'Hi there');
+  assert.deepEqual(await filed(from), [{ location_id: 'verona', contact_name: 'Lee Sample', contact_relation: 'Lead', member_id: null }]);
+  const [row] = await find(from);
+  assert.deepEqual([row.name, row.relation, row.student, row.memberId], ['Lee Sample', 'Lead', null, null]);
+  // The same phone on the other brand's number is that brand's lead.
+  await text(from, 'Hi ninja', NINJA);
+  assert.equal(await schoolOf(from), 'goninjaW');
+
+  // A lead from the website or the desk, then a request to join.
+  const web = phone();
+  await pool.query(`insert into leads (location_id, guardian_name, phone, source, created_at) values ('eastmad', 'Web Sample', $1, 'website', '2026-12-10')`, [web]);
+  await text(web, 'Hello');
+  assert.deepEqual((await filed(web)).map(r => [r.location_id, r.contact_name]), [['eastmad', 'Web Sample']]);
+  const join = phone();
+  await pool.query(`insert into leads (location_id, guardian_name, phone, source, created_at) values ('eastmad', 'Web Sample', $1, 'website', '2026-12-10')`, [join]);
+  await pool.query(
+    `insert into enrollment_requests (location_id, guardian_first_name, guardian_last_name, email, phone, request_key, created_at) values ('deforest', 'Join', 'Sample', 'join@example.test', $1, 'web:join', '2026-12-12')`, [join],
+  );
+  await text(join, 'Hello');
+  assert.deepEqual((await filed(join)).map(r => [r.location_id, r.contact_name]), [['deforest', 'Join Sample']]);
+  // Someone who already joined is not called a lead.
+  const joined = phone();
+  await imported('verona', joined, 'Joined Sample', '2026-12-01', 'converted');
+  await text(joined, 'Hello');
+  assert.deepEqual((await filed(joined)).map(r => [r.location_id, r.contact_name, r.contact_relation]), [['verona', 'Joined Sample', null]]);
+});
+
+test('when they disagree: the website’s sentence, then the conversation, then the lead, then a school in passing', async () => {
+  const from = phone();
+  await imported('verona', from, 'Lee Sample', '2026-12-01');
+  await text(from, 'Is Waunakee open today?');
+  assert.equal(await schoolOf(from), 'verona', 'a lead beats a school in passing');
+  await text(from, sentence('LVLUP Waunakee') + ' Is it closer than East Madison?');
+  assert.equal(await schoolOf(from), 'waunakee', 'the sentence beats the conversation and the lead');
+  await text(from, 'And how far is DeForest?');
+  assert.equal(await schoolOf(from), 'waunakee', 'the newest conversation beats the lead and a school in passing');
+  await text(from, 'Hi! I have a question for LVLUP. My school is: DeForest');
+  assert.equal(await schoolOf(from), 'deforest', 'the website’s other sentence counts the same');
+  assert.ok((await filed(from)).every(r => r.contact_name === 'Lee Sample'));
+  // A family on file stays with their own school.
+  await text(MOM, sentence('LVLUP Verona'));
+  assert.equal(await schoolOf(MOM), 'waunakee');
+});
+
+test('a family that texts the other brand is named, and never filed at a school of the wrong brand', async () => {
+  await text(DAD, 'Do you have open gym?', NINJA);
+  const last = async () => (await filed(DAD)).at(-1)!;
+  assert.deepEqual(await last(), { location_id: null, contact_name: 'Sam Alder', contact_relation: 'Dad', member_id: kids.Ana });
+  await text(DAD, 'I mean at Verona', NINJA);
+  assert.equal((await last()).location_id, 'goninjaV');
+  await text(DAD, 'Thanks', NINJA);
+  assert.equal((await last()).location_id, 'goninjaV', 'that brand’s conversation goes on');
+  await text(DAD, 'Is Ana in class?');
+  assert.equal((await last()).location_id, 'waunakee', 'their own school is unchanged');
+});
+
+test('a message with no school is for an owner or staff who have every school, everywhere it is read', async () => {
+  const from = phone();
+  await text(from, 'How much is it?');
+  const [row] = await find(from);
+  const history = async (actor: Actor) => (await comms('history?direction=received&limit=200', actor)).items.some((item: any) => item.from === from);
+  const unread = async (actor: Actor) => (await comms('unread', actor)).count;
+
+  const most = who('staff', LOCATION_IDS.slice(1));
+  assert.equal((await find(from, most)).length, 0);
+  assert.equal(await history(most), false);
+  const gone = { status: 404, code: 'not_found' };
+  await assert.rejects(api('GET', '/' + row.id, { actor: most }), gone);
+  await assert.rejects(api('POST', `/${row.id}/read`, { actor: most }), gone);
+  await assert.rejects(api('POST', `/${row.id}/school`, { actor: most, body: { locationId: 'verona' } }), gone);
+  await assert.rejects(api('POST', `/in_${randomUUID()}/school`, { actor: most, body: { locationId: 'verona' } }), gone);
+
+  const every = who('staff', [...LOCATION_IDS]);
+  assert.equal((await find(from, every)).length, 1);
+  assert.equal(await history(every), true);
+  assert.equal((await api('GET', '/' + row.id, { actor: every })).messages.length, 1);
+  const before = [await unread(every), await unread(most)];
+  assert.equal(before[0], await unread(OWNER));
+  await api('POST', `/${row.id}/read`, { actor: every });
+  assert.deepEqual([await unread(every), await unread(most)], [before[0] - 1, before[1]]);
+  await api('POST', `/${row.id}/school`, { actor: every, body: { locationId: 'verona' } });
+  assert.equal((await find(from, most))[0].locationId, 'verona');
 });
 
 test('All messages shows both directions, filters by school, and hides system text', async () => {
@@ -259,6 +409,11 @@ test('mail for another address is ignored, and a failed fetch asks for a retry',
   const other = await mail({ to: 'someone@reply.example.test' });
   assert.deepEqual([other.status, other.asked.length], [200, 0]);
   assert.equal((await mail({ status: 500 })).status, 502);
+});
+
+test('an email goes to the school it was sent to, whatever school it names', async () => {
+  await mail({ from: 'asks@example.test', text: sentence('LVLUP Verona'), to: 'deforest@reply.example.test' });
+  assert.deepEqual((await find('asks@example.test')).map(row => row.locationId), ['deforest']);
 });
 
 test('quoted history and HTML are reduced to what the person wrote', async () => {

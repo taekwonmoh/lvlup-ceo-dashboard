@@ -8,11 +8,12 @@ import assert from 'node:assert/strict';
 import pg from 'pg';
 import { handleAdminSettings } from '../src/admin-settings.ts';
 import type { Actor } from '../src/auth.ts';
+import { LOCATION_IDS } from '../src/automations.ts';
 import { handleHouseholdDiscounts } from '../src/household-discount-rules.ts';
 import { migrate } from '../src/migrate.ts';
 import type { SqlPool } from '../src/query.ts';
 import { handleSchoolSettings } from '../src/school-settings.ts';
-import { ACCESS_KEYS, type AccessKey, type StaffAccessMap } from '../src/staff-access.ts';
+import { ACCESS_KEYS, actorFromStaffRow, type AccessKey, type StaffAccessMap } from '../src/staff-access.ts';
 import { handleTaxReceipts } from '../src/tax.ts';
 import { bootstrapDatabase, grantCrmApp } from './bootstrap.ts';
 
@@ -172,6 +173,36 @@ test('the last owner cannot be removed, limited, or lowered, even by two people 
   await login('second', { role: 'admin', preset: 'owner', access: [...ACCESS_KEYS] });
   const race = await Promise.all([lower('owner', { active: false }), lower('second', { active: false })]);
   assert.deepEqual(race.map(res => res.status).sort(), [200, 409]);
+});
+
+test('owners with every school listed run Settings, and the last one is kept', async () => {
+  const every = [...LOCATION_IDS];
+  await pool.query(`delete from staff_users where id = $1`, [ids.owner]);
+  for (const name of ['first', 'second']) await login(name, { role: 'admin', preset: 'owner', access: [...ACCESS_KEYS], schools: every });
+  await login('manager', { preset: 'manager', access: ['settings', 'pos'], schools: every });
+  const load = async (name: string) => actorFromStaffRow({ ...await row(name), schools: every }, Math.floor(Date.now() / 1000) + 3600);
+  const first = await load('first');
+
+  const listed = await call(first, 'GET', 'staff');
+  assert.equal(listed.body.staff.length, 8);
+  assert.equal(listed.body.canAddOwner, true);
+  assert.equal(listed.body.staff.find((s: any) => s.name === 'second').canEdit, true);
+  assert.deepEqual(listed.body.staff.find((s: any) => s.name === 'second').schools.sort(), [...every].sort());
+  const manager = await call(await load('manager'), 'GET', 'staff');
+  assert.equal(manager.body.canAddOwner, false);
+  assert.ok(!manager.body.staff.some((s: any) => ['first', 'second'].includes(s.name)));
+  assert.equal((await call(await load('manager'), 'PATCH', 'staff/' + ids.second, { name: 'X' })).body.code, 'owner_only');
+
+  // Their own name saves with all six schools still listed.
+  const saved = await call(first, 'PATCH', 'staff/' + ids.first, { name: 'First Sample', preset: 'owner', schools: every, access: flags(...ACCESS_KEYS) });
+  assert.deepEqual([saved.status, saved.body.staff.schools.length], [200, 6]);
+  assert.equal((await call(first, 'PATCH', 'staff/' + ids.second, { schools: every.slice(1) })).status, 200);
+  const founder = actor('admin', 'founder@example.test');
+  for (const body of [{ schools: every.slice(1) }, { active: false }, { access: flags('pos') }]) {
+    assert.equal((await call(founder, 'PATCH', 'staff/' + ids.first, body)).body.code, 'last_owner', JSON.stringify(body));
+  }
+  // None listed and all listed are the same thing.
+  assert.equal((await call(founder, 'PATCH', 'staff/' + ids.first, { schools: [] })).status, 200);
 });
 
 test('an owner can add an owner, and every login change is in the history for owners only', async () => {
