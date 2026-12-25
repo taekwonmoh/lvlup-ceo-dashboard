@@ -72,10 +72,11 @@ test('a profile shows the student facts, the parent and every phone, with gaps m
   assert.equal(html.includes('Emergency and pickup'), false);
 });
 
-test('an older API without profile details keeps the older layout', async () => {
+test('an older API without profile details shows no made-up contacts', async () => {
   const { desk } = await open({ profile: null });
   assert.equal(desk.html().includes('Student info'), false);
-  assert.match(desk.html(), /Emergency and pickup/);
+  assert.equal(desk.html().includes('Emergency and pickup'), false);
+  assert.equal(desk.html().includes('Edit student details'), false);
 });
 
 test('the ATA number saves, and a refusal keeps what was typed', async () => {

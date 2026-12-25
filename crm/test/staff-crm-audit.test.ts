@@ -56,14 +56,14 @@ test('live drawer copy, family, attendance, and payments are wired', () => {
   assert.match(staff, /\/v1\/desk\/members\//);
   assert.match(staff, /Payment history/);
   assert.match(live, /profileFamilyHtml: function \(who, ui\)/);
-  assert.match(staff, /The live CRM API is offline. The roster could not be loaded/);
+  assert.match(staff, /The CRM did not answer. The roster could not be loaded/);
 });
 
 test('schedule pull covers more than 41 days and leads return a total', () => {
   const staff = read('../ui/staff.js');
   const desk = read('../src/desk-live.ts');
   assert.equal(staff.includes('rules.addDays(from, 41)'), false);
-  assert.match(staff, /rules\.addDays\(store\.today, 75\)/);
+  assert.match(staff, /rules\.addDays\(store\.today, wide \? 75 : 7\)/);
   assert.match(desk, /total: liveCount \+ importedCount/);
   assert.match(staff, /liveLeadsTotal/);
 });

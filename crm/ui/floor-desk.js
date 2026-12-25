@@ -162,14 +162,17 @@
     return '<div class="note" role="note">Practice list. These are sample names. This screen does not check in a real member or charge a card.</div>';
   }
 
+  function ready(id) { return !root.CrmLivePages || root.CrmLivePages.ready('floor', id); }
+
   function switcher(esc) {
-    return '<div class="chips" role="tablist" aria-label="Floor">' + VIEWS.map(function (item) {
+    return '<div class="chips" role="tablist" aria-label="Floor">' + VIEWS.filter(function (item) { return ready(item[0]); }).map(function (item) {
       var on = view === item[0];
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" role="tab" data-act="floor-view" data-view="' + item[0] + '" aria-selected="' + (on ? 'true' : 'false') + '">' + esc(item[1]) + '</button>';
     }).join('') + '</div>';
   }
 
   function doorPage(ctx) {
+    if (root.CRM_LIVE_DESK === true) return root.CrmCheckIn.doorHtml(ctx.checkIn);
     var esc = ctx.esc;
     var rows = arrivals.filter(function (row) { return !ctx.schoolId || ctx.schoolId() === 'all' || row.school === ctx.schoolId(); });
     var list = rows.length ? rows.map(function (row) {
@@ -545,6 +548,7 @@
 
   function page(ctx) {
     var esc = ctx.esc;
+    if (!ready(view)) view = 'door';
     var body = view === 'roster' ? rosterPage(ctx)
       : view === 'proshop' ? proshopPage(ctx)
       : view === 'refunds' ? refundsPage(ctx)

@@ -672,8 +672,8 @@
     var dir = diff > 0.0001 ? 'up' : diff < -0.0001 ? 'down' : 'flat';
     var tone = dir === 'flat' ? 'flat' : dir === goodDir ? 'good' : 'bad';
     var pct = prior === 0 ? null : trendRound1((diff / Math.abs(prior)) * 100);
-    var text = pct == null ? (dir === 'down' ? 'Down' : 'Up') : Math.abs(pct).toFixed(1) + '%';
-    var spoken = dir === 'flat' ? 'No change from the prior month' : (dir === 'up' ? 'Up ' : 'Down ') + text + ' from the prior month';
+    var text = dir === 'flat' ? 'No change' : pct == null ? (dir === 'down' ? 'Down' : 'Up') : Math.abs(pct).toFixed(1) + '%';
+    var spoken = dir === 'flat' ? 'No change from the prior month' : (dir === 'up' ? 'Up ' : 'Down ') + (pct == null ? '' : text + ' ') + 'from the prior month';
     if (goodDir === 'down') spoken += '. Lower is better';
     var icon = dir === 'flat'
       ? '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h8" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path></svg>'
@@ -691,7 +691,7 @@
     var series = deskLive
       ? { sample: false, live: true, label: 'Live trend data', activeAnchored: false, months: (liveToday && liveToday.months) || [] }
       : vitalSeries(scope, ids);
-    if (!series.months.length) return deskLive ? '<p class="quiet">Live trends load from the CRM.</p>' : '';
+    if (!series.months.length) return deskLive ? '<p class="quiet">' + (ctx.ui && ctx.ui.crmTodayError ? 'Trends did not load.' : liveToday ? 'No trends yet.' : 'Loading trends…') + '</p>' : '';
     var range = ctx.ui && ctx.ui.vitalRange === 12 ? 12 : 6;
     var rows = series.months.slice(-range);
     var openId = ctx.ui && ctx.ui.vitalOpen || '';
@@ -755,7 +755,7 @@
     return '<div class="vital-tools"><div class="segment vital-range" role="group" aria-label="Trend range">' +
       '<button type="button" class="' + (sixOn ? 'on' : '') + '" data-act="vital-range" data-months="6" aria-pressed="' + (sixOn ? 'true' : 'false') + '">6 mo</button>' +
       '<button type="button" class="' + (sixOn ? '' : 'on') + '" data-act="vital-range" data-months="12" aria-pressed="' + (sixOn ? 'false' : 'true') + '">12 mo</button></div>' +
-      '<p class="vital-sample"><strong>' + esc(series.label) + '.</strong> ' + esc(activeLine) + (liveToday ? ' Months with no imported rows show 0.' : ' Revenue, attrition, enrollments, cancels, trial conversion, and every month before November are sample and stay the same on every visit. Revenue history is sample. Belt testing is included with tuition.') + '</p></div>' +
+      '<p class="vital-sample"><strong>' + esc(series.label) + '.</strong> ' + esc(activeLine) + (liveToday ? '' : ' Revenue, attrition, enrollments, cancels, trial conversion, and every month before November are sample and stay the same on every visit. Revenue history is sample. Belt testing is included with tuition.') + '</p></div>' +
       '<div class="vital-trends" data-range="' + range + '">' + cards + '</div>';
   }
 
@@ -826,8 +826,7 @@
       tile(missingLive || memberValue == null ? '—' : String(memberValue), 'Active members') +
       tile(missingLive || trialsValue == null ? '—' : String(trialsValue), 'Trials this week') +
       tile(missingLive || attendanceValue == null ? '—' : String(attendanceValue), 'Attendance today') +
-      tile(deskLive ? '—' : moneyText(projected), 'Projected') +
-      tile(deskLive ? '—' : (goal ? moneyText(goal) : '—'), 'Month goal') +
+      (deskLive ? '' : tile(moneyText(projected), 'Projected') + tile(goal ? moneyText(goal) : '—', 'Month goal')) +
       (deskLive ? '' : metricTiles);
     var breakdown = '';
     if (picked.scope === 'all' && schools.length > 1) {
@@ -840,11 +839,11 @@
         var liveSchool = liveToday && liveToday.schools ? liveToday.schools.filter(function (row) { return row.locationId === school.locationId; })[0] : null;
         return '<tr><td data-label="School"><button type="button" data-act="school-pick" data-id="' + esc(school.locationId) + '">' + esc(school.short || school.name) + '</button></td>' +
           '<td data-label="Members">' + (deskLive ? (liveSchool ? liveSchool.members : (liveToday ? 0 : '—')) : membersOf(school)) + '</td>' +
-          '<td data-label="Collected">' + esc(deskLive ? '—' : moneyText(school.mtdCollectedCents)) + '</td>' +
-          '<td data-label="Tuition">' + esc(deskLive ? '—' : moneyText(tuition)) + '</td>' +
-          '<td data-label="Goal">' + esc(deskLive ? '—' : moneyText(MONTH_GOALS[school.locationId] || 0)) + '</td></tr>';
+          (deskLive ? '' : '<td data-label="Collected">' + esc(moneyText(school.mtdCollectedCents)) + '</td>' +
+          '<td data-label="Tuition">' + esc(moneyText(tuition)) + '</td>' +
+          '<td data-label="Goal">' + esc(moneyText(MONTH_GOALS[school.locationId] || 0)) + '</td>') + '</tr>';
       }).join('');
-      breakdown = '<h3>By school</h3><div class="school-break-wrap"><table class="school-break"><thead><tr><th>School</th><th>Members</th><th>Collected</th><th>Tuition</th><th>Goal</th></tr></thead><tbody>' + body + '</tbody></table></div>';
+      breakdown = '<h3>By school</h3><div class="school-break-wrap"><table class="school-break"><thead><tr><th>School</th><th>Members</th>' + (deskLive ? '' : '<th>Collected</th><th>Tuition</th><th>Goal</th>') + '</tr></thead><tbody>' + body + '</tbody></table></div>';
     }
     var empty = schools.length ? '' : '<p class="quiet">No school is assigned to this login.</p>';
     var sourceNote = deskLive
@@ -861,6 +860,7 @@
   function switcher(ctx) {
     var esc = ctx.esc;
     var views = [['members', 'Members'], ['cancels', 'Cancels'], ['camp', 'Camp'], ['academy', 'Academy'], ['leads', 'Leads'], ['photos', 'Photos'], ['referrals', 'Referrals'], ['map', 'Map'], ['funnel', 'Funnel'], ['belttest', 'Testing events'], ['metrics', 'Metrics'], ['retention', 'Retention'], ['testing', 'Testing'], ['report', 'Report'], ['quizzes', 'Quizzes'], ['growth', 'Growth']];
+    if (globalThis.CrmLivePages) views = views.filter(function (view) { return globalThis.CrmLivePages.ready('people', view[0]); });
     var current = views[0];
     var chips = views.map(function (view) {
       var on = ctx.ui.peopleView === view[0];
@@ -884,7 +884,8 @@
     return '<div class="roster-line"><button type="button" class="rowbtn roster-row" data-act="' + act + '" data-id="' + id + '" data-quick-for="' + id + '">' +
       '<span class="avatar">' + face + '</span>' +
       '<span><strong>' + name + '</strong><span class="meta">' + meta + '</span></span></button>' +
-      '<button type="button" class="iconbtn" data-act="quick" data-id="' + id + '" aria-label="Quick actions for ' + name + '">' + ctx.icon('message') + '</button></div>';
+      (deskLive() ? '<button type="button" class="iconbtn" data-act="compose-member" data-channel="text" data-id="' + id + '" aria-label="Text ' + name + '">'
+        : '<button type="button" class="iconbtn" data-act="quick" data-id="' + id + '" aria-label="Quick actions for ' + name + '">') + ctx.icon('message') + '</button></div>';
   }
 
   function deskLive() {

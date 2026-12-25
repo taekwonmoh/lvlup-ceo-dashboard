@@ -23,6 +23,8 @@
     school: 'all',
     bucket: 'all',
     live: null,
+    error: '',
+    asked: '',
     sheet: null,
     note: '',
     reason: '',
@@ -144,21 +146,28 @@
 
   function pretty(day) {
     if (!day) return 'No check-in yet';
-    return day;
+    var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(day);
+    return m ? ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(m[2]) - 1] + ' ' + Number(m[3]) : day;
   }
+
+  var OUTREACH = { sent: 'message sent', logged: 'note added', copied: 'message copied', disabled: 'message not sent', skipped: 'message not sent', failed: 'message not sent' };
 
   function outreachLine(item) {
     if (!item.lastOutreachOn) return 'No outreach yet';
-    return 'Last outreach ' + item.lastOutreachOn + (item.lastOutreachStatus ? ' · ' + item.lastOutreachStatus : '');
+    return 'Last outreach ' + pretty(item.lastOutreachOn) + (item.lastOutreachStatus ? ' · ' + (OUTREACH[item.lastOutreachStatus] || item.lastOutreachStatus) : '');
   }
 
   function page(ctx) {
     ctx = ctx || {};
+    if (ctx.live && !state.live) {
+      return '<section class="rr-page" id="retention-radar"><div class="rr-head"><h1>Retention Radar</h1></div>' +
+        (state.error ? '<div class="note" role="alert"><p>' + esc(ctx, state.error) + '</p><button type="button" class="big" data-act="rr-retry">Try again</button></div>' : '<p class="quiet">Loading…</p>') + '</section>';
+    }
     var sum = summary(ctx);
     var list = visible(ctx);
     var html = '<section class="rr-page" id="retention-radar">';
-    html += '<div class="rr-head"><h1>Retention Radar</h1><p class="meta">Quiet students, new-member drop-off, and hold returns across every school. Sample names only in preview.</p></div>';
-    html += '<p class="rr-banner">' + (ctx.live ? 'Live queue. A check-in message uses the existing delivery flags and stays unsent while those flags are off.' : 'Sample mode. Nothing is sent, and no live member is shown.') + '</p>';
+    html += '<div class="rr-head"><h1>Retention Radar</h1><p class="meta">Quiet students, new-member drop-off, and hold returns across your schools.' + (ctx.live ? '' : ' Sample names only in preview.') + '</p></div>';
+    html += ctx.live ? (state.error ? '<div class="note" role="alert"><p>' + esc(ctx, state.error) + ' This list may be out of date.</p><button type="button" class="big" data-act="rr-retry">Try again</button></div>' : '') : '<p class="rr-banner">Sample mode. Nothing is sent, and no live member is shown.</p>';
     html += '<div class="rr-summary">';
     html += stat(sum.all, 'All at-risk');
     html += stat(sum.newMember, 'New drop-off');
@@ -187,9 +196,10 @@
       html += '<div class="rr-row-top"><div><div class="rr-name">' + esc(ctx, item.name) + '</div><div class="rr-meta">' +
         esc(ctx, item.program || 'Program') + (item.rank ? ' · ' + esc(ctx, item.rank) : '') + '</div></div>';
       html += '<div class="rr-badges"><span class="rr-badge">' + esc(ctx, item.schoolLabel) + '</span><span class="rr-badge ' + esc(ctx, item.risk) + '">' + esc(ctx, item.riskLabel) + '</span></div></div>';
-      html += '<div class="rr-meta">' + item.daysSince + ' days since last check-in · ' + esc(ctx, pretty(item.lastCheckinOn)) + '</div>';
-      html += '<div class="rr-meta">' + esc(ctx, outreachLine(item)) + (item.snoozedUntil ? ' · Snoozed until ' + esc(ctx, item.snoozedUntil) : '') + '</div>';
+      html += '<div class="rr-meta">' + (item.lastCheckinOn ? 'Last class ' + esc(ctx, pretty(item.lastCheckinOn)) + ' · ' + item.daysSince + ' days ago' : 'No check-ins yet') + '</div>';
+      html += '<div class="rr-meta">' + esc(ctx, outreachLine(item)) + (item.snoozedUntil ? ' · Snoozed until ' + esc(ctx, pretty(item.snoozedUntil)) : '') + '</div>';
       html += '<div class="rr-acts">';
+      if (ctx.live) html += '<button type="button" data-act="open-member" data-id="' + esc(ctx, item.memberId) + '">Open profile</button>';
       html += '<button type="button" class="primary" data-act="rr-send" data-id="' + esc(ctx, item.memberId) + '">Send Check-In Message</button>';
       html += '<button type="button" data-act="rr-copy" data-id="' + esc(ctx, item.memberId) + '">Copy Message</button>';
       html += '<button type="button" data-act="rr-note" data-id="' + esc(ctx, item.memberId) + '">Log Note</button>';
@@ -219,7 +229,7 @@
     }
     if (state.sheet.kind === 'send') {
       return '<div class="rr-sheet"><p class="rr-meta">' + esc(ctx, item.template.subject) + '</p><p>' + esc(ctx, item.template.text).replace(/\n/g, '<br>') + '</p>' +
-        '<button type="button" class="primary" data-act="rr-send-go" data-id="' + esc(ctx, item.memberId) + '">Send with delivery flags</button>' +
+        '<button type="button" class="primary" data-act="rr-send-go" data-id="' + esc(ctx, item.memberId) + '">Send email</button>' +
         '<button type="button" data-act="rr-copy" data-id="' + esc(ctx, item.memberId) + '">Copy Message</button></div>';
     }
     return '';
@@ -235,7 +245,7 @@
   }
 
   function current(ctx, id) {
-    return (ctx && ctx.live ? findLive(id) : findSample(id)) || findSample(id);
+    return ctx && ctx.live ? findLive(id) : findSample(id);
   }
 
   function copyText(text) {
@@ -249,15 +259,26 @@
     if (!ctx || !ctx.live || typeof ctx.api !== 'function') return Promise.resolve();
     var q = '/v1/retention-radar?bucket=' + encodeURIComponent(state.bucket);
     if (state.school !== 'all') q += '&school=' + encodeURIComponent(state.school);
+    state.asked = q;
     return ctx.api(q).then(function (res) {
-      if (res && res.ok && res.body) state.live = res.body;
+      if (state.asked !== q) return;
+      if (res && res.ok && res.body && Array.isArray(res.body.rows)) { state.live = res.body; state.error = ''; }
+      else state.error = res && res.status === 403 ? 'Your login cannot open this list.' : 'This list did not load.';
       if (ctx.render) ctx.render();
     });
+  }
+
+  /** Say plainly when the server did not take a change. */
+  function settled(ctx, res, good) {
+    if (!ctx.toast) return;
+    if (res && res.ok) ctx.toast('ok', good);
+    else ctx.toast('bad', res && res.offline ? 'The CRM did not answer. Nothing was saved.' : 'That did not save.');
   }
 
   function handle(act, el, ctx) {
     ctx = ctx || {};
     if (!act || act.indexOf('rr-') !== 0) return false;
+    if (act === 'rr-retry') { state.error = ''; pull(ctx); if (ctx.render) ctx.render(); return true; }
     var id = el.getAttribute('data-id') || '';
     if (act === 'rr-school') {
       state.school = id || 'all';
@@ -289,7 +310,7 @@
       if (ctx.live && ctx.api) {
         ctx.api('/v1/retention-radar/members/' + id + '/note', { method: 'POST', body: { body: body } }).then(function (res) {
           if (ctx.toast) ctx.toast(res && res.ok ? 'ok' : 'bad', res && res.ok ? 'Note saved for every instructor.' : 'The note was not saved.');
-          state.sheet = null;
+          if (res && res.ok) state.sheet = null;
           pull(ctx);
         });
       } else {
@@ -306,8 +327,9 @@
       var reason = reasonEl ? reasonEl.value : state.reason;
       var days = Number(el.getAttribute('data-days') || 7);
       if (ctx.live && ctx.api) {
-        ctx.api('/v1/retention-radar/members/' + id + '/snooze', { method: 'POST', body: { days: days, reason: reason } }).then(function () {
-          state.sheet = null;
+        ctx.api('/v1/retention-radar/members/' + id + '/snooze', { method: 'POST', body: { days: days, reason: reason } }).then(function (res) {
+          if (res && res.ok) state.sheet = null;
+          settled(ctx, res, 'Snoozed for ' + days + ' days.');
           pull(ctx);
         });
       } else {
@@ -321,7 +343,7 @@
     }
     if (act === 'rr-dismiss') {
       if (ctx.live && ctx.api) {
-        ctx.api('/v1/retention-radar/members/' + id + '/dismiss', { method: 'POST', body: { reason: 'Resolved' } }).then(function () { pull(ctx); });
+        ctx.api('/v1/retention-radar/members/' + id + '/dismiss', { method: 'POST', body: { reason: 'Resolved' } }).then(function (res) { settled(ctx, res, 'Taken off the list.'); pull(ctx); });
       } else {
         state.sample = state.sample.filter(function (item) { return item.memberId !== id; });
         if (ctx.toast) ctx.toast('ok', 'Removed from the sample queue.');
@@ -332,9 +354,12 @@
     if (act === 'rr-send-go') {
       if (ctx.live && ctx.api) {
         ctx.api('/v1/retention-radar/members/' + id + '/message', { method: 'POST', body: { channel: 'email' } }).then(function (res) {
-          var sent = res && res.body && res.body.sent;
-          if (ctx.toast) ctx.toast(sent ? 'ok' : 'ok', sent ? 'Check-in message sent.' : 'Delivery is off. Copy the message to follow up.');
-          state.sheet = null;
+          var sent = res && res.ok && res.body && res.body.sent === true;
+          var why = res && res.offline ? 'The CRM did not answer. Check the profile before you send it again.'
+            : res && res.body && res.body.reason === 'no_recipient' ? 'Not sent. There is no email on file for this family.'
+            : 'Not sent. Copy the message and follow up another way.';
+          if (ctx.toast) ctx.toast(sent ? 'ok' : 'bad', sent ? 'Email sent.' : why);
+          if (sent) state.sheet = null;
           pull(ctx);
         });
       } else {
@@ -357,6 +382,7 @@
     state.school = 'all';
     state.bucket = 'all';
     state.live = null;
+    state.error = '';
     state.sheet = null;
     state.sample = sampleRows();
   }

@@ -1,0 +1,241 @@
+/** The live staff desk, clicked through with a stubbed server: it says "In", "Booked", or
+ * "Saved" only after the server does, and it never changes anyone on a single stray tap. */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { ANA, BEN, CLASS, PARENT, TODAY, full, ok } from './live-desk-fixtures.ts';
+import { bootDesk, type Reply } from './live-desk-harness.ts';
+
+type Sent = { method: string; path: string; body: any };
+const refuse = (status: number, code: string, message = ''): Reply => ({ status, body: { error: { code, message } } });
+const OFFLINE: Reply = { status: 0, body: null };
+const NOON = '2026-12-24T22:32:00.000Z';
+const recorded = ok({ result: 'recorded', id: 'c1', checkedInAt: NOON }, 201);
+
+/** Boots a page and keeps every write. `special` answers the paths a test cares about. */
+async function desk(hash: string, special: (sent: Sent) => Reply | undefined = () => undefined, width = 1280) {
+  const sent: Sent[] = [];
+  const page = bootDesk(hash, (path, body, method = 'GET') => {
+    const call = { method, path, body };
+    if (method !== 'GET') sent.push(call);
+    const reply = special(call);
+    if (reply === OFFLINE) throw new TypeError('offline');
+    return reply ?? full(path);
+  }, width);
+  await page.settle();
+  const click = async (act: string, attrs: Record<string, string> = {}) => { page.click(act, attrs); await page.settle(); };
+  return { ...page, sent, click, posts: (path: string) => sent.filter(row => row.path === path), text: () => page.html().replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ') };
+}
+const checkin = (reply: (body: any) => Reply) => (call: Sent) => call.path === '/v1/checkins' && call.method === 'POST' ? reply(call.body) : undefined;
+const who = { 'data-id': ANA, 'data-name': 'Ana Alder', 'data-school': 'waunakee' };
+
+test('a profile check-in is sent to the server and shows the time it recorded', async () => {
+  const page = await desk('#members', checkin(() => recorded));
+  await page.click('open', { 'data-id': ANA });
+  assert.match(page.html(), /data-act="ci-go"/);
+  await page.click('ci-go', who);
+  assert.deepEqual(page.posts('/v1/checkins').map(row => row.body), [{ memberId: ANA, locationId: 'waunakee', source: 'staff' }]);
+  assert.match(page.text(), /Ana Alder In at 4:32 PM/);
+});
+
+test('a class list checks a student into that class', async () => {
+  const page = await desk('#today', checkin(() => recorded));
+  await page.click('class-open', { 'data-id': CLASS });
+  assert.match(page.html(), new RegExp(`data-act="ci-go"[^>]*data-id="${ANA}"[^>]*data-session="${CLASS}"`));
+  assert.match(page.text(), /Ben Birch In at 4:32 PM/, 'someone already in shows the time, not a button');
+  await page.click('ci-go', { ...who, 'data-session': CLASS });
+  assert.equal(page.posts('/v1/checkins')[0].body.sessionId, CLASS);
+});
+
+test('the door desk finds a real student and checks them in', async () => {
+  const page = await desk('#door', checkin(() => recorded));
+  page.type('ci-q', 'ald');
+  await page.settle();
+  assert.match(page.text(), /Ana Alder/);
+  await page.click('ci-go', who);
+  assert.equal(page.posts('/v1/checkins').length, 1);
+  assert.match(page.text(), /In at 4:32 PM/);
+});
+
+test('Find checks in the student it found', async () => {
+  const page = await desk('#today', checkin(() => recorded));
+  await page.click('cmd-open');
+  page.type('cmd-q', 'ana');
+  await page.settle();
+  assert.match(page.text(), /Check in Ana Alder/);
+  await page.click('cmd-go', { 'data-kind': 'checkin', 'data-id': ANA });
+  assert.equal(page.posts('/v1/checkins').length, 1);
+  assert.match(page.text(), /In at 4:32 PM/);
+});
+
+test('a check-in that did not save never says In', async () => {
+  for (const [reply, says] of [
+    [refuse(503, 'checkin_disabled'), /not turned on yet, so Ana Alder was not checked in/],
+    [refuse(409, 'inactive_membership'), /no active membership at .*Nothing was recorded/],
+    [refuse(409, 'waiver_required'), /needs to sign a waiver first/],
+    [refuse(500, 'internal'), /did not save/],
+    [ok({ result: 'refused' }), /did not save/],
+    [OFFLINE, /The CRM did not answer/],
+  ] as [Reply, RegExp][]) {
+    const page = await desk('#members', checkin(() => reply));
+    await page.click('open', { 'data-id': ANA });
+    await page.click('ci-go', who);
+    assert.match(page.text(), says);
+    assert.doesNotMatch(page.text(), /Ana Alder (Already in|In) at/);
+  }
+});
+
+test('a second tap says they are already in, and Undo removes only what this desk recorded', async () => {
+  const again = await desk('#members', checkin(() => ok({ result: 'duplicate', id: 'c1', checkedInAt: NOON })));
+  await again.click('open', { 'data-id': ANA });
+  await again.click('ci-go', who);
+  assert.match(again.text(), /Already in at 4:32 PM/);
+  assert.doesNotMatch(again.html(), /data-act="ci-undo"/);
+
+  const page = await desk('#members', call => call.method === 'DELETE' ? ok({ undone: true }) : checkin(() => recorded)(call));
+  await page.click('open', { 'data-id': ANA });
+  await page.click('ci-go', who);
+  await page.click('ci-undo');
+  assert.equal(page.sent.filter(row => row.method === 'DELETE')[0].path, '/v1/checkins/c1');
+  assert.match(page.text(), /Check-in removed/);
+  assert.match(page.html(), /data-act="ci-go"/);
+});
+
+test('a student on hold is checked in only when staff choose to', async () => {
+  const page = await desk('#members', checkin(body => body.checkinOverride ? recorded : refuse(409, 'membership_frozen')));
+  await page.click('open', { 'data-id': ANA });
+  await page.click('ci-go', who);
+  assert.match(page.text(), /on hold\. Nothing was recorded/);
+  assert.equal(page.posts('/v1/checkins')[0].body.checkinOverride, undefined);
+  await page.click('ci-anyway', who);
+  assert.equal(page.posts('/v1/checkins')[1].body.checkinOverride, true);
+  assert.match(page.text(), /In at 4:32 PM/);
+});
+
+const BOOK = `/v1/sessions/${CLASS}/bookings`;
+async function booking(reply: (body: any) => Reply) {
+  const page = await desk('#members', call => call.path === BOOK ? reply(call.body) : undefined);
+  await page.click('open', { 'data-id': ANA });
+  page.fields['cb-session'] = CLASS;
+  return page;
+}
+
+test('booking a student without a card asks for a reason, then sends it', async () => {
+  const page = await booking(body => body.overrideReason ? ok({ bookings: [{ id: 'b', status: 'booked' }] }, 201) : refuse(409, 'override_reason_required'));
+  await page.click('cb-book', { 'data-id': ANA });
+  assert.match(page.text(), /Reason for booking anyway/);
+  assert.doesNotMatch(page.text(), /Booked:/);
+  page.fields['cb-reason'] = 'ok';
+  await page.click('cb-book', { 'data-id': ANA });
+  assert.equal(page.posts(BOOK).length, 1, 'a two letter reason is not sent');
+  page.fields['cb-reason'] = 'Card is coming Friday';
+  await page.click('cb-book', { 'data-id': ANA });
+  assert.deepEqual(page.posts(BOOK)[1].body, { memberId: ANA, overrideReason: 'Card is coming Friday' });
+  assert.match(page.text(), /Booked:/);
+});
+
+test('booking says waitlist, refused, or no answer exactly as the server did', async () => {
+  for (const [reply, says] of [
+    [ok({ bookings: [{ id: 'b', status: 'waitlist' }] }, 201), /On the waitlist for/],
+    [refuse(409, 'no_payment_method', 'Add a card first.'), /Add a card first\. Nothing was booked/],
+    [refuse(403, 'forbidden', 'Your login cannot book classes.'), /Nothing was booked/],
+    [OFFLINE, /The CRM did not answer/],
+  ] as [Reply, RegExp][]) {
+    const page = await booking(() => reply);
+    await page.click('cb-book', { 'data-id': ANA });
+    assert.match(page.text(), says);
+    assert.doesNotMatch(page.text(), /Booked:/);
+  }
+});
+
+test('editing a student starts from their real details and sends only the change', async () => {
+  const page = await desk('#members', call => call.path === '/v1/profile/edit' ? ok({ persisted: true }) : undefined);
+  await page.click('open', { 'data-id': ANA });
+  await page.click('me-member');
+  assert.match(page.html(), /id="me-firstName"[^>]*value="Ana"/);
+  assert.match(page.html(), /id="me-addressLine1"[^>]*value="1 Oak St"/);
+  page.fields['me-addressLine1'] = '9 Elm St';
+  await page.click('me-save');
+  assert.deepEqual(page.posts('/v1/profile/edit').map(row => row.body), [{ memberId: ANA, patch: { addressLine1: '9 Elm St' } }]);
+  assert.match(page.text(), /Student details saved/);
+});
+
+test('an edit the server did not keep stays open and says so', async () => {
+  for (const [reply, says] of [
+    [ok({ persisted: false, dryRun: true }), /Nothing was saved\./],
+    [refuse(403, 'forbidden', 'A school lead changes names.'), /A school lead changes names\./],
+    [OFFLINE, /The CRM did not answer/],
+  ] as [Reply, RegExp][]) {
+    const page = await desk('#members', call => call.path === '/v1/profile/edit' ? reply : undefined);
+    await page.click('open', { 'data-id': ANA });
+    await page.click('me-member');
+    page.fields['me-addressLine1'] = '9 Elm St';
+    await page.click('me-save');
+    assert.match(page.text(), says);
+    assert.doesNotMatch(page.text(), /details saved/);
+    assert.match(page.html(), /id="me-addressLine1"[^>]*value="9 Elm St"/, 'what was typed is still there');
+  }
+});
+
+test('a parent phone is saved to that parent, and a front desk login is not offered names or emails', async () => {
+  const path = `/v1/desk/members/${ANA}/guardians/${PARENT}`;
+  const page = await desk('#members', call => call.path === path ? ok({ saved: true })
+    : call.path === '/v1/me' ? ok({ role: 'staff', platformRole: 'front_desk', email: 'kim@example.test', locationIds: ['waunakee'] }) : undefined);
+  await page.click('open', { 'data-id': ANA });
+  await page.click('me-parent', { 'data-id': PARENT });
+  assert.doesNotMatch(page.html(), /id="me-(firstName|email)"/);
+  page.fields['me-phone'] = '608-555-0199';
+  await page.click('me-save');
+  assert.deepEqual(page.sent.filter(row => row.path === path), [{ method: 'PATCH', path, body: { phone: '608-555-0199' } }]);
+  assert.match(page.text(), /Parent saved/);
+});
+
+test('the bubble in the member list opens a text to that student', async () => {
+  const page = await desk('#members');
+  assert.match(page.html(), new RegExp(`data-act="compose-member"[^>]*data-channel="text"[^>]*data-id="${ANA}"`));
+  await page.click('compose-member', { 'data-id': ANA, 'data-channel': 'text' });
+  assert.match(page.html(), /id="compose-body"|<textarea/);
+  assert.match(page.text(), /Ana Alder/);
+});
+
+test('hold and cancel ask first, and nothing changes until the form is complete', async () => {
+  for (const [tx, fields, body] of [
+    ['hold', { 'ps-reason': 'travel', 'ps-date': '2027-02-01' }, { memberId: ANA, reason: 'travel', resumeOn: '2027-02-01' }],
+    ['cancel', { 'ps-reason': 'Moving away', 'ps-date': TODAY }, { memberId: ANA, reason: 'Moving away', canceledOn: TODAY }],
+  ] as [string, Record<string, string>, unknown][]) {
+    const page = await desk('#pipeline', call => call.path === '/v1/members/pipeline/' + tx ? ok({ ok: true }) : undefined);
+    await page.click('pipe-transition', { 'data-tx': tx, 'data-id': ANA });
+    assert.equal(page.sent.length, 0);
+    page.fields['ps-reason'] = '';
+    await page.click('ps-go');
+    assert.equal(page.sent.length, 0);
+    Object.assign(page.fields, fields);
+    await page.click('ps-go');
+    assert.deepEqual(page.sent, [{ method: 'POST', path: '/v1/members/pipeline/' + tx, body }]);
+  }
+});
+
+test('a stage change the server refused is not reported as done', async () => {
+  const page = await desk('#leads', call => call.path === '/v1/members/pipeline/book-trial' ? refuse(503, 'pipeline_write_disabled') : undefined);
+  await page.click('pipe-transition', { 'data-tx': 'book-trial', 'data-id': 'l1' });
+  await page.click('ps-go');
+  assert.equal(page.posts('/v1/members/pipeline/book-trial')[0].body.trialOn, TODAY);
+  assert.match(page.text(), /turned off, so nothing was saved/);
+  assert.doesNotMatch(page.text(), /Trial booked/);
+});
+
+test('each page asks for the same thing once', async () => {
+  for (const hash of ['#today', '#members', '#leads', '#radar', '#door', '#map', '#funnel', '#testing', '#messages']) {
+    const page = await desk(hash);
+    const seen = page.paths();
+    const twice = [...new Set(seen.filter((path, i) => seen.indexOf(path) !== i))];
+    assert.deepEqual(twice, [], hash);
+  }
+});
+
+test('another student’s check-in never shows on this one', async () => {
+  const page = await desk('#members', checkin(() => recorded));
+  await page.click('ci-go', { 'data-id': BEN, 'data-name': 'Ben Birch', 'data-school': 'verona' });
+  await page.click('open', { 'data-id': ANA });
+  assert.doesNotMatch(page.text(), /Ana Alder In at/);
+  assert.match(page.html(), new RegExp(`data-act="ci-go" data-id="${ANA}"`));
+});
