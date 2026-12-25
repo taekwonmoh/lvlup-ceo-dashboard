@@ -18,7 +18,7 @@ Guest party booking is a separate contract in [WEBSITE-EMBEDS.md](WEBSITE-EMBEDS
 
 ## Public event links
 
-Each event has one editable slug. LVLUP events use `https://lvlupma.com/events/<slug>`. Go Ninja events use `https://goninja.net/events/<slug>`. A blank slug is built from the title and the date. A collision gets `-2`, then `-3`.
+Each event has one editable slug. Events for both brands use `https://lvlupma.com/events/<slug>`. A blank slug is built from the title and the date. A collision gets `-2`, then `-3`.
 
 Class booking and event booking move to this CRM on **January 1, 2027**. February 2, 2027 is only a fallback morning for tuition drafts. It is not the booking cutover.
 

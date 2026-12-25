@@ -22,10 +22,10 @@ function pool(opts: { signed?: boolean; applicable?: boolean } = {}) {
   const applicable = opts.applicable !== false;
   const query = async (sql: string) => {
     calls.push(sql);
-    if (/from members where id/i.test(sql)) return { rows: [{ id: MEMBER, location_id: 'waunakee', brand: 'lvlup', program_label: 'Taekwondo' }], rowCount: 1 };
+    if (/from members m/i.test(sql)) return { rows: [{ id: MEMBER, location_id: 'waunakee', brand: 'lvlup', program: 'taekwondo' }], rowCount: 1 };
     if (/from waiver_rules/i.test(sql)) return { rows: applicable ? [{ subject_kind: 'membership', subject_type: 'tkd', template_code: 'lvlup_membership', location_id: null, brand: 'lvlup', required: true }] : [], rowCount: applicable ? 1 : 0 };
     if (/from waiver_template_versions/i.test(sql)) return { rows: [{ template_code: 'lvlup_membership', version_id: 'v1', version_number: 1, require_resign: false, published: true }], rowCount: 1 };
-    if (/from waiver_signatures/i.test(sql)) return { rows: opts.signed ? [{ template_code: 'lvlup_membership', version_id: 'v1', version_number: 1 }] : [], rowCount: opts.signed ? 1 : 0 };
+    if (/from waiver_signatures/i.test(sql)) return { rows: opts.signed ? [{ subject_id: MEMBER, template_code: 'lvlup_membership', version_id: 'v1', version_number: 1 }] : [], rowCount: opts.signed ? 1 : 0 };
     if (/from waiver_item_overrides/i.test(sql)) return { rows: [], rowCount: 0 };
     return { rows: [], rowCount: 0 };
   };

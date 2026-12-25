@@ -1,23 +1,21 @@
-/* Staff control for Go Ninja household sibling discounts. Sample only. */
+/* Staff control for Go Ninja household sibling discounts. */
 (function () {
   var HD = window.HouseholdDiscounts;
   var view = { locationId: 'goninjaW', program: 'all' };
   var bag = null;
-  var liveLoaded = false; // one-time GET guard in live mode
-  var liveNote = '';      // gate-honest status for the live panel
+  var live = ''; // the live desk: loading, on, off, or failed
 
-  // In live mode, load the published rules from the backend once, replacing the
-  // local bag. Reads need no gate, so the rules are real even while writes are off.
+  // On the live desk, load the saved rules once. The card shows only when the server says
+  // it will save changes; while it will not, there is nothing here to use.
   function loadLiveRules(ctx) {
-    if (!ctx || !ctx.live || !ctx.api || liveLoaded) return;
-    liveLoaded = true;
+    if (!ctx.api || live) return;
+    live = 'loading';
     ctx.api('/v1/households/discount-rules').then(function (res) {
-      if (res && res.ok && res.body && res.body.rules && res.body.rules.length) {
-        try { bag = res.body.rules.map(HD.cleanRule); } catch (err) { /* keep local */ }
+      var body = (res && res.ok && res.body) || null;
+      if (body && body.rules && body.rules.length) {
+        try { bag = body.rules.map(HD.cleanRule); } catch (err) { body = null; }
       }
-      liveNote = (res && res.body && res.body.enabled)
-        ? 'Live — saved rules apply to Go Ninja enrollment quotes.'
-        : 'Live — editing is gated off (HOUSEHOLD_DISCOUNTS_ENABLED=0); Save validates but stores nothing.';
+      live = !body ? 'failed' : body.enabled ? 'on' : 'off';
       ctx.render();
     });
   }
@@ -149,7 +147,7 @@
   function liveHtml(rule, error) {
     if (error) return '<p class="meta">' + esc(error) + '</p>';
     var quote = example(rule);
-    var names = ['Sample child 1', 'Sample child 2', 'Sample child 3'];
+    var names = ['Child 1', 'Child 2', 'Child 3'];
     var campNote = '';
     if (rule.multiWeek && rule.program !== 'summer_camp') {
       var loc = rule.locationId === 'all' ? 'goninjaW' : rule.locationId;
@@ -166,15 +164,15 @@
         }],
       });
       var kid = camp.children[0];
-      campNote = '<p class="meta">Camp bundle sample: ' + esc(rule.multiWeek.minWeeks) + ' weeks, list ' + esc(money(kid.listCents)) + ', due ' + esc(money(kid.dueCents)) + '.</p>';
+      campNote = '<p class="meta">Camp bundle example: ' + esc(rule.multiWeek.minWeeks) + ' weeks, list ' + esc(money(kid.listCents)) + ', due ' + esc(money(kid.dueCents)) + '.</p>';
     }
     return quote.children.map(function (child, index) {
       var extra = '';
       if (child.siblingLabel) extra += ' · ' + child.siblingLabel;
       if (child.multiWeekLabel) extra += ' · ' + child.multiWeekLabel;
       return '<div class="hh-line"><span>' + esc(names[index] + extra) + '</span><strong>' + esc(money(child.dueCents)) + '</strong></div>';
-    }).join('') + '<div class="hh-line hh-total"><span>Sample due</span><strong>' + esc(money(quote.dueCents)) + '</strong></div>' +
-      '<p class="meta">List ' + esc(money(quote.listCents)) + ' · Savings ' + esc(money(quote.discountCents)) + ' · No real charges.</p>' + campNote;
+    }).join('') + '<div class="hh-line hh-total"><span>Total due</span><strong>' + esc(money(quote.dueCents)) + '</strong></div>' +
+      '<p class="meta">List ' + esc(money(quote.listCents)) + ' · Savings ' + esc(money(quote.discountCents)) + ' · This is an example. Nothing is charged.</p>' + campNote;
   }
 
   function paintLive() {
@@ -185,9 +183,13 @@
   }
 
   function panel(ctx) {
-    if (ctx && ctx.live) loadLiveRules(ctx);
+    var onLive = !!(ctx && ctx.live);
+    if (onLive) loadLiveRules(ctx);
+    if (onLive && live === 'failed') {
+      return '<section class="hh-card" id="hh-card"><h2>Household &amp; Sibling Discounts</h2><p>The saved discounts did not load.</p><button type="button" class="big" data-act="hh-retry">Try again</button></section>';
+    }
+    if (onLive && live !== 'on') return '';
     var rule = current();
-    var noteHtml = (ctx && ctx.live && liveNote) ? '<div class="note live-note" role="status">' + esc(liveNote) + '</div>' : '';
     var programs = [
       ['all', 'All Go Ninja programs'],
       ['ninja_8wk', '8-week academy'],
@@ -209,9 +211,8 @@
         '<label>Bundle amount<input id="hh-multi" inputmode="decimal" value="' + esc(rule.multiWeek ? valueOf(rule.multiWeek.discount) : '') + '"></label>'
       : '';
     return '<section class="hh-card" id="hh-card"><div class="hh-top"><div><p class="qbo-kicker">Go Ninja</p><h2>Household &amp; Sibling Discounts</h2>' +
-      '<p class="lede">1st child pays the sample price. The 2nd child and each child after that discount automatically, including when a sibling is already enrolled.</p></div>' +
-      '<a class="big primary" href="goninja.html">Open Go Ninja web preview</a></div>' +
-      noteHtml +
+      '<p class="lede">1st child pays the full price. The 2nd child and each child after that discount automatically, including when a sibling is already enrolled.</p></div>' +
+      (onLive ? '' : '<a class="big primary" href="goninja.html">Open Go Ninja web preview</a>') + '</div>' +
       '<div class="hh-grid"><label>School<select id="hh-loc">' + opts([['goninjaW', 'Go Ninja Waunakee'], ['goninjaV', 'Go Ninja Verona'], ['all', 'Both Go Ninja schools']], rule.locationId) + '</select></label>' +
       '<label>Program<select id="hh-program">' + opts(programs, rule.program) + '</select></label>' +
       '<label>When two discounts apply<select id="hh-mode"><option value="stackable"' + (rule.mode === 'stackable' ? ' selected' : '') + '>Stack both</option><option value="best"' + (rule.mode === 'best' ? ' selected' : '') + '>Use the larger one</option></select></label>' +
@@ -223,9 +224,9 @@
       '<button type="button" class="chip' + (rule.active ? ' on' : '') + '" id="hh-active" data-act="hh-active" aria-pressed="' + (rule.active ? 'true' : 'false') + '">' + (rule.active ? 'Rule on' : 'Rule off') + '</button>' +
       '<div id="hh-live">' + liveHtml(rule) + '</div>' +
       '<div class="hh-actions"><button type="button" class="big primary" data-act="hh-save">Save discount rules</button>' +
-      '<button type="button" class="big" data-act="hh-reset">Restore sample defaults</button></div>' +
+      (onLive ? '</div></section>' : '<button type="button" class="big" data-act="hh-reset">Restore sample defaults</button></div>' +
       '<p class="meta">Sample studio preview. Tuition can pass the card fee. Pro Shop stays off. Belt testing is included with tuition.</p>' +
-      '<div class="chips"><a class="chip" href="goninja.html#academy">8-week academy</a><a class="chip" href="goninja.html#camp">Summer camp</a><a class="chip" href="goninja.html#afterschool">Afterschool</a></div></section>';
+      '<div class="chips"><a class="chip" href="goninja.html#academy">8-week academy</a><a class="chip" href="goninja.html#camp">Summer camp</a><a class="chip" href="goninja.html#afterschool">Afterschool</a></div></section>');
   }
 
   function persist(ctx, text) {
@@ -236,6 +237,7 @@
 
   function handle(act, el, ctx) {
     if (!act || act.indexOf('hh-') !== 0) return false;
+    if (act === 'hh-retry') { live = ''; ctx.render(); return true; }
     if (act === 'hh-reset') {
       try { localStorage.removeItem(HD.STORAGE_KEY); } catch (err) { /* private mode */ }
       bag = HD.defaultRules();
@@ -258,22 +260,18 @@
       if (saved.error) { ctx.toast('bad', saved.error); return true; }
       view = { locationId: saved.rule.locationId, program: saved.rule.program };
       upsert(saved.rule);
-      // Live: PUT the full rule set. The backend validates and, when
-      // HOUSEHOLD_DISCOUNTS_ENABLED is on, persists; while off it returns
-      // { disabled } and stores nothing — reported honestly, no charge.
       if (ctx.live && ctx.api) {
         ensure();
         ctx.api('/v1/households/discount-rules', { method: 'PUT', body: { rules: bag } }).then(function (res) {
-          if (res.offline) { ctx.toast('bad', 'The sandbox API is offline. Nothing was saved.'); return; }
+          if (res.offline) { ctx.toast('bad', 'No answer came back. Load the page again to see what was saved.'); return; }
           if (!res.ok) {
             var msg = res.body && res.body.error && res.body.error.message ? res.body.error.message : 'Those rules could not be saved.';
             ctx.toast('bad', msg);
             return;
           }
           if (res.body && res.body.rules) { try { bag = res.body.rules.map(HD.cleanRule); } catch (err) { /* keep */ } }
-          ctx.toast('ok', res.body && res.body.persisted
-            ? 'Discount rules saved. Nothing was charged.'
-            : 'Editing is gated off (HOUSEHOLD_DISCOUNTS_ENABLED=0). Rules validated but not saved.');
+          if (res.body && res.body.persisted) ctx.toast('ok', 'Discount rules saved. Nothing was charged.');
+          else ctx.toast('bad', 'Sibling discounts are turned off, so nothing was saved.');
           ctx.render();
         });
         return true;

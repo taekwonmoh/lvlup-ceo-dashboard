@@ -1,15 +1,16 @@
 /**
  * Today / Vital Stats from CRM invoices and memberships.
  *
- * Revenue is the same billed total the HQ summary uses: non-shadow invoices
- * in open or paid status, line amounts, America/Chicago month. It is not a
- * GymDesk snapshot. Headcount is distinct members on an active or past-due
+ * Revenue is the same total the HQ summary uses: non-shadow invoices in open or
+ * paid status, plus payments collected (src/collected-revenue.ts), America/Chicago
+ * month, before sales tax and card fees. Headcount is distinct members on an active or past-due
  * membership. Pending bills are not added on top of an open invoice.
  *
  * CRM_VITALS_ENABLED defaults off. While off, the route returns enabled:false
  * and the desk keeps its sample chart. Nothing here charges.
  */
-import { assertStaff, type Actor } from './auth.ts';
+import { assertStaff, platformRoleOf, type Actor } from './auth.ts';
+import { collectedRevenue } from './collected-revenue.ts';
 import { CrmError } from './errors.ts';
 import { chicagoToday } from './dates.ts';
 import type { SqlPool } from './query.ts';
@@ -18,6 +19,11 @@ export type VitalsEnv = { CRM_VITALS_ENABLED?: string };
 
 export function deskVitalsEnabled(env: VitalsEnv | undefined): boolean {
   return env?.CRM_VITALS_ENABLED === '1';
+}
+
+/** The Revenue switch decides. An instructor login without switches does not see it. */
+export function canSeeRevenue(actor: Actor): boolean {
+  return actor.access ? actor.access.revenue === true : platformRoleOf(actor) !== 'coach';
 }
 
 function monthWindow(asOf: string): { start: string; nextStart: string; priorStart: string } {
@@ -49,7 +55,8 @@ async function revenueCents(pool: SqlPool, scope: string[] | null, start: string
         and (i.created_at at time zone 'America/Chicago')::date < $3::date`,
     [scope, start, end],
   );
-  return Number(r.rows[0]?.cents) || 0;
+  const collected = await collectedRevenue(pool, scope, start, end);
+  return collected.reduce((sum, row) => sum + row.cents, Number(r.rows[0]?.cents) || 0);
 }
 
 async function headcount(pool: SqlPool, scope: string[] | null): Promise<number> {
@@ -73,7 +80,7 @@ export async function deskVitals(pool: SqlPool, actor: Actor | null, env: Vitals
   const day = asOf && /^\d{4}-\d{2}-\d{2}$/.test(asOf) ? asOf : chicagoToday();
   const window = monthWindow(day);
   const scope = schoolScope(actor);
-  const showRevenue = !actor.access || actor.access.revenue === true;
+  const showRevenue = canSeeRevenue(actor);
   const [current, prior, members] = await Promise.all([
     showRevenue ? revenueCents(pool, scope, window.start, window.nextStart) : Promise.resolve(null),
     showRevenue ? revenueCents(pool, scope, window.priorStart, window.start) : Promise.resolve(null),

@@ -2,9 +2,8 @@
  *
  * A student who finished their trial scans the studio QR → this page. They see the school's
  * memberships (from GET /v1/public/enroll/plans), pick one + a term, enter their info, and
- * enroll (POST /v1/public/enroll/member). While the enroll gate is OFF (shipped), the server returns
- * a QUOTE preview and creates nothing; the page shows the price + the $100 trial credit and
- * says a coach will finish it. No raw card is ever collected on the page — card capture is
+ * send it (POST /v1/public/enroll/member). The server saves a request for the front desk and
+ * creates no member; the page says the school will finish it. No raw card is ever collected on the page — card capture is
  * the processor's own tokenizer (Accept.js), wired on at go-live. Nothing here charges.
  *
  * Plans are DATA-DRIVEN: whatever the catalog returns renders. Live when ?api= is permitted;
@@ -18,7 +17,11 @@
 
   function qs(name) { try { return new URLSearchParams(location.search).get(name) || ''; } catch (err) { return ''; } }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
-  function money(cents) { return '$' + (Math.round(Number(cents) || 0) / 100).toFixed(0); }
+  /** Whole dollars when it is, and cents when it is not. A price is never rounded. */
+  function money(cents) {
+    var n = Math.round(Number(cents) || 0);
+    return '$' + (n / 100).toFixed(n % 100 ? 2 : 0).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  }
   function permittedApi(origin) { try { return !!(root.CrmStaffEnv && root.CrmStaffEnv.permitted(origin)); } catch (err) { return false; } }
 
   function resolveSchool() {
@@ -29,8 +32,8 @@
   function samplePlans() {
     return {
       plans: [
-        { planId: 'p_flex', name: 'FLEX — Unlimited (pay as you go)', program: 'taekwondo', amountCents: 21900 },
-        { planId: 'p_mini', name: 'Mini Tigers (ages 3–4)', program: 'mini_tiger', amountCents: 11900 },
+        { planId: 'p_flex', name: 'FLEX — Unlimited (pay as you go)', program: 'taekwondo', amountCents: 21900, prepaid12moCents: 223380, pays: 'a month' },
+        { planId: 'p_mini', name: 'Mini Tigers (ages 3–4)', program: 'mini_tiger', amountCents: 11900, prepaid12moCents: 121380, pays: 'a month' },
       ],
       terms: [
         { term: 'monthly', label: 'Monthly', discountPct: 0 },
@@ -55,34 +58,34 @@
       if (!live) { state.catalog = samplePlans(); render(); return; }
       render();
       apiGet('/v1/public/enroll/plans?school=' + encodeURIComponent(school)).then(function (body) {
-        state.catalog = (body && Array.isArray(body.plans)) ? body : samplePlans();
+        state.catalog = (body && Array.isArray(body.plans)) ? body : { plans: [] };
         render();
-      }).catch(function () { state.catalog = samplePlans(); render(); });
+      }).catch(function () { state.catalog = { plans: [] }; render(); });
     }
 
     function selectedPlan() { return (state.catalog.plans || []).filter(function (p) { return p.planId === state.planId; })[0] || null; }
-    function dueFor(plan) {
-      if (!plan) return 0;
-      var m = Number(plan.amountCents || plan.monthlyCents || 0);
-      return state.term === 'prepaid_12mo' ? Math.round(m * 12 * 0.85) : m;
-    }
+    /** The 12-month price is only on plans that have one, and the server works it out. */
+    function yearly(plan) { return state.term === 'prepaid_12mo' && plan.prepaid12moCents != null; }
+    function dueFor(plan) { return !plan ? 0 : yearly(plan) ? plan.prepaid12moCents : Number(plan.amountCents || plan.monthlyCents || 0); }
+    function paysFor(plan) { return yearly(plan) ? 'for 12 months, paid up front' : (plan.pays || 'a month'); }
 
     function submit() {
       if (state.busy) return;
       state.error = '';
       if (!state.planId) { state.error = 'Pick a membership.'; render(); return; }
       if (!state.name.trim()) { state.error = 'Enter your name.'; render(); return; }
+      if (!state.childName.trim()) { state.error = 'Enter the student’s name.'; render(); return; }
       if (!/.+@.+\..+/.test(state.email)) { state.error = 'Enter the email from your trial sign-in.'; render(); return; }
-      var body = { school: school, planId: state.planId, term: state.term, email: state.email, name: state.name, childName: state.childName, childAge: state.childAge };
+      var body = { school: school, planId: state.planId, term: state.term, email: state.email, guardianName: state.name, childName: state.childName, childAge: state.childAge };
       if (!live) {
         var plan = selectedPlan();
-        state.result = { preview: true, quote: { planName: plan && plan.name, dueTodayCents: dueFor(plan), trialCreditCents: 10000, termLabel: state.term === 'prepaid_12mo' ? '12-month prepaid' : 'Monthly' } };
+        state.result = { preview: true, quote: { planName: plan && plan.name, dueTodayCents: dueFor(plan), pays: plan && paysFor(plan) } };
         render(); return;
       }
       state.busy = true; render();
       apiPost('/v1/public/enroll/member', body).then(function (res) {
         state.busy = false;
-        if (res && (res.quote || res.persisted)) { state.result = { preview: !res.persisted, disabled: !!res.disabled, quote: res.quote, memberId: res.memberId }; state.error = ''; }
+        if (res && (res.quote || res.persisted)) { state.result = { sent: !!res.persisted, quote: res.quote }; state.error = ''; }
         else state.error = (res && res.error && res.error.message) || 'We could not start your enrollment. Please see the front desk.';
         render();
       }).catch(function () { state.busy = false; state.error = 'Something went wrong. Please see the front desk.'; render(); });
@@ -90,19 +93,17 @@
 
     function resultHtml() {
       var r = state.result, q = r.quote || {};
-      var enrolled = r.memberId && !r.preview;
       return '<div class="jn-card jn-done">' +
-        '<div class="jn-check">' + (enrolled ? '✓' : '★') + '</div>' +
-        '<h1>' + (enrolled ? 'You’re enrolled!' : 'You’re almost in!') + '</h1>' +
+        '<div class="jn-check">' + (r.sent ? '✓' : '★') + '</div>' +
+        '<h1>' + (r.sent ? 'We got your sign-up' : 'See the front desk to finish') + '</h1>' +
         '<dl class="jn-summary">' +
           '<div><dt>Membership</dt><dd>' + esc(q.planName || '') + '</dd></div>' +
-          '<div><dt>Plan</dt><dd>' + esc(q.termLabel || '') + '</dd></div>' +
+          '<div><dt>Pays</dt><dd>' + esc(money(q.dueTodayCents) + ' ' + (q.pays || q.termLabel || '')) + '</dd></div>' +
           '<div><dt>Due</dt><dd>' + money(q.dueTodayCents) + '</dd></div>' +
-          (q.trialCreditCents ? '<div><dt>Trial credit</dt><dd>−' + money(q.trialCreditCents) + '</dd></div>' : '') +
         '</dl>' +
-        (enrolled
-          ? '<p class="jn-note">Welcome to the family! Your member profile is set up. We’ll see you in class.</p>'
-          : '<p class="jn-note">No payment was taken. A coach will confirm your spot and finish setup with you — nothing is charged yet.</p>') +
+        '<p class="jn-note">' + (r.sent
+          ? 'The school will finish it with you. You are not enrolled yet, and nothing was charged.'
+          : 'This page only showed the price. Nothing was saved or charged.') + '</p>' +
       '</div>';
     }
 
@@ -112,29 +113,27 @@
       var h = '<div class="jn-card">';
       h += '<div class="jn-brand' + (/goninja/.test(school) ? ' ninja' : '') + '">' + (/goninja/.test(school) ? 'GO NINJA' : 'LVLUP') + '</div>';
       h += '<h1>Join ' + esc(SCHOOLS[school] || 'LVLUP') + '</h1>';
-      h += '<p class="jn-lede">You finished your trial — pick your membership to get started. Sign up today and keep your <strong>$100 tuition credit</strong>. No payment on this page.</p>';
+      h += '<p class="jn-lede">You finished your trial — pick your membership to get started. No payment on this page.</p>';
       if (state.error) h += '<div class="jn-error">' + esc(state.error) + '</div>';
 
-      h += '<div class="jn-terms">' + terms.map(function (t) {
+      if (terms.length > 1) h += '<div class="jn-terms">' + terms.map(function (t) {
         return '<button type="button" class="jn-term' + (state.term === t.term ? ' on' : '') + '" data-je="term" data-v="' + esc(t.term) + '">' + esc(t.label) + (t.discountPct ? ' <span class="jn-save">save ' + esc(String(t.discountPct)) + '%</span>' : '') + '</button>';
       }).join('') + '</div>';
 
       h += '<div class="jn-plans">';
-      if (!cat.plans.length) h += '<p class="jn-note">Memberships for this school are being finalized — please ask the front desk.</p>';
+      if (!cat.plans.length) h += '<p class="jn-note">No memberships to show here right now. Please ask the front desk.</p>';
       cat.plans.forEach(function (p) {
-        var m = Number(p.amountCents || p.monthlyCents || 0);
-        var due = state.term === 'prepaid_12mo' ? Math.round(m * 12 * 0.85) : m;
         h += '<button type="button" class="jn-plan' + (state.planId === p.planId ? ' on' : '') + '" data-je="plan" data-v="' + esc(p.planId) + '">' +
-          '<span class="jn-plan-name">' + esc(p.name) + '</span>' +
-          '<span class="jn-plan-price">' + money(due) + (state.term === 'prepaid_12mo' ? ' <small>/year</small>' : ' <small>/mo</small>') + '</span>' +
+          '<span class="jn-plan-name">' + esc(p.offered ? p.group : p.name) + '</span>' +
+          '<span class="jn-plan-price">' + money(dueFor(p)) + ' <small>' + esc(paysFor(p)) + '</small></span>' +
         '</button>';
       });
       h += '</div>';
 
       h += '<label class="jn-field"><span>Your name</span><input type="text" data-je="name" value="' + esc(state.name) + '" autocomplete="name"></label>';
       h += '<label class="jn-field"><span>Email <em>(the one from your trial)</em></span><input type="email" data-je="email" value="' + esc(state.email) + '" autocomplete="email"></label>';
-      h += '<label class="jn-field"><span>Child’s name <em>(optional)</em></span><input type="text" data-je="childName" value="' + esc(state.childName) + '"></label>';
-      h += '<button type="button" class="jn-btn" data-je="submit"' + (state.busy ? ' disabled' : '') + '>' + (state.busy ? 'Starting…' : 'Enroll') + '</button>';
+      h += '<label class="jn-field"><span>Student’s name</span><input type="text" data-je="childName" value="' + esc(state.childName) + '"></label>';
+      h += '<button type="button" class="jn-btn" data-je="submit"' + (state.busy ? ' disabled' : '') + '>' + (state.busy ? 'Sending…' : 'Send to the school') + '</button>';
       h += '<p class="jn-note">No card is collected here. A coach finishes payment setup with you — nothing is charged on this page.</p>';
       h += '</div>';
       return h;

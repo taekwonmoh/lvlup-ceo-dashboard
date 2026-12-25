@@ -25,7 +25,10 @@ import '../lib/profile-edit.js';
 import type { Actor } from './auth.ts';
 import { canSeeLocation } from './auth.ts';
 import { CrmError } from './errors.ts';
+import { chicagoToday } from './dates.ts';
+import { beltFromText, currentBelt, programHint, promoteMember, sameBelt } from './promote.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
+import { rankById } from './ranks.ts';
 
 export type ProfileEditEnv = { PROFILE_EDIT_ENABLED?: string; MEMBER_SELF_EDIT_ENABLED?: string };
 
@@ -154,6 +157,46 @@ function cleanPhotoPath(value: unknown): string | null {
   return s;
 }
 
+/** Brothers and sisters often share a parent's email. Another family's email would open that family's account. */
+async function assertEmailFree(tx: Sql, email: string, familyId: string): Promise<void> {
+  const taken = await tx.query(
+    `select 1 from members where lower(email) = $1 and family_id <> $2
+     union all
+     select 1 from guardians g
+      where (lower(g.email) = $1 or lower(g.secondary_email) = $1)
+        and not exists (select 1 from guardian_families gf where gf.guardian_id = g.id and gf.family_id = $2)
+     limit 1`,
+    [email, familyId],
+  );
+  if (taken.rowCount) throw new CrmError(409, 'email_in_use', 'Another family already uses that email.');
+}
+
+/**
+ * A belt typed on the profile becomes a dated award, because the profile, the desk list, and the
+ * member app all read awards first. Two edits on one day keep only the last one.
+ */
+async function applyRankEdit(client: Sql, actor: Actor, memberId: string, typed: string, program: string): Promise<void> {
+  const now = await currentBelt(client, memberId);
+  if (sameBelt(typed, now.name) || sameBelt(typed, now.label)) return;
+  const own = now.canonicalId ? rankById(now.canonicalId)?.program || null : null;
+  const hint = programHint(program);
+  const canonicalId = (hint && beltFromText(typed, hint)) || (own && beltFromText(typed, own)) || beltFromText(typed, null);
+  if (!canonicalId) {
+    if (now.eventId) throw new CrmError(400, 'bad_rank', 'That belt is not on the list. Type it the way it appears on the belt chart, like Green - Decided.');
+    await client.query(`update members set rank_label = $2 where id = $1`, [memberId, typed || null]);
+    return;
+  }
+  if (canonicalId === now.canonicalId && now.eventId) return;
+  const today = chicagoToday();
+  await client.query(`delete from member_rank_events where member_id = $1 and awarded_on = $2::date and source_ref like 'profile:%'`, [memberId, today]);
+  const award = await promoteMember(client, actor, {
+    memberId, canonicalId, awardedOn: today, source: 'staff', sourceRef: `profile:${memberId}:${canonicalId}:${today}`,
+  });
+  if (!award.current) {
+    throw new CrmError(409, 'rank_not_current', 'A higher belt was already recorded today, so this change would not show. Take that promotion back first.');
+  }
+}
+
 /**
  * Apply a real single-member profile edit. Returns null when `memberId` is not a
  * real uuid (a sample id) so the caller falls back to the preview engine path.
@@ -184,6 +227,14 @@ export async function applyRealProfileEdit(input: {
       if (!(input.actor.familyIds || []).includes(String(row.family_id))) throw new CrmError(403, 'forbidden', 'That member is outside your family.');
     } else if (!canSeeLocation(input.actor, String(row.location_id))) {
       throw new CrmError(403, 'forbidden', 'That member is outside your schools.');
+    }
+
+    // A student's email signs in to the family's account too (parent-identity.ts), so staff
+    // who are not leads cannot change it, the same rule guardian-edit.ts has for parents.
+    const emailOf = (value: unknown) => String(value ?? '').trim().toLowerCase();
+    const newEmail = 'email' in patch && emailOf(patch.email) !== emailOf(row.email) ? emailOf(patch.email) : null;
+    if (newEmail !== null && role === 'instructor') {
+      throw new CrmError(403, 'forbidden', 'Only an owner or a school lead can change a student’s email, because it opens the family’s account.');
     }
 
     // Validate + apply through the shared engine using a one-member book.
@@ -220,13 +271,24 @@ export async function applyRealProfileEdit(input: {
       after = result.member || (result.book && result.book.members[0]) || {};
     }
 
+    if ('locationId' in patch && String(after.locationId) !== String(row.location_id)) {
+      if (!canSeeLocation(input.actor, String(after.locationId))) throw new CrmError(403, 'forbidden', 'That school is outside your schools.');
+      // Changing only the student would leave the plan and the billing at the old school.
+      const billed = await input.pool.query(
+        `select 1 from membership_members mm join memberships ms on ms.id = mm.membership_id
+          where mm.member_id = $1 and ms.status::text in ('active', 'hold', 'past_due', 'pending_cancel') limit 1`,
+        [memberId],
+      );
+      if (billed.rowCount) throw new CrmError(409, 'use_transfer', 'This student has a membership. Use Transfer so the plan and billing move too.');
+    }
+
     // What changed, split into persistable scalar columns vs the rest.
     const changedFields: string[] = [];
     const unpersistedFields: string[] = [];
     const sets: Array<{ col: string; val: unknown }> = [];
     const RELATIONAL = new Set(['staffNotes', 'photo', 'tags']);
     for (const field of Object.keys(patch)) {
-      if (field in COLUMN) { changedFields.push(field); sets.push({ col: COLUMN[field], val: columnValue(field, after[field]) }); continue; }
+      if (field in COLUMN) { changedFields.push(field); if (field !== 'rank') sets.push({ col: COLUMN[field], val: columnValue(field, after[field]) }); continue; }
       if (canRel && RELATIONAL.has(field)) continue; // handled below
       if (field === 'staffNotes') continue; // staff note — handled below
       unpersistedFields.push(field); // household ops etc. stay preview-only (noted)
@@ -259,7 +321,7 @@ export async function applyRealProfileEdit(input: {
     const contacts = rawContacts ? cleanContacts(rawContacts) : null;
     const hasContacts = contacts != null; // a provided array (even empty) means "set the contacts"
 
-    if (!flagOn || (!sets.length && !hasNote && !hasContacts && !hasPhoto && !hasTags)) {
+    if (!flagOn || (!sets.length && !('rank' in patch) && !hasNote && !hasContacts && !hasPhoto && !hasTags)) {
       if (hasNote) unpersistedFields.push('staffNotes');
       if (hasContacts) unpersistedFields.push('contacts');
       if (hasPhoto) unpersistedFields.push('photo');
@@ -271,22 +333,24 @@ export async function applyRealProfileEdit(input: {
     // for a staff note, and a replace of this member's emergency contacts.
     const auditRows = (result.audit || []).filter(a => a.field && (a.field as string) in COLUMN);
     await withTx(input.pool, async (tx: Sql) => {
+      if ('rank' in patch) await applyRankEdit(tx, input.actor, memberId, String(after.rank || ''), String(after.program || ''));
       if (sets.length) {
+        if (newEmail) await assertEmailFree(tx, newEmail, String(row.family_id));
         const assignments = sets.map((s, i) => `${s.col} = $${i + 2}`).join(', ');
         await tx.query(`update members set ${assignments} where id = $1`, [memberId, ...sets.map(s => s.val)]);
-        for (const a of auditRows) {
-          await tx.query(
-            `insert into profile_audit
-               (actor_email, actor_role, actor_kind, action, entity_type, entity_id, family_id, field, old_value, new_value, changed_by_parent, location_id)
-             values ($1,$2,$3,'profile.edit','member',$4,$5,$6,$7,$8,$9,$10)`,
-            [
-              input.actor.email, role, isSelf ? 'parent' : 'staff',
-              memberId, String(row.family_id), String(a.field),
-              a.from == null ? null : String(a.from), a.to == null ? null : String(a.to),
-              isSelf, String(row.location_id),
-            ],
-          );
-        }
+      }
+      for (const a of auditRows) {
+        await tx.query(
+          `insert into profile_audit
+             (actor_email, actor_role, actor_kind, action, entity_type, entity_id, family_id, field, old_value, new_value, changed_by_parent, location_id)
+           values ($1,$2,$3,'profile.edit','member',$4,$5,$6,$7,$8,$9,$10)`,
+          [
+            input.actor.email, role, isSelf ? 'parent' : 'staff',
+            memberId, String(row.family_id), String(a.field),
+            a.from == null ? null : String(a.from), a.to == null ? null : String(a.to),
+            isSelf, String(row.location_id),
+          ],
+        );
       }
       if (hasNote) {
         // Append a staff note (internal; never shown to families). A parent self-edit

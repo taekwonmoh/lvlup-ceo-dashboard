@@ -2341,6 +2341,10 @@ ul.roster-list { list-style: none; padding-left: 0; }
 .roster-item .roster-who strong { font-weight: 800; }
 .roster-item .roster-who .meta { font-weight: 600; }
 .roster-item .roster-end { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+@media (max-width: 560px) {
+  .roster-item { flex-wrap: wrap; }
+  .roster-item .roster-end { width: 100%; flex-wrap: wrap; justify-content: flex-end; }
+}
 .roster-item.is-cancelled { opacity: 0.55; }
 .roster-item.is-cancelled .roster-who strong { text-decoration: line-through; }
 .roster-status, .roster-error { margin: 8px 0 12px; }
@@ -2363,6 +2367,8 @@ ul.roster-list { list-style: none; padding-left: 0; }
 .roster-move select { width: 100%; padding: 10px; border: 1px solid var(--line, #e2e8f0); border-radius: 10px; background: var(--surface, #fff); color: var(--fg); font: inherit; }
 .roster-move-warn { color: #9a3412; font-weight: 700; }
 .roster-flag { display: block; font-weight: 600; margin-top: 2px; }
+.roster-paid { display: block; overflow-wrap: anywhere; }
+.roster-checking { border: 1px solid var(--silver); border-left: 4px solid #b45309; border-radius: 12px; padding: 10px 12px; margin: 0 0 10px; }
 .roster-move-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .roster-price { margin: 8px 0 10px; }
 .roster-add { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
@@ -3015,7 +3021,7 @@ button.kpi { width: 100%; font: inherit; color: inherit; text-align: left; curso
 .doc-card h3 { margin-top: 8px; }
 .waiver-prompt .big { margin-top: 8px; }
 [data-waiver-form] .checkline { align-items: flex-start; }
-[data-waiver-form] .checkline input { margin-top: 2px; }
+[data-waiver-form] .checkline input { margin-top: 2px; flex: none; }
 fieldset.card { border: 1px solid var(--line); }
 
 /* "Needs your attention" cards on the member home (review #5) */
@@ -3266,35 +3272,12 @@ body[data-app="staff"] .bday-list .card.bday-row { margin: 0; }
 .aud-pick.on .box { background: var(--accent); border-color: var(--accent); box-shadow: inset 0 0 0 4px var(--surface); }
 
 /* Pro shop */
-.shop-counts { grid-template-columns: 1fr 1fr; }
-.shop-board { display: grid; gap: 14px; }
-.shop-col { background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; }
-.shop-col-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; margin: 0 0 10px; text-transform: uppercase; letter-spacing: 0.04em; font-weight: 800; }
-.shop-col-head .chip-count { background: color-mix(in srgb, var(--fg) 10%, transparent); color: var(--muted); }
-/* Status accent down the left edge of each column, matching the fulfillment stage */
-.shop-col { border-left: 3px solid var(--line-2); }
-.shop-col.s-ordered { border-left-color: var(--accent); }
-.shop-col.s-ordered .shop-col-head { color: var(--accent); }
-.shop-col.s-partially_ready { border-left-color: var(--teal); }
-.shop-col.s-partially_ready .shop-col-head { color: var(--teal); }
-.shop-col.s-ready_for_pickup { border-left-color: var(--green); }
-.shop-col.s-ready_for_pickup .shop-col-head { color: var(--green); }
-.shop-col.s-backorder { border-left-color: var(--warn); }
-.shop-col.s-backorder .shop-col-head { color: var(--warn-ink); }
-.shop-col.s-picked_up { border-left-color: var(--faint); }
-.shop-col.s-picked_up .shop-col-head { color: var(--muted); }
-.shop-order { margin: 0 0 10px; }
-.shop-order:last-child { margin-bottom: 0; }
 .shop-lines { margin: 6px 0; padding-left: 18px; font-size: 13px; color: var(--muted); }
 .shop-lines li { margin: 3px 0; }
 .badge.backorder { background: var(--warn-bg); color: var(--warn-ink); }
 .badge.out { background: var(--bad-soft); color: var(--bad); }
 .badge.low { background: var(--warn-bg); color: var(--warn-ink); }
 .badge.in { background: var(--green-bg); color: var(--green); }
-.inv-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; text-align: left; transition: border-color .14s ease, box-shadow .14s ease; }
-.inv-row:hover { border-color: var(--line-2); box-shadow: var(--shadow); }
-.inv-row.out { border-left: 3px solid var(--bad); }
-.inv-row.low { border-left: 3px solid var(--warn); }
 .inv-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .inv-grid label { display: block; }
 .inv-form { border-color: var(--accent); }
@@ -3306,7 +3289,15 @@ body[data-app="staff"] .bday-list .card.bday-row { margin: 0; }
 .pos-banner { margin: 8px 0 12px; }
 .pos-inv { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
 .pos-inv-row { display: grid; grid-template-columns: minmax(180px, 1.4fr) repeat(6, minmax(72px, 0.7fr)) auto; gap: 8px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
-.pos-inv-head { font-size: .75rem; text-transform: uppercase; letter-spacing: .03em; color: var(--muted); }
+.pos-group { padding-bottom: 4px; }
+.pos-group-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.pos-group .pos-inv-row:last-child { border-bottom: 0; }
+.pos-inv-row.is-hidden { opacity: .6; }
+.pos-qty-school { font-size: .7rem; font-weight: 600; color: var(--muted); }
+.pos-inv-actions .textbtn { min-height: 34px; }
+.pos-more { display: block; margin: 12px auto; }
+.pos-open-sale { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 0; border-top: 1px solid var(--line); }
+.pos-open-sale > div:first-child { flex: 1 1 320px; min-width: 0; }
 .pos-qty { display: flex; flex-direction: column; gap: 2px; font-weight: 700; }
 .pos-inv-actions { display: flex; flex-direction: column; gap: 4px; }
 .pos-desk { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
@@ -3314,8 +3305,10 @@ body[data-app="staff"] .bday-list .card.bday-row { margin: 0; }
 .pos-desk-head { font-size: .75rem; text-transform: uppercase; letter-spacing: .03em; color: var(--muted); }
 @media (max-width: 1180px) {
   .pos-layout { grid-template-columns: 1fr; }
-  .pos-inv { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-  .pos-inv-row { min-width: 760px; }
+  .pos-inv-row { grid-template-columns: repeat(3, 1fr); }
+  .pos-inv-row > span:first-child { grid-column: 1 / -1; }
+  .pos-inv-actions { grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; gap: 14px; }
+  .pos-inv-actions .textbtn { min-height: 44px; }
   .pos-desk-head { display: none; }
   .pos-desk-row {
     grid-template-columns: auto minmax(0, 1fr);
@@ -3330,8 +3323,6 @@ body[data-app="staff"] .bday-list .card.bday-row { margin: 0; }
 }
 @media (max-width: 900px) {
   .pos-layout { grid-template-columns: 1fr; }
-  .pos-inv-row { grid-template-columns: 1fr 1fr; min-width: 0; }
-  .pos-inv-head { display: none; }
 }
 
 @media (min-width: 720px) {
@@ -3445,7 +3436,7 @@ body[data-app="staff"] .bday-list .card.bday-row { margin: 0; }
 /* Membership lifecycle (freeze / transfer) on a member's record. */
 .life-card { gap: 8px; }
 .life-form { gap: 8px; margin-top: 4px; background: var(--surface-2); }
-.life-form label { display: flex; flex-direction: column; gap: 4px; font-size: .82rem; color: var(--muted); }
+.life-form label { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; font-size: .82rem; color: var(--muted); }
 .life-form input, .life-form select { width: 100%; }
 .life-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; }
 @media (max-width: 540px) {
@@ -4279,7 +4270,9 @@ body[data-app="staff"] .stack { gap: 6px; }
 body[data-app="staff"] .pos-grid { gap: 8px; }
 body[data-app="staff"] .pos-product { display: grid; grid-template-columns: 48px 1fr; gap: 8px 10px; align-items: start; }
 body[data-app="staff"] .pos-product .pos-thumb { grid-row: 1 / span 4; }
-body[data-app="staff"] .pos-product .big { grid-column: 1 / -1; }
+body[data-app="staff"] .pos-product .big, body[data-app="staff"] .pos-product label { grid-column: 1 / -1; }
+body[data-app="staff"] .pos-product .big { align-self: end; }
+body[data-app="staff"] .pos-product select { width: 100%; padding-left: 10px; font-size: 15px; }
 body[data-app="staff"] .pos-inv-item { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .pos-thumb {
   width: 48px;
@@ -4440,3 +4433,18 @@ button.mc-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .pos-saved-row:disabled { opacity: .55; cursor: not-allowed; }
 .inv-form label.check { display: flex; align-items: center; gap: 10px; }
 .inv-form label.check input { width: auto; min-height: 22px; }
+
+/* Pro Shop → Sales */
+.till-day { display: flex; align-items: center; gap: 8px; }
+.till-day input { width: auto; }
+.till-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 10px 0; }
+.till-type { display: flex; flex-direction: column; gap: 2px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; }
+.till-type strong { font-size: 1.3rem; }
+.sale-form > label { display: block; margin-top: 10px; }
+.sale-form .split { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.sale-form .back-qty { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.sale-form .back-qty select { width: auto; }
+.sale-form .check-row { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.sale-form .check-row input { width: 20px; height: 20px; flex: 0 0 auto; }
+.pos-sales .tx-summary .big { width: auto; margin-top: 0; }
+@media (max-width: 560px) { .roster-item:has(.roster-paid) { flex-wrap: wrap; } .roster-item:has(.roster-paid) .roster-who { flex-basis: 100%; } }

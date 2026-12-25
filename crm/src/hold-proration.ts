@@ -5,6 +5,9 @@
  * the hold, credits frozen days already paid, and charges the gap from the
  * resume date to the next bill day. shift moves next_bill_on forward by the
  * hold length in days. Discounts apply to the net cycle before it is prorated.
+ *
+ * A price paid 6 or 12 months at a time always moves by the days on hold. Keeping the bill day
+ * would skip a whole paid term for a short hold, or give nothing back for one in the middle.
  */
 
 export type BillingMode = 'keep_day_prorate' | 'shift';
@@ -120,6 +123,14 @@ export function normalizeCycle(raw: string | null | undefined): HoldCycle {
 
 export function normalizeBillingMode(raw: string | null | undefined): BillingMode {
   return String(raw || '').trim().toLowerCase() === 'shift' ? 'shift' : 'keep_day_prorate';
+}
+
+/** Prices that cover so long that a hold moves the next bill by its own days. */
+export const LONG_CYCLES = ['every_6_months', 'yearly'];
+
+/** How a hold treats the bill date. Long prices have one way, whatever was asked for. */
+export function holdModeFor(cycle: string | null | undefined, asked: string | null | undefined): BillingMode {
+  return LONG_CYCLES.includes(normalizeCycle(cycle)) ? 'shift' : normalizeBillingMode(asked);
 }
 
 function stepForward(iso: string, cycle: HoldCycle): string {
@@ -299,7 +310,7 @@ export function monthlyHoldFeeDue(input: {
 
 export function previewHold(input: HoldMathInput): HoldPreview {
   const cycle = normalizeCycle(input.cycle);
-  const billingMode = normalizeBillingMode(input.billingMode);
+  const billingMode = holdModeFor(cycle, input.billingMode);
   const indefinite = input.indefinite === true || input.endOn == null || input.endOn === '';
   const startOn = input.startOn;
   const endOn = indefinite ? null : String(input.endOn);
@@ -315,8 +326,9 @@ export function previewHold(input: HoldMathInput): HoldPreview {
   let skippedOn: string[] = [];
   let nextBillAfter: string | null = nextBillBefore;
   if (billingMode === 'shift') {
-    nextBillAfter = !nextBillBefore || indefinite ? (indefinite ? null : nextBillBefore) : addDays(nextBillBefore, holdDays);
+    // A bill due before the hold starts is still due. The one after it moves.
     if (indefinite) nextBillAfter = null;
+    else if (nextBillBefore && startOn <= nextBillBefore) nextBillAfter = addDays(nextBillBefore, holdDays);
   } else if (nextBillBefore && cycle !== 'prepaid') {
     const scan = scanSchedule(nextBillBefore, cycle, startOn, endOn);
     skippedOn = scan.skipped;

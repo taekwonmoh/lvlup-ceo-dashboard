@@ -180,6 +180,9 @@ function safeLast4(last4: unknown): string | null {
   return digits.slice(-4);
 }
 
+/** One line on an itemized receipt. The amount is for the whole line, before tax and fee. */
+export type ReceiptItem = { description: string; qty: number; amountCents: number };
+
 /** The data a receipt renders from. Amount/invoice are derived upstream, never re-priced. */
 export type ReceiptInfo = {
   brand: Brand;
@@ -201,6 +204,12 @@ export type ReceiptInfo = {
   logoUrl?: string | null;
   /** A refund or void receipt, not a charge receipt. */
   refund?: boolean;
+  /** When present, the receipt lists the items, subtotal, tax, and total. */
+  items?: ReceiptItem[];
+  taxCents?: number;
+  feeCents?: number;
+  /** "Cash" or "Check" when no card was used. */
+  paidBy?: string | null;
 };
 
 /** The data a failed-payment notice renders from. */
@@ -242,16 +251,24 @@ function renderReceipt(info: ReceiptInfo): RenderedMessage {
   const brand = String(info.cardBrand || '').replace(/[^A-Za-z ]/g, '').trim().slice(0, 20);
   const purpose = String(info.purpose || '').replace(/[\r\n]/g, ' ').trim().slice(0, 120);
   const refund = info.refund === true;
-  const lines = [
-    refund ? `Refund from ${who}.` : `Thanks for your payment to ${who}.`,
-    '',
-    `Amount: ${amount}`,
-    `Date: ${info.on}`,
-    `School: ${who}`,
-  ];
-  if (purpose) lines.push(`For: ${purpose}`);
+  const lines = [refund ? `Refund from ${who}.` : `Thanks for your payment to ${who}.`, ''];
+  if (info.items?.length) {
+    for (const item of info.items) {
+      const name = String(item.description || 'Item').replace(/[\r\n]/g, ' ').trim().slice(0, 200);
+      lines.push(`${name}${item.qty > 1 ? ` x ${item.qty}` : ''}: ${formatMoney(item.amountCents)}`);
+    }
+    lines.push('', `Subtotal: ${formatMoney(info.items.reduce((sum, item) => sum + item.amountCents, 0))}`);
+    if (info.taxCents) lines.push(`Sales tax: ${formatMoney(info.taxCents)}`);
+    if (info.feeCents) lines.push(`Card fee: ${formatMoney(info.feeCents)}`);
+    lines.push(`Total: ${amount}`, '');
+  } else {
+    lines.push(`Amount: ${amount}`);
+  }
+  lines.push(`Date: ${info.on}`, `School: ${who}`);
+  if (purpose && !info.items?.length) lines.push(`For: ${purpose}`);
   lines.push(`Invoice: ${info.invoiceNumber}`);
   if (last4) lines.push(`Card: ${brand ? brand + ' ' : ''}ending ${last4}`);
+  else if (info.paidBy) lines.push(`Paid by: ${info.paidBy}`);
   lines.push('', refund ? 'This confirms the refund. No reply is needed.' : 'This is a receipt for your records. No reply is needed.');
   const subject = refund
     ? `Your ${brandName(info.brand)} refund receipt`
@@ -463,7 +480,7 @@ async function sendEmailFanout(
  * AUTOMATION_DELIVERY_ENABLED value is used so an older caller that only set
  * that flag still reaches the queue. An explicit 0 stays off.
  */
-function transactionalChannelOn(env: TransactionalEnv | undefined, channel: 'email' | 'sms'): boolean {
+export function transactionalChannelOn(env: TransactionalEnv | undefined, channel: 'email' | 'sms'): boolean {
   const flag = channel === 'email' ? env?.EMAIL_DELIVERY_ENABLED : env?.SMS_DELIVERY_ENABLED;
   if (flag === '1') return true;
   if (flag === '0') return false;

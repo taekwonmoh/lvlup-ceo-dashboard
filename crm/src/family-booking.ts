@@ -33,10 +33,13 @@
  */
 import type { Actor } from './auth.ts';
 import { chicagoToday } from './dates.ts';
+import { deskEventPayments } from './desk-due.ts';
+import type { Queryable } from './payment-link.ts';
 import { CrmError } from './errors.ts';
 import { holdBlocksVisit, membershipFrozenOn } from './hold-gate.ts';
-import { classBookingRequiresPaymentMethod, getRegistrationEligibility, registrationBlockMessage } from './registration-eligibility.ts';
-import { assertUuid, rethrowDb, type Sql, type SqlPool } from './query.ts';
+import { classBookingRules, getRegistrationEligibility, registrationBlockMessage } from './registration-eligibility.ts';
+import { lockEventForSignup } from './event-seats.ts';
+import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
 import { familyHasLocationAccess } from './schedule-booking.ts';
 import {
@@ -61,6 +64,7 @@ import {
 } from './event-registration-staff.ts';
 import {
   basePriceCents,
+  priceToJoin,
   spotsLeft,
   isFull,
   tiersForBuyer,
@@ -69,6 +73,11 @@ import {
 } from './events-public.ts';
 import { priceLabel, publicEventUrl } from './event-links.ts';
 import { validateEventFormData, readCustomFields } from './event-custom-fields.ts';
+import {
+  cancelFamilyRegistration, familyPayConfig, handleFamilyCheckout, joinEventWaitlist, readFamilyOrder, schoolsTakingPayment, takesPayment,
+  type CheckoutDeps, type CheckoutEnv,
+} from './event-checkout.ts';
+import { ORDER_MONEY_BACK, readEventOrder } from './event-orders.ts';
 import {
   assertBookingWindow,
   loadSchoolBookingSettings,
@@ -87,8 +96,7 @@ import {
 export type FamilyBookingEnv = BookingEnv & {
   EVENT_PUBLIC_BOOKING_ENABLED?: string;
   EVENT_REGISTRATION_ENABLED?: string;
-  BILLING_CHARGES_ENABLED?: string;
-};
+} & CheckoutEnv;
 
 /** The live-event flag, read the same way as every other gate: on only for '1'. */
 export function eventRegistrationEnabled(env: FamilyBookingEnv | null | undefined): boolean {
@@ -97,10 +105,6 @@ export function eventRegistrationEnabled(env: FamilyBookingEnv | null | undefine
 
 export function familyEventWriteEnabled(env: FamilyBookingEnv | null | undefined): boolean {
   return env?.EVENT_REGISTRATION_ENABLED === '1';
-}
-
-export function billingChargesEnabled(env: FamilyBookingEnv | null | undefined): boolean {
-  return env?.BILLING_CHARGES_ENABLED === '1';
 }
 
 // ---------------------------------------------------------------------------
@@ -290,6 +294,7 @@ async function previewClassSeats(
   let waitlistCount = Number(waitRow.rows[0]?.n || 0);
   const capacity = sessionSeatCapacity(Number(session.capacity));
   const waitlistCapacity = Number(session.waitlist_capacity);
+  const rules = await classBookingRules(db, env, school);
 
   const outcomes: ClassMemberOutcome[] = [];
   for (const member of members) {
@@ -318,7 +323,7 @@ async function previewClassSeats(
     }
     const gate = await getRegistrationEligibility(db, member.id, {
       locationId: school,
-      requirePaymentMethod: classBookingRequiresPaymentMethod(env),
+      ...rules,
     });
     if (!gate.allowed) {
       outcomes.push({ memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: registrationBlockMessage(gate.reasons).message, charged: false });
@@ -491,6 +496,7 @@ type EventRow = {
   description: string | null;
   capacity: number | null;
   registered: number | null;
+  price_cents?: number | null;
   member_price_cents: number | null;
   non_member_price_cents: number | null;
   published: boolean | null;
@@ -530,9 +536,9 @@ function nullableInt(value: unknown): number | null {
 export async function loadPublicEventById(db: Sql, eventId: string): Promise<PublicEvent | null> {
   const id = assertUuid(String(eventId || ''));
   const found = await db.query(
-    `select id, slug, name, brand, location_id, event_type, starts_on, ends_on,
+    `select id, slug, name, brand, location_id, event_type, starts_on::text as starts_on, ends_on::text as ends_on,
             start_time, end_time, description, capacity, registered,
-            member_price_cents, non_member_price_cents, published, spots_display, custom_fields,
+            price_cents, member_price_cents, non_member_price_cents, published, spots_display, custom_fields,
             all_schools, show_in_lvlup_member_portal
      from events where id = $1 limit 1`,
     [id],
@@ -567,8 +573,8 @@ export async function loadPublicEventById(db: Sql, eventId: string): Promise<Pub
     description: row.description == null ? null : String(row.description),
     capacity: nullableInt(row.capacity),
     registered: intOr(row.registered, 0),
-    memberPriceCents: intOr(row.member_price_cents, 0),
-    nonMemberPriceCents: intOr(row.non_member_price_cents, 0),
+    memberPriceCents: intOr(row.member_price_cents ?? row.price_cents, 0),
+    nonMemberPriceCents: intOr(row.non_member_price_cents ?? row.price_cents, 0),
     published: row.published === true,
     tiers: tiers.slice().sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name)),
     spotsDisplay: (['precise', 'half', 'limited', 'none'].includes(String(row.spots_display))
@@ -589,14 +595,15 @@ export async function loadPublicEventById(db: Sql, eventId: string): Promise<Pub
 export async function registerFamilyForEvent(
   pool: SqlPool,
   env: FamilyBookingEnv | null | undefined,
-  input: { actor: Actor | null; eventId: unknown; memberIds: unknown; tier?: unknown; formData?: unknown },
+  input: { actor: Actor | null; eventId: unknown; memberIds: unknown; tier?: unknown; formData?: unknown; waitlist?: unknown },
 ): Promise<FamilyEventResult> {
   const actor = requireFamilyActor(input.actor);
   const members = await resolveFamilySelection(pool, actor, input.memberIds);
   const event = await loadPublicEventById(pool, String(input.eventId == null ? '' : input.eventId));
   if (!event) throw new CrmError(404, 'not_found', 'Event not found.');
   const visibility = await pool.query(
-    `select location_id, all_schools, show_in_lvlup_member_portal, brand, name, cancelled_at, instructor_id, published
+    `select location_id, all_schools, show_in_lvlup_member_portal, brand, name, cancelled_at, instructor_id, published,
+            coalesce(member_price_cents, price_cents, (select default_price_cents from private_lesson_instructors where id = events.instructor_id)) as lesson_price_cents
        from events where id = $1 limit 1`,
     [event.id],
   );
@@ -627,14 +634,43 @@ export async function registerFamilyForEvent(
     const allowed = tiersForBuyer(event, 'member').some(t => t.id === tierId);
     if (!allowed) throw new CrmError(400, 'bad_tier', 'That price tier is not on this event.');
   }
-  const priceCents = basePriceCents(event, 'member', tierId);
+  const lessonPrice = privateLesson && !tierId ? intOrNull(vis.lesson_price_cents) : null;
+  // A page that named no price option is held to the highest one. An option with its own limit is
+  // only counted when it goes through the payment path, even when it is free.
+  const priceCents = lessonPrice ?? (familyEventWriteEnabled(env) ? priceToJoin(event, 'member', tierId) : basePriceCents(event, 'member', tierId));
   const label = priceLabel(priceCents);
+  const limited = event.tiers.find(tier => tier.id === tierId)?.capacity != null;
+  // No payment is taken here, so a fee means nothing can be saved. Say so before anything else.
+  const online = (priceCents > 0 || limited) && !privateLesson && familyEventWriteEnabled(env)
+    && await takesPayment(pool, env, event.locationId || members[0].locationId);
+  const waitlist = input.waitlist === true && !privateLesson && familyEventWriteEnabled(env);
+  if (online && !waitlist) {
+    throw new CrmError(409, 'pay_online', `${priceCents > 0 ? `This event is ${label}. Pay for it to sign up.` : 'Choose your price option on the sign-up page.'} Nothing was booked. Refresh the page if you do not see a way to pay.`);
+  }
+  if (familyEventWriteEnabled(env) && priceCents > 0 && !online) {
+    throw new CrmError(409, 'call_school', privateLesson
+      ? `This lesson is ${label}. Call the school to book and pay for it. Nothing was booked.`
+      : `This event is ${label}. Call the school to sign up and pay. Nothing was booked.`);
+  }
   const school = event.locationId || '';
   for (const member of members) {
     const gate = await getRegistrationEligibility(pool, member.id, { locationId: school || undefined });
     if (!gate.allowed) {
       throw new CrmError(409, registrationBlockMessage(gate.reasons).code, registrationBlockMessage(gate.reasons).message);
     }
+  }
+
+  // Asked for the waitlist: a place in line only, never a spot, and nothing is charged.
+  if (waitlist) {
+    const saved = await joinEventWaitlist(pool, event.id, members, priceCents > 0);
+    const results = members.map(member => ({
+      memberId: member.id, memberName: memberName(member), result: saved.get(member.id) || 'waitlisted' as const, tierId, priceCents, priceLabel: label, charged: false as const,
+    }));
+    const registered = results.filter(row => row.result === 'registered').length;
+    return {
+      mode: 'live', enabled: true, eventId: event.id, name: event.name, tierId, persisted: true, charged: false,
+      registered, waitlisted: results.length - registered, subtotalCents: 0, subtotalLabel: priceLabel(0), formData, results,
+    };
   }
 
   // Capacity → waitlist, walked in order: the first `remaining` members register,
@@ -664,39 +700,13 @@ export async function registerFamilyForEvent(
     };
   });
 
+  const persisted = familyEventWriteEnabled(env);
+  if (persisted) {
+    const saved = await saveEventSeats(pool, event.id, members, privateLesson);
+    for (const row of results) row.result = saved.get(row.memberId) || row.result;
+  }
   const registered = results.filter(r => r.result === 'registered').length;
   const subtotalCents = results.reduce((sum, r) => sum + r.priceCents, 0);
-
-  let persisted = false;
-  if (familyEventWriteEnabled(env) && priceCents > 0 && !billingChargesEnabled(env)) {
-    throw new CrmError(
-      409,
-      'charges_disabled',
-      'This event has a fee. Registration stays closed while charges are off.',
-    );
-  }
-  if (familyEventWriteEnabled(env) && priceCents === 0) {
-    for (const row of results) {
-      const member = members.find(m => m.id === row.memberId);
-      if (!member) continue;
-      const already = await pool.query(
-        `select id from event_registrations
-         where event_id = $1 and member_id = $2 and status <> 'cancelled' limit 1`,
-        [event.id, member.id],
-      );
-      if (already.rowCount) continue;
-      const status = row.result === 'waitlisted' ? 'waitlisted' : 'registered';
-      await pool.query(
-        `insert into event_registrations (event_id, member_id, family_id, status)
-         values ($1, $2, $3, $4)`,
-        [event.id, member.id, member.familyId, status],
-      );
-      if (status === 'registered') {
-        await pool.query(`update events set registered = coalesce(registered, 0) + 1 where id = $1`, [event.id]);
-      }
-    }
-    persisted = true;
-  }
 
   return {
     mode: persisted ? 'live' : 'preview',
@@ -713,6 +723,32 @@ export async function registerFamilyForEvent(
     results,
     formData,
   };
+}
+
+/** Writes free seats under a lock on the event, so the last spot goes to one family. */
+async function saveEventSeats(pool: SqlPool, eventId: string, members: FamilyMember[], privateLesson: boolean): Promise<Map<string, 'registered' | 'waitlisted'>> {
+  return withTx(pool, async client => {
+    let left = await lockEventForSignup(client, eventId, privateLesson);
+    const out = new Map<string, 'registered' | 'waitlisted'>();
+    for (const member of members) {
+      const have = (await client.query(
+        `select status from event_registrations where event_id = $1 and member_id = $2 and status <> 'cancelled' limit 1`,
+        [eventId, member.id],
+      )).rows[0];
+      if (have) { out.set(member.id, have.status === 'waitlisted' ? 'waitlisted' : 'registered'); continue; }
+      const status = left > 0 ? 'registered' : 'waitlisted';
+      await client.query(
+        `insert into event_registrations (event_id, member_id, family_id, status) values ($1, $2, $3, $4)`,
+        [eventId, member.id, member.familyId, status],
+      );
+      if (status === 'registered') {
+        left -= 1;
+        await client.query(`update events set registered = coalesce(registered, 0) + 1 where id = $1`, [eventId]);
+      }
+      out.set(member.id, status);
+    }
+    return out;
+  });
 }
 
 function iso(value: unknown): string | null {
@@ -762,6 +798,27 @@ function familyPortalEventRow(row: Record<string, unknown>, today: string): bool
   return familyEventStillOpen(row, today);
 }
 
+/** Spots held while someone finds out if this family's payment went through. */
+async function paymentsBeingChecked(pool: SqlPool, familyIds: string[], members: FamilyMember[], today: string) {
+  const keys = (await pool.query(
+    `select claim_key from event_orders where family_id = any($1::uuid[]) and status = 'checking' order by created_at limit 20`, [familyIds])).rows;
+  const out = [];
+  for (const { claim_key } of keys) {
+    const order = await readEventOrder(pool, String(claim_key));
+    if (order?.status !== 'checking' || !isUpcoming(order.quote.startsOn, today)) continue;
+    for (const person of order.attendees) {
+      const member = members.find(row => row.id === person.memberId);
+      if (!member) continue;
+      out.push({
+        kind: 'event' as const, id: `${order.id}:${member.id}`, eventId: order.eventId, memberId: member.id, memberName: memberName(member),
+        title: order.quote.eventName, startsOn: order.quote.startsOn, startTime: order.quote.startTime, locationId: order.locationId,
+        status: 'checking' as const, canCancel: false as const, paid: null,
+      });
+    }
+  }
+  return out;
+}
+
 export async function listFamilyReservations(
   pool: SqlPool,
   actor: Actor | null,
@@ -781,6 +838,7 @@ export async function listFamilyReservations(
   const bookingRows = await pool.query(
     `select b.id, b.session_id, b.member_id, b.status, b.source,
             s.title, s.starts_at, s.ends_at, s.location_id,
+            b.cancelled_with_class is not null as class_canceled, s.cancel_reason,
             m.first_name, m.last_name
        from bookings b
        join class_sessions s on s.id = b.session_id
@@ -790,19 +848,31 @@ export async function listFamilyReservations(
       order by s.starts_at, b.id`,
     [ids],
   );
+  const checking = await paymentsBeingChecked(pool, family.familyIds, members, today);
   const eventRows = await pool.query(
-    `select r.id, r.event_id, r.member_id, r.status, r.source,
+    `select r.id, r.event_id, r.member_id, r.status, r.source, r.order_id, r.payment_status, r.amount_paid_cents,
+            o.total_cents as order_total, o.seats, ${ORDER_MONEY_BACK},
+            o.method_label, o.invoice_number, coalesce(e.starts_on, e.ends_on)::text > $2 as before_day, e.instructor_id, e.cancelled_at is not null as event_canceled,
             e.name, e.starts_on, e.ends_on, e.start_time, e.end_time, e.location_id,
             m.first_name, m.last_name
        from event_registrations r
        join events e on e.id = r.event_id
        join members m on m.id = r.member_id
+       left join event_orders o on o.id = r.order_id
       where r.member_id = any($1::uuid[])
         and r.status in ('registered', 'waitlisted', 'cancelled')
       order by e.starts_on nulls last, r.id`,
-    [ids],
+    [ids, today],
   );
 
+  const desk = await deskEventPayments(pool as unknown as Queryable, eventRows.rows.filter(row => row.order_id == null).map(row => String(row.id)));
+  const deskPaid = (id: string) => {
+    const pay = desk.get(id);
+    return !pay ? null : {
+      amountCents: pay.totalCents, methodLabel: pay.methodLabel, invoiceNumber: pay.invoiceNumber,
+      payment: { totalCents: pay.totalCents, refundedCents: pay.refundedCents, returnedCents: pay.returnedCents, disputedCents: pay.disputedCents, people: 1 },
+    };
+  };
   const bookings = bookingRows.rows.map(row => {
     const startsAt = iso(row.starts_at);
     const status = String(row.status || '');
@@ -820,6 +890,8 @@ export async function listFamilyReservations(
       waitlisted: status === 'waitlist',
       confirmed: status === 'booked',
       source: row.source == null ? null : String(row.source),
+      classCanceled: row.class_canceled === true,
+      cancelReason: row.class_canceled === true ? String(row.cancel_reason || '') : '',
       when: isUpcoming(startsAt, today) ? 'upcoming' : 'past',
     };
   });
@@ -842,6 +914,21 @@ export async function listFamilyReservations(
       waitlisted: status === 'waitlisted',
       confirmed: status === 'registered',
       source: row.source == null ? null : String(row.source),
+      // Only what was paid here. An amount copied from the old system is not shown to a family.
+      paid: row.order_id != null && row.payment_status === 'paid'
+        ? {
+          amountCents: Number(row.amount_paid_cents) || 0, methodLabel: String(row.method_label || ''), invoiceNumber: String(row.invoice_number || ''),
+          // The whole payment, which can cover more than one student. What went back comes off all of it.
+          payment: {
+            totalCents: Number(row.order_total) || 0, refundedCents: Number(row.refunded) || 0, returnedCents: Number(row.returned) || 0,
+            disputedCents: Number(row.disputed) || 0, people: Number(row.seats) || 1,
+          },
+        }
+        : deskPaid(String(row.id)),
+      /** The school called the whole event off. */
+      eventCanceled: row.event_canceled === true,
+      // The same rule cancelFamilyRegistration enforces.
+      canCancel: row.source == null && row.event_canceled !== true && status !== 'cancelled' && row.before_day !== false && !isPrivateLessonRow({ instructor_id: row.instructor_id, name: row.name }),
       when: isUpcoming(startsOn, today) ? 'upcoming' : 'past',
     };
   });
@@ -849,11 +936,13 @@ export async function listFamilyReservations(
   return {
     upcoming: {
       bookings: bookings.filter(row => row.when === 'upcoming' && row.status !== 'cancelled'),
-      events: events.filter(row => row.when === 'upcoming' && row.status !== 'cancelled'),
+      events: events.filter(row => row.when === 'upcoming' && row.status !== 'cancelled' && !row.eventCanceled),
+      // Not on the roster yet, so these are never mixed in with the sign-ups.
+      checking,
     },
     past: {
       bookings: bookings.filter(row => row.when === 'past' || row.status === 'cancelled'),
-      events: events.filter(row => row.when === 'past' || row.status === 'cancelled'),
+      events: events.filter(row => row.when === 'past' || row.status === 'cancelled' || row.eventCanceled),
     },
     charges: false as const,
   };
@@ -872,14 +961,16 @@ export async function listFamilySchedule(
   const today = chicagoToday(now);
   const from = search.get('from') || today;
   const to = search.get('to') || today;
-  if (!schools.length) return { from, to, sessions: [], charges: false };
+  if (!schools.length) return { from, to, sessions: [], canceled: [], charges: false };
   const rows = await pool.query(
     `select s.id, s.location_id, s.title, s.starts_at, s.ends_at, s.capacity, s.waitlist_capacity, s.status, s.program,
+            s.cancel_reason, coalesce(s.substitute_instructor, t.instructor) as instructor,
             (select count(*)::int from bookings b where b.session_id = s.id and b.status = 'booked') as booked_count,
             (select count(*)::int from bookings b where b.session_id = s.id and b.status = 'waitlist') as waitlist_count
        from class_sessions s
+       left join class_templates t on t.id = s.template_id
       where s.location_id = any($1::text[])
-        and s.status = 'scheduled'
+        and (s.status = 'scheduled' or (s.cancelled_at is not null and s.cancel_reason is distinct from 'No longer on the schedule'))
         and (s.starts_at at time zone 'America/Chicago')::date between $2::date and $3::date
       order by s.starts_at, s.title`,
     [schools, from, to],
@@ -887,7 +978,12 @@ export async function listFamilySchedule(
   return {
     from,
     to,
-    sessions: rows.rows.map(row => {
+    // Classes the school canceled, apart from the ones a family can book.
+    canceled: rows.rows.filter(row => row.status === 'cancelled').map(row => ({
+      id: String(row.id), locationId: String(row.location_id), title: String(row.title || ''),
+      startsAt: iso(row.starts_at), endsAt: iso(row.ends_at), reason: String(row.cancel_reason || ''),
+    })),
+    sessions: rows.rows.filter(row => row.status !== 'cancelled').map(row => {
       const locationId = String(row.location_id);
       return {
         id: String(row.id),
@@ -901,6 +997,7 @@ export async function listFamilySchedule(
         waitlistCount: Number(row.waitlist_count || 0),
         status: String(row.status || ''),
         program: row.program == null ? null : String(row.program),
+        instructor: row.instructor == null ? '' : String(row.instructor),
         eligibleMemberIds: members.filter(m => m.locationId === locationId).map(m => m.id),
       };
     }),
@@ -1049,6 +1146,8 @@ export async function getFamilySessionRoster(
   const bookedCount = attendees.filter(item => item.status === 'booked' || item.status === 'checked_in').length;
   const waitlistCount = attendees.filter(item => item.status === 'waitlisted').length;
   const capacity = Number(row.capacity || 0);
+  // Counts stay. A school that hides who booked shows a family only its own children.
+  const namesHidden = !staff && !(await loadSchoolBookingSettings(pool, locationId)).membersSeeWhoBooked;
   return {
     sessionId: String(row.id),
     title: String(row.title || ''),
@@ -1059,7 +1158,8 @@ export async function getFamilySessionRoster(
     bookedCount,
     spotsLeft: Math.max(0, capacity - bookedCount),
     waitlistCount,
-    attendees,
+    namesHidden,
+    attendees: namesHidden ? attendees.filter(item => item.isOwnFamily) : attendees,
   };
 }
 
@@ -1099,7 +1199,9 @@ function familyEventVisibleToHousehold(
 /**
  * Privacy-safe event roster for a signed-in family. Families see published events
  * their household can already open on GET /v1/family/events, with First L. names
- * and no ids. Staff and admin may read any event and see full names.
+ * and no ids. A school that hides who booked hides its events' names and its own
+ * students' names. An event with no school follows the viewing family's school.
+ * Staff and admin may read any event and see full names.
  */
 export async function getFamilyEventRoster(
   pool: SqlPool,
@@ -1121,10 +1223,11 @@ export async function getFamilyEventRoster(
   const staff = isStaffRosterActor(caller);
   const today = chicagoToday(now);
 
+  let household: FamilyMember[] = [];
   let ownIds = new Set<string>();
   let ownFamilies = new Set<string>();
   if (!staff) {
-    const household = await loadHouseholdMembers(pool, caller);
+    household = await loadHouseholdMembers(pool, caller);
     ownIds = new Set(household.map(member => member.id));
     ownFamilies = new Set(household.map(member => member.familyId).filter((id): id is string => Boolean(id)));
     if (!familyPortalEventRow(row, today)) {
@@ -1136,6 +1239,14 @@ export async function getFamilyEventRoster(
   }
 
   const records = await loadEventRosterRecords(pool, eventId);
+  const eventSchools = row.location_id ? [String(row.location_id)] : household.map(member => member.locationId);
+  const hiding = new Set<string>();
+  if (!staff) {
+    for (const school of new Set([...eventSchools, ...records.map(record => record.home_location_id || '')])) {
+      if (school && !(await loadSchoolBookingSettings(pool, school)).membersSeeWhoBooked) hiding.add(school);
+    }
+  }
+  const namesHidden = eventSchools.some(school => hiding.has(school));
   const attendees: Array<FamilyEventRosterAttendee | StaffFamilyEventRosterAttendee> = [];
   for (const record of records) {
     if (!staff && record.status === 'cancelled') continue;
@@ -1153,6 +1264,7 @@ export async function getFamilyEventRoster(
         home_location_id: record.home_location_id,
       });
     } else {
+      if (!own && (namesHidden || hiding.has(record.home_location_id || ''))) continue;
       const displayName = record.kind === 'member'
         ? familyRosterDisplayName(record.firstName, record.lastName)
         : familyLeadDisplayName(record);
@@ -1180,6 +1292,7 @@ export async function getFamilyEventRoster(
     locationId,
     all_schools: eventIsAllSchools(row),
     allSchools: eventIsAllSchools(row),
+    namesHidden,
     attendees,
   };
 }
@@ -1189,6 +1302,7 @@ export async function listFamilyEvents(
   actor: Actor | null,
   search: URLSearchParams = new URLSearchParams(),
   now = new Date(),
+  env?: FamilyBookingEnv | null,
 ): Promise<Record<string, unknown>> {
   const family = requireFamilyActor(actor);
   const household = await loadHouseholdMembers(pool, family);
@@ -1197,7 +1311,7 @@ export async function listFamilyEvents(
   const rows = await pool.query(
     `select id, slug, name, brand, location_id, event_type, starts_on, ends_on,
             start_time, end_time, description, capacity, registered,
-            member_price_cents, non_member_price_cents, published,
+            price_cents, member_price_cents, non_member_price_cents, published,
             all_schools, show_in_lvlup_member_portal, photo_url,
             hidden_from_students, cancelled_at, featured
        from events
@@ -1211,11 +1325,19 @@ export async function listFamilyEvents(
       order by coalesce(featured, false) desc, starts_on nulls last, name`,
     [today],
   );
+  const online = familyEventWriteEnabled(env) ? await schoolsTakingPayment(pool, env) : new Set<string>();
   const visible = rows.rows.filter(row =>
     familyPortalEventRow(row, today) && members.some(member => memberCanSeeEvent(member, row)),
   );
+  const tiers = visible.length
+    ? (await pool.query(
+      `select event_id, id, name, amount_cents from event_price_tiers where active = true and event_id = any($1::uuid[]) order by sort, name`,
+      [visible.map(row => row.id)])).rows
+    : [];
   return {
     events: visible.map(row => {
+      const options = tiers.filter(tier => tier.event_id === row.id).map(tier => ({ id: String(tier.id), name: String(tier.name || ''), amountCents: Number(tier.amount_cents) || 0 }));
+      const costs = options.length ? options.some(option => option.amountCents > 0) : Number(row.member_price_cents ?? row.price_cents ?? 0) > 0;
       const brand = row.brand === 'goninja' ? 'goninja' as const : 'lvlup' as const;
       const slug = row.slug == null ? null : String(row.slug);
       const description = row.description == null ? '' : String(row.description);
@@ -1240,9 +1362,13 @@ export async function listFamilyEvents(
         publicUrl: slug ? publicEventUrl(brand, slug) : null,
         capacity: row.capacity == null ? null : Number(row.capacity),
         registered: Number(row.registered || 0),
-        memberPriceCents: Number(row.member_price_cents || 0),
-        nonMemberPriceCents: Number(row.non_member_price_cents || 0),
+        memberPriceCents: Number(row.member_price_cents ?? row.price_cents ?? 0),
+        nonMemberPriceCents: Number(row.non_member_price_cents ?? row.price_cents ?? 0),
         featured: row.featured === true,
+        // It costs money and the school takes payment here. The price is read again before anything
+        // is charged. A free event is signed up for the usual way.
+        payOnline: costs && online.has(row.location_id == null ? members[0]?.locationId ?? '' : String(row.location_id)),
+        tiers: options,
       };
     }),
     charges: false as const,
@@ -1371,6 +1497,8 @@ export function isFamilyBookingPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'family') return false;
   if (method === 'GET' && parts.length === 5 && parts[2] === 'schedule' && parts[4] === 'roster') return true;
   if (method === 'GET' && parts.length === 5 && parts[2] === 'events' && parts[4] === 'roster') return true;
+  if (parts.length === 4 && parts[2] === 'event-checkout') return method === 'GET' || (method === 'POST' && (parts[3] === 'quote' || parts[3] === 'pay'));
+  if (parts.length === 5 && parts[2] === 'event-registrations' && parts[4] === 'cancel') return method === 'POST';
   if (parts.length !== 3) return false;
   if (method === 'GET') return parts[2] === 'reservations' || parts[2] === 'schedule' || parts[2] === 'events' || parts[2] === 'private-lessons';
   if (method !== 'POST') return false;
@@ -1385,10 +1513,25 @@ export async function handleFamilyBooking(input: {
   actor: Actor | null;
   pool: SqlPool;
   env: FamilyBookingEnv;
+  deps?: CheckoutDeps;
 }): Promise<{ status: number; body: unknown }> {
-  const { method, parts, body, actor, pool, env } = input;
+  const { method, parts, body, actor, pool, env, deps = {} } = input;
   const search = input.search || new URLSearchParams();
   try {
+    if (parts[2] === 'event-checkout') {
+      const family = requireFamilyActor(actor);
+      if (method === 'GET') {
+        return parts[3] === 'config' ? await familyPayConfig(pool, env, search.get('school') || '', deps) : await readFamilyOrder(pool, family, parts[3]);
+      }
+      const members = await resolveFamilySelection(pool, family, body.memberIds);
+      const event = await loadPublicEventById(pool, String(body.eventId ?? ''));
+      if (!event) throw new CrmError(404, 'not_found', 'Event not found.');
+      return await handleFamilyCheckout({ action: parts[3] === 'pay' ? 'pay' : 'quote', actor: family, event, members, body, pool, env, deps });
+    }
+    if (parts[2] === 'event-registrations' && parts[4] === 'cancel') {
+      const family = requireFamilyActor(actor);
+      return await cancelFamilyRegistration(pool, family, (await loadHouseholdMembers(pool, family)).map(member => member.id), parts[3]);
+    }
     if (method === 'GET' && parts[2] === 'reservations') {
       return { status: 200, body: await listFamilyReservations(pool, actor) };
     }
@@ -1402,7 +1545,7 @@ export async function handleFamilyBooking(input: {
       return { status: 200, body: await getFamilyEventRoster(pool, actor, parts[3] || '') };
     }
     if (method === 'GET' && parts[2] === 'events') {
-      return { status: 200, body: await listFamilyEvents(pool, actor, search) };
+      return { status: 200, body: await listFamilyEvents(pool, actor, search, new Date(), env) };
     }
     if (method === 'GET' && parts[2] === 'private-lessons') {
       return { status: 200, body: await listFamilyPrivateLessons(pool, actor) };
@@ -1418,9 +1561,10 @@ export async function handleFamilyBooking(input: {
     const result = await registerFamilyForEvent(pool, env, {
       actor,
       eventId: body.eventId ?? body.event_id,
-      memberIds: body.memberIds ?? body.member_ids,
+      memberIds: body.memberIds ?? body.member_ids ?? (body.memberId ? [body.memberId] : undefined),
       tier: body.tier ?? body.tierId ?? body.tier_id,
       formData: body.formData ?? body.form_data,
+      waitlist: body.waitlist,
     });
     return { status: 200, body: { registration: result, charges: false } };
   } catch (err) {

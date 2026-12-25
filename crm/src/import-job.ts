@@ -1005,24 +1005,27 @@ export function redactRunSummary(value: unknown): unknown {
   return out;
 }
 
-export async function importStaging(client: Db, input: {
-  members: StagingMember[];
-  profiles: CimProfile[];
-  holds: StagingHold[];
-  waivers: StagingWaiver[];
-  rejected?: StagingRejection[];
-  cutoverOn?: string;
-}) {
-  const located = input.members.filter(m => m.locationId && (m.status === 'active' || m.status === 'hold'));
-  const collapse = collapseFamilies(located);
-  // Diagnostic only. merchantCustomerId equaling a GymDesk member id is not a payment link.
-  const report = matchCimProfiles(
-    located.map(m => ({ memberId: m.memberId, locationId: m.locationId })),
-    input.profiles,
-  );
-  await client.query(`select crm_private.set_actor('import', '', '')`);
+/**
+ * True once the CRM bills this school. GymDesk's lines are being stopped there by then, so
+ * a line that is missing from an export no longer means the member left.
+ */
+const crmBillsSchoolSql = (locationId: string) => `exists (
+  select 1 from merchant_routes mr join merchant_accounts ma on ma.location_id = mr.merchant_location_id
+   where mr.location_id = ${locationId} and ma.billing_start_on <= (now() at time zone 'America/Chicago')::date)`;
+
+/** The CRM took a payment for this schedule, so it bills this member even if the school's start date is moved later. */
+const crmChargedSql = (scheduleId: string) => `exists (
+  select 1 from recurring_billing_items i where i.schedule_id = ${scheduleId} and i.status = 'charged')`;
+
+/** A person stopped this membership's billing here, and nothing of it is billed. GymDesk may still list the plan. */
+const stoppedHereSql = (membershipId: string) => `exists (
+  select 1 from imported_billing_schedules s where s.membership_id = ${membershipId}
+   having bool_or(s.schedule_status = 'cancelled' and (s.crm_date_owned or s.crm_amount_owned)) and not bool_or(s.schedule_status in ('active', 'paused')))`;
+
+/** Reads each merchant account's draft weekdays once. */
+function draftWeekdayLoader(client: Db): (locationId: string) => Promise<DraftWeekdayConfig> {
   const weekdayCache = new Map<string, DraftWeekdayConfig>();
-  async function weekdaysFor(locationId: string): Promise<DraftWeekdayConfig> {
+  return async locationId => {
     const empty = { card: null, bank: null };
     let merchant = '';
     try {
@@ -1045,7 +1048,26 @@ export async function importStaging(client: Db, input: {
     }
     weekdayCache.set(merchant, config);
     return config;
-  }
+  };
+}
+
+export async function importStaging(client: Db, input: {
+  members: StagingMember[];
+  profiles: CimProfile[];
+  holds: StagingHold[];
+  waivers: StagingWaiver[];
+  rejected?: StagingRejection[];
+  cutoverOn?: string;
+}) {
+  const located = input.members.filter(m => m.locationId && (m.status === 'active' || m.status === 'hold'));
+  const collapse = collapseFamilies(located);
+  // Diagnostic only. merchantCustomerId equaling a GymDesk member id is not a payment link.
+  const report = matchCimProfiles(
+    located.map(m => ({ memberId: m.memberId, locationId: m.locationId })),
+    input.profiles,
+  );
+  await client.query(`select crm_private.set_actor('import', '', '')`);
+  const weekdaysFor = draftWeekdayLoader(client);
   const familyByEmail = new Map<string, string>();
   const keptByLocation: Record<string, string[]> = {};
   for (const member of located) {
@@ -1178,7 +1200,7 @@ export async function importStaging(client: Db, input: {
       || cadenceForPlan({ name: member.plan, interval: null, grandfathered: /grandfather/i.test(member.plan) });
     let plan = await client.query(
       `select id from plans
-       where location_id = $1 and name = $2 and amount_cents = $3 and interval = $4::plan_interval
+       where location_id = $1 and name = $2 and amount_cents = $3 and interval = $4::plan_interval and not offered
        limit 1`,
       [member.locationId, member.plan, member.amountCents, interval],
     );
@@ -1218,7 +1240,9 @@ export async function importStaging(client: Db, input: {
         limit 1`,
       [member.locationId, member.memberId, member.plan],
     );
-    let membershipId = existingMs.rows[0]?.id as string | undefined;
+    // Changed here (transfer, plan change), or renamed in GymDesk: the same membership, not a new one.
+    const crmOwned = await crmOwnership(client, member);
+    let membershipId = crmOwned?.membershipId || existingMs.rows[0]?.id as string | undefined;
     if (!membershipId) {
       const ms = await client.query(
         `insert into memberships
@@ -1245,12 +1269,29 @@ export async function importStaging(client: Db, input: {
         ],
       );
       membershipId = ms.rows[0].id as string;
+    } else if (crmOwned?.dateOwned || crmOwned?.planOwned) {
+      // The CRM set the bill date or the plan. The export still shows GymDesk's older answer.
+      await client.query(
+        `update memberships
+            set last_paid_on = $2, paid_through_on = coalesce(greatest(paid_through_on, $3::date), paid_through_on),
+                manual_payment = $4, autopay_method = $5, payment_method_on_file = $6,
+                plan_id = case when $7 then plan_id else $8::uuid end, discount_bps = case when $7 then discount_bps else $9 end,
+                next_bill_on = case when $10 then next_bill_on else $11::date end,
+                status = case when status = 'superseded' and not ${stoppedHereSql('memberships.id')} then 'active'::membership_status else status end
+          where id = $1 and status <> 'cancelled'`,
+        [
+          membershipId, member.lastPaidOn, member.paidThroughOn && nextBill && member.paidThroughOn > nextBill ? null : member.paidThroughOn,
+          member.manualPayment, member.autopayMethod, member.paymentMethodOnFile,
+          crmOwned.planOwned, plan.rows[0].id, member.discountBps, crmOwned.dateOwned, nextBill,
+        ],
+      );
     } else {
       await client.query(
         `update memberships
          set plan_id = $2, billing_cadence = $3, next_bill_on = $4, last_paid_on = $5, manual_payment = $6,
              discount_bps = $7, paid_through_on = $8, anchor_on = $9,
-             autopay_method = $10, payment_method_on_file = $11
+             autopay_method = $10, payment_method_on_file = $11,
+             status = case when status = 'superseded' and not ${stoppedHereSql('memberships.id')} then 'active'::membership_status else status end
          where id = $1`,
         [
           membershipId,
@@ -1280,10 +1321,11 @@ export async function importStaging(client: Db, input: {
       await client.query(
         `update memberships
             set gymdesk_subscription_id = coalesce($2, gymdesk_subscription_id),
-                anchor_day = coalesce($3, anchor_day),
+                -- Staff may have moved the billing day along with the date.
+                anchor_day = case when $5 then coalesce(anchor_day, $3) else coalesce($3, anchor_day) end,
                 anchor_on = coalesce($4::date, anchor_on)
           where id = $1`,
-        [membershipId, member.subscriptionId || null, member.anchorDay ?? null, member.explicitAnchorOn || null],
+        [membershipId, member.subscriptionId || null, member.anchorDay ?? null, member.explicitAnchorOn || null, crmOwned?.dateOwned === true],
       );
     }
     const resolved = resolveRank(rankProgram(member.plan), member.rank);
@@ -1363,6 +1405,32 @@ export async function importStaging(client: Db, input: {
 }
 
 /**
+ * The membership this export line already is, when a plain plan-name match would miss it:
+ * the CRM moved it to another plan or school, or GymDesk renamed its plan. Also says what
+ * the CRM now owns, so the load does not put GymDesk's older answer back.
+ */
+async function crmOwnership(client: Db, member: { locationId: string; memberId: string; plan: string; subscriptionId?: string | null }): Promise<{
+  membershipId: string; dateOwned: boolean; planOwned: boolean;
+} | null> {
+  const row = (await client.query(
+    `select ms.id::text as id, coalesce(bool_or(s.crm_date_owned), false) as date_owned, coalesce(bool_or(s.crm_amount_owned), false) as plan_owned
+       from memberships ms
+       join plans p on p.id = ms.plan_id
+       left join imported_billing_schedules s on s.membership_id = ms.id
+       left join membership_transfers t on t.membership_id = ms.id and t.from_location_id = $1 and t.applied_at is not null
+       left join plans was on was.id = t.from_plan_id
+      where ms.gymdesk_member_id = $2 and (ms.location_id = $1 or t.id is not null)
+        and (($3 <> '' and ms.gymdesk_subscription_id = $3) or (t.id is not null and lower(was.name) = lower($4))
+             or (ms.location_id = $1 and lower(p.name) = lower($4)))
+      group by ms.id, ms.status, ms.started_on
+      order by (ms.gymdesk_subscription_id is not null and ms.gymdesk_subscription_id = $3) desc, (ms.status <> 'superseded') desc, ms.started_on desc, ms.id
+      limit 1`,
+    [member.locationId, member.memberId, member.subscriptionId || '', member.plan],
+  )).rows[0];
+  return row ? { membershipId: String(row.id), dateOwned: row.date_owned === true, planOwned: row.plan_owned === true } : null;
+}
+
+/**
  * A second load of one school leaves the previous GymDesk memberships in place.
  * Rows this load did not write, at that school, stop being active. The row
  * stays. Nothing is deleted. Other schools and non-GymDesk memberships stay.
@@ -1370,6 +1438,8 @@ export async function importStaging(client: Db, input: {
 export async function supersedeImportedMemberships(
   client: Db,
   keptByLocation: Record<string, string[]>,
+  /** Members whose row could not be read. They are still members, so their billing stays. */
+  unreadMemberIds: string[] = [],
 ): Promise<number> {
   let count = 0;
   for (const [locationId, ids] of Object.entries(keptByLocation)) {
@@ -1380,10 +1450,24 @@ export async function supersedeImportedMemberships(
         where location_id = $1
           and biller = 'gymdesk'
           and status in ('trial', 'active', 'hold', 'pending_cancel', 'past_due')
-          and not (id = any($2::uuid[]))`,
-      [locationId, ids],
+          and not (id = any($2::uuid[]))
+          and not (coalesce(gymdesk_member_id, '') = any($3::text[]))
+          and not exists (select 1 from imported_billing_schedules s
+                           where s.membership_id = memberships.id and s.schedule_status = 'active'
+                             and (s.source = 'crm' or s.crm_amount_owned or ${crmChargedSql('s.id')}))
+          and not ${crmBillsSchoolSql('memberships.location_id')}
+        returning id`,
+      [locationId, ids, unreadMemberIds],
     );
     count += result.rowCount || 0;
+    // Its schedule would keep charging for a membership that is gone.
+    if (result.rows.length) {
+      await client.query(
+        `update imported_billing_schedules set schedule_status = 'superseded'
+          where membership_id = any($1::uuid[]) and source = 'gymdesk' and schedule_status in ('active', 'paused')`,
+        [result.rows.map(row => row.id)],
+      );
+    }
   }
   return count;
 }
@@ -1770,6 +1854,8 @@ export type BillingScheduleRejection = {
 };
 
 export type BillingSchedulesSummary = {
+  /** Older lines of a complete load's school that GymDesk no longer has. They stop billing. */
+  stopped: number;
   inserted: number;
   updated: number;
   unchanged: number;
@@ -1790,6 +1876,7 @@ type ResolvedMembership = {
   amountCents: number | null;
   discountBps: number | null;
   paidThroughOn: string | null;
+  cancelled: boolean;
 };
 
 /**
@@ -1808,6 +1895,14 @@ function toIntOrNull(value: unknown): number | null {
   return Number.isFinite(n) ? Math.round(n) : null;
 }
 
+/** Prices that came from a file next to the export, not from GymDesk. See RateSource in rate-overlay.ts. */
+const RATE_FILE_SOURCES = new Set<unknown>(['override', 'option_c_final', 'option_c_live']);
+
+/** A load without the rate files would put last year's price back on these students. Nothing of it is saved. */
+const ratePricesLost = (students: number) => new Error(
+  `refused, ${students} student${students === 1 ? ' has a price' : 's have prices'} from a rate file that this load does not have. Load again with the rate files, or with --plain-prices to use the prices in GymDesk`,
+);
+
 /**
  * Load the authoritative recurring billing schedules for the members
  * importStaging kept. Call it after importStaging, in the same transaction.
@@ -1823,6 +1918,15 @@ export async function importBillingSchedules(client: Db, input: {
   cutoverOn?: string;
   /** Match the schedule line to its membership instead of the latest start date. */
   matchLine?: boolean;
+  /**
+   * Schools this load has every billing line for. An older line of theirs that is not in
+   * the load stops billing. Leave out when the file could be missing lines.
+   */
+  completeFor?: string[];
+  /** Members with a line that could not be read. Theirs is never stopped. */
+  unreadMemberIds?: string[];
+  /** Somebody chose to go back to GymDesk's own prices. Without it, a load that would drop prices set by a rate file is refused. */
+  plainPricesOk?: boolean;
 }): Promise<BillingSchedulesSummary> {
   await client.query(`select crm_private.set_actor('import', '', '')`);
   const cutover = input.cutoverOn || CUTOVER_ON;
@@ -1835,6 +1939,9 @@ export async function importBillingSchedules(client: Db, input: {
   let unchanged = 0;
   let conflicts = 0;
   let skipped = 0;
+  const weekdaysFor = draftWeekdayLoader(client);
+  const kept: string[] = [];
+  const lostRates: string[] = [];
 
   // Resolve a GymDesk member id to the membership importStaging created. A miss
   // means the member was not imported (inactive, unknown location, out of scope)
@@ -1851,7 +1958,7 @@ export async function importBillingSchedules(client: Db, input: {
     const found = input.matchLine
       ? await client.query(
         `select ms.id, ms.location_id, ms.billing_cadence, ms.next_bill_on, ms.discount_bps,
-                ms.paid_through_on, p.amount_cents as plan_amount_cents, p.name as plan_name
+                ms.paid_through_on, p.amount_cents as plan_amount_cents, p.name as plan_name, ms.status::text as status
          from memberships ms
          join plans p on p.id = ms.plan_id
          where ms.gymdesk_member_id = $1 and ($2 = '' or ms.location_id = $2)
@@ -1862,7 +1969,7 @@ export async function importBillingSchedules(client: Db, input: {
       )
       : await client.query(
         `select ms.id, ms.location_id, ms.billing_cadence, ms.next_bill_on, ms.discount_bps,
-                ms.paid_through_on, p.amount_cents as plan_amount_cents
+                ms.paid_through_on, p.amount_cents as plan_amount_cents, ms.status::text as status
          from memberships ms
          join plans p on p.id = ms.plan_id
          where ms.gymdesk_member_id = $1 and ($2 = '' or ms.location_id = $2)
@@ -1887,12 +1994,14 @@ export async function importBillingSchedules(client: Db, input: {
           amountCents: toIntOrNull(row.plan_amount_cents),
           discountBps: toIntOrNull(row.discount_bps),
           paidThroughOn: isoOrNull(row.paid_through_on),
+          cancelled: row.status === 'cancelled',
         }
       : null;
     membershipCache.set(key, resolved);
     return resolved;
   }
 
+  const seenLines = new Set<string>();
   for (const s of input.schedules) {
     const memberId = String(s.memberId || '').trim();
 
@@ -1937,6 +2046,20 @@ export async function importBillingSchedules(client: Db, input: {
       continue;
     }
 
+    const line = `${membership.locationId}|${memberId}|${s.subscriptionId || ''}`;
+    const sameLine = `${line}|${s.planName || 'Standard'}|${s.amountCents}`;
+    if (seenLines.has(sameLine)) {
+      skipped += 1;
+      outcomes.push({
+        memberId, locationId: membership.locationId, outcome: 'skipped', write: 'none', reconciliation: 'match', conflictFields: [],
+        amountCents: s.amountCents, cadence, gymdeskNextBillOn: s.nextBillOn, crmNextBillOn: null, membershipId: membership.id, reason: 'repeated_line',
+      });
+      continue;
+    }
+    // Two lines can carry one subscription id. Only the first keeps it.
+    const subscriptionId = s.subscriptionId && !seenLines.has(line) ? s.subscriptionId : null;
+    seenLines.add(line).add(sameLine);
+
     // The merchant account follows the membership's school (authoritative), not
     // a possibly blank location on the schedule export row.
     const merchantLocationId = merchantAccountFor(membership.locationId).merchantLocationId;
@@ -1961,7 +2084,9 @@ export async function importBillingSchedules(client: Db, input: {
     // "ignore GymDesk next draft"). Otherwise it is stepped from the GymDesk
     // date onto the cutover, and not past the first date on or after it.
     const gymdeskNextBillOn = s.nextBillOn;
-    const chosen = s.rateEffectiveOn && /^\d{4}-\d{2}-\d{2}$/.test(s.rateEffectiveOn) && s.rateEffectiveOn >= cutover
+    const prev = await findSchedule(client, membership, memberId, s, kept);
+    // A price kept here has its own later price and date. The export's does not move its bill.
+    const chosen = !prev?.crm_amount_owned && s.rateEffectiveOn && /^\d{4}-\d{2}-\d{2}$/.test(s.rateEffectiveOn) && s.rateEffectiveOn >= cutover
       ? s.rateEffectiveOn
       : null;
     let crmNextBillOn = chosen || importedNextBillOn({
@@ -1975,6 +2100,14 @@ export async function importBillingSchedules(client: Db, input: {
     if (!s.ignoreGymdeskNext && gymdeskNextBillOn && gymdeskNextBillOn >= cutover && crmNextBillOn && crmNextBillOn < gymdeskNextBillOn) {
       crmNextBillOn = gymdeskNextBillOn;
     }
+    if (!chosen && crmNextBillOn && isGoNinjaAfterschool(membership.locationId, s.planName)) {
+      crmNextBillOn = applyDraftWeekday({
+        nextBill: crmNextBillOn, locationId: membership.locationId, plan: s.planName, method: pay.autopay, weekdays: await weekdaysFor(membership.locationId),
+      });
+    }
+
+    // The CRM moved this date. GymDesk's older one would bill a month twice or skip one.
+    if (prev?.crm_date_owned) crmNextBillOn = isoOrNull(prev.crm_next_bill_on);
 
     // Reconcile against what the member load already stored on the membership.
     // The membership is authoritative-for-comparison only; we never overwrite it.
@@ -1995,23 +2128,6 @@ export async function importBillingSchedules(client: Db, input: {
 
     // Read-then-write so the disposition is exact (inserted / updated /
     // unchanged) and a re-run of the same export writes nothing.
-    const lineSql = input.matchLine
-      ? `and plan_name = $3 and amount_cents = $4 and coalesce(gymdesk_subscription_id, '') = coalesce($5, '')`
-      : '';
-    const existing = await client.query(
-      `select amount_cents, billing_cadence, discount_bps, payment_method_type, schedule_status,
-              merchant_location_id, gymdesk_next_bill_on, paid_through_on, crm_next_bill_on,
-              reconciliation, conflict_fields, membership_id,
-              membership_amount_cents, membership_cadence, membership_next_bill_on
-       from imported_billing_schedules
-       where location_id = $1 and gymdesk_member_id = $2
-       ${lineSql}
-       limit 1`,
-      input.matchLine
-        ? [membership.locationId, memberId, s.planName || 'Standard', s.amountCents, s.subscriptionId || '']
-        : [membership.locationId, memberId],
-    );
-
     const next = {
       membership_id: membership.id,
       plan_name: s.planName || 'Standard',
@@ -2019,7 +2135,8 @@ export async function importBillingSchedules(client: Db, input: {
       billing_cadence: cadence,
       discount_bps: discountBps,
       payment_method_type: s.paymentMethodType || null,
-      schedule_status: s.status || 'active',
+      // Cancelled or stopped here. The export may be from before that.
+      schedule_status: membership.cancelled || ((prev?.crm_date_owned || prev?.crm_amount_owned) && prev.schedule_status === 'cancelled') ? 'cancelled' : s.status || 'active',
       merchant_location_id: merchantLocationId,
       gymdesk_next_bill_on: gymdeskNextBillOn,
       paid_through_on: membership.paidThroughOn,
@@ -2031,16 +2148,24 @@ export async function importBillingSchedules(client: Db, input: {
       membership_next_bill_on: membership.nextBillOn,
     };
 
+    if (prev?.crm_amount_owned) {
+      Object.assign(next, {
+        plan_name: String(prev.plan_name), amount_cents: Number(prev.amount_cents), billing_cadence: prev.billing_cadence,
+        discount_bps: Number(prev.discount_bps), merchant_location_id: prev.merchant_location_id,
+      });
+    }
+
     let write: ScheduleWriteDisposition;
-    const prev = existing.rows[0];
+    let scheduleId = prev ? String(prev.id) : '';
     if (!prev) {
-      await client.query(
+      const saved = await client.query(
         `insert into imported_billing_schedules
            (location_id, gymdesk_member_id, membership_id, plan_name, amount_cents, billing_cadence,
             discount_bps, payment_method_type, schedule_status, merchant_location_id,
             gymdesk_next_bill_on, paid_through_on, crm_next_bill_on,
             reconciliation, conflict_fields, membership_amount_cents, membership_cadence, membership_next_bill_on)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+         returning id`,
         [
           membership.locationId, memberId, next.membership_id, next.plan_name, next.amount_cents,
           next.billing_cadence, next.discount_bps, next.payment_method_type, next.schedule_status,
@@ -2049,6 +2174,7 @@ export async function importBillingSchedules(client: Db, input: {
           next.membership_next_bill_on,
         ],
       );
+      scheduleId = String(saved.rows[0]?.id || '');
       write = 'inserted';
       inserted += 1;
     } else if (!scheduleRowMatches(prev, next)) {
@@ -2059,16 +2185,14 @@ export async function importBillingSchedules(client: Db, input: {
            gymdesk_next_bill_on = $11, paid_through_on = $12, crm_next_bill_on = $13,
            reconciliation = $14, conflict_fields = $15, membership_amount_cents = $16,
            membership_cadence = $17, membership_next_bill_on = $18, imported_at = now()
-         where location_id = $1 and gymdesk_member_id = $2
-           and ($19::boolean is false or (plan_name = $4 and amount_cents = $5 and coalesce(gymdesk_subscription_id, '') = coalesce($20, '')))`,
+         where location_id = $1 and gymdesk_member_id = $2 and id = $19`,
         [
           membership.locationId, memberId, next.membership_id, next.plan_name, next.amount_cents,
           next.billing_cadence, next.discount_bps, next.payment_method_type, next.schedule_status,
           next.merchant_location_id, next.gymdesk_next_bill_on, next.paid_through_on, next.crm_next_bill_on,
           next.reconciliation, next.conflict_fields, next.membership_amount_cents, next.membership_cadence,
           next.membership_next_bill_on,
-          !!input.matchLine,
-          s.subscriptionId || '',
+          scheduleId,
         ],
       );
       write = 'updated';
@@ -2079,24 +2203,19 @@ export async function importBillingSchedules(client: Db, input: {
     }
 
     if (reconciliation === 'conflict') conflicts += 1;
-    if (s.subscriptionId || s.rateSource || s.rate2027Cents != null) {
+    if (scheduleId) kept.push(scheduleId);
+    if (s.rateSource === 'gymdesk' && RATE_FILE_SOURCES.has(prev?.rate_source) && !prev?.crm_amount_owned && next.schedule_status === 'active' && prev?.plan_name === next.plan_name) {
+      lostRates.push(memberId);
+    }
+    if (!prev?.crm_amount_owned && (s.subscriptionId || s.rateSource || s.rate2027Cents != null)) {
       await client.query(
         `update imported_billing_schedules
-            set gymdesk_subscription_id = $3,
-                rate_2027_cents = $4,
-                rate_source = $5,
-                rate_effective_on = $6
-          where location_id = $1 and gymdesk_member_id = $2 and plan_name = $7 and amount_cents = $8`,
-        [
-          membership.locationId,
-          memberId,
-          s.subscriptionId || null,
-          s.rate2027Cents ?? null,
-          s.rateSource || null,
-          s.rateEffectiveOn || null,
-          s.planName || 'Standard',
-          s.amountCents,
-        ],
+            set gymdesk_subscription_id = $2,
+                rate_2027_cents = $3,
+                rate_source = $4,
+                rate_effective_on = $5
+          where id = $1`,
+        [scheduleId, subscriptionId, s.rate2027Cents ?? null, s.rateSource || null, s.rateEffectiveOn || null],
       );
     }
 
@@ -2117,9 +2236,47 @@ export async function importBillingSchedules(client: Db, input: {
     });
   }
 
+  if (lostRates.length && !input.plainPricesOk) throw ratePricesLost(new Set(lostRates).size);
+
   for (const school of paySchools) await fillAutopayFromSavedProfiles(client, school);
+  if (kept.length) {
+    // The price in this load already includes any sibling discount, so this is the family size it was set for.
+    await client.query(
+      `update imported_billing_schedules s
+          set family_count = (select count(*)::int from memberships f join memberships me on me.family_id = f.family_id
+                               where me.id = s.membership_id and f.status::text in ('active', 'past_due', 'hold', 'pending_cancel'))
+        where s.id = any($1::uuid[]) and not s.crm_amount_owned`,
+      [kept],
+    );
+  }
+  const unread = [...(input.unreadMemberIds || []), ...rejected.map(row => row.memberId), ...outcomes.filter(row => row.reason === 'member_not_imported').map(row => row.memberId)];
+  let stopped = 0;
+  // A rejected line with no member id could be anyone's, so nothing is stopped.
+  if (kept.length && input.completeFor?.length && unread.every(id => id)) {
+    stopped = (await client.query(
+      `update imported_billing_schedules set schedule_status = 'superseded'
+        where location_id = any($1::text[]) and source = 'gymdesk' and schedule_status in ('active', 'paused') and not crm_amount_owned
+          and not ${crmChargedSql('imported_billing_schedules.id')} and not ${crmBillsSchoolSql('imported_billing_schedules.location_id')}
+          and not (id = any($2::uuid[])) and not (gymdesk_member_id = any($3::text[]))`,
+      [input.completeFor, kept, unread],
+    )).rowCount || 0;
+  }
+  // The daily run holds a new line for a student whose old line this load no longer has. See replacesSql in billing-plan.ts.
+  if (kept.length && unread.every(id => id)) {
+    await client.query(
+      `update imported_billing_schedules set gymdesk_seen_at = now(), gymdesk_missing_at = null where id = any($1::uuid[])`, [kept],
+    );
+    const loaded = outcomes.filter(row => row.membershipId);
+    await client.query(
+      `update imported_billing_schedules set gymdesk_missing_at = now()
+        where source = 'gymdesk' and gymdesk_missing_at is null and not (id = any($1::uuid[])) and not (gymdesk_member_id = any($2::text[]))
+          and (location_id = any($3::text[]) or (location_id = any($4::text[]) and gymdesk_member_id = any($5::text[])))`,
+      [kept, unread, input.completeFor || [], [...new Set(loaded.map(row => row.locationId))], [...new Set(loaded.map(row => row.memberId))]],
+    );
+  }
 
   const summary: BillingSchedulesSummary = {
+    stopped,
     inserted,
     updated,
     unchanged,
@@ -2134,6 +2291,54 @@ export async function importBillingSchedules(client: Db, input: {
     [JSON.stringify(summary)],
   );
   return summary;
+}
+
+/**
+ * The stored schedule this line is. The subscription id decides when both have one, then
+ * the membership, then the same plan and price. Last, the schedule of a membership this
+ * load replaced (a renamed plan), so its bill date and history carry over. A schedule an
+ * earlier line of this load already is (`taken`) is never this one: a member can have two
+ * lines on one plan.
+ */
+async function findSchedule(client: Db, membership: ResolvedMembership, memberId: string, line: BillingScheduleRow, taken: string[]): Promise<Record<string, any> | undefined> {
+  const found = await client.query(
+    `select s.id::text as id, s.amount_cents, s.billing_cadence, s.discount_bps, s.payment_method_type, s.schedule_status,
+            s.merchant_location_id, s.gymdesk_next_bill_on, s.paid_through_on, s.crm_next_bill_on,
+            s.reconciliation, s.conflict_fields, s.membership_id, s.plan_name, s.crm_date_owned, s.crm_amount_owned, s.rate_source,
+            s.membership_amount_cents, s.membership_cadence, s.membership_next_bill_on
+       from imported_billing_schedules s left join memberships ms on ms.id = s.membership_id
+      where s.location_id = $1 and s.gymdesk_member_id = $2 and s.source = 'gymdesk'
+        and ($3 = '' or s.gymdesk_subscription_id is null or s.gymdesk_subscription_id = $3)
+        and (s.gymdesk_subscription_id = $3 or s.membership_id = $4 or (s.plan_name = $5 and s.amount_cents = $6)
+             or s.membership_id is null or ms.status = 'superseded')
+        and not (s.id = any($7::uuid[]))
+      order by (s.gymdesk_subscription_id is not null and s.gymdesk_subscription_id = $3) desc, (s.membership_id is not distinct from $4::uuid) desc,
+               (s.plan_name = $5 and s.amount_cents = $6) desc, s.crm_date_owned desc, (s.schedule_status = 'active') desc, s.imported_at desc, s.id
+      limit 1`,
+    [membership.locationId, memberId, line.subscriptionId || '', membership.id, line.planName || 'Standard', line.amountCents, taken],
+  );
+  return found.rows[0];
+}
+
+/**
+ * Members billed on the 29th to 31st whose next date happens to fall at the end of a short
+ * month. Without the real day saved, February would move them to the 28th for good. Only an
+ * earlier GymDesk draft on a later day proves it. The join date never does.
+ */
+export async function fillMonthEndAnchors(client: Db, locationId: string): Promise<number> {
+  return (await client.query(
+    `update memberships ms set anchor_day = x.day
+       from (select s.membership_id, max(extract(day from p.scheduled_on))::int as day
+               from imported_billing_schedules s
+               join imported_payments p on p.location_id = s.location_id and p.gymdesk_member_id = s.gymdesk_member_id
+              where s.location_id = $1 and s.source = 'gymdesk' and s.schedule_status = 'active' and s.billing_cadence in ('monthly', 'every_6_months', 'yearly')
+                and extract(month from s.gymdesk_next_bill_on + 1) <> extract(month from s.gymdesk_next_bill_on)
+                and p.scheduled_on < s.gymdesk_next_bill_on and p.scheduled_on > s.gymdesk_next_bill_on - 200
+                and extract(day from p.scheduled_on) > extract(day from s.gymdesk_next_bill_on)
+              group by s.membership_id) x
+      where ms.id = x.membership_id and ms.anchor_day is null`,
+    [locationId],
+  )).rowCount || 0;
 }
 
 /** True when the stored row already holds exactly the values this run would write. */
@@ -2596,9 +2801,19 @@ export async function importCimLinks(client: Db, input: {
   let updated = 0;
   let unchanged = 0;
 
-  for (const row of plan.rows) {
-    const member = resolved.get(row.gymdeskMemberId);
+  // A payment method the family took off file stays off, whatever the export still lists.
+  const removals = new Set((await client.query(
+    `select family_id, merchant_location_id, customer_profile_id, payment_profile_id from payment_method_removals`,
+  )).rows.map(r => `${r.family_id}|${r.merchant_location_id}|${r.customer_profile_id}|${r.payment_profile_id}`));
+
+  for (const planned of plan.rows) {
+    const member = resolved.get(planned.gymdeskMemberId);
     if (!member) continue; // planCimLinks only returns members we passed in.
+    const removed = planned.linkState === 'linked' && removals.has(
+      `${member.familyId}|${merchantAccountFor(planned.locationId).merchantLocationId}|${planned.customerProfileId}|${planned.paymentProfileId}`);
+    const row = removed
+      ? { ...planned, linkState: 'unlinked' as const, unlinkedReason: 'no_payment_method' as const, paymentProfileId: null }
+      : planned;
 
     const next = {
       member_id: member.memberDbId,

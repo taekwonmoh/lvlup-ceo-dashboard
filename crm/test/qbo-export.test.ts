@@ -307,35 +307,17 @@ function memoryPool() {
   return { pool, rows };
 }
 
-test('the export route stays a file, finance-only, and offline', async () => {
+test('the export route is finance-only, offline, and never hands out made-up sales', async () => {
   const denied = await dispatch('GET', '/v1/financials/quickbooks-export?entity=all&period=month&asOf=2026-11-27', 'staff');
   assert.equal(denied.status, 403);
   assert.equal((denied.body as { error: { code: string } }).error.code, 'forbidden');
 
-  const preview = await dispatch('GET', '/v1/financials/quickbooks-export?entity=all&period=month&asOf=2026-11-27', 'admin');
-  assert.equal(preview.status, 200);
-  const body = preview.body as QboExport;
-  assert.equal(body.charged, false);
-  assert.equal(body.submitted, false);
-  assert.equal(body.synced, false);
-  assert.equal(body.qboSyncEnabled, false);
-  assert.equal(body.summary.balanced, true);
-  assert.equal(body.entities.length, 3);
-
-  const csv = await dispatch('GET', '/v1/financials/quickbooks-export?entity=moh&period=month&format=csv&asOf=2026-11-27', 'admin');
-  assert.equal(csv.status, 200);
-  assert.match(csv.text || '', /^Date,Entity \/ LLC,/);
-  assert.equal(columnSums(csv.text || '').net > 0, true);
-
-  const journal = await dispatch('GET', '/v1/financials/quickbooks-export?entity=lvlup3&period=last&format=journal&asOf=2026-11-27', 'admin');
-  assert.match(journal.text || '', /^Journal No,Journal Date,/);
-  const summed = journalSums(journal.text || '');
-  assert.equal(summed.debits, summed.credits);
-
-  const bundle = await dispatch('GET', '/v1/financials/quickbooks-export?entity=all&format=journal&period=month&asOf=2026-11-27', 'admin');
-  const bundled = bundle.body as { files: Array<{ entityId: string }>; charged: boolean };
-  assert.equal(bundled.charged, false);
-  assert.equal(bundled.files.length, 3);
+  for (const query of ['entity=all&period=month', 'entity=moh&period=month&format=csv', 'entity=lvlup3&period=last&format=journal']) {
+    const res = await dispatch('GET', `/v1/financials/quickbooks-export?${query}&asOf=2026-11-27`, 'admin');
+    assert.equal(res.status, 409);
+    assert.equal((res.body as { error: { code: string } }).error.code, 'not_ready');
+    assert.equal(res.text, undefined);
+  }
 
   const missing = await dispatch('PUT', '/v1/financials/quickbooks-categories', 'admin', {
     rows: [{ id: 'tuition', accountName: '4000 Tuition', className: '' }],
@@ -347,7 +329,7 @@ test('the export route stays a file, finance-only, and offline', async () => {
   assert.equal((blocked.body as { error: { code: string } }).error.code, 'qbo_network_disabled');
 });
 
-test('saved account names come back on the next export', async () => {
+test('saved account names come back', async () => {
   const { pool } = memoryPool();
   const saved = await dispatch('PUT', '/v1/financials/quickbooks-categories', 'admin', {
     rows: [
@@ -361,13 +343,10 @@ test('saved account names come back on the next export', async () => {
   assert.equal(catalog.categories.find(row => row.id === 'gn_after_school')?.accountName, '4110 After School Income');
   assert.equal(catalog.categories.find(row => row.id === 'gn_after_school')?.className, 'Go Ninja');
 
-  const preview = await dispatch('GET', '/v1/financials/quickbooks-export?entity=moh&period=month&asOf=2026-11-27', 'admin', undefined, pool);
-  const body = preview.body as QboExport;
-  assert.equal(body.entities[0].categories.find(row => row.id === 'gn_after_school')?.accountName, '4110 After School Income');
-  assert.match(body.entities[0].journalCsv, /1010 Checking/);
-  assert.match(body.entities[0].csv, /4110 After School Income/);
   const finance = await dispatch('GET', '/v1/financials/quickbooks-categories', 'staff', undefined, pool, true);
   assert.equal(finance.status, 200);
+  const read = finance.body as { categories: Array<{ id: string; accountName: string }> };
+  assert.equal(read.categories.find(row => row.id === 'gn_after_school')?.accountName, '4110 After School Income');
 });
 
 test('the migration seeds the same 12 accounts and the preview bundle matches', () => {

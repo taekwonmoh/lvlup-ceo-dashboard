@@ -127,5 +127,5 @@ test('admin UI exposes a GymDesk import tab with a dry-run preview', async () =>
   assert.match(js, /\/v1\/import\/gymdesk/);
   assert.match(js, /parsed\.dryRun = true/);
   assert.match(js, /act === 'gd-preview'/);
-  assert.match(js, /GYMDESK_IMPORT_ENABLED=0/);
+  assert.match(js, /The import itself is not run from this page/);
 });

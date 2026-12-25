@@ -21,14 +21,14 @@
  */
 import { randomBytes } from 'node:crypto';
 import { CrmError } from './errors.ts';
-import { assertUuid, rethrowDb, type Sql } from './query.ts';
+import { assertUuid, rethrowDb, type Sql, type SqlPool } from './query.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { findCardPayload } from './card-guard.ts';
 import { attemptCreateProfile, type ChargeEnv } from './charge-gate.ts';
 import { fetchCustomerProfile, type SubmitChargeDeps } from './authorize.ts';
 import { loadAcceptPublicConfig, vaultMemberPaymentMethod } from './staff-payment-vault.ts';
 import { schoolName } from './payment-followup.ts';
-import { memberCardUpdateUrl } from './payment-followup.ts';
+import { cardUpdatePath, memberCardUpdateUrl } from './payment-followup.ts';
 import { toE164 } from './automation-run.ts';
 import { isValidEmail } from './email-send.ts';
 import { dbOutboundLog } from './outbound-log.ts';
@@ -110,7 +110,7 @@ function publicLink(row: LinkRow) {
     token: row.token,
     memberId: String(row.member_id),
     status: effectiveStatus(row),
-    path: '/pay/card?t=' + row.token,
+    path: cardUpdatePath(row.token),
     createdBy: row.created_by || null,
     createdAt: row.created_at,
     expiresAt: row.expires_at,
@@ -244,7 +244,7 @@ export async function handleCardUpdateLinks(input: {
           [token, m.id, input.actor.email || null, expiresAt],
         )).rows[0] as { token: string; member_id: string };
         issued += 1;
-        links.push({ memberId: String(row.member_id), token: row.token, path: '/pay/card?t=' + row.token });
+        links.push({ memberId: String(row.member_id), token: row.token, path: cardUpdatePath(row.token) });
       } catch (err) {
         rethrowDb(err);
       }
@@ -469,7 +469,7 @@ export async function handlePublicCardUpdate(input: {
   method: string;
   parts: string[];
   body: Record<string, unknown>;
-  pool: Sql;
+  pool: SqlPool;
   env: CardUpdateLinksEnv;
   vault?: typeof attemptCreateProfile;
   fetchProfile?: typeof fetchCustomerProfile;

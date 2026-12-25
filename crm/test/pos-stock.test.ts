@@ -90,7 +90,7 @@ function stockPool(seed: { stockQty: number | null; locations: Loc[] }) {
     }
     if (q.includes('from pro_shop_location_stock where item_id')) {
       return {
-        rows: item.locations.map(row => ({ location_id: row.locationId, qty: row.qty })),
+        rows: item.locations.map(row => ({ item_id: item.id, location_id: row.locationId, qty: row.qty })),
         rowCount: item.locations.length,
       };
     }

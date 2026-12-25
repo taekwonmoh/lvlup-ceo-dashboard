@@ -12,28 +12,40 @@
  *   - GET    /v1/payment-methods/accept-config        → public Accept.js keys (read)
  *   - POST   /v1/payment-methods                      → add (Accept.js opaqueData); GATED
  *   - POST   /v1/payment-methods/:id/default          → set default; GATED
- *   - DELETE /v1/payment-methods/:id                  → remove; GATED
+ *   - PATCH  /v1/payment-methods/:id                  → expiry date and billing address; GATED
+ *   - GET    /v1/payment-methods/:id/removal?memberId= → what removing it would do (read)
+ *   - POST   /v1/payment-methods/:id/remove           → take it off file; GATED
+ *            The rules for all of these live in payment-method-service.ts.
+ *   DELETE /v1/payment-methods/:id used to erase the card at once. It is refused, and
+ *   removal has its own paths, so this page and an older Worker can never do that.
  *
  *   Installments (staff, school-scoped):
  *   - POST /v1/installment-plans/preview              → compute a schedule (read, no write)
  *   - POST /v1/installment-plans                      → persist a plan + payments; GATED
  *   - GET  /v1/installment-plans?memberId=uuid        → list a member's plans (read)
+ *   Nothing collects a plan by itself. Staff take each payment through plan-payments.ts.
  *
  * While CARD_ON_FILE_ENABLED / INSTALLMENTS_ENABLED are off (the shipped state) every write
  * returns { disabled, persisted:false } and nothing is stored. Reads work ungated.
  */
 import { CrmError } from './errors.ts';
-import { assertUuid, rethrowDb, type Sql } from './query.ts';
+import { assertUuid, rethrowDb, type Sql, type SqlPool } from './query.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { findCardPayload } from './card-guard.ts';
+import { chicagoToday } from './dates.ts';
+import { canTakePlanPayments, matchPlanPayments } from './plan-payments.ts';
 import { isLocationId } from './automations.ts';
-import { merchantAccountFor } from './billing.ts';
-import { savedMethodLabel } from './pos-method.ts';
-import { attemptCreateProfile, type ChargeEnv } from './charge-gate.ts';
+import { gymdeskStillCharges } from './billing-price.ts';
+import { attemptCreateProfile } from './charge-gate.ts';
 import { fetchCustomerProfile, type SubmitChargeDeps } from './authorize.ts';
+import {
+  crmDraftsTuition, defaultForNew, editMethod, familyMethods, recordAdded, removeMethod, setDefaultMethod,
+  type FamilyMethod, type WalletActor, type WalletDeps, type WalletEnv,
+} from './payment-method-service.ts';
+import { savedMethodLabel } from './pos-method.ts';
 import { fillMissingCardDetails, loadAcceptPublicConfig, vaultMemberPaymentMethod } from './staff-payment-vault.ts';
 
-export type FlexiblePaymentsEnv = ChargeEnv & {
+export type FlexiblePaymentsEnv = WalletEnv & {
   CARD_ON_FILE_ENABLED?: string;
   INSTALLMENTS_ENABLED?: string;
 };
@@ -53,7 +65,7 @@ export type ScheduleInput = {
   totalCents: number;
   count?: number;
   cadence?: 'weekly' | 'biweekly' | 'monthly';
-  startDate?: string;        // ISO yyyy-mm-dd; default today (UTC date)
+  startDate?: string;        // ISO yyyy-mm-dd; default today in Chicago
   customDates?: string[];    // explicit due dates; overrides cadence; length must equal count
 };
 export type ScheduleRow = { seq: number; dueDate: string; amountCents: number };
@@ -62,7 +74,7 @@ function ymd(d: Date): string {
   return d.toISOString().slice(0, 10);
 }
 function parseDate(s: string | undefined): Date {
-  if (!s) return new Date(ymd(new Date()) + 'T00:00:00Z');
+  if (!s) return new Date(chicagoToday() + 'T00:00:00Z');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) throw new CrmError(400, 'bad_date', 'Dates must be yyyy-mm-dd.');
   const d = new Date(s + 'T00:00:00Z');
   if (Number.isNaN(d.getTime())) throw new CrmError(400, 'bad_date', 'Not a valid date.');
@@ -141,8 +153,9 @@ export function isPaymentMethodsPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'payment-methods') return false;
   if (parts.length === 2) return method === 'GET' || method === 'POST';
   if (parts.length === 3 && parts[2] === 'accept-config') return method === 'GET';
-  if (parts.length === 3) return method === 'DELETE';
-  if (parts.length === 4 && parts[3] === 'default') return method === 'POST';
+  if (parts.length === 3) return method === 'DELETE' || method === 'PATCH';
+  if (parts.length === 4 && parts[3] === 'removal') return method === 'GET';
+  if (parts.length === 4) return method === 'POST' && (parts[3] === 'default' || parts[3] === 'remove');
   return false;
 }
 
@@ -151,70 +164,42 @@ function cleanLabel(v: unknown, max: number): string | null {
   return s || null;
 }
 
-function methodLabel(row: Record<string, any>): string {
-  const last4 = /^[0-9]{4}$/.test(String(row.last4 ?? '')) ? String(row.last4) : null;
-  return savedMethodLabel(row.brand ? String(row.brand) : null, last4, row.method_type === 'bank' ? 'bank' : 'card');
-}
-
-function publicMethod(row: Record<string, any>, memberId: string) {
-  const last4 = row.last4 && /^[0-9]{4}$/.test(String(row.last4)) ? String(row.last4) : null;
+function publicMethod(method: FamilyMethod, memberId: string) {
   return {
-    id: String(row.id),
+    id: method.id,
     memberId,
-    brand: row.brand || null,
-    last4,
-    expMonth: row.exp_month == null ? null : Number(row.exp_month),
-    expYear: row.exp_year == null ? null : Number(row.exp_year),
-    methodType: row.method_type === 'bank' ? 'bank' : 'card',
-    label: row.label || methodLabel(row),
-    isDefault: row.is_default === true,
-    createdAt: row.created_at,
+    brand: method.brand,
+    last4: method.last4,
+    expMonth: method.expMonth,
+    expYear: method.expYear,
+    methodType: method.methodType,
+    label: method.label,
+    isDefault: method.isDefault,
+    expired: method.expired,
+    shared: method.shared,
+    otherFamilies: method.otherFamilies,
+    editable: !method.shared && method.methodType === 'card',
+    createdAt: method.createdAt,
   };
-}
-
-/** `locationId` is the school taking the payment. Each school has its own merchant account. */
-async function listMemberProfiles(pool: Sql, member: MemberRow, locationId = member.location_id): Promise<Record<string, any>[]> {
-  let merchantLocationId = '';
-  try { merchantLocationId = merchantAccountFor(locationId).merchantLocationId; }
-  catch { return []; }
-  try {
-    return (await pool.query(
-      `select pp.id, pp.brand, pp.last4, pp.exp_month, pp.exp_year, pp.method_type, pp.created_at,
-              -- A card shared from another family is this family's default only when it has none of its own.
-              pp.is_default and (pp.family_id = $1 or not exists (
-                select 1 from payment_profiles own
-                 where own.family_id = $1 and own.location_id = $2
-                   and own.link_status = 'confirmed' and own.is_default
-              )) as is_default
-         from payment_profiles pp
-        where pp.location_id = $2
-          and pp.link_status = 'confirmed'
-          and (
-            pp.family_id = $1
-            or exists (
-              select 1 from payment_profile_links ppl
-               where ppl.profile_id = pp.id
-                 and ppl.family_id = $1
-                 and ppl.merchant_location_id = pp.location_id
-            )
-          )
-        order by is_default desc, pp.created_at desc`,
-      [member.family_id, merchantLocationId],
-    )).rows;
-  } catch (err) { rethrowDb(err); return []; }
 }
 
 export async function handlePaymentMethods(input: {
   method: string; parts: string[]; search?: URLSearchParams;
-  actor: Actor | null; body: Record<string, unknown>; pool: Sql; env: FlexiblePaymentsEnv;
+  actor: Actor | null; body: Record<string, unknown>; pool: SqlPool; env: FlexiblePaymentsEnv;
   vault?: typeof attemptCreateProfile;
   fetchProfile?: typeof fetchCustomerProfile;
   gatewayDeps?: SubmitChargeDeps;
+  outbound?: WalletDeps['outbound'];
 }): Promise<{ status: number; body: unknown }> {
   if (!input.actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(input.actor);
   const enabled = cardOnFileEnabled(input.env);
   const { method, parts, pool } = input;
+  const actorEmail = input.actor.email;
+  const deps: WalletDeps = { gateway: input.gatewayDeps, outbound: input.outbound };
+  const viewing = (member: MemberRow): WalletActor =>
+    ({ familyId: String(member.family_id), schoolId: member.location_id, email: actorEmail, by: 'staff' });
+  const off = { status: 200, body: { enabled: false as const, persisted: false as const, disabled: true as const, charged: false as const } };
 
   // GET /v1/payment-methods/accept-config?memberId= — public Accept.js keys only.
   if (method === 'GET' && parts.length === 3 && parts[2] === 'accept-config') {
@@ -243,14 +228,16 @@ export async function handlePaymentMethods(input: {
     const asked = String(input.search?.get('locationId') || '').trim();
     if (asked && !isLocationId(asked)) throw new CrmError(400, 'bad_location', 'Unknown school.');
     if (asked && !canSeeLocation(input.actor, asked)) throw new CrmError(403, 'forbidden', 'That school is outside your schools.');
-    let rows = await listMemberProfiles(pool, member, asked || member.location_id);
+    const school = asked || member.location_id;
+    let rows = await familyMethods(pool, member.family_id, school);
     // Methods imported from GymDesk arrive without a last four. Look it up once and keep it.
-    const unnamed = rows.filter(row => !row.last4).map(row => String(row.id));
+    const unnamed = rows.filter(row => !row.last4).map(row => row.id);
     if (await fillMissingCardDetails({ pool, env: input.env, profileIds: unnamed, fetchProfile: input.fetchProfile, gatewayDeps: input.gatewayDeps })) {
-      rows = await listMemberProfiles(pool, member, asked || member.location_id);
+      rows = await familyMethods(pool, member.family_id, school);
     }
     const methods = rows.map(row => publicMethod(row, memberId));
-    return { status: 200, body: { methods, ...(asked ? { locationId: asked } : {}), enabled, charged: false as const } };
+    return { status: 200, body: { methods, ...(asked ? { locationId: asked } : {}), 
+      gymdeskDrafts: await gymdeskStillCharges(pool, { familyId: String(member.family_id), schoolId: school }), tuitionDrafted: await crmDraftsTuition(pool, input.env, school), enabled, charged: false as const } };
   }
 
   // POST add (gated) — Accept.js opaqueData only. Never a raw card or a placeholder ref.
@@ -262,33 +249,33 @@ export async function handlePaymentMethods(input: {
     const makeDefault = input.body.setAsDefault !== false && input.body.setAsDefault !== 'false'
       && input.body.isDefault !== false && input.body.isDefault !== 'false';
 
-    if (!enabled) return { status: 200, body: { enabled: false as const, persisted: false as const, disabled: true as const, charged: false as const } };
+    if (!enabled) return off;
 
+    const { setAsDefault, message } = defaultForNew(await familyMethods(pool, member.family_id, member.location_id), makeDefault);
     const saved = await vaultMemberPaymentMethod({
       pool,
       env: input.env,
       member,
       body: input.body,
       methodType,
-      setAsDefault: makeDefault,
+      setAsDefault,
       description: 'staff-add-payment-method',
       vault: input.vault,
       fetchProfile: input.fetchProfile,
       gatewayDeps: input.gatewayDeps,
     });
+    const label = savedMethodLabel(saved.brand, saved.last4, saved.methodType);
+    await recordAdded(pool, input.env, viewing(member), { id: saved.profileId, label }, deps);
     return {
       status: 201,
       body: {
-        method: publicMethod({
-          id: saved.profileId,
-          brand: saved.brand,
-          last4: saved.last4,
-          exp_month: saved.expMonth,
-          exp_year: saved.expYear,
-          method_type: saved.methodType,
-          is_default: saved.isDefault,
-          created_at: new Date().toISOString(),
-        }, memberId),
+        method: {
+          id: saved.profileId, memberId, label,
+          brand: saved.brand, last4: saved.last4, expMonth: saved.expMonth, expYear: saved.expYear,
+          methodType: saved.methodType, isDefault: saved.isDefault,
+        },
+        alreadySaved: saved.alreadySaved,
+        message,
         enabled: true as const,
         persisted: true as const,
         charged: false as const,
@@ -296,54 +283,49 @@ export async function handlePaymentMethods(input: {
     };
   }
 
+  // One saved method. The member on screen decides whose family this is about, because a
+  // card shared by two families means something different on each profile.
+  const id = assertUuid(parts[2]);
+  const asked = String((method === 'GET' ? input.search?.get('memberId') : input.body.memberId) || '').trim();
+  if (method === 'DELETE' || !asked) throw new CrmError(400, 'refresh_needed', 'This page is out of date. Refresh it, then try again.');
+  const who = viewing(await requireMemberInScope(pool, input.actor, assertUuid(asked)));
+  if (!enabled) return off;
+
+  // GET :id/removal (read) — the question staff answer first. Nothing changes.
+  if (method === 'GET') {
+    const result = await removeMethod(pool, input.env, who, { profileId: id, confirm: false });
+    return { status: 200, body: { ...result, charged: false as const } };
+  }
+
   // POST :id/default (gated)
-  if (method === 'POST' && parts.length === 4 && parts[3] === 'default') {
-    const id = assertUuid(parts[2]);
-    const owner = await loadProfileOwner(pool, id);
-    if (!owner) throw new CrmError(404, 'not_found', 'No such payment method.');
-    await requireMemberInScope(pool, input.actor, owner.memberId);
-    if (!enabled) return { status: 200, body: { enabled: false as const, persisted: false as const, disabled: true as const, charged: false as const } };
-    try {
-      await pool.query(
-        `update payment_profiles set is_default = false where family_id = $1 and location_id = $2`,
-        [owner.familyId, owner.merchantLocationId],
-      );
-      await pool.query(`update payment_profiles set is_default = true where id = $1`, [id]);
-    } catch (err) { rethrowDb(err); }
+  if (method === 'POST' && parts[3] === 'default') {
+    await setDefaultMethod(pool, who, id);
     return { status: 200, body: { updated: true as const, enabled: true as const, persisted: true as const, charged: false as const } };
   }
 
-  // DELETE :id (gated)
-  if (method === 'DELETE' && parts.length === 3) {
-    const id = assertUuid(parts[2]);
-    const owner = await loadProfileOwner(pool, id);
-    if (!owner) throw new CrmError(404, 'not_found', 'No such payment method.');
-    await requireMemberInScope(pool, input.actor, owner.memberId);
-    if (!enabled) return { status: 200, body: { enabled: false as const, persisted: false as const, disabled: true as const, charged: false as const } };
-    try {
-      await pool.query(`delete from payment_profile_links where profile_id = $1`, [id]);
-      await pool.query(`delete from payment_profiles where id = $1`, [id]);
-    } catch (err) { rethrowDb(err); }
-    return { status: 200, body: { removed: true as const, enabled: true as const, persisted: true as const, charged: false as const } };
+  // PATCH :id (gated)
+  if (method === 'PATCH' && parts.length === 3) {
+    if (findCardPayload(input.body as unknown)) throw new CrmError(400, 'card_not_allowed', 'Send the expiry date only, never a card number.');
+    await editMethod(pool, input.env, who, id, input.body, deps);
+    return { status: 200, body: { updated: true as const, charged: false as const } };
+  }
+
+  // POST :id/remove (gated). Staff have read the warnings.
+  if (method === 'POST' && parts[3] === 'remove') {
+    const result = await removeMethod(pool, input.env, who, {
+      profileId: id,
+      replacementId: input.body.replacementId ? assertUuid(String(input.body.replacementId)) : null,
+      confirm: true,
+    }, deps);
+    return {
+      status: 200,
+      body: result.removed
+        ? { removed: true as const, next: result.next?.label ?? null, enabled: true as const, charged: false as const }
+        : { ...result, charged: false as const },
+    };
   }
 
   throw new CrmError(404, 'not_found', 'Unknown payment-methods route.');
-}
-
-async function loadProfileOwner(pool: Sql, id: string): Promise<{ memberId: string; familyId: string; merchantLocationId: string } | null> {
-  try {
-    const row = (await pool.query(
-      `select pp.family_id, pp.location_id, m.id as member_id
-         from payment_profiles pp
-         join members m on m.family_id = pp.family_id
-        where pp.id = $1
-        order by m.created_at asc
-        limit 1`,
-      [id],
-    )).rows[0] as { family_id: string; location_id: string; member_id: string } | undefined;
-    if (!row) return null;
-    return { memberId: String(row.member_id), familyId: String(row.family_id), merchantLocationId: String(row.location_id) };
-  } catch (err) { rethrowDb(err); return null; }
 }
 
 // ---------------------------------------------------------------------------
@@ -389,9 +371,11 @@ export async function handleInstallmentPlans(input: {
     await requireMemberInScope(pool, input.actor, memberId);
     let plans: Record<string, any>[] = [];
     try {
+      await matchPlanPayments(pool, memberId);
       plans = (await pool.query(
         `select p.id, p.total_cents, p.note, p.status, p.created_at,
-                coalesce(json_agg(json_build_object('seq', i.seq, 'dueDate', i.due_date, 'amountCents', i.amount_cents, 'status', i.status) order by i.seq)
+                coalesce(json_agg(json_build_object('id', i.id, 'seq', i.seq, 'dueDate', i.due_date, 'amountCents', i.amount_cents, 'status', i.status,
+                         'paidOn', i.paid_on, 'closedByHand', i.status <> 'scheduled' and i.payment_ref is null, 'returned', exists (select 1 from manual_payments b where b.refund_of = i.payment_ref)) order by i.seq)
                          filter (where i.id is not null), '[]') as payments
            from installment_plans p left join installment_payments i on i.plan_id = p.id
           where p.member_id = $1 group by p.id order by p.created_at desc limit 50`,
@@ -402,7 +386,7 @@ export async function handleInstallmentPlans(input: {
       status: 200,
       body: {
         plans: plans.map(p => ({ id: String(p.id), totalCents: Number(p.total_cents), note: p.note || null, status: p.status, createdAt: p.created_at, payments: p.payments || [] })),
-        enabled, charged: false as const,
+        canTake: canTakePlanPayments(input.actor), enabled, charged: false as const,
       },
     };
   }

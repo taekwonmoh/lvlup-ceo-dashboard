@@ -77,12 +77,11 @@ export type ImportResult = {
 };
 
 /**
- * The Portal kind is richer than the base events.event_type CHECK (which has no
- * summer_camp / pno). Fold those onto the nearest base kind for the column.
+ * What events.event_type stores for each kind. A summer camp is stored as 'camp'.
  */
 const DB_KIND: Record<PortalEventType, EventKind> = {
   summer_camp: 'camp',
-  pno: 'other',
+  pno: 'pno',
   belt_test: 'belt_test',
   clinic: 'clinic',
   tournament: 'tournament',

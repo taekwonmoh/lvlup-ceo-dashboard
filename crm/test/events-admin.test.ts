@@ -84,13 +84,13 @@ test('Other is a real event type and lands in the base check-constraint set', ()
 });
 
 test('event_type always lands in the base check-constraint set', () => {
-  const base = ['camp', 'tournament', 'clinic', 'seminar', 'party', 'belt_test', 'other'];
+  const base = ['camp', 'tournament', 'clinic', 'seminar', 'party', 'belt_test', 'pno', 'other'];
   for (const type of ['Belt test', "Parents' Night Out", 'anything weird', 'Tournament', 'Clinic']) {
     const e = normalizeAdminEvent(baseForm({ eventType: type }));
     assert.ok(base.includes(e.eventType), `${type} -> ${e.eventType}`);
   }
   assert.equal(normalizeAdminEvent(baseForm({ eventType: 'Belt test' })).eventType, 'belt_test');
-  assert.equal(normalizeAdminEvent(baseForm({ eventType: "Parents' Night Out" })).eventType, 'other');
+  assert.equal(normalizeAdminEvent(baseForm({ eventType: "Parents' Night Out" })).eventType, 'pno');
 });
 
 test('location "" / "all" is company-wide (null location, null brand)', () => {
@@ -172,13 +172,12 @@ type MockState = {
   updates: number;
   deletes: number;
   tierInserts: number;
-  tierDeletes: number;
   forbiddenSql: number; // any registration/charge statement would bump this
 };
 
 function makePool(seed: EventRow[] = []): { pool: SqlPool; state: MockState } {
   let seq = 0;
-  const state: MockState = { events: new Map(), inserts: 0, updates: 0, deletes: 0, tierInserts: 0, tierDeletes: 0, forbiddenSql: 0 };
+  const state: MockState = { events: new Map(), inserts: 0, updates: 0, deletes: 0, tierInserts: 0, forbiddenSql: 0 };
   for (const row of seed) state.events.set(row.id, row);
 
   const run = async (text: string, params: unknown[] = []) => {
@@ -194,11 +193,11 @@ function makePool(seed: EventRow[] = []): { pool: SqlPool; state: MockState } {
       return { rows: [...state.events.values()], rowCount: state.events.size };
     }
 
-    if (sql.startsWith('select all_schools, location_id from events where id')) {
+    if (sql === 'begin' || sql === 'commit' || sql === 'rollback') return { rows: [], rowCount: 0 };
+
+    if (sql.startsWith('select all_schools, location_id, name')) {
       const row = state.events.get(String(params[0]));
-      return row
-        ? { rows: [{ all_schools: row.all_schools === true, location_id: row.location_id ?? null }], rowCount: 1 }
-        : { rows: [], rowCount: 0 };
+      return row ? { rows: [row], rowCount: 1 } : { rows: [], rowCount: 0 };
     }
 
     // Slug uniqueness probe (resolveUniqueSlug).
@@ -226,10 +225,7 @@ function makePool(seed: EventRow[] = []): { pool: SqlPool; state: MockState } {
       return { rows: [], rowCount: exists ? 1 : 0 };
     }
 
-    if (sql.startsWith('delete from event_price_tiers')) {
-      state.tierDeletes++;
-      return { rows: [], rowCount: 0 };
-    }
+    if (sql.startsWith('select id, name from event_price_tiers')) return { rows: [], rowCount: 0 };
 
     if (sql.startsWith('insert into event_price_tiers')) {
       state.tierInserts++;
@@ -296,7 +292,7 @@ test('POST with the flag ON inserts into events and returns the id', async () =>
   assert.ok(body.event.id, 'an id is returned');
   assert.equal(body.event.published, false, 'a staff-created event is never auto-published');
   assert.equal(body.event.slug, 'summer-camp-2027-06-14', 'a public slug is minted');
-  assert.equal(body.event.publicUrl, 'https://goninja.net/events/summer-camp-2027-06-14');
+  assert.equal(body.event.publicUrl, 'https://lvlupma.com/events/summer-camp-2027-06-14');
   assert.equal(state.inserts, 1);
   assert.equal(state.events.size, 1);
   assert.equal(state.forbiddenSql, 0, 'no registration/charge SQL issued');
@@ -310,7 +306,7 @@ test('a second event with the same name+date gets a unique slug (-2)', async () 
   assert.equal((second.body as any).event.slug, 'open-mat-2027-02-01-2');
 });
 
-test('price tiers: validate, map, and persist (delete + insert per tier)', async () => {
+test('price tiers: validate, map, and persist', async () => {
   const tiers = [
     { name: 'Early bird', amountCents: 9000, sort: 0 },
     { name: 'Regular', amountCents: 12000, sort: 1 },
@@ -326,7 +322,7 @@ test('price tiers: validate, map, and persist (delete + insert per tier)', async
   const { pool, state } = makePool();
   const res = await handleEventsAdmin({ method: 'POST', parts: ['v1', 'events', 'admin'], actor: admin, body: baseForm({ tiers }), pool, env: ON });
   assert.deepEqual((res.body as any).event.tiers.map((t: any) => t.name), ['Early bird', 'Regular', 'Spectator']);
-  assert.equal(state.tierDeletes, 1, 'clears the old tier set first');
+
   assert.equal(state.tierInserts, 3, 'one insert per tier');
   assert.equal(state.forbiddenSql, 0);
 });

@@ -1,0 +1,30 @@
+/* The pages a signed-in school may open on the live desk. A page that still runs on made-up
+ * people or numbers is not listed, so the menu, the tabs, Find, and saved links all skip it.
+ * The preview studio shows every page. */
+(function (root) {
+  var READY = {
+    tab: ['today', 'radar', 'schedule', 'people', 'events', 'private-lessons', 'inbox', 'pos', 'floor', 'money', 'waivers', 'memberships'],
+    people: ['members', 'leads', 'pipeline', 'audience', 'ads', 'map', 'funnel', 'belttest', 'settings'],
+    floor: ['door', 'dunning', 'rescue'],
+    inbox: ['history', 'family', 'compose'],
+    money: ['billing', 'run', 'transactions', 'tax'],
+  };
+  // Staff clock in on the dashboard kiosk. Payroll reads those hours.
+  var CLOCK_URL = '/#clock';
+
+  function live() { return root.CRM_LIVE_DESK === true; }
+  function ready(kind, id) { return !live() || READY[kind].indexOf(id) >= 0; }
+
+  /** Runs before every draw. An old link or a saved view lands on the nearest real page. */
+  function settle(ui) {
+    if (!live()) return;
+    ui.profileScreen = '';
+    if (ui.todayView === 'tasks') ui.todayView = 'desk';
+    if (!ready('tab', ui.tab)) ui.tab = 'today';
+    if (ui.peopleView && !ready('people', ui.peopleView)) ui.peopleView = 'members';
+    if (ui.inboxView && !ready('inbox', ui.inboxView)) ui.inboxView = 'history';
+    if (ui.moneyView && !ready('money', ui.moneyView)) ui.moneyView = 'billing';
+  }
+
+  root.CrmLivePages = { live: live, ready: ready, settle: settle, list: function (kind) { return READY[kind].slice(); }, clockUrl: CLOCK_URL };
+})(typeof window !== 'undefined' ? window : globalThis);

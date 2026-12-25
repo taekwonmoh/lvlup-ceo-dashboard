@@ -20,7 +20,8 @@
  * A student is promoted at most once per event. Response is charged:false.
  */
 import { CrmError } from './errors.ts';
-import { rethrowDb, assertUuid, type Sql } from './query.ts';
+import { rethrowDb, assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
+import { promoteMember, testingBelt, undoPromotion, type AwardResult } from './promote.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
 import { platformRoleOf } from './scope.ts';
@@ -185,7 +186,7 @@ async function scoreSheetFor(pool: Sql, actor: Actor, ev: EventRow, enabled: boo
 
 export async function handleTestingEvents(input: {
   method: string; parts: string[]; search?: URLSearchParams;
-  actor: Actor | null; body: Record<string, unknown>; pool: Sql; env: BeltTestingEnv;
+  actor: Actor | null; body: Record<string, unknown>; pool: SqlPool; env: BeltTestingEnv;
 }): Promise<{ status: number; body: unknown }> {
   if (!input.actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(input.actor);
@@ -283,7 +284,7 @@ export async function handleTestingEvents(input: {
   if (method === 'PATCH' && parts.length === 5 && parts[3] === 'registrations') {
     const ev = await requireEventInScope(pool, actor, assertUuid(parts[2]));
     const rid = assertUuid(parts[4]);
-    const existing = (await pool.query(`select id, promoted from testing_registrations where id = $1 and testing_event_id = $2`, [rid, ev.id])).rows[0];
+    const existing = (await pool.query(`select id, member_id, next_rank, status, promoted from testing_registrations where id = $1 and testing_event_id = $2`, [rid, ev.id])).rows[0];
     if (!existing) throw new CrmError(404, 'not_found', 'No such registration.');
     if (!enabled) return { status: 200, body: disabled };
 
@@ -309,13 +310,35 @@ export async function handleTestingEvents(input: {
       params.push(new Date().toISOString()); sets.push(`promoted_at = $${params.length}`);
     } else if (input.body.promoted === false) {
       add('promoted', false);
+      sets.push('promoted_at = null');
     }
     if (!sets.length) throw new CrmError(400, 'no_fields', 'Nothing to update.');
     let updated: Record<string, unknown> | null = null;
-    try { await pool.query(`update testing_registrations set ${sets.join(', ')} where id = $1`, params); } catch (err) { rethrowDb(err); }
+    const memberId = String(existing.member_id);
+    const awardRef = `testing:${ev.id}:${memberId}`;
+    let award: AwardResult | null = null;
+    let beltKept = false;
+    try {
+      await withTx(pool, async client => {
+        if (input.body.promoted === true) {
+          const result = normalizeTestingStatus(input.body.status ?? existing.status) || '';
+          if (['not_passed', 'no_show', 'withdrawn'].includes(result)) {
+            throw new CrmError(409, 'not_passed', 'This student did not pass. Change the result first. Nobody was promoted.');
+          }
+          const canonicalId = await testingBelt(client, memberId, input.body.nextRank ?? existing.next_rank, dayOf(ev.held_on) || '');
+          award = await promoteMember(client, actor, { memberId, canonicalId, awardedOn: dayOf(ev.held_on) || '', source: 'testing', sourceRef: awardRef });
+        } else if (input.body.promoted === false && existing.promoted === true) {
+          beltKept = !await undoPromotion(client, actor, memberId, awardRef);
+        }
+        const saved = await client.query(
+          `update testing_registrations set ${sets.join(', ')} where id = $1${input.body.promoted === true ? ' and promoted = false' : ''}`, params,
+        );
+        if (!saved.rowCount) throw new CrmError(409, 'already_promoted', 'This student was already promoted at this event.');
+      });
+    } catch (err) { rethrowDb(err); }
     updated = (await loadRoster(pool, ev.id)).find(r => String(r.id) === rid) || null;
     const asOf = dayOf(ev.held_on) || '';
-    return { status: 200, body: { registration: updated ? publicReg(updated, asOf) : null, enabled: true as const, persisted: true as const, charged: false as const } };
+    return { status: 200, body: { registration: updated ? publicReg(updated, asOf) : null, award, beltKept, enabled: true as const, persisted: true as const, charged: false as const } };
   }
 
   if (method === 'GET' && parts.length === 4 && parts[3] === 'score-sheet') {

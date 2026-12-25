@@ -18,7 +18,6 @@ process.env.AUTHORIZENET_MODE = 'sandbox';
 process.env.BILLING_CHARGES_ENABLED = '0';
 process.env.BOOKING_ENABLED = '1';
 process.env.EVENT_REGISTRATION_ENABLED = '1';
-process.env.GYMDESK_SETTINGS_ENABLED = '1';
 
 let pool: pg.Pool;
 let base = '';
@@ -216,21 +215,7 @@ test('booking windows and Go Ninja member-cancel block are enforced', async () =
   assert.equal(staffCancel.status, 200, JSON.stringify(staffCancel.json));
 });
 
-test('Settings -> Bookings save round-trips days in advance', async () => {
-  const admin = token('admin');
-  const current = await api('GET', '/v1/gymdesk-settings?locationId=waunakee', admin);
-  assert.equal(current.status, 200);
-  const settings = current.json.settings || { booking: {} };
-  settings.booking = { ...(settings.booking || {}), limitFutureBooking: true, daysInAdvance: 9, cancelNoticeUnit: 'hours', cancelNoticeValue: 0.2, cancelNoticeHours: 0.2 };
-  const saved = await api('PUT', '/v1/gymdesk-settings', admin, { locationId: 'waunakee', settings });
-  assert.equal(saved.status, 200, JSON.stringify(saved.json));
-  assert.equal(saved.json.persisted, true);
-  const again = await api('GET', '/v1/gymdesk-settings?locationId=waunakee', admin);
-  assert.equal(again.json.settings.booking.daysInAdvance, 9);
-  assert.equal(again.json.settings.booking.limitFutureBooking, true);
-});
-
-test('paid family event registration stays closed while charges are off', async () => {
+test('a paid family event says to call the school and saves nothing', async () => {
   const family = await pool.query(`insert into families (display_name) values ('Paid household') returning id`);
   const familyId = family.rows[0].id as string;
   const child = await pool.query(
@@ -248,5 +233,5 @@ test('paid family event registration stays closed while charges are off', async 
     memberIds: [child.rows[0].id],
   });
   assert.equal(paid.status, 409, JSON.stringify(paid.json));
-  assert.equal(paid.json.error.code, 'charges_disabled');
+  assert.equal(paid.json.error.code, 'call_school');
 });

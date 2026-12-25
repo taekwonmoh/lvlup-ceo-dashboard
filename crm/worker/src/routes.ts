@@ -3,8 +3,10 @@
  * SQL and validators stay in crm/src. This file only routes.
  */
 import type pg from 'pg';
-import { verifyToken, assertStaff, assertFinance, canSeeFamily, canSeeLocation, type Actor } from '../../src/auth.ts';
+import { verifyToken, assertAdmin, assertStaff, assertFinance, canSeeLocation, type Actor } from '../../src/auth.ts';
 import { assertRouteAccess } from '../../src/staff-access.ts';
+import { dispatchViewAs, startViewAs, viewAsToken } from '../../src/view-as.ts';
+import { handleMemberPaymentMethods, isMemberPaymentMethodsPath } from '../../src/member-payment-methods.ts';
 import { actorViewingAsFamily, viewAsFamilyDecision } from '../../src/parked-access.ts';
 import { familyHouseholdActor } from '../../src/parent-identity.ts';
 import { actorForFamilySelfService, familyScopedMemberList } from '../../src/portal-scope.ts';
@@ -49,32 +51,44 @@ import { handleWave1, isPublicWave1Path, isStaffWave1Path } from '../../src/wave
 import { handleWave2, isStaffWave2Path, quoteProcessingFee } from '../../src/wave2-routes.ts';
 import { handleClassScheduler, isClassSchedulerPath } from '../../src/class-scheduler-routes.ts';
 import { handleClassSchedule, isClassSchedulePath } from '../../src/class-schedule.ts';
+import { handleClassSession, isClassSessionPath } from '../../src/class-sessions.ts';
 import { handleWaivers, isPublicWaiverPath, isWaiverPath } from '../../src/waiver-routes.ts';
+import { handleMemberWaivers, isMemberWaiverPath } from '../../src/member-waivers.ts';
 import { handleProShop, handleShop, isProShopPath, isPublicProShopPath, isPublicShopPath, isShopPath } from '../../src/pro-shop.ts';
 import { handleSandboxOtp, handleSandboxSession } from '../../src/sandbox-auth.ts';
 import { handleOutbound, isOutboundPath } from '../../src/outbound-routes.ts';
 import { handleStaffMessages, isStaffMessagePath } from '../../src/staff-messages.ts';
 import { handleFamilyContacts, handleStaffContacts, isFamilyContactPath, isStaffContactPath } from '../../src/family-contacts.ts';
+import { handleGuardianEdit, isGuardianEditPath } from '../../src/guardian-edit.ts';
 import { handleDesk } from '../../src/desk.ts';
 import { handleProductivity } from '../../src/productivity.ts';
 import { handleStudio } from '../../src/studio-ops.ts';
-import { isCheckinPath, recordCheckin } from '../../src/door-checkin.ts';
+import { isCheckinPath, isUndoCheckinPath, recordCheckin, undoCheckin } from '../../src/door-checkin.ts';
 import { bookClassSeat, cancelClassSeat, isBookingPath } from '../../src/booking-capacity.ts';
-import { isRefundPath, isVoidPath, postAccountAdjustment, postVoid } from '../../src/refunds.ts';
-import { handleOneOffCharge, isOneOffChargePath } from '../../src/billing-collect.ts';
+import { isAccountAdjustmentPath, isOldRefundPath, postAccountAdjustment, refuseOldRefund } from '../../src/refunds.ts';
+import { handleOneOffCharge, isOneOffChargePath } from '../../src/one-off-charge.ts';
+import { handleChargesToCheck, isChargesToCheckPath } from '../../src/charges-to-check.ts';
+import { handleReceiptSettings, isReceiptSettingsPath } from '../../src/sale-receipt.ts';
+import { assertStaffFamilyScope, canSeeStatements } from '../../src/family-scope.ts';
 import { followUpDepsFromEnv } from '../../src/payment-followup.ts';
-import { handleFailedPayments, isFailedPaymentsPath, sqlFailedPaymentStore } from '../../src/failed-payments.ts';
-import { handleStaffRefund, isStaffRefundPath } from '../../src/staff-refund.ts';
+import { handleFailedPayments, isFailedPaymentsPath } from '../../src/failed-payments.ts';
+import { handlePaymentRefund, isPaymentRefundPath } from '../../src/payment-refund.ts';
+import { handleTransactions, isTransactionsPath } from '../../src/transactions.ts';
+import { handlePlanPayments, isPlanPaymentPath } from '../../src/plan-payments.ts';
+import { handlePaymentTasks, isPaymentTasksPath } from '../../src/payment-tasks.ts';
+import { handlePaymentControls, isPaymentControlsPath } from '../../src/payment-controls.ts';
 import { sqlClaimStore } from '../../src/gateway-claim.ts';
 import type { Queryable } from '../../src/payment-link.ts';
 import { handleSchoolGates, isSchoolGatePath } from '../../src/charge-ledger.ts';
-import { memberBillingSummary, payBalance, updateCardOnFile } from '../../src/member-billing.ts';
+import { memberBillingSummary, payBalance } from '../../src/member-billing.ts';
 import { handleJan1Amounts, isJan1AmountPath } from '../../src/jan1-amounts.ts';
 import { handleTaxReceipts, isTaxReceiptPath } from '../../src/tax.ts';
 import { handleRank, isRankPath } from '../../src/rank.ts';
 import { attachPortalRanks } from '../../src/member-portal-rank.ts';
 import { handleShadowRuns, isShadowBillingPath } from '../../src/shadow-billing.ts';
 import { handleDailyRecurringBilling, isDailyRecurringBillingPath } from '../../src/daily-recurring-billing.ts';
+import { handleBillingActions, isBillingActionPath } from '../../src/billing-actions.ts';
+import { handleTuitionCredits, isTuitionCreditPath } from '../../src/tuition-credit-routes.ts';
 import { handleParallelReconcile, isParallelReconcilePath } from '../../src/parallel-reconcile.ts';
 import { handleQboParallel, isQboParallelPath } from '../../src/qbo-parallel.ts';
 import { handleWaiverCoverage, isWaiverCoveragePath } from '../../src/waiver-coverage.ts';
@@ -84,6 +98,7 @@ import { handleTimeclock, isTimeclockPath } from '../../src/timeclock.ts';
 import { handlePayroll, isPayrollPath } from '../../src/payroll.ts';
 import { handleConversionEnroll, isConversionEnrollPath } from '../../src/conversion-enroll.ts';
 import { handleFamilyEnroll, isFamilyEnrollPath } from '../../src/family-enroll.ts';
+import { handleEnrollHousehold, isEnrollHouseholdPath } from '../../src/enroll-household.ts';
 import { handleMembershipLifecycle, isMembershipLifecyclePath } from '../../src/membership-lifecycle.ts';
 import { handleHoldCancelStaff, handlePublicHoldCancel, isHoldCancelStaffPath, isPublicHoldCancelPath } from '../../src/scheduled-cancel.ts';
 import { chicagoToday } from '../../src/dates.ts';
@@ -99,14 +114,14 @@ import { handleReviewRequests, isReviewRequestsPath } from '../../src/review-req
 import { handleReviewAutomation, isReviewAutomationPath } from '../../src/review-automation.ts';
 import { handleIncidents, isIncidentsPath } from '../../src/incidents.ts';
 import { handleHouseholdDiscounts, isHouseholdDiscountsPath } from '../../src/household-discount-rules.ts';
-import { handleGymdeskSettings, isGymdeskSettingsPath } from '../../src/gymdesk-settings-store.ts';
+import { handleSchoolSettings, isSchoolSettingsPath } from '../../src/school-settings.ts';
 import { handleGiftcards, isGiftcardsPath } from '../../src/giftcards-store.ts';
 import { handleCardUpdateLinks, handlePublicCardUpdate, isCardUpdateLinksPath, isPublicCardUpdatePath } from '../../src/card-update-links.ts';
 import { handleCardRescue, handlePublicCardRescue, isCardRescuePath, isPublicCardRescuePath } from '../../src/card-rescue.ts';
 import { handleGeoStudents, isGeoStudentsPath } from '../../src/geo-students.ts';
 import { handleFunnel, isFunnelPath } from '../../src/conversion-funnel.ts';
 import { handleCalendarScan, isCalendarScanPath } from '../../src/automation-calendar-scan.ts';
-import { handleClassReminderScan, isClassReminderScanPath } from '../../src/class-reminders.ts';
+import { handleClassReminderScan, isClassReminderRunPath, isClassReminderScanPath } from '../../src/class-reminders.ts';
 import { handleFacebookLead, isFacebookLeadsPath } from '../../src/facebook-leads.ts';
 import { handleAdsIntake, handleAdsStaff, handleGoogleAdsWebhook, isAdsIntakePath, isAdsStaffPath, isGoogleAdsWebhookPath } from '../../src/ads-leads.ts';
 import { handleGymdeskImport, isGymdeskImportPath } from '../../src/gymdesk-import.ts';
@@ -118,6 +133,7 @@ import { handleContent, isContentPath } from '../../src/content-library.ts';
 import { handleTestingEvents, isTestingEventsPath } from '../../src/belt-testing.ts';
 import { handleConciergeConfig, handleConciergeHandle, isConciergeConfigPath, isConciergeHandlePath } from '../../src/concierge.ts';
 import { handlePaymentMethods, handleInstallmentPlans, isPaymentMethodsPath, isInstallmentPlansPath } from '../../src/flexible-payments.ts';
+import { saleClaimStore } from '../../src/earlier-charge.ts';
 import { handlePosCharge, isPosChargePath } from '../../src/pos-charge.ts';
 import { handleManualPayment, isManualPaymentPath } from '../../src/manual-payment.ts';
 import { handleShopPromos, isShopPromosPath } from '../../src/shop-promos.ts';
@@ -139,7 +155,7 @@ import { handleFamilyBooking, isFamilyBookingPath } from '../../src/family-booki
 import { handlePartyRsvp, handlePartyBooking, isPartyBookingPath, isStaffPartyListPath, listStaffPartyBookings } from '../../src/parties.ts';
 import { handlePartyFlowHttp } from '../../src/party-flow-http.ts';
 import { handlePublicJoin, isPublicJoinPath } from '../../src/join-pages.ts';
-import { handlePublicEnrollPlans, isPublicEnrollPlansPath, handlePublicEnroll, isPublicEnrollPath, handlePublicEnrollOtp, isPublicEnrollOtpPath } from '../../src/public-enroll.ts';
+import { handlePublicEnrollPlans, isPublicEnrollPlansPath, handlePublicEnroll, isPublicEnrollPath } from '../../src/public-enroll.ts';
 import { handleFinanceSnapshot, handleWebsiteHandoff, isFinanceSnapshotPath, isWebsiteHandoffPath } from '../../src/website-handoff.ts';
 import { handleMemberMedia, isMemberMediaPath, isRawPhotoUpload } from '../../src/photos.ts';
 import { handleProfileEdit, isProfilePath, profileFlags } from '../../src/profile-routes.ts';
@@ -157,7 +173,7 @@ import { handleEmailInbound, isEmailInboundPath, type SvixHeaders } from '../../
 import { handleTwilioInbound, isTwilioInboundPath } from '../../src/sms-inbound.ts';
 import { handleUnsubscribe, isUnsubscribePath } from '../../src/unsubscribe.ts';
 import type { SqlPool } from '../../src/query.ts';
-import { clientMessage } from './redact.ts';
+import { clientMessage, redactText } from './redact.ts';
 
 export type DispatchResult = { status: number; body: unknown; text?: string; contentType?: string; bytes?: Uint8Array };
 
@@ -236,11 +252,10 @@ export type CrmRuntimeEnv = {
   ROSTER_FEED_TOKEN?: string;
   /** Public-endpoint hardening (public-guard): Cloudflare Turnstile secret (a SECRET, not set
    *  in wrangler) — when present, the public join/enroll POSTs require a valid CAPTCHA token.
-   *  The rate-limit + OTP knobs have safe defaults. */
+   *  The rate-limit knobs have safe defaults. */
   TURNSTILE_SECRET?: string;
   PUBLIC_RATE_LIMIT?: string;
   PUBLIC_RATE_WINDOW_SEC?: string;
-  OTP_TTL_SEC?: string;
   /** Go Ninja public camp-registration COMPLETION (camp-registration). Off ('0') ships
    *  the complete step dark: it returns {disabled:true}, writes nothing, and can never
    *  charge. Listing weeks, pricing a cart, starting a pending registration, the ICS,
@@ -393,7 +408,6 @@ export type CrmRuntimeEnv = {
    *  sends a message; the guardian-notified flag is a RECORD only. */
   INCIDENTS_ENABLED?: string;
   HOUSEHOLD_DISCOUNTS_ENABLED?: string;
-  GYMDESK_SETTINGS_ENABLED?: string;
   GIFT_CARDS_ENABLED?: string;
   CARD_UPDATE_LINKS_ENABLED?: string;
   CARD_ON_FILE_ENABLED?: string;
@@ -450,9 +464,9 @@ export type CrmRuntimeEnv = {
    *  on the same row and does not charge or refund. The roster READ stays available
    *  either way. Nothing here charges a card. */
   EVENT_REGISTRATION_ENABLED?: string;
-  /** Rank-advancement and tournament credit writes. Off ('0', default) returns
-   *  the preview and inserts nothing. On ('1') inserts one rank_event_applications
-   *  row per uuid member. Sample ids are never written. Nothing here charges. */
+  /** Rank-advancement and tournament credit writes. Off ('0', default) saves
+   *  nothing. On ('1') POST /v1/rank-events/results records who came and promotes
+   *  them through promote.ts. Nothing here charges. */
   RANK_EVENT_APPLY_ENABLED?: string;
   /** Rank and midterm refresh. Off unless this is exactly "1". Not set in wrangler. */
   RANK_REFRESH_ENABLED?: string;
@@ -576,6 +590,7 @@ function memberView(row: Record<string, unknown>, actor: Actor) {
     lastName: row.last_name,
     status: row.status,
     planName: row.plan_name || null,
+    program: row.program || null,
     beltRank: row.beltRank ?? null,
     rankName: row.rankName ?? null,
     legacyLevel: row.legacyLevel ?? null,
@@ -588,7 +603,8 @@ function memberView(row: Record<string, unknown>, actor: Actor) {
     membershipId: row.membership_id || null,
     nextBillOn: row.next_bill_on || null,
     paidThroughOn: row.paid_through_on || null,
-    amountCents: actor.role === 'guardian' || actor.role === 'admin' || actor.canFinance || actor.role === 'staff' ? row.amount_cents || null : null,
+    // An instructor login sees no amounts, like the profile and the statements.
+    amountCents: actor.role === 'guardian' || canSeeStatements(actor) ? row.amount_cents || null : null,
     cardExpired: row.card_expired === true,
     interval: row.interval || null,
   };
@@ -670,6 +686,8 @@ export async function dispatchCrm(input: {
   loaders?: CrmLoaders;
   redact?: boolean;
   secrets?: string[];
+  /** Set only by the view-as branch below, never from a request. */
+  viewAsActor?: Actor;
 }): Promise<DispatchResult> {
   const { method, url, pool, env } = input;
   const loaders = input.loaders || unavailableLoaders;
@@ -692,15 +710,34 @@ export async function dispatchCrm(input: {
     }
     const raw = err instanceof Error ? err.message : 'error';
     const message = clientMessage(raw, secrets, redact);
-    const status = /unknown code|does not apply|cannot be combined|used up|expired|not active|current members|new customers/i.test(message) ? 422 : 500;
-    if (status === 500) {
-      if (redact) console.error(JSON.stringify({ code: 'error', message }));
-      else console.error(err);
+    // Database errors carry a five-character code. Their text names tables and columns, so
+    // it goes to the log and never to the screen.
+    const pg = String((err as { code?: unknown } | null)?.code || '');
+    const fromDatabase = /^[0-9A-Z]{5}$/.test(pg);
+    if (!fromDatabase && /unknown code|does not apply|cannot be combined|used up|expired|not active|current members|new customers/i.test(message)) {
+      return { status: 422, body: { error: { code: 'invalid_code', message } } };
     }
-    return { status, body: { error: { code: status === 422 ? 'invalid_code' : 'error', message } } };
+    if (redact) console.error(JSON.stringify({ code: 'error', message: redactText(raw, secrets) }));
+    else console.error(err);
+    if (['22P02', '22007', '22008'].includes(pg)) {
+      return { status: 400, body: { error: { code: 'bad_request', message: 'Check the link and try again.' } } };
+    }
+    if (pg === '23503') {
+      return { status: 409, body: { error: { code: 'conflict', message: 'Something this depends on is missing or still in use. Refresh and try again.' } } };
+    }
+    return { status: 500, body: { error: { code: 'error', message: 'Something went wrong. Try again.' } } };
   };
 
+  const signIn = async () => input.viewAsActor
+    || actorFrom(input.authorization, input.tokenSecret, input.allowLocalTokens, input.verifyFirebase);
+
   try {
+    // A "View as family" link. First, so no route can run before its read-only rule.
+    const viewToken = input.viewAsActor ? null : viewAsToken(input.authorization);
+    if (viewToken) {
+      return await dispatchViewAs({ token: viewToken, method, url, pool: pool as unknown as SqlPool }, viewAsActor =>
+        dispatchCrm({ ...input, viewAsActor, viewAsFamily: '', portalHeader: 'members' }));
+    }
     if (method === 'GET' && url.pathname === '/v1/health') {
       // Node (`src/server.ts`) serves this fallback. The Cloudflare Worker answers
       // `/v1/health` in `app.ts` before `dispatchCrm`, so production never hits this.
@@ -931,15 +968,21 @@ export async function dispatchCrm(input: {
         body: raw,
         pool,
         env,
+        clientIp: input.clientIp,
         loadStaging: () => loaders.loadPlatformFixtures(),
       });
     };
     if (isPublicWaiverPath(method, parts)) {
-      return handleWaivers({
+      // Nobody has to sign in, but a parent who has may sign for their own child.
+      let signer: Actor | null = null;
+      if (parts[3] === 'sign' && input.authorization.startsWith('Bearer ')) {
+        try { signer = await signIn(); } catch { signer = null; }
+      }
+      return await handleWaivers({
         method,
         parts,
         search: url.searchParams,
-        actor: null,
+        actor: signer,
         body: await readJson(),
         env,
         pool: pool as unknown as SqlPool,
@@ -957,7 +1000,7 @@ export async function dispatchCrm(input: {
       // never REQUIRES a login.
       let viewer: Actor | null = null;
       if (input.authorization && input.authorization.startsWith('Bearer ')) {
-        try { viewer = await actorFrom(input.authorization, input.tokenSecret, input.allowLocalTokens, input.verifyFirebase); }
+        try { viewer = await signIn(); }
         catch { viewer = null; }
       }
       // Persisted CRM events (events-admin) resolve by slug here — the staff
@@ -975,6 +1018,8 @@ export async function dispatchCrm(input: {
           actor: viewer ? { role: viewer.role, memberId: viewer.memberId } : null,
           pool: pool as unknown as SqlPool,
           env,
+          clientIp: input.clientIp,
+          deps: { followUp: followUpDepsFromEnv(env, pool as unknown as Queryable) },
         });
       } catch (err) {
         if (!isCode(err, DATABASE_UNCONFIGURED)) throw err;
@@ -1002,6 +1047,7 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         env,
         pool: pool as unknown as SqlPool,
+        clientIp: input.clientIp,
       });
     }
     if (parts[0] === 'v1' && parts[1] === 'public' && (parts[2] === 'parties' || parts[2] === 'party-host')) {
@@ -1023,7 +1069,7 @@ export async function dispatchCrm(input: {
     if (isPartyBookingPath(parts)) {
       let flowActor: { role?: string } | null = null;
       if (parts[3] === 'host' && parts[5] === 'staff') {
-        try { flowActor = await actorFrom(input.authorization, input.tokenSecret, input.allowLocalTokens, input.verifyFirebase); }
+        try { flowActor = await signIn(); }
         catch { flowActor = null; }
       }
       const flow = await handlePartyFlowHttp({
@@ -1034,6 +1080,7 @@ export async function dispatchCrm(input: {
         env,
         pool: pool as unknown as SqlPool,
         actor: flowActor,
+        clientIp: input.clientIp,
       });
       if (flow) return flow;
       return await handlePartyBooking({
@@ -1043,6 +1090,7 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         env,
         pool: pool as unknown as SqlPool,
+        clientIp: input.clientIp,
       });
     }
     // Remaining GymDesk website links (schedule, shop, prepaid, party widgets,
@@ -1077,13 +1125,8 @@ export async function dispatchCrm(input: {
     // Public enroll WRITE for the join pages (POST /v1/public/enroll/member — namespaced so it
     // does not shadow the existing /v1/public/enroll lead endpoint). A post-trial prospect
     // picks a plan and enrolls. No auth. Gated OFF by PUBLIC_ENROLL_ENABLED (default '0') —
-    // while off it returns the quote/preview and writes nothing; when on it creates a member +
-    // membership (via the self-serve converter, tied to their own attended trial) and
-    // sandbox-vaults the card. Never charges; the live gateway is always refused.
-    // Request a one-time email code for the public enroll flow (rate-limited + CAPTCHA).
-    if (isPublicEnrollOtpPath(method, parts)) {
-      return await handlePublicEnrollOtp({ body: await readJson(), pool: pool as unknown as SqlPool, env, clientIp: input.clientIp });
-    }
+    // while off it returns the price and writes nothing; when on it saves a request that
+    // staff finish at the desk. It never creates a member, takes a card, or charges.
     if (isPublicEnrollPath(method, parts)) {
       return await handlePublicEnroll({ body: await readJson(), pool: pool as unknown as SqlPool, env, clientIp: input.clientIp });
     }
@@ -1101,10 +1144,11 @@ export async function dispatchCrm(input: {
     // On, the request lands in the staff queue. It does not approve, pause billing,
     // or charge. Checked before the session so the form does not need a staff token.
     if (isPublicHoldCancelPath(method, parts)) {
-      return handlePublicHoldCancel({
+      return await handlePublicHoldCancel({
         body: await readJson(),
         pool: pool as unknown as SqlPool,
         env,
+        clientIp: input.clientIp,
         today: chicagoToday(),
       });
     }
@@ -1118,7 +1162,7 @@ export async function dispatchCrm(input: {
     if (method === 'POST' && url.pathname === '/v1/auth/session') {
       return handleSandboxSession(await readJson(), env, input.tokenSecret, input.allowLocalTokens);
     }
-    let actor = await actorFrom(input.authorization, input.tokenSecret, input.allowLocalTokens, input.verifyFirebase);
+    let actor = await signIn();
     assertRouteAccess(method, parts, actor);
     const viewAs = viewAsFamilyDecision(env, actor, input.viewAsFamily || url.searchParams.get('viewAsFamily'));
     if ('error' in viewAs) {
@@ -1138,7 +1182,7 @@ export async function dispatchCrm(input: {
     }
     actor = actorForFamilySelfService(actor, method, parts);
     if (isFinanceSnapshotPath(method, parts)) {
-      return handleFinanceSnapshot({
+      return await handleFinanceSnapshot({
         method,
         parts,
         search: url.searchParams,
@@ -1179,6 +1223,9 @@ export async function dispatchCrm(input: {
         env,
         pool: pool as unknown as SqlPool,
       });
+    }
+    if (isGuardianEditPath(method, parts)) {
+      return await handleGuardianEdit({ parts, actor, body: await readJson(), pool: pool as unknown as SqlPool });
     }
     // Extra phones and emails for a family, such as a parent in another home. Saves
     // contact details only. It sends nothing and grants no sign-in.
@@ -1247,8 +1294,14 @@ export async function dispatchCrm(input: {
         env,
       });
     }
+    if (isMemberWaiverPath(method, parts)) {
+      return await handleMemberWaivers({
+        method, parts, search: url.searchParams, actor, body: await readJson(), env,
+        pool: pool as unknown as SqlPool, clientIp: input.clientIp,
+      });
+    }
     if (isWaiverPath(method, parts)) {
-      return handleWaivers({
+      return await handleWaivers({
         method,
         parts,
         search: url.searchParams,
@@ -1284,6 +1337,13 @@ export async function dispatchCrm(input: {
     // check-in paths read. Staff/admin, school-scoped, gated by SCHEDULE_BUILDER_ENABLED:
     // while off, create/update/publish are PREVIEW (validate + report what WOULD be
     // written, persist nothing). Reads (list) are always live. Never charges or sends.
+    if (isClassSessionPath(method, parts)) {
+      return await handleClassSession({
+        method, parts, actor, env, search: url.searchParams,
+        pool: pool as unknown as SqlPool,
+        body: method === 'GET' ? {} : await readJson(),
+      });
+    }
     if (isClassSchedulePath(method, parts)) {
       return await handleClassSchedule({
         method,
@@ -1317,6 +1377,7 @@ export async function dispatchCrm(input: {
         method,
         parts,
         actor,
+        search: url.searchParams,
         body: method === 'GET' ? {} : await readJson(),
         pool: pool as unknown as SqlPool,
         env,
@@ -1380,6 +1441,7 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         pool: pool as unknown as SqlPool,
         env,
+        followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
       });
     }
     // Staff storefront: inventory add/edit, per-school stock moves, and the GymDesk
@@ -1427,6 +1489,9 @@ export async function dispatchCrm(input: {
       }
       return res;
     }
+    if (isUndoCheckinPath(method, parts)) {
+      return await undoCheckin(pool as unknown as SqlPool, actor, parts[2], env);
+    }
     // Live booking & capacity enforcement (ops-booking). Self-service family
     // booking of a class seat, gated off by BOOKING_ENABLED. Enforces capacity
     // atomically (a per-session row lock), rolls a full class to the waitlist,
@@ -1456,6 +1521,7 @@ export async function dispatchCrm(input: {
         actor,
         pool: pool as unknown as SqlPool,
         env,
+        deps: { followUp: followUpDepsFromEnv(env, pool as unknown as Queryable) },
       });
     }
     // Refunds, credits, and account adjustments. The ledger write always works.
@@ -1467,7 +1533,8 @@ export async function dispatchCrm(input: {
         method,
         parts,
         actor,
-        store: sqlFailedPaymentStore(pool as unknown as Queryable),
+        pool: pool as unknown as SqlPool,
+        env,
       });
     }
     // Declined Card Rescue staff queue. Reads the rescue cases (and open
@@ -1485,30 +1552,47 @@ export async function dispatchCrm(input: {
         followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
       });
     }
-    if (isStaffRefundPath(method, parts)) {
-      const sqlPool = pool as unknown as SqlPool;
-      return await handleStaffRefund({
+    if (isPaymentRefundPath(method, parts)) {
+      return await handlePaymentRefund({
+        paymentRef: parts[3],
         actor,
         body: await readJson(),
+        pool: pool as unknown as SqlPool,
         env,
-        pool: sqlPool,
         followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
       });
     }
-    if (isRefundPath(method, parts)) {
-      return await postAccountAdjustment(pool as unknown as SqlPool, actor, await readJson(), env);
+    if (isTransactionsPath(method, parts)) {
+      return await handleTransactions({ actor, search: url.searchParams, db: pool as unknown as Queryable, env });
     }
-    if (isVoidPath(method, parts)) {
-      return await postVoid(pool as unknown as SqlPool, actor, await readJson(), env);
+    if (isPaymentTasksPath(method, parts)) {
+      return await handlePaymentTasks({ method, parts, actor, db: pool as unknown as Queryable });
+    }
+    if (isPaymentControlsPath(method, parts)) {
+      return await handlePaymentControls({ method, actor, body: method === 'GET' ? {} : await readJson(), db: pool as unknown as Queryable, env });
+    }
+    if (isOldRefundPath(method, parts)) refuseOldRefund(actor);
+    if (isAccountAdjustmentPath(method, parts)) {
+      return await postAccountAdjustment(pool as unknown as SqlPool, actor, await readJson());
     }
     if (isOneOffChargePath(method, parts)) {
       return await handleOneOffCharge({
         actor,
         body: await readJson(),
         env,
+        db: pool as unknown as Queryable,
         store: sqlClaimStore(pool as unknown as Queryable),
         followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
       });
+    }
+    // Card charges and refunds with no clear answer, for staff to look up. Nothing here charges a card.
+    if (isChargesToCheckPath(method, parts)) {
+      return await handleChargesToCheck({
+        method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool,
+      });
+    }
+    if (isReceiptSettingsPath(method, parts)) {
+      return await handleReceiptSettings({ method, actor, body: method === 'GET' ? {} : await readJson(), db: pool as unknown as Queryable, env });
     }
     // Per-school billing pause. Finance-only. Sets billing_paused and nothing
     // else: it cannot turn on live Authorize.net or the global charge flag.
@@ -1874,12 +1958,10 @@ export async function dispatchCrm(input: {
       });
       if (ads) return ads;
     }
-    // Pre-class reminder scan: a READ-ONLY preview of which booked members would get a
-    // reminder before an upcoming class (the class_reminder automation feed). Staff/admin,
-    // school-scoped. Enrolls nothing, delivers nothing — delivery stays gated on the
-    // engine's run path (AUTOMATION_DELIVERY_ENABLED).
-    if (isClassReminderScanPath(method, parts)) {
-      return await handleClassReminderScan({ actor, search: url.searchParams, pool: pool as unknown as SqlPool, env });
+    // Class reminders. GET lists who would be reminded and sends nothing. POST sends,
+    // and only when the scheduled-sending switch in the database is on (off by default).
+    if (isClassReminderScanPath(method, parts) || isClassReminderRunPath(method, parts)) {
+      return await handleClassReminderScan({ method, actor, search: url.searchParams, pool: pool as unknown as SqlPool, env });
     }
     // Conversion funnel: a READ-ONLY lead → trial → member report. Staff/admin, school-
     // scoped. Nothing to gate — it writes nothing and reads only data staff already see.
@@ -1932,7 +2014,7 @@ export async function dispatchCrm(input: {
         body: method === 'GET' ? {} : await readJson(),
         env,
         db: pool as unknown as Queryable,
-        store: sqlClaimStore(pool as unknown as Queryable),
+        store: saleClaimStore(pool as unknown as SqlPool),
         followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
       });
     }
@@ -1949,11 +2031,18 @@ export async function dispatchCrm(input: {
         body: method === 'GET' ? {} : await readJson(),
         pool: pool as unknown as SqlPool,
         env,
+        followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
       });
     }
     // Installment plans: split a total into scheduled future payments. Preview + list are
     // reads; creating a plan is gated OFF by INSTALLMENTS_ENABLED (default '0'). charged is
     // always false — this schedules, it never charges.
+    if (isPlanPaymentPath(method, parts)) {
+      return await handlePlanPayments({
+        method, parts, actor, body: method === 'GET' ? {} : await readJson(), env, db: pool as unknown as Queryable,
+        store: sqlClaimStore(pool as unknown as Queryable), followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
+      });
+    }
     if (isInstallmentPlansPath(method, parts)) {
       return await handleInstallmentPlans({
         method,
@@ -1980,15 +2069,12 @@ export async function dispatchCrm(input: {
         env,
       });
     }
-    // Per-location GymDesk-style operations settings (staff HQ Settings console).
-    // GET reads the saved settings; PUT upserts, gated OFF by GYMDESK_SETTINGS_ENABLED
-    // (default '0') — while off it validates and echoes but persists nothing.
-    // Operational config; nothing here charges, credits, or sends.
-    if (isGymdeskSettingsPath(method, parts)) {
-      return await handleGymdeskSettings({
+    // The Settings area: one read per school, one partial save per section, and its
+    // history. Gated by role and school inside, not by an env flag. Never charges or sends.
+    if (isSchoolSettingsPath(method, parts)) {
+      return await handleSchoolSettings({
         method,
         parts,
-        search: url.searchParams,
         actor,
         body: method === 'GET' ? {} : await readJson(),
         pool: pool as unknown as SqlPool,
@@ -2051,6 +2137,12 @@ export async function dispatchCrm(input: {
     // shared charge gate stays the only money path and is closed by default. Checked
     // before the generic /v1/members routes and alongside the pipeline routes
     // (convert-with-plan is not a pipeline action, so the two never collide).
+    // The desk's enrollment form, and website signups waiting for staff.
+    if (isEnrollHouseholdPath(method, parts)) {
+      return await handleEnrollHousehold({
+        parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env,
+      });
+    }
     if (isConversionEnrollPath(method, parts)) {
       return await handleConversionEnroll({
         method,
@@ -2159,6 +2251,28 @@ export async function dispatchCrm(input: {
     // still refuses to charge unless dry_run is false and the existing charge
     // flags and merchant gates are open. Checked before /v1/admin/billing/:id
     // so "runs" is not treated as a school id.
+    if (isBillingActionPath(method, parts)) {
+      return await handleBillingActions({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
+    // Credits on tuition, from a student's profile. Never charges a card.
+    if (isTuitionCreditPath(method, parts)) {
+      return await handleTuitionCredits({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+      });
+    }
     if (isDailyRecurringBillingPath(method, parts)) {
       return await handleDailyRecurringBilling({
         method,
@@ -2178,9 +2292,8 @@ export async function dispatchCrm(input: {
     // pricing model). GET /v1/admin/bookings/:id and /admin/membership/:id return
     // the sample GymDesk policy for that school. GET /v1/admin/tax-rates lists each
     // school's sales-tax rate (reusing migration 044's tax_rates columns, no new
-    // table) with the read-only taxable-category reference, and PUT
-    // /v1/admin/tax-rates/:id sets one. Every endpoint is ADMIN-ONLY
-    // (reads included); the writes (add / edit / deactivate staff, edit a
+    // table) with the read-only taxable-category reference. Every endpoint needs the
+    // Settings right (reads included); the writes (add / edit / deactivate staff, edit a
     // location's name / active, and the booking / membership patches) are gated
     // behind ADMIN_SETTINGS_WRITE_ENABLED (default '0') — while off they return
     // disabled and persist nothing. Booking and membership patches are not stored
@@ -2270,6 +2383,7 @@ export async function dispatchCrm(input: {
         search: url.searchParams,
         actor,
         pool: pool as unknown as SqlPool,
+        env,
       });
     }
     if (isStaffMePath(method, parts)) {
@@ -2436,12 +2550,20 @@ export async function dispatchCrm(input: {
     // Member-facing billing self-service (member-billing). Member/guardian scoped:
     // a signed-in member or guardian sees ONLY their own family's billing, and a
     // staff/admin/anonymous actor with no member identity is rejected inside
-    // memberFamilyScope. GET returns history + balance + masked cards. The pay and
-    // card routes are GATED, PREVIEW-ONLY: pay routes through the existing gated
-    // charge builder and charges NOTHING while the charge gate is off; card routes
-    // through the existing CIM vault builder with an Accept.js token and writes no
-    // live gateway profile. No new flag — the existing BILLING_CHARGES_ENABLED
-    // charge gate governs both.
+    // memberFamilyScope. GET returns history + balance + masked cards. Pay is
+    // PREVIEW-ONLY: it goes through the gated charge builder and never submits.
+    // Saved cards are changed on /v1/me/payment-methods.
+    if (isMemberPaymentMethodsPath(method, parts)) {
+      return await handleMemberPaymentMethods({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
     if (parts[0] === 'v1' && parts[1] === 'me' && parts[2] === 'billing') {
       const billingPool = pool as unknown as SqlPool;
       if (method === 'GET' && parts.length === 3) {
@@ -2454,16 +2576,6 @@ export async function dispatchCrm(input: {
           body: await payBalance(billingPool, env, { actor, amountCents: Number(payBody.amountCents) }),
         };
       }
-      if (method === 'POST' && parts.length === 4 && parts[3] === 'card') {
-        const cardBody = await readJson();
-        return {
-          status: 200,
-          body: await updateCardOnFile(billingPool, env, {
-            actor,
-            paymentNonce: cardBody.paymentNonce ?? cardBody.opaqueData ?? null,
-          }),
-        };
-      }
     }
     if (parts[0] === 'v1' && parts[1] === 'desk' && parts[2] === 'productivity') {
       return handleProductivity({
@@ -2474,6 +2586,9 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         env,
       });
+    }
+    if (method === 'POST' && url.pathname === '/v1/desk/view-as') {
+      return await startViewAs(pool as unknown as SqlPool, actor, await readJson());
     }
     if (parts[0] === 'v1' && parts[1] === 'desk') {
       return handleDesk({
@@ -2507,7 +2622,7 @@ export async function dispatchCrm(input: {
     }
 
     if (method === 'POST' && url.pathname === '/v1/imports/gymdesk') {
-      assertStaff(actor);
+      assertAdmin(actor);
       const fx = await loaders.loadFixtures();
       const summary = await importMembers(pool, fx.members, fx.profiles, fx.leads);
       return { status: 200, body: summary };
@@ -2550,7 +2665,7 @@ export async function dispatchCrm(input: {
         scope: url.searchParams.get('scope'),
       };
       const familyActor = familyScopedMemberList(actor, portalScope)
-        ? (familyHouseholdActor(actor) || actor)
+        ? (familyHouseholdActor(actor) || { ...actor, role: 'guardian' as const, familyIds: [] })
         : actor;
       if (familyActor.role === 'guardian' || familyActor.role === 'member') {
         const rows = [];
@@ -2578,9 +2693,7 @@ export async function dispatchCrm(input: {
     if (method === 'GET' && parts[0] === 'v1' && parts[1] === 'members' && parts[2]) {
       const row = await getMember(pool, parts[2]);
       if (!row) return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
-      if (!canSeeFamily(actor, row.family_id) && !canSeeLocation(actor, row.location_id)) {
-        return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
-      }
+      if (!canSeeLocation(actor, row.location_id)) await assertStaffFamilyScope(pool as unknown as Queryable, actor, row.family_id);
       if (actor.role === 'member' && actor.memberId !== row.id) {
         return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
       }
@@ -2589,9 +2702,7 @@ export async function dispatchCrm(input: {
     }
 
     if (method === 'GET' && parts[0] === 'v1' && parts[1] === 'families' && parts[2]) {
-      if (!canSeeFamily(actor, parts[2])) {
-        return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
-      }
+      await assertStaffFamilyScope(pool as unknown as Queryable, actor, parts[2]);
       const fam = await getFamily(pool, parts[2]);
       if (!fam) return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
       const members = actor.role === 'member'
@@ -2639,7 +2750,7 @@ export async function dispatchCrm(input: {
     }
 
     if (method === 'POST' && url.pathname === '/v1/promo-codes') {
-      assertStaff(actor);
+      assertAdmin(actor);
       const body = JSON.parse(await readBody() || '{}') as PromoCode;
       if (!body.code || !body.discountType) throw new CrmError(400, 'bad_code', 'code and discountType are required');
       const id = await savePromo(pool, body);
@@ -2684,7 +2795,7 @@ export async function dispatchCrm(input: {
       const body = JSON.parse(await readBody() || '{}');
       if (actor.role !== 'admin' && !actor.canFinance) throw new CrmError(403, 'forbidden', 'Finance access required.');
       // Preview only: build the request body and never submit, whatever the
-      // charge flags are. The real submit path lives behind /v1/charges/attempt.
+      // charge flags are.
       const request = buildChargeProfileRequest({
         apiLoginId: 'sandbox-login',
         customerProfileId: body.customerProfileId,
@@ -2699,7 +2810,7 @@ export async function dispatchCrm(input: {
     }
 
     if (method === 'POST' && url.pathname === '/v1/tasks/import') {
-      assertStaff(actor);
+      assertAdmin(actor);
       const n = await importTasks(pool, await loaders.loadTasks());
       return { status: 200, body: { imported: n } };
     }
@@ -2709,7 +2820,7 @@ export async function dispatchCrm(input: {
     }
 
     if (method === 'POST' && url.pathname === '/v1/staff-schedule/import') {
-      assertStaff(actor);
+      assertAdmin(actor);
       const summary = await importSchedule(pool, await loaders.loadSchedule());
       return { status: 200, body: summary };
     }

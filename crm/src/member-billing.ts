@@ -3,21 +3,11 @@
  *
  * A signed-in member or guardian sees ONLY their own family's billing: their
  * charge history, any past-due balance, and the card on file (masked). They can
- * PREVIEW a payment of a past-due balance and PREVIEW an update of the card on
- * file. Both money paths are GATED and PREVIEW-ONLY:
+ * PREVIEW a payment of a past-due balance: payBalance goes through the gated charge
+ * builder (prepareCharge in charge-gate.ts), which never calls the network and never
+ * submits. Changing a saved card lives in member-payment-methods.ts.
  *
- *   - payBalance routes through the EXISTING gated charge path (prepareCharge in
- *     charge-gate.ts). prepareCharge never calls the network and never submits;
- *     while BILLING_CHARGES_ENABLED is off (the default) the gate throws before a
- *     request is even built, which is the point — nothing is charged. This module
- *     surfaces that blocked gate as a preview, never an error, and never calls
- *     attemptCharge.
- *   - updateCardOnFile routes through the EXISTING CIM vault path
- *     (prepareCreateProfile in charge-gate.ts) with an Accept.js opaque token.
- *     While gated it previews/validates but never calls attemptCreateProfile and
- *     never writes a live gateway profile (no payment_profiles write here).
- *
- * This module never accepts a raw card number (card-guard), never calls the
+ * This module never accepts a card number, never calls the
  * network, and never writes a charge or a vaulted profile. The read queries are
  * scoped by the actor's family ids, so a member cannot read another family's
  * billing. A staff / admin / anonymous actor with no member identity is rejected;
@@ -25,14 +15,13 @@
  */
 import type { Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
-import { findCardPayload } from './card-guard.ts';
 import {
   prepareCharge,
-  prepareCreateProfile,
   type ChargeBody,
   type ChargeEnv,
-  type CreateProfileBody,
 } from './charge-gate.ts';
+import { chicagoToday } from './dates.ts';
+import { chosenDefault, linkDefaultSql } from './payment-link.ts';
 import type { SqlPool } from './query.ts';
 
 export type MemberBillingActor = { actor: Actor | null };
@@ -94,6 +83,39 @@ function chargeHistoryItem(row: Record<string, unknown>): BillingHistoryItem {
   };
 }
 
+/** Two children at one event: the event once, then the children. Each line is saved as "Event, Child". */
+function whatFor(description: unknown): string {
+  const out: Array<{ event: string; names: string[] }> = [];
+  for (const line of String(description || '').split(LINE_BREAK).filter(Boolean)) {
+    const at = line.lastIndexOf(', ');
+    const event = at > 0 ? line.slice(0, at) : line;
+    const same = at > 0 && out.find(row => row.event === event && row.names.length);
+    if (same) same.names.push(line.slice(at + 2));
+    else out.push({ event, names: at > 0 ? [line.slice(at + 2)] : [] });
+  }
+  return out.map(row => [row.event, row.names.join(' and ')].filter(Boolean).join(', ')).join(', ');
+}
+
+/** Between the lines of one payment. No description has this character in it. */
+const LINE_BREAK = '\u001f';
+
+/** A payment the school took: card, cash, or check. The amount includes tax and fee. */
+function paymentHistoryItem(row: Record<string, unknown>): BillingHistoryItem {
+  const back = String(row.entry_type || 'payment') !== 'payment';
+  const what = [whatFor(row.description), String(row.method_label || '')].filter(Boolean).join(' · ');
+  const label = back ? 'Money returned' : 'Payment';
+  return {
+    id: String(row.id || ''),
+    kind: back ? 'refund' : 'charge',
+    date: String(row.paid_on || ''),
+    amountCents: Math.abs(num(row.amount_cents)),
+    status: back ? 'returned' : 'paid',
+    label: what ? `${label}: ${what}` : label,
+    invoiceNumber: row.invoice_number ? String(row.invoice_number) : undefined,
+    locationId: row.location_id ? String(row.location_id) : undefined,
+  };
+}
+
 function adjustmentHistoryItem(row: Record<string, unknown>): BillingHistoryItem {
   const kind = String(row.kind || 'adjustment');
   const amount = num(row.amount_cents);
@@ -107,6 +129,18 @@ function adjustmentHistoryItem(row: Record<string, unknown>): BillingHistoryItem
     amountCents: amount,
     status: kind === 'refund' ? 'returned' : 'posted',
     label: row.reason ? `${label} — ${String(row.reason)}` : label,
+  };
+}
+
+function creditHistoryItem(row: Record<string, unknown>): BillingHistoryItem {
+  const due = new Date(`${row.bill_date}T12:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' });
+  return {
+    id: String(row.id || ''),
+    kind: 'credit',
+    date: String(row.occurred_on || ''),
+    amountCents: num(row.amount_cents),
+    status: 'posted',
+    label: row.action === 'applied' ? `Credit used on the ${due} tuition payment` : `Credit given back from the ${due} tuition payment`,
   };
 }
 
@@ -126,8 +160,25 @@ export async function billingHistory(pool: SqlPool, input: MemberBillingActor): 
             l.status
        from billing_charge_ledger l
        join memberships m on m.id = l.membership_id
-      where m.family_id = any($1::uuid[])
+      where m.family_id = any($1::uuid[]) and l.status not in ('settled', 'waived')
+        -- A second or later try adds one digit to the invoice number (gatewayInvoiceNumber).
+        and not exists (select 1 from manual_payments p
+                         where p.family_id = m.family_id and l.invoice_number in (p.invoice_number, left(p.invoice_number, -1)))
       order by l.period_on desc, l.created_at desc
+      limit 300`,
+    [familyIds],
+  );
+  const payments = await pool.query(
+    `select payment_ref::text as id, entry_type, location_id,
+            to_char(paid_on, 'YYYY-MM-DD') as paid_on,
+            sum(total_cents)::int as amount_cents,
+            min(invoice_number) as invoice_number,
+            min(method_label) as method_label,
+            coalesce(string_agg(description, chr(31) order by line_no), '') as description
+       from manual_payments
+      where family_id = any($1::uuid[]) and status = 'paid'
+      group by payment_ref, entry_type, location_id, paid_on
+      order by paid_on desc
       limit 300`,
     [familyIds],
   );
@@ -140,13 +191,27 @@ export async function billingHistory(pool: SqlPool, input: MemberBillingActor): 
             category
        from account_adjustments
       where family_id = any($1::uuid[])
+        -- The older screen saved these whether or not any money went back.
+        and not (kind in ('refund', 'void') and gateway_status <> 'submitted')
       order by occurred_on desc
+      limit 300`,
+    [familyIds],
+  );
+  // A bill shows what was collected. The credit on it is its own line, without the staff note.
+  const credits = await pool.query(
+    `select e.id::text as id, e.action, e.amount_cents, to_char(e.bill_date, 'YYYY-MM-DD') as bill_date,
+            to_char(e.created_at at time zone 'America/Chicago', 'YYYY-MM-DD') as occurred_on
+       from tuition_credit_events e
+      where e.family_id = any($1::uuid[]) and e.action in ('applied', 'returned') and e.bill_date is not null
+      order by e.created_at desc
       limit 300`,
     [familyIds],
   );
   const items = [
     ...charges.rows.map(chargeHistoryItem),
+    ...payments.rows.map(paymentHistoryItem),
     ...adjustments.rows.map(adjustmentHistoryItem),
+    ...credits.rows.map(creditHistoryItem),
   ].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.id.localeCompare(b.id)));
   return { items };
 }
@@ -157,7 +222,7 @@ export type MemberBalance = {
   pastDueCount: number;
   /** Opening balance owed, carried over at cutover (imported, verbatim). */
   openingOwedCents: number;
-  /** Credit the family holds (account credit + prepaid), drawable later. */
+  /** Credit the family holds and has not used: what came over at cutover, and tuition credits, which come off the next payments. */
   creditCents: number;
   /** What the family owes right now: past-due drafts plus the opening owed balance. */
   outstandingCents: number;
@@ -187,10 +252,15 @@ export async function currentBalance(pool: SqlPool, input: MemberBillingActor): 
       where family_id = any($1::uuid[])`,
     [familyIds],
   );
+  const credits = await pool.query(
+    `select coalesce(sum(remaining_cents), 0)::int as cents from tuition_credits
+      where family_id = any($1::uuid[]) and voided = false and remaining_cents > 0 and (expires_on is null or expires_on >= $2::date)`,
+    [familyIds, chicagoToday()],
+  );
   const pastDueCents = num(failed.rows[0]?.past_due_cents);
   const pastDueCount = num(failed.rows[0]?.past_due_count);
   const openingOwedCents = num(opening.rows[0]?.owed_cents);
-  const creditCents = num(opening.rows[0]?.creditable_cents);
+  const creditCents = num(opening.rows[0]?.creditable_cents) + num(credits.rows[0]?.cents);
   return {
     pastDueCents,
     pastDueCount,
@@ -210,16 +280,50 @@ export type MaskedCardOnFile = {
   linkStatus: string | null;
 };
 
-function maskedCard(row: Record<string, unknown>): MaskedCardOnFile {
-  const method = row.method_type === 'card' || row.method_type === 'bank' ? row.method_type : null;
-  return {
-    brand: row.brand != null && String(row.brand).trim() !== '' ? String(row.brand) : null,
-    type: method,
-    expMonth: row.exp_month == null ? null : num(row.exp_month),
-    expYear: row.exp_year == null ? null : num(row.exp_year),
-    isDefault: row.is_default === true,
-    linkStatus: row.link_status != null ? String(row.link_status) : null,
-  };
+type FamilyCard = MaskedCardOnFile & ChargeProfile;
+
+/**
+ * The family's usable saved methods. The default is worked out per card account with the
+ * same rule every charge uses (chosenDefault), never from the stored mark alone. A removed
+ * method is never here.
+ */
+async function familyCards(pool: SqlPool, familyIds: string[]): Promise<FamilyCard[]> {
+  const rows = (await pool.query(
+    `select pp.location_id, pp.customer_profile_id, pp.payment_profile_id, pp.method_type, pp.brand, pp.exp_month, pp.exp_year, pp.is_default, pp.link_status,
+            pp.family_id <> all($1::uuid[]) as shared, ${linkDefaultSql('any($1::uuid[])')} as link_default
+       from payment_profiles pp
+      where pp.link_status is distinct from 'removed'
+        and (pp.family_id = any($1::uuid[])
+         or exists (
+           select 1 from payment_profile_links ppl
+            where ppl.profile_id = pp.id
+              and ppl.family_id = any($1::uuid[])
+              and ppl.merchant_location_id = pp.location_id
+         ))
+      order by pp.created_at desc, pp.id`,
+    [familyIds],
+  )).rows;
+  const marks = rows.map(row => ({
+    row, confirmed: row.link_status === 'confirmed', isDefault: row.is_default === true, shared: row.shared === true, linkDefault: row.link_default === true,
+  }));
+  const usable = marks.filter(mark => mark.confirmed);
+  const cards = marks.map(mark => {
+    const here = usable.filter(other => other.row.location_id === mark.row.location_id);
+    const type: 'card' | 'bank' | null = mark.row.method_type === 'card' || mark.row.method_type === 'bank' ? mark.row.method_type : null;
+    return {
+      brand: String(mark.row.brand ?? '').trim() || null,
+      type,
+      expMonth: mark.row.exp_month == null ? null : num(mark.row.exp_month),
+      expYear: mark.row.exp_year == null ? null : num(mark.row.exp_year),
+      isDefault: mark.confirmed && (here.length === 1 || chosenDefault(here) === mark),
+      linkStatus: mark.row.link_status == null ? null : String(mark.row.link_status),
+      locationId: String(mark.row.location_id || ''),
+      customerProfileId: String(mark.row.customer_profile_id || ''),
+      paymentProfileId: String(mark.row.payment_profile_id || ''),
+      methodType: type,
+    };
+  });
+  return [...cards.filter(card => card.isDefault), ...cards.filter(card => !card.isDefault)];
 }
 
 /**
@@ -228,21 +332,8 @@ function maskedCard(row: Record<string, unknown>): MaskedCardOnFile {
  * the opaque CIM profile ids are kept server-side, off this response.
  */
 export async function cardsOnFile(pool: SqlPool, input: MemberBillingActor): Promise<MaskedCardOnFile[]> {
-  const familyIds = memberFamilyScope(input.actor);
-  const res = await pool.query(
-    `select brand, method_type, exp_month, exp_year, is_default, link_status
-       from payment_profiles
-      where family_id = any($1::uuid[])
-         or exists (
-           select 1 from payment_profile_links ppl
-            where ppl.profile_id = payment_profiles.id
-              and ppl.family_id = any($1::uuid[])
-              and ppl.merchant_location_id = payment_profiles.location_id
-         )
-      order by is_default desc, created_at desc`,
-    [familyIds],
-  );
-  return res.rows.map(maskedCard);
+  return (await familyCards(pool, memberFamilyScope(input.actor)))
+    .map(({ brand, type, expMonth, expYear, isDefault, linkStatus }) => ({ brand, type, expMonth, expYear, isDefault, linkStatus }));
 }
 
 type ChargeProfile = {
@@ -254,36 +345,10 @@ type ChargeProfile = {
 
 /**
  * The family's default confirmed CIM profile, resolved server-side for the
- * (gated) pay path. Never returned to the client. A needs_staff_confirm row is
- * not usable; only a confirmed link can back a charge.
+ * (gated) pay path. Never returned to the client. Null when nobody has chosen one.
  */
 async function resolveChargeProfile(pool: SqlPool, familyIds: string[]): Promise<ChargeProfile | null> {
-  const res = await pool.query(
-    `select location_id, customer_profile_id, payment_profile_id, method_type
-       from payment_profiles
-      where link_status = 'confirmed'
-        and (
-          family_id = any($1::uuid[])
-          or exists (
-            select 1 from payment_profile_links ppl
-             where ppl.profile_id = payment_profiles.id
-               and ppl.family_id = any($1::uuid[])
-               and ppl.merchant_location_id = payment_profiles.location_id
-          )
-        )
-      order by is_default desc, (family_id = any($1::uuid[])) desc, created_at desc
-      limit 1`,
-    [familyIds],
-  );
-  const row = res.rows[0];
-  if (!row) return null;
-  const method = row.method_type === 'card' || row.method_type === 'bank' ? row.method_type : null;
-  return {
-    locationId: String(row.location_id || ''),
-    customerProfileId: String(row.customer_profile_id || ''),
-    paymentProfileId: String(row.payment_profile_id || ''),
-    methodType: method,
-  };
+  return (await familyCards(pool, familyIds)).find(card => card.isDefault) ?? null;
 }
 
 export type GateState = { blocked: boolean; reason: string | null };
@@ -369,91 +434,6 @@ async function payBalanceImpl(
     outstandingCents: balance.outstandingCents,
     hasProfile: !!profile,
     intent: { kind: 'pay_balance', amountCents: cents, outstandingCents: balance.outstandingCents },
-  };
-}
-
-export type PaymentNonce = { dataDescriptor?: string; dataValue?: string };
-
-export type UpdateCardPreview = {
-  /** Always false. No live gateway profile is written from here. */
-  stored: false;
-  /** Always false. attemptCreateProfile (the live vault) is never called. */
-  submitted: false;
-  preview: true;
-  gate: GateState;
-  /** Whether the Accept.js token looked structurally present (descriptor + value). */
-  hasToken: boolean;
-  /** Whether a confirmed CIM customer already exists to attach the new card to. */
-  attachToExisting: boolean;
-};
-
-const CARD_GATE_CODES = new Set(['charges_disabled', 'live_disabled', 'live_network_disabled', 'bad_mode', 'bad_token', 'card_not_allowed', 'profile_required']);
-
-/**
- * Preview an update of the card on file. The ONLY acceptable input is an
- * Accept.js opaque token (dataDescriptor + dataValue); a raw card number is
- * refused by card-guard before anything else. Routes through the EXISTING CIM
- * vault builder (prepareCreateProfile): while gated it builds/validates but never
- * calls the live vault (attemptCreateProfile) and never writes payment_profiles,
- * so no live gateway profile is created. `stored` and `submitted` are always
- * false.
- */
-export function updateCardOnFile(
-  pool: SqlPool,
-  env: ChargeEnv,
-  input: MemberBillingActor & { paymentNonce: unknown },
-): Promise<UpdateCardPreview> {
-  return updateCardOnFileImpl(pool, env, input);
-}
-
-async function updateCardOnFileImpl(
-  pool: SqlPool,
-  env: ChargeEnv,
-  input: MemberBillingActor & { paymentNonce: unknown },
-): Promise<UpdateCardPreview> {
-  const familyIds = memberFamilyScope(input.actor);
-  // Card-guard first: a raw card/account number never reaches the vault path.
-  if (findCardPayload(input.paymentNonce)) {
-    throw new CrmError(400, 'card_not_allowed', 'A card number is not accepted. Tokenize it with Accept.js first.');
-  }
-  const nonce: PaymentNonce = input.paymentNonce && typeof input.paymentNonce === 'object'
-    ? (input.paymentNonce as PaymentNonce)
-    : {};
-  const dataDescriptor = String(nonce.dataDescriptor || '');
-  const dataValue = String(nonce.dataValue || '');
-  const hasToken = dataDescriptor !== '' && dataValue.length >= 8;
-
-  const existing = await resolveChargeProfile(pool, familyIds);
-  const body: CreateProfileBody = {
-    opaqueData: { dataDescriptor, dataValue },
-    customerProfileId: existing ? existing.customerProfileId : undefined,
-    // Add the new payment method to the SAME merchant account the family's CIM
-    // customer already lives under. (First-ever card for a family with no profile
-    // yet routes to the global default for now — see follow-up in the PR.)
-    merchantLocationId: existing ? (existing.locationId || undefined) : undefined,
-    description: 'member-self-update',
-  };
-
-  let gate: GateState = { blocked: true, reason: 'charges_disabled' };
-  try {
-    // Never calls the network and never writes a profile. On success it has only
-    // BUILT the vault request body (stored:false).
-    prepareCreateProfile(env, body);
-    gate = { blocked: false, reason: null };
-  } catch (err) {
-    if (err instanceof CrmError && CARD_GATE_CODES.has(err.code)) {
-      gate = { blocked: true, reason: err.code };
-    } else {
-      throw err;
-    }
-  }
-  return {
-    stored: false,
-    submitted: false,
-    preview: true,
-    gate,
-    hasToken,
-    attachToExisting: !!existing,
   };
 }
 

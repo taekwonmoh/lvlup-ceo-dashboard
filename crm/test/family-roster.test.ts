@@ -117,6 +117,8 @@ function makeMock() {
         });
       return { rows, rowCount: rows.length };
     }
+    if (text.includes('from school_settings')) return { rows: [], rowCount: 0 };
+
     throw new Error('unexpected SQL: ' + text);
   };
 

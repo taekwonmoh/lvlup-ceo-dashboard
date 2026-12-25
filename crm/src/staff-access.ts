@@ -10,9 +10,10 @@
  * This module does not mint Firebase claims and does not call Firebase.
  */
 import type { Actor, Role } from './auth.ts';
-import { assertStaff } from './auth.ts';
+import { assertFinance, assertStaff, canSeeLocation } from './auth.ts';
 import { CrmError } from './errors.ts';
-import type { PlatformRole } from './scope.ts';
+import { moneyRule } from './money-routes.ts';
+import { platformRoleOf, type PlatformRole } from './scope.ts';
 
 export const ACCESS_KEYS = [
   'revenue',
@@ -35,7 +36,7 @@ export type AccessPreset = (typeof PRESET_IDS)[number];
 
 export const ACCESS_LABELS: Record<AccessKey, { label: string; note: string }> = {
   revenue: { label: 'Revenue and financials', note: 'Today’s revenue and the finance pages.' },
-  billing: { label: 'Billing and refunds', note: 'Charges, credits, and refunds.' },
+  billing: { label: 'Payments and billing', note: 'Take payments and see billing. Refunds need a manager or the owner.' },
   payroll: { label: 'Payroll and time clock admin', note: 'Timesheets, rates, and the payroll export.' },
   reports: { label: 'Reports', note: 'School reports beyond the front desk.' },
   pos: { label: 'Pro shop and POS', note: 'The register and shop stock.' },
@@ -255,11 +256,42 @@ export function assertSwitch(actor: Actor, key: AccessKey): void {
   }
 }
 
+/** Without switches, only an admin has the settings right. */
+export function canEditSettings(actor: Actor): boolean {
+  if (actor.role !== 'admin' && actor.role !== 'staff') return false;
+  return actor.access ? actor.access.settings === true : actor.role === 'admin';
+}
+
+/** An owner login: every school. A login limited to some schools carries the staff role. */
+export function isOwnerActor(actor: Actor): boolean {
+  return actor.role === 'admin' && !(actor.access && actor.locationIds.length);
+}
+
+/**
+ * The one check every settings read and write makes. `locationId` null means every
+ * school, which only an owner may touch. Money settings also need the revenue right.
+ */
+export function assertSettingsAccess(actor: Actor | null, locationId: string | null, opts: { money?: boolean } = {}): Actor {
+  if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+  if (!canEditSettings(actor)) throw new CrmError(403, 'forbidden', 'Settings access required.');
+  if (locationId ? !canSeeLocation(actor, locationId) : !isOwnerActor(actor)) {
+    throw new CrmError(403, 'forbidden', 'That school is not on this login.');
+  }
+  if (opts.money) assertFinance(actor);
+  return actor;
+}
+
+/** Daily billing, under /v1/admin/billing. Anything else there is a school's settings. */
+const DAILY_BILLING = new Set(['preview', 'attention', 'preflight', 'first-run', 'membership-changes', 'config', 'run', 'runs', 'items', 'schedules']);
+
 /** Which switch a route needs. Null means the route is not switch-gated. */
 export function capabilityForRoute(method: string, parts: string[]): AccessKey | null {
   if (parts[0] !== 'v1') return null;
   const head = parts[1] || '';
-  if (head === 'admin') return 'settings';
+  if (head === 'admin' && parts[2] === 'billing' && DAILY_BILLING.has(parts[3])) return 'revenue';
+  // The automatic email list keeps its own check.
+  if (head === 'admin' || (head === 'settings' && parts[2] !== 'system-emails')) return 'settings';
+  if (method !== 'GET' && (head === 'tax-rates' || (head === 'households' && parts[2] === 'discount-rules'))) return 'settings';
   if (head === 'financials' || head === 'finance' || head === 'qbo' || head === 'accounting') return 'revenue';
   if (head === 'account-adjustments' || head === 'refunds') return 'billing';
   if (head === 'billing') return 'billing';
@@ -273,7 +305,20 @@ export function capabilityForRoute(method: string, parts: string[]): AccessKey |
   return null;
 }
 
+/** Saved cards, credits, discounts, and the like, for logins with and without switches. */
+function assertMoneyRoute(method: string, parts: string[], actor: Actor): void {
+  const rule = moneyRule(method, parts);
+  if (!rule || (actor.role !== 'staff' && actor.role !== 'admin')) return;
+  const role = platformRoleOf(actor);
+  if (role === 'coach' && !actor.access) throw new CrmError(403, 'forbidden', 'An instructor login cannot open billing.');
+  if (actor.access && !rule.anyOf.some(key => actor.access?.[key] === true)) assertSwitch(actor, rule.anyOf[0]);
+  if (rule.manager && role !== 'owner' && role !== 'school_lead' && role !== 'ops') {
+    throw new CrmError(403, 'forbidden', 'Only an owner or a manager can do this.');
+  }
+}
+
 export function assertRouteAccess(method: string, parts: string[], actor: Actor): void {
+  assertMoneyRoute(method, parts, actor);
   const key = capabilityForRoute(method, parts);
   if (!key || !actor.access) return;
   assertSwitch(actor, key);

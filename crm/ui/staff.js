@@ -165,6 +165,7 @@
     memberSearchQuery: '',
     memberSearchSeq: 0,
     liveBilling: null,
+    billingError: '',
     liveShifts: null,
     signOpen: false,
     qboEntity: 'all',
@@ -302,6 +303,7 @@
     // disabled and persists nothing; the member enters their card at the processor.
     cardLinks: {},       // GET results by member id
     cardLinksLoaded: {}, // one-time load guard, by member id
+    cardLinksError: {},
     cardLinkNew: {},     // freshly issued link (token+path) by member id, for the copy UI
     cardLinkBusy: false,
     cardLinkSendBusy: false,
@@ -337,8 +339,6 @@
     // INSTALLMENTS_ENABLED both off → reads work, writes return disabled (nothing stored).
     pmLiveData: {},      // cards on file by member id
     pmLoaded: {},
-    planLiveData: {},    // installment plans by member id
-    plansLoaded: {},
     payBusy: false,
     pmSheet: null,       // { memberId, kind, setAsDefault, error, accept }
     pmAccept: {},        // accept-config by member id
@@ -405,6 +405,9 @@
     '#settings-shop': 'shop',
     '#settings-email': 'email',
   };
+  var PEOPLE_HASH = { '#map': 'map', '#funnel': 'funnel', '#testing': 'belttest' };
+  /** The live desk opens only pages that run on real records. ui/live-pages.js holds the list. */
+  function pageReady(kind, id) { return !window.CrmLivePages || window.CrmLivePages.ready(kind, id); }
   function openSettingsHash(hash) {
     if (hash !== '#settings' && !SETTINGS_HASH[hash]) return false;
     ui.tab = 'people';
@@ -412,6 +415,7 @@
     ui.profileScreen = '';
     ui.drawer = '';
     if (SETTINGS_HASH[hash]) ui.adminTab = SETTINGS_HASH[hash];
+    if (settingsDesk()) settingsDesk().open(ui, SETTINGS_HASH[hash]);
     return true;
   }
 
@@ -425,8 +429,10 @@
     ui.peopleView = location.hash.slice(1);
   }
   openSettingsHash(location.hash);
+  if (PEOPLE_HASH[location.hash]) { ui.tab = 'people'; ui.peopleView = PEOPLE_HASH[location.hash]; }
   if (location.hash === '#signin') { ui.signOpen = true; ui.tab = 'today'; }
   if (location.hash === '#waivers') ui.tab = 'waivers';
+  if (location.hash === '#memberships' && membershipsDesk()) ui.tab = 'memberships';
   if (location.hash === '#lobby') {
     ui.tab = 'today';
     ui.todayView = 'desk';
@@ -438,7 +444,7 @@
   if (startParams.get('tab') === 'events' || location.hash === '#events') ui.tab = 'events';
   if (startParams.get('tab') === 'private-lessons' || location.hash === '#private-lessons') ui.tab = 'private-lessons';
   if (startParams.get('view') === 'week' || startParams.get('view') === 'day' || startParams.get('view') === 'month') ui.view = startParams.get('view');
-  if (startParams.get('manager') === '1' && window.CrmScheduler) {
+  if (!liveDesk() && startParams.get('manager') === '1' && window.CrmScheduler) {
     ui.tab = 'schedule';
     ui.schedOpen = 'new';
     ui.schedDraft = {
@@ -471,7 +477,7 @@
       scope: 'future',
     };
   }
-  if (startParams.get('demo') === 'gate' && window.CrmScheduler) {
+  if (!liveDesk() && startParams.get('demo') === 'gate' && window.CrmScheduler) {
     ui.tab = 'schedule';
     ui.view = 'day';
     var gateRows = rules.classesForWeek(rules.mondayOf(store.today));
@@ -490,6 +496,10 @@
   if (location.hash === '#billing' || location.hash === '#money' || location.hash === '#transactions' || location.hash === '#transactions-refund') {
     ui.tab = 'money';
     if (location.hash === '#transactions' || location.hash === '#transactions-refund') ui.moneyView = 'transactions';
+  }
+  if (location.hash === '#billing-run') {
+    ui.tab = 'money';
+    ui.moneyView = 'run';
   }
   if (window.CrmPosDesk && window.CrmPosDesk.ownsHash(location.hash)) {
     window.CrmPosDesk.openHash(location.hash);
@@ -514,13 +524,14 @@
     ['shift', 'My Shift', 'clock', 'Shift', 'desk'],
     ['pulse', 'Class feedback', 'star', 'Feedback', 'desk'],
     ['people', 'Members', 'users', 'Members', 'people'],
+    ['memberships', 'Memberships', 'card', 'Plans', 'people'],
     ['events', 'Events', 'calendar', 'Events', 'people'],
     ['private-lessons', 'Private Lessons', 'star', 'Lessons', 'people'],
     ['inbox', 'Messages', 'message', 'Messages', 'people'],
     ['pos', 'Pro Shop', 'bag', 'Shop', 'shop'],
     ['floor', 'Door desk', 'check', 'Door', 'shop'],
     ['money', 'Billing', 'chart', 'Billing', 'shop'],
-  ];
+  ].filter(function (tab) { return pageReady('tab', tab[0]) && (tab[0] !== 'memberships' || membershipsDesk()); });
   var BOTTOM = ['today', 'people', 'schedule', 'events'];
   var RAIL_GROUPS = [
     ['desk', 'Desk'],
@@ -529,7 +540,39 @@
   ];
 
   function save() { uiLib.save(store); }
-  function toast(tone, text) { ui.toast = { tone: tone, text: text }; render(); }
+  function toast(tone, text) {
+    var mine = ui.toast = { tone: tone, text: text };
+    render();
+    if (tone === 'bad') return;
+    // Good news closes by itself. It leaves the page alone, so nothing typed is lost.
+    setTimeout(function () {
+      if (ui.toast !== mine) return;
+      ui.toast = null;
+      var node = document.querySelector('.toast');
+      if (node && node.remove) node.remove();
+    }, 6000);
+  }
+
+  /** What this login may use, from the switches the server sent. The server checks each one again. */
+  function can(key) {
+    if (!liveDesk()) return true;
+    // The server refuses money pages to an instructor login that has no switches.
+    if (!ui.access) return !(ui.actorCoach && (key === 'pos' || key === 'billing' || key === 'revenue'));
+    return ui.access[key] === true;
+  }
+  function tabAllowed(id) {
+    if (id === 'pos') return can('pos');
+    if (id === 'money') return can('billing') || can('revenue');
+    if (id === 'memberships') return ui.mayEnroll !== false;
+    return true;
+  }
+  function myTabs() { return TABS.filter(function (tab) { return tabAllowed(tab[0]); }); }
+  /** A lead, operations, or an admin publishes events. */
+  function canPublish() { return can('events') && ui.mayPublish !== false; }
+  function noAccessHtml(id) {
+    if (id === 'memberships') return '<h1>Memberships</h1><div class="note" role="note">Your login does not enroll students, so it cannot open this page.</div>';
+    return '<h1>' + (id === 'pos' ? 'Pro Shop' : 'Billing') + '</h1><div class="note" role="note">Your login cannot use ' + (id === 'pos' ? 'the shop' : 'billing') + '. An owner can turn it on in Settings, Staff access.</div>';
+  }
   function schoolId() { return store.staffSchool || 'waunakee'; }
 
   function schoolOptions() {
@@ -570,12 +613,26 @@
     return '<a class="classic-dash" href="/?classic=1#home">Classic dashboard</a>';
   }
 
+  /** The live settings desk, or null in the preview studio. */
+  function settingsDesk() { return uiLib.dataMode() === 'live' ? window.CrmSettingsDesk || null : null; }
+  /** What each school sells. It runs on real prices, so the preview studio does not have it. */
+  function membershipsDesk() { return liveDesk() && settingsDesk() ? window.CrmMembershipsDesk || null : null; }
+  function settingsCtx() {
+    return {
+      ui: ui, esc: esc, api: uiLib.api, render: render, toast: toast, when: histWhen,
+      schools: schoolOptions(), scope: currentScope(), signedIn: liveSignedIn(), pickSchool: applyScope, importHtml: isAdminStaff() ? adminImportTab : null,
+      school: function (id) { return uiLib.school(id).name; },
+    };
+  }
+  /** Hides the way in for a login without the Settings right. The server checks it again. */
+  function canOpenSettings() { return settingsDesk() ? ui.settingsRight === true : isAdminStaff(); }
+
   function schoolBar() {
     var options = schoolOptions();
     var current = currentScope();
     if (!options.length) return '<div class="school-bar"><p>No school is assigned to this login.</p></div>';
     var classic = classicDashLink();
-    var gear = isAdminStaff()
+    var gear = canOpenSettings()
       ? '<button type="button" class="school-gear" data-act="people-view" data-view="settings" aria-label="Settings" title="Settings">' +
         '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg><span>Settings</span></button>'
       : '';
@@ -598,15 +655,21 @@
     return !ui.railCollapsed;
   }
 
+  /** Payroll reads the hours from the dashboard time clock, so the live desk sends staff there. */
+  function clockLink(cls) {
+    if (!liveDesk()) return '';
+    return '<a class="' + cls + '" href="' + esc(window.CrmLivePages.clockUrl) + '" target="_blank" rel="noopener"><span class="nav-ico">' + uiLib.icon('clock') + '</span><span>Clock in or out</span></a>';
+  }
+
   function railNav() {
     return RAIL_GROUPS.map(function (group) {
-      var tabs = TABS.filter(function (tab) { return tab[4] === group[0]; });
+      var tabs = myTabs().filter(function (tab) { return tab[4] === group[0]; });
       return '<p class="rail-label">' + esc(group[1]) + '</p>' +
         tabs.map(function (tab) {
           var btn = tabButton(tab, 'full');
           if (tab[0] === 'people') btn += leadsRailButton();
           return btn;
-        }).join('');
+        }).join('') + (group[0] === 'desk' ? clockLink('railbtn') : '');
     }).join('');
   }
 
@@ -616,6 +679,7 @@
       ['schedule', 'Schedule', 'calendar'],
       ['people', 'Members', 'users'],
       ['leads', 'Leads', 'star'],
+      ['memberships', 'Memberships', 'card'],
       ['events', 'Events', 'calendar'],
       ['private-lessons', 'Private Lessons', 'star'],
       ['inbox', 'Messages', 'message'],
@@ -627,14 +691,14 @@
         return '<button type="button" class="railbtn' + (leadsOn ? ' on' : '') + '" data-act="member-stage" data-stage="leads"' + (leadsOn ? ' aria-current="page"' : '') + '>' +
           '<span class="nav-ico">' + uiLib.icon(item[2]) + countBadge(pipelineCounts().leads) + '</span><span>Leads</span></button>';
       }
-      var tab = TABS.filter(function (row) { return row[0] === item[0]; })[0];
+      var tab = myTabs().filter(function (row) { return row[0] === item[0]; })[0];
       return tab ? tabButton(tab, railIsExpanded() ? 'full' : 'short') : '';
     }).join('');
     if (!railIsExpanded()) return html;
-    var extra = TABS.filter(function (tab) {
-      return ['today', 'schedule', 'people', 'events', 'private-lessons', 'inbox', 'pos'].indexOf(tab[0]) < 0;
+    var extra = myTabs().filter(function (tab) {
+      return ['today', 'schedule', 'people', 'memberships', 'events', 'private-lessons', 'inbox', 'pos'].indexOf(tab[0]) < 0;
     }).map(function (tab) { return tabButton(tab, 'full'); }).join('');
-    return html + '<p class="rail-label">More</p>' + extra + leadsRailButton();
+    return html + '<p class="rail-label">More</p>' + extra + leadsRailButton() + clockLink('railbtn');
   }
 
   function railToggle() {
@@ -672,16 +736,17 @@
     if (!fromServer && uiLib.dataMode() === 'live' && uiLib.token()) {
       uiLib.api('/v1/me/prefs', { method: 'PATCH', body: { home_school: next } });
     }
-    if (uiLib.dataMode() === 'live') pullTuition();
+    if (uiLib.dataMode() === 'live' && !liveDesk()) pullTuition();
     if (center() && ui.tab === 'inbox') center().reload(centerCtx());
     if (liveDesk()) {
       ui.sessionsLiveLoaded = false;
       ui.liveSessions = null;
+      ui.liveSessionsError = '';
       ui.crmToday = null;
       ui.crmTodayError = '';
-      ui.liveEventsError = '';
       ui.liveLeads = null;
-      pullLive();
+      ui.hqLive = null;
+      pullForSchool();
     }
     render();
   }
@@ -701,6 +766,7 @@
   }
 
   function render() {
+    if (window.CrmLivePages) window.CrmLivePages.settle(ui);
     ensureProductivity();
     if (window.CrmScheduler) window.CrmScheduler.use(window.CrmScheduler.ensureState(store.scheduleState));
     if (window.CrmWaivers) window.CrmWaivers.use(window.CrmWaivers.ensureState(store.waivers));
@@ -725,12 +791,14 @@
       uiLib.header('staff') +
       schoolBar() +
       '<div class="desk">' + staffRail() + '<main class="desk-main">' +
-      uiLib.toast(ui.toast) +
+      uiLib.toast(ui.toast) + checkInCard('page') +
       screen() +
       '</main></div>' +
       '<nav class="bottom staff-tabs" aria-label="Front desk">' +
       bottomNav() +
       '</nav>' + composeFab() + moreSheet() + walkinPaymentSheet() + connectSheet() + drawer() + classRosterSheet() + eventDetailSheet() + qboDrawer() +
+      (window.CrmTransactions ? window.CrmTransactions.dialog(moneyCtx()) : '') +
+      (window.CrmBillingRun ? window.CrmBillingRun.dialog(moneyCtx()) : '') +
       composeSheet() +
       (window.CrmMessageCompose ? window.CrmMessageCompose.pickerHtml(composeLinkState()) : '') +
       cmdPalette() +
@@ -787,6 +855,69 @@
     }
   }
 
+  function checkInCtx() {
+    return {
+      ui: ui, esc: esc, api: uiLib.api, render: render, school: uiLib.school,
+      today: ui.crmToday, todayError: ui.crmTodayError, todayOn: store.today,
+      openMember: openMember,
+      changed: function (id) {
+        pullLiveToday();
+        if (ui.classOpen) pullSessionRoster(ui.classOpen);
+        if (ui.drawer === id) loadMemberDesk(findPerson(id));
+      },
+    };
+  }
+
+  /** The result shows once: pinned in the open profile (it names the student, who may be someone
+   * else found with Find), in the open class, or at the top of the page. */
+  function checkInCard(where) {
+    if (!liveDesk() || !window.CrmCheckIn) return '';
+    var place = ui.drawer ? 'drawer' : classById(ui.classOpen) ? 'class' : 'page';
+    return place === where ? window.CrmCheckIn.cardHtml(esc) : '';
+  }
+
+  function classBookCtx() {
+    return {
+      ui: ui, esc: esc, api: uiLib.api, render: render, rules: rules, sessions: ui.liveSessions, error: ui.liveSessionsError,
+      today: store.today, now: clockNow(), mayAddCard: can('billing'),
+      changed: function (id) { pullLiveSessions(); if (ui.drawer === id) loadMemberDesk(findPerson(id)); },
+    };
+  }
+
+  function clockNow() {
+    return new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Chicago', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date());
+  }
+
+  /** The profile opens over the page it was tapped on. A student outside the loaded list still
+   * opens. Their school stays blank until the row or the server says it: a wrong one would send
+   * their check-in or payment to the wrong school. */
+  function openMember(id, row) {
+    if (!id) return;
+    if (liveDesk() && !findPerson(id)) {
+      ui.knownPeople = ui.knownPeople || {};
+      ui.knownPeople[id] = Object.assign(mapMember({ id: id, name: (row && row.getAttribute('data-name')) || 'Student' }), { school: (row && row.getAttribute('data-school')) || '' });
+    }
+    ui.drawer = id;
+    ui.waiverScreen = ''; // The sign page is about one student. Another profile closes it.
+    ui.leadPick = '';
+    ui.holdScroll = true;
+    ui.quickId = '';
+    ui.editPay = false;
+    ui.lifeForm = '';
+    ui.transferDraft = null;
+    ui.incidentForm = false;
+    ui.incidentOpen = '';
+    ui.noteEditId = '';
+    ui.memberEdit = null;
+    ui.memberDeskError = '';
+    ui.notesError = '';
+    var opened = findPerson(ui.drawer);
+    render();
+    loadMemberNotes(opened);
+    loadBlackBeltCard(opened);
+    loadMemberDesk(opened);
+  }
+
   function studioCtx() {
     return {
       esc: esc,
@@ -808,7 +939,11 @@
   }
 
   function schedCtx() {
-    return Object.assign({ rules: rules, classById: classById }, studioCtx());
+    var allowed = ui.allowedSchools;
+    return Object.assign({
+      rules: rules, classById: classById, sessions: ui.liveSessions, reloadSessions: pullLiveSessions, compose: can('messaging') ? openQuickCompose : null,
+      schools: previewSchools().map(function (row) { return row.id; }).filter(function (id) { return !allowed || !allowed.length || allowed.indexOf(id) >= 0; }),
+    }, studioCtx());
   }
 
   function posCtx() {
@@ -847,7 +982,18 @@
       api: uiLib.api,
       live: uiLib.dataMode() === 'live',
       token: uiLib.token,
+      checkIn: checkInCtx(), can: can,
     };
+  }
+
+  /** Payment panels keep the page where it is when they redraw. */
+  function moneyCtx() {
+    return Object.assign(floorCtx(), {
+      render: function () { ui.holdScroll = true; render(); },
+      mayBill: can('billing'),
+      mayTake: can('pos'),
+      memberChanged: function (id) { if (ui.drawer === id) loadMemberDesk(findPerson(id)); },
+    });
   }
 
   function pulseCtx() {
@@ -898,6 +1044,11 @@
       toast: toast,
       person: function () { return findPerson(ui.waiverPerson || ui.drawer || ''); },
       signPlan: staffSignPlan,
+      esc: esc,
+      api: uiLib.api,
+      schoolId: liveDesk() ? currentScope() || 'all' : schoolId(),
+      schoolName: function (id) { return uiLib.school(id).name; },
+      isAdmin: isAdminStaff(),
     };
   }
 
@@ -923,17 +1074,21 @@
   }
 
   function screen() {
+    if (ui.waiverScreen && liveDesk()) return window.CrmWaiversLive.screen(staffWaiverCtx());
     if (ui.waiverScreen && window.CrmWaivers) return staffWaiverScreen();
+    if (!tabAllowed(ui.tab)) return noAccessHtml(ui.tab);
+    if (ui.tab === 'waivers' && liveDesk()) return window.CrmWaiversLive.staffPage(staffWaiverCtx());
     if (ui.tab === 'waivers' && window.CrmWaivers) return window.CrmWaivers.staffPage(staffWaiverCtx());
     if (ui.partyScreen && ui.tab === 'today') return partyScreen();
     if (ui.tab === 'people') return people();
+    if (ui.tab === 'memberships' && membershipsDesk()) return membershipsDesk().page(settingsCtx());
     if (ui.tab === 'schedule') return schedule();
     if (ui.tab === 'events') return eventsHome();
     if (ui.tab === 'private-lessons') return privateLessonsHome();
     if (ui.tab === 'shift') return myShift();
     if (ui.tab === 'money') {
-      var mv = ui.moneyView || 'billing';
-      return moneyNav() + (mv === 'payroll' ? payrollView() : mv === 'transactions' ? transactionsView() : mv === 'tax' ? (window.CrmGrowth && window.CrmGrowth.taxReportHtml ? window.CrmGrowth.taxReportHtml(studioCtx()) : money()) : money());
+      var mv = moneyViewNow();
+      return moneyNav() + (mv === 'run' && window.CrmBillingRun ? window.CrmBillingRun.page(moneyCtx()) : mv === 'payroll' ? payrollView() : mv === 'transactions' ? (uiLib.dataMode() === 'live' && window.CrmTransactions ? window.CrmTransactions.page(moneyCtx()) : transactionsView()) : mv === 'tax' ? (window.CrmGrowth && window.CrmGrowth.taxReportHtml ? window.CrmGrowth.taxReportHtml(studioCtx()) : money()) : money());
     }
     if (ui.tab === 'inbox') return inbox();
     if (ui.tab === 'pos' && window.CrmPosDesk) return window.CrmPosDesk.page(posCtx());
@@ -964,7 +1119,7 @@
   function upcomingHere() {
     if (liveDesk()) {
       return (ui.liveSessions || []).filter(function (cls) {
-        return inView(cls.locationId) && cls.date >= store.today;
+        return inView(cls.locationId) && cls.date >= store.today && cls.status !== 'cancelled';
       }).sort(function (a, b) { return (a.date + a.time).localeCompare(b.date + b.time); });
     }
     var monday = rules.mondayOf(store.today);
@@ -1093,7 +1248,7 @@
     var primary = BOTTOM.map(function (id) {
       return TABS.filter(function (tab) { return tab[0] === id; })[0];
     }).filter(Boolean);
-    var moreOn = ui.moreOpen || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse' || ui.tab === 'radar' || ui.tab === 'private-lessons';
+    var moreOn = ui.moreOpen || ui.tab === 'memberships' || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse' || ui.tab === 'radar' || ui.tab === 'private-lessons';
     return primary.map(function (tab) { return tabButton(tab, 'short'); }).join('') +
       '<button type="button" class="navbtn' + (moreOn ? ' on' : '') + '" data-act="more"' + (moreOn ? ' aria-current="page"' : '') + '>' +
       '<span class="nav-ico">' + uiLib.icon('grid') + (center() ? countBadge(center().badge(ui)) : '') + '</span><span>More</span></button>';
@@ -1102,25 +1257,25 @@
   function moreSheet() {
     if (!ui.moreOpen) return '';
     var body = RAIL_GROUPS.map(function (group) {
-      var tabs = TABS.filter(function (tab) { return tab[4] === group[0] && BOTTOM.indexOf(tab[0]) < 0; });
+      var tabs = myTabs().filter(function (tab) { return tab[4] === group[0] && BOTTOM.indexOf(tab[0]) < 0; });
       if (!tabs.length) return '';
       return '<p class="rail-label">' + esc(group[1]) + '</p>' + tabs.map(function (tab) {
         return '<button type="button" class="big' + (ui.tab === tab[0] ? ' primary' : '') + '" data-act="tab" data-tab="' + tab[0] + '">' + esc(tab[1]) + (tab[0] === 'inbox' && center() ? countBadge(center().badge(ui)) : '') + '</button>';
       }).join('');
     }).join('');
     var leadsOn = ui.tab === 'people' && ui.peopleView === 'pipeline' && (ui.pipelineBucket || 'leads') === 'leads';
-    return '<div class="sheet more-sheet"><button type="button" class="sheet-back" data-act="more-off" aria-label="Close"></button><div class="panel" role="dialog" aria-label="More"><h2>More</h2><p class="lede">Clock in, sell something, check a failed card, or send a message.</p>' +
+    return '<div class="sheet more-sheet"><button type="button" class="sheet-back" data-act="more-off" aria-label="Close"></button><div class="panel" role="dialog" aria-label="More"><h2>More</h2><p class="lede">' + (liveDesk() ? (can('pos') && can('billing') && can('messaging') ? 'Sell something, check a failed card, or send a message.' : 'Every other page.') : 'Clock in, sell something, check a failed card, or send a message.') + '</p>' + clockLink('big') +
       '<p class="rail-label">Members</p>' +
       '<button type="button" class="big' + (leadsOn ? ' primary' : '') + '" data-act="member-stage" data-stage="leads">Leads' + countBadge(pipelineCounts().leads) + '</button>' +
-      '<button type="button" class="big' + (ui.tab === 'people' && ui.peopleView === 'legacy' ? ' primary' : '') + '" data-act="people-view" data-view="legacy">Legacy roster</button>' +
+      (pageReady('people', 'legacy') ? '<button type="button" class="big' + (ui.tab === 'people' && ui.peopleView === 'legacy' ? ' primary' : '') + '" data-act="people-view" data-view="legacy">Legacy roster</button>' : '') +
       body +
-      '<button type="button" class="big' + (ui.tab === 'waivers' ? ' primary' : '') + '" data-act="tab" data-tab="waivers">Waiver rules</button></div></div>';
+      '<button type="button" class="big' + (ui.tab === 'waivers' ? ' primary' : '') + '" data-act="tab" data-tab="waivers">' + (liveDesk() ? 'Waivers' : 'Waiver rules') + '</button></div></div>';
   }
 
   function cmdPages() {
     var rows = [
       { kind: 'page', tab: 'today', title: 'Today', hint: 'Check in and today’s classes', hash: '#today' },
-      { kind: 'page', tab: 'radar', title: 'Retention Radar', hint: 'Quiet students and new-member drop-off', hash: '#radar' },
+      { kind: 'page', tab: 'radar', title: 'Retention Radar', hint: 'Students who stopped coming', hash: '#radar' },
       { kind: 'page', tab: 'people', title: 'Members', hint: 'Students and families', hash: '#members' },
       { kind: 'page', tab: 'people', title: 'Legacy roster', hint: 'Levels and collars', hash: '#legacy' },
       { kind: 'page', tab: 'people', title: 'Leads', hint: 'New leads in the pipeline', hash: '#leads' },
@@ -1133,12 +1288,18 @@
       { kind: 'page', tab: 'pos', title: 'Pro Shop orders', hint: 'Mark a pickup or something to order', hash: '#fulfillment', pos: 'fulfillment' },
       { kind: 'page', tab: 'floor', title: 'Door desk', hint: 'Who is at the door', hash: '#floor' },
       { kind: 'page', tab: 'floor', title: 'Failed payments', hint: 'Cards that did not go through', hash: '#failed-payments', floor: '#failed-payments' },
-      { kind: 'page', tab: 'floor', title: 'Card rescue', hint: 'Declined drafts and update links', hash: '#card-rescue', floor: '#card-rescue' },
+      { kind: 'page', tab: 'floor', title: 'Card rescue', hint: 'Families whose card was declined', hash: '#card-rescue', floor: '#card-rescue' },
       { kind: 'page', tab: 'inbox', title: 'Messages', hint: 'Every text and email, in and out', hash: '#messages' },
       { kind: 'page', tab: 'money', title: 'Billing', hint: 'Payments and balances', hash: '#billing' },
       { kind: 'page', tab: 'pulse', title: 'Class feedback', hint: 'How class went', hash: '#pulse' },
     ];
-    if (isAdminStaff()) {
+    if (liveDesk()) {
+      rows = rows.filter(function (row) { return pageReady('tab', row.tab) && row.hash !== '#legacy' && tabAllowed(row.tab) && (!row.floor || can('billing')); });
+      rows.push({ kind: 'clock', title: 'Clock in or out', hint: 'Opens the staff time clock' });
+    }
+    if (myTabs().some(function (tab) { return tab[0] === 'memberships'; })) rows.push({ kind: 'page', tab: 'memberships', title: 'Memberships', hint: 'Prices for sale, and who is on each', hash: '#memberships' });
+    if (seesMoney()) rows.push({ kind: 'page', tab: 'money', title: 'Billing run', hint: 'Who gets charged next, and what needs a decision', hash: '#billing-run', money: 'run' });
+    if (canOpenSettings()) {
       rows.push({ kind: 'page', tab: 'people', title: 'Settings', hint: 'Staff access, schools, and each school’s settings', hash: '#settings', settings: true });
     }
     return rows;
@@ -1147,7 +1308,7 @@
   function cmdResults() {
     var q = (ui.cmdQuery || '').trim().toLowerCase();
     var pages = cmdPages().filter(function (row) {
-      if (!q) return row.hash === '#today' || row.hash === '#members' || row.hash === '#pos' || row.hash === '#shift' || row.hash === '#failed-payments' || row.hash === '#card-rescue' || row.hash === '#settings';
+      if (!q) return row.kind === 'clock' || row.hash === '#today' || row.hash === '#members' || row.hash === '#pos' || row.hash === '#shift' || row.hash === '#failed-payments' || row.hash === '#card-rescue' || row.hash === '#settings';
       return (row.title + ' ' + row.hint).toLowerCase().indexOf(q) >= 0;
     });
     var people = [];
@@ -1164,7 +1325,7 @@
           kind: 'member',
           id: row.id,
           title: names.name || 'Student',
-          hint: (row.belt || 'Student') + (place && place.name ? ' · ' + place.name : ''),
+          hint: (row.belt || 'Student') + (place && place.name ? ' · ' + place.name : '') + (liveDesk() ? statusBit(row.status) : ''),
         };
       });
       mergeMemberSearchHits(q).forEach(function (hit) {
@@ -1183,15 +1344,36 @@
     return all;
   }
 
+  /** Nothing for an active student, so the list stays short. */
+  function statusBit(status) {
+    if (!status || status === 'active' || status === 'Active') return '';
+    return ' · ' + ({ hold: 'on hold', cancelled: 'canceled', past_due: 'past due' }[status] || String(status).replace('_', ' '));
+  }
+
   function cmdPalette() {
     if (!ui.cmdOpen) return '';
     var rows = cmdResults();
     var list = rows.length ? rows.map(function (row, index) {
       return '<button type="button" class="cmd-hit' + (index === ui.cmdActive ? ' on' : '') + '" data-act="cmd-go" data-kind="' + esc(row.kind) + '" data-id="' + esc(row.id || '') + '" data-tab="' + esc(row.tab || '') + '" data-hash="' + esc(row.hash || '') + '" data-pos="' + esc(row.pos || '') + '" data-floor="' + esc(row.floor || '') + '" data-settings="' + (row.settings ? '1' : '') + '" role="option" aria-selected="' + (index === ui.cmdActive ? 'true' : 'false') + '"><strong>' + esc(row.title) + '</strong><span class="meta">' + esc(row.hint) + '</span></button>';
-    }).join('') : '<p class="empty-state"><strong>Nothing matches.</strong> Try a first name, or a page like Schedule or Pro Shop.</p>';
+    }).join('') : '<p class="empty-state"><strong>Nothing matches.</strong> ' + (liveDesk() ? 'Try the last name, a parent’s name, or a phone number.' : 'Try a first name, or a page like Schedule or Pro Shop.') + '</p>';
     // A failed roster is not "nothing matches". Say so, and offer the retry.
     var rosterFailed = (ui.cmdQuery || '').trim() && liveDesk() && ui.liveMembersState === 'error' ? liveRosterStatusHtml() : '';
-    return '<div class="cmd-layer"><button type="button" class="cmd-back" data-act="cmd-close" aria-label="Close search"></button><div class="cmd-panel" role="dialog" aria-modal="true" aria-label="Search"><label for="cmd-q">Find a student or a page</label><input id="cmd-q" value="' + esc(ui.cmdQuery || '') + '" placeholder="Riley, Schedule, Pro Shop" autocomplete="off" role="combobox" aria-expanded="true" aria-autocomplete="list">' + rosterFailed + '<div class="cmd-list" role="listbox">' + list + '</div><p class="meta">Enter opens the highlighted row. Esc closes.</p></div></div>';
+    return '<div class="cmd-layer"><button type="button" class="cmd-back" data-act="cmd-close" aria-label="Close search"></button><div class="cmd-panel" role="dialog" aria-modal="true" aria-label="Search"><label for="cmd-q">Find a student or a page</label><input id="cmd-q" value="' + esc(ui.cmdQuery || '') + '" placeholder="' + (liveDesk() ? 'Name, phone, or page' : 'Riley, Schedule, Pro Shop') + '" autocomplete="off" role="combobox" aria-expanded="true" aria-autocomplete="list">' + rosterFailed + '<div class="cmd-list" role="listbox">' + list + '</div><p class="meta">Enter opens the highlighted row. Esc closes.</p></div></div>';
+  }
+
+  function goMember(id) {
+    ui.cmdOpen = false;
+    ui.tab = 'people';
+    ui.peopleView = 'members';
+    ui.profileScreen = '';
+    try { history.replaceState(null, '', '#members'); } catch (err) { /* file preview */ }
+    openMember(id);
+  }
+
+  function goClock() {
+    ui.cmdOpen = false;
+    render();
+    window.open(window.CrmLivePages.clockUrl, '_blank', 'noopener');
   }
 
   function goPage(item) {
@@ -1202,13 +1384,13 @@
     ui.profileScreen = '';
     ui.waiverScreen = '';
     if (item.settings) {
-      if (!isAdminStaff()) {
+      if (!canOpenSettings()) {
         toast('ok', 'Settings are for administrators.');
         return;
       }
       ui.tab = 'people';
       ui.peopleView = 'settings';
-      pullAdmin();
+      if (settingsDesk()) settingsDesk().open(ui); else pullAdmin();
       try { history.replaceState(null, '', '#settings'); } catch (err) { /* file preview */ }
       render();
       return;
@@ -1218,9 +1400,15 @@
       return;
     }
     ui.tab = item.tab || 'today';
+    if (ui.tab === 'memberships' && membershipsDesk()) membershipsDesk().open(ui);
     if (ui.tab === 'people') ui.peopleView = item.hash === '#legacy' ? 'legacy' : 'members';
     if (item.pos && window.CrmPosDesk) window.CrmPosDesk.openTab(item.pos);
     if (item.floor && window.CrmFloorDesk) window.CrmFloorDesk.openHash(item.floor);
+    if (item.floor && window.CrmFailedDesk) window.CrmFailedDesk.reload();
+    if (item.tab === 'money') {
+      ui.moneyView = item.money || 'billing';
+      if (window.CrmBillingRun) window.CrmBillingRun.reload();
+    }
     if (ui.tab === 'pulse' && window.CrmPulse) window.CrmPulse.openHash('#pulse');
     try { if (item.hash) history.replaceState(null, '', item.hash); } catch (err) { /* file preview */ }
     render();
@@ -1605,7 +1793,7 @@
     }
     var attention = view === 'desk' && window.CrmGrowth ? window.CrmGrowth.feedHtml(studioCtx()) : '';
     var ask = view === 'desk' && window.CrmGrowth ? window.CrmGrowth.askHtml(studioCtx()) : '';
-    var body = frontDesk();
+    var body = liveDesk() ? '' : frontDesk();
     var enrollCta = '<div class="quick-wrap"><button type="button" class="enroll-cta" data-act="new-menu" aria-expanded="' + (ui.newMenuOpen ? 'true' : 'false') + '">＋ New</button>' +
       (ui.newMenuOpen ? '<div class="quick-menu">' +
         '<button type="button" data-act="open-enroll">🥋 Enroll or upgrade someone</button>' +
@@ -1621,6 +1809,8 @@
       : opsInner;
     var signTop = '';
     if (ui.signOpen && window.CrmGoogleSignIn) signTop = window.CrmGoogleSignIn.cardHtml(esc);
+    // The live desk has its own Enroll button. Gift cards finish on practice pages, so they are not offered.
+    if (liveDesk()) return signTop + homeGreeting() + liveToday(pulse);
     return signTop + homeGreeting() + enrollCta + pulse + (view === 'desk' ? checkinWaiverHold() : '') + todaySwitch(view) + ops;
   }
 
@@ -1639,10 +1829,11 @@
 
   function partyTeaser() {
     if (liveDesk()) {
+      if (ui.livePartiesError) return tryAgainHtml(ui.livePartiesError, 'retry-parties');
       var live = (ui.liveParties || []).filter(function (row) { return inView(row.locationId); });
       if (!live.length) return '';
       var firstLive = live[0];
-      return '<button type="button" class="card party-card" data-act="party-list"><strong>Parties</strong><span>' + live.length + ' booked</span><span class="meta">' + esc(firstLive.childName || 'Birthday') + ' · ' + esc(firstLive.when || '') + '</span></button>';
+      return '<button type="button" class="card party-card" data-act="party-list"><strong>Parties</strong><span>' + live.length + ' booked</span><span class="meta">' + esc([firstLive.childName || 'Birthday', firstLive.when].filter(Boolean).join(' · ')) + '</span></button>';
     }
     var lib = window.CrmParties;
     if (!lib) return '';
@@ -1665,13 +1856,22 @@
     if (uiLib.dataMode() === 'live') {
       if (!ui.partyLiveLoaded) {
         ui.partyLiveLoaded = true;
-        uiLib.api('/v1/parties/bookings').then(function (res) {
-          if (res && res.ok && res.body) { ui.liveParties = res.body.bookings || []; render(); }
-        });
+        pullParties();
       }
+      if (ui.livePartiesError) return '<section class="card"><h2>Parties</h2>' + tryAgainHtml(ui.livePartiesError, 'retry-parties') + '</section>';
       return livePartyListHtml(ui.liveParties);
     }
     return lib.staffListHtml(lib.staffGroups(new Date(), inView));
+  }
+
+  function pullParties() {
+    ui.partyLiveLoaded = true;
+    uiLib.api('/v1/parties/bookings').then(function (res) {
+      var ok = !!(res && res.ok && res.body && Array.isArray(res.body.bookings));
+      ui.livePartiesError = ok ? '' : 'The party list did not load.';
+      if (ok) ui.liveParties = res.body.bookings;
+      render();
+    });
   }
 
   function livePartyListHtml(rows) {
@@ -1680,11 +1880,33 @@
     var items = rows.map(function (r) {
       var pay = r.charged ? 'Paid' : (r.paymentStatus === 'full_intent' ? 'Deposit intent' : 'Unpaid');
       return '<div class="card party-card"><strong>' + esc(r.childName || 'Birthday') + '</strong>' +
-        '<span class="meta">' + esc(r.school) + ' · ' + esc(r.packageName) + '</span>' +
-        '<span class="meta">' + esc(r.when) + ' · ' + esc(String(r.guestCount)) + ' guests</span>' +
+        '<span class="meta">' + esc([r.school, r.packageName].filter(Boolean).join(' · ')) + '</span>' +
+        '<span class="meta">' + esc([r.when, r.guestCount + ' guests'].filter(Boolean).join(' · ')) + '</span>' +
         '<span class="meta">' + esc(r.status) + ' · ' + esc(pay) + '</span></div>';
     }).join('');
     return '<section class="sched-manager"><h2>Parties</h2><p class="meta">Live bookings. Nothing here charges a card.</p>' + items + '</section>';
+  }
+
+  /** Live Today. A login without billing access gets the desk first; everyone else gets Vital Stats first. */
+  function liveToday(pulse) {
+    if (!liveSignedIn()) return '<div class="card sign-card"><h3>Sign in to start</h3><p>Use the same Google account as the staff dashboard.</p><button type="button" class="big primary" data-act="sign-open">Sign in</button></div>';
+    var desk = window.CrmLiveHome.deskHtml({
+      esc: esc, today: ui.crmToday, todayError: ui.crmTodayError,
+      radar: window.CrmRetentionRadar ? window.CrmRetentionRadar.state.live : null,
+      radarError: window.CrmRetentionRadar ? window.CrmRetentionRadar.state.error : '',
+      leads: pipelineCounts().leads,
+      scope: store.schoolScope || 'all', school: uiLib.school, time: rules.prettyTime,
+      sessions: ui.liveSessions, sessionsError: ui.liveSessionsError, classes: liveClassesToday(),
+      clockUrl: window.CrmLivePages.clockUrl, canSell: can('pos'), canEnroll: !ui.actorCoach,
+    }) + birthdaysInClassHtml(hqData()) + partyTeaser();
+    var note = ui.liveNote ? uiLib.liveNote(ui.liveNote) : '';
+    return note + (ui.canFinance ? pulse + desk : desk + pulse) + uiLib.signCard('staff');
+  }
+
+  function liveClassesToday() {
+    return classesHere(store.today).slice().sort(function (a, b) {
+      return ((store.schoolScope || 'all') === 'all' ? String(a.locationId).localeCompare(String(b.locationId)) : 0) || (a.time + a.title).localeCompare(b.time + b.title);
+    });
   }
 
   function frontDesk() {
@@ -1836,6 +2058,13 @@
     return next;
   }
 
+  /** Someone Find returned who is not in the loaded roster, such as a canceled student. */
+  function searchPerson(id) {
+    var hit = (ui.memberSearchHits || []).filter(function (row) { return row.id === id; })[0];
+    if (hit) return mapMember({ id: hit.id, name: hit.name, locationId: hit.locationId, status: hit.status, planName: hit.membership || '', rankName: hit.rank || '', familyId: hit.familyId, familyName: hit.familyName });
+    return (ui.knownPeople && ui.knownPeople[id]) || null;
+  }
+
   function findPerson(id) {
     var sample = liveDesk() ? null : (window.CrmSampleRoster && window.CrmSampleRoster.member(id));
     var live = (ui.liveMembers || []).filter(function (row) { return row.id === id; })[0];
@@ -1851,7 +2080,7 @@
         planCents: preview.planCents,
       });
     }
-    if (liveDesk()) return applyRankView(base || live || extra || null);
+    if (liveDesk()) return applyRankView(base || live || searchPerson(id));
     return applyRankView(base || preview || extra || uiLib.person(id));
   }
 
@@ -1992,13 +2221,14 @@
     ui.drawer = '';
     ui.hqDetail = '';
     ui.partyScreen = '';
-    if (stage === 'leads' || stage === 'trials') {
+    ui.waiverScreen = '';
+    if (stage !== 'members') {
       ui.peopleView = 'pipeline';
-      ui.pipelineBucket = stage;
+      ui.pipelineBucket = PIPE_BUCKETS.some(function (b) { return b[0] === stage; }) ? stage : 'leads';
       ui.pipelineLive = null;
       ui.pipelineCountAsked = true;
       pullPipeline();
-      try { history.replaceState(null, '', stage === 'trials' ? '#trials' : '#leads'); } catch (err) { /* file preview */ }
+      try { history.replaceState(null, '', stage === 'trials' ? '#trials' : stage === 'leads' ? '#leads' : '#pipeline'); } catch (err) { /* file preview */ }
     } else {
       ui.peopleView = 'members';
       try { history.replaceState(null, '', '#members'); } catch (err) { /* file preview */ }
@@ -2031,6 +2261,7 @@
 
   function peopleBody() {
     var view = ui.peopleView || 'members';
+    if (liveDesk() && !liveSignedIn()) return '<h1>Members</h1>' + liveRosterStatusHtml() + '<button type="button" class="big primary" data-act="sign-open">Sign in</button>';
     var studio = window.CrmStudio;
     if (view === 'pipeline') return memberStageSwitch() + pipelineView();
     if (view === 'ads') return adsReportView();
@@ -2078,9 +2309,9 @@
       var leadPager = '<div class="chips"><button type="button" class="chip" data-act="lead-page" data-dir="-1"' + ((ui.leadOffset || 0) <= 0 ? ' disabled' : '') + '>Previous</button>' +
         '<span class="meta">' + leadTotal + ' lead' + (leadTotal === 1 ? '' : 's') + '</span>' +
         '<button type="button" class="chip" data-act="lead-page" data-dir="1"' + (((ui.leadOffset || 0) + 50) >= leadTotal ? ' disabled' : '') + '>Next</button></div>';
-      return head + memberStageSwitch() + '<h1>Leads</h1><p class="lede">Live leads and imported GymDesk leads for this school. ' + leadTotal + ' total.</p>' +
+      return head + memberStageSwitch() + '<h1>Leads</h1><p class="lede">New families and the leads that came over from GymDesk.</p>' +
         '<label>Search<input id="people-q" placeholder="Search leads" value="' + esc(ui.query) + '"></label>' + leadPager +
-        '<div class="stack">' + (leadRows.length ? leadRows.map(function (row) {
+        '<div class="stack">' + (ui.liveLeadsError ? tryAgainHtml(ui.liveLeadsError, 'retry-leads') : ui.liveLeads == null ? '<p class="quiet">Loading…</p>' : leadRows.length ? leadRows.map(function (row) {
           return '<div class="card"><strong>' + esc((row.first || '') + ' ' + (row.last || '')) + '</strong><span class="meta">' + esc((row.status || '') + ' · ' + uiLib.school(row.locationId).name + (row.source ? ' · ' + row.source : '')) + '</span></div>';
         }).join('') : '<p class="empty-state"><strong>No leads in this view.</strong></p>') + '</div>' + leadPager;
     }
@@ -2090,21 +2321,25 @@
     var title = view === 'leads' ? 'Leads' : 'Members';
     var lede = view === 'leads'
       ? 'Trials and new families. Tap the bubble for a draft. Nothing is sent.'
-      : 'Search, then tap a name. The bubble drafts a note without leaving the list.';
+      : liveDesk() ? 'Search, then tap a name. The bubble writes them a text.' : 'Search, then tap a name. The bubble drafts a note without leaving the list.';
     return head + memberStageSwitch() + '<h1>' + title + '</h1><p class="lede">' + lede + '</p>' +
       '<label>Search<input id="people-q" placeholder="' + (liveDesk() ? 'Search members' : 'Search the sample studio') + '" value="' + esc(ui.query) + '"></label>' +
       '<div class="chips">' +
       chip('all', 'All') + chip('active', 'Active') + chip('hold', 'Hold') + chip('cancelled', 'Canceled') + chip('expired', 'Expired Card') + chip('trial', 'Tag · Trial') + (liveDesk() ? '' : chip('alex', 'Sold by Alex')) +
       '</div><div class="stack">' + (rosterStatus || (rows.length ? rows.map(function (row) {
         var statusBit = (row.status === 'hold' || row.status === 'cancelled' || row.status === 'canceled') ? (' · ' + row.status) : '';
-        var meta = esc(row.belt + ' · ' + row.tag + statusBit + ' · ' + uiLib.school(row.school).name);
-        if (studio) return studio.line(studioCtx(), row, 'open', meta);
+        var meta = esc([row.belt, row.tag].filter(Boolean).join(' · ') + (liveDesk() ? '' : statusBit) + ' · ' + uiLib.school(row.school).name);
+        if (studio) return studio.line(studioCtx(), row, 'open', meta, view === 'members' ? viewAsButton(row) : '');
         return '<button type="button" class="rowbtn roster-row" data-act="open" data-id="' + esc(row.id) + '"><span class="avatar belt-gold">' + faceHtml(row) + '</span><span><strong>' + esc(row.first + ' ' + row.last) + '</strong><span class="meta">' + meta + '</span></span></button>';
       }).join('') : '<p class="empty-state"><strong>No one in this view.</strong> Clear the search or switch the filter.</p>')) + '</div>';
   }
 
   function chip(id, label) {
     return '<button type="button" class="chip' + (ui.filter === id ? ' on' : '') + '" data-act="filter" data-id="' + id + '">' + esc(label) + '</button>';
+  }
+
+  function viewAsButton(who, wide) {
+    return liveDesk() && window.CrmViewAs ? window.CrmViewAs.buttonHtml(esc, who, wide) : '';
   }
 
   function filtered() {
@@ -2332,15 +2567,30 @@
   var LIFE_DONE = {
     freeze: 'Membership frozen — billing suspended and set to auto-resume.',
     resume: 'Freeze ended — billing resumes.',
-    transfer: 'Membership transferred — the next draft bills the new plan.',
   };
+
+  function planChangeCtx() {
+    return Object.assign(moneyCtx(), {
+      today: store.today, schoolName: function (id) { return uiLib.school(id).name; },
+      schools: schoolOptions().filter(function (row) { return row.id !== 'all'; }),
+      memberChanged: function (id) { if (ui.drawer === id) loadMemberDesk(findPerson(id)); pullLiveMembers(); },
+    });
+  }
+
+  function transferDone(body) {
+    if (body.idempotent) return 'They are already on that plan. Nothing was changed.';
+    if (body.waiting) return 'Saved. The change happens on ' + mpDate(body.effectiveOn) + '. Until then they are billed as they are now.';
+    if (!body.billingFollowThrough) return 'Membership moved. No billing schedule was updated, so check how this member is billed.';
+    if (!body.nextBillOn) return 'Membership moved. No more bills are scheduled.';
+    return 'Membership moved. The next bill is ' + uiLib.money(body.amountCents) + ' on ' + mpDate(body.nextBillOn) + '.';
+  }
 
   // Freeze / resume / transfer on a member's record. Wired to the
   // membership-lifecycle routes; gated OFF (MEMBERSHIP_LIFECYCLE_ENABLED=0) ⇒ preview.
   // A freeze SUSPENDS billing (auto-resume); a transfer repoints the plan. Never charges.
   function lifecycleAction(kind, who, body) {
     var membershipId = who && who.membershipId;
-    if (uiLib.dataMode() !== 'live' || !uiLib.token() || !membershipId) {
+    if (uiLib.dataMode() !== 'live' || !liveSignedIn() || !membershipId) {
       toast('ok', (LIFE_PREVIEW[kind] || 'Updated.') + ' This practice screen did not change the membership, and nothing was charged.');
       ui.lifeForm = '';
       ui.holdScroll = true;
@@ -2349,10 +2599,10 @@
     }
     uiLib.api('/v1/memberships/' + encodeURIComponent(membershipId) + '/' + kind, { method: 'POST', body: body || {} }).then(function (res) {
       if (res.status === 503) toast('ok', 'Membership freeze and transfer are turned off. Nothing was changed, and nothing was charged.');
-      else if (res.ok) toast('ok', (LIFE_DONE[kind] || 'Updated.') + ' Nothing was charged.');
+      else if (res.ok) toast('ok', (kind === 'transfer' ? transferDone(res.body || {}) : LIFE_DONE[kind] || 'Updated.') + ' Nothing was charged.');
       else if (res.status === 400 || res.status === 409) toast('bad', (res.body && res.body.error && res.body.error.message) || 'That change was not accepted. Nothing was charged.');
-      else toast('bad', 'The sandbox did not accept that change. Nothing was charged.');
-      ui.lifeForm = '';
+      else toast('bad', 'That change was not saved. Nothing was charged.');
+      if (kind !== 'transfer' || res.ok || res.status === 503) ui.lifeForm = '';
       ui.holdScroll = true;
       render();
     });
@@ -2378,12 +2628,15 @@
       return;
     }
     if (kind === 'transfer') {
-      var toProgram = (document.getElementById('life-prog') || {}).value || '';
-      var toLocationId = (document.getElementById('life-loc') || {}).value || '';
-      var toPlanId = (document.getElementById('life-plan') || {}).value || '';
-      var effectiveOn = (document.getElementById('life-eff') || {}).value || '';
-      var reason2 = (document.getElementById('life-reason2') || {}).value || '';
-      lifecycleAction('transfer', who, { toProgram: toProgram, toLocationId: toLocationId, toPlanId: toPlanId, effectiveOn: effectiveOn, reason: reason2 });
+      // Every message redraws the page, so keep what was typed.
+      var move = ui.transferDraft = readTransfer();
+      var price = move.price;
+      if (!move.planId) { ui.holdScroll = true; toast('bad', 'Pick the new membership.'); return; }
+      if (price.trim() && !/^\$?\d[\d,]*(\.\d{1,2})?$/.test(price.trim())) { ui.holdScroll = true; toast('bad', 'Enter the agreed price as dollars and cents, like 120.00.'); return; }
+      lifecycleAction('transfer', who, {
+        toLocationId: move.locationId, toPlanId: move.planId, effectiveOn: move.effectiveOn, reason: move.reason,
+        amountCents: price.trim() ? dollarsToCents(price) : null,
+      });
       return;
     }
   }
@@ -2395,19 +2648,27 @@
     if (uuid && uiLib.dataMode() === 'live' && uiLib.token()) {
       ui.cancelProfileLoaded = ui.cancelProfileLoaded || {};
       if (!ui.cancelProfileLoaded[id]) {
-        ui.cancelProfileLoaded[id] = true;
+        ui.cancelProfileLoaded[id] = 'loading';
         uiLib.api('/v1/members/' + encodeURIComponent(id) + '/scheduled-cancel').then(function (res) {
-          if (!res.ok || !res.body || !res.body.cancels) return;
-          var hit = res.body.cancels.filter(function (item) { return item.scheduled && item.cancel; })[0];
-          if (!hit) return;
-          ui.cancelByMembership = ui.cancelByMembership || {};
-          ui.cancelByMembership[id] = hit.cancel;
-          if (ui.drawer === id) render();
+          var got = res.ok && res.body && Array.isArray(res.body.cancels);
+          ui.cancelProfileLoaded[id] = got ? 'ready' : 'error';
+          var hit = got && res.body.cancels.filter(function (item) { return item.scheduled && item.cancel; })[0];
+          if (hit) {
+            ui.cancelByMembership = ui.cancelByMembership || {};
+            ui.cancelByMembership[id] = hit.cancel;
+          }
+          if (ui.drawer === id) { ui.holdScroll = true; render(); }
         });
       }
+      if (ui.cancelProfileLoaded[id] === 'loading') return '<h2>Cancellation</h2><p class="quiet">Loading…</p>';
+      if (ui.cancelProfileLoaded[id] === 'error') return '<h2>Cancellation</h2>' + tryAgainHtml('This did not load, so a cancellation may be scheduled.', 'retry-cancel');
     }
     var row = ui.cancelByMembership && (ui.cancelByMembership[id] || (who.membershipId && ui.cancelByMembership[who.membershipId])) || null;
-    return window.CrmScheduledCancel.profileHtml(row, esc);
+    // Keeping it asks first, on this card. The server takes the last day off while it is still ahead.
+    var step = !uuid || !liveDesk() || !row || !(row.effectiveOn > store.today) ? ''
+      : ui.pipeStep && ui.pipeStep.id === id && ui.pipeStep.tx === 'keep' ? window.CrmPipeStep.html(esc, ui, id, store.today)
+      : '<button type="button" class="big" data-act="pipe-transition" data-tx="keep" data-id="' + esc(id) + '">Keep the membership</button>';
+    return window.CrmScheduledCancel.profileHtml(row, esc, step);
   }
 
   function cancelsPage() {
@@ -2454,14 +2715,46 @@
     render();
   }
 
+  var SAMPLE_PLANS = [
+    { planId: 'sample-4wk', group: 'Standard', name: 'Standard', offered: true, amountCents: 20000, pays: 'every 4 weeks' },
+    { planId: 'sample-6mo', group: 'Standard', name: 'Standard', offered: true, amountCents: 110000, pays: 'every 6 months, paid up front' },
+  ];
+  /** The memberships someone can move to: what that school sells, and old prices only when asked for. */
+  function transferPlanSelect(locationId, picked) {
+    var list = ui.transferPlans && ui.transferPlans.school === locationId ? ui.transferPlans : null;
+    if (uiLib.dataMode() !== 'live') list = { plans: SAMPLE_PLANS };
+    else if (!list) list = pullTransferPlans(locationId, false);
+    var options = window.CrmEnrollLive.optionsHtml;
+    return '<label>New membership<select id="life-plan"><option value="">' + (list.plans ? 'Pick one' : list.failed ? 'Could not load memberships' : 'Loading…') + '</option>' +
+      options(list.plans || [], picked) + options(list.old || [], picked, 'Old prices') + '</select></label>' +
+      (list.failed ? '<button type="button" class="ghost" data-act="life-plans">Try again</button>' : list.canSeeOld && !list.old ? '<button type="button" class="ghost" data-act="life-plans" data-old="1">Show old prices</button>' : '');
+  }
+  function pullTransferPlans(locationId, old) {
+    var mine = ui.transferPlans = { school: locationId, plans: null, old: null, canSeeOld: false, failed: false };
+    uiLib.api('/v1/enroll/plans?locationId=' + encodeURIComponent(locationId) + (old ? '&old=1' : '')).then(function (res) {
+      if (ui.transferPlans !== mine) return;
+      if (res.ok && res.body && res.body.plans) { mine.plans = res.body.plans; mine.old = res.body.oldPlans || null; mine.canSeeOld = res.body.canSeeOld === true; }
+      else mine.failed = true;
+      ui.holdScroll = true;
+      render();
+    });
+    return mine;
+  }
+  function readTransfer() {
+    var value = function (id) { return (document.getElementById(id) || {}).value || ''; };
+    return { locationId: value('life-loc'), planId: value('life-plan'), effectiveOn: value('life-eff'), reason: value('life-reason2'), price: value('life-price') };
+  }
+
   function memberLifecyclePanel(who) {
     if (!who || who.role === 'parent') return '';
+    // Without the membership this can only pretend. Hold and Resume on the Members list work.
+    if (uiLib.dataMode() === 'live' && !who.membershipId) return '';
     var form = ui.lifeForm || '';
     var today = store.today;
     var resumeDefault = rules.addDays(today, 30);
-    var progOptions = [['taekwondo', 'Taekwondo'], ['mini_tigers', 'Mini Tigers'], ['tigers', 'Tigers'], ['leadership', 'ADP'], ['goninja', 'Go Ninja']]
-      .map(function (p) { return '<option value="' + p[0] + '">' + esc(p[1]) + '</option>'; }).join('');
-    var locOptions = (data.schools || []).map(function (s) { return '<option value="' + esc(s.id) + '">' + esc(s.name) + '</option>'; }).join('');
+    var draft = ui.transferDraft || { locationId: who.school };
+    var picked = function (value, now) { return '<option value="' + esc(value) + '"' + (value === now ? ' selected' : '') + '>'; };
+    var locOptions = (data.schools || []).map(function (s) { return picked(s.id, draft.locationId) + esc(s.name) + '</option>'; }).join('');
     var holdState = ui.holdDraft || {};
     var activeHold = (who && who.membershipHold) || (ui.lifeHold && ui.lifeHold[who && who.id]) || null;
     var freezeForm = form === 'freeze' && window.CrmHoldSheet
@@ -2501,12 +2794,13 @@
       : '';
     var transferForm = form === 'transfer'
       ? '<div class="card life-form">' +
-        '<div class="life-row"><label>To program<select id="life-prog">' + progOptions + '</select></label>' +
-        '<label>To school<select id="life-loc">' + locOptions + '</select></label></div>' +
-        '<div class="life-row"><label>Target plan id<input id="life-plan" type="text" placeholder="plan id at the new school"></label>' +
-        '<label>Effective<input id="life-eff" type="date" value="' + esc(today) + '"></label></div>' +
-        '<label>Reason<input id="life-reason2" type="text" placeholder="optional"></label>' +
-        '<p class="meta">Repoints the plan so the next draft bills the new rate. No proration is charged here.</p>' +
+        '<div class="life-row"><label>To school<select id="life-loc">' + locOptions + '</select></label>' +
+        transferPlanSelect(draft.locationId, draft.planId) + '</div>' +
+        '<div class="life-row">' +
+        '<label>Effective<input id="life-eff" type="date" value="' + esc(draft.effectiveOn || today) + '"></label></div>' +
+        '<div class="life-row"><label>Agreed price<input id="life-price" type="text" inputmode="decimal" placeholder="plan price" value="' + esc(draft.price || '') + '"></label>' +
+        '<label>Reason<input id="life-reason2" type="text" placeholder="optional" value="' + esc(draft.reason || '') + '"></label></div>' +
+        '<p class="meta">Bills from the change date on use the new plan and price. The bill date stays the same, and nothing is charged now.</p>' +
         '<div class="pipe-actions"><button type="button" class="big primary" data-act="life-submit" data-kind="transfer">Transfer membership</button>' +
         '<button type="button" class="ghost" data-act="life-cancel">Cancel</button></div></div>'
       : '';
@@ -2521,7 +2815,7 @@
       '<button type="button" class="big" data-act="life-submit" data-kind="resume">Resume / cancel freeze</button>' +
       '</div>' +
       freezeForm + transferForm +
-      '<p class="meta">Freeze and transfer stay on this practice screen. The membership is not changed, and nothing is charged.</p>' +
+      (uiLib.dataMode() === 'live' ? '' : '<p class="meta">Freeze and transfer stay on this practice screen. The membership is not changed, and nothing is charged.</p>') +
       '</div>';
   }
 
@@ -2569,6 +2863,9 @@
     if (!incidentLive(id) || ui.incidentsLoaded[id]) return;
     ui.incidentsLoaded[id] = true;
     uiLib.api('/v1/incidents?member=' + encodeURIComponent(id)).then(function (res) {
+      ui.incidentsError = ui.incidentsError || {};
+      ui.incidentsError[id] = !(res.ok && res.body && res.body.incidents);
+      if (ui.incidentsError[id]) { ui.holdScroll = true; render(); return; }
       if (res.ok && res.body && res.body.incidents) {
         ui.incidentsLive[id] = res.body.incidents.map(function (row) {
           return {
@@ -2667,8 +2964,8 @@
       '<label class="inc-check"><input type="checkbox" id="inc-guardian"' + (ui.incidentGuardian ? ' checked' : '') + '> Guardian notified</label>' +
       '<div class="pipe-actions"><button type="button" class="big primary" data-act="inc-save">Save incident</button>' +
       '<button type="button" class="ghost" data-act="inc-cancel">Cancel</button></div>' +
-      '<p class="meta">' + (incidentLive(who.id)
-        ? 'Incident reports are gated off (<code>INCIDENTS_ENABLED=0</code>). This records nothing server-side and notifies no one until an admin turns it on.'
+      '<p class="meta">' + (incidentLive(who.id) || liveDesk()
+        ? 'Saving a report does not message the parent. Call them if they need to know.'
         : 'Incident reports are gated off (<code>INCIDENTS_ENABLED=0</code>). This preview stores the record on this device and notifies no one.') + '</p>' +
       '</div>';
   }
@@ -2686,20 +2983,20 @@
   function cardLinkLive(id) {
     return uiLib.dataMode() === 'live' && uiLib.token() && cardLinkUuid(id);
   }
-  // The member-facing URL for a link. Under /preview/ it points at the sample page so
-  // the flow is openable here; in production it uses the backend's canonical path.
+  // The member-facing URL for a link: the card page next to this one.
   function cardLinkHref(l) {
     var token = l && l.token ? l.token : '';
     try {
-      if (location.pathname.indexOf('/preview/') !== -1) return location.origin + '/preview/card-update.html?t=' + encodeURIComponent(token);
-      return location.origin + (l && l.path ? l.path : '/pay/card?t=' + token);
+      return new URL((location.pathname.indexOf('/preview/') !== -1 ? '' : 'preview/') + 'card-update.html?t=' + encodeURIComponent(token), location.href).href;
     } catch (err) { return (l && l.path) || ''; }
   }
   function loadCardLinksLive(id) {
     if (!cardLinkLive(id) || ui.cardLinksLoaded[id]) return;
     ui.cardLinksLoaded[id] = true;
     uiLib.api('/v1/card-update-links?memberId=' + encodeURIComponent(id)).then(function (res) {
-      if (res.ok && res.body && res.body.links) { ui.cardLinks[id] = res.body.links; render(); }
+      ui.cardLinksError[id] = !(res.ok && res.body && Array.isArray(res.body.links));
+      if (!ui.cardLinksError[id]) ui.cardLinks[id] = res.body.links;
+      if (ui.drawer === id) { ui.holdScroll = true; render(); }
     });
   }
   function cardLinkDate(iso) {
@@ -2712,7 +3009,7 @@
     return status === 'used' ? 'ok' : status === 'expired' || status === 'void' ? 'warn' : '';
   }
   function cardUpdateLinkPanel(who) {
-    if (!who || who.role === 'parent') return '';
+    if (!who || who.role === 'parent' || (liveDesk() && !ui.cardUpdateLinksOn) || !can('billing')) return '';
     if (cardLinkLive(who.id)) loadCardLinksLive(who.id);
     var links = (cardLinkLive(who.id) ? (ui.cardLinks[who.id] || []) : []).slice();
     var fresh = ui.cardLinkNew[who.id];
@@ -2728,12 +3025,14 @@
           (l.status === 'pending' ? '<button type="button" class="textbtn" data-act="cardlink-copy" data-url="' + esc(cardLinkHref(l)) + '">Copy</button>' : '<span></span>') +
           '</div>';
       }).join('') + '</div>'
+      : cardLinkLive(who.id) && ui.cardLinksError[who.id] ? tryAgainHtml('Earlier links did not load.', 'retry-cardlinks')
+      : cardLinkLive(who.id) && !ui.cardLinks[who.id] ? '<p class="quiet">Loading links…</p>'
       : '<p class="quiet">No card-update links yet.</p>';
     var sendBusy = ui.cardLinkSendBusy || ui.cardLinkBusy;
     var gateNote = ui.cardUpdateLinksOn
-      ? 'Card-update links are on. A send uses the school email and text settings, quiet hours, and opt-outs.'
-      : (cardLinkLive(who.id)
-        ? 'Card-update links are off on the live API. Nothing is issued or sent until that flag is on.'
+      ? (liveDesk() ? 'Late texts wait until morning. A family that opted out is skipped.' : 'Card-update links are on. A send uses the school email and text settings, quiet hours, and opt-outs.')
+      : (cardLinkLive(who.id) || liveDesk()
+        ? 'Card links are turned off. Ask an administrator.'
         : 'This preview makes a sample link on this device only.');
     return '<h2>Card-update link</h2>' +
       '<div class="card">' +
@@ -2770,7 +3069,7 @@
     }
     // Preview mode: a sample token on this device only, so the flow demos.
     var token = 'demo' + Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 12);
-    ui.cardLinkNew[who.id] = { token: token, path: '/pay/card?t=' + token, status: 'pending' };
+    ui.cardLinkNew[who.id] = { token: token, status: 'pending' };
     toast('ok', 'Sample card-update link created (preview only).');
     render();
   }
@@ -2843,14 +3142,11 @@
     if (!payLive(id) || ui.pmLoaded[id]) return;
     ui.pmLoaded[id] = true;
     uiLib.api('/v1/payment-methods?memberId=' + encodeURIComponent(id)).then(function (res) {
-      if (res.ok && res.body && res.body.methods) { ui.pmLiveData[id] = res.body.methods; render(); }
-    });
-  }
-  function loadPlansLive(id) {
-    if (!payLive(id) || ui.plansLoaded[id]) return;
-    ui.plansLoaded[id] = true;
-    uiLib.api('/v1/installment-plans?memberId=' + encodeURIComponent(id)).then(function (res) {
-      if (res.ok && res.body && res.body.plans) { ui.planLiveData[id] = res.body.plans; render(); }
+      ui.pmError = ui.pmError || {};
+      if (res.ok && res.body && res.body.methods) { ui.pmLiveData[id] = res.body.methods; ui.pmDrafts = res.body.gymdeskDrafts === true ? 'gymdesk' : res.body.tuitionDrafted === false ? 'none' : ''; ui.pmError[id] = false; }
+      else ui.pmError[id] = true;
+      ui.holdScroll = true;
+      render();
     });
   }
   // Even split mirroring the backend builder (remainder on the first payment).
@@ -2868,21 +3164,13 @@
     return out;
   }
   function paymentToolsPanel(who) {
-    if (!who || who.role === 'parent') return '';
-    if (payLive(who.id)) { loadPaymentMethodsLive(who.id); loadPlansLive(who.id); }
+    if (!who || who.role === 'parent' || !(can('pos') || can('billing'))) return '';
+    if (payLive(who.id)) loadPaymentMethodsLive(who.id);
     var cards = (payLive(who.id) ? (ui.pmLiveData[who.id] || []) : []).slice();
-    var plans = (payLive(who.id) ? (ui.planLiveData[who.id] || []) : []).slice();
 
-    // The GymDesk import marked every method Default. More than one mark means nobody has chosen.
-    var undecided = cards.filter(function (c) { return c.isDefault; }).length > 1;
-    var cardList = cards.length
-      ? (undecided ? '<p class="note">More than one method is marked Default. Tap Make default on the one to charge.</p>' : '') + '<div class="pm-list">' + cards.map(function (c) {
-        var exp = c.expMonth && c.expYear ? (' · ' + String(c.expMonth).padStart(2, '0') + '/' + String(c.expYear).slice(-2)) : '';
-        return '<div class="split pm-row"><span>' + esc(c.label || c.brand || (c.methodType === 'bank' ? 'Bank account' : 'Card on file')) + exp + (c.isDefault && !undecided ? ' <span class="badge ok">Default</span>' : '') + '</span>' +
-          '<span class="pm-acts">' + (c.isDefault && !undecided ? '' : '<button type="button" class="textbtn" data-act="pm-default" data-id="' + esc(c.id) + '">Make default</button> ') +
-          '<button type="button" class="textbtn" data-act="pm-remove" data-id="' + esc(c.id) + '">Remove</button></span></div>';
-      }).join('') + '</div>'
-      : '<p class="quiet">No payment methods on file.</p>';
+    var cardList = !cards.length && ui.pmError && ui.pmError[who.id] ? '<p class="info-error" role="alert">Saved payment methods did not load.</p><button type="button" class="big" data-act="retry-payments" data-id="' + esc(who.id) + '">Try again</button>'
+      : !cards.length && payLive(who.id) && !ui.pmLiveData[who.id] ? '<p class="quiet">Loading payment methods…</p>'
+      : window.CrmWallet ? window.CrmWallet.listHtml(esc, cards, ui.pmDrafts, !can('billing')) : '';
 
     // Plan builder preview (client-side math).
     var totalCents = Math.round((parseFloat(ui.planTotal) || 0) * 100);
@@ -2893,23 +3181,17 @@
       }).join('') + '</div>'
       : '<p class="quiet">Enter a total to preview a plan.</p>';
 
-    var existingPlans = plans.length
-      ? '<div class="plan-list">' + plans.map(function (p) {
-        return '<div class="card plan-card"><div class="split"><strong>' + esc(uiLib.money(p.totalCents)) + '</strong><span class="meta">' + (p.payments ? p.payments.length : 0) + ' payments · ' + esc(p.status) + '</span></div></div>';
-      }).join('') + '</div>'
-      : '';
-
     var cad = [['monthly', 'Monthly'], ['biweekly', 'Every 2 weeks'], ['weekly', 'Weekly']];
 
     var cardGate = ui.cardOnFileOn
-      ? 'The card or bank account is tokenized in the browser. Only the processor token is saved. Nothing is charged.'
-      : 'Adding a payment method is off on the live API until that flag is on.';
-    return '<h2>Payments</h2>' + manualPaymentCard(who) +
+      ? 'Card and account numbers go straight to Authorize.net and are never saved here. Adding one charges nothing.'
+      : 'Payment methods cannot be added right now.';
+    return '<h2>Payments</h2>' + (can('pos') ? manualPaymentCard(who) : '') +
       '<div class="card"><div class="meta">Payment methods on file</div>' + cardList +
-      '<button type="button" class="big primary" data-act="pm-add" data-id="' + esc(who.id) + '"' + (ui.payBusy ? ' disabled' : '') + '>Add a payment method</button>' +
-      '<p class="meta">' + cardGate + '</p></div>' +
-      paymentMethodSheet(who) +
-      '<div class="card plan-build"><div class="meta">Payment plan</div>' +
+      (!can('billing') ? '' : '<button type="button" class="big primary" data-act="pm-add" data-id="' + esc(who.id) + '"' + (ui.payBusy ? ' disabled' : '') + '>Add a payment method</button>' +
+      '<p class="meta">' + cardGate + '</p>') + '</div>' +
+      paymentMethodSheet(who) + (window.CrmWallet ? window.CrmWallet.sheetHtml(esc, ui, who.id) : '') +
+      (payLive(who.id) && window.CrmPlanDesk ? window.CrmPlanDesk.html(moneyCtx(), who, cards) : liveDesk() ? '' : '<div class="card plan-build"><div class="meta">Payment plan</div>' +
       '<div class="plan-fields">' +
       '<label>Total $<input id="plan-total" inputmode="decimal" value="' + esc(ui.planTotal) + '" data-act="plan-field" data-field="total"></label>' +
       '<label>Payments<input id="plan-count" inputmode="numeric" value="' + esc(String(ui.planCount)) + '" data-act="plan-field" data-field="count"></label>' +
@@ -2918,8 +3200,7 @@
       }).join('') + '</select></label>' +
       '</div>' + previewHtml +
       '<button type="button" class="big primary" data-act="plan-save" data-id="' + esc(who.id) + '"' + (ui.payBusy || !preview.length ? ' disabled' : '') + '>Save payment plan</button>' +
-      existingPlans +
-      '<p class="meta">A plan schedules future amounts only — it never charges. Gated off (<code>INSTALLMENTS_ENABLED=0</code>).</p></div>';
+      '<p class="meta">A plan schedules future amounts only — it never charges.</p></div>');
   }
   function paymentMethodSheet(who) {
     if (!who || !ui.pmSheet || ui.pmSheet.memberId !== who.id) return '';
@@ -2938,7 +3219,7 @@
     return '<div class="sheet pm-sheet"><button type="button" class="sheet-back" data-act="pm-sheet-close" aria-label="Close"></button>' +
       '<div class="panel" role="dialog" aria-modal="true" aria-label="Add a payment method">' +
       '<h2>Add a payment method</h2>' +
-      '<p class="lede">Add a card or bank account for ' + esc(who.first) + '. Details are tokenized with Authorize.net and never stored here.</p>' +
+      '<p class="lede">Add a card or bank account for ' + esc(who.first) + '. The numbers go straight to Authorize.net and are never saved here.</p>' +
       '<div class="pm-kind" role="group" aria-label="Payment method type">' +
       '<button type="button" class="chip' + (kind === 'card' ? ' on' : '') + '" data-act="pm-kind" data-kind="card">Credit / debit card</button>' +
       '<button type="button" class="chip' + (kind === 'bank' ? ' on' : '') + '" data-act="pm-kind" data-kind="bank">ACH bank account</button>' +
@@ -3087,7 +3368,7 @@
       } else if (res.ok && res.body && res.body.method) {
         ui.pmSheet = null;
         ui.pmLoaded[who.id] = false;
-        toast('ok', 'Payment method saved.');
+        toast('ok', 'Payment method saved.' + (res.body.message ? ' ' + res.body.message : ''));
       } else {
         sheet.error = (res.body && res.body.error && res.body.error.message) || 'Could not save that payment method.';
       }
@@ -3185,7 +3466,7 @@
       (form.status ? '<p class="mp-status ' + form.status.tone + '" role="status">' + esc(form.status.text) + '</p>' : '') +
       '<button type="button" class="big primary" data-act="mp-record" data-key="' + esc(key) + '"' + (ui.mpBusy ? ' disabled' : '') + '>Record payment</button>' +
       '<p class="meta">Records money you already received. It never charges a card.' +
-      (ui.manualPaymentsOn ? '' : ' Recording is turned off for now (<code>MANUAL_PAYMENTS_ENABLED=0</code>), so nothing is saved.') + '</p></div>';
+      (ui.manualPaymentsOn ? '' : ' Recording is turned off for now, so nothing is saved.') + '</p></div>';
   }
   function walkinPaymentSheet() {
     if (!ui.mpWalkinOpen) return '';
@@ -3241,7 +3522,7 @@
       var b = res.body;
       if (b && typeof b.enabled === 'boolean') ui.manualPaymentsOn = b.enabled;
       if (res.ok && b && b.disabled) {
-        mpSay(key, 'ok', 'Nothing was recorded. Recording cash and checks is still turned off (MANUAL_PAYMENTS_ENABLED=0).');
+        mpSay(key, 'ok', 'Nothing was recorded. Recording cash and checks is still turned off.');
       } else if (res.ok && b && b.persisted) {
         // Keep the method, school, and category for the next one. The date goes back
         // to today so a past date is always a deliberate choice.
@@ -3261,35 +3542,14 @@
       }
     });
   }
-  function removeCardOnFile(id, memberId) {
-    if (!payLive(memberId)) return;
-    uiLib.api('/v1/payment-methods/' + encodeURIComponent(id), { method: 'DELETE' }).then(function (res) {
-      if (res.ok && res.body && res.body.disabled) toast('ok', 'Payment methods are off — nothing changed.');
-      else if (res.ok) { ui.pmLoaded[memberId] = false; toast('ok', 'Payment method removed.'); render(); }
-      else toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not remove that payment method.');
-    });
+  function walletCtx() {
+    var id = ui.drawer;
+    return { ui: ui, api: uiLib.api, render: render, toast: toast, memberId: id, cards: ui.pmLiveData[id] || [], reload: function () { ui.pmLoaded[id] = false; } };
   }
-  function defaultCardOnFile(id, memberId) {
-    if (!payLive(memberId)) return;
-    uiLib.api('/v1/payment-methods/' + encodeURIComponent(id) + '/default', { method: 'POST', body: {} }).then(function (res) {
-      if (res.ok && res.body && res.body.disabled) toast('ok', 'Payment methods are off — nothing changed.');
-      else if (res.ok) { ui.pmLoaded[memberId] = false; toast('ok', 'Default payment method updated.'); render(); }
-      else toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not update the default.');
-    });
-  }
-  function savePaymentPlan(who) {
-    if (!who || !who.id || ui.payBusy) return;
-    var totalCents = Math.round((parseFloat(ui.planTotal) || 0) * 100);
-    if (totalCents <= 0) { toast('bad', 'Enter a total first.'); return; }
-    if (!payLive(who.id)) { toast('ok', 'Saving a plan is live-data only; this preview just shows the split.'); return; }
-    ui.payBusy = true; render();
-    uiLib.api('/v1/installment-plans', { method: 'POST', body: { memberId: who.id, totalCents: totalCents, count: ui.planCount, cadence: ui.planCadence } }).then(function (res) {
-      ui.payBusy = false;
-      if (res.ok && res.body && res.body.disabled) toast('ok', 'Payment plans are gated off (INSTALLMENTS_ENABLED=0). Nothing was saved.');
-      else if (res.ok && res.body && res.body.persisted) { ui.plansLoaded[who.id] = false; toast('ok', 'Payment plan saved.'); }
-      else toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not save the plan.');
-      render();
-    });
+  // Sample view only. Live plans are in plan-desk.js.
+  function savePaymentPlan() {
+    if (Math.round((parseFloat(ui.planTotal) || 0) * 100) <= 0) { toast('bad', 'Enter a total first.'); return; }
+    toast('ok', 'This preview just shows the split. Nothing was saved.');
   }
 
   // ---------------------------------------------------------------------------
@@ -3306,8 +3566,9 @@
       if (res.ok && res.body) { ui.cardCampaign = res.body; render(); }
     });
   }
+  // The links are made but nobody is told about them yet, so the live desk does not offer this.
   function cardCampaignPanel() {
-    if (!isAdminStaff()) return '';
+    if (!isAdminStaff() || liveDesk()) return '';
     if (cardCampaignLive()) loadCardCampaign();
     var schools = [['waunakee', 'Waunakee'], ['eastmad', 'East Madison'], ['verona', 'Verona'], ['deforest', 'DeForest'], ['goninjaW', 'Go Ninja Waunakee'], ['goninjaV', 'Go Ninja Verona']];
     var sel = '<select id="cc-school" data-act="cc-school">' + schools.map(function (s) {
@@ -3320,7 +3581,7 @@
         '<div class="card"><div class="meta">Expired</div><div class="price">' + (c.expired || 0) + '</div></div></div>'
       : '<p class="quiet">' + (cardCampaignLive() ? 'Loading campaign status…' : 'Connect live data to run a real campaign.') + '</p>';
     return '<h2>Collect cards (cutover)</h2>' +
-      '<div class="card"><p class="meta">Send every member at a school a secure link to add their card on file. They enter it at the processor — no card data passes through here.</p>' +
+      '<div class="card"><p class="meta">Make a secure link for every member at a school to add their card on file. They enter it at the processor — no card data passes through here.</p>' +
       '<div class="split"><label>School' + sel + '</label>' +
       '<button type="button" class="big primary" data-act="cc-issue"' + (ui.cardCampaignBusy ? ' disabled' : '') + '>' + (ui.cardCampaignBusy ? 'Issuing…' : 'Issue links to all members') + '</button></div>' +
       status +
@@ -3345,6 +3606,8 @@
     var openCount = rows.filter(function (r) { return r.followUpStatus !== 'resolved'; }).length;
     var list = rows.length
       ? rows.map(incidentCard).join('')
+      : (ui.incidentsError && ui.incidentsError[who.id]) ? '<div class="note" role="alert"><p>Incidents did not load.</p><button type="button" class="big" data-act="retry-incidents" data-id="' + esc(who.id) + '">Try again</button></div>'
+      : incidentLive(who.id) && !ui.incidentsLive[who.id] ? '<p class="quiet">Loading incidents…</p>'
       : '<p class="quiet">No incidents logged for ' + esc(who.first) + '.</p>';
     return '<h2>Incidents' + (openCount ? ' <span class="badge warn">' + openCount + ' open</span>' : '') + '</h2>' +
       '<div class="inc-list">' + list + '</div>' +
@@ -3375,7 +3638,7 @@
         },
       }).then(function (res) {
         ui.incidentBusy = false;
-        if (res.offline) { toast('bad', 'The sandbox API is offline. Nothing was saved.'); return; }
+        if (res.offline) { toast('bad', 'The CRM did not answer. Nothing was saved.'); return; }
         if (res.ok && res.body && res.body.saved && res.body.incident) {
           var inc = res.body.incident;
           ui.incidentsLive[who.id] = [{
@@ -3384,14 +3647,12 @@
             guardianNotified: inc.guardianNotified, createdBy: inc.createdBy, followups: [], live: true,
           }].concat(ui.incidentsLive[who.id] || []);
           ui.incidentForm = false; ui.incidentGuardian = false;
-          toast('ok', 'Incident logged. Nothing was sent to the guardian.');
+          toast('ok', 'Incident saved. The parent was not messaged.');
           render();
           return;
         }
         if (res.ok && res.body && res.body.disabled) {
-          ui.incidentForm = false; ui.incidentGuardian = false;
-          toast('ok', 'Incident reports are gated off (INCIDENTS_ENABLED=0). Nothing was saved and no guardian was notified.');
-          render();
+          toast('bad', 'Incident reports are turned off, so nothing was saved. Write it down and tell a school lead.');
           return;
         }
         var msg = res.body && res.body.error && res.body.error.message ? res.body.error.message : 'That incident could not be saved.';
@@ -3420,9 +3681,9 @@
   // record otherwise. `patch` is { followUpStatus? , note? }.
   function patchIncidentLive(who, id, patch, okMsg) {
     uiLib.api('/v1/incidents/' + encodeURIComponent(id), { method: 'PATCH', body: patch }).then(function (res) {
-      if (res.offline) { toast('bad', 'The sandbox API is offline. Nothing was saved.'); return; }
+      if (res.offline) { toast('bad', 'The CRM did not answer. Nothing was saved.'); return; }
       if (res.ok && res.body && res.body.disabled) {
-        toast('ok', 'Incident reports are gated off (INCIDENTS_ENABLED=0). Nothing was saved.');
+        toast('bad', 'Incident reports are turned off, so nothing was saved. Ask an administrator.');
         return;
       }
       if (!res.ok) {
@@ -3473,7 +3734,9 @@
     if (!row) return '';
     if (row.source === 'gymdesk_import') return row.originalNotedOn || '';
     var raw = row.createdAt || '';
-    return raw ? String(raw).slice(0, 10) : '';
+    var when = raw && String(raw).length > 10 ? new Date(raw) : null;
+    if (!when || isNaN(when)) return raw ? String(raw).slice(0, 10) : '';
+    return when.toLocaleString('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   }
 
   function noteAuthor(row) {
@@ -3535,7 +3798,9 @@
   function loadMemberNotes(who) {
     if (!who || !who.live || !uiLib.token()) return;
     uiLib.api('/v1/members/' + encodeURIComponent(who.id) + '/notes').then(function (res) {
-      if (!res.ok || !res.body || ui.drawer !== who.id) return;
+      if (ui.drawer !== who.id) return;
+      ui.notesError = res.ok && res.body ? '' : 'Notes did not load.';
+      if (ui.notesError) { ui.holdScroll = true; render(); return; }
       applyMemberNotes(who, res.body.notes || []);
     });
   }
@@ -3563,7 +3828,7 @@
           '<button type="button" class="textbtn" data-act="note-delete" data-id="' + esc(row.id) + '">Delete</button></div>';
       return '<div class="card member-note" data-note="' + esc(row.id) + '">' + badge + '<div class="meta">' + esc(meta) + '</div>' + body + '</div>';
     }).join('');
-    var empty = rows.length ? '' : '<p class="quiet">' + (who.live && !list ? 'Loading notes.' : 'No notes yet.') + '</p>';
+    var empty = rows.length ? '' : ui.notesError ? tryAgainHtml(ui.notesError, 'retry-profile') : '<p class="quiet">' + (who.live && !list ? 'Loading notes.' : 'No notes yet.') + '</p>';
     return '<h2>Notes</h2><div class="member-notes" data-member="' + esc(who.id) + '">' + cards + empty +
       '<label>Add a note<textarea id="note-add-body" rows="3" placeholder="Write a note for this profile"></textarea></label>' +
       '<button type="button" class="big primary" data-act="note-add">Add note</button></div>';
@@ -3573,9 +3838,18 @@
     if (!who || !who.live || !liveSignedIn()) return;
     ui.memberDesk = ui.memberDesk || {};
     uiLib.api('/v1/desk/members/' + encodeURIComponent(who.id)).then(function (res) {
-      if (!res.ok || !res.body || ui.drawer !== who.id) return;
+      if (ui.drawer !== who.id) return;
+      ui.memberDeskError = res.ok && res.body ? '' : 'This student’s details did not load.' + (res.offline ? ' The CRM did not answer.' : '');
+      if (ui.memberDeskError) { ui.holdScroll = true; render(); return; }
       ui.memberDesk[who.id] = res.body;
+      if (res.body.locationId) {
+        var known = (ui.liveMembers || []).filter(function (row) { return row.id === who.id; })[0] || (ui.knownPeople || {})[who.id];
+        if (known) known.school = res.body.locationId;
+        var named = ((res.body.family && res.body.family.members) || []).filter(function (row) { return row.id === who.id; })[0];
+        if (known && named) { known.first = named.firstName; known.last = named.lastName; }
+      }
       if (res.body.upcoming && res.body.upcoming.amountCents) who.planCents = res.body.upcoming.amountCents;
+      if (window.CrmUpcomingPayment) window.CrmUpcomingPayment.load(moneyCtx(), who.id);
       ui.holdScroll = true;
       render();
     });
@@ -3586,26 +3860,34 @@
     var desk = (ui.memberDesk && ui.memberDesk[who.id]) || null;
     if (!desk) return '<h2>Attendance</h2><p class="quiet">Loading attendance.</p><h2>Payment history</h2><p class="quiet">Loading payments.</p>';
     var attendance = (desk.attendance || []).slice(0, 12).map(function (row) {
-      return '<div class="card"><strong>' + esc(row.className || 'Class') + '</strong><div class="meta">' + esc((row.date || '') + (row.source === 'booking' ? ' · booked' : ' · checked in')) + '</div></div>';
+      return '<div class="card"><strong>' + esc(row.className || 'Class') + '</strong><div class="meta">' + esc((row.date ? rules.prettyDate(row.date) : '') + (row.source === 'booking' ? ' · booked' : ' · checked in')) + '</div></div>';
     }).join('') || '<p class="quiet">No attendance on file yet.</p>';
-    var payments = (desk.payments || []).slice(0, 12).map(function (row) {
-      return '<div class="split"><span class="meta">' + esc((row.paidOn || '') + ' · ' + (row.status || '') + (row.kind ? ' · ' + row.kind : '')) + '</span><strong>' + esc(uiLib.money(row.amountCents || 0)) + '</strong></div>';
-    }).join('') || '<p class="quiet">No imported payments yet.</p>';
-    return '<h2>Attendance</h2>' + attendance + '<h2>Payment history</h2><div class="card">' + payments + '</div>';
+    if (desk.canSeeMoney === false) return '<h2>Attendance</h2>' + attendance;
+    return '<h2>Attendance</h2>' + attendance + '<h2>Payment history</h2>' + window.CrmTransactions.memberHtml(moneyCtx(), desk.payments);
+  }
+
+  // Real counts from the server. 12 classes is the minimum to sign up for testing (src/eligibility.ts).
+  function sinceLastBelt(profile) {
+    if (!profile) return '';
+    if (profile.classesSinceRank == null) return '<p class="quiet">Classes since the last belt: not available. There is no promotion date on file.</p>';
+    var left = Math.max(0, 12 - profile.classesSinceRank);
+    return '<p><strong>' + esc(profile.classesSinceRank) + '</strong> classes since the last promotion on ' + esc(rules.prettyDate(profile.lastPromotedOn)) + '. ' +
+      (left ? esc(left) + ' more before signing up for testing.' : 'Enough classes to sign up for testing.') + '</p>';
   }
 
   function drawerInner() {
     if (!ui.drawer) return '';
     var who = findPerson(ui.drawer);
+    if (liveDesk()) return liveDrawerInner(who);
     if (!who.note && !notesFor(who)) who.note = who.live ? 'No pinned note yet.' : 'No note yet.';
     who.stripes = who.stripes || 0;
     who.stripesNeed = who.stripesNeed || 1;
     var contacts = store.contacts.filter(function (row) { return row.personId === who.id; });
     var desk = (ui.memberDesk && ui.memberDesk[who.id]) || null;
-    var cents = store.paymentPreview[who.id] != null ? store.paymentPreview[who.id] : ((desk && desk.upcoming && desk.upcoming.amountCents) || who.planCents || 0);
+    var cents = store.paymentPreview[who.id] != null ? store.paymentPreview[who.id] : (who.planCents || 0);
     var pay = ui.editPay
       ? '<label>Draft amount, dollars<input id="pay-amt" inputmode="decimal" value="' + esc((cents / 100).toFixed(2)) + '"></label><button type="button" class="big primary" data-act="pay-save">Save preview</button>'
-      : '<div class="split"><div><div class="meta">Upcoming draft</div><strong>' + esc(uiLib.money(cents)) + '</strong></div><button type="button" class="ghost" data-act="pay-edit">Edit</button></div>' +
+      : '<div class="split"><div><div class="meta">Upcoming draft</div><strong>' + esc(uiLib.money(cents)) + '</strong></div>' + (who.live ? '' : '<button type="button" class="ghost" data-act="pay-edit">Edit</button>') + '</div>' +
         (store.paymentPreview[who.id] != null ? '<button type="button" class="textbtn" data-act="pay-undo">Undo</button>' : '');
     var next = nextClassFor(who);
     var banner = (function () {
@@ -3618,7 +3900,7 @@
     })();
     return '<div class="sheet-pin"><div class="pin-note">Pinned note · ' + esc(banner) + '</div>' +
       '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button></div>' +
-      '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(who.first + ' ' + who.last) + '</h1>' + registrationBadgeHtml(who) + '<p class="lede">' + esc((who.programLabel || who.program) + ' · ' + uiLib.school(who.school).name) + '</p></div></div>' +
+      '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(who.first + ' ' + who.last) + '</h1>' + registrationBadgeHtml(who) + '<p class="lede">' + esc((who.programLabel || who.program) + ' · ' + uiLib.school(who.school).name) + '</p>' + (who.role === 'parent' ? '' : viewAsButton(who, true)) + '</div></div>' +
       memberComposeActions(who) +
       (window.CrmMemberInfo ? window.CrmMemberInfo.html(esc, who, desk, ui) : '') +
       notesSection(who) +
@@ -3631,10 +3913,10 @@
       '<h2>Rank</h2>' + (window.CrmRankEvents && who.rankEventView ? window.CrmRankEvents.resultHtml(who.rankEventView, esc) : '') +
       blackBeltPanel(who) +
       '<p>' + esc(who.belt) + (who.legacyLevel ? ' · ' + esc(who.legacyLevel) : '') + (who.collarLevel ? ' · ' + esc(who.collarLevel) : '') + '</p>' +
-      (window.CrmScheduler ? window.CrmScheduler.progressHtml(who, store.today, esc) : '') +
+      (who.live ? sinceLastBelt(desk && desk.profile) : window.CrmScheduler ? window.CrmScheduler.progressHtml(who, store.today, esc) : '') +
       '<h2>Tags</h2><span class="badge">' + esc(who.tag) + '</span> <span class="badge">' + esc(who.soldBy) + '</span>' +
       (window.CrmWaivers ? window.CrmWaivers.profileCard(who, null, 'staff') : '') +
-      '<h2>Upcoming payment</h2><div class="card">' + pay + '<p class="meta">' + (who.live ? 'Live membership amount. Charges stay off.' : 'Preview only. Nothing was charged.') + '</p></div>' +
+      (who.live ? window.CrmUpcomingPayment.html(moneyCtx(), who, desk) : '<h2>Upcoming payment</h2><div class="card">' + pay + '<p class="meta">Preview only. Nothing was charged.</p></div>') +
       memberHistoryHtml(who) +
       cardUpdateLinkPanel(who) +
       paymentToolsPanel(who) +
@@ -3642,6 +3924,38 @@
       scheduledCancelPanel(who) +
       incidentsPanel(who) +
       (next ? bookNextHtml(who, next) : '<p class="quiet">No open class this week for this program.</p>');
+  }
+
+  /** The live profile shows only what the server sent about this student. */
+  function liveDrawerInner(who) {
+    var desk = (ui.memberDesk && ui.memberDesk[who.id]) || null;
+    var row = desk && desk.family ? (desk.family.members || []).filter(function (kid) { return kid.id === who.id; })[0] : null;
+    var name = row ? (row.firstName + ' ' + row.lastName).trim() : memberNameParts(who).name;
+    var status = (row && row.status) || who.status;
+    var pinned = orderedNotes(notesFor(who) || []).filter(function (note) { return note.pinned; })[0];
+    var rank = [who.belt, who.legacyLevel, who.collarLevel].filter(Boolean).join(' · ');
+    return '<div class="sheet-pin">' + (pinned ? '<div class="pin-note">Pinned note · ' + esc(pinned.body) + '</div>' : '<span></span>') +
+      '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button>' + checkInCard('drawer') + '</div>' +
+      '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(name) + '</h1>' + registrationBadgeHtml(who) + '<p class="lede">' + esc([who.programLabel || who.program, uiLib.school(who.school).name].filter(Boolean).join(' · ') + statusBit(status)) + '</p>' + (who.role === 'parent' ? '' : viewAsButton(who, true)) + '</div></div>' +
+      '<div class="profile-bar">' + (who.school ? window.CrmCheckIn.buttonHtml(esc, { id: who.id, name: name, school: who.school }, { cls: 'big primary' }) : '') +
+      (can('messaging') ? '<button type="button" class="big" data-act="compose-member" data-id="' + esc(who.id) + '" data-channel="text">Text</button>' +
+      '<button type="button" class="big" data-act="compose-member" data-id="' + esc(who.id) + '" data-channel="email">Email</button>' : '') +
+      (who.school && can('pos') ? '<button type="button" class="big" data-act="profile-charge" data-id="' + esc(who.id) + '">Take payment</button>' : '') + '</div>' +
+      (ui.memberDeskError ? tryAgainHtml(ui.memberDeskError, 'retry-profile') : '') +
+      (who.school ? window.CrmClassBook.html(classBookCtx(), who, desk && desk.profile ? desk.profile.age : null) : '') +
+      (ui.memberDeskError && !desk ? '' : window.CrmMemberInfo.html(esc, who, desk, ui)) +
+      window.CrmMemberEdit.memberHtml(esc, ui, desk) +
+      notesSection(who) +
+      '<h2>Rank</h2>' + blackBeltPanel(who) + (rank ? '<p>' + esc(rank) + '</p>' : '<p class="quiet">No rank on file.</p>') +
+      sinceLastBelt(desk && desk.profile) +
+      window.CrmWaiversLive.profileCard(staffWaiverCtx(), who.id) +
+      (ui.memberDeskError && !desk ? '' : window.CrmUpcomingPayment.html(moneyCtx(), who, desk)) +
+      (ui.memberDeskError && !desk ? '' : memberHistoryHtml(who)) +
+      cardUpdateLinkPanel(who) +
+      paymentToolsPanel(who) +
+      '<h2>Membership</h2><div class="card">' + (ui.memberDeskError && !desk ? '<strong>' + esc(who.plan) + '</strong>' : window.CrmPlanChange.html(planChangeCtx(), who, desk)) + '<p class="meta">To put this student on hold, bring them back, or cancel, use Pipeline.</p><button type="button" class="big" data-act="member-stage" data-stage="' + (status === 'hold' ? 'hold' : status === 'cancelled' ? 'canceled' : 'active') + '">Open Pipeline</button></div>' +
+      scheduledCancelPanel(who) +
+      incidentsPanel(who);
   }
 
   function drawer() {
@@ -3654,13 +3968,6 @@
   }
 
   function nextClassFor(who) {
-    if (liveDesk()) {
-      var liveRows = (ui.liveSessions || []).filter(function (cls) {
-        return cls.locationId === who.school && cls.date >= store.today;
-      });
-      liveRows.sort(function (a, b) { return (a.date + a.time).localeCompare(b.date + b.time); });
-      return liveRows[0] || null;
-    }
     var monday = rules.mondayOf(store.today);
     var rows = rules.classesForWeek(monday).concat(store.duplicated || []).filter(function (cls) {
       return rules.classFits(who, cls) && cls.date >= store.today && rules.seatsLeft(cls, store.bookings) > 0;
@@ -3676,19 +3983,31 @@
     ['endTime', 'photoUrl', 'featured', 'hiddenFromStudents', 'spotsDisplay', 'locationAll', 'tiers', 'rankAdvancement', 'tournament', 'attendanceMap', 'rankEventPreview', 'allSchools'].forEach(function (key) {
       if (raw[key] != null) decorated[key] = raw[key];
     });
+    // The practice defaults (16 spots, free belt tests, always published) must not stand in for the saved event.
+    if (liveEventsOn()) ['published', 'capacity', 'memberPriceCents', 'nonMemberPriceCents'].forEach(function (key) { decorated[key] = raw[key]; });
     return decorated;
   }
 
+  function liveEventsOn() { return uiLib.dataMode() === 'live' && liveSignedIn(); }
+  function eventLiveCtx() {
+    return {
+      api: uiLib.api, toast: toast, render: render, reload: pullLiveEvents, esc: esc, today: store.today, day: rules.prettyDate,
+      event: function (id) { return catalogEvents().filter(function (item) { return item.id === id; })[0]; },
+      closeEditor: function () { ui.eventEditor = ''; ui.eventFocus = ''; ui.eventName = ''; ui.portalTouched = false; render(); },
+    };
+  }
+
   function catalogEvents() {
-    var source = liveDesk()
+    var source = liveDesk() || liveEventsOn()
       ? (ui.liveEvents || [])
       : ((ui.liveEvents && ui.liveEvents.length) ? ui.liveEvents : rules.studioEvents(store.today));
-    var edits = store.eventEdits || {};
+    var edits = liveEventsOn() ? {} : store.eventEdits || {};
     var rows = source.map(function (row) {
       var edit = edits[row.id];
       var raw = edit ? Object.assign({}, row, edit) : row;
       return withEventExtras(rules.decorateEvent(raw), raw);
     });
+    if (liveEventsOn()) return rules.sortStaffEvents(rules.assignPublicLinks(rows));
     var ids = {};
     rows.forEach(function (row) { ids[row.id] = true; });
     (store.extraEvents || []).forEach(function (row) {
@@ -3729,9 +4048,11 @@
   }
 
   function listedEvents() {
+    var draftsOnly = ui.eventFilter === 'drafts';
     var filter = ui.eventFilter === 'portal' ? 'portal' : (ui.eventFilter === 'school' ? 'school' : 'all');
     return rules.filterStudioEvents(catalogEvents(), filter, schoolId()).filter(function (row) {
       if (isPrivateLessonEvent(row)) return false;
+      if (draftsOnly && row.published) return false;
       if (ui.eventFilter === 'goninja') {
         var ninja = String(row.locationId || '').indexOf('goninja') === 0 || row.brand === 'goninja';
         if (!ninja) return false;
@@ -3765,7 +4086,7 @@
       ui.eventPortal = row.showInLvlupMemberPortal === true;
       ui.eventAllSchools = row.allSchools === true || row.all_schools === true || !row.locationId;
       ui.eventSlug = row.slug || '';
-      ui.eventCapacity = row.capacity || 16;
+      ui.eventCapacity = row.capacity || (liveEventsOn() ? '' : 16);
       ui.eventMemberPrice = ((Number(row.memberPriceCents) || 0) / 100).toFixed(2);
       ui.eventGuestPrice = ((Number(row.nonMemberPriceCents) || 0) / 100).toFixed(2);
       ui.eventAudience = row.audience === 'members' ? 'members' : 'public';
@@ -3785,7 +4106,7 @@
       ui.eventAttendance = Object.assign({}, row.attendanceMap || {});
       ui.eventSpots = row.spotsDisplay || 'precise';
       ui.eventTiers = (row.tiers || []).map(function (t) {
-        return { name: t.name || '', price: ((Number(t.amountCents) || 0) / 100).toFixed(2), memberOnly: t.memberOnly === true, cap: t.capacity == null ? '' : String(t.capacity) };
+        return { id: t.id || '', name: t.name || '', price: ((Number(t.amountCents) || 0) / 100).toFixed(2), memberOnly: t.memberOnly === true, cap: t.capacity == null ? '' : String(t.capacity) };
       });
     } else if (ui.eventEditor === 'new') {
       ui.eventName = '';
@@ -3796,7 +4117,7 @@
       ui.eventPortal = rules.defaultShowInLvlupMemberPortal(schoolId(), 'Summer Camp');
       ui.eventAllSchools = false;
       ui.eventSlug = '';
-      ui.eventCapacity = 16;
+      ui.eventCapacity = liveEventsOn() ? '' : 16;
       ui.eventMemberPrice = '0.00';
       ui.eventGuestPrice = '0.00';
       ui.eventAudience = 'public';
@@ -3839,11 +4160,11 @@
     ui.eventType = (document.getElementById('event-type') || {}).value || ui.eventType;
     ui.eventLocation = (document.getElementById('event-location') || {}).value || ui.eventLocation;
     ui.eventDate = (document.getElementById('event-date') || {}).value || ui.eventDate;
-    ui.eventTime = (document.getElementById('event-time') || {}).value || ui.eventTime;
+    ui.eventTime = (document.getElementById('event-time') || { value: ui.eventTime }).value;
     ui.eventEndDate = (document.getElementById('event-end-date') || {}).value || ui.eventEndDate;
     ui.eventEndTime = (document.getElementById('event-end-time') || {}).value || '';
     ui.eventSlug = (document.getElementById('event-slug') || {}).value || '';
-    ui.eventCapacity = (document.getElementById('event-capacity') || {}).value || ui.eventCapacity;
+    ui.eventCapacity = (document.getElementById('event-capacity') || { value: ui.eventCapacity }).value;
     ui.eventAudience = (document.getElementById('event-audience') || {}).value || ui.eventAudience;
     ui.eventMemberPrice = (document.getElementById('event-member-price') || {}).value || ui.eventMemberPrice;
     ui.eventGuestPrice = (document.getElementById('event-guest-price') || {}).value || ui.eventGuestPrice;
@@ -3897,7 +4218,7 @@
       '<div class="event-grid"><label>End date<input id="event-end-date" type="date" value="' + esc(ui.eventEndDate) + '"></label>' +
       '<label>End time<input id="event-end-time" type="time" value="' + esc(ui.eventEndTime) + '"></label></div>';
     var media = '<label>Add photo<input id="event-photo" value="' + esc(ui.eventPhoto) + '" placeholder="https://… or a storage path" autocomplete="off"></label>' +
-      '<p class="meta">A link or storage path. The image is referenced, not uploaded from this preview.</p>' +
+      '<p class="meta">' + (liveEventsOn() ? 'Paste a web link to a picture.' : 'A link or storage path. The image is referenced, not uploaded from this preview.') + '</p>' +
       '<label>Availability display<select id="event-spots">' +
         eventOption('precise', 'Show precise spots left', ui.eventSpots) +
         eventOption('half', 'Show 50% of actual (look busy)', ui.eventSpots) +
@@ -3914,7 +4235,7 @@
       '<small>On by default for Summer Camp and Parents\' Night Out at Go Ninja Waunakee and Go Ninja Verona. You can change it for any event.</small></span></label>' +
       '<label class="checkline"><input id="event-hidden" type="checkbox"' + (ui.eventHidden ? ' checked' : '') + '>Hide from students (keep off the member site)</label>' +
       '<label class="checkline"><input id="event-featured" type="checkbox"' + (ui.eventFeatured ? ' checked' : '') + '>Featured (pin to the top)</label>';
-    var rankBlock = (window.CrmRankEvents ? window.CrmRankEvents.editorHtml({
+    var rankBlock = liveEventsOn() ? window.CrmEventsLive.toggles(ui.eventRankAdvancement === true, ui.eventTournament === true) + eventTierEditor() : (window.CrmRankEvents ? window.CrmRankEvents.editorHtml({
         rankAdvancement: ui.eventRankAdvancement === true,
         tournament: ui.eventTournament === true,
         attendance: ui.eventAttendance || {},
@@ -3929,8 +4250,8 @@
       group('Capacity & booking', eventBookingFields()) +
       group('Photo & display', media) +
       group('Visibility', visibility) +
-      (rankBlock ? group('Advanced', rankBlock, 'Rank advancement, tournament credit, and plan/tier access.') : '') +
-      '<div class="event-actions"><button type="button" class="big primary" data-act="event-save">' + (editing ? 'Save event' : 'Add event') + '</button>' +
+      (rankBlock ? group('Advanced', rankBlock, liveEventsOn() ? '' : 'Rank advancement, tournament credit, and plan/tier access.') : '') +
+      '<div class="event-actions"><button type="button" class="big primary" data-act="event-save">' + (editing ? 'Save event' : liveEventsOn() ? 'Save as draft' : 'Add event') + '</button>' +
       '<button type="button" class="big" data-act="event-cancel">Cancel</button>' +
       (editing ? '<button type="button" class="big danger" data-act="event-delete" data-id="' + esc(ui.eventEditor) + '">Delete</button>' : '') +
       '</div></form>';
@@ -3985,7 +4306,7 @@
   // the public booking page lists the active tiers and the booker picks one.
   function eventTierEditor() {
     var rows = (ui.eventTiers || []).map(function (t, i) {
-      return '<div class="tier-row" data-tier-row="' + i + '">' +
+      return '<div class="tier-row" data-tier-row="' + i + '" data-tier-id="' + esc(t.id || '') + '">' +
         '<input class="tier-name" placeholder="Early bird" value="' + esc(t.name || '') + '">' +
         '<input class="tier-price" inputmode="decimal" placeholder="0.00" value="' + esc(t.price || '') + '">' +
         '<input class="tier-cap" inputmode="numeric" placeholder="cap" value="' + esc(t.cap || '') + '">' +
@@ -4005,6 +4326,7 @@
     var next = [];
     rows.forEach(function (row) {
       next.push({
+        id: row.getAttribute('data-tier-id') || '',
         name: (row.querySelector('.tier-name') || {}).value || '',
         price: (row.querySelector('.tier-price') || {}).value || '',
         cap: (row.querySelector('.tier-cap') || {}).value || '',
@@ -4019,6 +4341,8 @@
     return (ui.eventTiers || []).filter(function (t) { return String(t.name || '').trim(); }).map(function (t, i) {
       var cap = String(t.cap || '').trim();
       return {
+        // The saved option this row edits, so its limit keeps counting the people who already paid for it.
+        id: t.id || undefined,
         name: String(t.name).trim(),
         amountCents: dollarsToCents(t.price),
         memberOnly: t.memberOnly === true,
@@ -4035,7 +4359,23 @@
     return id ? id : null;
   }
 
+  /** How families pay, from the switch in that school's settings. */
+  function eventFeeNote() {
+    var paying = ui.payOnlineSchools || [];
+    var every = ui.eventLocation === 'all' || ui.eventAllSchools;
+    if (every && paying.length) return 'When there is a fee, families pay when they sign up online if their school takes event payments online. Everyone else is told to call the school.';
+    if (!every && paying.indexOf(ui.eventLocation) >= 0) return 'When there is a fee, families and guests pay it when they sign up online.';
+    return 'When there is a fee, families are told to call the school to sign up and pay.';
+  }
+
   function eventBookingFields() {
+    if (liveEventsOn()) {
+      return '<label>Number of spots<input id="event-capacity" inputmode="numeric" value="' + esc(ui.eventCapacity) + '" placeholder="No limit"></label>' +
+        '<div class="event-grid"><label>Member price<input id="event-member-price" inputmode="decimal" value="' + esc(ui.eventMemberPrice) + '"></label>' +
+        '<label>Guest price<input id="event-guest-price" inputmode="decimal" value="' + esc(ui.eventGuestPrice) + '"></label></div>' +
+        '<p class="meta" id="event-fee-note">0 is free. ' + esc(eventFeeNote()) + '</p>' +
+        '<label>Description<textarea id="event-blurb">' + esc(ui.eventBlurb) + '</textarea></label>';
+    }
     var programs = rules.eventPrograms.map(function (id) {
       var on = ui.eventPrograms.indexOf(id) >= 0;
       var label = rules.eventProgramLabel(id);
@@ -4105,6 +4445,8 @@
       rankLabel: row && (row.rank_label || row.rankLabel) ? String(row.rank_label || row.rankLabel) : '',
       homeLocationId: row && (row.home_location_id || row.homeLocationId) ? String(row.home_location_id || row.homeLocationId) : '',
       registeredAt: row && (row.registered_at || row.registeredAt) ? String(row.registered_at || row.registeredAt) : '',
+      payment: row && row.payment ? row.payment : null,
+      unpaid: row && row.unpaid ? row.unpaid : null,
     };
   }
 
@@ -4131,7 +4473,7 @@
       return;
     }
     if (!uiLib.token()) {
-      setRosterLoadState(eventId, 'error', 'Sign in to load the live roster.');
+      setRosterLoadState(eventId, 'error', 'Sign in to see your students.');
       if (done) done();
       else render();
       return;
@@ -4141,7 +4483,7 @@
       if (ui.eventFocus && ui.eventFocus !== eventId) return;
       if (res.offline) {
         setRosterLoadState(eventId, 'error', liveDesk()
-          ? 'The live CRM API is offline. The roster could not be loaded.'
+          ? 'The CRM did not answer. The roster could not be loaded.'
           : 'The API is offline. The live roster could not be loaded.');
       } else if (!res.ok) {
         var message = res.body && res.body.error && res.body.error.message;
@@ -4151,6 +4493,9 @@
         var source = Array.isArray(body.attendees) ? body.attendees : [];
         store.eventRoster = store.eventRoster || {};
         store.eventRoster[eventId] = source.map(function (item) { return mapLiveRosterAttendee(item, row); });
+        // The event rows are built again on every draw, so what came with the roster is kept here.
+        ui.eventRosterLive = ui.eventRosterLive || {};
+        ui.eventRosterLive[eventId] = { checking: Array.isArray(body.checking) ? body.checking : [], taken: Number(body.registered) || 0 };
         if (body.registered != null) row.registered = Number(body.registered) || 0;
         if (body.capacity != null) row.capacity = body.capacity;
         setRosterLoadState(eventId, 'ready', '');
@@ -4174,9 +4519,25 @@
     return store.eventRoster[row.id];
   }
 
+  /** An event with price options costs what they cost, whatever its own price says. */
+  function rosterPrice(row) {
+    var prices = (row.tiers || []).map(function (tier) { return Number(tier.amountCents) || 0; }).sort(function (a, b) { return a - b; });
+    if (!prices.length) return rules.priceLabel(row.nonMemberPriceCents);
+    var low = prices[0], high = prices[prices.length - 1];
+    return low === high ? rules.priceLabel(low) : low ? rules.priceLabel(low) + ' to ' + rules.priceLabel(high) : 'Up to ' + rules.priceLabel(high);
+  }
+  function rosterHeld(row) {
+    var live = rosterUsesLiveApi(row) && ui.eventRosterLive && ui.eventRosterLive[row.id];
+    return live ? live.checking : [];
+  }
+
+  function heldCount(row) {
+    return rosterHeld(row).reduce(function (sum, order) { return sum + (order.names || []).length; }, 0);
+  }
+
   function rosterActiveCount(row) {
     var list = store.eventRoster && store.eventRoster[row.id];
-    if (list) return list.filter(function (a) { return a.status === 'registered'; }).length;
+    if (list) return list.filter(function (a) { return a.status === 'registered'; }).length + heldCount(row);
     return Math.max(0, Number(row.registered) || 0);
   }
 
@@ -4278,9 +4639,58 @@
   function rosterSignupLabel(value) {
     var raw = String(value || '');
     if (!raw) return '';
-    var day = raw.slice(0, 10);
+    var at = raw.length > 10 ? new Date(raw) : null;
+    // The day in Wisconsin. An evening sign-up is already the next day in the stored time.
+    var day = at && !isNaN(at) ? at.toLocaleDateString('en-CA', { timeZone: 'America/Chicago' }) : raw.slice(0, 10);
     if (/^\d{4}-\d{2}-\d{2}$/.test(day)) return rules.prettyDate(day);
     return raw;
+  }
+
+  /** What the bank or a cardholder took back. A refund was the school's own choice, so it is not in here. */
+  function takenBack(paid) { return paid ? (paid.returnedCents || 0) + (paid.disputedCents || 0) : 0; }
+
+  /** What went back on a payment, in words. It comes off the whole payment, which can cover two people. */
+  function wentBackParts(paid) {
+    return [['refundedCents', 'refunded'], ['returnedCents', 'returned by the bank'], ['disputedCents', 'taken back in a card dispute']].filter(function (row) { return paid[row[0]]; })
+      .map(function (row) {
+        var cents = paid[row[0]];
+        return uiLib.money(cents) + (cents < paid.paymentCents || paid.people > 1 ? ' of the ' + uiLib.money(paid.paymentCents) + ' payment' : '') + ' ' + row[1];
+      });
+  }
+
+  function billToTake(id) {
+    var who = findPerson(id);
+    return who ? window.CrmUpcomingPayment.toTake(who, memberNameParts(who).name, (ui.memberDesk || {})[id]) : null;
+  }
+
+  /** The unpaid spot a Take button is on. An event for every school is paid at the student's own school. */
+  function spotToTake(el) {
+    var event = catalogEvents().filter(function (item) { return item.id === el.getAttribute('data-event'); })[0];
+    var spot = event && rosterAttendeesFor(event).filter(function (a) { return a.rid === el.getAttribute('data-rid') && a.unpaid; })[0];
+    if (!spot) return null;
+    var scope = currentScope();
+    var school = event.locationId || (spot.kind === 'member' ? spot.homeLocationId : '') || (scope && scope !== 'all' ? scope : '');
+    return {
+      id: { registrationId: spot.rid }, title: 'Event payment', desc: event.title + ' · ' + spot.name, who: spot.name, memberId: spot.kind === 'member' ? spot.memberId : '',
+      cents: spot.unpaid.amountCents, fixed: false, category: String(school).indexOf('goninja') === 0 ? 'gn_events' : 'events', locationId: school,
+    };
+  }
+
+  function rosterPaid(paid) {
+    var out = '';
+    if (paid.amountCents) {
+      var gone = takenBack(paid) && takenBack(paid) + (paid.refundedCents || 0) >= paid.paymentCents;
+      var back = wentBackParts(paid);
+      // One person's whole payment is already said by the first words.
+      if (gone && back.length === 1 && !(paid.people > 1)) back = [];
+      out = '<span class="meta roster-paid"><strong>' + (!gone ? 'Paid' : paid.disputedCents ? 'Card dispute' : 'Returned by the bank') + ' ' + uiLib.money(paid.amountCents) + '</strong>' +
+        [paid.methodLabel, paid.invoiceNumber].filter(Boolean).concat(back).map(function (part) { return ' · ' + esc(part); }).join('') + '</span>';
+      if (paid.problem) out += '<span class="meta roster-flag">' + esc(paid.problem) + (paid.disputedCents ? '' : ' Look in Transactions first, in case somebody already did.') + '</span>';
+    } else out = '<span class="meta roster-paid">Free with a promo code</span>';
+    if (paid.paidBy) out += '<span class="meta roster-paid">Paid by ' + esc(paid.paidBy) + '</span>';
+    return out + (paid.answers || []).map(function (row) {
+      return '<span class="meta roster-paid">' + esc(row.label) + ': ' + esc(row.value) + '</span>';
+    }).join('');
   }
 
   function eventRoster(row) {
@@ -4299,14 +4709,29 @@
     var waits = list.filter(function (a) { return a.status === 'waitlisted'; });
     var cancelled = list.filter(function (a) { return a.status === 'cancelled'; });
     var cap = Math.max(0, Number(row.capacity) || 0);
-    var left = cap ? Math.max(0, cap - active.length) : null;
-    var full = cap && active.length >= cap;
+    var checking = rosterHeld(row);
+    var held = heldCount(row);
+    var taken = live && ui.eventRosterLive && ui.eventRosterLive[row.id] ? ui.eventRosterLive[row.id].taken : 0;
+    var left = cap ? Math.max(0, cap - Math.max(active.length + held, taken)) : null;
+    var full = cap && left === 0;
     var memberCents = Number(row.memberPriceCents) || 0;
     var guestCents = Number(row.nonMemberPriceCents) || 0;
+    // Two people on one payment are one invoice.
+    var tookBack = Object.keys(active.concat(waits).reduce(function (seen, a) {
+      if (takenBack(a.payment)) seen[a.payment.invoiceNumber || a.rid] = true;
+      return seen;
+    }, {})).length;
 
     var summary = '<p class="meta roster-summary">' + active.length + ' registered' +
+      (held ? ' · ' + held + ' held while a payment is checked' : '') +
       (waits.length ? ' · ' + waits.length + ' waitlisted' : '') +
-      (cap ? ' · ' + (full ? 'Full' : left + ' spots left') : ' · No cap set') + '</p>';
+      (tookBack ? ' · ' + tookBack + (tookBack === 1 ? ' payment' : ' payments') + ' returned or disputed' : '') +
+      (cap ? ' · ' + (full ? 'Full' : left === 1 ? '1 spot left' : left + ' spots left') : ' · No cap set') + '</p>' +
+      checking.map(function (order) {
+        return '<p class="roster-checking" role="status"><strong>Payment being checked</strong> ' + esc((order.names || []).join(', ')) + (order.totalCents == null ? '' : ', ' + uiLib.money(order.totalCents)) + '. ' +
+          ((order.names || []).length === 1 ? 'The spot is' : 'The spots are') + ' held.' +
+          (order.invoiceNumber ? ' Look for ' + esc(order.invoiceNumber) + ' in Authorize.net, then answer it under Billing, Charges to check.' : '') + '</p>';
+      }).join('');
 
     function itemHtml(a) {
       var pill = a.status === 'waitlisted' ? '<span class="badge">Waitlisted</span>'
@@ -4318,16 +4743,19 @@
       var signed = rosterSignupLabel(a.registeredAt);
       var when = signed ? '<span class="meta roster-when">Signed up ' + esc(signed) + '</span>' : '';
       var flag = a.priceNote ? '<span class="meta roster-flag">' + esc(a.priceNote) + '</span>' : '';
-      var meta = [rank, school, when].filter(Boolean).join('');
+      var meta = [rank, school, when, a.payment ? rosterPaid(a.payment) : ''].filter(Boolean).join('');
       var move = a.status !== 'cancelled'
         ? '<button type="button" class="textbtn roster-move-btn" data-act="roster-move" data-event="' + esc(row.id) + '" data-rid="' + esc(a.rid) + '">Move</button>'
         : '';
       var remove = a.status !== 'cancelled'
         ? '<button type="button" class="textbtn roster-x" data-act="roster-cancel" data-event="' + esc(row.id) + '" data-rid="' + esc(a.rid) + '">Cancel</button>'
         : '';
+      var owes = a.unpaid && a.status === 'registered';
+      if (owes) meta += '<span class="meta roster-flag">Not paid' + (a.unpaid.amountCents ? ', ' + uiLib.money(a.unpaid.amountCents) : '') + '</span>';
+      var take = owes && can('pos') ? '<button type="button" class="textbtn" data-act="roster-pay" data-event="' + esc(row.id) + '" data-rid="' + esc(a.rid) + '">Take ' + (a.unpaid.amountCents ? uiLib.money(a.unpaid.amountCents) : 'payment') + '</button>' : '';
       return '<li class="roster-item' + (a.status === 'cancelled' ? ' is-cancelled' : '') + '">' +
         '<span class="roster-who"><strong>' + esc(a.name) + '</strong>' + kindTag + meta + flag + '</span>' +
-        '<span class="roster-end">' + pill + move + remove + '</span></li>';
+        '<span class="roster-end">' + pill + take + move + remove + '</span></li>';
     }
     var activeItems = active.concat(waits).map(itemHtml).join('');
     var cancelledBlock = cancelled.length
@@ -4339,7 +4767,7 @@
     if (memberCents) bits.push('Members ' + uiLib.money(memberCents));
     if (guestCents) bits.push('Guests ' + uiLib.money(guestCents));
     var priceNote = bits.length
-      ? '<p class="meta roster-price">' + esc(bits.join(' · ')) + '. Paid member spots can be charged on the member profile (Create charge); guest spots are collected at the desk. Nothing is charged here.</p>'
+      ? '<p class="meta roster-price">' + esc(bits.join(' · ')) + '. Adding someone does not charge them. Use the Take button next to their name on the roster.</p>'
       : '';
 
     var mode = ui.rosterAdd;
@@ -4378,7 +4806,9 @@
     var list = rosterAttendeesFor(row);
     var cap = Math.max(0, Number(row.capacity) || 0);
     var active = list.filter(function (a) { return a.status === 'registered'; }).length;
-    var status = cap && active >= cap ? 'waitlisted' : 'registered';
+    // Live, the CRM counts the spots, including the ones held for a payment, and answers which it was.
+    var live = isLiveUuid(eventId);
+    var status = !live && cap && active >= cap ? 'waitlisted' : 'registered';
     var attendee, body;
     if (kind === 'guest') {
       var name = ((document.getElementById('roster-guest-name') || {}).value || '').trim().replace(/\s+/g, ' ');
@@ -4401,24 +4831,32 @@
       attendee = { rid: 'r' + Date.now() + Math.floor(Math.random() * 1000), kind: 'member', name: mname, memberId: mid, status: status, priceCents: Number(row.memberPriceCents) || 0 };
       body = { memberId: mid, waitlist: status === 'waitlisted' };
     }
-    list.push(attendee);
-    ui.rosterAdd = '';
-    save();
     var paid = attendee.priceCents > 0;
-    var note = (status === 'waitlisted' ? 'Added to the waitlist.' : 'Added to the roster.') +
-      (paid ? ' Paid spot — charge ' + (kind === 'guest' ? 'at the desk' : 'on the member profile (Create charge)') + '.' : '') +
-      ' Nothing was charged.';
-    if (isLiveUuid(eventId)) {
+    function noteFor(saved) {
+      return (saved === 'waitlisted' ? 'Added to the waitlist.' : 'Added to the roster.') +
+        ' Nothing was charged.' + (paid && saved !== 'waitlisted' ? ' Use the Take button next to their name to take the payment.' : '');
+    }
+    if (live) {
+      if (ui.rosterAdding) return;
+      ui.rosterAdding = true;
       uiLib.api('/v1/events/' + encodeURIComponent(eventId) + '/register', { method: 'POST', body: body }).then(function (res) {
-        if (res.offline) toast('bad', note + ' The sandbox API is offline.');
-        else if (!res.ok) toast('ok', note + ' The sandbox copy was left as it was.');
-        else if (res.body && res.body.persisted) { if (res.body.registrationId) attendee.rid = res.body.registrationId; toast('ok', note.replace('Nothing was charged.', 'Saved to the CRM. Nothing was charged.')); }
-        else toast('ok', note);
+        ui.rosterAdding = false;
+        var answer = res.body || {};
+        if (res.offline) toast('bad', 'The CRM did not answer. Check the roster before you add ' + attendee.name + ' again.');
+        else if (!res.ok) toast('bad', (answer.error && answer.error.message) || attendee.name + ' was not added. Try again.');
+        else if (!answer.persisted) toast('bad', attendee.name + ' was not added. Event sign-ups are turned off in the CRM.');
+        else {
+          ui.rosterAdd = '';
+          toast('ok', noteFor(answer.draft && answer.draft.status));
+        }
         loadLiveEventRoster(eventId);
       });
       return;
     }
-    toast('ok', note);
+    list.push(attendee);
+    ui.rosterAdd = '';
+    save();
+    toast('ok', noteFor(status));
   }
 
   function openMove(eventId, rid) {
@@ -4526,17 +4964,39 @@
     var list = store.eventRoster[eventId] || [];
     var a = list.filter(function (x) { return x.rid === rid; })[0];
     if (!a) { render(); return; }
-    a.status = 'cancelled';
-    save();
     var note = 'Removed from the roster. Nothing was charged.';
     if (isLiveUuid(eventId) && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(rid))) {
       uiLib.api('/v1/events/' + encodeURIComponent(eventId) + '/registrations/' + encodeURIComponent(rid) + '/cancel', { method: 'POST', body: {} }).then(function (res) {
-        toast('ok', res.ok ? note : note);
+        var body = res.body || {};
+        if (res.offline) toast('bad', 'The CRM did not answer. Check the roster to see if they were removed.');
+        else if (!res.ok) toast('bad', (body.error && body.error.message) || 'That was not saved. They are still on the roster. Try again.');
+        else if (!body.persisted) toast('bad', 'They were not removed. Event sign-ups are turned off in the CRM.');
+        else toast('ok', 'Removed from the roster.' + cancelledMoney(body));
         loadLiveEventRoster(eventId);
       });
       return;
     }
+    a.status = 'cancelled';
+    save();
     toast('ok', note);
+  }
+
+  /** What happened to the money, from the CRM's own numbers. A refund is made on the whole payment. */
+  function cancelledMoney(body) {
+    if (!body.paid) return '';
+    if (body.refunded) return ' Their payment was already refunded.';
+    if (body.wentBack) {
+      return body.paymentCents
+        ? ' ' + wentBackParts(body).join(' and ') + '. There is nothing to refund.'
+        : ' Their payment had already gone back, so there is nothing to refund. Someone who handles billing has a task about it.';
+    }
+    if (!body.leftCents) return ' They paid online, and it was not refunded. Someone who handles billing has a task about it.';
+    var shared = body.people > 1 ? ' for ' + body.people + ' people' : '';
+    var back = [[body.refundedCents, 'refunded'], [body.returnedCents, 'returned by the bank'], [body.disputedCents, 'taken back in a card dispute']]
+      .filter(function (row) { return row[0]; });
+    return (back.length
+      ? back.map(function (row) { return ' ' + uiLib.money(row[0]) + ' of the ' + uiLib.money(body.paymentCents) + ' payment' + shared + ' was ' + row[1] + '.'; }).join('')
+      : ' ' + uiLib.money(body.paidCents) + ' was paid and has not been refunded.') + ' To give money back, open Transactions and refund the payment.';
   }
 
   function eventDetailSheet() {
@@ -4554,11 +5014,13 @@
       rules.eventBannerMedia(row, esc, function (id) { return uiLib.school(id).name; }) +
       '<h2>' + esc(row.title) + '</h2>' +
       '<p>' + esc(rules.prettyDate(row.date) + (row.endDate && row.endDate !== row.date ? ' – ' + rules.prettyDate(row.endDate) : '') + ' · ' + rules.prettyTime(row.time)) + '</p>' +
-      '<p class="meta">' + esc(place.name) + ' · ' + esc(rules.priceLabel(row.nonMemberPriceCents)) + '</p>' +
-      '<p class="share-link">' + esc(url).replace(/-/g, '-<wbr>') + '</p>' +
-      '<button type="button" class="big primary" data-act="copy-event-link" data-url="' + esc(url) + '">Copy link</button>' +
-      (qr ? '<div class="event-qr">' + qr + '</div>' : '') +
+      '<p class="meta">' + esc(place.name) + ' · ' + esc(rosterPrice(row)) + '</p>' +
+      (liveEventsOn() && !row.published ? '<p class="quiet">' + (canPublish() ? 'This is a draft. Publish it to get a link to share.' : 'This is a draft. A school lead or an admin publishes it.') + '</p>'
+        : '<p class="share-link">' + esc(url).replace(/-/g, '-<wbr>') + '</p>' +
+      '<button type="button" class="big primary" data-act="copy-event-link" data-url="' + esc(url) + '">Copy link</button>') +
+      (qr && !(liveEventsOn() && !row.published) ? '<div class="event-qr">' + qr + '</div>' : '') +
       '<h3>Registrations</h3>' + eventRoster(row) +
+      (liveEventsOn() && rosterLoadState(row.id).status === 'ready' ? window.CrmEventsLive.resultsHtml(row, rosterAttendeesFor(row), eventLiveCtx()) : '') +
       eventEditor() +
       '</div></div>';
   }
@@ -4667,14 +5129,15 @@
     return '<article class="card ev-manage ' + (row.brand === 'goninja' ? 'goninja' : 'lvlup') + (full ? ' is-full' : '') + '">' +
       '<span class="ev-swatch" style="--ev:' + eventLocColor(row.locationId) + '" aria-hidden="true"></span>' +
       '<div class="ev-manage-top"><div class="ev-manage-head">' +
-      '<div class="event-pills"><span class="badge">' + esc(row.type) + '</span>' + scopeBadge + pill + featured + soldOut + hidden + rankPills + '</div>' +
+      '<div class="event-pills"><span class="badge">' + esc(row.type) + '</span>' + (liveEventsOn() ? window.CrmEventsLive.badge(row) : '') + scopeBadge + pill + featured + soldOut + hidden + rankPills + '</div>' +
       '<h3>' + esc(row.title) + '</h3><div class="meta">' + esc(when) + '</div><div class="meta">' + esc(place) + '</div>' + priceLine + '</div>' +
       '<div class="ev-cap"><div class="ev-cap-num"><strong>' + reg + '</strong><span>/ ' + (cap || '∞') + '</span></div>' +
       '<div class="meta">' + esc(capText) + '</div></div></div>' +
       '<div class="ev-cap-bar" aria-hidden="true"><i style="width:' + pct + '%"></i></div>' +
       '<div class="event-actions"><button type="button" class="big primary" data-act="event-jump" data-id="' + esc(row.id) + '">Manage &amp; roster</button>' +
-      '<button type="button" class="big" data-act="event-edit" data-id="' + esc(row.id) + '">Edit</button>' +
-      '<button type="button" class="big" data-act="copy-event-link" data-url="' + esc(row.publicUrl || rules.publicEventUrl(row.brand, row.slug)) + '">Copy link</button></div></article>';
+      (liveEventsOn() && canPublish() ? window.CrmEventsLive.publishButton(row, store.today, esc) : '') +
+      (can('events') ? '<button type="button" class="big" data-act="event-edit" data-id="' + esc(row.id) + '">Edit</button>' : '') +
+      (liveEventsOn() && !row.published ? '' : '<button type="button" class="big" data-act="copy-event-link" data-url="' + esc(row.publicUrl || rules.publicEventUrl(row.brand, row.slug)) + '">Copy link</button>') + '</div></article>';
   }
 
   function samplePrivateLessonInstructors() {
@@ -4726,7 +5189,7 @@
     function failed(res) {
       if (!liveDesk()) return;
       ui.privateLessonsError = res.offline
-        ? 'Private lessons could not be loaded. The live CRM API is offline.'
+        ? 'Private lessons could not be loaded. The CRM did not answer.'
         : 'Private lessons could not be loaded.';
       render();
     }
@@ -4883,7 +5346,7 @@
     return '<div class="pl-page"><div class="sched-head"><div class="sched-title"><h1>Private Lessons</h1>' +
       '<p class="lede">' + esc(where) + '. Instructors and upcoming lesson slots. These stay off the Events list.</p></div>' +
       '<button type="button" class="big primary sched-add" data-act="pl-new">+ Add instructor</button></div>' +
-      uiLib.liveNote(ui.liveNote) +
+      (liveDesk() ? '' : uiLib.liveNote(ui.liveNote)) +
       (loadError ? deskLoadErrorHtml(loadError, 'retry-private-lessons') : '') +
       '<div class="pl-grid">' + (instructors.length ? instructors.map(privateLessonCard).join('') : loadError ? '' : '<p class="quiet">No instructors yet. Add the first private-lesson instructor.</p>') + '</div>' +
       '<h2 class="ev-sec">Upcoming slots <span class="ev-sec-n">' + slots.length + '</span></h2>' +
@@ -4894,6 +5357,7 @@
 
   function eventsHome() {
     var filters = [['all', 'All events'], ['school', 'This school'], ['portal', 'Shown to LVLUP members'], ['goninja', 'Go Ninja']];
+    if (liveEventsOn()) filters.push(['drafts', 'Drafts']);
     var chips = filters.map(function (row) {
       var on = ui.eventFilter === row[0];
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="event-filter" data-filter="' + row[0] + '"' + (on ? ' aria-pressed="true"' : '') + '>' + esc(row[1]) + '</button>';
@@ -4916,9 +5380,9 @@
         (list.length ? '<div class="ev-manage-list">' + list.map(eventManageRow).join('') + '</div>' : '<p class="quiet">' + esc(emptyText) + '</p>');
     }
     var head = '<div class="sched-head"><div class="sched-title"><h1>Events</h1>' +
-      '<p class="lede">' + esc(where) + '. Camps, tournaments, parties, belt tests, and nights out — managed here, separate from the class schedule. Added events are a preview and never charge.</p></div>' +
-      '<button type="button" class="big primary sched-add" data-act="event-new">+ Create event</button></div>';
-    return '<div class="events-page">' + head + uiLib.liveNote(ui.liveNote) +
+      '<p class="lede">' + esc(where) + '. Camps, tournaments, parties, belt tests, and nights out — managed here, separate from the class schedule.' + (liveEventsOn() ? ' Families see an event only after you publish it.' : '') + '</p></div>' +
+      (can('events') ? '<button type="button" class="big primary sched-add" data-act="event-new">+ Create event</button>' : '') + '</div>';
+    return '<div class="events-page">' + head + (liveDesk() ? '' : uiLib.liveNote(ui.liveNote)) +
       '<div class="event-tools"><div class="chips" aria-label="Event filter">' + chips + '</div></div>' +
       editor +
       section('Upcoming', upcoming, 'No upcoming events. Create one for a camp, a test, or a party.') +
@@ -4931,16 +5395,15 @@
   }
 
   function schedule() {
-    // Live mode: load the real class_templates into the builder once. reloadLive
-    // re-renders when the templates arrive; the guard stops it re-fetching every
-    // render. In demo mode this is a no-op and the sample schedule shows.
+    // Live mode: load the calendar and the weekly classes once. The guard stops a
+    // re-fetch on every render.
     if (liveDesk() && liveSignedIn() && !ui.sessionsLiveLoaded) {
       ui.sessionsLiveLoaded = true;
-      pullLiveSessions();
+      if (!ui.sessionsWide) pullLiveSessions();
     }
-    if (window.CrmScheduler && uiLib.dataMode() === 'live' && !ui.schedLiveLoaded) {
+    if (window.CrmScheduleLive && uiLib.dataMode() === 'live' && !ui.schedLiveLoaded) {
       ui.schedLiveLoaded = true;
-      window.CrmScheduler.reloadLive(schedCtx());
+      window.CrmScheduleLive.load(schedCtx());
       // Rank-events: load the real private-lesson credit setting into the card.
       uiLib.api('/v1/rank-events/private-lesson').then(function (res) {
         if (res && res.ok && res.body && res.body.classesPerLesson != null && !res.body.placeholder) {
@@ -4958,14 +5421,14 @@
     }).join('');
     var scheduleWhere = (store.schoolScope || 'all') === 'all' ? 'All Schools' : uiLib.school(schoolId()).name;
     var manager = window.CrmScheduler ? window.CrmScheduler.panelHtml(schedCtx()) : '';
-    var ready = window.CrmScheduler ? window.CrmScheduler.readyHtml(deskPeople(), store.today, esc, inView) : '';
-    var formOpen = ui.schedOpen === 'new' || ui.schedOpen === 'edit' || ui.schedOpen === 'exceptions';
+    var ready = window.CrmScheduler && !liveDesk() ? window.CrmScheduler.readyHtml(deskPeople(), store.today, esc, inView) : '';
+    var formOpen = ui.schedOpen === 'new' || ui.schedOpen === 'edit' || ui.schedOpen === 'exceptions' || (liveDesk() && window.CrmScheduleLive.formOpen());
     var head = '<div class="sched-head"><div class="sched-title"><h1>Schedule</h1>' +
       '<p class="lede">' + esc(scheduleWhere) + (liveDesk() ? '. Tap a class for the roster. Camps, tests, and parties live in Events.' : '. Tap a class for the sample roster. Camps, tests, and parties live in Events.') + '</p></div></div>';
     var classPane = '<p class="note sched-note">' + (uiLib.dataMode() === 'live'
       ? 'This is the class list families book from. A change here is what they see.'
       : 'Practice schedule. A change stays on this device and is not what families see yet.') + '</p>' +
-      (window.CrmRankEvents ? window.CrmRankEvents.privateLessonHtml(esc, store.privateLessonClasses, { live: uiLib.dataMode() === 'live' }) : '') +
+      (window.CrmRankEvents && uiLib.dataMode() !== 'live' ? window.CrmRankEvents.privateLessonHtml(esc, store.privateLessonClasses) : '') +
       (formOpen ? manager : '') +
       dayStrip() +
       '<div class="chips sched-views" role="group" aria-label="Calendar view">' + viewChips + '</div>' + viewBody() +
@@ -4973,7 +5436,7 @@
       ready +
       (shifts ? '<h2>' + (liveDesk() ? 'Shifts' : 'Sandbox shifts') + '</h2>' + shifts : '') +
       '<h2>Bookings and waitlist</h2>' + bookingList();
-    var page = '<div class="sched-page">' + head + uiLib.liveNote(ui.liveNote) + classPane + '</div>';
+    var page = '<div class="sched-page">' + head + (liveDesk() ? '' : uiLib.liveNote(ui.liveNote)) + classPane + '</div>';
     if (!isIpadLandscape()) return page;
     return '<div class="ipad-split sched-split" data-split="schedule"><div class="ipad-split-master">' + page +
       '</div><aside class="ipad-split-detail" aria-label="Class roster">' + classRosterPane() + '</aside></div>';
@@ -5014,7 +5477,8 @@
   function anyOpen(iso) {
     return previewSchools().some(function (school) {
       if (!inView(school.id) || !rules.schoolOpen(school.id, iso)) return false;
-      if (window.CrmScheduler && window.CrmScheduler.dayClosed(school.id, iso)) return false;
+      var closures = liveDesk() ? window.CrmScheduleLive : window.CrmScheduler;
+      if (closures && closures.dayClosed(school.id, iso)) return false;
       return true;
     });
   }
@@ -5140,7 +5604,7 @@
 
   function signupCounts(cls) {
     if (liveDesk()) {
-      return { enrolled: Number(cls.booked) || 0, capacity: Number(cls.capacity) || 0, waitlist: Number(cls.waitlist) || 0 };
+      return { enrolled: Number(cls.booked) || 0, capacity: Number(cls.capacity) || 0, waitlist: Number(cls.waitlisted) || 0 };
     }
     return rules.classHeadcount(cls, store.bookings || []);
   }
@@ -5152,7 +5616,8 @@
     var wait = counts.waitlist ? '<span class="signup-wait">' + counts.waitlist + ' waitlist</span>' : '';
     // The membership/credit gate is the same on nearly every class, so it stays on the
     // tap-through class detail rather than repeating on every dense day-list row.
-    var cancelled = cls.status === 'cancelled' ? '<span class="meta">Cancelled · ' + (cls.bookingsPolicy === 'cancel' ? 'bookings cancelled' : 'bookings kept') + '</span>' : '';
+    var cancelled = cls.status === 'cancelled' && liveDesk() ? '<span class="meta">Canceled' + (cls.cancelReason ? ' · ' + esc(cls.cancelReason) : '') + '</span>'
+      : cls.status === 'cancelled' ? '<span class="meta">Cancelled · ' + (cls.bookingsPolicy === 'cancel' ? 'bookings cancelled' : 'bookings kept') + '</span>' : '';
     return '<button type="button" class="card signup-row' + (full ? ' full' : '') + (cls.status === 'cancelled' ? ' off' : '') + '" data-act="class-open" data-id="' + esc(cls.id) + '">' +
       '<span class="signup-time">' + esc(rules.prettyTime(cls.time)) + '</span>' +
       '<span class="signup-name"><strong>' + esc(cls.title) + '</strong> <span class="meta">' + esc(uiLib.school(cls.locationId).name) + '</span>' + cancelled + '</span>' +
@@ -5200,6 +5665,39 @@
     return { enrolled: generated.concat(named), waitlist: wait, counts: counts };
   }
 
+  function pullSessionRoster(id) {
+    ui.liveSessionRosterError = '';
+    uiLib.api('/v1/schedule/sessions/' + encodeURIComponent(id) + '/roster').then(function (res) {
+      if (ui.classOpen !== id) return;
+      if (res.ok && res.body && Array.isArray(res.body.roster)) ui.liveSessionRoster = res.body.roster;
+      else ui.liveSessionRosterError = res.offline ? 'The CRM did not answer. This list did not load.' : 'This list did not load.';
+      ui.holdScroll = true;
+      render();
+    });
+  }
+
+  function tryAgainHtml(message, act) {
+    return '<div class="note" role="alert"><p>' + esc(message) + '</p><button type="button" class="big" data-act="' + act + '">Try again</button></div>';
+  }
+
+  /** One line per student with a check-in button on the day of the class. */
+  function liveRosterHtml(cls) {
+    if (ui.liveSessionRosterError) return tryAgainHtml(ui.liveSessionRosterError, 'retry-roster');
+    if (!ui.liveSessionRoster) return '<p class="quiet">Loading the list…</p>';
+    if (!ui.liveSessionRoster.length) return '<p class="quiet">No one is booked in this class yet.</p>';
+    function line(row) {
+      var name = ((row.firstName || '') + ' ' + (row.lastName || '')).trim() || 'Student';
+      var state = row.kind === 'trial' || !row.memberId ? '<span class="badge">Trial</span>'
+        : cls.date === store.today ? window.CrmCheckIn.buttonHtml(esc, { id: row.memberId, name: name, school: cls.locationId }, { sessionId: cls.id, inAt: row.checkedInAt })
+        : (row.checkedInAt || row.attendance === 'present' || row.attendance === 'late') ? '<span class="ci-in">Came</span>' : '';
+      var label = '<strong>' + esc(name) + '</strong>';
+      return '<div class="ci-row">' + (row.memberId ? '<button type="button" class="ci-who" data-act="open-member" data-id="' + esc(row.memberId) + '" data-name="' + esc(name) + '">' + label + '</button>' : '<span class="ci-who">' + label + '</span>') + state + '</div>';
+    }
+    var waiting = ui.liveSessionRoster.filter(function (row) { return row.status === 'waitlist'; });
+    return ui.liveSessionRoster.filter(function (row) { return row.status !== 'waitlist'; }).map(line).join('') +
+      (waiting.length ? '<h3>Waitlist</h3>' + waiting.map(line).join('') : '');
+  }
+
   function classRosterPane() {
     if (!ui.classOpen) {
       return '<div class="ipad-empty"><strong>Class roster</strong><p>Tap a class to check students in beside the list.</p></div>';
@@ -5216,11 +5714,12 @@
     return '<div class="roster-pane"><div class="split"><h2>' + esc(cls.title) + '</h2>' +
       '<button type="button" class="sheet-close" data-act="class-close">' + uiLib.icon('x') + ' Close</button></div>' +
       '<p class="lede">' + esc(rules.prettyDate(cls.date) + ' · ' + rules.prettyTime(cls.time) + ' · ' + uiLib.school(cls.locationId).name) + '</p>' +
-      '<p class="meta">' + roster.counts.enrolled + ' of ' + roster.counts.capacity + ' enrolled.' + (liveDesk() ? '' : ' Sample names.') + '</p>' +
+      checkInCard('class') +
+      '<p class="meta">' + (liveDesk() ? signupCounts(cls).enrolled + ' booked' + (signupCounts(cls).capacity ? ', room for ' + signupCounts(cls).capacity : '') + '.' : roster.counts.enrolled + ' of ' + roster.counts.capacity + ' enrolled. Sample names.') + '</p>' +
       classComposeActions(cls) +
-      '<ul class="roster-list">' + names + '</ul>' + wait +
+      (liveDesk() ? liveRosterHtml(cls) : '<ul class="roster-list">' + names + '</ul>' + wait) +
       (window.CrmScheduler ? window.CrmScheduler.rosterExtra(cls, schedCtx()) : '') +
-      '<button type="button" class="big" data-act="duplicate" data-id="' + esc(cls.id) + '">Duplicate session</button></div>';
+      (liveDesk() ? '' : '<button type="button" class="big" data-act="duplicate" data-id="' + esc(cls.id) + '">Duplicate session</button>') + '</div>';
   }
 
   function classRosterSheet() {
@@ -5255,12 +5754,8 @@
 
   function bookingList() {
     if (liveDesk()) {
-      var liveRows = ui.liveSessionRoster || [];
-      if (!ui.classOpen) return '<p class="quiet">Tap a class to see who is booked.</p>';
-      if (!liveRows.length) return '<p class="quiet">No one booked for this class yet.</p>';
-      return liveRows.map(function (row) {
-        return '<div class="card"><strong>' + esc((row.firstName || '') + ' ' + (row.lastName || '')) + '</strong><div class="meta">' + esc(row.status === 'waitlist' ? 'Waitlist' : 'Booked') + '</div></div>';
-      }).join('');
+      var openClass = ui.classOpen && classById(ui.classOpen);
+      return openClass ? liveRosterHtml(openClass) : '<p class="quiet">Tap a class to see who is booked.</p>';
     }
     var ids = classesHere(ui.day).map(function (cls) { return cls.id; });
     var rows = store.bookings.filter(function (row) { return ids.indexOf(row.classId) >= 0 && row.status !== 'cancelled'; });
@@ -5504,9 +5999,13 @@
   function money() {
     var fin = previewFinancials();
     if (liveDesk() && ui.liveBilling && ui.liveBilling.tiles) {
+      // Months come back oldest first, and a month with no payments has no row.
+      var asOf = String(ui.liveBilling.asOf || '');
+      var lastMonth = asOf.slice(5, 7) === '01' ? (Number(asOf.slice(0, 4)) - 1) + '-12' : asOf.slice(0, 5) + ('0' + (Number(asOf.slice(5, 7)) - 1)).slice(-2);
+      var lastRow = (ui.liveBilling.months || []).filter(function (row) { return row.key === lastMonth; })[0];
       fin = {
         collectedCents: ui.liveBilling.tiles.collected.cents || 0,
-        lastMonthCents: 0,
+        lastMonthCents: lastRow ? lastRow.collectedCents : 0,
         scheduledCents: (ui.liveBilling.tiles.stillExpected && ui.liveBilling.tiles.stillExpected.cents) || 0,
         pastDueCents: (ui.liveBilling.tiles.pastDue && ui.liveBilling.tiles.pastDue.cents) || 0,
         categories: (ui.liveBilling.categories || []).map(function (row) { return { name: row.label || row.id, cents: row.cents || 0 }; }),
@@ -5516,9 +6015,9 @@
     }
     var max = fin.categories[0].cents || 1;
     var liveMoney = ui.liveBilling && ui.liveBilling.tiles
-      ? '<div class="note">' + (liveDesk() ? 'Live paid collections from the CRM. ' : 'Billing summary. ') + (ui.chargesOn ? 'Charges are on (BILLING_CHARGES_ENABLED=1). ' : 'Charges are off (BILLING_CHARGES_ENABLED=0). ') + 'Collected ' + esc(uiLib.money(ui.liveBilling.tiles.collected.cents)) + '.</div>'
+      ? '<div class="note">' + (liveDesk() ? 'Live paid collections from the CRM. ' : 'Billing summary. ') + (ui.chargesOn ? 'Card charges are on. ' : 'Card charges are off. ') + 'Collected ' + esc(uiLib.money(ui.liveBilling.tiles.collected.cents)) + '.</div>'
       : '';
-    var scopeNote = (store.schoolScope || 'all') === 'all' ? '' : '<div class="note">Vital Stats on Today follows ' + esc(uiLib.school(store.schoolScope).name) + '.</div>';
+    var scopeNote = (store.schoolScope || 'all') === 'all' || (liveDesk() && !seesTotals()) ? '' : '<div class="note">' + (liveDesk() ? 'These totals are for ' : 'Vital Stats on Today follows ') + esc(uiLib.school(store.schoolScope).name) + '.</div>';
     // Numbers first (This month → Income by category → Sold by → Transactions link),
     // then the configuration panels tucked into a collapsible Settings section so the
     // page reads as a report rather than a stack of mixed cards.
@@ -5534,30 +6033,52 @@
       fin.soldBy.map(function (row) {
         return '<div class="sold-row" role="row"><span data-label="Name">' + esc(row.name) + '</span><span data-label="Memberships">' + esc(row.memberships) + '</span><span class="tabular" data-label="Amount">' + esc(uiLib.money(row.cents)) + '</span></div>';
       }).join('') + '</div>';
-    var settings = '<details class="fin-settings"' + (ui.billingSettingsOpen ? ' open' : '') + '><summary><span>Billing settings</span><span class="meta">Fees · sales tax · household discounts · QuickBooks · card campaign</span></summary>' +
+    var settings = '<details class="fin-settings"' + (ui.billingSettingsOpen ? ' open' : '') + '><summary><span>Billing settings</span><span class="meta">' + (settingsDesk() ? 'Refunds' : 'Fees · sales tax · refunds' + (liveDesk() ? '' : ' · household discounts · QuickBooks · card campaign')) + '</span></summary>' +
       '<div class="fin-settings-body">' +
-      (window.CrmGrowth ? window.CrmGrowth.feePanel(studioCtx()) : '') +
-      (window.CrmGrowth && window.CrmGrowth.taxPanel ? window.CrmGrowth.taxPanel(studioCtx()) : '') +
+      (settingsDesk() ? '<p>Sales tax, tuition fees, and receipts are in <a href="#settings-billing">Settings, Payments</a>.</p>' : '') +
+      (window.CrmGrowth && !settingsDesk() ? window.CrmGrowth.feePanel(studioCtx()) + window.CrmGrowth.taxPanel(studioCtx()) : '') +
+      (window.CrmPaymentChecks && !(settingsDesk() && canOpenSettings()) ? window.CrmPaymentChecks.receiptsHtml(floorCtx()) : '') +
+      (window.CrmTransactions ? window.CrmTransactions.controlsHtml(moneyCtx()) : '') +
       (window.CrmHousehold ? window.CrmHousehold.panel(studioCtx()) : '') +
-      qboCard() +
+      (liveDesk() ? '' : qboCard()) +
       cardCampaignPanel() +
       '</div></details>';
-    var taxReport = window.CrmGrowth && window.CrmGrowth.taxReportHtml ? window.CrmGrowth.taxReportHtml(studioCtx()) : '';
+    var taxReport = window.CrmGrowth && window.CrmGrowth.taxReportHtml && (!liveDesk() || seesMoney()) ? window.CrmGrowth.taxReportHtml(studioCtx()) : '';
     return '<h1>Billing</h1>' + uiLib.liveNote(ui.liveNote) + liveMoney + scopeNote +
-      '<p class="lede">' + (liveDesk() ? ('Paid collections from imported payments. Scheduled and pending rows are not counted as collected. ' + (ui.chargesOn ? 'Live charging is on.' : 'Live charging stays parked.')) : 'Sign in with finance access to load the live summary. Nothing is charged.') + '</p>' +
+      '<p class="lede">' + (liveDesk() ? ((seesTotals() ? 'Payments collected, before sales tax and card fees. Scheduled and pending payments are not counted. ' : '') + (ui.chargesOn ? 'Card charges are on.' : 'Card charges are off.')) : 'Sign in with finance access to load the live summary. Nothing is charged.') + '</p>' +
       '<div class="note">' + esc((data && data.tuitionNote) || 'Belt testing is included with tuition.') + '</div>' +
-      '<div class="fin-section-head"><h2>This month</h2><button type="button" class="textbtn" data-act="mp-walkin-open">Record cash or a check</button><button type="button" class="textbtn" data-act="money-view" data-view="transactions">See all transactions →</button></div>' +
-      tiles +
-      '<h2>Income by category</h2>' + categories +
-      '<h2>Sold by</h2>' + soldBy +
+      '<div class="fin-section-head"><h2>' + (seesTotals() ? 'This month' : 'Payments') + '</h2>' + (can('pos') ? '<button type="button" class="textbtn" data-act="mp-walkin-open">Record cash or a check</button>' : '') + '<button type="button" class="textbtn" data-act="money-view" data-view="transactions">See all transactions →</button></div>' +
+      (!liveDesk() ? tiles + '<h2>Income by category</h2>' + categories + '<h2>Sold by</h2>' + soldBy
+        : !seesTotals() ? ''
+        : ui.liveBilling ? tiles + '<h2>Income by category</h2>' + categories
+        : ui.billingError ? tryAgainHtml(ui.billingError, 'retry-billing') : '<p class="quiet">Loading totals…</p>') +
       settings +
       taxReport;
   }
 
+  /** Finance access. The server decides; this only hides a page that would refuse. */
+  function seesMoney() { return liveDesk() && ui.seesMoney === true; }
+
+  /** The Billing pages this login can open. Payroll still runs on made-up hours, so it is not on the live desk. */
+  function moneyViews() {
+    var items = [['billing', 'Billing'], ['run', 'Billing run'], ['transactions', 'Transactions'], ['tax', 'Sales tax'], ['payroll', 'Payroll']];
+    return items.filter(function (it) {
+      if (!pageReady('money', it[0])) return false;
+      if (it[0] === 'run') return seesMoney();
+      if (!liveDesk()) return true;
+      return it[0] === 'tax' ? seesMoney() : can('billing');
+    });
+  }
+  function moneyViewNow() {
+    var items = moneyViews();
+    var mine = items.filter(function (it) { return it[0] === (ui.moneyView || 'billing'); })[0];
+    return mine ? mine[0] : items.length ? items[0][0] : 'billing';
+  }
+
   function moneyNav() {
-    var items = [['billing', 'Billing'], ['transactions', 'Transactions'], ['tax', 'Sales tax'], ['payroll', 'Payroll']];
+    var items = moneyViews();
     return '<div class="chips hq-subnav" aria-label="Billing">' + items.map(function (it) {
-      var on = (ui.moneyView || 'billing') === it[0];
+      var on = moneyViewNow() === it[0];
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="money-view" data-view="' + it[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(it[1]) + '</button>';
     }).join('') + '</div>';
   }
@@ -5830,7 +6351,9 @@
     if (!geoLive() || ui.geoLoaded) return;
     ui.geoLoaded = true;
     uiLib.api('/v1/geo/students').then(function (res) {
-      if (res.ok && res.body) { ui.geoAgg = res.body; render(); }
+      if (res.ok && res.body) ui.geoAgg = res.body;
+      else ui.geoError = res.status === 403 ? 'Your login cannot open the map.' : 'The map did not load.';
+      render();
     });
   }
   // Deterministic preview postals near each school, so clusters form for the demo.
@@ -5869,7 +6392,7 @@
     var baseAgg = live
       ? (ui.geoAgg ? window.CrmGeoMap.aggFromApi(ui.geoAgg) : null)
       : buildPreviewGeoAgg();
-    if (!baseAgg) return '<h1>Student map</h1><p class="lede">Loading the map…</p>';
+    if (!baseAgg) return '<h1>Student map</h1>' + (ui.geoError ? tryAgainHtml(ui.geoError, 'retry-map') : '<p class="lede">Loading the map…</p>');
 
     // Which schools appear in the data (plus any the actor scopes to).
     var present = {};
@@ -5889,7 +6412,7 @@
 
     var unlocated = baseAgg.unlocated != null ? baseAgg.unlocated : baseAgg.offMap || 0;
     var summary = '<p class="meta">' + agg.located + ' of ' + baseAgg.total + ' students placed by home postal code' +
-      (unlocated ? ' · ' + unlocated + ' without a mappable postal' : '') +
+      (unlocated ? ' · ' + unlocated + ' with no postal code we can place' : '') +
       (baseAgg.offMap && baseAgg.offMap !== unlocated ? '' : '') + '.</p>';
 
     return '<h1>Student map</h1>' +
@@ -5898,7 +6421,7 @@
       '<div class="geo-wrap">' + window.CrmGeoMap.svg(agg, { schools: visibleSchools }) + '</div>' +
       summary +
       '<p class="meta">' + (live
-        ? 'Live counts from your schools — this view reads aggregates only (no home addresses leave the system) and changes nothing.'
+        ? 'The map uses postal codes only. It never shows a home address.'
         : 'Preview — a sample spread on this device. Connect live data to map your real roster.') + '</p>';
   }
 
@@ -5923,7 +6446,9 @@
     if (!funnelLive() || ui.funnelLoaded) return;
     ui.funnelLoaded = true;
     uiLib.api('/v1/reports/funnel').then(function (res) {
-      if (res.ok && res.body) { ui.funnelData = res.body; render(); }
+      if (res.ok && res.body) ui.funnelData = res.body;
+      else ui.funnelError = res.status === 403 ? 'Your login cannot open this report.' : 'This report did not load.';
+      render();
     });
   }
   function funnelBar(label, value, max, tone) {
@@ -5935,7 +6460,7 @@
     var live = funnelLive();
     if (live) loadFunnelLive();
     var f = live ? ui.funnelData : FUNNEL_SAMPLE;
-    if (!f) return '<h1>Conversion funnel</h1><p class="lede">Loading…</p>';
+    if (!f) return '<h1>Conversion funnel</h1>' + (ui.funnelError ? tryAgainHtml(ui.funnelError, 'retry-funnel') : '<p class="lede">Loading…</p>');
     var max = Math.max(1, f.leads || 0);
     var rateChip = function (label, val) {
       return '<div class="funnel-stat"><div class="funnel-stat-num">' + (val || 0) + '%</div><div class="meta">' + esc(label) + '</div></div>';
@@ -5975,12 +6500,17 @@
   function loadBtEvents() {
     if (!btLive() || ui.btLoaded) return;
     ui.btLoaded = true;
-    uiLib.api('/v1/testing-events').then(function (res) { if (res.ok && res.body && res.body.events) { ui.btEvents = res.body.events; render(); } });
+    uiLib.api('/v1/testing-events').then(function (res) {
+      if (res.ok && res.body && res.body.events) ui.btEvents = res.body.events;
+      else ui.btError = 'Testing events did not load.';
+      render();
+    });
   }
   function openBtEvent(id) {
     if (!btLive()) { ui.btOpen = BT_SAMPLE_EVENT; render(); return; }
     uiLib.api('/v1/testing-events/' + encodeURIComponent(id)).then(function (res) {
       if (res.ok && res.body && res.body.event) { ui.btOpen = { event: res.body.event, roster: res.body.roster || [] }; render(); }
+      else toast('bad', 'That testing event did not open. Try again.');
     });
   }
   function btBeltOrder(roster) {
@@ -6104,10 +6634,10 @@
     else if (act === 'js-promote') tap = { type: 'confirm', id: id };
     else if (act === 'js-promote-no') tap = { type: 'confirm-clear' };
     else if (act === 'js-promote-yes') {
+      if (btLive()) { btPatch(id, { promoted: true }); return; }
       ui.btSheetModel = sheetApi.applyTap(ui.btSheetModel, { type: 'promoted', id: id });
       render();
-      if (btLive()) btPatch(id, { promoted: true });
-      else toast('ok', 'Promotion recorded on this card. The rank advance still runs through the rank engine.');
+      toast('ok', 'Promotion recorded on this card. The rank advance still runs through the rank engine.');
       return;
     }
     if (!tap) return;
@@ -6142,23 +6672,23 @@
       var order = btBeltOrder(roster);
       var rows = roster.length ? roster.map(function (r) {
         return '<div class="card bt-reg"><div class="split"><strong>' + esc(r.name) + '</strong>' +
-          (r.promoted ? '<span class="badge ok">Promoted</span>' : '<button type="button" class="chip" data-act="bt-promote" data-id="' + esc(r.id) + '">Promote</button>') + '</div>' +
+          (r.promoted ? '<span class="badge ok">Promoted</span>' + (btLive() ? '<button type="button" class="chip" data-act="bt-undo" data-id="' + esc(r.id) + '">Take back</button>' : '') : '<button type="button" class="chip" data-act="bt-promote" data-id="' + esc(r.id) + '">Promote</button>') + '</div>' +
           (btRosterMeta(r) ? '<div class="meta">' + esc(btRosterMeta(r)) + '</div>' : '') +
           '<div class="bt-fields"><label>Next rank<input value="' + esc(r.nextRank || '') + '" data-act="bt-rank" data-id="' + esc(r.id) + '"></label>' +
           '<label class="bt-paid"><input type="checkbox"' + (r.paid ? ' checked' : '') + ' data-act="bt-paid" data-id="' + esc(r.id) + '"> Paid</label></div></div>';
       }).join('') : '<p class="quiet">No students on this roster yet.</p>';
       var orderHtml = order.length ? '<div class="bt-order">' + order.map(function (o) { return '<span class="badge">' + esc(o.nextRank) + ': ' + o.count + '</span>'; }).join('') + '</div>' : '';
       return '<button type="button" class="textbtn" data-act="bt-back">‹ All testing events</button>' +
-        '<h1>' + esc(ev.name) + '</h1><p class="lede">' + esc(ev.testOn) + ' · ' + esc(uiLib.school(ev.locationId).name) + (ev.priceCents ? ' · ' + esc(uiLib.money(ev.priceCents)) : '') + '</p>' +
+        '<h1>' + esc(ev.name) + '</h1><p class="lede">' + esc(rules.prettyDate(ev.testOn)) + ' · ' + esc(uiLib.school(ev.locationId).name) + (ev.priceCents ? ' · ' + esc(uiLib.money(ev.priceCents)) : '') + '</p>' +
         '<button type="button" class="big primary" data-act="bt-sheet">Open score sheet</button>' +
         '<h2>Belt order</h2>' + (orderHtml || '<p class="quiet">No ranks assigned yet.</p>') +
         '<h2>Roster</h2>' + rows +
-        '<p class="meta">' + (btLive() ? 'Editing is gated off (BELT_TESTING_ENABLED=0). Promotion is recorded here; the rank advance runs through the rank engine.' : 'Sample event. Connect live data to manage a real test.') + '</p>';
+        '<p class="meta">' + (btLive() ? 'Promote changes the student’s belt right away. Leave Next rank blank to use the next belt.' : 'Sample event. Connect live data to manage a real test.') + '</p>';
     }
     var events = btLive() ? (ui.btEvents || []) : [BT_SAMPLE_EVENT.event];
     var list = events.length ? events.map(function (e) {
-      return '<button type="button" class="card bt-event" data-act="bt-open" data-id="' + esc(e.id) + '"><strong>' + esc(e.name) + '</strong><div class="meta">' + esc(e.testOn) + ' · ' + esc(uiLib.school(e.locationId).name) + ' · ' + esc(e.status) + '</div></button>';
-    }).join('') : '<p class="quiet">No testing events yet.</p>';
+      return '<button type="button" class="card bt-event" data-act="bt-open" data-id="' + esc(e.id) + '"><strong>' + esc(e.name) + '</strong><div class="meta">' + esc(rules.prettyDate(e.testOn)) + ' · ' + esc(uiLib.school(e.locationId).name) + ' · ' + esc(e.status) + '</div></button>';
+    }).join('') : btLive() && ui.btError ? tryAgainHtml(ui.btError, 'retry-testing') : btLive() && !ui.btEvents ? '<p class="quiet">Loading…</p>' : '<p class="quiet">No testing events yet.</p>';
     var f = ui.btForm;
     var sel = '<select id="bt-school" data-act="bt-field" data-field="school">' + BT_SCHOOLS.map(function (s) { return '<option value="' + s[0] + '"' + (f.school === s[0] ? ' selected' : '') + '>' + esc(s[1]) + '</option>'; }).join('') + '</select>';
     return '<h1>Testing events</h1><p class="lede">Create a belt test, build the roster, score and promote, and pull a belt-order report.</p>' +
@@ -6168,7 +6698,7 @@
       '<label>Date<input id="bt-date" type="date" value="' + esc(f.testOn) + '" data-act="bt-field" data-field="testOn"></label>' +
       '<label>School' + sel + '</label></div>' +
       '<button type="button" class="big primary" data-act="bt-create"' + (ui.btBusy ? ' disabled' : '') + '>Create testing event</button>' +
-      '<p class="meta">Gated off (<code>BELT_TESTING_ENABLED=0</code>). While off, nothing is saved.</p></div>';
+      (btLive() ? '' : '<p class="meta">Practice only. Nothing is saved.</p>') + '</div>';
   }
   function createBtEvent() {
     if (ui.btBusy) return;
@@ -6178,7 +6708,7 @@
     ui.btBusy = true; render();
     uiLib.api('/v1/testing-events', { method: 'POST', body: { name: f.name, testOn: f.testOn, locationId: f.school } }).then(function (res) {
       ui.btBusy = false;
-      if (res.ok && res.body && res.body.disabled) toast('ok', 'Testing events are gated off (BELT_TESTING_ENABLED=0). Nothing was saved.');
+      if (res.ok && res.body && res.body.disabled) toast('bad', 'Testing events are turned off, so nothing was saved. Ask an administrator.');
       else if (res.ok && res.body && res.body.event) { ui.btForm = { name: '', testOn: '', school: f.school }; ui.btLoaded = false; toast('ok', 'Testing event created.'); }
       else toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not create the event.');
       render();
@@ -6187,8 +6717,20 @@
   function btPatch(rid, patch) {
     if (!btLive() || !ui.btOpen) { toast('ok', 'Editing is live-data only here.'); return; }
     uiLib.api('/v1/testing-events/' + encodeURIComponent(ui.btOpen.event.id) + '/registrations/' + encodeURIComponent(rid), { method: 'PATCH', body: patch }).then(function (res) {
-      if (res.ok && res.body && res.body.disabled) toast('ok', 'Editing is gated off (BELT_TESTING_ENABLED=0). Nothing was saved.');
-      else if (res.ok && res.body && res.body.registration) { openBtEvent(ui.btOpen.event.id); }
+      if (res.ok && res.body && res.body.disabled) toast('bad', 'Testing events are turned off, so nothing was saved. Ask an administrator.');
+      else if (res.ok && res.body && res.body.registration) {
+        var award = res.body.award;
+        if (award && award.already) toast('ok', 'Already moved up on this day, to ' + award.to + '. The belt did not change again.');
+        else if (award) toast('ok', award.current ? 'Promoted to ' + award.to + '.' : award.to + ' was added to the belt history. A later belt is already on file.');
+        else if (patch.promoted === false && res.body.beltKept) toast('bad', 'The Promoted mark is off, but the belt did not change. It was given on an event or the profile. Change it on the profile.');
+        else if (patch.promoted === false) toast('ok', 'Promotion taken back. The belt is back to what it was.');
+        else ui.toast = null;
+        if (ui.btSheetModel && patch.promoted != null) {
+          ui.btSheetModel.confirmId = '';
+          (ui.btSheetModel.sheet.roster || []).forEach(function (row) { if (row.id === rid) row.promoted = res.body.registration.promoted; });
+        }
+        openBtEvent(ui.btOpen.event.id);
+      }
       else toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not save.');
     });
   }
@@ -6311,11 +6853,20 @@
   }
 
   function composeHeaderBtn() {
+    if (!can('messaging')) return '';
     return '<button type="button" class="compose-header-btn" data-act="compose-open" aria-keyshortcuts="C">' +
       composeIcon() + '<span>New Message</span></button>';
   }
 
+  /** On a phone the button floats, so pages with their own buttons go without it. */
+  function composeFits() {
+    if (ui.drawer || ui.eventFocus || ui.classOpen || ui.moreOpen || ui.waiverScreen || ui.partyScreen || ui.pipeStep) return false;
+    if (ui.tab === 'people') return ui.peopleView !== 'settings';
+    return ['today', 'radar', 'schedule', 'inbox', 'pulse'].indexOf(ui.tab) >= 0;
+  }
+
   function composeFab() {
+    if (!can('messaging') || (liveDesk() && !composeFits())) return '';
     if (ui.tab === 'inbox' && ui.inboxView === 'family' && ui.center && ui.center.open) return ''; // it would cover the reply box
     if (ui.composeOpen) return '';
     return '<button type="button" class="compose-fab" data-act="compose-open" aria-label="Compose">' +
@@ -6323,14 +6874,14 @@
   }
 
   function memberComposeActions(who) {
-    if (!who || !who.id) return '';
+    if (!who || !who.id || !can('messaging')) return '';
     return '<div class="profile-actions compose-shortcuts">' +
       '<button type="button" class="big" data-act="compose-member" data-id="' + esc(who.id) + '" data-channel="text">Text</button>' +
       '<button type="button" class="big" data-act="compose-member" data-id="' + esc(who.id) + '" data-channel="email">Email</button></div>';
   }
 
   function classComposeActions(cls) {
-    if (!cls || !cls.id) return '';
+    if (!cls || !cls.id || !can('messaging')) return '';
     return '<div class="profile-actions compose-shortcuts">' +
       '<button type="button" class="big" data-act="compose-class" data-id="' + esc(cls.id) + '" data-channel="text">Text</button>' +
       '<button type="button" class="big" data-act="compose-class" data-id="' + esc(cls.id) + '" data-channel="email">Email</button></div>';
@@ -6352,14 +6903,18 @@
       seen[id] = true;
       rows.push({ memberId: id, name: name || id });
     }
+    // Live rows become real recipients, so only people the server listed for the open class.
+    if (liveDesk()) {
+      if (ui.classOpen === cls.id) (ui.liveSessionRoster || []).forEach(function (row) {
+        if (row.status !== 'waitlist') add(row.memberId, ((row.firstName || '') + ' ' + (row.lastName || '')).trim());
+      });
+      return rows;
+    }
     (store.bookings || []).forEach(function (row) {
       if (row.classId !== cls.id || row.status === 'cancelled') return;
       var who = findPerson(row.personId);
       if (who && who.id) add(who.id, ((who.first || '') + ' ' + (who.last || '')).trim());
     });
-    // The sample studio fills a class with sample students. Never guess on the live desk:
-    // these rows become real recipients.
-    if (liveDesk()) return rows;
     var pool = roster().filter(function (row) {
       return row && row.role !== 'parent' && row.school === cls.locationId;
     });
@@ -6376,6 +6931,7 @@
   }
 
   function openQuickCompose(opts) {
+    if (!can('messaging')) { toast('bad', 'Your login cannot send messages.'); return; }
     opts = opts || {};
     captureMsgDraft();
     if (opts.channel) ui.audChannel = (opts.channel === 'sms' || opts.channel === 'text') ? 'sms' : 'email';
@@ -6412,6 +6968,7 @@
 
   function inbox() {
     if (!ui.inboxView) ui.inboxView = 'compose';
+    if (ui.inboxView === 'compose' && !can('messaging')) ui.inboxView = 'history';
     var view = ui.inboxView;
     function tabBtn(id, label) {
       var on = view === id;
@@ -6420,8 +6977,8 @@
     var subTabs = '<div class="chips inbox-subtabs" role="tablist" aria-label="Messages">' +
       tabBtn('history', 'All messages') +
       tabBtn('family', 'Conversations' + (center() ? countBadge(center().badge(ui)) : '')) +
-      tabBtn('compose', 'Compose') +
-      tabBtn('system', 'System emails') +
+      (can('messaging') ? tabBtn('compose', 'Compose') : '') +
+      (pageReady('inbox', 'system') ? tabBtn('system', 'System emails') : '') +
       '</div>';
     if (view === 'compose') {
       return '<h1>Messages</h1>' + subTabs + (ui.composeOpen ? '<p class="lede">Quick Compose is open. Close it to keep writing here.</p>' : composeFormHtml('page'));
@@ -6484,7 +7041,7 @@
         ui.liveThreads = res.body.threads;
         ui.liveThreadsError = '';
       } else {
-        ui.liveThreadsError = res.offline ? 'The live CRM API is offline.' : 'The family inbox could not be loaded.';
+        ui.liveThreadsError = res.offline ? 'The CRM did not answer.' : 'The family inbox could not be loaded.';
       }
       ui.holdScroll = true;
       render();
@@ -6557,7 +7114,7 @@
     var rows = ui.thread && ui.thread.destinations && ui.thread.destinations[channel];
     if (!rows) return 'This goes to the family’s contact on file right away.';
     if (!rows.length) return channel === 'sms' ? 'No mobile number on file for this family.' : 'No email on file for this family.';
-    return 'Goes right away to ' + rows.map(function (row) { return row.name + ', ' + window.CrmMessageSend.show(row.address); }).join('; ') + '.';
+    return 'Goes right away to ' + rows.map(function (row) { return esc(row.name) + ', ' + esc(window.CrmMessageSend.show(row.address)); }).join('; ') + '.';
   }
 
   function sendLiveReply() {
@@ -6881,10 +7438,6 @@
 
   function pullCrmVitals() {
     if (uiLib.dataMode() !== 'live' || !liveSignedIn()) { ui.crmVitals = null; ui.crmToday = liveDesk() ? ui.crmToday : null; return; }
-    if (liveDesk()) {
-      pullLiveToday();
-      return;
-    }
     uiLib.api('/v1/desk/vitals').then(function (res) {
       if (res.ok && res.body && res.body.enabled) { ui.crmVitals = res.body; render(); }
       else ui.crmVitals = null;
@@ -6904,6 +7457,7 @@
       if (res.ok && res.body && (res.body.source === 'crm' || res.body.live === true)) {
         ui.crmToday = res.body;
         ui.crmTodayError = '';
+        if (window.CrmCheckIn) window.CrmCheckIn.seed(res.body, store.today);
         ui.crmVitals = {
           enabled: true,
           revenueCents: res.body.revenueCents,
@@ -6913,7 +7467,7 @@
       } else {
         // Keep the last successful payload. Never invent $0 / 0 tiles.
         ui.crmTodayError = res.offline
-          ? 'Vital Stats could not be loaded. The live CRM API is offline.'
+          ? 'Vital Stats could not be loaded. The CRM did not answer.'
           : 'Vital Stats could not be loaded.';
         render();
       }
@@ -6925,11 +7479,12 @@
     uiLib.api(liveDesk() ? '/v1/desk/events' : '/v1/events?filter=all').then(function (res) {
       if (res.ok && res.body && res.body.events && res.body.charges === false) {
         ui.liveEvents = res.body.events;
+        ui.payOnlineSchools = res.body.payOnlineSchools || [];
         ui.liveEventsError = '';
         render();
       } else if (liveDesk()) {
         ui.liveEventsError = res.offline
-          ? 'Upcoming events could not be loaded. The live CRM API is offline.'
+          ? 'Upcoming events could not be loaded. The CRM did not answer.'
           : 'Upcoming events could not be loaded.';
         render();
       }
@@ -6938,10 +7493,18 @@
 
   function pullLiveSessions() {
     if (!liveDesk() || !liveSignedIn()) { ui.liveSessions = []; return; }
-    var from = rules.addDays(store.today, -45);
-    var through = rules.addDays(store.today, 75);
+    // Today needs one week. The calendar asks for the wider range when it opens.
+    var wide = ui.tab === 'schedule' || !!ui.sessionsLiveLoaded;
+    ui.sessionsWide = wide;
+    var from = rules.addDays(store.today, wide ? -45 : 0);
+    var through = rules.addDays(store.today, wide ? 75 : 7);
+    ui.sessionsSeq = (ui.sessionsSeq || 0) + 1;
+    var seq = ui.sessionsSeq;
     uiLib.api('/v1/schedule/sessions?from=' + encodeURIComponent(from) + '&through=' + encodeURIComponent(through) + '&to=' + encodeURIComponent(through) + ((store.schoolScope && store.schoolScope !== 'all') ? '&locationId=' + encodeURIComponent(store.schoolScope) : '')).then(function (res) {
-      ui.liveSessions = (res.ok && res.body && Array.isArray(res.body.sessions)) ? res.body.sessions : [];
+      if (seq !== ui.sessionsSeq) return;
+      if (res.ok && res.body && Array.isArray(res.body.sessions)) { ui.liveSessions = res.body.sessions; ui.liveSessionsError = ''; }
+      else ui.liveSessionsError = 'Classes did not load.' + (res.offline ? ' The CRM did not answer.' : '');
+      ui.holdScroll = true;
       render();
     });
   }
@@ -6955,8 +7518,10 @@
     params.push('limit=50');
     params.push('offset=' + encodeURIComponent(String(ui.leadOffset || 0)));
     uiLib.api('/v1/desk/leads?' + params.join('&')).then(function (res) {
-      ui.liveLeads = (res.ok && res.body && Array.isArray(res.body.leads)) ? res.body.leads : [];
-      ui.liveLeadsTotal = (res.ok && res.body && res.body.total != null) ? Number(res.body.total) || 0 : ui.liveLeads.length;
+      var got = res.ok && res.body && Array.isArray(res.body.leads);
+      ui.liveLeadsError = got ? '' : 'Leads did not load.' + (res.offline ? ' The CRM did not answer.' : '');
+      ui.liveLeads = got ? res.body.leads : [];
+      ui.liveLeadsTotal = (got && res.body.total != null) ? Number(res.body.total) || 0 : ui.liveLeads.length;
       render();
     });
   }
@@ -6964,21 +7529,39 @@
   function pullLiveDesk() {
     if (!liveDesk() || !liveSignedIn()) return;
     uiLib.api('/v1/staff/me').then(function (res) {
-      if (!res.ok || !res.body) return;
+      if (!res.ok || !res.body) {
+        ui.billingError = ui.billingError || 'These totals did not load.';
+        render();
+        return;
+      }
       ui.actorEmail = res.body.email || ui.actorEmail;
       ui.actorName = res.body.name || '';
       ui.actorFirstName = res.body.firstName || '';
       ui.allowedSchools = res.body.allSchools ? null : (res.body.locationIds || []);
+      ui.schoolsKnown = true;
+      ui.settingsRight = res.body.access ? res.body.access.settings === true : res.body.allSchools === true || res.body.role === 'admin';
+      ui.canFinance = res.body.canFinance === true;
+      ui.access = res.body.access || null;
+      // Instructors do not enroll anyone, so they do not get the Memberships page.
+      ui.mayEnroll = res.body.canEnroll !== false;
+      pullBillingSummary();
       render();
     });
+    pullForSchool();
+    pullParties();
+  }
+
+  /** Everything on screen that changes with the school picker. */
+  function pullForSchool() {
+    if (!liveDesk() || !liveSignedIn()) return;
     pullLiveToday();
     pullLiveSessions();
     pullLiveLeads();
-    uiLib.api('/v1/parties/bookings').then(function (res) {
-      ui.liveParties = (res && res.ok && res.body && Array.isArray(res.body.bookings)) ? res.body.bookings : [];
-      ui.partyLiveLoaded = true;
-      render();
-    });
+    pullHq();
+    if (ui.schoolsKnown) pullBillingSummary();
+    ui.pipelineCountAsked = false;
+    if (ui.peopleView === 'ads') pullAds();
+    if (window.CrmRetentionRadar) window.CrmRetentionRadar.pull(radarCtx());
   }
 
   function pullHq() {
@@ -7442,7 +8025,7 @@
       '<button type="button" class="hq-card" data-act="people-view" data-view="reviews">' + uiLib.icon('star') + '<span><strong>Reviews</strong><span class="meta">Asks &amp; reputation</span></span></button>' +
       '<button type="button" class="hq-card" data-act="people-view" data-view="map">' + uiLib.icon('pin') + '<span><strong>Student map</strong><span class="meta">Where students live</span></span></button>' +
       '<button type="button" class="hq-card" data-act="people-view" data-view="funnel">' + uiLib.icon('chart') + '<span><strong>Conversion funnel</strong><span class="meta">Lead → trial → member</span></span></button>' +
-      (isAdminStaff() ? '<button type="button" class="hq-card" data-act="people-view" data-view="settings">' + uiLib.icon('grid') + '<span><strong>Admin settings</strong><span class="meta">Staff, schools, settings</span></span></button>' : '') +
+      (canOpenSettings() ? '<button type="button" class="hq-card" data-act="people-view" data-view="settings">' + uiLib.icon('grid') + '<span><strong>Admin settings</strong><span class="meta">Staff, schools, settings</span></span></button>' : '') +
       '</div>';
   }
 
@@ -7527,8 +8110,10 @@
       : '';
     var src = ui.pipelineSource ? '&source=' + encodeURIComponent(ui.pipelineSource) : '';
     uiLib.api('/v1/members/pipeline?status=' + encodeURIComponent(bucket) + q + ev + src).then(function (res) {
-      if (res.ok && res.body && res.body.rows) { ui.pipelineLive = res.body; render(); }
-      else ui.pipelineLive = null;
+      if (res.ok && res.body && res.body.rows) { ui.pipelineLive = res.body; ui.pipelineError = ''; render(); return; }
+      ui.pipelineLive = null;
+      ui.pipelineError = 'This list did not load.' + (res.offline ? ' The CRM did not answer.' : '');
+      if (liveDesk()) render();
     });
   }
 
@@ -7552,6 +8137,10 @@
       if (row.pipelineStatus === 'trial_booked') return btn('convert', 'Convert to member');
       return btn('book-trial', 'Book a trial') + btn('convert', 'Convert');
     }
+    if (row.cancelsOn) {
+      return (row.status === 'hold' ? btn('resume', 'Resume') : row.status === 'active' ? btn('hold', 'Place on hold') : '') +
+        (row.cancelsOn > store.today ? btn('keep', 'Keep the membership') : '') + btn('cancel', 'Change last day');
+    }
     if (row.status === 'active') return btn('hold', 'Place on hold') + btn('cancel', 'Cancel');
     if (row.status === 'hold') return btn('resume', 'Resume');
     return btn('reactivate', 'Reactivate');
@@ -7563,12 +8152,12 @@
       : '';
     var sub = row.kind === 'lead'
       ? (row.guardianName ? row.guardianName + (row.childAge ? ' · age ' + row.childAge : '') : '') + (row.trialOn ? ' · trial ' + rules.prettyDate(row.trialOn) : '')
-      : (row.programLabel || 'Member') + (row.rankLabel ? ' · ' + row.rankLabel : '') +
+      : (row.cancelsOn ? 'Ends ' + rules.prettyDate(row.cancelsOn) + ' · ' : '') + (row.programLabel || 'Member') + (row.rankLabel ? ' · ' + row.rankLabel : '') +
         (row.holdResumeOn ? ' · resumes ' + rules.prettyDate(row.holdResumeOn) : '') +
         (row.cancelReason ? ' · ' + row.cancelReason : '');
     return '<article class="card pipe-card' + (ui.leadPick === row.id ? ' on' : '') + '" data-act="lead-pick" data-id="' + esc(row.id) + '"><div class="split"><strong>' + esc(row.name) + '</strong>' + badge + '</div>' +
       '<span class="meta">' + esc(uiLib.school(row.locationId).name + (sub ? ' · ' + sub : '')) + '</span>' +
-      '<div class="pipe-actions">' + pipeActions(row) + '</div></article>';
+      (liveDesk() && ui.pipeStep && ui.pipeStep.id === row.id ? window.CrmPipeStep.html(esc, ui, row.id, store.today) : '<div class="pipe-actions">' + pipeActions(row) + '</div>') + '</article>';
   }
 
   function pipelineView() {
@@ -7582,12 +8171,15 @@
         esc(b[1]) + (typeof n === 'number' ? ' <span class="chip-count">' + n + '</span>' : '') + '</button>';
     }).join('');
     var rows = (data0.rows || []);
-    var body = rows.length ? rows.map(pipeCard).join('') : '<p class="quiet">No one in this stage for this scope.</p>';
+    var waiting = liveDesk() && !(ui.pipelineLive && ui.pipelineLive.status === bucket);
+    var body = waiting ? (ui.pipelineError ? tryAgainHtml(ui.pipelineError, 'retry-pipeline') : '<p class="quiet">Loading…</p>')
+      : rows.length ? rows.map(pipeCard).join('') : '<p class="quiet">No one in this stage' + (liveDesk() ? '' : ' for this scope') + '.</p>';
     var flow = '<p class="pipe-flow meta">Leads → Trials → Active → On Hold / Canceled</p>';
     return hqBackNav('pipeline') +
-      '<h1>Members pipeline</h1><p class="lede">Lead to member, by stage. Leads carry the origin badge. Transitions preview the gated flow — nothing charges.</p>' +
+      '<h1>Members pipeline</h1><p class="lede">' + (liveDesk() ? 'Everyone from first call to member, by stage. Nothing on this page charges a card.' : 'Lead to member, by stage. Leads carry the origin badge. Transitions preview the gated flow — nothing charges.') + '</p>' +
       flow +
       '<div class="chips pipe-buckets" role="tablist" aria-label="Pipeline stage">' + chips + '</div>' +
+      (liveDesk() && (bucket === 'leads' || bucket === 'trials') && !ui.actorCoach ? '<div class="profile-actions"><button type="button" class="big primary" data-act="add-lead">Add a lead</button></div>' : '') +
       pipeSourceFilter() +
       pipeEventFilter() +
       '<div class="stack pipe-list">' + body + '</div>';
@@ -7632,13 +8224,15 @@
     var scope = store.schoolScope || 'all';
     var q = scope === 'all' ? '' : '?locationId=' + encodeURIComponent(scope);
     uiLib.api('/v1/ads/report' + q).then(function (res) {
-      if (res.ok && res.body && res.body.rows) { ui.adsLive = res.body; render(); }
+      if (res.ok && res.body && res.body.rows) { ui.adsLive = res.body; ui.adsError = ''; }
+      else { ui.adsLive = null; ui.adsError = res.status === 403 ? 'Your login cannot open this report.' : 'This report did not load.'; }
+      render();
     });
   }
 
   function adsReportView() {
     var live = uiLib.dataMode() === 'live' && uiLib.token() && ui.adsLive && ui.adsLive.rows;
-    var data0 = live ? ui.adsLive : adsSample();
+    var data0 = live ? ui.adsLive : liveDesk() ? { rows: [] } : adsSample();
     var rows = (data0.rows || []).filter(function (row) { return inView(row.locationId); });
     var body = rows.length
       ? '<table class="funnel-table"><thead><tr><th>School</th><th>Source</th><th>Campaign</th><th>Leads</th><th>Trials booked</th><th>Showed</th><th>Enrolled</th></tr></thead><tbody>' +
@@ -7648,9 +8242,10 @@
             esc(row.campaign || '(none)') + '</td><td>' + Number(row.leads || 0) + '</td><td>' + Number(row.trials || 0) + '</td><td>' +
             Number(row.showed || 0) + '</td><td>' + Number(row.enrolled || 0) + '</td></tr>';
         }).join('') + '</tbody></table>'
-      : '<p class="quiet">No ad leads in this scope.</p>';
+      : liveDesk() && !live ? (ui.adsError ? tryAgainHtml(ui.adsError, 'retry-ads') : '<p class="quiet">Loading…</p>')
+      : '<p class="quiet">No leads from ads yet.</p>';
     var settings = isAdminStaff()
-      ? '<section class="card"><h2>Ad settings</h2><p class="meta">Pixel and Google Ads ids only. Tokens stay in Worker secrets. Saving is off until ADS_SETTINGS_WRITE_ENABLED is 1.</p>' +
+      ? '<section class="card"><h2>Ad settings</h2><p class="meta">' + (liveDesk() ? 'The account numbers Meta and Google use to count leads. Only fill in what you want to change.' : 'Pixel and Google Ads ids only. Tokens stay in Worker secrets. Saving is off until ADS_SETTINGS_WRITE_ENABLED is 1.') + '</p>' +
         '<label>School<select id="ads-school">' +
           ['waunakee', 'eastmad', 'verona', 'deforest', 'goninjaW', 'goninjaV'].map(function (id) {
             return '<option value="' + esc(id) + '">' + esc(uiLib.school(id).name) + '</option>';
@@ -7666,7 +8261,7 @@
         '<button type="button" class="big" data-act="ads-settings-save">Save settings</button></section>'
       : '';
     return hqBackNav('ads') +
-      '<h1>Ads</h1><p class="lede">Leads, trials booked, showed, and enrolled, by source and campaign. Sample figures until the live report loads.</p>' +
+      '<h1>Ads</h1><p class="lede">Leads, trials booked, showed, and enrolled, by source and campaign.' + (liveDesk() ? '' : ' Sample figures until the live report loads.') + '</p>' +
       '<div class="funnel-table-wrap">' + body + '</div>' + settings;
   }
 
@@ -7677,7 +8272,7 @@
     var events = ui.pipelineEvents || [];
     if (!events.length) return '';
     var eventOpts = [['', 'All students (no event filter)']].concat(events.map(function (ev) {
-      var when = ev.startsOn || ev.starts_on || '';
+      var when = String(ev.startsOn || ev.starts_on || '').slice(0, 10);
       var label = (ev.name || 'Event') + (when ? ' · ' + rules.prettyDate(when) : '');
       return [String(ev.id), label];
     }));
@@ -7784,7 +8379,35 @@
 
   /* ---- Segmented email recipient picker + basket ---- */
 
+  var AUD_PROGRAMS = [['taekwondo', 'Taekwondo'], ['mini_tigers', 'Mini Tigers'], ['tigers', 'Tigers'], ['leadership', 'ADP'], ['goninja', 'Go Ninja']];
+  var BELT_ORDER = ['White', 'Orange', 'Yellow', 'Camo', 'Green', 'Purple', 'Blue', 'Brown', 'Red', 'Red / Black', 'Black belt'];
+
+  /** "Blue - Decided" and "Blue - Recommended" are both Blue. Every degree is Black belt. */
+  function beltGroup(name) {
+    var text = String(name || '').replace(/\s+-\s+(recommended|decided).*$/i, '').trim();
+    return /degree|^black( belt)?$/i.test(text) ? 'Black belt' : text;
+  }
+
+  /** What the students of the chosen school really have, so no choice is missing and none finds nobody. */
+  function liveAudOptions() {
+    var codes = {};
+    var belts = {};
+    audStudents().forEach(function (s) {
+      if (s.row.status !== 'active') return;
+      if (s.program) codes[s.program] = true;
+      if (s.rank) belts[s.rank] = true;
+    });
+    if (ui.audProgram !== 'all') codes[ui.audProgram] = true;
+    if (ui.audRank !== 'all') belts[ui.audRank] = true;
+    function place(name) { var at = BELT_ORDER.indexOf(name); return at < 0 ? BELT_ORDER.length : at; }
+    return {
+      programs: [['all', 'All programs']].concat(AUD_PROGRAMS.filter(function (row) { return codes[row[0]]; })),
+      ranks: [['all', 'All ranks']].concat(Object.keys(belts).sort(function (a, b) { return place(a) - place(b) || a.localeCompare(b); }).map(function (name) { return [name, name]; })),
+    };
+  }
+
   function audOptions() {
+    if (liveDesk()) return liveAudOptions();
     return {
       programs: [['all', 'All programs'], ['songahm', 'Songahm TKD'], ['fitboxing', 'Fitboxing'], ['mini-tigers', 'Mini Tigers'], ['go-ninja', 'Go Ninja']],
       ranks: [['all', 'All ranks'], ['white', 'White'], ['orange', 'Orange'], ['camo', 'Camo'], ['green', 'Green'], ['gold', 'Gold'], ['black', 'Black']],
@@ -7803,8 +8426,8 @@
         memberId: row.id,
         name: names.name || 'Student',
         locationId: memberSchoolId(row),
-        program: row.program,
-        rank: row.belt,
+        program: liveDesk() ? row.programCode : row.program,
+        rank: liveDesk() ? beltGroup(row.rankName) : row.belt,
         age: row.age,
         familyName: row.familyName || row.familyLast || names.last,
         guardianName: row.guardianName || '',
@@ -7856,8 +8479,13 @@
         if (!s.row || s.row.status !== 'active') return false;
         if ((ageMin != null || ageMax != null) && (s.age == null || s.age === '' || isNaN(Number(s.age)))) return false;
       }
-      if (ui.audProgram !== 'all' && String(s.program || '').toLowerCase().indexOf(ui.audProgram) < 0) return false;
-      if (ui.audRank !== 'all' && String(s.rank || '').toLowerCase().indexOf(ui.audRank) < 0) return false;
+      if (liveDesk()) {
+        if (ui.audProgram !== 'all' && s.program !== ui.audProgram) return false;
+        if (ui.audRank !== 'all' && s.rank !== ui.audRank) return false;
+      } else {
+        if (ui.audProgram !== 'all' && String(s.program || '').toLowerCase().indexOf(ui.audProgram) < 0) return false;
+        if (ui.audRank !== 'all' && String(s.rank || '').toLowerCase().indexOf(ui.audRank) < 0) return false;
+      }
       if (ageMin != null && !isNaN(ageMin) && Number(s.age) < ageMin) return false;
       if (ageMax != null && !isNaN(ageMax) && Number(s.age) > ageMax) return false;
       if (q && !audStudentMatches(s, q)) return false;
@@ -7902,11 +8530,11 @@
       var on = inBasket[s.memberId];
       return '<button type="button" class="rowbtn aud-pick' + (on ? ' on' : '') + '" data-act="aud-basket" data-id="' + esc(s.memberId) + '" data-name="' + esc(s.name) + '">' +
         '<span class="box" aria-hidden="true"></span><span><strong>' + esc(s.name) + '</strong>' +
-        '<span class="meta">' + esc((s.program || '') + ' · ' + uiLib.school(s.locationId).name) + '</span></span></button>';
+        '<span class="meta">' + esc(((liveDesk() ? s.row && s.row.program : s.program) || '') + ' · ' + uiLib.school(s.locationId).name) + '</span></span></button>';
     }).join('');
     var basketList = ui.basket.length ? ui.basket.map(function (b) {
       return '<span class="basket-chip">' + esc(b.name) + '<button type="button" class="basket-x" data-act="aud-basket" data-id="' + esc(b.memberId) + '" data-name="' + esc(b.name) + '" aria-label="Remove ' + esc(b.name) + '">×</button></span>';
-    }).join('') : '<p class="quiet">Empty. Pick students below — the basket persists as you search.</p>';
+    }).join('') : '<p class="quiet">Empty. Pick students below.</p>';
     if (!ui.audChannel) ui.audChannel = 'sms';
     var channel = ui.audChannel === 'sms' ? 'sms' : 'email';
     var isText = channel === 'sms';
@@ -7934,6 +8562,7 @@
     var sendBtn = '<button type="button" class="big primary" data-act="msg-send">Preview ' + (isText ? 'text' : 'email') + ' to ' + n + ' recipient' + (n === 1 ? '' : 's') + '</button>';
 
     var reviewing = canSendLive(channel) ? currentReview() : null;
+    if (liveDesk()) sendBtn = '';
     if (canSendLive(channel)) {
       sendBtn = reviewing ? window.CrmMessageSend.reviewHtml(esc, reviewing)
         : '<button type="button" class="big primary" data-act="msg-send"' + (ui.msgChecking ? ' disabled' : '') + '>' + (ui.msgChecking ? 'Checking recipients…' : 'Review ' + (isText ? 'text' : 'email') + ' to ' + n + ' student' + (n === 1 ? '' : 's')) + '</button>';
@@ -7957,7 +8586,7 @@
       '<div class="aud-grid"><label>Min age<input id="aud-agemin" inputmode="numeric" value="' + esc(ui.audAgeMin) + '" placeholder="5"></label>' +
       '<label>Max age<input id="aud-agemax" inputmode="numeric" value="' + esc(ui.audAgeMax) + '" placeholder="12"></label></div>' +
       (liveDesk() && (ui.audAgeMin || ui.audAgeMax) ? '<p class="compose-warn">Ages are not loaded on this screen yet, so an age filter matches nobody. Search for students by name instead.</p>' : '') +
-      '<button type="button" class="big" data-act="aud-resolve">Preview count</button>' + matchedLine +
+      '<button type="button" class="big" data-act="aud-resolve">' + (liveDesk() ? 'Count students' : 'Preview count') + '</button>' + matchedLine +
       '</div></details>';
 
     return '<p class="lede">' + composeLede(isText) + '</p>' +
@@ -7979,8 +8608,9 @@
     var verb = isText ? 'Text' : 'Email';
     if (canSendLive(isText ? 'sms' : 'email')) return verb + ' the students you’ve picked. You see the final list before anything sends.';
     if (liveDesk() && (ui.outboundMode || 'test') !== 'live') {
-      return verb + ' the students you’ve picked. Outbound messaging is in test mode. Preview only — this never ' + (isText ? 'texts' : 'emails') + ' anyone.';
+      return verb + ' the students you’ve picked. Outbound messaging is in test mode, so nothing can be sent yet.';
     }
+    if (liveDesk()) return verb + ' the students you’ve picked. Sending ' + (isText ? 'texts' : 'emails') + ' is turned off right now.';
     return verb + ' the students you’ve picked. Preview only — this never ' + (isText ? 'texts' : 'sends') + '.';
   }
 
@@ -8004,7 +8634,7 @@
       preferred: row.preferred || row.preferredName || '',
       last: row.last || row.lastName || '',
       familyLast: row.familyLast == null ? (row.last || row.lastName || '') : row.familyLast,
-      name: ((row.first || '') + ' ' + (row.last || '')).trim() || (ui.basket[0] && ui.basket[0].name) || 'Sample student',
+      name: ((row.first || '') + ' ' + (row.last || '')).trim() || (ui.basket[0] && ui.basket[0].name) || (liveDesk() ? '' : 'Sample student'),
     };
   }
 
@@ -8037,7 +8667,7 @@
     var warn = mergeLib.missingWarning(missing);
     var previewBody = body.ok ? body.text : (ui.msgBody || '');
     var previewSubject = subject && subject.ok ? subject.text : (ui.msgSubject || '');
-    return '<div class="compose-preview" id="msg-preview"><strong>Preview · ' + esc(sample.name || 'sample recipient') + '</strong>' +
+    return '<div class="compose-preview" id="msg-preview"><strong>' + (liveDesk() ? 'How it reads' + (sample.name ? ' to ' + esc(sample.name) : '') : 'Preview · ' + esc(sample.name || 'sample recipient')) + '</strong>' +
       (isText ? '' : '<p class="meta">Subject: ' + esc(previewSubject || '—') + '</p>') +
       '<p>' + esc(previewBody || 'Write a message to see how it reads.') + '</p></div>' +
       (warn ? '<p class="compose-warn" id="msg-missing">' + esc(warn) + '</p>' : '');
@@ -8149,7 +8779,7 @@
       var on = inBasket[s.memberId];
       return '<button type="button" class="rowbtn aud-pick' + (on ? ' on' : '') + '" data-act="aud-basket" data-id="' + esc(s.memberId) + '" data-name="' + esc(s.name) + '">' +
         '<span class="box" aria-hidden="true"></span><span><strong>' + esc(s.name) + '</strong>' +
-        '<span class="meta">' + esc((s.program || '') + ' · ' + uiLib.school(s.locationId).name) + '</span></span></button>';
+        '<span class="meta">' + esc(((liveDesk() ? s.row && s.row.program : s.program) || '') + ' · ' + uiLib.school(s.locationId).name) + '</span></span></button>';
     }).join('');
     var basketList = ui.basket.length ? ui.basket.map(function (b) {
       return '<span class="basket-chip">' + esc(b.name) + '<button type="button" class="basket-x" data-act="aud-basket" data-id="' + esc(b.memberId) + '" data-name="' + esc(b.name) + '" aria-label="Remove ' + esc(b.name) + '">×</button></span>';
@@ -8254,6 +8884,11 @@
   }
 
   function reviewsView() {
+    if (liveDesk()) {
+      return hqBackNav('reviews') + '<h1>Reviews</h1><section class="card"><div class="split"><h2>Automatic review requests</h2><span class="badge">Not sending yet</span></div>' +
+        '<p>Nothing asks families for a review on its own yet. To ask now, send a message with your school’s Google review link.</p>' +
+        '<button type="button" class="big primary" data-act="people-view" data-view="audience">Open Messages</button></section>';
+    }
     var tab = ui.reviewsTab || 'compose';
     var body = tab === 'links' ? reviewLinksView()
       : tab === 'milestones' ? reviewMilestonesView()
@@ -8286,7 +8921,8 @@
 
   function hqBackNav(active) {
     var items = [['members', 'Members'], ['pipeline', 'Pipeline'], ['ads', 'Ads'], ['social', 'Social'], ['audience', 'Messages'], ['reviews', 'Reviews']];
-    if (isAdminStaff()) items.push(['settings', 'Settings']);
+    if (canOpenSettings()) items.push(['settings', 'Settings']);
+    items = items.filter(function (it) { return pageReady('people', it[0]); });
     return '<div class="chips hq-subnav" aria-label="HQ surfaces">' + items.map(function (it) {
       var on = it[0] === active;
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="people-view" data-view="' + it[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(it[1]) + '</button>';
@@ -8392,7 +9028,7 @@
   };
   var ACCESS_FIELDS = [
     ['revenue', 'Revenue and financials', 'Today’s revenue and the finance pages.'],
-    ['billing', 'Billing and refunds', 'Charges, credits, and refunds.'],
+    ['billing', 'Payments and billing', 'Take payments and see billing. Refunds need a manager or the owner.'],
     ['payroll', 'Payroll and time clock admin', 'Timesheets, rates, and the payroll export.'],
     ['reports', 'Reports', 'School reports beyond the front desk.'],
     ['pos', 'Pro shop and POS', 'The register and shop stock.'],
@@ -8780,32 +9416,8 @@
     var lib = window.CrmGymdeskSettings;
     if (!lib) return null;
     if (!ui.policyDrafts) ui.policyDrafts = {};
-    if (uiLib.dataMode() === 'live' && uiLib.token()) loadGymdeskSettingsLive(school);
     if (!ui.policyDrafts[school]) ui.policyDrafts[school] = lib.canonical(school);
     return ui.policyDrafts[school];
-  }
-
-  // Load this school's saved settings once (GET /v1/gymdesk-settings). Reads need no
-  // gate, so saved settings show even while writes are gated off. The stored object is
-  // the canonical 7-category shape, so it merges cleanly over the defaults.
-  function loadGymdeskSettingsLive(school) {
-    if (!ui.policyServerLoaded) ui.policyServerLoaded = {};
-    if (ui.policyServerLoaded[school]) return;
-    ui.policyServerLoaded[school] = true;
-    uiLib.api('/v1/gymdesk-settings?locationId=' + encodeURIComponent(school)).then(function (res) {
-      ui.policySettingsEnabled = !!(res.ok && res.body && res.body.enabled);
-      if (res.ok && res.body) {
-        ui.policyMeta = ui.policyMeta || {};
-        ui.policyMeta[school] = { updatedBy: res.body.updatedBy || null, updatedAt: res.body.updatedAt || null };
-      }
-      if (res.ok && res.body && res.body.settings) {
-        var lib = window.CrmGymdeskSettings;
-        var base = lib ? lib.canonical(school) : {};
-        ui.policyDrafts = ui.policyDrafts || {};
-        ui.policyDrafts[school] = Object.assign({}, base, res.body.settings);
-      }
-      render();
-    });
   }
 
   function adminSchoolList() {
@@ -8847,19 +9459,9 @@
       schools: adminSchoolList(),
       draft: state[view.draft],
       notices: state.membership && state.membership.notices,
-      writeEnabled: panel === 'bookings' && uiLib.dataMode() === 'live' && !!uiLib.token(),
       omitChips: true,
     };
-    return policyAuditLine(id) + lib[view.html](opts);
-  }
-
-  // "Last saved by X" accountability line for the settings console (from GET
-  // /v1/gymdesk-settings updatedBy/updatedAt). Shown only in live mode once loaded.
-  function policyAuditLine(id) {
-    var meta = ui.policyMeta && ui.policyMeta[id];
-    if (!meta || !meta.updatedBy) return '';
-    var when = meta.updatedAt ? new Date(meta.updatedAt).toLocaleDateString() : '';
-    return '<p class="meta gd-audit">Last saved by ' + esc(meta.updatedBy) + (when ? ' · ' + esc(when) : '') + '</p>';
+    return lib[view.html](opts);
   }
 
   // GymDesk roster migration importer (Admin → GymDesk import). Paste a GymDesk export
@@ -8876,17 +9478,16 @@
         (pv.ranks ? totTile('Belt history', pv.ranks) : '') + (pv.attendance ? totTile('Attendance', pv.attendance) : '') + (pv.notes ? totTile('Notes', pv.notes) : '') + (pv.products ? totTile('Products', pv.products) : '') + '</div>'
       : '';
     return '<h2>Import from GymDesk</h2>' +
-      '<p class="lede">Paste a GymDesk export — a roster (families + members) and/or the class schedule. A dry run previews exactly what would be created or updated before anything is written. Re-running updates records instead of duplicating them.</p>' +
+      (live ? '<p class="lede">Paste a GymDesk export to see what is new and what would change.</p>' : '<p class="lede">Paste a GymDesk export — a roster (families + members) and/or the class schedule. A dry run previews exactly what would be created or updated before anything is written. Re-running updates records instead of duplicating them.</p>') +
       '<div class="card">' +
-      '<label>Export JSON<textarea id="gd-import" rows="10" placeholder="' + esc(GD_IMPORT_SAMPLE) + '">' + esc(ui.gdImportText) + '</textarea></label>' +
-      '<div class="pipe-actions"><button type="button" class="big" data-act="gd-sample">Load sample</button>' +
-      '<button type="button" class="big primary" data-act="gd-preview"' + (ui.gdImportBusy ? ' disabled' : '') + '>' + (ui.gdImportBusy ? 'Checking…' : 'Preview roster (dry run)') + '</button>' +
-      '<button type="button" class="big" data-act="gd-preview-classes"' + (ui.gdImportBusy ? ' disabled' : '') + '>Preview classes (dry run)</button>' +
-      '<button type="button" class="big" data-act="gd-preview-history"' + (ui.gdImportBusy ? ' disabled' : '') + '>Preview history (dry run)</button></div>' +
+      '<label>Export JSON<textarea id="gd-import" rows="10" placeholder="' + (live ? '' : esc(GD_IMPORT_SAMPLE)) + '">' + esc(ui.gdImportText) + '</textarea></label>' +
+      '<div class="pipe-actions">' + (live ? '' : '<button type="button" class="big" data-act="gd-sample">Load sample</button>') +
+      '<button type="button" class="big primary" data-act="gd-preview"' + (ui.gdImportBusy ? ' disabled' : '') + '>' + (ui.gdImportBusy ? 'Checking…' : (live ? 'Check families and members' : 'Preview roster (dry run)')) + '</button>' +
+      '<button type="button" class="big" data-act="gd-preview-classes"' + (ui.gdImportBusy ? ' disabled' : '') + '>' + (live ? 'Check classes' : 'Preview classes (dry run)') + '</button>' +
+      '<button type="button" class="big" data-act="gd-preview-history"' + (ui.gdImportBusy ? ' disabled' : '') + '>' + (live ? 'Check history' : 'Preview history (dry run)') + '</button></div>' +
       (ui.gdImportError ? '<p class="note">' + esc(ui.gdImportError) + '</p>' : '') +
       previewHtml +
-      '<p class="meta">' + (live ? 'Dry run reads your live data and writes nothing.' : 'Connect live data to preview against your real roster.') + '</p>' +
-      '<p class="meta">Importing is gated off (<code>GYMDESK_IMPORT_ENABLED=0</code>). While off, even a real import writes nothing.</p>' +
+      '<p class="meta">' + (live ? 'This compares the file with who is already here. It writes nothing. The import itself is not run from this page.' : 'Connect live data to preview against your real roster.') + '</p>' +
       '</div>';
   }
   function gdImportPreviewRun() {
@@ -8899,7 +9500,7 @@
     parsed.dryRun = true;
     uiLib.api('/v1/import/gymdesk', { method: 'POST', body: parsed }).then(function (res) {
       ui.gdImportBusy = false;
-      if (res.ok && res.body && res.body.preview) { ui.gdImportPreview = res.body; toast('ok', 'Dry run complete. Nothing was written.'); }
+      if (res.ok && res.body && res.body.preview) { ui.gdImportPreview = res.body; toast('ok', 'Checked. Nothing was written.'); }
       else ui.gdImportError = (res.body && res.body.error && res.body.error.message) || 'Could not preview the import.';
       render();
     });
@@ -8914,7 +9515,7 @@
     parsed.dryRun = true;
     uiLib.api('/v1/import/gymdesk/classes', { method: 'POST', body: parsed }).then(function (res) {
       ui.gdImportBusy = false;
-      if (res.ok && res.body && res.body.preview) { ui.gdImportPreview = res.body; toast('ok', 'Class dry run complete. Nothing was written.'); }
+      if (res.ok && res.body && res.body.preview) { ui.gdImportPreview = res.body; toast('ok', 'Classes checked. Nothing was written.'); }
       else ui.gdImportError = (res.body && res.body.error && res.body.error.message) || 'Could not preview the class import.';
       render();
     });
@@ -8929,7 +9530,7 @@
     parsed.dryRun = true;
     uiLib.api('/v1/import/gymdesk/history', { method: 'POST', body: parsed }).then(function (res) {
       ui.gdImportBusy = false;
-      if (res.ok && res.body && res.body.preview) { ui.gdImportPreview = res.body; toast('ok', 'History dry run complete. Nothing was written.'); }
+      if (res.ok && res.body && res.body.preview) { ui.gdImportPreview = res.body; toast('ok', 'History checked. Nothing was written.'); }
       else ui.gdImportError = (res.body && res.body.error && res.body.error.message) || 'Could not preview the history import.';
       render();
     });
@@ -9057,6 +9658,7 @@
   }
 
   function adminSettingsView() {
+    if (settingsDesk()) return settingsDesk().page(settingsCtx());
     if (!isAdminStaff()) {
       return hqBackNav('members') + '<h1>Admin · Settings</h1><p class="lede">This console is for administrators only.</p>';
     }
@@ -9098,8 +9700,26 @@
     cancel: 'Canceled (preview)', reactivate: 'Reactivated (preview)',
   };
 
+  /** The live enrollment form. With a lead it opens filled in, so a trial becomes a member with a membership. `kind` 'trial' opens the lead form. */
+  function openEnrollment(leadId, kind) {
+    var lead = leadId ? ((ui.pipelineLive && ui.pipelineLive.rows) || []).concat(ui.liveLeads || []).filter(function (row) { return row.id === leadId; })[0] : null;
+    window.CrmEnrollLive.open({
+      api: uiLib.api, apiBase: uiLib.apiBase, today: store.today, reload: function () {
+        pullLiveMembers();
+        if (leadId) pullPipeline();
+        // The Memberships page counts who is on each price.
+        if (ui.tab === 'memberships' && membershipsDesk()) { membershipsDesk().open(ui); render(); }
+      },
+      schools: schoolOptions().filter(function (row) { return row.id !== 'all'; }),
+      openProfile: function (id) { openMember(id); },
+      leadSaved: function () { if (ui.peopleView === 'pipeline') { ui.pipelineLive = null; pullPipeline(); } pullLiveDesk(); render(); },
+    }, (lead && (lead.locationId || lead.school)) || schoolId(), leadId, kind);
+  }
+
   function pipeTransition(tx, id) {
     if (!tx || !id) return;
+    if (liveDesk() && tx === 'convert') { openEnrollment(id); return; }
+    if (liveDesk()) { window.CrmPipeStep.open(ui, tx, id, store.today); ui.holdScroll = true; render(); return; }
     ui.pipelineBusy = id;
     if (uiLib.dataMode() !== 'live' || !uiLib.token()) {
       toast('ok', (PIPE_TX_LABEL[tx] || 'Updated') + '. Pipeline edits are gated off — nothing charged.');
@@ -9352,6 +9972,7 @@
     var who = findPerson(id);
     if (!who || !who.id) return;
     ui.cmdOpen = false;
+    if (liveDesk()) { window.CrmCheckIn.start(checkInCtx(), { id: who.id, name: memberNameParts(who).name || 'This student', school: memberSchoolId(who) }); return; }
     ui.tab = 'today';
     ui.todayView = 'desk';
     if (who.card === 'expired') {
@@ -9379,21 +10000,45 @@
 
   function onClick(event) {
     var waiverEl = event.target.closest('[data-act]');
+    if (waiverEl && liveDesk() && window.CrmWaiversLive.handle(waiverEl.getAttribute('data-act'), waiverEl, staffWaiverCtx())) return;
     if (waiverEl && window.CrmWaivers && window.CrmWaivers.handle(waiverEl.getAttribute('data-act'), waiverEl, staffWaiverCtx())) return;
     var el = event.target.closest('[data-act]');
     if (!el) return;
     var act = el.getAttribute('data-act');
+    if (window.CrmCheckIn && window.CrmCheckIn.handle(act, el, checkInCtx())) return;
+    if (window.CrmMemberEdit && window.CrmMemberEdit.handle(act, el, {
+      ui: ui, api: uiLib.api, render: render, toast: toast,
+      pack: function (id) { return (ui.memberDesk || {})[id]; },
+      reload: function (id) { loadMemberDesk(findPerson(id)); pullLiveMembers(); },
+    })) return;
     if (window.CrmPulse && window.CrmPulse.handle(act, el, pulseCtx())) return;
     if (window.CrmRetentionRadar && window.CrmRetentionRadar.handle(act, el, radarCtx())) return;
     if (act === 'retry-today') { pullLiveToday(); return; }
     if (act === 'retry-events') { pullLiveEvents(); return; }
+    if (act === 'retry-sessions') { ui.liveSessionsError = ''; ui.holdScroll = true; pullLiveSessions(); render(); return; }
+    if (act === 'retry-payments') { ui.pmLoaded[el.getAttribute('data-id')] = false; ui.pmError = {}; ui.holdScroll = true; render(); return; }
+    if (act === 'retry-incidents') { ui.incidentsLoaded[el.getAttribute('data-id')] = false; ui.incidentsError = {}; ui.holdScroll = true; render(); return; }
+    if (act === 'retry-profile') { ui.memberDeskError = ''; ui.notesError = ''; ui.holdScroll = true; loadMemberDesk(findPerson(ui.drawer)); loadMemberNotes(findPerson(ui.drawer)); loadBlackBeltCard(findPerson(ui.drawer)); render(); return; }
+    if (act === 'retry-cancel') { ui.cancelProfileLoaded[ui.drawer] = ''; ui.holdScroll = true; render(); return; }
+    if (act === 'retry-parties') { ui.livePartiesError = ''; pullParties(); render(); return; }
+    if (act === 'retry-billing') { pullBillingSummary(); render(); return; }
+    if (act === 'retry-cardlinks') { ui.cardLinksLoaded[ui.drawer] = false; ui.cardLinksError[ui.drawer] = false; ui.holdScroll = true; render(); return; }
+    if (act === 'retry-roster') { ui.holdScroll = true; pullSessionRoster(ui.classOpen); render(); return; }
     if (act === 'retry-members') { ui.holdScroll = true; pullLiveMembers(); render(); return; }
     if (act === 'retry-private-lessons') { ui.holdScroll = true; pullPrivateLessons(); render(); return; }
     if (act === 'new-menu') { ui.newMenuOpen = !ui.newMenuOpen; render(); return; }
+    if ((act === 'open-enroll' || act === 'add-lead') && liveDesk()) {
+      ui.newMenuOpen = false;
+      render();
+      openEnrollment('', act === 'add-lead' ? 'trial' : '');
+      return;
+    }
+    if (act === 'open-giftcards' && liveDesk()) return;
     if (act === 'open-enroll') { ui.newMenuOpen = false; if (window.CrmEnroll) window.CrmEnroll.openDesk({ school: schoolId() }); render(); return; }
     if (act === 'open-giftcards') { ui.newMenuOpen = false; if (window.CrmGiftCards) { if (window.CrmGiftCards.configure) window.CrmGiftCards.configure({ api: uiLib.api, live: uiLib.dataMode() === 'live' && !!uiLib.token() }); window.CrmGiftCards.openDesk(); } render(); return; }
     if (act === 'toast-off') { ui.toast = null; render(); return; }
     if (uiLib.handleAuthAct(act, function (tone, text) {
+      if (tone === 'ok') { ui.actorName = ''; ui.actorFirstName = ''; }
       if (tone === 'ok' && (act === 'auth-code' || act === 'auth-token' || act === 'auth-firebase' || act === 'auth-firebase-user' || act === 'sign-out')) pullLive();
       toast(tone, text);
     })) return;
@@ -9509,7 +10154,7 @@
     // HQ surfaces — intercept navigation to our views so we can refresh live data.
     if (act === 'people-view') {
       var pv = el.getAttribute('data-view') || 'members';
-      if (pv === 'legacy' || pv === 'pipeline' || pv === 'ads' || pv === 'social' || pv === 'audience' || pv === 'reviews' || (pv === 'settings' && isAdminStaff())) {
+      if (pv === 'legacy' || pv === 'pipeline' || pv === 'ads' || pv === 'social' || pv === 'audience' || pv === 'reviews' || (pv === 'settings' && canOpenSettings())) {
         ui.tab = 'people';
         ui.peopleView = pv;
         ui.hqDetail = '';
@@ -9524,7 +10169,7 @@
           try { history.replaceState(null, '', '#legacy'); } catch (err) { /* file preview */ }
         }
         else if (pv === 'settings') {
-          pullAdmin();
+          if (settingsDesk()) settingsDesk().open(ui); else pullAdmin();
           try { history.replaceState(null, '', '#settings'); } catch (err) { /* file preview */ }
         }
         else if (pv === 'audience') {
@@ -9585,23 +10230,6 @@
       return;
     }
     if (act === 'gd-save') {
-      var saveSchool = ui.adminSchool || 'waunakee';
-      if (uiLib.dataMode() === 'live' && uiLib.token()) {
-        var draft = policyState(saveSchool);
-        uiLib.api('/v1/gymdesk-settings', { method: 'PUT', body: { locationId: saveSchool, settings: draft } }).then(function (res) {
-          if (res.offline) { toast('bad', 'The sandbox API is offline. Nothing was saved.'); return; }
-          if (!res.ok) { toast('bad', (res.body && res.body.error && res.body.error.message) || 'Settings could not be saved.'); return; }
-          if (res.body && res.body.persisted && res.body.updatedBy) {
-            ui.policyMeta = ui.policyMeta || {};
-            ui.policyMeta[saveSchool] = { updatedBy: res.body.updatedBy, updatedAt: new Date().toISOString() };
-            render();
-          }
-          toast('ok', res.body && res.body.persisted
-            ? 'Settings saved. Nothing was charged.'
-            : 'Settings editing is gated off (GYMDESK_SETTINGS_ENABLED=0). Validated but not saved.');
-        });
-        return;
-      }
       toast('ok', 'Writes are off. Nothing was saved, sent, or charged.');
       return;
     }
@@ -9707,12 +10335,16 @@
     if (act === 'compose-class') {
       var classRow = classById(el.getAttribute('data-id'));
       var classPeople = classRow ? classRecipientRows(classRow) : [];
+      if (liveDesk() && !classPeople.length) {
+        toast('bad', ui.liveSessionRoster ? 'No members are booked in this class.' : 'The class list has not loaded yet. Try again in a moment.');
+        return;
+      }
       openQuickCompose({
         channel: el.getAttribute('data-channel') === 'email' ? 'email' : 'sms',
         replace: true,
         recipients: classPeople,
       });
-      if (liveDesk() && !classPeople.length) toast('bad', 'This class’s sign-up list is not loaded here yet. Pick the students by name.');
+      if (liveDesk() && ui.liveSessionRoster.some(function (row) { return row.status !== 'waitlist' && !row.memberId; })) toast('ok', 'Trial students are not on this message. Reach them from Trials.');
       return;
     }
     if (act === 'compose-template') {
@@ -9807,6 +10439,8 @@
       },
     })) return;
     if (center() && center().handle(act, el, centerCtx())) return;
+    if (settingsDesk() && settingsDesk().handle(act, el, settingsCtx())) return;
+    if (membershipsDesk() && membershipsDesk().handle(act, el, settingsCtx())) return;
     if (act === 'msg-send-cancel') { captureMsgDraft(); ui.msgReview = null; ui.holdScroll = true; render(); return; }
     if (act === 'thread-open') { openThread(el.getAttribute('data-id')); return; }
     if (act === 'thread-close') { ui.thread = null; ui.draft = ''; pullThreads(); render(); return; }
@@ -9831,7 +10465,8 @@
     // --- Financials → Payroll (record / calc / export only; never pays) ---
     if (act === 'money-view') {
       var mvPick = el.getAttribute('data-view');
-      ui.moneyView = (mvPick === 'payroll' || mvPick === 'transactions' || mvPick === 'tax') ? mvPick : 'billing';
+      ui.moneyView = (mvPick === 'run' || (mvPick === 'payroll' && pageReady('money', 'payroll')) || mvPick === 'transactions' || mvPick === 'tax') ? mvPick : 'billing';
+      if (window.CrmBillingRun) window.CrmBillingRun.reload();
       render();
       return;
     }
@@ -9902,9 +10537,9 @@
     if (act === 'pm-kind') { if (ui.pmSheet) { ui.pmSheet.kind = el.getAttribute('data-kind') === 'bank' ? 'bank' : 'card'; ui.pmSheet.error = ''; } ui.holdScroll = true; render(); return; }
     if (act === 'pm-sheet-close') { ui.pmSheet = null; ui.holdScroll = true; render(); return; }
     if (act === 'pm-sheet-save') { savePaymentMethodSheet(); return; }
-    if (act === 'pm-remove') { ui.holdScroll = true; removeCardOnFile(el.getAttribute('data-id'), ui.drawer); return; }
-    if (act === 'pm-default') { ui.holdScroll = true; defaultCardOnFile(el.getAttribute('data-id'), ui.drawer); return; }
-    if (act === 'plan-save') { ui.holdScroll = true; savePaymentPlan(findPerson(el.getAttribute('data-id'))); return; }
+    if (window.CrmWallet && window.CrmWallet.click(act, el, walletCtx())) return;
+    if (act === 'view-as') { window.CrmViewAs.open(el.getAttribute('data-id'), { api: uiLib.api, toast: toast }); return; }
+    if (act === 'plan-save') { ui.holdScroll = true; savePaymentPlan(); return; }
     if (act === 'mp-method') {
       var tenderForm = mpForm(el.getAttribute('data-key'));
       tenderForm.method = el.getAttribute('data-method') === 'check' ? 'check' : 'cash';
@@ -9928,6 +10563,7 @@
     if (act === 'bt-back') { ui.btOpen = null; ui.btSheet = false; ui.btSheetModel = null; render(); return; }
     if (act === 'bt-sheet') { ui.holdScroll = true; openJudgeSheet(); return; }
     if (act === 'bt-create') { ui.holdScroll = true; createBtEvent(); return; }
+    if (act === 'bt-undo') { ui.holdScroll = true; btPatch(el.getAttribute('data-id'), { promoted: false }); return; }
     if (act === 'bt-promote') { ui.holdScroll = true; btPatch(el.getAttribute('data-id'), { promoted: true }); return; }
     if (act === 'js-back') { ui.btSheet = false; ui.holdScroll = true; render(); return; }
     if (act.indexOf('js-') === 0) { ui.holdScroll = true; onJudgeTap(el, act); return; }
@@ -9962,16 +10598,8 @@
     if (act === 'cmd-go') {
       var cmdKind = el.getAttribute('data-kind') || 'page';
       if (cmdKind === 'checkin') { checkInPerson(el.getAttribute('data-id'), false); return; }
-      if (cmdKind === 'member') {
-        ui.cmdOpen = false;
-        ui.tab = 'people';
-        ui.peopleView = 'members';
-        ui.profileScreen = '';
-        ui.drawer = el.getAttribute('data-id') || '';
-        try { history.replaceState(null, '', '#members'); } catch (err) { /* file preview */ }
-        render();
-        return;
-      }
+      if (cmdKind === 'member') { goMember(el.getAttribute('data-id') || ''); return; }
+      if (cmdKind === 'clock') { goClock(); return; }
       goPage({
         tab: el.getAttribute('data-tab') || 'today',
         hash: el.getAttribute('data-hash') || '',
@@ -9985,8 +10613,13 @@
     var chargeFor = act === 'profile-charge' && uiLib.dataMode() === 'live' && window.CrmPosDesk
       ? findPerson(el.getAttribute('data-id') || ui.profileId) : null;
     if (chargeFor) window.CrmPosDesk.startCharge(chargeFor.id, chargeFor.school);
-    if (act === 'open-pos' || chargeFor) {
+    // One payment that is owed: the next tuition bill on a profile, or a spot on an event's roster.
+    var take = act === 'take-bill' ? billToTake(el.getAttribute('data-id')) : act === 'roster-pay' ? spotToTake(el) : null;
+    if (take) window.CrmPosDesk.startDue(take);
+    if (act === 'open-pos' || chargeFor || take) {
       ui.tab = 'pos';
+      ui.drawer = ''; // The register is drawn behind an open profile.
+      ui.waiverScreen = '';
       ui.moreOpen = false;
       ui.partyScreen = '';
       var posTab = el.getAttribute('data-pos-tab') || 'register';
@@ -9998,7 +10631,14 @@
     }
     if (window.CrmPosDesk && window.CrmPosDesk.handle(act, el, posCtx())) return;
     if (window.CrmFloorDesk && window.CrmFloorDesk.handle(act, el, floorCtx())) return;
-    if (window.CrmRefundDesk && window.CrmRefundDesk.handle(act, el, { esc: esc, money: uiLib.money, toast: toast, render: render, api: uiLib.api, live: uiLib.dataMode() === 'live' })) return;
+    if (window.CrmFailedDesk && window.CrmFailedDesk.handle(act, el, moneyCtx())) return;
+    if (window.CrmPaymentChecks && window.CrmPaymentChecks.handle(act, el, floorCtx())) return;
+    if (window.CrmTransactions && window.CrmTransactions.handle(act, el, moneyCtx())) return;
+    if (window.CrmPlanDesk && window.CrmPlanDesk.handle(act, el, moneyCtx())) return;
+    if (window.CrmBillingRun && window.CrmBillingRun.handle(act, el, moneyCtx())) return;
+    if (window.CrmUpcomingPayment && window.CrmUpcomingPayment.handle(act, el, moneyCtx(), (ui.memberDesk || {})[ui.drawer])) return;
+    if (window.CrmPlanChange && window.CrmPlanChange.handle(act, el, planChangeCtx(), ui.drawer, (ui.memberDesk || {})[ui.drawer])) return;
+    if (window.CrmRefundDesk && window.CrmRefundDesk.handle(act, el, { esc: esc, money: uiLib.money, toast: toast, render: render })) return;
     if (window.CrmScheduler && window.CrmScheduler.handle(act, el, schedCtx())) return;
     if (window.CrmHousehold && window.CrmHousehold.handle(act, el, studioCtx())) return;
     if (window.CrmGrowth && window.CrmGrowth.handle(act, el, studioCtx())) return;
@@ -10037,8 +10677,9 @@
         today: '#today', radar: '#radar', people: '#members', schedule: '#schedule', events: '#events',
         'private-lessons': '#private-lessons',
         shift: '#shift', floor: '#floor', pos: '#pos', money: '#billing', inbox: '#messages',
-        waivers: '#waivers', pulse: '#pulse',
+        waivers: '#waivers', pulse: '#pulse', memberships: '#memberships',
       };
+      if (ui.tab === 'memberships' && membershipsDesk()) membershipsDesk().open(ui);
       if (ui.tab === 'people' && ui.peopleView === 'pipeline') ui.peopleView = 'members';
       if (ui.tab === 'people' && ui.peopleView === 'metrics') tabHash.people = '#metrics';
       if (ui.tab === 'inbox') {
@@ -10109,7 +10750,7 @@
       return;
     }
     if (act === 'fulfill') { advance(el.getAttribute('data-id')); return; }
-    if (window.CrmProfile && window.CrmProfile.handle(act, el, Object.assign({ findPerson: findPerson, today: store.today }, studioCtx()))) return;
+    if (!liveDesk() && window.CrmProfile && window.CrmProfile.handle(act, el, Object.assign({ findPerson: findPerson, today: store.today }, studioCtx()))) return;
     if (window.CrmSampleRoster && window.CrmSampleRoster.handle(act, el, ui)) {
       if (act === 'roster-clear') ui.holdScroll = true;
       var familyPending = ui.familyWrite;
@@ -10135,8 +10776,9 @@
       pullLiveLeads();
       return;
     }
-    if (act === 'close') { ui.drawer = ''; ui.lifeForm = ''; ui.incidentForm = false; ui.incidentOpen = ''; render(); return; }
-    if (act === 'life-open') { ui.lifeForm = el.getAttribute('data-form') || ''; ui.holdScroll = true; render(); return; }
+    if (act === 'close') { ui.drawer = ''; if (window.CrmPlanChange) window.CrmPlanChange.close(); ui.lifeForm = ''; ui.incidentForm = false; ui.incidentOpen = ''; render(); return; }
+    if (act === 'life-plans') { ui.transferDraft = readTransfer(); pullTransferPlans(ui.transferDraft.locationId, el.getAttribute('data-old') === '1'); ui.holdScroll = true; render(); return; }
+    if (act === 'life-open') { ui.transferDraft = null; ui.transferPlans = null; ui.lifeForm = el.getAttribute('data-form') || ''; ui.holdScroll = true; render(); return; }
     if (act === 'life-cancel') { ui.lifeForm = ''; ui.holdScroll = true; render(); return; }
     if (act === 'life-submit') { lifecycleSubmit(el.getAttribute('data-kind') || ''); return; }
     if (act === 'hold-save' || act === 'hold-edit') { lifecycleSubmit('freeze'); return; }
@@ -10170,7 +10812,7 @@
           var payload = act === 'note-add' ? { body: noteText } : { id: noteId, body: noteText };
           var method = act === 'note-add' ? 'POST' : 'PATCH';
           uiLib.api('/v1/members/' + encodeURIComponent(noteWho.id) + '/notes', { method: method, body: payload }).then(function (res) {
-            if (res.offline) { toast('bad', 'The sandbox API is offline. Nothing was saved.'); return; }
+            if (res.offline) { toast('bad', 'The CRM did not answer. Nothing was saved.'); return; }
             if (!res.ok) {
               toast('bad', (res.body && res.body.error && res.body.error.message) || 'That note could not be saved.');
               return;
@@ -10210,7 +10852,7 @@
         }
         if (liveNotes) {
           uiLib.api('/v1/members/' + encodeURIComponent(noteWho.id) + '/notes', { method: 'PATCH', body: { id: noteId, pinned: nextPin } }).then(function (res) {
-            if (res.offline) { toast('bad', 'The sandbox API is offline. Nothing was saved.'); return; }
+            if (res.offline) { toast('bad', 'The CRM did not answer. Nothing was saved.'); return; }
             if (!res.ok) {
               toast('bad', (res.body && res.body.error && res.body.error.message) || 'That note could not be pinned.');
               return;
@@ -10230,7 +10872,7 @@
       }
       if (liveNotes) {
         uiLib.api('/v1/members/' + encodeURIComponent(noteWho.id) + '/notes', { method: 'PATCH', body: { id: noteId, deleted: true } }).then(function (res) {
-          if (res.offline) { toast('bad', 'The sandbox API is offline. Nothing was saved.'); return; }
+          if (res.offline) { toast('bad', 'The CRM did not answer. Nothing was saved.'); return; }
           if (!res.ok) {
             toast('bad', (res.body && res.body.error && res.body.error.message) || 'That note could not be removed.');
             return;
@@ -10249,23 +10891,24 @@
       render();
       return;
     }
-    if (act === 'open') {
-      ui.drawer = el.getAttribute('data-id');
-      ui.leadPick = '';
-      ui.holdScroll = true;
-      ui.quickId = '';
-      ui.editPay = false;
-      ui.lifeForm = '';
-      ui.incidentForm = false;
-      ui.incidentOpen = '';
-      ui.noteEditId = '';
-      var opened = findPerson(ui.drawer);
-      render();
-      loadMemberNotes(opened);
-      loadBlackBeltCard(opened);
-      loadMemberDesk(opened);
-      return;
-    }
+    if (act === 'open' || act === 'open-member') { openMember(el.getAttribute('data-id'), el); return; }
+    if (window.CrmClassBook && window.CrmClassBook.handle(act, el, classBookCtx())) return;
+    if (window.CrmPipeStep && window.CrmPipeStep.handle(act, el, {
+      ui: ui, api: uiLib.api, render: render, toast: toast,
+      reload: function (id) {
+        // The profile reads its cancellation again too.
+        if (ui.cancelProfileLoaded) ui.cancelProfileLoaded[id] = '';
+        if (ui.cancelByMembership) delete ui.cancelByMembership[id];
+        pullPipeline();
+        pullLiveMembers();
+      },
+    })) return;
+    if (act === 'retry-pipeline') { ui.pipelineError = ''; ui.holdScroll = true; pullPipeline(); render(); return; }
+    if (act === 'retry-leads') { ui.liveLeadsError = ''; ui.liveLeads = null; ui.holdScroll = true; pullLiveLeads(); render(); return; }
+    if (act === 'retry-ads') { ui.adsError = ''; ui.holdScroll = true; pullAds(); render(); return; }
+    if (act === 'retry-map') { ui.geoError = ''; ui.geoLoaded = false; ui.holdScroll = true; render(); return; }
+    if (act === 'retry-funnel') { ui.funnelError = ''; ui.funnelLoaded = false; ui.holdScroll = true; render(); return; }
+    if (act === 'retry-testing') { ui.btError = ''; ui.btLoaded = false; ui.holdScroll = true; render(); return; }
     if (act === 'book-next') {
       var who = findPerson(ui.drawer);
       var blocks = (who.registrationBlocks) || [];
@@ -10323,6 +10966,7 @@
     if (act === 'bb-tour-add') { addBlackBeltTournament(el.getAttribute('data-id')); return; }
     if (act === 'bb-tour-remove') { removeBlackBeltTournament(el.getAttribute('data-id'), el.getAttribute('data-tour')); return; }
     if (act === 'bb-checklist-save') { saveBlackBeltChecklist(el.getAttribute('data-id')); return; }
+    if (liveEventsOn() && window.CrmEventsLive.handle(act, el, eventLiveCtx())) return;
     if (act === 'event-delete') { deleteEvent(el.getAttribute('data-id')); return; }
     if (act === 'event-tier-add') { syncTiersFromDom(); ui.eventTiers = (ui.eventTiers || []).concat([{ name: '', price: '0.00', cap: '', memberOnly: false }]); render(); return; }
     if (act === 'event-tier-remove') { syncTiersFromDom(); ui.eventTiers.splice(Number(el.getAttribute('data-i')) || 0, 1); render(); return; }
@@ -10424,13 +11068,8 @@
     if (act === 'class-open') {
       ui.classOpen = el.getAttribute('data-id') || '';
       ui.holdScroll = true;
-      ui.liveSessionRoster = [];
-      if (liveDesk() && ui.classOpen && uiLib.token()) {
-        uiLib.api('/v1/schedule/sessions/' + encodeURIComponent(ui.classOpen) + '/roster').then(function (res) {
-          ui.liveSessionRoster = (res.ok && res.body && Array.isArray(res.body.roster)) ? res.body.roster : [];
-          render();
-        });
-      }
+      ui.liveSessionRoster = null;
+      if (liveDesk() && ui.classOpen && uiLib.token()) pullSessionRoster(ui.classOpen);
       render();
       return;
     }
@@ -10506,7 +11145,8 @@
     var order = store.orders.filter(function (row) { return row.id === id; })[0];
     if (!order) return;
     var next = rules.nextFulfillmentStatus(order.fulfillmentMethod, order.fulfillmentStatus);
-    if (!next) return;
+    // Real orders are moved on Pro shop, Orders. This list is the sample desk only.
+    if (!next || liveDesk() || order.live) return;
     if (next === 'shipped') {
       var box = document.getElementById('track-' + id);
       var tracking = box ? box.value.trim() : '';
@@ -10514,19 +11154,7 @@
     }
     order.fulfillmentStatus = next;
     save();
-    if (uiLib.dataMode() === 'live' && uiLib.token() && /^[0-9a-f-]{36}$/i.test(order.id)) {
-      uiLib.api('/v1/pro-shop/orders/' + order.id + '/fulfillment', {
-        method: 'PATCH',
-        body: { status: next, trackingNumber: order.trackingNumber || null },
-      }).then(function (res) {
-        if (res.offline) toast('bad', 'Updated on this device. The sandbox API is offline.');
-        else if (!res.ok) toast('ok', rules.orderStatusLabel(order, uiLib.names()) + ' The sandbox copy was left as it was. Nothing was charged.');
-        else toast('ok', (res.body && res.body.statusLabel) || rules.orderStatusLabel(order, uiLib.names()));
-      });
-      return;
-    }
-    var offline = uiLib.dataMode() === 'live' && !uiLib.token() ? ' Sign in to update the sandbox copy.' : '';
-    toast('ok', rules.orderStatusLabel(order, uiLib.names()) + offline);
+    toast('ok', rules.orderStatusLabel(order, uiLib.names()));
   }
 
   function duplicate(id) {
@@ -10734,6 +11362,7 @@
   }
 
   function saveEvent() {
+    captureEventEditorDraft(); // Every message below redraws the form, so keep what was typed.
     var nameEl = document.getElementById('event-name');
     var dateEl = document.getElementById('event-date');
     var timeEl = document.getElementById('event-time');
@@ -10812,6 +11441,19 @@
     row.rankAdvancement = rankAdvancement;
     row.tournament = tournament;
     row.attendanceMap = attendance;
+    if (liveEventsOn()) {
+      window.CrmEventsLive.save({
+        name: name, eventType: row.eventType, locationId: eventAdminLoc(row), startsOn: date, endsOn: endDate,
+        startTime: (timeEl && timeEl.value) || null, endTime: endTime || null, description: blurbEl ? blurbEl.value.trim() : '',
+        featured: featured, hiddenFromStudents: hidden, allSchools: row.allSchools === true, showInLvlupMemberPortal: row.showInLvlupMemberPortal,
+        rankAdvancement: rankAdvancement, tournament: tournament, spotsDisplay: spots, photoUrl: photoUrl || null,
+        capacity: Math.round(Number((document.getElementById('event-capacity') || {}).value)) || null,
+        memberPriceCents: dollarsToCents((document.getElementById('event-member-price') || {}).value),
+        nonMemberPriceCents: dollarsToCents((document.getElementById('event-guest-price') || {}).value),
+        tiers: tiers,
+      }, prior ? prior.id : '', eventLiveCtx());
+      return;
+    }
     if (window.CrmRankEvents) {
       var ledger = store.rankLedger || { ranks: [], tournaments: [] };
       var students = deskPeople().filter(function (person) {
@@ -10837,19 +11479,6 @@
       });
       store.rankLedger = { ranks: applied.ranks, tournaments: applied.tournaments };
       row.rankEventPreview = applied.results;
-      // Live mode: record the rank-advancement / tournament results through the
-      // gated backend. It shares this same engine, so the server math matches the
-      // preview above. It persists rank_event_applications only when
-      // RANK_EVENT_APPLY_ENABLED is on AND the event + members are real uuids;
-      // sample events return a preview and write nothing. Never charges.
-      if (uiLib.dataMode() === 'live' && uiLib.token()) {
-        uiLib.api('/v1/rank-events/preview', {
-          method: 'POST',
-          body: { event: { id: row.id, date: row.date, rankAdvancement: rankAdvancement, tournament: tournament }, students: students, prior: ledger },
-        }).then(function (res) {
-          if (res && res.ok && res.body && res.body.persisted) toast('ok', 'Recorded the rank results on the live studio.');
-        });
-      }
       (applied.results || []).forEach(function (item) {
         var credit = item.tournament && item.tournament.credit;
         if (!credit || !credit.matchedRequirement || credit.division !== 'champion') return;
@@ -10896,49 +11525,12 @@
       ? 'That link was taken. Saved as ' + listed.slug + '. Nothing was charged.'
       : (shown ? 'Saved. Shown to LVLUP members. Nothing was charged.' : 'Saved. Preview only. Nothing was written to the studio database.');
     note += rankNote;
-    if (uiLib.dataMode() === 'live' && uiLib.token()) {
-      // The persisting staff endpoint (events-admin). It is gated by
-      // EVENTS_WRITE_ENABLED: while off it previews (persisted:false) and writes
-      // nothing. A persisted row carries a uuid id, so edit/delete PATCH/DELETE it;
-      // a sample/local id is always a create preview.
-      var isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(row.id));
-      var persisting = prior && isUuid;
-      uiLib.api((persisting ? '/v1/events/admin/' + encodeURIComponent(row.id) : '/v1/events/admin'), {
-        method: persisting ? 'PATCH' : 'POST',
-        body: {
-          name: row.title,
-          eventType: row.eventType,
-          locationId: eventAdminLoc(row),
-          startsOn: row.date,
-          endsOn: row.endDate,
-          startTime: row.time,
-          endTime: endTime || null,
-          description: row.blurb,
-          featured: featured,
-          hiddenFromStudents: hidden,
-          allSchools: row.allSchools === true,
-          rankAdvancement: rankAdvancement,
-          tournament: tournament,
-          spotsDisplay: spots,
-          photoUrl: photoUrl || null,
-          capacity: row.capacity,
-          memberPriceCents: row.memberPriceCents,
-          nonMemberPriceCents: row.nonMemberPriceCents,
-          tiers: tiers,
-        },
-      }).then(function (res) {
-        if (res.offline) toast('bad', note + ' The sandbox API is offline.');
-        else if (!res.ok) toast('ok', note + ' The sandbox copy was left as it was.');
-        else if (res.body && res.body.persisted) toast('ok', note.replace('Nothing was charged.', 'Saved to the CRM. Nothing was charged.'));
-        else toast('ok', note);
-      });
-      return;
-    }
     toast('ok', note);
   }
 
   function deleteEvent(id) {
     if (!id || id === 'new') { ui.eventEditor = ''; render(); return; }
+    if (liveEventsOn()) { window.CrmEventsLive.remove(id, eventLiveCtx()); return; }
     store.extraEvents = (store.extraEvents || []).filter(function (item) { return item.id !== id; });
     if (store.eventEdits && store.eventEdits[id]) delete store.eventEdits[id];
     store.eventRemoved = store.eventRemoved || {};
@@ -10946,15 +11538,6 @@
     ui.eventEditor = '';
     ui.eventFocus = '';
     save();
-    var isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(id));
-    if (uiLib.dataMode() === 'live' && uiLib.token() && isUuid) {
-      uiLib.api('/v1/events/admin/' + encodeURIComponent(id), { method: 'DELETE' }).then(function (res) {
-        if (res.offline) toast('bad', 'Removed on this device. The sandbox API is offline.');
-        else if (!res.ok) toast('ok', 'Removed on this device. The sandbox copy was left as it was.');
-        else toast('ok', 'Event removed. Nothing was charged.');
-      });
-      return;
-    }
     toast('ok', 'Event removed. Nothing was charged.');
   }
 
@@ -11321,6 +11904,7 @@
       role: 'student',
       program: row.planName || row.plan_name || 'Member',
       programLabel: row.planName || row.plan_name || 'Member',
+      programCode: row.program || '',
       belt: rankLabel(row),
       beltRank: row.beltRank || 'color',
       rankName: row.rankName || '',
@@ -11410,7 +11994,7 @@
       ui.liveMembersState = 'error';
       if (res.offline) {
         ui.liveMembersError = liveDesk()
-          ? 'The live CRM API is offline. The roster could not be loaded.'
+          ? 'The CRM did not answer. The roster could not be loaded.'
           : 'The API is offline. The live roster could not be loaded.';
       } else if (res.status === 401 || res.status === 403) {
         ui.liveMembersError = 'Sign in was not accepted for the roster. Nothing was charged.';
@@ -11433,10 +12017,58 @@
     pullLiveMembers();
   }
 
+  /** The month's totals are only for a login with Revenue. The server decides; this keeps from asking for a refusal. */
+  function seesTotals() {
+    return !liveDesk() || (ui.access ? ui.access.revenue === true : ui.canFinance === true || ui.allowedSchools == null);
+  }
+
+  /** The school in the top bar. "All schools" is one question for an owner, and one per school for anybody else. */
+  function totalScopes() {
+    if (!liveDesk()) return ['all'];
+    var scope = currentScope();
+    if (scope && scope !== 'all') return [scope];
+    return ui.allowedSchools == null ? ['all'] : ui.allowedSchools.slice();
+  }
+
+  /** One summary out of several schools' summaries. */
+  function addTotals(list) {
+    if (list.length === 1) return list[0];
+    function add(rows, idOf, field) {
+      var by = {};
+      rows.forEach(function (row) {
+        var id = idOf(row);
+        if (by[id]) by[id][field] += row[field] || 0;
+        else { by[id] = Object.assign({}, row); by[id][field] = row[field] || 0; }
+      });
+      return Object.keys(by).map(function (id) { return by[id]; });
+    }
+    function all(key) { return list.reduce(function (rows, one) { return rows.concat(one[key] || []); }, []); }
+    var tiles = {};
+    ['collected', 'stillExpected', 'pastDue'].forEach(function (key) {
+      tiles[key] = { cents: list.reduce(function (sum, one) { return sum + ((one.tiles[key] && one.tiles[key].cents) || 0); }, 0) };
+    });
+    return {
+      asOf: list[0].asOf, tiles: tiles, months: add(all('months'), function (row) { return row.key; }, 'collectedCents'),
+      categories: add(all('categories'), function (row) { return row.id || row.label; }, 'cents').sort(function (a, b) { return b.cents - a.cents; }),
+    };
+  }
+
   function pullBillingSummary() {
-    uiLib.api('/v1/financials/summary?scope=all&period=month').then(function (res) {
-      if (res.ok && res.body && res.body.tiles) { ui.liveBilling = res.body; ui.holdScroll = true; render(); }
-      else if (res.status === 403) ui.liveBilling = null;
+    ui.billingError = '';
+    var seq = ui.billingSeq = (ui.billingSeq || 0) + 1;
+    if (!seesTotals()) { ui.liveBilling = null; return; }
+    var scopes = totalScopes();
+    if (!scopes.length) { ui.liveBilling = null; ui.billingError = 'This login has no school yet.'; return; }
+    if (ui.billingFor !== scopes.join()) ui.liveBilling = null;
+    ui.billingFor = scopes.join();
+    Promise.all(scopes.map(function (scope) { return uiLib.api('/v1/financials/summary?scope=' + encodeURIComponent(scope) + '&period=month'); })).then(function (replies) {
+      if (seq !== ui.billingSeq) return;
+      var good = replies.filter(function (res) { return res.ok && res.body && res.body.tiles; });
+      // Never zeros, or some of the schools, in place of an answer.
+      ui.liveBilling = good.length === replies.length ? addTotals(good.map(function (res) { return res.body; })) : null;
+      if (!ui.liveBilling) ui.billingError = 'These totals did not load.';
+      ui.holdScroll = true;
+      render();
     });
   }
 
@@ -11461,6 +12093,7 @@
       ui.liveMembersState = '';
       ui.liveMembersError = '';
       ui.liveBilling = null;
+      ui.billingSeq = (ui.billingSeq || 0) + 1;
       ui.liveShifts = null;
       ui.liveEvents = null;
       ui.liveEventsError = '';
@@ -11473,10 +12106,10 @@
       ui.audPreview = null;
       return;
     }
-    ui.liveNote = liveDesk() ? 'Connecting to the live CRM…' : 'Connecting to the live sandbox…';
+    ui.liveNote = liveDesk() ? '' : 'Connecting to the live sandbox…';
     uiLib.api('/v1/health').then(function (res) {
       if (res.offline) ui.liveNote = liveDesk()
-        ? 'The live CRM API is offline. Nothing was charged.'
+        ? 'The CRM is not answering. Check the internet connection. Nothing you do here is saved until it is back.'
         : 'The sandbox API is offline. Showing the sample studio. Nothing was charged.';
       else if (res.ok && res.body) {
         ui.chargesOn = res.body.charges === true || res.body.billingFlag === '1';
@@ -11485,10 +12118,10 @@
         ui.cardOnFileOn = res.body.cardOnFileFlag === '1';
         ui.cardUpdateLinksOn = res.body.cardUpdateLinksFlag === '1';
         ui.liveNote = liveDesk()
-          ? (ui.chargesOn ? 'Live CRM. Charges are on.' : 'Live CRM. Charges are off.')
+          ? (ui.chargesOn ? '' : 'Card charges are turned off right now.')
           : (ui.chargesOn ? 'Live sandbox. Charges are on.' : 'Live sandbox. Charges are off.');
       } else ui.liveNote = liveDesk()
-        ? 'The live CRM answered in an unexpected way. This desk will not send a charge.'
+        ? 'Something is wrong with the CRM. Wait a minute, then reload this page.'
         : 'The sandbox answered in an unexpected way. This desk will not send a charge.';
       if (res.ok && res.body && res.body.outboundMode) ui.outboundMode = res.body.outboundMode;
       if (res.ok && res.body) {
@@ -11497,16 +12130,23 @@
       }
       render();
     });
+    if (liveDesk()) {
+      if (!liveSignedIn()) return;
+      pullLiveDesk();
+      pullLiveEvents();
+      pullLiveMembers();
+      pullAccount();
+      if (center()) center().poll(centerCtx());
+      if (ui.tab === 'inbox') pullInbox();
+      return;
+    }
     uiLib.api('/v1/pro-shop/items').then(function (res) {
       if (res.ok && res.body && res.body.items) {
-        ui.liveNote = liveDesk()
-          ? (ui.chargesOn ? 'Live CRM catalog. Charges are on.' : 'Live CRM catalog. Charges are off.')
-          : (ui.chargesOn ? 'Live sandbox catalog. Charges are on.' : 'Live sandbox catalog. Charges are off.');
+        ui.liveNote = ui.chargesOn ? 'Live sandbox catalog. Charges are on.' : 'Live sandbox catalog. Charges are off.';
         render();
       }
     });
     pullGrowth();
-    if (liveDesk()) pullLiveDesk();
     if (!liveSignedIn()) return;
     pullLiveEvents();
     pullLiveMembers();
@@ -11549,7 +12189,6 @@
     pullTuition();
     pullHq();
     pullCrmVitals();
-    if (liveDesk()) pullLiveDesk();
     if (center()) center().poll(centerCtx());
     if (ui.tab === 'inbox') pullInbox();
     if (ui.tab === 'radar' && window.CrmRetentionRadar) window.CrmRetentionRadar.pull(radarCtx());
@@ -11573,11 +12212,18 @@
     if (uiLib.dataMode() !== 'live' || !liveSignedIn()) return;
     uiLib.api('/v1/me').then(function (res) {
       if (!res.ok || !res.body) return;
-      ui.allowedSchools = (res.body.role === 'admin' && !(res.body.locationIds && res.body.locationIds.length)) ? null : (res.body.locationIds || []);
+      // On the live desk /v1/staff/me says which schools, whichever of the two answers first.
+      if (!ui.schoolsKnown) ui.allowedSchools = (res.body.role === 'admin' && !(res.body.locationIds && res.body.locationIds.length)) ? null : (res.body.locationIds || []);
+      ui.seesMoney = res.body.access ? res.body.access.revenue === true : res.body.role === 'admin' || res.body.canFinance === true;
       ui.actorEmail = res.body.email || '';
-      ui.actorName = res.body.name || '';
-      ui.actorFirstName = res.body.firstName || '';
-      if (liveDesk()) pullLiveDesk();
+      // This answer often has no name. /v1/staff/me does, whichever of the two comes first.
+      ui.actorName = res.body.name || ui.actorName || '';
+      ui.actorFirstName = res.body.firstName || ui.actorFirstName || '';
+      // Names, emails, and birthdays are changed by a lead or an admin. The server holds the rule.
+      ui.access = res.body.access || null;
+      ui.mayPublish = !res.body.platformRole || ['owner', 'school_lead', 'ops'].indexOf(res.body.platformRole) >= 0;
+      ui.actorCoach = res.body.platformRole === 'coach';
+      ui.actorLead = res.body.role === 'admin' || res.body.platformRole === 'owner' || res.body.platformRole === 'school_lead';
       uiLib.api('/v1/me/prefs').then(function (prefs) {
         var saved = prefs.ok && prefs.body ? prefs.body.home_school : '';
         if (saved && saved !== (store.schoolScope || 'all')) applyScope(saved, true);
@@ -11608,6 +12254,10 @@
   });
   document.getElementById('app').addEventListener('input', function (event) {
     if (window.CrmMemberInfo && window.CrmMemberInfo.onInput(event.target, ui)) return;
+    if (window.CrmMemberEdit && window.CrmMemberEdit.onInput(event.target, ui)) return;
+    if (window.CrmClassBook && window.CrmClassBook.onInput(event.target, ui)) return;
+    if (window.CrmPipeStep && window.CrmPipeStep.onInput(event.target, ui)) return;
+    if (window.CrmCheckIn && window.CrmCheckIn.onInput(event.target, checkInCtx())) return;
     if (ui.tab === 'pos' && window.CrmPosDesk && window.CrmPosDesk.onInput(event)) {
       ui.holdScroll = true;
       render();
@@ -11643,6 +12293,9 @@
       if (planBox) { planBox.focus(); try { planBox.setSelectionRange(planBox.value.length, planBox.value.length); } catch (e) { /* number input */ } }
       return;
     }
+    if (settingsDesk() && settingsDesk().change(event.target, settingsCtx(), false)) return;
+    if (membershipsDesk() && membershipsDesk().change(event.target, settingsCtx())) return;
+    if (window.CrmPlanChange && window.CrmPlanChange.change(event.target, planChangeCtx(), false)) return;
     if (event.target.id === 'gd-import') ui.gdImportText = event.target.value;
     if (event.target.getAttribute && event.target.getAttribute('data-act') === 'mp-field') {
       var mpEdit = mpForm(event.target.getAttribute('data-key'));
@@ -11828,6 +12481,10 @@
   }
   document.getElementById('app').addEventListener('change', function (event) {
     if (event.target.id && String(event.target.id).indexOf('hold-') === 0) { paintHoldPreview(); return; }
+    if (event.target.id === 'life-loc') { ui.transferDraft = readTransfer(); ui.transferDraft.planId = ''; ui.holdScroll = true; render(); return; }
+    if (settingsDesk() && settingsDesk().change(event.target, settingsCtx(), true)) return;
+    if (membershipsDesk() && membershipsDesk().change(event.target, settingsCtx())) return;
+    if (window.CrmPlanChange && window.CrmPlanChange.change(event.target, planChangeCtx(), true)) return;
     if (event.target.classList && event.target.classList.contains('gd-choice') && event.target.getAttribute('data-key') === 'cancelNoticeUnit') {
       var unitLib = window.CrmGymdeskSettings;
       var unitState = unitLib ? policyState(ui.adminSchool || 'waunakee') : null;
@@ -11993,6 +12650,7 @@
       return;
     }
     if (event.target.id === 'event-portal') {
+      captureEventEditorDraft();
       ui.portalTouched = true;
       ui.eventPortal = !!event.target.checked;
       ui.eventName = (document.getElementById('event-name') || {}).value || ui.eventName;
@@ -12004,6 +12662,11 @@
       return;
     }
     if (event.target.id === 'event-location' || event.target.id === 'event-type' || event.target.id === 'event-date' || event.target.id === 'event-time') {
+      var oldStart = ui.eventDate;
+      captureEventEditorDraft();
+      // A one-day event stays one day when its date moves.
+      if (event.target.id === 'event-date' && ui.eventEndDate && ui.eventDate && (ui.eventEndDate === oldStart || ui.eventEndDate < ui.eventDate)) ui.eventEndDate = ui.eventDate;
+      if (ui.eventCloses && ui.eventDate && ui.eventCloses < ui.eventDate && ui.eventEditor === 'new') ui.eventCloses = ui.eventDate;
       ui.eventLocation = (document.getElementById('event-location') || {}).value || ui.eventLocation;
       ui.eventType = (document.getElementById('event-type') || {}).value || ui.eventType;
       ui.eventDate = (document.getElementById('event-date') || {}).value || ui.eventDate;
@@ -12122,15 +12785,9 @@
       event.preventDefault();
       var picked = results[ui.cmdActive] || results[0];
       if (picked.kind === 'checkin') checkInPerson(picked.id, false);
-      else if (picked.kind === 'member') {
-        ui.cmdOpen = false;
-        ui.tab = 'people';
-        ui.peopleView = 'members';
-        ui.profileScreen = '';
-        ui.drawer = picked.id;
-        try { history.replaceState(null, '', '#members'); } catch (err) { /* file preview */ }
-        render();
-      } else goPage(picked);
+      else if (picked.kind === 'member') goMember(picked.id);
+      else if (picked.kind === 'clock') goClock();
+      else goPage(picked);
     }
   });
   window.addEventListener('hashchange', function () {
@@ -12162,10 +12819,10 @@
       render();
       return;
     }
-    if (hash === '#camp' || hash === '#academy' || hash === '#members' || hash === '#legacy' || hash === '#pipeline' || hash === '#ads') {
+    if (hash === '#camp' || hash === '#academy' || hash === '#members' || hash === '#legacy' || hash === '#pipeline' || hash === '#ads' || PEOPLE_HASH[hash]) {
       ui.profileScreen = '';
       ui.tab = 'people';
-      ui.peopleView = hash.slice(1);
+      ui.peopleView = PEOPLE_HASH[hash] || hash.slice(1);
       ui.drawer = '';
       render();
       return;
@@ -12196,6 +12853,14 @@
       render();
       return;
     }
+    if (hash === '#billing-run') {
+      ui.tab = 'money';
+      ui.moneyView = 'run';
+      if (window.CrmBillingRun) window.CrmBillingRun.reload();
+      ui.moreOpen = false;
+      render();
+      return;
+    }
     if (hash === '#today') {
       ui.tab = 'today';
       ui.todayView = 'desk';
@@ -12209,6 +12874,14 @@
       render();
       return;
     }
+    if (hash === '#memberships' && membershipsDesk()) {
+      ui.tab = 'memberships';
+      ui.drawer = '';
+      ui.moreOpen = false;
+      membershipsDesk().open(ui);
+      render();
+      return;
+    }
     if (hash === '#waivers') {
       ui.tab = 'waivers';
       ui.waiverScreen = '';
@@ -12218,8 +12891,7 @@
     }
     if (window.CrmFloorDesk && window.CrmFloorDesk.ownsHash(hash)) {
       window.CrmFloorDesk.openHash(hash);
-      if (window.CrmFloorDesk.pullFailed && (hash === '#failed-payments' || hash === '#dunning')) window.CrmFloorDesk.pullFailed(floorCtx());
-      if (window.CrmFloorDesk.pullRescue && (hash === '#card-rescue' || hash === '#rescue')) window.CrmFloorDesk.pullRescue(floorCtx());
+      if (window.CrmFailedDesk) window.CrmFailedDesk.reload();
       ui.tab = 'floor';
       ui.moreOpen = false;
       render();
@@ -12254,6 +12926,7 @@
   setInterval(function () {
     if (center() && !document.hidden) center().poll(centerCtx());
   }, 45000);
+  var bootSignedIn = liveSignedIn();
   if (uiLib.dataMode() === 'live') pullLive();
   render();
   if (liveDesk() && window.CrmGoogleSignIn && typeof window.CrmGoogleSignIn.restore === 'function') {
@@ -12261,7 +12934,8 @@
       if (kind !== 'token') return;
       uiLib.setDataMode('live');
       uiLib.applyFirebaseIdToken(message, function (tone) {
-        if (tone === 'ok') pullLive();
+        // The page already loaded with this sign-in. Ask again only if that load was refused.
+        if (tone === 'ok' && (!bootSignedIn || ui.liveMembersState === 'error' || ui.crmTodayError)) pullLive();
         render();
       });
     });

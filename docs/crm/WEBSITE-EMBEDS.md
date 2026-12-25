@@ -67,7 +67,7 @@ After sign-in, `GET /v1/families/{id}/switcher` lists the children. The page kee
 
 ## Event links
 
-Shareable event pages and the January 1, 2027 booking cutover are in [EVENT-LINKS.md](EVENT-LINKS.md). `lvlupma.com` serves `/events/<slug>` for LVLUP. `goninja.net` serves `/events/<slug>` for Go Ninja. The flag `EVENT_PUBLIC_BOOKING_ENABLED` stays off. Paid bookings use the sandbox token path and return `charged: false`.
+Shareable event pages and the January 1, 2027 booking cutover are in [EVENT-LINKS.md](EVENT-LINKS.md). `lvlupma.com` serves `/events/<slug>` for both brands. The flag `EVENT_PUBLIC_BOOKING_ENABLED` stays off. Paid bookings use the sandbox token path and return `charged: false`.
 
 ## Events
 

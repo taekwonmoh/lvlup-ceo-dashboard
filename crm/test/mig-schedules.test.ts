@@ -78,6 +78,7 @@ function makeDb(): { db: Db; state: MockState } {
       const q = sql.toLowerCase();
 
       // --- imported_billing_schedules --------------------------------------
+      if (q.includes('set family_count') || q.includes('set gymdesk_')) return empty;
       if (q.includes('from imported_billing_schedules')) {
         const key = `${params[0]}|${params[1]}`;
         const row = state.schedulesByKey.get(key);
@@ -86,14 +87,14 @@ function makeDb(): { db: Db; state: MockState } {
       if (q.includes('insert into imported_billing_schedules')) {
         const key = `${params[0]}|${params[1]}`;
         state.schedulesByKey.set(key, {
-          location_id: params[0], gymdesk_member_id: params[1], membership_id: params[2],
+          id: key, location_id: params[0], gymdesk_member_id: params[1], membership_id: params[2],
           plan_name: params[3], amount_cents: params[4], billing_cadence: params[5],
           discount_bps: params[6], payment_method_type: params[7], schedule_status: params[8],
           merchant_location_id: params[9], gymdesk_next_bill_on: params[10], paid_through_on: params[11],
           crm_next_bill_on: params[12], reconciliation: params[13], conflict_fields: params[14],
           membership_amount_cents: params[15], membership_cadence: params[16], membership_next_bill_on: params[17],
         });
-        return empty;
+        return { rows: [{ id: key }], rowCount: 1 };
       }
       if (q.includes('update imported_billing_schedules')) {
         const key = `${params[0]}|${params[1]}`;

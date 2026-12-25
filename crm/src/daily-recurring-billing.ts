@@ -1,60 +1,55 @@
 /**
- * Daily recurring billing runner for imported GymDesk schedules.
+ * The daily billing run: carries out what billing-plan.ts decided.
  *
- * Reads `imported_billing_schedules`, prices each due line, and — only when
- * every live gate is open — charges the stored CIM profile. Dry-run is the
- * default: `recurring_billing_config.enabled` is false and `dry_run` is true,
- * so a deploy and the Worker cron log planned charges and do not call
- * Authorize.net, advance `crm_next_bill_on`, or send a message.
+ * Off by default. recurring_billing_config.enabled is false and dry_run is true, so the
+ * morning job only saves what it would have done. Charging also needs
+ * BILLING_CHARGES_ENABLED=1, AUTHORIZENET_MODE=live, AUTHORIZENET_LIVE=1, and a school with
+ * tuition_billing_on, not paused, environment live, and a billing_start_on date.
  *
- * Live charging also needs BILLING_CHARGES_ENABLED=1, AUTHORIZENET_MODE=live,
- * AUTHORIZENET_LIVE=1, and a merchant_accounts row with environment=live,
- * live_billing_enabled=true, and billing_paused=false. No new Worker text
- * binding is used.
+ * How a bill is kept from being charged twice:
+ *   1. One transaction claims it: the item row (one per schedule and date, one per
+ *      membership and date), the ledger row, and the move to the next bill date.
+ *   2. Only then is the card charged, outside any transaction.
+ *   3. No clear answer means "unconfirmed". A person checks Authorize.net. The run never
+ *      tries that bill again. A claim with no answer after 20 minutes ends the same way.
  *
- * Idempotency: UNIQUE (schedule_id, bill_date) on recurring_billing_items.
- * bill_date is the due date being billed, not the run date. A live run claims
- * that row (live_claim=true) BEFORE the gateway call. A dry-run writes
- * live_claim=false so a later live run can still charge the same period.
- *
- * The existing `runScheduledCharges` in recurring-billing.ts is the membership
- * charge engine. This module is the imported-schedule daily runner.
+ * Because the date moves with the claim, a declined month never stops the next month.
+ * The switches are read again before every charge, so turning billing off stops a run that is going.
  */
-import { loadMerchantFee } from './pos-method.ts';
-import { attemptCharge, type ChargeEnv } from './charge-gate.ts';
-import { resolveChargeGateway } from './authorize.ts';
-import {
-  merchantAccountKey,
-  parseBillingFrequency,
-  stepCadence,
-  type Cadence,
-  type RecurringCadence,
-} from './billing.ts';
-import { DEFAULT_PROCESSING_FEE, type FeeConfig, type PayMethod } from './billing-rules.ts';
-import { processingFeeCents } from './billing-wave2.ts';
-import { netTuitionCents } from './shadow-billing.ts';
-import {
-  loadSchoolChargeGates,
-  schoolBlockReason,
-  schoolChargeAllowed,
-  type SchoolGate,
-} from './charge-ledger.ts';
-import { pickPaymentWithFallback, type Queryable } from './payment-link.ts';
-import { classifyPaymentMethod } from './import-job.ts';
-import { asDay, chicagoToday } from './dates.ts';
 import { assertFinance, canSeeLocation, type Actor } from './auth.ts';
-import { isLocationId } from './automations.ts';
-import { CrmError } from './errors.ts';
-import { findCardPayload } from './card-guard.ts';
-import { assertUuid, rethrowDb, type SqlPool } from './query.ts';
+import { isLocationId, LOCATION_IDS } from './automations.ts';
+import { addDays, isGoNinjaAfterschool } from './billing.ts';
 import {
-  applyChargeRunFollowUp,
-  followUpDepsFromEnv,
-  type FollowUpDeps,
-  type FollowUpEnv,
-} from './payment-followup.ts';
-import { openRescuesFromChargeRun, type CardRescueEnv } from './card-rescue.ts';
-import type { Sql } from './query.ts';
+  gatewayInvoiceNumber, loadBillingConfig, methodStillChosen, planBillingRun, scheduledCents,
+  type BillingPlan, type PlanLine, type RecurringConfig,
+} from './billing-plan.ts';
+import { chargeUnconfirmed } from './billing-collect.ts';
+import { liveGatesOpen } from './billing-next-run.ts';
+import { markHoldMove, setBillDate } from './billing-schedule.ts';
+import { runText } from './billing-words.ts';
+import { closeRescueForBill, maybeSendRescueOutreach, openRescueFromDecline, type CardRescueEnv } from './card-rescue.ts';
+import { findCardPayload } from './card-guard.ts';
+import { attemptCharge, type ChargeEnv } from './charge-gate.ts';
+import { asDay, chicagoToday } from './dates.ts';
+import { CrmError } from './errors.ts';
+import { loadPayer } from './family-payer.ts';
+import { applyPaymentFollowUp, followUpDepsFromEnv, type FollowUpDeps, type FollowUpEnv } from './payment-followup.ts';
+import { recordGatewayPayment, recurringClaimKey } from './payments-ledger.ts';
+import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
+import { receiptEmailsOn } from './sale-receipt.ts';
+import { creditedDescription, creditedItems, newCredit, settleCredits } from './tuition-credits.ts';
+
+export { liveGatesOpen } from './billing-next-run.ts';
+export {
+  advanceBillDate, applyImportedDiscount, cadenceOf, chooseTuitionCents, dueDateOf, merchantAccountId, recurringInvoiceNumber,
+  type RateChoice, type RecurringConfig,
+} from './billing-plan.ts';
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+/** Leaves room under the Worker's 15 minute limit for the charge in progress. */
+const BUDGET_MS = 10 * 60_000;
+/** Longer than any charge can take. A claim this old has no process behind it. */
+const STALE_MS = 20 * 60_000;
 
 export type RecurringBillingEnv = ChargeEnv & FollowUpEnv & CardRescueEnv & {
   AUTHORIZENET_LIVE?: string;
@@ -63,39 +58,35 @@ export type RecurringBillingEnv = ChargeEnv & FollowUpEnv & CardRescueEnv & {
   TWILIO_AUTH_TOKEN?: string;
 };
 
-export type RecurringConfig = {
-  enabled: boolean;
-  dryRun: boolean;
-};
+export type LineStatus =
+  /** Would be charged. Only in a dry run, or when the run ran out of time. */
+  | 'planned' | 'leftover'
+  | 'charged' | 'declined' | 'unconfirmed' | 'error'
+  | 'settled' | 'skipped' | 'decision' | 'missing_profile';
 
-export type RateChoice = {
-  amountCents: number;
-  rateSource: 'rate_2027' | 'amount_cents';
-};
-
-export type DailyItemStatus =
-  | 'planned'
-  | 'charged'
-  | 'declined'
-  | 'skipped'
-  | 'missing_profile'
-  | 'error';
-
-export type DailyRunItem = {
+/** One line of a run, as saved. Ids, amounts, and codes. No names and no card details. */
+export type RunLine = {
   scheduleId: string;
-  billDate: string;
-  locationId: string;
   membershipId: string | null;
+  familyId: string | null;
   memberId: string | null;
-  amountCents: number;
+  locationId: string;
+  dueOn: string;
+  /** Collected before the card fee, after any credit. */
+  tuitionCents: number;
+  /** Credit taken off the price. Missing on runs saved before credits. */
+  creditCents?: number;
   feeCents: number;
   totalCents: number;
-  rateSource: string | null;
-  status: DailyItemStatus;
-  gatewayTransactionId: string | null;
-  reason: string | null;
-  notificationStatus: string | null;
+  attempt: number;
+  itemId: string | null;
   invoiceNumber: string;
+  status: LineStatus;
+  reason: string | null;
+  nextOn: string | null;
+  until: string | null;
+  retryOn: string | null;
+  transactionId: string | null;
 };
 
 export type DailyRunResult = {
@@ -109,19 +100,26 @@ export type DailyRunResult = {
   skippedCount: number;
   missingProfileCount: number;
   errorCount: number;
+  unconfirmedCount: number;
+  leftoverCount: number;
   plannedCents: number;
   chargedCents: number;
-  items: DailyRunItem[];
+  lines: RunLine[];
+  errorSummary: string | null;
   config: RecurringConfig;
 };
 
 export type DailyRunInput = {
+  /** A dry run can look at any day. A live run is always today. */
   billDate?: string;
   triggeredBy: 'cron' | 'manual';
   dryRun?: boolean;
   confirm?: boolean;
   actorEmail?: string | null;
-  locationId?: string | null;
+  locationIds?: string[];
+  /** What the person saw before confirming. */
+  expectedCount?: number;
+  expectedCents?: number;
 };
 
 export type DailyRunDeps = {
@@ -129,1039 +127,712 @@ export type DailyRunDeps = {
   fetch?: typeof fetch;
   followUp?: FollowUpDeps;
   now?: Date;
+  budgetMs?: number;
 };
 
-type ScheduleRow = {
-  id: string;
-  location_id: string;
-  gymdesk_member_id: string;
-  membership_id: string | null;
-  plan_name: string;
-  amount_cents: number;
-  billing_cadence: string | null;
-  discount_bps: number;
-  payment_method_type: string | null;
-  schedule_status: string;
-  merchant_location_id: string | null;
-  gymdesk_next_bill_on: string | null;
-  crm_next_bill_on: string | null;
-  paid_through_on: string | null;
-  rate_2027_cents: number | null;
-  rate_source: string | null;
-  rate_effective_on: string | null;
-  membership_status: string | null;
-  family_id: string | null;
-  member_id: string | null;
-  manual_payment: boolean;
-  autopay_method: string | null;
-  anchor_day: number | null;
+/** What one charge or one save needs to know about the run it belongs to. */
+export type RunContext = {
+  pool: SqlPool;
+  env: RecurringBillingEnv;
+  deps: DailyRunDeps;
+  runId: string;
+  on: string;
+  now: Date;
+  config: RecurringConfig;
 };
 
-type SavedProfile = {
-  locationId: string;
-  customerProfileId: string;
-  paymentProfileId: string;
-  methodType: 'card' | 'bank' | null;
-  expMonth: number | null;
-  expYear: number | null;
-  isDefault?: boolean;
-  shared?: boolean;
-};
-
-const DAY = /^\d{4}-\d{2}-\d{2}$/;
-
-function int(value: unknown, fallback = 0): number {
-  const n = Number(value);
-  return Number.isFinite(n) ? Math.round(n) : fallback;
+function runLine(line: PlanLine, status: LineStatus, extra: Partial<RunLine> = {}): RunLine {
+  return {
+    scheduleId: line.scheduleId, membershipId: line.membershipId, familyId: line.familyId, memberId: line.memberId, locationId: line.locationId,
+    dueOn: line.dueOn, tuitionCents: line.tuitionCents, creditCents: line.creditCents, feeCents: line.feeCents, totalCents: line.totalCents, attempt: line.attempt,
+    itemId: line.itemId, invoiceNumber: line.invoiceNumber, status, reason: line.reason, nextOn: line.moveTo, until: line.until,
+    retryOn: line.retryOn, transactionId: null, ...extra,
+  };
 }
 
-function dayOf(iso: string): number {
-  return Number(iso.slice(8, 10));
+/** The status a line has when nothing was carried out. */
+function plannedStatus(line: PlanLine): LineStatus {
+  if (line.action === 'charge') return line.blockedBy ? 'skipped' : 'planned';
+  if (line.action === 'settle') return 'settled';
+  if (line.action === 'no_method') return 'missing_profile';
+  if (line.reason === 'over_day_cap') return 'leftover';
+  return line.action === 'decide' ? 'decision' : 'skipped';
 }
 
-function asBool(value: unknown): boolean {
-  return value === true;
-}
-
-/** 2027 rate when both the amount and the effective date are set and the bill date has arrived. */
-export function chooseTuitionCents(input: {
-  amountCents: number;
-  rate2027Cents: number | null;
-  rateEffectiveOn: string | null;
-  billDate: string;
-}): RateChoice {
-  const rate = input.rate2027Cents;
-  const effective = input.rateEffectiveOn;
-  if (rate != null && Number.isFinite(rate) && effective && DAY.test(effective) && input.billDate >= effective) {
-    return { amountCents: Math.max(0, Math.round(rate)), rateSource: 'rate_2027' };
+/** Somebody else changed or claimed this bill since the plan was made. */
+export class Changed extends Error {
+  readonly reason: 'already_handled' | 'price_changed' | 'method_changed' | 'credit_changed';
+  constructor(reason: Changed['reason'] = 'already_handled') {
+    super(reason);
+    this.reason = reason;
   }
-  return { amountCents: Math.max(0, Math.round(input.amountCents || 0)), rateSource: 'amount_cents' };
 }
+
+/** Lock the schedule and check it is still due on the date, and at the price, the plan saw. */
+export async function lockDue(client: Sql, line: PlanLine): Promise<void> {
+  const row = (await client.query(
+    `select schedule_status, coalesce(crm_next_bill_on, gymdesk_next_bill_on)::text as due_on,
+            amount_cents, discount_bps, rate_2027_cents, rate_effective_on::text as rate_effective_on
+       from imported_billing_schedules where id = $1 for update`,
+    [line.scheduleId],
+  )).rows[0];
+  if (row?.schedule_status !== 'active' || row.due_on !== line.dueOn) throw new Changed();
+  const { amountCents } = scheduledCents({
+    amountCents: Number(row.amount_cents), discountBps: Number(row.discount_bps || 0),
+    rate2027Cents: row.rate_2027_cents == null ? null : Number(row.rate_2027_cents), rateEffectiveOn: asDay(row.rate_effective_on),
+  }, line.dueOn);
+  if (amountCents !== line.priceCents) throw new Changed('price_changed');
+}
+
+/** Use the credit the plan took off this bill, or stop when it is not there any more. */
+export async function useCredit(client: Sql, line: PlanLine, input: { on: string; by?: string }): Promise<void> {
+  if (!line.creditCents && !line.creditUses.length && line.kind === 'due') return;
+  if (!(await settleCredits(client, line, { on: input.on, by: input.by || 'billing run' }))) throw new Changed('credit_changed');
+}
+
+/** A price, credit, or payment method that changed under the run is looked at again next time. Anything else was dealt with elsewhere. */
+const changedLine = (line: PlanLine, { reason }: Changed): RunLine => runLine(line, reason === 'already_handled' ? 'skipped' : 'leftover', { reason });
+
+/** Save the answer for a bill that is not charged here. */
+export async function saveItem(client: Sql, ctx: Pick<RunContext, 'runId'>, line: PlanLine, item: { status: 'settled' | 'skipped' | 'waived'; needsStaff: boolean }): Promise<string> {
+  const saved = (await client.query(
+    `insert into recurring_billing_items
+       (run_id, schedule_id, bill_date, location_id, membership_id, amount_cents, fee_cents, total_cents, rate_source, status, live_claim,
+        needs_staff, reason, settled_with, credit_cents)
+     values ($1, $2, $3::date, $4, $5, $6, 0, $6, $7, $8, false, $9, $10, $11::jsonb, $12)
+     on conflict (schedule_id, bill_date) do update
+        set amount_cents = case when recurring_billing_items.credit_cents <> excluded.credit_cents then excluded.amount_cents else recurring_billing_items.amount_cents end,
+            fee_cents = case when recurring_billing_items.credit_cents <> excluded.credit_cents then 0 else recurring_billing_items.fee_cents end,
+            total_cents = case when recurring_billing_items.credit_cents <> excluded.credit_cents then excluded.total_cents else recurring_billing_items.total_cents end,
+            credit_cents = excluded.credit_cents, run_id = excluded.run_id, status = excluded.status, live_claim = false, needs_staff = excluded.needs_staff, retry_on = null,
+            reason = excluded.reason, settled_with = recurring_billing_items.settled_with || excluded.settled_with, updated_at = now()
+      where recurring_billing_items.status not in ('charged', 'settled', 'waived')
+        and not (recurring_billing_items.live_claim and recurring_billing_items.status in ('planned', 'unconfirmed'))
+     returning id::text as id`,
+    [ctx.runId, line.scheduleId, line.dueOn, line.locationId, line.membershipId, line.tuitionCents, line.rateSource, item.status,
+      item.needsStaff, line.reason, JSON.stringify(line.settledWith), line.creditCents],
+  )).rows[0];
+  if (!saved) throw new Changed();
+  return String(saved.id);
+}
+
+export async function saveLedger(client: Sql, line: { membershipId: string | null; locationId: string; dueOn: string; invoiceNumber: string }, row: {
+  status: 'pending' | 'failed' | 'charged' | 'settled' | 'waived'; amountCents: number; feeCents?: number; needsStaff?: boolean; retryOn?: string | null;
+  reason?: string | null; firstFailedOn?: string | null; transactionId?: string | null; code?: string | null; retries?: number;
+}): Promise<void> {
+  if (!line.membershipId) return;
+  if (!(row.amountCents > 0)) {
+    // A credit covered all that was left. An earlier try has a row here, and it is not owed any more.
+    if (row.status === 'settled' || row.status === 'waived') {
+      await client.query(
+        `update billing_charge_ledger set status = $3, needs_staff = false, retry_on = null, updated_at = now()
+          where membership_id = $1 and period_on = $2::date and status in ('failed', 'pending')`, [line.membershipId, line.dueOn, row.status]);
+    }
+    return;
+  }
+  const saved = await client.query(
+    `insert into billing_charge_ledger
+       (membership_id, location_id, period_on, invoice_number, amount_cents, fee_cents, status, needs_staff, retry_on, failure_reason,
+        first_failed_on, gateway_trans_id, gateway_code, automatic_retries)
+     values ($1, $2, $3::date, $4, $5, $6, $7, $8, $9::date, $10, $11::date, $12, $13, $14)
+     on conflict (membership_id, period_on) do update
+        set invoice_number = excluded.invoice_number, amount_cents = excluded.amount_cents, fee_cents = excluded.fee_cents, status = excluded.status,
+            needs_staff = excluded.needs_staff, retry_on = excluded.retry_on, failure_reason = excluded.failure_reason,
+            first_failed_on = coalesce(billing_charge_ledger.first_failed_on, excluded.first_failed_on),
+            gateway_trans_id = coalesce(excluded.gateway_trans_id, billing_charge_ledger.gateway_trans_id),
+            gateway_code = excluded.gateway_code, automatic_retries = excluded.automatic_retries, updated_at = now()
+      where billing_charge_ledger.status <> 'charged'
+        and (excluded.status <> 'pending' or billing_charge_ledger.status = 'failed')
+     returning id`,
+    [line.membershipId, line.locationId, line.dueOn, line.invoiceNumber, row.amountCents, row.feeCents ?? 0, row.status, row.needsStaff ?? false,
+      row.retryOn ?? null, row.reason?.replace(/\d{13,19}/g, '[redacted]').slice(0, 500) ?? null, row.firstFailedOn ?? null, row.transactionId ?? null,
+      row.code ?? null, Math.min(row.retries ?? 0, 8)],
+  );
+  if (!saved.rowCount) throw new Changed();
+}
+
+/** Another payment, or a credit, covered this bill. */
+async function settleLine(ctx: RunContext, line: PlanLine): Promise<RunLine> {
+  const itemId = await withTx(ctx.pool, async client => {
+    if (line.kind === 'due') await lockDue(client, line);
+    const id = await saveItem(client, ctx, line, { status: 'settled', needsStaff: false });
+    await useCredit(client, line, ctx);
+    await saveLedger(client, line, { status: 'settled', amountCents: line.tuitionCents });
+    if (line.kind === 'due' && line.moveTo) await setBillDate(client, { scheduleId: line.scheduleId, to: line.moveTo, billedThrough: line.dueOn });
+    await closeRescueForBill(client, { itemId: id, locationId: line.locationId, invoiceNumber: line.invoiceNumber }, line.reason === 'account_credit' ? 'Covered by a credit.' : 'Paid another way.');
+    return id;
+  });
+  return runLine(line, 'settled', { itemId });
+}
+
+/** Leave a bill for a person, and let later months go on. */
+async function saveDecision(ctx: RunContext, line: PlanLine): Promise<RunLine> {
+  if (line.kind === 'retry') {
+    // Cancelled, on hold, partly paid, or no card since the decline: still owed, no longer tried by itself.
+    await ctx.pool.query(`update recurring_billing_items set needs_staff = true, retry_on = null, updated_at = now() where id = $1 and not needs_staff`, [line.itemId]);
+    return runLine(line, 'decision');
+  }
+  if (!line.moveTo) return runLine(line, 'decision');
+  const moveTo = line.moveTo;
+  const itemId = await withTx(ctx.pool, async client => {
+    await lockDue(client, line);
+    const id = await saveItem(client, ctx, line, { status: 'skipped', needsStaff: true });
+    await useCredit(client, line, ctx);
+    // GymDesk's month may be paid there, so it is not called owed here.
+    if (line.reason !== 'before_start') {
+      await saveLedger(client, line, { status: 'failed', amountCents: line.tuitionCents, needsStaff: true, reason: line.reason, firstFailedOn: ctx.on });
+    }
+    await setBillDate(client, { scheduleId: line.scheduleId, to: moveTo, billedThrough: line.dueOn });
+    return id;
+  });
+  return runLine(line, 'decision', { itemId });
+}
+
+async function skipLine(ctx: RunContext, line: PlanLine): Promise<RunLine> {
+  if (line.kind === 'due' && line.moveTo) {
+    const moveTo = line.moveTo;
+    await withTx(ctx.pool, async client => {
+      await lockDue(client, line);
+      if (line.reason === 'on_hold' && line.membershipId) await markHoldMove(client, line.membershipId, line.dueOn, moveTo);
+      await setBillDate(client, { scheduleId: line.scheduleId, to: moveTo, billedThrough: line.reason === 'on_hold' ? null : line.dueOn });
+    });
+  }
+  return runLine(line, plannedStatus(line));
+}
+
+type Claim = { itemId: string; attempt: number; firstFailedOn: string | null };
+
+/** Take the bill before the card is charged. Changed when it was already taken, or is not what the plan saw. */
+async function claimLine(ctx: RunContext, line: PlanLine): Promise<Claim | Changed> {
+  const method = line.method!;
+  const values = [ctx.runId, line.tuitionCents, line.feeCents, line.totalCents, ctx.now.toISOString(), method.profileId, method.label, line.creditCents];
+  try {
+    return await withTx(ctx.pool, async client => {
+      if (line.kind === 'due') await lockDue(client, line);
+      if (!(await methodStillChosen(client, line))) throw new Changed('method_changed');
+      if (await newCredit(client, line, ctx.on)) throw new Changed('credit_changed');
+      const row = (line.itemId
+        ? await client.query(
+          `update recurring_billing_items
+              set run_id = $1, amount_cents = $2, fee_cents = $3, total_cents = $4, attempted_at = $5, payment_profile_id = $6, method_label = $7, credit_cents = $8,
+                  status = 'planned', live_claim = true, attempt_count = attempt_count + 1, needs_staff = false, retry_on = null, reason = null, updated_at = now()
+            where id = $9 and status in ('declined', 'error', 'skipped') and attempt_count = $10 and attempt_count < 9
+            returning id::text as id, attempt_count, first_failed_on::text as first_failed_on`,
+          [...values, line.itemId, line.attempt - 1],
+        )
+        : await client.query(
+          `insert into recurring_billing_items
+             (run_id, amount_cents, fee_cents, total_cents, attempted_at, payment_profile_id, method_label, credit_cents,
+              schedule_id, bill_date, location_id, membership_id, rate_source, status, live_claim, attempt_count)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::date, $11, $12, $13, 'planned', true, 1)
+           on conflict (schedule_id, bill_date) do update
+              set run_id = excluded.run_id, amount_cents = excluded.amount_cents, fee_cents = excluded.fee_cents, total_cents = excluded.total_cents,
+                  attempted_at = excluded.attempted_at, payment_profile_id = excluded.payment_profile_id, method_label = excluded.method_label, credit_cents = excluded.credit_cents,
+                  rate_source = excluded.rate_source, status = 'planned', live_claim = true, attempt_count = 1, reason = null, updated_at = now()
+            where not recurring_billing_items.live_claim and not recurring_billing_items.needs_staff
+              and recurring_billing_items.status in ('planned', 'skipped', 'missing_profile', 'error')
+           returning id::text as id, attempt_count, first_failed_on::text as first_failed_on`,
+          [...values, line.scheduleId, line.dueOn, line.locationId, line.membershipId, line.rateSource],
+        )).rows[0];
+      if (!row) throw new Changed();
+      await useCredit(client, line, ctx);
+      await saveLedger(client, line, { status: 'pending', amountCents: line.totalCents, feeCents: line.feeCents, retries: line.attempt - 1 });
+      if (line.kind === 'due') await setBillDate(client, { scheduleId: line.scheduleId, to: line.moveTo || line.nextOn!, billedThrough: line.dueOn });
+      return { itemId: String(row.id), attempt: Number(row.attempt_count), firstFailedOn: asDay(row.first_failed_on) };
+    });
+  } catch (err) {
+    // 23505: another schedule for the same membership and date got there first.
+    if (err instanceof Changed) return err;
+    if ((err as { code?: string }).code === '23505') return new Changed();
+    throw err;
+  }
+}
+
+/** What a failed charge call means for the money. */
+export function chargeOutcome(err: unknown): 'declined' | 'unconfirmed' | 'setup' {
+  if (!(err instanceof CrmError) || chargeUnconfirmed(err)) return 'unconfirmed';
+  const code = String(err.details?.gatewayCode ?? '');
+  if (['charges_disabled', 'live_disabled', 'bad_mode', 'gateway_credentials_missing', 'fetch_unavailable'].includes(err.code)) return 'setup';
+  // The school's Authorize.net login was refused. The family's card is fine.
+  return /^E0000[5-9]$|^E0001[01]$/.test(code) ? 'setup' : 'declined';
+}
+
+/** Charge one line that the plan, or a person, said to charge. The caller has checked every rule. */
+export async function chargeLine(ctx: RunContext, line: PlanLine): Promise<RunLine> {
+  const method = line.method;
+  if (!method || !(line.totalCents > 0) || (line.kind === 'due' && !(line.moveTo || line.nextOn))) return runLine(line, plannedStatus(line));
+  const claim = await claimLine(ctx, line);
+  if (claim instanceof Changed) return changedLine(line, claim);
+  const done = { itemId: claim.itemId, attempt: claim.attempt, reason: null };
+  let approved: { transactionId?: string | null } | null = null;
+  let failure: unknown = null;
+  try {
+    approved = await (ctx.deps.attemptCharge || attemptCharge)(ctx.env, {
+      customerProfileId: method.customerProfileId,
+      paymentProfileId: method.paymentProfileId,
+      amountCents: line.totalCents,
+      invoiceNumber: gatewayInvoiceNumber(line.invoiceNumber, claim.attempt),
+      locationId: line.locationId,
+      merchantLocationId: line.merchantLocationId,
+      paymentProfileType: method.type,
+    }, { fetch: ctx.deps.fetch });
+  } catch (err) {
+    failure = err;
+  }
+  if (approved) {
+    const transactionId = approved.transactionId && approved.transactionId !== '0' ? String(approved.transactionId) : null;
+    await finishCharged(ctx, line, claim, transactionId);
+    return runLine(line, 'charged', { ...done, transactionId });
+  }
+  // A notice from Authorize.net can confirm the charge while this run still waits for the answer.
+  const confirmed = async (saved: Finished): Promise<RunLine | null> => {
+    if (saved.done) return null;
+    await finishCharged(ctx, line, claim, saved.transactionId);
+    return runLine(line, 'charged', { ...done, transactionId: saved.transactionId });
+  };
+  const outcome = chargeOutcome(failure);
+  const reason = (failure instanceof Error ? failure.message : 'No answer').replace(/\d{13,19}/g, '[redacted]').slice(0, 500);
+  const code = failure instanceof CrmError ? String(failure.details?.gatewayCode ?? failure.code) : null;
+  if (outcome === 'unconfirmed') {
+    return await confirmed(await finishItem(ctx.pool, line, claim.itemId, { status: 'unconfirmed', needsStaff: true, reason }))
+      ?? runLine(line, 'unconfirmed', { ...done, reason });
+  }
+  const firstFailedOn = claim.firstFailedOn || ctx.on;
+  if (outcome === 'setup') {
+    return await confirmed(await finishItem(ctx.pool, line, claim.itemId, { status: 'error', needsStaff: true, reason, code, firstFailedOn }))
+      ?? runLine(line, 'error', { ...done, reason });
+  }
+  const retryOn = claim.attempt >= 9 ? null : ctx.config.retryDays.map(days => addDays(firstFailedOn, days)).find(day => day > ctx.on) ?? null;
+  const paid = await confirmed(await finishItem(ctx.pool, line, claim.itemId, {
+    status: 'declined', needsStaff: !retryOn, retryOn, reason, code, firstFailedOn, retries: claim.attempt - 1,
+  }));
+  if (paid) return paid;
+  await followDecline(ctx, line, claim, { reason, retryOn, firstFailedOn });
+  return runLine(line, 'declined', { ...done, reason, retryOn });
+}
+
+type Finished = { done: true } | { done: false; transactionId: string | null };
 
 /**
- * Imported GymDesk amounts are already net, and the loader stores discount_bps = 0.
- * Apply discount_bps only when it is actually set, so a net amount is not discounted twice.
+ * Save what the gateway said. A bill that is already marked charged is left alone and its
+ * transaction comes back. A failure here leaves the claim, which the next run reports as unconfirmed.
  */
-export function applyImportedDiscount(amountCents: number, discountBps: number): number {
-  if (!(discountBps > 0)) return amountCents;
-  return netTuitionCents(amountCents, discountBps);
-}
-
-export function cadenceOf(raw: string | null | undefined): RecurringCadence | null {
-  const text = String(raw || '').trim();
-  if (!text) return null;
-  try {
-    return parseBillingFrequency(text);
-  } catch {
-    return null;
-  }
-}
-
-/** Next draft after a successful charge. Monthly steps keep the original billing day. */
-export function advanceBillDate(billDate: string, cadence: Cadence, anchorDay?: number | null): string {
-  return stepCadence(billDate, cadence, anchorDay);
-}
-
-export function dueDateOf(row: { crm_next_bill_on?: string | null; gymdesk_next_bill_on?: string | null }): string | null {
-  const crm = row.crm_next_bill_on && DAY.test(row.crm_next_bill_on) ? row.crm_next_bill_on : null;
-  const gymdesk = row.gymdesk_next_bill_on && DAY.test(row.gymdesk_next_bill_on) ? row.gymdesk_next_bill_on : null;
-  return crm || gymdesk;
-}
-
-export function recurringInvoiceNumber(scheduleId: string, billDate: string): string {
-  const hex = scheduleId.replace(/-/g, '').slice(-12);
-  const ymd = billDate.replace(/-/g, '').slice(2);
-  return `r${hex}${ymd}`.slice(0, 20);
-}
-
-export function liveGatesOpen(env: RecurringBillingEnv, config: RecurringConfig): boolean {
-  if (!config.enabled || config.dryRun) return false;
-  if (env.BILLING_CHARGES_ENABLED !== '1') return false;
-  try {
-    return resolveChargeGateway(env).mode === 'live';
-  } catch {
-    return false;
-  }
-}
-
-export function merchantAccountId(locationId: string, merchantLocationId: string | null): string {
-  const raw = (merchantLocationId || '').trim() || locationId;
-  try {
-    return merchantAccountKey(raw);
-  } catch {
-    try {
-      return merchantAccountKey(locationId);
-    } catch {
-      return raw;
+export async function finishItem(pool: SqlPool, line: PlanLine, itemId: string, row: {
+  status: 'declined' | 'error' | 'unconfirmed'; needsStaff: boolean; retryOn?: string | null; reason: string; code?: string | null; firstFailedOn?: string | null; retries?: number;
+}): Promise<Finished> {
+  return withTx(pool, async (client): Promise<Finished> => {
+    const item = (await client.query(`select status, gateway_transaction_id from recurring_billing_items where id = $1 for update`, [itemId])).rows[0];
+    if (item?.status === 'charged') return { done: false, transactionId: item.gateway_transaction_id == null ? null : String(item.gateway_transaction_id) };
+    await client.query(
+      `update recurring_billing_items
+          set status = $2, needs_staff = $3, retry_on = $4::date, reason = $5, first_failed_on = coalesce(first_failed_on, $6::date), updated_at = now()
+        where id = $1`,
+      [itemId, row.status, row.needsStaff, row.retryOn ?? null, row.reason, row.firstFailedOn ?? null],
+    );
+    // An unclear charge stays pending: it is neither paid nor owed until somebody has looked.
+    if (row.status === 'unconfirmed') {
+      await client.query(
+        `update billing_charge_ledger set needs_staff = true, failure_reason = $3, updated_at = now() where membership_id = $1 and period_on = $2::date and status = 'pending'`,
+        [line.membershipId, line.dueOn, row.reason],
+      );
+    } else {
+      await saveLedger(client, line, {
+        status: 'failed', amountCents: line.totalCents, feeCents: line.feeCents, needsStaff: row.needsStaff, retryOn: row.retryOn, reason: row.reason,
+        code: row.code, firstFailedOn: row.firstFailedOn, retries: row.retries,
+      });
     }
-  }
-}
-
-function feeCentsFor(tuitionCents: number, method: PayMethod, fee: FeeConfig): number {
-  return processingFeeCents({
-    amountCents: tuitionCents,
-    method: method === 'bank' ? 'ach' : 'card',
-    cardFeeBps: fee.cardFeeBps,
-    cardFeeFixedCents: fee.cardFeeFixedCents,
-    achFeeBps: fee.achFeeBps,
-    achFeeCents: fee.achFeeCents,
-    passThrough: fee.passThrough,
+    return { done: true };
   });
 }
 
-function autopayOf(row: ScheduleRow): 'card' | 'bank' | null {
-  if (row.autopay_method === 'card' || row.autopay_method === 'bank') return row.autopay_method;
-  const kind = classifyPaymentMethod(row.payment_method_type || '');
-  if (kind === 'card' || kind === 'bank') return kind;
-  return null;
-}
-
-function isManual(row: ScheduleRow): boolean {
-  if (row.manual_payment) return true;
-  return classifyPaymentMethod(row.payment_method_type || '') === 'manual';
-}
-
-async function loadConfig(db: Queryable): Promise<RecurringConfig> {
+/** Money moved. Save it in the ledger first, then everything that reads from it. */
+export async function finishCharged(ctx: RunContext, line: PlanLine, claim: { itemId: string; attempt: number }, transactionId: string | null): Promise<void> {
+  const { pool } = ctx;
+  await recordGatewayPayment(pool, {
+    claimKey: recurringClaimKey(line.scheduleId, line.dueOn),
+    locationId: line.locationId,
+    merchantLocationId: line.merchantLocationId,
+    memberId: line.memberId,
+    familyId: line.familyId,
+    membershipId: line.membershipId,
+    paidOn: ctx.on,
+    periodOn: line.dueOn,
+    method: line.method?.type || 'card',
+    methodLabel: line.method?.label || null,
+    transactionId,
+    invoiceNumber: gatewayInvoiceNumber(line.invoiceNumber, claim.attempt),
+    customerProfileId: line.method?.customerProfileId || null,
+    paymentProfileId: line.method?.paymentProfileId || null,
+    brand: line.method?.brand || null,
+    last4: line.method?.last4 || null,
+    source: 'recurring',
+    lines: [{
+      category: isGoNinjaAfterschool(line.locationId, line.planName) ? 'gn_after_school' : line.locationId.startsWith('goninja') ? 'gn_classes' : 'tuition',
+      // The amount is what was collected. The credit is said, never booked as money.
+      description: creditedDescription(line.planName || 'Tuition', line.creditCents),
+      amountCents: line.tuitionCents,
+      feeCents: line.feeCents,
+    }],
+  });
   try {
-    const res = await db.query(
-      `select enabled, dry_run from recurring_billing_config where id = 1`,
-    );
-    const row = res.rows[0];
-    if (!row) return { enabled: false, dryRun: true };
-    return { enabled: asBool(row.enabled), dryRun: row.dry_run !== false };
-  } catch {
-    return { enabled: false, dryRun: true };
-  }
-}
-
-async function loadFee(db: Queryable, merchantLocationId: string): Promise<FeeConfig> {
-  try {
-    return await loadMerchantFee(db, merchantLocationId);
-  } catch {
-    return { ...DEFAULT_PROCESSING_FEE };
-  }
-}
-
-async function loadDueSchedules(db: Queryable, billDate: string, locationId: string | null): Promise<ScheduleRow[]> {
-  const params: unknown[] = [billDate];
-  let locSql = '';
-  if (locationId) {
-    params.push(locationId);
-    locSql = ' and s.location_id = $2';
-  }
-  const res = await db.query(
-    `select s.id::text as id,
-            s.location_id,
-            s.gymdesk_member_id,
-            s.membership_id::text as membership_id,
-            s.plan_name,
-            s.amount_cents,
-            s.billing_cadence,
-            s.discount_bps,
-            s.payment_method_type,
-            s.schedule_status,
-            s.merchant_location_id,
-            to_char(s.gymdesk_next_bill_on, 'YYYY-MM-DD') as gymdesk_next_bill_on,
-            to_char(s.crm_next_bill_on, 'YYYY-MM-DD') as crm_next_bill_on,
-            to_char(s.paid_through_on, 'YYYY-MM-DD') as paid_through_on,
-            s.rate_2027_cents,
-            s.rate_source,
-            to_char(s.rate_effective_on, 'YYYY-MM-DD') as rate_effective_on,
-            ms.status::text as membership_status,
-            ms.family_id::text as family_id,
-            ms.manual_payment,
-            ms.autopay_method,
-            ms.anchor_day,
-            (
-              select mm.member_id::text
-                from membership_members mm
-               where mm.membership_id = ms.id
-               order by mm.member_id
-               limit 1
-            ) as member_id
-       from imported_billing_schedules s
-       left join memberships ms on ms.id = s.membership_id
-      where s.schedule_status in ('active', 'paused')
-        and coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on) is not null
-        and coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on) <= $1::date
-        ${locSql}
-      order by s.location_id, s.gymdesk_member_id, s.id`,
-    params,
-  );
-  return res.rows.map(row => ({
-    id: String(row.id),
-    location_id: String(row.location_id),
-    gymdesk_member_id: String(row.gymdesk_member_id || ''),
-    membership_id: row.membership_id == null ? null : String(row.membership_id),
-    plan_name: String(row.plan_name || ''),
-    amount_cents: int(row.amount_cents),
-    billing_cadence: row.billing_cadence == null ? null : String(row.billing_cadence),
-    discount_bps: int(row.discount_bps),
-    payment_method_type: row.payment_method_type == null ? null : String(row.payment_method_type),
-    schedule_status: String(row.schedule_status || ''),
-    merchant_location_id: row.merchant_location_id == null ? null : String(row.merchant_location_id),
-    gymdesk_next_bill_on: asDay(row.gymdesk_next_bill_on),
-    crm_next_bill_on: asDay(row.crm_next_bill_on),
-    paid_through_on: asDay(row.paid_through_on),
-    rate_2027_cents: row.rate_2027_cents == null ? null : int(row.rate_2027_cents),
-    rate_source: row.rate_source == null ? null : String(row.rate_source),
-    rate_effective_on: asDay(row.rate_effective_on),
-    membership_status: row.membership_status == null ? null : String(row.membership_status),
-    family_id: row.family_id == null ? null : String(row.family_id),
-    member_id: row.member_id == null ? null : String(row.member_id),
-    manual_payment: asBool(row.manual_payment),
-    autopay_method: row.autopay_method == null ? null : String(row.autopay_method),
-    anchor_day: row.anchor_day == null ? null : int(row.anchor_day),
-  }));
-}
-
-async function membershipOnHold(db: Queryable, membershipId: string, on: string): Promise<boolean> {
-  const holds = await db.query(
-    `select 1
-       from holds
-      where membership_id = $1
-        and status in ('approved', 'active')
-        and start_on <= $2::date
-        and (end_on is null or end_on >= $2::date)
-      limit 1`,
-    [membershipId, on],
-  );
-  if (holds.rowCount) return true;
-  try {
-    const freezes = await db.query(
-      `select 1
-         from membership_freezes
-        where membership_id = $1
-          and status = 'active'
-          and start_on <= $2::date
-          and (end_on is null or end_on >= $2::date)
-        limit 1`,
-      [membershipId, on],
-    );
-    return !!freezes.rowCount;
-  } catch {
-    return false;
-  }
-}
-
-async function loadProfiles(
-  db: Queryable,
-  input: { familyId: string | null; locationId: string; merchantLocationId: string; gymdeskMemberId: string; on: string },
-): Promise<SavedProfile[]> {
-  const out: SavedProfile[] = [];
-  const seen = new Set<string>();
-  if (input.familyId) {
-    const result = await db.query(
-      `select pp.location_id as merchant_location_id,
-              pp.customer_profile_id,
-              pp.payment_profile_id,
-              pp.method_type,
-              pp.exp_month,
-              pp.exp_year,
-              pp.is_default,
-              pp.family_id <> $2::uuid as shared
-         from payment_profiles pp
-         left join payment_profile_links ppl
-           on ppl.profile_id = pp.id
-          and ppl.merchant_location_id = pp.location_id
-        where pp.link_status = 'confirmed'
-          and pp.location_id = $1
-          and (
-            pp.family_id = $2::uuid
-            or (ppl.family_id = $2::uuid and ppl.location_id = $3)
-          )`,
-      [input.merchantLocationId, input.familyId, input.locationId],
-    );
-    for (const row of result.rows) {
-      const paymentProfileId = String(row.payment_profile_id || '');
-      if (!paymentProfileId || seen.has(paymentProfileId)) continue;
-      seen.add(paymentProfileId);
-      out.push({
-        locationId: String(row.merchant_location_id || input.merchantLocationId),
-        customerProfileId: String(row.customer_profile_id || ''),
-        paymentProfileId,
-        methodType: row.method_type === 'bank' || row.method_type === 'card' ? row.method_type : null,
-        expMonth: row.exp_month == null ? null : int(row.exp_month),
-        expYear: row.exp_year == null ? null : int(row.exp_year),
-        isDefault: row.is_default === true,
-        shared: row.shared === true,
-      });
-    }
-  }
-  if (!out.length && input.gymdeskMemberId) {
-    try {
-      const cim = await db.query(
-        `select customer_profile_id, payment_profile_id, method_type, exp_month, exp_year
-           from imported_cim_links
-          where location_id = $1
-            and gymdesk_member_id = $2
-            and link_state = 'linked'`,
-        [input.locationId, input.gymdeskMemberId],
+    await withTx(pool, async client => {
+      const before = (await client.query(`select status from recurring_billing_items where id = $1 for update`, [claim.itemId])).rows[0];
+      await client.query(
+        `update recurring_billing_items
+            set status = 'charged', gateway_transaction_id = coalesce($2, gateway_transaction_id), needs_staff = false, retry_on = null, reason = null, updated_at = now()
+          where id = $1`,
+        [claim.itemId, transactionId],
       );
-      for (const row of cim.rows) {
-        const paymentProfileId = String(row.payment_profile_id || '');
-        const customerProfileId = String(row.customer_profile_id || '');
-        if (!paymentProfileId || !customerProfileId || seen.has(paymentProfileId)) continue;
-        seen.add(paymentProfileId);
-        out.push({
-          locationId: input.merchantLocationId,
-          customerProfileId,
-          paymentProfileId,
-          methodType: row.method_type === 'bank' || row.method_type === 'card' ? row.method_type : null,
-          expMonth: row.exp_month == null ? null : int(row.exp_month),
-          expYear: row.exp_year == null ? null : int(row.exp_year),
-        });
+      // A notice from Authorize.net may have closed the bill first, and its ledger row with it.
+      if (before?.status !== 'charged') {
+        await saveLedger(client, line, { status: 'charged', amountCents: line.totalCents, feeCents: line.feeCents, transactionId, retries: claim.attempt - 1 });
       }
-    } catch {
-      // imported_cim_links is a fallback. A missing table is a missing profile.
-    }
+      await closeRescueForBill(client, { itemId: claim.itemId, locationId: line.locationId, invoiceNumber: line.invoiceNumber }, 'The card went through.');
+    });
+  } catch (err) {
+    console.error(JSON.stringify({ event: 'recurring_charge_not_marked', itemId: claim.itemId, message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
+    return;
   }
-  return out;
+  await tellFamily(ctx, line, claim.itemId, async (followUp, payer) => {
+    if (!payer.email || !(await receiptEmailsOn(pool, line.locationId))) return null;
+    const sent = await applyPaymentFollowUp(followUp, {
+      outcome: 'charged', source: 'recurring', locationId: line.locationId, amountCents: line.totalCents, on: ctx.on, invoiceNumber: line.invoiceNumber,
+      transactionId, purpose: line.planName || 'Tuition', cardBrand: line.method?.brand ?? null, last4: line.method?.last4 ?? null,
+      memberId: line.memberId, familyId: line.familyId, email: payer.email, items: creditedItems(line.planName || 'Tuition', line), feeCents: line.feeCents,
+    });
+    return sent.receipt?.status ?? null;
+  });
 }
 
-async function loadPayer(db: Queryable, familyId: string | null): Promise<{ email: string | null; phone: string | null }> {
-  if (!familyId) return { email: null, phone: null };
+async function followDecline(ctx: RunContext, line: PlanLine, claim: Claim, decline: { reason: string; retryOn: string | null; firstFailedOn: string }): Promise<void> {
+  const last4 = line.method?.last4 ?? null;
   try {
-    const res = await db.query(
-      `select g.email, g.phone
-         from guardian_families gf
-         join guardians g on g.id = gf.guardian_id
-        where gf.family_id = $1
-        order by case when gf.role = 'payer' then 0 else 1 end, g.email
-        limit 1`,
-      [familyId],
-    );
-    const row = res.rows[0];
-    return {
-      email: row?.email == null ? null : String(row.email),
-      phone: row?.phone == null ? null : String(row.phone),
-    };
+    const rescue = await openRescueFromDecline(ctx.pool, ctx.env, {
+      locationId: line.locationId, memberId: line.memberId, familyId: line.familyId, membershipId: line.membershipId, invoiceNumber: line.invoiceNumber,
+      amountCents: line.totalCents, declinedOn: decline.firstFailedOn, declineReason: decline.reason, cardLast4: last4, attempt: claim.attempt,
+      nextRetryOn: decline.retryOn, recurringItemId: claim.itemId,
+    });
+    if (ctx.config.declineNotices) await maybeSendRescueOutreach(ctx.pool, ctx.env, rescue);
   } catch {
-    return { email: null, phone: null };
+    // The bill itself is already on the staff list.
   }
+  await tellFamily(ctx, line, claim.itemId, async (followUp, payer) => {
+    const notice = !ctx.config.declineNotices ? 'none' : claim.attempt === 1 ? 'first' : decline.retryOn ? 'none' : 'final';
+    const sent = await applyPaymentFollowUp(followUp, {
+      outcome: 'failed', source: 'recurring', locationId: line.locationId, amountCents: line.totalCents, on: ctx.on, invoiceNumber: line.invoiceNumber,
+      transactionId: null, purpose: 'Tuition', last4, memberId: line.memberId, familyId: line.familyId, email: payer.email, phone: payer.phone,
+      attempt: claim.attempt, final: !decline.retryOn, notice,
+    });
+    return sent.declineEmail?.status ?? null;
+  });
 }
 
-async function existingItem(db: Queryable, scheduleId: string, billDate: string): Promise<{
-  liveClaim: boolean;
-  status: string;
-} | null> {
-  const res = await db.query(
-    `select live_claim, status from recurring_billing_items
-      where schedule_id = $1 and bill_date = $2::date`,
-    [scheduleId, billDate],
-  );
-  const row = res.rows[0];
-  if (!row) return null;
-  return { liveClaim: asBool(row.live_claim), status: String(row.status || '') };
-}
-
-async function writeItem(
-  db: Queryable,
-  runId: string,
-  item: DailyRunItem,
-  liveClaim: boolean,
-): Promise<'inserted' | 'updated' | 'conflict'> {
-  const inserted = await db.query(
-    `insert into recurring_billing_items
-       (run_id, schedule_id, bill_date, location_id, membership_id,
-        amount_cents, fee_cents, total_cents, rate_source, status,
-        live_claim, gateway_transaction_id, reason, notification_status)
-     values ($1, $2, $3::date, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-     on conflict (schedule_id, bill_date) do nothing
-     returning id`,
-    [
-      runId, item.scheduleId, item.billDate, item.locationId, item.membershipId,
-      item.amountCents, item.feeCents, item.totalCents, item.rateSource, item.status,
-      liveClaim, item.gatewayTransactionId, item.reason, item.notificationStatus,
-    ],
-  );
-  if (inserted.rowCount) return 'inserted';
-  if (!liveClaim) {
-    const updated = await db.query(
-      `update recurring_billing_items
-          set run_id = $1,
-              amount_cents = $4,
-              fee_cents = $5,
-              total_cents = $6,
-              rate_source = $7,
-              status = $8,
-              reason = $9,
-              notification_status = $10,
-              updated_at = now()
-        where schedule_id = $2
-          and bill_date = $3::date
-          and live_claim = false
-        returning id`,
-      [
-        runId, item.scheduleId, item.billDate,
-        item.amountCents, item.feeCents, item.totalCents, item.rateSource,
-        item.status, item.reason, item.notificationStatus,
-      ],
-    );
-    return updated.rowCount ? 'updated' : 'conflict';
-  }
-  const claimed = await db.query(
-    `update recurring_billing_items
-        set run_id = $1,
-            amount_cents = $4,
-            fee_cents = $5,
-            total_cents = $6,
-            rate_source = $7,
-            status = 'planned',
-            live_claim = true,
-            reason = null,
-            updated_at = now()
-      where schedule_id = $2
-        and bill_date = $3::date
-        and live_claim = false
-      returning id`,
-    [
-      runId, item.scheduleId, item.billDate,
-      item.amountCents, item.feeCents, item.totalCents, item.rateSource,
-    ],
-  );
-  return claimed.rowCount ? 'updated' : 'conflict';
-}
-
-async function finishItem(
-  db: Queryable,
-  scheduleId: string,
-  billDate: string,
-  patch: {
-    status: DailyItemStatus;
-    gatewayTransactionId?: string | null;
-    reason?: string | null;
-    notificationStatus?: string | null;
-  },
+/** A receipt or notice never changes what happened to the money. */
+async function tellFamily(
+  ctx: RunContext, line: PlanLine, itemId: string,
+  send: (followUp: FollowUpDeps, payer: { email: string | null; phone: string | null }) => Promise<string | null>,
 ): Promise<void> {
-  await db.query(
-    `update recurring_billing_items
-        set status = $3,
-            gateway_transaction_id = coalesce($4, gateway_transaction_id),
-            reason = $5,
-            notification_status = coalesce($6, notification_status),
-            updated_at = now()
-      where schedule_id = $1 and bill_date = $2::date`,
-    [
-      scheduleId, billDate, patch.status,
-      patch.gatewayTransactionId ?? null,
-      patch.reason ?? null,
-      patch.notificationStatus ?? null,
-    ],
-  );
+  try {
+    const status = await send(ctx.deps.followUp || followUpDepsFromEnv(ctx.env, ctx.pool), await loadPayer(ctx.pool, line.familyId));
+    if (status) await ctx.pool.query(`update recurring_billing_items set notification_status = $2 where id = $1`, [itemId, status]);
+  } catch {
+    // Nothing to undo.
+  }
 }
 
-async function advanceSchedule(db: Queryable, scheduleId: string, nextBillOn: string): Promise<void> {
-  await db.query(
-    `update imported_billing_schedules
-        set crm_next_bill_on = $2::date
+/** Claims whose run stopped before an answer was saved. Paid if the ledger has the payment, otherwise unclear. */
+export async function closeStaleClaims(pool: SqlPool, now: Date): Promise<number> {
+  const rows = (await pool.query(
+    `update recurring_billing_items i
+        set status = case when p.payment_ref is null then 'unconfirmed' else 'charged' end,
+            needs_staff = p.payment_ref is null,
+            gateway_transaction_id = coalesce(i.gateway_transaction_id, p.gateway_trans_id),
+            reason = case when p.payment_ref is null then 'The run stopped before an answer came back.' end, updated_at = now()
+       from recurring_billing_items o
+       left join manual_payments p on p.claim_key = 'recurring:' || o.schedule_id || ':' || to_char(o.bill_date, 'YYYY-MM-DD') and p.entry_type = 'payment' and p.line_no = 1
+      where o.id = i.id and i.live_claim and i.status in ('planned', 'unconfirmed')
+        and (p.payment_ref is not null or (i.status = 'planned' and coalesce(i.attempted_at, i.updated_at) < $1))
+      returning i.membership_id, i.bill_date::text as bill_date, i.status, i.gateway_transaction_id`,
+    [new Date(now.getTime() - STALE_MS).toISOString()],
+  )).rows;
+  for (const row of rows) {
+    await pool.query(
+      `update billing_charge_ledger set status = $3, needs_staff = $4, gateway_trans_id = coalesce(gateway_trans_id, $5), updated_at = now()
+        where membership_id = $1 and period_on = $2::date and status = 'pending'`,
+      [row.membership_id, row.bill_date, row.status === 'charged' ? 'charged' : 'pending', row.status !== 'charged', row.gateway_transaction_id],
+    );
+  }
+  return rows.length;
+}
+
+export async function startRun(pool: SqlPool, input: { on: string; mode: 'dry_run' | 'live'; triggeredBy: 'cron' | 'manual'; actorEmail: string | null; locationIds: string[] }): Promise<string> {
+  return String((await pool.query(
+    `insert into recurring_billing_runs (run_date, mode, triggered_by, actor_email, location_ids) values ($1::date, $2, $3, $4, $5) returning id`,
+    [input.on, input.mode, input.triggeredBy, input.actorEmail, input.locationIds],
+  )).rows[0].id);
+}
+
+function totalsOf(lines: RunLine[]) {
+  const of = (...statuses: LineStatus[]) => lines.filter(line => statuses.includes(line.status));
+  const cents = (rows: RunLine[]) => rows.reduce((sum, line) => sum + line.totalCents, 0);
+  return {
+    plannedCount: of('planned', 'charged', 'leftover').length,
+    chargedCount: of('charged').length,
+    declinedCount: of('declined').length,
+    skippedCount: of('skipped', 'settled', 'decision').length,
+    missingProfileCount: of('missing_profile').length,
+    errorCount: of('error').length,
+    unconfirmedCount: of('unconfirmed').length,
+    leftoverCount: of('leftover').length,
+    plannedCents: cents(of('planned', 'charged', 'leftover')),
+    chargedCents: cents(of('charged')),
+  };
+}
+
+export async function finishRun(pool: SqlPool, runId: string, lines: RunLine[], notes: string[]): Promise<ReturnType<typeof totalsOf> & { errorSummary: string | null }> {
+  const totals = totalsOf(lines);
+  const errorSummary = notes.length ? [...new Set(notes)].slice(0, 20).join('; ').slice(0, 1000) : null;
+  await pool.query(
+    `update recurring_billing_runs
+        set planned_count = $2, charged_count = $3, declined_count = $4, skipped_count = $5, missing_profile_count = $6, error_count = $7,
+            planned_cents = $8, charged_cents = $9, unconfirmed_count = $10, leftover_count = $11, lines = $12::jsonb, error_summary = $13, finished_at = now()
       where id = $1`,
-    [scheduleId, nextBillOn],
+    [runId, totals.plannedCount, totals.chargedCount, totals.declinedCount, totals.skippedCount, totals.missingProfileCount, totals.errorCount,
+      totals.plannedCents, totals.chargedCents, totals.unconfirmedCount, totals.leftoverCount, JSON.stringify(lines), errorSummary],
   );
+  return { ...totals, errorSummary };
 }
 
-function skipItem(base: Omit<DailyRunItem, 'status' | 'reason' | 'gatewayTransactionId' | 'notificationStatus'>, reason: string, status: DailyItemStatus = 'skipped'): DailyRunItem {
-  return {
-    ...base,
-    status,
-    reason,
-    gatewayTransactionId: null,
-    notificationStatus: null,
-  };
+/** Schedule ids by family, in plan order. A line with no family stands alone. */
+function families(plan: BillingPlan): Array<{ scheduleIds: string[]; lines: PlanLine[] }> {
+  const groups = new Map<string, PlanLine[]>();
+  for (const line of plan.lines) {
+    const key = line.familyId || line.scheduleId;
+    groups.set(key, [...(groups.get(key) || []), line]);
+  }
+  return [...groups.values()].map(lines => ({ lines, scheduleIds: [...new Set(lines.map(line => line.scheduleId))] }));
 }
 
-function isDecline(err: unknown): boolean {
-  if (!(err instanceof CrmError)) return false;
-  if (err.code === 'charge_declined' || err.code === 'declined') return true;
-  return String(err.details?.responseCode ?? '') === '2' || String(err.details?.gatewayCode ?? '') === '2';
-}
+const SCHOOL_OFF = new Set<string>(['school_billing_off', 'school_paused']);
 
-function summarize(items: DailyRunItem[]) {
-  const planned = items.filter(i => i.status === 'planned' || i.status === 'charged');
-  return {
-    plannedCount: planned.length,
-    chargedCount: items.filter(i => i.status === 'charged').length,
-    declinedCount: items.filter(i => i.status === 'declined').length,
-    skippedCount: items.filter(i => i.status === 'skipped').length,
-    missingProfileCount: items.filter(i => i.status === 'missing_profile').length,
-    errorCount: items.filter(i => i.status === 'error').length,
-    plannedCents: planned.reduce((sum, i) => sum + i.totalCents, 0),
-    chargedCents: items.filter(i => i.status === 'charged').reduce((sum, i) => sum + i.totalCents, 0),
-  };
+/** The switches as they are saved this moment. */
+async function switchesNow(pool: SqlPool, merchantLocationId: string): Promise<{ on: boolean; schoolOn: boolean }> {
+  const row = (await pool.query(
+    `select c.enabled and not c.dry_run as on, a.tuition_billing_on and not a.billing_paused as school_on
+       from recurring_billing_config c left join merchant_accounts a on a.location_id = $1 where c.id = 1`,
+    [merchantLocationId],
+  )).rows[0];
+  return { on: row?.on === true, schoolOn: row?.school_on === true };
 }
 
 /**
- * Run the daily imported-schedule billing pass.
- * Dry-run never calls the gateway, never advances crm_next_bill_on, and never sends.
+ * Carry the plan out, one family at a time. Each family is planned again just before its
+ * turn, so a payment, hold, or cancellation from a moment ago counts.
  */
-export async function runDailyRecurringBilling(
-  pool: SqlPool,
-  env: RecurringBillingEnv,
-  input: DailyRunInput,
-  deps: DailyRunDeps = {},
-): Promise<DailyRunResult> {
-  const billDate = input.billDate && DAY.test(input.billDate) ? input.billDate : chicagoToday(deps.now);
-  if (!DAY.test(billDate)) throw new CrmError(400, 'bad_date', 'billDate must be YYYY-MM-DD.');
-  const locationId = input.locationId ? String(input.locationId).trim() : null;
-  if (locationId && !isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Unknown school.');
-
-  const config = await loadConfig(pool);
-  const wantsLive = input.triggeredBy === 'manual'
-    ? input.dryRun === false && input.confirm === true
-    : config.enabled && !config.dryRun;
-
-  if (input.triggeredBy === 'manual' && input.dryRun === false) {
-    if (input.confirm !== true) {
-      throw new CrmError(400, 'confirm_required', 'A live manual run needs confirm: true.');
+export async function executePlan(ctx: RunContext, plan: BillingPlan, locationIds: string[]): Promise<{ lines: RunLine[]; notes: string[] }> {
+  const lines: RunLine[] = [];
+  const notes: string[] = [];
+  const started = Date.now();
+  const budget = ctx.deps.budgetMs ?? BUDGET_MS;
+  const stopped = new Set<string>();
+  const unclear = new Map<string, number>();
+  let off = false;
+  const work = (line: PlanLine) => !line.blockedBy && (line.action === 'charge' || line.action === 'settle' || !!line.moveTo || line.kind === 'retry');
+  for (const family of families(plan)) {
+    // Everyone after this waits for the next run, and is reported.
+    if (off || Date.now() - started >= budget) {
+      lines.push(...family.lines.map(line => runLine(line, work(line) && line.action === 'charge' ? 'leftover' : plannedStatus(line))));
+      if (family.lines.some(work)) notes.push(off ? 'turned_off' : 'out_of_time');
+      continue;
     }
-    if (!config.enabled) {
-      throw new CrmError(403, 'runner_disabled', 'recurring_billing_config.enabled is false.');
+    if (!family.lines.some(work)) {
+      lines.push(...family.lines.map(line => (line.blockedBy ? runLine(line, 'skipped', { reason: line.blockedBy }) : runLine(line, plannedStatus(line)))));
+      continue;
     }
-    if (config.dryRun) {
-      throw new CrmError(403, 'dry_run_locked', 'recurring_billing_config.dry_run is true.');
-    }
-    if (!liveGatesOpen(env, config)) {
-      throw new CrmError(403, 'live_gates_closed', 'Live charging needs BILLING_CHARGES_ENABLED, AUTHORIZENET_MODE=live, and AUTHORIZENET_LIVE=1.');
-    }
-  }
-
-  const live = wantsLive && liveGatesOpen(env, config);
-  const mode: 'dry_run' | 'live' = live ? 'live' : 'dry_run';
-
-  const started = await pool.query(
-    `insert into recurring_billing_runs (run_date, mode, triggered_by, actor_email)
-     values ($1::date, $2, $3, $4)
-     returning id`,
-    [billDate, mode, input.triggeredBy, input.actorEmail || null],
-  );
-  const runId = String(started.rows[0]?.id || '');
-  if (!runId) throw new CrmError(500, 'run_failed', 'Could not start the billing run.');
-
-  const items: DailyRunItem[] = [];
-  const errors: string[] = [];
-  const charge = deps.attemptCharge || attemptCharge;
-  let gates: Map<string, SchoolGate> = new Map();
-  try {
-    gates = await loadSchoolChargeGates(pool);
-  } catch (err) {
-    errors.push('school_gates_unavailable');
-    void err;
-  }
-
-  let schedules: ScheduleRow[] = [];
-  try {
-    schedules = await loadDueSchedules(pool, billDate, locationId);
-  } catch (err) {
-    errors.push('schedules_unavailable');
-    await pool.query(
-      `update recurring_billing_runs
-          set finished_at = now(), error_summary = $2, error_count = 1
-        where id = $1`,
-      [runId, 'schedules_unavailable'],
-    );
-    throw err instanceof CrmError ? err : new CrmError(500, 'run_failed', 'Could not load billing schedules.');
-  }
-
-  const feeCache = new Map<string, FeeConfig>();
-
-  for (const row of schedules) {
-    const dueOn = dueDateOf(row);
-    const invoiceNumber = dueOn ? recurringInvoiceNumber(row.id, dueOn) : recurringInvoiceNumber(row.id, billDate);
-    const chosen = chooseTuitionCents({
-      amountCents: row.amount_cents,
-      rate2027Cents: row.rate_2027_cents,
-      rateEffectiveOn: row.rate_effective_on,
-      billDate: dueOn || billDate,
-    });
-    const tuitionCents = applyImportedDiscount(chosen.amountCents, row.discount_bps);
-    const merchantId = merchantAccountId(row.location_id, row.merchant_location_id);
-    const base = {
-      scheduleId: row.id,
-      billDate: dueOn || billDate,
-      locationId: row.location_id,
-      membershipId: row.membership_id,
-      memberId: row.member_id,
-      amountCents: tuitionCents,
-      feeCents: 0,
-      totalCents: tuitionCents,
-      rateSource: chosen.rateSource,
-      invoiceNumber,
-    };
-
+    let fresh: PlanLine[];
     try {
-      if (!dueOn) {
-        const item = skipItem(base, 'no_due_date');
-        await writeItem(pool, runId, item, false);
-        items.push(item);
-        continue;
-      }
-      if (row.schedule_status !== 'active') {
-        const item = skipItem(base, 'paused');
-        await writeItem(pool, runId, item, false);
-        items.push(item);
-        continue;
-      }
-      if (!row.membership_id) {
-        const item = skipItem(base, 'no_membership');
-        await writeItem(pool, runId, item, false);
-        items.push(item);
-        continue;
-      }
-      const status = row.membership_status || '';
-      if (status === 'cancelled' || status === 'hold') {
-        const item = skipItem(base, status === 'hold' ? 'on_hold' : 'cancelled');
-        await writeItem(pool, runId, item, false);
-        items.push(item);
-        continue;
-      }
-      if (await membershipOnHold(pool, row.membership_id, dueOn)) {
-        const item = skipItem(base, 'on_hold');
-        await writeItem(pool, runId, item, false);
-        items.push(item);
-        continue;
-      }
-      if (isManual(row)) {
-        const item = skipItem(base, 'manual_payment');
-        await writeItem(pool, runId, item, false);
-        items.push(item);
-        continue;
-      }
-      if (row.paid_through_on && dueOn <= row.paid_through_on) {
-        const item = skipItem(base, 'already_paid');
-        await writeItem(pool, runId, item, false);
-        items.push(item);
-        continue;
-      }
-      if (!(tuitionCents > 0)) {
-        const item = skipItem(base, 'zero_amount');
-        await writeItem(pool, runId, item, false);
-        items.push(item);
-        continue;
-      }
-      const cadence = cadenceOf(row.billing_cadence);
-      if (!cadence) {
-        const item = skipItem(base, 'unknown_cadence', 'error');
-        await writeItem(pool, runId, item, false);
-        items.push(item);
-        continue;
-      }
-
-      const gate = gates.get(merchantId);
-      if (!schoolChargeAllowed(gate, 'live')) {
-        const item = skipItem(base, schoolBlockReason(gate, 'live'));
-        await writeItem(pool, runId, item, false);
-        items.push(item);
-        continue;
-      }
-
-      const prior = await existingItem(pool, row.id, dueOn);
-      if (prior?.liveClaim) {
-        const item = skipItem(base, 'already_claimed');
-        items.push(item);
-        continue;
-      }
-
-      if (!feeCache.has(merchantId)) feeCache.set(merchantId, await loadFee(pool, merchantId));
-      const fee = feeCache.get(merchantId)!;
-      const profiles = await loadProfiles(pool, {
-        familyId: row.family_id,
-        locationId: row.location_id,
-        merchantLocationId: merchantId,
-        gymdeskMemberId: row.gymdesk_member_id,
-        on: dueOn,
-      });
-      const picked = pickPaymentWithFallback(profiles, {
-        merchantLocationId: merchantId,
-        autopayMethod: autopayOf(row),
-        on: dueOn,
-      });
-      if (!picked.profile || !picked.profile.paymentProfileId || !picked.profile.customerProfileId) {
-        const item = skipItem(base, 'missing_profile', 'missing_profile');
-        await writeItem(pool, runId, item, false);
-        items.push(item);
-        continue;
-      }
-      const method: PayMethod = picked.method === 'bank' ? 'bank' : 'card';
-      const feeCents = feeCentsFor(tuitionCents, method, fee);
-      const priced = {
-        ...base,
-        feeCents,
-        totalCents: tuitionCents + feeCents,
-      };
-
-      if (!live) {
-        const item: DailyRunItem = {
-          ...priced,
-          status: 'planned',
-          gatewayTransactionId: null,
-          reason: null,
-          notificationStatus: 'skipped_dry_run',
-        };
-        await writeItem(pool, runId, item, false);
-        items.push(item);
-        continue;
-      }
-
-      const claimItem: DailyRunItem = {
-        ...priced,
-        status: 'planned',
-        gatewayTransactionId: null,
-        reason: null,
-        notificationStatus: null,
-      };
-      const claimed = await writeItem(pool, runId, claimItem, true);
-      if (claimed === 'conflict') {
-        items.push(skipItem(priced, 'already_claimed'));
-        continue;
-      }
-
-      let approved: { transactionId?: string | null } | null = null;
-      let failure: unknown = null;
+      fresh = (await planBillingRun(ctx.pool, { on: ctx.on, locationIds, scheduleIds: family.scheduleIds, config: ctx.config })).lines;
+    } catch {
+      notes.push('plan_failed');
+      lines.push(...family.lines.map(line => runLine(line, 'leftover')));
+      continue;
+    }
+    for (const line of fresh) {
+      const school = line.merchantLocationId;
       try {
-        approved = await charge(env, {
-          customerProfileId: picked.profile.customerProfileId,
-          paymentProfileId: picked.profile.paymentProfileId,
-          amountCents: priced.totalCents,
-          invoiceNumber,
-          locationId: row.location_id,
-          merchantLocationId: merchantId,
-          paymentProfileType: method,
-        }, { fetch: deps.fetch });
-      } catch (err) {
-        failure = err;
-      }
-
-      if (approved) {
-        const anchorDay = row.anchor_day && row.anchor_day >= 1 && row.anchor_day <= 31
-          ? row.anchor_day
-          : dayOf(row.gymdesk_next_bill_on || dueOn);
-        const nextBill = advanceBillDate(dueOn, cadence, anchorDay);
-        try {
-          await advanceSchedule(pool, row.id, nextBill);
-        } catch {
-          errors.push(`advance_failed:${row.id}`);
+        if (line.blockedBy) {
+          // It was ready when the run began, so the school was turned off since.
+          const since = SCHOOL_OFF.has(line.blockedBy) && family.lines.some(was => was.merchantLocationId === school && work(was));
+          if (since) notes.push(`school_turned_off:${school}`);
+          lines.push(runLine(line, since ? 'leftover' : 'skipped', { reason: line.blockedBy }));
         }
-        await finishItem(pool, row.id, dueOn, {
-          status: 'charged',
-          gatewayTransactionId: approved.transactionId ?? null,
-        });
-        items.push({
-          ...priced,
-          status: 'charged',
-          gatewayTransactionId: approved.transactionId ?? null,
-          reason: null,
-          notificationStatus: null,
-        });
-        continue;
-      }
-
-      const decline = isDecline(failure);
-      const reason = failure instanceof Error ? failure.message : String(failure || 'charge_error');
-      await finishItem(pool, row.id, dueOn, {
-        status: decline ? 'declined' : 'error',
-        reason: reason.slice(0, 500),
-      });
-      items.push({
-        ...priced,
-        status: decline ? 'declined' : 'error',
-        gatewayTransactionId: null,
-        reason: reason.slice(0, 500),
-        notificationStatus: null,
-      });
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : 'schedule_error';
-      const item = skipItem(base, reason.slice(0, 500), 'error');
-      try {
-        await writeItem(pool, runId, item, false);
-      } catch {
-        // Keep going. One bad schedule must not stop the batch.
-      }
-      items.push(item);
-      errors.push(reason.slice(0, 120));
-    }
-  }
-
-  if (live) {
-    const followItems = items
-      .filter(item => item.status === 'charged' || item.status === 'declined')
-      .map(item => ({
-        id: item.membershipId || item.scheduleId,
-        memberId: item.memberId,
-        locationId: item.locationId,
-        on: item.billDate,
-        invoiceNumber: item.invoiceNumber,
-        amountCents: item.totalCents,
-        outcome: item.status === 'charged' ? 'charged' as const : 'failed' as const,
-        transactionId: item.gatewayTransactionId,
-        needsStaff: item.status === 'declined',
-        reason: item.reason,
-      }));
-    const followUp = deps.followUp || followUpDepsFromEnv(env, pool);
-    try {
-      const familyBySchedule = new Map(schedules.map(row => [row.id, row.family_id]));
-      await applyChargeRunFollowUp(followUp, { items: followItems }, async (followItem) => {
-        const match = items.find(item => item.invoiceNumber === followItem.invoiceNumber);
-        const familyId = match ? familyBySchedule.get(match.scheduleId) || null : null;
-        const payer = await loadPayer(pool, familyId);
-        return {
-          email: payer.email,
-          phone: payer.phone,
-          familyId,
-          memberId: followItem.memberId,
-        };
-      });
-      for (const item of items) {
-        if (item.status === 'charged' || item.status === 'declined') {
-          item.notificationStatus = 'attempted';
-          try {
-            await finishItem(pool, item.scheduleId, item.billDate, {
-              status: item.status,
-              notificationStatus: 'attempted',
-            });
-          } catch {
-            // Notification bookkeeping must not change the charge result.
+        else if (off) lines.push(runLine(line, line.action === 'charge' ? 'leftover' : plannedStatus(line)));
+        else if (line.action === 'settle') lines.push(await settleLine(ctx, line));
+        else if (line.action === 'decide') lines.push(await saveDecision(ctx, line));
+        else if (line.action === 'skip') lines.push(await skipLine(ctx, line));
+        else if (line.action === 'no_method') lines.push(runLine(line, 'missing_profile'));
+        else if (stopped.has(school)) lines.push(runLine(line, 'leftover'));
+        else {
+          const now = await switchesNow(ctx.pool, school);
+          if (!now.on || !now.schoolOn) {
+            if (!now.on) off = true;
+            else stopped.add(school);
+            notes.push(now.on ? `school_turned_off:${school}` : 'turned_off');
+            lines.push(runLine(line, 'leftover'));
+            continue;
+          }
+          const result = await chargeLine(ctx, line);
+          lines.push(result);
+          unclear.set(school, result.status === 'unconfirmed' ? (unclear.get(school) || 0) + 1 : 0);
+          // The login is wrong, or Authorize.net is not answering. Do not work through every family.
+          if (result.status === 'error' || unclear.get(school)! >= 3) {
+            stopped.add(school);
+            notes.push(result.status === 'error' ? `school_login_failed:${school}` : `gateway_not_answering:${school}`);
           }
         }
+      } catch (err) {
+        if (err instanceof Changed) lines.push(changedLine(line, err));
+        else {
+          // One bad record never stops the other families.
+          lines.push(runLine(line, 'error', { reason: 'not_saved' }));
+          notes.push(`not_saved:${line.scheduleId}`);
+          console.error(JSON.stringify({ event: 'recurring_billing_line_failed', scheduleId: line.scheduleId, message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
+        }
       }
-    } catch {
-      // A receipt or a notice must not change the charge result.
-    }
-    try {
-      await openRescuesFromChargeRun(pool as unknown as Sql, env, followItems);
-    } catch {
-      // A rescue case must not change the charge result.
     }
   }
-
-  const totals = summarize(items);
-  const errorSummary = errors.length ? errors.slice(0, 20).join('; ').slice(0, 1000) : null;
-  await pool.query(
-    `update recurring_billing_runs
-        set planned_count = $2,
-            charged_count = $3,
-            declined_count = $4,
-            skipped_count = $5,
-            missing_profile_count = $6,
-            error_count = $7,
-            planned_cents = $8,
-            charged_cents = $9,
-            finished_at = now(),
-            error_summary = $10
-      where id = $1`,
-    [
-      runId,
-      totals.plannedCount,
-      totals.chargedCount,
-      totals.declinedCount,
-      totals.skippedCount,
-      totals.missingProfileCount,
-      totals.errorCount,
-      totals.plannedCents,
-      totals.chargedCents,
-      errorSummary,
-    ],
-  );
-
-  return {
-    id: runId,
-    runDate: billDate,
-    mode,
-    triggeredBy: input.triggeredBy,
-    ...totals,
-    items,
-    config,
-  };
+  return { lines, notes };
 }
 
-function runView(row: Record<string, unknown>) {
+/** One billing pass. A dry run reads, saves the list of what would happen, and changes nothing else. */
+export async function runDailyRecurringBilling(pool: SqlPool, env: RecurringBillingEnv, input: DailyRunInput, deps: DailyRunDeps = {}): Promise<DailyRunResult> {
+  const now = deps.now || new Date();
+  const today = chicagoToday(now);
+  const on = input.billDate || today;
+  if (!DAY.test(on)) throw new CrmError(400, 'bad_date', 'Use a date like 2027-01-05.');
+  const locationIds = input.locationIds || [...LOCATION_IDS];
+  for (const id of locationIds) if (!isLocationId(id)) throw new CrmError(400, 'bad_location', 'Unknown school.');
+
+  const config = await loadBillingConfig(pool);
+  const manualLive = input.triggeredBy === 'manual' && input.dryRun === false;
+  if (manualLive) {
+    if (input.confirm !== true) throw new CrmError(400, 'confirm_required', 'Confirm the total before charging.');
+    if (on !== today) throw new CrmError(400, 'bad_date', 'Billing can only be run for today.');
+    if (!config.enabled || config.dryRun) throw new CrmError(403, 'runner_disabled', 'Automatic billing is off. Nothing was charged.');
+    if (!liveGatesOpen(env, config)) throw new CrmError(403, 'live_gates_closed', 'Card charging is off. Nothing was charged.');
+  }
+  const live = (manualLive || (input.triggeredBy === 'cron' && on === today)) && liveGatesOpen(env, config);
+  if (live) await closeStaleClaims(pool, now);
+
+  const plan = await planBillingRun(pool, { on, locationIds, config });
+  if (manualLive && (input.expectedCount != null || input.expectedCents != null)) {
+    const charges = plan.lines.filter(line => line.action === 'charge' && !line.blockedBy);
+    const cents = charges.reduce((sum, line) => sum + line.totalCents, 0);
+    if (charges.length !== input.expectedCount || cents !== input.expectedCents) {
+      throw new CrmError(409, 'preview_changed', 'The list changed since you looked. Check it again. Nothing was charged.', { count: charges.length, totalCents: cents });
+    }
+  }
+  const mode = live ? 'live' : 'dry_run';
+  const runId = await startRun(pool, { on, mode, triggeredBy: input.triggeredBy, actorEmail: input.actorEmail || null, locationIds });
+  let lines: RunLine[];
+  let notes: string[] = [];
+  if (live) ({ lines, notes } = await executePlan({ pool, env, deps, runId, on, now, config }, plan, locationIds));
+  else lines = plan.lines.map(line => runLine(line, plannedStatus(line), line.blockedBy ? { reason: line.reason || line.blockedBy } : {}));
+  const totals = await finishRun(pool, runId, lines, notes);
+  return { id: runId, runDate: on, mode, triggeredBy: input.triggeredBy, ...totals, lines, config };
+}
+
+const RUN_COLUMNS = `id, run_date::text as run_date, mode, triggered_by, planned_count, charged_count, declined_count, skipped_count, missing_profile_count, error_count,
+  unconfirmed_count, leftover_count, planned_cents, charged_cents, started_at, finished_at, error_summary, actor_email, location_ids, lines`;
+
+/** A person who works at one school sees that school's part of a run, with its own totals. */
+function runView(row: Record<string, unknown>, actor: Actor, withLines: boolean) {
+  const stamp = (value: unknown) => (value == null ? null : new Date(value as string).toISOString());
+  const all = Array.isArray(row.lines) ? row.lines as RunLine[] : [];
+  const mine = all.filter(line => canSeeLocation(actor, line.locationId));
+  const everything = LOCATION_IDS.every(id => canSeeLocation(actor, id));
+  const saved = {
+    plannedCount: Number(row.planned_count), chargedCount: Number(row.charged_count), declinedCount: Number(row.declined_count),
+    skippedCount: Number(row.skipped_count), missingProfileCount: Number(row.missing_profile_count), errorCount: Number(row.error_count),
+    unconfirmedCount: Number(row.unconfirmed_count), leftoverCount: Number(row.leftover_count),
+    plannedCents: Number(row.planned_cents), chargedCents: Number(row.charged_cents),
+  };
   return {
     id: String(row.id),
     runDate: asDay(row.run_date),
     mode: String(row.mode),
     triggeredBy: String(row.triggered_by),
-    plannedCount: int(row.planned_count),
-    chargedCount: int(row.charged_count),
-    declinedCount: int(row.declined_count),
-    skippedCount: int(row.skipped_count),
-    missingProfileCount: int(row.missing_profile_count),
-    errorCount: int(row.error_count),
-    plannedCents: int(row.planned_cents),
-    chargedCents: int(row.charged_cents),
-    startedAt: row.started_at ? String(row.started_at) : null,
-    finishedAt: row.finished_at ? String(row.finished_at) : null,
-    errorSummary: row.error_summary == null ? null : String(row.error_summary),
+    ...(everything ? saved : totalsOf(mine)),
+    startedAt: stamp(row.started_at),
+    finishedAt: stamp(row.finished_at),
+    errorSummary: everything && row.error_summary != null ? String(row.error_summary) : null,
+    /** The same, for people. Each note is a code, or a code and a school. */
+    errorText: everything && row.error_summary != null
+      ? [...new Set(String(row.error_summary).split('; ').map(note => runText(note.split(':')[0])))].join(' ') : null,
     actorEmail: row.actor_email == null ? null : String(row.actor_email),
-  };
-}
-
-function itemView(row: Record<string, unknown>) {
-  return {
-    id: String(row.id),
-    scheduleId: String(row.schedule_id),
-    billDate: asDay(row.bill_date),
-    locationId: String(row.location_id),
-    membershipId: row.membership_id == null ? null : String(row.membership_id),
-    amountCents: int(row.amount_cents),
-    feeCents: int(row.fee_cents),
-    totalCents: int(row.total_cents),
-    rateSource: row.rate_source == null ? null : String(row.rate_source),
-    status: String(row.status),
-    liveClaim: asBool(row.live_claim),
-    gatewayTransactionId: row.gateway_transaction_id == null ? null : String(row.gateway_transaction_id),
-    reason: row.reason == null ? null : String(row.reason),
-    notificationStatus: row.notification_status == null ? null : String(row.notification_status),
+    ...(withLines ? { lines: mine } : {}),
   };
 }
 
 export function isDailyRecurringBillingPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'admin' || parts[2] !== 'billing') return false;
-  if (parts.length === 4 && parts[3] === 'runs' && method === 'GET') return true;
-  if (parts.length === 5 && parts[3] === 'runs' && method === 'GET') return true;
-  if (parts.length === 4 && parts[3] === 'run' && method === 'POST') return true;
-  return false;
+  if ((parts.length === 4 || parts.length === 5) && parts[3] === 'runs') return method === 'GET';
+  return parts.length === 4 && parts[3] === 'run' && method === 'POST';
 }
+
+const seesRun = (actor: Actor) => LOCATION_IDS.filter(id => canSeeLocation(actor, id));
 
 async function listRuns(pool: SqlPool, actor: Actor, search: URLSearchParams) {
-  assertFinance(actor);
-  const limitRaw = Number(search.get('limit'));
-  const limit = Number.isInteger(limitRaw) && limitRaw > 0 && limitRaw <= 200 ? limitRaw : 50;
-  const config = await loadConfig(pool);
+  const asked = Number(search.get('limit'));
+  const limit = Number.isInteger(asked) && asked > 0 && asked <= 200 ? asked : 50;
+  const config = await loadBillingConfig(pool);
   const runs = await pool.query(
-    `select id, run_date, mode, triggered_by, planned_count, charged_count, declined_count,
-            skipped_count, missing_profile_count, error_count, planned_cents, charged_cents,
-            started_at, finished_at, error_summary, actor_email
-       from recurring_billing_runs
-      order by run_date desc, started_at desc
-      limit ${limit}`,
+    `select ${RUN_COLUMNS} from recurring_billing_runs where location_ids is null or location_ids && $1::text[] order by run_date desc, started_at desc limit ${limit}`,
+    [seesRun(actor)],
   );
-  return {
-    status: 200,
-    body: {
-      config: { enabled: config.enabled, dryRun: config.dryRun },
-      runs: runs.rows.map(runView),
-    },
-  };
+  return { status: 200, body: { config, runs: runs.rows.map(row => runView(row, actor, false)) } };
 }
 
+/** Names are joined when a run is opened, never saved with it. */
 async function getRun(pool: SqlPool, actor: Actor, id: string) {
-  assertFinance(actor);
-  const runId = assertUuid(id);
-  const run = await pool.query(
-    `select id, run_date, mode, triggered_by, planned_count, charged_count, declined_count,
-            skipped_count, missing_profile_count, error_count, planned_cents, charged_cents,
-            started_at, finished_at, error_summary, actor_email
-       from recurring_billing_runs where id = $1`,
-    [runId],
-  );
-  if (!run.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
-  const items = await pool.query(
-    `select id, schedule_id, bill_date, location_id, membership_id, amount_cents, fee_cents,
-            total_cents, rate_source, status, live_claim, gateway_transaction_id, reason,
-            notification_status
-       from recurring_billing_items
-      where run_id = $1
-      order by location_id, bill_date, schedule_id`,
-    [runId],
-  );
-  const visible = items.rows.filter(row => canSeeLocation(actor, String(row.location_id)));
-  return {
-    status: 200,
-    body: {
-      ...runView(run.rows[0]),
-      items: visible.map(itemView),
-    },
-  };
+  const row = (await pool.query(
+    `select ${RUN_COLUMNS} from recurring_billing_runs where id = $1 and (location_ids is null or location_ids && $2::text[])`,
+    [assertUuid(id), seesRun(actor)],
+  )).rows[0];
+  if (!row) throw new CrmError(404, 'not_found', 'Not found.');
+  const view = runView(row, actor, true) as ReturnType<typeof runView> & { lines: RunLine[] };
+  const names = new Map((await pool.query(
+    `select mm.membership_id::text as id, string_agg(btrim(concat_ws(' ', m.first_name, m.last_name)), ', ' order by m.first_name, m.id) as names
+       from membership_members mm join members m on m.id = mm.member_id where mm.membership_id = any($1::uuid[]) group by 1`,
+    [[...new Set(view.lines.flatMap(line => line.membershipId || []))]],
+  )).rows.map(item => [String(item.id), String(item.names)]));
+  return { status: 200, body: { ...view, lines: view.lines.map(line => ({ ...line, memberNames: names.get(line.membershipId || '') || '', reasonText: runText(line.reason) })) } };
 }
 
-async function triggerRun(
-  pool: SqlPool,
-  actor: Actor,
-  body: Record<string, unknown>,
-  env: RecurringBillingEnv,
-  deps: DailyRunDeps,
-) {
-  assertFinance(actor);
-  if (findCardPayload(body)) {
-    throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted.');
-  }
-  const dryRun = body.dryRun !== false && body.dry_run !== false;
-  const confirm = body.confirm === true;
-  const billDate = body.billDate || body.bill_date || body.runDate || body.run_date;
-  const locationRaw = body.locationId ?? body.location_id;
-  const locationId = locationRaw == null || String(locationRaw).trim() === ''
-    ? null
-    : String(locationRaw).trim();
-  if (locationId) {
-    if (!isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Unknown school.');
-    if (!canSeeLocation(actor, locationId)) throw new CrmError(404, 'not_found', 'Not found.');
+const optionalInt = (value: unknown): number | undefined => (value == null || value === '' ? undefined : Number(value));
+
+async function triggerRun(pool: SqlPool, actor: Actor, body: Record<string, unknown>, env: RecurringBillingEnv, deps: DailyRunDeps) {
+  if (findCardPayload(body)) throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted.');
+  const live = body.dryRun === false;
+  const locationId = String(body.locationId ?? '').trim();
+  if (locationId && !isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Unknown school.');
+  if (locationId && !canSeeLocation(actor, locationId)) throw new CrmError(404, 'not_found', 'Not found.');
+  if (live) {
+    if (actor.role !== 'admin') throw new CrmError(403, 'forbidden', 'Only an owner can run billing.');
+    if (!locationId) throw new CrmError(400, 'bad_location', 'Pick one school.');
+    if (optionalInt(body.expectedCount) == null || optionalInt(body.expectedCents) == null) {
+      throw new CrmError(400, 'confirm_required', 'Look at the list and confirm the total before charging.');
+    }
   }
   const result = await runDailyRecurringBilling(pool, env, {
-    billDate: billDate == null ? undefined : String(billDate),
+    billDate: body.billDate == null ? undefined : String(body.billDate),
     triggeredBy: 'manual',
-    dryRun,
-    confirm,
+    dryRun: !live,
+    confirm: body.confirm === true,
     actorEmail: actor.email,
-    locationId,
+    locationIds: locationId ? [locationId] : seesRun(actor),
+    expectedCount: optionalInt(body.expectedCount),
+    expectedCents: optionalInt(body.expectedCents),
   }, deps);
   return { status: 200, body: result };
 }
@@ -1177,6 +848,7 @@ export async function handleDailyRecurringBilling(ctx: {
   deps?: DailyRunDeps;
 }): Promise<{ status: number; body: unknown }> {
   if (!ctx.actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+  assertFinance(ctx.actor);
   try {
     if (ctx.parts.length === 5) return await getRun(ctx.pool, ctx.actor, ctx.parts[4]);
     if (ctx.method === 'POST') return await triggerRun(ctx.pool, ctx.actor, ctx.body, ctx.env, ctx.deps || {});
@@ -1184,16 +856,4 @@ export async function handleDailyRecurringBilling(ctx: {
   } catch (err) {
     rethrowDb(err);
   }
-}
-
-/** Cron entry. Always safe: config defaults keep the run in dry-run. */
-export async function runDailyRecurringBillingCron(
-  pool: SqlPool,
-  env: RecurringBillingEnv,
-  deps: DailyRunDeps = {},
-): Promise<DailyRunResult> {
-  return runDailyRecurringBilling(pool, env, {
-    triggeredBy: 'cron',
-    actorEmail: null,
-  }, deps);
 }

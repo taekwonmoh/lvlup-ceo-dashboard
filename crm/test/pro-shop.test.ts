@@ -452,3 +452,15 @@ test('checkout applies a promo code + desk discount; color-swatch variants work'
   const red = catalog.json.items.find((i: { sku: string }) => i.sku === 'red-belt');
   assert.deepEqual(red.variants, [{ label: 'Red', color: '#d7263d' }]);
 });
+
+test('the shop hides untouched sample items, and sells one that staff changed into a real item', async () => {
+  const skus = async () => JSON.stringify((await api('GET', '/v1/shop/catalog')).json);
+  assert.equal((await skus()).includes('"bo-staff"'), false);
+  await pool.query(`update pro_shop_items set price_cents = 4200 where sku = 'bo-staff'`);
+  try {
+    assert.equal((await skus()).includes('"bo-staff"'), true);
+    const stock = (await api('GET', '/v1/shop/inventory', token('staff', { locationIds: ['waunakee'] }))).json.items;
+    const sample = (sku: string) => stock.find((item: { sku: string }) => item.sku === sku)?.sample;
+    assert.deepEqual([sample('bo-staff'), sample('sparring-kit')], [false, true]);
+  } finally { await pool.query(`update pro_shop_items set price_cents = 3500 where sku = 'bo-staff'`); }
+});

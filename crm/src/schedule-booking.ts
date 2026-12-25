@@ -6,16 +6,16 @@
 import type { Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { holdBlocksVisit, membershipFrozenOn, staffOverrideRequested } from './hold-gate.ts';
-import { classBookingRequiresPaymentMethod, enforceRegistration } from './registration-eligibility.ts';
+import { classBookingRules, enforceRegistration, type RegistrationBillingEnv } from './registration-eligibility.ts';
 import { assertStaff, canSeeLocation } from './auth.ts';
 import { billingAnchor, membershipCadence, stepCadence, type Cadence } from './billing.ts';
 import { SCHEDULE_VIEWS, scheduleRange, type ScheduleView } from './class-calendar.ts';
-import { asDay, chicagoToday } from './dates.ts';
+import { asDay, chicagoToday, chicagoWhen } from './dates.ts';
 import { attendanceCountsFor, programsCredited, sessionSeatCapacity } from './eligibility.ts';
 import { isLocationId } from './automations.ts';
 import { parseHomeSchool, SCHOOL_LIST } from './school-scope.ts';
 import { fireDryRun, toE164 } from './automation-run.ts';
-import { noticeDeps, sendMemberNotice, type NoticeEnv } from './member-notices.ts';
+import { memberNoticeContact, noticeDepsFor, sendMemberNotice, type NoticeEnv } from './member-notices.ts';
 import { isValidEmail } from './email-send.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
@@ -120,7 +120,7 @@ export async function noteFirstCheckin(db: Sql, memberId: string, attendedOn: st
   );
 }
 
-export async function consumeSessionCredit(db: Sql, memberId: string, on: string): Promise<{ counted: boolean; remaining: number | null }> {
+export async function consumeSessionCredit(db: Sql, memberId: string, on: string, bookingId?: string): Promise<{ counted: boolean; remaining: number | null }> {
   const plan = await db.query(
     `select ms.id as membership_id, ms.started_on, ms.anchor_on, ms.billing_cadence,
             p.sessions_per_period, p.rollover_cap, p.interval, p.grandfathered, p.name, p.program::text as program
@@ -209,7 +209,23 @@ export async function consumeSessionCredit(db: Sql, memberId: string, on: string
     `update session_credit_ledger set used = used + 1, updated_at = now() where id = $1`,
     [row.id],
   );
+  if (bookingId) await db.query(`update bookings set credit_ledger_id = $2, credit_returned_at = null where id = $1`, [bookingId, row.id]);
   return { counted: true, remaining: remaining - 1 };
+}
+
+/** Gives back the credit each of these bookings used. A booking that used none, or already got it back, is left alone. */
+export async function returnSessionCredits(db: Sql, bookingIds: string[]): Promise<void> {
+  if (!bookingIds.length) return;
+  await db.query(
+    `with freed as (
+       update bookings set credit_returned_at = now()
+        where id = any($1::uuid[]) and credit_ledger_id is not null and credit_returned_at is null
+        returning credit_ledger_id
+     ), counted as (select credit_ledger_id, count(*)::int as n from freed group by 1)
+     update session_credit_ledger l set used = greatest(l.used - c.n, 0), updated_at = now()
+       from counted c where l.id = c.credit_ledger_id`,
+    [bookingIds],
+  );
 }
 
 export async function promoteEarliestWaitlist(db: Sql, sessionId: string): Promise<{ id: string; memberId: string | null; leadId: string | null } | null> {
@@ -247,7 +263,7 @@ async function seatStatus(db: Sql, sessionId: string, capacity: number, waitlist
   return 'waitlist';
 }
 
-export async function createStaffBookings(pool: SqlPool, actor: Actor | null, body: Record<string, unknown>, env?: NoticeEnv & { BILLING_CHARGES_ENABLED?: string }) {
+export async function createStaffBookings(pool: SqlPool, actor: Actor | null, body: Record<string, unknown>, env?: NoticeEnv & RegistrationBillingEnv) {
   const staff = requireStaff(actor);
   const sessionId = assertUuid(String(body.sessionId || body.session_id || ''));
   const memberIds = Array.isArray(body.memberIds) ? body.memberIds.map(id => assertUuid(String(id))) : [];
@@ -256,7 +272,7 @@ export async function createStaffBookings(pool: SqlPool, actor: Actor | null, bo
   try {
     const created = await withTx(pool, async client => {
       const session = await client.query(
-        `select id, location_id, capacity, waitlist_capacity, status, starts_at from class_sessions where id = $1`,
+        `select id, location_id, capacity, waitlist_capacity, status, starts_at, title from class_sessions where id = $1 for update`,
         [sessionId],
       );
       if (!session.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
@@ -264,6 +280,7 @@ export async function createStaffBookings(pool: SqlPool, actor: Actor | null, bo
       requireSchool(staff, school);
       if (session.rows[0].status !== 'scheduled') throw new CrmError(409, 'session_closed', 'That class is not open for booking.');
       const on = chicagoToday(new Date(session.rows[0].starts_at));
+      const rules = await classBookingRules(client, env, school);
       const saved = [];
       for (const memberId of memberIds) {
         const member = await client.query(`select id, location_id from members where id = $1`, [memberId]);
@@ -271,6 +288,11 @@ export async function createStaffBookings(pool: SqlPool, actor: Actor | null, bo
         if (!await familyHasLocationAccess(client, memberId, school)) {
           throw new CrmError(403, 'no_location_access', 'That membership is not valid at this school.');
         }
+        const held = await client.query(
+          `select 1 from bookings where session_id = $1 and member_id = $2 and status in ('booked', 'waitlist') limit 1`,
+          [sessionId, memberId],
+        );
+        if (held.rowCount) throw new CrmError(409, 'already_booked', 'Already booked in this class.');
         const frozen = await membershipFrozenOn(client, memberId, on);
         if (holdBlocksVisit(frozen, staffOverrideRequested(body))) {
           throw new CrmError(409, 'membership_frozen', 'That membership is on hold and cannot book a class.');
@@ -282,14 +304,14 @@ export async function createStaffBookings(pool: SqlPool, actor: Actor | null, bo
           targetKind: 'class',
           targetId: sessionId,
           overrideReason: body.overrideReason ?? body.override_reason,
-          requirePaymentMethod: classBookingRequiresPaymentMethod(env),
+          ...rules,
         });
         const status = await seatStatus(client, sessionId, Number(session.rows[0].capacity), Number(session.rows[0].waitlist_capacity));
-        if (status === 'booked') await consumeSessionCredit(client, memberId, on);
         const row = await client.query(
           `insert into bookings (session_id, kind, member_id, status) values ($1, 'member', $2, $3) returning id, status, member_id`,
           [sessionId, memberId, status],
         );
+        if (status === 'booked') await consumeSessionCredit(client, memberId, on, String(row.rows[0].id));
         saved.push({ id: row.rows[0].id, status: row.rows[0].status, memberId: row.rows[0].member_id, leadId: null });
       }
       for (const leadId of leadIds) {
@@ -304,7 +326,7 @@ export async function createStaffBookings(pool: SqlPool, actor: Actor | null, bo
         await client.query(`update leads set pipeline_status = 'trial_booked' where id = $1`, [leadId]);
         saved.push({ id: row.rows[0].id, status: row.rows[0].status, memberId: null, leadId: row.rows[0].lead_id });
       }
-      return { status: 201 as const, body: { bookings: saved, sent: false as boolean, sessionId, school, startsAt: String(session.rows[0].starts_at || ''), title: '' } };
+      return { status: 201 as const, body: { bookings: saved, sent: false as boolean, sessionId, school, startsAt: new Date(session.rows[0].starts_at).toISOString(), title: String(session.rows[0].title || '') } };
     });
     const mail = env?.EMAIL_DELIVERY_ENABLED === '1';
     const text = env?.SMS_DELIVERY_ENABLED === '1';
@@ -325,7 +347,7 @@ async function confirmNewBookings(
   env: NoticeEnv | undefined,
   created: { bookings: Array<{ id: string; status: string; memberId: string | null; leadId: string | null }>; school: string; startsAt: string; title: string },
 ): Promise<number> {
-  const deps = noticeDeps(env);
+  const deps = noticeDepsFor(pool, env);
   let sent = 0;
   for (const booking of created.bookings) {
     if (booking.status !== 'booked') continue;
@@ -335,20 +357,11 @@ async function confirmNewBookings(
     let memberName = '';
     let guardianName = '';
     if (booking.memberId) {
-      const contact = await pool.query(
-        `select m.first_name, g.email, g.phone
-           from members m
-           left join guardian_families gf on gf.family_id = m.family_id
-           left join guardians g on g.id = gf.guardian_id
-          where m.id = $1
-          limit 1`,
-        [booking.memberId],
-      );
-      const row = contact.rows[0] as { first_name?: string; email?: string; phone?: string } | undefined;
-      email = String(row?.email || '');
-      phone = toE164(row?.phone) || '';
-      memberName = String(row?.first_name || '');
-      guardianName = memberName;
+      const contact = await memberNoticeContact(pool, booking.memberId);
+      email = contact?.email || '';
+      phone = toE164(contact?.phone) || '';
+      memberName = contact?.memberName || '';
+      guardianName = contact?.guardianName || '';
     } else if (booking.leadId) {
       const contact = await pool.query(`select email, phone, guardian_name, child_name from leads where id = $1`, [booking.leadId]);
       const row = contact.rows[0] as { email?: string; phone?: string; guardian_name?: string; child_name?: string } | undefined;
@@ -361,7 +374,7 @@ async function confirmNewBookings(
       memberName,
       guardianName,
       className: created.title || (trial ? 'Trial' : 'Class'),
-      whenLabel: created.startsAt,
+      whenLabel: chicagoWhen(created.startsAt),
     };
     const template = trial ? 'trial_confirmation' as const : 'booking_confirmation' as const;
     if (env?.EMAIL_DELIVERY_ENABLED === '1' && isValidEmail(email)) {
@@ -746,7 +759,7 @@ export async function releaseNoShows(pool: SqlPool, actor: Actor | null, asOf: D
       await client.query(`update bookings set status = 'released' where id = $1 and status = 'booked'`, [row.id]);
       const seat = await promoteEarliestWaitlist(client, String(row.session_id));
       if (seat?.memberId) {
-        await consumeSessionCredit(client, seat.memberId, chicagoToday(new Date(row.starts_at)));
+        await consumeSessionCredit(client, seat.memberId, chicagoToday(new Date(row.starts_at)), seat.id);
       }
       await client.query(
         `insert into audit_log (actor_email, action, entity_type, entity_id, location_id)

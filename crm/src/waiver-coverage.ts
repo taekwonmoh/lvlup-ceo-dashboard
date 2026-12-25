@@ -8,8 +8,8 @@
  * It does NOT rebuild the waiver engine. The templates, versioned bodies
  * (`waiver_template_versions`, with `require_resign`), attachment rules
  * (`waiver_rules` by `subject_kind`/brand/location), per-member overrides
- * (`waiver_item_overrides`), and signed copies (`waiver_signatures`) already exist
- * and are legally thorough. This is a READ-ONLY report over that data plus, for the
+ * (`waiver_item_overrides`), and signed copies (every table waiver-signatures.ts
+ * reads) already exist. This is a READ-ONLY report over that data plus, for the
  * owner's cutover/par-signoff, an optional point-in-time attestation snapshot.
  *
  * Classification, per active member, over the membership waiver template(s) that
@@ -36,6 +36,7 @@ import { brandForLocation } from './events.ts';
 import { findCardPayload } from './card-guard.ts';
 import { CrmError } from './errors.ts';
 import { rethrowDb, type Sql, type SqlPool } from './query.ts';
+import { loadMembershipSignatures } from './waiver-signatures.ts';
 
 // --- shared shapes ---------------------------------------------------------
 
@@ -350,10 +351,12 @@ function readBrandScope(raw: unknown): Brand | null {
  * via plain SELECTs. READ-ONLY: no transaction, nothing written. The caller passes a
  * pool/client; this never opens one of its own.
  */
-async function loadCoverageInput(
+export async function loadCoverageInput(
   client: Sql,
   location: string | null,
   brand: Brand | null,
+  /** Only this person, whatever their status. */
+  memberId: string | null = null,
 ): Promise<CoverageInput> {
   // Active members in scope, each with its home brand and a representative active
   // membership program (most recently started).
@@ -370,10 +373,11 @@ async function loadCoverageInput(
               limit 1) as program
        from members m
        join locations l on l.id = m.location_id
-      where m.status = 'active'
+      where (m.status = 'active' or $3::uuid is not null)
         and ($1::text is null or m.location_id = $1)
-        and ($2::text is null or l.brand = $2::brand_code)`,
-    [location, brand],
+        and ($2::text is null or l.brand = $2::brand_code)
+        and ($3::uuid is null or m.id = $3)`,
+    [location, brand, memberId],
   );
   const members: CoverageMember[] = memberRows.rows.map(r => {
     const b = brandForLocation(String(r.location_id));
@@ -413,19 +417,8 @@ async function loadCoverageInput(
     published: r.published !== false,
   }));
 
-  const sigRows = await client.query(
-    `select subject_id, template_code, version_id, version_number
-       from waiver_signatures
-      where subject_kind = 'membership'`,
-  );
-  const signatures: CoverageSignature[] = sigRows.rows
-    .filter(r => memberIds.has(String(r.subject_id)))
-    .map(r => ({
-      memberId: String(r.subject_id),
-      templateCode: String(r.template_code),
-      versionId: String(r.version_id),
-      versionNumber: Number(r.version_number),
-    }));
+  const signatures: CoverageSignature[] = (await loadMembershipSignatures(client, templateVersions, memberId))
+    .filter(row => memberIds.has(row.memberId));
 
   const overrideRows = await client.query(
     `select subject_kind, subject_id, template_code, mode

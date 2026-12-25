@@ -135,6 +135,7 @@ function makeCatalogMock() {
         string, string, string, string, string, number, string[], string | null, string, number,
       ];
       const existing = byGymdesk.get(gymdeskId);
+      if (existing && q.includes('do nothing')) return { rows: [], rowCount: 0 };
       const inserted = !existing;
       const row: CatalogRow = {
         id: existing?.id ?? '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0'),
@@ -203,7 +204,12 @@ test('importShopCatalog upserts every parsed product keyed on the GymDesk id', a
 test('re-running the import is idempotent — same ids update in place, no duplicate', async () => {
   const mock = makeCatalogMock();
   await importShopCatalog(mock.pool, { categories: categoriesInput() });
-  const again = await importShopCatalog(mock.pool, { categories: categoriesInput() });
+  const row = mock.byGymdesk.get('101350')!;
+  Object.assign(row, { price_cents: 1, active: false }); // staff changed the price and hid it
+  const kept = await importShopCatalog(mock.pool, { categories: categoriesInput() });
+  assert.deepEqual([kept.upserted, kept.kept], [0, 6]);
+  assert.deepEqual([mock.byGymdesk.get('101350')!.price_cents, mock.byGymdesk.get('101350')!.active], [1, false]);
+  const again = await importShopCatalog(mock.pool, { categories: categoriesInput(), overwrite: true });
   assert.equal(again.upserted, 6);
   assert.equal(again.inserted, 0); // all updates on the second pass
   assert.equal(again.updated, 6);

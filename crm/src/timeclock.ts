@@ -27,7 +27,8 @@
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { platformRoleOf } from './scope.ts';
-import { isLocationId } from './automations.ts';
+import { isLocationId, LOCATION_IDS } from './automations.ts';
+import { isOwnerActor } from './staff-access.ts';
 import { findCardPayload } from './card-guard.ts';
 import { CrmError } from './errors.ts';
 import { assertUuid, type SqlPool } from './query.ts';
@@ -366,8 +367,10 @@ export async function timesheet(
   // plain staff member may read only their OWN punches.
   let staffFilter: string | null = null;
   let locFilter: string | null = null;
+  let schools: string[] | null = null;
   if (requestedLoc) {
     if (!manager) throw new CrmError(403, 'forbidden', 'Timesheets by location are admin/ops only.');
+    if (!canSeeLocation(actor, requestedLoc)) throw new CrmError(404, 'not_found', 'That school is outside your access.');
     locFilter = requestedLoc;
     if (requestedStaff) staffFilter = requestedStaff;
   } else if (requestedStaff) {
@@ -375,6 +378,8 @@ export async function timesheet(
       throw new CrmError(403, 'forbidden', 'You can only read your own timesheet.');
     }
     staffFilter = requestedStaff;
+    // Somebody else's hours, only at the schools this login can see.
+    if (requestedStaff !== ownStaffId && !isOwnerActor(actor)) schools = LOCATION_IDS.filter(id => canSeeLocation(actor, id));
   } else {
     // No target → the actor's own timesheet.
     if (!ownStaffId) throw new CrmError(404, 'staff_not_found', 'No staff record for this account.');
@@ -390,10 +395,11 @@ export async function timesheet(
      from staff_time_punches
      where ($1::uuid is null or staff_id = $1::uuid)
        and ($2::text is null or location_id = $2::text)
+       and ($5::text[] is null or location_id = any($5::text[]))
        and clock_in_at >= ($3::date - interval '1 day')
        and clock_in_at <  ($4::date + interval '2 days')
      order by clock_in_at`,
-    [staffFilter, locFilter, from, to],
+    [staffFilter, locFilter, from, to, schools],
   );
   const rows = r.rows as PunchRow[];
 

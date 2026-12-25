@@ -12,22 +12,30 @@
  * Default (POS_CHARGES_ENABLED !== '1') it returns a priced draft and does not
  * charge. With only that flag on, the cart is still not charged. A charge runs
  * only when BILLING_CHARGES_ENABLED is also on, with an idempotency key, against a
- * saved method of that member at the school making the sale. The method, its type, and
- * the sales tax are read here and never taken from the request. A register sale carries
- * sales tax on shop items and no card or bank processing fee. Staff/admin only.
- * No card number is accepted.
+ * saved method of that member at the school making the sale. The method, its type, shop
+ * prices, the promo, and the sales tax are read here and never taken from the request. A
+ * register sale carries sales tax on shop items and no card or bank processing fee. The
+ * exception is a tuition bill taken from a profile (`due`, see desk-due.ts): it adds the
+ * same fee the billing run would, and settles that bill. An approved sale is saved to the payments ledger. Staff/admin only. No card number is
+ * accepted.
  */
+import { askAboutUnclearTwin, earlierCharge } from './earlier-charge.ts';
 import { CrmError } from './errors.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { findCardPayload } from './card-guard.ts';
 import { isLocationId } from './automations.ts';
 import { chargeStoredProfile, type CollectEnv } from './billing-collect.ts';
 import { DEFAULT_PROCESSING_FEE, priceCharge } from './billing-rules.ts';
+import { assertSchoolNotPaused } from './charge-ledger.ts';
 import { chicagoToday } from './dates.ts';
-import { resolveSavedMethod } from './pos-method.ts';
+import { resolveDue } from './desk-due.ts';
+import { loadMerchantFee, resolveSavedMethod } from './pos-method.ts';
 import type { Queryable } from './payment-link.ts';
+import { recordGatewayPayment, spreadTaxAndFee, type GatewayPayment } from './payments-ledger.ts';
 import type { Sql } from './query.ts';
-import { shopTaxCents, shopTaxMilli } from './tax.ts';
+import { assertAgreedTotal, priceSale } from './sale-pricing.ts';
+import { emailSaleReceipt, type ReceiptStatus } from './sale-receipt.ts';
+import { shopTaxMilli } from './tax.ts';
 import { followUpCollectResult, type FollowUpDeps } from './payment-followup.ts';
 import { claimKeyOk, type ClaimStore } from './gateway-claim.ts';
 
@@ -96,8 +104,10 @@ export type NormalizedLine = {
   category: PosCategoryId;
   categoryLabel: string;
   description: string;
+  /** Price of one, before any promo. */
   amountCents: number;
   qty: number;
+  /** Price of the line, after any promo, before tax. */
   lineTotalCents: number;
   refId: string;
   taxable: boolean;
@@ -262,43 +272,94 @@ export async function handlePosCharge(input: {
     throw new CrmError(400, 'idempotency_required', 'This sale has no sale number. Refresh the page and try again. Nothing was charged.');
   }
   if (!input.db) throw new CrmError(500, 'db_required', 'The saved payment method could not be read. Nothing was charged.');
+  const earlier = await earlierCharge({
+    db: input.db, store: input.store, actor, key, locationId: draft.locationId, memberId: draft.memberId,
+    expectedTotalCents: body.expectedTotalCents,
+  });
+  if (earlier) return earlier;
   const on = chicagoToday();
   const saved = await resolveSavedMethod(input.db, actor, {
     memberId: draft.memberId, locationId: draft.locationId, paymentMethodId: draft.paymentMethodId, on,
   });
-  const taxableCents = draft.lines.reduce((sum, line) => sum + (line.taxable ? line.lineTotalCents : 0), 0);
-  const taxRateMilli = taxableCents ? await shopTaxMilli(input.db as unknown as Sql, draft.locationId, on) : 0;
-  const taxCents = shopTaxCents(taxableCents, taxRateMilli);
-  const dueCents = draft.totalCents + taxCents;
-  // The register absorbs the processing cost. Only sales tax is added to the price.
-  const fee = { ...DEFAULT_PROCESSING_FEE, passThrough: false };
-  const quoted = await priceCharge({ listCents: dueCents, method: saved.method, locationId: draft.locationId, fee });
-  // Staff agreed to the total on their screen. Never charge a different one.
-  if (Number(body.expectedTotalCents) !== quoted.totalCents) {
-    throw new CrmError(409, 'total_changed', `The total is now $${(quoted.totalCents / 100).toFixed(2)}. Nothing was charged. Refresh the page and try again.`);
-  }
+  await assertSchoolNotPaused(input.db, saved.merchantLocationId);
+  const sale = await priceSale(input.db, { lines: draft.lines, locationId: draft.locationId, promoCode: body.promoCode, on });
+  const due = await resolveDue(input.db, actor, body.due, { memberId: draft.memberId, locationId: draft.locationId, lines: draft.lines, nothing: 'Nothing was charged.' });
+  // The register absorbs the processing cost, except on tuition. Only sales tax is added to a sale.
+  const fee = due?.addsFee ? await loadMerchantFee(input.db, saved.merchantLocationId) : { ...DEFAULT_PROCESSING_FEE, passThrough: false };
+  const { taxCents, taxRateMilli } = sale;
+  const { feeCents } = await priceCharge({ listCents: sale.totalCents, method: saved.method, locationId: draft.locationId, fee });
+  const totalCents = sale.totalCents + feeCents;
+  const priced = spreadTaxAndFee(sale.lines.map(line => ({ ...line, amountCents: line.lineTotalCents })), 0, feeCents);
+  assertAgreedTotal(body.expectedTotalCents, totalCents, 'Nothing was charged.');
+  const twin = await askAboutUnclearTwin(input.db, {
+    key, memberId: draft.memberId, paymentProfileId: saved.paymentProfileId, amountCents: totalCents, methodLabel: saved.label, checkedInvoice: body.checkedInvoice,
+  });
+  if (twin) return twin;
   // Unique per sale, so a second sale of the same item is not refused as a duplicate.
   const invoiceNumber = `pos${key.replace(/[^A-Za-z0-9]/g, '').slice(-17)}`;
+  const payment: GatewayPayment = {
+    claimKey: key,
+    locationId: draft.locationId,
+    merchantLocationId: saved.merchantLocationId,
+    memberId: draft.memberId,
+    familyId: saved.familyId,
+    paidOn: on,
+    method: saved.method,
+    methodLabel: saved.label,
+    invoiceNumber,
+    customerProfileId: saved.customerProfileId,
+    paymentProfileId: saved.paymentProfileId,
+    brand: saved.brand,
+    last4: saved.last4,
+    source: 'pos',
+    note: sale.promoCode ? `Promo ${sale.promoCode}` : null,
+    recordedBy: actor.email,
+    lines: sale.lines.map((line, index) => ({
+      category: line.category, description: line.description, amountCents: line.lineTotalCents,
+      taxCents: line.taxCents, feeCents: priced[index].feeCents, qty: line.qty, refId: due?.refId || line.refId,
+    })),
+    ...(due ? { membershipId: due.membershipId, periodOn: due.periodOn, due } : {}),
+  };
   // The family is at the counter, so a decline is final. Nothing retries it days later.
   const saleEnv: CollectEnv = { ...env, PAYMENT_DUNNING_ENABLED: '0', BILLING_DECLINE_RETRY_DELAY: '' };
   const result = await chargeStoredProfile(saleEnv, {
     idempotencyKey: key,
     customerProfileId: saved.customerProfileId,
     paymentProfileId: saved.paymentProfileId,
-    listCents: dueCents,
+    listCents: sale.totalCents,
     invoiceNumber,
     locationId: draft.locationId,
     merchantLocationId: saved.merchantLocationId,
     method: saved.method,
     fee,
     runOn: on,
+    detail: payment,
   }, { store: input.store, fetch: input.fetch });
   // A replay of an unclear charge is still unclear.
   const unconfirmed = !result.charged
     && (result.unconfirmed === true || result.inFlight || result.staffReason === 'unconfirmed');
-  if (input.followUp && !unconfirmed) {
+  const source = draft.lines.some(line => line.kind === 'event') ? 'event' as const : 'pos' as const;
+  let receiptEmail: ReceiptStatus | null = null;
+  if (result.charged) {
+    await recordGatewayPayment(input.db, { ...payment, transactionId: result.transactionId });
+    receiptEmail = await emailSaleReceipt(input.db, input.followUp, {
+      source,
+      locationId: draft.locationId,
+      memberId: draft.memberId,
+      familyId: saved.familyId,
+      on,
+      invoiceNumber,
+      transactionId: result.transactionId,
+      items: sale.lines.map(line => ({ description: line.description, qty: line.qty, amountCents: line.lineTotalCents })),
+      taxCents,
+      feeCents,
+      totalCents,
+      cardBrand: saved.brand,
+      last4: saved.last4,
+    });
+  } else if (input.followUp && !unconfirmed) {
     await followUpCollectResult(input.followUp, result, {
-      source: draft.lines.some(line => line.kind === 'event') ? 'event' : 'pos',
+      source,
       locationId: draft.locationId,
       on,
       invoiceNumber,
@@ -330,9 +391,14 @@ export async function handlePosCharge(input: {
       methodLabel: saved.label,
       outcome: result.outcome,
       priced: result.priced,
+      subtotalCents: sale.subtotalCents,
+      discountCents: sale.discountCents,
       taxCents,
       taxRateMilli,
-      draft,
+      feeCents,
+      totalCents,
+      receiptEmail,
+      draft: { ...draft, lines: sale.lines, totalCents: sale.priceCents },
     },
   };
 }

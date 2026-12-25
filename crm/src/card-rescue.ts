@@ -9,8 +9,7 @@
  * Reuses:
  *   - billing_dunning for the open failed draft
  *   - CRM_TOKEN_SECRET for the HMAC (same secret as sessions / photos)
- *   - Accept.js CIM vault (attemptCreateProfile), gated by
- *     BILLING_CHARGES_ENABLED and AUTHORIZENET_MODE
+ *   - the family wallet's card save (vaultMemberPaymentMethod), with the wallet's switches
  *   - one automatic retry at 3 days (BILLING_DECLINE_RETRY_DELAY)
  *   - EMAIL_DELIVERY_ENABLED / SMS_DELIVERY_ENABLED / OUTBOUND_MODE /
  *     CRM_PARKED / PAYMENT_DECLINE_NOTICES_ENABLED for outreach
@@ -19,8 +18,12 @@
  * are on. Nothing here charges a card.
  */
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { paymentsUsed, planFamily } from './billing-family.ts';
+import { closeBill, queueRetry, stopRetry } from './billing-items.ts';
+import { nextRun, prettyDay, schoolsCharging } from './billing-next-run.ts';
+import { billsWaiting, tryNextRun } from './billing-waiting.ts';
 import { CrmError } from './errors.ts';
-import { rethrowDb, type Sql } from './query.ts';
+import { rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { assertSwitch } from './staff-access.ts';
 import { findCardPayload } from './card-guard.ts';
@@ -37,14 +40,19 @@ import {
   type FollowUpEnv,
 } from './payment-followup.ts';
 import { sendPaymentFailed, type TransactionalDeps } from './transactional.ts';
-import { attemptCreateProfile, type ChargeEnv } from './charge-gate.ts';
-import { merchantAccountFor } from './billing.ts';
-import { storeVaultedProfile } from './payment-link.ts';
+import type { ChargeEnv } from './charge-gate.ts';
+import { cardOnFileEnabled } from './flexible-payments.ts';
+import { ADDS_PER_HOUR, assertFamilyRate } from './member-payment-methods.ts';
+import { cardIsExpired, type Queryable } from './payment-link.ts';
+import { recordAdded } from './payment-method-service.ts';
+import { savedMethodLabel } from './pos-method.ts';
+import { loadAcceptPublicConfig, vaultMemberPaymentMethod } from './staff-payment-vault.ts';
 import { parseRetryDelay } from './billing-rules.ts';
-import type { Queryable } from './payment-link.ts';
 
 export const RESCUE_PURPOSE = 'card-rescue';
 export const RESCUE_TTL_SEC = 14 * 24 * 60 * 60;
+const PAGE_HOST = 'https://staff.lvlupma.com';
+type RescueVaultDeps = Pick<Parameters<typeof vaultMemberPaymentMethod>[0], 'vault' | 'fetchProfile' | 'gatewayDeps'>;
 const NONCE_RE = /^[A-Za-z0-9_-]{24,64}$/;
 const TOKEN_RE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 const LAST4_RE = /^[0-9]{4}$/;
@@ -61,6 +69,7 @@ export type CardRescueEnv = FollowUpEnv & ChargeEnv & {
   OUTBOUND_MODE?: string;
   CRM_PARKED?: string;
   AUTHORIZENET_LIVE?: string;
+  CARD_ON_FILE_ENABLED?: string;
 };
 
 export type RescueStatus = 'open' | 'card_updated' | 'resolved' | 'paid';
@@ -144,13 +153,13 @@ export function readRescueToken(token: string, secret: string, nowSec = Math.flo
   return { nonce, exp };
 }
 
+/** The parent page is served from the CRM's own site, next to the event sign-up page. */
 export function rescuePublicPath(token: string): string {
-  return '/pay/rescue?t=' + encodeURIComponent(token);
+  return '/crm/preview/card-rescue.html?t=' + encodeURIComponent(token);
 }
 
-export function rescuePublicUrl(env: CardRescueEnv | undefined, token: string): string {
-  const base = String(env?.CRM_PUBLIC_BASE_URL || 'https://lvlupma.com').replace(/\/$/, '');
-  return `${base}${rescuePublicPath(token)}`;
+export function rescuePublicUrl(token: string): string {
+  return PAGE_HOST + rescuePublicPath(token);
 }
 
 function retryDelayDays(env: CardRescueEnv | undefined): number {
@@ -171,12 +180,13 @@ export function retryStatusOf(input: {
   return 'scheduled';
 }
 
-export function retryLabel(status: RetryStatus, nextRetryOn: string | null): string {
-  if (status === 'queued') return 'Card updated · retry queued';
-  if (status === 'needs_followup') return 'Needs follow-up';
-  if (status === 'retried') return 'Retried';
-  if (nextRetryOn) return `3-day retry scheduled · ${nextRetryOn}`;
-  return '3-day retry scheduled';
+/** What happens next with this payment. Only a bill of the daily run is ever tried again by itself. */
+export function retryLabel(bill: { status: string | null; needsStaff: boolean; retryOn: string | null }, billingOn: boolean, runOn: string): string {
+  if (!bill.status) return 'Not tried again by itself';
+  if (bill.status === 'unconfirmed') return 'No clear answer yet. Look it up in Authorize.net';
+  if (bill.needsStaff || !bill.retryOn) return 'Not tried again by itself';
+  if (!billingOn) return 'Waiting. Automatic billing is off at this school';
+  return `Next try ${prettyDay(bill.retryOn > runOn ? bill.retryOn : runOn)}`;
 }
 
 function rowToCase(row: RescueRow): RescueCase {
@@ -208,9 +218,10 @@ function rowToCase(row: RescueRow): RescueCase {
   };
 }
 
-const CASE_SELECT = `select r.*, m.first_name, m.last_name
+const CASE_SELECT = `select r.*, m.first_name, m.last_name, i.status as bill_status, i.needs_staff as bill_needs_staff, i.retry_on::text as bill_retry_on
   from declined_card_rescues r
-  left join members m on m.id = r.member_id`;
+  left join members m on m.id = r.member_id
+  left join recurring_billing_items i on i.id = r.recurring_item_id`;
 
 async function loadCase(pool: Sql, id: string): Promise<RescueCase | null> {
   try {
@@ -280,6 +291,8 @@ export async function openRescueFromDecline(
     cardLast4?: string | null;
     attempt?: number;
     nextRetryOn?: string | null;
+    /** A bill of the daily run. Its own retry date is used as is, and null means no more tries. */
+    recurringItemId?: string | null;
   },
 ): Promise<RescueCase | null> {
   if (!isSchoolId(input.locationId)) return null;
@@ -287,7 +300,7 @@ export async function openRescueFromDecline(
   if (!invoice) return null;
   const today = chicagoToday();
   const delay = retryDelayDays(env);
-  const nextRetry = input.nextRetryOn || addDays(input.declinedOn, delay);
+  const nextRetry = input.nextRetryOn || (input.recurringItemId ? null : addDays(input.declinedOn, delay));
   const attempt = Math.max(1, Math.floor(Number(input.attempt) || 1));
   const retryStatus = retryStatusOf({
     attempt,
@@ -302,6 +315,20 @@ export async function openRescueFromDecline(
       `select id, status from declined_card_rescues where location_id = $1 and invoice_number = $2`,
       [input.locationId, invoice],
     )).rows[0] as { id: string; status: string } | undefined;
+    if (existing && input.recurringItemId) {
+      // The new card was declined too, so the family needs a working link again.
+      await pool.query(
+        `update declined_card_rescues
+            set decline_reason = coalesce($2, decline_reason), card_last4 = coalesce($3, card_last4), attempt = $4, next_retry_on = $5::date, retry_status = $6,
+                amount_cents = $7, recurring_item_id = $8, status = 'open', card_updated_at = null,
+                link_nonce = case when link_used_at is null then link_nonce else $9 end,
+                link_expires_at = case when link_used_at is null then link_expires_at else $10 end,
+                link_used_at = null, updated_at = now()
+          where id = $1`,
+        [existing.id, input.declineReason || null, cleanLast4(input.cardLast4), attempt, nextRetry, retryStatus, input.amountCents, input.recurringItemId, nonce, expires],
+      );
+      return loadCase(pool, existing.id);
+    }
     if (existing) {
       if (existing.status === 'resolved' || existing.status === 'paid') return loadCase(pool, existing.id);
       await pool.query(
@@ -322,8 +349,8 @@ export async function openRescueFromDecline(
       `insert into declined_card_rescues (
          location_id, member_id, family_id, membership_id, dunning_id, invoice_number,
          amount_cents, declined_on, decline_reason, card_last4, status, retry_status,
-         next_retry_on, attempt, link_nonce, link_expires_at
-       ) values ($1,$2,$3,$4,$5,$6,$7,$8::date,$9,$10,'open',$11,$12::date,$13,$14,$15)
+         next_retry_on, attempt, link_nonce, link_expires_at, recurring_item_id
+       ) values ($1,$2,$3,$4,$5,$6,$7,$8::date,$9,$10,'open',$11,$12::date,$13,$14,$15,$16)
        returning id`,
       [
         input.locationId,
@@ -341,6 +368,7 @@ export async function openRescueFromDecline(
         attempt,
         nonce,
         expires,
+        input.recurringItemId || null,
       ],
     )).rows[0] as { id: string };
     await appendEvent(pool, inserted.id, 'opened', `Declined draft opened for rescue at ${schoolName(input.locationId)}.`);
@@ -349,6 +377,22 @@ export async function openRescueFromDecline(
     rethrowDb(err);
     return null;
   }
+}
+
+/** The bill behind a case was paid or closed, so the family is not asked again. */
+export async function closeRescueForBill(db: Sql, bill: { itemId: string; locationId: string; invoiceNumber: string }, summary: string): Promise<void> {
+  const rows = (await db.query(
+    `update declined_card_rescues set status = 'paid', next_retry_on = null, updated_at = now()
+      where status in ('open', 'card_updated', 'resolved') and (recurring_item_id = $1 or (location_id = $2 and invoice_number = $3)) returning id`,
+    [bill.itemId, bill.locationId, bill.invoiceNumber],
+  )).rows;
+  for (const row of rows) await appendEvent(db, String(row.id), 'paid', summary);
+}
+
+/** The daily-run bill behind a case, if there is one. */
+async function billOf(db: Sql, rescueId: string): Promise<string | null> {
+  const id = (await db.query(`select recurring_item_id from declined_card_rescues where id = $1`, [rescueId])).rows[0]?.recurring_item_id;
+  return id == null ? null : String(id);
 }
 
 async function syncFromDunning(pool: Sql, env: CardRescueEnv | undefined) {
@@ -382,16 +426,20 @@ async function syncFromDunning(pool: Sql, env: CardRescueEnv | undefined) {
   }
 }
 
-function visibleSchools(actor: Actor, school: string): string[] | null {
+function visibleSchools(actor: Actor, school: string): string[] {
   if (school && school !== 'all') {
     if (!isSchoolId(school) || !canSeeLocation(actor, school)) throw new CrmError(404, 'not_found', 'Not found.');
     return [school];
   }
-  if (actor.role === 'admin' || !actor.locationIds.length) return null;
-  return actor.locationIds.slice();
+  return SCHOOL_LIST.map(row => row.id as string).filter(id => canSeeLocation(actor, id));
 }
 
+/** Whether the page behind the link can save a card: the same switches the family's own wallet needs. */
+const linkSavesCards = (env: CardRescueEnv): boolean => cardOnFileEnabled(env) && env.BILLING_CHARGES_ENABLED === '1'
+  && ((env.AUTHORIZENET_MODE || 'sandbox') !== 'live' || env.AUTHORIZENET_LIVE === '1');
+
 async function mintLink(pool: Sql, env: CardRescueEnv, row: RescueCase, actorEmail?: string | null) {
+  if (!linkSavesCards(env)) throw new CrmError(409, 'card_link_off', 'Families cannot save a card from this link yet. Add the card on the family\'s profile.');
   const nonceRow = (await pool.query(
     `select link_nonce, link_expires_at, link_used_at, status from declined_card_rescues where id = $1`,
     [row.id],
@@ -416,7 +464,7 @@ async function mintLink(pool: Sql, env: CardRescueEnv, row: RescueCase, actorEma
   return {
     token,
     path: rescuePublicPath(token),
-    url: rescuePublicUrl(env, token),
+    url: rescuePublicUrl(token),
     expiresAt: new Date(expMs).toISOString(),
   };
 }
@@ -588,63 +636,35 @@ function publicSafe(row: RescueCase) {
   };
 }
 
-async function vaultIfEnabled(
-  pool: Sql,
-  env: CardRescueEnv,
-  row: RescueCase,
-  body: Record<string, unknown>,
-  vault: typeof attemptCreateProfile,
-) {
-  if (findCardPayload(body)) throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted. Use Accept.js.');
-  const opaque = body.opaqueData && typeof body.opaqueData === 'object'
-    ? body.opaqueData as { dataDescriptor?: string; dataValue?: string }
-    : { dataDescriptor: String(body.dataDescriptor || ''), dataValue: String(body.dataValue || '') };
-  const dataDescriptor = String(opaque.dataDescriptor || '');
-  const dataValue = String(opaque.dataValue || '');
-  if (!dataDescriptor || dataValue.length < 8) throw new CrmError(400, 'bad_token', 'An Accept.js token is required.');
+/** The family a case belongs to. Older cases were saved with only the student. */
+async function rescueFamily(pool: Sql, row: RescueCase): Promise<string | null> {
+  if (row.familyId || !row.memberId) return row.familyId;
+  const member = (await pool.query(`select family_id from members where id = $1`, [row.memberId])).rows[0] as { family_id: string } | undefined;
+  return member?.family_id || null;
+}
 
-  if (env.BILLING_CHARGES_ENABLED !== '1') {
-    return { stored: false as const, charged: false as const, reason: 'charges_disabled' as const };
-  }
-  if ((env.AUTHORIZENET_MODE || 'sandbox') === 'live' && env.AUTHORIZENET_LIVE !== '1') {
-    throw new CrmError(403, 'live_disabled', 'Live Authorize.net is off.');
-  }
-  let merchantLocationId: string;
-  try {
-    merchantLocationId = merchantAccountFor(row.locationId).merchantLocationId;
-  } catch {
-    throw new CrmError(400, 'bad_location', 'No merchant account for that school.');
-  }
-  let familyId = row.familyId;
-  if (!familyId && row.memberId) {
-    const m = (await pool.query(`select family_id from members where id = $1`, [row.memberId])).rows[0] as { family_id: string } | undefined;
-    familyId = m?.family_id || null;
-  }
-  if (!familyId) throw new CrmError(409, 'no_family', 'This billing account cannot store a card yet.');
-  const existing = (await pool.query(
-    `select customer_profile_id from payment_profiles
-      where family_id = $1 and location_id = $2
-      order by is_default desc nulls last limit 1`,
-    [familyId, merchantLocationId],
-  )).rows[0] as { customer_profile_id: string } | undefined;
-  const result = await vault(env, {
-    opaqueData: { dataDescriptor, dataValue },
-    customerProfileId: existing?.customer_profile_id,
-    locationId: row.locationId,
-    merchantLocationId,
-    description: 'card-rescue',
+/**
+ * Save the card the parent entered as this family's default, through the same service as the
+ * family's wallet. It throws in plain words when the card was not saved, so nothing after it
+ * can say that it was.
+ */
+async function saveRescueCard(pool: SqlPool, env: CardRescueEnv, row: RescueCase, body: Record<string, unknown>, deps: RescueVaultDeps) {
+  if (!linkSavesCards(env)) throw new CrmError(409, 'card_link_off', `A card cannot be saved here right now. Please contact the front desk at ${schoolName(row.locationId)}.`);
+  const familyId = await rescueFamily(pool, row);
+  if (!familyId) throw new CrmError(409, 'no_family', `A card cannot be saved here for this account. Please contact the front desk at ${schoolName(row.locationId)}.`);
+  await assertFamilyRate(pool, familyId, 'add', ADDS_PER_HOUR);
+  const saved = await vaultMemberPaymentMethod({
+    pool, env, body,
+    member: { id: String(row.memberId || ''), family_id: familyId, location_id: row.locationId },
+    methodType: 'card', setAsDefault: true, description: 'card-rescue',
+    vault: deps.vault, fetchProfile: deps.fetchProfile, gatewayDeps: deps.gatewayDeps,
   });
-  if (result.customerPaymentProfileId) {
-    await storeVaultedProfile(pool as unknown as Queryable, {
-      merchantLocationId,
-      familyId,
-      customerProfileId: result.customerProfileId,
-      paymentProfileId: result.customerPaymentProfileId,
-      methodType: 'card',
-    });
-    return { stored: true as const, charged: false as const, reason: null };
+  await recordAdded(pool, env, { familyId, schoolId: row.locationId, email: 'card link', by: 'family' },
+    { id: saved.profileId, label: savedMethodLabel(saved.brand, saved.last4, saved.methodType) });
+  // Authorize.net keeps the old date of a card it already had.
+  if (cardIsExpired(saved.expMonth, saved.expYear, chicagoToday())) {
+    throw new CrmError(409, 'card_expired', 'That card has expired. Please use another one.');
   }
-  return { stored: false as const, charged: false as const, reason: 'no_profile' as const };
 }
 
 async function markCardUpdated(pool: Sql, env: CardRescueEnv, row: RescueCase) {
@@ -652,6 +672,20 @@ async function markCardUpdated(pool: Sql, env: CardRescueEnv, row: RescueCase) {
   const delay = retryDelayDays(env);
   const scheduled = row.nextRetryOn || addDays(row.declinedOn, delay);
   const retryOn = scheduled <= today ? today : scheduled;
+  const bill = await billOf(pool, row.id);
+  if (bill) {
+    // The case stays open until the new card is actually charged.
+    const queued = await queueRetry(pool, bill, today);
+    await pool.query(
+      `update declined_card_rescues
+          set status = 'card_updated', retry_status = 'queued', card_updated_at = now(), link_used_at = now(), next_retry_on = $2::date, updated_at = now()
+        where id = $1 and status in ('open', 'card_updated')`,
+      [row.id, queued ? today : null],
+    );
+    await appendEvent(pool, row.id, 'card_updated', 'Payment method updated from the rescue link.');
+    if (queued) await appendEvent(pool, row.id, 'retry_queued', 'The new card will be tried with the next billing run.');
+    return;
+  }
   await pool.query(
     `update declined_card_rescues
         set status = 'resolved',
@@ -699,10 +733,9 @@ export async function handlePublicCardRescue(input: {
   method: string;
   parts: string[];
   body: Record<string, unknown>;
-  pool: Sql;
+  pool: SqlPool;
   env: CardRescueEnv;
-  vault?: typeof attemptCreateProfile;
-}): Promise<{ status: number; body: unknown }> {
+} & RescueVaultDeps): Promise<{ status: number; body: unknown }> {
   const token = String(input.parts[3] || '').trim();
   let parsed: { nonce: string; exp: number };
   try {
@@ -718,11 +751,18 @@ export async function handlePublicCardRescue(input: {
 
   if (input.method === 'GET' && input.parts.length === 4) {
     if (!usable || !row) return { status: 200, body: { valid: false as const, charged: false as const } };
+    const accept = linkSavesCards(input.env) && await rescueFamily(input.pool, row)
+      ? await loadAcceptPublicConfig(input.pool, input.env, row.locationId, input.gatewayDeps) : null;
+    const ready = accept?.clientKeyConfigured === true;
     return {
       status: 200,
       body: {
         ...publicSafe(row),
-        vaultEnabled: input.env.BILLING_CHARGES_ENABLED === '1' && (input.env.AUTHORIZENET_MODE || 'sandbox') === 'sandbox',
+        /** The page shows a card form only when this is true. */
+        vaultEnabled: ready,
+        environment: ready ? accept!.environment : null,
+        apiLoginId: ready ? accept!.apiLoginId : '',
+        clientKey: ready ? accept!.clientKey : '',
       },
     };
   }
@@ -742,15 +782,14 @@ export async function handlePublicCardRescue(input: {
   if (input.method === 'POST' && input.parts[4] === 'complete') {
     if (findCardPayload(input.body)) throw new CrmError(400, 'card_not_allowed', 'Card details go to the processor, never to this endpoint.');
     if (!usable || !row) throw new CrmError(409, 'link_unusable', 'This link has expired or was already used.');
-    const vaulted = await vaultIfEnabled(input.pool, input.env, row, input.body, input.vault || attemptCreateProfile);
+    await saveRescueCard(input.pool, input.env, row, input.body, input);
     await markCardUpdated(input.pool, input.env, row);
     return {
       status: 200,
       body: {
         completed: true as const,
-        stored: vaulted.stored,
+        stored: true as const,
         charged: false as const,
-        retryQueued: true as const,
         billingEnabled: input.env.BILLING_CHARGES_ENABLED === '1',
       },
     };
@@ -768,44 +807,50 @@ export async function handleCardRescue(input: {
   pool: Sql;
   env: CardRescueEnv;
   followUp?: TransactionalDeps;
+  now?: Date;
 }): Promise<{ status: number; body: unknown }> {
   if (!input.actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(input.actor);
   assertSwitch(input.actor, 'billing');
   const { method, parts, pool, env, actor } = input;
+  const now = input.now || new Date();
 
   if (method === 'GET' && parts.length === 3) {
     await syncFromDunning(pool, env);
     const school = String(input.search?.get('school') || 'all').trim() || 'all';
     const locations = visibleSchools(actor, school);
-    const params: unknown[] = [];
-    const where = [`r.status in ('open', 'card_updated')`];
-    if (locations) {
-      params.push(locations);
-      where.push(`r.location_id = any($${params.length})`);
-    }
-    let rows: RescueCase[] = [];
+    let rows: RescueRow[] = [];
     try {
-      rows = ((await pool.query(
-        `${CASE_SELECT} where ${where.join(' and ')}
+      rows = (await pool.query(
+        `${CASE_SELECT} where r.status in ('open', 'card_updated') and r.location_id = any($1)
           order by r.declined_on asc, r.created_at asc`,
-        params,
-      )).rows as RescueRow[]).map(rowToCase);
+        [locations],
+      )).rows as RescueRow[];
     } catch (err) {
       rethrowDb(err);
     }
+    const charging = await schoolsCharging(pool as unknown as Queryable, env, now);
+    const bills = rows.some(row => row.recurring_item_id) ? (await billsWaiting(pool as unknown as Queryable, env, locations, chicagoToday(now))).items : [];
+    const canQueue = new Set(bills.filter(bill => bill.canQueue).map(bill => bill.id));
     return {
       status: 200,
       body: {
         school,
-        schools: SCHOOL_LIST.map(s => ({ id: s.id, name: s.name, brand: s.brand })),
-        cases: rows.map(row => ({
-          ...row,
-          schoolName: schoolName(row.locationId),
-          retryLabel: retryLabel(row.retryStatus, row.nextRetryOn),
-          linkSent: !!row.linkSentAt,
-          linkOpened: !!row.linkOpenedAt,
-        })),
+        schools: SCHOOL_LIST.filter(s => canSeeLocation(actor, s.id)).map(s => ({ id: s.id, name: s.name, brand: s.brand })),
+        cases: rows.map(raw => {
+          const row = rowToCase(raw);
+          const bill = { status: raw.bill_status == null ? null : String(raw.bill_status), needsStaff: raw.bill_needs_staff === true, retryOn: dateOf(raw.bill_retry_on) };
+          return {
+            ...row,
+            schoolName: schoolName(row.locationId),
+            retryLabel: retryLabel(bill, charging(row.locationId), nextRun(now).on),
+            canRetry: canQueue.has(String(raw.recurring_item_id)),
+            linkSent: !!row.linkSentAt,
+            linkOpened: !!row.linkOpenedAt,
+          };
+        }),
+        canSaveCard: linkSavesCards(env),
+        canSend: linkSavesCards(env) && (!outreachOffReason(env, 'email') || !outreachOffReason(env, 'sms')),
         outreach: {
           notices: paymentDeclineNoticesEnabled(env),
           textNotices: paymentDeclineSmsEnabled(env),
@@ -822,8 +867,7 @@ export async function handleCardRescue(input: {
   if (parts[3] === 'templates') {
     const school = String(input.search?.get('school') || input.body.school || '').trim();
     if (method === 'GET') {
-      const locations = school && school !== 'all' ? visibleSchools(actor, school) : visibleSchools(actor, 'all');
-      const ids = locations || SCHOOL_LIST.map(s => s.id);
+      const ids = visibleSchools(actor, school || 'all');
       const templates = [];
       for (const id of ids) templates.push({ locationId: id, schoolName: schoolName(id), ...(await loadTemplate(pool, id)) });
       return { status: 200, body: { templates, charged: false as const } };
@@ -880,6 +924,14 @@ export async function handleCardRescue(input: {
 
   if (action === 'resolve') {
     const paid = input.body.paid === true;
+    const bill = await billOf(pool, id);
+    // Paid by hand means the daily run must not collect it too.
+    if (bill && paid) {
+      const { schedule_id: scheduleId } = (await pool.query(`select schedule_id::text as schedule_id from recurring_billing_items where id = $1`, [bill])).rows[0];
+      const line = (await planFamily(pool, { scheduleId, on: chicagoToday() })).lines.find(row => row.itemId === bill);
+      await closeBill(pool, { itemId: bill, status: 'settled', by: String(actor.email || ''), note: 'Marked paid in Card rescue.', settledWith: paymentsUsed(line) });
+    }
+    if (bill && !paid) await stopRetry(pool, bill);
     const status = paid ? 'paid' : 'resolved';
     await pool.query(
       `update declined_card_rescues
@@ -902,42 +954,11 @@ export async function handleCardRescue(input: {
   }
 
   if (action === 'retry') {
-    if (!current.cardUpdatedAt && current.status !== 'card_updated') {
-      throw new CrmError(409, 'card_not_updated', 'Retry the draft after the card is updated.');
-    }
-    const today = chicagoToday();
-    await pool.query(
-      `update declined_card_rescues set next_retry_on = $2::date, retry_status = 'queued', updated_at = now() where id = $1`,
-      [id, today],
-    );
-    if (current.dunningId) {
-      try {
-        await pool.query(
-          `update billing_dunning set next_retry_on = $2::date, updated_at = now() where id = $1 and status = 'open'`,
-          [current.dunningId, today],
-        );
-      } catch { /* ignore */ }
-    }
-    await appendEvent(
-      pool,
-      id,
-      'retry_queued',
-      env.BILLING_CHARGES_ENABLED === '1'
-        ? 'Retry set for today. The billing run charges; this screen does not.'
-        : 'Retry set for today. Billing charges are off, so nothing was charged.',
-      actor.email,
-    );
-    return {
-      status: 200,
-      body: {
-        queued: true as const,
-        charged: false as const,
-        billingEnabled: env.BILLING_CHARGES_ENABLED === '1',
-        message: env.BILLING_CHARGES_ENABLED === '1'
-          ? 'Retry is set for today. Nothing was charged from this screen.'
-          : 'Retry is set for today. Billing charges are off, so nothing was charged.',
-      },
-    };
+    const bill = await billOf(pool, id);
+    if (!bill) throw new CrmError(409, 'not_retryable', 'Nothing tries this payment again by itself. Take it on the member\'s profile, then mark this one paid.');
+    const queued = await tryNextRun(pool, env, { itemId: bill, locationId: current.locationId, actorEmail: actor.email, now });
+    await appendEvent(pool, id, 'retry_queued', 'Set to try again with the next billing run.', actor.email);
+    return { status: 200, body: queued };
   }
 
   throw new CrmError(404, 'not_found', 'Not found.');

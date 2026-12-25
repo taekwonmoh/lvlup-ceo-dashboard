@@ -19,7 +19,7 @@ test('staff.js wires the card-update link control to the backend', () => {
   assert.match(js, /uiLib\.api\('\/v1\/card-update-links', \{ method: 'POST'/);
   assert.match(js, /\/v1\/card-update-links\/send/);
   assert.match(js, /cardUpdateLinksFlag/);
-  assert.match(js, /\/preview\/card-update\.html\?t=/);
+  assert.match(js, /card-update\.html\?t=/);
   assert.match(js, /act === 'cardlink-create'/);
   assert.match(js, /act === 'cardlink-copy'/);
   assert.match(js, /act === 'cardlink-send'/);

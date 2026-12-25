@@ -178,3 +178,14 @@
 .enp-add:hover { background: #ffffff; }
 .enp-sum-row.sib-total { color: #1f8a4c; border-top: 1px solid #e5e7eb; margin-top: 5px; padding-top: 7px; font-weight: 700; }
 .enp-payer { margin-top: 10px; font-size: 12px; color: #6b7280; line-height: 1.4; }
+
+/* live enrollment form (enroll-live.js) */
+.enl .en-actions { margin: 10px 0 14px; }
+.enl .en-actions + .en-actions { margin-top: -4px; }
+.enl .en-note { color: #5a6675; font-size: 12.5px; margin: 4px 0 12px; }
+.enl .en-chip-member { display: block; }
+.enl .en-chip-member .en-actions { margin: 10px 0 0; }
+.enl .en-drop { border: none; background: none; padding: 6px 0; font: inherit; font-size: 13px; font-weight: 700; color: #9a3412; cursor: pointer; }
+.enl .en-done { margin-bottom: 12px; }
+.enl p { font-size: 14px; color: #3a4154; line-height: 1.45; }
+.enl p.en-need { color: #9a3412; }

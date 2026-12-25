@@ -39,13 +39,15 @@
   }
 
   function prettyDate(iso) {
-    var parts = String(iso).split('-').map(Number);
+    var parts = String(iso || '').slice(0, 10).split('-').map(Number);
     var dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+    if (isNaN(dt.getTime())) return '';
     return new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' }).format(dt);
   }
 
   function prettyTime(hhmm) {
     var raw = String(hhmm || '');
+    if (!raw) return 'Time not set';
     if (/[ap]m/i.test(raw)) return raw;
     var bits = raw.split(':');
     var h = Number(bits[0]);
@@ -426,9 +428,9 @@
     return (day ? base + '-' + day : base).replace(/-+/g, '-').replace(/-+$/g, '').slice(0, 80);
   }
 
+  // goninja.net has no event pages, so both brands use the lvlupma.com page.
   function publicEventUrl(brand, slug) {
-    var host = brand === 'goninja' ? 'https://goninja.net' : 'https://lvlupma.com';
-    return host + '/events/' + slug;
+    return 'https://lvlupma.com/events/' + slug;
   }
 
   function assignPublicLinks(events) {

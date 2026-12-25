@@ -114,11 +114,12 @@ export async function handleGymdeskClassImport(input: {
     for (const c of classes) {
       const found = await mappedId(client as unknown as SqlPool, c.gymdeskId);
       if (found) {
-        await client.query(
-          `update class_templates set location_id=$2, program=$3::program_code, title=$4, weekday=$5, start_local=$6::time, duration_min=$7, capacity=$8, active=$9 where id=$1`,
+        // A class staff changed here keeps their version.
+        const saved = await client.query(
+          `update class_templates set location_id=$2, program=$3::program_code, title=$4, weekday=$5, start_local=$6::time, duration_min=$7, capacity=$8, active=$9 where id=$1 and desk_edited_at is null`,
           [found, c.locationId, c.program, c.title, c.weekday, c.startLocal, c.durationMin, c.capacity, c.active],
         );
-        updated += 1;
+        updated += saved.rowCount || 0;
       } else {
         const id = String((await client.query(
           `insert into class_templates (location_id, program, title, weekday, start_local, duration_min, capacity, active)

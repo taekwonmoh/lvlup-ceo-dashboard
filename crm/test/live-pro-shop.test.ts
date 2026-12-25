@@ -20,7 +20,7 @@ function bootPos(live: boolean) {
   context.globalThis = context;
   context.window = context;
   vm.createContext(context);
-  vm.runInContext(read('../ui/pos-desk.js'), context, { filename: 'pos-desk.js' });
+  for (const file of ['shop-groups.js', 'pos-desk.js']) vm.runInContext(read('../ui/' + file), context, { filename: file });
   return context as {
     CrmPosDesk: {
       reset: () => void;

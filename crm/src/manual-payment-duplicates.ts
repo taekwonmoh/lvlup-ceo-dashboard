@@ -4,12 +4,14 @@
  * entered in both GymDesk and the CRM would count twice.
  *
  * Read-only. This warns; it never blocks. The caller records anyway when staff
- * confirm. Stored-card and bank-draft rows are left out: those are not cash or a
- * check, and a family on autopay would otherwise match on every tuition amount.
+ * confirm. Imported stored-card and bank-draft rows are left out: those are not cash
+ * or a check, and a family on autopay would otherwise match on every tuition amount. A
+ * card the CRM charged the same day for the same amount does warn.
  */
 import { canSeeLocation, type Actor } from './auth.ts';
 import { LOCATION_IDS } from './automations.ts';
 import { STORED_METHOD_LABELS } from './import-job.ts';
+import { importedPriceSql } from './payments-ledger.ts';
 import type { SqlPool } from './query.ts';
 
 /** GymDesk may date a check when it was written, received, or deposited. */
@@ -34,6 +36,9 @@ export type DuplicateQuery = {
   familyId: string | null;
   locationId: string;
   paidOn: string;
+  /** Before sales tax. */
+  priceCents: number;
+  /** Sales tax included. */
   totalCents: number;
   lines: Array<{ category: string; lineTotalCents: number }>;
   checkNumber: string;
@@ -72,17 +77,17 @@ export async function findPossibleDuplicates(pool: SqlPool, actor: Actor, q: Dup
   const visible = LOCATION_IDS.filter(id => canSeeLocation(actor, id));
   const who = [q.memberId, q.familyId, q.locationId, visible];
   // GymDesk may hold one row per line or one row for the whole payment.
-  const amounts = [...new Set([q.totalCents, ...q.lines.map(line => line.lineTotalCents)])];
+  const amounts = [...new Set([q.totalCents, q.priceCents, ...q.lines.map(line => line.lineTotalCents)])];
 
   const imported = await rowsOrNone(
     pool,
-    `select to_char(p.paid_on, 'YYYY-MM-DD') as paid_on, p.amount_cents, p.method_label,
+    `select to_char(p.paid_on, 'YYYY-MM-DD') as paid_on, ${importedPriceSql('p')} as amount_cents, p.method_label,
             coalesce(p.description, '') as detail, coalesce(nullif(${NAME}, ''), p.billed_to, '') as name
        from imported_payments p
        left join members m on m.id = p.member_id
       where ${whoClause('p')}
         and lower(coalesce(p.status, '')) = 'paid'
-        and (p.amount_cents = any ($5::int[]) or p.total_cents = any ($5::int[]))
+        and (${importedPriceSql('p')} = any ($5::int[]) or p.total_cents = any ($5::int[]))
         and p.paid_on between $6::date - $7::int and $6::date + $7::int
         and regexp_replace(lower(btrim(p.method_label)), '[ _-]+', ' ', 'g') <> all ($8::text[])
       order by abs(p.paid_on - $6::date), p.paid_on desc
@@ -113,14 +118,15 @@ export async function findPossibleDuplicates(pool: SqlPool, actor: Actor, q: Dup
   // unnamed walk-in only matches on a check number or an identical note.
   const recorded = await rowsOrNone(
     pool,
-    `select to_char(max(p.paid_on), 'YYYY-MM-DD') as paid_on, sum(p.amount_cents)::int as amount_cents,
+    `select to_char(max(p.paid_on), 'YYYY-MM-DD') as paid_on, sum(p.total_cents)::int as amount_cents,
             max(p.method_label) as method_label, coalesce(max(p.check_number), '') as check_number,
             coalesce(max(p.note), '') as detail, max(${NAME}) as name
        from manual_payments p
        left join members m on m.id = p.member_id
       where ${whoClause('p')}
         and p.status = 'paid'
-        and p.method = $5
+        and p.entry_type = 'payment'
+        and (p.method = $5 or (p.method in ('card', 'bank') and p.paid_on = $6::date))
         and (
           ($7 <> '' and p.check_number = $7 and p.paid_on between $6::date - $8::int and $6::date + $8::int)
           or (p.paid_on = $6::date
@@ -129,7 +135,7 @@ export async function findPossibleDuplicates(pool: SqlPool, actor: Actor, q: Dup
                    or ($9 <> '' and lower(coalesce(p.note, '')) = lower($9))))
         )
       group by p.payment_ref
-     having sum(p.amount_cents) = $10::int
+     having sum(p.total_cents) = $10::int
       order by max(p.recorded_at) desc
       limit ${MAX_MATCHES}`,
     [...who, q.method, q.paidOn, q.checkNumber, CHECK_WINDOW_DAYS, q.note, q.totalCents],

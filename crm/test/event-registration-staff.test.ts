@@ -25,7 +25,7 @@ import type { Actor } from '../src/auth.ts';
 import type { PublicEvent } from '../src/events-public.ts';
 
 function actor(role: Actor['role']): Actor {
-  return { role, email: role + '@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: false, exp: 9999999999 };
+  return { role, email: role + '@example.test', locationIds: ['waunakee', 'eastmad', 'verona'], familyIds: [], memberId: null, canFinance: false, exp: 9999999999 };
 }
 
 const MEMBER_UUID = '11111111-1111-4111-8111-111111111111';
@@ -134,6 +134,7 @@ type QueryResult = { rows: Record<string, unknown>[]; rowCount?: number };
 function fakePool(opts: { registrations?: Record<string, unknown>[]; priorStatus?: string } = {}) {
   const calls: Array<{ sql: string; params: unknown[] }> = [];
   const pool = {
+    connect: async () => ({ query: pool.query, release() {} }),
     async query(sql: string, params: unknown[] = []): Promise<QueryResult> {
       calls.push({ sql, params });
       const s = sql.replace(/\s+/g, ' ').trim().toLowerCase();

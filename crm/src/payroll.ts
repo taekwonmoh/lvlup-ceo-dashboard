@@ -30,7 +30,7 @@
  * each worked day, with no FLSA weekly-overtime multiplier (noted on every run).
  */
 import { canSeeLocation, type Actor } from './auth.ts';
-import { assertSwitch } from './staff-access.ts';
+import { assertSwitch, isOwnerActor } from './staff-access.ts';
 import { isLocationId } from './automations.ts';
 import { findCardPayload } from './card-guard.ts';
 import { FIN_SCHOOLS, toCsv } from './financials.ts';
@@ -76,8 +76,20 @@ function requireFinance(actor: Actor | null): Actor {
 
 /** The six schools a finance actor may see: all for an admin, else their grants. */
 export function visibleSchools(actor: Actor): string[] {
-  if (actor.role === 'admin') return [...FIN_SCHOOLS];
-  return FIN_SCHOOLS.filter(id => actor.locationIds.includes(id));
+  return FIN_SCHOOLS.filter(id => canSeeLocation(actor, id));
+}
+
+/**
+ * SQL that is true for the staff members (alias `s`) this login may see pay for. A person with no
+ * school, such as an owner, is seen by an owner only. To change a rate, the login must cover every
+ * school the person works at, because the rate is paid at all of them.
+ */
+function staffInScope(actor: Actor, param: string, how: 'read' | 'change'): string {
+  if (isOwnerActor(actor)) return `(${param}::text[] is not null)`;
+  const shared = `exists (select 1 from staff_location_grants g where g.staff_id = s.id and g.location_id = any(${param}::text[]))`;
+  if (how === 'read') return shared;
+  return `(${shared} and s.firebase_role <> 'admin'
+    and not exists (select 1 from staff_location_grants g where g.staff_id = s.id and g.location_id <> all(${param}::text[])))`;
 }
 
 /** Reject a card or phone field anywhere in a write body — payroll collects neither. */
@@ -204,9 +216,9 @@ export async function getRates(
             r.note, s.name as staff_name, s.email as staff_email
        from staff_pay_rates r
        join staff_users s on s.id = r.staff_id
-      where ($1::uuid is null or r.staff_id = $1::uuid)
+      where ($1::uuid is null or r.staff_id = $1::uuid) and ${staffInScope(actor, '$2', 'read')}
       order by s.name nulls last, r.staff_id, r.effective_on`,
-    [staffId || null],
+    [staffId || null, visibleSchools(actor)],
   );
   const rates = r.rows.map(row => ({
     id: String(row.id),
@@ -239,8 +251,14 @@ export async function setRate(
 
   if (!payrollWriteEnabled(env)) return disabledResult({ preview, persisted: false });
 
-  const exists = await pool.query(`select id from staff_users where id = $1`, [staffId]);
-  if (!exists.rowCount) throw new CrmError(404, 'staff_not_found', 'No staff record for that id.');
+  const found = await pool.query(
+    `select s.id, s.email from staff_users s where s.id = $1 and ${staffInScope(actor, '$2', 'change')}`,
+    [staffId, visibleSchools(actor)],
+  );
+  if (!found.rowCount) throw new CrmError(404, 'staff_not_found', 'No staff record for that id.');
+  if (!isOwnerActor(actor) && String(found.rows[0].email || '').toLowerCase() === String(actor.email || '').toLowerCase()) {
+    throw new CrmError(403, 'own_rate', 'An owner has to change your own pay rate.');
+  }
 
   const ins = await pool.query(
     `insert into staff_pay_rates (staff_id, hourly_rate_cents, effective_on, note)

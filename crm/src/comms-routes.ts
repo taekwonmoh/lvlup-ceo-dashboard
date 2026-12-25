@@ -6,6 +6,7 @@ import { CrmError } from './errors.ts';
 import { platformRoleOf } from './scope.ts';
 import { AUTOMATION_CATALOG } from './automation-catalog.ts';
 import { familyMarketingOptIn } from './automation-run.ts';
+import { REVIEW_URL, saveReviewLink } from './review-link.ts';
 import { threadDestinations } from './staff-messages.ts';
 import { recordAutomationTag } from './tag-effects.ts';
 import {
@@ -111,7 +112,7 @@ async function loadWorkflows(pool: Db): Promise<AutomationWorkflow[]> {
 
 async function loadSettings(pool: Db, locationId: string): Promise<LocationAutomationSettings> {
   const row = await pool.query(
-    `select s.location_id, s.review_url, s.programs, s.toggles, l.brand::text as brand, l.name
+    `select s.location_id, ${REVIEW_URL}, s.programs, s.toggles, l.brand::text as brand, l.name
      from location_automation_settings s
      join locations l on l.id = s.location_id
      where s.location_id = $1`,
@@ -608,10 +609,7 @@ export async function handleComms(input: {
         if (!/^https:\/\/[a-z0-9.-]+\/[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]*$/.test(reviewUrl) || containsDisallowedContact(reviewUrl)) {
           throw new CrmError(400, 'bad_review_url', 'Review links must be https addresses without phone numbers.');
         }
-        await pool.query(
-          `update location_automation_settings set review_url = $2, updated_at = now() where location_id = $1`,
-          [locationId, reviewUrl],
-        );
+        await saveReviewLink(pool, locationId, reviewUrl, actor.email);
       }
       if (body.programs && typeof body.programs === 'object') {
         for (const [key, value] of Object.entries(body.programs)) {
@@ -645,7 +643,7 @@ export async function handleComms(input: {
     const workflows = await loadWorkflows(pool);
     const category = search.get('category') || '';
     const visible = workflows.filter(item => !category || item.category === category);
-    return { status: 200, body: { sent: false, dryRun: true, automations: visible.map(summary) } };
+    return { status: 200, body: { sent: false, dryRun: true, statusLabel: 'Not sending yet', automations: visible.map(summary) } };
   }
 
   if (parts[1] === 'automations' && method === 'PATCH' && parts[2] && isUuid(parts[2])) {

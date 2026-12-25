@@ -470,6 +470,7 @@
       var how = firebaseIdToken()
         ? 'Firebase ID token. Local tokens stay off.'
         : 'Sandbox session token. A Firebase ID token replaces it when you paste one.';
+      if (liveDesk()) return '<div class="card sign-card"><h3>Signed in</h3><p>' + esc(email || 'Your Google account') + '</p><button type="button" class="big" data-act="sign-out">Sign out</button></div>';
       return '<div class="card sign-card"><h3>Signed in</h3><p>' + esc(email || 'Token saved in this browser tab.') + '</p><p class="meta">' + esc(how) + ' Nothing is charged.</p>' +
         '<button type="button" class="big" data-act="sign-out">Sign out</button></div>';
     }
@@ -495,8 +496,8 @@
   }
 
   function liveNote(text) {
-    if (dataMode() !== 'live') return '';
-    return '<div class="note live-note" role="status">' + esc(text || (liveDesk() ? 'Live CRM. Charges are off.' : 'Live sandbox. Charges are off.')) + '</div>';
+    if (dataMode() !== 'live' || !text) return '';
+    return '<div class="note live-note" role="status">' + esc(text) + '</div>';
   }
 
   function rememberEmail(email) {
@@ -514,7 +515,7 @@
     api('/v1/me').then(function (res) {
       if (res.demo) { done('ok', 'Firebase ID token saved. Demo mode is on, so this page is still the sample studio.'); return; }
       if (res.offline) {
-        done('bad', liveDesk() ? 'Signed in, but the live CRM API is offline.' : 'Token saved, but the API is offline. Demo mode still works.');
+        done('bad', liveDesk() ? 'You are signed in, but the CRM is not answering. Try again in a minute.' : 'Token saved, but the API is offline. Demo mode still works.');
         return;
       }
       if (!res.ok) {
@@ -524,6 +525,7 @@
         return;
       }
       if (res.body && res.body.email) rememberEmail(res.body.email);
+      if (liveDesk()) { done('ok', 'Signed in.'); return; }
       var families = res.body && res.body.familyIds && res.body.familyIds.length;
       done('ok', families ? 'Signed in. Family access comes from the verified email. Nothing was charged.' : 'Signed in with the Firebase ID token. Nothing was charged.');
     });
@@ -534,7 +536,7 @@
       setApi(dataMode() === 'live' ? liveApiBase() : '', '');
       setFirebaseIdToken('');
       try { sessionStorage.removeItem(EMAIL_KEY); sessionStorage.removeItem(OTP_KEY); } catch (err) { /* ignore */ }
-      done('ok', liveDesk() ? 'Signed out. Nothing was charged.' : 'Signed out. Demo mode still works. Nothing was charged.');
+      done('ok', liveDesk() ? 'Signed out.' : 'Signed out. Demo mode still works. Nothing was charged.');
       return true;
     }
     if (act === 'auth-firebase' || act === 'auth-firebase-user') {

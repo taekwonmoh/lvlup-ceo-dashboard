@@ -23,6 +23,7 @@
  */
 import { CrmError } from './errors.ts';
 import { assertStaff, type Actor } from './auth.ts';
+import { platformRoleOf } from './scope.ts';
 
 export type Queryable = {
   query: (sql: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount: number | null }>;
@@ -572,6 +573,9 @@ export async function handleDiscounts(ctx: {
   }
   const code = body.code == null ? null : normalizeCode(body.code);
   const locationId = body.locationId == null ? null : String(body.locationId ?? body.location_id);
+  if (!locationId && platformRoleOf(ctx.actor) !== 'owner') {
+    throw new CrmError(403, 'forbidden', 'Choose a school. Only an owner can create a discount for every school.');
+  }
   if (ctx.actor.role === 'staff' && locationId && !ctx.actor.locationIds.includes(locationId)) {
     throw new CrmError(403, 'forbidden', 'That school is not in your scope.');
   }

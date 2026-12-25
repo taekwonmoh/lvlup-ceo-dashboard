@@ -12,6 +12,7 @@ import { CrmError } from './errors.ts';
 import { toCsv } from './financials.ts';
 import { isLocationId } from './automations.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
+import { posCategoryLabel } from './pos-charge.ts';
 import { paintReferralSchedule } from './referral-bonus.ts';
 
 export type CardState = 'unknown' | 'ok' | 'expired' | 'soon';
@@ -87,6 +88,9 @@ export function upcomingPayments(input: {
   return out;
 }
 
+/** Card networks do not allow a card fee above 3% of the payment. */
+export const CARD_FEE_MAX_BPS = 300;
+
 export function processingFeeCents(input: {
   amountCents: number;
   method: 'card' | 'ach';
@@ -104,7 +108,8 @@ export function processingFeeCents(input: {
     return Math.round(input.amountCents * bps / 10000) + Math.max(0, Math.round(input.achFeeCents));
   }
   const bps = Math.min(10000, Math.max(0, input.cardFeeBps));
-  return Math.round(input.amountCents * bps / 10000) + Math.max(0, Math.round(input.cardFeeFixedCents));
+  const fee = Math.round(input.amountCents * bps / 10000) + Math.max(0, Math.round(input.cardFeeFixedCents));
+  return Math.min(fee, Math.max(0, Math.floor(input.amountCents * CARD_FEE_MAX_BPS / 10000)));
 }
 
 export function equalShares(count: number): number[] {
@@ -318,16 +323,19 @@ export async function overrideUpcoming(db: Sql, actor: Actor | null, membershipI
 
 export async function undoOverride(db: Sql, actor: Actor | null, id: string) {
   const staff = requireStaff(actor);
+  const found = await db.query(
+    `select ms.location_id from scheduled_payment_overrides o join memberships ms on ms.id = o.membership_id
+      where o.id = $1 and o.undone_at is null`,
+    [assertUuid(id)],
+  );
+  if (!found.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
+  requireSchool(staff, String(found.rows[0].location_id));
   const row = await db.query(
-    `update scheduled_payment_overrides o
-     set undone_at = now(), undone_by = $2
-     from memberships ms
-     where o.id = $1 and o.undone_at is null and ms.id = o.membership_id
-     returning o.id, ms.location_id`,
-    [assertUuid(id), staff.email],
+    `update scheduled_payment_overrides set undone_at = now(), undone_by = $2
+      where id = $1 and undone_at is null returning id`,
+    [id, staff.email],
   );
   if (!row.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
-  requireSchool(staff, String(row.rows[0].location_id));
   return { status: 200, body: { id: row.rows[0].id, undone: true, charged: false } };
 }
 
@@ -364,6 +372,7 @@ export async function patchMembership(db: Sql, actor: Actor | null, id: string, 
       `select pp.id
          from payment_profiles pp
         where pp.id = $1
+          and pp.link_status is distinct from 'removed'
           and (
             pp.family_id = $2
             or exists (
@@ -470,7 +479,7 @@ export async function filteredMembers(db: Sql, actor: Actor | null, search: URLS
       : `${endExpr} >= ${mark}::date and ${endExpr} <= (date_trunc('month', ${mark}::date) + interval '2 month' - interval '1 day')::date`;
     where.push(`exists (
       select 1 from payment_profiles pp
-      where pp.family_id = m.family_id and pp.exp_month is not null and pp.exp_year is not null and ${compare}
+      where pp.family_id = m.family_id and pp.link_status is distinct from 'removed' and pp.exp_month is not null and pp.exp_year is not null and ${compare}
     )`);
   }
   const rows = await db.query(
@@ -566,6 +575,20 @@ export async function patchSaleCredit(db: Sql, actor: Actor | null, id: string, 
   const staff = requireStaff(actor);
   const share = Number(body.shareBps ?? body.share_bps);
   if (!Number.isInteger(share) || share <= 0 || share > 10000) throw new CrmError(400, 'bad_share', 'shareBps must be from 1 to 10000.');
+  const sale = await db.query(
+    `select coalesce(ms.location_id, rp.location_id, ev.location_id) as location_id
+       from sale_credits sc
+       left join memberships ms on ms.id = sc.membership_id
+       left join retail_purchases rp on rp.id = sc.retail_purchase_id
+       left join event_registrations er on er.id = sc.event_registration_id
+       left join events ev on ev.id = er.event_id
+      where sc.id = $1`,
+    [assertUuid(id)],
+  );
+  if (!sale.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
+  // An event for every school has no school of its own, so only an owner can change it.
+  if (sale.rows[0].location_id) requireSchool(staff, String(sale.rows[0].location_id));
+  else if (staff.role !== 'admin') throw new CrmError(404, 'not_found', 'Not found.');
   try {
     const row = await db.query(
       `update sale_credits set share_bps = $2, updated_at = now() where id = $1 returning id, share_bps`,
@@ -636,6 +659,8 @@ export async function incomeCsv(db: Sql, actor: Actor | null, search: URLSearchP
   assertFinance(staff);
   const locationId = search.get('locationId') || '';
   if (locationId) requireSchool(staff, locationId);
+  const schools = locationId ? [locationId] : staff.role === 'admin' ? null : staff.locationIds;
+  // Drafts and shadow invoices are not income, the same rule as the HQ summary.
   const rows = await db.query(
     `select coalesce(c.name, 'Uncategorized') as category_name,
             coalesce(c.qbo_account_code, '') as account_code,
@@ -643,16 +668,26 @@ export async function incomeCsv(db: Sql, actor: Actor | null, search: URLSearchP
      from invoice_lines l
      join invoices i on i.id = l.invoice_id
      left join income_categories c on c.id = l.income_category_id
-     where ($1 = '' or i.location_id = $1)
+     where i.shadow = false and i.status in ('open', 'paid') and ($1::text[] is null or i.location_id = any($1))
      group by 1, 2
      order by 1`,
-    [locationId],
+    [schools],
   );
-  const groups = groupByIncomeCategory(rows.rows.map(row => ({
-    categoryName: String(row.category_name),
-    accountCode: String(row.account_code),
-    amountCents: Number(row.amount_cents),
-  })));
+  const payments = await db.query(
+    `select kind, sum(amount_cents)::int as amount_cents from manual_payments
+      where status = 'paid' and ($1::text[] is null or location_id = any($1)) group by kind`,
+    [schools],
+  );
+  const groups = groupByIncomeCategory([
+    ...rows.rows.map(row => ({
+      categoryName: String(row.category_name),
+      accountCode: String(row.account_code),
+      amountCents: Number(row.amount_cents),
+    })),
+    ...payments.rows.map(row => ({
+      categoryName: posCategoryLabel(String(row.kind)), accountCode: '', amountCents: Number(row.amount_cents),
+    })),
+  ]);
   const csv = toCsv(
     ['category', 'qbo_account_code', 'amount'],
     groups.map(row => [row.categoryName, row.accountCode, (row.amountCents / 100).toFixed(2)]),

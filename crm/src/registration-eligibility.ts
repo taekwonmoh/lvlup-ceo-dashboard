@@ -14,9 +14,13 @@
  */
 import type { Actor } from './auth.ts';
 import { merchantAccountKey } from './billing.ts';
+import { schoolsCharging } from './billing-next-run.ts';
+import { loadSchoolBookingSettings } from './booking-settings.ts';
+import type { ChargeEnv } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { cardIsExpired } from './payment-link.ts';
+import { importedPriceSql } from './payments-ledger.ts';
 import type { Sql } from './query.ts';
 import { platformRoleOf } from './scope.ts';
 import { lineFindings } from './sensitive-scan.ts';
@@ -34,16 +38,33 @@ export type RegistrationEligibility = {
   manualPayment: boolean;
 };
 
-export type RegistrationBillingEnv = {
-  BILLING_CHARGES_ENABLED?: string;
-};
+/** What says whether the morning run charges cards. */
+export type RegistrationBillingEnv = ChargeEnv;
 
 /**
- * Class booking asks for a saved card only after billing charges go live.
- * `'0'` and an unset flag both skip the card-on-file rule. Past due still blocks.
+ * A school's card-on-file and past-due rules for a class booking. Events keep their own.
+ *
+ * A saved card is needed only at a school that asks for one, and only once this CRM takes
+ * that school's tuition itself: daily billing on, out of its dry run, and past the school's
+ * start date. Until then GymDesk still charges those families, so most have no card here and
+ * must not be turned away.
  */
-export function classBookingRequiresPaymentMethod(env?: RegistrationBillingEnv | null): boolean {
-  return env?.BILLING_CHARGES_ENABLED === '1';
+export async function classBookingRules(
+  db: Sql,
+  env: RegistrationBillingEnv | null | undefined,
+  locationId: string,
+  known?: { requireCardOnFile: boolean; disableOverdueBookings: boolean },
+): Promise<{ requirePaymentMethod: boolean; blockPastDue: boolean }> {
+  const settings = known || await loadSchoolBookingSettings(db, locationId);
+  return {
+    requirePaymentMethod: settings.requireCardOnFile && (await schoolsCharging(db, env || {}, new Date()))(locationId),
+    blockPastDue: settings.disableOverdueBookings,
+  };
+}
+
+/** The card half of classBookingRules, for an event that costs money. */
+export async function cardRequiredToBook(db: Sql, env: RegistrationBillingEnv | null | undefined, locationId: string): Promise<boolean> {
+  return (await classBookingRules(db, env, locationId)).requirePaymentMethod;
 }
 
 export type Obligation = {
@@ -76,6 +97,19 @@ type ProfileFact = {
 };
 
 const BILLABLE = new Set(['active', 'hold', 'pending_cancel', 'past_due', 'trial']);
+
+/** The CRM's date once the CRM has moved it. GymDesk's own date stops changing after that. */
+const DUE = `(case when s.crm_date_owned then coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on)
+              else coalesce(s.gymdesk_next_bill_on, s.crm_next_bill_on) end)`;
+
+/** Tuition this family paid here for that day or later: the daily run, a card, cash, or a check. */
+const paidHere = (day: string) => `exists (
+          select 1 from manual_payments mp
+          where mp.family_id = m.family_id and mp.entry_type = 'payment' and mp.status = 'paid'
+            and mp.kind in ('tuition', 'gn_classes', 'gn_after_school')
+            and coalesce(mp.period_on, mp.paid_on) >= ${day}
+            and mp.amount_cents + coalesce((select sum(r.amount_cents) from manual_payments r where r.refund_of = mp.payment_ref and r.kind = mp.kind), 0) > 0
+        )`;
 
 const FACTS_SQL = `
 /* registration-eligibility */
@@ -126,7 +160,8 @@ select
         'retryOn', to_char(l.retry_on, 'YYYY-MM-DD'),
         'needsStaff', l.needs_staff,
         'automaticRetries', l.automatic_retries,
-        'paid', false
+        -- Paid at the desk since. The next billing run closes the bill itself.
+        'paid', ${paidHere("l.period_on and mp.source is distinct from 'recurring'")}
       ) as item
       from billing_charge_ledger l
       join memberships ms on ms.id = l.membership_id
@@ -164,30 +199,34 @@ select
       union all
       select json_build_object(
         'key', 'schedule:' || s.id::text,
-        'dueOn', to_char(coalesce(s.gymdesk_next_bill_on, s.crm_next_bill_on), 'YYYY-MM-DD'),
+        'dueOn', to_char(${DUE}, 'YYYY-MM-DD'),
         'amountCents', s.amount_cents,
-        'declinedOn', to_char(coalesce(s.gymdesk_next_bill_on, s.crm_next_bill_on), 'YYYY-MM-DD'),
+        'declinedOn', to_char(${DUE}, 'YYYY-MM-DD'),
         'retryOn', null,
         'needsStaff', false,
         'automaticRetries', 0,
         'paid', (
           s.paid_through_on is not null
-          and s.paid_through_on >= coalesce(s.gymdesk_next_bill_on, s.crm_next_bill_on)
+          and s.paid_through_on >= ${DUE}
         ) or exists (
           select 1 from imported_payments ip
           where lower(ip.status) in ('paid', 'settled', 'approved', 'captured', 'success', 'succeeded', 'charged')
-            and ip.paid_on >= coalesce(s.gymdesk_next_bill_on, s.crm_next_bill_on)
+            and ip.paid_on >= ${DUE}
             and (
               (s.membership_id is not null and ip.member_id in (
                 select mm.member_id from membership_members mm where mm.membership_id = s.membership_id
               ))
               or (ip.gymdesk_member_id = s.gymdesk_member_id and ip.location_id = s.location_id)
             )
+        ) or ${paidHere(`${DUE} - 10`)} or (
+          -- GymDesk still moves this date, and nothing newer has been loaded, so nobody knows.
+          not s.crm_date_owned
+          and (select max(ip.paid_on) from imported_payments ip where ip.location_id = s.location_id) < ${DUE} + ${REGISTRATION_RETRY_DAYS}
         )
       )
       from imported_billing_schedules s
       where s.schedule_status = 'active'
-        and coalesce(s.gymdesk_next_bill_on, s.crm_next_bill_on) is not null
+        and ${DUE} is not null
         and (
           s.membership_id in (select id from memberships where family_id = m.family_id)
           or (
@@ -213,7 +252,7 @@ select
           select 1 from billing_charge_ledger l
           where l.membership_id = dl.membership_id
             and l.period_on = dl.billing_on
-            and l.status = 'charged'
+            and l.status in ('charged', 'settled', 'waived')
         )
       )
       from due_billing_lines dl
@@ -225,7 +264,7 @@ select
       select json_build_object(
         'key', 'payment:' || p.id::text,
         'dueOn', to_char(coalesce(p.scheduled_on, p.paid_on), 'YYYY-MM-DD'),
-        'amountCents', greatest(p.amount_cents, 0),
+        'amountCents', greatest(${importedPriceSql('p')}, 0),
         'declinedOn', to_char(coalesce(p.scheduled_on, p.paid_on), 'YYYY-MM-DD'),
         'retryOn', null,
         'needsStaff', false,
@@ -234,13 +273,13 @@ select
           select 1 from imported_payments ok
           where lower(ok.status) in ('paid', 'settled', 'approved', 'captured', 'success', 'succeeded', 'charged')
             and ok.paid_on >= coalesce(p.scheduled_on, p.paid_on)
-            and ok.amount_cents >= p.amount_cents
+            and ${importedPriceSql('ok')} >= ${importedPriceSql('p')}
             and ok.id <> p.id
             and (
               (p.member_id is not null and ok.member_id = p.member_id)
               or (p.gymdesk_member_id is not null and ok.gymdesk_member_id = p.gymdesk_member_id and ok.location_id = p.location_id)
             )
-        )
+        ) or ${paidHere('coalesce(p.scheduled_on, p.paid_on)')}
       )
       from imported_payments p
       where lower(p.status) in ('declined', 'failed', 'unpaid', 'past_due', 'pastdue')
@@ -396,6 +435,8 @@ export function evaluateRegistrationEligibility(input: {
   asOf: string;
   /** When false, a missing card does not block. Default true keeps the live-billing rule. */
   requirePaymentMethod?: boolean;
+  /** When false, a past-due balance is reported in amountDue but does not block. */
+  blockPastDue?: boolean;
 }): RegistrationEligibility {
   const school = input.locationId;
   const exempt = exemptKind(input.memberStatus, input.memberships);
@@ -411,7 +452,7 @@ export function evaluateRegistrationEligibility(input: {
     amountDue += ob.amountCents;
   }
   const reasons: RegistrationReason[] = [];
-  if (amountDue > 0 || input.obligations.some(ob => obligationPastDue(ob, input.asOf))) {
+  if (input.blockPastDue !== false && input.obligations.some(ob => obligationPastDue(ob, input.asOf))) {
     reasons.push('past_due');
   }
   const relevant = relevantMemberships(input.memberships, school);
@@ -437,7 +478,7 @@ export function evaluateRegistrationEligibility(input: {
 export async function getRegistrationEligibility(
   db: Sql,
   memberId: string,
-  opts: { locationId?: string | null; asOf?: string; requirePaymentMethod?: boolean } = {},
+  opts: { locationId?: string | null; asOf?: string; requirePaymentMethod?: boolean; blockPastDue?: boolean } = {},
 ): Promise<RegistrationEligibility> {
   const found = await db.query(FACTS_SQL, [memberId]);
   const row = found.rows[0] as Record<string, unknown> | undefined;
@@ -471,6 +512,7 @@ export async function getRegistrationEligibility(
     obligations,
     asOf: opts.asOf || chicagoToday(),
     requirePaymentMethod: opts.requirePaymentMethod,
+    blockPastDue: opts.blockPastDue,
   });
 }
 
@@ -485,12 +527,14 @@ export async function enforceRegistration(
     overrideReason?: unknown;
     asOf?: string;
     requirePaymentMethod?: boolean;
+    blockPastDue?: boolean;
   },
 ): Promise<RegistrationEligibility> {
   const eligibility = await getRegistrationEligibility(db, input.memberId, {
     locationId: input.locationId,
     asOf: input.asOf,
     requirePaymentMethod: input.requirePaymentMethod,
+    blockPastDue: input.blockPastDue,
   });
   if (eligibility.exempt === 'missing') throw new CrmError(404, 'not_found', 'Not found.');
   if (eligibility.allowed) return eligibility;

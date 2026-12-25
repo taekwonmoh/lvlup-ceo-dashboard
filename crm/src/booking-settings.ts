@@ -1,8 +1,10 @@
 /**
  * Per-school GymDesk booking settings and the windows they enforce.
  *
- * Saved rows live in gymdesk_settings.settings.booking. When a school has no
- * saved row, the Dec 22, 2026 GymDesk parity defaults below are used. A class
+ * A school's saved Settings row (school_settings, section booking) wins. Until a
+ * school saves that section, gymdesk_settings.settings.booking and then the Dec 22,
+ * 2026 GymDesk parity defaults below are used, except for the three rules in
+ * RULES_BEFORE_SETTINGS, which the CRM never read from there. A class
  * template's historical 120-minute cancel cutoff does not override the school's
  * GymDesk notice (12 minutes at LVLUP). An explicit per-session cutoff that is
  * not that 120-minute default still wins.
@@ -273,20 +275,73 @@ export function mergeBookingSettings(locationId: string, saved: unknown): School
   };
 }
 
+/**
+ * What the CRM did for every school before Settings existed: a saved card is asked
+ * for once charging is on, a past-due balance blocks, and families see who booked.
+ * The imported GymDesk copy says otherwise at some schools and was never obeyed, so
+ * it stays ignored until someone saves the section.
+ */
+const RULES_BEFORE_SETTINGS = { requireCardOnFile: true, disableOverdueBookings: true, membersSeeWhoBooked: true };
+
+/** The values Settings stores. Minutes, so a 12-minute notice is exact. */
+export type SavedBooking = {
+  limitFutureBooking: boolean;
+  daysInAdvance: number;
+  bookingCutoffMinutes: number;
+  allowBookAfterStart: boolean;
+  allowMemberCancel: boolean;
+  cancelNoticeMinutes: number;
+  requireCardOnFile: boolean;
+  blockWhenOverdue: boolean;
+  familiesSeeWhoBooked: boolean;
+};
+
+export function savedBookingOf(settings: SchoolBookingSettings): SavedBooking {
+  return {
+    limitFutureBooking: settings.limitFutureBooking && settings.daysInAdvance != null,
+    daysInAdvance: settings.daysInAdvance ?? 14,
+    bookingCutoffMinutes: Math.round((settings.bookingCutoffHours ?? 0) * 60),
+    allowBookAfterStart: settings.allowBookAfterStart,
+    allowMemberCancel: settings.allowMemberCancel,
+    cancelNoticeMinutes: Math.round(settings.cancelNoticeHours * 60),
+    requireCardOnFile: settings.requireCardOnFile,
+    blockWhenOverdue: settings.disableOverdueBookings,
+    familiesSeeWhoBooked: settings.membersSeeWhoBooked,
+  };
+}
+
+function applySavedBooking(base: SchoolBookingSettings, saved: SavedBooking): SchoolBookingSettings {
+  const hours = saved.cancelNoticeMinutes / 60;
+  return {
+    ...base,
+    limitFutureBooking: saved.limitFutureBooking,
+    daysInAdvance: saved.daysInAdvance,
+    bookingCutoffHours: saved.bookingCutoffMinutes / 60,
+    allowBookAfterStart: saved.allowBookAfterStart,
+    allowMemberCancel: saved.allowMemberCancel,
+    ...notice(hours, 'hours', hours),
+    requireCardOnFile: saved.requireCardOnFile,
+    disableOverdueBookings: saved.blockWhenOverdue,
+    membersSeeWhoBooked: saved.familiesSeeWhoBooked,
+  };
+}
+
+/** The imported copy as it was saved, including the three rules the CRM did not obey. */
+export async function importedBookingSettings(db: Sql, locationId: string): Promise<SchoolBookingSettings> {
+  const found = await db.query(`select settings->'booking' as booking from gymdesk_settings where location_id = $1`, [locationId]);
+  return mergeBookingSettings(locationId, found.rows[0]?.booking);
+}
+
+/** The booking rules in force at a school. */
 export async function loadSchoolBookingSettings(db: Sql, locationId: string): Promise<SchoolBookingSettings> {
-  try {
-    const found = await db.query(
-      `select settings from gymdesk_settings where location_id = $1`,
-      [locationId],
-    );
-    const blob = found.rows[0]?.settings;
-    const booking = blob && typeof blob === 'object' ? (blob as Record<string, unknown>).booking : null;
-    return mergeBookingSettings(locationId, booking);
-  } catch (err) {
-    const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: string }).code) : '';
-    if (code === '42P01') return schoolBookingDefaults(locationId);
-    throw err;
-  }
+  const found = await db.query(
+    `select (select settings->'booking' from gymdesk_settings where location_id = $1) as booking,
+            (select saved from school_settings where location_id = $1 and section = 'booking') as saved`,
+    [locationId],
+  );
+  const base = { ...mergeBookingSettings(locationId, found.rows[0]?.booking), ...RULES_BEFORE_SETTINGS };
+  const saved = found.rows[0]?.saved as SavedBooking | null | undefined;
+  return saved ? applySavedBooking(base, saved) : base;
 }
 
 function familyActor(actor: Actor | null | undefined): boolean {
@@ -375,7 +430,7 @@ export function assertCancelWindow(
     throw new CrmError(
       409,
       'cancel_notice',
-      `Cancel at least ${hoursLabel(noticeHours)} before the class starts.`,
+      noticeHours > 0 ? `Cancel at least ${hoursLabel(noticeHours)} before the class starts.` : 'Cancel before the class starts.',
     );
   }
 }

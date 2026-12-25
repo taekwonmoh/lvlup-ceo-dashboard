@@ -11,6 +11,9 @@
 import { emailChannelEnabled, outboundIdempotencyKey, smsChannelEnabled, deliverOutbound, type OutboundDeps, type OutboundEnv, type OutboundRequest } from './outbound.ts';
 import type { OutboundKind, TemplateFields } from './outbound-templates.ts';
 import { deliveryDepsFromEnv } from './automation-delivery.ts';
+import { dbOutboundLog } from './outbound-log.ts';
+import { isSuppressed } from './message-suppressions.ts';
+import type { Sql } from './query.ts';
 
 export type NoticeEnv = OutboundEnv;
 
@@ -48,12 +51,55 @@ export function noticeChannelOn(env: NoticeEnv | undefined, channel: 'email' | '
   return channel === 'email' ? emailChannelEnabled(env) : smsChannelEnabled(env);
 }
 
-/** Provider adapters from env, without the monitoring log (that is not an outbound log). */
+/** Provider adapters from env. Use noticeDepsFor to send: without the log a repeat call sends twice. */
 export function noticeDeps(env: NoticeEnv | undefined): OutboundDeps {
   const built = deliveryDepsFromEnv(env);
   return {
     ...(built.emailSender ? { emailSender: built.emailSender } : {}),
     ...(built.smsSender ? { smsSender: built.smsSender } : {}),
+  };
+}
+
+/** Provider adapters plus the send log (no duplicates) and the opt-out list. */
+export function noticeDepsFor(pool: Sql, env: NoticeEnv | undefined): OutboundDeps {
+  return {
+    ...noticeDeps(env),
+    log: dbOutboundLog(pool),
+    checkSuppressed: (channel, address) => isSuppressed(pool, channel, address),
+  };
+}
+
+export type NoticeContact = {
+  memberName: string;
+  guardianName: string;
+  email: string;
+  phone: string;
+  /** False when this parent turned class reminders off. */
+  classReminders: boolean;
+};
+
+/** The paying parent for a student, else the earliest parent on the family. */
+export async function memberNoticeContact(pool: Sql, memberId: string): Promise<NoticeContact | null> {
+  const found = await pool.query(
+    `select coalesce(nullif(m.preferred_name, ''), m.first_name) as member_name,
+            g.first_name as guardian_name, g.email, g.phone, p.class_reminders
+       from members m
+       left join guardian_families gf on gf.family_id = m.family_id
+       left join guardians g on g.id = gf.guardian_id
+       left join notification_preferences p on p.guardian_id = g.id
+      where m.id = $1
+      order by case gf.role when 'payer' then 0 else 1 end, g.created_at
+      limit 1`,
+    [memberId],
+  );
+  const row = found.rows[0] as Record<string, unknown> | undefined;
+  if (!row) return null;
+  return {
+    memberName: String(row.member_name || ''),
+    guardianName: String(row.guardian_name || ''),
+    email: String(row.email || ''),
+    phone: String(row.phone || ''),
+    classReminders: row.class_reminders !== false,
   };
 }
 

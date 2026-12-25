@@ -270,7 +270,7 @@ test('setRate while PAYROLL_ENABLED is off previews but persists NOTHING', async
 test('setRate with the flag on upserts the rate', async () => {
   const calls: Call[] = [];
   const pool = mockPool([
-    { match: /from staff_users where id/i, rows: [{ id: ALICE }] },
+    { match: /from staff_users s where s\.id/i, rows: [{ id: ALICE, email: 'alice@example.test' }] },
     { match: /insert into staff_pay_rates/i, rows: [{ id: 'new-rate', effective_on: '2026-11-01' }] },
   ], calls);
   const res = await setRate(pool, { PAYROLL_ENABLED: '1' }, { actor: admin(), staffId: ALICE, hourlyRateCents: 2500, effectiveOn: '2026-11-01' });

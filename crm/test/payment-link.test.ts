@@ -29,6 +29,7 @@ function clientFor(homes: Record<string, string>) {
         if (!locationId) return { rows: [], rowCount: 0 };
         return { rows: [{ family_id: 'fam-' + params[0], location_id: locationId }], rowCount: 1 };
       }
+      if (/select 1 from payment_method_removals/i.test(sql)) return { rows: [], rowCount: 0 };
       return { rows: [], rowCount: 1 };
     },
   };

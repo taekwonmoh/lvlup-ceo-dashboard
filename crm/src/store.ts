@@ -55,7 +55,7 @@ export async function importMembers(pool: pg.Pool, members: MemberRow[], profile
         ? parseBillingFrequency(m.billingFrequency)
         : cadenceForPlan({ name: m.plan, grandfathered });
       let plan = await client.query(
-        `select id from plans where location_id = $1 and name = $2 and amount_cents = $3 and interval = $4 limit 1`,
+        `select id from plans where location_id = $1 and name = $2 and amount_cents = $3 and interval = $4 and not offered limit 1`,
         [m.locationId, m.plan, m.amountCents, interval]);
       if (!plan.rowCount) {
         const program = /mini/i.test(m.plan) ? 'mini_tigers' : 'taekwondo';
@@ -115,10 +115,11 @@ const MEMBER_LIST_SQL = `
          m.ata_membership_number,
          ms.id as membership_id, ms.gymdesk_member_id, ms.biller, ms.status as membership_status,
          ms.next_bill_on, ms.paid_through_on, ms.started_on,
-         p.name as plan_name, p.amount_cents, p.interval,
+         p.name as plan_name, p.program::text as program, p.amount_cents, p.interval,
          exists (
            select 1 from payment_profiles pp
             where pp.family_id = m.family_id
+              and pp.link_status is distinct from 'removed'
               and pp.exp_month is not null and pp.exp_year is not null
               and (make_date(pp.exp_year::int, pp.exp_month::int, 1) + interval '1 month' - interval '1 day')::date < current_date
          ) as card_expired

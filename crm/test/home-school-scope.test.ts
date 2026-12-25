@@ -135,6 +135,7 @@ function makeMock() {
     }
     if (q.includes('from event_price_tiers')) return empty;
     if (q.includes('hold-window')) return { rows: [{ n: 0, checkin_override: false }], rowCount: 1 };
+    if (q.includes('from recurring_billing_config')) return { rows: [{ enabled: false, dry_run: true }], rowCount: 1 };
     if (q.includes('from gymdesk_settings')) return empty;
     if (q.includes('from event_registrations')) return empty;
     throw new Error('unexpected SQL: ' + text);
@@ -334,35 +335,34 @@ test('staff events-admin create and update persist allSchools true and false', a
 
   const events = new Map<string, Record<string, unknown>>();
   let seq = 0;
-  const pool = {
-    query: async (text: string, params: unknown[] = []) => {
+  const query = async (text: string, params: unknown[] = []) => {
       const sql = text.replace(/\s+/g, ' ').trim().toLowerCase();
+      if (['begin', 'commit', 'rollback'].includes(sql)) return { rows: [], rowCount: 0 };
       if (sql.startsWith('select id, slug from events')) return { rows: [], rowCount: 0 };
-      if (sql.startsWith('select all_schools, location_id from events where id')) {
+      if (sql.startsWith('select all_schools, location_id, name')) {
         const row = events.get(String(params[0]));
         return row ? { rows: [{ all_schools: row.all_schools, location_id: row.location_id }], rowCount: 1 } : { rows: [], rowCount: 0 };
       }
       if (sql.startsWith('insert into events')) {
         const id = '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0');
-        events.set(id, { id, all_schools: params[params.length - 2], location_id: params[0], slug: params[params.length - 1] });
+        events.set(id, { id, all_schools: params[params.length - 3], location_id: params[0], slug: params[params.length - 1] });
         return { rows: [{ id }], rowCount: 1 };
       }
       if (sql.startsWith('update events set')) {
         const id = String(params[0]);
         if (!events.has(id)) return { rows: [], rowCount: 0 };
-        events.set(id, { id, all_schools: params[params.length - 2], location_id: params[1], slug: params[params.length - 1] });
+        events.set(id, { id, all_schools: params[params.length - 3], location_id: params[1], slug: params[params.length - 1] });
         return { rows: [], rowCount: 1 };
       }
-      if (sql.startsWith('delete from event_price_tiers') || sql.startsWith('insert into event_price_tiers')) {
+      if (sql.startsWith('select id, name from event_price_tiers') || sql.startsWith('insert into event_price_tiers')) {
         return { rows: [], rowCount: 1 };
       }
       if (sql.startsWith('select id, location_id, name, event_type')) {
         return { rows: [...events.values()], rowCount: events.size };
       }
       throw new Error('unexpected SQL: ' + sql);
-    },
-    connect: async () => ({ query: async () => ({ rows: [], rowCount: 0 }), release() {} }),
-  } as unknown as SqlPool;
+  };
+  const pool = { query, connect: async () => ({ query, release() {} }) } as unknown as SqlPool;
 
   const created = await handleEventsAdmin({
     method: 'POST',

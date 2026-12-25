@@ -29,6 +29,8 @@ export type Actor = {
   platformRole?: PlatformRole;
   /** Set only after a staff-access lookup. Missing keeps the older gates. */
   access?: StaffAccessMap;
+  /** A staff person looking at the members site as this parent. Read only. Set by view-as.ts alone. */
+  viewAs?: { name: string; canSignIn: boolean; partial: boolean; staffEmail: string; expiresAt: string; locationIds: string[] | null };
   exp: number;
 };
 
@@ -74,6 +76,15 @@ export function assertStaff(actor: Actor) {
   if (actor.role !== 'admin' && actor.role !== 'staff') {
     throw new CrmError(403, 'forbidden', 'Staff only.');
   }
+}
+
+export function assertAdmin(actor: Actor) {
+  if (actor.role !== 'admin') throw new CrmError(403, 'forbidden', 'Only an admin can do that.');
+}
+
+/** The same right as assertFinance, as a question. */
+export function canSeeMoney(actor: Actor): boolean {
+  return actor.access ? actor.access.revenue === true : actor.role === 'admin' || actor.canFinance;
 }
 
 export function assertFinance(actor: Actor) {

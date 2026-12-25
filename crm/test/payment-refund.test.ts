@@ -1,0 +1,445 @@
+/** Refunds and voids on a real database. Authorize.net and email are pretend. */
+import { test, before, after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { loadMoneyTaken, splitRefund, sweepUnrecordedRefunds } from '../src/money-back.ts';
+import {
+  allowRefunds, call, clearMoney, closeDesk, coach, desk, FAMILY, gateway, manager, MEMBER, openDesk, owner, paidByCard, parent,
+  plainLead, pool, TODAY, VERONA_FAMILY, VERONA_MEMBER,
+} from './money-desk.ts';
+
+// The gateway's published test number, in pieces so the release scan stays quiet.
+const FULL_CARD = '4111' + '1111'.repeat(3);
+
+before(() => openDesk('crm_payment_refund_test'));
+after(closeDesk);
+beforeEach(clearMoney);
+
+let requests = 0;
+const newKey = () => `refund-request-${String(++requests).padStart(6, '0')}`;
+const refund = (who: string, ref: string, amountCents: number, over: Record<string, unknown> = {}, opts = {}) =>
+  call(who, 'POST', `/v1/billing/payments/${ref}/refund`, { amountCents, reason: 'Wrong size', idempotencyKey: newKey(), confirm: true, ...over }, opts);
+const returned = async (ref: string) => (await pool.query(`select * from manual_payments where refund_of = $1 order by recorded_at, line_no`, [ref])).rows;
+const claims = async () => (await pool.query(`select * from billing_gateway_claims where kind <> 'charge' order by created_at`)).rows;
+const nothingHappened = async (ref: string) => {
+  assert.equal(gateway.moneySent().length, 0);
+  assert.equal((await returned(ref)).length, 0);
+  assert.equal((await claims()).length, 0);
+};
+
+// ---- The migration ---------------------------------------------------------
+
+test('migration 176 runs twice and both switches start off', async () => {
+  const sql = readFileSync(fileURLToPath(new URL('../migrations/176_refunds_and_returns.sql', import.meta.url)), 'utf8');
+  await allowRefunds();
+  await pool.query(sql);
+  await pool.query(sql);
+  // Running it again does not undo the owner's choice.
+  assert.equal((await pool.query('select allow_card_refunds from payment_controls')).rows[0].allow_card_refunds, true);
+  await pool.query('delete from payment_controls');
+  await pool.query(sql);
+  const row = (await pool.query('select * from payment_controls')).rows;
+  assert.equal(row.length, 1);
+  assert.equal(row[0].allow_card_refunds || row[0].check_returns, false);
+});
+
+// ---- What goes back --------------------------------------------------------
+
+test('a settled card payment is refunded in full: price and sales tax go back, once', async () => {
+  await allowRefunds();
+  await pool.query(`insert into payment_receipt_settings (location_id, email_receipts) values ('waunakee', true)`);
+  const sale = await paidByCard();
+  const key = newKey();
+  const first = await refund(owner, sale.ref, 2110, { idempotencyKey: key });
+  assert.equal(first.status, 201, JSON.stringify(first.body));
+  assert.deepEqual([first.body.type, first.body.remainingCents, first.body.recorded, first.body.receipt], ['refund', 0, true, 'sent']);
+  const [sent] = gateway.moneySent();
+  assert.equal(sent.transactionType, 'refundTransaction');
+  assert.equal(sent.amount, '21.10');
+  assert.equal(sent.refTransId, sale.transactionId);
+  // The original transaction and the last four, so it works when the saved card is gone.
+  assert.deepEqual(sent.payment, { creditCard: { cardNumber: '1111', expirationDate: 'XXXX' } });
+  assert.equal(sent.profile, undefined);
+  assert.ok(sent.order.invoiceNumber.length <= 20);
+  const [row] = await returned(sale.ref);
+  assert.deepEqual([row.entry_type, row.amount_cents, row.tax_cents, row.total_cents, row.status, row.note, row.recorded_by],
+    ['refund', -2000, -110, -2110, 'paid', 'Wrong size', 'owner@example.test']);
+  assert.equal(gateway.emails.length, 1);
+  assert.match(gateway.emails[0].subject, /refund/i);
+  assert.equal((await pool.query(`select count(*)::int as n from audit_log where action = 'payment_refund' and entity_id = $1`, [sale.ref])).rows[0].n, 1);
+
+  // The same request again answers from what was saved.
+  const again = await refund(owner, sale.ref, 2110, { idempotencyKey: key });
+  assert.deepEqual([again.status, again.body.duplicate, again.body.remainingCents], [200, true, 0]);
+  // A new request finds nothing left.
+  const more = await refund(owner, sale.ref, 1);
+  assert.deepEqual([more.status, more.body.error.code], [409, 'refund_exceeds_original']);
+  assert.equal(gateway.moneySent().length, 1);
+  assert.equal(gateway.emails.length, 1);
+});
+
+test('partial refunds split price, tax, and fee across the lines and end at exactly zero', async () => {
+  await allowRefunds();
+  const sale = await paidByCard({
+    lines: [
+      { category: 'retail', description: 'Gloves', amountCents: 3333, taxCents: 183 },
+      { category: 'retail', description: 'Shirt', amountCents: 1999, taxCents: 110, feeCents: 7 },
+    ],
+  });
+  let left = sale.total;
+  for (const amount of [1, 1777, 2500]) {
+    left -= amount;
+    const back = await refund(owner, sale.ref, amount);
+    assert.deepEqual([back.status, back.body.remainingCents], [201, left], JSON.stringify(back.body));
+  }
+  assert.equal((await refund(owner, sale.ref, left + 1)).status, 409);
+  assert.equal((await refund(owner, sale.ref, left)).status, 201);
+  const sums = (await pool.query(
+    `select sum(amount_cents)::int as price, sum(tax_cents)::int as tax, sum(fee_cents)::int as fee from manual_payments
+      where payment_ref = $1 or refund_of = $1`, [sale.ref])).rows[0];
+  assert.deepEqual(sums, { price: 0, tax: 0, fee: 0 });
+});
+
+test('no split ever gives back more of a line than was paid', () => {
+  const line = (lineNo: number, amountCents: number, taxCents: number, feeCents: number) =>
+    ({ lineNo, kind: 'retail', description: null, refId: null, qty: 1, amountCents, taxCents, feeCents });
+  const lines = [line(1, 999, 55, 0), line(2, 1, 0, 3), line(3, 12345, 679, 401)];
+  const total = 999 + 55 + 1 + 3 + 12345 + 679 + 401;
+  const back: ReturnType<typeof splitRefund> = [];
+  for (let left = total; left > 0;) {
+    const amount = Math.min(left, 1 + ((left * 7919) % 613));
+    back.push(...splitRefund(lines, back, amount));
+    left -= amount;
+  }
+  for (const paid of lines) {
+    for (const field of ['amountCents', 'taxCents', 'feeCents'] as const) {
+      assert.equal(back.filter(row => row.lineNo === paid.lineNo).reduce((sum, row) => sum + row[field], 0), paid[field]);
+    }
+  }
+});
+
+test('a payment that has not settled is voided whole, and a part of it has to wait', async () => {
+  await allowRefunds();
+  const sale = await paidByCard({ status: 'capturedPendingSettlement' });
+  const part = await refund(owner, sale.ref, 500);
+  assert.equal(part.status, 409);
+  await nothingHappened(sale.ref);
+  const whole = await refund(owner, sale.ref, 2110);
+  assert.deepEqual([whole.status, whole.body.type], [201, 'void']);
+  assert.equal(gateway.moneySent()[0].transactionType, 'voidTransaction');
+  assert.equal((await returned(sale.ref))[0].entry_type, 'void');
+});
+
+test('nothing is sent when Authorize.net says the money is already back, or has another amount', async () => {
+  await allowRefunds();
+  for (const status of ['voided', 'returnedItem', 'chargeback', 'underReview', 'declined']) {
+    const sale = await paidByCard({ status });
+    assert.equal((await refund(owner, sale.ref, 2110)).status, 409, status);
+    await nothingHappened(sale.ref);
+  }
+  const odd = await paidByCard();
+  gateway.transactions.get(odd.transactionId)!.amount = '99.00';
+  assert.equal((await refund(owner, odd.ref, 2110)).status, 409);
+  await nothingHappened(odd.ref);
+});
+
+test('without permission to look a payment up, the owner is told what to turn on and nothing is sent', async () => {
+  await allowRefunds();
+  const sale = await paidByCard();
+  gateway.reports = 'off';
+  const off = await refund(owner, sale.ref, 2110);
+  assert.equal(off.status, 409);
+  assert.match(JSON.stringify(off.body), /Transaction Details API/);
+  await nothingHappened(sale.ref);
+});
+
+test('when the payment cannot be looked up, the answer is a clear no with the reason', async () => {
+  await allowRefunds();
+  const sale = await paidByCard();
+  gateway.reports = 'drop';
+  const dropped = await refund(owner, sale.ref, 2110);
+  assert.deepEqual([dropped.status, dropped.body.error.code], [409, 'status_unknown']);
+  assert.match(dropped.body.error.message, /nothing was sent\. Could not reach the Authorize\.net/);
+  gateway.reports = 'on';
+  const kept = gateway.transactions.get(sale.transactionId)!;
+  gateway.transactions.delete(sale.transactionId);
+  assert.match((await refund(owner, sale.ref, 2110)).body.error.message, /nothing was sent\. The record cannot be found/);
+  gateway.transactions.set(sale.transactionId, kept);
+  const noLogin = await refund(owner, sale.ref, 2110, {}, { env: { AUTHORIZENET_API_LOGIN_ID__WAUNAKEE: '', AUTHORIZENET_TRANSACTION_KEY__WAUNAKEE: '' } });
+  assert.deepEqual([noLogin.status, noLogin.body.error.code], [409, 'status_unknown']);
+  await nothingHappened(sale.ref);
+  assert.equal((await refund(owner, sale.ref, 2110)).status, 201);
+});
+
+test('the refund uses the Authorize.net account that took the money', async () => {
+  await allowRefunds();
+  const verona = await paidByCard({ locationId: 'verona', merchantLocationId: 'verona', memberId: VERONA_MEMBER, familyId: VERONA_FAMILY });
+  const ninja = await paidByCard({ locationId: 'goninjaW', merchantLocationId: null });
+  gateway.transactions.get(ninja.transactionId)!.login = 'login-goninja-waunakee';
+  assert.equal((await refund(owner, verona.ref, 2110)).status, 201);
+  assert.equal((await refund(owner, ninja.ref, 2110)).status, 201);
+  assert.deepEqual(gateway.sent.map(sent => sent.login), ['login-verona', 'login-verona', 'login-goninja-waunakee', 'login-goninja-waunakee']);
+});
+
+test('a bank payment is refunded to the masked account Authorize.net has', async () => {
+  await allowRefunds();
+  const sale = await paidByCard({ method: 'bank', methodLabel: 'Bank ending 6789', brand: null, last4: null });
+  gateway.transactions.get(sale.transactionId)!.payment = {
+    bankAccount: { accountType: 'checking', routingNumber: 'XXXX0021', accountNumber: 'XXXX6789', nameOnAccount: 'Jordan Sample', echeckType: 'WEB' },
+  };
+  assert.equal((await refund(owner, sale.ref, 2110)).status, 201);
+  assert.deepEqual(gateway.moneySent()[0].payment, {
+    bankAccount: { accountType: 'checking', routingNumber: 'XXXX0021', accountNumber: 'XXXX6789', nameOnAccount: 'Jordan Sample' },
+  });
+});
+
+// ---- When the answer is not yes --------------------------------------------
+
+test('a refusal saves no refund, sends no receipt, and leaves the whole amount to try again', async () => {
+  await allowRefunds();
+  await pool.query(`insert into payment_receipt_settings (location_id, email_receipts) values ('waunakee', true)`);
+  const sale = await paidByCard();
+  gateway.answer = 'decline';
+  const key = newKey();
+  assert.equal((await refund(owner, sale.ref, 2110, { idempotencyKey: key })).status, 402);
+  assert.equal((await returned(sale.ref)).length + gateway.emails.length, 0);
+  gateway.answer = 'approve';
+  assert.equal((await refund(owner, sale.ref, 2110, { idempotencyKey: key })).status, 409);
+  assert.equal(gateway.moneySent().length, 1);
+  assert.equal((await refund(owner, sale.ref, 2110)).status, 201);
+});
+
+test('an unclear answer holds the money, is never sent again, and shows no refund', async () => {
+  await allowRefunds();
+  const sale = await paidByCard();
+  gateway.answer = 'drop';
+  const key = newKey();
+  assert.equal((await refund(owner, sale.ref, 1500, { idempotencyKey: key })).status, 502);
+  gateway.answer = 'approve';
+  assert.equal((await refund(owner, sale.ref, 1500, { idempotencyKey: key })).status, 502);
+  const next = await refund(owner, sale.ref, 1500);
+  assert.equal(next.status, 409);
+  assert.match(JSON.stringify(next.body), /no clear answer/);
+  assert.equal(gateway.moneySent().length, 1);
+  assert.equal((await returned(sale.ref)).length + gateway.emails.length, 0);
+  // What is not held can still go back.
+  assert.equal((await refund(owner, sale.ref, 610)).status, 201);
+});
+
+test('two refunds at the same moment cannot give back more than was paid', async () => {
+  await allowRefunds();
+  const sale = await paidByCard();
+  const both = await Promise.all([refund(owner, sale.ref, 1500), refund(owner, sale.ref, 1500), refund(owner, sale.ref, 1500)]);
+  assert.deepEqual(both.map(answer => answer.status).sort(), [201, 409, 409]);
+  assert.equal(gateway.moneySent().length, 1);
+  const key = newKey();
+  const twice = await Promise.all([refund(owner, sale.ref, 610, { idempotencyKey: key }), refund(owner, sale.ref, 610, { idempotencyKey: key })]);
+  assert.ok(twice.some(answer => answer.status === 201));
+  assert.equal(gateway.moneySent().length, 2);
+});
+
+/** Holds the first query that matches until the test lets it go, after its answer is already read. */
+function pausing(match: RegExp) {
+  let arrived!: () => void; let go!: () => void; let used = false;
+  const reached = new Promise<void>(resolve => { arrived = resolve; });
+  const gate = new Promise<void>(resolve => { go = resolve; });
+  const wrap = (db: any) => async (text: any, params?: any) => {
+    const answer = await db.query(text, params);
+    if (!used && match.test(String(text))) { used = true; arrived(); await gate; }
+    return answer;
+  };
+  const paused = {
+    query: wrap(pool),
+    connect: async () => { const client = await pool.connect(); return { query: wrap(client), release: () => client.release() }; },
+  };
+  return { paused, reached, go };
+}
+
+test('a refund saved while another is counting what is left is never missed', async () => {
+  await allowRefunds();
+  // The second refund has read one of the two places money can be, and waits. The first is saved in that moment.
+  for (const match of [/select refund_of, .*line_no/, /from billing_gateway_claims c where c\.detail->>'refundOf'/]) {
+    const sale = await paidByCard();
+    const sent = gateway.moneySent().length;
+    const slowSave = pausing(/set status = 'approved', gateway_trans_id = \$2, updated_at/);
+    const first = refund(owner, sale.ref, 1500, {}, { pool: slowSave.paused });
+    await slowSave.reached;
+    const slowCount = pausing(match);
+    const second = refund(owner, sale.ref, 1500, {}, { pool: slowCount.paused });
+    await slowCount.reached;
+    slowSave.go();
+    await new Promise(resolve => setTimeout(resolve, 150));
+    slowCount.go();
+    assert.deepEqual([(await first).status, (await second).status], [201, 409]);
+    assert.equal(gateway.moneySent().length - sent, 1);
+    assert.equal((await loadMoneyTaken(pool as any, [sale.ref])).get(sale.ref)!.cents, 1500);
+  }
+});
+
+test('an approved refund whose ledger row could not be saved still counts, and the daily job saves it once', async () => {
+  await allowRefunds();
+  const sale = await paidByCard();
+  const broken = {
+    query: (text: any, params?: any) => pool.query(text, params),
+    connect: async () => {
+      const client = await pool.connect();
+      return {
+        query: (text: string, params?: unknown[]) => /insert into manual_payments/.test(String(text)) ? Promise.reject(new Error('disk full')) : client.query(text, params as any[]),
+        release: () => client.release(),
+      };
+    },
+  };
+  const answer = await refund(owner, sale.ref, 2110, {}, { pool: broken });
+  assert.deepEqual([answer.status, answer.body.refunded, answer.body.recorded], [201, true, false]);
+  assert.equal((await loadMoneyTaken(pool as any, [sale.ref])).get(sale.ref)!.cents, 2110);
+  assert.equal((await refund(owner, sale.ref, 1)).status, 409);
+  await pool.query(`update billing_gateway_claims set updated_at = now() - interval '5 minutes'`);
+  assert.deepEqual(await sweepUnrecordedRefunds(pool as any), { found: 1, recorded: 1 });
+  assert.deepEqual(await sweepUnrecordedRefunds(pool as any), { found: 0, recorded: 0 });
+  assert.equal((await returned(sale.ref)).length, 1);
+  assert.equal((await loadMoneyTaken(pool as any, [sale.ref])).get(sale.ref)!.cents, 2110);
+});
+
+test('one item refund for cash, sent twice with one request number, is saved once', async () => {
+  const line = (description: string) => ({ kind: 'item', category: 'retail', description, amountCents: 2000, qty: 1, taxable: true });
+  assert.equal((await call(desk, 'POST', '/v1/pos/manual-payment', {
+    method: 'cash', memberId: MEMBER, locationId: 'waunakee', expectedTotalCents: 4220, register: true, saleKey: 'two-bows-in-cash-0001', lineItems: [line('Hair Bow'), line('Gloves')],
+  })).status, 201);
+  const ref = (await pool.query('select payment_ref from manual_payments limit 1')).rows[0].payment_ref;
+  const send = (opts = {}) => call(manager, 'POST', `/v1/pro-shop/sales/${ref}/refund`, {
+    returnKey: 'one-bow-came-back-0001', lines: [{ from: '1', qty: 1 }], expectedCents: 2110, restock: false, reason: 'Wrong size', confirm: true,
+  }, opts);
+  // The repeat has looked for the request number and found nothing. The first is saved in that moment.
+  const slow = pausing(/select refund_of, max\(gateway_trans_id\)/);
+  const repeat = send({ pool: slow.paused });
+  await slow.reached;
+  const first = await send();
+  slow.go();
+  assert.deepEqual([first.status, first.body.refund.duplicate], [200, false]);
+  assert.deepEqual([(await repeat).status, (await repeat).body.refund.duplicate, (await repeat).body.refund.remainingCents], [200, true, 2110]);
+  assert.deepEqual((await returned(ref)).map(row => [row.line_no, row.total_cents]), [[1, -2110]]);
+});
+
+test('a refund saved by the older screen still counts against the payment', async () => {
+  await allowRefunds();
+  const sale = await paidByCard();
+  await pool.query(
+    `insert into account_adjustments (occurred_on, location_id, family_id, member_id, kind, amount_cents, reason, original_trans_id, original_amount_cents, gateway_status, actor_email, idempotency_key)
+     values ($1, 'waunakee', $2, $3, 'refund', 2000, 'Old', $4, 2110, 'submitted', 'owner@example.test', 'old-refund-1')`,
+    [TODAY, FAMILY, MEMBER, sale.transactionId]);
+  assert.equal((await refund(owner, sale.ref, 111)).status, 409);
+  assert.equal((await refund(owner, sale.ref, 110)).status, 201);
+});
+
+// ---- Cash and checks -------------------------------------------------------
+
+test('a cash refund is recorded and nothing is sent, even with card refunds off', async () => {
+  const cash = await call(desk, 'POST', '/v1/pos/manual-payment', {
+    method: 'cash', memberId: MEMBER, locationId: 'waunakee', expectedTotalCents: 2110,
+    lineItems: [{ kind: 'item', category: 'retail', description: 'Hair Bow', amountCents: 2000, qty: 1, taxable: true }],
+  });
+  assert.equal(cash.status, 201, JSON.stringify(cash.body));
+  const ref = (await pool.query(`select payment_ref from manual_payments`)).rows[0].payment_ref;
+  const key = newKey();
+  const back = await refund(manager, ref, 1000, { idempotencyKey: key });
+  assert.deepEqual([back.status, back.body.type, back.body.remainingCents], [201, 'recorded', 1110], JSON.stringify(back.body));
+  assert.equal((await refund(manager, ref, 1000, { idempotencyKey: key })).body.duplicate, true);
+  assert.equal((await refund(manager, ref, 1111)).status, 409);
+  const rows = await returned(ref);
+  assert.deepEqual(rows.map(row => [row.entry_type, row.method, row.total_cents]), [['refund', 'cash', -1000]]);
+  assert.equal(gateway.sent.length, 0);
+});
+
+test('the receipt for a cash refund has a readable number, and each refund gets its own', async () => {
+  await pool.query(`insert into payment_receipt_settings (location_id, email_receipts) values ('waunakee', true)`);
+  const cash = await call(desk, 'POST', '/v1/pos/manual-payment', {
+    method: 'cash', memberId: MEMBER, locationId: 'waunakee', expectedTotalCents: 2110,
+    lineItems: [{ kind: 'item', category: 'retail', description: 'Hair Bow', amountCents: 2000, qty: 1, taxable: true }],
+  });
+  gateway.emails = [];
+  const key = newKey();
+  for (const idempotencyKey of [key, newKey()]) assert.equal((await refund(owner, cash.body.paymentRef, 500, { idempotencyKey })).body.receipt, 'sent');
+  assert.equal(gateway.emails.length, 2);
+  for (const email of gateway.emails) {
+    const words = String(email.text) + String(email.html);
+    assert.doesNotMatch(words, /refund:|refund-request/);
+    assert.match(words, new RegExp(cash.body.paymentRef.slice(0, 8), 'i'));
+  }
+  assert.equal((await refund(owner, cash.body.paymentRef, 500, { idempotencyKey: key })).body.duplicate, true);
+  assert.equal(gateway.emails.length, 2);
+});
+
+// ---- Who, and when ---------------------------------------------------------
+
+test('front desk, instructors, leads without revenue, and families cannot refund', async () => {
+  await allowRefunds();
+  const sale = await paidByCard();
+  for (const who of [desk, coach, plainLead, parent]) assert.equal((await refund(who, sale.ref, 2110)).status, 403);
+  assert.equal((await refund('', sale.ref, 2110)).status, 401);
+  // A manager sees only their own school.
+  const verona = await paidByCard({ locationId: 'verona', merchantLocationId: 'verona', memberId: VERONA_MEMBER, familyId: VERONA_FAMILY });
+  assert.equal((await refund(manager, verona.ref, 2110)).status, 404);
+  await nothingHappened(sale.ref);
+  await nothingHappened(verona.ref);
+  assert.equal((await refund(manager, sale.ref, 2110)).status, 201);
+});
+
+test('a card refund needs the owner switch, the server switch, and charging to be on', async () => {
+  const sale = await paidByCard();
+  assert.equal((await refund(owner, sale.ref, 2110)).body.error.code, 'refunds_off');
+  await allowRefunds();
+  for (const env of [{ STAFF_REFUNDS_ENABLED: '0' }, { BILLING_CHARGES_ENABLED: '0' }]) {
+    assert.equal((await refund(owner, sale.ref, 2110, {}, { env })).status, 403);
+  }
+  assert.equal(gateway.sent.length, 0);
+  await nothingHappened(sale.ref);
+});
+
+test('the request is checked: confirmed, a real amount, a reason, a request number, and a known payment', async () => {
+  await allowRefunds();
+  const sale = await paidByCard();
+  for (const over of [{ confirm: false }, { amountCents: 0 }, { amountCents: 10.5 }, { amountCents: '2110' }, { amountCents: -5 }, { reason: ' ' },
+    { reason: `card ${FULL_CARD}` }, { idempotencyKey: '' }]) {
+    assert.equal((await refund(owner, sale.ref, 2110, over)).status, 400, JSON.stringify(over));
+  }
+  assert.equal((await refund(owner, '00000000-0000-4000-8000-00000000dead', 2110)).status, 404);
+  const key = newKey();
+  assert.equal((await refund(owner, sale.ref, 100, { idempotencyKey: key })).status, 201);
+  assert.equal((await refund(owner, sale.ref, 200, { idempotencyKey: key })).status, 409);
+  assert.equal(gateway.moneySent().length, 1);
+});
+
+test('only an owner changes the switches, and the change is written down', async () => {
+  assert.equal((await call(desk, 'GET', '/v1/billing/controls')).status, 403);
+  assert.equal((await call(manager, 'PUT', '/v1/billing/controls', { allowCardRefunds: true })).status, 403);
+  assert.equal((await call(owner, 'PUT', '/v1/billing/controls', { allowCardRefunds: 'yes' })).status, 400);
+  const on = await call(owner, 'PUT', '/v1/billing/controls', { allowCardRefunds: true });
+  assert.deepEqual([on.status, on.body.allowCardRefunds, on.body.checkReturns, on.body.serverAllowsRefunds], [200, true, false, true]);
+  const seen = await call(manager, 'GET', '/v1/billing/controls', undefined, { env: { STAFF_REFUNDS_ENABLED: '0' } });
+  assert.deepEqual([seen.body.canChange, seen.body.serverAllowsRefunds, seen.body.updatedBy], [false, false, 'owner@example.test']);
+  assert.equal((await pool.query(`select count(*)::int as n from audit_log where action = 'payment_controls_changed'`)).rows[0].n, 1);
+});
+
+test('the older refund and void addresses send nothing and save nothing', async () => {
+  await allowRefunds();
+  const sale = await paidByCard();
+  const old = { kind: 'refund', action: 'refund', confirm: true, locationId: 'waunakee', memberId: MEMBER, amountCents: 2110, originalAmountCents: 2110, originalTransId: sale.transactionId, reason: 'x', gateway: true, idempotencyKey: 'old-key-000001' };
+  for (const path of ['/v1/account-adjustments', '/v1/billing/voids', '/v1/billing/staff-refunds']) {
+    assert.equal((await call(owner, 'POST', path, old)).status, 410, path);
+    assert.equal((await call(desk, 'POST', path, old)).status, 403, path);
+  }
+  assert.equal((await pool.query('select count(*)::int as n from account_adjustments')).rows[0].n, 0);
+  await nothingHappened(sale.ref);
+});
+
+test('when the owner allowed refunds but the server blocks them, it says so and sends nothing', async () => {
+  const sale = await paidByCard();
+  const blocked = await refund(owner, sale.ref, 2110);
+  assert.match(blocked.body.error.message, /An owner can turn them on in Billing\. Nothing was sent\./);
+  await allowRefunds();
+  const server = await refund(owner, sale.ref, 2110, {}, { env: { BILLING_CHARGES_ENABLED: '0' } });
+  assert.equal(server.body.error.code, 'refunds_off');
+  assert.equal(server.body.error.message, 'Card refunds are still blocked on the server. Nothing was sent.');
+  await nothingHappened(sale.ref);
+});

@@ -52,20 +52,37 @@ export function promoDiscountCents(promo: Pick<PromoRow, 'kind' | 'percent' | 'a
   return 0;
 }
 
-/** Load an ACTIVE promo that is within its optional date window. Null otherwise. */
-export async function loadActivePromo(pool: Sql, code: string, now: Date = new Date()): Promise<PromoRow | null> {
+const PROMO_COLS = 'code, kind, percent, amount_cents, brand, active, starts_at, ends_at, created_by, created_at';
+
+function promoDay(value: string | Date): string {
+  return new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', month: 'long', day: 'numeric' }).format(new Date(value));
+}
+
+/** Why a code cannot be used at this school right now, in words for the front desk. Null when it can. */
+export function promoProblem(promo: PromoRow | null, locationId: string, now: Date = new Date()): string | null {
+  if (!promo) return 'That promo code was not found.';
+  if (promo.active !== true) return 'That promo code is turned off.';
+  const t = now.getTime();
+  if (promo.starts_at && new Date(promo.starts_at).getTime() > t) return `That promo code starts ${promoDay(promo.starts_at)}.`;
+  if (promo.ends_at && new Date(promo.ends_at).getTime() < t) return `That promo code ended ${promoDay(promo.ends_at)}.`;
+  const brand = locationId.startsWith('goninja') ? 'goninja' : 'lvlup';
+  if (promo.brand && promo.brand !== 'shared' && promo.brand !== brand) {
+    return `That promo code is only for ${promo.brand === 'goninja' ? 'Go Ninja' : 'LVLUP'} schools.`;
+  }
+  return null;
+}
+
+/** The promo for a code typed at a school, or a 400 that says why it cannot be used. */
+export async function requirePromo(pool: Sql, code: string, locationId: string, now: Date = new Date()): Promise<PromoRow> {
   let row: PromoRow | null = null;
   try {
     row = ((await pool.query(
-      `select code, kind, percent, amount_cents, brand, active, starts_at, ends_at, created_by, created_at
-         from shop_promo_codes where code = $1`,
+      `select ${PROMO_COLS} from shop_promo_codes where code = $1`,
       [normalizePromoCode(code)],
     )).rows[0] as PromoRow) || null;
   } catch (err) { rethrowDb(err); }
-  if (!row || row.active !== true) return null;
-  const t = now.getTime();
-  if (row.starts_at && new Date(row.starts_at).getTime() > t) return null;
-  if (row.ends_at && new Date(row.ends_at).getTime() < t) return null;
+  const problem = promoProblem(row, locationId, now);
+  if (!row || problem) throw new CrmError(400, 'bad_promo', problem || 'That promo code was not found.');
   return row;
 }
 
@@ -107,7 +124,7 @@ export async function handleShopPromos(input: {
     let rows: PromoRow[] = [];
     try {
       rows = (await pool.query(
-        `select code, kind, percent, amount_cents, brand, active, starts_at, ends_at, created_by, created_at
+        `select ${PROMO_COLS}
            from shop_promo_codes order by created_at desc limit 200`,
       )).rows as PromoRow[];
     } catch (err) { rethrowDb(err); }

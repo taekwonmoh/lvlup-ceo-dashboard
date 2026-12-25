@@ -63,7 +63,7 @@ Six shipped pieces, in the order money would flow:
          settle → confirmed; refund/void/returned/held → reopen dunning
 
   (6) MASKED READ          fetchCustomerProfile (authorize.ts)
-         GET /v1/me/payment-method → brand •••• last4 · exp MM/YY
+         GET /v1/me/payment-methods → brand •••• last4 · exp MM/YY
          (read-only; no PAN ever returned or logged)
 ```
 
@@ -236,7 +236,7 @@ and record the expected outcome of each, before anyone considers production.
 
 ### 3.7 (g) Masked profile read shows the stored card
 
-- Signed in as the member, load **Card on file** (`GET /v1/me/payment-method`).
+- Signed in as the member, load **Card on file** (`GET /v1/me/payment-methods`).
 - Expect: `fetchCustomerProfile` returns a masked view — `Brand •••• 1111 · exp
   MM/YY · Default`. Only `last4` is derived from the gateway's already-masked
   `XXXX1111`; the raw body is never returned or logged. With no creds, it falls back
@@ -321,7 +321,7 @@ Sandbox certification
 [ ] (d) runScheduledCharges → charged + billing_charge_runs row; re-run → skipped_already_charged; off → dry_run
 [ ] (e) forced failure → dunning ladder day 0/+3/+7/+14 → exhausted; later approval → resolved (billing_dunning)
 [ ] (f) webhook registered; event delivered; signature verified; billing_webhook_events row; reconcile correct; replay = 200 no-op
-[ ] (g) GET /v1/me/payment-method → masked Brand •••• last4 · exp MM/YY (no PAN logged)
+[ ] (g) GET /v1/me/payment-methods → masked Brand •••• last4 · exp MM/YY (no PAN logged)
 [ ] npm test run where harness Postgres exists (DB suites; see PR notes — not runnable on dev Macs without OS postgres user)
 
 Go-live (owner sign-off required — NOT this PR)

@@ -91,7 +91,7 @@ test('non-admin refused', async () => {
   );
 });
 
-test('dryRun previews; gated off disabled; enabled imports + skips + re-run updates', async () => {
+test('dryRun previews; gated off disabled; enabled imports + skips + re-run updates, and products keep staff edits', async () => {
   const p = pool() as any;
   const dry = await handleGymdeskHistoryImport({ actor: actor('admin'), body: { ...PAYLOAD, dryRun: true }, pool: p, env: { GYMDESK_IMPORT_ENABLED: '0' } });
   assert.equal((dry.body as any).preview.ranks.total, 3);
@@ -119,9 +119,12 @@ test('dryRun previews; gated off disabled; enabled imports + skips + re-run upda
   assert.equal(r.ranks.updated, 1);
   assert.equal(r.attendance.updated, 1);
   assert.equal(r.notes.updated, 1);
-  assert.equal(r.products.updated, 1);
+  assert.equal(r.products.updated, 0);
+  assert.equal(r.products.kept, 1);
   assert.equal(p._ranks.length, 1);     // no duplicate
   assert.equal(p._products.length, 1);  // no duplicate
+  const replace = await handleGymdeskHistoryImport({ actor: actor('admin'), body: { ...PAYLOAD, overwriteProducts: true }, pool: p, env: { GYMDESK_IMPORT_ENABLED: '1' } });
+  assert.equal((replace.body as any).products.updated, 1);
 });
 
 test('admin UI previews history imports', () => {

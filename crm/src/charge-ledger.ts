@@ -85,6 +85,18 @@ export async function loadSchoolChargeGates(client: Queryable): Promise<Map<stri
   return gates;
 }
 
+/**
+ * The payment pause covers every charge at a school, not only the daily run. It is keyed
+ * by merchant account. A school with no row was never paused. A database error is thrown,
+ * so a charge is refused when the pause cannot be read.
+ */
+export async function assertSchoolNotPaused(client: Queryable, merchantLocationId: string): Promise<void> {
+  const res = await client.query(`select billing_paused from merchant_accounts where location_id = $1`, [merchantLocationId]);
+  if (res.rows[0]?.billing_paused === true) {
+    throw new CrmError(409, 'school_paused', 'Payments are paused for this school. Nothing was charged.');
+  }
+}
+
 function safeReason(reason: string | null | undefined): string | null {
   if (!reason) return null;
   return reason.replace(/\d{13,19}/g, '[redacted]').slice(0, 500);
@@ -271,6 +283,7 @@ export async function setSchoolBillingPaused(
   if (typeof body.paused !== 'boolean') {
     throw new CrmError(400, 'bad_paused', 'paused must be true or false.');
   }
+  if (!body.paused && actor.role !== 'admin') throw new CrmError(403, 'forbidden', 'Only an owner can start payments again.');
   const accountId = merchantAccountKey(locationId);
   const saved = await pool.query(
     `insert into merchant_accounts (location_id, label, environment, live_billing_enabled, billing_paused)

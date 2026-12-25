@@ -3,25 +3,36 @@
  * come from CRM PROD tables. Missing history is 0, never a sample figure.
  * Read-only. Nothing here charges, sends, or writes.
  */
+import { ATTENDANCE_VISITS } from './attendance-days.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
-import { isLocationId } from './automations.ts';
+import { canSeeRevenue } from './desk-vitals.ts';
+import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { chicagoToday } from './dates.ts';
+import { upcomingBill } from './billing-price.ts';
 import { CrmError } from './errors.ts';
+import { schoolsTakingPayment, type CheckoutEnv } from './event-checkout.ts';
+import { listFailedPayments } from './failed-payments.ts';
 import { contactView, loadFamilyContacts } from './family-contacts.ts';
+import { canSeeStatements } from './family-scope.ts';
 import { attachPortalRanks } from './member-portal-rank.ts';
+import { importedCentsSql, importedInLedgerSql, importedPaidSql } from './payments-ledger.ts';
+import { maySetPrice, membershipLifecycleEnabled, type MembershipLifecycleEnv } from './membership-lifecycle.ts';
 import type { SqlPool } from './query.ts';
+import type { RefundEnv } from './refund-access.ts';
+import { canEnroll, platformRoleOf } from './scope.ts';
+import { listTransactions } from './transactions.ts';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const PAID_ONLY = `lower(coalesce(status, '')) = 'paid'`;
-// Vital Stats Revenue sums amount_cents, the pre-tax / pre-fee base already used
-// for imported_payments. total_cents (amount + tax + processing fee) is stored
-// on both tables and is not used on this tile.
+// Vital Stats Revenue is what was really paid, before tax and the card fee. For
+// imported_payments that comes from total_cents, because amount_cents there is the
+// list price before discounts. The shop export's amount_cents is already the sale.
 // Paid imported_payments stay in: memberships, bookings/events, casual/misc.
-// Skipped invoices, referral rewards, unpaid, canceled, refunded, declined,
+// Skipped invoices, referral rewards, unpaid, canceled, fully refunded, declined,
 // void, pending, scheduled, and overdue rows stay out (status is not paid, or
 // kind names a skip / referral). Shop-kind payment rows stay out here because
 // the same sale is counted from imported_pro_shop_sales.
-const PAYMENT_REVENUE = `${PAID_ONLY}
+const PAYMENT_REVENUE = `${importedPaidSql('imported_payments')}
         and lower(coalesce(kind, '')) not like '%referral%'
         and lower(coalesce(kind, '')) not like '%skip%'
         and lower(coalesce(kind, '')) not in ('retail', 'proshop', 'pro shop', 'pro_shop', 'shop')`;
@@ -108,6 +119,12 @@ function dayOf(value: unknown): string {
   return String(value || '').slice(0, 10);
 }
 
+function stamp(value: unknown): string | null {
+  if (!value) return null;
+  const at = value instanceof Date ? value : new Date(String(value));
+  return Number.isNaN(at.getTime()) ? null : at.toISOString();
+}
+
 function addMaps(into: Map<string, number>, rows: Record<string, unknown>[], key = 'month', value = 'n') {
   for (const row of rows) {
     const month = String(row[key] || '');
@@ -144,12 +161,13 @@ export function attritionPct(cancels: number, activeStudents: number): number {
 async function revenueCents(pool: SqlPool, scope: string[] | null, start: string, end: string, asOf: string): Promise<number> {
   const imported = await safeQuery(
     pool,
-    `select coalesce(sum(amount_cents), 0)::bigint as cents
+    `select coalesce(sum(${importedCentsSql('imported_payments')}), 0)::bigint as cents
        from imported_payments
       where ($1::text[] is null or location_id = any ($1::text[]))
         and paid_on >= $2::date and paid_on < $3::date
         and paid_on <= $4::date
-        and ${PAYMENT_REVENUE}`,
+        and ${PAYMENT_REVENUE}
+        and not ${importedInLedgerSql('imported_payments')}`,
     [scope, start, end, asOf],
   );
   // GymDesk pro shop sales are a separate export from payment history.
@@ -179,9 +197,8 @@ async function revenueCents(pool: SqlPool, scope: string[] | null, start: string
         and (c.created_at at time zone 'America/Chicago')::date <= $4::date`,
     [scope, start, end, asOf],
   );
-  // Cash/check payments recorded in the CRM. Record-only (never charged); a
-  // sibling of imported_payments kept out of the imported_* tables (see
-  // migration 165). Paid rows only, same pre-tax amount_cents base.
+  // Payments the CRM took: cash, checks, and card charges. Refund rows are negative.
+  // Same base as above, before tax and fees.
   const manual = await safeQuery(
     pool,
     `select coalesce(sum(amount_cents), 0)::bigint as cents
@@ -219,7 +236,8 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
   const asOf = DATE_RE.test(search.get('asOf') || '') ? String(search.get('asOf')) : chicagoToday();
   const scope = schoolScope(actor, search.get('locationId'));
   const window = monthWindow(asOf);
-  const showRevenue = !actor.access || actor.access.revenue === true;
+  const showRevenue = canSeeRevenue(actor);
+  const showBilling = !actor.access || actor.access.billing === true;
   const weekStart = asOf;
 
   const [
@@ -232,6 +250,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     importedLeadCount,
     trialsThisWeek,
     importedTrialsThisWeek,
+    failedPayments,
   ] = await Promise.all([
     headcount(pool, scope),
     showRevenue ? revenueCents(pool, scope, window.start, window.nextStart, asOf) : Promise.resolve(null),
@@ -245,20 +264,24 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     ),
     countWhere(
       pool,
-      `select count(*)::int as n from imported_checkins
-        where checkin_on = $2::date
-          and ($1::text[] is null or location_id = any ($1::text[]))`,
+      `select count(distinct v.member_id)::int as n from ${ATTENDANCE_VISITS} v
+        where v.on_day = $2::date
+          and ($1::text[] is null or v.location_id = any ($1::text[]))`,
       [scope, asOf],
     ),
     safeQuery(
       pool,
-      `select ic.checkin_on, ic.class_name, ic.location_id, m.first_name, m.last_name
-         from imported_checkins ic
-         join members m on m.id = ic.member_id
-        where ($1::text[] is null or ic.location_id = any ($1::text[]))
-        order by ic.checkin_on desc, ic.imported_at desc
-        limit 12`,
-      [scope],
+      `select * from (
+         select distinct on (v.member_id, v.on_day)
+                v.member_id, v.on_day as checkin_on, v.class_name, v.location_id, v.at, m.first_name, m.last_name
+           from ${ATTENDANCE_VISITS} v
+           join members m on m.id = v.member_id
+          where v.on_day = $2::date
+            and ($1::text[] is null or v.location_id = any ($1::text[]))
+          order by v.member_id, v.on_day, v.at desc nulls last
+       ) visits
+        order by at desc nulls last, first_name`,
+      [scope, asOf],
     ),
     countWhere(
       pool,
@@ -278,8 +301,8 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       `select count(*)::int as n from leads
         where pipeline_status in ('trial_booked', 'trial_attended')
           and ($1::text[] is null or location_id = any ($1::text[]))
-          and coalesce(trial_on, created_at::date) >= ($2::date - 6)
-          and coalesce(trial_on, created_at::date) <= $2::date`,
+          and coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) >= ($2::date - 6)
+          and coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) <= $2::date`,
       [scope, weekStart],
     ),
     countWhere(
@@ -291,6 +314,10 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
           and trial_on <= $2::date`,
       [scope, weekStart],
     ),
+    // How many families, never how much. Null, drawn as a dash, when this cannot be read. Left out for a login without billing.
+    showBilling
+      ? listFailedPayments(pool, {}, scope || [...LOCATION_IDS], new Date()).then(list => list.families, () => null)
+      : undefined,
   ]);
 
   const months = monthKeys(asOf, 12);
@@ -299,12 +326,13 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
   const revenueByMonth = showRevenue
     ? await safeQuery(
       pool,
-      `select to_char(paid_on, 'YYYY-MM') as month, coalesce(sum(amount_cents), 0)::bigint as cents
+      `select to_char(paid_on, 'YYYY-MM') as month, coalesce(sum(${importedCentsSql('imported_payments')}), 0)::bigint as cents
          from imported_payments
         where ($1::text[] is null or location_id = any ($1::text[]))
           and paid_on >= $2::date and paid_on < $3::date
           and paid_on <= $4::date
           and ${PAYMENT_REVENUE}
+        and not ${importedInLedgerSql('imported_payments')}
         group by 1`,
       [scope, trendStart, trendEnd, asOf],
     )
@@ -317,6 +345,19 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
         where ($1::text[] is null or location_id = any ($1::text[]))
           and sold_on >= $2::date and sold_on < $3::date
           and sold_on <= $4::date
+          and ${PAID_ONLY}
+        group by 1`,
+      [scope, trendStart, trendEnd, asOf],
+    )
+    : [];
+  const ledgerByMonth = showRevenue
+    ? await safeQuery(
+      pool,
+      `select to_char(paid_on, 'YYYY-MM') as month, coalesce(sum(amount_cents), 0)::bigint as cents
+         from manual_payments
+        where ($1::text[] is null or location_id = any ($1::text[]))
+          and paid_on >= $2::date and paid_on < $3::date
+          and paid_on <= $4::date
           and ${PAID_ONLY}
         group by 1`,
       [scope, trendStart, trendEnd, asOf],
@@ -383,19 +424,21 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
   );
   const trialsLive = await safeQuery(
     pool,
-    `select to_char(coalesce(trial_on, created_at::date), 'YYYY-MM') as month, count(*)::int as n
+    `select to_char(coalesce(trial_on, (created_at at time zone 'America/Chicago')::date), 'YYYY-MM') as month, count(*)::int as n,
+            count(*) filter (where pipeline_status = 'converted')::int as joined
        from leads
       where pipeline_status in ('trial_booked', 'trial_attended', 'converted')
         and ($1::text[] is null or location_id = any ($1::text[]))
-        and coalesce(trial_on, created_at::date) >= $2::date
-        and coalesce(trial_on, created_at::date) < $3::date
-        and coalesce(trial_on, created_at::date) <= $4::date
+        and coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) >= $2::date
+        and coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) < $3::date
+        and coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) <= $4::date
       group by 1`,
     [scope, trendStart, trendEnd, asOf],
   );
   const trialsImported = await safeQuery(
     pool,
-    `select to_char(coalesce(trial_on, joined_on), 'YYYY-MM') as month, count(*)::int as n
+    `select to_char(coalesce(trial_on, joined_on), 'YYYY-MM') as month, count(*)::int as n,
+            count(*) filter (where status = 'converted')::int as joined
        from imported_leads
       where coalesce(trial_on, joined_on) is not null
         and ($1::text[] is null or location_id = any ($1::text[]))
@@ -407,11 +450,11 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
   );
   const leadsLiveByMonth = await safeQuery(
     pool,
-    `select to_char(created_at::date, 'YYYY-MM') as month, count(*)::int as n
+    `select to_char((created_at at time zone 'America/Chicago')::date, 'YYYY-MM') as month, count(*)::int as n
        from leads
       where ($1::text[] is null or location_id = any ($1::text[]))
-        and created_at::date >= $2::date and created_at::date < $3::date
-        and created_at::date <= $4::date
+        and (created_at at time zone 'America/Chicago')::date >= $2::date and (created_at at time zone 'America/Chicago')::date < $3::date
+        and (created_at at time zone 'America/Chicago')::date <= $4::date
       group by 1`,
     [scope, trendStart, trendEnd, asOf],
   );
@@ -431,6 +474,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
   const revenueMap = new Map<string, number>();
   for (const row of revenueByMonth) revenueMap.set(String(row.month), num(row.cents));
   for (const row of shopByMonth) revenueMap.set(String(row.month), (revenueMap.get(String(row.month)) || 0) + num(row.cents));
+  for (const row of ledgerByMonth) revenueMap.set(String(row.month), (revenueMap.get(String(row.month)) || 0) + num(row.cents));
   for (const row of liveByMonth) revenueMap.set(String(row.month), (revenueMap.get(String(row.month)) || 0) + num(row.cents));
   const enrolledMap = new Map<string, number>();
   addMaps(enrolledMap, enrolledByMonth);
@@ -440,6 +484,9 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
   const trialsMap = new Map<string, number>();
   addMaps(trialsMap, trialsLive);
   addMaps(trialsMap, trialsImported);
+  /** Of the month's trials, the ones who joined. New members include brothers, sisters, and people who never had a trial. */
+  const joinedMap = new Map<string, number>();
+  for (const row of [...trialsLive, ...trialsImported]) joinedMap.set(String(row.month), (joinedMap.get(String(row.month)) || 0) + num(row.joined));
   const leadsMap = new Map<string, number>();
   addMaps(leadsMap, leadsLiveByMonth);
   addMaps(leadsMap, leadsImportedByMonth);
@@ -461,7 +508,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       trials,
       leads,
       attritionPct: attritionPct(cancels, activeStudents),
-      conversionPct: trials > 0 ? Math.round((newEnrollments / trials) * 1000) / 10 : 0,
+      conversionPct: trials > 0 ? Math.round(((joinedMap.get(key) || 0) / trials) * 1000) / 10 : 0,
     };
   });
 
@@ -492,8 +539,11 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       attendanceToday,
       trialsThisWeek: trialsThisWeek + importedTrialsThisWeek,
       leads: leadCount + importedLeadCount,
+      failedPayments,
       recentCheckins: recentCheckins.map(row => ({
+        memberId: String(row.member_id || ''),
         date: dayOf(row.checkin_on),
+        at: stamp(row.at),
         className: row.class_name ? String(row.class_name) : '',
         locationId: String(row.location_id || ''),
         firstName: String(row.first_name || ''),
@@ -525,9 +575,12 @@ export async function deskSessions(pool: SqlPool, actor: Actor | null, search: U
   const rows = await safeQuery(
     pool,
     `select cs.id, cs.location_id, cs.title, cs.starts_at, cs.ends_at, cs.capacity, cs.status,
+            cs.template_id, cs.cancel_reason, cs.substitute_instructor, cs.age_min, cs.age_max,
             coalesce(cs.substitute_instructor, ct.instructor) as instructor,
             (select count(*)::int from bookings b
-              where b.session_id = cs.id and coalesce(b.status, 'booked') in ('booked', 'waitlist')) as booked
+              where b.session_id = cs.id and coalesce(b.status, 'booked') = 'booked') as booked,
+            (select count(*)::int from bookings b
+              where b.session_id = cs.id and b.status = 'waitlist') as waitlisted
        from class_sessions cs
        left join class_templates ct on ct.id = cs.template_id
       where ($1::text[] is null or cs.location_id = any ($1::text[]))
@@ -559,8 +612,14 @@ export async function deskSessions(pool: SqlPool, actor: Actor | null, search: U
       dur,
       capacity: num(row.capacity),
       booked: num(row.booked),
+      waitlisted: num(row.waitlisted),
       status: String(row.status || 'scheduled'),
       instructor: row.instructor ? String(row.instructor) : '',
+      substitute: row.substitute_instructor ? String(row.substitute_instructor) : '',
+      cancelReason: row.cancel_reason ? String(row.cancel_reason) : '',
+      templateId: row.template_id ? String(row.template_id) : '',
+      ageMin: row.age_min == null ? null : num(row.age_min),
+      ageMax: row.age_max == null ? null : num(row.age_max),
       program: String(row.location_id).startsWith('goninja') ? 'Go Ninja' : 'Taekwondo',
     };
   });
@@ -576,15 +635,20 @@ export async function deskSessionRoster(pool: SqlPool, actor: Actor | null, sess
   if (!canSeeLocation(actor, locationId)) throw new CrmError(404, 'not_found', 'Not found.');
   const rows = await safeQuery(
     pool,
-    `select b.id, b.status, b.kind,
+    `select b.id, b.status, b.kind, b.member_id,
+            (select max(c.checked_in_at) from checkins c
+              where c.member_id = b.member_id
+                and (c.class_session_id = b.session_id or c.checkin_on = (cs.starts_at at time zone 'America/Chicago')::date)) as checked_in_at,
+            (select a.status from attendance a where a.member_id = b.member_id and a.session_id = b.session_id limit 1) as attendance,
             coalesce(m.first_name, l.child_name, l.first_name, '') as first_name,
             coalesce(m.last_name, l.last_name, '') as last_name
        from bookings b
+       join class_sessions cs on cs.id = b.session_id
        left join members m on m.id = b.member_id
        left join leads l on l.id = b.lead_id
       where b.session_id = $1
         and coalesce(b.status, 'booked') <> 'cancelled'
-      order by 4, 5`,
+      order by first_name, last_name`,
     [sessionId],
   );
   return {
@@ -597,6 +661,9 @@ export async function deskSessionRoster(pool: SqlPool, actor: Actor | null, sess
         id: String(row.id),
         status: String(row.status || 'booked'),
         kind: String(row.kind || 'member'),
+        memberId: row.member_id ? String(row.member_id) : '',
+        checkedInAt: stamp(row.checked_in_at),
+        attendance: row.attendance ? String(row.attendance) : '',
         firstName: String(row.first_name || ''),
         lastName: String(row.last_name || ''),
       })),
@@ -605,14 +672,16 @@ export async function deskSessionRoster(pool: SqlPool, actor: Actor | null, sess
   };
 }
 
-export async function deskEvents(pool: SqlPool, actor: Actor | null, search: URLSearchParams): Promise<{ status: number; body: unknown }> {
+export async function deskEvents(pool: SqlPool, actor: Actor | null, search: URLSearchParams, env?: CheckoutEnv): Promise<{ status: number; body: unknown }> {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
   const scope = schoolScope(actor, search.get('locationId'));
   const eventSelect = `id, location_id, name, event_type, starts_on, ends_on, start_time, end_time,
             description, brand, capacity, price_cents, member_price_cents, non_member_price_cents,
             photo_url, featured, hidden_from_students, spots_display, rank_advancement, tournament,
-            slug, published, registered, all_schools`;
+            slug, published, registered, all_schools, show_in_lvlup_member_portal,
+            (select json_agg(json_build_object('id', t.id, 'name', t.name, 'amountCents', t.amount_cents, 'memberOnly', t.member_only, 'capacity', t.capacity) order by t.sort, t.name)
+               from event_price_tiers t where t.event_id = events.id and t.active) as tiers`;
   const eventWhere = `from events
       where ($1::text[] is null or location_id = any ($1::text[]) or all_schools = true or location_id is null)
       order by featured desc, starts_on nulls last, name`;
@@ -654,11 +723,18 @@ export async function deskEvents(pool: SqlPool, actor: Actor | null, search: URL
       rankAdvancement: row.rank_advancement === true,
       tournament: row.tournament === true,
       slug: row.slug ? String(row.slug) : '',
-      published: row.published !== false,
+      published: row.published === true,
+      showInLvlupMemberPortal: row.show_in_lvlup_member_portal === true,
+      tiers: Array.isArray(row.tiers) ? row.tiers : [],
       allSchools: row.all_schools === true || row.location_id == null,
       instructorId: row.instructor_id == null || row.instructor_id === '' ? null : String(row.instructor_id),
     }));
-  return { status: 200, body: { events, persisted: true, charges: false, sample: false } };
+  // So the event editor says how families pay at that school.
+  const paying = await schoolsTakingPayment(pool, env).catch(err => {
+    if (missingSchema(err)) return new Set<string>();
+    throw err;
+  });
+  return { status: 200, body: { events, payOnlineSchools: [...paying].filter(school => !scope || scope.includes(school)), persisted: true, charges: false, sample: false } };
 }
 
 function pageInt(raw: string | null, fallback: number, max: number): number {
@@ -696,22 +772,22 @@ export async function deskLeads(pool: SqlPool, actor: Actor | null, search: URLS
   const live = await safeQuery(
     pool,
     `select id, location_id, pipeline_status, child_name, first_name, last_name, source, trial_on, created_at,
-            coalesce(trial_on, created_at::date) as sort_on
+            coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) as sort_on
        from leads
       where ($1::text[] is null or location_id = any ($1::text[]))
         and ($2::text is null or lower(coalesce(child_name, '') || ' ' || coalesce(first_name, '') || ' ' || coalesce(last_name, '')) like $2)
-      order by coalesce(trial_on, created_at::date) desc nulls last, created_at desc
+      order by coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) desc nulls last, created_at desc
       limit $3`,
     [scope, like, fetchCount],
   );
   const imported = await safeQuery(
     pool,
     `select gymdesk_lead_id, location_id, child_name, source, status, trial_on, joined_on, imported_at,
-            coalesce(joined_on, trial_on, imported_at::date) as sort_on
+            coalesce(joined_on, trial_on, (imported_at at time zone 'America/Chicago')::date) as sort_on
        from imported_leads
       where ($1::text[] is null or location_id = any ($1::text[]))
         and ($2::text is null or lower(coalesce(child_name, '')) like $2)
-      order by coalesce(joined_on, trial_on, imported_at::date) desc nulls last
+      order by coalesce(joined_on, trial_on, (imported_at at time zone 'America/Chicago')::date) desc nulls last
       limit $3`,
     [scope, like, fetchCount],
   );
@@ -757,7 +833,7 @@ export async function deskLeads(pool: SqlPool, actor: Actor | null, search: URLS
   };
 }
 
-export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memberId: string): Promise<{ status: number; body: unknown }> {
+export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memberId: string, env: RefundEnv & MembershipLifecycleEnv = {}): Promise<{ status: number; body: unknown }> {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
   const members = await safeQuery(
@@ -789,34 +865,34 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
       limit 1`,
     [memberId],
   );
-  const importedPayments = await safeQuery(
+  // An instructor login cannot open billing, so the profile leaves the money out.
+  const money = canSeeStatements(actor);
+  const bill = money && membership[0] ? await upcomingBill(pool, actor, String(membership[0].id)) : null;
+  // Each membership this student is on now, so staff can move one of them to another price.
+  const current = await safeQuery(
     pool,
-    `select paid_on, amount_cents, status, kind, method_label
-       from imported_payments
-      where member_id = $1
-      order by paid_on desc
-      limit 24`,
+    `/* current-memberships */ select ms.id::text as id, ms.location_id, ms.status::text as status, ms.plan_id::text as plan_id, p.name as plan_name,
+            (select string_agg(btrim(concat_ws(' ', o.first_name, o.last_name)), ', ' order by o.first_name, o.id)
+               from membership_members x join members o on o.id = x.member_id
+              where x.membership_id = ms.id and o.id <> $1 and o.status::text not in ('cancelled', 'inactive')) as with_names,
+            (select t.effective_on::text from membership_transfers t where t.membership_id = ms.id and t.applied_at is null limit 1) as change_on,
+            (select q.name from membership_transfers t join plans q on q.id = t.to_plan_id where t.membership_id = ms.id and t.applied_at is null limit 1) as change_to
+       from membership_members mm
+       join memberships ms on ms.id = mm.membership_id
+       left join plans p on p.id = ms.plan_id
+      where mm.member_id = $1 and ms.status::text in ('active', 'past_due', 'hold', 'pending_cancel')
+      order by ms.started_on desc nulls last, ms.id`,
     [memberId],
   );
-  // Recorded cash/check payments (migration 165) show in the member's history too.
-  const manualPayments = await safeQuery(
-    pool,
-    `select paid_on, amount_cents, status, kind, method_label
-       from manual_payments
-      where member_id = $1
-      order by paid_on desc
-      limit 24`,
-    [memberId],
-  );
-  const payments = [...importedPayments, ...manualPayments]
-    .sort((a, b) => dayOf(b.paid_on).localeCompare(dayOf(a.paid_on)))
-    .slice(0, 24);
+  const mayMove = membershipLifecycleEnabled(env) && canEnroll(platformRoleOf(actor));
+  // The same rows as Billing, Transactions.
+  const { transactions: payments } = !money ? { transactions: [] } : await listTransactions(pool, actor, env, { locations: [...LOCATION_IDS], memberId, limit: 24 });
   const checkins = await safeQuery(
     pool,
-    `select checkin_on, class_name, location_id
-       from imported_checkins
-      where member_id = $1
-      order by checkin_on desc
+    `select distinct on (v.on_day) v.on_day as checkin_on, v.class_name, v.location_id
+       from ${ATTENDANCE_VISITS} v
+      where v.member_id = $1
+      order by v.on_day desc, v.at desc nulls last
       limit 24`,
     [memberId],
   );
@@ -844,7 +920,7 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
   const guardians = familyId
     ? await safeQuery(
       pool,
-      `select g.first_name, g.last_name, gf.role, g.relationship, g.phone, g.phone_2,
+      `select g.id, g.first_name, g.last_name, gf.role, g.relationship, g.phone, g.phone_2,
               g.email, g.secondary_email, g.email_2
          from guardian_families gf
          join guardians g on g.id = gf.guardian_id
@@ -861,10 +937,13 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
             (select ms.gymdesk_member_id from membership_members mm join memberships ms on ms.id = mm.membership_id
               where mm.member_id = $1 and ms.gymdesk_member_id is not null order by ms.started_on desc nulls last limit 1) as gymdesk_member_id,
             (select max(e.awarded_on)::text from member_rank_events e where e.member_id = $1) as last_promoted_on,
-            (select max(c.checkin_on)::text from imported_checkins c where c.member_id = $1) as last_class_on,
-            (select count(*)::int from imported_checkins c where c.member_id = $1) as total_classes,
-            (select count(*)::int from imported_checkins c where c.member_id = $1 and c.checkin_on > current_date - 30) as classes_last_30`,
-    [memberId],
+            visits.last_class_on, visits.total_classes, visits.classes_last_30, visits.since_rank
+       from (select max(v.on_day)::text as last_class_on,
+                    count(distinct v.on_day)::int as total_classes,
+                    count(distinct v.on_day) filter (where v.on_day > $2::date - 30)::int as classes_last_30,
+                    count(distinct v.on_day) filter (where v.on_day > (select max(e.awarded_on) from member_rank_events e where e.member_id = $1))::int as since_rank
+               from ${ATTENDANCE_VISITS} v where v.member_id = $1) visits`,
+    [memberId, chicagoToday()],
   ))[0] || {};
   const [ranked] = await attachPortalRanks(pool, [{ id: memberId }]);
 
@@ -876,7 +955,7 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
       source: 'checkin',
     })),
     ...bookings.map(row => ({
-      date: dayOf(row.starts_at),
+      date: chicagoToday(new Date(row.starts_at as string)),
       className: row.title ? String(row.title) : 'Class',
       locationId: String(row.location_id || locationId),
       source: 'booking',
@@ -890,21 +969,24 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
       memberId,
       familyId,
       locationId,
+      canSeeMoney: money,
       upcoming: membership[0]
         ? {
-          amountCents: num(membership[0].amount_cents),
-          nextBillOn: membership[0].next_bill_on ? dayOf(membership[0].next_bill_on) : null,
+          amountCents: money ? num(membership[0].amount_cents) : null,
+          nextBillOn: money && membership[0].next_bill_on ? dayOf(membership[0].next_bill_on) : null,
           planName: membership[0].plan_name ? String(membership[0].plan_name) : '',
           membershipStatus: String(membership[0].status || ''),
+          ...bill,
         }
         : { amountCents: 0, nextBillOn: null, planName: '', membershipStatus: '' },
-      payments: payments.map(row => ({
-        paidOn: dayOf(row.paid_on),
-        amountCents: num(row.amount_cents),
-        status: String(row.status || ''),
-        kind: String(row.kind || ''),
-        method: String(row.method_label || ''),
+      memberships: current.map(row => ({
+        id: String(row.id), locationId: String(row.location_id), status: String(row.status), planId: String(row.plan_id || ''),
+        planName: String(row.plan_name || ''), withNames: String(row.with_names || ''),
+        changeOn: row.change_on ? dayOf(row.change_on) : null, changeTo: String(row.change_to || ''),
+        canChange: mayMove && canSeeLocation(actor, String(row.location_id)),
       })),
+      canSetPrice: maySetPrice(actor),
+      payments,
       attendance,
       family: {
         members: familyMembers.map(row => ({
@@ -915,6 +997,11 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
           locationId: String(row.location_id || ''),
         })),
         guardians: guardians.map((row, index) => ({
+          id: String(row.id || ''),
+          phone: String(row.phone || ''),
+          phone2: String(row.phone_2 || ''),
+          email: String(row.email || ''),
+          secondaryEmail: String(row.secondary_email || ''),
           firstName: String(row.first_name || ''),
           lastName: String(row.last_name || ''),
           role: String(row.role || ''),
@@ -963,10 +1050,15 @@ function profileView(
     uniformSize: str(row.uniform_size),
     email: str(row.email),
     address: [str(row.address_line1), cityLine].filter(Boolean).join(', '),
+    addressLine1: str(row.address_line1),
+    addressCity: str(row.address_city),
+    addressRegion: str(row.address_region),
+    addressPostal: str(row.address_postal),
     memberSince: str(row.started_on) || str(facts.member_since),
     lastClassOn: str(facts.last_class_on),
     totalClasses: num(facts.total_classes),
     classesLast30: num(facts.classes_last_30),
+    classesSinceRank: str(facts.last_promoted_on) ? num(facts.since_rank) : null,
     medicalNotes: str(row.medical_notes),
     restrictions: str(row.restrictions),
     holdReason: str(row.hold_reason),
@@ -982,12 +1074,13 @@ export async function handleDeskLive(input: {
   search: URLSearchParams;
   actor: Actor | null;
   pool: SqlPool;
+  env?: RefundEnv & CheckoutEnv;
 }): Promise<{ status: number; body: unknown }> {
   const { parts, search, actor, pool } = input;
   if (parts[1] === 'desk' && parts[2] === 'today') return deskToday(pool, actor, search);
-  if (parts[1] === 'desk' && parts[2] === 'events') return deskEvents(pool, actor, search);
+  if (parts[1] === 'desk' && parts[2] === 'events') return deskEvents(pool, actor, search, input.env);
   if (parts[1] === 'desk' && parts[2] === 'leads') return deskLeads(pool, actor, search);
-  if (parts[1] === 'desk' && parts[2] === 'members' && parts[3]) return deskMemberProfile(pool, actor, parts[3]);
+  if (parts[1] === 'desk' && parts[2] === 'members' && parts[3]) return deskMemberProfile(pool, actor, parts[3], input.env);
   if (parts[1] === 'schedule' && parts[2] === 'sessions' && parts.length === 3) return deskSessions(pool, actor, search);
   if (parts[1] === 'schedule' && parts[2] === 'sessions' && parts[4] === 'roster') {
     return deskSessionRoster(pool, actor, parts[3] || '');

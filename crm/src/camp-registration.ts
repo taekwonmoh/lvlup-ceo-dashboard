@@ -36,7 +36,8 @@
  */
 import '../ui/waivers.js';
 import { CrmError } from './errors.ts';
-import type { SqlPool, Sql } from './query.ts';
+import { assertPublicWriteLimits, type PublicGuardEnv } from './public-guard.ts';
+import { withTx, type SqlPool, type Sql } from './query.ts';
 import { icsVevent, schoolLabel, priceLabel, chicagoToday } from './event-links.ts';
 import { isGoNinjaLocation } from './cross-brand-events.ts';
 import { findCardPayload } from './card-guard.ts';
@@ -50,7 +51,8 @@ import {
   type TransactionalDeps,
   type TransactionalOutcome,
 } from './transactional.ts';
-import { noticeDeps, sendMemberNotice } from './member-notices.ts';
+import { asDay, dayLabel } from './dates.ts';
+import { noticeDepsFor, sendMemberNotice } from './member-notices.ts';
 
 /** The env the gated completion reads. The gate is off (`!== '1'`) by default. */
 export type CampRegistrationEnv = {
@@ -287,8 +289,9 @@ function weekFromRow(row: EventWeekRow): CampWeek {
     schoolName: schoolLabel(locationId),
     brand: 'goninja',
     title: String(row.name || 'Go Ninja Summer Camp'),
-    startsOn: String(row.starts_on || ''),
-    endsOn: row.ends_on ? String(row.ends_on) : null,
+    // The database driver hands back a Date, which does not go back in as text.
+    startsOn: asDay(row.starts_on) || '',
+    endsOn: asDay(row.ends_on),
     priceCents,
     priceLabel: priceLabel(priceCents),
     capacity,
@@ -435,7 +438,7 @@ async function loadItemsAndWaivers(db: Sql, registrationId: string): Promise<{ i
      from camp_registration_waivers where registration_id = $1 order by child_name, template_code`,
     [registrationId],
   );
-  return { items: items.rows as ItemRow[], waivers: waivers.rows as WaiverRow[] };
+  return { items: (items.rows as ItemRow[]).map(row => ({ ...row, starts_on: asDay(row.starts_on), ends_on: asDay(row.ends_on) })), waivers: waivers.rows as WaiverRow[] };
 }
 
 /** Load a registration (and its items + waivers) by its opaque public key, or null. */
@@ -658,6 +661,16 @@ export async function deliverRegistrationReceipt(
 // Step 4 — complete. GATED. Preview / no-charge: records a payment intent only.
 // ---------------------------------------------------------------------------
 
+/** "Mon, Jun 15 to Fri, Jun 19" for each camp week on the registration. */
+function campDates(loaded: LoadedRegistration): string {
+  const spans = loaded.items.map(item => {
+    const from = dayLabel(item.starts_on);
+    const to = dayLabel(item.ends_on);
+    return to && to !== from ? `${from} to ${to}` : from;
+  });
+  return [...new Set(spans)].filter(Boolean).join('; ');
+}
+
 /**
  * Complete a registration. GATED by `CAMP_REGISTRATION_ENABLED`:
  *   - OFF (default) ⇒ `{disabled:true}`, writes nothing, cannot charge.
@@ -698,7 +711,7 @@ export async function completeRegistration(
     loaded.reg.payment_status = 'preview_authorized';
   }
 
-  const on = /^\d{4}-\d{2}-\d{2}$/.test(String(opts.on || '')) ? String(opts.on) : new Date().toISOString().slice(0, 10);
+  const on = /^\d{4}-\d{2}-\d{2}$/.test(String(opts.on || '')) ? String(opts.on) : chicagoToday();
   const deliveryEnabled = env?.AUTOMATION_DELIVERY_ENABLED === '1';
   let confirmationSent = false;
   const mailOn = (env as { EMAIL_DELIVERY_ENABLED?: string } | null | undefined)?.EMAIL_DELIVERY_ENABLED === '1';
@@ -710,14 +723,14 @@ export async function completeRegistration(
         locationId: String(loaded.reg.location_id),
         to: loaded.reg.contact_email,
         entityId: String(loaded.reg.reg_key),
-        occurrence: on,
+        occurrence: 'confirmed',
         fields: {
           guardianName: String(loaded.reg.contact_name || ''),
-          memberName: String(loaded.reg.contact_name || ''),
-          className: 'Camp',
-          whenLabel: on,
+          memberName: [...new Set(loaded.items.map(item => item.child_name))].filter(Boolean).join(', '),
+          className: [...new Set(loaded.items.map(item => item.week_label))].filter(Boolean).join(', ') || 'camp',
+          whenLabel: campDates(loaded),
         },
-      }, noticeDeps(env as never));
+      }, noticeDepsFor(pool, env as never));
       confirmationSent = notice.sent;
     } catch {
       confirmationSent = false;
@@ -798,6 +811,7 @@ export async function handleCampRegistration(input: {
   env: CampRegistrationEnv;
   pool: SqlPool;
   asOf?: string;
+  clientIp?: string;
 }): Promise<CampDispatchResult> {
   const { method, parts, search, body, env, pool } = input;
   const asOf = /^\d{4}-\d{2}-\d{2}$/.test(String(input.asOf || search.get('asOf') || ''))
@@ -827,11 +841,12 @@ export async function handleCampRegistration(input: {
     const children = cleanChildren(body.children);
     const contactRaw = (body.contact && typeof body.contact === 'object' ? body.contact : body) as Record<string, unknown>;
     const cart = priceCart({ weeks: selected, children });
-    const result = await startRegistration(pool, cart, {
+    await assertPublicWriteLimits(pool, env as PublicGuardEnv, { endpoint: 'camp', ip: input.clientIp, email: contactRaw.email ?? contactRaw.contactEmail, target: 'all', perTarget: 120 });
+    const result = await withTx(pool, client => startRegistration(client, cart, {
       name: contactRaw.name ?? contactRaw.contactName,
       email: contactRaw.email ?? contactRaw.contactEmail,
       clientKey: (body.clientKey ?? body.clientRegKey ?? contactRaw.clientKey) as string | null | undefined,
-    });
+    }));
     return RESULT(result.reused ? 200 : 201, {
       registration: result,
       cart: { weekCount: cart.weekCount, childCount: cart.childCount, subtotalCents: cart.subtotalCents, totalCents: cart.totalCents, totalLabel: cart.totalLabel, discountCents: cart.discountCents },

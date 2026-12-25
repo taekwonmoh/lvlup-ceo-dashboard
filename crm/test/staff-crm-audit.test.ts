@@ -33,7 +33,7 @@ test('desk today counts paid revenue and historical enrollments from started_on'
   assert.match(src, /reconstructActiveMonths/);
   assert.equal(src.includes('index === months.length - 1 ? members : 0'), false);
   assert.match(src, /joined_on/);
-  assert.match(src, /coalesce\(joined_on, trial_on, imported_at::date\)/);
+  assert.match(src, /coalesce\(joined_on, trial_on, \(imported_at at time zone 'America\/Chicago'\)::date\)/);
 });
 
 test('members list is one row per student and includes amount and card status', () => {
@@ -56,14 +56,14 @@ test('live drawer copy, family, attendance, and payments are wired', () => {
   assert.match(staff, /\/v1\/desk\/members\//);
   assert.match(staff, /Payment history/);
   assert.match(live, /profileFamilyHtml: function \(who, ui\)/);
-  assert.match(staff, /The live CRM API is offline. The roster could not be loaded/);
+  assert.match(staff, /The CRM did not answer. The roster could not be loaded/);
 });
 
 test('schedule pull covers more than 41 days and leads return a total', () => {
   const staff = read('../ui/staff.js');
   const desk = read('../src/desk-live.ts');
   assert.equal(staff.includes('rules.addDays(from, 41)'), false);
-  assert.match(staff, /rules\.addDays\(store\.today, 75\)/);
+  assert.match(staff, /rules\.addDays\(store\.today, wide \? 75 : 7\)/);
   assert.match(desk, /total: liveCount \+ importedCount/);
   assert.match(staff, /liveLeadsTotal/);
 });
@@ -83,21 +83,21 @@ test('compose FAB sits above the tab bar and badges do not cover icons', () => {
   assert.equal(css.includes('bottom: calc(78px + env(safe-area-inset-bottom'), false);
 });
 
-test('billing summary reads imported payments and charging stays parked', () => {
+test('billing summary reads imported payments and the payments ledger', () => {
   const live = read('../src/financials-live.ts');
   const routes = read('../worker/src/routes.ts');
   const staff = read('../ui/staff.js');
   assert.match(live, /from imported_payments/);
-  assert.match(live, /BILLING_CHARGES_ENABLED=0/);
+  assert.match(live, /from manual_payments/);
   assert.match(routes, /liveFinancialsSummary/);
-  assert.match(staff, /BILLING_CHARGES_ENABLED=0/);
+  assert.doesNotMatch(staff, /BILLING_CHARGES_ENABLED=/);
 });
 
 test('pro shop sales history reads imported_pro_shop_sales', () => {
-  const shop = read('../src/pro-shop.ts');
+  const shop = read('../src/shop-sales-history.ts');
   const ui = read('../ui/pos-desk.js');
   assert.match(shop, /imported_pro_shop_sales/);
-  assert.match(shop, /parts\[2\] === 'sales'/);
+  assert.match(shop, /parts\[2\] !== 'sales'/);
   assert.match(ui, /\/v1\/pro-shop\/sales/);
   assert.match(ui, /tab\('sales', 'Sales'\)/);
 });

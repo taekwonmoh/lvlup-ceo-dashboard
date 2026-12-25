@@ -11,7 +11,7 @@ const root = dirname(fileURLToPath(import.meta.url));
 const read = (rel: string) => readFileSync(join(root, rel), 'utf8');
 
 export type Reply = { status: number; body: unknown };
-type Answer = (path: string, body?: any) => Reply | Promise<Reply>;
+type Answer = (path: string, body?: any, method?: string, query?: URLSearchParams) => Reply | Promise<Reply>;
 type Handler = (event: Record<string, unknown>) => void;
 
 export const REFUSED: Reply = { status: 401, body: { error: { message: 'Sign in again.' } } };
@@ -26,7 +26,15 @@ function memory() {
   };
 }
 
-export function bootDesk(hash: string, first: Answer) {
+/** Enough of a media query for the width rules the desk asks about. */
+function fits(query: string, width: number) {
+  const min = /min-width:\s*(\d+)px/.exec(query);
+  const max = /max-width:\s*(\d+)px/.exec(query);
+  if (!(min || max) || /orientation|pointer|hover/.test(query)) return false;
+  return (!min || width >= Number(min[1])) && (!max || width <= Number(max[1]));
+}
+
+export function bootDesk(hash: string, first: Answer, width = 0) {
   let answer = first;
   const calls: string[] = [];
   /** Form fields a test has filled in, by element id. */
@@ -48,8 +56,8 @@ export function bootDesk(hash: string, first: Answer) {
     navigator: { userAgent: 'test', clipboard: null },
     sessionStorage: session,
     localStorage: memory(),
-    matchMedia: () => ({ matches: false, addEventListener() {}, addListener() {} }),
-    innerWidth: 1280, innerHeight: 900, scrollY: 0, scrollTo() {},
+    matchMedia: (query: string) => ({ matches: width > 0 && fits(query, width), addEventListener() {}, addListener() {} }),
+    innerWidth: width || 1280, innerHeight: 900, scrollY: 0, scrollTo() {},
     addEventListener() {}, removeEventListener() {},
     setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
     requestAnimationFrame: () => 0,
@@ -59,12 +67,12 @@ export function bootDesk(hash: string, first: Answer) {
       querySelector: () => null, querySelectorAll: () => [], createElement: node, addEventListener: listen,
     },
     crypto: globalThis.crypto,
-    fetch: (url: string, init?: { body?: string }) => {
+    fetch: (url: string, init?: { body?: string; method?: string }) => {
       const path = new URL(url).pathname;
       calls.push(path);
       // A broken guard would spin forever. Stop answering so the test fails instead of hanging.
       if (calls.length > LIMIT) return new Promise(() => {});
-      return new Promise((resolve) => setImmediate(resolve)).then(() => answer(path, init?.body ? JSON.parse(init.body) : undefined)).then((reply) => ({
+      return new Promise((resolve) => setImmediate(resolve)).then(() => answer(path, init?.body ? JSON.parse(init.body) : undefined, init?.method || 'GET', new URL(url).searchParams)).then((reply) => ({
         ok: reply.status >= 200 && reply.status < 300,
         status: reply.status,
         text: () => Promise.resolve(JSON.stringify(reply.body)),
@@ -91,12 +99,28 @@ export function bootDesk(hash: string, first: Answer) {
     html: () => app.innerHTML,
     count: (path: string) => calls.filter((row) => row === path).length,
     total: () => calls.length,
+    paths: () => calls.slice(),
     answerWith(next: Answer) { answer = next; },
     async settle() { for (let i = 0; i < 400; i += 1) await new Promise((resolve) => setImmediate(resolve)); },
     click(act: string, attrs: Record<string, string> = {}) {
       const el = { getAttribute: (name: string) => (name === 'data-act' ? act : attrs[name] ?? null), closest: (_sel: string): unknown => null, classList: { contains: () => false } };
       el.closest = (sel: string) => (sel === '[data-act]' ? el : null);
       for (const fn of handlers.click || []) fn({ target: el, preventDefault() {}, stopPropagation() {} });
+    },
+    /** Types in a box, flips a switch (boolean), or picks from a list. */
+    type(act: string, attrs: Record<string, string>, value: string | boolean) {
+      const box = typeof value === 'boolean';
+      const el = {
+        id: '', tagName: 'INPUT', type: box ? 'checkbox' : 'text', value: box ? 'on' : value, checked: value === true,
+        getAttribute: (name: string) => (name === 'data-act' ? act : attrs[name] ?? null), closest: () => null, classList: { contains: () => false },
+      };
+      for (const kind of ['input', 'change']) for (const fn of handlers[kind] || []) fn({ target: el, preventDefault() {}, stopPropagation() {} });
+    },
+    /** Types in the box with this id, and leaves the text there to be read. */
+    typeInto(id: string, value: string, attrs: Record<string, string> = {}) {
+      fields[id] = value;
+      const el = { id, value, getAttribute: (name: string) => (name === 'id' ? id : attrs[name] ?? null), closest: () => null, matches: () => false, classList: { contains: () => false } };
+      for (const fn of handlers.input || []) fn({ target: el, preventDefault() {}, stopPropagation() {} });
     },
   };
 }

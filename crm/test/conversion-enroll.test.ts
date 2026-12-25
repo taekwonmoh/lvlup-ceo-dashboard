@@ -98,10 +98,15 @@ function makeMock(seed: { leads?: Row[]; plans?: Row[]; enrollments?: Row[] } = 
       return { rows: row ? [{ ...row }] : [], rowCount: row ? 1 : 0 };
     }
     // --- member creation (shared insertConvertedMember SQL) ---
-    if (q.startsWith('select id from guardians where email')) {
+    // --- household match and student match (enroll-household.ts) ---
+    if (q.startsWith('select pg_advisory_xact_lock') || q.startsWith('update guardians')) return { rows: [], rowCount: 0 };
+    if (q.startsWith('select g.id, lower(g.email) = $1 as by_email')) {
       const g = guardians.find(x => x.email === params[0]);
-      return { rows: g ? [{ id: g.id }] : [], rowCount: g ? 1 : 0 };
+      return { rows: g ? [{ id: g.id, by_email: true, family_id: null }] : [], rowCount: g ? 1 : 0 };
     }
+    if (q.startsWith('select m.id, l.name as school')) return { rows: [], rowCount: 0 };
+    if (q.includes('from lead_waivers')) return { rows: [], rowCount: 0 };
+    if (q.startsWith('select 1 from payment_profiles')) return { rows: [{}], rowCount: 1 };
     if (q.startsWith('insert into guardians')) {
       const id = uuid();
       guardians.push({ id, email: params[0], first_name: params[1], last_name: params[2] });
@@ -152,6 +157,8 @@ function makeMock(seed: { leads?: Row[]; plans?: Row[]; enrollments?: Row[] } = 
       return { rows: [{ id }], rowCount: 1 };
     }
 
+    // The billing schedule is checked on a real database in billing-schedule-db.test.ts.
+    if (q.startsWith('select ms.location_id, p.name as plan_name')) return { rows: [], rowCount: 0 };
     throw new Error('unexpected sql: ' + sql);
   };
 
@@ -184,10 +191,10 @@ function seed() {
       { id: OTHER_LEAD_ID, location_id: WAUNAKEE, pipeline_status: 'trial_booked', first_name: 'Sam', last_name: 'Jones', child_name: 'Sam Jones', guardian_name: 'Lee Jones', email: 'lee@example.com', converted_member_id: null },
     ],
     plans: [
-      { id: PLAN_TKD, location_id: WAUNAKEE, name: 'Taekwondo', program: 'taekwondo', amount_cents: 16900, interval: 'every_4_weeks', active: true },
-      { id: PLAN_LEG, location_id: WAUNAKEE, name: 'Taekwondo — Legacy', program: 'leadership', amount_cents: 24900, interval: 'monthly', active: true },
-      { id: PLAN_TEAM, location_id: WAUNAKEE, name: 'Competition Team (Season)', program: 'taekwondo', amount_cents: 20000, interval: 'prepaid_term', active: true },
-      { id: PLAN_GONINJA, location_id: GONINJA, name: 'Go Ninja Monthly', program: 'goninja', amount_cents: 12900, interval: 'monthly', active: true },
+      { id: PLAN_TKD, location_id: WAUNAKEE, name: 'Taekwondo', program: 'taekwondo', amount_cents: 16900, interval: 'every_4_weeks', active: true, listed: true },
+      { id: PLAN_LEG, location_id: WAUNAKEE, name: 'Taekwondo — Legacy', program: 'leadership', amount_cents: 24900, interval: 'monthly', active: true, listed: true },
+      { id: PLAN_TEAM, location_id: WAUNAKEE, name: 'Competition Team (Season)', program: 'taekwondo', amount_cents: 20000, interval: 'prepaid_term', active: true, listed: true },
+      { id: PLAN_GONINJA, location_id: GONINJA, name: 'Go Ninja Monthly', program: 'goninja', amount_cents: 12900, interval: 'monthly', active: true, listed: true },
     ],
   };
 }
@@ -329,9 +336,9 @@ const PLAN_UNL_LEG = '00000000-0000-4000-9000-0000000000b3';
 /** Add frequency-variant plans to a mock without changing the base listPlans counts. */
 function withFrequencyPlans(mock: ReturnType<typeof makeMock>) {
   mock.plans.push(
-    { id: PLAN_2X, location_id: WAUNAKEE, name: 'Taekwondo 2x/week', program: 'taekwondo', amount_cents: 16900, interval: 'every_4_weeks', active: true },
-    { id: PLAN_UNL, location_id: WAUNAKEE, name: 'Taekwondo Unlimited', program: 'taekwondo', amount_cents: 22900, interval: 'monthly', active: true },
-    { id: PLAN_UNL_LEG, location_id: WAUNAKEE, name: 'Taekwondo Unlimited — Legacy', program: 'leadership', amount_cents: 29900, interval: 'monthly', active: true },
+    { id: PLAN_2X, location_id: WAUNAKEE, name: 'Taekwondo 2x/week', program: 'taekwondo', amount_cents: 16900, interval: 'every_4_weeks', active: true, listed: true },
+    { id: PLAN_UNL, location_id: WAUNAKEE, name: 'Taekwondo Unlimited', program: 'taekwondo', amount_cents: 22900, interval: 'monthly', active: true, listed: true },
+    { id: PLAN_UNL_LEG, location_id: WAUNAKEE, name: 'Taekwondo Unlimited — Legacy', program: 'leadership', amount_cents: 29900, interval: 'monthly', active: true, listed: true },
   );
 }
 
@@ -535,12 +542,17 @@ test('a card or phone field in the body is rejected at the route', async () => {
   assert.equal(mock.members.length, 0);
 });
 
-test('a live gateway is refused outright', async () => {
-  const mock = makeMock(seed());
+test('with live payments on, staff can enroll and a family cannot enroll itself', async () => {
+  const live = { ...OFF, AUTHORIZENET_LIVE: '1' } as any;
   await assert.rejects(
-    () => convertWithPlan(mock.pool, { ...OFF, AUTHORIZENET_LIVE: '1' } as any, { leadId: LEAD_ID, planId: PLAN_TKD, actor: staff(), mode: 'staff' }),
+    () => convertWithPlan(makeMock(seed()).pool, live, { leadId: LEAD_ID, planId: PLAN_TKD, actor: guardian(), mode: 'self_serve' }),
     (e: any) => e instanceof CrmError && e.code === 'live_disabled',
   );
+  const mock = makeMock(seed());
+  const res = await convertWithPlan(mock.pool, live, { leadId: LEAD_ID, planId: PLAN_TKD, actor: staff(), mode: 'staff' });
+  assert.equal(res.status, 201);
+  assert.equal((res.body as any).charged, false);
+  assert.equal(mock.members.length, 1);
 });
 
 // ===========================================================================
@@ -633,7 +645,10 @@ test('plain convertTrial still creates a member with NO billing and charged:fals
       const row = leads.find(r => r.id === params[0]);
       return { rows: row ? [{ ...row }] : [], rowCount: row ? 1 : 0 };
     }
-    if (q.startsWith('select id from guardians where email')) return { rows: [], rowCount: 0 };
+    if (q.startsWith('select pg_advisory_xact_lock') || q.startsWith('update guardians')) return { rows: [], rowCount: 0 };
+    if (q.startsWith('select g.id, lower(g.email) = $1 as by_email')) return { rows: [], rowCount: 0 };
+    if (q.startsWith('select m.id, l.name as school')) return { rows: [], rowCount: 0 };
+    if (q.includes('from lead_waivers')) return { rows: [], rowCount: 0 };
     if (q.startsWith('insert into guardians')) return { rows: [{ id: uuid() }], rowCount: 1 };
     if (q.startsWith('insert into families')) return { rows: [{ id: uuid() }], rowCount: 1 };
     if (q.startsWith('insert into guardian_families')) return { rows: [], rowCount: 1 };

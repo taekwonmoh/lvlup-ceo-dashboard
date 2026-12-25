@@ -5,11 +5,17 @@
 import type { Actor } from './auth.ts';
 import { assertStaff, canSeeLocation } from './auth.ts';
 import { findCardPayload } from './charge-gate.ts';
-import { loadActivePromo, normalizePromoCode, promoDiscountCents } from './shop-promos.ts';
+import { normalizePromoCode, promoDiscountCents, requirePromo } from './shop-promos.ts';
 import { CrmError } from './errors.ts';
-import { assertUuid, withTx, type SqlPool } from './query.ts';
-import { applyStockMove, type StockBook } from './pos-stock.ts';
-import { handleDesk, isDeskPath } from './pos-fulfillment.ts';
+import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
+import { applyStockCount, applyStockMove } from './pos-stock.ts';
+import { actorSchools, handleDesk, isDeskPath } from './pos-fulfillment.ts';
+import { handleSales, isSalesPath } from './shop-sales-history.ts';
+import { handleSaleStock, isSaleStockPath } from './shop-sales.ts';
+import type { ReportEnv } from './authnet-reports.ts';
+import type { FollowUpDeps } from './payment-followup.ts';
+import type { RefundEnv } from './refund-access.ts';
+import { lockStock, missingSchema, saveStock } from './shop-stock.ts';
 import {
   importShopCatalog,
   fetchShopCatalog,
@@ -160,8 +166,7 @@ export function isProShopPath(method: string, parts: string[]): boolean {
   if (parts[2] === 'orders' && method === 'GET' && parts.length === 3) return true;
   if (parts[2] === 'orders' && method === 'POST' && parts.length === 3) return true;
   if (parts[2] === 'board' && method === 'GET' && parts.length === 3) return true;
-  if (parts[2] === 'sales' && method === 'GET' && parts.length === 3) return true;
-  if (isDeskPath(method, parts)) return true;
+  if (isDeskPath(method, parts) || isSaleStockPath(method, parts) || isSalesPath(method, parts)) return true;
   if (parts[2] === 'orders' && method === 'PATCH' && parts[4] === 'fulfillment' && parts.length === 5) return true;
   if (parts[2] === 'orders' && method === 'PATCH' && parts[4] === 'lines' && parts[6] === 'backorder' && parts.length === 7) return true;
   return false;
@@ -177,14 +182,15 @@ export function isPublicShopPath(method: string, parts: string[]): boolean {
  *   GET  /v1/shop/catalog           (public member storefront read)
  *   GET  /v1/shop/inventory         (staff)
  *   POST /v1/shop/inventory         (staff add/edit)
- *   POST /v1/shop/inventory/adjust  (staff stock move: received, sold, damaged, transfer, adjust)
- *   POST /v1/platform/shop/import   (staff — GymDesk catalog import)
+ *   POST /v1/shop/inventory/adjust  (staff stock move or shelf count)
+ *   POST /v1/shop/inventory/group   (staff — one save for every size of a product)
+ *   POST /v1/platform/shop/import   (admin — GymDesk catalog import)
  */
 export function isShopPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1') return false;
   if (parts[1] === 'shop' && parts[2] === 'catalog' && method === 'GET' && parts.length === 3) return true;
   if (parts[1] === 'shop' && parts[2] === 'inventory' && (method === 'GET' || method === 'POST') && parts.length === 3) return true;
-  if (parts[1] === 'shop' && parts[2] === 'inventory' && parts[3] === 'adjust' && method === 'POST' && parts.length === 4) return true;
+  if (parts[1] === 'shop' && parts[2] === 'inventory' && (parts[3] === 'adjust' || parts[3] === 'group') && method === 'POST' && parts.length === 4) return true;
   if (parts[1] === 'platform' && parts[2] === 'shop' && parts[3] === 'import' && method === 'POST' && parts.length === 4) return true;
   return false;
 }
@@ -466,8 +472,9 @@ async function logOrderEvent(
 
 async function createOrder(pool: SqlPool, actor: Actor, body: Record<string, unknown>, env: ProShopEnv) {
   rejectUnsafe(body);
-  if (chargesEnabled(env)) {
-    throw new CrmError(403, 'charges_disabled', 'Charging is off.');
+  // This order has no sales tax and staff do not watch its board, so a family cannot place one.
+  if (chargesEnabled(env) && actor.role !== 'admin' && actor.role !== 'staff') {
+    throw new CrmError(403, 'ask_front_desk', 'Ask at the front desk to buy this item. Nothing was ordered.');
   }
   const memberId = assertUuid(String(body.memberId || ''));
   const method = String(body.fulfillmentMethod || '');
@@ -544,8 +551,7 @@ async function createOrder(pool: SqlPool, actor: Actor, body: Record<string, unk
   let appliedPromo: string | null = null;
   const promoCodeRaw = body.promoCode == null ? '' : normalizePromoCode(body.promoCode);
   if (promoCodeRaw) {
-    const promo = await loadActivePromo(pool, promoCodeRaw);
-    if (!promo) throw new CrmError(400, 'bad_promo', 'That promo code is not valid.');
+    const promo = await requirePromo(pool, promoCodeRaw, pickupLocationId || String(who.location_id));
     discount += promoDiscountCents(promo, subtotal);
     appliedPromo = promo.code;
   }
@@ -668,9 +674,8 @@ async function listOrders(pool: SqlPool, actor: Actor, search: URLSearchParams) 
   };
 }
 
-async function patchFulfillment(pool: SqlPool, actor: Actor, id: string, body: Record<string, unknown>, env: ProShopEnv) {
+async function patchFulfillment(pool: SqlPool, actor: Actor, id: string, body: Record<string, unknown>) {
   rejectUnsafe(body);
-  if (chargesEnabled(env)) throw new CrmError(403, 'charges_disabled', 'Charging is off.');
   if (actor.role !== 'admin' && actor.role !== 'staff') {
     throw new CrmError(403, 'forbidden', 'Staff only.');
   }
@@ -734,10 +739,8 @@ async function patchLineBackorder(
   orderId: string,
   lineId: string,
   body: Record<string, unknown>,
-  env: ProShopEnv,
 ) {
   rejectUnsafe(body);
-  if (chargesEnabled(env)) throw new CrmError(403, 'charges_disabled', 'Charging is off.');
   if (actor.role !== 'admin' && actor.role !== 'staff') {
     throw new CrmError(403, 'forbidden', 'Staff only.');
   }
@@ -875,7 +878,7 @@ async function readBoard(pool: SqlPool, actor: Actor, search: URLSearchParams) {
 // ===========================================================================
 
 const CATALOG_COLS =
-  'id, sku, name, brand, category, description, price_cents, fulfillment_modes, variants, photo_url, stock_qty, low_stock_at, active, gymdesk_product_id';
+  'id, sku, name, brand, category, description, price_cents, fulfillment_modes, variants, photo_url, stock_qty, low_stock_at, active, gymdesk_product_id, product_group';
 
 function presentCatalogItem(row: Record<string, unknown>) {
   const modes = Array.isArray(row.fulfillment_modes) ? (row.fulfillment_modes as string[]) : [];
@@ -894,14 +897,28 @@ function presentCatalogItem(row: Record<string, unknown>) {
     pickup: modes.includes('studio_pickup'),
     shipToHome: modes.includes('ship_to_home'),
     variants,
+    productGroup: (row.product_group as string | null) ?? null,
     stockStatus: status,
     available: status !== 'out',
   };
 }
 
+/** The five sample items every new database starts with, as migration 014 wrote them. */
+const SAMPLE_ITEMS: Record<string, [name: string, priceCents: number]> = {
+  'uniform-dobok': ['Uniform (Dobok)', 5500], 'sparring-kit': ['Sparring Gear Kit', 8900], 'bo-staff': ['Bo Staff', 3500],
+  'lvlup-hoodie': ['LVLUP Hoodie', 4500], 'goninja-grip-socks': ['Go Ninja Grip Socks', 1200],
+};
+
+/** Still an untouched sample. One with a GymDesk id, a new name, or a new price is a real item somebody made from it. */
+function isSampleItem(row: Record<string, unknown>): boolean {
+  const sample = SAMPLE_ITEMS[String(row.sku)];
+  return !!sample && !row.gymdesk_product_id && row.name === sample[0] && Number(row.price_cents) === sample[1];
+}
+
 function presentInventoryItem(row: Record<string, unknown>) {
   return {
     ...presentCatalogItem(row),
+    sample: isSampleItem(row),
     active: row.active,
     stockQty: (row.stock_qty as number | null) ?? null,
     lowStockAt: row.low_stock_at ?? 5,
@@ -911,18 +928,14 @@ function presentInventoryItem(row: Record<string, unknown>) {
   };
 }
 
-function missingSchema(err: unknown, token: string): boolean {
-  const pg = err as { code?: string; message?: string };
-  const message = pg.message || '';
-  if (pg.code !== '42P01' && pg.code !== '42703') return false;
-  return message.includes(token);
-}
-
 /** School rows. Empty when migration 138 is not applied yet. */
-async function readLocationStock(pool: SqlPool): Promise<Map<string, Array<{ locationId: string; qty: number }>>> {
+async function readLocationStock(pool: Sql, ids: string[] | null = null): Promise<Map<string, Array<{ locationId: string; qty: number }>>> {
   const map = new Map<string, Array<{ locationId: string; qty: number }>>();
   try {
-    const rows = await pool.query(`select item_id, location_id, qty from pro_shop_location_stock`);
+    const rows = await pool.query(
+      `select item_id, location_id, qty from pro_shop_location_stock where ($1::uuid[] is null or item_id = any($1::uuid[]))`,
+      [ids],
+    );
     for (const row of rows.rows) {
       const id = String(row.item_id);
       const list = map.get(id) || [];
@@ -937,10 +950,13 @@ async function readLocationStock(pool: SqlPool): Promise<Map<string, Array<{ loc
 }
 
 /** Optional unit cost. Empty when the cost column is not applied yet. */
-async function readItemCosts(pool: SqlPool): Promise<Map<string, number | null>> {
+async function readItemCosts(pool: Sql, ids: string[] | null = null): Promise<Map<string, number | null>> {
   const map = new Map<string, number | null>();
   try {
-    const rows = await pool.query(`select id, cost_cents from pro_shop_items`);
+    const rows = await pool.query(
+      `select id, cost_cents from pro_shop_items where ($1::uuid[] is null or id = any($1::uuid[]))`,
+      [ids],
+    );
     for (const row of rows.rows) {
       map.set(String(row.id), row.cost_cents == null ? null : Number(row.cost_cents));
     }
@@ -974,9 +990,8 @@ function hasOwn(body: Record<string, unknown>, key: string): boolean {
 
 function cleanCategory(raw: unknown): string {
   const category = String(raw ?? '').trim();
-  if (!category || category.length > 80 || /(tel|sms):/i.test(category)) {
-    throw new CrmError(400, 'bad_category', 'Pick a category.');
-  }
+  if (!category || /(tel|sms):/i.test(category)) throw new CrmError(400, 'bad_category', 'Pick a category.');
+  if (category.length > 40) throw new CrmError(400, 'bad_category', 'Keep the category to 40 characters.');
   return category;
 }
 
@@ -988,6 +1003,7 @@ async function readCatalog(pool: SqlPool) {
   const byCat = new Map<string, ReturnType<typeof presentCatalogItem>[]>();
   for (const row of rows.rows) {
     if (isStaffOnlyCatalogItem(row.name, row.category)) continue;
+    if (isSampleItem(row)) continue;
     const item = presentCatalogItem(row);
     const bucket = String(item.category || STOREFRONT_FALLBACK);
     if (!byCat.has(bucket)) byCat.set(bucket, []);
@@ -1040,7 +1056,7 @@ async function listInventory(pool: SqlPool, actor: Actor, search: URLSearchParam
   if (filter === 'low') filtered = items.filter(i => i.stockStatus === 'low');
   else if (filter === 'out') filtered = items.filter(i => i.stockStatus === 'out');
   else if (filter === 'attention') filtered = items.filter(i => i.stockStatus === 'low' || i.stockStatus === 'out');
-  return { status: 200, body: { items: filtered, counts, charges: false, preview: true } };
+  return { status: 200, body: { items: filtered, counts, schools: actorSchools(actor), charges: false, preview: true } };
 }
 
 function cleanPhotoUrl(raw: unknown): string | null {
@@ -1077,7 +1093,7 @@ function cleanModes(raw: unknown): string[] {
 }
 
 // A variant is a size string, or { label, color?, size?, rank? } for a swatch / belt.
-type Variant = string | { label: string; color?: string; size?: string; rank?: string };
+type Variant = string | { label: string; color?: string; colorName?: string; size?: string; rank?: string };
 
 function cleanShortLabel(raw: unknown, field: string): string | undefined {
   const text = String(raw ?? '').trim();
@@ -1093,17 +1109,19 @@ function cleanVariants(raw: unknown): Variant[] {
   if (!Array.isArray(raw)) throw new CrmError(400, 'bad_variants', 'Variants must be a list.');
   const out: Variant[] = [];
   for (const v of raw) {
-    // Object form: { label, color } — color is a hex swatch for the UI only.
+    // Object form. color is a hex swatch for the UI only, so a color typed as a word is its name.
     if (v && typeof v === 'object' && !Array.isArray(v)) {
       const label = String((v as Record<string, unknown>).label ?? '').trim();
       if (!label) continue;
       if (label.length > 40 || /(tel|sms):/i.test(label)) throw new CrmError(400, 'bad_variants', 'A variant is too long or has a bad link.');
       const colorRaw = String((v as Record<string, unknown>).color ?? '').trim();
       const color = /^#[0-9a-fA-F]{3,8}$/.test(colorRaw) ? colorRaw : undefined;
+      const colorName = cleanShortLabel((v as Record<string, unknown>).colorName, 'color') || (color ? undefined : cleanShortLabel(colorRaw, 'color'));
       const size = cleanShortLabel((v as Record<string, unknown>).size, 'size');
       const rank = cleanShortLabel((v as Record<string, unknown>).rank, 'rank');
-      const shaped: { label: string; color?: string; size?: string; rank?: string } = { label };
+      const shaped: { label: string; color?: string; colorName?: string; size?: string; rank?: string } = { label };
       if (color) shaped.color = color;
+      if (colorName) shaped.colorName = colorName;
       if (size) shaped.size = size;
       if (rank) shaped.rank = rank;
       out.push(shaped);
@@ -1124,9 +1142,8 @@ function variantLabels(variants: unknown): string[] {
 }
 
 /** Staff add/edit of a catalog item. Validates; never charges; rejects card/phone. */
-async function upsertInventoryItem(pool: SqlPool, actor: Actor, body: Record<string, unknown>, env: ProShopEnv) {
+async function upsertInventoryItem(pool: SqlPool, actor: Actor, body: Record<string, unknown>) {
   rejectUnsafe(body);
-  if (chargesEnabled(env)) throw new CrmError(403, 'charges_disabled', 'Charging is off.');
   if (actor.role !== 'admin' && actor.role !== 'staff') throw new CrmError(403, 'forbidden', 'Staff only.');
 
   const name = String(body.name || '').trim();
@@ -1161,18 +1178,17 @@ async function upsertInventoryItem(pool: SqlPool, actor: Actor, body: Record<str
       : (Array.isArray(prior.fulfillment_modes) ? (prior.fulfillment_modes as string[]) : ['studio_pickup']);
     const variants = hasOwn(body, 'variants')
       ? cleanVariants(body.variants)
-      : (Array.isArray(prior.variants) ? cleanVariants(prior.variants) : []);
+      : (Array.isArray(prior.variants) ? prior.variants : []);
     const photoUrl = hasOwn(body, 'photoUrl') || hasOwn(body, 'photo_url')
       ? cleanPhotoUrl(body.photoUrl ?? body.photo_url)
       : ((prior.photo_url as string | null) ?? null);
-    const stockQty = hasOwn(body, 'stockQty') || hasOwn(body, 'stock_qty')
-      ? cleanStock(body.stockQty ?? body.stock_qty)
-      : ((prior.stock_qty as number | null) ?? null);
     const lowStockAt = hasOwn(body, 'lowStockAt')
       ? (body.lowStockAt == null || body.lowStockAt === '' ? 5 : cleanStock(body.lowStockAt))
       : (prior.low_stock_at == null ? 5 : Number(prior.low_stock_at));
     const active = hasOwn(body, 'active') ? body.active !== false : prior.active !== false;
-    const params: unknown[] = [idRaw, name, brand, category, description, priceRaw, modes, JSON.stringify(variants), photoUrl, stockQty, lowStockAt, active];
+    const productGroup = hasOwn(body, 'productGroup') ? cleanGroup(body.productGroup) : ((prior.product_group as string | null) ?? null);
+    // Stock is left alone. An open form holds an old count, and saving it would undo sales made since.
+    const params: unknown[] = [idRaw, name, brand, category, description, priceRaw, modes, JSON.stringify(variants), photoUrl, lowStockAt, active, productGroup];
     if (hasCost) params.push(costCents);
     let updated;
     try {
@@ -1180,74 +1196,223 @@ async function upsertInventoryItem(pool: SqlPool, actor: Actor, body: Record<str
         `update pro_shop_items set
            name = $2, brand = $3, category = $4, description = $5, price_cents = $6,
            fulfillment_modes = $7::text[], variants = $8::jsonb, photo_url = $9,
-           stock_qty = $10, low_stock_at = $11, active = $12${hasCost ? ', cost_cents = $13' : ''}
+           low_stock_at = $10, active = $11, product_group = $12${hasCost ? ', cost_cents = $13' : ''}
          where id = $1
          returning ${CATALOG_COLS}`,
         params,
       );
     } catch (err) {
       if (hasCost && missingSchema(err, 'cost_cents')) {
-        throw new CrmError(503, 'migration_required', 'Saving a cost needs migration 138. Nothing was changed and nothing was charged.');
+        throw new CrmError(503, 'migration_required', 'Saving a cost is not set up yet. Nothing was changed.');
       }
       throw err;
     }
     if (!updated.rows[0]) throw new CrmError(404, 'not_found', 'Not found.');
     const item = presentInventoryItem(updated.rows[0]);
-    if (hasCost) item.costCents = costCents;
+    item.locations = (await readLocationStock(pool, [idRaw])).get(idRaw) || [];
+    item.costCents = hasCost ? costCents : (await readItemCosts(pool, [idRaw])).get(idRaw) ?? null;
     return { status: 200, body: { item, charges: false, preview: true } };
   }
 
-  const category = cleanCategory(body.category);
-  const description = String(body.description || name).trim();
-  if (description.length < 1 || description.length > 400 || /(tel|sms):/i.test(description)) {
-    throw new CrmError(400, 'bad_description', 'Add a short description (1–400 characters).');
-  }
-  const modes = cleanModes(body.fulfillmentModes);
-  const variants = cleanVariants(body.variants);
-  const photoUrl = cleanPhotoUrl(body.photoUrl ?? body.photo_url);
-  const stockQty = cleanStock(body.stockQty ?? body.stock_qty);
-  const lowStockAt = body.lowStockAt == null || body.lowStockAt === '' ? 5 : cleanStock(body.lowStockAt);
-  const sku = sanitizeShopSku(body.sku, name);
-  const insertParams: unknown[] = [sku, name, brand, category, description, priceRaw, modes, JSON.stringify(variants), photoUrl, stockQty, lowStockAt];
-  if (hasCost) insertParams.push(costCents);
-  let inserted;
-  try {
-    inserted = await pool.query(
-      hasCost
-        ? `insert into pro_shop_items
-             (sku, name, brand, category, description, price_cents, fulfillment_modes, variants, photo_url, stock_qty, low_stock_at, cost_cents, active, sort_order)
-           values ($1,$2,$3,$4,$5,$6,$7::text[],$8::jsonb,$9,$10,$11,$12,true,
-                   coalesce((select max(sort_order) + 1 from pro_shop_items), 0))
-           returning ${CATALOG_COLS}`
-        : `insert into pro_shop_items
-             (sku, name, brand, category, description, price_cents, fulfillment_modes, variants, photo_url, stock_qty, low_stock_at, active, sort_order)
-           values ($1,$2,$3,$4,$5,$6,$7::text[],$8::jsonb,$9,$10,$11,true,
-                   coalesce((select max(sort_order) + 1 from pro_shop_items), 0))
-           returning ${CATALOG_COLS}`,
-      insertParams,
-    );
-  } catch (err) {
-    if (hasCost && missingSchema(err, 'cost_cents')) {
-      throw new CrmError(503, 'migration_required', 'Saving a cost needs migration 138. Nothing was changed and nothing was charged.');
-    }
-    throw err;
-  }
-  const created = presentInventoryItem(inserted.rows[0]);
-  if (hasCost) created.costCents = costCents;
+  const created = await insertItem(pool, {
+    sku: String(body.sku ?? '').trim(),
+    name,
+    brand,
+    category: cleanCategory(body.category),
+    description: cleanDescription(body.description, name),
+    priceCents: priceRaw,
+    modes: cleanModes(body.fulfillmentModes),
+    variants: cleanVariants(body.variants),
+    photoUrl: cleanPhotoUrl(body.photoUrl ?? body.photo_url),
+    stockQty: cleanStock(body.stockQty ?? body.stock_qty),
+    lowStockAt: body.lowStockAt == null || body.lowStockAt === '' ? 5 : cleanStock(body.lowStockAt),
+    productGroup: cleanGroup(body.productGroup),
+    costCents,
+  });
   return { status: 201, body: { item: created, charges: false, preview: true } };
 }
 
+type NewItem = {
+  /** What staff typed. Blank makes one from the name. */
+  sku: string;
+  name: string;
+  brand: string;
+  category: string;
+  description: string;
+  priceCents: number;
+  modes: string[];
+  variants: Variant[];
+  photoUrl: string | null;
+  stockQty: number | null;
+  lowStockAt: number | null;
+  productGroup: string | null;
+  costCents: number | null;
+};
+
+const SKU_TRIES = 200;
+
+/** Add one catalog row. A made-up SKU that is taken gets a number. A typed one is refused. */
+async function insertItem(db: Sql, item: NewItem) {
+  const first = sanitizeShopSku(item.sku, item.name);
+  for (let n = 1; n <= SKU_TRIES; n += 1) {
+    const sku = n === 1 ? first : first.slice(0, 39 - String(n).length).replace(/-+$/g, '') + '-' + n;
+    const params: unknown[] = [sku, item.name, item.brand, item.category, item.description, item.priceCents, item.modes,
+      JSON.stringify(item.variants), item.photoUrl, item.stockQty, item.lowStockAt, item.productGroup];
+    if (item.costCents != null) params.push(item.costCents);
+    let inserted;
+    try {
+      inserted = await db.query(
+        `insert into pro_shop_items
+           (sku, name, brand, category, description, price_cents, fulfillment_modes, variants, photo_url, stock_qty, low_stock_at, product_group${item.costCents != null ? ', cost_cents' : ''}, active, sort_order)
+         values ($1,$2,$3,$4,$5,$6,$7::text[],$8::jsonb,$9,$10,$11,$12${item.costCents != null ? ',$13' : ''},true,
+                 coalesce((select max(sort_order) + 1 from pro_shop_items), 0))
+         on conflict (sku) do nothing
+         returning ${CATALOG_COLS}`,
+        params,
+      );
+    } catch (err) {
+      if (missingSchema(err, 'cost_cents')) {
+        throw new CrmError(503, 'migration_required', 'Saving a cost is not set up yet. Nothing was changed.');
+      }
+      throw err;
+    }
+    if (inserted.rows[0]) {
+      const created = presentInventoryItem(inserted.rows[0]);
+      created.costCents = item.costCents;
+      return created;
+    }
+    if (item.sku) throw new CrmError(409, 'sku_taken', `Another item already uses the SKU ${sku}. Type a different one, or leave it blank.`);
+  }
+  throw new CrmError(409, 'sku_taken', 'Type a SKU for this item.');
+}
+
+function cleanDescription(raw: unknown, name: string): string {
+  const description = String(raw || name).trim();
+  if (description.length < 1 || description.length > 400 || /(tel|sms):/i.test(description)) {
+    throw new CrmError(400, 'bad_description', 'Add a short description (1–400 characters).');
+  }
+  return description;
+}
+
+/** The card a row belongs to. Blank groups it by its name. */
+function cleanGroup(raw: unknown): string | null {
+  const group = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!group) return null;
+  if (group.length > 80 || /(tel|sms):/i.test(group)) throw new CrmError(400, 'bad_group', 'Keep the card name to 80 characters.');
+  return group;
+}
+
 /**
- * Staff GymDesk catalog import. Upserts parsed store HTML into pro_shop_items,
- * keyed on the GymDesk product id (idempotent). Pass `categories` (already-fetched
+ * One save for a whole product: change what its sizes share, and add new sizes, all or
+ * nothing. Each size stays its own row with its own stock. Stock is not changed here.
+ */
+async function saveGroup(pool: SqlPool, actor: Actor, body: Record<string, unknown>) {
+  rejectUnsafe(body);
+  assertStaff(actor);
+  const ids = [...new Set(Array.isArray(body.ids) ? body.ids.map(id => String(id).toLowerCase()) : [])];
+  ids.forEach(id => assertUuid(id));
+  const shared = (body.shared && typeof body.shared === 'object' ? body.shared : {}) as Record<string, unknown>;
+  const sizes = Array.isArray(body.sizes) ? body.sizes as Array<Record<string, unknown>> : [];
+  if (ids.length > 200 || sizes.length > 60) throw new CrmError(400, 'too_many', 'That is too many sizes for one save.');
+
+  const set: Array<[string, unknown]> = [];
+  if (hasOwn(shared, 'name')) {
+    const name = String(shared.name || '').trim();
+    if (!name || name.length > 80 || /(tel|sms):/i.test(name)) throw new CrmError(400, 'bad_name', 'Add a product name (1–80 characters).');
+    set.push(['name', name]);
+  }
+  if (hasOwn(shared, 'brand')) {
+    const brand = String(shared.brand || '').trim().toLowerCase();
+    if (!['lvlup', 'goninja', 'shared'].includes(brand)) throw new CrmError(400, 'bad_brand', 'Brand must be lvlup, goninja, or shared.');
+    set.push(['brand', brand]);
+  }
+  if (hasOwn(shared, 'category')) set.push(['category', cleanCategory(shared.category)]);
+  if (hasOwn(shared, 'description')) set.push(['description', cleanDescription(shared.description, String(shared.name || 'Item'))]);
+  if (hasOwn(shared, 'photoUrl')) set.push(['photo_url', cleanPhotoUrl(shared.photoUrl)]);
+  if (hasOwn(shared, 'priceCents')) {
+    const price = Number(shared.priceCents);
+    if (!Number.isInteger(price) || price < 0) throw new CrmError(400, 'bad_price', 'Price (in cents) must be a whole number, 0 or more.');
+    set.push(['price_cents', price]);
+  }
+  if (hasOwn(shared, 'costCents')) set.push(['cost_cents', cleanCost(shared.costCents)]);
+  if (hasOwn(shared, 'lowStockAt')) set.push(['low_stock_at', cleanStock(shared.lowStockAt) ?? 5]);
+  if (hasOwn(shared, 'active')) set.push(['active', shared.active !== false]);
+  if (!set.length && !sizes.length) throw new CrmError(400, 'nothing_to_save', 'Nothing was changed.');
+
+  return withTx(pool, async (client) => {
+    let first: Record<string, unknown> | undefined;
+    if (ids.length) {
+      const found = (await client.query(
+        `select ${CATALOG_COLS} from pro_shop_items where id = any($1::uuid[]) order by id for update`,
+        [ids],
+      )).rows;
+      if (found.length !== ids.length) throw new CrmError(404, 'not_found', 'One of those sizes was not found. Refresh the page.');
+      const prices = new Set(found.map(row => Number(row.price_cents)));
+      if (prices.size > 1 && !hasOwn(shared, 'priceCents') && sizes.some(size => size.priceCents == null)) {
+        throw new CrmError(400, 'price_needed', 'The sizes of this product have different prices. Type a price for the new sizes. Nothing was saved.');
+      }
+      if (set.length) {
+        const renamed = set.some(([column]) => column === 'name');
+        await client.query(
+          `update pro_shop_items set ${set.map(([column], index) => `${column} = $${index + 2}`).join(', ')}
+             ${renamed ? ', product_group = null' : ''}
+           where id = any($1::uuid[])`,
+          [ids, ...set.map(([, value]) => value)],
+        );
+      }
+      first = (await client.query(`select ${CATALOG_COLS} from pro_shop_items where id = $1`, [ids[0]])).rows[0];
+    }
+    const value = (column: string) => set.find(([name]) => name === column)?.[1] ?? first?.[column];
+    const name = String(value('name') || '');
+    const added: string[] = [];
+    for (const size of sizes) {
+      const label = String(size.label ?? '').trim();
+      if (!label) throw new CrmError(400, 'bad_variants', 'Type a size or color for each one.');
+      if (!name) throw new CrmError(400, 'bad_name', 'Add a product name (1–80 characters).');
+      const price = Number(size.priceCents ?? value('price_cents') ?? NaN);
+      if (!Number.isInteger(price) || price < 0) throw new CrmError(400, 'bad_price', 'Price (in cents) must be a whole number, 0 or more.');
+      const item = await insertItem(client, {
+        sku: '',
+        name,
+        brand: String(value('brand') || 'shared'),
+        category: cleanCategory(value('category')),
+        description: cleanDescription(value('description'), name),
+        priceCents: price,
+        modes: Array.isArray(first?.fulfillment_modes) ? first.fulfillment_modes as string[] : ['studio_pickup'],
+        variants: cleanVariants([size]),
+        photoUrl: cleanPhotoUrl(value('photo_url')),
+        // Starts at none, so a sale before the first count goes on Orders. Gift cards are not counted.
+        stockQty: value('category') === 'Gift Cards' ? null : 0,
+        lowStockAt: Number(value('low_stock_at') ?? 5),
+        productGroup: (first && !set.some(([column]) => column === 'name') ? first.product_group as string | null : null) ?? null,
+        costCents: (set.find(([column]) => column === 'cost_cents')?.[1] as number | null | undefined) ?? null,
+      });
+      added.push(String(item.id));
+    }
+    const all = [...ids, ...added];
+    const rows = (await client.query(
+      `select ${CATALOG_COLS}, cost_cents from pro_shop_items where id = any($1::uuid[]) order by sort_order, name`,
+      [all],
+    )).rows;
+    const stock = await readLocationStock(client, all);
+    return {
+      status: 200,
+      body: { items: rows.map(row => ({ ...presentInventoryItem(row), locations: stock.get(String(row.id)) || [] })), charges: false },
+    };
+  });
+}
+
+/**
+ * GymDesk catalog import, for admins. Adds products that are not here yet, keyed on the
+ * GymDesk product id. Items already here keep their edits unless `overwrite` is true. Pass `categories` (already-fetched
  * HTML). A live fetch of the public store is dev-only and gated by
  * SHOP_IMPORT_LIVE_FETCH='1' (default off). It never charges and never takes a card.
  */
 async function runShopImport(pool: SqlPool, actor: Actor, body: Record<string, unknown>, env: ProShopEnv) {
   rejectUnsafe(body);
-  if (chargesEnabled(env)) throw new CrmError(403, 'charges_disabled', 'Charging is off.');
-  if (actor.role !== 'admin' && actor.role !== 'staff') throw new CrmError(403, 'forbidden', 'Staff only.');
+  if (actor.role !== 'admin') throw new CrmError(403, 'forbidden', 'Only an admin can import the catalog.');
   const markMissingInactive = body.markMissingInactive === true;
+  const overwrite = body.overwrite === true;
 
   if (Array.isArray(body.categories) && body.categories.length) {
     const categories: ShopImportCategoryInput[] = [];
@@ -1261,7 +1426,7 @@ async function runShopImport(pool: SqlPool, actor: Actor, body: Record<string, u
       const category = c.category == null || c.category === '' ? undefined : String(c.category) as MemberCategory;
       categories.push({ gymdeskCategoryId, html, category });
     }
-    const summary = await importShopCatalog(pool, { categories, markMissingInactive });
+    const summary = await importShopCatalog(pool, { categories, markMissingInactive, overwrite });
     return { status: 200, body: { ...summary, charges: false, preview: true } };
   }
 
@@ -1272,7 +1437,7 @@ async function runShopImport(pool: SqlPool, actor: Actor, body: Record<string, u
     const ids = Array.isArray(body.gymdeskCategoryIds)
       ? body.gymdeskCategoryIds.map(id => String(id)).filter(id => /^[0-9]{1,18}$/.test(id))
       : undefined;
-    const summary = await fetchShopCatalog(pool, { gymdeskCategoryIds: ids, markMissingInactive });
+    const summary = await fetchShopCatalog(pool, { gymdeskCategoryIds: ids, markMissingInactive, overwrite });
     return { status: 200, body: { ...summary, charges: false, preview: true } };
   }
 
@@ -1298,70 +1463,46 @@ function cleanMoveVariant(raw: unknown): string | null {
 }
 
 /**
- * Staff stock move. Writes the school split and a ledger row. Never charges.
- * A missing migration 138 table returns migration_required and writes nothing.
+ * Staff stock move, or a shelf count with reason 'count'. The item is locked before its
+ * count is read, so a sale at another register is never written over. A transfer needs
+ * access to both schools. Never charges.
  */
 async function adjustInventory(pool: SqlPool, actor: Actor, body: Record<string, unknown>) {
   rejectUnsafe(body);
-  if (actor.role !== 'admin' && actor.role !== 'staff') throw new CrmError(403, 'forbidden', 'Staff only.');
-  const itemId = String(body.itemId || '');
+  assertStaff(actor);
+  const itemId = String(body.itemId || '').toLowerCase();
   assertUuid(itemId);
   const note = cleanMoveNote(body.note);
   const variant = cleanMoveVariant(body.variant);
-  const spec = {
-    reason: String(body.reason || ''),
-    locationId: String(body.locationId || ''),
-    toLocationId: body.toLocationId == null || body.toLocationId === '' ? undefined : String(body.toLocationId),
-    qty: body.qty == null || body.qty === '' ? undefined : Number(body.qty),
-    delta: body.delta == null || body.delta === '' ? undefined : Number(body.delta),
-  };
+  const reason = String(body.reason || '');
+  const locationId = String(body.locationId || '');
+  const toLocationId = body.toLocationId == null || body.toLocationId === '' ? undefined : String(body.toLocationId);
+  for (const school of toLocationId && reason === 'transfer' ? [locationId, toLocationId] : [locationId]) {
+    if (LOCATION_NAMES[school] && !canSeeLocation(actor, school)) {
+      throw new CrmError(403, 'forbidden', `You can change stock at your own schools only, not ${LOCATION_NAMES[school]}.`);
+    }
+  }
 
   try {
     return await withTx(pool, async (client) => {
-      const item = (await client.query(
-        `select id, stock_qty from pro_shop_items where id = $1`,
-        [itemId],
-      )).rows[0];
-      if (!item) throw new CrmError(404, 'not_found', 'Not found.');
-      let locRows: Array<Record<string, unknown>>;
-      try {
-        locRows = (await client.query(
-          `select location_id, qty from pro_shop_location_stock where item_id = $1`,
-          [itemId],
-        )).rows;
-      } catch (err) {
-        if (missingSchema(err, 'pro_shop_location_stock')) {
-          throw new CrmError(503, 'migration_required', 'Per-school stock needs migration 138. Nothing was changed and nothing was charged.');
-        }
-        throw err;
-      }
-      const book: StockBook = {
-        stockQty: item.stock_qty == null ? null : Number(item.stock_qty),
-        locations: locRows.map(row => ({ locationId: String(row.location_id), qty: Number(row.qty) })),
-      };
-      const applied = applyStockMove(book, spec);
+      const book = (await lockStock(client, [itemId])).get(itemId);
+      if (!book) throw new CrmError(404, 'not_found', 'Not found.');
+      const applied = reason === 'count'
+        ? applyStockCount(book, locationId, body.counted == null || body.counted === '' ? NaN : Number(body.counted))
+        : applyStockMove(book, {
+          reason,
+          locationId,
+          toLocationId,
+          qty: body.qty == null || body.qty === '' ? undefined : Number(body.qty),
+          delta: body.delta == null || body.delta === '' ? undefined : Number(body.delta),
+        });
       if (applied.skipped) {
         return {
           status: 200,
           body: { skipped: true as const, charged: false as const, persisted: false as const, reason: 'untracked' },
         };
       }
-      await client.query(`update pro_shop_items set stock_qty = $2 where id = $1`, [itemId, applied.stockQty]);
-      for (const loc of applied.locations) {
-        await client.query(
-          `insert into pro_shop_location_stock (item_id, location_id, qty) values ($1, $2, $3)
-           on conflict (item_id, location_id) do update set qty = excluded.qty`,
-          [itemId, loc.locationId, loc.qty],
-        );
-      }
-      for (const move of applied.ledger) {
-        await client.query(
-          `insert into pro_shop_stock_moves
-             (item_id, location_id, to_location_id, delta, reason, note, variant, actor_email)
-           values ($1, $2, $3, $4, $5, $6, $7, $8)`,
-          [itemId, move.locationId, move.toLocationId, move.delta, move.reason, note, variant, actor.email || null],
-        );
-      }
+      await saveStock(client, itemId, book, applied, { actorEmail: actor.email, note, variant });
       return {
         status: 200,
         body: {
@@ -1374,9 +1515,8 @@ async function adjustInventory(pool: SqlPool, actor: Actor, body: Record<string,
       };
     });
   } catch (err) {
-    if (err instanceof CrmError) throw err;
-    if (missingSchema(err, 'pro_shop_location_stock') || missingSchema(err, 'pro_shop_stock_moves')) {
-      throw new CrmError(503, 'migration_required', 'Per-school stock needs migration 138. Nothing was changed and nothing was charged.');
+    if (missingSchema(err, 'pro_shop_stock_moves')) {
+      throw new CrmError(503, 'migration_required', 'Stock at each school is not set up yet. Nothing was changed.');
     }
     throw err;
   }
@@ -1398,65 +1538,13 @@ export async function handleShop(input: {
   if (parts[1] === 'shop' && parts[2] === 'inventory') {
     if (method === 'GET') return listInventory(pool, actor, search);
     if (method === 'POST' && parts[3] === 'adjust') return adjustInventory(pool, actor, body);
-    if (method === 'POST') return upsertInventoryItem(pool, actor, body, env);
+    if (method === 'POST' && parts[3] === 'group') return saveGroup(pool, actor, body);
+    if (method === 'POST') return upsertInventoryItem(pool, actor, body);
   }
   if (parts[1] === 'platform' && parts[2] === 'shop' && parts[3] === 'import' && method === 'POST') {
     return runShopImport(pool, actor, body, env);
   }
   return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
-}
-
-async function listImportedSales(pool: SqlPool, actor: Actor, search: URLSearchParams) {
-  assertStaff(actor);
-  const locationId = String(search.get('locationId') || '').trim();
-  if (locationId && locationId !== 'all' && !canSeeLocation(actor, locationId)) {
-    throw new CrmError(404, 'not_found', 'Not found.');
-  }
-  const scope = locationId && locationId !== 'all'
-    ? [locationId]
-    : (actor.role === 'admin' && actor.locationIds.length === 0 ? null : actor.locationIds);
-  const limitRaw = Number(search.get('limit') || 50);
-  const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(200, Math.floor(limitRaw))) : 50;
-  try {
-    const rows = await pool.query(
-      `select sold_on, location_id, sku, item_name, qty, amount_cents, status
-         from imported_pro_shop_sales
-        where ($1::text[] is null or location_id = any ($1::text[]))
-        order by sold_on desc, imported_at desc
-        limit $2`,
-      [scope, limit],
-    );
-    const total = await pool.query(
-      `select count(*)::int as n, coalesce(sum(amount_cents), 0)::bigint as cents
-         from imported_pro_shop_sales
-        where ($1::text[] is null or location_id = any ($1::text[]))`,
-      [scope],
-    );
-    return {
-      status: 200,
-      body: {
-        sales: rows.rows.map(row => ({
-          soldOn: String(row.sold_on).slice(0, 10),
-          locationId: String(row.location_id),
-          sku: String(row.sku || ''),
-          itemName: String(row.item_name || ''),
-          qty: Number(row.qty) || 0,
-          amountCents: Number(row.amount_cents) || 0,
-          status: String(row.status || ''),
-        })),
-        total: Number(total.rows[0]?.n) || 0,
-        totalCents: Number(total.rows[0]?.cents) || 0,
-        charges: false,
-        sample: false,
-      },
-    };
-  } catch (err) {
-    const code = (err as { code?: string }).code;
-    if (code === '42P01' || code === '42703') {
-      return { status: 200, body: { sales: [], total: 0, totalCents: 0, charges: false, sample: false } };
-    }
-    throw err;
-  }
 }
 
 export async function handleProShop(input: {
@@ -1466,21 +1554,23 @@ export async function handleProShop(input: {
   actor: Actor | null;
   body: Record<string, unknown>;
   pool: SqlPool;
-  env: ProShopEnv;
+  env: ProShopEnv & RefundEnv & ReportEnv;
+  followUp?: FollowUpDeps;
 }): Promise<{ status: number; body: unknown }> {
   const { method, parts, search, actor, body, pool, env } = input;
   if (method === 'GET' && parts[2] === 'items') return listItems(pool);
   if (isDeskPath(method, parts)) return handleDesk({ method, parts, search, actor, body, pool });
+  if (isSaleStockPath(method, parts)) return handleSaleStock({ method, actor, body, pool });
+  if (isSalesPath(method, parts)) return handleSales({ method, parts, search, actor, body, pool, env, followUp: input.followUp });
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   if (method === 'GET' && parts[2] === 'board' && parts.length === 3) return readBoard(pool, actor, search);
-  if (method === 'GET' && parts[2] === 'sales' && parts.length === 3) return listImportedSales(pool, actor, search);
   if (method === 'GET' && parts[2] === 'orders' && parts.length === 3) return listOrders(pool, actor, search);
   if (method === 'POST' && parts[2] === 'orders' && parts.length === 3) return createOrder(pool, actor, body, env);
   if (method === 'PATCH' && parts[2] === 'orders' && parts[4] === 'lines' && parts[6] === 'backorder') {
-    return patchLineBackorder(pool, actor, parts[3], parts[5], body, env);
+    return patchLineBackorder(pool, actor, parts[3], parts[5], body);
   }
   if (method === 'PATCH' && parts[2] === 'orders' && parts[4] === 'fulfillment') {
-    return patchFulfillment(pool, actor, parts[3], body, env);
+    return patchFulfillment(pool, actor, parts[3], body);
   }
   return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
 }

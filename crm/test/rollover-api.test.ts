@@ -140,6 +140,7 @@ test('prepaid rollover drafts on cadence, applies credits once, and stays unchar
     reason: 'adjustment',
     expiresOn: '2026-01-01',
     locationId: 'waunakee',
+    note: 'expired',
   });
 
   const draft = await api('POST', '/v1/billing/drafts', admin, {
@@ -169,6 +170,7 @@ test('prepaid rollover drafts on cadence, applies credits once, and stays unchar
     amountCents: 10000,
     reason: 'promo',
     locationId: 'waunakee',
+    note: 'spring offer',
   });
   assert.equal(older.status, 201);
   const next = await api('POST', '/v1/billing/drafts', admin, {

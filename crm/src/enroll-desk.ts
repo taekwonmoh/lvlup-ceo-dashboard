@@ -6,8 +6,7 @@
  * picked a lead (or a member) and is sending the link, or when the family's
  * own page opens a signed handoff token.
  *
- * Converting the lead reuses bookTrial / convertTrial. MEMBERS_PIPELINE_WRITE_ENABLED
- * still defaults off and is not changed here. Texting reuses deliverOutbound,
+ * Trials reuse bookTrial. MEMBERS_PIPELINE_WRITE_ENABLED is not changed here. Texting reuses deliverOutbound,
  * so SMS_DELIVERY_ENABLED and OUTBOUND_MODE (including redirect) apply unchanged.
  * Nothing here charges a card.
  */
@@ -15,8 +14,10 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { chicagoToday } from './dates.ts';
-import { bookTrial, convertTrial, membersPipelineWriteEnabled, type MembersPipelineEnv } from './members-pipeline.ts';
-import { assertUuid, isUuid, type SqlPool } from './query.ts';
+import { nameParts, saveEnrollmentRequest } from './enroll-household.ts';
+import { bookTrial, membersPipelineWriteEnabled, type MembersPipelineEnv } from './members-pipeline.ts';
+import { birthDay } from './public-enroll.ts';
+import { assertUuid, isUuid, type Sql, type SqlPool } from './query.ts';
 import { maskRecipient, normalizeDeliveryAddress } from './parked-access.ts';
 import { isValidE164, type SmsSender } from './sms-send.ts';
 import { dbOutboundLog, type OutboundLog } from './outbound-log.ts';
@@ -241,13 +242,7 @@ export async function publicEnrollPrefill(
   return { status: 200, body: contactView(row, claims) };
 }
 
-/**
- * New membership converts the lead through the existing pipeline convert.
- * A lead still marked new is booked onto the start date first, then converted,
- * so the desk does not create a second person. The write flag is unchanged:
- * off returns the pipeline's disabled result and writes nothing.
- * Free trial class books the trial and does not convert.
- */
+/** Put a lead on the trial list. A new membership goes through /v1/enroll/household, which needs a birthday and a plan. */
 export async function enrollFromLead(
   pool: SqlPool,
   actor: Actor | null,
@@ -256,26 +251,16 @@ export async function enrollFromLead(
 ): Promise<{ status: number; body: unknown }> {
   const who = staffActor(actor);
   const leadId = assertUuid(String(body.leadId || body.lead_id || ''));
-  const path = deskPath(body.path);
-  const trialOn = dateOrToday(body.trialOn ?? body.trial_on ?? body.start);
-  if (!membersPipelineWriteEnabled(env)) {
-    return path === 'trial'
-      ? bookTrial(pool, who, { leadId, trialOn }, env)
-      : convertTrial(pool, who, { leadId }, env);
+  if (deskPath(body.path) !== 'trial') {
+    throw new CrmError(400, 'enroll_form', 'Pick a membership and enter the student’s birthday to enroll.');
   }
-  const row = await leadSchool(pool, leadId);
-  if (!row || !canSeeLocation(who, String(row.location_id))) {
-    throw new CrmError(404, 'not_found', 'Not found.');
-  }
-  if (path === 'trial') return bookTrial(pool, who, { leadId, trialOn }, env);
-  const status = String(row.pipeline_status || '');
-  if (status === 'new') {
-    const booked = await bookTrial(pool, who, { leadId, trialOn }, env);
-    if (booked.status >= 400) return booked;
-  }
-  return convertTrial(pool, who, { leadId }, env);
+  return bookTrial(pool, who, { leadId, trialOn: dateOrToday(body.trialOn ?? body.trial_on ?? body.start) }, env);
 }
 
+/**
+ * The family finishing on their own phone. A trial is booked. A membership becomes a request
+ * that the front desk finishes, because the page takes no payment and nobody has checked it.
+ */
 export async function publicEnrollComplete(
   pool: SqlPool,
   body: Record<string, unknown>,
@@ -283,11 +268,25 @@ export async function publicEnrollComplete(
   secret: string,
 ): Promise<{ status: number; body: unknown }> {
   const claims = readEnrollToken(String(body.token || ''), secret);
-  return enrollFromLead(pool, handoffActor(claims.school), {
-    leadId: claims.leadId,
-    path: claims.path,
-    trialOn: claims.start,
-  }, env);
+  if (claims.path === 'trial') {
+    return enrollFromLead(pool, handoffActor(claims.school), { leadId: claims.leadId, path: 'trial', trialOn: claims.start }, env);
+  }
+  if (!membersPipelineWriteEnabled(env)) throw new CrmError(503, 'members_pipeline_disabled', 'Please finish at the front desk.');
+  const lead = await leadSchool(pool, claims.leadId);
+  if (!lead || String(lead.location_id) !== claims.school) throw new CrmError(404, 'not_found', 'Not found.');
+  if (lead.pipeline_status === 'converted') throw new CrmError(409, 'already_member', 'This sign-up is already finished.');
+  const guardian = nameParts(body.parent);
+  const child = nameParts(body.child);
+  const email = String(body.email || '').trim().toLowerCase();
+  if (!guardian.first || !guardian.last) throw new CrmError(400, 'bad_guardian', 'Enter your first and last name.');
+  if (!child.first) throw new CrmError(400, 'bad_student', 'Enter the student’s name.');
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new CrmError(400, 'bad_email', 'Enter a valid email.');
+  await saveEnrollmentRequest(pool as unknown as Sql, {
+    locationId: claims.school, planId: isUuid(claims.plan) ? claims.plan : null, term: 'monthly', leadId: claims.leadId,
+    guardian: { ...guardian, email, phone: normalizeDeliveryAddress(body.phone) },
+    child: { firstName: child.first, lastName: child.last || guardian.last, birthDate: birthDay(body.birthDate), age: '' },
+  });
+  return { status: 201, body: { persisted: true, pending: true, charged: false } };
 }
 
 async function phoneOnLead(pool: Queryable, leadId: string, locationId: string): Promise<string> {
@@ -332,6 +331,9 @@ function maskingLog(inner: OutboundLog, masked: string): OutboundLog {
     markSent: (id, providerMessageId) => inner.markSent(id, providerMessageId),
     markFailed: (id, reason) => inner.markFailed(id, reason),
     markDropped: (id) => inner.markDropped(id),
+    markSuppressed: (id) => inner.markSuppressed(id),
+    claim: (id) => inner.claim(id),
+    expire: (beforeIso) => inner.expire(beforeIso),
     async insert(entry) {
       // A deferred row keeps the recipient in its service-role payload so the
       // morning flush can still deliver. The masked column is what a log view shows.

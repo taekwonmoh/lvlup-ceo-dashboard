@@ -2,6 +2,7 @@
  * Wave 1 HTTP paths. dispatchCrm in the Worker calls this before the older routes.
  */
 import type { Actor } from './auth.ts';
+import type { PublicGuardEnv } from './public-guard.ts';
 import { acceptLeadInvite, createForm, createLeadInvite, getPublicForm, listForms, orderFormPlans, patchForm, submitPublicForm } from './forms.ts';
 import {
   bulkApplyTags,
@@ -26,7 +27,7 @@ import {
 } from './profiles.ts';
 import type { SqlPool } from './query.ts';
 
-export type Wave1Env = { CRM_TOKEN_SECRET?: string };
+export type Wave1Env = PublicGuardEnv & { CRM_TOKEN_SECRET?: string };
 
 export function isPublicWave1Path(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'public') return false;
@@ -62,11 +63,12 @@ export async function handleWave1(input: {
   body: Record<string, unknown>;
   pool: SqlPool;
   env: Wave1Env;
+  clientIp?: string;
 }): Promise<{ status: number; body: unknown }> {
   const { method, parts, search, actor, body, pool, env } = input;
   if (parts[1] === 'public' && parts[2] === 'forms' && parts[3]) {
     if (method === 'GET' && !parts[4]) return getPublicForm(pool, parts[3]);
-    if (method === 'POST' && parts[4] === 'submit') return submitPublicForm(pool, parts[3], body);
+    if (method === 'POST' && parts[4] === 'submit') return submitPublicForm(pool, parts[3], body, env, undefined, input.clientIp);
   }
   if (parts[1] === 'public' && parts[2] === 'invites' && parts[4] === 'accept' && method === 'POST') {
     return acceptLeadInvite(pool, parts[3]);

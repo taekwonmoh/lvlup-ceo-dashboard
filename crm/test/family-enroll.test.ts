@@ -38,7 +38,7 @@ type Row = Record<string, any>;
 /** Any marker that would mean a charge, a gateway call, or a sync — never allowed. */
 function chargeOrGatewayMarkers(seenSql: string[]): boolean {
   return seenSql.some(s =>
-    /authorize|gateway|refundtransaction|intuit|createtransactionrequest|\bcharge\b|into invoices|into charges|payment_profiles/i.test(s));
+    /authorize|gateway|refundtransaction|intuit|createtransactionrequest|\bcharge\b|into invoices|into charges|into payment_profiles/i.test(s));
 }
 
 const WAUNAKEE = 'waunakee';
@@ -52,7 +52,8 @@ const FAMILY_A = '00000000-0000-4000-9000-0000000000f1';
 const FAMILY_B = '00000000-0000-4000-9000-0000000000f2';
 const PROFILE_REF = '00000000-0000-4000-9000-0000000000c1';
 
-function makeMock(seed: { plans?: Row[]; families?: Row[]; existingCounts?: Record<string, number> } = {}) {
+function makeMock(seed: { plans?: Row[]; families?: Row[]; existingCounts?: Record<string, number>; familySchools?: string[] } = {}) {
+  const familySchools = seed.familySchools ?? [WAUNAKEE];
   const plans: Row[] = (seed.plans ?? defaultPlans()).map(r => ({ ...r }));
   const families: Row[] = (seed.families ?? []).map(r => ({ ...r }));
   const existingCounts: Record<string, number> = { ...(seed.existingCounts ?? {}) };
@@ -95,10 +96,15 @@ function makeMock(seed: { plans?: Row[]; families?: Row[]; existingCounts?: Reco
       return { rows: [{ n }], rowCount: 1 };
     }
     // guardian find by email.
-    if (q.startsWith('select id from guardians where email')) {
+    // --- household match and student match (enroll-household.ts) ---
+    if (q.startsWith('select pg_advisory_xact_lock') || q.startsWith('update guardians')) return { rows: [], rowCount: 0 };
+    if (q.startsWith('select g.id, lower(g.email) = $1 as by_email')) {
       const g = guardians.find(x => x.email === params[0]);
-      return { rows: g ? [{ id: g.id }] : [], rowCount: g ? 1 : 0 };
+      return { rows: g ? [{ id: g.id, by_email: true, family_id: null }] : [], rowCount: g ? 1 : 0 };
     }
+    if (q.startsWith('select m.id, l.name as school')) return { rows: [], rowCount: 0 };
+    if (q.startsWith('select 1 from payment_profiles')) return { rows: [{}], rowCount: 1 };
+    if (q.startsWith('select distinct location_id from members')) return { rows: familySchools.map(location_id => ({ location_id })), rowCount: familySchools.length };
     if (q.startsWith('insert into guardians')) {
       const id = uuid();
       guardians.push({ id, email: params[0], first_name: params[1], last_name: params[2] });
@@ -148,6 +154,8 @@ function makeMock(seed: { plans?: Row[]; families?: Row[]; existingCounts?: Reco
       });
       return { rows: [{ id }], rowCount: 1 };
     }
+    // The billing schedule is checked on a real database in billing-schedule-db.test.ts.
+    if (q.startsWith('select ms.location_id, p.name as plan_name')) return { rows: [], rowCount: 0 };
     throw new Error('unexpected sql: ' + sql);
   };
 
@@ -158,10 +166,10 @@ function makeMock(seed: { plans?: Row[]; families?: Row[]; existingCounts?: Reco
 
 function defaultPlans(): Row[] {
   return [
-    { id: PLAN_W, location_id: WAUNAKEE, name: 'Taekwondo', program: 'taekwondo', amount_cents: 16900, interval: 'every_4_weeks', active: true },
-    { id: PLAN_W2, location_id: WAUNAKEE, name: 'Mini Tigers', program: 'mini_tigers', amount_cents: 11900, interval: 'monthly', active: true },
-    { id: PLAN_TEAM, location_id: WAUNAKEE, name: 'Competition Team (Season)', program: 'taekwondo', amount_cents: 20000, interval: 'prepaid_term', active: true },
-    { id: PLAN_GN, location_id: GONINJA, name: 'Go Ninja Monthly', program: 'goninja', amount_cents: 12900, interval: 'monthly', active: true },
+    { id: PLAN_W, location_id: WAUNAKEE, name: 'Taekwondo', program: 'taekwondo', amount_cents: 16900, interval: 'every_4_weeks', active: true, listed: true },
+    { id: PLAN_W2, location_id: WAUNAKEE, name: 'Mini Tigers', program: 'mini_tigers', amount_cents: 11900, interval: 'monthly', active: true, listed: true },
+    { id: PLAN_TEAM, location_id: WAUNAKEE, name: 'Competition Team (Season)', program: 'taekwondo', amount_cents: 20000, interval: 'prepaid_term', active: true, listed: true },
+    { id: PLAN_GN, location_id: GONINJA, name: 'Go Ninja Monthly', program: 'goninja', amount_cents: 12900, interval: 'monthly', active: true, listed: true },
   ];
 }
 
@@ -371,7 +379,15 @@ test('a guardian CANNOT add a member to a family they do not own', async () => {
   assert.equal(mock.members.length, 0);
 });
 
-test('staff may add a member to any family (staff-assisted)', async () => {
+test('staff cannot add to a family whose students are all at other schools', async () => {
+  const mock = makeMock({ families: [{ id: FAMILY_A }], familySchools: ['verona'] });
+  await assert.rejects(
+    () => addMemberToFamily(mock.pool, OFF, { actor: staff(), familyId: FAMILY_A, person: kid('Dee'), planId: PLAN_W }),
+    (e: any) => e instanceof CrmError && e.status === 404,
+  );
+});
+
+test('staff may add a member to a family at their school (staff-assisted)', async () => {
   const mock = makeMock({ families: [{ id: FAMILY_A }], existingCounts: { [FAMILY_A]: 1 } });
   const res = await addMemberToFamily(mock.pool, OFF, {
     actor: staff(),
@@ -477,17 +493,18 @@ test('a null actor is rejected, a member with no name is rejected', async () => 
   );
 });
 
-test('a live gateway is refused outright', async () => {
-  const mock = makeMock();
+test('with live payments on, staff can enroll a family and a parent cannot', async () => {
+  const live = { ...OFF, AUTHORIZENET_LIVE: '1' } as any;
+  const ask = { newFamily: { email: 'p@example.com' }, members: [{ person: kid('Ava'), planId: PLAN_W }] };
+  const held = makeMock();
   await assert.rejects(
-    () => enrollFamily(mock.pool, { ...OFF, AUTHORIZENET_LIVE: '1' } as any, {
-      actor: admin(),
-      newFamily: { email: 'p@example.com' },
-      members: [{ person: kid('Ava'), planId: PLAN_W }],
-    }),
+    () => enrollFamily(held.pool, live, { ...ask, actor: guardian() }),
     (e: any) => e instanceof CrmError && e.code === 'live_disabled',
   );
-  assert.equal(mock.members.length, 0);
+  assert.equal(held.members.length, 0);
+  const mock = makeMock();
+  assert.equal((await enrollFamily(mock.pool, live, { ...ask, actor: staff() })).status, 201);
+  assert.equal(mock.members.length, 1);
 });
 
 // ===========================================================================

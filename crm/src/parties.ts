@@ -6,8 +6,9 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { CrmError } from './errors.ts';
-import { assertEventSlug, chicagoToday, icsVevent, priceLabel, publicEventUrl, schoolLabel, uniqueEventSlug } from './event-links.ts';
+import { assertEventSlug, chicagoToday, icsVevent, priceLabel, partyPageUrl, schoolLabel, uniqueEventSlug } from './event-links.ts';
 import { acceptPartyWaiver, requiredPartyWaivers, type PartyWaiverContext } from './party-waiver.ts';
+import { assertPublicWriteLimits, type PublicGuardEnv } from './public-guard.ts';
 import type { Sql, SqlPool } from './query.ts';
 import { findCardPayload } from './card-guard.ts';
 import { isGoNinjaLocation } from './cross-brand-events.ts';
@@ -21,7 +22,7 @@ import {
   type TransactionalDeps,
   type TransactionalOutcome,
 } from './transactional.ts';
-import { noticeDeps, sendMemberNotice } from './member-notices.ts';
+import { noticeDepsFor, sendMemberNotice } from './member-notices.ts';
 
 export type PartyBrand = 'lvlup' | 'goninja';
 export type FullPolicy = 'waitlist' | 'contact_host';
@@ -263,7 +264,7 @@ function guest(row: PartyGuest): PartyGuest {
 function party(row: Omit<PartyBooking, 'publicUrl' | 'hostUrl' | 'sample'> & { publicUrl?: string; hostUrl?: string }): PartyBooking {
   return {
     ...row,
-    publicUrl: publicEventUrl(row.brand, row.slug),
+    publicUrl: partyPageUrl(row.brand, row.slug),
     hostUrl: hostPartyUrl(row.brand, row.hostToken),
     sample: true,
     guests: row.guests.map(guest),
@@ -1873,14 +1874,16 @@ export async function completePartyBooking(
         locationId: String(loaded.booking.location_id),
         to: loaded.booking.host_email,
         entityId: String(loaded.booking.booking_key),
-        occurrence: on,
+        occurrence: 'booked',
         fields: {
           guardianName: String(loaded.booking.host_name || ''),
           memberName: String(loaded.booking.child_name || loaded.booking.host_name || ''),
           className: String(loaded.booking.package_name || 'Party'),
-          whenLabel: on,
+          whenLabel: loaded.booking.party_starts_at
+            ? prettyPartyWhen(chicagoDay(loaded.booking.party_starts_at), chicagoTime(loaded.booking.party_starts_at))
+            : '',
         },
-      }, noticeDeps(env as never));
+      }, noticeDepsFor(pool, env as never));
       confirmationSent = notice.sent;
     } catch {
       confirmationSent = false;
@@ -1929,12 +1932,14 @@ export async function listStaffPartyBookings(
   const loc = String(locationId || '');
   if (loc) assertGoNinja(loc);
   const rows = await pool.query(
-    `select ${BOOKING_COLUMNS} from party_bookings
-     where ($1 = '' or location_id = $1)
-     order by party_starts_at desc nulls last limit 200`,
+    // A time that is only held has no start of its own yet, so the slot's is used.
+    `select * from (
+       select ${BOOKING_COLUMNS}, coalesce(party_starts_at, (select s.starts_at from party_slots s where s.id = party_bookings.slot_id)) as at
+         from party_bookings where ($1 = '' or location_id = $1)) b
+     order by at desc nulls last limit 200`,
     [loc],
   );
-  const bookings = (rows.rows as BookingRow[])
+  const bookings = (rows.rows as Array<BookingRow & { at: unknown }>)
     .filter(r => canSee(actor, String(r.location_id)))
     .map(r => ({
       bookingKey: String(r.booking_key),
@@ -1943,7 +1948,7 @@ export async function listStaffPartyBookings(
       packageName: String(r.package_name || ''),
       childName: String(r.child_name || ''),
       guestCount: Number(r.guest_count || 0),
-      when: prettyPartyWhen(chicagoDay(r.party_starts_at), chicagoTime(r.party_starts_at)),
+      when: r.at ? prettyPartyWhen(chicagoDay(r.at), chicagoTime(r.at)) : '',
       status: String(r.status || ''),
       paymentStatus: String(r.payment_status || ''),
       charged: r.charged === true,
@@ -1969,6 +1974,7 @@ export async function handlePartyBooking(input: {
   env: PartyBookingEnv;
   pool: SqlPool;
   asOf?: string;
+  clientIp?: string;
 }): Promise<PartyBookingDispatchResult> {
   const { method, parts, search, body, env, pool } = input;
   const db = pool as unknown as Sql;
@@ -1985,6 +1991,9 @@ export async function handlePartyBooking(input: {
   // POST /v1/public/party-booking/book — record a PENDING booking.
   if (method === 'POST' && parts.length === 4 && parts[3] === 'book') {
     const contact = partyBookingContact(body);
+    await assertPublicWriteLimits(db, env as PublicGuardEnv, {
+      endpoint: 'party_book', ip: input.clientIp, email: contact.email ?? contact.hostEmail ?? body.hostEmail, target: 'all', perTarget: 60,
+    });
     const result = await startPartyBooking(db, {
       locationId: body.locationId,
       slotId: body.slotId,

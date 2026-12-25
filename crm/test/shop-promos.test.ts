@@ -15,7 +15,7 @@ import { CrmError } from '../src/errors.ts';
 import type { Actor } from '../src/auth.ts';
 import {
   handleShopPromos, isShopPromosPath, promoCodesEnabled,
-  promoDiscountCents, loadActivePromo,
+  promoDiscountCents, promoProblem, requirePromo,
 } from '../src/shop-promos.ts';
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -84,20 +84,20 @@ test('create when enabled persists; list reads ungated; resolve honors active/wi
   assert.equal((list.body as any).promos.length, 1);
   assert.equal((list.body as any).enabled, false);
 
-  const active = await loadActivePromo(p, 'BLACK26');
-  assert.ok(active && active.code === 'BLACK26');
+  assert.equal((await requirePromo(p, 'black26', 'waunakee')).code, 'BLACK26');
 
   // Deactivate → no longer resolves.
   await handleShopPromos({ method: 'POST', parts: ['v1', 'shop', 'promos', 'BLACK26', 'deactivate'], actor: actor('admin'), body: {}, pool: p, env: { PROMO_CODES_ENABLED: '1' } });
-  assert.equal(await loadActivePromo(p, 'BLACK26'), null);
+  await assert.rejects(requirePromo(p, 'BLACK26', 'waunakee'), /turned off/);
+  await assert.rejects(requirePromo(p, 'NOPE', 'waunakee'), (e: unknown) => e instanceof CrmError && e.code === 'bad_promo' && /not found/.test(e.message));
 });
 
-test('a future/expired window does not resolve', async () => {
+test('a future or expired code is refused with the date, in Chicago', async () => {
   const p = pool() as any;
   p._codes.set('FUTURE', { code: 'FUTURE', kind: 'percent', percent: 5, amount_cents: null, brand: 'shared', active: true, starts_at: '2999-01-01', ends_at: null });
   p._codes.set('PAST', { code: 'PAST', kind: 'fixed', percent: null, amount_cents: 500, brand: 'shared', active: true, starts_at: null, ends_at: '2000-01-01' });
-  assert.equal(await loadActivePromo(p, 'FUTURE'), null);
-  assert.equal(await loadActivePromo(p, 'PAST'), null);
+  await assert.rejects(requirePromo(p, 'FUTURE', 'waunakee'), /starts December 31/);
+  await assert.rejects(requirePromo(p, 'PAST', 'waunakee'), /ended December 31/);
 });
 
 test('migration 099 is additive, dev-only, never deploys / never charges', () => {
@@ -108,4 +108,13 @@ test('migration 099 is additive, dev-only, never deploys / never charges', () =>
   assert.match(sql, /do NOT deploy/i);
   assert.match(sql, /enable row level security/i);
   assert.equal(/drop table/i.test(sql), false);
+});
+
+test('a code for one brand is refused at the other brand', () => {
+  const promo = { code: 'NINJA', kind: 'percent', percent: 10, amount_cents: null, brand: 'goninja', active: true, starts_at: null, ends_at: null, created_by: null, created_at: null };
+  assert.equal(promoProblem(promo, 'goninjaV'), null);
+  assert.match(promoProblem(promo, 'verona') || '', /only for Go Ninja schools/);
+  assert.match(promoProblem({ ...promo, brand: 'lvlup' }, 'goninjaW') || '', /only for LVLUP schools/);
+  assert.equal(promoProblem({ ...promo, brand: 'shared' }, 'verona'), null);
+  assert.equal(promoProblem({ ...promo, brand: null }, 'verona'), null);
 });

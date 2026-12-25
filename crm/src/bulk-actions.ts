@@ -276,7 +276,10 @@ function fanOutMessage(
 
 /** Map a per-member pipeline transition result / error to a typed outcome. */
 function outcomeFromTransition(memberId: string, result: DispatchResult): MemberOutcome {
-  if (result.status === 200 || result.status === 201) return { memberId, status: 'done' };
+  if (result.status === 200 || result.status === 201) {
+    // A cancel dated later is saved, but the member has not left yet.
+    return (result.body as { scheduled?: boolean } | undefined)?.scheduled ? { memberId, status: 'done', reason: 'scheduled' } : { memberId, status: 'done' };
+  }
   if (result.status === 503) return { memberId, status: 'skipped', reason: 'members_pipeline_disabled' };
   const body = result.body as { error?: { code?: string } } | undefined;
   return { memberId, status: 'skipped', reason: body?.error?.code ?? 'not_applied' };

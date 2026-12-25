@@ -98,7 +98,7 @@
     }).then(function (result) {
       var user = result && result.user;
       if (!user || !user.getIdToken) {
-        done('bad', 'Google did not return a sign-in. Nothing was charged.');
+        done('bad', 'Google sign-in did not finish. Try again.');
         return null;
       }
       return user.getIdToken().then(function (token) {
@@ -106,7 +106,7 @@
       });
     }).catch(function () {
       done('bad', liveDeskPage()
-        ? 'Google sign-in did not finish. Nothing was charged.'
+        ? 'Google sign-in did not finish. Try again.'
         : 'Google sign-in did not finish. The sample desk stays on screen. Nothing was charged.');
     });
   }

@@ -60,6 +60,14 @@ function actor(role: 'admin' | 'staff' | 'guardian', platformRole?: string): Act
   };
 }
 
+const ENV = { BOOKING_ENABLED: '1', BILLING_CHARGES_ENABLED: '1', AUTHORIZENET_MODE: 'live', AUTHORIZENET_LIVE: '1' };
+
+/** `startOn` null: daily billing is on, but GymDesk still charges Waunakee. */
+async function billingOn(on: boolean, startOn: string | null = '2026-01-01') {
+  await pool.query(`update merchant_accounts set environment = 'live', tuition_billing_on = true, billing_paused = false, billing_start_on = $1::date where location_id = 'waunakee'`, [startOn]);
+  await pool.query(`update recurring_billing_config set enabled = $1, dry_run = not $1 where id = 1`, [on]);
+}
+
 before(async () => {
   bootstrapDatabase(NAME);
   pool = new pg.Pool({ connectionString: URL });
@@ -204,18 +212,19 @@ test('front desk cannot override, and a school lead override is stored without a
     }),
     (err: unknown) => (err as { code?: string }).code === 'no_payment_method',
   );
+  await billingOn(true);
   await assert.rejects(
     () => bookClassSeat(pool, actor('admin'), {
       sessionId: SESSION,
       memberId: M_CARD,
-    }, { BOOKING_ENABLED: '1', BILLING_CHARGES_ENABLED: '1' }),
+    }, ENV),
     (err: unknown) => (err as { code?: string }).code === 'override_reason_required',
   );
   const booked = await bookClassSeat(pool, actor('staff', 'school_lead'), {
     sessionId: SESSION,
     memberId: M_CARD,
     overrideReason: 'School lead confirmed the family will pay at the desk',
-  }, { BOOKING_ENABLED: '1', BILLING_CHARGES_ENABLED: '1' });
+  }, ENV);
   assert.equal(booked.status, 201);
   const audit = await pool.query(
     `select reasons, amount_cents, actor_role, staff_reason from registration_block_overrides where member_id = $1`,
@@ -235,7 +244,7 @@ test('front desk cannot override, and a school lead override is stored without a
   assert.deepEqual(policies.rows, []);
 });
 
-test('an active member with no card books while charges are off, and is blocked when charges are on', async () => {
+test('an active member with no card books until this CRM bills tuition, and is blocked after', async () => {
   const none = await getRegistrationEligibility(pool, M_NONE, { locationId: 'waunakee', asOf: '2026-12-10' });
   assert.deepEqual(none.reasons, ['no_payment_method']);
 
@@ -249,20 +258,26 @@ test('an active member with no card books while charges are off, and is blocked 
     exp: Math.floor(Date.now() / 1000) + 3600,
   };
 
+  await billingOn(false);
   const open = await bookClassSeat(pool, family, {
     sessionId: SESSION_OPEN,
     memberId: M_NONE,
-  }, { BOOKING_ENABLED: '1', BILLING_CHARGES_ENABLED: '0' });
+  }, ENV);
   assert.equal(open.status, 201);
   assert.equal((open.body as { result?: string }).result, 'booked');
 
   await pool.query(`update bookings set status = 'cancelled' where member_id = $1`, [M_NONE]);
+  await billingOn(true, null);
+  assert.equal((await bookClassSeat(pool, family, { sessionId: SESSION_OPEN, memberId: M_NONE }, ENV)).status, 201, 'another school went first');
+
+  await pool.query(`update bookings set status = 'cancelled' where member_id = $1`, [M_NONE]);
+  await billingOn(true);
 
   await assert.rejects(
     () => bookClassSeat(pool, family, {
       sessionId: SESSION_OPEN,
       memberId: M_NONE,
-    }, { BOOKING_ENABLED: '1', BILLING_CHARGES_ENABLED: '1' }),
+    }, ENV),
     (err: unknown) => {
       assert.equal((err as { code?: string }).code, 'no_payment_method');
       assert.equal((err as { message?: string }).message, 'Please update your payment method');

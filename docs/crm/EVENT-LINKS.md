@@ -2,10 +2,7 @@
 
 Each event has one public link. Staff can edit the slug. A new event starts from the title and the date, for example `parents-night-out-2026-12-04`. The slug is lowercase letters, numbers, and hyphens. If that link is already used, the next one ends in `-2`, then `-3`.
 
-| Brand | Link |
-|---|---|
-| LVLUP | `https://lvlupma.com/events/<slug>` |
-| Go Ninja | `https://goninja.net/events/<slug>` |
+Both brands use `https://lvlupma.com/events/<slug>`. goninja.net has no event pages.
 
 The brand follows the host school. `goninjaW` and `goninjaV` are Go Ninja. The other four schools are LVLUP.
 
@@ -62,9 +59,8 @@ Do not edit `lvlupma-website` or `goninja-website` for this change. When those s
 1. Add a route for `/events/:slug`.
 2. Serve the page in `crm/preview/event.html` (styles in `crm/ui/event-page.css`, behavior in `crm/ui/event-page.js`). The working preview is `crm/preview/event.html?slug=parents-night-out-2026-12-04`.
 3. Read the slug from the path and call `GET /v1/public/events/{slug}`.
-4. On `lvlupma.com`, if `event.brand` is `goninja`, redirect to `https://goninja.net/events/{slug}`.
-5. On `goninja.net`, if `event.brand` is `lvlup`, redirect to `https://lvlupma.com/events/{slug}`.
-6. Leave the book button on the dry-run response until January 1, 2027, and until `EVENT_PUBLIC_BOOKING_ENABLED` is set to `1`. Even then, this build still returns `charged: false` and `persisted: false`.
+4. `lvlupma.com` answers for both brands. An event that is in the CRM is sent to the CRM page, with the rest of the link kept.
+5. Leave the book button on the dry-run response until January 1, 2027, and until `EVENT_PUBLIC_BOOKING_ENABLED` is set to `1`. Even then, this build still returns `charged: false` and `persisted: false`.
 
 The staff preview opens the same link from Today and from Schedule → Event details, with Copy link and a QR code drawn in the browser. The member event detail has Share with that same link.
 

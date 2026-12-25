@@ -303,20 +303,23 @@ test('storeVaultedProfile writes the confirmed sandbox row with the right confli
   const client: Queryable = {
     async query(sql: string, params: unknown[] = []) {
       calls.push({ sql, params });
-      return { rows: [], rowCount: 1 };
+      return { rows: /returning id/.test(sql) ? [{ id: 'saved', family_id: params[1] }] : [], rowCount: 1 };
     },
   };
-  await storeVaultedProfile(client, {
+  const saved = await storeVaultedProfile(client, {
     merchantLocationId: 'waunakee',
     familyId: '11111111-1111-1111-1111-111111111111',
     customerProfileId: '920000055',
     paymentProfileId: '830000061',
     methodType: 'card',
   });
-  // The family's earlier default is cleared first, so only one method is ever the default.
-  assert.equal(calls.length, 2);
+  assert.deepEqual(saved, { id: 'saved', shared: false });
+  // The family's earlier default is cleared first, its own and any shared one, so only one is ever the default.
   assert.match(calls[0].sql, /set is_default = false where family_id = \$1 and location_id = \$2/);
-  const insert = calls[1];
+  assert.match(calls[1].sql, /update payment_profile_links set is_default = false/);
+  const insert = calls[2];
+  assert.match(calls[3].sql, /delete from payment_method_removals/);
+  assert.equal(calls.length, 4);
   assert.match(insert.sql, /insert into payment_profiles/i);
   assert.match(insert.sql, /on conflict \(location_id, customer_profile_id, payment_profile_id\)/i);
   assert.match(insert.sql, /'confirmed'/);

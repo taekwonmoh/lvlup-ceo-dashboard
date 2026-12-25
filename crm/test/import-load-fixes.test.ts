@@ -61,7 +61,7 @@ function scheduleDb(): { db: Db; state: ScheduleState } {
         };
       }
       if (q.includes('from imported_billing_schedules')) {
-        const row = state.rows.get(`${params[0]}|${params[1]}|${params[2] || ''}`);
+        const row = state.rows.get(`${params[0]}|${params[1]}|${params[4] || ''}`);
         if (!row) return { rows: [], rowCount: 0 };
         const dated = { ...row };
         for (const key of ['gymdesk_next_bill_on', 'paid_through_on', 'crm_next_bill_on', 'membership_next_bill_on']) {
@@ -72,6 +72,7 @@ function scheduleDb(): { db: Db; state: ScheduleState } {
       if (q.includes('insert into imported_billing_schedules') || (q.includes('update imported_billing_schedules') && q.includes('crm_next_bill_on'))) {
         const key = `${params[0]}|${params[1]}|${params[3] || ''}`;
         state.rows.set(key, {
+          id: key,
           membership_id: params[2],
           plan_name: params[3],
           amount_cents: params[4],
@@ -89,7 +90,7 @@ function scheduleDb(): { db: Db; state: ScheduleState } {
           membership_cadence: params[16],
           membership_next_bill_on: params[17],
         });
-        return { rows: [], rowCount: 1 };
+        return { rows: [{ id: key }], rowCount: 1 };
       }
       return { rows: [], rowCount: 1 };
     },
@@ -285,7 +286,7 @@ test('a re-import supersedes earlier GymDesk rows at that school and does not de
   assert.match(seen[0].sql, /status = 'superseded'/);
   assert.match(seen[0].sql, /biller = 'gymdesk'/);
   assert.equal(seen[0].sql.toLowerCase().includes('delete'), false);
-  assert.deepEqual(seen[0].params, ['waunakee', [kept]]);
+  assert.deepEqual(seen[0].params, ['waunakee', [kept], []]);
   const none = await supersedeImportedMemberships(db, { verona: [] });
   assert.equal(none, 0);
   assert.equal(seen.length, 1);

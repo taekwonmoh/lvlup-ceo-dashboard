@@ -1,7 +1,7 @@
 /**
- * Live billing summary from imported GymDesk payments.
- * Paid rows only. Scheduled, pending, and overdue rows stay out of collected.
- * Live charging stays parked (BILLING_CHARGES_ENABLED). Read-only.
+ * Live billing summary: imported GymDesk payments plus the CRM's own payments ledger.
+ * Paid rows only. Scheduled, pending, and overdue rows stay out of collected, and so do
+ * sales tax and card fees. Refunds and returned payments subtract. Read-only.
  */
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
@@ -13,6 +13,8 @@ import {
   type FinQuery,
   type FinSchool,
 } from './financials.ts';
+import { listFailedPayments } from './failed-payments.ts';
+import { importedCentsSql, importedInLedgerSql, importedPaidSql, importedPriceSql } from './payments-ledger.ts';
 import type { SqlPool } from './query.ts';
 import type { Actor } from './auth.ts';
 
@@ -92,9 +94,10 @@ export async function liveFinancialsSummary(
 
   const collectedRows = await safeQuery(
     pool,
-    `select location_id, coalesce(sum(amount_cents), 0)::bigint as cents
+    `select location_id, coalesce(sum(${importedCentsSql('imported_payments')}), 0)::bigint as cents
        from imported_payments
-      where ${PAID}
+      where ${importedPaidSql('imported_payments')}
+        and not ${importedInLedgerSql('imported_payments')}
         and paid_on >= $1::date and paid_on <= $2::date
         and paid_on <= $3::date
         and ($4::text[] is null or location_id = any ($4::text[]))
@@ -103,16 +106,17 @@ export async function liveFinancialsSummary(
   );
   const todayRows = await safeQuery(
     pool,
-    `select coalesce(sum(amount_cents), 0)::bigint as cents
+    `select coalesce(sum(${importedCentsSql('imported_payments')}), 0)::bigint as cents
        from imported_payments
-      where ${PAID}
+      where ${importedPaidSql('imported_payments')}
+        and not ${importedInLedgerSql('imported_payments')}
         and paid_on = $1::date
         and ($2::text[] is null or location_id = any ($2::text[]))`,
     [asOf, locFilter],
   );
   const failedRows = await safeQuery(
     pool,
-    `select location_id, coalesce(sum(amount_cents), 0)::bigint as cents, count(*)::int as n
+    `select location_id, coalesce(sum(${importedPriceSql('imported_payments')}), 0)::bigint as cents, count(*)::int as n
        from imported_payments
       where ${FAILED}
         and paid_on <= $1::date
@@ -120,9 +124,19 @@ export async function liveFinancialsSummary(
       group by location_id`,
     [asOf, locFilter],
   );
+  // Tuition the CRM's own billing could not collect: the same list as the Failed payments page.
+  // It is a list of what is open now, so an earlier day's summary leaves it out.
+  let failedNow: Awaited<ReturnType<typeof listFailedPayments>>['payments'] = [];
+  if (asOf >= chicagoToday()) {
+    try {
+      failedNow = (await listFailedPayments(pool, {}, ids, new Date())).payments;
+    } catch (err) {
+      if (!missingSchema(err)) throw err;
+    }
+  }
   const scheduledRows = await safeQuery(
     pool,
-    `select coalesce(sum(amount_cents), 0)::bigint as cents
+    `select coalesce(sum(${importedPriceSql('imported_payments')}), 0)::bigint as cents
        from imported_payments
       where ${SCHEDULED}
         and paid_on >= $1::date
@@ -131,9 +145,10 @@ export async function liveFinancialsSummary(
   );
   const monthRows = await safeQuery(
     pool,
-    `select to_char(paid_on, 'YYYY-MM') as month, coalesce(sum(amount_cents), 0)::bigint as cents
+    `select to_char(paid_on, 'YYYY-MM') as month, coalesce(sum(${importedCentsSql('imported_payments')}), 0)::bigint as cents
        from imported_payments
-      where ${PAID}
+      where ${importedPaidSql('imported_payments')}
+        and not ${importedInLedgerSql('imported_payments')}
         and paid_on >= ($1::date - interval '11 months')
         and paid_on <= $1::date
         and ($2::text[] is null or location_id = any ($2::text[]))
@@ -143,9 +158,10 @@ export async function liveFinancialsSummary(
   );
   const kindRows = await safeQuery(
     pool,
-    `select coalesce(nullif(kind, ''), 'other') as kind, coalesce(sum(amount_cents), 0)::bigint as cents
+    `select coalesce(nullif(kind, ''), 'other') as kind, coalesce(sum(${importedCentsSql('imported_payments')}), 0)::bigint as cents
        from imported_payments
-      where ${PAID}
+      where ${importedPaidSql('imported_payments')}
+        and not ${importedInLedgerSql('imported_payments')}
         and paid_on >= $1::date and paid_on <= $2::date
         and paid_on <= $3::date
         and ($4::text[] is null or location_id = any ($4::text[]))
@@ -154,10 +170,9 @@ export async function liveFinancialsSummary(
     [period.from, period.through, asOf, locFilter],
   );
 
-  // Cash/check payments recorded in the CRM (migration 165). Record-only, always
-  // 'paid'. A sibling of imported_payments, folded into the same paid totals so
-  // recorded check/cash income shows up in Collected, today, the trend, and the
-  // category breakdown. Missing table (not yet migrated) → safeQuery returns [].
+  // Payments the CRM took: cash, checks, and card charges (migrations 165 and 170).
+  // An imported row for the same card transaction is left out of the queries above, so
+  // each payment counts once. Missing table (not yet migrated) → safeQuery returns [].
   const manualCollectedRows = await safeQuery(
     pool,
     `select location_id, coalesce(sum(amount_cents), 0)::bigint as cents
@@ -201,12 +216,28 @@ export async function liveFinancialsSummary(
     [period.from, period.through, asOf, locFilter],
   );
 
+  // Collected with the sales above, but not income: tax is owed to the state.
+  const extraRows = await safeQuery(
+    pool,
+    `select coalesce(sum(tax_cents), 0)::bigint as tax, coalesce(sum(fee_cents), 0)::bigint as fee
+       from manual_payments
+      where ${PAID}
+        and paid_on >= $1::date and paid_on <= $2::date
+        and paid_on <= $3::date
+        and ($4::text[] is null or location_id = any ($4::text[]))`,
+    [period.from, period.through, asOf, locFilter],
+  );
+
   const collectedBySchool = new Map(collectedRows.map(row => [String(row.location_id), num(row.cents)]));
   for (const row of manualCollectedRows) {
     const id = String(row.location_id);
     collectedBySchool.set(id, (collectedBySchool.get(id) || 0) + num(row.cents));
   }
   const failedBySchool = new Map(failedRows.map(row => [String(row.location_id), { cents: num(row.cents), n: num(row.n) }]));
+  for (const row of failedNow) {
+    const school = failedBySchool.get(row.locationId) || { cents: 0, n: 0 };
+    failedBySchool.set(row.locationId, { cents: school.cents + (row.amountCents || 0), n: school.n + 1 });
+  }
   const collectedCents = ids.reduce((sum, id) => sum + (collectedBySchool.get(id) || 0), 0);
   const pastDueCents = ids.reduce((sum, id) => sum + (failedBySchool.get(id)?.cents || 0), 0);
   const pastDueCount = ids.reduce((sum, id) => sum + (failedBySchool.get(id)?.n || 0), 0);
@@ -235,14 +266,14 @@ export async function liveFinancialsSummary(
     fixture: false,
     live: true,
     sample: false,
-    source: 'imported_payments',
-    chargesEnabled: false,
-    billingChargesEnabled: false,
+    source: 'imported_payments+manual_payments',
     scope,
     asOf,
     period: { id: period.id, from: period.from, through: period.through },
     tiles: {
       collected: { cents: collectedCents, todayCents, goalCents: 0, goalPct: null, tone: 'none' },
+      salesTax: { cents: num(extraRows[0]?.tax) },
+      cardFees: { cents: num(extraRows[0]?.fee) },
       stillExpected: { cents: scheduledCents, pastDueMembershipCents: 0, pastDueOtherCents: 0, rows: [] },
       pastDue: {
         cents: pastDueCents,
@@ -281,6 +312,6 @@ export async function liveFinancialsSummary(
     ).sort((a, b) => a.key.localeCompare(b.key))
       .map(row => ({ key: row.key, collectedCents: row.cents })),
     charges: false,
-    note: 'Collected totals are paid imported payments only. Live charging stays parked (BILLING_CHARGES_ENABLED=0).',
+    note: 'Collected is paid GymDesk payments plus payments taken in the CRM, before sales tax and card fees.',
   };
 }

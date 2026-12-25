@@ -151,6 +151,11 @@ function makeMock(): Mock {
       return { rows: [{ n }], rowCount: 1 };
     }
     // Waiver-enforcement gate reads (only issued when WAIVER_ENFORCEMENT_ENABLED is on).
+    if (q.includes('from waiver_settings')) return empty;
+    if (q.includes('from members m') && q.includes('join locations l')) {
+      const m = members.get(String(params[2]));
+      return m ? { rows: [{ id: m.id, location_id: m.locationId, brand: 'lvlup', program: null }], rowCount: 1 } : empty;
+    }
     if (q.includes('from waiver_rules')) return { rows: waiver.rules, rowCount: waiver.rules.length };
     if (q.includes('from waiver_template_versions')) return { rows: waiver.versions, rowCount: waiver.versions.length };
     if (q.includes('from waiver_signatures')) return { rows: waiver.signatures, rowCount: waiver.signatures.length };
@@ -163,7 +168,9 @@ function makeMock(): Mock {
       bookings.push(row);
       return { rows: [{ id: row.id, status: row.status }], rowCount: 1 };
     }
+    if (q.includes('session_credit_ledger')) return empty; // this member has no class credits
     if (q.includes('hold-window')) return { rows: [{ n: 0, checkin_override: false }], rowCount: 1 };
+    if (q.includes('from recurring_billing_config')) return { rows: [{ enabled: false, dry_run: true }], rowCount: 1 };
     if (q.includes('from gymdesk_settings')) return empty;
     throw new Error('unexpected SQL: ' + sql);
   };
@@ -309,7 +316,7 @@ test('with enforcement on, a covered member books normally', async () => {
   mock.setWaiver({
     rules: [{ subject_kind: 'membership', subject_type: 'tkd', template_code: 'liability', location_id: null, brand: null, required: true }],
     versions: [{ template_code: 'liability', version_id: 'v1', version_number: 1, require_resign: false, published: true }],
-    signatures: [{ template_code: 'liability', version_id: 'v1', version_number: 1 }], // signed current → covered
+    signatures: [{ subject_id: MEMBER, template_code: 'liability', version_id: 'v1', version_number: 1 }], // signed current → covered
   });
   const res = await bookClassSeat(mock.pool, family(['fam']), { sessionId: SESSION, memberId: MEMBER }, { BOOKING_ENABLED: '1', WAIVER_ENFORCEMENT_ENABLED: '1' });
   assert.equal(res.status, 201);

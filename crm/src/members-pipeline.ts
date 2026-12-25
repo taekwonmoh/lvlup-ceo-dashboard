@@ -34,10 +34,14 @@
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
 import { findCardPayload } from './card-guard.ts';
+import { gymdeskStillCharges } from './billing-price.ts';
 import { chicagoToday } from './dates.ts';
+import { endMembership, ownMemberships, restartMembership } from './billing-schedule.ts';
 import { syncPipelineHold } from './membership-lifecycle.ts';
+import { keepMemberships, scheduleMemberCancel } from './scheduled-cancel.ts';
 import { CrmError } from './errors.ts';
 import { adsConversionsEnabled, queueAdStage, type AdsEnv } from './ads-leads.ts';
+import { copyLeadWaivers, matchHousehold, nameParts, saveStudent } from './enroll-household.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 // ===========================================================================
@@ -147,6 +151,7 @@ function sourceBadge(source: string | null): string {
   if (!raw) return 'lvlupma.com';
   if (raw === 'meta_ad' || raw === 'meta' || raw === 'facebook') return 'Meta';
   if (raw === 'google_ad' || raw === 'google' || raw === 'google_ads') return 'Google';
+  if (raw === 'desk') return 'Front desk';
   if (raw === 'lvlupma.com' || raw === 'website' || raw.startsWith('form:') || raw.startsWith('web')) {
     return 'lvlupma.com';
   }
@@ -193,6 +198,8 @@ type MemberRow = {
   cancel_reason: string | null;
   canceled_on: string | Date | null;
   status_changed_at: string | Date | null;
+  /** Set when every membership they still have is already set to end. */
+  cancels_on?: string | Date | null;
 };
 
 function memberRowView(row: MemberRow) {
@@ -210,6 +217,7 @@ function memberRowView(row: MemberRow) {
     holdResumeOn: dateText(row.hold_resume_on),
     cancelReason: row.cancel_reason ? String(row.cancel_reason) : null,
     canceledOn: dateText(row.canceled_on),
+    cancelsOn: dateText(row.cancels_on ?? null),
     statusChangedAt: row.status_changed_at instanceof Date ? row.status_changed_at.toISOString() : row.status_changed_at,
   };
 }
@@ -349,16 +357,23 @@ export async function listPipeline(
       `select m.id, m.family_id, m.location_id, m.first_name, m.last_name, m.status,
               m.program_label, m.rank_label, m.hold_reason, m.hold_resume_on,
               m.cancel_reason, m.canceled_on, m.status_changed_at,
-              p.name as plan_name
+              (select p.name from membership_members mm
+                 join memberships ms on ms.id = mm.membership_id
+                 join plans p on p.id = ms.plan_id
+                where mm.member_id = m.id
+                order by case when ms.status in ('active', 'past_due') then 0 else 1 end, ms.started_on desc nulls last
+                limit 1) as plan_name,
+              (select max(sc.effective_on)::text from membership_members mm
+                 join memberships ms on ms.id = mm.membership_id and ms.status::text in ('trial', 'active', 'hold', 'past_due', 'pending_cancel')
+                 left join scheduled_cancellations sc on sc.membership_id = ms.id and sc.status = 'scheduled'
+                where mm.member_id = m.id
+               having bool_and(sc.id is not null)) as cancels_on
        from members m
-       left join membership_members mm on mm.member_id = m.id
-       left join memberships ms on ms.id = mm.membership_id
-       left join plans p on p.id = ms.plan_id
        where ($1::text[] is null or m.location_id = any ($1::text[]))
          and m.status = $2
          and ($3::text is null or m.first_name ilike $3 or m.last_name ilike $3)${eventClause}
        order by m.last_name, m.first_name
-       limit 500`,
+       limit 5000`,
       params,
     );
     rows = (r.rows as MemberRow[]).map(memberRowView);
@@ -385,8 +400,8 @@ export async function listPipeline(
 async function loadLeadForWrite(pool: SqlPool, actor: Actor, leadId: string): Promise<LeadRow & { converted_member_id: string | null }> {
   const id = assertUuid(leadId);
   const r = await pool.query(
-    `select id, location_id, pipeline_status, guardian_name, first_name, last_name,
-            child_name, child_age, email, source, trial_on, created_at, converted_member_id
+    `select id, location_id, pipeline_status, guardian_name, guardian_first_name, guardian_last_name, first_name, last_name,
+            child_name, child_age, email, phone, source, trial_on, created_at, converted_member_id
      from leads where id = $1`,
     [id],
   );
@@ -464,53 +479,36 @@ export type ConvertibleLead = {
   last_name: string | null;
   child_name: string | null;
   guardian_name: string | null;
+  guardian_first_name?: string | null;
+  guardian_last_name?: string | null;
   email: string | null;
+  phone?: string | null;
 };
 
 /**
- * Create the family + guardian + member for a converting lead and flip the lead
- * to `converted`, inside the caller's transaction. Mirrors the forms.ts signup
- * path. This sets up NO billing and moves NO money — attaching a plan and setting
+ * Find or create the family + guardian + member for a converting lead and flip the lead
+ * to `converted`, inside the caller's transaction, through the shared household
+ * match (enroll-household.ts). This sets up NO billing and moves NO money — attaching a plan and setting
  * up (gated-off) recurring billing is conversion-enroll.ts's job. Returns the new
  * member id and its family id. The caller owns the transaction and idempotency (a
  * lead already `converted` should not reach here).
  */
-export async function insertConvertedMember(client: Sql, row: ConvertibleLead): Promise<{ memberId: string; familyId: string }> {
+export async function insertConvertedMember(client: Sql, row: ConvertibleLead): Promise<{ memberId: string; familyId: string; enrolledAt: string }> {
   const name = leadToMemberName(row);
-  const email = String(row.email || '').trim().toLowerCase();
-  // Guardian + family (mirror the forms.ts signup path). No billing is set up.
-  let guardianId: string | null = null;
-  if (email && email.includes('@')) {
-    const existing = await client.query(`select id from guardians where email = $1`, [email]);
-    guardianId = existing.rowCount
-      ? String(existing.rows[0].id)
-      : String((await client.query(
-          `insert into guardians (email, first_name, last_name) values ($1, $2, $3) returning id`,
-          [email, name.first, name.last],
-        )).rows[0].id);
-  }
-  const family = await client.query(
-    `insert into families (display_name) values ($1) returning id`,
-    [[name.first, name.last].filter(Boolean).join(' ') || name.first],
-  );
-  const familyId = String(family.rows[0].id);
-  if (guardianId) {
-    await client.query(
-      `insert into guardian_families (family_id, guardian_id, role) values ($1, $2, 'payer') on conflict do nothing`,
-      [familyId, guardianId],
-    );
-  }
-  const member = await client.query(
-    `insert into members (family_id, location_id, first_name, last_name, status, status_changed_at)
-     values ($1, $2, $3, $4, 'active', now()) returning id`,
-    [familyId, String(row.location_id), name.first, name.last],
-  );
-  const newMemberId = String(member.rows[0].id);
+  const parent = nameParts(row.guardian_name);
+  const { familyId } = await matchHousehold(client, {
+    first: String(row.guardian_first_name || '').trim() || parent.first,
+    last: String(row.guardian_last_name || '').trim() || parent.last,
+    email: String(row.email || '').trim(),
+    phone: String(row.phone || ''),
+  }, [name.first, name.last].join(' '));
+  const { memberId, enrolledAt } = await saveStudent(client, familyId, String(row.location_id), { ...name, birthDate: null });
+  await copyLeadWaivers(client, row.id, familyId, memberId, String(row.location_id));
   await client.query(
     `update leads set pipeline_status = 'converted', converted_member_id = $2 where id = $1`,
-    [row.id, newMemberId],
+    [row.id, memberId],
   );
-  return { memberId: newMemberId, familyId };
+  return { memberId, familyId, enrolledAt };
 }
 
 function leadToMemberName(row: ConvertibleLead): { first: string; last: string } {
@@ -610,25 +608,33 @@ export async function placeHold(
     && String(row.hold_reason || '') === reason
     && dateText(row.hold_resume_on) === resumeOn;
   if (!idempotent) {
-    await pool.query(
-      `update members
-       set status = 'hold', hold_reason = $2, hold_resume_on = $3::date,
-           cancel_reason = null, canceled_on = null, status_changed_at = now()
-       where id = $1`,
-      [row.id, reason, resumeOn],
-    );
-    await syncPipelineHold(pool, {
-      memberId: String(row.id),
-      actorEmail: staff.email,
-      action: 'hold',
-      reason,
-      resumeOn,
-      today: chicagoToday(),
+    // One transaction: a hold the school's limits refuse must not leave the member marked on hold.
+    await withTx(pool, async client => {
+      await client.query(
+        `update members
+         set status = 'hold', hold_reason = $2, hold_resume_on = $3::date,
+             cancel_reason = null, canceled_on = null, status_changed_at = now()
+         where id = $1`,
+        [row.id, reason, resumeOn],
+      );
+      await syncPipelineHold(client, {
+        memberId: String(row.id),
+        actorEmail: staff.email,
+        action: 'hold',
+        reason,
+        resumeOn,
+        wasOnHold: current === 'hold',
+        today: chicagoToday(),
+      });
     });
   }
   return {
     status: 200,
-    body: { memberId: String(row.id), status: 'hold', holdReason: reason, holdResumeOn: resumeOn, idempotent, charged: false },
+    body: {
+      memberId: String(row.id), status: 'hold', holdReason: reason, holdResumeOn: resumeOn, idempotent, charged: false,
+      nextBillOn: resumeOn && await nextBillOn(pool, String(row.id)),
+      gymdeskCharges: await gymdeskStillCharges(pool, { memberId: String(row.id) }),
+    },
   };
 }
 
@@ -647,24 +653,54 @@ export async function resumeHold(
   const current = String(row.status);
 
   if (current === 'active') {
-    return { status: 200, body: { memberId: String(row.id), status: 'active', idempotent: true, charged: false } };
+    const membershipActive = await hasActiveMembership(pool, String(row.id));
+    return { status: 200, body: { memberId: String(row.id), status: 'active', membershipActive, nextBillOn: await nextBillOn(pool, String(row.id)), gymdeskCharges: await gymdeskStillCharges(pool, { memberId: String(row.id) }), idempotent: true, charged: false } };
   }
   if (current !== 'hold') {
     throw new CrmError(409, 'bad_transition', `A ${current} member is not on hold.`);
   }
-  await pool.query(
-    `update members
-     set status = 'active', hold_reason = null, hold_resume_on = null, status_changed_at = now()
-     where id = $1`,
-    [row.id],
-  );
-  await syncPipelineHold(pool, {
-    memberId: String(row.id),
-    actorEmail: staff.email,
-    action: 'resume',
-    today: chicagoToday(),
+  const membershipActive = await withTx(pool, async client => {
+    await client.query(
+      `update members
+       set status = 'active', hold_reason = null, hold_resume_on = null, status_changed_at = now()
+       where id = $1`,
+      [row.id],
+    );
+    await syncPipelineHold(client, {
+      memberId: String(row.id),
+      actorEmail: staff.email,
+      action: 'resume',
+      wasOnHold: true,
+      today: chicagoToday(),
+    });
+    return hasActiveMembership(client, String(row.id));
   });
-  return { status: 200, body: { memberId: String(row.id), status: 'active', idempotent: false, charged: false } };
+  return { status: 200, body: { memberId: String(row.id), status: 'active', membershipActive, nextBillOn: await nextBillOn(pool, String(row.id)), gymdeskCharges: await gymdeskStillCharges(pool, { memberId: String(row.id) }), idempotent: false, charged: false } };
+}
+
+/** So the desk says "Off hold" only when the student can really train again. */
+async function hasActiveMembership(db: Sql, memberId: string): Promise<boolean> {
+  const found = await db.query(
+    `/* hold-billing */
+     select 1 from membership_members mm join memberships ms on ms.id = mm.membership_id
+      where mm.member_id = $1 and ms.status in ('active', 'trial', 'past_due', 'pending_cancel') limit 1`,
+    [memberId],
+  );
+  return Boolean(found.rowCount);
+}
+
+/** The next payment date on file, so the desk is told it instead of being sent to look. */
+async function nextBillOn(db: Sql, memberId: string): Promise<string | null> {
+  const row = (await db.query(
+    `/* hold-billing */
+     select min(coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on))::text as next_on
+       from imported_billing_schedules s join membership_members mm on mm.membership_id = s.membership_id
+      where mm.member_id = $1 and s.schedule_status = 'active'
+        and not exists (select 1 from scheduled_cancellations sc where sc.membership_id = s.membership_id and sc.status = 'scheduled'
+                         and sc.effective_on <= coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on))`,
+    [memberId],
+  )).rows[0];
+  return row?.next_on ? String(row.next_on) : null;
 }
 
 /** POST /v1/members/pipeline/cancel — cancel a member. Status + reason + date only. */
@@ -697,17 +733,57 @@ export async function cancelMember(
   if (current !== 'active' && current !== 'hold') {
     throw new CrmError(409, 'bad_transition', `A ${current} member cannot be canceled.`);
   }
-  await pool.query(
-    `update members
-     set status = 'cancelled', cancel_reason = $2, canceled_on = $3::date,
-         hold_reason = null, hold_resume_on = null, status_changed_at = now()
-     where id = $1`,
-    [row.id, reason, canceledOn],
+  const today = chicagoToday();
+  if (canceledOn > today) {
+    const scheduled = await scheduleMemberCancel(pool, {
+      memberId: String(row.id), locationId: String(row.location_id), effectiveOn: canceledOn, reason, actorEmail: staff.email, today,
+    });
+    if (!scheduled) throw new CrmError(409, 'no_membership', 'This member has no membership to end later. Cancel them on the day they leave.');
+    return {
+      status: 200,
+      body: { memberId: String(row.id), status: current, scheduled: true, cancelReason: reason, canceledOn, idempotent: false, charged: false },
+    };
+  }
+  await withTx(pool, async client => {
+    for (const membershipId of await ownMemberships(client, String(row.id), ['trial', 'active', 'hold', 'past_due', 'pending_cancel'])) {
+      await endMembership(client, { membershipId, endsOn: canceledOn, today });
+    }
+    await client.query(
+      `update members
+       set status = 'cancelled', cancel_reason = $2, canceled_on = $3::date,
+           hold_reason = null, hold_resume_on = null, status_changed_at = now()
+       where id = $1`,
+      [row.id, reason, canceledOn],
+    );
+  });
+  // Siblings on the same membership keep it, at the same price, until staff change it.
+  const shared = await pool.query(
+    `select ms.id from memberships ms join membership_members mm on mm.membership_id = ms.id
+      where mm.member_id = $1 and ms.status::text in ('active', 'hold', 'past_due', 'pending_cancel')`,
+    [row.id],
   );
   return {
     status: 200,
-    body: { memberId: String(row.id), status: 'cancelled', cancelReason: reason, canceledOn, idempotent: false, charged: false },
+    body: {
+      memberId: String(row.id), status: 'cancelled', cancelReason: reason, canceledOn, idempotent: false, charged: false,
+      sharedMembershipIds: shared.rows.map(item => String(item.id)),
+    },
   };
+}
+
+/** POST /v1/members/pipeline/keep — a last day was set and the student is staying. Uses the same switch that let the desk set it. */
+export async function keepMember(
+  pool: SqlPool,
+  actor: Actor | null,
+  body: Record<string, unknown>,
+  env: MembersPipelineEnv,
+): Promise<DispatchResult> {
+  const staff = requireStaff(actor);
+  assertCleanPayload(body);
+  if (!membersPipelineWriteEnabled(env)) return disabledResult();
+  const row = await loadMemberForWrite(pool, staff, String(body.memberId ?? body.member_id ?? ''));
+  await keepMemberships(pool, { memberId: String(row.id), actor: staff, today: chicagoToday() });
+  return { status: 200, body: { memberId: String(row.id), status: String(row.status), kept: true, nextBillOn: await nextBillOn(pool, String(row.id)), charged: false } };
 }
 
 /** POST /v1/members/pipeline/reactivate — reactivate a canceled member (cancelled -> active). */
@@ -730,13 +806,25 @@ export async function reactivate(
   if (current !== 'cancelled') {
     throw new CrmError(409, 'bad_transition', `A ${current} member cannot be reactivated.`);
   }
-  await pool.query(
-    `update members
-     set status = 'active', cancel_reason = null, canceled_on = null, status_changed_at = now()
-     where id = $1`,
-    [row.id],
-  );
-  return { status: 200, body: { memberId: String(row.id), status: 'active', idempotent: false, charged: false } };
+  const nextBillOn = await withTx(pool, async client => {
+    await client.query(
+      `update members
+       set status = 'active', cancel_reason = null, canceled_on = null, status_changed_at = now()
+       where id = $1`,
+      [row.id],
+    );
+    // Only the membership that ended last comes back, not every plan they ever had.
+    const last = (await client.query(
+      `select ms.id::text as id from memberships ms join membership_members mm on mm.membership_id = ms.id
+        where mm.member_id = $1 and ms.status = 'cancelled'
+          and not exists (select 1 from memberships o join membership_members om on om.membership_id = o.id
+                           where om.member_id = $1 and o.status::text in ('active', 'past_due', 'hold', 'pending_cancel'))
+        order by ms.ends_on desc nulls last, ms.started_on desc, ms.id limit 1`,
+      [row.id],
+    )).rows[0];
+    return last ? restartMembership(client, { membershipId: last.id, today: chicagoToday() }) : null;
+  });
+  return { status: 200, body: { memberId: String(row.id), status: 'active', nextBillOn, idempotent: false, charged: false } };
 }
 
 // ===========================================================================
@@ -749,6 +837,7 @@ const ACTIONS: Record<string, (pool: SqlPool, actor: Actor | null, body: Record<
   hold: placeHold,
   resume: resumeHold,
   cancel: cancelMember,
+  keep: keepMember,
   reactivate,
 };
 

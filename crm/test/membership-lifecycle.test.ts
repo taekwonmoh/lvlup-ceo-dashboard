@@ -73,6 +73,11 @@ function makeMock(seed: { memberships?: Row[]; plans?: Row[]; holds?: Row[]; fre
 
     if (q === 'begin' || q === 'commit' || q === 'rollback') return { rows: [], rowCount: 0 };
 
+    if (q.startsWith('select ms.location_id, ms.next_bill_on')) {
+      const m = memberships.find(x => x.id === params[0])!;
+      return { rows: [{ location_id: m.location_id, next_bill_on: null, old_interval: 'monthly', new_interval: 'monthly', plan_name: plans.find(p => p.id === params[1])!.name }], rowCount: 1 };
+    }
+    if (q.startsWith('update membership_transfers') || q.startsWith('delete from membership_transfers')) return { rows: [], rowCount: 0 };
     // loadMembership
     if (q.startsWith('select ms.id') && q.includes('from memberships ms') && q.includes('where ms.id = $1')) {
       const m = memberships.find(x => x.id === params[0]);
@@ -81,9 +86,9 @@ function makeMock(seed: { memberships?: Row[]; plans?: Row[]; holds?: Row[]; fre
       return { rows: [{ id: m.id, location_id: m.location_id, plan_id: m.plan_id, status: m.status, program: plan ? plan.program : null }], rowCount: 1 };
     }
     // loadTargetPlan
-    if (q.includes('from plans where id = $1 and active = true')) {
+    if (q.includes('from plans p where id = $1 and (active = true')) {
       const p = plans.find(x => x.id === params[0] && x.active !== false);
-      return { rows: p ? [{ id: p.id, location_id: p.location_id, name: p.name, program: p.program, amount_cents: p.amount_cents, membership_frequency: p.membership_frequency ?? null, tier: p.tier ?? null }] : [], rowCount: p ? 1 : 0 };
+      return { rows: p ? [{ id: p.id, location_id: p.location_id, name: p.name, program: p.program, amount_cents: p.amount_cents, membership_frequency: p.membership_frequency ?? null, tier: p.tier ?? null, listed: true }] : [], rowCount: p ? 1 : 0 };
     }
     // listFreezeRows
     if (q.includes('from membership_freezes') && q.includes('where membership_id = $1')) {
@@ -132,6 +137,7 @@ function makeMock(seed: { memberships?: Row[]; plans?: Row[]; holds?: Row[]; fre
       if (m) { m.plan_id = params[1]; m.location_id = params[2]; }
       return { rows: [], rowCount: m ? 1 : 0 };
     }
+    if (q.startsWith('/* price-held */')) return { rows: [{}], rowCount: plans.some(p => p.id === params[0] && p.amount_cents === params[1]) ? 1 : 0 };
     // insert membership_transfers
     if (q.startsWith('insert into membership_transfers')) {
       const [membership_id, from_program, to_program, from_location_id, to_location_id, from_plan_id, to_plan_id, effective_on, reason, created_by] = params as any[];
@@ -142,8 +148,15 @@ function makeMock(seed: { memberships?: Row[]; plans?: Row[]; holds?: Row[]; fre
       transfers.push(row);
       return { rows: [{ ...row }], rowCount: 1 };
     }
+    // Billing dates are covered on a real database in billing-schedule-db.test.ts.
+    if (q.startsWith('update imported_billing_schedules')) return { rows: [], rowCount: 1 };
+    if (q.includes('imported_billing_schedules') || q.startsWith('update members ')) return { rows: [], rowCount: 0 };
     if (q.includes('hold-billing') || q.includes('hold-window')) return { rows: [{ n: 0 }], rowCount: 1 };
+    // billing-schedule-db.test.ts covers putting the student back to active.
+    if (q.startsWith('select 1 from holds where membership_id')) return { rows: [{ '?column?': 1 }], rowCount: 1 };
     if (q.startsWith('insert into audit_log')) return { rows: [], rowCount: 1 };
+    if (sql.includes('from school_settings')) return { rows: [], rowCount: 0 };
+
     throw new Error('unexpected SQL in membership-lifecycle test: ' + sql);
   };
 

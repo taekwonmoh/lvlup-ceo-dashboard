@@ -1,6 +1,7 @@
 /**
  * Staff lookup for the Enroll / Upgrade sheet.
- * Name, school, current plan, and rank only. No phone, email, or card data.
+ * Name, school, status, current plan, and rank only. A parent's name or phone number
+ * finds the student, but no phone, email, or card data is sent back.
  * Location grants follow canSeeLocation, including when staff access switches
  * are present (an owner with listed schools is limited to those schools).
  */
@@ -20,6 +21,8 @@ export type MemberSearchHit = {
   name: string;
   membership: string | null;
   rank: string | null;
+  status: string;
+  parent: string;
 };
 
 /** Schools this staff login may search. Empty means the query returns nobody. */
@@ -59,6 +62,8 @@ function hitFromRow(row: Record<string, unknown>): MemberSearchHit {
     name: [first, last].filter(Boolean).join(' ').trim(),
     membership: row.plan_name == null ? null : String(row.plan_name),
     rank: row.rank_name == null ? null : String(row.rank_name),
+    status: String(row.status || ''),
+    parent: String(row.parent_name || ''),
   };
 }
 
@@ -81,9 +86,13 @@ export async function searchMembersForDesk(
   };
   const locParam = push(locations);
   const pattern = push('%' + escapeLike(q) + '%');
+  // A phone number, however it is typed. Fewer than four digits would match everyone.
+  const digits = /^[\d\s().+-]+$/.test(q) ? q.replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '') : '';
+  const phone = push(digits.length >= 4 ? '%' + digits + '%' : null);
   const limit = push(clampLimit(opts.limit));
   const text =
-    `select m.id, m.family_id, m.location_id, m.first_name, m.last_name,
+    `select m.id, m.family_id, m.location_id, m.first_name, m.last_name, m.status,
+            payer.name as parent_name,
             f.display_name as family_name,
             plan.plan_name as plan_name,
             rk.rank_name as rank_name
@@ -106,6 +115,14 @@ export async function searchMembersForDesk(
           order by ${currentRankOrder('e', 'r')}
           limit 1
        ) rk on true
+       left join lateral (
+         select btrim(coalesce(g.first_name, '') || ' ' || coalesce(g.last_name, '')) as name
+           from guardian_families gf
+           join guardians g on g.id = gf.guardian_id
+          where gf.family_id = m.family_id
+          order by case gf.role when 'payer' then 0 else 1 end, g.created_at
+          limit 1
+       ) payer on true
       where m.location_id = any(${locParam}::text[])
         and m.status in ('trial', 'active', 'hold')
         and (
@@ -114,6 +131,18 @@ export async function searchMembersForDesk(
           or coalesce(m.preferred_name, '') ilike ${pattern} escape '\\'
           or (coalesce(m.first_name, '') || ' ' || coalesce(m.last_name, '')) ilike ${pattern} escape '\\'
           or coalesce(f.display_name, '') ilike ${pattern} escape '\\'
+          or exists (
+            select 1 from guardian_families gf
+              join guardians g on g.id = gf.guardian_id
+             where gf.family_id = m.family_id
+               and ((coalesce(g.first_name, '') || ' ' || coalesce(g.last_name, '')) ilike ${pattern} escape '\\'
+                 or regexp_replace(coalesce(g.phone, '') || ' ' || coalesce(g.phone_2, ''), '[^0-9 ]', '', 'g') like ${phone}::text)
+          )
+          or exists (
+            select 1 from member_contacts c
+             where c.family_id = m.family_id
+               and regexp_replace(coalesce(c.phone, ''), '[^0-9]', '', 'g') like ${phone}::text
+          )
         )
       order by m.last_name, m.first_name
       limit ${limit}`;

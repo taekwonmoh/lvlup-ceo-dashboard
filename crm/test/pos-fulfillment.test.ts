@@ -4,7 +4,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyDeskStatuses, deskCounts, handleDesk, isDeskPath } from '../src/pos-fulfillment.ts';
+import { deskCounts, deskStockStep, handleDesk, isDeskPath } from '../src/pos-fulfillment.ts';
 import { isProShopPath } from '../src/pro-shop.ts';
 import type { Actor } from '../src/auth.ts';
 import type { SqlPool } from '../src/query.ts';
@@ -24,20 +24,26 @@ test('the desk route sits on the existing pro-shop path', () => {
   assert.equal(isDeskPath('DELETE', ['v1', 'pro-shop', 'desk']), false);
 });
 
-test('counts and a receive-once stock add', () => {
-  const lines = [
-    { id: 'a', locationId: 'waunakee', itemId: ITEM, buyerName: 'Riley Sample', itemName: 'Tee', variant: 'YM', kind: 'sold_short' as const, status: 'needs_ordering' as const, note: '', soldOn: '2026-12-11', qty: 2, actor: '', statusAt: '' },
-    { id: 'b', locationId: 'verona', itemId: null, buyerName: 'Guest', itemName: 'Belt', variant: '', kind: 'size' as const, status: 'picked_up' as const, note: '', soldOn: '2026-12-01', qty: 1, actor: 'Front desk', statusAt: '2026-12-02' },
-  ];
-  const counts = deskCounts(lines);
+test('counts only the lines still open', () => {
+  const line = { id: 'a', locationId: 'waunakee', itemId: ITEM, buyerName: 'Riley Sample', itemName: 'Tee', variant: 'YM', kind: 'sold_short' as const, status: 'needs_ordering' as const, note: '', soldOn: '2026-12-11', qty: 2, actor: '', statusAt: '', fromSale: false, stockAddedQty: 0, stockRemovedQty: 0 };
+  const counts = deskCounts([line, { ...line, id: 'b', status: 'picked_up' }]);
   assert.equal(counts.open, 1);
   assert.equal(counts.picked_up, 1);
-  const moved = applyDeskStatuses(lines, ['a', 'b'], 'received', 'desk@lvlupma.com', '2026-12-12T00:00:00.000Z');
-  assert.equal(moved.lines.find(row => row.id === 'a')?.status, 'received');
-  assert.equal(moved.lines.find(row => row.id === 'b')?.status, 'picked_up');
-  assert.equal(moved.received.length, 1);
-  assert.equal(moved.events.length, 1);
-  assert.equal(moved.events[0].actor, 'desk@lvlupma.com');
+});
+
+test('received adds the pieces once, and picked up takes off only what this line added', () => {
+  const open = { itemId: ITEM, qty: 2, status: 'ordered' as const, stockAddedQty: 0, stockRemovedQty: 0 };
+  assert.deepEqual(deskStockStep(open, 'received', 5), { delta: 2, stockAddedQty: 2, stockRemovedQty: 0 });
+  const here = { ...open, status: 'received' as const, stockAddedQty: 2 };
+  assert.equal(deskStockStep({ ...here, status: 'ready_for_pickup' }, 'received', 5).delta, 0, 'never added twice');
+  assert.equal(deskStockStep(here, 'canceled', 5).delta, 0, 'a canceled piece stays on the shelf to sell');
+  assert.deepEqual(deskStockStep(here, 'picked_up', 5), { delta: -2, stockAddedQty: 2, stockRemovedQty: 2 });
+  assert.deepEqual(deskStockStep(here, 'picked_up', 1), { delta: -1, stockAddedQty: 2, stockRemovedQty: 1 }, 'a short shelf does not block the family');
+  assert.equal(deskStockStep(open, 'picked_up', 5).delta, 0, 'nothing was added, so nothing comes off');
+  const gone = { ...here, status: 'picked_up' as const, stockRemovedQty: 1 };
+  assert.deepEqual(deskStockStep(gone, 'ready_for_pickup', 0), { delta: 1, stockAddedQty: 2, stockRemovedQty: 0 });
+  assert.deepEqual(deskStockStep(here, 'ordered', 5), { delta: -2, stockAddedQty: 0, stockRemovedQty: 0 });
+  assert.equal(deskStockStep({ ...open, itemId: null }, 'received', 5).delta, 0);
 });
 
 type Row = {

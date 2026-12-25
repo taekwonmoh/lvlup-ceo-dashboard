@@ -1,14 +1,16 @@
 /**
  * POS fulfillment lines. A line is one item still to order, receive, or hand over.
- * Received asks the caller to add school stock. Picked up and canceled close the line.
- * Does not charge. Buyer is a name only.
+ * Received puts the pieces on the school's shelf and Picked up takes them off again.
+ * Picked up and canceled close the line. Does not charge. Buyer is a name only.
  */
 import { CrmError } from './errors.ts';
-import { isLocationId } from './automations.ts';
+import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { findCardPayload } from './charge-gate.ts';
-import type { Actor } from './auth.ts';
-import { assertUuid, withTx, type SqlPool } from './query.ts';
-import { applyStockMove, type StockBook } from './pos-stock.ts';
+import { canSeeLocation, type Actor } from './auth.ts';
+import { chicagoToday } from './dates.ts';
+import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
+import { applyStockMove, sellableQty } from './pos-stock.ts';
+import { lockStock, missingSchema, saveStock } from './shop-stock.ts';
 
 export const DESK_STATUSES = [
   'needs_ordering',
@@ -62,33 +64,48 @@ export type DeskLine = {
   qty: number;
   actor: string;
   statusAt: string;
+  /** The register put this line here because the shelf ran out during a sale. */
+  fromSale: boolean;
+  stockAddedQty: number;
+  stockRemovedQty: number;
 };
 
-export type DeskUpdate = {
-  lines: DeskLine[];
-  /** Stock to add because a line just became Received. Once per line. */
-  received: Array<{ itemId: string; locationId: string; qty: number }>;
-  events: Array<{ lineId: string; fromStatus: string; toStatus: string; actor: string; at: string }>;
+export type StockStep = {
+  /** Pieces to put on the shelf, or take off when negative. */
+  delta: number;
+  stockAddedQty: number;
+  stockRemovedQty: number;
 };
 
 /**
- * Move the selected lines to a status. A line already picked up or canceled stays put.
- * Becoming Received (from any other open status) is the stock add. Nothing is charged.
+ * What a status change does to the shelf. Received adds the pieces once. Picked up takes
+ * the same pieces off once, and only if this line put them there. Going back to an
+ * earlier step reverses it. A canceled line leaves its pieces on the shelf to sell.
+ * `onShelf` is what the school has now: a hand-over is never blocked by a short count.
  */
-export function applyDeskStatuses(lines: DeskLine[], ids: string[], status: DeskStatus, actor: string, at: string): DeskUpdate {
-  const want = new Set(ids);
-  const received: DeskUpdate['received'] = [];
-  const events: DeskUpdate['events'] = [];
-  const next = lines.map(line => {
-    if (!want.has(line.id)) return line;
-    if (!isDeskOpen(line.status) || line.status === status) return line;
-    if (status === 'received' && line.itemId) {
-      received.push({ itemId: line.itemId, locationId: line.locationId, qty: line.qty });
-    }
-    events.push({ lineId: line.id, fromStatus: line.status, toStatus: status, actor, at });
-    return { ...line, status, actor, statusAt: at };
-  });
-  return { lines: next, received, events };
+export function deskStockStep(
+  line: Pick<DeskLine, 'itemId' | 'qty' | 'status' | 'stockAddedQty' | 'stockRemovedQty'>,
+  to: DeskStatus,
+  onShelf: number,
+): StockStep {
+  let { stockAddedQty, stockRemovedQty } = line;
+  let delta = 0;
+  if (!line.itemId) return { delta, stockAddedQty, stockRemovedQty };
+  if (line.status === 'picked_up') {
+    delta += stockRemovedQty;
+    stockRemovedQty = 0;
+  }
+  if (to === 'received' && stockAddedQty === 0) {
+    delta += line.qty;
+    stockAddedQty = line.qty;
+  } else if (to === 'picked_up') {
+    stockRemovedQty = Math.min(stockAddedQty, Math.max(0, onShelf + delta));
+    delta -= stockRemovedQty;
+  } else if (to === 'needs_ordering' || to === 'ordered') {
+    delta -= Math.min(stockAddedQty, Math.max(0, onShelf + delta));
+    stockAddedQty = 0;
+  }
+  return { delta, stockAddedQty, stockRemovedQty };
 }
 
 export function deskCounts(lines: DeskLine[]): Record<string, number> {
@@ -142,8 +159,11 @@ function assertStaff(actor: Actor | null) {
 }
 
 function missingTable(err: unknown): boolean {
-  const pg = err as { code?: string; message?: string };
-  return pg.code === '42P01' && /pro_shop_desk_/.test(pg.message || '');
+  return missingSchema(err, 'pro_shop_desk_');
+}
+
+function notSetUp(): CrmError {
+  return new CrmError(503, 'migration_required', 'Shop orders are not set up yet. Nothing was saved.');
 }
 
 type DbLine = {
@@ -160,7 +180,12 @@ type DbLine = {
   qty: number;
   actor_email: string | null;
   status_at: string;
+  request_key?: string | null;
+  stock_added_qty?: number;
+  stock_removed_qty?: number;
 };
+
+const SALE_KEY_PREFIX = 'sale:';
 
 function present(row: DbLine): DeskLine {
   return {
@@ -173,54 +198,148 @@ function present(row: DbLine): DeskLine {
     kind: row.kind as DeskKind,
     status: row.status as DeskStatus,
     note: row.note || '',
-    soldOn: String(row.sold_on).slice(0, 10),
+    soldOn: row.sold_on,
     qty: Number(row.qty),
     actor: row.actor_email || '',
     statusAt: row.status_at,
+    fromSale: String(row.request_key || '').startsWith(SALE_KEY_PREFIX),
+    stockAddedQty: Number(row.stock_added_qty) || 0,
+    stockRemovedQty: Number(row.stock_removed_qty) || 0,
   };
 }
 
-const LINE_SQL = `select id, location_id, item_id, buyer_name, item_name, variant, kind, status, note, sold_on, qty, actor_email, status_at
-  from pro_shop_desk_lines order by sold_on desc, item_name`;
+// sold_on goes out as text. A driver Date turned into a string is not a calendar day.
+const LINE_COLS = `id, location_id, item_id, buyer_name, item_name, variant, kind, status, note,
+  to_char(sold_on, 'YYYY-MM-DD') as sold_on, qty, actor_email, status_at, request_key, stock_added_qty, stock_removed_qty`;
 
-async function readLines(pool: SqlPool): Promise<DeskLine[]> {
-  const rows = await pool.query(LINE_SQL);
-  return (rows.rows as DbLine[]).map(present);
+const LIST_LIMIT = 500;
+
+/** Every open line at these schools, and lines closed in the last 30 days. */
+async function readLines(pool: Sql, schools: string[]): Promise<{ lines: DeskLine[]; more: boolean }> {
+  const rows = (await pool.query(
+    `select ${LINE_COLS} from pro_shop_desk_lines l
+      where l.location_id = any($1::text[])
+        and (l.status not in ('picked_up', 'canceled') or l.status_at > now() - interval '30 days')
+      order by (l.status in ('picked_up', 'canceled')), l.sold_on desc, l.created_at desc
+      limit ${LIST_LIMIT + 1}`,
+    [schools],
+  )).rows as DbLine[];
+  return { lines: rows.slice(0, LIST_LIMIT).map(present), more: rows.length > LIST_LIMIT };
 }
 
-async function addReceivedStock(client: { query: SqlPool['query'] }, adds: DeskUpdate['received']) {
-  for (const add of adds) {
-    if (!add.itemId) continue;
-    const item = (await client.query(`select id, stock_qty from pro_shop_items where id = $1`, [add.itemId])).rows[0] as
-      | { id: string; stock_qty: number | null }
-      | undefined;
-    if (!item) continue;
-    let locRows: Array<{ location_id: string; qty: number }> = [];
-    try {
-      locRows = (await client.query(
-        `select location_id, qty from pro_shop_location_stock where item_id = $1`,
-        [add.itemId],
-      )).rows as Array<{ location_id: string; qty: number }>;
-    } catch (err) {
-      const pg = err as { code?: string };
-      if (pg.code === '42P01') continue;
-      throw err;
-    }
-    const book: StockBook = {
-      stockQty: item.stock_qty == null ? null : Number(item.stock_qty),
-      locations: locRows.map(row => ({ locationId: row.location_id, qty: Number(row.qty) })),
-    };
-    const applied = applyStockMove(book, { reason: 'received', locationId: add.locationId, qty: add.qty });
-    if (applied.skipped) continue;
-    await client.query(`update pro_shop_items set stock_qty = $2 where id = $1`, [add.itemId, applied.stockQty]);
-    for (const loc of applied.locations) {
-      await client.query(
-        `insert into pro_shop_location_stock (item_id, location_id, qty) values ($1, $2, $3)
-         on conflict (item_id, location_id) do update set qty = excluded.qty`,
-        [add.itemId, loc.locationId, loc.qty],
-      );
-    }
+/** The schools this staff member works with. */
+export function actorSchools(actor: Actor): string[] {
+  return LOCATION_IDS.filter(id => canSeeLocation(actor, id));
+}
+
+export type NewDeskLine = {
+  locationId: string;
+  itemId: string | null;
+  buyerName: string;
+  itemName: string;
+  variant: string;
+  kind: DeskKind;
+  note: string;
+  soldOn: string;
+  qty: number;
+  /** The same key saves one line, however many times it is sent. */
+  requestKey: string | null;
+};
+
+export async function insertDeskLine(db: Sql, line: NewDeskLine, actorEmail: string | null): Promise<DeskLine> {
+  const inserted = (await db.query(
+    `insert into pro_shop_desk_lines
+       (location_id, item_id, buyer_name, item_name, variant, kind, status, note, sold_on, qty, actor_email, request_key)
+     values ($1,$2,$3,$4,$5,$6,'needs_ordering',$7,$8,$9,$10,$11)
+     on conflict (request_key) where request_key is not null do nothing
+     returning ${LINE_COLS}`,
+    [line.locationId, line.itemId, line.buyerName, line.itemName, line.variant || null, line.kind, line.note || null, line.soldOn, line.qty, actorEmail, line.requestKey],
+  )).rows[0] as DbLine | undefined;
+  if (inserted) return present(inserted);
+  const saved = (await db.query(
+    `select ${LINE_COLS} from pro_shop_desk_lines where request_key = $1`,
+    [line.requestKey],
+  )).rows[0] as DbLine;
+  return present(saved);
+}
+
+/** The history note on an order whose sale was refunded or swapped. That step cannot be undone. */
+export const RETURN_NOTES = { refund: 'Refunded on a sale', exchange: 'Exchanged on a sale' };
+
+type ShortCount = { itemName: string; qty: number };
+
+/** Move the chosen lines, their stock, and their history together, or not at all. */
+async function changeStatus(
+  client: Sql,
+  actor: Actor,
+  ids: string[],
+  change: { to: DeskStatus; undo: false } | { to: null; undo: true },
+  note: string,
+): Promise<{ lines: DeskLine[]; moved: number; short: ShortCount[] }> {
+  const rows = (await client.query(
+    `select ${LINE_COLS} from pro_shop_desk_lines where id = any($1::uuid[]) order by id for update`,
+    [ids],
+  )).rows as DbLine[];
+  const lines = rows.map(present);
+  if (lines.length !== ids.length || lines.some(line => !canSeeLocation(actor, line.locationId))) {
+    throw new CrmError(404, 'not_found', 'That order was not found. Refresh the page.');
   }
+  const books = await lockStock(client, lines.flatMap(line => (line.itemId ? [line.itemId] : [])));
+  const at = new Date().toISOString();
+  const short: ShortCount[] = [];
+  const out: DeskLine[] = [];
+  let moved = 0;
+  for (const line of lines) {
+    let to = change.to;
+    if (change.undo) {
+      const last = (await client.query(
+        `select from_status from pro_shop_desk_events
+          where line_id = $1 and to_status = $2 and not is_undo
+            and array_position($3::text[], from_status) < array_position($3::text[], to_status)
+          order by created_at desc limit 1`,
+        [line.id, line.status, DESK_STATUSES],
+      )).rows[0];
+      // The return already moved these pieces. Going back a step would move them again.
+      const returned = !isDeskOpen(line.status) && (await client.query(
+        `select note from pro_shop_desk_events where line_id = $1 and to_status = $2 and note = any($3::text[]) limit 1`,
+        [line.id, line.status, Object.values(RETURN_NOTES)],
+      )).rows[0];
+      if (returned) {
+        throw new CrmError(409, 'already_returned', `This was ${returned.note === RETURN_NOTES.refund ? 'refunded' : 'exchanged'}, so it cannot be reopened.`);
+      }
+      if (!last) throw new CrmError(409, 'nothing_to_undo', 'There is no earlier step to go back to.');
+      to = String(last.from_status) as DeskStatus;
+    }
+    if (!to || line.status === to || (!change.undo && !isDeskOpen(line.status))) {
+      out.push(line);
+      continue;
+    }
+    const book = line.itemId ? books.get(line.itemId) : undefined;
+    // An item nobody counts (gift cards, print on demand) stays uncounted.
+    const onShelf = book ? sellableQty(book, line.locationId) : null;
+    const step = deskStockStep(onShelf == null ? { ...line, itemId: null } : line, to, onShelf ?? 0);
+    if (line.itemId && book && step.delta) {
+      const reason = to === 'picked_up' ? 'sold' : to === 'received' && !line.stockAddedQty ? 'received' : 'adjust';
+      const applied = applyStockMove(book, { reason, locationId: line.locationId, qty: Math.abs(step.delta), delta: step.delta });
+      await saveStock(client, line.itemId, book, applied, { actorEmail: actor.email, note: deskStatusLabel(to) + ', shop order', variant: line.variant });
+      books.set(line.itemId, applied);
+    }
+    const off = to === 'picked_up' ? line.stockAddedQty - step.stockRemovedQty
+      : to === 'needs_ordering' || to === 'ordered' ? line.stockAddedQty + Math.min(0, step.delta) : 0;
+    if (off > 0) short.push({ itemName: line.itemName, qty: off });
+    await client.query(
+      `update pro_shop_desk_lines set status = $2, actor_email = $3, status_at = $4, stock_added_qty = $5, stock_removed_qty = $6 where id = $1`,
+      [line.id, to, actor.email || null, at, step.stockAddedQty, step.stockRemovedQty],
+    );
+    await client.query(
+      `insert into pro_shop_desk_events (line_id, from_status, to_status, note, actor_email, created_at, is_undo)
+       values ($1,$2,$3,$4,$5,$6,$7)`,
+      [line.id, line.status, to, note || null, actor.email || null, at, change.undo],
+    );
+    moved += 1;
+    out.push({ ...line, status: to, actor: actor.email || '', statusAt: at, stockAddedQty: step.stockAddedQty, stockRemovedQty: step.stockRemovedQty });
+  }
+  return { lines: out, moved, short };
 }
 
 export function isDeskPath(method: string, parts: string[]): boolean {
@@ -243,21 +362,22 @@ export async function handleDesk(input: {
   const { method, parts, pool, body, search } = input;
 
   if (method === 'GET' && parts.length === 3) {
+    const school = search.get('locationId') || '';
+    let schools = actorSchools(actor);
+    if (school && school !== 'all') {
+      if (!isLocationId(school)) throw new CrmError(400, 'bad_location', 'Unknown school.');
+      if (!schools.includes(school)) throw new CrmError(403, 'forbidden', 'That school is outside your access.');
+      schools = [school];
+    }
     try {
-      let lines = await readLines(pool);
-      const school = search.get('locationId') || '';
-      if (school && school !== 'all') {
-        if (!isLocationId(school)) throw new CrmError(400, 'bad_location', 'Unknown school.');
-        lines = lines.filter(line => line.locationId === school);
-      }
+      const { lines, more } = await readLines(pool, schools);
       const status = search.get('status') || '';
-      const counts = deskCounts(lines);
-      if (status === 'open') lines = lines.filter(line => isDeskOpen(line.status));
-      else if (status && deskStatusOk(status)) lines = lines.filter(line => line.status === status);
-      return { status: 200, body: { lines, counts, charges: false, migrationRequired: false } };
+      const shown = status === 'open' ? lines.filter(line => isDeskOpen(line.status))
+        : deskStatusOk(status) ? lines.filter(line => line.status === status) : lines;
+      return { status: 200, body: { lines: shown, counts: deskCounts(lines), more, charges: false, migrationRequired: false } };
     } catch (err) {
       if (missingTable(err)) {
-        return { status: 200, body: { lines: [], counts: deskCounts([]), charges: false, migrationRequired: true } };
+        return { status: 200, body: { lines: [], counts: deskCounts([]), more: false, charges: false, migrationRequired: true } };
       }
       throw err;
     }
@@ -266,6 +386,7 @@ export async function handleDesk(input: {
   if (method === 'POST' && parts.length === 3) {
     const locationId = String(body.locationId || '');
     if (!isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Unknown school.');
+    if (!canSeeLocation(actor, locationId)) throw new CrmError(403, 'forbidden', 'That school is outside your access.');
     const kind = String(body.kind || 'special');
     if (!deskKindOk(kind)) throw new CrmError(400, 'bad_kind', 'Unknown line kind.');
     const buyerName = cleanText(body.buyerName, 'name', 80, true);
@@ -274,66 +395,42 @@ export async function handleDesk(input: {
     const note = cleanText(body.note, 'note', 200, false);
     const qty = Number(body.qty == null ? 1 : body.qty);
     if (!Number.isInteger(qty) || qty < 1 || qty > 99) throw new CrmError(400, 'bad_qty', 'Quantity must be 1 to 99.');
-    const soldOn = String(body.soldOn || '').slice(0, 10);
+    const soldOn = body.soldOn ? String(body.soldOn).slice(0, 10) : chicagoToday();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(soldOn)) throw new CrmError(400, 'bad_date', 'Sale date must be YYYY-MM-DD.');
     const itemId = body.itemId ? String(body.itemId) : null;
     if (itemId) assertUuid(itemId);
+    const requestKey = body.requestKey ? String(body.requestKey) : null;
+    if (requestKey && (!/^[A-Za-z0-9:_-]{8,80}$/.test(requestKey) || requestKey.startsWith(SALE_KEY_PREFIX))) {
+      throw new CrmError(400, 'bad_key', 'Refresh the page and try again. Nothing was saved.');
+    }
     try {
-      const inserted = await pool.query(
-        `insert into pro_shop_desk_lines
-           (location_id, item_id, buyer_name, item_name, variant, kind, status, note, sold_on, qty, actor_email)
-         values ($1,$2,$3,$4,$5,$6,'needs_ordering',$7,$8,$9,$10)
-         returning id, location_id, item_id, buyer_name, item_name, variant, kind, status, note, sold_on, qty, actor_email, status_at`,
-        [locationId, itemId, buyerName, itemName, variant || null, kind, note || null, soldOn, qty, actor.email || null],
-      );
-      return { status: 201, body: { line: present(inserted.rows[0] as DbLine), charges: false } };
-    } catch (err) {
-      if (missingTable(err)) {
-        throw new CrmError(503, 'migration_required', 'Fulfillment lines need migration 139. Nothing was saved and nothing was charged.');
+      if (itemId && !(await pool.query(`select 1 from pro_shop_items where id = $1`, [itemId])).rows.length) {
+        throw new CrmError(400, 'unknown_item', 'That item is not in the catalog.');
       }
+      const line = await insertDeskLine(pool, { locationId, itemId, buyerName, itemName, variant, kind, note, soldOn, qty, requestKey }, actor.email || null);
+      if (!canSeeLocation(actor, line.locationId)) throw new CrmError(409, 'bad_key', 'Refresh the page and try again. Nothing was saved.');
+      return { status: 201, body: { line, charges: false } };
+    } catch (err) {
+      if (missingTable(err)) throw notSetUp();
       throw err;
     }
   }
 
   if (method === 'POST' && parts[3] === 'status') {
+    const undo = body.undo === true;
     const status = String(body.status || '');
-    if (!deskStatusOk(status)) throw new CrmError(400, 'bad_status', 'Unknown fulfillment status.');
-    const ids = Array.isArray(body.ids) ? body.ids.map(id => String(id)) : [];
+    if (!undo && !deskStatusOk(status)) throw new CrmError(400, 'bad_status', 'Unknown order status.');
+    const ids = [...new Set(Array.isArray(body.ids) ? body.ids.map(id => String(id).toLowerCase()) : [])];
     if (!ids.length || ids.length > 100) throw new CrmError(400, 'bad_ids', 'Choose one or more lines.');
     ids.forEach(id => assertUuid(id));
     const note = cleanText(body.note, 'note', 200, false);
-    const at = new Date().toISOString();
     try {
-      return await withTx(pool, async (client) => {
-        const current = await readLines(client as unknown as SqlPool);
-        const chosen = current.filter(line => ids.includes(line.id));
-        if (chosen.length !== ids.length) throw new CrmError(404, 'not_found', 'A line was not found.');
-        const updated = applyDeskStatuses(current, ids, status, actor.email || '', at);
-        for (const line of updated.lines) {
-          if (!ids.includes(line.id) || line.status !== status) continue;
-          const before = current.find(row => row.id === line.id);
-          if (!before || before.status === line.status && before.statusAt === line.statusAt) continue;
-          await client.query(
-            `update pro_shop_desk_lines set status = $2, actor_email = $3, status_at = $4 where id = $1`,
-            [line.id, status, actor.email || null, at],
-          );
-        }
-        for (const event of updated.events) {
-          await client.query(
-            `insert into pro_shop_desk_events (line_id, from_status, to_status, note, actor_email, created_at)
-             values ($1,$2,$3,$4,$5,$6)`,
-            [event.lineId, event.fromStatus, event.toStatus, note || null, actor.email || null, at],
-          );
-        }
-        if (updated.received.length) await addReceivedStock(client, updated.received);
-        const lines = updated.lines.filter(line => ids.includes(line.id));
-        return { status: 200, body: { lines, received: updated.received, charges: false } };
-      });
+      const changed = await withTx(pool, client => changeStatus(
+        client, actor, ids, undo ? { to: null, undo: true } : { to: status as DeskStatus, undo: false }, note,
+      ));
+      return { status: 200, body: { ...changed, charges: false } };
     } catch (err) {
-      if (err instanceof CrmError) throw err;
-      if (missingTable(err)) {
-        throw new CrmError(503, 'migration_required', 'Fulfillment lines need migration 139. Nothing was saved and nothing was charged.');
-      }
+      if (missingTable(err)) throw notSetUp();
       throw err;
     }
   }

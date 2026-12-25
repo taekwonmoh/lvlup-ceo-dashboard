@@ -291,7 +291,6 @@
     connect: false,
     toast: null,
     cart: [],
-    shopPromo: '',
     contentLib: null,       // live rank-gated content items
     contentLibLoaded: false,
     practice: null,         // GET /v1/members/:id/resources
@@ -318,7 +317,6 @@
     liveNote: 'Live sandbox. Charges are off.',
     signOpen: false,
     billingLive: null,
-    cardOnFile: null,
     memberBilling: null,   // GET /v1/me/billing: { items, balance, cardsOnFile }
     payPreview: null,      // last POST /v1/me/billing/pay preview result
     product: '',          // Pro Shop: open product detail (sku), '' = storefront grid
@@ -370,6 +368,8 @@
 
   function ordersFor(who) {
     return store.orders.filter(function (order) {
+      // Signed in for real, only orders the school saved. Not ones left on this device.
+      if (shopAtDesk() && !/^[0-9a-f-]{36}$/i.test(order.id)) return false;
       if (who.role === 'parent') return true;
       return order.personId === who.id;
     });
@@ -426,7 +426,7 @@
     return fit[0] ? fit[0].date : store.today;
   }
 
-  function catalog() { return ui.catalog || data.catalog; }
+  function catalog() { return ui.catalog || (uiLib.dataMode() === 'live' ? [] : data.catalog); }
 
   function beltOf(row) {
     if (!row || row.role === 'parent') return 'belt-parent';
@@ -652,7 +652,7 @@
       '<div class="tiles">' +
       tile('classes', 'Book a Class', 'See this week') +
       tile('practice', 'Practice Videos', rules.cycleTheme(store.today)) +
-      tile('shop', 'Pro Shop', 'Pickup or ship') +
+      tile('shop', 'Pro Shop', shopAtDesk() ? 'See gear and sizes' : 'Pickup or ship') +
       tile('events', 'Events', 'Tests and nights out') +
       '</div>';
   }
@@ -860,7 +860,8 @@
 
   function profile(who) {
     var contacts = store.contacts.filter(function (row) { return row.personId === who.id; });
-    var credits = window.CrmScheduler && who.role !== 'parent' ? window.CrmScheduler.progressHtml(who, store.today, esc) : '';
+    // The class bar runs on practice numbers, so a real family does not see it.
+    var credits = uiLib.dataMode() !== 'live' && window.CrmScheduler && who.role !== 'parent' ? window.CrmScheduler.progressHtml(who, store.today, esc) : '';
     var compete = who.role !== 'parent' && window.CrmCompete ? window.CrmCompete.entryCard(who, esc) : '';
     var progress = who.role === 'parent' ? '' :
       credits + rankCard(who) + compete;
@@ -882,7 +883,7 @@
       (window.CrmWaivers ? window.CrmWaivers.profileCard(who) : '<h2>Documents</h2><div class="card"><p>Sample documents stay in this preview.</p></div>');
   }
 
-  // A masked payment method from /v1/me/payment-method, rendered read-only.
+  // A masked payment method from /v1/me/billing, rendered read-only.
   // Never a full number: last4 only, and the dots are decorative.
   function maskedMethodLine(method) {
     var brand = method.brand || (method.type === 'bank' ? 'Bank account' : 'Card');
@@ -897,34 +898,19 @@
     return '<p>' + esc(brand) + tail + exp + flag + '</p>';
   }
 
-  // The read-only "Card on file" card: live masked methods when the endpoint
-  // answered, a graceful empty state when the sandbox is configured but nothing
-  // is vaulted, otherwise the local sandbox token preview.
+  // The read-only "Card on file" card: the masked methods when the server answered,
+  // otherwise the sample card outside live mode.
   function cardOnFileCard() {
-    var open = '<button type="button" class="big" data-act="card-open">Update payment method</button>';
+    var live = uiLib.dataMode() === 'live';
+    var open = live ? '' : '<button type="button" class="big" data-act="card-open">Update payment method</button>';
     // Prefer the member-scoped masked cards from GET /v1/me/billing when present.
     var mb = ui.memberBilling;
     if (mb && mb.cardsOnFile && mb.cardsOnFile.length) {
       var lines = mb.cardsOnFile.map(maskedMethodLine).join('');
       return '<div class="card"><h3>Card on file</h3>' + lines +
-        '<p class="meta">Masked — the card number is never stored here. Updating is a preview; nothing is charged.</p>' + open + '</div>';
+        '<p class="meta">The card number is never stored here.</p>' + open + '</div>';
     }
-    if (mb && mb.cardsOnFile && uiLib.dataMode() === 'live' && uiLib.token()) {
-      return '<div class="card"><h3>Card on file</h3><p class="quiet">No card on file.</p>' +
-        '<p class="meta">Add one below. Nothing is charged here.</p>' + open + '</div>';
-    }
-    var live = ui.cardOnFile;
-    if (live && live.methods && live.methods.length) {
-      var lines = live.methods.map(maskedMethodLine).join('');
-      var note = live.source === 'stored'
-        ? '<p class="meta">From your stored profile. Sign-in refreshes it.</p>'
-        : '<p class="meta">On file in the Authorize.net sandbox vault. Nothing is charged here.</p>';
-      return '<div class="card"><h3>Card on file</h3>' + lines + note + open + '</div>';
-    }
-    if (live && live.configured) {
-      return '<div class="card"><h3>Card on file</h3><p class="quiet">No card on file.</p>' +
-        '<p class="meta">Add one below. Nothing is charged here.</p>' + open + '</div>';
-    }
+    if (live) return '<div class="card"><h3>Card on file</h3><p class="quiet">No card on file.</p></div>';
     var card = store.card;
     return '<div class="card"><h3>Card on file</h3><p>' + esc(card.brand) + (card.exp ? ' · ' + esc(card.exp) : '') + '</p><p class="meta">Token ' + esc(card.token) + '</p>' + open + '</div>';
   }
@@ -937,7 +923,8 @@
     paid: ['ok', 'Paid'],
     due: ['wait', 'Upcoming'],
     failed: ['bad', 'Past due'],
-    returned: ['ok', 'Refunded'],
+    // A refund, a bank return, or a dispute. The label says which payment it was.
+    returned: ['ok', 'Returned'],
     posted: ['ok', 'Credit'],
   };
   function historyPill(status) {
@@ -1087,12 +1074,15 @@
       : '<span class="ful pickup">Lobby pickup</span>';
   }
 
+  /** Families do not order here yet. An order placed on this page would never reach the front desk. */
+  function shopAtDesk() {
+    return uiLib.dataMode() === 'live';
+  }
+
   function shopLiveHead() {
     if (uiLib.dataMode() !== 'live') return '';
-    var head = uiLib.liveNote(ui.liveNote || 'Live sandbox catalog. Charges are off.');
-    if (!uiLib.token()) head += ui.signOpen ? uiLib.signCard('member') : '<button type="button" class="big" data-act="sign-open">Sign in to the sandbox</button>';
-    else head += uiLib.signCard('member');
-    return head;
+    if (uiLib.token()) return '';
+    return ui.signOpen ? uiLib.signCard('member') : '<button type="button" class="big" data-act="sign-open">Sign in</button>';
   }
 
   function shop(who) {
@@ -1111,9 +1101,9 @@
           '<span class="product-tile-foot"><span class="price">' + esc(uiLib.money(item.priceCents)) + '</span>' + stockBadge(item) + '</span>' +
           '<span class="product-add">' + uiLib.icon('bag') + 'View</span></span></button>';
       }).join('') + '</div>'
-      : '<p class="quiet">Nothing in this category yet.</p>';
+      : '<p class="quiet">' + (shopAtDesk() && !ui.catalog ? 'The shop list is not loaded. The front desk can show you what is in stock.' : 'Nothing in this category yet.') + '</p>';
     return '<h1>Pro Shop</h1>' + shopLiveHead() +
-      '<p class="lede">Shop ' + esc(brandName(who)) + ' gear. Tap an item for sizes, then pick up at your studio, ship it, or send it digitally. Preview only — nothing is charged.</p>' +
+      '<p class="lede">Shop ' + esc(brandName(who)) + ' gear. ' + (shopAtDesk() ? 'Tap an item to see its sizes. To buy something, ask at the front desk.' : 'Tap an item for sizes, then pick up at your studio, ship it, or send it digitally. Preview only — nothing is charged.') + '</p>' +
       '<div class="chips shop-cats">' + cats.map(function (cat) {
         return '<button type="button" class="chip' + (ui.category === cat ? ' on' : '') + '" data-act="shop-cat" data-cat="' + esc(cat) + '">' + esc(cat) + '</button>';
       }).join('') + '</div>' +
@@ -1139,7 +1129,7 @@
         return '<button type="button" class="chip' + (size === label ? ' on' : '') + '" data-act="size" data-sku="' + esc(item.sku) + '" data-size="' + esc(label) + '">' + dot + esc(label) + '</button>';
       }).join('') + '</div>'
       : '';
-    var btn = out
+    var btn = shopAtDesk() ? '<p class="note" role="note"><strong>Ask at the front desk</strong> to buy this or to order your size.</p>' : out
       ? '<button type="button" class="big" disabled>Out of stock</button>'
       : '<button type="button" class="big primary" data-act="add-item" data-sku="' + esc(item.sku) + '"' + (needSize ? ' disabled' : '') + '>' + (needSize ? 'Tap a size' : 'Add to bag') + '</button>';
     return '<button type="button" class="textbtn shop-back" data-act="product-back">‹ Back to the shop</button>' +
@@ -1149,7 +1139,7 @@
       '<div class="product-detail-meta"><span class="price">' + esc(uiLib.money(item.priceCents)) + '</span>' + stockBadge(item) + '</div>' +
       '<p>' + esc(item.description) + '</p>' +
       sizeChips +
-      '<div class="mode-tags">' + modeLine + '</div>' +
+      (shopAtDesk() ? '' : '<div class="mode-tags">' + modeLine + '</div>') +
       btn + '</div></article>' + cartBlock(who) + orderList(who);
   }
 
@@ -1202,6 +1192,7 @@
   }
 
   function cartBlock(who) {
+    if (shopAtDesk()) return '';
     if (!ui.cart.length) return '<h2>Bag</h2><p class="quiet">Your bag is empty.</p>';
     var groups = cartGroups();
     var grand = 0;
@@ -1218,8 +1209,7 @@
     }).join('');
     return '<h2>Your bag</h2>' + blocks +
       '<div class="card cart-total"><div class="split"><span>Total</span><strong>' + esc(uiLib.money(grand)) + '</strong></div>' +
-      '<label class="promo-field">Promo code<input id="shop-promo" value="' + esc(ui.shopPromo || '') + '" placeholder="e.g. BLACK26" autocapitalize="characters"></label>' +
-      '<p class="meta">Preview checkout. No card is charged. A valid code is applied when the order is placed.</p>' +
+      '<p class="meta">Preview checkout. No card is charged.</p>' +
       '<button type="button" class="big primary" data-act="place-order">Place sandbox preview order</button></div>';
   }
 
@@ -1260,14 +1250,22 @@
         '<h2>Past</h2>' +
         (pastRows.length ? pastRows.slice(0, 8).map(function (row) {
           var pastStatus = row.kind === 'class' && (row.status === 'booked' || row.status === 'checked_in') ? 'Attended' : row.status;
-          return '<div class="card"><strong>' + esc(row.title) + '</strong><div class="meta">' + esc(row.memberName || '') + ' · ' + esc(pastStatus) + '</div></div>';
+          return '<div class="card"><strong>' + esc(row.title) + '</strong><div class="meta">' + esc(row.memberName || '') + ' · ' + esc(row.classCanceled ? 'Class canceled by the school' + (row.cancelReason ? ': ' + row.cancelReason : '') : pastStatus) + '</div></div>';
         }).join('') : '<p class="quiet">No past reservations.</p>');
     }
     return '<h1>Classes</h1><p class="lede">' + esc(who.first) + ' · ' + esc(who.program) + ' · ' + esc(who.belt) + ' belt. Only classes this membership can book.</p>' + reservations +
       '<div class="chips">' + days.map(function (iso) {
         return '<button type="button" class="chip' + (ui.day === iso ? ' on' : '') + '" data-act="day" data-date="' + iso + '">' + esc(rules.prettyDate(iso)) + '</button>';
       }).join('') + '</div>' +
+      canceledHere(who) +
       (rows.length ? rows.map(classCard).join('') : '<div class="card"><p>Nothing for this day. Try another day.</p></div>');
+  }
+
+  function canceledHere(who) {
+    if (uiLib.dataMode() !== 'live') return '';
+    return (ui.liveCanceled || []).filter(function (row) { return row.date === ui.day && row.locationId === who.school; }).map(function (row) {
+      return '<div class="card"><h3>' + esc(row.title) + '</h3><div>' + esc(rules.prettyTime(row.time)) + '</div><div class="note">Canceled' + (row.reason ? ': ' + esc(row.reason) : '') + '</div></div>';
+    }).join('');
   }
 
   function bookingFor(classId) {
@@ -2431,7 +2429,7 @@ function hostPanel() {
       if (uiLib.dataMode() === 'live' && uiLib.token()) {
         if (!liveEventIds.length) { toast('bad', 'Pick at least one person.'); return; }
         if (Number(feEvent.memberPriceCents) > 0) {
-          toast('bad', 'This event has a fee. Registration stays closed while charges are off.');
+          toast('bad', 'This event has a fee. Call the school to sign up and pay. Nothing was booked.');
           return;
         }
         uiLib.api('/v1/family/event-registrations', { method: 'POST', body: { eventId: feId, memberIds: liveEventIds } }).then(function (res) {
@@ -2450,7 +2448,8 @@ function hostPanel() {
           });
           ui.eventPick[feId] = {};
           save();
-          toast('ok', liveEventIds.length === 1 ? '1 person is signed up.' : liveEventIds.length + ' people are signed up.');
+          var waiting = Number(registration.waitlisted) || 0;
+          toast('ok', waiting === liveEventIds.length ? 'The event is full. You are on the waitlist.' : (liveEventIds.length - waiting === 1 ? '1 person is signed up.' : (liveEventIds.length - waiting) + ' people are signed up.') + (waiting ? ' ' + waiting + ' on the waitlist.' : ''));
           loadLiveReservations();
         });
         return;
@@ -2485,7 +2484,7 @@ function hostPanel() {
       var liveEvent = portalEvents(who).filter(function (e) { return e.id === eventId; })[0];
       if (uiLib.dataMode() === 'live' && uiLib.token() && act === 'event-go') {
         if (liveEvent && Number(liveEvent.memberPriceCents) > 0) {
-          toast('bad', 'This event has a fee. Registration stays closed while charges are off.');
+          toast('bad', 'This event has a fee. Call the school to sign up and pay. Nothing was booked.');
           return;
         }
         uiLib.api('/v1/family/event-registrations', { method: 'POST', body: { eventId: eventId, memberIds: [who.id] } }).then(function (res) {
@@ -2502,7 +2501,7 @@ function hostPanel() {
           store.eventSignups = store.eventSignups.filter(function (row) { return !(row.eventId === eventId && row.personId === who.id); });
           store.eventSignups.push({ eventId: eventId, personId: who.id });
           save();
-          toast('ok', who.first + ' is signed up.');
+          toast('ok', Number(registration.waitlisted) ? 'The event is full. ' + who.first + ' is on the waitlist.' : who.first + ' is signed up.');
           loadLiveReservations();
         });
         return;
@@ -2601,56 +2600,6 @@ function hostPanel() {
     toast('ok', 'Contact saved in this preview.');
   }
 
-  // Load the Authorize.net SANDBOX Accept.js and resolve window.Accept.
-  function loadAcceptJs() {
-    return new Promise(function (resolve, reject) {
-      if (window.Accept && typeof window.Accept.dispatchData === 'function') { resolve(window.Accept); return; }
-      var existing = document.getElementById('accept-js-sandbox');
-      if (existing) {
-        existing.addEventListener('load', function () { resolve(window.Accept); });
-        existing.addEventListener('error', function () { reject(new Error('Accept.js did not load')); });
-        if (window.Accept) resolve(window.Accept);
-        return;
-      }
-      var s = document.createElement('script');
-      s.id = 'accept-js-sandbox';
-      s.src = 'https://jstest.authorize.net/v1/Accept.js';
-      s.charset = 'utf-8';
-      s.onload = function () { resolve(window.Accept); };
-      s.onerror = function () { reject(new Error('Accept.js did not load')); };
-      document.head.appendChild(s);
-    });
-  }
-
-  // Tokenize a card in-browser. The PAN goes straight to Authorize.net; only the
-  // returned opaque token comes back here. The number never reaches our server.
-  function dispatchAccept(cfg, cardData) {
-    return loadAcceptJs().then(function (Accept) {
-      return new Promise(function (resolve, reject) {
-        if (!Accept || typeof Accept.dispatchData !== 'function') { reject(new Error('Accept.js unavailable')); return; }
-        Accept.dispatchData(
-          { authData: { clientKey: cfg.clientKey, apiLoginID: cfg.apiLoginId }, cardData: cardData },
-          function (response) {
-            if (response && response.messages && response.messages.resultCode === 'Ok' && response.opaqueData) {
-              resolve(response.opaqueData);
-            } else {
-              var msg = response && response.messages && response.messages.message && response.messages.message[0];
-              reject(new Error(msg ? msg.text : 'The card could not be tokenized.'));
-            }
-          }
-        );
-      });
-    });
-  }
-
-  function parseExp(raw) {
-    var m = String(raw || '').match(/^(\d{1,2})\s*\/\s*(\d{2,4})$/);
-    if (!m) return { month: '', year: '' };
-    var month = m[1].length === 1 ? '0' + m[1] : m[1];
-    var year = m[2].length === 2 ? '20' + m[2] : m[2];
-    return { month: month, year: year };
-  }
-
   // Preview a payment of the outstanding balance. The server routes this through
   // the existing gated charge path, which stays blocked while charges are off, so
   // nothing is ever charged. We only surface the preview.
@@ -2679,80 +2628,18 @@ function hostPanel() {
     });
   }
 
+  // Sample family only. Real families change cards on the members site.
   function saveCard() {
-    var panEl = document.getElementById('card-pan');
     var expEl = document.getElementById('card-exp');
-    var cvvEl = document.getElementById('card-cvv');
-    var pan = ((panEl && panEl.value) || '').replace(/[ -]/g, '');
-    var expRaw = (expEl && expEl.value.trim()) || '';
-    var cvv = ((cvvEl && cvvEl.value) || '').trim();
-    // The number never leaves this box as plaintext: clear it right away.
-    if (panEl) panEl.value = '';
-    if (cvvEl) cvvEl.value = '';
-
-    // Tokenize with the member's OWN merchant account keys — a token is bound to
-    // the account that issued it, and the card is vaulted into that same account.
-    // Prefer the account a card already lives under; else the member's home school.
-    var mb = store.memberBilling;
-    var acctLoc = (mb && mb.cardsOnFile && mb.cardsOnFile[0] && mb.cardsOnFile[0].locationId) || '';
-    if (!acctLoc) {
-      var self = person();
-      acctLoc = (self && self.locationId) || '';
-    }
-    var cfg = uiLib.acceptConfig ? uiLib.acceptConfig(acctLoc) : null;
-    var live = uiLib.dataMode() === 'live';
-
-    // Real Accept.js path: tokenize in-browser, then POST only the opaque token.
-    if (cfg && live && uiLib.token() && pan.length >= 12) {
-      var exp = parseExp(expRaw);
-      toast('ok', 'Tokenizing the card with the Authorize.net sandbox…');
-      dispatchAccept(cfg, { cardNumber: pan, month: exp.month, year: exp.year, cardCode: cvv })
-        .then(function (opaqueData) {
-          store.card = { brand: 'Card', exp: expRaw || store.card.exp, token: String(opaqueData.dataValue || '').slice(0, 12) + '…' };
-          ui.cardOpen = false;
-          save();
-          return uiLib.api('/v1/me/billing/card', {
-            method: 'POST',
-            body: { paymentNonce: opaqueData },
-          });
-        })
-        .then(function (res) {
-          if (!res) return;
-          if (res.offline) toast('bad', 'Token made. The sandbox API is offline. The card number was not stored.');
-          else if (!res.ok) toast('ok', 'Token sent. The sandbox did not update the card. Nothing was charged.');
-          else toast('ok', 'Update preview sent. Updating is gated — no live card was changed, and nothing was charged.');
-          render();
-        })
-        .catch(function (err) {
-          toast('bad', 'The card could not be tokenized (' + ((err && err.message) || 'try again') + '). The card number was not stored.');
-        });
-      return;
-    }
-
-    // Fallback: fixture token, so the preview works without Accept.js config.
-    var opaque = 'sandbox-accept-preview';
-    store.card = { brand: 'Visa', exp: expRaw || store.card.exp, token: opaque };
+    store.card = { brand: 'Visa', exp: (expEl && expEl.value.trim()) || store.card.exp, token: 'sandbox-accept-preview' };
     ui.cardOpen = false;
     save();
-    if (!live) {
-      toast('ok', 'Sandbox token saved. The card number was not stored.');
-      return;
-    }
-    if (!uiLib.token()) {
-      toast('ok', 'Sandbox token saved on this device. Sign in to send the Accept.js token. The card number was not stored.');
-      return;
-    }
-    uiLib.api('/v1/payment-profiles/accept', {
-      method: 'POST',
-      body: { opaqueData: { dataDescriptor: 'COMMON.ACCEPT.INAPP.PAYMENT', dataValue: opaque }, methodType: 'card' },
-    }).then(function (res) {
-      if (res.offline) toast('bad', 'Token saved on this device. The sandbox API is offline. The card number was not stored.');
-      else if (!res.ok) toast('ok', 'Token saved on this device. The sandbox did not store a profile. Nothing was charged.');
-      else toast('ok', 'Accept.js sandbox token sent. Nothing was charged.');
-    });
+    toast('ok', 'Sample card saved. The card number was not stored.');
+    render();
   }
 
   function placeOrder(who) {
+    if (shopAtDesk()) { toast('bad', 'Ask at the front desk to buy this.'); return; }
     if (!ui.cart.length) { toast('bad', 'Add an item first.'); return; }
     if (who.role === 'parent') { toast('bad', 'Tap a student first, then place the order for them.'); return; }
     var groups = cartGroups();
@@ -2767,7 +2654,6 @@ function hostPanel() {
     var pickup = ui.pickupSchool;
     // One preview order per fulfillment group — pickup, ship, and digital stay
     // separate the way they would in real fulfillment.
-    var madeLive = [];
     MODE_GROUPS.forEach(function (mode) {
       var entries = groups[mode];
       if (!entries) return;
@@ -2777,7 +2663,7 @@ function hostPanel() {
       var subtotal = lines.reduce(function (sum, l) { return sum + l.lineCents; }, 0);
       var shipping = mode === 'ship_to_home' ? data.shippingCents : 0;
       store.orders.unshift({
-        id: 'local-' + mode + '-' + Date.now() + '-' + madeLive.length,
+        id: 'local-' + mode + '-' + Date.now(),
         personId: who.id,
         lines: lines,
         // orderStatusLabel only knows pickup/ship; a digital item reads as delivered.
@@ -2791,38 +2677,10 @@ function hostPanel() {
         totalCents: subtotal + shipping,
         digital: mode === 'digital',
       });
-      if (mode !== 'digital') madeLive.push({ mode: mode, lines: lines });
     });
     ui.cart = [];
     save();
-    if (uiLib.dataMode() !== 'live' || !uiLib.token()) {
-      toast('ok', 'Preview order placed. Nothing was charged.' + (uiLib.dataMode() === 'live' ? ' Sign in to send it to the sandbox.' : ''));
-      return;
-    }
-    if (!madeLive.length) { toast('ok', 'Preview order placed. Nothing was charged.'); return; }
-    var pending = madeLive.length;
-    var failed = false;
-    madeLive.forEach(function (g) {
-      var payload = { memberId: who.id, fulfillmentMethod: g.mode, lines: uiLines(g.lines) };
-      if (g.mode === 'studio_pickup') payload.pickupLocationId = pickup;
-      else payload.shippingAddress = address;
-      if (ui.shopPromo && String(ui.shopPromo).trim()) payload.promoCode = String(ui.shopPromo).trim();
-      uiLib.api('/v1/pro-shop/orders', { method: 'POST', body: payload }).then(function (res) {
-        if (res.offline || !res.ok) failed = true;
-        if (--pending === 0) {
-          toast('ok', failed
-            ? 'Saved on this device. The sandbox did not take every group (preview family). Nothing was charged.'
-            : 'Sandbox order saved. Nothing was charged.');
-        }
-      });
-    });
-  }
-
-  function uiLines(lines) {
-    return lines.map(function (line) {
-      var item = catalog().filter(function (row) { return row.name === line.name; })[0];
-      return { sku: item ? item.sku : line.name, variant: line.variant, qty: line.qty };
-    });
+    toast('ok', 'Preview order placed. Nothing was charged.');
   }
 
   function confirmParty(who) {
@@ -2896,6 +2754,9 @@ function hostPanel() {
     uiLib.api('/v1/family/schedule?from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to)).then(function (res) {
       if (res.ok && res.body && res.body.sessions) {
         ui.liveSessions = res.body.sessions.map(mapLiveSession);
+        ui.liveCanceled = (res.body.canceled || []).map(function (row) {
+          return { date: chicagoParts(row.startsAt).date, time: chicagoParts(row.startsAt).time, title: row.title, locationId: row.locationId, reason: row.reason || '' };
+        });
         render();
       }
     });
@@ -2929,7 +2790,6 @@ function hostPanel() {
       ui.liveNote = '';
       ui.catalog = null;
       ui.billingLive = null;
-      ui.cardOnFile = null;
       ui.practice = null;
       ui.practiceFor = '';
       ui.practiceLoading = false;
@@ -3006,9 +2866,6 @@ function hostPanel() {
     })();
     uiLib.api('/v1/financials/summary?scope=all&period=month').then(function (res) {
       if (res.ok && res.body && res.body.tiles) { ui.billingLive = res.body; render(); }
-    });
-    uiLib.api('/v1/me/payment-method').then(function (res) {
-      if (res.ok && res.body && res.body.methods) { ui.cardOnFile = res.body; render(); }
     });
     // Member-scoped billing self-service: history + balance + masked cards.
     uiLib.api('/v1/me/billing').then(function (res) {
@@ -3094,7 +2951,6 @@ function hostPanel() {
       return;
     }
     if (event.target.id === 'msg-draft') ui.draft = event.target.value;
-    if (event.target.id === 'shop-promo') ui.shopPromo = event.target.value;
     if (event.target.id === 'party-guest') { setPartyGuestCount(event.target.value); updatePartyGuestDependents(); }
   });
   render();

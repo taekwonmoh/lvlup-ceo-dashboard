@@ -30,6 +30,8 @@ export type ClaimRecord = {
   retryOn: string | null;
   /** First decline date. Later retries stay anchored to it. */
   firstFailedOn?: string | null;
+  /** What the charge is for, so it can still be saved if the Worker stops after approval. */
+  detail?: object | null;
 };
 
 export type ClaimStore = {
@@ -95,6 +97,7 @@ export async function decideClaim(
     asOf?: string | null;
     /** Default 1. The dunning schedule passes how many retries are allowed. */
     maxAutomaticRetries?: number;
+    detail?: object | null;
   },
 ): Promise<ClaimDecision> {
   const existing = await store.get(input.key);
@@ -113,6 +116,7 @@ export async function decideClaim(
       needsStaff: false,
       staffReason: null,
       retryOn: null,
+      detail: input.detail ?? null,
     };
     const inserted = await store.insertPending(row);
     if (inserted === 'inserted') return { action: 'submit', record: row };
@@ -176,6 +180,7 @@ function fromSql(row: Record<string, unknown>): ClaimRecord {
     staffReason: row.staff_reason == null ? null : String(row.staff_reason),
     retryOn: day(row.retry_on),
     firstFailedOn: day(row.first_failed_on),
+    detail: row.detail && typeof row.detail === 'object' ? row.detail : null,
   };
 }
 
@@ -186,7 +191,7 @@ export function sqlClaimStore(client: Queryable): ClaimStore {
       const res = await client.query(
         `select idempotency_key, kind, location_id, amount_cents, invoice_number, status,
                 gateway_trans_id, ref_trans_id, attempt_count, automatic_retries,
-                needs_staff, staff_reason, retry_on, first_failed_on
+                needs_staff, staff_reason, retry_on, first_failed_on, detail
          from billing_gateway_claims where idempotency_key = $1`,
         [key],
       );
@@ -197,11 +202,12 @@ export function sqlClaimStore(client: Queryable): ClaimStore {
       const res = await client.query(
         `insert into billing_gateway_claims
            (idempotency_key, kind, location_id, amount_cents, invoice_number, status,
-            ref_trans_id, attempt_count, automatic_retries, needs_staff)
-         values ($1, $2, $3, $4, $5, 'pending', $6, $7, 0, false)
+            ref_trans_id, attempt_count, automatic_retries, needs_staff, detail)
+         values ($1, $2, $3, $4, $5, 'pending', $6, $7, 0, false, $8::jsonb)
          on conflict (idempotency_key) do nothing
          returning idempotency_key`,
-        [row.key, row.kind, row.locationId, row.amountCents, row.invoiceNumber, row.refTransId, row.attemptCount],
+        [row.key, row.kind, row.locationId, row.amountCents, row.invoiceNumber, row.refTransId, row.attemptCount,
+          row.detail ? JSON.stringify(row.detail) : null],
       );
       return res.rowCount ? 'inserted' : 'exists';
     },
@@ -209,7 +215,7 @@ export function sqlClaimStore(client: Queryable): ClaimStore {
       const res = await client.query(
         `select idempotency_key, kind, location_id, amount_cents, invoice_number, status,
                 gateway_trans_id, ref_trans_id, attempt_count, automatic_retries,
-                needs_staff, staff_reason, retry_on, first_failed_on
+                needs_staff, staff_reason, retry_on, first_failed_on, detail
          from billing_gateway_claims where idempotency_key = $1`,
         [key],
       );

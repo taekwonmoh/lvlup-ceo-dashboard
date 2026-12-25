@@ -32,6 +32,7 @@
 import { CrmError } from './errors.ts';
 import type { Sql } from './query.ts';
 import { suppressionCheckFor } from './message-suppressions.ts';
+import { REVIEW_URL } from './review-link.ts';
 import { recordAutomationTag } from './tag-effects.ts';
 import { reportAutomationSendFailure, type AlertLog } from './monitoring.ts';
 import {
@@ -106,7 +107,7 @@ async function loadWorkflows(db: Sql): Promise<StoredWorkflow[]> {
 
 async function loadSettings(db: Sql, locationId: string): Promise<LocationAutomationSettings> {
   const row = await db.query(
-    `select s.location_id, s.review_url, s.programs, s.toggles, l.brand::text as brand, l.name
+    `select s.location_id, ${REVIEW_URL}, s.programs, s.toggles, l.brand::text as brand, l.name
      from location_automation_settings s
      join locations l on l.id = s.location_id
      where s.location_id = $1`,
@@ -618,6 +619,8 @@ export async function fireAutomation(
     );
     const stepIds = new Map(stepRows.rows.map(row => [String(row.step_key), String(row.id)]));
     let enrollmentSent = false;
+    // Nothing runs a step days later yet, so a message behind a wait stays unsent instead of going out now.
+    let waiting = false;
 
     for (const step of plan.steps) {
       const stepId = stepIds.get(step.stepKey);
@@ -641,9 +644,10 @@ export async function fireAutomation(
         continue;
       }
 
+      if (step.stepType === 'absence_wait' || (step.stepType === 'delay' && Number(step.rendered.days) > 0)) waiting = true;
       const isMessage = step.stepType === 'email' || step.stepType === 'sms';
       const channelLive = step.stepType === 'email' ? canEmail : step.stepType === 'sms' ? canSms : false;
-      if (willDeliver && isMessage && channelLive && stepId) {
+      if (willDeliver && !waiting && isMessage && channelLive && stepId) {
         const outcome = await deliverMessageStep(db, enrollmentId, stepId, step, {
           workflow,
           settings,

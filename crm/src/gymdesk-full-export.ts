@@ -37,6 +37,7 @@ import {
   importedCheckinRef,
   importStaging,
   importVisitors,
+  fillMonthEndAnchors,
   supersedeImportedMemberships,
   parseStagingImport,
   redactRunSummary,
@@ -100,6 +101,8 @@ export type FullExportOptions = {
   rankMapPath?: string;
   /** Upsert GymDesk history and reconcile rows the new export no longer has. */
   refresh?: boolean;
+  /** Use GymDesk's own prices even where a rate file set one before. */
+  plainPrices?: boolean;
 };
 
 type Skip = { entity: string; sourceFile: string; row: number; reason: string; gymdeskId: string };
@@ -646,7 +649,11 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
           : null;
         const liveMembers = staged.filter(member => member.status === 'active' || member.status === 'hold');
         const stagedLoad = await importStaging(client, { members: liveMembers, profiles: [], holds: [], waivers: [], rejected: roster.rejected });
-        await supersedeImportedMemberships(client, stagedLoad.keptByLocation);
+        const unreadMemberIds = [
+          ...(roster.rejected || []).map(row => row.memberId || ''),
+          ...skips.filter(row => row.entity === 'billing' && !['member_not_live', 'stopped_line', 'zero_amount_line'].includes(row.reason)).map(row => row.gymdeskId),
+        ];
+        await supersedeImportedMemberships(client, stagedLoad.keptByLocation, unreadMemberIds.filter(Boolean));
         await importVisitors(client, roster.visitors.map(visitor => ({ ...visitor, locationId: school })));
         if (options.tier === 'full') {
           const scheduleLoad = await importBillingSchedules(client, {
@@ -669,6 +676,9 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
               ignoreGymdeskNext: line.ignoreGymdeskNext,
             })),
             matchLine: true,
+            completeFor: [school],
+            unreadMemberIds,
+            plainPricesOk: options.plainPrices,
           });
           for (const row of scheduleLoad.outcomes) {
             if (row.outcome !== 'skipped') continue;
@@ -703,6 +713,7 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
           ranks: ranks.rows,
           people,
         }, { refresh: options.refresh });
+        await fillMonthEndAnchors(client, school);
         if (refreshPlan) {
           await applyHistoryRemovals(client, school, refreshPlan);
           Object.assign(counts, refreshCounts(refreshPlan));
@@ -749,7 +760,7 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
         }
         await client.query(
           `insert into import_runs (source, status, summary, finished_at) values ('gymdesk-full-export', 'ok', $1::jsonb, now())`,
-          [JSON.stringify(redactRunSummary(counts))],
+          [JSON.stringify(redactRunSummary(options.tier === 'full' ? { ...counts, school, asOf: importDate } : counts))],
         );
         await client.query('commit');
       } catch (err) {

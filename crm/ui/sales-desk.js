@@ -1,0 +1,518 @@
+/* Pro Shop → Sales: what was sold, the day's totals for closing the till, and one sale up
+   close with its receipt, refunds, and exchanges. Money and stock are changed by the server
+   (/v1/pro-shop/sales). This page only says something happened when the server says so. */
+(function (root) {
+  var PAGE = 25;
+  var filters = { from: '', to: '', method: '', q: '', offset: 0 };
+  var list = null; // { key, at, state: 'loading' | 'ready' | 'error', busy, body, message }
+  var till = null; // { key, at, state, body, message }
+  var tillDay = '';
+  var opened = null; // { ref, state, sale, message }
+  /** The open form: { kind: 'refund' | 'exchange' | 'email', key, step: 'edit' | 'confirm' | 'done' | 'unclear', values, busy, unsure, message }. */
+  var form = null;
+
+  var HOW = { cash: 'Cash', check: 'Checks', card: 'Cards', bank: 'Bank accounts' };
+  var BACK = { refund: 'Refund', exchange: 'Exchange', void: 'Canceled before it settled', return: 'Returned by the bank', chargeback: 'Card dispute' };
+
+  function messageOf(res, fallback) { return (res && res.body && res.body.error && res.body.error.message) || fallback; }
+  /** What is typed on the page now. The page is drawn again while people type. */
+  function typed(id, saved) {
+    var node = document.getElementById(id);
+    return node ? node.value : saved;
+  }
+  function newKey() {
+    var bytes = root.crypto.getRandomValues(new Uint8Array(16));
+    return Array.prototype.map.call(bytes, function (byte) { return ('0' + byte.toString(16)).slice(-2); }).join('');
+  }
+  function today() {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  }
+  function token(ctx) { return ctx.token ? String(ctx.token() || '') : ''; }
+  function scope(ctx) {
+    var id = ctx.schoolId ? ctx.schoolId() : 'all';
+    return id && id !== 'all' ? id : '';
+  }
+  function thing(row) { return row.name + (row.variant ? ' · ' + row.variant : ''); }
+  function count(qty) { return qty > 1 ? ' × ' + qty : ''; }
+
+  /** Read something once per question. An answer over a minute old is read again and stays on screen meanwhile. */
+  function read(ctx, held, path, fallback, valid, put) {
+    var key = token(ctx) + '|' + path;
+    var same = held && held.key === key;
+    if (same && Date.now() - held.at < 60000) return held;
+    var mine = { key: key, at: Date.now(), state: same && held.body ? 'ready' : 'loading', busy: true, body: same ? held.body : null, message: '' };
+    put(mine);
+    ctx.api(path).then(function (res) {
+      if (mine !== list && mine !== till) return;
+      var ok = res && res.ok && res.body && valid(res.body);
+      mine.busy = false;
+      mine.state = ok ? 'ready' : 'error';
+      mine.body = ok ? res.body : null;
+      mine.message = ok ? '' : messageOf(res, fallback);
+      ctx.render();
+    });
+    return mine;
+  }
+
+  function changed() {
+    if (list) list.at = 0;
+    if (till) till.at = 0;
+  }
+
+  function loadSale(ctx, ref) {
+    var mine = { ref: ref, state: 'loading', sale: opened && opened.ref === ref ? opened.sale : null, message: '' };
+    opened = mine;
+    ctx.api('/v1/pro-shop/sales/' + encodeURIComponent(ref)).then(function (res) {
+      if (opened !== mine) return;
+      mine.sale = res && res.ok && res.body && res.body.sale ? res.body.sale : null;
+      mine.state = mine.sale ? 'ready' : 'error';
+      mine.message = mine.sale ? '' : messageOf(res, 'This sale did not load.');
+      ctx.render();
+    });
+  }
+
+  function tillHtml(ctx, shop) {
+    var esc = ctx.esc;
+    var day = tillDay || today();
+    var params = new URLSearchParams({ day: day });
+    if (scope(ctx)) params.set('locationId', scope(ctx));
+    read(ctx, till, '/v1/pro-shop/sales/till?' + params.toString(), 'The totals did not load.', function (body) { return Array.isArray(body.types); }, function (next) { till = next; });
+    var head = '<div class="split"><h2>Close the till</h2><label class="till-day">Day<input id="pos-till-day" type="date" max="' + today() + '" value="' + esc(typed('pos-till-day', day)) + '"></label></div>' +
+      '<p class="meta">' + esc(scope(ctx) ? shop.schoolName(scope(ctx)) : 'All your schools together. Pick one school at the top to close its till.') + '</p>';
+    var body = '';
+    if (till.state === 'loading') body = '<p class="quiet" role="status">Adding up the day.</p>';
+    else if (till.state === 'error') body = '<p class="note" role="alert">' + esc(till.message) + ' <button type="button" class="textbtn" data-act="pos-sales-reload">Try again</button></p>';
+    else {
+      body = '<div class="till-grid">' + till.body.types.map(function (row) {
+        var facts = [row.sales + (row.sales === 1 ? ' sale' : ' sales') + ' ' + ctx.money(row.soldCents)];
+        if (row.refundedCents) facts.push('Given back ' + ctx.money(row.refundedCents));
+        if (row.otherCents) facts.push((row.otherCents > 0 ? 'Other payments ' : 'Other money given back ') + ctx.money(Math.abs(row.otherCents)));
+        return '<div class="till-type"><span class="meta">' + esc(HOW[row.method]) + '</span><strong class="tabular">' + esc(ctx.money(row.netCents)) + '</strong>' +
+          facts.map(function (fact) { return '<span class="meta">' + esc(fact) + '</span>'; }).join('') + '</div>';
+      }).join('') + '</div>' +
+        '<p class="meta">Count the cash and checks against these. Money already in the drawer when the day began is not included.' +
+        (till.body.types.some(function (row) { return row.otherCents; }) ? ' Other payments are cash and checks taken outside the register, such as tuition.' : '') + '</p>';
+    }
+    return '<section class="card" aria-label="Close the till">' + head + body + '</section>';
+  }
+
+  function listQuery(ctx) {
+    // Another school's list starts at its first page.
+    if (filters.school !== scope(ctx)) { filters.school = scope(ctx); filters.offset = 0; }
+    var params = new URLSearchParams();
+    ['from', 'to', 'method', 'q'].forEach(function (name) { if (filters[name]) params.set(name, filters[name]); });
+    if (scope(ctx)) params.set('locationId', scope(ctx));
+    params.set('limit', String(PAGE));
+    params.set('offset', String(filters.offset));
+    return params.toString();
+  }
+
+  function filterHtml(ctx) {
+    var esc = ctx.esc;
+    function field(name, label, type) {
+      return '<label>' + label + '<input id="pos-sales-' + name + '" type="' + type + '" value="' + esc(typed('pos-sales-' + name, filters[name])) + '" autocomplete="off"></label>';
+    }
+    var picked = typed('pos-sales-method', filters.method);
+    return '<div class="card tx-filters"><div class="tx-filter-grid">' + field('from', 'From', 'date') + field('to', 'To', 'date') +
+      '<label>Paid with<select id="pos-sales-method">' + [['', 'Anything'], ['cash', 'Cash'], ['check', 'Check'], ['card', 'Card'], ['bank', 'Bank account'], ['free', 'No charge'], ['gymdesk', 'GymDesk sales']].map(function (row) {
+        return '<option value="' + row[0] + '"' + (picked === row[0] ? ' selected' : '') + '>' + row[1] + '</option>';
+      }).join('') + '</select></label>' + field('q', 'Buyer, item, or last four', 'search') + '</div>' +
+      '<div class="tx-filter-actions"><button type="button" class="big primary" data-act="pos-sales-filter">Search</button>' +
+      '<button type="button" class="textbtn" data-act="pos-sales-clear">Clear</button></div></div>';
+  }
+
+  function rowHtml(ctx, shop, row) {
+    var esc = ctx.esc;
+    var gymdesk = row.source !== 'crm';
+    var label = String(row.methodLabel || (gymdesk ? 'GymDesk' : ''));
+    if (row.last4 && label.indexOf(row.last4) < 0) label += ' ending ' + row.last4;
+    var facts = [shop.showWhen(row.soldOn), shop.schoolName(row.locationId), label, row.soldBy ? 'Sold by ' + row.soldBy : ''].filter(Boolean).join(' · ');
+    var more = [row.taxCents ? 'Sales tax ' + ctx.money(row.taxCents) : '', row.refundedCents ? ctx.money(row.refundedCents) + ' given back' : '',
+      gymdesk && row.status && row.status !== 'paid' ? row.status.charAt(0).toUpperCase() + row.status.slice(1) : ''].filter(Boolean).join(' · ');
+    var total = row.totalCents == null ? row.amountCents : row.totalCents;
+    return '<div class="card tx-live"><div class="split"><strong>' + esc([row.buyerName, row.itemName].filter(Boolean).join(' · ')) + '</strong><strong class="tabular">' + esc(ctx.money(total || 0)) + '</strong></div>' +
+      '<div class="meta">' + esc(facts) + '</div>' + (more ? '<div class="meta">' + esc(more) + '</div>' : '') +
+      (row.waitingCents ? '<p class="note">A refund of ' + esc(ctx.money(row.waitingCents)) + ' has no clear answer yet.</p>' : '') +
+      (row.paymentRef ? '<button type="button" class="textbtn" data-act="pos-sales-open" data-ref="' + esc(row.paymentRef) + '">Open sale</button>' : '') + '</div>';
+  }
+
+  function listHtml(ctx, shop) {
+    var esc = ctx.esc;
+    read(ctx, list, '/v1/pro-shop/sales?' + listQuery(ctx), 'The sales did not load.', function (body) { return Array.isArray(body.sales); }, function (next) { list = next; });
+    var html = '<h2>Sales</h2><p class="meta">Register sales, and sales brought over from GymDesk.</p>' + filterHtml(ctx);
+    if (list.state === 'loading') return html + '<p class="quiet" role="status">Loading sales.</p>';
+    if (list.state === 'error') return html + '<p class="note" role="alert">' + esc(list.message) + ' <button type="button" class="textbtn" data-act="pos-sales-reload">Try again</button></p>';
+    var body = list.body;
+    html += (body.openReturns || []).map(function (row) {
+      return '<div class="note pos-open-sale"><div><strong>Refund to finish.</strong> ' + esc(row.items) + ' · ' + esc(shop.schoolName(row.locationId)) + '. ' +
+        (row.gaveBack ? 'The money went back, but the stock did not update.' : !row.amountCents ? 'The stock did not update.' : row.unclear ? esc(ctx.money(row.amountCents)) + ' may or may not have gone back. Settle it under Billing, Charges to check.'
+          : 'No money is recorded as given back yet. Open the sale to check it.') +
+        '</div><button type="button" class="textbtn" data-act="pos-sales-open" data-ref="' + esc(row.paymentRef) + '">Open sale</button></div>';
+    }).join('');
+    html += '<p class="meta">' + esc(Number(body.total).toLocaleString('en-US')) + (body.total === 1 ? ' sale' : ' sales') +
+      (body.totalCents == null ? '' : ' · ' + esc(ctx.money(body.totalCents)) + ' before refunds') + (list.busy ? ' · Checking for new sales' : '') + '</p>';
+    html += body.sales.length ? body.sales.map(function (row) { return rowHtml(ctx, shop, row); }).join('') : '<p class="empty-state">No sales match.</p>';
+    if (body.total > PAGE) {
+      var last = filters.offset + body.sales.length;
+      html += '<div class="tx-summary"><button type="button" class="big" data-act="pos-sales-page" data-offset="' + Math.max(0, filters.offset - PAGE) + '"' + (filters.offset ? '' : ' disabled') + '>Newer</button>' +
+        '<span class="meta">' + (filters.offset + 1) + ' to ' + last + ' of ' + esc(Number(body.total).toLocaleString('en-US')) + '</span>' +
+        '<button type="button" class="big" data-act="pos-sales-page" data-offset="' + (filters.offset + PAGE) + '"' + (last < body.total ? '' : ' disabled') + '>Older</button></div>';
+    }
+    return html;
+  }
+
+  function receiptHtml(ctx, shop, sale) {
+    var esc = ctx.esc;
+    function row(label, cents, strong) {
+      var tag = strong ? 'strong' : 'span';
+      return '<div class="split"><' + tag + '>' + esc(label) + '</' + tag + '><' + tag + ' class="tabular">' + esc(ctx.money(cents)) + '</' + tag + '></div>';
+    }
+    var label = sale.methodLabel + (sale.last4 && sale.methodLabel.indexOf(sale.last4) < 0 ? ' ending ' + sale.last4 : '');
+    // Cash and checks are saved with a note that repeats the items.
+    var names = sale.lines.map(function (line) { return line.description + count(line.qty); }).join(', ');
+    var given = sale.totalCents - sale.leftCents - sale.waitingCents;
+    return '<article class="card pos-receipt" aria-label="Receipt"><h2>Receipt ' + esc(sale.receiptNumber) + '</h2>' +
+      '<p>' + esc([sale.buyerName, shop.schoolName(sale.locationId), label].join(' · ')) + '</p>' +
+      '<p class="meta">' + esc(shop.showWhen(sale.soldOn) + (sale.soldBy ? ' · Sold by ' + sale.soldBy : '')) + '</p>' +
+      sale.lines.map(function (line) { return row(line.description + count(line.qty), line.amountCents); }).join('') +
+      (sale.taxCents ? row('Sales tax', sale.taxCents) : '') + (sale.feeCents ? row('Card fee', sale.feeCents) : '') + row('Total', sale.totalCents, true) +
+      (sale.taxCents == null ? '<p class="meta">The sales tax on this sale was not saved apart from the price.</p>' : '') +
+      (given ? row('Given back', -given) : '') +
+      (sale.waitingCents ? '<p class="note">A refund of ' + esc(ctx.money(sale.waitingCents)) + ' has no clear answer yet. Settle it under Billing, Charges to check.</p>' : '') +
+      (sale.note && sale.note !== names.slice(0, 300) ? '<p class="meta">' + esc(sale.note) + '</p>' : '') + '</article>';
+  }
+
+  function historyHtml(ctx, shop, sale) {
+    if (!sale.returns.length) return '';
+    var esc = ctx.esc;
+    return '<section class="card" aria-label="Returns"><h2>Returns</h2>' + sale.returns.map(function (row) {
+      var what = [row.items, row.newItem ? 'swapped for ' + row.newItem : '', row.items ? (row.offOrders ? 'came off Orders' : row.restock ? 'put back in stock' : 'not put back in stock') : ''].filter(Boolean).join(', ');
+      return '<div class="split"><span><strong>' + esc(BACK[row.kind] || row.kind) + (row.status === 'open' ? ' (not finished)' : '') + '</strong><div class="meta">' +
+        esc([shop.showWhen(row.on), row.by, what].filter(Boolean).join(' · ')) + '</div></span>' + (row.amountCents ? '<strong class="tabular">' + esc(ctx.money(row.amountCents)) + '</strong>' : '') + '</div>';
+    }).join('') + '</section>';
+  }
+
+  /** The price and tax of what is chosen, worked out the way the server does. The server checks it again. */
+  function refundCents(sale, picks) {
+    var units = {};
+    sale.held.forEach(function (piece) { if (picks[piece.id]) units[piece.lineNo] = (units[piece.lineNo] || 0) + picks[piece.id]; });
+    var cents = Object.keys(units).reduce(function (sum, lineNo) {
+      var line = sale.lines.filter(function (row) { return row.lineNo === Number(lineNo); })[0];
+      var part = function (qty) { return Math.floor(line.totalCents * qty / line.qty); };
+      return sum + part(line.refundedQty + units[lineNo]) - part(line.refundedQty);
+    }, 0);
+    return Math.min(cents, sale.leftCents);
+  }
+
+  function readRefund(sale) {
+    var values = form.values;
+    sale.held.forEach(function (piece, index) { values.picks[piece.id] = Number(typed('pos-back-qty-' + index, values.picks[piece.id] || 0)); });
+    values.reason = typed('pos-back-reason', values.reason).trim();
+    var box = document.getElementById('pos-back-stock');
+    if (box) values.restock = box.checked;
+  }
+
+  function stockBox(values) {
+    return '<label class="check-row"><input type="checkbox" id="pos-back-stock"' + (values.restock ? ' checked' : '') + '> Put what came back on the shelf</label>' +
+      '<p class="meta">Leave this off if it is worn or damaged. Pieces still on Orders come off Orders instead.</p>';
+  }
+
+  /** What happens to the pieces. One still on Orders never reached the family, so nothing is shelved. */
+  function shelfText(sale, values) {
+    var owed = 0;
+    var handed = 0;
+    sale.held.forEach(function (piece) {
+      var back = values.picks[piece.id] || 0;
+      var waiting = Math.min(back, piece.owed || 0);
+      owed += waiting;
+      handed += back - waiting;
+    });
+    if (!handed) return 'It comes off Orders. Nothing goes back on the shelf. ';
+    return (owed ? owed + (owed === 1 ? ' comes' : ' come') + ' off Orders. ' : '') + (values.restock ? (owed ? 'The rest goes back on the shelf. ' : 'They go back on the shelf. ') : 'They do not go back on the shelf. ');
+  }
+
+  function alertHtml(ctx) { return form.message ? '<p class="note" role="alert">' + ctx.esc(form.message) + '</p>' : ''; }
+
+  function buttons(act, label, busyLabel, extra) {
+    return '<div class="pipe-actions"><button type="button" class="big primary" data-act="' + act + '"' + (form.busy ? ' disabled' : '') + '>' + (form.busy ? busyLabel : label) + '</button>' + (extra || '') +
+      '<button type="button" class="ghost" data-act="pos-sales-close"' + (form.busy ? ' disabled' : '') + '>' + (form.unsure ? 'Close' : 'Cancel') + '</button></div>';
+  }
+
+  function refundHtml(ctx, sale) {
+    var esc = ctx.esc;
+    var values = form.values;
+    if (form.step === 'edit') {
+      readRefund(sale);
+      return '<h2>Refund items</h2>' + sale.held.map(function (piece, index) {
+        var opts = '';
+        for (var qty = 0; qty <= piece.qty; qty += 1) opts += '<option value="' + qty + '"' + (values.picks[piece.id] === qty ? ' selected' : '') + '>' + qty + '</option>';
+        return '<div class="split"><span>' + esc(thing(piece)) + (piece.owed ? '<div class="meta">' + piece.owed + ' still on Orders</div>' : '') + '</span>' +
+          '<label class="back-qty">Came back<select id="pos-back-qty-' + index + '">' + opts + '</select></label></div>';
+      }).join('') + stockBox(values) +
+        '<label>Reason<input id="pos-back-reason" maxlength="200" autocomplete="off" value="' + esc(values.reason) + '"></label>' + alertHtml(ctx) + buttons('pos-sales-review', 'Next', '');
+    }
+    var byHand = sale.method === 'cash' || sale.method === 'check';
+    var amount = ctx.money(values.cents);
+    var names = sale.held.filter(function (piece) { return values.picks[piece.id]; }).map(function (piece) { return thing(piece) + count(values.picks[piece.id]); }).join(', ');
+    return '<h2>Refund items</h2><p><strong>' + esc(!values.cents ? 'Record these as returned?' : byHand ? 'Record ' + amount + ' given back?' : 'Give back ' + amount + ' to ' + sale.methodLabel + '?') + '</strong></p>' +
+      '<p class="meta">' + esc(names + '. ' + shelfText(sale, values) + values.reason) + '</p>' +
+      (!values.cents ? '<p class="meta">The money for this sale was already given back, so none moves now.</p>' : byHand ? '<p class="meta">This only records it. Hand over the money yourself.</p>' : '') + alertHtml(ctx) +
+      buttons('pos-sales-refund', !values.cents ? 'Record return' : byHand ? 'Record it' : 'Refund now', 'Sending…',
+        // Once it was sent and not answered, a changed request would be a second refund.
+        form.unsure ? '' : '<button type="button" class="ghost" data-act="pos-sales-back"' + (form.busy ? ' disabled' : '') + '>Back</button>');
+  }
+
+  function priceOf(sale, piece) {
+    if (piece.priceCents != null) return piece.priceCents;
+    var line = sale.lines.filter(function (row) { return row.lineNo === piece.lineNo; })[0];
+    return Math.round(line.amountCents / line.qty);
+  }
+
+  function readExchange(sale) {
+    var values = form.values;
+    if (form.busy || form.unsure) return;
+    var from = typed('pos-swap-from', values.from);
+    if (from !== values.from) { values.from = from; values.qty = 1; values.to = ''; }
+    else {
+      values.qty = Number(typed('pos-swap-qty', values.qty)) || 1;
+      values.to = typed('pos-swap-to', values.to);
+    }
+    var box = document.getElementById('pos-back-stock');
+    if (box) values.restock = box.checked;
+  }
+
+  function exchangeHtml(ctx, shop, sale) {
+    var esc = ctx.esc;
+    readExchange(sale);
+    var values = form.values;
+    var lock = form.busy || form.unsure ? ' disabled' : '';
+    var piece = sale.held.filter(function (row) { return row.id === values.from; })[0] || sale.held[0];
+    values.from = piece.id;
+    var price = priceOf(sale, piece);
+    var choices = shop.choices(sale.locationId).filter(function (row) { return row.priceCents === price && !(row.itemId === piece.itemId && row.variant === piece.variant); });
+    var qty = '';
+    for (var n = 1; n <= piece.qty; n += 1) qty += '<option' + (values.qty === n ? ' selected' : '') + '>' + n + '</option>';
+    return '<h2>Exchange an item</h2><div class="inv-grid"><label>They bring back<select id="pos-swap-from"' + lock + '>' + sale.held.map(function (row) {
+      return '<option value="' + esc(row.id) + '"' + (row.id === values.from ? ' selected' : '') + '>' + esc(thing(row)) + '</option>';
+    }).join('') + '</select></label><label>How many<select id="pos-swap-qty"' + lock + '>' + qty + '</select></label></div>' +
+      '<label>They take<select id="pos-swap-to"' + lock + '><option value="">Choose one</option>' + choices.map(function (row) {
+        var key = row.itemId + '|' + row.variant;
+        return '<option value="' + esc(key) + '"' + (key === values.to ? ' selected' : '') + '>' + esc(thing(row) + (row.here == null ? '' : ' (' + row.here + ' here)')) + '</option>';
+      }).join('') + '</select></label>' +
+      '<p class="meta">Items at the same price, ' + esc(ctx.money(price)) + ', are listed. For a different price, refund the old item, then ring up the new one. If the shelf is out, the new item goes on Orders.</p>' +
+      stockBox(values) + alertHtml(ctx) + buttons('pos-sales-exchange', 'Exchange', 'Saving…');
+  }
+
+  function emailHtml(ctx) {
+    form.values.email = typed('pos-mail-to', form.values.email);
+    return '<h2>Email the receipt</h2><label>Send to<input id="pos-mail-to" type="email" maxlength="120" autocomplete="off" value="' + ctx.esc(form.values.email) + '"></label>' + alertHtml(ctx) +
+      buttons('pos-sales-email', 'Send receipt', 'Sending…');
+  }
+
+  function saleHtml(ctx, shop) {
+    var esc = ctx.esc;
+    var back = '<button type="button" class="textbtn" data-act="pos-sales-list"' + (form && form.busy ? ' disabled' : '') + '>Back to sales</button>';
+    var sale = opened.sale;
+    if (!sale) {
+      return back + (opened.state === 'loading' ? '<p class="quiet" role="status">Loading the sale.</p>'
+        : '<p class="note" role="alert">' + esc(opened.message) + ' <button type="button" class="textbtn" data-act="pos-sales-open" data-ref="' + esc(opened.ref) + '">Try again</button></p>');
+    }
+    var html = back + receiptHtml(ctx, shop, sale);
+    var ready = opened.state === 'ready';
+    // Someone else returned everything while this form was open.
+    if (form && form.step === 'edit' && form.kind !== 'email' && !sale.held.length) form = null;
+    if (form) {
+      var body = form.step === 'done' || form.step === 'unclear'
+        ? alertHtml(ctx) + '<div class="pipe-actions">' + (form.kind === 'refund' && form.step === 'done' ? '<button type="button" class="big" data-act="pos-sales-again">Ring up another item</button>' : '') +
+          '<button type="button" class="ghost" data-act="pos-sales-close">Close</button></div>'
+        : form.kind === 'refund' ? refundHtml(ctx, sale) : form.kind === 'exchange' ? exchangeHtml(ctx, shop, sale) : emailHtml(ctx);
+      return html + '<section class="card inv-form sale-form" aria-label="' + (form.kind === 'refund' ? 'Refund' : form.kind === 'exchange' ? 'Exchange' : 'Email receipt') + '">' + body + '</section>' + historyHtml(ctx, shop, sale);
+    }
+    var off = ready ? '' : ' disabled';
+    html += (sale.stockWaiting ? '<p class="note">Stock did not change for this sale yet. It is listed under Sales to finish.</p>' : '') +
+      '<div class="event-actions">' +
+      (sale.canEmail ? '<button type="button" class="big" data-act="pos-sales-form" data-kind="email"' + off + '>Email receipt</button>' : '') +
+      (sale.held.length && sale.canRefund ? '<button type="button" class="big" data-act="pos-sales-form" data-kind="refund"' + off + '>' + (sale.leftCents ? 'Refund items' : 'Return items to the shelf') + '</button>' : '') +
+      (sale.held.length && sale.leftCents ? '<button type="button" class="big" data-act="pos-sales-form" data-kind="exchange"' + off + '>Exchange an item</button>' : '') + '</div>' +
+      ((sale.held.length || (sale.itemsSaved === false && sale.leftCents)) && sale.refundNote ? '<p class="meta">' + esc(sale.refundNote) + '</p>' : '') +
+      (sale.held.some(function (piece) { return piece.owed; }) ? '<p class="meta">Still on Orders: ' + esc(sale.held.filter(function (piece) { return piece.owed; }).map(function (piece) { return thing(piece) + count(piece.owed); }).join(', ')) + '.</p>' : '');
+    return html + historyHtml(ctx, shop, sale);
+  }
+
+  /** shop: what the Pro Shop page lends this one. See salesPage in pos-desk.js. */
+  function page(ctx, shop) {
+    if (opened) return '<section class="pos-sales" aria-label="Sale">' + saleHtml(ctx, shop) + '</section>';
+    return '<section class="pos-sales" aria-label="Sales">' + shop.unfinishedHtml() + tillHtml(ctx, shop) + listHtml(ctx, shop) + '</section>';
+  }
+
+  function review(ctx) {
+    var sale = opened.sale;
+    readRefund(sale);
+    var values = form.values;
+    var any = sale.held.some(function (piece) { return values.picks[piece.id]; });
+    values.cents = refundCents(sale, values.picks);
+    form.message = !any ? 'Choose what came back.' : !values.reason ? 'Enter a reason.' : '';
+    if (!form.message) form.step = 'confirm';
+    ctx.render();
+  }
+
+  /** These say the first try never happened either. Any other refusal says nothing about it. */
+  var CLEAR = ['refund_refused', 'request_reused', 'amount_changed', 'already_returned', 'bad_qty', 'already_refunded', 'price_differs', 'item_not_found', 'bad_variant', 'same_item', 'not_settled', 'refunds_off'];
+
+  /** Send the open form. The same request number goes again after a dropped connection, so nothing happens twice. */
+  function send(ctx, shop, path, body, done) {
+    if (form.busy) return;
+    var mine = form;
+    mine.busy = true;
+    mine.message = '';
+    ctx.render();
+    ctx.api('/v1/pro-shop/sales/' + encodeURIComponent(opened.ref) + path, { method: 'POST', body: body }).then(function (res) {
+      mine.busy = false;
+      var answer = (res && res.body) || {};
+      var code = answer.error && answer.error.code;
+      var refused = res && res.status >= 400 && res.status < 500;
+      if (res && res.ok && done(answer)) mine.step = 'done';
+      else if (refused && (!mine.unsure || CLEAR.indexOf(code) >= 0)) {
+        // A clear no. The next try is a new request.
+        mine.unsure = false;
+        mine.step = 'edit';
+        mine.key = newKey();
+        mine.message = messageOf(res, 'Nothing was changed.');
+        if (code === 'amount_changed' || code === 'already_returned') { mine.values.picks = {}; loadSale(ctx, opened.ref); }
+      } else if (code === 'refund_unconfirmed') {
+        mine.step = 'unclear';
+        mine.message = answer.error.message;
+      } else {
+        mine.unsure = true;
+        mine.message = refused
+          ? messageOf(res, 'That did not work.') + ' The first try may still have gone through. Press the button again to find out. It will not happen twice.'
+          : 'The connection dropped, so it may or may not have gone through. Press the button again to find out. It will not happen twice.';
+      }
+      if (mine.step === 'done' || mine.step === 'unclear') {
+        changed();
+        shop.stockChanged();
+        loadSale(ctx, opened.ref);
+      }
+      ctx.render();
+    });
+  }
+
+  function sendRefund(ctx, shop) {
+    var sale = opened.sale;
+    var mine = form;
+    send(ctx, shop, '/refund', {
+      returnKey: form.key, expectedCents: form.values.cents, restock: form.values.restock, reason: form.values.reason, confirm: true,
+      lines: sale.held.filter(function (piece) { return mine.values.picks[piece.id]; }).map(function (piece) { return { from: piece.id, qty: mine.values.picks[piece.id] }; }),
+    }, function (body) {
+      if (!Number.isInteger(body.amountCents)) return false;
+      var amount = ctx.money(body.amountCents);
+      var how = body.refund && body.refund.type;
+      mine.message = (how === 'recorded' ? amount + ' is recorded as given back. Hand it over now.' : how === 'void' ? 'The ' + amount + ' charge was canceled before it settled.'
+        : how ? amount + ' was refunded. It can take a few days to reach the card or bank account.' : 'The return is recorded.') +
+        (body.refund && body.refund.recorded === false ? ' The payment history is still catching up. Do not refund it again.' : '') +
+        (body.refund && body.refund.receipt === 'sent' ? ' A receipt was emailed.' : '') +
+        (body.stockDone ? '' : ' The stock did not update. Open this sale again to finish it. Do not refund it again.');
+      return true;
+    });
+  }
+
+  function sendExchange(ctx, shop) {
+    readExchange(opened.sale);
+    var mine = form;
+    var to = form.values.to.split('|');
+    if (!form.values.to) { form.message = 'Choose what they take.'; ctx.render(); return; }
+    send(ctx, shop, '/exchange', {
+      returnKey: form.key, from: form.values.from, qty: form.values.qty, toItemId: to[0], toVariant: to.slice(1).join('|'), restock: form.values.restock,
+    }, function (body) {
+      if (body.exchanged !== true) return false;
+      mine.message = 'Exchanged. The stock is updated.' + (body.toOrder ? ' The shelf was out, so ' + body.toOrder + ' went on Orders.' : '');
+      return true;
+    });
+  }
+
+  function sendEmail(ctx) {
+    if (form.busy) return;
+    var mine = form;
+    mine.values.email = typed('pos-mail-to', mine.values.email).trim();
+    if (!mine.values.email) { mine.message = 'Enter an email address.'; ctx.render(); return; }
+    mine.busy = true;
+    mine.message = '';
+    ctx.render();
+    ctx.api('/v1/pro-shop/sales/' + encodeURIComponent(opened.ref) + '/receipt', { method: 'POST', body: { sendKey: mine.key, email: mine.values.email } }).then(function (res) {
+      mine.busy = false;
+      var status = res && res.ok && res.body && res.body.receipt;
+      if (status === 'sent') {
+        mine.step = 'done';
+        mine.message = 'The receipt was emailed to ' + mine.values.email + '.';
+      } else {
+        mine.message = status === 'off' ? 'Receipt emails are turned off. Nothing was sent.'
+          : status ? 'The receipt did not go out. Check the address and try again.'
+            : messageOf(res, 'The connection dropped, so the receipt may or may not have gone out.');
+      }
+      ctx.render();
+    });
+  }
+
+  function openForm(kind) {
+    var sale = opened.sale;
+    var first = sale.held[0];
+    var picks = {};
+    // One item is what came back. With several, staff say which.
+    if (sale.held.length === 1 && first.qty === 1) picks[first.id] = 1;
+    form = {
+      kind: kind, key: newKey(), step: 'edit', busy: false, unsure: false, message: '',
+      values: kind === 'email' ? { email: sale.email || '' } : { picks: picks, restock: true, reason: '', from: first.id, qty: 1, to: '', cents: 0 },
+    };
+  }
+
+  function handle(act, el, ctx, shop) {
+    if (act === 'pos-sales-filter' || act === 'pos-sales-clear') {
+      ['from', 'to', 'method', 'q'].forEach(function (name) {
+        var node = document.getElementById('pos-sales-' + name);
+        if (act === 'pos-sales-clear' && node) node.value = '';
+        filters[name] = node ? node.value.trim() : '';
+      });
+      if (filters.from && filters.to && filters.to < filters.from) { ctx.toast('bad', 'The last date is before the first date.'); return true; }
+      filters.offset = 0;
+      changed();
+    } else if (act === 'pos-sales-page') {
+      filters.offset = Number(el.getAttribute('data-offset')) || 0;
+    } else if (act === 'pos-sales-reload') {
+      if (list && list.state === 'error') list = null;
+      if (till && till.state === 'error') till = null;
+    } else if (act === 'pos-sales-open') {
+      form = null;
+      loadSale(ctx, el.getAttribute('data-ref'));
+      if (root.scrollTo) root.scrollTo(0, 0);
+    } else if (!opened || (form && form.busy)) return true;
+    else if (act === 'pos-sales-list') { opened = null; form = null; }
+    else if (act === 'pos-sales-form') { if (opened.state === 'ready') openForm(el.getAttribute('data-kind')); }
+    else if (!form) return true;
+    else if (act === 'pos-sales-close') {
+      if (form.unsure) { changed(); loadSale(ctx, opened.ref); }
+      form = null;
+    }
+    else if (act === 'pos-sales-back') { form.step = 'edit'; form.message = ''; }
+    else if (act === 'pos-sales-review') { review(ctx); return true; }
+    else if (act === 'pos-sales-refund') { sendRefund(ctx, shop); return true; }
+    else if (act === 'pos-sales-exchange') { sendExchange(ctx, shop); return true; }
+    else if (act === 'pos-sales-email') { sendEmail(ctx); return true; }
+    else if (act === 'pos-sales-again') { shop.sellTo(opened.sale); opened = null; form = null; }
+    ctx.render();
+    return true;
+  }
+
+  /** True when the page has to be drawn again for this change. */
+  function onInput(target) {
+    if (target.id === 'pos-till-day') { if (target.value) tillDay = target.value; return !!target.value; }
+    return target.id === 'pos-swap-from';
+  }
+
+  function reset() {
+    filters = { from: '', to: '', method: '', q: '', offset: 0 };
+    list = till = opened = form = null;
+    tillDay = '';
+  }
+
+  root.CrmSalesDesk = { page: page, handle: handle, onInput: onInput, changed: changed, reset: reset };
+})(typeof globalThis !== 'undefined' ? globalThis : window);

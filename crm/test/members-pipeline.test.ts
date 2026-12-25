@@ -74,6 +74,9 @@ function makeMock(seed: { leads?: Row[]; members?: Row[]; registrations?: Row[] 
     if (q === 'begin' || q === 'commit' || q === 'rollback') return { rows: [], rowCount: 0 };
     if (q.includes('hold-billing') || q.includes('hold-window')) return { rows: [], rowCount: 0 };
 
+    // These members have no membership. What a cancel does to billing is in billing-schedule-db.test.ts.
+    if (/^select ms\.id(::text as id)? from memberships ms join membership_members/.test(q)) return { rows: [], rowCount: 0 };
+
     // --- counts ---
     if (q.includes('from leads') && q.includes("filter (where pipeline_status = 'new')")) {
       const scope = params[0] as string[] | null;
@@ -118,7 +121,7 @@ function makeMock(seed: { leads?: Row[]; members?: Row[]; registrations?: Row[] 
       rows = applyEventFilter(rows, q, params, 'lead_id');
       return { rows: rows.map(r => ({ ...r })), rowCount: rows.length };
     }
-    if (q.includes('from members m') && q.includes('left join membership_members')) {
+    if (q.includes('from members m') && q.includes('as plan_name')) {
       const [scope, status, like] = params as [string[] | null, string, string | null];
       let rows = members.filter(r => inScope(r, scope) && r.status === status);
       if (like) {
@@ -146,10 +149,14 @@ function makeMock(seed: { leads?: Row[]; members?: Row[]; registrations?: Row[] 
       row.trial_on = params[1];
       return { rows: [], rowCount: 1 };
     }
-    if (q.startsWith('select id from guardians where email')) {
+    // --- household match and student match (enroll-household.ts) ---
+    if (q.startsWith('select pg_advisory_xact_lock') || q.startsWith('update guardians')) return { rows: [], rowCount: 0 };
+    if (q.startsWith('select g.id, lower(g.email) = $1 as by_email')) {
       const g = guardians.find(x => x.email === params[0]);
-      return { rows: g ? [{ id: g.id }] : [], rowCount: g ? 1 : 0 };
+      return { rows: g ? [{ id: g.id, by_email: true, family_id: null }] : [], rowCount: g ? 1 : 0 };
     }
+    if (q.startsWith('select m.id, l.name as school')) return { rows: [], rowCount: 0 };
+    if (q.includes('from lead_waivers')) return { rows: [], rowCount: 0 };
     if (q.startsWith('insert into guardians')) {
       const id = uuid();
       guardians.push({ id, email: params[0], first_name: params[1], last_name: params[2] });

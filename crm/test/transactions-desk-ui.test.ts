@@ -1,0 +1,342 @@
+/** The live payment history, the refund dialog, the two owner switches, payment plans, and staff notes. */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+
+const read = (name: string) => readFileSync(fileURLToPath(new URL(`../ui/${name}`, import.meta.url)), 'utf8');
+const ROW = {
+  paymentRef: '11111111-1111-4111-8111-111111111111', source: 'crm', type: 'payment', status: 'paid', paidOn: '2026-12-01', locationId: 'waunakee',
+  memberId: 'm-1', memberName: '<b>Riley</b>', description: 'Hair Bow', kind: 'retail', method: 'Visa ending 1111', priceCents: 2000, taxCents: 110, feeCents: 0,
+  amountCents: 2110, invoiceNumber: 'pos1', transactionId: '400', note: '', recordedBy: 'a', refundedCents: 0, waitingCents: 0, refundableCents: 2110, canRefund: true,
+};
+
+/** Moved forward by a test that needs a list to get old. */
+let clock = 0;
+class FakeDate extends Date { static now() { return Date.now() + clock; } }
+
+function boot(file: string, name: string, answer: (path: string, options: any) => any, live = true) {
+  const root: any = { scrollTo() {}, crypto: globalThis.crypto };
+  const fields: Record<string, { value: string }> = {};
+  const toasts: string[] = [];
+  const calls: Array<{ path: string; method: string; body?: any }> = [];
+  const changed: string[] = [];
+  vm.runInNewContext(read(file), { globalThis: root, document: { getElementById: (id: string) => fields[id] || null }, URLSearchParams, Intl, Date: FakeDate, Uint8Array, encodeURIComponent });
+  const ctx = {
+    live, token: () => 'token-1', render() {}, toast: (_kind: string, text: string) => { toasts.push(text); }, memberChanged: (id: string) => { changed.push(id); },
+    school: (id: string) => ({ name: 'School ' + id }), schoolId: () => 'waunakee',
+    esc: (value: unknown) => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'),
+    money: (cents: number) => (cents < 0 ? '-' : '') + '$' + (Math.abs(cents) / 100).toFixed(2),
+    api: async (path: string, options: any = {}) => { calls.push({ path, method: options.method || 'GET', body: options.body }); return answer(path, options); },
+  };
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const press = async (act: string, attrs: Record<string, string> = {}) => { root[name].handle(act, { getAttribute: (key: string) => attrs[key] ?? null }, ctx); await settle(); };
+  const show = async (fn: string, ...args: unknown[]) => { root[name][fn](ctx, ...args); await settle(); return String(root[name][fn](ctx, ...args)); };
+  return { show, press, calls, toasts, fields, changed };
+}
+
+const ok = (body: unknown) => ({ ok: true, status: 200, body });
+const listed = (rows: unknown[], more = {}) => ok({ transactions: rows, count: rows.length, limit: 50, offset: 0, totals: null, canExport: false, ...more });
+const desk = (post: () => any, row: object = ROW) => boot('transactions-desk.js', 'CrmTransactions', (_path, options) => options.method === 'POST' ? post() : listed([row]));
+const openRefund = async (page: ReturnType<typeof desk>, amount = '5', reason = 'Wrong size') => {
+  await page.show('page');
+  await page.press('tx-refund', { 'data-where': 'list', 'data-index': '0', 'data-ref': ROW.paymentRef });
+  page.fields['tx-refund-amount'] = { value: amount };
+  page.fields['tx-refund-reason'] = { value: reason };
+  await page.press('tx-refund-review');
+};
+const posts = (page: ReturnType<typeof desk>) => page.calls.filter(call => call.method === 'POST');
+
+test('the list shows real rows with names escaped, and refund only where the server allows it', async () => {
+  const html = await desk(() => null).show('page');
+  assert.match(html, /&lt;b>Riley&lt;\/b> · Hair Bow/);
+  assert.match(html, /2026-12-01 · School waunakee · Visa ending 1111 · Paid/);
+  assert.match(html, /Sales tax \$1\.10/);
+  assert.match(html, /data-act="tx-refund"/);
+  assert.doesNotMatch(html, /spreadsheet|Kept/);
+  assert.doesNotMatch(await desk(() => null, { ...ROW, canRefund: false }).show('page'), /data-act="tx-refund"/);
+  const returned = await desk(() => null, { ...ROW, type: 'return', status: 'return', amountCents: -2110, canRefund: false }).show('page');
+  assert.match(returned, /Returned by the bank/);
+  assert.match(returned, /-\$21\.10/);
+  const failed = await boot('transactions-desk.js', 'CrmTransactions', () => ({ ok: false, status: 500, body: null })).show('page');
+  assert.match(failed, /did not load/);
+});
+
+test('search sends the filters, and paging moves by fifty', async () => {
+  const page = boot('transactions-desk.js', 'CrmTransactions', () => listed([ROW], { count: 120, canExport: true, totals: { paidCents: 5000, returnedCents: 1000, netCents: 4000 } }));
+  const html = await page.show('page');
+  assert.match(html, /120 entries · Paid \$50\.00 · Given back \$10\.00/);
+  assert.match(html, /spreadsheet/);
+  Object.assign(page.fields, { 'tx-from': { value: '2026-12-01' }, 'tx-to': { value: '2026-11-01' }, 'tx-method': { value: 'card' }, 'tx-type': { value: 'returned' }, 'tx-q': { value: ' riley ' } });
+  await page.press('tx-live-filter');
+  assert.deepEqual(page.toasts, ['The last date is before the first date.']);
+  page.fields['tx-to'].value = '2026-12-31';
+  await page.press('tx-live-filter');
+  await page.show('page');
+  assert.equal(page.calls.at(-1)!.path, '/v1/billing/transactions?from=2026-12-01&to=2026-12-31&method=card&type=returned&q=riley&locationId=waunakee&limit=50&offset=0');
+  await page.press('tx-live-page', { 'data-offset': '50' });
+  await page.show('page');
+  assert.match(page.calls.at(-1)!.path, /offset=50$/);
+});
+
+test('a sale made after the list was opened shows on Search, after a minute, and on the way back from another page', async () => {
+  let rows: object[] = [ROW];
+  const page = boot('transactions-desk.js', 'CrmTransactions', () => listed(rows));
+  await page.show('page');
+  assert.equal(page.calls.length, 1);
+  const added = async (name: string) => {
+    rows = [{ ...ROW, description: name }, ...rows];
+    assert.doesNotMatch(await page.show('page'), new RegExp(name));
+  };
+  await added('First sale');
+  await page.press('tx-live-filter');
+  assert.match(await page.show('page'), /First sale/);
+  assert.equal(page.calls.length, 2);
+
+  await added('Second sale');
+  clock += 61_000;
+  assert.match(await page.show('page'), /Second sale/);
+
+  await added('Third sale');
+  // The page draws the list and then the dialog. Another page draws only the dialog.
+  await page.show('dialog');
+  assert.match(await page.show('page'), /Third sale/);
+  assert.equal(page.calls.length, 4);
+});
+
+test('the old rows stay on screen while the list is read again', async () => {
+  const answers: Array<(value: unknown) => void> = [];
+  const page = boot('transactions-desk.js', 'CrmTransactions', () => new Promise(resolve => answers.push(resolve)));
+  assert.match(await page.show('page'), /Loading payments/);
+  answers[0](listed([ROW]));
+  await page.show('page');
+  await page.press('tx-live-filter');
+  assert.match(await page.show('page'), /Checking for new payments[\s\S]*Hair Bow/);
+  answers[1](listed([]));
+  await page.show('page');
+  const html = await page.show('page');
+  assert.match(html, /No payments match/);
+  assert.doesNotMatch(html, /Checking for new payments/);
+});
+
+test('a refund needs an amount and a reason, is confirmed first, and says refunded only after the server does', async () => {
+  const page = desk(() => ({ ok: true, status: 201, body: { refunded: true, type: 'refund', amountCents: 500, remainingCents: 1610, recorded: true, receipt: 'off' } }));
+  await openRefund(page, '99');
+  assert.match(await page.show('dialog'), /most you can give back is \$21\.10/);
+  page.fields['tx-refund-amount'].value = '5';
+  page.fields['tx-refund-reason'].value = '';
+  await page.press('tx-refund-review');
+  assert.match(await page.show('dialog'), /Enter a reason/);
+  page.fields['tx-refund-reason'].value = 'Wrong <size>';
+  await page.press('tx-refund-review');
+  const confirm = await page.show('dialog');
+  assert.match(confirm, /Give back \$5\.00 to Visa ending 1111\?/);
+  assert.match(confirm, /Wrong &lt;size>/);
+  assert.equal(posts(page).length, 0);
+  await page.press('tx-refund-send');
+  const [sent] = posts(page);
+  assert.equal(sent.path, `/v1/billing/payments/${ROW.paymentRef}/refund`);
+  assert.match(sent.body.idempotencyKey, /^[0-9a-f]{32}$/);
+  assert.deepEqual([sent.body.amountCents, sent.body.reason, sent.body.confirm], [500, 'Wrong <size>', true]);
+  assert.match(await page.show('dialog'), /\$5\.00 was refunded/);
+  assert.deepEqual(page.changed, ['m-1']);
+});
+
+test('a dropped connection is sent again under the same number and the amount cannot be changed', async () => {
+  let answer: any = { ok: false, status: 0, offline: true, body: null };
+  const page = desk(() => answer);
+  await openRefund(page);
+  await page.press('tx-refund-send');
+  const html = await page.show('dialog');
+  assert.match(html, /may or may not have gone through/);
+  assert.doesNotMatch(html, /tx-refund-back/);
+  answer = { ok: false, status: 502, body: { error: { code: 'refund_unconfirmed', message: 'No clear answer.' } } };
+  await page.press('tx-refund-send');
+  const [first, second] = posts(page);
+  assert.equal(first.body.idempotencyKey, second.body.idempotencyKey);
+  const unclear = await page.show('dialog');
+  assert.match(unclear, /No clear answer/);
+  assert.doesNotMatch(unclear, /tx-refund-send|was refunded/);
+});
+
+test('after a drop, being signed out or refused keeps the same number until the server answers for it', async () => {
+  const answers: any[] = [
+    { ok: false, status: 0, offline: true, body: null },
+    { ok: false, status: 401, body: { error: { code: 'unauthorized', message: 'Sign in required.' } } },
+    { ok: false, status: 403, body: null },
+    { ok: false, status: 429, body: null },
+    { ok: true, status: 200, body: { refunded: true, type: 'refund', amountCents: 500, remainingCents: 1610, recorded: true, duplicate: true, receipt: 'off' } },
+  ];
+  const page = desk(() => answers.shift());
+  await openRefund(page);
+  await page.press('tx-refund-send');
+  for (const said of [/Sign in required\. The first try may still have gone through/, /The first try may still/, /The first try may still/]) {
+    await page.press('tx-refund-send');
+    const html = await page.show('dialog');
+    assert.match(html, said);
+    assert.match(html, /tx-refund-send/);
+    assert.doesNotMatch(html, /tx-refund-back|tx-refund-review/);
+  }
+  await page.press('tx-refund-send');
+  assert.match(await page.show('dialog'), /\$5\.00 was refunded/);
+  assert.equal(posts(page).length, 5);
+  assert.equal(new Set(posts(page).map(call => call.body.idempotencyKey)).size, 1);
+});
+
+test('after a drop, a clear no about that number starts a new one', async () => {
+  const answers: any[] = [{ ok: false, status: 0, offline: true, body: null }, { ok: false, status: 409, body: { error: { code: 'refund_refused', message: 'That refund did not go through.' } } }];
+  const page = desk(() => answers.shift() ?? { ok: false, status: 402, body: null });
+  await openRefund(page);
+  await page.press('tx-refund-send');
+  await page.press('tx-refund-send');
+  assert.match(await page.show('dialog'), /did not go through[\s\S]*tx-refund-review/);
+  await page.press('tx-refund-review');
+  await page.press('tx-refund-send');
+  const keys = posts(page).map(call => call.body.idempotencyKey);
+  assert.equal(keys[0], keys[1]);
+  assert.notEqual(keys[1], keys[2]);
+});
+
+test('a payment that could not be looked up says why and that nothing was sent', async () => {
+  const page = desk(() => ({ ok: false, status: 409, body: { error: { code: 'status_unknown', message: 'Authorize.net could not look this payment up, so nothing was sent. The record cannot be found.' } } }));
+  await openRefund(page);
+  await page.press('tx-refund-send');
+  const html = await page.show('dialog');
+  assert.match(html, /nothing was sent\. The record cannot be found/);
+  assert.doesNotMatch(html, /may or may not/);
+});
+
+test('a clear no goes back to the form with a new number', async () => {
+  const page = desk(() => ({ ok: false, status: 402, body: { error: { message: 'No money went back.' } } }));
+  await openRefund(page);
+  await page.press('tx-refund-send');
+  assert.match(await page.show('dialog'), /No money went back[\s\S]*tx-refund-review/);
+  await page.press('tx-refund-review');
+  await page.press('tx-refund-send');
+  const [first, second] = posts(page);
+  assert.notEqual(first.body.idempotencyKey, second.body.idempotencyKey);
+});
+
+test('cash is recorded, not sent', async () => {
+  const page = desk(() => ({ ok: true, status: 201, body: { refunded: true, type: 'recorded', amountCents: 500, remainingCents: 1610, recorded: true, receipt: 'off' } }), { ...ROW, method: 'Cash' });
+  await openRefund(page);
+  assert.match(await page.show('dialog'), /only records it. Hand over the money yourself/);
+  await page.press('tx-refund-send');
+  assert.match(await page.show('dialog'), /is recorded as given back/);
+});
+
+test('the switches show the saved answer, and only an owner can press them', async () => {
+  const body = { allowCardRefunds: false, checkReturns: true, canChange: true, serverAllowsRefunds: false, returnProblems: [{ account: 'goninja_verona', problem: 'Turn on the Transaction Details API.' }] };
+  const page = boot('transactions-desk.js', 'CrmTransactions', (_path, options) => options.method === 'PUT' ? ok({ ...body, allowCardRefunds: true }) : ok(body));
+  const before = await page.show('controlsHtml');
+  assert.match(before, /School goninjaV could not be checked\. Turn on the Transaction Details API/);
+  assert.doesNotMatch(before, /blocked on the server/);
+  await page.press('tx-control', { 'data-name': 'allowCardRefunds' });
+  assert.deepEqual({ ...page.calls.at(-1)!.body }, { allowCardRefunds: true });
+  assert.match(await page.show('controlsHtml'), /still blocked on the server/);
+  const other = boot('transactions-desk.js', 'CrmTransactions', () => ok({ ...body, canChange: false }));
+  assert.match(await other.show('controlsHtml'), /Only an owner can change these[\s\S]*disabled/);
+  await other.press('tx-control', { 'data-name': 'allowCardRefunds' });
+  assert.equal(other.calls.length, 1);
+  assert.equal(await boot('transactions-desk.js', 'CrmTransactions', () => ({ ok: false, status: 403, body: null })).show('controlsHtml'), '');
+  assert.equal(await boot('transactions-desk.js', 'CrmTransactions', () => null, false).show('controlsHtml'), '');
+});
+
+const PLAN = { id: 'p1', totalCents: 30000, note: null, status: 'scheduled', payments: [
+  { id: 'i1', seq: 1, dueDate: '2020-01-01', amountCents: 10000, status: 'scheduled', paidOn: null, returned: false },
+  { id: 'i2', seq: 2, dueDate: '2099-01-01', amountCents: 10000, status: 'paid', paidOn: '2026-12-02', returned: true }] };
+const WHO = { id: 'm-1', locationId: 'waunakee' };
+const CARDS = [{ id: 'c1', label: 'Visa ending 1111', isDefault: true }];
+
+test('a plan payment is charged again only from a button that says somebody checked the first one', async () => {
+  const quote = ok({ charged: false, methodLabel: 'Visa ending 1111', priced: { totalCents: 10300, feeCents: 300 } });
+  const unclear = { ok: false, status: 409, body: { charged: false, earlierInvoice: 'onefirst', error: { code: 'earlier_charge_unclear', message: 'An earlier charge has no answer yet. Nothing was charged this time.' } } };
+  let charge: any = unclear;
+  const page = boot('plan-desk.js', 'CrmPlanDesk', (_path, options) => options.method !== 'POST' ? ok({ plans: [PLAN], enabled: false, canTake: true }) : options.body.quote ? quote : charge);
+  await page.show('html', WHO, CARDS);
+  await page.press('plan-take', { 'data-id': 'i1', 'data-member': 'm-1' });
+  page.fields['plan-take-method'] = { value: 'c1' };
+  page.fields['plan-take-category'] = { value: 'events' };
+  await page.press('plan-take-quote');
+  await page.press('plan-take-send');
+  const sent = () => page.calls.filter(call => call.method === 'POST').at(-1)!.body;
+  assert.equal(sent().checkedInvoice, undefined);
+  assert.match(await page.show('html', WHO, CARDS), /no answer yet[\s\S]*We checked\. Charge \$103\.00 again/);
+  charge = { ok: false, status: 402, body: { error: { message: 'Visa ending 1111 was not charged.' } } };
+  await page.press('plan-take-send');
+  assert.equal(sent().checkedInvoice, 'onefirst');
+  await page.press('plan-take-quote');
+  assert.match(await page.show('html', WHO, CARDS), /Charge now/);
+  await page.press('plan-take-send');
+  assert.equal(sent().checkedInvoice, undefined, 'it is not remembered');
+});
+
+test('a plan says it charges nobody, and a payment is priced before it is charged', async () => {
+  let charge: any = ok({ charged: true, methodLabel: 'Visa ending 1111', priced: { totalCents: 10300, feeCents: 300 } });
+  const page = boot('plan-desk.js', 'CrmPlanDesk', (_path, options) => options.method !== 'POST' ? ok({ plans: [PLAN], enabled: false, canTake: true })
+    : options.body.quote ? ok({ charged: false, methodLabel: 'Visa ending 1111', priced: { totalCents: 10300, feeCents: 300 } }) : charge);
+  const html = await page.show('html', WHO, CARDS);
+  assert.match(html, /does not charge anyone by itself/);
+  assert.match(html, /Late\. Was due 2020-01-01/);
+  assert.match(html, /Paid 2026-12-02 · some or all was given back/);
+  assert.doesNotMatch(html, /Make a payment plan/);
+  await page.press('plan-take', { 'data-id': 'i1', 'data-member': 'm-1' });
+  page.fields['plan-take-method'] = { value: 'c1' };
+  page.fields['plan-take-category'] = { value: 'events' };
+  await page.press('plan-take-quote');
+  assert.match(await page.show('html', WHO, CARDS), /Charge \$103\.00 to Visa ending 1111\?[\s\S]*card fee of \$3\.00/);
+  const approved = charge;
+  charge = { ok: false, status: 402, body: { error: { message: 'Visa ending 1111 was not charged.' } } };
+  await page.press('plan-take-send');
+  assert.match(await page.show('html', WHO, CARDS), /was not charged[\s\S]*See the total/);
+  await page.press('plan-take-quote');
+  charge = approved;
+  await page.press('plan-take-send');
+  assert.deepEqual({ ...page.calls.filter(call => call.method === 'POST').at(-1)!.body }, { paymentMethodId: 'c1', category: 'events', expectedTotalCents: 10300 });
+  assert.deepEqual(page.toasts, ['$103.00 was charged to Visa ending 1111.']);
+});
+
+test('closing a plan payment is confirmed with its amount and date, and can be undone', async () => {
+  let answer: any = { ok: false, status: 409, body: { error: { message: 'Look it up first.' } } };
+  const payments = [...PLAN.payments, { id: 'i3', seq: 3, dueDate: '2020-02-01', amountCents: 10000, status: 'skipped', paidOn: null, returned: false, closedByHand: true }];
+  const page = boot('plan-desk.js', 'CrmPlanDesk', (_path, options) => options.method === 'POST' ? answer : ok({ plans: [{ ...PLAN, payments }], enabled: false, canTake: true }));
+  await page.show('html', WHO, CARDS);
+  await page.press('plan-not-owed', { 'data-id': 'i1', 'data-member': 'm-1' });
+  assert.equal(posts(page).length, 0);
+  assert.match(await page.show('html', WHO, CARDS), /Mark \$100\.00, due 2020-01-01, as not owed\?/);
+  await page.press('plan-close-send');
+  assert.match(await page.show('html', WHO, CARDS), /Look it up first/);
+  assert.deepEqual(page.toasts, []);
+  answer = ok({ closed: true, status: 'skipped' });
+  await page.press('plan-close-send');
+  assert.deepEqual([posts(page)[1].path, posts(page)[1].body.outcome], ['/v1/installment-plans/payments/i1/close', 'not_owed']);
+  assert.deepEqual(page.toasts, ['Marked as not owed.']);
+  // Only the one closed by hand has an undo. The one paid by card does not.
+  const html = await page.show('html', WHO, CARDS);
+  assert.deepEqual([...html.matchAll(/data-act="plan-reopen" data-id="(\w+)"/g)].map(match => match[1]), ['i3']);
+  answer = ok({ reopened: true });
+  await page.press('plan-reopen', { 'data-id': 'i3', 'data-member': 'm-1' });
+  assert.equal(posts(page)[2].path, '/v1/installment-plans/payments/i3/reopen');
+  assert.equal(page.toasts.at(-1), 'This payment is open again.');
+});
+
+test('the front desk can only mark a plan payment as paid another way', async () => {
+  const html = await boot('plan-desk.js', 'CrmPlanDesk', () => ok({ plans: [PLAN], enabled: false, canTake: false })).show('html', WHO, CARDS);
+  assert.match(html, /data-act="plan-paid"/);
+  assert.doesNotMatch(html, /data-act="plan-(not-owed|take)"/);
+  assert.match(html, /Only an owner or a school lead can charge the card/);
+});
+
+test('a member with no plan sees nothing while plans are off', async () => {
+  assert.equal(await boot('plan-desk.js', 'CrmPlanDesk', () => ok({ plans: [], enabled: false })).show('html', WHO, []), '');
+  assert.match(await boot('plan-desk.js', 'CrmPlanDesk', () => ok({ plans: [], enabled: true })).show('html', WHO, []), /Make a payment plan/);
+});
+
+test('the sample refund dialog never shows in live mode', () => {
+  const root: any = { CrmUi: { dataMode: () => 'live' } };
+  vm.runInNewContext(read('refund-desk.js'), { globalThis: root, location: { hash: '#transactions-refund' } });
+  const ctx = { esc: String, money: String };
+  assert.equal(root.CrmRefundDesk.dialog(ctx) + root.CrmRefundDesk.profilePayments({ id: 'x' }, ctx), '');
+  assert.equal(root.CrmRefundDesk.handle('refund-open', { getAttribute: () => '' }, ctx), false);
+});

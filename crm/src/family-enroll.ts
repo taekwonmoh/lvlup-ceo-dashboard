@@ -51,10 +51,14 @@
  * tuition charge per student; the sibling discount changes the single rate.
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { ensureBillingSchedule } from './billing-schedule.ts';
 import { findCardPayload } from './card-guard.ts';
 import {
+  assertFamilyProfile,
+  assertStaffEnrollsLive,
   chargeGateBlocked,
   conversionBillingEnabled,
+  hasTwelveMonthTerm,
   prepaidTwelveMonthCents,
   PREPAID_12MO_DISCOUNT_BPS,
   type BillingTerm,
@@ -62,8 +66,10 @@ import {
   type EnrollPaymentMethod,
 } from './conversion-enroll.ts';
 import { chicagoToday } from './dates.ts';
+import { matchHousehold, saveStudent } from './enroll-household.ts';
 import { CrmError } from './errors.ts';
 import { assertNoPhoneText, joinName } from './names.ts';
+import { assertMaySell, ON_THE_LIST, TUITION_INTERVALS } from './plan-offers.ts';
 import { assertUuid, isUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 // ===========================================================================
@@ -76,7 +82,7 @@ export type FamilyEnrollEnv = ConversionEnrollEnv;
 type DispatchResult = { status: number; body: unknown };
 
 /** A recurring tuition interval (a plan a student is billed on). */
-const RECURRING_INTERVALS = new Set(['every_4_weeks', 'monthly']);
+const RECURRING_INTERVALS = new Set(TUITION_INTERVALS);
 /** A one-time / per-season interval (a team add-on, not recurring tuition). */
 const ONE_TIME_INTERVALS = new Set(['prepaid_term']);
 
@@ -96,9 +102,12 @@ const MAX_MEMBERS = 10;
  * 3rd+ rate. Capped at the tuition so it can never go negative.
  */
 export function siblingDiscountCents(rank: number, monthlyCents: number): number {
-  if (rank <= 1 || monthlyCents <= 0) return 0;
-  const bps = rank === 2 ? SIBLING_SECOND_BPS : SIBLING_THIRD_PLUS_BPS;
-  return Math.min(monthlyCents, Math.round((monthlyCents * bps) / 10000));
+  if (monthlyCents <= 0) return 0;
+  return Math.min(monthlyCents, Math.round((monthlyCents * siblingDiscountBps(rank)) / 10000));
+}
+
+function siblingDiscountBps(rank: number): number {
+  return rank <= 1 ? 0 : rank === 2 ? SIBLING_SECOND_BPS : SIBLING_THIRD_PLUS_BPS;
 }
 
 // ===========================================================================
@@ -114,13 +123,6 @@ function assertCleanPayload(body: unknown): void {
         throw new CrmError(400, 'phone_not_accepted', 'This endpoint does not collect phone numbers.');
       }
     }
-  }
-}
-
-/** Refuse to run against a live gateway — a family enrollment never does. */
-function assertNoLiveGateway(env: FamilyEnrollEnv): void {
-  if (env?.AUTHORIZENET_LIVE === '1') {
-    throw new CrmError(403, 'live_disabled', 'Enrollment cannot run against a live Authorize.net gateway.');
   }
 }
 
@@ -178,6 +180,8 @@ type PlanRow = {
   program: string;
   amount_cents: number | string;
   interval: string;
+  offered?: boolean;
+  listed?: boolean;
 };
 
 // ===========================================================================
@@ -225,10 +229,10 @@ function cleanPerson(raw: unknown): { first: string; last: string; birthDate: st
   return { first, last: last || first, birthDate };
 }
 
-async function loadPlan(pool: SqlPool, planId: string): Promise<PlanRow> {
+async function loadPlan(pool: SqlPool, planId: string, actor: Actor): Promise<PlanRow> {
   const id = assertUuid(planId);
   const r = await pool.query(
-    `select p.id, p.location_id, p.name, p.program, p.amount_cents, p.interval
+    `select p.id, p.location_id, p.name, p.program, p.amount_cents, p.interval, p.offered, ${ON_THE_LIST} as listed
      from plans p where p.id = $1 and p.active = true`,
     [id],
   );
@@ -237,6 +241,7 @@ async function loadPlan(pool: SqlPool, planId: string): Promise<PlanRow> {
   if (!RECURRING_INTERVALS.has(String(plan.interval))) {
     throw new CrmError(400, 'bad_plan', 'Choose a recurring tuition plan — a team add-on is not a plan.');
   }
+  assertMaySell(actor, plan);
   return plan;
 }
 
@@ -303,9 +308,8 @@ export async function enrollFamily(
   env: FamilyEnrollEnv,
   input: EnrollFamilyInput,
 ): Promise<DispatchResult> {
-  // The money path is closed before anything is written: never run against live.
-  assertNoLiveGateway(env);
   const kind = actorKind(input.actor);
+  assertStaffEnrollsLive(env, kind === 'staff');
   const actor = input.actor as Actor;
 
   // Scan the whole caller payload (never the actor internals) for a card / phone.
@@ -332,6 +336,11 @@ export async function enrollFamily(
     assertCanUseFamily(actor, kind, linkFamilyId);
     const famCheck = await pool.query(`select id from families where id = $1`, [linkFamilyId]);
     if (!famCheck.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
+    if (kind === 'staff') {
+      // A family with students only at other schools reads as not found.
+      const schools = (await pool.query(`select distinct location_id from members where family_id = $1`, [linkFamilyId])).rows;
+      if (schools.length && !schools.some(row => canSeeLocation(actor, String(row.location_id)))) throw new CrmError(404, 'not_found', 'Not found.');
+    }
     // Existing members occupy the earliest sibling ranks.
     const countRes = await pool.query(`select count(*)::int as n from members where family_id = $1`, [linkFamilyId]);
     startRank = Number(countRes.rows[0]?.n || 0) + 1;
@@ -356,12 +365,15 @@ export async function enrollFamily(
   for (let i = 0; i < members.length; i++) {
     const item = members[i] || ({} as FamilyMemberInput);
     const person = cleanPerson(item.person);
-    const plan = await loadPlan(pool, String(item.planId ?? ''));
+    const plan = await loadPlan(pool, String(item.planId ?? ''), actor);
     if (kind === 'staff' && !canSeeLocation(actor, String(plan.location_id))) {
       throw new CrmError(404, 'not_found', 'Not found.');
     }
     const teamAddonIds = await loadTeamAddons(pool, item.teamAddons, String(plan.location_id));
     const term = cleanTerm(item.term, familyDefaultTerm);
+    if (term === 'prepaid_12mo' && !hasTwelveMonthTerm(plan)) {
+      throw new CrmError(400, 'bad_term', 'This membership has no 12-month price. Pick one of the ways to pay on the list.');
+    }
     cleanPaymentMethod(item.paymentMethod ?? paymentMethod);
 
     const rank = startRank + i;
@@ -417,32 +429,19 @@ export async function enrollFamily(
       if (familyMode === 'new') {
         const first = String(newFamily.guardianFirstName || prepared[0].person.first).trim();
         const last = String(newFamily.guardianLastName || prepared[0].person.last).trim();
-        let guardian = await client.query(`select id from guardians where email = $1`, [payerEmail]);
-        if (!guardian.rowCount) {
-          guardian = await client.query(
-            `insert into guardians (email, first_name, last_name) values ($1, $2, $3) returning id`,
-            [payerEmail, first || null, last || first || null],
-          );
-        }
-        const displayName = String(newFamily.displayName || '').trim()
-          || joinName(prepared[0].person.first, prepared[0].person.last)
-          || prepared[0].person.first;
-        const family = await client.query(`insert into families (display_name) values ($1) returning id`, [displayName]);
-        familyId = String(family.rows[0].id);
-        await client.query(
-          `insert into guardian_families (family_id, guardian_id, role) values ($1, $2, 'payer') on conflict do nothing`,
-          [familyId, guardian.rows[0].id],
-        );
+        const household = await matchHousehold(client, { first, last, email: payerEmail, phone: '' }, joinName(prepared[0].person.first, prepared[0].person.last));
+        // The sibling prices above were worked out for a new family, so stop rather than price it wrong.
+        if (household.existing) throw new CrmError(409, 'family_exists', 'This parent already has a family on file. Add the student to that family.');
+        familyId = household.familyId;
+      }
+      if (paymentProfileRef) {
+        for (const school of new Set(prepared.map(m => String(m.plan.location_id)))) await assertFamilyProfile(client, paymentProfileRef, familyId as string, school);
       }
 
       const outMembers: typeof result.members = [];
       for (const m of prepared) {
-        const member = await client.query(
-          `insert into members (family_id, location_id, first_name, last_name, birth_date, status, status_changed_at)
-           values ($1, $2, $3, $4, $5, 'active', now()) returning id`,
-          [familyId, String(m.plan.location_id), m.person.first, m.person.last, m.person.birthDate],
-        );
-        const memberId = String(member.rows[0].id);
+        const { memberId, enrolledAt } = await saveStudent(client, familyId as string, String(m.plan.location_id), m.person);
+        if (enrolledAt) throw new CrmError(409, 'already_member', `${m.person.first} already has a membership at ${enrolledAt}.`);
 
         // Attach the plan: one membership, one plan, one (sibling-adjusted) rate.
         // payment_method_on_file is true only when the family has a vaulted profile.
@@ -451,16 +450,20 @@ export async function enrollFamily(
         const membership = await client.query(
           `insert into memberships
              (family_id, location_id, plan_id, status, biller, started_on, anchor_on, next_bill_on,
-              payment_method_on_file)
-           values ($1, $2, $3, 'active', 'lvlup', $4::date, $4::date, $5::date, $6)
+              payment_method_on_file, discount_bps)
+           values ($1, $2, $3, 'active', 'lvlup', $4::date, $4::date, $5::date, $6, $7)
            returning id`,
-          [familyId, String(m.plan.location_id), String(m.plan.id), today, nextBillOn, paymentProfileRef != null],
+          [familyId, String(m.plan.location_id), String(m.plan.id), today, nextBillOn, paymentProfileRef != null, siblingDiscountBps(m.rank)],
         );
         const membershipId = String(membership.rows[0].id);
         await client.query(
           `insert into membership_members (membership_id, member_id) values ($1, $2) on conflict do nothing`,
           [membershipId, memberId],
         );
+        // The agreed price, with the sibling discount. The first month is due today.
+        if (m.term !== 'prepaid_12mo') {
+          await ensureBillingSchedule(client, { membershipId, amountCents: m.billingAmountCents, cadence: String(m.plan.interval), firstBillOn: today });
+        }
 
         outMembers.push({
           memberId,

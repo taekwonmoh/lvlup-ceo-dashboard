@@ -82,7 +82,7 @@ test('slugs come from the title and date and collisions gain a suffix', () => {
   assert.equal(linked[1].publicUrl, 'https://lvlupma.com/events/open-mat-2026-12-20-2');
 });
 
-test('sample events sort by date and use the brand host', () => {
+test('sample events sort by date and link to a page that exists', () => {
   const api = sampleStudioEvents();
   const ui = rules.studioEvents();
   assert.deepEqual(ui.map(row => row.id), api.map(row => row.id));
@@ -94,7 +94,7 @@ test('sample events sort by date and use the brand host', () => {
   const night = api.find(row => row.id === 'parents-night');
   const camp = api.find(row => row.id === 'gnw-summer-camp');
   assert.equal(night?.publicUrl, 'https://lvlupma.com/events/parents-night-out-2026-12-04');
-  assert.equal(camp?.publicUrl, 'https://goninja.net/events/summer-camp-2027-06-14');
+  assert.equal(camp?.publicUrl, 'https://lvlupma.com/events/summer-camp-2027-06-14');
   assert.equal(camp?.promoCode, 'CAMP10');
   assert.equal(night?.waiverRequired, true);
   const sorted = rules.sortStaffEvents(ui);

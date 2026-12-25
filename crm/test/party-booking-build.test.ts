@@ -48,7 +48,7 @@ test('staff list: a non-staff actor is refused', async () => {
 
 test('staff list maps rows, shows Chicago time, and never reports a charge', async () => {
   const p = pool((sql) => /from party_bookings/i.test(sql)
-    ? { rows: [{ booking_key: 'party_abc', location_id: 'goninjaW', package_name: 'Ninja Warrior Party', child_name: 'Sam Sample', guest_count: 10, party_starts_at: START, status: 'booked', payment_status: 'full_intent', charged: false }] }
+    ? { rows: [{ booking_key: 'party_abc', location_id: 'goninjaW', package_name: 'Ninja Warrior Party', child_name: 'Sam Sample', guest_count: 10, at: START, status: 'booked', payment_status: 'full_intent', charged: false }] }
     : { rows: [] });
   const res = await listStaffPartyBookings(p, admin, '');
   const body = res.body as { bookings: Array<Record<string, unknown>>; charges: boolean };

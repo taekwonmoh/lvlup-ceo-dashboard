@@ -23,6 +23,7 @@ import {
 import { CrmError } from '../src/errors.ts';
 import type { Actor } from '../src/auth.ts';
 import type { SqlPool } from '../src/query.ts';
+import { priceSale } from '../src/sale-pricing.ts';
 
 function actor(role: Actor['role'], locationIds: string[] = ['waunakee', 'eastmad']): Actor {
   return { role, email: role + '@example.test', locationIds, familyIds: [], memberId: null, canFinance: false, exp: 9999999999 };
@@ -44,7 +45,9 @@ function body(over: Partial<ManualPaymentBody> = {}): ManualPaymentBody {
 
 /** What the handler does with the gate on: check the schools, then write. */
 async function record(pool: SqlPool, draft: ManualPaymentDraft, who: Actor) {
-  return persistManualPayment(pool, draft, await resolvePaymentTarget(pool, draft, who), who);
+  const target = await resolvePaymentTarget(pool, draft, who);
+  const sale = await priceSale(pool, { lines: draft.lines, locationId: target.locationId, on: draft.paidOn });
+  return persistManualPayment(pool, draft, target, who, sale);
 }
 
 /** A fake pool that records inserts and answers the member + uuid lookups. */
