@@ -1268,14 +1268,16 @@ export async function importStaging(client: Db, input: {
       // The CRM set the bill date or the plan. The export still shows GymDesk's older answer.
       await client.query(
         `update memberships
-            set last_paid_on = $2, paid_through_on = coalesce(greatest(paid_through_on, $3::date), paid_through_on),
+            set last_paid_on = $2,
+                -- Compared with the bill date that is kept, which may be older than GymDesk's.
+                paid_through_on = greatest(paid_through_on, case when $3::date > (case when $10 then next_bill_on else $11::date end) then null else $3::date end),
                 manual_payment = $4, autopay_method = $5, payment_method_on_file = $6,
                 plan_id = case when $7 then plan_id else $8::uuid end, discount_bps = case when $7 then discount_bps else $9 end,
                 next_bill_on = case when $10 then next_bill_on else $11::date end,
                 status = case when status = 'superseded' then 'active'::membership_status else status end
           where id = $1 and status <> 'cancelled'`,
         [
-          membershipId, member.lastPaidOn, member.paidThroughOn && nextBill && member.paidThroughOn > nextBill ? null : member.paidThroughOn,
+          membershipId, member.lastPaidOn, member.paidThroughOn,
           member.manualPayment, member.autopayMethod, member.paymentMethodOnFile,
           crmOwned.planOwned, plan.rows[0].id, member.discountBps, crmOwned.dateOwned, nextBill,
         ],
@@ -1348,7 +1350,9 @@ export async function importStaging(client: Db, input: {
         `insert into holds (membership_id, start_on, end_on, reason, status)
          select $1, $2, $3, $4, 'approved'
          where not exists (
-           select 1 from holds where membership_id = $1 and start_on = $2
+           select 1 from holds where membership_id = $1
+              -- GymDesk's copy of a hold the family placed here is that same hold. Two rows would move the bill twice.
+              and (start_on = $2 or (family_hold_id is not null and status::text <> 'denied' and start_on <= coalesce($3::date, 'infinity') and coalesce(end_on, 'infinity') >= $2::date))
          )`,
         [row.id, hold.startOn, hold.endOn, hold.reason],
       );
@@ -2305,6 +2309,17 @@ async function findSchedule(client: Db, membership: ResolvedMembership, memberId
  * earlier GymDesk draft on a later day proves it. The join date never does.
  */
 export async function fillMonthEndAnchors(client: Db, locationId: string): Promise<number> {
+  // GymDesk moved a bill past a hold the family placed here, so its billing day may be another one
+  // now. A day saved before that would send the month after it back to the old day.
+  await client.query(
+    `update memberships ms set anchor_day = null
+       from imported_billing_schedules s
+      where s.location_id = $1 and s.membership_id = ms.id and s.source = 'gymdesk' and s.schedule_status = 'active' and not s.crm_date_owned
+        and ms.anchor_day <> extract(day from s.gymdesk_next_bill_on)
+        and not (ms.anchor_day > extract(day from s.gymdesk_next_bill_on) and extract(month from s.gymdesk_next_bill_on + 1) <> extract(month from s.gymdesk_next_bill_on))
+        and exists (select 1 from holds h where h.membership_id = ms.id and h.bill_move = 'gymdesk' and h.status::text <> 'denied' and h.end_on < s.gymdesk_next_bill_on)`,
+    [locationId],
+  );
   return (await client.query(
     `update memberships ms set anchor_day = x.day
        from (select s.membership_id, max(extract(day from p.scheduled_on))::int as day

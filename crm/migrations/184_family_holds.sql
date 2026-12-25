@@ -58,6 +58,8 @@ alter table holds add column if not exists family_hold_id uuid references family
 alter table holds add column if not exists paid_days_moved integer;
 alter table holds add column if not exists term_days_moved integer;
 alter table holds add column if not exists before_family_hold jsonb;
+alter table holds add column if not exists moved_to date;
+alter table holds add column if not exists bill_move text not null default 'crm' check (bill_move in ('crm', 'gymdesk', 'done'));
 create index if not exists holds_family_hold_idx on holds (family_hold_id) where family_hold_id is not null;
 
 comment on column holds.paid_days_moved is
@@ -66,6 +68,10 @@ comment on column holds.term_days_moved is
   'The same for memberships.ends_on.';
 comment on column holds.before_family_hold is
   'Bill dates as they were, so taking the hold back before it begins leaves no trace on billing.';
+comment on column holds.moved_to is
+  'The bill date this hold moved skipped_from to. A schedule on any other day was moved by a person since, and is left there.';
+comment on column holds.bill_move is
+  'crm: this app moves the bill for the hold. gymdesk: GymDesk collected the tuition when the hold was placed and keeps the bill date, so billing checks whether that date already has the hold in it. done: nothing is left to move.';
 
 alter table family_holds enable row level security;
 alter table family_hold_students enable row level security;

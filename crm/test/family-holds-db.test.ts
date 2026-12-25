@@ -75,6 +75,27 @@ test('a parent places a hold for their own child, and it stops class but not the
   await assert.rejects(registerFamilyForEvent(world.pool as any, {}, { actor, eventId: await event('belt_test'), memberIds: [kid.member] }), { code: 'on_hold' });
 });
 
+test('no private lesson can be booked for a day on hold, and one already booked is named in the preview', async () => {
+  const kid = await world.kid({ dueOn: day(30), name: 'Ana' });
+  const who = await parentLogin(kid);
+  const lesson = async (n: number) => (await world.one(
+    `insert into events (name, slug, brand, location_id, event_type, starts_on, published, price_cents, capacity) values ($1, $2, 'lvlup', 'waunakee', 'other', $3::date, true, 0, 1) returning id::text as id`,
+    ['Private lesson with Coach Lee', `lesson-${n}`, day(n)])).id as string;
+  const book = (eventId: string) => world.call(who, 'POST', '/v1/family/event-registrations', { eventId, memberIds: [kid.member] }, { EVENT_REGISTRATION_ENABLED: '1' }) as Promise<{ status: number; body: any }>;
+  const early = await book(await lesson(24));
+  assert.deepEqual([early.status, early.body.registration.registered], [200, 1], JSON.stringify(early.body));
+  const input = { memberId: kid.member, startOn: START, length: 'month' };
+  const seen = (await ask(who, 'POST', '/v1/me/holds/preview', input)).body.preview;
+  assert.equal(seen.effect.events[0].lesson, true);
+  assert.match(seen.text.stops.join(' '), /Ana has a private lesson on .*, and nobody trains while on hold\. Email the school to move it\./);
+  assert.doesNotMatch(seen.text.stops.join(' '), /stays signed up/);
+  assert.equal((await ask(who, 'POST', '/v1/me/holds', input)).status, 201);
+  const during = await book(await lesson(25));
+  assert.deepEqual(code(during), [409, 'on_hold']);
+  assert.match(during.body.error.message, /on hold that day and cannot take a private lesson/);
+  assert.equal((await book(await lesson(10))).status, 200, 'a day before the hold is fine');
+});
+
 test('only a parent of the household or the adult member: never another family, a child’s login, or a staff view', async () => {
   const kid = await world.kid({ dueOn: day(30) });
   const other = await world.kid({ dueOn: day(30) });
@@ -90,7 +111,14 @@ test('only a parent of the household or the adult member: never another family, 
   for (const [birth, want] of [[null, 'age_unknown'], [addMonths(today, -12 * 12), 'guardian_only'], [addDays(addMonths(today, -18 * 12), 1), 'guardian_only']] as const) {
     await world.pool.query(`update members set birth_date = $2::date where id = $1`, [kid.member, birth]);
     assert.deepEqual(code(await ask(self, 'POST', '/v1/me/holds', input)), [403, want]);
-    assert.deepEqual(code(await ask(self, 'GET', '/v1/me/holds')), [403, want]);
+    const page = await ask(self, 'GET', '/v1/me/holds');
+    if (birth) { assert.deepEqual(code(page), [403, want]); continue; }
+    // Nobody knows if this is an adult, so they place nothing. They still see who to email, to hold or to cancel.
+    const [student] = page.body.students;
+    assert.deepEqual([page.status, student.canHold, student.why, student.holds], [200, false, 'age_unknown', []]);
+    assert.match(student.message, /We do not have your date of birth.*Email us at waunakee@example\.test and we can add it/);
+    assert.deepEqual([page.body.schools[0].email, page.body.schools[0].cancelNoticeDays], ['waunakee@example.test', 30]);
+    for (const path of ['/v1/me/holds/preview', `/v1/me/holds/${kid.member}/withdraw`]) assert.deepEqual(code(await ask(self, 'POST', path, input)), [403, want]);
   }
   await world.pool.query(`update members set birth_date = $2::date where id = $1`, [kid.member, addMonths(today, -18 * 12)]);
   assert.deepEqual(code(await ask(self, 'POST', '/v1/me/holds', { ...input, memberId: other.member })), [404, 'not_found']);
@@ -271,13 +299,14 @@ test('staff see who placed it and when, only at their schools, and can change or
   assert.equal((await ask(await parentLogin(kid), 'POST', '/v1/me/holds', { memberId: kid.member, startOn: START, length: 'cycle' })).status, 201, 'the year is free again');
 });
 
-test('the pipeline’s own hold and resume buttons work on a family hold without a second hold or a second move', async () => {
+test('the pipeline’s own hold and resume buttons work on a family hold that has started, without a second hold or a second move', async () => {
   const kid = await world.kid({ dueOn: day(30) });
   await world.pool.query(`update memberships set paid_through_on = $2 where id = $1`, [kid.membership, day(29)]);
-  assert.equal((await ask(await parentLogin(kid), 'POST', '/v1/me/holds', { memberId: kid.member, startOn: START, length: 'month' })).status, 201);
+  await settings('waunakee', { familyHoldNoticeDays: 0 });
+  assert.equal((await ask(await parentLogin(kid), 'POST', '/v1/me/holds', { memberId: kid.member, startOn: today, length: 'month' })).status, 201);
   const owner = world.login();
   const paid = async () => (await world.one(`select paid_through_on::text as on from memberships where id = $1`, [kid.membership])).on;
-  // Staff put the student on hold from today for ten days: the same hold, with other dates.
+  // Staff make it ten days: the same hold, with another end.
   const held = await ask(owner, 'POST', '/v1/members/pipeline/hold', { memberId: kid.member, reason: 'travel', resumeOn: day(10) });
   assert.equal(held.status, 200, JSON.stringify(held.body));
   assert.equal(await count('holds'), 1);

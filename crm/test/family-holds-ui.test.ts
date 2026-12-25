@@ -40,9 +40,10 @@ test('the profile shows who placed a hold and when, and the GymDesk reminder unt
   assert.match(page.text(), /\(pat@example\.test\), Dec 24, 2026/);
   assert.match(page.text(), /Also freeze this student in GymDesk/);
   assert.ok(page.html().includes('Pat &lt;i&gt;Sample') && !page.html().includes('Pat <i>'));
-  page.click('fh-done', { 'data-id': HOLD });
+  assert.match(page.html(), /data-act="fh-done" data-task="freeze"/);
+  page.click('fh-done', { 'data-id': HOLD, 'data-task': 'freeze' });
   await page.settle();
-  assert.deepEqual(page.sent, [{ path: `/v1/family-holds/${HOLD}/gymdesk`, body: { done: true } }]);
+  assert.deepEqual(page.sent, [{ path: `/v1/family-holds/${HOLD}/gymdesk`, body: { done: true, task: 'freeze' } }]);
   assert.match(page.text(), /Frozen in GymDesk\. Ticked by lead@example\.test, Dec 25, 2026/);
   assert.doesNotMatch(page.text(), /Also freeze this student/);
 });
@@ -69,6 +70,45 @@ test('staff change the return date or cancel, after one more look, and a refusal
   await page.settle();
   assert.deepEqual(page.sent.at(-1)!.body, { cancel: true });
   assert.match(page.text(), /Earlier family holds \(1\).*Taken back by lead@example\.test/);
+});
+
+test('with a freeze to do in GymDesk, staff are told the dates there do not follow', async () => {
+  let reply: any = null;
+  const holds = [staffHold()];
+  const page = desk('#members', holds, () => reply);
+  await page.settle();
+  page.click('open', { 'data-id': MEMBER });
+  await page.settle();
+  page.click('fh-date', { 'data-id': HOLD });
+  assert.match(page.text(), /Change the dates in GymDesk too\. The payment there does not move by itself\./);
+  assert.doesNotMatch(page.text(), /The next payment moves with it/);
+  page.click('fh-close', { 'data-id': HOLD });
+  page.click('fh-cancel', { 'data-id': HOLD });
+  assert.match(page.text(), /Take the freeze off in GymDesk too, if it is on\./);
+  assert.doesNotMatch(page.text(), /Payments go back to their old dates/);
+  page.click('fh-close', { 'data-id': HOLD });
+  // The family took it back while this page was open. The tick is refused and the page catches up.
+  holds[0] = staffHold({ state: 'withdrawn', gymdesk: { task: 'unfreeze', doneAt: null, doneBy: null } });
+  reply = { status: 409, body: { error: { code: 'taken_back', message: 'This hold was taken back.' } } };
+  page.click('fh-done', { 'data-id': HOLD, 'data-task': 'freeze' });
+  await page.settle();
+  await page.settle();
+  assert.match(page.text(), /Take the freeze off in GymDesk This hold was taken back\. If you already froze this student in GymDesk, take the freeze off there\./);
+  assert.match(page.html(), /data-act="fh-done" data-task="unfreeze"/);
+});
+
+test('staff see when the payment does not follow the new date', async () => {
+  const note = 'The next payment stays on March 20, 2027, because staff picked that day by hand. Move it if that should change too.';
+  const page = desk('#members', [staffHold({ gymdesk: null })], () => ({ status: 200, body: { hold: staffHold({ gymdesk: null, changedByStaff: true }), note } }));
+  await page.settle();
+  page.click('open', { 'data-id': MEMBER });
+  await page.settle();
+  page.click('fh-date', { 'data-id': HOLD });
+  assert.match(page.text(), /The next payment moves with it/);
+  page.fields['fh-return'] = '2027-02-20';
+  page.click('fh-save', { 'data-id': HOLD });
+  await page.settle();
+  assert.ok(page.text().includes('Nothing was charged. ' + note), page.text().slice(-600));
 });
 
 test('the pipeline lists them under On Hold and reminds about GymDesk on the other stages', async () => {
@@ -193,6 +233,11 @@ test('a refusal is shown, a staff view cannot place one, and nothing is promised
   await off.load();
   assert.doesNotMatch(off.html(), /mh-open/);
   assert.match(off.text(), /Email us at waunakee@example\.test to put this membership on hold/);
+  // An adult without a date of birth on file cannot place one, and still sees how to cancel.
+  const undated = family(() => ({ status: 200, body: familyPage({ students: [student({ canHold: false, why: 'age_unknown', message: 'We do not have your date of birth.' })] }) }));
+  await undated.load();
+  assert.doesNotMatch(undated.html(), /mh-open/);
+  assert.match(undated.text(), /We do not have your date of birth\..*To cancel your membership, email us at: waunakee@example\.test/);
   // A child's own login sees nothing here.
   const child = family(() => ({ status: 403, body: { error: { code: 'guardian_only', message: 'x' } } }));
   await child.load();

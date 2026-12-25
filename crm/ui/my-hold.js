@@ -4,7 +4,6 @@
 (function (root) {
   var page = null; // the last answer of GET /v1/me/holds
   var state = 'none'; // 'none' | 'loading' | 'ready' | 'error' | 'closed'
-  var closed = '';
   var form = null; // { memberId, startOn, length, returnOn, preview, message, busy }
   var back = null; // { id, memberId, message, busy }: taking a hold back, once more to confirm
 
@@ -111,7 +110,7 @@
   function html(ctx) {
     if (!ctx.live && (!page || page.sampleFor !== ctx.who.id)) { page = sample(ctx); page.sampleFor = ctx.who.id; state = 'ready'; form = null; back = null; }
     var head = '<h2>Hold or cancel</h2>';
-    if (state === 'closed') return closed ? head + '<div class="card"><p>' + ctx.esc(closed) + '</p></div>' : '';
+    if (state === 'closed') return '';
     if (state === 'error' && !page) return head + '<div class="card"><p>This did not load.</p><button type="button" class="big" data-act="mh-retry">Try again</button></div>';
     if (!page) return state === 'loading' ? head + '<p class="quiet">Loading.</p>' : '';
     // On the live page the person at the top may be a practice one, so then every student is shown.
@@ -129,8 +128,8 @@
     if (page && page.sampleFor) page = null;
     state = 'loading';
     ctx.api('/v1/me/holds').then(function (res) {
-      if (res && res.ok && res.body && Array.isArray(res.body.students)) { page = res.body; state = 'ready'; closed = ''; }
-      else if (res && res.status === 403) { page = null; state = 'closed'; closed = res.body && res.body.error && res.body.error.code === 'age_unknown' ? said(res, '') : ''; }
+      if (res && res.ok && res.body && Array.isArray(res.body.students)) { page = res.body; state = 'ready'; }
+      else if (res && res.status === 403) { page = null; state = 'closed'; }
       else state = 'error';
       ctx.render();
     });

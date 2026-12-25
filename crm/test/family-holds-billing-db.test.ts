@@ -2,10 +2,15 @@
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Actor } from '../src/auth.ts';
+import { planBillingRun } from '../src/billing-plan.ts';
+import { moveBillingDay } from '../src/billing-schedule.ts';
+import { endFinishedHolds } from '../src/daily-jobs.ts';
 import { handleFamilyHolds, handleStaffFamilyHolds } from '../src/family-holds.ts';
+import { fillMonthEndAnchors, importBillingSchedules, importStaging } from '../src/import-job.ts';
 import { freezeMembership } from '../src/membership-lifecycle.ts';
 import { addDays } from '../src/hold-proration.ts';
-import { decideHoldCancelRequest } from '../src/scheduled-cancel.ts';
+import { withTx } from '../src/query.ts';
+import { decideHoldCancelRequest, scheduleCancellation, undoScheduledCancellation } from '../src/scheduled-cancel.ts';
 import { ENV, makeWorld, type Kid, type World } from './billing-world.ts';
 
 let world: World;
@@ -273,6 +278,7 @@ test('the staff hold routes on a family hold do not move the paid days twice eit
   const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
   // The staff routes read the real clock.
   await world.at(today);
+  await world.startOn('waunakee', addDays(today, -60));
   const startOn = addDays(today, 20);
   const done = await place(kid, startOn, { length: 'cycle' });
   assert.equal(done.status, 201, JSON.stringify(done.body));
@@ -316,24 +322,24 @@ test('while GymDesk drafts the tuition nothing is promised, and staff have to fr
   assert.doesNotMatch(said, /Nothing is charged|next payment is|price stays/);
   const done = await place(kid, '2027-02-01', { length: 'month' });
   assert.equal(done.body.hold.payments, 'waiting');
-  assert.match(done.body.hold.takeBack, /^Payments carry on as they were\./);
+  assert.match(done.body.hold.takeBack, /^If the school has already paused your payments, it has to start them again/);
+  assert.equal(await world.nextBill(kid), '2027-02-05', 'the bill date is still GymDesk’s');
   assert.match(done.body.message, /still has to pause your payments and will confirm/);
   const id = done.body.hold.id;
   const ticked = await staff(`${id}/gymdesk`, { done: true });
   assert.deepEqual([ticked.body.hold.gymdesk.task, ticked.body.hold.gymdesk.doneBy], ['freeze', 'lead@example.test']);
-  // GymDesk's file now has the frozen date in it. The CRM keeps its own, so the bill is not moved again.
-  await world.pool.query(`update imported_billing_schedules set gymdesk_next_bill_on = '2027-03-05' where id = $1`, [kid.schedule]);
+  // GymDesk's file now has the frozen date in it, and the CRM takes it.
+  await gymdeskLoad(kid, '2027-03-05');
   assert.equal(await world.nextBill(kid), '2027-03-05');
   // A new return date means GymDesk has the wrong one again.
   assert.equal((await staff(`${id}/change`, { returnOn: '2027-03-08' })).body.hold.gymdesk.doneAt, null);
   await staff(`${id}/gymdesk`, { done: true });
   // Taken back after it was frozen there: it has to be unfrozen there.
   const back = await ask(kid, `${id}/withdraw`, {});
-  assert.match(back.body.message, /The school still has to start your payments again/);
+  assert.match(back.body.message, /If the school already paused your payments, it still has to start them again/);
   assert.equal((await ask(kid, `${id}/withdraw`, {})).body.message, back.body.message, 'the same answer when it is sent twice');
   const open = await handleStaffFamilyHolds({ method: 'GET', parts: ['v1', 'family-holds'], search: new URLSearchParams(), actor: admin, body: {}, pool: world.pool as any, now: noon() }) as any;
   assert.deepEqual(open.body.holds.map((row: any) => [row.state, row.gymdesk.task, row.gymdesk.doneAt]), [['withdrawn', 'unfreeze', null]]);
-  // A school that starts billing here before the hold begins charges the right day.
 });
 
 test('the school starts billing here during the hold: the first bill is after the hold, not twice moved', async () => {
@@ -343,8 +349,309 @@ test('the school starts billing here during the hold: the first bill is after th
   assert.equal(done.status, 201, JSON.stringify(done.body));
   // GymDesk drafted January, froze the student, and its file says so.
   await world.gymdeskPaid(kid, '2027-01-05');
-  await world.pool.query(`update imported_billing_schedules set gymdesk_next_bill_on = '2027-04-16' where id = $1`, [kid.schedule]);
+  await gymdeskLoad(kid, '2027-04-16');
   await world.startOn('waunakee', '2027-02-01');
   await world.through('2027-02-01', '2027-05-17');
   assert.deepEqual(charged(kid), ['2027-04-16 10000', '2027-05-16 10000']);
+});
+
+// ---- What GymDesk's date says, once a school starts billing here -------------
+
+/** What a whole-school load writes for one student. */
+const gymdeskLoad = (kid: Kid, next: string, over: { paidThrough?: string; holds?: Array<{ startOn: string; endOn: string }> } = {}) => withTx(world.pool as any, async client => {
+  // The export only knows numbers.
+  const id = String(700000 + Number(kid.gymdesk.replace(/\D/g, '')) % 100000);
+  for (const table of ['memberships', 'imported_billing_schedules', 'imported_payments']) await client.query(`update ${table} set gymdesk_member_id = $2 where gymdesk_member_id = $1`, [kid.gymdesk, id]);
+  kid.gymdesk = id;
+  await client.query(`update members set firebase_student_key = $2 where id = $1`, [kid.member, 'waunakee:' + id]);
+  const line = {
+    memberId: id, firstName: kid.name, lastName: 'Sample', status: 'active', joined: '2025-01-01', rank: '', email: `x${id}@example.test`, locationId: 'waunakee', plan: 'Standard', amountCents: 10000,
+    nextBillOn: next, paidThroughOn: over.paidThrough ?? null, prepaid: false, discountBps: 0, discountBlank: true, billingCadence: 'monthly', lastPaidOn: null, manualPayment: false, cardOnFile: true,
+    autopayMethod: 'card', paymentMethodOnFile: true, noPaymentMethod: false, firebaseFamilyId: null, firebaseFamilyScheme: '', firebaseStudentKey: 'waunakee:' + id, subscriptionId: 'sub-' + id, explicitNextBillOn: next, anchorDay: null,
+  };
+  await importStaging(client as any, { members: [line], profiles: [], holds: (over.holds || []).map(row => ({ memberId: id, reason: 'travel', ...row })), waivers: [], rejected: [] } as any);
+  await importBillingSchedules(client as any, { matchLine: true, schedules: [{
+    memberId: id, planName: 'Standard', amountCents: 10000, frequency: 'monthly', nextBillOn: next, paymentMethodType: 'card', status: 'active', discountBps: 0, locationId: 'waunakee', locationName: 'LVLUP Waunakee', subscriptionId: 'sub-' + id, anchorDay: null,
+  }] } as any);
+  await fillMonthEndAnchors(client as any, 'waunakee');
+});
+const gymdeskSchool = async () => { await world.pool.query(`update merchant_accounts set billing_start_on = null where location_id = 'waunakee'`); await world.at('2027-01-20'); };
+const holdRows = (kid: Kid) => world.rows(`select start_on::text as s, end_on::text as e, status::text as status from holds where membership_id = $1 order by start_on`, [kid.membership]);
+const waiting = (kid: Kid, on: string) => planBillingRun(world.pool as any, { on, locationIds: ['waunakee'], scheduleIds: [kid.schedule] }).then(plan => plan.lines.map(line => [line.dueOn, line.action, line.reason]));
+
+test('a forecast over several months counts from the new billing day, like the daily run', async () => {
+  const kid = await world.kid({ dueOn: '2027-02-05' });
+  await place(kid, '2027-02-10', { length: 'cycle' });
+  const { lines } = await planBillingRun(world.pool as any, { on: '2027-08-20', since: '2027-01-01', locationIds: ['waunakee'], scheduleIds: [kid.schedule] });
+  assert.deepEqual(lines.filter(line => line.reason !== 'on_hold').map(line => line.dueOn), ['2027-02-05', '2027-05-14', '2027-06-14', '2027-07-14', '2027-08-14']);
+  await world.through('2027-02-01', '2027-08-20');
+  assert.deepEqual(charged(kid).map(row => row.slice(0, 10)), ['2027-02-05', '2027-05-14', '2027-06-14', '2027-07-14', '2027-08-14']);
+});
+
+test('a school starts billing here after a hold GymDesk carried out: held and other students are charged on GymDesk’s next date', async () => {
+  // How GymDesk went on after the hold of Feb 10 to Apr 20: the days moved, on the day back, a week later, or on the old day.
+  const cases = [
+    [['2027-05-14'], '2027-06-14'], [['2027-04-21', '2027-05-21'], '2027-06-21'], [['2027-04-28', '2027-05-28'], '2027-06-28'], [['2027-05-05'], '2027-06-05'],
+  ] as const;
+  for (const [paid, next] of cases) {
+    await gymdeskSchool();
+    const kid = await world.kid({ dueOn: '2027-02-05', anchor: 5 });
+    const plain = await world.kid({ dueOn: '2027-02-05' });
+    const done = await place(kid, '2027-02-10', { length: 'cycle' });
+    await staff(`${done.body.hold.id}/gymdesk`, { done: true });
+    for (const row of [kid, plain]) {
+      for (const on of ['2027-02-05', ...paid]) await world.gymdeskPaid(row, on);
+      await gymdeskLoad(row, next);
+      assert.equal(await world.nextBill(row), next);
+    }
+    await world.startOn('waunakee', '2027-06-01');
+    await world.through('2027-06-01', '2027-08-30');
+    const days = charged(plain);
+    assert.equal(days[0], `${next} 10000`);
+    assert.equal(days.length, 3);
+    assert.deepEqual(charged(kid), days, `GymDesk took ${paid.join()}`);
+  }
+});
+
+test('GymDesk’s date from before the hold is moved here, once, also when the freeze is ticked', async () => {
+  for (const tick of [false, true]) {
+    await gymdeskSchool();
+    const kid = await world.kid({ dueOn: '2027-02-05' });
+    await world.pool.query(`update memberships set paid_through_on = '2027-02-04' where id = $1`, [kid.membership]);
+    const done = await place(kid, '2027-02-10', { length: 'cycle' });
+    if (tick) await staff(`${done.body.hold.id}/gymdesk`, { done: true });
+    await world.gymdeskPaid(kid, '2027-02-05');
+    // GymDesk still lists the date on hold.
+    await gymdeskLoad(kid, '2027-03-05', { paidThrough: '2027-03-04' });
+    await world.startOn('waunakee', '2027-03-01');
+    await world.through('2027-03-01', '2027-06-15');
+    assert.deepEqual(charged(kid), ['2027-05-14 10000', '2027-06-14 10000']);
+    assert.equal((await member(kid)).paid, '2027-05-13', 'the paid days that were left moved with it');
+  }
+  // The first bill falls after the hold. It moves by the same days here as at a school the CRM bills.
+  await gymdeskSchool();
+  const later = await world.kid({ dueOn: '2027-03-01' });
+  await place(later, '2027-02-01', { returnOn: '2027-03-01' });
+  await world.startOn('waunakee', '2027-02-25');
+  await world.through('2027-02-25', '2027-04-02');
+  assert.deepEqual(charged(later), ['2027-03-29 10000']);
+});
+
+test('a hold nobody ticked in GymDesk, with payments taken since: the first bill waits for a person', async () => {
+  await gymdeskSchool();
+  const kid = await world.kid({ dueOn: '2027-02-05' });
+  const done = await place(kid, '2027-02-10', { length: 'cycle' });
+  for (const on of ['2027-02-05', '2027-04-28', '2027-05-28']) await world.gymdeskPaid(kid, on);
+  await gymdeskLoad(kid, '2027-06-28');
+  await world.startOn('waunakee', '2027-06-01');
+  await world.through('2027-06-01', '2027-07-10');
+  assert.deepEqual(charged(kid), []);
+  assert.deepEqual(await waiting(kid, '2027-07-10'), [['2027-06-28', 'decide', 'gymdesk_hold']], 'however late it is, it waits');
+  // Staff pick the day. That answers it for good.
+  await withTx(world.pool as any, client => moveBillingDay(client as any, { scheduleId: kid.schedule, to: '2027-07-12' }));
+  await world.through('2027-07-11', '2027-08-13');
+  assert.deepEqual(charged(kid), ['2027-07-12 10000', '2027-08-12 10000']);
+
+  // Or they tick the freeze, and the bill goes out on GymDesk's date.
+  await gymdeskSchool();
+  const other = await world.kid({ dueOn: '2027-02-05' });
+  const held = await place(other, '2027-02-10', { length: 'cycle' });
+  for (const on of ['2027-02-05', '2027-04-28', '2027-05-28']) await world.gymdeskPaid(other, on);
+  await gymdeskLoad(other, '2027-06-28');
+  await world.startOn('waunakee', '2027-06-01');
+  await world.at('2027-06-28').run();
+  assert.deepEqual(charged(other), []);
+  await staff(`${held.body.hold.id}/gymdesk`, { done: true });
+  await world.through('2027-06-29', '2027-07-28');
+  assert.deepEqual(charged(other), ['2027-06-29 10000', '2027-07-28 10000']);
+  assert.equal(done.status, 201);
+});
+
+test('a GymDesk file with a paid-through date loads for a student whose bill date the CRM keeps', async () => {
+  await gymdeskSchool();
+  const kid = await world.kid({ dueOn: '2027-02-05' });
+  await place(kid, '2027-02-10', { length: 'cycle' });
+  await gymdeskLoad(kid, '2027-06-21', { paidThrough: '2027-06-20' });
+  assert.deepEqual([await world.nextBill(kid), (await member(kid)).paid], ['2027-06-21', '2027-06-20']);
+  // Here the CRM keeps an older date, so a later paid-through date is not taken.
+  const owned = await world.kid({ dueOn: '2027-02-05' });
+  await world.pool.query(`update imported_billing_schedules set crm_date_owned = true where id = $1`, [owned.schedule]);
+  await gymdeskLoad(owned, '2027-06-21', { paidThrough: '2027-06-20' });
+  assert.deepEqual([await world.nextBill(owned), (await member(owned)).paid], ['2027-02-05', null]);
+  await gymdeskLoad(owned, '2027-06-21', { paidThrough: '2027-02-04' });
+  assert.equal((await member(owned)).paid, '2027-02-04');
+});
+
+test('GymDesk’s copy of the family’s hold is the same hold, and two rows for the same days move the bill once', async () => {
+  const kid = await world.kid({ dueOn: '2027-02-05' });
+  await place(kid, '2027-02-01', { length: 'month' });
+  await gymdeskLoad(kid, '2027-02-05', { holds: [{ startOn: '2027-02-02', endOn: '2027-03-01' }, { startOn: '2027-06-01', endOn: '2027-06-20' }] });
+  assert.deepEqual((await holdRows(kid)).map(row => row.s), ['2027-02-01', '2027-06-01'], 'only the one for other days is added');
+  for (const [startOn, endOn] of [['2027-02-02', '2027-03-01'], ['2027-01-31', '2027-03-01'], ['2027-02-02', '2027-02-28']]) {
+    await world.at('2027-01-01');
+    const twice = await world.kid({ dueOn: '2027-02-05' });
+    await place(twice, '2027-02-01', { length: 'month' });
+    // A row an earlier load left behind.
+    await world.pool.query(`insert into holds (membership_id, start_on, end_on, reason, status) values ($1, $2, $3, 'travel', 'approved')`, [twice.membership, startOn, endOn]);
+    await world.at('2027-03-02');
+    await endFinishedHolds(world.pool as any, '2027-03-02');
+    assert.equal(await world.nextBill(twice), '2027-03-05');
+    await world.through('2027-03-02', '2027-04-06');
+    assert.deepEqual(charged(twice), ['2027-03-05 10000', '2027-04-05 10000']);
+  }
+});
+
+// ---- Staff changes around a family's hold ------------------------------------
+
+/** The staff routes read the real clock. */
+const now = async () => {
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
+  await world.startOn('waunakee', addDays(today, -60));
+  await world.at(today);
+  return today;
+};
+
+test('the pipeline’s hold today leaves the family’s coming hold alone, and refuses one that runs into it', async () => {
+  const t = await now();
+  const kid = await world.kid({ dueOn: addDays(t, 45) });
+  const done = await place(kid, addDays(t, 40), { length: 'cycle' });
+  const promised = done.body.result.effect.plans[0].next.on;
+  const family = { s: addDays(t, 40), e: addDays(t, 109), status: 'approved' };
+  const pipe = (action: string, body: Record<string, unknown>) => world.call(world.login(), 'POST', '/v1/members/pipeline/' + action, { memberId: kid.member, ...body });
+  for (const resumeOn of [addDays(t, 50), undefined]) {
+    const res = await pipe('hold', { reason: 'travel', resumeOn });
+    assert.deepEqual([res.status, res.body.error?.code], [409, 'hold_overlap']);
+  }
+  assert.equal((await world.one(`select status from members where id = $1`, [kid.member])).status, 'active');
+  assert.equal((await pipe('hold', { reason: 'travel', resumeOn: addDays(t, 10) })).status, 200);
+  assert.deepEqual(await holdRows(kid), [{ s: t, e: addDays(t, 9), status: 'active' }, family]);
+  assert.equal(await world.nextBill(kid), promised);
+  // Back early: only the hold that has started ends.
+  assert.equal((await pipe('resume', {})).status, 200);
+  assert.deepEqual((await holdRows(kid)).filter(row => row.status !== 'denied'), [family]);
+  await world.through(addDays(t, 1), addDays(t, 60));
+  assert.deepEqual(charged(kid), [], 'nothing is charged in the hold the family was promised');
+});
+
+test('resume without saying which hold ends the one running today, never the family’s coming one', async () => {
+  const t = await now();
+  const kid = await world.kid({ dueOn: addDays(t, 45) });
+  assert.equal((await place(kid, addDays(t, 40), { length: 'cycle' })).status, 201);
+  const promised = await world.nextBill(kid);
+  const resume = () => world.call(world.login(), 'POST', `/v1/memberships/${kid.membership}/resume`, {});
+  assert.deepEqual([(await resume()).body.idempotent, (await holdRows(kid)).length], [true, 1], 'nothing is running');
+  assert.equal((await world.call(world.login(), 'POST', `/v1/memberships/${kid.membership}/freeze`, { startOn: t, endOn: addDays(t, 20), reason: 'medical' })).status, 201);
+  assert.equal((await resume()).status, 200);
+  assert.deepEqual((await holdRows(kid)).map(row => [row.s, ['approved', 'active'].includes(row.status)]), [[t, false], [addDays(t, 40), true]]);
+  assert.equal(await world.nextBill(kid), promised);
+});
+
+test('resume on a hold that is already over gives no extra days', async () => {
+  const t = await now();
+  await world.startOn('waunakee', addDays(t, -120));
+  await world.pool.query(`update recurring_billing_config set finish_memberships = false`);
+  await world.at(addDays(t, -80));
+  const kid = await world.kid({ dueOn: addDays(t, 200) });
+  await world.pool.query(`update memberships set paid_through_on = $2::date, ends_on = $2::date where id = $1`, [kid.membership, addDays(t, 199)]);
+  assert.equal((await place(kid, addDays(t, -70), { length: 'month' })).status, 201);
+  const was = await member(kid);
+  const holds = await holdRows(kid);
+  await world.at(t);
+  const later = await world.call(world.login(), 'POST', `/v1/memberships/${kid.membership}/resume`, { endOn: addDays(t, 5) });
+  assert.deepEqual([later.status, later.body.error?.code], [409, 'hold_over']);
+  assert.equal((await world.call(world.login(), 'POST', `/v1/memberships/${kid.membership}/resume`, {})).status, 200);
+  assert.deepEqual(await member(kid), was);
+  assert.deepEqual((await holdRows(kid)).map(row => row.e), holds.map(row => row.e));
+});
+
+test('a payment staff moved by hand stays there when the hold ends, and staff are told when they change the hold', async () => {
+  const kid = await world.kid({ dueOn: '2027-02-05' });
+  const done = await place(kid, '2027-02-01', { length: 'month' });
+  const id = done.body.hold.id;
+  await withTx(world.pool as any, client => moveBillingDay(client as any, { scheduleId: kid.schedule, to: '2027-03-20' }));
+  const refused = await ask(kid, `${id}/withdraw`, {});
+  assert.deepEqual([refused.status, refused.body.error.code], [409, 'payment_changed']);
+  assert.match(refused.body.error.message, /Email us at waunakee@example\.test/);
+  await world.at('2027-02-10');
+  const shorter = await staff(`${id}/change`, { returnOn: '2027-02-20' });
+  assert.match(shorter.body.note, /The next payment stays on March 20, 2027, because staff picked that day/);
+  await world.at('2027-03-01');
+  await endFinishedHolds(world.pool as any, '2027-03-01');
+  assert.equal(await world.nextBill(kid), '2027-03-20');
+  await world.through('2027-03-01', '2027-04-21');
+  assert.deepEqual(charged(kid), ['2027-03-20 10000', '2027-04-20 10000']);
+  // Without a change by hand nobody is told anything, and the date goes back as before.
+  await world.at('2027-01-01');
+  const plain = await world.kid({ dueOn: '2027-02-05' });
+  const hold = await place(plain, '2027-02-01', { length: 'month' });
+  assert.equal((await staff(`${hold.body.hold.id}/change`, { cancel: true })).body.note, null);
+  assert.equal(await world.nextBill(plain), '2027-02-05');
+});
+
+test('a payment staff agreed to skip is not lost: the hold cannot move it until that change is undone', async () => {
+  const kid = await world.kid({ dueOn: '2027-02-05' });
+  const { id } = (await place(kid, '2027-02-01', { length: 'month' })).body.hold;
+  await world.pool.query(`insert into scheduled_payment_overrides (membership_id, due_on, original_amount_cents, skip, created_by) values ($1, '2027-03-05', 10000, true, 'lead@example.test')`, [kid.membership]);
+  const back = await ask(kid, `${id}/withdraw`, {});
+  assert.deepEqual([back.status, back.body.error.code], [409, 'payment_changed']);
+  await assert.rejects(staff(`${id}/change`, { cancel: true }), { code: 'payment_changed' });
+  await world.at('2027-02-15');
+  await assert.rejects(staff(`${id}/change`, { returnOn: '2027-02-15' }), (err: any) => err.code === 'payment_changed' && /payment due on March 5, 2027/.test(err.message));
+  assert.equal(await world.nextBill(kid), '2027-03-05');
+  await world.pool.query(`update scheduled_payment_overrides set undone_at = now()`);
+  assert.equal((await staff(`${id}/change`, { returnOn: '2027-02-15' })).status, 200);
+  assert.equal(await world.nextBill(kid), '2027-02-19');
+});
+
+test('a planned cancellation keeps its last day when the hold is taken back, and undoing it gives the old end date', async () => {
+  const kid = await world.kid({ dueOn: '2028-01-01' });
+  await world.pool.query(`update memberships set paid_through_on = '2027-12-31', ends_on = '2027-12-31' where id = $1`, [kid.membership]);
+  const done = await place(kid, '2027-06-01', { length: 'cycle' });
+  assert.equal((await member(kid)).ends, '2028-03-10');
+  await scheduleCancellation(world.pool as any, ENV as any, { actor: admin, membershipId: kid.membership, effectiveOn: '2027-04-30', today: '2027-01-02' } as any);
+  assert.equal((await member(kid)).ends, '2027-04-29');
+  assert.equal((await ask(kid, `${done.body.hold.id}/withdraw`, {})).status, 200);
+  assert.equal((await member(kid)).ends, '2027-04-29');
+  await undoScheduledCancellation(world.pool as any, ENV as any, { actor: admin, membershipId: kid.membership, today: '2027-01-03' } as any);
+  assert.equal((await member(kid)).ends, '2027-12-31');
+});
+
+test('the preview says when a credit runs out in the hold, and when the price was going to change anyway', async () => {
+  const kid = await world.kid({ dueOn: '2027-02-05' });
+  const credit = (expires: string) => world.pool.query(
+    `insert into tuition_credits (family_id, member_id, location_id, amount_cents, remaining_cents, reason, note, expires_on) values ($1, $2, 'waunakee', 4000, 4000, 'manual_staff', 'Helped at camp', $3)`, [kid.family, kid.member, expires]);
+  await credit('2027-02-28');
+  await credit('2027-12-31');
+  const seen = (await preview(kid, '2027-02-01', { length: 'cycle' })).body.preview;
+  assert.deepEqual(seen.effect.endingCredits, [{ amountCents: 4000, expiresOn: '2027-02-28' }], 'the other one is used on the next payment');
+  assert.match(seen.text.payments.join(' '), /Your \$40\.00 credit ends on February 28, 2027, before the next payment, so it would not be used\. Email us at waunakee@example\.test first if you want to keep it\./);
+  assert.ok(seen.text.keeps.includes('The hold does not change your price.'));
+  assert.doesNotMatch(seen.text.keeps.join(' '), /already set to change/);
+
+  const rise = await world.kid({ dueOn: '2027-01-23', cents: 17900 });
+  await world.pool.query(`update imported_billing_schedules set rate_2027_cents = 19900, rate_effective_on = '2027-03-01', rate_source = 'test' where id = $1`, [rise.schedule]);
+  const said = (await preview(rise, '2027-01-23', { length: 'cycle' })).body.preview;
+  assert.match(said.text.payments.join(' '), /The next payment is \$199\.00 on April 3, 2027/);
+  assert.match(said.text.keeps.join(' '), /The hold does not change your price\. Your price was already set to change to \$199\.00 on March 1, 2027\./);
+});
+
+test('taken back before staff ticked the freeze: the reminder stays until somebody has looked in GymDesk', async () => {
+  await gymdeskSchool();
+  const kid = await world.kid({ dueOn: '2027-02-05' });
+  const { id } = (await place(kid, '2027-02-10', { length: 'month' })).body.hold;
+  const list = async () => ((await handleStaffFamilyHolds({ method: 'GET', parts: ['v1', 'family-holds'], search: new URLSearchParams({ locationId: 'waunakee' }), actor: admin, body: {}, pool: world.pool as any, now: noon() })) as any)
+    .body.holds.filter((row: any) => row.gymdesk && !row.gymdesk.doneAt).map((row: any) => [row.state, row.gymdesk.task]);
+  assert.deepEqual(await list(), [['upcoming', 'freeze']]);
+  assert.equal((await ask(kid, `${id}/withdraw`, {})).status, 200);
+  assert.deepEqual(await list(), [['withdrawn', 'unfreeze']]);
+  // The tick from a screen that still shows the hold was for the freeze.
+  for (const body of [{ done: true }, { done: true, task: 'freeze' }]) {
+    await assert.rejects(staff(`${id}/gymdesk`, body), (err: any) => err.code === 'taken_back' && /take the freeze off there/.test(err.message));
+  }
+  assert.deepEqual(await list(), [['withdrawn', 'unfreeze']]);
+  assert.equal((await staff(`${id}/gymdesk`, { done: true, task: 'unfreeze' })).status, 200);
+  assert.deepEqual(await list(), []);
+  // The same when staff cancel it.
+  const other = (await place(kid, '2027-02-10', { length: 'month' })).body.hold;
+  assert.deepEqual((await staff(`${other.id}/change`, { cancel: true })).body.hold.gymdesk, { task: 'unfreeze', doneAt: null, doneBy: null });
 });

@@ -20,8 +20,8 @@
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { schoolsCharging } from './billing-next-run.ts';
-import { advanceBillDate, cadenceOf, dueDateOf, planBillingRun, type PlanLine } from './billing-plan.ts';
-import { lockHolds, refreshHoldDate } from './billing-schedule.ts';
+import { advanceBillDate, cadenceOf, dueDateOf, planBillingRun, scheduledCents, type PlanLine } from './billing-plan.ts';
+import { beforeFamilyHoldChange, dayPickedByStaff, lockHolds, longDay, refreshHoldDate } from './billing-schedule.ts';
 import type { ChargeEnv } from './charge-gate.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
@@ -33,7 +33,9 @@ import type { Queryable } from './payment-link.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { noticePolicyFromEnv, type HoldCancelEnv } from './scheduled-cancel.ts';
 import { cancelNoticeDays, FAMILY_HOLD_DEFAULTS, savedSettings } from './school-settings-read.ts';
+import { isPrivateLessonRow } from './private-lessons.ts';
 import { NOT_OWED } from './tuition-credit-routes.ts';
+import { creditFits, loadLots } from './tuition-credits.ts';
 import { familyContactEmail } from './school-senders.ts';
 
 type Result = { status: number; body: unknown };
@@ -61,7 +63,6 @@ export function isStaffFamilyHoldPath(method: string, parts: string[]): boolean 
   return parts.length === 4 && method === 'POST' && (parts[3] === 'gymdesk' || parts[3] === 'change');
 }
 
-export const longDay = (day: string): string => new Date(day + 'T12:00:00Z').toLocaleDateString('en-US', { timeZone: 'UTC', month: 'long', day: 'numeric', year: 'numeric' });
 const listed = (names: string[]) => (names.length < 3 ? names.join(' and ') : `${names.slice(0, -1).join(', ')}, and ${names.at(-1)}`);
 
 // ---------------------------------------------------------------------------
@@ -97,7 +98,7 @@ const studentRow = (row: Record<string, any>): Student => ({
 });
 
 /** What this login may do: a parent for the household, an adult member only for themselves. */
-type Reach = { students: Student[]; households: string[]; selfOnly: boolean };
+type Reach = { students: Student[]; households: string[]; selfOnly: boolean; /** An adult member with no birth date on file: they only read. */ noBirthDate?: boolean };
 
 /** Checked against the parent rows, not the token. */
 async function reachOf(db: Queryable, actor: Actor, today: string): Promise<Reach> {
@@ -120,12 +121,11 @@ async function reachOf(db: Queryable, actor: Actor, today: string): Promise<Reac
   }
   if (actor.role === 'member' && actor.memberId) {
     const birth = asDay((await db.query(`select birth_date::text as birth_date from members where id = $1`, [actor.memberId])).rows[0]?.birth_date);
-    if (birth && ageOn(birth, today) >= 18) {
+    if (!birth || ageOn(birth, today) >= 18) {
       const students = await load('id = $1', actor.memberId);
-      return { students, households: students.map(row => row.familyId), selfOnly: true };
+      // Without a birth date nobody can say this is not a child. They see who to email, and place nothing.
+      return { students, households: students.map(row => row.familyId), selfOnly: true, noBirthDate: !birth };
     }
-    // Without a birth date nobody can say this is not a child, so it is refused.
-    if (!birth) throw new CrmError(403, 'age_unknown', 'We do not have your date of birth, so you cannot do this online yet. Email the school and they can add it.');
   }
   throw new CrmError(403, 'guardian_only', 'Only a parent or guardian, or an adult member, can put a membership on hold.');
 }
@@ -134,7 +134,10 @@ async function reachOf(db: Queryable, actor: Actor, today: string): Promise<Reac
 // The memberships one hold covers.
 // ---------------------------------------------------------------------------
 
-type Schedule = { id: string; dueOn: string | null; cadence: string | null; anchorDay: number; owned: boolean; paidThrough: string | null };
+type Schedule = {
+  id: string; dueOn: string | null; cadence: string | null; anchorDay: number; owned: boolean; paidThrough: string | null;
+  price: Parameters<typeof scheduledCents>[0];
+};
 type Membership = {
   id: string; status: string; locationId: string; familyId: string; plan: string; interval: string; endsOn: string | null; paidThrough: string | null; nextBillOn: string | null;
   manual: boolean; cancelOn: string | null; changeOn: string | null; anchorDay: number | null; schedules: Schedule[];
@@ -177,7 +180,7 @@ async function loadGroup(db: Sql, memberId: string): Promise<Group> {
   )).rows;
   const schedules = (await db.query(
     `select id::text as id, membership_id::text as membership_id, crm_next_bill_on::text as crm_next_bill_on, gymdesk_next_bill_on::text as gymdesk_next_bill_on,
-            billing_cadence, crm_date_owned, paid_through_on::text as paid_through_on
+            billing_cadence, crm_date_owned, paid_through_on::text as paid_through_on, amount_cents, discount_bps, rate_2027_cents, rate_effective_on::text as rate_effective_on
        from imported_billing_schedules where membership_id = any($1::uuid[]) and schedule_status = 'active' order by id`,
     [rows.map(row => row.id)],
   )).rows;
@@ -192,6 +195,7 @@ async function loadGroup(db: Sql, memberId: string): Promise<Group> {
       return {
         id: String(item.id), dueOn, cadence: item.billing_cadence ? String(item.billing_cadence) : null, owned: item.crm_date_owned === true,
         anchorDay: Number(row.anchor_day ?? dayOf(imported || dueOn || '2000-01-01')), paidThrough: asDay(item.paid_through_on),
+        price: { amountCents: Number(item.amount_cents) || 0, discountBps: Number(item.discount_bps) || 0, rate2027Cents: item.rate_2027_cents == null ? null : Number(item.rate_2027_cents), rateEffectiveOn: asDay(item.rate_effective_on) },
       };
     }),
   }));
@@ -239,6 +243,7 @@ function whyNot(student: Student, group: Group, rules: HoldRules, reach: Reach):
   const refuse = (code: string, message: string): Refusal => ({ code, message });
   const ask = emailUs(rules);
   if (!rules.on) return refuse('off', `${ask} to put this membership on hold.`);
+  if (reach.noBirthDate) return refuse('age_unknown', `We do not have your date of birth, so you cannot put your membership on hold online yet. ${ask} and we can add it.`);
   if (!group.memberships.length) return refuse('no_membership', `${student.firstName} does not have a membership to put on hold.`);
   const outside = (row: { familyId: string }) => !reach.households.includes(row.familyId);
   if (group.students.some(outside) || group.memberships.some(outside) || (reach.selfOnly && group.students.length > 1)) {
@@ -329,16 +334,20 @@ export type PlanEffect = {
   /** The dates on which nothing is charged now. */
   notCharged: string[];
   next: (Payment & { priceCents: number; creditCents: number; payInPerson: boolean }) | null;
+  /** A price change that was planned before the hold and falls between today and the next payment. */
+  priceChange: { toCents: number; on: string } | null;
 };
 export type HoldEffect = {
   /** False while GymDesk may still draft this tuition. Then nothing is promised about payments. */
   billedHere: boolean;
   plans: PlanEffect[];
+  /** Credits that would have been used in the hold and end before the next payment. */
+  endingCredits: Array<{ amountCents: number; expiresOn: string }>;
   owedCents: number;
   classes: { count: number; list: Array<{ on: string; title: string; firstName: string }> };
-  events: Array<{ on: string; title: string; firstName: string; testing: boolean }>;
+  events: Array<{ on: string; title: string; firstName: string; testing: boolean; lesson: boolean }>;
 };
-type Placed = { id: string; group: Group; days: number; effect: HoldEffect; gymdeskTask: boolean };
+type Placed = { rules: HoldRules; id: string; group: Group; days: number; effect: HoldEffect; gymdeskTask: boolean };
 
 class Refused extends CrmError {
   constructor(why: Refusal) { super(409, why.code, why.message); }
@@ -418,21 +427,28 @@ async function place(tx: Sql, input: PlaceInput): Promise<Placed | { existing: s
 
   for (const row of group.memberships) {
     const paid = [row.paidThrough, ...row.schedules.map(item => item.paidThrough)].filter((day): day is string => !!day).sort().at(-1) || null;
-    const movesPaid = !!paid && paid >= startOn;
+    // GymDesk still bills this student, so the bill date stays GymDesk's, with every load. Kept here it
+    // would go stale, and billing here would later start from it. planBillingRun looks at whether
+    // GymDesk's date has the hold in it. Only the end date, which GymDesk does not send, moves now.
+    const theirs = !input.charging(row.locationId) && row.schedules.length > 0 && !row.schedules.some(item => item.owned);
+    const movesPaid = !!paid && paid >= startOn && !theirs;
     const before = {
+      firstOn: firstBillFrom(row.schedules[0], startOn),
       anchorDay: row.anchorDay, nextBillOn: row.nextBillOn, paidThrough: row.paidThrough,
       schedules: row.schedules.map(item => ({ id: item.id, dueOn: item.dueOn, owned: item.owned })),
     };
     const holdId = String((await tx.query(
-      `insert into holds (membership_id, start_on, end_on, reason, status, note, family_hold_id, paid_days_moved, term_days_moved, before_family_hold)
-       values ($1, $2::date, $3::date, 'other', $4::hold_status, 'Placed online by the family', $5, $6, $7, $8::jsonb) returning id`,
-      [row.id, startOn, endOn, startOn > today ? 'approved' : 'active', id, movesPaid ? 0 : null, row.endsOn ? 0 : null, JSON.stringify(before)],
+      `insert into holds (membership_id, start_on, end_on, reason, status, note, family_hold_id, paid_days_moved, term_days_moved, before_family_hold, bill_move)
+       values ($1, $2::date, $3::date, 'other', $4::hold_status, 'Placed online by the family', $5, $6, $7, $8::jsonb, $9) returning id`,
+      [row.id, startOn, endOn, startOn > today ? 'approved' : 'active', id, movesPaid ? 0 : null, row.endsOn ? 0 : null, JSON.stringify(before), theirs ? 'gymdesk' : 'crm'],
     )).rows[0].id);
     await tx.query(
       `insert into membership_freezes (membership_id, hold_id, start_on, end_on, reason, auto_resume, status, created_by, billing_mode, indefinite, updated_by)
        values ($1, $2, $3::date, $4::date, 'Placed online by the family', true, 'active', $5, 'shift', false, $5)`,
       [row.id, holdId, startOn, endOn, by.email],
     );
+    if (classes.length) await removeWindowBookings(tx, row.id, startOn, endOn);
+    if (theirs) { await refreshHoldDate(tx, row.id); continue; }
     if (movesPaid && paid !== row.paidThrough) await tx.query(`update memberships set paid_through_on = $2::date where id = $1`, [row.id, paid]);
     // The date is ours from here on. An import that already has GymDesk's own freeze in it would move the bill a second time.
     await tx.query(
@@ -443,12 +459,20 @@ async function place(tx: Sql, input: PlaceInput): Promise<Placed | { existing: s
     // And the billing day, which would otherwise be read from the date in the next import.
     if (row.anchorDay == null && row.schedules[0]) await tx.query(`update memberships set anchor_day = $2 where id = $1`, [row.id, row.schedules[0].anchorDay]);
     await showBillDate(tx, row.id);
-    if (classes.length) await removeWindowBookings(tx, row.id, startOn, endOn);
   }
   await audit(tx, by.email, 'family_hold_placed', id, student.locationId, { memberIds: group.students.map(row => row.id), startOn, endOn, gymdeskTask });
 
   const effect = await effectOf(tx, { group, startOn, days, today, billedHere, classes });
-  return { id, group, days, effect, gymdeskTask };
+  return { rules, id, group, days, effect, gymdeskTask };
+}
+
+/** The first regular bill on or after a day. */
+function firstBillFrom(schedule: Schedule | undefined, day: string): string | null {
+  const cadence = cadenceOf(schedule?.cadence);
+  if (!schedule?.dueOn || !cadence) return null;
+  let on = schedule.dueOn;
+  while (on < day) on = advanceBillDate(on, cadence, schedule.anchorDay);
+  return on;
 }
 
 /** The bill date the daily run uses, then the one shown on the membership. */
@@ -456,8 +480,8 @@ async function showBillDate(tx: Sql, membershipId: string): Promise<void> {
   await refreshHoldDate(tx, membershipId);
   await tx.query(
     `update memberships ms set next_bill_on = greatest(s.due, ms.paid_through_on)
-       from (select min(coalesce(crm_next_bill_on, gymdesk_next_bill_on)) as due from imported_billing_schedules where membership_id = $1 and schedule_status = 'active') s
-      where ms.id = $1 and s.due is not null`,
+       from (select min(coalesce(crm_next_bill_on, gymdesk_next_bill_on)) as due, bool_or(crm_date_owned) as ours from imported_billing_schedules where membership_id = $1 and schedule_status = 'active') s
+      where ms.id = $1 and s.due is not null and s.ours`,
     [membershipId],
   );
 }
@@ -474,6 +498,7 @@ async function effectOf(tx: Sql, input: { group: Group; startOn: string; days: n
   const { group, startOn, days, today, billedHere } = input;
   const db = tx as unknown as Queryable;
   const plans: PlanEffect[] = [];
+  const ending = new Map<string, HoldEffect['endingCredits'][number]>();
   const ids = group.students.map(row => row.id);
   if (billedHere) {
     const families = [...new Set(group.memberships.map(row => row.familyId))];
@@ -484,19 +509,20 @@ async function effectOf(tx: Sql, input: { group: Group; startOn: string; days: n
     for (const membership of group.memberships) {
       for (const schedule of membership.schedules) {
         const cadence = cadenceOf(schedule.cadence);
-        const plan: PlanEffect = { membershipId: membership.id, plan: membership.plan, stillCharged: [], notCharged: [], next: null };
+        const plan: PlanEffect = { membershipId: membership.id, plan: membership.plan, stillCharged: [], notCharged: [], next: null, priceChange: null };
         plans.push(plan);
         if (!cadence || !schedule.dueOn) continue;
-        let day = schedule.dueOn;
-        while (day < startOn) day = advanceBillDate(day, cadence, schedule.anchorDay);
+        let day = firstBillFrom(schedule, startOn)!;
         const nextOn = addDays(day, days);
         for (; day < nextOn; day = advanceBillDate(day, cadence, schedule.anchorDay)) plan.notCharged.push(day);
         // Brothers and sisters are in the plan too, because they may use a family credit first.
         let mine: PlanLine[] = [];
+        let used: PlanLine['creditUses'] = [];
         let line: PlanLine | undefined;
         // A date the family already paid for in another way is stepped over.
         for (let step = 0, on = nextOn; step < 13 && !line; step += 1, on = advanceBillDate(on, cadence, dayOf(nextOn))) {
           const { lines } = await planBillingRun(db, { on, since: today, locationIds: [...new Set(group.memberships.map(row => row.locationId))], scheduleIds: all });
+          used = lines.flatMap(row => row.creditUses);
           mine = lines.filter(row => row.scheduleId === schedule.id && row.kind === 'due' && row.billOn >= today && !NOT_OWED.has(row.reason || ''));
           line = mine.find(row => row.dueOn >= nextOn);
         }
@@ -505,9 +531,18 @@ async function effectOf(tx: Sql, input: { group: Group; startOn: string; days: n
           plan.next = {
             on: line.billOn, amountCents: line.totalCents, priceCents: line.tuitionCents + line.creditCents, creditCents: line.creditCents, payInPerson: membership.manual,
           };
+          const priceThen = scheduledCents(schedule.price, line.dueOn).amountCents;
+          if (schedule.price.rateEffectiveOn && priceThen !== scheduledCents(schedule.price, today).amountCents) plan.priceChange = { toCents: priceThen, on: schedule.price.rateEffectiveOn };
+        }
+        const bills = plan.notCharged;
+        const bill = { scheduleId: schedule.id, dueOn: bills[0], familyId: membership.familyId, memberIds: ids, locationId: membership.locationId, graceDays: 0 };
+        for (const lot of bills.length ? await loadLots(db, { on: today, families: [membership.familyId], members: ids, schedules: [schedule.id] }) : []) {
+          if (!lot.expiresOn || lot.expiresOn >= (plan.next?.on || nextOn) || lot.expiresOn < bills[0] || !creditFits(lot, bill)) continue;
+          const left = lot.left - used.filter(row => row.creditId === lot.id).reduce((sum, row) => sum + row.cents, 0);
+          if (left > 0) ending.set(lot.id, { amountCents: left, expiresOn: lot.expiresOn });
         }
       }
-      if (!membership.schedules.length) plans.push({ membershipId: membership.id, plan: membership.plan, stillCharged: [], notCharged: [], next: null });
+      if (!membership.schedules.length) plans.push({ membershipId: membership.id, plan: membership.plan, stillCharged: [], notCharged: [], next: null, priceChange: null });
     }
   }
   const owed = Number((await tx.query(
@@ -516,14 +551,14 @@ async function effectOf(tx: Sql, input: { group: Group; startOn: string; days: n
     [[...new Set(group.students.map(row => row.familyId))]],
   )).rows[0]?.cents) || 0;
   const events = (await tx.query(
-    `select e.starts_on::text as day, e.name, e.event_type::text as event_type, m.first_name
+    `select e.starts_on::text as day, e.name, e.event_type::text as event_type, e.instructor_id::text as instructor_id, m.first_name
        from event_registrations r join events e on e.id = r.event_id join members m on m.id = r.member_id
       where r.member_id = any($1::uuid[]) and r.status <> 'cancelled' and e.cancelled_at is null
         and e.starts_on <= $3::date and coalesce(e.ends_on, e.starts_on) >= $2::date
       order by e.starts_on, m.first_name limit 20`,
     [ids, startOn, addDays(startOn, days - 1)],
-  )).rows.map(row => ({ on: String(row.day), title: String(row.name), firstName: String(row.first_name), testing: row.event_type === 'belt_test' }));
-  return { billedHere, plans, owedCents: owed, classes: { count: input.classes.length, list: input.classes.slice(0, 20) }, events };
+  )).rows.map(row => ({ on: String(row.day), title: String(row.name), firstName: String(row.first_name), testing: row.event_type === 'belt_test', lesson: isPrivateLessonRow(row) }));
+  return { billedHere, plans, endingCredits: [...ending.values()].sort((a, b) => a.expiresOn.localeCompare(b.expiresOn)), owedCents: owed, classes: { count: input.classes.length, list: input.classes.slice(0, 20) }, events };
 }
 
 const TAKE_BACK = Symbol('take back');
@@ -541,14 +576,19 @@ async function preview(pool: SqlPool, input: PlaceInput): Promise<Placed | { exi
   return out!;
 }
 
-/** Put the bill dates back as they were. Only for a hold that never began. */
+/**
+ * Put the bill dates back as they were. Only for a hold that never began. A payment staff moved by
+ * hand after the hold was placed stays on the day they picked. GymDesk's own dates were never touched.
+ */
 async function undo(tx: Sql, id: string, by: string): Promise<void> {
-  const rows = (await tx.query(`select id::text as id, membership_id::text as membership_id, before_family_hold as before from holds where family_hold_id = $1 order by membership_id for update`, [id])).rows;
+  const rows = (await tx.query(`select id::text as id, membership_id::text as membership_id, before_family_hold as before, bill_move from holds where family_hold_id = $1 order by membership_id for update`, [id])).rows;
   for (const row of rows) {
     const membershipId = String(row.membership_id);
+    await beforeFamilyHoldChange(tx, String(row.id), 'void');
     await tx.query(`update holds set status = 'denied' where id = $1`, [row.id]);
     await tx.query(`update membership_freezes set status = 'cancelled', updated_at = now(), updated_by = $2 where hold_id = $1`, [row.id, by]);
     await showBillDate(tx, membershipId);
+    if (row.bill_move === 'gymdesk') continue;
     const before = row.before as { anchorDay: number | null; nextBillOn: string | null; schedules: Array<{ id: string; dueOn: string | null; owned: boolean }> };
     let untouched = true;
     for (const was of before.schedules) {
@@ -563,9 +603,8 @@ async function undo(tx: Sql, id: string, by: string): Promise<void> {
   }
   await tx.query(`update family_hold_students set released = true where family_hold_id = $1`, [id]);
   await tx.query(
-    `update family_holds set withdrawn_at = now(), withdrawn_by = $2,
-            gymdesk_task = case when gymdesk_task = 'freeze' and gymdesk_done_at is not null then 'unfreeze' end, gymdesk_done_at = null, gymdesk_done_by = null
-      where id = $1`,
+    // Somebody may have frozen the student in GymDesk and not ticked it yet, so staff always look.
+    `update family_holds set withdrawn_at = now(), withdrawn_by = $2, gymdesk_task = case when gymdesk_task is not null then 'unfreeze' end where id = $1`,
     [id, by],
   );
 }
@@ -615,16 +654,15 @@ async function savedHolds(db: Sql, today: string, where: string, params: unknown
 }
 
 const NOT_BOOKED_AGAIN = 'Classes that were canceled are not booked again.';
-/** GymDesk was frozen for this hold, so taking it back means the school has to start it again there. */
-const restartsInGymdesk = (hold: SavedHold) => (hold.gymdeskTask === 'freeze' ? !!hold.gymdeskDoneAt : hold.gymdeskTask === 'unfreeze' && !hold.gymdeskDoneAt);
 
 function takeBackWords(hold: SavedHold): string {
   if (!hold.gymdeskTask) return `Payments go back to their old dates. ${NOT_BOOKED_AGAIN}`;
-  if (restartsInGymdesk(hold)) return `The school then has to start your payments again and will confirm the dates with you. ${NOT_BOOKED_AGAIN}`;
-  return `Payments carry on as they were. ${NOT_BOOKED_AGAIN}`;
+  if (hold.gymdeskDoneAt) return `The school then has to start your payments again and will confirm the dates with you. ${NOT_BOOKED_AGAIN}`;
+  // Staff may have paused them a moment ago without ticking it.
+  return `If the school has already paused your payments, it has to start them again and will confirm the dates with you. ${NOT_BOOKED_AGAIN}`;
 }
 
-function familyView(hold: SavedHold, email: string, visible: Set<string>) {
+function familyView(hold: SavedHold, email: string, visible: Set<string>, mayPlace: boolean) {
   return {
     id: hold.id as string | null,
     students: hold.students.filter(row => visible.has(row.memberId)).map(row => ({ memberId: row.memberId, firstName: row.firstName })),
@@ -634,9 +672,9 @@ function familyView(hold: SavedHold, email: string, visible: Set<string>) {
     state: hold.state,
     placedBy: hold.placedByEmail.toLowerCase() === email.toLowerCase() ? 'you' as const : 'family' as const,
     placedByName: hold.placedByName,
-    canWithdraw: hold.state === 'upcoming',
+    canWithdraw: mayPlace && hold.state === 'upcoming',
     /** What to say before the family takes it back. */
-    takeBack: hold.state === 'upcoming' ? takeBackWords(hold) : null,
+    takeBack: mayPlace && hold.state === 'upcoming' ? takeBackWords(hold) : null,
     /** 'paused': the CRM bills this and has moved the dates. 'waiting': the school still has to do its part. */
     payments: hold.gymdeskTask === 'freeze' && !hold.gymdeskDoneAt ? 'waiting' as const : 'paused' as const,
   };
@@ -659,7 +697,7 @@ async function familyPage(pool: SqlPool, env: Env, actor: Actor, reach: Reach, t
     const hidden = !!actor.viewAs && group.students.some(row => !visible.has(row.id));
     const why = hidden ? { code: 'view_partial', message: 'This membership is shared with a student who is not shown here.' } : whyNot(student, group, rules, reach);
     const earliest = why ? null : earliestStart(group, rules, today);
-    const holds = own.filter(hold => hold.state !== 'withdrawn' && hold.students.some(row => row.memberId === student.id)).map(hold => familyView(hold, actor.email, visible));
+    const holds = own.filter(hold => hold.state !== 'withdrawn' && hold.students.some(row => row.memberId === student.id)).map(hold => familyView(hold, actor.email, visible, !reach.noBirthDate));
     // A hold the school set up is shown too, without a way to change it.
     const bySchool = (group.spans.get(student.id) || []).filter(span => !span.hold).map(span => ({
       id: null, students: [{ memberId: student.id, firstName: student.firstName }], startOn: span.startOn, lastDay: span.endOn, returnOn: span.endOn && addDays(span.endOn, 1),
@@ -714,14 +752,19 @@ function wording(placed: Placed, dates: { startOn: string; endOn: string }) {
       } else if (!plan.notCharged.length) payments.push(`${label}No payment is due. The end of the membership moves by ${placed.days} days.`);
       else payments.push(`${label}The school will confirm the next payment.`);
     }
+    for (const credit of effect.endingCredits) payments.push(`Your ${money(credit.amountCents)} credit ends on ${longDay(credit.expiresOn)}, before the next payment, so it would not be used. ${emailUs(placed.rules)} first if you want to keep it.`);
   }
   const stops = [`${names} cannot book classes, train, or test from ${longDay(dates.startOn)} through ${longDay(dates.endOn)}.`];
   if (effect.classes.count) stops.push(`${effect.classes.count === 1 ? '1 class booked in that time is canceled.' : `${effect.classes.count} classes booked in that time are canceled.`} If you take the hold back, book them again.`);
   for (const event of effect.events) stops.push(event.testing
     ? `${event.firstName} is signed up to test on ${longDay(event.on)}, and nobody tests while on hold. Email the school to move it.`
+    : event.lesson ? `${event.firstName} has a private lesson on ${longDay(event.on)}, and nobody trains while on hold. Email the school to move it.`
     : `${event.firstName} stays signed up for ${event.title} on ${longDay(event.on)}. Email the school if that should change.`);
-  const keeps = [`${many ? 'Everyone' : names} can come back to class on ${longDay(addDays(dates.endOn, 1))}. You do not have to do anything.`, 'Your price stays the same.'];
-  if (!effect.billedHere) keeps.pop();
+  const keeps = [`${many ? 'Everyone' : names} can come back to class on ${longDay(addDays(dates.endOn, 1))}. You do not have to do anything.`];
+  if (effect.billedHere) keeps.push('The hold does not change your price.');
+  for (const plan of effect.plans) if (plan.priceChange) {
+    keeps.push(`${effect.plans.length > 1 ? `${plan.plan}: your` : 'Your'} price was already set to change to ${money(plan.priceChange.toCents)} on ${longDay(plan.priceChange.on)}.`);
+  }
   keeps.push(effect.owedCents > 0 ? `The ${money(effect.owedCents)} you already owe is still due.` : 'Anything you already owe is still due.');
   return { payments, stops, keeps };
 }
@@ -760,13 +803,14 @@ export async function handleFamilyHolds(input: {
   if (method === 'GET') return { status: 200, body: await familyPage(pool, env, actor, reach, today) };
   // Also refused centrally, before any route runs.
   if (actor.viewAs) throw new CrmError(403, 'view_only', 'This is a read-only view.');
+  if (reach.noBirthDate) throw new CrmError(403, 'age_unknown', 'We do not have your date of birth, so you cannot do this online yet. Email the school and they can add it.');
 
   if (parts.length === 5) {
     const id = assertUuid(parts[3]);
     if (!students.length) throw new CrmError(404, 'not_found', 'Not found.');
     await assertFamilyRate(pool, students[0].familyId, 'hold', CHANGES_PER_HOUR);
-    const restart = await withdraw(pool, id, reach, actor.email, today, env);
-    const message = restart ? 'The hold is taken back. The school still has to start your payments again and will confirm it with you.' : 'The hold is taken back.';
+    const gymdesk = await withdraw(pool, id, reach, actor.email, today, env);
+    const message = gymdesk ? 'The hold is taken back. If the school already paused your payments, it still has to start them again and will confirm it with you.' : 'The hold is taken back.';
     return { status: 200, body: { withdrawn: true, message, charged: false, ...await familyPage(pool, env, actor, reach, today) } };
   }
 
@@ -808,7 +852,16 @@ export async function handleFamilyHolds(input: {
   };
 }
 
-/** True when the school has to start the payments again in GymDesk. */
+/** The day staff moved a payment to by hand after this hold had moved it, or null. */
+async function pickedDay(tx: Sql, id: string): Promise<string | null> {
+  for (const row of (await tx.query(`select membership_id::text as membership_id from holds where family_hold_id = $1 order by membership_id`, [id])).rows) {
+    const day = await dayPickedByStaff(tx, String(row.membership_id));
+    if (day) return day;
+  }
+  return null;
+}
+
+/** True when GymDesk collects this tuition, so the school may have to start it again there. */
 async function withdraw(pool: SqlPool, id: string, reach: Reach, email: string, today: string, env: Env): Promise<boolean> {
   return withTx(pool, async tx => {
     // The same order as placing one: the students first, then their memberships.
@@ -818,14 +871,19 @@ async function withdraw(pool: SqlPool, id: string, reach: Reach, email: string, 
     if (!hold || !hold.students.length || !hold.students.every(mine)) {
       throw new CrmError(404, 'not_found', 'Not found.');
     }
-    if (hold.state === 'withdrawn') return restartsInGymdesk(hold);
+    if (hold.state === 'withdrawn') return !!hold.gymdeskTask;
     if (hold.state !== 'upcoming') {
       const rules = await rulesFor(tx, env, hold.locationId);
       throw new Refused({ code: 'started', message: `This hold has already started. ${emailUs(rules)} to come back early.` });
     }
-    await undo(tx, id, email);
+    const byHand = async () => new Refused({ code: 'payment_changed', message: `The school has changed one of the coming payments by hand since this hold was placed. ${emailUs(await rulesFor(tx, env, hold.locationId))} to take the hold back.` });
+    if (await pickedDay(tx, id)) throw await byHand();
+    try { await undo(tx, id, email); } catch (err) {
+      if ((err as { code?: string }).code === 'payment_changed') throw await byHand();
+      throw err;
+    }
     await audit(tx, email, 'family_hold_withdrawn', id, hold.locationId, { startOn: hold.startOn, endOn: hold.endOn });
-    return restartsInGymdesk(hold);
+    return !!hold.gymdeskTask;
   }).catch(rethrowDb);
 }
 
@@ -876,6 +934,7 @@ export async function handleStaffFamilyHolds(input: {
   if (!mayAct) throw new CrmError(403, 'view_only', 'This is a read-only view.');
   await load(db);
 
+  let picked: string | null = null;
   await withTx(pool, async tx => {
     await tx.query(`select m.id from members m join family_hold_students s on s.member_id = m.id where s.family_hold_id = $1 order by m.id for no key update of m`, [id]);
     await tx.query(`select 1 from family_holds where id = $1 for update`, [id]);
@@ -883,6 +942,10 @@ export async function handleStaffFamilyHolds(input: {
     if (parts[3] === 'gymdesk') {
       if (!hold.gymdeskTask) throw new CrmError(409, 'nothing_to_do', 'Nothing needs doing in GymDesk for this hold.');
       const done = body.done !== false;
+      // The tick was for the freeze, and the hold is not happening any more.
+      if (done && hold.gymdeskTask === 'unfreeze' && body.task !== 'unfreeze') {
+        throw new CrmError(409, 'taken_back', 'This hold was taken back. If this student is frozen in GymDesk, take the freeze off there. Then tick it here.');
+      }
       if (done === !!hold.gymdeskDoneAt) return;
       await tx.query(
         `update family_holds set gymdesk_done_at = case when $2 then now() end, gymdesk_done_by = case when $2 then $3 end where id = $1`, [id, done, actor.email]);
@@ -892,6 +955,7 @@ export async function handleStaffFamilyHolds(input: {
     if (hold.state === 'withdrawn') throw new CrmError(409, 'withdrawn', 'This hold was already taken back.');
     if (body.cancel === true) {
       if (hold.state !== 'upcoming') throw new CrmError(409, 'started', 'This hold has started. Pick the first day back instead.');
+      picked = await pickedDay(tx, id);
       await undo(tx, id, actor.email);
       await audit(tx, actor.email, 'family_hold_cancelled_by_staff', id, hold.locationId, {});
       return;
@@ -902,6 +966,7 @@ export async function handleStaffFamilyHolds(input: {
     if (returnOn <= hold.startOn) throw new CrmError(400, 'bad_date', 'The first day back has to be after the hold starts. To stop it from starting, cancel the hold.');
     if (returnOn < today) throw new CrmError(400, 'bad_date', 'The first day back cannot be in the past.');
     const endOn = addDays(returnOn, -1);
+    if (endOn !== hold.endOn) picked = await pickedDay(tx, id);
     const rows = (await tx.query(`select id::text as id, membership_id::text as membership_id from holds where family_hold_id = $1 and status::text in ('approved', 'active') order by membership_id for update`, [id])).rows;
     for (const row of rows) {
       await lockHolds(tx, String(row.membership_id));
@@ -910,13 +975,15 @@ export async function handleStaffFamilyHolds(input: {
         [row.membership_id, row.id, hold.startOn, endOn],
       )).rows.length;
       if (clash) throw new CrmError(409, 'hold_overlap', 'Another hold on this membership is in the way. Change that one first.');
+      // Also opens the GymDesk reminder again: its freeze has the old dates.
+      await beforeFamilyHoldChange(tx, String(row.id), { endOn });
       await tx.query(`update holds set end_on = $2::date where id = $1`, [row.id, endOn]);
       await tx.query(`update membership_freezes set end_on = $2::date, auto_resume = true, indefinite = false, updated_at = now(), updated_by = $3 where hold_id = $1`, [row.id, endOn, actor.email]);
       await showBillDate(tx, String(row.membership_id));
     }
-    // GymDesk has the old dates, so its freeze has to be changed as well.
-    await tx.query(`update family_holds set gymdesk_done_at = null, gymdesk_done_by = null where id = $1 and gymdesk_task = 'freeze' and $2`, [id, endOn !== hold.endOn]);
     await audit(tx, actor.email, 'family_hold_changed', id, hold.locationId, { from: hold.endOn, to: endOn });
   }).catch(rethrowDb);
-  return { status: 200, body: { hold: staffView(await load(db)), charged: false } };
+  // Said out loud, because the hold and the payment do not follow each other here.
+  const note = picked ? `The next payment stays on ${longDay(picked)}, because staff picked that day by hand. Move it if that should change too.` : null;
+  return { status: 200, body: { hold: staffView(await load(db)), note, charged: false } };
 }

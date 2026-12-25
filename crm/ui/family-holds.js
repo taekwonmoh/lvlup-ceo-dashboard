@@ -19,11 +19,11 @@
     var off = busyId === hold.id ? ' disabled' : '';
     var freeze = hold.gymdesk.task === 'freeze';
     if (!waiting(hold)) {
-      return '<p class="meta">' + (freeze ? 'Frozen' : 'Freeze removed') + ' in GymDesk. Ticked by ' + esc(hold.gymdesk.doneBy) + ', ' + esc(dayOf(hold.gymdesk.doneAt)) + '. <button type="button" class="textbtn" data-act="fh-undo" data-id="' + esc(hold.id) + '"' + off + '>Not done after all</button></p>';
+      return '<p class="meta">' + (freeze ? 'Frozen' : 'Freeze removed') + ' in GymDesk. Ticked by ' + esc(hold.gymdesk.doneBy) + ', ' + esc(dayOf(hold.gymdesk.doneAt)) + '. <button type="button" class="textbtn" data-act="fh-undo" data-task="' + esc(hold.gymdesk.task) + '" data-id="' + esc(hold.id) + '"' + off + '>Not done after all</button></p>';
     }
     return '<div class="note"><strong>' + (freeze ? 'Also freeze this student in GymDesk' : 'Take the freeze off in GymDesk') + '</strong><p>' +
-      (freeze ? 'GymDesk may still collect this tuition. Use the same dates there, then tell the family their payments are paused.' : 'This hold is not happening, but the student was already frozen there.') +
-      '</p><button type="button" class="big" data-act="fh-done" data-id="' + esc(hold.id) + '"' + off + '>' + (off ? 'Saving…' : 'Done in GymDesk') + '</button></div>';
+      (freeze ? 'GymDesk may still collect this tuition. Use the same dates there, then tell the family their payments are paused.' : 'This hold was taken back. If you already froze this student in GymDesk, take the freeze off there.') +
+      '</p><button type="button" class="big" data-act="fh-done" data-task="' + esc(hold.gymdesk.task) + '" data-id="' + esc(hold.id) + '"' + off + '>' + (off ? 'Saving…' : 'Done in GymDesk') + '</button></div>';
   }
 
   function changeHtml(ctx, hold) {
@@ -38,11 +38,12 @@
     var alert = mine.message ? '<p class="note" role="alert">' + esc(mine.message) + '</p>' : '';
     var keep = '<button type="button" class="big" data-act="fh-close"' + off + '>Leave it</button></div>';
     if (mine.what === 'cancel') {
-      return '<p><strong>Cancel this hold?</strong> Payments go back to their old dates. Classes that were canceled are not booked again. The family is not told automatically.</p>' + alert +
+      return '<p><strong>Cancel this hold?</strong> ' +
+        (hold.gymdesk ? 'Take the freeze off in GymDesk too, if it is on.' : 'Payments go back to their old dates.') + ' Classes that were canceled are not booked again. The family is not told automatically.</p>' + alert +
         '<div class="fam-hold-actions"><button type="button" class="big primary" data-act="fh-save" data-id="' + esc(hold.id) + '"' + off + '>' + (mine.busy ? 'Saving…' : 'Yes, cancel the hold') + '</button>' + keep;
     }
     return '<label>First day back<input type="date" id="fh-return" value="' + esc(document.getElementById('fh-return') ? document.getElementById('fh-return').value : hold.returnOn || '') + '"' + off + '></label>' +
-      '<p class="meta">The next payment moves with it. The family limits do not apply to staff. The family is not told automatically.</p>' + alert +
+      '<p class="meta">' + (hold.gymdesk ? 'Change the dates in GymDesk too. The payment there does not move by itself.' : 'The next payment moves with it.') + ' The family limits do not apply to staff. The family is not told automatically.</p>' + alert +
       '<div class="fam-hold-actions"><button type="button" class="big primary" data-act="fh-save" data-id="' + esc(hold.id) + '"' + off + '>' + (mine.busy ? 'Saving…' : 'Save the new date') + '</button>' + keep;
   }
 
@@ -103,7 +104,7 @@
     ctx.render();
     ctx.api('/v1/family-holds/' + encodeURIComponent(id) + '/' + path, { method: 'POST', body: body }).then(function (res) {
       busyId = '';
-      if (res && res.ok && res.body && res.body.hold) { put(res.body.hold); done(res.body.hold); }
+      if (res && res.ok && res.body && res.body.hold) { put(res.body.hold); done(res.body); }
       else failed((res && res.body && res.body.error && res.body.error.message) || 'No answer came back. Open the page again to see what was saved.');
       ctx.render();
     });
@@ -114,7 +115,12 @@
     var id = el.getAttribute('data-id');
     if (busyId) return true;
     if (act === 'fh-done' || act === 'fh-undo') {
-      send(ctx, id, 'gymdesk', { done: act === 'fh-done' }, function () { ctx.toast('ok', act === 'fh-done' ? 'Marked done in GymDesk.' : 'Back on the list.'); }, function (message) { ctx.toast('bad', message); });
+      // The task as this screen shows it. The family may have taken the hold back since.
+      send(ctx, id, 'gymdesk', { done: act === 'fh-done', task: el.getAttribute('data-task') }, function () { ctx.toast('ok', act === 'fh-done' ? 'Marked done in GymDesk.' : 'Back on the list.'); }, function (message) {
+        ctx.toast('bad', message);
+        if (memberId) load(ctx, memberId);
+        if (list) loadList(ctx);
+      });
       return true;
     }
     if (act === 'fh-date' || act === 'fh-cancel') edit = { id: id, what: act === 'fh-date' ? 'date' : 'cancel', message: '', busy: false };
@@ -127,9 +133,9 @@
       else {
         mine.busy = true;
         mine.message = '';
-        send(ctx, id, 'change', mine.what === 'cancel' ? { cancel: true } : { returnOn: returnOn }, function () {
+        send(ctx, id, 'change', mine.what === 'cancel' ? { cancel: true } : { returnOn: returnOn }, function (body) {
           edit = null;
-          ctx.toast('ok', (mine.what === 'cancel' ? 'The hold is canceled.' : 'The new date is saved.') + ' Nothing was charged.');
+          ctx.toast('ok', (mine.what === 'cancel' ? 'The hold is canceled.' : 'The new date is saved.') + ' Nothing was charged.' + (body.note ? ' ' + body.note : ''));
           if (ctx.memberChanged && memberId) ctx.memberChanged(memberId);
         }, function (message) { mine.busy = false; mine.message = message; });
         return true;

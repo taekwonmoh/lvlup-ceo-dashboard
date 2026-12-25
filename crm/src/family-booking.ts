@@ -641,8 +641,9 @@ export async function registerFamilyForEvent(
     if (!gate.allowed) {
       throw new CrmError(409, registrationBlockMessage(gate.reasons).code, registrationBlockMessage(gate.reasons).message);
     }
-    if (vis.first_day && familyEventTypeKey(event.eventType) === 'belt_test' && holdBlocksVisit(await membershipFrozenOn(pool, member.id, String(vis.first_day)), false)) {
-      throw new CrmError(409, 'on_hold', `${memberName(member)} is on hold that day and cannot test.`);
+    const training = privateLesson || familyEventTypeKey(event.eventType) === 'belt_test';
+    if (vis.first_day && training && holdBlocksVisit(await membershipFrozenOn(pool, member.id, String(vis.first_day)), false)) {
+      throw new CrmError(409, 'on_hold', `${memberName(member)} is on hold that day and cannot ${privateLesson ? 'take a private lesson' : 'test'}.`);
     }
   }
 

@@ -230,7 +230,7 @@ export type PlanReason =
   | 'retry_later' | 'over_day_cap'
   // decide
   | 'two_schedules' | 'plan_replaced' | 'second_plan' | 'other_plan_charged' | 'gymdesk_also_paid' | 'unknown_cadence' | 'before_start' | 'older_period' | 'late' | 'unpaid_in_person'
-  | 'partial_payment' | 'payment_month_unclear' | 'paid_ahead' | 'gymdesk_unclear' | 'other_school_payment' | 'declined' | 'charge_error' | 'answered_not_charged' | 'payment_returned'
+  | 'partial_payment' | 'payment_month_unclear' | 'paid_ahead' | 'gymdesk_unclear' | 'gymdesk_hold' | 'other_school_payment' | 'declined' | 'charge_error' | 'answered_not_charged' | 'payment_returned'
   // no_method, or decide when the bill was tried before
   | 'no_saved_method' | 'card_expired'
   // settle
@@ -463,19 +463,33 @@ function autopayOf(row: ScheduleRow): PayMethod | null {
   return kind === 'card' || kind === 'bank' ? kind : null;
 }
 
-/** endOn is the last day on hold. skippedFrom is the bill date the hold already moved. */
-export type Hold = { id: string | null; startOn: string; endOn: string | null; shift: boolean; skippedFrom: string | null };
+/**
+ * endOn is the last day on hold. skippedFrom is the bill date the hold already moved. gymdesk is
+ * filled in while the bill date is still GymDesk's: whether staff ticked the freeze there, the
+ * first bill the hold should move, and whether GymDesk took a payment since the hold began.
+ */
+export type Hold = {
+  id: string | null; startOn: string; endOn: string | null; shift: boolean; skippedFrom: string | null;
+  gymdesk?: { ticked: boolean; firstOn: string | null; paid: boolean } | null;
+};
 
 export async function loadHolds(db: Queryable, membershipIds: string[]): Promise<Map<string, Hold[]>> {
   const rows = (await db.query(
     `select h.id::text as id, h.membership_id::text as membership_id, h.start_on::text as start_on, h.skipped_from::text as skipped_from,
-            case when f.status = 'active' and not f.auto_resume then null else h.end_on::text end as end_on, f.billing_mode
+            case when f.status = 'active' and not f.auto_resume then null else h.end_on::text end as end_on, f.billing_mode, h.bill_move,
+            case when h.bill_move = 'gymdesk' and h.skipped_from is null then json_build_object(
+              'ticked', exists (select 1 from family_holds fh where fh.id = h.family_hold_id and fh.gymdesk_done_at is not null),
+              'firstOn', h.before_family_hold->>'firstOn',
+              'billedThrough', (select max(s.crm_billed_through_on)::text from imported_billing_schedules s where s.membership_id = h.membership_id),
+              'paid', exists (select 1 from imported_payments p join imported_billing_schedules s on s.location_id = p.location_id and s.gymdesk_member_id = p.gymdesk_member_id
+                               where s.membership_id = h.membership_id and coalesce(p.scheduled_on, p.paid_on) >= h.start_on
+                                 and lower(p.status) in ${GYMDESK_PAID} and ${importedCentsSql('p')} > 0 and ${gymdeskTuitionSql('p')})) end as gymdesk
        from holds h left join membership_freezes f on f.hold_id = h.id
       where h.membership_id = any($1::uuid[]) and h.status::text in ('approved', 'active', 'ended')
         and not (h.status::text = 'ended' and h.end_on is null)
      union all
      select null, f.membership_id::text, f.start_on::text, null,
-            case when f.status = 'active' and not f.auto_resume then null else f.end_on::text end, f.billing_mode
+            case when f.status = 'active' and not f.auto_resume then null else f.end_on::text end, f.billing_mode, null, null
        from membership_freezes f
       where f.membership_id = any($1::uuid[]) and f.hold_id is null and f.status in ('active', 'ended')
         and not (f.status = 'ended' and f.end_on is null)`,
@@ -484,18 +498,44 @@ export async function loadHolds(db: Queryable, membershipIds: string[]): Promise
   const out = new Map<string, Hold[]>();
   for (const row of rows) {
     const id = String(row.membership_id);
+    const startOn = String(row.start_on);
+    const theirs = row.gymdesk as { ticked: boolean; firstOn: string | null; billedThrough: string | null; paid: boolean } | null | undefined;
+    // Once this app has billed on or after the first day, the question is answered. Billed up to before it, the date is this app's.
+    const settled = row.bill_move === 'done' || (!!theirs?.billedThrough && theirs.billedThrough >= startOn);
     out.set(id, [...(out.get(id) || []), {
-      id: text(row.id), startOn: String(row.start_on), endOn: asDay(row.end_on), shift: row.billing_mode === 'shift', skippedFrom: asDay(row.skipped_from),
+      id: text(row.id), startOn, endOn: asDay(row.end_on), shift: row.billing_mode === 'shift', skippedFrom: asDay(row.skipped_from) || (settled ? startOn : null),
+      gymdesk: theirs && !theirs.billedThrough ? { ticked: theirs.ticked === true, firstOn: theirs.firstOn, paid: theirs.paid === true } : null,
     }]);
   }
   return out;
 }
 
+/**
+ * Does GymDesk's bill date already have this hold in it? Only asked for a date after the hold.
+ * 'no': the bill still has to move. 'unclear': a person has to look, because nobody ticked the
+ * freeze and the date is neither the old one nor the one the hold gives.
+ */
+export function inGymdeskDate(hold: Hold, day: string): 'yes' | 'no' | 'unclear' {
+  const { gymdesk, endOn, startOn } = hold;
+  // A bill on a day on hold is one GymDesk did not move.
+  if (!gymdesk || !endOn || day <= endOn) return 'no';
+  const { firstOn, paid, ticked } = gymdesk;
+  // The first bill falls after the hold anyway, and it is still there. A weekday rule may put it a few days off.
+  if (!paid && firstOn && firstOn > endOn && Math.abs(daysApart(firstOn, day)) <= 6) return 'no';
+  if (ticked || (!paid && !!firstOn && day === addDays(firstOn, inclusiveDays(startOn, endOn)))) return 'yes';
+  return 'unclear';
+}
+
 /** The hold that stops a bill on this day. A shift hold moves the first bill after it starts, even one due after it ends. */
 export function holdOn(holds: Hold[] | undefined, day: string): Hold | null {
+  const moves = (hold: Hold) => hold.shift && !hold.skippedFrom && hold.id !== null;
   const hits = (holds || []).filter(hold => hold.startOn <= day
-    && (!hold.endOn || hold.endOn >= day || (hold.shift && !hold.skippedFrom && hold.id !== null)));
-  return hits.find(hold => !hold.endOn) || hits.sort((a, b) => String(b.endOn).localeCompare(String(a.endOn)))[0] || null;
+    && (!hold.endOn || hold.endOn >= day || (moves(hold) && inGymdeskDate(hold, day) === 'no')));
+  const open = hits.find(hold => !hold.endOn);
+  if (open) return open;
+  const last = hits.sort((a, b) => String(b.endOn).localeCompare(String(a.endOn)))[0];
+  // Two rows for the same days are one hold and one move. The kind that counts days gives the right one.
+  return hits.find(hold => moves(hold) && hold.startOn <= last.endOn! && hold.endOn! >= last.startOn) || last || null;
 }
 
 /** Where a hold with an end date moves this bill. */
@@ -671,7 +711,7 @@ function daysApart(a: string, b: string): number {
   return Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
 }
 
-type Draft = { line: PlanLine; row: ScheduleRow; open: boolean; item: OpenItem | null };
+type Draft = { line: PlanLine; row: ScheduleRow; open: boolean; item: OpenItem | null; holdUnclear?: boolean };
 
 type OpenItem = {
   id: string; scheduleId: string; locationId: string; dueOn: string; status: string; reason: string | null; amountCents: number; creditCents: number;
@@ -817,22 +857,27 @@ export async function planBillingRun(db: Queryable, input: {
     // The bill is still owed after a cancel or a hold. It only stops being tried by itself.
     drafts.push({ line: stop ? { ...line, action: 'decide', reason: stop.reason, until: null } : line, row, open: true, item });
   }
-  for (const row of rows) {
-    if (!input.locationIds.includes(row.locationId)) continue;
+  for (const saved of rows) {
+    if (!input.locationIds.includes(saved.locationId)) continue;
+    let row = saved;
     let dueOn = row.status === 'active' || row.status === 'paused' ? row.dueOn : null;
     let waitsUntil = '';
     let theirHolds = holds.get(row.membershipId || '');
     for (let period = 0; dueOn && dueOn <= on && period < 60; period += 1) {
       const line = lineFor(row, dueOn);
       const next = line.nextOn;
-      const add = (patch: Partial<PlanLine>, open = false) => { drafts.push({ line: { ...line, ...patch }, row, open, item: null }); };
-      const stop = notBillable(row, dueOn, on, theirHolds);
+      const day: string = dueOn;
+      const stop = notBillable(row, day, on, theirHolds);
+      const holdUnclear = !stop && !!theirHolds?.some(hold => !!hold.gymdesk && !hold.skippedFrom && hold.startOn <= day && inGymdeskDate(hold, day) === 'unclear');
+      const add = (patch: Partial<PlanLine>, open = false) => { drafts.push({ line: { ...line, ...patch }, row, open, item: null, holdUnclear }); };
       const change = overrides.get(`${row.membershipId}:${dueOn}`);
       let moveTo: string | null = null;
       if (stop) {
         moveTo = stop.moveTo ?? null;
         // A hold moves one bill. The next one is not moved again, just as when each day is run by itself.
-        if (stop.movedBy) theirHolds = theirHolds?.map(hold => (hold === stop.movedBy ? { ...hold, skippedFrom: hold.skippedFrom ?? dueOn } : hold));
+        // This kind moves the billing day too, so the months after it are counted from there.
+        if (stop.movedBy?.shift && !stop.movedBy.skippedFrom && moveTo) row = { ...row, anchorDay: Number(moveTo.slice(8, 10)) };
+        if (stop.movedBy) theirHolds = theirHolds?.map(hold => (hold === stop.movedBy ? { ...hold, skippedFrom: hold.skippedFrom ?? day, gymdesk: null } : hold));
         add({ reason: stop.reason, until: stop.until ?? null, moveTo });
       } else if (row.twins) {
         add({ action: 'decide', reason: 'two_schedules' });
@@ -860,6 +905,8 @@ export async function planBillingRun(db: Queryable, input: {
           add({ moveTo, tuitionCents, totalCents: tuitionCents, until: movedTo, billOn: waitsUntil }, true);
         }
       }
+      // GymDesk's date had the hold in it, so the bills after this one are not moved for it either.
+      if (!stop && !holdUnclear) theirHolds = theirHolds?.map(hold => (hold.gymdesk && hold.startOn <= day ? { ...hold, skippedFrom: day, gymdesk: null } : hold));
       dueOn = moveTo;
     }
   }
@@ -927,7 +974,9 @@ export async function planBillingRun(db: Queryable, input: {
     }
     const cash = paysInPerson(row);
     const lateFrom = line.until || line.dueOn;
-    if (beforeStart(schools, draft)) decide('before_start', true);
+    // Never charged by itself, however old it is. It stays until somebody ticks the freeze or answers.
+    if (draft.holdUnclear) decide('gymdesk_hold');
+    else if (beforeStart(schools, draft)) decide('before_start', true);
     // Not an older bill nobody collected: it was, on the other plan.
     else if (held.get(draft) === 'other_plan_charged') decide('other_plan_charged', lastDue.get(row.id)! > line.dueOn);
     else if (covered && !row.otherPlans.length && !held.has(draft)) settle(line, 'account_credit', []);
