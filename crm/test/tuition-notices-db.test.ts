@@ -786,3 +786,102 @@ test('a monthly receipt nobody can tell about: the task names that parent, and c
   assert.deepEqual([await press(mine, 'press-0001'), await open()], ['sent', 1], 'that was the other parent');
   assert.deepEqual([await press('Alex@example.test', 'press-0002'), await open()], ['sent', 0]);
 });
+
+const openTasks = () => w.rows(`select title, body from billing_staff_tasks where status = 'open' order by title`);
+
+test('one parent whose address bounced: no receipt, and one task that says what to do, not one a month', async () => {
+  const kid = await w.kid();
+  const mine = await wants(kid);
+  await recordBounce(w.pool, mine);
+  await everyDay(1, 5);
+  await w.at('2027-02-01').run({}, { followUp: followUp() });
+  assert.deepEqual([w.charges.length, sent.length, (await w.item(kid, '2027-02-01')).notification_status], [2, 0, 'suppressed']);
+  assert.deepEqual(await openTasks(), [{
+    title: 'A receipt could not be emailed to Pat',
+    body: `$100.00 on 2027-01-01. Pat (${mine}) asked for tuition receipts. That address does not work. Ask this parent for an email that works, and change it on the profile, so the next receipts arrive. To send this one, find the payment in Billing, Transactions, press Email receipt, and type the new email. Then press Done here.`,
+  }]);
+  // One that staff closed stays closed.
+  await w.pool.query(`update billing_staff_tasks set status = 'done', done_by = 'desk@example.test'`);
+  await w.at('2027-03-01').run({}, { followUp: followUp() });
+  assert.equal((await openTasks()).length, 0);
+});
+
+test('two parents and one bounced address: the other gets every receipt, and one task names the one who does not', async () => {
+  const kid = await w.kid();
+  const mine = await wants(kid);
+  await secondParent(kid, 'alex@example.test');
+  await wants(kid, 'alex@example.test');
+  await recordBounce(w.pool, 'alex@example.test');
+  await everyDay(1, 5);
+  await w.at('2027-02-01').run({}, { followUp: followUp() });
+  assert.deepEqual([to(), (await w.item(kid, '2027-01-01')).notification_status], [[mine, mine], 'sent']);
+  assert.deepEqual((await openTasks()).map(row => row.title), ['A receipt could not be emailed to Alex']);
+});
+
+test('a monthly receipt the mail service refuses every day: the desk is told on the third day, once, and the task closes when it goes out after all', async () => {
+  const kid = await w.kid();
+  const mine = await wants(kid);
+  const no = { ...followUp(), emailSender: busy, retryWaits: [1, 1] };
+  await everyDay(1, 3, no);
+  assert.deepEqual(await openTasks(), [], 'it may still go out by itself');
+  await everyDay(4, 6, no);
+  const [task, ...more] = await openTasks();
+  assert.equal(more.length, 0);
+  assert.match(task.body, /asked for tuition receipts\. The CRM tried for 3 days and could not send it\. To send this one, .* use this parent's email\.$/);
+  await everyDay(7, 8);
+  assert.deepEqual([to(), await openTasks()], [[mine], []]);
+});
+
+test('a bill found paid days after it was tried: a busy mail service the first day is not a task yet', async () => {
+  const kid = await w.kid();
+  await wants(kid);
+  await everyDay(1, 1, { ...followUp(), emailSender: busy, retryWaits: [1, 1] });
+  // Saved on January 9 for a charge from January 1.
+  await w.pool.query(`update manual_payments set recorded_at = '2027-01-09T12:00:00Z'`);
+  await everyDay(9, 10, { ...followUp(), emailSender: busy, retryWaits: [1, 1] });
+  assert.deepEqual(await openTasks(), []);
+  await everyDay(12, 12, { ...followUp(), emailSender: busy, retryWaits: [1, 1] });
+  assert.equal((await openTasks()).length, 1);
+});
+
+test('staff press Email receipt before the next morning: the monthly run does not send that parent a second one, and still sends the other', async () => {
+  const kid = await w.kid();
+  const mine = await wants(kid);
+  await secondParent(kid, 'alex@example.test');
+  await wants(kid, 'alex@example.test');
+  await everyDay(1, 1, { ...followUp(), emailSender: busy, retryWaits: [1, 1] });
+  const ref = (await w.one('select payment_ref::text as ref from manual_payments')).ref;
+  assert.equal(await emailSaleReceipt(w.pool as any, followUp(), ref, { sendKey: 'press-0001', email: mine.toUpperCase() }), 'sent');
+  await everyDay(2, 5);
+  assert.deepEqual(sent.map(mail => String([mail.to].flat()[0]).toLowerCase()), [mine, 'alex@example.test']);
+  assert.deepEqual([(await w.item(kid, '2027-01-01')).notification_status, await openTasks()], ['sent', []]);
+  // February is a new bill.
+  await w.at('2027-02-01').run({}, { followUp: followUp() });
+  assert.equal(sent.length, 4);
+});
+
+test('a new card added in time, and the school reached its limit that day: the desk is asked to charge it, once, until it is paid', async () => {
+  await notices();
+  const [kid, noCard, never] = [await w.kid({ name: 'Riley' }), await w.kid({ name: 'Sam' }), await w.kid({ name: 'Lee', dueOn: '2027-01-02' })];
+  await expire(kid); await expire(noCard);
+  await w.pool.query(`update merchant_accounts set billing_day_cap_cents = 5000`);
+  await everyDay(1, 5);
+  assert.match(sent[0].text, /Once it's added, we'll collect the payment\. You don't need to call\./);
+  await w.card(kid.family, 'waunakee', '89990051');
+  await everyDay(6, 6);
+  assert.deepEqual([w.charges.length, await openTasks()], [0, []]);
+  await everyDay(7, 10);
+  assert.equal((await w.item(kid, '2027-01-01')).reason, 'late');
+  assert.equal((await w.item(never, '2027-01-02')).reason, 'late', 'late as well, but nobody was told anything');
+  assert.deepEqual(await openTasks(), [{
+    title: 'A family added a new card, and their tuition was not charged',
+    body: '$100.00 due 2027-01-01. We emailed this family that their card had expired, and they have a card or bank account that works now. The bill is too late to be charged by itself. Please charge it in Billing.',
+  }]);
+  await w.pool.query(`update merchant_accounts set billing_day_cap_cents = null`);
+  const charged = await handleBillingActions({
+    method: 'POST', parts: ['v1', 'admin', 'billing', 'items', (await w.item(kid, '2027-01-01')).id, 'retry'], search: new URLSearchParams(), body: { confirm: true, expectedCents: 10000 },
+    actor: { role: 'admin', email: 'owner@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: true, platformRole: 'owner' }, pool: w.pool, env: ENV, deps: w.deps(),
+  } as any) as any;
+  assert.equal(charged.body.status, 'charged', JSON.stringify(charged.body));
+  assert.deepEqual([w.charges.map(row => row.profile), await openTasks()], [['89990051'], []]);
+});

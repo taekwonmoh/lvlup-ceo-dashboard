@@ -16,6 +16,7 @@
  * only says a receipt was emailed when it was. Never throws: the payment is already done.
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { recurringInvoiceNumber } from './billing-plan.ts';
 import { asDay } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { buyerEmail } from './family-payer.ts';
@@ -28,7 +29,7 @@ import { PART_COUNTED, TUITION_KINDS } from './payments-ledger.ts';
 import { assertUuid } from './query.ts';
 import { platformRoleOf } from './scope.ts';
 import { assertSwitch } from './staff-access.ts';
-import { LATE_MS, methodWords, missedReceiptTask } from './tuition-notices.ts';
+import { LATE_MS, methodWords, missedReceiptTask, NEW_EMAIL_WORDS, tuitionReceiptKey } from './tuition-notices.ts';
 import { receiptParents } from './tuition-receipts.ts';
 
 /**
@@ -59,8 +60,11 @@ async function saleFacts(db: Queryable, paid: PaidPayment) {
        from manual_payments p where p.payment_ref = $1::uuid and p.entry_type = 'payment' order by p.line_no limit 1`,
     [paid.paymentRef, PART_COUNTED])).rows[0];
   const allTuition = paid.lines.every(line => TUITION_KINDS.includes(line.kind));
+  const bill = String(row.claim_key ?? '').match(/^recurring:([0-9a-f-]{36}):(\d{4}-\d{2}-\d{2})$/);
   return {
     on: asDay(row.paid_on)!, note: String(row.note), status: row.receipt_status as string | null,
+    /** The daily run's own bill, whose automatic receipts are sendLateReceipts' work. */
+    billNumber: bill ? recurringInvoiceNumber(bill[1], bill[2]) : null,
     tuition: paid.source === 'recurring' || (allTuition && ((!!paid.periodOn && row.counted !== true) || (row.claim_key == null && paid.source === 'pos' && row.tuition_paid_once !== true))),
   };
 }
@@ -136,7 +140,7 @@ async function sendReceiptOf(db: Queryable, followUp: FollowUpDeps | undefined, 
     if (receiptEmailsSending(followUp)) {
       const paid = await loadPaidPayment(db, { paymentRef });
       if (!paid) return only('not_sent');
-      const { on, note, tuition, status: before } = await saleFacts(db, paid);
+      const { on, note, tuition, billNumber, status: before } = await saleFacts(db, paid);
       // Money received earlier and written down today. The family got nothing new.
       if (!asked && paid.source === 'backfill') return only('not_asked');
       if (!asked && before === 'sent') return only('sent');
@@ -160,7 +164,7 @@ async function sendReceiptOf(db: Queryable, followUp: FollowUpDeps | undefined, 
           await closeReceiptTasks(db, paid, email!);
           open = tuition && (before === null || before === 'part_sent');
           // This parent has it now. The morning job only writes to the others.
-          if (open) await noteDeskCopy(db, paid, `${key}:${recipientKey(email!)}`);
+          if (open) await noteDeskCopy(db, paid, billNumber ? tuitionReceiptKey(billNumber, email!) : `${key}:${recipientKey(email!)}`);
         }
       } else if (givenBackCents > 0 && givenBackCents >= paid.totalCents) status = 'not_asked'; // "Thank you for your payment" now would only confuse them.
       else ({ status, missed } = await toEach(db, paid, tuition, false, (email, who) => send(db, followUp!, { ...receipt, email, receiptKey: `${key}${who}` }, paid)));
@@ -259,13 +263,14 @@ export async function sendLateSaleReceipts(db: Queryable, followUp: FollowUpDeps
       await addPaymentTask(db, missedReceiptTask({
         ref: String(row.ref), locationId: paid.locationId, memberId: paid.memberId, paymentRef: paid.paymentRef, invoiceNumber: paid.invoiceNumber,
         cents: Number(row.cents), on: asDay(row.paid_on)!, refund,
-      }, parent, parent.status === 'bounced' ? 'That address does not work.' : 'The email may not have gone out.'));
+      }, parent, parent.status === 'bounced' ? null : 'The email may not have gone out.'));
     }
     if (missed.length || !NOT_REACHED.has(status)) continue;
     await addPaymentTask(db, {
       key: `receipt-not-sent:${row.ref}`, locationId: paid.locationId, memberId: paid.memberId, paymentRef: paid.paymentRef, invoiceNumber: paid.invoiceNumber,
       title: refund ? 'A refund receipt could not be emailed' : 'A receipt could not be emailed',
-      body: `$${(Number(row.cents) / 100).toFixed(2)} on ${asDay(row.paid_on)}. ${status === 'bounced' ? 'The email on file does not work.' : status === 'no_email' ? 'There is no email on file.' : 'The email may not have gone out.'} To send the receipt, find the payment in Billing, Transactions and press Email receipt.`,
+      body: `$${(Number(row.cents) / 100).toFixed(2)} on ${asDay(row.paid_on)}. ${status === 'not_sent' ? 'The email may not have gone out. To send the receipt, find the payment in Billing, Transactions and press Email receipt.'
+        : `${status === 'bounced' ? 'The email on file does not work.' : 'There is no email on file.'} Ask the family for an email that works. Then ${NEW_EMAIL_WORDS}`}`,
     });
   }
   return { found: rows.length, sent };

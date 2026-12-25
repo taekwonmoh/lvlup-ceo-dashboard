@@ -223,7 +223,7 @@ test('a payment saved with nobody at the desk gets its receipt from the morning 
   assert.deepEqual([await status(known.ref), await status(unknown.ref), to()], ['sent', 'no_email', ['parent@example.test']]);
   const [task] = await tasks();
   assert.equal(task.title, 'A receipt could not be emailed');
-  assert.match(task.body, /^\$21\.10 on .* There is no email on file\. To send the receipt, find the payment in Billing, Transactions and press Email receipt\.$/);
+  assert.match(task.body, /^\$21\.10 on .* There is no email on file\. Ask the family for an email that works\. Then find the payment in Billing, Transactions, press Email receipt, and type the new email\.$/);
 });
 
 /** Three requests that arrive together, while the mail service takes its time. */
@@ -380,7 +380,7 @@ test('a parent the morning job cannot reach either: one task names that parent, 
   const [task, ...more] = await openTasks();
   assert.equal(more.length, 0);
   assert.equal(task.title, 'A receipt could not be emailed to Alex');
-  assert.match(task.body, /^\$100\.00 on [\d-]+\. Alex \(alex@example\.test\) asked for tuition receipts\. That address does not work\. To send this one, .*press Email receipt, and use this parent's email\.$/);
+  assert.match(task.body, /^\$100\.00 on [\d-]+\. Alex \(alex@example\.test\) asked for tuition receipts\. That address does not work\. Ask this parent for an email that works, and change it on the profile, so the next receipts arrive\. To send this one, find the payment in Billing, Transactions, press Email receipt, and type the new email\. Then press Done here\.$/);
   await emailIt(desk, sale.ref);
   assert.equal((await openTasks()).length, 1, 'a copy to the other parent does not solve it');
   await pool.query('truncate message_suppressions');

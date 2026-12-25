@@ -15,6 +15,7 @@
  *
  * All are written down in transactional_messages, so asking twice, or twice at once, sends once.
  */
+import { addDays } from './billing.ts';
 import { recurringInvoiceNumber, type PlanLine } from './billing-plan.ts';
 import { asDay } from './dates.ts';
 import { recipientKey } from './outbound.ts';
@@ -109,15 +110,23 @@ async function theirCard(db: Queryable, bill: TuitionBill, profileId: string, em
   return row.added_by ? row.added_by === email || row.same_person === true : Number(row.parents) <= 1;
 }
 
-/** One parent did not get this receipt. Names them, because another parent may have it. `ref`: the payment, or a bill's number. */
+/** For an address that does not work, so nobody tries it again. */
+export const NEW_EMAIL_WORDS = 'find the payment in Billing, Transactions, press Email receipt, and type the new email.';
+
+/**
+ * One parent did not get this receipt. Names them, because another parent may have it.
+ * `ref`: the payment, or a bill's number. `why`: null when that address does not work.
+ */
 export function missedReceiptTask(paid: {
   ref: string; locationId: string; memberId: string | null; paymentRef?: string | null; invoiceNumber: string | null; cents: number; on: string; refund?: boolean;
-}, parent: { email: string; firstName: string }, why: string): PaymentTask {
+}, parent: { email: string; firstName: string }, why: string | null): PaymentTask {
   const name = parent.firstName.trim();
   return {
     key: `receipt-not-sent:${paid.ref}:${recipientKey(parent.email)}`, locationId: paid.locationId, memberId: paid.memberId, paymentRef: paid.paymentRef ?? null, invoiceNumber: paid.invoiceNumber,
     title: `A ${paid.refund ? 'refund ' : ''}receipt could not be emailed to ${name || 'a parent'}`,
-    body: `${dollars(paid.cents)} on ${paid.on}. ${name ? `${name} (${parent.email})` : parent.email} ${paid.refund ? 'should hear that this money went back' : 'asked for tuition receipts'}. ${why} To send this one, find the payment in Billing, Transactions, press Email receipt, and use this parent's email.`,
+    body: `${dollars(paid.cents)} on ${paid.on}. ${name ? `${name} (${parent.email})` : parent.email} ${paid.refund ? 'should hear that this money went back' : 'asked for tuition receipts'}. ${why
+      ? `${why} To send this one, find the payment in Billing, Transactions, press Email receipt, and use this parent's email.`
+      : `That address does not work. Ask this parent for an email that works, and change it on the profile, so the next receipts arrive. To send this one, ${NEW_EMAIL_WORDS} Then press Done here.`}`,
   };
 }
 
@@ -129,33 +138,42 @@ export type PaidBill = TuitionBill & {
   givenBackCents?: number;
 };
 
+/** What makes one parent's automatic receipt for one bill different from every other email. */
+export const tuitionReceiptKey = (invoiceNumber: string, email: string) => `tuition:${invoiceNumber}:${recipientKey(email)}`;
+
+/** A receipt the mail service has not taken for this many days goes to the desk as well. */
+const REFUSED_DAYS = 3;
+
 /**
  * Answers what happened, for the bill. 'not_asked' when no parent turned receipts on. `later`:
- * sendLateReceipts tries again what did not work, so it is not for the desk yet.
+ * sendLateReceipts tries again what did not work, so it is not for the desk yet. `tooLong`: it has
+ * been tried for days, so the desk is told, and it is still tried.
  */
-export async function sendTuitionReceipts(db: Queryable, deps: FollowUpDeps, bill: PaidBill, later = false): Promise<string> {
+export async function sendTuitionReceipts(db: Queryable, deps: FollowUpDeps, bill: PaidBill, later = false, tooLong = false): Promise<string> {
   const parents = await receiptParents(db, bill.familyId);
   if (!parents.length) return 'not_asked';
   const students = await studentNames(db, bill);
   const statuses: string[] = [];
   for (const parent of parents) {
-    const who = recipientKey(parent.email);
     const sent = await applyPaymentFollowUp(accountEmailDeps(deps, db), {
       outcome: 'charged', source: 'recurring', locationId: bill.locationId, amountCents: bill.amountCents, on: bill.on,
       invoiceNumber: bill.invoiceNumber, transactionId: bill.transactionId, purpose: 'Tuition',
       memberId: bill.memberId, familyId: bill.familyId, email: parent.email,
-      receiptKey: `tuition:${bill.invoiceNumber}:${who}`,
+      receiptKey: tuitionReceiptKey(bill.invoiceNumber, parent.email),
       items: bill.items, feeCents: bill.feeCents, givenBackCents: bill.givenBackCents,
       tuition: { students, parentName: parent.firstName, paidWith: methodWords(bill.method) },
     });
     let status = sent.receipt?.status ?? 'failed';
     if (status === 'unclear' && later) status = 'failed';
     statuses.push(status === 'duplicate' ? 'sent' : status);
-    if (status === 'unclear') {
-      await addPaymentTask(db, missedReceiptTask({
-        ref: bill.invoiceNumber, locationId: bill.locationId, memberId: bill.memberId, invoiceNumber: bill.invoiceNumber, cents: bill.amountCents, on: bill.on,
-      }, parent, 'The CRM could not tell if the email went out, so it may not have arrived.'));
-    }
+    // One task for this parent, and not one a month: the address stays wrong until somebody changes it.
+    const task = (why: string | null) => missedReceiptTask({
+      ref: why ? bill.invoiceNumber : 'bounced', locationId: bill.locationId, memberId: bill.memberId, invoiceNumber: bill.invoiceNumber, cents: bill.amountCents, on: bill.on,
+    }, parent, why);
+    if (status === 'suppressed') await addPaymentTask(db, task(null));
+    else if (status === 'unclear') await addPaymentTask(db, task('The CRM could not tell if the email went out, so it may not have arrived.'));
+    else if (status === 'failed' && tooLong) await addPaymentTask(db, task(`The CRM tried for ${REFUSED_DAYS} days and could not send it.`));
+    else if (statuses.at(-1) === 'sent') await closePaymentTask(db, task('Sent.').key);
   }
   // One that failed is tried again (sendLateReceipts), and the parents who got theirs are not emailed twice.
   return statuses.find(status => status === 'sending') || statuses.find(status => status === 'failed') || statuses.find(status => status === 'sent') || statuses[0];
@@ -179,7 +197,7 @@ export async function sendLateReceipts(db: Queryable, deps: FollowUpDeps, on: st
          select min(p.family_id::text) as family_id, min(p.member_id::text) as member_id, min(p.paid_on)::text as paid_on,
                 min(p.method) as method, min(p.brand) as brand, min(p.last4) as last4, min(p.gateway_trans_id) as transaction_id,
                 sum(p.amount_cents)::int as cents, sum(p.fee_cents)::int as fee_cents, min(p.description) as description,
-                min(p.recorded_at) as recorded_at, min(p.payment_ref::text) as payment_ref, bool_or(p.receipt_status is not distinct from 'before') as before_receipts
+                min(p.recorded_at) as recorded_at, to_char(min(p.recorded_at) at time zone 'America/Chicago', 'YYYY-MM-DD') as saved_on, min(p.payment_ref::text) as payment_ref, bool_or(p.receipt_status is not distinct from 'before') as before_receipts
            from manual_payments p
           where p.claim_key = 'recurring:' || i.schedule_id || ':' || to_char(i.bill_date, 'YYYY-MM-DD') and p.entry_type = 'payment' and p.status = 'paid') p
       where i.status = 'charged' and (i.notification_status is null or i.notification_status = 'failed') and p.recorded_at > now() - interval '30 days' and not p.before_receipts
@@ -191,16 +209,19 @@ export async function sendLateReceipts(db: Queryable, deps: FollowUpDeps, on: st
     if (Date.now() > until) return;
     const back = taken.get(String(row.payment_ref));
     const givenBackCents = back ? back.cents - back.waitingCents : 0;
+    const since = [asDay(row.paid_on) || on, String(row.saved_on)].sort()[1];
     const status = givenBackCents > 0 && givenBackCents >= Number(row.cents) + Number(row.fee_cents) ? 'not_asked' : await sendTuitionReceipts(db, deps, {
       locationId: String(row.location_id), familyId: row.family_id as string | null, memberId: row.member_id as string | null, membershipId: row.membership_id as string | null,
       invoiceNumber: recurringInvoiceNumber(String(row.schedule_id), String(row.bill_date)), amountCents: Number(row.cents) + Number(row.fee_cents), on: asDay(row.paid_on) || on,
       method: { type: String(row.method), brand: row.brand as string | null, last4: row.last4 as string | null },
       transactionId: row.transaction_id as string | null, feeCents: Number(row.fee_cents),
       items: [{ description: String(row.description || 'Tuition'), qty: 1, amountCents: Number(row.cents) }], givenBackCents,
-    }, later);
+    }, later, !later && addDays(since, REFUSED_DAYS) <= on);
     if (status !== 'sending') await db.query(`update recurring_billing_items set notification_status = $2 where id = $1`, [row.id, status]);
   }
 }
+
+const expiredKey = (invoiceNumber: string) => `${invoiceNumber}:expired`;
 
 const WHY_NOT: Record<string, string> = {
   no_email: 'Nobody in this family has an email on file.',
@@ -239,7 +260,7 @@ export async function sendDeclineNotice(db: Queryable, deps: FollowUpDeps, bill:
         outcome: 'failed', source: 'recurring', locationId: bill.locationId, amountCents: bill.amountCents, on: bill.on,
         invoiceNumber: bill.invoiceNumber, transactionId: null, purpose: 'Tuition',
         memberId: bill.memberId, familyId: bill.familyId, email: to.email, phone: to.phone,
-        attempt: bill.attempt, notice: 'always', noticeKey: `${bill.invoiceNumber}:${bill.expired ? 'expired' : bill.returnedOn ? 'returned' : bill.attempt}`,
+        attempt: bill.attempt, notice: 'always', noticeKey: bill.expired ? expiredKey(bill.invoiceNumber) : `${bill.invoiceNumber}:${bill.returnedOn ? 'returned' : bill.attempt}`,
         retryOn: bill.retryOn, returnedOn: bill.returnedOn ?? null, expired: bill.expired, beforeCardFee: bill.beforeCardFee,
         tuition: { students: await studentNames(db, bill), parentName: to.firstName, paidWith: bill.cardId && await theirCard(db, bill, bill.cardId, to.email) ? words.replace(/^the /, 'your ') : words },
       });
@@ -275,6 +296,21 @@ export async function askForSavedCard(db: Queryable, bill: TuitionBill): Promise
     key: `no-saved-card:${bill.invoiceNumber}`, locationId: bill.locationId, memberId: bill.memberId, invoiceNumber: bill.invoiceNumber,
     title: 'A tuition bill has no saved card',
     body: `${owed(bill)} due ${bill.on}. It was not charged, because this family has no saved card or bank account that works at this school. Please call them to add one.`,
+  });
+}
+
+/**
+ * The family was told their card had expired, and they saved a new one. The bill was still not charged
+ * in time, because the school had reached its limit for the day or was paused, and now it is too late
+ * to charge by itself. They think it is paid, or will be, so the desk gets one task.
+ */
+export async function askToChargeNewCard(db: Queryable, bill: TuitionBill): Promise<void> {
+  const told = await db.query(`select 1 from transactional_messages where kind = 'payment_failed' and idempotency_key = $1 and status = 'sent'`, [expiredKey(bill.invoiceNumber)]);
+  if (!told.rows.length) return;
+  await addPaymentTask(db, {
+    key: `new-card-waiting:${bill.invoiceNumber}`, locationId: bill.locationId, memberId: bill.memberId, invoiceNumber: bill.invoiceNumber,
+    title: 'A family added a new card, and their tuition was not charged',
+    body: `${owed(bill)} due ${bill.on}. We emailed this family that their card had expired, and they have a card or bank account that works now. The bill is too late to be charged by itself. Please charge it in Billing.`,
   });
 }
 
