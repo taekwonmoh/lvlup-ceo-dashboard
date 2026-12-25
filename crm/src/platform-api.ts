@@ -2,8 +2,9 @@
  * Platform HTTP routes. Charging, QuickBooks, and messages stay dry-run.
  * Public guest routes do not require a token and do not collect phone numbers.
  */
+import { promoteMember } from './promote.ts';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import type { Actor } from './auth.ts';
+import { assertAdmin, type Actor } from './auth.ts';
 import { canApproveHolds, platformRoleOf } from './scope.ts';
 import { CrmError } from './errors.ts';
 import { adsConversionsEnabled, captureWebsiteAttribution, hasAdClick, queueAdStage, saveWebsiteAttribution } from './ads-leads.ts';
@@ -31,25 +32,22 @@ import { curriculumForRank, presentLesson } from './curriculum.ts';
 import { handleComms } from './comms-routes.ts';
 import { advanceReferral, attributeReferral, creditBalance, handleRolloverRoutes } from './rollover-routes.ts';
 import { referralCodeFrom } from './referral-bonus.ts';
-import { assertMinorGuardian, splitName } from './names.ts';
+import { copyLeadWaivers, matchHousehold, nameParts, saveStudent } from './enroll-household.ts';
+import { assertMinorGuardian, joinName, splitName } from './names.ts';
+import { assertPublicWriteLimits, type PublicGuardEnv } from './public-guard.ts';
+import { sessionSeatCapacity } from './eligibility.ts';
 import { billingStart } from './billing-wave2.ts';
 import {
   activeKioskSession,
   familyHasLocationAccess,
   noteFirstCheckin,
-  promoteEarliestWaitlist,
 } from './schedule-booking.ts';
-import { bookMembersIntoClass } from './class-booking.ts';
+import { bookMembersIntoClass, cancelMemberBooking } from './class-booking.ts';
 import type { WaiverEnforcementEnv } from './waiver-enforcement.ts';
 import { canOverrideRegistrationBlock, classBookingRules, getRegistrationEligibility } from './registration-eligibility.ts';
-import { assertUuid } from './query.ts';
 import { assertStaffFamilyScope, assertStatementAccess } from './family-scope.ts';
 import { assertHoldLimits } from './school-settings-read.ts';
-import {
-  assertCancelWindow,
-  loadSchoolBookingSettings,
-  sessionWindowFromRow,
-} from './booking-settings.ts';
+import { assertUuid, type SqlPool } from './query.ts';
 
 export type Db = {
   query: (sql: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount: number | null }>;
@@ -322,20 +320,24 @@ export async function handlePlatform(input: {
 
   if (method === 'POST' && parts[1] === 'promotions' && parts[2] === 'bulk') {
     if (role !== 'owner' && role !== 'school_lead') throw new CrmError(403, 'forbidden', 'School lead only.');
-    const created = [];
-    for (const item of body.promotions || []) {
-      const rank = await pool.query(`select id from ranks where canonical_id = $1`, [item.canonicalId]);
-      if (!rank.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
-      await pool.query(
-        `insert into member_rank_events (member_id, rank_id, awarded_on, source) values ($1, $2, $3, 'testing')`,
-        [item.memberId, rank.rows[0].id, item.awardedOn || chicagoToday(now)],
-      );
-      const job = await pool.query(
-        `insert into certificate_jobs (member_id, rank_id, status) values ($1, $2, 'not_generated') returning id, status`,
-        [item.memberId, rank.rows[0].id],
-      );
-      created.push({ memberId: item.memberId, certificate: job.rows[0], pdf: null });
-    }
+    const created = await withTx(pool, async client => {
+      const out = [];
+      for (const item of body.promotions || []) {
+        const memberId = assertUuid(String(item.memberId || ''));
+        const canonicalId = String(item.canonicalId || '');
+        const awardedOn = String(item.awardedOn || chicagoToday(now));
+        const award = await promoteMember(client, actor, {
+          memberId, canonicalId, awardedOn, source: 'testing', sourceRef: `bulk:${memberId}:${canonicalId}:${awardedOn}`,
+        });
+        if (!award.changed) { out.push({ memberId, certificate: null, pdf: null, already: true }); continue; }
+        const job = await client.query(
+          `insert into certificate_jobs (member_id, rank_id, status) select $1, id, 'not_generated' from ranks where canonical_id = $2 returning id, status`,
+          [memberId, canonicalId],
+        );
+        out.push({ memberId, certificate: job.rows[0], pdf: null });
+      }
+      return out;
+    });
     return { status: 201, body: { promotions: created, pdfGenerated: false } };
   }
 
@@ -344,26 +346,7 @@ export async function handlePlatform(input: {
   }
 
   if (method === 'POST' && parts[1] === 'bookings' && parts[3] === 'cancel') {
-    const booking = await pool.query(
-      `select b.id, b.status, b.session_id, b.member_id, m.family_id, s.location_id, s.starts_at, s.cancel_cutoff_min
-       from bookings b
-       join members m on m.id = b.member_id
-       join class_sessions s on s.id = b.session_id
-       where b.id = $1`,
-      [parts[2]],
-    );
-    if (!booking.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
-    if (role === 'family' && !actor.familyIds.includes(booking.rows[0].family_id)) throw new CrmError(404, 'not_found', 'Not found.');
-    const bookingSettings = await loadSchoolBookingSettings(pool, String(booking.rows[0].location_id));
-    assertCancelWindow(bookingSettings, sessionWindowFromRow(booking.rows[0]), now, actor);
-    const wasBooked = booking.rows[0].status === 'booked';
-    await pool.query(`update bookings set status = 'cancelled' where id = $1`, [parts[2]]);
-    let promoted = null;
-    if (wasBooked) {
-      const seat = await promoteEarliestWaitlist(pool, booking.rows[0].session_id);
-      promoted = seat?.id || null;
-    }
-    return { status: 200, body: { cancelled: true, promotedBookingId: promoted } };
+    return cancelMemberBooking(pool, actor, parts[2], now);
   }
 
   if (method === 'POST' && parts[1] === 'check-ins' && parts[2] === 'geofence') {
@@ -410,7 +393,7 @@ export async function handlePlatform(input: {
   }
 
   if (method === 'POST' && parts[1] === 'imports' && parts[2] === 'gymdesk-staging') {
-    if (role === 'family' || role === 'coach') throw new CrmError(403, 'forbidden', 'Staff only.');
+    assertAdmin(actor);
     if (!input.loadStaging) throw new CrmError(403, 'import_local_only', 'Staging import reads fixture files from the job.');
     const fx = await input.loadStaging();
     const parsed = parseStagingImport(fx.membersCsv);
@@ -1020,6 +1003,7 @@ async function publicRoutes(input: {
   env?: PlatformEnv;
 }): Promise<{ status: number; body: unknown }> {
   const { method, parts, search, pool } = input;
+  const guardEnv = (input.env || {}) as PublicGuardEnv;
   const body = (input.body || {}) as Record<string, any>;
   if (method === 'GET' && parts[2] === 'goninja' && parts[3] === 'packages') {
     const locationId = search.get('locationId') || '';
@@ -1042,9 +1026,13 @@ async function publicRoutes(input: {
   }
   if (method === 'POST' && parts[2] === 'goninja' && parts[3] === 'bookings' && !parts[4]) {
     const accessKey = randomUUID();
+    assertUuid(String(body.slotId || ''));
+    assertUuid(String(body.packageId || ''));
+    if (!String(body.hostName || '').trim() || !String(body.hostEmail || '').includes('@')) throw new CrmError(400, 'bad_booking', 'A name and email are required.');
+    await assertPublicWriteLimits(pool as unknown as SqlPool, guardEnv, { endpoint: 'party_booking', email: body.hostEmail, target: 'all', perTarget: 20 });
     try {
       const saved = await withTx(pool, async client => {
-        const slot = await client.query(`select id, location_id from party_slots where id = $1 and status = 'open' for update`, [body.slotId]);
+        const slot = await client.query(`select id, location_id from party_slots where id = $1 and status = 'open' and starts_at > now() for update`, [body.slotId]);
         if (!slot.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
         const taken = await client.query(`select 1 from party_bookings where slot_id = $1 and status not in ('cancelled', 'canceled')`, [body.slotId]);
         if (taken.rowCount) throw new CrmError(409, 'slot_taken', 'That party time is already booked.');
@@ -1110,12 +1098,17 @@ async function publicRoutes(input: {
   }
   if (method === 'POST' && parts[2] === 'trials') {
     const age = Number(String(body.childAge).replace(/[^0-9].*$/, ''));
+    const sessionId = assertUuid(String(body.sessionId || ''));
+    const email = String(body.email || '').trim().toLowerCase();
+    if (!String(body.guardianName || '').trim() || !String(body.childName || '').trim()) throw new CrmError(400, 'bad_lead', 'Guardian and child names are required.');
+    if (!email.includes('@') || email.includes(' ')) throw new CrmError(400, 'bad_email', 'An email is required.');
     const session = await pool.query(
-      `select id, location_id, age_min, age_max, capacity from class_sessions where id = $1 and trial_open`,
-      [body.sessionId],
+      `select id, location_id, age_min, age_max from class_sessions where id = $1 and trial_open`,
+      [sessionId],
     );
     if (!session.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
     const row = session.rows[0];
+    await assertPublicWriteLimits(pool as unknown as SqlPool, guardEnv, { endpoint: 'trial', email, target: sessionId, perTarget: 30 });
     if ((row.age_min != null && age < row.age_min) || (row.age_max != null && age > row.age_max)) {
       throw new CrmError(422, 'age', 'That class is for a different age group.');
     }
@@ -1135,6 +1128,24 @@ async function publicRoutes(input: {
     }
     const attribution = captureWebsiteAttribution(body);
     const saved = await withTx(pool, async client => {
+      const open = (await client.query(
+        `select status, starts_at, capacity from class_sessions where id = $1 and trial_open for update`,
+        [sessionId],
+      )).rows[0];
+      if (!open || open.status !== 'scheduled' || new Date(open.starts_at) <= new Date()) {
+        throw new CrmError(409, 'session_closed', 'That class is no longer open. Choose another time.');
+      }
+      const seats = (await client.query(
+        `select count(*)::int as taken,
+                count(*) filter (where lower(l.email) = $2 and lower(l.child_name) = lower($3))::int as mine
+           from bookings b left join leads l on l.id = b.lead_id
+          where b.session_id = $1 and b.status = 'booked'`,
+        [sessionId, email, String(body.childName).trim()],
+      )).rows[0];
+      if (Number(seats.mine)) throw new CrmError(409, 'already_booked', 'That child already has a spot in this class.');
+      if (Number(seats.taken) >= sessionSeatCapacity(Number(open.capacity))) {
+        throw new CrmError(409, 'full', 'That class is full. Choose another time.');
+      }
       const lead = await client.query(
         `insert into leads
            (location_id, guardian_name, email, child_name, child_age, source, status, pipeline_status, utm,
@@ -1223,6 +1234,7 @@ async function publicRoutes(input: {
     const childName = String(body.childName || '').trim();
     if (!guardianName || !childName) throw new CrmError(400, 'bad_lead', 'Guardian and child names are required.');
     if (!email.includes('@') || email.includes(' ')) throw new CrmError(400, 'bad_email', 'An email is required.');
+    await assertPublicWriteLimits(pool as unknown as SqlPool, guardEnv, { endpoint: 'enroll_lead', email, target: locationId, perTarget: 60 });
     const attribution = captureWebsiteAttribution(body);
     const saved = await withTx(pool, async client => {
       const lead = await client.query(
@@ -1261,23 +1273,21 @@ async function publicRoutes(input: {
 }
 
 async function convertLead(client: Db, lead: any, body: Record<string, any> = {}, actorEmail: string | null = null) {
-  let guardian = await client.query(`select id from guardians where email = $1`, [lead.email]);
-  if (!guardian.rowCount) {
-    guardian = await client.query(
-      `insert into guardians (email, first_name, last_name) values ($1, $2, $3) returning id`,
-      [lead.email, lead.guardian_name, lead.guardian_name],
-    );
-  }
-  const family = await client.query(`insert into families (display_name) values ($1) returning id`, [lead.child_name]);
-  await client.query(
-    `insert into guardian_families (family_id, guardian_id, role) values ($1, $2, 'payer') on conflict do nothing`,
-    [family.rows[0].id, guardian.rows[0].id],
-  );
-  const member = await client.query(
-    `insert into members (family_id, location_id, first_name, last_name, status, prospect_age)
-     values ($1, $2, $3, $4, 'trial', $5) returning id`,
-    [family.rows[0].id, lead.location_id, lead.child_name, lead.guardian_name, lead.child_age],
-  );
+  await client.query(`select 1 from leads where id = $1 for update`, [lead.id]);
+  const now = (await client.query(
+    `select l.converted_member_id, m.family_id from leads l join members m on m.id = l.converted_member_id where l.id = $1`,
+    [lead.id],
+  )).rows[0];
+  if (now) return { familyId: now.family_id, memberId: now.converted_member_id, leadId: lead.id, referral: null };
+  const parent = nameParts(lead.guardian_name);
+  const child = lead.first_name ? { first: lead.first_name, last: lead.last_name || '' } : nameParts(lead.child_name);
+  const student = { first: child.first || parent.first, last: child.last || parent.last, birthDate: null };
+  const { familyId } = await matchHousehold(client, {
+    first: lead.guardian_first_name || parent.first, last: lead.guardian_last_name || parent.last, email: lead.email || '', phone: lead.phone || '',
+  }, joinName(student.first, student.last));
+  const { memberId, enrolledAt } = await saveStudent(client, familyId, lead.location_id, student);
+  if (enrolledAt) throw new CrmError(409, 'already_member', `${student.first} already has a membership at ${enrolledAt}.`);
+  await client.query(`update members set status = 'trial', prospect_age = coalesce(prospect_age, $2) where id = $1`, [memberId, lead.child_age]);
   let plan = await client.query(`select id from plans where location_id = $1 and name = 'Trial' limit 1`, [lead.location_id]);
   if (!plan.rowCount) {
     plan = await client.query(
@@ -1289,34 +1299,22 @@ async function convertLead(client: Db, lead: any, body: Record<string, any> = {}
   const membership = await client.query(
     `insert into memberships (family_id, location_id, plan_id, status, biller, started_on, anchor_on)
      values ($1, $2, $3, 'trial', 'gymdesk', $4, $4) returning id`,
-    [family.rows[0].id, lead.location_id, plan.rows[0].id, today],
+    [familyId, lead.location_id, plan.rows[0].id, today],
   );
   await client.query(
     `insert into membership_members (membership_id, member_id) values ($1, $2)`,
-    [membership.rows[0].id, member.rows[0].id],
+    [membership.rows[0].id, memberId],
   );
-  const waivers = await client.query(`select * from lead_waivers where lead_id = $1`, [lead.id]);
-  for (const waiver of waivers.rows) {
-    await client.query(
-      `insert into waivers (family_id, member_id, location_id, waiver_version, signed_on, minor)
-       values ($1, $2, $3, $4, $5, true)`,
-      [family.rows[0].id, member.rows[0].id, lead.location_id, waiver.waiver_version, waiver.signed_on],
-    );
-    await client.query(
-      `insert into member_documents (family_id, member_id, kind, title, signed_on, minor)
-       values ($1, $2, 'waiver', $3, $4, true)`,
-      [family.rows[0].id, member.rows[0].id, waiver.waiver_version, waiver.signed_on],
-    );
-  }
+  await copyLeadWaivers(client, lead.id, familyId, memberId, lead.location_id);
   await client.query(
     `update attributions set family_id = $2, member_id = $3 where lead_id = $1`,
-    [lead.id, family.rows[0].id, member.rows[0].id],
+    [lead.id, familyId, memberId],
   );
-  await client.query(`update leads set pipeline_status = 'converted', status = 'enrolled' where id = $1`, [lead.id]);
+  await client.query(`update leads set pipeline_status = 'converted', status = 'enrolled', converted_member_id = $2 where id = $1`, [lead.id, memberId]);
   await client.query(
     `insert into ledger_entries (occurred_on, family_id, member_id, location_id, source_type, source_id, amount_cents, memo)
      values ($1, $2, $3, $4, 'membership', $5, 0, 'trial conversion')`,
-    [today, family.rows[0].id, member.rows[0].id, lead.location_id, membership.rows[0].id],
+    [today, familyId, memberId, lead.location_id, membership.rows[0].id],
   );
   const referralCode = referralCodeFrom(body);
   if (referralCode) {
@@ -1331,13 +1329,13 @@ async function convertLead(client: Db, lead: any, body: Record<string, any> = {}
   }
   const referral = await advanceReferral(client, {
     leadId: lead.id,
-    familyId: family.rows[0].id,
-    memberId: member.rows[0].id,
+    familyId,
+    memberId,
     locationId: lead.location_id,
     guardianName: lead.guardian_name || '',
     actorEmail,
   });
-  return { familyId: family.rows[0].id, memberId: member.rows[0].id, leadId: lead.id, referral };
+  return { familyId, memberId, leadId: lead.id, referral };
 }
 
 async function checkInFamily(pool: PoolLike, input: {

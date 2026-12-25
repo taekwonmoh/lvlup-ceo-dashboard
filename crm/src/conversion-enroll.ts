@@ -65,6 +65,7 @@ import { prepareCharge, type ChargeEnv } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { insertConvertedMember, type ConvertibleLead } from './members-pipeline.ts';
+import { merchantAccountFor } from './billing.ts';
 import { assertUuid, isUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 // ===========================================================================
@@ -114,10 +115,13 @@ function assertCleanPayload(body: Record<string, unknown>): void {
   }
 }
 
-/** Refuse to run against a live gateway — a conversion enrollment never does. */
-function assertNoLiveGateway(env: ConversionEnrollEnv): void {
-  if (env?.AUTHORIZENET_LIVE === '1') {
-    throw new CrmError(403, 'live_disabled', 'Enrollment cannot run against a live Authorize.net gateway.');
+/**
+ * With live payments on, a family cannot make itself an active member: only staff enroll.
+ * A website signup becomes a request that staff approve (enroll-household.ts).
+ */
+export function assertStaffEnrollsLive(env: ConversionEnrollEnv, staff: boolean): void {
+  if (env?.AUTHORIZENET_LIVE === '1' && !staff) {
+    throw new CrmError(403, 'live_disabled', 'Ask the front desk to finish your sign-up.');
   }
 }
 
@@ -245,7 +249,7 @@ export async function listPlans(
      from plans p
      join locations l on l.id = p.location_id
      where p.active = true
-       and ($1::text is null or l.brand = $1::text)
+       and ($1::text is null or l.brand::text = $1::text)
        and ($2::text is null or p.location_id = $2::text)
      order by l.brand, p.program, p.amount_cents, p.name`,
     [brand || null, locationId || null],
@@ -330,7 +334,7 @@ async function loadLead(pool: SqlPool, leadId: string): Promise<LeadRow> {
   const id = assertUuid(leadId);
   const r = await pool.query(
     `select id, location_id, pipeline_status, first_name, last_name, child_name,
-            guardian_name, email, converted_member_id
+            guardian_name, guardian_first_name, guardian_last_name, email, phone, converted_member_id
      from leads where id = $1`,
     [id],
   );
@@ -396,6 +400,15 @@ async function loadTeamAddons(pool: SqlPool, raw: unknown, locationId: string): 
   return unique;
 }
 
+/** A saved card may only be attached to its own family, at the school's own card account. */
+export async function assertFamilyProfile(db: Sql, profileId: string, familyId: string, locationId: string): Promise<void> {
+  const found = await db.query(
+    `select 1 from payment_profiles where id = $1 and family_id = $2 and location_id = any ($3::text[])`,
+    [profileId, familyId, [locationId, merchantAccountFor(locationId).merchantLocationId]],
+  );
+  if (!found.rowCount) throw new CrmError(400, 'bad_payment_profile', 'That saved card does not belong to this family.');
+}
+
 /**
  * convertWithPlan — the shared backend for both callers. Converts the trial
  * (reusing the pipeline's member-creation), attaches the chosen plan as a
@@ -407,10 +420,8 @@ export async function convertWithPlan(
   env: ConversionEnrollEnv,
   input: ConvertWithPlanInput,
 ): Promise<DispatchResult> {
-  // The money path is closed before anything is written: never run against live.
-  assertNoLiveGateway(env);
-
   const selfEmail = authorizeEnrollMode(input.actor, input.mode);
+  assertStaffEnrollsLive(env, input.mode === 'staff');
   const actor = input.actor as Actor;
   // Scan only the caller-supplied payload (never the actor/mode internals).
   assertCleanPayload({
@@ -500,7 +511,9 @@ export async function convertWithPlan(
   let result: { memberId: string; membershipId: string; enrollmentId: string };
   try {
     result = await withTx(pool, async (client: Sql) => {
-      const { memberId, familyId } = await insertConvertedMember(client, lead);
+      const { memberId, familyId, enrolledAt } = await insertConvertedMember(client, lead);
+      if (enrolledAt) throw new CrmError(409, 'already_member', `This student already has a membership at ${enrolledAt}.`);
+      if (paymentProfileRef) await assertFamilyProfile(client, paymentProfileRef, familyId, String(lead.location_id));
 
       // Attach the plan: one membership, one plan, one rate. payment_method_on_file
       // is true only when a vaulted profile was supplied. NO charge is sent.

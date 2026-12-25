@@ -230,7 +230,7 @@ test('a database error never echoes the connection string', async () => {
   const pool = stubPool(async () => { throw new Error('query failed ' + HYPER_URL); });
   const res = await call('/v1/imports/status', env, { token: token('staff'), pool });
   assert.equal(res.status, 500);
-  assert.equal(res.json.error.message, 'Request failed.');
+  assert.equal(res.json.error.message, 'Something went wrong. Try again.');
   assertClean(res.text);
 });
 

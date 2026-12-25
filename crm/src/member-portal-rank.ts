@@ -150,6 +150,13 @@ function beltFromRankDef(rank: RankDef): Pick<PortalRank, 'beltRank' | 'rankName
   };
 }
 
+/** The member app's own key for a catalog belt, or null when its ladder does not have it. */
+export function portalBeltKey(canonicalId: string): { system: BeltSystem; key: string } | null {
+  const rank = rankById(canonicalId);
+  const belt = rank ? beltFromRankDef(rank) : null;
+  return belt?.system && belt.catalog ? { system: belt.system, key: belt.catalog.key } : null;
+}
+
 function beltFromLabel(label: string): Pick<PortalRank, 'beltRank' | 'rankName' | 'system' | 'rankKey' | 'catalog'> | null {
   const raw = text(label);
   if (!raw || isLegacyLabel(raw) || isInstructorLabel(raw)) return null;

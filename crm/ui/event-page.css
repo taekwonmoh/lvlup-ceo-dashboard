@@ -72,3 +72,4 @@ body[data-brand="goninja"] .event-body .text { color: #d80000; }
 .event-page .cf-fields { display: flex; flex-direction: column; gap: 10px; margin: 4px 0; }
 .event-page .cf-fields label { display: flex; flex-direction: column; gap: 4px; }
 .event-page .cf-fields .req { color: #d7263d; }
+.ev-closed { max-width: 520px; margin: 0 auto; padding: 72px 20px; text-align: center; }

@@ -78,6 +78,7 @@ test('canonical journeys evaluate in dry-run and messaging stays on the family t
   const list = await api('GET', '/v1/automations', admin);
   assert.equal(list.status, 200, JSON.stringify(list.json));
   assert.equal(list.json.sent, false);
+  assert.equal(list.json.statusLabel, 'Not sending yet');
   assert.equal(list.json.automations.length, AUTOMATION_CATALOG.length);
   const counts: Record<string, number> = {};
   for (const row of list.json.automations) counts[row.category] = (counts[row.category] || 0) + 1;

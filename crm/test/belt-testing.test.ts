@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Sql } from '../src/query.ts';
+import type { SqlPool } from '../src/query.ts';
 import { CrmError } from '../src/errors.ts';
 import type { Actor } from '../src/auth.ts';
 import { handleTestingEvents, isTestingEventsPath, beltTestingEnabled, beltOrderReport } from '../src/belt-testing.ts';
@@ -32,15 +32,16 @@ function pool() {
   let classCount = 20; // default: comfortably over the 12-class minimum
   let lastPromotion: string | null = null;
   const uid = () => '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0');
-  return {
+  const api: any = {
     _events: events, _regs: regs,
     setClasses: (n: number) => { classCount = n; },
     setLastPromotion: (d: string | null) => { lastPromotion = d; },
     query: async (sql: string, params: unknown[] = []) => {
+      if (/left join lateral/i.test(sql)) return { rows: [{ rank_label: 'White', program_label: 'Taekwondo', event_id: null }], rowCount: 1 };
       // Testing class gate: last promotion + classes-since count.
       if (/from member_rank_events/i.test(sql)) return { rows: [{ d: lastPromotion }], rowCount: 1 };
       if (/from bookings b/i.test(sql) && /counts_toward_rank/i.test(sql)) return { rows: [{ n: classCount }], rowCount: 1 };
-      if (/^\s*insert into testing_events/i.test(sql)) { const [name, test_on, location_id, price_cents] = params as any[]; const r = { id: uid(), name, test_on, location_id, price_cents, status: 'planned' }; events.push(r); return { rows: [r], rowCount: 1 }; }
+      if (/^\s*insert into testing_events/i.test(sql)) { const [name, test_on, location_id, price_cents] = params as any[]; const r = { id: uid(), name, test_on, held_on: test_on, location_id, price_cents, status: 'planned' }; events.push(r); return { rows: [r], rowCount: 1 }; }
       if (/from testing_events where id/i.test(sql)) { const e = events.find(x => x.id === params[0]); return { rows: e ? [e] : [], rowCount: e ? 1 : 0 }; }
       if (/from testing_events/i.test(sql)) { const scope = params.find(p => Array.isArray(p)) as string[] | undefined; const out = scope ? events.filter(e => scope.includes(e.location_id)) : events; return { rows: out, rowCount: out.length }; }
       if (/select id, location_id from members where id/i.test(sql)) { const loc = members[params[0] as string]; return { rows: loc ? [{ id: params[0], location_id: loc }] : [], rowCount: loc ? 1 : 0 }; }
@@ -52,7 +53,7 @@ function pool() {
         return { rows: [r], rowCount: 1 };
       }
       if (/from testing_registrations r join members m/i.test(sql)) { const rows = regs.filter(r => r.testing_event_id === params[0]); return { rows, rowCount: rows.length }; }
-      if (/select id, promoted from testing_registrations where id/i.test(sql)) { const r = regs.find(x => x.id === params[0] && x.testing_event_id === params[1]); return { rows: r ? [{ id: r.id, promoted: r.promoted }] : [], rowCount: r ? 1 : 0 }; }
+      if (/select id, member_id, next_rank, status, promoted from testing_registrations where id/i.test(sql)) { const r = regs.find(x => x.id === params[0] && x.testing_event_id === params[1]); return { rows: r ? [{ ...r }] : [], rowCount: r ? 1 : 0 }; }
       if (/^\s*update testing_registrations set/i.test(sql)) {
         const r = regs.find(x => x.id === params[0]); if (!r) return { rows: [], rowCount: 0 };
         // Apply each `col = $N` to the matching param, skipping the WHERE key (id).
@@ -62,9 +63,14 @@ function pool() {
         }
         return { rows: [], rowCount: 1 };
       }
+      // The promotion itself is proven against Postgres in promote-db.test.ts.
+      if (/from members where id = \$1 for update/i.test(sql)) return { rows: [{ location_id: members[params[0] as string] }], rowCount: 1 };
+      if (/from ranks where canonical_id/i.test(sql)) return { rows: [{ id: 'rank-1', name: 'Yellow' }], rowCount: 1 };
       return { rows: [], rowCount: 0 };
     },
-  } as unknown as Sql & { _events: any[]; _regs: any[]; setClasses: (n: number) => void; setLastPromotion: (d: string | null) => void };
+  };
+  api.connect = async () => ({ query: api.query, release() {} });
+  return api as SqlPool & { _events: any[]; _regs: any[]; setClasses: (n: number) => void; setLastPromotion: (d: string | null) => void };
 }
 
 test('path + flag helpers', () => {
@@ -206,7 +212,7 @@ test('staff UI exposes the testing-events page', () => {
   assert.match(js, /\/v1\/testing-events/);
   assert.match(js, /act === 'bt-create'/);
   assert.match(js, /act === 'bt-promote'/);
-  assert.match(js, /BELT_TESTING_ENABLED=0/);
+  assert.doesNotMatch(js, /BELT_TESTING_ENABLED=0/);
 });
 
 test('migration 103 is additive, dev-only, never deploys / never charges', () => {

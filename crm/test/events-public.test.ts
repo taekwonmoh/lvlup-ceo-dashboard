@@ -77,7 +77,7 @@ const eventRow: Row = {
   registered: 1,
   member_price_cents: 14900,
   non_member_price_cents: 17900,
-  published: false,
+  published: true,
 };
 
 const tierRows: Row[] = [
@@ -250,6 +250,14 @@ test('handleEventsPublic: a signed-in member quotes at member price', async () =
   assert.equal((res!.body as any).charges, false);
 });
 
+test('handleEventsPublic: a draft event is not public', async () => {
+  const { pool } = makePool({ event: { ...eventRow, published: false }, tiers: tierRows });
+  await assert.rejects(
+    handleEventsPublic({ method: 'GET', parts: ['v1', 'public', 'events', 'summer-camp-2027-06-14'], search: new URLSearchParams(), body: {}, actor: null, pool }),
+    (err: unknown) => err instanceof CrmError && err.status === 404,
+  );
+});
+
 test('handleEventsPublic: POST book previews a guest booking; bad method is 405', async () => {
   const { pool } = makePool({ event: eventRow, tiers: tierRows });
   const res = await handleEventsPublic({
@@ -279,6 +287,8 @@ function makeWritePool(seed: Seed = {}): { pool: SqlPool; calls: string[] } {
     if (sql.startsWith('select id, slug, name, brand')) return { rows: seed.event ? [seed.event] : [], rowCount: 1 };
     if (sql.includes('from event_price_tiers')) return { rows: seed.tiers || [], rowCount: (seed.tiers || []).length };
     if (sql.includes('from discount_definitions')) return { rows: seed.discounts || [], rowCount: 0 };
+    if (sql === 'begin' || sql === 'commit' || sql === 'rollback' || sql.includes('public_rate_events')) return { rows: [], rowCount: 0 };
+    if (sql.startsWith('select capacity')) return { rows: [{ capacity: 20, registered: 0, published: true, cancelled_at: null, last_day: null }], rowCount: 1 };
     if (sql.startsWith('select family_id from members')) return { rows: [{ family_id: 'fam-1' }], rowCount: 1 };
     if (sql.startsWith('insert into leads')) return { rows: [{ id: 'lead-1' }], rowCount: 1 };
     if (sql.startsWith('insert into event_registrations')) return { rows: [{ id: 'reg-1' }], rowCount: 1 };
@@ -290,13 +300,17 @@ function makeWritePool(seed: Seed = {}): { pool: SqlPool; calls: string[] } {
 }
 
 test('book persists a guest registration only when EVENT_PUBLIC_BOOKING_ENABLED is on', async () => {
-  const { pool, calls } = makeWritePool({ event: eventRow, tiers: tierRows });
-  const res = await handleEventsPublic({
+  const { pool, calls } = makeWritePool({ event: { ...eventRow, non_member_price_cents: 0 }, tiers: [] });
+  const request = {
     method: 'POST', parts: ['v1', 'public', 'events', 'summer-camp-2027-06-14', 'book'],
     search: new URLSearchParams(),
     body: { name: 'Jordan Guardian', child: 'Sam', age: 8, email: 'jordan@example.test', on: '2027-05-01' },
-    actor: null, pool, env: { EVENT_PUBLIC_BOOKING_ENABLED: '1' },
-  });
+    actor: null, env: { EVENT_PUBLIC_BOOKING_ENABLED: '1' },
+  };
+  const paid = makeWritePool({ event: eventRow, tiers: tierRows });
+  await assert.rejects(handleEventsPublic({ ...request, pool: paid.pool }), (err: unknown) => err instanceof CrmError && err.code === 'call_school' && /Call the school/.test(err.message));
+  assert.equal(paid.calls.some(s => s.startsWith('insert')), false, 'an unpaid fee saves nothing');
+  const res = await handleEventsPublic({ ...request, pool });
   assert.equal(res!.status, 201);
   const b = res!.body as any;
   assert.equal(b.persisted, true);

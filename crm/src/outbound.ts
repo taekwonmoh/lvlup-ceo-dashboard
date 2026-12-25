@@ -449,17 +449,22 @@ async function putOnWire(
 /**
  * Send SMS that were deferred for quiet hours and are now due.
  * Still honors the SMS flag, the allowlist, and opt-out. Returns counts only.
+ * A text more than DEFERRED_MAX_HOURS late is dropped: it is about a day that
+ * has passed, and a backlog must not reach every family at once.
  */
+export const DEFERRED_MAX_HOURS = 12;
+
 export async function flushDeferred(
   env: OutboundEnv | undefined,
   deps: OutboundDeps,
   now = new Date(),
-): Promise<{ flushed: number; dropped: number; failed: number; waiting: number }> {
-  const counts = { flushed: 0, dropped: 0, failed: 0, waiting: 0 };
+): Promise<{ flushed: number; dropped: number; failed: number; waiting: number; expired: number }> {
+  const counts = { flushed: 0, dropped: 0, failed: 0, waiting: 0, expired: 0 };
   if (!deps.log) return counts;
   if (!smsChannelEnabled(env)) return counts;
   let due: LogEntry[] = [];
   try {
+    counts.expired = await deps.log.expire(new Date(now.getTime() - DEFERRED_MAX_HOURS * 3600_000).toISOString());
     due = await deps.log.due(now.toISOString());
   } catch {
     return counts;
@@ -492,6 +497,12 @@ export async function flushDeferred(
       continue;
     }
     try {
+      if (deps.checkSuppressed && await deps.checkSuppressed('sms', to)) {
+        await deps.log.markSuppressed(row.id);
+        counts.dropped += 1;
+        continue;
+      }
+      if (!await deps.log.claim(row.id)) continue;
       const sent = await sendSms(
         { ...(env || {}), AUTOMATION_DELIVERY_ENABLED: '1' },
         {

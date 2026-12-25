@@ -15,7 +15,9 @@ import type { Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { assertStaff, canSeeLocation } from './auth.ts';
 import { isLocationId } from './automations.ts';
-import { assertUuid, rethrowDb, type Sql, type SqlPool } from './query.ts';
+import { cancelLockedSession, restoreLockedSession, waitingFor } from './class-sessions.ts';
+import { chicagoToday } from './dates.ts';
+import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 export type ScheduleBuilderEnv = { SCHEDULE_BUILDER_ENABLED?: string };
 
@@ -183,7 +185,8 @@ const SELECT_TEMPLATE = `select id, location_id, program, title, weekdays, weekd
   to_char(start_local, 'HH24:MI') as start_local, duration_min, capacity, waitlist_capacity,
   instructors, room, rank_range, age_min, age_max, credit_weight, credit_program, fee_mode,
   price_cents, drop_in_cents, book_open_hours, book_close_min, cancel_cutoff_min, session_kind,
-  plan_codes, week_of_month, starts_on::text as starts_on, ends_on::text as ends_on, active`;
+  plan_codes, week_of_month, starts_on::text as starts_on, ends_on::text as ends_on, active, instructor,
+  (select max(cs.occurrence_on)::text from class_sessions cs where cs.template_id = class_templates.id) as scheduled_through`;
 
 export async function listTemplates(pool: Sql, actor: Actor | null, locationId?: string) {
   const staff = requireStaff(actor);
@@ -200,8 +203,6 @@ export async function listTemplates(pool: Sql, actor: Actor | null, locationId?:
   } catch (err) { throw rethrowDb(err); }
 }
 
-function templateRowToSession(/* placeholder for symmetry */) { /* materialize is done in SQL */ }
-
 /** Insert a template. Gated: off ⇒ preview (nothing written). */
 export async function createTemplate(env: ScheduleBuilderEnv, pool: SqlPool, actor: Actor | null, body: Record<string, unknown>) {
   const staff = requireStaff(actor);
@@ -210,22 +211,139 @@ export async function createTemplate(env: ScheduleBuilderEnv, pool: SqlPool, act
   if (!scheduleBuilderEnabled(env)) {
     return { status: 200, body: { enabled: false, persisted: false, mode: 'preview' as const, template: t } };
   }
+  const from = cleanDate(body.from);
+  const through = cleanDate(body.through);
+  if (from && through && through < from) throw new CrmError(400, 'bad_range', 'through cannot be before from.');
   try {
-    const res = await pool.query(
-      `insert into class_templates
-        (location_id, program, title, weekdays, weekday, start_local, duration_min, capacity,
-         waitlist_capacity, instructors, room, rank_range, age_min, age_max, credit_weight,
-         credit_program, fee_mode, price_cents, drop_in_cents, book_open_hours, book_close_min,
-         cancel_cutoff_min, session_kind, plan_codes, week_of_month, starts_on, ends_on, active)
-       values ($1,$2,$3,$4::int[],$5,$6::time,$7,$8,$9,$10::text[],$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24::text[],$25,$26,$27,$28)
-       returning id`,
-      [t.locationId, t.program, t.title, t.weekdays, t.weekdays[0], t.startLocal, t.durationMin, t.capacity,
-       t.waitlistCapacity, t.instructors, t.room, t.rankRange, t.ageMin, t.ageMax, t.creditWeight,
-       t.creditProgram, t.feeMode, t.priceCents, t.dropInCents, t.bookOpenHours, t.bookCloseMin,
-       t.cancelCutoffMin, t.sessionKind, t.planCodes, t.weekOfMonth, t.startsOn, t.endsOn, t.active],
-    );
-    return { status: 201, body: { enabled: true, persisted: true, id: String(res.rows[0].id), template: t } };
+    return await withTx(pool, async db => {
+      const id = await insertTemplate(db, t);
+      const created = from && through ? (await addSessions(db, id, templateDates(t, from, through))) : 0;
+      return { status: 201, body: { enabled: true, persisted: true, id, template: t, created } };
+    });
   } catch (err) { throw rethrowDb(err); }
+}
+
+async function insertTemplate(db: Sql, t: TemplateFields): Promise<string> {
+  const res = await db.query(
+    `insert into class_templates
+      (location_id, program, title, weekdays, weekday, start_local, duration_min, capacity,
+       waitlist_capacity, instructors, room, rank_range, age_min, age_max, credit_weight,
+       credit_program, fee_mode, price_cents, drop_in_cents, book_open_hours, book_close_min,
+       cancel_cutoff_min, session_kind, plan_codes, week_of_month, starts_on, ends_on, active, instructor, desk_edited_at)
+     values ($1,$2,$3,$4::int[],$5,$6::time,$7,$8,$9,$10::text[],$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24::text[],$25,$26,$27,$28,$29,now())
+     returning id`,
+    [t.locationId, t.program, t.title, t.weekdays, t.weekdays[0], t.startLocal, t.durationMin, t.capacity,
+     t.waitlistCapacity, t.instructors, t.room, t.rankRange, t.ageMin, t.ageMax, t.creditWeight,
+     t.creditProgram, t.feeMode, t.priceCents, t.dropInCents, t.bookOpenHours, t.bookCloseMin,
+     t.cancelCutoffMin, t.sessionKind, t.planCodes, t.weekOfMonth, t.startsOn, t.endsOn, t.active, t.instructors[0] || null],
+  );
+  return String(res.rows[0].id);
+}
+
+/** The days a class runs in a window. A class that is switched off runs on none. */
+function templateDates(t: { weekdays: number[]; weekOfMonth?: number | null; startsOn?: string | null; endsOn?: string | null; active?: boolean }, from: string, through: string): string[] {
+  return t.active === false ? [] : occurrenceDates(t, from, through);
+}
+
+/**
+ * Adds the dated classes that are missing. A day the school is closed gets a canceled
+ * class, so opening the day again brings it back.
+ */
+async function addSessions(db: Sql, templateId: string, dates: string[]): Promise<number> {
+  if (!dates.length) return 0;
+  const res = await db.query(
+    `insert into class_sessions
+       (template_id, location_id, title, starts_at, ends_at, capacity, status, program,
+        waitlist_capacity, age_min, age_max, occurrence_on, credit_weight, credit_program,
+        fee_mode, price_cents, drop_in_cents, session_kind, book_open_hours, book_close_min, cancel_cutoff_min,
+        cancelled_at, cancel_reason, cancelled_closure_id, desk_edited_at)
+     select t.id, t.location_id, t.title,
+            (day.on_day + t.start_local) at time zone 'America/Chicago',
+            ((day.on_day + t.start_local) at time zone 'America/Chicago') + make_interval(mins => t.duration_min),
+            t.capacity, case when shut.id is null then 'scheduled' else 'cancelled' end, t.program, t.waitlist_capacity, t.age_min, t.age_max, day.on_day,
+            t.credit_weight, t.credit_program, t.fee_mode, t.price_cents, t.drop_in_cents, t.session_kind,
+            t.book_open_hours, t.book_close_min, t.cancel_cutoff_min,
+            case when shut.id is null then null else now() end, shut.note, shut.id,
+            case when shut.id is null then null else now() end
+       from class_templates t
+       cross join unnest($2::date[]) as day(on_day)
+       left join lateral (
+         select c.id, c.note from class_closures c
+          where c.closed_on = day.on_day and c.template_id is null and (c.location_id is null or c.location_id = t.location_id)
+          order by c.created_at limit 1
+       ) shut on true
+      where t.id = $1
+     on conflict (template_id, occurrence_on) where template_id is not null do nothing
+     returning id`,
+    [templateId, dates],
+  );
+  return res.rowCount || 0;
+}
+
+const NOT_ON_SCHEDULE = 'No longer on the schedule';
+
+/**
+ * Brings the classes already on the calendar, from one day on, in line with the edited
+ * class. A day given its own time or name keeps it and is reported back. A day the class no
+ * longer runs is canceled and its bookings freed. Spots never drop below the people booked.
+ */
+async function applyToFuture(db: Sql, actor: Actor, templateId: string, t: TemplateFields, from: string) {
+  const rows = (await db.query(
+    `select id, occurrence_on::text as on_day, status, detached, cancel_reason, location_id,
+            starts_at <> (occurrence_on + $3::time) at time zone 'America/Chicago' as moves
+       from class_sessions
+      where template_id = $1 and occurrence_on >= $2::date and starts_at > now()
+      order by occurrence_on, id for update`,
+    [templateId, from, t.startLocal],
+  )).rows;
+  const through = rows.reduce((last: string, row) => (String(row.on_day) > last ? String(row.on_day) : last), from);
+  const dates = templateDates(t, from, through);
+  const runs = new Set(dates);
+  let canceled = 0;
+  let people = 0;
+  const update: string[] = [];
+  const moved: string[] = [];
+  const leftAlone: string[] = [];
+  for (const row of rows) {
+    const id = String(row.id);
+    if (!runs.has(String(row.on_day))) {
+      if (row.status !== 'scheduled') continue;
+      people += await cancelLockedSession(db, actor, id, String(row.location_id), NOT_ON_SCHEDULE);
+      canceled += 1;
+      continue;
+    }
+    if (row.status === 'cancelled' && row.cancel_reason === NOT_ON_SCHEDULE) await restoreLockedSession(db, actor, id, String(row.location_id));
+    if (row.detached) {
+      if (row.status === 'scheduled') leftAlone.push(String(row.on_day));
+      continue;
+    }
+    update.push(id);
+    if (row.moves) moved.push(id);
+  }
+  const changed = await db.query(
+    `update class_sessions cs
+        set title = t.title, program = t.program,
+            starts_at = (cs.occurrence_on + t.start_local) at time zone 'America/Chicago',
+            ends_at = ((cs.occurrence_on + t.start_local) at time zone 'America/Chicago') + make_interval(mins => t.duration_min),
+            capacity = case when cs.own_capacity then cs.capacity
+              else greatest(t.capacity, (select count(*)::int from bookings b where b.session_id = cs.id and b.status = 'booked')) end,
+            waitlist_capacity = t.waitlist_capacity, age_min = t.age_min, age_max = t.age_max,
+            credit_weight = t.credit_weight, credit_program = t.credit_program, fee_mode = t.fee_mode,
+            price_cents = t.price_cents, drop_in_cents = t.drop_in_cents, session_kind = t.session_kind,
+            book_open_hours = t.book_open_hours, book_close_min = t.book_close_min,
+            cancel_cutoff_min = t.cancel_cutoff_min, desk_edited_at = now()
+       from class_templates t
+      where t.id = cs.template_id and cs.id = any($1::uuid[])
+      returning cs.capacity > t.capacity and not cs.own_capacity as kept_larger`,
+    [update],
+  );
+  const added = await addSessions(db, templateId, dates);
+  return {
+    changed: changed.rowCount || 0, added, canceled, people,
+    keptLarger: changed.rows.filter(row => row.kept_larger === true).length,
+    leftAlone,
+    oldTime: await waitingFor(db, moved),
+  };
 }
 
 export async function updateTemplate(env: ScheduleBuilderEnv, pool: SqlPool, actor: Actor | null, id: string, body: Record<string, unknown>) {
@@ -236,24 +354,32 @@ export async function updateTemplate(env: ScheduleBuilderEnv, pool: SqlPool, act
   if (!scheduleBuilderEnabled(env)) {
     return { status: 200, body: { enabled: false, persisted: false, mode: 'preview' as const, id: templateId, template: t } };
   }
+  const future = body.applyTo === 'future';
+  const from = cleanDate(body.from) || chicagoToday();
   try {
-    const owner = await pool.query(`select location_id from class_templates where id = $1`, [templateId]);
-    if (!owner.rowCount) throw new CrmError(404, 'not_found', 'That class is not on file.');
-    requireSchool(staff, String(owner.rows[0].location_id));
-    await pool.query(
-      `update class_templates set location_id=$2, program=$3, title=$4, weekdays=$5::int[], weekday=$6,
-         start_local=$7::time, duration_min=$8, capacity=$9, waitlist_capacity=$10, instructors=$11::text[],
-         room=$12, rank_range=$13, age_min=$14, age_max=$15, credit_weight=$16, credit_program=$17,
-         fee_mode=$18, price_cents=$19, drop_in_cents=$20, book_open_hours=$21, book_close_min=$22,
-         cancel_cutoff_min=$23, session_kind=$24, plan_codes=$25::text[], week_of_month=$26,
-         starts_on=$27, ends_on=$28, active=$29
-       where id = $1`,
-      [templateId, t.locationId, t.program, t.title, t.weekdays, t.weekdays[0], t.startLocal, t.durationMin,
-       t.capacity, t.waitlistCapacity, t.instructors, t.room, t.rankRange, t.ageMin, t.ageMax, t.creditWeight,
-       t.creditProgram, t.feeMode, t.priceCents, t.dropInCents, t.bookOpenHours, t.bookCloseMin,
-       t.cancelCutoffMin, t.sessionKind, t.planCodes, t.weekOfMonth, t.startsOn, t.endsOn, t.active],
-    );
-    return { status: 200, body: { enabled: true, persisted: true, id: templateId, template: t } };
+    return await withTx(pool, async db => {
+      const owner = await db.query(`select location_id from class_templates where id = $1 for update`, [templateId]);
+      if (!owner.rowCount) throw new CrmError(404, 'not_found', 'That class is not on file.');
+      requireSchool(staff, String(owner.rows[0].location_id));
+      if (future && String(owner.rows[0].location_id) !== t.locationId) {
+        throw new CrmError(400, 'school_change', 'A class stays at its school. Copy it to the other school instead.');
+      }
+      await db.query(
+        `update class_templates set location_id=$2, program=$3, title=$4, weekdays=$5::int[], weekday=$6,
+           start_local=$7::time, duration_min=$8, capacity=$9, waitlist_capacity=$10, instructors=$11::text[],
+           room=$12, rank_range=$13, age_min=$14, age_max=$15, credit_weight=$16, credit_program=$17,
+           fee_mode=$18, price_cents=$19, drop_in_cents=$20, book_open_hours=$21, book_close_min=$22,
+           cancel_cutoff_min=$23, session_kind=$24, plan_codes=$25::text[], week_of_month=$26,
+           starts_on=$27, ends_on=$28, active=$29, instructor=$30, desk_edited_at=now()
+         where id = $1`,
+        [templateId, t.locationId, t.program, t.title, t.weekdays, t.weekdays[0], t.startLocal, t.durationMin,
+         t.capacity, t.waitlistCapacity, t.instructors, t.room, t.rankRange, t.ageMin, t.ageMax, t.creditWeight,
+         t.creditProgram, t.feeMode, t.priceCents, t.dropInCents, t.bookOpenHours, t.bookCloseMin,
+         t.cancelCutoffMin, t.sessionKind, t.planCodes, t.weekOfMonth, t.startsOn, t.endsOn, t.active, t.instructors[0] || null],
+      );
+      const sessions = future ? await applyToFuture(db, staff, templateId, t, from) : undefined;
+      return { status: 200, body: { enabled: true, persisted: true, id: templateId, template: t, ...(sessions ? { sessions } : {}) } };
+    });
   } catch (err) { throw rethrowDb(err); }
 }
 
@@ -275,36 +401,62 @@ export async function publishTemplate(env: ScheduleBuilderEnv, pool: SqlPool, ac
     const row = tpl.rows[0];
     requireSchool(staff, String(row.location_id));
     const weekdays = Array.isArray(row.weekdays) && row.weekdays.length ? (row.weekdays as number[]) : [Number(row.weekday)];
-    const dates = occurrenceDates({ weekdays, weekOfMonth: row.week_of_month, startsOn: row.starts_on, endsOn: row.ends_on }, from, through);
+    const dates = templateDates({ weekdays, weekOfMonth: row.week_of_month, startsOn: row.starts_on, endsOn: row.ends_on, active: row.active !== false }, from, through);
     if (!scheduleBuilderEnabled(env)) {
       return { status: 200, body: { enabled: false, persisted: false, mode: 'preview' as const, id: templateId, wouldCreate: dates.length, dates: dates.slice(0, 60) } };
     }
-    let created = 0;
-    for (const on of dates) {
-      const res = await pool.query(
-        `insert into class_sessions
-           (template_id, location_id, title, starts_at, ends_at, capacity, status, program,
-            waitlist_capacity, age_min, age_max, occurrence_on, credit_weight, credit_program,
-            fee_mode, price_cents, drop_in_cents, session_kind, book_open_hours, book_close_min, cancel_cutoff_min)
-         select t.id, t.location_id, t.title,
-                ($2::text || ' ' || t.start_local::text)::timestamp at time zone 'America/Chicago',
-                ($2::text || ' ' || t.start_local::text)::timestamp at time zone 'America/Chicago' + make_interval(mins => t.duration_min),
-                t.capacity, 'scheduled', t.program, t.waitlist_capacity, t.age_min, t.age_max, $2::date,
-                t.credit_weight, t.credit_program, t.fee_mode, t.price_cents, t.drop_in_cents, t.session_kind,
-                t.book_open_hours, t.book_close_min, t.cancel_cutoff_min
-         from class_templates t where t.id = $1
-         on conflict (template_id, occurrence_on) where template_id is not null do nothing
-         returning id`,
-        [templateId, on],
-      );
-      created += res.rowCount || 0;
-    }
+    const created = await addSessions(pool, templateId, dates);
     return { status: 200, body: { enabled: true, persisted: true, id: templateId, matched: dates.length, created, skipped: dates.length - created } };
   } catch (err) { throw rethrowDb(err); }
 }
 
+/**
+ * Copies a school's recurring classes to another school of the same brand and puts them on
+ * its calendar. A class already there at the same time, by the same name, is skipped, so a
+ * second press adds nothing. The teacher is left blank, because staff differ by school.
+ */
+export async function copyTemplates(env: ScheduleBuilderEnv, pool: SqlPool, actor: Actor | null, body: Record<string, unknown>) {
+  const staff = requireStaff(actor);
+  const fromSchool = str(body.fromLocationId);
+  const toSchool = str(body.toLocationId);
+  if (!isLocationId(fromSchool) || !isLocationId(toSchool) || fromSchool === toSchool) throw new CrmError(400, 'bad_location', 'Pick two different schools.');
+  requireSchool(staff, fromSchool);
+  requireSchool(staff, toSchool);
+  if (fromSchool.startsWith('goninja') !== toSchool.startsWith('goninja')) {
+    throw new CrmError(400, 'other_brand', 'Classes can only be copied between LVLUP schools, or between Go Ninja schools.');
+  }
+  const from = cleanDate(body.from) || chicagoToday();
+  const through = cleanDate(body.through);
+  if (!through || through < from) throw new CrmError(400, 'bad_range', 'Pick the last day to add classes for.');
+  if (!scheduleBuilderEnabled(env)) return { status: 200, body: { enabled: false, persisted: false } };
+  try {
+    return await withTx(pool, async db => {
+      await db.query(`select id from locations where id = $1 for update`, [toSchool]);
+      const source = (await db.query(`${SELECT_TEMPLATE} from class_templates where location_id = $1 and active order by start_local, title`, [fromSchool])).rows;
+      let copied = 0;
+      let sessions = 0;
+      for (const row of source) {
+        const weekdays = Array.isArray(row.weekdays) && row.weekdays.length ? row.weekdays : [row.weekday];
+        const t = cleanTemplate({ ...row, weekdays, location_id: toSchool, starts_on: null, instructors: [] });
+        if (t.endsOn && t.endsOn < from) continue;
+        const there = await db.query(
+          `select 1 from class_templates where location_id = $1 and active and lower(title) = lower($2) and start_local = $3::time
+              and coalesce(weekdays, array[weekday]) && $4::smallint[] limit 1`,
+          [toSchool, t.title, t.startLocal, t.weekdays],
+        );
+        if (there.rowCount) continue;
+        const id = await insertTemplate(db, t);
+        sessions += await addSessions(db, id, templateDates(t, from, through));
+        copied += 1;
+      }
+      return { status: 200, body: { enabled: true, persisted: true, copied, skipped: source.length - copied, sessions } };
+    });
+  } catch (err) { throw rethrowDb(err); }
+}
+
 export function isClassSchedulePath(method: string, parts: string[]): boolean {
-  return parts[0] === 'v1' && parts[1] === 'schedule' && parts[2] === 'templates';
+  if (parts[0] !== 'v1' || parts[1] !== 'schedule') return false;
+  return parts[2] === 'templates' || (method === 'POST' && parts[2] === 'copy' && parts.length === 3);
 }
 
 export function isClassSessionListPath(method: string, parts: string[]): boolean {
@@ -314,8 +466,9 @@ export function isClassSessionListPath(method: string, parts: string[]): boolean
 /**
  * GET    /v1/schedule/templates           list (optionally ?locationId=)
  * POST   /v1/schedule/templates           create
- * PATCH  /v1/schedule/templates/:id       update
+ * PATCH  /v1/schedule/templates/:id       update; applyTo 'future' + from also changes the classes on the calendar
  * POST   /v1/schedule/templates/:id/publish   materialize sessions over {from, through}
+ * POST   /v1/schedule/copy                { fromLocationId, toLocationId, from, through }
  */
 export async function handleClassSchedule(ctx: {
   method: string; parts: string[]; actor: Actor | null; pool: SqlPool;
@@ -323,6 +476,7 @@ export async function handleClassSchedule(ctx: {
 }): Promise<{ status: number; body: unknown }> {
   const { method, parts, body } = ctx;
   const id = parts[3];
+  if (parts[2] === 'copy') return copyTemplates(ctx.env, ctx.pool, ctx.actor, body);
   if (!id) {
     if (method === 'GET') return listTemplates(ctx.pool, ctx.actor, ctx.search.get('locationId') || '');
     if (method === 'POST') return createTemplate(ctx.env, ctx.pool, ctx.actor, body);

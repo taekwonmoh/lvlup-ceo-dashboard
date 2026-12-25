@@ -47,6 +47,7 @@
 
   function prettyTime(hhmm) {
     var raw = String(hhmm || '');
+    if (!raw) return 'Time not set';
     if (/[ap]m/i.test(raw)) return raw;
     var bits = raw.split(':');
     var h = Number(bits[0]);

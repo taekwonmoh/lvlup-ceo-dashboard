@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex">
-<title>Finish enrolling · Sample preview</title>
+<title>Finish signing up</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&display=swap" rel="stylesheet">
@@ -17,11 +17,14 @@
 </head>
 <body>
 <div id="app"></div>
-<noscript><p>Turn on JavaScript to open the sample enrollment.</p></noscript>
+<noscript><p>Turn on JavaScript to open this page.</p></noscript>
 <script src="../ui/preview-data.js"></script>
 <script src="../ui/prices.js"></script>
 <script src="../ui/enroll.js"></script>
-<script>window.CrmEnroll && window.CrmEnroll.mountFamily('app');
-  window.addEventListener('hashchange', function () { window.CrmEnroll.mountFamily('app'); });</script>
+<script src="../ui/staff-env.js"></script>
+<script src="../ui/enroll-live.js"></script>
+<script>function openForm() { if (!window.CrmEnrollLive.mountPhone('app')) window.CrmEnroll.mountFamily('app'); }
+  openForm();
+  window.addEventListener('hashchange', openForm);</script>
 </body>
 </html>

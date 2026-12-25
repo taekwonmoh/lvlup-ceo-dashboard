@@ -51,7 +51,9 @@ import { handleWave1, isPublicWave1Path, isStaffWave1Path } from '../../src/wave
 import { handleWave2, isStaffWave2Path, quoteProcessingFee } from '../../src/wave2-routes.ts';
 import { handleClassScheduler, isClassSchedulerPath } from '../../src/class-scheduler-routes.ts';
 import { handleClassSchedule, isClassSchedulePath } from '../../src/class-schedule.ts';
+import { handleClassSession, isClassSessionPath } from '../../src/class-sessions.ts';
 import { handleWaivers, isPublicWaiverPath, isWaiverPath } from '../../src/waiver-routes.ts';
+import { handleMemberWaivers, isMemberWaiverPath } from '../../src/member-waivers.ts';
 import { handleProShop, handleShop, isProShopPath, isPublicProShopPath, isPublicShopPath, isShopPath } from '../../src/pro-shop.ts';
 import { handleSandboxOtp, handleSandboxSession } from '../../src/sandbox-auth.ts';
 import { handleOutbound, isOutboundPath } from '../../src/outbound-routes.ts';
@@ -95,6 +97,7 @@ import { handleTimeclock, isTimeclockPath } from '../../src/timeclock.ts';
 import { handlePayroll, isPayrollPath } from '../../src/payroll.ts';
 import { handleConversionEnroll, isConversionEnrollPath } from '../../src/conversion-enroll.ts';
 import { handleFamilyEnroll, isFamilyEnrollPath } from '../../src/family-enroll.ts';
+import { handleEnrollHousehold, isEnrollHouseholdPath } from '../../src/enroll-household.ts';
 import { handleMembershipLifecycle, isMembershipLifecyclePath } from '../../src/membership-lifecycle.ts';
 import { handleHoldCancelStaff, handlePublicHoldCancel, isHoldCancelStaffPath, isPublicHoldCancelPath } from '../../src/scheduled-cancel.ts';
 import { chicagoToday } from '../../src/dates.ts';
@@ -117,7 +120,7 @@ import { handleCardRescue, handlePublicCardRescue, isCardRescuePath, isPublicCar
 import { handleGeoStudents, isGeoStudentsPath } from '../../src/geo-students.ts';
 import { handleFunnel, isFunnelPath } from '../../src/conversion-funnel.ts';
 import { handleCalendarScan, isCalendarScanPath } from '../../src/automation-calendar-scan.ts';
-import { handleClassReminderScan, isClassReminderScanPath } from '../../src/class-reminders.ts';
+import { handleClassReminderScan, isClassReminderRunPath, isClassReminderScanPath } from '../../src/class-reminders.ts';
 import { handleFacebookLead, isFacebookLeadsPath } from '../../src/facebook-leads.ts';
 import { handleAdsIntake, handleAdsStaff, handleGoogleAdsWebhook, isAdsIntakePath, isAdsStaffPath, isGoogleAdsWebhookPath } from '../../src/ads-leads.ts';
 import { handleGymdeskImport, isGymdeskImportPath } from '../../src/gymdesk-import.ts';
@@ -151,7 +154,7 @@ import { handleFamilyBooking, isFamilyBookingPath } from '../../src/family-booki
 import { handlePartyRsvp, handlePartyBooking, isPartyBookingPath, isStaffPartyListPath, listStaffPartyBookings } from '../../src/parties.ts';
 import { handlePartyFlowHttp } from '../../src/party-flow-http.ts';
 import { handlePublicJoin, isPublicJoinPath } from '../../src/join-pages.ts';
-import { handlePublicEnrollPlans, isPublicEnrollPlansPath, handlePublicEnroll, isPublicEnrollPath, handlePublicEnrollOtp, isPublicEnrollOtpPath } from '../../src/public-enroll.ts';
+import { handlePublicEnrollPlans, isPublicEnrollPlansPath, handlePublicEnroll, isPublicEnrollPath } from '../../src/public-enroll.ts';
 import { handleFinanceSnapshot, handleWebsiteHandoff, isFinanceSnapshotPath, isWebsiteHandoffPath } from '../../src/website-handoff.ts';
 import { handleMemberMedia, isMemberMediaPath, isRawPhotoUpload } from '../../src/photos.ts';
 import { handleProfileEdit, isProfilePath, profileFlags } from '../../src/profile-routes.ts';
@@ -169,7 +172,7 @@ import { handleEmailInbound, isEmailInboundPath, type SvixHeaders } from '../../
 import { handleTwilioInbound, isTwilioInboundPath } from '../../src/sms-inbound.ts';
 import { handleUnsubscribe, isUnsubscribePath } from '../../src/unsubscribe.ts';
 import type { SqlPool } from '../../src/query.ts';
-import { clientMessage } from './redact.ts';
+import { clientMessage, redactText } from './redact.ts';
 
 export type DispatchResult = { status: number; body: unknown; text?: string; contentType?: string; bytes?: Uint8Array };
 
@@ -248,11 +251,10 @@ export type CrmRuntimeEnv = {
   ROSTER_FEED_TOKEN?: string;
   /** Public-endpoint hardening (public-guard): Cloudflare Turnstile secret (a SECRET, not set
    *  in wrangler) — when present, the public join/enroll POSTs require a valid CAPTCHA token.
-   *  The rate-limit + OTP knobs have safe defaults. */
+   *  The rate-limit knobs have safe defaults. */
   TURNSTILE_SECRET?: string;
   PUBLIC_RATE_LIMIT?: string;
   PUBLIC_RATE_WINDOW_SEC?: string;
-  OTP_TTL_SEC?: string;
   /** Go Ninja public camp-registration COMPLETION (camp-registration). Off ('0') ships
    *  the complete step dark: it returns {disabled:true}, writes nothing, and can never
    *  charge. Listing weeks, pricing a cart, starting a pending registration, the ICS,
@@ -461,9 +463,9 @@ export type CrmRuntimeEnv = {
    *  on the same row and does not charge or refund. The roster READ stays available
    *  either way. Nothing here charges a card. */
   EVENT_REGISTRATION_ENABLED?: string;
-  /** Rank-advancement and tournament credit writes. Off ('0', default) returns
-   *  the preview and inserts nothing. On ('1') inserts one rank_event_applications
-   *  row per uuid member. Sample ids are never written. Nothing here charges. */
+  /** Rank-advancement and tournament credit writes. Off ('0', default) saves
+   *  nothing. On ('1') POST /v1/rank-events/results records who came and promotes
+   *  them through promote.ts. Nothing here charges. */
   RANK_EVENT_APPLY_ENABLED?: string;
   /** Rank and midterm refresh. Off unless this is exactly "1". Not set in wrangler. */
   RANK_REFRESH_ENABLED?: string;
@@ -705,12 +707,22 @@ export async function dispatchCrm(input: {
     }
     const raw = err instanceof Error ? err.message : 'error';
     const message = clientMessage(raw, secrets, redact);
-    const status = /unknown code|does not apply|cannot be combined|used up|expired|not active|current members|new customers/i.test(message) ? 422 : 500;
-    if (status === 500) {
-      if (redact) console.error(JSON.stringify({ code: 'error', message }));
-      else console.error(err);
+    // Database errors carry a five-character code. Their text names tables and columns, so
+    // it goes to the log and never to the screen.
+    const pg = String((err as { code?: unknown } | null)?.code || '');
+    const fromDatabase = /^[0-9A-Z]{5}$/.test(pg);
+    if (!fromDatabase && /unknown code|does not apply|cannot be combined|used up|expired|not active|current members|new customers/i.test(message)) {
+      return { status: 422, body: { error: { code: 'invalid_code', message } } };
     }
-    return { status, body: { error: { code: status === 422 ? 'invalid_code' : 'error', message } } };
+    if (redact) console.error(JSON.stringify({ code: 'error', message: redactText(raw, secrets) }));
+    else console.error(err);
+    if (['22P02', '22007', '22008'].includes(pg)) {
+      return { status: 400, body: { error: { code: 'bad_request', message: 'Check the link and try again.' } } };
+    }
+    if (pg === '23503') {
+      return { status: 409, body: { error: { code: 'conflict', message: 'Something this depends on is missing or still in use. Refresh and try again.' } } };
+    }
+    return { status: 500, body: { error: { code: 'error', message: 'Something went wrong. Try again.' } } };
   };
 
   const signIn = async () => input.viewAsActor
@@ -957,7 +969,7 @@ export async function dispatchCrm(input: {
       });
     };
     if (isPublicWaiverPath(method, parts)) {
-      return handleWaivers({
+      return await handleWaivers({
         method,
         parts,
         search: url.searchParams,
@@ -1099,13 +1111,8 @@ export async function dispatchCrm(input: {
     // Public enroll WRITE for the join pages (POST /v1/public/enroll/member — namespaced so it
     // does not shadow the existing /v1/public/enroll lead endpoint). A post-trial prospect
     // picks a plan and enrolls. No auth. Gated OFF by PUBLIC_ENROLL_ENABLED (default '0') —
-    // while off it returns the quote/preview and writes nothing; when on it creates a member +
-    // membership (via the self-serve converter, tied to their own attended trial) and
-    // sandbox-vaults the card. Never charges; the live gateway is always refused.
-    // Request a one-time email code for the public enroll flow (rate-limited + CAPTCHA).
-    if (isPublicEnrollOtpPath(method, parts)) {
-      return await handlePublicEnrollOtp({ body: await readJson(), pool: pool as unknown as SqlPool, env, clientIp: input.clientIp });
-    }
+    // while off it returns the price and writes nothing; when on it saves a request that
+    // staff finish at the desk. It never creates a member, takes a card, or charges.
     if (isPublicEnrollPath(method, parts)) {
       return await handlePublicEnroll({ body: await readJson(), pool: pool as unknown as SqlPool, env, clientIp: input.clientIp });
     }
@@ -1272,8 +1279,14 @@ export async function dispatchCrm(input: {
         env,
       });
     }
+    if (isMemberWaiverPath(method, parts)) {
+      return await handleMemberWaivers({
+        method, parts, search: url.searchParams, actor, body: await readJson(), env,
+        pool: pool as unknown as SqlPool, clientIp: input.clientIp,
+      });
+    }
     if (isWaiverPath(method, parts)) {
-      return handleWaivers({
+      return await handleWaivers({
         method,
         parts,
         search: url.searchParams,
@@ -1309,6 +1322,13 @@ export async function dispatchCrm(input: {
     // check-in paths read. Staff/admin, school-scoped, gated by SCHEDULE_BUILDER_ENABLED:
     // while off, create/update/publish are PREVIEW (validate + report what WOULD be
     // written, persist nothing). Reads (list) are always live. Never charges or sends.
+    if (isClassSessionPath(method, parts)) {
+      return await handleClassSession({
+        method, parts, actor, env, search: url.searchParams,
+        pool: pool as unknown as SqlPool,
+        body: method === 'GET' ? {} : await readJson(),
+      });
+    }
     if (isClassSchedulePath(method, parts)) {
       return await handleClassSchedule({
         method,
@@ -1342,6 +1362,7 @@ export async function dispatchCrm(input: {
         method,
         parts,
         actor,
+        search: url.searchParams,
         body: method === 'GET' ? {} : await readJson(),
         pool: pool as unknown as SqlPool,
         env,
@@ -1921,12 +1942,10 @@ export async function dispatchCrm(input: {
       });
       if (ads) return ads;
     }
-    // Pre-class reminder scan: a READ-ONLY preview of which booked members would get a
-    // reminder before an upcoming class (the class_reminder automation feed). Staff/admin,
-    // school-scoped. Enrolls nothing, delivers nothing — delivery stays gated on the
-    // engine's run path (AUTOMATION_DELIVERY_ENABLED).
-    if (isClassReminderScanPath(method, parts)) {
-      return await handleClassReminderScan({ actor, search: url.searchParams, pool: pool as unknown as SqlPool, env });
+    // Class reminders. GET lists who would be reminded and sends nothing. POST sends,
+    // and only when the scheduled-sending switch in the database is on (off by default).
+    if (isClassReminderScanPath(method, parts) || isClassReminderRunPath(method, parts)) {
+      return await handleClassReminderScan({ method, actor, search: url.searchParams, pool: pool as unknown as SqlPool, env });
     }
     // Conversion funnel: a READ-ONLY lead → trial → member report. Staff/admin, school-
     // scoped. Nothing to gate — it writes nothing and reads only data staff already see.
@@ -2102,6 +2121,12 @@ export async function dispatchCrm(input: {
     // shared charge gate stays the only money path and is closed by default. Checked
     // before the generic /v1/members routes and alongside the pipeline routes
     // (convert-with-plan is not a pipeline action, so the two never collide).
+    // The desk's enrollment form, and website signups waiting for staff.
+    if (isEnrollHouseholdPath(method, parts)) {
+      return await handleEnrollHousehold({
+        parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env,
+      });
+    }
     if (isConversionEnrollPath(method, parts)) {
       return await handleConversionEnroll({
         method,

@@ -135,6 +135,15 @@ Callers:
 - The roster badge uses the same check. The long generated roster shows the badge on a stable sample of rows so the list is not a wall of badges. Opening a person shows the real status.
 - `partyWaivers(role, locationId)` is the small helper for the party RSVP work.
 
+## Live desk
+
+The booking and check-in check runs when `WAIVER_ENFORCEMENT_ENABLED=1` and `waiver_settings.paused` is false. It and the missing list read the same signatures: `waiver_signed_records`, `waiver_signatures`, `imported_waiver_documents`, `member_waiver_imports`, `waivers`, and dated waiver `member_documents`. A GymDesk, paper, or converted-trial waiver counts as the first version of the membership waiver, so it shows as an older signature. `waiver_settings.accept_older` decides whether an older signature is enough. Both settings start false.
+
+- `GET /v1/waivers/missing?locationId=` lists active students without a current waiver, at the login’s schools only.
+- `GET /v1/waivers/member/{id}` and `POST /v1/waivers/member/{id}/sign` are desk signing. The name, birthday, and school come from the member record. The response says `persisted: true` only after the row is written.
+- `GET /v1/waivers/settings`, and `PUT` for an admin: `{ paused, acceptOlder }`.
+- `GET /v1/waivers/text`, and `PUT /v1/waivers/text/{code}` for an admin, publishes a new version. Families sign the published wording. The seeded wording is an example and has to be replaced.
+
 ## API
 
 `WAIVER_ENFORCEMENT_ENABLED` stays off in responses (`enforced: false`) even if the variable is `1`. `WAIVER_BINDING_ENABLED` defaults off. When it is on, `POST /v1/waivers/sign` writes a binding row and returns `dryRun: false`, `binding: true`, `persisted: true`. The preview keeps library edits in this browser.

@@ -10,7 +10,8 @@
  */
 (function (root) {
   var PHONE = /\{phone[^}]*\}|\b(?:tel|sms):|(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}/i;
-  var CONSENT = 'I agree that this electronic signature is the same as a handwritten signature under the federal ESIGN Act and the Uniform Electronic Transactions Act (UETA). I can ask the school for a paper copy. This is sample text in a preview. It is not legal advice.';
+  var DESK_CONSENT = 'I agree that this electronic signature is the same as a handwritten signature under the federal ESIGN Act and the Uniform Electronic Transactions Act (UETA). I can ask the school for a paper copy.';
+  var CONSENT = DESK_CONSENT + ' This is sample text in a preview. It is not legal advice.';
   var FLAGS = { enabled: false, enforced: false, persisted: false, dryRun: true, sends: false, charges: false, waiverEnforcement: '0' };
   var SCHOOLS = {
     waunakee: 'Waunakee',
@@ -744,7 +745,7 @@ function planTypesOf(person) {
         guardianName: minor ? guardian : participant.name,
         locationId: child.locationId || input.locationId || '',
         brand: child.brand || input.brand || '',
-        date: String(signedAt).slice(0, 10),
+        date: input.date || String(signedAt).slice(0, 10),
       };
       var fields = mergeFields(context);
       var record = {
@@ -769,7 +770,7 @@ function planTypesOf(person) {
         initials: initials,
         checks: checks,
         consentAccepted: true,
-        consentText: CONSENT,
+        consentText: input.desk ? DESK_CONSENT : CONSENT,
         signedAt: signedAt,
         ip: cleanIp(input.ip),
         userAgent: cleanAgent(input.userAgent),
@@ -1158,7 +1159,7 @@ function promptHtml(pack, extra) {
 
   function signingHtml(plan) {
     var children = plan.children || [];
-    var guardian = plan.guardianNeeded ? '<label>Guardian name<input id="waiver-guardian" autocomplete="name" value="' + esc(plan.guardianName || 'Jordan Sample') + '"></label>' +
+    var guardian = plan.guardianNeeded ? '<label>Guardian name<input id="waiver-guardian" autocomplete="name" value="' + esc(plan.guardianName || '') + '"></label>' +
       '<label>Relationship<select id="waiver-relationship">' + RELATIONSHIPS.map(function (name) {
         return '<option' + (plan.relationship === name ? ' selected' : '') + '>' + esc(name) + '</option>';
       }).join('') + '</select></label>' : '';
@@ -1193,9 +1194,9 @@ function promptHtml(pack, extra) {
       guardian + cards +
       '<label>Type the signer’s name<input id="waiver-typed" autocomplete="name" value="' + esc(plan.typedName || '') + '"></label>' +
       '<canvas class="sign-pad" data-sign-pad="true" aria-label="Draw a signature"></canvas><button type="button" class="textbtn" data-act="waiver-clear">Clear</button>' +
-      '<label class="checkline"><input id="waiver-consent" type="checkbox"' + (plan.consent ? ' checked' : '') + '> ' + esc(CONSENT) + '</label>' +
-      '<button type="button" class="big primary" data-act="waiver-submit">Sign</button>' +
-      '<p class="quiet">Type the name and draw the signature. This preview stays in the browser until binding records are turned on. The consent sentence is not legal advice.</p></div>';
+      '<label class="checkline"><input id="waiver-consent" type="checkbox"' + (plan.consent ? ' checked' : '') + '> ' + esc(plan.desk ? DESK_CONSENT : CONSENT) + '</label>' +
+      '<button type="button" class="big primary" data-act="waiver-submit"' + (plan.busy ? ' disabled' : '') + '>' + (plan.busy ? 'Saving…' : 'Sign') + '</button>' +
+      '<p class="quiet">' + (plan.note ? esc(plan.note) : 'Type the name and draw the signature. This preview stays in the browser until binding records are turned on. The consent sentence is not legal advice.') + '</p></div>';
   }
 
   function recordHtml(record) {

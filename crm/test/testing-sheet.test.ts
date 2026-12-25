@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
-import type { Sql } from '../src/query.ts';
+import type { SqlPool } from '../src/query.ts';
 import { CrmError } from '../src/errors.ts';
 import type { Actor } from '../src/auth.ts';
 import { handleTestingEvents, isTestingEventsPath } from '../src/belt-testing.ts';
@@ -169,7 +169,7 @@ function sheetPool() {
   let seq = 0;
   const uid = () => '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0');
   const rosterRows = (eventId: string) => regs.filter(row => row.testing_event_id === eventId).map(row => ({ ...people[row.member_id], ...row }));
-  return {
+  const api: any = {
     marks, official, midterms, winners, regs,
     query: async (sql: string, params: unknown[] = []) => {
       if (/from member_rank_events/i.test(sql)) return { rows: [{ d: null }], rowCount: 1 };
@@ -204,9 +204,9 @@ function sheetPool() {
         const rows = rosterRows(String(params[0]));
         return { rows, rowCount: rows.length };
       }
-      if (/select id, promoted from testing_registrations where id/i.test(sql)) {
+      if (/select id, member_id, next_rank, status, promoted from testing_registrations where id/i.test(sql)) {
         const row = regs.find(item => item.id === params[0] && item.testing_event_id === params[1]);
-        return { rows: row ? [{ id: row.id, promoted: row.promoted }] : [], rowCount: row ? 1 : 0 };
+        return { rows: row ? [{ ...row }] : [], rowCount: row ? 1 : 0 };
       }
       if (/^\s*update testing_registrations set/i.test(sql)) {
         const row = regs.find(item => item.id === params[0]);
@@ -271,10 +271,12 @@ function sheetPool() {
       }
       return { rows: [], rowCount: 0 };
     },
-  } as unknown as Sql & { marks: any[]; official: any[]; midterms: any[]; winners: any[]; regs: any[] };
+  };
+  api.connect = async () => ({ query: api.query, release() {} });
+  return api as SqlPool & { marks: any[]; official: any[]; midterms: any[]; winners: any[]; regs: any[] };
 }
 
-async function openEvent(pool: Sql) {
+async function openEvent(pool: SqlPool) {
   const created = await handleTestingEvents({
     method: 'POST', parts: ['v1', 'testing-events'], actor: actor('admin'),
     body: { name: 'Spring belt test', testOn: '2026-06-20', locationId: 'waunakee' }, pool, env: ON,

@@ -36,7 +36,8 @@ import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { holdBlocksVisit, membershipFrozenOn } from './hold-gate.ts';
 import { classBookingRules, getRegistrationEligibility, registrationBlockMessage } from './registration-eligibility.ts';
-import { assertUuid, rethrowDb, type Sql, type SqlPool } from './query.ts';
+import { lockEventForSignup } from './event-seats.ts';
+import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
 import { familyHasLocationAccess } from './schedule-booking.ts';
 import {
@@ -96,10 +97,6 @@ export function eventRegistrationEnabled(env: FamilyBookingEnv | null | undefine
 
 export function familyEventWriteEnabled(env: FamilyBookingEnv | null | undefined): boolean {
   return env?.EVENT_REGISTRATION_ENABLED === '1';
-}
-
-export function billingChargesEnabled(env: FamilyBookingEnv | null | undefined): boolean {
-  return env?.BILLING_CHARGES_ENABLED === '1';
 }
 
 // ---------------------------------------------------------------------------
@@ -491,6 +488,7 @@ type EventRow = {
   description: string | null;
   capacity: number | null;
   registered: number | null;
+  price_cents?: number | null;
   member_price_cents: number | null;
   non_member_price_cents: number | null;
   published: boolean | null;
@@ -532,7 +530,7 @@ export async function loadPublicEventById(db: Sql, eventId: string): Promise<Pub
   const found = await db.query(
     `select id, slug, name, brand, location_id, event_type, starts_on, ends_on,
             start_time, end_time, description, capacity, registered,
-            member_price_cents, non_member_price_cents, published, spots_display, custom_fields,
+            price_cents, member_price_cents, non_member_price_cents, published, spots_display, custom_fields,
             all_schools, show_in_lvlup_member_portal
      from events where id = $1 limit 1`,
     [id],
@@ -567,8 +565,8 @@ export async function loadPublicEventById(db: Sql, eventId: string): Promise<Pub
     description: row.description == null ? null : String(row.description),
     capacity: nullableInt(row.capacity),
     registered: intOr(row.registered, 0),
-    memberPriceCents: intOr(row.member_price_cents, 0),
-    nonMemberPriceCents: intOr(row.non_member_price_cents, 0),
+    memberPriceCents: intOr(row.member_price_cents ?? row.price_cents, 0),
+    nonMemberPriceCents: intOr(row.non_member_price_cents ?? row.price_cents, 0),
     published: row.published === true,
     tiers: tiers.slice().sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name)),
     spotsDisplay: (['precise', 'half', 'limited', 'none'].includes(String(row.spots_display))
@@ -596,7 +594,8 @@ export async function registerFamilyForEvent(
   const event = await loadPublicEventById(pool, String(input.eventId == null ? '' : input.eventId));
   if (!event) throw new CrmError(404, 'not_found', 'Event not found.');
   const visibility = await pool.query(
-    `select location_id, all_schools, show_in_lvlup_member_portal, brand, name, cancelled_at, instructor_id, published
+    `select location_id, all_schools, show_in_lvlup_member_portal, brand, name, cancelled_at, instructor_id, published,
+            coalesce(member_price_cents, price_cents, (select default_price_cents from private_lesson_instructors where id = events.instructor_id)) as lesson_price_cents
        from events where id = $1 limit 1`,
     [event.id],
   );
@@ -627,8 +626,15 @@ export async function registerFamilyForEvent(
     const allowed = tiersForBuyer(event, 'member').some(t => t.id === tierId);
     if (!allowed) throw new CrmError(400, 'bad_tier', 'That price tier is not on this event.');
   }
-  const priceCents = basePriceCents(event, 'member', tierId);
+  const lessonPrice = privateLesson && !tierId ? intOrNull(vis.lesson_price_cents) : null;
+  const priceCents = lessonPrice ?? basePriceCents(event, 'member', tierId);
   const label = priceLabel(priceCents);
+  // No payment is taken here, so a fee means nothing can be saved. Say so before anything else.
+  if (familyEventWriteEnabled(env) && priceCents > 0) {
+    throw new CrmError(409, 'call_school', privateLesson
+      ? `This lesson is ${label}. Call the school to book and pay for it. Nothing was booked.`
+      : `This event is ${label}. Call the school to sign up and pay. Nothing was booked.`);
+  }
   const school = event.locationId || '';
   for (const member of members) {
     const gate = await getRegistrationEligibility(pool, member.id, { locationId: school || undefined });
@@ -664,39 +670,13 @@ export async function registerFamilyForEvent(
     };
   });
 
+  const persisted = familyEventWriteEnabled(env);
+  if (persisted) {
+    const saved = await saveEventSeats(pool, event.id, members, privateLesson);
+    for (const row of results) row.result = saved.get(row.memberId) || row.result;
+  }
   const registered = results.filter(r => r.result === 'registered').length;
   const subtotalCents = results.reduce((sum, r) => sum + r.priceCents, 0);
-
-  let persisted = false;
-  if (familyEventWriteEnabled(env) && priceCents > 0 && !billingChargesEnabled(env)) {
-    throw new CrmError(
-      409,
-      'charges_disabled',
-      'This event has a fee. Registration stays closed while charges are off.',
-    );
-  }
-  if (familyEventWriteEnabled(env) && priceCents === 0) {
-    for (const row of results) {
-      const member = members.find(m => m.id === row.memberId);
-      if (!member) continue;
-      const already = await pool.query(
-        `select id from event_registrations
-         where event_id = $1 and member_id = $2 and status <> 'cancelled' limit 1`,
-        [event.id, member.id],
-      );
-      if (already.rowCount) continue;
-      const status = row.result === 'waitlisted' ? 'waitlisted' : 'registered';
-      await pool.query(
-        `insert into event_registrations (event_id, member_id, family_id, status)
-         values ($1, $2, $3, $4)`,
-        [event.id, member.id, member.familyId, status],
-      );
-      if (status === 'registered') {
-        await pool.query(`update events set registered = coalesce(registered, 0) + 1 where id = $1`, [event.id]);
-      }
-    }
-    persisted = true;
-  }
 
   return {
     mode: persisted ? 'live' : 'preview',
@@ -713,6 +693,32 @@ export async function registerFamilyForEvent(
     results,
     formData,
   };
+}
+
+/** Writes free seats under a lock on the event, so the last spot goes to one family. */
+async function saveEventSeats(pool: SqlPool, eventId: string, members: FamilyMember[], privateLesson: boolean): Promise<Map<string, 'registered' | 'waitlisted'>> {
+  return withTx(pool, async client => {
+    let left = await lockEventForSignup(client, eventId, privateLesson);
+    const out = new Map<string, 'registered' | 'waitlisted'>();
+    for (const member of members) {
+      const have = (await client.query(
+        `select status from event_registrations where event_id = $1 and member_id = $2 and status <> 'cancelled' limit 1`,
+        [eventId, member.id],
+      )).rows[0];
+      if (have) { out.set(member.id, have.status === 'waitlisted' ? 'waitlisted' : 'registered'); continue; }
+      const status = left > 0 ? 'registered' : 'waitlisted';
+      await client.query(
+        `insert into event_registrations (event_id, member_id, family_id, status) values ($1, $2, $3, $4)`,
+        [eventId, member.id, member.familyId, status],
+      );
+      if (status === 'registered') {
+        left -= 1;
+        await client.query(`update events set registered = coalesce(registered, 0) + 1 where id = $1`, [eventId]);
+      }
+      out.set(member.id, status);
+    }
+    return out;
+  });
 }
 
 function iso(value: unknown): string | null {
@@ -781,6 +787,7 @@ export async function listFamilyReservations(
   const bookingRows = await pool.query(
     `select b.id, b.session_id, b.member_id, b.status, b.source,
             s.title, s.starts_at, s.ends_at, s.location_id,
+            b.cancelled_with_class is not null as class_canceled, s.cancel_reason,
             m.first_name, m.last_name
        from bookings b
        join class_sessions s on s.id = b.session_id
@@ -820,6 +827,8 @@ export async function listFamilyReservations(
       waitlisted: status === 'waitlist',
       confirmed: status === 'booked',
       source: row.source == null ? null : String(row.source),
+      classCanceled: row.class_canceled === true,
+      cancelReason: row.class_canceled === true ? String(row.cancel_reason || '') : '',
       when: isUpcoming(startsAt, today) ? 'upcoming' : 'past',
     };
   });
@@ -872,14 +881,16 @@ export async function listFamilySchedule(
   const today = chicagoToday(now);
   const from = search.get('from') || today;
   const to = search.get('to') || today;
-  if (!schools.length) return { from, to, sessions: [], charges: false };
+  if (!schools.length) return { from, to, sessions: [], canceled: [], charges: false };
   const rows = await pool.query(
     `select s.id, s.location_id, s.title, s.starts_at, s.ends_at, s.capacity, s.waitlist_capacity, s.status, s.program,
+            s.cancel_reason, coalesce(s.substitute_instructor, t.instructor) as instructor,
             (select count(*)::int from bookings b where b.session_id = s.id and b.status = 'booked') as booked_count,
             (select count(*)::int from bookings b where b.session_id = s.id and b.status = 'waitlist') as waitlist_count
        from class_sessions s
+       left join class_templates t on t.id = s.template_id
       where s.location_id = any($1::text[])
-        and s.status = 'scheduled'
+        and (s.status = 'scheduled' or (s.cancelled_at is not null and s.cancel_reason is distinct from 'No longer on the schedule'))
         and (s.starts_at at time zone 'America/Chicago')::date between $2::date and $3::date
       order by s.starts_at, s.title`,
     [schools, from, to],
@@ -887,7 +898,12 @@ export async function listFamilySchedule(
   return {
     from,
     to,
-    sessions: rows.rows.map(row => {
+    // Classes the school canceled, apart from the ones a family can book.
+    canceled: rows.rows.filter(row => row.status === 'cancelled').map(row => ({
+      id: String(row.id), locationId: String(row.location_id), title: String(row.title || ''),
+      startsAt: iso(row.starts_at), endsAt: iso(row.ends_at), reason: String(row.cancel_reason || ''),
+    })),
+    sessions: rows.rows.filter(row => row.status !== 'cancelled').map(row => {
       const locationId = String(row.location_id);
       return {
         id: String(row.id),
@@ -901,6 +917,7 @@ export async function listFamilySchedule(
         waitlistCount: Number(row.waitlist_count || 0),
         status: String(row.status || ''),
         program: row.program == null ? null : String(row.program),
+        instructor: row.instructor == null ? '' : String(row.instructor),
         eligibleMemberIds: members.filter(m => m.locationId === locationId).map(m => m.id),
       };
     }),
@@ -1213,7 +1230,7 @@ export async function listFamilyEvents(
   const rows = await pool.query(
     `select id, slug, name, brand, location_id, event_type, starts_on, ends_on,
             start_time, end_time, description, capacity, registered,
-            member_price_cents, non_member_price_cents, published,
+            price_cents, member_price_cents, non_member_price_cents, published,
             all_schools, show_in_lvlup_member_portal, photo_url,
             hidden_from_students, cancelled_at, featured
        from events
@@ -1256,8 +1273,8 @@ export async function listFamilyEvents(
         publicUrl: slug ? publicEventUrl(brand, slug) : null,
         capacity: row.capacity == null ? null : Number(row.capacity),
         registered: Number(row.registered || 0),
-        memberPriceCents: Number(row.member_price_cents || 0),
-        nonMemberPriceCents: Number(row.non_member_price_cents || 0),
+        memberPriceCents: Number(row.member_price_cents ?? row.price_cents ?? 0),
+        nonMemberPriceCents: Number(row.non_member_price_cents ?? row.price_cents ?? 0),
         featured: row.featured === true,
       };
     }),
@@ -1434,7 +1451,7 @@ export async function handleFamilyBooking(input: {
     const result = await registerFamilyForEvent(pool, env, {
       actor,
       eventId: body.eventId ?? body.event_id,
-      memberIds: body.memberIds ?? body.member_ids,
+      memberIds: body.memberIds ?? body.member_ids ?? (body.memberId ? [body.memberId] : undefined),
       tier: body.tier ?? body.tierId ?? body.tier_id,
       formData: body.formData ?? body.form_data,
     });

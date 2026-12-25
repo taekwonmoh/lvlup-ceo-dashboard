@@ -1,0 +1,376 @@
+/**
+ * One household per family. The desk form, a lead, and an approved website request all come
+ * through here: find the parent, find or add the student, add the membership, start billing,
+ * in one transaction. Nothing here charges a card or sends a message.
+ *
+ *   POST /v1/enroll/household                 enroll one or more students
+ *   GET  /v1/enroll/requests?locationId=      website requests waiting for staff
+ *   POST /v1/enroll/requests/:id/decline      close a request without enrolling
+ *   GET  /v1/enroll/lead/:id                  fill the form from a lead
+ */
+import { adsConversionsEnabled, queueAdStage, type AdsEnv } from './ads-leads.ts';
+import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { schoolsCharging } from './billing-next-run.ts';
+import { findCardPayload } from './card-guard.ts';
+import type { ChargeEnv } from './charge-gate.ts';
+import { chicagoToday } from './dates.ts';
+import { startBilling } from './enroll-billing.ts';
+import { CrmError } from './errors.ts';
+import { assertNoPhoneText, joinName, splitName } from './names.ts';
+import { normalizeDeliveryAddress } from './parked-access.ts';
+import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
+import { platformRoleOf } from './scope.ts';
+
+export type Guardian = { first: string; last: string; email: string; phone: string };
+export type Student = { first: string; last: string; birthDate: string | null };
+
+type DispatchResult = { status: number; body: unknown };
+
+const ENROLLERS = new Set(['owner', 'school_lead', 'front_desk', 'ops']);
+const DISCOUNTERS = new Set(['owner', 'school_lead', 'ops']);
+const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+const text = (value: unknown, max = 80) => String(value ?? '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max);
+
+export function nameParts(full: unknown): { first: string; last: string } {
+  const name = splitName(text(full, 160));
+  return { first: name.firstName, last: name.lastName };
+}
+
+/**
+ * Find this parent's family, or start one. The email decides. A phone number counts only with a
+ * matching name, because phones get shared and recycled. Details already on file are kept.
+ */
+export async function matchHousehold(client: Sql, guardian: Guardian, familyName: string): Promise<{ familyId: string; existing: boolean }> {
+  const email = guardian.email.trim().toLowerCase();
+  const phone = normalizeDeliveryAddress(guardian.phone);
+  const digits = phone.replace(/\D/g, '').slice(-10);
+  // Two people enrolling the same family at once wait here, so the second finds the first's family.
+  await client.query(`select pg_advisory_xact_lock(hashtext($1))`, ['household:' + (email || digits)]);
+  const found = await client.query(
+    `select g.id, lower(g.email) = $1 as by_email, gf.family_id
+       from guardians g
+       left join guardian_families gf on gf.guardian_id = g.id
+      where ($1 <> '' and $1 in (lower(g.email), lower(g.email_2), lower(g.secondary_email)))
+         or ($2 <> '' and right(regexp_replace(g.phone, '\\D', '', 'g'), 10) = $2
+             and (lower(g.last_name) = lower($4) or lower(g.first_name) = lower($3)))
+      order by (lower(g.email) = $1) desc,
+               (select count(*) from members m where m.family_id = gf.family_id and m.status = 'active') desc,
+               gf.family_id nulls last
+      limit 1`,
+    [email, digits, guardian.first, guardian.last],
+  );
+  const match = found.rows[0];
+  let guardianId = match ? String(match.id) : '';
+  if (match?.by_email) {
+    await client.query(
+      `update guardians
+          set phone = coalesce(nullif(btrim(phone), ''), nullif($2, '')),
+              first_name = coalesce(nullif(btrim(first_name), ''), nullif($3, '')),
+              last_name = coalesce(nullif(btrim(last_name), ''), nullif($4, ''))
+        where id = $1`,
+      [guardianId, phone, guardian.first, guardian.last],
+    );
+  }
+  if (match?.family_id) return { familyId: String(match.family_id), existing: true };
+  if (!guardianId && email) {
+    guardianId = String((await client.query(
+      `insert into guardians (email, first_name, last_name, phone) values ($1, $2, $3, $4) returning id`,
+      [email, guardian.first || null, guardian.last || null, phone || null],
+    )).rows[0].id);
+  }
+  const familyId = String((await client.query(
+    `insert into families (display_name) values ($1) returning id`,
+    [joinName(guardian.first, guardian.last) || familyName],
+  )).rows[0].id);
+  if (guardianId) {
+    await client.query(
+      `insert into guardian_families (family_id, guardian_id, role) values ($1, $2, 'payer') on conflict do nothing`,
+      [familyId, guardianId],
+    );
+  }
+  return { familyId, existing: false };
+}
+
+/**
+ * Find this student in the family, or add them. A student who left comes back on the same record.
+ * `enrolledAt` is the school name when they already have a membership with this brand.
+ */
+export async function saveStudent(client: Sql, familyId: string, locationId: string, student: Student): Promise<{ memberId: string; enrolledAt: string }> {
+  const found = await client.query(
+    `select m.id, l.name as school,
+            exists (select 1 from membership_members mm join memberships ms on ms.id = mm.membership_id
+                     where mm.member_id = m.id and ms.status in ('active', 'hold', 'pending_cancel', 'past_due')) as enrolled
+       from members m
+       join locations l on l.id = m.location_id
+       join locations here on here.id = $2 and here.brand = l.brand
+      where m.family_id = $1 and lower(m.first_name) = lower($3)
+        and (m.birth_date is null or $4::date is null or m.birth_date = $4::date)
+      order by enrolled desc, (m.location_id = $2) desc, m.created_at
+      limit 1`,
+    [familyId, locationId, student.first, student.birthDate],
+  );
+  const row = found.rows[0];
+  if (row?.enrolled) return { memberId: String(row.id), enrolledAt: String(row.school) };
+  if (row) {
+    await client.query(
+      `update members
+          set location_id = $2, status = 'active', birth_date = coalesce(birth_date, $3::date),
+              cancel_reason = null, canceled_on = null, hold_reason = null, hold_resume_on = null, status_changed_at = now()
+        where id = $1`,
+      [row.id, locationId, student.birthDate],
+    );
+    return { memberId: String(row.id), enrolledAt: '' };
+  }
+  const added = await client.query(
+    `insert into members (family_id, location_id, first_name, last_name, birth_date, status, status_changed_at)
+     values ($1, $2, $3, $4, $5, 'active', now()) returning id`,
+    [familyId, locationId, student.first, student.last || student.first, student.birthDate],
+  );
+  return { memberId: String(added.rows[0].id), enrolledAt: '' };
+}
+
+/** The waiver a parent signed as a lead goes with the student, so nobody has to sign it again. */
+export async function copyLeadWaivers(client: Sql, leadId: string, familyId: string, memberId: string, locationId: string): Promise<void> {
+  const signed = await client.query(`select waiver_version, signed_on from lead_waivers where lead_id = $1`, [leadId]);
+  for (const waiver of signed.rows) {
+    await client.query(
+      `insert into waivers (family_id, member_id, location_id, waiver_version, signed_on, minor) values ($1, $2, $3, $4, $5, true)`,
+      [familyId, memberId, locationId, waiver.waiver_version, waiver.signed_on],
+    );
+    await client.query(
+      `insert into member_documents (family_id, member_id, kind, title, signed_on, minor) values ($1, $2, 'waiver', $3, $4, true)`,
+      [familyId, memberId, waiver.waiver_version, waiver.signed_on],
+    );
+  }
+}
+
+function assertEnroller(actor: Actor | null, locationId: string): Actor {
+  if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+  assertStaff(actor);
+  if (!ENROLLERS.has(platformRoleOf(actor))) throw new CrmError(403, 'forbidden', 'The front desk or a school lead enrolls students.');
+  if (!canSeeLocation(actor, locationId)) throw new CrmError(404, 'not_found', 'Not found.');
+  return actor;
+}
+
+function cleanGuardian(raw: unknown): Guardian {
+  const g = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const guardian = { first: text(g.firstName), last: text(g.lastName), email: text(g.email, 200).toLowerCase(), phone: '' };
+  if (!guardian.first || !guardian.last) throw new CrmError(400, 'bad_guardian', 'Enter the parent’s first and last name.');
+  assertNoPhoneText(joinName(guardian.first, guardian.last));
+  if (!EMAIL_RE.test(guardian.email)) throw new CrmError(400, 'bad_email', 'Enter the parent’s email.');
+  if (text(g.phone)) {
+    guardian.phone = normalizeDeliveryAddress(g.phone);
+    if (!guardian.phone || guardian.phone.includes('@')) throw new CrmError(400, 'bad_phone', 'Enter a 10-digit phone number.');
+  }
+  return guardian;
+}
+
+function realDay(value: string): boolean {
+  return DATE_RE.test(value) && !Number.isNaN(Date.parse(value)) && new Date(value + 'T12:00:00Z').toISOString().slice(0, 10) === value;
+}
+
+function cleanStudent(raw: unknown, today: string): Student & { planId: string } {
+  const s = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const student = { first: text(s.firstName), last: text(s.lastName), birthDate: text(s.birthDate), planId: text(s.planId) };
+  if (!student.first || !student.last) throw new CrmError(400, 'bad_student', 'Enter the student’s first and last name.');
+  assertNoPhoneText(joinName(student.first, student.last));
+  if (!realDay(student.birthDate) || student.birthDate >= today || student.birthDate < '1900-01-01') {
+    throw new CrmError(400, 'bad_birth_date', `Enter ${student.first}’s birthday.`);
+  }
+  if (!student.planId) throw new CrmError(400, 'bad_plan', `Pick a membership for ${student.first}.`);
+  assertUuid(student.planId);
+  return student;
+}
+
+export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: Record<string, unknown>, env: AdsEnv & ChargeEnv): Promise<DispatchResult> {
+  if (findCardPayload(body)) throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted here.');
+  const locationId = text(body.locationId);
+  const who = assertEnroller(actor, locationId);
+  const today = chicagoToday();
+  const guardian = cleanGuardian(body.guardian);
+  const rows = Array.isArray(body.students) ? body.students : [];
+  if (!rows.length || rows.length > 8) throw new CrmError(400, 'bad_student', 'Add at least one student.');
+  const students = rows.map(row => cleanStudent(row, today));
+  const firstPaymentOn = text(body.firstPaymentOn) || today;
+  const latest = new Date(Date.parse(today) + 90 * 86400000).toISOString().slice(0, 10);
+  if (!realDay(firstPaymentOn) || firstPaymentOn < today || firstPaymentOn > latest) {
+    throw new CrmError(400, 'bad_first_payment', 'Pick a first payment date from today to 90 days out.');
+  }
+  const discount = body.discountPercent == null || body.discountPercent === '' ? 0 : Number(body.discountPercent);
+  if (!Number.isInteger(discount) || discount < 0 || discount > 100) throw new CrmError(400, 'bad_discount', 'Enter a discount from 0 to 100 percent.');
+  if (discount && !DISCOUNTERS.has(platformRoleOf(who))) throw new CrmError(403, 'forbidden', 'Ask a school lead to give a discount.');
+  const leadId = body.leadId ? assertUuid(String(body.leadId)) : null;
+  const requestId = body.requestId ? assertUuid(String(body.requestId)) : null;
+
+  let leadEmail = '';
+  let out!: { familyId: string; existing: boolean; members: unknown[]; billingReady: boolean };
+  try {
+    out = await withTx(pool, async (client: Sql) => {
+      if (leadId) {
+        const lead = (await client.query(`select location_id, pipeline_status, email from leads where id = $1 for update`, [leadId])).rows[0];
+        if (!lead || String(lead.location_id) !== locationId) throw new CrmError(404, 'not_found', 'That lead is not at this school.');
+        if (lead.pipeline_status === 'converted') throw new CrmError(409, 'already_member', 'This lead is already a member.');
+        leadEmail = String(lead.email || '');
+      }
+      if (requestId) {
+        const request = (await client.query(`select location_id, status from enrollment_requests where id = $1 for update`, [requestId])).rows[0];
+        if (!request || String(request.location_id) !== locationId) throw new CrmError(404, 'not_found', 'Not found.');
+        if (request.status !== 'new') throw new CrmError(409, 'already_done', 'Someone already finished this request.');
+      }
+      const { familyId, existing } = await matchHousehold(client, guardian, joinName(students[0].first, students[0].last));
+      const members = [];
+      let billingReady = true;
+      for (const student of students) {
+        const plan = (await client.query(
+          `select id, name, amount_cents, start_on_first_checkin from plans
+            where id = $1 and location_id = $2 and active = true and interval in ('monthly', 'every_4_weeks')`,
+          [student.planId, locationId],
+        )).rows[0];
+        if (!plan) throw new CrmError(404, 'bad_plan', 'That membership is not offered at this school.');
+        const { memberId, enrolledAt } = await saveStudent(client, familyId, locationId, student);
+        if (enrolledAt) throw new CrmError(409, 'already_member', `${student.first} already has a membership at ${enrolledAt}. Nothing was saved.`);
+        await client.query(
+          `update memberships set status = 'superseded'
+            where status = 'trial' and id in (select membership_id from membership_members where member_id = $1)`,
+          [memberId],
+        );
+        const membershipId = String((await client.query(
+          `insert into memberships
+             (family_id, location_id, plan_id, status, biller, started_on, anchor_on, next_bill_on, discount_bps, billing_starts_on_first_checkin)
+           values ($1, $2, $3, 'active', 'lvlup', $4::date, $5::date, $5::date, $6, $7) returning id`,
+          [familyId, locationId, plan.id, today, firstPaymentOn, discount * 100, plan.start_on_first_checkin === true],
+        )).rows[0].id);
+        await client.query(`insert into membership_members (membership_id, member_id) values ($1, $2)`, [membershipId, memberId]);
+        if (!await startBilling(client, membershipId)) billingReady = false;
+        await client.query(
+          `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail)
+           values ($1, 'member_enrolled', 'member', $2, $3, $4::jsonb)`,
+          [who.email, memberId, locationId, JSON.stringify({ membershipId, planId: plan.id, discountPercent: discount, leadId, requestId })],
+        );
+        const amountCents = Math.round(Number(plan.amount_cents) * (100 - discount) / 100);
+        members.push({ memberId, membershipId, name: joinName(student.first, student.last), planName: String(plan.name), amountCents });
+      }
+      if (leadId) {
+        const memberId = (members[0] as { memberId: string }).memberId;
+        await client.query(`update leads set pipeline_status = 'converted', status = 'enrolled', converted_member_id = $2 where id = $1`, [leadId, memberId]);
+        await copyLeadWaivers(client, leadId, familyId, memberId, locationId);
+        await client.query(`update attributions set family_id = $2, member_id = $3 where lead_id = $1`, [leadId, familyId, memberId]);
+      }
+      if (requestId) {
+        await client.query(
+          `update enrollment_requests set status = 'enrolled', family_id = $2, decided_by = $3, decided_at = now() where id = $1`,
+          [requestId, familyId, who.email],
+        );
+      }
+      return { familyId, existing, members, billingReady };
+    });
+  } catch (err) {
+    rethrowDb(err);
+  }
+  if (leadId && adsConversionsEnabled(env)) {
+    // The family is saved. A missed ad report must not look like a failed enrollment.
+    await queueAdStage(pool, { leadId, locationId, stage: 'enrolled', actionSource: 'system_generated', email: leadEmail }).catch(() => {});
+  }
+  // The family is saved. If this cannot be read, the desk is told to take payments itself.
+  const autoBilling = await schoolsCharging(pool, env, new Date()).then(charging => charging(locationId), () => false);
+  return {
+    status: 201,
+    body: {
+      persisted: true, charged: false, familyId: out.familyId, existingFamily: out.existing, members: out.members,
+      firstPaymentOn, billingReady: out.billingReady, autoBilling,
+    },
+  };
+}
+
+/**
+ * A website or phone-page signup waits here, one request per student. A second try for the
+ * same student updates the first. A signup from a texted link is only updated from that link.
+ */
+export async function saveEnrollmentRequest(db: Sql, row: {
+  locationId: string; planId: string | null; term: string; leadId: string | null; guardian: Guardian;
+  child: { firstName: string; lastName: string; birthDate: string; age: string };
+}): Promise<void> {
+  const from = row.leadId ? 'lead:' + row.leadId : 'web:' + row.guardian.email.toLowerCase();
+  await db.query(
+    `insert into enrollment_requests (location_id, plan_id, term, lead_id, guardian_first_name, guardian_last_name, email, phone, children, request_key)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10)
+     on conflict (location_id, request_key) where status = 'new' do update
+       set plan_id = excluded.plan_id, term = excluded.term, email = excluded.email,
+           guardian_first_name = excluded.guardian_first_name, guardian_last_name = excluded.guardian_last_name,
+           phone = coalesce(nullif(excluded.phone, ''), enrollment_requests.phone), children = excluded.children`,
+    [
+      row.locationId, row.planId, row.term, row.leadId, row.guardian.first, row.guardian.last, row.guardian.email, row.guardian.phone,
+      JSON.stringify([row.child]), from + ':' + row.child.firstName.toLowerCase(),
+    ],
+  );
+}
+
+export function isEnrollHouseholdPath(method: string, parts: string[]): boolean {
+  if (parts[0] !== 'v1' || parts[1] !== 'enroll') return false;
+  if (parts[2] === 'household') return method === 'POST' && parts.length === 3;
+  if (parts[2] === 'lead') return method === 'GET' && parts.length === 4;
+  if (parts[2] !== 'requests') return false;
+  return parts.length === 3 ? method === 'GET' : method === 'POST' && parts[4] === 'decline' && parts.length === 5;
+}
+
+export async function handleEnrollHousehold(ctx: {
+  parts: string[]; search: URLSearchParams; actor: Actor | null; body: Record<string, unknown>; pool: SqlPool; env: AdsEnv & ChargeEnv;
+}): Promise<DispatchResult> {
+  if (ctx.parts[2] === 'household') return enrollHousehold(ctx.pool, ctx.actor, ctx.body, ctx.env);
+  if (!ctx.actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+  assertStaff(ctx.actor);
+  if (ctx.parts[2] === 'lead') {
+    const row = (await ctx.pool.query(
+      `select id, location_id, guardian_name, guardian_first_name, guardian_last_name, first_name, last_name, child_name, email, phone
+         from leads where id = $1`,
+      [assertUuid(ctx.parts[3])],
+    )).rows[0];
+    if (!row) throw new CrmError(404, 'not_found', 'Not found.');
+    assertEnroller(ctx.actor, String(row.location_id));
+    const parent = nameParts(row.guardian_name);
+    const child = row.first_name ? { first: row.first_name, last: row.last_name || '' } : nameParts(row.child_name);
+    return {
+      status: 200,
+      body: {
+        leadId: row.id, locationId: row.location_id,
+        guardian: { firstName: row.guardian_first_name || parent.first, lastName: row.guardian_last_name || parent.last, email: row.email || '', phone: row.phone || '' },
+        students: [{ firstName: child.first, lastName: child.last }],
+      },
+    };
+  }
+  if (ctx.parts.length === 5) {
+    const id = assertUuid(ctx.parts[3]);
+    const row = (await ctx.pool.query(`select location_id from enrollment_requests where id = $1`, [id])).rows[0];
+    if (!row) throw new CrmError(404, 'not_found', 'Not found.');
+    const who = assertEnroller(ctx.actor, String(row.location_id));
+    const done = await ctx.pool.query(
+      `update enrollment_requests set status = 'declined', decided_by = $2, decided_at = now() where id = $1 and status = 'new'`,
+      [id, who.email],
+    );
+    if (!done.rowCount) throw new CrmError(409, 'already_done', 'Someone already finished this request.');
+    return { status: 200, body: { persisted: true } };
+  }
+  const locationId = ctx.search.get('locationId') || '';
+  const actor = ctx.actor;
+  if (!ENROLLERS.has(platformRoleOf(actor))) throw new CrmError(403, 'forbidden', 'The front desk or a school lead enrolls students.');
+  const rows = (await ctx.pool.query(
+    `select r.id, r.location_id, r.plan_id, r.term, case when l.pipeline_status is distinct from 'converted' then r.lead_id end as lead_id, r.guardian_first_name, r.guardian_last_name, r.email, r.phone, r.children,
+            p.name as plan_name, to_char(r.created_at at time zone 'America/Chicago', 'YYYY-MM-DD') as asked_on
+       from enrollment_requests r left join plans p on p.id = r.plan_id left join leads l on l.id = r.lead_id
+      where r.status = 'new' and ($1 = '' or r.location_id = $1)
+      order by r.created_at limit 200`,
+    [locationId],
+  )).rows.filter(row => canSeeLocation(actor, String(row.location_id)));
+  return {
+    status: 200,
+    body: {
+      requests: rows.map(row => ({
+        id: row.id, locationId: row.location_id, planId: row.plan_id, planName: row.plan_name, prepay: row.term === 'prepaid_12mo', leadId: row.lead_id,
+        guardian: { firstName: row.guardian_first_name, lastName: row.guardian_last_name, email: row.email, phone: row.phone },
+        students: row.children, askedOn: row.asked_on,
+      })),
+    },
+  };
+}

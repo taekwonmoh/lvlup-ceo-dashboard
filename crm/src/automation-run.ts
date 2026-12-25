@@ -618,6 +618,8 @@ export async function fireAutomation(
     );
     const stepIds = new Map(stepRows.rows.map(row => [String(row.step_key), String(row.id)]));
     let enrollmentSent = false;
+    // Nothing runs a step days later yet, so a message behind a wait stays unsent instead of going out now.
+    let waiting = false;
 
     for (const step of plan.steps) {
       const stepId = stepIds.get(step.stepKey);
@@ -641,9 +643,10 @@ export async function fireAutomation(
         continue;
       }
 
+      if (step.stepType === 'absence_wait' || (step.stepType === 'delay' && Number(step.rendered.days) > 0)) waiting = true;
       const isMessage = step.stepType === 'email' || step.stepType === 'sms';
       const channelLive = step.stepType === 'email' ? canEmail : step.stepType === 'sms' ? canSms : false;
-      if (willDeliver && isMessage && channelLive && stepId) {
+      if (willDeliver && !waiting && isMessage && channelLive && stepId) {
         const outcome = await deliverMessageStep(db, enrollmentId, stepId, step, {
           workflow,
           settings,

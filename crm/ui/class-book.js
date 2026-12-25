@@ -8,24 +8,26 @@
     return ui.classBook;
   }
 
-  function open(ctx, who) {
+  /** Classes at this school this week that fit the student's age. An unknown age shows them all. */
+  function open(ctx, who, age) {
     return (ctx.sessions || []).filter(function (row) {
       if (row.locationId !== who.school || row.status !== 'scheduled') return false;
       if (row.date < ctx.today || row.date > ctx.rules.addDays(ctx.today, DAYS)) return false;
+      if (age != null && ((row.ageMin != null && age < row.ageMin) || (row.ageMax != null && age > row.ageMax))) return false;
       return row.date > ctx.today || row.time >= ctx.now;
     }).sort(function (a, b) { return (a.date + a.time + a.title).localeCompare(b.date + b.time + b.title); });
   }
 
   function label(ctx, row) { return ctx.rules.prettyTime(row.time) + ' ' + row.title; }
 
-  function html(ctx, who) {
+  function html(ctx, who, age) {
     var esc = ctx.esc;
     var st = state(ctx.ui, who.id);
     var head = '<h2>Book a class</h2>';
     if (ctx.error) return head + '<div class="note" role="alert"><p>' + esc(ctx.error) + '</p><button type="button" class="big" data-act="retry-sessions">Try again</button></div>';
     if (!ctx.sessions) return head + '<p class="quiet">Loading classes…</p>';
-    var rows = open(ctx, who);
-    if (!rows.length) return head + '<p class="quiet">No classes left at this school in the next ' + DAYS + ' days.</p>';
+    var rows = open(ctx, who, age);
+    if (!rows.length) return head + '<p class="quiet">No classes left for this student at this school in the next ' + DAYS + ' days.</p>';
     var days = {};
     rows.forEach(function (row) { (days[row.date] = days[row.date] || []).push(row); });
     var options = Object.keys(days).map(function (date) {

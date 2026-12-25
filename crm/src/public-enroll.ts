@@ -8,23 +8,18 @@
  *   GET /v1/public/enroll/plans?school=waunakee → { plans, terms, paymentMethods, ... }
  *
  * Read-only: it reflects whatever plans the admin has activated in the catalog — it does NOT
- * define or hardcode prices. Nothing here charges or writes. (The gated public enroll WRITE
- * — vaulting a card + creating a member — is a separate module.)
+ * define or hardcode prices. The signup below only saves a request for the front desk.
  */
 import { CrmError } from './errors.ts';
 import type { Sql, SqlPool } from './query.ts';
 import { isLocationId } from './automations.ts';
-import type { Actor } from './auth.ts';
 import { findCardPayload } from './card-guard.ts';
-import { listPlans, convertWithPlan, PREPAID_12MO_DISCOUNT_BPS, type ConversionEnrollEnv } from './conversion-enroll.ts';
-import { attemptCreateProfile, type ChargeEnv } from './charge-gate.ts';
-import { assertRateLimit, assertCaptcha, issueOtp, verifyOtp, type PublicGuardEnv } from './public-guard.ts';
+import { listPlans, PREPAID_12MO_DISCOUNT_BPS } from './conversion-enroll.ts';
+import { nameParts, saveEnrollmentRequest } from './enroll-household.ts';
+import { normalizeDeliveryAddress } from './parked-access.ts';
+import { assertRateLimit, assertCaptcha, assertPublicWriteLimits, type PublicGuardEnv } from './public-guard.ts';
 
-export type PublicEnrollEnv = ConversionEnrollEnv & ChargeEnv & PublicGuardEnv & {
-  PUBLIC_ENROLL_ENABLED?: string;
-  /** Delivery gate for the OTP email (shared with the comms layer). */
-  AUTOMATION_DELIVERY_ENABLED?: string;
-};
+export type PublicEnrollEnv = PublicGuardEnv & { PUBLIC_ENROLL_ENABLED?: string };
 
 export function publicEnrollEnabled(env: PublicEnrollEnv | undefined): boolean {
   return env?.PUBLIC_ENROLL_ENABLED === '1';
@@ -42,11 +37,6 @@ export function isPublicEnrollPlansPath(method: string, parts: string[]): boolea
 // referral in platform-api), so this one is namespaced under /member to avoid shadowing it.
 export function isPublicEnrollPath(method: string, parts: string[]): boolean {
   return method === 'POST' && parts[0] === 'v1' && parts[1] === 'public' && parts[2] === 'enroll' && parts[3] === 'member' && parts.length === 4;
-}
-
-// POST /v1/public/enroll/otp — request a one-time email code for the enroll flow.
-export function isPublicEnrollOtpPath(method: string, parts: string[]): boolean {
-  return method === 'POST' && parts[0] === 'v1' && parts[1] === 'public' && parts[2] === 'enroll' && parts[3] === 'otp' && parts.length === 4;
 }
 
 export async function handlePublicEnrollPlans(input: {
@@ -101,20 +91,12 @@ async function loadActivePlan(pool: Sql, school: string, planId: string): Promis
 }
 
 /**
- * Public enrollment for the join pages: a post-trial prospect picks a plan and enrolls.
+ * A signup from the join pages (POST /v1/public/enroll/member).
  *
- * GATED by PUBLIC_ENROLL_ENABLED (default '0'):
- *   - OFF (shipped): validate the request and return the QUOTE/preview — what they'd pay and
- *     the trial credit — and write NOTHING ({ disabled: true, persisted: false }). No lead
- *     lookup (so a public caller can't probe who has a trial), no member, no card, no charge.
- *   - ON: find THIS person's trial lead by email + school (it must be an attended/booked
- *     trial — proof they came in), convert it to a MEMBER + membership + billing intent via
- *     the self-serve converter (no charge), and, when BILLING_CHARGES_ENABLED is on and the
- *     gateway is sandbox, vault the Accept.js card token. The live gateway is always refused.
- *
- * It never collects a raw card number (only the Accept.js opaque token), and never charges.
- * It is rate-limited and CAPTCHA-protected (public-guard), and the enabled write path requires
- * a verified email OTP. Response is charged:false.
+ * It never makes anyone a member and never takes a card: the request waits for the front desk,
+ * who finish it in the enrollment form (enroll-household.ts). With PUBLIC_ENROLL_ENABLED off it
+ * only returns the price and saves nothing. The answer is the same whether or not this email is
+ * already on file, so the form cannot be used to look people up.
  */
 export async function handlePublicEnroll(input: {
   body: Record<string, unknown>;
@@ -122,10 +104,11 @@ export async function handlePublicEnroll(input: {
   env: PublicEnrollEnv;
   clientIp?: string;
 }): Promise<{ status: number; body: unknown }> {
-  if (findCardPayload(input.body)) throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted; the page tokenizes the card with Accept.js.');
+  if (findCardPayload(input.body)) throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted here.');
   const db = input.pool as unknown as Sql;
-  await assertRateLimit(db, input.env, { ip: String(input.clientIp || ''), endpoint: 'enroll' });
-  await assertCaptcha(input.env, str(input.body.turnstileToken ?? input.body.captchaToken, 4000), String(input.clientIp || ''));
+  const ip = String(input.clientIp || '');
+  await assertRateLimit(db, input.env, { ip, endpoint: 'enroll' });
+  await assertCaptcha(input.env, str(input.body.turnstileToken ?? input.body.captchaToken, 4000), ip);
   const school = str(input.body.school ?? input.body.locationId ?? input.body.location, 40);
   if (!isLocationId(school)) throw new CrmError(400, 'bad_location', 'Please choose a school.');
   const planId = str(input.body.planId ?? input.body.plan_id, 64);
@@ -136,81 +119,25 @@ export async function handlePublicEnroll(input: {
 
   const plan = await loadActivePlan(db, school, planId);
   const quote = enrollQuote(plan, term);
-
   if (!publicEnrollEnabled(input.env)) {
-    // Preview only: show the offer, write nothing, look nothing up.
     return { status: 200, body: { enabled: false as const, persisted: false as const, disabled: true as const, quote, charged: false as const } };
   }
 
-  // Enabled path requires a verified one-time email code (proves the submitter controls the
-  // email) before any member is created or a card is vaulted.
-  await verifyOtp(db, { email, code: str(input.body.otp ?? input.body.code, 12), purpose: 'enroll' });
-
-  // Enabled path: enroll THIS person's own attended trial.
-  const lead = (await input.pool.query(
-    `select id, email, pipeline_status from leads
-     where location_id = $1 and lower(email) = $2 and pipeline_status in ('trial_attended', 'trial_booked')
-     order by created_at desc limit 1`,
-    [school, email],
-  )).rows[0] as { id: string; email: string; pipeline_status: string } | undefined;
-  if (!lead) throw new CrmError(409, 'no_trial', 'We could not find your trial class for that email. Please check with the front desk.');
-
-  // Convert via the self-serve path on behalf of this email (it must match the trial lead).
-  const actor: Actor = { role: 'guardian', email, locationIds: [], familyIds: [], memberId: null, canFinance: false, exp: Math.floor(Date.now() / 1000) + 3600 } as unknown as Actor;
-  const converted = await convertWithPlan(input.pool, input.env, {
-    leadId: String(lead.id), planId, term, mode: 'self_serve', actor, paymentProfileRef: null,
+  const guardian = nameParts(str(input.body.guardianName ?? input.body.name, 160));
+  const child = nameParts(str(input.body.childName, 160));
+  if (!guardian.first) throw new CrmError(400, 'bad_guardian', 'Please enter your name.');
+  if (!child.first) throw new CrmError(400, 'bad_student', 'Please enter the student’s name.');
+  await assertPublicWriteLimits(input.pool, input.env, { endpoint: 'enroll_request', email, target: school, perTarget: 60 });
+  await saveEnrollmentRequest(db, {
+    locationId: school, planId, term, leadId: null,
+    guardian: { ...guardian, email, phone: normalizeDeliveryAddress(input.body.phone) },
+    child: { firstName: child.first, lastName: child.last || guardian.last, birthDate: birthDay(input.body.birthDate), age: str(input.body.childAge, 3) },
   });
-  const cbody = (converted.body && typeof converted.body === 'object') ? converted.body as Record<string, unknown> : {};
-
-  // Best-effort sandbox card vault. It is itself gated (BILLING_CHARGES_ENABLED + sandbox);
-  // while off it throws and we simply report the card was not stored. Never charges.
-  let cardStored = false;
-  const op = input.body.opaqueData as { dataDescriptor?: string; dataValue?: string } | undefined;
-  if (op && op.dataDescriptor && op.dataValue) {
-    try {
-      await attemptCreateProfile(input.env, { opaqueData: op, locationId: school, email });
-      cardStored = true;
-    } catch { /* gated off or sandbox refusal — the member is still created; card added later */ }
-  }
-
-  return {
-    status: 201,
-    body: {
-      enabled: true as const, persisted: true as const,
-      memberId: cbody.memberId ?? null, membershipId: cbody.membershipId ?? null,
-      quote, cardStored, charged: false as const,
-    },
-  };
+  return { status: 201, body: { enabled: true as const, persisted: true as const, pending: true as const, quote, charged: false as const } };
 }
 
-/**
- * Request a one-time email code for the enroll flow. Rate-limited + CAPTCHA-protected. Gated by
- * PUBLIC_ENROLL_ENABLED (while off → disabled, no code issued). The code is stored hashed and
- * NEVER returned to the client; it is emailed through the comms layer (gated by
- * AUTOMATION_DELIVERY_ENABLED). Always returns the same shape whether or not the email exists,
- * so it can't be used to probe who has an account. Never charges.
- */
-export async function handlePublicEnrollOtp(input: {
-  body: Record<string, unknown>;
-  pool: SqlPool;
-  env: PublicEnrollEnv;
-  clientIp?: string;
-}): Promise<{ status: number; body: unknown }> {
-  const db = input.pool as unknown as Sql;
-  await assertRateLimit(db, input.env, { ip: String(input.clientIp || ''), endpoint: 'enroll_otp' });
-  await assertCaptcha(input.env, str(input.body.turnstileToken ?? input.body.captchaToken, 4000), String(input.clientIp || ''));
-  const email = str(input.body.email, 200).toLowerCase();
-  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new CrmError(400, 'bad_email', 'Please enter a valid email.');
-
-  if (!publicEnrollEnabled(input.env)) {
-    return { status: 200, body: { enabled: false as const, disabled: true as const, sent: false as const, charged: false as const } };
-  }
-
-  // Issue the code (stored hashed). Delivery routes through the comms layer; it sends only when
-  // AUTOMATION_DELIVERY_ENABLED is on (go-live phase 4, which precedes opening enroll publicly).
-  await issueOtp(db, input.env, { email, purpose: 'enroll' });
-  const deliveryOn = input.env.AUTOMATION_DELIVERY_ENABLED === '1';
-  // NOTE: the actual OTP email send wires to the transactional comms layer at go-live; the code
-  // is never placed in this response. Returning a constant shape avoids account probing.
-  return { status: 200, body: { enabled: true as const, issued: true as const, sent: deliveryOn, charged: false as const } };
+/** A birthday the family typed, or blank. Staff check it before anyone is enrolled. */
+export function birthDay(value: unknown): string {
+  const day = str(value, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(day) && !Number.isNaN(Date.parse(day)) ? day : '';
 }

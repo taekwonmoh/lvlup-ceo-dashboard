@@ -565,6 +565,7 @@ export async function deskSessions(pool: SqlPool, actor: Actor | null, search: U
   const rows = await safeQuery(
     pool,
     `select cs.id, cs.location_id, cs.title, cs.starts_at, cs.ends_at, cs.capacity, cs.status,
+            cs.template_id, cs.cancel_reason, cs.substitute_instructor, cs.age_min, cs.age_max,
             coalesce(cs.substitute_instructor, ct.instructor) as instructor,
             (select count(*)::int from bookings b
               where b.session_id = cs.id and coalesce(b.status, 'booked') = 'booked') as booked,
@@ -604,6 +605,11 @@ export async function deskSessions(pool: SqlPool, actor: Actor | null, search: U
       waitlisted: num(row.waitlisted),
       status: String(row.status || 'scheduled'),
       instructor: row.instructor ? String(row.instructor) : '',
+      substitute: row.substitute_instructor ? String(row.substitute_instructor) : '',
+      cancelReason: row.cancel_reason ? String(row.cancel_reason) : '',
+      templateId: row.template_id ? String(row.template_id) : '',
+      ageMin: row.age_min == null ? null : num(row.age_min),
+      ageMax: row.age_max == null ? null : num(row.age_max),
       program: String(row.location_id).startsWith('goninja') ? 'Go Ninja' : 'Taekwondo',
     };
   });
@@ -663,7 +669,9 @@ export async function deskEvents(pool: SqlPool, actor: Actor | null, search: URL
   const eventSelect = `id, location_id, name, event_type, starts_on, ends_on, start_time, end_time,
             description, brand, capacity, price_cents, member_price_cents, non_member_price_cents,
             photo_url, featured, hidden_from_students, spots_display, rank_advancement, tournament,
-            slug, published, registered, all_schools`;
+            slug, published, registered, all_schools, show_in_lvlup_member_portal,
+            (select json_agg(json_build_object('name', t.name, 'amountCents', t.amount_cents, 'memberOnly', t.member_only, 'capacity', t.capacity) order by t.sort, t.name)
+               from event_price_tiers t where t.event_id = events.id and t.active) as tiers`;
   const eventWhere = `from events
       where ($1::text[] is null or location_id = any ($1::text[]) or all_schools = true or location_id is null)
       order by featured desc, starts_on nulls last, name`;
@@ -705,7 +713,9 @@ export async function deskEvents(pool: SqlPool, actor: Actor | null, search: URL
       rankAdvancement: row.rank_advancement === true,
       tournament: row.tournament === true,
       slug: row.slug ? String(row.slug) : '',
-      published: row.published !== false,
+      published: row.published === true,
+      showInLvlupMemberPortal: row.show_in_lvlup_member_portal === true,
+      tiers: Array.isArray(row.tiers) ? row.tiers : [],
       allSchools: row.all_schools === true || row.location_id == null,
       instructorId: row.instructor_id == null || row.instructor_id === '' ? null : String(row.instructor_id),
     }));

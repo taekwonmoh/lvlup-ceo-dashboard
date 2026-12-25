@@ -17,6 +17,7 @@ import {
   isMinorParticipant,
   joinName,
 } from './names.ts';
+import { assertPublicWriteLimits, type PublicGuardEnv } from './public-guard.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 const KINDS = new Set(['trial', 'signup', 'event', 'party', 'contact']);
@@ -190,7 +191,7 @@ function answerValue(field: { key: string; type: string; required: boolean; opti
   return text;
 }
 
-export async function submitPublicForm(pool: SqlPool, slug: string, body: Record<string, unknown>, today = chicagoToday()) {
+export async function submitPublicForm(pool: SqlPool, slug: string, body: Record<string, unknown>, env: PublicGuardEnv = {}, today = chicagoToday()) {
   if (findCardPayload(body)) throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted.');
   for (const key of Object.keys(body)) {
     if (/phone|sms|^tel$/i.test(key)) throw new CrmError(400, 'phone_not_accepted', 'This form does not collect phone numbers.');
@@ -243,6 +244,7 @@ export async function submitPublicForm(pool: SqlPool, slug: string, body: Record
   }
   const emailOptIn = body.emailOptIn === true || body.email_optin === true;
   const optInAnswer = form.email_optin_enabled === true ? emailOptIn : null;
+  await assertPublicWriteLimits(pool, env, { endpoint: 'form', email, target: String(form.id), perTarget: 60 });
   const saved = await withTx(pool, async client => {
     const guardianName = joinName(guardianFirst, guardianLast) || joinName(firstName, lastName);
     const lead = await client.query(
@@ -288,14 +290,14 @@ export async function submitPublicForm(pool: SqlPool, slug: string, body: Record
     }
     let memberId: string | null = null;
     let familyId: string | null = null;
-    if (form.kind === 'signup' || form.kind === 'trial') {
-      let guardian = await client.query(`select id from guardians where email = $1`, [email]);
-      if (!guardian.rowCount) {
-        guardian = await client.query(
-          `insert into guardians (email, first_name, last_name) values ($1, $2, $3) returning id`,
-          [email, guardianFirst || firstName, guardianLast || lastName || firstName],
-        );
-      }
+    // Anyone can type any email here. When it already belongs to a parent the answer stays a
+    // lead for staff to match, and that parent's family and message choices are left alone.
+    const known = await client.query(`select 1 from guardians where lower(email) = $1 limit 1`, [email]);
+    if (!known.rowCount && (form.kind === 'signup' || form.kind === 'trial')) {
+      const guardian = await client.query(
+        `insert into guardians (email, first_name, last_name) values ($1, $2, $3) returning id`,
+        [email, guardianFirst || firstName, guardianLast || lastName || firstName],
+      );
       const family = await client.query(
         `insert into families (display_name) values ($1) returning id`,
         [joinName(firstName, lastName) || firstName],
@@ -315,12 +317,7 @@ export async function submitPublicForm(pool: SqlPool, slug: string, body: Record
         await client.query(
           `insert into notification_preferences
              (guardian_id, marketing, marketing_source, marketing_consented_at, marketing_revoked_at)
-           values ($1, $2, 'form', case when $2 then now() else null end, case when $2 then null else now() end)
-           on conflict (guardian_id) do update
-             set marketing = excluded.marketing,
-                 marketing_source = 'form',
-                 marketing_consented_at = case when excluded.marketing then now() else notification_preferences.marketing_consented_at end,
-                 marketing_revoked_at = case when excluded.marketing then null else now() end`,
+           values ($1, $2, 'form', case when $2 then now() else null end, case when $2 then null else now() end)`,
           [guardian.rows[0].id, optInAnswer],
         );
       }

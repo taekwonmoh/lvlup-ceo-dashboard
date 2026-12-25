@@ -40,7 +40,7 @@ import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { holdBlocksVisit, membershipFrozenOn, staffOverrideRequested } from './hold-gate.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
-import { familyHasLocationAccess, promoteEarliestWaitlist } from './schedule-booking.ts';
+import { familyHasLocationAccess, promoteEarliestWaitlist, returnSessionCredits } from './schedule-booking.ts';
 import { assertFamilyHomeSchoolClass } from './home-school.ts';
 import { waiverGate, type WaiverEnforcementEnv } from './waiver-enforcement.ts';
 import { classBookingRules, enforceRegistration, type RegistrationBillingEnv } from './registration-eligibility.ts';
@@ -300,6 +300,7 @@ export async function cancelClassSeat(pool: SqlPool, actor: Actor | null, body: 
         // A confirmed seat opened up: promote the first waitlisted member.
         const seat = await promoteEarliestWaitlist(client, String(found.session_id));
         promoted = seat?.id || null;
+        if (new Date(found.starts_at) > new Date()) await returnSessionCredits(client, [bookingId]);
       }
       return {
         status: 200,

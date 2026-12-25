@@ -376,3 +376,35 @@ test('a live profile has one of each: the family view, the next bill, and cards 
   assert.match(page.text(), /Upcoming payment Standard/);
   assert.doesNotMatch(page.text(), /No card on file|No saved payment methods|Loading payment methods/);
 });
+
+test('the live desk enrolls on the real form, never the practice one', async () => {
+  const page = await desk('#today');
+  assert.match(page.html(), /data-act="open-enroll">Enroll a student</);
+  assert.doesNotMatch(page.html(), /data-act="open-giftcards"/);
+  const opened: string[] = [];
+  Object.assign(page.context, { CrmEnrollLive: { open: () => opened.push('live') }, CrmEnroll: { openDesk: () => opened.push('practice') }, CrmGiftCards: { openDesk: () => opened.push('gift card') } });
+  await page.click('open-enroll');
+  await page.click('open-giftcards');
+  assert.deepEqual(opened, ['live']);
+});
+
+test('a live profile shows the real waiver, classes since the last belt, and one way to book', async () => {
+  const cls = (id: string, title: string, ageMin: number | null, ageMax: number | null) => ({
+    id, title, ageMin, ageMax, locationId: 'waunakee', date: TODAY, time: '23:59', dur: 45, capacity: 20, booked: 0, waitlisted: 0, status: 'scheduled', instructor: '', program: 'Taekwondo',
+  });
+  const page = await desk('#members', call => {
+    if (call.path === '/v1/schedule/sessions') return ok({ sessions: [cls(CLASS, 'Kids Class', 7, 12), cls('00000000-0000-4000-8000-0000000000a3', 'Adult Class', 13, null)] });
+    if (call.path === `/v1/waivers/member/${ANA}`) return ok({ member: { id: ANA }, status: 'missing', blocked: true, needs: [{ title: 'Waiver' }], signed: [] });
+    if (call.path === '/v1/desk/members/' + ANA) {
+      const reply = full(call.path) as { status: number; body: any };
+      return ok({ ...reply.body, profile: { ...reply.body.profile, classesSinceRank: 9 } });
+    }
+    return undefined;
+  });
+  await page.click('open', { 'data-id': ANA });
+  assert.match(page.text(), /Waiver missing This student cannot be booked or checked in until it is signed/);
+  assert.match(page.text(), /9 classes since the last promotion/);
+  assert.equal(page.html().split('Book a class</h2>').length, 2);
+  assert.match(page.html(), /Kids Class/);
+  assert.doesNotMatch(page.html(), /Adult Class/, 'Ana is 10');
+});

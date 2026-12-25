@@ -21,7 +21,7 @@ import {
   type TransactionalDeps,
   type TransactionalOutcome,
 } from './transactional.ts';
-import { noticeDeps, sendMemberNotice } from './member-notices.ts';
+import { noticeDepsFor, sendMemberNotice } from './member-notices.ts';
 
 export type PartyBrand = 'lvlup' | 'goninja';
 export type FullPolicy = 'waitlist' | 'contact_host';
@@ -1873,14 +1873,16 @@ export async function completePartyBooking(
         locationId: String(loaded.booking.location_id),
         to: loaded.booking.host_email,
         entityId: String(loaded.booking.booking_key),
-        occurrence: on,
+        occurrence: 'booked',
         fields: {
           guardianName: String(loaded.booking.host_name || ''),
           memberName: String(loaded.booking.child_name || loaded.booking.host_name || ''),
           className: String(loaded.booking.package_name || 'Party'),
-          whenLabel: on,
+          whenLabel: loaded.booking.party_starts_at
+            ? prettyPartyWhen(chicagoDay(loaded.booking.party_starts_at), chicagoTime(loaded.booking.party_starts_at))
+            : '',
         },
-      }, noticeDeps(env as never));
+      }, noticeDepsFor(pool, env as never));
       confirmationSent = notice.sent;
     } catch {
       confirmationSent = false;

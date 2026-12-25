@@ -252,10 +252,7 @@ function leadMock(seed: Row[]) {
       }
       return { rows: [], rowCount: 1 };
     }
-    if (q.startsWith('select id from guardians where email')) return { rows: [], rowCount: 0 };
-    if (q.startsWith('insert into guardians')) return { rows: [{ id: 'g1' }], rowCount: 1 };
-    if (q.startsWith('insert into families')) return { rows: [{ id: 'f1' }], rowCount: 1 };
-    if (q.startsWith('insert into guardian_families')) return { rows: [], rowCount: 1 };
+    if (q.startsWith('insert into enrollment_requests')) return { rows: [], rowCount: 1 };
     if (q.startsWith('insert into members')) {
       const id = '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0');
       members.push({ id, location_id: params[1], first_name: params[2], last_name: params[3] });
@@ -276,62 +273,52 @@ function leadMock(seed: Row[]) {
   return { pool, leads, members, seen };
 }
 
-test('new membership converts the existing lead and the flag still blocks writes', async () => {
-  const off = leadMock([{
-    id: LEAD_ID, location_id: 'waunakee', pipeline_status: 'new',
-    guardian_name: 'Jordan Cole', first_name: 'Avery', last_name: 'Cole', child_name: 'Avery Cole',
-    email: 'jordan@example.test', converted_member_id: null,
-  }]);
-  const blocked = await enrollFromLead(off.pool, staff(), { leadId: LEAD_ID, path: 'new', trialOn: '2026-12-20' }, {
-    MEMBERS_PIPELINE_WRITE_ENABLED: '0',
-  });
-  assert.equal(blocked.status, 503);
-  assert.equal(off.seen.length, 0);
+const seedLead = (location = 'waunakee', status = 'new') => [{
+  id: LEAD_ID, location_id: location, pipeline_status: status,
+  guardian_name: 'Jordan Cole', first_name: 'Avery', last_name: 'Cole', child_name: 'Avery Cole',
+  email: 'jordan@example.test', converted_member_id: null,
+}];
+const ON = { MEMBERS_PIPELINE_WRITE_ENABLED: '1' };
+const OFF = { MEMBERS_PIPELINE_WRITE_ENABLED: '0' };
+
+test('from-lead books a trial; a membership needs the enrollment form', async () => {
+  const off = leadMock(seedLead());
+  assert.equal((await enrollFromLead(off.pool, staff(), { leadId: LEAD_ID, path: 'trial', trialOn: '2026-12-20' }, OFF)).status, 503);
   assert.equal(off.leads[0].pipeline_status, 'new');
 
-  const on = leadMock([{
-    id: LEAD_ID, location_id: 'waunakee', pipeline_status: 'new',
-    guardian_name: 'Jordan Cole', first_name: 'Avery', last_name: 'Cole', child_name: 'Avery Cole',
-    email: 'jordan@example.test', converted_member_id: null,
-  }]);
-  const converted = await enrollFromLead(on.pool, staff(), { leadId: LEAD_ID, path: 'new', trialOn: '2026-12-20' }, {
-    MEMBERS_PIPELINE_WRITE_ENABLED: '1',
-  });
-  assert.equal(converted.status, 201);
-  assert.equal(on.leads[0].pipeline_status, 'converted');
-  assert.equal(on.members.length, 1);
-  const again = await enrollFromLead(on.pool, staff(), { leadId: LEAD_ID, path: 'new' }, {
-    MEMBERS_PIPELINE_WRITE_ENABLED: '1',
-  });
-  assert.equal(again.status, 200);
-  assert.equal(on.members.length, 1);
-
-  const other = leadMock([{
-    id: LEAD_ID, location_id: 'verona', pipeline_status: 'new',
-    guardian_name: 'Lee Jones', first_name: 'Sam', last_name: 'Jones', child_name: 'Sam Jones',
-    email: 'lee@example.test', converted_member_id: null,
-  }]);
+  const on = leadMock(seedLead());
+  assert.equal((await enrollFromLead(on.pool, staff(), { leadId: LEAD_ID, path: 'trial', trialOn: '2026-12-20' }, ON)).status, 200);
+  assert.equal(on.leads[0].pipeline_status, 'trial_booked');
   await assert.rejects(
-    () => enrollFromLead(other.pool, staff(), { leadId: LEAD_ID, path: 'new' }, { MEMBERS_PIPELINE_WRITE_ENABLED: '1' }),
+    () => enrollFromLead(on.pool, staff(), { leadId: LEAD_ID, path: 'new' }, ON),
+    (err: unknown) => err instanceof CrmError && err.code === 'enroll_form',
+  );
+  assert.equal(on.members.length, 0);
+
+  const other = leadMock(seedLead('verona'));
+  await assert.rejects(
+    () => enrollFromLead(other.pool, staff(), { leadId: LEAD_ID, path: 'trial' }, ON),
     (err: unknown) => err instanceof CrmError && err.status === 404,
   );
-  assert.equal(other.members.length, 0);
 });
 
-test('the family page complete call uses the same flag', async () => {
-  const mock = leadMock([{
-    id: LEAD_ID, location_id: 'waunakee', pipeline_status: 'trial_attended',
-    guardian_name: 'Jordan Cole', first_name: 'Avery', last_name: 'Cole', child_name: 'Avery Cole',
-    email: 'jordan@example.test', converted_member_id: null,
-  }]);
+test('the family page sends a request to the desk and makes nobody a member', async () => {
+  const mock = leadMock(seedLead('waunakee', 'trial_attended'));
   const issued = await issueEnrollLink(mock.pool, staff(), {
     leadId: LEAD_ID, path: 'new', school: 'waunakee', start: '2026-12-20', family: 'Cole',
   }, SECRET);
-  const held = await publicEnrollComplete(mock.pool, { token: issued.body.token }, { MEMBERS_PIPELINE_WRITE_ENABLED: '0' }, SECRET);
-  assert.equal(held.status, 503);
+  const form = { token: issued.body.token, parent: 'Jordan Cole', child: 'Avery Cole', email: 'jordan@example.test', birthDate: '2017-02-03' };
+  await assert.rejects(
+    () => publicEnrollComplete(mock.pool, form, OFF, SECRET),
+    (err: unknown) => err instanceof CrmError && err.status === 503,
+  );
+  await assert.rejects(
+    () => publicEnrollComplete(mock.pool, { ...form, parent: '' }, ON, SECRET),
+    (err: unknown) => err instanceof CrmError && err.code === 'bad_guardian',
+  );
+  const done = await publicEnrollComplete(mock.pool, form, ON, SECRET);
+  assert.deepEqual(done, { status: 201, body: { persisted: true, pending: true, charged: false } });
+  assert.equal(mock.leads[0].pipeline_status, 'trial_attended');
   assert.equal(mock.members.length, 0);
-  const done = await publicEnrollComplete(mock.pool, { token: issued.body.token }, { MEMBERS_PIPELINE_WRITE_ENABLED: '1' }, SECRET);
-  assert.equal(done.status, 201);
-  assert.equal(mock.leads[0].pipeline_status, 'converted');
-  assert.equal(mock.members.length, 1);
+  assert.equal(mock.seen.filter(sql => /insert into enrollment_requests/.test(sql)).length, 1);
 });
