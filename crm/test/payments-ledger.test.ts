@@ -355,7 +355,7 @@ test('a daily tuition charge with a dropped connection is listed for staff, and 
   await gymdeskFile(pool, 'waunakee', `${TODAY} 18:00`);
   const dropped = async () => { throw new TypeError('network down'); };
   const run = (env: Record<string, string> = {}, answer: () => Promise<Response> = dropped) => runDailyRecurringBilling(pool as any, {
-    ...ENV, AUTHORIZENET_MODE: 'live', AUTHORIZENET_LIVE: '1', PAYMENT_RECEIPTS_ENABLED: '0', EMAIL_DELIVERY_ENABLED: '0', ...env,
+    ...ENV, AUTHORIZENET_MODE: 'live', AUTHORIZENET_LIVE: '1', AUTHORIZENET_API_LOGIN_ID__WAUNAKEE: 'sandbox-login', AUTHORIZENET_TRANSACTION_KEY__WAUNAKEE: 'sandbox-transaction-key-123', PAYMENT_RECEIPTS_ENABLED: '0', EMAIL_DELIVERY_ENABLED: '0', ...env,
   } as any, { triggeredBy: 'cron' }, { fetch: answer as unknown as typeof fetch, followUp: { env: {} } as any });
   const list = async () => {
     await pool.query(`update recurring_billing_items set updated_at = now() - interval '10 minutes'`);
@@ -382,7 +382,8 @@ test('a daily tuition charge with a dropped connection is listed for staff, and 
     await pool.query('update imported_billing_schedules set crm_next_bill_on = $2::date where id = $1', [schedule, TODAY]);
 
     // No login for the school, so nothing was sent and there is nothing to look up.
-    assert.equal((await run({ AUTHORIZENET_API_LOGIN_ID: '', AUTHORIZENET_TRANSACTION_KEY: '' })).errorCount, 1);
+    const without = await run({ AUTHORIZENET_API_LOGIN_ID__WAUNAKEE: '', AUTHORIZENET_TRANSACTION_KEY__WAUNAKEE: '' });
+    assert.deepEqual([without.chargedCount, without.unconfirmedCount, without.errorCount], [0, 0, 0]);
     assert.deepEqual(await list(), []);
     await pool.query('delete from recurring_billing_items');
     await pool.query('delete from billing_charge_ledger');

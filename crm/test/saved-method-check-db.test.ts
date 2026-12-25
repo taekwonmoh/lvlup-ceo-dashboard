@@ -117,6 +117,17 @@ test('a card with no expiry date shown is counted, and is not called expired', a
   assert.deepEqual([seen.found, seen.noExpiry, seen.problems.length], [1, 1, 0]);
 });
 
+test('a card that pays for a student in another family record lists that student, with that bill', async () => {
+  const payer = await imported(null, { name: 'Payer' });
+  const other = await w.kid({ name: 'Other', dueOn: '2027-01-09' });
+  await w.pool.query('delete from payment_profiles where payment_profile_id = $1', [other.profile]);
+  await w.pool.query(`update memberships set status = 'cancelled' where id = $1`, [payer.membership]);
+  await w.pool.query(`update members set status = 'cancelled' where id = $1`, [payer.member]);
+  await w.pool.query(`insert into payment_profile_links (profile_id, family_id, location_id, merchant_location_id) select id, $2, 'waunakee', 'waunakee' from payment_profiles where payment_profile_id = $1`, [payer.profile, other.family]);
+  const seen = await check();
+  assert.deepEqual(seen.problems.map((row: any) => [row.names, row.memberId, row.nextBillOn]), [['Other Sample', other.member, '2027-01-09']]);
+});
+
 test('only an owner can run it, on the school\'s own login, and a refused login is not a list of missing cards', async () => {
   await imported({ card: { number: '4242', expires: '2029-01' } });
   const lead = { ...owner, role: 'staff', locationIds: ['waunakee'], platformRole: 'school_lead' };

@@ -32,7 +32,7 @@ export type SavedMethodProblem = {
   problem: 'not_found' | 'expired' | 'unreadable';
   familyId: string;
   memberId: string | null;
-  /** The family's students at this school. */
+  /** The students at this school whose tuition this method pays. */
   names: string;
   /** What staff can say on the phone: Visa ending 4242. */
   method: string;
@@ -87,7 +87,7 @@ export async function checkSavedMethods(pool: SqlPool, env: SubmitChargeEnv, act
        left join lateral (
          select min(m.id::text) as member_id, string_agg(btrim(concat_ws(' ', m.first_name, m.last_name)), ', ' order by m.first_name, m.id) as names
            from members m join merchant_routes r on r.location_id = m.location_id and r.merchant_location_id = $1
-          where m.family_id = pp.family_id and m.status::text not in ('cancelled', 'inactive')) kids on true
+          where (m.family_id = pp.family_id or exists (select 1 from payment_profile_links l where l.profile_id = pp.id and l.family_id = m.family_id)) and m.status::text not in ('cancelled', 'inactive')) kids on true
        left join lateral (
          -- The first day this card would be charged here: the family's next bill, and never before the school starts.
          select greatest(min(coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on)), $3::date, max(a.billing_start_on)) as next_bill_on
