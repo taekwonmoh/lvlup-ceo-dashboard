@@ -46,8 +46,8 @@ test('off for everyone until a parent turns it on, and then only that parent is 
   assert.equal(sent.length, 0);
   assert.equal((await w.item(quiet, '2027-01-01')).notification_status, 'not_asked');
 
-  assert.deepEqual((await w.call(family(kid, mine), 'GET', '/v1/me/receipts')).body, { email: mine, on: false });
-  assert.deepEqual((await w.call(family(kid, mine), 'PUT', '/v1/me/receipts', { on: true })).body, { email: mine, on: true });
+  assert.deepEqual((await w.call(family(kid, mine), 'GET', '/v1/me/receipts')).body, { email: mine, on: false, sending: false });
+  assert.deepEqual((await w.call(family(kid, mine), 'PUT', '/v1/me/receipts', { on: true })).body, { email: mine, on: true, sending: false });
   assert.equal((await w.call(family(kid, 'alex@example.test'), 'GET', '/v1/me/receipts')).body.on, false, 'the other parent chooses alone');
   await w.at('2027-02-01').run({}, { followUp: followUp() });
   await w.run({}, { followUp: followUp() });
@@ -73,6 +73,10 @@ test('a child’s own login and a staff "view as family" cannot change it, and s
   assert.equal((await w.call(child, 'PUT', '/v1/me/receipts', { on: true }).catch((err: any) => ({ status: err.status }))).status, 403);
   const seen = { role: 'guardian', email: mine, familyIds: [kid.family], locationIds: [], memberId: null, viewAs: 'owner@example.test' } as any;
   assert.equal((await handleMyReceipts({ method: 'GET', actor: seen, body: {}, pool: w.pool as any }) as any).body.on, false);
+  const sending = async (env: any) => (await handleMyReceipts({ method: 'GET', actor: seen, body: {}, pool: w.pool as any, env }) as any).body.sending;
+  const on = { PAYMENT_RECEIPTS_ENABLED: '1', PAYMENT_DECLINE_NOTICES_ENABLED: '1', EMAIL_DELIVERY_ENABLED: '1' };
+  assert.equal(await sending(on), true);
+  for (const key of Object.keys(on)) assert.equal(await sending({ ...on, [key]: '0' }), false, `the page does not promise emails while ${key} is off`);
   await assert.rejects(handleMyReceipts({ method: 'PUT', actor: seen, body: { on: true }, pool: w.pool as any }), (err: any) => err.code === 'view_only');
   const guardian = (await w.one('select guardian_id::text as id from guardian_families where family_id = $1', [kid.family])).id;
   const path = `/v1/desk/members/${kid.member}/guardians/${guardian}/receipts`;

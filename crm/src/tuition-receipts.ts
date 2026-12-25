@@ -12,6 +12,7 @@
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { guardianFamilies } from './member-payment-methods.ts';
+import { paymentDeclineNoticesEnabled, receiptEmailsSending, type FollowUpEnv } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
 import { isUuid, withTx, type Sql, type SqlPool } from './query.ts';
 
@@ -85,8 +86,8 @@ const readOn = (body: Record<string, unknown>): boolean => {
   return body.on;
 };
 
-export async function handleMyReceipts(input: { method: string; actor: Actor | null; body: Record<string, unknown>; pool: SqlPool }): Promise<Result> {
-  const { actor, pool } = input;
+export async function handleMyReceipts(input: { method: string; actor: Actor | null; body: Record<string, unknown>; pool: SqlPool; env?: FollowUpEnv }): Promise<Result> {
+  const { actor, pool, env } = input;
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   try {
     await guardianFamilies(pool, actor);
@@ -101,7 +102,9 @@ export async function handleMyReceipts(input: { method: string; actor: Actor | n
     const on = readOn(input.body);
     await withTx(pool, tx => saveChoice(tx, { email, on, actor, kind: 'parent' }));
   }
-  return { status: 200, body: { email, on: (await wantingReceipts(pool as unknown as Queryable, [email])).has(email) } };
+  // Until these emails are switched on, the page says so instead of promising them.
+  const sending = receiptEmailsSending({ env }) && paymentDeclineNoticesEnabled(env);
+  return { status: 200, body: { email, on: (await wantingReceipts(pool as unknown as Queryable, [email])).has(email), sending } };
 }
 
 export async function handleStaffReceipts(input: { parts: string[]; actor: Actor | null; body: Record<string, unknown>; pool: SqlPool }): Promise<Result> {

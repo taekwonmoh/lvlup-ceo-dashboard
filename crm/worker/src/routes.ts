@@ -2576,7 +2576,7 @@ export async function dispatchCrm(input: {
       });
     }
     if (isMyReceiptsPath(method, parts)) {
-      return await handleMyReceipts({ method, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool });
+      return await handleMyReceipts({ method, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env });
     }
     // A family places its own hold (family-holds). Off at each school until staff turn it on in
     // Settings. Moves the next payment; never charges. No family route cancels a membership.
