@@ -1,26 +1,48 @@
-/** Who may send money back, and whether refunds are turned on. Every refund route asks here. */
+/** Who may send money back, and whether card refunds are turned on. Every refund route asks here. */
 import type { Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
+import type { Queryable } from './payment-link.ts';
+import { platformRoleOf } from './scope.ts';
 import { assertSwitch } from './staff-access.ts';
 
+/** The server's own stop switch. Anything but "1" stops card refunds, whatever the owner's switch says. */
 export function staffRefundsEnabled(env: { STAFF_REFUNDS_ENABLED?: string } | undefined): boolean {
   return env?.STAFF_REFUNDS_ENABLED === '1';
 }
 
-/** Owner and manager. Front desk and instructor are refused even if billing is on. */
+/** An owner, or a login that can see revenue. Front desk and instructor are refused even if both are on. */
 export function assertCanRefund(actor: Actor): void {
   assertSwitch(actor, 'billing');
-  const role = actor.platformRole;
-  if (role === 'front_desk' || role === 'coach' || role === 'family') {
-    throw new CrmError(403, 'forbidden', 'Only an owner or a manager can refund.');
-  }
-  if (role === 'owner' || role === 'school_lead') return;
-  if (!role && (actor.role === 'admin' || actor.canFinance)) return;
+  const role = platformRoleOf(actor);
+  if (role === 'owner') return;
+  if (role !== 'front_desk' && role !== 'coach' && role !== 'family' && actor.canFinance) return;
   throw new CrmError(403, 'forbidden', 'Only an owner or a manager can refund.');
 }
 
-/** For the routes that post one directly. The staff refund screen answers "off" on its own. */
-export function assertRefundsOpen(actor: Actor, env: { STAFF_REFUNDS_ENABLED?: string } | undefined): void {
-  assertCanRefund(actor);
-  if (!staffRefundsEnabled(env)) throw new CrmError(403, 'refunds_off', 'Refunds are turned off. Nothing was refunded.');
+export function canRefund(actor: Actor): boolean {
+  try {
+    assertCanRefund(actor);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export type RefundEnv = { STAFF_REFUNDS_ENABLED?: string; BILLING_CHARGES_ENABLED?: string };
+
+export type PaymentControls = { allowCardRefunds: boolean; checkReturns: boolean; updatedBy: string | null; updatedAt: string | null };
+
+export async function loadPaymentControls(db: Queryable): Promise<PaymentControls> {
+  const row = (await db.query(`select allow_card_refunds, check_returns, updated_by, updated_at from payment_controls where id = 1`)).rows[0];
+  return {
+    allowCardRefunds: row?.allow_card_refunds === true,
+    checkReturns: row?.check_returns === true,
+    updatedBy: row?.updated_by == null ? null : String(row.updated_by),
+    updatedAt: row?.updated_by == null ? null : new Date(row.updated_at as string).toISOString(),
+  };
+}
+
+export async function cardRefundsOn(db: Queryable, env: RefundEnv): Promise<boolean> {
+  if (!staffRefundsEnabled(env) || env.BILLING_CHARGES_ENABLED !== '1') return false;
+  return (await loadPaymentControls(db)).allowCardRefunds;
 }

@@ -1,49 +1,36 @@
 /**
- * Inbound Authorize.net webhook endpoint (receive-side reconciliation).
+ * Inbound Authorize.net notices: POST /v1/webhooks/authnet
  *
- * This is the one link in the sandbox payments arc that does NOT charge: it only
- * learns about asynchronous events after the fact and reconciles them against the
- * charge outcomes the recurring run already recorded (#134 `runScheduledCharges` /
- * `billing_charge_runs`). It adds no outbound gateway call and handles no card
- * number.
+ * A notice says what happened to a transaction after the CRM last heard. It is matched by
+ * transaction id to the payments ledger, then the daily billing items, then the claims.
  *
- * Why it exists: a synchronous Authorize.net approval is not the end of the story.
- * A charge can settle later, be refunded or voided, or — for eCheck / fraud
- * review — be returned or held AFTER it was approved. The webhook is how the CRM
- * finds out, so a previously-`charged` period that reverses can reopen dunning.
+ *   - A charge, refund, or void the CRM sent and never got an answer for is settled.
+ *   - Our own refunds and voids are expected, so nothing happens.
+ *   - A void made in Authorize.net is saved in the ledger, because the family was not charged.
+ *   - A refund made there, or a payment held or declined after approval, becomes a staff note.
+ *     It never starts a retry and never writes to the family.
  *
- * Posture, mirroring #132–#135:
- *   - Disabled unless `AUTHORIZENET_WEBHOOK_SIGNATURE_KEY` is set. An unconfigured
- *     deploy answers the route with 404 and exposes nothing.
- *   - The `X-ANET-Signature` HMAC-SHA512 over the EXACT raw body is verified
- *     constant-time BEFORE anything is parsed or any side effect runs. A mismatch
- *     is 401 `bad_signature`.
- *   - Redelivered events are deduped on `notificationId` (migration 030
- *     `billing_webhook_events`, UNIQUE); a duplicate is a 200 no-op.
- *   - No outbound charge, no PAN. The signature key is never echoed in a response.
+ * Off (404) until AUTHORIZENET_WEBHOOK_SIGNATURE_KEY is set. The X-ANET-Signature HMAC over
+ * the exact raw body is checked before anything is read or written. A notice counts as handled
+ * only once processed_at is set, in the same transaction as what it changed, so one that failed
+ * halfway is done again when Authorize.net sends it again. Nothing here calls the network.
  *
- * Authorize.net signature spec: header `X-ANET-Signature: sha512=<HEX>` where HEX
- * is the uppercase HMAC-SHA512 of the raw request body keyed by the merchant's
- * Signature Key. We recompute over the raw body and compare case-insensitively,
- * constant-time.
+ * Returned bank payments and card disputes do not come as notices. payment-returns.ts reads
+ * them from the settled batches.
  */
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { CrmError } from './errors.ts';
-import { chicagoToday } from './dates.ts';
-import {
-  advanceDunning,
-  loadOpenDunning,
-  storeDunningRecords,
-  type DunningRecord,
-} from './dunning-run.ts';
-import { reportDunning } from './monitoring.ts';
-import { fireDryRun, toE164 } from './automation-run.ts';
-import { noticeDeps, sendMemberNotice } from './member-notices.ts';
-import { isValidEmail } from './email-send.ts';
-import type { ChargeRunItem } from './recurring-billing.ts';
-import type { Queryable } from './payment-link.ts';
-import { MERCHANT_ACCOUNTS } from './billing.ts';
 import { merchantEnvSuffix } from './authorize.ts';
+import { MERCHANT_ACCOUNTS } from './billing.ts';
+import { answerBill, reopenReturnedBill } from './billing-items.ts';
+import { gatewayInvoiceNumber, recurringInvoiceNumber } from './billing-plan.ts';
+import { closeRescueForBill } from './card-rescue.ts';
+import { chicagoToday } from './dates.ts';
+import { CrmError } from './errors.ts';
+import { finishRefund, loadPaidPayment, saveOutsideMoneyBack, UNCLEAR_REFUND, type RefundClaim } from './money-back.ts';
+import type { Queryable } from './payment-link.ts';
+import { addPaymentTask } from './payment-tasks.ts';
+import { CLAIM_COLUMNS, DAILY_BILL_SELECT, paymentFromClaim, paymentFromDailyBill, recordGatewayPayment } from './payments-ledger.ts';
+import { withTx, type Sql, type SqlPool } from './query.ts';
 
 /** Lower-cased header name Authorize.net signs the body with. */
 export const WEBHOOK_SIGNATURE_HEADER = 'x-anet-signature';
@@ -84,29 +71,20 @@ export function webhookSignatureKeys(env: WebhookEnv, accountId?: string): strin
   return [...new Set(keys)];
 }
 
-/**
- * A settled capture — the sync approval is now confirmed settled. Reconciling it
- * confirms the matching charge; it never moves dunning.
- */
+/** Money was taken. */
 const SETTLE_EVENTS = new Set<string>([
   'net.authorize.payment.authcapture.created',
   'net.authorize.payment.priorAuthCapture.created',
   'net.authorize.payment.capture.created',
 ]);
 
-/**
- * A reversal of money that was already taken (refund / void). On a period that was
- * previously `charged`, this is an after-the-fact failure → reopen dunning.
- */
+/** Money that was taken went back. */
 const REVERSAL_EVENTS = new Set<string>([
   'net.authorize.payment.refund.created',
   'net.authorize.payment.void.created',
 ]);
 
-/**
- * An async decline that lands AFTER a synchronous approval: fraud held, or an
- * eCheck that is later returned. Same effect as a reversal — reopen dunning.
- */
+/** An approved payment was stopped afterwards, or is waiting for a person in Authorize.net. */
 const AFTER_FAIL_EVENTS = new Set<string>([
   'net.authorize.payment.fraud.held',
   'net.authorize.payment.fraud.declined',
@@ -203,268 +181,176 @@ export function parseWebhookEvent(rawBody: string): ParsedWebhookEvent {
   return { notificationId, eventType, payload, transId };
 }
 
-/** A charge outcome matched by transaction id, pulled out of `billing_charge_runs`. */
-export type MatchedCharge = {
-  membershipId: string;
-  memberId: string | null;
-  locationId: string;
-  invoiceNumber: string;
-  amountCents: number;
-  transactionId: string;
-  outcome: string;
-};
-
-export type ReconcileDecision =
-  /** A settled capture confirmed the matching charge; no dunning change. */
-  | { kind: 'confirmed'; transId: string; invoiceNumber: string }
-  /** A reversal/return on a charged period: reopen dunning with this synthetic failure. */
-  | { kind: 'reopen'; item: ChargeRunItem }
-  /** Known event but no matching charged period to reconcile against. */
-  | { kind: 'unmatched'; reason: 'no_matching_charge' | 'not_charged' }
-  /** Unknown event type: stored, but a no-op for reconciliation. */
-  | { kind: 'ignored_unknown' };
-
-/**
- * Pure reconciliation core: given a parsed event and the charge (if any) its
- * transaction id matched, decide the effect. DB-free and unit-testable.
- *
- * - unknown eventType            -> `ignored_unknown` (store + no-op)
- * - no matching charge           -> `unmatched`
- * - matching charge not `charged`-> `unmatched` (nothing was ever approved to reverse)
- * - settle on a charged period   -> `confirmed`
- * - reversal/return on charged   -> `reopen` with a synthetic `failed` ChargeRunItem
- *
- * The synthetic item carries the membership/location/invoice/amount of the
- * reversed charge and a `failed` outcome, so it feeds straight into
- * `advanceDunning` and reuses the existing retry ladder rather than duplicating it.
- */
-export function decideReconcile(
-  event: ParsedWebhookEvent,
-  charge: MatchedCharge | null,
-  onDate: string,
-): ReconcileDecision {
-  const cls = classifyEvent(event.eventType);
-  if (cls === 'unknown') return { kind: 'ignored_unknown' };
-  if (!charge) return { kind: 'unmatched', reason: 'no_matching_charge' };
-  if (charge.outcome !== 'charged') return { kind: 'unmatched', reason: 'not_charged' };
-  if (cls === 'settle') {
-    return { kind: 'confirmed', transId: charge.transactionId, invoiceNumber: charge.invoiceNumber };
-  }
-  // reversal | after_fail: an approved charge reversed → reopen dunning.
-  const item: ChargeRunItem = {
-    id: charge.membershipId,
-    memberId: charge.memberId,
-    locationId: charge.locationId,
-    on: onDate,
-    invoiceNumber: charge.invoiceNumber,
-    amountCents: charge.amountCents,
-    outcome: 'failed',
-    paymentProfileType: null,
-    transactionId: null,
-    gatewayCode: `webhook_${cls}`,
-    reason: event.eventType,
-  };
-  return { kind: 'reopen', item };
-}
-
-/**
- * Find the recorded charge outcome for a transaction id by scanning the jsonb
- * summaries in `billing_charge_runs`. Prefers a `charged` row (that is the one a
- * reversal reverses) when the same transaction id appears more than once.
- */
-export async function findChargeByTransId(
-  client: Queryable,
-  transId: string,
-): Promise<MatchedCharge | null> {
-  const { rows } = await client.query(
-    `select item
-       from billing_charge_runs,
-            lateral jsonb_array_elements(summary->'items') as item
-      where item->>'transactionId' = $1
-      order by (item->>'outcome' = 'charged') desc
-      limit 1`,
-    [transId],
-  );
-  if (!rows.length) return null;
-  const item = rows[0].item as Record<string, unknown>;
-  if (item.id == null || item.locationId == null || item.invoiceNumber == null) return null;
-  return {
-    membershipId: String(item.id),
-    memberId: item.memberId == null ? null : String(item.memberId),
-    locationId: String(item.locationId),
-    invoiceNumber: String(item.invoiceNumber),
-    amountCents: Number(item.amountCents ?? 0),
-    transactionId: String(item.transactionId ?? transId),
-    outcome: String(item.outcome ?? ''),
-  };
-}
-
-/**
- * Idempotency gate: store the event, deduped on `notificationId`. Returns
- * `{ stored: true }` when this is the first delivery and `{ stored: false }` when
- * the unique constraint turned the insert into a skip (a redelivery). Writes to
- * `billing_webhook_events` (migration 030); the handler is the only writer.
- */
-export async function storeWebhookEvent(
-  client: Queryable,
-  event: ParsedWebhookEvent,
-): Promise<{ stored: boolean }> {
-  const { rowCount } = await client.query(
+/** Keep the notice before working on it, so one that fails halfway is not lost. */
+async function storeWebhookEvent(client: Queryable, event: ParsedWebhookEvent): Promise<void> {
+  await client.query(
     `insert into billing_webhook_events (notification_id, event_type, trans_id, payload, received_at)
      values ($1, $2, $3, $4::jsonb, now())
      on conflict (notification_id) do nothing`,
     [event.notificationId, event.eventType, event.transId, JSON.stringify(event.payload)],
   );
-  return { stored: (rowCount ?? 0) > 0 };
 }
 
-/** Stamp `processed_at` once reconciliation finishes for a notification. */
-export async function markProcessed(client: Queryable, notificationId: string): Promise<void> {
-  await client.query(
-    `update billing_webhook_events set processed_at = now() where notification_id = $1`,
-    [notificationId],
-  );
-}
+export type WebhookEffect =
+  /** The CRM already has this charge. */
+  | 'confirmed'
+  /** The CRM sent this and never got an answer. Now it has one. */
+  | 'settled'
+  /** A refund or void the CRM made. */
+  | 'our_own'
+  | 'void_saved'
+  | 'staff_note'
+  | 'unmatched'
+  | 'ignored_unknown';
 
-export type ReconcileResult = {
-  effect: ReconcileDecision['kind'];
-  /** Dunning records opened/advanced/exhausted by a reopen, if any. */
-  reopened?: DunningRecord[];
+type Match = {
+  locationId: string; memberId: string | null; paymentRef: string | null; invoiceNumber: string; amountCents: number;
 };
 
-type DailyBill = { id: string; membershipId: string | null; billDate: string; status: string };
+const text = (value: unknown) => (value == null ? '' : String(value));
 
-/** The daily billing run keeps its transaction ids on the bill itself. */
-async function dailyBillFor(client: Queryable, transId: string): Promise<DailyBill | null> {
-  const row = (await client.query(
-    `select id::text as id, membership_id::text as membership_id, bill_date::text as bill_date, status
-       from recurring_billing_items where gateway_transaction_id = $1 limit 1`,
-    [transId],
-  )).rows[0];
-  return row ? { id: String(row.id), membershipId: row.membership_id == null ? null : String(row.membership_id), billDate: String(row.bill_date), status: String(row.status) } : null;
-}
-
-/**
- * A returned bank draft means the family still owes the month, so it goes to staff. It is
- * not tried again by itself: another return costs the family another fee. A refund or void
- * was somebody's choice, and staff-refund.ts already saved it, so the bill stays paid.
- */
-async function reconcileDailyBill(client: Queryable, event: ParsedWebhookEvent, bill: DailyBill): Promise<ReconcileResult> {
-  const cls = classifyEvent(event.eventType);
-  if (cls === 'unknown') return { effect: 'ignored_unknown' };
-  if (bill.status !== 'charged') return { effect: 'unmatched' };
-  if (cls !== 'after_fail') return { effect: 'confirmed' };
-  await client.query(
-    `update recurring_billing_items set status = 'declined', needs_staff = true, retry_on = null, reason = 'payment_returned', updated_at = now() where id = $1`,
-    [bill.id],
-  );
-  await client.query(
-    `update billing_charge_ledger set status = 'failed', needs_staff = true, retry_on = null, failure_reason = 'payment_returned', updated_at = now()
-      where membership_id = $1 and period_on = $2::date and status = 'charged'`,
-    [bill.membershipId, bill.billDate],
-  );
-  return { effect: 'reopen', reopened: [] };
-}
-
-/**
- * DB reconciliation: match the event's transaction id against the recorded charge
- * outcomes, decide the effect with the pure core, and — only on a reopen — load
- * the open dunning records, advance the ladder with the synthetic failure, and
- * persist the changed records. Reuses `dunning-run.ts`; it never charges or POSTs.
- */
-export async function reconcileWebhookEvent(
-  client: Queryable,
-  event: ParsedWebhookEvent,
-  onDate: string,
-  env?: WebhookEnv,
-): Promise<ReconcileResult> {
-  const bill = event.transId ? await dailyBillFor(client, event.transId) : null;
-  if (bill) return reconcileDailyBill(client, event, bill);
-  const charge = event.transId ? await findChargeByTransId(client, event.transId) : null;
-  const decision = decideReconcile(event, charge, onDate);
-  if (decision.kind !== 'reopen') {
-    return { effect: decision.kind };
+/** The payment a notice is about: the ledger, then a daily billing item, then a claim. */
+async function findPayment(client: Queryable, transId: string): Promise<Match | null> {
+  const paid = await loadPaidPayment(client, { transactionId: transId });
+  if (paid) {
+    return { locationId: paid.locationId, memberId: paid.memberId, paymentRef: paid.paymentRef, invoiceNumber: paid.invoiceNumber || '', amountCents: paid.totalCents };
   }
-  const open = await loadOpenDunning(client);
-  const advanced = advanceDunning({ result: { items: [decision.item] }, open, runOn: onDate });
-  const changed = [...advanced.opened, ...advanced.advanced, ...advanced.exhausted];
-  await storeDunningRecords(client, changed);
-  // Fire the `payment_failed` automation for this member, in DRY-RUN (preview) — the
-  // established integration pattern (forms/booking use fireDryRun too). It enrolls in the
-  // dunning flow and drafts the "update your card" message but DELIVERS NOTHING; real
-  // delivery is the separately gated AUTOMATION_DELIVERY_ENABLED path. Best-effort: a
-  // failure here must never break webhook reconciliation (which already succeeded).
-  if (decision.item.memberId) {
-    try {
-      await fireDryRun(client, { trigger: 'payment_failed', locationId: decision.item.locationId, memberId: decision.item.memberId });
-    } catch { /* observability only; reconciliation stands */ }
-    try {
-      await queueDunningNotices(client, env, decision.item, changed);
-    } catch { /* a notice must not undo a recorded decline */ }
-  }
-  // Observability only: raise the alertable `dunning_exhausted` event if this
-  // webhook reopen drove any ladder to its terminal attempt. Silent otherwise.
-  reportDunning(advanced, { runOn: onDate, source: 'webhook' });
-  return { effect: 'reopen', reopened: changed };
-}
-
-async function queueDunningNotices(
-  client: Queryable,
-  env: WebhookEnv | undefined,
-  item: ChargeRunItem,
-  records: DunningRecord[],
-): Promise<void> {
-  const flags = env as { EMAIL_DELIVERY_ENABLED?: string; SMS_DELIVERY_ENABLED?: string } | undefined;
-  if (!flags || !item.memberId) return;
-  if (flags.EMAIL_DELIVERY_ENABLED !== '1' && flags.SMS_DELIVERY_ENABLED !== '1') return;
-  const contact = await client.query(
-    `select m.first_name, g.email, g.phone
-       from members m
-       left join guardian_families gf on gf.family_id = m.family_id
-       left join guardians g on g.id = gf.guardian_id
-      where m.id = $1
-      limit 1`,
-    [item.memberId],
-  );
-  const row = contact.rows[0] as { first_name?: string; email?: string; phone?: string } | undefined;
-  const email = String(row?.email || '');
-  const phone = toE164(row?.phone) || '';
-  const deps = noticeDeps(env as never);
-  for (const rec of records) {
-    if (rec.status === 'resolved') continue;
-    const template = rec.attempt > 1 ? 'dunning_notice' as const : 'payment_failed' as const;
-    const fields = {
-      memberName: String(row?.first_name || ''),
-      invoiceNumber: rec.invoiceNumber,
-      amountCents: item.amountCents,
-      on: rec.lastAttemptOn,
-      exhausted: rec.status === 'exhausted',
+  const item = (await client.query(
+    `select i.schedule_id, to_char(i.bill_date, 'YYYY-MM-DD') as bill_date, i.location_id, i.total_cents,
+            (select mm.member_id from membership_members mm where mm.membership_id = i.membership_id order by mm.member_id limit 1) as member_id
+       from recurring_billing_items i where i.gateway_transaction_id = $1 limit 1`, [transId])).rows[0];
+  if (item) {
+    return {
+      locationId: text(item.location_id), memberId: item.member_id == null ? null : text(item.member_id), paymentRef: null,
+      invoiceNumber: recurringInvoiceNumber(text(item.schedule_id), text(item.bill_date)), amountCents: Number(item.total_cents) || 0,
     };
-    if (flags.EMAIL_DELIVERY_ENABLED === '1' && isValidEmail(email)) {
-      await sendMemberNotice(env as never, {
-        template,
-        channel: 'email',
-        locationId: rec.locationId,
-        to: email,
-        entityId: `${rec.membershipId}:${rec.invoiceNumber}`,
-        occurrence: String(rec.attempt),
-        memberId: item.memberId,
-        fields,
-      }, deps);
-    }
-    if (flags.SMS_DELIVERY_ENABLED === '1' && phone) {
-      await sendMemberNotice(env as never, {
-        template,
-        channel: 'sms',
-        locationId: rec.locationId,
-        to: phone,
-        entityId: `${rec.membershipId}:${rec.invoiceNumber}`,
-        occurrence: String(rec.attempt),
-        memberId: item.memberId,
-        fields,
-      }, deps);
-    }
   }
+  const claim = (await client.query(
+    `select c.location_id, c.invoice_number, c.amount_cents, m.id as member_id
+       from billing_gateway_claims c left join members m on m.id::text = c.detail->>'memberId'
+      where c.kind = 'charge' and c.gateway_trans_id = $1 limit 1`, [transId])).rows[0];
+  return claim
+    ? { locationId: text(claim.location_id), memberId: claim.member_id == null ? null : text(claim.member_id), paymentRef: null, invoiceNumber: text(claim.invoice_number), amountCents: Number(claim.amount_cents) || 0 }
+    : null;
+}
+
+/** What the notice says about itself. The amount is in dollars. */
+function facts(event: ParsedWebhookEvent) {
+  const amount = Number(event.payload.authAmount);
+  return {
+    invoiceNumber: text(event.payload.invoiceNumber).trim(),
+    amountCents: Number.isFinite(amount) ? Math.round(amount * 100) : null,
+    approved: text(event.payload.responseCode) === '1',
+  };
+}
+
+/** A register or one-off charge whose answer was lost. */
+async function settleCharge(client: Queryable, event: ParsedWebhookEvent): Promise<boolean> {
+  const { invoiceNumber, amountCents, approved } = facts(event);
+  if (!approved || !invoiceNumber || amountCents == null) return false;
+  const rows = (await client.query(
+    `select ${CLAIM_COLUMNS} from billing_gateway_claims c
+      where c.kind = 'charge' and (c.status = 'pending' or c.staff_reason = 'unconfirmed') and c.invoice_number = $1 and c.amount_cents = $2`,
+    [invoiceNumber, amountCents])).rows;
+  if (rows.length !== 1) return false;
+  if (!(await recordGatewayPayment(client, { ...paymentFromClaim(rows[0]), transactionId: event.transId })).recorded) throw new Error('charge notice was not saved');
+  await client.query(
+    `update billing_gateway_claims set status = 'approved', gateway_trans_id = $2, needs_staff = false, staff_reason = null, updated_at = now()
+      where idempotency_key = $1`, [rows[0].idempotency_key, event.transId]);
+  return true;
+}
+
+/** A daily tuition charge whose answer was lost. One the run is still working on is left to the run. */
+async function settleTuition(client: Sql, event: ParsedWebhookEvent, on: string): Promise<boolean> {
+  const { invoiceNumber, amountCents, approved } = facts(event);
+  if (!approved || !invoiceNumber || amountCents == null) return false;
+  const rows = (await client.query(
+    `${DAILY_BILL_SELECT} where i.live_claim and i.status = 'unconfirmed' and i.total_cents = $1 for update of i`, [amountCents])).rows
+    .filter(row => gatewayInvoiceNumber(recurringInvoiceNumber(text(row.schedule_id), text(row.bill_date)), Number(row.attempt_count) || 1) === invoiceNumber);
+  if (rows.length !== 1) return false;
+  const [bill] = rows;
+  if (!(await recordGatewayPayment(client, { ...paymentFromDailyBill(bill), transactionId: event.transId })).recorded) throw new Error('charge notice was not saved');
+  await answerBill(client, { itemId: text(bill.id), transactionId: event.transId, on });
+  await closeRescueForBill(client, { itemId: text(bill.id), locationId: text(bill.location_id), invoiceNumber: recurringInvoiceNumber(text(bill.schedule_id), text(bill.bill_date)) }, 'The card went through.');
+  return true;
+}
+
+/** A refund or void the CRM sent. A void keeps the payment's transaction id. A refund has its own. */
+async function ourRefund(client: Sql, event: ParsedWebhookEvent, on: string): Promise<'our_own' | 'settled' | null> {
+  const isVoid = event.eventType === 'net.authorize.payment.void.created';
+  const { invoiceNumber, amountCents } = facts(event);
+  const sent = (await client.query(
+    `select c.idempotency_key, c.kind, c.invoice_number, c.detail, c.status from billing_gateway_claims c
+      where c.kind = $1 and c.status = 'approved' and (c.gateway_trans_id = $2 or ($1 = 'void' and c.ref_trans_id = $2)) limit 1`,
+    [isVoid ? 'void' : 'refund', event.transId])).rows[0];
+  if (sent) return 'our_own';
+  const waiting = (await client.query(
+    `select c.idempotency_key, c.kind, c.invoice_number, c.detail from billing_gateway_claims c
+      where ${UNCLEAR_REFUND} and c.kind = $1
+        and case when $1 = 'void' then c.ref_trans_id = $2 else c.invoice_number = $3 and c.amount_cents = $4 end`,
+    [isVoid ? 'void' : 'refund', event.transId, invoiceNumber, amountCents])).rows;
+  if (waiting.length !== 1) return null;
+  await finishRefund(client, waiting[0] as unknown as RefundClaim, { transactionId: event.transId, on });
+  return 'settled';
+}
+
+const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+
+/** Runs inside the notice's transaction. */
+export async function reconcileWebhookEvent(client: Sql, event: ParsedWebhookEvent, on: string): Promise<WebhookEffect> {
+  const cls = classifyEvent(event.eventType);
+  if (cls === 'unknown') return 'ignored_unknown';
+  if (!event.transId) return 'unmatched';
+  const task = async (match: Match, title: string, body: string) => {
+    await addPaymentTask(client, {
+      key: `notice:${event.eventType}:${event.transId}`, locationId: match.locationId, memberId: match.memberId,
+      paymentRef: match.paymentRef, invoiceNumber: match.invoiceNumber, title, body,
+    });
+    return 'staff_note' as const;
+  };
+
+  if (cls === 'settle') {
+    if (await findPayment(client, event.transId)) return 'confirmed';
+    return await settleCharge(client, event) || await settleTuition(client, event, on) ? 'settled' : 'unmatched';
+  }
+
+  if (cls === 'reversal') {
+    const ours = await ourRefund(client, event, on);
+    if (ours) return ours;
+    if (event.eventType === 'net.authorize.payment.void.created') {
+      const paid = await loadPaidPayment(client, { transactionId: event.transId });
+      if (paid) {
+        const saved = await saveOutsideMoneyBack(client, paid, {
+          claimKey: `outside-void:${event.transId}`, type: 'void', transactionId: event.transId, on, reason: 'Voided in Authorize.net',
+        });
+        return saved ? 'void_saved' : 'confirmed';
+      }
+      const match = await findPayment(client, event.transId);
+      if (!match) return 'unmatched';
+      return task(match, 'A payment was voided in Authorize.net',
+        `${dollars(match.amountCents)} (transaction ${event.transId}) was voided there, so the money was not taken. Check whether it is still owed.`);
+    }
+    // A refund notice has only the refund's own number. The invoice may point at the payment.
+    const { invoiceNumber, amountCents } = facts(event);
+    const original = invoiceNumber
+      ? (await client.query(
+        `select distinct gateway_trans_id from manual_payments where invoice_number = $1 and entry_type = 'payment' and gateway_trans_id is not null`, [invoiceNumber])).rows
+      : [];
+    const match = original.length === 1 ? await findPayment(client, text(original[0].gateway_trans_id)) : null;
+    if (!match) return 'unmatched';
+    return task(match, 'A refund was made in Authorize.net',
+      `${amountCents == null ? 'A refund' : `A ${dollars(amountCents)} refund`} (transaction ${event.transId}) was made there, not in the CRM. The payment history shows it after the next daily check for returned payments, if that check is on.`);
+  }
+
+  const match = await findPayment(client, event.transId);
+  if (!match) return 'unmatched';
+  const held = event.eventType === 'net.authorize.payment.fraud.held';
+  if (!held) await reopenReturnedBill(client, event.transId);
+  return task(match,
+    held ? 'A payment is on hold in Authorize.net' : 'An approved payment was stopped',
+    held
+      ? `${dollars(match.amountCents)} (transaction ${event.transId}) is waiting for someone to approve or decline it in Authorize.net.`
+      : `${dollars(match.amountCents)} (transaction ${event.transId}) was approved and then stopped. The money may not arrive. Look it up in Authorize.net before asking the family to pay again.`);
 }
 
 /** True when the request targets the inbound Authorize.net webhook route. */
@@ -477,21 +363,13 @@ export function isAuthnetWebhookPath(method: string, parts: string[]): boolean {
 
 export type WebhookResponse = { status: number; body: unknown };
 
-/**
- * Handle `POST /v1/webhooks/authnet`.
- *
- * Disabled (404) without the signature key. Otherwise: verify the signature over
- * the raw body constant-time BEFORE parsing (401 on mismatch), dedupe on
- * notificationId (duplicate → 200 no-op), store, reconcile, mark processed, 200.
- * The signature key and full payload are never echoed in a response.
- */
 export async function handleAuthnetWebhook(input: {
   method: string;
   parts: string[];
   rawBody: string;
   signature: string | null | undefined;
   env: WebhookEnv;
-  pool: Queryable;
+  pool: SqlPool;
   now?: Date;
 }): Promise<WebhookResponse | null> {
   if (!isAuthnetWebhookPath(input.method, input.parts)) return null;
@@ -513,24 +391,19 @@ export async function handleAuthnetWebhook(input: {
 
   const event = parseWebhookEvent(input.rawBody);
 
-  // Idempotency: a redelivered notificationId is already handled.
-  const { stored } = await storeWebhookEvent(input.pool, event);
-  if (!stored) {
-    return { status: 200, body: { ok: true, duplicate: true, notificationId: event.notificationId } };
-  }
-
-  const onDate = chicagoToday(input.now || new Date());
-  const result = await reconcileWebhookEvent(input.pool, event, onDate, input.env);
-  await markProcessed(input.pool, event.notificationId);
-
+  await storeWebhookEvent(input.pool, event);
+  const on = chicagoToday(input.now || new Date());
+  const effect = await withTx(input.pool, async client => {
+    const row = (await client.query(`select processed_at from billing_webhook_events where notification_id = $1 for update`, [event.notificationId])).rows[0];
+    if (row?.processed_at) return null;
+    const result = await reconcileWebhookEvent(client, event, on);
+    await client.query(`update billing_webhook_events set processed_at = now() where notification_id = $1`, [event.notificationId]);
+    return result;
+  });
   return {
     status: 200,
-    body: {
-      ok: true,
-      duplicate: false,
-      eventType: event.eventType,
-      effect: result.effect,
-      ...(result.reopened ? { reopened: result.reopened.length } : {}),
-    },
+    body: effect == null
+      ? { ok: true, duplicate: true, notificationId: event.notificationId }
+      : { ok: true, duplicate: false, eventType: event.eventType, effect },
   };
 }

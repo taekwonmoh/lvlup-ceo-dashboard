@@ -16,7 +16,7 @@
 import { assertFinance, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { addDays } from './billing.ts';
-import { closeBill } from './billing-items.ts';
+import { answerBill, closeBill } from './billing-items.ts';
 import {
   gatewayInvoiceNumber, loadBillingConfig, loadSchoolBilling, merchantAccountId, planBillingRun, recurringInvoiceNumber,
   type PlanLine, type PlanReason, type RecurringConfig, type SchoolBlock,
@@ -303,19 +303,9 @@ async function resolveItem(pool: SqlPool, env: RecurringBillingEnv, deps: DailyR
     const runId = String((await pool.query(`select run_id from recurring_billing_items where id = $1`, [item.id])).rows[0].run_id);
     await finishCharged({ pool, env, deps, runId, on, now, config: await loadBillingConfig(pool) }, line, { itemId: item.id, attempt: Math.max(1, item.attempt) }, transactionId);
   } else if (action === 'did_not') {
-    await withTx(pool, async client => {
-      const saved = await client.query(
-        `update recurring_billing_items set status = 'declined', needs_staff = true, retry_on = null, reason = 'answered_not_charged',
-                first_failed_on = coalesce(first_failed_on, $2::date), updated_at = now() where id = $1 and status = 'unconfirmed'`,
-        [item.id, chicagoToday(now)],
-      );
-      if (!saved.rowCount) throw new CrmError(409, 'not_unclear', 'This bill already has an answer.');
-      await client.query(
-        `update billing_charge_ledger set status = 'failed', needs_staff = true, failure_reason = 'answered_not_charged', updated_at = now()
-          where membership_id = $1 and period_on = $2::date and status = 'pending'`,
-        [item.membershipId, item.dueOn],
-      );
-    });
+    if (!(await withTx(pool, client => answerBill(client, { itemId: item.id, transactionId: null, on: chicagoToday(now) })))) {
+      throw new CrmError(409, 'not_unclear', 'This bill already has an answer.');
+    }
   } else if (action === 'paid_elsewhere' || action === 'waive') {
     if (item.status === 'unconfirmed') throw new CrmError(409, 'answer_first', 'First say whether the charge went through in Authorize.net.');
     if (!note) throw new CrmError(400, 'note_required', 'Add a short note about why.');

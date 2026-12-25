@@ -1,6 +1,7 @@
 /**
  * The morning job, in order: plan changes whose day came, cancellations whose day came,
- * holds that ended, tuition, then payments that were charged but not saved.
+ * holds that ended, tuition, then payments and refunds that went through but were not saved,
+ * and payments the bank took back.
  *
  * Each step runs on its own. A step that fails is logged and does not stop the next one,
  * because billing checks every member again before it charges. job_runs keeps one row per
@@ -13,6 +14,8 @@ import { refreshHoldDate } from './billing-schedule.ts';
 import { runDailyRecurringBilling, type DailyRunDeps, type RecurringBillingEnv } from './daily-recurring-billing.ts';
 import { chicagoToday } from './dates.ts';
 import { applyDueTransfers } from './membership-lifecycle.ts';
+import { sweepUnrecordedRefunds } from './money-back.ts';
+import { checkReturnsForSchools } from './payment-returns.ts';
 import { sweepUnrecordedPayments } from './payments-ledger.ts';
 import { withTx, type SqlPool } from './query.ts';
 import { runDueCancellations } from './scheduled-cancel.ts';
@@ -104,6 +107,12 @@ export async function runDailyJobs(pool: SqlPool, env: RecurringBillingEnv, deps
       };
     } },
     { job: 'payment_sweep', run: async () => ({ partial: false, detail: { ...await sweepUnrecordedPayments(pool) } }) },
+    { job: 'refund_sweep', run: async () => ({ partial: false, detail: { ...await sweepUnrecordedRefunds(pool) } }) },
+    // Does nothing until an owner turns it on. A school whose login failed is read again on the next run.
+    { job: 'returns_check', run: async () => {
+      const out = await checkReturnsForSchools(pool, env, { now, deps: { fetch: deps.fetch } });
+      return { partial: out.schools.some(school => school.problem), detail: { ...out } };
+    } },
   ];
   const out: JobResult[] = [];
   for (const step of steps) {

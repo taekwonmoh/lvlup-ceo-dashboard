@@ -189,51 +189,6 @@ export async function recordGatewayPayment(db: Queryable, payment: GatewayPaymen
   }
 }
 
-export type LedgerPayment = {
-  paymentRef: string;
-  locationId: string;
-  merchantLocationId: string | null;
-  memberId: string | null;
-  familyId: string | null;
-  method: 'card' | 'bank';
-  invoiceNumber: string | null;
-  customerProfileId: string | null;
-  paymentProfileId: string | null;
-  last4: string | null;
-  /** What was charged, tax and fee included. */
-  totalCents: number;
-};
-
-/** The whole payment behind one Authorize.net transaction, or null. */
-export async function findGatewayPayment(db: Queryable, transactionId: string): Promise<LedgerPayment | null> {
-  const row = (await db.query(
-    `select payment_ref, max(location_id) as location_id, max(merchant_location_id) as merchant_location_id,
-            max(member_id::text) as member_id, max(family_id::text) as family_id, max(method) as method,
-            max(invoice_number) as invoice_number, max(customer_profile_id) as customer_profile_id,
-            max(payment_profile_id) as payment_profile_id, max(last4) as last4, sum(total_cents)::int as total_cents
-       from manual_payments
-      where gateway_trans_id = $1 and entry_type = 'payment'
-      group by payment_ref
-      limit 1`,
-    [transactionId],
-  )).rows[0];
-  if (!row) return null;
-  const maybe = (value: unknown) => (value == null ? null : String(value));
-  return {
-    paymentRef: String(row.payment_ref),
-    locationId: String(row.location_id),
-    merchantLocationId: maybe(row.merchant_location_id),
-    memberId: maybe(row.member_id),
-    familyId: maybe(row.family_id),
-    method: row.method === 'bank' ? 'bank' : 'card',
-    invoiceNumber: maybe(row.invoice_number),
-    customerProfileId: maybe(row.customer_profile_id),
-    paymentProfileId: maybe(row.payment_profile_id),
-    last4: maybe(row.last4),
-    totalCents: Number(row.total_cents) || 0,
-  };
-}
-
 /** A stored claim as a ledger payment. A claim from before the ledger has only its amount, school, and date. */
 export function paymentFromClaim(row: Record<string, any>): GatewayPayment {
   const base = {
@@ -260,6 +215,36 @@ export function paymentFromClaim(row: Record<string, any>): GatewayPayment {
 export const CLAIM_COLUMNS = `c.idempotency_key, c.location_id, c.amount_cents, c.invoice_number, c.gateway_trans_id, c.detail,
   to_char(c.created_at at time zone 'America/Chicago', 'YYYY-MM-DD') as paid_on`;
 
+/** SQL: a bill of the daily run, with what paymentFromDailyBill needs. */
+export const DAILY_BILL_SELECT = `select i.id, i.schedule_id, to_char(i.bill_date, 'YYYY-MM-DD') as bill_date, i.location_id, i.membership_id,
+       i.amount_cents, i.fee_cents, i.gateway_transaction_id, i.attempt_count, i.method_label, ms.family_id,
+       (select mm.member_id from membership_members mm where mm.membership_id = i.membership_id order by mm.member_id limit 1) as member_id,
+       to_char(coalesce(i.attempted_at, i.updated_at) at time zone 'America/Chicago', 'YYYY-MM-DD') as paid_on
+  from recurring_billing_items i
+  left join memberships ms on ms.id = i.membership_id`;
+
+export function paymentFromDailyBill(row: Record<string, any>): GatewayPayment {
+  return {
+    claimKey: recurringClaimKey(String(row.schedule_id), String(row.bill_date)),
+    locationId: String(row.location_id),
+    memberId: row.member_id == null ? null : String(row.member_id),
+    familyId: row.family_id == null ? null : String(row.family_id),
+    membershipId: row.membership_id == null ? null : String(row.membership_id),
+    paidOn: String(row.paid_on || chicagoToday()),
+    periodOn: String(row.bill_date),
+    method: /^(Bank account|Checking|Savings)/.test(String(row.method_label || '')) ? 'bank' : 'card',
+    methodLabel: String(row.method_label || 'Saved payment method'),
+    transactionId: row.gateway_transaction_id == null ? null : String(row.gateway_transaction_id),
+    source: 'recurring',
+    lines: [{
+      category: String(row.location_id).startsWith('goninja') ? 'gn_classes' : 'tuition',
+      description: 'Tuition',
+      amountCents: Number(row.amount_cents),
+      feeCents: Number(row.fee_cents) || 0,
+    }],
+  };
+}
+
 /**
  * Save any approved charge that has no ledger row: the Worker stopped, or the database
  * was down, right after the card was charged. Safe to run at any time.
@@ -285,12 +270,7 @@ export async function sweepUnrecordedPayments(db: Queryable): Promise<{ found: n
       order by c.created_at limit 500`,
   );
   const recurring = await db.query(
-    `select i.schedule_id, to_char(i.bill_date, 'YYYY-MM-DD') as bill_date, i.location_id, i.membership_id, i.amount_cents,
-            i.fee_cents, i.gateway_transaction_id, ms.family_id,
-            (select mm.member_id from membership_members mm where mm.membership_id = i.membership_id order by mm.member_id limit 1) as member_id,
-            to_char(i.updated_at at time zone 'America/Chicago', 'YYYY-MM-DD') as paid_on
-       from recurring_billing_items i
-       left join memberships ms on ms.id = i.membership_id
+    `${DAILY_BILL_SELECT}
       where i.status = 'charged' and i.updated_at < now() - interval '2 minutes'
         and not exists (select 1 from manual_payments p where p.entry_type = 'payment'
                           and (p.claim_key = 'recurring:' || i.schedule_id || ':' || to_char(i.bill_date, 'YYYY-MM-DD')
@@ -299,25 +279,7 @@ export async function sweepUnrecordedPayments(db: Queryable): Promise<{ found: n
   );
   const missing: GatewayPayment[] = [
     ...claims.rows.map(paymentFromClaim),
-    ...recurring.rows.map((row): GatewayPayment => ({
-      claimKey: recurringClaimKey(String(row.schedule_id), String(row.bill_date)),
-      locationId: String(row.location_id),
-      memberId: row.member_id == null ? null : String(row.member_id),
-      familyId: row.family_id == null ? null : String(row.family_id),
-      membershipId: row.membership_id == null ? null : String(row.membership_id),
-      paidOn: String(row.paid_on || chicagoToday()),
-      periodOn: String(row.bill_date),
-      method: 'card',
-      methodLabel: 'Saved payment method',
-      transactionId: row.gateway_transaction_id == null ? null : String(row.gateway_transaction_id),
-      source: 'recurring',
-      lines: [{
-        category: String(row.location_id).startsWith('goninja') ? 'gn_classes' : 'tuition',
-        description: 'Tuition',
-        amountCents: Number(row.amount_cents),
-        feeCents: Number(row.fee_cents) || 0,
-      }],
-    })),
+    ...recurring.rows.map(paymentFromDailyBill),
   ];
   let recorded = 0;
   for (const payment of missing) {

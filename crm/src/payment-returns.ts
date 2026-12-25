@@ -1,0 +1,164 @@
+/**
+ * The daily check for money that went back after it was paid: bank payments the bank
+ * returned, card disputes, and refunds someone made in Authorize.net.
+ *
+ * Authorize.net sends no notice for a return or a dispute, so each school's settled batches
+ * are read once a day. What went back is saved in the payments ledger as its own negative
+ * entry, once, and a staff note says so. Nothing is charged again and the family is not
+ * written to: a person decides what happens next.
+ *
+ * Off until an owner turns on "Check for returned payments". Each Authorize.net account
+ * also needs the Transaction Details API turned on by its administrator.
+ */
+import { fetchBatchTransactions, fetchSettledBatches, fetchTransactionDetails, type ReportEnv, type TransactionDetails } from './authnet-reports.ts';
+import { merchantCredentials, type SubmitChargeDeps } from './authorize.ts';
+import { MERCHANT_ACCOUNTS, MERCHANT_ROUTES } from './billing.ts';
+import { chicagoToday } from './dates.ts';
+import { CrmError } from './errors.ts';
+import { finishRefund, loadPaidPayment, saveOutsideMoneyBack, UNCLEAR_REFUND, type PaidPayment, type RefundClaim } from './money-back.ts';
+import type { Queryable } from './payment-link.ts';
+import { addPaymentTask } from './payment-tasks.ts';
+import { withTx, type SqlPool } from './query.ts';
+import { loadPaymentControls } from './refund-access.ts';
+
+const DAY_MS = 86_400_000;
+/** The first check looks back this far. */
+const FIRST_DAYS = 14;
+/** Later checks read a few days again, because a batch can show up late. */
+const OVERLAP_DAYS = 3;
+/** Authorize.net gives at most 31 days in one request. */
+const MOST_DAYS = 30;
+
+export type SchoolReturns = {
+  merchantLocationId: string;
+  /** New bank returns and disputes, whether or not the CRM took the payment. */
+  returned: number;
+  /** New refunds that were made in Authorize.net, or whose answer had been lost. */
+  refunds: number;
+  problem: string | null;
+};
+
+const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+
+type Back = { id: string; kind: 'return' | 'chargeback' | 'reversal'; originalId: string | null; amountCents: number | null; reason: string };
+
+/** The payment, when only GymDesk has it. */
+async function gymdeskPayment(db: Queryable, transactionId: string) {
+  const row = (await db.query(
+    `select location_id, member_id, coalesce(total_cents, amount_cents) as cents from imported_payments where gateway_txn_ref = $1 limit 1`, [transactionId])).rows[0];
+  return row ? { locationId: String(row.location_id), memberId: row.member_id == null ? null : String(row.member_id) } : null;
+}
+
+/** Save one return or dispute and its note together. False when an earlier check did. */
+async function saveReturn(pool: SqlPool, account: string, back: Back, on: string): Promise<boolean> {
+  // A return can be listed twice, as its own transaction and on the payment. Both are one return.
+  const id = back.kind === 'return' ? back.originalId || back.id : back.id;
+  return withTx(pool, async client => {
+    const paid: PaidPayment | null = back.originalId ? await loadPaidPayment(client, { transactionId: back.originalId }) : null;
+    const gymdesk = !paid && back.originalId ? await gymdeskPayment(client, back.originalId) : null;
+    const amount = back.amountCents ?? paid?.totalCents ?? 0;
+    let saved = 0;
+    if (paid && back.kind !== 'reversal') {
+      saved = await saveOutsideMoneyBack(client, paid, {
+        claimKey: `${back.kind}:${id}`, type: back.kind, transactionId: back.id, on, amountCents: back.amountCents,
+        reason: back.kind === 'chargeback' ? `Card dispute. ${back.reason}`.trim() : `Returned by the bank. ${back.reason}`.trim(),
+      });
+    }
+    const title = back.kind === 'reversal' ? 'A card dispute was decided for the school'
+      : back.kind === 'chargeback' ? 'A cardholder disputed a payment' : 'A bank payment was returned';
+    const where = paid
+      ? back.kind === 'reversal' ? 'The money should come back to the school. The payment history still shows the dispute.'
+        : saved >= amount ? 'The payment history now shows the money going back. It has not been charged again.'
+          : saved ? `Only ${dollars(saved)} of it was still counted as paid, so that is what the payment history shows. Part of this payment was already given back, so the school may have paid that part twice.`
+            : 'This payment was already given back in the CRM, so the school may have paid it twice. Look it up in Authorize.net.'
+      : gymdesk ? 'GymDesk took this payment, so the CRM payment history was not changed.' : 'The CRM does not have this payment. Look it up in Authorize.net.';
+    return addPaymentTask(client, {
+      key: `${back.kind}:${account}:${id}`,
+      locationId: paid?.locationId ?? gymdesk?.locationId ?? Object.entries(MERCHANT_ROUTES).find(([, id]) => id === account)![0],
+      memberId: paid?.memberId ?? gymdesk?.memberId ?? null,
+      paymentRef: paid?.paymentRef ?? null,
+      invoiceNumber: paid?.invoiceNumber ?? null,
+      title,
+      body: `${dollars(amount)}, transaction ${back.originalId || back.id}. ${back.reason ? `Reason given: ${back.reason.replace(/\.+$/, '')}. ` : ''}${where}`,
+    });
+  });
+}
+
+/** A settled refund the ledger does not have: ours with a lost answer, or one made in Authorize.net. */
+async function saveRefund(pool: SqlPool, details: TransactionDetails, on: string): Promise<boolean> {
+  return withTx(pool, async client => {
+    const waiting = details.invoiceNumber
+      ? (await client.query(
+        `select c.idempotency_key, c.kind, c.invoice_number, c.detail from billing_gateway_claims c
+          where ${UNCLEAR_REFUND} and c.kind = 'refund' and c.invoice_number = $1 and c.amount_cents = $2`, [details.invoiceNumber, details.amountCents])).rows
+      : [];
+    if (waiting.length === 1) return finishRefund(client, waiting[0] as unknown as RefundClaim, { transactionId: details.transactionId, on });
+    const paid = details.refTransId ? await loadPaidPayment(client, { transactionId: details.refTransId }) : null;
+    if (!paid) return false;
+    const saved = await saveOutsideMoneyBack(client, paid, {
+      claimKey: `outside-refund:${details.transactionId}`, type: 'refund', transactionId: details.transactionId, on,
+      amountCents: details.amountCents, reason: 'Refunded in Authorize.net',
+    });
+    return saved > 0;
+  });
+}
+
+async function checkAccount(pool: SqlPool, env: ReportEnv, account: string, now: Date, deps: SubmitChargeDeps): Promise<Omit<SchoolReturns, 'problem' | 'merchantLocationId'>> {
+  const last = (await pool.query(`select checked_through from payment_return_checks where merchant_location_id = $1`, [account])).rows[0]?.checked_through;
+  const start = last ? new Date(last as string).getTime() - OVERLAP_DAYS * DAY_MS : now.getTime() - FIRST_DAYS * DAY_MS;
+  const from = new Date(Math.max(start, now.getTime() - MOST_DAYS * DAY_MS));
+  const read = (transactionId: string) => fetchTransactionDetails(env, { merchantLocationId: account, transactionId }, deps);
+  let returned = 0;
+  let refunds = 0;
+  for (const batch of await fetchSettledBatches(env, { merchantLocationId: account, from, to: now }, deps)) {
+    const on = chicagoToday(batch.settledAt ? new Date(batch.settledAt) : now);
+    for (const txn of await fetchBatchTransactions(env, { merchantLocationId: account, batchId: batch.batchId }, deps)) {
+      if (txn.status === 'refundSettledSuccessfully') {
+        const known = await pool.query(`select 1 from manual_payments where gateway_trans_id = $1 and entry_type <> 'payment' limit 1`, [txn.transactionId]);
+        if (!known.rowCount && await saveRefund(pool, await read(txn.transactionId), on)) refunds += 1;
+        continue;
+      }
+      const kind = txn.status === 'returnedItem' ? 'return' : txn.status === 'chargeback' ? 'chargeback' : txn.status === 'chargebackReversal' ? 'reversal' : null;
+      if (!kind && !txn.hasReturnedItems) continue;
+      const details = await read(txn.transactionId);
+      const found: Back[] = kind
+        // Some returns are listed as the payment itself, with no other transaction named.
+        ? [{ id: txn.transactionId, kind, originalId: details.refTransId || txn.transactionId, amountCents: details.amountCents, reason: details.returnedItems[0]?.reason || '' }]
+        : details.returnedItems.map(item => ({ id: item.id, kind: 'return' as const, originalId: txn.transactionId, amountCents: details.amountCents, reason: item.reason }));
+      for (const back of found) if (await saveReturn(pool, account, back, on)) returned += 1;
+    }
+  }
+  return { returned, refunds };
+}
+
+/** The daily job calls this. Does nothing while the switch is off. One school's problem does not stop the others. */
+export async function checkReturnsForSchools(
+  pool: SqlPool, env: ReportEnv, options: { now?: Date; deps?: SubmitChargeDeps } = {},
+): Promise<{ on: boolean; schools: SchoolReturns[] }> {
+  if (!(await loadPaymentControls(pool)).checkReturns) return { on: false, schools: [] };
+  const now = options.now || new Date();
+  const schools: SchoolReturns[] = [];
+  const logins = new Set<string>();
+  for (const account of MERCHANT_ACCOUNTS) {
+    const { apiLoginId } = merchantCredentials(env, account);
+    // Two schools on one login share the same batches.
+    if (!apiLoginId || logins.has(apiLoginId)) continue;
+    logins.add(apiLoginId);
+    let result = { returned: 0, refunds: 0 };
+    let problem: string | null = null;
+    try {
+      result = await checkAccount(pool, env, account, now, options.deps || {});
+    } catch (err) {
+      problem = (err instanceof CrmError ? err.message : 'The check stopped before it finished.').slice(0, 300);
+      console.error(JSON.stringify({ event: 'returns_check_failed', account, code: err instanceof CrmError ? err.code : 'error', message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
+    }
+    await pool.query(
+      `insert into payment_return_checks (merchant_location_id, checked_through, last_run_at, problem) values ($1, $2, now(), $3)
+       on conflict (merchant_location_id) do update set checked_through = coalesce(excluded.checked_through, payment_return_checks.checked_through),
+         last_run_at = excluded.last_run_at, problem = excluded.problem`,
+      [account, problem ? null : now, problem],
+    );
+    schools.push({ merchantLocationId: account, ...result, problem });
+  }
+  return { on: true, schools };
+}

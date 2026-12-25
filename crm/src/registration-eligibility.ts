@@ -87,7 +87,7 @@ const paidHere = (day: string) => `exists (
           where mp.family_id = m.family_id and mp.entry_type = 'payment' and mp.status = 'paid'
             and mp.kind in ('tuition', 'gn_classes', 'gn_after_school')
             and coalesce(mp.period_on, mp.paid_on) >= ${day}
-            and not exists (select 1 from manual_payments r where r.refund_of = mp.payment_ref)
+            and mp.amount_cents + coalesce((select sum(r.amount_cents) from manual_payments r where r.refund_of = mp.payment_ref and r.kind = mp.kind), 0) > 0
         )`;
 
 const FACTS_SQL = `

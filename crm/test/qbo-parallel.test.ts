@@ -479,18 +479,16 @@ test('handleQboParallel dispatches POST/GET/GET-:id and refuses an unauthenticat
   );
   assert.equal(mock.seenSql.length, 0);
 
-  // POST prepares (our-side defaults to the gated-off QBO sample ledger; a Nov window).
-  const posted = await handleQboParallel(ctx({
-    pool: mock.pool,
-    body: { windowStart: '2026-11-01', windowEnd: '2026-11-30', locationId: 'waunakee', gymdeskLines: [] },
-  }));
-  assert.equal(posted.status, 201);
-  const id = (posted.body as any).id;
-  // GymDesk booked nothing against a full month of our Waunakee books -> a material
-  // (> $100) gap, so the tie-out is BLOCKED.
-  assert.equal((posted.body as any).status, 'blocked');
-  assert.equal((posted.body as any).charged, false);
-  assert.equal((posted.body as any).synced, false);
+  // Made-up sales are never compared with GymDesk, and a caller cannot send its own.
+  await assert.rejects(
+    handleQboParallel(ctx({
+      pool: mock.pool,
+      body: { windowStart: '2026-11-01', windowEnd: '2026-11-30', locationId: 'waunakee', gymdeskLines: [], sourceLines: SOURCE },
+    })),
+    (e: unknown) => e instanceof CrmError && e.code === 'not_ready',
+  );
+  assert.equal(mock.seenSql.length, 0);
+  const id = ((await prepareQboReconciliation(mock.pool, financeAdmin(), prepareInput(), OFFLINE)).body as any).id;
 
   // GET lists.
   const listed = await handleQboParallel(ctx({

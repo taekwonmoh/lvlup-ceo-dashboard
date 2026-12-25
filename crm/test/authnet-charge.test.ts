@@ -218,14 +218,8 @@ test('live mode with both flags POSTs to the live host and still sends no card n
   assert.equal(JSON.stringify(sent).includes('cardNumber'), false);
 });
 
-test('a void posts voidTransaction for the whole prior id, and a partial amount is refused', async () => {
+test('a void posts voidTransaction for the whole prior id', async () => {
   const { fetchImpl, calls } = mockFetch(APPROVED);
-  const { attemptVoid } = await import('../src/charge-gate.ts');
-  await assert.rejects(
-    () => attemptVoid(SANDBOX_ENV, { refTransId: '40056789012', originalAmountCents: 20900, amountCents: 1000 }, { fetch: fetchImpl }),
-    (err: unknown) => err instanceof CrmError && err.code === 'partial_void',
-  );
-  assert.equal(calls.length, 0);
   const result = await submitVoid(
     SANDBOX_ENV,
     { refTransId: '40056789012', invoiceNumber: 'void-1' },

@@ -8,6 +8,8 @@ import { createHmac } from 'node:crypto';
 import { handleBillingActions } from '../src/billing-actions.ts';
 import { planBillingRun } from '../src/billing-plan.ts';
 import { handleAuthnetWebhook } from '../src/authnet-webhook.ts';
+import { loadPaidPayment, saveOutsideMoneyBack } from '../src/money-back.ts';
+import { withTx } from '../src/query.ts';
 import { closeStaleClaims, runDailyRecurringBilling } from '../src/daily-recurring-billing.ts';
 import { billingHistory } from '../src/member-billing.ts';
 import { getRegistrationEligibility } from '../src/registration-eligibility.ts';
@@ -471,26 +473,57 @@ test('the settings change only with a confirm, and never start in the past', asy
   await refuses(staffCall('PATCH', path, { enabled: true }, { ...owner, role: 'staff', locationIds: ['waunakee'] }), 'forbidden');
 });
 
-test('a returned bank draft goes to staff and is not charged again. A refund is left alone', async () => {
-  const kid = await w.kid({ bank: true });
-  const refunded = await w.kid();
+const HOOK_KEY = 'test-signature';
+const notice = async (type: string, trans: string, more: Record<string, unknown> = {}) => {
+  const rawBody = JSON.stringify({ notificationId: `n-${type}-${trans}`, eventType: 'net.authorize.payment.' + type, payload: { entityName: 'transaction', id: trans, ...more } });
+  return ((await handleAuthnetWebhook({
+    method: 'POST', parts: ['v1', 'webhooks', 'authnet'], rawBody, signature: 'sha512=' + createHmac('sha512', HOOK_KEY).update(rawBody).digest('hex'),
+    env: { AUTHORIZENET_WEBHOOK_SIGNATURE_KEY: HOOK_KEY }, pool: w.pool as any,
+  }))!.body as any).effect;
+};
+
+test('a payment the bank took back is owed again, and is never charged by itself', async () => {
+  const [stopped, returned, voided] = [await w.kid(), await w.kid({ bank: true }), await w.kid()];
   await w.run();
-  const key = 'test-signature';
-  const hook = async (type: string, trans: string, id: string) => {
-    const rawBody = JSON.stringify({ notificationId: id, eventType: type, payload: { entityName: 'transaction', id: trans } });
-    return (await handleAuthnetWebhook({
-      method: 'POST', parts: ['v1', 'webhooks', 'authnet'], rawBody, signature: 'sha512=' + createHmac('sha512', key).update(rawBody).digest('hex'),
-      env: { AUTHORIZENET_WEBHOOK_SIGNATURE_KEY: key }, pool: w.pool as any,
-    }))!.body as any;
-  };
-  const trans = async (k: typeof kid) => (await w.item(k, '2027-01-01')).gateway_transaction_id;
-  assert.equal((await hook('net.authorize.payment.refund.created', await trans(refunded), 'n-1')).effect, 'confirmed');
-  assert.equal((await w.item(refunded, '2027-01-01')).status, 'charged');
-  assert.equal((await hook('net.authorize.payment.returned', await trans(kid), 'n-2')).effect, 'reopen');
-  assert.equal(await w.ledger(kid, '2027-01-01'), 'failed');
-  await w.card(kid.family, 'waunakee', '81444444');
+  const trans = async (kid: typeof stopped) => String((await w.item(kid, '2027-01-01')).gateway_transaction_id);
+  assert.equal(await notice('fraud.declined', await trans(stopped)), 'staff_note');
+  assert.equal(await notice('void.created', await trans(voided)), 'void_saved');
+  // The daily check for returned payments saves it this way.
+  const paid = await loadPaidPayment(w.pool as any, { transactionId: await trans(returned) });
+  await withTx(w.pool as any, client => saveOutsideMoneyBack(client, paid!, { claimKey: 'return:1', type: 'return', transactionId: '70000000001', on: '2027-01-05', reason: 'Returned by the bank.' }));
+  for (const kid of [stopped, returned]) {
+    const item = await w.item(kid, '2027-01-01');
+    assert.deepEqual([item.status, item.reason, item.needs_staff, await w.ledger(kid, '2027-01-01')], ['declined', 'payment_returned', true, 'failed']);
+    await w.card(kid.family, 'waunakee', '8144444' + (kid === stopped ? 4 : 5));
+  }
+  assert.equal((await w.item(voided, '2027-01-01')).status, 'charged', 'somebody chose to void it');
   await w.through('2027-01-02', '2027-01-20');
-  assert.equal(w.charges.length, 2, 'even with a new card');
+  assert.equal(w.charges.length, 3, 'even with a new card');
+  await refuses(staffCall('POST', `/v1/admin/billing/items/${(await w.item(returned, '2027-01-01')).id}/retry`, { confirm: true, expectedCents: 10050 }), 'not_chargeable');
+});
+
+test('an unclear charge is settled once, by a notice from Authorize.net or from the list of charges to check', async () => {
+  const [late, looked, missed] = [await w.kid(), await w.kid({ bank: true }), await w.kid()];
+  for (const kid of [late, looked, missed]) w.answers.set(kid.profile, ['decline', 'drop']);
+  await w.through('2027-01-01', '2027-01-04');
+  assert.equal((await w.item(late, '2027-01-01')).status, 'unconfirmed');
+  const invoice = (kid: typeof late) => w.charges.filter(charge => charge.profile === kid.profile).at(-1)!.invoice;
+  assert.equal(await notice('authcapture.created', '40077700001', { invoiceNumber: invoice(late), authAmount: 99, responseCode: 1 }), 'unmatched', 'a different amount');
+  assert.equal(await notice('authcapture.created', '40077700002', { invoiceNumber: invoice(late), authAmount: 100, responseCode: 1 }), 'settled');
+
+  await w.pool.query(`update recurring_billing_items set updated_at = now() - interval '10 minutes'`);
+  const list = (await w.call(w.login(), 'GET', '/v1/billing/charges-to-check')).body.charges;
+  assert.deepEqual(list.map((row: any) => row.invoiceNumber).sort(), [invoice(looked), invoice(missed)].sort(), 'the number Authorize.net has for the last try');
+  const settle = (kid: typeof late, body: object) => w.call(w.login(), 'POST', '/v1/billing/charges-to-check/' + encodeURIComponent(`recurring:${kid.schedule}:2027-01-01`), body);
+  assert.equal((await settle(looked, { outcome: 'charged', transactionId: '40077700003' })).status, 200);
+  assert.equal((await settle(missed, { outcome: 'not_charged' })).status, 200);
+  for (const kid of [late, looked]) {
+    assert.deepEqual([(await w.item(kid, '2027-01-01')).status, await w.ledger(kid, '2027-01-01'), await w.nextBill(kid)], ['charged', 'charged', '2027-02-01']);
+  }
+  const missedBill = await w.item(missed, '2027-01-01');
+  assert.deepEqual([missedBill.status, missedBill.needs_staff, await w.ledger(missed, '2027-01-01')], ['declined', true, 'failed']);
+  assert.deepEqual((await w.rows(`select status, count(*)::int as n from declined_card_rescues group by 1 order by 1`)).map(row => [row.status, row.n]), [['open', 1], ['paid', 2]]);
+  assert.deepEqual((await w.rows(`select method, gateway_trans_id, paid_on::text as day from manual_payments order by 2`)).map(row => [row.method, row.gateway_trans_id]), [['card', '40077700002'], ['bank', '40077700003']]);
 });
 
 test('a family the CRM charged can book, a stale GymDesk date does not block, and a failed bill does', async () => {

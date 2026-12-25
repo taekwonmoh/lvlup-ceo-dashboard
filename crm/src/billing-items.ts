@@ -49,3 +49,42 @@ export async function closeBill(db: Sql, input: { itemId: string; status: 'settl
   );
   return true;
 }
+
+/** Somebody looked an unclear charge up, or Authorize.net said later. The payment itself is saved separately. */
+export async function answerBill(db: Sql, input: { itemId: string; transactionId: string | null; on: string }): Promise<boolean> {
+  const went = input.transactionId != null;
+  const row = (await db.query(
+    `update recurring_billing_items
+        set status = $2, needs_staff = $3, retry_on = null, reason = $4, gateway_transaction_id = coalesce($5, gateway_transaction_id),
+            first_failed_on = case when $3 then coalesce(first_failed_on, $6::date) else first_failed_on end, updated_at = now()
+      where id = $1 and status in ('unconfirmed', 'planned', 'error')
+      returning membership_id, bill_date::text as bill_date`,
+    [input.itemId, went ? 'charged' : 'declined', !went, went ? null : 'answered_not_charged', input.transactionId, input.on],
+  )).rows[0];
+  if (!row) return false;
+  await db.query(
+    `update billing_charge_ledger set status = $3, needs_staff = $4, retry_on = null, failure_reason = $5, gateway_trans_id = coalesce($6, gateway_trans_id), updated_at = now()
+      where membership_id = $1 and period_on = $2::date and status in ('pending', 'failed')`,
+    [row.membership_id, row.bill_date, went ? 'charged' : 'failed', !went, went ? null : 'answered_not_charged', input.transactionId],
+  );
+  return true;
+}
+
+/**
+ * The bank took the money back, or Authorize.net stopped the charge, so the month is still
+ * owed. A person collects it: another try by itself could cost the family another bank fee.
+ */
+export async function reopenReturnedBill(db: Sql, transactionId: string): Promise<boolean> {
+  const row = (await db.query(
+    `update recurring_billing_items set status = 'declined', needs_staff = true, retry_on = null, reason = 'payment_returned', updated_at = now()
+      where gateway_transaction_id = $1 and status = 'charged' returning membership_id, bill_date::text as bill_date`,
+    [transactionId],
+  )).rows[0];
+  if (!row) return false;
+  await db.query(
+    `update billing_charge_ledger set status = 'failed', needs_staff = true, retry_on = null, failure_reason = 'payment_returned', updated_at = now()
+      where membership_id = $1 and period_on = $2::date and status = 'charged'`,
+    [row.membership_id, row.bill_date],
+  );
+  return true;
+}

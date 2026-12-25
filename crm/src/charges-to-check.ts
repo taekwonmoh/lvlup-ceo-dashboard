@@ -1,5 +1,5 @@
 /**
- * Card charges with no clear answer, for staff to look up in Authorize.net.
+ * Card charges and refunds with no clear answer, for staff to look up in Authorize.net.
  *
  * GET  /v1/billing/charges-to-check
  * POST /v1/billing/charges-to-check/:key  { outcome: 'charged', transactionId } or { outcome: 'not_charged' },
@@ -12,14 +12,22 @@
  * for, and some were tests or were later voided or refunded in Authorize.net, so a person
  * decides which ones belong in the payment history.
  *
- * This only records what they found. Nothing here charges a card or calls the network.
+ * This only records what they found, and who said so. Nothing here charges or refunds a card
+ * or calls the network.
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
-import { recurringInvoiceNumber } from './daily-recurring-billing.ts';
+import { answerBill } from './billing-items.ts';
+import { advanceBillDate, cadenceOf, gatewayInvoiceNumber, recurringInvoiceNumber } from './billing-plan.ts';
+import { setBillDate } from './billing-schedule.ts';
+import { closeRescueForBill } from './card-rescue.ts';
+import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { claimKeyOk } from './gateway-claim.ts';
+import { finishRefund, UNCLEAR_REFUND, type RefundClaim } from './money-back.ts';
 import type { Queryable } from './payment-link.ts';
-import { CLAIM_COLUMNS, paymentFromClaim, recordGatewayPayment } from './payments-ledger.ts';
+import { CLAIM_COLUMNS, DAILY_BILL_SELECT, paymentFromClaim, paymentFromDailyBill, recordGatewayPayment } from './payments-ledger.ts';
+import { withTx, type Sql, type SqlPool } from './query.ts';
+import { canRefund } from './refund-access.ts';
 import { platformRoleOf } from './scope.ts';
 import { assertSwitch } from './staff-access.ts';
 
@@ -47,6 +55,8 @@ const UNCLEAR_TUITION = `i.live_claim and i.updated_at < now() - ${WAIT}
   and not exists (select 1 from manual_payments p where p.entry_type = 'payment'
                     and p.claim_key = 'recurring:' || i.schedule_id || ':' || to_char(i.bill_date, 'YYYY-MM-DD'))`;
 
+const UNCLEAR_BACK = `${UNCLEAR_REFUND} and c.updated_at < now() - ${WAIT}`;
+
 export function isChargesToCheckPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'billing' || parts[2] !== 'charges-to-check') return false;
   return (parts.length === 3 && method === 'GET') || (parts.length === 4 && method === 'POST');
@@ -66,9 +76,9 @@ export type ChargeToCheck = {
   /** Why there is no clear answer, when the CRM knows. */
   reason: string;
   /** unclear: nobody knows if it went through. not_saved: approved, but missing from the payment history. */
-  kind: 'unclear' | 'tuition' | 'not_saved';
+  kind: 'unclear' | 'tuition' | 'not_saved' | 'refund' | 'void';
   transactionId: string | null;
-  /** This login may save the answer here. Daily tuition charges cannot be settled here. */
+  /** This login may save the answer here. */
   canSettle: boolean;
 };
 
@@ -87,15 +97,15 @@ function maySettle(actor: Actor): boolean {
 
 export async function listChargesToCheck(db: Queryable, actor: Actor): Promise<ChargeToCheck[]> {
   const claims = await db.query(
-    `select ${CLAIM_COLUMNS}, c.status, c.created_at, m.id as member_id, ${NAME} as member_name
+    `select ${CLAIM_COLUMNS}, c.kind, c.ref_trans_id, c.status, c.created_at, m.id as member_id, ${NAME} as member_name
        from billing_gateway_claims c
        left join members m on m.id::text = c.detail->>'memberId'
-      where (${UNCLEAR}) or (${OLD_APPROVED})
+      where (${UNCLEAR}) or (${OLD_APPROVED}) or (${UNCLEAR_BACK})
       order by c.created_at desc limit 200`,
   );
   const recurring = await db.query(
     `select i.schedule_id, to_char(i.bill_date, 'YYYY-MM-DD') as bill_date, i.location_id, i.total_cents, i.updated_at,
-            i.status, i.reason,
+            i.status, i.reason, i.attempt_count, coalesce(i.method_label, '') as method_label,
             m.id as member_id, ${NAME} as member_name
        from recurring_billing_items i
        left join members m on m.id = (select mm.member_id from membership_members mm
@@ -117,9 +127,10 @@ export async function listChargesToCheck(db: Queryable, actor: Actor): Promise<C
       description: ((row.detail as { lines?: Array<{ description?: string }> } | null)?.lines || [])
         .map(line => line.description).filter(Boolean).join(', '),
       reason: '',
-      kind: row.status === 'approved' ? 'not_saved' : 'unclear',
-      transactionId: row.gateway_trans_id == null ? null : String(row.gateway_trans_id),
-      canSettle: maySettle(actor),
+      kind: row.kind === 'refund' || row.kind === 'void' ? row.kind : row.status === 'approved' ? 'not_saved' : 'unclear',
+      // For a refund, the payment it is on.
+      transactionId: row.kind === 'charge' ? (row.gateway_trans_id == null ? null : String(row.gateway_trans_id)) : String(row.ref_trans_id || ''),
+      canSettle: row.kind === 'charge' ? maySettle(actor) : canRefund(actor),
     })),
     ...recurring.rows.map((row): ChargeToCheck => ({
       key: `recurring:${row.schedule_id}:${row.bill_date}`,
@@ -128,82 +139,153 @@ export async function listChargesToCheck(db: Queryable, actor: Actor): Promise<C
       memberName: String(row.member_name || ''),
       amountCents: Number(row.total_cents) || 0,
       chargedAt: at(row.updated_at),
-      invoiceNumber: recurringInvoiceNumber(String(row.schedule_id), String(row.bill_date)),
-      methodLabel: '',
+      invoiceNumber: gatewayInvoiceNumber(recurringInvoiceNumber(String(row.schedule_id), String(row.bill_date)), Number(row.attempt_count) || 1),
+      methodLabel: String(row.method_label),
       description: `Tuition due ${row.bill_date}`,
       reason: tuitionReason(String(row.status), String(row.reason || '')),
       kind: 'tuition',
       transactionId: null,
-      canSettle: false,
+      canSettle: maySettle(actor),
     })),
   ].filter(row => canSeeLocation(actor, row.locationId));
 }
 
-async function settleCharge(db: Queryable, actor: Actor, key: string, body: Record<string, unknown>) {
-  if (!claimKeyOk(key)) throw new CrmError(404, 'not_found', 'That charge is not on the list.');
-  const row = (await db.query(
-    `select ${CLAIM_COLUMNS}, c.status from billing_gateway_claims c where c.idempotency_key = $1 and ((${UNCLEAR}) or (${OLD_APPROVED}))`, [key])).rows[0];
-  if (!row || !canSeeLocation(actor, String(row.location_id))) throw new CrmError(404, 'not_found', 'That charge is not on the list.');
-  const audit = (action: string) => db.query(
-    `insert into audit_log (actor_email, action, entity_type, location_id, detail) values ($1, $2, 'gateway_claim', $3, $4::jsonb)`,
-    [actor.email, action, row.location_id, JSON.stringify({ claimKey: key, invoiceNumber: row.invoice_number, amountCents: Number(row.amount_cents) })],
-  );
-  const save = async (transactionId: string | null) => {
-    const saved = await recordGatewayPayment(db, { ...paymentFromClaim(row), transactionId });
-    if (!saved.recorded) throw new CrmError(500, 'not_recorded', 'The payment could not be saved. Try again.');
-  };
-  if (row.status === 'approved') {
-    if (body.outcome === 'add') {
-      await save(row.gateway_trans_id == null ? null : String(row.gateway_trans_id));
-      await audit('old_charge_added');
-      return { settled: true, charged: true, recorded: true };
-    }
-    if (body.outcome !== 'leave_out') throw new CrmError(400, 'bad_outcome', 'Choose whether to add this payment.');
-    await db.query(`update billing_gateway_claims set staff_reason = 'left_out', updated_at = now() where idempotency_key = $1`, [key]);
-    await audit('old_charge_left_out');
-    return { settled: true, charged: true, recorded: false };
-  }
-  if (body.outcome === 'not_charged') {
-    await db.query(
-      `update billing_gateway_claims c set status = 'declined', needs_staff = true, staff_reason = 'staff_not_charged', updated_at = now()
-        where c.idempotency_key = $1 and ${UNCLEAR}`,
-      [key],
-    );
-    await audit('charge_checked_not_charged');
-    return { settled: true, charged: false, recorded: false };
-  }
-  if (body.outcome !== 'charged') throw new CrmError(400, 'bad_outcome', 'Choose whether the charge went through.');
+const refuse = (status: number, code: string, message: string) => new CrmError(status, code, message);
+const notListed = () => refuse(404, 'not_found', 'That charge is not on the list.');
+
+function wentThrough(body: Record<string, unknown>): boolean {
+  if (body.outcome !== 'charged' && body.outcome !== 'not_charged') throw refuse(400, 'bad_outcome', 'Choose whether it went through.');
+  return body.outcome === 'charged';
+}
+
+/** The transaction ID a person found in Authorize.net, once. */
+async function foundTransaction(db: Queryable, body: Record<string, unknown>): Promise<string> {
   const transactionId = String(body.transactionId || '').trim();
-  if (!/^[1-9]\d{5,19}$/.test(transactionId)) {
-    throw new CrmError(400, 'transaction_required', 'Enter the transaction ID from Authorize.net.');
-  }
+  if (!/^[1-9]\d{5,19}$/.test(transactionId)) throw refuse(400, 'transaction_required', 'Enter the transaction ID from Authorize.net.');
   const used = await db.query(
     `select 1 from manual_payments where gateway_trans_id = $1
-      union all select 1 from billing_gateway_claims where gateway_trans_id = $1 limit 1`,
+      union all select 1 from billing_gateway_claims where gateway_trans_id = $1
+      union all select 1 from recurring_billing_items where gateway_transaction_id = $1 limit 1`,
     [transactionId],
   );
-  if (used.rowCount) throw new CrmError(409, 'transaction_used', 'That transaction ID already belongs to another payment.');
+  if (used.rowCount) throw refuse(409, 'transaction_used', 'That transaction ID already belongs to another payment.');
+  return transactionId;
+}
+
+function audit(db: Queryable, actor: Actor, action: string, locationId: string, detail: Record<string, unknown>) {
+  return db.query(
+    `insert into audit_log (actor_email, action, entity_type, location_id, detail) values ($1, $2, 'gateway_claim', $3, $4::jsonb)`,
+    [actor.email, action, locationId, JSON.stringify(detail)],
+  );
+}
+
+type Settled = { settled: true; charged: boolean; recorded: boolean };
+
+/** A tuition charge of the daily run. */
+async function settleTuition(db: Sql, actor: Actor, scheduleId: string, billDate: string, body: Record<string, unknown>): Promise<Settled> {
+  const bill = (await db.query(
+    `${DAILY_BILL_SELECT} where i.schedule_id = $1::uuid and i.bill_date = $2::date and ${UNCLEAR_TUITION} for update of i`, [scheduleId, billDate])).rows[0];
+  if (!bill || !canSeeLocation(actor, String(bill.location_id))) throw notListed();
+  if (!maySettle(actor)) throw refuse(403, 'forbidden', 'Only an owner or a school lead can settle this.');
+  const detail = { claimKey: `recurring:${scheduleId}:${billDate}`, amountCents: Number(bill.amount_cents) + Number(bill.fee_cents) };
+  if (!wentThrough(body)) {
+    // The bill stays claimed, so the daily run does not send it again by itself.
+    await answerBill(db, { itemId: String(bill.id), transactionId: null, on: chicagoToday() });
+    await audit(db, actor, 'charge_checked_not_charged', String(bill.location_id), detail);
+    return { settled: true, charged: false, recorded: false };
+  }
+  const transactionId = await foundTransaction(db, body);
+  if (!(await recordGatewayPayment(db, { ...paymentFromDailyBill(bill), transactionId, recordedBy: actor.email })).recorded) {
+    throw refuse(500, 'not_recorded', 'The payment could not be saved. Try again.');
+  }
+  await answerBill(db, { itemId: String(bill.id), transactionId, on: chicagoToday() });
+  await closeRescueForBill(db, { itemId: String(bill.id), locationId: String(bill.location_id), invoiceNumber: recurringInvoiceNumber(scheduleId, billDate) }, 'The card went through.');
+  const plan = (await db.query(
+    `select s.billing_cadence, ms.anchor_day, to_char(s.gymdesk_next_bill_on, 'YYYY-MM-DD') as gymdesk_on,
+            to_char(coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on), 'YYYY-MM-DD') as due_on
+       from imported_billing_schedules s left join memberships ms on ms.id = s.membership_id where s.id = $1`, [scheduleId])).rows[0];
+  const cadence = cadenceOf(plan?.billing_cadence as string | null);
+  // The run moves the date before it charges. A bill from before it did that moves now.
+  if (cadence && plan.due_on === billDate) {
+    const day = Number(plan.anchor_day);
+    const anchor = day >= 1 && day <= 31 ? day : Number(String(plan.gymdesk_on || billDate).slice(8, 10));
+    await setBillDate(db, { scheduleId, to: advanceBillDate(billDate, cadence, anchor), billedThrough: billDate });
+  }
+  await audit(db, actor, 'charge_checked_charged', String(bill.location_id), { ...detail, transactionId });
+  return { settled: true, charged: true, recorded: true };
+}
+
+async function settleClaim(db: Sql, actor: Actor, key: string, body: Record<string, unknown>): Promise<Settled> {
+  if (!claimKeyOk(key)) throw notListed();
+  const row = (await db.query(
+    `select ${CLAIM_COLUMNS}, c.kind, c.status, c.ref_trans_id from billing_gateway_claims c
+      where c.idempotency_key = $1 and ((${UNCLEAR}) or (${OLD_APPROVED}) or (${UNCLEAR_BACK})) for update`, [key])).rows[0];
+  if (!row || !canSeeLocation(actor, String(row.location_id))) throw notListed();
+  const back = row.kind !== 'charge';
+  if (!(back ? canRefund(actor) : maySettle(actor))) {
+    throw refuse(403, 'forbidden', back ? 'Only someone who can refund can settle this.' : 'Only an owner or a school lead can settle this.');
+  }
+  const detail = { claimKey: key, invoiceNumber: row.invoice_number, amountCents: Number(row.amount_cents) };
+  const log = (action: string, more = {}) => audit(db, actor, action, String(row.location_id), { ...detail, ...more });
+  const save = async (transactionId: string | null) => {
+    const saved = await recordGatewayPayment(db, { ...paymentFromClaim(row), transactionId });
+    if (!saved.recorded) throw refuse(500, 'not_recorded', 'The payment could not be saved. Try again.');
+  };
+  if (!back && row.status === 'approved') {
+    if (body.outcome === 'add') {
+      await save(row.gateway_trans_id == null ? null : String(row.gateway_trans_id));
+      await log('old_charge_added');
+      return { settled: true, charged: true, recorded: true };
+    }
+    if (body.outcome !== 'leave_out') throw refuse(400, 'bad_outcome', 'Choose whether to add this payment.');
+    await db.query(`update billing_gateway_claims set staff_reason = 'left_out', updated_at = now() where idempotency_key = $1`, [key]);
+    await log('old_charge_left_out');
+    return { settled: true, charged: true, recorded: false };
+  }
+  if (!wentThrough(body)) {
+    await db.query(
+      `update billing_gateway_claims set status = 'declined', needs_staff = $2, staff_reason = 'staff_not_charged', updated_at = now()
+        where idempotency_key = $1`,
+      [key, !back],
+    );
+    await log(back ? 'refund_checked_not_sent' : 'charge_checked_not_charged');
+    return { settled: true, charged: false, recorded: false };
+  }
+  if (back) {
+    // A void has no transaction of its own. It ends the payment's.
+    const transactionId = row.kind === 'void' ? String(row.ref_trans_id) : await foundTransaction(db, body);
+    await finishRefund(db, row as unknown as RefundClaim, { transactionId, on: String(row.paid_on) });
+    await log('refund_checked_sent', { transactionId });
+    return { settled: true, charged: true, recorded: true };
+  }
+  const transactionId = await foundTransaction(db, body);
   await save(transactionId);
   await db.query(
     `update billing_gateway_claims set status = 'approved', gateway_trans_id = $2, needs_staff = false, staff_reason = null, updated_at = now()
       where idempotency_key = $1`,
     [key, transactionId],
   );
-  await audit('charge_checked_charged');
+  await log('charge_checked_charged', { transactionId });
   return { settled: true, charged: true, recorded: true };
 }
 
 export async function handleChargesToCheck(input: {
-  method: string; parts: string[]; actor: Actor | null; body: Record<string, unknown>; db: Queryable;
+  method: string; parts: string[]; actor: Actor | null; body: Record<string, unknown>; pool: SqlPool;
 }): Promise<{ status: number; body: unknown }> {
-  const { actor, db } = input;
+  const { actor, pool } = input;
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
   const role = platformRoleOf(actor);
   // The front desk takes the payments, so it sees this list with or without login switches.
   if (actor.access) assertSwitch(actor, 'billing');
   else if (role === 'coach') throw new CrmError(403, 'forbidden', 'An instructor login cannot open billing.');
-  if (input.method === 'GET') return { status: 200, body: { charges: await listChargesToCheck(db, actor) } };
-  if (!maySettle(actor)) throw new CrmError(403, 'forbidden', 'Only an owner or a school lead can settle this.');
-  return { status: 200, body: await settleCharge(db, actor, decodeURIComponent(input.parts[3]), input.body) };
+  if (input.method === 'GET') return { status: 200, body: { charges: await listChargesToCheck(pool, actor) } };
+  const key = decodeURIComponent(input.parts[3]);
+  const tuition = key.match(/^recurring:([0-9a-f-]{36}):(\d{4}-\d{2}-\d{2})$/);
+  return {
+    status: 200,
+    body: await withTx(pool, client => tuition
+      ? settleTuition(client, actor, tuition[1], tuition[2], input.body)
+      : settleClaim(client, actor, key, input.body)),
+  };
 }
