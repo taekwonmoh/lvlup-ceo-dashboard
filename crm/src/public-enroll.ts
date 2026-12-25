@@ -131,7 +131,7 @@ export async function handlePublicEnroll(input: {
   await saveEnrollmentRequest(db, {
     locationId: school, planId, term, leadId: null,
     guardian: { ...guardian, email, phone: normalizeDeliveryAddress(input.body.phone) },
-    children: [{ firstName: child.first, lastName: child.last || guardian.last, birthDate: birthDay(input.body.birthDate), age: str(input.body.childAge, 3) }],
+    child: { firstName: child.first, lastName: child.last || guardian.last, birthDate: birthDay(input.body.birthDate), age: str(input.body.childAge, 3) },
   });
   return { status: 201, body: { enabled: true as const, persisted: true as const, pending: true as const, quote, charged: false as const } };
 }

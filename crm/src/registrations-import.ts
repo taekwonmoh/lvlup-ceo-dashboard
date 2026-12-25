@@ -2848,7 +2848,8 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
   }
   for (const row of [...diff.sessions.insert, ...diff.sessions.update]) {
     // A class added here first has no GymDesk key yet. Give it one, so the class is not
-    // added a second time. A class staff changed here is never touched below.
+    // added a second time. A class staff changed here is never touched below. A class new to
+    // this school's closed day comes in canceled, so opening the day puts it back.
     out.push({
       sql: `update class_sessions cs set gymdesk_session_ref = $3
         from external_ids e
@@ -2860,13 +2861,24 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
     out.push({
       sql: `insert into class_sessions (
         template_id, location_id, title, starts_at, ends_at, capacity, status, program, waitlist_capacity,
-        occurrence_on, fee_mode, price_cents, session_kind, trial_open, gymdesk_session_ref, import_batch
+        occurrence_on, fee_mode, price_cents, session_kind, trial_open, gymdesk_session_ref, import_batch,
+        cancelled_at, cancel_reason, cancelled_closure_id, desk_edited_at
       )
       select e.entity_id, $2, $3,
         (($4::date + $5::time) at time zone 'America/Chicago'),
         (($4::date + $6::time) at time zone 'America/Chicago'),
-        $7, $8, $9, $10, $4::date, $11, $12, 'class', true, $13, $14
+        $7, case when shut.id is null then $8 else 'cancelled' end, $9, $10, $4::date, $11, $12, 'class', true, $13, $14,
+        shut.at, shut.note, shut.id, shut.at
       from external_ids e
+      left join lateral (
+        select c.id, c.note, now() as at from class_closures c
+         where $8 = 'scheduled' and c.closed_on = $4::date and c.template_id is null and (c.location_id is null or c.location_id = $2)
+           and not exists (
+             select 1 from class_sessions kept
+              where kept.location_id = $2 and kept.gymdesk_session_ref = $13 and kept.occurrence_on = $4::date and kept.status = 'scheduled'
+           )
+         order by c.created_at limit 1
+      ) shut on true
       where e.system = 'gymdesk' and e.entity_type = 'class' and e.value = $1
         and not exists (
           select 1 from class_sessions here
@@ -2876,7 +2888,9 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
       do update set title = excluded.title, starts_at = excluded.starts_at, ends_at = excluded.ends_at,
         capacity = excluded.capacity, status = excluded.status, program = excluded.program,
         waitlist_capacity = excluded.waitlist_capacity, occurrence_on = excluded.occurrence_on,
-        fee_mode = excluded.fee_mode, price_cents = excluded.price_cents, import_batch = excluded.import_batch`,
+        fee_mode = excluded.fee_mode, price_cents = excluded.price_cents, import_batch = excluded.import_batch,
+        cancelled_at = excluded.cancelled_at, cancel_reason = excluded.cancel_reason,
+        cancelled_closure_id = excluded.cancelled_closure_id, desk_edited_at = excluded.desk_edited_at`,
       params: [row.templateKey, row.locationId, row.title, row.occurrenceOn, row.startLocal, row.endLocal, row.capacity, row.status, row.program, row.waitlistCapacity, row.feeMode, row.priceCents, row.sessionRef, batch],
     });
   }
@@ -2959,13 +2973,14 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
     const lead = leadLink(row.leadId);
     out.push({
       sql: `insert into bookings (
-        session_id, kind, member_id, lead_id, status, source, gymdesk_ref, booked_at, recurrence_group, import_batch
+        session_id, kind, member_id, lead_id, status, source, gymdesk_ref, booked_at, recurrence_group, import_batch, cancelled_with_class
       )
       select s.id, $3::booking_kind,
         coalesce($4::uuid, (select entity_id from external_ids where system = 'gymdesk' and entity_type = 'member' and value = nullif($12, ''))),
         coalesce($5::uuid, (select entity_id from external_ids where system = 'gymdesk' and entity_type = 'lead' and value = $6)),
         case when s.status = 'cancelled' and s.desk_edited_at is not null and $7 in ('booked', 'waitlist') then 'cancelled' else $7 end,
-        'gymdesk_import', $8, ($9::timestamp at time zone 'America/Chicago'), $10, $11
+        'gymdesk_import', $8, ($9::timestamp at time zone 'America/Chicago'), $10, $11,
+        case when s.status = 'cancelled' and s.desk_edited_at is not null and $7 in ('booked', 'waitlist') then $7 end
       from class_sessions s
       where s.location_id = $1 and s.gymdesk_session_ref = $2
         and s.occurrence_on = $13::date

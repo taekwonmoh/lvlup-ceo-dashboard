@@ -211,6 +211,30 @@ test('a change to all future classes starts on the chosen day, drops days it no 
   assert.equal(listed.json.sessions[0].instructor, 'Jo Cover');
 });
 
+test('staff are told who still expects the old time, and which days were left alone', async () => {
+  const kids = await makeClass();
+  const day = async (n: number) => String((await sessionOn(kids, plus(n))).id);
+  const [third, fourth, fifth, sixth] = [await day(3), await day(4), await day(5), await day(6)];
+  await book(third, ANA, BEN);
+  await book(fourth, ANA);
+  const moved = await api('PATCH', `/v1/schedule/sessions/${fourth}`, { startLocal: '17:30' });
+  assert.equal(moved.json.oldTime, 1);
+  assert.equal((await api('PATCH', `/v1/schedule/sessions/${fourth}`, { durationMin: 60 })).json.oldTime, 0);
+  // Its own spots alone does not stop a day from following the weekly class.
+  await api('PATCH', `/v1/schedule/sessions/${fifth}`, { capacity: 8 });
+  await api('PATCH', `/v1/schedule/sessions/${sixth}`, { startLocal: '18:15' });
+  const gone = dow(plus(6));
+  const change = (over: Record<string, unknown>) => api('PATCH', `/v1/schedule/templates/${kids}`, { ...template(over), applyTo: 'future', from: today }, OWNER);
+  const later = (await change({ startLocal: '19:30' })).json.sessions;
+  assert.equal(later.oldTime, 2, JSON.stringify(later));
+  assert.deepEqual(later.leftAlone, [plus(4), plus(6)]);
+  assert.deepEqual([(await sessionOn(kids, plus(5))).at, (await sessionOn(kids, plus(5))).capacity], ['19:30', 8]);
+  assert.equal((await sessionOn(kids, plus(4))).at, '17:30');
+  const fewer = (await change({ startLocal: '19:30', weekdays: [0, 1, 2, 3, 4, 5, 6].filter(d => d !== gone) })).json.sessions;
+  assert.deepEqual([fewer.oldTime, fewer.leftAlone], [0, [plus(4)]]);
+  assert.equal((await sessionOn(kids, plus(6))).status, 'cancelled', 'a day the class no longer runs is canceled even with its own time');
+});
+
 test('copying adds classes at the other school once, with no teacher, and never across brands', async () => {
   await makeClass();
   await makeClass({ title: 'Teens', startLocal: '18:00' });
@@ -261,6 +285,45 @@ test('canceling one seat gives the credit back, moves the waitlist up, and is re
   assert.equal(await used(), 0);
   await pool.query(`insert into attendance (session_id, member_id, location_id, attended_on, status, source) values ($1, $2, 'waunakee', $3, 'present', 'staff')`, [id, BEN, DAY]);
   assert.equal((await api('POST', `/v1/bookings/${res.json.promotedBookingId}/cancel`, {})).json.error.code, 'already_attended');
+});
+
+test('a GymDesk import does not open a class on a closed day', async () => {
+  const none = { insert: [], update: [], unchanged: 0 };
+  await pool.query(`delete from external_ids where value = 'k2'`);
+  const made = await one(
+    `insert into class_templates (location_id, program, title, weekday, weekdays, start_local, duration_min, capacity)
+     values ('waunakee', 'taekwondo', 'Kids', 1, '{0,1,2,3,4,5,6}', '17:00', 45, 20) returning id`,
+  );
+  await pool.query(`insert into external_ids (entity_type, entity_id, system, value) values ('class', $1, 'gymdesk', 'k2')`, [made.id]);
+  const run = async (status = 'scheduled') => {
+    const days = [plus(5), plus(6)];
+    const row = { key: 'k2', templateKey: 'k2', sessionRef: 'ref2', locationId: 'waunakee', program: 'taekwondo', title: 'Kids', startLocal: '17:00', endLocal: '17:45', capacity: 20, waitlistCapacity: 4, feeMode: 'free', priceCents: 0, signature: 's' };
+    const diff = new Proxy({
+      sessions: { ...none, insert: days.map(day => ({ ...row, occurrenceOn: day, status })) },
+      bookings: { ...none, insert: days.map((day, i) => ({ ref: String(i + 5).repeat(64), locationId: 'waunakee', sessionRef: 'ref2', occurrenceOn: day, startLocal: '17:00', kind: 'member', memberId: ANA, leadId: null, status: 'booked', bookedAt: today + ' 09:00:00', recurrenceGroup: null, signature: 's' })) },
+    } as Record<string, unknown>, { get: (target, key: string) => target[key] || none }) as unknown as RegistrationDiff;
+    const plan = new Proxy({ batch: 'test' } as Record<string, unknown>, { get: (target, key: string) => target[key] || [] }) as unknown as RegistrationPlan;
+    for (const statement of statementsFor(plan, diff)) await pool.query(statement.sql, statement.params);
+  };
+  await api('POST', '/v1/schedule/close-day', { locationId: 'waunakee', on: plus(5), reason: 'Holiday break' });
+  await run();
+  await run();
+  const shut = await sessionOn(made.id, plus(5));
+  assert.deepEqual([shut.status, shut.cancel_reason, Boolean(shut.desk_edited_at)], ['cancelled', 'Holiday break', true]);
+  assert.equal((await sessionOn(made.id, plus(6))).status, 'scheduled', 'the day after is open');
+  assert.equal((await api('POST', '/v1/bookings', { sessionId: shut.id, memberIds: [BEN] })).status, 409);
+  assert.equal((await one(`select status from bookings where session_id = $1`, [shut.id])).status, 'cancelled');
+  const opened = await api('POST', '/v1/schedule/open-day', { locationId: 'waunakee', on: plus(5) });
+  assert.deepEqual([opened.json.restored, opened.json.rebooked], [1, 1], JSON.stringify(opened.json));
+  await run();
+  assert.equal((await sessionOn(made.id, plus(5))).status, 'scheduled');
+  // Classes GymDesk already sent as canceled stay canceled when the day opens, and one it puts back stays closed.
+  await pool.query(`delete from bookings`);
+  await pool.query(`delete from class_sessions`);
+  await run('cancelled');
+  await api('POST', '/v1/schedule/close-day', { locationId: 'waunakee', on: plus(5), reason: 'Holiday break' });
+  await run();
+  assert.deepEqual([(await sessionOn(made.id, plus(5))).status, (await sessionOn(made.id, plus(6))).status], ['cancelled', 'scheduled']);
 });
 
 test('a GymDesk import does not undo what staff changed here', async () => {

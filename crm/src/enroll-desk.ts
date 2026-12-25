@@ -284,7 +284,7 @@ export async function publicEnrollComplete(
   await saveEnrollmentRequest(pool as unknown as Sql, {
     locationId: claims.school, planId: isUuid(claims.plan) ? claims.plan : null, term: 'monthly', leadId: claims.leadId,
     guardian: { ...guardian, email, phone: normalizeDeliveryAddress(body.phone) },
-    children: [{ firstName: child.first, lastName: child.last || guardian.last, birthDate: birthDay(body.birthDate), age: '' }],
+    child: { firstName: child.first, lastName: child.last || guardian.last, birthDate: birthDay(body.birthDate), age: '' },
   });
   return { status: 201, body: { persisted: true, pending: true, charged: false } };
 }

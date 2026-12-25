@@ -15,7 +15,7 @@ import type { Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { assertStaff, canSeeLocation } from './auth.ts';
 import { isLocationId } from './automations.ts';
-import { cancelLockedSession, restoreLockedSession } from './class-sessions.ts';
+import { cancelLockedSession, restoreLockedSession, waitingFor } from './class-sessions.ts';
 import { chicagoToday } from './dates.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
@@ -256,14 +256,15 @@ async function addSessions(db: Sql, templateId: string, dates: string[]): Promis
        (template_id, location_id, title, starts_at, ends_at, capacity, status, program,
         waitlist_capacity, age_min, age_max, occurrence_on, credit_weight, credit_program,
         fee_mode, price_cents, drop_in_cents, session_kind, book_open_hours, book_close_min, cancel_cutoff_min,
-        cancelled_at, cancel_reason, cancelled_closure_id)
+        cancelled_at, cancel_reason, cancelled_closure_id, desk_edited_at)
      select t.id, t.location_id, t.title,
             (day.on_day + t.start_local) at time zone 'America/Chicago',
             ((day.on_day + t.start_local) at time zone 'America/Chicago') + make_interval(mins => t.duration_min),
             t.capacity, case when shut.id is null then 'scheduled' else 'cancelled' end, t.program, t.waitlist_capacity, t.age_min, t.age_max, day.on_day,
             t.credit_weight, t.credit_program, t.fee_mode, t.price_cents, t.drop_in_cents, t.session_kind,
             t.book_open_hours, t.book_close_min, t.cancel_cutoff_min,
-            case when shut.id is null then null else now() end, shut.note, shut.id
+            case when shut.id is null then null else now() end, shut.note, shut.id,
+            case when shut.id is null then null else now() end
        from class_templates t
        cross join unnest($2::date[]) as day(on_day)
        left join lateral (
@@ -283,16 +284,17 @@ const NOT_ON_SCHEDULE = 'No longer on the schedule';
 
 /**
  * Brings the classes already on the calendar, from one day on, in line with the edited
- * class. A day changed on its own stays as it was. A day the class no longer runs is
- * canceled and its bookings freed. Spots never drop below the people already booked.
+ * class. A day given its own time or name keeps it and is reported back. A day the class no
+ * longer runs is canceled and its bookings freed. Spots never drop below the people booked.
  */
 async function applyToFuture(db: Sql, actor: Actor, templateId: string, t: TemplateFields, from: string) {
   const rows = (await db.query(
-    `select id, occurrence_on::text as on_day, status, detached, cancel_reason, location_id
+    `select id, occurrence_on::text as on_day, status, detached, cancel_reason, location_id,
+            starts_at <> (occurrence_on + $3::time) at time zone 'America/Chicago' as moves
        from class_sessions
       where template_id = $1 and occurrence_on >= $2::date and starts_at > now()
       order by occurrence_on, id for update`,
-    [templateId, from],
+    [templateId, from, t.startLocal],
   )).rows;
   const through = rows.reduce((last: string, row) => (String(row.on_day) > last ? String(row.on_day) : last), from);
   const dates = templateDates(t, from, through);
@@ -300,9 +302,10 @@ async function applyToFuture(db: Sql, actor: Actor, templateId: string, t: Templ
   let canceled = 0;
   let people = 0;
   const update: string[] = [];
+  const moved: string[] = [];
+  const leftAlone: string[] = [];
   for (const row of rows) {
     const id = String(row.id);
-    if (row.detached) continue;
     if (!runs.has(String(row.on_day))) {
       if (row.status !== 'scheduled') continue;
       people += await cancelLockedSession(db, actor, id, String(row.location_id), NOT_ON_SCHEDULE);
@@ -310,14 +313,20 @@ async function applyToFuture(db: Sql, actor: Actor, templateId: string, t: Templ
       continue;
     }
     if (row.status === 'cancelled' && row.cancel_reason === NOT_ON_SCHEDULE) await restoreLockedSession(db, actor, id, String(row.location_id));
+    if (row.detached) {
+      if (row.status === 'scheduled') leftAlone.push(String(row.on_day));
+      continue;
+    }
     update.push(id);
+    if (row.moves) moved.push(id);
   }
   const changed = await db.query(
     `update class_sessions cs
         set title = t.title, program = t.program,
             starts_at = (cs.occurrence_on + t.start_local) at time zone 'America/Chicago',
             ends_at = ((cs.occurrence_on + t.start_local) at time zone 'America/Chicago') + make_interval(mins => t.duration_min),
-            capacity = greatest(t.capacity, (select count(*)::int from bookings b where b.session_id = cs.id and b.status = 'booked')),
+            capacity = case when cs.own_capacity then cs.capacity
+              else greatest(t.capacity, (select count(*)::int from bookings b where b.session_id = cs.id and b.status = 'booked')) end,
             waitlist_capacity = t.waitlist_capacity, age_min = t.age_min, age_max = t.age_max,
             credit_weight = t.credit_weight, credit_program = t.credit_program, fee_mode = t.fee_mode,
             price_cents = t.price_cents, drop_in_cents = t.drop_in_cents, session_kind = t.session_kind,
@@ -325,14 +334,15 @@ async function applyToFuture(db: Sql, actor: Actor, templateId: string, t: Templ
             cancel_cutoff_min = t.cancel_cutoff_min, desk_edited_at = now()
        from class_templates t
       where t.id = cs.template_id and cs.id = any($1::uuid[])
-      returning cs.capacity > t.capacity as kept_larger`,
+      returning cs.capacity > t.capacity and not cs.own_capacity as kept_larger`,
     [update],
   );
   const added = await addSessions(db, templateId, dates);
   return {
     changed: changed.rowCount || 0, added, canceled, people,
     keptLarger: changed.rows.filter(row => row.kept_larger === true).length,
-    leftAlone: rows.filter(row => row.detached).length,
+    leftAlone,
+    oldTime: await waitingFor(db, moved),
   };
 }
 

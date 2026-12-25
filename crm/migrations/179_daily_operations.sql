@@ -13,11 +13,14 @@ alter table class_sessions add column if not exists cancel_reason text;
 alter table class_sessions add column if not exists cancelled_closure_id uuid references class_closures (id) on delete set null;
 alter table class_sessions add column if not exists desk_edited_at timestamptz;
 alter table class_templates add column if not exists desk_edited_at timestamptz;
+alter table class_sessions add column if not exists own_capacity boolean not null default false;
 
 comment on column class_sessions.desk_edited_at is
   'Set when staff change or cancel this class here. The GymDesk import leaves the row alone.';
 comment on column class_templates.desk_edited_at is
   'Set when staff change this class here. The GymDesk import leaves the row alone.';
+comment on column class_sessions.own_capacity is
+  'Staff set the number of spots for this day only. A change to every class keeps it.';
 
 -- Which month a class credit came from, and whether it was given back.
 alter table bookings add column if not exists credit_ledger_id uuid references session_credit_ledger (id) on delete set null;
@@ -59,7 +62,9 @@ create table if not exists message_schedule_settings (
 insert into message_schedule_settings (id) values (true) on conflict (id) do nothing;
 alter table message_schedule_settings enable row level security;
 
--- A family asked to join on the public page. Staff turn it into a membership.
+-- A family asked to join on the public page. Staff turn it into a membership. request_key is
+-- one student: the texted link's lead and the child, or the website email and the child. A
+-- brother or sister is a second request, and a website visitor cannot change a texted one.
 create table if not exists enrollment_requests (
   id uuid primary key default gen_random_uuid(),
   location_id text not null references locations (id),
@@ -71,6 +76,7 @@ create table if not exists enrollment_requests (
   email text not null,
   phone text not null default '',
   children jsonb not null default '[]'::jsonb,
+  request_key text not null,
   status text not null default 'new' check (status in ('new', 'enrolled', 'declined')),
   family_id uuid references families (id) on delete set null,
   decided_by text,
@@ -78,7 +84,7 @@ create table if not exists enrollment_requests (
   created_at timestamptz not null default now()
 );
 create unique index if not exists enrollment_requests_open_idx
-  on enrollment_requests (location_id, lower(email)) where status = 'new';
+  on enrollment_requests (location_id, request_key) where status = 'new';
 create index if not exists enrollment_requests_school_idx
   on enrollment_requests (location_id, created_at desc);
 alter table enrollment_requests enable row level security;

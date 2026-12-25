@@ -173,7 +173,7 @@ test('a website signup waits for staff, once, and is finished at the desk', asyn
   const signup = { school: 'waunakee', planId: plan.waunakee, term: 'monthly', guardianName: 'Web Parent', email: 'web@example.test', childName: 'Finn Parent', childAge: '9' };
   const before = await count('members');
   assert.equal((await api('POST', '/v1/public/enroll/member', signup, { anon: true })).status, 201);
-  const again = await api('POST', '/v1/public/enroll/member', { ...signup, childName: 'Finley Parent' }, { anon: true });
+  const again = await api('POST', '/v1/public/enroll/member', { ...signup, childName: 'finn Parent-Hill' }, { anon: true });
   assert.equal(again.json.pending, true);
   assert.equal(again.json.memberId, undefined);
   assert.equal(await count('members'), before);
@@ -181,8 +181,8 @@ test('a website signup waits for staff, once, and is finished at the desk', asyn
   assert.equal((await api('GET', '/v1/enroll/requests', undefined, { schools: ['verona'] })).json.requests.length, 0);
   const list = (await api('GET', '/v1/enroll/requests?locationId=waunakee')).json.requests;
   assert.equal(list.length, 1);
-  assert.equal(list[0].students[0].firstName, 'Finley');
-  const body = form({ requestId: list[0].id, guardian: { firstName: 'Web', lastName: 'Parent', email: 'web@example.test' } }, { firstName: 'Finley', lastName: 'Parent' });
+  assert.equal(list[0].students[0].lastName, 'Parent-Hill', 'a second try for the same child updates it');
+  const body = form({ requestId: list[0].id, guardian: { firstName: 'Web', lastName: 'Parent', email: 'web@example.test' } }, { firstName: 'Finn', lastName: 'Parent' });
   assert.equal((await api('POST', '/v1/enroll/household', body)).status, 201);
   assert.equal((await api('POST', '/v1/enroll/household', body)).status, 409);
   assert.equal((await api('GET', '/v1/enroll/requests')).json.requests.length, 0);
@@ -191,6 +191,42 @@ test('a website signup waits for staff, once, and is finished at the desk', asyn
   assert.equal((await api('POST', `/v1/enroll/requests/${next.id}/decline`, {}, { schools: ['verona'] })).status, 404);
   assert.equal((await api('POST', `/v1/enroll/requests/${next.id}/decline`, {})).status, 200);
   assert.equal((await api('POST', `/v1/enroll/requests/${next.id}/decline`, {})).status, 409);
+});
+
+test('a brother or sister is a second request, from the website and from texted links', async () => {
+  const waiting = async () => (await api('GET', '/v1/enroll/requests?locationId=waunakee')).json.requests.map((r: any) => [r.students[0].firstName, r.leadId, r.guardian.email]);
+  const web = (childName: string, email = 'sib@example.test') => api('POST', '/v1/public/enroll/member', { school: 'waunakee', planId: plan.waunakee, guardianName: 'Sib Parent', email, childName }, { anon: true });
+  await web('Finn Sib');
+  await web('Rose Sib');
+  assert.deepEqual(await waiting(), [['Finn', null, 'sib@example.test'], ['Rose', null, 'sib@example.test']]);
+  await pool.query(`update enrollment_requests set status = 'declined'`);
+
+  const link = async (leadId: string) => (await api('POST', '/v1/enroll/link', { leadId, path: 'member', school: 'waunakee', plan: plan.waunakee })).json.token;
+  const finish = (token: string, child: string, email = 'two@example.test') => api('POST', '/v1/public/enroll/complete', { token, parent: 'Two Kids', child, email }, { anon: true });
+  const [sam, max] = [await lead({ child_name: 'Sam Kids', email: 'two@example.test' }), await lead({ child_name: 'Max Kids', email: 'two@example.test' })];
+  const samLink = await link(sam);
+  for (const [token, child] of [[samLink, 'Sam Kids'], [await link(max), 'Max Kids']]) {
+    const res = await finish(token, child);
+    assert.equal(res.status, 201, JSON.stringify(res.json));
+  }
+  assert.deepEqual(await waiting(), [['Sam', sam, 'two@example.test'], ['Max', max, 'two@example.test']]);
+  // A stranger who types the same email and name on the website changes neither.
+  await web('Sam Kids', 'two@example.test');
+  assert.deepEqual(await waiting(), [['Sam', sam, 'two@example.test'], ['Max', max, 'two@example.test'], ['Sam', null, 'two@example.test']]);
+  // The same link used for another child adds that child, and stays usable after the lead is a member.
+  await finish(samLink, 'Ava Kids');
+  const list = (await api('GET', '/v1/enroll/requests')).json.requests;
+  const enroll = (r: any) => api('POST', '/v1/enroll/household', form(
+    { requestId: r.id, leadId: r.leadId, guardian: { firstName: 'Two', lastName: 'Kids', email: 'two@example.test' } }, { firstName: r.students[0].firstName, lastName: 'Kids' },
+  ));
+  const first = await enroll(list.find((r: any) => r.leadId === sam && r.students[0].firstName === 'Sam'));
+  assert.equal(first.status, 201, JSON.stringify(first.json));
+  const ava = (await api('GET', '/v1/enroll/requests')).json.requests.find((r: any) => r.students[0].firstName === 'Ava');
+  assert.equal(ava.leadId, null, 'that lead is already a member');
+  const second = await enroll(ava);
+  assert.equal(second.status, 201, JSON.stringify(second.json));
+  assert.equal(second.json.familyId, first.json.familyId);
+  await pool.query(`update enrollment_requests set status = 'declined' where status = 'new'`);
 });
 
 test('a parent signed in with live payments on cannot make a child an active member', async () => {

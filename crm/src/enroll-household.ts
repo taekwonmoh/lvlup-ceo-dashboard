@@ -277,19 +277,26 @@ export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: 
   };
 }
 
-/** A website or phone-page signup waits here. A second try from the same parent updates the first. */
+/**
+ * A website or phone-page signup waits here, one request per student. A second try for the
+ * same student updates the first. A signup from a texted link is only updated from that link.
+ */
 export async function saveEnrollmentRequest(db: Sql, row: {
   locationId: string; planId: string | null; term: string; leadId: string | null; guardian: Guardian;
-  children: Array<{ firstName: string; lastName: string; birthDate: string; age: string }>;
+  child: { firstName: string; lastName: string; birthDate: string; age: string };
 }): Promise<void> {
+  const from = row.leadId ? 'lead:' + row.leadId : 'web:' + row.guardian.email.toLowerCase();
   await db.query(
-    `insert into enrollment_requests (location_id, plan_id, term, lead_id, guardian_first_name, guardian_last_name, email, phone, children)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
-     on conflict (location_id, lower(email)) where status = 'new' do update
-       set plan_id = excluded.plan_id, term = excluded.term, lead_id = coalesce(excluded.lead_id, enrollment_requests.lead_id),
+    `insert into enrollment_requests (location_id, plan_id, term, lead_id, guardian_first_name, guardian_last_name, email, phone, children, request_key)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10)
+     on conflict (location_id, request_key) where status = 'new' do update
+       set plan_id = excluded.plan_id, term = excluded.term, email = excluded.email,
            guardian_first_name = excluded.guardian_first_name, guardian_last_name = excluded.guardian_last_name,
            phone = coalesce(nullif(excluded.phone, ''), enrollment_requests.phone), children = excluded.children`,
-    [row.locationId, row.planId, row.term, row.leadId, row.guardian.first, row.guardian.last, row.guardian.email, row.guardian.phone, JSON.stringify(row.children)],
+    [
+      row.locationId, row.planId, row.term, row.leadId, row.guardian.first, row.guardian.last, row.guardian.email, row.guardian.phone,
+      JSON.stringify([row.child]), from + ':' + row.child.firstName.toLowerCase(),
+    ],
   );
 }
 
@@ -342,9 +349,9 @@ export async function handleEnrollHousehold(ctx: {
   const actor = ctx.actor;
   if (!ENROLLERS.has(platformRoleOf(actor))) throw new CrmError(403, 'forbidden', 'The front desk or a school lead enrolls students.');
   const rows = (await ctx.pool.query(
-    `select r.id, r.location_id, r.plan_id, r.term, r.lead_id, r.guardian_first_name, r.guardian_last_name, r.email, r.phone, r.children,
+    `select r.id, r.location_id, r.plan_id, r.term, case when l.pipeline_status is distinct from 'converted' then r.lead_id end as lead_id, r.guardian_first_name, r.guardian_last_name, r.email, r.phone, r.children,
             p.name as plan_name, to_char(r.created_at at time zone 'America/Chicago', 'YYYY-MM-DD') as asked_on
-       from enrollment_requests r left join plans p on p.id = r.plan_id
+       from enrollment_requests r left join plans p on p.id = r.plan_id left join leads l on l.id = r.lead_id
       where r.status = 'new' and ($1 = '' or r.location_id = $1)
       order by r.created_at limit 200`,
     [locationId],

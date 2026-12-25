@@ -85,6 +85,16 @@ async function someoneCheckedIn(db: Sql, sessionId: string): Promise<boolean> {
   return Boolean(found.rowCount);
 }
 
+/** How many different people have a seat or a waitlist spot in these classes. */
+export async function waitingFor(db: Sql, sessionIds: string[]): Promise<number> {
+  if (!sessionIds.length) return 0;
+  const found = await db.query(
+    `select count(distinct coalesce(member_id, lead_id, id))::int as n from bookings where session_id = any($1::uuid[]) and status in ('booked', 'waitlist')`,
+    [sessionIds],
+  );
+  return Number(found.rows[0].n);
+}
+
 /** Cancels a locked class and frees its seats. Returns how many people were booked. */
 export async function cancelLockedSession(db: Sql, actor: Actor, sessionId: string, locationId: string, reason: string, closureId: string | null = null): Promise<number> {
   await db.query(
@@ -186,18 +196,19 @@ async function editSession(pool: SqlPool, actor: Actor | null, id: string, body:
     if (capacity < Number(session.capacity) && booked > sessionSeatCapacity(capacity)) {
       throw new CrmError(409, 'below_booked', `${booked} students are already booked. Choose at least ${booked} spots.`);
     }
-    const detached = title !== String(session.title) || startLocal.padStart(5, '0') !== String(session.start_local)
-      || minutes !== Number(session.duration_min) || capacity !== Number(session.capacity);
+    // Its own time, length, or name sets this day apart from the weekly class. Its own number of spots does not.
+    const moves = startLocal.padStart(5, '0') !== String(session.start_local);
+    const detached = moves || title !== String(session.title) || minutes !== Number(session.duration_min);
     const saved = await db.query(
       `update class_sessions
-          set title = $2, capacity = $3, substitute_instructor = $4, detached = detached or $5, desk_edited_at = now(),
+          set title = $2, capacity = $3, substitute_instructor = $4, detached = detached or $5, own_capacity = own_capacity or $9, desk_edited_at = now(),
               starts_at = ($6::date + $7::time) at time zone 'America/Chicago',
               ends_at = (($6::date + $7::time) at time zone 'America/Chicago') + make_interval(mins => $8)
         where id = $1 returning starts_at`,
-      [id, title, capacity, substitute, detached, session.on_day, startLocal, minutes],
+      [id, title, capacity, substitute, detached, session.on_day, startLocal, minutes, capacity !== Number(session.capacity)],
     );
     await note(db, actor!, 'class_day_changed', id, String(session.location_id));
-    return { status: 200, body: { persisted: true, id, startsAt: new Date(saved.rows[0].starts_at).toISOString(), substitute: substitute || '', people: booked } };
+    return { status: 200, body: { persisted: true, id, startsAt: new Date(saved.rows[0].starts_at).toISOString(), substitute: substitute || '', oldTime: moves ? await waitingFor(db, [id]) : 0 } };
   });
 }
 
