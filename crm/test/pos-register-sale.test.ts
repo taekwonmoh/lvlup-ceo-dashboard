@@ -116,7 +116,7 @@ function register(answer: (call: Call) => unknown, school = 'waunakee') {
   context.globalThis = context;
   context.window = context;
   vm.createContext(context);
-  vm.runInContext(readFileSync(new URL('../ui/pos-desk.js', import.meta.url), 'utf8'), context);
+  for (const file of ['shop-groups.js', 'pos-desk.js']) vm.runInContext(readFileSync(new URL('../ui/' + file, import.meta.url), 'utf8'), context);
   const desk = context.CrmPosDesk;
   const bow = { id: BOW, sku: 'hair-bow', name: 'Hair Bow', brand: 'lvlup', category: 'Accessories', priceCents: 600, stockQty: 5, locations: [{ locationId: 'waunakee', qty: 5 }], variants: [], gymdeskProductId: '77' };
   const toasts: string[] = [];

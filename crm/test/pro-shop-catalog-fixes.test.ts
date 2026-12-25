@@ -95,9 +95,9 @@ function makeItemStore(seed: Partial<ItemRow>[] = []) {
       row.fulfillment_modes = params[6] as string[];
       row.variants = JSON.parse(String(params[7]));
       row.photo_url = params[8] as string | null;
-      row.stock_qty = params[9] as number | null;
-      row.low_stock_at = Number(params[10]);
-      row.active = params[11] !== false;
+      assert.equal(q.includes('stock_qty = $'), false, 'an edit never writes stock');
+      row.low_stock_at = Number(params[9]);
+      row.active = params[10] !== false;
       return { rows: [row], rowCount: 1 };
     }
     if (q.includes('from pro_shop_location_stock')) return { rows: [], rowCount: 0 };
@@ -150,7 +150,7 @@ function bootPos(live: boolean, extras: Record<string, unknown> = {}) {
   context.globalThis = context;
   context.window = context;
   vm.createContext(context);
-  vm.runInContext(read('../ui/pos-desk.js'), context, { filename: 'pos-desk.js' });
+  for (const file of ['shop-groups.js', 'pos-desk.js']) vm.runInContext(read('../ui/' + file), context, { filename: file });
   return context as {
     CrmPosDesk: {
       reset: () => void;
@@ -345,7 +345,7 @@ test('edit form keeps the GymDesk category, photo URL, description, and extra va
   assert.equal(html.includes(['te', 'l:'].join('')), false);
 });
 
-test('saving an edited live item posts photo, description, stock, variants, and the GymDesk category', async () => {
+test('saving an edited live item posts what is in the form, and never the count or the unchanged sizes', async () => {
   const pending: Promise<unknown>[] = [];
   const posts: Array<Record<string, unknown>> = [];
   const item = {
@@ -397,12 +397,12 @@ test('saving an edited live item posts photo, description, stock, variants, and 
   assert.equal(posts[0].category, 'Safety Gear And Gear Bags');
   assert.equal(posts[0].description, 'Youth sparring gloves from GymDesk.');
   assert.equal(posts[0].photoUrl, 'https://files.gymdesk.com/18793/products/gloves-large.jpg');
-  assert.equal(posts[0].stockQty, 18);
-  assert.equal(JSON.stringify(posts[0].variants), JSON.stringify([{ label: 'Youth', size: 'Youth' }, { label: 'Adult', size: 'Adult' }]));
+  assert.equal('stockQty' in posts[0], false);
+  assert.equal('variants' in posts[0], false);
   assert.equal(JSON.stringify(posts[0].fulfillmentModes), JSON.stringify(['studio_pickup', 'ship_to_home']));
 });
 
-test('blank SKU on add becomes a slug from the item name', async () => {
+test('a blank SKU on add is left for the server to make', async () => {
   const pending: Promise<unknown>[] = [];
   const posts: Array<Record<string, unknown>> = [];
   const fields: Record<string, { value: string }> = {
@@ -444,5 +444,5 @@ test('blank SKU on add becomes a slug from the item name', async () => {
   desk.CrmPosDesk.handle('pos-item-save', { getAttribute: () => '' }, ctx);
   await Promise.all(pending);
   assert.equal(posts.length, 1);
-  assert.equal(posts[0].sku, 'wave-master-pad');
+  assert.equal('sku' in posts[0], false);
 });
