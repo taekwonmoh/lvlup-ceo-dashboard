@@ -64,7 +64,7 @@
     });
   }
 
-  var PROBLEMS = { gymdesk_only: 'In GymDesk, not in the CRM', crm_only: 'In the CRM, not in GymDesk', different: 'Not the same in both', old_shop_row: 'Older shop sale with no matching order' };
+  var PROBLEMS = { gymdesk_only: 'In GymDesk, not in the CRM', crm_only: 'In the CRM, not in GymDesk', other_person: 'The same bill under two people', different: 'Not the same in both', old_shop_row: 'Older shop sale with no matching order' };
   var KINDS = { paid: 'Paid', refunded: 'Refunded', pending: 'Not paid yet', other: 'Declined or canceled' };
 
   function historyPath(ctx, detail) {
@@ -107,15 +107,23 @@
 
   /** What is still missing for one school, in plain words. */
   function historyLine(ctx, row) {
-    if (row.completeThrough) return 'GymDesk history complete through ' + row.completeThrough;
+    function since(name, part) { return part.from ? name + ' from ' + part.from : 'no ' + name; }
+    if (row.completeThrough) return 'GymDesk history complete through ' + row.completeThrough + ' (' + since('payments', row.payments) + ', ' + since('shop sales', row.shop) + ')';
     if (!row.payments && !row.shop) return 'GymDesk history has not been loaded yet';
     var bits = [];
+    function early(name, part) {
+      if (part.earlier) bits.push(part.from ? 'the file starts on ' + part.from + ' and the CRM has ' + part.earlier + ' ' + name + ' from before that' : 'the file is empty and the CRM has ' + part.earlier + ' ' + name);
+    }
     if (!row.payments) bits.push('the payments file is not loaded');
-    else if (row.payments.notLoaded) bits.push(row.payments.notLoaded + ' payments could not be read');
+    else {
+      if (row.payments.notLoaded) bits.push(row.payments.notLoaded + ' payments could not be read');
+      early('payments', row.payments);
+    }
     if (!row.shop) bits.push('the shop sales file is not loaded');
     else {
       if (row.shop.missingList) bits.push('the ' + row.shop.missingList + ' shop sales are not loaded');
       if (row.shop.notLoaded) bits.push(row.shop.notLoaded + ' shop sales could not be read');
+      early('shop sales', row.shop);
     }
     return 'GymDesk history is not complete: ' + bits.join(', ');
   }

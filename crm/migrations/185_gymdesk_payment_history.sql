@@ -21,6 +21,7 @@ create table if not exists imported_shop_orders (
   family_id uuid references families (id),
   customer_name text not null default '',
   customer_email text not null default '',
+  billed_to text not null default '',
   sold_on date not null,
   sold_at timestamptz,
   sold_by text not null default '',
@@ -38,6 +39,7 @@ create table if not exists imported_shop_orders (
   unique (location_id, gymdesk_ref),
   check (char_length(customer_name) <= 200 and customer_name !~* ('te' || 'l:') and customer_name !~* ('sm' || 's:')),
   check (char_length(customer_email) <= 200 and customer_email !~* ('te' || 'l:') and customer_email !~* ('sm' || 's:')),
+  check (char_length(billed_to) <= 200 and billed_to !~* ('te' || 'l:') and billed_to !~* ('sm' || 's:')),
   check (char_length(method_label) <= 80)
 );
 

@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { HeaderProblem, looksLikeCard, readHistoryFile, readItems, readWhen, type HeaderChoices, type HistorySource } from '../src/gymdesk-history-files.ts';
 import { historySqlFiles, quote, stageSql } from '../src/gymdesk-history-sql.ts';
 import { pairPayments, pairShopRows } from '../src/gymdesk-payment-pairs.ts';
+import { parsePaymentHistoryCsv } from '../src/gymdesk-export.ts';
+import { planGymdeskArchive } from '../src/mig-capture.ts';
 
 const PAY = 'Scheduled,"Charge Date","Member ID",Name,Description,"Invoice #",Status,Type,Amount,Tax,"Processing Fee",Total,Refunded,"Billed to","Transaction ID","Income Category","GL Code","Department Code","Venue Code"';
 const SALE = 'Order #,Customer,Date,Staff,Discount Code,Payment Method,Transaction Number,Items,Tax,Total,Status';
@@ -28,7 +30,7 @@ test('columns that are not known stop the read, and every one is listed at once'
   assert.throws(() => read('Order #,Buyer,When,Till,Total\n1,A,2026-12-01,x,$1.00', 'sales'), (err: Error) => {
     assert.ok(err instanceof HeaderProblem);
     assert.match(err.message, /Columns this does not know: "When", "Till"/);
-    for (const field of ['date', 'staff', 'discount_code', 'method', 'transaction', 'items', 'status']) assert.match(err.message, new RegExp(`${field} \\(looked for`));
+    for (const field of ['date', 'discount_code', 'method', 'transaction', 'items', 'status']) assert.match(err.message, new RegExp(`${field} \\(looked for`));
     return true;
   });
   assert.throws(() => read(`${SALE},Subtotal,Amount\n`, 'sales'), /Two columns look like amount: "Subtotal" and "Amount"/);
@@ -40,7 +42,8 @@ test('columns that are not known stop the read, and every one is listed at once'
 
 test('an order keeps its time, staff, code, and items, and two of the same item stay two', () => {
   const file = read(`${SALE}\n77,Ari Example,12/01/2026 4:05 PM,Sam Staff,SAVE5,Visa,50001,"2 x Belt; Team Tee",$2.75,$52.75,Paid\n78,Ari Example,12/01/2026 4:09 PM,Sam Staff,,Cash,,Hair Bow,,$5.00,Paid\n79,Ari Example,12/01/2026 4:09 PM,Sam Staff,,Cash,,Hair Bow,,$5.00,Paid`, 'sales_direct');
-  assert.deepEqual(file.rows.map(row => row.ref), ['sale:waunakee:o:77', 'sale:waunakee:o:78', 'sale:waunakee:o:79']);
+  assert.deepEqual(file.rows.map(row => row.sale!.orderNumber), ['77', '78', '79']);
+  assert.equal(new Set(file.rows.map(row => row.ref)).size, 3);
   assert.deepEqual(file.rows[0].sale, {
     orderNumber: '77', soldAt: '2026-12-01 16:05', soldBy: 'Sam Staff', channel: 'Direct', discountCode: 'SAVE5', discountCents: null, email: '',
     items: [{ name: 'Belt', sku: '', qty: 2, amountCents: null }, { name: 'Team Tee', sku: '', qty: 1, amountCents: null }],
@@ -48,11 +51,40 @@ test('an order keeps its time, staff, code, and items, and two of the same item 
   assert.equal(file.rows[0].amountCents, 5000);
 });
 
-test('with no order or transaction number, two sales that look the same are still two, and a second reading gives the same ids', () => {
+test('with no order or transaction number, two sales that look the same are still two, and reading the file again gives the same ids', () => {
   const text = `Customer,Date,Staff,Discount Code,Method,Transaction Number,Item,Total,Status\nAri Example,12/01/2026,Sam,,Cash,,Hair Bow,$5.00,Paid\nAri Example,12/01/2026,Sam,,Cash,,Hair Bow,$5.00,Paid`;
   const refs = read(text, 'sales').rows.map(row => row.ref);
   assert.equal(new Set(refs).size, 2);
   assert.deepEqual(read(text, 'sales').rows.map(row => row.ref), refs);
+});
+
+/** The columns of GymDesk's own Sales export, in its order. */
+const REAL_SALE = 'Scheduled,"Charge Date","Member ID",Name,Description,"Invoice #",Status,Type,Amount,Tax,"Processing Fee",Total,Refunded,"Billed to","Transaction ID","Discount Code","Income Category","GL Code","Department Code","Venue Code"';
+
+test('GymDesk\'s own Sales columns are read as they are, and a waiting order uses the day it is planned for', () => {
+  const file = read([REAL_SALE,
+    '12/01/2026,12/02/2026,501,Riley Sample,"1 x Headbands - Blue, 1 x Uniform - Zero, 2 x Kamas - Pair - Youth (ages 7-12) Red",S1,Paid,Payment Card,$60.00,$3.30,$1.90,$65.20,$0.00,Jordan Sample,50001,SAVE5,Retail,,,',
+    '12/18/2026,,501,Riley Sample,1 x Belt,S2,Pending,Manual Payment,20.00,,,20.00,,Jordan Sample,,,Retail,,,',
+    '01/05/2027,,501,Riley Sample,1 x Belt,S3,Scheduled,Payment Card,20.00,,,20.00,,Jordan Sample,,,Retail,,,'].join('\n'), 'sales_direct');
+  assert.deepEqual([file.notLoaded, file.notDue, file.rows.length], [[], 1, 2]);
+  const [paid, waiting] = file.rows;
+  assert.deepEqual([paid.paidOn, paid.scheduledOn, paid.memberId, paid.personName, paid.billedTo, paid.invoiceRef, paid.txnRef, paid.methodLabel, paid.amountCents, paid.taxCents, paid.feeCents, paid.totalCents, paid.refundedCents],
+    ['2026-12-02', '2026-12-01', '501', 'Riley Sample', 'Jordan Sample', 'S1', '50001', 'Payment Card', 6000, 330, 190, 6520, 0]);
+  assert.deepEqual([paid.sale!.discountCode, paid.sale!.soldBy, paid.sale!.items.map(item => [item.name, item.qty])], ['SAVE5', '', [['Headbands - Blue', 1], ['Uniform - Zero', 1], ['Kamas - Pair - Youth (ages 7-12) Red', 2]]]);
+  assert.deepEqual([waiting.paidOn, waiting.status, waiting.methodLabel], ['2026-12-18', 'pending', 'Manual Payment']);
+});
+
+test('two orders on one charge stay two orders, whatever their totals', () => {
+  const row = (invoice: string, item: string, total: string) => `,12/01/2026,501,Riley Sample,1 x ${item},${invoice},Paid,Payment Card,${total},,,${total},,,7,,,,,`;
+  for (const tee of ['25.00', '20.00']) {
+    const file = read([REAL_SALE, row('S1', 'Belt', '20.00'), row('S2', 'Tee', tee)].join('\n'), 'sales_online');
+    assert.deepEqual([file.rows.map(order => [order.invoiceRef, order.description, order.totalCents]), file.notLoaded], [[['S1', 'Belt', 2000], ['S2', 'Tee', Number(tee) * 100]], []]);
+  }
+  // A file with a row for each item joins rows on one invoice, and never rows on two.
+  const head = 'Name,Date,Discount Code,Method,Transaction Number,Invoice #,Item,Item Price,Total,Status';
+  const item = (invoice: string, name: string, price: string) => `Riley Sample,12/01/2026,,Visa,7,${invoice},${name},${price},${price},Paid`;
+  const orders = read([head, item('S1', 'Belt', '20.00'), item('S1', 'Bow', '5.00'), item('S2', 'Tee', '20.00')].join('\n'), 'sales').rows;
+  assert.deepEqual(orders.map(order => [order.invoiceRef, order.totalCents, order.sale!.items.length]), [['S1', 2500, 2], ['S2', 2000, 1]]);
 });
 
 test('a file with a row for each item becomes one order, and rows that do not add up are listed', () => {
@@ -99,6 +131,40 @@ test('values are quoted, and every SQL file is under the limit and is all or not
   const written = new Set([...all.matchAll(/(?:^|\s)(?:insert into|update)\s+([a-z_]+)/gi)].map(m => m[1]).filter(name => name !== 'set'));
   assert.deepEqual([...written].sort(), ['gymdesk_history_loads', 'gymdesk_history_rows', 'imported_payments']);
   assert.doesNotMatch(files.at(-1)!.body, /\b(insert|update|delete|begin|commit)\b/i);
+});
+
+test('a refresh pairs a payment with its own person and status first, and never guesses between two', () => {
+  const row = (key: string, over: object = {}) => ({ key, locationId: 'waunakee', memberId: '501', status: 'paid', invoiceRef: '9001', txnRef: '', scheduledOn: '2026-12-01', paidOn: '2026-12-01', amountCents: 10000, totalCents: 10300, description: 'Tuition', ...over });
+  const pairs = (stored: any[], incoming: any[]) => Object.fromEntries(pairPayments(stored, incoming));
+  // Paid and declined on one bill, listed the other way round.
+  assert.deepEqual(pairs([row('a'), row('b', { status: 'declined' })], [row('x', { status: 'declined' }), row('y')]), { x: 'b', y: 'a' });
+  assert.deepEqual(pairs([row('a', { status: 'declined' }), row('b', { txnRef: '40011' })], [row('x', { status: 'declined' }), row('y', { txnRef: '40011' })]), { x: 'a', y: 'b' });
+  // A failed try is not the payment that went through under another number.
+  assert.deepEqual(pairs([row('a', { txnRef: '40011' })], [row('x', { status: 'declined' })]), {});
+  // Two members on one invoice and charge, and a member only one side names.
+  assert.deepEqual(pairs([row('a', { txnRef: '7' }), row('b', { txnRef: '7', memberId: '601' })], [row('x', { txnRef: '7', memberId: '601', status: 'refunded' }), row('y', { txnRef: '7' })]), { x: 'b', y: 'a' });
+  assert.deepEqual(pairs([row('a', { memberId: '777' })], [row('x')]), {});
+  assert.deepEqual(pairs([row('a', { memberId: 'no-number' })], [row('x')]), { x: 'a' });
+  assert.deepEqual(pairs([row('a', { memberId: 'no-number' })], [row('x'), row('y', { memberId: '601' })]), {});
+  // Neither number: the person, the day, the amount, and the status.
+  assert.deepEqual(pairs([row('a', { invoiceRef: '' }), row('b', { invoiceRef: '', memberId: '601' })], [row('x', { invoiceRef: '', memberId: '601' }), row('y', { invoiceRef: '' })]), { x: 'b', y: 'a' });
+  // An invoice number used again a year later is another payment.
+  assert.deepEqual(pairs([row('a', { scheduledOn: '2025-12-01', paidOn: '2025-12-01' })], [row('x')]), {});
+  // A new payment never takes the id of a different one.
+  assert.deepEqual(pairs([row('a', { memberId: '777' })], [row('a')]), { a: 'a~2' });
+});
+
+test('the older importer keeps a declined try, a sibling, and a second item apart, and joins a charge with its refund', () => {
+  const row = (...cells: string[]) => cells.join(',');
+  const head = 'Scheduled,Charge Date,Member ID,Name,Description,Invoice #,Status,Type,Amount,Tax,Processing Fee,Total,Refunded,Billed to,Transaction ID,Payment Class';
+  const line = (member: string, status: string, txn = '', what = 'Tuition', invoice = '9001') => row('12/1/2026', '12/1/2026', member, 'A', what, invoice, status, 'Visa', '100.00', '', '', '100.00', '', '', txn, 'Membership');
+  const plan = (...lines: string[]) => planGymdeskArchive({ members: ['501', '601'].map(memberId => ({ memberId, locationId: 'waunakee', status: 'active' })), payments: parsePaymentHistoryCsv([head, ...lines].join('\n')).rows.map(payment => ({ ...payment, locationId: 'waunakee' })) } as any).payments;
+  const said = (...lines: string[]) => { const rows = plan(...lines); assert.equal(new Set(rows.map(payment => payment.ref)).size, rows.length); return rows.map(payment => [payment.memberId, payment.status]); };
+  assert.deepEqual(said(line('501', 'Paid'), line('501', 'Declined')), [['501', 'paid'], ['501', 'declined']]);
+  assert.deepEqual(said(line('501', 'Paid', '7'), line('601', 'Paid', '7')), [['501', 'paid'], ['601', 'paid']]);
+  assert.equal(said(line('501', 'Paid', '7'), line('501', 'Paid', '7', 'Sparring')).length, 2);
+  assert.equal(said(line('501', 'Paid', '', 'Drop in', ''), line('501', 'Paid', '', 'Drop in', '')).length, 2);
+  assert.deepEqual(said(line('501', 'Paid', '7'), line('501', 'Refunded', '7')), [['501', 'refunded']]);
 });
 
 test('a later export finds the same payment under its other id, and never two different ones', () => {

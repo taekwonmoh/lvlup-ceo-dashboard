@@ -112,7 +112,7 @@ const ROWS = `
   select null, 'payment', 'gymdesk', lower(o.status), o.sold_on, coalesce(o.sold_at, o.imported_at), o.location_id, o.member_id::text, o.customer_name, ${orderItemsSql('o')}, 'retail',
          ${methodSql('o.method_label')}, o.method_label, ${importedPriceSql('o')}, o.tax_cents, coalesce(o.fee_cents, 0), o.total_cents,
          coalesce(nullif(o.invoice_ref, ''), o.order_number), o.gateway_txn_ref,
-         concat_ws(' · ', nullif(o.channel, ''), 'Code ' || nullif(o.discount_code, '')), o.sold_by, coalesce(o.refunded_cents, 0), 0
+         concat_ws(' · ', nullif(o.channel, ''), 'Code ' || nullif(o.discount_code, ''), case when lower(o.billed_to) <> lower(o.customer_name) then 'Billed to ' || nullif(o.billed_to, '') end), o.sold_by, coalesce(o.refunded_cents, 0), 0
     from imported_shop_orders o
    where o.location_id = any($1::text[]) and o.sold_on between $2::date and $3::date
      and ($4::uuid is null or o.member_id = $4::uuid or (o.member_id is null and o.family_id = (select fm.family_id from members fm where fm.id = $4::uuid)))

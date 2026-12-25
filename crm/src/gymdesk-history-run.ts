@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { LOCATION_IDS } from './automations.ts';
 import { chicagoToday } from './dates.ts';
 import { fieldNames, HeaderProblem, readHistoryFile, type HeaderChoices, type HistoryFile, type HistorySource } from './gymdesk-history-files.ts';
-import { historyReport, historySchools, type HistoryReport } from './gymdesk-history-report.ts';
+import { historyReport, historySchools, type HistoryPart, type HistoryReport } from './gymdesk-history-report.ts';
 import { historySqlFiles, mergeSql, stageSql } from './gymdesk-history-sql.ts';
 import { insideGitWorkTree } from './private-path.ts';
 import type { Sql, SqlPool } from './query.ts';
@@ -151,12 +151,14 @@ export async function applyHistory(client: Sql, files: HistoryFile[]): Promise<v
   }
 }
 
+const reach = (part: HistoryPart | null) => (part ? `from ${part.from || 'no day'}${part.earlier ? `, and the CRM has ${part.earlier} from before that` : ''}` : 'not loaded');
+
 function describeReport(schools: Awaited<ReturnType<typeof historySchools>>, report: HistoryReport): { counts: string; lists: string } {
   const off = report.months.filter(month => !month.same);
   const counts = [
-    ...schools.map(school => `${locationLabel(school.locationId)}: ${school.completeThrough ? `complete through ${school.completeThrough}` : 'not complete'}`),
+    ...schools.map(school => `${locationLabel(school.locationId)}: ${school.completeThrough ? `complete through ${school.completeThrough}` : 'not complete'} (payments ${reach(school.payments)}; shop sales ${reach(school.shop)})`),
     `Months that match: ${report.months.length - off.length} of ${report.months.length}`,
-    ...['gymdesk_only', 'crm_only', 'different', 'old_shop_row'].map(problem => `${problem}: ${report.differences.filter(row => row.problem === problem).length}`),
+    ...['gymdesk_only', 'crm_only', 'other_person', 'different', 'old_shop_row'].map(problem => `${problem}: ${report.differences.filter(row => row.problem === problem).length}`),
     `Nobody attached: ${report.unattachedCount}`,
     `Students here now with no payment: ${report.noPaymentCount}`,
   ].join('\n');

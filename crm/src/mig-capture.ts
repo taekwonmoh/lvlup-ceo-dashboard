@@ -16,7 +16,7 @@
  */
 import { replaceShopRowsSql } from './gymdesk-history-sql.ts';
 import { pairPayments, pairShopRows } from './gymdesk-payment-pairs.ts';
-import { exportedPayment, STORED_PAYMENT_COLUMNS, storedPayment } from './gymdesk-refresh.ts';
+import { exportedPayment, STORED_PAYMENT_COLUMNS, STORED_PAYMENT_ORDER, storedPayment } from './gymdesk-refresh.ts';
 import { normalizeSuppressionAddress } from './message-suppressions.ts';
 import type {
   BookingExportRow,
@@ -207,6 +207,17 @@ function paymentWins(held: PlannedPayment, next: PlannedPayment): boolean {
 }
 
 /**
+ * A charge and its refund on two lines are one payment. So are two lines that say the same.
+ * A try that failed, another person on the invoice, or another item is a payment of its own,
+ * and so is a line with neither an invoice nor a transaction number to say it is the same.
+ */
+function samePayment(held: PlannedPayment, next: PlannedPayment): boolean {
+  const settled = (row: PlannedPayment) => ['paid', 'approved', 'refunded', 'void'].includes(row.status);
+  return !!(next.gatewayTxnRef || next.invoiceRef) && settled(held) && settled(next) && held.memberId === next.memberId && (held.invoiceRef || '') === (next.invoiceRef || '')
+    && held.amountCents === next.amountCents && (held.description || '') === (next.description || '');
+}
+
+/**
  * The rows the loader will write. Pure: same input, same plan. A member is
  * kept when the members export placed them at a canonical school, whatever
  * their status. Active and hold members are not copied into the former-member
@@ -252,7 +263,8 @@ export function planGymdeskArchive(input: ArchiveInput): ArchivePlan {
   }
 
   const people = directoryIndex(input.people);
-  const paymentByRef = new Map<string, PlannedPayment>();
+  /** Everything under one id. The id is only the transaction, or the invoice and day, so it can be several payments. */
+  const paymentsByRef = new Map<string, PlannedPayment[]>();
   for (const row of input.payments || []) {
     let planned: PlannedPayment | null = null;
     let skipReason = '';
@@ -283,19 +295,19 @@ export function planGymdeskArchive(input: ArchiveInput): ArchivePlan {
       skip(plan, 'payments', row.ref, skipReason, row.locationId);
       continue;
     }
-    const held = paymentByRef.get(row.ref);
-    if (held) {
-      if (paymentWins(held, planned)) paymentByRef.set(row.ref, planned);
+    const held = paymentsByRef.get(row.ref) || [];
+    const twin = held.find(other => samePayment(other, planned!));
+    if (twin) {
+      if (paymentWins(twin, planned)) Object.assign(twin, planned, { ref: twin.ref });
       skip(plan, 'payments', row.ref, 'dedup_duplicate_invoice', planned.locationId);
       continue;
     }
-    if (!take(row.ref)) {
-      if (people) skip(plan, 'payments', row.ref, 'dedup_duplicate_invoice', planned.locationId);
-      continue;
-    }
-    paymentByRef.set(row.ref, planned);
+    let ref = row.ref;
+    for (let copy = held.length + 1; !take(ref); copy += 1) ref = `${row.ref}~${copy}`;
+    const kept = { ...planned, ref };
+    paymentsByRef.set(row.ref, [...held, kept]);
+    plan.payments.push(kept);
   }
-  plan.payments = [...paymentByRef.values()];
 
   for (const row of input.bookings || []) {
     if (!take(row.ref)) {
@@ -798,7 +810,7 @@ export async function importGymdeskArchive(client: Db, input: ArchiveInput, opti
   const paymentSchools = [...new Set(plan.payments.map(row => row.locationId))];
   // The same payment can come back under another id once its transaction number is known.
   const heldPayments = paymentSchools.length
-    ? (await client.query(`select ${STORED_PAYMENT_COLUMNS} from imported_payments where location_id = any($1::text[])`, [paymentSchools])).rows.map(storedPayment) : [];
+    ? (await client.query(`select ${STORED_PAYMENT_COLUMNS} from imported_payments where location_id = any($1::text[]) order by ${STORED_PAYMENT_ORDER}`, [paymentSchools])).rows.map(storedPayment) : [];
   const paymentRefs = pairPayments(heldPayments, plan.payments.map(exportedPayment));
   for (const row of plan.payments) {
     const ref = paymentRefs.get(row.ref) || row.ref;

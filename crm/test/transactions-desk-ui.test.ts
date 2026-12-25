@@ -335,7 +335,7 @@ const historyDesk = (answer: (path: string) => any) => boot('transactions-desk.j
 test('the page says how far the GymDesk history goes, and the check opens on demand with every name escaped', async () => {
   const page = historyDesk(path => ok({ schools: [SCHOOL], ...(path.includes('detail=1') ? { report: REPORT } : {}) }));
   const closed = await page.show('page');
-  assert.match(closed, /GymDesk history complete through 2026-12-19/);
+  assert.match(closed, /GymDesk history complete through 2026-12-19 \(payments from 2019-01-02, shop sales from 2020-01-02\)/);
   assert.match(closed, /Transaction 400/);
   assert.equal(page.calls.some(call => call.path.includes('detail=1')), false);
   await page.press('tx-history');
@@ -355,6 +355,7 @@ test('an unfinished history never says complete, and a login that may not check 
   const say = async (over: object) => await historyDesk(() => ok({ schools: [{ ...SCHOOL, completeThrough: null, ...over }] })).show('page');
   assert.match(await say({ shop: { ...SCHOOL.shop, missingList: 'online' } }), /not complete: the online shop sales are not loaded/);
   assert.match(await say({ payments: { ...SCHOOL.payments, notLoaded: 2 } }), /not complete: 2 payments could not be read/);
+  assert.match(await say({ payments: { ...SCHOOL.payments, from: '2026-12-01', earlier: 40 } }), /not complete: the file starts on 2026-12-01 and the CRM has 40 payments from before that/);
   assert.match(await say({ payments: null, shop: null }), /has not been loaded yet/);
   assert.doesNotMatch(await historyDesk(() => ({ ok: false, status: 403, body: null })).show('page'), /GymDesk history/);
 });

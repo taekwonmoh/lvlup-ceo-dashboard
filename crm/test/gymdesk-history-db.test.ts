@@ -45,7 +45,9 @@ async function insert(table: string, row: Record<string, unknown>): Promise<stri
 }
 const held = (over: Record<string, unknown> = {}) => insert('imported_payments', {
   location_id: 'waunakee', gymdesk_member_id: '501', member_id: MEMBER, gymdesk_ref: `pay:waunakee:9001:${++refs}`, paid_on: '2026-12-01', scheduled_on: '2026-12-01',
-  amount_cents: 10000, status: 'paid', kind: 'membership', payment_class: 'Recurring', method_label: '', invoice_ref: '9001', ...over,
+  amount_cents: 10000, status: 'paid', kind: 'membership', payment_class: 'Recurring', method_label: '', invoice_ref: '9001',
+  // Read from GymDesk before the files these tests load.
+  imported_at: '2026-12-08T18:00:00Z', ...over,
 });
 const oldShopRow = (over: Record<string, unknown> = {}) => insert('imported_pro_shop_sales', {
   location_id: 'waunakee', gymdesk_member_id: '501', member_id: MEMBER, gymdesk_ref: `shop:501:2026-12-01:belt:${++refs}`, sold_on: '2026-12-01', sku: '', item_name: 'Belt', qty: 1, amount_cents: 2000, status: 'paid', ...over,
@@ -213,7 +215,8 @@ test('orders are attached by number, transaction, email, or matching evidence, a
   ]);
   // The parent's orders show on the student's page. The one with only a name does not.
   const mine = (await call(owner, 'GET', `/v1/billing/transactions?memberId=${MEMBER}&limit=200`)).body.transactions;
-  assert.deepEqual(mine.map((row: any) => row.description).filter((d: string) => d !== 'December tuition').sort(), ['A', 'C', 'Team Tee']);
+  // B was on the same charge as the tuition, and it is still a sale of its own.
+  assert.deepEqual(mine.map((row: any) => row.description).filter((d: string) => d !== 'December tuition').sort(), ['A', 'B', 'C', 'Team Tee']);
   assert.equal((await call(owner, 'GET', `/v1/billing/transactions?memberId=${VERONA_MEMBER}`)).body.count, 0);
   const report = await historyReport(pool as any, ['waunakee']);
   assert.deepEqual(report.unattached.map(row => [row.name, row.invoice]), [['Riley Sample', '5']]);
@@ -281,6 +284,171 @@ test('the report counts both sides by month, lists what is on one side only, and
   await load(file([], 'sales_online'));
   [school] = await historySchools(pool as any, ['waunakee']);
   assert.deepEqual([school.completeThrough, school.shop!.missingList], ['2026-12-17', null]);
+});
+
+/** A payments or Sales line under GymDesk's own columns. Both exports share all of these but the discount code. */
+const REAL_SALE = 'Scheduled,"Charge Date","Member ID",Name,Description,"Invoice #",Status,Type,Amount,Tax,"Processing Fee",Total,Refunded,"Billed to","Transaction ID","Discount Code","Income Category","GL Code","Department Code","Venue Code"';
+type Shop = { member?: string; name?: string; invoice?: string; txn?: string; item?: string; total?: string; status?: string; day?: string; refunded?: string; billed?: string };
+const shop = (o: Shop) => ['', o.day ?? '12/01/2026', o.member ?? '501', o.name ?? 'Riley Sample', `1 x ${o.item ?? 'Belt'}`, o.invoice ?? 'S1', o.status ?? 'Paid', o.txn ? 'Payment Card' : 'Manual Payment', o.total ?? '20.00', '', '', o.total ?? '20.00', o.refunded ?? '', o.billed ?? '', o.txn ?? '', '', 'Retail', '', '', '']
+  .map(cell => `"${cell}"`).join(',');
+const shopFile = (rows: Shop[], exportedOn = EXPORTED, source: HistorySource = 'sales') => readHistoryFile({ text: [REAL_SALE, ...rows.map(shop)].join('\n'), source, locationId: 'waunakee', exportedOn });
+const orders = async () => (await pool.query(`select o.gymdesk_member_id as who, o.member_id::text as member, o.invoice_ref as invoice, o.gateway_txn_ref as txn, o.total_cents as cents, o.status,
+    (select string_agg(l.item_name, ', ' order by l.line_no) from imported_shop_order_lines l where l.order_id = o.id) as items from imported_shop_orders o order by 3, 1, 7`)).rows;
+const LATER = '2026-12-22';
+/** The same export through the older school refresh. */
+const refresh = async (rows: string[]) => {
+  const payments = parsePaymentHistoryCsv([PAY, ...rows].join('\n')).rows.map(row => ({ ...row, locationId: 'waunakee', ref: row.ref.replace(/^pay:(txn:)?school:/, 'pay:$1waunakee:') }));
+  await importGymdeskArchive(pool as any, { members: ['501', '601'].map(memberId => ({ memberId, locationId: 'waunakee', status: 'active' })), payments } as any);
+};
+const facts = async () => (await pool.query(`select id::text, gymdesk_member_id, member_id::text, invoice_ref, gateway_txn_ref, status, amount_cents, total_cents, refunded_cents, description from imported_payments order by id`)).rows;
+
+test('a later export keeps siblings on one invoice and one charge apart, so a refund stays with its own child', async () => {
+  const family = (n: number, avery: object = {}) => [
+    TUITION({ invoice: `F${n}`, txn: `T${n}` }), TUITION({ invoice: `F${n}`, txn: `T${n}`, member: '601', name: 'Avery Sample', ...avery })];
+  const twelve = Array.from({ length: 12 }, (_, n) => n);
+  await load(file(twelve.flatMap(n => family(n))));
+  const before = (await pool.query('select id::text, gymdesk_member_id from imported_payments order by id')).rows;
+  await load(file(twelve.flatMap(n => family(n, { status: 'Refunded', refunded: '103.00' })), 'payments', LATER));
+  assert.deepEqual((await pool.query('select id::text, gymdesk_member_id from imported_payments order by id')).rows, before);
+  const rows = (await pool.query(`select p.gymdesk_member_id as who, p.member_id::text as member, r.gymdesk_member_id as file_who, p.status, coalesce(p.refunded_cents, 0) as back, count(*)::int as n
+    from imported_payments p join gymdesk_history_rows r on r.payment_id = p.id join gymdesk_history_loads l on l.id = r.load_id and l.exported_on = $1 group by 1, 2, 3, 4, 5 order by 1`, [LATER])).rows;
+  assert.deepEqual(rows, [{ who: '501', member: MEMBER, file_who: '501', status: 'paid', back: 0, n: 12 }, { who: '601', member: VERONA_MEMBER, file_who: '601', status: 'refunded', back: 10300, n: 12 }]);
+});
+
+test('a payment under another member number on the same bill is not touched, and the pair is listed', async () => {
+  const other = await held({ gymdesk_member_id: '777', member_id: null, total_cents: 10300 });
+  await load(file([TUITION()]));
+  assert.deepEqual((await pool.query('select gymdesk_member_id as who, gateway_txn_ref as txn from imported_payments order by 1')).rows, [{ who: '501', txn: '40011' }, { who: '777', txn: null }]);
+  const report = await historyReport(pool as any, ['waunakee']);
+  assert.deepEqual(report.differences.map(row => [row.problem, row.invoice, row.name]), [['other_person', '9001', 'Riley Sample']]);
+  assert.deepEqual([(await one('select status from imported_payments where id = $1', [other])).status, report.noPayment.some(row => row.memberId === MEMBER)], ['paid', false]);
+  // The two sides name different people for one row.
+  await pool.query(`update imported_payments set gymdesk_member_id = '601' where gateway_txn_ref = '40011'`);
+  assert.ok((await historyReport(pool as any, ['waunakee'])).differences.some(row => row.problem === 'different' && row.transactionId === '40011'));
+});
+
+test('a payment with no member number gets it from the file, and then its student', async () => {
+  const id = await held({ gymdesk_member_id: 'no-number', member_id: null });
+  await load(file([TUITION()]));
+  assert.deepEqual(await one('select gymdesk_member_id as who, member_id::text as member from imported_payments where id = $1', [id]), { who: '501', member: MEMBER });
+});
+
+test('a school refresh with the same export changes nothing', async () => {
+  const cases: Array<[string, string[]]> = [
+    ['paid and declined, no transaction number', [TUITION({ txn: '' }), TUITION({ txn: '', status: 'Declined' })]],
+    ['declined with none and paid with one', [TUITION({ txn: '', status: 'Declined' }), TUITION()]],
+    ['siblings on one invoice, one refunded', [TUITION({ txn: '', status: 'Refunded', refunded: '103.00' }), TUITION({ txn: '', member: '601', name: 'Avery Sample' })]],
+    ['siblings on one charge', [TUITION({ status: 'Refunded', refunded: '103.00' }), TUITION({ member: '601', name: 'Avery Sample' })]],
+    ['neither number', [TUITION({ invoice: '', txn: '' }), TUITION({ invoice: '', txn: '' }), TUITION({ invoice: '', txn: '', member: '601', name: 'Avery Sample' })]],
+    ['one charge for two invoices', [TUITION(), TUITION({ invoice: '9002' })]],
+  ];
+  for (const [name, rows] of cases) {
+    for (const table of ['gymdesk_history_rows', 'gymdesk_history_loads', 'imported_payments']) await pool.query(`delete from ${table}`);
+    await load(file(rows));
+    const [first, money] = [await facts(), await revenue()];
+    assert.equal(first.length, rows.length, name);
+    await refresh(rows);
+    assert.deepEqual(await facts(), first, name);
+    await refresh([...rows].reverse());
+    assert.deepEqual(await facts(), first, `${name}, the other way round`);
+    assert.equal(await revenue(), money, name);
+  }
+});
+
+test('an export from before the last school refresh fills in blanks and never takes back a refund', async () => {
+  const id = await held({ status: 'refunded', refunded_cents: 10300, total_cents: 10300, imported_at: '2026-12-18T18:00:00Z' });
+  assert.equal(await revenue(), 0);
+  await load(file([TUITION({ refunded: '0.00' })], 'payments', '2026-12-10'));
+  const now = () => one('select status, refunded_cents as back, gateway_txn_ref as txn, method_label as method from imported_payments where id = $1', [id]);
+  assert.deepEqual(await now(), { status: 'refunded', back: 10300, txn: '40011', method: 'Visa' });
+  assert.equal(await revenue(), 0);
+  // A later export is believed, whatever day its files are run. So is one after that.
+  await load(file([TUITION({ status: 'Refunded', refunded: '50.00' })], 'payments', '2026-12-20'));
+  assert.equal((await now()).back, 5000);
+  await load(file([TUITION({ status: 'Refunded', refunded: '103.00' })], 'payments', '2026-12-21'));
+  assert.equal((await now()).back, 10300);
+});
+
+test('a file downloaded with a date filter never says complete, and what it leaves out is counted', async () => {
+  await held({ invoice_ref: '100', paid_on: '2024-01-01', scheduled_on: '2024-01-01' });
+  await load(file([TUITION()]), shopFile([{}]));
+  let [school] = await historySchools(pool as any, ['waunakee']);
+  assert.deepEqual([school.completeThrough, school.payments!.from, school.payments!.earlier, school.shop!.earlier], [null, '2026-12-01', 1, 0]);
+  const check = (await pool.query(historySqlFiles([file([TUITION()])]).at(-1)!.body)).rows;
+  assert.deepEqual(check.filter(row => row.part === '1 not covered').map(row => [row.list, row.day, row.crm, row.same]), [['payments', '2026-12-01', '1', 'NO']]);
+  await load(file([TUITION(), TUITION({ invoice: '100', txn: '1', day: '1/1/2024' })], 'payments', LATER));
+  [school] = await historySchools(pool as any, ['waunakee']);
+  assert.deepEqual([school.completeThrough, school.payments!.from, school.payments!.earlier], ['2026-12-19', '2024-01-01', 0]);
+});
+
+test('a later Sales export in another order keeps each order with its own buyer', async () => {
+  const riley = { txn: '7' }, avery = { txn: '7', member: '601', name: 'Avery Sample', invoice: 'S2', item: 'Tee', total: '25.00' };
+  await load(shopFile([riley, avery]));
+  const first = await orders();
+  assert.deepEqual(first.map(row => [row.who, row.member, row.invoice, row.items]), [['501', MEMBER, 'S1', 'Belt'], ['601', VERONA_MEMBER, 'S2', 'Tee']]);
+  await load(shopFile([avery, riley], LATER));
+  assert.deepEqual(await orders(), first);
+  assert.equal(await revenue(), 4500);
+});
+
+test('one charge in the Direct file and the Online file, for two people, is two orders', async () => {
+  await load(shopFile([{ txn: '7', invoice: '' }], EXPORTED, 'sales_direct'), shopFile([{ txn: '7', invoice: '', member: '601', name: 'Avery Sample', item: 'Tee', total: '25.00' }], EXPORTED, 'sales_online'));
+  assert.deepEqual((await orders()).map(row => [row.who, row.cents]), [['501', 2000], ['601', 2500]]);
+  assert.equal(await revenue(), 4500);
+});
+
+test('a cash order counts once after its name is fixed, or a transaction number appears', async () => {
+  for (const member of ['501', '']) {
+    for (const [before, after] of [[{ name: 'Rily Sample' }, { name: 'Riley Sample' }], [{}, { txn: '50009' }]] as Array<[Shop, Shop]>) {
+      for (const table of ['gymdesk_history_rows', 'gymdesk_history_loads', 'imported_shop_order_lines', 'imported_shop_orders']) await pool.query(`delete from ${table}`);
+      await load(shopFile([{ member, ...before }]));
+      await load(shopFile([{ member, ...after }], LATER));
+      const rows = await orders();
+      assert.deepEqual([rows.length, rows[0].txn, await revenue()], [1, after.txn ?? '', 2000]);
+      assert.equal((await one('select customer_name from imported_shop_orders')).customer_name, 'Riley Sample');
+    }
+  }
+});
+
+test('an order GymDesk moves to another student moves here too', async () => {
+  const row = (member: string, name: string) => sale('77', name, member, '', '12/01/2026', 'Sam', '', 'Cash', '', '', 'Belt', '', '', '20.00', '', 'Paid');
+  await oldShopRow();
+  await load(file([row('501', 'Riley Sample')], 'sales'));
+  assert.equal(await revenue(), 2000);
+  await load(file([row('601', 'Avery Sample')], 'sales', LATER));
+  assert.deepEqual((await orders()).map(order => [order.who, order.member]), [['601', VERONA_MEMBER]]);
+  const family = await one('select o.family_id = m.family_id as same from imported_shop_orders o join members m on m.id = o.member_id');
+  assert.equal(family.same, true);
+  // Riley's older row is not explained by it any more.
+  assert.equal((await one('select replaced_by_order_id as by from imported_pro_shop_sales')).by, null);
+});
+
+test('tuition and a shop order on one charge are two, and a shop order that is the payment is one', async () => {
+  await load(file([TUITION({ txn: '7' })]), shopFile([{ txn: '7' }]));
+  assert.deepEqual((await collectedRevenue(pool as any, null, '2026-12-01', '2027-01-01')).map(cell => [cell.category, cell.cents]).sort(), [['membership', 10000], ['retail', 2000]]);
+  assert.deepEqual((await ledger()).transactions.map((row: any) => row.amountCents).sort((a: number, b: number) => a - b), [2000, 10300]);
+  await load(file([TUITION({ txn: '7' }), pay('12/01/2026', '12/01/2026', '501', 'Riley Sample', '1 x Belt', 'S1', 'Paid', 'Visa', '20.00', '', '', '20.00', '', '', '7', 'Other')], 'payments', LATER));
+  assert.equal(await revenue(), 12000);
+  assert.equal((await ledger()).count, 2);
+});
+
+test('an older sale that says whose it was is only replaced by that student\'s order for the same item', async () => {
+  await oldShopRow({ item_name: '1 x Belt' });
+  await oldShopRow({ item_name: '1 x Mouthguard' });
+  await oldShopRow({ item_name: '1 x Bow', gymdesk_member_id: null, member_id: null, amount_cents: 500 });
+  await load(shopFile([{ member: '', name: 'Pat Walkin' }, { member: '', name: 'Pat Walkin', invoice: 'S2', item: 'Bow', total: '5.00' }]));
+  assert.equal(await revenue(), 2000 + 2000 + 2000 + 500);
+  const left = async () => (await historyReport(pool as any, ['waunakee'])).differences.filter(row => row.problem === 'old_shop_row').map(row => row.invoice).sort();
+  assert.deepEqual(await left(), ['1 x Belt', '1 x Mouthguard']);
+  await load(shopFile([{ member: '', name: 'Pat Walkin' }, { invoice: 'S3' }], LATER));
+  assert.deepEqual(await left(), ['1 x Mouthguard']);
+});
+
+test('who an order was billed to is kept and can be searched', async () => {
+  await load(shopFile([{ billed: 'Morgan Payer', txn: '7' }]));
+  assert.equal((await one('select billed_to from imported_shop_orders')).billed_to, 'Morgan Payer');
+  const found = (await call(owner, 'GET', '/v1/billing/transactions?q=morgan')).body.transactions;
+  assert.deepEqual(found.map((row: any) => [row.invoiceNumber, row.note]), [['S1', 'Billed to Morgan Payer']]);
 });
 
 test('current students with no payment are listed, and a family payment is noted', async () => {

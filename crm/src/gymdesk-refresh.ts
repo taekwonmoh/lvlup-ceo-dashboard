@@ -183,23 +183,28 @@ function asRows(value: unknown): RefreshRow[] {
 }
 
 /** SQL: what is needed to know a stored payment again, whatever id it has. */
-export const STORED_PAYMENT_COLUMNS = `gymdesk_ref as key, status, location_id, invoice_ref, gateway_txn_ref, scheduled_on::text as scheduled_on, paid_on::text as paid_on, amount_cents`;
+export const STORED_PAYMENT_COLUMNS = `gymdesk_ref as key, status, location_id, invoice_ref, gateway_txn_ref, scheduled_on::text as scheduled_on, paid_on::text as paid_on, amount_cents, total_cents, gymdesk_member_id, description`;
+/** SQL: rows that are alike are paired in the order they came in. */
+export const STORED_PAYMENT_ORDER = 'imported_at, id';
 
 export function storedPayment(row: Record<string, unknown>): PaymentIdentity {
   const text = (name: string) => (row[name] == null ? '' : String(row[name]));
   return {
     key: text('key'), locationId: text('location_id'), invoiceRef: text('invoice_ref'), txnRef: text('gateway_txn_ref'),
-    scheduledOn: text('scheduled_on') || null, paidOn: text('paid_on'), amountCents: Number(row.amount_cents),
+    scheduledOn: text('scheduled_on') || null, paidOn: text('paid_on'), amountCents: Number(row.amount_cents), totalCents: row.total_cents == null ? null : Number(row.total_cents),
+    memberId: text('gymdesk_member_id'), status: text('status'), description: text('description'),
   };
 }
 
 export type ExportedPayment = {
   ref: string; status: string; locationId: string; invoiceRef?: string; gatewayTxnRef?: string; scheduledOn?: string | null; paidOn: string; amountCents: number;
+  memberId?: string; totalCents?: number | null; description?: string;
 };
 
 /** The same for a row from an export. */
 export function exportedPayment(row: ExportedPayment): PaymentIdentity {
-  return { key: row.ref, locationId: row.locationId, invoiceRef: row.invoiceRef, txnRef: row.gatewayTxnRef, scheduledOn: row.scheduledOn, paidOn: row.paidOn, amountCents: row.amountCents };
+  return { key: row.ref, locationId: row.locationId, invoiceRef: row.invoiceRef, txnRef: row.gatewayTxnRef, scheduledOn: row.scheduledOn, paidOn: row.paidOn, amountCents: row.amountCents,
+    memberId: row.memberId, status: row.status, totalCents: row.totalCents, description: row.description };
 }
 
 export async function readHistorySnapshot(client: Db, school: string): Promise<HistorySnapshot> {
@@ -208,7 +213,8 @@ export async function readHistorySnapshot(client: Db, school: string): Promise<H
        from imported_payments
       where location_id = $1
         and gymdesk_ref is not null
-        and btrim(gymdesk_ref) <> ''`,
+        and btrim(gymdesk_ref) <> ''
+      order by ${STORED_PAYMENT_ORDER}`,
     [school],
   );
   const bookings = await client.query(

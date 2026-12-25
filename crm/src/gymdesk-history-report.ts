@@ -11,7 +11,7 @@ import { assertFinance, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { asDay } from './dates.ts';
 import { CrmError } from './errors.ts';
-import { differencesSql, latestLoads, monthsSql, noPaymentSql, unattachedSql } from './gymdesk-history-sql.ts';
+import { differencesSql, latestLoads, monthsSql, noPaymentSql, notCoveredSql, unattachedSql } from './gymdesk-history-sql.ts';
 import type { Queryable } from './payment-link.ts';
 import { platformRoleOf } from './scope.ts';
 import { assertSwitch } from './staff-access.ts';
@@ -21,17 +21,20 @@ export type HistoryMonth = {
   gymdeskCount: number; gymdeskCents: number; gymdeskRefundedCents: number; crmCount: number; crmCents: number; crmRefundedCents: number; same: boolean;
 };
 
+/** `earlier`: paid or refunded rows the CRM has from before `from`, so the file does not go back far enough. */
+export type HistoryPart = { from: string | null; through: string; rows: number; notLoaded: number; earlier: number };
+
 export type HistorySchool = {
   locationId: string;
   /** The last whole day everything GymDesk had is here. Null when part of it was never loaded. */
   completeThrough: string | null;
-  payments: { from: string | null; through: string; rows: number; notLoaded: number } | null;
-  shop: { from: string | null; through: string; rows: number; notLoaded: number; missingList: 'direct' | 'online' | null } | null;
+  payments: HistoryPart | null;
+  shop: (HistoryPart & { missingList: 'direct' | 'online' | null }) | null;
 };
 
 export type HistoryReport = {
   months: HistoryMonth[];
-  differences: Array<{ problem: 'gymdesk_only' | 'crm_only' | 'different' | 'old_shop_row'; list: string; locationId: string; day: string; name: string; invoice: string; transactionId: string; status: string; cents: number; crmStatus: string | null; crmCents: number | null }>;
+  differences: Array<{ problem: 'gymdesk_only' | 'crm_only' | 'other_person' | 'different' | 'old_shop_row'; list: string; locationId: string; day: string; name: string; invoice: string; transactionId: string; status: string; cents: number; crmStatus: string | null; crmCents: number | null }>;
   differenceCount: number;
   unattached: Array<{ list: string; locationId: string; day: string; name: string; invoice: string; transactionId: string; status: string; cents: number }>;
   unattachedCount: number;
@@ -44,7 +47,9 @@ const MOST = 200;
 
 export async function historySchools(db: Queryable, schools: string[]): Promise<HistorySchool[]> {
   const loads = (await db.query(`${latestLoads('$1::text[]')}`, [schools])).rows;
+  const before = (await db.query(notCoveredSql('$1::text[]'), [schools])).rows;
   return schools.map(locationId => {
+    const earlier = (list: 'payments' | 'shop') => Number(before.find(row => row.location_id === locationId && row.list === list)?.earlier || 0);
     const mine = loads.filter(row => row.location_id === locationId);
     const part = (rows: typeof mine) => ({
       from: rows.map(row => asDay(row.first_on)).filter((day): day is string => !!day).sort()[0] ?? null,
@@ -60,9 +65,9 @@ export async function historySchools(db: Queryable, schools: string[]): Promise<
     const pair = both ? part([...direct, ...online]) : null;
     const one = whole.length ? part(whole) : null;
     const shopRows = one && (!pair || one.through >= pair.through) ? one : pair ?? (direct.length || online.length ? part([...direct, ...online]) : null);
-    const shop = shopRows ? { ...shopRows, missingList: one || both ? null : direct.length ? 'online' as const : 'direct' as const } : null;
-    const paid = payments.length ? part(payments) : null;
-    const complete = paid && shop && !shop.missingList && !paid.notLoaded && !shop.notLoaded;
+    const shop = shopRows ? { ...shopRows, earlier: earlier('shop'), missingList: one || both ? null : direct.length ? 'online' as const : 'direct' as const } : null;
+    const paid = payments.length ? { ...part(payments), earlier: earlier('payments') } : null;
+    const complete = paid && shop && !shop.missingList && !paid.notLoaded && !shop.notLoaded && !paid.earlier && !shop.earlier;
     return { locationId, completeThrough: complete ? [paid.through, shop.through].sort()[0] : null, payments: paid, shop };
   });
 }

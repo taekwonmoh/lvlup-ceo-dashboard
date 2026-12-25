@@ -16,7 +16,7 @@ export type SaleItem = { name: string; sku: string; qty: number; amountCents: nu
 
 export type HistoryRow = {
   rowNo: number;
-  /** For an order: the same order read from a later file gets the same one. */
+  /** This file and row. Which payment or order here it is gets worked out when it is loaded. */
   ref: string;
   memberId: string;
   personName: string;
@@ -97,16 +97,20 @@ const PAYMENT_FIELDS: Record<string, FieldSpec> = {
 const SALE_FIELDS: Record<string, FieldSpec> = {
   order: { names: ['order', 'order id', 'order number', 'order no', 'sale id', 'sale number', 'receipt', 'receipt number'], need: false },
   invoice: { names: ['invoice', 'invoice number', 'invoice no'], need: false },
-  customer: { names: ['customer', 'customer name', 'name', 'member', 'member name', 'buyer', 'purchased by', 'billed to'], need: true },
+  customer: { names: ['customer', 'customer name', 'name', 'member', 'member name', 'buyer', 'purchased by'], need: true },
+  billed_to: { names: ['billed to'], need: false },
   member_id: { names: ['member id', 'customer id', 'student id', 'gymdesk member id'], need: false },
   email: { names: ['email', 'customer email', 'email address'], need: false },
   date: { names: ['date', 'date time', 'sale date', 'order date', 'sold on', 'purchase date', 'purchased on', 'charge date', 'created', 'created on'], need: true },
   time: { names: ['time', 'sale time', 'order time'], need: false },
-  staff: { names: ['staff', 'staff member', 'sold by', 'employee', 'cashier', 'processed by'], need: true },
+  // The day of an order nobody has paid yet.
+  scheduled: { names: ['scheduled', 'scheduled on', 'scheduled date'], need: false },
+  // GymDesk shows who sold it on its screen and leaves it out of the export.
+  staff: { names: ['staff', 'staff member', 'sold by', 'employee', 'cashier', 'processed by'], need: false },
   channel: { names: ['channel', 'sales channel', 'order type', 'sale type', 'source'], need: false },
   discount_code: { names: ['discount code', 'coupon', 'coupon code', 'promo code'], need: true },
   discount: { names: ['discount', 'discount amount'], need: false },
-  method: { names: ['method', 'payment method', 'payment type', 'paid with', 'tender'], need: true },
+  method: { names: ['method', 'payment method', 'payment type', 'type', 'paid with', 'tender'], need: true },
   transaction: { names: ['transaction', 'transaction id', 'transaction number', 'transaction no'], need: true },
   items: { names: ['items', 'item', 'item name', 'products', 'product', 'product name', 'line items', 'items purchased', 'description'], need: true },
   sku: { names: ['sku', 'item sku', 'product sku'], need: false },
@@ -210,8 +214,6 @@ export function looksLikeCard(value: string): boolean {
   return false;
 }
 
-const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80);
-
 /** "2 x Belt" and "Belt x 2". Anything else is one of the item, under the name GymDesk gave it. */
 function readItem(text: string): SaleItem | null {
   let name = clean(text, 400);
@@ -288,16 +290,22 @@ function readPayments(rows: Reader[], bad: NotLoaded[]): HistoryRow[] {
 }
 
 type SaleRow = {
-  row: number; order: string; txn: string; invoice: string; memberId: string; customer: string; when: { day: string; time: string | null };
+  row: number; order: string; txn: string; invoice: string; memberId: string; customer: string; billedTo: string; when: { day: string; time: string | null }; scheduledOn: string | null;
   items: SaleItem[]; amount: number | null; tax: number | null; fee: number | null; total: number; refunded: number | null; status: string;
   method: string; staff: string; channel: string; code: string; discount: number | null; email: string;
 };
 
-function readSales(rows: Reader[], school: string, source: HistorySource, bad: NotLoaded[]): HistoryRow[] {
+/** Rows of one order are all paid, or all the same kind of not paid. A try that failed is not part of the order that went through. */
+const settled = (status: string) => (['paid', 'approved', 'refunded'].includes(status.toLowerCase()) ? '' : status.toLowerCase());
+
+/** `itemized`: the file has a column that only a row for one item can have. */
+function readSales(rows: Reader[], itemized: boolean, source: HistorySource, bad: NotLoaded[]): HistoryRow[] {
   const read: SaleRow[] = [];
   for (const { row, get } of rows) {
     try {
-      const when = readWhen([get('date'), get('time')].filter(Boolean).join(' '));
+      const scheduled = get('scheduled') ? readWhen(get('scheduled')) : null;
+      if (get('scheduled') && !scheduled) throw new BadRow(REASONS.scheduled);
+      const when = get('date') ? readWhen([get('date'), get('time')].filter(Boolean).join(' ')) : scheduled;
       if (!when) throw new BadRow(REASONS.date);
       if (!get('status')) throw new BadRow(REASONS.status);
       const items = readItems(get('items'));
@@ -318,7 +326,7 @@ function readSales(rows: Reader[], school: string, source: HistorySource, bad: N
       if (total == null) throw new BadRow(REASONS.total);
       read.push({
         row, order: clean(get('order'), 80), txn: clean(get('transaction'), 120), invoice: clean(get('invoice'), 80), memberId: clean(get('member_id'), 60),
-        customer: clean(get('customer'), 200), when, items, amount, tax, fee, total, refunded, status: paymentStatus(clean(get('status'), 40)),
+        customer: clean(get('customer'), 200), billedTo: clean(get('billed_to'), 200), when, scheduledOn: scheduled?.day ?? null, items, amount, tax, fee, total, refunded, status: paymentStatus(clean(get('status'), 40)),
         method: clean(get('method'), 80), staff: clean(get('staff'), 120), code: clean(get('discount_code'), 80), discount, email: clean(get('email'), 200).toLowerCase(),
         channel: clean(get('channel'), 40) || (source === 'sales_direct' ? 'Direct' : source === 'sales_online' ? 'Online' : ''),
       });
@@ -327,13 +335,14 @@ function readSales(rows: Reader[], school: string, source: HistorySource, bad: N
       bad.push({ row, reason: err.message });
     }
   }
-  // A file with a row for each item repeats the order's number. With no number at all, a row is its own order.
+  // A file with a row for each item repeats the order's number, or its invoice and transaction for one person.
+  // In GymDesk's own export a row is a whole order with every item in its description, so rows are never joined.
   const orders = new Map<string, SaleRow[]>();
   for (const row of read) {
-    const key = row.order ? `o:${row.order}` : row.txn ? `t:${row.txn}|${row.customer.toLowerCase()}` : `r:${row.row}`;
+    const person = `${row.memberId}|${row.customer.toLowerCase()}|${settled(row.status)}`;
+    const key = row.order ? `o:${row.order}|${settled(row.status)}` : itemized && (row.invoice || row.txn) ? `i:${row.invoice}|${row.txn}|${person}` : `r:${row.row}`;
     orders.set(key, [...(orders.get(key) || []), row]);
   }
-  const refs = new Map<string, number>();
   const out: HistoryRow[] = [];
   for (const group of orders.values()) {
     const first = group[0];
@@ -360,15 +369,10 @@ function readSales(rows: Reader[], school: string, source: HistorySource, bad: N
     const fee = sum('fee', whole);
     const total = whole ? first.total : group.reduce((n, row) => n + row.total, 0);
     const back = whole ? sum('refunded', true) : group.reduce((n, row) => n + (row.refunded ?? (row.status === 'refunded' ? row.total : 0)), 0);
-    const stamp = `${first.when.day}t${first.when.time || ''}`;
-    const base = `sale:${school}:` + (first.order ? `o:${slug(first.order)}` : first.txn ? `t:${slug(first.txn)}`
-      : 'r:' + createHash('sha256').update(JSON.stringify([stamp, first.memberId, first.customer.toLowerCase(), total, items.map(item => [item.name.toLowerCase(), item.qty])])).digest('hex').slice(0, 20));
-    const copy = (refs.get(base) || 0) + 1;
-    refs.set(base, copy);
     out.push({
-      rowNo: first.row, ref: copy > 1 ? `${base}#${copy}` : base, memberId: first.memberId, personName: first.customer, paidOn: first.when.day, scheduledOn: null,
+      rowNo: first.row, ref: '', memberId: first.memberId, personName: first.customer, paidOn: first.when.day, scheduledOn: first.scheduledOn,
       invoiceRef: first.invoice, txnRef: first.txn, status: group.find(row => row.status === 'refunded')?.status ?? first.status, amountCents: sum('amount', whole) ?? total - (tax || 0) - (fee || 0), taxCents: tax, feeCents: fee,
-      totalCents: total, refundedCents: back, methodLabel: first.method, billedTo: '', category: '',
+      totalCents: total, refundedCents: back, methodLabel: first.method, billedTo: first.billedTo, category: '',
       description: clean(items.map(item => item.name + (item.qty > 1 ? ` × ${item.qty}` : '')).join(', '), 1000),
       sale: {
         orderNumber: first.order, soldAt: first.when.time ? `${first.when.day} ${first.when.time}` : null, soldBy: first.staff, channel: first.channel,
@@ -397,13 +401,13 @@ export function readHistoryFile(input: { text: string; locationId: string; sourc
     if (cells.some(looksLikeCard)) notLoaded.push({ row, reason: REASONS.card });
     else readers.push({ row, get: field => (at.has(field) ? (cells[at.get(field)!] || '').trim() : '') });
   });
-  const read = source === 'payments' ? readPayments(readers, notLoaded) : readSales(readers, locationId, source, notLoaded);
+  const read = source === 'payments' ? readPayments(readers, notLoaded) : readSales(readers, ['sku', 'qty', 'unit_price', 'line_total'].some(field => at.has(field)), source, notLoaded);
   const later = read.filter(row => row.paidOn > exportedOn);
   const rows = read.filter(row => row.paidOn <= exportedOn);
   const notDue = later.filter(row => WAITING.includes(row.status.toLowerCase())).length;
   for (const row of later) if (!WAITING.includes(row.status.toLowerCase())) notLoaded.push({ row: row.rowNo, reason: REASONS.future });
   const id = `${locationId}:${source}:${createHash('sha256').update(JSON.stringify([locationId, source, exportedOn, rows, notLoaded])).digest('hex').slice(0, 12)}`;
-  if (source === 'payments') for (const row of rows) row.ref = `pay:file:${id.split(':')[2]}:${locationId}:${row.rowNo}`;
+  for (const row of rows) row.ref = `${source === 'payments' ? 'pay' : 'sale'}:file:${id.split(':')[2]}:${locationId}:${row.rowNo}`;
   notLoaded.sort((a, b) => a.row - b.row);
   return {
     id, locationId, source, exportedOn, completeThrough: dayBefore(exportedOn), rows, notLoaded, notDue,
