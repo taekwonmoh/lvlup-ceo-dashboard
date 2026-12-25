@@ -11,15 +11,17 @@
 import { addDays, merchantAccountKey, parseBillingFrequency, stepCadence, type Cadence, type RecurringCadence } from './billing.ts';
 import type { FeeConfig, PayMethod } from './billing-rules.ts';
 import { processingFeeCents } from './billing-wave2.ts';
+import type { SubmitChargeEnv } from './authorize.ts';
 import { schoolBlockReason, schoolChargeAllowed, type SchoolGate } from './charge-ledger.ts';
+import { chargesOnOwnLogin } from './own-login.ts';
 import { asDay } from './dates.ts';
 import { parseRetryDays } from './dunning-config.ts';
 import { gymdeskTuitionSql, matchDays, paidTwice } from './billing-gymdesk-check.ts';
 import { gymdeskLoadedSql } from './gymdesk-loaded.ts';
 import { inclusiveDays, LONG_CYCLES } from './hold-proration.ts';
 import { classifyPaymentMethod } from './import-job.ts';
-import { chosenDefault, linkDefaultSql, pickPaymentWithFallback, type Queryable } from './payment-link.ts';
-import { countedSalesSql, importedCentsSql, importedCoversSql, importedInLedgerSql, PART_COUNTED, splitCents, TUITION_KINDS } from './payments-ledger.ts';
+import { cardIsExpired, chosenDefault, linkDefaultSql, pickPaymentWithFallback, type Queryable } from './payment-link.ts';
+import { countedSalesSql, importedCentsSql, importedCoversSql, importedInLedgerSql, importedPriceSql, PART_COUNTED, splitCents, TUITION_KINDS, WENT_THROUGH } from './payments-ledger.ts';
 import { loadMerchantFee, savedMethodLabel } from './pos-method.ts';
 import { netTuitionCents } from './shadow-billing.ts';
 import { loadLots, unuse, usedCents, useLots, type CreditBill, type CreditUse, type TuitionLot } from './tuition-credits.ts';
@@ -226,16 +228,16 @@ export type PlanReason =
   | 'retry_later' | 'over_day_cap'
   // decide
   | 'two_schedules' | 'plan_replaced' | 'second_plan' | 'other_plan_charged' | 'gymdesk_also_paid' | 'gymdesk_during_hold' | 'unknown_cadence' | 'before_start' | 'older_period' | 'late' | 'unpaid_in_person'
-  | 'partial_payment' | 'payment_month_unclear' | 'paid_ahead' | 'gymdesk_unclear' | 'gymdesk_hold' | 'other_school_payment' | 'declined' | 'charge_error' | 'answered_not_charged' | 'payment_returned' | 'payment_disputed'
+  | 'partial_payment' | 'payment_month_unclear' | 'paid_ahead' | 'gymdesk_unclear' | 'gymdesk_pending' | 'gymdesk_hold' | 'other_school_payment' | 'declined' | 'charge_error' | 'record_not_found' | 'answered_not_charged' | 'payment_returned' | 'payment_disputed'
   | 'payment_refunded' | 'charge_unanswered'
   // no_method, or decide when the bill was tried before
-  | 'no_saved_method' | 'card_expired'
+  | 'no_saved_method' | 'card_expired' | 'no_default_method'
   // settle
   | 'gymdesk_payment' | 'crm_payment' | 'account_credit';
 
 /** Why a school cannot be charged at all right now. The preview still shows its lines. */
 export type SchoolBlock = 'school_billing_off' | 'school_paused' | 'school_environment_mismatch' | 'school_environment_live'
-  | 'no_start_date' | 'not_started' | 'gymdesk_payments_old' | 'fee_unavailable';
+  | 'no_start_date' | 'not_started' | 'no_own_login' | 'gymdesk_payments_old' | 'fee_unavailable';
 
 /** GymDesk still bills here, so none of its bills is this app's to charge, close, or ask about. */
 export const NOT_BILLED_HERE = new Set<SchoolBlock | null>(['no_start_date', 'not_started']);
@@ -323,6 +325,10 @@ export type PlanLine = {
   settledWith: SettledPart[];
   /** Why this bill waits: the payments a person has to place. */
   openPayments: OpenPayment[];
+  /** What GymDesk's payment list shows for this bill, when it has not said paid and has not said it gave up. */
+  gymdeskShows: { status: string; cents: number; on: string; rows: Array<{ ref: string; status: string }> } | null;
+  /** Why no saved method can be charged. Null when there is one. */
+  noMethod: PlanReason | null;
   /** The same student's plans on other memberships, when a person has to say whether both are right. */
   otherPlans: OtherPlan[];
   /** A declined bill whose family has saved another payment method since. */
@@ -836,15 +842,24 @@ async function loadProfiles(db: Queryable, families: string[]): Promise<Map<stri
  * Whether this line's method is still the one to charge. A family can remove it, or choose
  * another, in the minutes between the plan and the charge.
  */
-export async function methodStillChosen(db: Queryable, line: Pick<PlanLine, 'familyId' | 'merchantLocationId' | 'method'>): Promise<boolean> {
+export async function methodStillChosen(db: Queryable, line: Pick<PlanLine, 'familyId' | 'merchantLocationId' | 'method'>, on: string): Promise<boolean> {
   if (!line.familyId || !line.method) return false;
   const here = ((await loadProfiles(db, [line.familyId])).get(line.familyId) || []).filter(profile => profile.locationId === line.merchantLocationId);
   const chosen = chosenDefault(here);
-  return chosen ? chosen.id === line.method.profileId : here.some(profile => profile.id === line.method!.profileId);
+  if (chosen) return chosen.id === line.method.profileId;
+  return here.some(profile => profile.id === line.method!.profileId) && !needsDefault(here, on);
 }
 
-function pickMethod(profiles: SavedProfile[], row: ScheduleRow, on: string): { method: PlanMethod | null; reason: 'no_saved_method' | 'card_expired' } {
+/** Several methods could be charged and none of them is the one default. The owner's rule is to charge the default, so nothing is guessed. */
+function needsDefault(here: SavedProfile[], on: string): boolean {
+  if (chosenDefault(here)) return false;
+  const usable = here.filter(profile => profile.customerProfileId && profile.paymentProfileId && (profile.methodType === 'bank' || !cardIsExpired(profile.expMonth, profile.expYear, on)));
+  return new Set(usable.map(profile => profile.paymentProfileId)).size > 1;
+}
+
+function pickMethod(profiles: SavedProfile[], row: ScheduleRow, on: string): { method: PlanMethod | null; reason: 'no_saved_method' | 'card_expired' | 'no_default_method' } {
   const here = profiles.filter(profile => profile.locationId === row.merchantId);
+  if (needsDefault(here, on)) return { method: null, reason: 'no_default_method' };
   const picked = pickPaymentWithFallback(here, { merchantLocationId: row.merchantId, autopayMethod: autopayOf(row), on });
   const profile = picked.profile;
   if (!profile || !profile.customerProfileId) return { method: null, reason: here.length ? 'card_expired' : 'no_saved_method' };
@@ -972,7 +987,7 @@ function lineFor(row: ScheduleRow, dueOn: string, extra: Partial<PlanLine> = {})
     locationId: row.locationId, merchantLocationId: row.merchantId, dueOn, paidOnDay: dueOn, graceDays: matchDays(row.cadence), billOn: dueOn, priceCents: tuitionCents,
     creditCents: 0, creditUses: [], creditsSeen: [],
     tuitionCents, feeCents: 0, totalCents: tuitionCents, rateSource: chosen.rateSource,
-    method: null, action: 'skip', reason: null, blockedBy: null, moveTo: null, settledWith: [], openPayments: [], otherPlans: [], newMethod: false, until: null,
+    method: null, action: 'skip', reason: null, blockedBy: null, moveTo: null, settledWith: [], openPayments: [], gymdeskShows: null, noMethod: null, otherPlans: [], newMethod: false, until: null,
     nextOn: row.cadence ? advanceBillDate(dueOn, row.cadence, row.anchorDay) : null, deskOnly: false, deskPaidCents: 0, countedSales: [], deskSeenCents: 0, costsAgain: false,
     invoiceNumber: recurringInvoiceNumber(row.id, dueOn),
     ...extra,
@@ -1014,6 +1029,8 @@ export async function planBillingRun(db: Queryable, input: {
   scheduleIds?: string[];
   config?: RecurringConfig;
   mode?: 'sandbox' | 'live';
+  /** The Worker's secrets, to block a school with no card login of its own. Everything that charges, or shows what would be charged, gives it. */
+  env?: SubmitChargeEnv;
   assume?: AssumeOn;
   /** Today, when `on` is far ahead to list the payments until then. Each bill is worked out for its own day. */
   since?: string;
@@ -1084,6 +1101,7 @@ export async function planBillingRun(db: Queryable, input: {
     if (!school?.startOn) return 'no_start_date';
     if (on < school.startOn) return 'not_started';
     if (!schoolChargeAllowed(school.gate, mode)) return schoolBlockReason(school.gate, mode) as SchoolBlock;
+    if (input.env && !chargesOnOwnLogin(input.env, merchant)) return 'no_own_login';
     // In the first month a bill may be one GymDesk just collected.
     if (!school.gymdeskLoaded && on <= addDays(school.startOn, 31)) return 'gymdesk_payments_old';
     return fees.get(merchant) ? null : 'fee_unavailable';
@@ -1199,6 +1217,7 @@ export async function planBillingRun(db: Queryable, input: {
   const held = matchLedger(drafts, payments, lots);
   takeCredits(creditable.filter(draft => draft.open), lots, dayFor);
   holdUnclearGymdesk(drafts, payments.gymdesk, held);
+  holdPending(drafts.filter(draft => !beforeStart(schools, draft)), await loadPending(db, { gymdeskIds: [...new Set(rows.map(row => row.gymdeskMemberId).filter(Boolean))], scheduleIds: rows.map(row => row.id), from: firstDue, on }), held);
   const unanswered = await unansweredBills(db, rows.map(row => row.id));
   for (const draft of drafts) {
     if (!unanswered.has(`${draft.row.id}:${draft.line.paidOnDay}`)) continue;
@@ -1234,6 +1253,7 @@ export async function planBillingRun(db: Queryable, input: {
     const picked = pickMethod(profiles.get(row.familyId || '') || [], row, dayFor(line));
     const fee = fees.get(row.merchantId);
     line.method = picked.method;
+    line.noMethod = picked.method ? null : picked.reason;
     if (covered) line.totalCents = 0;
     else if (picked.method && fee) {
       line.feeCents = feeCentsFor(line.tuitionCents, picked.method.type, fee);
@@ -1253,7 +1273,7 @@ export async function planBillingRun(db: Queryable, input: {
       else if (item.attempts >= 9) decide('declined');
       else if (item.status === 'skipped') decide((item.reason || 'late') as PlanReason);
       // Out of tries, or a person stopped or answered it. A new card does not change that.
-      else if (item.needsStaff || !item.retryOn) decide(item.status === 'error' ? 'charge_error' : item.reason === 'answered_not_charged' ? 'answered_not_charged' : 'declined');
+      else if (item.needsStaff || !item.retryOn) decide(item.status === 'error' ? (item.reason === 'record_not_found' ? 'record_not_found' : 'charge_error') : item.reason === 'answered_not_charged' ? 'answered_not_charged' : 'declined');
       else if (item.retryOn <= on && daysApart(item.retryOn, on) > config.maxDaysLate) decide('late');
       else if (item.retryOn > on && (!line.newMethod || trying.has(row.membershipId))) { line.action = 'skip'; line.reason = 'retry_later'; }
       else if (!picked.method) decide(picked.reason);
@@ -1269,6 +1289,8 @@ export async function planBillingRun(db: Queryable, input: {
       decide(held.get(draft)!, lastDue.get(row.id)! > line.dueOn || (!!draft.tied && !line.deskOnly && daysApart(lateFrom, on) > config.maxDaysLate));
     }
     else if (beforeStart(schools, draft)) decide('before_start', true);
+    // GymDesk may still take this one. "Late" would hide that, however old it is.
+    else if (held.get(draft) === 'gymdesk_pending') decide('gymdesk_pending', lastDue.get(row.id)! > line.dueOn || daysApart(lateFrom, on) > config.maxDaysLate);
     // Not an older bill nobody collected: it was, on the other plan.
     else if (held.get(draft) === 'other_plan_charged') decide('other_plan_charged', lastDue.get(row.id)! > line.dueOn);
     else if (covered && !row.otherPlans.length && !held.has(draft)) settle(line, 'account_credit', []);
@@ -1423,6 +1445,83 @@ function holdUnclearGymdesk(drafts: Draft[], payments: Payment[], held: Map<Draf
     if (!unclear.length) continue;
     held.set(draft, 'gymdesk_unclear');
     line.openPayments = unclear.map(openPayment);
+  }
+}
+
+/** The activity log's name for a bill a person charged. */
+export const CHARGED_BY_STAFF = 'bill_charged_by_staff';
+
+/** A payment GymDesk's list has for a student that is not paid, and is not surely over. */
+type Pending = { ref: string; gymdeskMemberId: string; locationId: string; on: string; cents: number; status: string; answered: string[]; byHand: boolean; description: string; plans: Array<{ id: string; name: string; cents: number }> };
+
+/**
+ * GymDesk rows that may still become a payment, or may be one already: pending, overdue, declined,
+ * failed, held, and any word nobody here knows. Left out: paid and refunded ones, which the
+ * matching above reads, canceled and void ones, which took nothing and never will, and planned
+ * ones (scheduled), which are about the whole school. See gymdesk-loaded.ts.
+ */
+async function loadPending(db: Queryable, input: { gymdeskIds: string[]; scheduleIds: string[]; from: string; on: string }): Promise<Pending[]> {
+  if (!input.gymdeskIds.length) return [];
+  const rows = (await db.query(
+    `select p.gymdesk_ref as ref, p.gymdesk_member_id, p.location_id, coalesce(p.scheduled_on, p.paid_on)::text as on_day, ${importedPriceSql('p')} as cents,
+            lower(btrim(coalesce(p.status, ''))) as status, lower(coalesce(p.description, '')) as description,
+            p.method_label ~* '(cash|che(ck|que)|manual|in person)' as by_hand,
+            (select jsonb_agg(jsonb_build_object('id', s.id, 'name', s.plan_name, 'cents', c.cents))
+               from imported_billing_schedules s, lateral (values (s.amount_cents), (s.rate_2027_cents)) c(cents)
+              where s.location_id = p.location_id and s.gymdesk_member_id = p.gymdesk_member_id and s.schedule_status = 'active' and c.cents is not null) as plans
+       from imported_payments p
+      where p.gymdesk_member_id = any($3::text[])
+        and coalesce(p.scheduled_on, p.paid_on) between $1::date - 10 and $2::date + 10
+        and lower(btrim(coalesce(p.status, ''))) not in ${WENT_THROUGH}
+        and lower(btrim(coalesce(p.status, ''))) not in ('refunded', 'partially refunded', 'canceled', 'cancelled', 'void', 'voided', 'scheduled', 'upcoming')
+        and ${gymdeskTuitionSql('p')}
+        and ${importedPriceSql('p')} > 0
+        and not ${importedInLedgerSql('p')}
+        and not exists (select 1 from recurring_billing_items u where u.settled_with @> jsonb_build_array(jsonb_build_object('source', 'gymdesk', 'ref', p.gymdesk_ref)))
+      order by 4 desc, 1`,
+    [input.from, input.on, input.gymdeskIds],
+  )).rows;
+  if (!rows.length) return [];
+  // A person already looked at this row, with this very word on it, and charged the bill here.
+  const answered = (await db.query(
+    `select a.entity_id::text as schedule, x->>'ref' as ref, x->>'status' as status from audit_log a, jsonb_array_elements(a.detail->'gymdesk') x
+      where a.action = '${CHARGED_BY_STAFF}' and a.entity_type = 'billing_schedule' and a.entity_id = any($1::uuid[]) and jsonb_typeof(a.detail->'gymdesk') = 'array'`,
+    [input.scheduleIds],
+  )).rows;
+  return rows.map((row): Pending => ({
+    ref: String(row.ref), gymdeskMemberId: String(row.gymdesk_member_id), locationId: String(row.location_id), on: String(row.on_day), cents: int(row.cents), status: String(row.status),
+    answered: answered.filter(one => one.ref === row.ref && one.status === row.status).map(one => String(one.schedule)), byHand: row.by_hand === true, description: String(row.description),
+    plans: (Array.isArray(row.plans) ? row.plans : []).map((plan: any) => ({ id: String(plan.id), name: String(plan.name || '').trim().toLowerCase(), cents: int(plan.cents) })),
+  }));
+}
+
+/** Which of the student's plans a GymDesk row is for: by its price, or its words. All of them when neither says. */
+function pendingFor(payment: Pending): Set<string> {
+  const ids = (plans: Pending['plans']) => new Set(plans.map(plan => plan.id));
+  const byPrice = ids(payment.plans.filter(plan => near(payment.cents, plan.cents)));
+  if (byPrice.size === 1) return byPrice;
+  const byName = ids(payment.plans.filter(plan => plan.name && payment.description.includes(plan.name) && (!byPrice.size || byPrice.has(plan.id))));
+  return byName.size ? byName : byPrice.size ? byPrice : ids(payment.plans);
+}
+
+/**
+ * GymDesk may still collect this bill, or already has: the same student and plan, near the bill date.
+ * It waits for a person. A row from another month holds nothing, and neither
+ * does one a person already looked at and charged past.
+ */
+function holdPending(drafts: Draft[], pending: Pending[], held: Map<Draft, PlanReason>): void {
+  for (const draft of drafts) {
+    const { row, line, item } = draft;
+    if (!draft.open || held.has(draft) || !row.gymdeskMemberId || row.source === 'crm' || !(line.tuitionCents > 0) || item?.reason === 'before_start') continue;
+    const found = pending.filter(payment => payment.gymdeskMemberId === row.gymdeskMemberId && payment.locationId === row.locationId
+      && Math.abs(daysApart(payment.on, line.dueOn)) <= matchDays(row.cadence) && payment.cents * 10 >= line.tuitionCents
+      && !(payment.byHand && paysInPerson(row)) && !payment.answered.includes(row.id)
+      && (!payment.plans.length || pendingFor(payment).has(row.id)))
+      .sort((a, b) => Math.abs(daysApart(a.on, line.dueOn)) - Math.abs(daysApart(b.on, line.dueOn)));
+    if (!found.length) continue;
+    held.set(draft, 'gymdesk_pending');
+    line.gymdeskShows = { status: found[0].status, cents: found[0].cents, on: found[0].on, rows: found.map(({ ref, status }) => ({ ref, status })) };
+    line.openPayments = found.map(payment => ({ source: 'gymdesk', ref: payment.ref, cents: payment.cents, on: payment.on }));
   }
 }
 

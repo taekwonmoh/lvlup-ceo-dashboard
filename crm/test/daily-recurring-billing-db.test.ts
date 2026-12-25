@@ -116,7 +116,9 @@ test('a GymDesk payment settles the month instead of charging it again', async (
   await w.gymdeskPaid(other, '2027-01-01', 500);
   const run = await w.run();
   assert.deepEqual(reasons(run, kid.schedule), [['settled', 'gymdesk_payment']]);
-  assert.deepEqual(w.charges.map(charge => charge.profile).sort(), [failed.profile, other.profile].sort());
+  // GymDesk may try a declined one again, so that bill waits for a person.
+  assert.deepEqual(reasons(run, failed.schedule), [['decision', 'gymdesk_pending']]);
+  assert.deepEqual(w.charges.map(charge => charge.profile), [other.profile]);
   assert.equal(await w.ledger(kid, '2027-01-01'), 'settled');
   assert.equal(await w.nextBill(kid), '2027-02-01');
   // The same payment never pays February.

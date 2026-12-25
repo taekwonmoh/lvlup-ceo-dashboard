@@ -1,4 +1,5 @@
 /** Plain words for what daily billing did with a bill, and which bills a person can approve. */
+import { prettyDay } from './billing-next-run.ts';
 import type { PlanLine, PlanReason, SchoolBlock } from './billing-plan.ts';
 
 /** Why a bill is where it is, for the front desk. */
@@ -34,10 +35,12 @@ export const REASON_TEXT: Record<PlanReason | SchoolBlock, string> = {
   payment_month_unclear: 'The family made a payment that could be for this month or the one before.',
   paid_ahead: 'The family may have paid ahead.',
   gymdesk_unclear: 'GymDesk took a payment around this date for a different amount. Check whether it was for this bill.',
+  gymdesk_pending: 'GymDesk may still collect this, or already has. Look it up in GymDesk before you charge it here.',
   gymdesk_hold: 'The family put this student on hold while GymDesk collected the tuition, and nobody ticked that it was frozen there. Look up the next payment date in GymDesk, then charge this bill or move it to that day.',
   other_school_payment: 'A payment for about this amount was recorded at another school. Check whether it was for this bill.',
   declined: 'The payment was declined and will not be tried again by itself.',
   charge_error: 'The charge could not be sent.',
+  record_not_found: 'Authorize.net has no record of this saved payment method, so nothing was charged and the family was not told. Ask them to add a payment method again.',
   answered_not_charged: 'Checked in Authorize.net. It did not go through.',
   payment_returned: 'The bank returned this payment. Collect it at the register.',
   payment_disputed: 'The cardholder disputed this payment. Answer it in Authorize.net before you collect it again.',
@@ -45,6 +48,7 @@ export const REASON_TEXT: Record<PlanReason | SchoolBlock, string> = {
   charge_unanswered: 'A card may already have been charged for this at the register. Answer it under Billing, Charges to check.',
   no_saved_method: 'No saved payment method.',
   card_expired: 'The saved card has expired.',
+  no_default_method: 'This family has more than one saved payment method and none is set as the default. Open the profile and choose the default. Nothing is charged until then.',
   gymdesk_payment: 'GymDesk already collected this.',
   crm_payment: 'Already paid here.',
   account_credit: 'Covered by a credit. Nothing is charged.',
@@ -54,16 +58,31 @@ export const REASON_TEXT: Record<PlanReason | SchoolBlock, string> = {
   school_environment_live: 'This school\'s card account is not ready for real charges.',
   no_start_date: 'This school has no billing start date.',
   not_started: 'Billing has not started at this school yet.',
+  no_own_login: 'The CRM does not have this school\'s own Authorize.net login and key, so nobody here is charged. It never uses a shared login or another school\'s.',
   gymdesk_payments_old: 'Nobody here is charged yet. It is not certain that every GymDesk payment from before the start date is in the CRM. Make a new GymDesk export on the start date or later, and load it with all payments. If this stays, look in GymDesk for a payment from before the start date that is still scheduled.',
   fee_unavailable: 'This school\'s card fee could not be read, so nobody is charged.',
 };
 
 export const reasonText = (code: string | null): string => (code ? (REASON_TEXT as Record<string, string>)[code] || code : '');
 
+const GYMDESK_WORD: Record<string, string> = {
+  pending: 'pending', overdue: 'overdue', declined: 'declined', failed: 'failed', held: 'held', 'on hold': 'on hold', processing: 'still processing',
+};
+
+/** Why this bill waits, with what GymDesk shows for it when that is why. */
+export function lineReason(line: PlanLine): string {
+  const shows = line.reason === 'gymdesk_pending' ? line.gymdeskShows : null;
+  if (!shows) return reasonText(line.reason);
+  const word = GYMDESK_WORD[shows.status];
+  return `GymDesk shows a payment of $${(shows.cents / 100).toFixed(2)} for ${prettyDay(shows.on)} ${word ? `as ${word}` : shows.status ? `with the status "${shows.status.slice(0, 40)}"` : 'with no status'}. It may still collect it, or already has. Look it up in GymDesk first, so the family does not pay twice.`;
+}
+
 /** A saved run can also hold these, and the card network's own words, which are shown as they are. */
 const RUN_TEXT: Record<string, string> = {
   not_saved: 'This bill could not be saved. Nothing was charged for it.',
   school_login_failed: 'Authorize.net refused the login for this school, so the rest of its bills wait.',
+  too_many_declines: 'Many payments in a row were declined at this school, so the run stopped there. Check the school\'s Authorize.net account before you charge anyone else. The rest of its bills were not tried.',
+  records_not_found: 'Authorize.net could not use the saved payment methods for this school, so the run stopped there. This is about the account or the cards brought over from GymDesk, not the families. Check the account and check the saved cards. The rest of its bills were not tried.',
   gateway_not_answering: 'Authorize.net stopped answering for this school, so the rest of its bills wait.',
   out_of_time: 'The run ran out of time. The rest wait for the next run.',
   turned_off: 'Automatic billing was turned off during this run, so the rest were not charged.',
@@ -78,7 +97,7 @@ export const runText = (code: string | null): string | null => (code ? RUN_TEXT[
 /** A person can approve these. Everything else has to be fixed first. */
 export const CAN_APPROVE = new Set<string>([
   'late', 'older_period', 'second_plan', 'unpaid_in_person', 'pays_in_person', 'partial_payment', 'payment_month_unclear', 'paid_ahead',
-  'gymdesk_unclear', 'gymdesk_hold', 'gymdesk_also_paid', 'gymdesk_during_hold', 'other_plan_charged', 'other_school_payment', 'declined', 'charge_error', 'answered_not_charged', 'payment_refunded', 'retry_later', 'over_day_cap',
+  'gymdesk_unclear', 'gymdesk_pending', 'gymdesk_hold', 'gymdesk_also_paid', 'gymdesk_during_hold', 'other_plan_charged', 'other_school_payment', 'declined', 'charge_error', 'record_not_found', 'answered_not_charged', 'payment_refunded', 'retry_later', 'over_day_cap',
 ]);
 
 /** The family paid part of an older bill since. Charging the whole bill would take that part twice, so the rest is taken at the register. */
@@ -99,7 +118,7 @@ export function lineView(line: PlanLine) {
     ...rest,
     paidCents: line.kind === 'due' ? deskPaidCents : 0,
     method: method ? { label: method.label, type: method.type, expires: method.expires, isDefault: method.isDefault } : null,
-    reasonText: reasonText(line.reason) || null,
+    reasonText: lineReason(line) || null,
     blockedText: reasonText(line.blockedBy) || null,
   };
 }

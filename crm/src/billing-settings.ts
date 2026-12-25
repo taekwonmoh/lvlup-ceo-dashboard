@@ -81,14 +81,14 @@ function schoolsOn(saved: Map<string, SchoolBilling>): SchoolToStart[] {
 }
 
 /** What the owner looks at before turning a school, or everything, on. */
-export async function firstRunPreview(pool: SqlPool, actor: Actor, search: URLSearchParams, now: Date) {
+export async function firstRunPreview(pool: SqlPool, env: RecurringBillingEnv, actor: Actor, search: URLSearchParams, now: Date) {
   const today = chicagoToday(now);
   const config = await loadBillingConfig(pool);
   const saved = await loadSchoolBilling(pool, today);
   const locationId = search.get('location');
   if (!locationId) {
     if (!seesAll(actor)) throw new CrmError(403, 'forbidden', 'Only an owner of every school can change this.');
-    return firstRunView(await firstRun(pool, { schools: schoolsOn(saved), nextOn: nextRun(now).on, config }));
+    return firstRunView(await firstRun(pool, { schools: schoolsOn(saved), nextOn: nextRun(now).on, config, env }));
   }
   if (!isLocationId(locationId) || !canSeeLocation(actor, locationId)) throw new CrmError(404, 'not_found', 'Not found.');
   const school = saved.get(merchantAccountId(locationId, null));
@@ -97,7 +97,7 @@ export async function firstRunPreview(pool: SqlPool, actor: Actor, search: URLSe
   if (!asked) throw new CrmError(400, 'start_date_required', 'Set a start date before turning billing on for this school.');
   const startOn = asked === school.startOn ? asked : readStart(asked, today);
   const dayCapCents = search.has('dayCapCents') ? readCap(search.get('dayCapCents')) : school.dayCapCents;
-  return firstRunView(await firstRun(pool, { schools: [{ locationId, startOn, dayCapCents }], nextOn: nextRun(now).on, config }));
+  return firstRunView(await firstRun(pool, { schools: [{ locationId, startOn, dayCapCents }], nextOn: nextRun(now).on, config, env }));
 }
 
 function onlyFields(row: Record<string, unknown>, known: string[]): void {
@@ -183,8 +183,8 @@ export async function patchBillingConfig(pool: SqlPool, env: RecurringBillingEnv
     if (body.confirm !== true || !expected.every(Number.isInteger)) {
       throw new CrmError(400, 'confirm_required', 'Look at what the first run would charge, and type its total. Nothing was changed.');
     }
-    const first = await firstRun(pool, { schools: startsCharging ? schoolsOn(saved) : starting, nextOn: nextRun(now).on, config: next });
-    const stuck = first.schools.find(school => school.problem && starting.some(row => row.locationId === school.locationId));
+    const first = await firstRun(pool, { schools: startsCharging ? schoolsOn(saved) : starting, nextOn: nextRun(now).on, config: next, env });
+    const stuck = first.schools.find(school => school.problem && (school.problem === 'no_own_login' || starting.some(row => row.locationId === school.locationId)));
     if (stuck) throw new CrmError(409, stuck.problem!, `${stuck.problemText} Nothing was changed.`);
     if (first.chargeCount !== expected[0] || first.totalCents !== expected[1]) {
       throw new CrmError(409, 'preview_changed', 'The first run changed since you looked. Check it again. Nothing was changed.', { count: first.chargeCount, totalCents: first.totalCents });

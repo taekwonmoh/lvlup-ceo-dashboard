@@ -13,7 +13,7 @@ import {
   gatewayInvoiceNumber, loadBillingConfig, loadSchoolBilling, merchantAccountId, NOT_BILLED_HERE, planBillingRun, recurringInvoiceNumber,
   type PlanLine,
 } from './billing-plan.ts';
-import { chargeOffer, lineView, REASON_TEXT, reasonText } from './billing-words.ts';
+import { chargeOffer, lineReason, lineView, REASON_TEXT, reasonText } from './billing-words.ts';
 import type { ChargeEnv } from './charge-gate.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
@@ -72,8 +72,8 @@ export function itemView(row: Record<string, any>) {
 /** What changed since the bill was put on the list. */
 function noteFor(line: PlanLine): string | null {
   const parts = [
-    line.openPayments.length ? reasonText(line.reason) : '',
-    line.newMethod ? 'The family has a new payment method on file.' : line.method ? '' : REASON_TEXT.no_saved_method,
+    line.openPayments.length ? lineReason(line) : '',
+    line.newMethod ? 'The family has a new payment method on file.' : line.noMethod ? REASON_TEXT[line.noMethod] : '',
   ];
   return parts.filter(Boolean).join(' ') || null;
 }
@@ -83,7 +83,7 @@ const owedNow = (item: { tuitionCents: number }, line: PlanLine | undefined) => 
   ? { tuitionCents: line.tuitionCents, feeCents: 0, totalCents: line.tuitionCents } : {});
 
 /** What another try clears. Any other reason would send the bill straight back to a person. */
-const QUEUE_CLEARS = new Set<string>(['declined', 'charge_error', 'answered_not_charged', 'late']);
+const QUEUE_CLEARS = new Set<string>(['declined', 'charge_error', 'record_not_found', 'answered_not_charged', 'late']);
 
 /** Why the next run would not try this failed bill again if it were asked to. Null when it would. */
 function whyNotQueued(item: { status: string; attempt: number; reason: string | null }, line: PlanLine | undefined): string | null {
@@ -91,7 +91,7 @@ function whyNotQueued(item: { status: string; attempt: number; reason: string | 
   if (!['declined', 'error'].includes(item.status) || item.attempt >= 9 || !line) return 'Check whether it was already paid or closed.';
   if (line.action === 'charge' || line.reason === 'retry_later') return 'It is already set to be tried again.';
   if (!QUEUE_CLEARS.has(line.reason || '')) return reasonText(line.reason);
-  return line.method ? null : 'This family has no saved payment method that works here.';
+  return line.method ? null : line.noMethod === 'no_default_method' ? REASON_TEXT.no_default_method : 'This family has no saved payment method that works here.';
 }
 
 /** Of the bills only the desk takes, the ones somebody has to answer for. The rest are taken on the profile. */
@@ -113,7 +113,7 @@ export async function billsWaiting(pool: Queryable, env: ChargeEnv, locationIds:
   )).rows.length > 0;
   const started = desk || locationIds.some(id => (schools.get(merchantAccountId(id, null))?.startOn || '9') <= today);
   // Before any school starts there is nothing to decide, and the Today page asks for this often.
-  const lines = items.length || started ? (await planBillingRun(pool, { on: today, locationIds, config })).lines : [];
+  const lines = items.length || started ? (await planBillingRun(pool, { on: today, locationIds, config, env })).lines : [];
   const lineOf = new Map(lines.flatMap(line => (line.itemId ? [[line.itemId, line] as const] : [])));
   const waiting = lines.filter(line => line.kind === 'due' && (!NOT_BILLED_HERE.has(line.blockedBy) || (line.deskOnly && ASKED_AT_DESK.has(line.reason || ''))) && (line.action === 'decide' || line.action === 'no_method' || line.reason === 'pays_in_person'));
   const offer = (line: PlanLine | undefined) => (chargingOn ? chargeOffer(line) : null);
@@ -150,7 +150,7 @@ export async function tryNextRun(db: Sql, env: ChargeEnv, input: { itemId: strin
   if (!row) throw refuse('Check whether it was already paid or closed.');
   const item = itemView(row);
   // The same plan that run will make, so a cancelled, held, or cardless family is not promised a try.
-  const { lines } = await planFamily(db as unknown as Queryable, { scheduleId: item.scheduleId, on: next });
+  const { lines } = await planFamily(db as unknown as Queryable, { scheduleId: item.scheduleId, on: next, env });
   const why = whyNotQueued(item, lines.find(line => line.itemId === item.id));
   if (why) throw refuse(why);
   if (!(await queueRetry(db, input.itemId, today))) throw refuse('Check whether it was already paid or closed.');
