@@ -6,8 +6,9 @@
 import type { Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { holdBlocksVisit, membershipFrozenOn, staffOverrideRequested } from './hold-gate.ts';
-import { classBookingRequiresPaymentMethod, enforceRegistration } from './registration-eligibility.ts';
+import { classBookingRules, enforceRegistration } from './registration-eligibility.ts';
 import { assertStaff, canSeeLocation } from './auth.ts';
+import { loadSchoolBookingSettings } from './booking-settings.ts';
 import { billingAnchor, membershipCadence, stepCadence, type Cadence } from './billing.ts';
 import { SCHEDULE_VIEWS, scheduleRange, type ScheduleView } from './class-calendar.ts';
 import { asDay, chicagoToday } from './dates.ts';
@@ -264,6 +265,7 @@ export async function createStaffBookings(pool: SqlPool, actor: Actor | null, bo
       requireSchool(staff, school);
       if (session.rows[0].status !== 'scheduled') throw new CrmError(409, 'session_closed', 'That class is not open for booking.');
       const on = chicagoToday(new Date(session.rows[0].starts_at));
+      const rules = classBookingRules(await loadSchoolBookingSettings(client, school), env);
       const saved = [];
       for (const memberId of memberIds) {
         const member = await client.query(`select id, location_id from members where id = $1`, [memberId]);
@@ -282,7 +284,7 @@ export async function createStaffBookings(pool: SqlPool, actor: Actor | null, bo
           targetKind: 'class',
           targetId: sessionId,
           overrideReason: body.overrideReason ?? body.override_reason,
-          requirePaymentMethod: classBookingRequiresPaymentMethod(env),
+          ...rules,
         });
         const status = await seatStatus(client, sessionId, Number(session.rows[0].capacity), Number(session.rows[0].waitlist_capacity));
         if (status === 'booked') await consumeSessionCredit(client, memberId, on);

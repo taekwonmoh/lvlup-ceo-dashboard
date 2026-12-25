@@ -20,6 +20,7 @@ import { addDays } from './holds.ts';
 import { recordApprovedHoldFreeze } from './membership-lifecycle.ts';
 import { CrmError } from './errors.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
+import { assertHoldLimits, cancelNoticeDays } from './school-settings-read.ts';
 
 export type HoldCancelEnv = {
   HOLD_CANCEL_CRM_ENABLED?: string;
@@ -75,6 +76,12 @@ export function noticePolicyFromEnv(env: HoldCancelEnv | undefined): NoticePolic
     holdDaysExtendNotice: env?.HOLD_CANCEL_HOLD_DAYS_EXTEND === '1',
     prorateFinalCharge: env?.HOLD_CANCEL_PRORATE_FINAL === '1',
   };
+}
+
+/** The school's saved notice wins over the default. */
+export async function noticePolicyFor(db: Sql, env: HoldCancelEnv | undefined, locationId: string): Promise<NoticePolicy> {
+  const policy = noticePolicyFromEnv(env);
+  return { ...policy, noticeDays: await cancelNoticeDays(db, locationId, policy.noticeDays) };
 }
 
 async function settle(fn: () => Promise<DispatchResult>): Promise<DispatchResult> {
@@ -368,7 +375,7 @@ type ScheduleInput = {
   reason?: string;
   source?: 'staff' | 'request';
   requestId?: string | null;
-  policy: NoticePolicy;
+  env: HoldCancelEnv | undefined;
   approvedOn?: string | null;
 };
 
@@ -380,12 +387,13 @@ async function scheduleOn(client: Sql, input: ScheduleInput): Promise<ScheduledR
   if (input.receivedOn > input.today) throw new CrmError(400, 'bad_date', 'The request date cannot be in the future.');
   const open = await loadOpen(client, membership.id);
   if (open) throw new CrmError(409, 'already_scheduled', 'Change the existing cancellation instead of adding another.');
+  const policy = await noticePolicyFor(client, input.env, membership.location_id);
   const prior = await priorHoldDays(client, membership.id, input.receivedOn);
   const notice = earliestCancelOn({
     receivedOn: input.receivedOn,
     approvedOn: input.approvedOn || input.today,
     priorHoldDays: prior,
-    policy: input.policy,
+    policy,
   });
   if (input.effectiveOn < notice.earliestOn) {
     throw new CrmError(400, 'notice_not_met', 'The cancel date is before the notice period ends.');
@@ -409,9 +417,9 @@ async function scheduleOn(client: Sql, input: ScheduleInput): Promise<ScheduledR
       notice.earliestOn,
       input.effectiveOn,
       reason || null,
-      input.policy.noticeDays,
-      input.policy.anchor,
-      input.policy.prorateFinalCharge,
+      policy.noticeDays,
+      policy.anchor,
+      policy.prorateFinalCharge,
       prior,
       membership.status,
       membership.ends_on,
@@ -437,9 +445,9 @@ async function scheduleOn(client: Sql, input: ScheduleInput): Promise<ScheduledR
     effective_on: input.effectiveOn,
     status: 'scheduled',
     reason: reason || null,
-    notice_days: input.policy.noticeDays,
-    notice_anchor: input.policy.anchor,
-    prorate_final: input.policy.prorateFinalCharge,
+    notice_days: policy.noticeDays,
+    notice_anchor: policy.anchor,
+    prorate_final: policy.prorateFinalCharge,
     prior_hold_days: prior,
     resume_status: membership.status,
     prior_ends_on: membership.ends_on,
@@ -472,6 +480,7 @@ export async function scheduleCancellation(
   const receivedOn = input.receivedOn ? assertDate(input.receivedOn, 'receivedOn') : today;
   const effectiveOn = assertDate(input.effectiveOn, 'effectiveOn');
   const row = await withTx(pool, client => scheduleOn(client, {
+    env,
     actor,
     membershipId: String(input.membershipId),
     receivedOn,
@@ -480,7 +489,6 @@ export async function scheduleCancellation(
     reason: input.reason,
     source: input.source,
     requestId: input.requestId,
-    policy,
     approvedOn: input.approvedOn,
   }));
   return { status: 201, body: { cancellation: scheduledView(row, policy), persisted: true, destination: 'crm' } };
@@ -646,10 +654,11 @@ async function listScheduled(client: Sql): Promise<ScheduledRow[]> {
 export async function listUpcomingCancellations(
   pool: SqlPool,
   actor: Actor | null,
+  env?: HoldCancelEnv,
 ): Promise<DispatchResult> {
   const staff = requireStaff(actor);
   const rows = await listScheduled(pool);
-  const policy = DEFAULT_NOTICE_POLICY;
+  const policy = noticePolicyFromEnv(env);
   const cancellations = rows
     .filter(row => canSeeLocation(staff, row.location_id))
     .map(row => scheduledView(row, policy));
@@ -660,6 +669,7 @@ export async function scheduledCancelForMembership(
   pool: SqlPool,
   actor: Actor | null,
   membershipId: string,
+  env?: HoldCancelEnv,
 ): Promise<DispatchResult> {
   const staff = requireStaff(actor);
   const membership = await loadMembership(pool, staff, membershipId);
@@ -676,7 +686,8 @@ export async function scheduledCancelForMembership(
       reason: open.reason || '',
     })
     : profileCancelView(null);
-  return { status: 200, body: { membershipId: membership.id, locationId: membership.location_id, ...view } };
+  const { noticeDays } = await noticePolicyFor(pool, env, membership.location_id);
+  return { status: 200, body: { membershipId: membership.id, locationId: membership.location_id, noticeDays, ...view } };
 }
 
 type RequestRow = {
@@ -720,7 +731,6 @@ export async function submitHoldCancelRequest(
   return settle(async () => {
   assertClean(input);
   if (!holdCancelCrmEnabled(env)) return disabledResult();
-  const policy = noticePolicyFromEnv(env);
   const today = assertDate(input.today, 'today');
   const kind = input.kind === 'hold' || input.kind === 'cancel' ? input.kind : '';
   if (!kind) throw new CrmError(400, 'bad_kind', 'Kind must be hold or cancel.');
@@ -740,6 +750,7 @@ export async function submitHoldCancelRequest(
     if (requestedOn < today) throw new CrmError(400, 'hold_in_past', 'A hold cannot start in the past.');
     if (holdEnd < requestedOn) throw new CrmError(400, 'bad_date', 'The hold end must be on or after the start.');
   } else {
+    const policy = await noticePolicyFor(pool, env, locationId);
     const notice = earliestCancelOn({ receivedOn, priorHoldDays: 0, policy });
     earliest = notice.earliestOn;
     if (input.effectiveOn || input.requestedOn) {
@@ -760,6 +771,7 @@ export async function submitHoldCancelRequest(
       if (String(membership.rows[0].location_id) !== locationId) {
         throw new CrmError(400, 'bad_location', 'That membership is at another school.');
       }
+      if (requestedOn && holdEnd) await assertHoldLimits(client, { membershipId, locationId, startOn: requestedOn, endOn: holdEnd });
     }
     const inserted = await client.query(
       `insert into hold_cancel_requests (
@@ -839,7 +851,6 @@ export async function decideHoldCancelRequest(
   assertClean(input as unknown as Record<string, unknown>);
   if (!holdCancelCrmEnabled(env)) return disabledResult();
   const actor = requireStaff(input.actor);
-  const policy = noticePolicyFromEnv(env);
   const today = assertDate(input.today, 'today');
   const decision = input.decision === 'approved' || input.decision === 'denied' ? input.decision : '';
   if (!decision) throw new CrmError(400, 'bad_decision', 'Decision must be approved or denied.');
@@ -874,12 +885,14 @@ export async function decideHoldCancelRequest(
     if (!membershipId && input.membershipId) membershipId = assertUuid(String(input.membershipId));
     if (!membershipId) throw new CrmError(409, 'membership_required', 'Link a membership before approving.');
     if (request.kind === 'cancel') {
+      const policy = await noticePolicyFor(client, env, request.location_id);
       const effectiveOn = request.requested_on || earliestCancelOn({
         receivedOn: request.received_on,
         approvedOn: today,
         policy,
       }).earliestOn;
       const scheduled = await scheduleOn(client, {
+        env,
         actor,
         membershipId,
         receivedOn: request.received_on,
@@ -888,7 +901,6 @@ export async function decideHoldCancelRequest(
         reason: request.reason || '',
         source: 'request',
         requestId: request.id,
-        policy,
         approvedOn: today,
       });
       await client.query(
@@ -911,6 +923,7 @@ export async function decideHoldCancelRequest(
     if (startOn < today) throw new CrmError(400, 'hold_in_past', 'A hold cannot start in the past.');
     if (endOn < startOn) throw new CrmError(400, 'bad_date', 'The hold end must be on or after the start.');
     const membership = await loadMembership(client, actor, membershipId);
+    await assertHoldLimits(client, { membershipId: membership.id, locationId: membership.location_id, startOn, endOn });
     const reason = holdReasonFor(request.reason || 'other');
     const holdStatus = startOn <= today && today <= endOn ? 'active' : 'approved';
     const inserted = await client.query(
@@ -998,7 +1011,7 @@ export async function handleHoldCancelStaff(ctx: {
 }): Promise<DispatchResult> {
   const { method, parts, actor, body, pool, env, today } = ctx;
   if (method === 'GET' && parts[1] === 'scheduled-cancellations' && parts.length === 2) {
-    return listUpcomingCancellations(pool, actor);
+    return listUpcomingCancellations(pool, actor, env);
   }
   if (method === 'POST' && parts[1] === 'scheduled-cancellations' && parts[2] === 'execute') {
     return executeDueCancellations(pool, env, { actor, asOf: today });
@@ -1017,7 +1030,7 @@ export async function handleHoldCancelStaff(ctx: {
     });
   }
   if (method === 'GET' && parts[1] === 'memberships' && parts[3] === 'scheduled-cancel') {
-    return scheduledCancelForMembership(pool, actor, parts[2]);
+    return scheduledCancelForMembership(pool, actor, parts[2], env);
   }
   if (method === 'GET' && parts[1] === 'members' && parts[3] === 'scheduled-cancel') {
     const staff = requireStaff(actor);
@@ -1034,7 +1047,7 @@ export async function handleHoldCancelStaff(ctx: {
     if (!visible.length) throw new CrmError(404, 'not_found', 'Not found.');
     const cancels = [];
     for (const row of visible) {
-      const one = await scheduledCancelForMembership(pool, staff, String(row.id));
+      const one = await scheduledCancelForMembership(pool, staff, String(row.id), env);
       cancels.push(one.body);
     }
     return { status: 200, body: { memberId, cancels, charged: false } };

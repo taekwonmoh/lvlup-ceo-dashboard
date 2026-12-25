@@ -610,20 +610,23 @@ export async function placeHold(
     && String(row.hold_reason || '') === reason
     && dateText(row.hold_resume_on) === resumeOn;
   if (!idempotent) {
-    await pool.query(
-      `update members
-       set status = 'hold', hold_reason = $2, hold_resume_on = $3::date,
-           cancel_reason = null, canceled_on = null, status_changed_at = now()
-       where id = $1`,
-      [row.id, reason, resumeOn],
-    );
-    await syncPipelineHold(pool, {
-      memberId: String(row.id),
-      actorEmail: staff.email,
-      action: 'hold',
-      reason,
-      resumeOn,
-      today: chicagoToday(),
+    // One transaction: a hold the school's limits refuse must not leave the member marked on hold.
+    await withTx(pool, async client => {
+      await client.query(
+        `update members
+         set status = 'hold', hold_reason = $2, hold_resume_on = $3::date,
+             cancel_reason = null, canceled_on = null, status_changed_at = now()
+         where id = $1`,
+        [row.id, reason, resumeOn],
+      );
+      await syncPipelineHold(client, {
+        memberId: String(row.id),
+        actorEmail: staff.email,
+        action: 'hold',
+        reason,
+        resumeOn,
+        today: chicagoToday(),
+      });
     });
   }
   return {

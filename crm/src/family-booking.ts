@@ -35,7 +35,7 @@ import type { Actor } from './auth.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { holdBlocksVisit, membershipFrozenOn } from './hold-gate.ts';
-import { classBookingRequiresPaymentMethod, getRegistrationEligibility, registrationBlockMessage } from './registration-eligibility.ts';
+import { classBookingRules, getRegistrationEligibility, registrationBlockMessage } from './registration-eligibility.ts';
 import { assertUuid, rethrowDb, type Sql, type SqlPool } from './query.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
 import { familyHasLocationAccess } from './schedule-booking.ts';
@@ -290,6 +290,7 @@ async function previewClassSeats(
   let waitlistCount = Number(waitRow.rows[0]?.n || 0);
   const capacity = sessionSeatCapacity(Number(session.capacity));
   const waitlistCapacity = Number(session.waitlist_capacity);
+  const rules = classBookingRules(await loadSchoolBookingSettings(db, school), env);
 
   const outcomes: ClassMemberOutcome[] = [];
   for (const member of members) {
@@ -318,7 +319,7 @@ async function previewClassSeats(
     }
     const gate = await getRegistrationEligibility(db, member.id, {
       locationId: school,
-      requirePaymentMethod: classBookingRequiresPaymentMethod(env),
+      ...rules,
     });
     if (!gate.allowed) {
       outcomes.push({ memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: registrationBlockMessage(gate.reasons).message, charged: false });
@@ -1049,6 +1050,8 @@ export async function getFamilySessionRoster(
   const bookedCount = attendees.filter(item => item.status === 'booked' || item.status === 'checked_in').length;
   const waitlistCount = attendees.filter(item => item.status === 'waitlisted').length;
   const capacity = Number(row.capacity || 0);
+  // Counts stay. A school that hides who booked shows a family only its own children.
+  const namesHidden = !staff && !(await loadSchoolBookingSettings(pool, locationId)).membersSeeWhoBooked;
   return {
     sessionId: String(row.id),
     title: String(row.title || ''),
@@ -1059,7 +1062,8 @@ export async function getFamilySessionRoster(
     bookedCount,
     spotsLeft: Math.max(0, capacity - bookedCount),
     waitlistCount,
-    attendees,
+    namesHidden,
+    attendees: namesHidden ? attendees.filter(item => item.isOwnFamily) : attendees,
   };
 }
 

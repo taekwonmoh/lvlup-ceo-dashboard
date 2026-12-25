@@ -169,6 +169,8 @@ function makeMock(seed: { staff?: Row[]; grants?: Row[]; locations?: Row[]; plan
         return { rows, rowCount: rows.length };
       }
 
+      if (q.includes('pg_advisory_xact_lock') || q.includes('insert into school_settings_history')) return { rows: [], rowCount: 0 };
+
       throw new Error('unexpected sql: ' + sql);
     },
     release() { /* no-op */ },

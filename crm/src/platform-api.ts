@@ -41,9 +41,10 @@ import {
   noteFirstCheckin,
   promoteEarliestWaitlist,
 } from './schedule-booking.ts';
-import { canOverrideRegistrationBlock, classBookingRequiresPaymentMethod, enforceRegistration, getRegistrationEligibility } from './registration-eligibility.ts';
+import { canOverrideRegistrationBlock, classBookingRules, enforceRegistration, getRegistrationEligibility } from './registration-eligibility.ts';
 import { assertFamilyHomeSchoolClass } from './home-school.ts';
 import { assertUuid } from './query.ts';
+import { assertHoldLimits } from './school-settings-read.ts';
 import {
   assertBookingWindow,
   assertCancelWindow,
@@ -239,7 +240,11 @@ export async function handlePlatform(input: {
     if (role !== 'owner' && !actor.locationIds.includes(home)) throw new CrmError(404, 'not_found', 'Not found.');
     const school = search.get('locationId') || home;
     if (role !== 'owner' && !actor.locationIds.includes(school)) throw new CrmError(404, 'not_found', 'Not found.');
-    const eligibility = await getRegistrationEligibility(pool, memberId, { locationId: school, asOf: chicagoToday(now) });
+    const eligibility = await getRegistrationEligibility(pool, memberId, {
+      locationId: school,
+      asOf: chicagoToday(now),
+      ...classBookingRules(await loadSchoolBookingSettings(pool, school), env),
+    });
     return {
       status: 200,
       body: {
@@ -365,7 +370,7 @@ export async function handlePlatform(input: {
         targetId: parts[2],
         overrideReason: body.overrideReason ?? body.override_reason,
         asOf: chicagoToday(now),
-        requirePaymentMethod: classBookingRequiresPaymentMethod(env),
+        ...classBookingRules(bookingSettings, env),
       });
       const booked = await pool.query(
         `select count(*)::int as n from bookings where session_id = $1 and status = 'booked'`,
@@ -1106,12 +1111,23 @@ export async function handlePlatform(input: {
   if (method === 'POST' && parts[1] === 'holds' && parts[3] === 'decision') {
     if (!canApproveHolds(role)) throw new CrmError(403, 'forbidden', 'School lead approval required.');
     const hold = await pool.query(
-      `select h.id, ms.location_id from holds h join memberships ms on ms.id = h.membership_id where h.id = $1`,
+      `select h.id, h.membership_id, h.start_on::text as start_on, h.end_on::text as end_on, ms.location_id
+         from holds h join memberships ms on ms.id = h.membership_id where h.id = $1`,
       [parts[2]],
     );
     if (!hold.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
     if (role !== 'owner' && !actor.locationIds.includes(hold.rows[0].location_id)) throw new CrmError(404, 'not_found', 'Not found.');
     const status = body.decision === 'denied' ? 'denied' : 'approved';
+    if (status === 'approved') {
+      const row = hold.rows[0];
+      await assertHoldLimits(pool, {
+        membershipId: String(row.membership_id),
+        locationId: String(row.location_id),
+        startOn: String(row.start_on),
+        endOn: row.end_on ? String(row.end_on) : null,
+        exceptHoldId: String(row.id),
+      });
+    }
     await pool.query(`update holds set status = $2 where id = $1`, [parts[2], status]);
     await pool.query(
       `insert into audit_log (actor_email, action, entity_type, entity_id, location_id) values ($1, $2, 'hold', $3, $4)`,

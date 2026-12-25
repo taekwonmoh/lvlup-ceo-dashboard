@@ -29,6 +29,7 @@ import { SCHOOL_LIST } from './school-scope.ts';
 import { resendSender } from './email-resend.ts';
 import { twilioSender } from './sms-twilio.ts';
 import type { Queryable } from './payment-link.ts';
+import { schoolSendsReceipts } from './school-settings-read.ts';
 import {
   sendReceipt,
   sendPaymentFailed,
@@ -142,6 +143,8 @@ export type StaffTaskEntry = {
 };
 
 export type FollowUpDeps = TransactionalDeps & {
+  /** False when the school turned receipts off in Settings. */
+  receiptsOn?: (locationId: string) => Promise<boolean>;
   env?: FollowUpEnv;
   recordActivity?: (entry: ActivityEntry) => Promise<void>;
   createStaffTask?: (entry: StaffTaskEntry) => Promise<void>;
@@ -227,6 +230,10 @@ export async function applyPaymentFollowUp(deps: FollowUpDeps, event: PaymentEve
     if (event.outcome === 'charged' || event.outcome === 'refunded' || event.outcome === 'voided') {
       if (!paymentReceiptsEnabled(env)) {
         out.receipt = disabled('receipt');
+        return out;
+      }
+      if (deps.receiptsOn && !await deps.receiptsOn(event.locationId)) {
+        out.receipt = { ...disabled('receipt'), reason: 'school_receipts_off' };
         return out;
       }
       const refund = event.outcome !== 'charged';
@@ -384,6 +391,7 @@ export function followUpDepsFromEnv(
   const token = env.TWILIO_AUTH_TOKEN;
   return {
     env,
+    ...(client ? { receiptsOn: (locationId: string) => schoolSendsReceipts(client, locationId) } : {}),
     ...(emailKey ? { emailSender: resendSender({ apiKey: emailKey }) } : {}),
     ...(sid && token ? { smsSender: twilioSender({ accountSid: sid, authToken: token }) } : {}),
     recordActivity: client

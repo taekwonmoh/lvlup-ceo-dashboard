@@ -358,28 +358,6 @@ async function optionalQuery(pool: SqlPool, sql: string, params: unknown[] = [])
   }
 }
 
-export async function readFeeSchedule(pool: { query: (sql: string, params?: unknown[]) => Promise<{ rows?: Array<Record<string, unknown>> }> }): Promise<FeeSchedule> {
-  let res: { rows?: Array<Record<string, unknown>> } | null = null;
-  try {
-    res = await pool.query('select card_bps, card_fixed_cents, ach_mode, ach_bps, ach_flat_cents, tuition_on, events_on, parties_on from fee_pass_settings where id = $1', ['default']);
-  } catch (err) {
-    if (dbOptional(err)) return { ...DEFAULT_FEE_SCHEDULE };
-    throw err;
-  }
-  const row = res?.rows?.[0];
-  if (!row) return { ...DEFAULT_FEE_SCHEDULE };
-  return cleanFeeSchedule({
-    cardBps: Number(row.card_bps),
-    cardFixedCents: Number(row.card_fixed_cents),
-    achMode: row.ach_mode === 'flat' ? 'flat' : 'percent',
-    achBps: Number(row.ach_bps),
-    achFlatCents: Number(row.ach_flat_cents),
-    tuition: row.tuition_on !== false,
-    events: row.events_on === true,
-    parties: row.parties_on === true,
-  });
-}
-
 function assertDate(value: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new CrmError(400, 'bad_date', 'Use a calendar date.');
   return value;
@@ -399,13 +377,11 @@ export async function handleGrowth(input: {
   const { method, body, pool } = input;
 
   if (method === 'GET') {
-    const schedule = await readFeeSchedule(pool);
     return {
       status: 200,
       body: {
         ...OFF,
         asOf,
-        fees: feePreview(schedule),
         pipeline: pipelineBoard(asOf),
         lists: SAVED_LISTS.map(list => ({ ...list, count: runSmartList(list.filters).length })),
         reviews: REVIEWS,
@@ -421,16 +397,8 @@ export async function handleGrowth(input: {
   const action = String(body.action || '');
 
   if (action === 'fees') {
-    const schedule = cleanFeeSchedule(body.schedule as Partial<FeeSchedule>);
-    const saved = await optionalQuery(
-      pool,
-      `insert into fee_pass_settings (id, card_bps, card_fixed_cents, ach_mode, ach_bps, ach_flat_cents, tuition_on, events_on, parties_on, proshop_on, belt_test_fee_cents)
-       values ('default', $1, $2, $3, $4, $5, $6, $7, $8, false, 0)
-       on conflict (id) do update set card_bps = excluded.card_bps, card_fixed_cents = excluded.card_fixed_cents, ach_mode = excluded.ach_mode, ach_bps = excluded.ach_bps, ach_flat_cents = excluded.ach_flat_cents, tuition_on = excluded.tuition_on, events_on = excluded.events_on, parties_on = excluded.parties_on, proshop_on = false, belt_test_fee_cents = 0, updated_at = now()
-       returning id`,
-      [schedule.cardBps, schedule.cardFixedCents, schedule.achMode, schedule.achBps, schedule.achFlatCents, schedule.tuition, schedule.events, schedule.parties],
-    );
-    return { status: 200, body: { ...feePreview(schedule), persisted: !!saved, proshopOn: false, beltTestFeeCents: 0 } };
+    // This saved one table for every school that no charge ever read.
+    throw new CrmError(410, 'fees_moved', 'Card and bank fees are set per school in Settings, Payments. Nothing was saved.');
   }
 
   if (action === 'pipeline') {

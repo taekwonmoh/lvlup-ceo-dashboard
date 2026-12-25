@@ -46,6 +46,17 @@ export function classBookingRequiresPaymentMethod(env?: RegistrationBillingEnv |
   return env?.BILLING_CHARGES_ENABLED === '1';
 }
 
+/** A school's card-on-file and past-due rules for a class booking. Events keep their own. */
+export function classBookingRules(
+  settings: { requireCardOnFile: boolean; disableOverdueBookings: boolean },
+  env?: RegistrationBillingEnv | null,
+): { requirePaymentMethod: boolean; blockPastDue: boolean } {
+  return {
+    requirePaymentMethod: classBookingRequiresPaymentMethod(env) && settings.requireCardOnFile,
+    blockPastDue: settings.disableOverdueBookings,
+  };
+}
+
 export type Obligation = {
   key: string;
   dueOn: string | null;
@@ -396,6 +407,8 @@ export function evaluateRegistrationEligibility(input: {
   asOf: string;
   /** When false, a missing card does not block. Default true keeps the live-billing rule. */
   requirePaymentMethod?: boolean;
+  /** When false, a past-due balance is reported in amountDue but does not block. */
+  blockPastDue?: boolean;
 }): RegistrationEligibility {
   const school = input.locationId;
   const exempt = exemptKind(input.memberStatus, input.memberships);
@@ -411,7 +424,7 @@ export function evaluateRegistrationEligibility(input: {
     amountDue += ob.amountCents;
   }
   const reasons: RegistrationReason[] = [];
-  if (amountDue > 0 || input.obligations.some(ob => obligationPastDue(ob, input.asOf))) {
+  if (input.blockPastDue !== false && input.obligations.some(ob => obligationPastDue(ob, input.asOf))) {
     reasons.push('past_due');
   }
   const relevant = relevantMemberships(input.memberships, school);
@@ -437,7 +450,7 @@ export function evaluateRegistrationEligibility(input: {
 export async function getRegistrationEligibility(
   db: Sql,
   memberId: string,
-  opts: { locationId?: string | null; asOf?: string; requirePaymentMethod?: boolean } = {},
+  opts: { locationId?: string | null; asOf?: string; requirePaymentMethod?: boolean; blockPastDue?: boolean } = {},
 ): Promise<RegistrationEligibility> {
   const found = await db.query(FACTS_SQL, [memberId]);
   const row = found.rows[0] as Record<string, unknown> | undefined;
@@ -471,6 +484,7 @@ export async function getRegistrationEligibility(
     obligations,
     asOf: opts.asOf || chicagoToday(),
     requirePaymentMethod: opts.requirePaymentMethod,
+    blockPastDue: opts.blockPastDue,
   });
 }
 
@@ -485,12 +499,14 @@ export async function enforceRegistration(
     overrideReason?: unknown;
     asOf?: string;
     requirePaymentMethod?: boolean;
+    blockPastDue?: boolean;
   },
 ): Promise<RegistrationEligibility> {
   const eligibility = await getRegistrationEligibility(db, input.memberId, {
     locationId: input.locationId,
     asOf: input.asOf,
     requirePaymentMethod: input.requirePaymentMethod,
+    blockPastDue: input.blockPastDue,
   });
   if (eligibility.exempt === 'missing') throw new CrmError(404, 'not_found', 'Not found.');
   if (eligibility.allowed) return eligibility;

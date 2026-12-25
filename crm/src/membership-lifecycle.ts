@@ -58,6 +58,7 @@ import {
   type HoldPreview,
 } from './hold-proration.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
+import { assertHoldLimits } from './school-settings-read.ts';
 
 // ===========================================================================
 // Flag — WRITES gated OFF by default. READS need no flag.
@@ -614,6 +615,7 @@ export async function freezeMembership(
   const clash = existing.find(f => f.status === 'active'
     && rangesOverlap(startOn, endOn, dateText(f.start_on) || startOn, f.indefinite || f.end_on == null ? null : dateText(f.end_on)));
   if (clash) throw new CrmError(409, 'hold_overlap', 'That membership already has a hold in this window.');
+  await assertHoldLimits(pool, { membershipId: membership.id, locationId: membership.location_id, startOn, endOn });
 
   const holdReason = holdReasonFor(reason || 'other');
   let freeze: FreezeRow;
@@ -745,6 +747,16 @@ async function endActiveFreeze(
   // until that date, so billing does not restart early.
   if (mode === 'ended' && resumeOn > today) {
     const scheduledEnd = resumeOn < freezeStart ? freezeStart : resumeOn;
+    const oldEnd = dateText(target.end_on);
+    if (oldEnd && scheduledEnd > oldEnd) {
+      await assertHoldLimits(pool, {
+        membershipId: membership.id,
+        locationId: membership.location_id,
+        startOn: freezeStart,
+        endOn: scheduledEnd,
+        exceptHoldId: target.hold_id ? String(target.hold_id) : null,
+      });
+    }
     let updated: FreezeRow;
     try {
       updated = await withTx(pool, async (client: Sql) => {
@@ -930,6 +942,15 @@ export async function patchFreeze(
   const clash = rows.find(row => row.status === 'active' && String(row.id) !== freezeId
     && rangesOverlap(startOn, endOn, dateText(row.start_on) || startOn, row.indefinite || row.end_on == null ? null : dateText(row.end_on)));
   if (clash) throw new CrmError(409, 'hold_overlap', 'That membership already has a hold in this window.');
+  if (endOn !== dateText(target.end_on)) {
+    await assertHoldLimits(pool, {
+      membershipId: membership.id,
+      locationId: membership.location_id,
+      startOn,
+      endOn,
+      exceptHoldId: target.hold_id ? String(target.hold_id) : null,
+    });
+  }
   const reason = input.reason === undefined ? (target.reason || '') : cleanReason(input.reason, false);
   const billingMode = input.billingMode === undefined ? normalizeBillingMode(target.billing_mode) : normalizeBillingMode(String(input.billingMode));
   const holdFeeCents = input.holdFeeCents === undefined ? moneyOf(target.hold_fee_cents) : holdFeeCentsOf(input.holdFeeCents);
@@ -981,7 +1002,7 @@ export async function patchFreeze(
 }
 
 /** Keep the member pipeline and the hold/cancel approval queue on the same freeze row. */
-export async function syncPipelineHold(pool: SqlPool, input: {
+export async function syncPipelineHold(pool: Sql, input: {
   memberId: string;
   actorEmail: string | null;
   action: 'hold' | 'resume';
@@ -1021,6 +1042,12 @@ export async function syncPipelineHold(pool: SqlPool, input: {
   }
   const startOn = input.today;
   const endOn = input.resumeOn || null;
+  const current = await pool.query(
+    `/* hold-billing */
+     select id::text as id from holds where membership_id = $1 and status = 'active' order by start_on desc limit 1`,
+    [membershipId],
+  );
+  await assertHoldLimits(pool, { membershipId, locationId, startOn, endOn, exceptHoldId: current.rows[0]?.id ?? null });
   const inserted = await pool.query(
     `insert into holds (membership_id, start_on, end_on, reason, status, note)
      values ($1, $2::date, $3::date, $4::hold_reason, 'active', $5)

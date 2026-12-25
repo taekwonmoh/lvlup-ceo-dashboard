@@ -10,7 +10,7 @@
  * This module does not mint Firebase claims and does not call Firebase.
  */
 import type { Actor, Role } from './auth.ts';
-import { assertStaff } from './auth.ts';
+import { assertFinance, assertStaff, canSeeLocation } from './auth.ts';
 import { CrmError } from './errors.ts';
 import type { PlatformRole } from './scope.ts';
 
@@ -255,11 +255,37 @@ export function assertSwitch(actor: Actor, key: AccessKey): void {
   }
 }
 
+/** Without switches, only an admin has the settings right. */
+export function canEditSettings(actor: Actor): boolean {
+  if (actor.role !== 'admin' && actor.role !== 'staff') return false;
+  return actor.access ? actor.access.settings === true : actor.role === 'admin';
+}
+
+/** An owner login: every school. A login limited to some schools carries the staff role. */
+export function isOwnerActor(actor: Actor): boolean {
+  return actor.role === 'admin' && !(actor.access && actor.locationIds.length);
+}
+
+/**
+ * The one check every settings read and write makes. `locationId` null means every
+ * school, which only an owner may touch. Money settings also need the revenue right.
+ */
+export function assertSettingsAccess(actor: Actor | null, locationId: string | null, opts: { money?: boolean } = {}): Actor {
+  if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+  if (!canEditSettings(actor)) throw new CrmError(403, 'forbidden', 'Settings access required.');
+  if (locationId ? !canSeeLocation(actor, locationId) : !isOwnerActor(actor)) {
+    throw new CrmError(403, 'forbidden', 'That school is not on this login.');
+  }
+  if (opts.money) assertFinance(actor);
+  return actor;
+}
+
 /** Which switch a route needs. Null means the route is not switch-gated. */
 export function capabilityForRoute(method: string, parts: string[]): AccessKey | null {
   if (parts[0] !== 'v1') return null;
   const head = parts[1] || '';
-  if (head === 'admin') return 'settings';
+  if (head === 'admin' || head === 'settings') return 'settings';
+  if (method !== 'GET' && (head === 'tax-rates' || (head === 'households' && parts[2] === 'discount-rules'))) return 'settings';
   if (head === 'financials' || head === 'finance' || head === 'qbo' || head === 'accounting') return 'revenue';
   if (head === 'account-adjustments' || head === 'refunds') return 'billing';
   if (head === 'billing') return 'billing';

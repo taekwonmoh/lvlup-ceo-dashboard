@@ -4,7 +4,13 @@
  */
 import { assertFinance, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
-import { readFeeSchedule } from './growth-desk.ts';
+import { LOCATION_IDS } from './automations.ts';
+import { DEFAULT_PROCESSING_FEE, type FeeConfig } from './billing-rules.ts';
+import { processingFeeCents } from './billing-wave2.ts';
+import { merchantAccountKey } from './billing.ts';
+import { feeGroup } from './growth-desk.ts';
+import { loadMerchantFee } from './pos-method.ts';
+import type { Queryable } from './payment-link.ts';
 import {
   SELECT_QBO_MAPPINGS,
   UPSERT_QBO_MAPPING,
@@ -16,6 +22,7 @@ import {
   journalFiles,
   type QboCatalog,
   type QboExport,
+  type QboLedgerLine,
   type StoredMapRow,
 } from './qbo-export.ts';
 
@@ -108,6 +115,29 @@ function publicExport(report: QboExport) {
   };
 }
 
+/** Each school's own pass-on fee, from the same row its tuition charges use. Tuition only. */
+async function tuitionFees(pool: MapPool): Promise<(line: QboLedgerLine) => number> {
+  const fees = new Map<string, FeeConfig>();
+  for (const id of LOCATION_IDS) {
+    fees.set(id, await loadMerchantFee(pool as unknown as Queryable, merchantAccountKey(id)).catch(err => {
+      if (dbMissing(err)) return DEFAULT_PROCESSING_FEE;
+      throw err;
+    }));
+  }
+  return line => {
+    const fee = fees.get(line.locationId);
+    if (!fee || line.method !== 'card' || feeGroup(line.categoryId) !== 'tuition') return 0;
+    return processingFeeCents({
+      amountCents: Math.max(0, line.grossCents - line.creditCents),
+      method: 'card',
+      cardFeeBps: fee.cardFeeBps,
+      cardFeeFixedCents: fee.cardFeeFixedCents,
+      achFeeCents: fee.achFeeCents,
+      passThrough: fee.passThrough,
+    });
+  };
+}
+
 export async function handleQuickbooksHttp(input: {
   method: string;
   parts: string[];
@@ -147,7 +177,7 @@ export async function handleQuickbooksHttp(input: {
       through: search.get('through') || undefined,
       asOf: search.get('asOf') || undefined,
       catalog,
-      feeSchedule: search.get('passThrough') === '1' ? await readFeeSchedule(pool) : undefined,
+      feeSchedule: search.get('passThrough') === '1' ? await tuitionFees(pool) : undefined,
     });
     const format = search.get('format') || 'preview';
     if (format === 'csv') {

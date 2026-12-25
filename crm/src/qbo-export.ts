@@ -66,6 +66,9 @@ export type QboLedgerLine = {
   memo: string;
 };
 
+/** One schedule for every line, or each school's own fee for a line. */
+export type FeeSource = FeeSchedule | ((line: QboLedgerLine) => number);
+
 type Seed = [id: string, kind: QboKind, brand: QboBrand, name: string, accountName: string, className: string, sortOrder: number];
 
 const SEED: Seed[] = [
@@ -464,7 +467,8 @@ type Bucket = {
   memos: string[];
 };
 
-function lineFee(line: QboLedgerLine, schedule?: FeeSchedule): number {
+function lineFee(line: QboLedgerLine, schedule?: FeeSource): number {
+  if (typeof schedule === 'function') return schedule(line);
   if (schedule) return policyFeeCents(line, schedule);
   const captured = line.grossCents - line.creditCents;
   return processingFeeCents(captured, line.method);
@@ -488,7 +492,7 @@ function buildEntity(
   period: { from: string; through: string },
   catalog: QboCatalog,
   lines: QboLedgerLine[],
-  schedule?: FeeSchedule,
+  schedule?: FeeSource,
 ): EntityExport {
   const schools = new Set<string>(company.schools);
   const buckets = new Map<string, Bucket>();
@@ -697,7 +701,7 @@ export function buildQuickbooksExport(input: {
   asOf?: string;
   catalog?: QboCatalog;
   lines?: QboLedgerLine[];
-  feeSchedule?: FeeSchedule;
+  feeSchedule?: FeeSource;
 } = {}): QboExport {
   const catalog = input.catalog || defaultCatalog();
   const period = periodRange(input);

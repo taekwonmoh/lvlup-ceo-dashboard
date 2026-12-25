@@ -14,7 +14,9 @@ import { CrmError } from './errors.ts';
 import type { Sql } from './query.ts';
 import { rethrowDb } from './query.ts';
 import { assertStaff, type Actor } from './auth.ts';
+import { isLocationId } from './automations.ts';
 import { findCardPayload } from './card-guard.ts';
+import { assertSettingsAccess } from './staff-access.ts';
 
 export type HouseholdDiscountsEnv = { HOUSEHOLD_DISCOUNTS_ENABLED?: string };
 
@@ -160,6 +162,9 @@ export async function handleHouseholdDiscounts(input: {
     return { status: 200, body: { rules, enabled: false as const, persisted: false as const, disabled: true as const, charged: false as const } };
   }
 
+  // A rule for every school needs an owner.
+  for (const rule of rules) assertSettingsAccess(input.actor, isLocationId(rule.locationId) ? rule.locationId : null, { money: true });
+
   try {
     for (const rule of rules) {
       await input.pool.query(
@@ -176,7 +181,8 @@ export async function handleHouseholdDiscounts(input: {
            third_percent = excluded.third_percent, third_amount_cents = excluded.third_amount_cents,
            multi_week_min = excluded.multi_week_min, multi_week_kind = excluded.multi_week_kind,
            multi_week_percent = excluded.multi_week_percent, multi_week_amount_cents = excluded.multi_week_amount_cents,
-           updated_at = now()`,
+           updated_at = now()
+         where household_discount_rules.location_id = excluded.location_id`,
         [
           rule.id, rule.locationId, rule.program, rule.active, rule.mode,
           rule.secondChild.kind, rule.secondChild.percentOff, rule.secondChild.amountOffCents,

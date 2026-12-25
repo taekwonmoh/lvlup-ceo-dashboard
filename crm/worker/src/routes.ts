@@ -99,7 +99,7 @@ import { handleReviewRequests, isReviewRequestsPath } from '../../src/review-req
 import { handleReviewAutomation, isReviewAutomationPath } from '../../src/review-automation.ts';
 import { handleIncidents, isIncidentsPath } from '../../src/incidents.ts';
 import { handleHouseholdDiscounts, isHouseholdDiscountsPath } from '../../src/household-discount-rules.ts';
-import { handleGymdeskSettings, isGymdeskSettingsPath } from '../../src/gymdesk-settings-store.ts';
+import { handleSchoolSettings, isSchoolSettingsPath } from '../../src/school-settings.ts';
 import { handleGiftcards, isGiftcardsPath } from '../../src/giftcards-store.ts';
 import { handleCardUpdateLinks, handlePublicCardUpdate, isCardUpdateLinksPath, isPublicCardUpdatePath } from '../../src/card-update-links.ts';
 import { handleCardRescue, handlePublicCardRescue, isCardRescuePath, isPublicCardRescuePath } from '../../src/card-rescue.ts';
@@ -393,7 +393,6 @@ export type CrmRuntimeEnv = {
    *  sends a message; the guardian-notified flag is a RECORD only. */
   INCIDENTS_ENABLED?: string;
   HOUSEHOLD_DISCOUNTS_ENABLED?: string;
-  GYMDESK_SETTINGS_ENABLED?: string;
   GIFT_CARDS_ENABLED?: string;
   CARD_UPDATE_LINKS_ENABLED?: string;
   CARD_ON_FILE_ENABLED?: string;
@@ -1980,15 +1979,12 @@ export async function dispatchCrm(input: {
         env,
       });
     }
-    // Per-location GymDesk-style operations settings (staff HQ Settings console).
-    // GET reads the saved settings; PUT upserts, gated OFF by GYMDESK_SETTINGS_ENABLED
-    // (default '0') — while off it validates and echoes but persists nothing.
-    // Operational config; nothing here charges, credits, or sends.
-    if (isGymdeskSettingsPath(method, parts)) {
-      return await handleGymdeskSettings({
+    // The Settings area: one read per school, one partial save per section, and its
+    // history. Gated by role and school inside, not by an env flag. Never charges or sends.
+    if (isSchoolSettingsPath(method, parts)) {
+      return await handleSchoolSettings({
         method,
         parts,
-        search: url.searchParams,
         actor,
         body: method === 'GET' ? {} : await readJson(),
         pool: pool as unknown as SqlPool,
@@ -2178,9 +2174,8 @@ export async function dispatchCrm(input: {
     // pricing model). GET /v1/admin/bookings/:id and /admin/membership/:id return
     // the sample GymDesk policy for that school. GET /v1/admin/tax-rates lists each
     // school's sales-tax rate (reusing migration 044's tax_rates columns, no new
-    // table) with the read-only taxable-category reference, and PUT
-    // /v1/admin/tax-rates/:id sets one. Every endpoint is ADMIN-ONLY
-    // (reads included); the writes (add / edit / deactivate staff, edit a
+    // table) with the read-only taxable-category reference. Every endpoint needs the
+    // Settings right (reads included); the writes (add / edit / deactivate staff, edit a
     // location's name / active, and the booking / membership patches) are gated
     // behind ADMIN_SETTINGS_WRITE_ENABLED (default '0') — while off they return
     // disabled and persist nothing. Booking and membership patches are not stored

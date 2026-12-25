@@ -16,8 +16,8 @@ export function addDays(iso: string, days: number) {
   return dt.toISOString().slice(0, 10);
 }
 
-export function earliestCompletion(receivedOn: string) {
-  return addDays(receivedOn, NOTICE_DAYS);
+export function earliestCompletion(receivedOn: string, noticeDays = NOTICE_DAYS) {
+  return addDays(receivedOn, noticeDays);
 }
 
 export type BillDecision = {
@@ -38,6 +38,8 @@ export function billingDecision(input: {
   /** Staff-chosen cancel date. When set, drafts on or after this date stop,
    *  including a date later than received + 30 days. */
   cancelEffectiveOn?: string | null;
+  /** The school's cancellation notice, when it saved one. */
+  noticeDays?: number;
   holdFee: HoldFeePolicy;
 }): BillDecision {
   if (input.biller !== 'lvlup') return { bill: false, reason: 'still_on_gymdesk', holdFeeCents: 0 };
@@ -60,7 +62,7 @@ export function billingDecision(input: {
   if (input.cancelEffectiveOn) {
     if (input.nextBillOn >= input.cancelEffectiveOn) return { bill: false, reason: 'notice_complete', holdFeeCents: 0 };
   } else if (input.cancelReceivedOn) {
-    const end = earliestCompletion(input.cancelReceivedOn);
+    const end = earliestCompletion(input.cancelReceivedOn, input.noticeDays);
     if (input.nextBillOn >= end) return { bill: false, reason: 'notice_complete', holdFeeCents: 0 };
   }
   return { bill: true, reason: 'due', holdFeeCents: 0 };

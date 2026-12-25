@@ -19,6 +19,7 @@ import { expandTemplates, openHours, type ClassTemplate } from './class-calendar
 import { CrmError } from './errors.ts';
 import { assertCaptcha, assertRateLimit, type PublicGuardEnv } from './public-guard.ts';
 import type { Sql } from './query.ts';
+import { savedSettings } from './school-settings-read.ts';
 import { DENIED_PROJECT_REFS } from './test-copy-guard.ts';
 
 export type WebsiteHandoffEnv = PublicGuardEnv & {
@@ -162,7 +163,10 @@ export function hoursFor(locationId: SchoolId) {
   };
 }
 
-export function publicSchedule(input: { school: string; week?: string; enabled: boolean }) {
+/** Address and hours a school saved in Settings. */
+export type SavedSchoolInfo = { address: string; hours: { monThu: string; fri: string; sat: string; sun: string } };
+
+export function publicSchedule(input: { school: string; week?: string; enabled: boolean; info?: SavedSchoolInfo | null }) {
   const locationId = schoolId(input.school);
   const anchor = /^\d{4}-\d{2}-\d{2}$/.test(String(input.week || '')) ? String(input.week) : chicagoToday();
   const from = mondayOf(anchor);
@@ -179,8 +183,8 @@ export function publicSchedule(input: { school: string; week?: string; enabled: 
     charged: false as const,
     locationId,
     schoolName: SCHOOL_LABEL[locationId],
-    address: SCHOOL_ADDRESS[locationId],
-    hours: hourText,
+    address: input.info?.address ?? SCHOOL_ADDRESS[locationId],
+    hours: input.info?.hours ?? hourText,
     weekOf: from,
     through,
     sessions,
@@ -278,25 +282,25 @@ function publicOffer(row: PrepaidOffer) {
   };
 }
 
-export function shopCatalog(school: string) {
+export function shopCatalog(school: string, info?: SavedSchoolInfo | null) {
   const locationId = schoolId(school);
   return {
     locationId,
     schoolName: SCHOOL_LABEL[locationId],
-    address: SCHOOL_ADDRESS[locationId],
+    address: info?.address ?? SCHOOL_ADDRESS[locationId],
     items: MERCH.map(item => ({ ...item, page: `${PREVIEW_HOST}/shop.html?school=${locationId}&product=${item.slug}` })),
     prepaidPage: `${PREVIEW_HOST}/prepaid.html?school=${locationId}`,
     charged: false as const,
   };
 }
 
-export function prepaidCatalog(school: string) {
+export function prepaidCatalog(school: string, info?: SavedSchoolInfo | null) {
   const locationId = schoolId(school);
   const offers = PREPAID_OFFERS.filter(row => row.school === locationId).map(publicOffer);
   return {
     locationId,
     schoolName: SCHOOL_LABEL[locationId],
-    address: SCHOOL_ADDRESS[locationId],
+    address: info?.address ?? SCHOOL_ADDRESS[locationId],
     note: BELT_TEST_NOTE,
     offers,
     charged: false as const,
@@ -688,17 +692,19 @@ export async function handleWebsiteHandoff(input: {
   const { method, parts, env } = input;
   const ip = String(input.clientIp || '');
   const pool = input.pool;
+  const infoFor = async (school: string | null) =>
+    pool ? await savedSettings(pool, schoolId(school), 'info') as SavedSchoolInfo | null : null;
 
   if (parts[1] === 'public' && parts[2] === 'schedule' && method === 'GET') {
     const print = parts[3] === 'print';
     const enabled = print ? on(env.PUBLIC_PRINT_SCHEDULE_ENABLED) : on(env.PUBLIC_SCHEDULE_ENABLED);
-    const schedule = publicSchedule({ school: input.search.get('school') || '', week: input.search.get('week') || undefined, enabled });
+    const schedule = publicSchedule({ school: input.search.get('school') || '', week: input.search.get('week') || undefined, enabled, info: await infoFor(input.search.get('school')) });
     if (print && enabled) return { status: 200, body: schedule, text: printScheduleHtml(schedule), contentType: 'text/html; charset=utf-8' };
     return { status: 200, body: schedule };
   }
 
   if (parts[1] === 'public' && parts[2] === 'shop' && method === 'GET' && parts.length === 3) {
-    const catalog = shopCatalog(input.search.get('school') || '');
+    const catalog = shopCatalog(input.search.get('school') || '', await infoFor(input.search.get('school')));
     const enabled = on(env.PUBLIC_SHOP_ENABLED);
     return { status: 200, body: { ...catalog, enabled, disabled: !enabled, checkout: enabled } };
   }
@@ -716,7 +722,7 @@ export async function handleWebsiteHandoff(input: {
   }
 
   if (parts[1] === 'public' && parts[2] === 'prepaid' && method === 'GET' && parts.length === 3) {
-    const catalog = prepaidCatalog(input.search.get('school') || '');
+    const catalog = prepaidCatalog(input.search.get('school') || '', await infoFor(input.search.get('school')));
     const enabled = on(env.PUBLIC_SHOP_ENABLED);
     return { status: 200, body: { ...catalog, enabled, disabled: !enabled, checkout: enabled } };
   }
