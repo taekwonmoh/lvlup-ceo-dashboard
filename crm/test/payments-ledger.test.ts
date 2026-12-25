@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { signToken } from '../src/auth.ts';
+import { runDailyRecurringBilling } from '../src/daily-recurring-billing.ts';
 import { chicagoToday } from '../src/dates.ts';
 import { migrate } from '../src/migrate.ts';
 import { storeVaultedProfile } from '../src/payment-link.ts';
@@ -197,6 +198,7 @@ test('pressing the button again does not charge or save a second time', async ()
   const changed = await call(desk, 'POST', '/v1/pos/charge', { ...body, expectedTotalCents: 4220, lineItems: [{ ...BOW, qty: 2 }] })
     .catch(err => ({ status: err.status, body: { error: { code: err.code, message: err.message } } }));
   assert.equal(changed.body.error.code, 'earlier_sale_charged');
+  assert.match(changed.body.error.message, /\$21\.10 was charged to Visa ending 1111 for Hair Bow\./);
   assert.equal(charges.length, 1);
 });
 
@@ -234,14 +236,52 @@ test('a database failure after approval is still a charged sale, and the sweep s
   assert.equal((await ledger()).length, 1);
 });
 
-test('an old approved claim with no details is saved as an amount only, with no guessed tax', async () => {
+test('approved charges from before the ledger wait for a person, and are added or left out', async () => {
   await pool.query(
     `insert into billing_gateway_claims (idempotency_key, kind, location_id, amount_cents, invoice_number, status, gateway_trans_id, updated_at)
-     values ('old-claim-0001', 'charge', 'waunakee', 2110, 'posold', 'approved', '40050000001', now() - interval '1 day')`,
+     values ('old-claim-0001', 'charge', 'waunakee', 2110, 'posold1', 'approved', '40050000001', now() - interval '1 day'),
+            ('old-claim-0002', 'charge', 'waunakee', 100, 'posold2', 'approved', '40050000003', now() - interval '1 day')`,
   );
-  await sweepUnrecordedPayments(pool);
-  const [row] = await ledger();
-  assert.deepEqual([row.amount_cents, row.tax_cents, row.needs_details, row.member_id], [2110, 0, true, null]);
+  // It may be a test, or voided in Authorize.net since, so the daily run never adds it to revenue.
+  assert.deepEqual(await sweepUnrecordedPayments(pool), { found: 0, recorded: 0 });
+  assert.equal((await ledger()).length, 0);
+  const list = async (who: string) => (await call(who, 'GET', '/v1/billing/charges-to-check')).body.charges;
+  assert.deepEqual((await list(owner)).map((row: any) => [row.kind, row.canSettle]), [['not_saved', true], ['not_saved', true]]);
+  assert.equal((await list(desk))[0].canSettle, false);
+  const path = '/v1/billing/charges-to-check/';
+  assert.equal((await settled(call(desk, 'POST', path + 'old-claim-0001', { outcome: 'add' }))).status, 403);
+  assert.equal((await settled(call(lead, 'POST', path + 'old-claim-0001', { outcome: 'not_charged' }))).code, 'bad_outcome');
+  assert.equal((await call(lead, 'POST', path + 'old-claim-0001', { outcome: 'add' })).body.recorded, true);
+  assert.equal((await call(lead, 'POST', path + 'old-claim-0002', { outcome: 'leave_out' })).body.recorded, false);
+  const [row, ...rest] = await ledger();
+  assert.equal(rest.length, 0);
+  assert.deepEqual([row.amount_cents, row.tax_cents, row.needs_details, row.member_id, row.gateway_trans_id], [2110, 0, true, null, '40050000001']);
+  assert.deepEqual(await list(owner), []);
+  assert.deepEqual(await sweepUnrecordedPayments(pool), { found: 0, recorded: 0 });
+});
+
+test('a charge whose claim was not saved answers charged when the button is pressed again', async () => {
+  const broken = new Proxy(pool, {
+    get(target, prop) {
+      if (prop !== 'query') return Reflect.get(target, prop).bind?.(target) ?? Reflect.get(target, prop);
+      return (sql: any, params: any) => (/update billing_gateway_claims/.test(String(sql)) ? Promise.reject(new Error('connection lost')) : target.query(sql, params));
+    },
+  });
+  const body = sale();
+  const log = console.error;
+  console.error = () => {};
+  let first;
+  let still;
+  try {
+    first = await call(desk, 'POST', '/v1/pos/charge', body, { pool: broken });
+    still = await call(desk, 'POST', '/v1/pos/charge', body, { pool: broken });
+  } finally { console.error = log; }
+  assert.deepEqual([first.body.charged, still.status, still.body.charged], [true, 200, true]);
+  const again = await call(desk, 'POST', '/v1/pos/charge', body);
+  assert.deepEqual([again.status, again.body.charged, again.body.transactionId], [200, true, first.body.transactionId]);
+  assert.deepEqual([charges.length, (await ledger()).length], [1, 1]);
+  const claim = (await pool.query('select status, gateway_trans_id from billing_gateway_claims')).rows[0];
+  assert.deepEqual(claim, { status: 'approved', gateway_trans_id: first.body.transactionId });
 });
 
 test('a tuition payment from the daily run is saved once per claim key and once per transaction', async () => {
@@ -292,6 +332,57 @@ test('a tuition charge the billing run made but did not save is swept in once, a
   const listed = (await call(owner, 'GET', '/v1/billing/charges-to-check')).body.charges;
   assert.deepEqual(listed.map((charge: any) => [charge.memberName, charge.amountCents, charge.canSettle]), [['Riley Sample', 10300, false]]);
   await pool.query('delete from recurring_billing_items');
+});
+
+test('a daily tuition charge with a dropped connection is listed for staff, and one that was never sent is not', async () => {
+  const membership = (await pool.query(
+    `insert into memberships (family_id, location_id, plan_id, status, started_on, anchor_on, next_bill_on, autopay_method)
+     values ($1, 'waunakee', $2, 'active', '2026-01-01', '2026-01-01', '2027-01-01', 'card') returning id`, [FAMILY, PLAN],
+  )).rows[0].id;
+  await pool.query('insert into membership_members (membership_id, member_id) values ($1, $2)', [membership, MEMBER]);
+  const schedule = (await pool.query(
+    `insert into imported_billing_schedules (location_id, gymdesk_member_id, membership_id, amount_cents, billing_cadence, schedule_status, gymdesk_next_bill_on)
+     values ('waunakee', 'gd-31', $1, 10000, 'monthly', 'active', $2::date) returning id`, [membership, TODAY],
+  )).rows[0].id;
+  await pool.query(`update recurring_billing_config set enabled = true, dry_run = false`);
+  await pool.query(`update merchant_accounts set environment = 'live', live_billing_enabled = true where location_id = 'waunakee'`);
+  const run = (env: Record<string, string> = {}) => runDailyRecurringBilling(pool as any, {
+    ...ENV, AUTHORIZENET_MODE: 'live', AUTHORIZENET_LIVE: '1', PAYMENT_RECEIPTS_ENABLED: '0', EMAIL_DELIVERY_ENABLED: '0', ...env,
+  } as any, { billDate: TODAY, triggeredBy: 'cron' }, { fetch: (async () => { throw new TypeError('network down'); }) as unknown as typeof fetch, followUp: { env: {} } as any });
+  const list = async () => {
+    await pool.query(`update recurring_billing_items set updated_at = now() - interval '10 minutes'`);
+    return (await call(owner, 'GET', '/v1/billing/charges-to-check')).body.charges;
+  };
+  try {
+    const result = await run();
+    assert.equal(result.errorCount, 1, JSON.stringify(result.items));
+    const [row, ...rest] = await list();
+    assert.equal(rest.length, 0);
+    assert.deepEqual(
+      [row.kind, row.memberName, row.amountCents, row.reason, row.invoiceNumber, row.canSettle],
+      ['tuition', 'Riley Sample', result.items[0].totalCents, 'Authorize.net did not give an answer.', result.items[0].invoiceNumber, false],
+    );
+    // The billing change saves this as its own status. A payment in the ledger is an answer.
+    await pool.query(`alter table recurring_billing_items drop constraint recurring_billing_items_status_check`);
+    await pool.query(`update recurring_billing_items set status = 'unconfirmed'`);
+    assert.equal((await list()).length, 1);
+    await recordGatewayPayment(pool, {
+      claimKey: recurringClaimKey(schedule, TODAY), locationId: 'waunakee', paidOn: TODAY, method: 'card', transactionId: '40050000031',
+      source: 'recurring', lines: [{ category: 'tuition', amountCents: 10000 }],
+    });
+    assert.deepEqual(await list(), []);
+    await pool.query('delete from manual_payments');
+    await pool.query('delete from recurring_billing_items');
+
+    // No login for the school, so nothing was sent and there is nothing to look up.
+    assert.equal((await run({ AUTHORIZENET_API_LOGIN_ID: '', AUTHORIZENET_TRANSACTION_KEY: '' })).errorCount, 1);
+    assert.deepEqual(await list(), []);
+  } finally {
+    await pool.query('delete from recurring_billing_items');
+    await pool.query('delete from imported_billing_schedules where id = $1', [schedule]);
+    await pool.query(`update recurring_billing_config set enabled = false, dry_run = true`);
+    await pool.query(`update merchant_accounts set environment = 'sandbox', live_billing_enabled = false where location_id = 'waunakee'`);
+  }
 });
 
 // ---- Prices, promos, paused schools ----------------------------------------
@@ -521,7 +612,8 @@ test('an unclear charge is listed for staff after a few minutes, and settling it
   assert.deepEqual(fresh.body.charges, [], JSON.stringify(fresh.body));
   await pool.query(`update billing_gateway_claims set updated_at = now() - interval '10 minutes'`);
   const [row] = (await call(desk, 'GET', '/v1/billing/charges-to-check')).body.charges;
-  assert.deepEqual([row.key, row.memberName, row.amountCents, row.description, row.canSettle], [key, 'Riley Sample', 2110, 'Hair Bow', true]);
+  assert.deepEqual([row.key, row.memberName, row.amountCents, row.description, row.canSettle], [key, 'Riley Sample', 2110, 'Hair Bow', false]);
+  assert.equal((await call(lead, 'GET', '/v1/billing/charges-to-check')).body.charges[0].canSettle, true);
   const verona = login({ email: 'v@example.test', locationIds: ['verona'], platformRole: 'school_lead' });
   assert.deepEqual((await call(verona, 'GET', '/v1/billing/charges-to-check')).body.charges, []);
 

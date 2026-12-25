@@ -8,15 +8,16 @@ import vm from 'node:vm';
 const source = readFileSync(fileURLToPath(new URL('../ui/payment-checks.js', import.meta.url)), 'utf8');
 const CHARGE = {
   key: 'pos-sale-1', chargedAt: '2026-12-01T18:00:00Z', locationId: 'waunakee', memberName: '<b>Riley</b>', amountCents: 2110,
-  description: 'Hair Bow', methodLabel: 'Visa ending 1111', invoiceNumber: 'pos123', canSettle: true,
+  description: 'Hair Bow', methodLabel: 'Visa ending 1111', invoiceNumber: 'pos123', kind: 'unclear', reason: '', transactionId: null, canSettle: true,
 };
 
 function boot(answer: (path: string, options?: any) => any, live = true) {
   const root: any = { CrmUi: { school: (id: string) => ({ name: id === 'waunakee' ? 'Waunakee' : '' }) } };
-  const field = { value: '' };
+  const field = { value: '', key: '', getAttribute: () => field.key };
+  const clock = { now: 1_000_000 };
   const toasts: string[] = [];
   const calls: Array<{ path: string; method: string; body?: any }> = [];
-  vm.runInNewContext(source, { globalThis: root, document: { getElementById: () => field }, Date, encodeURIComponent });
+  vm.runInNewContext(source, { globalThis: root, document: { getElementById: () => field }, Date: class extends Date { static now() { return clock.now; } }, encodeURIComponent });
   const ctx = {
     live, token: () => 'token-1', render() {}, toast: (_kind: string, text: string) => { toasts.push(text); },
     esc: (value: unknown) => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'),
@@ -32,7 +33,7 @@ function boot(answer: (path: string, options?: any) => any, live = true) {
     await new Promise(resolve => setImmediate(resolve));
     return String(root.CrmPaymentChecks[panel](ctx));
   };
-  return { show, press, calls, toasts, field };
+  return { show, press, calls, toasts, field, clock };
 }
 
 test('unclear charges are listed with their names escaped, and nothing shows when there are none', async () => {
@@ -74,9 +75,53 @@ test('"It was charged" needs a transaction ID, and says saved only after the ser
 });
 
 test('a daily billing charge can be seen here but not settled', async () => {
-  const html = await boot(() => ({ ok: true, body: { charges: [{ ...CHARGE, canSettle: false }] } })).show('chargesHtml');
+  const html = await boot(() => ({ ok: true, body: { charges: [{ ...CHARGE, kind: 'tuition', reason: 'Authorize.net did not give an answer.', canSettle: false }] } })).show('chargesHtml');
   assert.match(html, /daily billing run/);
+  assert.match(html, /did not give an answer/);
   assert.doesNotMatch(html, /data-act="check-open"/);
+});
+
+test('the list is read again once it is over a minute old, and typing survives it', async () => {
+  let rows = [CHARGE];
+  const page = boot(() => ({ ok: true, body: { charges: rows } }));
+  await page.show('chargesHtml');
+  await page.press('check-open', { 'data-key': CHARGE.key });
+  Object.assign(page.field, { value: '4005', key: CHARGE.key });
+  rows = [CHARGE, { ...CHARGE, key: 'pos-sale-2', memberName: 'Avery' }];
+  assert.doesNotMatch(await page.show('chargesHtml'), /Avery/);
+  assert.equal(page.calls.length, 1);
+  page.clock.now += 61_000;
+  const html = await page.show('chargesHtml');
+  assert.match(html, /Avery/);
+  assert.match(html, /value="4005"/);
+  assert.equal(page.calls.length, 2);
+  // What was typed for one charge never lands on another.
+  await page.press('check-open', { 'data-key': 'pos-sale-2' });
+  assert.match(await page.show('chargesHtml'), /data-key="pos-sale-2" value=""/);
+});
+
+test('a login that cannot settle is told who to tell, and gets no form', async () => {
+  const html = await boot(() => ({ ok: true, body: { charges: [{ ...CHARGE, canSettle: false }] } })).show('chargesHtml');
+  assert.match(html, /Tell the owner or school lead what you find/);
+  assert.doesNotMatch(html, /data-act="check-/);
+});
+
+test('an old approved charge is added or left out, without asking for its transaction ID again', async () => {
+  const old = { ...CHARGE, kind: 'not_saved', transactionId: '40050000001', memberName: '', description: '' };
+  const page = boot((_path, options) => (options?.method === 'POST'
+    ? { ok: true, body: { settled: true, charged: true, recorded: options.body.outcome === 'add' } } : { ok: true, body: { charges: [old] } }));
+  const closed = await page.show('chargesHtml');
+  assert.match(closed, /not refunded or voided/);
+  assert.match(closed, /Transaction ID 40050000001/);
+  await page.press('check-open', { 'data-key': old.key });
+  assert.doesNotMatch(await page.show('chargesHtml'), /<input/);
+  await page.press('check-add', { 'data-key': old.key });
+  await page.show('chargesHtml');
+  await page.press('check-open', { 'data-key': old.key });
+  await page.press('check-leave-out', { 'data-key': old.key });
+  assert.deepEqual(page.calls.filter(call => call.method === 'POST').map(call => call.body.outcome), ['add', 'leave_out']);
+  assert.match(page.toasts[0], /now in the payment history/);
+  assert.match(page.toasts[1], /^Left out/);
 });
 
 test('a receipt switch changes only after the server saves it, and says when email is off for everyone', async () => {

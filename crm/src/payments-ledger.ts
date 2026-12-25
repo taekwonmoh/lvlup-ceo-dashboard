@@ -234,7 +234,7 @@ export async function findGatewayPayment(db: Queryable, transactionId: string): 
   };
 }
 
-/** A stored claim as a ledger payment. An old claim has only its amount, school, and date. */
+/** A stored claim as a ledger payment. A claim from before the ledger has only its amount, school, and date. */
 export function paymentFromClaim(row: Record<string, any>): GatewayPayment {
   const base = {
     claimKey: String(row.idempotency_key),
@@ -263,6 +263,9 @@ export const CLAIM_COLUMNS = `c.idempotency_key, c.location_id, c.amount_cents, 
 /**
  * Save any approved charge that has no ledger row: the Worker stopped, or the database
  * was down, right after the card was charged. Safe to run at any time.
+ *
+ * Approved charges from before the ledger have no details and are left out. Some were
+ * tests, or were voided or refunded in Authorize.net, so charges-to-check.ts asks a person.
  */
 export async function sweepUnrecordedPayments(db: Queryable): Promise<{ found: number; recorded: number }> {
   // The ledger row was saved but the claim was not, so the charge still looks unclear.
@@ -271,12 +274,12 @@ export async function sweepUnrecordedPayments(db: Queryable): Promise<{ found: n
         set status = 'approved', gateway_trans_id = p.gateway_trans_id, needs_staff = false, staff_reason = null, updated_at = now()
        from manual_payments p
       where p.claim_key = c.idempotency_key and p.entry_type = 'payment' and p.line_no = 1
-        and c.kind = 'charge' and c.status = 'pending'`,
+        and c.kind = 'charge' and (c.status = 'pending' or c.staff_reason = 'unconfirmed')`,
   );
   const claims = await db.query(
     `select ${CLAIM_COLUMNS}
        from billing_gateway_claims c
-      where c.kind = 'charge' and c.status = 'approved' and c.updated_at < now() - interval '2 minutes'
+      where c.kind = 'charge' and c.status = 'approved' and c.detail is not null and c.updated_at < now() - interval '2 minutes'
         and not exists (select 1 from manual_payments p where p.entry_type = 'payment'
                           and (p.claim_key = c.idempotency_key or p.gateway_trans_id = c.gateway_trans_id))
       order by c.created_at limit 500`,

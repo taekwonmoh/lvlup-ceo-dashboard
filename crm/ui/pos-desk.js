@@ -139,7 +139,7 @@
   // One number per sale. The server charges a number once, so a second tap cannot charge twice.
   var saleKey = '';
   var saleBusy = false;
-  /** 'charge' or 'cash' after an answer that does not say whether the money moved. */
+  /** 'charge' or 'cash' after an answer that does not say whether the money moved. 'charged' when an earlier try already took it. */
   var saleUnsure = '';
   /** The buyer's saved methods at the school making the sale. */
   var saved = null;
@@ -1201,7 +1201,7 @@
     };
     saleNote = note;
     clearSaleState();
-    toast(ctx, paid && paid.stockFailed ? 'bad' : 'ok', note);
+    toast(ctx, paid && (paid.stockFailed || paid.amountUnsure) ? 'bad' : 'ok', note);
   }
 
   /** The items at their shop price. The server takes off the promo and adds the tax. */
@@ -1261,6 +1261,17 @@
       if (!res || res.offline || body.unconfirmed || res.status >= 500) {
         return stopSale(ctx, errorText(res, 'The connection dropped, so this card may or may not have been charged. Tap the charge button again to check. It will not charge twice.'), 'charge');
       }
+      var code = body.error && body.error.code;
+      // The buyer or school changed after a first try that may have been charged. Keep the number, so only a new sale can go on.
+      if (code === 'key_in_use') return stopSale(ctx, 'This sale changed after the first try, and that try may have been charged. Nothing was charged this time. Check the first one before you start a new sale.', 'charge');
+      if (code === 'earlier_sale_charged') {
+        // These items are partly paid for. Leaving them up would charge the family for them again.
+        cart = [];
+        miscDraft = null;
+        miscOpen = false;
+        clearSaleState();
+        return stopSale(ctx, errorText(res, '') + ' Ring up only what was not in the first try. Stock did not change for the first try, so correct any shop items in Inventory.', 'charged');
+      }
       saleKey = '';
       if (res.demo) return stopSale(ctx, 'Sign in to charge a card. Nothing was charged.');
       if (res.ok) return stopSale(ctx, 'Card charges are turned off. Nothing was charged.');
@@ -1284,7 +1295,9 @@
     return ctx.api('/v1/pos/manual-payment', { method: 'POST', body: payload }).then(function (res) {
       var body = (res && res.body) || {};
       if (res && res.ok && body.persisted) {
-        return { charged: false, methodLabel: METHOD_LABELS[payMethod], taxCents: body.taxCents == null ? input.taxCents : body.taxCents, reference: String(body.paymentRef || '').slice(0, 8).toUpperCase(), receiptEmail: body.receiptEmail };
+        // It is saved either way. Say the amount is right only when the server confirmed it.
+        var matched = Number.isInteger(body.taxCents) && body.totalCents === payload.expectedTotalCents;
+        return { charged: false, amountUnsure: !matched, methodLabel: METHOD_LABELS[payMethod], taxCents: matched ? body.taxCents : input.taxCents, reference: String(body.paymentRef || '').slice(0, 8).toUpperCase(), receiptEmail: body.receiptEmail };
       }
       if (res && res.status === 409 && body.error && body.error.code === 'possible_duplicate') {
         return stopSale(ctx, 'A matching payment is already recorded, so this one was not recorded again. If that was this sale, start a new sale.', 'cash');
@@ -1339,6 +1352,7 @@
 
   function paidNote(ctx, paid, totalCents) {
     if (paid.charged) return ctx.money(totalCents + paid.taxCents) + ' charged to ' + paid.methodLabel + '.' + receiptText(paid.receiptEmail);
+    if (paid.amountUnsure) return 'The ' + paid.methodLabel.toLowerCase() + ' payment was saved, but the saved amount may not be ' + ctx.money(totalCents + paid.taxCents) + '. Ask the owner to check it. Do not ring this sale up again.';
     if (paid.reference) return ctx.money(totalCents + paid.taxCents) + ' ' + paid.methodLabel.toLowerCase() + ' recorded.' + receiptText(paid.receiptEmail);
     return 'Sale completed with no charge.';
   }
