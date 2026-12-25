@@ -6,12 +6,11 @@
  * settled, the roster says who paid, and the same thing cannot be paid for twice.
  */
 import { canSeeLocation, type Actor } from './auth.ts';
-import { billToTake } from './billing-price.ts';
+import { billToTake, deskKeptCents } from './billing-price.ts';
 import { asDay } from './dates.ts';
 import { CrmError } from './errors.ts';
 import type { Queryable } from './payment-link.ts';
 import { addPaymentTask } from './payment-tasks.ts';
-import { TUITION_KINDS } from './payments-ledger.ts';
 import type { PosCategoryId } from './pos-charge.ts';
 import { assertUuid } from './query.ts';
 
@@ -26,6 +25,8 @@ export type DeskDue = {
   periodOn: string | null;
   /** The sign-up, for an event. */
   refId: string | null;
+  /** Already paid for this bill when it was looked at, and not all of it. The rest can be taken once. */
+  seenCents?: number;
 };
 
 type Wanted = {
@@ -60,14 +61,21 @@ async function billDue(db: Queryable, actor: Actor, due: Record<string, unknown>
     throw new CrmError(409, 'bill_changed', `This payment is not on this member any more. Open the profile again. ${sale.nothing}`);
   }
   if (bill.state === 'paid') throw new CrmError(409, 'already_paid', `This payment is already recorded as paid. ${sale.nothing}`);
+  const found: DeskDue = {
+    key: `bill:${scheduleId}:${dueOn}`, category: goNinja(bill.locationId) ? 'gn_classes' : 'tuition', addsFee: true,
+    membershipId: bill.membershipId, periodOn: dueOn, refId: null, ...(bill.seenCents > 0 ? { seenCents: bill.seenCents } : {}),
+  };
+  // A card with no answer has its own message, which says where to look.
+  if (bill.state !== 'desk') await assertNotPaid(db, found, sale.nothing);
   if (bill.state !== 'desk') throw new CrmError(409, 'not_at_desk', `This payment is not taken at the desk now. Open the profile again. ${sale.nothing}`);
   if (bill.amountCents !== sale.lines[0].amountCents) {
     throw new CrmError(409, 'total_changed', `The payment is now $${(bill.amountCents / 100).toFixed(2)}. Open the profile again. ${sale.nothing}`);
   }
-  return {
-    key: `bill:${scheduleId}:${dueOn}`, category: goNinja(bill.locationId) ? 'gn_classes' : 'tuition', addsFee: true,
-    membershipId: bill.membershipId, periodOn: dueOn, refId: null,
-  };
+  if (bill.look.length && due.looked !== true) {
+    throw new CrmError(409, 'look_first',
+      `A payment of ${bill.look.map(row => `$${(row.cents / 100).toFixed(2)} on ${row.on}`).join(' and ')} may already cover this. Open the profile again and check it first. ${sale.nothing}`);
+  }
+  return found;
 }
 
 async function eventDue(db: Queryable, actor: Actor, id: string, sale: Wanted): Promise<DeskDue> {
@@ -112,14 +120,10 @@ export async function assertNotPaid(db: Queryable, due: DeskDue, nothing: string
       limit 1`,
     [due.key, saleKey || ''],
   )).rows[0];
-  const kept = (await db.query(
-    due.refId
-      ? `select coalesce(sum(amount_cents), 0)::int as cents from manual_payments where ref_id = $1 and status = 'paid'`
-      : `select coalesce(sum(amount_cents), 0)::int as cents from manual_payments
-          where membership_id = $1::uuid and period_on = $2::date and kind = any($3::text[]) and status = 'paid'`,
-    due.refId ? [due.refId] : [due.membershipId, due.periodOn, TUITION_KINDS],
-  )).rows[0];
-  if (Number(kept.cents) > 0) throw new CrmError(409, 'already_paid', `This is already recorded as paid. ${nothing}`);
+  const kept = due.refId
+    ? Number((await db.query(`select coalesce(sum(amount_cents), 0)::int as cents from manual_payments where ref_id = $1 and status = 'paid'`, [due.refId])).rows[0].cents)
+    : await deskKeptCents(db, due.membershipId!, due.periodOn!);
+  if (kept > (due.seenCents || 0)) throw new CrmError(409, 'already_paid', `This is already recorded as paid. ${nothing}`);
   if (open) {
     throw new CrmError(409, 'charge_unanswered',
       `A card may already have been charged for this. Look for ${open.invoice_number} in Authorize.net, then answer it under Billing, Charges to check. ${nothing}`);

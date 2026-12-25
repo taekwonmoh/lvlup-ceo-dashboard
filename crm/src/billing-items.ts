@@ -102,6 +102,34 @@ export async function reopenReturnedBill(db: Sql, transactionId: string, why: Ba
 }
 
 /**
+ * A register payment for one bill was given back whole, or voided because it was rung up by
+ * mistake, so that month is owed again and the desk can take it. Part of a refund, or a payment
+ * that was not taken for one bill, leaves it closed. Call it after the refund is saved.
+ */
+export async function reopenRefundedBill(db: Sql, input: { paymentRef: string; membershipId: string; periodOn: string; kinds: string[] }): Promise<boolean> {
+  const row = (await db.query(
+    `update recurring_billing_items i
+        set status = 'skipped', live_claim = false, needs_staff = true, retry_on = null, reason = 'payment_refunded', settled_with = k.parts,
+            amount_cents = greatest(0, i.amount_cents - k.cents), fee_cents = 0, total_cents = greatest(0, i.amount_cents - k.cents), updated_at = now()
+       from (select b.id, coalesce(jsonb_agg(x) filter (where x->>'ref' <> $1::text), '[]'::jsonb) as parts, coalesce(sum((x->>'cents')::int) filter (where x->>'ref' <> $1::text), 0)::int as cents
+               from recurring_billing_items b, jsonb_array_elements(b.settled_with) x group by b.id) k
+      where k.id = i.id and i.membership_id = $2::uuid and i.bill_date = $3::date and i.status = 'settled'
+        and i.settled_with @> jsonb_build_array(jsonb_build_object('source', 'ledger', 'ref', $1::text))
+        and (select coalesce(sum(p.amount_cents), 0) from manual_payments p
+              where (p.payment_ref = $1::uuid or p.refund_of = $1::uuid) and p.status = 'paid' and p.kind = any($4::text[])) <= 0
+      returning i.amount_cents`,
+    [input.paymentRef, input.membershipId, input.periodOn, input.kinds],
+  )).rows[0];
+  if (!row) return false;
+  await db.query(
+    `update billing_charge_ledger set status = 'failed', needs_staff = true, retry_on = null, failure_reason = 'payment_refunded', amount_cents = $3, fee_cents = 0, updated_at = now()
+      where membership_id = $1 and period_on = $2::date and status = 'settled'`,
+    [input.membershipId, input.periodOn, row.amount_cents],
+  );
+  return true;
+}
+
+/**
  * The same for bills a register, one-off, or plan payment had settled. Only what the payment
  * no longer covers is owed again: `backCents` is the tuition that went back, and a payment
  * can have paid several bills. Call it after the money back is saved. Answers how many

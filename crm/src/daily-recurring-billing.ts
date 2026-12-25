@@ -252,8 +252,9 @@ export async function saveLedger(client: Sql, line: { membershipId: string | nul
 }
 
 /** Another payment, or a credit, covered this bill. */
-async function settleLine(ctx: RunContext, line: PlanLine): Promise<RunLine> {
+export async function settleLine(ctx: RunContext, line: PlanLine, first?: (client: Sql) => Promise<void>): Promise<RunLine> {
   const itemId = await withTx(ctx.pool, async client => {
+    if (first) await first(client);
     if (line.kind === 'due') await lockDue(client, line);
     const id = await saveItem(client, ctx, line, { status: 'settled', needsStaff: false });
     await useCredit(client, line, ctx);
@@ -288,7 +289,7 @@ async function saveDecision(ctx: RunContext, line: PlanLine): Promise<RunLine> {
   return runLine(line, 'decision', { itemId });
 }
 
-async function skipLine(ctx: RunContext, line: PlanLine): Promise<RunLine> {
+export async function skipLine(ctx: RunContext, line: PlanLine): Promise<RunLine> {
   if (line.kind === 'due' && line.moveTo) {
     const moveTo = line.moveTo;
     await withTx(ctx.pool, async client => {
@@ -790,7 +791,7 @@ async function listRuns(pool: SqlPool, actor: Actor, search: URLSearchParams) {
   const limit = Number.isInteger(asked) && asked > 0 && asked <= 200 ? asked : 50;
   const config = await loadBillingConfig(pool);
   const runs = await pool.query(
-    `select ${RUN_COLUMNS} from recurring_billing_runs where location_ids is null or location_ids && $1::text[] order by run_date desc, started_at desc limit ${limit}`,
+    `select ${RUN_COLUMNS} from recurring_billing_runs where (location_ids is null or location_ids && $1::text[]) and actor_email is distinct from 'system:desk-payments' order by run_date desc, started_at desc limit ${limit}`,
     [seesRun(actor)],
   );
   return { status: 200, body: { config, runs: runs.rows.map(row => runView(row, actor, false)) } };

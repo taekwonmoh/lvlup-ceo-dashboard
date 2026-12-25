@@ -8,7 +8,7 @@
  * Nothing here charges a card or calls the network.
  */
 import { addDays, type Cadence } from './billing.ts';
-import { advanceBillDate, cadenceOf, dateAfterHold, dueDateOf, holdOn, loadHolds, longPriceSql, merchantAccountId } from './billing-plan.ts';
+import { advanceBillDate, cadenceOf, dateAfterHold, dueDateOf, holdOn, loadHolds, longPriceSql, merchantAccountId, paidDaysAfterMove } from './billing-plan.ts';
 import { asDay } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { inclusiveDays } from './hold-proration.ts';
@@ -63,17 +63,32 @@ async function moveOneTimeChange(client: Sql, input: { scheduleId: string; from:
  * The desk may have taken this bill already, before its day. The payment is kept by the bill's day, so it
  * goes along, or the family would be asked for the same month twice. A card charge with no answer yet, too.
  */
-async function moveDeskPayment(client: Sql, input: { scheduleId: string; from: string; to: string }): Promise<void> {
+async function moveDeskPayment(client: Sql, input: { scheduleId: string; from: string; to: string; anchorDay?: number }): Promise<void> {
+  const row = (await client.query(
+    `/* hold-billing */
+     select s.billing_cadence, ms.anchor_day,
+            (select array_agg(distinct p.period_on::text) from manual_payments p
+              where p.membership_id = s.membership_id and p.period_on >= $2::date and p.source is distinct from 'recurring' and p.entry_type = 'payment' and p.status = 'paid') as paid,
+            (select array_agg(c.detail->'due'->>'periodOn') from billing_gateway_claims c
+              where c.kind = 'charge' and c.detail->'due'->>'key' like 'bill:' || s.id || ':%') as asked
+       from imported_billing_schedules s left join memberships ms on ms.id = s.membership_id where s.id = $1`,
+    [input.scheduleId, input.from],
+  )).rows[0];
+  const anchor = input.anchorDay ?? (row?.anchor_day == null ? dayOf(input.to) : Number(row.anchor_day));
+  // Months paid ahead go along, so two payments never end up on one bill.
+  const moves = [...paidDaysAfterMove([...new Set<string>([...(row?.paid || []), ...(row?.asked || [])])].sort(), input.from, input.to, cadenceOf(row?.billing_cadence), anchor)];
+  const days = [input.scheduleId, moves.map(([from]) => from), moves.map(([, to]) => to)];
   await client.query(
-    `/* hold-billing */ update manual_payments p set period_on = $3::date from imported_billing_schedules s
-      where s.id = $1 and p.membership_id = s.membership_id and p.period_on = $2::date and p.source is distinct from 'recurring'`,
-    [input.scheduleId, input.from, input.to],
+    `/* hold-billing */ update manual_payments p set period_on = m.to_day from imported_billing_schedules s, unnest($2::date[], $3::date[]) as m(from_day, to_day)
+      where s.id = $1 and p.membership_id = s.membership_id and p.period_on = m.from_day and p.source is distinct from 'recurring'`,
+    days,
   );
   await client.query(
     `/* hold-billing */ update billing_gateway_claims
-        set detail = jsonb_set(jsonb_set(jsonb_set(detail, '{periodOn}', to_jsonb($3::text)), '{due,periodOn}', to_jsonb($3::text)), '{due,key}', to_jsonb($2::text))
-      where kind = 'charge' and detail->'due'->>'key' = $1`,
-    [`bill:${input.scheduleId}:${input.from}`, `bill:${input.scheduleId}:${input.to}`, input.to],
+        set detail = jsonb_set(jsonb_set(jsonb_set(detail, '{periodOn}', to_jsonb(m.to_day)), '{due,periodOn}', to_jsonb(m.to_day)), '{due,key}', to_jsonb('bill:' || $1::text || ':' || m.to_day))
+       from unnest($2::text[], $3::text[]) as m(from_day, to_day)
+      where kind = 'charge' and detail->'due'->>'key' = 'bill:' || $1::text || ':' || m.from_day`,
+    days,
   );
 }
 
@@ -87,7 +102,7 @@ export async function moveBillingDay(client: Sql, input: { scheduleId: string; t
     const move = { scheduleId: input.scheduleId, from: String(was.due_on), to: input.to };
     await moveChosenCredit(client, move);
     await moveOneTimeChange(client, move);
-    await moveDeskPayment(client, move);
+    await moveDeskPayment(client, { ...move, anchorDay: dayOf(input.to) });
   }
   await setBillDate(client, input);
   // A person picked a day after the hold. The hold does not move the bill again from there.

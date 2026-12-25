@@ -327,7 +327,8 @@ async function decideSchedule(pool: SqlPool, env: RecurringBillingEnv, deps: Dai
   const plan = await planFamily(pool, { scheduleId: schedule.id, on: today });
   const line = plan.lines.find(row => row.kind === 'due' && row.scheduleId === schedule.id && row.membershipId && row.nextOn && row.reason !== 'two_schedules' && row.reason !== 'plan_replaced');
   if (!line) throw new CrmError(409, 'not_due', 'No bill is due for this member.');
-  if (NOT_BILLED_HERE.has(line.blockedBy)) throw new CrmError(409, line.blockedBy!, `${REASON_TEXT[line.blockedBy!]} Nothing was changed.`);
+  // GymDesk bills it, so there is nothing to answer here. A student who joined here is only paid for at the desk.
+  if (NOT_BILLED_HERE.has(line.blockedBy) && !line.deskOnly) throw new CrmError(409, line.blockedBy!, `${REASON_TEXT[line.blockedBy!]} Nothing was changed.`);
   const status = action === 'waive' ? 'waived' : 'settled';
   const settledWith = action === 'waive' ? [] : paymentsUsed(line, body.payment);
   const runId = await startRun(pool, { on: today, mode: 'live', triggeredBy: 'manual', actorEmail: actor.email, locationIds: [locationId] });

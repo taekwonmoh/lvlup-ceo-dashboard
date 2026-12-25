@@ -41,6 +41,8 @@ export const REASON_TEXT: Record<PlanReason | SchoolBlock, string> = {
   answered_not_charged: 'Checked in Authorize.net. It did not go through.',
   payment_returned: 'The bank returned this payment. Collect it at the register.',
   payment_disputed: 'The cardholder disputed this payment. Answer it in Authorize.net before you collect it again.',
+  payment_refunded: 'The payment for this month was given back in full, so the month is owed again.',
+  charge_unanswered: 'A card may already have been charged for this at the register. Answer it under Billing, Charges to check.',
   no_saved_method: 'No saved payment method.',
   card_expired: 'The saved card has expired.',
   gymdesk_payment: 'GymDesk already collected this.',
@@ -76,7 +78,7 @@ export const runText = (code: string | null): string | null => (code ? RUN_TEXT[
 /** A person can approve these. Everything else has to be fixed first. */
 export const CAN_APPROVE = new Set<string>([
   'late', 'older_period', 'second_plan', 'unpaid_in_person', 'pays_in_person', 'partial_payment', 'payment_month_unclear', 'paid_ahead',
-  'gymdesk_unclear', 'gymdesk_hold', 'gymdesk_also_paid', 'gymdesk_during_hold', 'other_plan_charged', 'other_school_payment', 'declined', 'charge_error', 'answered_not_charged', 'retry_later', 'over_day_cap',
+  'gymdesk_unclear', 'gymdesk_hold', 'gymdesk_also_paid', 'gymdesk_during_hold', 'other_plan_charged', 'other_school_payment', 'declined', 'charge_error', 'answered_not_charged', 'payment_refunded', 'retry_later', 'over_day_cap',
 ]);
 
 export type ChargeOffer = { totalCents: number; tuitionCents: number; creditCents: number; feeCents: number; methodLabel: string };

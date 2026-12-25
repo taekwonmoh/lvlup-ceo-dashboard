@@ -38,8 +38,9 @@ test('live desk index cache-busts every script and stylesheet', () => {
   const assets = [...html.matchAll(/\b(?:href|src)="(\.\/[^"]+)"/g)].map((row) => row[1]);
   assert.ok(assets.length >= 20);
   for (const asset of assets) {
-    assert.match(asset, /\?v=20261225-(readiness|holds)$/, asset);
+    assert.match(asset, /\?v=(20261225-(readiness|holds)|20261226-desk)$/, asset);
   }
+  assert.match(html, /src="\.\/ui\/upcoming-payment\.js\?v=20261226-desk"/);
   assert.match(html, /src="\.\/ui\/staff\.js\?v=20261225-holds"/);
   assert.match(html, /src="\.\/ui\/live-desk-data\.js\?v=20261225-readiness"/);
   assert.match(html, /src="\.\/ui\/studio-ops\.js\?v=20261225-readiness"/);

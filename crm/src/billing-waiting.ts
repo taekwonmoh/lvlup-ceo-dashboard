@@ -86,6 +86,9 @@ function whyNotQueued(item: { status: string; attempt: number; reason: string | 
   return line.method ? null : 'This family has no saved payment method that works here.';
 }
 
+/** Of the bills only the desk takes, the ones somebody has to answer for. The rest are taken on the profile. */
+const ASKED_AT_DESK = new Set<string>(['payment_month_unclear', 'paid_ahead', 'other_school_payment', 'gymdesk_unclear', 'payment_disputed', 'charge_unanswered']);
+
 /** Every bill waiting for a person at these schools: failed, unclear, and not yet decided. */
 export async function billsWaiting(pool: Queryable, env: ChargeEnv, locationIds: string[], today: string) {
   const config = await loadBillingConfig(pool);
@@ -96,11 +99,15 @@ export async function billsWaiting(pool: Queryable, env: ChargeEnv, locationIds:
     [locationIds],
   )).rows.map(itemView);
   const schools = await loadSchoolBilling(pool, today);
-  const started = locationIds.some(id => (schools.get(merchantAccountId(id, null))?.startOn || '9') <= today);
+  // Students who joined here before billing starts are paid for at the desk. A payment that may be for more than one month is asked about.
+  const desk = (await pool.query(
+    `select 1 from imported_billing_schedules where source = 'crm' and schedule_status = 'active' and crm_next_bill_on <= $1::date and location_id = any($2::text[]) limit 1`, [today, locationIds],
+  )).rows.length > 0;
+  const started = desk || locationIds.some(id => (schools.get(merchantAccountId(id, null))?.startOn || '9') <= today);
   // Before any school starts there is nothing to decide, and the Today page asks for this often.
   const lines = items.length || started ? (await planBillingRun(pool, { on: today, locationIds, config })).lines : [];
   const lineOf = new Map(lines.flatMap(line => (line.itemId ? [[line.itemId, line] as const] : [])));
-  const waiting = lines.filter(line => line.kind === 'due' && !NOT_BILLED_HERE.has(line.blockedBy) && (line.action === 'decide' || line.action === 'no_method' || line.reason === 'pays_in_person'));
+  const waiting = lines.filter(line => line.kind === 'due' && (!NOT_BILLED_HERE.has(line.blockedBy) || (line.deskOnly && ASKED_AT_DESK.has(line.reason || ''))) && (line.action === 'decide' || line.action === 'no_method' || line.reason === 'pays_in_person'));
   const offer = (line: PlanLine | undefined) => (chargingOn ? chargeOffer(line) : null);
   return {
     chargingOn,

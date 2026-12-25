@@ -1,6 +1,6 @@
 /**
  * The morning job, in order: plan changes whose day came, cancellations whose day came,
- * holds that ended, tuition, then payments and refunds that went through but were not saved,
+ * holds that ended, bills the desk was already paid for, tuition, then payments and refunds that went through but were not saved,
  * payments the bank took back, removed cards Authorize.net has not deleted yet, and Pro Shop
  * stock for paid sales and returns left half done.
  *
@@ -14,6 +14,7 @@
  */
 import { loadBillingConfig } from './billing-plan.ts';
 import { refreshHoldDate } from './billing-schedule.ts';
+import { settleDeskBills } from './desk-settle.ts';
 import { runDailyRecurringBilling, type DailyRunDeps, type RecurringBillingEnv } from './daily-recurring-billing.ts';
 import { chicagoToday } from './dates.ts';
 import { finishEventOrders } from './event-orders.ts';
@@ -92,6 +93,11 @@ export async function runDailyJobs(pool: SqlPool, env: RecurringBillingEnv & Wal
       if (!(await loadBillingConfig(pool)).finishMemberships) return { partial: false, detail: { off: true } };
       const out = await endFinishedHolds(pool, today);
       return { partial: out.failed.length > 0, detail: { ended: out.ended, failed: out.failed } };
+    } },
+    // Closes bills a register payment covers, for students this app does not charge yet. It charges nobody.
+    { job: 'desk_bills', run: async () => {
+      const out = await settleDeskBills(pool, { now });
+      return { partial: out.failed > 0, detail: { ...out } };
     } },
     // Retries of declined charges are part of the billing plan, so they follow the same rules.
     { job: 'billing', run: async () => {

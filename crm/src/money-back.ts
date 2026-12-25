@@ -7,7 +7,7 @@
  *
  * Nothing here calls the network.
  */
-import { reopenReturnedBill, reopenSettledBills } from './billing-items.ts';
+import { reopenRefundedBill, reopenReturnedBill, reopenSettledBills } from './billing-items.ts';
 import { asDay } from './dates.ts';
 import type { Queryable } from './payment-link.ts';
 import { splitCents, TUITION_KINDS } from './payments-ledger.ts';
@@ -230,6 +230,9 @@ export async function saveMoneyBack(client: Sql, back: MoneyBack): Promise<boole
     );
   }
   await returnBillCredits(client, back);
+  if ((back.type === 'refund' || back.type === 'void') && paid.membershipId && paid.periodOn && paid.source !== 'recurring') {
+    await reopenRefundedBill(client, { paymentRef: paid.paymentRef, membershipId: paid.membershipId, periodOn: paid.periodOn, kinds: TUITION_KINDS });
+  }
   await client.query(
     `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail)
      values ($1, $2, 'payment', $3, $4, $5::jsonb)`,

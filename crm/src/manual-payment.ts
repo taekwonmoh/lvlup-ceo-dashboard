@@ -34,6 +34,7 @@ import { claimKeyOk } from './gateway-claim.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { chicagoToday } from './dates.ts';
 import { lockDue, resolveDue, type DeskDue } from './desk-due.ts';
+import { settleAfterDeskPayment } from './desk-settle.ts';
 import type { FollowUpDeps } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
 import { isUuid, withTx, type Sql, type SqlPool } from './query.ts';
@@ -534,6 +535,7 @@ export async function handleManualPayment(input: {
     if (earlier) return earlier;
     throw new CrmError(409, 'key_in_use', 'That sale number was used for another sale. Refresh the page and start again.');
   }
+  await settleAfterDeskPayment(pool, { familyId: target.familyId, kinds: sale.lines.map(line => line.category) });
   let receiptEmail: ReceiptStatus | null = null;
   if (register) {
     receiptEmail = await emailSaleReceipt(pool, input.followUp, {

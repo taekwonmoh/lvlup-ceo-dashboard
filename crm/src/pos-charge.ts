@@ -29,10 +29,11 @@ import { DEFAULT_PROCESSING_FEE, priceCharge } from './billing-rules.ts';
 import { assertSchoolNotPaused } from './charge-ledger.ts';
 import { chicagoToday } from './dates.ts';
 import { resolveDue, tellIfSpotCanceled } from './desk-due.ts';
+import { settleAfterDeskPayment } from './desk-settle.ts';
 import { loadMerchantFee, resolveSavedMethod } from './pos-method.ts';
 import type { Queryable } from './payment-link.ts';
 import { recordGatewayPayment, spreadTaxAndFee, type GatewayPayment } from './payments-ledger.ts';
-import type { Sql } from './query.ts';
+import type { Sql, SqlPool } from './query.ts';
 import { assertAgreedTotal, priceSale } from './sale-pricing.ts';
 import { emailSaleReceipt, type ReceiptStatus } from './sale-receipt.ts';
 import { shopTaxMilli } from './tax.ts';
@@ -345,6 +346,7 @@ export async function handlePosCharge(input: {
     await tellIfSpotCanceled(input.db, due, {
       locationId: draft.locationId, memberId: draft.memberId, paymentRef: row.paymentRef ?? null, invoiceNumber, totalCents, what: draft.lines[0].description || 'an event',
     });
+    await settleAfterDeskPayment(input.db as unknown as SqlPool, { familyId: saved.familyId, kinds: sale.lines.map(line => line.category) });
     receiptEmail = await emailSaleReceipt(input.db, input.followUp, {
       source,
       locationId: draft.locationId,
