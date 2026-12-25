@@ -164,7 +164,7 @@ test('a past run says what happened in plain words', async () => {
   const [run] = (await call('GET', '/v1/admin/billing/runs')).runs;
   assert.match(run.errorText, /refused the login/);
   const { lines } = await call('GET', '/v1/admin/billing/runs/' + run.id);
-  assert.ok(lines.some((line: any) => line.reasonText === 'Pays by cash or check. Collect it at the desk.'));
+  assert.ok(lines.some((line: any) => line.reasonText === 'Pays by cash or check. An owner records it.'));
   assert.ok(lines.every((line: any) => !/^[a-z_]+$/.test(line.reasonText || '')));
 });
 

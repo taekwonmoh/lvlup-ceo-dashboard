@@ -3,7 +3,7 @@
  * schools; this applies the same limit to a direct link or id. A sibling at any of the
  * login's schools is enough. Answers 404, so an id does not confirm a family exists.
  */
-import { canSeeFamily, canSeeLocation, type Actor } from './auth.ts';
+import { canSeeFamily, canSeeLocation, moneyReaches, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import type { Queryable } from './payment-link.ts';
 import { platformRoleOf } from './scope.ts';
@@ -36,11 +36,11 @@ export function assertStatementAccess(actor: Actor): void {
   if (actor.access.revenue !== true) assertSwitch(actor, 'billing');
 }
 
-/** The same rule as a yes or no. */
-export function canSeeStatements(actor: Actor): boolean {
+/** The same rule as a yes or no. Name the school whenever the answer is about one. */
+export function canSeeStatements(actor: Actor, locationId?: string | null): boolean {
   try {
     assertStatementAccess(actor);
-    return true;
+    return locationId === undefined || moneyReaches(actor, locationId);
   } catch {
     return false;
   }

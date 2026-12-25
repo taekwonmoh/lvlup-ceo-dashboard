@@ -431,7 +431,7 @@ async function statusView(db: Sql, env: Env, locationId: string) {
 
 export async function readSettings(pool: SqlPool, actor: Actor | null, env: Env, locationId: string): Promise<Result> {
   const staff = assertSettingsAccess(actor, locationId);
-  const money = canSeeMoney(staff);
+  const money = canSeeMoney(staff, locationId);
   const sections: Values = {};
   for (const section of SECTIONS) {
     if (section === 'payments' && !money) continue;
@@ -458,7 +458,7 @@ async function readHistory(pool: SqlPool, actor: Actor | null, locationId: strin
         and ($3 or section not in ('payments', 'plans'))
       order by changed_at desc
       limit 200`,
-    [locationId, isOwnerActor(staff), canSeeMoney(staff)],
+    [locationId, isOwnerActor(staff), canSeeMoney(staff, locationId)],
   );
   return {
     status: 200,
@@ -530,7 +530,7 @@ export async function membershipsView(pool: SqlPool, actor: Actor, locationId: s
   const plans = (await listPlans(pool, locationId)).map(plan => ({ ...plan, amountCents: plan.priceCents, name: plan.name }));
   return {
     status: 200,
-    body: { locationId, plans: inGroups(plans), can: { change: canChange, oldPrices: canSeeMoney(actor) } },
+    body: { locationId, plans: inGroups(plans), can: { change: canChange, oldPrices: canSeeMoney(actor, locationId) } },
   };
 }
 

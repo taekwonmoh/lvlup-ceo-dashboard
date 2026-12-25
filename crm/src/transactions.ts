@@ -22,6 +22,7 @@ import { plain } from './payments-export.ts';
 import { orderItemsSql, orderListedSql } from './gymdesk-orders.ts';
 import { importedInLedgerSql, importedPriceSql, importedTotalSql } from './payments-ledger.ts';
 import { assertUuid } from './query.ts';
+import { canTakeCash } from './owner-rules.ts';
 import { canRefund, cardRefundsOn, type RefundEnv } from './refund-access.ts';
 import { platformRoleOf } from './scope.ts';
 import { assertSwitch } from './staff-access.ts';
@@ -202,7 +203,7 @@ export async function listTransactions(db: Queryable, actor: Actor, env: RefundE
       refundedCents,
       waitingCents,
       refundableCents,
-      canRefund: mayRefund && refundableCents > 0 && canSeeLocation(actor, String(row.location_id)) && (byHand || (cards && !!row.txn)),
+      canRefund: mayRefund && refundableCents > 0 && canSeeLocation(actor, String(row.location_id)) && (byHand ? canTakeCash(actor) : cards && !!row.txn),
     };
   });
   const paidCents = Number(sums.paid) || 0;

@@ -38,7 +38,7 @@ export async function ask(who: () => string, path: string, body?: unknown, metho
   }
 }
 export const sale = (cents: number) => ({ memberId: MEMBER, locationId: 'waunakee', expectedTotalCents: cents, lineItems: [{ kind: 'misc', category: 'tuition', description: 'Tuition', amountCents: cents, qty: 1 }] });
-export const cash = (dueOn: string | null, cents = 15000, over: Record<string, unknown> = {}) => ask(desk, '/v1/pos/manual-payment', {
+export const cash = (dueOn: string | null, cents = 15000, over: Record<string, unknown> = {}) => ask(owner, '/v1/pos/manual-payment', {
   ...sale(cents), method: 'cash', register: true, saleKey: `months-key-${++n}00000000`, confirmDuplicate: true, ...(dueOn ? { due: { scheduleId: schedule, dueOn } } : {}), ...over,
 });
 export const byCard = (dueOn: string, cents = 15000) => ask(desk, '/v1/pos/charge', {

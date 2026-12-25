@@ -10,7 +10,7 @@
  * This module does not mint Firebase claims and does not call Firebase.
  */
 import type { Actor, Role } from './auth.ts';
-import { assertFinance, assertStaff, canSeeLocation } from './auth.ts';
+import { assertFinance, assertStaff, canSeeLocation, moneyReaches, moneyRefused } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { moneyRule } from './money-routes.ts';
 import { platformRoleOf, type PlatformRole } from './scope.ts';
@@ -25,6 +25,9 @@ export const ACCESS_KEYS = [
   'messaging',
   'settings',
 ] as const;
+
+/** The switches that are about money. A person can have them at one school and not another. */
+export const MONEY_KEYS = ['revenue', 'billing', 'payroll', 'reports', 'pos'] as const;
 
 export type AccessKey = (typeof ACCESS_KEYS)[number];
 
@@ -131,6 +134,13 @@ function storedFlag(value: boolean | null | undefined): boolean | null {
   return null;
 }
 
+/**
+ * The schools of a grant row `g` where the money side is on. A missing column (before
+ * migration 190) reads as on, which is how it was.
+ */
+export const MONEY_SCHOOLS_SQL =
+  `coalesce(array_agg(g.location_id) filter (where g.location_id is not null and coalesce((to_jsonb(g)->>'money_access')::boolean, true)), '{}')`;
+
 /** Rows saved before the switches existed fall back to the old tier. */
 export function accessFromStored(row: StoredAccessRow): { preset: AccessPreset | null; access: StaffAccessMap } {
   const flags = [
@@ -189,6 +199,8 @@ export function actorFromStaffRow(row: StoredAccessRow & {
   email: string;
   active?: boolean | null;
   schools?: string[] | null;
+  /** Of those schools, the ones where the money side is on. Missing means every one. */
+  money_schools?: string[] | null;
 }, exp: number): Actor {
   const email = String(row.email || '').trim().toLowerCase();
   if (row.active === false) {
@@ -212,6 +224,12 @@ export function actorFromStaffRow(row: StoredAccessRow & {
   else if (preset === 'front_desk') platformRole = 'front_desk';
   else if (preset === 'instructor') platformRole = 'coach';
   else if (preset === 'manager') platformRole = 'school_lead';
+  const money = ownerWide || !Array.isArray(row.money_schools)
+    ? null
+    : schools.filter(id => row.money_schools!.map(String).includes(id));
+  const limited = money !== null && money.length < schools.length;
+  // Money at none of their schools is the same as having the money switches off.
+  if (limited && !money.length) for (const key of MONEY_KEYS) access[key] = false;
   return {
     role,
     email,
@@ -220,7 +238,9 @@ export function actorFromStaffRow(row: StoredAccessRow & {
     memberId: null,
     canFinance: access.revenue === true,
     platformRole,
+    ...(role === 'staff' && !preset ? { roleAssumed: true } : {}),
     access,
+    ...(limited ? { moneySchools: money } : {}),
     exp,
   };
 }
@@ -277,7 +297,10 @@ export function assertSettingsAccess(actor: Actor | null, locationId: string | n
   if (locationId ? !canSeeLocation(actor, locationId) : !isOwnerActor(actor)) {
     throw new CrmError(403, 'forbidden', 'That school is not on this login.');
   }
-  if (opts.money) assertFinance(actor);
+  if (opts.money) {
+    assertFinance(actor);
+    if (locationId && !moneyReaches(actor, locationId)) throw moneyRefused(locationId);
+  }
   return actor;
 }
 

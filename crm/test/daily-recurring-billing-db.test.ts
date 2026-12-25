@@ -625,7 +625,11 @@ test('card rescue: a school can queue one more try, or mark the bill paid', asyn
   assert.equal(w.charges.length, 6);
   // The button uses today's real date.
   await w.pool.query(`update recurring_billing_items set retry_on = '2027-01-09' where schedule_id = $1`, [a.schedule]);
-  const paid = await w.call(lead, 'POST', `/v1/billing/card-rescue/${await rescue(b)}/resolve`, { paid: true });
+  // No payment is saved for it, so somebody took cash or a check: only an owner can say so.
+  const refused = await w.call(lead, 'POST', `/v1/billing/card-rescue/${await rescue(b)}/resolve`, { paid: true });
+  assert.deepEqual([refused.status, refused.body.error.code], [403, 'owner_only_cash']);
+  const boss = w.login({ role: 'admin', email: 'owner@example.test', locationIds: [], platformRole: 'owner' });
+  const paid = await w.call(boss, 'POST', `/v1/billing/card-rescue/${await rescue(b)}/resolve`, { paid: true });
   assert.equal(paid.status, 200);
   assert.deepEqual([(await w.item(b, '2027-01-01')).status, await w.ledger(b, '2027-01-01')], ['settled', 'settled']);
   await w.at('2027-01-09').run();

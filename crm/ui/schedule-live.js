@@ -72,7 +72,7 @@
     host = ctx;
     var esc = ctx.esc;
     var tool = function (view, act, label) { return '<button type="button" class="chip' + (at.view === view ? ' on' : '') + '" data-act="' + act + '">' + label + '</button>'; };
-    var tools = '<div class="chips" aria-label="Class tools">' + tool('class', 'sched-new', 'Add a class') + tool('cancel', 'sched-exceptions', 'Cancel classes') + tool('copy', 'sched-copy', 'Copy from school') + '</div>' + backOnHtml(ctx);
+    var tools = '<div class="chips" aria-label="Class tools">' + tool('class', 'sched-new', 'Add a class') + (ctx.mayCancel === false ? '' : tool('cancel', 'sched-exceptions', 'Cancel classes')) + tool('copy', 'sched-copy', 'Copy from school') + '</div>' + backOnHtml(ctx);
     if (at.view === 'class') return tools + formHtml(ctx);
     if (at.view === 'cancel') return tools + cancelHtml(ctx);
     if (at.view === 'copy') return tools + copyHtml(ctx);
@@ -201,13 +201,13 @@
     var id = ' data-id="' + esc(cls.id) + '"';
     if (cls.status === 'cancelled') {
       return '<div class="card sched-session"><p><strong>Canceled.</strong> ' + esc(cls.cancelReason || '') + '</p>' +
-        (cls.date >= ctx.asOf ? button('sched-restore', 'Put this class back', id) + (ctx.compose ? button('sched-tell', 'Tell the families who were booked', id) : '') : '') + '</div>';
+        (cls.date >= ctx.asOf ? (ctx.mayCancel === false ? '' : button('sched-restore', 'Put this class back', id)) + (ctx.compose ? button('sched-tell', 'Tell the families who were booked', id) : '') : '') + '</div>';
     }
     if (cls.date < ctx.asOf) return '<div class="card sched-session"><p class="meta">Instructor: ' + esc(cls.instructor || 'None') + '</p></div>';
     var ask = at.ask === 'cancel:' + cls.id
       ? '<div id="sched-ask"><p>Cancel this class? ' + people(Number(cls.booked) || 0) + ' will be taken off the list.</p>' + reasonHtml(esc) +
         button('sched-cancel-ask', at.busy ? 'Saving…' : 'Yes, cancel this class', id + ' data-sure="1"', 'big primary') + button('sched-ask-no', 'No') + '</div>'
-      : button('sched-cancel-ask', 'Cancel this class', id);
+      : ctx.mayCancel === false ? '' : button('sched-cancel-ask', 'Cancel this class', id);
     return '<div class="card sched-session"><p class="meta">Instructor: ' + esc(cls.instructor || 'None') + (cls.substitute ? ' (substitute)' : '') + '</p>' +
       field('Substitute', '<select id="sched-sub">' + teacherRows([cls.locationId], cls.substitute, 'No substitute').map(function (row) {
         return '<option value="' + esc(row[0]) + '"' + (row[0] === (cls.substitute || '') ? ' selected' : '') + '>' + esc(row[1]) + '</option>';
@@ -375,6 +375,7 @@
     if (act === 'sched-back-done') { backOn = []; ctx.render(); return true; }
     if (act === 'sched-back-message') { ctx.compose({ channel: 'sms', replace: true, recipients: backOn }); return true; }
     if (act === 'sched-new') { at = fresh(); at.view = 'class'; at.draft = newDraft(ctx); ctx.render(); return true; }
+    if (act === 'sched-exceptions' && ctx.mayCancel === false) { ctx.toast('bad', 'Only a manager or an owner can cancel a class.'); return true; }
     if (act === 'sched-exceptions') { at = fresh(); at.view = 'cancel'; ctx.render(); return true; }
     if (act === 'sched-copy') { at = fresh(); at.view = 'copy'; ctx.render(); return true; }
     if (act === 'sched-close') { at = fresh(); ctx.render(); return true; }

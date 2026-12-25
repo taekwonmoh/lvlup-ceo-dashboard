@@ -18,11 +18,12 @@
  * are on. Nothing here charges a card.
  */
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { paymentsUsed, planFamily } from './billing-family.ts';
+import { paidCents, paymentsUsed, planFamily } from './billing-family.ts';
 import { closeBill, queueRetry, stopRetry } from './billing-items.ts';
 import { nextRun, prettyDay, schoolsCharging } from './billing-next-run.ts';
 import { billsWaiting, tryNextRun } from './billing-waiting.ts';
 import { CrmError } from './errors.ts';
+import { assertCanTakeCash } from './owner-rules.ts';
 import { rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { assertSwitch } from './staff-access.ts';
@@ -929,7 +930,10 @@ export async function handleCardRescue(input: {
     if (bill && paid) {
       const { schedule_id: scheduleId } = (await pool.query(`select schedule_id::text as schedule_id from recurring_billing_items where id = $1`, [bill])).rows[0];
       const line = (await planFamily(pool, { scheduleId, on: chicagoToday() })).lines.find(row => row.itemId === bill);
-      await closeBill(pool, { itemId: bill, status: 'settled', by: String(actor.email || ''), note: 'Marked paid in Card rescue.', settledWith: paymentsUsed(line) });
+      const settledWith = paymentsUsed(line);
+      // Without payments in the CRM that cover it, this says the family paid by cash or check.
+      if (line?.action !== 'settle' && paidCents(settledWith) < (line?.tuitionCents || 1)) assertCanTakeCash(actor, 'The CRM has no payment for this bill yet. Take it by card first, or ask an owner to mark it paid. Nothing was changed.');
+      await closeBill(pool, { itemId: bill, status: 'settled', by: String(actor.email || ''), note: 'Marked paid in Card rescue.', settledWith });
     }
     if (bill && !paid) await stopRetry(pool, bill);
     const status = paid ? 'paid' : 'resolved';

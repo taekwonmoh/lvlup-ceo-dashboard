@@ -5,8 +5,9 @@
  * returns the display name, first name, role, and school grants. It never
  * returns a sample name. Read-only.
  */
-import { assertStaff, type Actor } from './auth.ts';
+import { assertStaff, moneySchoolsOnly, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
+import { canCancelClass, canTakeCash } from './owner-rules.ts';
 import type { SqlPool } from './query.ts';
 import { canEnroll, platformRoleOf } from './scope.ts';
 
@@ -21,6 +22,12 @@ export type StaffMe = {
   canFinance: boolean;
   canEnroll: boolean;
   access: Actor['access'] | null;
+  /** Only an owner records cash and paper checks. */
+  canTakeCash: boolean;
+  /** A manager or an owner cancels a class or closes a day. */
+  canCancelClass: boolean;
+  /** The schools where this login has the money side. Null means all of its schools. */
+  moneySchools: string[] | null;
 };
 
 export function isStaffMePath(method: string, parts: string[]): boolean {
@@ -77,6 +84,9 @@ export function staffMeFromActor(actor: Actor, profile: { name: string; homeLoca
     canFinance: actor.canFinance === true,
     canEnroll: canEnroll(platformRoleOf(actor)),
     access: actor.access ?? null,
+    canTakeCash: canTakeCash(actor),
+    canCancelClass: canCancelClass(actor),
+    moneySchools: moneySchoolsOnly(actor),
   };
 }
 

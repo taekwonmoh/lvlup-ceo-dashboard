@@ -289,3 +289,29 @@ test('holds families place: off, with its numbers hidden, until the switch is on
   const last = desk.sent.at(-1)!;
   assert.deepEqual(last.body.changes, { familyHolds: true, familyHoldNoticeDays: 10, familyEmail: 'school@example.test' });
 });
+
+test('a login at two schools gets a payments switch for each school, and the save says which', async () => {
+  const access = { ...none, pos: true, revenue: true };
+  const desk = boot('#settings', { write: () => ok({ staff: { name: 'Ty Elm', active: true } }), staff: staff({
+    staff: [{ staffId: 's3', email: 'two@example.test', name: 'Ty Elm', firebaseRole: 'staff', dashRoleLabel: 'Lead', active: true, schools: ['waunakee', 'verona'], moneySchools: ['waunakee', 'verona'], preset: 'manager', presetLabel: 'Manager', access, canEdit: true }],
+    schools: ['waunakee', 'verona'], canGrant: KEYS,
+  }) });
+  await desk.settle();
+  await desk.go('staff');
+  desk.click('set-login-edit', { 'data-id': 's3' });
+  const switches = desk.html().match(/id="set-login-money-[a-zA-Z]+"[^>]*/g) || [];
+  assert.equal(switches.length, 2, switches.join(' '));
+  assert.ok(switches.every(one => / checked/.test(one)), 'both start on, as they are today');
+  desk.type('set-login-money', { 'data-key': 'verona' }, false);
+  desk.click('set-login-save');
+  await desk.settle();
+  assert.deepEqual(desk.sent.at(-1)!.body.moneySchools, ['waunakee']);
+});
+
+test('a login at one school has no payments switch for each school', async () => {
+  const desk = boot('#settings');
+  await desk.settle();
+  await desk.go('staff');
+  desk.click('set-login-edit', { 'data-id': 's1' });
+  assert.doesNotMatch(desk.html(), /set-login-money-/);
+});

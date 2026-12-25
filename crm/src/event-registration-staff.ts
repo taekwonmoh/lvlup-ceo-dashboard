@@ -28,7 +28,7 @@
  *     endpoint's own gate. Every response pins `charged:false`.
  */
 import { CrmError } from './errors.ts';
-import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { assertStaff, canSeeLocation, moneyReaches, type Actor } from './auth.ts';
 import { cardRequiredToBook, enforceRegistration, type RegistrationBillingEnv } from './registration-eligibility.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { findCardPayload } from './card-guard.ts';
@@ -402,7 +402,7 @@ export async function loadEventRosterRecords(pool: SqlPool, eventId: string): Pr
 
 /** What was paid, and who paid, is for the logins that can open billing at the school that was paid. */
 function seesPayment(actor: Actor, payment: { locationId: string }): boolean {
-  return canSeeStatements(actor) && canSeeLocation(actor, payment.locationId);
+  return canSeeStatements(actor, payment.locationId) && canSeeLocation(actor, payment.locationId);
 }
 
 const keptOf = (payment: SignupPayment) => payment.paymentCents - payment.refundedCents - payment.returnedCents - payment.disputedCents;
@@ -429,7 +429,7 @@ async function loadRoster(pool: SqlPool, actor: Actor, found: PublicEvent, enabl
     const payment = paid.get(row.id) ?? null;
     return {
       ...toRosterAttendee(row), name: payment?.guestName || row.name, payment: payment && seesPayment(actor, payment) ? payment : null,
-      unpaid: row.status === 'registered' && noPayment.has(row.id) && !(payment && keptOf(payment) > 0) ? spotPrice(event, row.kind === 'member' ? 'member' : 'guest') : null,
+      unpaid: row.status === 'registered' && noPayment.has(row.id) && !(payment && keptOf(payment) > 0) && (!event.locationId || moneyReaches(actor, event.locationId)) ? spotPrice(event, row.kind === 'member' ? 'member' : 'guest') : null,
     };
   });
   return {

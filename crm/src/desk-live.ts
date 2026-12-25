@@ -4,7 +4,7 @@
  * Read-only. Nothing here charges, sends, or writes.
  */
 import { ATTENDANCE_VISITS } from './attendance-days.ts';
-import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { assertStaff, canSeeLocation, moneyPart, moneyReaches, statusShown, type Actor } from './auth.ts';
 import { canSeeRevenue } from './desk-vitals.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { chicagoToday } from './dates.ts';
@@ -247,8 +247,10 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
   const asOf = DATE_RE.test(search.get('asOf') || '') ? String(search.get('asOf')) : chicagoToday();
   const scope = schoolScope(actor, search.get('locationId'));
   const window = monthWindow(asOf);
-  const showRevenue = canSeeRevenue(actor);
-  const showBilling = !actor.access || actor.access.billing === true;
+  // The money side can reach fewer of these schools than the classes and check-ins do.
+  const moneyScope = moneyPart(actor, scope);
+  const showRevenue = canSeeRevenue(actor) && moneyScope?.length !== 0;
+  const showBilling = (!actor.access || actor.access.billing === true) && moneyScope?.length !== 0;
   const weekStart = asOf;
 
   const [
@@ -264,7 +266,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     failedPayments,
   ] = await Promise.all([
     headcount(pool, scope),
-    showRevenue ? revenueCents(pool, scope, window.start, window.nextStart, asOf) : Promise.resolve(null),
+    showRevenue ? revenueCents(pool, moneyScope, window.start, window.nextStart, asOf) : Promise.resolve(null),
     countWhere(
       pool,
       `select count(*)::int as n from class_sessions
@@ -327,7 +329,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     ),
     // How many families, never how much. Null, drawn as a dash, when this cannot be read. Left out for a login without billing.
     showBilling
-      ? listFailedPayments(pool, {}, scope || [...LOCATION_IDS], new Date()).then(list => list.families, () => null)
+      ? listFailedPayments(pool, {}, moneyScope || [...LOCATION_IDS], new Date()).then(list => list.families, () => null)
       : undefined,
   ]);
 
@@ -345,7 +347,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
           and ${PAYMENT_REVENUE}
         and not ${importedInLedgerSql('imported_payments')}
         group by 1`,
-      [scope, trendStart, trendEnd, asOf],
+      [moneyScope, trendStart, trendEnd, asOf],
     )
     : [];
   const shopByMonth = showRevenue
@@ -358,7 +360,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
           and sold_on <= $4::date
           and ${PAID_ONLY}
         group by 1`,
-      [scope, trendStart, trendEnd, asOf],
+      [moneyScope, trendStart, trendEnd, asOf],
     )
     : [];
   const ledgerByMonth = showRevenue
@@ -371,7 +373,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
           and paid_on <= $4::date
           and ${PAID_ONLY}
         group by 1`,
-      [scope, trendStart, trendEnd, asOf],
+      [moneyScope, trendStart, trendEnd, asOf],
     )
     : [];
   const liveByMonth = showRevenue
@@ -388,7 +390,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
           and (c.created_at at time zone 'America/Chicago')::date < $3::date
           and (c.created_at at time zone 'America/Chicago')::date <= $4::date
         group by 1`,
-      [scope, trendStart, trendEnd, asOf],
+      [moneyScope, trendStart, trendEnd, asOf],
     )
     : [];
   const enrolledByMonth = await safeQuery(
@@ -545,6 +547,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       asOf,
       month: window.start.slice(0, 7),
       revenueCents: revenue,
+      ...(actor.moneySchools ? { revenueSchools: moneyScope } : {}),
       headcount: members,
       classesToday,
       attendanceToday,
@@ -866,7 +869,7 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
 
   const membership = await safeQuery(
     pool,
-    `select ms.id, ms.next_bill_on, ms.status, p.amount_cents, p.name as plan_name
+    `select ms.id, ms.location_id, ms.next_bill_on, ms.status, p.amount_cents, p.name as plan_name
        from membership_members mm
        join memberships ms on ms.id = mm.membership_id
        left join plans p on p.id = ms.plan_id
@@ -877,8 +880,10 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
     [memberId],
   );
   // An instructor login cannot open billing, so the profile leaves the money out.
-  const money = canSeeStatements(actor);
-  const bill = money && membership[0] ? await upcomingBill(pool, actor, String(membership[0].id)) : null;
+  const money = canSeeStatements(actor, locationId);
+  // A membership can be at another school than the student, with its own answer.
+  const price = money && !!membership[0] && moneyReaches(actor, String(membership[0].location_id));
+  const bill = price ? await upcomingBill(pool, actor, String(membership[0].id)) : null;
   // Each membership this student is on now, so staff can move one of them to another price.
   const current = await safeQuery(
     pool,
@@ -897,7 +902,7 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
   );
   const mayMove = membershipLifecycleEnabled(env) && canEnroll(platformRoleOf(actor));
   // The same rows as Billing, Transactions.
-  const { transactions: payments } = !money ? { transactions: [] } : await listTransactions(pool, actor, env, { locations: [...LOCATION_IDS], memberId, limit: 24 });
+  const { transactions: payments } = !money ? { transactions: [] } : await listTransactions(pool, actor, env, { locations: moneyPart(actor, [...LOCATION_IDS])!, memberId, limit: 24 });
   const checkins = await safeQuery(
     pool,
     `select distinct on (v.on_day) v.on_day as checkin_on, v.class_name, v.location_id
@@ -992,20 +997,20 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
       canSeeFamilyHolds: canSeeFamilyHolds(platformRoleOf(actor)),
       upcoming: membership[0]
         ? {
-          amountCents: money ? num(membership[0].amount_cents) : null,
-          nextBillOn: money && membership[0].next_bill_on ? dayOf(membership[0].next_bill_on) : null,
+          amountCents: price ? num(membership[0].amount_cents) : null,
+          nextBillOn: price && membership[0].next_bill_on ? dayOf(membership[0].next_bill_on) : null,
           planName: membership[0].plan_name ? String(membership[0].plan_name) : '',
-          membershipStatus: String(membership[0].status || ''),
+          membershipStatus: statusShown(actor, String(membership[0].location_id), String(membership[0].status || '')),
           ...bill,
         }
         : { amountCents: 0, nextBillOn: null, planName: '', membershipStatus: '' },
       memberships: current.map(row => ({
-        id: String(row.id), locationId: String(row.location_id), status: String(row.status), planId: String(row.plan_id || ''),
+        id: String(row.id), locationId: String(row.location_id), status: statusShown(actor, String(row.location_id), String(row.status)), planId: String(row.plan_id || ''),
         planName: String(row.plan_name || ''), withNames: String(row.with_names || ''),
         changeOn: row.change_on ? dayOf(row.change_on) : null, changeTo: String(row.change_to || ''),
-        canChange: mayMove && canSeeLocation(actor, String(row.location_id)),
+        canChange: mayMove && canSeeLocation(actor, String(row.location_id)) && moneyReaches(actor, String(row.location_id)),
       })),
-      canSetPrice: maySetPrice(actor),
+      canSetPrice: maySetPrice(actor, locationId),
       payments,
       attendance,
       family: {

@@ -944,7 +944,7 @@
       '<div class="chips">' + matchHtml +
       '<button type="button" class="chip' + (buyer.kind === 'guest' ? ' on' : '') + '" data-act="pos-guest">Guest</button></div>' +
       '<p class="meta">Sale for ' + esc(who) + '</p>' +
-      '<div class="chips" role="group" aria-label="Payment">' + pay('cash', 'Cash') + pay('check', 'Check') + pay('card', 'Card on file') + pay('preview', 'No charge') + '</div>' +
+      '<div class="chips" role="group" aria-label="Payment">' + (ctx.mayCash === false ? '' : pay('cash', 'Cash') + pay('check', 'Check')) + pay('card', 'Card on file') + pay('preview', 'No charge') + '</div>' +
       savedPicker(ctx) + unclearCardHtml(ctx) +
       '<button type="button" class="big primary" data-act="pos-checkout"' + (lines.length && !saleBusy ? '' : ' disabled') + '>' + esc(checkoutLabel(ctx, schoolId, quote.totalCents + tax)) + '</button>' +
       '<button type="button" class="big" data-act="pos-misc">' + (due ? 'Cancel this payment' : miscOpen ? 'Hide other charge' : 'Other charge') + '</button>' +
@@ -952,7 +952,7 @@
       (saleNote ? '<p class="' + (saleUnsure || saleTwin ? 'note' : 'meta') + '" role="status">' + esc(saleNote) + '</p>' : '') +
       (saleUnsure ? '<button type="button" class="big" data-act="pos-new-sale">Start a new sale</button>' : '') +
       '<p class="meta">' + (ctx.live
-        ? 'Card on file charges right away. Cash and checks are recorded as income. No charge only updates stock.'
+        ? 'Card on file charges right away. ' + (ctx.mayCash === false ? 'Only an owner can take cash or a check. ' : 'Cash and checks are recorded as income. ') + 'No charge only updates stock.'
         : 'Cash and No charge do not charge a card. Card on file is off in this practice register.') + '</p>' +
       '</div></div>' + receiptHtml + '</section>';
   }
@@ -1293,7 +1293,7 @@
         var gone = sale.moneyBack === 'returned';
         var said = gone ? 'The money for this sale was given back. If the items are still here, remove it. If the family kept them, update the stock.'
           : sale.moneyBack === 'unclear' ? 'The money for this sale may have gone back. Settle it under Billing, Charges to check, first.'
-          : unpaid ? 'No ' + sale.method + ' payment was saved for this sale. If the family paid, ring it up again, then remove this one.'
+          : unpaid ? 'No ' + sale.method + ' payment was saved for this sale. ' + (ctx.mayCash === false ? 'If the family paid, ask an owner to ring it up again, then remove this one.' : 'If the family paid, ring it up again, then remove this one.')
           : byHand && sale.paid ? 'The ' + sale.method + ' was recorded.' : how[sale.method] || '';
         return '<div class="pos-open-sale"><div><strong>' + esc(sale.buyerName) + '</strong> · ' + esc(schoolName(sale.locationId)) + ' · ' + esc(showWhen(sale.startedAt)) +
           '<div class="meta">' + esc(lines) + '. ' + (sale.checkInvoice ? '' : esc(said)) + '</div>' +
@@ -1351,7 +1351,7 @@
           '<div class="split"><strong>Total</strong><strong>' + esc(money(due.cents + fee)) + '</strong></div>'
         : '<label>Amount, dollars<input id="pos-misc-amt" value="' + esc(amount) + '" inputmode="decimal" placeholder="35.00"></label>' +
           (due.cents ? '' : '<p class="meta">This event has more than one price. Enter the one they chose.</p>')) +
-      '<p class="meta">Payment for ' + esc(due.who) + '. Choose cash, check, or card on file above.</p>' +
+      '<p class="meta">Payment for ' + esc(due.who) + '. ' + (ctx.mayCash === false ? 'Choose card on file above. If they have no saved card, ask an owner.' : 'Choose cash, check, or card on file above.') + '</p>' +
       saveButton(ctx, sellingSchool(ctx), draft.total, 'Record payment') + '</form>';
   }
 
@@ -1487,9 +1487,15 @@
     if (root.CrmSalesDesk) root.CrmSalesDesk.changed();
   }
 
+  /** Cash and checks are for an owner. Everyone else starts on the saved card. */
+  function settlePay(ctx) {
+    if (ctx && ctx.mayCash === false && (payMethod === 'cash' || payMethod === 'check')) payMethod = 'card';
+  }
+
   function page(ctx) {
     var esc = ctx.esc;
     lastCtx = ctx;
+    settlePay(ctx);
     pull(ctx);
     return '<div class="pos-page" data-pos="' + esc(view) + '"><h1>Pro Shop</h1>' +
       '<p class="lede">Sell an item, charge something else, mark a pickup, or review sales history.</p>' +
@@ -2213,6 +2219,7 @@
 
   function handle(act, el, ctx) {
     if (!act || act.indexOf('pos-') !== 0) return false;
+    settlePay(ctx);
     if (act.indexOf('pos-sales-') === 0) return root.CrmSalesDesk ? root.CrmSalesDesk.handle(act, el, ctx, salesShop(ctx)) : false;
     if (act === 'pos-retry') { clearLoadError(); if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-tab') {
@@ -2394,7 +2401,7 @@
       finishSale(ctx, lines, quote, draft.locationId, paid, (draft.note ? draft.note + ' ' : '') + note, payer);
     }
     if (!(ctx && ctx.live && ctx.api)) { done(null, 'Nothing was charged.'); return; }
-    var problem = taking && payMethod === 'preview' ? 'Choose cash, check, or card on file.' : saleProblem(ctx, draft.locationId, cents, draft.taxable);
+    var problem = taking && payMethod === 'preview' ? (ctx.mayCash === false ? 'Choose card on file.' : 'Choose cash, check, or card on file.') : saleProblem(ctx, draft.locationId, cents, draft.taxable);
     if (problem) { stopSale(ctx, problem, saleUnsure); return; }
     var taxCents = draft.taxable && payMethod !== 'preview' ? taxOn(cents) : 0;
     // Show the full total and the card, then charge on the next tap.

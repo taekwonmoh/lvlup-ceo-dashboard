@@ -10,7 +10,7 @@
  * write included, is refused before any route runs.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { assertStaff, canSeeLocation, moneyReaches, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { canSeeStatements } from './family-scope.ts';
 import { lookupParentByEmail } from './parent-identity.ts';
@@ -108,7 +108,7 @@ export async function startViewAs(pool: Sql, actor: Actor, body: Record<string, 
         hashOf(token), actor.email, memberId, match ? loginEmail : null, name,
         match?.role ?? 'guardian', match?.memberId ?? null, familyIds,
         seen.length === SCHOOL_LIST.length ? null : seen,
-        !canSeeStatements(actor),
+        !canSeeStatements(actor) || (await familyMembers(pool, familyIds)).some(row => !moneyReaches(actor, row.location_id)),
         LIFE_MINUTES,
       ],
     )).rows[0];
@@ -203,7 +203,7 @@ export async function dispatchViewAs<R extends { status: number; body: unknown }
     memberId,
     canFinance: false,
     platformRole: 'family',
-    viewAs: { ...viewAs, locationIds: allowed },
+    viewAs: { ...viewAs, locationIds: allowed, ...(session.hide_billing === true ? { hideMoney: true } : {}) },
     exp: Math.floor(new Date(session.expires_at).getTime() / 1000),
   });
   if (path === '/v1/me') {

@@ -5,6 +5,7 @@
  * The host list is a separate unguessable token.
  */
 import { createHash, randomBytes } from 'node:crypto';
+import { moneyReaches, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { assertEventSlug, chicagoToday, icsVevent, priceLabel, partyPageUrl, schoolLabel, uniqueEventSlug } from './event-links.ts';
 import { acceptPartyWaiver, requiredPartyWaivers, type PartyWaiverContext } from './party-waiver.ts';
@@ -1950,8 +1951,9 @@ export async function listStaffPartyBookings(
       guestCount: Number(r.guest_count || 0),
       when: r.at ? prettyPartyWhen(chicagoDay(r.at), chicagoTime(r.at)) : '',
       status: String(r.status || ''),
-      paymentStatus: String(r.payment_status || ''),
-      charged: r.charged === true,
+      ...(moneyReaches(actor as Actor, String(r.location_id))
+        ? { paymentStatus: String(r.payment_status || ''), charged: r.charged === true }
+        : { paymentStatus: '', charged: null }),
     }));
   return { status: 200, body: { bookings, charges: false } };
 }

@@ -137,7 +137,7 @@ function sell(child: Child, lines: Array<ReturnType<typeof line>>, dueOn: string
   const key = `books-${fresh()}0000000000`;
   return how === 'card'
     ? ask(desk, '/v1/pos/charge', { ...sale, paymentMethodId: card, idempotencyKey: key })
-    : ask(desk, '/v1/pos/manual-payment', { ...sale, method: how, register: true, saleKey: key, confirmDuplicate: true });
+    : ask(owner, '/v1/pos/manual-payment', { ...sale, method: how, register: true, saleKey: key, confirmDuplicate: true });
 }
 async function take(child: Child, offer: Offer, how: 'cash' | 'check' | 'card' = 'cash') {
   const month = dueDays(child, offer.on).length;

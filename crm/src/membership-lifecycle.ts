@@ -37,7 +37,7 @@
  *     phone payload is rejected defensively on every entry point, gate or no gate.
  */
 import { AUTOMATION_CATALOG } from './automation-catalog.ts';
-import { assertStaff, canSeeLocation, canSeeMoney, type Actor } from './auth.ts';
+import { assertStaff, canSeeLocation, canSeeMoney, moneyReaches, type Actor } from './auth.ts';
 import {
   deliverySnapshot,
   isLocationId,
@@ -1328,7 +1328,8 @@ export type TransferInput = {
 };
 
 /** An agreed price is a discount by another name, so it takes the same right. */
-export function maySetPrice(actor: Actor): boolean {
+export function maySetPrice(actor: Actor, locationId?: string): boolean {
+  if (locationId !== undefined && !moneyReaches(actor, locationId)) return false;
   return canSeeMoney(actor) || canDiscount(platformRoleOf(actor));
 }
 

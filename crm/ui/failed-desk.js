@@ -79,7 +79,7 @@
     if (form.kind === 'note') return '<label>Follow-up note<input id="fp-note-' + id + '" maxlength="1000" value="' + ctx.esc(node ? node.value : '') + '"></label><div class="profile-actions">' + btn('fp-note-save', 'Save note', id, ' primary') + btn('fp-form-close', 'Cancel', id) + '</div>';
     var paid = form.kind === 'paid';
     return '<div class="note"><p><strong>' + (paid ? 'Was this really paid?' : 'Stop following up on this?') + '</strong> ' +
-      (paid ? 'The bill is closed and nothing tries to collect it again. This does not record any money.' : 'It leaves this list and is not tried again by itself. The family still owes it.') + '</p>' +
+      (paid ? (ctx.mayCash === false ? 'Use this after a card or bank payment went through. If the family paid by cash or check, ask an owner.' : 'The bill is closed and nothing tries to collect it again. This does not record any money.') : 'It leaves this list and is not tried again by itself. The family still owes it.') + '</p>' +
       '<div class="profile-actions">' + btn(paid ? 'fp-paid-yes' : 'fp-resolve-yes', paid ? 'Yes, it is paid' : 'Yes, stop', id, ' primary') + btn('fp-form-close', 'Cancel', id) + '</div></div>';
   }
 

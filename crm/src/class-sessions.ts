@@ -10,6 +10,7 @@
  *   POST  /v1/schedule/open-day               { locationId, on }
  *   GET   /v1/schedule/staff                  the active staff names a class can be given to
  *
+ * Cancel, restore, close-day, and open-day are for a manager or an owner (owner-rules.ts).
  * Every change is one transaction and marks the class as edited here, so the GymDesk
  * import leaves it alone. Nothing here charges. Only notify sends, and once per family.
  */
@@ -23,6 +24,7 @@ import { CrmError } from './errors.ts';
 import { memberNoticeContact, noticeDepsFor, sendMemberNotice, type NoticeEnv } from './member-notices.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { returnSessionCredits } from './schedule-booking.ts';
+import { assertCanCancelClass } from './owner-rules.ts';
 import { assertSwitch } from './staff-access.ts';
 
 type Row = Record<string, any>;
@@ -170,6 +172,7 @@ async function cancelSession(pool: SqlPool, actor: Actor | null, id: string, bod
   const reason = cleanReason(body.reason);
   return withTx(pool, async db => {
     const session = await lockSession(db, actor, id);
+    assertCanCancelClass(actor!);
     if (session.status === 'cancelled') return { status: 200, body: { persisted: true, id, status: 'cancelled', people: 0 } };
     if (new Date(session.ends_at) <= new Date()) throw new CrmError(409, 'class_over', 'That class is already over.');
     if (await someoneCheckedIn(db, id)) throw new CrmError(409, 'has_checkins', 'Students are already checked in to that class, so it cannot be canceled.');
@@ -181,6 +184,7 @@ async function cancelSession(pool: SqlPool, actor: Actor | null, id: string, bod
 async function restoreSession(pool: SqlPool, actor: Actor | null, id: string) {
   return withTx(pool, async db => {
     const session = await lockSession(db, actor, id);
+    assertCanCancelClass(actor!, 'Only a manager or an owner can put a canceled class back.');
     if (session.status === 'scheduled') return { status: 200, body: { persisted: true, id, status: 'scheduled', rebooked: 0, notRebooked: [], told: [] } };
     if (new Date(session.ends_at) <= new Date()) throw new CrmError(409, 'class_over', 'That class time has passed.');
     const back = await restoreLockedSession(db, actor!, id, String(session.location_id));
@@ -286,7 +290,7 @@ async function openDay(pool: SqlPool, actor: Actor | null, body: Row) {
 function closureTarget(actor: Actor | null, body: Row): { locationId: string; on: string } {
   const locationId = String(body.locationId || '');
   if (!isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Pick a school.');
-  staffAt(actor, locationId);
+  assertCanCancelClass(staffAt(actor, locationId));
   return { locationId, on: cleanDay(body.on) };
 }
 

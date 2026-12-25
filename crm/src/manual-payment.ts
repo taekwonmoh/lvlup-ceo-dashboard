@@ -27,6 +27,7 @@
  * many times it is sent. Any other payment is recorded as the amount received.
  */
 import { CrmError } from './errors.ts';
+import { assertCanTakeCash } from './owner-rules.ts';
 import { assertFinance, assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { findCardPayload } from './card-guard.ts';
 import { assertNoCardCharge, cashKey, earlierCash, itemList, lockSaleNumber } from './earlier-charge.ts';
@@ -483,7 +484,8 @@ export async function handleManualPayment(input: {
     return { status: 200, body: { payments: rows } };
   }
 
-  // POST /v1/pos/manual-payment — validate + price, then (gated) record.
+  // POST /v1/pos/manual-payment — validate + price, then (gated) record. Every payment here is cash or a check.
+  assertCanTakeCash(actor);
   const draft = buildManualPaymentDraft(body as ManualPaymentBody);
   if (!manualPaymentsEnabled(env)) {
     return {

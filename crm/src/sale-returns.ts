@@ -18,6 +18,7 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import type { ReportEnv } from './authnet-reports.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { assertCanTakeCash, isCashMethod } from './owner-rules.ts';
 import { CARD_MAY_HAVE_PAID } from './earlier-charge.ts';
 import { loadMoneyTaken, loadPaidPayment, lockPayment, type MoneyLine, type PaidPayment } from './money-back.ts';
 import { handlePaymentRefund, type RefundAnswer } from './payment-refund.ts';
@@ -391,6 +392,7 @@ export async function refundItems(input: Request & { env: RefundEnv & ReportEnv;
     if (Number(body.expectedCents) !== amountCents) {
       throw new CrmError(409, 'amount_changed', `The amount to give back is now $${(amountCents / 100).toFixed(2)}. Nothing was given back. Open the sale again.`);
     }
+    if (amountCents && isCashMethod(paid.method)) assertCanTakeCash(actor, 'Only an owner can give back cash or a check. Nothing was given back.');
     return insertReturn(client, {
       return_key: key, payment_ref: paid.paymentRef, location_id: paid.locationId, kind: 'refund', lines, new_item: null,
       restock: body.restock === true, amount_cents: amountCents, reason, actor_email: actor.email || null,

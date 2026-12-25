@@ -24,6 +24,7 @@ import { merchantAccountFor } from './billing.ts';
 import { chargeUnconfirmed } from './billing-collect.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { assertCanTakeCash, isCashMethod } from './owner-rules.ts';
 import { canceledLines } from './event-orders.ts';
 import { loadPayer } from './family-payer.ts';
 import {
@@ -191,7 +192,9 @@ export async function handlePaymentRefund(input: {
 
   const on = chicagoToday();
   const actorEmail = String(actor.email || '');
-  const byHand = paid.method === 'cash' || paid.method === 'check';
+  const byHand = isCashMethod(paid.method);
+  // Money given back out of the drawer is cash handled at the desk.
+  if (byHand) assertCanTakeCash(actor, 'Only an owner can give back cash or a check. Nothing was given back.');
 
   /** Under the payment's lock: what is left, and how this refund splits across the lines. */
   const reserve = async (client: Sql) => {

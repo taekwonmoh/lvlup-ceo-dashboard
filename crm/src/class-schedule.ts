@@ -17,6 +17,7 @@ import { assertStaff, canSeeLocation } from './auth.ts';
 import { isLocationId } from './automations.ts';
 import { cancelLockedSession, restoreLockedSession, waitingFor } from './class-sessions.ts';
 import { chicagoToday } from './dates.ts';
+import { assertCanCancelClass } from './owner-rules.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 export type ScheduleBuilderEnv = { SCHEDULE_BUILDER_ENABLED?: string };
@@ -308,6 +309,8 @@ async function applyToFuture(db: Sql, actor: Actor, templateId: string, t: Templ
     const id = String(row.id);
     if (!runs.has(String(row.on_day))) {
       if (row.status !== 'scheduled') continue;
+      // Dropping a weekday or ending a class early cancels classes too.
+      assertCanCancelClass(actor, 'This change takes classes off the calendar. Only a manager or an owner can do that.');
       people += await cancelLockedSession(db, actor, id, String(row.location_id), NOT_ON_SCHEDULE);
       canceled += 1;
       continue;

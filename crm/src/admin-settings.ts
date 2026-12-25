@@ -34,10 +34,12 @@
  * never touch the pool. Billing controls stay off. Class-template cutoffs stay
  * at 120 minutes. Delivery and charges stay off.
  */
-import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { assertStaff, canSeeLocation, moneyReaches, type Actor } from './auth.ts';
 import {
   ACCESS_KEYS,
   ACCESS_LABELS,
+  MONEY_KEYS,
+  MONEY_SCHOOLS_SQL,
   PRESET_IDS,
   PRESET_LABELS,
   accessFromStored,
@@ -218,6 +220,8 @@ type StaffRow = {
   active: boolean;
   home_location_id: string | null;
   schools?: string[] | null;
+  /** The schools above where the money side is on (migration 190). */
+  money_schools?: string[] | null;
   access_preset?: string | null;
   access_revenue?: boolean | null;
   access_billing?: boolean | null;
@@ -243,6 +247,7 @@ function staffView(row: StaffRow) {
     active: row.active !== false,
     homeSchool: row.home_location_id ? String(row.home_location_id) : null,
     schools,
+    moneySchools: moneySchoolsOf(row),
     preset: stored.preset,
     presetLabel: stored.preset ? PRESET_LABELS[stored.preset] : null,
     access: stored.access,
@@ -263,7 +268,8 @@ const STAFF_SELECT =
           s.home_location_id, s.access_preset,
           s.access_revenue, s.access_billing, s.access_payroll, s.access_reports,
           s.access_pos, s.access_events, s.access_messaging, s.access_settings,
-          coalesce(array_agg(g.location_id) filter (where g.location_id is not null), '{}') as schools
+          coalesce(array_agg(g.location_id) filter (where g.location_id is not null), '{}') as schools,
+          ${MONEY_SCHOOLS_SQL} as money_schools
    from staff_users s
    left join staff_location_grants g on g.staff_id = s.id`;
 
@@ -287,6 +293,8 @@ export async function listStaff(pool: SqlPool, actor: Actor | null, env?: AdminS
       accessKeys: accessMenu(),
       schools: LOCATION_IDS.filter(id => canSeeLocation(staff, id)),
       canGrant: isOwnerActor(staff) ? ACCESS_KEYS.slice() : ACCESS_KEYS.filter(key => staff.access?.[key] === true),
+      /** Where this login may turn payments on for somebody. */
+      moneySchools: LOCATION_IDS.filter(id => moneyReaches(staff, id)),
       canAddOwner: isOwnerActor(staff),
       readOnly: !writeEnabled,
       writeEnabled,
@@ -299,6 +307,11 @@ export async function listStaff(pool: SqlPool, actor: Actor | null, env?: AdminS
 
 function schoolsOf(row: StaffRow): string[] {
   return Array.isArray(row.schools) ? row.schools.filter(Boolean).map(String) : [];
+}
+
+function moneySchoolsOf(row: StaffRow): string[] {
+  const schools = schoolsOf(row);
+  return Array.isArray(row.money_schools) ? schools.filter(id => row.money_schools!.map(String).includes(id)) : schools;
 }
 
 /** Owner in either column. One of these is what makes a login see every school. */
@@ -326,6 +339,9 @@ function staffEditBlock(actor: Actor, row: StaffRow): CrmError | null {
   const schools = schoolsOf(row);
   if (!schools.length) return new CrmError(403, 'school_required', 'Pick at least one of your schools for this person.');
   if (schools.some(id => !canSeeLocation(actor, id))) return new CrmError(403, 'other_school', 'This person works at a school that is not on your login.');
+  if (MONEY_KEYS.some(key => access[key]) && moneySchoolsOf(row).some(id => !moneyReaches(actor, id))) {
+    return new CrmError(403, 'more_access', 'Payments at one of these schools are not on your own login, so you cannot give them or change someone who has them.');
+  }
   return null;
 }
 
@@ -356,6 +372,7 @@ function loginFacts(row: StaffRow): Record<string, unknown> {
     dashRole: view.dashRole,
     homeSchool: view.homeSchool,
     schools: view.schools.slice().sort(),
+    'Payments at': view.moneySchools.slice().sort(),
     ...Object.fromEntries(ACCESS_KEYS.map(key => [ACCESS_LABELS[key].label, view.access[key]])),
   };
 }
@@ -372,8 +389,15 @@ async function loadStaff(pool: Sql, staffId: string): Promise<StaffRow> {
   return r.rows[0] as StaffRow;
 }
 
-/** Replace a staff member's school-scope grants with exactly `schools`. */
-async function writeGrants(client: Sql, staffId: string, schools: string[]): Promise<void> {
+/** The schools where this person has the money side. Each must be one of their schools. */
+function cleanMoneySchools(value: unknown, schools: string[]): string[] {
+  const money = cleanSchools(value);
+  if (money.some(id => !schools.includes(id))) throw new CrmError(400, 'money_out_of_scope', 'Payments can only be on at a school this person works at.');
+  return money;
+}
+
+/** Replace a staff member's school-scope grants with exactly `schools`, with the money side on at `money`. */
+async function writeGrants(client: Sql, staffId: string, schools: string[], money: string[]): Promise<void> {
   await client.query(`delete from staff_location_grants where staff_id = $1`, [staffId]);
   for (const loc of schools) {
     await client.query(
@@ -382,6 +406,8 @@ async function writeGrants(client: Sql, staffId: string, schools: string[]): Pro
       [staffId, loc],
     );
   }
+  const off = schools.filter(id => !money.includes(id));
+  if (off.length) await client.query(`update staff_location_grants set money_access = false where staff_id = $1 and location_id = any($2::text[])`, [staffId, off]);
 }
 
 export type CreateStaffInput = {
@@ -392,6 +418,8 @@ export type CreateStaffInput = {
   canFinance?: unknown;
   homeSchool?: unknown;
   schools?: unknown;
+  /** The schools where payments, tuition, revenue, and reports show. Left out: every school, or what is saved now. */
+  moneySchools?: unknown;
   active?: unknown;
   preset?: unknown;
   access?: unknown;
@@ -447,6 +475,7 @@ export async function createStaff(
   const resolved = resolveNewAccess(input);
   const canFinance = resolved.access.revenue === true;
   const schools = input.schools === undefined && resolved.preset === 'owner' ? [] : cleanSchools(input.schools);
+  const moneySchools = input.moneySchools === undefined ? schools : cleanMoneySchools(input.moneySchools, schools);
   const homeSchool = cleanHomeSchool(input.homeSchool, schools);
   const active = input.active === undefined ? true : input.active !== false;
 
@@ -461,7 +490,7 @@ export async function createStaff(
         [email, name, resolved.firebaseRole, resolved.dashRole, canFinance, active, homeSchool, ...accessParams(resolved.preset, resolved.access)],
       );
       const staffId = String((r.rows[0] as { id: string }).id);
-      await writeGrants(client, staffId, schools);
+      await writeGrants(client, staffId, schools, moneySchools);
       const row = await loadStaff(client, staffId);
       // Checked on the saved row, so what is judged is exactly what was written.
       assertStaffEdit(editor, row);
@@ -480,6 +509,8 @@ export type UpdateStaffInput = {
   canFinance?: unknown;
   homeSchool?: unknown;
   schools?: unknown;
+  /** The schools where payments, tuition, revenue, and reports show. Left out: every school, or what is saved now. */
+  moneySchools?: unknown;
   active?: unknown;
   preset?: unknown;
   access?: unknown;
@@ -522,6 +553,11 @@ export async function updateStaff(
       const schools = input.schools === undefined
         ? (Array.isArray(existing.schools) ? existing.schools.map(String) : [])
         : cleanSchools(input.schools);
+      // A school they already had keeps its answer. A new one starts on, unless the caller says otherwise.
+      const had = schoolsOf(existing);
+      const moneySchools = input.moneySchools === undefined
+        ? schools.filter(id => !had.includes(id) || moneySchoolsOf(existing).includes(id))
+        : cleanMoneySchools(input.moneySchools, schools);
       const homeSchool = input.homeSchool === undefined
         ? cleanHomeSchool(existing.home_location_id, schools)
         : cleanHomeSchool(input.homeSchool, schools);
@@ -536,7 +572,7 @@ export async function updateStaff(
          where id = $1`,
         [existing.id, name, firebaseRole, dashRole, canFinance, active, homeSchool, ...accessParams(preset, access)],
       );
-      if (input.schools !== undefined) await writeGrants(client, String(existing.id), schools);
+      if (input.schools !== undefined || input.moneySchools !== undefined) await writeGrants(client, String(existing.id), schools, moneySchools);
 
       const row = await loadStaff(client, String(existing.id));
       assertStaffEdit(editor, row);

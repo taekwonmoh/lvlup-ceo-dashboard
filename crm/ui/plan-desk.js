@@ -55,7 +55,7 @@
         (priced.feeCents ? '<p class="meta">Includes a card fee of ' + esc(ctx.money(priced.feeCents)) + '.</p>' : '') + note +
         '<div class="profile-actions"><button type="button" class="big primary" data-act="plan-take-send"' + off + '>' + (form.busy ? 'Charging…' : form.twin ? 'We checked. Charge ' + esc(ctx.money(priced.totalCents)) + ' again' : 'Charge now') + '</button>' + cancel + '</div>';
     }
-    if (!methods.length) return '<p class="note">This family has no saved card or bank account. Add one above, or take cash or a check and mark this payment as paid.</p><div class="profile-actions">' + cancel + '</div>';
+    if (!methods.length) return '<p class="note">This family has no saved card or bank account. ' + (ctx.mayCash === false ? 'Add one above.' : 'Add one above, or take cash or a check and mark this payment as paid.') + '</p><div class="profile-actions">' + cancel + '</div>';
     var brand = /^goninja/.test(who.locationId || '') ? 'goninja' : 'lvlup';
     var chosen = methods.filter(function (row) { return row.isDefault; });
     return '<label>Charge' + select(esc, 'plan-take-method', methods.map(function (row) { return [row.id, row.label]; }), typed('plan-take-method', chosen.length === 1 ? chosen[0].id : '')) + '</label>' +
@@ -70,9 +70,9 @@
     var html = '<div class="split"><span>' + row.seq + ' of ' + count + ' <span class="meta">' + esc(state) + '</span></span><strong>' + esc(ctx.money(row.amountCents)) + '</strong></div>';
     function button(act, label) { return '<button type="button" class="chip" data-act="' + act + '" data-id="' + esc(row.id) + '" data-member="' + esc(who.id) + '">' + label + '</button>'; }
     if (!mayBill(ctx)) return html;
-    if (row.status !== 'scheduled') return html + (row.closedByHand && (canTake || row.status === 'paid') ? '<div class="chips">' + button('plan-reopen', 'Undo') + '</div>' : '');
+    if (row.status !== 'scheduled') return html + (row.closedByHand && (row.status === 'paid' ? ctx.mayCash !== false : canTake) ? '<div class="chips">' + button('plan-reopen', 'Undo') + '</div>' : '');
     if (form && form.paymentId === row.id) return html + formHtml(ctx, who, methods, row);
-    return html + '<div class="chips">' + (canTake ? button('plan-take', 'Take this payment') : '') + button('plan-paid', 'Paid another way') + (canTake ? button('plan-not-owed', 'Not owed') : '') + '</div>';
+    return html + '<div class="chips">' + (canTake ? button('plan-take', 'Take this payment') : '') + (ctx.mayCash === false ? '' : button('plan-paid', 'Paid another way')) + (canTake ? button('plan-not-owed', 'Not owed') : '') + '</div>';
   }
 
   function builderHtml(ctx, who) {
