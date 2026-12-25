@@ -2098,13 +2098,17 @@
       '</div><div class="stack">' + (rosterStatus || (rows.length ? rows.map(function (row) {
         var statusBit = (row.status === 'hold' || row.status === 'cancelled' || row.status === 'canceled') ? (' · ' + row.status) : '';
         var meta = esc(row.belt + ' · ' + row.tag + statusBit + ' · ' + uiLib.school(row.school).name);
-        if (studio) return studio.line(studioCtx(), row, 'open', meta);
+        if (studio) return studio.line(studioCtx(), row, 'open', meta, view === 'members' ? viewAsButton(row) : '');
         return '<button type="button" class="rowbtn roster-row" data-act="open" data-id="' + esc(row.id) + '"><span class="avatar belt-gold">' + faceHtml(row) + '</span><span><strong>' + esc(row.first + ' ' + row.last) + '</strong><span class="meta">' + meta + '</span></span></button>';
       }).join('') : '<p class="empty-state"><strong>No one in this view.</strong> Clear the search or switch the filter.</p>')) + '</div>';
   }
 
   function chip(id, label) {
     return '<button type="button" class="chip' + (ui.filter === id ? ' on' : '') + '" data-act="filter" data-id="' + id + '">' + esc(label) + '</button>';
+  }
+
+  function viewAsButton(who, wide) {
+    return liveDesk() && window.CrmViewAs ? window.CrmViewAs.buttonHtml(esc, who, wide) : '';
   }
 
   function filtered() {
@@ -2843,7 +2847,7 @@
     if (!payLive(id) || ui.pmLoaded[id]) return;
     ui.pmLoaded[id] = true;
     uiLib.api('/v1/payment-methods?memberId=' + encodeURIComponent(id)).then(function (res) {
-      if (res.ok && res.body && res.body.methods) { ui.pmLiveData[id] = res.body.methods; render(); }
+      if (res.ok && res.body && res.body.methods) { ui.pmLiveData[id] = res.body.methods; ui.pmGymdesk = res.body.gymdeskDrafts === true; render(); }
     });
   }
   function loadPlansLive(id) {
@@ -2873,16 +2877,7 @@
     var cards = (payLive(who.id) ? (ui.pmLiveData[who.id] || []) : []).slice();
     var plans = (payLive(who.id) ? (ui.planLiveData[who.id] || []) : []).slice();
 
-    // The GymDesk import marked every method Default. More than one mark means nobody has chosen.
-    var undecided = cards.filter(function (c) { return c.isDefault; }).length > 1;
-    var cardList = cards.length
-      ? (undecided ? '<p class="note">More than one method is marked Default. Tap Make default on the one to charge.</p>' : '') + '<div class="pm-list">' + cards.map(function (c) {
-        var exp = c.expMonth && c.expYear ? (' · ' + String(c.expMonth).padStart(2, '0') + '/' + String(c.expYear).slice(-2)) : '';
-        return '<div class="split pm-row"><span>' + esc(c.label || c.brand || (c.methodType === 'bank' ? 'Bank account' : 'Card on file')) + exp + (c.isDefault && !undecided ? ' <span class="badge ok">Default</span>' : '') + '</span>' +
-          '<span class="pm-acts">' + (c.isDefault && !undecided ? '' : '<button type="button" class="textbtn" data-act="pm-default" data-id="' + esc(c.id) + '">Make default</button> ') +
-          '<button type="button" class="textbtn" data-act="pm-remove" data-id="' + esc(c.id) + '">Remove</button></span></div>';
-      }).join('') + '</div>'
-      : '<p class="quiet">No payment methods on file.</p>';
+    var cardList = window.CrmWallet ? window.CrmWallet.listHtml(esc, cards, ui.pmGymdesk) : '';
 
     // Plan builder preview (client-side math).
     var totalCents = Math.round((parseFloat(ui.planTotal) || 0) * 100);
@@ -2902,13 +2897,13 @@
     var cad = [['monthly', 'Monthly'], ['biweekly', 'Every 2 weeks'], ['weekly', 'Weekly']];
 
     var cardGate = ui.cardOnFileOn
-      ? 'The card or bank account is tokenized in the browser. Only the processor token is saved. Nothing is charged.'
-      : 'Adding a payment method is off on the live API until that flag is on.';
+      ? 'Card and account numbers go straight to Authorize.net and are never saved here. Adding one charges nothing.'
+      : 'Payment methods cannot be added right now.';
     return '<h2>Payments</h2>' + manualPaymentCard(who) +
       '<div class="card"><div class="meta">Payment methods on file</div>' + cardList +
       '<button type="button" class="big primary" data-act="pm-add" data-id="' + esc(who.id) + '"' + (ui.payBusy ? ' disabled' : '') + '>Add a payment method</button>' +
       '<p class="meta">' + cardGate + '</p></div>' +
-      paymentMethodSheet(who) +
+      paymentMethodSheet(who) + (window.CrmWallet ? window.CrmWallet.sheetHtml(esc, ui, who.id) : '') +
       '<div class="card plan-build"><div class="meta">Payment plan</div>' +
       '<div class="plan-fields">' +
       '<label>Total $<input id="plan-total" inputmode="decimal" value="' + esc(ui.planTotal) + '" data-act="plan-field" data-field="total"></label>' +
@@ -2919,7 +2914,7 @@
       '</div>' + previewHtml +
       '<button type="button" class="big primary" data-act="plan-save" data-id="' + esc(who.id) + '"' + (ui.payBusy || !preview.length ? ' disabled' : '') + '>Save payment plan</button>' +
       existingPlans +
-      '<p class="meta">A plan schedules future amounts only — it never charges. Gated off (<code>INSTALLMENTS_ENABLED=0</code>).</p></div>';
+      '<p class="meta">A plan schedules future amounts only — it never charges.</p></div>';
   }
   function paymentMethodSheet(who) {
     if (!who || !ui.pmSheet || ui.pmSheet.memberId !== who.id) return '';
@@ -2938,7 +2933,7 @@
     return '<div class="sheet pm-sheet"><button type="button" class="sheet-back" data-act="pm-sheet-close" aria-label="Close"></button>' +
       '<div class="panel" role="dialog" aria-modal="true" aria-label="Add a payment method">' +
       '<h2>Add a payment method</h2>' +
-      '<p class="lede">Add a card or bank account for ' + esc(who.first) + '. Details are tokenized with Authorize.net and never stored here.</p>' +
+      '<p class="lede">Add a card or bank account for ' + esc(who.first) + '. The numbers go straight to Authorize.net and are never saved here.</p>' +
       '<div class="pm-kind" role="group" aria-label="Payment method type">' +
       '<button type="button" class="chip' + (kind === 'card' ? ' on' : '') + '" data-act="pm-kind" data-kind="card">Credit / debit card</button>' +
       '<button type="button" class="chip' + (kind === 'bank' ? ' on' : '') + '" data-act="pm-kind" data-kind="bank">ACH bank account</button>' +
@@ -3261,21 +3256,9 @@
       }
     });
   }
-  function removeCardOnFile(id, memberId) {
-    if (!payLive(memberId)) return;
-    uiLib.api('/v1/payment-methods/' + encodeURIComponent(id), { method: 'DELETE' }).then(function (res) {
-      if (res.ok && res.body && res.body.disabled) toast('ok', 'Payment methods are off — nothing changed.');
-      else if (res.ok) { ui.pmLoaded[memberId] = false; toast('ok', 'Payment method removed.'); render(); }
-      else toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not remove that payment method.');
-    });
-  }
-  function defaultCardOnFile(id, memberId) {
-    if (!payLive(memberId)) return;
-    uiLib.api('/v1/payment-methods/' + encodeURIComponent(id) + '/default', { method: 'POST', body: {} }).then(function (res) {
-      if (res.ok && res.body && res.body.disabled) toast('ok', 'Payment methods are off — nothing changed.');
-      else if (res.ok) { ui.pmLoaded[memberId] = false; toast('ok', 'Default payment method updated.'); render(); }
-      else toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not update the default.');
-    });
+  function walletCtx() {
+    var id = ui.drawer;
+    return { ui: ui, api: uiLib.api, render: render, toast: toast, memberId: id, cards: ui.pmLiveData[id] || [], reload: function () { ui.pmLoaded[id] = false; } };
   }
   function savePaymentPlan(who) {
     if (!who || !who.id || ui.payBusy) return;
@@ -3285,7 +3268,7 @@
     ui.payBusy = true; render();
     uiLib.api('/v1/installment-plans', { method: 'POST', body: { memberId: who.id, totalCents: totalCents, count: ui.planCount, cadence: ui.planCadence } }).then(function (res) {
       ui.payBusy = false;
-      if (res.ok && res.body && res.body.disabled) toast('ok', 'Payment plans are gated off (INSTALLMENTS_ENABLED=0). Nothing was saved.');
+      if (res.ok && res.body && res.body.disabled) toast('bad', 'Payment plans cannot be saved right now. Nothing was saved.');
       else if (res.ok && res.body && res.body.persisted) { ui.plansLoaded[who.id] = false; toast('ok', 'Payment plan saved.'); }
       else toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not save the plan.');
       render();
@@ -3618,7 +3601,7 @@
     })();
     return '<div class="sheet-pin"><div class="pin-note">Pinned note · ' + esc(banner) + '</div>' +
       '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button></div>' +
-      '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(who.first + ' ' + who.last) + '</h1>' + registrationBadgeHtml(who) + '<p class="lede">' + esc((who.programLabel || who.program) + ' · ' + uiLib.school(who.school).name) + '</p></div></div>' +
+      '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(who.first + ' ' + who.last) + '</h1>' + registrationBadgeHtml(who) + '<p class="lede">' + esc((who.programLabel || who.program) + ' · ' + uiLib.school(who.school).name) + '</p>' + (who.role === 'parent' ? '' : viewAsButton(who, true)) + '</div></div>' +
       memberComposeActions(who) +
       (window.CrmMemberInfo ? window.CrmMemberInfo.html(esc, who, desk, ui) : '') +
       notesSection(who) +
@@ -9902,8 +9885,8 @@
     if (act === 'pm-kind') { if (ui.pmSheet) { ui.pmSheet.kind = el.getAttribute('data-kind') === 'bank' ? 'bank' : 'card'; ui.pmSheet.error = ''; } ui.holdScroll = true; render(); return; }
     if (act === 'pm-sheet-close') { ui.pmSheet = null; ui.holdScroll = true; render(); return; }
     if (act === 'pm-sheet-save') { savePaymentMethodSheet(); return; }
-    if (act === 'pm-remove') { ui.holdScroll = true; removeCardOnFile(el.getAttribute('data-id'), ui.drawer); return; }
-    if (act === 'pm-default') { ui.holdScroll = true; defaultCardOnFile(el.getAttribute('data-id'), ui.drawer); return; }
+    if (window.CrmWallet && window.CrmWallet.click(act, el, walletCtx())) return;
+    if (act === 'view-as') { window.CrmViewAs.open(el.getAttribute('data-id'), { api: uiLib.api, toast: toast }); return; }
     if (act === 'plan-save') { ui.holdScroll = true; savePaymentPlan(findPerson(el.getAttribute('data-id'))); return; }
     if (act === 'mp-method') {
       var tenderForm = mpForm(el.getAttribute('data-key'));

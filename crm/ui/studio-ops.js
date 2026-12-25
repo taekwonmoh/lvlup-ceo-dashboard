@@ -874,7 +874,8 @@
       '<div class="people-switch-menu" role="menu" aria-label="People views">' + chips + '</div></details>';
   }
 
-  function line(ctx, row, act, meta) {
+  /** `extra` is a button between the name and the message bubble. Only the member list passes one. */
+  function line(ctx, row, act, meta, extra) {
     var esc = ctx.esc;
     var id = esc(row.id);
     var name = esc(row.first + ' ' + row.last);
@@ -883,7 +884,7 @@
       : '<span class="face">' + esc(String(row.first || '?').slice(0, 1)) + '</span>';
     return '<div class="roster-line"><button type="button" class="rowbtn roster-row" data-act="' + act + '" data-id="' + id + '" data-quick-for="' + id + '">' +
       '<span class="avatar">' + face + '</span>' +
-      '<span><strong>' + name + '</strong><span class="meta">' + meta + '</span></span></button>' +
+      '<span><strong>' + name + '</strong><span class="meta">' + meta + '</span></span></button>' + (extra || '') +
       '<button type="button" class="iconbtn" data-act="quick" data-id="' + id + '" aria-label="Quick actions for ' + name + '">' + ctx.icon('message') + '</button></div>';
   }
 
