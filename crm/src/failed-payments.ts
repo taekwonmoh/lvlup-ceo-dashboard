@@ -90,7 +90,7 @@ export async function listFailedPayments(pool: SqlPool, env: RecurringBillingEnv
     ...items.filter(item => item.status !== 'unconfirmed').map(item => ({
       id: item.id, kind: 'bill' as const, memberId: item.memberId, familyId: item.familyId, memberName: item.memberNames || 'Member not known', locationId: item.locationId, planName: item.planName,
       dueOn: item.dueOn, amountCents: item.totalCents, reason: item.reasonText, attempt: item.attempt,
-      nextText: retryLabel(item, charging(item.locationId), nextRun(now).on), note: item.note, canRetry: item.canQueue,
+      nextText: retryLabel({ ...item, gymdeskFirst: !!item.gymdeskShows || item.gymdeskPaid.length > 0 }, charging(item.locationId), nextRun(now).on), note: item.note, canRetry: item.canQueue,
     })),
     // One row for each student, from the day of the load, and not one for each plan on the day it is due.
     ...plansToPick.map(pick => ({
@@ -116,7 +116,8 @@ export async function listFailedPayments(pool: SqlPool, env: RecurringBillingEnv
   const listed = new Set([...payments, ...unclear].map(row => row.familyId));
   const expired = (await expiredCards(pool, locationIds, today)).filter(row => !listed.has(row.familyId));
   // Tried, and the bank or the card said no, or the bank took the money back. Anything else on the list was never tried, or says nothing about the family's card.
-  const refused = new Set(items.filter(item => (item.status === 'declined' && item.reason !== 'payment_disputed') || (item.status === 'error' && item.firstFailedOn)).map(item => item.id));
+  // While GymDesk may have this month, or may still collect it, somebody looks there before anybody calls.
+  const refused = new Set(items.filter(item => !item.gymdeskShows && !item.gymdeskPaid.length).filter(item => (item.status === 'declined' && item.reason !== 'payment_disputed') || (item.status === 'error' && item.firstFailedOn)).map(item => item.id));
   const declined = new Set(payments.filter(row => row.kind === 'old' || refused.has(row.id)).map(row => row.familyId || row.id));
   return {
     payments, expired, chargingOn, unclearCount: unclear.length, charged: false,

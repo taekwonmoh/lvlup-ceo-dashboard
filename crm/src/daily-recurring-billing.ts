@@ -27,7 +27,7 @@ import { chargeUnconfirmed } from './billing-collect.ts';
 import { reopenGivenUp } from './billing-items.ts';
 import { liveGatesOpen } from './billing-next-run.ts';
 import { lockHolds, markHoldMove, moveWithHold, setBillDate } from './billing-schedule.ts';
-import { reasonText, runText, STOPS_A_RUN } from './billing-words.ts';
+import { reasonText, runText, STOPS_A_RUN, TURNED_OFF } from './billing-words.ts';
 import { closeRescueForBill, openRescueFromDecline, type CardRescueEnv } from './card-rescue.ts';
 import { findCardPayload } from './card-guard.ts';
 import { attemptCharge, type ChargeEnv } from './charge-gate.ts';
@@ -877,8 +877,8 @@ export async function runDailyRecurringBilling(pool: SqlPool, env: RecurringBill
   return { id: runId, runDate: on, mode, triggeredBy: input.triggeredBy, ...totals, lines, config };
 }
 
-/** A run that left bills it was going to charge: where, why, and how many. No school means all of them. */
-export type RunStop = { locationId: string | null; text: string; notReached: number };
+/** A run that left bills it was going to charge: where, why, and how many. No school: it is not known which bills it left. `turnedOff`: nothing charges them until billing is turned on again. */
+export type RunStop = { locationId: string | null; text: string; turnedOff: boolean; notReached: number };
 
 function stopsOf(errorSummary: string | null, lines: RunLine[], sees: (locationId: string) => boolean = () => true): RunStop[] {
   const stops = [...new Set((errorSummary || '').split('; '))].map(note => note.split(':')).filter(([code]) => STOPS_A_RUN.has(code))
@@ -886,9 +886,12 @@ function stopsOf(errorSummary: string | null, lines: RunLine[], sees: (locationI
   const named = new Set(stops.map(stop => stop.locationId));
   // One the day's limit or a changed price left has its own reason.
   const left = lines.filter(line => line.status === 'leftover' && (!line.reason || SCHOOL_OFF.has(line.reason)) && sees(line.locationId));
-  return stops.filter(stop => stop.locationId === null || sees(stop.locationId)).map(({ code, locationId }) => ({
-    locationId, text: runText(code)!, notReached: left.filter(line => (locationId ? line.locationId === locationId : !named.has(line.locationId))).length,
-  }));
+  return stops.filter(stop => stop.locationId === null || sees(stop.locationId)).flatMap(({ code, locationId }) => {
+    const rest = left.filter(line => (locationId ? line.locationId === locationId : !named.has(line.locationId)));
+    // One that ended for every school is told for each school it left bills at, so another school's run does not answer it.
+    const schools = locationId || !rest.length ? [locationId] : [...new Set(rest.map(line => line.locationId))];
+    return schools.map(school => ({ locationId: school, text: runText(code)!, turnedOff: TURNED_OFF.has(code), notReached: rest.filter(line => !school || line.locationId === school).length }));
+  });
 }
 
 /** A run still going is not one that ended early. No run lasts this long. */
@@ -901,22 +904,30 @@ const STILL_GOING_MS = 15 * 60 * 1000;
  */
 async function openStops(pool: SqlPool, actor: Actor, now: Date): Promise<Array<RunStop & { runId: string; runDate: string | null; triggeredBy: string }>> {
   const runs = (await pool.query(
-    `select id::text as id, run_date::text as run_date, triggered_by, started_at, finished_at, error_summary, lines from recurring_billing_runs r
+    `select id::text as id, run_date::text as run_date, triggered_by, started_at, finished_at, error_summary, lines, location_ids from recurring_billing_runs r
       where r.mode = 'live' and r.actor_email is distinct from 'system:desk-payments' and r.run_date >= $1::date - 7 and (r.location_ids is null or r.location_ids && $2::text[])
         and r.started_at >= coalesce((select max(c.started_at) from recurring_billing_runs c where c.mode = 'live' and c.triggered_by = 'cron'), '-infinity')
       order by r.started_at desc`,
     [chicagoToday(now), seesRun(actor)],
   )).rows.map(row => ({
     id: String(row.id), runDate: asDay(row.run_date), triggeredBy: String(row.triggered_by), errorSummary: row.error_summary as string | null, lines: (Array.isArray(row.lines) ? row.lines : []) as RunLine[],
+    locationIds: (Array.isArray(row.location_ids) ? row.location_ids : LOCATION_IDS).map(String).filter(id => canSeeLocation(actor, id)),
     gone: !row.finished_at && now.getTime() - new Date(row.started_at as string).getTime() > STILL_GOING_MS,
   }));
+  const billed = new Set(runs.some(run => run.gone) ? (await pool.query(
+    `select r.location_id as id from merchant_routes r join merchant_accounts a on a.location_id = r.merchant_location_id where a.tuition_billing_on and a.billing_start_on is not null`,
+  )).rows.map(row => String(row.id)) : []);
   return runs.flatMap((run, at) => {
     const since = runs.slice(0, at);
-    const passed = (stop: RunStop) => since.some(later => {
-      const there = later.lines.filter(line => !stop.locationId || line.locationId === stop.locationId);
+    const passedAt = (school: string) => since.some(later => {
+      const there = later.lines.filter(line => line.locationId === school);
       return there.length > 1 || there.some(line => line.status !== 'leftover' && run.lines.some(was => was.status === 'leftover' && was.scheduleId === line.scheduleId));
     });
+    // A run that ended without a word left no list, so every school it was for that bills here has to be run again.
+    const schools = run.locationIds.length > 1 ? run.locationIds.filter(id => billed.has(id)) : run.locationIds;
+    const passed = (stop: RunStop) => (stop.locationId ? passedAt(stop.locationId) : schools.length > 0 && schools.every(passedAt));
     return stopsOf(run.gone ? 'not_finished' : run.errorSummary, run.lines, id => canSeeLocation(actor, id))
+      .map(stop => (run.gone && !stop.locationId && schools.length === 1 ? { ...stop, locationId: schools[0] } : stop))
       .filter(stop => (stop.locationId !== null || run.gone || stop.notReached > 0) && !passed(stop))
       .map(stop => ({ ...stop, runId: run.id, runDate: run.runDate, triggeredBy: run.triggeredBy }));
   });
@@ -998,7 +1009,7 @@ async function triggerRun(pool: SqlPool, actor: Actor, body: Record<string, unkn
   if (locationId && !isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Unknown school.');
   if (locationId && !canSeeLocation(actor, locationId)) throw new CrmError(404, 'not_found', 'Not found.');
   if (live) {
-    if (actor.role !== 'admin') throw new CrmError(403, 'forbidden', 'Only an owner can run billing.');
+    if (actor.role !== 'admin') throw new CrmError(403, 'forbidden', 'Only an owner of every school can run billing.');
     if (!locationId) throw new CrmError(400, 'bad_location', 'Pick one school.');
     if (optionalInt(body.expectedCount) == null || optionalInt(body.expectedCents) == null) {
       throw new CrmError(400, 'confirm_required', 'Look at the list and confirm the total before charging.');

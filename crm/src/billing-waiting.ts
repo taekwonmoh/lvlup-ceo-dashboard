@@ -77,7 +77,9 @@ export function itemView(row: Record<string, any>) {
  */
 function wordsFor(item: { reason: string | null; status: string; dueOn: string }, line: PlanLine | undefined, today: string): { reasonText?: string; note: string | null } {
   if (!line) return { note: item.status !== 'unconfirmed' && item.dueOn < addDays(today, -90) ? 'It is more than 90 days old, so it cannot be charged here. Take the payment at the register.' : null };
-  const now = (item.reason === 'gymdesk_pending' && !!line.reason) || (!!item.reason && line.besides === item.reason) || (item.reason === 'gymdesk_gave_up' && line.reason === item.reason);
+  // It says paid again since. No person is needed, and the old words would be wrong.
+  if (line.action === 'settle' && line.reason === 'gymdesk_payment') return { reasonText: 'GymDesk shows a payment for this bill as paid. The next morning run closes it.', note: null };
+  const now = (item.reason === 'gymdesk_pending' && !!line.reason) || (!!item.reason && line.besides === item.reason) || (!!item.reason && line.reason === item.reason && (item.reason === 'gymdesk_gave_up' || line.gymdeskPaid.length > 0));
   const parts = [
     !now && line.openPayments.length ? lineReason(line) : '',
     line.newMethod ? 'The family has a new payment method on file.' : line.noMethod ? REASON_TEXT[line.noMethod]
@@ -137,6 +139,8 @@ export async function billsWaiting(pool: Queryable, env: ChargeEnv, locationIds:
         ...wordsFor(item, line, today), openPayments: line?.openPayments ?? [], noMethod: line?.noMethod ?? null,
         /** Set when GymDesk may still collect this one, so a person has to say who does. The page sends it back with a charge. */
         gymdeskShows: line?.gymdeskShows ?? null,
+        /** What GymDesk took that may be for this one. It goes back with a charge too. */
+        gymdeskPaid: line?.gymdeskPaid ?? [],
         /** Paid at the register since the bill was opened again. totalCents is still without it. */
         paidSinceCents: line?.deskPaidCents ?? 0,
         /** The total a person says yes to. Null when it cannot be charged now. */
@@ -147,7 +151,7 @@ export async function billsWaiting(pool: Queryable, env: ChargeEnv, locationIds:
     }),
     waiting: waiting.map(line => ({
       ...lineView(line), chargeNow: offer(line),
-      ...(overCap(line) ? { reasonText: "This bill is more than the school's daily limit, so the morning run cannot charge it. Charge it here, or raise the limit under Settings." } : {}),
+      ...(overCap(line) ? { reasonText: "This bill is more than the school's daily limit, so the morning run cannot charge it. Charge it here, or raise the limit on this page, under Turn billing on or off." } : {}),
     })),
     /** Students whose plan GymDesk replaced, from the day of the load. Neither plan is billed until somebody picks one. */
     plansToPick: await plansToPick(pool, locationIds),

@@ -1,6 +1,6 @@
 /** Plain words for what daily billing did with a bill, and which bills a person can approve. */
 import { prettyDay } from './billing-next-run.ts';
-import type { PlanLine, PlanReason, SchoolBlock } from './billing-plan.ts';
+import { gymdeskNear, type GymdeskPaid, type PlanLine, type PlanReason, type SchoolBlock } from './billing-plan.ts';
 
 /** Why a bill is where it is, for the front desk. */
 export const REASON_TEXT: Record<PlanReason | SchoolBlock, string> = {
@@ -34,10 +34,10 @@ export const REASON_TEXT: Record<PlanReason | SchoolBlock, string> = {
   partial_payment: 'The family paid part of what is due.',
   payment_month_unclear: 'The family made a payment that could be for this month or the one before.',
   paid_ahead: 'The family may have paid ahead.',
-  gymdesk_unclear: 'GymDesk took a payment around this date for a different amount. Check whether it was for this bill.',
+  gymdesk_unclear: 'GymDesk took a payment around this date. Check whether it was for this bill.',
   gymdesk_pending: 'GymDesk may still collect this, or already has. Look it up in GymDesk before you charge it here.',
-  gymdesk_let_go: 'GymDesk no longer shows an open payment for this bill. Charge it here if it was never collected.',
-  gymdesk_gave_up: 'This bill was closed as collected by GymDesk. GymDesk does not show that payment as paid any more, and shows no other open one, so the month is open again. Charge it here if the family still owes it.',
+  gymdesk_let_go: 'What GymDesk shows for this bill changed, and it does not hold the bill any more. Look in GymDesk for a new try before you charge it here.',
+  gymdesk_gave_up: 'This bill was closed as collected by GymDesk. GymDesk does not show that payment as paid any more, so the month is open again. Look in GymDesk for a new try before you charge it here.',
   gymdesk_hold: 'The family put this student on hold while GymDesk collected the tuition, and nobody ticked that it was frozen there. Look up the next payment date in GymDesk, then charge this bill or move it to that day.',
   other_school_payment: 'A payment for about this amount was recorded at another school. Check whether it was for this bill.',
   declined: 'The payment was declined and will not be tried again by itself.',
@@ -85,30 +85,54 @@ function showsText(rows: NonNullable<PlanLine['gymdeskShows']>['rows']): string 
 /** GymDesk's words for a payment it has not come to yet. */
 const STILL_COMING = new Set(['pending', 'processing', 'held', 'on hold']);
 
+/** What GymDesk did take that may be for this bill, each with its amount and day. */
+function paidText(line: PlanLine): string {
+  const told = (rows: GymdeskPaid[], why: string) => (!rows.length ? ''
+    : `GymDesk took ${rows.map(({ cents, on }) => `${dollars(cents)} for ${prettyDay(on)}`).join(' and ')}${why}. Check whether ${rows.length > 1 ? 'they were' : 'it was'} for this bill.`);
+  const rows = line.gymdeskPaid;
+  const here = rows.filter(row => !row.otherSchool && !row.oldDay);
+  // With or without the credit, and with what the desk has of it already.
+  const price = line.tuitionCents + line.creditCents;
+  const same = (cents: number) => [line.tuitionCents, price, price + (line.kind === 'due' ? line.deskPaidCents : 0)].includes(cents);
+  return [
+    told(rows.filter(row => row.otherSchool), ', at the school this student was at before'),
+    told(rows.filter(row => !row.otherSchool && row.oldDay), ', around the day this bill was moved from'),
+    told(here.filter(row => same(row.cents)), ' for this family'),
+    told(here.filter(row => !same(row.cents)), ', a different amount than this bill'),
+  ].filter(Boolean).join(' ');
+}
+
 /** Why this bill waits, with what GymDesk shows for it. One text that says all of it. */
 export function lineReason(line: PlanLine): string {
+  const paid = paidText(line);
+  // The payments themselves say it better.
+  const said = (reason: PlanReason | null) => (reason === 'gymdesk_unclear' && paid ? '' : reasonText(reason));
+  return [waitsFor(line, said), paid].filter(Boolean).join(' ');
+}
+
+function waitsFor(line: PlanLine, said: (reason: PlanReason | null) => string): string {
   const rows = line.gymdeskShows?.rows || [];
   if (line.reason === 'gymdesk_gave_up' || line.besides === 'gymdesk_gave_up') {
     if (!rows.length) return REASON_TEXT.gymdesk_gave_up;
     const last = rows.some(row => STILL_COMING.has(row.status)) ? 'Look it up in GymDesk first, so the family does not pay twice.' : 'Make sure GymDesk will not try again. Then charge it here.';
     return `This bill was closed as collected by GymDesk. GymDesk now shows ${showsText(rows)}, so the month is open again. ${last}`;
   }
-  if (!rows.length) return reasonText(line.reason);
+  if (!rows.length) return said(line.reason);
   return [
-    line.reason === 'gymdesk_pending' ? '' : reasonText(line.reason),
+    line.reason === 'gymdesk_pending' ? '' : said(line.reason),
     `GymDesk shows ${showsText(rows)}. It may still collect ${rows.length > 1 ? 'them' : 'it'}, or already has. Look ${rows.length > 1 ? 'them' : 'it'} up in GymDesk first, so the family does not pay twice.`,
-    line.besides ? REASON_TEXT[line.besides] : '',
+    said(line.besides),
   ].filter(Boolean).join(' ');
 }
 
 /** A saved run can also hold these, and the card network's own words, which are shown as they are. */
 const RUN_TEXT: Record<string, string> = {
   not_saved: 'This bill could not be saved. Nothing was charged for it.',
-  school_login_failed: 'Authorize.net refused the login for this school, so the rest of its bills wait.',
-  too_many_declines: 'Many payments in a row were declined at this school, so the run stopped there. Check the school\'s Authorize.net account before you charge anyone else. The rest of its bills were not tried.',
-  records_not_found: 'Authorize.net could not use the saved payment methods for this school, so the run stopped there. This is about the account or the cards brought over from GymDesk, not the families. Check the account and check the saved cards. The rest of its bills were not tried.',
-  gateway_not_answering: 'Authorize.net stopped answering for this school, so the rest of its bills wait.',
-  out_of_time: 'The run ran out of time. The rest wait for the next run.',
+  school_login_failed: 'Authorize.net refused the login for this school, so the run stopped there.',
+  too_many_declines: 'Many payments in a row were declined at this school, so the run stopped there. Check the school\'s Authorize.net account before you charge anyone else.',
+  records_not_found: 'Authorize.net could not use the saved payment methods for this school, so the run stopped there. This is about the account or the cards brought over from GymDesk, not the families. Check the account and check the saved cards.',
+  gateway_not_answering: 'Authorize.net stopped answering for this school, so the run stopped there.',
+  out_of_time: 'The run ran out of time.',
   turned_off: 'Automatic billing was turned off during this run, so the rest were not charged.',
   school_turned_off: 'A school was turned off during this run, so the rest of its bills were not charged.',
   credit_changed: 'A credit was added, used, or canceled while the run was working on this bill. The next run looks at it again.',
@@ -117,6 +141,8 @@ const RUN_TEXT: Record<string, string> = {
   plan_failed: 'One family could not be read, so its bills wait for the next run.',
   not_finished: 'It ended before it was done, and nothing says why. Look at Past runs, and look here for charges with no clear answer.',
 };
+/** Billing was turned off during the run, so the next run does not take what it left either. */
+export const TURNED_OFF = new Set(['turned_off', 'school_turned_off']);
 export const runText = (code: string | null): string | null => (code ? RUN_TEXT[code] || reasonText(code) : null);
 
 /** What a run writes down when it leaves bills it was going to charge. */
@@ -141,12 +167,14 @@ export function chargeOffer(line: PlanLine | undefined): ChargeOffer | null {
 
 /** A bill as the screen gets it. No card network ids, and not which credits pay it. */
 export function lineView(line: PlanLine) {
-  const { method, besides: _besides, creditUses: _uses, creditsSeen: _seen, memberIds: _members, graceDays: _grace, paidOnDay: _stored, countedSales: _counted, deskSeenCents: _kept, costsAgain: _again, deskPaidCents, ...rest } = line;
+  const { method, besides: _besides, movedFrom: _days, creditUses: _uses, creditsSeen: _seen, memberIds: _members, graceDays: _grace, paidOnDay: _stored, countedSales: _counted, deskSeenCents: _kept, costsAgain: _again, deskPaidCents, ...rest } = line;
   return {
     ...rest,
     paidCents: line.kind === 'due' ? deskPaidCents : 0,
     method: method ? { label: method.label, type: method.type, expires: method.expires, isDefault: method.isDefault } : null,
     reasonText: lineReason(line) || null,
     blockedText: reasonText(line.blockedBy) || null,
+    /** A bill GymDesk has a payment for is answered first. Moved away from that payment, it could be charged as if there was none. */
+    canMove: line.kind === 'due' && !gymdeskNear(line).length,
   };
 }

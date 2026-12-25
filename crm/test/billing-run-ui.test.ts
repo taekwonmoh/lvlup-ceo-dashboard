@@ -88,7 +88,7 @@ test('front desk logins do not get the page, and a manager sees it without butto
   await page.settle();
   page.click('br-fold', { 'data-id': 'settings' });
   assert.match(page.text(), /Devon Sample/);
-  assert.match(page.text(), /Only an owner can charge or close these/);
+  assert.match(page.text(), /Only an owner of every school can charge or close these/);
   assert.doesNotMatch(page.html(), /data-act="br-(ask|off|save-main|save-school|go)"/);
 });
 
@@ -706,6 +706,21 @@ test('a bill GymDesk may still collect has two answers, and each says what it is
   ]);
 });
 
+test('a bill with a GymDesk payment is not moved, a paid one goes back with the charge, and no next try is promised', async () => {
+  const paid = { gymdeskShows: null, gymdeskPaid: [{ ref: 'gd-9', cents: 14000, on: '2027-01-01' }], canMove: false };
+  const row = line({ action: 'decide', reason: 'partial_payment', reasonText: 'Part paid. GymDesk took $140.00.', blockedBy: null, chargeNow: { totalCents: 6180, tuitionCents: 6000, feeCents: 180, methodLabel: 'Visa ending 1111' }, ...paid });
+  const tried = item({ needsStaff: false, retryOn: '2027-01-05', ...paid });
+  const page = desk('#billing-run', all({ [B + 'config']: config({ chargingOn: true }), [B + 'attention']: { chargingOn: true, items: [tried], waiting: [row] }, ['POST ' + B + 'schedules/s1/decide']: { status: 'charged', message: 'The payment went through.' } }));
+  await page.settle();
+  assert.doesNotMatch(page.text(), /Move to another day|Next try/);
+  assert.match(page.text(), /Waits for an answer about GymDesk\./);
+  page.click('br-ask', { 'data-kind': 'charge', 'data-id': 's1', 'data-due': NEXT, 'data-tried': '' });
+  assert.match(page.text(), /GymDesk took \$140\.00/);
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent.map(sent => sent.body.gymdeskSeen), [[{ ref: 'gd-9', status: 'paid' }]]);
+});
+
 test('two open GymDesk payments: the page says which ones it showed, and asks which one went through', async () => {
   const rows = [{ ref: 'gd-1', status: 'pending', cents: 10000, on: '2027-01-01' }, { ref: 'gd-2', status: 'overdue', cents: 10000, on: '2027-01-02' }];
   const row = line({ action: 'decide', reason: 'gymdesk_pending', reasonText: 'GymDesk shows payments of ...', gymdeskShows: { ...rows[0], rows }, blockedBy: null,
@@ -770,6 +785,10 @@ test('a run that stopped early says so at the top and in the result box, with wh
   const some = await say({ chargedCount: 1, chargedCents: 10300, declinedCount: 1 });
   assert.match(some, /The declined ones are under Needs attention/);
   assert.doesNotMatch(some, /The run stopped early|not reached wait/);
+  const unclear = await say({ chargedCount: 1, unconfirmedCount: 1 });
+  assert.match(unclear, /The ones with no clear answer are under Needs attention\. They may have gone through\. Look them up in Authorize\.net first\./);
+  assert.doesNotMatch(unclear, /did not go through/);
+  assert.match(await say({ declinedCount: 1, unconfirmedCount: 1 }), /The declined ones are under Needs attention\. The ones with no clear answer are/);
   assert.doesNotMatch(await say({ chargedCount: 2, chargedCents: 20600 }), /ones are under Needs attention|The run stopped early/);
 
   const lost = desk('#billing-run', all({ [B + 'runs']: { status: 500, body: null } }));
@@ -778,6 +797,52 @@ test('a run that stopped early says so at the top and in the result box, with wh
   const none = desk('#billing-run', all());
   await none.settle();
   assert.doesNotMatch(none.text(), /stopped early/);
+});
+
+test('a run that was stopped by turning billing off does not say the next run takes the rest', async () => {
+  const why = 'A school was turned off during this run, so the rest of its bills were not charged.';
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
+  const off = { locationId: 'waunakee', text: why, turnedOff: true, notReached: 5 };
+  const say = async (stops: unknown[], leftoverCount: number) => {
+    const page = desk('#billing-run', all({
+      [B + 'config']: config({ chargingOn: true, schools: config().schools.slice(0, 1) }), [B + 'preview']: preview({ on: today, totals: { ...preview().totals, readyCount: 2, readyCents: 20600 } }),
+      [B + 'runs']: { runs: [], stopped: [{ ...off, runDate: '2027-01-01', triggeredBy: 'manual' }, { ...off, notReached: 1, runDate: '2027-01-01', triggeredBy: 'manual' }] },
+      ['POST ' + B + 'run']: { mode: 'live', chargedCount: 1, chargedCents: 10300, declinedCount: 0, unconfirmedCount: 0, errorCount: 0, leftoverCount, errorSummary: 'school_turned_off:waunakee', lines: [], stops },
+    }));
+    await page.settle();
+    assert.match(page.text(), /5 payments were not reached\. They are not charged until billing is turned on again\..*1 payment was not reached\. It is not charged until billing is turned on again\./);
+    page.click('br-ask', { 'data-kind': 'run' });
+    page.click('br-go');
+    await page.settle();
+    return page.text();
+  };
+  const all5 = await say([off], 5);
+  assert.match(all5, /\$103\.00 · 5 not reached\. The run stopped early\. A school was turned off [^.]*\. The ones not reached are not charged until billing is turned on again\./);
+  assert.doesNotMatch(all5, /next run, under|left for the next run/);
+  assert.match(await say([off, { locationId: 'verona', text: 'The run ran out of time.', turnedOff: false, notReached: 2 }], 7),
+    /Where billing was turned off, the ones not reached are not charged until billing is turned on again\. The others wait for the next run, under Who would be charged\./);
+});
+
+test('a move or an answer that is refused loads the list again behind the box', async () => {
+  const bill = { ...line(), action: 'decide', reason: 'no_default_method', reasonText: 'More than one saved payment method.', gymdeskPaid: [], canMove: true, chargeNow: null };
+  const shows = { status: 'pending', cents: 10000, on: NEXT, rows: [{ ref: 'g1', status: 'pending', cents: 10000, on: NEXT }] };
+  let waiting: any = bill;
+  let reply: any = refused('gymdesk_pending', 'GymDesk shows a payment of $100.00 for Jan 5 as pending. Say first who collects this month. Nothing was moved.');
+  const page = desk('#billing-run', all({ [B + 'attention']: () => ({ status: 200, body: { chargingOn: true, items: [], waiting: [waiting] } }), ['POST ' + B + 'schedules/s1/decide']: () => reply }));
+  await page.settle();
+  waiting = { ...bill, reason: 'gymdesk_pending', reasonText: 'GymDesk shows a payment of $100.00 for Jan 5 as pending.', gymdeskShows: shows, openPayments: shows.rows.map(row => ({ ...row, source: 'gymdesk' })), canMove: false };
+  page.click('br-ask', { 'data-kind': 'move_to', 'data-id': 's1', 'data-due': NEXT, 'data-tried': '' });
+  page.click('br-go');
+  await page.settle();
+  assert.match(page.text(), /Say first who collects this month\. Nothing was moved\./, 'the box still says why');
+  assert.equal(page.count(B + 'attention'), 2);
+  assert.match(page.html(), /data-kind="gymdesk_paid"/);
+  assert.doesNotMatch(page.html(), /data-act="br-ask"[^>]*data-kind="move_to"/);
+  // One that is only filled in wrong changes nothing on the page.
+  reply = refused('note_required', 'Add a short note about why.', 400);
+  page.click('br-go');
+  await page.settle();
+  assert.equal(page.count(B + 'attention'), 2);
 });
 
 test('checking saved cards goes batch by batch, can stop and go on, and lists who to call', async () => {
