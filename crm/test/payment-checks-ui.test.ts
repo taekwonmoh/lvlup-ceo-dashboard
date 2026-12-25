@@ -28,7 +28,7 @@ function boot(answer: (path: string, options?: any) => any, live = true) {
     root.CrmPaymentChecks.handle(act, { getAttribute: (name: string) => attrs[name] ?? null }, ctx);
     await new Promise(resolve => setImmediate(resolve));
   };
-  const show = async (panel: 'chargesHtml' | 'receiptsHtml') => {
+  const show = async (panel: 'chargesHtml' | 'receiptsHtml' | 'tasksHtml') => {
     root.CrmPaymentChecks[panel](ctx);
     await new Promise(resolve => setImmediate(resolve));
     return String(root.CrmPaymentChecks[panel](ctx));
@@ -51,7 +51,7 @@ test('unclear charges are listed with their names escaped, and nothing shows whe
   assert.equal(await offline.show('chargesHtml'), '');
 });
 
-test('"It was charged" needs a transaction ID, and says saved only after the server does', async () => {
+test('"It went through" needs a transaction ID, and says saved only after the server does', async () => {
   let save: any = { ok: false, status: 409, body: { error: { message: 'That transaction is already saved on another payment.' } } };
   const page = boot((_path, options) => (options?.method === 'POST' ? save : { ok: true, body: { charges: [CHARGE] } }));
   await page.show('chargesHtml');
@@ -74,7 +74,7 @@ test('"It was charged" needs a transaction ID, and says saved only after the ser
   assert.match(page.toasts[0], /^Saved\./);
 });
 
-test('a daily billing charge can be seen here but not settled', async () => {
+test('a daily billing charge says what it is, and only a login that may settle it can', async () => {
   const html = await boot(() => ({ ok: true, body: { charges: [{ ...CHARGE, kind: 'tuition', reason: 'Authorize.net did not give an answer.', canSettle: false }] } })).show('chargesHtml');
   assert.match(html, /daily billing run/);
   assert.match(html, /did not give an answer/);
@@ -141,4 +141,39 @@ test('a receipt switch changes only after the server saves it, and says when ema
   assert.match(await page.show('receiptsHtml'), />On</);
   const shown = await boot(() => ({ ok: true, body: { emailOn: true, schools: [{ locationId: 'waunakee', emailReceipts: true }] } })).show('receiptsHtml');
   assert.doesNotMatch(shown, /nothing is sent yet/);
+});
+
+test('an unclear refund says so, and a canceled charge needs no second transaction ID', async () => {
+  let row: any = { ...CHARGE, kind: 'refund', transactionId: '400500' };
+  const page = boot((_path, options) => (options?.method === 'POST'
+    ? { ok: true, body: { settled: true, charged: options.body.outcome === 'charged', recorded: options.body.outcome === 'charged' } } : { ok: true, body: { charges: [row] } }));
+  const html = await page.show('chargesHtml');
+  assert.match(html, /Refund \$21\.10/);
+  assert.match(html, /Refund of transaction ID 400500/);
+  assert.match(html, /Nobody knows if this money went back/);
+  await page.press('check-open', { 'data-key': row.key });
+  const form = await page.show('chargesHtml');
+  assert.match(form, /Transaction ID of the refund[\s\S]*It went through[\s\S]*It did not/);
+  await page.press('check-not-charged', { 'data-key': row.key });
+  assert.match(page.toasts[0], /not refunded. It can be refunded again/);
+  row = { ...row, kind: 'void' };
+  await page.show('chargesHtml');
+  await page.press('check-open', { 'data-key': row.key });
+  assert.doesNotMatch(await page.show('chargesHtml'), /<input/);
+  await page.press('check-charged', { 'data-key': row.key });
+  assert.match(page.toasts[1], /refund is now in the payment history/);
+});
+
+test('a staff note is escaped and leaves the list only after the server closes it', async () => {
+  let ok = false;
+  const note = { id: 't1', title: 'A bank payment was returned', body: 'NSF <i>', memberId: 'm-1', memberName: 'Riley', locationId: 'waunakee', createdAt: '2026-12-01T18:00:00Z' };
+  const page = boot((_path, options) => (options?.method === 'POST' ? { ok, status: ok ? 200 : 500, body: ok ? { done: true } : null } : { ok: true, body: { tasks: [note] } }));
+  assert.match(await page.show('tasksHtml'), /NSF &lt;i>/);
+  await page.press('task-done', { 'data-key': 't1' });
+  assert.match(await page.show('tasksHtml'), /bank payment was returned/);
+  assert.match(page.toasts[0], /not saved/);
+  ok = true;
+  await page.press('task-done', { 'data-key': 't1' });
+  assert.equal(page.calls.at(-1)!.path, '/v1/billing/payment-tasks/t1/done');
+  assert.equal(await page.show('tasksHtml'), '');
 });

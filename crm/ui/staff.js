@@ -337,8 +337,6 @@
     // INSTALLMENTS_ENABLED both off → reads work, writes return disabled (nothing stored).
     pmLiveData: {},      // cards on file by member id
     pmLoaded: {},
-    planLiveData: {},    // installment plans by member id
-    plansLoaded: {},
     payBusy: false,
     pmSheet: null,       // { memberId, kind, setAsDefault, error, accept }
     pmAccept: {},        // accept-config by member id
@@ -731,6 +729,7 @@
       '<nav class="bottom staff-tabs" aria-label="Front desk">' +
       bottomNav() +
       '</nav>' + composeFab() + moreSheet() + walkinPaymentSheet() + connectSheet() + drawer() + classRosterSheet() + eventDetailSheet() + qboDrawer() +
+      (window.CrmTransactions ? window.CrmTransactions.dialog(moneyCtx()) : '') +
       composeSheet() +
       (window.CrmMessageCompose ? window.CrmMessageCompose.pickerHtml(composeLinkState()) : '') +
       cmdPalette() +
@@ -850,6 +849,14 @@
     };
   }
 
+  /** Payment panels keep the page where it is when they redraw. */
+  function moneyCtx() {
+    return Object.assign(floorCtx(), {
+      render: function () { ui.holdScroll = true; render(); },
+      memberChanged: function (id) { if (ui.drawer === id) loadMemberDesk(findPerson(id)); },
+    });
+  }
+
   function pulseCtx() {
     return {
       esc: esc,
@@ -933,7 +940,7 @@
     if (ui.tab === 'shift') return myShift();
     if (ui.tab === 'money') {
       var mv = ui.moneyView || 'billing';
-      return moneyNav() + (mv === 'payroll' ? payrollView() : mv === 'transactions' ? transactionsView() : mv === 'tax' ? (window.CrmGrowth && window.CrmGrowth.taxReportHtml ? window.CrmGrowth.taxReportHtml(studioCtx()) : money()) : money());
+      return moneyNav() + (mv === 'payroll' ? payrollView() : mv === 'transactions' ? (uiLib.dataMode() === 'live' && window.CrmTransactions ? window.CrmTransactions.page(moneyCtx()) : transactionsView()) : mv === 'tax' ? (window.CrmGrowth && window.CrmGrowth.taxReportHtml ? window.CrmGrowth.taxReportHtml(studioCtx()) : money()) : money());
     }
     if (ui.tab === 'inbox') return inbox();
     if (ui.tab === 'pos' && window.CrmPosDesk) return window.CrmPosDesk.page(posCtx());
@@ -2846,13 +2853,6 @@
       if (res.ok && res.body && res.body.methods) { ui.pmLiveData[id] = res.body.methods; render(); }
     });
   }
-  function loadPlansLive(id) {
-    if (!payLive(id) || ui.plansLoaded[id]) return;
-    ui.plansLoaded[id] = true;
-    uiLib.api('/v1/installment-plans?memberId=' + encodeURIComponent(id)).then(function (res) {
-      if (res.ok && res.body && res.body.plans) { ui.planLiveData[id] = res.body.plans; render(); }
-    });
-  }
   // Even split mirroring the backend builder (remainder on the first payment).
   function buildScheduleLocal(totalCents, count, cadence) {
     count = Math.max(2, Math.min(24, count | 0));
@@ -2869,9 +2869,8 @@
   }
   function paymentToolsPanel(who) {
     if (!who || who.role === 'parent') return '';
-    if (payLive(who.id)) { loadPaymentMethodsLive(who.id); loadPlansLive(who.id); }
+    if (payLive(who.id)) loadPaymentMethodsLive(who.id);
     var cards = (payLive(who.id) ? (ui.pmLiveData[who.id] || []) : []).slice();
-    var plans = (payLive(who.id) ? (ui.planLiveData[who.id] || []) : []).slice();
 
     // The GymDesk import marked every method Default. More than one mark means nobody has chosen.
     var undecided = cards.filter(function (c) { return c.isDefault; }).length > 1;
@@ -2893,12 +2892,6 @@
       }).join('') + '</div>'
       : '<p class="quiet">Enter a total to preview a plan.</p>';
 
-    var existingPlans = plans.length
-      ? '<div class="plan-list">' + plans.map(function (p) {
-        return '<div class="card plan-card"><div class="split"><strong>' + esc(uiLib.money(p.totalCents)) + '</strong><span class="meta">' + (p.payments ? p.payments.length : 0) + ' payments · ' + esc(p.status) + '</span></div></div>';
-      }).join('') + '</div>'
-      : '';
-
     var cad = [['monthly', 'Monthly'], ['biweekly', 'Every 2 weeks'], ['weekly', 'Weekly']];
 
     var cardGate = ui.cardOnFileOn
@@ -2909,7 +2902,7 @@
       '<button type="button" class="big primary" data-act="pm-add" data-id="' + esc(who.id) + '"' + (ui.payBusy ? ' disabled' : '') + '>Add a payment method</button>' +
       '<p class="meta">' + cardGate + '</p></div>' +
       paymentMethodSheet(who) +
-      '<div class="card plan-build"><div class="meta">Payment plan</div>' +
+      (payLive(who.id) && window.CrmPlanDesk ? window.CrmPlanDesk.html(moneyCtx(), who, cards) : '<div class="card plan-build"><div class="meta">Payment plan</div>' +
       '<div class="plan-fields">' +
       '<label>Total $<input id="plan-total" inputmode="decimal" value="' + esc(ui.planTotal) + '" data-act="plan-field" data-field="total"></label>' +
       '<label>Payments<input id="plan-count" inputmode="numeric" value="' + esc(String(ui.planCount)) + '" data-act="plan-field" data-field="count"></label>' +
@@ -2918,8 +2911,7 @@
       }).join('') + '</select></label>' +
       '</div>' + previewHtml +
       '<button type="button" class="big primary" data-act="plan-save" data-id="' + esc(who.id) + '"' + (ui.payBusy || !preview.length ? ' disabled' : '') + '>Save payment plan</button>' +
-      existingPlans +
-      '<p class="meta">A plan schedules future amounts only — it never charges. Gated off (<code>INSTALLMENTS_ENABLED=0</code>).</p></div>';
+      '<p class="meta">A plan schedules future amounts only — it never charges.</p></div>');
   }
   function paymentMethodSheet(who) {
     if (!who || !ui.pmSheet || ui.pmSheet.memberId !== who.id) return '';
@@ -3277,19 +3269,10 @@
       else toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not update the default.');
     });
   }
-  function savePaymentPlan(who) {
-    if (!who || !who.id || ui.payBusy) return;
-    var totalCents = Math.round((parseFloat(ui.planTotal) || 0) * 100);
-    if (totalCents <= 0) { toast('bad', 'Enter a total first.'); return; }
-    if (!payLive(who.id)) { toast('ok', 'Saving a plan is live-data only; this preview just shows the split.'); return; }
-    ui.payBusy = true; render();
-    uiLib.api('/v1/installment-plans', { method: 'POST', body: { memberId: who.id, totalCents: totalCents, count: ui.planCount, cadence: ui.planCadence } }).then(function (res) {
-      ui.payBusy = false;
-      if (res.ok && res.body && res.body.disabled) toast('ok', 'Payment plans are gated off (INSTALLMENTS_ENABLED=0). Nothing was saved.');
-      else if (res.ok && res.body && res.body.persisted) { ui.plansLoaded[who.id] = false; toast('ok', 'Payment plan saved.'); }
-      else toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not save the plan.');
-      render();
-    });
+  // Sample view only. Live plans are in plan-desk.js.
+  function savePaymentPlan() {
+    if (Math.round((parseFloat(ui.planTotal) || 0) * 100) <= 0) { toast('bad', 'Enter a total first.'); return; }
+    toast('ok', 'This preview just shows the split. Nothing was saved.');
   }
 
   // ---------------------------------------------------------------------------
@@ -3588,10 +3571,7 @@
     var attendance = (desk.attendance || []).slice(0, 12).map(function (row) {
       return '<div class="card"><strong>' + esc(row.className || 'Class') + '</strong><div class="meta">' + esc((row.date || '') + (row.source === 'booking' ? ' · booked' : ' · checked in')) + '</div></div>';
     }).join('') || '<p class="quiet">No attendance on file yet.</p>';
-    var payments = (desk.payments || []).slice(0, 12).map(function (row) {
-      return '<div class="split"><span class="meta">' + esc([row.paidOn, row.status, row.description || row.kind, row.method].filter(Boolean).join(' · ')) + '</span><strong>' + esc(uiLib.money(row.amountCents || 0)) + '</strong></div>';
-    }).join('') || '<p class="quiet">No payments yet.</p>';
-    return '<h2>Attendance</h2>' + attendance + '<h2>Payment history</h2><div class="card">' + payments + '</div>';
+    return '<h2>Attendance</h2>' + attendance + '<h2>Payment history</h2>' + window.CrmTransactions.memberHtml(moneyCtx(), desk.payments);
   }
 
   function drawerInner() {
@@ -5543,6 +5523,7 @@
       (window.CrmGrowth ? window.CrmGrowth.feePanel(studioCtx()) : '') +
       (window.CrmGrowth && window.CrmGrowth.taxPanel ? window.CrmGrowth.taxPanel(studioCtx()) : '') +
       (window.CrmPaymentChecks ? window.CrmPaymentChecks.receiptsHtml(floorCtx()) : '') +
+      (window.CrmTransactions ? window.CrmTransactions.controlsHtml(moneyCtx()) : '') +
       (window.CrmHousehold ? window.CrmHousehold.panel(studioCtx()) : '') +
       (liveDesk() ? '' : qboCard()) +
       cardCampaignPanel() +
@@ -9909,7 +9890,7 @@
     if (act === 'pm-sheet-save') { savePaymentMethodSheet(); return; }
     if (act === 'pm-remove') { ui.holdScroll = true; removeCardOnFile(el.getAttribute('data-id'), ui.drawer); return; }
     if (act === 'pm-default') { ui.holdScroll = true; defaultCardOnFile(el.getAttribute('data-id'), ui.drawer); return; }
-    if (act === 'plan-save') { ui.holdScroll = true; savePaymentPlan(findPerson(el.getAttribute('data-id'))); return; }
+    if (act === 'plan-save') { ui.holdScroll = true; savePaymentPlan(); return; }
     if (act === 'mp-method') {
       var tenderForm = mpForm(el.getAttribute('data-key'));
       tenderForm.method = el.getAttribute('data-method') === 'check' ? 'check' : 'cash';
@@ -10004,7 +9985,9 @@
     if (window.CrmPosDesk && window.CrmPosDesk.handle(act, el, posCtx())) return;
     if (window.CrmFloorDesk && window.CrmFloorDesk.handle(act, el, floorCtx())) return;
     if (window.CrmPaymentChecks && window.CrmPaymentChecks.handle(act, el, floorCtx())) return;
-    if (window.CrmRefundDesk && window.CrmRefundDesk.handle(act, el, { esc: esc, money: uiLib.money, toast: toast, render: render, api: uiLib.api, live: uiLib.dataMode() === 'live' })) return;
+    if (window.CrmTransactions && window.CrmTransactions.handle(act, el, moneyCtx())) return;
+    if (window.CrmPlanDesk && window.CrmPlanDesk.handle(act, el, moneyCtx())) return;
+    if (window.CrmRefundDesk && window.CrmRefundDesk.handle(act, el, { esc: esc, money: uiLib.money, toast: toast, render: render })) return;
     if (window.CrmScheduler && window.CrmScheduler.handle(act, el, schedCtx())) return;
     if (window.CrmHousehold && window.CrmHousehold.handle(act, el, studioCtx())) return;
     if (window.CrmGrowth && window.CrmGrowth.handle(act, el, studioCtx())) return;
