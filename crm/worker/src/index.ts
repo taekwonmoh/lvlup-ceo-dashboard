@@ -4,14 +4,15 @@
  * DATABASE_URL is the local fallback. Neither value is logged or returned.
  * Charges, QuickBooks, and message delivery stay off unless a later approval flips them.
  *
- * scheduled() runs src/daily-jobs.ts. Its billing step only charges when the database
+ * scheduled() runs src/daily-jobs.ts at 6:00 AM in Wisconsin (src/daily-timer.ts picks the timer).
+ * Its billing step only charges when the database
  * config is on (it defaults to enabled = false and dry_run = true), the school has a
  * start date, and the existing charge flags are on.
  */
 import { handleWorkerRequest, type CrmWorkerEnv } from './app.ts';
 import { workerLoaders } from './fixtures.ts';
 import { createCrmPool, resolveDatabase } from './db.ts';
-import { runDailyJobs } from '../../src/daily-jobs.ts';
+import { runDailyTimer } from '../../src/daily-timer.ts';
 import type { SqlPool } from '../../src/query.ts';
 
 const loaders = workerLoaders();
@@ -22,7 +23,7 @@ export default {
   },
 
   async scheduled(
-    _event: { cron?: string; scheduledTime?: number },
+    event: { cron?: string; scheduledTime?: number },
     env: CrmWorkerEnv,
     ctx: { waitUntil(promise: Promise<unknown>): void },
   ): Promise<void> {
@@ -34,9 +35,7 @@ export default {
     const pool = createCrmPool(source.connectionString);
     const work = (async () => {
       try {
-        for (const result of await runDailyJobs(pool as unknown as SqlPool, env)) {
-          console[result.status === 'failed' ? 'error' : 'log'](JSON.stringify({ event: 'daily_job', ...result }));
-        }
+        await runDailyTimer(event, pool as unknown as SqlPool, env);
       } catch (err) {
         const message = err instanceof Error ? err.message : 'cron_failed';
         console.error(JSON.stringify({ event: 'daily_jobs_failed', message }));

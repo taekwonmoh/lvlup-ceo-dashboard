@@ -11,11 +11,13 @@
     "enabled": true,
     "traces": { "enabled": true }
   },
-  // 12:00 UTC is 6:00 AM CST / 7:00 AM CDT. Safe on deploy: recurring_billing_config
+  // The daily jobs start at 6:00 AM in Wisconsin all year. 11:00 UTC is 6:00 AM in summer and
+  // 12:00 UTC is 6:00 AM in winter. src/daily-timer.ts lets only the right one work, so both
+  // have to stay here, and in wrangler.production.jsonc. Safe on deploy: recurring_billing_config
   // defaults to enabled = false and dry_run = true, so the cron logs planned
   // charges and does not call Authorize.net. No new text binding is added.
   "triggers": {
-    "crons": ["0 12 * * *"]
+    "crons": ["0 11 * * *", "0 12 * * *"]
   },
   // Hyperdrive config lvlup-crm-db. The id is not a secret.
   // The database password stays in Hyperdrive and is never written here.
