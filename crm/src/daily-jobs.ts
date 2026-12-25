@@ -54,7 +54,7 @@ export async function endFinishedHolds(pool: SqlPool, today: string): Promise<{ 
         }
         await refreshHoldDate(client, row.membership_id);
         await client.query(
-          `insert into audit_log (actor_email, action, entity_type, entity_id, location_id) select $1, 'hold_ended', 'membership', id::text, location_id from memberships where id = $2`,
+          `insert into audit_log (actor_email, action, entity_type, entity_id, location_id) select $1, 'hold_ended', 'membership', id, location_id from memberships where id = $2`,
           [SYSTEM_ACTOR, row.membership_id],
         );
       });

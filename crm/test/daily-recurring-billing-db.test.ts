@@ -504,3 +504,42 @@ test('a family the CRM charged can book, a stale GymDesk date does not block, an
   await w.gymdeskPaid(kid, '2027-01-24');
   assert.equal(await allowed(other, '2027-01-25'), false);
 });
+
+test('a receipt goes out only where the school turned receipts on, and a failed email changes nothing', async () => {
+  const kid = await w.kid();
+  const sent: any[] = [];
+  let broken = false;
+  const followUp = { env: { PAYMENT_RECEIPTS_ENABLED: '1', EMAIL_DELIVERY_ENABLED: '1', PAYMENT_DECLINE_NOTICES_ENABLED: '1', OUTBOUND_MODE: 'live', RESEND_FROM_LVLUP: 'LVLUP <desk@example.test>' }, emailSender: async (mail: any) => { if (broken) throw new Error('mail is down'); sent.push(mail); return { id: 'x' }; } } as any;
+  await w.run({}, { followUp });
+  assert.equal(sent.length, 0);
+  await w.pool.query(`insert into payment_receipt_settings (location_id, email_receipts) values ('waunakee', true) on conflict (location_id) do update set email_receipts = true`);
+  await w.at('2027-02-01').run({}, { followUp });
+  assert.equal(sent.length, 1);
+  for (const part of ['Visa', kid.profile.slice(-4), '100.00']) assert.ok(JSON.stringify(sent[0]).includes(part), JSON.stringify(sent[0]).slice(0, 400));
+  broken = true;
+  assert.equal((await w.at('2027-03-01').run({}, { followUp })).chargedCount, 1);
+  // Nobody is told about a declined card until the owner turns those messages on.
+  broken = false;
+  w.answers.set(kid.profile, ['decline']);
+  await w.at('2027-04-01').run({}, { followUp });
+  assert.equal(sent.length, 1);
+  await w.pool.query(`update payment_receipt_settings set email_receipts = false`);
+});
+
+test('card rescue: a school can queue one more try, or mark the bill paid', async () => {
+  const [a, b] = [await w.kid(), await w.kid()];
+  for (const kid of [a, b]) w.answers.set(kid.profile, ['decline', 'decline', 'decline']);
+  await w.through('2027-01-01', '2027-01-08');
+  const lead = w.login({ role: 'staff', email: 'lead@example.test', locationIds: ['waunakee'], platformRole: 'school_lead' });
+  const other = w.login({ role: 'staff', email: 'east@example.test', locationIds: ['eastmad'], platformRole: 'school_lead' });
+  const rescue = async (kid: typeof a) => (await w.one('select id::text as id from declined_card_rescues where recurring_item_id = (select id from recurring_billing_items where schedule_id = $1)', [kid.schedule])).id;
+  assert.equal((await w.call(other, 'POST', `/v1/billing/card-rescue/${await rescue(a)}/retry`, {})).status, 404);
+  const queued = await w.call(lead, 'POST', `/v1/billing/card-rescue/${await rescue(a)}/retry`, {});
+  assert.deepEqual([queued.status, queued.body.queued, queued.body.charged], [200, true, false]);
+  assert.equal(w.charges.length, 6);
+  const paid = await w.call(lead, 'POST', `/v1/billing/card-rescue/${await rescue(b)}/resolve`, { paid: true });
+  assert.equal(paid.status, 200);
+  assert.deepEqual([(await w.item(b, '2027-01-01')).status, await w.ledger(b, '2027-01-01')], ['settled', 'settled']);
+  await w.at('2027-01-09').run();
+  assert.deepEqual(w.charges.slice(6).map(charge => charge.profile), [a.profile]);
+});
