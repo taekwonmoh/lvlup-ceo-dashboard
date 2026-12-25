@@ -207,6 +207,7 @@
         : d.billingReady && d.autoBilling ? '<p>First payment: ' + esc(day(d.firstPaymentOn)) + '.' + nextPayments(d) + ' Save a card on the profile before then.</p>'
         : d.billingReady ? '<p class="en-need">First payment due: ' + esc(day(d.firstPaymentOn)) + '. Automatic billing is not on at this school yet, so no card will be charged. Take the payment at the desk.</p>'
         : '<p class="en-need">Payments are not set up yet. This membership will not be charged until billing is set up for it.</p>') +
+      (d.creditCents && d.members.some(function (m) { return m.amountCents; }) ? '<p>There is ' + esc(money(d.creditCents)) + ' of unused tuition credit on file. It comes off their next payments charged here, so those can be less than the price above.</p>' : '') +
       '<p>Next: open the profile to sign the waiver and save a card.</p>' +
       '<div class="en-actions">' + button('profile', 'Open the profile', 'primary') + button('again', 'Enroll another', 'ghost') + '</div>';
   }

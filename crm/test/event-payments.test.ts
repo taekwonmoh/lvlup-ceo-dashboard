@@ -258,6 +258,21 @@ test('no answer is being checked: the spot is held, nothing is charged again, an
   assert.deepEqual([await registered(event.id), (await ledger()).length], [1, 1]);
 });
 
+test('"already sent" from Authorize.net may be a payment that went through: the spot is held, not called declined', async () => {
+  await turnOn('waunakee');
+  const event = await addEvent({ capacity: 1 });
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  gateway.answer = 'duplicate';
+  const key = newKey();
+  const res = await pay(parent, event, { methodId: card, expectedTotalCents: 5150, key });
+  assert.deepEqual([res.status, res.body.status, res.body.charged], [202, 'checking', false]);
+  assert.match(res.body.message, /being checked\. Do not pay again/);
+  assert.deepEqual([(await order(key)).status, await registered(event.id), (await ledger()).length], ['checking', 1, 0]);
+  gateway.answer = 'approve';
+  assert.equal((await pay(parent, event, { methodId: card, expectedTotalCents: 5150 })).body.error.code, 'payment_being_checked');
+  assert.equal(gateway.moneySent().length, 1);
+});
+
 test('staff find an unclear payment did not go through: the spot opens again', async () => {
   await turnOn('waunakee');
   const event = await addEvent({ capacity: 1 });

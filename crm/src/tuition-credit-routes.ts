@@ -36,7 +36,7 @@ export function isTuitionCreditPath(method: string, parts: string[]): boolean {
   return method === 'POST' && parts.length === 4 && parts[3] === 'cancel';
 }
 
-type Schedule = { id: string; locationId: string; familyId: string; mine: boolean; memberIds: string[]; firstNames: string[]; dueOn: string | null };
+type Schedule = { id: string; locationId: string; familyId: string; mine: boolean; madeHere: boolean; memberIds: string[]; firstNames: string[]; dueOn: string | null };
 type Student = { id: string; familyId: string; locationId: string; firstName: string; name: string; schedules: Schedule[] };
 
 /** The student, and every active tuition schedule of theirs and of the family that pays it. */
@@ -45,13 +45,13 @@ async function loadStudent(db: Queryable, actor: Actor, rawId: string): Promise<
     `select id::text as id, family_id::text as family_id, location_id, first_name, btrim(concat_ws(' ', first_name, last_name)) as name from members where id = $1`, [assertUuid(rawId)])).rows[0];
   const schedules = row ? (await db.query(
     `with mine as (select ms.id, ms.family_id from membership_members mm join memberships ms on ms.id = mm.membership_id where mm.member_id = $1)
-     select s.id::text as id, s.location_id, ms.family_id::text as family_id, ms.id in (select id from mine) as mine, coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on)::text as due_on,
+     select s.id::text as id, s.location_id, s.source = 'crm' as made_here, ms.family_id::text as family_id, ms.id in (select id from mine) as mine, coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on)::text as due_on,
             (select array_agg(mm.member_id::text) from membership_members mm where mm.membership_id = ms.id) as member_ids,
             (select array_agg(m.first_name order by m.first_name) from membership_members mm join members m on m.id = mm.member_id where mm.membership_id = ms.id) as first_names
        from imported_billing_schedules s join memberships ms on ms.id = s.membership_id
       where s.schedule_status = 'active' and (ms.id in (select id from mine) or ms.family_id in (select family_id from mine) or ms.family_id = $2)
       order by 5 nulls last, 1`, [row.id, row.family_id])).rows.map((item): Schedule => ({
-    id: String(item.id), locationId: String(item.location_id), familyId: String(item.family_id), mine: item.mine === true, dueOn: asDay(item.due_on),
+    id: String(item.id), locationId: String(item.location_id), familyId: String(item.family_id), mine: item.mine === true, madeHere: item.made_here === true, dueOn: asDay(item.due_on),
     memberIds: ((item.member_ids as unknown[]) || []).map(String), firstNames: ((item.first_names as unknown[]) || []).map(String),
   })) : [];
   if (!row || ![String(row.location_id), ...schedules.filter(item => item.mine).map(item => item.locationId)].some(id => canSeeLocation(actor, id))) {
@@ -179,6 +179,18 @@ async function loadCredits(db: Queryable, student: Student, actor: Actor, today:
   });
 }
 
+/**
+ * Schools with payments the billing run does not collect yet, so a credit here does not change
+ * those. GymDesk collects them, or the desk does when the membership was made here.
+ */
+function notHere(lines: PlanLine[], student: Student, actor: Actor) {
+  const early = lines.filter(line => (line.blockedBy === 'no_start_date' || line.reason === 'before_start') && canSeeLocation(actor, line.locationId));
+  const schools = (madeHere: boolean) => [...new Set(early.filter(line => isMadeHere(student, line) === madeHere).map(line => line.locationId))];
+  return { gymdeskCollects: schools(false), deskCollects: schools(true) };
+}
+
+const isMadeHere = (student: Student, line: PlanLine) => student.schedules.some(row => row.id === line.scheduleId && row.madeHere);
+
 async function view(db: Queryable, actor: Actor, memberId: string, today: string) {
   const student = await loadStudent(db, actor, memberId);
   const lines = await planAhead(db, student, today);
@@ -191,8 +203,7 @@ async function view(db: Queryable, actor: Actor, memberId: string, today: string
     choices: choicesFor(student, payments, actor),
     credits,
     leftCents: credits.filter(row => row.canCancel && row.status !== 'expired').reduce((sum, row) => sum + row.remainingCents, 0),
-    /** Schools where GymDesk still collects something, so a credit here does not change that payment. */
-    gymdeskCollects: [...new Set(lines.filter(line => line.blockedBy === 'no_start_date' || line.reason === 'before_start').map(line => line.locationId))].filter(id => canSeeLocation(actor, id)),
+    ...notHere(lines, student, actor),
   };
 }
 
@@ -244,6 +255,9 @@ async function creditEffect(db: Queryable, actor: Actor, student: Student, body:
     && (appliesTo !== 'payment' || (row.scheduleId === scheduleId && row.dueOn === dueOn)));
   if (!choice) {
     const line = before.find(row => row.scheduleId === scheduleId && row.dueOn === dueOn);
+    if (appliesTo === 'payment' && line?.reason === 'before_start' && isMadeHere(student, line)) {
+      throw new CrmError(409, 'desk_collects', 'The desk takes that payment by hand, so a credit cannot go on it. Choose a later payment. Nothing was changed.');
+    }
     if (appliesTo === 'payment' && line?.reason === 'before_start') {
       throw new CrmError(409, 'gymdesk_collects', 'GymDesk still collects that payment. Give the credit there, or choose a later payment. Nothing was changed.');
     }

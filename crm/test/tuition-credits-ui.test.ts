@@ -21,13 +21,13 @@ const view = (over: Record<string, unknown> = {}) => ({
 const saved = { id: 'c1', owner: 'payment', dueOn: '2027-01-05', locationId: 'waunakee', amountCents: 16000, remainingCents: 16000, kind: 'manual_staff', note: 'Cleans <the> studio', expiresOn: null, status: 'unused', canCancel: true,
   events: [{ action: 'issued', cents: 16000, remainingCents: 16000, note: 'Cleans <the> studio', by: 'lead@example.test', on: '2026-12-24', billDate: null }] };
 
-function desk(answers: Record<string, any>, hash = '#members') {
+function desk(answers: Record<string, any>, hash = '#members', upcoming: Record<string, unknown> = {}) {
   const sent: Array<{ path: string; body: any }> = [];
   const page = bootDesk(hash, (path, body) => {
     if (body) sent.push({ path, body });
     if (path === '/v1/me') return { status: 200, body: ME };
     if (path === '/v1/members') return { status: 200, body: { members: [{ id: MEMBER, firstName: 'Lane', lastName: 'Sample', locationId: 'waunakee', status: 'active' }] } };
-    if (path === '/v1/desk/members/' + MEMBER) return { status: 200, body: { memberId: MEMBER, payments: [], attendance: [], upcoming: { amountCents: 23900, nextBillOn: '2027-01-05', planName: 'Standard', membershipStatus: 'active', scheduleId: 's1', canChangePrice: false, onlyNext: null } } };
+    if (path === '/v1/desk/members/' + MEMBER) return { status: 200, body: { memberId: MEMBER, payments: [], attendance: [], upcoming: { amountCents: 23900, nextBillOn: '2027-01-05', planName: 'Standard', membershipStatus: 'active', scheduleId: 's1', canChangePrice: false, onlyNext: null, ...upcoming } } };
     const answer = answers[(body ? 'POST ' : '') + path];
     const reply = typeof answer === 'function' ? answer(body) : answer;
     return reply?.status ? reply : { status: 200, body: reply ?? {} };
@@ -138,4 +138,24 @@ test('the billing run shows the price, the credit, and payments covered whole', 
   await page.settle();
   assert.match(page.text(), /\$239\.00 less a \$160\.00 credit/);
   assert.match(page.text(), /Credits take \$260\.00 off\. 1 payment is covered whole, with no charge\./);
+});
+
+/** The profile, with the next payment as the server describes it. */
+async function due(upcoming: Record<string, unknown>, body: Record<string, unknown>) {
+  const page = desk({ [CREDITS]: view(body) }, '#members', upcoming);
+  await page.settle();
+  page.click('open', { 'data-id': MEMBER });
+  await page.settle();
+  return page;
+}
+
+test('a payment the desk takes by hand never says the credit lowers it, or that it will be charged', async () => {
+  const credited = { payments: [pay('2027-01-05', { creditCents: 16000, totalCents: 7900 })], deskCollects: ['waunakee'] };
+  const page = await due({ deskCollects: true, gymdeskCollects: false, paidAtDesk: false }, credited);
+  assert.match(page.text(), /Take it at the desk\. The credit is not used on a payment taken at the desk\. It waits for the first payment charged here\./);
+  assert.doesNotMatch(page.text(), /Will be charged/);
+  page.click('uc-add', { 'data-member': MEMBER });
+  assert.match(page.text(), /The desk takes some payments by hand at Waunakee\. A credit added here is not used on those\./);
+  assert.doesNotMatch(page.text(), /GymDesk still collects/);
+  assert.match((await due({}, credited)).text(), /Will be charged \$79\.00/);
 });

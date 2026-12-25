@@ -101,15 +101,20 @@ export async function refreshHoldDate(client: Sql, membershipId: string): Promis
       await setAnchorDay(client, membershipId, anchor);
     }
     let to = due;
+    // A hold that moves the bill by days moves the same payment, so a credit chosen for it goes along.
+    let sameBill = !!back && moved?.shifted === true;
     for (let step = 0; cadence && step < 24; step += 1) {
       const hold = holdOn((await loadHolds(client, [membershipId])).get(membershipId), to);
       if (!hold?.endOn) break;
       const next = dateAfterHold(to, { ...hold, endOn: hold.endOn }, cadence, anchor);
       await markHoldMove(client, membershipId, to, next);
       if (hold.shift) anchor = dayOf(next);
+      sameBill ||= hold.shift;
       to = next;
     }
-    if (to !== now) await setBillDate(client, { scheduleId: row.id, to });
+    if (to === now) continue;
+    if (sameBill) await moveChosenCredit(client, { scheduleId: String(row.id), from: now, to });
+    await setBillDate(client, { scheduleId: row.id, to });
   }
 }
 

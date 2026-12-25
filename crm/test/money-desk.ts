@@ -39,7 +39,7 @@ export const gateway = {
   /** Every request, oldest first: its name, the login used, and the body. */
   sent: [] as Array<{ name: string; login: string; body: Record<string, any> }>,
   /** What the next charge, refund, or void gets back. */
-  answer: 'approve' as 'approve' | 'decline' | 'drop',
+  answer: 'approve' as 'approve' | 'decline' | 'drop' | 'duplicate',
   reports: 'on' as 'on' | 'off' | 'drop',
   transactions: new Map<string, FakeTransaction>(),
   batches: [] as Array<{ batchId: string; login: string; settledAt: string }>,
@@ -68,6 +68,9 @@ async function fakeFetch(url: any, init: any): Promise<Response> {
     if (gateway.answer === 'drop') throw new TypeError('network down');
     if (gateway.answer === 'decline') {
       return reply({ messages: ok, transactionResponse: { responseCode: '2', transId: '0', errors: [{ errorCode: '2', errorText: 'This transaction has been declined.' }] } });
+    }
+    if (gateway.answer === 'duplicate') {
+      return reply({ messages: ok, transactionResponse: { responseCode: '3', transId: '0', errors: [{ errorCode: '11', errorText: 'A duplicate transaction has been submitted.' }] } });
     }
     const original = gateway.transactions.get(String(txn.refTransId || ''));
     if (txn.transactionType === 'voidTransaction') original!.status = 'voided';

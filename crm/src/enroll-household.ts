@@ -26,6 +26,7 @@ import { loadMerchantFee } from './pos-method.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { membershipsView } from './school-settings.ts';
 import { canDiscount, canEnroll, platformRoleOf } from './scope.ts';
+import { creditFits, loadLots } from './tuition-credits.ts';
 
 export type Guardian = { first: string; last: string; email: string; phone: string };
 export type Student = { first: string; last: string; birthDate: string | null };
@@ -224,6 +225,13 @@ async function quoteEnrollment(pool: SqlPool, actor: Actor | null, body: Record<
   return { status: 200, body: { firstPaymentOn, lines, amountCents: sum('amountCents'), cardCents: sum('cardCents'), bankCents: sum('bankCents'), charged: false } };
 }
 
+/** Tuition credit already on file for these students. It lowers their payments below the price just quoted. */
+async function unusedCredit(db: SqlPool, who: { familyId: string; memberIds: string[]; locationId: string; on: string }): Promise<number> {
+  const lots = await loadLots(db as never, { on: who.on, families: [who.familyId], members: who.memberIds, schedules: [] });
+  const bill = { scheduleId: '', dueOn: who.on, familyId: who.familyId, memberIds: who.memberIds, locationId: who.locationId, graceDays: 0 };
+  return lots.filter(lot => !lot.scheduleId && creditFits(lot, bill)).reduce((sum, lot) => sum + lot.left, 0);
+}
+
 export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: Record<string, unknown>, env: AdsEnv & ChargeEnv): Promise<DispatchResult> {
   if (findCardPayload(body)) throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted here.');
   const locationId = text(body.locationId);
@@ -314,11 +322,12 @@ export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: 
   }
   // The family is saved. If this cannot be read, the desk is told to take payments itself.
   const autoBilling = await schoolsCharging(pool, env, new Date()).then(charging => charging(locationId), () => false);
+  const creditCents = await unusedCredit(pool, { familyId: out.familyId, memberIds: (out.members as Array<{ memberId: string }>).map(row => row.memberId), locationId, on: firstPaymentOn }).catch(() => 0);
   return {
     status: 201,
     body: {
       persisted: true, charged: false, familyId: out.familyId, existingFamily: out.existing, members: out.members,
-      firstPaymentOn, billingReady: out.billingReady, autoBilling,
+      firstPaymentOn, billingReady: out.billingReady, autoBilling, creditCents,
     },
   };
 }

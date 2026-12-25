@@ -53,12 +53,12 @@ async function whoCollects(db: Queryable, row: Record<string, any>, dueOn: strin
   return { gymdeskCollects: notHere && row.source !== 'crm', deskCollects: notHere && row.source === 'crm' };
 }
 
-/** True when a payment taken at the desk already covers this bill, by the billing run's own matching. */
+/** True when a payment taken at the desk already covers this bill, by the billing run's own matching. A credit is not a payment. */
 async function paidAtDesk(db: Queryable, row: Record<string, any>, dueOn: string | null): Promise<boolean> {
   if (!dueOn) return false;
   const today = chicagoToday();
   const { lines } = await planBillingRun(db, { on: dueOn > today ? dueOn : today, locationIds: [String(row.location_id)], scheduleIds: [String(row.id)] });
-  return lines.some(line => line.dueOn === dueOn && line.action === 'settle');
+  return lines.some(line => line.dueOn === dueOn && line.action === 'settle' && line.reason !== 'account_credit');
 }
 
 /** What this membership is billed next, from its billing schedule, or why that cannot be said. */

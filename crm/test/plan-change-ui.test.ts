@@ -53,6 +53,14 @@ test('staff see the new price before the change, and it is called changed only a
   assert.equal(page.count('/v1/desk/members/' + ANA), 2, 'the profile is read again');
 });
 
+test('a price already set to start later is said to be canceled before the change is made', async () => {
+  const page = await profile(() => ok({ ...NEXT, cancelsLater: { on: '2027-02-01', cents: 23900 } }));
+  await page.click('pc-open', { 'data-id': 'ms1' });
+  page.set('planId', 'p6');
+  await page.click('pc-next');
+  assert.match(page.text(), /The change to \$239\.00 on Feb 1, 2027 is canceled\./);
+});
+
 test('a refusal and a lost answer are said as they are', async () => {
   const replies: (Reply | 'lost')[] = [{ status: 409, body: { error: { code: 'price_required', message: 'Enter the agreed price.' } } }, ok(NEXT), 'lost'];
   const page = await profile(() => replies.shift()!);

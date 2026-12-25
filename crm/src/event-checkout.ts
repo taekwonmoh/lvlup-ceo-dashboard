@@ -247,7 +247,7 @@ function whyDeclined(result: Pick<CollectResult, 'failureCode'>, label: string):
     2: 'The bank said no to this payment.', 3: 'The bank said no to this payment.', 4: 'The bank said no to this payment.',
     6: 'The card number is not right.', 7: 'The expiration date is not right.', 8: 'The card has expired.',
     27: 'The billing ZIP code does not match the card.', 44: 'The security code is not right.', 45: 'The security code or ZIP code is not right.',
-    65: 'The security code is not right.', 78: 'The security code is not right.', 11: 'This looks like the same payment sent twice.',
+    65: 'The security code is not right.', 78: 'The security code is not right.',
     E00114: 'The card form timed out. Enter the card again.', E00040: 'That saved card is no longer available. Use another one.',
   };
   return `${label} was not charged. ${reason[String(result.failureCode || '')] || 'The payment did not go through.'} Nothing was booked. Try another card, or call the school.`;

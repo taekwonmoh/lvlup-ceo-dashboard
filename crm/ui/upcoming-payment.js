@@ -69,13 +69,14 @@
     var due = nextPayment(who, next);
     return head + '<div class="split"><div><div class="meta">' + esc([next.planName, next.nextBillOn ? 'due ' + day(next.nextBillOn) : ''].filter(Boolean).join(' · ')) + '</div><strong>' + esc(ctx.money(next.amountCents)) + '</strong></div>' +
       (next.canChangePrice ? '<button type="button" class="ghost" data-act="up-edit" data-id="' + esc(who.id) + '">Change price</button>' : '') + '</div>' +
-      (due && due.creditCents ? sums(ctx, due) : '') +
+      (due && due.creditCents && !next.deskCollects ? sums(ctx, due) : '') +
       (STOPPED[next.membershipStatus] ? '<p class="note">' + STOPPED[next.membershipStatus] + '</p>' : '') +
       (next.onlyNext ? '<p class="meta">' + esc(onceText(ctx, next.onlyNext, next.nextBillOn)) + '</p>' : '') +
       (next.later ? '<p class="meta">' + esc(laterText(ctx, next)) + '</p>' : '') +
       (next.gymdeskCollects ? '<p class="meta">GymDesk collects this payment for now.</p>'
         : next.paidAtDesk ? '<p class="meta">This payment is already recorded as paid.</p>'
-        : next.deskCollects && !STOPPED[next.membershipStatus] ? '<p class="note">Nobody collects this by itself yet. Take it at the desk.</p>' : '') + '</div>';
+        : next.deskCollects && !STOPPED[next.membershipStatus] ? '<p class="note">Nobody collects this by itself yet. Take it at the desk.' +
+          (due && due.creditCents ? ' The credit is not used on a payment taken at the desk. It waits for the first payment charged here.' : '') + '</p>' : '') + '</div>';
   }
 
   function gymdesk(next) {
@@ -149,7 +150,9 @@
     var esc = ctx.esc;
     var off = add.busy ? ' disabled' : '';
     var alert = add.message ? '<p class="note" role="alert">' + esc(add.message) + '</p>' : '';
-    var gymdesk = body.gymdeskCollects.length ? '<p class="note">GymDesk still collects some payments at ' + esc(body.gymdeskCollects.map(function (id) { return schoolName(ctx, id); }).join(' and ')) + '. A credit added here does not change those. Lower them in GymDesk.</p>' : '';
+    var at = function (ids) { return esc(ids.map(function (id) { return schoolName(ctx, id); }).join(' and ')); };
+    var gymdesk = (body.gymdeskCollects.length ? '<p class="note">GymDesk still collects some payments at ' + at(body.gymdeskCollects) + '. A credit added here does not change those. Lower them in GymDesk.</p>' : '') +
+      ((body.deskCollects || []).length ? '<p class="note">The desk takes some payments by hand at ' + at(body.deskCollects) + '. A credit added here is not used on those. It waits for the first payment charged here.</p>' : '');
     if (add.effect) {
       var rows = add.effect.lowered;
       return '<div class="card"><p><strong>Add a ' + esc(ctx.money(add.cents)) + ' credit?</strong></p><p class="meta">' + esc([choiceText(ctx, body, add.choice), add.reason].join(' · ')) + '</p>' +

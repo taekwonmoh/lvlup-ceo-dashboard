@@ -92,3 +92,16 @@ test('picking a lead keeps the membership and birthday already typed, never anot
   await f.click('lead-pick', 'Sam');
   assert.doesNotMatch(f.html(), /value="2016-05-04"/);
 });
+
+test('unused credit on file is said after enrolling, because the payment is less than the price shown', async () => {
+  const done = async (creditCents: number, amountCents = 110000) => {
+    const f = await form(path => path === '/v1/enroll/household' ? ok({ persisted: true, members: [{ memberId: 'm1', name: 'Kit Sample', planName: 'Standard', amountCents }], firstPaymentOn: '2026-12-24', billingReady: true, autoBilling: true, creditCents }) : undefined);
+    await f.type('s0.planId', 'p6');
+    await f.click('enroll');
+    assert.match(f.html(), /Kit Sample is enrolled\./);
+    return f.html();
+  };
+  assert.match(await done(5000), /\$50\.00 of unused tuition credit on file\. It comes off their next payments charged here/);
+  assert.doesNotMatch(await done(0), /unused tuition credit/);
+  assert.doesNotMatch(await done(5000, 0), /unused tuition credit/);
+});

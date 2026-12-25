@@ -64,6 +64,7 @@
       '<p>' + (next.nowCents == null ? '' : 'They pay ' + esc(ctx.money(next.nowCents)) + ' now. ') + 'The new price is <strong>' + esc(price) + '</strong>.</p>' +
       '<p class="meta">' + (next.waiting ? 'The change happens on ' + esc(day(next.effectiveOn)) + '. Until then they are billed as they are now.' : 'The change happens now.') +
       (next.nextBillOn ? ' Their next payment is still ' + esc(day(next.nextBillOn)) + '.' : '') + ' Nothing is charged by this change.</p>' +
+      (next.cancelsLater ? '<p class="note">The change to ' + esc(ctx.money(next.cancelsLater.cents)) + ' on ' + esc(day(next.cancelsLater.on)) + ' is canceled.</p>' : '') +
       (form.row.withNames ? '<p class="note">This also changes it for ' + esc(form.row.withNames) + '.</p>' : '') +
       (next.gymdeskCollects ? '<p class="note">GymDesk still collects the next payment. Change it in GymDesk too, or the family pays the old price.</p>' : '') +
       problemHtml(ctx) + '<div class="pipe-actions">' + button('pc-save', form.busy ? 'Saving…' : 'Yes, change it', 'big primary') + button('pc-back', 'Back', 'big') + '</div></div>';

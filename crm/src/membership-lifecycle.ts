@@ -1479,9 +1479,12 @@ export async function transferMembership(
   const waits = effectiveOn > chicagoToday();
   if (input.preview === true) {
     const bill = await upcomingBill(pool, actor, String(membership.id));
+    const later = 'later' in bill ? bill.later : null;
     return {
       status: 200,
       body: {
+        /** A price already set to start on a later day. The new membership takes its place. */
+        cancelsLater: later && later.on >= effectiveOn ? later : null,
         preview: true, same: samePlace && agreed == null, planName: plan.name, amountCents, pays: payWords(String(plan.interval || '')), effectiveOn, waiting: waits,
         nextBillOn: 'nextBillOn' in bill ? bill.nextBillOn : null, nowCents: 'amountCents' in bill ? bill.amountCents : null,
         gymdeskCollects: 'gymdeskCollects' in bill && bill.gymdeskCollects === true, charged: false,

@@ -4,6 +4,7 @@
  */
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { chicagoToday } from '../src/dates.ts';
 import { importStaging, type StagingMember } from '../src/import-job.ts';
@@ -434,4 +435,81 @@ test('an old hold that is over does not move a six-month bill later on', async (
   await w.startOn('waunakee', TODAY);
   await w.through(plus(19), due);
   assert.equal((await schedule(kid.membershipId)).next, months(due, 6), 'billed on its day');
+});
+
+// ---- With credits on tuition ----------------------------------------------------
+
+const nextOf = async (member: string) => (await w.call(owner, 'GET', '/v1/desk/members/' + member)).body.upcoming;
+/** Look at what the credit does, then add it, like the profile does. */
+const addCredit = async (kid: { memberId: string }, amountCents: number, over: Record<string, unknown> = {}) => {
+  const body = { memberId: kid.memberId, appliesTo: 'student', locationId: 'waunakee', amountCents, reason: 'Helps out', ...over };
+  const seen = await w.call(owner, 'POST', '/v1/tuition-credits', body);
+  assert.equal(seen.status, 200, JSON.stringify(seen.body));
+  const done = await w.call(owner, 'POST', '/v1/tuition-credits', { ...body, confirm: true, expectedCents: seen.body.lowered[0]?.totalCents, requestKey: randomUUID() });
+  assert.equal(done.status, 201, JSON.stringify(done.body));
+  return done.body;
+};
+
+test('a credit that covers a whole payment is not a payment the desk took', async () => {
+  await w.pool.query(`update merchant_accounts set billing_start_on = null where location_id = 'waunakee'`);
+  const kid = kidOf(await enroll(desk, ids.std));
+  const credits = await addCredit(kid, 20000);
+  assert.deepEqual([credits.gymdeskCollects, credits.deskCollects], [[], ['waunakee']], 'GymDesk does not know this membership');
+  const next = await nextOf(kid.memberId);
+  assert.deepEqual([next.deskCollects, next.gymdeskCollects, next.paidAtDesk], [true, false, false]);
+});
+
+test('a credit is refused on a payment the desk takes by hand, and the reason does not send anyone to GymDesk', async () => {
+  await w.startOn('waunakee', plus(20));
+  const kid = kidOf(await enroll(desk, ids.std));
+  const { scheduleId } = await nextOf(kid.memberId);
+  const no = await w.call(owner, 'POST', '/v1/tuition-credits', { memberId: kid.memberId, appliesTo: 'payment', scheduleId, dueOn: TODAY, locationId: 'waunakee', amountCents: 5000, reason: 'Helps out' });
+  assert.deepEqual([no.status, no.body.error?.code], [409, 'desk_collects']);
+  assert.doesNotMatch(no.body.error.message, /GymDesk/);
+});
+
+test('a credit chosen for a payment that a hold moved goes along when the hold is made shorter', async () => {
+  await w.startOn('waunakee', TODAY);
+  const out = await enroll(desk, ids.std6);
+  const kid = kidOf(out);
+  await w.card(out.body.familyId, 'waunakee', '81003');
+  await w.pool.query('update imported_billing_schedules set crm_next_bill_on = $2 where membership_id = $1', [kid.membershipId, plus(20)]);
+  await w.pool.query('update memberships set next_bill_on = $2 where id = $1', [kid.membershipId, plus(20)]);
+  const held = await w.call(owner, 'POST', `/v1/memberships/${kid.membershipId}/freeze`, { startOn: plus(5), endOn: plus(65), reason: 'travel' });
+  assert.equal(held.status, 201, JSON.stringify(held.body));
+  const far = (await schedule(kid.membershipId)).next;
+  assert.equal(far, plus(81));
+  await addCredit(kid, 5000, { appliesTo: 'payment', scheduleId: (await nextOf(kid.memberId)).scheduleId, dueOn: far });
+  const freeze = await w.one('select id::text as id from membership_freezes where membership_id = $1', [kid.membershipId]);
+  const cut = await w.call(owner, 'PATCH', `/v1/memberships/${kid.membershipId}/freeze/${freeze.id}`, { endOn: plus(11) });
+  assert.equal(cut.status, 200, JSON.stringify(cut.body));
+  assert.equal((await schedule(kid.membershipId)).next, plus(27));
+  await w.through(plus(26), plus(28));
+  assert.deepEqual(w.charges.map(charge => [charge.at, charge.cents]), [[plus(27), 105000]], 'the credit is used on the payment it was chosen for');
+});
+
+test('a plan change says which later price it cancels, and only when it does', async () => {
+  const kid = kidOf(await enroll(desk, ids.std));
+  await w.pool.query('update imported_billing_schedules set rate_2027_cents = 23900, rate_effective_on = $2 where membership_id = $1', [kid.membershipId, plus(40)]);
+  const move = (body: object) => w.call(desk, 'POST', `/v1/memberships/${kid.membershipId}/transfer`, { toPlanId: ids.tl, ...body });
+  assert.deepEqual((await nextOf(kid.memberId)).later, { on: plus(40), cents: 23900 });
+  assert.deepEqual((await move({ preview: true })).body.cancelsLater, { on: plus(40), cents: 23900 });
+  assert.equal((await move({ preview: true, effectiveOn: plus(60) })).body.cancelsLater, null, 'that price starts before the change does');
+  assert.equal((await move({ expectedCents: 22000 })).status, 200);
+  const next = await nextOf(kid.memberId);
+  assert.deepEqual([next.amountCents, next.later], [22000, null]);
+  assert.equal((await move({ preview: true, toPlanId: ids.std })).body.cancelsLater, null);
+});
+
+test('enrolling into a family with unused credit says so, and does not count a brother’s own credit', async () => {
+  const guardian = { firstName: 'Pat', lastName: 'Credit', email: 'credit@example.test' };
+  const first = await enroll(desk, ids.std, { guardian });
+  assert.equal(first.body.creditCents, 0);
+  const give = (member: string | null, location: string, cents: number) => w.pool.query(
+    `insert into tuition_credits (family_id, member_id, location_id, amount_cents, remaining_cents, reason) values ($1, $2, $3, $4, $4, 'manual_staff')`, [first.body.familyId, member, location, cents]);
+  await give(null, 'waunakee', 5000);
+  await give(kidOf(first).memberId, 'waunakee', 700);
+  const second = await enroll(desk, ids.std, { guardian, students: [{ firstName: 'Ren', lastName: 'Credit', birthDate: '2017-05-04', planId: ids.std }] });
+  assert.equal(second.status, 201, JSON.stringify(second.body));
+  assert.deepEqual([second.body.familyId === first.body.familyId, second.body.members[0].amountCents, second.body.creditCents], [true, 20000, 5000]);
 });
