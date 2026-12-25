@@ -48,7 +48,6 @@ test('migration 176 runs twice and both switches start off', async () => {
 
 test('a settled card payment is refunded in full: price and sales tax go back, once', async () => {
   await allowRefunds();
-  await pool.query(`insert into payment_receipt_settings (location_id, email_receipts) values ('waunakee', true)`);
   const sale = await paidByCard();
   const key = newKey();
   const first = await refund(owner, sale.ref, 2110, { idempotencyKey: key });
@@ -198,7 +197,6 @@ test('a bank payment is refunded to the masked account Authorize.net has', async
 
 test('a refusal saves no refund, sends no receipt, and leaves the whole amount to try again', async () => {
   await allowRefunds();
-  await pool.query(`insert into payment_receipt_settings (location_id, email_receipts) values ('waunakee', true)`);
   const sale = await paidByCard();
   gateway.answer = 'decline';
   const key = newKey();
@@ -352,7 +350,6 @@ test('a cash refund is recorded and nothing is sent, even with card refunds off'
 });
 
 test('the receipt for a cash refund has a readable number, and each refund gets its own', async () => {
-  await pool.query(`insert into payment_receipt_settings (location_id, email_receipts) values ('waunakee', true)`);
   const cash = await call(desk, 'POST', '/v1/pos/manual-payment', {
     method: 'cash', memberId: MEMBER, locationId: 'waunakee', expectedTotalCents: 2110,
     lineItems: [{ kind: 'item', category: 'retail', description: 'Hair Bow', amountCents: 2000, qty: 1, taxable: true }],

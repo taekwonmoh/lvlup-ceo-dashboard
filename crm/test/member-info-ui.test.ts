@@ -23,7 +23,7 @@ const TO = [
   { address: '+15555550107', name: 'Dana Alder', relation: 'Dad', on: true, optedOut: false },
 ];
 
-function net(over: { profile?: object | null; save?: (body: any) => Reply } = {}) {
+function net(over: { profile?: object | null; parent?: object; save?: (body: any) => Reply } = {}) {
   const posts: { path: string; body: any }[] = [];
   return {
     posts,
@@ -35,13 +35,13 @@ function net(over: { profile?: object | null; save?: (body: any) => Reply } = {}
           memberId: ana, upcoming: { amountCents: 17900, nextBillOn: '2027-01-02', planName: 'Standard' }, payments: [], attendance: [],
           family: {
             members: [{ id: ana, firstName: 'Ana', lastName: 'Alder', status: 'active' }],
-            guardians: [{ firstName: 'Pat', lastName: 'Alder', role: 'payer', phones: ['+15555550101'], emails: ['pat@example.test'], gets: ['+15555550101', 'pat@example.test'] }],
+            guardians: [{ ...over.parent, firstName: 'Pat', lastName: 'Alder', role: 'payer', phones: ['+15555550101'], emails: ['pat@example.test'], gets: ['+15555550101', 'pat@example.test'] }],
           },
           ...(over.profile === null ? {} : { profile: { ...PROFILE, ...over.profile }, contacts: [CONTACT] }),
         });
       }
       if (body) posts.push({ path, body });
-      if (path.endsWith('/ata') || path.includes('/contacts')) return over.save ? over.save(body) : ok({ ataMembershipNumber: 'A-55', contact: { ...CONTACT, id: 'c2', firstName: 'Gran' } });
+      if (path.endsWith('/ata') || path.includes('/contacts') || path.endsWith('/receipts')) return over.save ? over.save(body) : ok({ ataMembershipNumber: 'A-55', contact: { ...CONTACT, id: 'c2', firstName: 'Gran' } });
       if (path === '/v1/messages/send') {
         return body.confirm
           ? ok({ results: body.memberIds.map((memberId: string) => ({ memberId, status: 'sent', to: body.to })) })
@@ -153,4 +153,22 @@ test('Text next to one person writes to that number only', async () => {
   desk.click('msg-send-confirm');
   await desk.settle();
   assert.deepEqual(posts.at(-1)!.body.to, ['+15555550107']);
+});
+
+test('staff see a parent’s tuition receipt choice, change it, and only say so after the server saves it', async () => {
+  const gid = '00000000-0000-4000-8000-0000000000d1';
+  let works = false;
+  const { desk, posts } = await open({
+    parent: { id: gid, tuitionReceipts: [{ email: 'pat@example.test', on: false }] },
+    save: body => (works ? ok({ email: body.email, on: body.on }) : { status: 500, body: { error: { message: 'That did not save.' } } }),
+  });
+  assert.match(desk.html(), /Tuition receipts by email<\/strong><span class="meta">Off\. pat@example\.test/);
+  assert.match(desk.html(), /One-time receipts and declined payment emails always go out/);
+  const press = async () => { desk.click('info-receipts', { 'data-id': gid, 'data-email': 'pat@example.test' }); await desk.settle(); };
+  await press();
+  assert.match(desk.html(), /<span class="meta">Off\. pat/);
+  works = true;
+  await press();
+  assert.deepEqual(posts.at(-1), { path: `/v1/desk/members/${ana}/guardians/${gid}/receipts`, body: { email: 'pat@example.test', on: true } });
+  assert.match(desk.html(), /<span class="meta">On\. pat/);
 });

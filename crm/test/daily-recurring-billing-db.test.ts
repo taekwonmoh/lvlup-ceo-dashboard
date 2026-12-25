@@ -30,6 +30,10 @@ const staffCall = async (method: string, path: string, body: Record<string, unkn
   })).body as any;
 };
 const refuses = (promise: Promise<unknown>, code: string) => assert.rejects(promise, (err: any) => err.code === code || assert.fail(`${err.code}: ${err.message}`));
+/** The family's parent turned tuition receipts on. */
+const wantsReceipts = (kid: { family: string }) => w.pool.query(
+  `insert into tuition_receipt_choices (email, wants, updated_by)
+   select g.email, true, g.email from guardians g join guardian_families gf on gf.guardian_id = g.id where gf.family_id = $1`, [kid.family]);
 const reasons = (run: { lines: Array<{ scheduleId: string; status: string; reason: string | null }> }, id: string) => run.lines.filter(line => line.scheduleId === id).map(line => [line.status, line.reason]);
 
 test('a due member is charged once, the date moves, and every money screen can see it', async () => {
@@ -541,7 +545,7 @@ test('a notice that arrives while the run still waits settles the bill, whatever
   const plain = await w.kid();
   await w.run();
   const [answered, dropped] = [await w.kid(), await w.kid({ bank: true })];
-  await w.pool.query(`insert into payment_receipt_settings (location_id, email_receipts) values ('waunakee', true) on conflict (location_id) do update set email_receipts = true`);
+  for (const kid of [answered, dropped]) await wantsReceipts(kid);
   const sent: any[] = [];
   const followUp = { env: { PAYMENT_RECEIPTS_ENABLED: '1', EMAIL_DELIVERY_ENABLED: '1', OUTBOUND_MODE: 'live', RESEND_FROM_LVLUP: 'LVLUP <desk@example.test>' }, emailSender: async (mail: any) => { sent.push(mail); return { id: 'x' }; } } as any;
   const heard: string[] = [];
@@ -553,7 +557,6 @@ test('a notice that arrives while the run still waits settles the bill, whatever
     return { transactionId };
   };
   const run = await w.run({}, { followUp, attemptCharge: attemptCharge as any });
-  await w.pool.query(`update payment_receipt_settings set email_receipts = false`);
   assert.deepEqual([heard, run.chargedCount, run.unconfirmedCount], [['settled', 'settled'], 2, 0]);
   assert.equal(sent.length, 2, 'each family gets one receipt');
   for (const kid of [answered, dropped]) {
@@ -589,27 +592,6 @@ test('a family the CRM charged can book, a stale GymDesk date does not block, an
   assert.equal(await allowed(other, '2027-01-25'), true);
   await w.gymdeskPaid(kid, '2027-01-24');
   assert.equal(await allowed(other, '2027-01-25'), false);
-});
-
-test('a receipt goes out only where the school turned receipts on, and a failed email changes nothing', async () => {
-  const kid = await w.kid();
-  const sent: any[] = [];
-  let broken = false;
-  const followUp = { env: { PAYMENT_RECEIPTS_ENABLED: '1', EMAIL_DELIVERY_ENABLED: '1', PAYMENT_DECLINE_NOTICES_ENABLED: '1', OUTBOUND_MODE: 'live', RESEND_FROM_LVLUP: 'LVLUP <desk@example.test>' }, emailSender: async (mail: any) => { if (broken) throw new Error('mail is down'); sent.push(mail); return { id: 'x' }; } } as any;
-  await w.run({}, { followUp });
-  assert.equal(sent.length, 0);
-  await w.pool.query(`insert into payment_receipt_settings (location_id, email_receipts) values ('waunakee', true) on conflict (location_id) do update set email_receipts = true`);
-  await w.at('2027-02-01').run({}, { followUp });
-  assert.equal(sent.length, 1);
-  for (const part of ['Visa', kid.profile.slice(-4), '100.00']) assert.ok(JSON.stringify(sent[0]).includes(part), JSON.stringify(sent[0]).slice(0, 400));
-  broken = true;
-  assert.equal((await w.at('2027-03-01').run({}, { followUp })).chargedCount, 1);
-  // Nobody is told about a declined card until the owner turns those messages on.
-  broken = false;
-  w.answers.set(kid.profile, ['decline']);
-  await w.at('2027-04-01').run({}, { followUp });
-  assert.equal(sent.length, 1);
-  await w.pool.query(`update payment_receipt_settings set email_receipts = false`);
 });
 
 test('card rescue: a school can queue one more try, or mark the bill paid', async () => {

@@ -142,7 +142,9 @@ test('a parent pays for two students with a saved card: one charge, a receipt, t
   const mine = (await ask(parent, 'GET', '/v1/family/reservations')).body.upcoming.events;
   assert.deepEqual(mine.map((row: any) => [row.title, row.paid.amountCents, row.paid.methodLabel, row.canCancel]), [
     ['Spring Camp', 5150, 'Visa ending 1111', true], ['Spring Camp', 5150, 'Visa ending 1111', true]]);
-  assert.equal(gateway.emails.length, 0, 'no receipt is emailed until the school turns that on');
+  assert.equal(gateway.emails.length, 1, 'one receipt for the sale');
+  assert.match(String([gateway.emails[0].to].flat()[0]), /parent@example\.test/);
+  assert.match(String(gateway.emails[0].text), /Spring Camp, Riley Sample: \$50\.00\nSpring Camp, Morgan Sample: \$50\.00\n\nSubtotal: \$100\.00\nCard fee: \$3\.00\nTotal: \$103\.00/);
   assert.equal((await ask(parent, 'GET', `/v1/family/event-checkout/${key}`)).body.status, 'paid');
   assert.equal((await ask(otherParent, 'GET', `/v1/family/event-checkout/${key}`)).status, 404);
 });
@@ -405,6 +407,7 @@ test('a guest pays on the event link: name, contact, and a card token; the schoo
   const found = await ask(owner, 'GET', `/v1/billing/transactions?q=${encodeURIComponent('Kim Sample')}`);
   assert.match(JSON.stringify(found.body), /Paid online by Kim Sample/);
   assert.doesNotMatch(JSON.stringify((await pool.query(`select detail from billing_gateway_claims`)).rows), /eyJ0b2tlbiI6/, 'the token is not kept');
+  assert.deepEqual(gateway.emails.map(mail => String([mail.to].flat()[0])), ['kim@example.test'], 'a guest gets a receipt at the email they paid with');
 
   assert.equal((await guestPay(event, { expectedTotalCents: 6695, formData: { shirt: 'M' } })).body.error.code, 'already_registered');
   assert.equal((await ask('', 'GET', `/v1/public/events/${event.slug}/orders/${key}`)).body.status, 'paid');

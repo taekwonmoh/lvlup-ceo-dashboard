@@ -3527,7 +3527,7 @@
         // Keep the method, school, and category for the next one. The date goes back
         // to today so a past date is always a deliberate choice.
         ui.mpForms[key] = Object.assign(mpForm(key), { amount: '', checkNo: '', note: '', paidOn: null });
-        mpSay(key, 'ok', uiLib.money(amountCents) + ' ' + method + ' recorded for ' + mpDate(paidOn) + '.');
+        mpSay(key, 'ok', uiLib.money(amountCents) + ' ' + method + ' recorded for ' + mpDate(paidOn) + '.' + (b.receiptEmail === 'sent' ? ' The receipt was emailed.' : ['no_email', 'bounced', 'not_sent'].indexOf(b.receiptEmail) >= 0 ? ' The receipt was not emailed. To send it, open Billing, Transactions.' : ''));
         if (who) loadMemberDesk(who); // refetch so the payment shows in history
         pullBillingSummary();
       } else if (res.status === 409 && b && b.error && b.error.code === 'possible_duplicate') {
@@ -6037,9 +6037,8 @@
       }).join('') + '</div>';
     var settings = '<details class="fin-settings"' + (ui.billingSettingsOpen ? ' open' : '') + '><summary><span>Billing settings</span><span class="meta">' + (settingsDesk() ? 'Refunds' : 'Fees · sales tax · refunds' + (liveDesk() ? '' : ' · household discounts · QuickBooks · card campaign')) + '</span></summary>' +
       '<div class="fin-settings-body">' +
-      (settingsDesk() ? '<p>Sales tax, tuition fees, and receipts are in <a href="#settings-billing">Settings, Payments</a>.</p>' : '') +
+      (settingsDesk() ? '<p>Sales tax, tuition fees, and how receipts work are in <a href="#settings-billing">Settings, Payments</a>.</p>' : '') +
       (window.CrmGrowth && !settingsDesk() ? window.CrmGrowth.feePanel(studioCtx()) + window.CrmGrowth.taxPanel(studioCtx()) : '') +
-      (window.CrmPaymentChecks && !(settingsDesk() && canOpenSettings()) ? window.CrmPaymentChecks.receiptsHtml(floorCtx()) : '') +
       (window.CrmTransactions ? window.CrmTransactions.controlsHtml(moneyCtx()) : '') +
       (window.CrmHousehold ? window.CrmHousehold.panel(studioCtx()) : '') +
       (liveDesk() ? '' : qboCard()) +

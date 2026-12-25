@@ -970,7 +970,8 @@
       (row.taxCents ? '<p>Sales tax ' + esc(money(row.taxCents)) + '</p>' : '') +
       (row.feeCents ? '<p>Card or bank fee ' + esc(money(row.feeCents)) + '</p>' : '') +
       '<p><strong>' + esc(money(row.totalCents)) + '</strong></p>' +
-      '<p class="meta">' + esc(row.note) + '</p></article>';
+      '<p class="meta">' + esc(row.note) + '</p>' +
+      (row.emailRef ? '<button type="button" class="big" data-act="tx-receipt" data-ask="1" data-ref="' + esc(row.emailRef) + '" data-about="' + esc([row.buyer, money(row.totalCents)].filter(Boolean).join(' · ')) + '">Email the receipt to someone</button>' : '') + '</article>';
   }
 
   function inventoryPage(ctx) {
@@ -1622,6 +1623,8 @@
       totalCents: quote.totalCents + ((paid && paid.taxCents) || 0) + ((paid && paid.feeCents) || 0),
       charged: !!(paid && paid.charged),
       note: note,
+      // The receipt did not reach anyone, so staff can type an address.
+      emailRef: paid && paid.paymentRef && ['no_email', 'bounced', 'not_sent'].indexOf(paid.receiptEmail) >= 0 ? paid.paymentRef : '',
     };
     saleNote = note;
     clearSaleState();
@@ -1697,7 +1700,7 @@
     }) }).then(function (res) {
       var body = (res && res.body) || {};
       if (res && res.ok && body.charged) {
-        return { charged: true, methodLabel: body.methodLabel || method.label, taxCents: body.taxCents == null ? input.taxCents : body.taxCents, feeCents: input.feeCents || 0, reference: body.invoiceNumber || '', receiptEmail: body.receiptEmail };
+        return { charged: true, methodLabel: body.methodLabel || method.label, taxCents: body.taxCents == null ? input.taxCents : body.taxCents, feeCents: input.feeCents || 0, reference: body.invoiceNumber || '', paymentRef: body.paymentRef || '', receiptEmail: body.receiptEmail };
       }
       // The sale number is kept, so trying again cannot charge a second time.
       if (!res || res.offline || body.unconfirmed || res.status >= 500) {
@@ -1768,7 +1771,7 @@
       if (res && res.ok && body.persisted) {
         // It is saved either way. Say the amount is right only when the server confirmed it.
         var matched = Number.isInteger(body.taxCents) && body.totalCents === payload.expectedTotalCents;
-        return { charged: false, amountUnsure: !matched, methodLabel: METHOD_LABELS[input.payer.method], taxCents: matched ? body.taxCents : input.taxCents, reference: String(body.paymentRef || '').slice(0, 8).toUpperCase(), receiptEmail: body.receiptEmail };
+        return { charged: false, amountUnsure: !matched, methodLabel: METHOD_LABELS[input.payer.method], taxCents: matched ? body.taxCents : input.taxCents, reference: String(body.paymentRef || '').slice(0, 8).toUpperCase(), paymentRef: body.paymentRef || '', receiptEmail: body.receiptEmail };
       }
       if (res && res.status === 409 && body.error && body.error.code === 'possible_duplicate') {
         return stopSale(ctx, 'A matching payment is already recorded, so this one was not recorded again. If that was this sale, start a new sale.', 'cash');
@@ -1820,10 +1823,11 @@
     }, Promise.resolve()).then(function () { return failed; });
   }
 
-  /** Only what the server said happened. Nothing is said when the school does not email receipts. */
+  /** Only what the server said happened. Nothing is said while receipt emails are off. */
   function receiptText(status) {
     if (status === 'sent') return ' The receipt was emailed.';
     if (status === 'no_email') return ' There is no email on file, so no receipt was sent.';
+    if (status === 'bounced') return ' The email on file does not work, so no receipt was sent.';
     return status === 'not_sent' ? ' The receipt email did not go out.' : '';
   }
 

@@ -128,7 +128,6 @@ beforeEach(async () => {
   await pool.query('delete from manual_payments');
   await pool.query('delete from billing_gateway_claims');
   await pool.query('delete from imported_payments');
-  await pool.query('delete from payment_receipt_settings');
   await pool.query(`update merchant_accounts set billing_paused = false`);
   charges = [];
   emails = [];
@@ -619,14 +618,7 @@ test('staff see the payment on the profile, and the family sees it in their bill
 
 // ---- Receipts --------------------------------------------------------------
 
-test('receipts are off until a school turns them on, then go to the paying parent with the items', async () => {
-  const quiet = await attempt(sale());
-  assert.deepEqual([quiet.body.receiptEmail, emails.length], ['off', 0]);
-  assert.equal((await settled(call(desk, 'PUT', '/v1/billing/receipt-settings', { locationId: 'waunakee', emailReceipts: true }))).status, 403);
-  assert.equal((await settled(call(lead, 'PUT', '/v1/billing/receipt-settings', { locationId: 'verona', emailReceipts: true }))).status, 403);
-  const saved = await call(lead, 'PUT', '/v1/billing/receipt-settings', { locationId: 'waunakee', emailReceipts: true });
-  assert.deepEqual(saved.body.schools, [{ locationId: 'waunakee', emailReceipts: true }]);
-
+test('a register sale always emails the paying parent, with the items', async () => {
   const res = await attempt(sale());
   assert.equal(res.body.receiptEmail, 'sent');
   assert.equal(emails.length, 1);
@@ -643,7 +635,6 @@ test('receipts are off until a school turns them on, then go to the paying paren
 
 test('a one-time charge emails a receipt with the card fee on its own line', async () => {
   await pool.query(`update merchant_accounts set pass_through = true, card_fee_bps = 300, card_fee_fixed_cents = 0 where location_id = 'waunakee'`);
-  await call(owner, 'PUT', '/v1/billing/receipt-settings', { locationId: 'waunakee', emailReceipts: true });
   const res = await call(lead, 'POST', '/v1/billing/charges', oneOffBody({ expectedTotalCents: 10300 }));
   assert.equal(res.body.receiptEmail, 'sent');
   const text = String(emails[0].text);
@@ -651,8 +642,7 @@ test('a one-time charge emails a receipt with the card fee on its own line', asy
   assert.doesNotMatch(text, /Sales tax/);
 });
 
-test('a guest gets no receipt, a failed email never undoes the sale, and the master switch wins', async () => {
-  await call(owner, 'PUT', '/v1/billing/receipt-settings', { locationId: 'waunakee', emailReceipts: true });
+test('a guest gets no receipt and the desk is told, and the master switch wins', async () => {
   const guest = await attempt({ method: 'cash', register: true, locationId: 'waunakee', confirmDuplicate: true, expectedTotalCents: 2110, lineItems: [BOW] }, '/v1/pos/manual-payment');
   assert.equal(guest.body.receiptEmail, 'no_email');
   const off = await call(desk, 'POST', '/v1/pos/charge', sale(), { env: { PAYMENT_RECEIPTS_ENABLED: '0' } });

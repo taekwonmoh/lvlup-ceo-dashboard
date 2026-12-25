@@ -161,7 +161,9 @@ export async function sendLateSaleReceipts(db: Queryable, followUp: FollowUpDeps
     `select p.payment_ref::text as ref, p.refund_of::text as refund_of, p.entry_type, min(p.claim_key) as claim_key, min(p.invoice_number) as invoice_number,
             min(p.paid_on) as paid_on, abs(sum(p.total_cents))::int as cents
        from manual_payments p
-      where p.receipt_status is null and p.status = 'paid' and p.recorded_at between now() - interval '7 days' and now() - interval '10 minutes'
+      where p.receipt_status is null and p.status = 'paid' and p.recorded_at > now() - interval '7 days'
+        -- Not one the desk may still be sending. A charge from yesterday that was saved a second ago is ready.
+        and coalesce((select c.created_at from billing_gateway_claims c where c.idempotency_key = p.claim_key), p.recorded_at) < now() - interval '10 minutes'
         and ((p.entry_type = 'payment' and p.source not in ('recurring', 'backfill')) or (p.entry_type in ('refund', 'void') and p.claim_key is not null))
       group by p.payment_ref, p.refund_of, p.entry_type order by min(p.recorded_at) limit 200`)).rows;
   let sent = 0;

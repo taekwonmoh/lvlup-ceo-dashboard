@@ -159,7 +159,7 @@
         form = null;
         delete plans[mine.memberId];
         due = null;
-        ctx.toast('ok', ctx.money(answer.priced ? answer.priced.totalCents : answer.totalCents) + ' was charged to ' + answer.methodLabel + '.');
+        ctx.toast('ok', ctx.money(answer.priced ? answer.priced.totalCents : answer.totalCents) + ' was charged to ' + answer.methodLabel + '.' + (answer.receiptEmail === 'sent' ? ' The receipt was emailed.' : ['no_email', 'bounced', 'not_sent'].indexOf(answer.receiptEmail) >= 0 ? ' The receipt was not emailed. Send it from Payment history.' : ''));
         if (ctx.memberChanged) ctx.memberChanged(mine.memberId);
       } else if (res && res.ok) {
         mine.step = 'done';

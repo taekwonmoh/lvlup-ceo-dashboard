@@ -15,7 +15,7 @@
  *
  * The same address also hears from Resend when an email we sent came back because the mailbox
  * does not exist (event `email.bounced`). Nothing is sent to that address again, and if it was
- * a declined payment notice the desk is told to call. This part needs only the secret.
+ * a declined payment notice or a receipt the desk is told. This part needs only the secret.
  */
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { recordInbound } from './inbound-match.ts';
@@ -78,19 +78,24 @@ async function recordBounce(db: Queryable, data: Record<string, unknown>): Promi
   const id = String(data.email_id || '');
   if (!id) return;
   const notice = (await db.query(
-    `select t.invoice_number, t.location_id, a.member_id::text as member_id
+    `select t.kind, t.invoice_number, t.location_id, a.member_id::text as member_id
        from transactional_messages t left join member_activity a on a.idempotency_key = t.idempotency_key
-      where t.provider_message_id = $1 and t.kind = 'payment_failed' and t.location_id is not null limit 1`,
+      where t.provider_message_id = $1 and t.kind in ('payment_failed', 'receipt') and t.location_id is not null limit 1`,
     [id],
   )).rows[0];
   if (!notice) return;
   await addPaymentTask(db, {
-    key: `family-not-told:${notice.invoice_number}`,
+    key: `${notice.kind === 'receipt' ? 'receipt-came-back' : 'family-not-told'}:${notice.invoice_number}`,
     locationId: String(notice.location_id),
     memberId: notice.member_id == null ? null : String(notice.member_id),
     invoiceNumber: String(notice.invoice_number || ''),
-    title: 'A family was not told their tuition payment failed',
-    body: 'The email about it came back, because the address does not work. Please call them, and save an email that works.',
+    ...(notice.kind === 'receipt' ? {
+      title: 'A receipt came back',
+      body: 'The address it went to does not work. Save an email that works, then find the payment in Billing, Transactions and press Email receipt.',
+    } : {
+      title: 'A family was not told their tuition payment failed',
+      body: 'The email about it came back, because the address does not work. Please call them, and save an email that works.',
+    }),
   });
 }
 

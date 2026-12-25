@@ -155,7 +155,7 @@ export async function closeDesk() {
 }
 
 export async function clearMoney() {
-  for (const table of ['manual_payments', 'billing_gateway_claims', 'imported_payments', 'payment_receipt_settings', 'billing_staff_tasks',
+  for (const table of ['manual_payments', 'billing_gateway_claims', 'imported_payments', 'billing_staff_tasks',
     'billing_webhook_events', 'payment_return_checks', 'account_adjustments', 'audit_log',
     'recurring_billing_items', 'imported_billing_schedules']) await pool.query(`delete from ${table}`);
   await pool.query(`update payment_controls set allow_card_refunds = false, check_returns = false, updated_by = null`);

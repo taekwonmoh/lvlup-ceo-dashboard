@@ -1,4 +1,4 @@
-/** The two payment panels: charges to check, and register receipts by email. */
+/** The two payment panels: charges to check, and payments to look at. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -28,7 +28,7 @@ function boot(answer: (path: string, options?: any) => any, live = true) {
     root.CrmPaymentChecks.handle(act, { getAttribute: (name: string) => attrs[name] ?? null }, ctx);
     await new Promise(resolve => setImmediate(resolve));
   };
-  const show = async (panel: 'chargesHtml' | 'receiptsHtml' | 'tasksHtml') => {
+  const show = async (panel: 'chargesHtml' | 'tasksHtml') => {
     root.CrmPaymentChecks[panel](ctx);
     await new Promise(resolve => setImmediate(resolve));
     return String(root.CrmPaymentChecks[panel](ctx));
@@ -122,25 +122,6 @@ test('an old approved charge is added or left out, without asking for its transa
   assert.deepEqual(page.calls.filter(call => call.method === 'POST').map(call => call.body.outcome), ['add', 'leave_out']);
   assert.match(page.toasts[0], /now in the payment history/);
   assert.match(page.toasts[1], /^Left out/);
-});
-
-test('a receipt switch changes only after the server saves it, and says when email is off for everyone', async () => {
-  let ok = false;
-  const answer = (_path: string, options?: any) => (options?.method === 'PUT' && !ok
-    ? { ok: false, status: 500, body: null }
-    : { ok: true, body: { emailOn: false, schools: [{ locationId: 'waunakee', emailReceipts: options?.method === 'PUT' }] } });
-  const page = boot(answer);
-  const before = await page.show('receiptsHtml');
-  assert.match(before, /aria-pressed="false"[^>]*>Off</);
-  assert.match(before, /nothing is sent yet/);
-  await page.press('receipt-toggle', { 'data-id': 'waunakee' });
-  assert.match(await page.show('receiptsHtml'), />Off</);
-  assert.match(page.toasts[0], /not saved/);
-  ok = true;
-  await page.press('receipt-toggle', { 'data-id': 'waunakee' });
-  assert.match(await page.show('receiptsHtml'), />On</);
-  const shown = await boot(() => ({ ok: true, body: { emailOn: true, schools: [{ locationId: 'waunakee', emailReceipts: true }] } })).show('receiptsHtml');
-  assert.doesNotMatch(shown, /nothing is sent yet/);
 });
 
 test('an unclear refund says so, and a canceled charge needs no second transaction ID', async () => {

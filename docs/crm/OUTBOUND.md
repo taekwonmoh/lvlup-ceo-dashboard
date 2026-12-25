@@ -25,8 +25,8 @@ Providers: Resend (`crm/src/email-resend.ts`) and Twilio (`crm/src/sms-twilio.ts
 | Var | Default | Go-live |
 |---|---|---|
 | `EMAIL_DELIVERY_ENABLED` | `0` | `1` on 31 Dec, after a test send to the allowlist |
-| `PAYMENT_RECEIPTS_ENABLED` | `0` | Receipt email after a charge, a refund, a party, or a camp. Also needs `EMAIL_DELIVERY_ENABLED`. Marketing opt-out does not block it. A hard suppression (STOP / do-not-contact) does. |
-| `PAYMENT_DECLINE_NOTICES_ENABLED` | `0` | Decline email on the first failure and the final failure (`BILLING_NOTICE_ON`). Link is `/pay/card?t=` when a token exists, otherwise `/members`. |
+| `PAYMENT_RECEIPTS_ENABLED` | `0` | Every receipt email: one-time purchases, refunds, and the tuition receipts parents asked for. Also needs `EMAIL_DELIVERY_ENABLED`. See **Receipts and declined notices** below. |
+| `PAYMENT_DECLINE_NOTICES_ENABLED` | `0` | Declined tuition notices, one for each declined try. Also needs `recurring_billing_config.decline_notices`, which turns on by itself when billing goes live. |
 | `PAYMENT_DECLINE_SMS_ENABLED` | `0` | The same decline notice by text. Also needs `SMS_DELIVERY_ENABLED`. |
 | `PAYMENT_DUNNING_ENABLED` | `0` | Retry schedule `BILLING_RETRY_DAYS` (default `3,7`) and a staff task. Off keeps the single `BILLING_DECLINE_RETRY_DELAY` retry. |
 | `STAFF_REFUNDS_ENABLED` | `0` | Emergency stop for card refunds. They also need "Allow card refunds" turned on by an owner in Billing settings. |
@@ -39,6 +39,15 @@ Providers: Resend (`crm/src/email-resend.ts`) and Twilio (`crm/src/sms-twilio.ts
 
 `0`, unset, and any value other than `1` are off. Off means the provider is not called.
 
+## Receipts and declined notices
+
+- **One-time purchases** (register, single charge, plan payment, event, party, lesson, tuition paid once; card, cash, or check) always email one receipt to the paying parent, or to the email an online buyer gave. A refund emails its own. No family or school setting turns this off. Code: `crm/src/sale-receipt.ts`.
+- **Monthly tuition** receipts go only to parents who turned them on (`tuition_receipt_choices`, off for everyone at first). `GET` and `PUT /v1/me/receipts` for the parent, `PUT /v1/desk/members/:id/guardians/:gid/receipts` for staff. A month the desk takes, and a refund of tuition, follow the same choice.
+- **Declined tuition** always emails the family, for each declined try and for a bank payment sent back later. When nobody can be reached, staff get a task.
+- `manual_payments.receipt_status` says what happened. The `sale_receipts` morning job sends receipts for payments that were saved after the desk had its answer. Payments from before migration 195 say `before` and are only sent with the **Email receipt** button (Billing, Transactions).
+- `payment_receipt_settings` (the old per-school switch) is not used.
+- Bounces come from Resend (`email.bounced`) to `/v1/webhooks/resend-inbound`. It needs `RESEND_WEBHOOK_SECRET`.
+
 ## Allowlist while parked or in test
 
 `OUTBOUND_MODE` other than `live`, and `CRM_PARKED=1` even if mode is `live`, deliver only to `OUTBOUND_ALLOWED_RECIPIENTS`. That list is not `CRM_PARKED_ALLOWLIST` (the admin login list). Emails are compared case-insensitively. Phones are normalized to E.164. An empty list denies every recipient. Every other recipient is stored as `dropped` / `allowlist` and is not sent. Do not commit the list.
@@ -49,7 +58,7 @@ A `dropped` or `failed` row does not consume the idempotency key. `sent`, `suppr
 
 ## Opt-out, STOP, and HELP
 
-- A per-member opt-out, or a row in `message_suppressions`, blocks every member template on that channel, including receipts.
+- A per-member opt-out, or a row in `message_suppressions`, blocks every member template on that channel. Emails about a family’s own payments are the exception: only an address that bounced (`reason = 'bounced'`) holds those back.
 - `POST /v1/webhooks/twilio-inbound` verifies `X-Twilio-Signature` (HMAC-SHA1, constant-time) before it writes. `STOP` / `STOPALL` / `UNSUBSCRIBE` / `CANCEL` / `END` / `QUIT` suppress the sender. `START` / `YES` / `UNSTOP` lift it. `HELP` / `INFO` change nothing; the carrier answers HELP for a registered 10DLC campaign, and this app does not send a second reply.
 - The inbound route is **404 until `TWILIO_AUTH_TOKEN` is set**. It is not gated by `SMS_DELIVERY_ENABLED`, so STOP is recorded before outbound SMS is turned on.
 - Set `TWILIO_INBOUND_WEBHOOK_URL` to the exact public URL Twilio signs when a proxy rewrites the host.

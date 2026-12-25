@@ -40,8 +40,6 @@
       { example: true },
       { head: 'Events' },
       { key: 'eventPayments', label: 'Take payment online for events', kind: 'switch', help: 'Families and guests pay when they sign up for an event that costs money. The fee above is added if families pay it. When off, they are told to call the school.' },
-      { head: 'Receipts' },
-      { key: 'receipts', label: 'Email a receipt after each payment and refund', kind: 'switch' },
     ],
     memberships: [
       { key: 'cancelNoticeDays', label: 'Days of notice to cancel a membership', kind: 'whole', help: 'Counted from the written request. Cancellations already set keep their date. Requests still waiting use the new number.' },
@@ -277,7 +275,10 @@
     } else if (page === 'payments') {
       intro = paymentStatus(status);
       if (section.ownerOnly.length) intro += '<p class="set-help">Only an owner can change sales tax, fees, and online event payments.</p>';
-      if (!status.receiptsSending) after = '<p class="set-help">Receipts are not being sent from the CRM yet, whatever this is set to.</p>';
+      after = '<h3>Emails about payments</h3>' + (status.receiptsSending ? '' : '<p class="set-help"><strong>Receipts are not being sent from the CRM yet.</strong></p>') +
+        '<p class="set-help">One-time purchases always email a receipt. That means register sales, single charges, events, parties, and lessons, by card, cash, or check. A refund emails one too.</p>' +
+        '<p class="set-help">Monthly tuition receipts go only to parents who turn them on. Parents do that on their own profile, or you can do it for them on the student’s page.</p>' +
+        '<p class="set-help">A declined tuition payment always emails the family. There is no setting that turns this off.</p>';
     } else if (page === 'checkin' && !section.distanceWorks) {
       after = '<p class="set-help">Phone check-in by distance is not set up at this school. Kiosk and staff check-in work as usual.</p>';
     } else if (page === 'messages') {
@@ -377,7 +378,7 @@
     return (field.unit === '$' ? '$' : '') + out + (field.unit === '%' ? '%' : '');
   }
 
-  var FACT_NAMES = { name: 'Name', active: 'Login', preset: 'Role', role: 'Sign-in type', dashRole: 'Dashboard role', homeSchool: 'Home school', schools: 'Schools' };
+  var FACT_NAMES = { receipts: 'Email receipts (no longer a setting)', name: 'Name', active: 'Login', preset: 'Role', role: 'Sign-in type', dashRole: 'Dashboard role', homeSchool: 'Home school', schools: 'Schools' };
 
   function historyHtml(ctx, sc) {
     var esc = ctx.esc;
@@ -390,7 +391,7 @@
       return '<li class="set-event"><span><strong>' + esc(pageName(row.section)) + (row.subject ? ' · ' + esc(row.subject) : '') + '</strong>' +
         row.changes.map(function (change) {
           var field = fields.filter(function (f) { return f.key === change.key; })[0];
-          var label = field ? field.label : (row.section === 'staff' && FACT_NAMES[change.key]) || change.key;
+          var label = field ? field.label : ((row.section === 'staff' || change.key === 'receipts') && FACT_NAMES[change.key]) || change.key;
           return '<span class="set-change">' + esc(label) + ': ' + esc(historyValue(field, change.from)) + ' → <b>' + esc(historyValue(field, change.to)) + '</b></span>';
         }).join('') + '<span class="set-help">' + esc(row.by || 'Unknown') + ' · ' + esc(ctx.when(row.at)) + '</span></span></li>';
     }).join('') + '</ul></div>';

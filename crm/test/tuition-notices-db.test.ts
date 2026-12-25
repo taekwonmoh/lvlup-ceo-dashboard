@@ -1,0 +1,194 @@
+/**
+ * What a family is emailed about automatic tuition, on a real database: a receipt only for a
+ * parent who asked, and a declined notice for every try whatever the family chose. The card
+ * network and the mail are fakes, and everyone here is invented.
+ */
+import { test, before, after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { recordBounce } from './receipt-help.ts';
+import { checkReturnsForSchools } from '../src/payment-returns.ts';
+import { emailRefundReceipt } from '../src/sale-receipt.ts';
+import { handleMyReceipts } from '../src/tuition-receipts.ts';
+import { loadPaidPayment } from '../src/money-back.ts';
+import { runDailyJobs } from '../src/daily-jobs.ts';
+import { makeWorld, type Kid, type World } from './billing-world.ts';
+
+const MAIL = { PAYMENT_RECEIPTS_ENABLED: '1', EMAIL_DELIVERY_ENABLED: '1', PAYMENT_DECLINE_NOTICES_ENABLED: '1', OUTBOUND_MODE: 'live', RESEND_FROM_LVLUP: 'LVLUP <desk@example.test>', CRM_PUBLIC_BASE_URL: 'https://example.test' };
+let w: World;
+let sent: any[] = [];
+const followUp = (env = {}) => ({ env: { ...MAIL, ...env }, emailSender: async (mail: any) => { sent.push(mail); return { id: 'x' }; } }) as any;
+const to = () => sent.map(mail => String([mail.to].flat()[0])).sort();
+const payer = async (kid: Kid) => String((await w.one('select g.email from guardians g join guardian_families gf on gf.guardian_id = g.id where gf.family_id = $1 order by g.email', [kid.family])).email);
+const family = (kid: Kid, email: string, over: Record<string, unknown> = {}) => w.login({ role: 'guardian', email, familyIds: [kid.family], canFinance: false, platformRole: 'family', ...over });
+const desk = (over = {}) => w.login({ role: 'staff', email: 'desk@example.test', locationIds: ['waunakee'], canFinance: false, platformRole: 'front_desk', ...over });
+const secondParent = async (kid: Kid, email: string) => {
+  const id = (await w.one(`insert into guardians (email, first_name, last_name) values ($1, 'Alex', 'Sample') returning id::text as id`, [email])).id;
+  await w.pool.query(`insert into guardian_families (family_id, guardian_id, role) values ($1, $2, 'contact')`, [kid.family, id]);
+  return id as string;
+};
+const notices = () => w.pool.query(`update recurring_billing_config set decline_notices = true`);
+const history = (kid: Kid) => w.rows(`select actor_kind, old_value, new_value from profile_audit where family_id = $1 and action = 'guardian.receipts' order by at`, [kid.family]);
+
+before(async () => { w = await makeWorld('crm_tuition_notices_test'); });
+after(async () => { await w.pool.end(); });
+beforeEach(async () => {
+  await w.reset();
+  await w.pool.query('truncate tuition_receipt_choices, message_suppressions, transactional_messages, billing_staff_tasks');
+  sent = [];
+});
+
+test('off for everyone until a parent turns it on, and then only that parent is emailed, once for each payment', async () => {
+  const kid = await w.kid({ name: 'Riley' });
+  const mine = await payer(kid);
+  await secondParent(kid, 'alex@example.test');
+  const quiet = await w.kid();
+  await w.run({}, { followUp: followUp() });
+  assert.equal(sent.length, 0);
+  assert.equal((await w.item(quiet, '2027-01-01')).notification_status, 'not_asked');
+
+  assert.deepEqual((await w.call(family(kid, mine), 'GET', '/v1/me/receipts')).body, { email: mine, on: false });
+  assert.deepEqual((await w.call(family(kid, mine), 'PUT', '/v1/me/receipts', { on: true })).body, { email: mine, on: true });
+  assert.equal((await w.call(family(kid, 'alex@example.test'), 'GET', '/v1/me/receipts')).body.on, false, 'the other parent chooses alone');
+  await w.at('2027-02-01').run({}, { followUp: followUp() });
+  await w.run({}, { followUp: followUp() });
+  assert.deepEqual(to(), [mine]);
+  assert.equal(sent[0].text, [
+    'Hi Pat,', '', "Thank you. We received Riley's tuition payment.", '', 'Standard: $100.00', 'Total: $100.00', '', 'Date: February 1, 2027', 'School: LVLUP Waunakee',
+    `Paid with: Visa ending in ${kid.profile.slice(-4)}`, `Receipt number: ${sent[0].text.match(/Receipt number: (\S+)/)[1]}`, '',
+    'Questions? Call LVLUP Waunakee at (608) 850-7094. We are happy to help.', '',
+    `You asked for an email each time tuition is paid. To turn it off, sign in and open your profile: ${sent[0].text.split('profile: ')[1]}`,
+  ].join('\n'));
+  assert.equal(sent[0].subject, 'Tuition receipt from LVLUP Waunakee');
+
+  await w.call(family(kid, mine), 'PUT', '/v1/me/receipts', { on: false });
+  await w.at('2027-03-01').run({}, { followUp: followUp() });
+  assert.equal(sent.length, 1);
+  assert.deepEqual((await history(kid)).map(row => [row.actor_kind, row.old_value, row.new_value]), [['parent', 'off', 'on'], ['parent', 'on', 'off']]);
+});
+
+test('a child’s own login and a staff "view as family" cannot change it, and staff can for a family who asks', async () => {
+  const kid = await w.kid();
+  const mine = await payer(kid);
+  const child = w.login({ role: 'member', email: 'kid@example.test', familyIds: [kid.family], memberId: kid.member, canFinance: false, platformRole: 'family' });
+  assert.equal((await w.call(child, 'PUT', '/v1/me/receipts', { on: true }).catch((err: any) => ({ status: err.status }))).status, 403);
+  const seen = { role: 'guardian', email: mine, familyIds: [kid.family], locationIds: [], memberId: null, viewAs: 'owner@example.test' } as any;
+  assert.equal((await handleMyReceipts({ method: 'GET', actor: seen, body: {}, pool: w.pool as any }) as any).body.on, false);
+  await assert.rejects(handleMyReceipts({ method: 'PUT', actor: seen, body: { on: true }, pool: w.pool as any }), (err: any) => err.code === 'view_only');
+  const guardian = (await w.one('select guardian_id::text as id from guardian_families where family_id = $1', [kid.family])).id;
+  const path = `/v1/desk/members/${kid.member}/guardians/${guardian}/receipts`;
+  const change = (who: string, body: unknown) => w.call(who, 'PUT', path, body).catch((err: any) => ({ status: err.status, body: null as any }));
+  assert.equal((await change(desk({ locationIds: ['verona'] }), { email: mine, on: true })).status, 404);
+  assert.equal((await change(family(kid, mine), { email: mine, on: true })).status, 403);
+  assert.equal((await change(desk(), { email: 'someone@example.test', on: true })).status, 409);
+  assert.deepEqual((await change(desk(), { email: mine, on: true })).body, { email: mine, on: true });
+  const profile = (await w.call(desk(), 'GET', `/v1/desk/members/${kid.member}`)).body;
+  assert.match(JSON.stringify(profile), new RegExp(`"tuitionReceipts":\\[\\{"email":"${mine}","on":true\\}\\]`));
+  assert.deepEqual((await history(kid)).map(row => [row.actor_kind, row.new_value]), [['staff', 'on']]);
+});
+
+test('every declined try is emailed once, to a family that turned nothing on and unsubscribed from marketing', async () => {
+  await notices();
+  const kid = await w.kid({ name: 'Riley' });
+  const mine = await payer(kid);
+  await w.pool.query(`insert into message_suppressions (channel, address, reason) values ('email', $1, 'email_unsubscribe')`, [mine]);
+  w.answers.set(kid.profile, ['decline', 'decline', 'decline']);
+  for (const day of ['2027-01-01', '2027-01-01', '2027-01-02', '2027-01-04', '2027-01-05', '2027-01-08', '2027-01-09', '2027-01-20']) await w.at(day).run({}, { followUp: followUp() });
+  assert.equal(w.charges.length, 3);
+  assert.deepEqual(to(), [mine, mine, mine]);
+  const next = sent.map(mail => mail.text.match(/What happens next: (.*?\.)/)[1]);
+  assert.deepEqual(next, ['We will try again on Monday, January 4.', 'We will try again on Friday, January 8.', 'We will not try this payment again by ourselves.']);
+  for (const part of ['Hi Pat,', "Riley's tuition payment of $100.00 to LVLUP Waunakee did not go through on January 1.", `We tried the Visa ending in ${kid.profile.slice(-4)}.`, 'https://', '(608) 850-7094']) {
+    assert.ok(sent[0].text.includes(part), `${part} in ${sent[0].text}`);
+  }
+  for (const mail of sent) assert.doesNotMatch(mail.text, /overdue|suspend|collections|failure to|must pay|penalt/i);
+  assert.equal((await w.rows('select 1 from billing_staff_tasks')).length, 0);
+});
+
+test('an address that bounced holds the notice back, and staff see the family was not reached', async () => {
+  await notices();
+  const [bounced, none] = [await w.kid(), await w.kid()];
+  await recordBounce(w.pool, await payer(bounced));
+  await w.pool.query(`update guardians set email = 'none-' || id || '@placeholder.invalid' where id in (select guardian_id from guardian_families where family_id = $1)`, [none.family]);
+  for (const kid of [bounced, none]) w.answers.set(kid.profile, ['decline']);
+  await w.run({}, { followUp: followUp() });
+  assert.equal(sent.length, 0);
+  const tasks = await w.rows('select member_id::text as member, title, body from billing_staff_tasks');
+  assert.deepEqual(tasks.map(row => [row.member, row.title]).sort(), [bounced, none].map(kid => [kid.member, 'A family was not told their tuition payment failed']).sort());
+  assert.match(tasks.find(row => row.member === bounced.member)!.body, /does not work.*Please call them/);
+
+  // With a second parent, that parent is told instead.
+  await secondParent(bounced, 'second@example.test');
+  w.answers.set(bounced.profile, ['decline']);
+  await w.at('2027-01-04').run({}, { followUp: followUp() });
+  assert.ok(to().includes('second@example.test'));
+});
+
+test('nothing goes out while the master switches are off, for a school the CRM does not bill, or for an old GymDesk failure', async () => {
+  const kid = await w.kid();
+  await w.call(family(kid, await payer(kid)), 'PUT', '/v1/me/receipts', { on: true });
+  await w.run({}, { followUp: followUp({ PAYMENT_RECEIPTS_ENABLED: '0' }) });
+  assert.equal(sent.length, 0);
+  await notices();
+  w.answers.set(kid.profile, ['decline']);
+  await w.at('2027-02-01').run({}, { followUp: followUp({ PAYMENT_DECLINE_NOTICES_ENABLED: '0' }) });
+  assert.equal(sent.length, 0);
+  assert.match((await w.one('select body from billing_staff_tasks')).body, /turned off for the whole CRM/);
+
+  await w.pool.query('truncate billing_staff_tasks');
+  const verona = await w.kid({ location: 'verona', dueOn: '2027-02-02' });
+  await w.gymdeskPaid(verona, '2027-01-28', 10000, { status: 'failed', location: 'verona' });
+  await w.at('2027-02-02').run({}, { followUp: followUp() });
+  assert.equal(sent.length, 0);
+});
+
+test('a bank payment sent back days later is told once, and a refund of tuition is emailed only to a parent who asked', async () => {
+  await notices();
+  const kid = await w.kid({ name: 'Riley', bank: true });
+  await w.run({}, { followUp: followUp() });
+  const paid = await w.one(`select payment_ref::text as ref, gateway_trans_id as id from manual_payments`);
+  await w.pool.query(`update payment_controls set check_returns = true`);
+  await w.pool.query(`delete from payment_return_checks`);
+  const ok = { resultCode: 'Ok', message: [] };
+  const fetch = (async (_url: string, init: any) => {
+    const [name, body] = Object.entries(JSON.parse(init.body))[0] as [string, any];
+    const at = '2027-01-06T04:00:00Z';
+    const answer = name === 'getSettledBatchListRequest' ? { batchList: body.firstSettlementDate <= at && at <= body.lastSettlementDate ? [{ batchId: 'b1', settlementTimeUTC: at, settlementState: 'settledSuccessfully' }] : [] }
+      : name === 'getTransactionListRequest' ? { totalNumInResultSet: 1, transactions: [{ transId: '900', transactionStatus: 'returnedItem', settleAmount: 100 }] }
+        : { transaction: { transId: '900', refTransId: paid.id, transactionStatus: 'returnedItem', authAmount: 100, settleAmount: 100, payment: {}, returnedItems: [{ id: '900', code: 'R02', description: 'Account closed.', dateLocal: '2027-01-05T09:00:00' }] } };
+    return new Response(JSON.stringify({ messages: ok, ...answer }), { status: 200 });
+  }) as any;
+  const env = { AUTHORIZENET_MODE: 'sandbox', AUTHORIZENET_API_LOGIN_ID__WAUNAKEE: 'a', AUTHORIZENET_TRANSACTION_KEY__WAUNAKEE: 'b' } as any;
+  for (const day of ['2027-01-07', '2027-01-08']) await checkReturnsForSchools(w.pool as any, env, { now: new Date(day + 'T12:00:00Z'), deps: { fetch }, followUp: followUp() });
+  await w.pool.query(`update payment_controls set check_returns = false`);
+  assert.equal(sent.length, 1, JSON.stringify(await w.rows('select title, body from billing_staff_tasks')));
+  assert.equal(sent[0].subject, 'The bank returned a payment to LVLUP Waunakee');
+  assert.match(sent[0].text, /The bank sent back Riley's tuition payment of \$100\.00 to LVLUP Waunakee\. We took it from the bank account ending in \d{4} on January 1, and the bank returned it on January 5\./);
+  assert.match(sent[0].text, /Often a bank account was changed or closed/);
+
+  sent = [];
+  const other = await w.at('2027-02-01').kid({ dueOn: '2027-02-01' });
+  await w.run({}, { followUp: followUp() });
+  const bill = (await loadPaidPayment(w.pool as any, { paymentRef: (await w.one(`select payment_ref::text as ref from manual_payments where family_id = $1`, [other.family])).ref }))!;
+  const back = (claimKey: string) => emailRefundReceipt(w.pool as any, followUp(), bill, { kind: 'refund', amountCents: 2500, on: '2027-02-03', invoiceNumber: null, claimKey });
+  sent = [];
+  assert.equal(await back('refund:one'), 'not_asked');
+  await w.call(family(other, await payer(other)), 'PUT', '/v1/me/receipts', { on: true });
+  assert.equal(await back('refund:two'), 'sent');
+  assert.equal(await back('refund:two'), 'sent');
+  assert.equal(sent.length, 1);
+});
+
+test('turning billing on turns the notices on, and they cannot be turned off while it bills', async () => {
+  await w.pool.query(`update recurring_billing_config set decline_notices = false`);
+  const patch = (body: unknown) => w.call(w.login(), 'PATCH', '/v1/admin/billing/config', body).catch((err: any) => ({ status: err.status, body: { error: err } as any }));
+  const refused = await patch({ declineNotices: false });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.error.code, 'notices_stay_on');
+  await patch({ retryDays: [3, 7] });
+  assert.equal((await w.one('select decline_notices as on from recurring_billing_config')).on, true);
+});
+
+test('the morning job lists its receipt step, and runs it once a day', async () => {
+  const jobs = await runDailyJobs(w.pool as any, {} as any, { now: new Date('2027-01-01T12:00:00Z'), followUp: followUp() });
+  assert.deepEqual(jobs.filter(job => job.job === 'sale_receipts').map(job => [job.status, job.detail]), [['done', { found: 0, sent: 0 }]]);
+});

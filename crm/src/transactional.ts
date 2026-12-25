@@ -373,7 +373,7 @@ function renderFailedPayment(info: FailedPaymentInfo): RenderedMessage {
   lines.push('', info.retryOn
     ? `What happens next: We will try again on ${dayWords(info.retryOn, true)}. If your card or account is fine, you do not need to do anything.`
     : 'What happens next: We will not try this payment again by ourselves. Please add a card that works, then call us. We will finish it together.');
-  if (info.updateCardUrl) lines.push('', `To ${info.retryOn ? 'use a different card' : 'add a card'}, sign in and open Payments: ${info.updateCardUrl}`, 'Please do not send card numbers by email.');
+  if (info.updateCardUrl) lines.push('', `To ${info.retryOn ? 'use a different card' : 'add a card'}, ${/[?&#]t=/.test(info.updateCardUrl) ? 'open this page' : 'sign in and open Payments'}: ${info.updateCardUrl}`, 'Please do not send card numbers by email.');
   lines.push('', questions(school, info.schoolPhone), '', 'Thank you,', school);
   return {
     email: { subject: info.returnedOn ? `The bank returned a payment to ${school}` : `${capital} did not go through`, text: lines.join('\n') },

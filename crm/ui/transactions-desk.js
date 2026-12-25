@@ -9,6 +9,7 @@
   var list = null; // { key, at, state: 'loading' | 'ready' | 'error', busy, body, message }
   var pageShown = false;
   var refund = null; // { row, key, step: 'edit' | 'confirm' | 'done' | 'unclear', amount, reason, message, busy }
+  var mail = null; // { ref, about, key, email, message, busy, done }
   var controls = null; // { key, state, body, message }
   var savingControls = false;
   var history = null; // { key, state: 'loading' | 'ready' | 'hidden', open, detail: null | 'loading' | 'error' | report, body, message }
@@ -203,7 +204,42 @@
     return '<div class="card tx-live"><div class="split"><strong>' + esc(title) + '</strong><strong class="tabular' + (row.amountCents < 0 ? ' tx-neg' : '') + '">' + esc(ctx.money(row.type === 'credit' ? Math.abs(row.creditCents) : row.amountCents)) + '</strong></div>' +
       '<div class="meta">' + esc(facts) + '</div>' + (more ? '<div class="meta">' + esc(more) + '</div>' : '') +
       (row.waitingCents ? '<p class="note">A refund of ' + esc(ctx.money(row.waitingCents)) + ' has no clear answer yet. It is listed under Charges to check.</p>' : '') +
-      (row.canRefund ? '<button type="button" class="textbtn" data-act="tx-refund" data-where="' + where + '" data-index="' + index + '" data-ref="' + esc(row.paymentRef) + '">Refund</button>' : '') + '</div>';
+      (row.canRefund ? '<button type="button" class="textbtn" data-act="tx-refund" data-where="' + where + '" data-index="' + index + '" data-ref="' + esc(row.paymentRef) + '">Refund</button>' : '') +
+      (row.canEmail ? '<button type="button" class="textbtn" data-act="tx-receipt" data-ref="' + esc(row.paymentRef) + '" data-about="' + esc([row.memberName, row.description || row.kind, day(row.paidOn), ctx.money(row.amountCents)].filter(Boolean).join(' · ')) + '">Email receipt</button>' : '') + '</div>';
+  }
+
+  function receiptHtml(ctx) {
+    var esc = ctx.esc;
+    var off = mail.busy ? ' disabled' : '';
+    return '<div class="sheet"><button type="button" class="sheet-back" data-act="tx-receipt-close" aria-label="Close"' + off + '></button>' +
+      '<div class="panel" role="dialog" aria-modal="true" aria-label="Email receipt"><h2>Email receipt</h2><p class="lede">' + esc(mail.about) + '</p>' +
+      (mail.done ? '' : '<label>Send to<input id="tx-receipt-to" type="email" maxlength="120" autocomplete="off" value="' + esc(typed('tx-receipt-to', mail.email)) + '"></label>' +
+        (mail.ask ? '' : '<p class="meta">Leave this empty to use the email on file.</p>')) +
+      (mail.message ? '<p class="note" role="alert">' + esc(mail.message) + '</p>' : '') + '<div class="pipe-actions">' +
+      (mail.done ? '' : '<button type="button" class="big primary" data-act="tx-receipt-send"' + off + '>' + (mail.busy ? 'Sending…' : 'Send receipt') + '</button>') +
+      '<button type="button" class="ghost" data-act="tx-receipt-close"' + off + '>' + (mail.done ? 'Close' : 'Cancel') + '</button></div></div></div>';
+  }
+
+  function sendReceipt(ctx) {
+    if (mail.busy) return;
+    var mine = mail;
+    mine.email = typed('tx-receipt-to', mine.email).trim();
+    if (mine.ask && !mine.email) { mine.message = 'Enter an email address.'; ctx.render(); return; }
+    mine.busy = true;
+    mine.message = '';
+    ctx.render();
+    ctx.api('/v1/billing/payments/' + encodeURIComponent(mine.ref) + '/receipt', { method: 'POST', body: { sendKey: mine.key, email: mine.email } }).then(function (res) {
+      var status = res && res.ok && res.body && res.body.receipt;
+      mine.busy = false;
+      mine.done = status === 'sent';
+      mine.message = mine.done ? 'The receipt was emailed' + (mine.email ? ' to ' + mine.email : '') + '.'
+        : status === 'off' ? 'Receipt emails are turned off. Nothing was sent.'
+          : status === 'no_email' ? 'There is no email on file. Enter an address.'
+            : status === 'bounced' ? 'Email to that address comes back. Enter a different one.'
+              : status ? 'The receipt did not go out. Check the address and try again.'
+                : messageOf(res, 'The connection dropped, so the receipt may or may not have gone out.');
+      ctx.render();
+    });
   }
 
   function options(esc, name, rows) {
@@ -265,6 +301,7 @@
     // A charge may be taken on another page, so the list is read again on the way back.
     if (!pageShown) readAgain();
     pageShown = false;
+    if (mail && signedIn(ctx)) return receiptHtml(ctx);
     if (!refund || !signedIn(ctx)) return '';
     var esc = ctx.esc;
     var row = refund.row;
@@ -310,6 +347,9 @@
         : amount + ' was refunded. It can take a few days to reach the card or bank account.';
     if (body.recorded === false) text += ' The payment history is still catching up. Do not refund it again.';
     if (body.receipt === 'sent') text += ' A receipt was emailed.';
+    if (body.receipt === 'no_email') text += ' There is no email on file, so tell the family yourself.';
+    if (body.receipt === 'bounced') text += ' The email on file does not work, so tell the family yourself.';
+    if (body.receipt === 'not_sent') text += ' The receipt email did not go out, so tell the family yourself.';
     return text;
   }
 
@@ -476,6 +516,13 @@
       ctx.render();
       return true;
     }
+    if (act === 'tx-receipt') {
+      mail = { ref: el.getAttribute('data-ref'), about: el.getAttribute('data-about') || '', ask: el.getAttribute('data-ask') === '1', key: newKey(), email: '', message: '', busy: false, done: false };
+      ctx.render();
+      return true;
+    }
+    if (mail && act === 'tx-receipt-send') { sendReceipt(ctx); return true; }
+    if (mail && act === 'tx-receipt-close') { if (!mail.busy) { mail = null; ctx.render(); } return true; }
     if (!refund) return false;
     if (act === 'tx-refund-review') { review(ctx); return true; }
     if (act === 'tx-refund-back') { if (!refund.busy) { refund.step = 'edit'; refund.message = ''; ctx.render(); } return true; }

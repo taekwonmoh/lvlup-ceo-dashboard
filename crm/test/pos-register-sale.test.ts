@@ -374,3 +374,18 @@ test('a sample item somebody made into a real one is sold, and an untouched samp
   const kept = (more: object) => context.CrmPosDesk.gymdeskCatalog([row(more)]).length;
   assert.deepEqual([kept({ sample: true }), kept({ sample: false, name: 'Bo Staff, 5 foot' }), kept({}), kept({ gymdeskProductId: '7' })], [0, 1, 0, 1]);
 });
+
+test('the register says when a receipt reached nobody, and offers to type an address', async () => {
+  const ref = '00000000-0000-4000-8000-0000000000f1';
+  const ring = async (receiptEmail: string) => {
+    const desk = register(call => (call.path === '/v1/pos/charge' ? { ...paid, body: { ...paid.body, paymentRef: ref, receiptEmail } } : { ok: true, status: 200, body: {} }));
+    await ringUp(desk, 'card');
+    desk.tap('pos-checkout');
+    return desk.settle();
+  };
+  assert.match(await ring('no_email'), new RegExp(`no email on file, so no receipt was sent.*data-act="tx-receipt" data-ask="1" data-ref="${ref}"`, 's'));
+  assert.match(await ring('bounced'), /The email on file does not work.*data-act="tx-receipt"/s);
+  const sent = await ring('sent');
+  assert.match(sent, /The receipt was emailed\./);
+  assert.doesNotMatch(sent + await ring('off'), /data-act="tx-receipt"/);
+});
