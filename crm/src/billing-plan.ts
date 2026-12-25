@@ -21,6 +21,7 @@ import { chosenDefault, linkDefaultSql, pickPaymentWithFallback, type Queryable 
 import { importedCentsSql, importedInLedgerSql, splitCents, TUITION_KINDS } from './payments-ledger.ts';
 import { loadMerchantFee, savedMethodLabel } from './pos-method.ts';
 import { netTuitionCents } from './shadow-billing.ts';
+import { loadSplits, payerReady, shareCents, splitFor, type FamilySplit, type ShareReason, type Slot, type SplitTerms } from './split-terms.ts';
 import { loadLots, unuse, usedCents, useLots, type CreditBill, type CreditUse, type TuitionLot } from './tuition-credits.ts';
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -111,6 +112,11 @@ export function recurringInvoiceNumber(scheduleId: string, billDate: string): st
   return `r${hex}${ymd}`.slice(0, 20);
 }
 
+/** The same for one payer's share. The first letter says whose it is, because there is no room for more. */
+export function shareInvoiceNumber(scheduleId: string, billDate: string, slot: Slot): string {
+  return (slot === 1 ? 's' : 't') + recurringInvoiceNumber(scheduleId, billDate).slice(1);
+}
+
 /** What Authorize.net sees. A later try gets its own number, so it is not refused as a duplicate. */
 export function gatewayInvoiceNumber(invoiceNumber: string, attempt: number): string {
   return attempt > 1 ? `${invoiceNumber}${attempt}` : invoiceNumber;
@@ -187,7 +193,10 @@ export async function loadSchoolBilling(db: Queryable, on: string, assume?: Assu
             coalesce((select sum(i.total_cents) from recurring_billing_items i
                        where i.live_claim and i.status in ('planned', 'charged', 'unconfirmed')
                          and (i.attempted_at at time zone 'America/Chicago')::date = $1::date
-                         and a.location_id = coalesce((select mr.merchant_location_id from merchant_routes mr where mr.location_id = i.location_id), i.location_id)), 0)::int as used_cents,
+                         and a.location_id = coalesce((select mr.merchant_location_id from merchant_routes mr where mr.location_id = i.location_id), i.location_id)), 0)::int
+            + coalesce((select sum(x.total_cents) from recurring_billing_shares x join recurring_billing_items i on i.id = x.item_id
+                         where x.status in ('planned', 'paid', 'unconfirmed') and (x.attempted_at at time zone 'America/Chicago')::date = $1::date
+                           and a.location_id = coalesce((select mr.merchant_location_id from merchant_routes mr where mr.location_id = i.location_id), i.location_id)), 0)::int as used_cents,
             exists (select 1 from merchant_routes mr join imported_payments p on p.location_id = mr.location_id
                      where mr.merchant_location_id = a.location_id and p.paid_on >= a.billing_start_on - 1)
             -- A quiet school may take nothing the day before. A whole load made since the start date counts too, unless its payments are a week old.
@@ -220,8 +229,10 @@ export async function loadSchoolBilling(db: Queryable, on: string, assume?: Assu
 /**
  * charge: bill the saved method. settle: another payment, or a credit, already covered it.
  * skip: nothing is owed now. decide: a person has to look. no_method: nothing to charge.
+ * split: open the bill as two payers' shares and charge the ones that can be. share: charge
+ * one share of a bill that is already open.
  */
-export type PlanAction = 'charge' | 'settle' | 'skip' | 'decide' | 'no_method';
+export type PlanAction = 'charge' | 'settle' | 'skip' | 'decide' | 'no_method' | 'split' | 'share';
 
 export type PlanReason =
   // skip
@@ -233,6 +244,8 @@ export type PlanReason =
   | 'partial_payment' | 'payment_month_unclear' | 'paid_ahead' | 'gymdesk_unclear' | 'other_school_payment' | 'declined' | 'charge_error' | 'answered_not_charged' | 'payment_returned'
   // no_method, or decide when the bill was tried before
   | 'no_saved_method' | 'card_expired'
+  // a bill two payers share
+  | 'split_ended' | 'split_payer_left' | 'split_unclear' | ShareReason
   // settle
   | 'gymdesk_payment' | 'crm_payment' | 'account_credit';
 
@@ -260,8 +273,27 @@ export type SettledPart = { source: 'gymdesk' | 'ledger'; ref: string; cents: nu
 /** A payment that may be for this bill. cents is what no other bill has used. */
 export type OpenPayment = SettledPart & { on: string };
 
+/** One payer's part of a bill. */
+export type PlanShare = {
+  slot: Slot;
+  guardianId: string;
+  name: string;
+  /** hand: this payer's share is never charged by itself. */
+  mode: 'auto' | 'hand';
+  amountCents: number;
+  /** Already in, from payments this payer made for the bill. */
+  parts: SettledPart[];
+  feeCents: number;
+  /** What would be charged now, with the fee. 0 when it is not charged. */
+  totalCents: number;
+  method: PlanMethod | null;
+  /** Why it is not charged now. */
+  reason: PlanReason | null;
+};
+
 export type PlanLine = {
-  kind: 'due' | 'retry';
+  /** share: one payer's part of a bill that is already open. */
+  kind: 'due' | 'retry' | 'share';
   /** The stored bill behind a retry. */
   itemId: string | null;
   attempt: number;
@@ -311,6 +343,10 @@ export type PlanLine = {
   /** Skipped for a hold: its last day, when it has one. */
   until: string | null;
   invoiceNumber: string;
+  /** Only on a bill two payers share. */
+  split?: { id: string; shares: PlanShare[] };
+  /** Only on kind share. */
+  share?: { id: string; splitId: string; slot: Slot; guardianId: string; name: string };
 };
 
 export type BillingPlan = {
@@ -511,6 +547,8 @@ type Payment = {
   on: string; periodOn: string | null; cents: number; left: number;
   /** Who a register payment was taken for. Both null: the family. */
   membershipId: string | null; memberId: string | null;
+  /** The parent who paid, when the family has two payers and the register asked. */
+  payerId: string | null;
   /** The prices billed at that school to whoever the payment names. */
   prices: Array<{ scheduleId: string; cents: number }>;
 };
@@ -545,7 +583,7 @@ async function loadPayments(db: Queryable, input: { families: string[]; gymdeskI
     return {
       source: 'gymdesk', ref: String(row.ref), familyId: text(row.family_id), locationId: String(row.location_id),
       gymdeskMemberId: text(row.gymdesk_member_id), on: String(row.on_day), periodOn: null, cents,
-      left: used.has(`gymdesk:${row.ref}`) ? 0 : cents, membershipId: null, memberId: null, prices: pricesOf(row.prices),
+      left: used.has(`gymdesk:${row.ref}`) ? 0 : cents, membershipId: null, memberId: null, payerId: null, prices: pricesOf(row.prices),
     };
   });
   const ledger = (await db.query(
@@ -558,7 +596,7 @@ async function loadPayments(db: Queryable, input: { families: string[]; gymdeskI
                          else true end) as prices
        from (
          select p.payment_ref::text as ref, max(p.location_id) as location_id, p.family_id, min(p.paid_on)::text as on_day, max(p.period_on)::text as period_on,
-                (max(p.member_id::text))::uuid as member_id,
+                (max(p.member_id::text))::uuid as member_id, max(p.payer_guardian_id::text) as payer_id,
                 (max(p.membership_id::text) filter (where exists (select 1 from imported_billing_schedules s
                    where s.membership_id = p.membership_id and s.schedule_status = 'active')))::uuid as membership_id,
                 (sum(p.amount_cents) + coalesce((select sum(r.amount_cents) from manual_payments r
@@ -574,7 +612,7 @@ async function loadPayments(db: Queryable, input: { families: string[]; gymdeskI
     return {
       source: 'ledger', ref: String(row.ref), familyId: text(row.family_id), locationId: String(row.location_id), gymdeskMemberId: null,
       on: String(row.on_day), periodOn: asDay(row.period_on), cents, left: Math.max(0, cents - (used.get(`ledger:${row.ref}`) || 0)),
-      membershipId: text(row.membership_id), memberId: text(row.member_id), prices: pricesOf(row.prices),
+      membershipId: text(row.membership_id), memberId: text(row.member_id), payerId: text(row.payer_id), prices: pricesOf(row.prices),
     };
   });
   return { gymdesk, ledger };
@@ -588,8 +626,10 @@ type SavedProfile = {
 /**
  * Only what the family's own payment methods list shows. A card known only from the
  * GymDesk import is never charged: nobody could see it or remove it here.
+ * In a family with two payers, a method that belongs to one of them pays the family's other
+ * bills only when staff said that payer pays those.
  */
-async function loadProfiles(db: Queryable, families: string[]): Promise<Map<string, SavedProfile[]>> {
+async function loadProfiles(db: Queryable, families: string[], splits: Map<string, FamilySplit>): Promise<Map<string, SavedProfile[]>> {
   const rows = (await db.query(
     `select f.id::text as for_family, pp.id::text as id, pp.location_id, pp.customer_profile_id, pp.payment_profile_id, pp.method_type,
             pp.brand, pp.last4, pp.exp_month, pp.exp_year, pp.is_default, pp.family_id is distinct from f.id as shared,
@@ -604,6 +644,9 @@ async function loadProfiles(db: Queryable, families: string[]): Promise<Map<stri
   const out = new Map<string, SavedProfile[]>();
   for (const row of rows) {
     const family = String(row.for_family);
+    const split = splits.get(family);
+    const owner = split?.separate ? split.owners.get(String(row.id)) : undefined;
+    if (owner && owner !== split!.otherBillsGuardianId) continue;
     out.set(family, [...(out.get(family) || []), {
       id: String(row.id),
       locationId: String(row.location_id),
@@ -628,7 +671,7 @@ async function loadProfiles(db: Queryable, families: string[]): Promise<Map<stri
  */
 export async function methodStillChosen(db: Queryable, line: Pick<PlanLine, 'familyId' | 'merchantLocationId' | 'method'>): Promise<boolean> {
   if (!line.familyId || !line.method) return false;
-  const here = ((await loadProfiles(db, [line.familyId])).get(line.familyId) || []).filter(profile => profile.locationId === line.merchantLocationId);
+  const here = ((await loadProfiles(db, [line.familyId], await loadSplits(db, [line.familyId]))).get(line.familyId) || []).filter(profile => profile.locationId === line.merchantLocationId);
   const chosen = chosenDefault(here);
   return chosen ? chosen.id === line.method.profileId : here.some(profile => profile.id === line.method!.profileId);
 }
@@ -655,7 +698,7 @@ function pickMethod(profiles: SavedProfile[], row: ScheduleRow, on: string): { m
   };
 }
 
-function feeCentsFor(tuitionCents: number, method: PayMethod, fee: FeeConfig): number {
+export function feeCentsFor(tuitionCents: number, method: PayMethod, fee: FeeConfig): number {
   return processingFeeCents({
     amountCents: tuitionCents,
     method: method === 'bank' ? 'ach' : 'card',
@@ -672,6 +715,12 @@ function daysApart(a: string, b: string): number {
 }
 
 type Draft = { line: PlanLine; row: ScheduleRow; open: boolean; item: OpenItem | null };
+
+/** A share of an open split bill that has not been paid. */
+type OpenShare = {
+  id: string; itemId: string; splitId: string; slot: Slot; scheduleId: string; locationId: string; dueOn: string; status: string; reason: string | null;
+  amountCents: number; paidCents: number; attempts: number; retryOn: string | null; needsStaff: boolean; profileId: string | null;
+};
 
 type OpenItem = {
   id: string; scheduleId: string; locationId: string; dueOn: string; status: string; reason: string | null; amountCents: number; creditCents: number;
@@ -754,20 +803,34 @@ export async function planBillingRun(db: Queryable, input: {
     id: String(row.id), scheduleId: String(row.schedule_id), locationId: String(row.location_id), dueOn: String(row.due_on), status: String(row.status), reason: text(row.reason),
     amountCents: int(row.amount_cents), creditCents: int(row.credit_cents), attempts: int(row.attempt_count), retryOn: asDay(row.retry_on), needsStaff: row.needs_staff === true, profileId: text(row.profile_id),
   }));
+  // The bill date moved when these bills were opened, so their schedules are not due today.
+  const openShares = (await db.query(
+    `select x.id::text as id, x.item_id::text as item_id, x.split_id::text as split_id, x.slot, i.schedule_id::text as schedule_id, i.location_id, i.bill_date::text as due_on,
+            x.status, x.reason, x.amount_cents, x.paid_cents, x.attempt_count, x.retry_on::text as retry_on, x.needs_staff, x.payment_profile_id::text as profile_id
+       from recurring_billing_shares x join recurring_billing_items i on i.id = x.item_id
+      where i.location_id = any($1::text[]) and ($2::uuid[] is null or i.schedule_id = any($2::uuid[]))
+        and i.status = 'split' and x.mode = 'auto' and x.status in ('due', 'declined', 'error') and i.bill_date >= $3::date - 90
+      order by i.bill_date, i.id, x.slot`,
+    [input.locationIds, input.scheduleIds ?? null, input.since || on],
+  )).rows.map((row): OpenShare => ({
+    id: String(row.id), itemId: String(row.item_id), splitId: String(row.split_id), slot: int(row.slot) as Slot, scheduleId: String(row.schedule_id), locationId: String(row.location_id),
+    dueOn: String(row.due_on), status: String(row.status), reason: text(row.reason), amountCents: int(row.amount_cents), paidCents: int(row.paid_cents),
+    attempts: int(row.attempt_count), retryOn: asDay(row.retry_on), needsStaff: row.needs_staff === true, profileId: text(row.profile_id),
+  }));
   const rows = (await db.query(
     `${SCHEDULE_SQL}
       where ($3::uuid[] is null or s.id = any($3::uuid[]))
         and ((s.location_id = any($2::text[]) and s.schedule_status in ('active', 'paused') and coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on) <= $1::date)
              or s.id = any($4::uuid[]))
       order by s.location_id, ms.family_id, s.id`,
-    [on, input.locationIds, input.scheduleIds ?? null, items.map(item => item.scheduleId)],
+    [on, input.locationIds, input.scheduleIds ?? null, [...items, ...openShares].map(open => open.scheduleId)],
   )).rows.map(scheduleRow);
   if (!rows.length) return { on, config, schools, lines: [] };
 
   const byId = new Map(rows.map(row => [row.id, row]));
   const memberships = [...new Set(rows.flatMap(row => row.membershipId || []))];
   const families = [...new Set(rows.flatMap(row => row.familyId || []))];
-  const firstDue = [...rows.flatMap(row => (row.dueOn && row.dueOn <= on ? [row.dueOn] : [])), ...items.map(item => item.dueOn)].sort()[0] || on;
+  const firstDue = [...rows.flatMap(row => (row.dueOn && row.dueOn <= on ? [row.dueOn] : [])), ...[...items, ...openShares].map(open => open.dueOn)].sort()[0] || on;
   const holds = await loadHolds(db, memberships);
   const overrides = new Map((await db.query(
     `select membership_id::text as membership_id, due_on::text as due_on, new_due_on::text as new_due_on, new_amount_cents, skip
@@ -784,9 +847,10 @@ export async function planBillingRun(db: Queryable, input: {
     [rows.map(row => row.id), memberships, firstDue],
   )).rows.map(row => String(row.key)));
   const payments = await loadPayments(db, { families, gymdeskIds: [...new Set(rows.map(row => row.gymdeskMemberId).filter(Boolean))], from: firstDue, on });
-  const profiles = await loadProfiles(db, families);
+  const splits = await loadSplits(db, families);
+  const profiles = await loadProfiles(db, families, splits);
   const fees = new Map<string, FeeConfig | null>();
-  for (const merchant of new Set([...rows.map(row => row.merchantId), ...items.map(item => merchantAccountId(item.locationId, null))])) {
+  for (const merchant of new Set([...rows.map(row => row.merchantId), ...[...items, ...openShares].map(open => merchantAccountId(open.locationId, null))])) {
     fees.set(merchant, await loadMerchantFee(db, merchant).catch(() => null));
   }
   const blockOf = (merchant: string): SchoolBlock | null => {
@@ -802,14 +866,18 @@ export async function planBillingRun(db: Queryable, input: {
 
   // 1. One line per bill, oldest first. An open line still needs the payment and lateness checks.
   const drafts: Draft[] = [];
+  // Owed to the school it was billed at, even if the student has moved since.
+  const billedAt = (open: { scheduleId: string; locationId: string }): ScheduleRow | undefined => {
+    const current = byId.get(open.scheduleId);
+    return !current || open.locationId === current.locationId ? current
+      : { ...current, locationId: open.locationId, merchantId: merchantAccountId(open.locationId, null) };
+  };
+  const stopsOpen = (row: ScheduleRow, dueOn: string) => notBillable(row, dueOn, on, holds.get(row.membershipId || ''))
+    || (holds.get(row.membershipId || '')?.some(hold => hold.startOn <= on && (!hold.endOn || hold.endOn >= on)) ? { reason: 'on_hold' as const } : null);
   for (const item of items) {
-    const current = byId.get(item.scheduleId);
-    if (!current) continue;
-    // Owed to the school it was billed at, even if the student has moved since.
-    const row = item.locationId === current.locationId ? current
-      : { ...current, locationId: item.locationId, merchantId: merchantAccountId(item.locationId, null) };
-    const stop = notBillable(row, item.dueOn, on, holds.get(row.membershipId || ''))
-      || (holds.get(row.membershipId || '')?.some(hold => hold.startOn <= on && (!hold.endOn || hold.endOn >= on)) ? { reason: 'on_hold' as const } : null);
+    const row = billedAt(item);
+    if (!row) continue;
+    const stop = stopsOpen(row, item.dueOn);
     const line = lineFor(row, item.dueOn, {
       kind: 'retry', itemId: item.id, attempt: item.attempts + 1, retryOn: item.retryOn,
       tuitionCents: item.amountCents, totalCents: item.amountCents, creditCents: item.creditCents,
@@ -864,6 +932,24 @@ export async function planBillingRun(db: Queryable, input: {
     }
   }
 
+  // Shares of bills already opened. The whole bill was worked out then, so only the payer is looked at.
+  const sharing: Array<Draft & { share: OpenShare; stop: PlanReason | null }> = [];
+  for (const share of openShares) {
+    const row = billedAt(share);
+    const terms = row && splits.get(row.familyId || '')?.terms.find(found => found.id === share.splitId);
+    const payer = terms?.payers.find(found => found.slot === share.slot);
+    if (!row || !payer) continue;
+    const left = share.amountCents - share.paidCents;
+    sharing.push({
+      share, row, open: true, item: null, stop: stopsOpen(row, share.dueOn)?.reason ?? null,
+      line: lineFor(row, share.dueOn, {
+        kind: 'share', itemId: share.itemId, attempt: share.attempts + 1, retryOn: share.retryOn, tuitionCents: left, totalCents: left,
+        invoiceNumber: shareInvoiceNumber(row.id, share.dueOn, share.slot),
+        share: { id: share.id, splitId: share.splitId, slot: share.slot, guardianId: payer.guardianId, name: payer.name },
+      }),
+    });
+  }
+
   // 2. Credits, then payments that already came in. Each cent is used once. A payment for the
   // whole price leaves the credit alone, so what it did not need goes to the bills still open.
   const lots = await loadLots(db, { on: input.since || on, families, members: [...new Set(rows.flatMap(row => row.memberIds))], schedules: rows.map(row => row.id) });
@@ -872,6 +958,8 @@ export async function planBillingRun(db: Queryable, input: {
   const creditable = drafts.filter(draft => draft.open && !(draft.line.kind === 'due' && beforeStart(schools, draft)));
   takeCredits(creditable, lots, dayFor);
   matchGymdesk(drafts, payments.gymdesk, lots);
+  const termsFor = (draft: Draft) => splitFor(splits.get(draft.row.familyId || ''), draft.row.memberIds, draft.line.dueOn);
+  const ownParts = splits.size ? takeOwnParts(drafts.filter(draft => draft.open), payments, termsFor) : null;
   const held = matchLedger(drafts, payments, lots);
   takeCredits(creditable.filter(draft => draft.open), lots, dayFor);
   holdUnclearGymdesk(drafts, payments.gymdesk, held);
@@ -888,6 +976,7 @@ export async function planBillingRun(db: Queryable, input: {
     held.set(draft, 'gymdesk_also_paid');
     draft.line.openPayments = twice.map(row => ({ source: 'gymdesk', ref: row.gymdeskRef, cents: row.gymdeskCents, on: row.gymdeskOn }));
   }
+  if (sharing.length) holdSharesPaidElsewhere(sharing, payments, held, doubled);
 
   // 3. What is left is charged, or needs a person.
   const lastDue = new Map<string, string>();
@@ -909,11 +998,19 @@ export async function planBillingRun(db: Queryable, input: {
       line.totalCents = line.tuitionCents + line.feeCents;
     }
     const decide = (reason: PlanReason, move = false) => { line.action = 'decide'; line.reason = reason; if (!move) line.moveTo = null; };
+    const terms = termsFor(draft);
+    if (terms) {
+      line.method = null;
+      line.feeCents = 0;
+      line.totalCents = covered ? 0 : line.tuitionCents;
+      if (terms.state === 'on' && !covered) line.split = shareOut(line, row, terms.terms, fee ?? null, dayFor(line), ownParts?.get(draft));
+    }
     if (item) {
       line.newMethod = !!picked.method && !!item.profileId && picked.method.profileId !== item.profileId;
       if (line.reason) continue; // cancelled or on hold: a person closes it
       if (covered && !held.has(draft)) { settle(line, 'account_credit', []); continue; }
       if (held.has(draft)) decide(held.get(draft)!);
+      else if (terms && (item.status !== 'skipped' || terms.state !== 'on')) decide(terms.state === 'choose' ? 'split_ended' : 'split_unclear');
       else if (item.reason === 'payment_returned') decide('payment_returned');
       else if (item.attempts >= 9) decide('declined');
       else if (item.status === 'skipped') decide((item.reason || 'late') as PlanReason);
@@ -925,7 +1022,7 @@ export async function planBillingRun(db: Queryable, input: {
       else { line.action = 'charge'; line.reason = null; trying.add(row.membershipId); }
       continue;
     }
-    const cash = paysInPerson(row);
+    const cash = !terms && paysInPerson(row);
     const lateFrom = line.until || line.dueOn;
     if (beforeStart(schools, draft)) decide('before_start', true);
     // Not an older bill nobody collected: it was, on the other plan.
@@ -935,24 +1032,167 @@ export async function planBillingRun(db: Queryable, input: {
     else if (daysApart(lateFrom, on) > config.maxDaysLate) decide(cash ? 'unpaid_in_person' : 'late', true);
     else if (held.has(draft)) decide(held.get(draft)!);
     else if (row.otherPlans.length) { decide('second_plan'); line.otherPlans = row.otherPlans; }
+    else if (terms && terms.state !== 'on') decide(terms.state === 'choose' ? 'split_ended' : 'split_unclear');
+    else if (terms && line.split!.shares.some(share => terms.terms.payers.find(payer => payer.slot === share.slot)?.inFamily !== true)) decide('split_payer_left');
+    else if (terms) {
+      line.action = 'split';
+      line.reason = null;
+      line.feeCents = line.split!.shares.reduce((sum, share) => sum + share.feeCents, 0);
+      line.totalCents = line.split!.shares.reduce((sum, share) => sum + share.totalCents, 0);
+    }
     else if (cash) { line.action = 'skip'; line.reason = 'pays_in_person'; line.moveTo = null; }
     else if (!picked.method) { line.action = 'no_method'; line.reason = picked.reason; line.moveTo = null; }
     else { line.action = 'charge'; line.reason = null; }
     line.until = null;
   }
 
+  const tryingShares = new Set(sharing.filter(({ share }) => !share.needsStaff && share.retryOn && share.retryOn <= on).map(({ row, share }) => `${row.membershipId}:${share.slot}`));
+  for (const draft of sharing) {
+    const { line, row, share, stop } = draft;
+    line.creditsSeen = creditsSeen;
+    const payer = splits.get(row.familyId || '')!.terms.find(terms => terms.id === share.splitId)!.payers.find(found => found.slot === share.slot)!;
+    const ready = payerReady(payer, {
+      membershipId: row.membershipId, cadence: row.cadence, merchantLocationId: row.merchantId, dueOn: line.dueOn, cents: share.amountCents, on: dayFor(line),
+    });
+    const fee = fees.get(row.merchantId);
+    if (ready.method && fee) {
+      line.method = ready.method;
+      line.feeCents = feeCentsFor(line.tuitionCents, ready.method.type, fee);
+      line.totalCents = line.tuitionCents + line.feeCents;
+    }
+    line.newMethod = !!ready.method && !!share.profileId && ready.method.profileId !== share.profileId;
+    const who = `${row.membershipId}:${share.slot}`;
+    const decide = (reason: PlanReason) => { line.action = 'decide'; line.reason = reason; };
+    const heldFor = held.get(draft);
+    if (stop) decide(stop);
+    else if (heldFor) decide(heldFor);
+    else if (!payer.inFamily) decide('split_payer_left');
+    else if (share.reason === 'payment_returned') decide('payment_returned');
+    else if (share.attempts >= 9) decide('declined');
+    else if (share.status === 'due') {
+      // Opened by a run that stopped, or waiting for this payer's new card.
+      if (daysApart(line.dueOn, on) > config.maxDaysLate) decide(ready.reason || 'late');
+      else if (!ready.method) decide(ready.reason);
+      else { line.action = 'share'; line.reason = null; }
+    }
+    else if (share.needsStaff || !share.retryOn) decide(share.status === 'error' ? 'charge_error' : share.reason === 'answered_not_charged' ? 'answered_not_charged' : 'declined');
+    else if (share.retryOn <= on && daysApart(share.retryOn, on) > config.maxDaysLate) decide('late');
+    else if (share.retryOn > on && (!line.newMethod || tryingShares.has(who))) { line.action = 'skip'; line.reason = 'retry_later'; }
+    else if (!ready.method) decide(ready.reason);
+    else { line.action = 'share'; line.reason = null; tryingShares.add(who); }
+  }
+
   // 4. The school's daily limit, in the order the run charges.
   const room = new Map([...schools].map(([id, school]) => [id, school.dayCapCents == null ? Infinity : school.dayCapCents - school.usedTodayCents]));
-  const lines = drafts.map(draft => draft.line).filter(line => !input.only || input.only(line));
+  const inOrder = sharing.length ? [...drafts.filter(draft => draft.item), ...sharing, ...drafts.filter(draft => !draft.item)] : drafts;
+  const lines = inOrder.map(draft => draft.line).filter(line => !input.only || input.only(line));
   for (const line of lines) {
     line.blockedBy = blockOf(line.merchantLocationId);
-    if (line.action !== 'charge') continue;
+    if (!TAKES_MONEY.has(line.action)) continue;
     const left = room.get(line.merchantLocationId) ?? 0;
     const runs = !line.blockedBy || (input.assume && line.blockedBy === 'gymdesk_payments_old');
     if (line.totalCents > left && runs) { line.action = 'skip'; line.reason = 'over_day_cap'; line.moveTo = null; }
     else room.set(line.merchantLocationId, left - line.totalCents);
   }
   return { on, config, schools, lines };
+}
+
+/** What the run charges, or tries to. */
+export const TAKES_MONEY = new Set<PlanAction>(['charge', 'split', 'share']);
+
+/** The shares of one bill, and which of them can be charged. */
+function shareOut(line: PlanLine, row: ScheduleRow, terms: SplitTerms, fee: FeeConfig | null, on: string, own: OwnParts | undefined): NonNullable<PlanLine['split']> {
+  const amounts = shareCents(terms, line.tuitionCents);
+  const shares = terms.payers.flatMap((payer): PlanShare[] => {
+    const amountCents = amounts[payer.slot - 1];
+    if (!amountCents) return [];
+    const mine = own?.get(payer.guardianId);
+    // A credit can come off the bill after the payment was put on this share.
+    let left = amountCents;
+    const parts = (mine?.parts || []).flatMap(part => {
+      const cents = Math.min(left, part.cents);
+      left -= cents;
+      return cents ? [{ ...part, cents }] : [];
+    });
+    const base = { slot: payer.slot, guardianId: payer.guardianId, name: payer.name, amountCents, parts, feeCents: 0, totalCents: 0, method: null };
+    if (left <= 0) return [{ ...base, mode: 'hand', reason: null }];
+    const ready = payerReady(payer, {
+      membershipId: row.membershipId, cadence: row.cadence, merchantLocationId: row.merchantId, dueOn: line.dueOn, cents: amountCents, on,
+    });
+    if (mine?.unclear) return [{ ...base, mode: 'hand', reason: ready.reason === 'pays_by_hand' ? 'pays_by_hand' : mine.unclear }];
+    if (!ready.method) return [{ ...base, mode: ready.auto ? 'auto' : 'hand', reason: ready.reason }];
+    if (!fee) return [{ ...base, mode: 'auto', method: ready.method, totalCents: left, reason: null }];
+    const feeCents = feeCentsFor(left, ready.method.type, fee);
+    return [{ ...base, mode: 'auto', method: ready.method, feeCents, totalCents: left + feeCents, reason: null }];
+  });
+  return { id: terms.id, shares };
+}
+
+/** What each payer already paid toward one bill, by guardian. unclear: money of theirs that could be for another month. */
+type OwnParts = Map<string, { parts: SettledPart[]; unclear: PlanReason | null }>;
+
+/**
+ * Register payments that say which payer paid, for a bill those payers share. One is put on that
+ * payer's share, so it does not hold up the other one. A payment for the whole bill settles it
+ * like any other, so it is left for matchLedger.
+ */
+function takeOwnParts(drafts: Draft[], payments: { gymdesk: Payment[]; ledger: Payment[] }, termsFor: (draft: Draft) => ReturnType<typeof splitFor>): Map<Draft, OwnParts> {
+  const out = new Map<Draft, OwnParts>();
+  const taken = new Set<Payment>();
+  for (const draft of [...drafts].sort((a, b) => a.line.dueOn.localeCompare(b.line.dueOn))) {
+    const answer = termsFor(draft);
+    if (answer?.state !== 'on' || !(draft.line.tuitionCents > 0)) continue;
+    const amounts = shareCents(answer.terms, draft.line.tuitionCents);
+    const mine: OwnParts = new Map();
+    for (const payer of answer.terms.payers) {
+      let need = amounts[payer.slot - 1];
+      if (!need) continue;
+      const found = { parts: [] as SettledPart[], unclear: null as PlanReason | null };
+      for (const payment of payments.ledger) {
+        if (payment.payerId !== payer.guardianId || payment.familyId !== draft.row.familyId || !(payment.left > 0)
+          || merchantAccountId(payment.locationId, null) !== draft.row.merchantId || !(forFamily(payment) || isNamed(payment, draft.row))) continue;
+        const answers = isFor(payment, draft, payments.gymdesk);
+        if (answers === 'yes' && payment.left >= draft.line.tuitionCents && !taken.has(payment)) continue;
+        taken.add(payment);
+        if (answers === 'maybe') found.unclear ||= 'payment_month_unclear';
+        // The same rule as cover(): some of it paid an earlier bill, or it was too big for one.
+        else if (answers === 'no' && !payment.periodOn && payment.left * 10 >= need && (payment.left < payment.cents || payment.left * 2 >= need * 3)) found.unclear ||= 'paid_ahead';
+        if (answers !== 'yes' || !need) continue;
+        const cents = Math.min(need, payment.left);
+        found.parts.push({ source: 'ledger', ref: payment.ref, cents });
+        payment.left -= cents;
+        need -= cents;
+      }
+      if (found.parts.length || found.unclear) mine.set(payer.guardianId, found);
+    }
+    if (mine.size) out.set(draft, mine);
+  }
+  // Never counted again as the family's money, or it would hold the whole bill.
+  payments.ledger = payments.ledger.filter(payment => !taken.has(payment));
+  return out;
+}
+
+/** A payment nobody has put on a share, or one GymDesk took. It may be this share, so a person looks first. */
+function holdSharesPaidElsewhere(
+  sharing: Array<Draft & { share: OpenShare }>, payments: { gymdesk: Payment[]; ledger: Payment[] }, held: Map<Draft, PlanReason>, doubled: Awaited<ReturnType<typeof paidTwice>>,
+): void {
+  holdUnclearGymdesk(sharing, payments.gymdesk, held);
+  for (const draft of sharing) {
+    const { row, line } = draft;
+    if (held.has(draft)) continue;
+    const twice = doubled.filter(found => found.gymdeskMemberId === row.gymdeskMemberId && found.locationId === row.locationId);
+    if (twice.length) {
+      held.set(draft, 'gymdesk_also_paid');
+      line.openPayments = twice.map(found => ({ source: 'gymdesk', ref: found.gymdeskRef, cents: found.gymdeskCents, on: found.gymdeskOn }));
+      continue;
+    }
+    const maybe = payments.ledger.filter(payment => payment.left > 0 && payment.familyId === row.familyId && (!payment.payerId || payment.payerId === line.share!.guardianId)
+      && merchantAccountId(payment.locationId, null) === row.merchantId && (forFamily(payment) || isNamed(payment, row))
+      && payment.left * 10 >= line.tuitionCents && isFor(payment, draft, payments.gymdesk) !== 'no');
+    if (!maybe.length) continue;
+    held.set(draft, maybe.some(payment => isFor(payment, draft, payments.gymdesk) === 'yes') ? 'partial_payment' : 'payment_month_unclear');
+    line.openPayments = maybe.map(openPayment);
+  }
 }
 
 const beforeStart = (schools: Map<string, SchoolBilling>, { row, line }: Draft): boolean => {

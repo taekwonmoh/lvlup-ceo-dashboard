@@ -1,5 +1,5 @@
 /** Plain words for what daily billing did with a bill, and which bills a person can approve. */
-import type { PlanLine, PlanReason, SchoolBlock } from './billing-plan.ts';
+import type { PlanLine, PlanMethod, PlanReason, SchoolBlock } from './billing-plan.ts';
 
 /** Why a bill is where it is, for the front desk. */
 export const REASON_TEXT: Record<PlanReason | SchoolBlock, string> = {
@@ -40,6 +40,14 @@ export const REASON_TEXT: Record<PlanReason | SchoolBlock, string> = {
   payment_returned: 'The bank returned this payment. Collect it at the register.',
   no_saved_method: 'No saved payment method.',
   card_expired: 'The saved card has expired.',
+  split_ended: 'The split payment ended. Choose who pays.',
+  split_payer_left: 'One of the two payers is not in this family any more. Choose who pays.',
+  split_unclear: 'This bill does not match the split payment. Look at who pays for each student.',
+  pays_by_hand: 'Pays by hand. Record the payment when it comes in.',
+  share_no_method: 'This payer has no saved payment method that works here.',
+  share_not_agreed: 'This payer has not agreed to be charged for this bill.',
+  share_date_not_told: 'This payer has not been told the first charge date yet.',
+  share_over_agreed: 'This share is more than the payer agreed to. Tell them about the new price first.',
   gymdesk_payment: 'GymDesk already collected this.',
   crm_payment: 'Already paid here.',
   account_credit: 'Covered by a credit. Nothing is charged.',
@@ -66,6 +74,7 @@ const RUN_TEXT: Record<string, string> = {
   credit_changed: 'A credit was added, used, or canceled while the run was working on this bill. The next run looks at it again.',
   price_changed: 'The price changed while the run was working on this bill. The next run looks at it again.',
   method_changed: 'The family changed their payment method while the run was working. The next run uses the new one.',
+  split_changed: 'The split payment changed while the run was working on this bill. The next run looks at it again.',
   plan_failed: 'One family could not be read, so its bills wait for the next run.',
 };
 export const runText = (code: string | null): string | null => (code ? RUN_TEXT[code] || reasonText(code) : null);
@@ -73,23 +82,35 @@ export const runText = (code: string | null): string | null => (code ? RUN_TEXT[
 /** A person can approve these. Everything else has to be fixed first. */
 export const CAN_APPROVE = new Set<string>([
   'late', 'older_period', 'second_plan', 'unpaid_in_person', 'pays_in_person', 'partial_payment', 'payment_month_unclear', 'paid_ahead',
-  'gymdesk_unclear', 'gymdesk_also_paid', 'other_plan_charged', 'other_school_payment', 'declined', 'charge_error', 'answered_not_charged', 'retry_later', 'over_day_cap',
+  'gymdesk_unclear', 'gymdesk_also_paid', 'other_plan_charged', 'other_school_payment', 'declined', 'charge_error', 'answered_not_charged', 'retry_later', 'over_day_cap', 'split_unclear',
 ]);
 
 export type ChargeOffer = { totalCents: number; tuitionCents: number; creditCents: number; feeCents: number; methodLabel: string };
 
 /** What a person would charge by saying yes to this bill now. Null when it cannot be charged. */
 export function chargeOffer(line: PlanLine | undefined): ChargeOffer | null {
-  if (!line || line.blockedBy || !line.method || (line.action !== 'charge' && !CAN_APPROVE.has(line.reason || ''))) return null;
+  if (!line || line.blockedBy || (line.action !== 'charge' && line.action !== 'split' && !CAN_APPROVE.has(line.reason || ''))) return null;
+  if (line.split) {
+    const taken = line.split.shares.filter(share => share.method);
+    const sum = (pick: 'totalCents' | 'feeCents') => taken.reduce((total, share) => total + share[pick], 0);
+    return {
+      totalCents: sum('totalCents'), tuitionCents: sum('totalCents') - sum('feeCents'), creditCents: line.creditCents, feeCents: sum('feeCents'),
+      methodLabel: taken.map(share => `${share.name}: ${share.method!.label}`).join(', '),
+    };
+  }
+  if (!line.method) return null;
   return { totalCents: line.totalCents, tuitionCents: line.tuitionCents, creditCents: line.creditCents, feeCents: line.feeCents, methodLabel: line.method.label };
 }
 
+const methodView = (method: PlanMethod | null) => (method ? { label: method.label, type: method.type, expires: method.expires, isDefault: method.isDefault } : null);
+
 /** A bill as the screen gets it. No card network ids, and not which credits pay it. */
 export function lineView(line: PlanLine) {
-  const { method, creditUses: _uses, creditsSeen: _seen, memberIds: _members, graceDays: _grace, ...rest } = line;
+  const { method, creditUses: _uses, creditsSeen: _seen, memberIds: _members, graceDays: _grace, split, ...rest } = line;
   return {
     ...rest,
-    method: method ? { label: method.label, type: method.type, expires: method.expires, isDefault: method.isDefault } : null,
+    method: methodView(method),
+    ...(split ? { split: { ...split, shares: split.shares.map(share => ({ ...share, method: methodView(share.method), reasonText: reasonText(share.reason) || null })) } } : {}),
     reasonText: reasonText(line.reason) || null,
     blockedText: reasonText(line.blockedBy) || null,
   };

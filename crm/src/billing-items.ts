@@ -4,6 +4,7 @@
  */
 import type { SettledPart } from './billing-plan.ts';
 import type { Sql } from './query.ts';
+import { reopenShares } from './split-shares.ts';
 
 /**
  * Let the next run try a declined bill again. False when the bill is not one that can be
@@ -101,8 +102,9 @@ export async function reopenReturnedBill(db: Sql, transactionId: string): Promis
 export async function reopenSettledBills(db: Sql, input: { paymentRef: string; kinds: string[]; backCents: number }): Promise<number> {
   const part = JSON.stringify([{ source: 'ledger', ref: input.paymentRef }]);
   const bills = (await db.query(
-    `select id::text as id, membership_id, bill_date::text as bill_date, settled_with from recurring_billing_items
-      where settled_with @> $1::jsonb and status = 'settled' order by bill_date desc, id for update`,
+    `select id::text as id, membership_id, bill_date::text as bill_date, settled_with, exists (select 1 from recurring_billing_shares x where x.item_id = recurring_billing_items.id) as shared
+       from recurring_billing_items
+      where settled_with @> $1::jsonb and status in ('settled', 'split') order by bill_date desc, id for update`,
     [part],
   )).rows;
   if (!bills.length) return 0;
@@ -119,6 +121,12 @@ export async function reopenSettledBills(db: Sql, input: { paymentRef: string; k
   // The newest month first: the payment paid the older ones before it.
   for (const bill of bills) {
     if (short <= 0) break;
+    if (bill.shared) {
+      const owedAgain = await reopenShares(db, String(bill.id), input.paymentRef, short);
+      short -= owedAgain;
+      if (owedAgain) opened += 1;
+      continue;
+    }
     let owed = 0;
     const parts = (bill.settled_with as Part[]).map(row => {
       const take = mine(row) ? Math.min(Number(row.cents), short) : 0;

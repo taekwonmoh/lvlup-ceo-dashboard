@@ -11,6 +11,7 @@
  * bill, so it is used once, or not at all. Nothing here charges a card.
  */
 import { addDays } from './billing.ts';
+import { CrmError } from './errors.ts';
 import type { Queryable } from './payment-link.ts';
 import type { Sql } from './query.ts';
 import { applyTuitionCredits } from './rollover.ts';
@@ -183,6 +184,10 @@ export async function returnCredits(client: Sql, bill: { scheduleId: string; due
 }): Promise<number> {
   // Two answers for one bill take turns, so a credit cannot go back twice.
   await client.query(`select pg_advisory_xact_lock(hashtext($1))`, [`bill-credit:${bill.scheduleId}:${bill.dueOn}`]);
+  if (input.fixBill !== false && (await client.query(
+    `select 1 from recurring_billing_items where schedule_id = $1 and bill_date = $2::date and status = 'split'`, [bill.scheduleId, bill.dueOn])).rowCount) {
+    throw new CrmError(409, 'bill_is_split', 'Two payers already have their shares of this bill, so its credit cannot change.');
+  }
   let left = input.cents ?? Infinity;
   let done = 0;
   for (const use of await heldBy(client, bill)) {

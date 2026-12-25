@@ -62,6 +62,10 @@ export type GatewayPayment = {
   note?: string | null;
   recordedBy?: string | null;
   needsDetails?: boolean;
+  /** The parent who paid, in a family with two payers. */
+  payerGuardianId?: string | null;
+  /** The share of a split bill this paid. */
+  billingShareId?: string | null;
 };
 
 export type RecordResult = {
@@ -75,6 +79,11 @@ export type RecordResult = {
 /** The claim key for one schedule and one billing date. The billing run and the sweep share it. */
 export function recurringClaimKey(scheduleId: string, billDate: string): string {
   return `recurring:${scheduleId}:${billDate}`;
+}
+
+/** The same for one payer's share of a split bill. */
+export function shareClaimKey(scheduleId: string, billDate: string, slot: 1 | 2): string {
+  return `${recurringClaimKey(scheduleId, billDate)}:${slot}`;
 }
 
 /** Split cents over weights so the parts always add up to the whole. */
@@ -193,11 +202,11 @@ export async function recordGatewayPayment(db: Queryable, payment: GatewayPaymen
          (payment_ref, location_id, member_id, family_id, membership_id, paid_on, period_on, amount_cents, tax_cents,
           fee_cents, status, kind, description, ref_id, qty, line_no, method, method_label, note, source, recorded_by,
           claim_key, gateway_trans_id, invoice_number, merchant_location_id, customer_profile_id, payment_profile_id,
-          brand, last4, needs_details)
+          brand, last4, needs_details, payer_guardian_id, billing_share_id)
        select $1::uuid, $2, (select m.id from members m where m.id = $3::uuid),
               coalesce($4::uuid, (select m.family_id from members m where m.id = $3::uuid)), $5::uuid, $6::date, $7::date,
               l.amount_cents, l.tax_cents, l.fee_cents, 'paid', l.kind, l.description, l.ref_id, l.qty, l.line_no,
-              $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21
+              $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $23::uuid, $24::uuid
          from jsonb_to_recordset($22::jsonb) as l(line_no int, kind text, description text, ref_id text, qty int,
               amount_cents int, tax_cents int, fee_cents int)
         where not exists (select 1 from manual_payments p
@@ -212,7 +221,7 @@ export async function recordGatewayPayment(db: Queryable, payment: GatewayPaymen
         text(payment.note, 300), payment.source, String(payment.recordedBy || '').slice(0, 120),
         payment.claimKey, transactionId, text(payment.invoiceNumber, 40), text(payment.merchantLocationId, 60),
         text(payment.customerProfileId, 40), text(payment.paymentProfileId, 40), text(payment.brand, 40), last4,
-        payment.needsDetails === true, JSON.stringify(lines),
+        payment.needsDetails === true, JSON.stringify(lines), payment.payerGuardianId || null, payment.billingShareId || null,
       ],
     );
     if (saved.rowCount) return { recorded: true, inserted: true, paymentRef: String(saved.rows[0].payment_ref) };
