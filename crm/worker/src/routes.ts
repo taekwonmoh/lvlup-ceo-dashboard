@@ -73,6 +73,7 @@ import { assertStaffFamilyScope, canSeeStatements } from '../../src/family-scope
 import { followUpDepsFromEnv } from '../../src/payment-followup.ts';
 import { handleFailedPayments, isFailedPaymentsPath } from '../../src/failed-payments.ts';
 import { handlePaymentRefund, isPaymentRefundPath } from '../../src/payment-refund.ts';
+import { handleGymdeskHistory, isGymdeskHistoryPath } from '../../src/gymdesk-history-report.ts';
 import { handleTransactions, isTransactionsPath } from '../../src/transactions.ts';
 import { handlePlanPayments, isPlanPaymentPath } from '../../src/plan-payments.ts';
 import { handlePaymentTasks, isPaymentTasksPath } from '../../src/payment-tasks.ts';
@@ -1563,6 +1564,9 @@ export async function dispatchCrm(input: {
     }
     if (isTransactionsPath(method, parts)) {
       return await handleTransactions({ actor, search: url.searchParams, db: pool as unknown as Queryable, env });
+    }
+    if (isGymdeskHistoryPath(method, parts)) {
+      return await handleGymdeskHistory({ actor, search: url.searchParams, db: pool as unknown as Queryable });
     }
     if (isPaymentTasksPath(method, parts)) {
       return await handlePaymentTasks({ method, parts, actor, db: pool as unknown as Queryable });

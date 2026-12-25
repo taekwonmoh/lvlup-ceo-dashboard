@@ -52,10 +52,12 @@ import { loadConfirmRefusal, targetRefusal } from './test-copy-guard.ts';
 import {
   applyHistoryRemovals,
   checkinFingerprint,
+  exportedPayment,
   planSchoolRefresh,
   readHistorySnapshot,
   refreshCountLines,
   refreshCounts,
+  type ExportedPayment,
   type HistoryIncoming,
   type HistoryRefreshPlan,
 } from './gymdesk-refresh.ts';
@@ -531,7 +533,7 @@ function blankIncoming(): HistoryIncoming {
 
 function flatHistoryIncoming(
   plan: {
-    payments: { locationId: string; ref: string; status: string }[];
+    payments: ExportedPayment[];
     bookings: { locationId: string; ref: string; status: string }[];
     leads: { locationId: string; leadId: string; status: string }[];
     proShop: { locationId: string; ref: string; status: string }[];
@@ -543,7 +545,7 @@ function flatHistoryIncoming(
 ): { school: string; incoming: HistoryIncoming }[] {
   return schools.filter(Boolean).map(school => {
     const incoming = blankIncoming();
-    for (const row of plan.payments) if (row.locationId === school) incoming.payments.push({ key: row.ref, status: row.status });
+    for (const row of plan.payments) if (row.locationId === school) incoming.payments.push({ key: row.ref, status: row.status, payment: exportedPayment(row) });
     for (const row of plan.bookings) if (row.locationId === school) incoming.bookings.push({ key: row.ref, status: row.status });
     for (const row of plan.leads) if (row.locationId === school) incoming.leads.push({ key: row.leadId, status: row.status });
     for (const row of plan.proShop) if (row.locationId === school) incoming.proShop.push({ key: row.ref, status: row.status });

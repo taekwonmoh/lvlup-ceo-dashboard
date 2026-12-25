@@ -134,7 +134,7 @@ export function importedPaidSql(alias: string): string {
 }
 
 /** GymDesk's words for a payment that went through. */
-const WENT_THROUGH = `('paid', 'settled', 'approved', 'captured', 'success', 'succeeded', 'charged')`;
+export const WENT_THROUGH = `('paid', 'settled', 'approved', 'captured', 'success', 'succeeded', 'charged')`;
 
 /** SQL: an imported GymDesk payment that may cover a bill: it went through, and GymDesk kept at least part of it. */
 export function importedCoversSql(alias: string): string {
