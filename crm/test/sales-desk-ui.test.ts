@@ -41,12 +41,12 @@ function boot(over: { answer?: (path: string, body: any) => any; sale?: Row; ope
   const calls: Array<{ path: string; body: any }> = [];
   const gets: string[] = [];
   const toasts: string[] = [];
-  const state = { sale: over.sale || sale(), answer: over.answer };
+  const state = { sale: over.sale || sale(), answer: over.answer, school: 'waunakee' };
   const ok = (body: Row) => ({ ok: true, status: 200, body });
   const ctx = {
     esc: (value: unknown) => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'),
     money: (cents: number) => (cents < 0 ? '-' : '') + '$' + (Math.abs(cents) / 100).toFixed(2),
-    school: (id: string) => ({ name: id }), people: () => [{ id: MEMBER, first: 'Riley', last: 'Sample' }], schoolId: () => 'waunakee', live: true, token: () => 'token', render() {},
+    school: (id: string) => ({ name: id }), people: () => [{ id: MEMBER, first: 'Riley', last: 'Sample' }], schoolId: () => state.school, live: true, token: () => 'token', render() {},
     toast: (_tone: string, text: string) => { toasts.push(text); },
     api(path: string, opts?: { method?: string; body?: any }) {
       const body = opts?.body && JSON.parse(JSON.stringify(opts.body));
@@ -85,7 +85,7 @@ const dropped = { ok: false, status: 0, offline: true, body: null };
 const sent = (desk: ReturnType<typeof boot>, end: string) => desk.calls.filter(call => call.path.endsWith(end)).map(call => call.body);
 
 test('the Sales tab lists register and GymDesk sales, with the till above them', async () => {
-  const desk = boot({ openReturns: [{ paymentRef: REF, locationId: 'waunakee', amountCents: 2110, gaveBack: false, items: 'Cap' }] });
+  const desk = boot({ openReturns: [{ paymentRef: REF, locationId: 'waunakee', amountCents: 2110, gaveBack: false, unclear: true, items: 'Cap' }] });
   const html = await desk.show();
   assert.match(html, /Riley &lt;b>Sample · Team Tee · YM × 3/);
   assert.match(html, /Dec 24, 2026 · Waunakee · Visa ending 1111 · Sold by Dee Desk/);
@@ -105,6 +105,37 @@ test('the Sales tab lists register and GymDesk sales, with the till above them',
   assert.equal(desk.input('pos-till-day', '2026-12-20'), true);
   await desk.settle();
   assert.match(desk.gets.at(-1)!, /till\?day=2026-12-20&locationId=waunakee/);
+});
+
+test('changing the school starts its list at the first page', async () => {
+  const desk = boot();
+  await desk.show();
+  desk.tap('pos-sales-page', { 'data-offset': '25' });
+  await desk.settle();
+  assert.match(desk.gets.at(-1)!, /offset=25/);
+  desk.state.school = 'verona';
+  await desk.settle();
+  assert.match(desk.gets.filter(path => path.startsWith('/v1/pro-shop/sales?')).at(-1)!, /locationId=verona&limit=25&offset=0/);
+});
+
+test('a refund to finish says what is known about the money', async () => {
+  const row = { paymentRef: REF, locationId: 'waunakee', amountCents: 2110, gaveBack: true, unclear: false, items: 'Cap' };
+  assert.match(await boot({ openReturns: [row] }).show(), /The money went back, but the stock did not update\./);
+  const none = await boot({ openReturns: [{ ...row, gaveBack: false }] }).show();
+  assert.match(none, /No money is recorded as given back yet/);
+  assert.doesNotMatch(none, /Charges to check/, 'nothing waits there');
+});
+
+test('a sale saved without its items points to Billing', async () => {
+  const note = 'Old Way Tee × 2';
+  const desk = boot({ sale: sale({
+    note, taxCents: null, totalCents: 4220, leftCents: 4220, held: [], itemsSaved: false, canRefund: false, refundNote: 'This sale was saved without its items. Refund it by amount in Billing.',
+    lines: [{ lineNo: 1, description: note, qty: 1, amountCents: 4220, totalCents: 4220, refundedQty: 0 }] }) });
+  const html = await desk.openSale();
+  assert.match(html, /Refund it by amount in Billing\./);
+  assert.match(html, /The sales tax on this sale was not saved apart from the price\./);
+  assert.equal(html.split(note).length, 2, 'the note is not repeated');
+  assert.doesNotMatch(html, /Refund items|Exchange an item|Return items/);
 });
 
 test('a list that does not load says so and never shows an empty day', async () => {
@@ -257,4 +288,10 @@ test('a cash sale with no payment saved cannot take stock', async () => {
   assert.match(html, /No cash payment was saved for this sale/);
   assert.doesNotMatch(html, /Update stock<\/button>/);
   assert.match(await boot({ open: [{ ...waiting, paid: true }] }).show(), /The cash was recorded\.[\s\S]*Update stock<\/button>/);
+});
+
+test('a sale whose money went back says so, and can be removed or have its stock updated', async () => {
+  const waiting = { saleKey: 'pos-gone-01', locationId: 'waunakee', buyerName: 'Avery', method: 'cash', paid: true, moneyBack: 'returned', checkInvoice: null, lines: [{ name: 'Cap', variant: '', qty: 1 }], startedAt: '2026-12-24T21:05:00Z' };
+  assert.match(await boot({ open: [waiting] }).show(), /The money for this sale was given back\.[\s\S]*Update stock<\/button>[\s\S]*>Remove<\/button>/);
+  assert.match(await boot({ open: [{ ...waiting, moneyBack: 'unclear' }] }).show(), /may have gone back\. Settle it under Billing, Charges to check, first\./);
 });

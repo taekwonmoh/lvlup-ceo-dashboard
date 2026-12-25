@@ -29,7 +29,7 @@
 import { CrmError } from './errors.ts';
 import { assertFinance, assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { findCardPayload } from './card-guard.ts';
-import { assertNoCardCharge, cashKey, earlierCash, itemList } from './earlier-charge.ts';
+import { assertNoCardCharge, cashKey, earlierCash, itemList, lockSaleNumber } from './earlier-charge.ts';
 import { claimKeyOk } from './gateway-claim.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { chicagoToday } from './dates.ts';
@@ -262,13 +262,19 @@ export async function persistManualPayment(
   target: PaymentTarget,
   actor: Actor,
   sale: PricedSale<NormalizedManualLine>,
-  claimKey: string | null = null,
+  saleKey: string | null = null,
 ): Promise<{ paymentRef: string; rows: number } | null> {
   const paymentRef = crypto.randomUUID();
   // A promo can bring a small line down to nothing.
   const lines = sale.lines.filter(line => line.lineTotalCents > 0);
   if (!lines.length) throw new CrmError(400, 'nothing_due', 'There is nothing to pay on this sale.');
+  const claimKey = saleKey ? cashKey(saleKey) : null;
   const saved = await withTx(pool, async client => {
+    if (saleKey) {
+      await lockSaleNumber(client, saleKey);
+      // A card charge may have started since the first look.
+      await assertNoCardCharge(client, saleKey);
+    }
     for (const [index, line] of lines.entries()) {
       const row = await client.query(
         `insert into manual_payments
@@ -500,7 +506,7 @@ export async function handleManualPayment(input: {
       };
     }
   }
-  const result = await persistManualPayment(pool, draft, target, actor, sale, saleKey ? cashKey(saleKey) : null);
+  const result = await persistManualPayment(pool, draft, target, actor, sale, saleKey || null);
   if (!result) {
     const earlier = await answerEarlierCash(pool, saleKey, draft, target, (body as ManualPaymentBody).expectedTotalCents);
     if (earlier) return earlier;

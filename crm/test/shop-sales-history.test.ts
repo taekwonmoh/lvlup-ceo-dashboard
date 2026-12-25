@@ -7,6 +7,8 @@ import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { signToken } from '../src/auth.ts';
+import { chicagoToday } from '../src/dates.ts';
+import { lockSaleNumber } from '../src/earlier-charge.ts';
 import { settleReturns } from '../src/sale-returns.ts';
 import { finishPaidSales } from '../src/shop-sales.ts';
 import {
@@ -160,6 +162,15 @@ test('the till adds up the day by payment type, with refunds and other cash apar
   assert.equal(before.types.every((row: any) => row.netCents === 0 && row.sales === 0), true);
 });
 
+test('cash handed back today leaves the drawer today, even for a payment entered late', async () => {
+  const lastWeek = chicagoToday(new Date(Date.now() - 6 * 86400000));
+  const late = (await call(desk, 'POST', '/v1/pos/manual-payment', { memberId: MEMBER, locationId: 'waunakee', method: 'cash', paidOn: lastWeek, lineItems: [{ category: 'tuition', description: 'Tuition', amountCents: 5000 }] })).body.paymentRef;
+  const drawer = async (day: string) => (await call(desk, 'GET', `/v1/pro-shop/sales/till?locationId=waunakee&day=${day}`)).body.types[0];
+  assert.equal((await drawer(TODAY)).netCents, 0);
+  assert.equal((await call(manager, 'POST', `/v1/billing/payments/${late}/refund`, { amountCents: 5000, reason: 'Paid twice', idempotencyKey: newKey('bill'), confirm: true })).status, 201);
+  assert.deepEqual([(await drawer(TODAY)).otherCents, (await drawer(TODAY)).netCents, (await drawer(lastWeek)).netCents], [-5000, -5000, 0]);
+});
+
 test('cash is recorded once for a sale number, even when it is sent again', async () => {
   const lines = [{ id: await item('Once Tee', 5), name: 'Once Tee', qty: 1 }];
   const saleKey = newKey('pos');
@@ -204,6 +215,73 @@ test('one sale number is never paid by card and by cash', async () => {
   assert.equal((await cash(declined, lines, 2110)).status, 201, 'a declined card can be paid in cash');
 });
 
+test('after a declined card, cash pays for what is in the cart now and takes that off the shelf', async () => {
+  const first = await item('First Tee', 5);
+  const second = await item('Second Tee', 5);
+  const firstLines = [{ id: first, name: 'First Tee', qty: 3 }];
+  const secondLines = [{ id: second, name: 'Second Tee', qty: 1 }];
+  const start = (saleKey: string, method: string, lines: Bought[]) => call(desk, 'POST', '/v1/pro-shop/sales/stock', {
+    action: 'start', saleKey, method, locationId: 'waunakee', buyerName: 'Riley Sample', lines: stockLines(lines) });
+  const pay = (saleKey: string) => call(desk, 'POST', '/v1/pos/charge', {
+    memberId: MEMBER, locationId: 'waunakee', paymentMethodId: card, lineItems: priced(firstLines), idempotencyKey: saleKey, expectedTotalCents: 6330 });
+  gateway.answer = 'decline';
+  const saleKey = newKey('pos');
+  await start(saleKey, 'card', firstLines);
+  assert.equal((await pay(saleKey)).status, 402);
+  // The page never got that answer, so it keeps the sale number.
+  await start(saleKey, 'cash', secondLines);
+  assert.equal((await cash(saleKey, secondLines, 2110)).status, 201);
+  await call(desk, 'POST', '/v1/pro-shop/sales/stock', { action: 'finish', saleKey });
+  assert.deepEqual([await shelf(first), await shelf(second)], [5, 4]);
+  const saved = (await pool.query(`select method, lines from pro_shop_sale_stock where sale_key = $1`, [saleKey])).rows[0];
+  assert.deepEqual([saved.method, saved.lines[0].name], ['cash', 'Second Tee']);
+  assert.equal((await pay(saleKey)).body.error.code, 'earlier_sale_recorded', 'the card is told about the cash, not declined again');
+  // A charge that may have gone through still keeps its own items.
+  gateway.answer = 'drop';
+  const unsure = newKey('pos');
+  await start(unsure, 'card', firstLines);
+  assert.equal((await pay(unsure)).status, 502);
+  await start(unsure, 'cash', secondLines);
+  assert.equal((await pool.query(`select lines from pro_shop_sale_stock where sale_key = $1`, [unsure])).rows[0].lines[0].name, 'First Tee');
+});
+
+test('cash and a card sent together for one sale number: only one is taken', async () => {
+  const lines = [{ id: await item('Race Tee', 50), name: 'Race Tee', qty: 1 }];
+  for (let i = 0; i < 12; i += 1) {
+    const saleKey = newKey('pos');
+    const byCard = () => call(desk, 'POST', '/v1/pos/charge', {
+      memberId: MEMBER, locationId: 'waunakee', paymentMethodId: card, lineItems: priced(lines), idempotencyKey: saleKey, expectedTotalCents: 2110 });
+    const sentBefore = gateway.moneySent().length;
+    const [first, second] = await Promise.all(i % 2 ? [byCard(), cash(saleKey, lines, 2110)] : [cash(saleKey, lines, 2110), byCard()]);
+    const [cashed, charged] = i % 2 ? [second, first] : [first, second];
+    assert.equal(Number(cashed.body.persisted === true) + Number(charged.body.charged === true), 1, JSON.stringify([cashed.body, charged.body]));
+    assert.equal(gateway.moneySent().length - sentBefore, charged.body.charged === true ? 1 : 0);
+    if (charged.body.charged !== true) assert.equal(charged.body.error.code, 'earlier_sale_recorded');
+    else assert.match(cashed.body.error.code, /^(charge_unconfirmed|earlier_sale_charged)$/);
+    const rows = (await pool.query(`select method from manual_payments where claim_key in ($1, 'cash:' || $1)`, [saleKey])).rows;
+    assert.equal(rows.length, 1);
+  }
+});
+
+test('a cash claim taken after the first look still stops the card', async () => {
+  const lines = [{ id: await item('Late Look Tee', 5), name: 'Late Look Tee', qty: 1 }];
+  const saleKey = newKey('pos');
+  // Cash is being saved: it holds the sale number and nobody else can see the row yet.
+  const client = await pool.connect();
+  await client.query('begin');
+  await lockSaleNumber(client as any, saleKey);
+  const charge = call(desk, 'POST', '/v1/pos/charge', {
+    memberId: MEMBER, locationId: 'waunakee', paymentMethodId: card, lineItems: priced(lines), idempotencyKey: saleKey, expectedTotalCents: 2110 });
+  await client.query(
+    `insert into manual_payments (payment_ref, location_id, paid_on, amount_cents, status, kind, method, method_label, source, recorded_by, claim_key)
+     values (gen_random_uuid(), 'waunakee', $1, 2110, 'paid', 'retail', 'cash', 'Cash', 'pos', 'desk@example.test', 'cash:' || $2)`, [TODAY, saleKey]);
+  await new Promise(resolve => setTimeout(resolve, 300));
+  await client.query('commit');
+  client.release();
+  assert.equal((await charge).body.error.code, 'earlier_sale_recorded');
+  assert.equal(gateway.moneySent().length, 0);
+});
+
 test('a sale keeps the items that were paid for, whatever is sent after', async () => {
   const tee = await item('Kept Tee', 5);
   const other = await item('Other Tee', 5);
@@ -228,6 +306,61 @@ test('a paid sale that never finished shows as paid, and the daily job finishes 
   const sale = await open(paid.ref);
   assert.deepEqual([sale.held[0].owed, sale.stockWaiting], [1, false], 'the piece the shelf did not have is on Orders, tied to this sale');
   assert.equal((await pool.query(`select status from pro_shop_sale_stock where sale_key = $1`, [never])).rows[0].status, 'open');
+});
+
+test('a paid sale whose money went back is left for a person, not finished by the daily job', async () => {
+  const tee = await item('Gone Tee', 1);
+  const line = [{ id: tee, name: 'Gone Tee', qty: 2 }];
+  const giveBack = (ref: string, amountCents: number) => call(manager, 'POST', `/v1/billing/payments/${ref}/refund`, { amountCents, reason: 'Changed their mind', idempotencyKey: newKey('bill'), confirm: true });
+  const all = await sell(line, { finish: false });
+  assert.equal((await giveBack(all.ref, all.total)).status, 201);
+  await pool.query(`update pro_shop_sale_stock set created_at = now() - interval '2 hours'`);
+  assert.deepEqual(await finishPaidSales(pool as any), { found: 0, finished: 0 });
+  assert.deepEqual([await shelf(tee), (await pool.query(`select count(*)::int as n from pro_shop_desk_lines`)).rows[0].n], [1, 0]);
+  const waiting = (await call(desk, 'GET', '/v1/pro-shop/sales/unfinished')).body.sales;
+  assert.deepEqual(waiting.map((row: any) => [row.saleKey, row.moneyBack]), [[all.saleKey, 'returned']]);
+  assert.equal((await call(desk, 'POST', '/v1/pro-shop/sales/stock', { action: 'drop', saleKey: all.saleKey })).body.dropped, true);
+  // Money still on it means the family has something.
+  const part = await sell(line, { finish: false });
+  assert.equal((await giveBack(part.ref, 500)).status, 201);
+  await pool.query(`update pro_shop_sale_stock set created_at = now() - interval '2 hours'`);
+  assert.equal((await call(desk, 'GET', '/v1/pro-shop/sales/unfinished')).body.sales[0].moneyBack, null);
+  assert.deepEqual(await finishPaidSales(pool as any), { found: 1, finished: 1 });
+});
+
+test('a card sale whose full refund has no answer yet is not finished either', async () => {
+  const tee = await item('Maybe Tee', 5);
+  await allowRefunds();
+  const { ref, total } = await sell([{ id: tee, name: 'Maybe Tee', qty: 1 }], { method: 'card', finish: false });
+  gateway.answer = 'drop';
+  await call(manager, 'POST', `/v1/billing/payments/${ref}/refund`, { amountCents: total, reason: 'Wrong size', idempotencyKey: newKey('bill'), confirm: true });
+  await pool.query(`update pro_shop_sale_stock set created_at = now() - interval '2 hours'`);
+  assert.deepEqual(await finishPaidSales(pool as any), { found: 0, finished: 0 });
+  assert.equal((await call(desk, 'GET', '/v1/pro-shop/sales/unfinished')).body.sales[0].moneyBack, 'unclear');
+});
+
+test('a sale saved before items were kept shows its note, and is refunded by amount', async () => {
+  // Two tees at $20.00 and $2.20 tax, the way the register on main saves it.
+  const ref = '00000000-0000-4000-8000-0000000000f1';
+  await pool.query(
+    `insert into manual_payments (payment_ref, location_id, member_id, family_id, paid_on, amount_cents, status, kind, method, method_label, note, source, recorded_by)
+     select $1, 'waunakee', $2, $3, $4::date, cents, 'paid', 'retail', 'cash', 'Cash', 'Old Way Tee · YM × 2', 'pos', 'desk@example.test' from unnest(array[4000, 220]) cents`,
+    [ref, MEMBER, FAMILY, TODAY]);
+  const [row] = (await call(desk, 'GET', '/v1/pro-shop/sales?q=old+way')).body.sales;
+  assert.deepEqual([row.itemName, row.taxCents, row.totalCents], ['Old Way Tee · YM × 2', null, 4220]);
+  const sale = await open(ref);
+  assert.deepEqual(sale.lines, [{ lineNo: 1, description: 'Old Way Tee · YM × 2', qty: 1, amountCents: 4220, totalCents: 4220, refundedQty: 0 }]);
+  assert.deepEqual([sale.taxCents, sale.totalCents, sale.held, sale.itemsSaved, sale.canRefund], [null, 4220, [], false, false]);
+  assert.match(sale.refundNote, /Refund it by amount in Billing/);
+  assert.equal((await refund(ref, [{ from: '1', qty: 1 }], 4000)).body.error.code, 'items_not_saved');
+  assert.equal((await exchange(ref, { toItemId: await item('New Tee', 5) })).body.error.code, 'items_not_saved');
+  assert.equal(await ledger(ref), 4220);
+  assert.equal((await call(desk, 'POST', `/v1/pro-shop/sales/${ref}/receipt`, { sendKey: 'send-old-1' })).body.receipt, 'sent');
+  assert.match(gateway.emails[0].html, /Old Way Tee · YM × 2[\s\S]*\$42\.20/);
+  assert.doesNotMatch(gateway.emails[0].html, /\$2\.20|\$40\.00/);
+  const res = await call(manager, 'POST', `/v1/billing/payments/${ref}/refund`, { amountCents: 4220, reason: 'Wrong size', idempotencyKey: newKey('bill'), confirm: true });
+  assert.equal(res.status, 201, 'the whole price and tax can go back in Billing');
+  assert.equal(await ledger(ref), 0);
 });
 
 test('opening a sale shows its receipt', async () => {
@@ -329,7 +462,7 @@ test('an unclear refund holds the items and settles once someone knows', async (
   const sale = await open(ref);
   assert.deepEqual([sale.held[0].qty, sale.canRefund, sale.waitingCents, await shelf(tee)], [1, false, 2110, 3]);
   await pool.query(`update pro_shop_returns set created_at = now() - interval '1 hour'`);
-  assert.deepEqual((await call(desk, 'GET', '/v1/pro-shop/sales')).body.openReturns, [{ paymentRef: ref, locationId: 'waunakee', amountCents: 2110, gaveBack: false, items: 'Unclear Tee' }]);
+  assert.deepEqual((await call(desk, 'GET', '/v1/pro-shop/sales')).body.openReturns, [{ paymentRef: ref, locationId: 'waunakee', amountCents: 2110, gaveBack: false, unclear: true, items: 'Unclear Tee' }]);
   assert.equal(await settleReturns(pool as any), 0, 'nobody knows yet');
   // Staff found it did go through, in Charges to check.
   await pool.query(`update billing_gateway_claims set status = 'approved', staff_reason = null, needs_staff = false where idempotency_key = 'refund:' || $1`, [returnKey]);
@@ -362,6 +495,19 @@ test('a refund that stopped before the stock step is finished, never sent again'
   assert.equal((await pool.query(`select status from pro_shop_returns`)).rows[0].status, 'done');
 });
 
+test('a cash refund whose stock step failed says the money went back', async () => {
+  const tee = await item('Half Tee', 5);
+  const { ref } = await sell([{ id: tee, name: 'Half Tee', qty: 1 }]);
+  await refund(ref, [{ from: '1', qty: 1 }], 2110);
+  await pool.query(`update pro_shop_returns set status = 'open', closed_at = null, created_at = now() - interval '1 hour'`);
+  const [row] = (await call(desk, 'GET', '/v1/pro-shop/sales')).body.openReturns;
+  assert.deepEqual([row.gaveBack, row.unclear], [true, false]);
+  // Stopped before the refund was recorded: nothing went back, and nothing waits in Charges to check.
+  await pool.query(`delete from manual_payments where refund_of = $1`, [ref]);
+  const [none] = (await call(desk, 'GET', '/v1/pro-shop/sales')).body.openReturns;
+  assert.deepEqual([none.gaveBack, none.unclear], [false, false]);
+});
+
 test('pieces the shop still owed come off Orders and are not put on the shelf', async () => {
   const tee = await item('Owed Tee', 1);
   const { ref } = await sell([{ id: tee, name: 'Owed Tee', variant: 'YM', qty: 3 }]);
@@ -372,6 +518,23 @@ test('pieces the shop still owed come off Orders and are not put on the shelf', 
   assert.deepEqual([await order(), await shelf(tee)], [{ qty: 1, status: 'needs_ordering' }, 0]);
   await refund(ref, [{ from: '1', qty: 2 }], line - Math.floor(line / 3));
   assert.deepEqual([await order(), await shelf(tee), await ledger(ref)], [{ qty: 1, status: 'canceled' }, 1, 0], 'only the piece they had goes back');
+});
+
+test('an order canceled by a refund cannot be reopened', async () => {
+  const tee = await item('Shut Tee', 0);
+  const { ref } = await sell([{ id: tee, name: 'Shut Tee', qty: 1 }]);
+  const order = async () => (await pool.query(`select id, status from pro_shop_desk_lines`)).rows[0];
+  const { id } = await order();
+  const status = (body: Record<string, unknown>) => call(desk, 'POST', '/v1/pro-shop/desk/status', { ids: [id], ...body });
+  // Canceled by hand can be undone.
+  await status({ status: 'canceled' });
+  assert.equal((await status({ undo: true })).status, 200);
+  // Canceled by hand, then refunded, cannot.
+  await status({ status: 'canceled' });
+  await refund(ref, [{ from: '1', qty: 1 }], 2110);
+  const res = await status({ undo: true });
+  assert.deepEqual([res.status, res.body.error.message], [409, 'This was refunded, so it cannot be reopened.']);
+  assert.equal((await order()).status, 'canceled');
 });
 
 test('a sale paid but never finished takes its stock before a return puts it back', async () => {

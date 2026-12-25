@@ -14,8 +14,9 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
 import { findCardPayload } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
-import { cashKey } from './earlier-charge.ts';
+import { CARD_MAY_HAVE_PAID, cashKey } from './earlier-charge.ts';
 import { CrmError } from './errors.ts';
+import { loadMoneyTaken } from './money-back.ts';
 import { actorSchools, insertDeskLine, type DeskLine } from './pos-fulfillment.ts';
 import { applyStockMove, sellableQty, type StockLocation } from './pos-stock.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
@@ -62,8 +63,9 @@ function readLines(raw: unknown): SaleLine[] {
 }
 
 /**
- * Save the sale while it is open. A closed sale is left as it is. So is one whose payment
- * was already sent: its items are what the family paid for, whatever the cart holds now.
+ * Save the sale while it is open. A closed sale is left as it is. So is one that was paid, or
+ * may have been: its items are what the family paid for, whatever the cart holds now. After a
+ * clear decline nothing was paid, so the cart is what the next payment is for.
  */
 async function openSale(db: Sql, actor: Actor, saleKey: string, body: Record<string, unknown>): Promise<void> {
   const locationId = String(body.locationId || '');
@@ -77,7 +79,7 @@ async function openSale(db: Sql, actor: Actor, saleKey: string, body: Record<str
      on conflict (sale_key) do update
        set location_id = excluded.location_id, buyer_name = excluded.buyer_name, method = excluded.method, lines = excluded.lines
        where pro_shop_sale_stock.status = 'open'
-         and not exists (select 1 from billing_gateway_claims c where c.idempotency_key = excluded.sale_key)
+         and not exists (select 1 from billing_gateway_claims c where c.idempotency_key = excluded.sale_key and ${CARD_MAY_HAVE_PAID})
          and not exists (select 1 from manual_payments p where p.claim_key = $7)`,
     [saleKey, locationId, clip(body.buyerName, 80) || 'Guest', method, JSON.stringify(readLines(body.lines)), actor.email || null, cashKey(saleKey)],
   );
@@ -151,14 +153,36 @@ export async function finishPaidSale(pool: SqlPool, saleKey: string, actorEmail:
   });
 }
 
-/** The daily job: paid sales nobody finished. The payment has to be in the ledger. */
+/** Sales whose money all went back, or may have. One that was never paid, or still has money on it, is not in the answer. */
+async function moneyGone(db: Sql, saleKeys: string[]): Promise<Map<string, 'returned' | 'unclear'>> {
+  const gone = new Map<string, 'returned' | 'unclear'>();
+  if (!saleKeys.length) return gone;
+  const paid = (await db.query(
+    `select k.sale_key, p.payment_ref::text as payment_ref, sum(p.total_cents)::int as cents
+       from unnest($1::text[]) k(sale_key)
+       join manual_payments p on p.claim_key in (k.sale_key, '${cashKey('')}' || k.sale_key) and p.entry_type = 'payment'
+      group by k.sale_key, p.payment_ref`, [saleKeys])).rows;
+  const taken = await loadMoneyTaken(db, paid.map(row => String(row.payment_ref)));
+  for (const row of paid) {
+    const back = taken.get(String(row.payment_ref));
+    if (back && back.cents >= Number(row.cents)) gone.set(String(row.sale_key), back.waitingCents ? 'unclear' : 'returned');
+  }
+  return gone;
+}
+
+/**
+ * The daily job: paid sales nobody finished. The payment has to be in the ledger, with money
+ * left on it. After a full refund the items may never have left, so a person decides.
+ */
 export async function finishPaidSales(pool: SqlPool): Promise<{ found: number; finished: number }> {
-  const open = (await pool.query(
+  const waiting = (await pool.query(
     `select s.sale_key, s.actor_email from pro_shop_sale_stock s
       where s.status = 'open' and s.created_at < now() - interval '1 hour'
         and exists (select 1 from manual_payments p where p.entry_type = 'payment' and p.claim_key in (s.sale_key, '${cashKey('')}' || s.sale_key))
       order by s.created_at limit 200`,
   )).rows;
+  const gone = await moneyGone(pool, waiting.map(row => String(row.sale_key)));
+  const open = waiting.filter(row => !gone.has(String(row.sale_key)));
   let finished = 0;
   for (const row of open) {
     try {
@@ -187,6 +211,7 @@ async function listUnfinished(pool: SqlPool, actor: Actor) {
       order by s.created_at desc limit 100`,
     [actorSchools(actor)],
   )).rows;
+  const gone = await moneyGone(pool, rows.map(row => String(row.sale_key)));
   return {
     sales: rows.map(row => ({
       saleKey: String(row.sale_key),
@@ -197,6 +222,8 @@ async function listUnfinished(pool: SqlPool, actor: Actor) {
       startedAt: new Date(row.created_at).toISOString(),
       /** False: the cash or check was never recorded, so this may not be a sale at all. */
       paid: row.method === 'cash' || row.method === 'check' ? row.recorded === true : row.method === 'none' || row.claim_status === 'approved',
+      /** 'returned' or 'unclear' when all the money went back, or may have. */
+      moneyBack: gone.get(String(row.sale_key)) ?? null,
       /** Set when the card may or may not have been charged: what to look for in Authorize.net. */
       checkInvoice: row.claim_status && row.claim_status !== 'approved' ? String(row.invoice_number) : null,
     })),

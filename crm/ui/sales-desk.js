@@ -97,6 +97,8 @@
   }
 
   function listQuery(ctx) {
+    // Another school's list starts at its first page.
+    if (filters.school !== scope(ctx)) { filters.school = scope(ctx); filters.offset = 0; }
     var params = new URLSearchParams();
     ['from', 'to', 'method', 'q'].forEach(function (name) { if (filters[name]) params.set(name, filters[name]); });
     if (scope(ctx)) params.set('locationId', scope(ctx));
@@ -143,7 +145,8 @@
     var body = list.body;
     html += (body.openReturns || []).map(function (row) {
       return '<div class="note pos-open-sale"><div><strong>Refund to finish.</strong> ' + esc(row.items) + ' · ' + esc(shop.schoolName(row.locationId)) + '. ' +
-        (row.gaveBack ? 'The money went back, but the stock did not update.' : row.amountCents ? esc(ctx.money(row.amountCents)) + ' may or may not have gone back. Settle it under Billing, Charges to check.' : 'The stock did not update.') +
+        (row.gaveBack ? 'The money went back, but the stock did not update.' : !row.amountCents ? 'The stock did not update.' : row.unclear ? esc(ctx.money(row.amountCents)) + ' may or may not have gone back. Settle it under Billing, Charges to check.'
+          : 'No money is recorded as given back yet. Open the sale to check it.') +
         '</div><button type="button" class="textbtn" data-act="pos-sales-open" data-ref="' + esc(row.paymentRef) + '">Open sale</button></div>';
     }).join('');
     html += '<p class="meta">' + esc(Number(body.total).toLocaleString('en-US')) + (body.total === 1 ? ' sale' : ' sales') +
@@ -173,6 +176,7 @@
       '<p class="meta">' + esc(shop.showWhen(sale.soldOn) + (sale.soldBy ? ' · Sold by ' + sale.soldBy : '')) + '</p>' +
       sale.lines.map(function (line) { return row(line.description + count(line.qty), line.amountCents); }).join('') +
       (sale.taxCents ? row('Sales tax', sale.taxCents) : '') + (sale.feeCents ? row('Card fee', sale.feeCents) : '') + row('Total', sale.totalCents, true) +
+      (sale.taxCents == null ? '<p class="meta">The sales tax on this sale was not saved apart from the price.</p>' : '') +
       (given ? row('Given back', -given) : '') +
       (sale.waitingCents ? '<p class="note">A refund of ' + esc(ctx.money(sale.waitingCents)) + ' has no clear answer yet. Settle it under Billing, Charges to check.</p>' : '') +
       (sale.note && sale.note !== names.slice(0, 300) ? '<p class="meta">' + esc(sale.note) + '</p>' : '') + '</article>';
@@ -316,7 +320,7 @@
       (sale.canEmail ? '<button type="button" class="big" data-act="pos-sales-form" data-kind="email"' + off + '>Email receipt</button>' : '') +
       (sale.held.length && sale.canRefund ? '<button type="button" class="big" data-act="pos-sales-form" data-kind="refund"' + off + '>' + (sale.leftCents ? 'Refund items' : 'Return items to the shelf') + '</button>' : '') +
       (sale.held.length && sale.leftCents ? '<button type="button" class="big" data-act="pos-sales-form" data-kind="exchange"' + off + '>Exchange an item</button>' : '') + '</div>' +
-      (sale.held.length && sale.refundNote ? '<p class="meta">' + esc(sale.refundNote) + '</p>' : '') +
+      ((sale.held.length || (sale.itemsSaved === false && sale.leftCents)) && sale.refundNote ? '<p class="meta">' + esc(sale.refundNote) + '</p>' : '') +
       (sale.held.some(function (piece) { return piece.owed; }) ? '<p class="meta">Still on Orders: ' + esc(sale.held.filter(function (piece) { return piece.owed; }).map(function (piece) { return thing(piece) + count(piece.owed); }).join(', ')) + '.</p>' : '');
     return html + historyHtml(ctx, shop, sale);
   }

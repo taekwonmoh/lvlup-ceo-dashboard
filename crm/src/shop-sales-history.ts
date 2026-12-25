@@ -17,14 +17,14 @@ import { asDay, chicagoToday } from './dates.ts';
 import { cashKey } from './earlier-charge.ts';
 import { CrmError } from './errors.ts';
 import { loadPayer } from './family-payer.ts';
-import { loadMoneyTaken } from './money-back.ts';
+import { loadMoneyTaken, type PaidPayment } from './money-back.ts';
 import { paymentReceiptsEnabled, type FollowUpDeps } from './payment-followup.ts';
 import { actorSchools } from './pos-fulfillment.ts';
 import type { Sql, SqlPool } from './query.ts';
 import { canRefund, cardRefundsOn, type RefundEnv } from './refund-access.ts';
 import { emailSaleReceipt } from './sale-receipt.ts';
 import {
-  assertShopStaff, buyerName, exchangeItem, loadRegisterSale, loadSaleState, refundItems, refundedUnits, REGISTER_SALE, settleReturns,
+  assertShopStaff, buyerName, exchangeItem, loadRegisterSale, loadSaleState, refundItems, refundedUnits, REGISTER_SALE, savedWithoutItems, settleReturns,
 } from './sale-returns.ts';
 
 const ACTIONS = ['receipt', 'refund', 'exchange'];
@@ -36,12 +36,13 @@ export function isSalesPath(method: string, parts: string[]): boolean {
   return method === 'POST' && parts.length === 5 && ACTIONS.includes(parts[4]);
 }
 
+// Older cash and check sales have no items on their rows, only a note, and their sales tax may be one of the rows.
 const ROWS = `
   select mp.payment_ref::text as id, 'crm' as source, mp.paid_on as sold_on, max(mp.recorded_at) as at, mp.location_id,
          coalesce(max(s.buyer_name), nullif(btrim(concat_ws(' ', max(m.first_name), max(m.last_name))), ''), 'Guest') as buyer,
-         coalesce(string_agg(nullif(mp.description, '') || case when mp.qty > 1 then ' × ' || mp.qty else '' end, ', ' order by mp.line_no), '') as items,
+         coalesce(string_agg(nullif(mp.description, '') || case when mp.qty > 1 then ' × ' || mp.qty else '' end, ', ' order by mp.line_no), max(mp.note), '') as items,
          max(mp.ref_id) as sku, sum(mp.qty)::int as qty, sum(mp.amount_cents)::int as price_cents,
-         case when bool_or(mp.needs_details) then null else sum(mp.tax_cents)::int end as tax_cents, sum(mp.total_cents)::int as total_cents,
+         case when bool_or(mp.needs_details) or count(mp.description) = 0 then null else sum(mp.tax_cents)::int end as tax_cents, sum(mp.total_cents)::int as total_cents,
          max(mp.method) as method, max(mp.method_label) as method_label, max(mp.last4) as last4, 'paid' as status,
          coalesce(max(mp.invoice_number), '') as invoice, max(mp.recorded_by) as sold_by
     from manual_payments mp
@@ -111,7 +112,10 @@ async function listSales({ actor, search, pool }: Input) {
     `select count(*)::int as n, coalesce(sum(total_cents) filter (where status not in ('refunded', 'void', 'voided', 'canceled', 'cancelled')), 0)::bigint as cents from (${FOUND}) f`,
     values)).rows[0];
   const open = (await pool.query(
-    `select r.payment_ref, r.location_id, r.amount_cents, r.lines, c.status is not distinct from 'approved' as gave_back
+    `select r.payment_ref, r.location_id, r.amount_cents, r.lines,
+            c.status is not distinct from 'approved'
+              or exists (select 1 from manual_payments p where p.claim_key = 'refund:' || r.return_key and p.entry_type <> 'payment') as gave_back,
+            coalesce(c.status = 'pending' or c.staff_reason = 'unconfirmed', false) as unclear
        from pro_shop_returns r left join billing_gateway_claims c on c.idempotency_key = 'refund:' || r.return_key
       where r.status = 'open' and r.location_id = any($1::text[]) and r.created_at < now() - interval '1 minute' order by r.created_at desc limit 50`,
     [actorSchools(actor)])).rows;
@@ -140,7 +144,10 @@ async function listSales({ actor, search, pool }: Input) {
       totalCents: finance ? Number(sums.cents) : null,
       /** Returns that stopped halfway. Opening the sale finishes the ones that can be. */
       openReturns: open.map(row => ({
-        paymentRef: String(row.payment_ref), locationId: String(row.location_id), amountCents: Number(row.amount_cents), gaveBack: row.gave_back === true,
+        paymentRef: String(row.payment_ref), locationId: String(row.location_id), amountCents: Number(row.amount_cents),
+        gaveBack: row.gave_back === true,
+        /** Sent to Authorize.net with no clear answer, so it is listed under Charges to check. */
+        unclear: row.unclear === true,
         items: (row.lines as Array<{ name: string }>).map(line => line.name).join(', '),
       })),
     },
@@ -150,7 +157,8 @@ async function listSales({ actor, search, pool }: Input) {
 /**
  * One day's money by payment type, to count against the drawer. A refund counts on the day
  * it was given and in the way the sale was paid. Cash and checks taken outside the register
- * go in the same drawer, so they are shown beside it.
+ * go in the same drawer, so they are shown beside it. A payment entered late was not in today's
+ * drawer, but handing it back takes from today's.
  */
 async function readTill({ actor, search, pool }: Input) {
   const day = readDay(search, 'day') || chicagoToday();
@@ -160,7 +168,8 @@ async function readTill({ actor, search, pool }: Input) {
               exists (select 1 from manual_payments o where o.payment_ref = coalesce(mp.refund_of, mp.payment_ref) and o.entry_type = 'payment'
                         and ${REGISTER_SALE.replaceAll('mp.', 'o.')}) as register
          from manual_payments mp
-        where mp.location_id = any($1::text[]) and mp.paid_on = $2::date and mp.status = 'paid' and mp.source <> 'backfill')
+        where mp.location_id = any($1::text[]) and mp.paid_on = $2::date and mp.status = 'paid'
+          and (mp.entry_type <> 'payment' or mp.source <> 'backfill'))
      select method, count(distinct payment_ref) filter (where register and entry_type = 'payment')::int as sales,
             coalesce(sum(total_cents) filter (where register and entry_type = 'payment'), 0)::int as sold,
             coalesce(-sum(total_cents) filter (where register and entry_type <> 'payment'), 0)::int as refunded,
@@ -177,13 +186,26 @@ async function readTill({ actor, search, pool }: Input) {
   return { status: 200, body: { day, types: types.filter(row => row.method !== 'bank' || row.sales || row.refundedCents) } };
 }
 
+/** What the payment says about itself, besides its lines. */
+async function saleHead(pool: SqlPool, paymentRef: string) {
+  return (await pool.query(
+    `select paid_on, max(recorded_at) as at, max(recorded_by) as sold_by, coalesce(max(note), '') as note, bool_or(needs_details) as needs_details
+       from manual_payments where payment_ref = $1 and entry_type = 'payment' group by paid_on`, [paymentRef])).rows[0];
+}
+
+/** The lines to show on a receipt. A sale saved without its items is one line: its note and everything paid. */
+function receiptLines(paid: PaidPayment, note: string) {
+  if (savedWithoutItems(paid)) return [{ lineNo: 1, description: note || 'Shop sale', qty: 1, amountCents: paid.totalCents, taxCents: 0, feeCents: 0 }];
+  return paid.lines.map(line => ({ ...line, description: line.description || 'Item' }));
+}
+
 async function readSale(pool: SqlPool, actor: Actor, paymentRef: string, env: RefundEnv, followUp?: FollowUpDeps) {
   const paid = await loadRegisterSale(pool, actor, paymentRef);
   await settleReturns(pool, paid.paymentRef);
   const state = await loadSaleState(pool, paid);
-  const head = (await pool.query(
-    `select paid_on, max(recorded_at) as at, max(recorded_by) as sold_by, max(note) as note, bool_or(needs_details) as needs_details
-       from manual_payments where payment_ref = $1 and entry_type = 'payment' group by paid_on`, [paid.paymentRef])).rows[0];
+  const head = await saleHead(pool, paid.paymentRef);
+  const itemsSaved = !savedWithoutItems(paid);
+  const lines = receiptLines(paid, String(head.note));
   const moneyBack = (await pool.query(
     `select claim_key, entry_type, paid_on, -sum(total_cents)::int as cents, max(recorded_by) as by from manual_payments
       where refund_of = $1 and entry_type <> 'payment' group by payment_ref, claim_key, entry_type, paid_on order by min(recorded_at)`, [paid.paymentRef])).rows;
@@ -196,6 +218,7 @@ async function readSale(pool: SqlPool, actor: Actor, paymentRef: string, env: Re
   const byHand = paid.method === 'cash' || paid.method === 'check';
   let refundNote = '';
   if (!canRefund(actor)) refundNote = 'Only an owner or a manager can refund.';
+  else if (!itemsSaved) refundNote = 'This sale was saved without its items. Refund it by amount in Billing.';
   else if (!byHand && !(await cardRefundsOn(pool, env))) refundNote = 'Card refunds are turned off. An owner can turn them on in Billing.';
   else if (!byHand && !paid.transactionId) refundNote = 'This sale has no Authorize.net transaction ID, so refund it there.';
   else if (state.waitingCents) refundNote = 'A refund on this sale has no clear answer yet. Settle it under Billing, Charges to check.';
@@ -214,13 +237,13 @@ async function readSale(pool: SqlPool, actor: Actor, paymentRef: string, env: Re
       sale: {
         paymentRef: paid.paymentRef, soldOn: asDay(head.paid_on), soldAt: new Date(head.at).toISOString(), locationId: paid.locationId,
         buyerName: await buyerName(pool, state), memberId: paid.memberId, method: paid.method, methodLabel: paid.methodLabel, last4: paid.last4,
-        receiptNumber: paid.invoiceNumber || paid.paymentRef.slice(0, 8).toUpperCase(), soldBy: name(head.sold_by), note: String(head.note || ''),
-        lines: paid.lines.map(line => ({
-          lineNo: line.lineNo, description: line.description || 'Item', qty: line.qty, amountCents: line.amountCents,
+        receiptNumber: paid.invoiceNumber || paid.paymentRef.slice(0, 8).toUpperCase(), soldBy: name(head.sold_by), note: String(head.note), itemsSaved,
+        lines: lines.map(line => ({
+          lineNo: line.lineNo, description: line.description, qty: line.qty, amountCents: line.amountCents,
           totalCents: line.amountCents + line.taxCents + line.feeCents, refundedQty: refundedUnits(state.returns, line.lineNo),
         })),
-        taxCents: head.needs_details ? null : paid.lines.reduce((sum, line) => sum + line.taxCents, 0),
-        feeCents: paid.lines.reduce((sum, line) => sum + line.feeCents, 0), totalCents: paid.totalCents,
+        taxCents: head.needs_details || !itemsSaved ? null : lines.reduce((sum, line) => sum + line.taxCents, 0),
+        feeCents: lines.reduce((sum, line) => sum + line.feeCents, 0), totalCents: paid.totalCents,
         leftCents: state.leftCents, waitingCents: state.waitingCents,
         held: state.held.map(piece => ({
           id: piece.id, lineNo: piece.lineNo, itemId: piece.itemId, name: piece.name, variant: piece.variant, qty: piece.qty,
@@ -243,12 +266,13 @@ async function sendReceipt(pool: SqlPool, actor: Actor, paymentRef: string, body
   if (!/^[A-Za-z0-9_-]{8,64}$/.test(key)) throw new CrmError(400, 'bad_key', 'Refresh the page and try again. Nothing was sent.');
   const email = String(body.email ?? '').trim();
   if (email && (email.length > 120 || !/^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(email))) throw new CrmError(400, 'bad_email', 'Check the email address. Nothing was sent.');
-  const on = asDay((await pool.query(`select paid_on from manual_payments where payment_ref = $1 and entry_type = 'payment' limit 1`, [paid.paymentRef])).rows[0].paid_on)!;
+  const head = await saleHead(pool, paid.paymentRef);
+  const lines = receiptLines(paid, String(head.note));
   const receipt = await emailSaleReceipt(pool, followUp, {
-    source: 'pos', locationId: paid.locationId, memberId: paid.memberId, familyId: paid.familyId, on,
+    source: 'pos', locationId: paid.locationId, memberId: paid.memberId, familyId: paid.familyId, on: asDay(head.paid_on)!,
     invoiceNumber: paid.invoiceNumber || paid.paymentRef.slice(0, 8).toUpperCase(), transactionId: paid.transactionId,
-    items: paid.lines.map(line => ({ description: line.description || 'Item', qty: line.qty, amountCents: line.amountCents })),
-    taxCents: paid.lines.reduce((sum, line) => sum + line.taxCents, 0), feeCents: paid.lines.reduce((sum, line) => sum + line.feeCents, 0), totalCents: paid.totalCents,
+    items: lines.map(line => ({ description: line.description, qty: line.qty, amountCents: line.amountCents })),
+    taxCents: lines.reduce((sum, line) => sum + line.taxCents, 0), feeCents: lines.reduce((sum, line) => sum + line.feeCents, 0), totalCents: paid.totalCents,
     cardBrand: paid.brand, last4: paid.last4, paidBy: paid.method === 'cash' ? 'Cash' : paid.method === 'check' ? 'Check' : null,
     asked: { receiptKey: `sale-receipt:${paid.paymentRef}:${key}`, email: email || null },
   });

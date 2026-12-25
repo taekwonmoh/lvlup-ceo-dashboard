@@ -18,10 +18,11 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import type { ReportEnv } from './authnet-reports.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { CARD_MAY_HAVE_PAID } from './earlier-charge.ts';
 import { loadMoneyTaken, loadPaidPayment, lockPayment, type MoneyLine, type PaidPayment } from './money-back.ts';
 import { handlePaymentRefund, type RefundAnswer } from './payment-refund.ts';
 import type { FollowUpDeps } from './payment-followup.ts';
-import { insertDeskLine } from './pos-fulfillment.ts';
+import { insertDeskLine, RETURN_NOTES } from './pos-fulfillment.ts';
 import { applyStockMove, sellableQty } from './pos-stock.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { assertCanRefund, type RefundEnv } from './refund-access.ts';
@@ -80,10 +81,17 @@ export async function saleKeyOf(db: Sql, paymentRef: string): Promise<string | n
   return row ? String(row.claim_key).replace(/^cash:/, '') : null;
 }
 
+/**
+ * A sale saved without its items, as the register did before the ledger kept them. Its rows
+ * are only prices, and one may be the sales tax, so nothing here can come back by item.
+ */
+export const savedWithoutItems = (paid: PaidPayment) => paid.lines.every(line => !line.description);
+
 const words = (text: string) => text.replace(/\s+/g, ' ').trim();
 
 /** Which shop item each paid line was, from the items saved with the sale, then from the SKU on the payment. */
 async function soldPieces(db: Sql, paid: PaidPayment, sale: SaleRow | null): Promise<Held[]> {
+  if (savedWithoutItems(paid)) return [];
   const refs = paid.lines.map(line => line.refId).filter(Boolean);
   const items = refs.length ? (await db.query(
     `select id::text as id, sku from pro_shop_items where sku = any($1::text[]) or id::text = any($1::text[])`, [refs])).rows : [];
@@ -165,8 +173,6 @@ function pick(held: Held[], from: unknown, rawQty: unknown): ReturnedLine {
   return { from: piece.id, lineNo: piece.lineNo, itemId: piece.itemId, name: piece.name, variant: piece.variant, qty };
 }
 
-const SHELF_NOTE = { refund: 'Refunded on a sale', exchange: 'Exchanged on a sale' };
-
 type Shelf = { locationId: string; actorEmail: string | null; note: string };
 
 /** Take pieces the shop still owed off Orders. Answers how many of `qty` the family never got. */
@@ -174,7 +180,7 @@ async function dropOwed(client: Sql, orderKey: string | null | undefined, qty: n
   if (!orderKey) return 0;
   const order = (await client.query(
     `select id, qty, status, exists (select 1 from pro_shop_desk_events e where e.line_id = l.id and e.note = any($2::text[])) as all_returned
-       from pro_shop_desk_lines l where request_key = $1 for update`, [orderKey, Object.values(SHELF_NOTE)])).rows[0];
+       from pro_shop_desk_lines l where request_key = $1 for update`, [orderKey, Object.values(RETURN_NOTES)])).rows[0];
   if (!order || order.status === 'picked_up' || (order.status === 'canceled' && order.all_returned)) return 0;
   const owed = Math.min(qty, Number(order.qty));
   if (owed < Number(order.qty)) {
@@ -196,7 +202,7 @@ async function dropOwed(client: Sql, orderKey: string | null | undefined, qty: n
  * rest go back on the shelf when staff said so, and an exchange takes the new item.
  */
 async function moveReturned(client: Sql, state: SaleState, row: ReturnRow): Promise<ReturnedLine[]> {
-  const shelf: Shelf = { locationId: row.location_id, actorEmail: row.actor_email, note: SHELF_NOTE[row.kind] };
+  const shelf: Shelf = { locationId: row.location_id, actorEmail: row.actor_email, note: RETURN_NOTES[row.kind] };
   // The line this came from may be used up by now, so it is looked up as it was sold.
   const known = await everHeld(client, state);
   const lines: ReturnedLine[] = [];
@@ -294,7 +300,7 @@ function failReturn(pool: SqlPool, returnKey: string) {
       where return_key = $1 and status = 'open'
         and not exists (select 1 from manual_payments p where p.claim_key = 'refund:' || r.return_key)
         and not exists (select 1 from billing_gateway_claims c where c.idempotency_key = 'refund:' || r.return_key
-                          and (c.status <> 'declined' or c.staff_reason = 'unconfirmed'))`, [returnKey]);
+                          and ${CARD_MAY_HAVE_PAID})`, [returnKey]);
 }
 
 /** Instructor logins do not work the register. With staff access saved, its Pro Shop switch was already checked. */
@@ -320,6 +326,7 @@ type Request = { actor: Actor; paymentRef: string; body: Record<string, unknown>
 
 async function openPayment(input: Request): Promise<PaidPayment> {
   const paid = await loadRegisterSale(input.pool, input.actor, input.paymentRef);
+  if (savedWithoutItems(paid)) throw new CrmError(409, 'items_not_saved', 'This sale was saved without its items. Refund it by amount in Billing.');
   // The pieces have to come off the shelf before they can go back on it.
   const saleKey = await saleKeyOf(input.pool, paid.paymentRef);
   if (saleKey) await finishPaidSale(input.pool, saleKey, input.actor.email || null);

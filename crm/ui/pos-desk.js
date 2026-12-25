@@ -1250,13 +1250,16 @@
         var lines = (sale.lines || []).map(function (line) { return line.name + (line.variant ? ' · ' + line.variant : '') + ' × ' + line.qty; }).join(', ');
         var byHand = sale.method === 'cash' || sale.method === 'check';
         var unpaid = byHand && sale.paid === false;
-        var said = unpaid ? 'No ' + sale.method + ' payment was saved for this sale. If the family paid, ring it up again, then remove this one.'
+        var gone = sale.moneyBack === 'returned';
+        var said = gone ? 'The money for this sale was given back. If the items are still here, remove it. If the family kept them, update the stock.'
+          : sale.moneyBack === 'unclear' ? 'The money for this sale may have gone back. Settle it under Billing, Charges to check, first.'
+          : unpaid ? 'No ' + sale.method + ' payment was saved for this sale. If the family paid, ring it up again, then remove this one.'
           : byHand && sale.paid ? 'The ' + sale.method + ' was recorded.' : how[sale.method] || '';
         return '<div class="pos-open-sale"><div><strong>' + esc(sale.buyerName) + '</strong> · ' + esc(schoolName(sale.locationId)) + ' · ' + esc(showWhen(sale.startedAt)) +
           '<div class="meta">' + esc(lines) + '. ' + (sale.checkInvoice ? '' : esc(said)) + '</div>' +
           (sale.checkInvoice ? '<p class="note">This card may or may not have been charged. Look for ' + esc(sale.checkInvoice) + ' in Authorize.net first. If it is there, press Update stock.</p>' : '') + '</div>' +
           '<div class="event-actions">' + (unpaid ? '' : '<button type="button" class="big primary" data-act="pos-sale-finish" data-id="' + esc(sale.saleKey) + '"' + (deskBusy ? ' disabled' : '') + '>Update stock</button>') +
-          '<button type="button" class="big" data-act="pos-sale-drop" data-id="' + esc(sale.saleKey) + '"' + (deskBusy ? ' disabled' : '') + '>' + (dropKey === sale.saleKey ? 'Remove without changing stock?' : unpaid ? 'Remove' : 'This sale did not happen') + '</button></div></div>';
+          '<button type="button" class="big" data-act="pos-sale-drop" data-id="' + esc(sale.saleKey) + '"' + (deskBusy ? ' disabled' : '') + '>' + (dropKey === sale.saleKey ? 'Remove without changing stock?' : unpaid || gone ? 'Remove' : 'This sale did not happen') + '</button></div></div>';
       }).join('') + '</section>';
   }
 

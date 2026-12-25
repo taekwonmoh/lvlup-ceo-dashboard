@@ -7,9 +7,10 @@
  */
 import { canSeeLocation, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
-import type { ClaimRecord, ClaimStore } from './gateway-claim.ts';
+import { sqlClaimStore, type ClaimRecord, type ClaimStore } from './gateway-claim.ts';
 import type { Queryable } from './payment-link.ts';
 import { recordGatewayPayment, type GatewayPayment } from './payments-ledger.ts';
+import { withTx, type Sql, type SqlPool } from './query.ts';
 
 const dollars = (cents: number) => '$' + (cents / 100).toFixed(2);
 
@@ -57,11 +58,36 @@ export async function earlierCash(db: Queryable, saleKey: string) {
   };
 }
 
+async function assertNoCash(db: Queryable, saleKey: string): Promise<void> {
+  const cash = await earlierCash(db, saleKey);
+  if (cash) throw new CrmError(409, 'earlier_sale_recorded', `This sale is already paid: ${dollars(cash.totalCents)} ${cash.methodLabel.toLowerCase()}. The card was not charged.`);
+}
+
+/** Cash and card under one sale number take turns, so whichever is second sees the first. Held until the transaction ends. */
+export function lockSaleNumber(client: Sql, saleKey: string) {
+  return client.query(`select pg_advisory_xact_lock(hashtext($1))`, [`sale:${saleKey}`]);
+}
+
+/** The claims of card sales at the register. One is only saved, and so only charged, when no cash or check was taken for it. */
+export function saleClaimStore(pool: SqlPool): ClaimStore {
+  return {
+    ...sqlClaimStore(pool),
+    insertPending: row => withTx(pool, async client => {
+      await lockSaleNumber(client, row.key);
+      await assertNoCash(client, row.key);
+      return sqlClaimStore(client).insertPending(row);
+    }),
+  };
+}
+
+/** SQL: this card claim took money, or may have. Only a clear decline did not. */
+export const CARD_MAY_HAVE_PAID = `(c.status <> 'declined' or c.staff_reason = 'unconfirmed')`;
+
 /** A card charge under this sale number that went through, or may have. Taking cash too could make the family pay twice. */
 export async function assertNoCardCharge(db: Queryable, saleKey: string): Promise<void> {
   const claim = (await db.query(
-    `select status, amount_cents, invoice_number from billing_gateway_claims
-      where idempotency_key = $1 and (status <> 'declined' or staff_reason = 'unconfirmed')`, [saleKey],
+    `select c.status, c.amount_cents, c.invoice_number from billing_gateway_claims c
+      where c.idempotency_key = $1 and ${CARD_MAY_HAVE_PAID}`, [saleKey],
   )).rows[0];
   if (!claim) return;
   if (claim.status === 'approved') {
@@ -81,8 +107,7 @@ export async function earlierCharge(input: {
 }): Promise<{ status: number; body: Record<string, unknown> } | null> {
   const found = await input.store?.get(input.key);
   if (!found) {
-    const cash = await earlierCash(input.db, input.key);
-    if (cash) throw new CrmError(409, 'earlier_sale_recorded', `This sale is already paid: ${dollars(cash.totalCents)} ${cash.methodLabel.toLowerCase()}. The card was not charged.`);
+    await assertNoCash(input.db, input.key);
     return null;
   }
   const claim = await withLedgerAnswer(input.db, input.store!, found);
@@ -125,5 +150,7 @@ export async function earlierCharge(input: {
       },
     };
   }
+  // The card was declined. The family may have paid in cash since.
+  await assertNoCash(input.db, input.key);
   return null;
 }
