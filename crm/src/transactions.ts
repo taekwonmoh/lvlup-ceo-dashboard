@@ -17,7 +17,7 @@ import { toCsv } from './financials.ts';
 import { loadMoneyTaken } from './money-back.ts';
 import type { Queryable } from './payment-link.ts';
 import { plain } from './payments-export.ts';
-import { importedInLedgerSql } from './payments-ledger.ts';
+import { importedInLedgerSql, importedPriceSql } from './payments-ledger.ts';
 import { assertUuid } from './query.ts';
 import { canRefund, cardRefundsOn, type RefundEnv } from './refund-access.ts';
 import { platformRoleOf } from './scope.ts';
@@ -92,7 +92,7 @@ const ROWS = `
          ip.member_id::text, coalesce(ip.billed_to, ''), coalesce(ip.description, ''), coalesce(ip.kind, ''),
          case when ip.method_label ~* 'cash' then 'cash' when ip.method_label ~* 'che(ck|que)' then 'check'
               when ip.method_label ~* 'bank|ach' then 'bank' when ip.method_label ~* 'card|visa|master|amex|discover' then 'card' else '' end,
-         ip.method_label, ip.amount_cents, ip.tax_cents, coalesce(ip.fee_cents, 0),
+         ip.method_label, ${importedPriceSql('ip')}, ip.tax_cents, coalesce(ip.fee_cents, 0),
          coalesce(ip.total_cents, ip.amount_cents + coalesce(ip.tax_cents, 0) + coalesce(ip.fee_cents, 0)),
          coalesce(ip.invoice_ref, ''), coalesce(ip.gateway_txn_ref, ''), '', '', coalesce(ip.refunded_cents, 0)
     from imported_payments ip

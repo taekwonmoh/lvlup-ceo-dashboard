@@ -267,6 +267,19 @@ test('a bill is charged, closed, and answered with exactly what the person saw',
 const payment = (over: Record<string, unknown> = {}) => ({ id: 'i1', kind: 'bill', memberId: 'm1', familyId: 'f1', memberName: '<i>Harper</i>', locationId: 'waunakee', planName: 'Standard', dueOn: '2027-01-02', amountCents: 10300, reason: 'Declined.', attempt: 3, nextText: 'Not tried again by itself', note: null, canRetry: true, ...over });
 const FAILED = '/v1/billing/failed-payments';
 
+test('a student with two plans can be answered once, from the bill', async () => {
+  const waiting = line({ scheduleId: 's7', memberNames: 'Harper Sample', planName: 'Standard', action: 'decide', reason: 'second_plan', reasonText: 'This student is billed for two plans.', blockedBy: null,
+    chargeNow: null, openPayments: [], otherPlans: [{ scheduleId: 's8', planName: 'Tiger Leaders' }] });
+  const page = desk('#billing-run', all({ [B + 'attention']: { chargingOn: true, items: [], waiting: [waiting] }, ['POST ' + B + 'schedules/s7/decide']: { status: 'both_right' } }));
+  await page.settle();
+  assert.match(page.text(), /The other plan is Tiger Leaders\. If one is wrong, open the profile and cancel it/);
+  page.click('br-ask', { 'data-kind': 'both_right', 'data-id': 's7', 'data-tried': '', 'data-due': NEXT });
+  assert.match(page.text(), /Standard and Tiger Leaders The student is billed for both from now on/);
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent.pop(), { path: B + 'schedules/s7/decide', body: { action: 'both_right', dueOn: NEXT } });
+});
+
 test('Failed payments opened by link loads real rows once and repeats what the server said', async () => {
   const page = desk('#failed-payments', {
     [FAILED]: { payments: [payment(), payment({ id: 'o1', kind: 'old', memberName: 'Indigo Sample', canRetry: false })], expired: [{ familyId: 'f3', memberId: 'm3', memberName: 'Jules Sample', locationId: 'waunakee' }], chargingOn: false, unclearCount: 0, families: 3 },
@@ -366,6 +379,28 @@ test('a price on a profile changes only when the server saved it', async () => {
   page.click('up-save');
   await page.settle();
   assert.match(page.text(), /The new price is saved\. Nothing was charged/);
+});
+
+test('a price already set to change later is shown, and a change asks what happens to it', async () => {
+  const PRICE = B + 'schedules/s1/price';
+  const page = desk('#members', { ...profile({ amountCents: 7900, later: { on: '2027-02-01', cents: 23900 } }), ['POST ' + PRICE]: { amountCents: 8900, nextBillOn: NEXT, later: { on: '2027-02-01', cents: 23900 }, gymdeskCollects: false } });
+  await page.settle();
+  page.click('open', { 'data-id': MEMBER });
+  await page.settle();
+  assert.match(page.text(), /The price changes to \$239\.00 on Feb 1, 2027\./);
+  page.click('up-edit', { 'data-id': MEMBER });
+  page.fields['up-amount'] = '89';
+  page.fields['up-reason'] = 'Agreed';
+  page.fields['up-later'] = 'drop';
+  page.click('up-next');
+  assert.match(page.text(), /The change to \$239\.00 on Feb 1, 2027 is canceled/);
+  page.click('up-edit', { 'data-id': MEMBER });
+  page.fields['up-later'] = 'keep';
+  page.click('up-next');
+  assert.match(page.text(), /new price until Feb 1, 2027, then \$239\.00 as already planned/);
+  page.click('up-save');
+  await page.settle();
+  assert.equal(page.sent.pop()!.body.keepLater, true);
 });
 
 test('nobody is offered a price change that would not reach the bill', async () => {

@@ -17,7 +17,7 @@ import { parseRetryDays } from './dunning-config.ts';
 import { inclusiveDays } from './hold-proration.ts';
 import { classifyPaymentMethod } from './import-job.ts';
 import { chosenDefault, linkDefaultSql, pickPaymentWithFallback, type Queryable } from './payment-link.ts';
-import { importedInLedgerSql, splitCents } from './payments-ledger.ts';
+import { importedInLedgerSql, importedKeptSql, splitCents } from './payments-ledger.ts';
 import { loadMerchantFee, savedMethodLabel } from './pos-method.ts';
 import { netTuitionCents } from './shadow-billing.ts';
 
@@ -224,7 +224,7 @@ export type PlanReason =
   | 'change_waiting' | 'skipped_by_staff' | 'moved_by_staff' | 'no_charge' | 'already_paid' | 'already_handled' | 'pays_in_person'
   | 'retry_later' | 'over_day_cap'
   // decide
-  | 'two_schedules' | 'unknown_cadence' | 'before_start' | 'older_period' | 'late' | 'unpaid_in_person'
+  | 'two_schedules' | 'second_plan' | 'unknown_cadence' | 'before_start' | 'older_period' | 'late' | 'unpaid_in_person'
   | 'partial_payment' | 'payment_month_unclear' | 'paid_ahead' | 'gymdesk_unclear' | 'other_school_payment' | 'declined' | 'charge_error' | 'answered_not_charged' | 'payment_returned'
   // no_method, or decide when the bill was tried before
   | 'no_saved_method' | 'card_expired'
@@ -289,6 +289,8 @@ export type PlanLine = {
   settledWith: SettledPart[];
   /** Why this bill waits: the payments a person has to place. */
   openPayments: OpenPayment[];
+  /** The same student's plans on other memberships, when a person has to say whether both are right. */
+  otherPlans: OtherPlan[];
   /** A declined bill whose family has saved another payment method since. */
   newMethod: boolean;
   /** Skipped for a hold: its last day, when it has one. */
@@ -311,7 +313,34 @@ type ScheduleRow = {
   membershipStatus: string; familyId: string | null; startedOn: string | null; endsOn: string | null; cancelOn: string | null; changeOn: string | null;
   manualPayment: boolean; autopayMethod: string | null;
   names: string; memberId: string | null; memberIds: string[]; students: number; liveStudents: number; heldStudents: number; twins: number;
+  otherPlans: OtherPlan[];
 };
+
+export type OtherPlan = { scheduleId: string; planName: string };
+
+const ADD_ON = `'add[ _-]?on([^a-z]|s([^a-z]|$)|$)'`;
+
+/**
+ * SQL: the plans a student on schedule `s` is also billed for on another membership, which
+ * nobody has looked at. An add-on belongs next to another plan, and Go Ninja next to LVLUP,
+ * so those are left out, and so is a pair a person already said is right.
+ */
+export const OTHER_PLANS_SQL = `
+  (select jsonb_agg(jsonb_build_object('scheduleId', o.id, 'planName', o.plan_name) order by o.plan_name, o.id)
+     from imported_billing_schedules o join memberships om on om.id = o.membership_id
+    where o.membership_id in (select b.membership_id from membership_members a
+                                join members kid on kid.id = a.member_id and kid.status::text not in ('cancelled', 'inactive', 'hold')
+                                join membership_members b on b.member_id = a.member_id
+                               where a.membership_id = s.membership_id and b.membership_id <> s.membership_id)
+      and o.schedule_status = 'active' and greatest(o.amount_cents, o.rate_2027_cents) > 0
+      and om.status::text in ('active', 'past_due', 'pending_cancel')
+      and (om.ends_on is null or om.ends_on >= coalesce(o.crm_next_bill_on, o.gymdesk_next_bill_on))
+      and not exists (select 1 from scheduled_cancellations c where c.membership_id = om.id and c.status = 'scheduled'
+                       and c.effective_on <= coalesce(o.crm_next_bill_on, o.gymdesk_next_bill_on))
+      and (o.location_id like 'goninja%') = (s.location_id like 'goninja%')
+      and s.plan_name !~* ${ADD_ON} and o.plan_name !~* ${ADD_ON}
+      and not exists (select 1 from billing_second_plans_ok k
+                       where k.schedule_id = least(s.id, o.id) and k.other_schedule_id = greatest(s.id, o.id)))`;
 
 const SCHEDULE_SQL = `
   select s.id::text as id, s.location_id, s.gymdesk_member_id, s.source, s.membership_id::text as membership_id, s.plan_name,
@@ -325,7 +354,8 @@ const SCHEDULE_SQL = `
          (select min(t.effective_on)::text from membership_transfers t where t.membership_id = ms.id and t.applied_at is null) as change_on,
          kid.names, kid.member_id, kid.member_ids, kid.students, kid.live_students, kid.held_students,
          (select count(*)::int from imported_billing_schedules o
-           where o.membership_id = s.membership_id and o.id <> s.id and o.schedule_status = 'active') as twins
+           where o.membership_id = s.membership_id and o.id <> s.id and o.schedule_status = 'active') as twins,
+         ${OTHER_PLANS_SQL} as other_plans
     from imported_billing_schedules s
     left join memberships ms on ms.id = s.membership_id
     left join lateral (
@@ -376,6 +406,7 @@ function scheduleRow(row: Record<string, unknown>): ScheduleRow {
     liveStudents: int(row.live_students),
     heldStudents: int(row.held_students),
     twins: int(row.twins),
+    otherPlans: Array.isArray(row.other_plans) ? row.other_plans : [],
   };
 }
 
@@ -460,12 +491,12 @@ async function loadPayments(db: Queryable, input: { families: string[]; gymdeskI
   )).rows.map(row => [`${row.source}:${row.ref}`, int(row.cents)]));
   const gymdesk = (await db.query(
     `select p.gymdesk_ref as ref, p.location_id, p.gymdesk_member_id, m.family_id::text as family_id,
-            coalesce(p.scheduled_on, p.paid_on)::text as on_day, p.amount_cents - coalesce(p.refunded_cents, 0) as cents,
+            coalesce(p.scheduled_on, p.paid_on)::text as on_day, ${importedKeptSql('p')} as cents,
             (select jsonb_agg(jsonb_build_object('id', s.id, 'cents', c.cents))
                from imported_billing_schedules s, lateral (values (s.amount_cents), (s.rate_2027_cents)) c(cents)
               where s.location_id = p.location_id and s.gymdesk_member_id = p.gymdesk_member_id and s.schedule_status = 'active' and c.cents is not null) as prices
        from imported_payments p left join members m on m.id = p.member_id
-      where lower(p.status) in ${PAID} and p.amount_cents > coalesce(p.refunded_cents, 0)
+      where lower(p.status) in ${PAID} and ${importedKeptSql('p')} > 0
         and coalesce(p.payment_class, p.kind) !~* '(retail|merch|product|shop|point of sale|event|camp|party|testing|tournament)'
         and p.paid_on between $1::date - 45 and $2::date
         and (p.gymdesk_member_id = any($3::text[]) or m.family_id = any($4::uuid[]))
@@ -623,7 +654,7 @@ function lineFor(row: ScheduleRow, dueOn: string, extra: Partial<PlanLine> = {})
     scheduleId: row.id, membershipId: row.membershipId, familyId: row.familyId, memberId: row.memberId, memberNames: row.names, planName: row.planName,
     locationId: row.locationId, merchantLocationId: row.merchantId, dueOn, billOn: dueOn, priceCents: tuitionCents,
     tuitionCents, feeCents: 0, totalCents: tuitionCents, rateSource: chosen.rateSource,
-    method: null, action: 'skip', reason: null, blockedBy: null, moveTo: null, settledWith: [], openPayments: [], newMethod: false, until: null,
+    method: null, action: 'skip', reason: null, blockedBy: null, moveTo: null, settledWith: [], openPayments: [], otherPlans: [], newMethod: false, until: null,
     nextOn: row.cadence ? advanceBillDate(dueOn, row.cadence, row.anchorDay) : null,
     invoiceNumber: recurringInvoiceNumber(row.id, dueOn),
     ...extra,
@@ -834,6 +865,7 @@ export async function planBillingRun(db: Queryable, input: {
     else if (lastDue.get(row.id)! > line.dueOn) decide(cash ? 'unpaid_in_person' : 'older_period', true);
     else if (daysApart(lateFrom, on) > config.maxDaysLate) decide(cash ? 'unpaid_in_person' : 'late', true);
     else if (held.has(draft)) decide(held.get(draft)!);
+    else if (row.otherPlans.length) { decide('second_plan'); line.otherPlans = row.otherPlans; }
     else if (cash) { line.action = 'skip'; line.reason = 'pays_in_person'; line.moveTo = null; }
     else if (!picked.method) { line.action = 'no_method'; line.reason = picked.reason; line.moveTo = null; }
     else { line.action = 'charge'; line.reason = null; }

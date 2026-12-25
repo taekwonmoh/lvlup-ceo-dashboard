@@ -22,8 +22,8 @@ import { paymentsUsed, planFamily } from './billing-family.ts';
 import { answerBill, closeBill } from './billing-items.ts';
 import { liveGatesOpen, nextRun } from './billing-next-run.ts';
 import {
-  dueDateOf, loadBillingConfig, loadSchoolBilling, merchantAccountId, NOT_BILLED_HERE, planBillingRun, recurringInvoiceNumber,
-  type PlanLine,
+  dueDateOf, loadBillingConfig, loadSchoolBilling, merchantAccountId, NOT_BILLED_HERE, OTHER_PLANS_SQL, planBillingRun, recurringInvoiceNumber,
+  type OtherPlan, type PlanLine,
 } from './billing-plan.ts';
 import { billingPreflight } from './billing-preflight.ts';
 import { changePrice } from './billing-price.ts';
@@ -252,6 +252,23 @@ async function decideSchedule(pool: SqlPool, env: RecurringBillingEnv, deps: Dai
       await audit(client, actor, 'billing_duplicate_stopped', entity, { note });
     });
     return { status: 'stopped', nextBillOn: null };
+  }
+  if (action === 'both_right') {
+    const others = await withTx(pool, async client => {
+      const row = (await client.query(`select ${OTHER_PLANS_SQL} as others from imported_billing_schedules s where s.id = $1 for update of s`, [schedule.id])).rows[0];
+      const found = (row?.others || []) as OtherPlan[];
+      if (!found.length) throw new CrmError(409, 'no_second_plan', 'This student has no second plan waiting for an answer. Load it again.');
+      for (const other of found) {
+        await client.query(
+          `insert into billing_second_plans_ok (schedule_id, other_schedule_id, approved_by, note)
+           values (least($1::uuid, $2::uuid), greatest($1::uuid, $2::uuid), $3, $4) on conflict do nothing`,
+          [schedule.id, other.scheduleId, actor.email, note || null],
+        );
+      }
+      await audit(client, actor, 'billing_second_plan_ok', entity, { others: found, note: note || undefined });
+      return found;
+    });
+    return { status: 'both_right', others, nextBillOn: dueOn };
   }
   if (action !== 'paid' && action !== 'waive') throw new CrmError(400, 'bad_action', 'Choose what to do with this bill.');
   if (!note) throw new CrmError(400, 'note_required', 'Add a short note about why.');

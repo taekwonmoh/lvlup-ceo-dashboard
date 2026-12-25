@@ -11,6 +11,7 @@
 import { canSeeLocation, type Actor } from './auth.ts';
 import { LOCATION_IDS } from './automations.ts';
 import { STORED_METHOD_LABELS } from './import-job.ts';
+import { importedPriceSql } from './payments-ledger.ts';
 import type { SqlPool } from './query.ts';
 
 /** GymDesk may date a check when it was written, received, or deposited. */
@@ -80,13 +81,13 @@ export async function findPossibleDuplicates(pool: SqlPool, actor: Actor, q: Dup
 
   const imported = await rowsOrNone(
     pool,
-    `select to_char(p.paid_on, 'YYYY-MM-DD') as paid_on, p.amount_cents, p.method_label,
+    `select to_char(p.paid_on, 'YYYY-MM-DD') as paid_on, ${importedPriceSql('p')} as amount_cents, p.method_label,
             coalesce(p.description, '') as detail, coalesce(nullif(${NAME}, ''), p.billed_to, '') as name
        from imported_payments p
        left join members m on m.id = p.member_id
       where ${whoClause('p')}
         and lower(coalesce(p.status, '')) = 'paid'
-        and (p.amount_cents = any ($5::int[]) or p.total_cents = any ($5::int[]))
+        and (${importedPriceSql('p')} = any ($5::int[]) or p.total_cents = any ($5::int[]))
         and p.paid_on between $6::date - $7::int and $6::date + $7::int
         and regexp_replace(lower(btrim(p.method_label)), '[ _-]+', ' ', 'g') <> all ($8::text[])
       order by abs(p.paid_on - $6::date), p.paid_on desc

@@ -12,16 +12,16 @@ import { CrmError } from './errors.ts';
 import { listFailedPayments } from './failed-payments.ts';
 import { contactView, loadFamilyContacts } from './family-contacts.ts';
 import { attachPortalRanks } from './member-portal-rank.ts';
-import { importedInLedgerSql } from './payments-ledger.ts';
+import { importedInLedgerSql, importedKeptSql } from './payments-ledger.ts';
 import type { SqlPool } from './query.ts';
 import type { RefundEnv } from './refund-access.ts';
 import { listTransactions } from './transactions.ts';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const PAID_ONLY = `lower(coalesce(status, '')) = 'paid'`;
-// Vital Stats Revenue sums amount_cents, the pre-tax / pre-fee base already used
-// for imported_payments. total_cents (amount + tax + processing fee) is stored
-// on both tables and is not used on this tile.
+// Vital Stats Revenue is what was really paid, before tax and the card fee. For
+// imported_payments that comes from total_cents, because amount_cents there is the
+// list price before discounts. The shop export's amount_cents is already the sale.
 // Paid imported_payments stay in: memberships, bookings/events, casual/misc.
 // Skipped invoices, referral rewards, unpaid, canceled, refunded, declined,
 // void, pending, scheduled, and overdue rows stay out (status is not paid, or
@@ -156,7 +156,7 @@ export function attritionPct(cancels: number, activeStudents: number): number {
 async function revenueCents(pool: SqlPool, scope: string[] | null, start: string, end: string, asOf: string): Promise<number> {
   const imported = await safeQuery(
     pool,
-    `select coalesce(sum(amount_cents), 0)::bigint as cents
+    `select coalesce(sum(${importedKeptSql('imported_payments')}), 0)::bigint as cents
        from imported_payments
       where ($1::text[] is null or location_id = any ($1::text[]))
         and paid_on >= $2::date and paid_on < $3::date
@@ -321,7 +321,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
   const revenueByMonth = showRevenue
     ? await safeQuery(
       pool,
-      `select to_char(paid_on, 'YYYY-MM') as month, coalesce(sum(amount_cents), 0)::bigint as cents
+      `select to_char(paid_on, 'YYYY-MM') as month, coalesce(sum(${importedKeptSql('imported_payments')}), 0)::bigint as cents
          from imported_payments
         where ($1::text[] is null or location_id = any ($1::text[]))
           and paid_on >= $2::date and paid_on < $3::date

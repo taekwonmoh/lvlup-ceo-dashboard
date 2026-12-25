@@ -20,6 +20,7 @@ import type { ChargeEnv } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { cardIsExpired } from './payment-link.ts';
+import { importedPriceSql } from './payments-ledger.ts';
 import type { Sql } from './query.ts';
 import { platformRoleOf } from './scope.ts';
 import { lineFindings } from './sensitive-scan.ts';
@@ -263,7 +264,7 @@ select
       select json_build_object(
         'key', 'payment:' || p.id::text,
         'dueOn', to_char(coalesce(p.scheduled_on, p.paid_on), 'YYYY-MM-DD'),
-        'amountCents', greatest(p.amount_cents, 0),
+        'amountCents', greatest(${importedPriceSql('p')}, 0),
         'declinedOn', to_char(coalesce(p.scheduled_on, p.paid_on), 'YYYY-MM-DD'),
         'retryOn', null,
         'needsStaff', false,
@@ -272,7 +273,7 @@ select
           select 1 from imported_payments ok
           where lower(ok.status) in ('paid', 'settled', 'approved', 'captured', 'success', 'succeeded', 'charged')
             and ok.paid_on >= coalesce(p.scheduled_on, p.paid_on)
-            and ok.amount_cents >= p.amount_cents
+            and ${importedPriceSql('ok')} >= ${importedPriceSql('p')}
             and ok.id <> p.id
             and (
               (p.member_id is not null and ok.member_id = p.member_id)

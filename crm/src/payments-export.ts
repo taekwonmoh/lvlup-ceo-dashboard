@@ -5,7 +5,7 @@
  */
 import { asDay } from './dates.ts';
 import { toCsv } from './financials.ts';
-import { importedInLedgerSql } from './payments-ledger.ts';
+import { importedInLedgerSql, importedPriceSql } from './payments-ledger.ts';
 import type { SqlPool } from './query.ts';
 import { locationLabel } from './tax.ts';
 
@@ -25,7 +25,7 @@ export async function paymentsCsv(pool: SqlPool, input: { from: string; to: stri
   const res = await pool.query(
     `select * from (
        select ip.paid_on, ip.location_id, 'payment' as type, coalesce(ip.kind, '') as kind, '' as item,
-              ip.amount_cents, ip.tax_cents, coalesce(ip.fee_cents, 0) as fee_cents,
+              ${importedPriceSql('ip')} as amount_cents, ip.tax_cents, coalesce(ip.fee_cents, 0) as fee_cents,
               coalesce(ip.method_label, '') as method, '' as invoice, coalesce(ip.gateway_txn_ref, '') as txn, 'GymDesk' as source,
               ip.id::text as ref, 1 as line_no
          from imported_payments ip

@@ -1,10 +1,10 @@
 /**
  * Money collected, by school and category: GymDesk payments, GymDesk shop sales, and the
- * CRM's payments ledger. Before sales tax and card fees. A card payment that is both in
+ * CRM's payments ledger. What was really paid, before sales tax and card fees. A card payment that is both in
  * the ledger and in an import counts once. Read-only.
  */
 import { paymentTaxCategory } from './accounting-export.ts';
-import { importedInLedgerSql } from './payments-ledger.ts';
+import { importedInLedgerSql, importedKeptSql } from './payments-ledger.ts';
 import type { SqlPool } from './query.ts';
 
 export type CollectedCell = { locationId: string; category: string; cents: number };
@@ -14,7 +14,7 @@ export async function collectedRevenue(pool: SqlPool, scope: string[] | null, st
   // Shop-kind GymDesk payments are left out because the same sale is in the shop export.
   const res = await pool.query(
     `select location_id, kind, sum(cents)::bigint as cents from (
-       select ip.location_id, coalesce(ip.kind, '') as kind, ip.amount_cents as cents
+       select ip.location_id, coalesce(ip.kind, '') as kind, ${importedKeptSql('ip')} as cents
          from imported_payments ip
         where lower(coalesce(ip.status, '')) = 'paid' and ip.paid_on >= $2::date and ip.paid_on < $3::date
           and lower(coalesce(ip.kind, '')) not like '%referral%'

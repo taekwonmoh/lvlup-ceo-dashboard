@@ -284,7 +284,7 @@ test('a new price on a profile is what the next run charges', async () => {
   await assert.rejects(price(kid, { amountCents: 9000, expectedCents: 10800 }, desk), (err: any) => err.status === 403);
   await refuses(price(kid, { amountCents: 9000, expectedCents: 10800 }, person({ locationIds: ['eastmad'] })), 'not_found');
   assert.equal((await upcoming(lead)).amountCents, 10800, 'nothing changed yet');
-  assert.deepEqual(await price(kid, { amountCents: 9000, expectedCents: 10800 }), { amountCents: 9000, nextBillOn: '2027-01-05', gymdeskCollects: false, charged: false });
+  assert.deepEqual(await price(kid, { amountCents: 9000, expectedCents: 10800 }), { amountCents: 9000, nextBillOn: '2027-01-05', later: null, gymdeskCollects: false, charged: false });
   assert.equal((await upcoming(lead)).amountCents, 9000);
   const log = await w.one(`select actor_email, detail from audit_log where action = 'billing_price_changed'`);
   assert.deepEqual([log.actor_email, log.detail.before.cents, log.detail.after.cents, log.detail.reason], ['lead@example.test', 10800, 9000, 'Agreed at the desk']);

@@ -110,6 +110,22 @@ export function importedInLedgerSql(alias: string): string {
   return `exists (select 1 from manual_payments lp where lp.gateway_trans_id = ${alias}.gateway_txn_ref and lp.entry_type = 'payment')`;
 }
 
+/**
+ * SQL: the price GymDesk really took for an imported row, before sales tax and the card fee.
+ *
+ * amount_cents is GymDesk's list price, before any discount, so somebody who trains for free
+ * has a full price there and a total of 0. A row with no total has only its amount.
+ */
+export function importedPriceSql(alias: string): string {
+  return `case when ${alias}.total_cents is null then ${alias}.amount_cents
+               else greatest(0, ${alias}.total_cents - coalesce(${alias}.fee_cents, 0) - coalesce(${alias}.tax_cents, 0)) end`;
+}
+
+/** SQL: the same price, less what GymDesk has already given back. */
+export function importedKeptSql(alias: string): string {
+  return `greatest(0, ${importedPriceSql(alias)} - coalesce(${alias}.refunded_cents, 0))`;
+}
+
 function text(value: unknown, max: number): string | null {
   const clean = String(value ?? '').trim().slice(0, max);
   return clean || null;

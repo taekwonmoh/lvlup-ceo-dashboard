@@ -20,6 +20,7 @@ export const REASON_TEXT: Record<PlanReason | SchoolBlock, string> = {
   retry_later: 'Declined. It will be tried again.',
   over_day_cap: 'The school reached its limit for the day.',
   two_schedules: 'This membership has two billing schedules. Neither is charged until one is stopped.',
+  second_plan: 'This student is billed for two plans. Say whether both are right.',
   unknown_cadence: 'How often this member pays could not be read.',
   before_start: 'Due before the CRM took over billing here. Check whether GymDesk collected it.',
   older_period: 'An older bill that was never collected.',
@@ -66,7 +67,7 @@ export const runText = (code: string | null): string | null => (code ? RUN_TEXT[
 
 /** A person can approve these. Everything else has to be fixed first. */
 export const CAN_APPROVE = new Set<string>([
-  'late', 'older_period', 'unpaid_in_person', 'pays_in_person', 'partial_payment', 'payment_month_unclear', 'paid_ahead',
+  'late', 'older_period', 'second_plan', 'unpaid_in_person', 'pays_in_person', 'partial_payment', 'payment_month_unclear', 'paid_ahead',
   'gymdesk_unclear', 'other_school_payment', 'declined', 'charge_error', 'answered_not_charged', 'retry_later', 'over_day_cap',
 ]);
 

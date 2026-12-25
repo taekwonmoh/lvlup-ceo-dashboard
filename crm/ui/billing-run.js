@@ -193,7 +193,7 @@
     else if (view.canAct && row.reason === 'two_schedules') actions = btn('br-ask', 'Stop this schedule', attrs('stop_duplicate'));
     else if (view.canAct) {
       var closes = tried || (row.membershipId && row.nextOn);
-      actions = (row.chargeNow ? btn('br-ask', 'Charge ' + esc(ctx.money(row.chargeNow.totalCents)) + ' now', attrs('charge'), 'primary') : '') +
+      actions = (row.reason === 'second_plan' ? btn('br-ask', 'Both plans are right', attrs('both_right'), 'primary') : '') + (row.chargeNow ? btn('br-ask', 'Charge ' + esc(ctx.money(row.chargeNow.totalCents)) + ' now', attrs('charge'), row.reason === 'second_plan' ? '' : 'primary') : '') +
         (closes ? btn('br-ask', 'Already paid', attrs('paid')) : '') +
         (tried ? '' : btn('br-ask', 'Move to another day', attrs('move_to'))) +
         (closes ? btn('br-ask', 'Do not collect', attrs('waive')) : '');
@@ -202,6 +202,7 @@
     return '<div class="card"><div class="split"><strong>' + esc(row.memberNames || 'Member not known') + '</strong><strong class="tabular">' + esc(ctx.money(row.totalCents)) + '</strong></div>' +
       '<div class="meta">' + esc([schoolName(ctx, row.locationId), row.planName, 'due ' + day(row.dueOn), tried ? row.methodLabel : ''].filter(Boolean).join(' · ')) + '</div>' +
       '<p>' + esc(row.reasonText || '') + (tried && !row.needsStaff && row.retryOn ? ' Next try ' + esc(day(row.retryOn)) + '.' : '') + '</p>' +
+      (row.otherPlans && row.otherPlans.length ? '<p class="meta">The other plan is ' + esc(row.otherPlans.map(function (other) { return other.planName; }).join(' and ')) + '. If one is wrong, open the profile and cancel it.</p>' : '') +
       (row.note && row.note !== row.reasonText ? '<p class="meta">' + esc(row.note) + '</p>' : '') +
       (older && view.canAct ? '<p class="meta">Answer the older bill first.</p>' : '') +
       (unclear ? '<p class="meta">Invoice number ' + esc(row.invoiceNumber) + '</p>' : '') +
@@ -325,7 +326,7 @@
 
   var TITLES = {
     charge: 'Charge this bill now?', went_through: 'It went through', did_not: 'It did not go through?', paid: 'Already paid', waive: 'Do not collect this bill?',
-    move_to: 'Move to another day', stop_duplicate: 'Stop this billing schedule?', run: 'Charge these now?', start: 'Turn on automatic billing',
+    move_to: 'Move to another day', stop_duplicate: 'Stop this billing schedule?', both_right: 'Are both plans right?', run: 'Charge these now?', start: 'Turn on automatic billing',
     pause: 'Pause all payments?', unpause: 'Start payments again?',
   };
 
@@ -394,6 +395,9 @@
     } else if (ask.kind === 'stop_duplicate') {
       body = '<p>' + esc([row.planName, ctx.money(row.tuitionCents), 'due ' + day(row.dueOn)].filter(Boolean).join(' · ')) + '</p><p>This member has two billing schedules. Stop the wrong one, and the other keeps billing.</p>' + noteField(ctx, 'Why this one?');
       go = 'Stop this schedule';
+    } else if (ask.kind === 'both_right') {
+      body = '<p>' + esc([row.planName].concat(row.otherPlans.map(function (other) { return other.planName; })).join(' and ')) + '</p><p>The student is billed for both from now on, and this is not asked again. Nothing is charged now.</p>' + noteField(ctx, 'Note (you can leave this empty)');
+      go = 'Bill both plans';
     } else if (ask.kind === 'run') {
       body = '<p><strong>' + esc(schoolName(ctx, ask.id)) + ': ' + count(ask.count, 'payment') + ', ' + esc(ctx.money(ask.cents)) + '.</strong></p><p class="meta">Real cards are charged as soon as you press the button. It can take a minute.</p>' +
         stopButton(ctx);

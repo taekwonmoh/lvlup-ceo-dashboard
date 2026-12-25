@@ -2068,7 +2068,9 @@ export async function importBillingSchedules(client: Db, input: {
     // "ignore GymDesk next draft"). Otherwise it is stepped from the GymDesk
     // date onto the cutover, and not past the first date on or after it.
     const gymdeskNextBillOn = s.nextBillOn;
-    const chosen = s.rateEffectiveOn && /^\d{4}-\d{2}-\d{2}$/.test(s.rateEffectiveOn) && s.rateEffectiveOn >= cutover
+    const prev = await findSchedule(client, membership, memberId, s, kept);
+    // A price kept here has its own later price and date. The export's does not move its bill.
+    const chosen = !prev?.crm_amount_owned && s.rateEffectiveOn && /^\d{4}-\d{2}-\d{2}$/.test(s.rateEffectiveOn) && s.rateEffectiveOn >= cutover
       ? s.rateEffectiveOn
       : null;
     let crmNextBillOn = chosen || importedNextBillOn({
@@ -2088,7 +2090,6 @@ export async function importBillingSchedules(client: Db, input: {
       });
     }
 
-    const prev = await findSchedule(client, membership, memberId, s, kept);
     // The CRM moved this date. GymDesk's older one would bill a month twice or skip one.
     if (prev?.crm_date_owned) crmNextBillOn = isoOrNull(prev.crm_next_bill_on);
 

@@ -137,9 +137,9 @@ export async function makeWorld(database: string) {
       for (let day = Date.parse(from); day <= Date.parse(to); day += 86400000) await world.at(new Date(day).toISOString().slice(0, 10)).run();
     },
     gymdeskPaid: (kid: Kid, on: string, cents = 10000, over: Record<string, unknown> = {}) => pool.query(
-      `insert into imported_payments (location_id, gymdesk_member_id, member_id, gymdesk_ref, paid_on, amount_cents, status, kind)
-       values ($1, $2, $3, $4, $5::date, $6, $7, 'tuition')`,
-      [over.location || 'waunakee', kid.gymdesk, kid.member, `ref-${++made}`, on, cents, over.status || 'paid'],
+      `insert into imported_payments (location_id, gymdesk_member_id, member_id, gymdesk_ref, paid_on, amount_cents, status, kind, total_cents, fee_cents, tax_cents, refunded_cents)
+       values ($1, $2, $3, $4, $5::date, $6, $7, 'tuition', $8, $9, $10, $11)`,
+      [over.location || 'waunakee', kid.gymdesk, kid.member, `ref-${++made}`, on, cents, over.status || 'paid', over.total ?? null, over.fee ?? null, over.tax ?? null, over.refunded ?? null],
     ),
     deskPaid: (family: string, on: string, cents: number, over: Record<string, unknown> = {}) => recordGatewayPayment(pool as any, {
       claimKey: `desk-${++made}`, locationId: 'waunakee', familyId: family, paidOn: on, method: 'check', transactionId: null, source: 'manual',

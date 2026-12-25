@@ -336,6 +336,8 @@ test('a tuition charge the billing run made but did not save is swept in once, a
 });
 
 test('a daily tuition charge with a dropped connection is listed for staff, and one that was never sent is not', async () => {
+  // The plan an earlier test made for this student. Two at once would wait for a person.
+  await pool.query(`update imported_billing_schedules set schedule_status = 'cancelled'`);
   const membership = (await pool.query(
     `insert into memberships (family_id, location_id, plan_id, status, started_on, anchor_on, next_bill_on, autopay_method)
      values ($1, 'waunakee', $2, 'active', '2026-01-01', '2026-01-01', '2027-01-01', 'card') returning id`, [FAMILY, PLAN],

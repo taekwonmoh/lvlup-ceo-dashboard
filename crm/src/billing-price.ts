@@ -1,13 +1,15 @@
 /**
  * The next tuition payment on a profile, and changing its price.
  *
- *   POST /v1/admin/billing/schedules/:id/price  { amountCents, expectedCents, reason, confirm }
+ *   POST /v1/admin/billing/schedules/:id/price  { amountCents, expectedCents, reason, confirm, keepLater }
  *
  * This changes the billing schedule the morning run charges from, from the next bill on.
- * Bills already tried or closed keep the amount they had. Nothing here charges a card.
+ * Bills already tried or closed keep the amount they had. When another price is already set
+ * to start on a later date, keepLater says whether that change still happens. Nothing here
+ * charges a card.
  */
 import { canSeeLocation, type Actor } from './auth.ts';
-import { dueDateOf, loadSchoolBilling, merchantAccountId, scheduledCents } from './billing-plan.ts';
+import { applyImportedDiscount, dueDateOf, loadSchoolBilling, merchantAccountId, scheduledCents } from './billing-plan.ts';
 import { findCardPayload } from './card-guard.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
@@ -29,6 +31,14 @@ function priceOf(row: Record<string, any>) {
     rateEffectiveOn: asDay(row.rate_effective_on),
   }, dueOn || chicagoToday());
   return { dueOn, cents: amountCents };
+}
+
+/** The price already set to start after the next bill. Null when there is none, or it is the same. */
+function laterPrice(row: Record<string, any>, now: { dueOn: string | null; cents: number }): { on: string; cents: number } | null {
+  const on = asDay(row.rate_effective_on);
+  if (row.rate_2027_cents == null || !on || on <= (now.dueOn || chicagoToday())) return null;
+  const cents = applyImportedDiscount(Math.max(0, Number(row.rate_2027_cents)), Number(row.discount_bps || 0));
+  return cents === now.cents ? null : { on, cents };
 }
 
 const seesMoney = (actor: Actor) => (actor.access ? actor.access.revenue === true : actor.role === 'admin' || actor.canFinance === true);
@@ -59,6 +69,8 @@ async function readBill(db: Queryable, actor: Actor, membershipId: string) {
   return {
     amountCents: cents,
     nextBillOn: dueOn,
+    /** Another price is already set to start after the next payment. */
+    later: laterPrice(rows[0], { dueOn, cents }),
     planName: String(rows[0].plan_name || ''),
     scheduleId: String(rows[0].id),
     canChangePrice: seesMoney(actor),
@@ -85,24 +97,31 @@ export async function changePrice(pool: SqlPool, actor: Actor, rawId: string, bo
     if (twins.rowCount) throw new CrmError(409, 'two_schedules', 'This membership has two billing schedules. Stop one on the Billing run page first.');
     const was = priceOf(row);
     if (was.cents !== body.expectedCents) throw new CrmError(409, 'changed', 'The price changed since you looked. Nothing was changed here.', { amountCents: was.cents });
-    if (was.cents === amountCents) throw new CrmError(400, 'same_price', 'That is already the price.');
-    // The discount and the 2027 price are cleared, so what was typed is what is billed. An import leaves it alone.
+    const later = laterPrice(row, was);
+    // The same price is still a change when it stops the one that was going to start later.
+    if (was.cents === amountCents && !(later && body.keepLater === false)) throw new CrmError(400, 'same_price', 'That is already the price.');
+    if (later && typeof body.keepLater !== 'boolean') {
+      throw new CrmError(409, 'later_price', `The price is already set to change on ${later.on}. Say whether that change still happens. Nothing was changed.`, { later });
+    }
+    const kept = later && body.keepLater === true ? later : null;
+    // The discount is cleared, and the later price unless it is kept, so what was typed is what is billed. An import leaves it alone.
     await client.query(
       `update imported_billing_schedules s
-          set amount_cents = $2, discount_bps = 0, rate_2027_cents = null, rate_source = null, rate_effective_on = null, crm_amount_owned = true,
+          set amount_cents = $2, discount_bps = 0, rate_2027_cents = $3::int, rate_source = case when $3::int is null then null else rate_source end,
+              rate_effective_on = $4::date, crm_amount_owned = true,
               family_count = (select count(*)::int from memberships f join memberships me on me.family_id = f.family_id
                                where me.id = s.membership_id and f.status::text in ('active', 'past_due', 'hold', 'pending_cancel'))
         where s.id = $1`,
-      [row.id, amountCents],
+      [row.id, amountCents, kept?.cents ?? null, kept?.on ?? null],
     );
     await client.query(
       `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail) values ($1, 'billing_price_changed', 'billing_schedule', $2, $3, $4::jsonb)`,
       [actor.email, row.id, row.location_id, JSON.stringify({
         reason, membershipId: row.membership_id, nextBillOn: was.dueOn, before: {
           cents: was.cents, amountCents: Number(row.amount_cents), discountBps: Number(row.discount_bps || 0), rate2027Cents: row.rate_2027_cents, rateEffectiveOn: asDay(row.rate_effective_on),
-        }, after: { cents: amountCents },
+        }, after: { cents: amountCents, later: kept },
       })],
     );
-    return { amountCents, nextBillOn: was.dueOn, gymdeskCollects: await gymdeskCollects(client as unknown as Queryable, row, was.dueOn), charged: false };
+    return { amountCents, nextBillOn: was.dueOn, later: kept, gymdeskCollects: await gymdeskCollects(client as unknown as Queryable, row, was.dueOn), charged: false };
   });
 }

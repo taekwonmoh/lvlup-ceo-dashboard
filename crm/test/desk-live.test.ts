@@ -39,7 +39,7 @@ test('live desk paths cover today, events, leads, and sessions', () => {
 test('today totals come from CRM tables and stay zero when history is empty', async () => {
   const { db, seen } = pool((sql) => {
     if (sql.includes('from memberships') && sql.includes('headcount')) return [{ headcount: 12 }];
-    if (sql.includes('from imported_payments') && sql.includes('sum(amount_cents)')) {
+    if (sql.includes('from imported_payments') && sql.includes('sum(')) {
       if (!sql.includes("= 'paid'")) throw new Error('revenue must count paid rows only');
       return [{ cents: 4500 }];
     }
@@ -74,15 +74,16 @@ test('today totals come from CRM tables and stay zero when history is empty', as
   assert.equal(JSON.stringify(body).includes('Sandbox'), false);
 });
 
-test('today revenue adds paid pro shop sales and keeps the payments base amount', async () => {
+test('today revenue adds paid pro shop sales to what GymDesk payments really took', async () => {
   const { db, seen } = pool((sql) => {
     if (sql.includes('from memberships') && sql.includes('headcount')) return [{ headcount: 12 }];
-    if (sql.includes('from imported_payments') && sql.includes('sum(amount_cents)')) {
+    if (sql.includes('from imported_payments') && sql.includes('sum(')) {
       if (!sql.includes("= 'paid'")) throw new Error('payments must be paid');
       if (!sql.includes("not like '%referral%'")) throw new Error('referral rewards must stay out');
       if (!sql.includes("not like '%skip%'")) throw new Error('skipped invoices must stay out');
       if (!sql.includes("'retail'")) throw new Error('shop-kind payments must stay out of imported_payments');
-      if (sql.includes('total_cents')) throw new Error('tile uses amount_cents, not total_cents');
+      // GymDesk's amount is the list price, so what was paid comes from the total less the fee and tax.
+      if (!/total_cents - coalesce\(\S+fee_cents, 0\) - coalesce\(\S+tax_cents, 0\)/.test(sql)) throw new Error('payments must be what was paid, before tax and fee');
       if (sql.includes('group by')) return [{ month: '2026-12', cents: 4500 }];
       return [{ cents: 4500 }];
     }

@@ -14,7 +14,7 @@ import {
   type FinSchool,
 } from './financials.ts';
 import { listFailedPayments } from './failed-payments.ts';
-import { importedInLedgerSql } from './payments-ledger.ts';
+import { importedInLedgerSql, importedKeptSql, importedPriceSql } from './payments-ledger.ts';
 import type { SqlPool } from './query.ts';
 import type { Actor } from './auth.ts';
 
@@ -94,7 +94,7 @@ export async function liveFinancialsSummary(
 
   const collectedRows = await safeQuery(
     pool,
-    `select location_id, coalesce(sum(amount_cents), 0)::bigint as cents
+    `select location_id, coalesce(sum(${importedKeptSql('imported_payments')}), 0)::bigint as cents
        from imported_payments
       where ${PAID}
         and not ${importedInLedgerSql('imported_payments')}
@@ -106,7 +106,7 @@ export async function liveFinancialsSummary(
   );
   const todayRows = await safeQuery(
     pool,
-    `select coalesce(sum(amount_cents), 0)::bigint as cents
+    `select coalesce(sum(${importedKeptSql('imported_payments')}), 0)::bigint as cents
        from imported_payments
       where ${PAID}
         and not ${importedInLedgerSql('imported_payments')}
@@ -116,7 +116,7 @@ export async function liveFinancialsSummary(
   );
   const failedRows = await safeQuery(
     pool,
-    `select location_id, coalesce(sum(amount_cents), 0)::bigint as cents, count(*)::int as n
+    `select location_id, coalesce(sum(${importedPriceSql('imported_payments')}), 0)::bigint as cents, count(*)::int as n
        from imported_payments
       where ${FAILED}
         and paid_on <= $1::date
@@ -136,7 +136,7 @@ export async function liveFinancialsSummary(
   }
   const scheduledRows = await safeQuery(
     pool,
-    `select coalesce(sum(amount_cents), 0)::bigint as cents
+    `select coalesce(sum(${importedPriceSql('imported_payments')}), 0)::bigint as cents
        from imported_payments
       where ${SCHEDULED}
         and paid_on >= $1::date
@@ -145,7 +145,7 @@ export async function liveFinancialsSummary(
   );
   const monthRows = await safeQuery(
     pool,
-    `select to_char(paid_on, 'YYYY-MM') as month, coalesce(sum(amount_cents), 0)::bigint as cents
+    `select to_char(paid_on, 'YYYY-MM') as month, coalesce(sum(${importedKeptSql('imported_payments')}), 0)::bigint as cents
        from imported_payments
       where ${PAID}
         and not ${importedInLedgerSql('imported_payments')}
@@ -158,7 +158,7 @@ export async function liveFinancialsSummary(
   );
   const kindRows = await safeQuery(
     pool,
-    `select coalesce(nullif(kind, ''), 'other') as kind, coalesce(sum(amount_cents), 0)::bigint as cents
+    `select coalesce(nullif(kind, ''), 'other') as kind, coalesce(sum(${importedKeptSql('imported_payments')}), 0)::bigint as cents
        from imported_payments
       where ${PAID}
         and not ${importedInLedgerSql('imported_payments')}

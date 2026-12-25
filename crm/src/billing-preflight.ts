@@ -2,6 +2,7 @@
  * What to clean up before a school's daily billing is turned on, and to look at every so
  * often after. Reads only: it finds records that disagree and changes nothing.
  */
+import { OTHER_PLANS_SQL } from './billing-plan.ts';
 import type { Queryable } from './payment-link.ts';
 
 export type PreflightRow = {
@@ -115,12 +116,13 @@ const CHECKS: Array<{ id: string; title: string; sql: string }> = [
   {
     id: 'student_billed_twice',
     title: 'Students on more than one billed membership',
+    // An add-on, and two plans somebody already said are both right, are not listed.
     sql: `select m.location_id, null::text as membership_id, m.family_id::text as family_id, m.id::text as member_id,
                  btrim(concat_ws(' ', m.first_name, m.last_name)) as names, string_agg(s.plan_name, ', ' order by s.plan_name) as detail
             from members m join membership_members mm on mm.member_id = m.id
             join memberships ms on ms.id = mm.membership_id and ms.status::text in ${LIVE}
             join imported_billing_schedules s on s.membership_id = ms.id and s.schedule_status = 'active'
-           where m.location_id = any($1) and $2::date is not null
+           where m.location_id = any($1) and $2::date is not null and ${OTHER_PLANS_SQL} is not null
            group by m.id having count(distinct ms.id) > 1`,
   },
   {
