@@ -6,9 +6,15 @@ on:
     branches: [main]
 
 jobs:
-  test:
+  # The billing tests replay months of daily runs, so one machine needs too long.
+  # Every test file runs once, on one of ten machines. "test" passes only when all ten do.
+  part:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     services:
       postgres:
         image: postgres:16
@@ -66,7 +72,14 @@ jobs:
         run: npm run typecheck
       - name: Test
         working-directory: crm
-        run: npm test
+        run: node --experimental-strip-types --test --test-concurrency=1 --test-shard=${{ matrix.part }}/10 test/*.test.ts
       - name: Worker dry-run
         working-directory: crm
         run: npm run worker:dry-run
+  test:
+    needs: part
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every part passed
+        run: test "${{ needs.part.result }}" = "success"
