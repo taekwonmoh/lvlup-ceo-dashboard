@@ -262,3 +262,36 @@ for (const [name, { put, says }] of Object.entries(SETS)) {
     assert.deepEqual((await active()).map(row => row[0]), ['Standard 2027']);
   });
 }
+
+for (const [name, order, billed] of [
+  ['A, B, A', [NEW, OLD], true], ['A, B, A, B', [NEW, OLD, NEW], true], ['A, B, C, B', [NEW, THIRD, NEW], true], ['A, B, C, A', [NEW, THIRD, OLD], true],
+  ['A, B, A before anything was billed here', [NEW, OLD], false],
+] as Array<[string, Line[], boolean]>) {
+  test(`GymDesk changes the plan more than once before anybody answers (${name}): one question, one plan, and no month is missed`, async () => {
+    if (billed) await start();
+    else await load([OLD]);
+    for (const line of order) assert.deepEqual((await load([line])).plansToPick, [STUDENT]);
+    const now = order[order.length - 1];
+    // The same file again does not answer it.
+    assert.deepEqual((await load([now])).plansToPick, [STUDENT]);
+    const plans = [...new Set([OLD, ...order].map(line => line.plan))];
+    assert.deepEqual(await question(), [[true, plans.map(plan => [plan, plan !== now.plan]).sort()]]);
+    if (!billed) await w.card((await lines())[0].family_id, 'waunakee', '81800001');
+    await w.through('2027-01-11', '2027-02-04');
+    assert.equal(w.charges.length, billed ? 1 : 0);
+    await use(await idOf(now.plan));
+    const left = await active();
+    assert.deepEqual(left.map(row => row[0]), [now.plan]);
+    assert.deepEqual((await load([now])).plansToPick, []);
+    if (!billed) return;
+    await w.through('2027-02-04', '2027-03-10');
+    assert.deepEqual(charged().slice(1), [['2027-02-05', now.cents ?? 10000], ['2027-03-05', now.cents ?? 10000]]);
+  });
+}
+
+test('one of two right plans is missing from one file and comes back: nobody is asked', async () => {
+  const weapons = { id: STUDENT, plan: 'Weapons', cents: 3000 };
+  await start();
+  for (const listed of [[OLD, weapons], [weapons], [OLD, weapons], [OLD, weapons], [OLD], [OLD, weapons]]) assert.deepEqual((await load(listed)).plansToPick, [], listed.map(line => line.plan).join(', '));
+  assert.deepEqual((await active()).map(row => row[0]).sort(), ['Standard', 'Weapons']);
+});

@@ -139,3 +139,72 @@ test('the desk money for a disputed part is given back: that part is owed again,
   // The card paid this bill once already, so it is not offered again.
   assert.deepEqual(await waiting(), [['payment_disputed', 7000, null]]);
 });
+
+const chargeRest = async (kid: Kid, cents: number, itemId?: string) => {
+  const body = { confirm: true, expectedCents: cents, dueOn: itemId ? undefined : JAN, action: 'charge_now' };
+  return (await ask('POST', itemId ? `/v1/admin/billing/items/${itemId}/retry` : `/v1/admin/billing/schedules/${kid.schedule}/decide`, body)).status;
+};
+const deskRefund = (ref: string) => withTx(db(), async client => {
+  const paid = (await loadPaidPayment(client as any, { paymentRef: ref }))!;
+  await saveMoneyBack(client, { claimKey: `part-${++n}`, type: 'refund', paid, lines: paid.lines, on: w.today(), transactionId: null, invoiceNumber: null, reason: 'Given back', actorEmail: 'desk@example.test' });
+});
+const parts = async (kid: Kid) => (await w.item(kid, JAN)).settled_with.filter((part: any) => part.cents).map((part: any) => part.cents);
+
+for (const how of ['the bank takes it', 'the desk gives it back'] as const) {
+  for (const then of ['card returned', 'card stopped', 'paid first, then card returned'] as const) {
+    test(`a desk part goes back after a card paid the rest: it is owed again. ${how}, ${then}`, async () => {
+      const kid = await w.kid();
+      const desk = String((await w.deskPaid(kid.family, JAN, 4000, { memberId: kid.member })).paymentRef);
+      await w.run();
+      assert.equal(await chargeRest(kid, 6000), 'charged');
+      assert.deepEqual([w.charges.map(charge => charge.cents), (await w.item(kid, JAN)).status, await parts(kid)], [[6000], 'charged', [4000]]);
+      if (how === 'the bank takes it') await takes(desk, null, 'return');
+      else {
+        // Taken for this very bill, as when an earlier part of it had gone back.
+        await w.pool.query(`update manual_payments set membership_id = $2, period_on = $3::date where payment_ref = $1::uuid`, [desk, kid.membership, JAN]);
+        await deskRefund(desk);
+      }
+      const [status, staff, cents, ledger, ledgerCents] = await bill(kid);
+      assert.deepEqual([['declined', 'skipped'].includes(status), staff, cents, ledger, ledgerCents, await parts(kid)], [true, true, 4000, 'failed', 4000, []]);
+      await w.through('2027-01-02', '2027-01-10');
+      assert.equal(w.charges.length, 1, 'no card is tried for it');
+      if (then === 'paid first, then card returned') {
+        await w.at('2027-01-11').deskPaid(kid.family, '2027-01-11', 4000);
+        await w.run();
+        assert.equal((await w.item(kid, JAN)).status, 'settled');
+      }
+      if (then === 'card stopped') await withTx(db(), async client => reopenReturnedBill(client, String((await w.item(kid, JAN)).gateway_transaction_id)));
+      await takes(await cardPayment(kid), null, 'return');
+      assert.equal((await bill(kid))[2], then === 'paid first, then card returned' ? 6000 : 10000);
+    });
+  }
+}
+
+test('an ordinary sale paid part, a card paid the rest, and the bank takes the ordinary sale back', async () => {
+  const kid = await w.kid();
+  const desk = String((await w.deskPaid(kid.family, JAN, 4000, { memberId: kid.member })).paymentRef);
+  await w.run();
+  assert.equal(await chargeRest(kid, 6000), 'charged');
+  await takes(desk, 1000, 'return');
+  assert.deepEqual([await bill(kid), await parts(kid)], [open(1000), [3000]]);
+  await takes(desk, 3000, 'return');
+  assert.deepEqual([await bill(kid), await parts(kid)], [open(4000), []]);
+  await takes(await cardPayment(kid), 2000, 'chargeback');
+  assert.deepEqual(await bill(kid), open(6000));
+});
+
+test('part of an older bill was paid at the register since: the card is not charged for all of it', async () => {
+  const kid = await w.kid();
+  w.answers.set(kid.profile, ['decline', 'decline', 'decline', 'decline']);
+  await w.run();
+  await w.at('2027-01-02').deskPaid(kid.family, '2027-01-02', 4000);
+  const item = await w.item(kid, JAN);
+  const before = w.charges.length;
+  await w.run();
+  assert.deepEqual((await waiting()).map((row: any) => row.slice(1)), [[10000, null]]);
+  await assert.rejects(chargeRest(kid, 10000, item.id), { code: 'part_paid' });
+  assert.equal(w.charges.length, before);
+  await w.deskPaid(kid.family, '2027-01-02', 6000);
+  await w.at('2027-01-03').run();
+  assert.deepEqual([(await w.item(kid, JAN)).status, (await parts(kid)).sort()], ['settled', [4000, 6000]]);
+});

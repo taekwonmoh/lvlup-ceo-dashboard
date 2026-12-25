@@ -21,6 +21,9 @@ export const DESK_RUN_ACTOR = 'system:desk-payments';
 /** Passed without a payment, for a reason that will not change by waiting. */
 const PASSED = new Set(['skipped_by_staff', 'already_handled', 'already_paid', 'no_charge']);
 
+/** A hold moved this bill. That is saved once its day came, or the payments taken for the days after it stay on the old days. */
+const moves = (line: PlanLine, today: string) => line.deskOnly && line.dueOn <= today && line.kind === 'due' && line.reason === 'on_hold' && !!line.moveTo;
+
 const closes = (line: PlanLine, today: string) => line.deskOnly && line.dueOn <= today && !line.creditCents
   && ((line.action === 'settle' && line.reason === 'crm_payment') || (line.kind === 'due' && line.action === 'skip' && PASSED.has(line.reason || '') && !!line.moveTo));
 
@@ -41,7 +44,7 @@ export async function settleDeskBills(pool: SqlPool, input: { familyId?: string 
     out.families += 1;
     try {
       const { lines, config } = await planFamily(pool, { scheduleId: String(family.schedule_id), on: today });
-      const ready = lines.filter(line => closes(line, today));
+      const ready = lines.filter(line => closes(line, today) || moves(line, today));
       if (!ready.length) continue;
       const runId = await startRun(pool, { on: today, mode: 'live', triggeredBy: 'manual', actorEmail: DESK_RUN_ACTOR, locationIds: family.schools.length ? family.schools : [...LOCATION_IDS] });
       const ctx: RunContext = { pool, env: {}, deps: {}, runId, on: today, now, config };

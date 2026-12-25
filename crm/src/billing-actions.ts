@@ -31,7 +31,7 @@ import { changePrice } from './billing-price.ts';
 import { lockHolds, moveBillingDay, setBillDate } from './billing-schedule.ts';
 import { billingConfigView, firstRunPreview, patchBillingConfig, schoolStatus } from './billing-settings.ts';
 import { billsWaiting, ITEM_SQL, itemView } from './billing-waiting.ts';
-import { CAN_APPROVE, lineView, REASON_TEXT, reasonText } from './billing-words.ts';
+import { CAN_APPROVE, lineView, partPaidSince, REASON_TEXT, reasonText } from './billing-words.ts';
 import { closeRescueForBill } from './card-rescue.ts';
 import { findCardPayload } from './card-guard.ts';
 import {
@@ -158,6 +158,9 @@ async function chargeNow(pool: SqlPool, env: RecurringBillingEnv, deps: DailyRun
   if (line.reason === 'account_credit') throw new CrmError(409, 'covered_by_credit', 'A credit covers this whole bill, so there is nothing to charge. The next morning run closes it.');
   if (line.action === 'settle') throw new CrmError(409, 'already_paid', 'A payment for this bill was already found. Nothing was charged.');
   if (line.action !== 'charge' && !CAN_APPROVE.has(line.reason || '')) throw new CrmError(409, 'not_chargeable', `${reasonText(line.reason)} Nothing was charged.`);
+  if (partPaidSince(line)) {
+    throw new CrmError(409, 'part_paid', 'The family paid part of this already. Take the rest at the register as tuition. The next morning run then closes this bill. Nothing was charged.');
+  }
   if (!line.method) throw new CrmError(409, 'no_saved_method', 'This family has no saved payment method that works here. Nothing was charged.');
   if (Number(input.body.expectedCents) !== line.totalCents) {
     throw new CrmError(409, 'preview_changed', 'The amount changed since you looked. Nothing was charged.', { totalCents: line.totalCents });
@@ -278,7 +281,7 @@ async function decideSchedule(pool: SqlPool, env: RecurringBillingEnv, deps: Dai
     const to = String(body.on || '');
     if (!DAY.test(to) || to < today || to > addDays(today, 400)) throw new CrmError(400, 'bad_date', 'Pick a day from today on.');
     const thenOn = await withTx(pool, async client => {
-      const after = await moveBillingDay(client, { scheduleId: schedule.id, to });
+      const after = await moveBillingDay(client, { scheduleId: schedule.id, from: dueOn, to });
       await audit(client, actor, 'bill_date_moved', entity, { from: dueOn, to, thenOn: after, note: note || undefined });
       return after;
     });

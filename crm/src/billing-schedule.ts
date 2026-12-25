@@ -94,20 +94,22 @@ async function moveDeskPayment(client: Sql, input: { scheduleId: string; from: s
 
 /**
  * Move a member's billing to another day for good: this bill, and every one after it counted
- * from there. Returns the bill date after that one.
+ * from there. Returns the bill date after that one. `from` is the bill the person looked at: a
+ * payment saved a moment ago may have closed it, and then the next one stays where it is.
  */
-export async function moveBillingDay(client: Sql, input: { scheduleId: string; to: string }): Promise<string | null> {
+export async function moveBillingDay(client: Sql, input: { scheduleId: string; from?: string | null; to: string }): Promise<string | null> {
   // A hold being placed locks the membership first and this locks the schedule first. Taking turns, neither is refused.
   const whose = (await client.query(`/* hold-billing */ select membership_id::text as id from imported_billing_schedules where id = $1`, [input.scheduleId])).rows[0];
   if (whose?.id) await lockHolds(client, String(whose.id));
   const was = (await client.query(`select coalesce(crm_next_bill_on, gymdesk_next_bill_on)::text as due_on from imported_billing_schedules where id = $1 for update`, [input.scheduleId])).rows[0];
+  if (input.from !== undefined && (was?.due_on ?? null) !== input.from) throw new CrmError(409, 'other_bill', 'That is not this member\'s oldest open bill any more. Nothing was changed. Load it again.');
   if (was?.due_on && was.due_on !== input.to) {
     const move = { scheduleId: input.scheduleId, from: String(was.due_on), to: input.to };
     await moveChosenCredit(client, move);
     await moveOneTimeChange(client, move);
     await moveDeskPayment(client, { ...move, anchorDay: dayOf(input.to) });
   }
-  await setBillDate(client, input);
+  await setBillDate(client, { scheduleId: input.scheduleId, to: input.to });
   // A person picked a day after the hold. The hold does not move the bill again from there.
   await client.query(
     `update holds h set bill_move = 'done' from imported_billing_schedules s

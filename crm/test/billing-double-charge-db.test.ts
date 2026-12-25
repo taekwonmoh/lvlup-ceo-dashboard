@@ -214,6 +214,33 @@ test('the payment history counts once it is merged, whole, and made on the start
   assert.equal(await isLoaded(), false, 'the CRM knows a later payment than the file has, so the file was cut off');
 });
 
+test('a payment history file with only the days from the start on does not prove the days before it', async () => {
+  const kid = await w.kid();
+  const file = async (id: string, firstOn: string, exportedOn: string, day: string) => {
+    await w.pool.query(`insert into gymdesk_history_loads (id, location_id, source, exported_on, first_on, complete_through, row_count, total_cents, merged_at)
+      values ($1, 'waunakee', 'payments', $2::date, $3::date, $2::date - 1, 1, 4200, $2::date + time '19:00')`, [id, exportedOn, firstOn]);
+    await w.pool.query(`insert into gymdesk_history_rows (load_id, row_no, location_id, gymdesk_ref, paid_on, status, amount_cents, total_cents) values ($1, 2, 'waunakee', $1, $2::date, 'paid', 4200, 4200)`, [id, day]);
+    // Added by the file, so it carries the moment the file was merged.
+    await w.pool.query(`insert into imported_payments (location_id, gymdesk_member_id, gymdesk_ref, paid_on, amount_cents, status, kind, imported_at) values ('waunakee', 'gd-other', $1, $2::date, 4200, 'paid', 'tuition', $3::date + time '19:00')`, [id, day, exportedOn]);
+  };
+  await noRows();
+  await gymdeskRow({ on: '2026-12-10', status: 'paid' });
+  await file('waunakee:payments:0123456789a1', '2027-01-01', '2027-01-02', '2027-01-01');
+  assert.equal(await isLoaded('2027-01-02'), false, 'December 11 to 31 is in no file');
+  await w.at('2027-01-02').run();
+  assert.equal(w.charges.length, 0);
+  // An older file that goes up to it closes the gap.
+  await file('waunakee:payments:0123456789a2', '2024-01-01', '2027-01-01', '2026-12-31');
+  assert.equal(await isLoaded('2027-01-02'), true);
+  await w.run();
+  assert.deepEqual(profiles(), [kid.profile]);
+  // One whole file made since does as well, with or without the short one.
+  await noRows();
+  await file('waunakee:payments:0123456789a1', '2027-01-01', '2027-01-02', '2027-01-01');
+  await wholeLoad({ asOf: '2027-01-02', exportedOn: '2027-01-02' });
+  assert.equal(await isLoaded('2027-01-02'), true);
+});
+
 test('a line that repeats, or shares a subscription id, does not break the load', async () => {
   const lines: Line[] = [{ id: '10000702', sub: 'sub-1' }, { id: '10000702', sub: 'sub-1' }, { id: '10000702', sub: 'sub-1', cents: 4000 }, { id: '10000703' }, { id: '10000703' }];
   for (let i = 0; i < 2; i++) {

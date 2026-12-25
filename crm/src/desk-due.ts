@@ -62,8 +62,8 @@ async function billDue(db: Queryable, actor: Actor, due: Record<string, unknown>
   }
   if (bill.state === 'paid') throw new CrmError(409, 'already_paid', `This payment is already recorded as paid. ${sale.nothing}`);
   const found: DeskDue = {
-    key: `bill:${scheduleId}:${dueOn}`, category: goNinja(bill.locationId) ? 'gn_classes' : 'tuition', addsFee: true,
-    membershipId: bill.membershipId, periodOn: dueOn, refId: null, ...(bill.seenCents > 0 ? { seenCents: bill.seenCents } : {}),
+    key: `bill:${scheduleId}:${bill.paidOnDay}`, category: goNinja(bill.locationId) ? 'gn_classes' : 'tuition', addsFee: true,
+    membershipId: bill.membershipId, periodOn: bill.paidOnDay, refId: null, ...(bill.seenCents > 0 ? { seenCents: bill.seenCents } : {}),
   };
   // A card with no answer has its own message, which says where to look.
   if (bill.state !== 'desk') await assertNotPaid(db, found, sale.nothing);

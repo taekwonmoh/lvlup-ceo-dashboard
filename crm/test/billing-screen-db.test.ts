@@ -322,6 +322,23 @@ test('moving a bill moves the billing day, and the month after is billed on the 
   assert.deepEqual(w.charges.map(row => row.at), ['2027-01-25', '2027-02-25']);
 });
 
+test('a bill that is closed while somebody moves it is not moved, and neither is the one after it', async () => {
+  const kid = await w.kid({ dueOn: '2027-01-05', anchor: 5 });
+  // The payment has the line, and is a moment away from being saved.
+  const paying = await w.pool.connect();
+  await paying.query('begin');
+  await paying.query(`update imported_billing_schedules set crm_next_bill_on = '2027-02-05', crm_date_owned = true where id = $1`, [kid.schedule]);
+  const move = decide(kid, { action: 'move_to', on: '2027-01-25', dueOn: '2027-01-05' }).then(body => body, err => err);
+  for (let i = 0; i < 100; i += 1) {
+    if (Number((await w.one(`select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`)).count)) break;
+    await new Promise(done => setTimeout(done, 20));
+  }
+  await paying.query('commit');
+  paying.release();
+  assert.equal((await move).code, 'other_bill');
+  assert.equal((await w.one(`select crm_next_bill_on::text as on from imported_billing_schedules where id = $1`, [kid.schedule])).on, '2027-02-05');
+});
+
 /** Runs something right after the first card is charged. */
 const afterFirst = (then: () => Promise<unknown>) => {
   const charge = w.deps().attemptCharge as any;

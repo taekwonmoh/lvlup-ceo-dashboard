@@ -2329,8 +2329,10 @@ export async function importBillingSchedules(client: Db, input: {
   }
   // The daily run holds a new line for a student whose old line this load no longer has. See replacesSql in billing-plan.ts.
   if (kept.length && unread.every(id => id)) {
+    // A line that was gone and is back is new again. Otherwise a plan changed twice before anybody answered would leave two plans and no question.
     await client.query(
-      `update imported_billing_schedules set gymdesk_seen_at = now(), gymdesk_missing_at = null where id = any($1::uuid[])`, [kept],
+      `update imported_billing_schedules set gymdesk_first_seen_at = case when gymdesk_missing_at is null then gymdesk_first_seen_at else now() end,
+              gymdesk_seen_at = now(), gymdesk_missing_at = null where id = any($1::uuid[])`, [kept],
     );
     const loaded = outcomes.filter(row => row.membershipId);
     await client.query(

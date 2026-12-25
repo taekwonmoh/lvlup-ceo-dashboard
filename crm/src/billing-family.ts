@@ -9,7 +9,7 @@ import { planBillingRun, type BillingPlan, type PlanLine, type RecurringConfig, 
 import { CrmError } from './errors.ts';
 import type { Queryable } from './payment-link.ts';
 
-export async function planFamily(db: Queryable, input: { scheduleId: string; on: string; config?: RecurringConfig }): Promise<BillingPlan> {
+export async function planFamily(db: Queryable, input: { scheduleId: string; on: string; since?: string; config?: RecurringConfig }): Promise<BillingPlan> {
   const scheduleIds = (await db.query(
     `select o.id::text as id
        from imported_billing_schedules s left join memberships ms on ms.id = s.membership_id
@@ -17,7 +17,7 @@ export async function planFamily(db: Queryable, input: { scheduleId: string; on:
       where s.id = $1`,
     [input.scheduleId],
   )).rows.map(row => String(row.id));
-  return planBillingRun(db, { on: input.on, locationIds: [...LOCATION_IDS], scheduleIds, config: input.config });
+  return planBillingRun(db, { on: input.on, since: input.since, locationIds: [...LOCATION_IDS], scheduleIds, config: input.config });
 }
 
 /**

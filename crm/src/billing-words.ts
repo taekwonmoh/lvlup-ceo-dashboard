@@ -81,17 +81,20 @@ export const CAN_APPROVE = new Set<string>([
   'gymdesk_unclear', 'gymdesk_hold', 'gymdesk_also_paid', 'gymdesk_during_hold', 'other_plan_charged', 'other_school_payment', 'declined', 'charge_error', 'answered_not_charged', 'payment_refunded', 'retry_later', 'over_day_cap',
 ]);
 
+/** The family paid part of an older bill since. Charging the whole bill would take that part twice, so the rest is taken at the register. */
+export const partPaidSince = (line: PlanLine): boolean => line.kind === 'retry' && line.reason === 'partial_payment' && line.deskPaidCents > 0;
+
 export type ChargeOffer = { totalCents: number; tuitionCents: number; creditCents: number; feeCents: number; methodLabel: string };
 
 /** What a person would charge by saying yes to this bill now. Null when it cannot be charged. */
 export function chargeOffer(line: PlanLine | undefined): ChargeOffer | null {
-  if (!line || line.blockedBy || !line.method || (line.action !== 'charge' && !CAN_APPROVE.has(line.reason || ''))) return null;
+  if (!line || line.blockedBy || !line.method || partPaidSince(line) || (line.action !== 'charge' && !CAN_APPROVE.has(line.reason || ''))) return null;
   return { totalCents: line.totalCents, tuitionCents: line.tuitionCents, creditCents: line.creditCents, feeCents: line.feeCents, methodLabel: line.method.label };
 }
 
 /** A bill as the screen gets it. No card network ids, and not which credits pay it. */
 export function lineView(line: PlanLine) {
-  const { method, creditUses: _uses, creditsSeen: _seen, memberIds: _members, graceDays: _grace, deskPaidCents, ...rest } = line;
+  const { method, creditUses: _uses, creditsSeen: _seen, memberIds: _members, graceDays: _grace, paidOnDay: _stored, deskPaidCents, ...rest } = line;
   return {
     ...rest,
     paidCents: line.kind === 'due' ? deskPaidCents : 0,

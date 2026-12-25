@@ -21,7 +21,7 @@ export type PlanChoice = {
   amountCents: number; nextBillOn: string | null;
   /** The day GymDesk stopped listing it. Null when GymDesk still lists it. */
   goneSince: string | null;
-  /** The day it first came in. */
+  /** The day it came in, or came back. */
   since: string;
 };
 
@@ -39,7 +39,7 @@ const BILLED = (alias: string) => `exists (select 1 from imported_billing_schedu
   where o.schedule_status = 'active' and oms.status::text in ${LIVE} and ${replacesSql(alias, 'o')})`;
 
 const LINES = () => `
-  select s.id::text as id, s.gymdesk_first_seen_at::text as first_at, s.location_id, s.gymdesk_member_id, s.membership_id::text as membership_id, s.plan_name, s.amount_cents, s.discount_bps, s.billing_cadence,
+  select s.id::text as id, ms.created_at::text as first_at, s.location_id, s.gymdesk_member_id, s.membership_id::text as membership_id, s.plan_name, s.amount_cents, s.discount_bps, s.billing_cadence,
          s.rate_2027_cents, s.rate_effective_on::text as rate_effective_on, s.crm_date_owned, s.crm_next_bill_on::text as crm_next_bill_on, s.gymdesk_next_bill_on::text as gymdesk_next_bill_on,
          (s.gymdesk_missing_at at time zone 'America/Chicago')::date::text as gone_since, (s.gymdesk_first_seen_at at time zone 'America/Chicago')::date::text as since,
          ms.family_id::text as family_id, ms.prepaid,

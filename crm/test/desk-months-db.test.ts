@@ -8,6 +8,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { after, before, beforeEach, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { upcomingBill } from '../src/billing-price.ts';
+import { refreshHoldDate } from '../src/billing-schedule.ts';
 import { runDailyJobs } from '../src/daily-jobs.ts';
 import { runDailyRecurringBilling } from '../src/daily-recurring-billing.ts';
 import { chicagoToday } from '../src/dates.ts';
@@ -79,6 +80,7 @@ before(async () => {
 });
 after(async () => { mock.timers.reset(); await closeDesk(); });
 beforeEach(async () => {
+  for (const table of ['tuition_credit_events', 'tuition_credits']) await pool.query(`delete from ${table}`);
   await clearMoney();
   charged.length = 0;
   gateway.answer = 'approve';
@@ -563,4 +565,286 @@ for (const by of ['cash', 'card'] as const) {
       assert.ok(tried > 20, `tried ${tried}`);
     });
   }
+}
+
+// ---------------------------------------------------------------------------
+// Credits, holds, price changes, and part payments around a month the desk took
+// ---------------------------------------------------------------------------
+
+const credit = async (cents: number) => pool.query(`insert into tuition_credits (family_id, member_id, location_id, amount_cents, remaining_cents, reason, note) values ($1, $2, 'waunakee', $3, $3, 'manual_staff', 'Test')`, [FAMILY, MEMBER, cents]);
+const hold = async (startOn: string, endOn: string, billingMode = 'keep_day_prorate') => {
+  const res = await freezeMembership(pool as any, { MEMBERSHIP_LIFECYCLE_ENABLED: '1' } as any, { actor: ownerActor, membershipId: membership, startOn, endOn, reason: 'travel', billingMode } as any);
+  assert.equal(res.status, 201);
+  return res;
+};
+/** What the desk is offered next, and nothing else. */
+const offered = async () => (await shown())[2];
+/** Take what is offered. Answers the day and the amount. */
+const takeOffered = async () => {
+  const [day, cents] = (await offered()).split(' ');
+  assert.equal((await cash(day, Number(cents))).status, 201, `${day} ${cents}`);
+  return `${day} ${cents}`;
+};
+const refOf = async (day: string) => (await paid()).find(row => row.on === day)!.ref;
+
+for (const cents of [5000, 15000, 20000]) {
+  test(`billing is off and the family has a ${cents / 100} credit: the desk takes each month once, and the credit waits`, async () => {
+    await credit(cents);
+    assert.equal(await takeOffered(), '2026-11-19 15000');
+    assert.equal(await takeOffered(), '2026-12-19 15000');
+    assert.deepEqual(await shown(), ['2026-12-19', 'paid', '2027-01-19 15000']);
+    assert.equal(code(await cash('2026-12-19')), 'already_paid');
+    at('2026-12-19');
+    await settleDeskBills(pool as any);
+    assert.deepEqual(await shown(), ['2027-01-19', 'due', '2027-01-19 15000']);
+    assert.equal((await pool.query('select sum(remaining_cents)::int as cents from tuition_credits')).rows[0].cents, cents);
+  });
+
+  test(`a ${cents / 100} credit added after two months were paid at the desk leaves both of them paid`, async () => {
+    await cash('2026-11-19');
+    await cash('2026-12-19');
+    await credit(cents);
+    assert.deepEqual(await shown(), ['2026-12-19', 'paid', '2027-01-19 15000']);
+    assert.equal(code(await cash('2026-12-19')), 'already_paid');
+    assert.equal(await takeOffered(), '2027-01-19 15000');
+    assert.equal(await offered(), '2027-02-19 15000');
+  });
+}
+
+test('after a hold, the part of a paid month the bank took back is asked for once', async () => {
+  for (const day of ['2026-11-19', '2026-12-19', '2027-01-19']) await cash(day);
+  at('2026-12-08');
+  await hold('2027-01-10', '2027-01-30');
+  assert.equal(await offered(), '2027-03-19 15000');
+  await bankTakes(await refOf('2027-01-19'), 6000, 'return', '2026-12-10');
+  assert.equal(await takeOffered(), '2027-02-19 6000');
+  assert.equal(await takeOffered(), '2027-03-19 15000');
+  // The hold comes and goes, and the days are saved. Every month stays paid.
+  for (const day of ['2026-12-19', '2027-01-19', '2027-02-01', '2027-02-19', '2027-03-19']) { at(day); await settleDeskBills(pool as any); assert.equal(await offered(), '2027-04-19 15000', day); }
+  assert.deepEqual((await items()).map(row => row.slice(0, 2)), [['2026-11-19', 'settled'], ['2026-12-19', 'settled'], ['2027-02-19', 'settled'], ['2027-03-19', 'settled']]);
+});
+
+for (const how of ['the bank takes it back', 'it is given back at the desk'] as const) {
+  test(`after a hold, one of two months paid ahead goes back whole and is paid again: ${how}`, async () => {
+    await allowRefunds();
+    for (const day of ['2026-11-19', '2026-12-19', '2027-01-19', '2027-02-19']) await cash(day);
+    at('2026-12-08');
+    await hold('2027-01-10', '2027-01-30');
+    const january = await refOf('2027-01-19');
+    if (how === 'the bank takes it back') await bankTakes(january, 15000, 'return', '2026-12-10');
+    else assert.equal((await refund(january, 15000)).status, 201);
+    assert.equal(await takeOffered(), '2027-02-19 15000');
+    assert.equal(await offered(), '2027-04-19 15000');
+    for (const day of ['2027-02-19', '2027-03-19']) assert.equal(code(await cash(day)), 'already_paid', day);
+    at('2027-04-01');
+    await settleDeskBills(pool as any);
+    assert.deepEqual([await shown(), (await lists()).preview, (await lists()).family], [['2027-04-19', 'due', '2027-04-19 15000'], [], 0]);
+  });
+}
+
+test('a month paid after a hold was placed follows the hold when it gets longer, shorter, or is taken off', async () => {
+  for (const day of ['2026-11-19', '2026-12-19']) await cash(day);
+  at('2026-12-08');
+  await hold('2027-01-10', '2027-01-30');
+  const until = async (endOn: string) => {
+    await pool.query(`update holds set end_on = $1::date where start_on = '2027-01-10'`, [endOn]);
+    await pool.query(`update membership_freezes set end_on = $1::date where start_on = '2027-01-10'`, [endOn]);
+  };
+  assert.equal(await takeOffered(), '2027-02-19 15000');
+  assert.equal(await offered(), '2027-03-19 15000');
+  await until('2027-02-25');
+  assert.equal(await offered(), '2027-04-19 15000');
+  await until('2027-01-12');
+  assert.equal(await offered(), '2027-02-19 15000');
+  await until('2027-01-30');
+  assert.equal(await offered(), '2027-03-19 15000');
+});
+
+test('a month paid again after a hold is not past due when recurring billing starts before the hold', async () => {
+  for (const day of ['2026-11-19', '2026-12-19', '2027-01-19']) await cash(day);
+  at('2026-12-08');
+  await hold('2027-01-10', '2027-01-30', 'shift');
+  await bankTakes(await refOf('2027-01-19'), 15000, 'return', '2026-12-10');
+  const again = await takeOffered();
+  assert.equal(again, '2027-02-09 15000');
+  await turnOn('2027-01-15');
+  for (const day of ['2027-01-19', '2027-02-01', '2027-02-09', '2027-02-20']) { at(day); await run(); }
+  assert.deepEqual([charged, (await lists()).attention, (await lists()).family], [[], [], 0]);
+  at('2027-03-09');
+  await run();
+  assert.deepEqual(charged, [15000]);
+});
+
+test('a long hold that moves the billing day still shows the desk which payment comes after it', async () => {
+  await cash('2026-11-19');
+  at('2026-12-08');
+  await hold('2026-12-10', '2027-02-28', 'shift');
+  at('2026-12-19');
+  assert.match(String(await offered()), /^2027-03-\d\d 15000$/);
+});
+
+test('a hold that is not here yet and moves the billing day far: the desk can take the payment after it now', async () => {
+  await cash('2026-11-19');
+  await cash('2026-12-19');
+  at('2026-12-08');
+  await hold('2027-01-10', '2027-03-20', 'shift');
+  // January 19 and 70 days.
+  assert.equal(await offered(), '2027-03-30 15000');
+});
+
+for (const first of ['the payment goes back', 'the price goes down'] as const) {
+  test(`a month paid ahead goes back and the price goes down (${first} first): the new price is asked for once`, async () => {
+    await cash('2026-11-19');
+    await cash('2026-12-19');
+    const lower = () => pool.query('update imported_billing_schedules set amount_cents = 12000');
+    if (first === 'the price goes down') await lower();
+    await bankTakes(await refOf('2026-12-19'), 15000, 'return', '2026-11-25');
+    if (first !== 'the price goes down') await lower();
+    assert.equal(await takeOffered(), '2026-12-19 12000');
+    assert.deepEqual(await shown(), ['2026-12-19', 'paid', '2027-01-19 12000']);
+    at('2026-12-19');
+    await settleDeskBills(pool as any);
+    assert.deepEqual(await shown(), ['2027-01-19', 'due', '2027-01-19 12000']);
+  });
+}
+
+test('the price goes down and the bank takes part back: the same is asked for before the day and after it', async () => {
+  const asked: string[] = [];
+  for (const when of ['before', 'after']) {
+    await pool.query('delete from recurring_billing_items');
+    await pool.query('delete from billing_charge_ledger');
+    await pool.query('delete from manual_payments');
+    await pool.query(`update imported_billing_schedules set amount_cents = 15000, crm_next_bill_on = '2026-11-19', crm_billed_through_on = null`);
+    at('2026-11-10');
+    await cash('2026-11-19');
+    await pool.query('update imported_billing_schedules set amount_cents = 12000');
+    const ref = await refOf('2026-11-19');
+    if (when === 'after') { at('2026-11-19'); await settleDeskBills(pool as any); }
+    await bankTakes(ref, 5000, 'return', '2026-11-19');
+    asked.push(await offered());
+    // 100.00 of 120.00 is still here.
+    assert.equal(asked[asked.length - 1], '2026-11-19 2000', when);
+  }
+});
+
+for (const when of ['before its day', 'on its day'] as const) {
+  test(`a plain part payment goes back after the desk took the rest, ${when}: that part is asked for once`, async () => {
+    if (when === 'before its day') at('2026-11-10');
+    assert.equal((await cash(null, 5000)).status, 201);
+    const plain = (await paid())[0].ref;
+    assert.equal(await takeOffered(), '2026-11-19 10000');
+    await bankTakes(plain, 5000, 'return', '2026-11-19');
+    assert.equal(await offered(), '2026-11-19 5000');
+    at('2026-11-20');
+    await settleDeskBills(pool as any);
+    assert.equal(await takeOffered(), '2026-11-19 5000');
+    assert.deepEqual(await shown(), ['2026-12-19', 'due', '2026-12-19 15000']);
+  });
+}
+
+test('a plain part payment and the rest at the desk stay paid when the price goes up, and the part is not used again', async () => {
+  at('2026-11-10');
+  await cash(null, 5000);
+  assert.equal(await takeOffered(), '2026-11-19 10000');
+  await pool.query('update imported_billing_schedules set amount_cents = 17000');
+  assert.deepEqual(await shown(), ['2026-11-19', 'paid', '2026-12-19 17000']);
+  at('2026-11-19');
+  await settleDeskBills(pool as any);
+  assert.deepEqual(await shown(), ['2026-12-19', 'due', '2026-12-19 17000']);
+});
+
+test('recurring billing is on and a part was paid as a plain sale: every screen and the charge ask for the rest only', async () => {
+  await turnOn('2026-11-19');
+  await cash(null, 5000);
+  await run();
+  assert.deepEqual([charged, (await lists()).preview, (await lists()).attention], [[], [['2026-11-19', 'partial_payment', 10000]], [['2026-11-19', 'partial_payment', 10000, 5000]]]);
+  at('2026-11-26');
+  await run();
+  assert.deepEqual([(await lists()).attention, (await lists()).family], [[['2026-11-19', 'partial_payment', 10000, 5000]], 10000]);
+});
+
+test('a credit does not pay a month the desk already took when recurring billing starts before its new day', async () => {
+  for (const day of ['2026-11-19', '2026-12-19', '2027-01-19']) await cash(day);
+  at('2026-12-08');
+  await hold('2027-01-10', '2027-01-30');
+  await credit(15000);
+  await turnOn('2027-01-15');
+  for (const day of ['2027-01-19', '2027-02-01', '2027-02-19']) { at(day); await run(); }
+  const left = async () => (await pool.query('select sum(remaining_cents)::int as cents from tuition_credits')).rows[0].cents;
+  assert.deepEqual([charged, await left(), (await items()).at(-1)!.slice(0, 3)], [[], 15000, ['2027-02-19', 'settled', 'crm_payment']]);
+  at('2027-03-19');
+  await run();
+  assert.deepEqual([charged, await left()], [[], 0]);
+});
+
+test('a card charge with no answer for a month a hold moves is still found, and that month is not taken again', async () => {
+  await cash('2026-11-19');
+  await cash('2026-12-19');
+  gateway.answer = 'drop';
+  await byCard('2027-01-19');
+  gateway.answer = 'approve';
+  at('2026-12-08');
+  await hold('2027-01-10', '2027-01-30');
+  const now = await next();
+  assert.deepEqual([now.deskBill, now.deskAhead, now.deskOpen.dueOn], [null, null, '2027-02-19']);
+});
+
+/** Numbers that look random and are the same every time. */
+const dice = (seed: number) => () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+
+for (let seed = 1; seed <= 20; seed += 1) {
+  test(`whatever happens between payments, the desk is owed one price for each month and no more: ${seed}`, async () => {
+    await allowRefunds();
+    const roll = dice(seed * 7919);
+    const pick = <T>(list: T[]): T => list[Math.floor(roll() * list.length)];
+    const days = Array.from({ length: 30 }, (_, index) => new Date(Date.UTC(2026, 10 + index, 19)).toISOString().slice(0, 10));
+    const log: string[] = [];
+    let held: [string, string] | null = null;
+    let today = '2026-11-10';
+    at(today);
+    const kept = async () => (await pool.query(`select coalesce(sum(amount_cents), 0)::int as cents from manual_payments`)).rows[0].cents as number;
+    const bills = () => days.filter(day => !held || day < held[0] || day > held[1]);
+    for (let step = 0; step < 14; step += 1) {
+      const move = pick(['pay', 'pay', 'pay', 'back', 'part', 'refund', 'hold', 'later']);
+      if (move === 'pay') log.push('pay ' + await takeOffered());
+      else if (move === 'later') {
+        today = bills().find(day => day > today)!;
+        at(today);
+        await settleDeskBills(pool as any);
+        log.push('today ' + today);
+      } else if (move === 'hold') {
+        const from: string | null = held && held[0] > today ? held[0] : null;
+        if (held && !from) continue;
+        const start: string = from || days.find(day => day > today && roll() > 0.4)!.replace(/19$/, '10');
+        const until = new Date(Date.parse(start) + pick([5, 20, 35, 65]) * 86400000).toISOString().slice(0, 10);
+        if (!from) await hold(start, until);
+        else {
+          await pool.query('update holds set end_on = $1::date', [until]);
+          await pool.query('update membership_freezes set end_on = $1::date', [until]);
+          await withTx(pool as any, client => refreshHoldDate(client, membership));
+        }
+        held = [start, until];
+        log.push(`hold ${start} ${until}`);
+      } else {
+        const has = (await pool.query(`select coalesce(refund_of, payment_ref)::text as ref, sum(amount_cents)::int as cents from manual_payments group by 1 having sum(amount_cents) > 0 order by 1`)).rows;
+        // In the order they were saved, so a run is the same every time.
+        const order = (await paid()).map(row => row.ref);
+        has.sort((a, b) => order.indexOf(a.ref) - order.indexOf(b.ref));
+        if (!has.length) continue;
+        const one = pick(has);
+        const cents = move === 'part' ? Math.min(one.cents, 4000) : one.cents;
+        if (move === 'refund') assert.equal((await refund(one.ref, cents)).status, 201);
+        else await bankTakes(one.ref, cents, 'return', today);
+        log.push(`${move} ${cents}`);
+      }
+      // Pay what is open from before. Then the desk is offered the first month nobody paid, whole. A month taken twice, or asked for less, never gets there.
+      let turns = 0;
+      while ((await kept()) % 15000 || (await offered()) !== `${bills()[(await kept()) / 15000]} 15000`) {
+        const offer = await offered();
+        assert.ok(offer && turns < 12, `offered ${offer}, has ${await kept()}: ${log.join(', ')}`);
+        await takeOffered();
+        turns += 1;
+      }
+    }
+  });
 }

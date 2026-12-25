@@ -92,7 +92,10 @@ const LOOK_FIRST = new Set<PlanReason | null>(['payment_month_unclear', 'paid_ah
 const MOST_AHEAD = 13;
 
 type DeskBill = {
-  dueOn: string; amountCents: number; memberIds: string[];
+  dueOn: string;
+  /** The day the payment is saved with. See paidOnDay in billing-plan.ts. */
+  paidOnDay: string;
+  amountCents: number; memberIds: string[];
   /** Paid for this bill already. amountCents is the rest. */
   paidCents: number;
   /** Payments that may be for this bill. */
@@ -116,20 +119,22 @@ async function deskView(db: Queryable, row: Record<string, any>, dueOn: string):
   )).rows.map(item => String(item.on)));
   let on = dueOn > today ? dueOn : today;
   for (let step = 0; step < MOST_AHEAD; step += 1) {
-    const lines = (await planFamily(db, { scheduleId: String(row.id), on })).lines.filter(line => line.scheduleId === String(row.id)).sort((a, b) => a.dueOn.localeCompare(b.dueOn));
+    const lines = (await planFamily(db, { scheduleId: String(row.id), on, since: today })).lines.filter(line => line.scheduleId === String(row.id)).sort((a, b) => a.dueOn.localeCompare(b.dueOn));
     for (const line of lines) if (line.action === 'settle' && line.reason !== 'account_credit') paid.add(line.dueOn);
     const open = lines.find(line => !paid.has(line.dueOn) && !(line.action === 'skip' && line.moveTo));
     if (open) {
       // What was paid is off the price of a new bill already. An older one still has the payment beside it.
       const amountCents = open.kind === 'due' ? open.tuitionCents + open.creditCents : open.tuitionCents - open.deskPaidCents;
       return { paid, bill: {
-        dueOn: open.dueOn, amountCents, memberIds: open.memberIds, paidCents: open.deskPaidCents, reason: open.reason,
+        dueOn: open.dueOn, paidOnDay: open.paidOnDay, amountCents, memberIds: open.memberIds, paidCents: open.deskPaidCents, reason: open.reason,
         look: LOOK_FIRST.has(open.reason) ? open.openPayments.map(payment => ({ on: payment.on, cents: payment.cents })) : [],
         asks: open.action === 'decide',
         takeable: amountCents > 0 && (TAKEABLE.has(open.reason) || LOOK_FIRST.has(open.reason)),
       } };
     }
-    const next = lines[lines.length - 1]?.nextOn;
+    const last = lines[lines.length - 1];
+    // A hold can move the bill past the day the next one would have been.
+    const next = [last?.nextOn || '', last?.reason === 'on_hold' ? last.moveTo || '' : ''].sort()[1];
     if (!next || next <= on) break;
     on = next;
   }
@@ -138,6 +143,8 @@ async function deskView(db: Queryable, row: Record<string, any>, dueOn: string):
 
 export type BillToTake = {
   state: 'desk' | 'paid' | 'no'; locationId: string; membershipId: string | null; memberIds: string[]; amountCents: number;
+  /** The day the payment is saved with. A hold may not have moved it to the bill's own day yet. */
+  paidOnDay: string;
   /** Kept from register payments for this bill when it was looked at. More than this means somebody else took it since. */
   seenCents: number;
   look: DeskBill['look'];
@@ -164,9 +171,10 @@ async function readBillToTake(db: Queryable, scheduleId: string, dueOn: string):
   const row = (await db.query(`${SCHEDULE} where s.id = $1 and s.schedule_status = 'active'`, [scheduleId])).rows[0];
   const stored = row && priceOf(row).dueOn;
   if (!stored) return null;
-  const seenCents = row.membership_id ? await deskKeptCents(db, String(row.membership_id), dueOn) : 0;
   const { paid, bill } = await deskView(db, row, stored);
-  const base = { locationId: String(row.location_id), membershipId: row.membership_id ? String(row.membership_id) : null, seenCents };
+  const paidOnDay = bill?.dueOn === dueOn ? bill.paidOnDay : dueOn;
+  const seenCents = row.membership_id ? await deskKeptCents(db, String(row.membership_id), paidOnDay) : 0;
+  const base = { locationId: String(row.location_id), membershipId: row.membership_id ? String(row.membership_id) : null, paidOnDay, seenCents };
   if (paid.has(dueOn)) return { ...base, state: 'paid', memberIds: await studentsOn(db, base.membershipId), amountCents: 0, look: [] };
   if (!bill || bill.dueOn !== dueOn) return null;
   const { deskCollects } = await whoCollects(db, row, dueOn);
