@@ -34,6 +34,7 @@ function loadJs() {
   const sandbox: { CrmProductivity?: typeof import('../src/productivity.ts') } = {};
   (sandbox as { globalThis?: unknown }).globalThis = sandbox;
   vm.runInNewContext(readFileSync(join(root, '../ui/task-pool-data.js'), 'utf8'), sandbox);
+  vm.runInNewContext(readFileSync(join(root, '../ui/cycles.js'), 'utf8'), sandbox);
   vm.runInNewContext(readFileSync(join(root, '../ui/productivity.js'), 'utf8'), sandbox);
   const lib = sandbox.CrmProductivity;
   if (!lib) throw new Error('preview productivity script did not load');

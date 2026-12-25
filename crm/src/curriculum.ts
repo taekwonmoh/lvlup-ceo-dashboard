@@ -1,4 +1,5 @@
 /** Cycle curriculum. A program and a rank pick one level. The active cycle picks the lessons.
+ *  Cycle dates live in crm/ui/cycles.js. Go Ninja has a level but no cycle.
  *  Tigers, Beginners, Intermediate, and Advanced read crm/src/curriculum-catalog.ts,
  *  generated from the members site. Mini Tigers and Go Ninja still have no videos.
  *  Any player URL this module builds sets texttrack=false, and h= when the clip has a hash.
@@ -57,7 +58,10 @@ export type MemberCurriculum = {
   inputProgram: string;
   rank: RankDef;
   curriculumLevel: CurriculumLevel;
-  cycle: ActiveCycle;
+  /** Null for Go Ninja, which does not follow the LVLUP cycles. */
+  cycle: ActiveCycle | null;
+  /** True while this cycle has no practice videos to show. */
+  comingSoon: boolean;
   sessionsRequired: number | null;
   stripeSteps: ReturnType<typeof stripeStepsFor>;
   degree: ReturnType<typeof degreeRequirementFor>;
@@ -140,16 +144,21 @@ export function presentLesson(lesson: Lesson) {
   };
 }
 
-function themed(level: CurriculumLevel, cycleNo: number, theme: string, rows: Array<[LessonCategory, string, string]>, sample = false) {
+function themed(level: CurriculumLevel, cycleNo: number, theme: string | null, rows: Array<[LessonCategory, string, string]>, sample = false) {
   return rows.map(([category, title, meta], i) => lesson(
     level,
     cycleNo,
     i + 1,
     category,
-    `${theme} · ${title}`,
+    theme ? `${theme} · ${title}` : title,
     meta,
     sample,
   ));
+}
+
+/** Whether any practice video is posted for a cycle's life skill. */
+export function cycleHasVideos(cycleNo: number | null): boolean {
+  return CURRICULUM_LESSONS.some(row => row.cycleNo === cycleNo && row.clips.length > 0);
 }
 
 const CATALOG_LEVELS = new Set<CurriculumLevel>(['tigers', 'beginners', 'intermediate', 'advanced']);
@@ -232,7 +241,7 @@ export function lessonsFor(level: CurriculumLevel, cycleNo: number, theme: strin
     ];
   }
   if (level === 'go_ninja') {
-    return themed(level, cycleNo, theme, [
+    return themed(level, cycleNo, null, [
       ['kick', 'Movement circuit', 'Movement Academy'],
       ['form', 'Level flow', 'Movement Academy'],
       ['sparring', 'Partner challenge', 'Movement Academy'],
@@ -258,13 +267,18 @@ export function curriculumForRank(input: {
 }): MemberCurriculum | null {
   const resolved = resolveRank(input.program, input.rank);
   if (!resolved?.rank || !resolved.curriculumLevel) return null;
-  const cycle = activeCycle(input.asOf || '2026-11-24');
   const primary = resolved.curriculumLevel;
+  const cycle = activeCycle(input.asOf);
+  // No life skill yet: there is nothing to list until the owner picks one.
+  const cycleLessons = (level: CurriculumLevel) => {
+    if (level === 'go_ninja') return lessonsFor(level, 0, '');
+    return cycle.cycleNo == null ? [] : lessonsFor(level, cycle.cycleNo, cycle.theme || '');
+  };
   const sections: CurriculumSection[] = [{
     level: primary,
     sample: primary === 'mini_tigers' || primary === 'go_ninja',
     overlay: false,
-    lessons: lessonsFor(primary, cycle.cycleNo, cycle.theme),
+    lessons: cycleLessons(primary),
   }];
   for (const overlay of input.overlays || []) {
     const level = OVERLAY_LEVEL[overlay];
@@ -274,17 +288,18 @@ export function curriculumForRank(input: {
       sample: level === 'go_ninja',
       overlay: true,
       lessons: overlay === 'xma'
-        ? [lesson(level, cycle.cycleNo, 1, 'weapon', 'Creative weapons', 'XMA · overlay', false)]
+        ? [lesson(level, cycle.cycleNo || 0, 1, 'weapon', 'Creative weapons', 'XMA · overlay', false)]
         : overlay === 'competition'
-          ? [lesson(level, cycle.cycleNo, 1, 'form', 'Competition forms and weapons', 'Competition · overlay', false)]
-          : lessonsFor(level, cycle.cycleNo, cycle.theme),
+          ? [lesson(level, cycle.cycleNo || 0, 1, 'form', 'Competition forms and weapons', 'Competition · overlay', false)]
+          : cycleLessons(level),
     });
   }
   return {
     inputProgram: input.program,
     rank: resolved.rank,
     curriculumLevel: primary,
-    cycle,
+    cycle: primary === 'go_ninja' ? null : cycle,
+    comingSoon: primary === 'go_ninja' || !cycleHasVideos(cycle.cycleNo),
     sessionsRequired: sessionsFor(resolved.rank, input.locationId),
     stripeSteps: stripeStepsFor(resolved.rank),
     degree: degreeRequirementFor(resolved.rank.canonicalId),

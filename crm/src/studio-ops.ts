@@ -499,7 +499,7 @@ export async function handleStudio(input: {
   const head = parts[2] || '';
 
   if (method === 'GET' && head === 'testing-signup' && parts.length === 3) {
-    const res = await optionalQuery(pool, "select location_id, week_key, signed_up from testing_signups where cycle_id = '2026-c6'");
+    const res = await optionalQuery(pool, 'select location_id, week_key, signed_up from testing_signups where cycle_id = $1', [signupTracker(asOf).cycle.id]);
     const grid = gridFromRows(res?.rows || []);
     return { status: 200, body: { ...signupTracker(asOf, {}, grid || undefined), charges: false, sends: false } };
   }

@@ -249,7 +249,10 @@
       selfReported = opts.pending.toKey === '' ? syntheticWhite(system) : rankByKey(system, opts.pending.toKey);
       if (selfReported) projIdx = selfReported.index;
     }
+    // Belt tests only happen on the days in ui/cycles.js. Mirror of onTestCalendar() in rank.ts.
     var proj = projectedTest(system, projIdx, stripes, asOf);
+    var test = proj && root.CrmCycles && root.CrmCycles.nextTest(proj.date);
+    if (test) proj.date = test.testFrom;
     return {
       system: system, hasLadder: true,
       verified: verified, selfReported: selfReported, nextRank: nextRank(system, projIdx),
@@ -651,7 +654,7 @@
       banners + nextHtml + (who.role !== 'parent' ? beltStrip(who) : '') + readyHtml + refer +
       '<div class="tiles">' +
       tile('classes', 'Book a Class', 'See this week') +
-      tile('practice', 'Practice Videos', rules.cycleTheme(store.today)) +
+      tile('practice', 'Practice Videos', who.program === 'Go Ninja' ? 'Coming soon' : rules.cycleTheme(store.today)) +
       tile('shop', 'Pro Shop', shopAtDesk() ? 'See gear and sizes' : 'Pickup or ship') +
       tile('events', 'Events', 'Tests and nights out') +
       '</div>';
@@ -693,6 +696,8 @@
 
   function fmtTestDate(iso) {
     if (!iso) return '';
+    var test = window.CrmCycles.nextTest(iso);
+    if (test && test.testFrom === iso) return window.CrmCycles.testLabel(test);
     try { return new Date(iso + 'T12:00:00').toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }); }
     catch (err) { return iso; }
   }
@@ -2050,9 +2055,16 @@ function hostPanel() {
     }
     return '';
   }
+  function comingSoon(who, theme) {
+    return '<h1>Practice at home</h1><p class="lede">' + esc(who.belt) + ' belt · ' + esc(theme) + (/not set yet/.test(theme) ? '' : ' cycle') + '</p>' +
+      '<div class="card"><h3>Coming soon</h3><p>This cycle’s videos are not posted yet.</p></div>';
+  }
   function practice(who) {
     var theme = rules.cycleTheme(store.today);
     var library = rankLibrarySection(who);
+    if (who.program === 'Go Ninja') {
+      return '<h1>Practice at home</h1><div class="card"><h3>Coming soon</h3><p>Go Ninja practice videos are not posted yet.</p></div>' + library;
+    }
     if (uiLib.dataMode() === 'live') {
       if (!uiLib.token()) {
         return '<h1>Practice at home</h1><p class="lede">Sign in to load this cycle’s videos.</p>' + library;
@@ -2068,9 +2080,7 @@ function hostPanel() {
       if (pack.unavailable) {
         return '<h1>Practice at home</h1><p class="lede">' + esc(who.belt) + ' belt · ' + esc(cycleName) + ' cycle</p><div class="card"><h3>Coming soon</h3><p>Videos load for a signed-in member. Nothing was charged.</p></div>' + library;
       }
-      if (cycle.cycleNo === 1 || cycleName === 'Discipline') {
-        return '<h1>Practice at home</h1><p class="lede">' + esc(who.belt) + ' belt · ' + esc(cycleName) + ' cycle</p><div class="card"><h3>Coming soon</h3><p>This cycle’s videos are not posted yet.</p></div>' + library;
-      }
+      if (pack.comingSoon) return comingSoon(who, cycleName) + library;
       var lessons = pack.lessons || [];
       if (!lessons.length) return '<h1>Practice at home</h1><p class="lede">Tap a student. Videos follow their belt and this cycle.</p>' + library;
       return '<h1>Practice at home</h1><p class="lede">' + esc(who.belt) + ' belt · ' + esc(cycleName) + ' cycle</p>' +
@@ -2086,6 +2096,7 @@ function hostPanel() {
             '<button type="button" class="big' + (done ? ' ok' : '') + '" data-act="practiced" data-id="' + esc(id) + '">' + (done ? 'Practiced today' : 'Mark practiced today') + '</button></div>';
         }).join('') + library;
     }
+    if (!window.CrmCycles.at(store.today).videos) return comingSoon(who, theme) + library;
     var videos = rules.videosFor(who, theme);
     if (!videos.length) return '<h1>Practice at home</h1><p class="lede">Tap a student. Videos follow their belt and this cycle.</p>' + library;
     return '<h1>Practice at home</h1><p class="lede">' + esc(who.belt) + ' belt · ' + esc(theme) + ' cycle</p>' +

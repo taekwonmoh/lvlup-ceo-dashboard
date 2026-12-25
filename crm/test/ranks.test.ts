@@ -124,9 +124,10 @@ test('program and rank pick one curriculum level and the active cycle', () => {
   assert.equal(cycle.cycleNo, 6);
   assert.equal(cycle.theme, 'Honesty');
   assert.equal(cycle.week, 6);
-  assert.equal(cycle.testOn, '2026-12-12');
-  assert.equal(cycle.daysUntilTest, 18);
-  assert.equal(mini?.cycle.theme, 'Honesty');
+  assert.equal(cycle.testOn, '2026-12-19');
+  assert.equal(cycle.daysUntilTest, 24);
+  assert.equal(mini?.cycle?.theme, 'Honesty');
+  assert.equal(gn?.cycle, null, 'Go Ninja does not follow the LVLUP cycles');
   assert.equal(mini?.sections[0].sample, true);
   assert.equal(tiger?.sections[0].sample, false);
   assert.ok(lessonsFor('tigers', 4, 'Respect').some(lesson => lesson.category === 'form'));
@@ -259,7 +260,7 @@ test('home summary rolls up LVLUP, Go Ninja, and all schools', () => {
   assert.equal(wau.payments.armCents, 20000);
   assert.equal(wau.funnel.day1ClosePct, 50);
   assert.equal(wau.goninja, null);
-  assert.equal(wau.cycle.week, 6);
+  assert.equal(wau.cycle?.week, 6);
 
   const forest = homeSummary('deforest');
   assert.equal(forest.members.attritionOnTrack, false);

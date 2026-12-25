@@ -38,6 +38,7 @@
  * READS stay available — a member seeing their own belt progression is benign and
  * matches the other read routes; this is documented and intentional.
  */
+import { cycleBook } from './cycles.ts';
 import { canSeeLocation, type Actor } from './auth.ts';
 import { blackBeltCanonical, memberBlackBeltView, syncBlackBeltClock } from './black-belt-progression.ts';
 import { enrichBlackBeltCard } from './black-belt-tracker.ts';
@@ -315,6 +316,12 @@ export function projectedTestDate(
   return { date: addDays(asOf, weeksOut * 7), weeksOut };
 }
 
+/** Belt tests only happen on the days in ui/cycles.js. Move an estimate to the first test on or after it. */
+export function onTestCalendar(projected: ProjectedTest | null): ProjectedTest | null {
+  const test = projected && cycleBook.nextTest(projected.date);
+  return test ? { ...projected, date: test.testFrom } : projected;
+}
+
 // ===========================================================================
 // Env gate
 // ===========================================================================
@@ -468,7 +475,7 @@ export async function getMemberRank(pool: SqlPool, actor: Actor, memberId: strin
     // rank so the portal does not invent a White belt.
     if (portal.catalog && portal.system) {
       const verifiedIdx = portal.catalog.index;
-      const projected = projectedTestDate(portal.system, verifiedIdx, 0);
+      const projected = onTestCalendar(projectedTestDate(portal.system, verifiedIdx, 0));
       const next = nextRank(portal.system, verifiedIdx);
       const pend = await pool.query(
         `select id, member_id, belt_system, from_rank_key, to_rank_key, source, status,
@@ -509,7 +516,7 @@ export async function getMemberRank(pool: SqlPool, actor: Actor, memberId: strin
   // Projection uses the SELF-REPORTED rank when present (so the ETA reflects where
   // the member says they are), else the verified rank.
   const projectFromIdx = selfReported ? selfReported.index : verifiedIdx;
-  const projected = projectFromIdx >= 0 ? projectedTestDate(system, projectFromIdx, stripes) : null;
+  const projected = projectFromIdx >= 0 ? onTestCalendar(projectedTestDate(system, projectFromIdx, stripes)) : null;
   const next = projectFromIdx >= 0 ? nextRank(system, projectFromIdx) : null;
 
   const pend = await pool.query(

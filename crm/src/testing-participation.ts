@@ -2,6 +2,7 @@
  * Pre-test sign-up pace and post-cycle participation.
  * Counts are sandbox figures. Belt testing is included with tuition.
  */
+import { CYCLES, cycleBook } from './cycles.ts';
 import { CrmError } from './errors.ts';
 
 export const TEST_SCHOOLS = [
@@ -33,19 +34,23 @@ const SIGNED: Record<TestSchoolId, Record<WeekKey, number>> = {
   goninjaV: { w4: 6, w3: 10, w2: 14, w1: 18, test: 22 },
 };
 
-export const UPCOMING_CYCLE = { id: '2026-c6', name: 'Cycle 6', testOn: '2026-12-14', status: 'upcoming' as const };
+/** The cycle whose belt test is today or next. Dates live in ui/cycles.js. */
+function upcomingCycle(asOf: string) {
+  const row = cycleBook.nextTest(asOf) || CYCLES[CYCLES.length - 1];
+  return { id: row.id, name: `Cycle ${row.cycleNo}`, theme: row.theme, testFrom: row.testFrom, testOn: row.testOn, status: 'upcoming' as const };
+}
 
 export const COMPLETED_CYCLES = [
   {
-    id: '2026-c5', name: 'Cycle 5', testOn: '2026-10-19',
+    id: '2026-c5', name: 'Cycle 5', testOn: cycleBook.byId('2026-c5')!.testOn,
     tested: { waunakee: 91, verona: 70, eastmad: 52, deforest: 31, goninjaW: 30, goninjaV: 19 } as Record<TestSchoolId, number>,
   },
   {
-    id: '2026-c4', name: 'Cycle 4', testOn: '2026-08-17',
+    id: '2026-c4', name: 'Cycle 4', testOn: cycleBook.byId('2026-c4')!.testOn,
     tested: { waunakee: 84, verona: 64, eastmad: 48, deforest: 28, goninjaW: 26, goninjaV: 16 } as Record<TestSchoolId, number>,
   },
   {
-    id: '2026-c3', name: 'Cycle 3', testOn: '2026-06-15',
+    id: '2026-c3', name: 'Cycle 3', testOn: cycleBook.byId('2026-c3')!.testOn,
     tested: { waunakee: 78, verona: 60, eastmad: 44, deforest: 25, goninjaW: 22, goninjaV: 14 } as Record<TestSchoolId, number>,
   },
 ];
@@ -104,7 +109,8 @@ export function gridFromRows(rows: Array<{ location_id?: string; locationId?: st
 }
 
 export function signupTracker(asOf: string, extra: Partial<Record<TestSchoolId, number>> = {}, signed: Record<TestSchoolId, Record<WeekKey, number>> = SIGNED) {
-  const current = checkpointFor(asOf, UPCOMING_CYCLE.testOn);
+  const cycle = upcomingCycle(asOf);
+  const current = checkpointFor(asOf, cycle.testFrom);
   const currentIndex = SIGNUP_WEEKS.findIndex(week => week.id === current);
   const weeks = SIGNUP_WEEKS.map((week, index) => {
     const open = index <= currentIndex;
@@ -130,7 +136,7 @@ export function signupTracker(asOf: string, extra: Partial<Record<TestSchoolId, 
   const previous = weeks[currentIndex - 1];
   return {
     asOf,
-    cycle: UPCOMING_CYCLE,
+    cycle,
     includedWithTuition: true as const,
     current: now.id,
     weeks,

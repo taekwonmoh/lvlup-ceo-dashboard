@@ -6,6 +6,7 @@
  * event and promotes them, only when RANK_EVENT_APPLY_ENABLED is exactly '1'.
  * Nothing here charges a card or calls GymDesk, Firebase, or a payment gateway.
  */
+import '../ui/cycles.js';
 import '../ui/rank-events.js';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { staffBlackBeltCard } from './black-belt-progression.ts';
@@ -160,7 +161,7 @@ export async function handleRankEvents(input: {
   const api = engine();
   const head = input.parts[2];
 
-  // Confirmed 2027 testing cycles for the staff preview. Read only.
+  // Confirmed 2027 testing cycles. Read only.
   if (input.method === 'GET' && head === 'testing-cycles') {
     return {
       status: 200,

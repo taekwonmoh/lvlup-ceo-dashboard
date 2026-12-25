@@ -1,77 +1,54 @@
-/** Six 8-week cycles. One calendar for the home dashboard and the curriculum view.
- *  Cycle 5 starts 2026-08-24 (Self-Esteem) and cycle 6 starts 2026-10-19 (Honesty),
- *  matching the members-site schedule. Earlier 2026 cycles step back by 56 days.
- *  Cycle 1's theme is Discipline, the mat-chat theme the members picker does not list.
+/** LVLUP cycles for the server. The dates live in crm/ui/cycles.js, the one list
+ *  the staff pages, the family pages, and these routes share. Do not add dates here.
+ *  Go Ninja does not follow these cycles.
  */
+import '../ui/cycles.js';
+import { chicagoToday } from './dates.ts';
 
 export type Cycle = {
+  id: string;
+  year: number;
   cycleNo: number;
   theme: string;
   motto: string;
+  /** False while no practice videos are posted for this life skill. */
+  videos: boolean;
   startOn: string;
+  /** First and last belt-test day. The same date for a one-day test. */
+  testFrom: string;
   testOn: string;
 };
 
-export type ActiveCycle = Cycle & {
+/** The names and test days are null for a cycle the owner has only given a start date. */
+export type ActiveCycle = {
+  [K in keyof Cycle]: K extends 'startOn' ? string : K extends 'videos' ? boolean : Cycle[K] | null;
+} & {
+  phase: 'upcoming' | 'training' | 'test' | 'break';
   week: number;
-  weeksInCycle: 8;
-  daysUntilTest: number;
-  weeksRemaining: number;
+  weeksInCycle: number | null;
+  /** Counts this week. 0 after the test. */
+  weeksRemaining: number | null;
+  /** To the first test day. Null when this cycle has no test ahead of it. */
+  daysUntilTest: number | null;
+  nextStartOn: string | null;
+  nextTheme: string | null;
+  daysUntilNextStart: number | null;
 };
 
-const THEMES: Array<Pick<Cycle, 'cycleNo' | 'theme' | 'motto'>> = [
-  { cycleNo: 1, theme: 'Discipline', motto: 'Do the right thing even when it is hard.' },
-  { cycleNo: 2, theme: 'Belief', motto: 'Believe you can, then train like it.' },
-  { cycleNo: 3, theme: 'Communication', motto: 'Say it clearly and listen all the way.' },
-  { cycleNo: 4, theme: 'Respect', motto: 'Respect yourself, your partners, and the school.' },
-  { cycleNo: 5, theme: 'Self-Esteem', motto: 'Know your worth and keep growing.' },
-  { cycleNo: 6, theme: 'Honesty', motto: 'Tell the truth and own the work.' },
-];
+type CycleBook = {
+  list: () => Cycle[];
+  nextStartOn: string;
+  at: (iso: string) => ActiveCycle;
+  byId: (id: string) => Cycle | null;
+  nextTest: (iso: string) => Cycle | null;
+  testLabel: (row: Cycle | null) => string;
+  firstMonday: (startOn: string) => string;
+};
 
-export function addDays(iso: string, days: number) {
-  const [y, m, d] = iso.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  dt.setUTCDate(dt.getUTCDate() + days);
-  return dt.toISOString().slice(0, 10);
-}
+export const cycleBook = (globalThis as unknown as { CrmCycles: CycleBook }).CrmCycles;
 
-export function daysBetween(from: string, to: string) {
-  const a = Date.parse(from + 'T00:00:00Z');
-  const b = Date.parse(to + 'T00:00:00Z');
-  return Math.round((b - a) / 86400000);
-}
+export const CYCLES: Cycle[] = cycleBook.list();
 
-/** Belt test is the Saturday of week 8, 54 days after the Monday the cycle starts.
- *  The 2027 curriculum year starts 2026-12-14, the Monday after the curriculum
- *  cycle-6 belt test on 2026-12-12. That Monday is not a testing-cycle start.
- *  Color-belt testing cycles are the confirmed schedule in crm/ui/rank-events.js.
- */
-function cycleYear(year: number): Cycle[] {
-  let start = `${year}-01-12`;
-  if (year === 2026) start = '2026-01-12';
-  if (year === 2027) start = '2026-12-14';
-  return THEMES.map((theme, i) => {
-    const startOn = addDays(start, i * 56);
-    return { ...theme, startOn, testOn: addDays(startOn, 54) };
-  });
-}
-
-export const CYCLES: Cycle[] = [...cycleYear(2026), ...cycleYear(2027)];
-
-export function activeCycle(asOf = '2026-11-24'): ActiveCycle {
-  const sorted = [...CYCLES].sort((a, b) => a.startOn.localeCompare(b.startOn));
-  let current = sorted[0];
-  for (const cycle of sorted) {
-    if (cycle.startOn <= asOf) current = cycle;
-  }
-  const elapsed = Math.max(0, daysBetween(current.startOn, asOf));
-  const week = Math.min(8, Math.floor(elapsed / 7) + 1);
-  const daysUntilTest = daysBetween(asOf, current.testOn);
-  return {
-    ...current,
-    week,
-    weeksInCycle: 8,
-    daysUntilTest,
-    weeksRemaining: Math.max(0, 8 - week + 1),
-  };
+export function activeCycle(asOf: string = chicagoToday()): ActiveCycle {
+  return cycleBook.at(asOf);
 }
