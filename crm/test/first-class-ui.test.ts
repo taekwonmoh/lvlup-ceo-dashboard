@@ -142,6 +142,13 @@ test('only the owner sees the switch, and turning it on asks about messages firs
   p.settings.handle('fcs-on', el({}), p.ctx, 'verona');
   assert.deepEqual(p.calls.at(-1)!.body, { version: 1, booking: true, anyway: true, messages: {} });
 
+  assert.doesNotMatch(html, /lvlupma\.com\/book/, 'the website link is only there once booking is on');
+  for (const [id, slug] of [['verona', 'verona'], ['eastmad', 'east-madison']]) {
+    const live = page({ ['/v1/first-classes/settings/' + id]: settings({ on: true, onAt: '2026-12-20T18:00:00.000Z' }) });
+    live.settings.html(live.ctx, id); await tick();
+    assert.ok(live.settings.html(live.ctx, id).includes('href="https://lvlupma.com/book?location=' + slug + '"'));
+  }
+
   const reader = page({ '/v1/first-classes/settings/verona': settings({ canChange: false }) });
   reader.settings.html(reader.ctx, 'verona'); await tick();
   html = reader.settings.html(reader.ctx, 'verona');

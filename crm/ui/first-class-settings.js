@@ -149,6 +149,7 @@
     var b = st.body;
     var head = '<div class="card set-card"><div class="set-head"><h3>Families book free classes here</h3><span class="badge' + (b.on ? ' ok' : '') + '">' + (b.on ? 'On' : 'Off') + '</span></div>' +
       '<p>' + (b.on ? 'New families book on lvlupma.com and show up here right away.' + (b.onAt ? ' On since ' + esc(day(b.onAt)) + '.' : '') : 'Families book in GymDesk, as they do now.') + '</p>' +
+      (b.on ? '<p class="set-help">The website shows this within a minute. <a href="https://lvlupma.com/book?location=' + (id === 'eastmad' ? 'east-madison' : encodeURIComponent(id)) + '" target="_blank" rel="noopener">See what families see</a>. If the times here are not there, tell whoever runs the CRM.</p>' : '') +
       (b.on && b.checks.gymdeskChecked && b.onAt && b.checks.gymdeskChecked.at < b.onAt ? '<p class="set-note">Bring in GymDesk bookings once more, for anyone who booked there just before you turned this on.</p>' : '') +
       (b.canChange ? (st.step === 'on' || st.step === 'off' ? '' : '<div class="set-bar">' + button(st, 'fcs-step', b.on ? 'Turn off' : 'Turn on', b.on ? '' : 'primary', ' id="set-fcs-turn" data-step="' + (b.on ? 'off' : 'on') + '"') + '</div>') : '<p class="set-help">Only the owner turns this on or off.</p>') + '</div>';
     if (st.step === 'on') return head + onStep(ctx, st);
