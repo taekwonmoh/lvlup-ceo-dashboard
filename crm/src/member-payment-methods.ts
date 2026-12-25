@@ -168,6 +168,8 @@ async function wallet(pool: SqlPool, env: FlexiblePaymentsEnv, places: Place[], 
     methods,
     schools: places.map(place => ({ id: place.schoolId, name: schoolName(place.schoolId), familyId: place.familyId, students: place.students })),
     canEdit,
+    /** Two payers: only this parent sees these. */
+    ...(places.some(place => place.payerId) ? { private: true } : {}),
     tuitionDraftedHere: draftsHere,
     notice: draftsHere ? null
       : 'Tuition may still be drafted from the payment method you gave the front desk before. Call the front desk if you need that changed now.',

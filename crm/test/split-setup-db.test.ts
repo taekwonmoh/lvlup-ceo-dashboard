@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
 import type { Actor } from '../src/auth.ts';
 import { chicagoToday } from '../src/dates.ts';
+import { importStaging } from '../src/import-job.ts';
 import type { OutboundDeps } from '../src/outbound.ts';
+import { withTx } from '../src/query.ts';
 import { handleMemberSplit, handleSplits } from '../src/split-routes.ts';
 import { handlePublicSplitSetup } from '../src/split-setup.ts';
 import { ENV, makeWorld, type Kid, type World } from './billing-world.ts';
@@ -158,6 +160,17 @@ test('the second contact becomes the second payer, and the first parent stops ge
   assert.deepEqual(rows.map(row => [row.role, row.email, row.secondary_email, row.email_2, row.phone, row.phone_2, row.moved]),
     [['payer', pat.email, null, null, null, null, made.guardianId], ['contact', 'lee.second@example.test', null, null, '+16085550122', null, null]]);
   await assert.rejects(staff('POST', 'splits/payer', { memberId: kid.member, firstName: 'Lee', email: 'lee.second@example.test' }), { code: 'already_here' });
+  // GymDesk still has the old second contact. Loading the parent again, for a new household, does not put it back.
+  await w.pool.query(`update guardian_families set role = 'contact' where guardian_id = $1`, [pat.id]);
+  const line = {
+    memberId: '9900', firstName: 'Newkid', lastName: 'Sample', status: 'active', joined: '2025-01-01', rank: '', email: pat.email, email2: 'lee.second@example.test', phone2: '+16085550122',
+    locationId: 'waunakee', plan: 'Standard', amountCents: 5000, nextBillOn: '2027-02-01', paidThroughOn: null, prepaid: false, discountBps: 0, discountBlank: true, billingCadence: 'monthly',
+    lastPaidOn: null, manualPayment: false, cardOnFile: true, autopayMethod: 'card', paymentMethodOnFile: true, noPaymentMethod: false,
+    firebaseFamilyId: null, firebaseFamilyScheme: '', firebaseStudentKey: 'waunakee:9900', subscriptionId: '', explicitNextBillOn: '2027-02-01',
+  };
+  await withTx(w.pool as any, client => importStaging(client as any, { members: [line] as any, profiles: [], holds: [], waivers: [], rejected: [] }));
+  assert.equal((await w.rows(`select 1 from members where first_name = 'Newkid'`)).length, 1);
+  assert.deepEqual(await w.one('select secondary_email, email_2, phone_2 from guardians where id = $1', [pat.id]), { secondary_email: null, email_2: null, phone_2: null });
 });
 
 test('the setup emails: each payer reads their own half, and nothing says sent that was not', async () => {
@@ -191,6 +204,20 @@ test('the setup emails: each payer reads their own half, and nothing says sent t
   const off = await staff('POST', `splits/${split.id}/emails/send`, { send, requestKey: 'split-press-000000003' }, { env: { ...env, EMAIL_DELIVERY_ENABLED: '0' } });
   assert.deepEqual(off.results.map((row: any) => row.message), Array(2).fill('Could not send. Sending email is turned off.'));
   assert.equal(sent.length, 2);
+});
+
+test('a card fee is named before anybody agrees, and it is the fee that is charged', async () => {
+  await december();
+  await w.pool.query(`update merchant_accounts set pass_through = true where location_id = 'waunakee'`);
+  const { kid, pat, lee } = await family();
+  await payerCard(w, kid.family, pat);
+  const { split } = await save(halves(kid, pat, lee));
+  const { emails } = await staff('GET', `splits/${split.id}/emails`);
+  assert.match(emails[0].text, /Paying by card adds a fee of \$3\.13\. Paying from a bank account adds \$0\.50\./);
+  assert.match(split.payers[0].agreeText, /adds a fee of \$3\.13/);
+  await staff('POST', `splits/${split.id}/payers/1/agreed`, { agreedOn: '2026-12-28', agreeKey: split.payers[0].agreeKey });
+  await w.at('2027-01-01').run();
+  assert.deepEqual(w.charges.map(charge => charge.cents), [10763]);
 });
 
 test('the private link: a card and a tick, once, and then only that payer is charged', async () => {
