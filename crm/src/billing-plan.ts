@@ -346,7 +346,7 @@ export type PlanLine = {
   /** Only on a bill two payers share. */
   split?: { id: string; shares: PlanShare[] };
   /** Only in a family with two payers, on a bill that is not split: who pays it. guardianId null: staff have to say. */
-  payer?: { guardianId: string | null; name: string };
+  payer?: { guardianId: string | null; name: string; earlier?: true };
   /** Only on kind share. */
   share?: { id: string; splitId: string; slot: Slot; guardianId: string; name: string };
 };
@@ -672,12 +672,12 @@ export async function methodStillChosen(db: Queryable, line: PlanLine, on: strin
   const family = (await loadSplits(db, [line.familyId])).get(line.familyId);
   if (family) {
     const row = (await db.query(
-      `select s.billing_cadence, i.payment_profile_id::text as profile_id, i.created_at from imported_billing_schedules s left join recurring_billing_items i on i.id = $2::uuid where s.id = $1`,
+      `select s.billing_cadence, i.payment_profile_id::text as profile_id, i.payer_guardian_id::text as payer_id, i.created_at from imported_billing_schedules s left join recurring_billing_items i on i.id = $2::uuid where s.id = $1`,
       [line.scheduleId, line.itemId])).rows[0];
     const fee = await loadMerchantFee(db, line.merchantLocationId).catch(() => null);
     const whole = wholePayer(family, {
       memberIds: line.memberIds, membershipId: line.membershipId, cadence: cadenceOf(text(row?.billing_cadence)), merchantLocationId: line.merchantLocationId, dueOn: line.dueOn, cents: line.tuitionCents, on,
-      feeCents: feeOf(fee), tried: line.itemId && row ? { profileId: text(row.profile_id), openedAt: new Date(row.created_at as string).toISOString() } : null,
+      feeCents: feeOf(fee), tried: line.itemId && row ? { profileId: text(row.profile_id), payerId: text(row.payer_id), openedAt: new Date(row.created_at as string).toISOString() } : null,
     });
     if (whole) return whole.method?.profileId === line.method.profileId && whole.guardianId === (line.payer?.guardianId ?? null);
     if (line.payer) return false;
@@ -737,7 +737,7 @@ type OpenShare = {
 
 type OpenItem = {
   id: string; scheduleId: string; locationId: string; dueOn: string; status: string; reason: string | null; amountCents: number; creditCents: number;
-  attempts: number; retryOn: string | null; needsStaff: boolean; profileId: string | null; openedAt: string;
+  attempts: number; retryOn: string | null; needsStaff: boolean; profileId: string | null; payerId: string | null; openedAt: string;
 };
 
 function lineFor(row: ScheduleRow, dueOn: string, extra: Partial<PlanLine> = {}): PlanLine {
@@ -807,7 +807,7 @@ export async function planBillingRun(db: Queryable, input: {
   const schools = await loadSchoolBilling(db, on, input.assume);
   const items = (await db.query(
     `select i.id::text as id, i.schedule_id::text as schedule_id, i.location_id, i.bill_date::text as due_on, i.status, i.reason, i.amount_cents, i.credit_cents,
-            i.attempt_count, i.retry_on::text as retry_on, i.needs_staff, i.payment_profile_id::text as profile_id, i.created_at
+            i.attempt_count, i.retry_on::text as retry_on, i.needs_staff, i.payment_profile_id::text as profile_id, i.payer_guardian_id::text as payer_id, i.created_at
        from recurring_billing_items i
       where i.location_id = any($1::text[]) and ($2::uuid[] is null or i.schedule_id = any($2::uuid[]))
         and (i.status in ('declined', 'error') or (i.status = 'skipped' and i.needs_staff)) and i.live_claim is not null
@@ -817,7 +817,7 @@ export async function planBillingRun(db: Queryable, input: {
   )).rows.map((row): OpenItem => ({
     id: String(row.id), scheduleId: String(row.schedule_id), locationId: String(row.location_id), dueOn: String(row.due_on), status: String(row.status), reason: text(row.reason),
     amountCents: int(row.amount_cents), creditCents: int(row.credit_cents), attempts: int(row.attempt_count), retryOn: asDay(row.retry_on), needsStaff: row.needs_staff === true, profileId: text(row.profile_id),
-    openedAt: new Date(row.created_at as string).toISOString(),
+    payerId: text(row.payer_id), openedAt: new Date(row.created_at as string).toISOString(),
   }));
   // The bill date moved when these bills were opened, so their schedules are not due today.
   const openShares = (await db.query(
@@ -1023,7 +1023,7 @@ export async function planBillingRun(db: Queryable, input: {
     const terms = termsFor(draft);
     const whole = terms ? undefined : wholeFor(draft);
     const picked = whole ? { method: whole.method, reason: whole.reason || 'no_saved_method' as const } : pickMethod(profiles.get(row.familyId || '') || [], row, dayFor(line));
-    if (whole) line.payer = paysInPerson(row) ? { guardianId: null, name: '' } : { guardianId: whole.guardianId, name: whole.name };
+    if (whole) line.payer = paysInPerson(row) ? { guardianId: null, name: '' } : { guardianId: whole.guardianId, name: whole.name, ...(whole.earlier ? { earlier: true } : {}) };
     const fee = fees.get(row.merchantId);
     line.method = picked.method;
     if (covered) line.totalCents = 0;

@@ -220,6 +220,7 @@ alter table recurring_billing_items add constraint recurring_items_status_or_spl
 -- ---------------------------------------------------------------------------
 
 alter table manual_payments add column if not exists payer_guardian_id uuid references guardians (id);
+alter table recurring_billing_items add column if not exists payer_guardian_id uuid references guardians (id);
 alter table manual_payments add column if not exists billing_share_id uuid references recurring_billing_shares (id);
 alter table pro_shop_orders add column if not exists payer_guardian_id uuid references guardians (id);
 alter table message_threads add column if not exists guardian_id uuid references guardians (id);
@@ -231,6 +232,8 @@ create index if not exists manual_payments_share_idx on manual_payments (billing
 
 comment on column manual_payments.payer_guardian_id is
   'The parent who paid, when the family has two payers. Null: nobody said, so neither payer is shown it.';
+comment on column recurring_billing_items.payer_guardian_id is
+  'Whose card a whole bill was last sent to, when the family has or had two payers. The card can be removed before the answer comes.';
 comment on column guardians.second_contact_moved_to is
   'The second email and phone on this record became this guardian. A load from GymDesk does not put them back.';
 

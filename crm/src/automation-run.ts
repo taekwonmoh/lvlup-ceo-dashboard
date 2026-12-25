@@ -30,7 +30,7 @@
  *   - A step already `sent`/`delivered` for the same enrollment is never re-sent.
  */
 import { CrmError } from './errors.ts';
-import { isSeparate } from './payer-scope.ts';
+import { ownsCards } from './payer-scope.ts';
 import type { Sql } from './query.ts';
 import { suppressionCheckFor } from './message-suppressions.ts';
 import { recordAutomationTag } from './tag-effects.ts';
@@ -417,8 +417,8 @@ async function deliverMessageStep(
     return { row: null, sent: false };
   }
 
-  // Money is between the school and each payer, so no automatic message about it goes to two of them.
-  if (ctx.workflow.trigger === 'payment_failed' && ctx.familyId && await isSeparate(db, ctx.familyId)) {
+  // Money is between the school and each payer, so no automatic message about it goes to the wrong one. Also after a split has ended.
+  if (ctx.workflow.trigger === 'payment_failed' && ctx.familyId && await ownsCards(db, ctx.familyId)) {
     return { row: { status: 'skipped', rendered: { ...base, delivered: false, reason: 'two_payers' } }, sent: false };
   }
 

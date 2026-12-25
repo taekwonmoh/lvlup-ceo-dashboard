@@ -190,7 +190,7 @@ async function ownerFor(db: Sql, familyId: string, asked: unknown, by: string) {
   const guardianId = String(asked || '').trim();
   if (!guardianId) throw chooseWho();
   const row = (await db.query(
-    `select g.id::text as payer_id, g.email from guardians g join payment_split_payers p on p.guardian_id = g.id join payment_splits s on s.id = p.split_id
+    `select g.id::text as payer_id, g.email from guardians g join payment_splits s on s.whole_bill_guardian_id = g.id or exists (select 1 from payment_split_payers p where p.split_id = s.id and p.guardian_id = g.id)
       where s.family_id = $1 and g.id = $2 limit 1`, [familyId, assertUuid(guardianId)])).rows[0];
   if (!row?.payer_id) throw new CrmError(400, 'not_a_payer', 'That person is not one of the two payers.');
   const email = String(row.email || '');

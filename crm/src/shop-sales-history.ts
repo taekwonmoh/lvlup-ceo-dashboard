@@ -280,7 +280,7 @@ async function sendReceipt(pool: SqlPool, actor: Actor, paymentRef: string, body
   const head = await saleHead(pool, paid.paymentRef);
   const lines = receiptLines(paid, String(head.note));
   const receipt = await emailSaleReceipt(pool, followUp, {
-    source: 'pos', locationId: paid.locationId, memberId: paid.memberId, familyId: paid.familyId, on: asDay(head.paid_on)!,
+    source: 'pos', locationId: paid.locationId, memberId: paid.memberId, familyId: paid.familyId, payerGuardianId: paid.payerGuardianId, on: asDay(head.paid_on)!,
     invoiceNumber: paid.invoiceNumber || paid.paymentRef.slice(0, 8).toUpperCase(), transactionId: paid.transactionId,
     items: lines.map(line => ({ description: line.description, qty: line.qty, amountCents: line.amountCents })),
     taxCents: lines.reduce((sum, line) => sum + line.taxCents, 0), feeCents: lines.reduce((sum, line) => sum + line.feeCents, 0), totalCents: paid.totalCents,

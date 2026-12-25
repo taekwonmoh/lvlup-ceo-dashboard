@@ -125,7 +125,7 @@ export async function handleOneOffCharge(input: {
   if (result.charged) {
     await recordGatewayPayment(db, { ...payment, transactionId: result.transactionId });
     receiptEmail = await emailSaleReceipt(db, input.followUp, {
-      source: 'one_off', locationId, memberId, familyId: saved.familyId, on, invoiceNumber,
+      source: 'one_off', locationId, memberId, familyId: saved.familyId, payerGuardianId: saved.payerId, on, invoiceNumber,
       transactionId: result.transactionId,
       items: [{ description, qty: 1, amountCents }],
       taxCents: 0, feeCents: priced.feeCents, totalCents: priced.totalCents,

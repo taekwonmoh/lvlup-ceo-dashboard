@@ -337,6 +337,7 @@ export async function handlePosCharge(input: {
       locationId: draft.locationId,
       memberId: draft.memberId,
       familyId: saved.familyId,
+      payerGuardianId: saved.payerId,
       on,
       invoiceNumber,
       transactionId: result.transactionId,

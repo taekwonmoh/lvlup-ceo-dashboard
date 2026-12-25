@@ -3,7 +3,7 @@
  * every CRM receipt follows: sales, one-off charges, tuition, and refunds. Settings shows the
  * same switch.
  *
- * It goes to the family's paying parent, through the same sender and the same switches
+ * It goes to the parent who paid, or else to the family's paying parent, through the same sender and the same switches
  * as every other receipt, and only for a school that has turned it on in
  * payment_receipt_settings, or when staff press Email on a sale. The answer says what really happened, so a screen only says
  * a receipt was emailed when it was. Never throws: the payment is already done.
@@ -39,6 +39,8 @@ export async function emailSaleReceipt(db: Queryable, followUp: FollowUpDeps | u
   locationId: string;
   memberId: string | null;
   familyId: string | null;
+  /** The parent whose card it was, or who staff said paid. Only they get the receipt. */
+  payerGuardianId?: string | null;
   on: string;
   invoiceNumber: string;
   transactionId: string | null;
@@ -56,7 +58,7 @@ export async function emailSaleReceipt(db: Queryable, followUp: FollowUpDeps | u
   if (!followUp) return 'off';
   try {
     if (!sale.asked && !(await receiptEmailsOn(db, sale.locationId))) return 'off';
-    const email = sale.asked?.email || (await loadPayer(db, sale.familyId, { invoiceNumber: sale.invoiceNumber })).email;
+    const email = sale.asked?.email || (await loadPayer(db, sale.familyId, { payerGuardianId: sale.payerGuardianId, invoiceNumber: sale.invoiceNumber })).email;
     if (!email) return 'no_email';
     const sent = await applyPaymentFollowUp(followUp, {
       outcome: 'charged',

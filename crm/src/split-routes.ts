@@ -10,7 +10,7 @@
  *   GET  /v1/billing/splits/tasks?location=           splits that ended and wait for a choice
  *   POST /v1/billing/splits/place-payment             put a payment that is already saved on one payer's share
  *   POST /v1/billing/splits/payer/move-email          one payer's own email is also on the other's record: take it off there
- *   POST /v1/billing/splits/:id/end | choose | choose-preview | other-bills
+ *   POST /v1/billing/splits/:id/end | choose | choose-preview | other-bills   choose with change: true replaces an earlier choice
  *   GET  /v1/billing/splits/:id/emails, POST .../emails/send
  *   POST /v1/billing/splits/:id/payers/:slot/agreed | date-told | address | link
  *   POST /v1/billing/shares/:id/record | charge | retry | stop | waive
@@ -39,7 +39,7 @@ import { canTakePlanPayments } from './plan-payments.ts';
 import { assertUuid, rethrowDb, withTx, type SqlPool } from './query.ts';
 import { agreedInPerson, changeAddress, copyLink, createPayer, dateTold, isLead, memberAgree, memberSplit, moveAddress, payerNext, payerPlan, secondAddresses, sendSetup, setupEmail, slotOf, type SplitEnv } from './split-setup.ts';
 import { openSplitIn, placePayment, recordShareByHand, stopShare, waiveShare } from './split-shares.ts';
-import { hasPayers, loadSplits, realEmail, type SplitTerms } from './split-terms.ts';
+import { loadSplits, ownCards, realEmail, type SplitTerms } from './split-terms.ts';
 import { chargeShareNow, retryShare, shareById, unpaidShares, type ShareView } from './split-unpaid.ts';
 import { assertSwitch } from './staff-access.ts';
 
@@ -127,7 +127,8 @@ async function setupPage(pool: SqlPool, env: Env, actor: Actor, memberId: string
   const terms = (family?.terms || []).filter(row => isLive(row) && kids.some(student => !row.memberId || row.memberId === student.id));
   const tuition = await loadTuition(pool, kid.familyId, today);
   const mine = new Set(tuition.filter(row => canSeeLocation(actor, row.locationId)).map(row => row.scheduleId));
-  const rule = family && hasPayers(family) ? family.terms.find(row => row.id === family.otherBillsTermsId) : undefined;
+  const rule = family && ownCards(family) ? family.terms.find(row => row.id === family.otherBillsTermsId) : undefined;
+  const wholes = rule ? (await billsNotSplit(pool, env, family!, tuition, now)).filter(bill => mine.has(bill.scheduleId)) : [];
   return {
     student: { id: kid.id, name: kid.name, schoolId: kid.locationId }, students: kids.map(row => ({ id: row.id, name: row.name, schoolId: row.locationId, active: row.live })),
     people: guardians.map(row => {
@@ -150,7 +151,11 @@ async function setupPage(pool: SqlPool, env: Env, actor: Actor, memberId: string
       splitId: rule.id, guardianId: family!.otherBillsGuardianId, payers: rule.payers.filter(payer => payer.inFamily).map(payer => ({ slot: payer.slot, guardianId: payer.guardianId, name: payer.name })),
       /** What this person still has to agree to, when no split is left to email them about. */
       agree: rule.endsOn ? await otherAgreement(pool, env, rule, family!.otherBillsGuardianId, now) : null,
-      bills: (await billsNotSplit(pool, env, family!, tuition, now)).filter(bill => mine.has(bill.scheduleId)),
+      bills: wholes,
+      /** After a split ended: who staff said pays the whole price. POST splits/:id/choose with change: true picks somebody else. */
+      choices: family!.terms.filter(row => wholes.some(bill => bill.splitId === row.id)).map(row => ({
+        splitId: row.id, guardianId: row.wholeBill?.guardianId ?? null, name: row.wholeBill?.name ?? null, inFamily: row.wholeBill?.inFamily ?? true, byHand: !row.wholeBill,
+      })),
     } : null,
     unpaid: (await unpaidShares(pool, env, { locationIds: LOCATION_IDS.filter(id => canSeeLocation(actor, id)), today, familyId: kid.familyId })),
     can: { emailOn: emailChannelEnabled(env), cardsOnlineOn: linkSavesCards(env), recordByHand: manualPaymentsEnabled(env), changeEmails: isLead(actor), chargeAndWaive: canTakePlanPayments(actor), readOnly: !!actor.viewAs },
@@ -326,7 +331,7 @@ export async function handleSplits(input: {
     }
     if (action === 'choose-preview') return ok(await previewChoice(pool, env, actor, id, body, now));
     if (action === 'choose') { await backToOneBill(pool, env, actor, id, body, now); return ok({ saved: true }); }
-    if (action === 'other-bills') { await setOtherBills(pool, actor, id, body.guardianId ? assertUuid(String(body.guardianId)) : null); return ok({ saved: true }); }
+    if (action === 'other-bills') { await setOtherBills(pool, actor, id, body.guardianId ? assertUuid(String(body.guardianId)) : null, now); return ok({ saved: true }); }
     if (action === 'emails') return ok({ results: await sendSetup(pool, env, actor, id, body, now, input.outbound) });
     const slot = slotOf(third);
     if (last === 'link') return ok(await copyLink(pool, env, actor, id, slot, now), 201);

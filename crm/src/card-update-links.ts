@@ -21,7 +21,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { CrmError } from './errors.ts';
-import { isSeparate, LINK_ENDED, useSplitEmail } from './payer-scope.ts';
+import { LINK_ENDED, ownCardsSql, ownsCards, refuseFamilyCardLink } from './payer-scope.ts';
 import { assertUuid, rethrowDb, type Sql, type SqlPool } from './query.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { findCardPayload } from './card-guard.ts';
@@ -201,7 +201,7 @@ export async function handleCardUpdateLinks(input: {
       return { status: 200, body: { enabled: false as const, persisted: false as const, disabled: true as const, charged: false as const } };
     }
 
-    if (await isSeparate(pool, member.family_id)) throw useSplitEmail();
+    await refuseFamilyCardLink(pool, member.family_id);
     const expiresAt = new Date(Date.now() + ttlDays * 24 * 60 * 60 * 1000).toISOString();
     let token = newToken();
     for (let i = 0; i < 5 && (await loadLink(pool, token)); i++) token = newToken();
@@ -305,7 +305,7 @@ export async function handleCardUpdateLinks(input: {
     if (!enabled) {
       return { status: 200, body: { enabled: false as const, persisted: false as const, disabled: true as const, charged: false as const } };
     }
-    if (await isSeparate(pool, member.family_id)) throw useSplitEmail();
+    await refuseFamilyCardLink(pool, member.family_id);
     const link = await activeOrIssueLink(pool, memberId, input.actor.email || null);
     const sent = await sendCardUpdateLink(pool, input.env, member, link, channel, input.outbound);
     return {
@@ -437,7 +437,7 @@ async function sendCardUpdateLink(
   return { email, sms };
 }
 
-const ONE_PURSE = `not exists (select 1 from payment_splits s where s.family_id = members.family_id and (s.ends_on is null or s.after_end is null))`;
+const ONE_PURSE = `not ${ownCardsSql('members.family_id')}`;
 
 /**
  * Resolve the members a bulk card-collection targets: an explicit `memberIds` list (each
@@ -495,8 +495,8 @@ export async function handlePublicCardUpdate(input: {
     if (!usable || !link) return { status: 200, body: { valid: false as const, enabled, charged: false as const } };
     const member = await loadMember(pool, link.member_id);
     if (!member) return { status: 200, body: { valid: false as const, enabled, charged: false as const } };
-    // Made before the family had two payers. A card saved from it would be nobody's in particular.
-    if (await isSeparate(pool, member.family_id)) return { status: 200, body: { valid: false as const, message: LINK_ENDED, enabled, charged: false as const } };
+    // Made before each card belonged to one parent. A card saved from it would be nobody's in particular.
+    if (await ownsCards(pool, member.family_id)) return { status: 200, body: { valid: false as const, message: LINK_ENDED, enabled, charged: false as const } };
     const accept = await loadAcceptPublicConfig(pool, input.env, member.location_id);
     return {
       status: 200,
@@ -528,7 +528,7 @@ export async function handlePublicCardUpdate(input: {
 
     const member = await loadMember(pool, link.member_id);
     if (!member) throw new CrmError(409, 'link_unusable', 'This link has expired or was already used.');
-    if (await isSeparate(pool, member.family_id)) throw new CrmError(409, 'link_ended', LINK_ENDED);
+    if (await ownsCards(pool, member.family_id)) throw new CrmError(409, 'link_ended', LINK_ENDED);
     const methodType = input.body.methodType === 'bank' || input.body.methodType === 'ach' ? 'bank' : 'card';
     const saved = await vaultMemberPaymentMethod({
       pool,

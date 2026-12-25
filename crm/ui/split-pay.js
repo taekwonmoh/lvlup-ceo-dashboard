@@ -189,17 +189,31 @@
     }).join('') + '</ul>';
   }
 
+  /** After a split ended: who staff said pays all of it, and the way to pick somebody else. */
+  function choiceHtml(ctx, body, choice, bills) {
+    var who = first(choice.name);
+    return '<div class="card sp-card"><strong>' + ctx.esc(choice.byHand ? 'Paid by hand' : choice.name + (choice.inFamily ? ' pays the whole bill' : ' is not on this family any more')) + '</strong><p class="meta">' +
+      ctx.esc(choice.byHand ? 'The CRM charges nobody for this.' : choice.inFamily ? 'Only ' + who + '’s own card or bank account is used.' : 'Nobody is charged until you choose who pays.') + '</p>' + wholeRows(ctx, bills) +
+      (body.can.readOnly ? '' : '<div class="sp-acts">' + btn(ctx, 'sp-choose', 'Change who pays', { member: body.student.id, id: choice.splitId }) + '</div>') + '</div>';
+  }
+
   /** Bills of this family that nobody splits: who pays each one, and whether it will be charged. */
   function wholeHtml(ctx, body) {
     var other = body.otherBills;
     if (!other || !other.bills.length) return '';
+    var by = function (kind) { return other.bills.filter(function (bill) { return kind === 'rest' ? ['choice', 'other_bills'].indexOf(bill.decidedBy) < 0 : bill.decidedBy === kind; }); };
+    var chosen = other.choices.map(function (choice) { return choiceHtml(ctx, body, choice, by('choice').filter(function (bill) { return bill.splitId === choice.splitId; })); }).join('');
+    // Nothing here changes who pays these: one that was tried before, or one the desk collects.
+    var rest = by('rest').length ? '<div class="card sp-card"><strong>Other whole bills</strong>' + wholeRows(ctx, by('rest')) + '</div>' : '';
+    var open = by('other_bills');
+    if (!open.length) return chosen + rest;
     var on = { member: body.student.id, id: other.splitId };
     var acts = body.can.readOnly ? '' : other.payers.filter(function (payer) { return payer.guardianId !== other.guardianId; }).map(function (payer) {
       return btn(ctx, 'sp-whole', first(payer.name) + ' pays these', { member: on.member, id: on.id, person: payer.guardianId });
     }).join('') + (other.agree ? btn(ctx, 'sp-yeswhole', 'They agreed in person', on, true) : '');
     var who = other.payers.filter(function (payer) { return payer.guardianId === other.guardianId; })[0];
-    return '<div class="card sp-card"><strong>Bills that are not split</strong><p class="meta">' + ctx.esc(who ? who.name + ' is set to pay ' + (other.bills.length === 1 ? 'it' : 'them') + '. It is charged only after ' + first(who.name) + ' agrees to all of it.' : 'Nobody has been chosen to pay these.') + '</p>' +
-      wholeRows(ctx, other.bills) + (acts ? '<div class="sp-acts">' + acts + '</div>' : '') + '</div>';
+    return chosen + '<div class="card sp-card"><strong>Bills that are not split</strong><p class="meta">' + ctx.esc(who ? who.name + ' is set to pay ' + (open.length === 1 ? 'it' : 'them') + '. It is charged only after ' + first(who.name) + ' agrees to all of it.' : 'Nobody has been chosen to pay these.') + '</p>' +
+      wholeRows(ctx, open) + (acts ? '<div class="sp-acts">' + acts + '</div>' : '') + '</div>' + rest;
   }
 
   function html(ctx, memberId) {
@@ -404,6 +418,7 @@
       var asked = body.otherBills.payers.filter(function (row) { return row.guardianId === body.otherBills.guardianId; })[0];
       return agreedHtml(ctx, first(asked && asked.name), body.otherBills.agree.text);
     }
+    if (!split && sheet.kind === 'choose' && choiceNow(body)) return chooseSheet(ctx, body, function (label) { return footHtml(ctx, label); });
     if (!split) return '<p>This split changed. Close this and look again.</p><div class="sp-acts">' + btn(ctx, 'sp-close', 'Close') + '</div>';
     var payer = split.payers.filter(function (row) { return row.slot === sheet.slot; })[0];
     var name = payer ? first(payer.name) : '';
@@ -414,11 +429,15 @@
     if (sheet.kind === 'address') return '<h2>' + esc(payer.name) + '</h2><label>Their own email<input id="sp-email" type="email" autocomplete="off" value="' + esc(typed('sp-email', sheet.email)) + '"></label><p class="meta">They sign in with this address too. Links sent to the old one stop working.</p>' + foot('Save the email');
     if (sheet.kind === 'link') return '<h2>Link for ' + esc(name) + ' only</h2>' + (sheet.url ? '<label>Works until ' + esc(day(sheet.url.expiresOn)) + '<input readonly id="sp-url" value="' + esc(sheet.url.url) + '"></label><p class="meta">' + (sheet.url.copied ? 'Copied. ' : 'Copy it from the box. ') + 'Give it only to ' + esc(name) + '. Any earlier link has stopped working.</p>' : alertHtml(ctx, sheet.message) || '<p class="quiet">Making the link.</p>') + '<div class="sp-acts sp-foot">' + btn(ctx, 'sp-close', 'Done') + '</div>';
     if (sheet.kind === 'end') return '<h2>End the split?</h2><p>It ends with the next bill. Bills already open keep their shares.</p><p class="note"><strong>Then nobody is billed until you choose who pays.</strong> The other payer is never charged for the whole bill by itself.</p>' + foot('End the split');
-    return chooseSheet(ctx, body, split, foot);
+    return chooseSheet(ctx, body, foot);
   }
 
-  function chooseSheet(ctx, body, split, foot) {
+  /** The answer this sheet changes. Null while the split still waits for its first one. */
+  function choiceNow(body) { return (body.otherBills ? body.otherBills.choices : []).filter(function (row) { return row.splitId === sheet.splitId; })[0] || null; }
+
+  function chooseSheet(ctx, body, foot) {
     var esc = ctx.esc;
+    var now = choiceNow(body);
     if (sheet.unknown) {
       return '<h2>Whose are these?</h2><p>Say whose each saved card is, so the bill never goes to the wrong parent.</p>' + sheet.unknown.map(function (method) {
         return '<label>' + esc(method.label) + '<select id="sp-own-' + esc(method.id) + '"><option value="">Choose</option>' + body.people.map(function (row) {
@@ -433,7 +452,8 @@
     }
     var who = personOf(body, sheet.person);
     var mine = body.methods.filter(function (row) { return !row.expired && (!row.owner || row.owner.guardianId === sheet.person); });
-    return '<h2>Back to one family bill</h2><p class="meta">One person pays the whole price from the next bill on. Their own card stays private to them.</p><fieldset><legend>Who pays?</legend>' +
+    return (now ? '<h2>Change who pays</h2><p class="meta">' + esc(now.byHand ? 'Now it is paid by hand.' : 'Now ' + now.name + ' pays the whole bill.') + ' This is for the next bill on. A bill that was already tried stays with the person whose card it was.</p>'
+      : '<h2>Back to one family bill</h2><p class="meta">One person pays the whole price from the next bill on. Their own card stays private to them.</p>') + '<fieldset><legend>Who pays?</legend>' +
       body.people.map(function (row) { return radio(ctx, 'sp-one', row.id, sheet.person === row.id, row.name); }).join('') + radio(ctx, 'sp-one', 'hand', sheet.person === 'hand', 'Paid by hand. The CRM charges nobody.') + '</fieldset>' +
       (!who ? '' : !mine.length ? '<p class="note">' + esc(first(who.name)) + ' has no saved card or bank account. Add one first, or choose paid by hand.</p>'
         : '<label>Charge<select id="sp-card">' + mine.map(function (row) { return '<option value="' + esc(row.id) + '"' + (typed('sp-card', sheet.card) === row.id ? ' selected' : '') + '>' + esc(row.label) + '</option>'; }).join('') + '</select></label>' +
@@ -661,6 +681,7 @@
   /** What the next bills would do with this choice. Nothing is saved yet. */
   function look(ctx, mine, note) {
     var ask = mine.person === 'hand' ? { byHand: true } : { guardianId: mine.person, profileId: mine.card, agreed: true, agreedOn: mine.day };
+    if (choiceNow(bodyOf(mine.memberId))) ask.change = true;
     return post(ctx, '/' + encodeURIComponent(mine.splitId) + '/choose-preview', ask, function (body) {
       mine.choice = { ask: Object.assign({}, ask, { previewKey: body.previewKey }), bills: body.otherBills };
       mine.message = note || '';
@@ -706,7 +727,12 @@
     else if (act === 'sp-agreed' || act === 'sp-unagree' || act === 'sp-date' || act === 'sp-end' || act === 'sp-choose' || act === 'sp-yeswhole') open(act.slice(3), el);
     else if (act === 'sp-whole') {
       sheet = null;
-      post(ctx, '/' + encodeURIComponent(el.getAttribute('data-id')) + '/other-bills', { guardianId: el.getAttribute('data-person') }, function () { ctx.toast('ok', 'Saved. It is charged only after they agree to all of it.'); load(ctx, member); });
+      post(ctx, '/' + encodeURIComponent(el.getAttribute('data-id')) + '/other-bills', { guardianId: el.getAttribute('data-person') }, function () { ctx.toast('ok', 'Saved. It is charged only after they agree to all of it.'); load(ctx, member); }, function (res) {
+        if (codeOf(res) !== 'nothing_to_change') return false;
+        ctx.toast('bad', messageOf(res, ''));
+        load(ctx, member);
+        return true;
+      });
       return true;
     } else if (act === 'sp-owner') {
       sheet = null;

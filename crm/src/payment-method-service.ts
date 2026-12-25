@@ -26,7 +26,7 @@ import { dbOutboundLog } from './outbound-log.ts';
 import { deliverOutbound, recipientKey, type OutboundDeps, type OutboundEnv } from './outbound.ts';
 import { schoolName } from './payment-followup.ts';
 import { cardIsExpired, chosenDefault, clearFamilyDefault, linkDefaultSql, type Queryable } from './payment-link.ts';
-import { isSeparate } from './payer-scope.ts';
+import { ownsCards } from './payer-scope.ts';
 import { rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import type { VaultEnv } from './staff-payment-vault.ts';
 
@@ -642,8 +642,8 @@ async function emailPayer(pool: SqlPool, env: WalletEnv, who: WalletActor, what:
         where gf.family_id = $1 and g.email like '%@%' and g.email not like '%@placeholder.invalid' and ($2::uuid is null or g.id = $2::uuid)`,
       [who.familyId, who.payerId ?? null],
     )).rows;
-    // Two payers: the other one is not told about this card.
-    if (!who.payerId && await isSeparate(pool, who.familyId)) return;
+    // Each parent has their own cards: nobody is told about one that is not theirs.
+    if (!who.payerId && await ownsCards(pool, who.familyId)) return;
     const paying = payers.filter(row => row.role === 'payer');
     const school = schoolName(who.schoolId);
     const line = `A payment method was ${what} on your account at ${school}: ${label}.`;

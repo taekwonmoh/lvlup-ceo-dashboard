@@ -69,6 +69,8 @@ export type SplitTerms = {
   startOn: string;
   endsOn: string | null;
   afterEnd: 'replaced' | 'one_family_bill' | null;
+  /** When staff last said who pays after the end. Null: they have not. */
+  afterEndAt: string | null;
   otherBillsGuardianId: string | null;
   /** After an end: who agreed to pay the whole price, and the method they named. */
   wholeBill: { guardianId: string; name: string; inFamily: boolean; profileId: string; since: string } | null;
@@ -171,6 +173,7 @@ export async function loadSplits(db: Queryable, families: string[]): Promise<Map
       firstPercent: row.first_percent == null ? null : int(row.first_percent),
       fixedSlot: row.fixed_slot == null ? null : int(row.fixed_slot) as Slot, fixedCents: row.fixed_cents == null ? null : int(row.fixed_cents),
       startOn: String(row.start_on), endsOn: asDay(row.ends_on), afterEnd: (row.after_end ?? null) as SplitTerms['afterEnd'],
+      afterEndAt: row.after_end_at ? new Date(row.after_end_at as string).toISOString() : null,
       otherBillsGuardianId: text(row.other_bills), createdAt: new Date(row.created_at as string).toISOString(),
       wholeBill: row.whole_guardian ? {
         guardianId: String(row.whole_guardian), name: String(row.whole_name || '') || 'Payer', inFamily: row.whole_in_family === true, profileId: String(row.whole_profile),
@@ -207,13 +210,24 @@ export async function loadSplits(db: Queryable, families: string[]): Promise<Map
 /** Two people pay for this family now, or did, and its saved methods still belong to them one by one. */
 export const hasPayers = (family: FamilySplit | undefined): boolean => !!family && (family.separate || [...family.methods.values()].some(methods => methods.length > 0));
 
+/**
+ * Each saved method here is one parent's own, and a new one needs an owner. Also when one of them
+ * agreed to pay the whole price and has no method left: a card of nobody's would never be charged.
+ * ownsCards() in payer-scope.ts asks the database the same.
+ */
+export const ownCards = (family: FamilySplit | undefined): boolean => hasPayers(family) || !!family && family.terms.some((terms, index) => terms.afterEnd === 'one_family_bill'
+  && !!terms.wholeBill && !family.terms.slice(0, index).some(newer => !newer.memberId || newer.memberId === terms.memberId));
+
 /** Is this bill paid whole by the person staff picked for the family's other bills? */
 export const isOtherBill = (family: FamilySplit | undefined, bill: Whose & { dueOn: string }): boolean => !!family && hasPayers(family)
   && !splitFor(family, bill.memberIds, bill.dueOn, bill.membershipId) && !chosenAfterEnd(family, bill);
 
 /** After an end staff said who pays all of this student's tuition. */
-const chosenAfterEnd = (family: FamilySplit, bill: Whose & { dueOn: string }): SplitTerms['wholeBill'] =>
-  bill.memberIds.map(id => newestFor(family, id, bill.dueOn, bill.membershipId)).find(terms => terms?.afterEnd === 'one_family_bill')?.wholeBill || null;
+const chosenAfterEnd = (family: FamilySplit, bill: Whose & { dueOn: string }): SplitTerms['wholeBill'] => choiceFor(family, bill)?.wholeBill || null;
+
+/** The ended split staff answered for this bill: one person pays all of it, or it is paid by hand. */
+export const choiceFor = (family: FamilySplit, bill: Whose & { dueOn: string }): SplitTerms | undefined =>
+  bill.memberIds.map(id => newestFor(family, id, bill.dueOn, bill.membershipId)).find(terms => terms?.afterEnd === 'one_family_bill');
 
 type Whose = { memberIds: string[]; membershipId?: string | null };
 
@@ -346,15 +360,16 @@ export function payerReady(payer: SplitPayer, bill: ShareBill): { method: PlanMe
 export type WholeReason = 'other_bills_payer' | 'other_bills_not_agreed' | 'share_date_not_told' | 'card_owner_unknown' | 'other_parent_card' | 'no_saved_method' | 'card_expired' | 'pays_by_hand';
 
 /** Who pays a bill that is not split, in a family that has or had two payers. */
-export type WholePayer = { guardianId: string; name: string } & ({ method: PlanMethod; reason: null } | { method: null; reason: WholeReason })
-  | { guardianId: null; name: ''; method: null; reason: WholeReason };
+export type WholePayer = { guardianId: string; name: string; earlier?: true } & ({ method: PlanMethod; reason: null } | { method: null; reason: WholeReason })
+  | { guardianId: null; name: ''; earlier?: true; method: null; reason: WholeReason };
 
 /**
  * Undefined: an ordinary family, whose cards belong to everybody. Otherwise only the person staff
  * said pays this bill, only with a method of their own, and only when they agreed to all of it.
- * `tried` is a bill that was tried before: it never moves to another parent's card.
+ * `tried` is a bill that was tried before: it never moves to another parent's card. `earlier` in
+ * the answer: it was tried before anybody chose, so choosing again does not change who pays it.
  */
-export function wholePayer(family: FamilySplit | undefined, bill: ShareBill & { memberIds: string[]; tried?: { profileId: string | null; openedAt: string } | null }): WholePayer | undefined {
+export function wholePayer(family: FamilySplit | undefined, bill: ShareBill & { memberIds: string[]; tried?: { profileId: string | null; payerId?: string | null; openedAt: string } | null }): WholePayer | undefined {
   if (!family) return undefined;
   const nobody = (reason: WholeReason): WholePayer => ({ guardianId: null, name: '', method: null, reason });
   const chosen = chosenAfterEnd(family, bill);
@@ -367,11 +382,13 @@ export function wholePayer(family: FamilySplit | undefined, bill: ShareBill & { 
   const rule = family.terms.find(terms => terms.id === family.otherBillsTermsId)!;
 
   const tried = bill.tried?.profileId ? bill.tried : null;
-  const firstOwner = tried ? family.owners.get(tried.profileId!) : undefined;
-  if (tried && tried.openedAt < (chosen?.since || rule.createdAt)) {
-    // It was made before there were two payers. The parent whose card it was tried on keeps it.
-    if (!firstOwner) return nobody(family.unownedAt.has(bill.merchantLocationId) ? 'card_owner_unknown' : 'other_parent_card');
-    const who = { guardianId: firstOwner, name: nameOf(firstOwner) };
+  // A card that was removed since has no owner any more. The bill still says whose it was.
+  const firstOwner = tried ? family.owners.get(tried.profileId!) ?? tried.payerId ?? undefined : undefined;
+  // The person it was tried on is also the one who agreed to pay now: that agreement is for this bill too.
+  if (tried && tried.openedAt < (chosen?.since || rule.createdAt) && !(chosen && chosen.guardianId === firstOwner)) {
+    // It was made before there were two payers, or before this one was chosen. The parent whose card it was tried on keeps it.
+    if (!firstOwner) return { ...nobody(family.unownedAt.has(bill.merchantLocationId) ? 'card_owner_unknown' : 'other_parent_card'), earlier: true };
+    const who = { guardianId: firstOwner, name: nameOf(firstOwner), earlier: true as const };
     const method = payerMethodAt({ methods: own(firstOwner) }, bill.merchantLocationId, bill.on);
     const saved = own(firstOwner).find(row => row.id === method?.profileId);
     if (method && (method.profileId === tried.profileId || saved?.assignedBy === 'payer')) return { ...who, method, reason: null };

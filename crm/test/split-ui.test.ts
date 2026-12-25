@@ -248,6 +248,44 @@ test('back to one family bill shows every next charge before it is saved, and th
   assert.doesNotMatch(page.text(), /Not billed until you choose who pays/);
 });
 
+test('after one person was chosen, the panel says who, and Change who pays really changes it', async () => {
+  const kid = await splitKid(w, { name: 'Dev', cents: 20900, dueOn: plus(10), startOn: plus(-30) });
+  const card = async (who: { id: string }) => (await w.one('select payment_profile_id::text as id from payer_payment_methods where guardian_id = $1', [who.id])).id as string;
+  const page = await desk();
+  const on = { 'data-member': kid.member, 'data-id': kid.split };
+  await page.open(kid.member);
+  await page.tap('sp-end', on);
+  await page.tap('sp-yes');
+  const pick = async (who: { id: string }) => {
+    await page.tap('sp-choose', on);
+    await page.tap('sp-one', { 'data-value': who.id });
+    page.fields['sp-card'] = await card(who);
+    await page.tap('sp-tick', {}, true);
+    await page.tap('sp-yes');
+  };
+  await pick(kid.lee);
+  await page.tap('sp-yes');
+  const shown = () => flat(section(page.html()));
+  assert.match(shown(), /Lee Sample pays the whole bill Only Lee’s own card or bank account is used\. ✓ Dev's .* Lee Sample pays all \$209\.00\. It will be charged to Visa ending \d{4} on .* Change who pays/);
+  assert.doesNotMatch(shown(), /Nobody has been chosen|pays these|is set to pay/);
+  await page.tap('sp-choose', on);
+  assert.match(page.text(), /Change who pays Now Lee Sample pays the whole bill\. This is for the next bill on\./);
+  await page.tap('sp-close');
+  await pick(kid.pat);
+  assert.match(page.text(), /What happens next ✓ Dev's .* Pat Sample pays all \$209\.00/);
+  assert.match(shown(), /Lee Sample pays the whole bill/, 'only looked at so far');
+  await page.tap('sp-yes');
+  assert.deepEqual(page.posts('/choose').filter(row => row.path.endsWith('/choose')).map(row => row.body.change), [undefined, true]);
+  assert.match(shown(), /Pat Sample pays the whole bill/);
+  assert.equal((await w.one('select whole_bill_guardian_id::text as id from payment_splits where id = $1', [kid.split])).id, kid.pat.id);
+  // By hand, and then nobody's card is named.
+  await page.tap('sp-choose', on);
+  await page.tap('sp-one', { 'data-value': 'hand' });
+  await page.tap('sp-yes');
+  await page.tap('sp-yes');
+  assert.match(shown(), /Paid by hand The CRM charges nobody for this\. .* Change who pays/);
+});
+
 test('money that may already be for a share is asked about, and Charge waits for the answer', async () => {
   const kid = await halfPaid();
   const card = await w.deskPaid(kid.family, plus(-1), 10450, { memberId: kid.member, payerGuardianId: kid.lee.id });

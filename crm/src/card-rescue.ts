@@ -23,7 +23,7 @@ import { closeBill, queueRetry, stopRetry } from './billing-items.ts';
 import { nextRun, prettyDay, schoolsCharging } from './billing-next-run.ts';
 import { billsWaiting, tryNextRun } from './billing-waiting.ts';
 import { CrmError } from './errors.ts';
-import { isSeparate, LINK_ENDED, useSplitEmail } from './payer-scope.ts';
+import { LINK_ENDED, ownsCards, refuseFamilyCardLink } from './payer-scope.ts';
 import { rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { assertSwitch } from './staff-access.ts';
@@ -441,7 +441,7 @@ export const linkSavesCards = (env: CardRescueEnv): boolean => cardOnFileEnabled
 
 async function mintLink(pool: Sql, env: CardRescueEnv, row: RescueCase, actorEmail?: string | null) {
   if (!linkSavesCards(env)) throw new CrmError(409, 'card_link_off', 'Families cannot save a card from this link yet. Add the card on the family\'s profile.');
-  if (await isSeparate(pool, await rescueFamily(pool, row))) throw useSplitEmail();
+  await refuseFamilyCardLink(pool, await rescueFamily(pool, row));
   const nonceRow = (await pool.query(
     `select link_nonce, link_expires_at, link_used_at, status from declined_card_rescues where id = $1`,
     [row.id],
@@ -751,8 +751,8 @@ export async function handlePublicCardRescue(input: {
   const row = await loadByNonce(input.pool, parsed.nonce);
   const usable = !!row && !row.linkUsedAt && (row.status === 'open' || row.status === 'card_updated');
 
-  // Made before the family had two payers: it shows one parent's bill and card to whoever opens it.
-  const ended = usable && await isSeparate(input.pool, await rescueFamily(input.pool, row!));
+  // Each card belongs to one parent now: it shows one parent's bill and card to whoever opens it, and saves a card nobody is charged on.
+  const ended = usable && await ownsCards(input.pool, await rescueFamily(input.pool, row!));
 
   if (input.method === 'GET' && input.parts.length === 4) {
     if (!usable || !row) return { status: 200, body: { valid: false as const, charged: false as const } };

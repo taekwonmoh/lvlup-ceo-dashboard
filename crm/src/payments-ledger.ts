@@ -207,10 +207,9 @@ export async function recordGatewayPayment(db: Queryable, payment: GatewayPaymen
               coalesce($4::uuid, (select m.family_id from members m where m.id = $3::uuid)), $5::uuid, $6::date, $7::date,
               l.amount_cents, l.tax_cents, l.fee_cents, 'paid', l.kind, l.description, l.ref_id, l.qty, l.line_no,
               $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21,
-              -- A card that belongs to one of two payers says who paid.
+              -- A card that belongs to one parent says who paid, also after their split has ended.
               coalesce($23::uuid, (select o.guardian_id from payer_payment_methods o join payment_profiles pp on pp.id = o.payment_profile_id
-                                    where pp.customer_profile_id = $17 and pp.payment_profile_id = $18 and o.family_id = coalesce($4::uuid, (select m.family_id from members m where m.id = $3::uuid))
-                                      and exists (select 1 from payment_splits s where s.family_id = o.family_id and (s.ends_on is null or s.after_end is null)) limit 1)), $24::uuid
+                                    where pp.customer_profile_id = $17 and pp.payment_profile_id = $18 and o.family_id = coalesce($4::uuid, (select m.family_id from members m where m.id = $3::uuid)) limit 1)), $24::uuid
          from jsonb_to_recordset($22::jsonb) as l(line_no int, kind text, description text, ref_id text, qty int,
               amount_cents int, tax_cents int, fee_cents int)
         where not exists (select 1 from manual_payments p
@@ -270,6 +269,8 @@ export const CLAIM_COLUMNS = `c.idempotency_key, c.location_id, c.amount_cents, 
 export const DAILY_BILL_SELECT = `select i.id, i.schedule_id, to_char(i.bill_date, 'YYYY-MM-DD') as bill_date, i.location_id, i.membership_id,
        i.amount_cents, i.credit_cents, i.fee_cents, i.gateway_transaction_id, i.attempt_count, i.method_label, ms.family_id,
        s.plan_name, pp.location_id as merchant_location_id, pp.customer_profile_id, pp.payment_profile_id, pp.brand, pp.last4,
+       -- Whose card it was sent to. A bill from before that was written down: whoever owns the card.
+       coalesce(i.payer_guardian_id, (select o.guardian_id from payer_payment_methods o where o.payment_profile_id = i.payment_profile_id and o.family_id = ms.family_id))::text as payer_guardian_id,
        (select mm.member_id from membership_members mm where mm.membership_id = i.membership_id order by mm.member_id limit 1) as member_id,
        to_char(coalesce(i.attempted_at, i.updated_at) at time zone 'America/Chicago', 'YYYY-MM-DD') as paid_on
   from recurring_billing_items i
@@ -296,6 +297,7 @@ export function paymentFromDailyBill(row: Record<string, any>): GatewayPayment {
     brand: row.brand == null ? null : String(row.brand),
     last4: row.last4 == null ? null : String(row.last4),
     source: 'recurring',
+    ...(row.payer_guardian_id ? { payerGuardianId: String(row.payer_guardian_id) } : {}),
     lines: [{
       // The same words and category the daily run saves.
       category: isGoNinjaAfterschool(String(row.location_id), planName) ? 'gn_after_school' : String(row.location_id).startsWith('goninja') ? 'gn_classes' : 'tuition',

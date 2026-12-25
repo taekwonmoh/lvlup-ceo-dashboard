@@ -323,7 +323,7 @@ type Claim = { itemId: string; attempt: number; firstFailedOn: string | null };
 /** Take the bill before the card is charged. Changed when it was already taken, or is not what the plan saw. */
 async function claimLine(ctx: RunContext, line: PlanLine): Promise<Claim | Changed> {
   const method = line.method!;
-  const values = [ctx.runId, line.tuitionCents, line.feeCents, line.totalCents, ctx.now.toISOString(), method.profileId, method.label, line.creditCents];
+  const values = [ctx.runId, line.tuitionCents, line.feeCents, line.totalCents, ctx.now.toISOString(), method.profileId, method.label, line.creditCents, line.payer?.guardianId ?? null];
   try {
     return await withTx(ctx.pool, async client => {
       if (line.kind === 'due') await lockDue(client, line);
@@ -332,20 +332,20 @@ async function claimLine(ctx: RunContext, line: PlanLine): Promise<Claim | Chang
       const row = (line.itemId
         ? await client.query(
           `update recurring_billing_items
-              set run_id = $1, amount_cents = $2, fee_cents = $3, total_cents = $4, attempted_at = $5, payment_profile_id = $6, method_label = $7, credit_cents = $8,
+              set run_id = $1, amount_cents = $2, fee_cents = $3, total_cents = $4, attempted_at = $5, payment_profile_id = $6, method_label = $7, credit_cents = $8, payer_guardian_id = $9,
                   status = 'planned', live_claim = true, attempt_count = attempt_count + 1, needs_staff = false, retry_on = null, reason = null, updated_at = now()
-            where id = $9 and status in ('declined', 'error', 'skipped') and attempt_count = $10 and attempt_count < 9
+            where id = $10 and status in ('declined', 'error', 'skipped') and attempt_count = $11 and attempt_count < 9
             returning id::text as id, attempt_count, first_failed_on::text as first_failed_on`,
           [...values, line.itemId, line.attempt - 1],
         )
         : await client.query(
           `insert into recurring_billing_items
-             (run_id, amount_cents, fee_cents, total_cents, attempted_at, payment_profile_id, method_label, credit_cents,
+             (run_id, amount_cents, fee_cents, total_cents, attempted_at, payment_profile_id, method_label, credit_cents, payer_guardian_id,
               schedule_id, bill_date, location_id, membership_id, rate_source, status, live_claim, attempt_count)
-           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::date, $11, $12, $13, 'planned', true, 1)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::date, $12, $13, $14, 'planned', true, 1)
            on conflict (schedule_id, bill_date) do update
               set run_id = excluded.run_id, amount_cents = excluded.amount_cents, fee_cents = excluded.fee_cents, total_cents = excluded.total_cents,
-                  attempted_at = excluded.attempted_at, payment_profile_id = excluded.payment_profile_id, method_label = excluded.method_label, credit_cents = excluded.credit_cents,
+                  attempted_at = excluded.attempted_at, payment_profile_id = excluded.payment_profile_id, method_label = excluded.method_label, credit_cents = excluded.credit_cents, payer_guardian_id = excluded.payer_guardian_id,
                   rate_source = excluded.rate_source, status = 'planned', live_claim = true, attempt_count = 1, reason = null, updated_at = now()
             where not recurring_billing_items.live_claim and not recurring_billing_items.needs_staff
               and recurring_billing_items.status in ('planned', 'skipped', 'missing_profile', 'error')
