@@ -143,3 +143,21 @@ test('a plan stopped here is not started again by a GymDesk load', async () => {
   assert.equal((await loaded('Tiger Leaders')).schedule_status, 'cancelled');
   assert.equal((await loaded('Athlete Development')).schedule_status, 'active');
 });
+
+test('a student with two plans from the same day, one of them stopped: the list and the profile show the one that is billed', async () => {
+  for (const stopped of [0, 1]) {
+    const kid = await w.kid({ planName: 'Standard' });
+    const plan = await w.plan('waunakee', 'Tiger Leaders', 4900);
+    const other = (await w.one(`insert into memberships (family_id, location_id, plan_id, status, biller, started_on, anchor_on, next_bill_on, gymdesk_member_id)
+      values ($1, 'waunakee', $2, 'active', 'gymdesk', '2025-01-01', '2025-01-01', '2027-01-01', $3) returning id::text as id`, [kid.family, plan, kid.gymdesk])).id;
+    await w.pool.query('insert into membership_members (membership_id, member_id) values ($1, $2)', [other, kid.member]);
+    await w.pool.query(`insert into imported_billing_schedules (location_id, merchant_location_id, gymdesk_member_id, membership_id, plan_name, amount_cents, billing_cadence, schedule_status, gymdesk_next_bill_on, crm_next_bill_on)
+      values ('waunakee', 'waunakee', $1, $2, 'Tiger Leaders', 4900, 'monthly', 'active', '2027-01-01', '2027-01-01')`, [kid.gymdesk, other]);
+    await w.pool.query(`update imported_billing_schedules set schedule_status = 'cancelled' where membership_id = $1`, [[kid.membership, other][stopped]]);
+    const billed = [other, kid.membership][stopped];
+    const listed = (await w.call(w.login(), 'GET', '/v1/members')).body;
+    const row = (Array.isArray(listed) ? listed : listed.members).find((one: any) => one.id === kid.member);
+    assert.equal(row.membership_id ?? row.membershipId, billed);
+    assert.equal((await w.call(w.login(), 'GET', `/v1/desk/members/${kid.member}`)).body.upcoming.planName, ['Tiger Leaders', 'Standard'][stopped]);
+  }
+});

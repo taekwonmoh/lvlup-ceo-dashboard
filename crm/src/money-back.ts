@@ -7,7 +7,7 @@
  *
  * Nothing here calls the network.
  */
-import { reopenRefundedBill, reopenReturnedBill, reopenSettledBills } from './billing-items.ts';
+import { reopenRefundedBills, reopenReturnedBill, reopenSettledBills } from './billing-items.ts';
 import { asDay } from './dates.ts';
 import type { Queryable } from './payment-link.ts';
 import { splitCents, TUITION_KINDS } from './payments-ledger.ts';
@@ -59,6 +59,8 @@ export async function loadPaidPayment(db: Queryable, where: { paymentRef: string
   )).rows;
   if (!rows.length) return null;
   const head = rows[0];
+  // Tuition sold with something else belongs to a bill, and the other line does not.
+  const tied = rows.find(row => row.membership_id != null && row.period_on != null) || head;
   const maybe = (value: unknown) => (value == null ? null : String(value));
   // Cash rows from before the ledger all say line 1, so lines are counted here.
   const lines = rows.map((row, index): MoneyLine => ({
@@ -77,8 +79,8 @@ export async function loadPaidPayment(db: Queryable, where: { paymentRef: string
     merchantLocationId: maybe(head.merchant_location_id),
     memberId: maybe(head.member_id),
     familyId: maybe(head.family_id),
-    membershipId: maybe(head.membership_id),
-    periodOn: asDay(head.period_on),
+    membershipId: maybe(tied.membership_id),
+    periodOn: asDay(tied.period_on),
     method: head.method as PaidPayment['method'],
     methodLabel: String(head.method_label),
     transactionId: maybe(head.gateway_trans_id),
@@ -230,8 +232,8 @@ export async function saveMoneyBack(client: Sql, back: MoneyBack): Promise<boole
     );
   }
   await returnBillCredits(client, back);
-  if ((back.type === 'refund' || back.type === 'void') && paid.membershipId && paid.periodOn && paid.source !== 'recurring') {
-    await reopenRefundedBill(client, { paymentRef: paid.paymentRef, membershipId: paid.membershipId, periodOn: paid.periodOn, kinds: TUITION_KINDS });
+  if ((back.type === 'refund' || back.type === 'void') && paid.source !== 'recurring') {
+    await reopenRefundedBills(client, { paymentRef: paid.paymentRef, kinds: TUITION_KINDS });
   }
   await client.query(
     `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail)

@@ -6,11 +6,14 @@
  * settled, the roster says who paid, and the same thing cannot be paid for twice.
  */
 import { canSeeLocation, type Actor } from './auth.ts';
+import type { CountedSale } from './billing-plan.ts';
 import { billToTake, deskKeptCents } from './billing-price.ts';
 import { asDay } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { lockPayment } from './money-back.ts';
 import type { Queryable } from './payment-link.ts';
 import { addPaymentTask } from './payment-tasks.ts';
+import { TUITION_KINDS } from './payments-ledger.ts';
 import type { PosCategoryId } from './pos-charge.ts';
 import { assertUuid } from './query.ts';
 
@@ -27,6 +30,8 @@ export type DeskDue = {
   refId: string | null;
   /** Already paid for this bill when it was looked at, and not all of it. The rest can be taken once. */
   seenCents?: number;
+  /** Ordinary sales counted for it, so only the rest is taken now. They are saved as this bill's own with the payment. */
+  countedSales?: CountedSale[];
 };
 
 type Wanted = {
@@ -64,6 +69,7 @@ async function billDue(db: Queryable, actor: Actor, due: Record<string, unknown>
   const found: DeskDue = {
     key: `bill:${scheduleId}:${bill.paidOnDay}`, category: goNinja(bill.locationId) ? 'gn_classes' : 'tuition', addsFee: true,
     membershipId: bill.membershipId, periodOn: bill.paidOnDay, refId: null, ...(bill.seenCents > 0 ? { seenCents: bill.seenCents } : {}),
+    ...(bill.countedSales.length ? { countedSales: bill.countedSales } : {}),
   };
   // A card with no answer has its own message, which says where to look.
   if (bill.state !== 'desk') await assertNotPaid(db, found, sale.nothing);
@@ -134,6 +140,24 @@ export async function assertNotPaid(db: Queryable, due: DeskDue, nothing: string
 export async function lockDue(client: Queryable, due: DeskDue, nothing: string, saleKey: string): Promise<void> {
   await client.query(`select pg_advisory_xact_lock(hashtext($1))`, [`due:${due.key}`]);
   await assertNotPaid(client, due, nothing, saleKey);
+  await assertStillCounted(client, due.countedSales || [], nothing);
+}
+
+/** One of the sales that were taken off the price was given back or used since. Then the rest is another amount. */
+async function assertStillCounted(client: Queryable, sales: CountedSale[], nothing: string): Promise<void> {
+  if (!sales.length) return;
+  const refs = sales.map(sale => sale.ref).sort();
+  // Its refunds wait their turn, so none is saved between this look and the payment.
+  for (const ref of refs) await lockPayment(client, ref);
+  const rows = (await client.query(
+    `select r.ref, coalesce(sum(p.amount_cents), 0)::int as cents, max(p.period_on)::text as period_on,
+            exists (select 1 from recurring_billing_items i where i.settled_with @> jsonb_build_array(jsonb_build_object('source', 'ledger', 'ref', r.ref))) as used
+       from unnest($1::text[]) as r(ref) join manual_payments p on r.ref::uuid in (p.payment_ref, p.refund_of)
+      where p.status = 'paid' and p.kind = any($2::text[]) group by r.ref`,
+    [refs, TUITION_KINDS],
+  )).rows;
+  const same = sales.every(sale => rows.some(row => row.ref === sale.ref && Number(row.cents) === sale.cents && !row.period_on && !row.used));
+  if (!same) throw new CrmError(409, 'total_changed', `Another payment for this bill changed. Open the profile again. ${nothing}`);
 }
 
 /** The spot was canceled while the card was being charged. The money is taken, so somebody is told. Never throws. */

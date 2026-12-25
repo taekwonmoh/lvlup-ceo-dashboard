@@ -82,7 +82,7 @@ export const CAN_APPROVE = new Set<string>([
 ]);
 
 /** The family paid part of an older bill since. Charging the whole bill would take that part twice, so the rest is taken at the register. */
-export const partPaidSince = (line: PlanLine): boolean => line.kind === 'retry' && line.reason === 'partial_payment' && line.deskPaidCents > 0;
+export const partPaidSince = (line: PlanLine): boolean => line.kind === 'retry' && line.deskPaidCents > 0;
 
 export type ChargeOffer = { totalCents: number; tuitionCents: number; creditCents: number; feeCents: number; methodLabel: string };
 
@@ -94,7 +94,7 @@ export function chargeOffer(line: PlanLine | undefined): ChargeOffer | null {
 
 /** A bill as the screen gets it. No card network ids, and not which credits pay it. */
 export function lineView(line: PlanLine) {
-  const { method, creditUses: _uses, creditsSeen: _seen, memberIds: _members, graceDays: _grace, paidOnDay: _stored, deskPaidCents, ...rest } = line;
+  const { method, creditUses: _uses, creditsSeen: _seen, memberIds: _members, graceDays: _grace, paidOnDay: _stored, countedSales: _counted, deskPaidCents, ...rest } = line;
   return {
     ...rest,
     paidCents: line.kind === 'due' ? deskPaidCents : 0,

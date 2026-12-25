@@ -10,7 +10,7 @@ import { loadSchoolBilling } from '../src/billing-plan.ts';
 import { chicagoToday } from '../src/dates.ts';
 import { importBillingSchedules, importStaging, supersedeImportedMemberships, type StagingMember } from '../src/import-job.ts';
 import { withTx } from '../src/query.ts';
-import { ENV, makeWorld, type Kid, type World } from './billing-world.ts';
+import { ENV, gymdeskFile, makeWorld, type Kid, type World } from './billing-world.ts';
 
 let w: World;
 before(async () => { w = await makeWorld('crm_double_charge_test'); });
@@ -119,15 +119,18 @@ test('a quiet school counts as loaded after a whole GymDesk load of files made s
 });
 
 /** A GymDesk row of somebody else, and the day it was loaded. */
-const gymdeskRow = (row: { on: string; status: string; txn?: string; loadedOn?: string; school?: string }) => w.pool.query(
-  `insert into imported_payments (location_id, gymdesk_member_id, gymdesk_ref, paid_on, scheduled_on, amount_cents, status, kind, gateway_txn_ref, imported_at)
-   values ($1, 'gd-other', 'row-' || gen_random_uuid(), $2::date, $2::date, 4200, $3, 'tuition', $4, $5::date + time '18:00')`,
-  [row.school || 'waunakee', row.on, row.status, row.txn ?? null, row.loadedOn || row.on]);
+const gymdeskRow = async (row: { on: string; status: string; txn?: string; loadedOn?: string; school?: string }) => {
+  await w.pool.query(
+    `insert into imported_payments (location_id, gymdesk_member_id, gymdesk_ref, paid_on, scheduled_on, amount_cents, status, kind, gateway_txn_ref, imported_at)
+     values ($1, 'gd-other', 'row-' || gen_random_uuid(), $2::date, $2::date, 4200, $3, 'tuition', $4, $5::date + time '18:00')`,
+    [row.school || 'waunakee', row.on, row.status, row.txn ?? null, row.loadedOn || row.on]);
+  await gymdeskFile(w.pool, row.school || 'waunakee', `${row.loadedOn || row.on} 18:00`);
+};
 const somebodyPaid = (on: string) => gymdeskRow({ on, status: 'paid' });
 const isLoaded = async (on = '2027-01-01', school = 'waunakee') => (await loadSchoolBilling(w.pool as any, on)).get(school)!.gymdeskLoaded;
 const noRows = () => w.pool.query('delete from gymdesk_history_rows; delete from gymdesk_history_loads; delete from imported_payments; delete from import_runs');
 const wholeLoad = (summary: Record<string, unknown>) => w.pool.query(
-  `insert into import_runs (source, status, summary, finished_at) values ('gymdesk-full-export', 'ok', $1, now())`, [JSON.stringify({ school: 'waunakee', ...summary })]);
+  `insert into import_runs (source, status, summary, finished_at) values ('gymdesk-full-export', 'ok', $1, now())`, [JSON.stringify({ school: 'waunakee', firstPaymentOn: '2024-01-01', ...summary })]);
 
 test('GymDesk payments that are only planned, canceled, or dated ahead never count as loaded', async () => {
   // The shape of the real data: the newest payment really taken is weeks old, and GymDesk lists others years ahead.

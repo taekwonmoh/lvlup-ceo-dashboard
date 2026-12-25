@@ -5,94 +5,19 @@
  * A real local database, a pretend Authorize.net, and a pretend clock.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { after, before, beforeEach, mock, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { upcomingBill } from '../src/billing-price.ts';
+import { planBillingRun } from '../src/billing-plan.ts';
 import { refreshHoldDate } from '../src/billing-schedule.ts';
 import { runDailyJobs } from '../src/daily-jobs.ts';
-import { runDailyRecurringBilling } from '../src/daily-recurring-billing.ts';
-import { chicagoToday } from '../src/dates.ts';
 import { settleDeskBills } from '../src/desk-settle.ts';
-import { currentBalance } from '../src/member-billing.ts';
 import { freezeMembership } from '../src/membership-lifecycle.ts';
-import { loadPaidPayment, saveMoneyBack, saveOutsideMoneyBack } from '../src/money-back.ts';
-import { planBillingRun } from '../src/billing-plan.ts';
+import { loadPaidPayment, saveMoneyBack } from '../src/money-back.ts';
 import { withTx } from '../src/query.ts';
-import { allowRefunds, call as rawCall, clearMoney, closeDesk, FAMILY, gateway, login, MEMBER, openDesk, pool, saveCard } from './money-desk.ts';
+import { ask, at, bankTakes, byCard, cash, charged, code, credit, deskMonths, dice, fresh, hold, items, lists, membership, next, offered, owner, ownerActor, paid, refOf, refund, run, schedule, shown, takeOffered, turnOn } from './desk-months.ts';
+import { allowRefunds, gateway, pool } from './money-desk.ts';
 
-const LIVE = { BILLING_CHARGES_ENABLED: '1', AUTHORIZENET_MODE: 'live', AUTHORIZENET_LIVE: '1', AUTHORIZENET_API_LOGIN_ID: 'x', AUTHORIZENET_TRANSACTION_KEY: 'x' };
-const ownerActor = { role: 'admin', email: 'owner@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: true, platformRole: 'owner' } as any;
-let n = 0;
-let membership = '';
-let schedule = '';
-let card = '';
-const charged: number[] = [];
-
-const at = (day: string, time = '18:00:00') => mock.timers.setTime(Date.parse(`${day}T${time}Z`));
-// Signed when asked, because a login does not last for months.
-const desk = () => login({ email: 'desk@example.test', platformRole: 'front_desk' });
-const owner = () => login({ role: 'admin', email: 'owner@example.test', locationIds: [], canFinance: true, platformRole: 'owner' });
-async function ask(who: () => string, path: string, body?: unknown, method = 'POST'): Promise<{ status: number; body: any }> {
-  try { return await rawCall(who(), method, path, body); }
-  catch (err: any) {
-    if (!err?.code || !err?.status) throw err;
-    return { status: err.status, body: { error: { code: err.code, message: err.message } } };
-  }
-}
-const sale = (cents: number) => ({ memberId: MEMBER, locationId: 'waunakee', expectedTotalCents: cents, lineItems: [{ kind: 'misc', category: 'tuition', description: 'Tuition', amountCents: cents, qty: 1 }] });
-const cash = (dueOn: string | null, cents = 15000, over: Record<string, unknown> = {}) => ask(desk, '/v1/pos/manual-payment', {
-  ...sale(cents), method: 'cash', register: true, saleKey: `months-key-${++n}00000000`, confirmDuplicate: true, ...(dueOn ? { due: { scheduleId: schedule, dueOn } } : {}), ...over,
-});
-const byCard = (dueOn: string, cents = 15000) => ask(desk, '/v1/pos/charge', {
-  ...sale(cents), paymentMethodId: card, idempotencyKey: `months-key-${++n}00000000`, due: { scheduleId: schedule, dueOn },
-});
-const next = () => upcomingBill(pool as any, ownerActor, membership) as Promise<any>;
-/** The stored date, whether that payment is in, and what the desk is offered. */
-const shown = async () => {
-  const now = await next();
-  const offer = now.deskBill || now.deskAhead;
-  return [now.nextBillOn, now.paidAtDesk ? 'paid' : 'due', offer ? `${(now.deskBill ? now.deskOpen : now.deskAhead).dueOn} ${offer.amountCents}` : null];
-};
-const code = (res: { body: any }) => res.body.error?.code;
-const items = async () => (await pool.query(`select bill_date::text as on, status, reason, amount_cents from recurring_billing_items order by bill_date`)).rows.map(row => [row.on, row.status, row.reason, row.amount_cents]);
-const paid = async () => (await pool.query(`select payment_ref::text as ref, period_on::text as on, sum(amount_cents)::int as cents from manual_payments where entry_type = 'payment' group by 1, 2 order by 2, 1`)).rows;
-const refund = async (ref: string, amountCents: number) => ask(owner, `/v1/billing/payments/${ref}/refund`, { confirm: true, amountCents, reason: 'Changed plans', idempotencyKey: `months-refund-${++n}0000` });
-const bankTakes = async (ref: string, cents: number, type: 'return' | 'chargeback', on: string) => withTx(pool as any, async client => saveOutsideMoneyBack(client, (await loadPaidPayment(client, { paymentRef: ref }))!, {
-  claimKey: `bank-${++n}`, type, transactionId: `7000000${n}`, on, reason: 'From the bank', amountCents: cents,
-}));
-/** Recurring billing starts at this school. GymDesk's payments are loaded up to then. */
-async function turnOn(day: string) {
-  await pool.query(`update recurring_billing_config set enabled = true, dry_run = false`);
-  await pool.query(`update merchant_accounts set tuition_billing_on = true, environment = 'live', billing_paused = false, billing_start_on = $1::date where location_id = 'waunakee'`, [day]);
-  await pool.query(`insert into imported_payments (location_id, gymdesk_member_id, gymdesk_ref, paid_on, amount_cents, status, kind, imported_at) values ('waunakee', 'gd-other', $1, $2::date, 4200, 'void', 'tuition', $2::date + time '18:00')`, [`ref-${++n}`, day]);
-}
-const run = () => runDailyRecurringBilling(pool as any, LIVE as any, { triggeredBy: 'cron' }, {
-  now: new Date(), followUp: { env: {} } as any, attemptCharge: (async (_env: unknown, body: any) => { charged.push(body.amountCents); return { transactionId: String(60000000000 + ++n) }; }) as any,
-});
-
-before(async () => {
-  await openDesk('crm_desk_months_test');
-  mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-19T18:00:00Z') });
-  const plan = (await pool.query(`insert into plans (location_id, name, program, amount_cents, interval, public_sale) values ('waunakee', 'Standard', 'taekwondo', 15000, 'monthly', true) returning id`)).rows[0].id;
-  membership = (await pool.query(`insert into memberships (family_id, location_id, plan_id, status, biller, started_on, anchor_on, next_bill_on, autopay_method, anchor_day)
-    values ($1, 'waunakee', $2, 'active', 'gymdesk', '2026-11-19', '2026-11-19', '2026-11-19', 'card', 19) returning id::text as id`, [FAMILY, plan])).rows[0].id;
-  await pool.query('insert into membership_members (membership_id, member_id) values ($1, $2)', [membership, MEMBER]);
-});
-after(async () => { mock.timers.reset(); await closeDesk(); });
-beforeEach(async () => {
-  for (const table of ['tuition_credit_events', 'tuition_credits']) await pool.query(`delete from ${table}`);
-  await clearMoney();
-  charged.length = 0;
-  gateway.answer = 'approve';
-  for (const table of ['scheduled_payment_overrides', 'membership_freezes', 'holds', 'job_runs', 'imported_payments', 'recurring_billing_items', 'billing_charge_ledger', 'recurring_billing_runs', 'payment_profile_links', 'payment_profiles', 'imported_billing_schedules']) await pool.query(`delete from ${table}`);
-  await pool.query(`update recurring_billing_config set enabled = false, dry_run = true, finish_memberships = false`);
-  await pool.query(`update merchant_accounts set billing_start_on = null, tuition_billing_on = false, pass_through = false, environment = 'sandbox', billing_paused = false`);
-  await pool.query(`update memberships set status = 'active', next_bill_on = '2026-11-19', anchor_day = 19 where id = $1`, [membership]);
-  schedule = (await pool.query(`insert into imported_billing_schedules (location_id, merchant_location_id, gymdesk_member_id, membership_id, plan_name, amount_cents, billing_cadence, schedule_status, payment_method_type, crm_next_bill_on, source, crm_date_owned)
-    values ('waunakee', 'waunakee', 'crm:1', $1, 'Standard', 15000, 'monthly', 'active', 'card', '2026-11-19', 'crm', true) returning id::text as id`, [membership])).rows[0].id;
-  card = await saveCard(FAMILY, 'waunakee', '01');
-  at('2026-11-19');
-});
+deskMonths('crm_desk_months_test');
 
 test('the second month and every one after it is due on its day, is taken once, and never comes back', async () => {
   assert.deepEqual(await shown(), ['2026-11-19', 'due', '2026-11-19 15000']);
@@ -334,17 +259,6 @@ test('a card charge at the desk with no answer is not charged again by the run, 
   assert.deepEqual(charged, [15000]);
 });
 
-/** What the Billing run page lists for this student today, how much, and what the family page calls past due. */
-const lists = async () => {
-  const { waiting, items: tried } = (await ask(owner, '/v1/admin/billing/attention?location=waunakee', undefined, 'GET')).body;
-  const { lines } = await planBillingRun(pool as any, { on: chicagoToday(), locationIds: ['waunakee'] });
-  return {
-    attention: [...tried, ...waiting].map((row: any) => [row.dueOn, row.reason, row.totalCents, row.paidCents]),
-    preview: lines.filter(line => line.action === 'decide').map(line => [line.dueOn, line.reason, line.tuitionCents]),
-    family: (await currentBalance(pool as any, { actor: { role: 'guardian', familyIds: [FAMILY], locationIds: [], email: 'parent@example.test' } as any })).pastDueCents,
-  };
-};
-
 for (const [cadence, cents] of [['yearly', 90000], ['every_6_months', 60000]] as const) {
   test(`a ${cadence} payment the bank returns a few days later is asked for first, before the next period`, async () => {
     await pool.query(`update imported_billing_schedules set billing_cadence = $1, amount_cents = $2`, [cadence, cents]);
@@ -406,7 +320,7 @@ test('part given back on purpose and the rest taken by the bank: the same is ask
     await withTx(pool as any, async client => {
       const back = (await loadPaidPayment(client, { paymentRef: ref }))!;
       const lines = back.lines.map((line: any) => ({ ...line, amountCents: 5000, taxCents: 0, feeCents: 0 }));
-      await saveMoneyBack(client, { claimKey: `purpose-${++n}`, type: 'refund', paid: back, lines, on: '2026-11-19', transactionId: null, invoiceNumber: null, reason: 'Goodwill', actorEmail: 'owner@example.test' });
+      await saveMoneyBack(client, { claimKey: `purpose-${fresh()}`, type: 'refund', paid: back, lines, on: '2026-11-19', transactionId: null, invoiceNumber: null, reason: 'Goodwill', actorEmail: 'owner@example.test' });
     });
     await bankTakes(ref, 10000, 'return', '2026-11-20');
     assert.equal((await shown())[2], `${day} 10000`, day);
@@ -570,22 +484,6 @@ for (const by of ['cash', 'card'] as const) {
 // ---------------------------------------------------------------------------
 // Credits, holds, price changes, and part payments around a month the desk took
 // ---------------------------------------------------------------------------
-
-const credit = async (cents: number) => pool.query(`insert into tuition_credits (family_id, member_id, location_id, amount_cents, remaining_cents, reason, note) values ($1, $2, 'waunakee', $3, $3, 'manual_staff', 'Test')`, [FAMILY, MEMBER, cents]);
-const hold = async (startOn: string, endOn: string, billingMode = 'keep_day_prorate') => {
-  const res = await freezeMembership(pool as any, { MEMBERSHIP_LIFECYCLE_ENABLED: '1' } as any, { actor: ownerActor, membershipId: membership, startOn, endOn, reason: 'travel', billingMode } as any);
-  assert.equal(res.status, 201);
-  return res;
-};
-/** What the desk is offered next, and nothing else. */
-const offered = async () => (await shown())[2];
-/** Take what is offered. Answers the day and the amount. */
-const takeOffered = async () => {
-  const [day, cents] = (await offered()).split(' ');
-  assert.equal((await cash(day, Number(cents))).status, 201, `${day} ${cents}`);
-  return `${day} ${cents}`;
-};
-const refOf = async (day: string) => (await paid()).find(row => row.on === day)!.ref;
 
 for (const cents of [5000, 15000, 20000]) {
   test(`billing is off and the family has a ${cents / 100} credit: the desk takes each month once, and the credit waits`, async () => {
@@ -788,9 +686,6 @@ test('a card charge with no answer for a month a hold moves is still found, and 
   const now = await next();
   assert.deepEqual([now.deskBill, now.deskAhead, now.deskOpen.dueOn], [null, null, '2027-02-19']);
 });
-
-/** Numbers that look random and are the same every time. */
-const dice = (seed: number) => () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
 
 for (let seed = 1; seed <= 20; seed += 1) {
   test(`whatever happens between payments, the desk is owed one price for each month and no more: ${seed}`, async () => {

@@ -13,6 +13,12 @@ import { dispatchCrm } from '../worker/src/routes.ts';
 import { bootstrapDatabase, grantCrmApp } from './bootstrap.ts';
 
 const SECRET = 'local-secret';
+
+
+/** The load that brought every GymDesk payment saved at this moment: a whole file, back to `from`. */
+export const gymdeskFile = (pool: { query: (sql: string, args: unknown[]) => Promise<unknown> }, school: string, loadedAt: string, from = '2024-01-01') => pool.query(
+  `insert into import_runs (source, status, summary, finished_at) values ('gymdesk-full-export', 'ok', $1, $2::timestamptz)`, [JSON.stringify({ school, firstPaymentOn: from }), loadedAt]);
+
 export const ENV: Record<string, string> = {
   BILLING_CHARGES_ENABLED: '1', AUTHORIZENET_MODE: 'live', AUTHORIZENET_LIVE: '1',
   AUTHORIZENET_API_LOGIN_ID: 'test-login', AUTHORIZENET_TRANSACTION_KEY: 'test-transaction-key-123',
@@ -68,7 +74,7 @@ export async function makeWorld(database: string) {
       receipts.length = 0;
       answers.clear();
       await pool.query(`truncate families, members, memberships, guardians, plans, imported_billing_schedules, imported_payments, recurring_billing_runs, recurring_billing_items,
-        billing_charge_ledger, manual_payments, declined_card_rescues, job_runs, audit_log, payment_profiles, imported_cim_links cascade`);
+        billing_charge_ledger, manual_payments, import_runs, declined_card_rescues, job_runs, audit_log, payment_profiles, imported_cim_links cascade`);
       await pool.query(`update recurring_billing_config set enabled = true, dry_run = false, max_days_late = 5, retry_days = '3,7', decline_notices = false, finish_memberships = true`);
       await pool.query(`update merchant_accounts set environment = 'live', billing_paused = false, billing_day_cap_cents = null, pass_through = false, card_fee_bps = 300, ach_fee_bps = 0, ach_fee_cents = 50,
         tuition_billing_on = location_id in ('waunakee', 'eastmad'), billing_start_on = null`);
@@ -79,6 +85,7 @@ export async function makeWorld(database: string) {
       await pool.query('update merchant_accounts set billing_start_on = $2::date where location_id = $1', [location, day]);
       await pool.query(`insert into imported_payments (location_id, gymdesk_member_id, gymdesk_ref, paid_on, amount_cents, status, kind, imported_at)
         values ($1, 'gd-other', $2, $3::date, 4200, 'void', 'tuition', $3::date + time '18:00')`, [location, `ref-${++made}`, day]);
+      await gymdeskFile(pool, location, `${day} 18:00`);
     },
     async plan(location: string, name: string, cents: number, interval = 'monthly') {
       const found = await world.one(`select id::text as id from plans where location_id = $1 and name = $2 and amount_cents = $3 and interval::text = $4`, [location, name, cents, interval]);

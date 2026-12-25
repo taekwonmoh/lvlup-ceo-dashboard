@@ -173,6 +173,15 @@ function cents(value: unknown): number {
   return n;
 }
 
+/**
+ * SQL: ordinary tuition sales that paid part of a bill belong to that bill from the moment the
+ * register takes the rest. A refund, a return, or a hold later then finds them like any payment
+ * taken for it, and they are never counted for another month.
+ */
+export const tieSalesSql = (refs: string, membershipId: string, periodOn: string, kinds: string) =>
+  `update manual_payments p set membership_id = ${membershipId}::uuid, period_on = ${periodOn}::date
+    where (p.payment_ref = any(${refs}::uuid[]) or p.refund_of = any(${refs}::uuid[])) and p.period_on is null and p.kind = any(${kinds}::text[])`;
+
 const PAID_SELECT = `select payment_ref from manual_payments
   where entry_type = 'payment' and (claim_key = $1 or ($2::text is not null and gateway_trans_id = $2)) limit 1`;
 
@@ -196,9 +205,10 @@ export async function recordGatewayPayment(db: Queryable, payment: GatewayPaymen
     const member = payment.memberId && isUuid(payment.memberId) ? payment.memberId : null;
     const family = payment.familyId && isUuid(payment.familyId) ? payment.familyId : null;
     const last4 = /^\d{4}$/.test(String(payment.last4 ?? '')) ? payment.last4 : null;
+    const counted = payment.membershipId && payment.periodOn ? (payment.due?.countedSales || []).map(sale => sale.ref) : [];
     // One statement, so either every line is saved or none is.
     const saved = await db.query(
-      `insert into manual_payments
+      `with saved as (insert into manual_payments
          (payment_ref, location_id, member_id, family_id, membership_id, paid_on, period_on, amount_cents, tax_cents,
           fee_cents, status, kind, description, ref_id, qty, line_no, method, method_label, note, source, recorded_by,
           claim_key, gateway_trans_id, invoice_number, merchant_location_id, customer_profile_id, payment_profile_id,
@@ -212,7 +222,8 @@ export async function recordGatewayPayment(db: Queryable, payment: GatewayPaymen
         where not exists (select 1 from manual_payments p
                            where p.entry_type = 'payment' and $14::text is not null and p.gateway_trans_id = $14)
        on conflict do nothing
-       returning payment_ref`,
+       returning payment_ref)${counted.length ? `, tied as (${tieSalesSql('$23', '$5', '$7', '$24')} and exists (select 1 from saved))` : ''}
+       select payment_ref from saved`,
       [
         crypto.randomUUID(), payment.locationId, member, family,
         payment.membershipId && isUuid(payment.membershipId) ? payment.membershipId : null,
@@ -221,7 +232,7 @@ export async function recordGatewayPayment(db: Queryable, payment: GatewayPaymen
         text(payment.note, 300), payment.source, String(payment.recordedBy || '').slice(0, 120),
         payment.claimKey, transactionId, text(payment.invoiceNumber, 40), text(payment.merchantLocationId, 60),
         text(payment.customerProfileId, 40), text(payment.paymentProfileId, 40), text(payment.brand, 40), last4,
-        payment.needsDetails === true, JSON.stringify(lines),
+        payment.needsDetails === true, JSON.stringify(lines), ...(counted.length ? [counted, TUITION_KINDS] : []),
       ],
     );
     if (saved.rowCount) return { recorded: true, inserted: true, paymentRef: String(saved.rows[0].payment_ref) };

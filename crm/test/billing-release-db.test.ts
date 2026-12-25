@@ -187,7 +187,7 @@ test('a bill a one-off payment settled is owed again when the bank returns that 
   assert.equal((await w.item(kid, '2027-01-05')).status, 'settled');
 });
 
-test('a dispute opens only the part no longer covered, and a staff refund opens nothing', async () => {
+test('a dispute opens only the part no longer covered, and one given back whole by staff waits for a person', async () => {
   const first = await w.kid({ dueOn: '2027-01-05', started: '2026-12-20' });
   const second = await w.kid({ family: first.family, dueOn: '2027-01-06', started: '2026-12-20' });
   const paid = await w.deskPaid(first.family, '2027-01-04', 20000, { method: 'card', source: 'pos', transactionId: '60000000124' });
@@ -215,7 +215,13 @@ test('a dispute opens only the part no longer covered, and a staff refund opens 
   await withTx(w.pool as any, async client => saveOutsideMoneyBack(client, (await loadPaidPayment(client as any, { paymentRef: String(other.paymentRef) }))!, {
     claimKey: 'refund-1', type: 'refund', transactionId: '60000000998', on: '2027-01-08', reason: 'Refunded', amountCents: null,
   }));
-  assert.equal((await w.item(third, '2027-01-05')).status, 'settled');
+  // The desk can take that month again. The billing run never charges it by itself.
+  const refunded = await w.item(third, '2027-01-05');
+  assert.deepEqual([refunded.status, refunded.reason, refunded.needs_staff, refunded.retry_on], ['skipped', 'payment_refunded', true, null]);
+  const charged = w.charges.length;
+  await w.through('2027-01-08', '2027-01-12');
+  assert.equal(w.charges.length, charged);
+  assert.equal((await w.item(third, '2027-01-05')).status, 'skipped');
 });
 
 test('a family GymDesk still drafts is shown, and its next bill waits for a person', async () => {

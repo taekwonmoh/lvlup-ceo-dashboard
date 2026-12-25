@@ -80,7 +80,7 @@ before(async () => {
   // A payment GymDesk could not collect the day before, from the import.
   await pool.query(`insert into imported_payments (location_id, gymdesk_member_id, gymdesk_ref, paid_on, amount_cents, status, kind) values ('waunakee', 'gd-1', 'ref-1', $1, 4200, 'failed', 'tuition')`, [yesterday]);
   // The files were downloaded this morning, so everything GymDesk took before today is here.
-  await pool.query(`insert into import_runs (source, status, summary, finished_at) values ('gymdesk-full-export', 'ok', $1, now())`, [JSON.stringify({ school: 'waunakee', exportedOn: TODAY })]);
+  await pool.query(`insert into import_runs (source, status, summary, finished_at) values ('gymdesk-full-export', 'ok', $1, now())`, [JSON.stringify({ school: 'waunakee', exportedOn: TODAY, firstPaymentOn: '2024-01-01' })]);
 
   const cardSale = await sell('card', 2);
   const cashSale = await sell('cash', 1);

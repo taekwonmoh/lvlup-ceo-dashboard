@@ -22,6 +22,7 @@ import { maySetPrice, membershipLifecycleEnabled, type MembershipLifecycleEnv } 
 import type { SqlPool } from './query.ts';
 import type { RefundEnv } from './refund-access.ts';
 import { canEnroll, canSeeFamilyHolds, platformRoleOf } from './scope.ts';
+import { BILLED_FIRST } from './store.ts';
 import { listTransactions } from './transactions.ts';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -871,7 +872,7 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
        left join plans p on p.id = ms.plan_id
       where mm.member_id = $1
       order by case ms.status when 'active' then 0 when 'past_due' then 1 when 'hold' then 2 else 3 end,
-               ms.started_on desc nulls last
+               ms.started_on desc nulls last, ${BILLED_FIRST}
       limit 1`,
     [memberId],
   );

@@ -45,6 +45,7 @@ import {
   type StagingMember,
 } from './import-job.ts';
 import { chicagoToday } from './dates.ts';
+import { FILE_GOES_BACK_DAYS } from './gymdesk-loaded.ts';
 import { summaryLines, type SummaryRow } from './gymdesk-load-summary.ts';
 import {
   emptyRankLabelMap,
@@ -283,6 +284,12 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
   const recurring = parseStagingImport(adapted.recurringCsv);
   const paymentsParsed = parsePaymentHistoryCsv(adapted.paymentsCsv);
   const payments = options.tier === 'full' ? paymentsParsed : { rows: [], rejected: [] };
+  if (options.tier === 'full' && exportedOn && !payments.rows.length) {
+    return { code: 1, text: 'exported-on says the payments are complete up to that day, and there is no payment in these files. Add the payments file, or leave exported-on out\n' };
+  }
+  // The first day billing can start is checked against this: see gymdesk-loaded.ts.
+  const firstPaymentOn = payments.rows.filter(row => !['scheduled', 'upcoming', 'pending', 'overdue', 'canceled', 'cancelled'].includes(row.status))
+    .reduce((first, row) => (!first || row.paidOn < first ? row.paidOn : first), '');
   const balancesParsed = parseBalancesCsv(adapted.balancesCsv);
   const balances = options.tier === 'full' ? balancesParsed : { rows: [], rejected: [] };
   const bookings = parseBookingsCsv(adapted.bookingsCsv);
@@ -782,10 +789,11 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
         }
         await client.query(
           `insert into import_runs (source, status, summary, finished_at) values ('gymdesk-full-export', 'ok', $1::jsonb, now())`,
-          [JSON.stringify(redactRunSummary(options.tier === 'full' ? { ...counts, school, asOf: importDate, ...(exportedOn ? { exportedOn } : {}) } : counts))],
+          [JSON.stringify(redactRunSummary(options.tier === 'full' ? { ...counts, school, asOf: importDate, ...(exportedOn ? { exportedOn } : {}), ...(firstPaymentOn ? { firstPaymentOn } : {}) } : counts))],
         );
         await client.query('commit');
         if (options.tier === 'full' && !exportedOn) loadNotes.push('exportedOn missing: pass --exported-on near the first billing day, or a school with few payments cannot start');
+        if (options.tier === 'full') loadNotes.push(firstPaymentOn ? `paymentsFrom ${firstPaymentOn}: tuition can start here from ${FILE_GOES_BACK_DAYS} days after that` : 'paymentsFrom none: this load does not show that GymDesk payments are here');
       } catch (err) {
         try {
           await client.query('rollback');

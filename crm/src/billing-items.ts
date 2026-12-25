@@ -160,12 +160,13 @@ async function reopenAt(db: Sql, itemId: string, owedCents: number, why: BackRea
 }
 
 /**
- * A register payment for one bill was given back whole, or voided because it was rung up by
- * mistake, so that month is owed again and the desk can take it. Part of a refund, or a payment
- * that was not taken for one bill, leaves it closed. Call it after the refund is saved.
+ * A payment that settled bills was given back whole, or voided because it was rung up by mistake,
+ * so what it paid is owed again and the desk can take it. It does not matter whether it was taken
+ * from the profile or as an ordinary sale: before a month is closed both are the same too. Part of
+ * a refund leaves the bill closed. Call it after the refund is saved. Answers how many are open again.
  */
-export async function reopenRefundedBill(db: Sql, input: { paymentRef: string; membershipId: string; periodOn: string; kinds: string[] }): Promise<boolean> {
-  const row = (await db.query(
+export async function reopenRefundedBills(db: Sql, input: { paymentRef: string; kinds: string[] }): Promise<number> {
+  const rows = (await db.query(
     `update recurring_billing_items i
         set status = case when i.status in ('settled', 'charged') then 'skipped' else i.status end, needs_staff = true, retry_on = null, settled_with = k.parts,
             -- A card already paid this bill once, and one bill keeps one card payment. The register takes it.
@@ -179,22 +180,22 @@ export async function reopenRefundedBill(db: Sql, input: { paymentRef: string; m
                     case when b.status = 'charged' then sum((x->>'cents')::int) filter (where x->>'ref' = $1::text)
                          when b.status = 'settled'
                          then greatest(sum((x->>'cents')::int) filter (where x->>'ref' = $1::text), b.amount_cents - coalesce(sum((x->>'cents')::int) filter (where x->>'ref' <> $1::text), 0))
-                         else b.amount_cents + sum((x->>'cents')::int) filter (where x->>'ref' = $1::text) end::int as owed
+                         else b.amount_cents + sum((x->>'cents')::int) filter (where x->>'ref' = $1::text) end::int as owed,
+                    sum((x->>'cents')::int) filter (where x->>'ref' = $1::text) as used
                from recurring_billing_items b, jsonb_array_elements(b.settled_with) x group by b.id) k
-      where k.id = i.id and i.membership_id = $2::uuid and i.bill_date = $3::date and (i.status in ('charged', 'settled', 'declined', 'error') or (i.status = 'skipped' and i.needs_staff))
+      where k.id = i.id and k.used > 0 and (i.status in ('charged', 'settled', 'declined', 'error') or (i.status = 'skipped' and i.needs_staff))
         and i.settled_with @> jsonb_build_array(jsonb_build_object('source', 'ledger', 'ref', $1::text))
         and (select coalesce(sum(p.amount_cents), 0) from manual_payments p
-              where (p.payment_ref = $1::uuid or p.refund_of = $1::uuid) and p.status = 'paid' and p.kind = any($4::text[])) <= 0
-      returning i.amount_cents, i.reason`,
-    [input.paymentRef, input.membershipId, input.periodOn, input.kinds],
-  )).rows[0];
-  if (!row) return false;
-  await db.query(
+              where (p.payment_ref = $1::uuid or p.refund_of = $1::uuid) and p.status = 'paid' and p.kind = any($2::text[])) <= 0
+      returning i.membership_id, i.bill_date::text as bill_date, i.amount_cents, i.reason`,
+    [input.paymentRef, input.kinds],
+  )).rows;
+  for (const row of rows) await db.query(
     `update billing_charge_ledger set status = 'failed', needs_staff = true, retry_on = null, failure_reason = $4, amount_cents = $3, fee_cents = 0, updated_at = now()
       where membership_id = $1 and period_on = $2::date and status in ('charged', 'settled', 'failed')`,
-    [input.membershipId, input.periodOn, row.amount_cents, row.reason],
+    [row.membership_id, row.bill_date, row.amount_cents, row.reason],
   );
-  return true;
+  return rows.length;
 }
 
 /**

@@ -8,6 +8,8 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { loadSchoolBilling } from '../src/billing-plan.ts';
+import { chicagoToday } from '../src/dates.ts';
 import { handleGymdeskImport } from '../src/gymdesk-import.ts';
 import { executeGymdeskLoad } from '../src/gymdesk-load-run.ts';
 import { ALLOWED_PROJECT_REF } from '../src/test-copy-guard.ts';
@@ -41,9 +43,14 @@ async function exportFiles(rows: Row[], rates: Array<[string, string, string]> =
   return rates.length ? join(dir, 'rates.txt') : undefined;
 }
 
+/** Somebody else's payments in the file: the day, and what GymDesk says about it. */
+type Payment = [day: string, status?: string];
+
 /** The dry run and then the real load, as a person types it. */
-async function load(rows: Row[], options: { rates?: Array<[string, string, string]>; exportedOn?: string; plainPrices?: boolean } = {}) {
+async function load(rows: Row[], options: { rates?: Array<[string, string, string]>; exportedOn?: string; plainPrices?: boolean; payments?: Payment[] } = {}) {
   const ratesFinalPath = await exportFiles(rows, options.rates);
+  await writeFile(join(dir, 'payments-all.csv'), ['Scheduled,Charge Date,Member ID,Name,Description,Invoice #,Status,Type,Payment Class,Amount,Tax,Processing Fee,Total,Refunded,Transaction ID',
+    ...(options.payments || []).map(([day, status = 'Approved'], n) => `${us(day)},${status === 'Scheduled' ? '' : us(day)},${OTHER.id},Kid${OTHER.id} Sample,Standard,${day.replaceAll('-', '')}${n},${status},Payment Card,Recurring,100.00,0,0,100.00,0,${status === 'Scheduled' ? '' : `t${day}`}`)].join('\n') + '\n');
   const manifestPath = join(dir, 'manifest.json');
   const run = (commit: boolean, loadConfirm = '') => executeGymdeskLoad({
     dir, manifestPath, tier: 'full', commit, expectHost: '127.0.0.1', layout: 'full-export', school: 'waunakee', loadConfirm, ratesFinalPath,
@@ -81,7 +88,7 @@ const memberships = async () => (await lines(KID)).filter(row => row[1] === 'act
 test('the day the files were downloaded is saved with the load, and a wrong day is refused', async () => {
   assert.match(await loaded([PREPAID]), /^exportedOn missing: /m);
   await clean();
-  assert.doesNotMatch(await loaded([PREPAID], { exportedOn: '2026-12-20' }), /exportedOn missing/);
+  assert.doesNotMatch(await loaded([PREPAID], { exportedOn: '2026-12-20', payments: [['2026-12-18']] }), /exportedOn missing/);
   assert.equal((await w.one(`select summary->>'exportedOn' as day from import_runs where source = 'gymdesk-full-export'`)).day, '2026-12-20');
   for (const day of ['2099-01-01', '12/20/2026', '2026-13-40']) {
     const refused = await load([PREPAID], { exportedOn: day });
@@ -90,6 +97,53 @@ test('the day the files were downloaded is saved with the load, and a wrong day 
   }
   const flat = await executeGymdeskLoad({ dir, manifestPath: join(dir, 'manifest.json'), tier: 'full', commit: false, expectHost: '', databaseUrl: '', layout: 'flat', exportedOn: '2026-12-20' });
   assert.equal(flat.text, 'exported-on is only for a full export folder\n');
+});
+
+/** The school starts billing on this day. Are the GymDesk payments from before it here? */
+async function isLoaded(startOn: string) {
+  await w.pool.query(`update merchant_accounts set billing_start_on = $1::date where location_id = 'waunakee'`, [startOn]);
+  return (await loadSchoolBilling(w.pool as any, startOn)).get('waunakee')!.gymdeskLoaded;
+}
+
+test('a load counts by its own payments: none, or only the newest days, proves nothing about the days before', async () => {
+  const NEW = chicagoToday();
+  const back = (days: number) => new Date(Date.parse(NEW) - days * 86400000).toISOString().slice(0, 10);
+  // No payments, and somebody says the files are from today.
+  const refused = await load([OLD], { exportedOn: NEW });
+  assert.deepEqual([refused.code, /there is no payment in these files/.test(refused.text)], [1, true]);
+  assert.match(await loaded([OLD]), /^paymentsFrom none/m);
+  assert.equal(await isLoaded(NEW), false);
+  // Only the start date itself, with and without the day of the files.
+  for (const exportedOn of [undefined, NEW]) {
+    await clean();
+    assert.match(await loaded([OLD], { exportedOn, payments: [[NEW]] }), new RegExp(`^paymentsFrom ${NEW}`, 'm'));
+    assert.equal(await isLoaded(NEW), false, 'nothing from before the start is in the file');
+  }
+  // A whole file from before the start, and then a short one. The days in between are in neither.
+  await clean();
+  await loaded([OLD], { exportedOn: back(5), payments: [[back(60)], [back(5)], [back(1), 'Scheduled']] });
+  assert.equal(await isLoaded(NEW), false);
+  await loaded([OLD], { exportedOn: NEW, payments: [[NEW]] });
+  assert.equal(await isLoaded(NEW), false);
+  // The whole file, made on the start date, does it. Either way of knowing the day is enough.
+  await clean();
+  await loaded([OLD], { payments: [[back(60)], [back(1)], [NEW]] });
+  assert.equal(await isLoaded(NEW), true, 'GymDesk took a payment on the start date');
+  await clean();
+  await loaded([OLD], { exportedOn: NEW, payments: [[back(60)], [back(9)]] });
+  assert.equal(await isLoaded(NEW), true, 'somebody said the files are from the start date');
+  // It goes back 30 days: a month before the start is not in it.
+  await clean();
+  await loaded([OLD], { exportedOn: NEW, payments: [[back(30)], [NEW]] });
+  assert.equal(await isLoaded(NEW), false);
+  // Planned and canceled rows from long ago do not make it longer.
+  await clean();
+  await loaded([OLD], { exportedOn: NEW, payments: [[back(60), 'Canceled'], [back(60), 'Scheduled'], [NEW]] });
+  assert.equal(await isLoaded(NEW), false);
+  // The same payments loaded again are not written again, and they still count.
+  await clean();
+  for (let i = 0; i < 2; i += 1) await loaded([OLD], { payments: [[back(60)], [NEW]] });
+  assert.equal(await isLoaded(NEW), true);
 });
 
 // ---------------------------------------------------------------- prepaid families, first bill in 2028

@@ -9,7 +9,7 @@
  * charges a card.
  */
 import { canSeeLocation, type Actor } from './auth.ts';
-import { applyImportedDiscount, dueDateOf, feeCentsFor, loadSchoolBilling, merchantAccountId, scheduledCents, type PlanReason } from './billing-plan.ts';
+import { applyImportedDiscount, dueDateOf, feeCentsFor, loadSchoolBilling, merchantAccountId, scheduledCents, type CountedSale, type PlanReason } from './billing-plan.ts';
 import { planFamily } from './billing-family.ts';
 import { reasonText } from './billing-words.ts';
 import { findCardPayload } from './card-guard.ts';
@@ -98,6 +98,8 @@ type DeskBill = {
   amountCents: number; memberIds: string[];
   /** Paid for this bill already. amountCents is the rest. */
   paidCents: number;
+  /** The ordinary sales in that. */
+  countedSales: CountedSale[];
   /** Payments that may be for this bill. */
   look: Array<{ on: string; cents: number }>;
   takeable: boolean;
@@ -126,7 +128,7 @@ async function deskView(db: Queryable, row: Record<string, any>, dueOn: string):
       // What was paid is off the price of a new bill already. An older one still has the payment beside it.
       const amountCents = open.kind === 'due' ? open.tuitionCents + open.creditCents : open.tuitionCents - open.deskPaidCents;
       return { paid, bill: {
-        dueOn: open.dueOn, paidOnDay: open.paidOnDay, amountCents, memberIds: open.memberIds, paidCents: open.deskPaidCents, reason: open.reason,
+        dueOn: open.dueOn, paidOnDay: open.paidOnDay, amountCents, memberIds: open.memberIds, paidCents: open.deskPaidCents, countedSales: open.countedSales, reason: open.reason,
         look: LOOK_FIRST.has(open.reason) ? open.openPayments.map(payment => ({ on: payment.on, cents: payment.cents })) : [],
         asks: open.action === 'decide',
         takeable: amountCents > 0 && (TAKEABLE.has(open.reason) || LOOK_FIRST.has(open.reason)),
@@ -147,14 +149,18 @@ export type BillToTake = {
   paidOnDay: string;
   /** Kept from register payments for this bill when it was looked at. More than this means somebody else took it since. */
   seenCents: number;
+  /** Ordinary sales that pay the part amountCents leaves out. They become this bill's own when the rest is taken. */
+  countedSales: CountedSale[];
   look: DeskBill['look'];
 };
 
 /** What the register took for one bill and still has. */
 export async function deskKeptCents(db: Queryable, membershipId: string, dueOn: string): Promise<number> {
   return Number((await db.query(
-    `select coalesce(sum(amount_cents), 0)::int as cents from manual_payments
-          where membership_id = $1::uuid and period_on = $2::date and kind = any($3::text[]) and status = 'paid'`,
+    `select coalesce(sum(p.amount_cents), 0)::int as cents from manual_payments p
+          where p.kind = any($3::text[]) and p.status = 'paid'
+            and coalesce(p.refund_of, p.payment_ref) in (select t.payment_ref from manual_payments t
+                  where t.membership_id = $1::uuid and t.period_on = $2::date and t.entry_type = 'payment')`,
     [membershipId, dueOn, TUITION_KINDS],
   )).rows[0].cents);
 }
@@ -175,10 +181,10 @@ async function readBillToTake(db: Queryable, scheduleId: string, dueOn: string):
   const paidOnDay = bill?.dueOn === dueOn ? bill.paidOnDay : dueOn;
   const seenCents = row.membership_id ? await deskKeptCents(db, String(row.membership_id), paidOnDay) : 0;
   const base = { locationId: String(row.location_id), membershipId: row.membership_id ? String(row.membership_id) : null, paidOnDay, seenCents };
-  if (paid.has(dueOn)) return { ...base, state: 'paid', memberIds: await studentsOn(db, base.membershipId), amountCents: 0, look: [] };
+  if (paid.has(dueOn)) return { ...base, state: 'paid', memberIds: await studentsOn(db, base.membershipId), amountCents: 0, countedSales: [], look: [] };
   if (!bill || bill.dueOn !== dueOn) return null;
   const { deskCollects } = await whoCollects(db, row, dueOn);
-  return { ...base, state: deskCollects && bill.takeable ? 'desk' : 'no', memberIds: bill.memberIds, amountCents: bill.amountCents, look: bill.look };
+  return { ...base, state: deskCollects && bill.takeable ? 'desk' : 'no', memberIds: bill.memberIds, amountCents: bill.amountCents, countedSales: bill.countedSales, look: bill.look };
 }
 
 const studentsOn = async (db: Queryable, membershipId: string | null) =>

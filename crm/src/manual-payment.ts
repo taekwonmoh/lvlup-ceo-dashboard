@@ -37,6 +37,7 @@ import { lockDue, resolveDue, type DeskDue } from './desk-due.ts';
 import { settleAfterDeskPayment } from './desk-settle.ts';
 import type { FollowUpDeps } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
+import { tieSalesSql, TUITION_KINDS } from './payments-ledger.ts';
 import { isUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { assertAgreedTotal, priceSale, type PricedSale } from './sale-pricing.ts';
 import { emailSaleReceipt, type ReceiptStatus } from './sale-receipt.ts';
@@ -317,6 +318,7 @@ export async function persistManualPayment(
       );
       if (claimKey && !row.rowCount) return false;
     }
+    if (due?.countedSales?.length) await client.query(tieSalesSql('$1', '$2', '$3', '$4'), [due.countedSales.map(sale => sale.ref), due.membershipId, due.periodOn, TUITION_KINDS]);
     return true;
   });
   return saved ? { paymentRef, rows: lines.length } : null;

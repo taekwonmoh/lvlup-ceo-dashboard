@@ -258,6 +258,9 @@ export type SettledPart = {
   backCents?: number;
 };
 
+/** An ordinary tuition sale that pays part of a bill, and how much of it is still here. */
+export type CountedSale = { ref: string; cents: number };
+
 /** A payment that may be for this bill. cents is what no other bill has used. */
 export type OpenPayment = SettledPart & { on: string };
 
@@ -304,6 +307,8 @@ export type PlanLine = {
   deskOnly: boolean;
   /** Paid at the register for this very bill so far, when that is not all of it. On a due line tuitionCents is only the rest, and settledWith says which payments. */
   deskPaidCents: number;
+  /** Of those, the ordinary sales counted for it. They become this bill's own when the desk takes the rest. */
+  countedSales: CountedSale[];
   /** Where the bill date goes when this line is carried out. Null: it stays. */
   moveTo: string | null;
   /** The bill date after this one. */
@@ -777,8 +782,18 @@ function daysApart(a: string, b: string): number {
   return Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
 }
 
+/**
+ * Register money that stays on one bill and does not cover it: the payments, what is owed on top
+ * of them, and why. Everything that matches payments with bills keeps it here, so there is one
+ * answer to what is left of a bill.
+ */
+type Part = { kept: Payment[]; owedCents: number; why: PlanReason };
+
 /** tied: the register has part of this very bill, or a payment for it went back. */
-type Draft = { line: PlanLine; row: ScheduleRow; open: boolean; item: OpenItem | null; holdUnclear?: boolean; tied?: boolean };
+type Draft = { line: PlanLine; row: ScheduleRow; open: boolean; item: OpenItem | null; holdUnclear?: boolean; tied?: boolean; part?: Part };
+
+/** What the family still has to pay for this bill. */
+const owedOn = ({ part, line }: Draft) => (part ? part.owedCents : line.tuitionCents);
 
 type OpenItem = {
   id: string; scheduleId: string; locationId: string; dueOn: string; status: string; reason: string | null; amountCents: number; creditCents: number;
@@ -795,7 +810,7 @@ function lineFor(row: ScheduleRow, dueOn: string, extra: Partial<PlanLine> = {})
     creditCents: 0, creditUses: [], creditsSeen: [],
     tuitionCents, feeCents: 0, totalCents: tuitionCents, rateSource: chosen.rateSource,
     method: null, action: 'skip', reason: null, blockedBy: null, moveTo: null, settledWith: [], openPayments: [], otherPlans: [], newMethod: false, until: null,
-    nextOn: row.cadence ? advanceBillDate(dueOn, row.cadence, row.anchorDay) : null, deskOnly: false, deskPaidCents: 0,
+    nextOn: row.cadence ? advanceBillDate(dueOn, row.cadence, row.anchorDay) : null, deskOnly: false, deskPaidCents: 0, countedSales: [],
     invoiceNumber: recurringInvoiceNumber(row.id, dueOn),
     ...extra,
   };
@@ -1008,8 +1023,8 @@ export async function planBillingRun(db: Queryable, input: {
   const lots = await loadLots(db, { on: input.since || on, families, members: [...new Set(rows.flatMap(row => row.memberIds))], schedules: rows.map(row => row.id) });
   if (input.tryCredit) lots.push({ ...input.tryCredit });
   const creditsSeen = lots.map(lot => lot.id);
-  // The desk takes the whole price, so a bill only the desk takes gets no credit either.
-  const creditable = drafts.filter(draft => draft.open && !(draft.line.kind === 'due' && (draft.line.deskOnly || beforeStart(schools, draft))));
+  // The desk takes the whole price, so no bill only the desk takes gets a credit, new or opened again. GymDesk takes the ones before the start.
+  const creditable = drafts.filter(draft => draft.open && !draft.line.deskOnly && !(draft.line.kind === 'due' && beforeStart(schools, draft)));
   takeCredits(creditable, lots, dayFor);
   matchGymdesk(drafts, payments.gymdesk, lots);
   const held = matchLedger(drafts, payments, lots);
@@ -1236,18 +1251,20 @@ const isNamed = (payment: Payment, row: ScheduleRow) => (payment.membershipId
   : !!payment.memberId && row.memberIds.includes(payment.memberId));
 
 /**
- * Cash, checks, and card tuition taken at the register. A payment taken for one student pays
- * only that student's bills. A payment for the family has to cover everything the family has
- * due at that school. Anything less, or a payment that could be for another month, holds
- * those bills for a person. Returns the held bills and why.
+ * Cash, checks, and card tuition taken at the register. What it took for one bill pays that bill
+ * and no other (takeTied). An ordinary sale for one student pays only that student's bills, and a
+ * sale for the family has to cover everything the family has due at that school. Anything less,
+ * or a payment that could be for another month, holds those bills for a person. What a bill has
+ * and what it still needs is in one place, draft.part, whichever of these found it. Returns the
+ * held bills and why.
  */
 function matchLedger(drafts: Draft[], payments: { gymdesk: Payment[]; ledger: Payment[] }, lots: TuitionLot[]): Map<Draft, PlanReason> {
   const held = new Map<Draft, PlanReason>();
-  const answered = takeTied(drafts, payments, held, lots);
+  const answered = takeTied(drafts, payments, lots);
   const groups = new Map<string, Draft[]>();
   for (const draft of drafts) {
     const key = `${draft.row.familyId}:${draft.row.merchantId}`;
-    if (draft.open && !held.has(draft) && draft.row.familyId) groups.set(key, [...(groups.get(key) || []), draft]);
+    if (draft.open && draft.row.familyId) groups.set(key, [...(groups.get(key) || []), draft]);
   }
   for (const family of groups.values()) {
     const { familyId, merchantId } = family[0].row;
@@ -1260,22 +1277,41 @@ function matchLedger(drafts: Draft[], payments: { gymdesk: Payment[]; ledger: Pa
     cover(family.filter(draft => draft.open), here.filter(forFamily), payments.gymdesk, held, lots);
 
     for (const draft of family) {
-      if (!draft.open || !(draft.line.tuitionCents > 0)) continue;
+      if (!draft.open || !(owedOn(draft) > 0)) continue;
       const timely = (payment: Payment) => payment.left > 0 && isFor(payment, draft, payments.gymdesk) !== 'no';
       // One check for everybody, rung up under one child.
       const shared = here.filter(payment => !forFamily(payment) && !isNamed(payment, draft.row) && coversMore(payment)
-        && payment.left * 10 >= draft.line.tuitionCents && timely(payment));
+        && payment.left * 10 >= owedOn(draft) && timely(payment));
       // Rung up at a school where nobody it could be for is billed.
       const elsewhere = paid.filter(payment => !here.includes(payment) && !payment.prices.length && (forFamily(payment) || isNamed(payment, draft.row))
-        && near(payment.left, draft.line.tuitionCents) && timely(payment));
-      if (!held.has(draft) && (shared.length || elsewhere.length)) held.set(draft, shared.length ? 'paid_ahead' : 'other_school_payment');
+        && near(payment.left, owedOn(draft)) && timely(payment));
+      if (!held.has(draft) && !draft.part && (shared.length || elsewhere.length)) held.set(draft, shared.length ? 'paid_ahead' : 'other_school_payment');
       if (!held.has(draft)) continue;
       const own = here.filter(payment => payment.left > 0 && (forFamily(payment) || isNamed(payment, draft.row))
         && (held.get(draft) === 'paid_ahead' || timely(payment)));
       draft.line.openPayments = [...own, ...shared, ...elsewhere].map(openPayment);
     }
   }
+  for (const draft of drafts) if (draft.open && draft.part) keepPart(draft, draft.part, held, lots);
   return held;
+}
+
+/** The register has part of this bill. That much is off it, a person takes the rest, and no credit is used on it yet. */
+function keepPart(draft: Draft, part: Part, held: Map<Draft, PlanReason>, lots: TuitionLot[]): void {
+  const { line, item } = draft;
+  // A payment that may be for the rest is looked at first.
+  if (!held.has(draft)) held.set(draft, part.why);
+  line.deskPaidCents = part.kept.reduce((sum, payment) => sum + payment.left, 0);
+  line.countedSales = part.kept.filter(payment => !payment.tiedTo && payment.left === payment.cents).map(payment => ({ ref: payment.ref, cents: payment.left }));
+  // An older bill keeps its amount, and has the payments beside it.
+  if (item) line.openPayments = [...part.kept.map(openPayment), ...line.openPayments];
+  else {
+    if (line.creditCents) freeCredit(line, lots, line.creditCents);
+    line.settledWith = part.kept.map(payment => ({ source: payment.source, ref: payment.ref, cents: payment.left }));
+    line.tuitionCents = part.owedCents;
+    line.totalCents = part.owedCents;
+  }
+  for (const payment of part.kept) payment.left = 0;
 }
 
 /**
@@ -1284,7 +1320,7 @@ function matchLedger(drafts: Draft[], payments: { gymdesk: Payment[]; ledger: Pa
  * afterwards, or when part of it is given back on purpose. What the bank took back is owed again.
  * Answers the payments that are spoken for.
  */
-function takeTied(drafts: Draft[], payments: { gymdesk: Payment[]; ledger: Payment[] }, held: Map<Draft, PlanReason>, lots: TuitionLot[]): Set<Payment> {
+function takeTied(drafts: Draft[], payments: { gymdesk: Payment[]; ledger: Payment[] }, lots: TuitionLot[]): Set<Payment> {
   const answered = new Set<Payment>();
   for (const draft of [...drafts].sort((a, b) => a.line.dueOn.localeCompare(b.line.dueOn))) {
     const { line, row, item } = draft;
@@ -1294,44 +1330,41 @@ function takeTied(drafts: Draft[], payments: { gymdesk: Payment[]; ledger: Payme
     if (!mine.length) continue;
     for (const payment of mine) answered.add(payment);
     const kept = mine.filter(payment => payment.left > 0);
+    const have = kept.reduce((sum, payment) => sum + worth(payment), 0);
+    // Of an older bill only what is still owed is on it, and what its settled part used is already off `left`.
     const price = line.tuitionCents + (item ? 0 : line.creditCents);
-    const have = kept.reduce((sum, payment) => sum + (item ? payment.left : Math.max(payment.left, payment.money!.paidCents - payment.money!.backCents)), 0);
-    // Of an older try only what is still owed is on the bill, and what its settled part used is already off `left`.
-    const plain = payments.ledger.filter(payment => !payment.tiedTo && payment.familyId === row.familyId
-      && (forFamily(payment) || isNamed(payment, row)) && isFor(payment, draft, payments.gymdesk) === 'yes');
-    // An ordinary sale that was there when the register took this bill: it took what that one had left. So that one is for this bill as well, and what goes back of it is owed too.
-    const first = Math.min(...mine.flatMap(payment => payment.money!.moves.filter(move => move.type === 'payment').map(move => move.at)));
-    const early = item ? [] : plain.filter(payment => payment.left === payment.cents
-      && payment.money!.moves.filter(move => move.at < first).reduce((sum, move) => sum + (move.type === 'payment' ? move.cents : -move.cents), 0) > 0);
-    const owed = item ? Math.max(0, price - have) : tiedOwed([...early, ...mine], price);
+    const owed = item ? Math.max(0, price - have) : tiedOwed(mine, price);
     if (kept.length && owed === 0) {
-      const parts = plain.filter(payment => payment.left > 0);
-      const rest = have >= price ? [] : early.length ? early.filter(payment => payment.left > 0) : parts.reduce((sum, payment) => sum + payment.left, 0) === price - have ? parts : [];
-      spend([draft], [...kept, ...rest], lots);
+      // An ordinary sale that paid an older bill as well is never tied to this one. It is what was missing when the register took the rest.
+      const first = Math.min(...mine.map(paidAt));
+      const rest = have >= price ? [] : payments.ledger.filter(payment => !payment.tiedTo && payment.familyId === row.familyId && payment.left > 0 && payment.left < payment.cents
+        && paidAt(payment) < first && (forFamily(payment) || isNamed(payment, row)) && isFor(payment, draft, payments.gymdesk) === 'yes');
+      const exact = rest.reduce((sum, payment) => sum + payment.left, 0) === price - have;
+      spend([draft], exact ? [...kept, ...rest] : kept, lots, true);
       continue;
     }
-    const back = [...early, ...mine].filter(payment => payment.money!.backCents > 0);
+    const back = mine.filter(payment => payment.money!.backCents > 0);
     if (!owed || (!back.length && !have)) continue;
-    held.set(draft, back.some(payment => payment.money!.disputed) ? 'payment_disputed' : back.length ? 'payment_returned' : 'partial_payment');
     draft.tied = true;
-    if (item) {
-      line.deskPaidCents = have;
-      line.openPayments = kept.map(openPayment);
-    } else {
-      for (const payment of early) answered.add(payment);
-      keepPart(line, [...early.filter(payment => payment.left > 0), ...kept], owed, lots);
-    }
+    draft.part = { kept, owedCents: owed, why: back.some(payment => payment.money!.disputed) ? 'payment_disputed' : back.length ? 'payment_returned' : 'partial_payment' };
   }
   return answered;
 }
+
+/** When the register took it. */
+const paidAt = (payment: Payment): number => Math.min(...payment.money!.moves.filter(move => move.type === 'payment').map(move => move.at));
+
+/** What a payment counts for, when nothing else has used it: part of it given back on purpose is not asked for again. */
+const worth = (payment: Payment): number => (payment.money && payment.left > 0 && payment.left === payment.cents ? Math.max(payment.left, payment.money.paidCents - payment.money.backCents) : payment.left);
 
 /**
  * What is still owed on a bill the register took money for. Null when nobody has paid it, or all
  * of it was given back on purpose: then the month is taken again, at today's price. This goes
  * through the payments the way they happened, so it answers the same as billing-items.ts does for
- * a bill that is closed already: what the bank took is owed, a later desk payment pays that off,
- * and part of a refund owes nothing. Never more than today's price less what is still here: the
- * price can go down after the payment.
+ * a bill that is closed already. What the bank took is owed, and a later desk payment pays that off.
+ * Part of a refund owes nothing. A payment given back whole is as if it was never made, so what
+ * the others leave of the price is owed. Never more than today's price less what is still here:
+ * the price can go down after the payment.
  */
 function tiedOwed(payments: Payment[], price: number): number | null {
   const moves = payments.flatMap(payment => payment.money!.moves.map(move => ({ ...move, payment })))
@@ -1351,21 +1384,21 @@ function tiedOwed(payments: Payment[], price: number): number | null {
       mine.back += cents;
       owed = (owed || 0) + cents;
     } else if (mine.left <= 0) {
-      owed = [...state.values()].some(row => row.left > 0) ? (owed || 0) + mine.paid - mine.back : null;
+      const others = [...state.values()].filter(row => row !== mine && row.left > 0);
+      owed = others.length ? Math.max((owed || 0) + mine.paid - mine.back, price - others.reduce((sum, row) => sum + row.paid - row.back, 0)) : null;
     }
   }
   const here = [...state.values()].reduce((sum, row) => sum + Math.max(0, row.left), 0);
   return owed === null ? null : Math.min(owed, Math.max(0, price - here));
 }
 
-/** The register has these payments for a new bill, and this much is left. No credit is used on it yet. */
-function keepPart(line: PlanLine, payments: Payment[], owedCents: number, lots: TuitionLot[]): void {
-  if (line.creditCents) freeCredit(line, lots, line.creditCents);
-  line.settledWith = payments.map(payment => ({ source: payment.source, ref: payment.ref, cents: payment.left }));
-  line.deskPaidCents = line.settledWith.reduce((sum, part) => sum + part.cents, 0);
-  line.tuitionCents = owedCents;
-  line.totalCents = owedCents;
-  for (const payment of payments) payment.left = 0;
+/** These sales pay part of the bill, on top of what it has. */
+function addPart(draft: Draft, sales: Payment[]): void {
+  const { line, item, part } = draft;
+  const have = sales.reduce((sum, payment) => sum + payment.left, 0);
+  // They paid the price without the credit, so that stays for another payment.
+  const need = part ? part.owedCents : line.tuitionCents + (item ? 0 : line.creditCents);
+  draft.part = { kept: [...(part?.kept || []), ...sales], owedCents: need - have, why: part?.why || 'partial_payment' };
 }
 
 /**
@@ -1374,20 +1407,16 @@ function keepPart(line: PlanLine, payments: Payment[], owedCents: number, lots: 
  */
 function coverAtDesk(bills: Draft[], pool: Payment[], gymdesk: Payment[], held: Map<Draft, PlanReason>, lots: TuitionLot[]): void {
   for (const draft of [...bills].sort((a, b) => a.line.dueOn.localeCompare(b.line.dueOn))) {
-    const need = draft.line.tuitionCents;
-    if (!(need > 0)) continue;
+    const need = owedOn(draft);
+    // Whether a disputed month is paid is not known yet. A person says what a new payment is for.
+    if (!(need > 0) || draft.part?.why === 'payment_disputed') continue;
     const left = pool.filter(payment => payment.left > 0);
     const clear = left.filter(payment => isFor(payment, draft, gymdesk) === 'yes');
-    const have = clear.reduce((sum, payment) => sum + payment.left, 0);
-    if (have >= need) { spend([draft], clear, lots); continue; }
-    if (have > 0) {
-      held.set(draft, 'partial_payment');
-      if (draft.item) draft.line.deskPaidCents = have;
-      else keepPart(draft.line, clear, need + draft.line.creditCents - have, lots);
-      return;
-    }
+    if (clear.length && clear.reduce((sum, payment) => sum + worth(payment), 0) >= need) { spend([draft], clear, lots, true); continue; }
+    if (clear.length) { addPart(draft, clear); return; }
     if (left.some(payment => isFor(payment, draft, gymdesk) === 'maybe')) { held.set(draft, 'payment_month_unclear'); return; }
-    if (left.some(payment => !payment.periodOn && payment.left * 10 >= need && (payment.left < payment.cents || payment.left * 2 >= need * 3))) { held.set(draft, 'paid_ahead'); return; }
+    // The register's own payments say which months are paid, so nothing else is guessed for one it has part of.
+    if (!draft.part && left.some(payment => !payment.periodOn && payment.left * 10 >= need && (payment.left < payment.cents || payment.left * 2 >= need * 3))) { held.set(draft, 'paid_ahead'); return; }
   }
 }
 
@@ -1400,14 +1429,14 @@ function cover(bills: Draft[], pool: Payment[], gymdesk: Payment[], held: Map<Dr
     for (const draft of [...bills].sort((a, b) => a.line.dueOn.localeCompare(b.line.dueOn))) {
       const only = pool.filter(payment => payment.left > 0 && bills.every(other => isFor(payment, other, gymdesk) === (other === draft ? 'yes' : 'no')));
       const paid = only.reduce((sum, payment) => sum + payment.left, 0);
-      if (!paid || paid < draft.line.tuitionCents) continue;
+      if (!paid || paid < owedOn(draft)) continue;
       spend([draft], only, lots);
       if (draft.open) continue;
       cover(bills.filter(other => other !== draft), pool.filter(payment => payment.left > 0), gymdesk, held, lots);
       return;
     }
   }
-  const need = bills.reduce((sum, draft) => sum + draft.line.tuitionCents, 0);
+  const need = bills.reduce((sum, draft) => sum + owedOn(draft), 0);
   const clear: Payment[] = [];
   let unclear: PlanReason | null = null;
   for (const payment of pool) {
@@ -1425,25 +1454,20 @@ function cover(bills: Draft[], pool: Payment[], gymdesk: Payment[], held: Map<Dr
   }
   // Part of the only bill it can be for. That much is paid, so only the rest is asked for, or charged when somebody says so.
   if (have > 0 && !unclear && bills.length === 1) {
-    const [draft] = bills;
-    held.set(draft, 'partial_payment');
-    if (draft.item) draft.line.deskPaidCents = have;
-    else {
-      draft.tied = true;
-      keepPart(draft.line, clear, need + draft.line.creditCents - have, lots);
-    }
+    if (!bills[0].item) bills[0].tied = true;
+    addPart(bills[0], clear);
     return;
   }
   // One child pays cash and another is on autopay: exactly the cash child's amount came in.
   const inPerson = bills.filter(draft => !draft.item && paysInPerson(draft.row));
-  const cashNeed = inPerson.reduce((sum, draft) => sum + draft.line.tuitionCents, 0);
-  const cashPrice = cashNeed + inPerson.reduce((sum, draft) => sum + draft.line.creditCents, 0);
+  const cashNeed = inPerson.reduce((sum, draft) => sum + owedOn(draft), 0);
+  const cashPrice = cashNeed + inPerson.reduce((sum, draft) => sum + (draft.part ? 0 : draft.line.creditCents), 0);
   if (!unclear && have > 0 && inPerson.length && (have === cashNeed || have === cashPrice)) {
     spend(inPerson, clear, lots);
     return;
   }
   const reason = have > 0 ? 'partial_payment' : unclear;
-  if (reason) for (const draft of bills) if (draft.line.tuitionCents > 0) held.set(draft, reason);
+  if (reason) for (const draft of bills) if (owedOn(draft) > 0 && !draft.part) held.set(draft, reason);
 }
 
 /** Is this register payment for this bill? 'maybe' when it could be for the month before, or paid well ahead. */
@@ -1469,11 +1493,18 @@ function isFor(payment: Payment, draft: Draft, gymdesk: Payment[]): 'yes' | 'may
   return covered ? 'yes' : 'maybe';
 }
 
-function spend(family: Draft[], payments: Payment[], lots: TuitionLot[]): void {
+/**
+ * Close these bills with these payments, together with what the register already has for each. No more
+ * than the bill costs is used. `favors`: part of a payment that was given back on purpose counts for
+ * what the payments leave open, and is written down like one that is given back after the bill is
+ * closed. So the rest of that payment going back later is answered the same either way.
+ */
+function spend(family: Draft[], payments: Payment[], lots: TuitionLot[], favors = false): void {
+  const favor = new Map(favors ? payments.map(payment => [payment, worth(payment) - payment.left]) : []);
   const bills = [...family].sort((a, b) => a.line.dueOn.localeCompare(b.line.dueOn)).map(draft => ({ draft, parts: [] as SettledPart[] }));
-  const pay = ({ parts }: { parts: SettledPart[] }, cents: number): number => {
+  const pay = ({ parts }: { parts: SettledPart[] }, cents: number, from = payments): number => {
     let need = cents;
-    for (const payment of payments) {
+    for (const payment of from) {
       const take = Math.min(need, payment.left);
       if (take <= 0) continue;
       const same = parts.find(part => part.ref === payment.ref);
@@ -1482,11 +1513,26 @@ function spend(family: Draft[], payments: Payment[], lots: TuitionLot[]): void {
       payment.left -= take;
       need -= take;
     }
+    for (const part of parts) {
+      const [payment, more] = [...favor].find(([one]) => one.ref === part.ref) || [];
+      if (!payment || from !== payments || need <= 0) continue;
+      const take = Math.min(need, more!);
+      part.cents += take;
+      favor.set(payment, more! - take);
+      need -= take;
+    }
     return cents - need;
   };
-  for (const bill of bills) pay(bill, bill.draft.line.tuitionCents);
+  for (const bill of bills) {
+    const { line, part } = bill.draft;
+    if (part) pay(bill, Infinity, part.kept);
+    pay(bill, part ? part.owedCents : line.tuitionCents);
+  }
   // They paid the price without the credit: the credit stays for another payment.
-  for (const bill of bills) if (bill.draft.line.creditCents) freeCredit(bill.draft.line, lots, pay(bill, bill.draft.line.creditCents));
+  for (const bill of bills) {
+    const { line, part } = bill.draft;
+    if (line.creditCents) freeCredit(line, lots, part && !bill.draft.item ? line.creditCents : pay(bill, line.creditCents));
+  }
   for (const { draft, parts } of bills) {
     if (!parts.length) continue;
     settle(draft.line, 'crm_payment', parts);
