@@ -4,6 +4,7 @@
  */
 import { PAID_TWICE_SQL } from './billing-gymdesk-check.ts';
 import { OTHER_PLANS_SQL } from './billing-plan.ts';
+import { importedPaidSql, importedPriceSql } from './payments-ledger.ts';
 import type { Queryable } from './payment-link.ts';
 
 export type PreflightRow = {
@@ -24,6 +25,10 @@ const NAMES = `(select string_agg(btrim(concat_ws(' ', x.first_name, x.last_name
                   from membership_members xm join members x on x.id = xm.member_id where xm.membership_id = ms.id)`;
 const FIRST = `(select min(xm.member_id::text) from membership_members xm where xm.membership_id = ms.id)`;
 const DUE = `coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on)`;
+/** The tuition of the next bill, like scheduledCents in billing-plan.ts. */
+const PRICE = `(case when s.rate_2027_cents is not null and ${DUE} >= s.rate_effective_on then s.rate_2027_cents else s.amount_cents end * (10000 - coalesce(s.discount_bps, 0)) / 10000.0)`;
+/** How much higher than GymDesk a first bill can be before somebody should look. The 2027 increase is under it. */
+const HIGHER_CENTS = 3000;
 const MONEY = (cents: string) => `'$' || to_char(${cents} / 100.0, 'FM999990.00')`;
 const MEMBERSHIP = `ms.location_id, ms.id::text as membership_id, ms.family_id::text as family_id, ${FIRST} as member_id, ${NAMES} as names`;
 
@@ -125,6 +130,37 @@ export const CHECKS: Array<{ id: string; title: string; sql: string }> = [
             join imported_billing_schedules s on s.membership_id = ms.id and s.schedule_status = 'active'
            where m.location_id = any($1) and $2::date is not null and ${OTHER_PLANS_SQL} is not null
            group by m.id having count(distinct ms.id) > 1`,
+  },
+  {
+    id: 'gymdesk_gone',
+    title: 'Students GymDesk no longer lists who would still be billed here',
+    // A price kept here is not stopped by a GymDesk load. Prepaid students have a bill date far away, so they are not listed.
+    // Once a school is billed here its GymDesk plans are being stopped, so a later missing one means nothing.
+    sql: `select ${MEMBERSHIP}, 'GymDesk has not listed ' || s.plan_name || ' since ' || (s.gymdesk_missing_at at time zone 'America/Chicago')::date
+                 || '. The next bill here is ' || ${MONEY(PRICE)} || ' on ' || ${DUE}::text || '. If they left, cancel the membership.' as detail
+            from imported_billing_schedules s join memberships ms on ms.id = s.membership_id
+           where s.location_id = any($1) and s.schedule_status = 'active' and ms.status::text in ${LIVE} and s.source = 'gymdesk'
+             and s.gymdesk_missing_at is not null and ${DUE} <= $2::date + 90
+             and not exists (select 1 from merchant_routes mr join merchant_accounts ma on ma.location_id = mr.merchant_location_id
+                              where mr.location_id = s.location_id and ma.billing_start_on <= (s.gymdesk_missing_at at time zone 'America/Chicago')::date)`,
+  },
+  {
+    id: 'far_above_gymdesk',
+    title: 'First bills far above what GymDesk last took',
+    // GymDesk shows the list price for a student who trains for free. Only what it really took says so.
+    sql: `select ${MEMBERSHIP}, s.plan_name || '. GymDesk took ' || ${MONEY('g.cents')} || ' on ' || g.on_day::text || '. The first bill here is ' || ${MONEY(PRICE)} || ' on ' || ${DUE}::text || '.' as detail
+            from imported_billing_schedules s join memberships ms on ms.id = s.membership_id
+            join lateral (
+              select ${importedPriceSql('ip')} as cents, coalesce(ip.scheduled_on, ip.paid_on) as on_day from imported_payments ip
+               where ip.location_id = s.location_id and ip.gymdesk_member_id = s.gymdesk_member_id and ip.payment_class ilike 'recurring%' and ${importedPaidSql('ip')}
+                 -- A plan that was renamed or changed here has its old name on the payment.
+                 and (lower(btrim(ip.description)) = lower(btrim(s.plan_name))
+                      or not exists (select 1 from imported_billing_schedules o where o.location_id = s.location_id and o.gymdesk_member_id = s.gymdesk_member_id
+                                      and o.id <> s.id and o.schedule_status = 'active'))
+               order by lower(btrim(ip.description)) = lower(btrim(s.plan_name)) desc nulls last, ip.paid_on desc, ip.id limit 1) g on true
+           where s.location_id = any($1) and s.schedule_status = 'active' and ms.status::text in ${LIVE} and not ms.manual_payment and $2::date is not null and s.gymdesk_member_id <> ''
+             and ${PRICE} > 0 and (g.cents = 0 or ${PRICE} - g.cents > ${HIGHER_CENTS})
+             and not exists (select 1 from recurring_billing_items i where i.schedule_id = s.id and i.status = 'charged')`,
   },
   {
     id: 'gymdesk_also_paid',

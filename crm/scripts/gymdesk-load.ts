@@ -13,6 +13,9 @@
  * the test database and prints inserted, updated, and removed counts, then
  * rolls back. It does not charge and it does not delete CRM-native rows.
  *
+ * A load that would put GymDesk's own price back where a rate file set one is refused.
+ * Pass the same rate files again, or `--plain-prices` when that is really wanted.
+ *
  * Each of the six schools drafts on its own Authorize.net account
  * (`MERCHANT_ROUTES`). Go Ninja Waunakee is `goninja_waunakee`. Go Ninja Verona
  * is `goninja_verona`. The load stores that account id; it does not charge.
@@ -32,13 +35,13 @@ function unknownArg(argv: string[]): boolean {
   const known = new Set([
     '--dir', '--manifest', '--tier', '--expect-host', '--commit', '--school', '--layout',
     '--overrides', '--rates-final', '--rates-live', '--crosswalk', '--reject-file', '--expect-counts',
-    '--recurring', '--rank-map', '--dry-run', '--refresh',
+    '--recurring', '--rank-map', '--dry-run', '--refresh', '--plain-prices',
   ]);
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
     if (!token.startsWith('--')) continue;
     if (!known.has(token)) return true;
-    if (token !== '--commit' && token !== '--dry-run' && token !== '--refresh') i += 1;
+    if (token !== '--commit' && token !== '--dry-run' && token !== '--refresh' && token !== '--plain-prices') i += 1;
   }
   return false;
 }
@@ -77,6 +80,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     expectHost: arg(argv, '--expect-host'),
     databaseUrl: commit || argv.includes('--refresh') ? String(env.CRM_TEST_DATABASE_URL || '') : '',
     refresh: argv.includes('--refresh'),
+    plainPrices: argv.includes('--plain-prices'),
     layout: layout === 'full-export' || layout === 'flat' ? layout : undefined,
     school: arg(argv, '--school'),
     overridesPath: arg(argv, '--overrides'),
