@@ -11,6 +11,7 @@
   var opened = {};
   var ask = null; // the open dialog
   var busy = false;
+  var cards = {}; // school -> what the check of its saved cards has found so far
   var turningOff = false; // apart from busy, so billing can be turned off while a run is going
 
   function signedIn(ctx) { return ctx.live && ctx.api && ctx.token ? String(ctx.token() || '') : ''; }
@@ -238,12 +239,13 @@
     else if (view.canAct && row.reason === 'plan_replaced') actions = btn('br-ask', 'Stop this plan', attrs('stop_duplicate')) + btn('br-ask', 'Bill both plans', attrs('keep_both'));
     else if (view.canAct) {
       var closes = tried || (row.membershipId && row.nextOn);
-      actions = (row.reason === 'second_plan' ? btn('br-ask', 'Both plans are right', attrs('both_right'), 'primary') : '') + (row.chargeNow ? btn('br-ask', 'Charge ' + esc(ctx.money(row.chargeNow.totalCents)) + ' now', attrs('charge'), row.reason === 'second_plan' ? '' : 'primary') : '') +
-        (closes ? btn('br-ask', 'Already paid', attrs('paid')) : '') +
+      actions = (row.reason === 'second_plan' ? btn('br-ask', 'Both plans are right', attrs('both_right'), 'primary') : '') + (row.gymdeskShows && closes ? btn('br-ask', 'GymDesk collected it', attrs('gymdesk_paid'), 'primary') : '') +
+        (row.chargeNow ? btn('br-ask', row.gymdeskShows ? 'Charge it here, ' + esc(ctx.money(row.chargeNow.totalCents)) : 'Charge ' + esc(ctx.money(row.chargeNow.totalCents)) + ' now', attrs('charge'), row.reason === 'second_plan' || row.gymdeskShows ? '' : 'primary') : '') +
+        (closes && !row.gymdeskShows ? btn('br-ask', 'Already paid', attrs('paid')) : '') +
         (tried ? '' : btn('br-ask', 'Move to another day', attrs('move_to'))) +
         (closes ? btn('br-ask', 'Do not collect', attrs('waive')) : '');
     }
-    if (row.memberId) actions += btn('open', 'Open profile', ' data-id="' + esc(row.memberId) + '"');
+    if (row.memberId) actions += btn('open', row.noMethod === 'no_default_method' ? 'Choose the default' : 'Open profile', ' data-id="' + esc(row.memberId) + '"');
     return '<div class="card"><div class="split"><strong>' + esc(row.memberNames || 'Member not known') + '</strong><strong class="tabular">' + esc(ctx.money(row.totalCents)) + '</strong></div>' +
       '<div class="meta">' + esc([schoolName(ctx, row.locationId), row.planName, 'due ' + day(row.dueOn), row.creditCents ? 'after a ' + ctx.money(row.creditCents) + ' credit' : '', row.paidCents ? ctx.money(row.paidCents) + ' is paid already' : '', tried ? row.methodLabel : ''].filter(Boolean).join(' · ')) + '</div>' +
       '<p>' + esc(row.reasonText || '') + (tried && !row.needsStaff && row.retryOn ? ' Next try ' + esc(day(row.retryOn)) + '.' : '') + '</p>' +
@@ -307,6 +309,66 @@
         }).join('') + (check.count > check.rows.length ? '<p class="meta">The first ' + check.rows.length + ' are shown.</p>' : '');
       });
     }).join('');
+  }
+
+  var FOUND = [
+    ['not_found', 'Authorize.net has no record of these', 'They cannot be charged. Ask the family to add a payment method again.'],
+    ['expired', 'Expired by the next bill', 'Ask the family for a new card, or for the new date.'],
+    ['unreadable', 'Could not be read', 'Authorize.net did not answer for these. Check again before you call anybody.'],
+  ];
+
+  /** Every saved card and bank account at one school, looked up at Authorize.net. It never charges. */
+  function cardsHtml(ctx) {
+    var esc = ctx.esc;
+    var id = oneSchool(ctx);
+    var html = '<p class="meta">This looks up each saved card and bank account at Authorize.net and saves its last four numbers and expiry date here. Nobody is charged, and nothing changes at Authorize.net.</p>';
+    if (!id) return html + '<p>Pick one school at the top first.</p>';
+    var mine = cards[id];
+    var data = ' data-id="' + esc(id) + '"';
+    if (!mine) return html + btn('br-cards', 'Check saved cards at ' + esc(schoolName(ctx, id)), data, 'primary');
+    var where = mine.checked.toLocaleString('en-US') + ' of ' + count(mine.total, 'saved method') + ' checked';
+    html += '<p role="status"><strong>' + esc(mine.total || mine.done ? where + '.' : 'Starting.') + '</strong>' + (mine.done ? ' ' + (mine.rows.length ? count(mine.rows.length, 'needs', 'need') + ' a look.' : mine.total ? 'All of them are good.' : 'No saved methods here.') : mine.running ? mine.stop ? ' Stopping…' : ' Checking…' : ' Stopped.') + '</p>' +
+      (mine.message ? '<p class="note" role="alert">' + esc(mine.message) + '</p>' : '') +
+      (mine.done && mine.total > 2 && !mine.found ? '<p class="note"><strong>None of them could be read or found.</strong> That points to the school’s account or to the cards brought over from GymDesk, not to the families. Do not turn this school on until it is fixed.</p>' : '') +
+      '<div class="profile-actions">' + (mine.running ? btn('br-cards-stop', 'Stop', data + (mine.stop ? ' disabled' : '')) : (mine.done ? '' : btn('br-cards-more', 'Go on', data, 'primary')) + btn('br-cards', mine.done ? 'Check again' : 'Start over', data)) + '</div>' +
+      FOUND.map(function (kind) {
+        var rows = mine.rows.filter(function (row) { return row.problem === kind[0]; });
+        return rows.length ? '<h3>' + kind[1] + ' (' + rows.length + ')</h3><p class="meta">' + kind[2] + '</p>' + rows.map(function (row) {
+          return '<div class="br-line"><strong>' + esc(row.names || 'No active student here') + '</strong><span class="meta">' + esc([row.method, row.expires ? 'expires ' + row.expires : '', row.nextBillOn ? 'next bill ' + day(row.nextBillOn) : 'no next bill'].filter(Boolean).join(' · ')) + '</span>' +
+            (row.memberId ? '<button type="button" class="textbtn" data-act="open" data-id="' + esc(row.memberId) + '">Open profile</button>' : '') + '</div>';
+        }).join('') : '';
+      }).join('') + (mine.noExpiry ? '<p class="meta">Authorize.net did not give an expiry date for ' + count(mine.noExpiry, 'card') + '.</p>' : '');
+    return html;
+  }
+
+  /** One small batch after another, until it is done, stopped, or refused. `after` is where the last one ended. */
+  function checkCards(ctx, id) {
+    var mine = cards[id];
+    mine.running = true;
+    mine.stop = false;
+    mine.message = '';
+    ctx.render();
+    var step = function () {
+      ctx.api('/v1/admin/billing/card-check', { method: 'POST', body: { locationId: id, after: mine.after } }).then(function (res) {
+        if (cards[id] !== mine) return;
+        if (!(res && res.ok && res.body)) {
+          mine.running = false;
+          mine.message = messageOf(res, 'No answer came back. Press Go on to pick up where it stopped.');
+        } else {
+          mine.total = res.body.total;
+          mine.checked = res.body.before + res.body.checked;
+          mine.found += res.body.found;
+          mine.noExpiry += res.body.noExpiry;
+          mine.rows = mine.rows.concat(res.body.problems);
+          mine.after = res.body.next;
+          mine.done = !res.body.next;
+          mine.running = !mine.done && !mine.stop && !!signedIn(ctx);
+        }
+        ctx.render();
+        if (mine.running) step();
+      });
+    };
+    step();
   }
 
   var DID = {
@@ -404,6 +466,7 @@
     var view = cell.body;
     return html + '<div class="br-page">' + statusHtml(ctx, view) + WEBSITE_CANCELS + attentionHtml(ctx, view) + previewHtml(ctx, view) +
       fold(ctx, 'preflight', 'Records to fix', function () { return preflightHtml(ctx); }) +
+      (view.canAct ? fold(ctx, 'cards', 'Check saved cards', function () { return cardsHtml(ctx); }) : '') +
       fold(ctx, 'runs', 'Past runs', function () { return runsHtml(ctx); }) +
       fold(ctx, 'settings', view.canAct ? 'Turn billing on or off' : 'Billing settings', function () { return settingsHtml(ctx, view); }) + '</div>';
   }
@@ -411,7 +474,7 @@
   /* ---- Dialogs ---- */
 
   var TITLES = {
-    charge: 'Charge this bill now?', went_through: 'It went through', did_not: 'It did not go through?', paid: 'Already paid', waive: 'Do not collect this bill?',
+    gymdesk_paid: 'GymDesk collected it?', charge: 'Charge this bill now?', went_through: 'It went through', did_not: 'It did not go through?', paid: 'Already paid', waive: 'Do not collect this bill?',
     move_to: 'Move to another day', stop_duplicate: 'Stop this billing schedule?', keep_both: 'Bill both plans?', use_plan: 'Bill this plan?', both_right: 'Are both plans right?', leave_canceled: 'Leave this student canceled?', run: 'Charge these now?', start: 'Turn on automatic billing',
     pause: 'Pause all payments?', finish: 'End holds and cancellations each morning?', unpause: 'Start payments again?',
   };
@@ -460,7 +523,11 @@
     else if (ask.kind === 'charge') {
       body = '<p><strong>Charge ' + esc(ctx.money(row.chargeNow.totalCents)) + ' to ' + esc(row.chargeNow.methodLabel) + '?</strong></p><p class="meta">' + esc(amounts(ctx, row.chargeNow)) + '</p>' +
         (row.note ? '<p class="note">' + esc(row.note) + '</p>' : row.reasonText ? '<p class="meta">' + esc(row.reasonText) + '</p>' : '');
+      if (row.gymdeskShows) body += '<p>If GymDesk collects it too, the family pays twice. Cancel it in GymDesk first.</p>';
       go = 'Charge ' + esc(ctx.money(row.chargeNow.totalCents));
+    } else if (ask.kind === 'gymdesk_paid') {
+      body = '<p>' + esc(row.note || row.reasonText || '') + '</p><p>Only say this after you saw in GymDesk that the payment went through. This closes the bill here, and nobody is asked for it again.</p>';
+      go = 'Close this bill';
     } else if (ask.kind === 'went_through') {
       body = '<p>Find invoice ' + esc(row.invoiceNumber) + ' in Authorize.net and copy its transaction ID.</p><label>Transaction ID<input id="br-txn" inputmode="numeric" autocomplete="off" value="' + esc(typed('br-txn', '')) + '"></label>';
       go = 'Save as paid';
@@ -622,7 +689,7 @@
     var due = bill.tried || bill.pick ? {} : { dueOn: bill.row.dueOn };
     if (kind === 'charge') {
       var offer = bill.row.chargeNow;
-      return send(ctx, base + (bill.tried ? '/retry' : '/decide'), 'POST', Object.assign({ action: 'charge_now', confirm: true, expectedCents: offer.totalCents }, due), function (res, mine) {
+      return send(ctx, base + (bill.tried ? '/retry' : '/decide'), 'POST', Object.assign({ action: 'charge_now', confirm: true, expectedCents: offer.totalCents }, bill.row.gymdeskShows ? { gymdeskSeen: true } : {}, due), function (res, mine) {
         reload();
         if (res.ok) mine.done = res.body.message;
         else if (noAnswer(res)) mine.done = 'No answer came back. The card may have been charged. Close this and look at the bill before trying again.';
@@ -630,6 +697,11 @@
       });
     }
     var body = Object.assign({ action: kind }, due);
+    if (kind === 'gymdesk_paid') {
+      body.action = bill.tried ? 'paid_elsewhere' : 'paid';
+      body.note = 'GymDesk collected it';
+      body.payment = 'gymdesk:' + bill.row.gymdeskShows.rows[0].ref;
+    }
     if (kind === 'went_through') body.transactionId = String(typed('br-txn', '')).trim();
     if (kind === 'move_to') body.on = String(typed('br-move', ''));
     if (note) body.note = note;
@@ -696,9 +768,16 @@
     if (act.slice(0, 3) !== 'br-') return false;
     var id = el.getAttribute('data-id') || '';
     if (act === 'br-off') { turnOff(ctx, id); return true; }
+    if (act === 'br-cards-stop') { if (cards[id]) cards[id].stop = true; ctx.render(); return true; }
     if (busy) return true;
     if (act === 'br-again') { delete cells[el.getAttribute('data-name')]; ctx.render(); return true; }
     if (act === 'br-fold') { opened[id] = !opened[id]; ctx.render(); return true; }
+    if (act === 'br-cards' || act === 'br-cards-more') {
+      if (cards[id] && cards[id].running) return true;
+      if (act === 'br-cards') cards[id] = { rows: [], checked: 0, total: 0, found: 0, noExpiry: 0, after: null, done: false, message: '' };
+      checkCards(ctx, id);
+      return true;
+    }
     if (act === 'br-day') { pickedDay = String(typed('br-day', '')); delete cells.preview; ctx.render(); return true; }
     if (act === 'br-close') { ask = null; ctx.render(); return true; }
     if (act === 'br-go') { if (ask && !ask.done) go(ctx); return true; }
