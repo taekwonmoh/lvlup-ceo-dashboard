@@ -46,7 +46,7 @@ async function whileCharging<T>(between: () => Promise<unknown>, charge: () => P
   try { return await charge(); } finally { globalThis.fetch = real; }
 }
 const waitsForLock = async () => {
-  for (let i = 0; i < 200; i += 1) {
+  for (const start = performance.now(); performance.now() - start < 20000;) {
     if ((await pool.query(`select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`)).rowCount) return;
     await new Promise(done => { setImmediate(done); });
   }

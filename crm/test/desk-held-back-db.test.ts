@@ -179,13 +179,19 @@ for (const mode of ['shift', 'keep_day_prorate']) {
     assert.equal((await look())[2], `${after} 17000`);
   });
 
-  test(`the next month was paid ahead: it stays the month after, and the refunded one is asked for (${mode})`, async () => {
+  test(`the next month was paid ahead: it stays the month after, and the refunded one is asked for only if the hold moved it (${mode})`, async () => {
     const [ref] = await pay('returned');
     assert.equal(await takeOffered(), '2026-12-19 15000');
     await hold(...DAYS, mode);
     await bankTakes(ref, 15000, 'return', '2026-11-19');
-    assert.deepEqual(await look(), [after, 'due', `${after} 15000`]);
-    assert.equal(await takeOffered(), `${after} 15000`);
+    // A hold that skips months passed the refunded one, so nothing is asked before the month after the paid one.
+    if (mode === 'shift') {
+      assert.deepEqual(await look(), [after, 'due', `${after} 15000`]);
+      assert.equal(await takeOffered(), `${after} 15000`);
+    } else {
+      assert.deepEqual(await look(), [after, 'paid', `${second} 15000`]);
+      assert.equal(await takeOffered(), `${second} 15000`);
+    }
     const third = mode === 'shift' ? '2027-02-28' : '2027-03-19';
     assert.equal(await offered(), `${third} 15000`);
     at('2027-01-31');
@@ -255,3 +261,115 @@ for (const mode of ['shift', 'keep_day_prorate']) {
     assert.deepEqual(await shown(), [after, 'due', `${after} 15000`]);
   });
 }
+
+/**
+ * The month after the hold is paid as well, and then the first one goes back. That payment stays with
+ * the month it was taken for, however the first one was paid, and nothing is taken twice.
+ */
+type First = 'as an ordinary sale' | 'from the profile' | 'half and half';
+async function payFirst(first: First): Promise<string[]> {
+  if (first !== 'from the profile') assert.equal((await cash(null, first === 'half and half' ? 5000 : 15000)).status, 201);
+  if (first !== 'as an ordinary sale') assert.equal((await cash('2026-11-19', first === 'half and half' ? 10000 : 15000)).status, 201);
+  await close();
+  assert.deepEqual((await items()).map(row => row.slice(0, 2)), [['2026-11-19', 'settled']]);
+  return (await paid()).map(row => row.ref);
+}
+const LENGTHS = {
+  'one bill day': { last: '2026-12-03', resume: '2026-12-04', months: { shift: ['2026-12-04', '2027-01-04', '2027-02-04'], skip: ['2026-12-19', '2027-01-19'] } },
+  'two bill days': { last: '2027-01-10', resume: '2027-01-11', months: { shift: ['2027-01-11', '2027-02-11', '2027-03-11'], skip: ['2027-01-19', '2027-02-19'] } },
+};
+for (const [length, { last, resume: back, months }] of Object.entries(LENGTHS)) {
+  for (const kind of ['Pipeline', 'skip', 'keep_day_prorate', 'shift'] as const) {
+    for (const order of ['hold, ahead, back', 'ahead, back, hold', 'ahead, hold, back'] as const) {
+      for (const first of ['as an ordinary sale', 'from the profile', 'half and half'] as First[]) {
+        for (const way of (first === 'half and half' ? ['returned'] : ['refunded', 'returned']) as Way[]) {
+          test(`a ${kind} hold over ${length}; the first month paid ${first} is ${way} (${order}): the payment for the next month stays with it`, async () => {
+            await allowRefunds();
+            const refs = await payFirst(first);
+            const steps: Record<string, () => Promise<unknown>> = {
+              hold: () => (kind === 'Pipeline' ? pipeline('hold', { reason: 'travel', resumeOn: back }) : hold('2026-11-19', last, kind)),
+              ahead: async () => { if (order.startsWith('hold')) at(back); await takeOffered(); await close(); },
+              back: () => giveBack(refs, way, chicagoToday()),
+            };
+            for (const step of order.split(', ')) await steps[step]();
+            at(back);
+            await close();
+            assert.equal(await kept(), 15000);
+            const [one, two, three] = kind === 'shift' ? months.shift : months.skip;
+            // A hold that counts days moved the first month, so that one is still owed. The others passed it.
+            if (kind === 'shift') {
+              assert.deepEqual(await look(), [one, 'due', `${one} 15000`]);
+              assert.equal(await takeOffered(), `${one} 15000`);
+              assert.equal(await offered(), `${three} 15000`);
+            } else assert.deepEqual(await look(), [one, 'paid', `${two} 15000`]);
+            assert.equal((await cash(kind === 'shift' ? two : one)).status, 409);
+            // Then a payment for every month that comes, up to the middle of March.
+            at('2027-03-15');
+            await close();
+            for (let offer = await offered(); offer && offer.slice(0, 10) <= '2027-03-15'; offer = await offered()) { await takeOffered(); await close(); }
+            const owed = kind === 'shift' ? (length === 'one bill day' ? 4 : 3) : (length === 'one bill day' ? 3 : 2);
+            assert.equal(await kept(), owed * 15000);
+            const { attention, family } = await lists();
+            assert.deepEqual([attention, family], [[], 0]);
+          });
+        }
+      }
+    }
+  }
+}
+
+for (const first of ['as an ordinary sale', 'from the profile'] as First[]) {
+  for (const kind of ['shift', 'skip'] as const) {
+    test(`the first month paid ${first} goes back, and then the ${kind} hold ends early: the month paid ahead follows`, async () => {
+      const refs = await payFirst(first);
+      await takeOffered();
+      await hold('2026-11-19', '2027-01-10', kind);
+      await giveBack(refs, 'returned', '2026-11-19');
+      at('2026-12-05');
+      await resume();
+      const days = kind === 'shift' ? ['2026-12-05', '2027-02-05'] : ['2026-12-19', '2027-01-19'];
+      if (kind === 'shift') assert.equal(await takeOffered(), `${days[0]} 15000`);
+      assert.equal(await offered(), `${days[1]} 15000`);
+      at('2027-02-10');
+      await close();
+      for (let offer = await offered(); offer && offer.slice(0, 10) <= '2027-02-10'; offer = await offered()) { await takeOffered(); await close(); }
+      assert.equal(await kept(), kind === 'shift' ? 45000 : 30000);
+    });
+  }
+}
+
+for (const last of ['2026-12-03', '2027-01-10']) {
+  test(`a price set for the refunded month and one for the month after it both go along when the hold moves them (to ${last})`, async () => {
+    const set = (day: string, cents: number) => pool.query(`insert into scheduled_payment_overrides (membership_id, due_on, original_amount_cents, new_amount_cents, created_by) values ($1, $2::date, 15000, $3, 'owner@example.test')`, [membership, day, cents]);
+    await set('2026-11-19', 5000);
+    await set('2026-12-19', 7000);
+    assert.equal(await takeOffered(), '2026-11-19 5000');
+    await close();
+    await bankTakes((await paid())[0].ref, 5000, 'return', '2026-11-19');
+    await hold('2026-11-19', last, 'shift');
+    const [one, two, three] = last === '2026-12-03' ? LENGTHS['one bill day'].months.shift : LENGTHS['two bill days'].months.shift;
+    at(two);
+    assert.deepEqual([await takeOffered(), await takeOffered(), await takeOffered()], [`${one} 5000`, `${two} 7000`, `${three} 15000`]);
+  });
+}
+
+test('a hold that skips the refunded month and then one that moves the next: the payment for the next month goes along once', async () => {
+  const refs = await payFirst('as an ordinary sale');
+  await takeOffered();
+  await hold('2026-11-19', '2026-12-03', 'skip');
+  await giveBack(refs, 'returned', '2026-11-19');
+  assert.deepEqual(await look(), ['2026-12-19', 'paid', '2027-01-19 15000']);
+  at('2026-12-10');
+  await hold('2026-12-10', '2026-12-31', 'shift');
+  assert.deepEqual(await look(), ['2027-01-10', 'paid', '2027-02-10 15000']);
+});
+
+test('both holds are there when the money goes back: the payment for the next month goes along once', async () => {
+  const refs = await payFirst('as an ordinary sale');
+  await takeOffered();
+  await hold('2026-11-19', '2026-12-03', 'skip');
+  at('2026-12-10');
+  await hold('2026-12-10', '2026-12-31', 'shift');
+  await giveBack(refs, 'returned', '2026-12-10');
+  assert.deepEqual(await look(), ['2027-01-10', 'paid', '2027-02-10 15000']);
+});

@@ -63,7 +63,7 @@ async function moveOneTimeChange(client: Sql, input: { scheduleId: string; from:
  * The desk may have taken this bill already, before its day. The payment is kept by the bill's day, so it
  * goes along, or the family would be asked for the same month twice. A card charge with no answer yet, too.
  */
-async function moveDeskPayment(client: Sql, input: { scheduleId: string; from: string; to: string; anchorDay?: number }): Promise<void> {
+async function moveDeskPayment(client: Sql, input: { scheduleId: string; from: string; to: string; anchorDay?: number; sameBill: boolean }): Promise<void> {
   const row = (await client.query(
     `/* hold-billing */
      select s.billing_cadence, ms.anchor_day,
@@ -76,7 +76,7 @@ async function moveDeskPayment(client: Sql, input: { scheduleId: string; from: s
   )).rows[0];
   const anchor = input.anchorDay ?? (row?.anchor_day == null ? dayOf(input.to) : Number(row.anchor_day));
   // Months paid ahead go along, so two payments never end up on one bill.
-  const moves = [...paidDaysAfterMove([...new Set<string>([...(row?.paid || []), ...(row?.asked || [])])].sort(), input.from, input.to, cadenceOf(row?.billing_cadence), anchor)];
+  const moves = [...paidDaysAfterMove([...new Set<string>([...(row?.paid || []), ...(row?.asked || [])])].sort(), input.from, input.to, cadenceOf(row?.billing_cadence), anchor, input.sameBill)];
   const days = [input.scheduleId, moves.map(([from]) => from), moves.map(([, to]) => to)];
   await client.query(
     `/* hold-billing */ update manual_payments p set period_on = m.to_day from imported_billing_schedules s, unnest($2::date[], $3::date[]) as m(from_day, to_day)
@@ -107,7 +107,7 @@ export async function moveBillingDay(client: Sql, input: { scheduleId: string; f
     const move = { scheduleId: input.scheduleId, from: String(was.due_on), to: input.to };
     await moveChosenCredit(client, move);
     await moveOneTimeChange(client, move);
-    await moveDeskPayment(client, { ...move, anchorDay: dayOf(input.to) });
+    await moveDeskPayment(client, { ...move, anchorDay: dayOf(input.to), sameBill: true });
   }
   await setBillDate(client, { scheduleId: input.scheduleId, to: input.to });
   // A person picked a day after the hold. The hold does not move the bill again from there.
@@ -149,7 +149,11 @@ export async function markHoldMove(client: Sql, membershipId: string, from: stri
  */
 export async function moveWithHold(client: Sql, input: { scheduleId: string; membershipId: string; from: string; to: string; sameBill: boolean }): Promise<void> {
   await moveDeskPayment(client, input);
-  if (!input.sameBill) return;
+  if (input.sameBill) await moveChoices(client, input);
+}
+
+/** A credit, a skip, or a one-time price goes along with its payment. */
+async function moveChoices(client: Sql, input: { scheduleId: string; membershipId: string; from: string; to: string }): Promise<void> {
   await moveChosenCredit(client, input);
   await client.query(
     `/* hold-billing */ update scheduled_payment_overrides o set due_on = $3::date, new_due_on = null,
@@ -294,12 +298,14 @@ async function dropMonth(client: Sql, itemId: string): Promise<void> {
 
 /**
  * Go back over the empty months right before `due`, as if they had never been closed. Answers the first
- * day the bill date starts from again. One with a paid month after it, or a day staff picked after
- * it, cannot be gone back to. A hold that skips months has passed it all the same. When the hold
- * moves the bill by days, that month stays on the list, and the desk takes it after the hold.
+ * day the bill date starts from again, and how many months come before `due` now. One with a paid month
+ * after it, or a day staff picked after it, cannot be gone back to. A hold that skips months has passed
+ * it all the same. When the hold moves the bill by days, that month stays on the list, and the desk
+ * takes it after the hold.
  */
-async function reopenEmptyMonths(client: Sql, input: { membershipId: string; scheduleId: string; due: string; cadence: Cadence | null; canGoBack: boolean }): Promise<string> {
+async function reopenEmptyMonths(client: Sql, input: { membershipId: string; scheduleId: string; due: string; cadence: Cadence | null; canGoBack: boolean }): Promise<{ first: string; months: number }> {
   let first = input.due;
+  let months = 0;
   for (const month of await emptyMonths(client, input.membershipId, input.scheduleId)) {
     const last = input.canGoBack && input.cadence && advanceBillDate(month.on, input.cadence, dayOf(first)) === first && !(await client.query(
       `/* hold-billing */ select 1 from recurring_billing_items where schedule_id = $1 and bill_date > $2::date and (status in ('charged', 'settled', 'waived') or needs_staff or live_claim)
@@ -310,8 +316,9 @@ async function reopenEmptyMonths(client: Sql, input: { membershipId: string; sch
     if (!last) continue;
     await client.query(`/* hold-billing */ update imported_billing_schedules set crm_billed_through_on = $2::date - 1 where id = $1`, [input.scheduleId, month.on]);
     first = month.on;
+    months += 1;
   }
-  return first;
+  return { first, months };
 }
 
 /**
@@ -372,27 +379,34 @@ export async function refreshHoldDate(client: Sql, membershipId: string): Promis
       anchor = dayOf(addDays(back, 1)) === 1 ? Math.max(dayOf(back), imported) : dayOf(back);
       await setAnchorDay(client, membershipId, anchor);
     }
-    const first = await reopenEmptyMonths(client, { membershipId, scheduleId: String(row.id), due, cadence, canGoBack: schedules.length === 1 && !pickedByHand(moved, now) });
-    let from = now;
-    if (first !== due) {
-      // What was chosen or paid for the month after it goes back to that month's own day first.
-      if (due !== now) await moveWithHold(client, { scheduleId: String(row.id), membershipId, from: now, to: due, sameBill: shifted });
-      from = first;
-    }
+    const { first, months } = await reopenEmptyMonths(client, { membershipId, scheduleId: String(row.id), due, cadence, canGoBack: schedules.length === 1 && !pickedByHand(moved, now) });
+    // What was chosen or paid for the month after them goes back to that month's own day first.
+    if (first !== due && due !== now) await moveWithHold(client, { scheduleId: String(row.id), membershipId, from: now, to: due, sameBill: shifted });
     let to = first;
     // A hold that moves the bill by days moves the same payment, so what was chosen for it goes along.
     let sameBill = first === due && !!back && shifted;
+    // The empty months that still come before the month of `due`. A hold that skips months passes them first.
+    let before = months;
     for (let step = 0; cadence && step < 24; step += 1) {
       const hold = holdOn((await loadHolds(client, [membershipId])).get(membershipId)?.filter(item => !item.gymdesk), to);
       if (!hold?.endOn) break;
       const next = dateAfterHold(to, { ...hold, endOn: hold.endOn }, cadence, anchor);
       await markHoldMove(client, membershipId, to, next);
+      for (let day = to; !hold.shift && before && day < next; day = advanceBillDate(day, cadence, anchor)) before -= 1;
       if (hold.shift) anchor = dayOf(next);
       sameBill ||= hold.shift;
       to = next;
     }
-    if (to === now && from === now) continue;
-    if (to !== from) await moveWithHold(client, { scheduleId: String(row.id), membershipId, from, to, sameBill });
+    if (first === due && to === now) continue;
+    if (first !== due) {
+      // What was paid for the months after the empty ones stays with those months. An ordinary sale has no day,
+      // so an empty month cannot say where they are: count them from `due`.
+      let ahead = to;
+      for (let month = 0; cadence && month < before; month += 1) ahead = advanceBillDate(ahead, cadence, anchor);
+      if (ahead !== due) await moveWithHold(client, { scheduleId: String(row.id), membershipId, from: due, to: ahead, sameBill });
+      // The first empty month is still owed, on another day. A price set for it goes along.
+      if (before === months && to !== first) await moveChoices(client, { scheduleId: String(row.id), membershipId, from: first, to });
+    } else await moveWithHold(client, { scheduleId: String(row.id), membershipId, from: now, to, sameBill });
     await setBillDate(client, { scheduleId: row.id, to });
   }
 }
