@@ -345,9 +345,9 @@ test('a family with two good cards and no single default waits for staff, and is
   const kid = await w.kid();
   await w.card(kid.family, 'waunakee', '83000001');
   await w.pool.query('update payment_profiles set is_default = true');
-  await everyDay(1, 9);
+  assert.equal((await w.at('2027-01-01').run({}, { followUp: followUp() })).lines[0].reason, 'no_default_method');
+  await everyDay(2, 9);
   assert.deepEqual([sent.length, await tasks(), w.charges.length], [0, [], 0]);
-  assert.equal((await w.one('select reason from recurring_billing_items')).reason, 'no_default_method');
 });
 
 test('no word about a card for a school the CRM does not bill, a plan on hold or canceled, a free or covered bill, a family that pays in person, or a dry run', async () => {
