@@ -2,8 +2,9 @@
  * What to clean up before a school's daily billing is turned on, and to look at every so
  * often after. Reads only: it finds records that disagree and changes nothing.
  */
+import { addDays } from './billing.ts';
 import { PAID_TWICE_NOW, PAID_TWICE_SQL } from './billing-gymdesk-check.ts';
-import { OTHER_PLANS_SQL } from './billing-plan.ts';
+import { OTHER_PLANS_SQL, planBillingRun } from './billing-plan.ts';
 import { importedPaidSql, importedPriceSql } from './payments-ledger.ts';
 import type { Queryable } from './payment-link.ts';
 
@@ -201,6 +202,16 @@ export const CHECKS: Array<{ id: string; title: string; sql: string }> = [
                               and (pp.family_id = ms.family_id or exists (select 1 from payment_profile_links l where l.profile_id = pp.id and l.family_id = ms.family_id)))`,
   },
   {
+    id: 'household_differs',
+    title: 'Students in another household than the one their membership is billed to',
+    // A plan shared with a student who is still in the billed household belongs there.
+    sql: `select ${MEMBERSHIP}, 'The household was changed after the plan was made. Check who pays for it.' as detail
+            from memberships ms
+           where ms.location_id = any($1) and ms.status::text in ${LIVE} and $2::date is not null
+             and exists (select 1 from membership_members mm where mm.membership_id = ms.id)
+             and not exists (select 1 from membership_members mm join members m on m.id = mm.member_id where mm.membership_id = ms.id and m.family_id = ms.family_id)`,
+  },
+  {
     id: 'family_size_changed',
     title: 'Families whose number of memberships changed since the price was set',
     sql: `select ${MEMBERSHIP}, 'The price was set for ' || s.family_count || '. There are now ' || n.n || '. Check the sibling discount.' as detail
@@ -232,5 +243,26 @@ export async function billingPreflight(db: Queryable, input: { locationIds: stri
       })),
     });
   }
+  out.push(await monthsPartPaid(db, input));
   return out;
+}
+
+const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+
+/**
+ * Months only the desk takes that have some money on them and are not paid, and the coming month when
+ * a payment is there for it already. Take the rest, or say what the payment was for, before the school
+ * gets a start date: after it, each one waits on the Billing run page.
+ */
+async function monthsPartPaid(db: Queryable, input: { locationIds: string[]; today: string }): Promise<PreflightCheck> {
+  const { lines } = await planBillingRun(db, { on: addDays(input.today, 31), since: input.today, locationIds: input.locationIds });
+  const rows = lines
+    .filter(line => (line.deskOnly || line.dueOn > input.today) && line.action === 'decide' && (line.deskPaidCents > 0 || (line.reason === 'payment_month_unclear' && line.openPayments.length > 0)))
+    .map((line): PreflightRow => ({
+      locationId: line.locationId, memberId: line.memberId, membershipId: line.membershipId, familyId: line.familyId, memberNames: line.memberNames,
+      detail: line.deskPaidCents > 0
+        ? `${dollars(line.deskPaidCents)} of the payment due ${line.dueOn} is paid. ${dollars(line.kind === 'due' ? line.tuitionCents : line.tuitionCents - line.deskPaidCents)} is left.`
+        : `${line.openPayments.map(payment => `${dollars(payment.cents)} from ${payment.on}`).join(' and ')} may be for the payment due ${line.dueOn}. Look at it on the profile.`,
+    }));
+  return { id: 'months_part_paid', title: 'Months paid only in part at the desk', count: rows.length, rows: rows.slice(0, LIMIT) };
 }

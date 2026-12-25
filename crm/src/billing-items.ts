@@ -2,7 +2,8 @@
  * What a person can do to one bill of the daily run: queue another try, or close it.
  * Saves only. Nothing here charges a card.
  */
-import type { SettledPart } from './billing-plan.ts';
+import { owedAgainNow, type SettledPart } from './billing-plan.ts';
+import type { Queryable } from './payment-link.ts';
 import { TUITION_KINDS } from './payments-ledger.ts';
 import type { Sql } from './query.ts';
 
@@ -139,6 +140,26 @@ async function askForMore(db: Sql, transactionId: string, why: BackReason, wentB
   return true;
 }
 
+/**
+ * Money went back for a month, or its price changed since: save what it costs now, by the rule of the
+ * billing plan (owedAgain there), so the lists and the family page say what the desk asks for.
+ * A bill keeps the amount that went back while part of its money is here, because the price can
+ * change once more.
+ */
+export async function saveOwedAgain(db: Sql, scheduleIds: string[]): Promise<void> {
+  if (!scheduleIds.length) return;
+  for (const bill of await owedAgainNow(db as unknown as Queryable, scheduleIds)) {
+    // Nothing left to pay is closed by the next look at the desk's bills (desk-settle.ts).
+    if (!(bill.owedCents > 0)) continue;
+    if (bill.nothingHere) {
+      await db.query(`update recurring_billing_items set amount_cents = $2, fee_cents = 0, total_cents = $2, credit_cents = $3, updated_at = now() where id = $1 and (amount_cents, credit_cents) <> ($2, $3)`,
+        [bill.itemId, bill.owedCents, bill.creditCents]);
+    }
+    await db.query(`update billing_charge_ledger set amount_cents = $3, fee_cents = 0, updated_at = now() where membership_id = $1 and period_on = $2::date and status = 'failed' and amount_cents <> $3`,
+      [bill.membershipId, bill.dueOn, bill.owedCents]);
+  }
+}
+
 /** Still owed, whoever has to answer it. */
 const isOpen = (bill: Record<string, any>) => bill.status === 'declined' || bill.status === 'error' || (bill.status === 'skipped' && bill.needs_staff === true);
 
@@ -187,7 +208,7 @@ export async function reopenRefundedBills(db: Sql, input: { paymentRef: string; 
         and i.settled_with @> jsonb_build_array(jsonb_build_object('source', 'ledger', 'ref', $1::text))
         and (select coalesce(sum(p.amount_cents), 0) from manual_payments p
               where (p.payment_ref = $1::uuid or p.refund_of = $1::uuid) and p.status = 'paid' and p.kind = any($2::text[])) <= 0
-      returning i.membership_id, i.bill_date::text as bill_date, i.amount_cents, i.reason`,
+      returning i.id::text as id, i.membership_id, i.schedule_id::text as schedule_id, i.bill_date::text as bill_date, i.amount_cents, i.reason`,
     [input.paymentRef, input.kinds],
   )).rows;
   for (const row of rows) await db.query(
@@ -195,6 +216,15 @@ export async function reopenRefundedBills(db: Sql, input: { paymentRef: string; 
       where membership_id = $1 and period_on = $2::date and status in ('charged', 'settled', 'failed')`,
     [row.membership_id, row.bill_date, row.amount_cents, row.reason],
   );
+  // Staff gave back the last of a month: nobody paid it, and no part of it was a favor (tiedOwed in the plan says the same).
+  const whole = rows.map(row => String(row.id));
+  const schedules = rows.map(row => String(row.schedule_id));
+  const favors = whole.length ? (await owedAgainNow(db as unknown as Queryable, schedules)).filter(bill => bill.onlyFavor && whole.includes(bill.itemId)) : [];
+  for (const bill of favors) await db.query(
+    `update recurring_billing_items i set updated_at = now(),
+            settled_with = (select jsonb_agg(x || jsonb_build_object('cents', 0, 'backCents', coalesce((x->>'backCents')::int, 0) + (x->>'cents')::int)) from jsonb_array_elements(i.settled_with) x)
+      where i.id = $1`, [bill.itemId]);
+  await saveOwedAgain(db, schedules);
   return rows.length;
 }
 
@@ -208,7 +238,7 @@ export async function reopenSettledBills(db: Sql, input: { paymentRef: string; k
   const why = input.why || 'payment_returned';
   const part = JSON.stringify([{ source: 'ledger', ref: input.paymentRef }]);
   const bills = (await db.query(
-    `select id::text as id, status, needs_staff, reason, amount_cents, settled_with from recurring_billing_items
+    `select id::text as id, schedule_id::text as schedule_id, status, needs_staff, reason, amount_cents, settled_with from recurring_billing_items
       where settled_with @> $1::jsonb and status in ('charged', 'settled', 'waived', 'declined', 'error', 'skipped') order by bill_date desc, id for update`,
     [part],
   )).rows;
@@ -239,5 +269,6 @@ export async function reopenSettledBills(db: Sql, input: { paymentRef: string; k
     await reopenAt(db, bill.id, owed + (isOpen(bill) ? Number(bill.amount_cents) : 0), bill.reason === 'payment_disputed' ? 'payment_disputed' : why, parts);
     opened += 1;
   }
+  if (opened) await saveOwedAgain(db, bills.map(bill => String(bill.schedule_id)));
   return opened;
 }

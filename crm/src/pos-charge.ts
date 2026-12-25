@@ -346,7 +346,7 @@ export async function handlePosCharge(input: {
     await tellIfSpotCanceled(input.db, due, {
       locationId: draft.locationId, memberId: draft.memberId, paymentRef: row.paymentRef ?? null, invoiceNumber, totalCents, what: draft.lines[0].description || 'an event',
     });
-    await settleAfterDeskPayment(input.db as unknown as SqlPool, { familyId: saved.familyId, kinds: sale.lines.map(line => line.category) });
+    await settleAfterDeskPayment(input.db as unknown as SqlPool, { familyId: saved.familyId, memberId: draft.memberId, kinds: sale.lines.map(line => line.category) });
     receiptEmail = await emailSaleReceipt(input.db, input.followUp, {
       source,
       locationId: draft.locationId,

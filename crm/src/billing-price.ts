@@ -4,13 +4,15 @@
  *   POST /v1/admin/billing/schedules/:id/price  { amountCents, expectedCents, reason, confirm, keepLater }
  *
  * This changes the billing schedule the morning run charges from, from the next bill on.
- * Bills already tried or closed keep the amount they had. When another price is already set
+ * Bills already tried or closed keep the amount they had. A month whose payment went back whole is
+ * nobody's paid month any more, so it costs the new price too. When another price is already set
  * to start on a later date, keepLater says whether that change still happens. Nothing here
  * charges a card.
  */
 import { canSeeLocation, type Actor } from './auth.ts';
 import { applyImportedDiscount, dueDateOf, feeCentsFor, loadSchoolBilling, merchantAccountId, scheduledCents, type CountedSale, type PlanReason } from './billing-plan.ts';
 import { planFamily } from './billing-family.ts';
+import { saveOwedAgain } from './billing-items.ts';
 import { reasonText } from './billing-words.ts';
 import { findCardPayload } from './card-guard.ts';
 import { asDay, chicagoToday } from './dates.ts';
@@ -103,6 +105,8 @@ type DeskBill = {
   /** Payments that may be for this bill. */
   look: Array<{ on: string; cents: number }>;
   takeable: boolean;
+  /** See deskSeenCents in billing-plan.ts. */
+  seenCents: number;
   /** Somebody has to answer for it first. */
   asks: boolean;
   reason: PlanReason | null;
@@ -128,7 +132,7 @@ async function deskView(db: Queryable, row: Record<string, any>, dueOn: string):
       // What was paid is off the price of a new bill already. An older one still has the payment beside it.
       const amountCents = open.kind === 'due' ? open.tuitionCents + open.creditCents : open.tuitionCents - open.deskPaidCents;
       return { paid, bill: {
-        dueOn: open.dueOn, paidOnDay: open.paidOnDay, amountCents, memberIds: open.memberIds, paidCents: open.deskPaidCents, countedSales: open.countedSales, reason: open.reason,
+        dueOn: open.dueOn, paidOnDay: open.paidOnDay, amountCents, memberIds: open.memberIds, paidCents: open.deskPaidCents, countedSales: open.countedSales, seenCents: open.deskSeenCents, reason: open.reason,
         look: LOOK_FIRST.has(open.reason) ? open.openPayments.map(payment => ({ on: payment.on, cents: payment.cents })) : [],
         asks: open.action === 'decide',
         takeable: amountCents > 0 && (TAKEABLE.has(open.reason) || LOOK_FIRST.has(open.reason)),
@@ -147,18 +151,18 @@ export type BillToTake = {
   state: 'desk' | 'paid' | 'no'; locationId: string; membershipId: string | null; memberIds: string[]; amountCents: number;
   /** The day the payment is saved with. A hold may not have moved it to the bill's own day yet. */
   paidOnDay: string;
-  /** Kept from register payments for this bill when it was looked at. More than this means somebody else took it since. */
+  /** Kept from payments for this bill that the plan behind amountCents counted. The ledger having more means somebody else took it since, or the plan missed one. */
   seenCents: number;
   /** Ordinary sales that pay the part amountCents leaves out. They become this bill's own when the rest is taken. */
   countedSales: CountedSale[];
   look: DeskBill['look'];
 };
 
-/** What the register took for one bill and still has. */
-export async function deskKeptCents(db: Queryable, membershipId: string, dueOn: string): Promise<number> {
+/** What was taken for one bill and is still here. `charged`: only what a billing run charged. */
+export async function deskKeptCents(db: Queryable, membershipId: string, dueOn: string, only: 'all' | 'charged' = 'all'): Promise<number> {
   return Number((await db.query(
     `select coalesce(sum(p.amount_cents), 0)::int as cents from manual_payments p
-          where p.kind = any($3::text[]) and p.status = 'paid'
+          where p.kind = any($3::text[]) and p.status = 'paid'${only === 'charged' ? ` and p.source = 'recurring'` : ''}
             and coalesce(p.refund_of, p.payment_ref) in (select t.payment_ref from manual_payments t
                   where t.membership_id = $1::uuid and t.period_on = $2::date and t.entry_type = 'payment')`,
     [membershipId, dueOn, TUITION_KINDS],
@@ -179,7 +183,9 @@ async function readBillToTake(db: Queryable, scheduleId: string, dueOn: string):
   if (!stored) return null;
   const { paid, bill } = await deskView(db, row, stored);
   const paidOnDay = bill?.dueOn === dueOn ? bill.paidOnDay : dueOn;
-  const seenCents = row.membership_id ? await deskKeptCents(db, String(row.membership_id), paidOnDay) : 0;
+  // What a billing run charged for it is on the bill itself, and never among the register's payments.
+  const charged = row.membership_id ? await deskKeptCents(db, String(row.membership_id), paidOnDay, 'charged') : 0;
+  const seenCents = charged + (bill?.dueOn === dueOn ? bill.seenCents : 0);
   const base = { locationId: String(row.location_id), membershipId: row.membership_id ? String(row.membership_id) : null, paidOnDay, seenCents };
   if (paid.has(dueOn)) return { ...base, state: 'paid', memberIds: await studentsOn(db, base.membershipId), amountCents: 0, countedSales: [], look: [] };
   if (!bill || bill.dueOn !== dueOn) return null;
@@ -281,6 +287,7 @@ export async function changePrice(pool: SqlPool, actor: Actor, rawId: string, bo
         where s.id = $1`,
       [row.id, amountCents, kept?.cents ?? null, kept?.on ?? null],
     );
+    await saveOwedAgain(client, [String(row.id)]);
     await client.query(
       `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail) values ($1, 'billing_price_changed', 'billing_schedule', $2, $3, $4::jsonb)`,
       [actor.email, row.id, row.location_id, JSON.stringify({

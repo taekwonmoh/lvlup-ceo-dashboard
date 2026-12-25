@@ -78,6 +78,10 @@ function noteFor(line: PlanLine): string | null {
   return parts.filter(Boolean).join(' ') || null;
 }
 
+/** What a month costs now that its payment went back, when that is not what was saved with it. */
+const owedNow = (item: { tuitionCents: number }, line: PlanLine | undefined) => (line?.costsAgain && line.tuitionCents !== item.tuitionCents
+  ? { tuitionCents: line.tuitionCents, feeCents: 0, totalCents: line.tuitionCents } : {});
+
 /** What another try clears. Any other reason would send the bill straight back to a person. */
 const QUEUE_CLEARS = new Set<string>(['declined', 'charge_error', 'answered_not_charged', 'late']);
 
@@ -118,7 +122,7 @@ export async function billsWaiting(pool: Queryable, env: ChargeEnv, locationIds:
     items: items.map(item => {
       const line = item.status === 'unconfirmed' ? undefined : lineOf.get(item.id);
       return {
-        ...item, note: line ? noteFor(line) : null, openPayments: line?.openPayments ?? [],
+        ...item, ...owedNow(item, line), note: line ? noteFor(line) : null, openPayments: line?.openPayments ?? [],
         /** The total a person says yes to. Null when it cannot be charged now. */
         chargeNow: offer(line),
         /** A failed bill the next run would really try again if somebody asks. */

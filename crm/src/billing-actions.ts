@@ -39,6 +39,7 @@ import {
   type DailyRunDeps, type RecurringBillingEnv,
 } from './daily-recurring-billing.ts';
 import { asDay, chicagoToday } from './dates.ts';
+import { settleAfterPriceChange } from './desk-settle.ts';
 import { CrmError } from './errors.ts';
 import { leaveCanceled } from './gymdesk-canceled.ts';
 import { newestTriedSql } from './gymdesk-loaded.ts';
@@ -416,7 +417,12 @@ export async function handleBillingActions(ctx: {
     if (parts[3] === 'preflight') {
       return { status: 200, body: { checks: await billingPreflight(pool, { locationIds: schoolsFor(actor, ctx.search.get('location')), today }) } };
     }
-    if (parts[5] === 'price') return { status: 200, body: await changePrice(pool, actor, parts[4], body) };
+    if (parts[5] === 'price') {
+      const changed = await changePrice(pool, actor, parts[4], body);
+      // What is kept for a month whose money partly went back can cover the new price.
+      await settleAfterPriceChange(pool, parts[4]);
+      return { status: 200, body: changed };
+    }
     assertOwner(actor);
     if (parts[3] === 'config') return { status: 200, body: await patchBillingConfig(pool, env, actor, body, now) };
     if (parts[3] === 'schedules') return { status: 200, body: await decideSchedule(pool, env, deps, actor, parts[4], body) };

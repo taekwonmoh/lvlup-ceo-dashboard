@@ -542,7 +542,7 @@ export async function handleManualPayment(input: {
     if (earlier) return earlier;
     throw new CrmError(409, 'key_in_use', 'That sale number was used for another sale. Refresh the page and start again.');
   }
-  await settleAfterDeskPayment(pool, { familyId: target.familyId, kinds: sale.lines.map(line => line.category) });
+  await settleAfterDeskPayment(pool, { familyId: target.familyId, memberId: draft.memberId, kinds: sale.lines.map(line => line.category) });
   let receiptEmail: ReceiptStatus | null = null;
   if (register) {
     receiptEmail = await emailSaleReceipt(pool, input.followUp, {

@@ -12,6 +12,11 @@
  * families.billing_member_id / archived_at / merged_into consistent. Nothing is deleted: a
  * merged household is archived (archived_at + merged_into), its members reassigned.
  *
+ * A membership is billed to its own family_id, so it goes along when every student on it is in the new
+ * household. The new household then sees it, pays for it, and has to choose its own payment method.
+ * A plan shared with somebody who stays behind stays where it is. Payments keep the household
+ * they were taken under: the billing plan finds them by the membership.
+ *
  *   move  — reassign ONE member to another existing household (reversible).
  *   merge — fold a whole source household into a target: reassign every member, then archive
  *           the source. Requires confirm (destructive-ish, though non-deleting).
@@ -68,6 +73,17 @@ async function auditRow(tx: Sql, actor: Actor, action: string, entityType: strin
   );
 }
 
+/** The memberships of the students who moved go with them, unless somebody on the same plan stayed behind. */
+async function moveMemberships(tx: Sql, input: { memberId: string } | { sourceFamilyId: string }, targetFamilyId: string): Promise<void> {
+  const byMember = 'memberId' in input;
+  await tx.query(
+    `update memberships ms set family_id = $2
+      where ms.family_id <> $2 and ${byMember ? 'ms.id in (select mm.membership_id from membership_members mm where mm.member_id = $1)' : 'ms.family_id = $1'}
+        and not exists (select 1 from membership_members mm join members m on m.id = mm.member_id where mm.membership_id = ms.id and m.family_id <> $2)`,
+    [byMember ? input.memberId : input.sourceFamilyId, targetFamilyId],
+  );
+}
+
 /**
  * Apply a real household move/merge. Returns null for sample ids (caller previews via the
  * engine). Throws CrmError for a real request that fails validation or scope.
@@ -103,6 +119,7 @@ export async function applyRealHouseholdOp(input: {
         // (the FK would otherwise still point at a member who has left the family).
         await tx.query(`update families set billing_member_id = null where id = $1 and billing_member_id = $2`, [sourceFamilyId, memberId]);
         await tx.query(`update members set family_id = $2 where id = $1`, [memberId, targetFamilyId]);
+        await moveMemberships(tx, { memberId }, targetFamilyId);
         await auditRow(tx, actor, 'household.move', 'member', memberId, targetFamilyId, sourceFamilyId, targetFamilyId, String(m.location_id));
       });
       return { ok: true, op, persisted: true, enabled: true, memberId, sourceFamilyId, targetFamilyId, movedMembers: 1 };
@@ -139,6 +156,7 @@ export async function applyRealHouseholdOp(input: {
     await withTx(pool, async (tx: Sql) => {
       const upd = await tx.query(`update members set family_id = $2 where family_id = $1`, [sourceId, targetId]);
       moved = upd.rowCount ?? 0;
+      await moveMemberships(tx, { sourceFamilyId: sourceId }, targetId);
       // Archive the source household, clear its billing pointer, and record the merge.
       await tx.query(`update families set billing_member_id = null, archived_at = now(), merged_into = $2 where id = $1`, [sourceId, targetId]);
       await auditRow(tx, actor, 'household.merge', 'family', sourceId, targetId, sourceId, targetId, null);

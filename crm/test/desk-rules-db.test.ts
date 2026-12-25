@@ -7,6 +7,11 @@
  * 4. A credit is only used by recurring billing. No bill the desk takes gets one, new or old.
  * 5. The answer is the same before a month is closed and after it.
  * 6. When a payment may be for the month and that is not certain, staff are asked.
+ * 7. A month nothing is kept for costs today's price, however often it was paid and closed before.
+ * 8. A payment counts for the membership it was taken for, whatever household the student is in now. The
+ *    desk takes a bill only when the plan saw every payment the ledger has for it.
+ *
+ * The last two are in desk-price-back-db.test.ts, and all of them, mixed, in desk-books-db.test.ts.
  *
  * One thing is not rule 1, on purpose: part of a payment that staff give back is not asked for
  * again. All of it given back is, and so is every cent the bank takes.

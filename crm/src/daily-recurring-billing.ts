@@ -195,6 +195,10 @@ export async function useCredit(client: Sql, line: PlanLine, input: { on: string
 /** A price, credit, or payment method that changed under the run is looked at again next time. Anything else was dealt with elsewhere. */
 const changedLine = (line: PlanLine, { reason }: Changed): RunLine => runLine(line, reason === 'already_handled' ? 'skipped' : 'leftover', { reason });
 
+/** SQL: the bill has a row already, and costs something else now: a credit, a part paid, or a new price after its money went back. */
+const REPRICED = `recurring_billing_items.credit_cents <> excluded.credit_cents or (excluded.status = 'skipped' and excluded.settled_with <> '[]'::jsonb)
+             or (excluded.status = 'settled' and recurring_billing_items.reason in ('payment_refunded', 'payment_returned', 'payment_disputed') and recurring_billing_items.gateway_transaction_id is null)`;
+
 /** Save the answer for a bill that is not charged here. */
 export async function saveItem(client: Sql, ctx: Pick<RunContext, 'runId'>, line: PlanLine, item: { status: 'settled' | 'skipped' | 'waived'; needsStaff: boolean }): Promise<string> {
   const saved = (await client.query(
@@ -203,9 +207,9 @@ export async function saveItem(client: Sql, ctx: Pick<RunContext, 'runId'>, line
         needs_staff, reason, settled_with, credit_cents)
      values ($1, $2, $3::date, $4, $5, $6, 0, $6, $7, $8, false, $9, $10, $11::jsonb, $12)
      on conflict (schedule_id, bill_date) do update
-        set amount_cents = case when recurring_billing_items.credit_cents <> excluded.credit_cents or (excluded.status = 'skipped' and excluded.settled_with <> '[]'::jsonb) then excluded.amount_cents else recurring_billing_items.amount_cents end,
-            fee_cents = case when recurring_billing_items.credit_cents <> excluded.credit_cents or (excluded.status = 'skipped' and excluded.settled_with <> '[]'::jsonb) then 0 else recurring_billing_items.fee_cents end,
-            total_cents = case when recurring_billing_items.credit_cents <> excluded.credit_cents or (excluded.status = 'skipped' and excluded.settled_with <> '[]'::jsonb) then excluded.total_cents else recurring_billing_items.total_cents end,
+        set amount_cents = case when ${REPRICED} then excluded.amount_cents else recurring_billing_items.amount_cents end,
+            fee_cents = case when ${REPRICED} then 0 else recurring_billing_items.fee_cents end,
+            total_cents = case when ${REPRICED} then excluded.total_cents else recurring_billing_items.total_cents end,
             credit_cents = excluded.credit_cents, run_id = excluded.run_id, status = excluded.status, live_claim = false, needs_staff = excluded.needs_staff, retry_on = null,
             reason = excluded.reason, settled_with = recurring_billing_items.settled_with || excluded.settled_with, updated_at = now()
       where recurring_billing_items.status not in ('charged', 'settled', 'waived')

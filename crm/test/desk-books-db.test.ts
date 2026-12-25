@@ -5,13 +5,16 @@
  * what a family would ask: did every dollar we kept pay for something, and did we pay for anything
  * twice? Payments from the profile by cash and card, ordinary sales smaller and larger than a
  * month, sales with a uniform in them, refunds whole and in part, bank returns and disputes,
- * credits, holds of both kinds, moved, skipped and changed payments, new prices, and two people
- * doing things at the same moment. The same seed always does the same.
+ * credits, holds of both kinds, moved, skipped and changed payments, new prices, a student who goes to
+ * another household and back, and two people doing things at the same moment. The same seed always
+ * does the same.
  *
  * - LOST: a month counts as paid, and the money for it is not here.
  * - TWICE: more was taken than the months cost, and staff are not told of a payment to look at.
  * - A payment the cardholder disputes is not taken again until somebody answers the dispute.
  * - The desk is offered the same before the months are closed and after it. No credit is used.
+ * - PRICE: a month nothing is kept for costs today's price, also when it was paid and closed once. One
+ *   that has money on it is never asked for more than today's price less that money.
  *
  * Other seeds, longer stories, or only some kinds of events:
  * DESK_BOOKS_FROM=1 DESK_BOOKS_TO=300 DESK_BOOKS_STEPS=20 DESK_BOOKS_OPS=pay,plain,back,later
@@ -22,15 +25,16 @@ import { upcomingBill } from '../src/billing-price.ts';
 import { settleDeskBills } from '../src/desk-settle.ts';
 import { freezeMembership } from '../src/membership-lifecycle.ts';
 import { ask, at, bankTakes, card, code, credit, desk, deskMonths, fresh, membership, owner, ownerActor, refund, schedule } from './desk-months.ts';
-import { allowRefunds, FAMILY, gateway, MEMBER, pool } from './money-desk.ts';
+import { allowRefunds, call, FAMILY, gateway, MEMBER, pool } from './money-desk.ts';
 
 deskMonths(process.env.DESK_BOOKS_DB || 'crm_desk_books_test');
 
 const FROM = Number(process.env.DESK_BOOKS_FROM || 1);
 const TO = Number(process.env.DESK_BOOKS_TO || 24);
 const STEPS = Number(process.env.DESK_BOOKS_STEPS || 14);
-const OPS = (process.env.DESK_BOOKS_OPS || 'pay,pay,pay,card,plain,plain,big,mixed,whole,favor,back,backpart,dispute,later,later,later,credit,hold,shift,move,skip,once,price,race').split(',');
+const OPS = (process.env.DESK_BOOKS_OPS || 'pay,pay,pay,card,plain,plain,big,mixed,whole,favor,back,backpart,dispute,later,later,later,credit,hold,shift,move,skip,once,price,price,home,race').split(',');
 const OTHER = '00000000-0000-4000-8000-0000000000c9';
+const OTHER_HOME = '00000000-0000-4000-8000-0000000000ee';
 const HOLDS = { MEMBERSHIP_LIFECYCLE_ENABLED: '1' } as any;
 
 type Child = {
@@ -43,6 +47,8 @@ type Child = {
   monthOf: Map<string, number>;
   /** Staff were shown a payment that may be for the month and took the month anyway, or two payments came in at one moment. Only they know. */
   looked: boolean;
+  /** Not in the household they started in. The saved card is that one's. */
+  away: boolean;
   disputed: boolean;
 };
 type Offer = { on: string; cents: number; paid: number; look: Array<{ on: string; cents: number }> };
@@ -160,11 +166,14 @@ for (let seed = FROM; seed <= TO; seed += 1) {
     const random = numbers(seed);
     const pick = <T>(list: T[]): T => list[Math.floor(random() * list.length)];
     const child = (name: string, memberId: string, ids: { membershipId: string; scheduleId: string }, first: string, dayOfMonth: number, price: number): Child =>
-      ({ name, memberId, ...ids, first, dayOfMonth, price, prices: [price], hold: null, moved: null, skipped: new Set(), once: new Map(), monthOf: new Map(), looked: false, disputed: false });
+      ({ name, memberId, ...ids, first, dayOfMonth, price, prices: [price], hold: null, moved: null, skipped: new Set(), once: new Map(), monthOf: new Map(), looked: false, away: false, disputed: false });
     const children = [
       child('A', MEMBER, { membershipId: membership, scheduleId: schedule }, '2026-11-19', 19, 15000),
       child('B', OTHER, await secondChild(), '2026-11-30', 31, 12100),
     ];
+    await pool.query('insert into families (id) values ($1) on conflict do nothing', [OTHER_HOME]);
+    await pool.query('update members set family_id = $1 where id = any($2::uuid[])', [FAMILY, [MEMBER, OTHER]]);
+    await pool.query('update memberships set family_id = $1 where id = any($2::uuid[])', [FAMILY, children.map(one => one.membershipId)]);
     let today = '2026-11-12';
     at(today);
     let credits = 0;
@@ -185,11 +194,23 @@ for (let seed = FROM; seed <= TO; seed += 1) {
       if (!who.looked && extra * 10 >= offer.cents) assert.ok(extra <= shown, told(`${who.name} TWICE: ${kept} kept for months that cost ${most}, and staff see ${shown}. ${JSON.stringify({ offer, money })}`));
       return { kept, most };
     };
+    /** By the ledger and the price list only. Ordinary sales have no month of their own, so nothing exact is said while the child has one. */
+    const priced = async (who: Child, offer: Offer) => {
+      const money = (await moneyOf(who)).filter(row => row.kept > 0 || row.favor > 0);
+      const month = dueDays(who, offer.on).length;
+      const price = who.once.get(offer.on) ?? who.price;
+      const here = money.filter(row => who.monthOf.get(row.ref) === month);
+      const kept = here.reduce((sum, row) => sum + row.kept, 0);
+      const about = () => told(`${who.name} PRICE: ${JSON.stringify({ offer, price, here })}`);
+      assert.ok(offer.cents + Math.max(kept, offer.paid) <= price, about());
+      if (!offer.paid && !here.length && money.every(row => who.monthOf.has(row.ref))) assert.equal(offer.cents, price, about());
+    };
     const check = async (who: Child, after: string) => {
       const before = await see(who);
       await settleDeskBills(pool as any);
       const now = await see(who);
       assert.deepEqual(now.offer, before.offer, told(`${who.name}: another answer after closing, after ${after}`));
+      if (now.offer) await priced(who, now.offer);
       assert.equal(Number((await pool.query('select coalesce(sum(remaining_cents), 0)::int as cents from tuition_credits')).rows[0].cents), credits, told('a credit was used'));
       return now;
     };
@@ -218,7 +239,7 @@ for (let seed = FROM; seed <= TO; seed += 1) {
       const untouched = !who.hold && !who.moved && !who.skipped.size && !who.once.size;
       const did = (words: string) => story.push(`${who.name} ${what} ${words}`);
       if (what === 'pay' || what === 'card') {
-        if (!clear) continue;
+        if (!clear || (what === 'card' && who.away)) continue;
         const taken = await take(who, clear, what === 'card' ? 'card' : pick(['cash', 'check']));
         did(`${clear.on} ${clear.cents}`);
         assert.ok(taken.status < 300, told(String(code(taken))));
@@ -226,7 +247,7 @@ for (let seed = FROM; seed <= TO; seed += 1) {
         if (!clear || clear.on > plus(today, random() < 0.5 ? 0 : 9)) continue;
         const cents = Math.min(clear.cents, pick([700, 2000, 5000, 9999]));
         did(String(cents));
-        assert.ok((await sell(who, [line(cents)], null, pick(['cash', 'card']))).status < 300, told(''));
+        assert.ok((await sell(who, [line(cents)], null, who.away ? 'cash' : pick(['cash', 'card']))).status < 300, told(''));
       } else if (what === 'big') {
         if (!clear || clear.on > today) continue;
         const cents = clear.cents + pick([2000, 5000, who.price, who.price + 3000]);
@@ -284,7 +305,12 @@ for (let seed = FROM; seed <= TO; seed += 1) {
         const cents = what === 'skip' ? null : pick([5000, 8000]);
         await pool.query(`insert into scheduled_payment_overrides (membership_id, due_on, original_amount_cents, new_amount_cents, skip, created_by) values ($1, $2::date, $3, $4, $5, 'owner@example.test')`,
           [who.membershipId, clear.on, who.price, cents, what === 'skip']);
-        if (cents == null) who.skipped.add(clear.on);
+        if (cents == null) {
+          // The months after it move up one place, also those that are paid.
+          const place = dueDays(who, clear.on).length;
+          for (const [ref, month] of who.monthOf) if (month > place) who.monthOf.set(ref, month - 1);
+          who.skipped.add(clear.on);
+        }
         else who.once.set(clear.on, cents);
         did(`${clear.on} ${cents}`);
       } else if (what === 'price') {
@@ -295,10 +321,18 @@ for (let seed = FROM; seed <= TO; seed += 1) {
         who.price = cents;
         who.prices.push(cents);
         did(String(cents));
+      } else if (what === 'home') {
+        // With the button, or as a load from elsewhere would leave it: the membership still at the first household.
+        const to = who.away ? FAMILY : OTHER_HOME;
+        const button = random() < 0.6;
+        if (button) assert.equal((await call(owner(), 'POST', '/v1/profile/household', { op: 'move', memberId: who.memberId, householdId: to }, { env: { PROFILE_EDIT_ENABLED: '1' } })).status, 200, told(''));
+        else await pool.query('update members set family_id = $2 where id = $1', [who.memberId, to]);
+        who.away = !who.away;
+        did(`${who.away ? 'away' : 'back'}${button ? '' : ', the membership stays'}`);
       } else if (what === 'race') {
         for (const transaction of gateway.transactions.values()) transaction.status = 'settledSuccessfully';
         const can: Array<[string, () => Promise<any>]> = [['close', () => settleDeskBills(pool as any)]];
-        if (clear) can.push(['pay', () => take(who, clear)], ['pay', () => take(who, clear, 'check')], ['card', () => take(who, clear, 'card')]);
+        if (clear) can.push(['pay', () => take(who, clear)], ['pay', () => take(who, clear, 'check')], [who.away ? 'pay' : 'card', () => take(who, clear, who.away ? 'cash' : 'card')]);
         if (clear && clear.on <= today) can.push(['plain', () => sell(who, [line(Math.min(clear.cents, 5000))], null, 'cash')]);
         if (money.length) {
           const payment = pick(money);
@@ -324,7 +358,8 @@ for (let seed = FROM; seed <= TO; seed += 1) {
         const { kept, most } = await books(one, offer);
         const ahead = (await moneyOf(one)).some(row => row.kept > 0 && paidAhead(one, row, offer));
         if (offer.look.length) one.looked = true;
-        if (!ahead && (kept <= most || one.looked)) break;
+        // A small rest is not asked about, as above.
+        if (!ahead && ((kept - most) * 10 < offer.cents || one.looked)) break;
         assert.ok(month < 12, told(`${one.name}: ${kept} kept for ${most}, and nobody can say why`));
         assert.equal((await take(one, offer)).status, 201, told(''));
       }
