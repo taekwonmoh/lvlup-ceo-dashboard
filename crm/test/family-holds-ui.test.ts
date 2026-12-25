@@ -262,7 +262,6 @@ test('an instructor sees on hold and the day back, and not the family holds card
     if (path === '/v1/me') return { status: 200, body: { role: 'staff', platformRole: 'coach', email: 'coach@example.test', locationIds: ['waunakee'], access: null } };
     if (path === '/v1/members') return { status: 200, body: { members: [{ id: MEMBER, firstName: 'Lane', lastName: 'Sample', locationId: 'waunakee', status: 'active' }] } };
     if (path === '/v1/desk/members/' + MEMBER) return { status: 200, body: { memberId: MEMBER, canSeeMoney: false, canSeeFamilyHolds: false, payments: [], attendance: [], upcoming: null, profile: { status: 'hold', holdReason: '', holdResumeOn: '2027-03-01' } } };
-    // What the server answers. The desk may ask once for the list, before it knows who signed in.
     if (path === '/v1/family-holds') return { status: 403, body: { error: { code: 'forbidden', message: 'An instructor login cannot open family holds.' } } };
     return { status: 200, body: path === '/v1/members/pipeline' ? { rows: [], counts: {} } : {} };
   });
@@ -275,5 +274,5 @@ test('an instructor sees on hold and the day back, and not the family holds card
   assert.match(text, /Hold back Mar 1, 2027/);
   assert.doesNotMatch(text, /Family holds|GymDesk may still|Change the return date|Next payment/);
   assert.doesNotMatch(text, /family holds did not load/i, 'a refusal is not shown as an error');
-  assert.ok(asked.filter(path => path.startsWith('/v1/family-holds')).length <= 1, 'and the profile does not ask for them');
+  assert.equal(asked.some(path => path.startsWith('/v1/family-holds')), false, 'and the desk does not ask for them');
 });

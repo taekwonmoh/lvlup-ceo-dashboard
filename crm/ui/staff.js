@@ -8042,10 +8042,15 @@
     return pipeSampleRows(bucket);
   }
 
+  /** Not asked for an instructor, so it waits until /v1/me has said who signed in. */
+  function pullFamilyHolds() {
+    if (window.CrmFamilyHolds && !ui.actorCoach) window.CrmFamilyHolds.loadList(moneyCtx());
+  }
+
   function pullPipeline() {
     if (uiLib.dataMode() !== 'live' || !uiLib.token()) { ui.pipelineLive = null; return; }
     pullPipelineEvents();
-    if (window.CrmFamilyHolds && !ui.actorCoach) window.CrmFamilyHolds.loadList(moneyCtx());
+    if (ui.accountAnswered) pullFamilyHolds();
     var bucket = ui.pipelineBucket || 'leads';
     var scope = store.schoolScope || 'all';
     var q = scope === 'all' ? '' : '&locationId=' + encodeURIComponent(scope);
@@ -12080,6 +12085,10 @@
   function pullAccount() {
     if (uiLib.dataMode() !== 'live' || !liveSignedIn()) return;
     uiLib.api('/v1/me').then(function (res) {
+      var first = !ui.accountAnswered;
+      ui.accountAnswered = true;
+      if (res.ok && res.body) ui.actorCoach = res.body.platformRole === 'coach';
+      if (first && ui.peopleView === 'pipeline') pullFamilyHolds();
       if (!res.ok || !res.body) return;
       // On the live desk /v1/staff/me says which schools, whichever of the two answers first.
       if (!ui.schoolsKnown) ui.allowedSchools = (res.body.role === 'admin' && !(res.body.locationIds && res.body.locationIds.length)) ? null : (res.body.locationIds || []);
@@ -12091,7 +12100,6 @@
       // Names, emails, and birthdays are changed by a lead or an admin. The server holds the rule.
       ui.access = res.body.access || null;
       ui.mayPublish = !res.body.platformRole || ['owner', 'school_lead', 'ops'].indexOf(res.body.platformRole) >= 0;
-      ui.actorCoach = res.body.platformRole === 'coach';
       ui.actorLead = res.body.role === 'admin' || res.body.platformRole === 'owner' || res.body.platformRole === 'school_lead';
       uiLib.api('/v1/me/prefs').then(function (prefs) {
         var saved = prefs.ok && prefs.body ? prefs.body.home_school : '';
