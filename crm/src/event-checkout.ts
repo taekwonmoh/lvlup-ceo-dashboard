@@ -29,6 +29,8 @@ import { priceCharge, type PayMethod } from './billing-rules.ts';
 import { findCardPayload } from './card-guard.ts';
 import { assertSchoolNotPaused } from './charge-ledger.ts';
 import { chicagoToday } from './dates.ts';
+import { deskEventPayments } from './desk-due.ts';
+import type { Queryable } from './payment-link.ts';
 import { applyDiscounts, loadDiscounts, normalizeCode } from './discounts.ts';
 import { CrmError } from './errors.ts';
 import { validateEventFormData } from './event-custom-fields.ts';
@@ -529,15 +531,20 @@ export async function cancelFamilyRegistration(pool: SqlPool, actor: Actor, memb
     if (event.day && String(event.day) <= chicagoToday()) throw refuse(409, 'too_late', 'It is too late to cancel this online. Call the school. Nothing was changed.');
     await client.query(`update event_registrations set status = 'cancelled' where id = $1`, [id]);
     if (row.status === 'registered') await client.query(`update events set registered = greatest(coalesce(registered, 0) - 1, 0) where id = $1`, [found.event_id]);
-    const spot = spotMoney(row.order_id && row.payment_status === 'paid' ? Number(row.amount_paid_cents) || 0 : 0, {
-      total: row.total_cents, refunded: row.refunded, returned: row.returned, disputed: row.disputed, seats: row.seats,
-    });
+    // Taken at the register from the roster, when it was not paid online.
+    const desk = row.order_id ? undefined : (await deskEventPayments(client as unknown as Queryable, [id])).get(id);
+    const spot = desk ? spotMoney(desk.totalCents, { total: desk.totalCents, refunded: desk.refundedCents, returned: desk.returnedCents, disputed: desk.disputedCents, seats: 1 })
+      : spotMoney(row.order_id && row.payment_status === 'paid' ? Number(row.amount_paid_cents) || 0 : 0, {
+        total: row.total_cents, refunded: row.refunded, returned: row.returned, disputed: row.disputed, seats: row.seats,
+      });
+    const how = String(desk?.methodLabel || row.method_label || '');
+    const paymentRef = desk?.paymentRef || row.payment_ref;
     const { paidCents } = spot;
-    const note = givenUpNote(spot, `${money(paidCents)} was paid${row.method_label ? ` with ${row.method_label}` : ''}. Nothing was refunded.`);
+    const note = givenUpNote(spot, `${money(paidCents)} was paid${how ? ` with ${how}` : ''}. Nothing was refunded.`);
     if (note) {
       await addPaymentTask(client, {
         key: `event-cancel:${id}`, locationId: String(event.location_id || row.home), memberId: String(row.member_id),
-        paymentRef: row.payment_ref == null ? null : String(row.payment_ref), invoiceNumber: row.invoice_number == null ? null : String(row.invoice_number),
+        paymentRef: paymentRef == null ? null : String(paymentRef), invoiceNumber: desk?.invoiceNumber || (row.invoice_number == null ? null : String(row.invoice_number)),
         title: 'A family canceled a paid event',
         body: `${row.name} canceled ${event.name}${event.day ? ` on ${event.day}` : ''}. ${note}`,
       });

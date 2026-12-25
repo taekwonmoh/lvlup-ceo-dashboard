@@ -14,6 +14,7 @@
  */
 import { REASON_TEXT } from './billing-words.ts';
 import { chicagoToday } from './dates.ts';
+import { deskEventPayments } from './desk-due.ts';
 import { recordRedemption } from './discounts.ts';
 import { CrmError } from './errors.ts';
 import { lockEventForSignup } from './event-seats.ts';
@@ -347,7 +348,7 @@ export async function finishOrdersFor(pool: SqlPool, eventId: string): Promise<v
   for (const row of rows) await readEventOrder(pool, String(row.claim_key));
 }
 
-/** For the staff roster: what each online sign-up paid, and the spots held while a payment is looked up. */
+/** For the staff roster: what each sign-up paid, online or at the register, and the spots held while a payment is looked up. */
 export async function rosterPayments(db: Queryable, eventId: string): Promise<{ paid: Map<string, SignupPayment>; checking: PaymentBeingChecked[] }> {
   const rows = (await db.query(
     `select r.id, r.status, r.amount_paid_cents, to_char(r.paid_on, 'YYYY-MM-DD') as paid_on, o.location_id, o.method_label,
@@ -359,21 +360,37 @@ export async function rosterPayments(db: Queryable, eventId: string): Promise<{ 
       where r.event_id = $1`, [eventId])).rows;
   const checking = (await db.query(
     `select location_id, attendees, total_cents, invoice_number from event_orders where event_id = $1 and status = 'checking' order by created_at`, [eventId])).rows;
+  const paid = new Map<string, SignupPayment>(rows.map(row => {
+    const fields = Array.isArray(row.custom_fields) ? row.custom_fields as Array<{ key: string; label: string }> : [];
+    return [String(row.id), {
+      locationId: String(row.location_id), paymentRef: maybe(row.payment_ref), name: String(row.member_name || row.child_name || 'Someone'),
+      amountCents: Number(row.amount_paid_cents) || 0, paymentCents: Number(row.total_cents) || 0, people: Number(row.seats) || 1,
+      refundedCents: Number(row.refunded) || 0, returnedCents: Number(row.returned) || 0, disputedCents: Number(row.disputed) || 0,
+      problem: row.status === 'cancelled' ? null : row.disputed ? REASON_TEXT.payment_disputed : row.returned ? REASON_TEXT.payment_returned : null,
+      methodLabel: String(row.method_label || ''),
+      invoiceNumber: String(row.invoice_number), paidOn: maybe(row.paid_on), guestName: String(row.child_name || ''),
+      paidBy: row.family_id ? '' : [row.buyer_name, row.buyer_email, row.buyer_phone].filter(Boolean).join(', '),
+      answers: Object.entries(row.form_data as Record<string, string> || {})
+        .map(([key, value]) => ({ label: fields.find(field => field.key === key)?.label || key, value: String(value) })),
+    }];
+  }));
+  const others = (await db.query(
+    `select r.id::text as id, r.status, coalesce(nullif(btrim(concat_ws(' ', m.first_name, m.last_name)), ''), l.guardian_name, 'Someone') as name
+       from event_registrations r left join members m on m.id = r.member_id left join leads l on l.id = r.lead_id
+      where r.event_id = $1 and r.order_id is null`, [eventId])).rows;
+  const desk = await deskEventPayments(db, others.map(row => String(row.id)));
+  for (const row of others) {
+    const pay = desk.get(String(row.id));
+    if (!pay) continue;
+    paid.set(String(row.id), {
+      locationId: pay.locationId, paymentRef: pay.paymentRef, name: String(row.name), amountCents: pay.totalCents, paymentCents: pay.totalCents, people: 1,
+      refundedCents: pay.refundedCents, returnedCents: pay.returnedCents, disputedCents: pay.disputedCents,
+      problem: row.status === 'cancelled' ? null : pay.disputedCents ? REASON_TEXT.payment_disputed : pay.returnedCents ? REASON_TEXT.payment_returned : null,
+      methodLabel: pay.methodLabel, invoiceNumber: pay.invoiceNumber, paidOn: pay.paidOn, guestName: '', paidBy: '', answers: [],
+    });
+  }
   return {
-    paid: new Map(rows.map(row => {
-      const fields = Array.isArray(row.custom_fields) ? row.custom_fields as Array<{ key: string; label: string }> : [];
-      return [String(row.id), {
-        locationId: String(row.location_id), paymentRef: maybe(row.payment_ref), name: String(row.member_name || row.child_name || 'Someone'),
-        amountCents: Number(row.amount_paid_cents) || 0, paymentCents: Number(row.total_cents) || 0, people: Number(row.seats) || 1,
-        refundedCents: Number(row.refunded) || 0, returnedCents: Number(row.returned) || 0, disputedCents: Number(row.disputed) || 0,
-        problem: row.status === 'cancelled' ? null : row.disputed ? REASON_TEXT.payment_disputed : row.returned ? REASON_TEXT.payment_returned : null,
-        methodLabel: String(row.method_label || ''),
-        invoiceNumber: String(row.invoice_number), paidOn: maybe(row.paid_on), guestName: String(row.child_name || ''),
-        paidBy: row.family_id ? '' : [row.buyer_name, row.buyer_email, row.buyer_phone].filter(Boolean).join(', '),
-        answers: Object.entries(row.form_data as Record<string, string> || {})
-          .map(([key, value]) => ({ label: fields.find(field => field.key === key)?.label || key, value: String(value) })),
-      }];
-    })),
+    paid,
     checking: checking.map(row => ({
       locationId: String(row.location_id),
       names: (row.attendees as OrderAttendee[]).map(person => person.name), totalCents: Number(row.total_cents), invoiceNumber: String(row.invoice_number),

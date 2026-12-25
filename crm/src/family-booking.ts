@@ -33,6 +33,8 @@
  */
 import type { Actor } from './auth.ts';
 import { chicagoToday } from './dates.ts';
+import { deskEventPayments } from './desk-due.ts';
+import type { Queryable } from './payment-link.ts';
 import { CrmError } from './errors.ts';
 import { holdBlocksVisit, membershipFrozenOn } from './hold-gate.ts';
 import { classBookingRules, getRegistrationEligibility, registrationBlockMessage } from './registration-eligibility.ts';
@@ -863,6 +865,14 @@ export async function listFamilyReservations(
     [ids, today],
   );
 
+  const desk = await deskEventPayments(pool as unknown as Queryable, eventRows.rows.filter(row => row.order_id == null).map(row => String(row.id)));
+  const deskPaid = (id: string) => {
+    const pay = desk.get(id);
+    return !pay ? null : {
+      amountCents: pay.totalCents, methodLabel: pay.methodLabel, invoiceNumber: pay.invoiceNumber,
+      payment: { totalCents: pay.totalCents, refundedCents: pay.refundedCents, returnedCents: pay.returnedCents, disputedCents: pay.disputedCents, people: 1 },
+    };
+  };
   const bookings = bookingRows.rows.map(row => {
     const startsAt = iso(row.starts_at);
     const status = String(row.status || '');
@@ -914,7 +924,7 @@ export async function listFamilyReservations(
             disputedCents: Number(row.disputed) || 0, people: Number(row.seats) || 1,
           },
         }
-        : null,
+        : deskPaid(String(row.id)),
       // The same rule cancelFamilyRegistration enforces.
       canCancel: row.source == null && status !== 'cancelled' && row.before_day !== false && !isPrivateLessonRow({ instructor_id: row.instructor_id, name: row.name }),
       when: isUpcoming(startsOn, today) ? 'upcoming' : 'past',

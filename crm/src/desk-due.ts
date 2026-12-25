@@ -1,0 +1,160 @@
+/**
+ * A payment taken at the register for one thing that is owed: a tuition bill the CRM does
+ * not collect by itself, or a spot at an event.
+ *
+ * The register sends which one it is. The payment is then saved with it, so the bill is
+ * settled, the roster says who paid, and the same thing cannot be paid for twice.
+ */
+import { canSeeLocation, type Actor } from './auth.ts';
+import { billToTake } from './billing-price.ts';
+import { asDay } from './dates.ts';
+import { CrmError } from './errors.ts';
+import type { Queryable } from './payment-link.ts';
+import { TUITION_KINDS } from './payments-ledger.ts';
+import type { PosCategoryId } from './pos-charge.ts';
+import { assertUuid } from './query.ts';
+
+export type DeskDue = {
+  /** "bill:<schedule>:<date>" or "event:<sign-up>". */
+  key: string;
+  category: PosCategoryId;
+  /** Tuition carries the card or bank fee, like a payment the billing run takes. An event at the desk does not. */
+  addsFee: boolean;
+  /** Set for tuition. */
+  membershipId: string | null;
+  periodOn: string | null;
+  /** The sign-up, for an event. */
+  refId: string | null;
+};
+
+type Wanted = {
+  memberId: string | null;
+  locationId: string;
+  lines: Array<{ category: string; amountCents: number; qty: number }>;
+  /** "Nothing was charged." or "Nothing was recorded." */
+  nothing: string;
+};
+
+const goNinja = (locationId: string) => locationId.startsWith('goninja');
+
+/** Check what the register says this pays for. Null for an ordinary sale. */
+export async function resolveDue(db: Queryable, actor: Actor, raw: unknown, sale: Wanted): Promise<DeskDue | null> {
+  if (raw == null) return null;
+  const line = sale.lines[0];
+  if (typeof raw !== 'object' || sale.lines.length !== 1 || line.qty !== 1) throw new CrmError(400, 'bad_due', `Take this payment by itself. ${sale.nothing}`);
+  const due = raw as Record<string, unknown>;
+  const found = due.registrationId != null
+    ? await eventDue(db, actor, assertUuid(String(due.registrationId)), sale)
+    : await billDue(db, actor, due, sale);
+  if (line.category !== found.category) throw new CrmError(400, 'bad_due', `That is the wrong kind of sale for this payment. ${sale.nothing}`);
+  await assertNotPaid(db, found, sale.nothing);
+  return found;
+}
+
+async function billDue(db: Queryable, actor: Actor, due: Record<string, unknown>, sale: Wanted): Promise<DeskDue> {
+  const scheduleId = assertUuid(String(due.scheduleId ?? ''));
+  const dueOn = asDay(due.dueOn);
+  const bill = dueOn ? await billToTake(db, scheduleId, dueOn) : null;
+  if (!bill || !canSeeLocation(actor, bill.locationId) || !sale.memberId || !bill.memberIds.includes(sale.memberId) || bill.locationId !== sale.locationId) {
+    throw new CrmError(409, 'bill_changed', `This payment is not on this member any more. Open the profile again. ${sale.nothing}`);
+  }
+  if (bill.state === 'paid') throw new CrmError(409, 'already_paid', `This payment is already recorded as paid. ${sale.nothing}`);
+  if (bill.state !== 'desk') throw new CrmError(409, 'not_at_desk', `This payment is not taken at the desk now. Open the profile again. ${sale.nothing}`);
+  if (bill.amountCents !== sale.lines[0].amountCents) {
+    throw new CrmError(409, 'total_changed', `The payment is now $${(bill.amountCents / 100).toFixed(2)}. Open the profile again. ${sale.nothing}`);
+  }
+  return {
+    key: `bill:${scheduleId}:${dueOn}`, category: goNinja(bill.locationId) ? 'gn_classes' : 'tuition', addsFee: true,
+    membershipId: bill.membershipId, periodOn: dueOn, refId: null,
+  };
+}
+
+async function eventDue(db: Queryable, actor: Actor, id: string, sale: Wanted): Promise<DeskDue> {
+  const row = (await db.query(
+    `select r.member_id::text as member_id, r.status, r.order_id, r.payment_status, r.amount_paid_cents, e.location_id
+       from event_registrations r join events e on e.id = r.event_id where r.id = $1`,
+    [id],
+  )).rows[0];
+  if (!row || (row.location_id && !canSeeLocation(actor, String(row.location_id)))) {
+    throw new CrmError(404, 'not_found', `That sign-up was not found. ${sale.nothing}`);
+  }
+  if (row.status !== 'registered') throw new CrmError(409, 'not_registered', `They are not on the roster now. Open the roster again. ${sale.nothing}`);
+  if (row.member_id && row.member_id !== sale.memberId) throw new CrmError(409, 'other_member', `This spot belongs to somebody else. Open the roster again. ${sale.nothing}`);
+  if (row.location_id && row.location_id !== sale.locationId) throw new CrmError(409, 'other_school', `This event is at another school. Open the roster again. ${sale.nothing}`);
+  if (row.order_id || Number(row.amount_paid_cents) > 0 || row.payment_status === 'paid' || row.payment_status === 'free') {
+    throw new CrmError(409, 'already_paid', `This spot is already paid for. ${sale.nothing}`);
+  }
+  return { key: `event:${id}`, category: goNinja(sale.locationId) ? 'gn_events' : 'events', addsFee: false, membershipId: null, periodOn: null, refId: id };
+}
+
+/**
+ * Refuse when this was paid already, or a card charge for it has no answer yet. A payment
+ * that went back in full counts as not paid. `saleKey` is the sale asking, which is not its own rival.
+ */
+export async function assertNotPaid(db: Queryable, due: DeskDue, nothing: string, saleKey: string | null = null): Promise<void> {
+  const kept = (await db.query(
+    due.refId
+      ? `select coalesce(sum(amount_cents), 0)::int as cents from manual_payments where ref_id = $1 and status = 'paid'`
+      : `select coalesce(sum(amount_cents), 0)::int as cents from manual_payments
+          where membership_id = $1::uuid and period_on = $2::date and kind = any($3::text[]) and status = 'paid'`,
+    due.refId ? [due.refId] : [due.membershipId, due.periodOn, TUITION_KINDS],
+  )).rows[0];
+  if (Number(kept.cents) > 0) throw new CrmError(409, 'already_paid', `This is already recorded as paid. ${nothing}`);
+  const open = (await db.query(
+    `select c.invoice_number from billing_gateway_claims c
+      where c.kind = 'charge' and c.detail->'due'->>'key' = $1 and c.idempotency_key <> $2
+        and (c.status <> 'declined' or c.staff_reason = 'unconfirmed')
+        and not exists (select 1 from manual_payments p where p.claim_key = c.idempotency_key and p.entry_type = 'payment')
+      limit 1`,
+    [due.key, saleKey || ''],
+  )).rows[0];
+  if (open) {
+    throw new CrmError(409, 'charge_unanswered',
+      `A card may already have been charged for this. Look for ${open.invoice_number} in Authorize.net, then answer it under Billing, Charges to check. ${nothing}`);
+  }
+}
+
+/** Two people taking the same payment go one at a time. Held until the transaction ends. */
+export async function lockDue(client: Queryable, due: DeskDue, nothing: string, saleKey: string): Promise<void> {
+  await client.query(`select pg_advisory_xact_lock(hashtext($1))`, [`due:${due.key}`]);
+  await assertNotPaid(client, due, nothing, saleKey);
+}
+
+export type DeskPayment = {
+  locationId: string; paymentRef: string; paidOn: string; methodLabel: string; invoiceNumber: string;
+  totalCents: number; refundedCents: number; returnedCents: number; disputedCents: number;
+};
+
+const keptCents = (row: DeskPayment) => row.totalCents - row.refundedCents - row.returnedCents - row.disputedCents;
+
+/** What was paid at the register for these event sign-ups. One that was kept wins over one that went back. */
+export async function deskEventPayments(db: Queryable, registrationIds: string[]): Promise<Map<string, DeskPayment & { keptCents: number }>> {
+  const out = new Map<string, DeskPayment & { keptCents: number }>();
+  if (!registrationIds.length) return out;
+  const rows = (await db.query(
+    `select q.*, coalesce(b.refunded, 0)::int as refunded, coalesce(b.returned, 0)::int as returned, coalesce(b.disputed, 0)::int as disputed
+       from (select p.ref_id, p.payment_ref, max(p.location_id) as location_id, max(p.paid_on)::text as paid_on, max(p.method_label) as method_label,
+                    max(p.invoice_number) as invoice_number, sum(p.total_cents)::int as total, max(p.recorded_at) as at
+               from manual_payments p
+              where p.ref_id = any($1::text[]) and p.entry_type = 'payment' and p.status = 'paid'
+              group by 1, 2) q
+       left join lateral (
+             select -sum(r.total_cents) filter (where r.entry_type in ('refund', 'void')) as refunded,
+                    -sum(r.total_cents) filter (where r.entry_type = 'return') as returned,
+                    -sum(r.total_cents) filter (where r.entry_type = 'chargeback') as disputed
+               from manual_payments r where r.refund_of = q.payment_ref and r.status = 'paid') b on true
+      order by q.at`,
+    [registrationIds],
+  )).rows;
+  for (const row of rows) {
+    const next: DeskPayment = {
+      locationId: String(row.location_id), paymentRef: String(row.payment_ref), paidOn: String(row.paid_on),
+      methodLabel: String(row.method_label || ''), invoiceNumber: row.invoice_number ? String(row.invoice_number) : '', totalCents: Number(row.total) || 0,
+      refundedCents: Number(row.refunded) || 0, returnedCents: Number(row.returned) || 0, disputedCents: Number(row.disputed) || 0,
+    };
+    const id = String(row.ref_id);
+    const before = out.get(id);
+    if (!before || keptCents(next) > 0 || before.keptCents <= 0) out.set(id, { ...next, keptCents: Math.max(0, keptCents(next)) });
+  }
+  return out;
+}

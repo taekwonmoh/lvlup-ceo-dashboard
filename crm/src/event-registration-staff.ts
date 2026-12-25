@@ -35,6 +35,7 @@ import { findCardPayload } from './card-guard.ts';
 import {
   loadEventById,
   basePriceCents,
+  tiersForBuyer,
   spotsLeft,
   isFull,
   type PublicEvent,
@@ -236,8 +237,10 @@ export type RosterAttendee = {
   rank_label: string | null;
   home_location_id: string | null;
   registered_at: string | null;
-  /** Paid online. Null for a sign-up staff or a free event made, and for a login that cannot see money. */
+  /** Paid online, or at the register from this roster. Null when nothing was, and for a login that cannot see money. */
   payment?: SignupPayment | null;
+  /** On the roster of a paid event with no payment here. The price is null when there is more than one to pick from. */
+  unpaid?: { amountCents: number | null } | null;
 };
 
 export type RosterView = {
@@ -402,14 +405,32 @@ function seesPayment(actor: Actor, payment: { locationId: string }): boolean {
   return canSeeStatements(actor) && canSeeLocation(actor, payment.locationId);
 }
 
+const keptOf = (payment: SignupPayment) => payment.paymentCents - payment.refundedCents - payment.returnedCents - payment.disputedCents;
+
+/** What the desk takes for one spot. Null when it is free. */
+function spotPrice(event: PublicEvent, buyer: Buyer): { amountCents: number | null } | null {
+  const options = tiersForBuyer(event, buyer);
+  const prices = [...new Set(options.length ? options.map(tier => tier.amountCents) : [basePriceCents(event, buyer)])];
+  if (prices.every(cents => cents <= 0)) return null;
+  return { amountCents: prices.length === 1 ? prices[0] : null };
+}
+
 async function loadRoster(pool: SqlPool, actor: Actor, found: PublicEvent, enabled: boolean): Promise<RosterView> {
   await finishOrdersFor(pool, found.id);
   const event = await loadEventById(pool, found.id) ?? found;
   const records = await loadEventRosterRecords(pool, event.id);
   const { paid, checking } = await rosterPayments(pool, event.id);
+  // Not a sign-up from GymDesk: its payment may be there and not here.
+  const noPayment = new Set((await pool.query(
+    `select id::text as id from event_registrations where event_id = $1 and order_id is null and source is null
+        and coalesce(amount_paid_cents, 0) = 0 and coalesce(payment_status, '') not in ('paid', 'free')`, [event.id],
+  )).rows.map(row => String(row.id)));
   const attendees = records.map(row => {
     const payment = paid.get(row.id) ?? null;
-    return { ...toRosterAttendee(row), name: payment?.guestName || row.name, payment: payment && seesPayment(actor, payment) ? payment : null };
+    return {
+      ...toRosterAttendee(row), name: payment?.guestName || row.name, payment: payment && seesPayment(actor, payment) ? payment : null,
+      unpaid: row.status === 'registered' && noPayment.has(row.id) && !(payment && keptOf(payment) > 0) ? spotPrice(event, row.kind === 'member' ? 'member' : 'guest') : null,
+    };
   });
   return {
     eventId: event.id,

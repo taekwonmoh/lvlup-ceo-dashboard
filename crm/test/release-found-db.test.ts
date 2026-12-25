@@ -5,7 +5,8 @@
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { billingPreflight } from '../src/billing-preflight.ts';
-import { importBillingSchedules, type BillingScheduleRow } from '../src/import-job.ts';
+import type { BillingScheduleRow } from '../src/gymdesk-export.ts';
+import { importBillingSchedules } from '../src/import-job.ts';
 import { withTx } from '../src/query.ts';
 import { makeWorld, type Kid, type World } from './billing-world.ts';
 

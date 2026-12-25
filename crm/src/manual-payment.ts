@@ -33,7 +33,9 @@ import { assertNoCardCharge, cashKey, earlierCash, itemList, lockSaleNumber } fr
 import { claimKeyOk } from './gateway-claim.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { chicagoToday } from './dates.ts';
+import { lockDue, resolveDue, type DeskDue } from './desk-due.ts';
 import type { FollowUpDeps } from './payment-followup.ts';
+import type { Queryable } from './payment-link.ts';
 import { isUuid, withTx, type SqlPool } from './query.ts';
 import { assertAgreedTotal, priceSale, type PricedSale } from './sale-pricing.ts';
 import { emailSaleReceipt, type ReceiptStatus } from './sale-receipt.ts';
@@ -263,6 +265,7 @@ export async function persistManualPayment(
   actor: Actor,
   sale: PricedSale<NormalizedManualLine>,
   saleKey: string | null = null,
+  due: DeskDue | null = null,
 ): Promise<{ paymentRef: string; rows: number } | null> {
   const paymentRef = crypto.randomUUID();
   // A promo can bring a small line down to nothing.
@@ -274,14 +277,15 @@ export async function persistManualPayment(
       await lockSaleNumber(client, saleKey);
       // A card charge may have started since the first look.
       await assertNoCardCharge(client, saleKey);
+      if (due) await lockDue(client as unknown as Queryable, due, 'Nothing was recorded.', saleKey);
     }
     for (const [index, line] of lines.entries()) {
       const row = await client.query(
         `insert into manual_payments
            (payment_ref, location_id, member_id, family_id, paid_on, amount_cents, status, kind,
             method, method_label, check_number, note, source, recorded_by,
-            tax_cents, description, ref_id, qty, line_no, claim_key)
-         values ($1, $2, $3, $4, $5::date, $6, 'paid', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+            tax_cents, description, ref_id, qty, line_no, claim_key, membership_id, period_on)
+         values ($1, $2, $3, $4, $5::date, $6, 'paid', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20::uuid, $21::date)
          on conflict (claim_key, entry_type, line_no) where claim_key is not null do nothing`,
         [
           paymentRef,
@@ -299,10 +303,12 @@ export async function persistManualPayment(
           String(actor.email || '').slice(0, 120),
           line.taxCents,
           line.description || null,
-          line.refId || null,
+          due?.refId || line.refId || null,
           line.qty,
           index + 1,
           claimKey,
+          due?.membershipId ?? null,
+          due?.periodOn ?? null,
         ],
       );
       if (claimKey && !row.rowCount) return false;
@@ -486,6 +492,10 @@ export async function handleManualPayment(input: {
   const sale = await priceSale(pool, {
     lines: draft.lines, locationId: target.locationId, promoCode: (body as ManualPaymentBody).promoCode, on: draft.paidOn,
   });
+  // Only a sale with its own number can be tied to a bill, because the number is what stops a second one.
+  const due = saleKey ? await resolveDue(pool as unknown as Queryable, actor, body.due, {
+    memberId: draft.memberId, locationId: target.locationId, lines: draft.lines, nothing: 'Nothing was recorded.',
+  }) : null;
   if (register) assertAgreedTotal((body as ManualPaymentBody).expectedTotalCents, sale.totalCents, 'Nothing was recorded.');
   // The sale number already answers whether this sale was recorded.
   if (!saleKey && (body as ManualPaymentBody).confirmDuplicate !== true) {
@@ -506,7 +516,7 @@ export async function handleManualPayment(input: {
       };
     }
   }
-  const result = await persistManualPayment(pool, draft, target, actor, sale, saleKey || null);
+  const result = await persistManualPayment(pool, draft, target, actor, sale, saleKey || null, due);
   if (!result) {
     const earlier = await answerEarlierCash(pool, saleKey, draft, target, (body as ManualPaymentBody).expectedTotalCents);
     if (earlier) return earlier;

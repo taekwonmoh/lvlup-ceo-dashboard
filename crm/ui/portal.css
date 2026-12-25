@@ -2341,6 +2341,10 @@ ul.roster-list { list-style: none; padding-left: 0; }
 .roster-item .roster-who strong { font-weight: 800; }
 .roster-item .roster-who .meta { font-weight: 600; }
 .roster-item .roster-end { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+@media (max-width: 560px) {
+  .roster-item { flex-wrap: wrap; }
+  .roster-item .roster-end { width: 100%; flex-wrap: wrap; justify-content: flex-end; }
+}
 .roster-item.is-cancelled { opacity: 0.55; }
 .roster-item.is-cancelled .roster-who strong { text-decoration: line-through; }
 .roster-status, .roster-error { margin: 8px 0 12px; }

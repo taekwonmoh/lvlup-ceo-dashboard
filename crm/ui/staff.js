@@ -991,6 +991,7 @@
     return Object.assign(floorCtx(), {
       render: function () { ui.holdScroll = true; render(); },
       mayBill: can('billing'),
+      mayTake: can('pos'),
       memberChanged: function (id) { if (ui.drawer === id) loadMemberDesk(findPerson(id)); },
     });
   }
@@ -4445,6 +4446,7 @@
       homeLocationId: row && (row.home_location_id || row.homeLocationId) ? String(row.home_location_id || row.homeLocationId) : '',
       registeredAt: row && (row.registered_at || row.registeredAt) ? String(row.registered_at || row.registeredAt) : '',
       payment: row && row.payment ? row.payment : null,
+      unpaid: row && row.unpaid ? row.unpaid : null,
     };
   }
 
@@ -4656,6 +4658,24 @@
       });
   }
 
+  function billToTake(id) {
+    var who = findPerson(id);
+    return who ? window.CrmUpcomingPayment.toTake(who, memberNameParts(who).name, (ui.memberDesk || {})[id]) : null;
+  }
+
+  /** The unpaid spot a Take button is on. An event for every school is paid at the student's own school. */
+  function spotToTake(el) {
+    var event = catalogEvents().filter(function (item) { return item.id === el.getAttribute('data-event'); })[0];
+    var spot = event && rosterAttendeesFor(event).filter(function (a) { return a.rid === el.getAttribute('data-rid') && a.unpaid; })[0];
+    if (!spot) return null;
+    var scope = currentScope();
+    var school = event.locationId || (spot.kind === 'member' ? spot.homeLocationId : '') || (scope && scope !== 'all' ? scope : '');
+    return {
+      id: { registrationId: spot.rid }, title: 'Event payment', desc: event.title + ' · ' + spot.name, who: spot.name, memberId: spot.kind === 'member' ? spot.memberId : '',
+      cents: spot.unpaid.amountCents, fixed: false, category: String(school).indexOf('goninja') === 0 ? 'gn_events' : 'events', locationId: school,
+    };
+  }
+
   function rosterPaid(paid) {
     var out = '';
     if (paid.amountCents) {
@@ -4665,7 +4685,6 @@
       if (gone && back.length === 1 && !(paid.people > 1)) back = [];
       out = '<span class="meta roster-paid"><strong>' + (!gone ? 'Paid' : paid.disputedCents ? 'Card dispute' : 'Returned by the bank') + ' ' + uiLib.money(paid.amountCents) + '</strong>' +
         [paid.methodLabel, paid.invoiceNumber].filter(Boolean).concat(back).map(function (part) { return ' · ' + esc(part); }).join('') + '</span>';
-      // A payment taken later at the register is not tied to this sign-up, so the roster cannot say it was made.
       if (paid.problem) out += '<span class="meta roster-flag">' + esc(paid.problem) + (paid.disputedCents ? '' : ' Look in Transactions first, in case somebody already did.') + '</span>';
     } else out = '<span class="meta roster-paid">Free with a promo code</span>';
     if (paid.paidBy) out += '<span class="meta roster-paid">Paid by ' + esc(paid.paidBy) + '</span>';
@@ -4731,9 +4750,12 @@
       var remove = a.status !== 'cancelled'
         ? '<button type="button" class="textbtn roster-x" data-act="roster-cancel" data-event="' + esc(row.id) + '" data-rid="' + esc(a.rid) + '">Cancel</button>'
         : '';
+      var owes = a.unpaid && a.status === 'registered';
+      if (owes) meta += '<span class="meta roster-flag">Not paid' + (a.unpaid.amountCents ? ', ' + uiLib.money(a.unpaid.amountCents) : '') + '</span>';
+      var take = owes && can('pos') ? '<button type="button" class="textbtn" data-act="roster-pay" data-event="' + esc(row.id) + '" data-rid="' + esc(a.rid) + '">Take ' + (a.unpaid.amountCents ? uiLib.money(a.unpaid.amountCents) : 'payment') + '</button>' : '';
       return '<li class="roster-item' + (a.status === 'cancelled' ? ' is-cancelled' : '') + '">' +
         '<span class="roster-who"><strong>' + esc(a.name) + '</strong>' + kindTag + meta + flag + '</span>' +
-        '<span class="roster-end">' + pill + move + remove + '</span></li>';
+        '<span class="roster-end">' + pill + take + move + remove + '</span></li>';
     }
     var activeItems = active.concat(waits).map(itemHtml).join('');
     var cancelledBlock = cancelled.length
@@ -4745,7 +4767,7 @@
     if (memberCents) bits.push('Members ' + uiLib.money(memberCents));
     if (guestCents) bits.push('Guests ' + uiLib.money(guestCents));
     var priceNote = bits.length
-      ? '<p class="meta roster-price">' + esc(bits.join(' · ')) + '. Paid member spots can be charged on the member profile (Create charge); guest spots are collected at the desk. Nothing is charged here.</p>'
+      ? '<p class="meta roster-price">' + esc(bits.join(' · ')) + '. Adding someone does not charge them. Use the Take button next to their name on the roster.</p>'
       : '';
 
     var mode = ui.rosterAdd;
@@ -4812,8 +4834,7 @@
     var paid = attendee.priceCents > 0;
     function noteFor(saved) {
       return (saved === 'waitlisted' ? 'Added to the waitlist.' : 'Added to the roster.') +
-        (paid && saved !== 'waitlisted' ? ' Paid spot — charge ' + (kind === 'guest' ? 'at the desk' : 'on the member profile (Create charge)') + '.' : '') +
-        ' Nothing was charged.';
+        ' Nothing was charged.' + (paid && saved !== 'waitlisted' ? ' Use the Take button next to their name to take the payment.' : '');
     }
     if (live) {
       if (ui.rosterAdding) return;
@@ -10552,7 +10573,10 @@
     var chargeFor = act === 'profile-charge' && uiLib.dataMode() === 'live' && window.CrmPosDesk
       ? findPerson(el.getAttribute('data-id') || ui.profileId) : null;
     if (chargeFor) window.CrmPosDesk.startCharge(chargeFor.id, chargeFor.school);
-    if (act === 'open-pos' || chargeFor) {
+    // One payment that is owed: the next tuition bill on a profile, or a spot on an event's roster.
+    var take = act === 'take-bill' ? billToTake(el.getAttribute('data-id')) : act === 'roster-pay' ? spotToTake(el) : null;
+    if (take) window.CrmPosDesk.startDue(take);
+    if (act === 'open-pos' || chargeFor || take) {
       ui.tab = 'pos';
       ui.drawer = ''; // The register is drawn behind an open profile.
       ui.waiverScreen = '';

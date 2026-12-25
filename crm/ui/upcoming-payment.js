@@ -75,8 +75,9 @@
       (next.later ? '<p class="meta">' + esc(laterText(ctx, next)) + '</p>' : '') +
       (next.gymdeskCollects ? gymdeskTakes(ctx, who)
         : next.paidAtDesk ? '<p class="meta">This payment is already recorded as paid.</p>'
-        : next.deskCollects && !STOPPED[next.membershipStatus] ? '<p class="note">Nobody collects this by itself yet. Take it at the desk.' +
-          (due && due.creditCents ? ' The credit is not used on a payment taken at the desk. It waits for the first payment charged here.' : '') + '</p>' : '') + '</div>';
+        : next.deskCollects && !STOPPED[next.membershipStatus] ? '<p class="note">Nobody collects this by itself yet. ' + (next.deskBill && ctx.mayTake ? 'Take it here.' : 'Take it at the desk.') +
+          (due && due.creditCents ? ' The credit is not used on a payment taken at the desk. It waits for the first payment charged here.' : '') + '</p>' +
+          (next.deskBill && ctx.mayTake ? '<div class="profile-actions"><button type="button" class="big primary" data-act="take-bill" data-id="' + esc(who.id) + '">Take this payment</button></div>' : '') : '') + '</div>';
   }
 
   function gymdesk(next) {
@@ -345,5 +346,18 @@
     return true;
   }
 
-  root.CrmUpcomingPayment = { html: html, handle: handle, load: load };
+  /** What the register is opened with for the next payment, or null. */
+  function toTake(who, name, desk) {
+    var next = desk && desk.upcoming;
+    var bill = next && next.deskBill;
+    if (!bill) return null;
+    return {
+      id: { scheduleId: next.scheduleId, dueOn: next.nextBillOn }, title: 'Tuition payment', desc: (next.planName || 'Tuition') + ', due ' + day(next.nextBillOn), who: name, memberId: who.id,
+      cents: bill.amountCents, fixed: true, cardFeeCents: bill.cardFeeCents, bankFeeCents: bill.bankFeeCents,
+      category: String(bill.locationId).indexOf('goninja') === 0 ? 'gn_classes' : 'tuition', locationId: bill.locationId,
+    };
+  }
+
+  root.CrmUpcomingPayment = {
+    toTake: toTake, html: html, handle: handle, load: load };
 })(typeof globalThis !== 'undefined' ? globalThis : window);
