@@ -64,6 +64,30 @@ test('the list shows real rows with names escaped, and refund only where the ser
   assert.match(failed, /did not load/);
 });
 
+test('a part refund, one that is waiting, and a GymDesk payment each say what they are', async () => {
+  const show = (over: object) => desk(() => null, { ...ROW, ...over }).show('page');
+  assert.match(await show({ status: 'partly_refunded', refundedCents: 100 }), /Partly refunded \(\$1\.00 given back\)/);
+  assert.match(await show({ status: 'refunded', refundedCents: 2110, canRefund: false }), / · Refunded</);
+  assert.match(await show({ waitingCents: 100, waitingNote: 'Authorize.net is holding <it>.', canRefund: false }), /holding &lt;it>\./);
+  assert.match(await show({ source: 'gymdesk', paymentRef: null, canRefund: false }), /Taken in GymDesk, so refund it there/);
+  assert.doesNotMatch(await show({}), /GymDesk, so refund/);
+});
+
+test('a payment found voided ends the refund, and the confirm step says a new charge is canceled', async () => {
+  const page = desk(() => ({ ok: false, status: 409, body: { error: { code: 'already_voided', message: 'Already voided. Nothing was sent.' } } }));
+  await openRefund(page, '21.10');
+  assert.match(await page.show('dialog'), /not settled yet, the charge is canceled instead/);
+  // Part of a payment cannot be canceled, so it does not say so.
+  await page.press('tx-refund-back');
+  page.fields['tx-refund-amount'].value = '5';
+  await page.press('tx-refund-review');
+  assert.doesNotMatch(await page.show('dialog'), /canceled instead/);
+  await page.press('tx-refund-send');
+  const html = await page.show('dialog');
+  assert.match(html, /Already voided\. Nothing was sent\./);
+  assert.doesNotMatch(html, /tx-refund-(send|review|back)/);
+});
+
 test('search sends the filters, and paging moves by fifty', async () => {
   const page = boot('transactions-desk.js', 'CrmTransactions', () => listed([ROW], { count: 120, canExport: true, totals: { paidCents: 5000, returnedCents: 1000, netCents: 4000 } }));
   const html = await page.show('page');

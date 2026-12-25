@@ -1593,7 +1593,7 @@ export async function dispatchCrm(input: {
     // Card charges and refunds with no clear answer, for staff to look up. Nothing here charges a card.
     if (isChargesToCheckPath(method, parts)) {
       return await handleChargesToCheck({
-        method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool,
+        method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env,
       });
     }
     if (isReceiptSettingsPath(method, parts)) {

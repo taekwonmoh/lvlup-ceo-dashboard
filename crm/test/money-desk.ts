@@ -39,7 +39,9 @@ export const gateway = {
   /** Every request, oldest first: its name, the login used, and the body. */
   sent: [] as Array<{ name: string; login: string; body: Record<string, any> }>,
   /** What the next charge, refund, or void gets back. */
-  answer: 'approve' as 'approve' | 'decline' | 'drop' | 'duplicate',
+  answer: 'approve' as 'approve' | 'decline' | 'drop' | 'duplicate' | 'hold' | 'empty' | 'too-old',
+  /** Where a bank refund is right after it was approved. */
+  bankRefund: 'refundPendingSettlement',
   reports: 'on' as 'on' | 'off' | 'drop',
   transactions: new Map<string, FakeTransaction>(),
   batches: [] as Array<{ batchId: string; login: string; settledAt: string }>,
@@ -72,12 +74,22 @@ async function fakeFetch(url: any, init: any): Promise<Response> {
     if (gateway.answer === 'duplicate') {
       return reply({ messages: ok, transactionResponse: { responseCode: '3', transId: '0', errors: [{ errorCode: '11', errorText: 'A duplicate transaction has been submitted.' }] } });
     }
+    if (gateway.answer === 'empty') return reply({ messages: ok });
+    if (gateway.answer === 'too-old') {
+      return reply({ messages: { resultCode: 'Error', message: [{ code: 'E00027', text: 'The transaction was unsuccessful.' }] },
+        transactionResponse: { responseCode: '3', transId: '0', errors: [{ errorCode: '54', errorText: 'The referenced transaction does not meet the criteria for issuing a credit.' }] } });
+    }
+    if (gateway.answer === 'hold') {
+      const heldId = String(++gateway.nextTrans);
+      gateway.transactions.set(heldId, { status: 'FDSPendingReview', amount: txn.amount, login, refTransId: txn.refTransId, invoice: txn.order?.invoiceNumber });
+      return reply({ messages: ok, transactionResponse: { responseCode: '4', transId: heldId, refTransID: txn.refTransId, messages: [{ code: '193', description: 'The transaction is currently under review.' }] } });
+    }
     const original = gateway.transactions.get(String(txn.refTransId || ''));
     if (txn.transactionType === 'voidTransaction') original!.status = 'voided';
     const transId = txn.transactionType === 'voidTransaction' ? String(txn.refTransId) : String(++gateway.nextTrans);
     if (txn.transactionType !== 'voidTransaction') {
       gateway.transactions.set(transId, {
-        status: txn.transactionType === 'refundTransaction' ? 'refundPendingSettlement' : 'capturedPendingSettlement',
+        status: txn.transactionType === 'refundTransaction' ? (txn.payment?.bankAccount ? gateway.bankRefund : 'refundPendingSettlement') : 'capturedPendingSettlement',
         amount: txn.amount, login, refTransId: txn.refTransId, invoice: txn.order?.invoiceNumber,
       });
     }
@@ -160,7 +172,7 @@ export async function clearMoney() {
     'recurring_billing_items', 'imported_billing_schedules']) await pool.query(`delete from ${table}`);
   await pool.query(`update payment_controls set allow_card_refunds = false, check_returns = false, updated_by = null`);
   await pool.query(`update merchant_accounts set billing_paused = false`);
-  Object.assign(gateway, { sent: [], answer: 'approve', reports: 'on', transactions: new Map(), batches: [], emails: [] });
+  Object.assign(gateway, { sent: [], answer: 'approve', bankRefund: 'refundPendingSettlement', reports: 'on', transactions: new Map(), batches: [], emails: [] });
 }
 
 export const allowRefunds = () => pool.query(`update payment_controls set allow_card_refunds = true`);

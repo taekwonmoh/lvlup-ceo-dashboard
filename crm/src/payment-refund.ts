@@ -14,11 +14,12 @@
  *
  * Each refund is its own claim, saved before anything is sent, so its amount is held while
  * the answer is not known. A clear refusal releases it. An unclear answer keeps it held and
- * is never sent again: it waits in charges-to-check.ts for a person. The ledger, balances,
- * and receipt change only after approval.
+ * is never sent again: it waits in charges-to-check.ts for a person. So does a refund that
+ * Authorize.net holds for review, with its transaction id. Until that is answered nothing
+ * more goes back on the payment. The ledger, balances, and receipt change only after approval.
  */
 import { canSeeLocation, type Actor } from './auth.ts';
-import { fetchTransactionDetails, type ReportEnv, type TransactionDetails } from './authnet-reports.ts';
+import { fetchTransactionDetails, refundStage, type ReportEnv, type TransactionDetails } from './authnet-reports.ts';
 import { submitRefund, submitVoid, type SubmitChargeDeps } from './authorize.ts';
 import { merchantAccountFor } from './billing.ts';
 import { chargeUnconfirmed } from './billing-collect.ts';
@@ -27,7 +28,8 @@ import { CrmError } from './errors.ts';
 import { canceledLines } from './event-orders.ts';
 import { loadPayer } from './family-payer.ts';
 import {
-  finishRefund, linesTotal, loadMoneyTaken, loadPaidPayment, lockPayment, saveMoneyBack, splitItemRefund, splitRefund,
+  finishRefund, linesTotal, loadMoneyTaken, loadPaidPayment, lockPayment, saveMoneyBack, saveVoidedPayment, splitItemRefund, splitRefund,
+  sweepUnrecordedRefunds, waitingText,
   type PaidPayment, type RefundDetail,
 } from './money-back.ts';
 import { applyPaymentFollowUp, type FollowUpDeps } from './payment-followup.ts';
@@ -89,7 +91,7 @@ async function readStatus(env: ReportEnv, input: { merchantLocationId: string; t
   try {
     return await fetchTransactionDetails(env, input, deps);
   } catch (err) {
-    if (err instanceof CrmError && err.code === 'reports_not_allowed') throw err;
+    if (err instanceof CrmError && err.code === 'reports_not_allowed') throw new CrmError(409, err.code, `${err.message} Nothing was sent and no money moved.`);
     const reason = err instanceof CrmError ? err.message : '';
     throw new CrmError(409, 'status_unknown', `Authorize.net could not look this payment up, so nothing was sent. ${reason}`.trim());
   }
@@ -141,7 +143,12 @@ function readRequest(body: Record<string, unknown>) {
   return { amountCents, reason, claimKey: `refund:${key}` };
 }
 
-const UNCLEAR_TEXT = 'Authorize.net did not give a clear answer. The money may have gone back. Do not try again. Someone needs to look it up under Billing, Charges to check.';
+const UNCLEAR_TEXT = 'Authorize.net did not give a clear answer. The money may have gone back. Do not try again. In about 5 minutes it is listed under Billing, Charges to check, for someone to look up.';
+
+/** Authorize.net has the refund and has not sent the money. Its own staff review bank refunds. */
+const heldText = (paid: PaidPayment) => 'Authorize.net is holding this refund for review, so no money has gone back yet. Do not send it again. '
+  + (paid.method === 'bank' ? 'It checks bank account refunds before it sends them.' : 'Approve or decline it in Authorize.net within 5 days.')
+  + ' Then answer it under Billing, Charges to check.';
 
 /** The same request again. It is answered from what was saved and nothing is sent. */
 async function replay(pool: Sql, paid: PaidPayment, claimKey: string, amountCents: number): Promise<RefundAnswer | null> {
@@ -156,7 +163,7 @@ async function replay(pool: Sql, paid: PaidPayment, claimKey: string, amountCent
     : String(saved.refund_of) === paid.paymentRef && Number(saved.cents) === amountCents;
   if (!same) throw new CrmError(409, 'request_reused', 'That request was already used for a different refund. Close it and start again.');
   if (claim && claim.status !== 'approved') {
-    if (claim.status === 'pending' || claim.staff_reason === 'unconfirmed') throw new CrmError(502, 'refund_unconfirmed', UNCLEAR_TEXT);
+    if (claim.status === 'pending' || claim.staff_reason === 'unconfirmed') throw new CrmError(502, 'refund_unconfirmed', claim.gateway_trans_id == null ? UNCLEAR_TEXT : heldText(paid));
     throw new CrmError(409, 'refund_refused', 'That refund did not go through. Close it and start again.');
   }
   const taken = (await loadMoneyTaken(pool, [paid.paymentRef])).get(paid.paymentRef);
@@ -197,11 +204,10 @@ export async function handlePaymentRefund(input: {
   const reserve = async (client: Sql) => {
     await lockPayment(client, paid.paymentRef);
     const taken = (await loadMoneyTaken(client, [paid.paymentRef])).get(paid.paymentRef) || { cents: 0, waitingCents: 0, lines: [] };
+    // Even a smaller one: it could be the same money asked for twice.
+    if (taken.waitingCents) throw new CrmError(409, 'refund_waiting', `${waitingText(taken)} Nothing was sent.`);
     const left = Math.max(0, paid.totalCents - taken.cents);
     if (amountCents > left) {
-      if (taken.waitingCents) {
-        throw new CrmError(409, 'refund_waiting', `An earlier refund of ${dollars(taken.waitingCents)} on this payment has no clear answer yet. Settle it under Billing, Charges to check. Nothing was sent.`);
-      }
       throw new CrmError(409, 'refund_exceeds_original', left
         ? `Only ${dollars(left)} of this payment is left to give back.` : 'This whole payment was already given back.');
     }
@@ -238,7 +244,12 @@ export async function handlePaymentRefund(input: {
   if (!(await cardRefundsOn(pool, env))) throw new CrmError(403, 'refunds_off', `${await cardRefundsOffText(pool)} Nothing was sent.`);
   if (!paid.transactionId) throw new CrmError(409, 'no_transaction', 'This payment has no Authorize.net transaction ID, so it must be refunded there. Nothing was sent.');
   const merchantLocationId = paid.merchantLocationId || merchantAccountFor(paid.locationId).merchantLocationId;
+  // One that went through and was not saved yet is not in the way.
+  await sweepUnrecordedRefunds(pool, paid.paymentRef);
   const details = await readStatus(env, { merchantLocationId, transactionId: paid.transactionId }, deps);
+  if (details.status === 'voided' && await withTx(pool, client => saveVoidedPayment(client, paid, on))) {
+    throw new CrmError(409, 'already_voided', 'This payment was already voided in Authorize.net, so the money was never taken. Nothing was sent. The payment history now shows it as canceled.');
+  }
   const kind = chooseAction(paid, details, amountCents);
   const payment = details.payment || (paid.method === 'card' && paid.last4 ? { kind: 'card' as const, last4: paid.last4 } : null);
   if (kind === 'refund' && !payment) {
@@ -263,6 +274,21 @@ export async function handlePaymentRefund(input: {
   // The same request won the race. It is still running, so its answer is not known here.
   if (!held) throw new CrmError(502, 'refund_unconfirmed', 'This refund is already being sent. Wait a minute, then reload the page.');
 
+  /** It was answered some other way while this request waited, such as by a notice. */
+  const answeredAlready = async () => {
+    const done = await replay(pool, paid, claimKey, amountCents);
+    return done && { status: 200, body: done };
+  };
+  /** Authorize.net has this refund and is holding it. Its number is kept, so it can be looked up. */
+  const holdForReview = async (heldId: string) => {
+    const marked = await pool.query(
+      `update billing_gateway_claims set status = 'error', gateway_trans_id = $2, needs_staff = true, staff_reason = 'unconfirmed', updated_at = now()
+        where idempotency_key = $1 and status = 'pending'`, [claimKey, heldId]);
+    const done = marked.rowCount ? null : await answeredAlready();
+    if (done) return done;
+    throw new CrmError(502, 'refund_unconfirmed', heldText(paid));
+  };
+
   let transactionId: string;
   try {
     const sent = kind === 'void'
@@ -270,14 +296,28 @@ export async function handlePaymentRefund(input: {
       : await submitRefund(env, { payment: payment!, amountCents, refTransId: paid.transactionId, invoiceNumber, merchantLocationId }, deps);
     transactionId = sent.transactionId;
   } catch (err) {
+    const answered = err instanceof CrmError ? err.details : undefined;
+    const heldId = String(answered?.transactionId ?? '');
+    if (kind === 'refund' && String(answered?.responseCode) === '4' && /^[1-9]\d*$/.test(heldId)) return holdForReview(heldId);
     const unclear = chargeUnconfirmed(err);
-    await pool.query(
-      `update billing_gateway_claims set status = $2, needs_staff = $3, staff_reason = $4, updated_at = now() where idempotency_key = $1`,
+    const marked = await pool.query(
+      `update billing_gateway_claims set status = $2, needs_staff = $3, staff_reason = $4, updated_at = now() where idempotency_key = $1 and status = 'pending'`,
       [claimKey, unclear ? 'error' : 'declined', unclear, unclear ? 'unconfirmed' : 'refused'],
     );
+    const done = marked.rowCount ? null : await answeredAlready();
+    if (done) return done;
     if (unclear) throw new CrmError(502, 'refund_unconfirmed', UNCLEAR_TEXT);
+    if (String(answered?.gatewayCode) === '54') {
+      throw new CrmError(402, 'refund_refused', 'Authorize.net cannot refund this payment. It may be more than 180 days old, which is as far back as it goes. No money went back. Ask an owner about paying the family another way.');
+    }
     const said = err instanceof CrmError ? err.message : '';
     throw new CrmError(402, 'refund_refused', `Authorize.net did not accept the refund. No money went back. ${said}`.trim());
+  }
+
+  // Bank refunds are approved, and then reviewed before they are sent. A failed look changes nothing.
+  if (kind === 'refund' && payment!.kind === 'bank') {
+    const now = await fetchTransactionDetails(env, { merchantLocationId, transactionId }, deps).catch(() => null);
+    if (now && refundStage(now.status) === 'reviewed') return holdForReview(transactionId);
   }
 
   // The money has moved. Nothing below may turn that into an error.

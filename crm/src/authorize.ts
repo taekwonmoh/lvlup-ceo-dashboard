@@ -178,6 +178,8 @@ export function buildRefundProfileRequest(input: {
   return {
     createTransactionRequest: {
       merchantAuthentication: { name: input.apiLoginId, transactionKey: input.transactionKey ?? '[secret]' },
+      // A notice about this refund carries it back as merchantReferenceId.
+      refId: input.invoiceNumber,
       transactionRequest: {
         transactionType: 'refundTransaction',
         amount: (input.amountCents / 100).toFixed(2),
@@ -211,10 +213,10 @@ export function buildVoidRequest(input: {
   return {
     createTransactionRequest: {
       merchantAuthentication: { name: input.apiLoginId, transactionKey: input.transactionKey ?? '[secret]' },
+      refId: input.invoiceNumber,
       transactionRequest: {
         transactionType: 'voidTransaction',
         refTransId: String(input.refTransId),
-        order: { invoiceNumber: input.invoiceNumber },
       },
     },
   };
@@ -683,7 +685,8 @@ async function postRefund(doFetch: typeof fetch, target: GatewayTarget, request:
     402,
     declined ? 'refund_declined' : 'refund_error',
     gatewayText,
-    { gatewayCode, gatewayText, responseCode: responseCode || null, resultCode: resultCode || null },
+    // Held for review: the refund exists there, and this is how to find it.
+    { gatewayCode, gatewayText, responseCode: responseCode || null, resultCode: resultCode || null, transactionId: String(txn?.transId ?? '') },
   );
 }
 

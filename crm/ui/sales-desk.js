@@ -127,12 +127,12 @@
     var label = String(row.methodLabel || (gymdesk ? 'GymDesk' : ''));
     if (row.last4 && label.indexOf(row.last4) < 0) label += ' ending ' + row.last4;
     var facts = [shop.showWhen(row.soldOn), shop.schoolName(row.locationId), label, row.soldBy ? 'Sold by ' + row.soldBy : ''].filter(Boolean).join(' · ');
-    var more = [row.taxCents ? 'Sales tax ' + ctx.money(row.taxCents) : '', row.refundedCents ? ctx.money(row.refundedCents) + ' given back' : '',
+    var more = [row.taxCents ? 'Sales tax ' + ctx.money(row.taxCents) : '', !row.refundedCents ? '' : row.refundedCents >= row.totalCents ? 'Refunded' : 'Partly refunded (' + ctx.money(row.refundedCents) + ' given back)',
       gymdesk && row.status && row.status !== 'paid' ? row.status.charAt(0).toUpperCase() + row.status.slice(1) : ''].filter(Boolean).join(' · ');
     var total = row.totalCents == null ? row.amountCents : row.totalCents;
     return '<div class="card tx-live"><div class="split"><strong>' + esc([row.buyerName, row.itemName].filter(Boolean).join(' · ')) + '</strong><strong class="tabular">' + esc(ctx.money(total || 0)) + '</strong></div>' +
       '<div class="meta">' + esc(facts) + '</div>' + (more ? '<div class="meta">' + esc(more) + '</div>' : '') +
-      (row.waitingCents ? '<p class="note">A refund of ' + esc(ctx.money(row.waitingCents)) + ' has no clear answer yet.</p>' : '') +
+      (row.waitingCents ? '<p class="note">' + esc(row.waitingNote || 'A refund of ' + ctx.money(row.waitingCents) + ' has no clear answer yet.') + '</p>' : '') +
       (row.paymentRef ? '<button type="button" class="textbtn" data-act="pos-sales-open" data-ref="' + esc(row.paymentRef) + '">Open sale</button>' : '') + '</div>';
   }
 
@@ -178,7 +178,7 @@
       (sale.taxCents ? row('Sales tax', sale.taxCents) : '') + (sale.feeCents ? row('Card fee', sale.feeCents) : '') + row('Total', sale.totalCents, true) +
       (sale.taxCents == null ? '<p class="meta">The sales tax on this sale was not saved apart from the price.</p>' : '') +
       (given ? row('Given back', -given) : '') +
-      (sale.waitingCents ? '<p class="note">A refund of ' + esc(ctx.money(sale.waitingCents)) + ' has no clear answer yet. Settle it under Billing, Charges to check.</p>' : '') +
+      (sale.waitingCents ? '<p class="note">' + esc(sale.waitingNote || 'A refund of ' + ctx.money(sale.waitingCents) + ' has no clear answer yet. Settle it under Billing, Charges to check.') + '</p>' : '') +
       (sale.note && sale.note !== names.slice(0, 300) ? '<p class="meta">' + esc(sale.note) + '</p>' : '') + '</article>';
   }
 
@@ -212,9 +212,10 @@
     if (box) values.restock = box.checked;
   }
 
-  function stockBox(values) {
+  function stockBox(sale, values) {
     return '<label class="check-row"><input type="checkbox" id="pos-back-stock"' + (values.restock ? ' checked' : '') + '> Put what came back on the shelf</label>' +
-      '<p class="meta">Leave this off if it is worn or damaged. Pieces still on Orders come off Orders instead.</p>';
+      '<p class="meta">' + (sale.stockSaved === false ? 'The CRM has no stock record for this sale. Turn this on only if the piece was counted off the shelf when it sold. ' : '') +
+      'Leave this off if it is worn or damaged. Pieces still on Orders come off Orders instead.</p>';
   }
 
   /** What happens to the pieces. One still on Orders never reached the family, so nothing is shelved. */
@@ -248,7 +249,7 @@
         for (var qty = 0; qty <= piece.qty; qty += 1) opts += '<option value="' + qty + '"' + (values.picks[piece.id] === qty ? ' selected' : '') + '>' + qty + '</option>';
         return '<div class="split"><span>' + esc(thing(piece)) + (piece.owed ? '<div class="meta">' + piece.owed + ' still on Orders</div>' : '') + '</span>' +
           '<label class="back-qty">Came back<select id="pos-back-qty-' + index + '">' + opts + '</select></label></div>';
-      }).join('') + stockBox(values) +
+      }).join('') + stockBox(sale, values) +
         '<label>Reason<input id="pos-back-reason" maxlength="200" autocomplete="off" value="' + esc(values.reason) + '"></label>' + alertHtml(ctx) + buttons('pos-sales-review', 'Next', '');
     }
     var byHand = sale.method === 'cash' || sale.method === 'check';
@@ -256,7 +257,8 @@
     var names = sale.held.filter(function (piece) { return values.picks[piece.id]; }).map(function (piece) { return thing(piece) + count(values.picks[piece.id]); }).join(', ');
     return '<h2>Refund items</h2><p><strong>' + esc(!values.cents ? 'Record these as returned?' : byHand ? 'Record ' + amount + ' given back?' : 'Give back ' + amount + ' to ' + sale.methodLabel + '?') + '</strong></p>' +
       '<p class="meta">' + esc(names + '. ' + shelfText(sale, values) + values.reason) + '</p>' +
-      (!values.cents ? '<p class="meta">The money for this sale was already given back, so none moves now.</p>' : byHand ? '<p class="meta">This only records it. Hand over the money yourself.</p>' : '') + alertHtml(ctx) +
+      (!values.cents ? '<p class="meta">The money for this sale was already given back, so none moves now.</p>' : byHand ? '<p class="meta">This only records it. Hand over the money yourself.</p>'
+        : values.cents === sale.totalCents ? '<p class="meta">If the sale has not settled yet, the charge is canceled instead.</p>' : '') + alertHtml(ctx) +
       buttons('pos-sales-refund', !values.cents ? 'Record return' : byHand ? 'Record it' : 'Refund now', 'Sending…',
         // Once it was sent and not answered, a changed request would be a second refund.
         form.unsure ? '' : '<button type="button" class="ghost" data-act="pos-sales-back"' + (form.busy ? ' disabled' : '') + '>Back</button>');
@@ -300,7 +302,7 @@
         return '<option value="' + esc(key) + '"' + (key === values.to ? ' selected' : '') + '>' + esc(thing(row) + (row.here == null ? '' : ' (' + row.here + ' here)')) + '</option>';
       }).join('') + '</select></label>' +
       '<p class="meta">Items at the same price, ' + esc(ctx.money(price)) + ', are listed. For a different price, refund the old item, then ring up the new one. If the shelf is out, the new item goes on Orders.</p>' +
-      stockBox(values) + alertHtml(ctx) + buttons('pos-sales-exchange', 'Exchange', 'Saving…');
+      stockBox(sale, values) + alertHtml(ctx) + buttons('pos-sales-exchange', 'Exchange', 'Saving…');
   }
 
   function emailHtml(ctx) {
@@ -372,6 +374,11 @@
       var code = answer.error && answer.error.code;
       var refused = res && res.status >= 400 && res.status < 500;
       if (res && res.ok && done(answer)) mine.step = 'done';
+      else if (code === 'refund_unconfirmed' || code === 'already_voided') {
+        mine.step = 'unclear';
+        mine.message = answer.error.message;
+        if (root.CrmPaymentChecks) root.CrmPaymentChecks.readAgain();
+      }
       else if (refused && (!mine.unsure || CLEAR.indexOf(code) >= 0)) {
         // A clear no. The next try is a new request.
         mine.unsure = false;
@@ -379,9 +386,6 @@
         mine.key = newKey();
         mine.message = messageOf(res, 'Nothing was changed.');
         if (code === 'amount_changed' || code === 'already_returned') { mine.values.picks = {}; loadSale(ctx, opened.ref); }
-      } else if (code === 'refund_unconfirmed') {
-        mine.step = 'unclear';
-        mine.message = answer.error.message;
       } else {
         mine.unsure = true;
         mine.message = refused
@@ -461,7 +465,7 @@
     if (sale.held.length === 1 && first.qty === 1) picks[first.id] = 1;
     form = {
       kind: kind, key: newKey(), step: 'edit', busy: false, unsure: false, message: '',
-      values: kind === 'email' ? { email: sale.email || '' } : { picks: picks, restock: true, reason: '', from: first.id, qty: 1, to: '', cents: 0 },
+      values: kind === 'email' ? { email: sale.email || '' } : { picks: picks, restock: sale.stockSaved !== false, reason: '', from: first.id, qty: 1, to: '', cents: 0 },
     };
   }
 

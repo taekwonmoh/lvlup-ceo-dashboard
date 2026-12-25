@@ -177,3 +177,13 @@ test('a staff note is escaped and leaves the list only after the server closes i
   assert.equal(page.calls.at(-1)!.path, '/v1/billing/payment-tasks/t1/done');
   assert.equal(await page.show('tasksHtml'), '');
 });
+
+test('a held refund shows its own number, asks for none, and is read again right after a refund', async () => {
+  const held = { ...CHARGE, key: 'refund:held-1', kind: 'refund', transactionId: '40050000001', heldId: '40050000077' };
+  const page = boot((_path, options) => (options?.method === 'POST' ? { ok: true, status: 200, body: { settled: true, charged: true, recorded: true } } : { ok: true, body: { charges: [held] } }));
+  assert.match(await page.show('chargesHtml'), /Refund transaction ID 40050000077.*holding this refund for review, so no money has gone back yet/);
+  await page.press('check-open', { 'data-key': held.key });
+  assert.doesNotMatch(await page.show('chargesHtml'), /check-charge-id/);
+  await page.press('check-charged', { 'data-key': held.key });
+  assert.equal(page.calls.filter(call => call.method === 'POST').length, 1);
+});

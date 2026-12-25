@@ -188,6 +188,18 @@ test('refunding an item shows the amount first, then says only what the server s
   assert.match(await desk.settle(), /data-pos="register"/);
 });
 
+test('a sale with no stock record is not put back on the shelf unless staff say so', async () => {
+  const one = { held: [sale().held[1]], lines: [sale().lines[1]] };
+  for (const [stockSaved, ticked] of [[true, true], [false, false], [undefined, true]] as const) {
+    const desk = boot({ sale: sale({ ...one, stockSaved }) });
+    await desk.openSale();
+    desk.tap('pos-sales-form', { 'data-kind': 'refund' });
+    const html = await desk.show();
+    assert.equal(/id="pos-back-stock" checked/.test(html), ticked, String(stockSaved));
+    assert.equal(/no stock record for this sale/.test(html), !ticked);
+  }
+});
+
 test('a dropped refund keeps its number, a clear no gets a new one, and an unclear one stops', async () => {
   const replies: any[] = [dropped, problem(401, 'unauthorized', 'Sign in required.'), problem(402, 'refund_refused', 'No money went back.'), problem(502, 'refund_unconfirmed', 'The money may have gone back.')];
   const desk = boot({ sale: sale({ method: 'card', methodLabel: 'Visa ending 1111', last4: '1111' }), answer: path => (path.endsWith('/refund') ? replies.shift() : null) });

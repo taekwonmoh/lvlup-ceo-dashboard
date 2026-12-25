@@ -69,11 +69,23 @@ test('the refund button appears only where a refund can really happen', async ()
   assert.deepEqual(await buttons(owner), { 'Visa ending 1111': true, Cash: true });
   assert.deepEqual(await buttons(owner, { env: { STAFF_REFUNDS_ENABLED: '0' } }), { 'Visa ending 1111': false, Cash: true });
   assert.deepEqual(await buttons(desk), { 'Visa ending 1111': false, Cash: false });
-  // An unclear refund holds its amount.
+  // While part of it has no clear answer, no more of it can go back.
   gateway.answer = 'drop';
-  assert.equal((await refund(sale.ref, 2110)).status, 502);
+  assert.equal((await refund(sale.ref, 100)).status, 502);
   const held = (await list(owner)).transactions.find((row: any) => row.paymentRef === sale.ref);
-  assert.deepEqual([held.status, held.waitingCents, held.refundedCents, held.refundableCents, held.canRefund], ['paid', 2110, 0, 0, false]);
+  assert.deepEqual([held.status, held.waitingCents, held.refundedCents, held.refundableCents, held.canRefund], ['paid', 100, 0, 2010, false]);
+  assert.match(held.waitingNote, /\$1\.00 has no clear answer yet.*Billing, Charges to check/);
+});
+
+test('a tuition payment says what giving it back does to its month', async () => {
+  const lines = [{ category: 'tuition', description: 'Tuition', amountCents: 9000 }];
+  await paidByCard({ lines, source: 'recurring' });
+  await paidByCard({ lines, source: 'pos', methodLabel: 'Visa ending 2222' });
+  await paidByCard({ methodLabel: 'Visa ending 3333' });
+  const notes = Object.fromEntries((await list(owner)).transactions.map((row: any) => [row.method, row.monthNote]));
+  assert.match(notes['Visa ending 1111'], /month stays closed/);
+  assert.match(notes['Visa ending 2222'], /owed again/);
+  assert.equal(notes['Visa ending 3333'], '');
 });
 
 test('filters, search, and pages', async () => {

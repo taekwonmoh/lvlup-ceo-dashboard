@@ -206,12 +206,63 @@ test('a notice settles our own refund or void whose answer was lost', async () =
   assert.equal((await refund(settled.ref, 1000)).status, 502);
   assert.equal((await refund(fresh.ref, 2110)).status, 502);
   const invoice = (await pool.query(`select invoice_number from billing_gateway_claims where kind = 'refund'`)).rows[0].invoice_number;
-  assert.equal(await effect('refund.created', '40088800001', { invoiceNumber: invoice, authAmount: 10 }), 'settled');
+  assert.equal(await effect('refund.created', '40088800001', { merchantReferenceId: invoice, authAmount: 10, responseCode: 1 }), 'settled');
   assert.equal(await effect('refund.created', '40088800001', { invoiceNumber: invoice, authAmount: 10 }), 'our_own');
   assert.equal(await effect('void.created', fresh.transactionId), 'settled');
   const rows = (await pool.query(`select entry_type, sum(total_cents)::int as cents from manual_payments where entry_type <> 'payment' group by 1 order by 1`)).rows;
   assert.deepEqual(rows, [{ entry_type: 'refund', cents: -1000 }, { entry_type: 'void', cents: -2110 }]);
   assert.equal(await count(`billing_gateway_claims where status <> 'approved'`), 0);
+});
+
+test('a refund held for review is finished when it is approved there, and given up when it is declined or canceled', async () => {
+  await allowRefunds();
+  gateway.answer = 'hold';
+  const heldId = async (ref: string) => (await pool.query(`select gateway_trans_id from billing_gateway_claims where detail->>'refundOf' = $1`, [ref])).rows[0].gateway_trans_id;
+  const approved = await paidByCard();
+  assert.equal((await refund(approved.ref, 100)).status, 502);
+  const id = await heldId(approved.ref);
+  assert.equal(await effect('fraud.held', id, { authAmount: 1, responseCode: 4 }), 'our_own');
+  assert.equal(await effect('refund.created', id, { authAmount: 1, responseCode: 4 }), 'our_own');
+  assert.equal(await count(`manual_payments where entry_type <> 'payment'`), 0);
+  assert.equal(await effect('fraud.approved', id, { authAmount: 1, responseCode: 1 }), 'settled');
+  assert.deepEqual((await pool.query(`select total_cents, gateway_trans_id from manual_payments where refund_of = $1`, [approved.ref])).rows, [{ total_cents: -100, gateway_trans_id: id }]);
+  assert.equal(await effect('fraud.approved', id, { authAmount: 1, responseCode: 1 }), 'ignored_unknown');
+
+  for (const [index, event] of ['fraud.declined', 'void.created'].entries()) {
+    const sale = await paidByCard();
+    assert.equal((await refund(sale.ref, 100)).status, 502);
+    assert.equal(await effect(event, await heldId(sale.ref), { authAmount: 1 }), 'staff_note');
+    const notes = await tasks();
+    assert.deepEqual([notes.length, notes[index].title, notes[index].payment_ref], [index + 1, 'A refund was declined in Authorize.net', sale.ref]);
+    assert.match(notes[index].body, /\$1\.00 refund .*did not get the money\. It can be refunded again/);
+    gateway.answer = 'approve';
+    assert.equal((await refund(sale.ref, 100)).status, 201);
+    gateway.answer = 'hold';
+  }
+  assert.equal(await count(`manual_payments where entry_type <> 'payment'`), 3);
+});
+
+test('a notice about a lost refund that is on hold, or a bank refund, keeps its number and saves nothing as given back', async () => {
+  await allowRefunds();
+  const card = await paidByCard();
+  const bank = await paidByCard({ method: 'bank', methodLabel: 'Bank ending 6789', brand: null, last4: null });
+  gateway.transactions.get(bank.transactionId)!.payment = { bankAccount: { accountType: 'checking', routingNumber: 'XXXX0021', accountNumber: 'XXXX6789', nameOnAccount: 'Jordan Sample' } };
+  gateway.answer = 'drop';
+  for (const [ref, id, responseCode] of [[card.ref, '40088800011', 4], [bank.ref, '40088800012', 1]] as const) {
+    assert.equal((await refund(ref, 100)).status, 502);
+    const invoice = (await pool.query(`select invoice_number from billing_gateway_claims where detail->>'refundOf' = $1`, [ref])).rows[0].invoice_number;
+    assert.equal(await effect('refund.created', id, { invoiceNumber: invoice, authAmount: 1, responseCode }), 'our_own');
+    assert.equal((await pool.query(`select gateway_trans_id from billing_gateway_claims where detail->>'refundOf' = $1`, [ref])).rows[0].gateway_trans_id, id);
+  }
+  assert.equal(await count(`manual_payments where entry_type <> 'payment'`), 0);
+});
+
+test('a saved refund that is declined in Authorize.net becomes a staff note', async () => {
+  await allowRefunds();
+  const sale = await paidByCard();
+  const saved = await refund(sale.ref, 2110);
+  assert.equal(await effect('fraud.declined', saved.body.transactionId), 'staff_note');
+  assert.deepEqual((await tasks()).map(row => [row.title, row.payment_ref]), [['A refund was declined in Authorize.net', sale.ref]]);
 });
 
 test('a void made in Authorize.net is saved in the ledger once', async () => {
@@ -246,7 +297,7 @@ test('a refund that is canceled in Authorize.net becomes a staff note, and the l
 
 test('an outside refund and a held payment become one staff note each, never a retry or a message', async () => {
   const sale = await paidByCard({ invoiceNumber: 'outside1' });
-  assert.equal(await effect('refund.created', '40088800009', { invoiceNumber: 'outside1', authAmount: 5 }), 'staff_note');
+  assert.equal(await effect('refund.created', '40088800009', { invoiceNumber: 'outside1', authAmount: 5, responseCode: 1 }), 'staff_note');
   assert.equal(await effect('fraud.held', sale.transactionId), 'staff_note');
   assert.equal(await effect('fraud.held', sale.transactionId), 'staff_note');
   const open = await tasks();

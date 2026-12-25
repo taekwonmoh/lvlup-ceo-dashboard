@@ -17,7 +17,7 @@ import { asDay, chicagoToday } from './dates.ts';
 import { cashKey } from './earlier-charge.ts';
 import { CrmError } from './errors.ts';
 import { loadPayer } from './family-payer.ts';
-import { loadMoneyTaken, type PaidPayment } from './money-back.ts';
+import { loadMoneyTaken, waitingText, type PaidPayment } from './money-back.ts';
 import { orderItemsSql, shopRowCountsSql } from './gymdesk-orders.ts';
 import { paymentReceiptsEnabled, type FollowUpDeps } from './payment-followup.ts';
 import { importedInLedgerSql, importedPriceSql } from './payments-ledger.ts';
@@ -145,7 +145,7 @@ async function listSales({ actor, search, pool }: Input) {
           amountCents: Number(row.price_cents), taxCents: row.tax_cents == null ? null : Number(row.tax_cents), totalCents: Number(row.total_cents),
           method: row.method, methodLabel: row.method_label, last4: row.last4 == null ? null : String(row.last4), status: String(row.status || ''),
           invoiceNumber: row.invoice, soldBy: name(row.sold_by),
-          refundedCents: back ? back.cents - back.waitingCents : 0, waitingCents: back?.waitingCents ?? 0,
+          refundedCents: back ? back.cents - back.waitingCents : 0, waitingCents: back?.waitingCents ?? 0, waitingNote: waitingText(back),
         };
       }),
       total: Number(sums.n),
@@ -230,7 +230,7 @@ async function readSale(pool: SqlPool, actor: Actor, paymentRef: string, env: Re
   else if (!itemsSaved) refundNote = 'This sale was saved without its items. Refund it by amount in Billing.';
   else if (!byHand && !(await cardRefundsOn(pool, env))) refundNote = await cardRefundsOffText(pool);
   else if (!byHand && !paid.transactionId) refundNote = 'This sale has no Authorize.net transaction ID, so refund it there.';
-  else if (state.waitingCents) refundNote = 'A refund on this sale has no clear answer yet. Settle it under Billing, Charges to check.';
+  else if (state.waitingCents) refundNote = state.waitingNote;
   const itemReturns = state.returns.filter(row => row.status !== 'failed').map(row => ({
     kind: row.kind as string, on: chicagoToday(new Date(row.created_at)), by: name(row.actor_email), amountCents: row.amount_cents, status: row.status as string,
     items: row.lines.map(line => line.name + (line.variant ? ' · ' + line.variant : '') + (line.qty > 1 ? ' × ' + line.qty : '')).join(', '),
@@ -255,7 +255,7 @@ async function readSale(pool: SqlPool, actor: Actor, paymentRef: string, env: Re
         })),
         taxCents: head.needs_details || !itemsSaved ? null : lines.reduce((sum, line) => sum + line.taxCents, 0),
         feeCents: lines.reduce((sum, line) => sum + line.feeCents, 0), totalCents: paid.totalCents,
-        leftCents: state.leftCents, waitingCents: state.waitingCents,
+        leftCents: state.leftCents, waitingCents: state.waitingCents, waitingNote: state.waitingNote,
         held: state.held.map(piece => ({
           id: piece.id, lineNo: piece.lineNo, itemId: piece.itemId, name: piece.name, variant: piece.variant, qty: piece.qty,
           priceCents: items.find(row => row.id === piece.itemId)?.price_cents ?? null,
@@ -264,6 +264,8 @@ async function readSale(pool: SqlPool, actor: Actor, paymentRef: string, env: Re
         returns: [...itemReturns, ...otherReturns],
         saleKey: state.sale?.sale_key ?? null,
         stockWaiting: state.sale?.status === 'open',
+        /** False for a sale with no stock record, so nothing says its pieces ever came off the shelf count. */
+        stockSaved: !!state.sale,
         canRefund: !refundNote, refundNote, canEmail: paymentReceiptsEnabled(followUp?.env) && followUp?.env?.EMAIL_DELIVERY_ENABLED === '1',
         email: payer?.email ?? null,
       },

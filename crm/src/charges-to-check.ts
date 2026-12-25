@@ -12,10 +12,14 @@
  * for, and some were tests or were later voided or refunded in Authorize.net, so a person
  * decides which ones belong in the payment history.
  *
- * This only records what they found, and who said so. Nothing here charges or refunds a card
- * or calls the network.
+ * This only records what they found, and who said so. Nothing here charges or refunds a card.
+ * For a refund or a canceled charge, Authorize.net is asked first whenever there is a
+ * transaction to look up, and an answer it disagrees with is not saved. A refund held for
+ * review stays on the list until it is approved or declined there.
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { fetchTransactionDetails, refundStage, type ReportEnv } from './authnet-reports.ts';
+import { merchantAccountFor } from './billing.ts';
 import { answerBill } from './billing-items.ts';
 import { advanceBillDate, cadenceOf, gatewayInvoiceNumber, recurringInvoiceNumber } from './billing-plan.ts';
 import { setBillDate } from './billing-schedule.ts';
@@ -24,7 +28,7 @@ import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { settleEventOrder } from './event-orders.ts';
 import { claimKeyOk } from './gateway-claim.ts';
-import { finishRefund, lockPayment, UNCLEAR_REFUND, type RefundClaim } from './money-back.ts';
+import { finishRefund, loadPaidPayment, lockPayment, UNCLEAR_REFUND, type RefundClaim } from './money-back.ts';
 import type { Queryable } from './payment-link.ts';
 import { CLAIM_COLUMNS, DAILY_BILL_SELECT, paymentFromClaim, paymentFromDailyBill, recordGatewayPayment } from './payments-ledger.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
@@ -56,7 +60,9 @@ const UNCLEAR_TUITION = `i.live_claim and i.updated_at < now() - ${WAIT}
   and not exists (select 1 from manual_payments p where p.entry_type = 'payment'
                     and p.claim_key = 'recurring:' || i.schedule_id || ':' || to_char(i.bill_date, 'YYYY-MM-DD'))`;
 
-const UNCLEAR_BACK = `${UNCLEAR_REFUND} and c.updated_at < now() - ${WAIT}`;
+/** A refund held for review is listed at once: its transaction id is known. One the ledger has is finished. */
+const UNCLEAR_BACK = `${UNCLEAR_REFUND} and (c.updated_at < now() - ${WAIT} or (c.gateway_trans_id is not null and c.staff_reason = 'unconfirmed'))
+  and not exists (select 1 from manual_payments p where p.claim_key = c.idempotency_key and p.entry_type <> 'payment')`;
 
 export function isChargesToCheckPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'billing' || parts[2] !== 'charges-to-check') return false;
@@ -79,6 +85,8 @@ export type ChargeToCheck = {
   /** unclear: nobody knows if it went through. not_saved: approved, but missing from the payment history. */
   kind: 'unclear' | 'tuition' | 'not_saved' | 'refund' | 'void';
   transactionId: string | null;
+  /** The refund's own transaction id, when Authorize.net is holding it for review. */
+  heldId: string | null;
   /** This login may save the answer here. */
   canSettle: boolean;
 };
@@ -131,6 +139,7 @@ export async function listChargesToCheck(db: Queryable, actor: Actor): Promise<C
       kind: row.kind === 'refund' || row.kind === 'void' ? row.kind : row.status === 'approved' ? 'not_saved' : 'unclear',
       // For a refund, the payment it is on.
       transactionId: row.kind === 'charge' ? (row.gateway_trans_id == null ? null : String(row.gateway_trans_id)) : String(row.ref_trans_id || ''),
+      heldId: row.kind === 'refund' && row.gateway_trans_id != null ? String(row.gateway_trans_id) : null,
       canSettle: row.kind === 'charge' ? maySettle(actor) : canRefund(actor),
     })),
     ...recurring.rows.map((row): ChargeToCheck => ({
@@ -146,6 +155,7 @@ export async function listChargesToCheck(db: Queryable, actor: Actor): Promise<C
       reason: tuitionReason(String(row.status), String(row.reason || '')),
       kind: 'tuition',
       transactionId: null,
+      heldId: null,
       canSettle: maySettle(actor),
     })),
   ].filter(row => canSeeLocation(actor, row.locationId));
@@ -159,17 +169,66 @@ function wentThrough(body: Record<string, unknown>): boolean {
   return body.outcome === 'charged';
 }
 
-/** The transaction ID a person found in Authorize.net, once. */
-async function foundTransaction(db: Queryable, body: Record<string, unknown>): Promise<string> {
+function typedTransaction(body: Record<string, unknown>): string {
   const transactionId = String(body.transactionId || '').trim();
   if (!/^[1-9]\d{5,19}$/.test(transactionId)) throw refuse(400, 'transaction_required', 'Enter the transaction ID from Authorize.net.');
+  return transactionId;
+}
+
+/**
+ * Ask Authorize.net about a refund or a canceled charge before a person's answer is saved. Runs
+ * before the claim is locked. A lost refund that staff say did not go through has no transaction
+ * to look up, so then their word is all there is. settleClaim refuses who and what may not be settled.
+ */
+async function checkWithGateway(db: Queryable, actor: Actor, key: string, body: Record<string, unknown>, env: ReportEnv): Promise<void> {
+  const claim = !claimKeyOk(key) || !canRefund(actor) ? undefined : (await db.query(
+    `select c.kind, c.location_id, c.amount_cents, c.ref_trans_id, c.gateway_trans_id, c.detail->>'refundOf' as refund_of
+       from billing_gateway_claims c where c.idempotency_key = $1 and ${UNCLEAR_BACK}`, [key])).rows[0];
+  if (!claim || !canSeeLocation(actor, String(claim.location_id))) return;
+  const charged = wentThrough(body);
+  const isVoid = claim.kind === 'void';
+  const known = isVoid ? claim.ref_trans_id : claim.gateway_trans_id;
+  if (known == null && !charged) return;
+  const transactionId = known == null ? typedTransaction(body) : String(known);
+  if (known == null) {
+    const used = (await db.query(`select 1 from manual_payments where gateway_trans_id = $1 limit 1`, [transactionId])).rowCount;
+    if (used) throw transactionUsed();
+  }
+  const paid = await loadPaidPayment(db, { paymentRef: String(claim.refund_of) });
+  const merchantLocationId = paid?.merchantLocationId || merchantAccountFor(String(claim.location_id)).merchantLocationId;
+  const found = await fetchTransactionDetails(env, { merchantLocationId, transactionId }).catch(err => {
+    throw refuse(409, 'status_unknown', `Authorize.net could not look this up, so nothing was saved. ${err instanceof CrmError ? err.message : ''}`.trim());
+  });
+  const no = (message: string) => refuse(409, 'answer_differs', `${message} Nothing was saved.`);
+  if (isVoid) {
+    if (charged && found.status !== 'voided') throw no('Authorize.net does not show this charge as canceled.');
+    if (!charged && found.status === 'voided') throw no('Authorize.net shows that this charge was canceled, so it did go through.');
+    return;
+  }
+  const stage = refundStage(found.status);
+  if (stage === 'reviewed') throw no('Authorize.net is still holding this refund for review. Wait until it is approved or declined there, then answer it here.');
+  if (!charged) {
+    if (stage === 'sent') throw no('Authorize.net shows that this refund went through.');
+    return;
+  }
+  const another = found.amountCents !== Number(claim.amount_cents) || (found.refTransId != null && found.refTransId !== String(claim.ref_trans_id))
+    || /^(settledSuccessfully|capturedPendingSettlement|authorizedPendingCapture)$/.test(found.status);
+  if (another) throw no('That transaction is not this refund. Check the number.');
+  if (stage === 'stopped') throw no('Authorize.net shows that this refund was declined or canceled, so no money went back.');
+}
+
+const transactionUsed = () => refuse(409, 'transaction_used', 'That transaction ID already belongs to another payment.');
+
+/** The transaction ID a person found in Authorize.net, once. */
+async function foundTransaction(db: Queryable, body: Record<string, unknown>): Promise<string> {
+  const transactionId = typedTransaction(body);
   const used = await db.query(
     `select 1 from manual_payments where gateway_trans_id = $1
       union all select 1 from billing_gateway_claims where gateway_trans_id = $1
       union all select 1 from recurring_billing_items where gateway_transaction_id = $1 limit 1`,
     [transactionId],
   );
-  if (used.rowCount) throw refuse(409, 'transaction_used', 'That transaction ID already belongs to another payment.');
+  if (used.rowCount) throw transactionUsed();
   return transactionId;
 }
 
@@ -270,7 +329,7 @@ async function settleClaim(db: Sql, actor: Actor, key: string, body: Record<stri
   }
   if (back) {
     // A void has no transaction of its own. It ends the payment's.
-    const transactionId = row.kind === 'void' ? String(row.ref_trans_id) : await foundTransaction(db, body);
+    const transactionId = row.kind === 'void' ? String(row.ref_trans_id) : row.gateway_trans_id == null ? await foundTransaction(db, body) : String(row.gateway_trans_id);
     await finishRefund(db, row as unknown as RefundClaim, { transactionId, on: String(row.paid_on) });
     await log('refund_checked_sent', { transactionId });
     return { settled: true, charged: true, recorded: true };
@@ -288,7 +347,7 @@ async function settleClaim(db: Sql, actor: Actor, key: string, body: Record<stri
 }
 
 export async function handleChargesToCheck(input: {
-  method: string; parts: string[]; actor: Actor | null; body: Record<string, unknown>; pool: SqlPool;
+  method: string; parts: string[]; actor: Actor | null; body: Record<string, unknown>; pool: SqlPool; env: ReportEnv;
 }): Promise<{ status: number; body: unknown }> {
   const { actor, pool } = input;
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
@@ -300,6 +359,7 @@ export async function handleChargesToCheck(input: {
   if (input.method === 'GET') return { status: 200, body: { charges: await listChargesToCheck(pool, actor) } };
   const key = decodeURIComponent(input.parts[3]);
   const tuition = key.match(/^recurring:([0-9a-f-]{36}):(\d{4}-\d{2}-\d{2})$/);
+  if (!tuition) await checkWithGateway(pool, actor, key, input.body, input.env);
   return {
     status: 200,
     body: await withTx(pool, client => tuition

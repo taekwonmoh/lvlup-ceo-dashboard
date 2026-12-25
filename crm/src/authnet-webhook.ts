@@ -6,6 +6,8 @@
  *
  *   - A charge, refund, or void the CRM sent and never got an answer for is settled.
  *   - Our own refunds and voids are expected, so nothing happens.
+ *   - A refund of ours held for review there is finished when it is approved. When it is
+ *     declined or canceled the amount can go back again, and staff get a note.
  *   - A void made in Authorize.net is saved in the ledger, because the family was not charged,
  *     with a staff note.
  *   - A refund made or canceled there, or a payment held or declined after approval, becomes a
@@ -93,6 +95,9 @@ const AFTER_FAIL_EVENTS = new Set<string>([
   'net.authorize.payment.fraud.declined',
   'net.authorize.payment.returned',
 ]);
+
+/** A person there approved something that was held. Only a refund of ours was waiting for it. */
+const APPROVED_EVENT = 'net.authorize.payment.fraud.approved';
 
 export type WebhookEventClass = 'settle' | 'reversal' | 'after_fail' | 'unknown';
 
@@ -243,7 +248,8 @@ async function findPayment(client: Queryable, transId: string): Promise<Match | 
 function facts(event: ParsedWebhookEvent) {
   const amount = Number(event.payload.authAmount);
   return {
-    invoiceNumber: text(event.payload.invoiceNumber).trim(),
+    // Refunds are sent with their number as refId too, which a notice calls merchantReferenceId.
+    invoiceNumber: text(event.payload.invoiceNumber || event.payload.merchantReferenceId).trim(),
     amountCents: Number.isFinite(amount) ? Math.round(amount * 100) : null,
     approved: text(event.payload.responseCode) === '1',
   };
@@ -293,10 +299,35 @@ async function refundedPayment(client: Queryable, transId: string): Promise<{ pa
   return paid ? { paid, amountCents: Number(row.cents) } : null;
 }
 
+/** A refund of ours that Authorize.net is holding, or the CRM has not heard the end of, by its own transaction id. */
+async function heldRefund(client: Sql, event: ParsedWebhookEvent, on: string): Promise<WebhookEffect | null> {
+  const claim = (await client.query(
+    `select c.idempotency_key, c.kind, c.invoice_number, c.detail, c.location_id, c.amount_cents from billing_gateway_claims c
+      where ${UNCLEAR_REFUND} and c.kind = 'refund' and c.gateway_trans_id = $1 limit 1`, [event.transId])).rows[0];
+  if (!claim) return null;
+  if (event.eventType === APPROVED_EVENT && facts(event).approved) {
+    await finishRefund(client, claim as unknown as RefundClaim, { transactionId: event.transId, on });
+    return 'settled';
+  }
+  if (event.eventType !== 'net.authorize.payment.fraud.declined' && event.eventType !== 'net.authorize.payment.void.created') return 'our_own';
+  await client.query(
+    `update billing_gateway_claims set status = 'declined', needs_staff = false, staff_reason = 'refused', updated_at = now()
+      where idempotency_key = $1 and status <> 'approved'`,
+    [claim.idempotency_key]);
+  const detail = (claim as unknown as RefundClaim).detail;
+  const paid = await loadPaidPayment(client, { paymentRef: detail.refundOf });
+  await addPaymentTask(client, {
+    key: `notice:${event.eventType}:${event.transId}`, locationId: text(claim.location_id), memberId: detail.memberId, paymentRef: detail.refundOf,
+    invoiceNumber: paid?.invoiceNumber, title: 'A refund was declined in Authorize.net',
+    body: `The ${dollars(Number(claim.amount_cents))} refund (transaction ${event.transId}) was held for review there and then declined or canceled, so the family did not get the money. It can be refunded again.`,
+  });
+  return 'staff_note';
+}
+
 /** A refund or void the CRM sent. A void keeps the payment's transaction id. A refund has its own. */
 async function ourRefund(client: Sql, event: ParsedWebhookEvent, on: string): Promise<'our_own' | 'settled' | null> {
   const isVoid = event.eventType === 'net.authorize.payment.void.created';
-  const { invoiceNumber, amountCents } = facts(event);
+  const { invoiceNumber, amountCents, approved } = facts(event);
   const sent = (await client.query(
     `select c.idempotency_key, c.kind, c.invoice_number, c.detail, c.status from billing_gateway_claims c
       where c.kind = $1 and c.status = 'approved' and (c.gateway_trans_id = $2 or ($1 = 'void' and c.ref_trans_id = $2)) limit 1`,
@@ -308,6 +339,16 @@ async function ourRefund(client: Sql, event: ParsedWebhookEvent, on: string): Pr
         and case when $1 = 'void' then c.ref_trans_id = $2 else c.invoice_number = $3 and c.amount_cents = $4 end`,
     [isVoid ? 'void' : 'refund', event.transId, invoiceNumber, amountCents])).rows;
   if (waiting.length !== 1) return null;
+  if (!isVoid) {
+    const paid = await loadPaidPayment(client, { paymentRef: text((waiting[0].detail as Record<string, unknown>).refundOf) });
+    // Held for review, or a bank refund, which is reviewed after it is created. Its number is kept and nothing is saved as given back yet.
+    if (!approved || paid?.method === 'bank') {
+      if (approved || text(event.payload.responseCode) === '4') {
+        await client.query(`update billing_gateway_claims set gateway_trans_id = $2, updated_at = now() where idempotency_key = $1`, [waiting[0].idempotency_key, event.transId]);
+      }
+      return 'our_own';
+    }
+  }
   await finishRefund(client, waiting[0] as unknown as RefundClaim, { transactionId: event.transId, on });
   return 'settled';
 }
@@ -317,6 +358,10 @@ const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 /** Runs inside the notice's transaction. */
 export async function reconcileWebhookEvent(client: Sql, event: ParsedWebhookEvent, on: string): Promise<WebhookEffect> {
   const cls = classifyEvent(event.eventType);
+  if (event.transId) {
+    const held = await heldRefund(client, event, on);
+    if (held) return held;
+  }
   if (cls === 'unknown') return 'ignored_unknown';
   if (!event.transId) return 'unmatched';
   const task = async (match: Match, title: string, body: string) => {
@@ -357,7 +402,8 @@ export async function reconcileWebhookEvent(client: Sql, event: ParsedWebhookEve
       return match ? voided(match) : 'unmatched';
     }
     // A refund notice has only the refund's own number. The invoice may point at the payment.
-    const { invoiceNumber, amountCents } = facts(event);
+    const { invoiceNumber, amountCents, approved } = facts(event);
+    if (!approved) return 'unmatched';
     const original = invoiceNumber
       ? (await client.query(
         `select distinct gateway_trans_id from manual_payments where invoice_number = $1 and entry_type = 'payment' and gateway_trans_id is not null`, [invoiceNumber])).rows
@@ -369,7 +415,13 @@ export async function reconcileWebhookEvent(client: Sql, event: ParsedWebhookEve
   }
 
   const match = await findPayment(client, event.transId);
-  if (!match) return 'unmatched';
+  if (!match) {
+    const refund = event.eventType === 'net.authorize.payment.fraud.declined' ? await refundedPayment(client, event.transId) : null;
+    return refund
+      ? task(matchOf(refund.paid), 'A refund was declined in Authorize.net',
+        `The ${dollars(refund.amountCents)} refund (transaction ${event.transId}) was declined there, so the family did not get the money. The payment history still shows it as given back. Refund it in Authorize.net, or pay the family another way.`)
+      : 'unmatched';
+  }
   const held = event.eventType === 'net.authorize.payment.fraud.held';
   if (!held) await reopenReturnedBill(client, event.transId);
   return task(match,

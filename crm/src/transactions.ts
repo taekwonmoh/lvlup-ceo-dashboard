@@ -16,11 +16,11 @@ import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { toCsv } from './financials.ts';
-import { loadMoneyTaken } from './money-back.ts';
+import { loadMoneyTaken, waitingText } from './money-back.ts';
 import type { Queryable } from './payment-link.ts';
 import { plain } from './payments-export.ts';
 import { orderItemsSql, orderListedSql } from './gymdesk-orders.ts';
-import { importedInLedgerSql, importedPriceSql, importedTotalSql } from './payments-ledger.ts';
+import { importedInLedgerSql, importedPriceSql, importedTotalSql, TUITION_KINDS } from './payments-ledger.ts';
 import { assertUuid } from './query.ts';
 import { canRefund, cardRefundsOn, type RefundEnv } from './refund-access.ts';
 import { platformRoleOf } from './scope.ts';
@@ -61,6 +61,10 @@ export type Transaction = {
   refundedCents: number;
   /** A refund with no clear answer yet. */
   waitingCents: number;
+  /** What to do about the refund that is waiting. */
+  waitingNote: string;
+  /** What giving a whole tuition payment back does to its month. */
+  monthNote: string;
   refundableCents: number;
   /** This login can refund this payment here, now. */
   canRefund: boolean;
@@ -165,6 +169,9 @@ export async function listTransactions(db: Queryable, actor: Actor, env: RefundE
                               when status in ('paid', 'approved') then imported_refund else 0 end), 0)::bigint as returned
        from (${FOUND}) f`, values)).rows[0];
   const taken = await loadMoneyTaken(db, rows.filter(row => row.payment_ref && row.type === 'payment').map(row => String(row.payment_ref)));
+  const daily = new Set((await db.query(
+    `select distinct payment_ref::text as ref from manual_payments where payment_ref = any($1::uuid[]) and entry_type = 'payment' and source = 'recurring'`,
+    [rows.flatMap(row => (row.payment_ref && row.type === 'payment' ? [String(row.payment_ref)] : []))])).rows.map(row => String(row.ref)));
   const mayRefund = canRefund(actor);
   const cards = mayRefund && await cardRefundsOn(db, env);
   const transactions = rows.map((row): Transaction => {
@@ -201,8 +208,12 @@ export async function listTransactions(db: Queryable, actor: Actor, env: RefundE
       recordedBy: String(row.recorded_by || ''),
       refundedCents,
       waitingCents,
+      waitingNote: waitingText(back),
+      monthNote: !paymentRef || !String(row.kind || '').split(', ').some(kind => TUITION_KINDS.includes(kind)) ? ''
+        : daily.has(paymentRef) ? 'If you give all of it back, this month stays closed and the CRM does not ask for it again.'
+          : 'If you give all of it back, this month can show as owed again.',
       refundableCents,
-      canRefund: mayRefund && refundableCents > 0 && canSeeLocation(actor, String(row.location_id)) && (byHand || (cards && !!row.txn)),
+      canRefund: mayRefund && refundableCents > 0 && !waitingCents && canSeeLocation(actor, String(row.location_id)) && (byHand || (cards && !!row.txn)),
     };
   });
   const paidCents = Number(sums.paid) || 0;

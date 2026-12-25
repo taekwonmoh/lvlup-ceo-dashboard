@@ -43,38 +43,93 @@ test('a tuition charge that did not go through is closed, saves no payment, and 
   assert.deepEqual(await list(), []);
 });
 
+/** The refund Authorize.net has, for one whose answer the CRM lost. */
+const sentRefund = (id: string, original: string, amount: string, status = 'refundPendingSettlement') =>
+  gateway.transactions.set(id, { status, amount, login: 'login-waunakee', refTransId: original });
+const givenBack = async (ref: string) => (await pool.query(`select entry_type, total_cents, gateway_trans_id from manual_payments where refund_of = $1`, [ref])).rows;
+
 test('a refund that went through is saved, and one that did not gives the amount back to try again', async () => {
   await allowRefunds();
   const sale = await paidByCard();
   gateway.answer = 'drop';
   await refund(sale.ref, 610, 'unclear-refund-00001');
-  await refund(sale.ref, 1500, 'unclear-refund-00002');
   assert.deepEqual(await list(), []);
   await minutesPass();
-  const rows = await list();
-  assert.deepEqual(rows.map((row: any) => [row.kind, row.amountCents, row.transactionId, row.canSettle, row.memberName]).sort(),
-    [['refund', 1500, sale.transactionId, true, 'Riley Sample'], ['refund', 610, sale.transactionId, true, 'Riley Sample']]);
+  assert.deepEqual((await list()).map((row: any) => [row.kind, row.amountCents, row.transactionId, row.heldId, row.canSettle, row.memberName]),
+    [['refund', 610, sale.transactionId, null, true, 'Riley Sample']]);
+  const first = 'refund:unclear-refund-00001';
+  const yes = (transactionId?: string) => ({ outcome: 'charged', transactionId });
   // A lead without revenue may not refund, so may not say one happened.
   assert.equal((await list(plainLead))[0].canSettle, false);
-  assert.equal((await settle(plainLead, 'refund:unclear-refund-00001', { outcome: 'charged', transactionId: '40061000002' })).status, 403);
-  assert.equal((await settle(owner, 'refund:unclear-refund-00001', { outcome: 'charged', transactionId: sale.transactionId })).status, 409);
-  assert.equal((await settle(owner, 'refund:unclear-refund-00001', { outcome: 'charged', transactionId: '40061000002' })).status, 200);
+  const looked = gateway.sent.length;
+  assert.equal((await settle(plainLead, first, yes('40061000002'))).status, 403);
+  assert.equal(gateway.sent.length, looked);
+  assert.equal((await settle(owner, first, yes())).status, 400);
+  assert.equal((await settle(owner, first, yes(sale.transactionId))).body.error.code, 'transaction_used');
+  // What they type has to be this refund, sent.
+  assert.equal((await settle(owner, first, yes('40061000002'))).body.error.code, 'status_unknown');
+  sentRefund('40061000002', sale.transactionId, '5.00');
+  assert.match((await settle(owner, first, yes('40061000002'))).body.error.message, /not this refund/);
+  sentRefund('40061000002', '40010000001', '6.10');
+  assert.match((await settle(owner, first, yes('40061000002'))).body.error.message, /not this refund/);
+  sentRefund('40061000002', sale.transactionId, '6.10', 'declined');
+  assert.match((await settle(owner, first, yes('40061000002'))).body.error.message, /declined or canceled/);
+  assert.deepEqual(await givenBack(sale.ref), []);
+  sentRefund('40061000002', sale.transactionId, '6.10');
+  assert.equal((await settle(owner, first, yes('40061000002'))).status, 200);
+  assert.deepEqual(await givenBack(sale.ref), [{ entry_type: 'refund', total_cents: -610, gateway_trans_id: '40061000002' }]);
+
+  await refund(sale.ref, 1500, 'unclear-refund-00002');
+  await minutesPass();
   assert.equal((await settle(owner, 'refund:unclear-refund-00002', { outcome: 'not_charged' })).status, 200);
-  const back = (await pool.query(`select total_cents, gateway_trans_id from manual_payments where refund_of = $1`, [sale.ref])).rows;
-  assert.deepEqual(back, [{ total_cents: -610, gateway_trans_id: '40061000002' }]);
   assert.deepEqual((await audits()).map(row => row.action), ['refund_checked_sent', 'refund_checked_not_sent']);
   gateway.answer = 'approve';
   assert.equal((await refund(sale.ref, 1501, 'after-settling-000001')).status, 409);
   assert.equal((await refund(sale.ref, 1500, 'after-settling-000002')).status, 201);
 });
 
-test('a void that went through needs no second transaction ID', async () => {
+test('a refund held for review is listed at once and cannot be answered until it is approved or declined', async () => {
+  await allowRefunds();
+  const sale = await paidByCard();
+  for (const [index, status] of ['refundPendingSettlement', 'declined'].entries()) {
+    gateway.answer = 'hold';
+    const key = `refund:held-refund-000000${index}`;
+    await refund(sale.ref, 100, key.slice(7));
+    const heldId = String(gateway.nextTrans);
+    assert.deepEqual((await list()).map((row: any) => [row.key, row.heldId]), [[key, heldId]]);
+    for (const outcome of ['charged', 'not_charged']) {
+      const early = await settle(owner, key, { outcome });
+      assert.deepEqual([early.status, early.body.error.code], [409, 'answer_differs']);
+      assert.match(early.body.error.message, /still holding this refund.*Nothing was saved/);
+    }
+    gateway.reports = 'drop';
+    assert.equal((await settle(owner, key, { outcome: 'not_charged' })).body.error.code, 'status_unknown');
+    gateway.reports = 'on';
+    // A second refund is refused all this time.
+    gateway.answer = 'approve';
+    assert.equal((await refund(sale.ref, 100, `held-second-000000${index}`)).status, 409);
+    gateway.transactions.get(heldId)!.status = status;
+    const sent = status === 'refundPendingSettlement';
+    assert.equal((await settle(owner, key, { outcome: sent ? 'not_charged' : 'charged' })).status, 409);
+    // Its number is known, so nobody types it.
+    assert.deepEqual((await settle(owner, key, { outcome: sent ? 'charged' : 'not_charged' })).body, { settled: true, charged: sent, recorded: sent });
+    assert.deepEqual(await list(), []);
+  }
+  assert.deepEqual((await givenBack(sale.ref)).map(row => row.total_cents), [-100]);
+  assert.equal((await refund(sale.ref, 2010, 'after-the-holds-00001')).status, 201);
+});
+
+test('a canceled charge needs no second transaction ID, and Authorize.net has to agree', async () => {
   await allowRefunds();
   const sale = await paidByCard({ status: 'capturedPendingSettlement' });
   gateway.answer = 'drop';
   await refund(sale.ref, 2110, 'unclear-void-0000001');
   await minutesPass();
+  const key = 'refund:unclear-void-0000001';
   assert.equal((await list())[0].kind, 'void');
-  assert.equal((await settle(owner, 'refund:unclear-void-0000001', { outcome: 'charged' })).status, 200);
-  assert.equal((await pool.query(`select entry_type from manual_payments where refund_of = $1`, [sale.ref])).rows[0].entry_type, 'void');
+  assert.match((await settle(owner, key, { outcome: 'charged' })).body.error.message, /does not show this charge as canceled/);
+  gateway.transactions.get(sale.transactionId)!.status = 'voided';
+  assert.match((await settle(owner, key, { outcome: 'not_charged' })).body.error.message, /it did go through/);
+  assert.equal((await settle(owner, key, { outcome: 'charged' })).status, 200);
+  assert.equal((await givenBack(sale.ref))[0].entry_type, 'void');
 });

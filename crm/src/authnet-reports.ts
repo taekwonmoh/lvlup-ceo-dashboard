@@ -100,6 +100,16 @@ export async function fetchTransactionDetails(
   };
 }
 
+/**
+ * Where a refund stands, from its own transaction status. Under Review and Failed Review are
+ * for bank refunds. "other" is a word that does not say whether the money went.
+ */
+export function refundStage(status: string): 'sent' | 'reviewed' | 'stopped' | 'other' {
+  if (['refundPendingSettlement', 'refundSettledSuccessfully', 'approvedReview'].includes(status)) return 'sent';
+  if (['FDSPendingReview', 'FDSAuthorizedPendingReview', 'underReview'].includes(status)) return 'reviewed';
+  return ['declined', 'voided', 'expired', 'failedReview'].includes(status) ? 'stopped' : 'other';
+}
+
 export type SettledBatch = { batchId: string; settledAt: string | null };
 
 /** Batches settled in a window. Authorize.net allows at most 31 days in one request. */

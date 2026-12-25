@@ -183,7 +183,7 @@
   function statusText(ctx, row) {
     if (row.type === 'credit') return row.creditCents < 0 ? 'Given back' : 'No money moved';
     if (row.type !== 'payment') return WENT_BACK[row.type] || row.type;
-    if (row.status === 'partly_refunded') return ctx.money(row.refundedCents) + ' given back';
+    if (row.status === 'partly_refunded') return 'Partly refunded (' + ctx.money(row.refundedCents) + ' given back)';
     return STATUS[row.status] || row.status;
   }
 
@@ -198,11 +198,12 @@
     var esc = ctx.esc;
     var school = ctx.school(row.locationId);
     var facts = [day(row.paidOn), where === 'list' ? (school && school.name) || row.locationId : '', row.method, statusText(ctx, row)].filter(Boolean).join(' · ');
-    var more = [parts(ctx, row), row.invoiceNumber ? 'Invoice ' + row.invoiceNumber : '', row.transactionId ? 'Transaction ' + row.transactionId : '', row.note].filter(Boolean).join(' · ');
+    var more = [parts(ctx, row), row.invoiceNumber ? 'Invoice ' + row.invoiceNumber : '', row.transactionId ? 'Transaction ' + row.transactionId : '', row.note,
+      row.source === 'gymdesk' && row.type === 'payment' && (row.status === 'paid' || row.status === 'approved') ? 'Taken in GymDesk, so refund it there' : ''].filter(Boolean).join(' · ');
     var title = where === 'list' ? [row.memberName || 'No name', row.description || row.kind].filter(Boolean).join(' · ') : row.description || row.kind || 'Payment';
     return '<div class="card tx-live"><div class="split"><strong>' + esc(title) + '</strong><strong class="tabular' + (row.amountCents < 0 ? ' tx-neg' : '') + '">' + esc(ctx.money(row.type === 'credit' ? Math.abs(row.creditCents) : row.amountCents)) + '</strong></div>' +
       '<div class="meta">' + esc(facts) + '</div>' + (more ? '<div class="meta">' + esc(more) + '</div>' : '') +
-      (row.waitingCents ? '<p class="note">A refund of ' + esc(ctx.money(row.waitingCents)) + ' has no clear answer yet. It is listed under Charges to check.</p>' : '') +
+      (row.waitingCents ? '<p class="note">' + esc(row.waitingNote || 'A refund of ' + ctx.money(row.waitingCents) + ' has no clear answer yet. It is listed under Charges to check.') + '</p>' : '') +
       (row.canRefund ? '<button type="button" class="textbtn" data-act="tx-refund" data-where="' + where + '" data-index="' + index + '" data-ref="' + esc(row.paymentRef) + '">Refund</button>' : '') + '</div>';
   }
 
@@ -281,7 +282,8 @@
     } else if (refund.step === 'confirm') {
       body = '<p><strong>' + (byHand ? 'Record ' + esc(ctx.money(centsOf(refund.amount))) + ' given back?' : 'Give back ' + esc(ctx.money(centsOf(refund.amount))) + ' to ' + esc(row.method) + '?') + '</strong></p>' +
         '<p class="meta">' + esc(refund.reason) + '</p>' +
-        (byHand ? '<p class="meta">This only records it. Hand over the money yourself.</p>' : '') + alert +
+        (byHand ? '<p class="meta">This only records it. Hand over the money yourself.</p>'
+          : centsOf(refund.amount) === row.amountCents ? '<p class="meta">If the payment has not settled yet, the charge is canceled instead.</p>' : '') + alert +
         '<div class="pipe-actions"><button type="button" class="big primary" data-act="tx-refund-send"' + off + '>' + (refund.busy ? 'Sending…' : byHand ? 'Record it' : 'Refund now') + '</button>' +
         // Once it was sent and not answered, a changed amount would be a second refund.
         (refund.unsure ? close.replace('Cancel', 'Close') : '<button type="button" class="ghost" data-act="tx-refund-back"' + off + '>Back</button>') + '</div>';
@@ -289,7 +291,7 @@
     return '<div class="sheet"><button type="button" class="sheet-back" data-act="tx-refund-close" aria-label="Close"' + off + '></button>' +
       '<div class="panel" role="dialog" aria-modal="true" aria-label="Refund"><h2>Refund</h2>' +
       '<p class="lede">' + esc([row.memberName, row.description || row.kind, day(row.paidOn), ctx.money(row.amountCents)].filter(Boolean).join(' · ')) + '</p>' + body +
-      (refund.step === 'edit' ? '<p class="meta">A refund does not cancel a membership, class, event, or shop order. Do that separately.</p>' : '') + '</div></div>';
+      (refund.step === 'edit' ? '<p class="meta">A refund does not cancel a membership, class, event, or shop order. Do that separately.' + (row.monthNote ? ' ' + esc(row.monthNote) : '') + '</p>' : '') + '</div></div>';
   }
 
   function review(ctx) {
@@ -329,6 +331,10 @@
       if (res && res.ok && body.refunded === true) {
         mine.step = 'done';
         mine.message = doneText(ctx, body);
+      } else if (code === 'already_voided') {
+        // Nothing is left to give back, so there is no next try.
+        mine.step = 'unclear';
+        mine.message = body.error.message;
       } else if (refused && (!mine.unsure || code === 'refund_refused' || code === 'request_reused')) {
         // A clear no. The next try is a new request.
         mine.unsure = false;
@@ -348,6 +354,7 @@
       }
       if (mine.step !== 'edit') {
         readAgain();
+        if (mine.step === 'unclear' && root.CrmPaymentChecks) root.CrmPaymentChecks.readAgain();
         if (ctx.memberChanged && mine.row.memberId) ctx.memberChanged(mine.row.memberId);
       }
       ctx.render();
