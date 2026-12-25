@@ -493,6 +493,7 @@ test('an unused credit can be canceled with a reason; a used one cannot; both ar
 });
 
 test('every school works, and a login only reaches its own', async () => {
+  await w.pool.query(`update merchant_accounts set tuition_billing_on = true, billing_start_on = '2027-01-01'`);
   for (const location of ['waunakee', 'eastmad', 'verona', 'deforest', 'goninjaW', 'goninjaV']) {
     const kid = await w.kid({ location, cents: 23900 });
     const done = await credit(kid, 16000, { locationId: location, ...forPayment(kid, '2027-01-01') });
@@ -536,6 +537,20 @@ test('a payment GymDesk still collects cannot take a credit here', async () => {
   await credit(kid, 5000);
   await w.through('2027-02-01', '2027-02-01');
   assert.deepEqual([cents(), await left()], [[5000], 0]);
+});
+
+test('with no start date, or billing off at the school, no payment here can take a credit, and it waits', async () => {
+  const kid = await w.kid({ cents: 9450, dueOn: '2027-01-12' });
+  for (const off of ['billing_start_on = null', `billing_start_on = '2027-01-01', tuition_billing_on = false`]) {
+    await w.pool.query(`update merchant_accounts set ${off} where location_id = 'waunakee'`);
+    await refuses(credit(kid, 5000, forPayment(kid, '2027-01-12')), 'gymdesk_collects');
+    const seen = await look(kid);
+    assert.deepEqual([seen.gymdeskCollects, seen.payments[0].chargedHere, seen.choices.map((row: any) => row.appliesTo)], [['waunakee'], false, ['student']], off);
+  }
+  const { seen } = await credit(kid, 15000);
+  assert.deepEqual([seen.lowered, seen.laterCents], [[], 15000]);
+  await w.pool.query(`update merchant_accounts set tuition_billing_on = true where location_id = 'waunakee'`);
+  assert.deepEqual([(await look(kid)).payments[0].chargedHere, (await look(kid)).payments[0].totalCents], [true, 0]);
 });
 
 test('a payment that is over the daily limit, late, or waiting for a person keeps the credit safe', async () => {

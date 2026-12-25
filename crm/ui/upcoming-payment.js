@@ -69,11 +69,11 @@
     var due = nextPayment(who, next);
     return head + '<div class="split"><div><div class="meta">' + esc([next.planName, next.nextBillOn ? 'due ' + day(next.nextBillOn) : ''].filter(Boolean).join(' · ')) + '</div><strong>' + esc(ctx.money(next.amountCents)) + '</strong></div>' +
       (next.canChangePrice ? '<button type="button" class="ghost" data-act="up-edit" data-id="' + esc(who.id) + '">Change price</button>' : '') + '</div>' +
-      (due && due.creditCents && !next.deskCollects ? sums(ctx, due) : '') +
+      (due && due.creditCents && due.chargedHere !== false && !next.deskCollects && !next.gymdeskCollects ? sums(ctx, due) : '') +
       (STOPPED[next.membershipStatus] ? '<p class="note">' + STOPPED[next.membershipStatus] + '</p>' : '') +
       (next.onlyNext ? '<p class="meta">' + esc(onceText(ctx, next.onlyNext, next.nextBillOn)) + '</p>' : '') +
       (next.later ? '<p class="meta">' + esc(laterText(ctx, next)) + '</p>' : '') +
-      (next.gymdeskCollects ? '<p class="meta">GymDesk collects this payment for now.</p>'
+      (next.gymdeskCollects ? gymdeskTakes(ctx, who)
         : next.paidAtDesk ? '<p class="meta">This payment is already recorded as paid.</p>'
         : next.deskCollects && !STOPPED[next.membershipStatus] ? '<p class="note">Nobody collects this by itself yet. Take it at the desk.' +
           (due && due.creditCents ? ' The credit is not used on a payment taken at the desk. It waits for the first payment charged here.' : '') + '</p>' : '') + '</div>';
@@ -81,6 +81,14 @@
 
   function gymdesk(next) {
     return next.gymdeskCollects ? '<p class="note">GymDesk still collects the next payment. Change the price in GymDesk too, or the family pays the old one.</p>' : '';
+  }
+
+  /** A credit here does not reach GymDesk. Lowering it there too would give the family the credit twice. */
+  function gymdeskTakes(ctx, who) {
+    var got = credits[who.id];
+    var left = got && got.body ? got.body.leftCents : 0;
+    return !left ? '<p class="meta">GymDesk collects this payment for now.</p>'
+      : '<p class="note">GymDesk collects this payment for now and takes the full price. The ' + ctx.esc(ctx.money(left)) + ' credit waits for the first payment charged here. To give it sooner, lower the payment in GymDesk and cancel the credit here.</p>';
   }
 
   // ---- Credits ----------------------------------------------------------------
@@ -151,13 +159,13 @@
     var off = add.busy ? ' disabled' : '';
     var alert = add.message ? '<p class="note" role="alert">' + esc(add.message) + '</p>' : '';
     var at = function (ids) { return esc(ids.map(function (id) { return schoolName(ctx, id); }).join(' and ')); };
-    var gymdesk = (body.gymdeskCollects.length ? '<p class="note">GymDesk still collects some payments at ' + at(body.gymdeskCollects) + '. A credit added here does not change those. Lower them in GymDesk.</p>' : '') +
+    var gymdesk = (body.gymdeskCollects.length ? '<p class="note">GymDesk still collects some payments at ' + at(body.gymdeskCollects) + '. A credit added here does not change those. GymDesk still takes the full price. The credit waits for the first payment charged here.</p>' : '') +
       ((body.deskCollects || []).length ? '<p class="note">The desk takes some payments by hand at ' + at(body.deskCollects) + '. A credit added here is not used on those. It waits for the first payment charged here.</p>' : '');
     if (add.effect) {
       var rows = add.effect.lowered;
       return '<div class="card"><p><strong>Add a ' + esc(ctx.money(add.cents)) + ' credit?</strong></p><p class="meta">' + esc([choiceText(ctx, body, add.choice), add.reason].join(' · ')) + '</p>' +
         rows.map(function (row) { return '<div class="meta">' + esc([row.memberNames, row.planName, 'due ' + day(row.dueOn)].filter(Boolean).join(' · ')) + '</div>' + sums(ctx, row); }).join('') +
-        (add.effect.laterCents ? '<p class="meta">' + esc(ctx.money(add.effect.laterCents)) + ' stays on the account for payments after that.</p>' : rows.length ? '<p class="meta">Payments after that are back to the normal price.</p>' : '') +
+        (add.effect.laterCents ? '<p class="meta">' + esc(ctx.money(add.effect.laterCents)) + (rows.length ? ' stays on the account for payments after that.' : ' waits on the account for the first payment charged here.') + '</p>' : rows.length ? '<p class="meta">Payments after that are back to the normal price.</p>' : '') +
         '<p class="meta">The normal price does not change. Nothing is charged now.</p>' + gymdesk + alert +
         '<div class="profile-actions"><button type="button" class="big primary" data-act="uc-save"' + off + '>' + (add.busy ? 'Adding…' : 'Add the credit') + '</button><button type="button" class="big" data-act="uc-back"' + off + '>Back</button></div></div>';
     }
