@@ -352,6 +352,21 @@ async function decideSchedule(pool: SqlPool, env: RecurringBillingEnv, deps: Dai
     });
     return { status: 'moved', nextBillOn: to };
   }
+  if (action === 'stop_duplicate') {
+    if (!note) throw new CrmError(400, 'note_required', 'Add a short note about why.');
+    await withTx(pool, async client => {
+      const stopped = await client.query(
+        `update imported_billing_schedules s set schedule_status = 'cancelled', crm_date_owned = true
+          where s.id = $1 and s.schedule_status = 'active'
+            and exists (select 1 from (select o.id from imported_billing_schedules o
+                                        where o.membership_id = s.membership_id and o.id <> s.id and o.schedule_status = 'active' for update) other)`,
+        [schedule.id],
+      );
+      if (!stopped.rowCount) throw new CrmError(409, 'only_schedule', 'This is the member\'s only billing schedule. To stop it, cancel or hold the membership.');
+      await audit(client, actor, 'billing_duplicate_stopped', entity, { note });
+    });
+    return { status: 'stopped', nextBillOn: null };
+  }
   if (action !== 'paid' && action !== 'waive') throw new CrmError(400, 'bad_action', 'Choose what to do with this bill.');
   if (!note) throw new CrmError(400, 'note_required', 'Add a short note about why.');
   const plan = await planBillingRun(pool, { on: today, locationIds: [locationId], scheduleIds: [schedule.id] });

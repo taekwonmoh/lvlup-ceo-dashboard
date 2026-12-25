@@ -251,7 +251,10 @@ test('a load stops lines GymDesk no longer has only while GymDesk still bills, a
 });
 
 test('a load does not undo a cancel, a plan change, or a sign-up made here', async () => {
-  await load([{ id: '10000530' }, { id: '10000531' }]);
+  await load([{ id: '10000530' }, { id: '10000531' }, { id: '10000532' }]);
+  const [yearPaid] = await lines('10000532');
+  const year = await w.plan('waunakee', 'Paid Year', 100000, 'prepaid_term');
+  await post(`/v1/memberships/${yearPaid.membership_id}/transfer`, { toPlanId: year });
   const [cancelled] = await lines('10000530');
   const [changed] = await lines('10000531');
   const member = await w.one('select member_id::text as id from membership_members where membership_id = $1', [cancelled.membership_id]);
@@ -260,7 +263,8 @@ test('a load does not undo a cancel, a plan change, or a sign-up made here', asy
   await post(`/v1/memberships/${changed.membership_id}/transfer`, { toPlanId: plan, toLocationId: 'eastmad' });
   const signup = await w.kid({ schedule: false });
   await w.pool.query(`insert into imported_billing_schedules (location_id, gymdesk_member_id, membership_id, plan_name, amount_cents, billing_cadence, schedule_status, crm_next_bill_on, source, crm_date_owned, crm_amount_owned) values ('waunakee', 'crm:x', $1, 'Standard', 10000, 'monthly', 'active', '2027-01-01', 'crm', true, true)`, [signup.membership]);
-  await load([{ id: '10000530' }, { id: '10000531' }]);
+  await load([{ id: '10000530' }, { id: '10000531' }, { id: '10000532' }]);
+  assert.equal((await lines('10000532')).filter(row => row.status === 'active').length, 0, 'paid for the year, so no monthly bill');
   const stopped = await lines('10000530');
   assert.equal(stopped.filter(row => row.status === 'active').length, 0, JSON.stringify(stopped));
   const kept = (await lines('10000531')).filter(row => row.status === 'active');

@@ -183,6 +183,13 @@ test('two active schedules charge neither', async () => {
   assert.deepEqual(run.lines.map(line => [line.status, line.reason]), [['decision', 'two_schedules'], ['decision', 'two_schedules']]);
   assert.equal(w.charges.length, 0);
   await refuses(staffCall('POST', `/v1/admin/billing/schedules/${kid.schedule}/decide`, { action: 'charge_now', confirm: true, expectedCents: 10000 }), 'not_chargeable');
+  // Stopping one frees the other, and the last one cannot be stopped this way.
+  const other = run.lines.find(line => line.scheduleId !== kid.schedule)!.scheduleId;
+  await refuses(staffCall('POST', `/v1/admin/billing/schedules/${other}/decide`, { action: 'stop_duplicate' }), 'note_required');
+  await staffCall('POST', `/v1/admin/billing/schedules/${other}/decide`, { action: 'stop_duplicate', note: 'Entered twice' });
+  await refuses(staffCall('POST', `/v1/admin/billing/schedules/${kid.schedule}/decide`, { action: 'stop_duplicate', note: 'x' }), 'only_schedule');
+  await w.run();
+  assert.deepEqual(w.charges.map(charge => charge.cents), [10000]);
 });
 
 test('a decline is tried again after 3 and 7 days, then left for staff, and next month still bills', async () => {

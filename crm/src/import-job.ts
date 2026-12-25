@@ -2098,8 +2098,8 @@ export async function importBillingSchedules(client: Db, input: {
       billing_cadence: cadence,
       discount_bps: discountBps,
       payment_method_type: s.paymentMethodType || null,
-      // Cancelled here. The export may be from before that.
-      schedule_status: membership.cancelled ? 'cancelled' : s.status || 'active',
+      // Cancelled or stopped here. The export may be from before that.
+      schedule_status: membership.cancelled || ((prev?.crm_date_owned || prev?.crm_amount_owned) && prev.schedule_status === 'cancelled') ? 'cancelled' : s.status || 'active',
       merchant_location_id: merchantLocationId,
       gymdesk_next_bill_on: gymdeskNextBillOn,
       paid_through_on: membership.paidThroughOn,

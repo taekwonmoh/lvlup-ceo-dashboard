@@ -210,7 +210,7 @@ export async function restartMembership(client: Sql, input: { membershipId: stri
   const schedule = (await client.query(
     `select id::text as id, billing_cadence, crm_next_bill_on::text as crm_next_bill_on, gymdesk_next_bill_on::text as gymdesk_next_bill_on
        from imported_billing_schedules where membership_id = $1 and schedule_status = 'cancelled'
-      order by coalesce(crm_next_bill_on, gymdesk_next_bill_on) desc nulls last, id limit 1 for update`,
+      order by crm_billed_through_on desc nulls last, coalesce(crm_next_bill_on, gymdesk_next_bill_on) desc nulls last, id limit 1 for update`,
     [input.membershipId],
   )).rows[0];
   if (!schedule) return null;
