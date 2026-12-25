@@ -26,7 +26,7 @@
 
   function callSchool(locationId) {
     var phone = PHONES[locationId];
-    return phone ? 'call the school at <a href="tel:+1' + phone.replace(/\D/g, '') + '">' + phone + '</a>' : 'call the school';
+    return phone ? 'call the school at ' + phone : 'call the school';
   }
 
   function newKey() {
