@@ -13,7 +13,7 @@ import { CrmError } from './errors.ts';
 import { lockPayment } from './money-back.ts';
 import type { Queryable } from './payment-link.ts';
 import { addPaymentTask } from './payment-tasks.ts';
-import { TUITION_KINDS } from './payments-ledger.ts';
+import { newSales, ordinarySales, TUITION_KINDS } from './payments-ledger.ts';
 import type { PosCategoryId } from './pos-charge.ts';
 import { assertUuid } from './query.ts';
 
@@ -32,6 +32,8 @@ export type DeskDue = {
   seenCents?: number;
   /** Ordinary sales counted for it, so only the rest is taken now. They are saved as this bill's own with the payment. */
   countedSales?: CountedSale[];
+  /** The family's ordinary tuition sales when this was looked at. One that is not among them was saved since, and it may be for the same month. */
+  seenSales?: string[];
 };
 
 type Wanted = {
@@ -61,6 +63,8 @@ export async function resolveDue(db: Queryable, actor: Actor, raw: unknown, sale
 async function billDue(db: Queryable, actor: Actor, due: Record<string, unknown>, sale: Wanted): Promise<DeskDue> {
   const scheduleId = assertUuid(String(due.scheduleId ?? ''));
   const dueOn = asDay(due.dueOn);
+  // Before the bill itself, so a sale saved between the two looks is told as new.
+  const seenSales = (await ordinarySales(db, scheduleId)).map(row => row.ref);
   const bill = dueOn ? await billToTake(db, scheduleId, dueOn) : null;
   if (!bill || !canSeeLocation(actor, bill.locationId) || !sale.memberId || !bill.memberIds.includes(sale.memberId) || bill.locationId !== sale.locationId) {
     throw new CrmError(409, 'bill_changed', `This payment is not on this member any more. Open the profile again. ${sale.nothing}`);
@@ -69,7 +73,7 @@ async function billDue(db: Queryable, actor: Actor, due: Record<string, unknown>
   const found: DeskDue = {
     key: `bill:${scheduleId}:${bill.paidOnDay}`, category: goNinja(bill.locationId) ? 'gn_classes' : 'tuition', addsFee: true,
     membershipId: bill.membershipId, periodOn: bill.paidOnDay, refId: null, ...(bill.seenCents > 0 ? { seenCents: bill.seenCents } : {}),
-    ...(bill.countedSales.length ? { countedSales: bill.countedSales } : {}),
+    ...(bill.countedSales.length ? { countedSales: bill.countedSales } : {}), seenSales,
   };
   // A card with no answer has its own message, which says where to look.
   if (bill.state !== 'desk') await assertNotPaid(db, found, sale.nothing);
@@ -82,6 +86,11 @@ async function billDue(db: Queryable, actor: Actor, due: Record<string, unknown>
       `A payment of ${bill.look.map(row => `$${(row.cents / 100).toFixed(2)} on ${row.on}`).join(' and ')} may already cover this. Open the profile again and check it first. ${sale.nothing}`);
   }
   return found;
+}
+
+/** Tuition for one family is saved one sale at a time, so whichever is second sees the first. Held until the transaction ends. */
+export async function lockTuition(client: Queryable, familyId: string): Promise<void> {
+  await client.query('select pg_advisory_xact_lock(hashtext($1))', [`tuition-sale:${familyId}`]);
 }
 
 async function eventDue(db: Queryable, actor: Actor, id: string, sale: Wanted): Promise<DeskDue> {
@@ -140,6 +149,11 @@ export async function assertNotPaid(db: Queryable, due: DeskDue, nothing: string
 export async function lockDue(client: Queryable, due: DeskDue, nothing: string, saleKey: string): Promise<void> {
   await client.query(`select pg_advisory_xact_lock(hashtext($1))`, [`due:${due.key}`]);
   await assertNotPaid(client, due, nothing, saleKey);
+  if (due.membershipId) {
+    const family = (await client.query('select family_id::text as id from memberships where id = $1', [due.membershipId])).rows[0];
+    if (family) await lockTuition(client, String(family.id));
+    if ((await newSales(client, due)).length) throw new CrmError(409, 'total_changed', `Another tuition payment for this family was saved just now. Open the profile again. ${nothing}`);
+  }
   await assertStillCounted(client, due.countedSales || [], nothing);
 }
 

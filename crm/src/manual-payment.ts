@@ -33,7 +33,7 @@ import { assertNoCardCharge, cashKey, earlierCash, itemList, lockSaleNumber } fr
 import { claimKeyOk } from './gateway-claim.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { chicagoToday } from './dates.ts';
-import { lockDue, resolveDue, type DeskDue } from './desk-due.ts';
+import { lockDue, lockTuition, resolveDue, type DeskDue } from './desk-due.ts';
 import { settleAfterDeskPayment } from './desk-settle.ts';
 import type { FollowUpDeps } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
@@ -284,13 +284,15 @@ export async function persistManualPayment(
       await assertNoCardCharge(client, saleKey);
       if (due) await lockDue(client as unknown as Queryable, due, 'Nothing was recorded.', saleKey);
     }
+    // Saved with the time its turn came, not the time it began to wait, so the order of two payments is right.
+    if (!due && target.familyId && lines.some(line => TUITION_KINDS.includes(line.category))) await lockTuition(client as unknown as Queryable, target.familyId);
     for (const [index, line] of lines.entries()) {
       const row = await client.query(
         `insert into manual_payments
            (payment_ref, location_id, member_id, family_id, paid_on, amount_cents, status, kind,
             method, method_label, check_number, note, source, recorded_by,
-            tax_cents, description, ref_id, qty, line_no, claim_key, membership_id, period_on)
-         values ($1, $2, $3, $4, $5::date, $6, 'paid', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20::uuid, $21::date)
+            tax_cents, description, ref_id, qty, line_no, claim_key, membership_id, period_on, recorded_at)
+         values ($1, $2, $3, $4, $5::date, $6, 'paid', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20::uuid, $21::date, clock_timestamp())
          on conflict (claim_key, entry_type, line_no) where claim_key is not null do nothing`,
         [
           paymentRef,

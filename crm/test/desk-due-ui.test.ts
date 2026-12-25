@@ -1,6 +1,7 @@
 /** Taking one payment from where it is owed: the Upcoming payment card, and an event's roster. Invented people. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { ANA, EVENT, full, ok } from './live-desk-fixtures.ts';
 import { bootDesk, type Reply } from './live-desk-harness.ts';
 
@@ -114,6 +115,8 @@ test('an older month still owed, the rest of a month, a month paid ahead, and a 
   const look = await show({ deskOpen: { ...open, look: [{ on: '2026-11-25', cents: 30000 }] } });
   assert.match(look.text(), /Look first: \$300\.00 on Nov 25, 2026 was already paid and may be for this payment\..* It was for something else\. Take this payment/);
   assert.deepEqual(await take(look), [{ scheduleId: 's1', dueOn: '2026-12-25', looked: true }, 15000]);
+  // Long words go on a second line. On one line the button is wider than a phone.
+  assert.match(readFileSync(new URL('../ui/desk-live.css', import.meta.url), 'utf8'), /\.big\[data-act="take-bill"\] \{ white-space: normal;/);
   const waits = await show({ deskBill: null, deskOpen: { ...open, why: 'The cardholder disputed this payment.' } });
   assert.match(waits.text(), /Nobody collects this by itself yet\. The cardholder disputed this payment\./);
   assert.doesNotMatch(waits.html(), /take-bill/);

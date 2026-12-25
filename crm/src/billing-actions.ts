@@ -18,7 +18,7 @@
 import { assertFinance, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { addDays } from './billing.ts';
-import { paidCents, paymentsUsed, planFamily, withCredit } from './billing-family.ts';
+import { paidCents, partKept, paymentsUsed, planFamily, withCredit } from './billing-family.ts';
 import { markPaidTwiceSeen, paidTwice } from './billing-gymdesk-check.ts';
 import { answerBill, closeBill } from './billing-items.ts';
 import { liveGatesOpen, nextRun } from './billing-next-run.ts';
@@ -224,8 +224,9 @@ async function resolveItem(pool: SqlPool, env: RecurringBillingEnv, deps: DailyR
     if (!note) throw new CrmError(400, 'note_required', 'Add a short note about why.');
     const on = chicagoToday(now);
     const line = (await planFamily(pool, { scheduleId: item.scheduleId, on })).lines.find(found => found.itemId === item.id);
-    const settledWith = action === 'waive' ? [] : paymentsUsed(line, body.payment);
+    const settledWith = action === 'waive' ? partKept(line) : paymentsUsed(line, body.payment);
     await withTx(pool, async client => {
+      if (action === 'waive' && line) await stillPaid(client, { ...line, settledWith });
       const closed = await closeBill(client, { itemId: item.id, status: action === 'waive' ? 'waived' : 'settled', by: String(actor.email || ''), note, settledWith });
       if (!closed) throw new CrmError(409, 'already_closed', 'This bill is already closed.');
       // Nobody owes it, so nobody's credit pays for it. A payment for the whole price does not need the credit either.
@@ -367,7 +368,7 @@ async function decideSchedule(pool: SqlPool, env: RecurringBillingEnv, deps: Dai
   const closing = withCredit(line, creditCents);
   await withTx(pool, async client => {
     // What the register already has for it stays with the bill, whoever pays the rest.
-    const kept = line.action === 'settle' ? [] : line.settledWith;
+    const kept = partKept(line);
     if (line.membershipId) await lockHolds(client, line.membershipId);
     await stillPaid(client, { ...line, settledWith: kept });
     await lockDue(client, line);

@@ -3,6 +3,7 @@
  * Saves only. Nothing here charges a card.
  */
 import { owedAgainNow, type SettledPart } from './billing-plan.ts';
+import { moveEmptyMonths } from './billing-schedule.ts';
 import type { Queryable } from './payment-link.ts';
 import { TUITION_KINDS } from './payments-ledger.ts';
 import type { Sql } from './query.ts';
@@ -225,6 +226,7 @@ export async function reopenRefundedBills(db: Sql, input: { paymentRef: string; 
             settled_with = (select jsonb_agg(x || jsonb_build_object('cents', 0, 'backCents', coalesce((x->>'backCents')::int, 0) + (x->>'cents')::int)) from jsonb_array_elements(i.settled_with) x)
       where i.id = $1`, [bill.itemId]);
   await saveOwedAgain(db, schedules);
+  if (rows.length) await moveEmptyMonths(db, schedules, false);
   return rows.length;
 }
 
@@ -269,6 +271,10 @@ export async function reopenSettledBills(db: Sql, input: { paymentRef: string; k
     await reopenAt(db, bill.id, owed + (isOpen(bill) ? Number(bill.amount_cents) : 0), bill.reason === 'payment_disputed' ? 'payment_disputed' : why, parts);
     opened += 1;
   }
-  if (opened) await saveOwedAgain(db, bills.map(bill => String(bill.schedule_id)));
+  if (opened) {
+    const schedules = bills.map(bill => String(bill.schedule_id));
+    await saveOwedAgain(db, schedules);
+    await moveEmptyMonths(db, schedules, false);
+  }
   return opened;
 }

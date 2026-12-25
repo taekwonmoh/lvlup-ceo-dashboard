@@ -10,10 +10,11 @@
 import { LOCATION_IDS } from './automations.ts';
 import { planFamily } from './billing-family.ts';
 import type { PlanLine } from './billing-plan.ts';
+import { moveEmptyMonths } from './billing-schedule.ts';
 import { Changed, finishRun, settleLine, skipLine, startRun, stillPaid, type RunContext, type RunLine } from './daily-recurring-billing.ts';
 import { chicagoToday } from './dates.ts';
 import { TUITION_KINDS } from './payments-ledger.ts';
-import type { SqlPool } from './query.ts';
+import { withTx, type SqlPool } from './query.ts';
 
 /** Who closed them, on the run these are saved with. The list of billing runs leaves it out. */
 export const DESK_RUN_ACTOR = 'system:desk-payments';
@@ -32,7 +33,8 @@ export async function settleDeskBills(pool: SqlPool, input: { familyId?: string 
   const today = chicagoToday(now);
   const out = { families: 0, closed: 0, failed: 0 };
   const found = (await pool.query(
-    `select (array_agg(s.id::text order by s.id))[1] as schedule_id, array_agg(distinct s.location_id) as schools
+    `select (array_agg(s.id::text order by s.id))[1] as schedule_id, array_agg(distinct s.location_id) as schools,
+            array_agg(s.id::text) filter (where exists (select 1 from recurring_billing_items i where i.schedule_id = s.id and i.needs_staff)) as open
        from imported_billing_schedules s join memberships ms on ms.id = s.membership_id
       where s.source = 'crm' and ms.family_id is not null and (($1::uuid is null and $3::uuid is null) or ms.family_id = $1::uuid
               -- The membership can still be billed to the household the student was in before.
@@ -45,6 +47,7 @@ export async function settleDeskBills(pool: SqlPool, input: { familyId?: string 
   for (const family of found) {
     out.families += 1;
     try {
+      if (family.open) await withTx(pool, client => moveEmptyMonths(client, family.open, true));
       const { lines, config } = await planFamily(pool, { scheduleId: String(family.schedule_id), on: today });
       const ready = lines.filter(line => closes(line, today) || moves(line, today));
       if (!ready.length) continue;
