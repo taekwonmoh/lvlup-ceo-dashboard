@@ -457,7 +457,8 @@ function previewOf(value: unknown, max = 140): string {
  * Normalized to { direction, channel, party, to, subjectOrPreview, body, status, at } and
  * returned newest-first. Filterable by channel and direction; paginated with a `before`
  * timestamp cursor. Staff-only; an owner sees every school, other staff see their own
- * locations. A row with no location is for an owner, or staff who have every school.
+ * locations. A row with no location is for an owner, or staff who have every school. A
+ * student at a school the reader does not have is not named: the phone or email shows.
  * Reading only — no send path here.
  */
 async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams) {
@@ -540,7 +541,8 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          'out',
          'sent',
          o.channel,
-         nullif(btrim(coalesce(om.first_name, '') || ' ' || coalesce(om.last_name, '')), ''),
+         case when $1 = 'owner' or om.location_id = any($2::text[])
+              then nullif(btrim(coalesce(om.first_name, '') || ' ' || coalesce(om.last_name, '')), '') end,
          case when o.idempotency_key like 'staff-message:%' then null else o.kind end,
          o.payload->>'subject',
          case when o.idempotency_key like 'staff-message:%' then coalesce(o.payload->>'text', o.preview) end,

@@ -5,7 +5,7 @@
  * GET  /v1/messages/conversations/:id                    both sides, oldest first
  * POST /v1/messages/conversations/:id/read
  * POST /v1/messages/conversations/:id/reply    { body, sendId }
- * POST /v1/messages/conversations/:id/school   { locationId }   unmatched only
+ * POST /v1/messages/conversations/:id/school   { locationId }   unmatched only; `waiting` texts still need one
  *
  * :id is any message in the conversation (in_<uuid> or out_<uuid>). The address
  * comes from that stored message, so the browser cannot name a new one, and phone
@@ -18,9 +18,11 @@
 import { assertLocationId, listsEverySchool } from './automations.ts';
 import { platformRoleOf, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
+import { sentTo } from './inbound-match.ts';
 import { renderStaffMessage } from './message-merge.ts';
 import { deliverOutbound, outboundIdempotencyKey, recipientKey, type OutboundDeps, type OutboundEnv } from './outbound.ts';
 import { isUuid, type Sql } from './query.ts';
+import { SCHOOL_SENDERS } from './school-senders.ts';
 import { assertCanDeliver, audit, channelLive, depsFor, HELD_MESSAGE, readBody, readSendId, STAFF_MESSAGE_KEY, type Channel } from './staff-messages.ts';
 
 const LIST_MAX = 200;
@@ -196,7 +198,8 @@ async function reply(input: Input, actor: Actor, id: string) {
   const sendId = readSendId(input.body.sendId);
   if (!anchor.locationId) throw new CrmError(409, 'needs_school', 'Choose a school for this conversation first.');
   assertCanDeliver(env, anchor.channel, now);
-  // The reply is kept with the student it is about, at whatever school that is.
+  // The reply is kept with the student it is about, at whatever school that is. A name tag
+  // fills in only for a student this login can open.
   const who = await describe(pool, { ...anchor, allowed: null });
   if (who.optedOut) throw new CrmError(409, 'opted_out', HELD_MESSAGE.opted_out);
 
@@ -205,8 +208,9 @@ async function reply(input: Input, actor: Actor, id: string) {
             coalesce((select g.last_name from guardian_families gf join guardians g on g.id = gf.guardian_id
                        where gf.family_id = m.family_id order by case gf.role when 'payer' then 0 else 1 end, g.created_at limit 1),
                      f.display_name) as "familyLast"
-       from members m left join families f on f.id = m.family_id where m.id = $1`,
-    [who.memberId],
+       from members m left join families f on f.id = m.family_id
+      where m.id = $1 and ($2::text[] is null or m.location_id = any($2::text[]))`,
+    [who.memberId, anchor.allowed],
   )).rows[0] : null;
   const rendered = renderStaffMessage(body, person as never);
   if (!rendered.ok) throw new CrmError(409, 'missing_name', HELD_MESSAGE.missing_name);
@@ -245,17 +249,31 @@ async function reply(input: Input, actor: Actor, id: string) {
   return { status: 200, body: { status: already ? 'already_sent' : 'sent', to: [anchor.address], sent: result.sent } };
 }
 
-/** Gives an unmatched sender a school. Their later messages follow it. */
+/**
+ * Gives an unmatched sender a school. Their later messages follow it. When they wrote to
+ * both numbers, what was sent to the other brand's number waits for a school of its own.
+ */
 async function chooseSchool(input: Input, actor: Actor, id: string) {
   const locationId = assertLocationId(String(input.body.locationId || ''));
   const anchor = await loadAnchor(input.pool, actor, id);
   if (anchor.locationId) throw new CrmError(409, 'has_school', 'This conversation already has a school.');
+  const brand = SCHOOL_SENDERS.find(school => school.id === locationId)?.brand;
+  const otherNumber = sentTo(SCHOOL_SENDERS.filter(school => school.brand !== brand).map(school => school.id));
   await input.pool.query(
-    `update inbound_messages set location_id = $3 where channel = $1 and lower(from_address) = $2 and location_id is null`,
-    [anchor.channel, anchor.address, locationId],
+    `update inbound_messages set location_id = $3
+      where channel = $1 and lower(from_address) = $2 and location_id is null
+        and (right(body, char_length($4)) <> $4 or not exists (
+          select 1 from inbound_messages mine
+           where mine.channel = $1 and lower(mine.from_address) = $2 and mine.location_id is null
+             and right(mine.body, char_length($4)) <> $4))`,
+    [anchor.channel, anchor.address, locationId, otherNumber],
   );
   await audit(input.pool, actor, 'conversation_school', 'conversation', id.replace(/^\w+_/, ''));
-  return { status: 200, body: { locationId } };
+  const waiting = (await input.pool.query(
+    `select count(*)::int as count from inbound_messages where channel = $1 and lower(from_address) = $2 and location_id is null`,
+    [anchor.channel, anchor.address],
+  )).rows[0].count as number;
+  return { status: 200, body: { locationId, waiting } };
 }
 
 type Input = {

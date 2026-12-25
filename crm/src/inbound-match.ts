@@ -6,8 +6,9 @@
  * student email. When one address fits several students (siblings, or a number two
  * families share), a student at the school the website's own sentence asks about wins,
  * then the student of the newest conversation, then one at a school the text names in
- * passing, then an active student. A school that is already known, such as the one an
- * email was addressed to, limits the match.
+ * passing, then an active student. A text from a parent does not hold the conversation at
+ * the school of a child who left while another child still trains. A school that is already
+ * known, such as the one an email was addressed to, limits the match.
  *
  * All schools of a brand share one text number. A text goes to a school of the brand
  * it was sent to, the first of these that fits: the family's school, the school the
@@ -37,7 +38,7 @@ export function schoolsOfBrand(brand: 'lvlup' | 'goninja'): string[] {
 }
 
 /** Added to a text with no school, so a person can pick a school of the right brand. Empty when we do not know the brand. */
-function sentTo(schools: string[]): string {
+export function sentTo(schools: string[]): string {
   const brands = new Set(SCHOOL_SENDERS.filter(school => schools.includes(school.id)).map(school => school.brand));
   return brands.size === 1 ? `\n\n[Sent to the ${brands.has('goninja') ? 'Go Ninja' : 'LVLUP'} number.]` : '';
 }
@@ -114,16 +115,18 @@ export async function matchSender(pool: Queryable, channel: InboundChannel, from
          from hits h
          join members m on m.family_id = h.family_id and (h.member_id is null or m.id = h.member_id)
          left join lateral (
-           select greatest(
-             (select max(o.created_at) from outbound_message_log o
-               where o.member_id = m.id and o.channel = $2 and o.status = 'sent' and lower(o.payload->>'to') = $3),
-             (select max(i.received_at) from inbound_messages i
-               where i.member_id = m.id and i.channel = $2 and lower(i.from_address) = $3 and i.location_id = m.location_id)
-           ) as at
-         ) last on true
+           select max(o.created_at) as at from outbound_message_log o
+            where o.member_id = m.id and o.channel = $2 and o.status = 'sent' and lower(o.payload->>'to') = $3
+         ) sent on true
+         left join lateral (
+           select max(i.received_at) as at, m.status::text in ('cancelled', 'inactive') as left_us from inbound_messages i
+            where i.member_id = m.id and i.channel = $2 and lower(i.from_address) = $3 and i.location_id = m.location_id
+         ) wrote on ${sms}
         order by (cardinality($4::text[]) = 0 or m.location_id = any($4::text[])) desc,
-                 ($5 and m.location_id = $6) desc, last.at desc nulls last,
-                 (m.location_id is not distinct from $6) desc, (m.status = 'active') desc, h.rank, m.created_at, m.id
+                 ($5 and m.location_id = $6) desc,
+                 greatest(sent.at, case when not wrote.left_us then wrote.at end) desc nulls last,
+                 (m.location_id is not distinct from $6) desc, (m.status = 'active') desc, wrote.at desc nulls last,
+                 h.rank, m.created_at, m.id
         limit 1`,
       [key, channel, from.trim().toLowerCase(), schools, named?.sure === true, named?.locationId ?? null],
     )).rows[0];

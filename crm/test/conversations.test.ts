@@ -335,6 +335,32 @@ test('a question sent before the school is known goes along once it is', async (
   assert.deepEqual((await filed(from)).map(r => r.location_id), [null, null, 'verona', 'goninjaW', 'verona', 'goninjaW']);
 });
 
+test('when one person texts both numbers, picking a school moves only that brand’s texts', async () => {
+  const from = phone();
+  await text(from, 'price?');
+  await text(from, 'open gym?', NINJA);
+  await text(from, 'which one?', { MessagingServiceSid: 'MGother' });
+  const schools = async () => (await filed(from)).map(r => r.location_id);
+  const pick = async (locationId: string) => {
+    const row = (await find(from)).find(item => !item.locationId)!;
+    return (await api('POST', `/${row.id}/school`, { actor: OWNER, body: { locationId } })).waiting;
+  };
+  assert.equal(await pick('waunakee'), 1);
+  assert.deepEqual(await schools(), ['waunakee', null, 'waunakee'], 'one that does not say its number goes along');
+  assert.equal((await api('GET', '/' + (await find(from)).find(item => !item.locationId)!.id, { actor: OWNER })).messages.length, 1);
+  assert.equal(await pick('goninjaV'), 0);
+  assert.deepEqual(await schools(), ['waunakee', 'goninjaV', 'waunakee']);
+  await text(from, 'Thanks', NINJA);
+  assert.equal((await schools()).at(-1), 'goninjaV');
+
+  // With texts to one number only, a person can still send them to the other brand.
+  const wrong = phone();
+  await text(wrong, sentence('LVLUP Verona'), NINJA);
+  const [row] = await find(wrong);
+  assert.equal((await api('POST', `/${row.id}/school`, { actor: OWNER, body: { locationId: 'verona' } })).waiting, 0);
+  assert.equal(await schoolOf(wrong), 'verona');
+});
+
 test('a text with no school says which number it was sent to', async () => {
   const saved = async (from: string) => (await pool.query(`select body from inbound_messages where from_address = $1 order by received_at desc limit 1`, [from])).rows[0].body;
   await text(OTHER, 'When is open gym?', NINJA);
@@ -399,6 +425,33 @@ test('a school sees who wrote, but not a student or profile it cannot open', asy
   const [row] = await find(from);
   await api('POST', `/${row.id}/reply`, { actor: who('staff', ['verona']), body: { body: 'Yes, come by.', sendId: randomUUID() } });
   assert.equal((await pool.query(`select member_id from outbound_message_log where payload->>'to' = $1`, [from])).rows[0].member_id, kids.Dee);
+  // All messages keeps the student's name back too, and a name tag cannot fetch it.
+  const party = async (actor: Actor) => (await comms('history?direction=sent&limit=200', actor)).items.filter((item: any) => item.to === from).map((item: any) => item.party);
+  assert.deepEqual(await party(who('staff', ['verona'])), [null]);
+  for (const actor of [who('staff', ['verona', 'goninjaW']), who('staff', [...LOCATION_IDS]), OWNER]) assert.deepEqual(await party(actor), ['Dee Dune']);
+  const tagged = (actor: Actor, body: string, s = senders()) => api('POST', `/${row.id}/reply`, { actor, body: { body, sendId: randomUUID() }, s }).then(() => s.texts[0].body);
+  for (const tag of ['{first}', '{last}', '{family_last}']) await assert.rejects(tagged(who('staff', ['verona']), `Is this for ${tag}?`), { code: 'missing_name' });
+  assert.match(await tagged(who('staff', ['verona', 'goninjaW']), 'Is this for {first}?'), /Is this for Dee\?/);
+});
+
+test('after one child leaves, a parent’s next text goes to the child who still trains', async () => {
+  for (const left of ['cancelled', 'inactive']) {
+    const from = phone();
+    await family('Fir' + left, { phone: from, email: left + '@example.test' }, [['Fay' + left, 'waunakee'], ['Fox' + left, 'verona']]);
+    const last = async () => { const r = (await filed(from)).at(-1)!; return [r.location_id, r.member_id]; };
+    const set = (kid: string, status: string) => pool.query(`update members set status = $2 where id = $1`, [kids[kid + left], status]);
+    await text(from, 'Is class on?');
+    await set('Fay', 'hold');
+    await text(from, 'Back in March!');
+    assert.deepEqual(await last(), ['waunakee', kids['Fay' + left]], 'a student on hold keeps their conversation');
+    await set('Fay', left);
+    await text(from, 'Running late for class at Verona');
+    assert.deepEqual(await last(), ['verona', kids['Fox' + left]]);
+    // With nobody left in class, the newest conversation is the one that goes on.
+    await set('Fox', left);
+    await text(from, 'Thanks for everything');
+    assert.equal((await last())[0], 'verona');
+  }
 });
 
 test('a message with no school is for an owner or staff who have every school, everywhere it is read', async () => {
@@ -501,6 +554,19 @@ test('mail for another address is ignored, and a failed fetch asks for a retry',
 test('an email goes to the school it was sent to, whatever school it names', async () => {
   await mail({ from: 'asks@example.test', text: sentence('LVLUP Verona'), to: 'deforest@reply.example.test' });
   assert.deepEqual((await find('asks@example.test')).map(row => row.locationId), ['deforest']);
+});
+
+test('an email is filed under the same student as before, whoever the last one was about', async () => {
+  await family('Gale', { phone: phone(), email: 'gale@example.test' }, [['Gia', 'waunakee'], ['Gus', 'waunakee']]);
+  const from = 'Pat Gale <gale@example.test>';
+  const last = async () => (await filed('gale@example.test')).at(-1)!.member_id;
+  await mail({ from });
+  assert.equal(await last(), kids.Gia);
+  for (const status of ['hold', 'cancelled']) {
+    await pool.query(`update members set status = $2 where id = $1`, [kids.Gia, status]);
+    await mail({ from });
+    assert.equal(await last(), kids.Gus, status);
+  }
 });
 
 test('quoted history and HTML are reduced to what the person wrote', async () => {
