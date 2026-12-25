@@ -165,8 +165,11 @@ export type SchoolBilling = {
   gymdeskLoaded: boolean;
 };
 
+/** Card accounts to treat as already on, to look at the first run before turning one on. */
+export type AssumeOn = Map<string, { startOn: string; dayCapCents: number | null }>;
+
 /** Keyed by merchant account. */
-export async function loadSchoolBilling(db: Queryable, on: string): Promise<Map<string, SchoolBilling>> {
+export async function loadSchoolBilling(db: Queryable, on: string, assume?: AssumeOn): Promise<Map<string, SchoolBilling>> {
   const rows = (await db.query(
     `select a.location_id, a.billing_paused, a.live_billing_enabled, a.environment, a.billing_start_on::text as start_on, a.billing_day_cap_cents,
             coalesce((select sum(i.total_cents) from recurring_billing_items i
@@ -180,16 +183,22 @@ export async function loadSchoolBilling(db: Queryable, on: string): Promise<Map<
                          join imported_payments p on p.location_id = mr.location_id and p.paid_on >= a.billing_start_on - 7
                         where mr.merchant_location_id = a.location_id and r.source = 'gymdesk-full-export' and r.status = 'ok'
                           and r.summary->>'asOf' >= a.billing_start_on::text) as gymdesk_loaded
-       from merchant_accounts a`,
-    [on],
+       from (select location_id, billing_paused, live_billing_enabled, environment, billing_day_cap_cents,
+                    coalesce(($2::jsonb->>location_id)::date, billing_start_on) as billing_start_on from merchant_accounts) a`,
+    [on, JSON.stringify(Object.fromEntries([...(assume || [])].map(([id, school]) => [id, school.startOn])))],
   )).rows;
-  return new Map(rows.map(row => [String(row.location_id), {
-    gate: { paused: row.billing_paused === true, liveEnabled: row.live_billing_enabled === true, environment: String(row.environment || '').toLowerCase() },
-    startOn: asDay(row.start_on),
-    dayCapCents: row.billing_day_cap_cents == null ? null : int(row.billing_day_cap_cents),
-    usedTodayCents: int(row.used_cents),
-    gymdeskLoaded: row.gymdesk_loaded === true,
-  }]));
+  return new Map(rows.map(row => {
+    const id = String(row.location_id);
+    const asked = assume?.get(id);
+    const cap = asked ? asked.dayCapCents : row.billing_day_cap_cents;
+    return [id, {
+      gate: { paused: row.billing_paused === true, liveEnabled: !!asked || row.live_billing_enabled === true, environment: String(row.environment || '').toLowerCase() },
+      startOn: asDay(row.start_on),
+      dayCapCents: cap == null ? null : int(cap),
+      usedTodayCents: int(row.used_cents),
+      gymdeskLoaded: row.gymdesk_loaded === true,
+    }];
+  }));
 }
 
 // ---------------------------------------------------------------------------
@@ -632,10 +641,13 @@ export async function planBillingRun(db: Queryable, input: {
   scheduleIds?: string[];
   config?: RecurringConfig;
   mode?: 'sandbox' | 'live';
+  assume?: AssumeOn;
+  /** For a day ahead: leave out bills an earlier run will have dealt with, so they do not use up the daily limit. */
+  only?: (line: PlanLine) => boolean;
 }): Promise<BillingPlan> {
   const { on } = input;
   const config = input.config || await loadBillingConfig(db);
-  const schools = await loadSchoolBilling(db, on);
+  const schools = await loadSchoolBilling(db, on, input.assume);
   const items = (await db.query(
     `select i.id::text as id, i.schedule_id::text as schedule_id, i.location_id, i.bill_date::text as due_on, i.status, i.reason, i.amount_cents,
             i.attempt_count, i.retry_on::text as retry_on, i.needs_staff, i.payment_profile_id::text as profile_id
@@ -800,12 +812,13 @@ export async function planBillingRun(db: Queryable, input: {
 
   // 4. The school's daily limit, in the order the run charges.
   const room = new Map([...schools].map(([id, school]) => [id, school.dayCapCents == null ? Infinity : school.dayCapCents - school.usedTodayCents]));
-  const lines = drafts.map(draft => draft.line);
+  const lines = drafts.map(draft => draft.line).filter(line => !input.only || input.only(line));
   for (const line of lines) {
     line.blockedBy = blockOf(line.merchantLocationId);
     if (line.action !== 'charge') continue;
     const left = room.get(line.merchantLocationId) ?? 0;
-    if (line.totalCents > left && !line.blockedBy) { line.action = 'skip'; line.reason = 'over_day_cap'; line.moveTo = null; }
+    const runs = !line.blockedBy || (input.assume && line.blockedBy === 'gymdesk_payments_old');
+    if (line.totalCents > left && runs) { line.action = 'skip'; line.reason = 'over_day_cap'; line.moveTo = null; }
     else room.set(line.merchantLocationId, left - line.totalCents);
   }
   return { on, config, schools, lines };

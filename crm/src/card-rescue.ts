@@ -21,7 +21,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { paymentsUsed, planFamily } from './billing-family.ts';
 import { closeBill, queueRetry, stopRetry } from './billing-items.ts';
-import { loadBillingConfig } from './billing-plan.ts';
+import { nextRun, prettyDay, schoolsCharging, tryNextRun } from './billing-next-run.ts';
 import { CrmError } from './errors.ts';
 import { rethrowDb, type Sql } from './query.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
@@ -174,12 +174,13 @@ export function retryStatusOf(input: {
   return 'scheduled';
 }
 
-export function retryLabel(status: RetryStatus, nextRetryOn: string | null): string {
-  if (status === 'queued') return 'Card updated · retry queued';
-  if (status === 'needs_followup') return 'Needs follow-up';
-  if (status === 'retried') return 'Retried';
-  if (nextRetryOn) return `3-day retry scheduled · ${nextRetryOn}`;
-  return '3-day retry scheduled';
+/** What happens next with this payment. Only a bill of the daily run is ever tried again by itself. */
+export function retryLabel(bill: { status: string | null; needsStaff: boolean; retryOn: string | null }, billingOn: boolean, runOn: string): string {
+  if (!bill.status) return 'Not tried again by itself';
+  if (bill.status === 'unconfirmed') return 'No clear answer yet. Look it up in Authorize.net';
+  if (bill.needsStaff || !bill.retryOn) return 'Not tried again by itself';
+  if (!billingOn) return 'Waiting. Automatic billing is off at this school';
+  return `Next try ${prettyDay(bill.retryOn > runOn ? bill.retryOn : runOn)}`;
 }
 
 function rowToCase(row: RescueRow): RescueCase {
@@ -211,9 +212,10 @@ function rowToCase(row: RescueRow): RescueCase {
   };
 }
 
-const CASE_SELECT = `select r.*, m.first_name, m.last_name
+const CASE_SELECT = `select r.*, m.first_name, m.last_name, i.status as bill_status, i.needs_staff as bill_needs_staff, i.retry_on::text as bill_retry_on
   from declined_card_rescues r
-  left join members m on m.id = r.member_id`;
+  left join members m on m.id = r.member_id
+  left join recurring_billing_items i on i.id = r.recurring_item_id`;
 
 async function loadCase(pool: Sql, id: string): Promise<RescueCase | null> {
   try {
@@ -418,13 +420,12 @@ async function syncFromDunning(pool: Sql, env: CardRescueEnv | undefined) {
   }
 }
 
-function visibleSchools(actor: Actor, school: string): string[] | null {
+function visibleSchools(actor: Actor, school: string): string[] {
   if (school && school !== 'all') {
     if (!isSchoolId(school) || !canSeeLocation(actor, school)) throw new CrmError(404, 'not_found', 'Not found.');
     return [school];
   }
-  if (actor.role === 'admin' || !actor.locationIds.length) return null;
-  return actor.locationIds.slice();
+  return SCHOOL_LIST.map(row => row.id as string).filter(id => canSeeLocation(actor, id));
 }
 
 async function mintLink(pool: Sql, env: CardRescueEnv, row: RescueCase, actorEmail?: string | null) {
@@ -818,44 +819,47 @@ export async function handleCardRescue(input: {
   pool: Sql;
   env: CardRescueEnv;
   followUp?: TransactionalDeps;
+  now?: Date;
 }): Promise<{ status: number; body: unknown }> {
   if (!input.actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(input.actor);
   assertSwitch(input.actor, 'billing');
   const { method, parts, pool, env, actor } = input;
+  const now = input.now || new Date();
 
   if (method === 'GET' && parts.length === 3) {
     await syncFromDunning(pool, env);
     const school = String(input.search?.get('school') || 'all').trim() || 'all';
     const locations = visibleSchools(actor, school);
-    const params: unknown[] = [];
-    const where = [`r.status in ('open', 'card_updated')`];
-    if (locations) {
-      params.push(locations);
-      where.push(`r.location_id = any($${params.length})`);
-    }
-    let rows: RescueCase[] = [];
+    let rows: RescueRow[] = [];
     try {
-      rows = ((await pool.query(
-        `${CASE_SELECT} where ${where.join(' and ')}
+      rows = (await pool.query(
+        `${CASE_SELECT} where r.status in ('open', 'card_updated') and r.location_id = any($1)
           order by r.declined_on asc, r.created_at asc`,
-        params,
-      )).rows as RescueRow[]).map(rowToCase);
+        [locations],
+      )).rows as RescueRow[];
     } catch (err) {
       rethrowDb(err);
     }
+    const charging = await schoolsCharging(pool as unknown as Queryable, env, now);
     return {
       status: 200,
       body: {
         school,
-        schools: SCHOOL_LIST.map(s => ({ id: s.id, name: s.name, brand: s.brand })),
-        cases: rows.map(row => ({
-          ...row,
-          schoolName: schoolName(row.locationId),
-          retryLabel: retryLabel(row.retryStatus, row.nextRetryOn),
-          linkSent: !!row.linkSentAt,
-          linkOpened: !!row.linkOpenedAt,
-        })),
+        schools: SCHOOL_LIST.filter(s => canSeeLocation(actor, s.id)).map(s => ({ id: s.id, name: s.name, brand: s.brand })),
+        cases: rows.map(raw => {
+          const row = rowToCase(raw);
+          const bill = { status: raw.bill_status == null ? null : String(raw.bill_status), needsStaff: raw.bill_needs_staff === true, retryOn: dateOf(raw.bill_retry_on) };
+          return {
+            ...row,
+            schoolName: schoolName(row.locationId),
+            retryLabel: retryLabel(bill, charging(row.locationId), nextRun(now).on),
+            canRetry: bill.status === 'declined' || bill.status === 'error',
+            linkSent: !!row.linkSentAt,
+            linkOpened: !!row.linkOpenedAt,
+          };
+        }),
+        canSend: !outreachOffReason(env, 'email') || !outreachOffReason(env, 'sms'),
         outreach: {
           notices: paymentDeclineNoticesEnabled(env),
           textNotices: paymentDeclineSmsEnabled(env),
@@ -872,8 +876,7 @@ export async function handleCardRescue(input: {
   if (parts[3] === 'templates') {
     const school = String(input.search?.get('school') || input.body.school || '').trim();
     if (method === 'GET') {
-      const locations = school && school !== 'all' ? visibleSchools(actor, school) : visibleSchools(actor, 'all');
-      const ids = locations || SCHOOL_LIST.map(s => s.id);
+      const ids = visibleSchools(actor, school || 'all');
       const templates = [];
       for (const id of ids) templates.push({ locationId: id, schoolName: schoolName(id), ...(await loadTemplate(pool, id)) });
       return { status: 200, body: { templates, charged: false as const } };
@@ -961,60 +964,10 @@ export async function handleCardRescue(input: {
 
   if (action === 'retry') {
     const bill = await billOf(pool, id);
-    if (bill) {
-      if (!(await queueRetry(pool, bill, chicagoToday()))) throw new CrmError(409, 'not_retryable', 'This bill cannot be tried again. Check whether it was already paid or closed.');
-      await pool.query(`update declined_card_rescues set next_retry_on = $2::date, retry_status = 'queued', updated_at = now() where id = $1`, [id, chicagoToday()]);
-      await appendEvent(pool, id, 'retry_queued', 'Set to try again with the next billing run.', actor.email);
-      const config = await loadBillingConfig(pool);
-      const billingEnabled = config.enabled && !config.dryRun && env.BILLING_CHARGES_ENABLED === '1';
-      return {
-        status: 200,
-        body: {
-          queued: true as const,
-          charged: false as const,
-          billingEnabled,
-          message: billingEnabled
-            ? 'This will be tried again with the next billing run. Nothing was charged now.'
-            : 'Automatic billing is off, so this will not be tried until it is turned on. Nothing was charged.',
-        },
-      };
-    }
-    if (!current.cardUpdatedAt && current.status !== 'card_updated') {
-      throw new CrmError(409, 'card_not_updated', 'Retry the draft after the card is updated.');
-    }
-    const today = chicagoToday();
-    await pool.query(
-      `update declined_card_rescues set next_retry_on = $2::date, retry_status = 'queued', updated_at = now() where id = $1`,
-      [id, today],
-    );
-    if (current.dunningId) {
-      try {
-        await pool.query(
-          `update billing_dunning set next_retry_on = $2::date, updated_at = now() where id = $1 and status = 'open'`,
-          [current.dunningId, today],
-        );
-      } catch { /* ignore */ }
-    }
-    await appendEvent(
-      pool,
-      id,
-      'retry_queued',
-      env.BILLING_CHARGES_ENABLED === '1'
-        ? 'Retry set for today. The billing run charges; this screen does not.'
-        : 'Retry set for today. Billing charges are off, so nothing was charged.',
-      actor.email,
-    );
-    return {
-      status: 200,
-      body: {
-        queued: true as const,
-        charged: false as const,
-        billingEnabled: env.BILLING_CHARGES_ENABLED === '1',
-        message: env.BILLING_CHARGES_ENABLED === '1'
-          ? 'Retry is set for today. Nothing was charged from this screen.'
-          : 'Retry is set for today. Billing charges are off, so nothing was charged.',
-      },
-    };
+    if (!bill) throw new CrmError(409, 'not_retryable', 'Nothing tries this payment again by itself. Take it on the member\'s profile, then mark this one paid.');
+    const queued = await tryNextRun(pool, env, { itemId: bill, locationId: current.locationId, actorEmail: actor.email, now });
+    await appendEvent(pool, id, 'retry_queued', 'Set to try again with the next billing run.', actor.email);
+    return { status: 200, body: queued };
   }
 
   throw new CrmError(404, 'not_found', 'Not found.');

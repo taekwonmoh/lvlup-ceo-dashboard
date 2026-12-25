@@ -66,7 +66,7 @@ import { handleChargesToCheck, isChargesToCheckPath } from '../../src/charges-to
 import { handleReceiptSettings, isReceiptSettingsPath } from '../../src/sale-receipt.ts';
 import { assertStaffFamilyScope } from '../../src/family-scope.ts';
 import { followUpDepsFromEnv } from '../../src/payment-followup.ts';
-import { handleFailedPayments, isFailedPaymentsPath, sqlFailedPaymentStore } from '../../src/failed-payments.ts';
+import { handleFailedPayments, isFailedPaymentsPath } from '../../src/failed-payments.ts';
 import { handlePaymentRefund, isPaymentRefundPath } from '../../src/payment-refund.ts';
 import { handleTransactions, isTransactionsPath } from '../../src/transactions.ts';
 import { handlePlanPayments, isPlanPaymentPath } from '../../src/plan-payments.ts';
@@ -1475,7 +1475,8 @@ export async function dispatchCrm(input: {
         method,
         parts,
         actor,
-        store: sqlFailedPaymentStore(pool as unknown as Queryable),
+        pool: pool as unknown as SqlPool,
+        env,
       });
     }
     // Declined Card Rescue staff queue. Reads the rescue cases (and open

@@ -355,7 +355,8 @@ test('the settings page can turn a school on, says no to fields it does not know
   await refuses(staffCall('PATCH', path, { schools: [{ locationId: 'verona', enabled: true }] }), 'bad_config');
   await refuses(staffCall('PATCH', path, { maxDays: 4 }), 'bad_config');
   assert.deepEqual(await verona(), { on: false, start: null });
-  const saved = await staffCall('PATCH', path, { schools: [{ locationId: 'verona', on: true, startOn: '2027-01-12' }], confirm: true });
+  await refuses(staffCall('PATCH', path, { schools: [{ locationId: 'verona', on: true, startOn: '2027-01-12' }], confirm: true }), 'confirm_required');
+  const saved = await staffCall('PATCH', path, { schools: [{ locationId: 'verona', on: true, startOn: '2027-01-12' }], confirm: true, expectedCount: 0, expectedCents: 0 });
   assert.ok(saved.schools);
   assert.deepEqual(await verona(), { on: true, start: '2027-01-12' });
   assert.equal((await w.one(`select count(*)::int as n from audit_log where action = 'billing_school_changed'`)).n, 1);

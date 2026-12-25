@@ -256,10 +256,14 @@ export function assertSwitch(actor: Actor, key: AccessKey): void {
   }
 }
 
+/** Daily billing, under /v1/admin/billing. Anything else there is a school's settings. */
+const DAILY_BILLING = new Set(['preview', 'attention', 'preflight', 'first-run', 'config', 'run', 'runs', 'items', 'schedules']);
+
 /** Which switch a route needs. Null means the route is not switch-gated. */
 export function capabilityForRoute(method: string, parts: string[]): AccessKey | null {
   if (parts[0] !== 'v1') return null;
   const head = parts[1] || '';
+  if (head === 'admin' && parts[2] === 'billing' && DAILY_BILLING.has(parts[3])) return 'revenue';
   if (head === 'admin') return 'settings';
   if (head === 'financials' || head === 'finance' || head === 'qbo' || head === 'accounting') return 'revenue';
   if (head === 'account-adjustments' || head === 'refunds') return 'billing';

@@ -1,0 +1,105 @@
+/**
+ * The next tuition payment on a profile, and changing its price.
+ *
+ *   POST /v1/admin/billing/schedules/:id/price  { amountCents, expectedCents, reason, confirm }
+ *
+ * This changes the billing schedule the morning run charges from, from the next bill on.
+ * Bills already tried or closed keep the amount they had. Nothing here charges a card.
+ */
+import { canSeeLocation, type Actor } from './auth.ts';
+import { applyImportedDiscount, chooseTuitionCents, dueDateOf, loadSchoolBilling, merchantAccountId } from './billing-plan.ts';
+import { findCardPayload } from './card-guard.ts';
+import { asDay, chicagoToday } from './dates.ts';
+import { CrmError } from './errors.ts';
+import type { Queryable } from './payment-link.ts';
+import { assertUuid, withTx, type SqlPool } from './query.ts';
+
+/** $5,000 a payment. Past that somebody typed too many zeros. */
+const MOST_CENTS = 500_000;
+
+const SCHEDULE = `select s.id::text as id, s.location_id, s.merchant_location_id, s.membership_id::text as membership_id, s.plan_name, s.schedule_status,
+         s.amount_cents, s.discount_bps, s.rate_2027_cents, s.rate_effective_on::text as rate_effective_on,
+         s.crm_next_bill_on::text as crm_next_bill_on, s.gymdesk_next_bill_on::text as gymdesk_next_bill_on
+    from imported_billing_schedules s`;
+
+function priceOf(row: Record<string, any>) {
+  const dueOn = dueDateOf({ crm_next_bill_on: asDay(row.crm_next_bill_on), gymdesk_next_bill_on: asDay(row.gymdesk_next_bill_on) });
+  const chosen = chooseTuitionCents({
+    amountCents: Number(row.amount_cents), rate2027Cents: row.rate_2027_cents == null ? null : Number(row.rate_2027_cents),
+    rateEffectiveOn: asDay(row.rate_effective_on), billDate: dueOn || chicagoToday(),
+  });
+  return { dueOn, cents: applyImportedDiscount(chosen.amountCents, Number(row.discount_bps || 0)) };
+}
+
+const seesMoney = (actor: Actor) => (actor.access ? actor.access.revenue === true : actor.role === 'admin' || actor.canFinance === true);
+
+/** GymDesk still collects a bill due before the school's start date. */
+async function gymdeskCollects(db: Queryable, row: Record<string, any>, dueOn: string | null): Promise<boolean> {
+  const school = (await loadSchoolBilling(db, chicagoToday())).get(merchantAccountId(String(row.location_id), row.merchant_location_id));
+  return !school?.startOn || !school.gate.liveEnabled || (dueOn !== null && dueOn < school.startOn);
+}
+
+/** What this membership is billed next, from its billing schedule. Null when it has none, or more than one. */
+export async function upcomingBill(db: Queryable, actor: Actor, membershipId: string) {
+  let rows: Array<Record<string, any>>;
+  try {
+    rows = (await db.query(`${SCHEDULE} where s.membership_id = $1 and s.schedule_status = 'active'`, [membershipId])).rows;
+  } catch {
+    return null;
+  }
+  if (rows.length !== 1) return null;
+  const { dueOn, cents } = priceOf(rows[0]);
+  const once = dueOn ? (await db.query(
+    `select new_amount_cents, new_due_on::text as new_due_on, skip from scheduled_payment_overrides where membership_id = $1 and due_on = $2::date and undone_at is null`,
+    [membershipId, dueOn],
+  )).rows[0] : undefined;
+  return {
+    amountCents: cents,
+    nextBillOn: dueOn,
+    planName: String(rows[0].plan_name || ''),
+    scheduleId: String(rows[0].id),
+    canChangePrice: seesMoney(actor),
+    gymdeskCollects: await gymdeskCollects(db, rows[0], dueOn),
+    /** Somebody changed only the next payment. */
+    onlyNext: once ? { skip: once.skip === true, amountCents: once.new_amount_cents == null ? null : Number(once.new_amount_cents), dueOn: asDay(once.new_due_on) } : null,
+  };
+}
+
+export async function changePrice(pool: SqlPool, actor: Actor, rawId: string, body: Record<string, unknown>) {
+  const amountCents = Number(body.amountCents);
+  if (!Number.isInteger(amountCents) || amountCents <= 0 || amountCents > MOST_CENTS) {
+    throw new CrmError(400, 'bad_amount', 'Enter a price from $0.01 to $5,000. To stop billing, hold or cancel the membership.');
+  }
+  const reason = String(body.reason ?? '').trim().replace(/\s+/g, ' ').slice(0, 300);
+  if (!reason) throw new CrmError(400, 'note_required', 'Add a short note about why.');
+  if (findCardPayload({ reason })) throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted.');
+  if (body.confirm !== true) throw new CrmError(400, 'confirm_required', 'Confirm the new price.');
+  return withTx(pool, async client => {
+    const row = (await client.query(`${SCHEDULE} where s.id = $1 for update of s`, [assertUuid(rawId)])).rows[0];
+    if (!row || !canSeeLocation(actor, String(row.location_id))) throw new CrmError(404, 'not_found', 'That billing schedule was not found.');
+    if (row.schedule_status !== 'active' || !row.membership_id) throw new CrmError(409, 'not_active', 'This member is not being billed. Nothing was changed.');
+    const twins = await client.query(`select 1 from imported_billing_schedules where membership_id = $1 and id <> $2 and schedule_status = 'active'`, [row.membership_id, row.id]);
+    if (twins.rowCount) throw new CrmError(409, 'two_schedules', 'This membership has two billing schedules. Stop one on the Billing run page first.');
+    const was = priceOf(row);
+    if (was.cents !== body.expectedCents) throw new CrmError(409, 'changed', 'The price changed since you looked. Nothing was changed here.', { amountCents: was.cents });
+    if (was.cents === amountCents) throw new CrmError(400, 'same_price', 'That is already the price.');
+    // The discount and the 2027 price are cleared, so what was typed is what is billed. An import leaves it alone.
+    await client.query(
+      `update imported_billing_schedules s
+          set amount_cents = $2, discount_bps = 0, rate_2027_cents = null, rate_source = null, rate_effective_on = null, crm_amount_owned = true,
+              family_count = (select count(*)::int from memberships f join memberships me on me.family_id = f.family_id
+                               where me.id = s.membership_id and f.status::text in ('active', 'past_due', 'hold', 'pending_cancel'))
+        where s.id = $1`,
+      [row.id, amountCents],
+    );
+    await client.query(
+      `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail) values ($1, 'billing_price_changed', 'billing_schedule', $2, $3, $4::jsonb)`,
+      [actor.email, row.id, row.location_id, JSON.stringify({
+        reason, membershipId: row.membership_id, nextBillOn: was.dueOn, before: {
+          cents: was.cents, amountCents: Number(row.amount_cents), discountBps: Number(row.discount_bps || 0), rate2027Cents: row.rate_2027_cents, rateEffectiveOn: asDay(row.rate_effective_on),
+        }, after: { cents: amountCents },
+      })],
+    );
+    return { amountCents, nextBillOn: was.dueOn, gymdeskCollects: await gymdeskCollects(client as unknown as Queryable, row, was.dueOn), charged: false };
+  });
+}

@@ -15,7 +15,6 @@
  *
  * Because the date moves with the claim, a declined month never stops the next month.
  */
-import { resolveChargeGateway } from './authorize.ts';
 import { assertFinance, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { addDays, isGoNinjaAfterschool } from './billing.ts';
@@ -23,7 +22,9 @@ import {
   gatewayInvoiceNumber, loadBillingConfig, planBillingRun,
   type BillingPlan, type PlanLine, type RecurringConfig,
 } from './billing-plan.ts';
+import { liveGatesOpen } from './billing-next-run.ts';
 import { markHoldMove, setBillDate } from './billing-schedule.ts';
+import { runText } from './billing-words.ts';
 import { closeRescueForBill, maybeSendRescueOutreach, openRescueFromDecline, type CardRescueEnv } from './card-rescue.ts';
 import { findCardPayload } from './card-guard.ts';
 import { attemptCharge, type ChargeEnv } from './charge-gate.ts';
@@ -35,6 +36,7 @@ import { recordGatewayPayment, recurringClaimKey } from './payments-ledger.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { receiptEmailsOn } from './sale-receipt.ts';
 
+export { liveGatesOpen } from './billing-next-run.ts';
 export {
   advanceBillDate, applyImportedDiscount, cadenceOf, chooseTuitionCents, dueDateOf, merchantAccountId, recurringInvoiceNumber,
   type RateChoice, type RecurringConfig,
@@ -121,16 +123,6 @@ export type DailyRunDeps = {
   now?: Date;
   budgetMs?: number;
 };
-
-export function liveGatesOpen(env: RecurringBillingEnv, config: RecurringConfig): boolean {
-  if (!config.enabled || config.dryRun) return false;
-  if (env.BILLING_CHARGES_ENABLED !== '1') return false;
-  try {
-    return resolveChargeGateway(env).mode === 'live';
-  } catch {
-    return false;
-  }
-}
 
 /** What one charge or one save needs to know about the run it belongs to. */
 export type RunContext = {
@@ -683,6 +675,9 @@ function runView(row: Record<string, unknown>, actor: Actor, withLines: boolean)
     startedAt: stamp(row.started_at),
     finishedAt: stamp(row.finished_at),
     errorSummary: everything && row.error_summary != null ? String(row.error_summary) : null,
+    /** The same, for people. Each note is a code, or a code and a school. */
+    errorText: everything && row.error_summary != null
+      ? [...new Set(String(row.error_summary).split('; ').map(note => runText(note.split(':')[0])))].join(' ') : null,
     actorEmail: row.actor_email == null ? null : String(row.actor_email),
     ...(withLines ? { lines: mine } : {}),
   };
@@ -720,7 +715,7 @@ async function getRun(pool: SqlPool, actor: Actor, id: string) {
        from membership_members mm join members m on m.id = mm.member_id where mm.membership_id = any($1::uuid[]) group by 1`,
     [[...new Set(view.lines.flatMap(line => line.membershipId || []))]],
   )).rows.map(item => [String(item.id), String(item.names)]));
-  return { status: 200, body: { ...view, lines: view.lines.map(line => ({ ...line, memberNames: names.get(line.membershipId || '') || '' })) } };
+  return { status: 200, body: { ...view, lines: view.lines.map(line => ({ ...line, memberNames: names.get(line.membershipId || '') || '', reasonText: runText(line.reason) })) } };
 }
 
 const optionalInt = (value: unknown): number | undefined => (value == null || value === '' ? undefined : Number(value));

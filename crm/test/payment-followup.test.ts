@@ -12,13 +12,9 @@ import {
   type PaymentEvent,
 } from '../src/payment-followup.ts';
 import { retryScheduleFromEnv, scheduleAfterDecline } from '../src/dunning-config.ts';
-import { handleFailedPayments, type FailedPayment, type FailedPaymentStore } from '../src/failed-payments.ts';
-import type { Actor } from '../src/auth.ts';
 import type { EmailMessage } from '../src/email-send.ts';
 import type { SmsMessage } from '../src/sms-send.ts';
 import type { TransactionalStore, SentRecord } from '../src/transactional.ts';
-import { CrmError } from '../src/errors.ts';
-import type { SqlPool } from '../src/query.ts';
 
 const SEND = {
   EMAIL_DELIVERY_ENABLED: '1',
@@ -246,108 +242,4 @@ test('retry schedule defaults to day 3 and day 7 from config', () => {
   assert.equal(done.action, 'flag_staff');
   assert.equal(done.notice, 'final');
   assert.equal(memberCardUpdateUrl({ CRM_PUBLIC_BASE_URL: 'https://lvlupma.com' }, null), 'https://lvlupma.com/members');
-});
-
-function owner(): Actor {
-  return {
-    role: 'admin',
-    email: 'owner@example.test',
-    locationIds: [],
-    familyIds: [],
-    memberId: null,
-    canFinance: true,
-    platformRole: 'owner',
-    exp: 9999999999,
-  };
-}
-
-function desk(): Actor {
-  return {
-    role: 'staff',
-    email: 'desk@example.test',
-    locationIds: ['waunakee'],
-    familyIds: [],
-    memberId: null,
-    canFinance: false,
-    platformRole: 'front_desk',
-    access: { revenue: false, billing: true, payroll: false, reports: false, pos: true, events: true, messaging: true, settings: false },
-    exp: 9999999999,
-  };
-}
-
-function memoryFailed(): FailedPaymentStore & { rows: FailedPayment[] } {
-  const rows: FailedPayment[] = [{
-    id: '00000000-0000-4000-8000-000000000010',
-    memberId: '00000000-0000-4000-8000-000000000001',
-    memberName: 'Riley Sample',
-    locationId: 'waunakee',
-    invoiceNumber: 'inv-9',
-    amountCents: 18900,
-    reason: 'expired',
-    attempt: 1,
-    nextRetryOn: '2026-12-16',
-    lastNoticeAt: '2026-12-13T18:00:00.000Z',
-    status: 'open',
-    membershipStatus: 'active',
-  }];
-  return {
-    rows,
-    async list() { return rows.filter(row => row.status === 'open'); },
-    async get(id) { return rows.find(row => row.id === id) || null; },
-    async scheduleRetry(id, on) {
-      const row = rows.find(item => item.id === id && item.status === 'open');
-      if (!row) return null;
-      row.nextRetryOn = on;
-      return row;
-    },
-    async resolve(id, on) {
-      const row = rows.find(item => item.id === id && item.status === 'open');
-      if (!row) return null;
-      row.status = 'resolved';
-      row.nextRetryOn = null;
-      void on;
-      return row;
-    },
-  };
-}
-
-test('failed payments list, retry, and resolve use the stored rows and do not charge', async () => {
-  const store = memoryFailed();
-  const list = await handleFailedPayments({
-    method: 'GET',
-    parts: ['v1', 'billing', 'failed-payments'],
-    actor: owner(),
-    store,
-    today: '2026-12-13',
-  });
-  const payments = (list.body as { payments: FailedPayment[]; charged: boolean }).payments;
-  assert.equal(payments.length, 1);
-  assert.equal(payments[0].reason, 'expired');
-  assert.equal(payments[0].attempt, 1);
-  assert.equal((list.body as { charged: boolean }).charged, false);
-  const retry = await handleFailedPayments({
-    method: 'POST',
-    parts: ['v1', 'billing', 'failed-payments', payments[0].id, 'retry'],
-    actor: owner(),
-    store,
-    today: '2026-12-13',
-  });
-  assert.equal((retry.body as { payment: FailedPayment }).payment.nextRetryOn, '2026-12-13');
-  assert.equal((retry.body as { charged: boolean }).charged, false);
-  const resolved = await handleFailedPayments({
-    method: 'POST',
-    parts: ['v1', 'billing', 'failed-payments', payments[0].id, 'resolve'],
-    actor: owner(),
-    store,
-    today: '2026-12-13',
-  });
-  assert.equal((resolved.body as { payment: FailedPayment }).payment.status, 'resolved');
-  const after = await handleFailedPayments({
-    method: 'GET',
-    parts: ['v1', 'billing', 'failed-payments'],
-    actor: owner(),
-    store,
-    today: '2026-12-14',
-  });
-  assert.equal((after.body as { payments: FailedPayment[] }).payments.length, 0);
 });

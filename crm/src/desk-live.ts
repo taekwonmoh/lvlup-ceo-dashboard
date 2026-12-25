@@ -6,7 +6,9 @@
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { chicagoToday } from './dates.ts';
+import { upcomingBill } from './billing-price.ts';
 import { CrmError } from './errors.ts';
+import { listFailedPayments } from './failed-payments.ts';
 import { contactView, loadFamilyContacts } from './family-contacts.ts';
 import { attachPortalRanks } from './member-portal-rank.ts';
 import { importedInLedgerSql } from './payments-ledger.ts';
@@ -223,6 +225,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
   const scope = schoolScope(actor, search.get('locationId'));
   const window = monthWindow(asOf);
   const showRevenue = !actor.access || actor.access.revenue === true;
+  const showBilling = !actor.access || actor.access.billing === true;
   const weekStart = asOf;
 
   const [
@@ -235,6 +238,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     importedLeadCount,
     trialsThisWeek,
     importedTrialsThisWeek,
+    failedPayments,
   ] = await Promise.all([
     headcount(pool, scope),
     showRevenue ? revenueCents(pool, scope, window.start, window.nextStart, asOf) : Promise.resolve(null),
@@ -294,6 +298,10 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
           and trial_on <= $2::date`,
       [scope, weekStart],
     ),
+    // How many families, never how much. A dash is shown when this cannot be read.
+    showBilling
+      ? listFailedPayments(pool, {}, scope || [...LOCATION_IDS], new Date()).then(list => list.families, () => null)
+      : Promise.resolve(null),
   ]);
 
   const months = monthKeys(asOf, 12);
@@ -510,6 +518,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       attendanceToday,
       trialsThisWeek: trialsThisWeek + importedTrialsThisWeek,
       leads: leadCount + importedLeadCount,
+      failedPayments,
       recentCheckins: recentCheckins.map(row => ({
         date: dayOf(row.checkin_on),
         className: row.class_name ? String(row.class_name) : '',
@@ -807,6 +816,7 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
       limit 1`,
     [memberId],
   );
+  const bill = membership[0] ? await upcomingBill(pool, actor, String(membership[0].id)) : null;
   // The same rows as Billing, Transactions.
   const { transactions: payments } = await listTransactions(pool, actor, env, { locations: [...LOCATION_IDS], memberId, limit: 24 });
   const checkins = await safeQuery(
@@ -894,6 +904,7 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
           nextBillOn: membership[0].next_bill_on ? dayOf(membership[0].next_bill_on) : null,
           planName: membership[0].plan_name ? String(membership[0].plan_name) : '',
           membershipStatus: String(membership[0].status || ''),
+          ...bill,
         }
         : { amountCents: 0, nextBillOn: null, planName: '', membershipStatus: '' },
       payments,
