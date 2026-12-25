@@ -133,6 +133,8 @@ export type PaymentEvent = {
   retryOn?: string | null;
   /** The bank sent a payment made on `on` back on this day. */
   returnedOn?: string | null;
+  /** Nothing was tried: the saved card has expired. `on` is the day the bill was due. */
+  expired?: boolean;
   /** Automatic tuition: whose it is, who reads the email, and "the Visa ending in 4242". */
   tuition?: TuitionWords;
   updateCardToken?: string | null;
@@ -314,7 +316,7 @@ export async function applyPaymentFollowUp(deps: FollowUpDeps, event: PaymentEve
 
     if (event.outcome !== 'failed') return out;
 
-    if (staffDunningTasksEnabled(env) && deps.createStaffTask) {
+    if (staffDunningTasksEnabled(env) && deps.createStaffTask && !event.expired) {
       const who = locationName;
       await deps.createStaffTask({
         locationId: event.locationId,
@@ -345,6 +347,7 @@ export async function applyPaymentFollowUp(deps: FollowUpDeps, event: PaymentEve
         updateCardUrl: memberCardUpdateUrl(env, event.updateCardToken),
         retryOn: event.retryOn,
         returnedOn: event.returnedOn,
+        expired: event.expired,
         tuition: event.tuition,
       };
       out.declineEmail = await sendPaymentFailed(deps, { payer: payerOf(event, 'email'), channels: ['email'], idempotencyKey: noticeKey, payment });

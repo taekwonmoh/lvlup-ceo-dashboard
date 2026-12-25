@@ -111,8 +111,9 @@ async function tellReturned(pool: SqlPool, followUp: FollowUpDeps): Promise<void
         method: { type: paid.method, brand: paid.brand, last4: paid.last4 }, attempt: 1, retryOn: null, returnedOn: asDay(row.returned_on),
       });
     }
+    if (status === 'sending') continue;
     await pool.query(`update manual_payments set receipt_status = $2 where payment_ref = $1 and entry_type = 'return'`,
-      [row.ref, ({ disabled: 'off', skipped: 'not_sent', failed: 'not_sent' } as Record<string, string>)[status] || status]);
+      [row.ref, ({ disabled: 'off', skipped: 'not_sent', failed: 'not_sent', unclear: 'not_sent' } as Record<string, string>)[status] || status]);
   }
 }
 
@@ -210,7 +211,7 @@ export async function checkReturnsForSchools(
     schools.push({ merchantLocationId: account, ...result, problem });
   }
   // The returns are saved, so nothing here undoes them.
-  await tellReturned(pool, options.followUp || followUpDepsFromEnv(env, pool)).catch(err =>
+  await tellReturned(pool, { ...(options.followUp || followUpDepsFromEnv(env, pool)), ...(options.now ? { clock: () => now } : {}) }).catch(err =>
     console.error(JSON.stringify({ event: 'return_notice_failed', message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' })));
   return { on: true, schools };
 }

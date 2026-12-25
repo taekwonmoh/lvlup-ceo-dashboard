@@ -216,10 +216,9 @@ test('a run that stopped while it told a family: the next run tells them, once, 
 test('when the day of the next try has passed, staff are asked to call, and a bill that was closed is left alone', async () => {
   await notices();
   const [late, closed] = [await w.kid(), await w.kid()];
-  for (const kid of [late, closed]) {
-    w.answers.set(kid.profile, ['decline']);
-    await stoppedWhileSending(mail => w.run({}, { followUp: mail }));
-  }
+  // Either family can come first, so both decline from the start, and each run stops at one of them.
+  for (const kid of [late, closed]) w.answers.set(kid.profile, ['decline']);
+  for (const _ of [late, closed]) await stoppedWhileSending(mail => w.run({}, { followUp: mail }));
   await w.pool.query(`update recurring_billing_items set status = 'settled', retry_on = null where schedule_id = $1`, [closed.schedule]);
   // The school was paused, so the second try never ran.
   await w.pool.query(`update merchant_accounts set billing_paused = true`);
@@ -254,6 +253,110 @@ test('a receipt the mail service lost is sent by the next run, to the parent who
   assert.deepEqual([to(), (await w.item(kid, '2027-01-01')).notification_status], [['alex@example.test'], 'failed']);
   for (const day of ['2027-01-02', '2027-01-03']) await w.at(day).run({}, { followUp: followUp() });
   assert.deepEqual([to(), (await w.item(kid, '2027-01-01')).notification_status], [['alex@example.test', mine].sort(), 'sent']);
+});
+
+const expire = (kid: Kid) => w.pool.query(`update payment_profiles set exp_month = 12, exp_year = 2026 where payment_profile_id = $1`, [kid.profile]);
+const tasks = () => w.rows('select member_id::text as member, title, body from billing_staff_tasks order by title');
+const everyDay = async (from: number, to: number, mail = followUp()) => { for (let day = from; day <= to; day += 1) await w.at(`2027-01-${String(day).padStart(2, '0')}`).run({}, { followUp: mail }); };
+
+test('a card the CRM knows is expired: nothing is charged, and the family is told once for the bill, kindly, with no promise of another try', async () => {
+  await notices();
+  const kid = await w.kid({ name: 'Riley' });
+  const mine = await payer(kid);
+  await w.pool.query(`insert into message_suppressions (channel, address, reason) values ('email', $1, 'email_unsubscribe')`, [mine]);
+  await expire(kid);
+  await Promise.all([1, 2, 3].map(() => w.run({}, { followUp: followUp() })));
+  await everyDay(2, 9);
+  assert.equal(w.charges.length, 0);
+  assert.deepEqual(to(), [mine]);
+  assert.equal(sent[0].subject, "Riley's tuition payment needs a new card");
+  assert.equal(sent[0].text, [
+    'Hi Pat,', '', `Riley's tuition payment of $100.00 to LVLUP Waunakee was due on January 1. It is not paid yet, because the Visa ending in ${kid.profile.slice(-4)} has expired.`, '',
+    'This happens to many families. Cards expire every few years, and the bank sends a new one.', '',
+    'What happens next: Please add your new card, then call us. We will finish this payment together.', '',
+    'To add a card, sign in and open Payments: https://example.test/members', 'Please do not send card numbers by email.', '',
+    'Questions? Call LVLUP Waunakee at (608) 850-7094. We are happy to help.', '', 'Thank you,', 'LVLUP Waunakee',
+  ].join('\n'));
+  assert.doesNotMatch(sent[0].text, /try again|overdue|suspend|must/i);
+  assert.equal((await tasks()).length, 0);
+  // The next month is another bill.
+  await w.at('2027-02-01').run({}, { followUp: followUp() });
+  assert.equal(sent.length, 2);
+});
+
+test('a declined bill whose card has expired by the next try is told that, once, and a new card is charged with no more notices', async () => {
+  await notices();
+  const [stays, fixed] = [await w.kid({ name: 'Riley' }), await w.kid({ name: 'Sam' })];
+  w.answers.set(stays.profile, ['decline']);
+  await expire(fixed);
+  await w.run({}, { followUp: followUp() });
+  assert.equal(sent.length, 2);
+  await expire(stays);
+  await w.card(fixed.family, 'waunakee', '89990001');
+  await everyDay(2, 12);
+  assert.deepEqual(w.charges.map(row => row.profile), [stays.profile, '89990001']);
+  const riley = sent.filter(mail => /Riley/.test(mail.text));
+  assert.deepEqual(riley.map(mail => mail.subject), ["Riley's tuition payment did not go through", "Riley's tuition payment needs a new card"]);
+  assert.equal(sent.length, 3);
+});
+
+test('an expired card and nobody to email is one staff task, no saved card at all is one staff task a bill and no email', async () => {
+  await notices();
+  const [expired, none] = [await w.kid(), await w.kid({ card: false })];
+  await expire(expired);
+  await w.pool.query(`update guardians set email = 'none-' || id || '@placeholder.invalid' where id in (select guardian_id from guardian_families where family_id = $1)`, [expired.family]);
+  await everyDay(1, 9);
+  assert.equal(sent.length, 0);
+  assert.deepEqual(await tasks(), [
+    { member: expired.member, title: 'A family was not told their saved card expired',
+      body: `$100.00 due 2027-01-01. It was not charged, because the Visa ending in ${expired.profile.slice(-4)} has expired. Nobody in this family has an email on file. Please call them.` },
+    { member: none.member, title: 'A tuition bill has no saved card',
+      body: '$100.00 due 2027-01-01. It was not charged, because this family has no saved card or bank account that works at this school. Please call them to add one.' },
+  ]);
+});
+
+test('no word about a card for a school the CRM does not bill, a plan on hold or canceled, a free or covered bill, a family that pays in person, or a dry run', async () => {
+  await notices();
+  const kids = [
+    await w.kid({ location: 'verona', card: false }), await w.kid({ status: 'hold', card: false }), await w.kid({ status: 'cancelled', card: false }),
+    await w.kid({ cents: 0, card: false }), await w.kid({ cash: true }), await w.kid({ memberStatus: 'cancelled', card: false }),
+  ];
+  for (const over of [{ location: 'verona' }, { status: 'hold' }, { status: 'cancelled' }, { cents: 0 }]) {
+    const kid = await w.kid(over);
+    kids.push(kid);
+    await expire(kid);
+  }
+  const paid = await w.kid({ card: false });
+  await w.deskPaid(paid.family, '2027-01-01', 10000);
+  await everyDay(1, 9);
+  assert.deepEqual([sent.length, await tasks()], [0, []]);
+  const due = await w.kid({ dueOn: '2027-01-10' });
+  await expire(due);
+  await w.kid({ dueOn: '2027-01-10', card: false });
+  await w.at('2027-01-10').run({ triggeredBy: 'manual', dryRun: true }, { followUp: followUp() });
+  await w.pool.query(`update merchant_accounts set billing_paused = true`);
+  await w.run({}, { followUp: followUp() });
+  assert.deepEqual([sent.length, await tasks()], [0, []]);
+});
+
+test('a run that stopped while it told a family their card expired: the next one tells them, once', async () => {
+  await notices();
+  const kid = await w.kid({ name: 'Riley' });
+  await expire(kid);
+  await stoppedWhileSending(mail => w.run({}, { followUp: mail }));
+  await everyDay(2, 5);
+  assert.deepEqual([to(), sent[0].subject, (await tasks()).length], [[await payer(kid)], "Riley's tuition payment needs a new card", 0]);
+});
+
+test('three runs at once send a parent one tuition receipt', async () => {
+  const kid = await w.kid();
+  const mine = await payer(kid);
+  await w.call(family(kid, mine), 'PUT', '/v1/me/receipts', { on: true });
+  const slow = { ...followUp(), emailSender: async (mail: any) => { await new Promise(resolve => setTimeout(resolve, 80)); sent.push(mail); return { id: 'x' }; } };
+  await Promise.all([1, 2, 3].map(() => w.run({}, { followUp: slow })));
+  await w.pool.query(`update recurring_billing_items set notification_status = null`);
+  await Promise.all([1, 2, 3].map(() => w.at('2027-01-02').run({}, { followUp: slow })));
+  assert.deepEqual([to(), (await w.item(kid, '2027-01-01')).notification_status], [[mine], 'sent']);
 });
 
 test('one school’s own From address is enough for a receipt and a declined notice', async () => {

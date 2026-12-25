@@ -100,8 +100,10 @@ export type TransactionalKind = 'receipt' | 'payment_failed' | 'waiver_request';
  *   - `skipped`    — no deliverable channel / no sender / no from-address; `reason` set.
  *   - `disabled`   — the delivery gate is off; nothing sent.
  *   - `failed`     — a send threw; `reason` is a short code, a monitoring event was raised.
+ *   - `sending`    — another request is sending this same message right now.
+ *   - `unclear`    — a send stopped too long ago to repeat safely. Nobody can tell if it went out.
  */
-export type TransactionalStatus = 'sent' | 'duplicate' | 'suppressed' | 'skipped' | 'disabled' | 'failed';
+export type TransactionalStatus = 'sent' | 'duplicate' | 'suppressed' | 'skipped' | 'disabled' | 'failed' | 'sending' | 'unclear';
 
 export type TransactionalOutcome = {
   kind: TransactionalKind;
@@ -132,6 +134,14 @@ export type TransactionalStore = {
   wasSent(kind: TransactionalKind, idempotencyKey: string): Promise<boolean>;
   /** Persist a send attempt's outcome. */
   record(rec: SentRecord): Promise<void>;
+  /**
+   * Take this message before it is sent, so of several requests at once only one sends it. One
+   * that stopped half way can be taken again after a few minutes, for as long as the mail service
+   * would refuse a second copy.
+   */
+  claim?(message: Omit<SentRecord, 'status' | 'providerMessageId' | 'reason'>, now: Date): Promise<'taken' | 'busy' | 'unclear'>;
+  /** The send is over: written down as sent, or not sent and free to be tried again. */
+  release?(kind: TransactionalKind, idempotencyKey: string): Promise<void>;
 };
 
 export type TransactionalDeps = {
@@ -140,6 +150,8 @@ export type TransactionalDeps = {
   emailSender?: EmailSender;
   /** Concrete SMS transport (e.g. `twilioSender({ ... })`). */
   smsSender?: SmsSender;
+  /** The time, for tests. */
+  clock?: () => Date;
   /** Idempotency ledger. Without it, idempotency is not enforced (every call may send). */
   store?: TransactionalStore;
   /** Monitoring sink for send-failure events. Defaults to `console.error`. */
@@ -238,6 +250,8 @@ export type FailedPaymentInfo = {
   retryOn?: string | null;
   /** The bank sent the payment back on this day. */
   returnedOn?: string | null;
+  /** The saved card has expired, so nothing was tried. `on` is the day the bill was due. */
+  expired?: boolean;
   schoolPhone?: string | null;
   tuition?: TuitionWords;
 };
@@ -367,15 +381,24 @@ function renderFailedPayment(info: FailedPaymentInfo): RenderedMessage {
   if (info.returnedOn) {
     lines.push(`The bank sent back ${what}${amount} to ${school}. We took it${paidWith ? ` from ${paidWith}` : ''}${on}, and the bank returned it on ${dayWords(info.returnedOn)}.`, '',
       'This happens to many families. Often a bank account was changed or closed.');
+  } else if (info.expired) {
+    lines.push(`${capital}${amount} to ${school}${info.on ? ` was due on ${dayWords(info.on)}. It` : ''} is not paid yet, because ${paidWith || 'your saved card'} has expired.`, '',
+      'This happens to many families. Cards expire every few years, and the bank sends a new one.');
   } else {
     lines.push(`${capital}${amount} to ${school} did not go through${on}.${paidWith ? ` We tried ${paidWith}.` : ''}`, '',
       `This happens to many families. ${paidWith.includes('bank account') ? 'Often a bank account was changed or closed.' : 'Often a card expired, or the bank sent a new one.'}`);
   }
-  lines.push('', info.retryOn
+  lines.push('', info.expired ? 'What happens next: Please add your new card, then call us. We will finish this payment together.' : info.retryOn
     ? `What happens next: We will try again on ${dayWords(info.retryOn, true)}. If your card or account is fine, you do not need to do anything.`
     : 'What happens next: We will not try this payment again by ourselves. Please add a card that works, then call us. We will finish it together.');
   if (info.updateCardUrl) lines.push('', `To ${info.retryOn ? 'use a different card' : 'add a card'}, ${/[?&#]t=/.test(info.updateCardUrl) ? 'open this page' : 'sign in and open Payments'}: ${info.updateCardUrl}`, 'Please do not send card numbers by email.');
   lines.push('', questions(school, info.schoolPhone), '', 'Thank you,', school);
+  if (info.expired) {
+    return {
+      email: { subject: `${capital} needs a new card`, text: lines.join('\n') },
+      sms: { body: `${school}: ${what}${amount} is not paid yet, because ${paidWith || 'your saved card'} has expired. Please add your new card, then call us.${info.updateCardUrl ? ` Your card: ${info.updateCardUrl}` : ''}` },
+    };
+  }
   return {
     email: { subject: info.returnedOn ? `The bank returned a payment to ${school}` : `${capital} did not go through`, text: lines.join('\n') },
     sms: { body: `${school}: ${what}${amount} did not go through. ${info.retryOn ? `We will try again on ${dayWords(info.retryOn)}.` : 'Please call us.'}${info.updateCardUrl ? ` Your card: ${info.updateCardUrl}` : ''}` },
@@ -469,7 +492,7 @@ async function deliver(deps: TransactionalDeps, spec: DeliverSpec): Promise<Tran
       // The same address outbound.ts sends from.
       const from = emailFromForSchool(deps.env, spec.locationId || '');
       if (!from) { skipReason = 'no_from_address'; continue; }
-      return await sendEmailFanout(deps, spec, tos, content.subject, content.text, from);
+      return await sendOnce(deps, spec, 'email', () => sendEmailFanout(deps, spec, tos, content.subject, content.text, from));
     } else {
       const content = spec.rendered.sms;
       if (!content) continue;
@@ -477,10 +500,38 @@ async function deliver(deps: TransactionalDeps, spec: DeliverSpec): Promise<Tran
       if (!to) continue;
       if (!transactionalChannelOn(deps.env, 'sms')) { skipReason = 'delivery_off'; continue; }
       if (typeof deps.smsSender !== 'function') { skipReason = 'no_sender'; continue; }
-      return await send(deps, spec, 'sms', to, '', content.body, smsFromFor(deps.env, spec.brand));
+      return await sendOnce(deps, spec, 'sms', () => send(deps, spec, 'sms', to, '', content.body, smsFromFor(deps.env, spec.brand)));
     }
   }
   return outcome(spec.kind, 'skipped', null, skipReason);
+}
+
+/** How long a request waits for another one that is sending the same message. */
+const WAIT_MS = 5_000;
+
+/** Claim, send, write down, let go. Requests that come in together wait for the one that sends. */
+async function sendOnce(deps: TransactionalDeps, spec: DeliverSpec, channel: 'email' | 'sms', sendIt: () => Promise<TransactionalOutcome>): Promise<TransactionalOutcome> {
+  const { store } = deps;
+  if (!store?.claim || !store.release) return sendIt();
+  const { kind, idempotencyKey, locationId, invoiceNumber } = spec;
+  const letGo = () => store.release!(kind, idempotencyKey).catch(() => undefined);
+  const until = Date.now() + WAIT_MS;
+  for (;;) {
+    const claim = await store.claim({ kind, idempotencyKey, channel, locationId, invoiceNumber }, deps.clock?.() ?? new Date());
+    // Asked after the claim, so one that finished a moment ago is always seen.
+    if (await store.wasSent(kind, idempotencyKey)) {
+      if (claim === 'taken') await letGo();
+      return outcome(kind, 'duplicate');
+    }
+    if (claim === 'taken') break;
+    if (claim === 'unclear') return outcome(kind, 'unclear', channel, 'stopped_while_sending');
+    if (Date.now() >= until) return outcome(kind, 'sending', channel);
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  const result = await sendIt();
+  // Sent, but not written down: the claim stays, so nobody sends a second one.
+  if (result.status !== 'sent' || await store.wasSent(kind, idempotencyKey).catch(() => false)) await letGo();
+  return result;
 }
 
 /**
@@ -579,6 +630,7 @@ async function send(
       to,
       idempotencyKey: outboundIdempotencyKey(outboundKindFor(spec.kind), spec.idempotencyKey, `${channel}:${recipientKey(to)}`),
       hardSuppressed: spec.recipient.hardSuppressed === true,
+      sendOnce: true,
       fields: {
         schoolName: spec.locationId || undefined,
         memberName: undefined,
@@ -632,7 +684,7 @@ async function send(
         invoiceNumber: spec.invoiceNumber,
         providerMessageId,
         reason: null,
-      });
+      }).catch(() => undefined); // It went out all the same.
     }
     return outcome(spec.kind, 'sent', channel, null, providerMessageId);
   } catch (err) {
@@ -871,6 +923,28 @@ export function dbTransactionalStore(db: Queryable): TransactionalStore {
          on conflict (kind, idempotency_key, status) do nothing`,
         [rec.kind, rec.channel, rec.idempotencyKey, rec.locationId, rec.invoiceNumber, rec.status, rec.reason, rec.providerMessageId],
       );
+    },
+    async claim(message, now) {
+      // The next morning's run starts a day after this one, give or take its few minutes.
+      const taken = await db.query(
+        `insert into transactional_messages as t (kind, channel, idempotency_key, location_id, invoice_number, status, created_at)
+         values ($1, $2, $3, $4, $5, 'sending', $6::timestamptz)
+         on conflict (kind, idempotency_key, status) do update set created_at = excluded.created_at
+           where t.channel = 'email' and t.created_at < excluded.created_at - interval '5 minutes' and t.created_at > excluded.created_at - interval '24 hours 15 minutes'
+         returning 1`,
+        [message.kind, message.channel, message.idempotencyKey, message.locationId, message.invoiceNumber, now.toISOString()],
+      );
+      if (taken.rowCount) return 'taken';
+      // A text service has no such memory, so a text that stopped half way is never sent again.
+      const old = await db.query(
+        `select 1 from transactional_messages where kind = $1 and idempotency_key = $2 and status = 'sending'
+            and created_at < $3::timestamptz - case channel when 'email' then interval '24 hours 15 minutes' else interval '5 minutes' end`,
+        [message.kind, message.idempotencyKey, now.toISOString()],
+      );
+      return old.rowCount ? 'unclear' : 'busy';
+    },
+    async release(kind, idempotencyKey) {
+      await db.query(`delete from transactional_messages where kind = $1 and idempotency_key = $2 and status = 'sending'`, [kind, idempotencyKey]);
     },
   };
 }

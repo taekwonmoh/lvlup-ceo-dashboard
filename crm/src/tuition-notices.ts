@@ -10,7 +10,10 @@
  * notices or email are off for the whole CRM, nobody in the family has an email, or the email
  * came back as undeliverable. Then the desk gets a task to call the family.
  *
- * Both are written down in transactional_messages, so asking twice sends once.
+ * A bill the CRM did not try at all, because the saved card has expired, sends the same kind of
+ * notice once. A family with no saved card is not emailed: the desk gets a task.
+ *
+ * All are written down in transactional_messages, so asking twice, or twice at once, sends once.
  */
 import { recurringInvoiceNumber, type PlanLine } from './billing-plan.ts';
 import { asDay } from './dates.ts';
@@ -57,6 +60,8 @@ async function studentNames(db: Queryable, bill: TuitionBill): Promise<string> {
   return names.length > 2 ? `${names.slice(0, -1).join(', ')}, and ${names.at(-1)}` : names.join(' and ');
 }
 
+const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+
 type Reach = { email: string; firstName: string; phone: string | null; bounced: boolean };
 
 /** Who hears about a declined payment: the paying parent, then another parent, then an adult who pays for themselves. */
@@ -93,19 +98,27 @@ export async function sendTuitionReceipts(db: Queryable, deps: FollowUpDeps, bil
   const students = await studentNames(db, bill);
   const statuses: string[] = [];
   for (const parent of parents) {
+    const who = recipientKey(parent.email);
     const sent = await applyPaymentFollowUp(accountEmailDeps(deps, db), {
       outcome: 'charged', source: 'recurring', locationId: bill.locationId, amountCents: bill.amountCents, on: bill.on,
       invoiceNumber: bill.invoiceNumber, transactionId: bill.transactionId, purpose: 'Tuition',
       memberId: bill.memberId, familyId: bill.familyId, email: parent.email,
-      receiptKey: `tuition:${bill.invoiceNumber}:${recipientKey(parent.email)}`,
+      receiptKey: `tuition:${bill.invoiceNumber}:${who}`,
       items: bill.items, feeCents: bill.feeCents,
       tuition: { students, parentName: parent.firstName, paidWith: methodWords(bill.method) },
     });
     const status = sent.receipt?.status ?? 'failed';
     statuses.push(status === 'duplicate' ? 'sent' : status);
+    if (status === 'unclear') {
+      await addPaymentTask(db, {
+        key: `receipt-not-sent:${bill.invoiceNumber}:${who}`, locationId: bill.locationId, memberId: bill.memberId, invoiceNumber: bill.invoiceNumber,
+        title: 'A receipt could not be emailed',
+        body: `${dollars(bill.amountCents)} on ${bill.on}. The billing run stopped while the email was going out, so it may not have arrived. To send the receipt, find the payment in Billing, Transactions and press Email receipt.`,
+      });
+    }
   }
   // One that failed is tried again (sendLateReceipts), and the parents who got theirs are not emailed twice.
-  return statuses.find(status => status === 'failed') || statuses.find(status => status === 'sent') || statuses[0];
+  return statuses.find(status => status === 'sending') || statuses.find(status => status === 'failed') || statuses.find(status => status === 'sent') || statuses[0];
 }
 
 /**
@@ -134,7 +147,7 @@ export async function sendLateReceipts(db: Queryable, deps: FollowUpDeps, on: st
       transactionId: row.transaction_id as string | null, feeCents: Number(row.fee_cents),
       items: [{ description: String(row.description || 'Tuition'), qty: 1, amountCents: Number(row.cents) }],
     });
-    await db.query(`update recurring_billing_items set notification_status = $2 where id = $1`, [row.id, status]);
+    if (status !== 'sending') await db.query(`update recurring_billing_items set notification_status = $2 where id = $1`, [row.id, status]);
   }
 }
 
@@ -143,6 +156,7 @@ const WHY_NOT: Record<string, string> = {
   bounced: 'The email on file does not work. Messages to it come back.',
   disabled: 'Declined payment emails are turned off for the whole CRM.',
   skipped: 'Emails from the CRM are held back right now.',
+  unclear: 'The CRM stopped while the email was going out, so they may not have it.',
   late: 'The billing run stopped before the email went out, and the day of the next try is here.',
 };
 
@@ -157,6 +171,8 @@ export async function sendDeclineNotice(db: Queryable, deps: FollowUpDeps, bill:
   retryOn: string | null;
   /** The bank sent the money back on this day. */
   returnedOn?: string | null;
+  /** Nothing was tried: `method` is a card that has expired, and `on` is the day the bill was due. */
+  expired?: boolean;
 }): Promise<string> {
   let status = 'failed';
   try {
@@ -169,12 +185,14 @@ export async function sendDeclineNotice(db: Queryable, deps: FollowUpDeps, bill:
         outcome: 'failed', source: 'recurring', locationId: bill.locationId, amountCents: bill.amountCents, on: bill.on,
         invoiceNumber: bill.invoiceNumber, transactionId: null, purpose: 'Tuition',
         memberId: bill.memberId, familyId: bill.familyId, email: to.email, phone: to.phone,
-        attempt: bill.attempt, notice: 'always', noticeKey: `${bill.invoiceNumber}:${bill.returnedOn ? 'returned' : bill.attempt}`,
-        retryOn: bill.retryOn, returnedOn: bill.returnedOn ?? null,
+        attempt: bill.attempt, notice: 'always', noticeKey: `${bill.invoiceNumber}:${bill.expired ? 'expired' : bill.returnedOn ? 'returned' : bill.attempt}`,
+        retryOn: bill.retryOn, returnedOn: bill.returnedOn ?? null, expired: bill.expired,
         tuition: { students: await studentNames(db, bill), parentName: to.firstName, paidWith: methodWords(bill.method) },
       });
       status = sent.declineEmail?.status ?? 'failed';
       if (status === 'sent' || status === 'duplicate') return 'sent';
+      // Another run is telling them right now, and says so if it cannot.
+      if (status === 'sending') return status;
     }
   } catch (err) {
     console.error(JSON.stringify({ event: 'decline_notice_failed', invoiceNumber: bill.invoiceNumber, message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
@@ -184,15 +202,25 @@ export async function sendDeclineNotice(db: Queryable, deps: FollowUpDeps, bill:
 }
 
 /** One task for one bill, however many tries nobody heard about. */
-async function askToCall(db: Queryable, bill: TuitionBill & { returnedOn?: string | null }, status: string): Promise<void> {
+async function askToCall(db: Queryable, bill: TuitionBill & { returnedOn?: string | null; expired?: boolean }, status: string): Promise<void> {
+  const card = methodWords(bill.method) || 'the saved card';
   await addPaymentTask(db, {
     key: `family-not-told:${bill.invoiceNumber}`,
     locationId: bill.locationId,
     memberId: bill.memberId,
     invoiceNumber: bill.invoiceNumber,
-    title: 'A family was not told their tuition payment failed',
-    body: `$${(bill.amountCents / 100).toFixed(2)} on ${bill.returnedOn || bill.on}. ${WHY_NOT[status] || 'The email could not be sent.'} Please call them.`,
+    title: bill.expired ? 'A family was not told their saved card expired' : 'A family was not told their tuition payment failed',
+    body: `${dollars(bill.amountCents)} ${bill.expired ? `due ${bill.on}. It was not charged, because ${card} has expired` : `on ${bill.returnedOn || bill.on}`}. ${WHY_NOT[status] || 'The email could not be sent.'} Please call them.`,
   }).catch(() => false);
+}
+
+/** A bill the CRM should charge, and no card or bank account to charge. One task for the bill, and no email. */
+export async function askForSavedCard(db: Queryable, bill: TuitionBill): Promise<void> {
+  await addPaymentTask(db, {
+    key: `no-saved-card:${bill.invoiceNumber}`, locationId: bill.locationId, memberId: bill.memberId, invoiceNumber: bill.invoiceNumber,
+    title: 'A tuition bill has no saved card',
+    body: `${dollars(bill.amountCents)} due ${bill.on}. It was not charged, because this family has no saved card or bank account that works at this school. Please call them to add one.`,
+  });
 }
 
 /**
@@ -228,6 +256,6 @@ export async function sendLateDeclines(db: Queryable, deps: FollowUpDeps, now: D
     // The email would name a day that is here or gone.
     if (retryOn && retryOn <= on) await askToCall(db, bill, status);
     else status = await sendDeclineNotice(db, deps, { ...bill, attempt: Number(row.attempt_count), retryOn });
-    await db.query(`update recurring_billing_items set notification_status = $2 where id = $1`, [row.id, status]);
+    if (status !== 'sending') await db.query(`update recurring_billing_items set notification_status = $2 where id = $1`, [row.id, status]);
   }
 }

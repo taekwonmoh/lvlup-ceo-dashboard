@@ -43,6 +43,8 @@ export type EmailMessage = {
    * headers simply ignores it.
    */
   headers?: Record<string, string>;
+  /** The mail service sends one email for one key, however often it is asked within 24 hours. */
+  idempotencyKey?: string;
 };
 
 export type EmailSender = (msg: EmailMessage) => Promise<{ providerMessageId: string }>;
@@ -232,6 +234,7 @@ export async function sendEmail(
     ...(req.text != null ? { text: applyTestPrefix(req.text, plan.prefix) } : {}),
     ...(req.replyTo != null ? { replyTo: req.replyTo } : {}),
     ...(Object.keys(unsubHeaders).length ? { headers: unsubHeaders } : {}),
+    ...(req.idempotencyKey ? { idempotencyKey: req.idempotencyKey } : {}),
   };
   const { providerMessageId } = await deps.sender(message);
   return { sent: true, kind: req.kind, providerMessageId, originalMasked: plan.originalMasked, deliveredTo: plan.to };

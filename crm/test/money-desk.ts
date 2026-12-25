@@ -44,6 +44,9 @@ export const gateway = {
   transactions: new Map<string, FakeTransaction>(),
   batches: [] as Array<{ batchId: string; login: string; settledAt: string }>,
   emails: [] as Array<Record<string, any>>,
+  /** How long the mail service takes, and the key each email came with. */
+  mailMs: 0,
+  mailKeys: [] as string[],
   nextTrans: 40056780000,
   moneySent() { return this.sent.filter(call => call.name === 'createTransactionRequest').map(call => call.body.transactionRequest); },
 };
@@ -55,7 +58,9 @@ const failed = (code: string, text: string) => reply({ messages: { resultCode: '
 async function fakeFetch(url: any, init: any): Promise<Response> {
   const request = JSON.parse(String(init?.body || '{}'));
   if (String(url).includes('resend.com')) {
+    if (gateway.mailMs) await new Promise(resolve => setTimeout(resolve, gateway.mailMs));
     gateway.emails.push(request);
+    gateway.mailKeys.push(String(init.headers['idempotency-key'] || ''));
     return reply({ id: 'email-' + gateway.emails.length });
   }
   assert.match(String(url), /apitest\.authorize\.net/);
@@ -160,7 +165,7 @@ export async function clearMoney() {
     'recurring_billing_items', 'imported_billing_schedules']) await pool.query(`delete from ${table}`);
   await pool.query(`update payment_controls set allow_card_refunds = false, check_returns = false, updated_by = null`);
   await pool.query(`update merchant_accounts set billing_paused = false`);
-  Object.assign(gateway, { sent: [], answer: 'approve', reports: 'on', transactions: new Map(), batches: [], emails: [] });
+  Object.assign(gateway, { sent: [], answer: 'approve', reports: 'on', transactions: new Map(), batches: [], emails: [], mailMs: 0, mailKeys: [] });
 }
 
 export const allowRefunds = () => pool.query(`update payment_controls set allow_card_refunds = true`);

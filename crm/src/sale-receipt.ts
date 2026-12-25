@@ -30,9 +30,10 @@ import { receiptParents } from './tuition-receipts.ts';
 
 /**
  * off: receipt emails are off for the whole CRM. not_asked: tuition, and no parent turned receipts
- * on. bounced: the address on file does not work.
+ * on. bounced: the address on file does not work. sending: another request is sending it right now.
+ * That one writes down how it went, so 'sending' is an answer for a screen and is never saved.
  */
-export type ReceiptStatus = 'sent' | 'off' | 'not_asked' | 'no_email' | 'bounced' | 'not_sent';
+export type ReceiptStatus = 'sent' | 'off' | 'not_asked' | 'no_email' | 'bounced' | 'not_sent' | 'sending';
 
 /** The number on a receipt. Cash and checks use the start of the payment's own id. */
 export const receiptNumber = (paid: PaidPayment) => paid.invoiceNumber || paid.paymentRef.slice(0, 8).toUpperCase();
@@ -68,6 +69,7 @@ async function send(db: Queryable, followUp: FollowUpDeps, event: Partial<Paymen
   });
   if (receipt?.status === 'sent' || receipt?.status === 'duplicate') return 'sent';
   if (receipt?.status === 'disabled') return 'off';
+  if (receipt?.status === 'sending') return 'sending';
   return receipt?.status === 'suppressed' ? 'bounced' : 'not_sent';
 }
 
@@ -76,7 +78,7 @@ async function toEach(db: Queryable, paid: PaidPayment, tuition: boolean, one: (
   if (!tuition) return one(await buyerEmail(db, paid), '');
   const statuses: ReceiptStatus[] = [];
   for (const parent of await receiptParents(db, paid.familyId)) statuses.push(await one(parent.email, `:${recipientKey(parent.email)}`));
-  return statuses.includes('sent') ? 'sent' : statuses[0] ?? 'not_asked';
+  return statuses.includes('sending') ? 'sending' : statuses.includes('sent') ? 'sent' : statuses[0] ?? 'not_asked';
 }
 
 const failed = (event: string, ref: string, err: unknown): ReceiptStatus => {
@@ -84,7 +86,10 @@ const failed = (event: string, ref: string, err: unknown): ReceiptStatus => {
   return 'not_sent';
 };
 
-/** Email the receipt of a payment that was just saved. The same payment never sends two. */
+/**
+ * Email the receipt of a payment that was just saved. The same payment never sends two, also when
+ * several requests ask at once: one takes it first (transactional.ts) and the others wait for it.
+ */
 export async function emailSaleReceipt(db: Queryable, followUp: FollowUpDeps | undefined, paymentRef: string | null, asked?: {
   /** Staff pressed Email receipt. It goes out again, to the address they typed or to whoever paid. */
   sendKey: string; email: string | null;
@@ -115,7 +120,7 @@ export async function emailSaleReceipt(db: Queryable, followUp: FollowUpDeps | u
         // A card payment keeps its key if the ledger saves it again under another id.
         : await toEach(db, paid, tuition, (email, who) => send(db, followUp!, { ...receipt, email, receiptKey: `sale:${paid.transactionId || paymentRef}${who}` }, paid));
     }
-    if (!asked || status === 'sent') {
+    if (status !== 'sending' && (!asked || status === 'sent')) {
       await db.query(`update manual_payments set receipt_status = $2 where payment_ref = $1 and entry_type = 'payment' and receipt_status is distinct from 'sent'`, [paymentRef, status]);
     }
     return status;
@@ -144,7 +149,7 @@ export async function emailRefundReceipt(db: Queryable, followUp: FollowUpDeps |
         invoiceNumber: back.invoiceNumber || receiptNumber(paid), email, receiptKey: `${back.claimKey}${who}`,
       }, paid));
     }
-    await db.query(`update manual_payments set receipt_status = $2 where claim_key = $1 and entry_type in ('refund', 'void')`, [back.claimKey, status]);
+    if (status !== 'sending') await db.query(`update manual_payments set receipt_status = $2 where claim_key = $1 and entry_type in ('refund', 'void') and receipt_status is distinct from 'sent'`, [back.claimKey, status]);
     return status;
   } catch (err) {
     return status === 'sent' ? status : failed('refund_receipt_failed', back.claimKey, err);
@@ -154,7 +159,8 @@ export async function emailRefundReceipt(db: Queryable, followUp: FollowUpDeps |
 /**
  * Receipts for payments and refunds that were saved with nobody at the desk: Authorize.net confirmed one
  * later, a person settled it, or the page closed. The morning job calls this. It never looks
- * further back than a week. When it cannot reach the family, the desk gets a note.
+ * further back than a week. A receipt whose request stopped half way is sent here too, once. When it
+ * cannot reach the family, or cannot tell, the desk gets a note.
  */
 export async function sendLateSaleReceipts(db: Queryable, followUp: FollowUpDeps): Promise<{ found: number; sent: number }> {
   const rows = (await db.query(
@@ -181,7 +187,7 @@ export async function sendLateSaleReceipts(db: Queryable, followUp: FollowUpDeps
     await addPaymentTask(db, {
       key: `receipt-not-sent:${row.ref}`, locationId: paid.locationId, memberId: paid.memberId, paymentRef: paid.paymentRef, invoiceNumber: paid.invoiceNumber,
       title: refund ? 'A refund receipt could not be emailed' : 'A receipt could not be emailed',
-      body: `$${(Number(row.cents) / 100).toFixed(2)} on ${asDay(row.paid_on)}. ${status === 'bounced' ? 'The email on file does not work.' : status === 'no_email' ? 'There is no email on file.' : 'The email did not go out.'} To send the receipt, find the payment in Billing, Transactions and press Email receipt.`,
+      body: `$${(Number(row.cents) / 100).toFixed(2)} on ${asDay(row.paid_on)}. ${status === 'bounced' ? 'The email on file does not work.' : status === 'no_email' ? 'There is no email on file.' : 'The email may not have gone out.'} To send the receipt, find the payment in Billing, Transactions and press Email receipt.`,
     });
   }
   return { found: rows.length, sent };

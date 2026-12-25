@@ -61,6 +61,8 @@ export type OutboundRequest = {
    * messages only: a system message can carry a private link.
    */
   recordText?: boolean;
+  /** Hand the key to the mail service too, so asking it again within a day sends no second email. */
+  sendOnce?: boolean;
   now?: Date;
 };
 
@@ -418,6 +420,7 @@ async function putOnWire(
         subject: rendered.subject,
         text: rendered.text,
         ...(rendered.html ? { html: rendered.html } : {}),
+        ...(req.sendOnce ? { idempotencyKey: req.idempotencyKey } : {}),
         kind: req.marketing ? 'marketing' : 'transactional',
         marketingOptIn: req.marketingOptIn === true,
         hardSuppressed: req.hardSuppressed === true,

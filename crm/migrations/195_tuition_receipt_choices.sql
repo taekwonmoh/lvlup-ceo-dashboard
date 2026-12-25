@@ -12,6 +12,9 @@
 -- what happened to it. Rows from before this file say 'before' and are never emailed by themselves.
 -- The per-school switch in payment_receipt_settings no longer decides anything.
 --
+-- transactional_messages gets a 'sending' row while an email goes out. The key is unique, so of
+-- several requests at once only one can write that row, and only that one sends.
+--
 -- Numbered 195. Additive and idempotent. Safe to apply before the new Worker, and only that
 -- Worker reads it. Charges nothing and sends nothing.
 
@@ -43,8 +46,15 @@ alter table message_suppressions drop constraint if exists message_suppressions_
 alter table message_suppressions add constraint message_suppressions_reason_check
   check (reason in ('sms_stop', 'email_unsubscribe', 'manual', 'bounced'));
 
+alter table transactional_messages drop constraint if exists transactional_messages_status_check;
+alter table transactional_messages add constraint transactional_messages_status_check
+  check (status in ('sent', 'failed', 'sending'));
+
+comment on column transactional_messages.status is
+  'sent, failed, or sending: one request took this message and is sending it. The row is removed when that ends. One left behind means the send stopped half way.';
+
 comment on column recurring_billing_items.notification_status is
-  'What happened to the email about the last try: sent, not_asked (a receipt nobody turned on), no_email, bounced, disabled, skipped, failed, or late (the run stopped, and staff were asked to call). Null: not looked at yet.';
+  'What happened to the email about the last try: sent, not_asked (a receipt nobody turned on), no_email, bounced, disabled, skipped, failed, late (the run stopped, and staff were asked to call), or unclear (it stopped while the email went out, and staff were asked). Null: not looked at yet.';
 
 alter table tuition_receipt_choices enable row level security;
 

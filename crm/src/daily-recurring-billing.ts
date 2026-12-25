@@ -37,7 +37,7 @@ import { followUpDepsFromEnv, type FollowUpDeps, type FollowUpEnv } from './paym
 import { recordGatewayPayment, recurringClaimKey, TUITION_KINDS } from './payments-ledger.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { creditedDescription, creditedItems, newCredit, settleCredits } from './tuition-credits.ts';
-import { billOf, sendDeclineNotice, sendLateDeclines, sendLateReceipts, sendTuitionReceipts } from './tuition-notices.ts';
+import { askForSavedCard, billOf, sendDeclineNotice, sendLateDeclines, sendLateReceipts, sendTuitionReceipts } from './tuition-notices.ts';
 
 export { liveGatesOpen } from './billing-next-run.ts';
 export {
@@ -128,6 +128,8 @@ export type DailyRunDeps = {
   followUp?: FollowUpDeps;
   now?: Date;
   budgetMs?: number;
+  /** The time now. Set by the run when `now` is given, and it goes on from there. */
+  clock?: () => Date;
 };
 
 /** What one charge or one save needs to know about the run it belongs to. */
@@ -548,10 +550,32 @@ async function followDecline(ctx: RunContext, line: PlanLine, claim: Claim, decl
   await tellFamily(ctx, claim.itemId, followUp => sendDeclineNotice(ctx.pool, followUp, { ...billOf(line, ctx.on), attempt: claim.attempt, retryOn: decline.retryOn }));
 }
 
+/**
+ * No saved method works for a bill this run would have charged. The family is told once when a card
+ * has expired, and the desk gets one task when there is no card at all. It is looked at again each
+ * morning until the bill is late, and both keep the bill's own key, so nobody hears twice.
+ */
+async function tellNoCard(ctx: RunContext, line: PlanLine): Promise<void> {
+  if (!line.needsCard) return;
+  try {
+    const now = await switchesNow(ctx.pool, line.merchantLocationId);
+    if (!now.on || !now.schoolOn) return;
+    const { expired } = line.needsCard;
+    const bill = { ...billOf(line, line.billOn), method: expired };
+    if (!expired) await askForSavedCard(ctx.pool, bill);
+    else if (ctx.config.declineNotices) await sendDeclineNotice(ctx.pool, followUpOf(ctx), { ...bill, attempt: line.attempt, retryOn: null, expired: true });
+  } catch (err) {
+    // The bill waits either way, and the next run tells them.
+    notSent(err);
+  }
+}
+
 /** A receipt or notice never changes what happened to the money. */
 async function tellFamily(ctx: RunContext, itemId: string, send: (followUp: FollowUpDeps) => Promise<string>): Promise<void> {
   try {
     const status = await send(followUpOf(ctx));
+    // Whoever is sending it writes it down.
+    if (status === 'sending') return;
     await ctx.pool.query(`update recurring_billing_items set notification_status = $2 where id = $1`, [itemId, status]);
   } catch {
     // Nothing to undo.
@@ -560,7 +584,11 @@ async function tellFamily(ctx: RunContext, itemId: string, send: (followUp: Foll
 
 const notSent = (err: unknown) => console.error(JSON.stringify({ event: 'late_tuition_emails_failed', message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
 
-const followUpOf = (ctx: { deps: DailyRunDeps; env: RecurringBillingEnv; pool: SqlPool }) => ctx.deps.followUp || followUpDepsFromEnv(ctx.env, ctx.pool);
+const followUpOf = (ctx: { deps: DailyRunDeps; env: RecurringBillingEnv; pool: SqlPool }) =>
+  ({ ...(ctx.deps.followUp || followUpDepsFromEnv(ctx.env, ctx.pool)), ...(ctx.deps.clock ? { clock: ctx.deps.clock } : {}) });
+
+/** Goes on from the time a run was given. */
+const clockFrom = (start: Date) => { const began = Date.now(); return () => new Date(start.getTime() + Date.now() - began); };
 
 /** Claims whose run stopped before an answer was saved. Paid if the ledger has the payment, otherwise unclear. */
 export async function closeStaleClaims(pool: SqlPool, now: Date): Promise<number> {
@@ -667,7 +695,7 @@ export async function executePlan(ctx: RunContext, plan: BillingPlan, locationId
       if (family.lines.some(work)) notes.push(off ? 'turned_off' : 'out_of_time');
       continue;
     }
-    if (!family.lines.some(work)) {
+    if (!family.lines.some(line => work(line) || (!!line.needsCard && !line.blockedBy))) {
       lines.push(...family.lines.map(line => (line.blockedBy ? runLine(line, 'skipped', { reason: line.blockedBy }) : runLine(line, plannedStatus(line)))));
       continue;
     }
@@ -690,9 +718,16 @@ export async function executePlan(ctx: RunContext, plan: BillingPlan, locationId
         }
         else if (off) lines.push(runLine(line, line.action === 'charge' ? 'leftover' : plannedStatus(line)));
         else if (line.action === 'settle') lines.push(await settleLine(ctx, line));
-        else if (line.action === 'decide') lines.push(await saveDecision(ctx, line));
+        else if (line.action === 'decide') {
+          // First, so a run that stops here tells them the next time.
+          await tellNoCard(ctx, line);
+          lines.push(await saveDecision(ctx, line));
+        }
         else if (line.action === 'skip') lines.push(await skipLine(ctx, line));
-        else if (line.action === 'no_method') lines.push(runLine(line, 'missing_profile'));
+        else if (line.action === 'no_method') {
+          await tellNoCard(ctx, line);
+          lines.push(runLine(line, 'missing_profile'));
+        }
         else if (stopped.has(school)) lines.push(runLine(line, 'leftover'));
         else {
           const now = await switchesNow(ctx.pool, school);
@@ -729,6 +764,7 @@ export async function executePlan(ctx: RunContext, plan: BillingPlan, locationId
 /** One billing pass. A dry run reads, saves the list of what would happen, and changes nothing else. */
 export async function runDailyRecurringBilling(pool: SqlPool, env: RecurringBillingEnv, input: DailyRunInput, deps: DailyRunDeps = {}): Promise<DailyRunResult> {
   const now = deps.now || new Date();
+  if (deps.now) deps = { ...deps, clock: clockFrom(now) };
   const today = chicagoToday(now);
   const on = input.billDate || today;
   if (!DAY.test(on)) throw new CrmError(400, 'bad_date', 'Use a date like 2027-01-05.');

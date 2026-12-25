@@ -236,6 +236,7 @@
         : status === 'off' ? 'Receipt emails are turned off. Nothing was sent.'
           : status === 'no_email' ? 'There is no email on file. Enter an address.'
             : status === 'bounced' ? 'Email to that address comes back. Enter a different one.'
+              : status === 'sending' ? 'The receipt is being sent right now. Look for it in a minute before you send another.'
               : status ? 'The receipt did not go out. Check the address and try again.'
                 : messageOf(res, 'The connection dropped, so the receipt may or may not have gone out.');
       ctx.render();

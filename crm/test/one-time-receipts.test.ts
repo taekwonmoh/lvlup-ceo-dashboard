@@ -8,7 +8,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { sweepUnrecordedPayments } from '../src/payments-ledger.ts';
 import { followUpDepsFromEnv } from '../src/payment-followup.ts';
-import { emailSaleReceipt, sendLateSaleReceipts } from '../src/sale-receipt.ts';
+import { loadPaidPayment } from '../src/money-back.ts';
+import { emailRefundReceipt, emailSaleReceipt, sendLateSaleReceipts } from '../src/sale-receipt.ts';
 import { chicagoToday } from '../src/dates.ts';
 import { allowRefunds, call, clearMoney, closeDesk, coach, desk, ENV, FAMILY, gateway, MEMBER, openDesk, owner, paidByCard, parent, pool, saveCard, TODAY, VERONA_MEMBER } from './money-desk.ts';
 import { recordBounce } from './receipt-help.ts';
@@ -221,6 +222,71 @@ test('a payment saved with nobody at the desk gets its receipt from the morning 
   const [task] = await tasks();
   assert.equal(task.title, 'A receipt could not be emailed');
   assert.match(task.body, /^\$21\.10 on .* There is no email on file\. To send the receipt, find the payment in Billing, Transactions and press Email receipt\.$/);
+});
+
+/** Three requests that arrive together, while the mail service takes its time. */
+const threeAtOnce = async <T>(request: () => Promise<T>) => { gateway.mailMs = 80; return Promise.all([1, 2, 3].map(request)); };
+
+const all = ['sent', 'sent', 'sent'];
+
+test('three at once: a cash sale at the register', async () => {
+  const rows = await threeAtOnce(() => cash({ saleKey: 'pos-33333333-3333-4333-8333-333333333333' }));
+  assert.equal(new Set(rows.map(row => row.body.paymentRef)).size, 1);
+  assert.equal(gateway.emails.length, 1);
+});
+
+test('three at once: a one-off charge', async () => {
+  const oneOff = { memberId: MEMBER, locationId: 'waunakee', paymentMethodId: card, category: 'private_lessons', description: 'Private lesson', amountCents: 5000, expectedTotalCents: 5145, idempotencyKey: 'one-charge-one-000001' };
+  const rows = await threeAtOnce(() => ask(owner, 'POST', '/v1/billing/charges', oneOff));
+  assert.ok(rows.some(row => row.body.charged), JSON.stringify(rows.map(row => row.body)));
+  assert.deepEqual([gateway.moneySent().length, gateway.emails.length], [1, 1]);
+});
+
+test('three at once: tuition paid once', async () => {
+  const year = await paidByCard({ lines: [{ category: 'tuition', description: 'One year, paid once', amountCents: 120000, taxCents: 0 }] });
+  assert.deepEqual([await threeAtOnce(() => emailSaleReceipt(pool as any, deps(), year.ref)), gateway.emails.length], [all, 1]);
+});
+
+test('three at once: a refund', async () => {
+  await allowRefunds();
+  const sale = await paidByCard();
+  const paid = (await loadPaidPayment(pool as any, { paymentRef: sale.ref }))!;
+  const back = { kind: 'refund' as const, amountCents: 2110, on: TODAY, invoiceNumber: null, claimKey: 'refund:at-once' };
+  assert.deepEqual([await threeAtOnce(() => emailRefundReceipt(pool as any, deps(), paid, back)), gateway.emails.length], [all, 1]);
+  const body = { amountCents: 2110, reason: 'Wrong size', idempotencyKey: 'refund-at-once-000001', confirm: true };
+  await threeAtOnce(() => ask(owner, 'POST', `/v1/billing/payments/${sale.ref}/refund`, body));
+  assert.equal(gateway.emails.length, 2);
+});
+
+for (const [where, path] of [['the sale at the register', 'pro-shop/sales'], ['Transactions', 'billing/payments']]) {
+  test(`three at once: one press of Email receipt in ${where}, and a new press sends a new copy`, async () => {
+    const sale = await paidByCard();
+    const press = (sendKey: string) => ask(desk, 'POST', `/v1/${path}/${sale.ref}/receipt`, { sendKey, email: 'kim@example.test' });
+    const rows = await threeAtOnce(() => press('button-key-0001'));
+    assert.deepEqual([rows.map(row => row.body.receipt), gateway.emails.length], [all, 1]);
+    assert.equal((await press('button-key-0002')).body.receipt, 'sent');
+    assert.equal(gateway.emails.length, 2);
+    assert.equal((await pool.query(`select 1 from transactional_messages where status = 'sending'`)).rowCount, 0);
+  });
+}
+
+test('a request that stopped while it sent a receipt: the morning job sends it once, with the same key, and asks the desk when it is too old to tell', async () => {
+  const [fresh, waiting, old] = [await paidByCard(), await paidByCard(), await paidByCard()];
+  const stopped = () => new Promise<void>(resolve => { void emailSaleReceipt(pool as any, { ...deps(), emailSender: () => { resolve(); return new Promise(() => {}); } } as any, current); });
+  let current = '';
+  for (const sale of [fresh, waiting, old]) { current = sale.ref; await stopped(); }
+  const claimed = (sale: { transactionId: string }, ago: string) => pool.query(
+    `update transactional_messages set created_at = now() - $2::interval where status = 'sending' and idempotency_key = $1`, [`sale:${sale.transactionId}`, ago]);
+  await older();
+  await claimed(waiting, '16 hours');
+  await claimed(old, '25 hours');
+  await pool.query(`update manual_payments set recorded_at = now() where payment_ref = $1`, [fresh.ref]);
+  assert.deepEqual(await late(), { found: 2, sent: 1 });
+  assert.deepEqual([await status(fresh.ref), await status(waiting.ref), await status(old.ref)], [null, 'sent', 'not_sent']);
+  assert.match(gateway.mailKeys[0], new RegExp(`^receipt:sale-${waiting.transactionId}:email-`), 'the mail service would refuse a second copy');
+  const [task] = await tasks();
+  assert.match(task.body, /The email may not have gone out\. To send the receipt/);
+  assert.deepEqual([(await late()).sent, gateway.emails.length, (await tasks()).length], [0, 1, 1]);
 });
 
 test('nothing is sent while receipt emails are off, and nothing is sent for it later', async () => {

@@ -84,6 +84,24 @@ test('the migration runs twice and every school starts off', async () => {
   assert.equal((await pool.query(`select 1 from event_payment_settings where take_payment_online`)).rowCount, 0);
 });
 
+test('three identical payments for an event at once: one charge and one receipt, for a family and for a guest', async () => {
+  await turnOn('waunakee');
+  const event = await addEvent();
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  gateway.mailMs = 80;
+  for (const press of [
+    (key: string) => pay(parent, event, { methodId: card, expectedTotalCents: 5150, key }),
+    (key: string) => guestPay(event, { expectedTotalCents: 6695, key }),
+  ]) {
+    gateway.sent.length = gateway.emails.length = 0;
+    const key = newKey();
+    const answers = await Promise.all([1, 2, 3].map(() => press(key)));
+    assert.ok(answers.some(res => res.body.status === 'paid'), JSON.stringify(answers.map(res => res.body)));
+    await press(key);
+    assert.deepEqual([gateway.moneySent().length, gateway.emails.length], [1, 1]);
+  }
+});
+
 test('with the switch off a paid event still says to call, on every path, and nothing is saved', async () => {
   const event = await addEvent();
   const card = await saveCard(FAMILY, 'waunakee', '01');

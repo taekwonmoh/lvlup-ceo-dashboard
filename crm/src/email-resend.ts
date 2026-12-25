@@ -77,6 +77,7 @@ export async function sendViaResend(msg: EmailMessage, deps: ResendDeps): Promis
       headers: {
         'content-type': 'application/json',
         authorization: `Bearer ${apiKey}`,
+        ...(msg.idempotencyKey ? { 'idempotency-key': msg.idempotencyKey } : {}),
       },
       body: JSON.stringify(body),
     });
@@ -94,6 +95,8 @@ export async function sendViaResend(msg: EmailMessage, deps: ResendDeps): Promis
     // Keep ONLY the machine-readable provider code and HTTP status. The provider
     // `message` can echo the recipient address or field contents, so it is dropped.
     const providerCode = typeof parsed.name === 'string' ? parsed.name : 'http_error';
+    // An email with this key went out before, with other words in it. The family has it.
+    if (msg.idempotencyKey && providerCode === 'invalid_idempotent_request') return { providerMessageId: 'sent-before' };
     throw new CrmError(502, 'email_provider_error', 'The email provider rejected the send.', {
       providerStatus: res.status,
       providerCode,
