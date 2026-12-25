@@ -294,6 +294,9 @@ async function returnBillCredits(client: Sql, back: MoneyBack): Promise<void> {
 /** SQL: a refund or void that was sent and has no clear answer. A refund held for review has its transaction id already. */
 export const UNCLEAR_REFUND = `c.kind in ('refund', 'void') and c.detail ? 'refundOf' and (c.status = 'pending' or c.staff_reason = 'unconfirmed')`;
 
+/** SQL: a refund staff answered "It did not". Authorize.net can still say later that it has it. */
+export const DENIED_REFUND = `c.kind = 'refund' and c.detail ? 'refundOf' and c.status = 'declined' and c.staff_reason = 'staff_not_charged'`;
+
 export type RefundClaim = { idempotency_key: string; kind: 'refund' | 'void'; invoice_number: string; detail: RefundDetail };
 
 /**
@@ -316,6 +319,45 @@ export async function finishRefund(client: Sql, claim: RefundClaim, answer: { tr
     transactionId: answer.transactionId, invoiceNumber: claim.invoice_number,
     reason: claim.detail.reason, actorEmail: claim.detail.actorEmail,
   });
+}
+
+/** This refund is in the ledger already, under any request number. Ask with the payment's lock held. */
+export async function refundSaved(client: Sql, transactionId: string): Promise<boolean> {
+  return !!(await client.query(`select 1 from manual_payments where gateway_trans_id = $1 and entry_type <> 'payment' limit 1`, [transactionId])).rowCount;
+}
+
+/**
+ * Authorize.net has a refund of ours: save it, or keep its number while it is held for review.
+ * When staff had answered "It did not", it is still saved once, and a note tells them.
+ * False means the ledger already had it, or it is held.
+ */
+export async function takeFoundRefund(client: Sql, claim: RefundClaim, answer: { transactionId: string; on: string; held?: boolean }): Promise<boolean> {
+  const { refundOf, memberId } = claim.detail;
+  const { transactionId } = answer;
+  await lockPayment(client, refundOf);
+  const now = (await client.query(
+    `select c.amount_cents, c.location_id, ${DENIED_REFUND} as denied from billing_gateway_claims c where c.idempotency_key = $1`, [claim.idempotency_key])).rows[0];
+  const already = now?.denied === true && await refundSaved(client, transactionId);
+  let saved = false;
+  if (answer.held && !already) {
+    await client.query(
+      `update billing_gateway_claims set status = 'error', gateway_trans_id = $2, needs_staff = true, staff_reason = 'unconfirmed', updated_at = now()
+        where idempotency_key = $1 and status <> 'approved'`, [claim.idempotency_key, transactionId]);
+  } else if (!already) {
+    saved = await finishRefund(client, claim, answer);
+  }
+  if (now?.denied === true) {
+    const paid = await loadPaidPayment(client, { paymentRef: refundOf });
+    const refund = `The $${(Number(now.amount_cents) / 100).toFixed(2)} refund (transaction ${transactionId}) was marked here as not sent, but Authorize.net has it.`;
+    await addPaymentTask(client as unknown as Queryable, {
+      key: `refund-found:${claim.idempotency_key}`, locationId: String(now.location_id), memberId, paymentRef: refundOf, invoiceNumber: paid?.invoiceNumber,
+      title: 'A refund marked as not sent is in Authorize.net',
+      body: answer.held && !already
+        ? `${refund} It has not been sent to the family yet. Do not refund it again. Wait until it is approved or declined there, then answer it under Billing, Charges to check.`
+        : `${refund} The payment history shows it now. If it was refunded a second time, the family got the money twice.${paid?.source === 'pos' ? ' If it was for shop items, check the sale and the stock.' : ''}`,
+    });
+  }
+  return saved;
 }
 
 /** Refunds, voids, and returns on one payment take turns. */

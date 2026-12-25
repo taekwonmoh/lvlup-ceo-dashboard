@@ -136,6 +136,26 @@ test('a payment that has not settled is voided whole, and a part of it has to wa
   assert.equal((await returned(sale.ref))[0].entry_type, 'void');
 });
 
+test('the email about a canceled charge says it was canceled, not refunded, and goes only when receipts are on', async () => {
+  await allowRefunds();
+  const unsettled = await paidByCard({ status: 'capturedPendingSettlement' });
+  assert.equal((await refund(owner, unsettled.ref, 2110)).body.receipt, 'off');
+  assert.equal(gateway.emails.length, 0);
+  await pool.query(`insert into payment_receipt_settings (location_id, email_receipts) values ('waunakee', true)`);
+  const sale = await paidByCard({ status: 'capturedPendingSettlement' });
+  assert.equal((await refund(owner, sale.ref, 2110)).body.receipt, 'sent');
+  const [mail] = gateway.emails;
+  assert.equal(mail.subject, 'Your LVLUP charge was canceled');
+  for (const part of [mail.text, mail.html]) {
+    assert.match(part, /canceled before it settled.*pending charge will drop off your card.*Your bank decides when/s);
+    assert.doesNotMatch(part, /confirms the refund|Refund from|refund receipt/i);
+  }
+  const settled = await paidByCard();
+  await refund(owner, settled.ref, 2110);
+  assert.equal(gateway.emails[1].subject, 'Your LVLUP refund receipt');
+  assert.match(gateway.emails[1].text, /This confirms the refund/);
+});
+
 test('nothing is sent when Authorize.net says the money is already back, or has another amount', async () => {
   await allowRefunds();
   for (const status of ['returnedItem', 'chargeback', 'underReview', 'declined']) {

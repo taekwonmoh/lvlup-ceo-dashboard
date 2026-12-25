@@ -74,6 +74,18 @@ test('"It went through" needs a transaction ID, and says saved only after the se
   assert.match(page.toasts[0], /^Saved\./);
 });
 
+test('"It did not" for a refund sends the number when one was typed', async () => {
+  const row = { ...CHARGE, kind: 'refund' };
+  const page = boot((_path, options) => (options?.method === 'POST' ? { ok: false, status: 409, body: { error: { message: 'No.' } } } : { ok: true, body: { charges: [row] } }));
+  await page.show('chargesHtml');
+  await page.press('check-open', { 'data-key': row.key });
+  await page.press('check-not-charged', { 'data-key': row.key });
+  page.field.value = '40050000009';
+  await page.press('check-not-charged', { 'data-key': row.key });
+  assert.deepEqual(page.calls.filter(call => call.method === 'POST').map(call => ({ ...call.body })),
+    [{ outcome: 'not_charged' }, { outcome: 'not_charged', transactionId: '40050000009' }]);
+});
+
 test('a daily billing charge says what it is, and only a login that may settle it can', async () => {
   const html = await boot(() => ({ ok: true, body: { charges: [{ ...CHARGE, kind: 'tuition', reason: 'Authorize.net did not give an answer.', canSettle: false }] } })).show('chargesHtml');
   assert.match(html, /daily billing run/);

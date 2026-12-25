@@ -125,17 +125,18 @@ export async function fetchSettledBatches(
   }));
 }
 
-export type BatchTransaction = { transactionId: string; status: string; hasReturnedItems: boolean };
+export type ListedTransaction = { transactionId: string; status: string; invoiceNumber: string | null; hasReturnedItems: boolean };
 
 const PAGE = 1000;
 
-export async function fetchBatchTransactions(
-  env: ReportEnv, input: { merchantLocationId: string; batchId: string }, deps: SubmitChargeDeps = {},
-): Promise<BatchTransaction[]> {
-  const rows: BatchTransaction[] = [];
+/** Every page of a transaction list. `total` is how many Authorize.net says there are, when it says. */
+async function readList(
+  env: ReportEnv, merchantLocationId: string, name: string, which: Record<string, unknown>, deps: SubmitChargeDeps,
+): Promise<{ rows: ListedTransaction[]; total: number }> {
+  const rows: ListedTransaction[] = [];
   for (let page = 1; ; page += 1) {
-    const answer = await report(env, input.merchantLocationId, 'getTransactionListRequest', {
-      batchId: input.batchId,
+    const answer = await report(env, merchantLocationId, name, {
+      ...which,
       sorting: { orderBy: 'id', orderDescending: false },
       paging: { limit: PAGE, offset: page },
     }, deps);
@@ -143,8 +144,44 @@ export async function fetchBatchTransactions(
     rows.push(...found.map(txn => ({
       transactionId: String(txn.transId || ''),
       status: String(txn.transactionStatus || ''),
+      invoiceNumber: txn.invoiceNumber ? String(txn.invoiceNumber) : null,
       hasReturnedItems: txn.hasReturnedItems === true || txn.hasReturnedItems === 'true',
     })));
-    if (found.length < PAGE) return rows;
+    if (found.length < PAGE) return { rows, total: Number(answer.totalNumInResultSet) || 0 };
   }
+}
+
+export async function fetchBatchTransactions(
+  env: ReportEnv, input: { merchantLocationId: string; batchId: string }, deps: SubmitChargeDeps = {},
+): Promise<ListedTransaction[]> {
+  return (await readList(env, input.merchantLocationId, 'getTransactionListRequest', { batchId: input.batchId }, deps)).rows;
+}
+
+const DAY_MS = 86_400_000;
+
+/**
+ * Everything Authorize.net has under one of our invoice numbers, for a refund whose answer was
+ * lost. A refund moves from held to unsettled to a settled batch, so the lists are read in that
+ * order and it cannot slip between them. A list that is not whole is an error, never "not there".
+ */
+export async function findByInvoice(
+  env: ReportEnv, input: { merchantLocationId: string; invoiceNumber: string; sentAt: Date }, deps: SubmitChargeDeps = {},
+): Promise<ListedTransaction[]> {
+  const { merchantLocationId } = input;
+  const found: ListedTransaction[] = [];
+  const look = async (name: string, which: Record<string, unknown>) => {
+    const { rows, total } = await readList(env, merchantLocationId, name, which, deps);
+    if (total > rows.length) throw new CrmError(502, 'report_incomplete', 'Authorize.net did not send its whole list.');
+    found.push(...rows.filter(row => row.invoiceNumber === input.invoiceNumber));
+  };
+  // The reference calls the first one Get Held Transaction List. It is the same request with a status.
+  await look('getUnsettledTransactionListRequest', { status: 'pendingApproval' });
+  await look('getUnsettledTransactionListRequest', {});
+  // A held refund is approved within days or never, so it has settled well inside one 30-day request.
+  const from = input.sentAt.getTime() - DAY_MS;
+  const to = new Date(Math.min(Date.now(), from + 30 * DAY_MS));
+  for (const batch of await fetchSettledBatches(env, { merchantLocationId, from: new Date(from), to }, deps)) {
+    await look('getTransactionListRequest', { batchId: batch.batchId });
+  }
+  return found;
 }

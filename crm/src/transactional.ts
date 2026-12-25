@@ -204,6 +204,8 @@ export type ReceiptInfo = {
   logoUrl?: string | null;
   /** A refund or void receipt, not a charge receipt. */
   refund?: boolean;
+  /** The charge was canceled before it settled, so nothing was collected and no credit follows. Goes with refund. */
+  canceled?: boolean;
   /** When present, the receipt lists the items, subtotal, tax, and total. */
   items?: ReceiptItem[];
   taxCents?: number;
@@ -251,7 +253,8 @@ function renderReceipt(info: ReceiptInfo): RenderedMessage {
   const brand = String(info.cardBrand || '').replace(/[^A-Za-z ]/g, '').trim().slice(0, 20);
   const purpose = String(info.purpose || '').replace(/[\r\n]/g, ' ').trim().slice(0, 120);
   const refund = info.refund === true;
-  const lines = [refund ? `Refund from ${who}.` : `Thanks for your payment to ${who}.`, ''];
+  const canceled = refund && info.canceled === true;
+  const lines = [canceled ? `${who} canceled this charge.` : refund ? `Refund from ${who}.` : `Thanks for your payment to ${who}.`, ''];
   if (info.items?.length) {
     for (const item of info.items) {
       const name = String(item.description || 'Item').replace(/[\r\n]/g, ' ').trim().slice(0, 200);
@@ -269,8 +272,14 @@ function renderReceipt(info: ReceiptInfo): RenderedMessage {
   lines.push(`Invoice: ${info.invoiceNumber}`);
   if (last4) lines.push(`Card: ${brand ? brand + ' ' : ''}ending ${last4}`);
   else if (info.paidBy) lines.push(`Paid by: ${info.paidBy}`);
-  lines.push('', refund ? 'This confirms the refund. No reply is needed.' : 'This is a receipt for your records. No reply is needed.');
-  const subject = refund
+  if (canceled) {
+    lines.push('', 'The charge was canceled before it settled, so you did not pay it. The pending charge will drop off your card or bank account. Your bank decides when, often in a few days. You will not see a separate refund.', 'No reply is needed.');
+  } else {
+    lines.push('', refund ? 'This confirms the refund. No reply is needed.' : 'This is a receipt for your records. No reply is needed.');
+  }
+  const subject = canceled
+    ? `Your ${brandName(info.brand)} charge was canceled`
+    : refund
     ? `Your ${brandName(info.brand)} refund receipt`
     : `Your ${brandName(info.brand)} payment receipt`;
   const text = lines.join('\n');
@@ -281,7 +290,9 @@ function renderReceipt(info: ReceiptInfo): RenderedMessage {
     alt: brandName(info.brand),
     lines,
   });
-  const textBody = refund
+  const textBody = canceled
+    ? `${brandName(info.brand)}: a charge of ${amount} was canceled before it settled. The pending charge will drop off. Your bank decides when.`
+    : refund
     ? `${brandName(info.brand)}: a refund of ${amount} was issued on ${info.on}.`
     : `${brandName(info.brand)}: we received your payment of ${amount} on ${info.on}. Thank you!`;
   const rendered = { email: { subject, text, html } } as RenderedMessage;

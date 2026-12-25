@@ -15,7 +15,7 @@ import { merchantCredentials, type SubmitChargeDeps } from './authorize.ts';
 import { MERCHANT_ACCOUNTS, MERCHANT_ROUTES } from './billing.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
-import { finishRefund, loadPaidPayment, saveOutsideMoneyBack, UNCLEAR_REFUND, type PaidPayment, type RefundClaim } from './money-back.ts';
+import { DENIED_REFUND, loadPaidPayment, lockPayment, refundSaved, saveOutsideMoneyBack, takeFoundRefund, UNCLEAR_REFUND, type PaidPayment, type RefundClaim } from './money-back.ts';
 import type { Queryable } from './payment-link.ts';
 import { addPaymentTask } from './payment-tasks.ts';
 import { withTx, type SqlPool } from './query.ts';
@@ -85,23 +85,26 @@ async function saveReturn(pool: SqlPool, account: string, back: Back): Promise<b
 }
 
 /**
- * A settled refund the ledger does not have: ours with a lost answer, ours that was approved
- * but not saved, or one made in Authorize.net.
+ * A settled refund the ledger does not have: ours with a lost answer, ours that staff said was
+ * not sent, ours that was approved but not saved, or one made in Authorize.net.
  */
 async function saveRefund(pool: SqlPool, details: TransactionDetails, on: string): Promise<boolean> {
   return withTx(pool, async client => {
     const ours = (await client.query(
       `select c.idempotency_key, c.kind, c.invoice_number, c.detail,
-              case when c.gateway_trans_id = $1 then to_char(c.updated_at at time zone 'America/Chicago', 'YYYY-MM-DD') end as approved_on
+              case when c.gateway_trans_id = $1 and not (${DENIED_REFUND}) then to_char(c.updated_at at time zone 'America/Chicago', 'YYYY-MM-DD') end as approved_on
          from billing_gateway_claims c
         where c.kind = 'refund' and c.detail ? 'refundOf'
-          and (c.gateway_trans_id = $1 or (${UNCLEAR_REFUND} and c.invoice_number = $2 and c.amount_cents = $3))`,
+          and (c.gateway_trans_id = $1 or (((${UNCLEAR_REFUND}) or (${DENIED_REFUND})) and c.invoice_number = $2 and c.amount_cents = $3))`,
       [details.transactionId, details.invoiceNumber, details.amountCents])).rows;
     if (ours.length === 1) {
-      return finishRefund(client, ours[0] as unknown as RefundClaim, { transactionId: details.transactionId, on: String(ours[0].approved_on || on) });
+      return takeFoundRefund(client, ours[0] as unknown as RefundClaim, { transactionId: details.transactionId, on: String(ours[0].approved_on || on) });
     }
     const paid = details.refTransId ? await loadPaidPayment(client, { transactionId: details.refTransId }) : null;
     if (!paid) return false;
+    // A notice may have saved it since the check looked.
+    await lockPayment(client, paid.paymentRef);
+    if (await refundSaved(client, details.transactionId)) return false;
     const saved = await saveOutsideMoneyBack(client, paid, {
       claimKey: `outside-refund:${details.transactionId}`, type: 'refund', transactionId: details.transactionId, on,
       amountCents: details.amountCents, reason: 'Refunded in Authorize.net',

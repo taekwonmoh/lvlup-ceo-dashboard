@@ -182,6 +182,7 @@ function activitySummary(event: PaymentEvent, kind: ActivityEntry['kind']): stri
   const school = schoolName(event.locationId);
   const amount = money(event.amountCents);
   const what = String(event.purpose || 'Payment').slice(0, 80);
+  if (event.outcome === 'voided') return `Email that a ${amount} charge (${what}) at ${school} was canceled before it settled.`;
   if (kind === 'refund_receipt') return `Refund receipt for ${amount} (${what}) at ${school}.`;
   if (kind === 'payment_failed') return `Payment notice for ${amount} (${what}) at ${school}.`;
   return `Receipt for ${amount} (${what}) at ${school}.`;
@@ -261,6 +262,7 @@ export async function applyPaymentFollowUp(deps: FollowUpDeps, event: PaymentEve
           purpose: event.purpose,
           logoUrl: receiptLogoUrl(brand, env),
           refund,
+          canceled: event.outcome === 'voided',
           items: event.items,
           taxCents: event.taxCents,
           feeCents: event.feeCents,

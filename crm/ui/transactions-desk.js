@@ -311,7 +311,7 @@
       : body.type === 'void' ? 'The ' + amount + ' charge was canceled before it settled.'
         : amount + ' was refunded. It can take a few days to reach the card or bank account.';
     if (body.recorded === false) text += ' The payment history is still catching up. Do not refund it again.';
-    if (body.receipt === 'sent') text += ' A receipt was emailed.';
+    if (body.receipt === 'sent') text += body.type === 'void' ? ' An email about it was sent.' : ' A receipt was emailed.';
     return text;
   }
 

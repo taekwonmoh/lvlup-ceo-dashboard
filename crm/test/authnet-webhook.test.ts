@@ -7,7 +7,8 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { classifyEvent, handleAuthnetWebhook, parseWebhookEvent, verifyWebhookSignature } from '../src/authnet-webhook.ts';
 import { recurringInvoiceNumber } from '../src/daily-recurring-billing.ts';
-import { allowRefunds, call, clearMoney, closeDesk, dailyBill, desk, gateway, MEMBER, openDesk, owner, paidByCard, pool, TODAY } from './money-desk.ts';
+import { checkReturnsForSchools } from '../src/payment-returns.ts';
+import { allowRefunds, call, clearMoney, closeDesk, dailyBill, desk, ENV, gateway, MEMBER, openDesk, owner, paidByCard, pool, TODAY } from './money-desk.ts';
 
 before(() => openDesk('crm_authnet_webhook_test'));
 after(closeDesk);
@@ -255,6 +256,98 @@ test('a notice about a lost refund that is on hold, or a bank refund, keeps its 
     assert.equal((await pool.query(`select gateway_trans_id from billing_gateway_claims where detail->>'refundOf' = $1`, [ref])).rows[0].gateway_trans_id, id);
   }
   assert.equal(await count(`manual_payments where entry_type <> 'payment'`), 0);
+});
+
+const refundClaim = async (ref: string) => (await pool.query(`select * from billing_gateway_claims where detail->>'refundOf' = $1 order by created_at limit 1`, [ref])).rows[0];
+const toCheck = async () => (await call(owner, 'GET', '/v1/billing/charges-to-check')).body.charges;
+const wentBack = async (ref: string) => (await pool.query(`select total_cents, gateway_trans_id, claim_key from manual_payments where refund_of = $1 order by recorded_at`, [ref])).rows;
+/** A refund whose answer was lost and that staff then marked as not sent. */
+async function deniedRefund(ref: string, amountCents: number) {
+  gateway.answer = 'drop';
+  assert.equal((await refund(ref, amountCents)).status, 502);
+  gateway.answer = 'approve';
+  await pool.query(`update billing_gateway_claims set updated_at = now() - interval '10 minutes' where status = 'error'`);
+  const claim = await refundClaim(ref);
+  assert.equal((await call(owner, 'POST', '/v1/billing/charges-to-check/' + encodeURIComponent(claim.idempotency_key), { outcome: 'not_charged' })).status, 200);
+  return claim;
+}
+
+test('a held notice keeps the number of a refund whose answer was lost, and it is listed as held at once', async () => {
+  await allowRefunds();
+  const sale = await paidByCard();
+  gateway.answer = 'drop';
+  assert.equal((await refund(sale.ref, 100)).status, 502);
+  gateway.answer = 'approve';
+  const { invoice_number: merchantReferenceId } = await refundClaim(sale.ref);
+  assert.equal(await effect('fraud.held', '40088800020', { merchantReferenceId, authAmount: 2, responseCode: 4 }), 'unmatched');
+  assert.equal(await effect('fraud.held', '40088800020', { merchantReferenceId, authAmount: 1, responseCode: 4 }), 'our_own');
+  assert.equal(await effect('fraud.held', '40088800020', { merchantReferenceId, authAmount: 1, responseCode: 4 }), 'our_own');
+  assert.deepEqual((await toCheck()).map((row: any) => row.heldId), ['40088800020']);
+  // Neither answer is taken while it is held, and no second refund goes out.
+  gateway.transactions.set('40088800020', { status: 'FDSPendingReview', amount: '1.00', login: 'login-waunakee', refTransId: sale.transactionId, invoice: merchantReferenceId });
+  const { idempotency_key: key } = await refundClaim(sale.ref);
+  assert.equal((await call(owner, 'POST', '/v1/billing/charges-to-check/' + encodeURIComponent(key), { outcome: 'not_charged' })).status, 409);
+  assert.equal((await refund(sale.ref, 100)).body.error.code, 'refund_waiting');
+  assert.deepEqual(await wentBack(sale.ref), []);
+  assert.equal(await effect('fraud.approved', '40088800020', { merchantReferenceId, authAmount: 1, responseCode: 1 }), 'settled');
+  assert.deepEqual(await wentBack(sale.ref), [{ total_cents: -100, gateway_trans_id: '40088800020', claim_key: key }]);
+  assert.equal((await tasks()).length, 0);
+});
+
+test('a refund staff marked as not sent is saved once when its notice comes, with a note, beside a second refund', async () => {
+  await allowRefunds();
+  const sale = await paidByCard();
+  const claim = await deniedRefund(sale.ref, 2110);
+  const second = await refund(sale.ref, 2110);
+  assert.equal(second.status, 201);
+  const notice = { merchantReferenceId: claim.invoice_number, responseCode: 1 };
+  assert.equal(await effect('refund.created', '40088800030', { ...notice, authAmount: 5 }), 'unmatched');
+  assert.equal(await effect('refund.created', '40088800030', { ...notice, authAmount: 21.1, responseCode: 3 }), 'our_own');
+  assert.equal((await wentBack(sale.ref)).length, 1);
+  assert.equal(await effect('refund.created', '40088800030', { ...notice, authAmount: 21.1 }), 'settled');
+  assert.equal(await effect('refund.created', '40088800030', { ...notice, authAmount: 21.1 }), 'our_own');
+  assert.deepEqual((await wentBack(sale.ref)).map(row => [row.total_cents, row.gateway_trans_id]), [[-2110, second.body.transactionId], [-2110, '40088800030']]);
+  const notes = await tasks();
+  assert.deepEqual(notes.map(note => [note.title, note.payment_ref]), [['A refund marked as not sent is in Authorize.net', sale.ref]]);
+  assert.match(notes[0].body, /\$21\.10 refund \(transaction 40088800030\).*payment history shows it now.*got the money twice/);
+  // The pages still open with more given back than was paid.
+  assert.equal((await call(owner, 'GET', '/v1/billing/transactions')).status, 200);
+  assert.equal((await call(owner, 'GET', `/v1/pro-shop/sales/${sale.ref}`)).body.sale.leftCents, 0);
+  assert.equal((await refund(sale.ref, 100)).body.error.code, 'refund_exceeds_original');
+});
+
+test('a refund staff marked as not sent and that the daily check saved first is not saved again by its notice', async () => {
+  await allowRefunds();
+  for (const [index, namesOurs] of [true, false].entries()) {
+    const sale = await paidByCard();
+    const claim = await deniedRefund(sale.ref, 610);
+    const id = `4008880004${index}`;
+    await pool.query('update payment_controls set check_returns = true');
+    await pool.query('delete from payment_return_checks');
+    gateway.batches = [{ batchId: `b${index}`, login: 'login-waunakee', settledAt: new Date(Date.now() - 1000).toISOString().slice(0, 19) + 'Z' }];
+    gateway.transactions.set(id, {
+      status: 'refundSettledSuccessfully', amount: '6.10', login: 'login-waunakee', refTransId: sale.transactionId, batchId: `b${index}`, invoice: namesOurs ? claim.invoice_number : undefined,
+    });
+    await checkReturnsForSchools(pool as any, ENV as any);
+    assert.deepEqual((await wentBack(sale.ref)).map(row => [row.total_cents, row.gateway_trans_id]), [[-610, id]]);
+    await effect('refund.created', id, { merchantReferenceId: claim.invoice_number, authAmount: 6.1, responseCode: 1 });
+    await checkReturnsForSchools(pool as any, ENV as any);
+    assert.deepEqual((await wentBack(sale.ref)).map(row => [row.total_cents, row.gateway_trans_id]), [[-610, id]]);
+    assert.equal((await tasks()).filter(note => note.payment_ref === sale.ref && /marked as not sent/.test(note.title)).length, 1);
+  }
+});
+
+test('a refund staff marked as not sent and that is held after all waits again, and is saved once it is approved', async () => {
+  await allowRefunds();
+  const sale = await paidByCard();
+  const claim = await deniedRefund(sale.ref, 610);
+  const more = { merchantReferenceId: claim.invoice_number, authAmount: 6.1 };
+  assert.equal(await effect('fraud.held', '40088800050', { ...more, responseCode: 4 }), 'our_own');
+  assert.deepEqual((await toCheck()).map((row: any) => row.heldId), ['40088800050']);
+  assert.match((await tasks())[0].body, /has not been sent to the family yet. Do not refund it again/);
+  assert.equal((await refund(sale.ref, 610)).body.error.code, 'refund_waiting');
+  assert.equal(await effect('fraud.approved', '40088800050', { ...more, responseCode: 1 }), 'settled');
+  assert.deepEqual((await wentBack(sale.ref)).map(row => row.total_cents), [-610]);
 });
 
 test('a saved refund that is declined in Authorize.net becomes a staff note', async () => {

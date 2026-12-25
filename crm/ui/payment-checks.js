@@ -108,7 +108,7 @@
     formNote = '';
     ctx.render();
     ctx.api('/v1/billing/charges-to-check/' + encodeURIComponent(key), {
-      method: 'POST', body: outcome === 'charged' ? { outcome: outcome, transactionId: transactionId } : { outcome: outcome },
+      method: 'POST', body: outcome === 'charged' || (back && transactionId) ? { outcome: outcome, transactionId: transactionId } : { outcome: outcome },
     }).then(function (res) {
       busy = false;
       if (res && res.ok && res.body && res.body.settled) {

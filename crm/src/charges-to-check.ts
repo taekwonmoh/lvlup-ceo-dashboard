@@ -13,12 +13,13 @@
  * decides which ones belong in the payment history.
  *
  * This only records what they found, and who said so. Nothing here charges or refunds a card.
- * For a refund or a canceled charge, Authorize.net is asked first whenever there is a
- * transaction to look up, and an answer it disagrees with is not saved. A refund held for
- * review stays on the list until it is approved or declined there.
+ * For a refund or a canceled charge, Authorize.net is asked first, and an answer it disagrees
+ * with, or cannot check, is not saved. "It did not" for a refund with no transaction id is
+ * checked by searching for its invoice number. A refund held for review stays on the list
+ * until it is approved or declined there.
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
-import { fetchTransactionDetails, refundStage, type ReportEnv } from './authnet-reports.ts';
+import { fetchTransactionDetails, findByInvoice, refundStage, type ReportEnv } from './authnet-reports.ts';
 import { merchantAccountFor } from './billing.ts';
 import { answerBill } from './billing-items.ts';
 import { advanceBillDate, cadenceOf, gatewayInvoiceNumber, recurringInvoiceNumber } from './billing-plan.ts';
@@ -177,45 +178,64 @@ function typedTransaction(body: Record<string, unknown>): string {
 
 /**
  * Ask Authorize.net about a refund or a canceled charge before a person's answer is saved. Runs
- * before the claim is locked. A lost refund that staff say did not go through has no transaction
- * to look up, so then their word is all there is. settleClaim refuses who and what may not be settled.
+ * before the claim is locked. Answers the transaction id the CRM had when it asked, so settleClaim
+ * can tell that nothing changed since, or undefined when nothing was asked. settleClaim refuses who
+ * and what may not be settled.
  */
-async function checkWithGateway(db: Queryable, actor: Actor, key: string, body: Record<string, unknown>, env: ReportEnv): Promise<void> {
+async function checkWithGateway(db: Queryable, actor: Actor, key: string, body: Record<string, unknown>, env: ReportEnv): Promise<string | null | undefined> {
   const claim = !claimKeyOk(key) || !canRefund(actor) ? undefined : (await db.query(
-    `select c.kind, c.location_id, c.amount_cents, c.ref_trans_id, c.gateway_trans_id, c.detail->>'refundOf' as refund_of
+    `select c.kind, c.location_id, c.amount_cents, c.ref_trans_id, c.gateway_trans_id, c.invoice_number, c.created_at, c.detail->>'refundOf' as refund_of
        from billing_gateway_claims c where c.idempotency_key = $1 and ${UNCLEAR_BACK}`, [key])).rows[0];
-  if (!claim || !canSeeLocation(actor, String(claim.location_id))) return;
+  if (!claim || !canSeeLocation(actor, String(claim.location_id))) return undefined;
   const charged = wentThrough(body);
   const isVoid = claim.kind === 'void';
-  const known = isVoid ? claim.ref_trans_id : claim.gateway_trans_id;
-  if (known == null && !charged) return;
-  const transactionId = known == null ? typedTransaction(body) : String(known);
-  if (known == null) {
+  const known = isVoid ? String(claim.ref_trans_id) : claim.gateway_trans_id == null ? null : String(claim.gateway_trans_id);
+  const no = (message: string) => refuse(409, 'answer_differs', `${message} Nothing was saved.`);
+  const paid = await loadPaidPayment(db, { paymentRef: String(claim.refund_of) });
+  const merchantLocationId = paid?.merchantLocationId || merchantAccountFor(String(claim.location_id)).merchantLocationId;
+  if (known == null && !charged && !body.transactionId) {
+    const rows = await findByInvoice(env, { merchantLocationId, invoiceNumber: String(claim.invoice_number), sentAt: new Date(claim.created_at as string) }).catch(err => {
+      throw refuse(409, 'status_unknown', `The CRM could not search Authorize.net for this refund, so nothing was saved. ${err instanceof CrmError ? err.message : ''} Try again in a few minutes. Until this is answered, the CRM sends no other refund on this payment. Do not send one in Authorize.net either.`.replace(/ +/g, ' '));
+    });
+    // One that was declined or canceled there is no reason to say no.
+    const row = rows.find(item => refundStage(item.status) !== 'stopped');
+    if (!row) return known;
+    const stage = refundStage(row.status);
+    const has = `Authorize.net has this refund, transaction ${row.transactionId}`;
+    if (stage === 'reviewed') throw no(`${has}, and is holding it for review. Wait until it is approved or declined there, then answer it here.`);
+    if (stage === 'sent') throw no(`${has}, so it was sent. Enter that number and press It went through.`);
+    throw no(`${has}, with ${statusWord(row.status)}. That does not say if the money went back. Ask Authorize.net. If they say it did not, enter that number and press It did not.`);
+  }
+  const transactionId = known ?? typedTransaction(body);
+  if (known == null && charged) {
     const used = (await db.query(`select 1 from manual_payments where gateway_trans_id = $1 limit 1`, [transactionId])).rowCount;
     if (used) throw transactionUsed();
   }
-  const paid = await loadPaidPayment(db, { paymentRef: String(claim.refund_of) });
-  const merchantLocationId = paid?.merchantLocationId || merchantAccountFor(String(claim.location_id)).merchantLocationId;
   const found = await fetchTransactionDetails(env, { merchantLocationId, transactionId }).catch(err => {
     throw refuse(409, 'status_unknown', `Authorize.net could not look this up, so nothing was saved. ${err instanceof CrmError ? err.message : ''}`.trim());
   });
-  const no = (message: string) => refuse(409, 'answer_differs', `${message} Nothing was saved.`);
   if (isVoid) {
     if (charged && found.status !== 'voided') throw no('Authorize.net does not show this charge as canceled.');
     if (!charged && found.status === 'voided') throw no('Authorize.net shows that this charge was canceled, so it did go through.');
-    return;
+    return known;
   }
+  // A number typed for "It did not" has to be this refund's own.
+  if (known == null && !charged && found.invoiceNumber !== String(claim.invoice_number)) throw no('That transaction is not this refund. Check the number, or leave it empty.');
   const stage = refundStage(found.status);
   if (stage === 'reviewed') throw no('Authorize.net is still holding this refund for review. Wait until it is approved or declined there, then answer it here.');
   if (!charged) {
     if (stage === 'sent') throw no('Authorize.net shows that this refund went through.');
-    return;
+    return known;
   }
   const another = found.amountCents !== Number(claim.amount_cents) || (found.refTransId != null && found.refTransId !== String(claim.ref_trans_id))
     || /^(settledSuccessfully|capturedPendingSettlement|authorizedPendingCapture)$/.test(found.status);
   if (another) throw no('That transaction is not this refund. Check the number.');
   if (stage === 'stopped') throw no('Authorize.net shows that this refund was declined or canceled, so no money went back.');
+  if (stage !== 'sent') throw no(`Authorize.net shows ${statusWord(found.status)} for this refund, which does not say that the money went back. Ask Authorize.net about it.`);
+  return known;
 }
+
+const statusWord = (status: string) => (status ? `the status "${status}"` : 'no status');
 
 const transactionUsed = () => refuse(409, 'transaction_used', 'That transaction ID already belongs to another payment.');
 
@@ -287,7 +307,8 @@ async function settleTuition(db: Sql, actor: Actor, scheduleId: string, billDate
   return { settled: true, charged: true, recorded: true };
 }
 
-async function settleClaim(db: Sql, actor: Actor, key: string, body: Record<string, unknown>): Promise<Settled> {
+/** `looked` is what checkWithGateway answered. */
+async function settleClaim(db: Sql, actor: Actor, key: string, body: Record<string, unknown>, looked: string | null | undefined): Promise<Settled> {
   if (!claimKeyOk(key)) throw notListed();
   // The payment's turn first, then the claim, as everything else that saves a refund does.
   const refundOf = (await db.query(`select detail->>'refundOf' as ref from billing_gateway_claims where idempotency_key = $1`, [key])).rows[0]?.ref;
@@ -299,6 +320,11 @@ async function settleClaim(db: Sql, actor: Actor, key: string, body: Record<stri
   const back = row.kind !== 'charge';
   if (!(back ? canRefund(actor) : maySettle(actor))) {
     throw refuse(403, 'forbidden', back ? 'Only someone who can refund can settle this.' : 'Only an owner or a school lead can settle this.');
+  }
+  // A notice can bring news while Authorize.net is being asked. That answer is then too old to save.
+  const known = row.kind === 'void' ? row.ref_trans_id : row.gateway_trans_id;
+  if (back && looked !== (known == null ? null : String(known))) {
+    throw refuse(409, 'answer_differs', 'This refund changed while it was being checked. Nothing was saved. Reload the page and try again.');
   }
   const detail = { claimKey: key, invoiceNumber: row.invoice_number, amountCents: Number(row.amount_cents) };
   const log = (action: string, more = {}) => audit(db, actor, action, String(row.location_id), { ...detail, ...more });
@@ -359,11 +385,11 @@ export async function handleChargesToCheck(input: {
   if (input.method === 'GET') return { status: 200, body: { charges: await listChargesToCheck(pool, actor) } };
   const key = decodeURIComponent(input.parts[3]);
   const tuition = key.match(/^recurring:([0-9a-f-]{36}):(\d{4}-\d{2}-\d{2})$/);
-  if (!tuition) await checkWithGateway(pool, actor, key, input.body, input.env);
+  const looked = tuition ? undefined : await checkWithGateway(pool, actor, key, input.body, input.env);
   return {
     status: 200,
     body: await withTx(pool, client => tuition
       ? settleTuition(client, actor, tuition[1], tuition[2], input.body)
-      : settleClaim(client, actor, key, input.body)),
+      : settleClaim(client, actor, key, input.body, looked)),
   };
 }

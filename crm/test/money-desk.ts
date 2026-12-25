@@ -43,6 +43,8 @@ export const gateway = {
   /** Where a bank refund is right after it was approved. */
   bankRefund: 'refundPendingSettlement',
   reports: 'on' as 'on' | 'off' | 'drop',
+  /** Transactions Authorize.net says a list has and does not send. */
+  leftOut: 0,
   transactions: new Map<string, FakeTransaction>(),
   batches: [] as Array<{ batchId: string; login: string; settledAt: string }>,
   emails: [] as Array<Record<string, any>>,
@@ -114,12 +116,17 @@ async function fakeFetch(url: any, init: any): Promise<Response> {
       .map(batch => ({ batchId: batch.batchId, settlementTimeUTC: batch.settledAt, settlementState: 'settledSuccessfully' }));
     return reply({ messages: ok, ...(batchList.length ? { batchList } : {}) });
   }
-  assert.equal(name, 'getTransactionListRequest');
-  const all = [...gateway.transactions].filter(([, txn]) => txn.batchId === body.batchId && txn.login === login);
+  // Held for review, everything else that has not settled, or one settled batch.
+  const settled = (txn: FakeTransaction) => !!txn.batchId || /^(settledSuccessfully|refundSettledSuccessfully)$/.test(txn.status);
+  const waits = (txn: FakeTransaction) => /Review$/.test(txn.status) && !/^(approved|failed)/.test(txn.status);
+  if (name === 'getUnsettledTransactionListRequest') assert.ok(body.status === undefined || body.status === 'pendingApproval');
+  else assert.equal(name, 'getTransactionListRequest');
+  const all = [...gateway.transactions].filter(([, txn]) => txn.login === login
+    && (name === 'getTransactionListRequest' ? txn.batchId === body.batchId : !settled(txn) && waits(txn) === (body.status === 'pendingApproval')));
   const page = all.slice((body.paging.offset - 1) * body.paging.limit, body.paging.offset * body.paging.limit);
   return reply({
-    messages: ok, totalNumInResultSet: all.length,
-    transactions: page.map(([transId, txn]) => ({ transId, transactionStatus: txn.status, settleAmount: Number(txn.amount), hasReturnedItems: txn.hasReturnedItems })),
+    messages: ok, totalNumInResultSet: all.length + gateway.leftOut,
+    transactions: page.map(([transId, txn]) => ({ transId, transactionStatus: txn.status, invoiceNumber: txn.invoice, settleAmount: Number(txn.amount), hasReturnedItems: txn.hasReturnedItems })),
   });
 }
 
@@ -172,7 +179,7 @@ export async function clearMoney() {
     'recurring_billing_items', 'imported_billing_schedules']) await pool.query(`delete from ${table}`);
   await pool.query(`update payment_controls set allow_card_refunds = false, check_returns = false, updated_by = null`);
   await pool.query(`update merchant_accounts set billing_paused = false`);
-  Object.assign(gateway, { sent: [], answer: 'approve', bankRefund: 'refundPendingSettlement', reports: 'on', transactions: new Map(), batches: [], emails: [] });
+  Object.assign(gateway, { sent: [], answer: 'approve', bankRefund: 'refundPendingSettlement', reports: 'on', leftOut: 0, transactions: new Map(), batches: [], emails: [] });
 }
 
 export const allowRefunds = () => pool.query(`update payment_controls set allow_card_refunds = true`);
