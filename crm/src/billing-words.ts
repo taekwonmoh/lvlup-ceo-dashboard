@@ -54,7 +54,7 @@ export const REASON_TEXT: Record<PlanReason | SchoolBlock, string> = {
   school_environment_live: 'This school\'s card account is not ready for real charges.',
   no_start_date: 'This school has no billing start date.',
   not_started: 'Billing has not started at this school yet.',
-  gymdesk_payments_old: 'The GymDesk payments loaded here stop before the start date. Load the latest ones first, so nobody pays twice.',
+  gymdesk_payments_old: 'Nobody here is charged yet. It is not certain that every GymDesk payment from before the start date is in the CRM. Make a new GymDesk export on the start date or later, and load it with all payments. If this stays, look in GymDesk for a payment from before the start date that is still scheduled.',
   fee_unavailable: 'This school\'s card fee could not be read, so nobody is charged.',
 };
 

@@ -31,6 +31,7 @@ test('a payment that was declined and then went through shows once, as paid', as
 test('after a decline the family sees the day the card is tried again, not the next month', async () => {
   const today = chicagoToday();
   await w.pool.query(`update merchant_accounts set billing_start_on = $1::date - 5`, [today]);
+  await w.startOn('waunakee', addDays(today, -5));
   const kid = await w.kid({ dueOn: today });
   w.answers.set(kid.profile, ['decline']);
   await w.at(today).run();

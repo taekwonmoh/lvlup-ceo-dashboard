@@ -44,6 +44,7 @@ import {
   unmappedRankLabels,
   type StagingMember,
 } from './import-job.ts';
+import { chicagoToday } from './dates.ts';
 import { summaryLines, type SummaryRow } from './gymdesk-load-summary.ts';
 import {
   emptyRankLabelMap,
@@ -97,6 +98,8 @@ export type FullExportOptions = {
   expectCountsPath?: string;
   loadConfirm?: string;
   importDate?: string;
+  /** The day somebody downloaded these files. Without it only the day of the load is known, and the files may be older. */
+  exportedOn?: string;
   /** Nov 29 recurring plans, when the full-export folder does not include recurring.csv. */
   recurringPath?: string;
   /** Approved belt labels. The file stays outside git. */
@@ -196,7 +199,11 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
   if (read.cardLike > 0) return { code: 1, text: `cardLike: ${read.cardLike}\n` };
 
   const hashed: { name: string; text: string }[] = read.files.map(file => ({ name: file.name, text: file.text }));
-  const importDate = options.importDate || new Date().toISOString().slice(0, 10);
+  const importDate = options.importDate || chicagoToday();
+  const exportedOn = options.exportedOn || '';
+  if (exportedOn && (!/^\d{4}-\d{2}-\d{2}$/.test(exportedOn) || Number.isNaN(Date.parse(exportedOn)) || exportedOn > importDate)) {
+    return { code: 1, text: 'exported-on is the day the files were downloaded, like 2027-01-05, and not a later day than today\n' };
+  }
   const adapted = adaptFullExport(read.files, school, importDate);
   if ('error' in adapted) return { code: 1, text: `${adapted.error}\n` };
 
@@ -765,9 +772,10 @@ export async function executeFullExport(options: FullExportOptions): Promise<{ c
         }
         await client.query(
           `insert into import_runs (source, status, summary, finished_at) values ('gymdesk-full-export', 'ok', $1::jsonb, now())`,
-          [JSON.stringify(redactRunSummary(options.tier === 'full' ? { ...counts, school, asOf: importDate } : counts))],
+          [JSON.stringify(redactRunSummary(options.tier === 'full' ? { ...counts, school, asOf: importDate, ...(exportedOn ? { exportedOn } : {}) } : counts))],
         );
         await client.query('commit');
+        if (options.tier === 'full' && !exportedOn) loadNotes.push('exportedOn missing: pass --exported-on near the first billing day, or a school with few payments cannot start');
       } catch (err) {
         try {
           await client.query('rollback');

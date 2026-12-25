@@ -18,7 +18,7 @@ export type FirstRun = {
   lines: PlanLine[];
 };
 
-/** Old GymDesk payments are loaded later, so they do not hide what the run would charge. */
+/** The GymDesk payments up to the start date are loaded later, so this does not hide what the run would charge. */
 export const wouldCharge = (line: PlanLine): boolean => line.action === 'charge' && (!line.blockedBy || line.blockedBy === 'gymdesk_payments_old');
 
 export async function firstRun(db: Queryable, input: { schools: SchoolToStart[]; nextOn: string; config: RecurringConfig }): Promise<FirstRun> {

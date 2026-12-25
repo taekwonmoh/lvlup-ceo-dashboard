@@ -86,6 +86,8 @@ export type GymdeskLoadOptions = {
   refresh?: boolean;
   /** Use GymDesk's own prices even where a rate file set one before. */
   plainPrices?: boolean;
+  /** The day somebody downloaded these files. Full export only. */
+  exportedOn?: string;
 };
 
 type Db = {
@@ -239,8 +241,10 @@ export async function executeGymdeskLoad(options: GymdeskLoadOptions): Promise<{
       rankMapPath: options.rankMapPath,
       refresh: options.refresh,
       plainPrices: options.plainPrices,
+      exportedOn: options.exportedOn,
     });
   }
+  if (options.exportedOn) return { code: 1, text: 'exported-on is only for a full export folder\n' };
   let read: { files: FileText[]; cardLike: number; scrubbedCells: number };
   try {
     read = await readExport(options.dir);

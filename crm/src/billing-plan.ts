@@ -15,6 +15,7 @@ import { schoolBlockReason, schoolChargeAllowed, type SchoolGate } from './charg
 import { asDay } from './dates.ts';
 import { parseRetryDays } from './dunning-config.ts';
 import { gymdeskTuitionSql, matchDays, paidTwice } from './billing-gymdesk-check.ts';
+import { gymdeskLoadedSql } from './gymdesk-loaded.ts';
 import { inclusiveDays, LONG_CYCLES } from './hold-proration.ts';
 import { classifyPaymentMethod } from './import-job.ts';
 import { chosenDefault, linkDefaultSql, pickPaymentWithFallback, type Queryable } from './payment-link.ts';
@@ -173,7 +174,7 @@ export type SchoolBilling = {
   dayCapCents: number | null;
   /** Charged, or possibly charged, so far on the run date. */
   usedTodayCents: number;
-  /** GymDesk payments are loaded up to the day before the start date, so what GymDesk already collected is known. */
+  /** It is certain that every GymDesk payment from before the start date is loaded, so what GymDesk already collected is known. See gymdesk-loaded.ts. */
   gymdeskLoaded: boolean;
 };
 
@@ -188,13 +189,8 @@ export async function loadSchoolBilling(db: Queryable, on: string, assume?: Assu
                        where i.live_claim and i.status in ('planned', 'charged', 'unconfirmed')
                          and (i.attempted_at at time zone 'America/Chicago')::date = $1::date
                          and a.location_id = coalesce((select mr.merchant_location_id from merchant_routes mr where mr.location_id = i.location_id), i.location_id)), 0)::int as used_cents,
-            exists (select 1 from merchant_routes mr join imported_payments p on p.location_id = mr.location_id
-                     where mr.merchant_location_id = a.location_id and p.paid_on >= a.billing_start_on - 1)
-            -- A quiet school may take nothing the day before. A whole load made since the start date counts too, unless its payments are a week old.
-            or exists (select 1 from merchant_routes mr join import_runs r on r.summary->>'school' = mr.location_id
-                         join imported_payments p on p.location_id = mr.location_id and p.paid_on >= a.billing_start_on - 7
-                        where mr.merchant_location_id = a.location_id and r.source = 'gymdesk-full-export' and r.status = 'ok'
-                          and r.summary->>'asOf' >= a.billing_start_on::text) as gymdesk_loaded
+            (exists (select 1 from merchant_routes mr where mr.merchant_location_id = a.location_id)
+             and not exists (select 1 from merchant_routes mr where mr.merchant_location_id = a.location_id and not ${gymdeskLoadedSql('mr.location_id', 'a.billing_start_on', '$1::date')})) as gymdesk_loaded
        from (select location_id, billing_paused, tuition_billing_on, environment, billing_day_cap_cents,
                     coalesce(($2::jsonb->>location_id)::date, billing_start_on) as billing_start_on from merchant_accounts) a`,
     [on, JSON.stringify(Object.fromEntries([...(assume || [])].map(([id, school]) => [id, school.startOn])))],

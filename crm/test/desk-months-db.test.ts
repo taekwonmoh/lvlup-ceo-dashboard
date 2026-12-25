@@ -63,7 +63,7 @@ const bankTakes = async (ref: string, cents: number, type: 'return' | 'chargebac
 async function turnOn(day: string) {
   await pool.query(`update recurring_billing_config set enabled = true, dry_run = false`);
   await pool.query(`update merchant_accounts set tuition_billing_on = true, environment = 'live', billing_paused = false, billing_start_on = $1::date where location_id = 'waunakee'`, [day]);
-  await pool.query(`insert into imported_payments (location_id, gymdesk_member_id, gymdesk_ref, paid_on, amount_cents, status, kind) values ('waunakee', 'gd-other', $1, $2::date - 1, 4200, 'paid', 'tuition')`, [`ref-${++n}`, day]);
+  await pool.query(`insert into imported_payments (location_id, gymdesk_member_id, gymdesk_ref, paid_on, amount_cents, status, kind, imported_at) values ('waunakee', 'gd-other', $1, $2::date, 4200, 'void', 'tuition', $2::date + time '18:00')`, [`ref-${++n}`, day]);
 }
 const run = () => runDailyRecurringBilling(pool as any, LIVE as any, { triggeredBy: 'cron' }, {
   now: new Date(), followUp: { env: {} } as any, attemptCharge: (async (_env: unknown, body: any) => { charged.push(body.amountCents); return { transactionId: String(60000000000 + ++n) }; }) as any,

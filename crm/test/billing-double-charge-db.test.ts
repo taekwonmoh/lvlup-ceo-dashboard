@@ -6,6 +6,7 @@
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { handleBillingActions } from '../src/billing-actions.ts';
+import { loadSchoolBilling } from '../src/billing-plan.ts';
 import { chicagoToday } from '../src/dates.ts';
 import { importBillingSchedules, importStaging, supersedeImportedMemberships, type StagingMember } from '../src/import-job.ts';
 import { withTx } from '../src/query.ts';
@@ -92,26 +93,125 @@ test('nobody is charged in the first month until GymDesk payments are loaded up 
   await w.run();
   assert.deepEqual([w.charges.length, await reasonFor(kid)], [0, [['charge', null]]]);
   const seen = await staffCall('GET', '/v1/admin/billing/preview');
-  assert.match(seen.lines[0].blockedText, /GymDesk payments/);
+  assert.match(seen.lines[0].blockedText, /^Nobody here is charged yet\. .*Make a new GymDesk export on the start date or later, and load it with all payments\./);
   assert.equal(seen.totals.readyCount, 0);
   assert.equal(await w.nextBill(kid), '2027-01-01');
-  // The payment GymDesk took is loaded, and pays the bill.
+  // The payment GymDesk took is loaded, and pays the bill. One from the day before the start does not say what came in later that day.
   await w.gymdeskPaid(kid, '2026-12-31');
   await w.at('2027-01-02').run();
+  assert.deepEqual([w.charges.length, await reasonFor(kid)], [0, [['settle', 'gymdesk_payment']]]);
+  assert.equal(await w.nextBill(kid), '2027-01-01');
+  await somebodyPaid('2027-01-02');
+  await w.run();
   assert.deepEqual([w.charges.length, await state(kid)], [0, ['settled', 'gymdesk_payment']]);
 });
 
-test('a quiet school counts as loaded after a whole GymDesk load made since the start date', async () => {
+test('a quiet school counts as loaded after a whole GymDesk load of files made since the start date', async () => {
   const kid = await w.kid();
   await w.pool.query(`update imported_payments set paid_on = '2026-12-28' where location_id = 'waunakee'`);
   await w.pool.query(`delete from import_runs`);
-  const loaded = (asOf: string) => w.pool.query(`insert into import_runs (source, status, summary, finished_at) values ('gymdesk-full-export', 'ok', $1, now())`, [JSON.stringify({ school: 'waunakee', asOf })]);
-  await loaded('2026-12-31');
+  await wholeLoad({ asOf: '2027-01-01', exportedOn: '2026-12-31' });
   await w.run();
   assert.equal(w.charges.length, 0);
-  await loaded('2027-01-01');
+  await wholeLoad({ asOf: '2027-01-01', exportedOn: '2027-01-01' });
   await w.run();
   assert.deepEqual(profiles(), [kid.profile]);
+});
+
+/** A GymDesk row of somebody else, and the day it was loaded. */
+const gymdeskRow = (row: { on: string; status: string; txn?: string; loadedOn?: string; school?: string }) => w.pool.query(
+  `insert into imported_payments (location_id, gymdesk_member_id, gymdesk_ref, paid_on, scheduled_on, amount_cents, status, kind, gateway_txn_ref, imported_at)
+   values ($1, 'gd-other', 'row-' || gen_random_uuid(), $2::date, $2::date, 4200, $3, 'tuition', $4, $5::date + time '18:00')`,
+  [row.school || 'waunakee', row.on, row.status, row.txn ?? null, row.loadedOn || row.on]);
+const somebodyPaid = (on: string) => gymdeskRow({ on, status: 'paid' });
+const isLoaded = async (on = '2027-01-01', school = 'waunakee') => (await loadSchoolBilling(w.pool as any, on)).get(school)!.gymdeskLoaded;
+const noRows = () => w.pool.query('delete from gymdesk_history_rows; delete from gymdesk_history_loads; delete from imported_payments; delete from import_runs');
+const wholeLoad = (summary: Record<string, unknown>) => w.pool.query(
+  `insert into import_runs (source, status, summary, finished_at) values ('gymdesk-full-export', 'ok', $1, now())`, [JSON.stringify({ school: 'waunakee', ...summary })]);
+
+test('GymDesk payments that are only planned, canceled, or dated ahead never count as loaded', async () => {
+  // The shape of the real data: the newest payment really taken is weeks old, and GymDesk lists others years ahead.
+  const kid = await w.kid();
+  await noRows();
+  await gymdeskRow({ on: '2026-12-15', status: 'paid' });
+  for (const [on, status] of [['2026-12-20', 'scheduled'], ['2027-01-01', 'scheduled'], ['2028-07-01', 'scheduled'], ['2027-06-30', 'canceled'], ['2026-12-31', 'canceled'], ['2027-01-01', 'upcoming'], ['2027-01-01', 'a new word']] as const) {
+    await gymdeskRow({ on, status, loadedOn: '2026-12-24' });
+  }
+  await w.run();
+  assert.deepEqual([w.charges.length, (await reasonFor(kid)).length], [0, 1]);
+  const seen = await staffCall('GET', '/v1/admin/billing/preview?location=waunakee');
+  assert.deepEqual([seen.totals.readyCount, seen.lines[0].blockedBy, seen.gymdeskPaymentsThrough, seen.gymdeskPaymentsNone], [0, 'gymdesk_payments_old', { waunakee: '2026-12-15' }, []]);
+  assert.deepEqual((await staffCall('GET', '/v1/admin/billing/preview')).gymdeskPaymentsNone.includes('verona'), true);
+  assert.equal((await staffCall('GET', '/v1/admin/billing/first-run?location=waunakee')).schools[0].gymdeskOld, true, 'the owner is told before turning it on');
+  // They do not start to count when their day comes either.
+  assert.equal(await isLoaded('2027-01-20'), false);
+  await somebodyPaid('2027-01-01');
+  await w.run();
+  assert.deepEqual(profiles(), [kid.profile]);
+});
+
+test('which GymDesk payment proves the days before the start are loaded', async () => {
+  const proves = async (row: Parameters<typeof gymdeskRow>[0], on = '2027-01-03') => { await noRows(); await gymdeskRow(row); return isLoaded(on); };
+  for (const status of ['paid', 'approved', 'refunded', 'declined', 'void']) assert.equal(await proves({ on: '2027-01-01', status }), true, status);
+  assert.equal(await proves({ on: '2026-12-31', status: 'paid', loadedOn: '2027-01-01' }), false, 'more could be taken later that day');
+  assert.equal(await proves({ on: '2027-01-02', status: 'pending' }), false, 'nothing was sent');
+  assert.equal(await proves({ on: '2027-01-02', status: 'pending', txn: '121991000001' }), true, 'at the bank');
+  assert.equal(await proves({ on: '2027-01-02', status: 'overdue' }), false, 'somebody who pays in person');
+  assert.equal(await proves({ on: '2027-01-02', status: 'overdue', txn: '121991000002' }), true, 'tried and refused');
+  assert.equal(await proves({ on: '2027-01-02', status: 'paid', loadedOn: '2026-12-24' }), false, 'paid ahead, and loaded before the day it is for');
+  assert.equal(await proves({ on: '2027-01-04', status: 'paid' }), false, 'a later day than the one that is billed');
+  assert.equal(await proves({ on: '2027-01-02', status: 'paid', school: 'eastmad' }), false, 'another school');
+});
+
+test('a school where nobody paid GymDesk for days can still start, once somebody says when the files were made', async () => {
+  const kid = await w.kid();
+  await noRows();
+  await gymdeskRow({ on: '2026-12-20', status: 'paid' });
+  await wholeLoad({ asOf: '2027-01-01' });
+  assert.equal(await isLoaded(), false, 'the files may be from Dec 20 too');
+  await wholeLoad({ asOf: '2027-01-01', exportedOn: '2026-12-31' });
+  assert.equal(await isLoaded(), false, 'more could come in on Dec 31');
+  await wholeLoad({ asOf: '2027-01-01', exportedOn: '2027-01-01' });
+  assert.equal(await isLoaded(), true);
+  await gymdeskRow({ on: '2026-12-29', status: 'scheduled', loadedOn: '2027-01-01' });
+  assert.equal(await isLoaded(), false, 'GymDesk had not come to Dec 29 when the files were made');
+  await w.run();
+  assert.equal(w.charges.length, 0);
+  // GymDesk drops it, and the next load marks it canceled.
+  await w.pool.query(`update imported_payments set status = 'canceled' where paid_on = '2026-12-29'`);
+  await w.run();
+  assert.deepEqual(profiles(), [kid.profile]);
+});
+
+test('the day of a load alone says nothing, however new the newest payment is', async () => {
+  await noRows();
+  await gymdeskRow({ on: '2026-12-31', status: 'paid' });
+  await wholeLoad({ asOf: '2027-01-02' });
+  assert.equal(await isLoaded('2027-01-02'), false, 'nobody said when the files were made');
+  await wholeLoad({ asOf: '2027-01-02', exportedOn: '2027-01-02' });
+  assert.equal(await isLoaded('2027-01-02'), true);
+  await gymdeskRow({ on: '2026-12-26', status: 'scheduled', loadedOn: '2027-01-02' });
+  assert.equal(await isLoaded('2027-01-02'), true, 'GymDesk took later ones, so it left this one behind');
+});
+
+test('the payment history counts once it is merged, whole, and made on the start date or later', async () => {
+  const history = async (over: { exportedOn?: string; merged?: boolean; notLoaded?: string; source?: string } = {}) => {
+    await noRows();
+    await gymdeskRow({ on: '2026-12-10', status: 'paid' });
+    await w.pool.query(`insert into gymdesk_history_loads (id, location_id, source, exported_on, first_on, complete_through, row_count, total_cents, not_loaded, merged_at)
+      values ('waunakee:payments:0123456789ab', 'waunakee', $1, $2::date, '2024-01-01', $2::date - 1, 1, 4200, $3::jsonb, $4)`,
+    [over.source || 'payments', over.exportedOn || '2027-01-01', over.notLoaded || '[]', over.merged === false ? null : '2027-01-01']);
+    await w.pool.query(`insert into gymdesk_history_rows (load_id, row_no, location_id, gymdesk_ref, paid_on, status, amount_cents, total_cents) values ('waunakee:payments:0123456789ab', 2, 'waunakee', 'h-1', '2026-12-10', 'paid', 4200, 4200)`);
+    return isLoaded();
+  };
+  assert.equal(await history(), true, 'no payment for three weeks, and the file says so');
+  assert.equal(await history({ exportedOn: '2026-12-31' }), false);
+  assert.equal(await history({ merged: false }), false);
+  assert.equal(await history({ notLoaded: '[{"row": 4, "reason": "bad"}]' }), false);
+  assert.equal(await history({ source: 'sales' }), false);
+  await history();
+  await gymdeskRow({ on: '2026-12-22', status: 'paid' });
+  assert.equal(await isLoaded(), false, 'the CRM knows a later payment than the file has, so the file was cut off');
 });
 
 test('a line that repeats, or shares a subscription id, does not break the load', async () => {

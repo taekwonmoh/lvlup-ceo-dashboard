@@ -614,3 +614,16 @@ test('a month the bank took part of asks for the rest, and says what is paid', a
   await page.settle();
   assert.match(page.text(), /Ellis Sample ?\$70\.00.*\$80\.00 is paid already/);
 });
+
+test('the newest GymDesk payment is shown as only that, and a school with none is named', async () => {
+  const page = desk('#billing-run', all({ [B + 'preview']: preview({ gymdeskPaymentsNone: ['verona'] }) }));
+  await page.settle();
+  assert.match(page.text(), /Newest GymDesk payment in the CRM: Waunakee Sun, Jan 3\. The CRM does not know what GymDesk took after its last load\./);
+  assert.match(page.text(), /No GymDesk payment is in the CRM for Verona\./);
+  assert.doesNotMatch(page.text(), /payments are in the CRM through|loaded through/i);
+  // An answer without the new list, from a page or a Worker that was open during the release.
+  const old = desk('#billing-run', all());
+  await old.settle();
+  assert.match(old.text(), /Newest GymDesk payment in the CRM: Waunakee/);
+  assert.doesNotMatch(old.text(), /No GymDesk payment is in the CRM/);
+});

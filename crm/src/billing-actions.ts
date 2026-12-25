@@ -40,6 +40,7 @@ import {
 } from './daily-recurring-billing.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { newestTriedSql } from './gymdesk-loaded.ts';
 import { dueMembershipChanges } from './membership-finish.ts';
 import { pickPlan, refuseLostChanges } from './plan-pick.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
@@ -70,15 +71,17 @@ async function preview(pool: SqlPool, env: RecurringBillingEnv, actor: Actor, se
   });
   const charges = lines.filter(line => line.action === 'charge');
   const sum = (pick: (line: PlanLine) => number) => charges.reduce((total, line) => total + pick(line), 0);
-  const through = (await pool.query(
-    `select location_id, max(paid_on)::text as paid_on from imported_payments where location_id = any($1::text[]) group by 1`, [locationIds],
+  const newest = (await pool.query(
+    `select l.id as location_id, ${newestTriedSql('l.id', '$2::date')}::text as paid_on from unnest($1::text[]) l(id)`, [locationIds, today],
   )).rows;
   return {
     on,
     asOf: now.toISOString(),
     nextRun: next,
-    /** Payments GymDesk took after this day are not known here yet. */
-    gymdeskPaymentsThrough: Object.fromEntries(through.map(row => [String(row.location_id), String(row.paid_on)])),
+    /** The day of the newest payment GymDesk really tried that is loaded here. What GymDesk took later is not known here. */
+    gymdeskPaymentsThrough: Object.fromEntries(newest.filter(row => row.paid_on).map(row => [String(row.location_id), String(row.paid_on)])),
+    /** Schools with no such payment at all. */
+    gymdeskPaymentsNone: newest.filter(row => !row.paid_on).map(row => String(row.location_id)),
     live: { enabled: config.enabled, dryRun: config.dryRun, chargingOn: liveGatesOpen(env, config), schools: await schoolStatus(pool, today, locationIds) },
     totals: {
       chargeCount: charges.length,

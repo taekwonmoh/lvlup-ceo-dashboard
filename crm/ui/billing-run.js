@@ -154,7 +154,8 @@
     charges.forEach(function (line) {
       if (line.blockedText) blocks[schoolName(ctx, line.locationId) + ': ' + line.blockedText] = true;
     });
-    var through = Object.keys(body.gymdeskPaymentsThrough).map(function (id) { return schoolName(ctx, id) + ' ' + day(body.gymdeskPaymentsThrough[id]); });
+    var none = (body.gymdeskPaymentsNone || []).map(function (id) { return schoolName(ctx, id); });
+    var through = Object.keys(body.gymdeskPaymentsThrough || {}).map(function (id) { return schoolName(ctx, id) + ' ' + day(body.gymdeskPaymentsThrough[id]); });
     return head + '<p class="lede">' + esc(day(body.on)) + ' · ' + (school ? esc(schoolName(ctx, school)) : 'All your schools') + ' · looked up ' + esc(clock(body.asOf)) +
       ' <button type="button" class="textbtn" data-act="br-again" data-name="preview">Look again</button></p>' +
       '<div class="kpis">' + tile('Would be charged', totals.chargeCount.toLocaleString('en-US')) + tile('Total', esc(ctx.money(totals.totalCents))) +
@@ -166,7 +167,8 @@
       (charges.length ? chargesHtml(ctx, charges, 'all-charges') : '<p class="quiet">Nobody would be charged on this day.</p>') +
       (totals.decisionCount ? '<h3>Needs a decision first</h3>' + byReason(ctx, 'decide', of(['decide', 'no_method'])) : '') +
       (totals.skippedCount ? '<h3>Not charged</h3>' + byReason(ctx, 'skip', of(['skip', 'settle'])) : '') +
-      (through.length ? '<p class="meta">GymDesk payments are loaded through ' + esc(through.join(', ')) + '. Later ones are not known here.</p>' : '');
+      (through.length ? '<p class="meta">Newest GymDesk payment in the CRM: ' + esc(through.join(', ')) + '. The CRM does not know what GymDesk took after its last load.</p>' : '') +
+      (none.length ? '<p class="meta">No GymDesk payment is in the CRM for ' + esc(none.join(', ')) + '.</p>' : '');
   }
 
   function runButton(ctx, view, body, school) {
@@ -415,7 +417,7 @@
         return '<div class="card"><div class="split"><strong>' + esc(schoolName(ctx, row.locationId)) + '</strong><strong class="tabular">' + esc(ctx.money(row.totalCents)) + '</strong></div>' +
           '<div class="meta">First run ' + esc(day(row.on)) + ' · ' + count(row.chargeCount, 'payment') + '</div>' +
           (row.problemText ? '<p class="note">' + esc(row.problemText) + '</p>' : '') +
-          (row.gymdeskOld ? '<p class="note">GymDesk payments up to the start date are not loaded yet. Nobody here is charged until they are.</p>' : '') + '</div>';
+          (row.gymdeskOld ? '<p class="note">Nobody here is charged until a GymDesk export made on the start date or later is loaded with all payments.</p>' : '') + '</div>';
       }).join('') +
       WEBSITE_CANCELS + '<p><strong>The first run would charge ' + count(first.chargeCount, 'payment') + ', ' + esc(ctx.money(first.totalCents)) + ' in all.</strong> After that it runs every morning. Turn off automatic payments for these families in GymDesk first, or they pay twice.</p>' +
       (first.lines.length ? '<div class="br-scroll">' + families(first.lines).map(function (group) { return familyHtml(ctx, group); }).join('') + '</div>' : '') +

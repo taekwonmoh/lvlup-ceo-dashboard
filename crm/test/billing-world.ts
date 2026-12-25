@@ -74,11 +74,11 @@ export async function makeWorld(database: string) {
         tuition_billing_on = location_id in ('waunakee', 'eastmad'), billing_start_on = null`);
       for (const location of ['waunakee', 'eastmad']) await world.startOn(location, '2027-01-01');
     },
-    /** The school's first billing day, with somebody else's GymDesk payment from the day before, so its payments count as loaded. */
+    /** The school's first billing day, with somebody else's GymDesk payment from that day, so everything before it counts as loaded. */
     async startOn(location: string, day: string) {
       await pool.query('update merchant_accounts set billing_start_on = $2::date where location_id = $1', [location, day]);
-      await pool.query(`insert into imported_payments (location_id, gymdesk_member_id, gymdesk_ref, paid_on, amount_cents, status, kind)
-        values ($1, 'gd-other', $2, $3::date - 1, 4200, 'paid', 'tuition')`, [location, `ref-${++made}`, day]);
+      await pool.query(`insert into imported_payments (location_id, gymdesk_member_id, gymdesk_ref, paid_on, amount_cents, status, kind, imported_at)
+        values ($1, 'gd-other', $2, $3::date, 4200, 'void', 'tuition', $3::date + time '18:00')`, [location, `ref-${++made}`, day]);
     },
     async plan(location: string, name: string, cents: number, interval = 'monthly') {
       const found = await world.one(`select id::text as id from plans where location_id = $1 and name = $2 and amount_cents = $3 and interval::text = $4`, [location, name, cents, interval]);
@@ -137,8 +137,8 @@ export async function makeWorld(database: string) {
       for (let day = Date.parse(from); day <= Date.parse(to); day += 86400000) await world.at(new Date(day).toISOString().slice(0, 10)).run();
     },
     gymdeskPaid: (kid: Kid, on: string, cents = 10000, over: Record<string, unknown> = {}) => pool.query(
-      `insert into imported_payments (location_id, gymdesk_member_id, member_id, gymdesk_ref, paid_on, amount_cents, status, kind, total_cents, fee_cents, tax_cents, refunded_cents)
-       values ($1, $2, $3, $4, $5::date, $6, $7, 'tuition', $8, $9, $10, $11)`,
+      `insert into imported_payments (location_id, gymdesk_member_id, member_id, gymdesk_ref, paid_on, amount_cents, status, kind, total_cents, fee_cents, tax_cents, refunded_cents, imported_at)
+       values ($1, $2, $3, $4, $5::date, $6, $7, 'tuition', $8, $9, $10, $11, $5::date + time '18:00')`,
       [over.location || 'waunakee', kid.gymdesk, kid.member, `ref-${++made}`, on, cents, over.status || 'paid', over.total ?? null, over.fee ?? null, over.tax ?? null, over.refunded ?? null],
     ),
     deskPaid: (family: string, on: string, cents: number, over: Record<string, unknown> = {}) => recordGatewayPayment(pool as any, {
