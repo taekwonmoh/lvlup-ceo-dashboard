@@ -179,7 +179,7 @@ const familyPage = (over: Record<string, unknown> = {}, school: Record<string, u
 });
 const upcoming = { id: HOLD, students: [{ memberId: MEMBER, firstName: 'Lane' }], startOn: '2027-02-01', lastDay: '2027-02-28', returnOn: '2027-03-01', state: 'upcoming', placedBy: 'you', placedByName: 'Pat', canWithdraw: true, takeBack: 'Payments go back to their old dates.', payments: 'paused' };
 
-function family(answers: (path: string, body?: any) => { status: number; body: any }, live = true) {
+function family(answers: (path: string, body?: any) => { status: number; body: any }, live = true, school = 'waunakee') {
   const fields: Record<string, string> = {};
   const sent: Array<{ path: string; body: any }> = [];
   const toasts: string[] = [];
@@ -193,7 +193,7 @@ function family(answers: (path: string, body?: any) => { status: number; body: a
   vm.runInContext(readFileSync(new URL('../ui/my-hold.js', import.meta.url), 'utf8'), context);
   const ctx = {
     esc: (text: unknown) => String(text ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
-    live, today: '2027-01-01', who: { id: MEMBER, first: 'Lane', last: 'Sample' }, render() {}, toast: (_tone: string, text: string) => toasts.push(text),
+    live, today: '2027-01-01', who: { id: MEMBER, first: 'Lane', last: 'Sample', school }, render() {}, toast: (_tone: string, text: string) => toasts.push(text),
     api: async (path: string, init?: { body: any }) => {
       if (init) sent.push({ path, body: JSON.parse(JSON.stringify(init.body)) });
       const res = answers(path, init?.body);
@@ -287,6 +287,21 @@ test('a refusal is shown, a staff view cannot place one, and nothing is promised
   const child = family(() => ({ status: 403, body: { error: { code: 'guardian_only', message: 'x' } } }));
   await child.load();
   assert.equal(child.html(), '');
+});
+
+test('Go Ninja: a family with nothing here sees no heading and no error', async () => {
+  const none = family(() => ({ status: 200, body: familyPage({ students: [], schools: [] }) }), true, 'goninjaW');
+  await none.load();
+  assert.equal(none.html(), '');
+  const broken = family(() => ({ status: 500, body: {} }), true, 'goninjaV');
+  await broken.load();
+  assert.equal(broken.html(), '');
+  assert.equal(family(() => ({ status: 200, body: {} }), false, 'goninjaW').html(), '');
+  // With a child in each program, the LVLUP child is the only one there.
+  const two = family(() => ({ status: 200, body: familyPage({ students: [student({ memberId: 'other', firstName: 'Ana' })] }) }), true, 'goninjaW');
+  await two.load();
+  assert.match(two.text(), /Ana/);
+  assert.doesNotMatch(two.text(), /Lane/);
 });
 
 test('with holds off and no address saved there is nothing to show, and a hold already there still is', async () => {

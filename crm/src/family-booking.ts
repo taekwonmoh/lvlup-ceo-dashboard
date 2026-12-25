@@ -316,7 +316,7 @@ async function previewClassSeats(
       continue;
     }
     const sessionOn = chicagoToday(session.starts_at ? new Date(session.starts_at) : new Date());
-    const frozen = await membershipFrozenOn(db, member.id, sessionOn);
+    const frozen = await membershipFrozenOn(db, member.id, sessionOn, school);
     if (holdBlocksVisit(frozen, false)) {
       outcomes.push({ memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: `${name} is on hold and cannot book.`, charged: false });
       continue;
@@ -658,7 +658,7 @@ export async function registerFamilyForEvent(
     if (!gate.allowed) {
       throw new CrmError(409, registrationBlockMessage(gate.reasons).code, registrationBlockMessage(gate.reasons).message);
     }
-    await refuseEventOnHold(pool, { id: member.id, name: memberName(member) }, { type: event.eventType, firstDay: vis.first_day, lesson: privateLesson });
+    await refuseEventOnHold(pool, { id: member.id, name: memberName(member) }, { type: event.eventType, firstDay: vis.first_day, lesson: privateLesson, locationId: event.locationId });
   }
 
   // Asked for the waitlist: a place in line only, never a spot, and nothing is charged.

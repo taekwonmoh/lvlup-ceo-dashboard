@@ -113,6 +113,8 @@
     if (!ctx.live && (!page || page.sampleFor !== ctx.who.id)) { page = sample(ctx); page.sampleFor = ctx.who.id; state = 'ready'; form = null; back = null; }
     var head = '<h2>Hold or cancel</h2>';
     if (state === 'closed') return '';
+    // Go Ninja has no holds, so nothing about them is missing.
+    if (/^goninja/i.test(ctx.who.school || '') && (!ctx.live || (state === 'error' && !page))) return '';
     if (state === 'error' && !page) return head + '<div class="card"><p>This did not load.</p><button type="button" class="big" data-act="mh-retry">Try again</button></div>';
     if (!page) return '';
     // On the live page the person at the top may be a practice one, so then every student is shown.

@@ -276,9 +276,11 @@
       intro = paymentStatus(status);
       if (section.ownerOnly.length) intro += '<p class="set-help">Only an owner can change sales tax, fees, and online event payments.</p>';
       after = '<h3>Emails about payments</h3>' + (status.receiptsSending ? '' : '<p class="set-help"><strong>Receipts are not being sent from the CRM yet.</strong></p>') +
-        '<p class="set-help">One-time purchases always email a receipt. That means register sales, single charges, events, parties, and lessons, by card, cash, or check. A refund emails one too.</p>' +
+        '<p class="set-help">One-time purchases always email a receipt. That means register sales, single charges, events, parties, and lessons, by card, cash, or check. A refund always emails one too, also for tuition.</p>' +
         '<p class="set-help">Monthly tuition receipts go only to parents who turn them on. Parents do that on their own profile, or you can do it for them on the student’s page.</p>' +
         '<p class="set-help">A declined tuition payment always emails the family. There is no setting that turns this off.</p>';
+    } else if (page === 'memberships' && section.goNinja) {
+      after = '<p class="set-help">Go Ninja classes are sold by the session, so families do not place holds here.</p>';
     } else if (page === 'checkin' && !section.distanceWorks) {
       after = '<p class="set-help">Phone check-in by distance is not set up at this school. Kiosk and staff check-in work as usual.</p>';
     } else if (page === 'messages') {
@@ -287,7 +289,10 @@
         '<p class="set-help">These come from the email and text accounts and are not edited here.</p>';
     }
     var opts = { form: page, locked: section.ownerOnly, notes: notesFor(section) };
-    var rows = FIELDS[page].map(function (field) {
+    var fields = FIELDS[page];
+    // Go Ninja keeps the staff rules. Everything from the first heading on is what families do online.
+    if (section.goNinja) fields = fields.slice(0, fields.findIndex(function (field) { return field.head; }));
+    var rows = fields.map(function (field) {
       if (field.example) return '<p class="set-example" id="set-example">' + exampleHtml(section.values, draft) + '</p>';
       if (field.needs && !section[field.needs]) return '';
       return fieldHtml(ctx, field, section.values, draft, opts);

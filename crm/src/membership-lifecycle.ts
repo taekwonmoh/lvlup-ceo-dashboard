@@ -60,6 +60,7 @@ import {
   type BillingMode,
   type HoldPreview,
 } from './hold-proration.ts';
+import { goNinjaVisitSql } from './go-ninja.ts';
 import { assertMaySell, ON_THE_LIST, payWords } from './plan-offers.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { assertHoldLimits } from './school-settings-read.ts';
@@ -578,7 +579,7 @@ export async function syncBillDate(client: Sql, membershipId: string): Promise<v
   );
 }
 
-export async function removeWindowBookings(client: Sql, membershipId: string, startOn: string, endOn: string | null): Promise<void> {
+export async function removeWindowBookings(client: Sql, membershipId: string, startOn: string, endOn: string | null, keepGoNinja = false): Promise<void> {
   await client.query(
     `/* hold-billing */
      update bookings b
@@ -588,7 +589,7 @@ export async function removeWindowBookings(client: Sql, membershipId: string, st
         and b.status in ('booked', 'waitlist')
         and b.member_id in (select member_id from membership_members where membership_id = $1)
         and (s.starts_at at time zone 'America/Chicago')::date >= $2::date
-        and ($3::date is null or (s.starts_at at time zone 'America/Chicago')::date <= $3::date)`,
+        and ($3::date is null or (s.starts_at at time zone 'America/Chicago')::date <= $3::date)${keepGoNinja ? ` and not ${goNinjaVisitSql('b.member_id', 's.location_id')}` : ''}`,
     [membershipId, startOn, endOn],
   );
 }

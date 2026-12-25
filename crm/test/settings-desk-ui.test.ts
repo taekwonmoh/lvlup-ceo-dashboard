@@ -299,3 +299,15 @@ test('payment settings say how receipts work, with no switch to set', async () =
   assert.match(html, /A declined tuition payment always emails the family/);
   assert.doesNotMatch(html, /data-key="receipts"|not being sent from the CRM yet/);
 });
+
+test('Go Ninja: the staff rules are there, and nothing for families to turn on', async () => {
+  const mine = body();
+  mine.sections.memberships = { ...mine.sections.memberships, goNinja: true, values: { ...mine.sections.memberships.values, familyHolds: false, familyEmail: null } } as any;
+  const desk = boot('#settings', { load: () => ok(mine) });
+  await desk.settle();
+  await desk.go('memberships');
+  assert.match(desk.html(), /Days of notice to cancel a membership/);
+  assert.match(desk.html(), /Longest hold, in days/);
+  assert.match(desk.html(), /Go Ninja classes are sold by the session/);
+  assert.doesNotMatch(desk.html(), /set-memberships-family|Families can|Holds families place|testing cycle/);
+});

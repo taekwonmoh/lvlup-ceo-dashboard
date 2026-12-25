@@ -17,6 +17,7 @@
  * that moves the next payment, the paid-through date, and the end date by its own length, so
  * nobody pays for time on hold and the price stays what it was. Placing one never charges.
  * No route here, or anywhere else, lets a family cancel a membership. They email the school.
+ * Go Ninja has no family holds: see go-ninja.ts.
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { schoolsCharging } from './billing-next-run.ts';
@@ -25,6 +26,7 @@ import { beforeFamilyHoldChange, dayPickedByStaff, lockHolds, longDay, refreshHo
 import type { ChargeEnv } from './charge-gate.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { GO_NINJA_SQL, goNinjaVisitSql, inGoNinjaSql, isGoNinja, lvlupSchoolSql, refuseGoNinja } from './go-ninja.ts';
 import { addDays, addMonths, inclusiveDays } from './hold-proration.ts';
 import { assertFamilyRate } from './member-payment-methods.ts';
 import { removeWindowBookings } from './membership-lifecycle.ts';
@@ -76,7 +78,7 @@ async function rulesFor(db: Sql, env: Env, locationId: string): Promise<HoldRule
   const raw = await savedSettings(db, locationId, 'memberships');
   const saved = { ...FAMILY_HOLD_DEFAULTS, ...raw };
   return {
-    on: saved.familyHolds === true,
+    on: saved.familyHolds === true && !isGoNinja(locationId),
     minMonths: saved.familyHoldMinMonths,
     maxDays: saved.familyHoldMaxDays,
     noticeDays: saved.familyHoldNoticeDays,
@@ -91,22 +93,28 @@ function ageOn(birth: string, today: string): number {
   return today.slice(5) < birth.slice(5) ? years - 1 : years;
 }
 
-type Student = { id: string; firstName: string; name: string; familyId: string; locationId: string; status: string };
+/** locationId is the LVLUP school. goNinja: they have a Go Ninja membership too, and none of this is about it. */
+type Student = { id: string; firstName: string; name: string; familyId: string; locationId: string; status: string; goNinja: boolean };
+/** What studentRow reads, from members m. */
+const STUDENT_SQL = `m.id::text as id, m.first_name, m.last_name, m.family_id::text as family_id, m.location_id, m.status::text as status, ${lvlupSchoolSql('m')} as lvlup_school, ${inGoNinjaSql('m.id')} as go_ninja`;
 
 const studentRow = (row: Record<string, any>): Student => ({
   id: String(row.id), firstName: String(row.first_name || ''), name: `${row.first_name || ''} ${row.last_name || ''}`.trim(),
-  familyId: String(row.family_id), locationId: String(row.location_id), status: String(row.status),
+  familyId: String(row.family_id), locationId: String(row.lvlup_school || row.location_id), status: String(row.status), goNinja: row.go_ninja === true,
 });
 
 /** What this login may do: a parent for the household, an adult member only for themselves. */
-type Reach = { students: Student[]; households: string[]; selfOnly: boolean; /** An adult member with no birth date on file: they only read. */ noBirthDate?: boolean };
+type Reach = { students: Student[]; /** Only in Go Ninja, so there is nothing here for them. */ onlyGoNinja: string[]; households: string[]; selfOnly: boolean; /** An adult member with no birth date on file: they only read. */ noBirthDate?: boolean };
 
 /** Checked against the parent rows, not the token. */
 async function reachOf(db: Queryable, actor: Actor, today: string): Promise<Reach> {
-  const load = async (where: string, value: unknown) => (await db.query(
-    `select id::text as id, first_name, last_name, family_id::text as family_id, location_id, status::text as status
-       from members where ${where} and status::text not in ('cancelled', 'inactive') order by first_name, id`, [value])).rows.map(studentRow);
   let families: string[] = [];
+  const load = async (where: string, value: unknown, seen?: string[] | null) => {
+    const rows = (await db.query(
+      `select ${STUDENT_SQL} from members m where ${where} and m.status::text not in ('cancelled', 'inactive') order by m.first_name, m.id`, [value],
+    )).rows.filter(row => !seen || seen.includes(String(row.location_id)));
+    return { students: rows.filter(row => row.lvlup_school).map(studentRow), onlyGoNinja: rows.filter(row => !row.lvlup_school).map(row => String(row.id)) };
+  };
   if (actor.viewAs) families = actor.role === 'guardian' ? actor.familyIds : [];
   else if (actor.familyIds.length) {
     families = (await db.query(
@@ -116,16 +124,14 @@ async function reachOf(db: Queryable, actor: Actor, today: string): Promise<Reac
     )).rows.map(row => String(row.id));
   }
   if (families.length) {
-    const seen = actor.viewAs?.locationIds;
-    const students = (await load('family_id = any($1::uuid[])', families)).filter(row => !seen || seen.includes(row.locationId));
-    return { students, households: families, selfOnly: false };
+    return { ...await load('m.family_id = any($1::uuid[])', families, actor.viewAs?.locationIds), households: families, selfOnly: false };
   }
   if (actor.role === 'member' && actor.memberId) {
     const birth = asDay((await db.query(`select birth_date::text as birth_date from members where id = $1`, [actor.memberId])).rows[0]?.birth_date);
     if (!birth || ageOn(birth, today) >= 18) {
-      const students = await load('id = $1', actor.memberId);
+      const own = await load('m.id = $1', actor.memberId);
       // Without a birth date nobody can say this is not a child. They see who to email, and place nothing.
-      return { students, households: students.map(row => row.familyId), selfOnly: true, noBirthDate: !birth };
+      return { ...own, households: own.students.map(row => row.familyId), selfOnly: true, noBirthDate: !birth };
     }
   }
   throw new CrmError(403, 'guardian_only', 'Only a parent or guardian, or an adult member, can put a membership on hold.');
@@ -150,7 +156,7 @@ const dayOf = (date: string) => Number(date.slice(8, 10));
 
 /**
  * The student, everybody they share a membership with, and all of their memberships. A shared
- * membership cannot be on hold for one of them only, so they go together.
+ * membership cannot be on hold for one of them only, so they go together. LVLUP memberships only.
  */
 async function loadGroup(db: Sql, memberId: string): Promise<Group> {
   const students = (await db.query(
@@ -159,11 +165,11 @@ async function loadGroup(db: Sql, memberId: string): Promise<Group> {
        union
        select o.member_id from g
          join membership_members mm on mm.member_id = g.member_id
-         join memberships ms on ms.id = mm.membership_id and ms.status::text not in ('cancelled', 'superseded')
+         join memberships ms on ms.id = mm.membership_id and ms.status::text not in ('cancelled', 'superseded') and ms.location_id not in ${GO_NINJA_SQL}
          join membership_members o on o.membership_id = ms.id
          join members m on m.id = o.member_id and m.status::text not in ('cancelled', 'inactive')
      )
-     select m.id::text as id, m.first_name, m.last_name, m.family_id::text as family_id, m.location_id, m.status::text as status
+     select ${STUDENT_SQL}
        from g join members m on m.id = g.member_id order by m.id`,
     [memberId],
   )).rows.map(studentRow);
@@ -174,7 +180,7 @@ async function loadGroup(db: Sql, memberId: string): Promise<Group> {
             (select min(sc.effective_on)::text from scheduled_cancellations sc where sc.membership_id = ms.id and sc.status = 'scheduled') as cancel_on,
             (select min(t.effective_on)::text from membership_transfers t where t.membership_id = ms.id and t.applied_at is null) as change_on
        from memberships ms join plans p on p.id = ms.plan_id
-      where ms.status::text not in ('cancelled', 'superseded')
+      where ms.status::text not in ('cancelled', 'superseded') and ms.location_id not in ${GO_NINJA_SQL}
         and exists (select 1 from membership_members mm where mm.membership_id = ms.id and mm.member_id = any($1::uuid[]))
       order by ms.id`,
     [ids],
@@ -204,7 +210,7 @@ async function loadGroup(db: Sql, memberId: string): Promise<Group> {
 }
 
 /**
- * Every hold these students have had or have coming, on any membership. A hold that was refused,
+ * Every hold these students have had or have coming, on any LVLUP membership. A hold that was refused,
  * voided, or taken back before its first day never happened. Rows that overlap are one hold.
  */
 async function loadSpans(db: Sql, memberIds: string[]): Promise<Map<string, Span[]>> {
@@ -215,6 +221,7 @@ async function loadSpans(db: Sql, memberIds: string[]): Promise<Map<string, Span
        join membership_members mm on mm.membership_id = h.membership_id
        left join membership_freezes f on f.hold_id = h.id
       where mm.member_id = any($1::uuid[]) and h.status::text in ('approved', 'active', 'ended')
+        and not exists (select 1 from memberships ms where ms.id = h.membership_id and ms.location_id in ${GO_NINJA_SQL})
         and not coalesce(f.status = 'cancelled' or (f.status = 'ended' and (f.updated_at at time zone 'America/Chicago')::date < h.start_on), false)
       order by 1, 2`,
     [memberIds],
@@ -422,6 +429,7 @@ async function place(tx: Sql, input: PlaceInput): Promise<Placed | { existing: s
     `select (s.starts_at at time zone 'America/Chicago')::date::text as day, s.title, m.first_name
        from bookings b join class_sessions s on s.id = b.session_id join members m on m.id = b.member_id
       where b.status in ('booked', 'waitlist') and b.member_id = any($1::uuid[]) and (s.starts_at at time zone 'America/Chicago')::date between $2::date and $3::date
+        and not ${goNinjaVisitSql('b.member_id', 's.location_id')}
       order by s.starts_at, m.first_name`,
     [group.students.map(row => row.id), startOn, endOn],
   )).rows.map(row => ({ on: String(row.day), title: String(row.title), firstName: String(row.first_name) }));
@@ -448,7 +456,7 @@ async function place(tx: Sql, input: PlaceInput): Promise<Placed | { existing: s
        values ($1, $2, $3::date, $4::date, 'Placed online by the family', true, 'active', $5, 'shift', false, $5)`,
       [row.id, holdId, startOn, endOn, by.email],
     );
-    if (classes.length) await removeWindowBookings(tx, row.id, startOn, endOn);
+    if (classes.length) await removeWindowBookings(tx, row.id, startOn, endOn, true);
     if (theirs) { await refreshHoldDate(tx, row.id); continue; }
     if (movesPaid && paid !== row.paidThrough) await tx.query(`update memberships set paid_through_on = $2::date where id = $1`, [row.id, paid]);
     // The date is ours from here on. An import that already has GymDesk's own freeze in it would move the bill a second time.
@@ -547,8 +555,8 @@ async function effectOf(tx: Sql, input: { group: Group; startOn: string; days: n
     }
   }
   const owed = Number((await tx.query(
-    `select (select coalesce(sum(l.amount_cents), 0) from billing_charge_ledger l join memberships m on m.id = l.membership_id where m.family_id = any($1::uuid[]) and l.status = 'failed')
-          + (select coalesce(sum(owed_cents), 0) from imported_account_balances where family_id = any($1::uuid[])) as cents`,
+    `select (select coalesce(sum(l.amount_cents), 0) from billing_charge_ledger l join memberships m on m.id = l.membership_id where m.family_id = any($1::uuid[]) and m.location_id not in ${GO_NINJA_SQL} and l.status = 'failed')
+          + (select coalesce(sum(owed_cents), 0) from imported_account_balances where family_id = any($1::uuid[]) and location_id not in ${GO_NINJA_SQL}) as cents`,
     [[...new Set(group.students.map(row => row.familyId))]],
   )).rows[0]?.cents) || 0;
   const events = (await tx.query(
@@ -556,6 +564,7 @@ async function effectOf(tx: Sql, input: { group: Group; startOn: string; days: n
        from event_registrations r join events e on e.id = r.event_id join members m on m.id = r.member_id
       where r.member_id = any($1::uuid[]) and r.status <> 'cancelled' and e.cancelled_at is null
         and e.starts_on <= $3::date and coalesce(e.ends_on, e.starts_on) >= $2::date
+        and not ${goNinjaVisitSql('r.member_id', 'e.location_id')}
       order by e.starts_on, m.first_name limit 20`,
     [ids, startOn, addDays(startOn, days - 1)],
   )).rows.map(row => ({ on: String(row.day), title: String(row.name), firstName: String(row.first_name), testing: row.event_type === 'belt_test', lesson: isPrivateLessonRow(row) }));
@@ -772,13 +781,15 @@ function wording(placed: Placed, dates: { startOn: string; endOn: string }) {
     }
     for (const credit of effect.endingCredits) payments.push(`Your ${money(credit.amountCents)} credit ends on ${longDay(credit.expiresOn)}, before the next payment, so it would not be used. ${emailUs(placed.rules)} first if you want to keep it.`);
   }
-  const stops = [`${names} cannot book classes, train, or test from ${longDay(dates.startOn)} through ${longDay(dates.endOn)}.`];
+  const both = group.students.filter(row => row.goNinja).map(row => row.firstName);
+  const stops = [`${names} cannot book ${both.length ? 'LVLUP ' : ''}classes, train, or test from ${longDay(dates.startOn)} through ${longDay(dates.endOn)}.`];
   if (effect.classes.count) stops.push(`${effect.classes.count === 1 ? '1 class booked in that time is canceled.' : `${effect.classes.count} classes booked in that time are canceled.`} If you take the hold back, book them again.`);
   for (const event of effect.events) stops.push(event.testing
     ? `${event.firstName} is signed up to test on ${longDay(event.on)}, and nobody tests while on hold. Email the school to move it.`
     : event.lesson ? `${event.firstName} has a private lesson on ${longDay(event.on)}, and nobody trains while on hold. Email the school to move it.`
     : `${event.firstName} stays signed up for ${event.title} on ${longDay(event.on)}. Email the school if that should change.`);
   const keeps = [`${many ? 'Everyone' : names} can come back to class on ${longDay(addDays(dates.endOn, 1))}. You do not have to do anything.`];
+  if (both.length) keeps.push(`Go Ninja classes and payments do not change for ${listed(both)}.`);
   if (effect.billedHere) keeps.push('The hold does not change your price.');
   for (const plan of effect.plans) if (plan.priceChange) {
     keeps.push(`${effect.plans.length > 1 ? `${plan.plan}: your` : 'Your'} price was already set to change to ${money(plan.priceChange.toCents)} on ${longDay(plan.priceChange.on)}.`);
@@ -833,6 +844,7 @@ export async function handleFamilyHolds(input: {
   }
 
   const memberId = assertUuid(String(body.memberId || ''));
+  if (reach.onlyGoNinja.includes(memberId)) throw refuseGoNinja();
   const student = students.find(row => row.id === memberId);
   if (!student) throw new CrmError(404, 'not_found', 'Not found.');
   const trying = parts.length === 4;

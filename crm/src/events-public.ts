@@ -548,7 +548,7 @@ export async function handleEventsPublic(input: {
         requirePaymentMethod: preview.quote.totalCents > 0 && await cardRequiredToBook(pool, env, school),
       });
       const row = (await pool.query(`select name, instructor_id, starts_on::text as day from events where id = $1`, [event.id])).rows[0] || {};
-      await refuseEventOnHold(pool, { id: preview.memberId, name: String(home.rows[0]?.name || 'This member') }, { type: event.eventType, firstDay: row.day, lesson: isPrivateLessonRow(row) });
+      await refuseEventOnHold(pool, { id: preview.memberId, name: String(home.rows[0]?.name || 'This member') }, { type: event.eventType, firstDay: row.day, lesson: isPrivateLessonRow(row), locationId: event.locationId });
     }
     if (!eventBookingEnabled(env)) {
       return { status: 200, body: { booking: preview, persisted: false, charges: false } };

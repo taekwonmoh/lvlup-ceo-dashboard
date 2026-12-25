@@ -384,7 +384,7 @@ async function familyOrder(pool: SqlPool, env: CheckoutEnv, actor: Actor, event:
     assertMemberCanRegisterEvent(member, rules);
     const gate = await getRegistrationEligibility(pool, member.id, { locationId: school! });
     if (!gate.allowed) throw refuse(409, registrationBlockMessage(gate.reasons).code, registrationBlockMessage(gate.reasons).message);
-    await refuseEventOnHold(pool, { id: member.id, name: `${member.firstName} ${member.lastName}`.trim() }, { type: event.eventType, firstDay: rules.day, lesson });
+    await refuseEventOnHold(pool, { id: member.id, name: `${member.firstName} ${member.lastName}`.trim() }, { type: event.eventType, firstDay: rules.day, lesson, locationId: event.locationId });
   }
   return {
     event, school: school!, merchant: merchantAccountFor(school!).merchantLocationId, buyer: 'member',

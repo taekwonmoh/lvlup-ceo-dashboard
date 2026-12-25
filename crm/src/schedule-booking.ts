@@ -293,7 +293,7 @@ export async function createStaffBookings(pool: SqlPool, actor: Actor | null, bo
           [sessionId, memberId],
         );
         if (held.rowCount) throw new CrmError(409, 'already_booked', 'Already booked in this class.');
-        const frozen = await membershipFrozenOn(client, memberId, on);
+        const frozen = await membershipFrozenOn(client, memberId, on, school);
         if (holdBlocksVisit(frozen, staffOverrideRequested(body))) {
           throw new CrmError(409, 'membership_frozen', 'That membership is on hold and cannot book a class.');
         }

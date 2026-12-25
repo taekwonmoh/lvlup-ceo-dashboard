@@ -29,6 +29,7 @@ import { type RecurringBillingEnv } from './daily-recurring-billing.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { eventPaymentsOn, saveEventPayments } from './event-orders.ts';
+import { isGoNinja } from './go-ninja.ts';
 import { inGroups, TUITION_INTERVALS } from './plan-offers.ts';
 import { loadMerchantFee } from './pos-method.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
@@ -173,6 +174,9 @@ function cleanChanges(checks: Record<string, Check>, raw: unknown): Values {
 // The values in force now.
 // ---------------------------------------------------------------------------
 
+/** Go Ninja classes are sold by the session, so families there have no hold, whatever is saved. */
+const FAMILIES_OFF = { familyHolds: false };
+
 type InForce = { values: Values; saved: boolean };
 
 async function locationRow(db: Sql, locationId: string): Promise<Record<string, any>> {
@@ -217,7 +221,7 @@ async function inForce(db: Sql, env: Env, locationId: string, section: SettingsS
   if (section === 'memberships') {
     const saved = await savedSettings(db, locationId, 'memberships');
     return {
-      values: { cancelNoticeDays: noticePolicyFromEnv(env).noticeDays, holdMaxDays: null, holdsPerYear: null, ...FAMILY_HOLD_DEFAULTS, ...saved },
+      values: { cancelNoticeDays: noticePolicyFromEnv(env).noticeDays, holdMaxDays: null, holdsPerYear: null, ...FAMILY_HOLD_DEFAULTS, ...saved, ...(isGoNinja(locationId) ? FAMILIES_OFF : {}) },
       saved: !!saved,
     };
   }
@@ -355,6 +359,9 @@ export async function saveSettings(
   if (OWNER_KEYS.some(key => key in changes) && !isOwnerActor(staff)) {
     throw new CrmError(403, 'owner_only', 'Only an owner can change sales tax, fees, or online event payments.');
   }
+  if (name === 'memberships' && isGoNinja(locationId) && changes.familyHolds === true) {
+    throw new CrmError(409, 'go_ninja', 'Go Ninja classes are sold by the session, so families cannot place holds there. This stays off.');
+  }
   if (changes.eventPayments === true) await assertCardsWorkOnline(pool, env, locationId);
   await withTx(pool, async db => {
     await lockSchool(db, locationId);
@@ -390,7 +397,10 @@ async function sectionView(db: Sql, actor: Actor, env: Env, locationId: string, 
     const row = await locationRow(db, locationId);
     view.distanceWorks = row.latitude != null && row.longitude != null;
   }
-  if (section === 'memberships') view.familyEmailNow = familyContactEmail(env, locationId, current.values);
+  if (section === 'memberships') {
+    view.familyEmailNow = familyContactEmail(env, locationId, current.values);
+    if (isGoNinja(locationId)) view.goNinja = true;
+  }
   if (section === 'messages') {
     view.emailFrom = emailFromForSchool(env, locationId);
     view.replyTo = emailReplyToForSchool(env, locationId);

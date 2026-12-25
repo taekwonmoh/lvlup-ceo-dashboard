@@ -607,3 +607,21 @@ test('families placing holds is off by default, and needs an email address and n
   assert.match(JSON.stringify(await save({ familyEmail: null })), /Fill in that email address/);
   assert.equal((await read('waunakee')).sections.memberships.values.familyHolds, false, 'one school at a time');
 });
+
+test('Go Ninja: families placing holds stays off whatever is saved, and turning it on is refused in plain words', async () => {
+  for (const school of ['goninjaW', 'goninjaV']) {
+    const shown = async () => (await read(school)).sections.memberships;
+    await assert.rejects(() => saved(school, 'memberships', { familyHolds: true, familyEmail: 'school@example.test' }), /go_ninja.*sold by the session[^]*409/);
+    // Saved some other way, for example before this rule.
+    await pool.query(
+      `insert into school_settings (location_id, section, saved, updated_by) values ($1, 'memberships', $2::jsonb, 'x') on conflict (location_id, section) do update set saved = excluded.saved`,
+      [school, JSON.stringify({ cancelNoticeDays: 30, familyHolds: true, familyEmail: 'school@example.test' })]);
+    const now = await shown();
+    assert.deepEqual([now.goNinja, now.values.familyHolds], [true, false]);
+    // The staff rules still save, and the old switch goes off with them.
+    await saved(school, 'memberships', { holdMaxDays: 60 });
+    const row = (await pool.query(`select saved from school_settings where location_id = $1 and section = 'memberships'`, [school])).rows[0].saved;
+    assert.deepEqual([row.holdMaxDays, row.familyHolds], [60, false]);
+  }
+  assert.equal((await read('waunakee')).sections.memberships.goNinja, undefined);
+});

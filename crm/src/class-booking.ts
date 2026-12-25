@@ -63,7 +63,7 @@ export async function bookMembersIntoClass(
         if (held.rowCount) {
           throw new CrmError(409, 'already_booked', held.rows[0].status === 'waitlist' ? 'Already on the waitlist for this class.' : 'Already booked in this class.');
         }
-        if (holdBlocksVisit(await membershipFrozenOn(client, memberId, on), !family && staffOverrideRequested(body))) {
+        if (holdBlocksVisit(await membershipFrozenOn(client, memberId, on, school), !family && staffOverrideRequested(body))) {
           throw new CrmError(409, 'membership_frozen', 'That membership is on hold and cannot book a class.');
         }
         const waiver = await waiverGate(client as SqlPool, env, memberId);
