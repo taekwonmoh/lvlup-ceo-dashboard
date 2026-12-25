@@ -15,9 +15,13 @@ function psql(database: string, sql: string) {
   execFileSync('sudo', ['-u', 'postgres', 'psql', '-v', 'ON_ERROR_STOP=1', '-d', database, '-c', sql], { stdio: 'pipe' });
 }
 
+/** Two test files changing the same role at once fail with "tuple concurrently updated". */
+const ONE_AT_A_TIME = 'SELECT pg_advisory_xact_lock(424242);';
+
 export function bootstrapDatabase(name: string) {
   if (!/^[a-z_]+$/.test(name)) throw new Error('bad database name');
   psql('postgres', `
+    ${ONE_AT_A_TIME}
     DO $$ BEGIN
       CREATE ROLE crm LOGIN PASSWORD 'crm';
     EXCEPTION WHEN duplicate_object THEN NULL;
@@ -36,6 +40,7 @@ export function bootstrapDatabase(name: string) {
 
 export function grantCrmApp() {
   psql('postgres', `
+    ${ONE_AT_A_TIME}
     DO $$ BEGIN
       CREATE ROLE crm_app NOLOGIN NOBYPASSRLS;
     EXCEPTION WHEN duplicate_object THEN NULL;
