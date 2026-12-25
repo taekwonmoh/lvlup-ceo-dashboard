@@ -6,8 +6,9 @@
  * student email. When one address fits several students (siblings, or a number two
  * families share), a student at the school the website's own sentence asks about wins,
  * then the student of the newest conversation, then one who has not left at a school the
- * text names in passing, then an active student. A text from a parent does not hold the conversation at
- * the school of a child who left while another child still trains. A school that is already
+ * text names in passing, then an active student, then one who is on a trial or on hold before one who
+ * left. A text from a parent does not hold the conversation at the school of a child who left while
+ * another child still trains. A school that is already
  * known, such as the one an email was addressed to, limits the match.
  *
  * All schools of a brand share one text number. A text goes to a school of the brand
@@ -126,7 +127,7 @@ export async function matchSender(pool: Queryable, channel: InboundChannel, from
                  ($5 and m.location_id = $6) desc,
                  greatest(sent.at, case when not wrote.left_us then wrote.at end) desc nulls last,
                  (m.location_id is not distinct from $6 and m.status::text not in ('cancelled', 'inactive')) desc,
-                 (m.status = 'active') desc, (m.location_id is not distinct from $6) desc, wrote.at desc nulls last,
+                 (m.status = 'active') desc, (${sms} and m.status::text not in ('cancelled', 'inactive')) desc, (m.location_id is not distinct from $6) desc, wrote.at desc nulls last,
                  h.rank, m.created_at, m.id
         limit 1`,
       [key, channel, from.trim().toLowerCase(), schools, named?.sure === true, named?.locationId ?? null],

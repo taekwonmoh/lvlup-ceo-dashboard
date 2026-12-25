@@ -475,6 +475,24 @@ test('a town named in passing does not send a first text to the school of a chil
   }
 });
 
+test('a first text goes to the child on a trial or on hold, not to the one who left', async () => {
+  for (const status of ['trial', 'hold']) {
+    for (const left of ['cancelled', 'inactive']) {
+      for (const leftFirst of [true, false]) {
+        const tag = status + left + leftFirst;
+        const here: [string, string] = ['Ivy' + tag, 'waunakee'];
+        const gone: [string, string] = ['Ian' + tag, 'verona'];
+        const from = phone();
+        await family('Ivo' + tag, { phone: from, email: tag.toLowerCase() + '@example.test' }, leftFirst ? [gone, here] : [here, gone]);
+        await pool.query(`update members set status = $2 where id = $1`, [kids[gone[0]], left]);
+        await pool.query(`update members set status = $2 where id = $1`, [kids[here[0]], status]);
+        for (const words of ['Is class on tonight?', 'We live on Verona Road and are running late']) await text(from, words);
+        assert.deepEqual((await filed(from)).map((row: any) => [row.location_id, row.member_id]), Array(2).fill(['waunakee', kids[here[0]]]), tag);
+      }
+    }
+  }
+});
+
 test('a message with no school is for an owner or staff who have every school, everywhere it is read', async () => {
   const from = phone();
   await text(from, 'How much is it?');
