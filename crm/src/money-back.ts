@@ -118,11 +118,18 @@ export async function loadMoneyTaken(db: Queryable, paymentRefs: string[]): Prom
     if (!taken.has(ref)) taken.set(ref, { cents: 0, waitingCents: 0, lines: [] });
     return taken.get(ref)!;
   };
+  // Held first, then the ledger. A refund saved between the two reads is then seen twice, and counted once
+  // by its request number. The other way round it could be missed.
+  const held = await db.query(
+    `select c.idempotency_key, c.amount_cents, c.detail from billing_gateway_claims c where c.detail->>'refundOf' = any($1::text[]) and ${HELD_CLAIM}`,
+    [paymentRefs],
+  );
   const returned = await db.query(
-    `select refund_of, line_no, amount_cents, tax_cents, fee_cents from manual_payments
+    `select refund_of, claim_key, line_no, amount_cents, tax_cents, fee_cents from manual_payments
       where refund_of = any($1::uuid[]) and entry_type <> 'payment' and status = 'paid'`,
     [paymentRefs],
   );
+  const saved = new Set<string>();
   for (const row of returned.rows) {
     const line = {
       lineNo: Number(row.line_no), kind: '', description: null, refId: null, qty: 1,
@@ -131,12 +138,10 @@ export async function loadMoneyTaken(db: Queryable, paymentRefs: string[]): Prom
     const at = entry(String(row.refund_of));
     at.lines.push(line);
     at.cents += lineTotal(line);
+    if (row.claim_key != null) saved.add(String(row.claim_key));
   }
-  const held = await db.query(
-    `select c.amount_cents, c.detail from billing_gateway_claims c where c.detail->>'refundOf' = any($1::text[]) and ${HELD_CLAIM}`,
-    [paymentRefs],
-  );
   for (const row of held.rows) {
+    if (saved.has(String(row.idempotency_key))) continue;
     const detail = row.detail as RefundDetail;
     const at = entry(detail.refundOf);
     at.lines.push(...detail.lines);
@@ -272,6 +277,8 @@ export type RefundClaim = { idempotency_key: string; kind: 'refund' | 'void'; in
  * the caller's transaction. Safe to repeat. False means the ledger already had it.
  */
 export async function finishRefund(client: Sql, claim: RefundClaim, answer: { transactionId: string | null; on: string }): Promise<boolean> {
+  // The refund stops being held and starts being in the ledger here. Another refund must not count in between.
+  await lockPayment(client, claim.detail.refundOf);
   const paid = await loadPaidPayment(client, { paymentRef: claim.detail.refundOf });
   if (!paid) throw new Error('refunded payment is missing from the ledger');
   await client.query(

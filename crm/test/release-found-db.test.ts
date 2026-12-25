@@ -27,7 +27,7 @@ test('a student GymDesk stopped listing is on the list, unless they are prepaid,
   const stays = await w.kid({ dueOn: '2027-01-12' });
   const prepaid = await w.kid({ dueOn: '2028-01-01' });
   const addedHere = await w.kid({ dueOn: '2027-01-12' });
-  const gone = (kid: Kid, at = '2026-12-20') => w.pool.query('update imported_billing_schedules set gymdesk_missing_at = $2::date, crm_amount_owned = true where id = $1', [kid.schedule, at]);
+  const gone = (kid: Kid, at = '2026-12-20') => w.pool.query(`update imported_billing_schedules set gymdesk_missing_at = $2::timestamp at time zone 'America/Chicago', crm_amount_owned = true where id = $1`, [kid.schedule, at]);
   for (const kid of [quit, prepaid, addedHere]) await gone(kid);
   await w.pool.query(`update imported_billing_schedules set source = 'crm' where id = $1`, [addedHere.schedule]);
   assert.deepEqual(await names('gymdesk_gone'), [quit.membership]);
