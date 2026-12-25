@@ -15,6 +15,9 @@ import type { Queryable } from './payment-link.ts';
 import type { Sql } from './query.ts';
 import { applyTuitionCredits } from './rollover.ts';
 
+/** The note on a same-day intro credit, and its name on bills and receipts. */
+export const INTRO_LABEL = 'Same-day intro credit';
+
 export type TuitionLot = {
   id: string;
   familyId: string;
@@ -29,9 +32,11 @@ export type TuitionLot = {
   createdAt: string;
   /** Not used by any bill yet, in cents. Goes down while a plan is made. */
   left: number;
+  /** The same-day intro credit, which bills and receipts name. */
+  intro?: boolean;
 };
 
-export type CreditUse = { creditId: string; cents: number };
+export type CreditUse = { creditId: string; cents: number; intro?: boolean };
 
 /** The part of a bill this file needs. */
 export type CreditBill = {
@@ -46,7 +51,7 @@ const LIVE = `c.voided = false and c.remaining_cents > 0 and (c.expires_on is nu
 export async function loadLots(db: Queryable, input: { on: string; families: string[]; members: string[]; schedules: string[] }): Promise<TuitionLot[]> {
   const rows = (await db.query(
     `select c.id::text as id, c.family_id::text as family_id, c.member_id::text as member_id, c.schedule_id::text as schedule_id, c.due_on::text as due_on,
-            c.expires_on::text as expires_on, c.created_at, c.remaining_cents,
+            c.expires_on::text as expires_on, c.created_at, c.remaining_cents, exists (select 1 from intro_credits i where i.credit_id = c.id) as intro,
             case when exists (select 1 from imported_billing_schedules s join memberships ms on ms.id = s.membership_id
                                where s.location_id = c.location_id and s.schedule_status in ('active', 'paused')
                                  and case when c.member_id is null then ms.family_id = c.family_id
@@ -61,6 +66,7 @@ export async function loadLots(db: Queryable, input: { on: string; families: str
   return rows.map(row => ({
     id: String(row.id), familyId: String(row.family_id), memberId: text(row.member_id), scheduleId: text(row.schedule_id), dueOn: text(row.due_on),
     locationId: text(row.location_id), expiresOn: text(row.expires_on), createdAt: new Date(row.created_at as string).toISOString(), left: Number(row.remaining_cents) || 0,
+    ...(row.intro === true ? { intro: true } : {}),
   }));
 }
 
@@ -86,14 +92,23 @@ export function useLots(lots: TuitionLot[], bill: CreditBill, cents: number, on:
     })));
     need -= creditAppliedCents;
     for (const { id, appliedCents } of applications) {
-      kind.find(lot => lot.id === id)!.left -= appliedCents;
-      uses.push({ creditId: id, cents: appliedCents });
+      const lot = kind.find(row => row.id === id)!;
+      lot.left -= appliedCents;
+      uses.push({ creditId: id, cents: appliedCents, ...(lot.intro ? { intro: true } : {}) });
     }
   }
   return uses;
 }
 
 export const usedCents = (uses: CreditUse[]): number => uses.reduce((sum, use) => sum + use.cents, 0);
+
+/** How much of a bill's credit is the same-day intro credit: what an earlier try took, and what this one would. */
+export const introPart = (line: { creditCents: number; heldIntroCents?: number; creditUses: CreditUse[] }): number =>
+  Math.min(line.creditCents, (line.heldIntroCents || 0) + usedCents(line.creditUses.filter(use => use.intro)));
+
+/** SQL: the same, for a saved bill. */
+export const introCentsSql = (schedule: string, billDate: string) => `(select coalesce(sum(case e.action when 'applied' then e.amount_cents when 'returned' then -e.amount_cents else 0 end), 0)::int
+  from tuition_credit_events e join intro_credits ic on ic.credit_id = e.credit_id where e.schedule_id = ${schedule} and e.bill_date = ${billDate})`;
 
 /** Put back what a plan took for a bill that turned out not to need it, last one first. */
 export function unuse(lots: TuitionLot[], uses: CreditUse[], cents: number): CreditUse[] {
@@ -195,6 +210,12 @@ export async function returnCredits(client: Sql, bill: { scheduleId: string; due
     await saveEvent(client, bill, { creditId: use.creditId, action: 'returned', cents, remaining: Number(row.remaining_cents), familyId: use.familyId, by: input.by, note: input.note.slice(0, 300) });
     left -= cents;
     done += cents;
+    // An intro credit ends with the enrollment, so it does not come back to a student who left.
+    const gone = (await client.query(
+      `select 1 from intro_credits i where i.credit_id = $1
+          and not exists (select 1 from membership_members mm join memberships ms on ms.id = mm.membership_id join locations l on l.id = ms.location_id
+                           where mm.member_id = i.member_id and l.brand::text = i.brand and ms.status::text in ('active', 'hold', 'pending_cancel', 'past_due'))`, [use.creditId])).rows[0];
+    if (gone) await voidCredit(client, { creditId: use.creditId, by: input.by, reason: 'Enrollment canceled' });
   }
   if (done && input.fixBill !== false) {
     // A bill that was never collected goes back to its price. A charged one keeps what was taken.
@@ -205,6 +226,23 @@ export async function returnCredits(client: Sql, bill: { scheduleId: string; due
     );
   }
   return done;
+}
+
+/** Cancel what is left of a credit. What was used stays used. Answers how much was canceled. */
+export async function voidCredit(client: Sql, input: { creditId: string; by: string; reason: string }): Promise<number> {
+  const row = (await client.query(`select family_id, location_id, remaining_cents, voided from tuition_credits where id = $1 for update`, [input.creditId])).rows[0];
+  const cents = Number(row?.remaining_cents) || 0;
+  if (!row || row.voided || !cents) return 0;
+  await client.query(`update tuition_credits set voided = true, remaining_cents = 0, voided_at = now(), voided_by = $2, void_reason = $3 where id = $1`, [input.creditId, input.by, input.reason]);
+  await client.query(
+    `insert into tuition_credit_events (credit_id, family_id, action, amount_cents, remaining_cents, actor_email, note) values ($1, $2, 'voided', $3, 0, $4, $5)`,
+    [input.creditId, row.family_id, -cents, input.by, input.reason],
+  );
+  await client.query(
+    `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail) values ($1, 'tuition_credit_canceled', 'tuition_credit', $2, $3, $4::jsonb)`,
+    [input.by, input.creditId, row.location_id, JSON.stringify({ amountCents: cents, reason: input.reason })],
+  );
+  return cents;
 }
 
 /** The next bill was moved to another day without being billed. A credit chosen for it goes along. */
@@ -218,14 +256,17 @@ export function moveChosenCredit(client: Sql, input: { scheduleId: string; from:
 const dollars = (cents: number) => `$${(cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })}`;
 
 /** What a payment was for, as the payment history and the exports show it. The amount beside it is what was collected. */
-export function creditedDescription(name: string, creditCents: number): string {
-  return creditCents > 0 ? `${name} (after ${dollars(creditCents)} credit)` : name;
+export function creditedDescription(name: string, creditCents: number, introCents = 0): string {
+  const other = creditCents - introCents;
+  const parts = [introCents > 0 ? `${dollars(introCents)} same-day intro credit` : '', other > 0 ? `${dollars(other)} credit` : ''].filter(Boolean);
+  return parts.length ? `${name} (after ${parts.join(' and ')})` : name;
 }
 
 /** Receipt lines: the price, and the credit as its own line. */
-export function creditedItems(name: string, line: { tuitionCents: number; creditCents?: number }): Array<{ description: string; qty: number; amountCents: number }> {
+export function creditedItems(name: string, line: { tuitionCents: number; creditCents?: number }, introCents = 0): Array<{ description: string; qty: number; amountCents: number }> {
   const credit = line.creditCents || 0;
-  return [{ description: name, qty: 1, amountCents: line.tuitionCents + credit }, ...(credit ? [{ description: 'Credit', qty: 1, amountCents: -credit }] : [])];
+  const minus = (description: string, cents: number) => (cents > 0 ? [{ description, qty: 1, amountCents: -cents }] : []);
+  return [{ description: name, qty: 1, amountCents: line.tuitionCents + credit }, ...minus(INTRO_LABEL, introCents), ...minus('Credit', credit - introCents)];
 }
 
 /** SQL: every time a credit was used on a tuition bill, or given back (negative). No money moved, so these are never revenue. */
@@ -233,7 +274,7 @@ export const CREDITS_USED = `
   select e.id, (e.created_at at time zone 'America/Chicago')::date as used_on, e.created_at as at, s.location_id, e.actor_email,
          case e.action when 'applied' then e.amount_cents else -e.amount_cents end as credit_cents,
          case when s.location_id like 'goninja%' then 'gn_classes' else 'tuition' end as kind, e.note,
-         case e.action when 'applied' then 'Credit used on ' else 'Credit given back from ' end || coalesce(nullif(s.plan_name, ''), 'tuition') || ' due ' || to_char(e.bill_date, 'YYYY-MM-DD') as description,
+         case when exists (select 1 from intro_credits i where i.credit_id = e.credit_id) then '${INTRO_LABEL}' else 'Credit' end || case e.action when 'applied' then ' used on ' else ' given back from ' end || coalesce(nullif(s.plan_name, ''), 'tuition') || ' due ' || to_char(e.bill_date, 'YYYY-MM-DD') as description,
          (select min(mm.member_id::text) from membership_members mm where mm.membership_id = s.membership_id) as member_id
     from tuition_credit_events e join imported_billing_schedules s on s.id = e.schedule_id
    where e.action in ('applied', 'returned')`;

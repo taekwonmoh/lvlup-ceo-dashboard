@@ -15,6 +15,7 @@ import { isLocationId } from './automations.ts';
 import { addDays } from './billing.ts';
 import { planFamily } from './billing-family.ts';
 import { planBillingRun, type PlanLine } from './billing-plan.ts';
+import { introGivenTo } from './intro-credit.ts';
 import { findCardPayload } from './card-guard.ts';
 import { asDay, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
@@ -22,7 +23,7 @@ import type { Queryable } from './payment-link.ts';
 import { assertUuid, isUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { insertCredit, staffId } from './rollover-routes.ts';
 import { platformRoleOf } from './scope.ts';
-import type { TuitionLot } from './tuition-credits.ts';
+import { introPart, voidCredit, type TuitionLot } from './tuition-credits.ts';
 
 /** $5,000. Past that somebody typed too many zeros. */
 const MOST_CENTS = 500_000;
@@ -82,6 +83,8 @@ export type CreditPayment = {
   /** Staff changed the price of this one payment. Null when they did not. */
   oncePriceCents: number | null;
   creditCents: number;
+  /** The part of the credit that is the same-day intro credit. */
+  introCents: number;
   feeCents: number;
   /** What will be collected. */
   totalCents: number;
@@ -95,7 +98,7 @@ function paymentOf(line: PlanLine, student: Student): CreditPayment {
     scheduleId: line.scheduleId, dueOn: line.dueOn, billOn: line.billOn, planName: line.planName, memberNames: line.memberNames, locationId: line.locationId,
     mine: student.schedules.some(row => row.mine && row.id === line.scheduleId),
     priceCents: line.priceCents, oncePriceCents: line.kind === 'due' && before !== line.priceCents ? before : null,
-    creditCents: line.creditCents, feeCents: line.feeCents, totalCents: line.totalCents, waiting: line.kind === 'retry',
+    creditCents: line.creditCents, introCents: introPart(line), feeCents: line.feeCents, totalCents: line.totalCents, waiting: line.kind === 'retry',
   };
 }
 
@@ -202,6 +205,7 @@ async function view(db: Queryable, actor: Actor, memberId: string, today: string
     payments,
     choices: choicesFor(student, payments, actor),
     credits,
+    introCredit: await introGivenTo(db, student.id).then(row => (row && canSeeLocation(actor, row.locationId) ? row : null)),
     leftCents: credits.filter(row => row.canCancel && row.status !== 'expired').reduce((sum, row) => sum + row.remainingCents, 0),
     ...notHere(lines, student, actor),
   };
@@ -348,13 +352,7 @@ async function cancelCredit(pool: SqlPool, actor: Actor, rawId: string, body: Re
     if (row.voided) throw new CrmError(409, 'already_canceled', 'That credit was already canceled.');
     const cents = Number(row.remaining_cents);
     if (!cents) throw new CrmError(409, 'already_used', 'That credit was already used. Nothing was changed.');
-    // What was used stays used. Only the rest is canceled.
-    await client.query(`update tuition_credits set voided = true, remaining_cents = 0, voided_at = now(), voided_by = $2, void_reason = $3 where id = $1`, [row.id, actor.email, reason]);
-    await client.query(
-      `insert into tuition_credit_events (credit_id, family_id, action, amount_cents, remaining_cents, actor_email, note) values ($1, $2, 'voided', $3, 0, $4, $5)`,
-      [row.id, row.family_id, -cents, actor.email, reason],
-    );
-    await audit(client, actor, 'tuition_credit_canceled', String(row.id), String(row.location_id), { amountCents: cents, reason });
+    await voidCredit(client, { creditId: String(row.id), by: actor.email, reason });
     familyId = String(row.family_id);
     return { creditId: String(row.id), canceledCents: cents, charged: false };
   });

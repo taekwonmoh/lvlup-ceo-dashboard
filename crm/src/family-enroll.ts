@@ -68,6 +68,7 @@ import {
 import { chicagoToday } from './dates.ts';
 import { matchHousehold, saveStudent } from './enroll-household.ts';
 import { CrmError } from './errors.ts';
+import { decideIntro, giveIntroCredit, type IntroAsk, type IntroResult } from './intro-credit.ts';
 import { assertNoPhoneText, joinName } from './names.ts';
 import { assertMaySell, ON_THE_LIST, TUITION_INTERVALS } from './plan-offers.ts';
 import { assertUuid, isUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
@@ -143,6 +144,8 @@ export type FamilyMemberInput = {
   /** Payment term for this child: 'monthly' (default) or 'prepaid_12mo'. */
   term?: string;
   paymentMethod?: string;
+  /** Staff only: was the intro class today? 'no', or the day. A family's answer is not read. */
+  introOn?: string | null;
 };
 
 export type NewFamilyInput = {
@@ -301,6 +304,7 @@ type PreparedMember = {
   siblingDiscountCents: number;
   billingAmountCents: number;
   prepaidDiscountBps: number | null;
+  introOn: string | null;
 };
 
 export async function enrollFamily(
@@ -392,6 +396,7 @@ export async function enrollFamily(
       siblingDiscountCents: discount,
       billingAmountCents,
       prepaidDiscountBps: isPrepaid ? PREPAID_12MO_DISCOUNT_BPS : null,
+      introOn: kind === 'staff' && item.introOn ? String(item.introOn) : null,
     });
   }
 
@@ -419,7 +424,7 @@ export async function enrollFamily(
       term: BillingTerm;
       prepaidDiscountBps: number | null;
       teamAddonPlanIds: string[];
-    }>;
+    } & IntroResult>;
   };
 
   try {
@@ -442,6 +447,11 @@ export async function enrollFamily(
       for (const m of prepared) {
         const { memberId, enrolledAt } = await saveStudent(client, familyId as string, String(m.plan.location_id), m.person);
         if (enrolledAt) throw new CrmError(409, 'already_member', `${m.person.first} already has a membership at ${enrolledAt}.`);
+        const ask: IntroAsk = {
+          locationId: String(m.plan.location_id), planName: String(m.plan.name), amountCents: m.billingAmountCents, memberId, familyId: familyId as string, guardianEmail: payerEmail,
+          child: m.person, leadId: null, requestId: null, answer: m.introOn, who: kind === 'staff' ? 'staff' : 'parent', now: new Date(),
+        };
+        const intro = await decideIntro(client, ask);
 
         // Attach the plan: one membership, one plan, one (sibling-adjusted) rate.
         // payment_method_on_file is true only when the family has a vaulted profile.
@@ -464,6 +474,9 @@ export async function enrollFamily(
         if (m.term !== 'prepaid_12mo') {
           await ensureBillingSchedule(client, { membershipId, amountCents: m.billingAmountCents, cadence: String(m.plan.interval), firstBillOn: today });
         }
+        const given = await giveIntroCredit(client, intro, ask, {
+          memberId, familyId: familyId as string, membershipId, firstPaymentOn: today, hasSchedule: m.term !== 'prepaid_12mo', by: String(actor.email || ''),
+        });
 
         outMembers.push({
           memberId,
@@ -477,6 +490,7 @@ export async function enrollFamily(
           term: m.term,
           prepaidDiscountBps: m.prepaidDiscountBps,
           teamAddonPlanIds: m.teamAddonIds,
+          ...given,
         });
       }
 
@@ -571,6 +585,7 @@ export type AddMemberInput = {
   term?: string;
   paymentMethod?: string;
   payment?: FamilyPaymentInput | null;
+  introOn?: string | null;
 };
 
 /**
@@ -595,6 +610,7 @@ export async function addMemberToFamily(
       teamAddons: input.teamAddons,
       term: input.term,
       paymentMethod: input.paymentMethod,
+      introOn: input.introOn,
     }],
     payment: input.payment || { term: input.term, paymentMethod: input.paymentMethod },
   });
@@ -641,6 +657,7 @@ export async function handleFamilyEnroll(ctx: {
       term: body.term == null ? undefined : String(body.term),
       paymentMethod: (body.paymentMethod ?? body.payment_method) == null ? undefined : String(body.paymentMethod ?? body.payment_method),
       payment: (body.payment ?? null) as FamilyPaymentInput | null,
+      introOn: body.introOn == null ? null : String(body.introOn),
     });
   }
 
@@ -654,6 +671,7 @@ export async function handleFamilyEnroll(ctx: {
       teamAddons: r.teamAddons ?? r.team_addons,
       term: r.term == null ? undefined : String(r.term),
       paymentMethod: (r.paymentMethod ?? r.payment_method) == null ? undefined : String(r.paymentMethod ?? r.payment_method),
+      introOn: r.introOn == null ? null : String(r.introOn),
     };
   });
   return enrollFamily(ctx.pool, ctx.env, {

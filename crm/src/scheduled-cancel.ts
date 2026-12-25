@@ -646,6 +646,7 @@ export async function runDueCancellations(pool: SqlPool, input: {
           membershipId: row.membership_id,
           endsOn: endsOnForCancel(row.effective_on, row.prior_ends_on ? String(row.prior_ends_on) : null),
           today: input.asOf,
+          by: input.actorEmail,
         });
         // A student with no other plan has left. One with another plan is still a member.
         await client.query(

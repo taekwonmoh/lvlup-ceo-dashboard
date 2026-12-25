@@ -37,7 +37,7 @@ import { applyPaymentFollowUp, followUpDepsFromEnv, type FollowUpDeps, type Foll
 import { recordGatewayPayment, recurringClaimKey } from './payments-ledger.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { receiptEmailsOn } from './sale-receipt.ts';
-import { creditedDescription, creditedItems, newCredit, settleCredits } from './tuition-credits.ts';
+import { creditedDescription, creditedItems, introPart, newCredit, settleCredits } from './tuition-credits.ts';
 
 export { liveGatesOpen } from './billing-next-run.ts';
 export {
@@ -469,7 +469,7 @@ export async function finishCharged(ctx: RunContext, line: PlanLine, claim: { it
     lines: [{
       category: isGoNinjaAfterschool(line.locationId, line.planName) ? 'gn_after_school' : line.locationId.startsWith('goninja') ? 'gn_classes' : 'tuition',
       // The amount is what was collected. The credit is said, never booked as money.
-      description: creditedDescription(line.planName || 'Tuition', line.creditCents),
+      description: creditedDescription(line.planName || 'Tuition', line.creditCents, introPart(line)),
       amountCents: line.tuitionCents,
       feeCents: line.feeCents,
     }],
@@ -498,7 +498,7 @@ export async function finishCharged(ctx: RunContext, line: PlanLine, claim: { it
     const sent = await applyPaymentFollowUp(followUp, {
       outcome: 'charged', source: 'recurring', locationId: line.locationId, amountCents: line.totalCents, on: ctx.on, invoiceNumber: line.invoiceNumber,
       transactionId, purpose: line.planName || 'Tuition', cardBrand: line.method?.brand ?? null, last4: line.method?.last4 ?? null,
-      memberId: line.memberId, familyId: line.familyId, email: payer.email, items: creditedItems(line.planName || 'Tuition', line), feeCents: line.feeCents,
+      memberId: line.memberId, familyId: line.familyId, email: payer.email, items: creditedItems(line.planName || 'Tuition', line, introPart(line)), feeCents: line.feeCents,
     });
     return sent.receipt?.status ?? null;
   });

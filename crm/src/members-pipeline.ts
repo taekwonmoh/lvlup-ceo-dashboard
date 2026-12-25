@@ -510,7 +510,7 @@ export async function insertConvertedMember(client: Sql, row: ConvertibleLead): 
   return { memberId, familyId, enrolledAt };
 }
 
-function leadToMemberName(row: ConvertibleLead): { first: string; last: string } {
+export function leadToMemberName(row: ConvertibleLead): { first: string; last: string } {
   const first = String(row.first_name || '').trim();
   const last = String(row.last_name || '').trim();
   if (first) return { first, last: last || first };
@@ -739,9 +739,10 @@ export async function cancelMember(
       body: { memberId: String(row.id), status: current, scheduled: true, cancelReason: reason, canceledOn, idempotent: false, charged: false },
     };
   }
+  let deskCents = 0;
   await withTx(pool, async client => {
     for (const membershipId of await ownMemberships(client, String(row.id), ['trial', 'active', 'hold', 'past_due', 'pending_cancel'])) {
-      await endMembership(client, { membershipId, endsOn: canceledOn, today });
+      deskCents += (await endMembership(client, { membershipId, endsOn: canceledOn, today, by: staff.email })).deskCents;
     }
     await client.query(
       `update members
@@ -762,6 +763,7 @@ export async function cancelMember(
     body: {
       memberId: String(row.id), status: 'cancelled', cancelReason: reason, canceledOn, idempotent: false, charged: false,
       sharedMembershipIds: shared.rows.map(item => String(item.id)),
+      ...(deskCents ? { introCreditDeskCents: deskCents } : {}),
     },
   };
 }
