@@ -9,7 +9,7 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { CrmError } from './errors.ts';
 import { findCardPayload } from './card-guard.ts';
-import { publicEventUrl, schoolLabel } from './event-links.ts';
+import { partyPageUrl, schoolLabel } from './event-links.ts';
 import { acceptPartyWaiver } from './party-waiver.ts';
 import { processingFeeCents } from './qbo-export.ts';
 import { computeTax, type TaxCategoryToggles } from './tax.ts';
@@ -840,7 +840,7 @@ export async function payAndOpenRsvp(
   const slug = (booking.childFirst + booking.childLast).toLowerCase().replace(/[^a-z0-9]/g, '') || 'party';
   const unique = store.bookings.some(row => row.slug === slug && row.id !== booking.id) ? slug + '-2' : slug;
   booking.slug = unique;
-  booking.publicUrl = publicEventUrl('goninja', unique);
+  booking.publicUrl = partyPageUrl('goninja', unique);
   booking.hostToken = signPartyHostToken(booking.id, secret);
   const link = await assignPartyShortLink({
     env,

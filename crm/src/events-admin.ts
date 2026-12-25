@@ -21,7 +21,7 @@ import { asDay } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { platformRoleOf } from './scope.ts';
-import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
+import { assertUuid, isUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import {
   normalizeEventType,
   STUDIO_LOCATIONS,
@@ -101,6 +101,8 @@ const SPOTS_DISPLAY_MODES: SpotsDisplay[] = ['precise', 'half', 'limited', 'none
 
 /** One named price tier (migration 073 event_price_tiers). amount in whole cents. */
 export type AdminTier = {
+  /** The saved option this row edits. Absent for a new one. */
+  id?: string;
   name: string;
   amountCents: number;
   memberOnly: boolean;
@@ -235,6 +237,7 @@ export function normalizeTiers(value: unknown): AdminTier[] {
     if (!Number.isFinite(amount) || amount < 0) throw new CrmError(400, 'bad_tier_amount', 'A tier price must be 0 or more.');
     const cap = t.capacity == null || t.capacity === '' ? null : nonNegInt(t.capacity);
     return {
+      ...(isUuid(str(t.id)) ? { id: str(t.id) } : {}),
       name,
       amountCents: Math.round(amount),
       memberOnly: boolFlag(t.memberOnly ?? t.member_only, 'bad_tier_flag', 'Member-only'),
@@ -439,16 +442,34 @@ async function resolveUniqueSlug(pool: Sql, base: string, selfId: string): Promi
   return uniqueEventSlug(base, taken, selfId);
 }
 
-/** Replace an event's price tiers (delete the old set, insert the new one). */
-async function replaceTiers(pool: Sql, eventId: string, tiers: AdminTier[]): Promise<void> {
-  await pool.query('delete from event_price_tiers where event_id = $1', [eventId]);
+/**
+ * Save an event's price tiers. One that is still there keeps its id, because its limit and the
+ * sign-ups that paid for it are counted by that id. One that was taken out is only switched off.
+ */
+async function saveTiers(pool: Sql, eventId: string, tiers: AdminTier[]): Promise<void> {
+  const have = (await pool.query('select id, name from event_price_tiers where event_id = $1 order by active desc, created_at', [eventId])).rows
+    .map(row => ({ id: String(row.id), name: str(row.name).trim().toLowerCase() }));
+  const kept = new Set<string>();
   for (const t of tiers) {
-    await pool.query(
-      `insert into event_price_tiers (event_id, name, amount_cents, member_only, capacity, sort, active)
-       values ($1, $2, $3, $4, $5, $6, $7)`,
-      [eventId, t.name, t.amountCents, t.memberOnly, t.capacity, t.sort, t.active],
-    );
+    const match = have.find(row => row.id === t.id && !kept.has(row.id))
+      || have.find(row => row.name === t.name.toLowerCase() && !kept.has(row.id) && !tiers.some(other => other.id === row.id));
+    const values = [t.name, t.amountCents, t.memberOnly, t.capacity, t.sort, t.active];
+    if (match) {
+      kept.add(match.id);
+      await pool.query(
+        `update event_price_tiers set name = $2, amount_cents = $3, member_only = $4, capacity = $5, sort = $6, active = $7 where id = $1`,
+        [match.id, ...values],
+      );
+    } else {
+      await pool.query(
+        `insert into event_price_tiers (event_id, name, amount_cents, member_only, capacity, sort, active)
+         values ($1, $2, $3, $4, $5, $6, $7)`,
+        [eventId, ...values],
+      );
+    }
   }
+  const gone = have.filter(row => !kept.has(row.id)).map(row => row.id);
+  if (gone.length) await pool.query('update event_price_tiers set active = false where id = any($1::uuid[])', [gone]);
 }
 
 /** INSERT a new events row. published=false, registered=0 (preview / no booking). */
@@ -536,7 +557,7 @@ export async function handleEventsAdmin(input: AdminHandlerInput): Promise<{ sta
     const { id, slug } = await withTx(pool, async client => {
       const slug = await resolveUniqueSlug(client, event.slug, '__new__');
       const id = await insertEvent(client, event, slug);
-      await replaceTiers(client, id, event.tiers);
+      await saveTiers(client, id, event.tiers);
       return { id, slug };
     });
     return { status: 201, body: { event: adminEventView(event, id, true, slug), persisted: true, charges: false } };
@@ -566,7 +587,7 @@ export async function handleEventsAdmin(input: AdminHandlerInput): Promise<{ sta
       // A link families already have must keep working.
       const slug = stored.published && stored.slug ? stored.slug : await resolveUniqueSlug(client, event.slug, id);
       await updateEvent(client, id, event, slug);
-      if (form.tiers !== undefined) await replaceTiers(client, id, event.tiers);
+      if (form.tiers !== undefined) await saveTiers(client, id, event.tiers);
       return { status: 200, body: { event: adminEventView(event, id, true, slug, stored.published), persisted: true, charges: false } };
     });
   }

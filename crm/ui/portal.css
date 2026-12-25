@@ -2363,6 +2363,8 @@ ul.roster-list { list-style: none; padding-left: 0; }
 .roster-move select { width: 100%; padding: 10px; border: 1px solid var(--line, #e2e8f0); border-radius: 10px; background: var(--surface, #fff); color: var(--fg); font: inherit; }
 .roster-move-warn { color: #9a3412; font-weight: 700; }
 .roster-flag { display: block; font-weight: 600; margin-top: 2px; }
+.roster-paid { display: block; overflow-wrap: anywhere; }
+.roster-checking { border: 1px solid var(--silver); border-left: 4px solid #b45309; border-radius: 12px; padding: 10px 12px; margin: 0 0 10px; }
 .roster-move-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .roster-price { margin: 8px 0 10px; }
 .roster-add { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
@@ -4441,3 +4443,4 @@ button.mc-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .sale-form .check-row { display: flex; align-items: center; gap: 10px; min-height: 44px; }
 .sale-form .check-row input { width: 20px; height: 20px; flex: 0 0 auto; }
 .pos-sales .tx-summary .big { width: auto; margin-top: 0; }
+@media (max-width: 560px) { .roster-item:has(.roster-paid) { flex-wrap: wrap; } .roster-item:has(.roster-paid) .roster-who { flex-basis: 100%; } }

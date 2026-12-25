@@ -26,7 +26,7 @@ import {
 } from './billing-rules.ts';
 import type { FamilyMember } from './billing.ts';
 import { claimKeyOk, decideClaim, type ClaimRecord, type ClaimStore } from './gateway-claim.ts';
-import type { SubmitChargeDeps } from './authorize.ts';
+import type { AcceptOpaqueData, SubmitChargeDeps } from './authorize.ts';
 
 export type CollectEnv = ChargeEnv & {
   BILLING_DECLINE_RETRY_DELAY?: string;
@@ -39,6 +39,8 @@ export type CollectInput = {
   idempotencyKey?: string;
   customerProfileId?: string;
   paymentProfileId?: string;
+  /** An Accept.js token to charge once, instead of a saved profile. Never stored. */
+  opaqueData?: AcceptOpaqueData;
   listCents: number;
   invoiceNumber: string;
   locationId: string;
@@ -66,6 +68,11 @@ export type CollectResult = {
   retryOn: string | null;
   /** The processor's words when the charge failed. */
   failureMessage?: string | null;
+  /** The processor's code for a clear decline, such as "8" for an expired card. */
+  failureCode?: string | null;
+  /** The card that was charged, as Authorize.net names it. */
+  brand?: string | null;
+  last4?: string | null;
   /** True when no clear answer came back, so the card may have been charged. */
   unconfirmed?: boolean;
 };
@@ -133,7 +140,7 @@ export async function chargeStoredProfile(
   }
   const customerProfileId = String(input.customerProfileId || '');
   const paymentProfileId = String(input.paymentProfileId || '');
-  if (!/^\d{1,20}$/.test(customerProfileId) || !/^\d{1,20}$/.test(paymentProfileId)) {
+  if (!input.opaqueData && (!/^\d{1,20}$/.test(customerProfileId) || !/^\d{1,20}$/.test(paymentProfileId))) {
     throw new CrmError(400, 'profile_required', 'An existing CIM profile id is required.');
   }
   if (!deps.store) {
@@ -177,8 +184,7 @@ export async function chargeStoredProfile(
 
   const charge = deps.attemptCharge || attemptCharge;
   const body = {
-    customerProfileId,
-    paymentProfileId,
+    ...(input.opaqueData ? { opaqueData: input.opaqueData } : { customerProfileId, paymentProfileId }),
     amountCents: priced.totalCents,
     invoiceNumber: input.invoiceNumber,
     locationId: input.locationId,
@@ -197,16 +203,17 @@ export async function chargeStoredProfile(
     return { ...preview, charged: true, submitted: true, transactionId, outcome: 'charged' };
   };
   let failure: unknown = null;
-  let approved: { transactionId: string | null } | null = null;
+  let approved: { transactionId: string | null; brand?: string | null; last4?: string | null } | null = null;
   try {
     approved = await charge(env, body, { fetch: deps.fetch });
   } catch (err) {
     failure = err;
   }
-  if (approved) return saveApproval(approved.transactionId, {});
+  if (approved) return { ...await saveApproval(approved.transactionId, {}), brand: approved.brand ?? null, last4: approved.last4 ?? null };
 
   const decline = isDecline(failure);
   const failureMessage = failure instanceof Error ? failure.message : 'Charge was not approved.';
+  const failureCode = failure instanceof CrmError && failure.details?.gatewayCode != null ? String(failure.details.gatewayCode) : null;
   const unconfirmed = !decline && chargeUnconfirmed(failure);
   const retriesDone = claimedAsRetry ? decision.record.automaticRetries : 0;
   const plan = declinePlan({
@@ -226,7 +233,7 @@ export async function chargeStoredProfile(
       firstFailedOn: plan.anchor,
       transactionId: null,
     });
-    return { ...preview, submitted: true, needsStaff: true, staffReason: plan.reason, outcome: 'failed', failureMessage };
+    return { ...preview, submitted: true, needsStaff: true, staffReason: plan.reason, outcome: 'failed', failureMessage, failureCode };
   }
   if (decline && plan.action !== 'flag_staff') {
     const follow = plan;
@@ -278,5 +285,5 @@ export async function chargeStoredProfile(
     automaticRetries: claimedAsRetry ? 1 : 0,
     transactionId: null,
   });
-  return { ...preview, submitted: true, needsStaff: true, staffReason: reason, outcome: 'failed', failureMessage, unconfirmed };
+  return { ...preview, submitted: true, needsStaff: true, staffReason: reason, outcome: 'failed', failureMessage, failureCode, unconfirmed };
 }

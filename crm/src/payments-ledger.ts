@@ -58,7 +58,7 @@ export type GatewayPayment = {
   brand?: string | null;
   last4?: string | null;
   lines: LedgerLine[];
-  source: 'pos' | 'one_off' | 'recurring' | 'plan';
+  source: 'pos' | 'one_off' | 'recurring' | 'plan' | 'event';
   note?: string | null;
   recordedBy?: string | null;
   needsDetails?: boolean;

@@ -28,6 +28,7 @@ import { gatewayInvoiceNumber, recurringInvoiceNumber } from './billing-plan.ts'
 import { saveTuitionCharged } from './charges-to-check.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { settleEventOrder } from './event-orders.ts';
 import { finishRefund, loadPaidPayment, saveOutsideMoneyBack, UNCLEAR_REFUND, type PaidPayment, type RefundClaim } from './money-back.ts';
 import type { Queryable } from './payment-link.ts';
 import { addPaymentTask } from './payment-tasks.ts';
@@ -249,7 +250,7 @@ function facts(event: ParsedWebhookEvent) {
 }
 
 /** A register or one-off charge whose answer was lost. */
-async function settleCharge(client: Queryable, event: ParsedWebhookEvent): Promise<boolean> {
+async function settleCharge(client: Sql, event: ParsedWebhookEvent): Promise<boolean> {
   const { invoiceNumber, amountCents, approved } = facts(event);
   if (!approved || !invoiceNumber || amountCents == null) return false;
   const rows = (await client.query(
@@ -261,6 +262,8 @@ async function settleCharge(client: Queryable, event: ParsedWebhookEvent): Promi
   await client.query(
     `update billing_gateway_claims set status = 'approved', gateway_trans_id = $2, needs_staff = false, staff_reason = null, updated_at = now()
       where idempotency_key = $1`, [rows[0].idempotency_key, event.transId]);
+  // Paid for an event: they go on the roster in the same transaction.
+  await settleEventOrder(client, String(rows[0].idempotency_key), { charged: true, transactionId: event.transId });
   return true;
 }
 

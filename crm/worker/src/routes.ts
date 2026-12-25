@@ -1017,6 +1017,7 @@ export async function dispatchCrm(input: {
           pool: pool as unknown as SqlPool,
           env,
           clientIp: input.clientIp,
+          deps: { followUp: followUpDepsFromEnv(env, pool as unknown as Queryable) },
         });
       } catch (err) {
         if (!isCode(err, DATABASE_UNCONFIGURED)) throw err;
@@ -1518,6 +1519,7 @@ export async function dispatchCrm(input: {
         actor,
         pool: pool as unknown as SqlPool,
         env,
+        deps: { followUp: followUpDepsFromEnv(env, pool as unknown as Queryable) },
       });
     }
     // Refunds, credits, and account adjustments. The ledger write always works.

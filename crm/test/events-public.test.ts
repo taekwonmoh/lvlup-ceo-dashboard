@@ -122,7 +122,7 @@ test('publicEventView shows spots-left, member/guest prices, and tiers', async (
   assert.equal(view.memberPriceCents, 14900);
   assert.equal(view.nonMemberPriceCents, 17900);
   assert.equal(view.tiers.length, 2);
-  assert.equal(view.publicUrl, 'https://goninja.net/events/summer-camp-2027-06-14');
+  assert.equal(view.publicUrl, 'https://lvlupma.com/events/summer-camp-2027-06-14');
 });
 
 test('spots_display is display-only: the label changes, enforcement does not', async () => {
@@ -288,6 +288,7 @@ function makeWritePool(seed: Seed = {}): { pool: SqlPool; calls: string[] } {
     if (sql.includes('from event_price_tiers')) return { rows: seed.tiers || [], rowCount: (seed.tiers || []).length };
     if (sql.includes('from discount_definitions')) return { rows: seed.discounts || [], rowCount: 0 };
     if (sql === 'begin' || sql === 'commit' || sql === 'rollback' || sql.includes('public_rate_events')) return { rows: [], rowCount: 0 };
+    if (sql.includes('from event_orders')) return { rows: [{ taken: 0 }], rowCount: 1 };
     if (sql.startsWith('select capacity')) return { rows: [{ capacity: 20, registered: 0, published: true, cancelled_at: null, last_day: null }], rowCount: 1 };
     if (sql.startsWith('select family_id from members')) return { rows: [{ family_id: 'fam-1' }], rowCount: 1 };
     if (sql.startsWith('insert into leads')) return { rows: [{ id: 'lead-1' }], rowCount: 1 };

@@ -5,9 +5,11 @@
  * spots-left, and the per-event availability DISPLAY mode. The sample shows only
  * when there is no API base; a missing or draft event says it is not open.
  *
- * Preview / no-charge: nothing here charges a card or holds a live seat.
+ * Nothing in this file charges a card. When the school takes payment online, a paid event
+ * opens event-pay.js, which does.
  *
- * API base: window.CRM_API_BASE or ?api=<origin>. Static preview demo knobs
+ * API base: window.CRM_API_BASE or ?api=<origin>. The page the school shares,
+ * staff.lvlupma.com with a ?slug=, reads the live CRM. Static preview demo knobs
  * (sample path only): ?tiers=1 shows sample tiers; ?spots=precise|half|limited|none
  * drives the availability display so each mode can be seen without a server.
  */
@@ -16,7 +18,8 @@
   var data = window.CRM_PREVIEW;
   var params = new URLSearchParams(location.search);
   var slug = (params.get('slug') || 'parents-night-out-2026-12-04').toLowerCase();
-  var apiBase = (window.CRM_API_BASE || params.get('api') || '').replace(/\/$/, '');
+  var shared = location.hostname === 'staff.lvlupma.com' && !!params.get('slug') && !params.get('api');
+  var apiBase = (window.CRM_API_BASE || params.get('api') || (shared ? 'https://lvlup-crm-api-prod.mike-moh.workers.dev' : '')).replace(/\/$/, '');
   var demoSpots = params.get('spots');
   var demoTiers = params.get('tiers') === '1';
   var demoFields = params.get('fields') === '1';
@@ -102,17 +105,18 @@
   function buildLiveModel(ev) {
     return {
       live: true, slug: ev.slug, title: ev.name, type: TYPE_LABELS[ev.eventType] || 'Event', eventType: ev.eventType,
-      date: ev.startsOn, endDate: ev.endsOn || ev.startsOn, time: ev.startTime || '09:00',
+      date: ev.startsOn || '', endDate: ev.endsOn || ev.startsOn || '', time: ev.startTime || '', endTime: ev.endTime || '',
       locationId: ev.locationId, brand: ev.brand, blurb: ev.description || '',
       memberPriceCents: Number(ev.memberPriceCents) || 0, nonMemberPriceCents: Number(ev.nonMemberPriceCents) || 0,
       capacity: ev.capacity, registered: ev.registered,
-      audience: 'public', waiverRequired: false,
+      audience: ev.audience === 'members' ? 'members' : 'public', waiverRequired: false,
       registrationOpensOn: '2000-01-01', registrationClosesOn: '2999-12-31',
       promoCode: '', eligiblePrograms: [],
       spotsDisplay: ev.spotsDisplay || 'precise',
       tiers: (ev.tiers || []).map(function (t) { return { id: t.id, name: t.name, amountCents: t.amountCents, memberOnly: t.memberOnly === true }; }),
       customFields: (ev.customFields || []).map(function (f) { return { key: f.key, label: f.label, type: f.type, required: f.required === true, options: f.options || [] }; }),
       publicUrl: ev.publicUrl,
+      payOnline: !!(ev.payment && ev.payment.online) && !!window.CrmEventPay && window.CrmEventPay.trusted(apiBase),
     };
   }
 
@@ -165,9 +169,10 @@
   }
 
   function when(m) {
+    if (!m.date) return 'Date to be announced';
     var text = rules.prettyDate(m.date);
     if (m.endDate && m.endDate !== m.date) text += ' – ' + rules.prettyDate(m.endDate);
-    return text + ' · ' + rules.prettyTime(m.time);
+    return text + ' · ' + (m.time ? rules.prettyTime(m.time) : 'Time to be announced');
   }
 
   function dueLabel(m) {
@@ -175,7 +180,24 @@
     return !cents && !isMember() ? 'Free' : rules.priceLabel(cents);
   }
 
+  /** The price options someone on this page could pick. For a members event, the ones members see. */
+  function pageOptions(m) { return m.audience === 'members' ? m.tiers || [] : tiersForBuyer(m); }
+
+  function costs(m) {
+    var options = pageOptions(m);
+    return options.length ? options.some(function (t) { return t.amountCents > 0; }) : basePriceCents(m) > 0;
+  }
+
   function priceLine(m) {
+    var options = m.live ? pageOptions(m) : [];
+    if (options.length) {
+      var prices = options.map(function (t) { return Number(t.amountCents) || 0; });
+      var low = Math.min.apply(null, prices);
+      var high = Math.max.apply(null, prices);
+      if (!high) return 'Free';
+      return low === high ? rules.priceLabel(high) : low ? 'From ' + rules.priceLabel(low) : 'Free to ' + rules.priceLabel(high);
+    }
+    if (m.live && m.audience === 'members') return m.memberPriceCents ? rules.priceLabel(m.memberPriceCents) : 'Free';
     var guest = rules.priceLabel(m.nonMemberPriceCents);
     var member = rules.priceLabel(m.memberPriceCents);
     if (guest === 'Included' && member === 'Included') return 'Free';
@@ -188,7 +210,7 @@
     var tiers = tiersForBuyer(m);
     if (!tiers.length) return '';
     return '<label>Price option<select id="tier">' +
-      '<option value=""' + (ui.tierId ? '' : ' selected') + '>' + esc(isMember() ? rules.priceLabel(m.memberPriceCents) + ' (member)' : rules.priceLabel(m.nonMemberPriceCents) + ' (standard)') + '</option>' +
+      '<option value=""' + (ui.tierId ? '' : ' selected') + '>' + esc(m.live ? 'Choose…' : isMember() ? rules.priceLabel(m.memberPriceCents) + ' (member)' : rules.priceLabel(m.nonMemberPriceCents) + ' (standard)') + '</option>' +
       tiers.map(function (t) {
         return '<option value="' + esc(t.id) + '"' + (ui.tierId === t.id ? ' selected' : '') + '>' + esc(t.name + ' · ' + rules.priceLabel(t.amountCents)) + (t.memberOnly ? ' (members)' : '') + '</option>';
       }).join('') + '</select></label>';
@@ -212,19 +234,26 @@
 
   function ics(m) {
     var stamp = String(m.date).replace(/-/g, '');
-    var hm = String(m.time || '09:00').replace(':', '');
-    var endMin = Number(hm.slice(0, 2)) * 60 + Number(hm.slice(2)) + 90;
-    var endH = String(Math.floor(endMin / 60)).padStart(2, '0');
-    var endM = String(endMin % 60).padStart(2, '0');
-    var endDay = String(m.endDate || m.date).replace(/-/g, '');
+    var lastDay = String(m.endDate || m.date);
+    var times;
+    if (m.time) {
+      var hm = String(m.time).slice(0, 5).replace(':', '');
+      // No end time saved: block an hour and a half, never past midnight.
+      var endMin = Math.min(Number(hm.slice(0, 2)) * 60 + Number(hm.slice(2)) + 90, 23 * 60 + 59);
+      var endHm = m.endTime ? String(m.endTime).slice(0, 5).replace(':', '') : String(Math.floor(endMin / 60)).padStart(2, '0') + String(endMin % 60).padStart(2, '0');
+      times = ['DTSTART;TZID=America/Chicago:' + stamp + 'T' + hm + '00', 'DTEND;TZID=America/Chicago:' + lastDay.replace(/-/g, '') + 'T' + endHm + '00'];
+    } else {
+      // No start time yet, so it is an all-day entry. The end day in a calendar file is the day after.
+      times = ['DTSTART;VALUE=DATE:' + stamp, 'DTEND;VALUE=DATE:' + new Date(Date.parse(lastDay + 'T12:00:00Z') + 86400000).toISOString().slice(0, 10).replace(/-/g, '')];
+    }
     return [
       'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//LVLUP//Event preview//EN', 'BEGIN:VEVENT',
       'UID:' + m.slug + '@lvlupma.com',
-      'DTSTART;TZID=America/Chicago:' + stamp + 'T' + hm + '00',
-      'DTEND;TZID=America/Chicago:' + endDay + 'T' + endH + endM + '00',
+      times[0],
+      times[1],
       'SUMMARY:' + String(m.title).replace(/[,;\\]/g, ' '),
       'LOCATION:' + schoolName(m.locationId).replace(/[,;\\]/g, ' '),
-      'DESCRIPTION:Preview booking. Nothing was charged.',
+      m.live ? 'DESCRIPTION:' + String(m.publicUrl || '') : 'DESCRIPTION:Preview booking. Nothing was charged.',
       'END:VEVENT', 'END:VCALENDAR',
     ].join('\r\n');
   }
@@ -236,9 +265,11 @@
     var membersOnly = m.audience === 'members' && !isMember();
     var blocked = !eligible(m);
     var label = full ? 'Join the waitlist' : (isMember() ? 'Book as member' : 'Book');
-    var fee = m.live && !full && basePriceCents(m) > 0;
-    var action = m.live && membersOnly ? '<p class="note">This event is for members. Sign up in the member app.</p>'
-      : fee ? '<p class="note">Call the school to sign up and pay for this event.</p>'
+    var fee = m.live && !m.payOnline && costs(m);
+    var action = m.payOnline ? '<button type="button" class="big primary" data-act="' + (full ? 'book' : 'pay-live') + '"' + (closed ? ' disabled' : '') + '>' + (full ? 'Join the waitlist' : 'Sign up and pay') + '</button>' +
+        '<p class="quiet">' + (full ? 'The waitlist is free. Nothing is charged. ' : '') + 'Members sign up in the member app.</p>'
+      : m.live && membersOnly ? '<p class="note">This event is for members. Sign up in the member app.</p>'
+      : fee ? '<p class="note">To sign up and pay for this event, ' + (window.CrmEventPay ? window.CrmEventPay.callSchool(m.locationId) : 'call the school') + '.</p>'
       : membersOnly
       ? '<button type="button" class="big primary" data-act="as-member">Sign in as a member</button><p class="quiet">This event is for members. The preview signs in Riley Sample. Nothing is charged.</p>'
       : (blocked ? '<p class="note">This event is for selected programs.</p>'
@@ -256,6 +287,7 @@
       availabilityHtml(m) +
       '<p class="blurb">' + esc(m.blurb || '') + '</p>' +
       (closed ? '<p class="note">' + esc(closed) + '</p>' : '') +
+      (ui.error ? '<p class="note" role="alert">' + esc(ui.error) + '</p>' : '') +
       action +
       (m.live ? '' : '<p class="quiet">Preview only. Booking moves here on January 1, 2027. Nothing was charged.</p>') + '</div>';
   }
@@ -303,21 +335,21 @@
     var waiver = m.waiverRequired
       ? '<label class="check"><input id="waiver" type="checkbox"' + (ui.waiver ? ' checked' : '') + '> I agree to the event waiver</label>'
       : '';
-    return '<div class="event-body"><button type="button" class="text" data-act="back">Back</button><h1>Book</h1>' +
+    return '<div class="event-body"><button type="button" class="text" data-act="back">Back</button><h1>' + (m.payOnline ? 'Join the waitlist' : 'Book') + '</h1>' +
       '<p class="when">' + esc(m.title) + '</p>' +
       (m.live ? '' : '<p class="quiet">Booking as a guest. ' + esc(isMember() ? '' : 'Members: use “Sign in as a member” for member pricing.') + '</p>') +
-      tierPicker(m) +
+      (m.payOnline ? '<p>This is free. Nothing is charged. The school will contact you if a spot opens.</p>' : tierPicker(m)) +
       '<label>Your name<input id="guardian" autocomplete="name" value="' + esc(ui.guardian || '') + '"></label>' +
       '<label>Child name<input id="child" autocomplete="off" value="' + esc(ui.child || '') + '"></label>' +
       '<label>Child age<input id="age" inputmode="numeric" value="' + esc(ui.age || '') + '"></label>' +
       '<label>Email<input id="email" type="email" autocomplete="email" value="' + esc(ui.email || '') + '"></label>' +
       customFieldsHtml(m) +
-      '<label>Promo code<input id="promo" value="' + esc(ui.promo) + '" placeholder="' + esc(m.promoCode || '') + '" autocomplete="off"></label>' +
+      (m.payOnline ? '' : '<label>Promo code<input id="promo" value="' + esc(ui.promo) + '" placeholder="' + esc(m.promoCode || '') + '" autocomplete="off"></label>') +
       waiver +
       (ui.quoteError ? '<p class="note">' + esc(ui.quoteError) + '</p>' : '') +
       (ui.error ? '<p class="note">' + esc(ui.error) + '</p>' : '') +
-      '<p class="price">' + esc(dueLabel(m)) + '</p>' +
-      '<button type="button" class="big primary" data-act="guest-next">' + ((ui.dueCents || basePriceCents(m)) > 0 ? 'Continue' : (spots(m) === 0 && hasCapacity(m) ? 'Join the waitlist' : 'Confirm')) + '</button></div>';
+      (m.payOnline ? '' : '<p class="price">' + esc(dueLabel(m)) + '</p>') +
+      '<button type="button" class="big primary" data-act="guest-next">' + (m.payOnline ? 'Join the waitlist' : (ui.dueCents || basePriceCents(m)) > 0 ? 'Continue' : (spots(m) === 0 && hasCapacity(m) ? 'Join the waitlist' : 'Confirm')) + '</button></div>';
   }
 
   // The sample family's students (role !== 'parent'). A signed-in parent books/
@@ -412,13 +444,14 @@
     return '<div class="event-body"><p class="kicker">Confirmed</p><h1>' + esc(heading) + '</h1>' +
       '<p class="when">' + esc(m.title) + '</p><p>' + esc(when(m)) + '</p>' +
       '<p class="where">' + esc(schoolName(m.locationId)) + '</p>' +
-      '<p>' + esc(result.name) + ' · ' + esc(result.priceLabel) + ' · ' + esc(result.buyer === 'member' ? 'Member' : 'Guest') + '</p>' +
+      '<p>' + esc(result.name) + ' · ' + esc(m.payOnline ? 'Nothing was charged' : result.priceLabel) + ' · ' + esc(result.buyer === 'member' ? 'Member' : 'Guest') + '</p>' +
       '<p class="quiet">' + esc(footnote) + '</p>' +
-      '<button type="button" class="big primary" data-act="calendar">Add to calendar</button>' +
+      (m.date ? '<button type="button" class="big primary" data-act="calendar">Add to calendar</button>' : '') +
       '<button type="button" class="big" data-act="reset">Back to the event</button></div>';
   }
 
   function render() {
+    if (ui.step === 'pay-live') return; // event-pay.js has the page
     if (!model) {
       app.innerHTML = '<div class="event-body"><h1>Event not found</h1><p>Check the link and try again.</p></div>';
       return;
@@ -459,18 +492,20 @@
     }
     // A live page says "registered" only when the server saved it. A real member books
     // from the signed-in member app, which carries their token.
-    function refuse(message) {
+    function refuse(message, code) {
+      // Things changed since this page was opened: a spot opened, or it has to be paid for here now.
+      if (code === 'spots_open' || code === 'pay_online') { reopen(message); return; }
       ui.step = 'form';
       ui.error = message || 'That could not be saved. Nothing was booked. Try again, or call the school.';
       render();
     }
     if (m.live && apiBase && buyerKind === 'guest') {
-      var body = { name: ui.guardian, child: ui.child, age: ui.age, email: ui.email, tierId: ui.tierId || null, code: ui.promo || null, on: today() };
+      var body = { name: ui.guardian, child: ui.child, age: ui.age, email: ui.email, tierId: ui.tierId || null, code: ui.promo || null, on: today(), waitlist: m.payOnline || undefined };
       fetch(apiBase + '/v1/public/events/' + encodeURIComponent(slug) + '/book', {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
       }).then(function (r) { return r.json(); }).then(function (j) {
         if (j && j.booking && j.persisted === true) show(j.booking.status, true);
-        else refuse(j && j.error && j.error.message);
+        else refuse(j && j.error && j.error.message, j && j.error && j.error.code);
       }).catch(function () { refuse(''); });
       return;
     }
@@ -503,7 +538,13 @@
     var act = el.getAttribute('data-act');
     var m = model;
     if (!m) return;
-    if (act === 'back' || act === 'reset') { ui.step = 'detail'; ui.error = ''; render(); return; }
+    if (act === 'back' || act === 'reset') {
+      ui.step = 'detail';
+      ui.error = '';
+      // Live, the spots may have changed while the form was open.
+      if (m.live && apiBase) load(); else render();
+      return;
+    }
     if (act === 'as-member') { asMember = true; ui.tierId = ''; ui.step = 'detail'; recompute(); render(); return; }
     if (act === 'as-guest') { asMember = false; ui.tierId = ''; ui.step = 'detail'; recompute(); render(); return; }
     if (act === 'book') {
@@ -514,6 +555,7 @@
       render();
       return;
     }
+    if (act === 'pay-live') { openPay(m); return; }
     if (act === 'guest-next') {
       readGuest();
       ui.error = '';
@@ -523,6 +565,7 @@
       if (m.waiverRequired && !ui.waiver) { ui.error = 'Check the waiver to continue.'; render(); return; }
       var missGuest = cfMissing(m);
       if (missGuest) { ui.error = '“' + missGuest + '” is required.'; render(); return; }
+      if (m.live && !m.payOnline && tiersForBuyer(m).length && !ui.tierId) { ui.error = 'Choose a price option.'; render(); return; }
       recompute();
       if (ui.quoteError) { ui.error = ui.quoteError; render(); return; }
       if ((ui.dueCents || 0) > 0 && !m.live) { ui.step = 'pay'; render(); return; }
@@ -553,16 +596,35 @@
       finish(m, MEMBER.childName, 'member');
       return;
     }
-    if (act === 'calendar') {
-      var file = new Blob([ics(m)], { type: 'text/calendar' });
-      var link = document.createElement('a');
-      link.href = URL.createObjectURL(file);
-      link.download = m.slug + '.ics';
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-    }
+    if (act === 'calendar') addToCalendar(m);
   });
+
+  function addToCalendar(m) {
+    var file = new Blob([ics(m)], { type: 'text/calendar' });
+    var link = document.createElement('a');
+    link.href = URL.createObjectURL(file);
+    link.download = m.slug + '.ics';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  }
+
+  function openPay(m, note) {
+    ui.cfData = {};
+    ui.step = 'pay-live';
+    window.scrollTo(0, 0);
+    window.CrmEventPay.open({
+      app: app, api: apiBase, model: m, when: when(m), school: schoolName(m.locationId), note: note || '',
+      fieldsHtml: function () { return customFieldsHtml(m); },
+      readFields: readCustomFieldInputs,
+      missingField: function () { return cfMissing(m); },
+      answers: function () { return ui.cfData || {}; },
+      calendar: m.date ? function () { addToCalendar(m); } : null,
+      // Read again, so the spots left are right after a payment or a wait.
+      back: function () { ui.step = 'detail'; load(); },
+      waitlist: function () { m.registered = m.capacity; ui.step = 'form'; ui.error = ''; render(); },
+    });
+  }
 
   app.addEventListener('change', function (evt) {
     if (evt.target.id === 'tier') { ui.tierId = evt.target.value; recompute(); render(); return; }
@@ -586,16 +648,39 @@
     app.innerHTML = '<main class="ev-closed" role="status"><h1>' + esc(title) + '</h1><p>' + esc(text) + '</p></main>';
   }
 
-  if (apiBase) {
+  /** The event as it is now, then the way to pay if it can be paid for here. */
+  function reopen(note) {
+    ui.step = 'detail';
+    load(function () {
+      if (model.payOnline && !(hasCapacity(model) && spots(model) === 0)) openPay(model, note);
+      else { ui.error = 'The spots changed while this page was open. Nothing was booked. Look it over and try again.'; render(); }
+    });
+  }
+
+  function load(then) {
     fetch(apiBase + '/v1/public/events/' + encodeURIComponent(slug), { headers: { accept: 'application/json' } })
-      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (r) {
+        if (r.status >= 500) throw new Error('no answer');
+        return r.ok ? r.json() : null;
+      })
       .then(function (j) {
-        if (j && j.event && j.event.slug) { model = buildLiveModel(j.event); recompute(); render(); }
+        if (j && j.event && j.event.slug) {
+          model = buildLiveModel(j.event);
+          ui.extra = 0;
+          recompute();
+          render();
+          if (then) then();
+          // Back after a reload: show what happened to the payment sent from this tab, even if
+          // the school has stopped taking payment online since.
+          else if (!opened && window.CrmEventPay && window.CrmEventPay.trusted(apiBase) && window.CrmEventPay.pending(model.slug)) openPay(model);
+          opened = true;
+        } else if (shared && sampleModel()) start();
         else { closed('This event is not open', 'Call the school if you expected to find it here.'); }
       })
       .catch(function () { closed('This event could not be loaded', 'Check your connection and try again.'); });
     closed('Loading…', '');
-  } else {
-    start();
   }
+  var opened = false;
+  if (apiBase) load();
+  else start();
 })();

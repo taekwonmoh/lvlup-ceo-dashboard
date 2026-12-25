@@ -16,6 +16,7 @@ import { loadBillingConfig } from './billing-plan.ts';
 import { refreshHoldDate } from './billing-schedule.ts';
 import { runDailyRecurringBilling, type DailyRunDeps, type RecurringBillingEnv } from './daily-recurring-billing.ts';
 import { chicagoToday } from './dates.ts';
+import { finishEventOrders } from './event-orders.ts';
 import { FINISHED_HOLDS_SQL } from './membership-finish.ts';
 import { applyDueTransfers, backFromHold } from './membership-lifecycle.ts';
 import { sweepUnrecordedRefunds } from './money-back.ts';
@@ -102,6 +103,7 @@ export async function runDailyJobs(pool: SqlPool, env: RecurringBillingEnv & Wal
       };
     } },
     { job: 'payment_sweep', run: async () => ({ partial: false, detail: { ...await sweepUnrecordedPayments(pool) } }) },
+    { job: 'event_orders', run: async () => ({ partial: false, detail: { ...await finishEventOrders(pool) } }) },
     { job: 'refund_sweep', run: async () => ({ partial: false, detail: { ...await sweepUnrecordedRefunds(pool) } }) },
     // Does nothing until an owner turns it on. A school whose login failed is read again on the next run.
     { job: 'returns_check', run: async () => {

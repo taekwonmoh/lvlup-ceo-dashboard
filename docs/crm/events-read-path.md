@@ -15,7 +15,7 @@ When the flag is `1`, the body is published CRM rows only:
 - `id`, `slug`, `name`, `brand` (`lvlup` or `goninja`)
 - `locationId` (canonical school id)
 - `eventType`, `startsOn`, `endsOn`
-- `publicUrl` (`https://lvlupma.com/events/{slug}` or `https://goninja.net/events/{slug}`)
+- `publicUrl` (`https://lvlupma.com/events/{slug}`, for both brands)
 
 A single event stays `GET /v1/public/events/{slug}`. Booking stays the existing public book route and still does not charge while its own flag is off.
 

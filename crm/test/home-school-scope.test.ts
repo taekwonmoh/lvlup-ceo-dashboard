@@ -354,7 +354,7 @@ test('staff events-admin create and update persist allSchools true and false', a
         events.set(id, { id, all_schools: params[params.length - 3], location_id: params[1], slug: params[params.length - 1] });
         return { rows: [], rowCount: 1 };
       }
-      if (sql.startsWith('delete from event_price_tiers') || sql.startsWith('insert into event_price_tiers')) {
+      if (sql.startsWith('select id, name from event_price_tiers') || sql.startsWith('insert into event_price_tiers')) {
         return { rows: [], rowCount: 1 };
       }
       if (sql.startsWith('select id, location_id, name, event_type')) {

@@ -6,7 +6,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { CrmError } from './errors.ts';
-import { assertEventSlug, chicagoToday, icsVevent, priceLabel, publicEventUrl, schoolLabel, uniqueEventSlug } from './event-links.ts';
+import { assertEventSlug, chicagoToday, icsVevent, priceLabel, partyPageUrl, schoolLabel, uniqueEventSlug } from './event-links.ts';
 import { acceptPartyWaiver, requiredPartyWaivers, type PartyWaiverContext } from './party-waiver.ts';
 import { assertPublicWriteLimits, type PublicGuardEnv } from './public-guard.ts';
 import type { Sql, SqlPool } from './query.ts';
@@ -264,7 +264,7 @@ function guest(row: PartyGuest): PartyGuest {
 function party(row: Omit<PartyBooking, 'publicUrl' | 'hostUrl' | 'sample'> & { publicUrl?: string; hostUrl?: string }): PartyBooking {
   return {
     ...row,
-    publicUrl: publicEventUrl(row.brand, row.slug),
+    publicUrl: partyPageUrl(row.brand, row.slug),
     hostUrl: hostPartyUrl(row.brand, row.hostToken),
     sample: true,
     guests: row.guests.map(guest),
