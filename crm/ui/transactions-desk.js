@@ -205,8 +205,9 @@
     return '<div class="card tx-live"><div class="split"><strong>' + esc(title) + '</strong><strong class="tabular' + (row.amountCents < 0 ? ' tx-neg' : '') + '">' + esc(ctx.money(row.type === 'credit' ? Math.abs(row.creditCents) : row.amountCents)) + '</strong></div>' +
       '<div class="meta">' + esc(facts) + '</div>' + (more ? '<div class="meta">' + esc(more) + '</div>' : '') +
       (row.waitingCents ? '<p class="note">' + esc(row.waitingNote || 'A refund of ' + ctx.money(row.waitingCents) + ' has no clear answer yet. It is listed under Charges to check.') + '</p>' : '') +
+      (row.canRefund || row.canEmail ? '<div class="tx-acts">' : '') +
       (row.canRefund ? '<button type="button" class="textbtn" data-act="tx-refund" data-where="' + where + '" data-index="' + index + '" data-ref="' + esc(row.paymentRef) + '">Refund</button>' : '') +
-      (row.canEmail ? '<button type="button" class="textbtn" data-act="tx-receipt" data-ref="' + esc(row.paymentRef) + '" data-about="' + esc([row.memberName, row.description || row.kind, day(row.paidOn), ctx.money(row.amountCents)].filter(Boolean).join(' · ')) + '">Email receipt</button>' : '') + '</div>';
+      (row.canEmail ? '<button type="button" class="textbtn" data-act="tx-receipt" data-ref="' + esc(row.paymentRef) + '" data-about="' + esc([row.memberName, row.description || row.kind, day(row.paidOn), ctx.money(row.amountCents)].filter(Boolean).join(' · ')) + '">Email receipt</button>' : '') + (row.canRefund || row.canEmail ? '</div>' : '') + '</div>';
   }
 
   function receiptHtml(ctx) {

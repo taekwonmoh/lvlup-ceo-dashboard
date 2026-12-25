@@ -39,6 +39,8 @@ test('a returned bank payment is saved as its own negative entry with a staff no
   const [task] = await tasks();
   assert.deepEqual([task.title, task.member_id, task.payment_ref], ['A bank payment was returned', MEMBER, sale.ref]);
   assert.match(task.body, /\$21\.10.*Insufficient funds/);
+  // Nobody writes to the family about a one-time bank payment, so the task says so.
+  assert.match(task.body, /The family was not emailed about this, so please call them\.$/);
   await check(new Date('2027-01-21T12:00:00Z'));
   assert.equal((await back(sale.ref)).length + (await tasks()).length, 2);
   // It charged nobody and wrote to nobody.

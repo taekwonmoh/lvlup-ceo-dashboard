@@ -449,7 +449,10 @@ test('any payment can be emailed again: to the email on file, or to one staff ty
   let answer: any = { ok: false, status: 503, body: null };
   const page = desk(() => answer, { ...ROW, canEmail: true });
   assert.match(await page.show('page'), /data-act="tx-receipt"/);
+  // The two buttons sit in one row with space between them, so they do not read as one word.
+  assert.match(await page.show('page'), /<div class="tx-acts"><button [^\n]*data-act="tx-refund"[^\n]*>Refund<\/button><button [^\n]*data-act="tx-receipt"[^\n]*>Email receipt<\/button><\/div>/);
   assert.doesNotMatch(await desk(() => null).show('page'), /data-act="tx-receipt"/);
+  assert.match(readFileSync(new URL('../ui/portal.css', import.meta.url), 'utf8'), /\.tx-acts \{ display: flex;[^}]*gap: 0 24px/);
   await page.press('tx-receipt', { 'data-ref': ROW.paymentRef, 'data-about': 'Riley · $21.10' });
   await page.press('tx-receipt-send');
   assert.match(await page.show('dialog'), /may or may not have gone out/);

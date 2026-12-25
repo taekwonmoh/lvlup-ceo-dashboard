@@ -257,8 +257,6 @@ export type FailedPaymentInfo = {
   returnedOn?: string | null;
   /** The saved card has expired, so nothing was tried. `on` is the day the bill was due. */
   expired?: boolean;
-  /** With `expired`: a new card saved by this day is charged by itself the next morning. Empty when it is not. */
-  addCardBy?: string | null;
   /** The school adds a card fee, and `amountCents` is without it. */
   beforeCardFee?: boolean;
   schoolPhone?: string | null;
@@ -301,7 +299,8 @@ function tuitionReceipt(info: ReceiptInfo, tuition: TuitionWords): RenderedMessa
     `Thank you. We received ${students ? `${possessive(students)} tuition payment` : 'your tuition payment'}.`, '',
     ...(info.items || []).map(item => `${oneLine(item.description, 200)}: ${formatMoney(item.amountCents)}`),
     ...(info.feeCents ? [`Payment fee: ${formatMoney(info.feeCents)}`] : []),
-    `Total: ${formatMoney(info.amountCents)}`, '',
+    `Total: ${formatMoney(info.amountCents)}`,
+    ...(info.givenBackCents ? [`Given back since then: ${formatMoney(info.givenBackCents)}`] : []), '',
     `Date: ${dayWords(info.on)}, ${info.on.slice(0, 4)}`,
     `School: ${school}`,
     ...(paidWith ? [`Paid with: ${paidWith[0].toUpperCase()}${paidWith.slice(1)}`] : []),
@@ -380,8 +379,38 @@ function receiptHtml(input: { title: string; logo: string; alt: string; lines: s
   return `<div style="font-family:sans-serif;color:#1a1a1a;background:transparent">${img}${body}</div>`;
 }
 
+/**
+ * The saved card has expired, so nothing was tried. The owner's own words, Dec 25 2026. It names no last
+ * day: a new card is charged by the next morning run, or the bill waits for an owner under Needs attention.
+ */
+function renderExpiredCard(info: FailedPaymentInfo): RenderedMessage {
+  const school = info.locationName || brandName(info.brand);
+  const students = oneLine(info.tuition?.students, 120);
+  const parent = oneLine(info.tuition?.parentName, 60);
+  const whose = students ? possessive(students) : 'your';
+  const amount = info.amountCents != null ? `${formatMoney(info.amountCents)} ` : '';
+  const due = info.on ? ` due ${dayWords(info.on)}` : '';
+  const what = `We couldn't collect ${whose} ${amount}tuition${info.beforeCardFee ? `, plus the card fee${due ? ',' : ''}` : ''}${due} because ${oneLine(info.tuition?.paidWith, 80) || 'the saved card'} has expired.`;
+  const then = "Once it's added, we'll collect the payment.";
+  return {
+    email: {
+      subject: `${whose[0].toUpperCase()}${whose.slice(1)} tuition: new card needed`,
+      text: [
+        parent ? `Hi ${parent},` : 'Hi,', '', what, '',
+        `Please add a new card here: ${info.updateCardUrl || 'https://lvlupma.com/members'}`, '',
+        `${then} You don't need to call.`, '',
+        info.schoolPhone ? `Questions? Call ${info.schoolPhone}.` : 'Questions? Reply to this email.', '',
+        `Thanks for your continued support of ${school}!`, '',
+        `- Team ${brandName(info.brand)}`,
+      ].join('\n'),
+    },
+    'sms': { body: `${school}: ${what} Please add a new card here: ${info.updateCardUrl || 'https://lvlupma.com/members'} ${then}` },
+  };
+}
+
 /** Says what happened, what happens next, and what to do. It never blames and never warns. */
 function renderFailedPayment(info: FailedPaymentInfo): RenderedMessage {
+  if (info.expired) return renderExpiredCard(info);
   const school = info.locationName || brandName(info.brand);
   const students = oneLine(info.tuition?.students, 120);
   const parent = oneLine(info.tuition?.parentName, 60);
@@ -394,26 +423,15 @@ function renderFailedPayment(info: FailedPaymentInfo): RenderedMessage {
   if (info.returnedOn) {
     lines.push(`The bank sent back ${what}${amount} to ${school}. We took it${paidWith ? ` from ${paidWith}` : ''}${on}, and the bank returned it on ${dayWords(info.returnedOn)}.`, '',
       'This happens to many families. Often a bank account was changed or closed.');
-  } else if (info.expired) {
-    lines.push(`${capital}${amount} to ${school}${info.on ? ` was due on ${dayWords(info.on)}. It` : ''} is not paid yet, because ${paidWith || 'your saved card'} has expired.${info.beforeCardFee ? ' This amount is before the card fee, which is added when a card is charged.' : ''}`, '',
-      'This happens to many families. Cards expire every few years, and the bank sends a new one.');
   } else {
     lines.push(`${capital}${amount} to ${school} did not go through${on}.${paidWith ? ` We tried ${paidWith}.` : ''}`, '',
       `This happens to many families. ${paidWith.includes('bank account') ? 'Often a bank account was changed or closed.' : 'Often a card expired, or the bank sent a new one.'}`);
   }
-  lines.push('', info.expired ? `What to do: ${info.addCardBy
-    ? `Please add your new card by ${dayWords(info.addCardBy, true)}. We will charge it the next morning, so you do not need to call. If you add it after that day, please call us.`
-    : 'Please add your new card, then call us. We will finish this payment together.'}` : info.retryOn
+  lines.push('', info.retryOn
     ? `What happens next: We will try again on ${dayWords(info.retryOn, true)}. If your card or account is fine, you do not need to do anything.`
     : 'What happens next: We will not try this payment again by ourselves. Please add a card that works, then call us. We will finish it together.');
   if (info.updateCardUrl) lines.push('', `To ${info.retryOn ? 'use a different card' : 'add a card'}, ${/[?&#]t=/.test(info.updateCardUrl) ? 'open this page' : 'sign in and open Payments'}: ${info.updateCardUrl}`, 'Please do not send card numbers by email.');
   lines.push('', questions(school, info.schoolPhone), '', 'Thank you,', school);
-  if (info.expired) {
-    return {
-      email: { subject: `${capital} needs a new card`, text: lines.join('\n') },
-      'sms': { body: `${school}: ${what}${amount} is not paid yet, because ${paidWith || 'your saved card'} has expired.${info.beforeCardFee ? ' This amount is before the card fee.' : ''} ${info.addCardBy ? `Please add your new card by ${dayWords(info.addCardBy)}. We will charge it the next morning. After that day, please call us.` : 'Please add your new card, then call us.'}${info.updateCardUrl ? ` Your card: ${info.updateCardUrl}` : ''}` },
-    };
-  }
   return {
     email: { subject: info.returnedOn ? `The bank returned a payment to ${school}` : `${capital} did not go through`, text: lines.join('\n') },
     'sms': { body: `${school}: ${what}${amount} did not go through. ${info.retryOn ? `We will try again on ${dayWords(info.retryOn)}.` : 'Please call us.'}${info.updateCardUrl ? ` Your card: ${info.updateCardUrl}` : ''}` },

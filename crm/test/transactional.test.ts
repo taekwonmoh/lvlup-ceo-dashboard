@@ -426,22 +426,39 @@ test('a mail service that hangs is not asked again and again, and the answer is 
   } finally { Date.now = real; }
 });
 
-test('an expired card notice, by email and text: when a new card is charged by itself, and when to call', async () => {
-  const notice = async (addCardBy: string | null) => {
+test('an expired card notice: the owner\'s words, the card fee, Go Ninja, and a text that promises the same', async () => {
+  const notice = async (over: Record<string, unknown> = {}) => {
     const mails: EmailMessage[] = [];
     const texts: SmsMessage[] = [];
-    const deps = { env: ON, emailSender: async (mail: EmailMessage) => { mails.push(mail); return { providerMessageId: 'e' }; }, smsSender: async (text: SmsMessage) => { texts.push(text); return { providerMessageId: 's' }; } };
+    const deps = { env: { ...ON, RESEND_FROM_GONINJA: 'Go Ninja <desk@example.test>' }, emailSender: async (mail: EmailMessage) => { mails.push(mail); return { providerMessageId: 'e' }; }, smsSender: async (text: SmsMessage) => { texts.push(text); return { providerMessageId: 's' }; } };
     for (const channel of ['email', 'sms'] as const) {
       await sendPaymentFailed(deps as TransactionalDeps, {
-        payer: PAYER, channels: [channel], payment: { brand: 'lvlup', locationId: 'waunakee', locationName: 'LVLUP Waunakee', invoiceNumber: 'r1', amountCents: 10000, on: '2027-01-01', expired: true, addCardBy },
+        payer: PAYER, channels: [channel], payment: {
+          brand: 'lvlup', locationId: 'waunakee', locationName: 'LVLUP Waunakee', invoiceNumber: 'r1', amountCents: 10000, on: '2027-01-01', expired: true, schoolPhone: '(608) 850-7094',
+          updateCardUrl: 'https://lvlupma.com/members', tuition: { students: 'Riley', parentName: 'Pat', paidWith: 'your Visa ending in 1234' }, ...over,
+        } as any,
       });
     }
-    return [String(mails[0].text).split('\n').find(line => line.startsWith('What to do'))!, String((texts[0] as any).body).split('has expired. ')[1]];
+    return [`Subject: ${mails[0].subject}\n\n${mails[0].text}`, String((texts[0] as any).body)];
   };
-  const [email, text] = await notice('2027-01-05');
-  assert.equal(email, 'What to do: Please add your new card by Tuesday, January 5. We will charge it the next morning, so you do not need to call. If you add it after that day, please call us.');
-  assert.match(text, /^Please add your new card by January 5\. We will charge it the next morning\. After that day, please call us\./);
-  const [callEmail, callText] = await notice(null);
-  assert.equal(callEmail, 'What to do: Please add your new card, then call us. We will finish this payment together.');
-  assert.match(callText, /^Please add your new card, then call us\./);
+  const [email, text] = await notice();
+  assert.equal(email, `Subject: Riley's tuition: new card needed
+
+Hi Pat,
+
+We couldn't collect Riley's $100.00 tuition due January 1 because your Visa ending in 1234 has expired.
+
+Please add a new card here: https://lvlupma.com/members
+
+Once it's added, we'll collect the payment. You don't need to call.
+
+Questions? Call (608) 850-7094.
+
+Thanks for your continued support of LVLUP Waunakee!
+
+- Team LVLUP`);
+  assert.match(text, /has expired\. Please add a new card here: https:\/\/lvlupma\.com\/members Once it's added, we'll collect the payment\./);
+  assert.match((await notice({ beforeCardFee: true }))[0], /collect Riley's \$100\.00 tuition, plus the card fee, due January 1 because your Visa/);
+  const [ninja] = await notice({ brand: 'goninja', locationId: 'goninjaW', locationName: 'Go Ninja Waunakee', schoolPhone: null });
+  assert.match(ninja, /Questions\? Reply to this email\.\n\nThanks for your continued support of Go Ninja Waunakee!\n\n- Team Go Ninja$/);
 });

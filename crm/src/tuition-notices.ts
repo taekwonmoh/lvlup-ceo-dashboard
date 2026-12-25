@@ -19,6 +19,7 @@ import { recurringInvoiceNumber, type PlanLine } from './billing-plan.ts';
 import { asDay } from './dates.ts';
 import { recipientKey } from './outbound.ts';
 import { accountEmailDeps, applyPaymentFollowUp, type FollowUpDeps } from './payment-followup.ts';
+import { loadMoneyTaken } from './money-back.ts';
 import type { Queryable } from './payment-link.ts';
 import { addPaymentTask, closePaymentTask, type PaymentTask } from './payment-tasks.ts';
 import { receiptParents } from './tuition-receipts.ts';
@@ -88,7 +89,27 @@ async function noticePeople(db: Queryable, bill: TuitionBill): Promise<Reach[]> 
   }));
 }
 
-/** One parent who asked for tuition receipts did not get this one. Names them, because another parent may have it. `ref`: the payment, or a bill's number. */
+/**
+ * Is this card the reader's own? Yes when they saved it themselves, or when it is the family's and there
+ * is no other parent whose it could be. Two parents and nothing written down is a no.
+ */
+async function theirCard(db: Queryable, bill: TuitionBill, profileId: string, email: string): Promise<boolean> {
+  const row = (await db.query(
+    `select pp.family_id = $2::uuid as own, a.email as added_by, (select count(*) from guardian_families where family_id = $2::uuid)::int as parents,
+            exists (select 1 from guardian_families gf join guardians g on g.id = gf.guardian_id
+                     where gf.family_id = $2::uuid and $3 in (lower(btrim(g.email)), lower(btrim(g.secondary_email))) and a.email in (lower(btrim(g.email)), lower(btrim(g.secondary_email)))) as same_person
+       from payment_profiles pp
+       left join lateral (select lower(btrim(l.actor_email)) as email from audit_log l
+                           where l.entity_type = 'payment_profile' and l.entity_id = pp.id and l.action = 'payment_method_added' and l.detail->>'by' = 'family'
+                           order by l.at desc limit 1) a on true
+      where pp.id = $1::uuid`,
+    [profileId, bill.familyId, email],
+  )).rows[0];
+  if (row?.own !== true) return false;
+  return row.added_by ? row.added_by === email || row.same_person === true : Number(row.parents) <= 1;
+}
+
+/** One parent did not get this receipt. Names them, because another parent may have it. `ref`: the payment, or a bill's number. */
 export function missedReceiptTask(paid: {
   ref: string; locationId: string; memberId: string | null; paymentRef?: string | null; invoiceNumber: string | null; cents: number; on: string; refund?: boolean;
 }, parent: { email: string; firstName: string }, why: string): PaymentTask {
@@ -96,7 +117,7 @@ export function missedReceiptTask(paid: {
   return {
     key: `receipt-not-sent:${paid.ref}:${recipientKey(parent.email)}`, locationId: paid.locationId, memberId: paid.memberId, paymentRef: paid.paymentRef ?? null, invoiceNumber: paid.invoiceNumber,
     title: `A ${paid.refund ? 'refund ' : ''}receipt could not be emailed to ${name || 'a parent'}`,
-    body: `${dollars(paid.cents)} on ${paid.on}. ${name ? `${name} (${parent.email})` : parent.email} asked for tuition receipts. ${why} To send this one, find the payment in Billing, Transactions, press Email receipt, and use this parent's email.`,
+    body: `${dollars(paid.cents)} on ${paid.on}. ${name ? `${name} (${parent.email})` : parent.email} ${paid.refund ? 'should hear that this money went back' : 'asked for tuition receipts'}. ${why} To send this one, find the payment in Billing, Transactions, press Email receipt, and use this parent's email.`,
   };
 }
 
@@ -104,6 +125,8 @@ export type PaidBill = TuitionBill & {
   transactionId: string | null;
   feeCents: number;
   items: Array<{ description: string; qty: number; amountCents: number }>;
+  /** Part of it went back before this receipt went out. */
+  givenBackCents?: number;
 };
 
 /**
@@ -122,7 +145,7 @@ export async function sendTuitionReceipts(db: Queryable, deps: FollowUpDeps, bil
       invoiceNumber: bill.invoiceNumber, transactionId: bill.transactionId, purpose: 'Tuition',
       memberId: bill.memberId, familyId: bill.familyId, email: parent.email,
       receiptKey: `tuition:${bill.invoiceNumber}:${who}`,
-      items: bill.items, feeCents: bill.feeCents,
+      items: bill.items, feeCents: bill.feeCents, givenBackCents: bill.givenBackCents,
       tuition: { students, parentName: parent.firstName, paidWith: methodWords(bill.method) },
     });
     let status = sent.receipt?.status ?? 'failed';
@@ -145,6 +168,7 @@ export const LATE_MS = 60_000;
  * Receipts for bills that turned out to be paid after the charge gave no clear answer: Authorize.net
  * confirmed them later, staff did, or the run had stopped. And for receipts the mail service did not
  * take. It goes by the day the payment was saved: a bill can be paid long after it was due.
+ * One that was canceled or given back in full since gets no receipt. The refund email told them.
  * The run calls it before the charges (`later`), while yesterday's key still counts, and after them.
  */
 export async function sendLateReceipts(db: Queryable, deps: FollowUpDeps, on: string, later = false): Promise<void> {
@@ -155,21 +179,24 @@ export async function sendLateReceipts(db: Queryable, deps: FollowUpDeps, on: st
          select min(p.family_id::text) as family_id, min(p.member_id::text) as member_id, min(p.paid_on)::text as paid_on,
                 min(p.method) as method, min(p.brand) as brand, min(p.last4) as last4, min(p.gateway_trans_id) as transaction_id,
                 sum(p.amount_cents)::int as cents, sum(p.fee_cents)::int as fee_cents, min(p.description) as description,
-                min(p.recorded_at) as recorded_at, bool_or(p.receipt_status is not distinct from 'before') as before_receipts
+                min(p.recorded_at) as recorded_at, min(p.payment_ref::text) as payment_ref, bool_or(p.receipt_status is not distinct from 'before') as before_receipts
            from manual_payments p
           where p.claim_key = 'recurring:' || i.schedule_id || ':' || to_char(i.bill_date, 'YYYY-MM-DD') and p.entry_type = 'payment' and p.status = 'paid') p
       where i.status = 'charged' and (i.notification_status is null or i.notification_status = 'failed') and p.recorded_at > now() - interval '30 days' and not p.before_receipts
       order by i.id limit 200`,
   )).rows;
+  const taken = await loadMoneyTaken(db, rows.map(row => String(row.payment_ref)));
   const until = Date.now() + LATE_MS;
   for (const row of rows) {
     if (Date.now() > until) return;
-    const status = await sendTuitionReceipts(db, deps, {
+    const back = taken.get(String(row.payment_ref));
+    const givenBackCents = back ? back.cents - back.waitingCents : 0;
+    const status = givenBackCents > 0 && givenBackCents >= Number(row.cents) + Number(row.fee_cents) ? 'not_asked' : await sendTuitionReceipts(db, deps, {
       locationId: String(row.location_id), familyId: row.family_id as string | null, memberId: row.member_id as string | null, membershipId: row.membership_id as string | null,
       invoiceNumber: recurringInvoiceNumber(String(row.schedule_id), String(row.bill_date)), amountCents: Number(row.cents) + Number(row.fee_cents), on: asDay(row.paid_on) || on,
       method: { type: String(row.method), brand: row.brand as string | null, last4: row.last4 as string | null },
       transactionId: row.transaction_id as string | null, feeCents: Number(row.fee_cents),
-      items: [{ description: String(row.description || 'Tuition'), qty: 1, amountCents: Number(row.cents) }],
+      items: [{ description: String(row.description || 'Tuition'), qty: 1, amountCents: Number(row.cents) }], givenBackCents,
     }, later);
     if (status !== 'sending') await db.query(`update recurring_billing_items set notification_status = $2 where id = $1`, [row.id, status]);
   }
@@ -197,8 +224,8 @@ export async function sendDeclineNotice(db: Queryable, deps: FollowUpDeps, bill:
   returnedOn?: string | null;
   /** Nothing was tried: `method` is a card that has expired, and `on` is the day the bill was due. */
   expired?: boolean;
-  /** With `expired`: a new card saved by this day is charged by itself the next morning. Null when it is not. */
-  addCardBy?: string | null;
+  /** With `expired`: the saved method, to say "your Visa" to the person whose card it is. */
+  cardId?: string;
 }): Promise<string> {
   let status = 'failed';
   try {
@@ -207,13 +234,14 @@ export async function sendDeclineNotice(db: Queryable, deps: FollowUpDeps, bill:
     if (!people.length) status = 'no_email';
     else if (!to) status = 'bounced';
     else {
+      const words = methodWords(bill.method) || (bill.expired ? 'the saved card' : '');
       const sent = await applyPaymentFollowUp(accountEmailDeps(deps, db), {
         outcome: 'failed', source: 'recurring', locationId: bill.locationId, amountCents: bill.amountCents, on: bill.on,
         invoiceNumber: bill.invoiceNumber, transactionId: null, purpose: 'Tuition',
         memberId: bill.memberId, familyId: bill.familyId, email: to.email, phone: to.phone,
         attempt: bill.attempt, notice: 'always', noticeKey: `${bill.invoiceNumber}:${bill.expired ? 'expired' : bill.returnedOn ? 'returned' : bill.attempt}`,
-        retryOn: bill.retryOn, returnedOn: bill.returnedOn ?? null, expired: bill.expired, addCardBy: bill.addCardBy ?? null, beforeCardFee: bill.beforeCardFee,
-        tuition: { students: await studentNames(db, bill), parentName: to.firstName, paidWith: methodWords(bill.method) },
+        retryOn: bill.retryOn, returnedOn: bill.returnedOn ?? null, expired: bill.expired, beforeCardFee: bill.beforeCardFee,
+        tuition: { students: await studentNames(db, bill), parentName: to.firstName, paidWith: bill.cardId && await theirCard(db, bill, bill.cardId, to.email) ? words.replace(/^the /, 'your ') : words },
       });
       status = sent.declineEmail?.status ?? 'failed';
       if (status === 'sent') await closePaymentTask(db, `family-not-told:${bill.invoiceNumber}`).catch(() => undefined);

@@ -1095,6 +1095,7 @@ body[data-app="staff"] .tx-filters { display: grid; gap: 12px; }
 body[data-app="staff"] .tx-history { display: grid; gap: 6px; }
 body[data-app="staff"] .tx-history h3 { margin: 12px 0 0; }
 body[data-app="staff"] .tx-history .textbtn { justify-self: start; }
+body[data-app="staff"] .tx-acts { display: flex; flex-wrap: wrap; gap: 0 24px; }
 body[data-app="staff"] .tx-check { padding: 8px 0; border-top: 1px solid var(--line); min-width: 0; overflow-wrap: anywhere; }
 body[data-app="staff"] .tx-filter-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
 body[data-app="staff"] .tx-filter-grid label { display: grid; gap: 4px; font-weight: 700; font-size: 13px; min-width: 0; }

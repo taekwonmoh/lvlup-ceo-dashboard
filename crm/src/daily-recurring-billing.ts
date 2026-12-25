@@ -578,17 +578,18 @@ async function followDecline(ctx: RunContext, line: PlanLine, claim: Claim, decl
 /**
  * No saved method works for a bill this run would have charged. The family is told once when a card
  * has expired, and the desk gets one task when there is no card at all. It is looked at again each
- * morning until the bill is late, and both keep the bill's own key, so nobody hears twice.
+ * morning until the bill is late, and both keep the bill's own key, so nobody hears twice. The email
+ * says a new card is all it takes: the next run charges it, or the bill waits under Needs attention.
  */
 async function tellNoCard(ctx: RunContext, line: PlanLine): Promise<void> {
   if (!line.needsCard) return;
   try {
     const now = await switchesNow(ctx.pool, line.merchantLocationId);
     if (!now.on || !now.schoolOn) return;
-    const { expired, addBy } = line.needsCard;
+    const { expired } = line.needsCard;
     const bill = { ...billOf(line, line.billOn), method: expired, beforeCardFee: line.needsCard.addsFee };
     if (!expired) await askForSavedCard(ctx.pool, bill);
-    else if (ctx.config.declineNotices) await sendDeclineNotice(ctx.pool, followUpOf(ctx), { ...bill, attempt: line.attempt, retryOn: null, expired: true, addCardBy: addBy });
+    else if (ctx.config.declineNotices) await sendDeclineNotice(ctx.pool, followUpOf(ctx), { ...bill, attempt: line.attempt, retryOn: null, expired: true, cardId: expired.profileId });
   } catch (err) {
     // The bill waits either way, and the next run tells them.
     notSent(err);

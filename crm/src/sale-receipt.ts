@@ -7,7 +7,9 @@
  * also when the desk takes the month. Tuition here means the daily run, a month opened from a
  * profile, or cash or a check written down on a profile as one month. Tuition sold any other way,
  * such as a year paid at once, is a one-time purchase. Money that goes back always emails, for
- * tuition too: to the parents who asked for tuition receipts, or else to whoever pays.
+ * tuition too: to whoever paid, and to every parent who asked for tuition receipts, one email for
+ * each address. A payment that was canceled or given back in full before its receipt went out
+ * sends no receipt any more: that other email already told them.
  *
  * Everything is read from the payments ledger, so the desk, the morning job, and the Email
  * receipt button send the same thing. The answer says what really happened, so a screen
@@ -31,7 +33,7 @@ import { receiptParents } from './tuition-receipts.ts';
 
 /**
  * off: receipt emails are off for the whole CRM. not_asked: tuition, and no parent turned receipts
- * on. bounced: the address on file does not work. sending: another request is sending it right now.
+ * on, or all of the money went back before the receipt went out. bounced: the address on file does not work. sending: another request is sending it right now.
  * That one writes down how it went, so 'sending' is an answer for a screen and is never saved.
  * part_sent: tuition, several parents asked for receipts, and not all of them got it.
  */
@@ -77,17 +79,20 @@ async function send(db: Queryable, followUp: FollowUpDeps, event: Partial<Paymen
 
 type Told = {
   status: ReceiptStatus;
-  /** Of several parents who asked for tuition receipts, the ones this did not reach. No screen says who, so the morning job looks after them. */
+  /** Of several parents, the ones this did not reach. No screen says who, so the morning job looks after them. */
   missed: Array<{ email: string; firstName: string; status: ReceiptStatus }>;
 };
 
 const NOT_REACHED = new Set<ReceiptStatus>(['not_sent', 'no_email', 'bounced']);
 
-/** To every parent who asked for tuition emails, or to whoever bought it. `always`: when no parent asked, to whoever pays. Each parent has a key of their own, so trying again only reaches the ones who missed it. */
-async function toEach(db: Queryable, paid: PaidPayment, tuition: boolean, always: boolean, one: (email: string | null, who: string) => Promise<ReceiptStatus>): Promise<Told> {
-  if (!tuition) return { status: await one(await buyerEmail(db, paid), ''), missed: [] };
+/** To every parent who asked for tuition emails, or to whoever bought it. `back`: money went back, so whoever paid is always told, and so is every parent who asked. Each address has a key of its own, so trying again only reaches the ones who missed it. */
+async function toEach(db: Queryable, paid: PaidPayment, tuition: boolean, back: boolean, one: (email: string | null, who: string) => Promise<ReceiptStatus>): Promise<Told> {
+  const payer = !tuition || back ? await buyerEmail(db, paid) : null;
+  if (!tuition && !back) return { status: await one(payer, ''), missed: [] };
   const asked = await receiptParents(db, paid.familyId);
-  if (!asked.length && always) return { status: await one(await buyerEmail(db, paid), ''), missed: [] };
+  const same = (email: string) => email.trim().toLowerCase() === payer?.trim().toLowerCase();
+  if (payer && !asked.some(parent => same(parent.email))) asked.unshift({ email: payer, firstName: '' });
+  if (!asked.length && back) return { status: await one(null, ''), missed: [] };
   const parents: Told['missed'] = [];
   for (const parent of asked) parents.push({ ...parent, status: await one(parent.email, `:${recipientKey(parent.email)}`) });
   if (parents.some(parent => parent.status === 'sending')) return { status: 'sending', missed: [] };
@@ -138,12 +143,13 @@ async function sendReceiptOf(db: Queryable, followUp: FollowUpDeps | undefined, 
       // A sale saved without its items is one line: its note and everything paid.
       const bare = paid.lines.every(line => !line.description);
       const sum = (field: 'taxCents' | 'feeCents') => (bare ? 0 : paid.lines.reduce((total, line) => total + line[field], 0));
-      const taken = asked ? (await loadMoneyTaken(db, [paymentRef])).get(paymentRef) : undefined;
+      const taken = (await loadMoneyTaken(db, [paymentRef])).get(paymentRef);
+      const givenBackCents = taken ? taken.cents - taken.waitingCents : 0;
       const receipt = {
         outcome: 'charged' as const, source: 'pos' as const, amountCents: paid.totalCents, on, invoiceNumber: receiptNumber(paid),
         items: bare ? [{ description: note || 'Payment', qty: 1, amountCents: paid.totalCents }]
           : paid.lines.map(line => ({ description: line.description || 'Item', qty: line.qty, amountCents: line.amountCents })),
-        taxCents: sum('taxCents'), feeCents: sum('feeCents'), givenBackCents: taken ? taken.cents - taken.waitingCents : 0,
+        taxCents: sum('taxCents'), feeCents: sum('feeCents'), givenBackCents,
       };
       // A card payment keeps its key if the ledger saves it again under another id.
       const key = `sale:${paid.transactionId || paymentRef}`;
@@ -156,7 +162,8 @@ async function sendReceiptOf(db: Queryable, followUp: FollowUpDeps | undefined, 
           // This parent has it now. The morning job only writes to the others.
           if (open) await noteDeskCopy(db, paid, `${key}:${recipientKey(email!)}`);
         }
-      } else ({ status, missed } = await toEach(db, paid, tuition, false, (email, who) => send(db, followUp!, { ...receipt, email, receiptKey: `${key}${who}` }, paid)));
+      } else if (givenBackCents > 0 && givenBackCents >= paid.totalCents) status = 'not_asked'; // "Thank you for your payment" now would only confuse them.
+      else ({ status, missed } = await toEach(db, paid, tuition, false, (email, who) => send(db, followUp!, { ...receipt, email, receiptKey: `${key}${who}` }, paid)));
     }
     const waits = open || (!how.last && (missed.length > 0 || (how.online === true && NOT_REACHED.has(status))));
     if (status !== 'sending' && !waits && (!asked || status === 'sent')) {

@@ -76,6 +76,8 @@ async function saveReturn(pool: SqlPool, account: string, back: Back): Promise<b
           : saved ? `Only ${dollars(saved)} of it was still counted as paid, so that is what the payment history shows. Part of this payment was already given back, so the school may have paid that part twice.`
             : 'This payment was already given back in the CRM, so the school may have paid it twice. Look it up in Authorize.net.'
       : gymdesk ? 'GymDesk took this payment, so the CRM payment history was not changed.' : 'The CRM does not have this payment. Look it up in Authorize.net.';
+    // Only a returned tuition payment of the daily run emails the family (tellReturned). For any other one, somebody has to.
+    const call = back.kind === 'return' && paid && paid.source !== 'recurring' && saved ? ' The family was not emailed about this, so please call them.' : '';
     return addPaymentTask(client, {
       key: `${back.kind}:${account}:${id}`,
       locationId: paid?.locationId ?? gymdesk?.locationId ?? Object.entries(MERCHANT_ROUTES).find(([, id]) => id === account)![0],
@@ -83,7 +85,7 @@ async function saveReturn(pool: SqlPool, account: string, back: Back): Promise<b
       paymentRef: paid?.paymentRef ?? null,
       invoiceNumber: paid?.invoiceNumber ?? null,
       title,
-      body: `${dollars(amount)}, transaction ${back.originalId || back.id}. ${back.reason ? `Reason given: ${back.reason.replace(/\.+$/, '')}. ` : ''}${where}`,
+      body: `${dollars(amount)}, transaction ${back.originalId || back.id}. ${back.reason ? `Reason given: ${back.reason.replace(/\.+$/, '')}. ` : ''}${where}${call}`,
     });
   });
 }

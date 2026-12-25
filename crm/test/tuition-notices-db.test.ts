@@ -10,7 +10,7 @@ import { checkReturnsForSchools } from '../src/payment-returns.ts';
 import { CrmError } from '../src/errors.ts';
 import { emailRefundReceipt, emailSaleReceipt } from '../src/sale-receipt.ts';
 import { handleMyReceipts } from '../src/tuition-receipts.ts';
-import { loadPaidPayment } from '../src/money-back.ts';
+import { loadPaidPayment, saveOutsideMoneyBack } from '../src/money-back.ts';
 import { runDailyJobs } from '../src/daily-jobs.ts';
 import { addDays } from '../src/billing.ts';
 import { queueRetry } from '../src/billing-items.ts';
@@ -206,6 +206,7 @@ test('a bank payment sent back days later is told once, and a refund of tuition 
   assert.equal(sent[0].subject, 'The bank returned a payment to LVLUP Waunakee');
   assert.match(sent[0].text, /The bank sent back Riley's tuition payment of \$100\.00 to LVLUP Waunakee\. We took it from the bank account ending in \d{4} on January 1, and the bank returned it on January 5\./);
   assert.match(sent[0].text, /Often a bank account was changed or closed/);
+  assert.doesNotMatch((await w.one(`select body from billing_staff_tasks where title = 'A bank payment was returned'`)).body, /not emailed/);
 
   sent = [];
   const other = await w.at('2027-02-01').kid({ dueOn: '2027-02-01' });
@@ -285,7 +286,7 @@ test('a receipt the mail service did not take is sent by the next run, to the pa
 });
 
 const expire = (kid: Kid) => w.pool.query(`update payment_profiles set exp_month = 12, exp_year = 2026 where payment_profile_id = $1`, [kid.profile]);
-const CALL = 'What to do: Please add your new card, then call us\\. We will finish this payment together\\.';
+const NEW_CARD = "Once it's added, we'll collect the payment. You don't need to call.";
 const tasks = () => w.rows('select member_id::text as member, title, body from billing_staff_tasks order by title');
 const everyDay = async (from: number, to: number, mail = followUp()) => { for (let day = from; day <= to; day += 1) await w.at(`2027-01-${String(day).padStart(2, '0')}`).run({}, { followUp: mail }); };
 
@@ -299,13 +300,14 @@ test('a card the CRM knows is expired: nothing is charged, and the family is tol
   await everyDay(2, 9);
   assert.equal(w.charges.length, 0);
   assert.deepEqual(to(), [mine]);
-  assert.equal(sent[0].subject, "Riley's tuition payment needs a new card");
+  // The owner's own words, Dec 25 2026. The whole email, nothing more.
+  assert.equal(sent[0].subject, "Riley's tuition: new card needed");
   assert.equal(sent[0].text, [
-    'Hi Pat,', '', `Riley's tuition payment of $100.00 to LVLUP Waunakee was due on January 1. It is not paid yet, because the Visa ending in ${kid.profile.slice(-4)} has expired.`, '',
-    'This happens to many families. Cards expire every few years, and the bank sends a new one.', '',
-    'What to do: Please add your new card by Tuesday, January 5. We will charge it the next morning, so you do not need to call. If you add it after that day, please call us.', '',
-    'To add a card, sign in and open Payments: https://example.test/members', 'Please do not send card numbers by email.', '',
-    'Questions? Call LVLUP Waunakee at (608) 850-7094. We are happy to help.', '', 'Thank you,', 'LVLUP Waunakee',
+    'Hi Pat,', '', `We couldn't collect Riley's $100.00 tuition due January 1 because your Visa ending in ${kid.profile.slice(-4)} has expired.`, '',
+    'Please add a new card here: https://example.test/members', '',
+    "Once it's added, we'll collect the payment. You don't need to call.", '',
+    'Questions? Call (608) 850-7094.', '',
+    'Thanks for your continued support of LVLUP Waunakee!', '', '- Team LVLUP',
   ].join('\n'));
   assert.doesNotMatch(sent[0].text, /try again|overdue|suspend|must/i);
   assert.equal((await tasks()).length, 0);
@@ -326,10 +328,13 @@ test('a declined bill whose card has expired by the next try is told that, once,
   await everyDay(2, 12);
   assert.deepEqual(w.charges.map(row => row.profile), [stays.profile, '89990001']);
   const riley = sent.filter(mail => /Riley/.test(mail.text));
-  assert.deepEqual(riley.map(mail => mail.subject), ["Riley's tuition payment did not go through", "Riley's tuition payment needs a new card"]);
-  // Its next try was today, so a new card is not charged by itself any more.
-  assert.match(riley[1].text, new RegExp(CALL));
+  assert.deepEqual(riley.map(mail => mail.subject), ["Riley's tuition payment did not go through", "Riley's tuition: new card needed"]);
+  assert.ok(riley[1].text.includes(NEW_CARD));
   assert.equal(sent.length, 3);
+  // Its last try is over, so an owner approves the new card's charge, and the promise is kept.
+  await w.card(stays.family, 'waunakee', '89990011');
+  await approve(stays, '2027-01-12');
+  assert.equal(w.charges.at(-1)!.profile, '89990011');
 });
 
 test('an expired card and nobody to email is one staff task, no saved card at all is one staff task a bill and no email', async () => {
@@ -387,7 +392,7 @@ test('a run that stopped while it told a family their card expired: the next one
   await expire(kid);
   await stoppedWhileSending(mail => w.run({}, { now: at('2027-01-01', '12:20'), followUp: mail }));
   await everyDay(2, 5);
-  assert.deepEqual([to(), sent[0].subject, (await tasks()).length], [[await payer(kid)], "Riley's tuition payment needs a new card", 0]);
+  assert.deepEqual([to(), sent[0].subject, (await tasks()).length], [[await payer(kid)], "Riley's tuition: new card needed", 0]);
 });
 
 /** One family that is told something on January 1: a declined payment, a receipt, or an expired card. */
@@ -495,7 +500,7 @@ test('at a school that adds a card fee, the expired card email and the tasks say
   await everyDay(2, 5);
   assert.equal(sent.length, 2);
   assert.match(sent[0].text, /payment of \$103\.00 to/);
-  assert.match(sent[1].text, /payment of \$100\.00 to LVLUP Waunakee was due on January 1\. It is not paid yet, because the Visa ending in \d{4} has expired\. This amount is before the card fee, which is added when a card is charged\.\n/);
+  assert.match(sent[1].text, /We couldn't collect Riley's \$100\.00 tuition, plus the card fee, due January 1 because your Visa ending in \d{4} has expired\.\n/);
   assert.deepEqual((await tasks()).map(row => row.body.split('. It')[0]), Array(2).fill('$100.00 before the card fee, due 2027-01-01'));
 });
 
@@ -535,42 +540,111 @@ test('the morning job lists its receipt step, and runs it once a day', async () 
 });
 
 const wants = async (kid: Kid, email?: string) => { const mine = email || await payer(kid); await w.call(family(kid, mine), 'PUT', '/v1/me/receipts', { on: true }); return mine; };
-const longDay = (day: string) => new Date(`${day}T12:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', weekday: 'long', month: 'long', day: 'numeric' });
 
-for (const [name, days, over, by] of [
-  ['the usual five days', 5, {}, '2027-01-05'],
-  ['a school that waits two days', 2, {}, '2027-01-02'],
-  ['a school that never charges late', 0, {}, null],
-  ['one day late only, so today is the last day to add it', 1, {}, '2027-01-01'],
-  ['a weekly plan, where the next bill ends it', 10, { cadence: 'weekly' }, '2027-01-06'],
+/** Every bill the owner sees under Needs attention, and what saying yes to it would charge. */
+const attention = async () => (await owner('GET', ['attention'])).body as { items: any[]; waiting: any[] };
+/** The owner's own screen, on the test's day. */
+const owner = (method: string, parts: string[], body: Record<string, unknown> = {}) => handleBillingActions({
+  method, parts: ['v1', 'admin', 'billing', ...parts], search: new URLSearchParams(), body,
+  actor: { role: 'admin', email: 'owner@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: true, platformRole: 'owner' }, pool: w.pool, env: ENV, deps: w.deps(),
+} as any) as Promise<{ status: number; body: any }>;
+/** An owner finds this bill under Needs attention and says yes. */
+async function approve(kid: Kid, day: string, dueOn = '2027-01-01') {
+  w.at(day);
+  const list = await attention();
+  const row = [...list.items, ...list.waiting].find(bill => bill.scheduleId === kid.schedule && bill.dueOn === dueOn);
+  assert.ok(row, `not under Needs attention on ${day}`);
+  assert.ok(row.chargeNow, `shown, and nobody can approve it: ${JSON.stringify(row)}`);
+  const answer = await owner('POST', row.id ? ['items', row.id, 'retry'] : ['schedules', kid.schedule, 'decide'], { action: 'charge', dueOn, confirm: true, expectedCents: row.chargeNow.totalCents });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  return row;
+}
+
+for (const [name, days, over] of [
+  ['the usual five days', 5, {}], ['a school that waits two days', 2, {}], ['a school that never charges late', 0, {}], ['a weekly plan, where the next bill ends it', 10, { cadence: 'weekly' }],
 ] as const) {
-  test(`the expired card email names the last day that is true: ${name}`, async () => {
+  test(`"we'll collect the payment" is true whenever the new card is added: ${name}`, async () => {
     await notices();
     await w.pool.query('update recurring_billing_config set max_days_late = $1', [days]);
-    // One family for each day a card could be added, a day too late included.
-    const last = by || '2026-12-31';
-    const adds: string[] = [];
-    for (let day = '2027-01-01'; day <= addDays(last, 1); day = addDays(day, 1)) adds.push(day);
+    // One family for each day a card could be added, long after the last automatic try included.
+    const adds = ['2027-01-01', '2027-01-02', '2027-01-03', '2027-01-05', '2027-01-06', '2027-01-07', '2027-01-09'];
     const kids = [] as Kid[];
     for (const _ of adds) { kids.push(await w.kid(over as any)); await expire(kids.at(-1)!); }
-    for (const [n, day] of adds.entries()) {
+    const waits = new Set<number>();
+    for (let day = '2027-01-01'; day <= '2027-01-10'; day = addDays(day, 1)) {
       await w.at(day).run({}, { followUp: followUp() });
-      await w.card(kids[n].family, 'waunakee', `8999004${n}`);
+      for (const [n, add] of adds.entries()) if (add === day) await w.card(kids[n].family, 'waunakee', `8999004${n}`);
     }
-    await w.at(addDays(adds.at(-1)!, 1)).run({}, { followUp: followUp() });
-    assert.equal(sent.filter(mail => /due on January 1\./.test(mail.text)).length, kids.length);
-    for (const mail of sent.filter(row => /due on January 1\./.test(row.text))) {
-      if (by) assert.ok(mail.text.includes(`Please add your new card by ${longDay(by)}. We will charge it the next morning, so you do not need to call.`), mail.text);
-      else assert.match(mail.text, new RegExp(CALL));
-    }
+    const first = sent.filter(mail => /due January 1 /.test(mail.text));
+    assert.equal(first.length, kids.length);
+    for (const mail of first) { assert.ok(mail.text.includes(NEW_CARD)); assert.doesNotMatch(mail.text, /January [2-9]|days/); }
     for (const [n, day] of adds.entries()) {
+      if ((await w.item(kids[n], '2027-01-01'))?.status === 'charged') continue;
+      waits.add(n);
+      const row = await approve(kids[n], '2027-01-10');
+      assert.match(row.note, /saved payment method that works now/, day);
       const item = await w.item(kids[n], '2027-01-01');
-      const on = w.charges.filter(row => row.profile === `8999004${n}`).map(row => row.at)[0];
-      if (day <= last) assert.deepEqual([item?.status, on], ['charged', addDays(day, 1)], day);
-      else assert.notEqual(item?.status, 'charged', 'after that day somebody has to call');
+      assert.deepEqual([item.status, w.charges.at(-1)!.profile], ['charged', `8999004${n}`], day);
     }
+    assert.equal(waits.has(adds.length - 1), true, 'the last one was too late for the morning run');
+    if (days) assert.equal(waits.has(0), false, 'one added the same day is charged by itself');
   });
 }
+
+test('a new card and a school at its daily limit: the bill is taken another morning, or an owner sees it, and none is forgotten', async () => {
+  await notices();
+  const kids = [] as Kid[];
+  for (let n = 0; n < 9; n += 1) { kids.push(await w.kid({ name: `Kid${n}` })); await expire(kids[n]); }
+  const large = await w.kid({ name: 'Large', cents: 25000 });
+  await expire(large);
+  await w.pool.query(`update merchant_accounts set billing_day_cap_cents = 10000 where location_id = 'waunakee'`);
+  await everyDay(1, 1);
+  for (const [n, kid] of [...kids, large].entries()) await w.card(kid.family, 'waunakee', `8999005${n}`);
+  await everyDay(2, 2);
+  // Tomorrow's run takes the next one, so nobody is asked about it. One that is more than the whole limit is never taken.
+  const now = await attention();
+  assert.deepEqual([...now.items, ...now.waiting].map(row => [row.scheduleId, /more than the school's daily limit/.test(row.reasonText)]), [[large.schedule, true]]);
+  await everyDay(3, 8);
+  const taken = w.charges.length;
+  assert.ok(taken >= 4 && taken < 9, `one a morning until they are late: ${taken}`);
+  for (const kid of [...kids, large]) if ((await w.item(kid, '2027-01-01'))?.status !== 'charged') await approve(kid, '2027-01-08');
+  assert.equal(w.charges.length, 10);
+  assert.equal(new Set(w.charges.map(row => row.profile)).size, 10, 'each family once');
+  const after = await attention();
+  assert.deepEqual([after.items, after.waiting], [[], []]);
+});
+
+test('a bill more than 90 days old stays under Needs attention, and says it is taken at the register', async () => {
+  await notices();
+  const kid = await w.kid();
+  await expire(kid);
+  for (const day of ['2027-01-01', '2027-01-08']) await w.at(day).run({}, { followUp: followUp() });
+  await w.card(kid.family, 'waunakee', '89990061');
+  w.at('2027-04-20');
+  const row = (await attention()).items.find(bill => bill.dueOn === '2027-01-01');
+  assert.deepEqual([row.chargeNow, /register/.test(row.note)], [null, true]);
+});
+
+test('"your" card only for the parent whose card it is, both names for two students, and each school\'s own name and number', async () => {
+  await notices();
+  const added = (kid: Kid, email: string) => w.pool.query(
+    `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail) select $2, 'payment_method_added', 'payment_profile', id, 'waunakee', '{"by":"family"}' from payment_profiles where payment_profile_id = $1`, [kid.profile, email]);
+  const [mine, theirs, unknown] = [await w.kid({ name: 'Ann' }), await w.kid({ name: 'Ben' }), await w.kid({ name: 'Cal' })];
+  await added(mine, await payer(mine));
+  for (const [n, kid] of [mine, theirs, unknown].entries()) { await expire(kid); await secondParent(kid, `alex${n}@example.test`); }
+  await added(theirs, 'alex1@example.test');
+  const two = await w.kid({ name: 'Riley', location: 'eastmad' });
+  await expire(two);
+  const sam = (await w.one(`insert into members (family_id, location_id, first_name, last_name, status) values ($1, 'eastmad', 'Sam', 'Sample', 'active') returning id`, [two.family])).id;
+  await w.pool.query('insert into membership_members (membership_id, member_id) values ($1, $2)', [two.membership, sam]);
+  await w.run({}, { followUp: followUp() });
+  const about = (name: string) => sent.filter(mail => mail.subject.includes(name)).map(mail => mail.text).join('\n');
+  assert.match(about('Ann'), /because your Visa ending in/);
+  assert.match(about('Ben'), /because the Visa ending in/);
+  assert.match(about('Cal'), /because the Visa ending in/);
+  assert.match(about('Riley'), /collect Riley and Sam's \$100\.00 tuition due January 1 because your Visa/);
+  assert.match(about('Riley'), /Questions\? Call \(\d{3}\) \d{3}-\d{4}\.\n\nThanks for your continued support of LVLUP East Madison!\n\n- Team LVLUP$/);
+});
 
 test('an expired default next to another saved method: the new card becomes the one to charge, and is charged the next morning', async () => {
   await notices();
@@ -580,7 +654,7 @@ test('an expired default next to another saved method: the new card becomes the 
   await w.pool.query('update payment_profiles set is_default = payment_profile_id = $1', [kid.profile]);
   await everyDay(1, 2);
   assert.deepEqual([w.charges.length, sent.length], [0, 1], 'the other card is not charged in its place');
-  assert.match(sent[0].text, /add your new card by Tuesday, January 5/);
+  assert.ok(sent[0].text.includes(NEW_CARD));
   // What the family's page and the desk do with a new card when nobody says which one to use.
   assert.equal(defaultForNew([{ isDefault: true, expired: true }, { isDefault: false, expired: false }] as any, null).setAsDefault, true);
   await w.card(kid.family, 'waunakee', '89990022');
@@ -643,6 +717,25 @@ test('a payment from before receipts, or saved more than 30 days ago, never gets
   assert.deepEqual(to(), [mine]);
 });
 
+test('a tuition receipt that is late: none when all of the month went back first, and a part of it is named', async () => {
+  const [whole, part] = [await w.kid({ name: 'Riley' }), await w.kid({ name: 'Sam' })];
+  await wants(whole);
+  const mine = await wants(part);
+  await w.run({}, { followUp: { ...followUp(), emailSender: busy, retryWaits: [1, 1] } as any });
+  const back = async (kid: Kid, amountCents: number) => {
+    const { ref } = await w.one(`select payment_ref::text as ref from manual_payments where family_id = $1`, [kid.family]);
+    const paid = (await loadPaidPayment(w.pool as any, { paymentRef: ref }))!;
+    await saveOutsideMoneyBack(w.pool as any, paid, { claimKey: `refund:${ref}`, type: 'refund', transactionId: null as any, on: '2027-01-01', amountCents, reason: 'Paid twice' });
+    await w.pool.query(`update manual_payments set receipt_status = 'sent' where claim_key = $1`, [`refund:${ref}`]);
+  };
+  await back(whole, 10000);
+  await back(part, 2500);
+  await everyDay(2, 3);
+  assert.deepEqual(to(), [mine]);
+  assert.match(sent[0].text, /Total: \$100\.00\nGiven back since then: \$25\.00\n\nDate: January 1, 2027/);
+  assert.deepEqual(await tasks(), []);
+});
+
 test('a task to ask for a card or to call closes when that bill is charged, paid, waived, or gone, and stays while it is owed', async () => {
   await notices();
   const names = ['charged', 'called', 'desk', 'waived', 'answered', 'held', 'owed'] as const;
@@ -663,10 +756,7 @@ test('a task to ask for a card or to call closes when that bill is charged, paid
   assert.deepEqual(await open(), ['answered', 'held', 'owed', 'waived']);
   await foundPaid(kids.answered, '61000000002');
   assert.deepEqual(await open(), ['held', 'owed', 'waived']);
-  const waived = await handleBillingActions({
-    method: 'POST', parts: ['v1', 'admin', 'billing', 'schedules', kids.waived.schedule, 'decide'], search: new URLSearchParams(), body: { action: 'waive', dueOn: '2027-01-01', note: 'Kindness' },
-    actor: { role: 'admin', email: 'owner@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: true, platformRole: 'owner' }, pool: w.pool, env: ENV, deps: w.deps(),
-  } as any) as any;
+  const waived = await owner('POST', ['schedules', kids.waived.schedule, 'decide'], { action: 'waive', dueOn: '2027-01-01', note: 'Kindness' });
   assert.equal(waived.status, 200, JSON.stringify(waived.body));
   assert.deepEqual(await open(), ['held', 'owed']);
   // A hold, or a skipped month, moves the bill date on.

@@ -9,7 +9,8 @@ import { sweepUnrecordedRefunds } from '../src/money-back.ts';
 import { followUpDepsFromEnv } from '../src/payment-followup.ts';
 import { checkReturnsForSchools } from '../src/payment-returns.ts';
 import { sendLateSaleReceipts } from '../src/sale-receipt.ts';
-import { allowRefunds, call, clearMoney, closeDesk, ENV, gateway, openDesk, owner, paidByCard, pool } from './money-desk.ts';
+import { recordBounce } from './receipt-help.ts';
+import { allowRefunds, call, clearMoney, closeDesk, ENV, FAMILY, gateway, openDesk, owner, paidByCard, pool } from './money-desk.ts';
 
 before(() => openDesk('crm_refund_emails'));
 after(closeDesk);
@@ -90,6 +91,67 @@ test('a refund of tuition reaches the paying parent though nobody turned receipt
   assert.equal((await refund(bill.ref, 10000)).body.receipt, 'sent');
   await morning();
   assert.deepEqual(gateway.emails.map(mail => [mail.subject, [mail.to].flat()[0]]), [[REFUND, 'parent@example.test']]);
+});
+
+const people = () => gateway.emails.map(mail => String([mail.to].flat()[0])).sort();
+/** A second parent, who has tuition receipts on. The paying parent does not. */
+const alexAsked = async () => {
+  await pool.query(`with g as (insert into guardians (email, first_name, last_name)
+      select 'alex@example.test', 'Alex', 'Sample' where not exists (select 1 from guardians where email = 'alex@example.test') returning id)
+    insert into guardian_families (family_id, guardian_id, role) select $1, id, 'contact' from g`, [FAMILY]);
+  await pool.query(`insert into tuition_receipt_choices (email, wants, updated_by) values ('alex@example.test', true, 'test')`);
+};
+
+test('a refund or a cancel goes to the paying parent and to every parent with tuition receipts on, and to no address twice', async () => {
+  await alexAsked();
+  const tuition = { source: 'recurring', lines: [{ category: 'tuition', description: 'Tuition', amountCents: 10000 }] } as any;
+  for (const [sale, subject] of [[await sold(tuition), REFUND], [await sold({ ...tuition, status: 'capturedPendingSettlement' }), CANCELED], [await sold(), REFUND]] as const) {
+    gateway.emails.length = 0;
+    assert.equal((await refund(sale.ref, sale.total)).body.receipt, 'sent');
+    await morning();
+    assert.deepEqual([people(), [...new Set(subjects())]], [['alex@example.test', 'parent@example.test'], [subject]]);
+  }
+  // The paying parent has them on too, typed another way.
+  await pool.query(`insert into tuition_receipt_choices (email, wants, updated_by) values ('parent@example.test', true, 'test')`);
+  await pool.query(`update guardians set email = 'Parent@Example.test' where email = 'parent@example.test'`);
+  try {
+    gateway.emails.length = 0;
+    const again = await sold(tuition);
+    await refund(again.ref, 2500);
+    await morning();
+    assert.deepEqual(people().map(email => email.toLowerCase()), ['alex@example.test', 'parent@example.test']);
+  } finally { await pool.query(`update guardians set email = 'parent@example.test' where email = 'Parent@Example.test'`); }
+});
+
+test('the paying parent cannot be reached: the other parent has the refund email, and the desk gets one task that names who does not', async () => {
+  await alexAsked();
+  await recordBounce(pool, 'parent@example.test');
+  const sale = await sold();
+  assert.equal((await refund(sale.ref, 500)).body.receipt, 'part_sent');
+  await morning();
+  await morning();
+  assert.deepEqual(people(), ['alex@example.test']);
+  const rows = (await pool.query(`select title, body from billing_staff_tasks where idempotency_key like 'receipt-not-sent:%'`)).rows;
+  assert.equal(rows.length, 1);
+  assert.match(rows[0].title, /^A refund receipt could not be emailed to /);
+  assert.match(rows[0].body, /^\$5\.00 on [\d-]+\. parent@example\.test should hear that this money went back\. That address does not work\./);
+});
+
+test('a receipt that did not go out before the money went back: none after all of it did, and one that shows the part that did', async () => {
+  const waits = async (over: Parameters<typeof paidByCard>[0] = {}) => paidByCard(over);
+  const [canceled, whole, part, none] = [await waits({ status: 'capturedPendingSettlement' }), await waits(), await waits(), await waits()];
+  await refund(canceled.ref, canceled.total);
+  for (const cents of [1000, whole.total - 1000]) await refund(whole.ref, cents);
+  await refund(part.ref, 500);
+  gateway.emails.length = 0;
+  await morning();
+  await morning();
+  const thanks = gateway.emails.filter(mail => /Thank you\. We received/.test(mail.text));
+  assert.equal(gateway.emails.length, 2);
+  assert.deepEqual(thanks.map(mail => /Given back since then: \$5\.00/.test(mail.text)).sort(), [false, true]);
+  const statuses = async (ref: string) => (await pool.query(`select receipt_status from manual_payments where payment_ref = $1 and entry_type = 'payment'`, [ref])).rows[0].receipt_status;
+  assert.deepEqual(await Promise.all([canceled, whole, part, none].map(sale => statuses(sale.ref))), ['not_asked', 'not_asked', 'sent', 'sent']);
+  assert.equal((await pool.query(`select count(*)::int as n from billing_staff_tasks where idempotency_key like 'receipt-not-sent:%'`)).rows[0].n, 0);
 });
 
 test('with receipt emails off no refund or cancel is emailed, then or after they are turned on', async () => {
