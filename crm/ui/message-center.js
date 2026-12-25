@@ -219,7 +219,7 @@
 
   /** "Mom of Ana Alder", or just the student when the student wrote. */
   function about(who) {
-    if (!who.student) return who.name ? '' : 'Not on file';
+    if (!who.student) return who.relation === 'Lead' ? 'Lead' : who.name ? '' : 'Not on file';
     return who.relation === 'Student' ? 'Student' : (who.relation || 'Parent') + ' of ' + who.student;
   }
 
@@ -249,7 +249,7 @@
       return back + head + log + '<div class="card mc-assign"><label>Which school is this for?<select id="mc-assign"><option value="">Choose a school</option>' + ctx.schools.filter(function (row) { return row.id !== 'all'; }).map(function (row) {
         return '<option value="' + esc(row.id) + '"' + (st.school === row.id ? ' selected' : '') + '>' + esc(row.name) + '</option>';
       }).join('') + '</select></label><button type="button" class="big primary" data-act="mc-assign-save"' + (st.busy ? ' disabled' : '') + '>Save school</button>' +
-        '<p class="meta">This sender is not on file, so only owners see it. After you choose, that school’s staff can read and reply.</p></div>';
+        '<p class="meta">We could not tell which school this is for. Only owners, and staff who have every school, can see it. After you choose, that school’s staff can read and reply.' + (st.open.messages.some(function (msg) { return /\[Sent to the .+ number\.\]$/.test(msg.body || ''); }) ? ' The end of the text says which number it was sent to. If it says Go Ninja, pick a Go Ninja school. If it says LVLUP, pick one of the others. Then our reply comes from the same number. If both are here, start with either one. The rest waits until you pick a school for it.' : '') + '</p></div>';
     }
     if (who.optedOut) {
       return back + head + log + '<p class="compose-warn">' + (sms ? 'This phone opted out of texts by replying STOP. We can text again after they reply START.' : 'This email unsubscribed, so we cannot email it.') + '</p>';
@@ -299,8 +299,8 @@
     ctx.api('/v1/messages/conversations/' + encodeURIComponent(id) + '/school', { method: 'POST', body: { locationId: st.school } }).then(function (res) {
       st.busy = false;
       if (!res.ok) { ctx.toast('bad', root.CrmMessageSend.errorText(res)); return; }
-      ctx.toast('ok', 'Moved to ' + ctx.school(st.school) + '.');
-      if (st.open && st.open.id === id) loadOpen(ctx, id);
+      ctx.toast('ok', 'Moved to ' + ctx.school(st.school) + '.' + (res.body && res.body.waiting ? ' What they sent to our other number still needs a school.' : ''));
+      if (st.open && st.open.id === id) { st.school = ''; loadOpen(ctx, id); }
     });
   }
 

@@ -9160,7 +9160,7 @@
       '<p class="meta">A preset fills the switches. Each switch stays editable for this person. Front desk starts as the full desk.</p>' +
       '<div class="access-grid">' + switches + '</div>' +
       '<div class="admin-field"><span class="admin-label">Schools they can see</span><div class="school-picks">' + schools + '</div></div>' +
-      '<p class="meta">An owner with no school checked can see every school. Any checked school limits them to those schools.</p>' +
+      '<p class="meta">An owner with no school checked, or every school checked, can see every school. Checking only some limits them to those schools.</p>' +
       '<label>Home school<select id="staff-home" data-act="staff-home">' + homeOpts + '</select></label>' +
       '<div class="pipe-actions"><button type="button" class="big primary" data-act="staff-save">Save access</button>' +
       (draft.staffId ? '<button type="button" class="big" data-act="staff-active">' + (draft.active === false ? 'Reactivate' : 'Deactivate') + '</button>' : '') +

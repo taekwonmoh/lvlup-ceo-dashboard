@@ -11,6 +11,7 @@
  */
 import type { Actor, Role } from './auth.ts';
 import { assertFinance, assertStaff, canSeeLocation } from './auth.ts';
+import { listsEverySchool } from './automations.ts';
 import { CrmError } from './errors.ts';
 import { moneyRule } from './money-routes.ts';
 import { platformRoleOf, type PlatformRole } from './scope.ts';
@@ -181,10 +182,16 @@ export function firebaseRoleForPreset(preset: AccessPreset): 'admin' | 'staff' {
 }
 
 /**
- * Build the actor the Worker uses after a staff_users lookup.
- * An empty school list on an owner means every school. Any listed school
- * limits that person, including an owner.
+ * An owner of every school. An owner with no school listed has them all, and so does an
+ * owner with every school listed. Listing only some limits that owner. Another role stays
+ * that role, even with every school listed.
  */
+export function isOwnerWide(row: { preset: AccessPreset | null; firebaseRole?: string | null; schools: string[] }): boolean {
+  if (!row.schools.length) return row.preset === 'owner' || row.firebaseRole === 'admin';
+  return listsEverySchool(row.schools) && (row.preset === 'owner' || (!row.preset && row.firebaseRole === 'admin'));
+}
+
+/** Build the actor the Worker uses after a staff_users lookup. */
 export function actorFromStaffRow(row: StoredAccessRow & {
   email: string;
   active?: boolean | null;
@@ -205,7 +212,7 @@ export function actorFromStaffRow(row: StoredAccessRow & {
   }
   const { preset, access } = accessFromStored(row);
   const schools = Array.isArray(row.schools) ? row.schools.map(String).filter(Boolean) : [];
-  const ownerWide = schools.length === 0 && (preset === 'owner' || row.firebase_role === 'admin');
+  const ownerWide = isOwnerWide({ preset, firebaseRole: row.firebase_role, schools });
   const role: Role = ownerWide ? 'admin' : 'staff';
   let platformRole: PlatformRole = 'school_lead';
   if (role === 'admin') platformRole = 'owner';
@@ -330,10 +337,11 @@ export function claimsFromAccess(input: {
   schools: string[];
   preset: AccessPreset | null;
 }): { role: 'admin' | 'staff'; platformRole: string; schools?: string[]; finance: boolean } {
-  const wide = input.schools.length === 0 && input.preset === 'owner';
+  const wide = isOwnerWide(input);
   return {
-    role: wide || input.access.settings ? (input.preset === 'owner' ? 'admin' : 'staff') : 'staff',
-    platformRole: input.preset === 'owner' && wide ? 'owner'
+    // An admin claim opens every school, so an owner of only some schools does not get one.
+    role: wide ? 'admin' : 'staff',
+    platformRole: wide ? 'owner'
       : input.preset === 'front_desk' ? 'front_desk'
       : input.preset === 'instructor' ? 'coach'
       : input.preset === 'manager' ? 'school_lead'
