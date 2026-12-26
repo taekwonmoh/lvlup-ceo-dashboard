@@ -19,9 +19,9 @@
       { key: 'daysInAdvance', label: 'Days ahead', kind: 'whole', when: 'limitFutureBooking' },
       { key: 'bookingCutoffMinutes', label: 'Booking closes this long before class', kind: 'span', help: '0 keeps booking open until class starts.' },
       { key: 'allowBookAfterStart', label: 'Families can book after class starts', kind: 'switch' },
-      { head: 'Canceling' },
-      { key: 'allowMemberCancel', label: 'Families can cancel their own booking', kind: 'switch', help: 'When off, they have to ask the school.' },
-      { key: 'cancelNoticeMinutes', label: 'Notice needed to cancel', kind: 'span', when: 'allowMemberCancel', help: 'A class with its own cancel time keeps it.' },
+      { head: 'Canceling', lvlup: true },
+      { key: 'allowMemberCancel', lvlup: true, label: 'Families can cancel their own booking', kind: 'switch', help: 'When off, they have to ask the school.' },
+      { key: 'cancelNoticeMinutes', lvlup: true, label: 'Notice needed to cancel', kind: 'span', when: 'allowMemberCancel', help: 'A class with its own cancel time keeps it.' },
       { head: 'Who can book' },
       { key: 'requireCardOnFile', label: 'A saved card or bank account is needed to book', kind: 'switch', help: 'Starts to apply when the CRM bills tuition at this school. Until then nobody needs one.' },
       { key: 'blockWhenOverdue', label: 'Stop bookings when a payment is overdue', kind: 'switch', help: 'Staff can still book them with a reason.' },
@@ -264,6 +264,9 @@
     return out;
   }
 
+  /** The fields of a page, without the ones about canceling on the Go Ninja side. */
+  function fieldsOf(ctx, form) { return ctx.ninja ? FIELDS[form].filter(function (field) { return !field.lvlup; }) : FIELDS[form]; }
+
   function saveBar(form, dirty, busy, text) {
     return '<p class="set-problem" id="set-problem" role="alert">' + (text || '') + '</p>' +
       '<div class="set-bar"><button type="button" class="big" data-act="set-undo" data-form="' + form + '"' + (dirty && !busy ? '' : ' disabled') + '>Undo changes</button>' +
@@ -298,7 +301,7 @@
         '<p class="set-help">These come from the email and text accounts and are not edited here.</p>';
     }
     var opts = { form: page, locked: section.ownerOnly, notes: notesFor(section) };
-    var fields = FIELDS[page];
+    var fields = fieldsOf(ctx, page);
     // Go Ninja keeps the staff rules. Everything from the first heading on is what families do online.
     if (section.goNinja) fields = fields.slice(0, fields.findIndex(function (field) { return field.head; }));
     var rows = fields.map(function (field) {
@@ -306,7 +309,7 @@
       if (field.needs && !section[field.needs]) return '';
       return fieldHtml(ctx, field, section.values, draft, opts);
     }).join('');
-    var dirty = changesOf(FIELDS[page], section.values, draft).any;
+    var dirty = changesOf(fieldsOf(ctx, page), section.values, draft).any;
     return intro + '<div class="card set-card">' + rows + after + '</div>' +
       saveBar(page, dirty, state(ctx.ui).busy, ctx.esc(sc.problems[page] || '')) + (page === 'memberships' ? link('What this school sells, and every price, is on the Memberships page.', '#memberships', 'Open memberships') : '');
   }
@@ -418,9 +421,9 @@
     return '<div class="card set-card"><p>' + text + '</p><a class="big set-go" href="' + href + '">' + label + '</a></div>';
   }
 
-  function unsaved(sc, page) {
+  function unsaved(ctx, sc, page) {
     var section = sc && sc.body && sc.body.sections[page];
-    return !!section && !!sc.drafts[page] && changesOf(FIELDS[page], section.values, sc.drafts[page]).any;
+    return !!section && !!sc.drafts[page] && changesOf(fieldsOf(ctx, page), section.values, sc.drafts[page]).any;
   }
 
   function body(ctx, page) {
@@ -450,16 +453,17 @@
   function page(ctx) {
     var st = state(ctx.ui);
     var sc = schoolState(ctx);
-    // Only an owner can compare a GymDesk file.
-    var menu = MENU.filter(function (row) { return row[0] !== 'import' || ctx.importHtml; });
+    // Only an owner can compare a GymDesk file. The rules for holds and for leaving are not on the Go Ninja side:
+    // it sells sessions. They are still in Both, for every location.
+    var menu = MENU.filter(function (row) { return (row[0] !== 'import' || ctx.importHtml) && !(ctx.ninja && row[0] === 'memberships'); });
     var here = menu.filter(function (row) { return row[0] === st.page; })[0] || menu[0];
     var place = here[0] === 'staff' || !sc ? '' : ' · ' + ctx.school(sc.id);
     return '<h1>Settings</h1><div class="set-desk"><nav class="set-menu" aria-label="Settings pages">' + menu.map(function (row) {
       var on = row[0] === here[0];
-      return '<button type="button" data-act="set-page" data-id="' + row[0] + '"' + (on ? ' class="on" aria-current="page"' : '') + '>' + row[1] + (unsaved(sc, row[0]) ? '<i title="Not saved">•</i>' : '') + '</button>';
+      return '<button type="button" data-act="set-page" data-id="' + row[0] + '"' + (on ? ' class="on" aria-current="page"' : '') + '>' + row[1] + (unsaved(ctx, sc, row[0]) ? '<i title="Not saved">•</i>' : '') + '</button>';
     }).join('') + '</nav>' +
       '<label class="set-picker">Page<select data-act="set-page-pick">' + menu.map(function (row) {
-        return '<option value="' + row[0] + '"' + (row[0] === here[0] ? ' selected' : '') + '>' + row[1] + (unsaved(sc, row[0]) ? ' (not saved)' : '') + '</option>';
+        return '<option value="' + row[0] + '"' + (row[0] === here[0] ? ' selected' : '') + '>' + row[1] + (unsaved(ctx, sc, row[0]) ? ' (not saved)' : '') + '</option>';
       }).join('') + '</select></label>' +
       '<section class="set-body" aria-labelledby="set-title"><h2 id="set-title">' + here[1] + ctx.esc(place) + '</h2>' + body(ctx, here[0]) + '</section></div>';
   }
@@ -503,7 +507,7 @@
     var sc = schoolState(ctx);
     if (st.busy || !sc || !sc.body) return;
     var section = sc.body.sections[form];
-    var out = changesOf(FIELDS[form], section.values, sc.drafts[form] || {});
+    var out = changesOf(fieldsOf(ctx, form), section.values, sc.drafts[form] || {});
     if (out.error) { sc.problems[form] = out.error; redraw(ctx); return; }
     if (!Object.keys(out.changes).length) return;
     st.busy = true;
@@ -630,7 +634,7 @@
         draft[key] = Object.assign({}, current(field, sc.body.sections[form].values, draft));
         draft[key][part] = value;
       } else draft[key] = value;
-      if (!redrawNow) paint(form, sc, draft);
+      if (!redrawNow) paint(ctx, form, sc, draft);
     } else if (act === 'set-login') {
       st.login[key] = value;
       st.login.touched[key] = true;
@@ -646,10 +650,10 @@
     return true;
   }
 
-  function paint(form, sc, draft) {
+  function paint(ctx, form, sc, draft) {
     var doc = root.document;
     var values = sc.body.sections[form].values;
-    var dirty = changesOf(FIELDS[form], values, draft).any;
+    var dirty = changesOf(fieldsOf(ctx, form), values, draft).any;
     doc.querySelectorAll('.set-bar [data-form="' + form + '"]').forEach(function (button) { button.disabled = !dirty; });
     var example = doc.getElementById('set-example');
     if (example) example.innerHTML = exampleHtml(values, draft);

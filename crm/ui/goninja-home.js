@@ -67,7 +67,7 @@
       return '<li><div class="gn-row-words"><strong class="gn-name">' + ctx.esc(k.titled(kid)) + '</strong>' + k.pickupHtml(ctx, kid) + k.allergyHtml(ctx, kid) + k.noteHtml(ctx, kid) + '</div>' + k.visitHtml(ctx, kid, desk.how(ctx, answer.body, kid)) + '</li>';
     }).join('');
     return section('After School' + (ctx.locations.length > 1 ? ' in Waunakee' : ''), (html ? '<ul class="gn-rows">' + html + '</ul>' : '<p class="gn-quiet">' + (gone ? 'Everybody was picked up.' : answer.body.camp ? 'No After School today.' : 'Nobody comes today.') + '</p>') +
-      (today.length - gone > list.length ? k.button(ctx, 'gh-go', 'See all ' + today.length + ' kids', { 'data-hash': '#afterschool' }, 'big') : '') + (gone && html ? '<p class="gn-quiet">' + k.plural(gone, 'kid') + ' picked up already.</p>' : ''), all);
+      (today.length - gone > list.length ? k.button(ctx, 'gh-go', 'See all ' + today.length + ' kids', { 'data-hash': '#afterschool' }, 'big') : '') + (gone && html ? '<p class="gn-quiet">' + k.plural(gone, 'kid') + ' picked up already.</p>' : '') + (today.length ? desk.breaksHtml(ctx) : ''), all);
   }
 
   function partyHtml(ctx, list, parties) {

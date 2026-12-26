@@ -634,7 +634,7 @@
     return {
       ui: ui, esc: esc, api: uiLib.api, render: render, toast: toast, when: histWhen,
       schools: schoolOptions(), scope: currentScope(), signedIn: liveSignedIn(), pickSchool: applyScope, importHtml: isAdminStaff() ? adminImportTab : null,
-      school: function (id) { return uiLib.school(id).name; },
+      school: function (id) { return uiLib.school(id).name; }, ninja: sideNow() === 'goninja',
     };
   }
   /** Hides the way in for a login without the Settings right. The server checks it again. */
@@ -1043,7 +1043,7 @@
   function partyCtx() {
     return Object.assign(moneyCtx(), {
       known: !liveDesk() || ui.schoolsKnown === true, allowed: ui.allowedSchools, inView: inView, loadAccept: loadAcceptJs,
-      shown: !!ui.partyScreen && ui.tab === 'today',
+      shown: !!ui.partyScreen && ui.tab === 'today', place: sideNow() === 'goninja' ? window.CrmSide.scope() : '',
     });
   }
   /** Parties in the menus, only for a login with a Go Ninja location. */
@@ -1077,6 +1077,8 @@
       // Written to families of the other side: the text and the people are gone, so it is never sent from here.
       ui.basket = []; ui.msgBody = ''; ui.msgSubject = ''; ui.msgOnly = null; ui.msgReview = null; ui.msgSendKey = ''; ui.composeOpen = false; ui.composeLinkOpen = false; ui.audPreview = null; ui.reviewPreview = null;
       if (ui.filter === 'hold') ui.filter = 'all';
+      ui.pipelineEventId = ''; // an event of the other side would hide everybody, and its box is not on this side
+      ui.audRank = 'all'; ui.audProgram = 'all';
       ui.taxReportSchool = ''; ui.taxReportKey = '';
       if (pipeStages().every(function (b) { return b[0] !== ui.pipelineBucket; })) ui.pipelineBucket = 'leads';
       sideWas = sideNow();
@@ -1529,7 +1531,7 @@
   /** Nothing for an active student, so the list stays short. */
   function statusBit(status) {
     if (!status || status === 'active' || status === 'Active') return '';
-    return ' · ' + ({ hold: 'on hold', cancelled: 'canceled', past_due: 'past due' }[status] || String(status).replace('_', ' '));
+    return ' · ' + ({ hold: 'on hold', cancelled: sideNow() === 'goninja' ? 'left' : 'canceled', past_due: 'past due' }[status] || String(status).replace('_', ' '));
   }
 
   function cmdPalette() {
@@ -2490,7 +2492,7 @@
     return head + memberStageSwitch() + '<h1>' + title + '</h1><p class="lede">' + lede + '</p>' +
       '<label>Search<input id="people-q" placeholder="' + (liveDesk() ? 'Search members' : 'Search the sample studio') + '" value="' + esc(ui.query) + '"></label>' +
       '<div class="chips">' +
-      chip('all', 'All') + chip('active', 'Active') + (sideNow() === 'goninja' ? '' : chip('hold', 'Hold')) + chip('cancelled', 'Canceled') + chip('expired', 'Expired Card') + chip('trial', 'Tag · Trial') + (liveDesk() ? '' : chip('alex', 'Sold by Alex')) +
+      chip('all', 'All') + chip('active', 'Active') + (sideNow() === 'goninja' ? '' : chip('hold', 'Hold')) + (sideNow() === 'goninja' ? chip('cancelled', 'Left') : chip('cancelled', 'Canceled')) + chip('expired', 'Expired Card') + chip('trial', 'Tag · Trial') + (liveDesk() ? '' : chip('alex', 'Sold by Alex')) +
       '</div><div class="stack">' + (rosterStatus || (rows.length ? rows.map(function (row) {
         var statusBit = (row.status === 'hold' || row.status === 'cancelled' || row.status === 'canceled') ? (' · ' + row.status) : '';
         var meta = esc([row.belt, row.tag].filter(Boolean).join(' · ') + (liveDesk() ? '' : statusBit) + ' · ' + uiLib.school(row.school).name);
@@ -4413,10 +4415,11 @@
         eventOption('none', 'Show nothing', ui.eventSpots) +
       '</select></label>' +
       '<p class="meta">Cosmetic only. Booking always stops at the true capacity.</p>';
+    var ninjaSide = sideNow() === 'goninja';
     var visibility = '<fieldset class="event-who"><legend>Who can see &amp; register</legend>' +
       '<label class="checkline"><input type="radio" name="event-all-schools" value="location"' + (ui.eventAllSchools ? '' : ' checked') + '>This location only</label>' +
-      '<label class="checkline"><input type="radio" name="event-all-schools" value="all"' + (ui.eventAllSchools ? ' checked' : '') + '>All LVLUP schools</label>' +
-      '<p class="meta">This location only keeps the host school as the venue and limits members to that school. All LVLUP schools keeps the host venue and opens the event to members at Waunakee, Verona, East Madison, and DeForest.</p></fieldset>' +
+      '<label class="checkline"><input type="radio" name="event-all-schools" value="all"' + (ui.eventAllSchools ? ' checked' : '') + '>' + (ninjaSide ? 'Both Go Ninja locations' : 'All LVLUP schools') + '</label>' +
+      '<p class="meta">' + (ninjaSide ? 'Only the families of that location can sign up, or the families of Waunakee and Verona. The event stays where it is.' : 'This location only keeps the host school as the venue and limits members to that school. All LVLUP schools keeps the host venue and opens the event to members at Waunakee, Verona, East Madison, and DeForest.') + '</p></fieldset>' +
       '<label class="portal-toggle"><input id="event-portal" type="checkbox"' + (ui.eventPortal ? ' checked' : '') + '>' +
       '<span><strong>Also show in LVLUP Member Portal</strong>' + livePill +
       '<small>On by default for Summer Camp and Parents\' Night Out at Go Ninja Waunakee and Go Ninja Verona. You can change it for any event.</small></span></label>' +
@@ -5308,12 +5311,13 @@
     var soldOut = full ? '<span class="badge bad">Sold Out</span>' : '';
     var hidden = row.hiddenFromStudents ? '<span class="badge">Hidden</span>' : '';
     var openAll = row.allSchools === true || row.all_schools === true || !row.locationId;
-    var ninja = String(row.locationId || '').indexOf('goninja') === 0 || row.brand === 'goninja';
+    // The server sends this side only its own events, also one that names no location.
+    var ninja = sideNow() === 'goninja' || String(row.locationId || '').indexOf('goninja') === 0 || row.brand === 'goninja';
     var scopeBadge = openAll
       ? '<span class="badge">' + (ninja ? 'All Go Ninja schools' : 'All LVLUP schools') + '</span>'
       : '<span class="badge">' + esc(place) + ' only</span>';
     var rankPills = window.CrmRankEvents ? window.CrmRankEvents.eventBadges(row, esc) : '';
-    return '<article class="card ev-manage ' + (row.brand === 'goninja' ? 'goninja' : 'lvlup') + (full ? ' is-full' : '') + '">' +
+    return '<article class="card ev-manage ' + (ninja ? 'goninja' : 'lvlup') + (full ? ' is-full' : '') + '">' +
       '<span class="ev-swatch" style="--ev:' + eventLocColor(row.locationId) + '" aria-hidden="true"></span>' +
       '<div class="ev-manage-top"><div class="ev-manage-head">' +
       '<div class="event-pills"><span class="badge">' + esc(row.type) + '</span>' + (liveEventsOn() ? window.CrmEventsLive.badge(row) : '') + scopeBadge + pill + featured + soldOut + hidden + rankPills + '</div>' +
@@ -8483,7 +8487,7 @@
   // HAVE or HAVE NOT registered for it. Only rendered when live events exist to pick,
   // so the default (no control, all students) is unchanged in sample/preview mode.
   function pipeEventFilter() {
-    var events = ui.pipelineEvents || [];
+    var events = sideNow() === 'goninja' ? [] : ui.pipelineEvents || [];
     if (!events.length) return '';
     var eventOpts = [['', 'All students (no event filter)']].concat(events.map(function (ev) {
       var when = String(ev.startsOn || ev.starts_on || '').slice(0, 10);
@@ -8615,7 +8619,7 @@
     if (ui.audRank !== 'all') belts[ui.audRank] = true;
     function place(name) { var at = BELT_ORDER.indexOf(name); return at < 0 ? BELT_ORDER.length : at; }
     return {
-      programs: [['all', 'All programs']].concat(AUD_PROGRAMS.filter(function (row) { return codes[row[0]]; })),
+      programs: [['all', 'All programs']].concat(AUD_PROGRAMS.filter(function (row) { return codes[row[0]] && (sideNow() !== 'goninja' || row[0] === 'goninja'); })),
       ranks: [['all', 'All ranks']].concat(Object.keys(belts).sort(function (a, b) { return place(a) - place(b) || a.localeCompare(b); }).map(function (name) { return [name, name]; })),
     };
   }
@@ -8759,7 +8763,7 @@
       '<button type="button" class="chip' + (isText ? ' on' : '') + '" data-act="aud-channel" data-channel="sms">Text (SMS)</button>' +
       '<button type="button" class="chip' + (!isText ? ' on' : '') + '" data-act="aud-channel" data-channel="email">Email</button></div>';
 
-    var emptyRecipients = '<p class="quiet">No recipients yet. Search for a student, or add a school, program, rank, or age filter.</p>';
+    var emptyRecipients = '<p class="quiet">No recipients yet. ' + (sideNow() === 'goninja' ? 'Search for a child, or add a location, program or age filter.' : 'Search for a student, or add a school, program, rank, or age filter.') + '</p>';
     var recipientChips = n ? '<div class="basket-chips">' + basketList + '</div>' : emptyRecipients;
 
     var body = ui.msgBody || '';
@@ -8792,13 +8796,13 @@
     var schoolChips = [['all', sideNow() === 'goninja' ? 'Both locations' : 'All schools']].concat(previewSchools().filter(function (row) { return inSide(row.id); }).map(function (row) { return [row.id, row.name]; }));
     var ageChips = [['all', 'All ages'], ['4-6', 'Ages 4–6'], ['7-12', 'Ages 7–12'], ['13-99', 'Ages 13+']];
     var ageCurrent = (!ui.audAgeMin && !ui.audAgeMax) ? 'all' : (ui.audAgeMin + '-' + ui.audAgeMax);
-    var segment = '<details class="card aud-segment"' + (n ? '' : ' open') + '><summary><span>School, program, rank, and age</span></summary><div class="aud-segment-body">' +
+    var segment = '<details class="card aud-segment"' + (n ? '' : ' open') + '><summary><span>' + (sideNow() === 'goninja' ? 'Location, program and age' : 'School, program, rank, and age') + '</span></summary><div class="aud-segment-body">' +
       '<p class="meta">School</p>' + composeFilterChips('aud-school', ui.audSchool || 'all', schoolChips) +
       '<p class="meta">Program</p>' + composeFilterChips('aud-program', ui.audProgram, opts.programs) +
       (sideNow() === 'goninja' ? '' : '<p class="meta">Rank</p>' + composeFilterChips('aud-rank', ui.audRank, opts.ranks)) +
       '<p class="meta">Age</p>' + composeFilterChips('aud-age', ageCurrent, ageChips) +
       '<div class="aud-grid compose-selects"><label>Program' + sel('aud-program', ui.audProgram, opts.programs) + '</label>' +
-      '<label>Rank' + sel('aud-rank', ui.audRank, opts.ranks) + '</label></div>' +
+      (sideNow() === 'goninja' ? '' : '<label>Rank' + sel('aud-rank', ui.audRank, opts.ranks) + '</label>') + '</div>' +
       '<div class="aud-grid"><label>Min age<input id="aud-agemin" inputmode="numeric" value="' + esc(ui.audAgeMin) + '" placeholder="5"></label>' +
       '<label>Max age<input id="aud-agemax" inputmode="numeric" value="' + esc(ui.audAgeMax) + '" placeholder="12"></label></div>' +
       (liveDesk() && (ui.audAgeMin || ui.audAgeMax) ? '<p class="compose-warn">Ages are not loaded on this screen yet, so an age filter matches nobody. Search for students by name instead.</p>' : '') +
@@ -8842,7 +8846,8 @@
     var id = (ui.basket[0] && ui.basket[0].memberId) || '';
     var row = id ? findPerson(id) : null;
     if (!row) {
-      row = deskPeople().filter(function (p) { return p.role !== 'parent'; })[0] || {};
+      // The name of a child of the other side never stands on this one.
+      row = deskPeople().filter(function (p) { return p.role !== 'parent' && inSide(memberSchoolId(p)); })[0] || {};
     }
     return {
       id: row.id || id,
@@ -8898,9 +8903,9 @@
       open: !!ui.composeLinkOpen,
       query: ui.composeLinkQuery || '',
       school: ui.composeLinkSchool || 'all',
-      schools: (data.schools || []).map(function (row) { return [row.id, row.name]; }),
+      schools: (data.schools || []).filter(function (row) { return inSide(row.id); }).map(function (row) { return [row.id, row.name]; }),
       events: events,
-      plans: mergeLib ? mergeLib.MEMBERSHIP_SIGNUP_LINKS : [],
+      plans: mergeLib ? mergeLib.MEMBERSHIP_SIGNUP_LINKS.filter(function (row) { return inSide(row.locationId); }) : [],
     };
   }
 

@@ -77,6 +77,9 @@ html[data-side="goninja"] body[data-app="staff"] .desk { background: transparent
 html[data-side="goninja"] body[data-app="staff"] .utility { display: none; }
 html[data-side="goninja"] body[data-app="staff"] .school-bar { top: 0; background: #fff; -webkit-backdrop-filter: none; backdrop-filter: none; border-bottom: 1px solid var(--line); }
 html[data-side="goninja"] .compose-header-btn { font-weight: 700; }
+/* These two borders are written in light blue in the pages of today. */
+html[data-side="goninja"] .pd-time.booked { border-color: #f0c4c4; border-left-color: var(--accent); }
+html[data-side="goninja"] .badge.portal { border-color: #f0c4c4; }
 /* The register offers every location of the login. On this side it offers this side's only. */
 html[data-side="goninja"] [data-act="pos-school"]:not([data-id^="goninja"]) { display: none; }
 

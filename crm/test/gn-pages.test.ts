@@ -1351,3 +1351,16 @@ test('while camps are off, Today never says that nothing is coming up: it says w
   assert.equal(/not in the CRM yet/.test((await boot('#today', sides(['goninjaW']), 'goninjaW')).html()), false);
   assert.equal(/not in the CRM yet/.test((await boot('#today', {}, 'all')).html()), false);
 });
+
+test('while camps are off, Today and After School say that a school break still counts as a school day', async () => {
+  const sides = (camps: string[]) => ({ sides: { list: ['both', 'lvlup', 'goninja'], start: 'both', goninja: ['goninjaW', 'goninjaV'], lvlup: ['waunakee'], afterSchool: ['goninjaW'], camps } });
+  const WORDS = 'The CRM does not know school breaks and no-school days yet. It counts every weekday as a school day.';
+  for (const hash of ['#today', '#afterschool']) {
+    (await boot(hash, sides([]))).has(WORDS);
+    // With camps on, the no-school days are in the CRM and nobody comes on them.
+    assert.equal((await boot(hash, sides(['goninjaW']))).text().includes(WORDS), false, hash);
+  }
+  // A Saturday: nobody comes, so there is no number to doubt.
+  const saturday = ninja(sides([])).after.map((one: any) => ({ ...one, comesToday: false, visit: null }));
+  assert.equal((await boot('#today', { ...sides([]), after: saturday })).text().includes(WORDS), false);
+});

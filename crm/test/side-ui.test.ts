@@ -382,3 +382,154 @@ test('after Sign out nobody sees the children of the one before, and the next lo
   assert.equal(/Milo|Peanuts/.test(html()), false);
   assert.ok(read() > before);
 });
+
+test('Parties follows the location at the top, so times are never added at another one', async () => {
+  const boards = (S: any) => S.calls.filter((row: any) => row.path === '/v1/parties/board').map((row: any) => new URLSearchParams(row.query).get('locationId'));
+  const { desk, S, html, text } = await boot('#parties', ninja(), NINJA);
+  assert.deepEqual([...new Set(boards(S))], ['goninjaW']);
+  assert.match(html(), /<h1>Parties<\/h1><p class="lede">Go Ninja Waunakee<\/p>/);
+  assert.equal(html().includes('data-act="pd-loc"'), false, 'one place to choose the location, not two');
+  S.calls.length = 0;
+  desk.click('sd-pick', { 'data-id': 'goninjaV' });
+  await desk.settle();
+  assert.deepEqual([...new Set(boards(S))], ['goninjaV']);
+  assert.match(html(), /<h1>Parties<\/h1><p class="lede">Go Ninja Verona<\/p>/);
+  // With both locations at the top the page has its own two buttons, and starts where it was.
+  desk.click('sd-pick', { 'data-id': 'all' });
+  await desk.settle();
+  assert.deepEqual([...html().matchAll(/data-act="pd-loc" data-id="(\w+)" aria-pressed="(\w+)"/g)].map((row) => row.slice(1, 3).join()), ['goninjaW,false', 'goninjaV,true']);
+  desk.click('pd-loc', { 'data-id': 'goninjaW' });
+  desk.click('sd-pick', { 'data-id': 'goninjaV' });
+  await desk.settle();
+  assert.match(text(), /Parties Go Ninja Verona/);
+  // On Both the page is the one of today.
+  assert.match((await boot('#parties')).html(), /data-act="pd-loc"/);
+});
+
+test('Settings on the Go Ninja side has nothing about holds or canceling, and Both still has all of it', async () => {
+  const FORM = { limitFutureBooking: false, daysInAdvance: 14, bookingCutoffMinutes: 120, allowBookAfterStart: false, allowMemberCancel: true, cancelNoticeMinutes: 1440, requireCardOnFile: true, blockWhenOverdue: true, familiesSeeWhoBooked: true };
+  const settings = { status: 200, body: { locationId: 'goninjaW', sections: { info: { values: { name: 'Go Ninja Waunakee' }, version: 'i1' }, booking: { values: FORM, version: 'b1', notes: [] }, memberships: { values: { cancelNoticeDays: 30, holdMaxDays: null, holdsPerYear: null }, version: 'm1', goNinja: true } }, status: { connections: [] }, can: {} } };
+  const WORDS = /\bhold|cancel|Holds/i;
+  const open = async (S: any, saved: Record<string, string>) => { S.replies['/v1/settings/goninjaW'] = settings; return boot('#settings', S, saved); };
+  const page = async (at: any, id: string) => { at.desk.click('set-page', { 'data-id': id }); await at.desk.settle(); return at.html().slice(at.html().indexOf('<h1>Settings')); };
+  const side = await open(ninja(), NINJA);
+  for (const id of ['info', 'booking', 'memberships']) assert.equal(WORDS.test((await page(side, id)).replace(/data-act="[^"]*"/g, '').split('</section>')[0]), false, id);
+  const booking = await page(side, 'booking');
+  assert.match(booking, /Class booking · Go Ninja Waunakee[\s\S]*Booking closes this long before class[\s\S]*Who can book/);
+  assert.equal(/data-id="memberships"/.test(booking), false);
+
+  const S = ninja();
+  const both = await open(S, { lvlupStaffSchoolScope: 'goninjaW' });
+  both.desk.click('school-pick', { 'data-id': 'goninjaW' });
+  await both.desk.settle();
+  assert.match(await page(both, 'booking'), /Families can cancel their own booking/);
+  assert.match(await page(both, 'memberships'), /Days of notice to cancel a membership/);
+  // Typed on Both and not saved: it is not on the page of the side, so Save there does not send it.
+  await page(both, 'booking');
+  both.desk.type('set-field', { 'data-form': 'booking', 'data-key': 'allowMemberCancel' }, false);
+  both.desk.click('sd-set', { 'data-side': 'goninja' });
+  await both.desk.settle();
+  both.desk.click('sd-pick', { 'data-id': 'goninjaW' });
+  await both.desk.settle();
+  both.desk.click('people-view', { 'data-view': 'settings' });
+  await both.desk.settle();
+  assert.equal(/Not saved|\(not saved\)/.test(await page(both, 'booking')), false);
+  assert.match(both.html(), /data-act="set-save" data-form="booking" disabled/);
+  both.desk.click('set-save', { 'data-form': 'booking' });
+  await both.desk.settle();
+  assert.deepEqual(S.calls.filter((row: any) => row.method === 'PATCH' && row.path.startsWith('/v1/settings/')), []);
+});
+
+const CHILDREN = { status: 200, body: { members: [
+  { id: '00000000-0000-4000-8000-00000000a001', firstName: 'Lola', lastName: 'Village', locationId: 'waunakee', status: 'active', planName: 'Standard', program: 'taekwondo', rankName: 'Orange Belt' },
+  { id: '00000000-0000-4000-8000-00000000a002', firstName: 'Nico', lastName: 'Jump', locationId: 'goninjaW', status: 'active', planName: 'After School', program: 'taekwondo' },
+] } };
+
+test('Compose on the Go Ninja side never shows the name of an LVLUP child, an LVLUP link, or a rank', async () => {
+  const open = async (side: string | null, members = CHILDREN) => {
+    const at = await boot('#members', ninja({ replies: { '/v1/members': members } }), side ? { lvlupStaffSide: JSON.stringify({ side, [side]: 'all' }) } : {});
+    at.desk.click('compose-open');
+    await at.desk.settle();
+    return at;
+  };
+  const sheet = (html: string) => html.slice(html.indexOf('data-compose="sheet"'));
+  const go = await open('goninja');
+  assert.match(sheet(go.html()), /How it reads to Nico Jump/);
+  // An After School plan can be filed under Taekwondo. That word is not a choice here.
+  assert.equal(/Lola|Village|\brank\b|Taekwondo/i.test(sheet(go.html())), false);
+  assert.match(sheet(go.html()), /<summary><span>Location, program and age<\/span>/);
+  // Nobody of this side is loaded: no name at all.
+  const nobody = await open('goninja', { status: 200, body: { members: [CHILDREN.body.members[0]] } });
+  assert.match(sheet(nobody.html()), /<strong>How it reads<\/strong>/);
+  assert.match(sheet((await open('lvlup')).html()), /How it reads to Lola Village/);
+  const both = await open(null);
+  assert.match(sheet(both.html()), /How it reads to Lola Village/);
+  assert.match(sheet(both.html()), /Taekwondo/);
+  assert.match(sheet(both.html()), /School, program, rank, and age/);
+
+  go.desk.click('compose-links');
+  await go.desk.settle();
+  const state = (at: any) => { at.desk.click('compose-link-open'); return at.html().slice(at.html().indexOf('data-compose="links"')); };
+  assert.equal(/Black Belt|Mini Tigers|East Madison/.test(state(go)), false);
+  assert.match(state(go), /Movement Academy/);
+  assert.match(state(both), /Black Belt Journey/);
+});
+
+test('the shop, Members and Events of the Go Ninja side use its own words', async () => {
+  const camp = (more: object) => ({ id: '00000000-0000-4000-8000-00000000b001', title: 'Night', name: 'Night', type: 'other', eventType: 'other', date: '2027-02-20', endDate: '2027-02-20', time: '18:00', published: true, brand: 'goninja', ...more });
+  const events = { status: 200, body: { charges: false, events: [camp({ locationId: '', allSchools: true })] } };
+  const shop = await boot('#pos', ninja(), NINJA);
+  assert.match(shop.html(), /id="pos-q"[^>]*placeholder="Shirt or size"/);
+  assert.match((await boot('#pos')).html(), /id="pos-q"[^>]*placeholder="Tee, belt, or size"/);
+  const members = await boot('#members', ninja(), NINJA);
+  assert.match(members.html(), /data-id="cancelled"[^>]*>Left</);
+  assert.equal(/Canceled/.test(members.text()), false);
+  assert.match((await boot('#members')).html(), /data-id="cancelled"[^>]*>Canceled</);
+  const page = await boot('#events', ninja({ replies: { '/v1/desk/events': events } }), NINJA);
+  assert.match(page.html(), /class="badge">All Go Ninja schools</);
+  assert.match(page.html(), /class="card ev-manage goninja"/);
+  assert.equal(/All LVLUP schools/.test(page.html()), false);
+  page.desk.click('event-new');
+  await page.desk.settle();
+  assert.match(page.html(), /value="all">Both Go Ninja locations<\/label>/);
+  assert.equal(/All LVLUP schools|DeForest/.test(page.html()), false);
+});
+
+test('Find says that a child left, not that somebody canceled, on the Go Ninja side only', async () => {
+  const gone = { status: 200, body: { members: [{ ...CHILDREN.body.members[1], status: 'cancelled' }] } };
+  const hint = async (saved: Record<string, string>) => {
+    const { desk, html } = await boot('#members', ninja({ replies: { '/v1/members': gone } }), saved);
+    desk.click('cmd-open');
+    desk.typeInto('cmd-q', 'Nico');
+    await desk.settle();
+    return html().slice(html().lastIndexOf('id="cmd-q"')).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+  };
+  const side = await hint(NINJA);
+  assert.match(side, /Nico Jump.*· left/);
+  assert.equal(/cancel/i.test(side), false);
+  assert.match(await hint({}), /Nico Jump.*· canceled/);
+});
+
+test('Leads on the Go Ninja side has no filter with LVLUP events, also when it comes from Both', async () => {
+  const S = ninja();
+  const { desk, html } = await boot('#leads', S);
+  assert.match(html(), /<select id="pipe-event">[\s\S]*Winter Camp/);
+  desk.fire('change', { target: { id: 'pipe-event', value: 'e1', getAttribute: () => null, closest: () => null, matches: () => false, classList: { contains: () => false } } });
+  await desk.settle();
+  assert.ok(S.calls.some((row: any) => row.path === '/v1/members/pipeline' && /eventId=e1/.test(row.query)));
+  S.calls.length = 0;
+  desk.click('sd-set', { 'data-side': 'goninja' });
+  desk.click('sd-pick', { 'data-id': 'goninjaW' });
+  await desk.settle();
+  desk.click('member-stage', { 'data-stage': 'leads' });
+  await desk.settle();
+  assert.match(html(), /<h1>Leads<\/h1>/);
+  assert.equal(/pipe-event|Winter Camp/.test(html()), false);
+  const asked = S.calls.filter((row: any) => row.path === '/v1/members/pipeline');
+  assert.ok(asked.length && asked.every((row: any) => !/eventId/.test(row.query)), 'and the event picked before does not hide anybody');
+});
+
+test('party times and event labels have no blue border on the Go Ninja side', () => {
+  const css = readFileSync(new URL('../ui/side.css', import.meta.url), 'utf8');
+  for (const name of ['.pd-time.booked', '.badge.portal']) assert.match(css, new RegExp('html\\[data-side="goninja"\\] ' + name.replace(/\./g, '\\.') + ' \\{ border-color: #f0c4c4;'));
+});

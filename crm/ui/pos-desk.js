@@ -933,7 +933,7 @@
     var receiptHtml = receipt ? renderReceipt(ctx, receipt) : '';
 
     return '<section class="pos-register" aria-label="Register">' +
-      '<div class="pos-layout"><div><label>Search products<input id="pos-q" value="' + esc(productQuery) + '" placeholder="Tee, belt, or size" autocomplete="off"></label>' +
+      '<div class="pos-layout"><div><label>Search products<input id="pos-q" value="' + esc(productQuery) + '" placeholder="' + (root.CrmSide && root.CrmSide.now() === 'goninja' ? 'Shirt or size' : 'Tee, belt, or size') + '" autocomplete="off"></label>' +
       '<div class="pos-grid">' + grid + '</div>' + moreButton(found.length) + '</div>' +
       '<div class="card pos-cart"><h2>Cart</h2>' +
       '<p class="meta">Selling at</p><div class="chips">' + schoolChips + '</div>' +
