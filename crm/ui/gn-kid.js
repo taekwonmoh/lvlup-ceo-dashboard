@@ -348,9 +348,6 @@
     sheet = null; form = null; opener = '';
   }
 
-  /** Forms of another page that use the people rows here. It returns that form's values, or null. */
-  var guest = null;
-
   function handle(act, el, ctx) {
     if (String(act || '').indexOf('gk-') !== 0) return false;
     var key = el.getAttribute('data-key');
@@ -375,13 +372,13 @@
     }
     else if (act === 'gk-leave') { if (el.getAttribute('data-yes')) close(ctx); else form.leave = false; ctx.render(); }
     else if (act === 'gk-save') saveForm(ctx);
-    else { var v = form ? form.values : guest && guest(); if (v) { listTap(act, el, v, ctx); ctx.render(); } }
+    else { var v = form && form.values; if (v) { listTap(act, el, v, ctx); ctx.render(); } }
     return true;
   }
   function onInput(target, ctx) {
     if (target.id === 'gk-other' && sheet) { sheet.name = target.value; return true; }
     if (target.id === 'gk-yes' && sheet) { sheet.yes = target.checked; return true; }
-    var v = form ? form.values : guest && guest();
+    var v = form && form.values;
     if (!v || !typed(v, target)) return false;
     if (target.id === 'gk-f-noAllergies') ctx.render();
     return true;
@@ -410,6 +407,5 @@
     // shared by the other Go Ninja pages
     DAYS: DAYS, NOTHING: NOTHING, UNSURE: UNSURE, said: said, codeOf: codeOf, silent: silent, dayText: dayText, clock: clock, clockOf: clockOf, dayOf: dayOf, plural: plural, newKey: newKey, fullName: fullName, titled: titled,
     ask: ask, forget: forget, stale: stale, each: each, errorHtml: errorHtml, button: button, sheetHtml: sheetHtml, leaveHtml: leaveHtml, factsHtml: factsHtml, field: field,
-    lend: function (fn) { guest = fn; },
   };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -1066,6 +1066,7 @@
     pullForSchool();
     pullLiveEvents();
     if (ui.inboxView === 'family') pullThreads();
+    if (ui.actorLead && sideNow() !== 'goninja' && window.CrmCheckIn) window.CrmCheckIn.loadAhead(checkInCtx());
     if (center()) center().poll(centerCtx());
     if (ui.tab === 'people' && ui.peopleView === 'pipeline') pullPipeline();
     if (!quiet) render();
@@ -12375,7 +12376,7 @@
       ui.access = res.body.access || null;
       ui.mayPublish = !res.body.platformRole || ['owner', 'school_lead', 'ops'].indexOf(res.body.platformRole) >= 0;
       ui.actorLead = res.body.role === 'admin' || res.body.platformRole === 'owner' || res.body.platformRole === 'school_lead';
-      if (ui.actorLead && liveDesk()) window.CrmCheckIn.loadAhead(checkInCtx());
+      if (ui.actorLead && liveDesk() && sideNow() !== 'goninja') window.CrmCheckIn.loadAhead(checkInCtx()); // classes are LVLUP's
       uiLib.api('/v1/me/prefs').then(function (prefs) {
         var saved = prefs.ok && prefs.body ? prefs.body.home_school : '';
         if (saved && saved !== (store.schoolScope || 'all') && sideNow() === 'both') applyScope(saved, true);

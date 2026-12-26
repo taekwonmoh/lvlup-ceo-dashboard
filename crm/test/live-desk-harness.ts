@@ -34,7 +34,8 @@ function fits(query: string, width: number) {
   return (!min || width >= Number(min[1])) && (!max || width <= Number(max[1]));
 }
 
-export function bootDesk(hash: string, first: Answer, width = 0) {
+/** `saved` is what this browser already had in localStorage. */
+export function bootDesk(hash: string, first: Answer, width = 0, saved: Record<string, string> = {}) {
   let answer = first;
   const calls: string[] = [];
   /** Form fields a test has filled in, by element id. */
@@ -49,13 +50,15 @@ export function bootDesk(hash: string, first: Answer, width = 0) {
   const body = node();
   const session = memory();
   session.setItem('test', '1');
+  const kept = memory();
+  for (const [key, value] of Object.entries(saved)) kept.setItem(key, value);
   const context: Record<string, unknown> = {
     console, URL, URLSearchParams, Promise, Intl,
     location: { href: 'https://staff.lvlupma.com/crm/' + hash, pathname: '/crm/', search: '', hash, hostname: 'staff.lvlupma.com', origin: 'https://staff.lvlupma.com' },
     history: { replaceState() {}, pushState() {} },
     navigator: { userAgent: 'test', clipboard: null },
     sessionStorage: session,
-    localStorage: memory(),
+    localStorage: kept,
     matchMedia: (query: string) => ({ matches: width > 0 && fits(query, width), addEventListener() {}, addListener() {} }),
     innerWidth: width || 1280, innerHeight: 900, scrollY: 0, scrollTo() {},
     addEventListener() {}, removeEventListener() {},
