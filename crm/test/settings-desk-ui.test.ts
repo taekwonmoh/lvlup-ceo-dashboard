@@ -311,3 +311,24 @@ test('Go Ninja: the staff rules are there, and nothing for families to turn on',
   assert.match(desk.html(), /Go Ninja classes are sold by the session/);
   assert.doesNotMatch(desk.html(), /set-memberships-family|Families can|Holds families place|testing cycle/);
 });
+
+test('automatic check-in is a switch and a first day, and only an owner can touch it', async () => {
+  const section = (values = {}, ownerOnly: string[] = []) => ({ ...booking, values: { ...booking.values, autoCheckin: false, autoCheckinFrom: null, ...values }, ownerOnly, checkinWorks: true });
+  const loaded = (row: object) => () => { const all = body(); all.sections.booking = row; return ok(all); };
+  const desk = boot('#settings', { load: loaded(section()), write: (_path, sent) => ok({ section: section(sent.changes) }) });
+  await desk.settle();
+  await desk.go('booking');
+  assert.match(desk.html(), /Check students in when class starts/);
+  assert.doesNotMatch(desk.html(), /type="date"/, 'no day to pick until it is on');
+  desk.set('booking', 'autoCheckin', true);
+  desk.set('booking', 'autoCheckinFrom', '2027-01-02');
+  await desk.save('booking');
+  assert.deepEqual(desk.sent[0].body.changes, { autoCheckin: true, autoCheckinFrom: '2027-01-02' });
+  assert.match(desk.html(), /type="date"[^>]*value="2027-01-02"/);
+  const manager = boot('#settings', { load: loaded(section({ autoCheckin: true, autoCheckinFrom: '2027-01-02' }, ['autoCheckin', 'autoCheckinFrom'])) });
+  await manager.settle();
+  await manager.go('booking');
+  assert.match(manager.html(), /Only an owner can change automatic check-in/);
+  assert.match(manager.html(), /data-key="autoCheckin" disabled/);
+  assert.match(manager.html(), /data-key="autoCheckinFrom" disabled/);
+});

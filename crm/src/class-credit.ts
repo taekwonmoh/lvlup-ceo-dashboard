@@ -4,7 +4,9 @@
  * A non-cancelled booking on a scheduled class that has already started counts
  * as attended. Historical attendance and check-in rows still count, and a
  * session that has both a booking and a check-in counts once. Future bookings,
- * waitlist seats, cancelled classes, and cancelled bookings do not count.
+ * waitlist seats, cancelled classes, and cancelled bookings do not count. Neither
+ * does a booking the automatic check-in refused (a hold, an ended membership, a
+ * missing waiver), until a person checks the student in.
  *
  * This module reads existing tables. It does not drop tables or delete rows.
  */
@@ -94,6 +96,7 @@ export function classCreditCountSql(opts: {
           and s.status = 'scheduled'
           and s.starts_at <= now()
           and coalesce(b.counts_toward_rank, true) = true
+          and b.auto_checkin_note is null
           ${onOrAfter(sessionDay, since, nullable)}
      ) sess)
     +
@@ -139,6 +142,7 @@ export function classCreditCountSql(opts: {
           and s2.status = 'scheduled'
           and s2.starts_at <= now()
           and coalesce(b2.counts_toward_rank, true) = true
+          and b2.auto_checkin_note is null
           and ${sessionDay2} = days.d
           ${onOrAfter(sessionDay2, since, nullable)}
      ))

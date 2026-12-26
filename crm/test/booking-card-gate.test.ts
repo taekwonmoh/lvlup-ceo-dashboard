@@ -79,9 +79,11 @@ function makeMock(billing = false) {
     if (q.includes('membership_location_access') && q.includes('as ok')) {
       return { rows: [{ ok: true }], rowCount: 1 };
     }
-    if (q.includes('select member_id from bookings') && q.includes('member_id = any')) {
+    if (q.includes('select member_id, status from bookings') && q.includes('member_id = any')) {
       return empty;
     }
+    // Staff marked nobody here "Did not come".
+    if (q.includes("status = 'no_show' limit 1")) return { rows: [], rowCount: 0 };
     if (q.includes('from bookings where session_id') && q.includes('and member_id =') && q.includes("'booked', 'waitlist'")) {
       const held = bookings.find(b => b.sessionId === String(params[0]) && b.memberId === String(params[1]) && (b.status === 'booked' || b.status === 'waitlist'));
       return held ? { rows: [{ id: held.id, status: held.status }], rowCount: 1 } : empty;

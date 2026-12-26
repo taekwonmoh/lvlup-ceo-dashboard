@@ -65,6 +65,8 @@ import { handleMyReceipts, handleStaffReceipts, isMyReceiptsPath, isStaffReceipt
 import { handleDesk } from '../../src/desk.ts';
 import { handleProductivity } from '../../src/productivity.ts';
 import { handleStudio } from '../../src/studio-ops.ts';
+import { isCamePath, markCame } from '../../src/auto-checkin.ts';
+import { isWillNotCheckInPath, willNotCheckIn } from '../../src/auto-checkin-ahead.ts';
 import { isCheckinPath, isUndoCheckinPath, recordCheckin, undoCheckin } from '../../src/door-checkin.ts';
 import { bookClassSeat, cancelClassSeat, isBookingPath } from '../../src/booking-capacity.ts';
 import { isAccountAdjustmentPath, isOldRefundPath, postAccountAdjustment, refuseOldRefund } from '../../src/refunds.ts';
@@ -1344,6 +1346,12 @@ export async function dispatchCrm(input: {
     // check-in paths read. Staff/admin, school-scoped, gated by SCHEDULE_BUILDER_ENABLED:
     // while off, create/update/publish are PREVIEW (validate + report what WOULD be
     // written, persist nothing). Reads (list) are always live. Never charges or sends.
+    if (isCamePath(method, parts)) {
+      return await markCame(pool as unknown as SqlPool, actor, parts[3], await readJson(), env);
+    }
+    if (isWillNotCheckInPath(method, parts)) {
+      return await willNotCheckIn(pool as unknown as SqlPool, actor, url.searchParams, env);
+    }
     if (isClassSessionPath(method, parts)) {
       return await handleClassSession({
         method, parts, actor, env, search: url.searchParams,

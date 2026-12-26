@@ -1900,6 +1900,7 @@
       scope: store.schoolScope || 'all', school: uiLib.school, time: rules.prettyTime,
       sessions: ui.liveSessions, sessionsError: ui.liveSessionsError, classes: liveClassesToday(),
       clockUrl: window.CrmLivePages.clockUrl, canSell: can('pos'), canEnroll: !ui.actorCoach,
+      ahead: ui.actorLead ? window.CrmCheckIn.aheadHtml(esc, uiLib.school, store.schoolScope || 'all') : '',
     }) + birthdaysInClassHtml(hqData()) + partyTeaser();
     var note = ui.liveNote ? uiLib.liveNote(ui.liveNote) : '';
     return note + (ui.canFinance ? pulse + desk : desk + pulse) + uiLib.signCard('staff');
@@ -3869,12 +3870,20 @@
     });
   }
 
+  function attendanceWord(row) {
+    if (row.source !== 'booking') return 'checked in';
+    if (row.status === 'no_show' || row.status === 'released') return 'did not come';
+    if (row.status === 'cancelled' || row.status === 'late_cancel') return 'canceled';
+    if (row.status === 'waitlist') return 'on the waitlist';
+    return row.notCheckedIn ? 'not checked in' : 'booked';
+  }
+
   function memberHistoryHtml(who) {
     if (!who || !who.live) return '';
     var desk = (ui.memberDesk && ui.memberDesk[who.id]) || null;
     if (!desk) return '<h2>Attendance</h2><p class="quiet">Loading attendance.</p><h2>Payment history</h2><p class="quiet">Loading payments.</p>';
     var attendance = (desk.attendance || []).slice(0, 12).map(function (row) {
-      return '<div class="card"><strong>' + esc(row.className || 'Class') + '</strong><div class="meta">' + esc((row.date ? rules.prettyDate(row.date) : '') + (row.source === 'booking' ? ' · booked' : ' · checked in')) + '</div></div>';
+      return '<div class="card"><strong>' + esc(row.className || 'Class') + '</strong><div class="meta">' + esc((row.date ? rules.prettyDate(row.date) : '') + ' · ' + attendanceWord(row)) + '</div></div>';
     }).join('') || '<p class="quiet">No attendance on file yet.</p>';
     if (desk.canSeeMoney === false) return '<h2>Attendance</h2>' + attendance;
     return '<h2>Attendance</h2>' + attendance + '<h2>Payment history</h2>' + window.CrmTransactions.memberHtml(moneyCtx(), desk.payments);
@@ -5684,7 +5693,7 @@
     ui.liveSessionRosterError = '';
     uiLib.api('/v1/schedule/sessions/' + encodeURIComponent(id) + '/roster').then(function (res) {
       if (ui.classOpen !== id) return;
-      if (res.ok && res.body && Array.isArray(res.body.roster)) ui.liveSessionRoster = res.body.roster;
+      if (res.ok && res.body && Array.isArray(res.body.roster)) { ui.liveSessionRoster = res.body.roster; ui.liveSessionCanMark = res.body.canMark === true; }
       else ui.liveSessionRosterError = res.offline ? 'The CRM did not answer. This list did not load.' : 'This list did not load.';
       ui.holdScroll = true;
       render();
@@ -5702,11 +5711,10 @@
     if (!ui.liveSessionRoster.length) return '<p class="quiet">No one is booked in this class yet.</p>';
     function line(row) {
       var name = ((row.firstName || '') + ' ' + (row.lastName || '')).trim() || 'Student';
-      var state = row.kind === 'trial' || !row.memberId ? '<span class="badge">Trial</span>'
-        : cls.date === store.today ? window.CrmCheckIn.buttonHtml(esc, { id: row.memberId, name: name, school: cls.locationId }, { sessionId: cls.id, inAt: row.checkedInAt })
-        : (row.checkedInAt || row.attendance === 'present' || row.attendance === 'late') ? '<span class="ci-in">Came</span>' : '';
-      var label = '<strong>' + esc(name) + '</strong>';
-      return '<div class="ci-row">' + (row.memberId ? '<button type="button" class="ci-who" data-act="open-member" data-id="' + esc(row.memberId) + '" data-name="' + esc(name) + '">' + label + '</button>' : '<span class="ci-who">' + label + '</span>') + state + '</div>';
+      var state = row.kind === 'trial' || !row.memberId ? { action: '<span class="badge">Trial</span>' }
+        : window.CrmCheckIn.rosterHtml(esc, { id: row.memberId, name: name, school: cls.locationId }, row, { sessionId: cls.id, today: cls.date === store.today, canMark: ui.liveSessionCanMark });
+      var label = '<strong>' + esc(name) + '</strong>' + (state.note ? '<span class="meta' + (state.good ? ' ci-in' : '') + '">' + esc(state.note) + '</span>' : '');
+      return '<div class="ci-row">' + (row.memberId ? '<button type="button" class="ci-who" data-act="open-member" data-id="' + esc(row.memberId) + '" data-name="' + esc(name) + '">' + label + '</button>' : '<span class="ci-who">' + label + '</span>') + state.action + '</div>';
     }
     var waiting = ui.liveSessionRoster.filter(function (row) { return row.status === 'waitlist'; });
     return ui.liveSessionRoster.filter(function (row) { return row.status !== 'waitlist'; }).map(line).join('') +
@@ -12251,6 +12259,7 @@
       ui.access = res.body.access || null;
       ui.mayPublish = !res.body.platformRole || ['owner', 'school_lead', 'ops'].indexOf(res.body.platformRole) >= 0;
       ui.actorLead = res.body.role === 'admin' || res.body.platformRole === 'owner' || res.body.platformRole === 'school_lead';
+      if (ui.actorLead && liveDesk()) window.CrmCheckIn.loadAhead(checkInCtx());
       uiLib.api('/v1/me/prefs').then(function (prefs) {
         var saved = prefs.ok && prefs.body ? prefs.body.home_school : '';
         if (saved && saved !== (store.schoolScope || 'all')) applyScope(saved, true);
