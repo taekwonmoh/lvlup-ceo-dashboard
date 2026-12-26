@@ -282,9 +282,10 @@ test('a class the student walked into, GymDesk also has, or tapped in at the doo
   const door = await api('POST', '/v1/checkins', { memberId: ANA, locationId: 'waunakee', source: 'kiosk' });
   assert.equal(door.status, 201, 'a tap at the door works with no reservation');
   await run();
-  assert.equal(await countClassCredits(pool, ANA), 1);
   const owner = { role: 'admin', platformRole: 'owner', email: 'o@example.test', locationIds: [], familyIds: [], canFinance: true } as unknown as Actor;
+  // Just after midnight the tap is on the next day, and is its own visit.
   if (door.json.checkinOn === day) {
+    assert.equal(await countClassCredits(pool, ANA), 1);
     assert.equal((await attendanceAnalytics(pool, { actor: owner, from: day, to: day })).totalCheckins, 1);
     await came(booking, false);
     assert.equal((await checkins()).length, 0, 'the tap at the door was for this class');

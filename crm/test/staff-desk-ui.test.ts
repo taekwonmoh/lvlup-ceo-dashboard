@@ -53,7 +53,8 @@ test('a missed class that counts can be canceled on the class list, after a seco
   const page = await desk('#today', call => call.path === `/v1/schedule/sessions/${CLASS}/roster` ? ok({ roster: gone ? [] : [row({ missed: true, accessNote: '' }), row({ id: 'x', memberId: 'x', firstName: 'Old', lastName: 'Way' })] })
     : call.path === `/v1/bookings/${SEAT}/cancel` ? (gone = true, ok({ cancelled: true, promotedBookingId: null })) : undefined);
   await page.click('class-open', { 'data-id': CLASS });
-  assert.equal(page.html().split('data-act="missed-ask"').length - 1, 1, 'only on the row the server marked');
+  // Early in the day the class is also open on the page behind the list.
+  assert.deepEqual([...new Set([...page.html().matchAll(/data-act="missed-ask"[^>]*data-id="([^"]+)"/g)].map(found => found[1]))], [SEAT], 'only on the row the server marked');
   assert.doesNotMatch(page.html(), /<b>Alder/);
   await page.click('missed-ask', { 'data-id': SEAT });
   assert.equal(page.posts(`/v1/bookings/${SEAT}/cancel`).length, 0);

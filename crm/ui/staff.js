@@ -6352,6 +6352,8 @@
       ui.holdScroll = true;
       render();
       if (open && ui.classOpen === open) pullSessionRoster(open);
+      // The same class can be open on Today, behind the list or by itself.
+      if (ui.tab === 'today') askHomeRosters(true);
     });
   }
 
