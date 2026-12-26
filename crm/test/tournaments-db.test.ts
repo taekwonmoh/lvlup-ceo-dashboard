@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { presetRules, type Preset, type TournamentRules } from '../src/tournament-rules.ts';
 import {
-  call, clearMoney, closeDesk, coach, desk, FAMILY, gateway, login, manager, MEMBER, openDesk, owner, parent, pool, saveCard, TODAY, VERONA_MEMBER,
+  allowRefunds, call, clearMoney, closeDesk, coach, desk, FAMILY, gateway, login, manager, MEMBER, openDesk, owner, parent, pool, saveCard, TODAY, VERONA_MEMBER,
 } from './money-desk.ts';
 
 const FLAGS = { EVENT_REGISTRATION_ENABLED: '1', EVENT_PUBLIC_BOOKING_ENABLED: '1', CARD_ON_FILE_ENABLED: '1', EVENTS_WRITE_ENABLED: '1' };
@@ -57,6 +57,27 @@ const roster = async (event: { id: string }) => (await ask(manager, 'GET', `/v1/
 const seats = async (id: string) => Number((await pool.query(`select registered from events where id = $1`, [id])).rows[0].registered);
 const lines = async () => (await pool.query(`select description, amount_cents, fee_cents from manual_payments where entry_type = 'payment' order by recorded_at, line_no`)).rows;
 const EXTRA_MEMBERS = [SIBLING, NINJA];
+const person = async (event: { id: string }) => (await roster(event)).people[0];
+const ordinary = async (event: { id: string }) => (await ask(manager, 'GET', `/v1/events/${event.id}/roster`)).body;
+const change = (event: { id: string }, id: string, entry: unknown, more: Record<string, unknown> = {}) =>
+  ask(manager, 'POST', `/v1/events/${event.id}/tournament/entries/${id}`, { entry, reason: 'Parent asked for it', ...more });
+const cancel = (event: { id: string }, id: string, who = manager) => ask(who, 'POST', `/v1/events/${event.id}/registrations/${id}/cancel`, {});
+const tasks = async () => (await pool.query(`select title, body from billing_staff_tasks order by created_at`)).rows;
+const takeCash = (registrationId: string, cents: number) => ask(owner, 'POST', '/v1/pos/manual-payment', {
+  method: 'cash', memberId: MEMBER, locationId: 'waunakee', register: true, saleKey: newKey(), expectedTotalCents: cents, due: { registrationId },
+  lineItems: [{ kind: 'misc', category: 'events', description: 'Tournament', amountCents: cents, qty: 1 }],
+});
+async function refund(cents: number) {
+  await allowRefunds();
+  const [row] = (await pool.query(`select payment_ref, gateway_trans_id from manual_payments where entry_type = 'payment' order by recorded_at desc limit 1`)).rows;
+  const txn = gateway.transactions.get(String(row.gateway_trans_id));
+  if (txn) { txn.status = 'settledSuccessfully'; txn.batchId = 'batch-1'; }
+  const res = await ask(owner, 'POST', `/v1/billing/payments/${row.payment_ref}/refund`, { confirm: true, amountCents: cents, reason: 'Cannot come', idempotencyKey: newKey() });
+  assert.equal(res.status < 300, true, JSON.stringify(res.body));
+}
+async function promo(code: string, percent: number) {
+  await pool.query(`insert into discount_definitions (code, label, value_kind, value_percent, applies_to, trigger) values ($1, $1, 'percent', $2, 'any', 'code')`, [code, percent]);
+}
 
 before(async () => {
   await openDesk('crm_tournaments');
@@ -66,7 +87,7 @@ before(async () => {
 after(closeDesk);
 beforeEach(async () => {
   await clearMoney();
-  for (const table of ['tournament_settings', 'event_registrations', 'event_orders', 'event_price_tiers', 'events', 'leads', 'payment_profile_links', 'payment_profiles', 'public_rate_events',
+  for (const table of ['tournament_settings', 'event_registrations', 'discount_redemptions', 'event_orders', 'discount_definitions', 'event_price_tiers', 'events', 'leads', 'payment_profile_links', 'payment_profiles', 'public_rate_events',
     'event_payment_settings', 'member_categories', 'member_belt_status']) await pool.query(`delete from ${table}`);
   await pool.query(`update merchant_accounts set pass_through = true, card_fee_bps = 300, card_fee_fixed_cents = 0, ach_fee_bps = 100, ach_fee_cents = 0`);
   await pool.query(`insert into event_payment_settings (location_id, take_payment_online) values ('waunakee', true)`);
@@ -86,7 +107,9 @@ test('off: rules can be saved but not turned on, only an owner turns it on, and 
   const event = await addEvent({ member_price_cents: 5000, price_cents: 5000 });
   const card = await saveCard(FAMILY, 'waunakee', '01');
   assert.equal((await setRules(event, 'intra_school', { active: false })).status, 200);
-  assert.equal((await setRules(event, 'intra_school')).body.error.code, 'switched_off');
+  const off = (await setRules(event, 'intra_school')).body.error;
+  assert.equal(off.code, 'switched_off');
+  assert.match(off.message, /uncheck “Use these events and prices for this tournament” and save again/);
   for (const who of [manager, desk, coach]) assert.equal((await ask(who, 'POST', '/v1/tournaments/switch', { on: true })).body.error.code, 'forbidden');
   const seen = (await quote(event, { [MEMBER]: { group: 'adp', events: ['forms'] } })).body;
   assert.deepEqual([seen.quote.totalCents, seen.tournament, 'entry' in seen.quote.people[0]], [5150, undefined, false], 'the saved rules change nothing yet');
@@ -316,7 +339,14 @@ test('the host takes the money: the price is shown, nothing is charged, and the 
   const entries = { [MEMBER]: { group: 'base', events: ['forms', 'sparring', 'weapons', 'combat', 'creative_forms', 'creative_weapons', 'xtreme_forms', 'xtreme_weapons'] } };
   const seen = (await quote(event, entries)).body;
   assert.deepEqual([seen.quote.totalCents, seen.quote.people[0].entry.totalCents, seen.tournament.people[0].payHost], [0, 17500, true]);
-  assert.equal((await pay(event, entries, { expectedTotalCents: 0 })).body.status, 'paid');
+  // The price they saw is checked too, because what is charged here is $0 before and after a change.
+  await setRules(event, 'regional', { change: rules => { rules.paidTo = 'host'; rules.groups[1].oneCents = 9900; } });
+  const moved = await pay(event, entries, { expectedTotalCents: 0, expectedHostCents: 17500 });
+  assert.deepEqual([moved.body.error.code, moved.body.quote.people[0].entry.totalCents, (await roster(event)).people.length], ['total_changed', 21900, 0]);
+  assert.match(moved.body.error.message, /It is now \$219\.00, and you pay it to the host\. Nothing was booked\./);
+  assert.equal((await pay(event, entries, { expectedTotalCents: 0 })).body.error.code, 'total_changed', 'a page that does not say what it showed');
+  await setRules(event, 'regional', { change: rules => { rules.paidTo = 'host'; } });
+  assert.equal((await pay(event, entries, { expectedTotalCents: 0, expectedHostCents: 17500 })).body.status, 'paid');
   const person = (await roster(event)).people[0];
   assert.deepEqual([person.state, person.entry.totalCents, gateway.sent.length], ['host', 17500, 0]);
   assert.equal((await ask(manager, 'GET', `/v1/events/${event.id}/roster`)).body.attendees[0].unpaid, null);
@@ -382,10 +412,13 @@ test('staff sign up a student, take the money at the register, and change it wit
   await edit({ entry: { group: 'traditional', events: ['forms'] }, reason: 'Changed their mind' });
   assert.equal((await roster(event)).people[0].owedCents, 0);
   assert.equal((await edit({ entry: { group: 'tigers_beginners', events: ['forms'] }, reason: 'New belt was a mistake' })).body.owedCents, -2000, 'to give back');
-  assert.equal((await ask(manager, 'POST', `${path}/entries/${id}/handled`)).body.handled, true);
+  // Only the amount on the screen is marked. Somebody else may have changed it a moment ago.
+  for (const body of [{ owedCents: 4500 }, {}]) assert.equal((await ask(manager, 'POST', `${path}/entries/${id}/handled`, body)).body.error.code, 'stale');
+  assert.equal((await roster(event)).people[0].owedCents, -2000);
+  assert.equal((await ask(manager, 'POST', `${path}/entries/${id}/handled`, { owedCents: -2000 })).body.handled, true);
   person = (await roster(event)).people[0];
   assert.deepEqual([person.owedCents, person.entry.checkGroup, person.entry.groupName], [0, true, 'Tigers & Beginners']);
-  assert.equal((await ask(manager, 'POST', `${path}/entries/${id}/handled`)).body.error.code, 'nothing_open');
+  assert.equal((await ask(manager, 'POST', `${path}/entries/${id}/handled`, { owedCents: -2000 })).body.error.code, 'nothing_open');
   assert.deepEqual([gateway.sent.length, (await lines()).length], [0, 1], 'a change never charges or refunds');
 });
 
@@ -459,7 +492,7 @@ test('LVLUP only, the right people only, and two editors do not write over each 
   assert.equal((await ask(manager, 'POST', `/v1/events/${event.id}/tournament/sign-up`, { memberId: VERONA_MEMBER, entry: { group: 'adp', events: ['forms'] } })).status, 404);
   const next = await addEvent({ name: 'Warrior Within' });
   const copy = (await ask(manager, 'GET', `/v1/events/${next.id}/tournament`)).body.copyFrom;
-  assert.deepEqual([copy.length, copy[0].name, copy[0].rules.groups.length], [1, 'Winter Warrior', 3], "last time's rules can be copied");
+  assert.deepEqual([copy.length, copy[0].name, copy[0].rules.groups.length], [1, 'Winter Warrior', 4], "last time's rules can be copied");
 });
 
 test('a full tournament: a free place in line, and the family picks events when there is a spot', async () => {
@@ -475,4 +508,198 @@ test('a full tournament: a free place in line, and the family picks events when 
   assert.equal((await pay(event, { [MEMBER]: { group: 'tigers_beginners', events: ['weapons'] } }, { methodId: card, expectedTotalCents: 3090 })).body.status, 'paid');
   const seen = await roster(event);
   assert.deepEqual([seen.people.length, seen.people[0].waitlisted, seen.people[0].entry.eventNames], [1, false, ['Traditional Weapons']]);
+});
+
+// ---------------------------------------------------------------------------
+// What the roster says about money, and what a change gives back.
+// ---------------------------------------------------------------------------
+
+const PACK = { group: 'traditional', events: ['forms', 'weapons'], package: true, jerseySize: 'Youth L' };
+
+test('a package nobody paid for is not "paid" on the second date, and one that was refunded says so', async () => {
+  const { first, second } = await pair();
+  const added = (await ask(manager, 'POST', `/v1/events/${first.id}/tournament/sign-up`, { memberId: MEMBER, entry: PACK })).body;
+  let [here, there] = [await person(first), await person(second)];
+  assert.deepEqual([here.state, there.state, there.packageDueCents], ['unpaid', 'package_unpaid', 12000]);
+  assert.equal((await takeCash(added.registrationId, 12000)).status, 201);
+  [here, there] = [await person(first), await person(second)];
+  assert.deepEqual([here.state, here.paidCents, there.state, there.packageDueCents, there.paidCents], ['paid', 12000, 'package', null, null]);
+
+  await clearMoney();
+  await pool.query('delete from event_registrations');
+  await pool.query('update events set registered = 0');
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  assert.equal((await pay(first, { [MEMBER]: PACK }, { methodId: card, expectedTotalCents: 12360 })).body.status, 'paid');
+  assert.deepEqual([(await person(first)).state, (await person(second)).state], ['paid', 'package']);
+  await refund(12360);
+  assert.deepEqual([(await person(first)).state, (await person(second)).state, (await person(first)).paidCents], ['refunded', 'package_refunded', null], 'never GymDesk, and never paid');
+});
+
+test('one date of a package that nobody paid for is given up: the other date is due at the price of one tournament', async () => {
+  const { first, second } = await pair();
+  const added = (await ask(manager, 'POST', `/v1/events/${first.id}/tournament/sign-up`, { memberId: MEMBER, entry: PACK })).body;
+  const res = await ask(parent, 'POST', `/v1/family/event-registrations/${added.registrationId}/cancel`);
+  assert.equal(res.body.message, 'Canceled. This was one date of your 2-tournament package. Spring Invitational is still on, and now costs $60.');
+  const there = await person(second);
+  assert.deepEqual([there.state, there.entry.totalCents, there.entry.package, there.changes[0].reason], ['unpaid', 6000, false, 'The other date of the package was canceled before anything was paid']);
+  assert.deepEqual((await ordinary(second)).attendees[0].unpaid, { amountCents: 6000 }, 'the register can take it there');
+  assert.match((await tasks())[0].body, /Nothing was paid yet\. The other date, Spring Invitational, is still on, and now costs \$60, the price of one tournament\. Tell the family\.$/);
+  assert.equal((await takeCash(there.id, 6000)).status, 201);
+  assert.equal((await person(second)).state, 'paid');
+});
+
+test('staff take somebody off one date of a paid package: the roster, the jersey, and the people who handle money all know', async () => {
+  const { first, second } = await pair();
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  const extra = { ...PACK, events: ['forms', 'combat'] };
+  await pay(first, { [MEMBER]: extra }, { methodId: card, expectedTotalCents: 16995 });
+  const res = await cancel(first, (await person(first)).id);
+  assert.match(res.body.tournament.text, /This was one date of a 2-tournament package\. The other date, Spring Invitational, is still on\. The \$5 processing fee is not refundable\./);
+  const told = await tasks();
+  assert.deepEqual(told.map((row: any) => row.title), ['One date of a tournament package was canceled']);
+  assert.match(told[0].body, /^Riley Sample was taken off Fall Invitational\. .* Decide about the money and tell the family\.$/);
+  const seen = await roster(second);
+  assert.deepEqual([seen.people[0].state, seen.people[0].entry.otherDateOff, seen.counts.jerseys], ['package', true, [{ size: 'Youth L', people: 1 }]], 'the jersey is still counted once');
+
+  // The other way round: the date without the money.
+  await clearMoney();
+  await pool.query('delete from billing_staff_tasks');
+  await pool.query('delete from event_registrations');
+  await pay(first, { [MEMBER]: PACK }, { methodId: card, expectedTotalCents: 12360 });
+  await cancel(second, (await person(second)).id);
+  assert.match((await tasks())[0].body, /taken off Spring Invitational\. .*Fall Invitational, is still on\. Decide/);
+  assert.deepEqual([(await person(first)).entry.otherDateOff, (await roster(first)).counts.jerseys.length], [true, 1]);
+});
+
+test('a family gives up a date of a paid package: they read what stays on, and staff are asked to decide once', async () => {
+  const { first, second } = await pair();
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  await pay(first, { [MEMBER]: { ...PACK, events: ['forms', 'combat'] } }, { methodId: card, expectedTotalCents: 16995 });
+  const mine = (await ask(parent, 'GET', '/v1/family/reservations')).body.upcoming.events;
+  assert.deepEqual(mine.map((row: any) => [row.title, row.tournament.eventNames, row.tournament.package, row.tournament.paidWithPackage, row.tournament.otherDate.name, row.tournament.otherDate.canceled, row.tournament.keepCents]), [
+    ['Fall Invitational', ['Traditional Forms', 'Combat Weapons'], true, false, 'Spring Invitational', false, 500], ['Spring Invitational', ['Traditional Forms', 'Combat Weapons'], true, true, 'Fall Invitational', false, 500]]);
+  assert.ok(!JSON.stringify(mine).includes('"rules"'));
+  const res = await ask(parent, 'POST', `/v1/family/event-registrations/${mine[1].id}/cancel`);
+  assert.equal(res.body.message, 'Canceled. This was one date of your 2-tournament package. Fall Invitational is still on. The $5 processing fee is not refundable. The school will be in touch about the money.');
+  await ask(parent, 'POST', `/v1/family/event-registrations/${mine[0].id}/cancel`);
+  for (const { body } of await tasks()) assert.equal(body.match(/Decide about the money and tell the family/g).length, 1, body);
+});
+
+test('the $5 that is not refundable stays with a change once it was paid, and is not charged a second time', async () => {
+  await flip(true);
+  const event = await addEvent();
+  await setRules(event, 'invitational');
+  await belt(MEMBER, 'red_decided');
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  await pay(event, { [MEMBER]: { group: 'traditional', events: ['forms', 'combat'] } }, { methodId: card, expectedTotalCents: 8755 });
+  const { id } = await person(event);
+  const less = (await change(event, id, { group: 'traditional', events: ['forms'] })).body;
+  assert.deepEqual([less.owedCents, less.after.totalCents, less.after.lines.at(-1)], [-2000, 6500, { label: 'Processing fee (not refundable)', cents: 500 }]);
+  assert.deepEqual([(await person(event)).paidCents, (await person(event)).entry.totalCents], [8500, 6500], 'what was paid and what it costs now are two numbers');
+  assert.equal((await change(event, id, { group: 'traditional', events: ['forms', 'xtreme_forms'] })).body.owedCents, 2000, 'the fee was paid already');
+  assert.equal((await person(event)).owedCents, 0);
+});
+
+test('after a promo code a change never gives back more than was paid, and the code still counts', async () => {
+  await flip(true);
+  const event = await addEvent();
+  await setRules(event, 'invitational');
+  await belt(MEMBER, 'red_decided');
+  await promo('NINETY', 90);
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  const events = ['forms', 'combat', 'creative_forms', 'xtreme_forms'];
+  const res = await pay(event, { [MEMBER]: { group: 'traditional', events } }, { methodId: card, promoCode: 'NINETY', expectedTotalCents: 1287 });
+  assert.equal(res.body.status, 'paid', JSON.stringify(res.body));
+  const { id, paidCents } = await person(event);
+  assert.equal(paidCents, 1250);
+  // $125 became $65. A tenth of that was paid for, so a tenth goes back.
+  assert.equal((await change(event, id, { group: 'traditional', events: ['forms'] })).body.owedCents, -600);
+  assert.equal((await change(event, id, { group: 'traditional', events })).body.owedCents, 600, 'and back again is even');
+  assert.equal((await person(event)).owedCents, 0);
+  await change(event, id, { group: 'traditional', events: ['forms'] });
+  // The school gave most of it back already.
+  await refund(1000);
+  assert.ok((await change(event, id, { group: 'tigers_beginners', events: ['forms'] }, { preview: true })).body.owedCents > -300);
+});
+
+test('one of two children on a payment was refunded: only that one is "refunded"', async () => {
+  await flip(true);
+  const event = await addEvent();
+  await setRules(event, 'intra_school');
+  await belt(MEMBER, 'red_decided');
+  await belt(SIBLING, 'white');
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  await pay(event, { [MEMBER]: { group: 'intermediate_advanced', events: ['forms'] }, [SIBLING]: { group: 'tigers_beginners', events: ['forms'] } }, { methodId: card, expectedTotalCents: 8240 }, [MEMBER, SIBLING]);
+  await cancel(event, (await roster(event)).people.find((row: any) => row.name === 'Riley Sample').id);
+  await refund(5150);
+  assert.deepEqual((await roster(event)).people.map((row: any) => [row.name, row.state, row.paidCents]), [['Morgan Sample', 'paid', 3000]]);
+});
+
+test('an event that was added to the rules later costs only itself: the rest keeps the price of the day they signed up', async () => {
+  await flip(true);
+  const event = await addEvent();
+  await setRules(event, 'invitational', { change: rules => { rules.events = rules.events.filter(one => one.key !== 'xtreme_forms'); rules.groups[1].extras = ['combat']; } });
+  await belt(MEMBER, 'red_decided');
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  await pay(event, { [MEMBER]: { group: 'traditional', events: ['forms'] } }, { methodId: card, expectedTotalCents: 6180 });
+  await setRules(event, 'invitational', { change: rules => { rules.groups[1].oneCents = 7500; } });
+  const { id } = await person(event);
+  const res = (await change(event, id, { group: 'traditional', events: ['forms', 'xtreme_forms'] })).body;
+  assert.deepEqual([res.owedCents, res.after.totalCents, res.after.eventNames], [2500, 8500, ['Traditional Forms', 'Xtreme Forms']], '$20 and the $5 fee, not $15 more');
+  assert.equal((await change(event, id, { group: 'traditional', events: ['forms', 'made_up'] })).body.error.code, 'wrong_event');
+});
+
+test('turned back into an ordinary event, everybody still owes the price they agreed to', async () => {
+  await flip(true);
+  const event = await addEvent({ member_price_cents: 4500, price_cents: 4500 });
+  const free = await addEvent({ name: 'Warrior Within' });
+  await belt(MEMBER, 'red_decided');
+  for (const one of [event, free]) {
+    await setRules(one, 'invitational');
+    await ask(manager, 'POST', `/v1/events/${one.id}/tournament/sign-up`, { memberId: MEMBER, entry: { group: 'traditional', events: ['forms', 'combat'] } });
+    await setRules(one, 'invitational', { active: false });
+  }
+  await pool.query(`insert into event_registrations (event_id, member_id, family_id, status) values ($1, $2, $3, 'registered')`, [event.id, SIBLING, FAMILY]);
+  assert.deepEqual((await ordinary(event)).attendees.map((row: any) => [row.name, row.unpaid]), [['Riley Sample', { amountCents: 8500 }], ['Morgan Sample', { amountCents: 4500 }]], 'and somebody new pays the price of the event');
+  assert.deepEqual((await ordinary(free)).attendees[0].unpaid, { amountCents: 8500 }, 'not free');
+});
+
+test('a tournament that was moved to a Go Ninja school sells nothing, and can be turned off', async () => {
+  await flip(true);
+  const event = await addEvent();
+  await setRules(event, 'invitational');
+  await pool.query(`insert into event_payment_settings (location_id, take_payment_online) values ('goninjaW', true) on conflict (location_id) do update set take_payment_online = true`);
+  await pool.query(`update events set location_id = 'goninjaW', brand = 'goninja' where id = $1`, [event.id]);
+  assert.equal((await ask('', 'GET', `/v1/public/events/${event.slug}`)).body.event.payment.online, false);
+  assert.equal((await visit(event, 'pay-quote', { rank: 'red' })).body.error.code, 'call_school');
+  const now = (await ask(owner, 'GET', `/v1/events/${event.id}/tournament`)).body;
+  assert.deepEqual([now.event.outside, now.saved.active], [true, true]);
+  const put = (active: boolean) => ask(owner, 'PUT', `/v1/events/${event.id}/tournament`, { version: now.saved.version, active, rules: now.saved.rules, partnerEventId: null });
+  assert.equal((await put(true)).body.error.code, 'lvlup_only');
+  assert.equal((await put(false)).body.saved.active, false);
+});
+
+test('the second date of a package has to be another tournament that is still to come', async () => {
+  await flip(true);
+  const first = await addEvent({ name: 'Fall Invitational' });
+  const camp = await addEvent({ name: 'Summer Camp', event_type: 'camp', member_price_cents: 30000 });
+  const old = await addEvent({ name: 'Last Invitational', starts_on: inDays(-3) });
+  const winter = await addEvent({ name: 'Winter Warrior' });
+  await setRules(winter, 'intra_school');
+  assert.match((await setRules(first, 'invitational', { partner: camp.id })).body.error.message, /^Summer Camp is not a tournament\./);
+  assert.match((await setRules(first, 'invitational', { partner: old.id })).body.error.message, /^Last Invitational has no date that is still to come\./);
+  const { partners } = (await ask(manager, 'GET', `/v1/events/${first.id}/tournament`)).body;
+  assert.deepEqual(partners.map((row: any) => [row.name, row.preset, row.isSet]), [['Winter Warrior', 'intra_school', true]], 'the page can say why one is not in the list');
+});
+
+test('a visitor with a package has the name of the child on both dates, also in Payments and cancellations', async () => {
+  const { first, second } = await pair();
+  const entry = { group: 'traditional', events: ['forms'], package: true, jerseySize: 'Youth M' };
+  assert.equal((await visit(first, 'pay', { ...visitor, entry, key: newKey(), expectedTotalCents: 12360 })).body.status, 'paid');
+  for (const event of [first, second]) assert.deepEqual([(await person(event)).name, (await ordinary(event)).attendees[0].name], ['Casey Sample', 'Casey Sample']);
+  // An ordinary event still shows who booked.
+  const clinic = await addEvent({ event_type: 'clinic', name: 'Sample Clinic' });
+  const lead = (await pool.query(`insert into leads (location_id, guardian_name, child_name, source, status) values ('waunakee', 'Pat Sample', 'Kim Sample', 'event', 'new') returning id`)).rows[0].id;
+  await pool.query(`insert into event_registrations (event_id, lead_id, status) values ($1, $2, 'registered')`, [clinic.id, lead]);
+  assert.equal((await ordinary(clinic)).attendees[0].name, 'Pat Sample');
 });

@@ -10,7 +10,7 @@
   var at = fresh('');
   var seq = 0;
   function fresh(event) {
-    return { event: event, view: '', setup: null, draft: null, typed: {}, dirty: false, partner: '', active: false, roster: null, seen: '', error: '', busy: false, filter: {}, q: '', person: null };
+    return { event: event, view: '', setup: null, draft: null, typed: {}, dirty: false, partner: '', active: false, roster: null, seen: '', error: '', busy: false, filter: {}, q: '', person: null, open: {}, top: false };
   }
   function money(cents) { return '$' + (cents % 100 ? (cents / 100).toFixed(2) : String(cents / 100)); }
   function said(res, fallback) { return res.offline ? 'You are offline. Nothing was saved.' : (res.body && res.body.error && res.body.error.message) || fallback; }
@@ -18,9 +18,11 @@
   function copy(value) { return JSON.parse(JSON.stringify(value)); }
   function named(list, key) { var hit = list.filter(function (one) { return one.key === key; })[0]; return hit ? hit.name : key; }
 
-  /** Only an LVLUP event that is a tournament, or is called one. */
+  function ninja(row) { return String((row && row.locationId) || '').indexOf('goninja') === 0 || !!row && row.brand === 'goninja'; }
+  /** Only an LVLUP event that is a tournament, or is called one. One that was moved to Go Ninja has to be turned off. */
   function mine(row) {
-    if (!row || String(row.locationId || '').indexOf('goninja') === 0 || row.brand === 'goninja') return false;
+    if (!row) return false;
+    if (ninja(row)) return row.tournamentOn === true;
     return row.tournamentOn === true || row.eventType === 'tournament' || row.type === 'Tournament';
   }
 
@@ -30,7 +32,15 @@
       if (at.event !== event) return;
       done(res);
       at.ctx.render();
+      goTop();
     });
+  }
+  /** After a long form is opened or closed, start reading at its first line and not wherever the page ends up. */
+  function goTop() {
+    if (!at.top) return;
+    at.top = false;
+    var part = root.document.querySelector('.tn');
+    if (part && part.scrollIntoView) part.scrollIntoView({ block: 'start' });
   }
   function loadSetup() {
     at.setup = { loading: true };
@@ -72,6 +82,10 @@
     if (at.setup.loading) return '<section class="tn"><h3>Tournament</h3><p class="quiet" role="status">Loading…</p></section>';
     if (at.setup.failed) return '<section class="tn"><h3>Tournament</h3>' + retry(at.setup.failed, 'setup') + '</section>';
     var saved = at.setup.saved;
+    if (ninja(row)) {
+      return '<section class="tn"><h3>Tournament</h3><div class="note" role="note"><strong>This event is at a Go Ninja school now.</strong> Tournaments are only for LVLUP, so nobody can sign up online. Move the event back, or turn off its tournament prices to make it an ordinary event.' +
+        (!at.setup.can.edit ? ' A school lead or an admin does that.' : '<button type="button" class="big" data-act="tn-off">Turn off the tournament prices</button>') + '</div></section>';
+    }
     if (saved && ctx.mark != null && at.seen !== ctx.mark) { at.seen = ctx.mark; loadRoster(); }
     if (at.view === 'rules') return '<section class="tn">' + rulesHtml() + '</section>';
     return '<section class="tn"><h3>Tournament</h3>' + switchHtml() + statusHtml(saved) +
@@ -81,14 +95,14 @@
   function switchHtml() {
     var setup = at.setup;
     if (setup.on) return '';
-    return '<div class="note" role="note"><strong>Tournament sign-up is off.</strong> You can set up the events and prices now. Families see nothing new until an owner turns it on.' +
+    return '<div class="note" role="note"><strong>Tournament sign-up is off.</strong> ' + (setup.can.edit ? 'You can set up the events and prices now.' : 'A school lead or an admin sets up the events and prices.') + ' Families see nothing new until an owner turns it on.' +
       (setup.can.turnOn ? '<button type="button" class="big" data-act="tn-switch" data-on="1">Turn on tournament sign-up</button>' : '') + '</div>';
   }
 
   function statusHtml(saved) {
     var esc = at.ctx.esc;
     var open = saved && saved.active;
-    var words = !saved ? 'No events or prices yet. Pick a ready-made set to start.'
+    var words = !saved ? 'No events or prices yet. ' + (at.setup.can.edit ? 'Pick a ready-made set to start.' : 'A school lead or an admin sets them up. Until then, nobody can sign up for this tournament.')
       : !open ? 'The prices are saved, but this tournament does not use them yet.'
         : !at.setup.on ? 'Set up. Families are told to call the school while tournament sign-up is off.'
           : !at.row.published ? 'Set up. The event is still a draft, so families do not see it yet.'
@@ -98,11 +112,13 @@
       (at.setup.can.edit || saved ? '<button type="button" class="big' + (saved ? '' : ' primary') + '" data-act="tn-rules">Tournament events and prices</button>' : '') + '</div>';
   }
 
-  /** Under the kind of event, while an event is written. */
-  function editorNote(type, id, row) {
-    if (type !== 'Tournament' || String((row && row.locationId) || '').indexOf('goninja') === 0) return '';
+  /** Under the kind of event, while an event is written. `edits`: this login may set the prices. */
+  function editorNote(type, id, row, edits) {
+    if (type !== 'Tournament' || ninja(row)) return '';
     return '<p class="meta" id="tn-editor-note">' + (row && row.tournamentOn ? 'The prices come from Tournament events and prices, under Manage &amp; roster. The prices below are not used.'
-      : 'Save the event first. Then open Manage &amp; roster and press Tournament events and prices.' + (id ? ' Everybody who is signed up stays signed up.' : '')) + '</p>';
+      : edits === false ? 'Save the event first. Then ask a school lead or an admin to set up the events and prices.'
+        : 'Save the event first. Then open Manage &amp; roster and press Tournament events and prices.' + (id ? ' Everybody who is signed up stays signed up.' : '')) +
+      ' For an Invitational, pick All LVLUP schools under Visibility. This location only means only that school can sign up.</p>';
   }
 
   // -------------------------------------------------------------------------
@@ -129,6 +145,26 @@
     return '<div class="ev-form-group"><h4 class="ev-form-head">' + at.ctx.esc(title) + '</h4>' + (hint ? '<p class="meta">' + at.ctx.esc(hint) + '</p>' : '') + body + '</div>';
   }
 
+  /** One part of the form. Closed, it says what is in it, so the whole form fits on about one page. */
+  function fold(key, title, now, body, hint) {
+    var open = at.open[key] === true;
+    return '<div class="ev-form-group tn-part"><button type="button" class="tn-fold" data-act="tn-fold" data-key="' + key + '" aria-expanded="' + open + '"><span><strong>' + at.ctx.esc(title) + '</strong><span class="meta">' + at.ctx.esc(now) + '</span></span><span class="tn-turn" aria-hidden="true">' + (open ? '−' : '+') + '</span></button>' +
+      (open ? (hint ? '<p class="meta">' + at.ctx.esc(hint) + '</p>' : '') + body : '') + '</div>';
+  }
+  function cash(cents) { return typeof cents === 'number' ? money(cents) : 'no price'; }
+  var USE = 'Use these events and prices for this tournament';
+
+  /** Why a tournament can be missing from the list for the second date. */
+  function partnerPick(draft) {
+    var all = at.setup.partners;
+    var fits = all.filter(function (one) { return one.id === at.partner || !one.preset || !draft.preset || one.preset === draft.preset; });
+    var out = all.filter(function (one) { return fits.indexOf(one) < 0; }).map(function (one) { return one.name; });
+    return pick('partner', at.partner, [['', fits.length ? 'Not picked yet, so families do not see the package' : 'There is no other tournament to pick yet']].concat(fits.map(function (one) {
+      var more = [one.published ? '' : 'draft', one.isSet === false ? 'no prices yet' : ''].filter(Boolean).join(', ');
+      return [one.id, one.name + (one.startsOn ? ', ' + at.ctx.day(one.startsOn) : '') + (more ? ' (' + more + ')' : '')];
+    })), 'The other tournament') + '<p class="meta">Is it missing? Set up the other tournament first, with a date still to come and the same ready-made set.' + (out.length ? ' Not in the list, because the set is another one: ' + at.ctx.esc(out.join(', ')) + '.' : '') + ' Families see the package only when both are published.</p>';
+  }
+
   function rulesHtml() {
     var esc = at.ctx.esc, setup = at.setup, edit = setup.can.edit, draft = at.draft;
     var start = !edit ? '' : block('Start from', '<div class="tn-chips">' + setup.presets.map(function (one) {
@@ -140,14 +176,19 @@
     if (!draft) return head + (start || '<p class="quiet">Not set up yet.</p>');
 
     var words = setup.words;
-    var events = block('Events', '<div class="tn-events">' + draft.events.map(function (event, i) {
+    var many = function (keys, all) { return keys.length === Object.keys(all).length ? 'everybody' : keys.map(function (key) { return all[key].replace(/^(Other|Visiting)/, function (word) { return word.toLowerCase(); }); }).join(', '); };
+    var oneSchool = setup.event.locationId && !at.row.allSchools && (draft.preset === 'invitational' || draft.package) ?
+      '<div class="note" role="note"><strong>Only ' + esc(at.ctx.school(setup.event.locationId).name) + ' families can sign up.</strong> For every LVLUP school, press Edit on the event and pick All LVLUP schools under Visibility.</div>' : '';
+
+    var events = fold('events', 'Names of the events', draft.events.map(function (event) { return event.name || 'No name yet'; }).join(', '), '<div class="tn-events">' + draft.events.map(function (event, i) {
       return '<div class="tn-event">' + put('events.' + i + '.name', event.name, 'Event ' + (i + 1), ' maxlength="40"') +
         (edit && draft.events.length > 1 ? '<button type="button" class="textbtn" data-act="tn-event-remove" data-i="' + i + '" aria-label="Take out ' + esc(event.name) + '">Take out</button>' : '') + '</div>';
     }).join('') + '</div>' + (edit ? '<button type="button" class="textbtn" data-act="tn-event-add">+ Add an event</button>' : ''));
 
     var groups = draft.groups.map(function (group, i) {
       var path = 'groups.' + i + '.';
-      return block(group.name || 'Group ' + (i + 1), put(path + 'name', group.name, 'Name of the group') +
+      var inside = draft.events.filter(function (event) { return group.included.indexOf(event.key) >= 0; }).map(function (event) { return event.name; });
+      return fold('group.' + group.key, group.name || 'Group ' + (i + 1), cash(group.oneCents) + (draft.package && group.packageCents != null ? ', package ' + cash(group.packageCents) : '') + '. For ' + many(group.who, words.who) + '. ' + (inside.join(', ') || 'No events in the price') + (group.extras.length ? ', and ' + group.extras.length + ' that cost extra' : '') + '.', put(path + 'name', group.name, 'Name of the group') +
         '<div class="event-grid">' + price(path + 'oneCents', group.oneCents, 'Price') + (draft.package ? price(path + 'packageCents', group.packageCents, 'Price of the package') : '') + '</div>' +
         '<fieldset class="tn-set"><legend>Who it is for</legend>' + Object.keys(words.who).map(function (who) { return box(path + 'who', group.who.indexOf(who) >= 0, words.who[who], ' data-in="' + who + '"'); }).join('') + '</fieldset>' +
         '<fieldset class="tn-set"><legend>Levels</legend>' + Object.keys(words.levels).map(function (level) { return box(path + 'levels', group.levels.indexOf(level) >= 0, words.levels[level], ' data-in="' + level + '"'); }).join('') + '</fieldset>' +
@@ -158,24 +199,25 @@
         (edit && draft.groups.length > 1 ? '<button type="button" class="textbtn" data-act="tn-group-remove" data-i="' + i + '">Take out this group</button>' : ''));
     }).join('') + (edit ? '<button type="button" class="textbtn" data-act="tn-group-add">+ Add a group</button>' : '');
 
-    var extras = block('Price of each extra event', Object.keys(words.who).map(function (who) {
+    var extras = fold('extras', 'Price of each extra event', !draft.groups.some(function (group) { return group.extras.length; }) ? 'No group has events that cost extra' : Object.keys(words.who).map(function (who) { return words.who[who] + ' ' + cash(draft.extraPrices[who].oneCents); }).join(', '), Object.keys(words.who).map(function (who) {
       return '<div class="tn-who"><strong>' + esc(words.who[who]) + '</strong><div class="event-grid">' + price('extraPrices.' + who + '.oneCents', draft.extraPrices[who].oneCents, 'One tournament') +
         (draft.package ? price('extraPrices.' + who + '.packageCents', draft.extraPrices[who].packageCents, 'Both dates') : '') + '</div></div>';
     }).join(''));
 
     var fee = draft.fee;
-    var feeHtml = block('Fee', box('fee', !!fee, 'Add a fee') + (fee ? '<div class="event-grid">' + put('fee.name', fee.name, 'Name of the fee', ' maxlength="40"') + price('fee.cents', fee.cents, 'Amount') + '</div>' +
+    var feeHtml = fold('fee', 'Fee', fee ? (fee.name || 'Fee') + ', ' + cash(fee.cents) + (fee.when === 'extras' ? ', only with extra events' : ', on every sign-up') + (fee.keep ? '. Not refundable' : '') : 'No fee', box('fee', !!fee, 'Add a fee') + (fee ? '<div class="event-grid">' + put('fee.name', fee.name, 'Name of the fee', ' maxlength="40"') + price('fee.cents', fee.cents, 'Amount') + '</div>' +
       '<fieldset class="tn-set"><legend>Who pays it</legend>' + Object.keys(words.who).map(function (who) { return box('fee.who', fee.who.indexOf(who) >= 0, words.who[who], ' data-in="' + who + '"'); }).join('') + '</fieldset>' +
       '<div class="event-grid">' + pick('fee.when', fee.when, [['extras', 'Only with extra events'], ['always', 'On every sign-up']], 'When') + pick('fee.per', fee.per, [['sign_up', 'Once for each sign-up'], ['event', 'For each event']], 'How often') + '</div>' +
       box('fee.keep', fee.keep, 'Keep the fee when there is a refund') : ''));
 
     var pack = draft.package;
-    var packHtml = block('Two tournaments together', box('package', !!pack, 'Sell a package for two tournaments') + (pack ? put('package.name', pack.name, 'Name of the package') +
-      pick('partner', at.partner, [['', 'Not picked yet, so families do not see the package']].concat(setup.partners.map(function (one) { return [one.id, one.name + (one.startsOn ? ', ' + at.ctx.day(one.startsOn) : '') + (one.published ? '' : ' (draft)')]; })), 'The other tournament') +
+    var other = pack && setup.partners.filter(function (one) { return one.id === at.partner; })[0];
+    var packHtml = fold('package', 'Two tournaments together', !pack ? 'No package' : other ? pack.name + ', with ' + other.name : pack.name + '. Pick the other tournament, or families do not see the package', box('package', !!pack, 'Sell a package for two tournaments') + (pack ? put('package.name', pack.name, 'Name of the package') +
+      partnerPick(draft) +
       box('package.jersey', pack.jersey, 'Free jersey with the package') + (pack.jersey ? put('package.sizes', pack.sizes.join(', '), 'Jersey sizes, with a comma between them', ' maxlength="300"') : '') : ''),
     pack ? 'One payment. The student gets a spot on both dates.' : '');
 
-    var belts = block('Belts', '<div class="tn-allow">' + Object.keys(words.belts).map(function (belt) {
+    var belts = fold('belts', 'Belts', 'Which belts are Beginner, Intermediate, and Advanced', '<div class="tn-allow">' + Object.keys(words.belts).map(function (belt) {
       return pick('levelOf.' + belt, draft.levelOf[belt], ['beginner', 'intermediate', 'advanced'].map(function (level) { return [level, words.levels[level]]; }), words.belts[belt]);
     }).join('') + '</div>', 'What each belt counts as. Tigers and Mini Tigers are always Tigers.');
 
@@ -184,11 +226,11 @@
     }).join('') + '</fieldset>' + box('visitors', draft.visitors, 'Students from other schools may sign up on the public link') +
       (draft.visitors && !setup.event.locationId ? pick('visitorSchool', draft.visitorSchool, [['', 'Pick a school…']].concat(at.ctx.schools.map(function (one) { return [one.id, one.name]; })), 'School that takes the payment of a visitor') : ''));
 
-    var foot = !edit ? '<p class="meta">A school lead, operations, or an owner changes these.</p>' : '<div class="ev-form-group">' + box('active', at.active, 'Use these events and prices for this tournament') +
+    var foot = !edit ? '<p class="meta">A school lead, operations, or an owner changes these.</p>' : '<div class="ev-form-group">' + box('active', at.active, USE) +
       '<p class="meta">' + (setup.event.signedUp ? 'Everybody who is signed up now keeps their spot and the price they agreed to.' : 'A change later never changes the price of somebody who already signed up.') + '</p>' +
       '<div class="event-actions"><button type="button" class="big primary" data-act="tn-save"' + (at.busy ? ' disabled' : '') + '>Save</button><button type="button" class="big" data-act="tn-back">Cancel</button></div></div>';
     if (setup.on && setup.can.turnOn) foot += '<div><button type="button" class="textbtn" data-act="tn-switch" data-on="">Turn off tournament sign-up for LVLUP</button><p class="meta">Families are told to call the school. Everybody who is signed up stays signed up.</p></div>';
-    return head + '<div class="tn-form">' + start + groups + extras + packHtml + feeHtml + events + belts + pay + foot + '</div>';
+    return head + '<div class="tn-form">' + start + oneSchool + groups + extras + packHtml + feeHtml + events + belts + pay + foot + '</div>';
   }
 
   function set(target, path, value) {
@@ -204,7 +246,7 @@
     var path = el.getAttribute('data-tn'), draft = at.draft, value = el.value, on = el.checked === true;
     if (path === 'copy') {
       var from = at.setup.copyFrom.filter(function (one) { return one.id === value; })[0];
-      if (from && sure()) { at.draft = copy(from.rules); at.typed = {}; at.dirty = true; }
+      if (from && sure()) { at.draft = copy(from.rules); at.typed = {}; at.dirty = true; at.open = {}; }
       return true;
     }
     at.dirty = true;
@@ -252,8 +294,8 @@
       at.busy = false;
       if (!res.ok || !res.body || !res.body.presets) { at.ctx.toast('bad', said(res, 'That was not saved. Try again.')); return; }
       took(res.body);
-      at.view = ''; at.seen = '';
-      at.ctx.toast('ok', at.active ? 'Saved. New sign-ups use these events and prices.' : 'Saved. This tournament does not use them until you check the box.');
+      at.view = ''; at.seen = ''; at.open = {}; at.top = true;
+      at.ctx.toast('ok', at.active ? 'Saved. New sign-ups use these events and prices.' : 'Saved. This tournament does not use them until you check “' + USE + '” and save again.');
       at.ctx.reload();
     });
   }
@@ -262,7 +304,22 @@
   // The roster.
   // -------------------------------------------------------------------------
 
-  var STATES = { paid: 'Paid', package: 'Paid with the package', host: 'Pays the host', gymdesk: 'Paid before', free: 'Nothing to pay', unpaid: 'Not paid' };
+  var STATES = {
+    paid: 'Paid', package: 'Paid with the package', host: 'Pays the host', gymdesk: 'Paid before, in GymDesk', free: 'Nothing to pay', promo: 'Free with a promo code', unpaid: 'Not paid',
+    refunded: 'Refunded', returned: 'Returned by the bank', disputed: 'Card dispute',
+    package_unpaid: 'Package not paid', package_refunded: 'Package refunded', package_returned: 'Package payment returned by the bank', package_disputed: 'Card dispute on the package',
+  };
+  function owes(one) { return !one.waitlisted && (one.state === 'unpaid' || one.state === 'package_unpaid'); }
+  function wentBack(one) { return /refunded$|returned$|disputed$/.test(one.state); }
+  /** What was paid and what it costs are two numbers after a promo code or a change. */
+  function payWords(one) {
+    var entry = one.entry, said = STATES[one.state] || '';
+    if (one.waitlisted) return 'Waiting for a spot';
+    if (one.state === 'package_unpaid') return said + (one.packageDueCents ? ' · ' + money(one.packageDueCents) : '') + (entry && entry.otherDate && !entry.otherDateOff ? ', due on ' + entry.otherDate : '');
+    if (one.paidCents != null) return said + ' · ' + money(one.paidCents) + (entry && entry.totalCents !== one.paidCents ? ', price ' + money(entry.totalCents) : '');
+    if (!entry || !entry.totalCents || one.state === 'package' || one.state === 'free') return said;
+    return said + (one.state === 'host' || one.state === 'unpaid' ? ' · ' : ' · price ') + money(entry.totalCents);
+  }
 
   function school(person) { return person.visiting ? person.school || 'Another school' : person.school ? at.ctx.school(person.school).name : ''; }
   function shown() {
@@ -273,7 +330,8 @@
       if (f.belt && one.belt !== f.belt) return false;
       if (f.look === 'none' && one.entry) return false;
       if (f.look === 'check' && !(one.entry && one.entry.checkGroup)) return false;
-      if (f.look === 'unpaid' && one.state !== 'unpaid') return false;
+      if (f.look === 'unpaid' && !owes(one)) return false;
+      if (f.look === 'back' && !wentBack(one)) return false;
       if (f.look === 'owed' && !one.owedCents) return false;
       if (f.look === 'waiting' && !one.waitlisted) return false;
       return !q || (one.name + ' ' + school(one)).toLowerCase().indexOf(q) >= 0;
@@ -290,9 +348,9 @@
     if (!roster || roster.loading) return '<p class="quiet" role="status">Loading…</p>';
     if (roster.failed) return retry(roster.failed, 'roster');
     var counts = roster.counts, people = roster.people;
-    var owed = people.filter(function (one) { return one.owedCents; }).length, unpaid = people.filter(function (one) { return one.state === 'unpaid' && !one.waitlisted; }).length;
+    var owed = people.filter(function (one) { return one.owedCents; }).length, unpaid = people.filter(owes).length, back = people.filter(wentBack).length;
     var belts = roster.words.beltChoices.filter(function (one) { return people.some(function (person) { return person.belt === one.key; }); });
-    var look = [counts.noEvents && ['none', 'No events yet', counts.noEvents], counts.checkGroup && ['check', 'Check the group', counts.checkGroup], unpaid && ['unpaid', 'Not paid', unpaid], owed && ['owed', 'Difference open', owed], counts.waitlisted && ['waiting', 'Waiting', counts.waitlisted]].filter(Boolean);
+    var look = [counts.noEvents && ['none', 'No events yet', counts.noEvents], counts.checkGroup && ['check', 'Check the group', counts.checkGroup], unpaid && ['unpaid', 'Not paid', unpaid], back && ['back', 'Payment went back', back], owed && ['owed', 'Difference open', owed], counts.waitlisted && ['waiting', 'Waiting', counts.waitlisted]].filter(Boolean);
     var rows = shown();
     return '<div class="tn-top"><p><strong>' + counts.people + (counts.people === 1 ? ' competitor' : ' competitors') + '</strong></p>' +
       (at.setup.saved.active ? '<button type="button" class="big primary" data-act="tn-add">Sign up a student</button>' : '') + '</div>' +
@@ -312,14 +370,13 @@
   function personRow(one) {
     var esc = at.ctx.esc, entry = one.entry;
     var about = [one.beltName || 'No belt on file', one.age == null ? '' : 'Age ' + one.age, school(one)].filter(Boolean).join(' · ');
-    var pay = one.waitlisted ? 'Waiting for a spot' : STATES[one.state] + (entry && one.state !== 'package' && one.state !== 'free' ? ' · ' + money(entry.totalCents) : '');
     var history = one.changes.length ? '<details class="tn-history"><summary>' + (one.changes.length === 1 ? '1 change' : one.changes.length + ' changes') + '</summary><ul>' + one.changes.map(function (item) {
       return '<li>' + esc(at.ctx.day(item.on) + ', ' + item.by + ': ' + item.reason) + (item.owedCents ? '. ' + esc(difference(item.owedCents)) + (item.handledBy ? ', done by ' + esc(item.handledBy) : '') : '') + '</li>';
     }).join('') + '</ul></details>' : '';
     return '<li class="tn-person' + (one.waitlisted ? ' is-waiting' : '') + '"><div class="tn-main"><strong>' + esc(one.name) + '</strong><span class="meta">' + esc(about) + '</span>' +
-      (entry ? '<span class="tn-group">' + esc(entry.groupName) + (entry.package ? ' · Package' + (entry.otherDate ? ', also ' + esc(entry.otherDate) : '') + (entry.jerseySize ? ' · Jersey ' + esc(entry.jerseySize) : '') : '') + '</span><span class="tn-list">' + esc(entry.eventNames.join(', ')) + '</span>' : '<span class="roster-flag">No events picked yet</span>') +
+      (entry ? '<span class="tn-group">' + esc(entry.groupName) + (entry.package ? ' · Package' + (entry.otherDate ? (entry.otherDateOff ? '. ' + esc(entry.otherDate) + ' was canceled' : ', also ' + esc(entry.otherDate)) : '') + (entry.jerseySize ? ' · Jersey ' + esc(entry.jerseySize) : '') : '') + '</span><span class="tn-list">' + esc(entry.eventNames.join(', ')) + '</span>' : '<span class="roster-flag">No events picked yet</span>') +
       (entry && entry.checkGroup ? '<span class="roster-flag">Check the group' + (entry.reason ? ': ' + esc(entry.reason) : '') + '</span>' : '') + history + '</div>' +
-      '<div class="tn-end"><span class="' + (one.state === 'unpaid' && !one.waitlisted ? 'roster-flag' : 'meta') + '">' + esc(pay) + '</span>' +
+      '<div class="tn-end"><span class="' + (owes(one) || wentBack(one) ? 'roster-flag' : 'meta') + '">' + esc(payWords(one)) + '</span>' +
       (one.owedCents ? '<span class="roster-flag">' + esc(difference(one.owedCents)) + '</span><button type="button" class="textbtn" data-act="tn-handled" data-id="' + esc(one.id) + '" data-cents="' + one.owedCents + '">Mark as done</button>' : '') +
       '<button type="button" class="textbtn" data-act="tn-edit" data-id="' + esc(one.id) + '">' + (entry ? 'Change' : 'Pick events') + '</button></div></li>';
   }
@@ -435,7 +492,7 @@
     var esc = at.ctx.esc;
     if (p.note) return '<p class="roster-error" role="alert">' + esc(p.note) + '</p>';
     if (p.loading && !p.price) return '<p class="quiet" role="status">Working out the price…</p>';
-    if (!p.price) return p.view ? '<p class="quiet">Pick a group and check the events.</p>' : '';
+    if (!p.price) return p.view ? '<p class="quiet">' + (p.group ? 'Check the events.' : 'Pick a group and check the events.') + '</p>' : '';
     var change = p.id && p.change;
     var words = !change ? (p.price.paidTo === 'host' ? 'They pay the host. Nothing is collected here.' : 'Nothing is charged now. Take the payment at the register. A card fee is added only when a family pays online.')
       : !change.paid ? 'Not paid yet, so this is the new price.'
@@ -483,12 +540,12 @@
   function columns() { return at.roster.counts.byEvent; }
   function csv(people) {
     var events = columns();
-    var lines = [['Name', 'School', 'Age', 'Belt', 'Group', 'Status'].concat(events.map(function (one) { return one.name; }), ['Package', 'Jersey size', 'Price', 'Payment', 'Difference', 'Note'])];
+    var lines = [['Name', 'School', 'Age', 'Belt', 'Group', 'Status'].concat(events.map(function (one) { return one.name; }), ['Package', 'Jersey size', 'Price', 'Paid', 'Payment', 'Difference', 'Note'])];
     people.forEach(function (one) {
       var entry = one.entry;
       lines.push([one.name, school(one), one.age, one.beltName, entry ? entry.groupName : '', one.waitlisted ? 'Waiting' : 'Signed up']
         .concat(events.map(function (event) { return entry && entry.events.indexOf(event.key) >= 0 ? 'X' : ''; }),
-          [entry && entry.package ? 'Yes' : '', entry && entry.jerseySize, entry ? (entry.totalCents / 100).toFixed(2) : '', STATES[one.state], one.owedCents ? difference(one.owedCents) : '', !entry ? 'No events picked yet' : entry.checkGroup ? 'Check the group' : '']));
+          [entry && entry.package ? 'Yes' : '', entry && entry.jerseySize, entry ? (entry.totalCents / 100).toFixed(2) : '', one.paidCents == null ? '' : (one.paidCents / 100).toFixed(2), STATES[one.state], one.owedCents ? difference(one.owedCents) : '', !entry ? 'No events picked yet' : entry.checkGroup ? 'Check the group' : '']));
     });
     return '\ufeff' + lines.map(function (line) { return line.map(cell).join(','); }).join('\r\n') + '\r\n';
   }
@@ -506,7 +563,7 @@
     var esc = at.ctx.esc, people = shown().filter(function (one) { return !one.waitlisted; }), events = columns();
     var head = '<h1>' + esc(at.setup.event.name) + '</h1><p>' + esc((at.setup.event.startsOn ? at.ctx.day(at.setup.event.startsOn) + ' · ' : '') + people.length + (people.length === 1 ? ' competitor' : ' competitors') + (filterOn() ? ' (only the ones you filtered)' : '')) + '</p>';
     if (what === 'roster') {
-      return head + '<table><thead><tr><th>Name</th><th>Age</th><th>Belt</th><th>School</th><th>Group</th>' + events.map(function (one) { return '<th>' + esc(one.name) + '</th>'; }).join('') + '</tr></thead><tbody>' + people.map(function (one) {
+      return head + '<table class="tn-wide"><thead><tr><th class="n">Name</th><th class="a">Age</th><th>Belt</th><th>School</th><th>Group</th>' + events.map(function (one) { return '<th class="x"><span>' + esc(one.name) + '</span></th>'; }).join('') + '</tr></thead><tbody>' + people.map(function (one) {
         return '<tr><td>' + esc(one.name) + '</td><td>' + (one.age == null ? '' : one.age) + '</td><td>' + esc(one.beltName || '') + '</td><td>' + esc(school(one)) + '</td><td>' + esc(one.entry ? one.entry.groupName : 'No events yet') + '</td>' +
           events.map(function (event) { return '<td class="x">' + (one.entry && one.entry.events.indexOf(event.key) >= 0 ? 'X' : '') + '</td>'; }).join('') + '</tr>';
       }).join('') + '</tbody></table>';
@@ -525,6 +582,8 @@
   function print(what) {
     var sheet = root.document.createElement('div');
     sheet.id = 'tn-print';
+    // The roster is wide, so it asks for paper on its side. It also fits on upright paper, for a browser that does not listen.
+    if (what === 'roster') sheet.className = 'tn-side';
     sheet.innerHTML = paper(what);
     root.document.body.appendChild(sheet);
     root.document.body.classList.add('tn-printing');
@@ -552,12 +611,21 @@
       });
       return true;
     }
-    else if (act === 'tn-rules') at.view = 'rules';
-    else if (act === 'tn-back') { if (!sureToLeave()) return true; took(at.setup); at.view = ''; }
+    else if (act === 'tn-rules') { at.view = 'rules'; at.top = true; }
+    else if (act === 'tn-fold') { var part = el.getAttribute('data-key'); at.open[part] = !at.open[part]; }
+    else if (act === 'tn-off') {
+      if (!root.confirm('Turn off the tournament prices? This becomes an ordinary event. Everybody who is signed up stays signed up.')) return true;
+      ask(base(), { method: 'PUT', body: { version: at.setup.saved.version, active: false, rules: at.setup.saved.rules, partnerEventId: null } }, function (res) {
+        at.ctx.toast(res.ok ? 'ok' : 'bad', res.ok ? 'Turned off. This is an ordinary event now.' : said(res, 'That was not saved. Try again.'));
+        if (res.ok) { took(res.body); at.ctx.reload(); }
+      });
+      return true;
+    }
+    else if (act === 'tn-back') { if (!sureToLeave()) return true; took(at.setup); at.view = ''; at.open = {}; at.top = true; }
     else if (act === 'tn-preset') {
       if (!sure()) return true;
       at.draft = copy(at.setup.presets.filter(function (one) { return one.key === el.getAttribute('data-key'); })[0].rules);
-      at.typed = {}; at.dirty = true;
+      at.typed = {}; at.dirty = true; at.open = {};
       if (!at.setup.saved) at.active = at.setup.on;
     }
     else if (act === 'tn-event-add') { at.draft.events.push({ key: newKey(at.draft.events, 'event_'), name: '' }); at.dirty = true; }
@@ -568,6 +636,7 @@
     }
     else if (act === 'tn-group-add') {
       at.draft.groups.push({ key: newKey(at.draft.groups, 'group_'), name: '', who: Object.keys(at.setup.words.who), levels: Object.keys(at.setup.words.levels), included: [], extras: [], oneCents: 0, packageCents: null });
+      at.open['group.' + at.draft.groups[at.draft.groups.length - 1].key] = true;
       at.dirty = true;
     }
     else if (act === 'tn-group-remove') { at.draft.groups.splice(Number(el.getAttribute('data-i')), 1); at.typed = {}; at.dirty = true; }
@@ -582,7 +651,7 @@
     else if (act === 'tn-handled') {
       var cents = Number(el.getAttribute('data-cents'));
       if (!root.confirm((cents > 0 ? 'Did you collect ' + money(cents) + '?' : 'Did you give back ' + money(-cents) + '?') + ' This only marks it as done. It does not take or give back money.')) return true;
-      ask(base() + '/entries/' + encodeURIComponent(el.getAttribute('data-id')) + '/handled', { method: 'POST', body: {} }, function (res) {
+      ask(base() + '/entries/' + encodeURIComponent(el.getAttribute('data-id')) + '/handled', { method: 'POST', body: { owedCents: cents } }, function (res) {
         at.ctx.toast(res.ok ? 'ok' : 'bad', res.ok ? 'Marked as done.' : said(res, 'That was not saved. Try again.'));
         loadRoster();
       });
@@ -592,6 +661,7 @@
     else if (act === 'tn-csv') { download(); return true; }
     else return false;
     at.ctx.render();
+    goTop();
     return true;
   }
 

@@ -56,7 +56,8 @@ import { assertCaptcha, assertRateLimit, type PublicGuardEnv } from './public-gu
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { getRegistrationEligibility, registrationBlockMessage } from './registration-eligibility.ts';
 import { emailSaleReceipt } from './sale-receipt.ts';
-import { agree, choiceOf, dueHere, entryView, givenUpTournamentNote, personView, studentFacts, visitorFacts, type AgreedEntry, type Facts, type Partner, type Tournament } from './tournament-entries.ts';
+import { agree, choiceOf, dueHere, entryView, personView, studentFacts, visitorFacts, type AgreedEntry, type Facts, type Partner, type Tournament } from './tournament-entries.ts';
+import { tournamentSpotGone } from './tournament-money.ts';
 import { loadAcceptPublicConfig, readOpaqueData, type VaultEnv } from './staff-payment-vault.ts';
 
 export type CheckoutEnv = CollectEnv & VaultEnv & PublicGuardEnv & {
@@ -111,6 +112,8 @@ const publicSchool = (event: PublicEvent): string | null => event.locationId || 
 export async function publicPaymentOn(db: Sql, env: CheckoutEnv | undefined, event: PublicEvent): Promise<boolean> {
   const rules = event.tournament?.rules;
   if (rules && !(event.tournament!.open && rules.visitors && rules.paidTo === 'lvlup' && rules.groups.some(group => group.who.includes('visiting')))) return false;
+  // Moved to a Go Ninja school after it was set up. Tournaments are only for LVLUP.
+  if (rules && (event.brand === 'goninja' || publicSchool(event)?.startsWith('goninja'))) return false;
   const options = tiersForBuyer(event, 'guest');
   const prices = options.length ? options.map(tier => tier.amountCents) : [event.nonMemberPriceCents];
   if (event.membersOnly || !prices.some(price => price > 0) || !eventBookingEnabled(env)) return false;
@@ -302,7 +305,7 @@ function assertSameOrder(order: EventOrder, eventId: string, mine: (order: Event
 }
 
 async function chargeOrder(pool: SqlPool, env: CheckoutEnv, deps: CheckoutDeps, order: Order, pay: PayWith | null, input: {
-  claimKey: string; expectedTotalCents: unknown; formData: Record<string, string>;
+  claimKey: string; expectedTotalCents: unknown; expectedHostCents: unknown; formData: Record<string, string>;
   buyerName: string | null; buyerPhone: string | null; recordedBy: string;
 }): Promise<Answer> {
   const { event, school, merchant } = order;
@@ -311,6 +314,12 @@ async function chargeOrder(pool: SqlPool, env: CheckoutEnv, deps: CheckoutDeps, 
   if (quote.promoError) return { status: 409, body: { error: { code: 'promo_invalid', message: `${quote.promoError} ${NOTHING} Take it out and try again.` }, quote: quoteView(quote) } };
   if (Number(input.expectedTotalCents) !== quote.totalCents || input.expectedTotalCents == null) {
     return { status: 409, body: { error: { code: 'total_changed', message: `The price changed. The total is now ${money(quote.totalCents)}. ${NOTHING} Look it over and press Pay again.` }, quote: quoteView(quote) } };
+  }
+  // Money for the host is not charged here, so the total above is $0 whatever the price is. They still have to have seen the price.
+  const host = quote.people.filter(person => person.entry?.paidTo === 'host');
+  const hostCents = host.reduce((sum, person) => sum + person.entry!.totalCents, 0);
+  if (host.length && Number(input.expectedHostCents ?? NaN) !== hostCents) {
+    return { status: 409, body: { error: { code: 'total_changed', message: `The price changed. It is now ${money(hostCents)}, and you pay it to the host. Nothing was booked. Look it over and sign up again.` }, quote: quoteView(quote) } };
   }
   const invoiceNumber = `evt${input.claimKey.slice(6).replace(/[^A-Za-z0-9]/g, '').slice(-17)}`;
   const { people, discountId, promoError: _, ...agreed } = quote;
@@ -504,7 +513,7 @@ async function familyCheckout(input: FamilyCheckout): Promise<Answer> {
   const named = (await pool.query(
     `select btrim(concat_ws(' ', first_name, last_name)) as name from guardians where lower(email) = lower($1) limit 1`, [actor.email])).rows[0];
   return chargeOrder(pool, env, deps, order, pay, {
-    claimKey, expectedTotalCents: body.expectedTotalCents, formData, buyerName: String(named?.name || '') || null, buyerPhone: null, recordedBy: actor.email,
+    claimKey, expectedTotalCents: body.expectedTotalCents, expectedHostCents: body.expectedHostCents, formData, buyerName: String(named?.name || '') || null, buyerPhone: null, recordedBy: actor.email,
   });
 }
 
@@ -582,9 +591,9 @@ export async function cancelFamilyRegistration(pool: SqlPool, actor: Actor, memb
     const how = String(desk?.methodLabel || row.method_label || '');
     const paymentRef = desk?.paymentRef || row.payment_ref;
     const { paidCents } = spot;
-    const extra = await givenUpTournamentNote(client, id);
+    const extra = await tournamentSpotGone(client, id, actor.email);
     const plain = givenUpNote(spot, `${money(paidCents)} was paid${how ? ` with ${how}` : ''}. Nothing was refunded.`);
-    const note = plain && extra ? `${plain} ${extra.text}` : plain || (extra?.alone ? extra.text : null);
+    const note = plain && extra ? `${plain} ${extra.text}` : plain || (extra?.alone ? `${extra.text} ${extra.todo}` : null);
     if (note) {
       await addPaymentTask(client, {
         key: `event-cancel:${id}`, locationId: String(event.location_id || row.home), memberId: String(row.member_id),
@@ -600,7 +609,7 @@ export async function cancelFamilyRegistration(pool: SqlPool, actor: Actor, memb
       status: 200,
       body: {
         cancelled: true, already: false, ...spot,
-        message: ['Canceled.', moneyStory(spot), spot.leftCents ? 'The school will be in touch about the money.' : ''].filter(Boolean).join(' '),
+        message: ['Canceled.', extra?.family, moneyStory(spot), ...(spot.leftCents || extra?.moneyOpen ? [extra?.fee, 'The school will be in touch about the money.'] : [])].filter(Boolean).join(' '),
       },
     };
   });
@@ -740,6 +749,6 @@ async function publicCheckout(input: PublicCheckout): Promise<Answer> {
     email: guest.email, ip: String(input.clientIp || ''), eventId: event.id, school, captcha: String(body.captchaToken || ''), fetch: deps.fetch,
   });
   return chargeOrder(pool, env, deps, order, pay, {
-    claimKey, expectedTotalCents: body.expectedTotalCents, formData, buyerName: guest.name, buyerPhone: guest.phone, recordedBy: 'Online',
+    claimKey, expectedTotalCents: body.expectedTotalCents, expectedHostCents: null, formData, buyerName: guest.name, buyerPhone: guest.phone, recordedBy: 'Online',
   });
 }

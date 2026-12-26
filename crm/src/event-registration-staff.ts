@@ -54,6 +54,7 @@ import { isSuppressed } from './message-suppressions.ts';
 import { resendSender } from './email-resend.ts';
 import { schoolSender } from './school-senders.ts';
 import { entriesDue, pickEventsFirst } from './tournament-entries.ts';
+import { tellPackageHalf, tournamentSpotGone, type SpotGone } from './tournament-money.ts';
 
 export type EventRegistrationEnv = OutboundEnv & RegistrationBillingEnv & {
   /** Gates the register / cancel / move WRITES. Default off. While off the writes draft only. */
@@ -341,7 +342,8 @@ export async function loadEventRosterRecords(pool: SqlPool, eventId: string): Pr
     `select er.id, er.status, er.member_id, er.lead_id, er.family_id, er.registered_at,
             m.first_name as m_first, m.last_name as m_last,
             m.rank_label as m_rank, m.location_id as m_location,
-            l.guardian_name as l_name
+            -- In a tournament the person who competes is on the list, not the parent who signed them up.
+            coalesce((select nullif(btrim(l.child_name), '') from tournament_entries t where t.registration_id = er.id), l.guardian_name) as l_name
      from event_registrations er
      left join members m on m.id = er.member_id
      left join leads l on l.id = er.lead_id
@@ -426,13 +428,15 @@ async function loadRoster(pool: SqlPool, actor: Actor, found: PublicEvent, enabl
     `select id::text as id from event_registrations where event_id = $1 and order_id is null and source is null
         and coalesce(amount_paid_cents, 0) = 0 and coalesce(payment_status, '') not in ('paid', 'free')`, [event.id],
   )).rows.map(row => String(row.id)));
-  // In a tournament everybody has a price of their own. Null cents: they have not picked events yet.
-  const due = event.tournament ? await entriesDue(pool, event.id) : null;
+  // Somebody who signed up for a tournament owes the price they agreed to, also after it was turned back into an ordinary event.
+  const due = await entriesDue(pool, event.id);
+  // Null cents: this tournament has a price for each person, and they have not picked events yet.
+  const spotDue = (row: { id: string; kind: string }) => (due.has(row.id) ? due.get(row.id)! : event.tournament ? { amountCents: null } : spotPrice(event, row.kind === 'member' ? 'member' : 'guest'));
   const attendees = records.map(row => {
     const payment = paid.get(row.id) ?? null;
     return {
       ...toRosterAttendee(row), name: payment?.guestName || row.name, payment: payment && seesPayment(actor, payment) ? payment : null,
-      unpaid: row.status === 'registered' && noPayment.has(row.id) && !(payment && keptOf(payment) > 0) && (!event.locationId || moneyReaches(actor, event.locationId)) ? (due ? (due.has(row.id) ? due.get(row.id)! : { amountCents: null }) : spotPrice(event, row.kind === 'member' ? 'member' : 'guest')) : null,
+      unpaid: row.status === 'registered' && noPayment.has(row.id) && !(payment && keptOf(payment) > 0) && (!event.locationId || moneyReaches(actor, event.locationId)) ? spotDue(row) : null,
     };
   });
   return {
@@ -1142,13 +1146,15 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
     }
     const cancelled = await cancelEventSpot(pool, event, regId, actor);
     if (!cancelled) throw new CrmError(404, 'not_found', 'That registration was not found or is already cancelled.');
+    const tournament = cancelled.tournament;
     const payment = (await rosterPayments(pool, eventId)).paid.get(regId);
     const spot = payment && spotMoney(payment.amountCents, {
       total: payment.paymentCents, refunded: payment.refundedCents, returned: payment.returnedCents, disputed: payment.disputedCents, seats: payment.people,
     });
     const paid = !!spot?.paidCents;
     const shown = !payment || seesPayment(actor, payment);
-    const note = spot && givenUpNote(spot, 'The payment was not refunded.');
+    const money = spot && givenUpNote(spot, 'The payment was not refunded.');
+    const note = money && tournament ? `${money} ${tournament.text}` : money;
     if (payment && note && !shown) {
       // This login cannot see the money, so someone who can is told.
       await addPaymentTask(pool, {
@@ -1162,7 +1168,7 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
     const refunded = gone && !spot!.returnedCents && !spot!.disputedCents;
     return {
       status: 200,
-      body: { enabled: true, persisted: true, charged: false, registrationId: regId, cancelled: true, paid, refunded, wentBack: gone && !refunded, ...(shown ? spot : {}) },
+      body: { enabled: true, persisted: true, charged: false, registrationId: regId, cancelled: true, paid, refunded, wentBack: gone && !refunded, ...(shown ? spot : {}), ...(tournament ? { tournament: { text: tournament.text, told: tournament.alone } } : {}) },
     };
   }
 
@@ -1170,11 +1176,11 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
 }
 
 /** Cancel a spot, give back the seat it held, and record who did it, all or nothing. */
-async function cancelEventSpot(pool: SqlPool, event: { id: string; locationId: string | null }, regId: string, actor: Actor): Promise<boolean> {
+async function cancelEventSpot(pool: SqlPool, event: { id: string; name: string; locationId: string | null }, regId: string, actor: Actor): Promise<{ tournament: SpotGone | null } | null> {
   return withTx(pool, async client => {
     await client.query('select id from events where id = $1 for update', [event.id]);
     const row = (await client.query(`select status from event_registrations where id = $1 and event_id = $2 for update`, [regId, event.id])).rows[0];
-    if (!row || row.status === 'cancelled') return false;
+    if (!row || row.status === 'cancelled') return null;
     await client.query(`update event_registrations set status = 'cancelled' where id = $1`, [regId]);
     if (row.status === 'registered') {
       await client.query('update events set registered = greatest(coalesce(registered, 0) - 1, 0) where id = $1', [event.id]);
@@ -1184,6 +1190,9 @@ async function cancelEventSpot(pool: SqlPool, event: { id: string; locationId: s
        values ($1, 'registration_cancelled', 'event_registration', $2, $3, $4::jsonb)`,
       [actor.email || null, regId, event.locationId || null, JSON.stringify({ eventId: event.id, was: row.status })],
     );
-    return true;
+    // One date of a tournament package: the other one, the money, and who has to know.
+    const tournament = await tournamentSpotGone(client, regId, actor.email || null);
+    await tellPackageHalf(client, regId, event, tournament);
+    return { tournament };
   });
 }

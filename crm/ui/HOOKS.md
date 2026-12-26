@@ -68,9 +68,9 @@ The top of the student page and its messages. Without it the page opens with the
 
 | Call | When |
 |---|---|
-| `mine(row)` | True for an LVLUP event that is a tournament. Everything below is drawn only then. |
+| `mine(row)` | True for an LVLUP event that is a tournament, and for one that was moved to Go Ninja and still has to be turned off. Everything below is drawn only then. |
 | `html(row, ctx)` | On the event sheet, above the ordinary roster: the prices, sign-up, changes, counts, print, and the spreadsheet. |
-| `editorNote(type, id, row)` | One line in the event form when its kind is Tournament. |
+| `editorNote(type, id, row, edits)` | One line in the event form when its kind is Tournament. `edits` is false for a login that cannot set prices. |
 | `handle(act, el, ctx)`, `onInput(target, ctx)` | Every tap and every box. |
 | `typed()`, `mayLeave()` | Prices that were typed and not saved. The page asks before it closes them. |
 | `reset()` | Another person signed in. |

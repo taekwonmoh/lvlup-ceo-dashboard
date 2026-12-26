@@ -4894,7 +4894,7 @@
       '<label>Location<select id="event-location">' + eventOption('all', 'All schools', ui.eventLocation) + previewSchools().map(function (row) {
         return eventOption(row.id, row.name, ui.eventLocation);
       }).join('') + '</select></label></div>' +
-      (tournamentDesk() ? tournamentDesk().editorNote(ui.eventType, editing ? ui.eventEditor : '', editing ? catalogEvents().filter(function (row) { return row.id === ui.eventEditor; })[0] : { locationId: ui.eventLocation }) : '');
+      (tournamentDesk() ? tournamentDesk().editorNote(ui.eventType, editing ? ui.eventEditor : '', editing ? catalogEvents().filter(function (row) { return row.id === ui.eventEditor; })[0] : { locationId: ui.eventLocation }, canPublish()) : '');
     var when = '<div class="event-grid"><label>Start date<input id="event-date" type="date" value="' + esc(ui.eventDate) + '"></label>' +
       '<label>Start time<input id="event-time" type="time" value="' + esc(ui.eventTime) + '"></label></div>' +
       '<div class="event-grid"><label>End date<input id="event-end-date" type="date" value="' + esc(ui.eventEndDate) + '"></label>' +
@@ -5203,6 +5203,9 @@
 
   /** An event with price options costs what they cost, whatever its own price says. */
   function rosterPrice(row) {
+    // A tournament without its prices yet is not free.
+    if (row.tournamentOn) return 'Tournament prices';
+    if (tournamentDesk() && tournamentDesk().mine(row) && !row.nonMemberPriceCents && !row.memberPriceCents) return 'No prices yet';
     var prices = (row.tiers || []).map(function (tier) { return Number(tier.amountCents) || 0; }).sort(function (a, b) { return a - b; });
     if (!prices.length) return rules.priceLabel(row.nonMemberPriceCents);
     var low = prices[0], high = prices[prices.length - 1];
@@ -5721,7 +5724,7 @@
         if (res.offline) toast('bad', 'The CRM did not answer. Check the roster to see if they were removed.');
         else if (!res.ok) toast('bad', (body.error && body.error.message) || 'That was not saved. They are still on the roster. Try again.');
         else if (!body.persisted) toast('bad', 'They were not removed. Event sign-ups are turned off in the CRM.');
-        else toast('ok', 'Removed from the roster.' + cancelledMoney(body));
+        else toast('ok', 'Removed from the roster.' + cancelledMoney(body) + tournamentGone(body));
         loadLiveEventRoster(eventId);
       });
       return;
@@ -5729,6 +5732,11 @@
     a.status = 'cancelled';
     save();
     toast('ok', note);
+  }
+
+  /** They were on one date of a tournament package, or paid a fee that stays. */
+  function tournamentGone(body) {
+    return !body.tournament ? '' : ' ' + body.tournament.text + (body.tournament.told ? ' Someone who handles billing has a task about it.' : '');
   }
 
   /** What happened to the money, from the CRM's own numbers. A refund is made on the whole payment. */
@@ -5864,8 +5872,9 @@
     var memberCents = Number(row.memberPriceCents) || 0;
     var guestCents = Number(row.nonMemberPriceCents) || 0;
     var priceBits = [];
-    if (memberCents) priceBits.push('Members ' + uiLib.money(memberCents));
-    if (guestCents) priceBits.push('Guests ' + uiLib.money(guestCents));
+    if (row.tournamentOn) priceBits.push('Tournament prices');
+    else if (memberCents) priceBits.push('Members ' + uiLib.money(memberCents));
+    if (guestCents && !row.tournamentOn) priceBits.push('Guests ' + uiLib.money(guestCents));
     var priceLine = priceBits.length ? '<div class="meta ev-manage-price">' + esc(priceBits.join(' · ')) + '</div>' : '';
     var pill = rules.isCrossBrandLvlupOffer(row) ? '<span class="badge portal">LVLUP portal</span>' : '';
     var featured = row.featured ? '<span class="badge portal">Featured</span>' : '';
@@ -11457,7 +11466,9 @@
     if (chargeFor) window.CrmPosDesk.startCharge(chargeFor.id, chargeFor.school);
     // One payment that is owed: the next tuition bill on a profile, or a spot on an event's roster.
     var take = act === 'take-bill' ? billToTake(el.getAttribute('data-id')) : act === 'roster-pay' ? spotToTake(el) : null;
+    if (act === 'roster-pay' && take && !mayLeaveEvent()) return;
     if (take) window.CrmPosDesk.startDue(take);
+    if (act === 'roster-pay' && take) closeEvent(); // The register is drawn behind an open event too.
     if (act === 'open-pos' || chargeFor || take) {
       ui.tab = 'pos';
       ui.drawer = ''; // The register is drawn behind an open profile.

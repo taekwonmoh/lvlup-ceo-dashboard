@@ -270,7 +270,9 @@ const SHEET: Record<Preset, TournamentRules> = {
     groups: [
       { key: 'tigers_beginners', name: 'Tigers & Beginners', who: ['member'], levels: ['tigers', 'beginner'], included: ['forms', 'weapons'], extras: [], oneCents: 3000, packageCents: null },
       { key: 'intermediate_advanced', name: 'Intermediate & Advanced', who: ['member'], levels: ['intermediate', 'advanced'], included: ['forms', 'weapons', 'sparring'], extras: [], oneCents: 5000, packageCents: null },
-      { key: 'adp', name: 'Athlete Development', who: ['adp'], levels: [...LEVELS], included: EVENTS.map(event => event.key), extras: [], oneCents: 6000, packageCents: null },
+      { key: 'adp', name: 'Athlete Development', who: ['adp'], levels: ['beginner', 'intermediate', 'advanced'], included: EVENTS.map(event => event.key), extras: [], oneCents: 6000, packageCents: null },
+      // Tigers do not spar.
+      { key: 'adp_tigers', name: 'Athlete Development Tigers', who: ['adp'], levels: ['tigers'], included: EVENTS.map(event => event.key).filter(key => key !== 'sparring'), extras: [], oneCents: 6000, packageCents: null },
     ],
     extraPrices: { adp: flat(0), member: flat(0), visiting: flat(0) },
     fee: null, package: null, levelOf: LEVEL_OF, paidTo: 'lvlup', visitors: false, visitorSchool: null,

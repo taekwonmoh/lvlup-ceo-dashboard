@@ -86,6 +86,7 @@ import {
 } from './event-checkout.ts';
 import { ORDER_MONEY_BACK, readEventOrder } from './event-orders.ts';
 import { pickEventsFirst, tournamentOf, TOURNAMENT_SQL, withTournament } from './tournament-entries.ts';
+import { familyEntries } from './tournament-money.ts';
 import {
   assertBookingWindow,
   loadSchoolBookingSettings,
@@ -919,6 +920,7 @@ export async function listFamilyReservations(
   // Staff looking at this family without payments at one of its schools see the sign-ups, not what was paid.
   const hideMoney = family.viewAs?.hideMoney === true;
   const desk = await deskEventPayments(pool as unknown as Queryable, eventRows.rows.filter(row => row.order_id == null).map(row => String(row.id)));
+  const entries = await familyEntries(pool, eventRows.rows.map(row => String(row.id)), hideMoney);
   const deskPaid = (id: string) => {
     const pay = desk.get(id);
     return !pay ? null : {
@@ -981,6 +983,8 @@ export async function listFamilyReservations(
           },
         }
         : deskPaid(String(row.id)),
+      /** In a tournament: the events this student competes in, and the other date of a package. */
+      ...(entries.has(String(row.id)) ? { tournament: entries.get(String(row.id)) } : {}),
       /** The school called the whole event off. */
       eventCanceled: row.event_canceled === true,
       // The same rule cancelFamilyRegistration enforces.

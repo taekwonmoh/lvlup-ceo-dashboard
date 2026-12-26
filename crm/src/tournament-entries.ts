@@ -11,7 +11,7 @@ import { loadPortalRanks, type PortalRank } from './member-portal-rank.ts';
 import { guessCategory } from './membership-category.ts';
 import type { Sql } from './query.ts';
 import {
-  BELT_NAMES, BELTS, eventNames, fromCents, groupsFor, levelFor, LEVEL_NAMES, priceEntry, rulesView, suggestGroup, usd, WHO_NAMES,
+  BELT_NAMES, BELTS, eventNames, fromCents, groupsFor, levelFor, LEVEL_NAMES, priceEntry, rulesView, suggestGroup, WHO_NAMES,
   type Belt, type Choice, type Level, type Line, type TournamentRules, type Who,
 } from './tournament-rules.ts';
 
@@ -175,6 +175,24 @@ export function agree(rules: TournamentRules, facts: Facts, choice: ReturnType<t
 /** What this school takes now. Money for a host is only shown. */
 export const dueHere = (entry: { totalCents: number; paidTo: string }): number => (entry.paidTo === 'host' ? 0 : entry.totalCents);
 
+/** SQL: the columns entryFrom() reads, from `tournament_entries t`. */
+export const ENTRY_COLUMNS = `t.registration_id::text as registration_id, t.group_key, t.group_name, t.who, t.level, t.belt, t.events, t.package, t.package_registration_id::text as other_date,
+  t.pays, t.jersey_size, t.visiting_school, t.birth_date::text as birth_date, t.lines, t.total_cents, t.keep_cents, t.paid_to, t.rules, t.check_group, t.reason`;
+
+export function entryFrom(row: Record<string, any>): AgreedEntry {
+  const rules = row.rules as TournamentRules;
+  return {
+    groupKey: String(row.group_key), groupName: String(row.group_name), who: row.who as Who, level: row.level ?? null, belt: row.belt ?? null,
+    events: row.events as string[], eventNames: eventNames(rules, row.events as string[]), package: row.package === true, jerseySize: row.jersey_size ?? null,
+    visitingSchool: row.visiting_school ?? null, birthDate: row.birth_date ?? null, lines: row.lines, totalCents: Number(row.total_cents), keepCents: Number(row.keep_cents),
+    paidTo: row.paid_to === 'host' ? 'host' : 'lvlup', checkGroup: row.check_group === true, reason: row.reason ?? null, rules,
+  };
+}
+
+/** The part of an entry that is kept with a change, in the words staff see. */
+export const slimEntry = (entry: AgreedEntry | null) =>
+  entry && { group: entry.groupName, who: entry.who, events: entry.eventNames, jerseySize: entry.jerseySize, totalCents: entry.totalCents, keepCents: entry.keepCents };
+
 /** For a page or a receipt. The rules stay here. */
 export function entryView({ rules: _, ...entry }: AgreedEntry) {
   return entry;
@@ -218,6 +236,10 @@ export async function seatSecondDate(db: Sql, first: { registrationId: string; e
   return { freed: have?.status === 'registered' ? 1 : 0 };
 }
 
+/** Both dates of a package are held together and in one order, so two changes at the same moment wait for each other. */
+export const lockEntries = (db: Sql, registrationId: string) => db.query(
+  `select 1 from tournament_entries where registration_id = $1 or package_registration_id = $1 order by registration_id for update`, [registrationId]);
+
 /** What the desk takes for each sign-up of a tournament. Null: nothing to take here. */
 export async function entriesDue(db: Sql, eventId: string): Promise<Map<string, { amountCents: number } | null>> {
   const rows = (await db.query(
@@ -226,17 +248,4 @@ export async function entriesDue(db: Sql, eventId: string): Promise<Map<string, 
     const cents = dueHere({ totalCents: Number(row.total_cents), paidTo: String(row.paid_to) });
     return [String(row.id), cents > 0 ? { amountCents: cents } : null];
   }));
-}
-
-/** What staff need to know when a tournament spot is given up. `alone`: worth a note even when that date had no money on it. */
-export async function givenUpTournamentNote(db: Sql, registrationId: string): Promise<{ text: string; alone: boolean } | null> {
-  const row = (await db.query(
-    `select t.package, t.keep_cents, e.name as other_name, o.status as other_status
-       from tournament_entries t left join event_registrations o on o.id = t.package_registration_id left join events e on e.id = o.event_id
-      where t.registration_id = $1`, [registrationId])).rows[0];
-  if (!row) return null;
-  const parts: string[] = [];
-  if (row.package) parts.push(`This was one date of a 2-tournament package${row.other_name ? `. The other date, ${row.other_name}, is ${row.other_status === 'cancelled' ? 'canceled too' : 'still on'}` : ''}. Decide about the money and tell the family.`);
-  if (Number(row.keep_cents)) parts.push(`The ${usd(Number(row.keep_cents))} processing fee is not refundable.`);
-  return parts.length ? { text: parts.join(' '), alone: row.package === true } : null;
 }

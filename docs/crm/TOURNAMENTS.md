@@ -8,12 +8,14 @@ An event without active tournament rules works exactly as before. The black belt
 
 1. Make an event and pick the kind **Tournament**. For an event you already have, open Edit, change the kind to Tournament, and save. Nobody who is signed up is lost.
 2. Open **Manage & roster**, then **Tournament events and prices**.
-3. Pick a ready-made set, or copy another tournament. Then change any name, price, event, belt, or who it is for. It only changes this tournament.
+3. Pick a ready-made set, or copy another tournament. Then change any name, price, event, belt, or who it is for. It only changes this tournament. The form opens short: each part says what is in it, and opens when you press it.
 4. Check **Use these events and prices for this tournament**, and save. This needs tournament sign-up to be on.
 
 An owner turns tournament sign-up on or off on the same page. If it is turned off again, families are told to call the school. They never see the old event price.
 
-A school lead, operations, or an owner sets prices. Everybody who can add people to an event can sign up a student. A Go Ninja event can never be a tournament.
+A school lead, operations, or an owner sets prices. Everybody who can add people to an event can sign up a student. Somebody at the front desk is told who to ask. A Go Ninja event can never be a tournament. When a tournament is moved to a Go Ninja school, nobody can sign up online, and its page has one button to turn the prices off.
+
+An Invitational is for every LVLUP school. Set **Visibility** to **All LVLUP schools** in the event. The page says so while the event is for one school only.
 
 ### The three ready-made sets
 
@@ -22,6 +24,7 @@ A school lead, operations, or an owner sets prices. Everybody who can add people
 | **Intra-School**: Tigers & Beginners | $30 | none | Forms, Weapons | none |
 | Intermediate & Advanced | $50 | none | Forms, Weapons, Sparring | none |
 | Athlete Development | $60 | none | any event | none |
+| Athlete Development Tigers | $60 | none | any event but Sparring | none |
 | **Invitational**: Tigers & Beginners | $40 | $80 and a jersey | Forms, Weapons | none |
 | Traditional | $60 | $120 and a jersey | Forms, Weapons, Sparring | Athlete Development $15 each ($30 for both dates). Everybody else $20 each ($40 for both dates), and one $5 fee that is not refundable. |
 | **ATA Regional**: Tigers | $55 | none | Forms | $20 each |
@@ -34,7 +37,7 @@ These are safe guesses where the fee sheet is not clear. Each one is a setting o
 - An Athlete Development student pays $60 at an Intra-School, even for one event.
 - The $5 fee is added once for each sign-up, only when there is an extra event, and stays when there is a refund.
 - White, Orange, and Yellow are Beginner. Camo, Green, and Purple are Intermediate. Blue and up are Advanced.
-- Tigers do not spar. Tigers and Beginners have no extra events at the Invitational.
+- Tigers do not spar, also when they are in Athlete Development. Tigers and Beginners have no extra events at the Invitational.
 - Only the Invitational is open to other schools.
 - Nobody gets the money of a Regional until staff pick LVLUP or the host. The set cannot be turned on before that.
 
@@ -46,21 +49,30 @@ Staff may use another group or plan. That needs a reason. Nobody can enter an ev
 
 ### The package
 
-One payment and a spot on both dates. Both dates need a spot. If one is full, nothing is charged. All the money is on the first date, so it cannot be refunded twice. The second date shows **Paid with the package**. A change of events changes both dates.
+One payment and a spot on both dates. Both dates need a spot. If one is full, nothing is charged. All the money is on the first date, so it cannot be refunded twice. The second date shows **Paid with the package** only while that money is here. Before it is paid, after a refund, or in a card dispute, it says that. A change of events changes both dates.
 
-If a family cancels one date, a task tells staff that it was half of a package and if the other date is still on. Staff decide about money.
+The list for the second date has only tournaments that are still to come. Set the other tournament up first, with the same ready-made set.
+
+If one date is canceled, by the family or by staff, a task says that it was half of a package and if the other date is still on.
+
+- The package was paid: nothing about the money changes by itself. Staff decide.
+- Nothing was paid yet: the date that is left becomes one tournament at its own price, without the free jersey. The register can take it there.
 
 ### Changes
 
-Staff can change events, group, or jersey size, with a reason. The page shows the difference before it is saved. **Nothing is charged or refunded by itself.** Collect it at the register or refund it in Billing, then press **Mark as done**.
+Staff can change events, group, or jersey size, with a reason. The page shows the difference before it is saved. **Nothing is charged or refunded by itself.** Collect it at the register or refund it in Billing, then press **Mark as done**. If the difference is another one by then, the page says so and nothing is closed.
 
-The price agreed at sign-up is kept with the sign-up, with the rules of that day. A later price change does not touch it. A change to that sign-up uses the old rules too.
+A change never gives back a fee that is not refundable. It never gives back more than what was paid, for example after a promo code. The roster shows what was paid and, when it is another number, the price now.
+
+The price agreed at sign-up is kept with the sign-up, with the rules of that day. A later price change does not touch it. A change to that sign-up uses the old rules too. For an event that was added to the tournament later, the price of today is used for that event only.
 
 A tournament sign-up cannot be moved to another event. Cancel it and sign up again.
 
 ### Roster
 
-Counts for each event and group, jersey sizes, filters, a printed roster, a printed list for each event (by group, belt, and age, with an empty place for the ring), and a spreadsheet.
+Next to each person is the state of the money: paid, not paid, refunded, returned by the bank, or in a card dispute.
+
+Counts for each event and group, jersey sizes, filters, a printed roster, a printed list for each event (by group, belt, and age, with an empty place for the ring), and a spreadsheet. The roster prints on its side. It also fits on upright paper.
 
 ## For the website
 
@@ -118,9 +130,22 @@ Ask for the quote again after each change. Then `quote` is there, as for any eve
 
 `POST /v1/family/event-checkout/pay` with the same `entries`, and `key`, `expectedTotalCents`, and `methodId` or `opaqueData` as today. Use the same `key` again after a lost answer, and `GET /v1/family/event-checkout/:key` to ask what happened. `receipt.people[].entry` and `receipt.secondDate` say what was bought.
 
-When `payHost` is true, `quote.totalCents` is 0 and the price is in `entry.totalCents`. Say that the family pays the host. Send `pay` with `expectedTotalCents: 0` and no card.
+When `payHost` is true, `quote.totalCents` is 0 and the price is in `entry.totalCents`. Say that the family pays the host. Send `pay` with `expectedTotalCents: 0`, no card, and `expectedHostCents`: the sum of `entry.totalCents` the family saw. Without it, or with another number, the answer is `total_changed` and nothing is booked.
 
 A full tournament has `full: true`. Join the waitlist as today, with `POST /v1/family/event-registrations` and `waitlist: true`. It is free, and they pick events when they get a spot.
+
+### Members: after signing up
+
+An event in `GET /v1/family/reservations` has `tournament` when it is a tournament sign-up:
+
+```json
+{ "groupName": "Traditional", "eventNames": ["Traditional Forms"], "jerseySize": "Youth L", "payHost": false,
+  "package": true, "paidWithPackage": true,
+  "otherDate": { "name": "Fall Invitational", "startsOn": "2026-11-07", "canceled": false },
+  "totalCents": null, "keepCents": 500 }
+```
+
+`totalCents` is `null` on the second date, and for a login that may not see money. `keepCents` is the part that is not refundable. Say it, and say that the other date stays, before a family cancels one date.
 
 ### Visitors
 
@@ -151,18 +176,19 @@ Each one says that nothing was booked or charged.
 |---|---|
 | `GET /v1/tournaments` | Is sign-up on, and which events are tournaments. |
 | `POST /v1/tournaments/switch` `{ on }` | Owners only. |
-| `GET /v1/events/:id/tournament` | The rules, the ready-made sets, tournaments to copy, and the ones that can be the second date. |
+| `GET /v1/events/:id/tournament` | The rules, the ready-made sets, tournaments to copy, and the ones that can be the second date, with `preset` and `isSet`. |
 | `PUT /v1/events/:id/tournament` `{ version, active, rules, partnerEventId }` | Saves. `stale` when somebody else saved first. |
 | `POST /v1/events/:id/tournament/quote` | What one person may enter, and the price. Writes nothing. |
 | `POST /v1/events/:id/tournament/sign-up` | Signs up a student or a visitor. Charges nothing. |
 | `GET /v1/events/:id/tournament/roster` | People and counts. |
 | `POST /v1/events/:id/tournament/entries/:signUp` `{ entry, reason, preview }` | A change, or a look at the difference. |
-| `POST /v1/events/:id/tournament/entries/:signUp/handled` | The difference was collected or given back. |
+| `POST /v1/events/:id/tournament/entries/:signUp/handled` `{ owedCents }` | The difference was collected or given back. `stale` when it is not that amount any more. |
 
 ## Where it lives
 
 - `crm/src/tournament-rules.ts`: the rules as data, the three sets, and `priceEntry`, the one place a price is worked out.
 - `crm/src/tournament-entries.ts`: who a student is, what they agreed to, and the second date.
+- `crm/src/tournament-money.ts`: what was paid, what a change makes them owe, and what happens when one date of a package is canceled.
 - `crm/src/tournament-staff.ts`: the staff calls.
 - `crm/ui/tournament-desk.js`: the staff page. `crm/ui/event-pay.js`: the public page.
 - `crm/migrations/229_tournaments.sql`, and `undo/229_tournaments.sql`, which refuses when somebody is signed up.

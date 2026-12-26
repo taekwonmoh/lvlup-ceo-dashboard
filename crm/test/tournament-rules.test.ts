@@ -20,9 +20,10 @@ test('A. Intra-School: $30, $50, and $60, however many of the events are checked
   for (const level of ['intermediate', 'advanced'] as const) {
     for (const events of [['forms'], ['forms', 'weapons'], ['forms', 'weapons', 'sparring']]) assert.equal(total('intra_school', 'member', level, 'intermediate_advanced', events), 5000);
   }
-  for (const level of LEVELS) {
+  for (const level of LEVELS.filter(one => one !== 'tigers')) {
     for (const events of [['sparring'], ['forms', 'xtreme_weapons'], presetRules('intra_school').events.map(event => event.key)]) assert.equal(total('intra_school', 'adp', level, 'adp', events), 6000);
   }
+  assert.equal(total('intra_school', 'adp', 'tigers', 'adp_tigers', presetRules('intra_school').events.map(event => event.key).filter(key => key !== 'sparring')), 6000);
   assert.deepEqual(cost('intra_school', 'adp', 'advanced', 'adp', ['forms']), { lines: [{ label: 'Athlete Development', cents: 6000 }], totalCents: 6000, keepCents: 0 });
 });
 
@@ -72,8 +73,11 @@ test('a false group, a false plan, an event outside the group, and a package tha
   assert.equal(code(() => cost('intra_school', 'visiting', 'advanced', 'intermediate_advanced', ['forms'])), 'wrong_group');
   assert.equal(code(() => cost('invitational', 'member', 'beginner', 'traditional', ['forms'])), 'wrong_group');
   for (const preset of PRESETS) {
-    const tigers = groupsFor(presetRules(preset), { who: 'member', level: 'tigers' })[0];
-    assert.equal(code(() => cost(preset, 'member', 'tigers', tigers.key, ['sparring'])), 'wrong_event', 'Tigers do not spar');
+    for (const who of ['member', 'adp'] as const) {
+      const groups = groupsFor(presetRules(preset), { who, level: 'tigers' });
+      assert.equal(groups.length, 1);
+      assert.equal(code(() => cost(preset, who, 'tigers', groups[0].key, ['sparring'])), 'wrong_event', `Tigers do not spar, ${who}`);
+    }
   }
   assert.equal(code(() => cost('invitational', 'member', 'beginner', 'tigers_beginners', ['forms', 'combat'])), 'wrong_event');
   assert.equal(code(() => cost('invitational', 'member', 'advanced', 'traditional', ['forms', 'made_up'])), 'wrong_event');
@@ -90,7 +94,8 @@ test('the belt picks the group, and with no belt on file nobody guesses', () => 
   assert.deepEqual([levelFor(rules, 'tigers'), levelFor(rules, null), levelFor(rules, 'pink'), levelFor(rules, 'constructor')], ['tigers', null, null, null]);
   assert.equal(suggestGroup(rules, { who: 'member', level: 'tigers' }), 'tigers_beginners');
   assert.equal(suggestGroup(rules, { who: 'member', level: 'advanced' }), 'intermediate_advanced');
-  assert.equal(suggestGroup(rules, { who: 'adp', level: null }), 'adp', 'one group for the plan, so the belt does not matter');
+  assert.equal(suggestGroup(rules, { who: 'adp', level: 'beginner' }), 'adp');
+  assert.equal(suggestGroup(rules, { who: 'adp', level: null }), null, 'they could be a Tiger, who does not spar');
   assert.equal(suggestGroup(rules, { who: 'member', level: null }), null);
   assert.equal(groupsFor(rules, { who: 'member', level: null }).length, 2);
 });
