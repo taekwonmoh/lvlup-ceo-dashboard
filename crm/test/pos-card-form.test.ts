@@ -115,7 +115,7 @@ test('a declined new card keeps everything but the card; a wrong code keeps the 
   const no = await desk.draw();
   assert.match(no, /The bank did not approve Visa ending 4242/);
   assert.match(no, /pos-line/);
-  assert.equal(desk.fields['pc-num'].value, '');
+  assert.deepEqual([desk.fields['pc-num'].value, desk.fields['pc-cvv'].value, desk.fields['pc-name'].value], ['', '', 'Kim Sample']);
 });
 
 test('a lost answer says so, and the next tap asks about the same charge with the same number and token', async () => {
@@ -135,6 +135,97 @@ test('a lost answer says so, and the next tap asks about the same charge with th
   const [first, second] = desk.charges();
   assert.deepEqual([second.idempotencyKey, second.opaqueData.dataValue], [first.idempotencyKey, first.opaqueData.dataValue]);
   assert.equal(desk.seen.length, 1);
+});
+
+test('while a charge has no answer nothing about it can be changed, and checking it sends the first try again', async () => {
+  const desk = await open({ charge: (_body, n) => (n === 1 ? { ok: false, offline: true, status: 0, body: null } : null) });
+  await desk.walkIn();
+  desk.boxes({ ...desk.card, 'pc-name': 'Kim Sample' });
+  desk.tap('pos-checkout');
+  const lost = await desk.draw();
+  assert.match(lost.replace(/<[^>]*>/g, ''), /Paying: Kim Sample, Visa ending 4242/);
+  assert.doesNotMatch(lost, /data-act="pos-(find|guest|pay|saved|remove|school|misc)"|id="(pc-num|pos-promo)"/, 'no way to change the buyer, the card, the school, or the cart');
+  assert.match(lost, /class="pos-wares" inert/);
+  assert.match(lost, /Start a new sale/);
+  // A tap that still gets through changes nothing.
+  desk.tap('pos-member', { 'data-id': SAM });
+  desk.tap('pos-pay', { 'data-id': 'cash' });
+  desk.tap('pos-add', { 'data-id': CAP });
+  desk.tap('pos-remove', { 'data-index': '0' });
+  desk.tap('pos-school', { 'data-id': 'verona' });
+  desk.tap('pos-misc');
+  desk.type('pos-promo', 'HALF');
+  assert.equal(await desk.draw(), lost);
+  for (const id of Object.keys(desk.fields)) delete desk.fields[id];
+  desk.tap('pos-checkout');
+  await desk.draw();
+  const [first, second] = desk.charges();
+  assert.deepEqual(second, first, 'the same buyer, card, school, items, and total');
+});
+
+test('a card or a buyer that differs from the first try is never charged with the first card', async () => {
+  const lost = async () => {
+    const desk = await open({ charge: () => ({ ok: false, offline: true, status: 0, body: null }) });
+    await desk.walkIn();
+    desk.boxes({ ...desk.card, 'pc-name': 'Kim Sample' });
+    desk.tap('pos-checkout');
+    await desk.draw();
+    return desk;
+  };
+  const card = await lost();
+  card.boxes({ 'pc-num': '5555 5555 5555 4444' });
+  card.tap('pos-checkout');
+  assert.match(await card.draw(), /not the same as in the first try, so nothing was sent this time/);
+  assert.equal(card.charges().length, 1);
+  assert.equal(button(await card.draw()), 'Check this charge', 'the first try still has no answer');
+  // The new sale asks for its own card and has its own number.
+  card.tap('pos-new-sale');
+  delete card.fields['pc-name'];
+  card.tap('pos-add', { 'data-id': CAP });
+  card.tap('pos-member', { 'data-id': NEW });
+  await card.draw();
+  card.boxes({ ...card.card, 'pc-num': '5555 5555 5555 4444' });
+  card.tap('pos-checkout');
+  await card.draw();
+  const [first, next] = card.charges();
+  assert.deepEqual([next.memberId, next.card.last4, next.opaqueData.dataValue], [NEW, '4444', 'token-2']);
+  assert.notEqual(next.idempotencyKey, first.idempotencyKey);
+});
+
+test('the school at the top of the page does not move a charge that has no answer', async () => {
+  let school = 'waunakee';
+  const desk = register({ school: () => school, answer: call => (call.path === '/v1/pos/charge' ? { offline: true } : null) });
+  desk.desk.openTab('register');
+  await desk.draw();
+  desk.tap('pos-add', { 'data-id': CAP });
+  desk.tap('pos-member', { 'data-id': SAM });
+  await desk.draw();
+  desk.tap('pos-checkout');
+  await desk.draw();
+  school = 'verona';
+  assert.match(await desk.draw(), /Selling at Waunakee/);
+  desk.tap('pos-checkout');
+  await desk.draw();
+  assert.deepEqual(desk.charges().map(body => [body.locationId, body.paymentMethodId]), Array(2).fill(['waunakee', desk.charges()[0].paymentMethodId]));
+});
+
+test('an Other charge with no answer is checked with the same words and amount', async () => {
+  const desk = await open({ charge: (_body, n) => (n === 1 ? { ok: false, offline: true, status: 0, body: null } : null) });
+  desk.tap('pos-guest');
+  desk.tap('pos-misc');
+  await desk.draw();
+  Object.assign(desk.fields, { 'pos-misc-desc': { value: 'Birthday balloons' }, 'pos-misc-amt': { value: '15.00' }, 'pos-misc-cat': { value: '' }, 'pos-misc-note': { value: '' } });
+  desk.boxes({ ...desk.card, 'pc-name': 'Kim Sample' });
+  desk.tap('pos-misc-save');
+  await desk.draw();
+  desk.tap('pos-misc-save');
+  const lost = await desk.draw();
+  assert.match(lost, /Birthday balloons[\s\S]*\$15\.00[\s\S]*Check this charge/);
+  assert.doesNotMatch(lost, /id="pos-misc-(desc|amt)"|data-act="pos-misc"/);
+  desk.fields['pos-misc-amt'].value = '99.00';
+  desk.tap('pos-misc-save');
+  assert.match(await desk.draw(), /\$15\.00 charged to Visa ending 4242/);
+  assert.deepEqual(desk.charges()[1], desk.charges()[0]);
 });
 
 test('the security code is sent, also when the page is drawn again right after Charge is tapped', async () => {

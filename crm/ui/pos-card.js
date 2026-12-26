@@ -121,7 +121,7 @@
       if (now.values[id] || (id === 'pc-save' && now.save)) now.any = true;
       if (document.activeElement === el) now.focus = id;
     });
-    if (now.any || now.focus) kept = now;
+    if (now.any || (now.focus && !kept)) kept = now;
     if (!kept) return;
     var mine = kept;
     Promise.resolve().then(function () {
@@ -147,6 +147,12 @@
       if (!el) return;
       if (id === 'pc-save') el.checked = false; else el.value = '';
     });
+  }
+
+  /** The buyer's name and email again, after their card was taken out of the form. */
+  function fill(walkIn) {
+    kept = { values: { 'pc-name': walkIn.name || '', 'pc-email': walkIn.email || '' }, save: false, focus: '' };
+    ['pc-name', 'pc-email'].forEach(function (id) { if (box(id)) box(id).value = kept.values[id]; });
   }
 
   function field(ctx, id, label, attrs) {
@@ -347,5 +353,5 @@
     return true;
   }
 
-  root.CrmPosCard = { html: html, handle: handle, onInput: onInput, check: check, read: read, clear: clear, holds: holds, name: name };
+  root.CrmPosCard = { html: html, handle: handle, onInput: onInput, check: check, read: read, clear: clear, fill: fill, holds: holds, name: name };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

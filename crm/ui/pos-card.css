@@ -56,10 +56,14 @@ body[data-app="staff"] .pos-none .big { width: auto; margin: 0; padding: 8px 16p
 body[data-app="staff"] .pos-cart .pos-line { padding: 6px 0; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; }
 .pos-cart .pos-line > div:nth-child(2) { font-variant-numeric: tabular-nums; }
 .pos-cart .pos-line .textbtn { min-height: 44px; }
+.pos-cart .pos-line > div:last-child { grid-column: 2 / -1; }
+.pos-cart .pos-line + .split { margin-top: 12px; }
 body[data-app="staff"] .pos-cart .pos-total { margin: 12px 0; padding: 12px 0 0; border: 0; border-top: 1px solid var(--line); background: transparent; font-size: 17px; }
 .pos-cart .pos-total strong { font-variant-numeric: tabular-nums; }
 body[data-app="staff"] .pos-cart > .big { margin-top: 10px; }
 .pos-cart .pos-line .textbtn { color: var(--muted); font-weight: 600; }
+/* While a payment has no answer, nothing here can be added. */
+.pos-wares[inert] { opacity: .45; }
 /* The charge button stays in reach however long the cart or the card form is. */
 body[data-app="staff"] .pos-cart > .big.primary { position: sticky; bottom: 0; z-index: 1; box-shadow: 0 -10px 14px 4px var(--card); }
 .pos-cart .big.primary { white-space: normal; line-height: 1.25; }
