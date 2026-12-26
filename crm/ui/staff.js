@@ -7407,13 +7407,6 @@
       composeIcon() + '<span>New Message</span></button>';
   }
 
-  /** On a phone the button floats, so pages with their own buttons go without it. */
-  function composeFits() {
-    if (ui.drawer || ui.eventFocus || ui.classOpen || ui.moreOpen || ui.waiverScreen || ui.partyScreen || ui.pipeStep) return false;
-    if (ui.tab === 'people') return ui.peopleView !== 'settings';
-    return ['today', 'radar', 'schedule', 'inbox', 'pulse'].indexOf(ui.tab) >= 0;
-  }
-
   function composeFab() {
     if (liveDesk()) return ''; // it covered names and buttons. The menu, a student, a class and Messages each have their own.
     if (!can('messaging')) return '';
