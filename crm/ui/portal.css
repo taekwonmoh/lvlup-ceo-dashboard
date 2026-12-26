@@ -1023,6 +1023,15 @@ body[data-app="staff"] .cal { width: 100%; }
 body[data-app="staff"] .cal button { min-width: 0; padding: 0; }
 body[data-app="staff"] .sheet,
 body[data-app="staff"] .drawer { z-index: 60; }
+/* On a computer the class list, the event and the student open from the right at full height.
+ * The student is a little narrower, so the list they were tapped in stays in sight behind. */
+@media (min-width: 1181px) {
+  body[data-app="staff"] .drawer .panel { width: min(500px, 100%); max-height: none; }
+  body[data-app="staff"] .roster-sheet,
+  body[data-app="staff"] .event-sheet { align-items: stretch; justify-content: flex-end; }
+  body[data-app="staff"] .roster-sheet .panel,
+  body[data-app="staff"] .event-sheet .panel { width: min(680px, 100%); height: 100%; max-height: none; margin: 0; border-radius: 0; }
+}
 body[data-app="staff"] .sheet-pin {
   position: sticky;
   top: 0;
@@ -2414,11 +2423,13 @@ ul.roster-list { list-style: none; padding-left: 0; }
   min-height: 0;
 }
 .more-sheet .panel, .roster-sheet .panel, .event-sheet .panel, .compose-sheet .panel, .mp-sheet .panel { position: relative; z-index: 1; }
-body[data-app="staff"] .event-sheet .panel {
-  margin: 0 10px calc(84px + env(safe-area-inset-bottom));
-  border-radius: 22px;
-  width: auto;
-  max-height: calc(100% - 108px);
+@media (max-width: 767px) {
+  body[data-app="staff"] .event-sheet .panel {
+    margin: 0 10px calc(84px + env(safe-area-inset-bottom));
+    border-radius: 22px;
+    width: auto;
+    max-height: calc(100% - 108px);
+  }
 }
 .event-sheet .event-banner-media { border-radius: 16px; overflow: hidden; margin-bottom: 8px; }
 .event-qr { width: 180px; margin: 8px 0 12px; background: #fff; border-radius: 12px; padding: 8px; }
