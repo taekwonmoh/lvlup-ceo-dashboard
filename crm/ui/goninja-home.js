@@ -44,7 +44,7 @@
     var list = k.steady('home', ctx.today, todo.slice(0, FEW).concat(here.slice(0, FEW)), today, function (kid) { return kid.memberId; });
     var gone = today.filter(function (kid) { return kid.visit && kid.visit.leftAt && list.indexOf(kid) < 0; }).length;
     var html = list.map(function (kid) {
-      return '<li><div class="gn-row-words"><strong class="gn-name">' + ctx.esc(k.titled(kid)) + '</strong>' + k.pickupHtml(ctx, kid) + k.allergyHtml(ctx, kid) + '</div>' + k.visitHtml(ctx, kid, desk.how(ctx, answer.body, kid)) + '</li>';
+      return '<li><div class="gn-row-words"><strong class="gn-name">' + ctx.esc(k.titled(kid)) + '</strong>' + k.pickupHtml(ctx, kid) + k.allergyHtml(ctx, kid) + k.noteHtml(ctx, kid) + '</div>' + k.visitHtml(ctx, kid, desk.how(ctx, answer.body, kid)) + '</li>';
     }).join('');
     return section('After School' + (ctx.locations.length > 1 ? ' in Waunakee' : ''), (html ? '<ul class="gn-rows">' + html + '</ul>' : '<p class="gn-quiet">' + (gone ? 'Everybody was picked up.' : 'Nobody comes today.') + '</p>') +
       (today.length - gone > list.length ? k.button(ctx, 'gh-go', 'See all ' + today.length + ' kids', { 'data-hash': '#afterschool' }, 'big') : '') + (gone && html ? '<p class="gn-quiet">' + k.plural(gone, 'kid') + ' picked up already.</p>' : ''), all);

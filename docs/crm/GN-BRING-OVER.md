@@ -34,6 +34,8 @@ It needs migrations 221 to 223. It can run before the pages are on: nobody sees 
 - A child who is in GymDesk twice, with the same name and the same email or no email on one of them, is one child here. The same name with two different emails is kept apart and listed as a problem.
 - Two names under one GymDesk number are two children, such as a brother and a sister. They are listed as a problem, so somebody looks.
 - A child who is on a list already, typed by hand with the same name and the same email or phone, is joined with the GymDesk line. Allergies, pickup people, and check-ins of both stay together. The counts say how many were joined.
+- A child whose first name was corrected in GymDesk comes in as a new child, and the old entry stays with its allergies. The counts say how many ("a new first name under an old GymDesk number"), and the page asks staff: "Same child?"
+- Names are compared without accents, spaces, and middle names. Zoë Van Dyke and Zoe Vandyke are one name.
 - A child who only has the same name as another child or student is not joined. The counts say how many, and the list asks staff: "Same child?"
 - A child is linked to a student only when the name is the same and either the GymDesk number or a parent's email is too, and there is only one.
 - GymDesk's file has no allergies, pickup people, waiver, age, or parent name. The list shows "Nothing on file" until staff ask.

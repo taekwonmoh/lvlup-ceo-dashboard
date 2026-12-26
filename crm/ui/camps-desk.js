@@ -215,7 +215,7 @@
     var heads = ['Child', 'Getting here', 'Who can pick up', 'Allergies and medical', 'Waiver'].concat(paid ? ['Paid'] : [], visits ? ['Check in'] : []);
     return '<div class="gn-table-wrap"><table class="gn-table" role="table"><thead role="rowgroup"><tr role="row">' + heads.map(function (head) { return '<th role="columnheader" scope="col">' + head + '</th>'; }).join('') + '</tr></thead><tbody role="rowgroup">' + body.kids.map(function (row) {
       var kid = row.kid;
-      return '<tr role="row"' + (more[row.spotId] ? ' class="open"' : '') + '><td role="cell" class="who"><div>' + nameHtml(ctx, kid) + '<span class="gn-quiet">' + (kid.age != null ? 'Age ' + esc(ctx, kid.age) : 'Age: ' + k.NOTHING) + '</span>' + childActs(ctx, body, row, true) + '</div></td>' +
+      return '<tr role="row"' + (more[row.spotId] ? ' class="open"' : '') + '><td role="cell" class="who"><div>' + nameHtml(ctx, kid) + '<span class="gn-quiet">' + (kid.age != null ? 'Age ' + esc(ctx, kid.age) : 'Age: ' + k.NOTHING) + '</span>' + k.noteHtml(ctx, kid) + childActs(ctx, body, row, true) + '</div></td>' +
         cell('Getting here', (row.arrives || kid.arrives ? esc(ctx, row.arrives || kid.arrives) : '<span class="gn-missing">Not set yet</span>') + (row.note ? '<span class="gn-quiet">' + esc(ctx, row.note) + '</span>' : ''), 'wide') +
         cell('Who can pick up', k.pickupHtml(ctx, kid, true), 'wide') + cell('Allergies and medical', k.allergyHtml(ctx, kid, true), 'care') + cell('Waiver', waiverHtml(ctx, kid, true), 'extra') + (paid ? cell('Paid', paidHtml(ctx, row.paid), 'extra') : '') +
         (visits ? '<td role="cell" class="act"><div>' + k.visitHtml(ctx, kid, how(ctx, body, row)) + '</div></td>' : '') + '</tr>';
@@ -225,7 +225,7 @@
     var k = kit();
     return '<ul class="gn-rows">' + body.kids.map(function (row) {
       var kid = row.kid;
-      return '<li><div class="gn-row-words"><strong class="gn-name"' + k.foundId(kid) + '>' + esc(ctx, k.titled(kid)) + '</strong>' + k.pickupHtml(ctx, kid) + k.allergyHtml(ctx, kid) + '<span class="gn-line">' + waiverHtml(ctx, kid) + (row.paid ? '<span class="gn-quiet">' + (PAID[row.paid.how] || 'Not paid yet') + (row.paid.cents != null && row.paid.how !== 'not_paid' ? ', ' + ctx.money(row.paid.cents) : '') + '</span>' : '') + '</span>' +
+      return '<li><div class="gn-row-words"><strong class="gn-name"' + k.foundId(kid) + '>' + esc(ctx, k.titled(kid)) + '</strong>' + k.pickupHtml(ctx, kid) + k.allergyHtml(ctx, kid) + k.noteHtml(ctx, kid) + '<span class="gn-line">' + waiverHtml(ctx, kid) + (row.paid ? '<span class="gn-quiet">' + (PAID[row.paid.how] || 'Not paid yet') + (row.paid.cents != null && row.paid.how !== 'not_paid' ? ', ' + ctx.money(row.paid.cents) : '') + '</span>' : '') + '</span>' +
         (row.note ? '<span class="gn-quiet">' + esc(ctx, row.note) + '</span>' : '') + childActs(ctx, body, row) + '</div>' + k.visitHtml(ctx, kid, how(ctx, body, row)) + '</li>';
     }).join('') + '</ul>';
   }
@@ -271,8 +271,8 @@
         var who = plain((kid.pickup || []).filter(function (p) { return !p.barred; }));
         var no = (kid.mayNot || []).map(function (p) { return p.name; });
         var more = k.alsoSaid(kid);
-        var twins = more.allergies.length || more.mayNot.length ? '<br><strong>CHECK: another ' + esc(ctx, k.fullName(kid)) + ' on file' + (more.allergies.length ? '. ALLERGY: ' + esc(ctx, more.allergies.join('. ')) : '') + (more.mayNot.length ? '. May NOT be picked up by ' + esc(ctx, more.mayNot.join(', ')) : '') + '. Ask if it is the same child.</strong>' : '';
-        return '<tr><td><strong>' + esc(ctx, k.fullName(kid)) + '</strong>' + (kid.age != null ? '<br>Age ' + esc(ctx, kid.age) : '') + '</td><td>' + (pain ? '<strong>ALLERGY: ' + esc(ctx, pain) + '</strong>' : kid.noAllergiesOn ? 'No allergies. A parent told us on ' + k.dayText(String(kid.noAllergiesOn).slice(0, 10)) + '.' : k.NOTHING) + twins + '</td><td>' +
+        var twins = more.allergies.length || more.mayNot.length ? '<br><strong>CHECK: ' + esc(ctx, k.otherName(kid).replace(/^Another/, 'another').replace(/,$/, '')) + (more.allergies.length ? '. ALLERGY: ' + esc(ctx, more.allergies.join('. ')) : '') + (more.mayNot.length ? '. May NOT be picked up by ' + esc(ctx, more.mayNot.join(', ')) : '') + '. Ask if it is the same child.</strong>' : '';
+        return '<tr><td><strong>' + esc(ctx, k.fullName(kid)) + '</strong>' + (kid.age != null ? '<br>Age ' + esc(ctx, kid.age) : '') + [kid.note, row.note].filter(Boolean).map(function (words) { return '<br>Note: ' + esc(ctx, words).replace(/\n+/g, '<br>'); }).join('') + '</td><td>' + (pain ? '<strong>ALLERGY: ' + esc(ctx, pain) + '</strong>' : kid.noAllergiesOn ? 'No allergies. A parent told us on ' + k.dayText(String(kid.noAllergiesOn).slice(0, 10)) + '.' : k.NOTHING) + twins + '</td><td>' +
           (who.length ? lines(who) : k.NOTHING) + (no.length ? '<br><strong>May NOT pick up: ' + esc(ctx, no.join(', ')) + '</strong>' : '') + '</td><td>' + (lines(plain(kid.parents, 'parent').concat(plain(kid.emergency))) || k.NOTHING) + '</td><td>' + (esc(ctx, row.arrives || kid.arrives || '') || 'Not set yet') + '</td><td></td><td></td></tr>';
       }).join('') + '</tbody></table></section>';
   }
@@ -284,7 +284,7 @@
   function blankChild() {
     return { first: '', last: '', birthDate: '', age: '', parentName: '', parentPhone: '', parentEmail: '', allergies: '', noAllergies: false, pickup: [], mayNot: [], days: [], arrives: '', paidHow: 'not_paid', paid: '', paidNote: '', note: '' };
   }
-  function wrongHtml(ctx, bad) { return bad ? '<div class="gn-wrong box" id="gk-bad" role="alert" tabindex="-1">' + ctx.icon('alert') + '<span>' + esc(ctx, bad) + '</span></div>' : ''; }
+  function wrongHtml(ctx, bad, now) { return bad ? '<div class="gn-wrong box" id="gk-bad" role="alert" tabindex="-1">' + ctx.icon('alert') + '<span>' + esc(ctx, bad) + (now ? '<br><strong>Now on file</strong><br>' + esc(ctx, now).replace(/\n/g, '<br>') : '') + '</span></div>' : ''; }
   function paidFields(ctx, v, other) {
     return '<div class="gn-two paid"><label for="cd-f-paidHow">Paid?<select id="cd-f-paidHow" data-fresh>' + Object.keys(PAID).filter(function (id) { return id !== 'other' || other || v.paidHow === 'other'; }).map(function (id) { return '<option value="' + id + '"' + (v.paidHow === id ? ' selected' : '') + '>' + PAID[id] + '</option>'; }).join('') + '</select></label>' +
       (v.paidHow === 'not_paid' ? '' : box(ctx, 'paid', 'How much, in dollars', v.paid, ' type="text" inputmode="decimal" maxlength="9"')) + '</div>' +
@@ -393,9 +393,22 @@
   function spotBody(ctx) {
     var v = sheet.values;
     if (sheet.step === 'off') {
-      return wrongHtml(ctx, sheet.bad) + '<p>This takes the child off this list. It does not give money back and does not tell the family.</p>' + box(ctx, 'reason', 'Why?', v.reason || '', ' maxlength="200"') + foot(ctx, 'cd-off-save', 'Take off the list');
+      return wrongHtml(ctx, sheet.bad, sheet.now) + '<p>This takes the child off this list. It does not give money back and does not tell the family.</p>' + box(ctx, 'reason', 'Why?', v.reason || '', ' maxlength="200"') + foot(ctx, 'cd-off-save', 'Take off the list');
     }
-    return wrongHtml(ctx, sheet.bad) + box(ctx, 'arrives', 'Getting here', v.arrives, ' maxlength="120"') + (sheet.row.paid ? paidFields(ctx, v, sheet.may.paidOther) : '') + box(ctx, 'note', 'Note', v.note) + kit().button(ctx, 'cd-off', 'Take off this list', { disabled: sheet.busy }, 'textbtn') + foot(ctx, 'cd-spot-save', 'Save');
+    return wrongHtml(ctx, sheet.bad, sheet.now) + box(ctx, 'arrives', 'Getting here', v.arrives, ' maxlength="120"') + (sheet.row.paid ? paidFields(ctx, v, sheet.may.paidOther) : '') + box(ctx, 'note', 'Note', v.note) + kit().button(ctx, 'cd-off', 'Take off this list', { disabled: sheet.busy }, 'textbtn') + foot(ctx, 'cd-spot-save', 'Save');
+  }
+  /** Somebody else saved this sign-up first. What was typed here stays, every other box takes what is on file now, and the words say what they changed. */
+  function meet(ctx, mine, row) {
+    var was = mine.base;
+    var next = spotValues(row);
+    var paidWords = function (v) { return v.paidHow === 'not_paid' ? PAID.not_paid : [PAID[v.paidHow], v.paid ? ctx.money(cents(v.paid)) : '', v.paidNote].filter(Boolean).join(', '); };
+    mine.now = [['Getting here', ['arrives']], ['Note', ['note']], ['Paid', ['paidHow', 'paid', 'paidNote']]].map(function (part) {
+      var differs = function (a, b) { return part[1].some(function (key) { return String(a[key]).trim() !== String(b[key]).trim(); }); };
+      if (!differs(mine.values, was)) part[1].forEach(function (key) { mine.values[key] = next[key]; });
+      return differs(was, next) ? part[0] + ': ' + (part[0] === 'Paid' ? paidWords(next) : next[part[1][0]] || kit().NOTHING) : '';
+    }).filter(Boolean).join('\n');
+    mine.row = row;
+    mine.base = next;
   }
   function spotChanges() {
     var v = sheet.values;
@@ -418,7 +431,7 @@
     if (!off && !Object.keys(body).length) { closeSheet(ctx); ctx.render(); return; }
     if (body.paidCents !== undefined && body.paidCents !== null && isNaN(body.paidCents)) { stopWith(ctx, 'Type the amount like 70 or 70.50.'); return; }
     mine.busy = true;
-    mine.bad = '';
+    mine.bad = mine.now = '';
     ctx.render();
     kit().send(ctx, '/v1/goninja/spots/' + encodeURIComponent(mine.row.spotId) + (off ? '/remove' : ''), { method: off ? 'POST' : 'PATCH', body: Object.assign({ version: mine.row.version }, body) }).then(function (res) {
       mine.busy = false;
@@ -431,7 +444,7 @@
         ctx.toast('ok', off ? kit().fullName(mine.row.kid) + ' is off this list.' : 'Saved.');
         return;
       }
-      if (kit().codeOf(res) === 'changed' && res.body.row) { mine.row = res.body.row; mine.base = spotValues(res.body.row); putRow(mine.id, res.body.row); reread(mine.id); }
+      if (kit().codeOf(res) === 'changed' && res.body.row) { meet(ctx, mine, res.body.row); putRow(mine.id, res.body.row); reread(mine.id); }
       mine.bad = kit().silent(res) ? kit().UNSURE + ' Close this, look at the list, and try again.' : kit().said(res, 'This was not saved. Try again.');
       if (sheet === mine) ctx.side.focusOn('gk-bad');
       ctx.render();

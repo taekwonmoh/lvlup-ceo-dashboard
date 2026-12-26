@@ -33,5 +33,8 @@ Everything here is off until `GET /v1/staff/me` answers with `sides`. Without th
 - A list with Check in goes through `CrmGnKid.steady(...)`, so no child moves under a finger. `staff.js` calls `fresh()` when another page opens.
 - `staff.js` calls `CrmGnKid.refresh(ctx)` every 30 seconds and when the page comes back to the front.
 - A person with `barred: true` is on the "may NOT pick up" list. Use `CrmGnKid.people(list)` for anybody shown as able to pick up. It leaves them out.
+- `CrmGnKid.noteHtml(kid)` shows "Other note". Use it wherever the allergies of a child are shown.
+- **Back.** `side.js` adds one step to the browser for each Go Ninja page, and Back closes a form or a sheet first. The pages of today's CRM keep their one address. When `staff.js` has its own `syncAddress`, `steps` is off and that file does it.
+- **A new day.** `newDay()` in `staff.js` runs with the 30-second refresh, only for a login with the two sides.
 - `CrmGnKid.dirty()` and `CrmCampsDesk.dirty()` say if something is typed and not saved.
 - A box with `data-fresh` takes its text from the page's own state and is not filled again after a draw. `data-select` selects its text when the cursor arrives.

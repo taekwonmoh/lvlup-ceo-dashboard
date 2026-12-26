@@ -281,3 +281,64 @@ test('a slow answer for the side just left is thrown away', async () => {
     assert.equal(desk.html(), before, field);
   }
 });
+
+test('the Retention Radar of the LVLUP side asks for LVLUP, and has no Go Ninja button', async () => {
+  const LVLUP = { lvlupStaffSide: JSON.stringify({ side: 'lvlup', lvlup: 'all' }) };
+  const zero = { all: 0, urgent: 0, warning: 0, newMember: 0, holdReturn: 0, snoozed: 0 };
+  const radar = (query: any) => ({ status: 200, body: { rows: [], summary: { ...zero, bySchool: (query.get('side') ? SIDES.lvlup : SIDES.lvlup.concat(SIDES.goninja)).map((locationId) => ({ locationId, label: locationId, ...zero })) } } });
+  for (const [saved, side] of [[LVLUP, 'lvlup'], [{}, null]] as const) {
+    const S = ninja();
+    const real = S.answer;
+    S.answer = async (path: string, body: any, method: any, query: any) => { const said = await real(path, body, method, query); return path === '/v1/retention-radar' ? radar(query) : said; };
+    const { html } = await boot('#radar', S, saved as Record<string, string>);
+    const asked = S.calls.filter((row: any) => row.path === '/v1/retention-radar');
+    assert.ok(asked.length && asked.every((row: any) => new URLSearchParams(row.query).get('side') === side), JSON.stringify(asked));
+    const buttons = [...html().matchAll(/data-act="rr-school" data-id="(\w+)"/g)].map((hit) => hit[1]);
+    assert.ok(buttons.includes('waunakee'));
+    assert.equal(buttons.some((one) => PLACES.includes(one)), side === null);
+  }
+});
+
+test('the Go Ninja side has no belt, hold or LVLUP words in Billing, Members and Leads', async () => {
+  const TAX = { rows: SIDES.lvlup.concat(SIDES.goninja).map((locationId, i) => ({ locationId, locationLabel: 'Place ' + locationId, grossSalesCents: 1000 * (i + 1), taxableSalesCents: 0, exemptSalesCents: 0, taxRatePercent: 5.5, taxCollectedCents: 0, taxSource: 'recorded', paymentCount: 1 })), totals: { grossSalesCents: 21000 } };
+  const S = ninja({ who: { role: 'admin', platformRole: 'owner', allSchools: true, canFinance: true } });
+  const real = S.answer;
+  S.answer = async (path: string, ...rest: any[]) => { const said = await real(path, ...rest); return path === '/v1/accounting/sales-tax-report' ? { status: 200, body: TAX } : said; };
+  const money = await boot('#billing', S, NINJA);
+  assert.equal(/Belt testing/.test(money.text()), false);
+  const growth = money.desk.context.CrmGrowth as any;
+  const report = async (sideSchools: string[] | null) => {
+    const ctx = { esc: String, ui: {} as any, live: true, liveDesk: true, asOf: '2027-01-05', sideSchools, api: async () => ({ ok: true, body: TAX }), render() {} };
+    growth.taxReportHtml(ctx);
+    await money.desk.settle();
+    return { html: growth.taxReportHtml(ctx) as string, view: ctx.ui.taxReportView };
+  };
+  const ninjas = await report(PLACES), all = await report(null);
+  assert.deepEqual([ninjas.view.rows.map((row: any) => row.locationId).join(), ninjas.view.totals.grossSalesCents, ninjas.view.totals.taxSource], [PLACES.join(), 11000, 'recorded']);
+  assert.equal(/value="waunakee"/.test(ninjas.html), false);
+  assert.match(all.html, /value="waunakee"/);
+  assert.equal(all.view.totals.grossSalesCents, 21000);
+
+  const members = await boot('#members', ninja(), NINJA);
+  assert.equal(/data-act="filter" data-id="hold"/.test(members.html()), false);
+  assert.match((await boot('#members')).html(), /data-act="filter" data-id="hold"/);
+  const leads = await boot('#leads', ninja(), NINJA);
+  assert.deepEqual([...leads.html().matchAll(/data-act="pipe-bucket" data-bucket="(\w+)"/g)].map((hit) => hit[1]), ['leads', 'trials']);
+  assert.equal(/On Hold|Canceled/.test(leads.text()), false);
+});
+
+test('a message to families of one side is gone after the switch to the other', async () => {
+  const { desk } = await boot('#members', ninja(), NINJA);
+  const people = () => (desk.context.document as any).getElementById('app').innerHTML as string;
+  desk.click('compose-open');
+  await desk.settle();
+  desk.typeInto('msg-body', 'Camp starts at nine');
+  desk.click('compose-close');
+  desk.click('sd-set', { 'data-side': 'lvlup' });
+  await desk.settle();
+  delete desk.fields['msg-body'];
+  desk.click('compose-open');
+  await desk.settle();
+  assert.equal(people().includes('Camp starts at nine'), false);
+  assert.match(people(), /id="msg-body"/);
+});

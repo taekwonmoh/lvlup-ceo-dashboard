@@ -399,6 +399,7 @@
     ui: ui, store: function () { return store; }, signedIn: liveSignedIn, render: function () { ui.holdScroll = true; render(); },
     open: goPage, moved: sideMoved, retry: pullLiveDesk, pick: function (id) { applyScope(id, false); },
     link: function (hash) { try { history.replaceState(null, '', hash); } catch (err) { /* file preview */ } },
+    steps: typeof syncAddress === 'undefined', // the browser's Back, until the CRM has its own for every page
   });
   var SETTINGS_HASH = {
     '#settings-tax': 'tax',
@@ -963,6 +964,7 @@
       toast: toast,
       growthCells: growthCells(),
       inView: inView,
+      sideSchools: sideNow() === 'both' ? null : previewSchools().map(function (row) { return row.id; }).filter(function (id) { return window.CrmSide.holds(id); }),
     };
   }
 
@@ -1059,6 +1061,14 @@
   function sideSwitch(where) { return liveDesk() && window.CrmSide ? window.CrmSide.switcherHtml(sideCtx(), where) : ''; }
   /** After a new side or location: nothing of the old one stays on the screen. `quiet` while the page is being drawn. */
   function sideMoved(quiet) {
+    if (sideNow() !== sideWas) {
+      // Written to families of the other side: the text and the people are gone, so it is never sent from here.
+      ui.basket = []; ui.msgBody = ''; ui.msgSubject = ''; ui.msgOnly = null; ui.msgReview = null; ui.msgSendKey = ''; ui.composeOpen = false; ui.composeLinkOpen = false; ui.audPreview = null; ui.reviewPreview = null;
+      if (ui.filter === 'hold') ui.filter = 'all';
+      ui.taxReportSchool = ''; ui.taxReportKey = '';
+      if (pipeStages().every(function (b) { return b[0] !== ui.pipelineBucket; })) ui.pipelineBucket = 'leads';
+      sideWas = sideNow();
+    }
     ui.pipelineLive = null; ui.sessionsLiveLoaded = false; ui.liveSessions = null; ui.liveSessionsError = ''; ui.crmToday = null; ui.crmTodayError = '';
     ui.liveLeads = null; ui.hqLive = null; ui.liveEvents = null; ui.liveThreads = null; ui.liveBilling = null; ui.audSchool = 'all'; ui.spendSchool = '';
     if (ui.center) { ui.center.open = null; ui.center.unread = 0; }
@@ -1112,9 +1122,23 @@
     return page ? page.page(gnCtx()) : '';
   }
   var gnAt = '';
+  var sideWas = 'both';
+  /** An iPad stays open overnight. After midnight every "today" on the page is the new day. */
+  function newDay() {
+    var day = rules.chicagoToday();
+    if (day === store.today || !liveSignedIn() || !window.CrmSide || !window.CrmSide.sides()) return;
+    store.today = day;
+    if (window.CrmGnKid) window.CrmGnKid.stale('');
+    pullForSchool();
+    pullLiveEvents();
+    ui.holdScroll = true;
+    render();
+  }
   /** Another iPad may have checked somebody in, so the lists on the screen are read again. */
   function gnRefresh(soon) {
-    if (document.hidden || !gnFiles().length || !window.CrmGnKid) return;
+    if (document.hidden) return;
+    if (liveDesk()) newDay();
+    if (!gnFiles().length || !window.CrmGnKid) return;
     if (['afterschool', 'camps', 'nights'].indexOf(ui.tab) >= 0 || (ui.tab === 'today' && !ui.partyScreen)) window.CrmGnKid.refresh(gnCtx(), soon);
   }
   /** What an answer that is on its way was asked for. The side, or the location on a side, may change
@@ -1158,6 +1182,7 @@
     return {
       esc: esc,
       live: live,
+      side: sideNow() === 'both' ? '' : sideNow(),
       api: uiLib.api,
       render: render,
       toast: toast,
@@ -2451,7 +2476,7 @@
     return head + memberStageSwitch() + '<h1>' + title + '</h1><p class="lede">' + lede + '</p>' +
       '<label>Search<input id="people-q" placeholder="' + (liveDesk() ? 'Search members' : 'Search the sample studio') + '" value="' + esc(ui.query) + '"></label>' +
       '<div class="chips">' +
-      chip('all', 'All') + chip('active', 'Active') + chip('hold', 'Hold') + chip('cancelled', 'Canceled') + chip('expired', 'Expired Card') + chip('trial', 'Tag · Trial') + (liveDesk() ? '' : chip('alex', 'Sold by Alex')) +
+      chip('all', 'All') + chip('active', 'Active') + (sideNow() === 'goninja' ? '' : chip('hold', 'Hold')) + chip('cancelled', 'Canceled') + chip('expired', 'Expired Card') + chip('trial', 'Tag · Trial') + (liveDesk() ? '' : chip('alex', 'Sold by Alex')) +
       '</div><div class="stack">' + (rosterStatus || (rows.length ? rows.map(function (row) {
         var statusBit = (row.status === 'hold' || row.status === 'cancelled' || row.status === 'canceled') ? (' · ' + row.status) : '';
         var meta = esc([row.belt, row.tag].filter(Boolean).join(' · ') + (liveDesk() ? '' : statusBit) + ' · ' + uiLib.school(row.school).name);
@@ -6192,7 +6217,7 @@
     var taxReport = window.CrmGrowth && window.CrmGrowth.taxReportHtml && (!liveDesk() || seesMoney()) ? window.CrmGrowth.taxReportHtml(studioCtx()) : '';
     return '<h1>Billing</h1>' + uiLib.liveNote(ui.liveNote) + liveMoney + scopeNote +
       '<p class="lede">' + (liveDesk() ? ((seesTotals() ? 'Payments collected, before sales tax and card fees. Scheduled and pending payments are not counted. ' : '') + (ui.chargesOn ? 'Card charges are on.' : 'Card charges are off.')) : 'Sign in with finance access to load the live summary. Nothing is charged.') + '</p>' +
-      '<div class="note">' + esc((data && data.tuitionNote) || 'Belt testing is included with tuition.') + '</div>' +
+      (sideNow() === 'goninja' ? '' : '<div class="note">' + esc((data && data.tuitionNote) || 'Belt testing is included with tuition.') + '</div>') +
       '<div class="fin-section-head"><h2>' + (seesTotals() ? 'This month' : 'Payments') + '</h2>' + (can('pos') ? '<button type="button" class="textbtn" data-act="mp-walkin-open">Record cash or a check</button>' : '') + '<button type="button" class="textbtn" data-act="money-view" data-view="transactions">See all transactions →</button></div>' +
       (!liveDesk() ? tiles + '<h2>Income by category</h2>' + categories + '<h2>Sold by</h2>' + soldBy
         : !seesTotals() ? ''
@@ -8208,6 +8233,8 @@
     ['hold', 'On Hold'],
     ['canceled', 'Canceled'],
   ];
+  /** Go Ninja sells sessions: nobody is on hold there, and nobody cancels. */
+  function pipeStages() { return sideNow() === 'goninja' ? PIPE_BUCKETS.slice(0, 2) : PIPE_BUCKETS; }
 
   function pipeSampleRows(bucket) {
     var leads = [
@@ -8330,10 +8357,10 @@
   }
 
   function pipelineView() {
-    var bucket = PIPE_BUCKETS.some(function (b) { return b[0] === ui.pipelineBucket; }) ? ui.pipelineBucket : 'leads';
+    var bucket = pipeStages().some(function (b) { return b[0] === ui.pipelineBucket; }) ? ui.pipelineBucket : 'leads';
     var data0 = pipelineData(bucket);
     var counts = data0.counts || {};
-    var chips = PIPE_BUCKETS.map(function (b) {
+    var chips = pipeStages().map(function (b) {
       var on = b[0] === bucket;
       var n = counts[b[0]];
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="pipe-bucket" data-bucket="' + b[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
@@ -8343,9 +8370,9 @@
     var waiting = liveDesk() && !(ui.pipelineLive && ui.pipelineLive.status === bucket);
     var body = waiting ? (ui.pipelineError ? tryAgainHtml(ui.pipelineError, 'retry-pipeline') : '<p class="quiet">Loading…</p>')
       : rows.length ? rows.map(pipeCard).join('') : bucket === 'hold' && liveDesk() && !ui.actorCoach && window.CrmFamilyHolds && window.CrmFamilyHolds.listed() ? '<p class="quiet">No one is on hold today.</p>' : '<p class="quiet">No one in this stage' + (liveDesk() ? '' : ' for this scope') + '.</p>';
-    var flow = '<p class="pipe-flow meta">Leads → Trials → Active → On Hold / Canceled</p>';
+    var flow = sideNow() === 'goninja' ? '' : '<p class="pipe-flow meta">Leads → Trials → Active → On Hold / Canceled</p>';
     return hqBackNav('pipeline') +
-      '<h1>Members pipeline</h1><p class="lede">' + (liveDesk() ? 'Everyone from first call to member, by stage. Nothing on this page charges a card.' : 'Lead to member, by stage. Leads carry the origin badge. Transitions preview the gated flow — nothing charges.') + '</p>' +
+      '<h1>' + (sideNow() === 'goninja' ? 'Leads' : 'Members pipeline') + '</h1><p class="lede">' + (sideNow() === 'goninja' ? 'New families, from the first call to the first visit. Nothing on this page charges a card.' : liveDesk() ? 'Everyone from first call to member, by stage. Nothing on this page charges a card.' : 'Lead to member, by stage. Leads carry the origin badge. Transitions preview the gated flow — nothing charges.') + '</p>' +
       flow +
       '<div class="chips pipe-buckets" role="tablist" aria-label="Pipeline stage">' + chips + '</div>' +
       (liveDesk() && (bucket === 'leads' || bucket === 'trials') && !ui.actorCoach ? '<div class="profile-actions"><button type="button" class="big primary" data-act="add-lead">Add a lead</button></div>' : '') +
