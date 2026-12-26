@@ -326,6 +326,21 @@ body[data-app="staff"] .gn-sheet-head h2 { margin: 6px 0 8px; font-size: 21px; l
 .gn-person strong { font-size: 17px; }
 .gn-person span { color: #5f5f66; font-size: 14px; }
 .gn-person:hover { background: #f6f6f7; }
+/* The refund window of Billing, for a camp payment: each child on each date. */
+body[data-app="staff"] .tx-parts-head { margin: 0 0 6px; }
+body[data-app="staff"] .tx-parts { display: grid; gap: 8px; margin: 0 0 14px; padding: 0; list-style: none; }
+body[data-app="staff"] .tx-part { display: block; width: 100%; padding: 10px 12px; border: 1.5px solid var(--line); border-radius: 12px; background: #fff; color: inherit; font: inherit; text-align: left; overflow-wrap: anywhere; }
+body[data-app="staff"] .tx-part > span { display: grid; gap: 2px; }
+body[data-app="staff"] .tx-part > span > span { font-size: 14px; }
+body[data-app="staff"] button.tx-part { border-color: #111; cursor: pointer; }
+body[data-app="staff"] button.tx-part.on { box-shadow: inset 0 0 0 1.5px #111; background: #f6f6f7; }
+body[data-app="staff"] .tx-part.still { background: #f6f6f7; }
+.gn-person.ask { border-color: #b45309; background: #fffaf0; }
+.gn-person .gn-person-not { color: #6b3405; font-weight: 700; }
+.gn-check { margin: 0 0 12px; padding: 12px 14px; border: 2px solid #b45309; border-radius: 12px; }
+.gn-check .gn-quiet { margin: 0; }
+.gn-checked { margin: 0 0 12px; padding: 12px 14px; border-radius: 12px; background: #f3f3f4; }
+.gn-checked .gn-quiet { margin: 2px 0 8px; }
 .gn-sheet label { display: block; margin: 0 0 12px; font-size: 14px; font-weight: 700; }
 .gn-sheet label input, .gn-sheet label select, .gn-sheet label textarea { display: block; width: 100%; min-width: 0; min-height: 48px; margin-top: 5px; padding: 10px 12px; border: 1px solid #a5a5ab; border-radius: 11px; background: #fff; color: #111; font: inherit; font-size: 16px; font-weight: 500; }
 .gn-sheet label input[readonly], .gn-sheet label textarea:disabled { background: #f3f3f4; color: #5f5f66; }

@@ -125,7 +125,7 @@ export async function toldRows(ctx: Ctx, locationId: string): Promise<Record<str
   return ids.flatMap(row => {
     const kid = byKid.get(String(row.live_id)), told = kid?.told.find(one => one.orderKidId === row.id);
     if (!kid || !told) return [];
-    return [{ ...told, kidId: kid.kidId, memberId: kid.memberId, child: `${kid.first} ${kid.last}`.trim(), first: kid.first, parents: told.own ? [] : kid.parents.filter(person => !person.barred && !person.toldNot).map(({ name, phone }) => ({ name, phone })), sessionId: row.session_id, kind: row.kind }];
+    return [{ ...told, kidId: kid.kidId, memberId: kid.memberId, child: `${kid.first} ${kid.last}`.trim(), first: kid.first, parents: told.own ? [] : kid.parents.filter(person => !person.barred && !person.toldNot).map(({ name, phone }) => ({ name, phone })), sessionId: row.session_id, kind: row.kind, ...(told.own && kid.twins.length ? { pair: { one: kid, other: kid.twins[0] } } : {}) }];
   });
 }
 

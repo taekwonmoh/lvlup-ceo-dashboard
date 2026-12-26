@@ -426,14 +426,14 @@ test('typed online by somebody else: shown as not confirmed on the list, at the 
   await afterSchoolStudent();
   const day1 = await addWeek({ kind: 'no_school_day', from: 0, name: 'No School Day Camp' });
   await pool.query(`update gn_session_days set on_day = $2 where session_id = $1`, [day1, day(1)]);
-  const care = { allergies: '', noAllergies: true, emergencyName: 'Sam Stranger', emergencyPhone: '608-555-0166', pickup: [{ name: 'Sam Stranger', phone: '608-555-0166', relation: 'Uncle' }], mayNot: [{ name: 'Morgan Student', note: '' }] };
+  const care = { allergies: '', noAllergies: true, emergencyName: 'Sam Stranger', emergencyPhone: '608-555-0166', pickup: [{ name: 'Sam Stranger', phone: '608-555-0166', relation: 'Uncle' }], mayNot: [{ name: 'Morgan Student', note: 'Court order' }] };
   const paid = await pay({ children: [kid([day1], { first: 'Casey', last: 'Student', birthDate: '2017-09-01', care })], buyer: { name: 'Sam Stranger', email: 'sam@example.test', phone: '608-555-0177' } });
   assert.equal(paid.status, 200, JSON.stringify(paid.body));
   await pool.query(`update gn_session_days set on_day = $2 where session_id = $1`, [day1, day(0)]);
   (await open(front, '#today')).has('Confirm what was typed online about Casey Student');
   const page = await open(front, '#camps/' + day1);
-  page.has('Sam Stranger typed: Sam Stranger (Uncle) can pick up. Morgan Student may NOT pick up. Emergency contact Sam Stranger');
-  page.has('Not confirmed Sam Stranger May NOT: Morgan Student');
+  page.has('Sam Stranger typed: Sam Stranger (Uncle) can pick up. Morgan Student (“Court order”) may NOT pick up. Emergency contact Sam Stranger');
+  page.has('Not confirmed Sam Stranger May NOT: Morgan Student (“Court order”)');
   page.has('Morgan Student (parent)');
   const id = (await attention()).told[0].orderKidId;
   const spot = (await roster(day1)).kids[0].spotId;
@@ -441,18 +441,37 @@ test('typed online by somebody else: shown as not confirmed on the list, at the 
   await new Promise(resolve => setTimeout(resolve, 750)); // the second tap of a double tap does nothing
   await page.press('gk-pick', { 'data-key': 'session-' + spot });
   page.has('Typed online, not confirmed: Sam Stranger (Uncle) can pick up');
-  page.has('Call the parent on file before one of these people takes Casey.');
+  page.has('Ask a manager before a person named here takes Casey.');
   assert.ok(!page.html().includes('data-name="Sam Stranger"'), 'no button that releases with one press');
-  assert.ok(page.html().includes('data-name="Morgan Student"'));
-  await page.press('gk-close');
+  page.has('Named online as may NOT pick up. Ask a manager first.');
+  // The button of the mother asks first what was checked, and nobody is told to call her about it.
+  await page.press('gk-by', { 'data-name': 'Morgan Student' });
+  page.has("Somebody typed online that Morgan Student may NOT pick up Casey. They wrote: “Court order”. Ask a manager first.");
+  page.has('What did you check?');
+  page.hasNo('Call Morgan Student');
+  await page.press('gk-check-save');
+  page.has('Write what you checked, and with whom. Nothing was saved.');
+  assert.equal(page.sent(/\/left$/).length, 1, 'an empty answer is not sent');
+  await page.type('gk-check-what', 'Read the court paper from May');
+  await page.type('gk-check-who', 'Miranda Manager');
+  await page.press('gk-check-save');
+  assert.deepEqual(page.sent(/\/left$/)[1].body, { name: 'Morgan Student', parentSaidYes: false, checked: { what: 'Read the court paper from May', with: 'Miranda Manager' } });
+  page.has('Checked: Read the court paper from May, with Miranda Manager');
   await page.press('gb-told', { 'data-id': id });
-  page.has('Morgan Student: (608) 555-0177');
+  page.has('No other parent is on file. Ask a manager.');
+  page.hasNo('Morgan Student: (608) 555-0177');
   page.has('is a parent on file. Ask an owner first');
   assert.match(page.html(), /data-act="gb-told-use" disabled/);
   await page.type('gb-f-use-payer', true);
   assert.match(page.html(), /data-act="gb-told-use" disabled/, 'not before the box about the call');
   await page.type('gb-f-asked', true);
   await page.press('gb-told-use');
+  page.has('Write what you checked about Morgan Student, and with whom. Nothing was saved.');
+  assert.equal(page.sent(/\/told\//).length, 0);
+  await page.type('gb-f-what', 'There is no court paper');
+  await page.type('gb-f-with', 'Miranda Manager');
+  await page.press('gb-told-use');
+  assert.deepEqual(page.sent(/\/told\//)[0].body.checked, { what: 'There is no court paper', with: 'Miranda Manager' });
   assert.deepEqual(page.sent(/\/told\//)[0].body.use, ['payer']);
   page.hasNo('Not confirmed');
   const { kid: casey } = (await roster(day1)).kids[0];
@@ -470,4 +489,138 @@ test('Book for a caller says that "Dad" stops nobody before anything is sent', a
   await next.press('gc-pay');
   next.has('cannot stop anybody at the door');
   assert.deepEqual([next.sent(/\/orders$/).length, next.cards.length, page.cards.length], [0, 0, 0]);
+});
+
+/** The payment history of an owner, and the Refund button of its only payment. */
+const money = async () => { const page = await open(owner, '#billing'); await page.press('money-view', { 'data-view': 'transactions' }); return page; };
+const refundOf = (page: Page) => { const tag = page.html().match(/<button[^>]*data-act="tx-refund"[^>]*>/)?.[0] ?? ''; return Object.fromEntries([...tag.matchAll(/(data-(?:where|index|ref))="([^"]*)"/g)].map(found => [found[1], found[2]])); };
+
+test('the refund window of Billing says what went back, for whom, and which child the rest is for', async () => {
+  await allowRefunds();
+  const one = await addWeek({ name: 'Week 1' }), two = await addWeek({ name: 'Week 2', from: 67 });
+  await pay({ children: [kid([one, two])] });
+  settledNow();
+  const row = (await roster(two)).kids[0];
+  const whole = await money();
+  const window = (page: Page) => page.press('tx-refund', refundOf(page));
+  await window(whole);
+  whole.has('Which child is this for?');
+  whole.has('Still on the list. $307.67 is for this child.');
+  whole.has('The whole payment $615.34');
+  assert.match(whole.html(), /id="tx-refund-amount"[^>]*value="615\.34"/);
+
+  await ask(owner, 'POST', `${STAFF}/spots/${row.spotId}/remove`, { version: row.version, reason: 'Vacation' });
+  const owed = await money();
+  await window(owed);
+  owed.has('Off the list. $307.67 is still to give back.');
+  assert.match(owed.html(), /id="tx-refund-amount"[^>]*value="307\.67"/);
+  await owed.type('tx-refund-reason', 'Vacation');
+  await owed.press('tx-refund-review');
+  owed.has(/For Riley Sample, Week 2/);
+  await owed.press('tx-refund-send');
+  assert.equal(owed.sent(/\/refund$/)[0].body.itemId, row.payment.itemId);
+
+  // Before, the rest was offered with $307.67 filled in and no word about whose it is.
+  const rest = await money();
+  await window(rest);
+  rest.has('$307.67 of this payment went back already.');
+  rest.has('Nothing can go back now');
+  rest.has('take the child off on the Camps page first');
+  assert.doesNotMatch(rest.html(), /data-act="tx-refund-review"/);
+  assert.doesNotMatch(rest.html(), /id="tx-refund-amount"/);
+});
+
+test('two children to give back: one is chosen first, and the amount follows', async () => {
+  await allowRefunds();
+  const week = await addWeek({ name: 'Week 1' });
+  await pay({ children: [kid([week]), kid([week], { ref: 'b', first: 'Avery' })] });
+  settledNow();
+  for (const row of (await roster(week)).kids) await ask(owner, 'POST', `${STAFF}/spots/${row.spotId}/remove`, { version: row.version, reason: 'Vacation' });
+  const page = await money(), row = (await ask(owner, 'GET', '/v1/billing/transactions?limit=50')).body.transactions[0];
+  await page.press('tx-refund', refundOf(page));
+  assert.doesNotMatch(page.html(), /id="tx-refund-amount"/);
+  await page.press('tx-refund-part', { 'data-id': row.camp[1].itemId });
+  assert.match(page.html(), /id="tx-refund-amount"[^>]*value="307\.67"/);
+  await page.press('tx-refund-part', { 'data-id': 'all' });
+  assert.match(page.html(), /id="tx-refund-amount"[^>]*readonly[^>]*value="615\.34"/);
+});
+
+test('the first camp is over: a manager finds the list and gives another week, the desk does not', async () => {
+  const [one, two] = [await addWeek({ name: 'Week 1' }), await addWeek({ name: 'Week 2', from: 67 })];
+  await pay({ children: [kid([one])] });
+  await pool.query(`update gn_session_days set on_day = on_day - 70 where session_id = $1`, [one]);
+  const page = await open(lead, '#camps'), { spotId } = (await roster(one)).kids[0];
+  await page.press('cd-past');
+  page.has(/Week 1 .* 1 kid/);
+  assert.match(page.html(), new RegExp(`data-act="cd-open" data-id="${one}"`));
+  const list = await open(lead, '#camps/' + one);
+  await list.press('cd-spot', { 'data-id': spotId });
+  await list.press('cd-move');
+  await list.press('gb-to', { 'data-id': two });
+  await list.press('gb-move-save');
+  assert.deepEqual([await taken(one), await taken(two)], [0, 1]);
+  const desk = await open(front, '#camps/' + one);
+  assert.doesNotMatch(desk.html() + (await open(front, '#camps')).html(), /data-act="cd-(move|past)"/);
+});
+
+test('a refund on its way: no date is given, and the line says why', async () => {
+  const one = await addWeek({ name: 'Week 1' });
+  await pay({ children: [kid([one])] });
+  const row = { orderId: 'o', itemId: 'i', child: 'Riley Sample', wanted: 'Week 1', why: 'It was full', paidCents: 30767, buyerName: 'Jordan Sample', buyerPhone: '(608) 555-0123', kind: 'summer_week', canRefund: false, canGive: false, waitingNote: 'A refund for this is on its way. Wait until it is done.' };
+  const real = (await ask(owner, 'GET', `${STAFF}/booking?locationId=goninjaW`)).body;
+  const held = await open(owner, '#camps', (method, path) => (method === 'GET' && path === '/v1/goninja/booking' ? { status: 200, body: { ...real, attention: { ...real.attention, withoutPlace: [row] } } } : undefined));
+  held.has('A refund for this is on its way. Wait until it is done.');
+  assert.match(held.html(), /data-act="gb-place-kid"[^>]*disabled/);
+});
+
+test('somebody tried to book a child who is on the date: the desk sees who, and opens booking again', async () => {
+  const week = await addWeek({ name: 'Week 1' }), next = await addWeek({ name: 'Week 2', from: 67 });
+  await pay({ children: [kid([week])] });
+  const sam = { name: 'Sam Stranger', email: 'sam@example.test', phone: '608-555-0123' };
+  assert.equal((await pay({ children: [kid([week])], buyer: sam })).status, 402);
+  const page = await open(front, '#camps');
+  page.has('Somebody tried to book Riley Sample again online');
+  page.has('Typed by Sam Stranger, (608) 555-0123, sam@example.test');
+  page.has('Call the parent on file, not the number typed here.');
+  const [{ id }] = (await attention()).bookStops;
+  await page.press('gb-stop-open', { 'data-id': id });
+  page.has('Families can book Riley Sample online again.');
+  page.hasNo('Somebody tried to book');
+  assert.equal((await pay({ children: [kid([next])] })).status, 200);
+});
+
+test('the date is over and another child has the name: the question is still there, with the button that answers it', async () => {
+  await afterSchoolStudent();
+  const week = await addWeek({ name: 'Week 1' }), care = { ...kid([]).care, mayNot: [{ name: 'Morgan Student', note: 'Court order' }] };
+  await pay({ children: [kid([week], { first: 'Casey', last: 'Student', birthDate: '2017-09-01', care })], buyer: { name: 'Jamie Student', email: 'jamie@example.test', phone: '608-555-0166' } });
+  await pool.query(`update gn_session_days set on_day = on_day - 90 where session_id = $1`, [week]);
+  const page = await open(owner, '#camps'), [look] = (await attention()).told;
+  page.has('There is another Casey Student on file');
+  page.has('The date is over, or the child was taken off. The name still needs an answer');
+  await page.press('gb-pair', { 'data-id': look.orderKidId });
+  page.has('Is this one child?');
+  page.has('Morgan Student (“Court order”) may NOT pick up');
+  await page.press('gk-same-no');
+  page.has('Typed online: Morgan Student may NOT pick up');
+  await page.press('gk-same-no');
+  page.hasNo('There is another Casey Student on file');
+});
+
+test('the waiver of a stranger is a line of its own on the list and in the answer window', async () => {
+  await pool.query(`update gn_settings set waiver_text = $1, waiver_version = '2026-12-26-vtest' where location_id = 'goninjaW'`, ['I know what my child does at Go Ninja, and I agree to it. '.repeat(6)]);
+  await afterSchoolStudent();
+  const week = await addWeek({ name: 'Week 1' });
+  await pay({ children: [kid([week], { first: 'Casey', last: 'Student', birthDate: '2017-09-01', care: { ...kid([]).care, pickup: [] } })], buyer: { name: 'Sam Stranger', email: 'sam@example.test', phone: '608-555-0177' }, waiver: { agreed: true, version: '2026-12-26-vtest', signerName: 'Sam Stranger' } });
+  const page = await open(front, '#camps/' + week), [look] = (await attention()).told;
+  page.has('Signed online by Sam Stranger, not a parent on file');
+  page.has('waiver for 1 kid');
+  await page.press('gb-told', { 'data-id': look.orderKidId });
+  page.has('The waiver Sam Stranger signed');
+  page.has('so the waiver is missing until you use this');
+  await page.type('gb-f-use-waiver', true);
+  await page.type('gb-f-asked', true);
+  await page.press('gb-told-use');
+  assert.deepEqual(page.sent(/\/told\//)[0].body.use, ['waiver']);
+  page.hasNo('not a parent on file');
+  page.has('Signed');
 });

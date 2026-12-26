@@ -13,6 +13,7 @@
   var opener = '';
   var timer = 0;
   var printing = ''; // the date whose list is read again before it is printed
+  var past = false;  // the dates that are over, open or not
   var oldPrint = ''; // the date whose list could not be read again
 
   function kit() { return root.CrmGnKid; }
@@ -36,7 +37,20 @@
     kit().each('sessions|', function (body) { body.sessions = body.sessions.map(function (row) { return row.id === session.id ? session : row; }); });
     kit().each('roster|' + session.id + '|', function (body) { body.session = session; });
   }
-  function reread(id) { kit().stale('sessions|'); kit().stale('roster|' + id + '|'); }
+  function daysFrom(on, n) { return new Date(Date.parse(on + 'T12:00:00Z') + n * 86400000).toISOString().slice(0, 10); }
+  /** The dates of the last 60 days, for somebody who may give a child another date after the first one is over. */
+  function pastHtml(ctx) {
+    var k = kit();
+    var from = daysFrom(ctx.today, -60);
+    if (!past) return '<div class="gn-more">' + k.button(ctx, 'cd-past', '<span aria-hidden="true">+</span> Dates that are over', { id: 'cd-past', 'aria-expanded': 'false' }, 'gn-more-btn') + '</div>';
+    var row = k.ask(ctx, 'past|' + ctx.scope, '/v1/goninja/sessions?' + ctx.side.query().concat(ctx.scope !== 'all' ? ['locationId=' + encodeURIComponent(ctx.scope)] : [], ['from=' + from, 'to=' + daysFrom(ctx.today, -1)]).join('&'), 'sessions');
+    var list = row.body ? row.body.sessions.filter(function (s) { return ctx.kinds.indexOf(s.kind) >= 0 && s.to < ctx.today; }).reverse() : [];
+    return '<div class="gn-more">' + k.button(ctx, 'cd-past', '<span aria-hidden="true">−</span> Dates that are over', { id: 'cd-past', 'aria-expanded': 'true' }, 'gn-more-btn') +
+      (row.state === 'error' ? k.errorHtml(ctx, row.message, 'cd-past-again') : !row.body ? '<p class="quiet" role="status">Loading the dates.</p>' : list.length ? '<ul class="gn-lines">' + list.map(function (s) {
+        return '<li><span class="gn-row-words"><strong>' + esc(ctx, s.name) + '</strong><span class="gn-quiet">' + dates(s) + (ctx.locations.length > 1 ? ' · ' + ctx.side.name(s.locationId) : '') + ' · ' + k.plural(s.taken, 'kid') + '</span></span>' + k.button(ctx, 'cd-open', 'Open the list<span class="gn-sr"> of ' + esc(ctx, s.name + ', ' + dates(s)) + '</span>', { 'data-id': s.id, 'data-kind': s.kind }, 'textbtn') + '</li>';
+      }).join('') + '</ul>' : '<p class="quiet">No dates in the last 60 days.</p>') + '</div>';
+  }
+  function reread(id) { kit().stale('sessions|'); kit().stale('past|'); kit().stale('roster|' + id + '|'); }
 
   /* ---- words ---- */
   function dates(s, long) {
@@ -175,7 +189,8 @@
     if (!body) return head + '<div class="gn-wait" aria-hidden="true"><i></i><i></i><i></i></div>';
     if (booking(ctx)) head += '<div class="gn-booking' + (openId ? ' behind' : '') + '">' + desk().lookHtml(ctx) + desk().panelHtml(ctx) + '</div>';
     var sessions = body.sessions.filter(function (s) { return ctx.kinds.indexOf(s.kind) >= 0; });
-    if (!sessions.length && !openId) return head + '<div class="gn-empty"><p><strong>No dates yet.</strong></p><p>' + (body.may.addDate ? 'Press Add a date. Every date starts with 40 spots.' : 'An owner or a manager adds the dates.') + '</p></div>';
+    var after = booking(ctx) && body.may.addDate && !openId ? pastHtml(ctx) : '';
+    if (!sessions.length && !openId) return head + '<div class="gn-empty"><p><strong>No dates yet.</strong></p><p>' + (body.may.addDate ? 'Press Add a date. Every date starts with 40 spots.' : 'An owner or a manager adds the dates.') + '</p></div>' + after;
     // The next date is open already, as long as there is room for it beside or under the list.
     // Tonight's children come before the other dates on every screen.
     var wide = !narrow();
@@ -183,7 +198,7 @@
     var shown = openId || (first && (wide || (night && (first.from === ctx.today || first.late))) ? first.id : '');
     var open = shown ? rosterHtml(ctx, shown, night, !!openId) : '';
     var tonight = night && shown && sessions.some(function (s) { return s.id === shown && (s.from === ctx.today || s.late); });
-    return head + '<div class="gn-camps' + (night ? ' nights' : '') + (tonight ? ' tonight' : '') + (openId ? ' chosen' : '') + '">' + (night ? open + '<div class="gn-list">' + nightList(ctx, sessions, shown) + '</div>' : '<div class="gn-list">' + campList(ctx, sessions, shown) + '</div>' + open) + '</div>';
+    return head + '<div class="gn-camps' + (night ? ' nights' : '') + (tonight ? ' tonight' : '') + (openId ? ' chosen' : '') + '">' + (night ? open + '<div class="gn-list">' + nightList(ctx, sessions, shown) + '</div>' : '<div class="gn-list">' + campList(ctx, sessions, shown) + '</div>' + open) + '</div>' + after;
   }
 
   function caller(ctx) { return !!(booking(ctx) && root.CrmGnCaller && desk().mayBook(ctx)); }
@@ -202,7 +217,7 @@
   }
   function waiverHtml(ctx, kid, cell) {
     var w = kid.waiver || {};
-    return w.on ? '<span class="gn-tag ok">' + ctx.icon('check') + (cell ? 'Signed ' : 'Waiver signed ') + kit().dayText(w.on) + '</span>' : '<span class="gn-tag warn">' + ctx.icon('alert') + (cell ? '' : 'Waiver: ') + (w.note ? esc(ctx, w.note) : 'Nothing on file') + '</span>';
+    return w.on ? '<span class="gn-tag ok">' + ctx.icon('check') + (cell ? 'Signed ' : 'Waiver signed ') + kit().dayText(w.on) + '</span>' : '<span class="gn-tag warn">' + ctx.icon('alert') + (cell ? '' : 'Waiver: ') + esc(ctx, kit().waiverTold(kid) || w.note || 'Nothing on file') + '</span>';
   }
   function paidHtml(ctx, row) {
     var paid = row.paid;
@@ -267,7 +282,7 @@
         return '<button type="button" id="cd-day-' + day.on + '" data-act="cd-day" data-id="' + s.id + '" data-on="' + day.on + '" class="' + (pressed ? 'on' : '') + '" aria-pressed="' + pressed + '">' + k.dayText(day.on, { weekday: 'short' }) + ' ' + Number(day.on.slice(8)) + (day.on === ctx.today ? '<span class="gn-sr"> today</span>' : '') + '</button>';
       }).join('') + '</div>' : '') +
       (body.kids.length ? (night ? kidsRows(ctx, body) : kidsTable(ctx, body)) + (!body.canCheckIn && !canceled && body.on > ctx.today ? '<p class="gn-quiet">Check in opens on the day.</p>' : '') : '<div class="gn-empty"><p><strong>Nobody is signed up yet.</strong></p></div>') +
-      (body.off && body.off.length ? '<div class="gn-more">' + k.button(ctx, 'cd-more', '<span aria-hidden="true">' + (more['off-' + s.id] ? '−' : '+') + '</span> Taken off the list (' + body.off.length + ')', { id: 'cd-off-list', 'data-id': 'off-' + s.id, 'aria-expanded': more['off-' + s.id] ? 'true' : 'false' }, 'gn-more-btn') + '<ul class="gn-offs"' + (more['off-' + s.id] ? '' : ' hidden') + '>' + body.off.map(function (one) { return '<li>' + esc(ctx, one.name) + ': ' + esc(ctx, one.reason) + '. ' + esc(ctx, one.by) + ', ' + k.dayText(k.dayOf(one.at)) + ' ' + k.clockOf(one.at) + (one.refund ? '. ' + backWords(ctx, one.refund) : '') + '.' + (booking(ctx) && desk().backButtons ? desk().backButtons(ctx, one) : '') + '</li>'; }).join('') + '</ul></div>' : '') +
+      (body.off && body.off.length ? '<div class="gn-more">' + k.button(ctx, 'cd-more', '<span aria-hidden="true">' + (more['off-' + s.id] ? '−' : '+') + '</span> Taken off the list (' + body.off.length + ')', { id: 'cd-off-list', 'data-id': 'off-' + s.id, 'aria-expanded': more['off-' + s.id] ? 'true' : 'false' }, 'gn-more-btn') + '<ul class="gn-offs"' + (more['off-' + s.id] ? '' : ' hidden') + '>' + body.off.map(function (one) { return '<li>' + esc(ctx, one.name) + ': ' + esc(ctx, one.reason) + '. ' + esc(ctx, one.by) + ', ' + k.dayText(k.dayOf(one.at)) + ' ' + k.clockOf(one.at) + (one.refund ? '. ' + backWords(ctx, one.refund) : '') + '.' + (booking(ctx) && desk().backButtons ? desk().backButtons(ctx, one, s) : '') + '</li>'; }).join('') + '</ul></div>' : '') +
       (body.changes && body.changes.length ? '<details class="gn-more"><summary>Changes to the number (' + body.changes.length + ')</summary><ul>' + body.changes.map(function (one) { return '<li>From ' + one.from + ' to ' + one.to + '. ' + esc(ctx, one.by) + ', ' + k.dayText(k.dayOf(one.at)) + ' ' + k.clockOf(one.at) + '</li>'; }).join('') + '</ul></details>' : '') +
       (timeSet(s) ? editDate : '') + (body.may.cancelDate && !canceled && !s.taken && s.to >= ctx.today ? k.button(ctx, 'cd-stop', 'Cancel this date', { id: 'cd-stop' }, 'textbtn') : '') + '</section>' + printHtml(ctx, body, row.read);
   }
@@ -282,7 +297,7 @@
   function printHtml(ctx, body, read) {
     var k = kit();
     var s = body.session;
-    var plain = function (list, word) { return (list || []).filter(function (p) { return p.name; }).map(function (p) { return [p.name + (word || p.relation ? ' (' + (word || p.relation) + ')' : '') + (p.barred ? ', may NOT pick up' : ''), String(p.phone || '').replace(/ /g, '\u00a0').replace(/-/g, '\u2011')].filter(Boolean).join(' '); }); };
+    var plain = function (list, word) { return (list || []).filter(function (p) { return p.name; }).map(function (p) { return [p.name + (word || p.relation ? ' (' + (word || p.relation) + ')' : '') + (p.barred ? ', may NOT pick up' : p.toldNot ? ', named online as may NOT pick up' : ''), String(p.phone || '').replace(/ /g, '\u00a0').replace(/-/g, '\u2011')].filter(Boolean).join(' '); }); };
     var lines = function (list) { return list.map(function (one) { return esc(ctx, one); }).join('<br>'); };
     return '<section class="gn-print" aria-hidden="true"><h1>Go Ninja ' + ctx.side.name(s.locationId) + ': ' + esc(ctx, s.name) + '</h1><p>' + (days(s) > 1 ? dates(s, true) + '. List for ' : '') + k.dayText(body.on, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }) + '. ' + times(s) + '. ' + k.plural(s.taken, 'kid') + '. This list was read ' + (read ? k.dayText(k.dayOf(new Date(read).toISOString())) + ' at ' + k.clockOf(new Date(read).toISOString()) : 'before') + '.</p>' +
       '<table><thead><tr><th>Child</th><th>Allergies and medical</th><th>Who else can pick up</th><th>Parent and emergency phone</th><th>Getting here</th><th>In</th><th>Out, with whom</th></tr></thead><tbody>' + body.kids.map(function (row) {
@@ -293,7 +308,7 @@
         var more = k.alsoSaid(kid);
         var twins = more.allergies.length || more.mayNot.length ? '<br><strong>CHECK: ' + esc(ctx, k.otherName(kid).replace(/^Another/, 'another').replace(/,$/, '')) + (more.allergies.length ? '. ALLERGY: ' + esc(ctx, more.allergies.join('. ')) : '') + (more.mayNot.length ? '. May NOT be picked up by ' + esc(ctx, more.mayNot.join(', ')) : '') + '. Ask if it is the same child.</strong>' : '';
         return '<tr><td><strong>' + esc(ctx, k.fullName(kid)) + '</strong>' + (kid.age != null ? '<br>Age ' + esc(ctx, kid.age) : '') + [kid.note, row.note].filter(Boolean).map(function (words) { return '<br>Note: ' + esc(ctx, words).replace(/\n+/g, '<br>'); }).join('') + '</td><td>' + (pain ? '<strong>ALLERGY: ' + esc(ctx, pain) + '</strong>' : kid.noAllergiesOn ? 'No allergies. A parent told us on ' + k.dayText(String(kid.noAllergiesOn).slice(0, 10)) + '.' : k.NOTHING) + twins + '</td><td>' +
-          (who.length ? lines(who) : k.NOTHING) + (no.length ? '<br><strong>May NOT pick up: ' + esc(ctx, no.join(', ')) + '</strong>' : '') + (kid.told || []).map(function (one) { var words = k.toldWords(one); return words ? '<br>NOT CONFIRMED, typed online: ' + esc(ctx, words) + '. Call the parent on file first.' : ''; }).join('') + '</td><td>' + (lines(plain(k.sureParents(kid), 'parent').concat(plain(kid.emergency))) || k.NOTHING) + '</td><td>' + (esc(ctx, row.arrives || kid.arrives || '') || 'Not set yet') + '</td><td></td><td></td></tr>';
+          (who.length ? lines(who) : k.NOTHING) + (no.length ? '<br><strong>May NOT pick up: ' + esc(ctx, no.join(', ')) + '</strong>' : '') + (kid.told || []).map(function (one) { var words = k.toldWords(one); return words ? '<br>NOT CONFIRMED, typed online: ' + esc(ctx, words) + ((one.mayNot || []).length ? '. Ask a manager first.' : '. Call the parent on file first.') : ''; }).join('') + (k.twinNot(kid).length ? '<br>NOT CONFIRMED, typed online: ' + esc(ctx, k.twinWords(kid)) : '') + '</td><td>' + (lines(plain(k.sureParents(kid), 'parent').concat(plain(kid.emergency))) || k.NOTHING) + '</td><td>' + (esc(ctx, row.arrives || kid.arrives || '') || 'Not set yet') + '</td><td></td><td></td></tr>';
       }).join('') + '</tbody></table></section>';
   }
   function days(s) { return (s.days || []).length; }
@@ -418,7 +433,7 @@
     var card = byCard(sheet.row);
     var s = sessionOf(ctx, sheet.id);
     return wrongHtml(ctx, sheet.bad, sheet.now) + (card && desk() ? desk().paymentHtml(ctx, sheet.row) : '') +
-      '<div class="gn-row-acts">' + (sheet.may.website !== undefined && desk() && s && s.to >= ctx.today ? kit().button(ctx, 'cd-move', 'Move to another date', { id: 'cd-move', disabled: sheet.busy }, 'big') : '') + kit().button(ctx, 'cd-off', 'Take off this list', { id: 'cd-off', disabled: sheet.busy }, 'big') + '</div>' +
+      '<div class="gn-row-acts">' + (sheet.may.website !== undefined && desk() && s && (sheet.row.canMove === undefined ? s.to >= ctx.today : sheet.row.canMove) ? kit().button(ctx, 'cd-move', 'Move to another date', { id: 'cd-move', disabled: sheet.busy }, 'big') : '') + kit().button(ctx, 'cd-off', 'Take off this list', { id: 'cd-off', disabled: sheet.busy }, 'big') + '</div>' +
       '<section class="gn-part">' + box(ctx, 'arrives', 'Getting here', v.arrives, ' maxlength="120"') + (sheet.row.paid && !card ? paidFields(ctx, v, sheet.may.paidOther) : '') + box(ctx, 'note', 'Note', v.note) + '</section>' +
       (card && sheet.row.payment && sheet.row.payment.familyLink && desk() ? '<section class="gn-part">' + desk().linkHtml(ctx, sheet.row.payment.familyLink) + '</section>' : '') + foot(ctx, 'cd-spot-save', 'Save');
   }
@@ -680,6 +695,8 @@
       return true;
     }
     else if (act === 'cd-spot-save') { saveSpot(ctx, false); return true; }
+    else if (act === 'cd-past') past = !past;
+    else if (act === 'cd-past-again') kit().stale('past|');
     else if (act === 'cd-move') { away(ctx, 'openMove'); return true; }
     else if (act === 'cd-caller') { var at = sheet.id; closeSheet(ctx); root.CrmGnCaller.start(ctx, { sessionId: at }); return true; }
     else if (act === 'cd-off' && byCard(sheet.row) && sheet.row.payment && desk()) { away(ctx, 'openOff'); return true; }
@@ -733,7 +750,7 @@
   }
   /** True while something is typed that was not saved. */
   function dirty() { return !!(sheet && sheet.touched && sheet.step !== 'find') || Object.keys(boxes).some(function (key) { return boxes[key].open && boxes[key].text !== String(boxes[key].was); }); }
-  function reset() { boxes = {}; onDay = {}; printing = oldPrint = ''; sheet = null; opener = ''; if (root.clearTimeout) root.clearTimeout(timer); }
+  function reset() { past = false; boxes = {}; onDay = {}; printing = oldPrint = ''; sheet = null; opener = ''; if (root.clearTimeout) root.clearTimeout(timer); }
 
   /** Enter saves the number, Escape puts the old one back. */
   if (root.document && root.document.addEventListener) root.document.addEventListener('keydown', function (event) {

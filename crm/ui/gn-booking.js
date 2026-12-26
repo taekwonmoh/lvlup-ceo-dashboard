@@ -161,7 +161,8 @@
       var where = places(ctx).length > 1 ? ctx.side.name(place) : '';
       (a.withoutPlace || []).forEach(function (row) { out.push({ kind: 'place', place: place, row: row, id: row.itemId, title: row.child + ' was paid for and has no spot', words: ['Wanted ' + row.wanted, row.why, ctx.money(row.paidCents) + ' paid', where] }); });
       (a.movesAsked || []).forEach(function (row) { out.push({ kind: 'move', place: place, row: row, id: row.itemId, title: row.child + '’s family asks to move', words: ['Now on ' + row.from, row.to ? 'To ' + row.to.when + '. ' + row.to.words : 'No date chosen', where], quote: row.note }); });
-      (a.told || []).forEach(function (row) { out.push({ kind: 'told', place: place, row: row, id: row.orderKidId, title: row.own ? 'There is another ' + row.child + ' on file' : 'Confirm what was typed online about ' + row.child, words: row.own ? ['Paid online by ' + row.buyerName + ', ' + row.buyerPhone, 'Say first whether it is the same child', where] : [row.buyerName + ' typed: ' + (kit().toldWords(row) || 'no allergies'), where] }); });
+      (a.told || []).forEach(function (row) { out.push({ kind: 'told', place: place, row: row, id: row.orderKidId, title: row.own ? 'There is another ' + row.child + ' on file' : 'Confirm what was typed online about ' + row.child, words: (row.own ? [(row.over ? 'Typed online by ' : 'Paid online by ') + row.buyerName + ', ' + row.buyerPhone, (row.mayNot || []).length ? kit().toldWords({ mayNot: row.mayNot }) : '', 'Say first whether it is the same child'] : [row.buyerName + ' typed: ' + (kit().toldWords(row) || 'no allergies')]).concat(row.over ? ['The date is over, or the child was taken off. The name still needs an answer'] : [], where) }); });
+      (a.bookStops || []).forEach(function (row) { out.push({ kind: 'stop', place: place, row: row, id: row.id, title: 'Somebody tried to book ' + row.child + ' again online', words: [row.asked.join('. '), 'Typed by ' + [row.buyerName, row.buyerPhone, row.buyerEmail].filter(Boolean).join(', '), row.tries > 1 ? kit().plural(row.tries, 'try', 'tries') : '', kit().dayText(kit().dayOf(row.at)) + ', ' + kit().clockOf(row.at), where] }); });
       (a.moneyBack || []).forEach(function (row) { out.push({ kind: 'back', place: place, row: row, id: row.spotId, title: 'Is ' + row.child + ' still coming?', words: [String(row.words).replace(/ Is this child still coming\?$/, ''), ctx.money(row.wentBackCents), row.date, where] }); });
       (a.refundsOwed || []).forEach(function (row) { out.push({ kind: 'refund', place: place, row: row, id: row.spotId, title: 'Still to give back: ' + ctx.money(row.refundCents), words: [row.child + ' was taken off ' + row.date, row.buyerName, where] }); });
       (a.beingChecked || []).forEach(function (row) { out.push({ kind: 'check', place: place, row: row, id: row.orderId, title: 'A payment of ' + ctx.money(row.totalCents) + ' is being checked', words: [row.places.join('. '), row.buyerName, 'Since ' + kit().dayText(kit().dayOf(row.since)) + ', ' + kit().clockOf(row.since), where] }); });
@@ -179,15 +180,16 @@
       (late ? '<li><div class="gn-row-words"><strong>A payment from this page has no answer yet</strong><span class="gn-quiet">Do not charge again.</span></div>' + k.button(ctx, 'gb-late', 'See what happened', {}, 'gn-in') + '</li>' : '') +
       list.map(function (one) {
         var row = one.row;
-        var acts = one.kind === 'place' ? k.button(ctx, 'gb-place-kid', 'Give a date', { id: 'gb-place-' + one.id, 'data-id': one.id }, 'gn-in') + (row.canRefund ? refundButton(ctx, one, row.paidCents, 'textbtn') : '')
+        var acts = one.kind === 'place' ? k.button(ctx, 'gb-place-kid', 'Give a date', { id: 'gb-place-' + one.id, 'data-id': one.id, disabled: row.canGive === false }, 'gn-in') + (row.canRefund ? refundButton(ctx, one, row.paidCents, 'textbtn') : '')
           : one.kind === 'move' ? k.button(ctx, 'gb-asked', 'Move', { id: 'gb-asked-' + one.id, 'data-id': one.id }, 'gn-in') + k.button(ctx, 'gb-answer', 'No move', { id: 'gb-answer-' + one.id, 'data-id': one.id }, 'textbtn')
             : one.kind === 'refund' && row.canRefund ? refundButton(ctx, one, row.refundCents, 'gn-in')
-              : one.kind === 'told' ? (row.own ? k.button(ctx, 'gb-list', 'Open the list', { id: 'gb-told-' + one.id, 'data-hash': hashOf(row), 'data-place': one.place, 'data-member': row.kidId }, 'gn-in') : k.button(ctx, 'gb-told', 'Answer', { id: 'gb-told-' + one.id, 'data-id': one.id }, 'gn-in'))
+              : one.kind === 'told' ? (row.own && row.pair ? k.button(ctx, 'gb-pair', 'Same child?', { id: 'gb-told-' + one.id, 'data-id': one.id }, 'gn-in') : row.own ? k.button(ctx, 'gb-list', 'Open the list', { id: 'gb-told-' + one.id, 'data-hash': hashOf(row), 'data-place': one.place, 'data-member': row.kidId }, 'gn-in') : k.button(ctx, 'gb-told', 'Answer', { id: 'gb-told-' + one.id, 'data-id': one.id }, 'gn-in'))
+              : one.kind === 'stop' ? k.button(ctx, 'gb-stop-open', keeping === one.id ? 'Saving' : 'It was the family', { id: 'gb-stop-open-' + one.id, 'data-id': one.id, disabled: !!keeping }, 'gn-in') + k.button(ctx, 'gb-stop-shut', 'Not the family', { id: 'gb-stop-shut-' + one.id, 'data-id': one.id, disabled: !!keeping }, 'textbtn')
               : one.kind === 'back' ? k.button(ctx, 'gb-keep', keeping === one.id ? 'Saving' : 'Keep', { id: 'gb-keep-' + one.id, 'data-id': one.id, disabled: !!keeping }, 'gn-in') + k.button(ctx, 'gb-off-back', 'Take off', { id: 'gb-off-back-' + one.id, 'data-id': one.id, disabled: !!keeping }, 'textbtn')
               : one.kind === 'check' && ctx.can && (ctx.can('billing') || ctx.can('revenue')) ? k.button(ctx, 'gb-checks', 'Open', { id: 'gb-checks-' + one.id }, 'gn-in') : '';
-        var extra = one.kind === 'check' ? 'Do not charge again. The spot is kept until there is an answer.' : one.kind === 'refund' && !row.canRefund ? row.refundNote || 'Ask an owner or a manager to refund it.' : one.kind === 'place' && !row.canRefund && row.refundNote ? row.refundNote : '';
+        var extra = row.waitingNote ? row.waitingNote : one.kind === 'stop' ? row.words + ' Call the parent on file, not the number typed here. “It was the family” lets them book online again now.' : one.kind === 'check' ? 'Do not charge again. The spot is kept until there is an answer.' : one.kind === 'refund' && !row.canRefund ? row.refundNote || 'Ask an owner or a manager to refund it.' : one.kind === 'place' && !row.canRefund && row.refundNote ? row.refundNote : '';
         return '<li><div class="gn-row-words"><strong>' + ctx.esc(one.title) + '</strong><span class="gn-quiet">' + ctx.esc(lineOf(one)) + '</span>' + (one.quote ? '<span class="gn-said">“' + ctx.esc(one.quote) + '”</span>' : '') +
-          (row.buyerPhone && one.kind !== 'told' ? '<span class="gn-quiet">Call ' + ctx.esc(row.buyerName) + ': <strong class="gn-phone">' + ctx.esc(row.buyerPhone) + '</strong></span>' : '') + (extra ? '<span class="gn-quiet">' + ctx.esc(extra) + '</span>' : '') + '</div>' + (acts ? '<div class="gn-visit">' + acts + '</div>' : '') + '</li>';
+          (row.buyerPhone && one.kind !== 'told' && one.kind !== 'stop' ? '<span class="gn-quiet">Call ' + ctx.esc(row.buyerName) + ': <strong class="gn-phone">' + ctx.esc(row.buyerPhone) + '</strong></span>' : '') + (extra ? '<span class="gn-quiet">' + ctx.esc(extra) + '</span>' : '') + '</div>' + (acts ? '<div class="gn-visit">' + acts + '</div>' : '') + '</li>';
       }).join('') + '</ul></section>';
   }
   function refundButton(ctx, one, amount, cls) { return kit().button(ctx, 'gb-refund', refunding === one.id ? 'Opening' : 'Refund ' + ctx.money(amount), { id: 'gb-refund-' + one.id, 'data-id': one.id, disabled: !!refunding }, cls); }
@@ -351,15 +353,20 @@
         (row.mayNot || []).length ? ['may_not', 'May NOT pick up: ' + row.mayNot.map(function (who) { return who.name; }).join(', '), row.mayNot.map(function (who) { return [who.parent ? who.name + ' is a parent on file. Ask an owner first, and look at the court paper.' : '', who.note].filter(Boolean).join(' '); }).filter(Boolean).join('. ')] : null,
         row.emergency ? ['emergency', 'New emergency contact', [row.emergency.name, row.emergency.phone].filter(Boolean).join(', ')] : null,
         row.noAllergies ? ['no_allergies', 'No allergies', 'Nothing is on file now.'] : null,
+        row.waiver ? ['waiver', 'The waiver ' + row.waiver.signer + ' signed', 'Signed online on ' + short(row.waiver.on) + '. ' + row.waiver.signer + ' is not a parent on file, so the waiver is missing until you use this.'] : null,
       ].filter(Boolean);
+      // A name that is set aside opens the door again, so it is saved what was checked, and with whom.
+      var aside = (row.mayNot || []).length && !sheet.use.may_not;
+      var calls = (row.parents || []).length;
       var some = parts.some(function (part) { return sheet.use[part[0]]; });
       sheet.off = false;
       if (sheet.leave) return ['About ' + esc(row.child), kit().leaveHtml(ctx, 'gb-leave')];
       return ['About ' + esc(row.child), '<p>' + esc(row.buyerName) + ' paid online and typed this. Anybody can type a child’s name, so it does not count yet. Call a parent who is on file.</p>' +
-        '<p class="gn-rule ask"><strong>Call</strong>' + ((row.parents || []).map(function (who) { return esc(who.name) + (who.phone ? ': <strong class="gn-phone">' + esc(who.phone) + '</strong>' : ': no phone on file'); }).join('<br>') || 'No parent is on file. Look in GymDesk, or ask a manager.') + '</p>' + wrongHtml(ctx) +
-        '<fieldset class="gn-told-parts"><legend>What does the parent say is right?</legend>' + parts.map(function (part) {
+        '<p class="gn-rule ask"><strong>Call</strong>' + ((row.parents || []).map(function (who) { return esc(who.name) + (who.phone ? ': <strong class="gn-phone">' + esc(who.phone) + '</strong>' : ': no phone on file'); }).join('<br>') || ((row.mayNot || []).some(function (who) { return who.parent; }) ? 'No other parent is on file. Ask a manager.' : 'No parent is on file. Look in GymDesk, or ask a manager.')) + '</p>' + wrongHtml(ctx) +
+        '<fieldset class="gn-told-parts"><legend>What is right?</legend>' + parts.map(function (part) {
           return '<label class="gn-tick"><input type="checkbox" id="gb-f-use-' + part[0] + '" data-fresh' + (sheet.use[part[0]] ? ' checked' : '') + (sheet.busy ? ' disabled' : '') + '><span><strong>' + esc(part[1]) + '</strong>' + (part[2] ? '<span class="gn-quiet">' + esc(part[2]) + '</span>' : '') + '</span></label>';
-        }).join('') + '</fieldset>' + (some ? '<label class="gn-tick gn-sure"><input type="checkbox" id="gb-f-asked" data-fresh' + (sheet.asked ? ' checked' : '') + '><span><strong>I called a parent on file. The parent said yes.</strong></span></label>' : '') +
+        }).join('') + '</fieldset>' + (some ? '<label class="gn-tick gn-sure"><input type="checkbox" id="gb-f-asked" data-fresh' + (sheet.asked ? ' checked' : '') + '><span><strong>' + (calls ? 'I called a parent on file. The parent said yes.' : 'I asked a manager, and it is right.') + '</strong></span></label>' : '') +
+        (aside ? '<div class="gn-checked"><strong>' + esc(row.mayNot.map(function (who) { return who.name; }).join(' and ')) + ' may pick up after all?</strong><p class="gn-quiet">Then write what you checked, and with whom. Both are saved.</p>' + box(ctx, 'what', 'What did you check?', sheet.values.what) + box(ctx, 'with', 'With whom?', sheet.values.with, ' maxlength="80"') + '</div>' : '') +
         '<div class="gn-foot">' + kit().button(ctx, 'gb-told-no', sheet.busy && !some ? 'Saving' : 'Use nothing', { disabled: sheet.busy || some }, 'big') + kit().button(ctx, 'gb-told-use', sheet.busy && some ? 'Saving' : 'Use what is checked', { disabled: sheet.busy || !some || !sheet.asked }, 'big primary') + '</div>'];
     },
     place: function (ctx) {
@@ -493,7 +500,10 @@
 
   function saveTold(ctx, using) {
     var use = using ? Object.keys(sheet.use).filter(function (part) { return sheet.use[part]; }) : [];
-    save(ctx, '/v1/goninja/told/' + enc(sheet.row.orderKidId), { method: 'POST', body: { version: sheet.row.version, use: use, asked: using && sheet.asked } }, function (body, mine) {
+    var what = String(sheet.values.what || '').trim(), who = String(sheet.values.with || '').trim();
+    var names = (sheet.row.mayNot || []).map(function (one) { return one.name; });
+    if (names.length && use.indexOf('may_not') < 0 && (what.length < 3 || who.length < 2)) { stopWith(ctx, 'Write what you checked about ' + names.join(' and ') + ', and with whom. Nothing was saved.'); return; }
+    save(ctx, '/v1/goninja/told/' + enc(sheet.row.orderKidId), { method: 'POST', body: { version: sheet.row.version, use: use, asked: using && sheet.asked, checked: what || who ? { what: what, with: who } : undefined } }, function (body, mine) {
       reread();
       kit().stale('after|');
       shut(ctx, mine, using ? 'Saved for ' + mine.row.first + '.' : 'Nothing of it is used.');
@@ -514,15 +524,30 @@
       ctx.render();
     });
   }
+  /** Somebody tried to book a child who is on the date already. */
+  function answerStop(ctx, id, opens) {
+    var one = needOf(ctx, id);
+    if (!one || keeping) return;
+    keeping = id;
+    trouble = '';
+    ctx.render();
+    kit().send(ctx, '/v1/goninja/book-stops/' + enc(id), { method: 'POST', body: { open: opens } }).then(function (res) {
+      keeping = '';
+      if (res && res.ok) { putAttention(one.place, res.body.attention); ctx.toast('ok', opens ? 'Families can book ' + one.row.child + ' online again.' : 'Saved. The website books nothing for ' + one.row.child + ' until the 24 hours are over.'); }
+      else { trouble = kit().silent(res) ? kit().UNSURE + ' Press the button again.' : kit().said(res, 'This was not saved. Try again.'); reread(); ctx.side.focusOn('gb-trouble', 'show'); }
+      ctx.render();
+    });
+  }
   /** On the list of a date, for a child with something typed online that nobody confirmed. */
   function askButton(ctx, kid, name) {
     var one = ready(ctx) ? (kid.told || []).filter(function (row) { return !row.own && needOf(ctx, row.orderKidId); })[0] : null;
     return one ? kit().button(ctx, 'gb-told', 'Confirm' + name, { id: 'gb-told-r-' + one.orderKidId, 'data-id': one.orderKidId }, 'textbtn') : '';
   }
   /** On the list of who was taken off. */
-  function backButtons(ctx, one) {
+  function backButtons(ctx, one, s) {
     if (!one.canPutBack || !ready(ctx)) return '';
-    return '<span class="gn-row-acts">' + kit().button(ctx, 'gb-back', 'Put back', { id: 'gb-back-' + one.spotId, 'data-id': one.spotId, 'data-from': one.sessionId }, 'textbtn') + kit().button(ctx, 'gb-back-move', 'Move to another date', { id: 'gb-backmove-' + one.spotId, 'data-id': one.spotId, 'data-from': one.sessionId }, 'textbtn') + '</span>';
+    // On a date that is over there is nothing to go back to. Another date is still possible.
+    return '<span class="gn-row-acts">' + (s && s.to < ctx.today ? '' : kit().button(ctx, 'gb-back', 'Put back', { id: 'gb-back-' + one.spotId, 'data-id': one.spotId, 'data-from': one.sessionId }, 'textbtn')) + kit().button(ctx, 'gb-back-move', 'Move to another date', { id: 'gb-backmove-' + one.spotId, 'data-id': one.spotId, 'data-from': one.sessionId }, 'textbtn') + '</span>';
   }
   function openBack(ctx, sessionId, id, other, from) {
     var s = camps().find(ctx, sessionId);
@@ -638,7 +663,9 @@
       return true;
     }
     else if (act === 'gb-refund-now') { var was = sheet; closeSheet(ctx); refund(ctx, was.spotId, was.place, was.reason); return true; }
-    else if (act === 'gb-told') { one = needOf(ctx, id); if (one) openSheet(ctx, { what: 'told', row: one.row, place: one.place, use: {}, asked: false }, el.id); return true; }
+    else if (act === 'gb-told') { one = needOf(ctx, id); if (one) openSheet(ctx, { what: 'told', row: one.row, place: one.place, use: {}, asked: false, values: { what: '', with: '' } }, el.id); return true; }
+    else if (act === 'gb-pair') { one = needOf(ctx, id); if (one && one.row.pair) kit().askPair(ctx, one.row.pair.one, one.row.pair.other, el.id, function () { reread(); }); return true; }
+    else if (act === 'gb-stop-open' || act === 'gb-stop-shut') { answerStop(ctx, id, act === 'gb-stop-open'); return true; }
     else if (act === 'gb-told-use' || act === 'gb-told-no') { saveTold(ctx, act === 'gb-told-use'); return true; }
     else if (act === 'gb-keep') { keep(ctx, id); return true; }
     else if (act === 'gb-off-back') {

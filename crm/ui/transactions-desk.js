@@ -318,9 +318,59 @@
       if (!row.canRefund) return row.waitingCents ? 'A refund of this payment has no clear answer yet. It is in Billing, under Charges to check.' : 'This payment cannot be refunded here. Look at it in Billing, under Transactions.';
       var most = Math.min(about.maxCents || row.refundableCents, row.refundableCents);
       refund = { row: row, key: newKey(), step: 'edit', most: most, itemId: about.itemId || '', amount: dollars(Math.min(about.amountCents, most)), reason: about.reason || '', message: '', busy: false };
+      if (!about.itemId) pickCamp(ctx);
       ctx.render();
       return '';
     });
+  }
+
+  /* ---- a camp payment: every child on every date is a part of its own ----
+   * An older API sends no parts. Then the window is as before. */
+  function campOf(row) { return Array.isArray(row.camp) && row.camp.length ? row.camp : null; }
+  function wentBack(parts) { return parts.reduce(function (sum, part) { return sum + part.wentBackCents; }, 0); }
+  /** All of it at once: only a payment nobody touched, or what is left when nobody of it comes. */
+  function mayAll(row) {
+    var parts = campOf(row);
+    return row.refundableCents === row.amountCents || !parts.some(function (part) { return part.state === 'on' && part.leftCents > 0; });
+  }
+  function choosePart(ctx, id) {
+    var part = campOf(refund.row).filter(function (one) { return one.itemId === id; })[0];
+    refund.part = id;
+    refund.itemId = part ? part.itemId : '';
+    refund.most = part ? Math.min(part.owedCents, refund.row.refundableCents) : id === 'all' ? refund.row.refundableCents : 0;
+    refund.amount = refund.most ? dollars(refund.most) : '';
+    refund.message = '';
+    // The box on the page still has the amount of the part before.
+    var node = document.getElementById('tx-refund-amount');
+    if (node) node.value = refund.amount;
+  }
+  /** Opened from Billing, where nobody said yet which child it is for. */
+  function pickCamp(ctx) {
+    var parts = campOf(refund.row);
+    if (!parts) return;
+    var owed = parts.filter(function (part) { return part.owedCents > 0; });
+    refund.choose = true;
+    choosePart(ctx, owed.length === 1 ? owed[0].itemId : !owed.length && mayAll(refund.row) ? 'all' : '');
+  }
+  function partWords(ctx, part) {
+    var back = part.wentBackCents ? ctx.money(part.wentBackCents) + ' went back already. ' : '';
+    if (part.owedCents) return back + (part.state === 'no_place' ? 'Paid, and never had a spot. ' : 'Off the list. ') + ctx.money(part.owedCents) + ' is still to give back.';
+    if (part.state === 'on') return back + 'Still on the list. ' + ctx.money(part.leftCents) + ' is for this child.';
+    return back + (part.leftCents ? 'Off the list. Nothing is owed.' : back ? '' : 'Off the list.');
+  }
+  function campHtml(ctx) {
+    var parts = campOf(refund.row);
+    if (!parts) return '';
+    var esc = ctx.esc;
+    var line = function (part) { return '<span><strong>' + esc(part.child) + '</strong><span>' + esc(part.date) + '</span><span>' + esc(partWords(ctx, part)) + '</span></span>'; };
+    if (!refund.choose) return '<ul class="tx-parts">' + parts.filter(function (part) { return part.itemId === refund.itemId; }).map(function (part) { return '<li class="tx-part">' + line(part) + '</li>'; }).join('') + '</ul>';
+    var pick = function (id, html) { return '<button type="button" class="tx-part' + (refund.part === id ? ' on' : '') + '" data-act="tx-refund-part" data-id="' + esc(id) + '" aria-pressed="' + (refund.part === id) + '"' + (refund.busy ? ' disabled' : '') + '>' + html + '</button>'; };
+    var all = mayAll(refund.row);
+    var choices = parts.some(function (part) { return part.owedCents > 0; });
+    return (wentBack(parts) ? '<p class="note">' + esc(ctx.money(wentBack(parts))) + ' of this payment went back already.</p>' : '') +
+      '<p class="tx-parts-head"><strong>' + (choices || all ? 'Which child is this for?' : 'Nothing can go back now') + '</strong></p><ul class="tx-parts">' + parts.map(function (part) { return '<li>' + (part.owedCents ? pick(part.itemId, line(part)) : '<div class="tx-part still">' + line(part) + '</div>') + '</li>'; }).join('') +
+      (all && refund.row.refundableCents ? '<li>' + pick('all', '<span><strong>' + (wentBack(parts) ? 'All that is left' : 'The whole payment') + '</strong><span>' + esc(ctx.money(refund.row.refundableCents)) + '</span>' + (parts.some(function (part) { return part.state === 'on'; }) ? '<span>The kids stay on the list until somebody takes them off. Camps asks about it under Needs a look.</span>' : '') + '</span>') + '</li>' : '') + '</ul>' +
+      (choices || all ? '' : '<p class="meta">To give back money for a child who is on the list, take the child off on the Camps page first. The refund is the next step there.</p>');
   }
 
   /** Drawn on every staff page, after the page itself. */
@@ -338,13 +388,17 @@
     var alert = refund.message ? '<p class="note" role="alert">' + esc(refund.message) + '</p>' : '';
     var body = '';
     if (refund.step === 'edit') {
-      body = '<label>Amount to give back<input id="tx-refund-amount" inputmode="decimal" autocomplete="off" value="' + esc(typed('tx-refund-amount', refund.amount)) + '"></label>' +
+      var none = refund.choose && !refund.part;
+      var parts = refund.choose && campOf(row);
+      if (none) body = campHtml(ctx) + alert + '<div class="pipe-actions">' + close + '</div>';
+      else body = campHtml(ctx) + '<label>Amount to give back<input id="tx-refund-amount" inputmode="decimal" autocomplete="off"' + (parts && refund.part === 'all' ? ' readonly' : '') + ' value="' + esc(typed('tx-refund-amount', refund.amount)) + '"></label>' +
         '<p class="meta">Up to ' + esc(ctx.money(refund.most)) + (row.taxCents ? ', sales tax included' : '') + '.</p>' +
         '<label>Reason<input id="tx-refund-reason" maxlength="200" autocomplete="off" value="' + esc(typed('tx-refund-reason', refund.reason)) + '"></label>' + alert +
         '<div class="pipe-actions"><button type="button" class="big primary" data-act="tx-refund-review">Next</button>' + close + '</div>';
     } else if (refund.step === 'confirm') {
+      var forWho = (campOf(row) || []).filter(function (part) { return part.itemId === refund.itemId; })[0];
       body = '<p><strong>' + (byHand ? 'Record ' + esc(ctx.money(centsOf(refund.amount))) + ' given back?' : 'Give back ' + esc(ctx.money(centsOf(refund.amount))) + ' to ' + esc(row.method) + '?') + '</strong></p>' +
-        '<p class="meta">' + esc(refund.reason) + '</p>' +
+        (forWho ? '<p>For ' + esc(forWho.child) + ', ' + esc(forWho.date) + '.</p>' : '') + '<p class="meta">' + esc(refund.reason) + '</p>' +
         (byHand ? '<p class="meta">This only records it. Hand over the money yourself.</p>'
           : centsOf(refund.amount) === row.amountCents ? '<p class="meta">If the payment has not settled yet, the charge is canceled instead.</p>' : '') + alert +
         '<div class="pipe-actions"><button type="button" class="big primary" data-act="tx-refund-send"' + off + '>' + (refund.busy ? 'Sending…' : byHand ? 'Record it' : 'Refund now') + '</button>' +
@@ -548,6 +602,7 @@
       var row = rows[Number(el.getAttribute('data-index'))];
       if (!row || row.paymentRef !== el.getAttribute('data-ref')) return true;
       refund = { row: row, key: newKey(), step: 'edit', most: row.refundableCents, amount: dollars(row.refundableCents), reason: '', message: '', busy: false };
+      pickCamp(ctx);
       ctx.render();
       return true;
     }
@@ -559,6 +614,7 @@
     if (mail && act === 'tx-receipt-send') { sendReceipt(ctx); return true; }
     if (mail && act === 'tx-receipt-close') { if (!mail.busy) { mail = null; ctx.render(); } return true; }
     if (!refund) return false;
+    if (act === 'tx-refund-part') { if (!refund.busy) { refund.reason = typed('tx-refund-reason', refund.reason); choosePart(ctx, el.getAttribute('data-id')); ctx.render(); } return true; }
     if (act === 'tx-refund-review') { review(ctx); return true; }
     if (act === 'tx-refund-back') { if (!refund.busy) { refund.step = 'edit'; refund.message = ''; ctx.render(); } return true; }
     if (act === 'tx-refund-send') { send(ctx); return true; }
