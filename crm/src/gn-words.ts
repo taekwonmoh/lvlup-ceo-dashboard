@@ -75,6 +75,12 @@ export function saysSomething(text: unknown): boolean {
 
 export const tidy = (text: unknown): string => String(text ?? '').replace(/\s+/g, ' ').trim();
 
+/** "+16085550101" as people read it: "(608) 555-0101". Anything else stays as it was typed. */
+export function phoneWords(value: unknown): string {
+  const text = tidy(value), digits = text.replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '');
+  return digits.length === 10 && /^[\d\s()+.-]+$/.test(text) ? `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}` : text;
+}
+
 /** The words of a name without capitals, accents, marks, and endings like Jr. "Sample, Pat" is "Pat Sample". */
 export function nameWords(name: unknown): string[] {
   const turned = tidy(name).replace(/^([^,]+),\s*([^,]+)$/, '$2 $1');

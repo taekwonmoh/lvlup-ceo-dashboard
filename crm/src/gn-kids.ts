@@ -14,7 +14,7 @@ import { asDay } from './dates.ts';
 import {
   audit, GnRefusal, isDesk, needDesk, needManager, notFound, notOn, readPhone, readText, refuse, refuseCards, versionSql, type Answer, type Ctx, type Db,
 } from './gn-access.ts';
-import { AFTER_SCHOOL_AT, ageOn, isDay, nameWords, sameName, saysSomething, tidy, WEEKDAYS, type GnLocation } from './gn-words.ts';
+import { AFTER_SCHOOL_AT, ageOn, isDay, nameWords, phoneWords, sameName, saysSomething, tidy, WEEKDAYS, type GnLocation } from './gn-words.ts';
 import { joinName } from './names.ts';
 import { isUuid, withTx, type Sql } from './query.ts';
 import { SCHOOL_LIST } from './school-scope.ts';
@@ -62,12 +62,12 @@ export async function loadKids(db: Db, actor: Actor, today: string, want: { kidI
 
   const view = (row: KidRow | null, member: Record<string, any> | null): KidView => {
     const mine = <T extends { from: From }>(kind: string): T[] => (member ? contacts.filter(c => c.kind === kind && c.family_id === member.family_id && (!c.member_id || c.member_id === member.id)) : [])
-      .map(c => ({ name: joinName(c.first_name, c.last_name), phone: words(c.phone), relation: words(c.relationship), from: 'student' as const })) as unknown as T[];
+      .map(c => ({ name: joinName(c.first_name, c.last_name), phone: phoneWords(c.phone), relation: words(c.relationship), from: 'student' as const })) as unknown as T[];
     const allergies = [
       ...(member ? [...new Set([member.medical_notes, member.restrictions].filter(saysSomething).map(words))].map(text => ({ text, from: 'student' as const })) : []),
       ...(row?.allergies ? [{ text: words(row.allergies), from: 'goninja' as const }] : []),
     ];
-    const family = member ? guardians.filter(g => g.family_id === member.family_id).map(g => ({ name: joinName(g.first_name, g.last_name), phone: words(g.phone), email: words(g.email) })) : [];
+    const family = member ? guardians.filter(g => g.family_id === member.family_id).map(g => ({ name: joinName(g.first_name, g.last_name), phone: phoneWords(g.phone), email: words(g.email) })) : [];
     const typed = row && (row.parent_name || row.parent_phone || row.parent_email) ? [{ name: words(row.parent_name), phone: words(row.parent_phone), email: words(row.parent_email) }] : [];
     const birthDate = asDay(member ? member.birth_date ?? row?.birth_date : row?.birth_date);
     return {

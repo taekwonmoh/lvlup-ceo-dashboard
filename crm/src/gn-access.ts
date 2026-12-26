@@ -11,7 +11,7 @@ import { sidesOf, type Sides } from './brand-side.ts';
 import { findCardPayload } from './card-guard.ts';
 import { CrmError } from './errors.ts';
 import { AFTER_SCHOOL_AT, isGnLocation, tidy, type GnLocation } from './gn-words.ts';
-import type { Sql, SqlPool } from './query.ts';
+import { isUuid, type Sql, type SqlPool } from './query.ts';
 import { canDiscount, canEnroll, platformRoleOf } from './scope.ts';
 import { isOwnerActor } from './staff-access.ts';
 
@@ -79,6 +79,8 @@ const NO_CARDS = 'Card numbers are not accepted here. Nothing was saved.';
 /** Refuses a card number anywhere in the request, also in the middle of a note. */
 export function refuseCards(body: unknown): void {
   const inside = (value: unknown): boolean => {
+    // An id, or the key of a press (newKey in ui/gn-kid.js), can hold a long run of digits by chance. Nobody types those.
+    if (typeof value === 'string' && (isUuid(value) || /^[0-9a-f]{36}$/.test(value))) return false;
     if (typeof value === 'string') return (value.match(/\d(?:[ -]?\d){12,18}/g) || []).some(run => looksLikeCard(run.replace(/\D/g, '')));
     if (value && typeof value === 'object') return Object.values(value).some(inside);
     return false;

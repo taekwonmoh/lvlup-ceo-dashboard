@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { refuseCards } from '../src/gn-access.ts';
-import { ageOn, clockWords, mayBe, nameWords, plusDays, sameName, saysSomething, signUpWords } from '../src/gn-words.ts';
+import { ageOn, clockWords, mayBe, nameWords, phoneWords, plusDays, sameName, saysSomething, signUpWords } from '../src/gn-words.ts';
 
 test('spots left, full, and more signed up than fit', () => {
   const say = (taken: number, spots: number, state = {}) => { const { signUp, words } = signUpWords(taken, spots, state); return `${signUp}: ${words}`; };
@@ -32,6 +32,17 @@ test('somebody who may be on the "may not" list is stopped, and somebody else is
 test('"none" on a student page says nothing, and an allergy does', () => {
   for (const text of ['', ' ', 'none', 'None.', 'NO', 'n/a', 'NA', 'nka', '-', null, undefined]) assert.ok(!saysSomething(text), String(text));
   for (const text of ['Peanuts', 'No nuts', 'none known, but asthma']) assert.ok(saysSomething(text), text);
+});
+
+test('a phone number is shown the way people read it', () => {
+  for (const typed of ['+15550100101', '5550100101', '1 555 010 0101', '555.010.0101', '(555) 010-0101']) assert.equal(phoneWords(typed), '(555) 010-0101');
+  for (const typed of ['010-0101', '555-010-0101 ext 4', '+44 20 7946 0101', '']) assert.equal(phoneWords(typed), typed);
+});
+
+test('an id or the key of a press is never taken for a card number', () => {
+  // Each holds a run of digits that passes the check digit of a card number.
+  for (const body of [{ memberId: '41111111-1111-4111-8111-1a2b3c4d5e6f' }, { key: 'ab4111111111111111cdef0123456789abcd' }]) assert.doesNotThrow(() => refuseCards(body));
+  assert.throws(() => refuseCards({ key: '4111111111111111' }), /Card numbers/);
 });
 
 test('a card number is found in a note, and two phone numbers are not one', () => {
