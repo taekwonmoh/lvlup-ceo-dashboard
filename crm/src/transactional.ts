@@ -344,7 +344,7 @@ function renderReceipt(info: ReceiptInfo): RenderedMessage {
     lines.push(`${canceled ? 'Canceled charge' : refund ? 'Refund' : 'Total'}: ${amount}`);
     if (purpose) lines.push(`For: ${purpose}`);
   }
-  lines.push('', `Date: ${dayWords(info.on)}, ${info.on.slice(0, 4)}`, `School: ${school}`);
+  lines.push('', `Date: ${dayWords(info.on)}, ${info.on.slice(0, 4)}`, `${info.brand === 'goninja' ? 'Location' : 'School'}: ${school}`);
   if (paidWith) lines.push(`${canceled ? 'Charged to' : refund && !byHand ? 'Refunded to' : 'Paid with'}: ${paidWith}`);
   lines.push(`${canceled ? 'Reference' : refund ? 'Refund' : 'Receipt'} number: ${info.invoiceNumber}`, '');
   if (canceled) lines.push('The charge was canceled before it settled, so you did not pay it. The pending charge will drop off your card or bank account. Your bank decides when, often in a few days. You will not see a separate refund.', '');
@@ -373,7 +373,7 @@ function receiptHtml(input: { title: string; logo: string; alt: string; lines: s
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
   const img = input.logo
-    ? `<img src="${esc(input.logo)}" alt="${esc(input.alt)}" width="128" height="128" style="background:transparent;border:0;display:block">`
+    ? `<img src="${esc(input.logo)}" alt="${esc(input.alt)}" height="128" style="height:128px;width:auto;background:transparent;border:0;display:block">`
     : '';
   const body = input.lines.map(line => line === '' ? '<br>' : `<p style="margin:0 0 8px">${esc(line)}</p>`).join('');
   return `<div style="font-family:sans-serif;color:#1a1a1a;background:transparent">${img}${body}</div>`;

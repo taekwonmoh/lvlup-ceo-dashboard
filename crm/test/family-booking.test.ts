@@ -121,13 +121,15 @@ function makeMock(): Mock {
     }
 
     // --- bookings: preview held (array), double-book pre-check (single) ---
-    if (q.includes('select member_id from bookings') && q.includes('member_id = any')) {
+    if (q.includes('select member_id, status from bookings') && q.includes('member_id = any')) {
       const ids = (params[1] as string[]) || [];
       const rows = bookings
         .filter(b => b.session_id === String(params[0]) && b.member_id && ids.includes(b.member_id) && (b.status === 'booked' || b.status === 'waitlist'))
         .map(b => ({ member_id: b.member_id }));
       return { rows, rowCount: rows.length };
     }
+    // Staff marked nobody here "Did not come".
+    if (q.includes("status = 'no_show' limit 1")) return { rows: [], rowCount: 0 };
     if (q.includes('from bookings where session_id') && q.includes('and member_id =') && q.includes("'booked', 'waitlist'")) {
       const held = active(String(params[0]), String(params[1]));
       return held ? { rows: [{ id: held.id, status: held.status }], rowCount: 1 } : empty;

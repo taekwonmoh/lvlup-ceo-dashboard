@@ -34,9 +34,10 @@ export function schoolSender(locationId: string): SchoolSender | null {
   return SCHOOL_SENDERS.find(school => school.id === locationId) || null;
 }
 
-/** The number families call. The same ones as on lvlupma.com. Go Ninja has none on file yet. */
+/** The number families call. The same ones as on lvlupma.com and goninja.net. */
 const SCHOOL_PHONES: Record<string, string> = {
   waunakee: '(608) 850-7094', eastmad: '(608) 400-0048', verona: '(608) 497-8118', deforest: '(608) 571-1990',
+  goninjaW: '(608) 602-4300', goninjaV: '(608) 602-4300',
 };
 export const schoolPhone = (locationId: string): string | null => SCHOOL_PHONES[locationId] || null;
 
@@ -59,6 +60,8 @@ export function emailFromForSchool(env: object | undefined, locationId: string):
   const brand = school.brand === 'goninja' ? readEnv(env, 'RESEND_FROM_GONINJA') : readEnv(env, 'RESEND_FROM_LVLUP');
   if (brand) return brand;
   const shared = readEnv(env, 'RESEND_FROM');
+  // One address for everybody may carry the LVLUP name. A Go Ninja family never sees that one.
+  if (shared && school.brand === 'goninja') return `${school.name} <${shared.replace(/^.*<([^<>]+)>\s*$/, '$1')}>`;
   if (shared) return shared;
   return `${school.name} <${school.fromEmail}>`;
 }

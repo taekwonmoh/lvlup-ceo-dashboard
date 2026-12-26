@@ -56,37 +56,20 @@ test('a pay rate is read and changed only for people at the schools on the login
 const slot = async (days: number) => (await w.one(
   `insert into party_slots (location_id, starts_at, ends_at, status) values ('goninjaW', now() + $1::int * interval '1 day', now() + $1::int * interval '1 day' + interval '105 minutes', 'open') returning id::text as id`, [days],
 )).id as string;
-const hold = (slotId: string, hostEmail: string, ip = HERE) => call('', 'POST', '/v1/public/party-booking/hold', { locationId: 'goninjaW', slotId, hostName: 'Pat Host', hostEmail, hostPhone: ['555', '010', '0100'].join('') }, { ip });
+/** The path that could hold and book a time without a payment. Paying for one is in party-pay-db.test.ts. */
+const hold = (slotId: string, hostEmail: string) => call('', 'POST', '/v1/public/party-booking/hold', { locationId: 'goninjaW', slotId, hostName: 'Pat Host', hostEmail, hostPhone: ['555', '010', '0100'].join('') });
 
-test('a party time whose hold ran out can be booked again, and one person cannot hold them all', async () => {
-  const first = await slot(20);
-  assert.equal((await hold(first, 'one@example.test')).status, 201, 'held');
-  assert.deepEqual(codeOf(await hold(first, 'two@example.test', '203.0.113.6')), [409, 'slot_taken']);
-  // The hold is 16 minutes old.
-  await w.pool.query(`update party_slots set held_at = now() - interval '16 minutes'`);
-  await w.pool.query(`update party_bookings set held_at = now() - interval '16 minutes', flow_json = jsonb_set(flow_json, '{heldAt}', to_jsonb(to_char(now() at time zone 'utc' - interval '16 minutes', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')))`);
-  assert.equal((await hold(first, 'two@example.test', '203.0.113.6')).status, 201, 'the next family can take it');
-  assert.deepEqual((await w.rows(`select host_email, status::text as status from party_bookings where slot_id = $1 order by created_at`, [first])).map(row => [row.host_email, row.status]),
-    [['one@example.test', 'canceled'], ['two@example.test', 'booked']]);
-
-  assert.equal((await hold(await slot(21), 'TWO@example.test', '203.0.113.6')).status, 201);
-  assert.deepEqual(codeOf(await hold(await slot(22), 'two@example.test', '203.0.113.6')), [409, 'too_many_holds']);
-  const statuses = [];
-  for (let n = 0; n < 8; n++) statuses.push((await hold(await slot(30 + n), `many${n}@example.test`, '203.0.113.7')).status);
-  assert.deepEqual([statuses.filter(status => status === 201).length, statuses.at(-1)], [6, 429], 'new emails do not get past the limit on one address');
-});
-
-test('two people holding the same party time at once leave one booking', async () => {
-  const one = await slot(25);
-  const got = await Promise.all([hold(one, 'a@example.test', '203.0.113.8'), hold(one, 'b@example.test', '203.0.113.9')]);
-  assert.deepEqual(got.map(res => res.status).sort(), [201, 409]);
-  assert.equal((await w.rows(`select 1 from party_bookings where slot_id = $1 and status = 'booked'`, [one])).length, 1);
+test('nobody can hold a party time without paying for it', async () => {
+  const id = await slot(20);
+  assert.deepEqual([(await hold(id, 'one@example.test')).status, (await w.rows('select 1 from party_bookings where slot_id = $1', [id])).length, (await w.one('select status::text as s from party_slots where id = $1', [id])).s], [410, 0, 'open']);
 });
 
 test('the staff party list answers from the real tables, with a time for every kind of booking', async () => {
   await w.pool.query('truncate party_bookings cascade');
   const id = await slot(26);
-  assert.equal((await hold(id, 'list@example.test')).status, 201);
+  await w.pool.query(
+    `insert into party_bookings (slot_id, location_id, brand, host_name, host_email, child_name, child_age, guest_count, booking_key, access_key_hash, status, payment_status, payment_source, outside_note)
+     values ($1, 'goninjaW', 'goninja', 'Pat Host', 'list@example.test', 'Riley', '7', 12, 'pty_list', 'x', 'booked', 'paid', 'outside', 'Paid by check')`, [id]);
   const list = await call(w.login(), 'GET', '/v1/parties/bookings');
   assert.equal(list.status, 200, JSON.stringify(list.body));
   assert.equal(list.body.bookings.length, 1);
@@ -275,22 +258,4 @@ test('the plan and add-on lists can be filtered by brand', async () => {
     const res = await call(w.login(), 'GET', `/v1/plan-catalog/${kind}?brand=lvlup`);
     assert.equal(res.status, 200, JSON.stringify(res.body));
   }
-});
-
-test('moving a party gives back the old time for the next family', async () => {
-  const [from, to] = [await slot(60), await slot(61)];
-  const step = (path: string, body: unknown, who = '') => call(who, 'POST', path, body, { env: { AUTHORIZENET_MODE: 'sandbox', AUTHORIZENET_LIVE: '0', BILLING_CHARGES_ENABLED: '0', CRM_TOKEN_SECRET: 'local-secret' } });
-  const key = (await hold(from, 'mover@example.test')).body.bookingKey;
-  const book = '/v1/public/party-booking/book/' + key;
-  assert.equal((await step(book + '/details', { childFirst: 'Riley', childLast: 'Sample', childAge: '8', guestCount: 12 })).status, 200);
-  const paid = await step(book + '/pay', { opaqueData: { dataDescriptor: 'COMMON.ACCEPT.INAPP.PAYMENT', dataValue: 'sandbox-token-sample' } });
-  assert.equal(paid.status, 200, JSON.stringify(paid.body));
-  const token = String(paid.body.hostLink).replace(/^\/host\//, '');
-  const asked = await step(`/v1/public/party-booking/host/${token}/change`, { kind: 'reschedule', slotId: to });
-  assert.equal(asked.status, 200, JSON.stringify(asked.body));
-  const done = await step(`/v1/parties/change-requests/${asked.body.change.id}/approve`, {}, w.login());
-  assert.equal(done.status, 200, JSON.stringify(done.body));
-  assert.equal((await w.one('select slot_id::text as id from party_bookings where booking_key = $1', [key])).id, to);
-  assert.deepEqual([(await w.one('select status::text as s from party_slots where id = $1', [from])).s, (await w.one('select status::text as s from party_slots where id = $1', [to])).s], ['open', 'closed']);
-  assert.equal((await hold(from, 'next@example.test')).status, 201);
 });

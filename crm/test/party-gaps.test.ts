@@ -150,22 +150,17 @@ test('Go Ninja confirmation and guest RSVP copy include the required sections', 
   assert.equal(sql.includes('come back to this page'), false);
 });
 
-test('party.html and party-host.html call the live /v1 party-booking API with testApi', () => {
-  const page = readFileSync(join(root, '../ui/party-page.js'), 'utf8');
-  const guest = readFileSync(join(root, '../preview/party.html'), 'utf8');
-  const host = readFileSync(join(root, '../preview/party-host.html'), 'utf8');
-  assert.match(page, /\/v1\/public\/party-booking\/rsvp\//);
-  assert.match(page, /\/v1\/public\/party-booking\/host\//);
-  assert.match(page, /testApi/);
-  assert.match(page, /CrmStaffEnv/);
-  assert.match(guest, /staff-env\.js/);
-  assert.match(host, /staff-env\.js/);
-  assert.match(guest, /party-page\.js/);
-  assert.match(host, /party-page\.js/);
-  const callScheme = ['t', 'e', 'l'].join('') + ':';
-  const textScheme = ['s', 'm', 's'].join('') + ':';
-  assert.equal(page.includes(callScheme), false);
-  assert.equal(page.includes(textScheme), false);
+test('the party pages that were in the CRM only send families to goninja.net, in the Go Ninja look', () => {
+  const read = (name: string) => readFileSync(join(root, '../preview', name), 'utf8');
+  const page = read('party.html');
+  assert.match(page, /href="https:\/\/goninja\.net\/birthday-parties"/);
+  assert.match(page, /goninja-logo-white\.png" alt="Go Ninja"/);
+  for (const name of ['party-host.html', 'party-booking.html', 'party-widget.html']) assert.match(read(name), /http-equiv="refresh" content="0; url=party\.html"/, name);
+  for (const name of ['party.html', 'party-host.html', 'party-booking.html', 'party-widget.html']) {
+    const html = read(name);
+    assert.match(html, /rel="icon" type="image\/png" href="\.\.\/\.\.\/images\/goninja-logo\.png"/, name);
+    assert.doesNotMatch(html, /lvlup|<script|fonts\.googleapis/i, name);
+  }
   const css = readFileSync(join(root, '../ui/event-page.css'), 'utf8');
   assert.match(css, /SF Pro Display/);
   assert.match(css, /background: #ffffff/);

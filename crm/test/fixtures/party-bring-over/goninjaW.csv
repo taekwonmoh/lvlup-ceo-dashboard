@@ -1,0 +1,17 @@
+Session,Instructor,Date,Time,Member ID,Name,Email,Phone,Membership,Booked on,Checked in,Source
+"Mia's Birthday Party - 4 people",Coach Test,01/09/2027,10:45am,W101,Mia Testfield,pat.testfield@example.test,6085550101,,11/02/2026 9:15am,No,Website
+"Mia's Birthday Party - 4 people",Coach Test,01/09/2027,10:45am,W102,Leo Sample,sam.sample@example.test,6085550102,,11/20/2026 4:02pm,No,Website
+"Mia's Birthday Party - 4 people",Coach Test,01/09/2027,10:45am,W103,"Sample, Ivy",sam.sample@example.test,6085550102,,11/20/2026 4:03pm,No,Website
+"Mia's Birthday Party - 4 people",Coach Test,01/09/2027,10:45am,W103,"Sample, Ivy",sam.sample@example.test,6085550102,,11/20/2026 4:03pm,No,Website
+"James’ Birthday Party - 3 people",Coach Test,01/16/2027,1:00pm,W201,Robin Example,robin.example@example.test,6085550201,,10/01/2026 8:00am,No,Website
+"James’ Birthday Party - 3 people",Coach Test,01/16/2027,1:00pm,W202,James Example,robin.example@example.test,6085550201,,10/01/2026 8:05am,No,Website
+"James’ Birthday Party - 3 people",Coach Test,01/16/2027,1:00pm,W203,Ada Fixture,ada.fixture@example.test,6085550203,,10/12/2026 7:45pm,No,Website
+"Zoe's Birthday Party - 2 people",Coach Test,01/17/2027,3:15pm,W301,Noor Dummy,noor.dummy@example.test,6085550301,,11/05/2026 6:00pm,No,Website
+"Zoe's Birthday Party - 2 people",Coach Test,01/17/2027,3:15pm,W302,Kit Dummy,,6085550302,,11/05/2026 6:00pm,No,Website
+"Max's Birthday Party with Dana Placeholder",Coach Test,01/23/2027,5:30pm,W401,Dana Placeholder,,6085550401,,11/30/2026 12:30pm,No,Staff
+"Reserved for Placeholder Family Booking",Coach Test,02/27/2027,1:00pm,W501,Hold Placeholder,hold@example.test,6085550501,,11/01/2026 1:00pm,No,Staff
+"Birthday Party Available for Booking",Coach Test,03/06/2027,1:00pm,,,,,,,,
+"No School Day Camp",Coach Test,01/18/2027,7:45am,W601,Camp Sample,camp@example.test,6085550601,,11/01/2026 1:00pm,No,Website
+"No School Day Camp",Coach Test,01/18/2027,7:45am,W602,Camp Second,camp@example.test,6085550601,,11/01/2026 1:01pm,No,Website
+"Summer Camp Week 1",Coach Test,06/14/2027,9:00am,W603,Camp Third,camp@example.test,6085550601,,11/01/2026 1:02pm,No,Website
+"Old Kid's Birthday Party - 1 person",Coach Test,12/12/2026,10:45am,W701,Old Kid,old@example.test,6085550701,,09/01/2026 1:00pm,Yes,Website

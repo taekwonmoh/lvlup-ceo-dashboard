@@ -179,44 +179,8 @@ test('import, shadow billing, journey, booking, geofence, party, and trial conve
   assert.equal(far.status, 422);
   assert.equal(again.status === 201 || again.status === 409, true);
 
-  const pkg = await pool.query(
-    `insert into party_packages (location_id, name, duration_min, price_cents, deposit_cents)
-     values ('goninjaW', 'Fixture Party', 90, 25000, 5000) returning id`,
-  );
-  const slot = await pool.query(
-    `insert into party_slots (location_id, starts_at, ends_at)
-     values ('goninjaW', '2027-03-01T18:00:00Z', '2027-03-01T19:30:00Z') returning id`,
-  );
-  const party = await api('POST', '/v1/public/goninja/bookings', undefined, {
-    slotId: slot.rows[0].id,
-    packageId: pkg.rows[0].id,
-    hostName: 'Riley Sample',
-    hostEmail: 'riley.sample@example.test',
-    childName: 'Quinn Sample',
-    childAge: '6',
-    guestCount: 8,
-  });
-  assert.equal(party.status, 201, JSON.stringify(party.json));
-  assert.equal(party.json.charged, false);
-  const taken = await api('POST', '/v1/public/goninja/bookings', undefined, {
-    slotId: slot.rows[0].id,
-    packageId: pkg.rows[0].id,
-    hostName: 'Riley Sample',
-    hostEmail: 'riley.sample@example.test',
-    childName: 'Quinn Sample',
-    childAge: '6',
-    guestCount: 8,
-  });
-  assert.equal(taken.status, 409);
-  const pay = await api('POST', '/v1/public/goninja/bookings/' + party.json.bookingId + '/payment', undefined, {
-    accessKey: party.json.accessKey,
-    pay: 'deposit',
-    opaqueData: { dataDescriptor: 'COMMON.ACCEPT.INAPP.PAYMENT', dataValue: 'fixture-opaque-token' },
-  });
-  assert.equal(pay.json.submitted, false);
-  assert.equal(pay.json.charged, false);
-  const phone = await api('POST', '/v1/public/goninja/bookings', undefined, { phone: '555' });
-  assert.equal(phone.status, 400);
+  const party = await api('POST', '/v1/public/goninja/bookings', undefined, { hostName: 'Riley Sample', hostEmail: 'riley.sample@example.test' });
+  assert.equal(party.status, 410, 'a party is booked and paid in party-book.ts');
 
   const trialSession = await pool.query(
     `insert into class_sessions (location_id, title, starts_at, ends_at, capacity, status, trial_open, age_min, age_max)

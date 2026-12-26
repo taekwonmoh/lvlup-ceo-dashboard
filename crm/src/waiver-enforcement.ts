@@ -34,6 +34,15 @@ export function waiverStatusBlocks(status: string, settings: WaiverSettings): bo
   return status === 'missing' || (status === 'needs_resign' && !settings.acceptOlder);
 }
 
+/** Every active student waiverGate would stop, in one look. Empty while waivers are not checked. */
+export async function studentsStoppedByWaiver(db: Sql, env: WaiverEnforcementEnv | undefined): Promise<string[]> {
+  if (!waiverEnforcementEnabled(env)) return [];
+  const settings = await loadWaiverSettings(db);
+  if (settings.paused) return [];
+  return evaluateCoverage(await loadCoverageInput(db, null, null)).members
+    .filter(member => waiverStatusBlocks(member.status, settings)).map(member => member.memberId);
+}
+
 export async function waiverGate(
   pool: SqlPool,
   env: WaiverEnforcementEnv | undefined,

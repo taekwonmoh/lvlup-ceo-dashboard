@@ -424,7 +424,7 @@ export function partyWidget(gym: string, enabled: boolean) {
     bookable: enabled,
     charged: false as const,
     page: `${PREVIEW_HOST}/party-widget.html?gym=${row.gym}`,
-    bookPage: `${PREVIEW_HOST}/party-booking.html?location=${row.locationId}`,
+    bookPage: 'https://goninja.net/birthday-parties',
   };
 }
 

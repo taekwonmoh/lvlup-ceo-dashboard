@@ -28,6 +28,7 @@ import { closeRescueForBill } from './card-rescue.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { settleEventOrder } from './event-orders.ts';
+import { settlePartyOrder } from './party-orders.ts';
 import { claimKeyOk } from './gateway-claim.ts';
 import { finishRefund, loadPaidPayment, lockPayment, UNCLEAR_REFUND, type RefundClaim } from './money-back.ts';
 import type { Queryable } from './payment-link.ts';
@@ -350,6 +351,7 @@ async function settleClaim(db: Sql, actor: Actor, key: string, body: Record<stri
       [key, !back],
     );
     await settleEventOrder(db, key, { charged: false });
+    await settlePartyOrder(db, key, { charged: false });
     await log(back ? 'refund_checked_not_sent' : 'charge_checked_not_charged');
     return { settled: true, charged: false, recorded: false };
   }
@@ -368,6 +370,7 @@ async function settleClaim(db: Sql, actor: Actor, key: string, body: Record<stri
     [key, transactionId],
   );
   await settleEventOrder(db, key, { charged: true, transactionId });
+  await settlePartyOrder(db, key, { charged: true, transactionId });
   await log('charge_checked_charged', { transactionId });
   return { settled: true, charged: true, recorded: true };
 }

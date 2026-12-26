@@ -11,6 +11,8 @@ import { assertStaff, canSeeLocation } from './auth.ts';
 import { billingAnchor, membershipCadence, stepCadence, type Cadence } from './billing.ts';
 import { SCHEDULE_VIEWS, scheduleRange, type ScheduleView } from './class-calendar.ts';
 import { asDay, chicagoToday, chicagoWhen } from './dates.ts';
+import { bookedAgain, leaveCheckinToStaff } from './booking-again.ts';
+import { assertClassNotOver } from './booking-settings.ts';
 import { attendanceCountsFor, programsCredited, sessionSeatCapacity } from './eligibility.ts';
 import { isLocationId } from './automations.ts';
 import { parseHomeSchool, SCHOOL_LIST } from './school-scope.ts';
@@ -272,13 +274,14 @@ export async function createStaffBookings(pool: SqlPool, actor: Actor | null, bo
   try {
     const created = await withTx(pool, async client => {
       const session = await client.query(
-        `select id, location_id, capacity, waitlist_capacity, status, starts_at, title from class_sessions where id = $1 for update`,
+        `select id, location_id, capacity, waitlist_capacity, status, starts_at, ends_at, title from class_sessions where id = $1 for update`,
         [sessionId],
       );
       if (!session.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
       const school = String(session.rows[0].location_id);
       requireSchool(staff, school);
       if (session.rows[0].status !== 'scheduled') throw new CrmError(409, 'session_closed', 'That class is not open for booking.');
+      assertClassNotOver(session.rows[0].ends_at, new Date());
       const on = chicagoToday(new Date(session.rows[0].starts_at));
       const rules = await classBookingRules(client, env, school);
       const saved = [];
@@ -293,6 +296,7 @@ export async function createStaffBookings(pool: SqlPool, actor: Actor | null, bo
           [sessionId, memberId],
         );
         if (held.rowCount) throw new CrmError(409, 'already_booked', 'Already booked in this class.');
+        const again = await bookedAgain(client, sessionId, memberId, false);
         const frozen = await membershipFrozenOn(client, memberId, on, school);
         if (holdBlocksVisit(frozen, staffOverrideRequested(body))) {
           throw new CrmError(409, 'membership_frozen', 'That membership is on hold and cannot book a class.');
@@ -312,6 +316,7 @@ export async function createStaffBookings(pool: SqlPool, actor: Actor | null, bo
           [sessionId, memberId, status],
         );
         if (status === 'booked') await consumeSessionCredit(client, memberId, on, String(row.rows[0].id));
+        if (again) await leaveCheckinToStaff(client, String(row.rows[0].id));
         saved.push({ id: row.rows[0].id, status: row.rows[0].status, memberId: row.rows[0].member_id, leadId: null });
       }
       for (const leadId of leadIds) {
@@ -748,6 +753,8 @@ export async function releaseNoShows(pool: SqlPool, actor: Actor | null, asOf: D
                or (b.lead_id is not null and a.lead_id = b.lead_id)
              )
          )
+         -- The desk, the kiosk, and the automatic check-in write here instead.
+         and not exists (select 1 from checkins c where c.class_session_id = b.session_id and c.member_id = b.member_id)
        order by s.starts_at, b.created_at`,
       [asOf.toISOString()],
     );
@@ -761,6 +768,8 @@ export async function releaseNoShows(pool: SqlPool, actor: Actor | null, asOf: D
       if (seat?.memberId) {
         await consumeSessionCredit(client, seat.memberId, chicagoToday(new Date(row.starts_at)), seat.id);
       }
+      // Class has started, so nobody knows yet if the one moved up is there. Staff check that student in.
+      if (seat) await client.query(`update bookings set auto_checkin_at = now(), auto_checkin_note = 'moved_up' where id = $1`, [seat.id]);
       await client.query(
         `insert into audit_log (actor_email, action, entity_type, entity_id, location_id)
          values ($1, 'booking_released', 'booking', $2, $3)`,
