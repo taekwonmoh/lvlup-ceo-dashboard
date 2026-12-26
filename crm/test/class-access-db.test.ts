@@ -161,6 +161,7 @@ const TITLES: Record<string, string[]> = {
   'adp true': [
     'Athlete Development (Sparring & Combat)', 'LVLUP - ADP Combat Weapons (Ages 13-Adult)', 'LVLUP - ADP Combat Weapons (Kids 12 and Under)', 'LVLUP - Athlete Development (Combat Weapons)', 'LVLUP - Athlete Development (Sparring)',
     'LVLUP - Athlete Development (Strength&Conditiioning)', 'LVLUP - Athlete Development (XMA)', 'LVLUP Athlete Development (Combat Weapons)', 'LVLUP Athlete Development', 'LVLUP Athlete Development (XMA)',
+    'Specialty Class: Combat Weapons', 'Specialty Class: Sparring (gear required)', 'Specialty Class: XMA',
   ],
   'regular true': [
     'Advanced', 'Ages 8-12 Sparring', 'Ages 8-12 Strength & Conditioning', 'Ages 8-12 Taekwondo Workout', 'All Ranks, Ages 8+', 'Black Belt / Red-Black', 'LVLUP - Advance', 'LVLUP - Advanced', 'LVLUP - Beginners (Ages 8+)',
@@ -169,7 +170,7 @@ const TITLES: Record<string, string[]> = {
     'LVLVUP - Tigers (4-7)', 'Mini Tigers', 'Sparring: Ages 8-12, all ranks', 'Sparring: Teens/Adults, all ranks (sparring gear)', 'Strength & Conditioning: Ages 8-12, all ranks', 'Strength & Conditioning: Teens/Adults, all ranks',
     'Taekwondo Workout: Ages 8-12, all ranks', 'Taekwondo Workout: Teens/Adults, all ranks', 'Teen/Adult Class (Ages 13+)', 'Teens/Adults', 'Teens/Adults Sparring', 'Teens/Adults Strength & Conditioning', 'Tigers (ages 4-7)',
   ],
-  'not set yet': ['Specialty Class: Combat Weapons', 'Specialty Class: Sparring (gear required)', 'Specialty Class: XMA'],
+  'not set yet': ['Specialty Class: Board Breaking'],
 };
 
 test('every class title on the live calendars gets the right first guess', async () => {
@@ -1160,12 +1161,12 @@ test('two students on one membership: the add-on goes to the one on its billing 
 test('the read-only check lists names the two lists do not cover, and no people', async () => {
   const sql = readFileSync(new URL('../../docs/crm/class-limits-check.sql', import.meta.url), 'utf8');
   await kid('Zed', ['Quokka Plan']);
-  await lesson(TUE, { title: 'Specialty Class: XMA' });
+  await lesson(TUE, { title: 'Specialty Class: Board Breaking' });
   await lesson(TUE, { title: 'Movie Night', school: 'goninjaW' });
   const rows = (await pool.query(sql)).rows;
   assert.deepEqual(Object.keys(rows[0]), ['list', 'name', 'schools', 'how_many']);
   assert.ok(rows.some(row => row.list === 'membership' && row.name === 'Quokka Plan' && row.how_many === 1 && row.schools === 'waunakee'));
-  assert.ok(rows.some(row => row.list === 'class' && row.name === 'Specialty Class: XMA'));
+  assert.ok(rows.some(row => row.list === 'class' && row.name === 'Specialty Class: Board Breaking'));
   assert.equal(rows.some(row => /Movie Night|Zed|Fitboxing$/.test(row.name)), false);
   // An add-on on the same membership as the main plan is listed, because a change of plan takes it away.
   const both = await kid('Zed', [STANDARD, TEAM]);

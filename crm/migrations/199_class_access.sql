@@ -136,13 +136,14 @@ select name_key, name, plan_group,
 on conflict (name_key) do nothing;
 
 -- The first guess for classes. Tests, first classes, and special events come first: they are for
--- everybody and count for nothing. "Specialty Class: ..." gets no guess, because nobody has said
--- who those are for.
+-- everybody and count for nothing. "Specialty Class: Combat Weapons", "... Sparring", and "... XMA" are
+-- ADP classes, as the owner said. Any other "Specialty Class: ..." gets no guess.
 with titles(title) as (
   values
     ('LVLUP - ADP Combat Weapons (Kids 12 and Under)'), ('Athlete Development (Sparring & Combat)'), ('LVLUP Athlete Development (XMA)'),
     ('LVLUP - Athlete Development (Strength&Conditiioning)'), ('LVLUP - LEGACY'), ('LVLUP - Competition Team'), ('Competition Team Class'),
-    ('Tiger Leaders'), ('Fitboxing'), ('LVLUP - Beginners'), ('LVLUP Tigers'), ('Family Class (members only)')
+    ('Tiger Leaders'), ('Fitboxing'), ('LVLUP - Beginners'), ('LVLUP Tigers'), ('Family Class (members only)'),
+    ('Specialty Class: Combat Weapons'), ('Specialty Class: Sparring (gear required)'), ('Specialty Class: XMA')
   union
   select t.title from class_templates t where t.location_id in ('waunakee', 'eastmad', 'verona', 'deforest')
   union
@@ -153,7 +154,7 @@ with titles(title) as (
 ), guessed as (
   select title_key, title,
          case
-           when title_key ~ '\mspecialty\M' then null
+           when title_key ~ '\mspecialty\M' then case when title_key ~ '\m(combat|sparring|xma)\M' then 'adp' end
            when title_key ~ '\m(belt|rank|midterm|private)[a-z]* test|\mtesting\M|\mgraduation\M|\m(first|1st) class\M|\mintro\M|\mtrial\M|\mpreview\M|\m500 kicks\M|\mholiday family\M' then 'nothing'
            when title_key ~ '\mfit[ -]?box' then 'fitboxing'
            when title_key ~ '\mcomp(etition)?[ -]team\M' then 'competition'
