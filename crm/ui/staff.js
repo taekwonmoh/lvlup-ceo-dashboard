@@ -5239,7 +5239,7 @@
     if (memberCents) priceBits.push('Members ' + uiLib.money(memberCents));
     if (guestCents) priceBits.push('Guests ' + uiLib.money(guestCents));
     var priceLine = priceBits.length ? '<div class="meta ev-manage-price">' + esc(priceBits.join(' · ')) + '</div>' : '';
-    var pill = rules.isCrossBrandLvlupOffer(row) ? '<span class="badge portal">LVLUP portal</span>' : '';
+    var pill = rules.isCrossBrandLvlupOffer(row) ? '<span class="badge portal">' + (sideNow() === 'goninja' ? 'LVLUP families see it too' : 'LVLUP portal') + '</span>' : '';
     var featured = row.featured ? '<span class="badge portal">Featured</span>' : '';
     var soldOut = full ? '<span class="badge bad">Sold Out</span>' : '';
     var hidden = row.hiddenFromStudents ? '<span class="badge">Hidden</span>' : '';
