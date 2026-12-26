@@ -181,7 +181,7 @@ test('Back after a check-in, a save and a payment page sends nothing again', asy
 });
 
 test('old saved links still open their pages', async () => {
-  for (const [hash, says] of [['#leads', /Members pipeline/], ['#transactions-refund', /data-view="transactions" aria-pressed="true"/], ['#radar', /Retention Radar/], ['#schedule', /Schedule/], ['#messages-history', /Messages/], ['#failed-payments', /Failed payments/]] as [string, RegExp][]) {
+  for (const [hash, says] of [['#leads', /Members pipeline/], ['#transactions-refund', /data-view="transactions" aria-pressed="true"/], ['#radar', /Retention Radar/], ['#schedule', /Schedule/], ['#messages-history', /Messages/], ['#failed-payments', /Payments to fix/]] as [string, RegExp][]) {
     const page = await desk(hash);
     assert.match(page.html(), says, hash);
     assert.equal(page.where(), hash);

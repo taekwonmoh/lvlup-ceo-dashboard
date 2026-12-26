@@ -58,8 +58,10 @@ test('the members file takes the place of the list, and its view is in the addre
 
 test('the numbers file adds a page, a menu entry, and the morning card, for a login that sees revenue', async () => {
   const page = await open('#today');
+  (page.context as any).CrmOwnerNumbers = undefined;
+  await redraw(page, 'today');
   assert.doesNotMatch(page.html(), /How we are doing/);
-  const mine = { html: () => '<p>DOING</p>', morningHtml: () => '<p>MORNING</p>', handle: () => false };
+  const mine = { html: () => '<p>DOING</p>', morningHtml: () => '<p>MORNING</p>', billingTiles: () => '', reload() {}, handle: () => false };
   (page.context as any).CrmOwnerNumbers = mine;
   await redraw(page, 'today');
   assert.ok(page.html().indexOf('MORNING') > 0 && page.html().indexOf('MORNING') < page.html().indexOf('Vital Stats'));
@@ -75,6 +77,10 @@ test('the numbers file adds a page, a menu entry, and the morning card, for a lo
 
 test('a link to a page whose file is not there opens Billing', async () => {
   const page = await open('#doing');
+  (page.context as any).CrmOwnerNumbers = undefined;
+  await redraw(page, 'today');
+  page.go('#doing');
+  await page.settle();
   assert.match(page.html(), /<h1>Billing<\/h1>/);
 });
 

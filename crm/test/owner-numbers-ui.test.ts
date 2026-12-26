@@ -94,9 +94,7 @@ test('How we are doing: where the list behind a number has a different total, th
 
 test('each Billing page has its own address, so going back and loading again land on it', async () => {
   const page = await doingDesk();
-  const browser = page.context as any;
-  const at = () => String(browser.location.hash);
-  browser.history.replaceState = (_state: unknown, _title: string, to: string) => { browser.location.hash = to; };
+  const at = page.where;
   await page.click('money-view', { 'data-view': 'doing' });
   assert.equal(at(), '#doing');
   await page.click('on-open', { 'data-kind': 'money', 'data-id': 'verona' });

@@ -36,13 +36,19 @@ Use `CrmCheckIn.buttonHtml(esc, who, { sessionId })` for the button. The result 
 |---|---|
 | `html(ctx)` | Billing, How we are doing (`#doing`). The tab, the menu entry and the Find entry show only when the file is there and the login sees revenue. |
 | `morningHtml(ctx)` | Today, above the numbers, only for a login with `canFinance`. Return `''` for nothing. |
+| `billingTiles(ctx, summary)` | The four numbers on Billing. |
+| `reload()` | Called by `billing-run.js` when a price, a run, or a setting was saved. |
 | `handle(act, el, ctx)` | Every tap. |
 
 `ctx` is `moneyCtx()` in `staff.js`, the same as for Billing run.
 
 ## window.CrmPosCard (pos-card.js), acts `pc-`
 
-Called by `pos-desk.js`, never by `staff.js`.
+Called by `pos-desk.js`, never by `staff.js`. Card numbers stay in this file: they go to Authorize.net only.
+
+## window.CrmPartyDesk (party-desk.js), acts `pd-` and `party-`
+
+The Go Ninja party board, at `#parties`. `mine(ctx)` says which Go Ninja locations a login has, and only then do the menus and Find show it. `open()` goes to the board, `card(ctx)` is on Today, `page(ctx)` is the board, `dialog(ctx)` is drawn over every page, and `keep()` and `restore()` hold what is typed while the page is drawn again. `reset()` forgets everything when another person signs in.
 
 ## window.CrmMemberTop (member-top.js), acts `mt-`
 

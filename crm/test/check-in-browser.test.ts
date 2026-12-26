@@ -224,7 +224,7 @@ test('brothers and sisters: no button moves in a check-in, and the second tap ge
         assert.equal(await places(), was, 'while the server is asked, ' + about);
         await until(`document.querySelector('.ci-bar [data-act="ci-undo"]')`);
         await pause(300);
-        if (away) assert.doesNotMatch(await run(`document.querySelector('.member-top').innerText`), /Not seen/);
+        if (away) await until(`!document.querySelector('.member-top').innerText.includes('Not seen')`);
         assert.equal(await places(), was, 'after the answer, ' + about);
         await press(next.x, next.y);
         await saved(2);
