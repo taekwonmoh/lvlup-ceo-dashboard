@@ -191,7 +191,7 @@
     var today = ctx.today;
     var failed = today ? today.failedPayments : undefined;
     var acts = '<div class="desk-now-acts"><button type="button" class="big primary" data-act="cmd-open">Find or check in</button>' +
-      (ctx.canEnroll === false ? '' : '<button type="button" class="big" data-act="open-enroll">Enroll a student</button>') + (ctx.canSell === false ? '' : '<button type="button" class="big" data-act="open-pos">Sell something</button><button type="button" class="big" data-act="mp-walkin-open">Record cash or a check</button>') +
+      (ctx.canEnroll === false ? '' : '<button type="button" class="big" data-act="open-enroll">Enroll a student</button>') + (ctx.canSell === false ? '' : '<button type="button" class="big" data-act="open-pos">Sell something</button>' + (ctx.mayCash === false ? '' : '<button type="button" class="big" data-act="mp-walkin-open">Record cash or a check</button>')) +
       '<a class="big" href="' + esc(ctx.clockUrl) + '" target="_blank" rel="noopener">Clock in or out</a></div>';
     var hideTuition = today ? failed === undefined : !ctx.canBill;
     var tiles = '<div class="kpis"><div class="kpi"><span>Classes today</span><strong>' + (ctx.sessions ? ctx.classes.filter(function (cls) { return cls.status !== 'cancelled'; }).length : '—') + '</strong></div>' +

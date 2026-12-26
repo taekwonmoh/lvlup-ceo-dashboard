@@ -106,7 +106,7 @@ export async function resolveSavedMethod(db: Queryable, actor: Actor, input: {
   const month = row.exp_month == null ? null : Number(row.exp_month);
   const year = row.exp_year == null ? null : Number(row.exp_year);
   if (method === 'card' && cardIsExpired(month, year, input.on)) {
-    throw new CrmError(409, 'card_expired', `${label} has expired. Nothing was charged. Add a new card or choose another way to pay.`);
+    throw new CrmError(409, 'card_expired', `${label} has expired. Nothing was charged. Add a new card, or pick another one on file.`);
   }
   return {
     id: String(row.id),

@@ -241,7 +241,7 @@ async function loadPlan(pool: SqlPool, planId: string, actor: Actor): Promise<Pl
   if (!RECURRING_INTERVALS.has(String(plan.interval))) {
     throw new CrmError(400, 'bad_plan', 'Choose a recurring tuition plan — a team add-on is not a plan.');
   }
-  assertMaySell(actor, plan);
+  assertMaySell(actor, plan, String(plan.location_id));
   return plan;
 }
 

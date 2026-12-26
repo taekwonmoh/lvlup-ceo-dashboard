@@ -74,10 +74,12 @@ export function firebaseActor(verified: FirebaseClaims): Actor {
   }
 
   let platformRole: PlatformRole;
+  let roleAssumed = false;
   if (typeof crm!.platformRole === 'string' && isPlatformRole(crm!.platformRole) && crm!.platformRole !== 'family') {
     platformRole = crm!.platformRole;
   } else {
     platformRole = platformRoleOf({ role });
+    roleAssumed = role === 'staff';
   }
 
   // Admins see every school by role, so an explicit school list is optional for
@@ -93,6 +95,7 @@ export function firebaseActor(verified: FirebaseClaims): Actor {
     memberId: null,
     canFinance,
     platformRole,
+    ...(roleAssumed ? { roleAssumed } : {}),
     exp,
   };
 }

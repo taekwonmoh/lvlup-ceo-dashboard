@@ -13,7 +13,7 @@ const school = { locationId: 'waunakee' };
 
 export const WRITES: WriteRoute[] = [
   ['desk', 'POST', '/v1/pos/charge', school],
-  ['desk', 'POST', '/v1/pos/manual-payment', school],
+  ['owner', 'POST', '/v1/pos/manual-payment', school],
   ['manager', 'POST', '/v1/billing/charges', school],
   ['manager', 'POST', `/v1/billing/payments/${ID}/refund`, { amountCents: 100, reason: 'Test', idempotencyKey: 'refund-0000000000000001', confirm: true }],
   ['desk', 'POST', `/v1/billing/charges-to-check/${ID}`, {}],

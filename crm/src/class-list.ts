@@ -80,7 +80,7 @@ export async function classList(pool: SqlPool, actor: Actor | null, sessionId: s
   )).rows as Record<string, unknown>[];
   const access = await classAccessFor(pool, sessionId, rows.filter(row => row.member_id).map(row => String(row.member_id)));
   const cards = search.get('cards') === '1' && canSeeStatements(actor)
-    ? await cardProblems(pool, env, [...new Set(rows.filter(row => row.home).map(row => String(row.home)))].filter(id => canSeeLocation(actor, id)), now)
+    ? await cardProblems(pool, env, [...new Set(rows.filter(row => row.home).map(row => String(row.home)))].filter(id => canSeeLocation(actor, id) && canSeeStatements(actor, id)), now)
     : null;
   const seesPhones = canEnroll(platformRoleOf(actor));
   return {
@@ -113,7 +113,7 @@ export async function classList(pool: SqlPool, actor: Actor | null, sessionId: s
             medical: medicalNote(row), birthday, birthdayToday: day === today && / today\.$/.test(birthday), firstClass: !row.last_on, awayDays: awayDays(row, day < today ? day : today),
             onHold: row.on_hold === true && !text(row.home).startsWith('goninja'), note: text(row.pinned_note).slice(0, 400),
           },
-          ...(cards ? { cardProblem: cards.get(text(row.family_id)) || '' } : {}),
+          ...(cards && canSeeStatements(actor, text(row.home)) ? { cardProblem: cards.get(text(row.family_id)) || '' } : {}),
         };
       }),
       charges: false,

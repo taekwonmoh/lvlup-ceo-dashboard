@@ -23,6 +23,7 @@ import { plain } from './payments-export.ts';
 import { orderItemsSql, orderListedSql } from './gymdesk-orders.ts';
 import { importedInLedgerSql, importedPriceSql, importedTotalSql, movedMoneySql, TUITION_KINDS } from './payments-ledger.ts';
 import { assertUuid } from './query.ts';
+import { canTakeCash } from './owner-rules.ts';
 import { canRefund, cardRefundsOn, type RefundEnv } from './refund-access.ts';
 import { platformRoleOf } from './scope.ts';
 import { assertSwitch } from './staff-access.ts';
@@ -239,7 +240,7 @@ export async function listTransactions(db: Queryable, actor: Actor, env: RefundE
         : daily.has(paymentRef) ? 'If you give all of it back, this month stays closed and the CRM does not ask for it again.'
           : 'If you give all of it back, this month can show as owed again.',
       refundableCents,
-      canRefund: mayRefund && refundableCents > 0 && !waitingCents && canSeeLocation(actor, String(row.location_id)) && (byHand || (cards && !!row.txn)),
+      canRefund: mayRefund && refundableCents > 0 && !waitingCents && canSeeLocation(actor, String(row.location_id)) && (byHand ? canTakeCash(actor) : cards && !!row.txn),
       canEmail: emails && !!paymentRef && row.type === 'payment',
     };
   });

@@ -950,3 +950,13 @@ test('a family with no clear default is listed with the way to choose one', asyn
   assert.match(page.text(), /no single default\..*Choose the default/);
   assert.doesNotMatch(page.html(), /data-kind="charge"/);
 });
+
+test('families who pay by cash or check are named that, not as work for the desk', async () => {
+  const waiting = [line({ memberNames: 'Avery Sample', reason: 'pays_in_person', reasonText: 'Pays by cash or check. An owner records it.' })];
+  for (const me of [ADMIN, MANAGER]) {
+    const page = desk('#billing-run', all({ [B + 'attention']: { chargingOn: false, items: [], waiting } }), me);
+    await page.settle();
+    assert.match(page.text(), /Pays by cash or check \(1\)/);
+    assert.doesNotMatch(page.text(), /Collect at the desk/);
+  }
+});

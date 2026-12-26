@@ -559,7 +559,7 @@
         '<button type="button" class="chip' + (body[name] ? ' on' : '') + '" data-act="tx-control" data-name="' + name + '" aria-pressed="' + (body[name] ? 'true' : 'false') + '"' + (savingControls || !body.canChange ? ' disabled' : '') + '>' + (body[name] ? 'On' : 'Off') + '</button></div>';
     }
     return '<section class="fee-panel"><h2>Refunds and returned payments</h2>' + (body.canChange ? '' : '<p class="meta">Only an owner can change these.</p>') + '<div class="fee-matrix">' +
-      toggle('allowCardRefunds', 'Allow card refunds', 'Owners and managers can refund a card or bank payment from the payment history. Cash and check refunds can always be recorded.') +
+      toggle('allowCardRefunds', 'Allow card refunds', 'Owners and managers can refund a card or bank payment from the payment history. An owner can always record a cash or check refund.') +
       (body.allowCardRefunds && !body.serverAllowsRefunds ? '<p class="note">Card refunds are still blocked on the server, so nobody can refund a card yet. Ask whoever runs the CRM to turn them on there.</p>' : '') +
       toggle('checkReturns', 'Check for returned payments', 'Once a day, look in Authorize.net for bank payments that were returned and card disputes. They go in the payment history with a note for staff. Nothing is charged again.') +
       (body.checkReturns ? body.returnProblems.map(function (row) {

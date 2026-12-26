@@ -31,7 +31,7 @@ const pipeline = (status: string) => ({
 const FULL: Record<string, unknown> = {
   '/v1/health': { ok: true, charges: true, billingFlag: '1', posChargesFlag: '1', manualPaymentsFlag: '1', cardOnFileFlag: '1', cardUpdateLinksFlag: '1', staffMessages: '1', smsDelivery: '1', emailDelivery: '1', outboundMode: 'live' },
   '/v1/me': { role: 'staff', platformRole: 'school_lead', email: 'kim@example.test', name: 'Kim Ortega', firstName: 'Kim', locationIds: ['waunakee'] },
-  '/v1/staff/me': { email: 'kim@example.test', name: 'Kim Ortega', firstName: 'Kim', role: 'staff', locationIds: ['waunakee', 'verona'], allSchools: true, canFinance: false },
+  '/v1/staff/me': { email: 'kim@example.test', name: 'Kim Ortega', firstName: 'Kim', role: 'staff', locationIds: ['waunakee', 'verona'], allSchools: true, canFinance: false, canTakeCash: true, canCancelClass: true, moneySchools: null },
   '/v1/me/prefs': { home_school: '' },
   '/v1/members': { members: [
     { id: ANA, firstName: 'Ana', lastName: 'Alder', locationId: 'waunakee', status: 'active', planName: 'Standard', rankName: 'Orange Belt' },

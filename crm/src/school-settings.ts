@@ -470,7 +470,7 @@ async function statusView(db: Sql, env: Env, locationId: string) {
 
 export async function readSettings(pool: SqlPool, actor: Actor | null, env: Env, locationId: string): Promise<Result> {
   const staff = assertSettingsAccess(actor, locationId);
-  const money = canSeeMoney(staff);
+  const money = canSeeMoney(staff, locationId);
   const sections: Values = {};
   for (const section of SECTIONS) {
     if (section === 'payments' && !money) continue;
@@ -497,7 +497,7 @@ async function readHistory(pool: SqlPool, actor: Actor | null, locationId: strin
         and ($3 or section not in ('payments', 'plans'))
       order by changed_at desc
       limit 200`,
-    [locationId, isOwnerActor(staff), canSeeMoney(staff)],
+    [locationId, isOwnerActor(staff), canSeeMoney(staff, locationId)],
   );
   return {
     status: 200,
@@ -571,11 +571,11 @@ export async function membershipsView(pool: SqlPool, actor: Actor, locationId: s
   const plans = inGroups((await listPlans(pool, locationId)).map(plan => ({ ...plan, amountCents: plan.priceCents })));
   const selling = plans.filter(plan => plan.offered && plan.active);
   // An old price with one member on it says what that member pays. A school with nothing for sale still enrolls from the old list.
-  const shown = canSeeMoney(actor) || !selling.length ? plans : selling;
+  const shown = canSeeMoney(actor, locationId) || !selling.length ? plans : selling;
   return {
     status: 200,
     body: {
-      locationId, plans: shown, can: { change: canChange, oldPrices: canSeeMoney(actor) },
+      locationId, plans: shown, can: { change: canChange, oldPrices: canSeeMoney(actor, locationId) },
       placement: await placementView(pool, actor, locationId, plans, canChange),
     },
   };

@@ -341,7 +341,7 @@
       .concat((cell.body.canceledButListed || []).map(function (row) { return canceledHtml(ctx, view, row); }), bills);
     return head + (view.canAct || !bills.length ? '' : '<p class="meta">Only an owner of every school can charge or close these.</p>') +
       (bills.length ? bills.join('') : twice.length ? '' : '<p class="quiet">Nothing is waiting for you.</p>') + twice.map(function (row) { return twiceHtml(ctx, row); }).join('') +
-      (atDesk.length ? fold(ctx, 'at-desk', 'Collect at the desk (' + atDesk.length + ')', function () {
+      (atDesk.length ? fold(ctx, 'at-desk', 'Pays by cash or check (' + atDesk.length + ')', function () {
         return atDesk.map(untried).join('');
       }) : '');
   }

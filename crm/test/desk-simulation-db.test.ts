@@ -95,7 +95,7 @@ for (let seed = FROM; seed <= TO; seed += 1) {
       const one = { memberId: child.memberId, locationId: 'waunakee', expectedTotalCents: cents, lineItems: [{ kind: 'misc', category: 'tuition', description: 'Tuition', amountCents: cents, qty: 1 }], ...(on ? { due: { scheduleId: child.scheduleId, dueOn: on, looked: true } } : {}) };
       const key = `simulated-${fresh()}000000000`;
       return byCard ? ask(desk, '/v1/pos/charge', { ...one, paymentMethodId: card, idempotencyKey: key })
-        : ask(desk, '/v1/pos/manual-payment', { ...one, method: 'cash', register: true, saleKey: key, confirmDuplicate: true });
+        : ask(owner, '/v1/pos/manual-payment', { ...one, method: 'cash', register: true, saleKey: key, confirmDuplicate: true });
     };
     const story = () => log.join(' | ');
     const onHold = (child: Child, day: string) => child.holds.some(hold => day >= hold.from && day <= hold.until);

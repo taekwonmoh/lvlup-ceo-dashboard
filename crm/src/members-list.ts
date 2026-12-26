@@ -13,7 +13,7 @@
  * may not see payments gets no money field at all. Read only: nothing charges, sends, or saves.
  */
 import { ATTENDANCE_VISITS } from './attendance-days.ts';
-import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { assertStaff, canSeeLocation, forMoney, moneyPart, moneyReaches, type Actor } from './auth.ts';
 import { LOCATION_IDS } from './automations.ts';
 import { cadenceOf, dueDateOf, scheduledCents } from './billing-plan.ts';
 import { cardProblems } from './card-problems.ts';
@@ -135,20 +135,22 @@ export async function membersList(pool: SqlPool, actor: Actor | null, search: UR
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
   const schools = schoolsOf(actor, text(search.get('school')));
-  const money = canSeeStatements(actor);
+  // Payments can be on at fewer schools than the students are (owner-rules).
+  const moneySchools = canSeeStatements(actor) ? moneyPart(actor, schools)! : [];
+  const money = moneySchools.length > 0;
   const today = chicagoToday(now);
   if (search.get('cards') === '1') {
     if (!money) return { status: 200, body: { charges: false } };
     const [problems, next] = await Promise.all([
-      cardProblems(pool, env, schools, now),
+      cardProblems(pool, env, moneySchools, now),
       // The cards are still worth knowing when the plan cannot be made. The page then says the day did not load.
-      nextPaymentDays(pool, actor, schools, today).catch(err => { console.error('members_list: next payments', err instanceof Error ? err.message : 'unknown'); return null; }),
+      nextPaymentDays(pool, forMoney(actor), moneySchools, today).catch(err => { console.error('members_list: next payments', err instanceof Error ? err.message : 'unknown'); return null; }),
     ]);
-    const rows = problems.size ? (await pool.query(`select id::text as id, family_id::text as family_id from members where family_id = any($1::uuid[]) and location_id = any($2::text[])`, [[...problems.keys()], schools])).rows : [];
+    const rows = problems.size ? (await pool.query(`select id::text as id, family_id::text as family_id from members where family_id = any($1::uuid[]) and location_id = any($2::text[])`, [[...problems.keys()], moneySchools])).rows : [];
     return { status: 200, body: { cardProblems: Object.fromEntries(rows.map(row => [String(row.id), problems.get(String(row.family_id))])), ...(next ? { nextPayments: Object.fromEntries(next) } : {}), charges: false } };
   }
   const left = search.get('view') === 'canceled';
-  const rows = (await pool.query(listSql(money), [schools, today, left ? GONE : HERE, ...(money ? [schoolsOf(actor, '')] : [])])).rows as Record<string, any>[];
+  const rows = (await pool.query(listSql(money), [schools, today, left ? GONE : HERE, ...(money ? [moneyPart(actor, schoolsOf(actor, ''))] : [])])).rows as Record<string, any>[];
   const canceled = left ? rows.length
     : Number((await pool.query(`select count(*)::int as n from members where location_id = any($1::text[]) and status::text = any($2::text[])`, [schools, GONE])).rows[0].n);
   const month = today.slice(5, 7);
@@ -171,7 +173,7 @@ export async function membersList(pool: SqlPool, actor: Actor | null, search: UR
           parent: text(row.parent), phone: text(row.phone), email: text(row.email),
           since: text(row.since), isNew: row.joined === true && !left, birthdayOn: !left && text(row.birth_date).slice(5, 7) === month ? text(row.birth_date).slice(5) : '',
           lastClassOn: text(row.last_on), awayDays: away >= NOT_SEEN_DAYS ? away : 0, classes30: Number(row.last_30), sinceBelt: row.since_belt == null ? null : Number(row.since_belt),
-          ...(money ? { ...priceOf(row.bills || [], today, text(row.location_id)), cardType: text(row.card?.type), cardExpires: row.card?.year && row.card?.month ? `${row.card.year}-${String(row.card.month).padStart(2, '0')}` : '' } : {}),
+          ...(money && moneyReaches(actor, text(row.location_id)) ? { ...priceOf(row.bills || [], today, text(row.location_id)), cardType: text(row.card?.type), cardExpires: row.card?.year && row.card?.month ? `${row.card.year}-${String(row.card.month).padStart(2, '0')}` : '' } : {}),
         };
       }),
       charges: false,

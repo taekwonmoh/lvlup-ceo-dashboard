@@ -1849,6 +1849,7 @@
     var esc = ctx.esc;
     lastCtx = ctx;
     lookWho(ctx);
+    settlePay(ctx);
     pull(ctx);
     return '<div class="pos-page" data-pos="' + esc(view) + '"><h1>Pro Shop</h1>' +
       '<p class="lede">Sell an item, charge something else, mark a pickup, or review sales history.</p>' +
@@ -2747,6 +2748,7 @@
 
   function handle(act, el, ctx) {
     if (!act || act.indexOf('pos-') !== 0) return false;
+    settlePay(ctx);
     if (act.indexOf('pos-card-') === 0) return cardForm() ? cardForm().handle(act, el, ctx) : false;
     if (act.indexOf('pos-sales-') === 0) return root.CrmSalesDesk ? root.CrmSalesDesk.handle(act, el, ctx, salesShop(ctx)) : false;
     if (act === 'pos-retry') { clearLoadError(); if (ctx && ctx.render) ctx.render(); return true; }

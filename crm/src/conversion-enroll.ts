@@ -273,9 +273,11 @@ export async function listPlans(
   const tuition = rows.filter(row => RECURRING_INTERVALS.has(String(row.interval)));
   const listed = tuition.filter(row => opts.publicOnly || row.listed !== false);
   const plans = inGroups(listed.map(planView));
-  const old = inGroups(tuition.filter(row => !listed.includes(row)).map(planView));
-  // Old prices are for a special case, and only for a login that sees money.
-  const canSeeOld = !opts.publicOnly && !!opts.actor && canSeeMoney(opts.actor) && old.length > 0;
+  // Old prices are for a special case, and only for a login that sees money at that school.
+  const { actor } = opts;
+  const old = opts.publicOnly || !actor ? [] : inGroups(tuition.filter(row =>
+    !listed.includes(row) && canSeeMoney(actor, row.location_id) && canSeeLocation(actor, row.location_id)).map(planView));
+  const canSeeOld = old.length > 0;
   const teamAddons = rows.filter(row => ONE_TIME_INTERVALS.has(String(row.interval))).map(planView);
 
   return {
@@ -394,7 +396,7 @@ async function loadPlan(pool: SqlPool, planId: string, locationId: string, actor
   if (!RECURRING_INTERVALS.has(String(plan.interval))) {
     throw new CrmError(400, 'bad_plan', 'Choose a recurring tuition plan — a team add-on is not a plan.');
   }
-  if (!publicOnly) assertMaySell(actor, plan);
+  if (!publicOnly) assertMaySell(actor, plan, locationId);
   return plan;
 }
 

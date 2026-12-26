@@ -89,7 +89,7 @@
     if (form.kind === 'link') return '<div class="note"><label>Copy this link and send it to the family<input id="fp-link" readonly value="' + ctx.esc(form.link) + '"></label>' + btn('fp-form-close', 'Done', key) + '</div>';
     if (form.kind === 'note') return '<div class="note"><label>What happened, or who you talked to<input id="fp-note-' + key + '" maxlength="1000" value="' + ctx.esc(node ? node.value : '') + '"></label><div class="profile-actions">' + btn('fp-note-save', 'Save note', key, ' primary') + btn('fp-form-close', 'Cancel', key) + '</div></div>';
     var ask = {
-      paid: ['Was this really paid?', 'The bill is closed and nothing tries to collect it again. This does not record any money.', 'fp-paid-yes', 'Yes, it is paid'],
+      paid: ['Was this really paid?', ctx.mayCash === false ? 'Use this after a card or bank payment went through. If the family paid by cash or check, ask an owner.' : 'The bill is closed and nothing tries to collect it again. This does not record any money.', 'fp-paid-yes', 'Yes, it is paid'],
       resolve: ['Stop following up on this?', 'It leaves this list and is not tried again by itself. The family still owes it.', 'fp-resolve-yes', 'Yes, stop'],
       close: ['Mark this resolved?', 'It leaves this list. This does not record any money, and nothing is charged.', 'fp-close-yes', 'Yes, it is resolved'],
     }[form.kind];

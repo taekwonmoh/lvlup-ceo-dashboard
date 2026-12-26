@@ -409,7 +409,8 @@ test('a daily tuition charge with a dropped connection is listed for staff, and 
 
 const refused = (code: string) => (err: any) => err.code === code;
 const attempt = async (body: unknown, path = '/v1/pos/charge') => {
-  const res = await call(desk, 'POST', path, body);
+  // Cash and checks are for an owner. The desk charges cards.
+  const res = await call(path === '/v1/pos/manual-payment' ? owner : desk, 'POST', path, body);
   if (res.body?.error) throw Object.assign(new Error(res.body.error.message), res.body.error);
   return res;
 };
@@ -528,7 +529,7 @@ test('an out-of-date register page that sends sales tax as an item is refused', 
 
 test('recording cash warns about a card charge for the same amount the same day', async () => {
   await attempt(sale());
-  const res = await call(desk, 'POST', '/v1/pos/manual-payment', {
+  const res = await call(owner, 'POST', '/v1/pos/manual-payment', {
     method: 'cash', memberId: MEMBER, locationId: 'waunakee', lineItems: [{ category: 'retail', description: 'Bow', amountCents: 2110 }],
   });
   assert.deepEqual([res.status, res.body.error.code], [409, 'possible_duplicate']);

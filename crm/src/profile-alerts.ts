@@ -6,7 +6,7 @@
  * that may see payments, by the same code as the Failed payments page and the morning billing run,
  * so two pages never disagree. If one part cannot be read, that part says so and the page still opens.
  */
-import { canSeeLocation, type Actor } from './auth.ts';
+import { canSeeLocation, forMoney, type Actor } from './auth.ts';
 import { LOCATION_IDS } from './automations.ts';
 import { prettyDay } from './billing-next-run.ts';
 import type { RecurringBillingEnv } from './daily-recurring-billing.ts';
@@ -98,7 +98,7 @@ export async function profileTop(pool: SqlPool, actor: Actor, env: RecurringBill
       where mm.member_id = $1 and sc.status = 'scheduled'`, [memberId]).then(res => text(res.rows[0]?.last_day), () => '');
   const about = studentAlerts({ person: input.person, lastClassOn: input.lastClassOn, lastDay, today: chicagoToday(now) });
   if (!input.money || !familyId) return { alerts: about, nextPayment: null };
-  const money = await moneyAlerts(pool, actor, env, { memberId, familyId, now }).catch((): ProfileTop => ({
+  const money = await moneyAlerts(pool, forMoney(actor), env, { memberId, familyId, now }).catch((): ProfileTop => ({
     alerts: [{ kind: 'money_unchecked', tone: 'warn', title: 'Payments could not be checked', text: 'Close this page and open it again to see if a payment needs you.' }], nextPayment: null,
   }));
   return { alerts: [...money.alerts, ...about], nextPayment: money.nextPayment };

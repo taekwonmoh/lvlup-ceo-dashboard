@@ -3,7 +3,8 @@
  * SQL and validators stay in crm/src. This file only routes.
  */
 import type pg from 'pg';
-import { verifyToken, assertAdmin, assertStaff, assertFinance, canSeeLocation, type Actor } from '../../src/auth.ts';
+import { verifyToken, assertAdmin, assertStaff, assertFinance, canSeeLocation, moneyReaches, statusShown, type Actor } from '../../src/auth.ts';
+import { actorForRoute } from '../../src/money-schools.ts';
 import { assertRouteAccess } from '../../src/staff-access.ts';
 import { dispatchViewAs, startViewAs, viewAsToken } from '../../src/view-as.ts';
 import { handleFamilyHolds, handleStaffFamilyHolds, isFamilyHoldPath, isStaffFamilyHoldPath } from '../../src/family-holds.ts';
@@ -606,15 +607,17 @@ function memberView(row: Record<string, unknown>, actor: Actor) {
     collarLevel: row.collarLevel ?? null,
   };
   if (actor.role === 'member') return base;
+  const school = String(row.location_id || '');
+  const money = actor.role === 'guardian' ? !actor.viewAs?.hideMoney : moneyReaches(actor, school);
   const billing = {
     biller: row.biller || null,
-    membershipStatus: row.membership_status || null,
+    membershipStatus: row.membership_status ? statusShown(actor, school, String(row.membership_status)) : null,
     membershipId: row.membership_id || null,
-    nextBillOn: row.next_bill_on || null,
-    paidThroughOn: row.paid_through_on || null,
+    nextBillOn: money ? row.next_bill_on || null : null,
+    paidThroughOn: money ? row.paid_through_on || null : null,
     // An instructor login sees no amounts, like the profile and the statements.
-    amountCents: actor.role === 'guardian' || canSeeStatements(actor) ? row.amount_cents || null : null,
-    cardExpired: row.card_expired === true,
+    amountCents: money && (actor.role === 'guardian' || canSeeStatements(actor)) ? row.amount_cents || null : null,
+    cardExpired: money && row.card_expired === true,
     interval: row.interval || null,
   };
   if (actor.role === 'guardian') return { ...base, ...billing };
@@ -1155,6 +1158,8 @@ export async function dispatchCrm(input: {
     }
     let actor = await signIn();
     assertRouteAccess(method, parts, actor);
+    // From here a money route sees only the schools where this login has the money side.
+    actor = actorForRoute(method, parts, actor, url.searchParams);
     const viewAs = viewAsFamilyDecision(env, actor, input.viewAsFamily || url.searchParams.get('viewAsFamily'));
     if ('error' in viewAs) {
       return { status: 400, body: { error: { code: 'bad_family', message: 'Family id must be a uuid.' } } };

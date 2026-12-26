@@ -257,11 +257,10 @@ async function loadPeople(db: Sql, locationId: string, sold: Map<string, string[
 
 /** Short lines under a name. Amounts only for a login that sees money, and another school's plan only for a login that has that school. */
 function notesOf(person: Placed, locationId: string, actor: Actor, schoolName: (id: string) => string): string[] {
-  const seesMoney = canSeeMoney(actor);
   const mayRead = (line: Line) => line.locationId === locationId || canSeeLocation(actor, line.locationId);
   const main = person.main.filter(mayRead);
   const extra = person.extra.filter(mayRead);
-  const say = (line: Line) => `${line.name || 'No membership name'}${line.pay ? (seesMoney ? ` ${sayPay(line.pay)}` : '') : ' (no bill here)'}${line.locationId !== locationId ? `, at ${schoolName(line.locationId)}` : ''}`;
+  const say = (line: Line) => `${line.name || 'No membership name'}${line.pay ? (canSeeMoney(actor, line.locationId) ? ` ${sayPay(line.pay)}` : '') : ' (no bill here)'}${line.locationId !== locationId ? `, at ${schoolName(line.locationId)}` : ''}`;
   const notes: string[] = [];
   if (main.length > 1 || main.some(line => line.locationId !== locationId)) notes.push(main.map(say).join(' + '));
   for (const line of extra) notes.push(`Also ${say(line)}`);
@@ -326,7 +325,7 @@ const cheapest = (a: PriceView, b: PriceView) => {
 export async function placementView(db: Sql, actor: Actor, locationId: string, plans: SalePlan[], canChange: boolean): Promise<Placement> {
   const today = chicagoToday();
   const goNinja = isGoNinja(locationId);
-  const seesMoney = canSeeMoney(actor);
+  const seesMoney = canSeeMoney(actor, locationId);
   const sold = soldAt(locationId, plans);
   const people = (await loadPeople(db, locationId, sold, today)).sort((a, b) => a.sortBy.localeCompare(b.sortBy) || a.id.localeCompare(b.id));
   const schools = new Map((await db.query(`select id, name from locations`)).rows.map(row => [String(row.id), String(row.name)]));

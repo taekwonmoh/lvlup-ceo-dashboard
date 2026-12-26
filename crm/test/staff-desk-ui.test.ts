@@ -169,12 +169,15 @@ test('booking says waitlist, refused, or no answer exactly as the server did', a
     [ok({ bookings: [{ id: 'b', status: 'waitlist' }] }, 201), /On the waitlist for/],
     [refuse(409, 'no_payment_method', 'Add a card first.'), /Add a card first\. Nothing was booked/],
     [refuse(403, 'forbidden', 'Your login cannot book classes.'), /Nothing was booked/],
+    [refuse(409, 'account_check', 'Something on this account needs a look before booking. Ask an owner.'), /needs a look before booking\. Ask an owner\. Nothing was booked/],
+    [refuse(409, 'override_reason_required', 'Something on this account needs a look. Write a reason to book anyway.'), /needs a look\. Write a reason to book anyway\./],
     [OFFLINE, /The CRM did not answer/],
   ] as [Reply, RegExp][]) {
     const page = await booking(() => reply);
     await page.click('cb-book', { 'data-id': ANA });
     assert.match(page.text(), says);
     assert.doesNotMatch(page.text(), /Booked:/);
+    if (/needs a look/.test(says.source)) assert.doesNotMatch(page.text(), /past-due/, 'payments are not on this login there');
   }
 });
 

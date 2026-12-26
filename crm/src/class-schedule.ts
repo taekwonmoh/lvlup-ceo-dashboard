@@ -18,6 +18,7 @@ import { isLocationId } from './automations.ts';
 import { fillClasses, lockForRoom } from './class-seats.ts';
 import { cancelLockedSession, restoreLockedSession, waitingFor } from './class-sessions.ts';
 import { chicagoToday } from './dates.ts';
+import { assertCanCancelClass, canCancelClass } from './owner-rules.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 export type ScheduleBuilderEnv = { SCHEDULE_BUILDER_ENABLED?: string };
@@ -284,6 +285,43 @@ export async function addSessions(db: Sql, templateId: string, dates: string[]):
 /** Why a class was canceled when its weekly class moved to other days. */
 export const NOT_ON_SCHEDULE = 'No longer on the schedule';
 
+const PUTS_BACK = 'This change puts back classes that were taken off the calendar. Only a manager or an owner can do that.';
+const TAKES_OFF = 'This change takes classes off the calendar. Only a manager or an owner can do that.';
+
+type SavedDays = { location_id: string; days: number[]; week_of_month: number | null; starts_on: string | null; ends_on: string | null; active: boolean };
+
+/** True when a day the saved class still has ahead of it is gone from the edited one. */
+function dropsDays(was: SavedDays, t: TemplateFields, today: string): boolean {
+  if (!was.active || (was.ends_on && was.ends_on < today)) return false;
+  const firstDay = was.starts_on && was.starts_on > today ? was.starts_on : today;
+  return !t.active || t.locationId !== was.location_id
+    || was.days.some(day => !t.weekdays.includes(day))
+    || (t.weekOfMonth != null && t.weekOfMonth !== was.week_of_month)
+    || (t.startsOn != null && t.startsOn > firstDay)
+    || (t.endsOn != null && (!was.ends_on || t.endsOn < was.ends_on));
+}
+
+/**
+ * Ending a weekly class cancels it as surely as canceling each day, and turning it back on
+ * undoes that. Checked on the class itself, whether or not the edit also changes the calendar.
+ */
+async function assertMayEndOrBringBack(db: Sql, actor: Actor, templateId: string, was: SavedDays, t: TemplateFields) {
+  if (canCancelClass(actor)) return;
+  const today = chicagoToday();
+  if (dropsDays(was, t, today)) assertCanCancelClass(actor, TAKES_OFF);
+  if (!was.active && t.active) assertCanCancelClass(actor, PUTS_BACK);
+  const gone = (await db.query(
+    `select occurrence_on::text as on_day from class_sessions
+      where template_id = $1 and status = 'cancelled' and cancel_reason = $2 and starts_at > now() order by 1`,
+    [templateId, NOT_ON_SCHEDULE],
+  )).rows.map(row => String(row.on_day));
+  if (!gone.length) return;
+  const last = gone[gone.length - 1];
+  const before = new Set(templateDates({ weekdays: was.days, weekOfMonth: was.week_of_month, startsOn: was.starts_on, endsOn: was.ends_on, active: was.active }, gone[0], last));
+  const after = new Set(templateDates(t, gone[0], last));
+  if (gone.some(day => after.has(day) && !before.has(day))) assertCanCancelClass(actor, PUTS_BACK);
+}
+
 /**
  * Brings the classes already on the calendar, from one day on, in line with the edited
  * class. A day given its own time or name keeps it and is reported back. A day the class no
@@ -313,11 +351,16 @@ async function applyToFuture(db: Sql, actor: Actor, templateId: string, t: Templ
     const id = String(row.id);
     if (!runs.has(String(row.on_day))) {
       if (row.status !== 'scheduled') continue;
+      // Dropping a weekday or ending a class early cancels classes too.
+      assertCanCancelClass(actor, TAKES_OFF);
       people += await cancelLockedSession(db, actor, id, String(row.location_id), NOT_ON_SCHEDULE);
       canceled += 1;
       continue;
     }
-    if (row.status === 'cancelled' && row.cancel_reason === NOT_ON_SCHEDULE) await restoreLockedSession(db, actor, id, String(row.location_id));
+    if (row.status === 'cancelled' && row.cancel_reason === NOT_ON_SCHEDULE) {
+      assertCanCancelClass(actor, PUTS_BACK);
+      await restoreLockedSession(db, actor, id, String(row.location_id));
+    }
     if (row.detached) {
       if (row.status === 'scheduled') leftAlone.push(String(row.on_day));
       continue;
@@ -364,12 +407,16 @@ export async function updateTemplate(env: ScheduleBuilderEnv, pool: SqlPool, act
   const from = cleanDate(body.from) || chicagoToday();
   try {
     return await withTx(pool, async db => {
-      const owner = await db.query(`select location_id from class_templates where id = $1 for update`, [templateId]);
+      const owner = await db.query(
+        `select location_id, coalesce(nullif(weekdays, '{}'), array[weekday])::int[] as days, week_of_month,
+                starts_on::text as starts_on, ends_on::text as ends_on, active is not false as active
+           from class_templates where id = $1 for update`, [templateId]);
       if (!owner.rowCount) throw new CrmError(404, 'not_found', 'That class is not on file.');
       requireSchool(staff, String(owner.rows[0].location_id));
       if (future && String(owner.rows[0].location_id) !== t.locationId) {
         throw new CrmError(400, 'school_change', 'A class stays at its school. Copy it to the other school instead.');
       }
+      await assertMayEndOrBringBack(db, staff, templateId, owner.rows[0] as SavedDays, t);
       await db.query(
         `update class_templates set location_id=$2, program=$3, title=$4, weekdays=$5::int[], weekday=$6,
            start_local=$7::time, duration_min=$8, capacity=$9, waitlist_capacity=$10, instructors=$11::text[],

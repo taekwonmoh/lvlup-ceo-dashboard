@@ -32,11 +32,12 @@ const env = (over: Partial<CrmWorkerEnv> = {}) => ({
 const token = (over: Record<string, unknown>) => signToken({
   role: 'staff', platformRole: 'front_desk', email: 'desk@example.test', locationIds: ['waunakee'], familyIds: [], memberId: null, canFinance: false, ...over,
 } as never, SECRET);
-const DESK = token({});
+/** Canceling a class and closing a day are for a manager or an owner. owner-rules-db.test.ts holds who is refused. */
+const LEAD = token({ platformRole: 'school_lead' });
 const OWNER = token({ role: 'admin', platformRole: 'owner', email: 'owner@example.test', locationIds: [] });
 const PARENT = token({ role: 'guardian', platformRole: undefined, email: 'parent@example.test', locationIds: [], familyIds: [FAMILY] });
 
-async function api(method: string, path: string, body?: unknown, who = DESK, over: Partial<CrmWorkerEnv> = {}) {
+async function api(method: string, path: string, body?: unknown, who = LEAD, over: Partial<CrmWorkerEnv> = {}) {
   const res = await handleWorkerRequest(new Request('https://crm.test' + path, {
     method, headers: { authorization: 'Bearer ' + who, 'content-type': 'application/json' }, body: body == null ? undefined : JSON.stringify(body),
   }), env(over), undefined, { pool });
@@ -247,7 +248,7 @@ test('copying adds classes at the other school once, with no teacher, and never 
   assert.equal((await copy('verona')).json.copied, 0);
   assert.equal((await one(`select count(*)::int as n from class_templates where location_id = 'verona' and instructor is null`)).n, 2);
   assert.equal((await copy('goninjaW')).json.error.code, 'other_brand');
-  assert.equal((await copy('eastmad', DESK)).status, 403, 'staff copy only between their own schools');
+  assert.equal((await copy('eastmad', LEAD)).status, 403, 'staff copy only between their own schools');
 });
 
 test('the teacher list is the active staff at the schools this person can see', async () => {
@@ -262,14 +263,14 @@ test('families are told only when staff ask, once each', async () => {
   const id = String((await sessionOn(await makeClass())).id);
   await book(id, ANA);
   const on = { EMAIL_DELIVERY_ENABLED: '1', OUTBOUND_MODE: 'live', RESEND_API_KEY: 'test' } as never;
-  assert.equal((await api('POST', `/v1/schedule/sessions/${id}/notify`, {}, DESK, on)).json.error.code, 'not_canceled');
-  await api('POST', `/v1/schedule/sessions/${id}/cancel`, { reason: 'Weather' }, DESK, on);
+  assert.equal((await api('POST', `/v1/schedule/sessions/${id}/notify`, {}, LEAD, on)).json.error.code, 'not_canceled');
+  await api('POST', `/v1/schedule/sessions/${id}/cancel`, { reason: 'Weather' }, LEAD, on);
   assert.equal(sent.length, 0);
-  const told = await api('POST', `/v1/schedule/sessions/${id}/notify`, {}, DESK, on);
+  const told = await api('POST', `/v1/schedule/sessions/${id}/notify`, {}, LEAD, on);
   assert.deepEqual([told.json.reached, told.json.notReached], [1, 0], JSON.stringify(told.json));
   assert.equal(sent.length, 1);
   assert.match(sent[0], /Kids on .* at 5:00 PM is canceled/);
-  await api('POST', `/v1/schedule/sessions/${id}/notify`, {}, DESK, on);
+  await api('POST', `/v1/schedule/sessions/${id}/notify`, {}, LEAD, on);
   assert.equal(sent.length, 1);
   const back = await api('POST', `/v1/schedule/sessions/${id}/restore`);
   assert.deepEqual(back.json.told, [{ memberId: ANA, name: 'Ana Test' }], 'staff are told who still thinks it is off');

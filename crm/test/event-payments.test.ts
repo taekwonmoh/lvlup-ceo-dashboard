@@ -331,7 +331,7 @@ test('the register does not take money for a spot whose online payment is still 
   const card = await saveCard(FAMILY, 'waunakee', '01');
   const cash = async (event: { id: string }, body: Record<string, unknown>, memberId?: string) => {
     const spot = (await ask(desk, 'POST', `/v1/events/${event.id}/register`, body)).body.registrationId;
-    return ask(desk, 'POST', '/v1/pos/manual-payment', {
+    return ask(owner, 'POST', '/v1/pos/manual-payment', {
       method: 'cash', memberId, locationId: 'waunakee', register: true, saleKey: newKey(), expectedTotalCents: 5000, due: { registrationId: spot },
       lineItems: [{ kind: 'misc', category: 'events', description: 'Spring Camp', amountCents: 5000, qty: 1 }],
     });

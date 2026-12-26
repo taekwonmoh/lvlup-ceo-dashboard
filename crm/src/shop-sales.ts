@@ -16,6 +16,7 @@ import { findCardPayload, holdsCardNumber } from './card-guard.ts';
 import { chicagoToday } from './dates.ts';
 import { CARD_MAY_HAVE_PAID, cashKey } from './earlier-charge.ts';
 import { CrmError } from './errors.ts';
+import { assertCanTakeCash, isCashMethod } from './owner-rules.ts';
 import { loadMoneyTaken } from './money-back.ts';
 import { actorSchools, insertDeskLine, type DeskLine } from './pos-fulfillment.ts';
 import { applyStockMove, sellableQty, type StockLocation } from './pos-stock.ts';
@@ -73,6 +74,7 @@ async function openSale(db: Sql, actor: Actor, saleKey: string, body: Record<str
   if (!canSeeLocation(actor, locationId)) throw new CrmError(403, 'forbidden', 'That school is outside your access.');
   const method = String(body.method || '');
   if (!METHODS.includes(method)) throw new CrmError(400, 'bad_method', 'Choose how this sale is paid.');
+  if (isCashMethod(method)) assertCanTakeCash(actor);
   await db.query(
     `insert into pro_shop_sale_stock (sale_key, location_id, buyer_name, method, lines, actor_email)
      values ($1,$2,$3,$4,$5::jsonb,$6)

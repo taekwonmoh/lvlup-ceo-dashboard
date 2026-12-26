@@ -11,7 +11,7 @@ const LOST: Res = { ok: false, status: 0, body: null, offline: true };
 const PLANS = { plans: [{ planId: 'p6', group: 'Standard', name: 'Standard', offered: true, amountCents: 110000, pays: 'every 6 months, paid up front' }], canSeeOld: true };
 const quote = (cents: number) => ok({ firstPaymentOn: '2026-12-24', amountCents: cents, cardCents: cents, bankCents: cents, lines: [{ planName: 'Standard', amountCents: cents, pays: 'every 6 months, paid up front', nextPaymentOn: '2027-06-24' }] });
 
-async function form(answer: (path: string, body: any) => Res | undefined, leadId?: string) {
+async function form(answer: (path: string, body: any) => Res | undefined, leadId?: string, extra: Record<string, unknown> = {}) {
   const sent: { path: string; body: any }[] = [];
   const opened: string[] = [];
   const questions: string[] = [];
@@ -30,7 +30,7 @@ async function form(answer: (path: string, body: any) => Res | undefined, leadId
   vm.runInNewContext(readFileSync(new URL('../ui/enroll-live.js', import.meta.url), 'utf8'), context);
   const settle = async () => { for (let i = 0; i < 20; i += 1) await new Promise(resolve => setImmediate(resolve)); };
   context.CrmEnrollLive.open({
-    today: '2026-12-24', schools: [{ id: 'waunakee', name: 'Waunakee' }], apiBase: () => '', reload() {}, openProfile: (id: string) => opened.push(id),
+    today: '2026-12-24', schools: [{ id: 'waunakee', name: 'Waunakee' }], apiBase: () => '', reload() {}, openProfile: (id: string) => opened.push(id), ...extra,
     api: async (path: string, options: any) => {
       if (options?.method === 'POST') sent.push({ path, body: options.body });
       return answer(path, options?.body) ?? (path.startsWith('/v1/enroll/plans') ? ok(PLANS) : path === '/v1/enroll/quote' ? quote(110000) : ok({ requests: [] }));
@@ -145,4 +145,19 @@ test('Back, Escape, the X and leaving the page ask before typing is thrown away,
   assert.equal(f.leaving(), false, 'it is saved');
   f.escape();
   assert.deepEqual([f.isOpen(), f.questions.length], [false, 2]);
+});
+
+test('with automatic billing off, only a login that can take cash is told to take the payment at the desk', async () => {
+  const saved = ok({ persisted: true, members: [{ memberId: 'm1', name: 'Kit Sample', planName: 'Standard', amountCents: 110000 }], firstPaymentOn: '2026-12-24', billingReady: true, autoBilling: false });
+  for (const [mayCash, says, never] of [
+    [false, /Charge a saved card at the register, or ask an owner to take cash or a check\./, /at the desk/],
+    [true, /Take the payment at the desk\./, /ask an owner/],
+  ] as const) {
+    const f = await form(path => path === '/v1/enroll/household' ? saved : undefined, undefined, { mayCash });
+    await f.type('s0.planId', 'p6');
+    await f.click('enroll');
+    assert.match(f.html(), /Kit Sample is enrolled\./);
+    assert.match(f.html(), says);
+    assert.doesNotMatch(f.html(), never);
+  }
 });

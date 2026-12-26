@@ -12,7 +12,7 @@
  * This module does not charge, does not call a gateway, and does not log
  * amounts or member contact details.
  */
-import type { Actor } from './auth.ts';
+import { moneyReaches, type Actor } from './auth.ts';
 import { merchantAccountKey } from './billing.ts';
 import { schoolsCharging } from './billing-next-run.ts';
 import { loadSchoolBookingSettings } from './booking-settings.ts';
@@ -37,6 +37,9 @@ export type RegistrationEligibility = {
   exempt: 'missing' | 'visitor' | 'trial' | null;
   locationId: string | null;
   manualPayment: boolean;
+  /** Where the student trains, and the school of each bill counted in amountDue. An empty name is a bill with no school on it. */
+  homeSchool?: string;
+  dueSchools?: string[];
 };
 
 /** What says whether the morning run charges cards. */
@@ -77,6 +80,7 @@ export type Obligation = {
   needsStaff: boolean;
   automaticRetries: number;
   paid: boolean;
+  locationId?: string | null;
 };
 
 type MembershipFact = {
@@ -154,6 +158,7 @@ select
   coalesce((
     select json_agg(item) from (
       select json_build_object(
+        'locationId', l.location_id,
         'key', 'ledger:' || l.membership_id::text || ':' || to_char(l.period_on, 'YYYY-MM-DD'),
         'dueOn', to_char(l.period_on, 'YYYY-MM-DD'),
         'amountCents', l.amount_cents,
@@ -170,6 +175,7 @@ select
         and l.status = 'failed'
       union all
       select json_build_object(
+        'locationId', i.location_id,
         'key', 'invoice:' || i.id::text,
         'dueOn', to_char(i.period_start, 'YYYY-MM-DD'),
         'amountCents', i.total_cents,
@@ -199,6 +205,7 @@ select
         and i.total_cents > 0
       union all
       select json_build_object(
+        'locationId', s.location_id,
         'key', 'schedule:' || s.id::text,
         'dueOn', to_char(${DUE}, 'YYYY-MM-DD'),
         'amountCents', s.amount_cents,
@@ -242,6 +249,7 @@ select
         )
       union all
       select json_build_object(
+        'locationId', dl.location_id,
         'key', 'due:' || dl.membership_id::text || ':' || to_char(dl.billing_on, 'YYYY-MM-DD'),
         'dueOn', to_char(dl.billing_on, 'YYYY-MM-DD'),
         'amountCents', dl.total_cents,
@@ -263,6 +271,7 @@ select
         and dl.membership_id is not null
       union all
       select json_build_object(
+        'locationId', p.location_id,
         'key', 'payment:' || p.id::text,
         'dueOn', to_char(coalesce(p.scheduled_on, p.paid_on), 'YYYY-MM-DD'),
         'amountCents', greatest(${importedPriceSql('p')}, 0),
@@ -298,6 +307,7 @@ select
         )
       union all
       select json_build_object(
+        'locationId', b.location_id,
         'key', 'balance:' || b.id::text,
         'dueOn', to_char(coalesce(b.as_of, date '2000-01-01'), 'YYYY-MM-DD'),
         'amountCents', b.owed_cents,
@@ -350,6 +360,25 @@ export function registrationBlockMessage(reasons: RegistrationReason[]): { code:
   return { code: 'no_payment_method', message: 'Please update your payment method' };
 }
 
+export const HIDDEN_REASON_MESSAGE = 'Something on this account needs a look. Write a reason to book anyway.';
+export const HIDDEN_BLOCK_MESSAGE = 'Something on this account needs a look before booking. Ask an owner.';
+
+/**
+ * The answer as this login may read it. A family's debt can sit at a school where the
+ * login has no payments, whichever school the caller asked about, so the amount shows only
+ * when every school behind it is one where they do. Otherwise the reason only says that
+ * somebody who can see the account should look.
+ */
+export function eligibilityShown(actor: Actor | null, found: RegistrationEligibility): {
+  allowed: boolean; reasons: Array<RegistrationReason | 'account_check'>; amountDue: number | null;
+} {
+  const sees = (school: string | null | undefined) => !actor || moneyReaches(actor, school);
+  const amount = sees(found.homeSchool) && sees(found.locationId) && (found.dueSchools || []).every(sees);
+  const reasons = found.reasons.map(reason =>
+    (reason === 'past_due' ? amount : sees(found.locationId)) ? reason : 'account_check' as const);
+  return { allowed: found.allowed, reasons: [...new Set(reasons)], amountDue: amount ? found.amountDue : null };
+}
+
 /** Owner, school lead, and ops can book a blocked member. Front desk and coach cannot. */
 export function canOverrideRegistrationBlock(actor: { role: string; platformRole?: string | null } | null): boolean {
   if (!actor) return false;
@@ -399,6 +428,7 @@ function parseObligation(raw: Record<string, unknown>): Obligation {
     needsStaff: raw.needsStaff === true,
     automaticRetries: Math.max(0, num(raw.automaticRetries)),
     paid: raw.paid === true,
+    locationId: text(raw.locationId),
   };
 }
 
@@ -445,12 +475,14 @@ export function evaluateRegistrationEligibility(input: {
     return { allowed: true, reasons: [], amountDue: 0, exempt, locationId: school || null, manualPayment: false };
   }
   const seen = new Set<string>();
+  const dueSchools = new Set<string>();
   let amountDue = 0;
   for (const ob of input.obligations) {
     if (!obligationPastDue(ob, input.asOf)) continue;
     if (ob.key && seen.has(ob.key)) continue;
     if (ob.key) seen.add(ob.key);
     amountDue += ob.amountCents;
+    dueSchools.add(ob.locationId || '');
   }
   const reasons: RegistrationReason[] = [];
   if (input.blockPastDue !== false && input.obligations.some(ob => obligationPastDue(ob, input.asOf))) {
@@ -473,6 +505,7 @@ export function evaluateRegistrationEligibility(input: {
     exempt: null,
     locationId: school || null,
     manualPayment,
+    dueSchools: [...dueSchools],
   };
 }
 
@@ -505,7 +538,7 @@ export async function getRegistrationEligibility(
     linkMerchantId: item.linkMerchantId == null ? null : String(item.linkMerchantId),
   }));
   const obligations = asList<Record<string, unknown>>(row.obligations).map(parseObligation);
-  return evaluateRegistrationEligibility({
+  return { ...evaluateRegistrationEligibility({
     memberStatus: String(row.member_status || ''),
     locationId: school,
     memberships,
@@ -514,7 +547,7 @@ export async function getRegistrationEligibility(
     asOf: opts.asOf || chicagoToday(),
     requirePaymentMethod: opts.requirePaymentMethod,
     blockPastDue: opts.blockPastDue,
-  });
+  }), homeSchool: home };
 }
 
 export async function enforceRegistration(
@@ -539,12 +572,12 @@ export async function enforceRegistration(
   });
   if (eligibility.exempt === 'missing') throw new CrmError(404, 'not_found', 'Not found.');
   if (eligibility.allowed) return eligibility;
-  const block = registrationBlockMessage(eligibility.reasons);
   const staff = input.actor != null && (input.actor.role === 'admin' || input.actor.role === 'staff');
   if (staff && canOverrideRegistrationBlock(input.actor)) {
     const reason = cleanOverrideReason(input.overrideReason);
     if (!reason) {
-      throw new CrmError(409, 'override_reason_required', 'Add a reason to book this member.');
+      const hidden = eligibilityShown(input.actor, eligibility).reasons.includes('account_check');
+      throw new CrmError(409, 'override_reason_required', hidden ? HIDDEN_REASON_MESSAGE : 'Add a reason to book this member.');
     }
     const family = await db.query(`select family_id from members where id = $1`, [input.memberId]);
     const familyId = family.rows[0]?.family_id ? String(family.rows[0].family_id) : null;
@@ -568,5 +601,8 @@ export async function enforceRegistration(
     );
     return eligibility;
   }
+  const shown = staff ? eligibilityShown(input.actor, eligibility).reasons : eligibility.reasons;
+  if (shown.includes('account_check')) throw new CrmError(409, 'account_check', HIDDEN_BLOCK_MESSAGE);
+  const block = registrationBlockMessage(eligibility.reasons);
   throw new CrmError(409, block.code, block.message);
 }

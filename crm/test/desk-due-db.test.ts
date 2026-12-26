@@ -31,7 +31,7 @@ const bill = (dueOn = inDays(3)) => ({ scheduleId: schedule, dueOn });
 const charge = (over: Record<string, unknown> = {}) => ask(desk, '/v1/pos/charge', {
   memberId: MEMBER, locationId: 'waunakee', paymentMethodId: card, idempotencyKey: `desk-due-key-${++n}00000000`, expectedTotalCents: 15450, lineItems: line(15000), due: bill(), ...over,
 });
-const cash = (over: Record<string, unknown> = {}) => ask(desk, '/v1/pos/manual-payment', {
+const cash = (over: Record<string, unknown> = {}) => ask(owner, '/v1/pos/manual-payment', {
   method: 'cash', memberId: MEMBER, locationId: 'waunakee', register: true, saleKey: `desk-due-key-${++n}00000000`, confirmDuplicate: true, expectedTotalCents: 15000, lineItems: line(15000), due: bill(), ...over,
 });
 const next = () => upcomingBill(pool as any, ownerActor, membership) as Promise<any>;

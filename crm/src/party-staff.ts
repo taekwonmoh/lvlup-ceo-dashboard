@@ -14,7 +14,7 @@
  * ordinary one in Transactions. Every change is written to audit_log, never with card data.
  */
 import { randomBytes } from 'node:crypto';
-import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { assertStaff, canSeeLocation, moneyReaches, moneyRefused, textShown, type Actor } from './auth.ts';
 import { merchantAccountFor } from './billing.ts';
 import { CrmError } from './errors.ts';
 import { cleanEmail, cleanName } from './events-public.ts';
@@ -57,9 +57,13 @@ const needDesk = (actor: Actor) => { if (!isDesk(actor)) throw refuse(403, 'forb
 const needManager = (actor: Actor) => { if (!isManager(actor)) throw refuse(403, 'forbidden', 'Only an owner or a manager can do this.'); };
 const needOwner = (actor: Actor) => { if (!isOwnerActor(actor)) throw refuse(403, 'forbidden', 'Only an owner can do this.'); };
 
-export function partyMay(actor: Actor): PartyMay & { changeSettings: boolean } {
+/** Payments can be off at one of a person's locations. The parties and the guests still show there. */
+const needPayments = (actor: Actor, locationId: string) => { if (!moneyReaches(actor, locationId)) throw moneyRefused(locationId); };
+
+export function partyMay(actor: Actor, locationId: string): PartyMay & { changeSettings: boolean } {
   const [desk, manager, owner] = [isDesk(actor), isManager(actor), isOwnerActor(actor)];
-  return { times: manager, book: desk, takeCard: takesPayment(actor), outside: owner, move: manager, cancel: manager, settings: manager, changeSettings: owner };
+  const money = moneyReaches(actor, locationId);
+  return { times: manager, book: desk, takeCard: takesPayment(actor) && money, outside: owner, move: manager, cancel: manager && money, settings: manager, changeSettings: owner };
 }
 
 /** A location on this login. Somebody else's is not there at all. */
@@ -112,7 +116,7 @@ async function board(pool: SqlPool, env: PartyEnv, actor: Actor, search: URLSear
     const state = party ? 'booked' : row.checking || row.closed_reason === 'paying' ? 'checking' : row.slot_status === 'open' ? 'open' : 'closed';
     return {
       slotId: String(row.slot_id), date: row.date, time: row.time, end: row.end, state, reason: state === 'closed' ? (row.closed_reason === 'gymdesk' ? 'gymdesk' : 'staff') : null,
-      note: desk ? maybe(row.closed_note) : null, party: party ? boardParty(party, guests.get(party.id) || [], desk) : null,
+      note: desk ? maybe(row.closed_note) : null, party: party ? boardParty(party, guests.get(party.id) || [], desk, moneyReaches(actor, locationId)) : null,
     };
   });
   const settings = await partySettings(pool, locationId);
@@ -120,20 +124,20 @@ async function board(pool: SqlPool, env: PartyEnv, actor: Actor, search: URLSear
   return {
     status: 200,
     body: {
-      locationId, school: partyPlace(locationId).school, bookingOn: settings.bookingOn, today, may: partyMay(actor), times,
+      locationId, school: partyPlace(locationId).school, bookingOn: settings.bookingOn, today, may: partyMay(actor, locationId), times,
       attention: desk ? await attention(pool, env, actor, locationId) : { paidWithoutTime: [], beingChecked: [], needsCheck: [], refundsOwed: [] },
     },
   };
 }
 
-function boardParty(party: PartyRow, guests: GuestRow[], desk: boolean): BoardTime['party'] {
+function boardParty(party: PartyRow, guests: GuestRow[], desk: boolean, money: boolean): BoardTime['party'] {
   const list = guests.filter(guest => guest.status === 'rsvp');
   const ready = list.filter(signed).length;
   // A birthday child who is not on the list yet still has to sign.
   const all = list.length + Math.max(0, birthdayChildren(party) - list.filter(guest => guest.is_birthday_child).length);
   return {
     id: party.id, childName: childName(party), childAge: String(party.child_age ?? ''), hostName: party.host_name,
-    ...(desk ? { hostPhone: party.host_phone || '', hostEmail: party.host_email, paid: party.payment_source ?? undefined } : {}),
+    ...(desk ? { hostPhone: party.host_phone || '', hostEmail: party.host_email, paid: money ? party.payment_source ?? undefined : undefined } : {}),
     children: countChildren(party, guests), maxChildren: MAX_CHILDREN, needsCheck: party.needs_check === true, needsCheckReason: desk ? party.needs_check_reason ?? null : null,
     waiversSigned: ready, waiversMissing: all - ready,
   };
@@ -159,16 +163,17 @@ async function attention(pool: SqlPool, env: PartyEnv, actor: Actor, locationId:
       where b.location_id = $1 and b.status in ('canceled', 'cancelled') and b.payment_source = 'card' and b.refund_due_cents > 0) x
       where x.refund_due_cents > x.went_back order by x.starts_at limit 200`, [locationId])).rows;
   const refund = await mayRefund(pool, env, actor);
+  const money = moneyReaches(actor, locationId);
   return {
     paidWithoutTime: orders.filter(order => order.needsTime).map(order => ({
       orderId: order.id, childName: `${order.details.child.first} ${order.details.child.last}`, hostName: order.buyerName, hostPhone: order.buyerPhone, hostEmail: order.buyerEmail,
-      invoiceNumber: order.invoiceNumber, totalCents: order.totalCents, paidOn: order.createdOn, wanted: { date: order.quote.date, time: order.quote.time },
+      invoiceNumber: order.invoiceNumber, totalCents: money ? order.totalCents : null, paidOn: order.createdOn, wanted: { date: order.quote.date, time: order.quote.time },
     })),
     beingChecked: orders.filter(order => order.status === 'checking').map(order => ({
       orderId: order.id, date: order.quote.date, time: order.quote.time, hostName: order.buyerName, invoiceNumber: order.invoiceNumber, since: order.createdAt,
     })),
     needsCheck: check.map(row => ({ id: row.id, date: row.date, time: row.time, childName: row.child_name, reason: row.needs_check_reason })),
-    refundsOwed: owed.map(row => ({
+    refundsOwed: !money ? [] : owed.map(row => ({
       id: row.id, childName: row.child_name, date: row.date, paymentRef: maybe(row.payment_ref), refundCents: Number(row.refund_due_cents) - Number(row.went_back), canRefund: refund.can && !!row.payment_ref, refundNote: refund.note,
     })),
   };
@@ -214,18 +219,19 @@ async function partyView(db: Db, actor: Actor, id: string): Promise<Record<strin
     id, version: party.version, status: isCanceled(party) ? 'canceled' : 'booked', locationId: party.location_id, school: partyPlace(party.location_id).school, slotId: party.slot_id,
     date: party.date, time: party.time, end: party.end, hostName: party.host_name, child, secondChild: party.second_child ?? null, allergies: party.allergies || '',
     childrenExpected: party.children_expected ?? null, counted, spotsLeft: spotsLeft(counted), extraChildren: extraChildren(counted),
-    needsCheck: party.needs_check === true, birthdayWaiver: birthdayWaiver(party, guests, settings), guests: guests.map(guest => guestView(guest, desk, guests)), may: partyMay(actor),
+    needsCheck: party.needs_check === true, birthdayWaiver: birthdayWaiver(party, guests, settings), guests: guests.map(guest => guestView(guest, desk, guests)), may: partyMay(actor, party.location_id),
   };
   if (!desk) return { ...base, needsCheckReason: null, payment: null, history: [] };
   const history = (await db.query(
     `select at, actor_email, detail->>'text' as text from audit_log where entity_type = 'party_booking' and entity_id = $1 and detail->>'text' is not null order by at desc limit 100`, [id])).rows;
+  const money = moneyReaches(actor, party.location_id);
   return {
     ...base, hostEmail: party.host_email, hostPhone: party.host_phone || '', notes: party.notes || '', extraDueAtPartyCents: extraChildren(counted) * EXTRA_CHILD_CENTS,
-    paid: party.payment_source ?? null, outsideNote: party.outside_note ?? null, needsCheckReason: party.needs_check_reason ?? null,
-    payment: card ? { invoiceNumber: party.invoice_number, totalCents: Number(party.order_cents), methodLabel: party.card_label || 'Card', paidOn: party.paid_on, paymentRef: await paymentOf(db, party), refundedCents: wentBack } : null,
-    guestLink: guestLink(party.guest_code), hostLink: hostLink(party.host_code), cancelPreview: cancelMath(party, settings, null, wentBack),
-    ...(isCanceled(party) ? { canceledAt: party.canceled_at, cancelReason: party.cancel_reason, cancelFeeCents: party.cancel_fee_cents, refundDueCents: party.refund_due_cents } : {}),
-    history: history.map(row => ({ at: new Date(row.at).toISOString(), by: row.actor_email, text: row.text })),
+    paid: money ? party.payment_source ?? null : null, outsideNote: money ? party.outside_note ?? null : null, needsCheckReason: party.needs_check_reason ?? null,
+    payment: card && money ? { invoiceNumber: party.invoice_number, totalCents: Number(party.order_cents), methodLabel: party.card_label || 'Card', paidOn: party.paid_on, paymentRef: await paymentOf(db, party), refundedCents: wentBack } : null,
+    guestLink: guestLink(party.guest_code), hostLink: hostLink(party.host_code), cancelPreview: money ? cancelMath(party, settings, null, wentBack) : null,
+    ...(isCanceled(party) ? { canceledAt: party.canceled_at, cancelReason: party.cancel_reason, ...(money ? { cancelFeeCents: party.cancel_fee_cents, refundDueCents: party.refund_due_cents } : {}) } : {}),
+    history: history.map(row => ({ at: new Date(row.at).toISOString(), by: row.actor_email, text: textShown(actor, party.location_id, row.text) })),
   };
 }
 
@@ -278,6 +284,7 @@ async function book(input: Input): Promise<Answer> {
   else assertSwitch(actor, 'pos');
   const waiveLateFee = readWaive(actor, body);
   const slot = await mySlot(pool, actor, body.slotId);
+  if (!outside) needPayments(actor, slot.locationId);
   const host = readHost(body);
   const details = readDetails(body, null);
   if (outside) {
@@ -421,6 +428,7 @@ async function moveParty(input: Input, id: string): Promise<Answer> {
 async function cancelParty(input: Input, id: string): Promise<Answer> {
   const { actor, body, pool, env } = input;
   const seen = await myParty(pool, actor, id);
+  needPayments(actor, seen.location_id);
   const oldTime = readOldTime(body.oldTime);
   const reason = readWords(body.reason, 200, 'The reason');
   if (reason.length < 3) throw refuse(400, 'reason_required', 'Write why the party is canceled.');
@@ -635,6 +643,7 @@ export async function handlePartyStaff(input: Input): Promise<Answer | null> {
     const locationId = mine(actor, search.get('locationId'));
     needDesk(actor);
     assertSwitch(actor, 'pos');
+    needPayments(actor, locationId);
     return { status: 200, body: { ...await partyCardForm(pool, env, locationId, deps.fetch) } };
   }
   if (path === 'POST quote' && depth === 1) {
@@ -654,6 +663,7 @@ export async function handlePartyStaff(input: Input): Promise<Answer | null> {
       needDesk(actor);
       const order = await readPartyOrder(pool, partyClaimKey(id));
       if (!order || !canSeeLocation(actor, order.locationId)) throw refuse(404, 'not_found', `There is no such payment. ${NOTHING}`);
+      needPayments(actor, order.locationId);
       return deskAnswer(pool, order, deps);
     }
     if (method === 'POST' && depth === 3 && sub === 'time') {

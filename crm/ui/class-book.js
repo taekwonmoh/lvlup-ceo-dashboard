@@ -61,7 +61,8 @@
     if (res.offline) { st.error = 'The CRM did not answer. Check the class list before you try again.'; return; }
     if (error.code === 'override_reason_required') {
       st.needs.reason = true;
-      st.error = 'This family has a past-due balance or no card on file. Write a reason to book anyway.';
+      // Where this login has no payments, the server's own words say nothing about them.
+      st.error = /needs a look/.test(error.message || '') ? error.message : 'This family has a past-due balance or no card on file. Write a reason to book anyway.';
       return;
     }
     // The message says what the membership gives. Staff can still book this one class.

@@ -23,6 +23,7 @@ import { receiptEmailsSending, type FollowUpDeps } from './payment-followup.ts';
 import { importedInLedgerSql, importedPriceSql } from './payments-ledger.ts';
 import { actorSchools } from './pos-fulfillment.ts';
 import type { Sql, SqlPool } from './query.ts';
+import { canTakeCash } from './owner-rules.ts';
 import { canRefund, cardRefundsOffText, cardRefundsOn, type RefundEnv } from './refund-access.ts';
 import { receiptNumber, sendAskedReceipt } from './sale-receipt.ts';
 import {
@@ -227,6 +228,7 @@ async function readSale(pool: SqlPool, actor: Actor, paymentRef: string, env: Re
   const byHand = paid.method === 'cash' || paid.method === 'check';
   let refundNote = '';
   if (!canRefund(actor)) refundNote = 'Only an owner or a manager can refund.';
+  else if (byHand && !canTakeCash(actor) && state.leftCents > 0) refundNote = 'Only an owner can give back cash or a check.';
   else if (!itemsSaved) refundNote = 'This sale was saved without its items. Refund it by amount in Billing.';
   else if (!byHand && !(await cardRefundsOn(pool, env))) refundNote = await cardRefundsOffText(pool);
   else if (!byHand && !paid.transactionId) refundNote = 'This sale has no Authorize.net transaction ID, so refund it there.';

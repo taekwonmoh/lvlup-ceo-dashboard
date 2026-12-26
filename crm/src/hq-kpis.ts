@@ -60,7 +60,7 @@
  * The `events` table's registered×price is a PROJECTION, not collected revenue,
  * so it feeds the fill-% KPI only, never a revenue bucket.
  */
-import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { assertStaff, canSeeLocation, moneyPart, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
 import { addSums, collectedOf, collectedRevenue, NO_MONEY, readSums, summaryKind, type Collected, type MoneySums } from './collected-revenue.ts';
 import { brandForLocation } from './events.ts';
@@ -592,9 +592,11 @@ export async function hqSummary(pool: SqlPool, opts: HqSummaryOptions): Promise<
   const scope = resolveScope(actor, opts.locationScope);
   const brands = brandsInScope(scope);
   const birthdayWindow = clampWindow(opts.birthdayWindowDays);
+  // The money side can reach fewer of these schools than the classes and events do.
+  const money = actor ? moneyPart(actor, scope) : scope;
 
   const [revenueRows, classesToday, upcomingEvents, birthdays] = await Promise.all([
-    loadRevenue(pool, scope, asOf),
+    money?.length === 0 ? Promise.resolve([]) : loadRevenue(pool, money, asOf),
     loadClassesToday(pool, scope, asOf),
     loadUpcomingEvents(pool, scope, asOf),
     loadBirthdaysInClass(pool, scope, asOf, birthdayWindow),
@@ -642,11 +644,12 @@ export async function handleHqSummary(ctx: {
     locationScope: locationScope.length ? locationScope : null,
     birthdayWindowDays,
   });
-  if (ctx.actor && !canSeeRevenue(ctx.actor)) {
+  const noMoneyHere = !!ctx.actor?.moneySchools && !moneyPart(ctx.actor, body.scope)?.length;
+  if (noMoneyHere || (ctx.actor && !canSeeRevenue(ctx.actor))) {
     return {
       status: 200,
       body: { ...body, revenue: {}, revenueHidden: true },
     };
   }
-  return { status: 200, body };
+  return { status: 200, body: ctx.actor?.moneySchools ? { ...body, revenueSchools: moneyPart(ctx.actor, body.scope) } : body };
 }

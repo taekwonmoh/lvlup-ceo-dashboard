@@ -4,7 +4,7 @@
  */
 import { promoteMember } from './promote.ts';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { assertAdmin, type Actor } from './auth.ts';
+import { assertAdmin, moneyReaches, moneySchoolsOnly, textShown, type Actor } from './auth.ts';
 import { canApproveHolds, canEnroll, platformRoleOf } from './scope.ts';
 import { CrmError } from './errors.ts';
 import { adsConversionsEnabled, captureWebsiteAttribution, hasAdClick, queueAdStage, saveWebsiteAttribution } from './ads-leads.ts';
@@ -47,8 +47,8 @@ import { doorNote } from './class-access.ts';
 import { settleWaitlist } from './class-seats.ts';
 import { bookMembersIntoClass, cancelMemberBooking } from './class-booking.ts';
 import type { WaiverEnforcementEnv } from './waiver-enforcement.ts';
-import { canOverrideRegistrationBlock, classBookingRules, getRegistrationEligibility } from './registration-eligibility.ts';
-import { assertStaffFamilyScope, assertStatementAccess } from './family-scope.ts';
+import { canOverrideRegistrationBlock, classBookingRules, eligibilityShown, getRegistrationEligibility } from './registration-eligibility.ts';
+import { assertStaffFamilyScope, assertStatementAccess, canSeeStatements } from './family-scope.ts';
 import { assertHoldLimits } from './school-settings-read.ts';
 import { partyMoved } from './party-book.ts';
 import { assertUuid, type Sql, type SqlPool } from './query.ts';
@@ -195,6 +195,9 @@ export async function handlePlatform(input: {
   const role = platformRoleOf(actor);
   const body = (input.body || {}) as Record<string, any>;
 
+  /** A message in the timeline keeps no amounts for a login without the money side at every school. */
+  const shown = (row: Record<string, any>) => (row.kind === 'message' ? { ...row, label: textShown(actor, null, row.label) } : row);
+
   const rolloverHit = await handleRolloverRoutes({ method, parts, search, actor, body, pool });
   if (rolloverHit) return rolloverHit;
 
@@ -250,9 +253,7 @@ export async function handlePlatform(input: {
     return {
       status: 200,
       body: {
-        allowed: eligibility.allowed,
-        reasons: eligibility.reasons,
-        amountDue: eligibility.amountDue,
+        ...eligibilityShown(actor, eligibility),
         canOverride: canOverrideRegistrationBlock(actor),
       },
     };
@@ -789,18 +790,19 @@ export async function handlePlatform(input: {
                 else amount_cents
               end), 0)::int as cents
        from ledger_entries where family_id = $1 and shadow = false and occurred_on >= $2 and occurred_on < $3
+          and ($4::text[] is null or location_id = any($4::text[]))
        group by 1 order by 1`,
-      [parts[2], `${year}-01-01`, `${Number(year) + 1}-01-01`],
+      [parts[2], `${year}-01-01`, `${Number(year) + 1}-01-01`, moneySchoolsOnly(actor)],
     );
     const total = rows.rows.reduce((sum, row) => sum + row.cents, 0);
-    const balance = await creditBalance(pool, parts[2], chicagoToday(now));
+    const balance = await creditBalance(pool, parts[2], chicagoToday(now), moneySchoolsOnly(actor));
     return { status: 200, body: { year: Number(year), months: rows.rows, totalCents: total, creditBalanceCents: balance, delivery: 'not_sent' } };
   }
 
   if (method === 'GET' && parts[1] === 'families' && parts[3] === 'timeline') {
     await assertStaffFamilyScope(pool, actor, parts[2]);
-    const events = await loadFamilyTimeline(pool, parts[2]);
-    return { status: 200, body: { events: events.rows } };
+    const events = await loadFamilyTimeline(pool, parts[2], moneySchoolsOnly(actor));
+    return { status: 200, body: { events: events.rows.map(shown) } };
   }
 
   if (method === 'GET' && parts[1] === 'members' && parts[3] === 'timeline') {
@@ -810,9 +812,9 @@ export async function handlePlatform(input: {
     if (role !== 'family' && role !== 'owner' && !actor.locationIds.includes(member.rows[0].location_id)) {
       throw new CrmError(404, 'not_found', 'Not found.');
     }
-    const events = await loadFamilyTimeline(pool, member.rows[0].family_id);
+    const events = await loadFamilyTimeline(pool, member.rows[0].family_id, moneySchoolsOnly(actor));
     const rows = events.rows.filter(row => !row.member_id || row.member_id === member.rows[0].id);
-    return { status: 200, body: { events: rows } };
+    return { status: 200, body: { events: rows.map(shown) } };
   }
 
   if (method === 'GET' && parts[1] === 'families' && parts[3] === 'switcher') {
@@ -894,8 +896,10 @@ export async function handlePlatform(input: {
        order by s.starts_at`,
       [locationId],
     );
+    // Whether a party is paid is money, so it stays out at a school without that side.
+    const paid = canSeeStatements(actor, locationId) ? rows.rows : rows.rows.map(row => ({ ...row, payment_status: null, charged: null }));
     // An instructor login never gets the email of a family.
-    const parties = canEnroll(role) ? rows.rows : rows.rows.map(({ host_email: _email, ...party }) => party);
+    const parties = canEnroll(role) ? paid : paid.map(({ host_email: _email, ...party }) => party);
     return { status: 200, body: { parties } };
   }
 
@@ -951,7 +955,7 @@ export async function handlePlatform(input: {
   return null;
 }
 
-async function loadFamilyTimeline(pool: PoolLike, familyId: string) {
+async function loadFamilyTimeline(pool: PoolLike, familyId: string, moneySchools: string[] | null) {
   return pool.query(
     `select 'attendance' as kind, a.attended_on as on, a.source as label, a.member_id::text as member_id
      from attendance a join members m on m.id = a.member_id where m.family_id = $1
@@ -979,7 +983,7 @@ async function loadFamilyTimeline(pool: PoolLike, familyId: string) {
      union all
      select 'ledger', l.occurred_on, l.source_type, l.member_id::text
      from ledger_entries l
-     where l.family_id = $1 and l.shadow = false
+     where l.family_id = $1 and l.shadow = false and ($2::text[] is null or l.location_id = any($2::text[]))
      union all
      select 'lead', (ld.created_at at time zone 'America/Chicago')::date, ld.pipeline_status, null
      from leads ld
@@ -1003,7 +1007,7 @@ async function loadFamilyTimeline(pool: PoolLike, familyId: string) {
      where m.family_id = $1
        and f.status in ('active', 'ended')
      order by 2, 1`,
-    [familyId],
+    [familyId, moneySchools],
   );
 }
 

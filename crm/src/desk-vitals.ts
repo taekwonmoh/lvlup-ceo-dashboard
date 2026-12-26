@@ -9,7 +9,7 @@
  * CRM_VITALS_ENABLED defaults off. While off, the route returns enabled:false
  * and the desk keeps its sample chart. Nothing here charges.
  */
-import { assertStaff, platformRoleOf, type Actor } from './auth.ts';
+import { assertStaff, moneyPart, platformRoleOf, type Actor } from './auth.ts';
 import { addSums, collectedOf, collectedRevenue, readSums, type MoneySums } from './collected-revenue.ts';
 import { CrmError } from './errors.ts';
 import { chicagoToday } from './dates.ts';
@@ -80,10 +80,11 @@ export async function deskVitals(pool: SqlPool, actor: Actor | null, env: Vitals
   const day = asOf && /^\d{4}-\d{2}-\d{2}$/.test(asOf) ? asOf : chicagoToday();
   const window = monthWindow(day);
   const scope = schoolScope(actor);
-  const showRevenue = canSeeRevenue(actor);
+  const money = moneyPart(actor, scope);
+  const showRevenue = canSeeRevenue(actor) && money?.length !== 0;
   const [current, prior, members] = await Promise.all([
-    showRevenue ? monthMoney(pool, scope, window.start, window.nextStart) : Promise.resolve(null),
-    showRevenue ? monthMoney(pool, scope, window.priorStart, window.start) : Promise.resolve(null),
+    showRevenue ? monthMoney(pool, money, window.start, window.nextStart) : Promise.resolve(null),
+    showRevenue ? monthMoney(pool, money, window.priorStart, window.start) : Promise.resolve(null),
     headcount(pool, scope),
   ]);
   return {
@@ -96,6 +97,7 @@ export async function deskVitals(pool: SqlPool, actor: Actor | null, env: Vitals
       priorRevenueCents: prior && prior.cents,
       collected: current && collectedOf(current),
       headcount: members,
+      ...(actor.moneySchools ? { revenueSchools: money } : {}),
       charges: false,
     },
   };

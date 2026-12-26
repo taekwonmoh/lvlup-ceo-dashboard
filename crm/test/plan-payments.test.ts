@@ -78,10 +78,11 @@ test('due payments are listed, and one paid another way is closed without money 
   const path = `/v1/installment-plans/payments/${first.id}/close`;
   assert.equal((await call(coach, 'POST', path, { outcome: 'paid' }, { env })).status, 403);
   assert.equal((await call(manager, 'POST', path, { outcome: 'x' }, { env })).status, 400);
-  assert.equal((await call(manager, 'POST', path, { outcome: 'paid' }, { env })).status, 200);
+  assert.equal((await call(manager, 'POST', path, { outcome: 'paid' }, { env })).body.error.code, 'owner_only_cash');
+  assert.equal((await call(owner, 'POST', path, { outcome: 'paid' }, { env })).status, 200);
   assert.deepEqual((await call(owner, 'GET', '/v1/installment-plans/due', undefined, { env })).body.payments, []);
   assert.equal((await pool.query('select count(*)::int as n from manual_payments')).rows[0].n + gateway.moneySent().length, 0);
-  assert.equal((await pool.query(`select actor_email from audit_log where action = 'plan_payment_closed'`)).rows[0].actor_email, 'manager@example.test');
+  assert.equal((await pool.query(`select actor_email from audit_log where action = 'plan_payment_closed'`)).rows[0].actor_email, 'owner@example.test');
 });
 
 test('only an owner or a lead can say a payment is not owed, and a close can be undone until a payment is taken', async () => {
@@ -97,12 +98,14 @@ test('only an owner or a lead can say a payment is not owed, and a close can be 
   assert.equal((await act(desk, first.id, 'reopen')).status, 403);
   assert.equal((await act(manager, first.id, 'reopen')).status, 200);
   assert.equal(await status(first.id), 'scheduled');
-  // The front desk takes cash and checks, so it may mark one as paid, and undo that.
-  assert.equal((await act(desk, first.id, 'close', { outcome: 'paid' })).status, 200);
-  assert.equal((await act(desk, first.id, 'reopen')).status, 200);
+  // Marked paid by hand means cash or a check, so only an owner does it, or undoes it.
+  for (const who of [desk, manager]) assert.equal((await act(who, first.id, 'close', { outcome: 'paid' })).status, 403);
+  assert.equal((await act(owner, first.id, 'close', { outcome: 'paid' })).status, 200);
+  for (const who of [desk, manager]) assert.equal((await act(who, first.id, 'reopen')).status, 403);
+  assert.equal((await act(owner, first.id, 'reopen')).status, 200);
   assert.deepEqual((await plans())[0].payments.map((row: any) => [row.status, row.paidOn, row.closedByHand])[0], ['scheduled', null, false]);
   const log = (await pool.query(`select actor_email, detail from audit_log where action = 'plan_payment_reopened' order by at`)).rows;
-  assert.deepEqual(log.map(row => [row.actor_email, row.detail.was, row.detail.amountCents]), [['manager@example.test', 'skipped', 10000], ['desk@example.test', 'paid', 10000]]);
+  assert.deepEqual(log.map(row => [row.actor_email, row.detail.was, row.detail.amountCents]), [['manager@example.test', 'skipped', 10000], ['owner@example.test', 'paid', 10000]]);
   // One that was charged stays paid.
   const expectedTotalCents = (await take(owner, second.id, card, { quote: true })).body.priced.totalCents;
   assert.equal((await take(owner, second.id, card, { expectedTotalCents })).status, 200);

@@ -43,9 +43,9 @@ async function sell(method: 'card' | 'cash', qty: number) {
   const saleKey = key('pos');
   const lineItems = [{ kind: 'item', category: 'retail', description: 'Day Tee', amountCents: 2000, qty, refId: tee }];
   const total = 2110 * qty;
-  await ok(desk, 'POST', '/v1/pro-shop/sales/stock', { action: 'start', saleKey, method, locationId: 'waunakee', buyerName: 'Riley Sample', lines: [{ itemId: tee, name: 'Day Tee', variant: '', qty }] });
+  await ok(method === 'cash' ? owner : desk, 'POST', '/v1/pro-shop/sales/stock', { action: 'start', saleKey, method, locationId: 'waunakee', buyerName: 'Riley Sample', lines: [{ itemId: tee, name: 'Day Tee', variant: '', qty }] });
   if (method === 'card') assert.equal((await ok(desk, 'POST', '/v1/pos/charge', { memberId: MEMBER, locationId: 'waunakee', paymentMethodId: card, lineItems, idempotencyKey: saleKey, expectedTotalCents: total })).charged, true);
-  else assert.equal((await ok(desk, 'POST', '/v1/pos/manual-payment', { register: true, saleKey, memberId: MEMBER, locationId: 'waunakee', method, paidOn: TODAY, lineItems, expectedTotalCents: total })).persisted, true);
+  else assert.equal((await ok(owner, 'POST', '/v1/pos/manual-payment', { register: true, saleKey, memberId: MEMBER, locationId: 'waunakee', method, paidOn: TODAY, lineItems, expectedTotalCents: total })).persisted, true);
   await ok(desk, 'POST', '/v1/pro-shop/sales/stock', { action: 'finish', saleKey });
   return String((await pool.query(`select payment_ref from manual_payments where claim_key in ($1, 'cash:' || $1) limit 1`, [saleKey])).rows[0].payment_ref);
 }

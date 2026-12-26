@@ -559,9 +559,20 @@
     }, 6000);
   }
 
+  var MONEY_KEYS = ['revenue', 'billing', 'payroll', 'reports', 'pos'];
+  /** Payments can be off at one of a person's schools. "All schools" shows the ones where they are on. */
+  function moneyAt(school) {
+    return !ui.moneySchools || (school === 'all' ? ui.moneySchools.length > 0 : ui.moneySchools.indexOf(school) >= 0);
+  }
+  /** Only an owner records cash and paper checks. The server holds the rule. */
+  function mayCash() { return !liveDesk() || ui.mayCash === true; }
+  /** A manager or an owner cancels a class or closes a day. */
+  function mayCancelClass() { return !liveDesk() || ui.mayCancelClass === true; }
+
   /** What this login may use, from the switches the server sent. The server checks each one again. */
-  function can(key) {
+  function can(key, school) {
     if (!liveDesk()) return true;
+    if (MONEY_KEYS.indexOf(key) >= 0 && !moneyAt(school || store.schoolScope || 'all')) return false;
     // The server refuses money pages to an instructor login that has no switches.
     if (!ui.access) return !(ui.actorCoach && (key === 'pos' || key === 'billing' || key === 'revenue'));
     return ui.access[key] === true;
@@ -576,6 +587,9 @@
   /** A lead, operations, or an admin publishes events. */
   function canPublish() { return can('events') && ui.mayPublish !== false; }
   function noAccessHtml(id) {
+    if (id !== 'memberships' && ui.moneySchools && ui.moneySchools.length && !moneyAt(store.schoolScope || 'all')) {
+      return '<h1>' + (id === 'pos' ? 'Pro Shop' : 'Billing') + '</h1><div class="note" role="note">Payments at ' + esc(uiLib.school(store.schoolScope).name) + ' are not on your login. Pick ' + esc(ui.moneySchools.map(function (row) { return uiLib.school(row).name; }).join(' or ')) + ' at the top. An owner can change this in Settings, Staff access.</div>';
+    }
     if (id === 'memberships') return '<h1>Memberships</h1><div class="note" role="note">Your login does not enroll students, so it cannot open this page.</div>';
     return '<h1>' + (id === 'pos' ? 'Pro Shop' : 'Billing') + '</h1><div class="note" role="note">Your login cannot use ' + (id === 'pos' ? 'the shop' : 'billing') + '. An owner can turn it on in Settings, Staff access.</div>';
   }
@@ -1238,7 +1252,7 @@
   function schedCtx() {
     var allowed = ui.allowedSchools;
     return Object.assign({
-      rules: rules, classById: classById, sessions: ui.liveSessions, reloadSessions: pullLiveSessions, compose: can('messaging') ? openQuickCompose : null,
+      rules: rules, classById: classById, sessions: ui.liveSessions, reloadSessions: pullLiveSessions, compose: can('messaging') ? openQuickCompose : null, mayCancel: mayCancelClass(),
       openSchedule: function () { if (ui.tab !== 'schedule') { ui.tab = 'schedule'; ui.drawer = ''; ui.moreOpen = false; go('#schedule'); } },
       schools: previewSchools().map(function (row) { return row.id; }).filter(function (id) { return !allowed || !allowed.length || allowed.indexOf(id) >= 0; }),
     }, studioCtx());
@@ -1250,6 +1264,7 @@
       money: uiLib.money,
       school: uiLib.school,
       people: deskPeople,
+      mayCash: mayCash(),
       store: store,
       schoolId: function () { return currentScope() || 'all'; },
       save: save,
@@ -1280,16 +1295,22 @@
       api: uiLib.api,
       live: uiLib.dataMode() === 'live',
       token: uiLib.token,
-      checkIn: checkInCtx(), can: can,
+      checkIn: checkInCtx(), can: can, mayCash: mayCash(),
     };
+  }
+
+  /** The school of the open profile. Its payments follow that school, not the one picked at the top. */
+  function personSchool() {
+    var who = ui.drawer ? findPerson(ui.drawer) : null;
+    return who ? who.school : '';
   }
 
   /** Payment panels keep the page where it is when they redraw. */
   function moneyCtx() {
     return Object.assign(floorCtx(), {
       render: function () { ui.holdScroll = true; render(); },
-      mayBill: can('billing'),
-      mayTake: can('pos'),
+      mayBill: can('billing', personSchool()),
+      mayTake: can('pos', personSchool()),
       memberChanged: function (id) { if (ui.drawer === id) loadMemberDesk(findPerson(id)); },
     });
   }
@@ -2217,7 +2238,7 @@
       (ui.newMenuOpen ? '<div class="quick-menu">' +
         '<button type="button" data-act="open-enroll">🥋 Enroll or upgrade someone</button>' +
         '<button type="button" data-act="open-giftcards">🎁 Issue a gift card</button>' +
-        '<button type="button" data-act="mp-walkin-open">💵 Record cash or a check</button>' +
+        (mayCash() ? '<button type="button" data-act="mp-walkin-open">💵 Record cash or a check</button>' : '') +
         '</div>' : '') + '</div>';
     // Greeting and the Vital Stats dashboard lead (event banners sit between the
     // Today tiles and the tuition check). Classes and pickups stay in the
@@ -2285,7 +2306,7 @@
       leads: pipelineCounts().leads,
       scope: store.schoolScope || 'all', school: uiLib.school, time: rules.prettyTime,
       sessions: ui.liveSessions, sessionsError: ui.liveSessionsError, classes: liveClassesToday(),
-      clockUrl: window.CrmLivePages.clockUrl, canSell: can('pos'), canBill: can('billing'), canEnroll: !ui.actorCoach,
+      clockUrl: window.CrmLivePages.clockUrl, canSell: can('pos'), mayCash: mayCash(), canBill: can('billing'), canEnroll: !ui.actorCoach,
       numbersFirst: ui.canFinance === true, now: clockNow(), earlierOpen: ui.homeEarlier === true, list: homeList, counts: homeCounts, pick: ui.homeClass || '',
       ahead: ui.actorLead ? window.CrmCheckIn.aheadHtml(esc, uiLib.school, store.schoolScope || 'all') : '',
     };
@@ -3473,7 +3494,7 @@
     return status === 'used' ? 'ok' : status === 'expired' || status === 'void' ? 'warn' : '';
   }
   function cardUpdateLinkPanel(who) {
-    if (!who || who.role === 'parent' || (liveDesk() && !ui.cardUpdateLinksOn) || !can('billing')) return '';
+    if (!who || who.role === 'parent' || (liveDesk() && !ui.cardUpdateLinksOn) || !can('billing', who.school)) return '';
     if (cardLinkLive(who.id)) loadCardLinksLive(who.id);
     var links = (cardLinkLive(who.id) ? (ui.cardLinks[who.id] || []) : []).slice();
     var fresh = ui.cardLinkNew[who.id];
@@ -3628,13 +3649,13 @@
     return out;
   }
   function paymentToolsPanel(who) {
-    if (!who || who.role === 'parent' || !(can('pos') || can('billing'))) return '';
+    if (!who || who.role === 'parent' || !(can('pos', who.school) || can('billing', who.school))) return '';
     if (payLive(who.id)) loadPaymentMethodsLive(who.id);
     var cards = (payLive(who.id) ? (ui.pmLiveData[who.id] || []) : []).slice();
 
     var cardList = !cards.length && ui.pmError && ui.pmError[who.id] ? '<p class="info-error" role="alert">Saved payment methods did not load.</p><button type="button" class="big" data-act="retry-payments" data-id="' + esc(who.id) + '">Try again</button>'
       : !cards.length && payLive(who.id) && !ui.pmLiveData[who.id] ? '<p class="quiet">Loading payment methods…</p>'
-      : window.CrmWallet ? window.CrmWallet.listHtml(esc, cards, ui.pmDrafts, !can('billing')) : '';
+      : window.CrmWallet ? window.CrmWallet.listHtml(esc, cards, ui.pmDrafts, !can('billing', who.school)) : '';
 
     // Plan builder preview (client-side math).
     var totalCents = Math.round((parseFloat(ui.planTotal) || 0) * 100);
@@ -3650,9 +3671,9 @@
     var cardGate = ui.cardOnFileOn
       ? 'Card and account numbers go straight to Authorize.net and are never saved here. Adding one charges nothing.'
       : 'Payment methods cannot be added right now.';
-    return '<h2>Payments</h2>' + (can('pos') ? manualPaymentCard(who) : '') +
+    return '<h2>Payments</h2>' + (can('pos', who.school) && mayCash() ? manualPaymentCard(who) : '') +
       '<div class="card"><div class="meta">Payment methods on file</div>' + cardList +
-      (!can('billing') ? '' : '<button type="button" class="big primary" data-act="pm-add" data-id="' + esc(who.id) + '"' + (ui.payBusy ? ' disabled' : '') + '>Add a payment method</button>' +
+      (!can('billing', who.school) ? '' : '<button type="button" class="big primary" data-act="pm-add" data-id="' + esc(who.id) + '"' + (ui.payBusy ? ' disabled' : '') + '>Add a payment method</button>' +
       '<p class="meta">' + cardGate + '</p>') + '</div>' +
       paymentMethodSheet(who) + (window.CrmWallet ? window.CrmWallet.sheetHtml(esc, ui, who.id) : '') +
       (payLive(who.id) && window.CrmPlanDesk ? window.CrmPlanDesk.html(moneyCtx(), who, cards) : liveDesk() ? '' : '<div class="card plan-build"><div class="meta">Payment plan</div>' +
@@ -3957,7 +3978,7 @@
       (ui.manualPaymentsOn ? '' : ' Recording is turned off for now, so nothing is saved.') + '</p></div>';
   }
   function walkinPaymentSheet() {
-    if (!ui.mpWalkinOpen) return '';
+    if (!ui.mpWalkinOpen || !mayCash()) return '';
     return '<div class="sheet mp-sheet"><button type="button" class="sheet-back" data-act="mp-walkin-close" aria-label="Close"></button>' +
       '<div class="panel" role="dialog" aria-label="Record cash or a check"><h2>Record cash or a check</h2>' +
       '<p class="lede">For someone without a member profile. For a member, open their profile and record it there so it shows in their history.</p>' +
@@ -4527,7 +4548,7 @@
       '<div class="profile-bar">' +
       (can('messaging') ? '<button type="button" class="big" data-act="compose-member" data-id="' + esc(who.id) + '" data-channel="text">Text</button>' +
       '<button type="button" class="big" data-act="compose-member" data-id="' + esc(who.id) + '" data-channel="email">Email</button>' : '') +
-      (who.school && can('pos') ? '<button type="button" class="big" data-act="profile-charge" data-id="' + esc(who.id) + '">Take payment</button>' : '') +
+      (who.school && can('pos', who.school) ? '<button type="button" class="big" data-act="profile-charge" data-id="' + esc(who.id) + '">Take payment</button>' : '') +
       (who.role === 'parent' ? '' : viewAsButton(who, true)) + '</div>' +
       (who.school ? window.CrmClassBook.html(classBookCtx(), who, desk && desk.profile ? desk.profile.age : null) : '') +
       (down ? '' : attendanceHtml(who)) +
@@ -5342,7 +5363,7 @@
         : '';
       var owes = a.unpaid && a.status === 'registered';
       if (owes) meta += '<span class="meta roster-flag">Not paid' + (a.unpaid.amountCents ? ', ' + uiLib.money(a.unpaid.amountCents) : '') + '</span>';
-      var take = owes && can('pos') ? '<button type="button" class="textbtn" data-act="roster-pay" data-event="' + esc(row.id) + '" data-rid="' + esc(a.rid) + '">Take ' + (a.unpaid.amountCents ? uiLib.money(a.unpaid.amountCents) : 'payment') + '</button>' : '';
+      var take = owes && can('pos', row.school || row.locationId) ? '<button type="button" class="textbtn" data-act="roster-pay" data-event="' + esc(row.id) + '" data-rid="' + esc(a.rid) + '">Take ' + (a.unpaid.amountCents ? uiLib.money(a.unpaid.amountCents) : 'payment') + '</button>' : '';
       return '<li class="roster-item' + (a.status === 'cancelled' ? ' is-cancelled' : '') + '">' +
         (liveDesk() && a.kind === 'member' && a.memberId && maySeeSchool(a.homeLocationId)
           ? '<button type="button" class="roster-who" data-act="open-member" data-id="' + esc(a.memberId) + '" data-name="' + esc(a.name) + '" data-school="' + esc(a.homeLocationId) + '"><strong>' + esc(a.name) + '</strong>' + kindTag + meta + flag + '</button>'
@@ -6681,6 +6702,12 @@
     toast('ok', 'Account names saved on this iPad. Nothing was posted to QuickBooks.');
   }
 
+  /** "All schools" is not all of them when payments are off at one. Say which ones the page covers. */
+  function moneyScopeNote() {
+    if (!ui.moneySchools || !ui.moneySchools.length || (store.schoolScope || 'all') !== 'all') return '';
+    return '<div class="note">Payments here are for ' + esc(ui.moneySchools.map(function (row) { return uiLib.school(row).name; }).join(' and ')) + ' only.</div>';
+  }
+
   function money() {
     var fin = previewFinancials();
     if (liveDesk() && ui.liveBilling && ui.liveBilling.tiles) {
@@ -6729,10 +6756,10 @@
       cardCampaignPanel() +
       '</div></details>';
     var taxReport = window.CrmGrowth && window.CrmGrowth.taxReportHtml && (!liveDesk() || seesMoney()) ? window.CrmGrowth.taxReportHtml(studioCtx()) : '';
-    return '<h1>Billing</h1>' + uiLib.liveNote(ui.liveNote) + liveMoney + scopeNote +
+    return '<h1>Billing</h1>' + uiLib.liveNote(ui.liveNote) + liveMoney + scopeNote + moneyScopeNote() +
       '<p class="lede">' + (liveDesk() ? ((seesTotals() ? 'Payments collected, before sales tax and card fees. Scheduled and pending payments are not counted. ' : '') + (ui.chargesOn ? 'Card charges are on.' : 'Card charges are off.')) : 'Sign in with finance access to load the live summary. Nothing is charged.') + '</p>' +
       '<div class="note">' + esc((data && data.tuitionNote) || 'Belt testing is included with tuition.') + '</div>' +
-      '<div class="fin-section-head"><h2>' + (seesTotals() ? 'This month' : 'Payments') + '</h2>' + (can('pos') ? '<button type="button" class="textbtn" data-act="mp-walkin-open">Record cash or a check</button>' : '') + '<button type="button" class="textbtn" data-act="money-view" data-view="transactions">See all transactions →</button></div>' +
+      '<div class="fin-section-head"><h2>' + (seesTotals() ? 'This month' : 'Payments') + '</h2>' + (can('pos') && mayCash() ? '<button type="button" class="textbtn" data-act="mp-walkin-open">Record cash or a check</button>' : '') + '<button type="button" class="textbtn" data-act="money-view" data-view="transactions">See all transactions →</button></div>' +
       (!liveDesk() ? tiles + '<h2>Income by category</h2>' + categories + '<h2>Sold by</h2>' + soldBy
         : !seesTotals() ? ''
         : ui.liveBilling ? tiles + '<h2>Income by category</h2>' + categories
@@ -6742,7 +6769,7 @@
   }
 
   /** Finance access. The server decides; this only hides a page that would refuse. */
-  function seesMoney() { return liveDesk() && ui.seesMoney === true; }
+  function seesMoney() { return liveDesk() && ui.seesMoney === true && moneyAt(store.schoolScope || 'all'); }
 
   /** The Billing pages this login can open. Payroll still runs on made-up hours, so it is not on the live desk. */
   function moneyViews() {
@@ -8232,6 +8259,10 @@
       ui.settingsRight = res.body.access ? res.body.access.settings === true : res.body.allSchools === true || res.body.role === 'admin';
       ui.canFinance = res.body.canFinance === true;
       ui.access = res.body.access || null;
+      ui.moneySchools = res.body.moneySchools || null;
+      // An older CRM does not say, so an owner is the login that sees every school.
+      ui.mayCash = res.body.canTakeCash == null ? res.body.allSchools === true : res.body.canTakeCash === true;
+      ui.mayCancelClass = res.body.canCancelClass !== false;
       // Instructors do not enroll anyone, so they do not get the Memberships page.
       ui.mayEnroll = res.body.canEnroll !== false;
       pullBillingSummary();
@@ -10408,7 +10439,7 @@
   function openEnrollment(leadId, kind) {
     var lead = leadId ? ((ui.pipelineLive && ui.pipelineLive.rows) || []).concat(ui.liveLeads || [], ui.foundLead || []).filter(function (row) { return row.id === leadId; })[0] : null;
     window.CrmEnrollLive.open({
-      api: uiLib.api, apiBase: uiLib.apiBase, today: store.today, reload: function () {
+      api: uiLib.api, apiBase: uiLib.apiBase, today: store.today, mayCash: mayCash(), reload: function () {
         pullLiveMembers();
         if (leadId) pullPipeline();
         // The Memberships page counts who is on each price.
@@ -12763,7 +12794,7 @@
 
   /** The month's totals are only for a login with Revenue. The server decides; this keeps from asking for a refusal. */
   function seesTotals() {
-    return !liveDesk() || (ui.access ? ui.access.revenue === true : ui.canFinance === true || ui.allowedSchools == null);
+    return !liveDesk() || ((ui.access ? ui.access.revenue === true : ui.canFinance === true || ui.allowedSchools == null) && moneyAt(currentScope() || 'all'));
   }
 
   /** The school in the top bar. "All schools" is one question for an owner, and one per school for anybody else. */
@@ -12771,7 +12802,7 @@
     if (!liveDesk()) return ['all'];
     var scope = currentScope();
     if (scope && scope !== 'all') return [scope];
-    return ui.allowedSchools == null ? ['all'] : ui.allowedSchools.slice();
+    return ui.moneySchools ? ui.moneySchools.slice() : ui.allowedSchools == null ? ['all'] : ui.allowedSchools.slice();
   }
 
   /** One summary out of several schools' summaries. */
