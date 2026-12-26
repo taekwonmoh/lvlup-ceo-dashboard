@@ -3,7 +3,7 @@ import { runDailyJobs } from '../src/daily-jobs.ts';
 import { reconcileWebhookEvent } from '../src/authnet-webhook.ts';
 import { plusDays } from '../src/gn-words.ts';
 import { withTx } from '../src/query.ts';
-import { clearMoney, closeDesk, ENV, openDesk, pool, TODAY } from './money-desk.ts';
+import { clearMoney, closeDesk, ENV, gateway, openDesk, pool, TODAY } from './money-desk.ts';
 import { ask as askDesk, newKey, owner, PARTY_ENV, token, type Reply } from './party-desk.ts';
 
 export { code, front, instructor, lead, lvlupLead, newKey, ops, otherLead, owner, token } from './party-desk.ts';
@@ -110,3 +110,21 @@ export async function afterSchoolStudent(over: { first?: string; last?: string; 
   return memberId;
 }
 export { PARTY_ENV };
+
+/** The payment company settled every charge, so a part of one can go back. */
+export const settleAll = () => { for (const sent of gateway.transactions.values()) sent.status = 'settledSuccessfully'; };
+let press = 0;
+/** The ordinary refund of Billing. `itemId`: one child on one date. */
+export const refund = (paymentRef: string, amountCents: number, itemId?: string, who = owner, env?: Record<string, string>) =>
+  askDesk(who, 'POST', `/v1/billing/payments/${paymentRef}/refund`, { confirm: true, amountCents, reason: 'Family trip', idempotencyKey: `refund-camps-${String(press += 1).padStart(6, '0')}`, itemId }, env);
+export const rowOf = async (id: string, first = 'Riley') => (await roster(id)).kids.find((one: any) => one.kid.first === first);
+export const takeOff = async (id: string, first = 'Riley', more = {}) => { const row = await rowOf(id, first); return ask(owner, 'POST', `${STAFF}/spots/${row.spotId}/remove`, { version: row.version, reason: 'Family trip', ...more }); };
+/** What went back on each line of the payments, by date and child. */
+export const wentBack = async () => (await pool.query(
+  `select s.name || ', ' || c.first_name as what, -sum(p.amount_cents + p.fee_cents)::int as cents from manual_payments p join gn_order_items i on i.id::text = p.ref_id join gn_order_kids c on c.id = i.order_kid_id join gn_sessions s on s.id = i.session_id
+    where p.entry_type <> 'payment' group by 1 order by 1`)).rows.map(row => [row.what, row.cents]);
+/** Money that went back outside the CRM: the bank, or somebody in Authorize.net. */
+export const outside = (paymentRef: string, type: 'refund' | 'chargeback' | 'return', key: string, amountCents: number | null) => withTx(pool as any, async client => {
+  const { loadPaidPayment, saveOutsideMoneyBack } = await import('../src/money-back.ts');
+  return saveOutsideMoneyBack(client, (await loadPaidPayment(client, { paymentRef }))!, { claimKey: key, type, transactionId: key, on: TODAY, reason: 'Outside', amountCents });
+});

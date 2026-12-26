@@ -24,6 +24,7 @@ import {
 } from './gn-access.ts';
 import { AFTER_SCHOOL_AT, ageOn, closeTo, isDay, maybeOneName, nameWords, isFullName, phoneWords, sameName, saysSomething, tidy, WEEKDAYS, type GnLocation } from './gn-words.ts';
 import { loadTold, releaseHeld, type Told } from './gn-told.ts';
+import { loadMoneyTaken } from './money-back.ts';
 import { joinName } from './names.ts';
 import { isUuid, withTx, type Sql } from './query.ts';
 import { SCHOOL_LIST } from './school-scope.ts';
@@ -464,7 +465,20 @@ export async function decide(client: Sql, actor: Actor, one: Which, other: Which
     if (/cannot be joined/.test(String((err as Error).message))) throw refuse(409, 'changed', 'Somebody else changed this child just now. Nothing was saved. Look again.');
     throw err;
   }
+  await assertNoRefundWaits(client, String(stays.id));
   return String(stays.id);
+}
+
+/**
+ * Two payments for one date became one place and one that is owed back. While a refund of either has
+ * no clear answer, nobody knows which one still has its money. gn_join_kids holds the lock of both.
+ */
+async function assertNoRefundWaits(client: Sql, kidId: string): Promise<void> {
+  const refs = (await client.query(
+    `select distinct m.payment_ref::text as ref from gn_spots gone join gn_spots p on p.session_id = gone.session_id and p.kid_id = gone.kid_id and (p.id = gone.id or p.status = 'on')
+       join manual_payments m on m.ref_id = p.order_item_id::text and m.entry_type = 'payment' where gone.kid_id = $1 and gone.status = 'off' and gone.off_at >= now()`, [kidId])).rows.map(row => String(row.ref));
+  const taken = await loadMoneyTaken(client, refs);
+  if (refs.some(ref => taken.get(ref)?.waitingCents)) throw refuse(409, 'refund_waiting', 'A refund for this child is being sent or checked. Put the two together when it is done. Nothing was saved.');
 }
 
 /** Another child, or that answer taken back. It is written on `one`. A student without a line of ours is known by the student's id. */

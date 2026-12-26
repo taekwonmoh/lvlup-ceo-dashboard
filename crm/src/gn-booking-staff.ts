@@ -26,14 +26,15 @@ import { lockLiveKid, mayUseKid, mayUseStudent } from './gn-kids.ts';
 import {
   campAnswer, campClaimKey, chargeCamp, dropRefundedPlaces, giveSpot, isSamePress, loadCampOrder, quoteCamp, readCampOrder, samePress, type CampOrder, type OrderChild,
 } from './gn-orders.ts';
-import { CAMP_PAY, differenceWords, ITEM_WENT_BACK, mayRefund, moveDifference, PAID_ITEM } from './gn-places.ts';
+import { differenceWords, mayRefund, moveDifference, PAID_ITEM } from './gn-places.ts';
 import {
   ANY_DAY, bookSettings, CampRefusal, fullPrice, HIGHEST_CENTS, loadPrices, LOWEST_CENTS, openDates, placeWords, priceVersion, refundWords, switchColumn, whyClosed, type Special,
 } from './gn-prices.ts';
 import { assertLive, findSessions, lockSessions, mySession, sessionView, withSession, type Session } from './gn-sessions.ts';
-import { lockSpot, whereIsSpot } from './gn-spots.ts';
+import { assertStillPaid, lockSpot, whereIsSpot } from './gn-spots.ts';
 import { toldRows } from './gn-told.ts';
 import { isDay, isKind, KIND_NAMES, KINDS, signUpWords, tidy, type GnLocation, type Kind } from './gn-words.ts';
+import { loadMoneyTaken, waitingText } from './money-back.ts';
 import { closePaymentTask } from './payment-tasks.ts';
 import { merchantAccountFor } from './billing.ts';
 import { NOTHING, partyCardForm } from './party-times.ts';
@@ -109,6 +110,9 @@ async function attention(ctx: Ctx, locationId: GnLocation): Promise<Record<strin
   const names = new Map((await pool.query(`select i.id::text as id, c.first_name || ' ' || c.last_name as name from gn_order_items i join gn_order_kids c on c.id = i.order_kid_id where i.id = any($1::uuid[])`,
     [[...without, ...asked, ...owed, ...back].map(row => row.item_id)])).rows.map(row => [String(row.id), String(row.name)]));
   const refund = owed.length || without.length ? await mayRefund(pool, env as Record<string, unknown>, actor) : { can: false, note: null };
+  // While one refund of a payment is on its way, nothing else of it moves. The row says why.
+  const taken = await loadMoneyTaken(pool, [...new Set([...without, ...owed].map(row => row.payment_ref).filter(Boolean).map(String))]);
+  const paidBy = (row: Record<string, any>) => { const waitingNote = waitingText(taken.get(String(row.payment_ref))); return { canRefund: refund.can && !!row.payment_ref && !waitingNote, refundNote: refund.note, waitingNote: waitingNote || null }; };
   const words = (id: string) => placeWords(sessions.get(id)!);
   const iso = (value: unknown) => new Date(value as string).toISOString();
   return {
@@ -118,7 +122,7 @@ async function attention(ctx: Ctx, locationId: GnLocation): Promise<Record<strin
     })),
     withoutPlace: without.map(row => ({
       orderId: row.order_id, itemId: row.item_id, child: names.get(row.item_id), kind: sessions.get(row.bought)!.kind, buyerName: row.buyer_name, buyerPhone: row.buyer_phone, wanted: words(row.bought), why: row.needs_place_why || '',
-      paidCents: Number(row.cents) + Number(row.fee_cents), paymentRef: row.payment_ref ?? null, invoiceNumber: row.invoice_number, canRefund: refund.can && !!row.payment_ref, refundNote: refund.note,
+      paidCents: Number(row.cents) + Number(row.fee_cents), paymentRef: row.payment_ref ?? null, invoiceNumber: row.invoice_number, ...paidBy(row), canGive: !taken.get(String(row.payment_ref))?.waitingCents,
     })),
     movesAsked: asked.map(row => {
       const to = row.asked_session ? sessions.get(row.asked_session)! : null;
@@ -128,7 +132,7 @@ async function attention(ctx: Ctx, locationId: GnLocation): Promise<Record<strin
       };
     }),
     refundsOwed: owed.map(row => ({
-      spotId: row.spot_id, itemId: row.item_id, child: names.get(row.item_id), date: words(row.session_now), buyerName: row.buyer_name, paymentRef: row.payment_ref ?? null, invoiceNumber: row.invoice_number, refundCents: Number(row.owed), canRefund: refund.can && !!row.payment_ref, refundNote: refund.note,
+      spotId: row.spot_id, itemId: row.item_id, child: names.get(row.item_id), date: words(row.session_now), buyerName: row.buyer_name, paymentRef: row.payment_ref ?? null, invoiceNumber: row.invoice_number, refundCents: Number(row.owed), ...paidBy(row),
     })),
     moneyBack: back.map(row => ({
       spotId: row.spot_id, itemId: row.item_id, sessionId: row.session_now, kind: sessions.get(row.session_now)!.kind, version: row.version, child: names.get(row.item_id), date: words(row.session_now), buyerName: row.buyer_name, buyerPhone: row.buyer_phone,
@@ -410,14 +414,14 @@ export async function giveDate(ctx: Ctx, orderId: string): Promise<Answer> {
   if (target.locationId !== order.locationId) throw refuse(409, 'other_location', 'Choose a date at the same location. Each location has its own bank account. Nothing was changed.');
   const made = await withTx(pool, async client => {
     await loadCampOrder(client, 'id', orderId, true);
-    const item = isUuid(itemId) ? (await client.query(`select i.*, i.session_id::text as session_id, c.kid_id::text as kid_id, c.first_name, ${ITEM_WENT_BACK} as went_back from gn_order_items i join gn_order_kids c on c.id = i.order_kid_id join gn_orders o on o.id = i.order_id ${CAMP_PAY} where i.id = $1 and i.order_id = $2`, [itemId, orderId])).rows[0] : null;
+    const item = isUuid(itemId) ? (await client.query(`select i.*, i.session_id::text as session_id, c.kid_id::text as kid_id, c.first_name from gn_order_items i join gn_order_kids c on c.id = i.order_kid_id where i.id = $1 and i.order_id = $2`, [itemId, orderId])).rows[0] : null;
     if (!item) throw notFound();
     const sessions = await lockSessions(client, [target.id, item.session_id]), to = sessions.get(target.id)!, bought = sessions.get(item.session_id)!;
     if (!item.needs_place) throw refuse(409, 'has_place', 'This child does not need a spot any more. Nothing was changed.');
-    if (Number(item.went_back)) throw refuse(409, 'refunded', 'Money for this spot was already given back. Nothing was changed.');
     if (to.kind !== bought.kind) throw refuse(409, 'other_program', 'Choose a date of the same program. Nothing was changed.');
     assertLive(to, today);
     const kid = (await lockLiveKid(client, item.kid_id))!;
+    await assertStillPaid(client, itemId);
     if ((await client.query(`select 1 from gn_spots where session_id = $1 and kid_id = $2 and status = 'on'`, [to.id, kid.id])).rowCount) throw refuse(409, 'already_on', `${item.first_name} is already on that date. Nothing was changed.`);
     if (to.taken >= to.spots) throw new GnRefusal(409, 'full', `All ${to.spots} spots are taken. Nothing was changed.`, withSession(actor, to.id, today));
     const difference = to.id === bought.id ? 0 : await moveDifference(client, item, to);

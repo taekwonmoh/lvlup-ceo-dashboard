@@ -1,5 +1,6 @@
 /** Who a payment message goes to: the family's payer first, then any other parent. */
 import { isMadeUpEmail } from './email-send.ts';
+import { PARTY_EMAIL } from './party-words.ts';
 import type { Queryable } from './payment-link.ts';
 
 /** An address somebody reads, or null. */
@@ -33,9 +34,11 @@ export async function loadPayer(db: Queryable, familyId: string | null): Promise
  */
 export async function buyerEmail(db: Queryable, paid: { paymentRef: string; familyId: string | null; memberId: string | null }): Promise<string | null> {
   const online = (await db.query(
-    `select coalesce(o.buyer_email, party.buyer_email, camp.buyer_email) as buyer_email from manual_payments p
+    `select coalesce(o.buyer_email, party.buyer_email, camp.buyer_email) as buyer_email, camp.id is not null as camp from manual_payments p
        left join event_orders o on o.claim_key = p.claim_key left join party_orders party on party.claim_key = p.claim_key left join gn_orders camp on camp.claim_key = p.claim_key
       where p.payment_ref = $1 and p.entry_type = 'payment' limit 1`, [paid.paymentRef])).rows[0];
+  // The desk types our own address for a caller who has none. A receipt there reaches nobody of the family.
+  if (online?.camp && String(online.buyer_email).trim().toLowerCase() === PARTY_EMAIL) return null;
   if (online?.buyer_email) return real(online.buyer_email);
   const payer = (await loadPayer(db, paid.familyId)).email;
   if (payer || !paid.memberId) return payer;

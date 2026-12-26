@@ -15,12 +15,13 @@
  */
 import { type Actor } from './auth.ts';
 import {
-  audit, GnRefusal, needCamps, needDesk, needManager, needOwner, notFound, readKey, readText, refuse, refuseCards, versionSql, type Answer, type Ctx, type Db,
+  audit, GnRefusal, isManager, needCamps, needDesk, needManager, needOwner, notFound, readKey, readText, refuse, refuseCards, versionSql, type Answer, type Ctx, type Db,
 } from './gn-access.ts';
 import { decide, kidOfStudent, loadKids, lockLiveKid, mayUseKid, mayUseStudent, newKid, readFacts, sameChild, saveFacts, type Found, type KidRow, type OnList } from './gn-kids.ts';
 import { assertLive, findSessions, lockSession, lockSessions, mySession, rosterRows, sessionView, withSession, type RosterRow, type Session } from './gn-sessions.ts';
 import { differenceWords, moveDifference, PAID_ITEM, refundAnswer, spotPayments } from './gn-places.ts';
 import { bookSettings, daysUntil, owedBack, placeWords, whenWords } from './gn-prices.ts';
+import { stillHereSql } from './gn-visits.ts';
 import { KIND_NAMES, maybeOneName, plusDays, signUpWords, tidy } from './gn-words.ts';
 import { loadMoneyTaken, lockPayment } from './money-back.ts';
 import { dollars } from './party-words.ts';
@@ -236,9 +237,18 @@ export async function removeSpot(ctx: Ctx, spotId: string): Promise<Answer> {
   return { status: 200, body: { session: await sessionView(pool, actor, sessionId, today), refund: await refundAnswer(pool, ctx.env, actor, spotId) } };
 }
 
-/** A child who is here now has to be picked up first. */
+/**
+ * The first date is over. The family was told it may move to another date, so a manager still can:
+ * to one that has not begun, and without a refund later, as after every late move.
+ */
+function assertLater(actor: Actor, to: Session, today: string): void {
+  if (!isManager(actor)) throw refuse(403, 'forbidden', 'This camp is over. Only an owner or a manager can give another date now. Nothing was changed.');
+  if (to.from <= today) throw refuse(409, 'over', 'Choose a date that has not begun. Nothing was changed.');
+}
+
+/** A child who is here now has to be picked up first. A night can end after midnight, so last evening counts too. */
 async function assertNotHere(client: Sql, spot: Record<string, any>, sessionId: string, today: string, first: string): Promise<void> {
-  const here = (await client.query(`select 1 from gn_visits where kid_id = $1 and session_id = $2 and on_day = $3 and undone_at is null and left_at is null`, [spot.kid_id, sessionId, today])).rows[0];
+  const here = (await client.query(`select 1 from gn_visits v where v.kid_id = $1 and v.session_id = $2 and (v.on_day = $3 and v.undone_at is null and v.left_at is null or ${stillHereSql('$3', 'now()')})`, [spot.kid_id, sessionId, today])).rows[0];
   if (here) throw refuse(409, 'still_here', `${first} is here now. Press Picked up first.`);
 }
 
@@ -256,7 +266,7 @@ export async function moveSpot(ctx: Ctx, spotId: string): Promise<Answer> {
     if (to.id === from.id) throw refuse(400, 'same_date', `${first} is on this date already. Nothing was changed.`);
     if (to.locationId !== from.locationId) throw refuse(409, 'other_location', 'Choose a date at the same location. Each location has its own bank account. Nothing was changed.');
     if (to.kind !== from.kind) throw refuse(409, 'other_program', 'Choose a date of the same program. Nothing was changed.');
-    assertLive(from, today);
+    if (from.status === 'canceled' || from.to >= today) assertLive(from, today); else assertLater(actor, to, today);
     assertLive(to, today);
     await assertNotHere(client, spot, from.id, today, first);
     if ((await client.query(`select 1 from gn_spots where session_id = $1 and kid_id = $2 and status = 'on'`, [to.id, kid.id])).rowCount) throw refuse(409, 'already_on', `${first} is already on that date. Nothing was changed.`);
@@ -282,6 +292,19 @@ export async function moveSpot(ctx: Ctx, spotId: string): Promise<Answer> {
 }
 
 /**
+ * Before a payment buys a place again: nothing of it went back for this child, and no refund is on
+ * its way. Under the lock of a refund, so a refund and this never both go through.
+ */
+export async function assertStillPaid(client: Sql, itemId: string): Promise<void> {
+  const item = async () => (await client.query(`${PAID_ITEM} where i.id = $1`, [itemId])).rows[0], ref = (await item()).payment_ref;
+  if (!ref) return;
+  await lockPayment(client, ref);
+  const now = await item(), sent = (await loadMoneyTaken(client, [ref])).get(ref);
+  if (Number(now.went_back)) throw refuse(409, 'refunded', 'Money for this was already given back. The family can book again. Nothing was changed.');
+  if (sent?.waitingCents) throw refuse(409, 'refund_waiting', 'A refund on this payment is being sent or checked. Look again when it is done. Nothing was changed.');
+}
+
+/**
  * A child who paid by card and was taken off, on the list again: on the same date, or on another
  * one. The payment is the same one, and what was owed back is not owed any more. Not after money
  * went back, or while a refund is on its way: then the family books again.
@@ -298,18 +321,11 @@ export async function putBack(ctx: Ctx, spotId: string): Promise<Answer> {
     if (!spot.order_item_id) throw refuse(409, 'not_paid', 'Nobody paid for this by card here. Use Add a child. Nothing was changed.');
     if (to.locationId !== from.locationId) throw refuse(409, 'other_location', 'Choose a date at the same location. Each location has its own bank account. Nothing was changed.');
     if (to.kind !== from.kind) throw refuse(409, 'other_program', 'Choose a date of the same program. Nothing was changed.');
-    if (from.to < today && from.status === 'on') throw refuse(409, 'over', 'This is over. Nothing was saved.');
+    if (from.to < today && from.status === 'on') assertLater(actor, to, today);
     assertLive(to, today);
     const item = (await client.query(`select * from gn_order_items where id = $1 for update`, [spot.order_item_id])).rows[0];
     if ((await client.query(`select 1 from gn_spots where (order_item_id = $1 and status = 'on') or moved_from = $2`, [item.id, spotId])).rowCount) throw refuse(409, 'changed', `${first} is on a list for this payment already. Nothing was changed.`);
-    const paid = (await client.query(`${PAID_ITEM} where i.id = $1`, [item.id])).rows[0];
-    if (paid.payment_ref) {
-      // The same lock as a refund, so a refund and this never both go through.
-      await lockPayment(client, paid.payment_ref);
-      const now = (await client.query(`${PAID_ITEM} where i.id = $1`, [item.id])).rows[0], sent = (await loadMoneyTaken(client, [paid.payment_ref])).get(paid.payment_ref);
-      if (Number(now.went_back)) throw refuse(409, 'refunded', 'Money for this was already given back. The family can book again. Nothing was changed.');
-      if (sent?.waitingCents) throw refuse(409, 'refund_waiting', 'A refund on this payment is being sent or checked. Look again when it is done. Nothing was changed.');
-    }
+    await assertStillPaid(client, String(item.id));
     if ((await client.query(`select 1 from gn_spots where session_id = $1 and kid_id = $2 and status = 'on'`, [to.id, kid.id])).rowCount) throw refuse(409, 'already_on', `${first} is already on that date. Nothing was changed.`);
     assertRoom(to, ctx);
     const difference = moving ? await moveDifference(client, item, to) : Number(spot.moved_difference_cents ?? 0);

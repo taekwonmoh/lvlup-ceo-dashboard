@@ -139,6 +139,7 @@ begin
   insert into audit_log (actor_email, action, entity_type, entity_id, location_id, at, detail)
     values (who, 'gn_kids_joined', 'gn_kid', keep_id, k.location_id, clock_timestamp(), jsonb_build_object('text', 'Put two lines for this child together.', 'before', to_jsonb(k), 'other', to_jsonb(g)));
 end $join$;
+drop function if exists gn_item_left(uuid);
 
 delete from schema_migrations where name = '224_gn_booking.sql';
 commit;

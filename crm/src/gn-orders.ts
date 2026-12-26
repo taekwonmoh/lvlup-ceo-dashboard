@@ -330,7 +330,8 @@ export async function chargeCamp(pool: SqlPool, env: PartyEnv, deps: PartyDeps, 
     try {
       const { paymentRef } = await recordGatewayPayment(pool, { ...payment, methodLabel, brand: result.brand, last4: result.last4, transactionId: result.transactionId });
       const saved = await withTx(pool, client => settleCampOrder(client, claimKey, { charged: true, transactionId: result.transactionId, methodLabel, last4: result.last4 }));
-      if (isPerson(buyer.email)) await emailSaleReceipt(pool, deps.followUp, paymentRef, undefined, true);
+      // A caller without an email: it is written down as that, so the morning job does not try again.
+      await emailSaleReceipt(pool, deps.followUp, paymentRef, undefined, isPerson(buyer.email));
       return await campAnswer(pool, saved!, deps);
     } catch (err) {
       // The claim is approved, so the next look at this order, or the daily jobs, finish it.

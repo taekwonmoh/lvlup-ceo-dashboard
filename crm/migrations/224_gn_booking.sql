@@ -200,11 +200,19 @@ comment on column gn_spots.used_move is 'The child was moved too late for a refu
 comment on column gn_spots.moved_difference_cents is 'After a move: what the new date costs more, or less, than was paid. Nobody was charged or given anything for it.';
 comment on column gn_spots.kept_back_cents is 'The money went back and staff said the child still comes. How much had gone back then, so the page asks again when more does.';
 
+-- What is left of a line that was paid by card: with the card fee, without what went back.
+create or replace function gn_item_left(item uuid) returns integer
+language sql stable set search_path = public, pg_temp as $left$
+  select greatest(0, i.cents + i.fee_cents + coalesce((select sum(p.amount_cents + p.tax_cents + p.fee_cents) from manual_payments p
+      where p.ref_id = i.id::text and p.entry_type in ('refund', 'void', 'return', 'chargeback') and p.status = 'paid'), 0))::integer
+    from gn_order_items i where i.id = item
+$left$;
+
 -- The same as in 223, and a card payment is never lost when two lines become one.
 create or replace function gn_join_kids(keep_id uuid, gone_id uuid, who text) returns void
 language plpgsql set search_path = public, pg_temp as $join$
 declare
-  k gn_kids%rowtype; g gn_kids%rowtype; a gn_spots%rowtype; b gn_spots%rowtype; v gn_visits%rowtype; w gn_visits%rowtype; also text[] := '{}'; twice boolean;
+  k gn_kids%rowtype; g gn_kids%rowtype; a gn_spots%rowtype; b gn_spots%rowtype; v gn_visits%rowtype; w gn_visits%rowtype; also text[] := '{}'; a_left integer; b_left integer; takes boolean; pays gn_spots%rowtype; goes gn_spots%rowtype;
   one_parent boolean; kind text; more jsonb := '[]'; names text[] := '{}'; phones text[] := '{}'; emails text[] := '{}';
   -- What gn-bring-over.ts writes on a place that is not in the newest list.
   missing constant text := 'Not in the newest GymDesk list. It may be canceled or moved there. Please check.';
@@ -280,20 +288,28 @@ begin
   for b in select * from gn_spots where kid_id = gone_id and status = 'on' order by id for update loop
     select * into a from gn_spots where session_id = b.session_id and kid_id = keep_id and status = 'on' for update;
     continue when not found;
-    -- A card payment goes with the place it paid for. When both were paid, the second one is owed back and the page shows it.
-    twice := b.order_item_id is not null and a.paid_how <> 'not_paid';
+    -- One payment stays on the place. The one with more money left in it counts, and the one that is
+    -- there when it is the same. A payment that went back pays for nothing any more, and what is left
+    -- of the other card payment is owed back. Under the lock of a refund, so none is on its way unseen.
+    perform pg_advisory_xact_lock(hashtext('refund:' || ref)) from (select distinct p.payment_ref::text as ref from manual_payments p
+      where p.entry_type = 'payment' and p.ref_id in (a.order_item_id::text, b.order_item_id::text) order by 1) r;
+    a_left := gn_item_left(a.order_item_id);
+    b_left := gn_item_left(b.order_item_id);
+    takes := b.paid_how <> 'not_paid' and (a.paid_how = 'not_paid' or (a.order_item_id is not null and (b.order_item_id is not null and b_left > a_left or b.order_item_id is null and a_left = 0)));
+    if takes then pays := b; goes := a; else pays := a; goes := b; end if;
+    -- Without a card payment the closed line keeps what was written on it.
+    if a.order_item_id is null and b.order_item_id is null then goes := b; end if;
     update gn_spots set status = 'off', off_by = who, off_at = clock_timestamp(), off_reason = 'The same child was on this list twice.',
-      refund_due_cents = case when twice then b.paid_cents end, order_item_id = case when twice then b.order_item_id end,
-      paid_how = case when b.order_item_id is not null and not twice then 'not_paid' else b.paid_how end, paid_cents = case when b.order_item_id is not null and not twice then null else b.paid_cents end,
+      paid_how = goes.paid_how, paid_cents = goes.paid_cents, order_item_id = goes.order_item_id, kept_back_cents = goes.kept_back_cents, used_move = goes.used_move, moved_difference_cents = goes.moved_difference_cents,
+      refund_due_cents = case when goes.order_item_id is not null then case when takes then a_left else b_left end end,
       staff_changed_at = clock_timestamp(), updated_by = who, updated_at = clock_timestamp() where id = b.id;
     update gn_spots set
-      paid_how = case when a.paid_how = 'not_paid' then b.paid_how else a.paid_how end,
-      paid_cents = case when a.paid_how = 'not_paid' then b.paid_cents else a.paid_cents end,
-      paid_note = case when a.paid_how = 'not_paid' then coalesce(b.paid_note, a.paid_note) else a.paid_note end,
-      order_item_id = case when a.paid_how = 'not_paid' then b.order_item_id else a.order_item_id end,
-      used_move = a.used_move or b.used_move, moved_difference_cents = case when a.paid_how = 'not_paid' then b.moved_difference_cents else a.moved_difference_cents end,
+      paid_how = pays.paid_how, paid_cents = pays.paid_cents, order_item_id = pays.order_item_id, kept_back_cents = pays.kept_back_cents, moved_difference_cents = pays.moved_difference_cents,
+      paid_note = case when takes then coalesce(b.paid_note, a.paid_note) else a.paid_note end,
+      -- A late move counts for the payment it was made with. Without a payment it is only a note.
+      used_move = pays.used_move or (goes.order_item_id is null and (a.used_move or b.used_move)),
       arrives = coalesce(a.arrives, b.arrives),
-      note = nullif(concat_ws('. ', nullif(a.note, missing), case when b.note is distinct from a.note then nullif(b.note, missing) end, case when a.paid_how <> 'not_paid' and b.paid_how in ('gymdesk', 'other') and coalesce(b.paid_cents::text, b.paid_note) is not null then 'The other line said it was paid too: ' || concat_ws(' ', b.paid_how, '$' || round(b.paid_cents / 100.0, 2), b.paid_note) end), ''),
+      note = nullif(concat_ws('. ', nullif(a.note, missing), case when b.note is distinct from a.note then nullif(b.note, missing) end, case when a.paid_how <> 'not_paid' and b.paid_how in ('gymdesk', 'other') and not takes and coalesce(b.paid_cents::text, b.paid_note) is not null then 'The other line said it was paid too: ' || concat_ws(' ', b.paid_how, '$' || round(b.paid_cents / 100.0, 2), b.paid_note) end), ''),
       staff_changed_at = clock_timestamp(), updated_by = who, updated_at = clock_timestamp() where id = a.id;
   end loop;
   update gn_spots set kid_id = keep_id where kid_id = gone_id;
@@ -318,6 +334,7 @@ begin
 end $join$;
 
 revoke all on function gn_join_kids(uuid, uuid, text) from public;
+revoke all on function gn_item_left(uuid) from public;
 
 alter table gn_prices enable row level security;
 alter table gn_price_steps enable row level security;
@@ -328,6 +345,6 @@ alter table gn_order_items enable row level security;
 do $$ begin
   if exists (select 1 from pg_roles where rolname = 'anon') then
     execute 'revoke all on gn_prices, gn_price_steps, gn_orders, gn_order_kids, gn_order_items from anon, authenticated';
-    execute 'revoke all on function gn_join_kids(uuid, uuid, text) from anon, authenticated';
+    execute 'revoke all on function gn_join_kids(uuid, uuid, text), gn_item_left(uuid) from anon, authenticated';
   end if;
 end $$;
