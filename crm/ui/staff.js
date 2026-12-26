@@ -872,7 +872,7 @@
    * else found with Find), in the open class, or at the top of the page. */
   function checkInCard(where) {
     if (!liveDesk() || !window.CrmCheckIn) return '';
-    var place = ui.drawer ? 'drawer' : classById(ui.classOpen) ? 'class' : 'page';
+    var place = ui.cmdOpen ? 'find' : ui.drawer ? 'drawer' : classById(ui.classOpen) ? 'class' : 'page';
     return place === where ? window.CrmCheckIn.cardHtml(esc) : '';
   }
 
@@ -1282,85 +1282,123 @@
       { kind: 'page', tab: 'people', title: 'Legacy roster', hint: 'Levels and collars', hash: '#legacy' },
       { kind: 'page', tab: 'people', title: 'Leads', hint: 'New leads in the pipeline', hash: '#leads' },
       { kind: 'page', tab: 'people', title: 'Trials', hint: 'Booked and attended trials', hash: '#trials' },
-      { kind: 'page', tab: 'schedule', title: 'Schedule', hint: 'This week’s classes', hash: '#schedule' },
+      { kind: 'page', tab: 'schedule', title: 'Schedule', hint: 'This week’s classes', words: 'class cancel class calendar book', hash: '#schedule' },
       { kind: 'page', tab: 'events', title: 'Events', hint: 'Create a camp, a test, or a party', hash: '#events' },
       { kind: 'page', tab: 'private-lessons', title: 'Private Lessons', hint: 'Instructors and upcoming lesson slots', hash: '#private-lessons' },
       { kind: 'page', tab: 'shift', title: 'My Shift', hint: 'Clock in and today’s tasks', hash: '#shift' },
       { kind: 'page', tab: 'pos', title: 'Pro Shop', hint: 'Sell an item or another charge', hash: '#pos', pos: 'register' },
       { kind: 'page', tab: 'pos', title: 'Pro Shop orders', hint: 'Mark a pickup or something to order', hash: '#fulfillment', pos: 'fulfillment' },
       { kind: 'page', tab: 'floor', title: 'Door desk', hint: 'Who is at the door', hash: '#floor' },
-      { kind: 'page', tab: 'floor', title: 'Failed payments', hint: 'Declined payments, and tuition that waits for an answer', hash: '#failed-payments', floor: '#failed-payments' },
+      { kind: 'page', tab: 'floor', title: 'Failed payments', hint: 'Declined payments, and tuition that waits for an answer', words: 'declined card bounced past due owe', hash: '#failed-payments', floor: '#failed-payments' },
       { kind: 'page', tab: 'floor', title: 'Card rescue', hint: 'Families whose card was declined', hash: '#card-rescue', floor: '#card-rescue' },
       { kind: 'page', tab: 'inbox', title: 'Messages', hint: 'Every text and email, in and out', hash: '#messages' },
       { kind: 'page', tab: 'money', title: 'Billing', hint: 'Payments and balances', hash: '#billing' },
       { kind: 'page', tab: 'pulse', title: 'Class feedback', hint: 'How class went', hash: '#pulse' },
     ];
     if (liveDesk()) {
+      // The same rights as the menu. The words are what staff type when they do not know the page's name.
+      moneyViews().forEach(function (view) {
+        if (view[0] === 'transactions') rows.push({ kind: 'page', tab: 'money', title: 'Transactions', hint: 'Every payment, with refunds and receipts', words: 'refund receipt payment charge history', hash: '#transactions', money: 'transactions' });
+        if (view[0] === 'tax') rows.push({ kind: 'page', tab: 'money', title: 'Sales tax', hint: 'Tax collected at each school, to file or export', words: 'tax export report file', hash: '#sales-tax', money: 'tax' });
+      });
       rows = rows.filter(function (row) { return pageReady('tab', row.tab) && row.hash !== '#legacy' && tabAllowed(row.tab) && (!row.floor || can('billing')); });
       rows.push({ kind: 'clock', title: 'Clock in or out', hint: 'Opens the staff time clock' });
     }
-    if (myTabs().some(function (tab) { return tab[0] === 'memberships'; })) rows.push({ kind: 'page', tab: 'memberships', title: 'Memberships', hint: 'Prices for sale, and who is on each', hash: '#memberships' });
-    if (seesMoney()) rows.push({ kind: 'page', tab: 'money', title: 'Billing run', hint: 'Who gets charged next, and what needs a decision', hash: '#billing-run', money: 'run' });
+    if (myTabs().some(function (tab) { return tab[0] === 'memberships'; })) rows.push({ kind: 'page', tab: 'memberships', title: 'Memberships', hint: 'Prices for sale, and who is on each', words: 'price plan tuition', hash: '#memberships' });
+    if (seesMoney()) rows.push({ kind: 'page', tab: 'money', title: 'Billing run', hint: 'Who gets charged next, and what needs a decision', words: 'tuition autopay charge draft', hash: '#billing-run', money: 'run' });
     if (canOpenSettings()) {
       rows.push({ kind: 'page', tab: 'people', title: 'Settings', hint: 'Staff access, schools, and each school’s settings', hash: '#settings', settings: true });
     }
     return rows;
   }
 
+  var FIND_FIRST = 8; // rows shown before "Show all"
+
+  /** Find looks at every school this login may see. The school picker does not hide a student. */
+  function maySeeSchool(id) { return !id || !ui.allowedSchools || !ui.allowedSchools.length || ui.allowedSchools.indexOf(id) >= 0; }
+
+  function findWords(row) {
+    var place = uiLib.school(row.locationId);
+    return [row.age != null && row.age !== '' ? row.age + (row.age === 1 ? ' year old' : ' years old') : '', row.belt && row.belt !== 'Member' ? row.belt : '', place && place.name ? place.name : '', row.parent ? 'Parent ' + row.parent : ''].filter(Boolean).join(' · ');
+  }
+
+  /** Students and leads for what is typed. The loaded roster answers at once. The server then
+   * adds age, a parent's name, leads, canceled students, and people at the login's other schools. */
+  function findPeople(q) {
+    var hits = mergeMemberSearchHits(q, true);
+    var starts = function (name) { return String(name || '').toLowerCase().split(' ').some(function (_, i, words) { return words.slice(i).join(' ').indexOf(q) === 0; }) ? 0 : 1; };
+    var people = roster().filter(function (row) {
+      if (!row || row.role === 'parent') return false;
+      if (liveDesk() && !maySeeSchool(memberSchoolId(row))) return false;
+      return memberMatchesQuery(row, q);
+    }).map(function (row) {
+      return { kind: 'member', id: row.id, title: memberNameParts(row).name || 'Student', belt: row.belt || '', locationId: memberSchoolId(row), parent: row.guardianName || '', status: row.status || '' };
+    });
+    people.sort(function (a, b) { return starts(a.title) - starts(b.title); });
+    people = people.slice(0, 25);
+    hits.forEach(function (hit) {
+      var known = people.filter(function (row) { return row.id === hit.id; })[0];
+      if (known) { known.age = hit.age; known.parent = hit.parent || known.parent; if (hit.belt) known.belt = hit.belt; known.status = hit.status || known.status; }
+      else if (people.length < 25) people.push(hit);
+    });
+    people.forEach(function (row) { row.hint = findWords(row); });
+    return people;
+  }
+
   function cmdResults() {
     var q = (ui.cmdQuery || '').trim().toLowerCase();
     var pages = cmdPages().filter(function (row) {
       if (!q) return row.kind === 'clock' || row.hash === '#today' || row.hash === '#members' || row.hash === '#pos' || row.hash === '#shift' || row.hash === '#failed-payments' || row.hash === '#card-rescue' || row.hash === '#settings';
-      return (row.title + ' ' + row.hint).toLowerCase().indexOf(q) >= 0;
+      // Every typed word starts a word of the page, so "riv" is a name and not Private Lessons.
+      var words = (row.title + ' ' + row.hint + ' ' + (row.words || '')).toLowerCase().split(/[^a-z0-9]+/);
+      return q.split(/\s+/).every(function (typed) { return words.some(function (word) { return word.indexOf(typed) === 0; }); });
     });
     var people = [];
     if (q) {
       ensureLiveMembers();
-      people = roster().filter(function (row) {
-        if (!row || row.role === 'parent') return false;
-        if (liveDesk() && !inView(memberSchoolId(row))) return false;
-        return memberMatchesQuery(row, q);
-      }).slice(0, 6).map(function (row) {
-        var names = memberNameParts(row);
-        var place = uiLib.school(memberSchoolId(row));
-        return {
-          kind: 'member',
-          id: row.id,
-          title: names.name || 'Student',
-          hint: (row.belt || 'Student') + (place && place.name ? ' · ' + place.name : '') + (liveDesk() ? statusBit(row.status) : ''),
-        };
-      });
-      mergeMemberSearchHits(q).forEach(function (hit) {
-        if (people.some(function (row) { return row.id === hit.id; })) return;
-        if (people.length >= 6) return;
-        people.push(hit);
-      });
+      people = findPeople(q);
+      var count = people.length;
+      if (count > FIND_FIRST && !ui.cmdAll) people = people.slice(0, FIND_FIRST).concat([{ kind: 'more', title: 'Show all ' + (count >= 25 ? 'matches' : count), hint: count >= 25 ? 'The first 25. Type more of the name to narrow it down.' : '' }]);
     }
-    var checkins = [];
-    if (people.length) {
-      checkins = [{ kind: 'checkin', id: people[0].id, title: 'Check in ' + people[0].title, hint: 'Mark them here now' }];
-    }
-    var all = checkins.concat(people, pages);
+    var all = people.concat(pages);
     if (ui.cmdActive >= all.length) ui.cmdActive = 0;
     if (ui.cmdActive < 0) ui.cmdActive = 0;
     return all;
   }
 
-  /** Nothing for an active student, so the list stays short. */
+  /** Nothing for an active student, so the line stays short. */
   function statusBit(status) {
     if (!status || status === 'active' || status === 'Active') return '';
     return ' · ' + ({ hold: 'on hold', cancelled: 'canceled', past_due: 'past due' }[status] || String(status).replace('_', ' '));
   }
 
+  function findBadge(row) {
+    if (row.kind === 'lead') return '<span class="badge">Lead</span>';
+    var word = { hold: 'On hold', cancelled: 'Canceled', inactive: 'Canceled', past_due: 'Past due', trial: 'Trial' }[row.status];
+    return word ? '<span class="badge">' + word + '</span>' : '';
+  }
+
+  /** One row of Find. A tap or Enter opens it. Checking in is its own button, so a search never checks anyone in. */
+  function findRow(row, index) {
+    var on = index === ui.cmdActive;
+    var open = '<button type="button" id="cmd-row-' + index + '" class="cmd-hit' + (on ? ' on' : '') + '" data-act="cmd-go" data-kind="' + esc(row.kind) + '" data-id="' + esc(row.id || '') + '" data-tab="' + esc(row.tab || '') + '" data-hash="' + esc(row.hash || '') + '" data-pos="' + esc(row.pos || '') + '" data-floor="' + esc(row.floor || '') + '" data-money="' + esc(row.money || '') + '" data-settings="' + (row.settings ? '1' : '') + '" role="option" aria-selected="' + (on ? 'true' : 'false') + '"><strong>' + esc(row.title) + (row.kind === 'member' || row.kind === 'lead' ? ' ' + findBadge(row) : '') + '</strong>' + (row.hint ? '<span class="meta">' + esc(row.hint) + '</span>' : '') + '</button>';
+    if (row.kind !== 'member' || row.status === 'cancelled' || row.status === 'inactive') return open;
+    var button = liveDesk() && window.CrmCheckIn ? window.CrmCheckIn.buttonHtml(esc, { id: row.id, name: row.title, school: row.locationId })
+      : '<button type="button" class="chip" data-act="cmd-checkin" data-id="' + esc(row.id) + '">Check in</button>';
+    return '<div class="cmd-person">' + open + button + '</div>';
+  }
+
   function cmdPalette() {
     if (!ui.cmdOpen) return '';
     var rows = cmdResults();
-    var list = rows.length ? rows.map(function (row, index) {
-      return '<button type="button" class="cmd-hit' + (index === ui.cmdActive ? ' on' : '') + '" data-act="cmd-go" data-kind="' + esc(row.kind) + '" data-id="' + esc(row.id || '') + '" data-tab="' + esc(row.tab || '') + '" data-hash="' + esc(row.hash || '') + '" data-pos="' + esc(row.pos || '') + '" data-floor="' + esc(row.floor || '') + '" data-settings="' + (row.settings ? '1' : '') + '" role="option" aria-selected="' + (index === ui.cmdActive ? 'true' : 'false') + '"><strong>' + esc(row.title) + '</strong><span class="meta">' + esc(row.hint) + '</span></button>';
-    }).join('') : '<p class="empty-state"><strong>Nothing matches.</strong> ' + (liveDesk() ? 'Try the last name, a parent’s name, or a phone number.' : 'Try a first name, or a page like Schedule or Pro Shop.') + '</p>';
-    // A failed roster is not "nothing matches". Say so, and offer the retry.
-    var rosterFailed = (ui.cmdQuery || '').trim() && liveDesk() && ui.liveMembersState === 'error' ? liveRosterStatusHtml() : '';
-    return '<div class="cmd-layer"><button type="button" class="cmd-back" data-act="cmd-close" aria-label="Close search"></button><div class="cmd-panel" role="dialog" aria-modal="true" aria-label="Search"><label for="cmd-q">Find a student or a page</label><input id="cmd-q" value="' + esc(ui.cmdQuery || '') + '" placeholder="' + (liveDesk() ? 'Name, phone, or page' : 'Riley, Schedule, Pro Shop') + '" autocomplete="off" role="combobox" aria-expanded="true" aria-autocomplete="list">' + rosterFailed + '<div class="cmd-list" role="listbox">' + list + '</div><p class="meta">Enter opens the highlighted row. Esc closes.</p></div></div>';
+    var looking = liveDesk() && (ui.cmdQuery || '').trim().length > 1 && ui.memberSearchState === 'loading';
+    var list = rows.length ? rows.map(findRow).join('')
+      : looking ? '<p class="quiet">Looking…</p>'
+      : '<p class="empty-state"><strong>Nothing matches.</strong> ' + (liveDesk() ? 'Try the last name, a parent’s name, or a phone number.' : 'Try a first name, or a page like Schedule or Pro Shop.') + '</p>';
+    // A failed roster or search is not "nothing matches". Say so, and offer the retry.
+    var rosterFailed = (ui.cmdQuery || '').trim() && liveDesk() && ui.liveMembersState === 'error' ? liveRosterStatusHtml()
+      : liveDesk() && ui.memberSearchState === 'error' ? '<p class="info-error" role="alert">The search did not load, so some people may be missing. <button type="button" class="textbtn" data-act="cmd-again">Try again</button></p>' : '';
+    return '<div class="cmd-layer"><button type="button" class="cmd-back" data-act="cmd-close" aria-label="Close search"></button><div class="cmd-panel" role="dialog" aria-modal="true" aria-label="Search"><div class="cmd-top"><label for="cmd-q">Find a student or a page</label><button type="button" class="textbtn" data-act="cmd-close">Close</button></div><input id="cmd-q" value="' + esc(ui.cmdQuery || '') + '" placeholder="' + (liveDesk() ? 'Name, phone, or page' : 'Riley, Schedule, Pro Shop') + '" autocomplete="off" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="cmd-list" aria-activedescendant="cmd-row-' + (ui.cmdActive || 0) + '">' + checkInCard('find') + rosterFailed + '<div class="cmd-list" id="cmd-list" role="listbox" aria-label="Results">' + list + '</div><p class="meta cmd-hint">Enter opens the student. Esc closes.</p></div></div>';
   }
 
   function goMember(id) {
@@ -1372,10 +1410,45 @@
     openMember(id);
   }
 
+  /** A lead opens in Leads, with their card first. */
+  function goLead(id) {
+    var hit = (ui.memberSearchHits || []).filter(function (row) { return row.id === id; })[0];
+    ui.foundLead = hit ? { kind: 'lead', id: hit.id, name: hit.name, guardianName: hit.parent, childAge: hit.age, locationId: hit.locationId, pipelineStatus: hit.status } : null;
+    openMemberStage(hit && hit.status !== 'new' ? 'trials' : 'leads');
+    ui.leadPick = id;
+    render();
+  }
+
   function goClock() {
     ui.cmdOpen = false;
     render();
     window.open(window.CrmLivePages.clockUrl, '_blank', 'noopener');
+  }
+
+  function openFind() {
+    ui.cmdOpen = true;
+    ui.cmdQuery = '';
+    ui.cmdActive = 0;
+    ui.cmdAll = false;
+    ui.memberSearchState = '';
+    ensureLiveMembers();
+    ui.holdScroll = true;
+    render();
+    focusFind();
+  }
+
+  function focusFind() {
+    var box = document.getElementById('cmd-q');
+    if (!box || !box.focus) return;
+    box.focus();
+    try { box.setSelectionRange(box.value.length, box.value.length); } catch (err) { /* older browsers */ }
+  }
+
+  function showAllFound() {
+    ui.cmdAll = true;
+    ui.holdScroll = true;
+    render();
+    focusFind();
   }
 
   function goPage(item) {
@@ -2063,7 +2136,7 @@
 
   /** Someone Find returned who is not in the loaded roster, such as a canceled student. */
   function searchPerson(id) {
-    var hit = (ui.memberSearchHits || []).filter(function (row) { return row.id === id; })[0];
+    var hit = (ui.memberSearchHits || []).filter(function (row) { return row.id === id && row.kind !== 'lead'; })[0];
     if (hit) return mapMember({ id: hit.id, name: hit.name, locationId: hit.locationId, status: hit.status, planName: hit.membership || '', rankName: hit.rank || '', familyId: hit.familyId, familyName: hit.familyName });
     return (ui.knownPeople && ui.knownPeople[id]) || null;
   }
@@ -8200,7 +8273,10 @@
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="pipe-bucket" data-bucket="' + b[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
         esc(b[1]) + (typeof n === 'number' ? ' <span class="chip-count">' + n + '</span>' : '') + '</button>';
     }).join('');
+    // The lead Find opened comes first, also when the school picker is on another school.
+    var found = ui.foundLead && ui.foundLead.id === ui.leadPick && (bucket === 'leads' || bucket === 'trials') ? ui.foundLead : null;
     var rows = (data0.rows || []);
+    if (found) rows = [rows.filter(function (row) { return row.id === found.id; })[0] || found].concat(rows.filter(function (row) { return row.id !== found.id; }));
     var waiting = liveDesk() && !(ui.pipelineLive && ui.pipelineLive.status === bucket);
     var body = waiting ? (ui.pipelineError ? tryAgainHtml(ui.pipelineError, 'retry-pipeline') : '<p class="quiet">Loading…</p>')
       : rows.length ? rows.map(pipeCard).join('') : bucket === 'hold' && liveDesk() && !ui.actorCoach && window.CrmFamilyHolds && window.CrmFamilyHolds.listed() ? '<p class="quiet">No one is on hold today.</p>' : '<p class="quiet">No one in this stage' + (liveDesk() ? '' : ' for this scope') + '.</p>';
@@ -9733,7 +9809,7 @@
 
   /** The live enrollment form. With a lead it opens filled in, so a trial becomes a member with a membership. `kind` 'trial' opens the lead form. */
   function openEnrollment(leadId, kind) {
-    var lead = leadId ? ((ui.pipelineLive && ui.pipelineLive.rows) || []).concat(ui.liveLeads || []).filter(function (row) { return row.id === leadId; })[0] : null;
+    var lead = leadId ? ((ui.pipelineLive && ui.pipelineLive.rows) || []).concat(ui.liveLeads || [], ui.foundLead || []).filter(function (row) { return row.id === leadId; })[0] : null;
     window.CrmEnrollLive.open({
       api: uiLib.api, apiBase: uiLib.apiBase, today: store.today, reload: function () {
         pullLiveMembers();
@@ -10617,18 +10693,14 @@
       render();
       return;
     }
-    if (act === 'cmd-open') {
-      ui.cmdOpen = true;
-      ui.cmdQuery = '';
-      ui.cmdActive = 0;
-      ensureLiveMembers();
-      render();
-      return;
-    }
+    if (act === 'cmd-open') { openFind(); return; }
     if (act === 'cmd-close') { ui.cmdOpen = false; render(); return; }
+    if (act === 'cmd-checkin') { checkInPerson(el.getAttribute('data-id'), false); return; }
+    if (act === 'cmd-again') { ui.holdScroll = true; pullMemberSearch(ui.cmdQuery); render(); focusFind(); return; }
     if (act === 'cmd-go') {
       var cmdKind = el.getAttribute('data-kind') || 'page';
-      if (cmdKind === 'checkin') { checkInPerson(el.getAttribute('data-id'), false); return; }
+      if (cmdKind === 'more') { showAllFound(); return; }
+      if (cmdKind === 'lead') { goLead(el.getAttribute('data-id') || ''); return; }
       if (cmdKind === 'member') { goMember(el.getAttribute('data-id') || ''); return; }
       if (cmdKind === 'clock') { goClock(); return; }
       goPage({
@@ -10636,6 +10708,7 @@
         hash: el.getAttribute('data-hash') || '',
         pos: el.getAttribute('data-pos') || '',
         floor: el.getAttribute('data-floor') || '',
+        money: el.getAttribute('data-money') || '',
         settings: el.getAttribute('data-settings') === '1',
       });
       return;
@@ -11961,20 +12034,26 @@
     };
   }
 
-  function mergeMemberSearchHits(query) {
+  /** everySchool is Find. The other lists stay on the school that is picked, and on current students. */
+  function mergeMemberSearchHits(query, everySchool) {
     var q = String(query || '').trim().toLowerCase();
     if (!q || ui.memberSearchQuery !== q) return [];
     return (ui.memberSearchHits || []).filter(function (hit) {
       if (!hit || !hit.id) return false;
-      if (liveDesk() && !inView(hit.locationId)) return false;
-      return true;
+      if (everySchool) return maySeeSchool(hit.locationId);
+      if (hit.kind === 'lead' || hit.status === 'cancelled' || hit.status === 'inactive') return false;
+      return !liveDesk() || inView(hit.locationId);
     }).map(function (hit) {
       var place = uiLib.school(hit.locationId);
       return {
-        kind: 'member',
+        kind: hit.kind === 'lead' ? 'lead' : 'member',
         id: hit.id,
         title: hit.name || 'Student',
         hint: (hit.rank || 'Student') + (place && place.name ? ' · ' + place.name : ''),
+        belt: hit.rank || '',
+        age: hit.age,
+        parent: hit.parent || '',
+        status: hit.status || '',
         locationId: hit.locationId,
         familyName: hit.familyName || '',
         schoolName: place && place.name ? place.name : '',
@@ -11985,24 +12064,31 @@
 
   function pullMemberSearch(query) {
     var q = String(query || '').trim();
+    ui.memberSearchSeq += 1;
     if (!liveDesk() || !liveSignedIn() || q.length < 2) {
       ui.memberSearchHits = [];
       ui.memberSearchQuery = q.toLowerCase();
+      ui.memberSearchState = '';
       return;
     }
-    ui.memberSearchSeq += 1;
     var seq = ui.memberSearchSeq;
-    uiLib.api('/v1/members/search?q=' + encodeURIComponent(q) + '&limit=10').then(function (res) {
+    ui.memberSearchState = 'loading';
+    uiLib.api('/v1/members/search?q=' + encodeURIComponent(q) + '&limit=25&find=1').then(function (res) {
       if (seq !== ui.memberSearchSeq) return;
+      var ok = res.ok && res.body && Array.isArray(res.body.members);
+      ui.memberSearchState = ok ? 'ready' : 'error';
       ui.memberSearchQuery = q.toLowerCase();
-      ui.memberSearchHits = (res.ok && res.body && Array.isArray(res.body.members)) ? res.body.members : [];
+      ui.memberSearchHits = ok ? res.body.members : [];
       ui.holdScroll = true;
-      var activeId = document.activeElement && document.activeElement.id;
+      var box = document.activeElement;
+      var activeId = box && box.id;
+      var caret = -1;
+      try { caret = box && typeof box.selectionStart === 'number' ? box.selectionStart : -1; } catch (err) { /* inputs without selection */ }
       render();
       var again = activeId && document.getElementById(activeId);
       if (again) {
         again.focus();
-        try { again.setSelectionRange(again.value.length, again.value.length); } catch (err) { /* inputs without selection */ }
+        if (caret >= 0) try { again.setSelectionRange(caret, caret); } catch (err) { /* inputs without selection */ }
       }
     });
   }
@@ -12390,6 +12476,7 @@
     if (event.target.id === 'cmd-q') {
       ui.cmdQuery = event.target.value;
       ui.cmdActive = 0;
+      ui.cmdAll = false;
       ui.holdScroll = true;
       ensureLiveMembers();
       pullMemberSearch(ui.cmdQuery);
@@ -12774,17 +12861,13 @@
     if (meta && (key === 'k' || key === 'K')) {
       event.preventDefault();
       ui.cmdOpen = !ui.cmdOpen;
-      if (ui.cmdOpen) { ui.cmdQuery = ''; ui.cmdActive = 0; ensureLiveMembers(); }
+      if (ui.cmdOpen) { openFind(); return; }
       render();
       return;
     }
     if (!ui.cmdOpen && !typing && key === '/') {
       event.preventDefault();
-      ui.cmdOpen = true;
-      ui.cmdQuery = '';
-      ui.cmdActive = 0;
-      ensureLiveMembers();
-      render();
+      openFind();
       return;
     }
     if (!ui.cmdOpen && !ui.composeOpen && !typing && (key === 'c' || key === 'C') && !meta) {
@@ -12823,7 +12906,8 @@
     if (key === 'Enter' && results.length) {
       event.preventDefault();
       var picked = results[ui.cmdActive] || results[0];
-      if (picked.kind === 'checkin') checkInPerson(picked.id, false);
+      if (picked.kind === 'more') showAllFound();
+      else if (picked.kind === 'lead') goLead(picked.id);
       else if (picked.kind === 'member') goMember(picked.id);
       else if (picked.kind === 'clock') goClock();
       else goPage(picked);

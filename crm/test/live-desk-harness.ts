@@ -49,16 +49,36 @@ export function bootDesk(hash: string, first: Answer, width = 0) {
   const body = node();
   const session = memory();
   session.setItem('test', '1');
+  const onWindow: Record<string, Handler[]> = {};
+  const location = { href: 'https://staff.lvlupma.com/crm/' + hash, pathname: '/crm/', search: '', hash, hostname: 'staff.lvlupma.com', origin: 'https://staff.lvlupma.com' };
+  /** Enough of the browser's history for the Back button. */
+  const entries: { hash: string; state: unknown }[] = [{ hash, state: null }];
+  let at = 0;
+  const goTo = (value: string) => { location.hash = value; location.href = 'https://staff.lvlupma.com/crm/' + value; };
+  const write = (state: unknown, url: unknown) => ({ state, hash: url == null || url === '' ? location.hash : new URL(String(url), location.href).hash });
+  const step = (by: number) => {
+    if (!entries[at + by]) return;
+    at += by;
+    goTo(entries[at].hash);
+    setImmediate(() => { for (const fn of onWindow.popstate || []) fn({ state: entries[at].state }); });
+  };
+  const history = {
+    scrollRestoration: 'auto',
+    get state() { return entries[at].state; },
+    get length() { return entries.length; },
+    replaceState(state: unknown, _title: string, url?: string) { entries[at] = write(state, url); goTo(entries[at].hash); },
+    pushState(state: unknown, _title: string, url?: string) { entries.splice(at + 1, entries.length, write(state, url)); at += 1; goTo(entries[at].hash); },
+    back() { step(-1); }, forward() { step(1); },
+  };
   const context: Record<string, unknown> = {
     console, URL, URLSearchParams, Promise, Intl,
-    location: { href: 'https://staff.lvlupma.com/crm/' + hash, pathname: '/crm/', search: '', hash, hostname: 'staff.lvlupma.com', origin: 'https://staff.lvlupma.com' },
-    history: { replaceState() {}, pushState() {} },
+    location, history,
     navigator: { userAgent: 'test', clipboard: null },
     sessionStorage: session,
     localStorage: memory(),
     matchMedia: (query: string) => ({ matches: width > 0 && fits(query, width), addEventListener() {}, addListener() {} }),
     innerWidth: width || 1280, innerHeight: 900, scrollY: 0, scrollTo() {},
-    addEventListener() {}, removeEventListener() {},
+    addEventListener: (type: string, fn: Handler) => { (onWindow[type] = onWindow[type] || []).push(fn); }, removeEventListener() {},
     setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
     requestAnimationFrame: () => 0,
     document: {
@@ -106,6 +126,14 @@ export function bootDesk(hash: string, first: Answer, width = 0) {
       const el = { getAttribute: (name: string) => (name === 'data-act' ? act : attrs[name] ?? null), closest: (_sel: string): unknown => null, classList: { contains: () => false } };
       el.closest = (sel: string) => (sel === '[data-act]' ? el : null);
       for (const fn of handlers.click || []) fn({ target: el, preventDefault() {}, stopPropagation() {} });
+    },
+    /** The address after the #, and how many steps Back would take. */
+    where: () => location.hash,
+    depth: () => at,
+    back() { history.back(); },
+    forward() { history.forward(); },
+    press(key: string) {
+      for (const fn of handlers.keydown || []) fn({ key, target: { tagName: 'INPUT' }, preventDefault() {}, stopPropagation() {} });
     },
     /** Types in a box, flips a switch (boolean), or picks from a list. */
     type(act: string, attrs: Record<string, string>, value: string | boolean) {

@@ -56,17 +56,6 @@ test('the door desk finds a real student and checks them in', async () => {
   assert.match(page.text(), /In at 4:32 PM/);
 });
 
-test('Find checks in the student it found', async () => {
-  const page = await desk('#today', checkin(() => recorded));
-  await page.click('cmd-open');
-  page.typeInto('cmd-q', 'ana');
-  await page.settle();
-  assert.match(page.text(), /Check in Ana Alder/);
-  await page.click('cmd-go', { 'data-kind': 'checkin', 'data-id': ANA });
-  assert.equal(page.posts('/v1/checkins').length, 1);
-  assert.match(page.text(), /In at 4:32 PM/);
-});
-
 test('a check-in that did not save never says In', async () => {
   for (const [reply, says] of [
     [refuse(503, 'checkin_disabled'), /not turned on yet, so Ana Alder was not checked in/],
@@ -257,7 +246,7 @@ test('a refusal is shown even when another student’s profile is open', async (
   await page.click('cmd-open');
   page.typeInto('cmd-q', 'ana');
   await page.settle();
-  await page.click('cmd-go', { 'data-kind': 'checkin', 'data-id': ANA });
+  await page.click('ci-go', who);
   assert.equal(page.posts('/v1/checkins').length, 1);
   assert.match(page.html(), /class="drawer"/);
   assert.match(page.text(), /Ana Alder needs to sign a waiver first\. Nothing was recorded/);
