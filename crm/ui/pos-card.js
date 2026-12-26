@@ -367,5 +367,5 @@
     document.addEventListener('focusin', function (event) { if (event.target && FIELDS.indexOf(event.target.id) >= 0) reveal(event.target); });
   }
 
-  root.CrmPosCard = { html: html, handle: handle, onInput: onInput, check: check, read: read, clear: clear, fill: fill, holds: holds, name: name };
+  root.CrmPosCard = { html: html, handle: handle, onInput: onInput, check: check, read: read, clear: clear, fill: fill, holds: holds, reveal: reveal, name: name };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

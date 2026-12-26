@@ -299,6 +299,21 @@ test('a box that takes the typing is never left behind the charge button', async
   assert.deepEqual(moved, ['pc-exp center', 'pc-cvv center']);
 });
 
+test('the reason a payment stopped is scrolled out from behind the charge button, once', async () => {
+  const desk = await open({ charge: () => declined('Visa ending 4242') });
+  await desk.walkIn();
+  desk.boxes({ ...desk.card, 'pc-name': 'Kim Sample' });
+  const moved: string[] = [];
+  const at = (top: number, height = 48) => () => ({ top, bottom: top + height });
+  const note = { closest: () => cart, getBoundingClientRect: at(740), scrollIntoView: (how: { block: string }) => { moved.push(how.block); } };
+  const cart: any = { scrollTop: 300, contains: () => false, getBoundingClientRect: at(40, 772), querySelector: (what: string) => (what === '.pos-sale-note' ? note : { getBoundingClientRect: at(749) }) };
+  desk.fields['pos-cart'] = cart;
+  desk.tap('pos-checkout');
+  assert.match(await desk.draw(), /pos-sale-note" role="status">The bank did not approve/);
+  await desk.draw();
+  assert.deepEqual([moved, cart.scrollTop], [['center'], 300]);
+});
+
 test('the card is kept for the family only when the box is ticked, after the charge, and never as the default', async () => {
   const saved = () => ({ ok: true, status: 201, body: { persisted: true, message: null } });
   for (const [tick, answer, words] of [[false, saved, /charged to Visa ending 4242\.(?! The card)/], [true, saved, /The card is saved for the family\./],

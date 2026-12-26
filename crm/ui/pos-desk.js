@@ -151,6 +151,8 @@
   var PAGE_SIZE = 24;
   var shown = PAGE_SIZE;
   var saleNote = '';
+  /** The payment was just stopped, so the reason has to be in view. */
+  var noteNew = false;
   var deskLines = liveDeskBoot ? [] : cloneItems(SEED_DESK);
   /** '' means load it the next time Orders is shown. */
   var deskState = '';
@@ -1153,7 +1155,7 @@
   function justAdded() { return addedAt && Date.now() - addedAt < 2500 ? '<span class="pos-added" role="status">Added</span>' : ''; }
 
   function noteHtml(ctx) {
-    return saleNote ? '<p class="' + (receipt ? 'meta' : 'note') + '" role="status">' + ctx.esc(saleNote) + '</p>' +
+    return saleNote ? '<p class="' + (receipt ? 'meta' : 'note') + ' pos-sale-note" role="status">' + ctx.esc(saleNote) + '</p>' +
       (offerNew && payMethod === 'card' && newCardOn(ctx) ? '<button type="button" class="big" data-act="pos-pay" data-id="new">Use a different card</button>' : '') : '';
   }
 
@@ -1250,10 +1252,15 @@
     if (typeof document === 'undefined' || (receipt && !cart.length)) return;
     var before = document.getElementById('pos-cart');
     var y = before ? before.scrollTop : 0;
-    if (!y) return;
+    var show = noteNew;
+    noteNew = false;
+    if (!y && !show) return;
     Promise.resolve().then(function () {
       var after = document.getElementById('pos-cart');
-      if (after) after.scrollTop = y;
+      if (after && y) after.scrollTop = y;
+      var note = show && after && after.querySelector('.pos-sale-note');
+      // A card box that needs fixing has the cursor, and it is already in view.
+      if (note && cardForm() && !after.contains(document.activeElement)) cardForm().reveal(note);
     });
   }
 
@@ -1983,6 +1990,7 @@
     if (!unsure) sent = null;
     saleUnsure = unsure || '';
     saleNote = message;
+    noteNew = true;
     tell(ctx, 'bad', message);
     return null;
   }
