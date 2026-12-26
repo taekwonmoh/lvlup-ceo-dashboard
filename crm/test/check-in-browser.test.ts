@@ -88,6 +88,7 @@ const server = createServer(async (req, res) => {
   res.end(readFileSync(file));
 });
 let last = 0;
+let asked = 0;
 const waiting = new Map<number, (message: any) => void>();
 const send = (method: string, params: object = {}) => new Promise<any>((resolve, reject) => {
   waiting.set(last += 1, message => (message.error ? reject(new Error(message.error.message)) : resolve(message.result)));
@@ -130,6 +131,12 @@ before(async () => {
   const pages = await (await fetch(`http://127.0.0.1:${port}/json`)).json() as any[];
   ws = new WebSocket(pages.find(row => row.type === 'page').webSocketDebuggerUrl);
   await new Promise(resolve => ws.addEventListener('open', resolve));
+  // The page asks before a note that is not saved is left behind. Here the answer is always to leave.
+  ws.addEventListener('message', event => {
+    if (JSON.parse(String(event.data)).method !== 'Page.javascriptDialogOpening') return;
+    asked += 1;
+    void send('Page.handleJavaScriptDialog', { accept: true });
+  });
   ws.addEventListener('message', event => { const message = JSON.parse(String(event.data)); waiting.get(message.id)?.(message); waiting.delete(message.id); });
   await send('Page.enable');
   // Every call of the page goes to this file, before the page asks anything.
@@ -196,6 +203,10 @@ test('messages that arrive late, and a brother’s check-in, leave the note and 
   await until(`document.querySelector('.ci-bar [data-act="ci-undo"]')`);
   assert.equal(await note(), was);
   chatsWait = 0;
+  asked = 0;
+  await send('Page.navigate', { url: 'about:blank' });
+  await until("location.href === 'about:blank'");
+  assert.equal(asked, 1, 'the browser asks before the note is lost');
 });
 
 test('two classes at one time: the list under their buttons stays where it is at every phone width', { skip }, async () => {
