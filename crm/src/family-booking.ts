@@ -85,6 +85,7 @@ import {
   type CheckoutDeps, type CheckoutEnv,
 } from './event-checkout.ts';
 import { ORDER_MONEY_BACK, readEventOrder } from './event-orders.ts';
+import { pickEventsFirst, tournamentOf, TOURNAMENT_SQL, withTournament } from './tournament-entries.ts';
 import {
   assertBookingWindow,
   loadSchoolBookingSettings,
@@ -585,7 +586,7 @@ export async function loadPublicEventById(db: Sql, eventId: string): Promise<Pub
     `select id, slug, name, brand, location_id, event_type, starts_on::text as starts_on, ends_on::text as ends_on,
             start_time, end_time, description, capacity, registered,
             price_cents, member_price_cents, non_member_price_cents, published, spots_display, custom_fields,
-            all_schools, show_in_lvlup_member_portal
+            all_schools, show_in_lvlup_member_portal, ${TOURNAMENT_SQL}
      from events where id = $1 limit 1`,
     [id],
   );
@@ -605,7 +606,7 @@ export async function loadPublicEventById(db: Sql, eventId: string): Promise<Pub
     capacity: nullableInt(t.capacity),
     sort: intOr(t.sort, 0),
   }));
-  return {
+  return withTournament<PublicEvent>({
     id: String(row.id),
     slug: String(row.slug ?? ''),
     name: String(row.name ?? ''),
@@ -626,7 +627,7 @@ export async function loadPublicEventById(db: Sql, eventId: string): Promise<Pub
     spotsDisplay: (['precise', 'half', 'limited', 'none'].includes(String(row.spots_display))
       ? String(row.spots_display) : 'precise') as PublicEvent['spotsDisplay'],
     customFields: readCustomFields((row as Record<string, unknown>).custom_fields),
-  };
+  }, tournamentOf(row as Record<string, unknown>));
 }
 
 /**
@@ -647,6 +648,7 @@ export async function registerFamilyForEvent(
   const members = await resolveFamilySelection(pool, actor, input.memberIds);
   const event = await loadPublicEventById(pool, String(input.eventId == null ? '' : input.eventId));
   if (!event) throw new CrmError(404, 'not_found', 'Event not found.');
+  if (event.tournament && input.waitlist !== true && familyEventWriteEnabled(env)) throw pickEventsFirst(event.tournament);
   const visibility = await pool.query(
     `select location_id, all_schools, show_in_lvlup_member_portal, brand, name, cancelled_at, instructor_id, published, starts_on::text as first_day,
             coalesce(member_price_cents, price_cents, (select default_price_cents from private_lesson_instructors where id = events.instructor_id)) as lesson_price_cents
@@ -1414,7 +1416,7 @@ export async function listFamilyEvents(
             start_time, end_time, description, capacity, registered,
             price_cents, member_price_cents, non_member_price_cents, published,
             all_schools, show_in_lvlup_member_portal, photo_url,
-            hidden_from_students, cancelled_at, featured
+            hidden_from_students, cancelled_at, featured, ${TOURNAMENT_SQL}
        from events
       where published = true
         and hidden_from_students is not true
@@ -1437,7 +1439,9 @@ export async function listFamilyEvents(
     : [];
   return {
     events: visible.map(row => {
-      const options = tiers.filter(tier => tier.event_id === row.id).map(tier => ({ id: String(tier.id), name: String(tier.name || ''), amountCents: Number(tier.amount_cents) || 0 }));
+      const tournament = tournamentOf(row);
+      const from = tournament && withTournament({ memberPriceCents: 0, nonMemberPriceCents: 0, tiers: [] }, tournament);
+      const options = tournament ? [] : tiers.filter(tier => tier.event_id === row.id).map(tier => ({ id: String(tier.id), name: String(tier.name || ''), amountCents: Number(tier.amount_cents) || 0 }));
       const costs = options.length ? options.some(option => option.amountCents > 0) : Number(row.member_price_cents ?? row.price_cents ?? 0) > 0;
       const brand = row.brand === 'goninja' ? 'goninja' as const : 'lvlup' as const;
       const slug = row.slug == null ? null : String(row.slug);
@@ -1463,12 +1467,16 @@ export async function listFamilyEvents(
         publicUrl: slug ? publicEventUrl(brand, slug) : null,
         capacity: row.capacity == null ? null : Number(row.capacity),
         registered: Number(row.registered || 0),
-        memberPriceCents: Number(row.member_price_cents ?? row.price_cents ?? 0),
-        nonMemberPriceCents: Number(row.non_member_price_cents ?? row.price_cents ?? 0),
+        memberPriceCents: from ? from.memberPriceCents : Number(row.member_price_cents ?? row.price_cents ?? 0),
+        nonMemberPriceCents: from ? from.nonMemberPriceCents : Number(row.non_member_price_cents ?? row.price_cents ?? 0),
         featured: row.featured === true,
+        // Set for a tournament: the prices above are "from" prices, and the quote asks which events.
+        ...(tournament ? { tournament: { open: tournament.open, payHost: tournament.rules.paidTo === 'host' } } : {}),
         // It costs money and the school takes payment here. The price is read again before anything
         // is charged. A free event is signed up for the usual way.
-        payOnline: costs && online.has(row.location_id == null ? members[0]?.locationId ?? '' : String(row.location_id)),
+        payOnline: tournament
+          ? tournament.open && familyEventWriteEnabled(env) && (tournament.rules.paidTo === 'host' || online.has(row.location_id == null ? members[0]?.locationId ?? '' : String(row.location_id)))
+          : costs && online.has(row.location_id == null ? members[0]?.locationId ?? '' : String(row.location_id)),
         tiers: options,
       };
     }),

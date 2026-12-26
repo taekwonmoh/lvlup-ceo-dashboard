@@ -53,6 +53,7 @@ import { dbOutboundLog } from './outbound-log.ts';
 import { isSuppressed } from './message-suppressions.ts';
 import { resendSender } from './email-resend.ts';
 import { schoolSender } from './school-senders.ts';
+import { entriesDue, pickEventsFirst } from './tournament-entries.ts';
 
 export type EventRegistrationEnv = OutboundEnv & RegistrationBillingEnv & {
   /** Gates the register / cancel / move WRITES. Default off. While off the writes draft only. */
@@ -425,11 +426,13 @@ async function loadRoster(pool: SqlPool, actor: Actor, found: PublicEvent, enabl
     `select id::text as id from event_registrations where event_id = $1 and order_id is null and source is null
         and coalesce(amount_paid_cents, 0) = 0 and coalesce(payment_status, '') not in ('paid', 'free')`, [event.id],
   )).rows.map(row => String(row.id)));
+  // In a tournament everybody has a price of their own. Null cents: they have not picked events yet.
+  const due = event.tournament ? await entriesDue(pool, event.id) : null;
   const attendees = records.map(row => {
     const payment = paid.get(row.id) ?? null;
     return {
       ...toRosterAttendee(row), name: payment?.guestName || row.name, payment: payment && seesPayment(actor, payment) ? payment : null,
-      unpaid: row.status === 'registered' && noPayment.has(row.id) && !(payment && keptOf(payment) > 0) && (!event.locationId || moneyReaches(actor, event.locationId)) ? spotPrice(event, row.kind === 'member' ? 'member' : 'guest') : null,
+      unpaid: row.status === 'registered' && noPayment.has(row.id) && !(payment && keptOf(payment) > 0) && (!event.locationId || moneyReaches(actor, event.locationId)) ? (due ? (due.has(row.id) ? due.get(row.id)! : { amountCents: null }) : spotPrice(event, row.kind === 'member' ? 'member' : 'guest')) : null,
     };
   });
   return {
@@ -484,6 +487,13 @@ async function createGuestLead(pool: Sql, guest: CleanGuest, locationId: string)
   return String(inserted.rows[0].id);
 }
 
+/** What a tournament sign-up adds: its price, and more to lock and to save in the same transaction. All or nothing. */
+export type AlsoSave = {
+  priceCents: number;
+  lock: (client: Sql) => Promise<void>;
+  save: (client: Sql, registrationId: string, status: RegistrationDraft['status']) => Promise<void>;
+};
+
 /**
  * Persist a registration. The event is locked and counted first, so a spot held for a family
  * who is paying right now is not given away. Answers the status it was really saved with.
@@ -497,6 +507,7 @@ async function persistRegistration(
   actor: Actor,
   overrideReason: unknown,
   forceWaitlist: boolean,
+  also?: AlsoSave,
 ): Promise<{ id: string; status: RegistrationDraft['status'] }> {
   let familyId: string | null = null;
   if (draft.attendee.kind === 'member') {
@@ -515,6 +526,7 @@ async function persistRegistration(
     });
   }
   return withTx(pool, async client => {
+    await also?.lock(client);
     const left = await lockEventForStaff(client, event.id);
     const status = forceWaitlist || left < 1 ? 'waitlisted' : 'registered';
     let registrationId: string;
@@ -538,6 +550,7 @@ async function persistRegistration(
     if (status === 'registered') {
       await client.query('update events set registered = coalesce(registered, 0) + 1 where id = $1', [event.id]);
     }
+    await also?.save(client, registrationId, status);
     return { id: registrationId, status };
   });
 }
@@ -1026,6 +1039,8 @@ export type RegistrationHandlerInput = {
   body: Record<string, unknown>;
   pool: SqlPool;
   env: EventRegistrationEnv | undefined;
+  /** Set by tournament-staff.ts. */
+  also?: AlsoSave;
 };
 
 export async function handleEventRegistration(input: RegistrationHandlerInput): Promise<{ status: number; body: unknown }> {
@@ -1061,7 +1076,12 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
 
   // POST /v1/events/:id/register — validate + price; persist only when enabled.
   if (method === 'POST' && parts[3] === 'register') {
+    if (event.tournament && !input.also && !wantsWaitlist(input.body as RegisterInput)) throw pickEventsFirst({ ...event.tournament, open: true });
     const draft = buildRegistrationDraft(event, input.body as RegisterInput);
+    if (input.also) {
+      draft.priceCents = input.also.priceCents;
+      draft.posLine = null;
+    }
     if (!enabled) {
       return {
         status: 200,
@@ -1086,6 +1106,7 @@ export async function handleEventRegistration(input: RegistrationHandlerInput): 
       actor,
       (input.body as RegisterInput).overrideReason,
       wantsWaitlist(input.body as RegisterInput),
+      input.also,
     );
     return {
       status: 201,

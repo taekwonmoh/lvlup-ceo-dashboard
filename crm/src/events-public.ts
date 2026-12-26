@@ -36,6 +36,7 @@ import { handlePublicCheckout, isPublicCheckoutPath, publicPaymentOn, type Check
 import { refuseEventOnHold } from './hold-gate.ts';
 import { isPrivateLessonRow } from './private-lessons.ts';
 import { cardRequiredToBook, enforceRegistration, type RegistrationBillingEnv } from './registration-eligibility.ts';
+import { BELT_CHOICES, pickEventsFirst, tournamentOf, TOURNAMENT_SQL, withTournament, type Tournament } from './tournament-entries.ts';
 
 export type PublicBookingEnv = RegistrationBillingEnv & CheckoutEnv;
 
@@ -72,6 +73,8 @@ export type PublicEvent = {
   customFields: CustomField[];
   /** Only families signed in to the member app may sign up. */
   membersOnly?: boolean;
+  /** Set for an active tournament: people pick events, and the price comes from these rules. */
+  tournament?: Tournament | null;
 };
 
 export type Buyer = 'member' | 'guest';
@@ -104,7 +107,7 @@ function mapTier(row: Record<string, unknown>): PublicTier {
 }
 
 function mapEvent(row: Record<string, unknown>, tiers: PublicTier[]): PublicEvent {
-  return {
+  return withTournament<PublicEvent>({
     id: String(row.id),
     slug: String(row.slug ?? ''),
     name: String(row.name ?? ''),
@@ -126,14 +129,15 @@ function mapEvent(row: Record<string, unknown>, tiers: PublicTier[]): PublicEven
       ? String(row.spots_display) : 'precise') as SpotsDisplay,
     customFields: readCustomFields(row.custom_fields),
     membersOnly: row.audience === 'members',
-  };
+  }, tournamentOf(row));
 }
 
 // Dates as text: a date column otherwise arrives as a Date, which no page can print.
 const EVENT_SELECT =
   `select id, slug, name, brand, location_id, event_type, starts_on::text as starts_on, ends_on::text as ends_on,
           start_time, end_time, description, capacity, registered,
-          price_cents, member_price_cents, non_member_price_cents, published, spots_display, custom_fields, audience
+          price_cents, member_price_cents, non_member_price_cents, published, spots_display, custom_fields, audience,
+          ${TOURNAMENT_SQL}
    from events`;
 
 /** Shared loader: one event row by a unique column, plus its active price tiers. */
@@ -277,6 +281,8 @@ export function publicEventView(event: PublicEvent) {
     customFields: event.customFields,
     published: event.published,
     audience: event.membersOnly ? 'members' : 'public',
+    // The prices above are then "from" prices. What one person pays comes from the quote.
+    ...(event.tournament ? { tournament: { open: event.tournament.open, visitors: event.tournament.rules.visitors, payHost: event.tournament.rules.paidTo === 'host', belts: BELT_CHOICES } } : {}),
   };
 }
 
@@ -553,6 +559,7 @@ export async function handleEventsPublic(input: {
     if (!eventBookingEnabled(env)) {
       return { status: 200, body: { booking: preview, persisted: false, charges: false } };
     }
+    if (event.tournament && body.waitlist !== true) throw pickEventsFirst(event.tournament);
     // The list price decides, not a promo code: a code's limit is only counted when paying online.
     const listCents = priceToJoin(event, preview.buyer, preview.tierId);
     const takesPayment = await publicPaymentOn(pool, env, event);
