@@ -253,6 +253,11 @@
     if (which === 'lvlup') return '<img class="sd-logo lv" src="../../images/lvlup-logo.png" alt="">';
     return '<span class="sd-all">All ' + (listOf('lvlup').length + listOf('goninja').length) + '</span>';
   }
+  /** Both logos, LVLUP then Go Ninja. The phone keeps the word Both: its button is light, and the Go Ninja logo is white. */
+  function bothMarks(where) {
+    if (where === 'phone') return '<strong class="sd-both">Both</strong>';
+    return '<span class="sd-pair">' + mark('lvlup') + mark('goninja') + '</span>';
+  }
   function about(which) {
     if (which === 'goninja') return listOf('goninja').map(name).join(' and ');
     if (which === 'lvlup') { var n = listOf('lvlup').length; return n === 1 ? name(listOf('lvlup')[0]) : n + ' schools'; }
@@ -276,7 +281,7 @@
     if (where === 'more') return '<div class="sd-switch sd-more" role="group" aria-label="Choose a side"><p class="rail-label">LVLUP or Go Ninja</p>' + choices(ctx, where) + '</div>';
     var open = openAt === where;
     return '<div class="sd-switch sd-' + where + '"><button type="button" id="sd-btn-' + where + '" class="sd-now ' + side + '" data-act="sd-menu" data-where="' + where + '" aria-expanded="' + open + '" aria-label="' + TITLE[side] + '. Change to another side">' +
-      (side === 'both' ? '<strong class="sd-both">Both</strong>' : mark(side)) + arrows() + '</button>' +
+      (side === 'both' ? bothMarks(where) : mark(side)) + arrows() + '</button>' +
       (open ? '<div class="sd-list" role="group" aria-label="Choose a side">' + choices(ctx, where) + '</div>' : '') + '</div>';
   }
 

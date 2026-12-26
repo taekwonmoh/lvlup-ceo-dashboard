@@ -21,6 +21,36 @@ export function kid(n: number, first: string, last: string, more: Row = {}): Row
   };
 }
 
+/** Invented Go Ninja months. Amounts are made up and are not live figures. */
+function ninjaToday(S: Row, query: URLSearchParams) {
+  const money = S.may?.money !== false;
+  const place = query.get('locationId') || '';
+  const keys: string[] = [];
+  const [year, month] = TODAY.split('-').map(Number);
+  for (let i = 11; i >= 0; i -= 1) {
+    const dt = new Date(Date.UTC(year, month - 1 - i, 1));
+    keys.push(`${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`);
+  }
+  const months = keys.map((key, i) => {
+    const revenueCents = 10000 * (i + 1);
+    const row: Row = { key, label: key.slice(5), afterSchoolKids: place === 'goninjaV' ? undefined : 4 + (i % 3), parties: 1 + (i % 4) };
+    if (place === 'goninjaV') delete row.afterSchoolKids;
+    if (money) {
+      row.revenueCents = revenueCents;
+      row.collected = { taxCents: 0, feeCents: 0, totalCents: revenueCents, refundedCents: 0 };
+    }
+    return row;
+  });
+  const last = months[months.length - 1];
+  return {
+    enabled: true, source: 'crm', live: true, sample: false, asOf: TODAY, month: TODAY.slice(0, 7),
+    ...(money ? { revenueCents: last.revenueCents, collected: last.collected } : { revenueCents: null, collected: null }),
+    ...(money && S.moneySchools ? { revenueSchools: S.moneySchools } : {}),
+    headcount: 2, classesToday: 0, attendanceToday: 0, trialsThisWeek: 0, leads: 0, failedPayments: 0,
+    recentCheckins: [], schools: [{ locationId: 'goninjaW', members: 2 }], months, charges: false,
+  };
+}
+
 export function ninja(more: Row = {}) {
   const S: Row = {
     who: { role: 'admin', platformRole: 'owner' }, sides: SIDES, may: { facts: true, takeOffMayNot: true, pickupNames: true, money: true, same: true }, spots: true, paidOther: true, canCheckIn: true,
@@ -206,6 +236,7 @@ export function ninja(more: Row = {}) {
       return ok({ times: S.noParties ? [] : w ? [{ slotId: id(610), date: TODAY, time: '10:00', end: '12:00', state: 'booked', party: party(1, 'Nora', 8, 14, 4) }, { slotId: id(611), date: ahead(3), time: '12:30', end: '14:30', state: 'booked', party: party(2, 'Eli', 6, 9, 0) }] : [{ slotId: id(612), date: ahead(3), time: '10:00', end: '12:00', state: 'booked', party: party(3, 'Hugo', 7, 11, 0) }], attention: { paidWithoutTime: [], beingChecked: [], needsCheck: [], refundsOwed: [] }, may: { book: true } });
     }
     if (path.startsWith('/v1/goninja/')) return goNinja(method, path, body || {}, query);
+    if (path === '/v1/desk/today' && query.get('side') === 'goninja') return ok(ninjaToday(S, query));
     return full(path);
   };
   return S;

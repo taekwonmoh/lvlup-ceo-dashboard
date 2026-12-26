@@ -202,6 +202,81 @@ test('on a phone the Go Ninja side keeps its two rows: the switch, then the loca
   }
 });
 
+test('Both shows the two logos on the dark menu, and the word Both on a phone', { skip }, async () => {
+  const logos = () => run(`(() => {
+    const btn = document.querySelector(window.innerWidth < 768 ? '.sd-phone .sd-now' : '.rail .sd-now');
+    const pair = btn && btn.querySelector('.sd-pair');
+    const imgs = [...(btn ? btn.querySelectorAll('img.sd-logo') : [])];
+    const arrows = btn && btn.querySelector('.sd-arrows');
+    const box = el => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height }; };
+    const wide = document.documentElement.clientWidth;
+    return {
+      wide, both: !!(btn && btn.querySelector('.sd-both')),
+      logos: imgs.map(img => ({ cls: img.className, loaded: img.naturalWidth > 0, ...box(img) })),
+      arrows: arrows ? box(arrows) : null, btn: btn ? box(btn) : null, pair: pair ? box(pair) : null,
+      rail: document.querySelector('.rail') ? box(document.querySelector('.rail')) : null,
+    };
+  })()`);
+  const overlap = (a: any, b: any) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+  for (const [width, height] of [[1440, 900], [1181, 800], [1024, 768], [820, 1180]]) {
+    const words = `Both at ${width}x${height}`;
+    await open('both', width, height);
+    const seen = await logos();
+    assert.equal(seen.both, false, words);
+    assert.equal(seen.logos.length, 2, `${words}: ${JSON.stringify(seen.logos)}`);
+    assert.ok(seen.logos.every((img: any) => img.loaded && img.width > 0 && img.height > 0), `${words}: a logo did not load`);
+    const [lv, go] = seen.logos;
+    assert.match(lv.cls, /\blv\b/);
+    assert.match(go.cls, /\bgo\b/);
+    const narrow = width >= 768 && width <= 1023;
+    if (narrow) assert.ok(lv.bottom <= go.top + 1, `${words}: LVLUP is not above Go Ninja ${JSON.stringify(seen.logos)}`);
+    else assert.ok(lv.right <= go.left + 1, `${words}: LVLUP is not left of Go Ninja ${JSON.stringify(seen.logos)}`);
+    assert.equal(overlap(lv, go), false, `${words}: the logos overlap`);
+    if (seen.arrows) {
+      assert.equal(overlap(lv, seen.arrows), false, `${words}: LVLUP overlaps the arrows`);
+      assert.equal(overlap(go, seen.arrows), false, `${words}: Go Ninja overlaps the arrows`);
+    }
+    for (const img of seen.logos) {
+      assert.ok(img.left >= seen.btn.left - 0.5 && img.right <= seen.btn.right + 0.5 && img.top >= seen.btn.top - 0.5 && img.bottom <= seen.btn.bottom + 0.5, `${words}: a logo is cut off ${JSON.stringify(img)} in ${JSON.stringify(seen.btn)}`);
+      assert.ok(img.right <= seen.wide, `${words}: a logo is wider than the page`);
+      if (seen.rail) assert.ok(img.left >= seen.rail.left - 0.5 && img.right <= seen.rail.right + 0.5, `${words}: a logo is wider than the menu`);
+    }
+    if (width === 1440) {
+      const rail = await look();
+      assert.deepEqual([rail.rail.top, rail.rail.bottom], [97, 900], words);
+    }
+  }
+  await open('both', 375, 812);
+  const phone = await logos();
+  assert.equal(phone.both, true);
+  assert.equal(phone.logos.length, 0);
+  for (const side of ['lvlup', 'goninja'] as const) {
+    await open(side, 1440, 900);
+    const one = await logos();
+    assert.equal(one.logos.length, 1, side);
+    assert.equal(one.both, false, side);
+    assert.equal(one.logos[0].loaded, true, side);
+  }
+});
+
+test('Go Ninja Today shows revenue at a computer, an iPad and a phone', { skip }, async () => {
+  for (const [width, height] of [[1440, 900], [820, 1180], [375, 812]]) {
+    await open('goninja', width, height);
+    await until("!!document.querySelector('.gn-numbers') && /total revenue/i.test(document.querySelector('.gn-numbers').innerText)");
+    const seen = await run(`(() => {
+      const box = document.querySelector('.gn-numbers');
+      const r = box.getBoundingClientRect();
+      const text = box.innerText;
+      return { wide: document.documentElement.clientWidth, left: r.left, right: r.right, text, six: !!box.querySelector('[data-months="6"]'), twelve: !!box.querySelector('[data-months="12"]') };
+    })()`);
+    assert.equal(seen.six && seen.twelve, true, String(width));
+    assert.match(seen.text, /total revenue/i);
+    assert.match(seen.text, /revenue this month/i);
+    assert.ok(seen.left >= 0 && seen.right <= seen.wide + 1, `${width}: the numbers are cut off`);
+    assert.equal(/NaN/.test(seen.text), false, String(width));
+  }
+});
+
 test('a login without the switch has release 3 on a phone, letter for letter', { skip }, async () => {
   for (const [width, height] of [[375, 812], [767, 900]]) {
     await open('none', width, height);

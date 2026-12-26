@@ -22,6 +22,11 @@ export type StaffAccessMap = {
 export type Actor = {
   role: Role;
   email: string;
+  /**
+   * True only when Google's signed token says `email_verified: true`. Set by the Firebase check
+   * (worker/src/firebase-certs.ts) and nowhere else. Missing is not verified.
+   */
+  emailVerified?: boolean;
   locationIds: string[];
   familyIds: string[];
   memberId: string | null;

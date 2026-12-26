@@ -2583,7 +2583,9 @@ export async function dispatchCrm(input: {
     }
 
     if (method === 'GET' && url.pathname === '/v1/me') {
-      return { status: 200, body: actor };
+      // The answer of before, key for key. `emailVerified` is only for the Worker's own checks.
+      const { emailVerified: _own, ...me } = actor;
+      return { status: 200, body: me };
     }
     // Member-facing billing self-service (member-billing). Member/guardian scoped:
     // a signed-in member or guardian sees ONLY their own family's billing, and a
