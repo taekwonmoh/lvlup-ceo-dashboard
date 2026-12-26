@@ -854,7 +854,7 @@
   function earlierHtml(ctx) {
     if (!earlier) return '';
     if (!earlier.state) return '<p class="note" role="status">A charge of ' + ctx.esc(ctx.money(earlier.cents)) + ' was just started. Wait for the answer before you charge again.</p>';
-    return '<div class="note" role="status"><p>' + ctx.esc(earlier.said) + '</p><button type="button" class="big" data-act="pos-earlier-close">Close</button></div>';
+    return '<div class="note pos-earlier" role="status"><p>' + ctx.esc(earlier.said) + '</p><button type="button" class="big" data-act="pos-earlier-close">Close</button></div>';
   }
 
   function clearSaleState() {
