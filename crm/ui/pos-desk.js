@@ -117,6 +117,8 @@
   var finding = false;
   /** Phone and iPad upright: the cart is a sheet, and it is up. */
   var cartOpen = false;
+  /** The cart comes to $0.00, so there is no card to ask for. Set on every draw. */
+  var nothingDue = false;
   /** The item whose sizes are showing, and the size staff tapped that has none left. */
   var sizesFor = '';
   var noneLeft = '';
@@ -812,6 +814,7 @@
 
   /** What the bar at the top says after the name. The charge button uses the same words. */
   function payingWith() {
+    if (nothingDue) return 'no charge';
     var method = payCard();
     if (method) return methodName(method);
     return { cash: 'cash', check: 'a check', preview: 'no charge' }[payMethod] || '';
@@ -869,7 +872,7 @@
   }
 
   function payPicker(ctx) {
-    if (buyer.kind === 'none' || locked()) return '';
+    if (buyer.kind === 'none' || nothingDue || locked()) return '';
     var choices = payChoices(ctx);
     var cardless = ctx.live && !choices.some(function (row) { return row[0] !== 'preview'; });
     return '<div class="chips pos-ways" role="group" aria-label="Payment">' + choices.map(function (row) {
@@ -880,7 +883,7 @@
 
   /** The form for a card that is not saved. Kept for the family only when staff tick the box, at the student's own school. */
   function newCardHtml(ctx) {
-    if (payMethod !== 'new' || locked() || !newCardOn(ctx)) return '';
+    if (payMethod !== 'new' || nothingDue || locked() || !newCardOn(ctx)) return '';
     var row = buyerRow(ctx);
     return cardForm().html(ctx, {
       school: sellingSchool(ctx), busy: saleBusy, walkIn: buyer.kind === 'guest', name: (due && due.who) || '',
@@ -978,7 +981,7 @@
 
   function savedPicker(ctx) {
     var esc = ctx.esc;
-    if (!ctx.live || payMethod !== 'card' || locked()) return '';
+    if (!ctx.live || payMethod !== 'card' || nothingDue || locked()) return '';
     var row = buyerRow(ctx);
     var school = sellingSchool(ctx);
     if (!row) return '';
@@ -1221,6 +1224,7 @@
       schoolId: schoolId, lines: lines, quote: quote, tax: tax, total: quote.totalCents + tax, promoProblem: promoFor(schoolId).problem,
       short: schoolId ? planSale(books(), schoolId, lines).short : [],
     };
+    nothingDue = lines.length > 0 && !miscOpen && sale.total === 0;
     keepSheetPlace();
     return '<section class="pos-register' + (cartBar(ctx, sale) ? ' has-bar' : '') + '" aria-label="Register">' +
       '<div class="pos-floor"><div class="pos-shelf">' + whoBar(ctx) +
@@ -1983,7 +1987,7 @@
    * The number itself never comes back here.
    */
   function pay(ctx, payer, school, cents, run) {
-    var isNew = payer.method === 'new';
+    var isNew = payer.method === 'new' && cents > 0;
     if (isNew && !cardForm().check()) return stopSale(ctx, 'Check the card first. Nothing was charged.');
     sent = { payer: payer, school: school, cents: cents, shown: onPage(), run: run };
     finding = false;

@@ -271,6 +271,20 @@ test('a card number typed or swiped into the name, the email, or a description n
   }
 });
 
+test('a sale that comes to nothing never asks for a card', async () => {
+  const desk = await open({ answer: call => (call.path === '/v1/shop/promos' ? { ok: true, status: 200, body: { promos: [{ code: 'FREE', kind: 'percent', percent: 100, brand: 'shared', active: true }] } } : null) });
+  await desk.walkIn();
+  desk.type('pos-promo', 'FREE');
+  const html = await desk.draw();
+  assert.doesNotMatch(html, /pc-num|data-act="pos-pay"/);
+  assert.match(html.replace(/<[^>]*>/g, ''), /Paying: Walk-in, no charge/);
+  assert.equal(button(html), 'Finish with no charge');
+  desk.tap('pos-checkout');
+  assert.match(await desk.draw(), /Sale completed with no charge/);
+  assert.deepEqual([desk.charges().length, desk.seen.length], [0, 0]);
+  assert.equal(desk.calls.find(call => call.body.action === 'start')!.body.method, 'none');
+});
+
 test('the card is kept for the family only when the box is ticked, after the charge, and never as the default', async () => {
   const saved = () => ({ ok: true, status: 201, body: { persisted: true, message: null } });
   for (const [tick, answer, words] of [[false, saved, /charged to Visa ending 4242\.(?! The card)/], [true, saved, /The card is saved for the family\./],
