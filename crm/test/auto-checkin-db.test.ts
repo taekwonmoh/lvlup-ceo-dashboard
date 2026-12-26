@@ -806,3 +806,22 @@ test('the change can run twice, and undoing it stops while it is in use', async 
   await migrate(pool);
   assert.equal((await pool.query(`select 1 from information_schema.columns where column_name like 'auto_checkin%'`)).rowCount, 4);
 });
+
+test('the day’s classes say how many are in, by the same rule as the class list, and only for today', async () => {
+  const [id, other] = [await makeClass({ hours: 0 }), await makeClass({ hours: 0, title: 'Other' })];
+  const yesterday = await makeClass({ hours: 24 });
+  for (const member of [ANA, BEN, CAL]) await book(id, member, member === CAL ? 'waitlist' : 'booked');
+  await book(other, ANA);
+  const list = async () => {
+    const rows = (await api('GET', `/v1/schedule/sessions?from=${plus(chicagoToday(), -2)}&through=${chicagoToday()}`)).json.sessions as any[];
+    return [id, other, yesterday].map(session => rows.find(row => row.id === session)?.checkedIn);
+  };
+  const seen = async (session: string) => (await roster(session)).roster.filter((row: any) => row.status === 'booked' && (row.inThisClass || row.checkedInAt)).length;
+  assert.deepEqual(await list(), [0, 0, undefined]);
+  assert.equal((await api('POST', '/v1/checkins', { memberId: ANA, locationId: 'waunakee', source: 'staff', sessionId: id })).status < 300, true);
+  assert.deepEqual(await list(), [1, 0, undefined], 'in for one class is not in for the other');
+  await api('POST', '/v1/checkins', { memberId: BEN, locationId: 'waunakee', source: 'staff' });
+  await api('POST', '/v1/checkins', { memberId: CAL, locationId: 'waunakee', source: 'staff', sessionId: id });
+  assert.deepEqual(await list(), [2, 0, undefined], 'at the door counts, the waitlist does not');
+  assert.deepEqual([await seen(id), await seen(other)], [2, 0]);
+});

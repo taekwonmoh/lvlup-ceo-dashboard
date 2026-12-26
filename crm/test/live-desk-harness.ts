@@ -34,7 +34,8 @@ function fits(query: string, width: number) {
   return (!min || width >= Number(min[1])) && (!max || width <= Number(max[1]));
 }
 
-export function bootDesk(hash: string, first: Answer, width = 0) {
+/** clock is the time on the wall at the school, like '16:25'. Left out, it is the real time. */
+export function bootDesk(hash: string, first: Answer, width = 0, clock = '') {
   let answer = first;
   const calls: string[] = [];
   /** Form fields a test has filled in, by element id. */
@@ -104,6 +105,11 @@ export function bootDesk(hash: string, first: Answer, width = 0) {
   context.window = context;
   context.self = context;
   vm.createContext(context);
+  if (clock) vm.runInContext(`{ const Real = Date;
+    const part = new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Chicago', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Real()).split(':').map(Number);
+    const want = '${clock}'.split(':').map(Number);
+    const by = ((want[0] - part[0]) * 60 + want[1] - part[1]) * 60000;
+    globalThis.Date = class extends Real { constructor(...a) { if (a.length) super(...a); else super(Real.now() + by); } static now() { return Real.now() + by; } }; }`, context);
   const html = read('../index.html');
   for (const [, code] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) vm.runInContext(code, context);
   const files = [...html.matchAll(/<script src="\.\/([^"?]+)[^"]*"/g)].map((row) => row[1]);
@@ -155,13 +161,13 @@ export function bootDesk(hash: string, first: Answer, width = 0) {
 
 export type Sent = { method: string; path: string; body: any };
 /** A page with every write kept in `sent`. `special` answers first, then `rest`. Clicks wait for the answers. */
-export async function openDesk(hash: string, rest: Answer, special: (sent: Sent, query: URLSearchParams) => Reply | undefined = () => undefined, width = 1280) {
+export async function openDesk(hash: string, rest: Answer, special: (sent: Sent, query: URLSearchParams) => Reply | undefined = () => undefined, width = 1280, clock = '') {
   const sent: Sent[] = [];
   const page = bootDesk(hash, (path, body, method = 'GET', query = new URLSearchParams()) => {
     const call = { method, path, body };
     if (method !== 'GET') sent.push(call);
     return special(call, query) ?? rest(path, body, method, query);
-  }, width);
+  }, width, clock);
   await page.settle();
   const click = async (act: string, attrs: Record<string, string> = {}) => { page.click(act, attrs); await page.settle(); };
   return { ...page, sent, click, posts: (path: string) => sent.filter(row => row.path === path), text: () => page.html().replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ') };
