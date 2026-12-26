@@ -14,9 +14,14 @@
  *
  * Staff see their own schools. A message with no school yet is for an owner, or for
  * staff whose own schools are every school. To anyone else it does not exist.
+ *
+ * The three reads and `read` can also name a side, LVLUP or Go Ninja. Then only that brand's
+ * schools are there, and the texts with no school that were sent to that brand's number. An
+ * email with no school does not say which brand it was for, so no side has it.
  */
 import { assertLocationId, listsEverySchool } from './automations.ts';
 import { platformRoleOf, type Actor } from './auth.ts';
+import { readSide, SIDE_LOCATIONS, sideOf, sideSchools, type Side } from './brand-side.ts';
 import { CrmError } from './errors.ts';
 import { sentTo } from './inbound-match.ts';
 import { renderStaffMessage } from './message-merge.ts';
@@ -26,8 +31,11 @@ import { SCHOOL_SENDERS } from './school-senders.ts';
 import { assertCanDeliver, audit, channelLive, depsFor, HELD_MESSAGE, readBody, readSendId, STAFF_MESSAGE_KEY, type Channel } from './staff-messages.ts';
 
 const LIST_MAX = 200;
-/** `allowed` is the reader's own schools, or null for every school. */
-type Anchor = { channel: Channel; address: string; locationId: string | null; allowed: string[] | null };
+/**
+ * `allowed` is the reader's own schools, or null for every school. `mark` is set only for a
+ * conversation with no school on a side: the ending of the texts that belong to that side.
+ */
+type Anchor = { channel: Channel; address: string; locationId: string | null; allowed: string[] | null; mark: string };
 
 export function isConversationPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'messages' || parts[2] !== 'conversations') return false;
@@ -44,20 +52,37 @@ function schoolsFor(actor: Actor): string[] | null {
 
 const notFound = () => new CrmError(404, 'not_found', 'Not found.');
 
-async function loadAnchor(pool: Sql, actor: Actor, id: string): Promise<Anchor> {
-  const allowed = schoolsFor(actor);
+/**
+ * What one side of the CRM shows: this login's schools on it, and the one that was asked for,
+ * or ''. `mark` ends every text with no school that was sent to that side's number. It is empty
+ * when one school was asked for, or when this login may not see such texts.
+ */
+type SideView = { allowed: string[]; one: string; mark: string };
+export function sideView(actor: Actor, side: Side, locationId?: string | null): SideView {
+  const one = locationId && locationId !== 'all' ? sideSchools(actor, side, locationId)[0] : '';
+  return { allowed: sideSchools(actor, side), one, mark: !one && schoolsFor(actor) === null ? sentTo([...SIDE_LOCATIONS[side]]) : '' };
+}
+
+/** SQL: a text with no school that was sent to the number of this side. */
+export const unfiledOnSide = (row: string, mark: string) =>
+  `(${mark}::text <> '' and ${row}.location_id is null and ${row}.channel = 'sms' and right(${row}.body, char_length(${mark}::text)) = ${mark}::text)`;
+
+async function loadAnchor(pool: Sql, actor: Actor, id: string, on: SideView | null = null): Promise<Anchor> {
+  const allowed = on ? on.allowed : schoolsFor(actor);
   const [, side, uuid] = /^(in|out)_(.+)$/.exec(id || '') || [];
   if (!uuid || !isUuid(uuid)) throw notFound();
   const row = (await pool.query(
     side === 'in'
-      ? `select channel, lower(from_address) as address, location_id from inbound_messages where id = $1`
-      : `select channel, lower(payload->>'to') as address, location_id from outbound_message_log where id = $1 and payload ? 'to'`,
+      ? `select channel, lower(from_address) as address, location_id, body from inbound_messages where id = $1`
+      : `select channel, lower(payload->>'to') as address, location_id, null as body from outbound_message_log where id = $1 and payload ? 'to'`,
     [uuid],
   )).rows[0] as Record<string, unknown> | undefined;
   if (!row) throw notFound();
   const locationId = row.location_id == null ? null : String(row.location_id);
-  if (allowed && (!locationId || !allowed.includes(locationId))) throw notFound();
-  return { channel: row.channel === 'sms' ? 'sms' : 'email', address: String(row.address), locationId, allowed };
+  const mark = on?.mark && !locationId && row.channel === 'sms' && String(row.body || '').endsWith(on.mark) ? on.mark : '';
+  if (!mark && allowed && (!locationId || !allowed.includes(locationId))) throw notFound();
+  if (on?.one && locationId !== on.one) throw notFound();
+  return { channel: row.channel === 'sms' ? 'sms' : 'email', address: String(row.address), locationId, allowed, mark };
 }
 
 const STUDENT = `nullif(btrim(concat_ws(' ', coalesce(nullif(btrim(m.preferred_name), ''), m.first_name), m.last_name)), '')`;
@@ -79,8 +104,10 @@ function view(row: Record<string, unknown>, allowed: string[] | null) {
 }
 
 async function listConversations(pool: Sql, actor: Actor, search: URLSearchParams) {
-  const allowed = schoolsFor(actor);
-  const locationId = search.get('locationId') || '';
+  const side = readSide(search);
+  const on = side ? sideView(actor, side, search.get('locationId')) : null;
+  const allowed = on ? on.allowed : schoolsFor(actor);
+  const locationId = on ? on.one : search.get('locationId') || '';
   const channel = search.get('channel') || '';
   if (locationId) {
     assertLocationId(locationId);
@@ -95,7 +122,7 @@ async function listConversations(pool: Sql, actor: Actor, search: URLSearchParam
               count(*) filter (where i.read_at is null)
                 over (partition by i.channel, lower(i.from_address), i.location_id)::int as unread
          from inbound_messages i
-        where ($1::text[] is null or i.location_id = any($1::text[]))
+        where ($1::text[] is null or i.location_id = any($1::text[]) or ${unfiledOnSide('i', '$4')})
           and ($2 = '' or i.location_id = $2) and ($3 = '' or i.channel = $3)
         order by i.channel, lower(i.from_address), i.location_id, i.received_at desc, i.id
      )
@@ -108,11 +135,12 @@ async function listConversations(pool: Sql, actor: Actor, search: URLSearchParam
            from outbound_message_log x
           where x.channel = l.channel and lower(x.payload->>'to') = l.address and x.location_id is not distinct from l.location_id
             and x.status = 'sent' and x.idempotency_key like '${STAFF_MESSAGE_KEY}:%'
+            and ($4::text = '' or x.location_id is not null)
           order by x.created_at desc limit 1
        ) o on true
       order by greatest(l.received_at, coalesce(o.created_at, l.received_at)) desc
       limit ${LIST_MAX}`,
-    [allowed, locationId, channel],
+    [allowed, locationId, channel, on ? on.mark : ''],
   )).rows as Record<string, unknown>[];
   return {
     status: 200,
@@ -143,35 +171,38 @@ async function describe(pool: Sql, anchor: Anchor) {
          select member_id, contact_name, contact_relation from (
            select i.member_id, i.contact_name, i.contact_relation, i.received_at as at from inbound_messages i
             where i.channel = $1 and lower(i.from_address) = $2 and i.location_id is not distinct from $3
+              and ($4::text = '' or ${unfiledOnSide('i', '$4')})
            union all
            select o.member_id, null, null, o.created_at from outbound_message_log o
-            where o.channel = $1 and lower(o.payload->>'to') = $2 and o.location_id is not distinct from $3
+            where o.channel = $1 and lower(o.payload->>'to') = $2 and o.location_id is not distinct from $3 and $4::text = ''
          ) seen
          order by (contact_name is not null) desc, (member_id is not null) desc, at desc limit 1
        ) p on true
        left join members m on m.id = p.member_id`,
-    [anchor.channel, anchor.address, anchor.locationId],
+    [anchor.channel, anchor.address, anchor.locationId, anchor.mark],
   )).rows[0] as Record<string, unknown>;
   return view(row, anchor.allowed);
 }
 
-async function readConversation(pool: Sql, actor: Actor, id: string, env: OutboundEnv) {
-  const anchor = await loadAnchor(pool, actor, id);
+async function readConversation(pool: Sql, actor: Actor, id: string, env: OutboundEnv, search: URLSearchParams) {
+  const side = readSide(search);
+  const anchor = await loadAnchor(pool, actor, id, side && sideView(actor, side, search.get('locationId')));
   // A system message can carry a private link, so only its kind is shown.
   const rows = (await pool.query(
     `select * from (
        select 'in_' || i.id as id, 'received' as direction, null as kind, i.subject, i.body, 'received' as status, i.received_at as at
          from inbound_messages i
         where i.channel = $1 and lower(i.from_address) = $2 and i.location_id is not distinct from $3
+          and ($4::text = '' or ${unfiledOnSide('i', '$4')})
        union all
        select 'out_' || o.id, 'sent', case when o.idempotency_key like '${STAFF_MESSAGE_KEY}:%' then null else o.kind end,
               o.payload->>'subject',
               case when o.idempotency_key like '${STAFF_MESSAGE_KEY}:%' then coalesce(o.payload->>'text', o.preview) end,
               o.status, o.created_at
          from outbound_message_log o
-        where o.channel = $1 and lower(o.payload->>'to') = $2 and o.location_id is not distinct from $3
+        where o.channel = $1 and lower(o.payload->>'to') = $2 and o.location_id is not distinct from $3 and $4::text = ''
      ) t order by at desc, id limit ${LIST_MAX}`,
-    [anchor.channel, anchor.address, anchor.locationId],
+    [anchor.channel, anchor.address, anchor.locationId, anchor.mark],
   )).rows as Record<string, unknown>[];
   return {
     status: 200,
@@ -184,9 +215,10 @@ async function readConversation(pool: Sql, actor: Actor, id: string, env: Outbou
 
 async function markRead(pool: Sql, anchor: Anchor): Promise<void> {
   await pool.query(
-    `update inbound_messages set read_at = now()
-      where channel = $1 and lower(from_address) = $2 and location_id is not distinct from $3 and read_at is null`,
-    [anchor.channel, anchor.address, anchor.locationId],
+    `update inbound_messages i set read_at = now()
+      where channel = $1 and lower(from_address) = $2 and location_id is not distinct from $3 and read_at is null
+        and ($4::text = '' or ${unfiledOnSide('i', '$4')})`,
+    [anchor.channel, anchor.address, anchor.locationId, anchor.mark],
   );
 }
 
@@ -295,9 +327,11 @@ export async function handleConversations(input: Input): Promise<{ status: numbe
   schoolsFor(actor);
   const id = parts[3];
   if (!id) return listConversations(pool, actor, input.search);
-  if (input.method === 'GET') return readConversation(pool, actor, id, input.env);
+  if (input.method === 'GET') return readConversation(pool, actor, id, input.env, input.search);
   if (parts[4] === 'reply') return reply(input, actor, id);
   if (parts[4] === 'school') return chooseSchool(input, actor, id);
-  await markRead(pool, await loadAnchor(pool, actor, id));
+  // Only what this side showed becomes read. The other brand's texts stay unread.
+  const side = sideOf(input.body.side);
+  await markRead(pool, await loadAnchor(pool, actor, id, side && sideView(actor, side)));
   return { status: 200, body: { read: true } };
 }
