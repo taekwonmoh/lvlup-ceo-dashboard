@@ -1,0 +1,166 @@
+/**
+ * Children checked in and picked up, for After School, camps, and Parent Night Out.
+ *
+ *   POST /v1/goninja/visits             Here
+ *   POST /v1/goninja/visits/:id/left    Picked up, by whom
+ *   POST /v1/goninja/visits/:id/undo    a mistake, today only
+ *
+ * The day is always today, by the server. Each line says which login pressed it. An undo closes
+ * the line and, for a pick up, writes a new one with the same arrival, so both stay.
+ * The "may not pick up" list is read while the child is locked. There is no way past it here.
+ */
+import { afterSchoolStudents } from './after-school.ts';
+import { GnRefusal, needAfterSchool, needCamps, notFound, refuse, staffNames, type Answer, type Ctx, type Db } from './gn-access.ts';
+import { kidOfStudent, loadKid, lockKid, type KidView } from './gn-kids.ts';
+import { AFTER_SCHOOL_AT, clockWords, mayBe, nameWords, sameName, tidy } from './gn-words.ts';
+import { isUuid, withTx, type Sql } from './query.ts';
+
+export type Visit = { id: string; arrivedAt: string; arrivedBy: string; leftAt: string | null; pickedUpBy: string | null; how: string | null; releasedBy: string | null };
+type VisitRow = Record<string, any>;
+
+const VISIT = `select v.*, v.id::text as id, v.kid_id::text as kid_id, v.on_day::text as on_day from gn_visits v`;
+const iso = (value: unknown): string | null => (value == null ? null : new Date(value as string).toISOString());
+
+async function views(db: Db, rows: VisitRow[]): Promise<Visit[]> {
+  const name = await staffNames(db, rows.flatMap(row => [row.arrived_by, row.released_by]));
+  return rows.map(row => ({
+    id: row.id, arrivedAt: iso(row.arrived_at)!, arrivedBy: name(row.arrived_by), leftAt: iso(row.left_at), pickedUpBy: row.picked_up_by ?? null,
+    how: row.picked_up_how ?? null, releasedBy: row.released_by ? name(row.released_by) : null,
+  }));
+}
+
+/** The lines that count on one day, by child. `sessionId` null is After School. */
+export async function loadVisits(db: Db, input: { on: string; sessionId: string | null }): Promise<Map<string, Visit>> {
+  const rows = (await db.query(
+    `${VISIT} where v.on_day = $1 and v.undone_at is null and v.session_id is not distinct from $2::uuid and v.program = $3`, [input.on, input.sessionId, input.sessionId ? 'session' : 'after_school'])).rows;
+  const made = await views(db, rows);
+  return new Map(rows.map((row, i) => [String(row.kid_id), made[i]]));
+}
+
+const one = async (db: Db, id: string): Promise<Visit> => (await views(db, (await db.query(`${VISIT} where v.id = $1`, [id])).rows))[0];
+
+/** The line that counts now for the same child, day, and program. */
+const current = async (db: Db, row: VisitRow): Promise<Visit | null> => (await views(db, (await db.query(
+  `${VISIT} where v.kid_id = $1 and v.on_day = $2 and v.program = $3 and v.session_id is not distinct from $4 and v.undone_at is null`, [row.kid_id, row.on_day, row.program, row.session_id])).rows))[0] ?? null;
+
+const changed = (row: VisitRow) => new GnRefusal(409, 'changed', 'Somebody else changed this just now. Look again.', async db => ({ visit: await current(db, row) }));
+
+// ---------------------------------------------------------------------------
+// Here.
+// ---------------------------------------------------------------------------
+
+export async function checkIn(ctx: Ctx): Promise<Answer> {
+  const { pool, actor, body, today } = ctx;
+  const program = body.program;
+  if (program !== 'after_school' && program !== 'session') throw refuse(400, 'bad_program', 'Choose a child from the list.');
+  const memberId = String(body.memberId ?? ''), spotId = String(body.spotId ?? '');
+  let sessionId: string | null = null, locationId: string = AFTER_SCHOOL_AT;
+  if (program === 'after_school') {
+    needAfterSchool(ctx, AFTER_SCHOOL_AT);
+    const [student] = isUuid(memberId) ? await afterSchoolStudents(pool, today, memberId) : [];
+    if (!student || (student.startsOn && student.startsOn > today)) throw notFound();
+  } else {
+    const spot = isUuid(spotId) ? (await pool.query(`select p.session_id::text as session_id, s.location_id from gn_spots p join gn_sessions s on s.id = p.session_id where p.id = $1`, [spotId])).rows[0] : null;
+    if (!spot) throw notFound();
+    needCamps(ctx, String(spot.location_id));
+    [sessionId, locationId] = [String(spot.session_id), String(spot.location_id)];
+  }
+  const made = await withTx(pool, async client => {
+    const kidId = sessionId ? await kidOnDate(client, sessionId, spotId, today) : String((await kidOfStudent(client, memberId, AFTER_SCHOOL_AT, actor.email)).id);
+    const added = (await client.query(
+      `insert into gn_visits (kid_id, location_id, on_day, program, session_id, arrived_at, arrived_by) values ($1, $2, $3, $4, $5, clock_timestamp(), $6)
+       on conflict (kid_id, on_day, program, coalesce(session_id, '00000000-0000-0000-0000-000000000000'::uuid)) where undone_at is null do nothing returning id::text as id`,
+      [kidId, locationId, today, program, sessionId, actor.email])).rows[0];
+    if (added) return { id: String(added.id), kidId, status: 201 };
+    const there = (await client.query(`select id::text as id from gn_visits where kid_id = $1 and on_day = $2 and program = $3 and session_id is not distinct from $4 and undone_at is null`, [kidId, today, program, sessionId])).rows[0];
+    return { id: String(there.id), kidId, status: 200 };
+  });
+  return { status: made.status, body: { visit: await one(pool, made.id), kidId: made.kidId } };
+}
+
+/** The child of a spot, with the date and the spot held so neither is taken away while this is saved. */
+async function kidOnDate(client: Sql, sessionId: string, spotId: string, today: string): Promise<string> {
+  const session = (await client.query(`select status, exists (select 1 from gn_session_days d where d.session_id = s.id and d.on_day = $2) as today from gn_sessions s where s.id = $1 for share of s`, [sessionId, today])).rows[0];
+  if (session.status === 'canceled') throw refuse(409, 'canceled', 'This date was canceled.');
+  if (!session.today) throw refuse(409, 'not_today', 'This camp is not today.');
+  const kidId = String((await client.query(`select kid_id::text as id from gn_spots where id = $1`, [spotId])).rows[0].id);
+  await lockKid(client, kidId);
+  const spot = (await client.query(`select status from gn_spots where id = $1 for share`, [spotId])).rows[0];
+  if (spot.status !== 'on') throw refuse(409, 'changed', 'This child was taken off the list just now. Look again.');
+  return kidId;
+}
+
+// ---------------------------------------------------------------------------
+// Picked up, and undo.
+// ---------------------------------------------------------------------------
+
+/** A line of this login's locations. */
+async function myVisit(ctx: Ctx, id: string): Promise<VisitRow> {
+  const row = isUuid(id) ? (await ctx.pool.query(`${VISIT} where v.id = $1`, [id])).rows[0] : null;
+  if (!row) throw notFound();
+  if (row.program === 'after_school') needAfterSchool(ctx, String(row.location_id));
+  else needCamps(ctx, String(row.location_id));
+  return row;
+}
+
+/** Child first, then the line, as everywhere. */
+async function lockVisit(client: Sql, visit: VisitRow): Promise<VisitRow> {
+  await lockKid(client, visit.kid_id);
+  await client.query(`select id from gn_visits where id = $1 for update`, [visit.id]);
+  return (await client.query(`${VISIT} where v.id = $1`, [visit.id])).rows[0];
+}
+
+/** How this person may take the child, or the refusal in words. */
+export function whoIsHere(kid: KidView, typed: unknown, parentSaidYes: boolean): { name: string; how: 'parent' | 'pickup' | 'parent_said_yes' } {
+  const name = tidy(typed), first = kid.first;
+  if (name.length > 80 || /[<>@]|\d{4}/.test(name)) throw refuse(400, 'bad_name', 'Type the first and last name of the person who is here.');
+  const stop = kid.mayNot.find(person => sameName(person.name, name)) || kid.mayNot.find(person => mayBe(name, person.name));
+  if (stop) {
+    const who = sameName(stop.name, name) ? `${stop.name} may NOT pick up ${first}.` : `“${name}” is close to ${stop.name}, who may NOT pick up ${first}.`;
+    throw refuse(409, 'may_not_pick_up', `${who} Do not let ${first} leave. Call the parent.`);
+  }
+  if (kid.parents.some(person => sameName(person.name, name))) return { name, how: 'parent' };
+  if (kid.pickup.some(person => sameName(person.name, name))) return { name, how: 'pickup' };
+  if (nameWords(name).length < 2) throw refuse(400, 'bad_name', 'Type the first and last name of the person who is here.');
+  if (parentSaidYes) return { name, how: 'parent_said_yes' };
+  throw refuse(409, 'not_on_list', `${name} is not on ${first}’s pickup list. Call the parent first.`);
+}
+
+export async function pickedUp(ctx: Ctx, id: string): Promise<Answer> {
+  const { pool, actor, body, today, now } = ctx;
+  const visit = await myVisit(ctx, id);
+  await withTx(pool, async client => {
+    const row = await lockVisit(client, visit);
+    const kid = await loadKid(client, actor, today, row.kid_id);
+    if (row.undone_at) throw changed(row);
+    if (row.left_at) {
+      const [was] = await views(client, [row]);
+      throw new GnRefusal(409, 'already_picked_up', `${kid.first} was already picked up at ${clockWords(new Date(was.leftAt!), now)} by ${was.pickedUpBy}. ${was.releasedBy} saved it.`, async () => ({ visit: was }));
+    }
+    if (row.on_day !== today) throw refuse(409, 'day_over', 'This was another day. It cannot be changed here.');
+    const { name, how } = whoIsHere(kid, body.name, body.parentSaidYes === true);
+    await client.query(`update gn_visits set left_at = clock_timestamp(), picked_up_by = $2, picked_up_how = $3, released_by = $4 where id = $1`, [id, name, how, actor.email]);
+  });
+  return { status: 200, body: { visit: await one(pool, id) } };
+}
+
+export async function undoVisit(ctx: Ctx, id: string): Promise<Answer> {
+  const { pool, actor, body, today } = ctx;
+  const what = body.what;
+  if (what !== 'left' && what !== 'here') throw refuse(400, 'bad_undo', 'Choose what to undo.');
+  const visit = await myVisit(ctx, id);
+  const now = await withTx(pool, async client => {
+    const row = await lockVisit(client, visit);
+    if (row.undone_at) throw changed(row);
+    if (row.on_day !== today) throw refuse(409, 'day_over', 'This was another day. It cannot be undone here.');
+    if (what === 'left' && !row.left_at) throw changed(row);
+    if (what === 'here' && row.left_at) throw refuse(409, 'undo_left_first', `${(await loadKid(client, actor, today, row.kid_id)).first} was picked up. Undo that first.`);
+    await client.query(`update gn_visits set undone_at = clock_timestamp(), undone_by = $2, undone_what = $3 where id = $1`, [id, actor.email, what]);
+    if (what === 'here') return null;
+    return String((await client.query(
+      `insert into gn_visits (kid_id, location_id, on_day, program, session_id, arrived_at, arrived_by, copied_from)
+       select kid_id, location_id, on_day, program, session_id, arrived_at, arrived_by, id from gn_visits where id = $1 returning id::text as id`, [id])).rows[0].id);
+  });
+  return { status: 200, body: { visit: now ? await one(pool, now) : null } };
+}
+

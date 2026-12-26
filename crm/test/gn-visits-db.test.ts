@@ -1,0 +1,157 @@
+/** Here, Picked up, and Undo: who took the child home, who saved it, and nobody who may not. */
+import { after, before, beforeEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { addDate, addStudent, ask, clearGn, closeGn, coach, code, day, front, lead, openGn, pool, putKid, TODAY, verona, type Reply } from './gn-desk.ts';
+
+before(() => openGn('crm_gn_visits'));
+after(closeGn);
+beforeEach(clearGn);
+
+const lines = async () => (await pool.query(`select *, on_day::text as on_day from gn_visits order by coalesce(undone_at, 'infinity'), arrived_at`)).rows;
+const here = (spotId: string, who = front, now?: Date) => ask(who, 'POST', 'visits', { program: 'session', spotId }, now);
+const left = (id: string, name: string, who = front, over: Record<string, unknown> = {}) => ask(who, 'POST', `visits/${id}/left`, { name, ...over });
+const words = (reply: Reply) => reply.body.error?.message;
+
+async function kidHere(over: Record<string, unknown> = {}): Promise<{ id: string; kidId: string; spotId: string; session: string }> {
+  const session = await addDate();
+  const made = await putKid(session, { first_name: 'Avery', pickup: JSON.stringify([{ name: 'Casey Sample', phone: '', relation: 'Aunt' }]), may_not: JSON.stringify([{ name: 'Pat Sample', note: 'Court paper in the file' }]), ...over });
+  const visit = await here(made.spotId, coach);
+  assert.equal(visit.status, 201, JSON.stringify(visit.body));
+  return { ...made, session, id: visit.body.visit.id };
+}
+
+test('here, then picked up, with both logins and the name of the person', async () => {
+  const { id, spotId, session } = await kidHere();
+  const twice = await here(spotId);
+  assert.deepEqual([twice.status, twice.body.visit.id, twice.body.visit.arrivedBy], [200, id, 'coach@example.test']);
+  assert.deepEqual((await ask(front, 'GET', `sessions/${session}`)).body.session.here, { in: 1, pickedUp: 0 });
+  const gone = await left(id, 'jordan  sample');
+  assert.equal(gone.status, 200, JSON.stringify(gone.body));
+  assert.deepEqual([gone.body.visit.pickedUpBy, gone.body.visit.how, gone.body.visit.releasedBy], ['jordan sample', 'parent', 'Sam Test']);
+  assert.deepEqual((await ask(front, 'GET', `sessions/${session}`)).body.session.here, { in: 0, pickedUp: 1 });
+  const [row] = await lines();
+  assert.deepEqual([row.on_day, row.arrived_by, row.released_by], [TODAY, 'coach@example.test', 'front@example.test']);
+});
+
+test('two staff press Picked up at once: one line, and the second is told who was first', async () => {
+  const { id } = await kidHere();
+  const both = await Promise.all([left(id, 'Jordan Sample', front), left(id, 'Casey Sample', lead)]);
+  const [won, lost] = both[0].status === 200 ? both : [both[1], both[0]];
+  assert.deepEqual([won.status, ...code(lost)], [200, 409, 'already_picked_up']);
+  const { pickedUpBy, releasedBy } = won.body.visit;
+  assert.match(words(lost), new RegExp(`^Avery was already picked up at \\d{1,2}:\\d\\d [AP]M by ${pickedUpBy}\\. ${releasedBy} saved it\\.$`));
+  assert.deepEqual(lost.body.visit, won.body.visit);
+  assert.equal((await lines()).length, 1);
+  // Two people press Here at once: one line too.
+  const session = await addDate(), { spotId } = await putKid(session);
+  assert.deepEqual((await Promise.all([here(spotId), here(spotId, lead)])).map(one => one.status).sort(), [200, 201]);
+});
+
+test('somebody on the "may NOT pick up" list is stopped, however the name is written, and there is no way past it', async () => {
+  const { id, kidId } = await kidHere();
+  for (const [name, over] of [['Pat Sample', {}], ['  PAT SAMPLE ', { parentSaidYes: true }], ['Patrick Sample', { parentSaidYes: true }], ['Sample, Pat', {}], ['Pat', { parentSaidYes: true }]] as const) {
+    const stopped = await left(id, name, lead, over);
+    assert.deepEqual(code(stopped), [409, 'may_not_pick_up'], name);
+    assert.match(words(stopped), /Pat Sample.*may NOT pick up Avery\. Do not let Avery leave\. Call the parent\./);
+  }
+  assert.equal(words(await left(id, 'Pat Sample')), 'Pat Sample may NOT pick up Avery. Do not let Avery leave. Call the parent.');
+  // Also when that person is a parent on file, or on the pickup list.
+  await pool.query(`update gn_kids set parent_name = 'Pat Sample', pickup = '[{"name":"Pat Sample","phone":"","relation":"Dad"}]' where id = $1`, [kidId]);
+  assert.deepEqual(code(await left(id, 'Pat Sample')), [409, 'may_not_pick_up']);
+  assert.equal((await lines())[0].left_at, null);
+  // The name goes on the list while somebody is at the door: whoever is second sees it.
+  await pool.query(`update gn_kids set parent_name = 'Jordan Sample', may_not = '[]', staff_changed_at = null where id = $1`, [kidId]);
+  const [listed, taken] = await Promise.all([ask(coach, 'POST', 'kids', { kidId, version: null, mayNot: [{ name: 'Jordan Sample' }] }), left(id, 'Jordan Sample')]);
+  assert.equal(listed.status, 200, JSON.stringify(listed.body));
+  const [line] = await lines(), saved = (await pool.query(`select updated_at from gn_kids where id = $1`, [kidId])).rows[0].updated_at;
+  if (taken.status === 200) assert.ok(line.left_at <= saved); else assert.deepEqual([...code(taken), line.left_at], [409, 'may_not_pick_up', null]);
+});
+
+test('somebody who is not on the list needs a yes from the parent, and that is saved', async () => {
+  const { id } = await kidHere();
+  assert.deepEqual(code(await left(id, 'Kim')), [400, 'bad_name']);
+  assert.deepEqual(code(await left(id, '')), [400, 'bad_name']);
+  const asked = await left(id, 'Kim Test');
+  assert.deepEqual([...code(asked), words(asked)], [409, 'not_on_list', 'Kim Test is not on Avery’s pickup list. Call the parent first.']);
+  assert.equal((await lines())[0].left_at, null);
+  assert.equal((await left(id, 'Kim Test', front, { parentSaidYes: true })).body.visit.how, 'parent_said_yes');
+});
+
+test('undo keeps both lines, and only today', async () => {
+  const { id, spotId } = await kidHere();
+  assert.deepEqual(code(await ask(front, 'POST', `visits/${id}/undo`, { what: 'left' })), [409, 'changed']);
+  await left(id, 'Casey Sample');
+  const first = await ask(front, 'POST', `visits/${id}/undo`, { what: 'here' });
+  assert.deepEqual([...code(first), words(first)], [409, 'undo_left_first', 'Avery was picked up. Undo that first.']);
+  const undone = await ask(lead, 'POST', `visits/${id}/undo`, { what: 'left' });
+  assert.equal(undone.status, 200);
+  const { visit } = undone.body;
+  assert.ok(visit.id !== id && visit.leftAt === null && visit.arrivedBy === 'coach@example.test');
+  let [old, now] = await lines();
+  assert.deepEqual([old.id, old.picked_up_by, old.released_by, old.undone_by, old.undone_what], [id, 'Casey Sample', 'front@example.test', 'lead@example.test', 'left']);
+  assert.deepEqual([now.id, now.copied_from, +now.arrived_at], [visit.id, id, +old.arrived_at]);
+  // The old line is closed. Pressing it says so and gives the one that counts.
+  const stale = await left(id, 'Jordan Sample');
+  assert.deepEqual([...code(stale), stale.body.visit.id], [409, 'changed', visit.id]);
+
+  assert.deepEqual((await ask(front, 'POST', `visits/${visit.id}/undo`, { what: 'here' })).body, { visit: null });
+  assert.deepEqual([...code(await ask(front, 'POST', `visits/${visit.id}/undo`, { what: 'here' }))], [409, 'changed']);
+  assert.equal((await here(spotId)).status, 201);
+  assert.equal((await lines()).length, 3);
+  await pool.query(`update gn_visits set on_day = on_day - 1 where undone_at is null`);
+  const today = (await lines())[2].id;
+  for (const [path, body] of [['undo', { what: 'here' }], ['left', { name: 'Jordan Sample' }]] as const) assert.deepEqual(code(await ask(front, 'POST', `visits/${today}/${path}`, body)), [409, 'day_over']);
+});
+
+test('a camp that is not today, one that was canceled, a child taken off, and the other location', async () => {
+  const later = await putKid(await addDate({ on: [day(1), day(2)] }));
+  const early = await here(later.spotId);
+  assert.deepEqual([...code(early), words(early)], [409, 'not_today', 'This camp is not today.']);
+  const { id, spotId, session } = await kidHere();
+  assert.deepEqual(code(await here(spotId, verona)), [404, 'not_found']);
+  assert.deepEqual(code(await left(id, 'Jordan Sample', verona)), [404, 'not_found']);
+  assert.deepEqual(code(await ask(verona, 'POST', `visits/${id}/undo`, { what: 'here' })), [404, 'not_found']);
+  const { version } = (await ask(front, 'GET', `sessions/${session}`)).body.kids[0];
+  const off = await ask(front, 'POST', `spots/${spotId}/remove`, { version, reason: 'Went home sick' });
+  assert.deepEqual([...code(off), words(off)], [409, 'still_here', 'Avery is here now. Press Picked up first.']);
+  await left(id, 'Jordan Sample');
+  assert.equal((await ask(front, 'POST', `spots/${spotId}/remove`, { version, reason: 'Went home sick' })).status, 200);
+  assert.deepEqual(code(await here(spotId)), [409, 'changed']);
+  const other = await putKid(await addDate({ kind: 'parent_night_out' }));
+  await pool.query(`update gn_sessions set status = 'canceled' where kind = 'parent_night_out'`);
+  assert.deepEqual(code(await here(other.spotId)), [409, 'canceled']);
+});
+
+test('After School and Parent Night Out on one day are two visits for one child', async () => {
+  const { memberId } = await addStudent({ first: 'Avery' });
+  const night = await addDate({ kind: 'parent_night_out', name: 'Parent Night Out' });
+  const school = await ask(front, 'POST', 'visits', { program: 'after_school', memberId });
+  assert.equal(school.status, 201, JSON.stringify(school.body));
+  const { kidId } = school.body;
+  assert.equal((await ask(front, 'POST', 'visits', { program: 'after_school', memberId })).status, 200);
+  const spot = await ask(front, 'POST', `sessions/${night}/kids`, { key: 'press-night-01', memberId });
+  assert.deepEqual([spot.status, spot.body.row.kid.kidId, spot.body.row.kid.visit], [201, kidId, null]);
+  await left(school.body.visit.id, 'Jordan Sample');
+  const evening = await here(spot.body.row.spotId);
+  assert.equal(evening.status, 201);
+  assert.deepEqual((await lines()).map(line => [line.program, line.left_at !== null]).sort(), [['after_school', true], ['session', false]]);
+  assert.equal((await ask(front, 'GET', 'after-school')).body.pickedUp, 1);
+});
+
+test('the day is the day in Wisconsin, around midnight and on both clock changes', async () => {
+  // Each is a camp day, the last minute of it, and the first minute after it.
+  for (const [on, last, after] of [
+    ['2027-01-18', '2027-01-19T05:59:00Z', '2027-01-19T06:00:00Z'], ['2027-03-13', '2027-03-14T05:59:00Z', '2027-03-14T06:00:00Z'], ['2027-03-14', '2027-03-15T04:59:00Z', '2027-03-15T05:00:00Z'],
+    ['2027-11-06', '2027-11-07T04:59:00Z', '2027-11-07T05:00:00Z'], ['2027-11-07', '2027-11-08T05:59:00Z', '2027-11-08T06:00:00Z'],
+  ]) {
+    const session = await addDate({ on: [on] }), { spotId } = await putKid(session);
+    assert.deepEqual(code(await here(spotId, front, new Date(after))), [409, 'not_today'], on);
+    const made = await here(spotId, front, new Date(last));
+    assert.equal(made.status, 201, on);
+    assert.equal((await pool.query(`select on_day::text as d from gn_visits where id = $1`, [made.body.visit.id])).rows[0].d, on);
+    const seen = (await ask(front, 'GET', `sessions/${session}`, {}, new Date(last))).body;
+    assert.deepEqual([seen.on, seen.canCheckIn, seen.kids[0].kid.visit.id, seen.session.days], [on, true, made.body.visit.id, [{ on, start: '09:00', end: '16:00' }]]);
+    const next = (await ask(front, 'GET', `sessions/${session}`, {}, new Date(after))).body;
+    assert.deepEqual([next.canCheckIn, next.session.words], [false, 'This is over.']);
+  }
+});
