@@ -155,8 +155,10 @@
       nights.map(signedUp).join('') +
       stat(ctx, '#messages', ctx.unread, (ctx.unread === 1 ? 'Message to answer' : 'Messages to answer') + (ctx.unread && ctx.scope !== 'all' && ctx.side.schools([]).length > 1 ? ' at both locations' : ''));
     var running = runningHtml(ctx, sessions), tonight = runningHtml(ctx, sessions, true);
+    var numbers = root.CrmStudio && root.CrmStudio.ninjaTrendsHtml ? root.CrmStudio.ninjaTrendsHtml({ esc: ctx.esc, ui: ctx.ui, locations: ctx.locations }) : '';
     return '<div class="gn-head"><div><h1>' + k.dayText(ctx.today, { weekday: 'long', month: 'long', day: 'numeric' }) + '</h1><p class="lede">Go Ninja ' + ctx.locations.map(ctx.side.name).join(' and ') + '</p></div>' +
       (ctx.mayEnroll ? '<div class="gn-head-acts"><button type="button" class="big" data-act="open-enroll">Enroll a child</button></div>' : '') + '</div>' +
+      numbers +
       '<div class="gn-stats">' + stats + '</div><div class="gn-home' + (after ? '' : ' one') + '">' + (after ? '<div>' + running + kidsHtml(ctx, after) + tonight + '</div>' : '') + '<div>' + (after ? '' : running + tonight) + (list.length ? partyHtml(ctx, list, parties) : '') + lookHtml(ctx, after, list, parties, sessions) + nextHtml(ctx, list, parties, sessions) + '</div></div>' + (ctx.side.signOutHtml ? ctx.side.signOutHtml(ctx) : '');
   }
 

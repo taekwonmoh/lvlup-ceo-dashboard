@@ -187,7 +187,10 @@ export function createFirebaseVerifier(input: {
     if (!kid) throw new CrmError(401, 'unauthorized', 'Sign in required.');
     const certs = await certProvider.getCerts(kid);
     const verified: FirebaseClaims = await verifyFirebaseIdToken(token, { projectId, certs, nowSec: nowSec() });
-    const withFamily = async (actor: Actor): Promise<Actor> => {
+    // Sign-in takes a token without the claim. Only a boolean true marks the email as verified.
+    const emailVerified = verified.claims.email_verified === true;
+    const withFamily = async (found: Actor): Promise<Actor> => {
+      const actor = emailVerified ? { ...found, emailVerified } : found;
       if (!input.lookupParent) return actor;
       const match = await input.lookupParent(actor.email);
       return applyParentMatch(actor, match);

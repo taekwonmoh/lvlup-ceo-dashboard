@@ -4,6 +4,7 @@
  */
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { actorFromStaffRow } from '../src/staff-access.ts';
 import { handleWorkerRequest, type CrmWorkerEnv } from '../worker/src/app.ts';
 import { addDate, addStudent, clearGn, closeGn, day, newKey, openGn, pool, putKid, TODAY } from './gn-desk.ts';
@@ -12,16 +13,21 @@ const LOGINS = {
   owner: ['admin', 'owner', []], front: ['staff', 'front_desk', ['goninjaW', 'goninjaV']], coach: ['staff', 'instructor', ['goninjaW']], lvlup: ['staff', 'manager', ['waunakee']],
   // Payments per school (staff_location_grants.money_access): at the Go Ninja location, at no school, and only at the LVLUP school.
   paid: ['staff', 'manager', ['waunakee', 'goninjaW'], ['waunakee', 'goninjaW']], nowhere: ['staff', 'manager', ['goninjaW'], []], home: ['staff', 'manager', ['waunakee', 'goninjaW'], ['waunakee']],
+  // The same three kinds, signed in with an email that Google calls verified (VERIFIED below), for the logins an owner names (232).
+  robin: ['staff', 'manager', ['goninjaW'], ['goninjaW']], sam: ['staff', 'manager', ['goninjaW'], []], kim: ['staff', 'manager', ['waunakee', 'goninjaW'], ['waunakee']], lee: ['staff', 'front_desk', ['goninjaW', 'goninjaV']],
 } as const;
+const VERIFIED = new Set(['robin', 'sam', 'kim', 'lee']);
 type Who = keyof typeof LOGINS;
 const env = { AUTHORIZENET_MODE: 'sandbox', BILLING_CHARGES_ENABLED: '0', FIREBASE_PROJECT_ID: 'test' } as unknown as CrmWorkerEnv;
 /** The token is the name of the login. Without one, the real check answers. Its rights come from staff_users, as in production. */
 const verifyFirebase = async (token: string) => {
   const [role, preset, schools, money] = LOGINS[token as Who] as readonly [string, string, readonly string[], (readonly string[])?];
-  return actorFromStaffRow({ email: `${token}@example.test`, firebase_role: role, dash_role: role === 'admin' ? 'admin' : 'frontdesk', access_preset: preset, active: true, schools: [...schools],
+  const actor = actorFromStaffRow({ email: `${token}@example.test`, firebase_role: role, dash_role: role === 'admin' ? 'admin' : 'frontdesk', access_preset: preset, active: true, schools: [...schools],
     // A login with its payments set per school has every switch of a manager on, so only the school decides.
     ...(money ? { money_schools: [...money], ...Object.fromEntries(['revenue', 'billing', 'payroll', 'reports', 'pos', 'events', 'messaging'].map(key => ['access_' + key, true])) } : {}),
   } as any, 4_000_000_000);
+  // The real check (worker/src/firebase-certs.ts) puts this mark on after the staff row, from Google's token.
+  return VERIFIED.has(token) ? { ...actor, emailVerified: true } : actor;
 };
 async function ask(who: Who | '', method: string, path: string, body?: unknown): Promise<{ status: number; body: any; text: string; headers: Headers }> {
   const res = await handleWorkerRequest(new Request('https://crm.test/v1/' + path, {
@@ -32,6 +38,7 @@ async function ask(who: Who | '', method: string, path: string, body?: unknown):
 }
 const code = (reply: { status: number; body: any }) => [reply.status, reply.body?.error?.code];
 const turn = (openTo: string) => pool.query(`update crm_sides set open_to = $1`, [openTo]);
+const nameLogins = (...emails: string[]) => pool.query(`update crm_sides set also_logins = $1`, [emails]);
 
 before(() => openGn('crm_gn_worker'));
 after(closeGn);
@@ -171,4 +178,120 @@ test('a login without payments at the Go Ninja location checks children in and o
   const row = (await ask('paid', 'GET', `goninja/sessions/${week}`)).body.kids.find((one: any) => one.spotId === spotId);
   const note = await ask('paid', 'PATCH', `goninja/spots/${spotId}`, { version: row.version, paidNote: 'Paid in June' });
   assert.deepEqual([note.status, note.body.row.paid], [200, { how: 'gymdesk', cents: 7000, note: 'Paid in June' }]);
+});
+
+// ---- 232: single logins an owner names, while the switch is open to the owners only ----
+
+test('owners, with logins named: each named login has the Go Ninja side of its own locations, and nobody else has', async () => {
+  await turn('owners');
+  // 'paid' is on the list too, but its sign-in has no verified mark. 'lee' is verified and not on the list.
+  await nameLogins('robin@example.test', 'sam@example.test', 'kim@example.test', 'paid@example.test');
+  try {
+    const me = async (who: Who) => (await ask(who, 'GET', 'staff/me')).body;
+    assert.deepEqual((await me('robin')).sides, { list: ['goninja'], start: 'goninja', goninja: ['goninjaW'], lvlup: [], afterSchool: ['goninjaW'], camps: ['goninjaW'] });
+    assert.deepEqual([(await me('kim')).sides.list, (await me('kim')).sides.lvlup], [['lvlup', 'goninja'], ['waunakee']]);
+    assert.deepEqual((await me('owner')).sides.list, ['both', 'lvlup', 'goninja']);
+    // Naming a login changes nothing else in its answer: the same keys and values as a login that is not named.
+    const { sides: _sides, ...named } = await me('robin');
+    await nameLogins('sam@example.test', 'kim@example.test', 'paid@example.test');
+    assert.deepEqual(await me('robin'), named);
+    await nameLogins('robin@example.test', 'sam@example.test', 'kim@example.test', 'paid@example.test');
+
+    for (const who of ['lee', 'front', 'coach', 'paid', 'nowhere', 'home', 'lvlup'] as const) {
+      assert.equal('sides' in await me(who), false, who);
+      assert.deepEqual(code(await ask(who, 'GET', 'goninja/after-school')), [404, 'not_on'], who);
+      assert.deepEqual(code(await ask(who, 'POST', 'goninja/visits', { program: 'after_school', memberId: '00000000-0000-4000-8000-000000000000' })), [404, 'not_on'], who);
+    }
+
+    // What only an owner does stays with the owners.
+    for (const who of ['robin', 'sam', 'kim'] as const) {
+      assert.deepEqual(code(await ask(who, 'GET', 'goninja/switches')), [403, 'forbidden'], who);
+      assert.deepEqual(code(await ask(who, 'PUT', 'goninja/switches', { locationId: 'goninjaW', camps: false })), [403, 'forbidden'], who);
+    }
+    assert.deepEqual((await ask('owner', 'GET', 'goninja/switches')).body, { sides: 'owners', camps: { goninjaW: true, goninjaV: true } });
+    // A location the named login does not have is not there for it.
+    const verona = await addDate({ locationId: 'goninjaV' });
+    assert.deepEqual(code(await ask('robin', 'GET', `goninja/sessions/${verona}`)), [404, 'not_found']);
+    assert.deepEqual(code(await ask('robin', 'POST', `goninja/sessions/${verona}/spots`, { was: 40, spots: 41 })), [404, 'not_found']);
+
+    // Off is off for a named login too, and the list is kept for the day it is on again.
+    await turn('off');
+    for (const who of ['robin', 'kim', 'owner'] as const) {
+      assert.equal('sides' in await me(who), false, who);
+      assert.deepEqual(code(await ask(who, 'GET', 'goninja/after-school')), [404, 'not_on'], who);
+    }
+    await turn('owners');
+    assert.deepEqual((await me('robin')).sides.list, ['goninja']);
+  } finally {
+    await nameLogins();
+  }
+});
+
+test('a named login sees money on the Go Ninja side only where it has payments at that location', async () => {
+  await turn('owners');
+  await nameLogins('robin@example.test', 'sam@example.test', 'kim@example.test');
+  try {
+    const noa = await addStudent({ first: 'Noa', last: 'Alder' });
+    const week = await addDate();
+    const { spotId } = await putKid(week);
+    await pool.query(`update gn_spots set paid_how = 'gymdesk', paid_cents = 7000, paid_note = 'Paid in May' where id = $1`, [spotId]);
+
+    // Payments at the Go Ninja location: the weekly tuition and how a camp was paid are there.
+    const after = await ask('robin', 'GET', 'goninja/after-school');
+    assert.deepEqual([after.status, after.body.may.money, after.body.kids[0].tuition.weeklyCents], [200, true, 12900]);
+    const roster = await ask('robin', 'GET', `goninja/sessions/${week}`);
+    assert.deepEqual([roster.body.may.paid, roster.body.kids[0].paid], [true, { how: 'gymdesk', cents: 7000, note: 'Paid in May' }]);
+
+    // Payments at no school, or only at the LVLUP school: the lists and the check-in, and nothing about money.
+    for (const who of ['sam', 'kim'] as const) {
+      const list = await ask(who, 'GET', 'goninja/after-school');
+      assert.deepEqual([list.status, list.body.count, list.body.may.money, list.body.kids[0].tuition], [200, 1, false, null], who);
+      const camp = await ask(who, 'GET', `goninja/sessions/${week}`);
+      assert.deepEqual([camp.status, camp.body.may.paid, camp.body.kids.filter((row: any) => row.paid !== null)], [200, false, []], who);
+      for (const answer of [list, camp]) assert.equal(/12900|7000|Paid in May|gymdesk|weeklyCents/.test(answer.text), false, who);
+      const here = await ask(who, 'POST', 'goninja/visits', { program: 'after_school', memberId: noa.memberId });
+      assert.equal(here.status, 201, `${who} ${here.text}`);
+      assert.equal((await ask(who, 'POST', `goninja/visits/${here.body.visit.id}/left`, { name: 'Jordan Alder' })).status, 200, who);
+      await pool.query('delete from gn_visits');
+      const version = camp.body.kids.find((row: any) => row.spotId === spotId).version;
+      assert.deepEqual(code(await ask(who, 'PATCH', `goninja/spots/${spotId}`, { version, paidNote: 'Paid in June' })), [403, 'no_money_here'], who);
+      assert.deepEqual(code(await ask(who, 'GET', 'payments?locationId=goninjaW')), [403, 'no_money_here'], who);
+      const today = await ask(who, 'GET', 'desk/today?side=goninja');
+      assert.equal(today.status, 200, who);
+      assert.equal(today.body.revenueCents, null, who);
+      assert.equal('revenueCents' in today.body.months[0], false, who);
+      assert.equal(/"revenueCents":\s*[1-9]/.test(today.text), false, who);
+    }
+    const paidToday = await ask('robin', 'GET', 'desk/today?side=goninja');
+    assert.equal(paidToday.status, 200);
+    assert.equal(typeof paidToday.body.revenueCents, 'number');
+    assert.deepEqual(code(await ask('lvlup', 'GET', 'desk/today?side=goninja')), [404, 'not_found']);
+    assert.deepEqual((await pool.query(`select paid_how, paid_cents, paid_note from gn_spots where id = $1`, [spotId])).rows[0], { paid_how: 'gymdesk', paid_cents: 7000, paid_note: 'Paid in May' });
+  } finally {
+    await nameLogins();
+  }
+});
+
+test('a database from before 232 answers every login as before: the owners have the switch, and nobody is named', async () => {
+  await turn('owners');
+  await nameLogins('robin@example.test');
+  await pool.query('alter table crm_sides drop column also_logins');
+  try {
+    const owner = await ask('owner', 'GET', 'staff/me');
+    assert.deepEqual([owner.status, owner.body.sides.list], [200, ['both', 'lvlup', 'goninja']]);
+    assert.equal((await ask('owner', 'GET', 'goninja/after-school')).status, 200);
+    for (const who of ['front', 'coach', 'lvlup', 'robin', 'lee'] as const) {
+      const me = await ask(who, 'GET', 'staff/me');
+      assert.deepEqual([me.status, me.body.email, 'sides' in me.body], [200, `${who}@example.test`, false], who);
+      assert.deepEqual(code(await ask(who, 'GET', 'goninja/after-school')), [404, 'not_on'], who);
+    }
+    await turn('staff');
+    assert.deepEqual((await ask('front', 'GET', 'staff/me')).body.sides.list, ['goninja']);
+    await turn('off');
+    for (const who of ['owner', 'front'] as const) assert.deepEqual([(await ask(who, 'GET', 'staff/me')).status, 'sides' in (await ask(who, 'GET', 'staff/me')).body], [200, false], who);
+  } finally {
+    await pool.query(readFileSync(new URL('../migrations/232_sides_named_logins.sql', import.meta.url), 'utf8'));
+  }
+  await turn('owners');
+  assert.equal('sides' in (await ask('robin', 'GET', 'staff/me')).body, false, 'the new column is empty');
 });
