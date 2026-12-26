@@ -28,6 +28,7 @@ import { platformRoleOf } from './scope.ts';
 import { assertSwitch } from './staff-access.ts';
 import { locationLabel } from './tax.ts';
 import { CREDITS_USED } from './tuition-credits.ts';
+import { walkInNameSql } from './walk-in.ts';
 
 export function isTransactionsPath(method: string, parts: string[]): boolean {
   return method === 'GET' && parts[0] === 'v1' && parts[1] === 'billing' && parts[2] === 'transactions' && parts.length === 3;
@@ -94,7 +95,11 @@ const methodSql = (label: string) => `case when ${label} ~* 'cash' then 'cash' w
 
 const ROWS = `
   select mp.payment_ref, mp.entry_type as type, 'crm' as source, 'paid' as status, mp.paid_on, max(mp.recorded_at) as at, mp.location_id,
-         max(mp.member_id::text) as member_id, '' as billed_to, coalesce(string_agg(mp.description, ', ' order by mp.line_no), '') as description,
+         max(mp.member_id::text) as member_id,
+         -- Somebody who is not a student is named in the payment's note. Money that went back has it on the payment it belongs to.
+         case when max(mp.member_id::text) is null then coalesce(${walkInNameSql(`case when mp.entry_type = 'payment' then max(mp.note)
+              else (select max(o.note) from manual_payments o where o.payment_ref::text = max(mp.refund_of::text) and o.entry_type = 'payment') end`)} || ' (walk-in)', '') else '' end as billed_to,
+         coalesce(string_agg(mp.description, ', ' order by mp.line_no), '') as description,
          string_agg(distinct mp.kind, ', ') as kind, max(mp.method) as method, max(mp.method_label) as method_label,
          sum(mp.amount_cents)::int as price_cents, case when bool_or(mp.needs_details) then null else sum(mp.tax_cents)::int end as tax_cents,
          sum(mp.fee_cents)::int as fee_cents, sum(mp.total_cents)::int as total_cents,

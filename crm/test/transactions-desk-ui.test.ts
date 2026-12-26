@@ -49,6 +49,15 @@ const openRefund = async (page: ReturnType<typeof desk>, amount = '5', reason = 
 const lists = (page: ReturnType<typeof desk>) => page.calls.filter(call => call.path.startsWith('/v1/billing/transactions?'));
 const posts = (page: ReturnType<typeof desk>) => page.calls.filter(call => call.method === 'POST');
 
+test('a walk-in is named once, with the email they gave', async () => {
+  const html = await desk(() => null, { ...ROW, memberId: null, memberName: 'Race Sample (walk-in)', note: 'Walk-in: Race Sample (race@example.test). Promo TEN' }).show('page');
+  assert.match(html, /<strong>Race Sample \(walk-in\) · Hair Bow</);
+  assert.match(html, /Transaction 400 · Email race@example\.test\. Promo TEN</);
+  const plain = await desk(() => null, { ...ROW, memberId: null, memberName: 'Race Sample (walk-in)', note: 'Walk-in: Race Sample' }).show('page');
+  assert.match(plain, /Transaction 400</);
+  assert.match(await desk(() => null, { ...ROW, note: 'Walk-in: a note' }).show('page'), /Walk-in: a note/);
+});
+
 test('the list shows real rows with names escaped, and refund only where the server allows it', async () => {
   const html = await desk(() => null).show('page');
   assert.match(html, /&lt;b>Riley&lt;\/b> · Hair Bow/);

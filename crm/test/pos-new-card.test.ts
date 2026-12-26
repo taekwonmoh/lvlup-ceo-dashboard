@@ -278,6 +278,28 @@ test('a walk-in who gave an email gets the refund email, and the morning job fin
   assert.equal((await pool.query('select 1 from billing_staff_tasks')).rowCount, 0);
 });
 
+test('Transactions and the Sales tab name a walk-in, on the payment and on what went back', async () => {
+  await sell(desk, { walkIn: { name: 'Race (Kim) Sample', email: 'race@example.test' } });
+  await allowRefunds();
+  for (const sent of gateway.transactions.values()) sent.status = 'settledSuccessfully';
+  const ref = (await ledger())[0].payment_ref;
+  assert.equal((await ask(owner, 'POST', `/v1/billing/payments/${ref}/refund`, { idempotencyKey: newKey(), amountCents: 100, reason: 'Wrong size', confirm: true })).status, 201);
+  const read = async (more = '') => (await ask(owner, 'GET', `/v1/billing/transactions?from=${TODAY}&to=${TODAY}${more}`)).body.transactions.map((row: any) => [row.type, row.memberName, row.memberId]);
+  const both = [['refund', 'Race (Kim) Sample (walk-in)', null], ['payment', 'Race (Kim) Sample (walk-in)', null]];
+  assert.deepEqual((await read()).sort(), both.sort());
+  assert.deepEqual((await read('&q=Race')).sort(), both, 'a search for the name finds both');
+  assert.match((await ask(owner, 'GET', `/v1/billing/transactions?from=${TODAY}&to=${TODAY}&format=csv`)).text!, /Race \(Kim\) Sample \(walk-in\)/);
+  const sales = (await ask(owner, 'GET', `/v1/pro-shop/sales?from=${TODAY}&to=${TODAY}`)).body.sales;
+  assert.equal(sales[0].buyerName, 'Race (Kim) Sample');
+  assert.equal((await ask(owner, 'GET', `/v1/pro-shop/sales/${ref}`)).body.sale.buyerName, 'Race (Kim) Sample');
+});
+
+test('the name in a note is read the same way here and in the database', async () => {
+  for (const note of ['Walk-in: Kim Sample (kim@example.test). Promo TEN10', 'Walk-in: Kim Sample. Promo TEN10', 'Walk-in: Kim (Mom) Sample', 'Walk-in: Kim (Mom) Sample (k@example.test)', 'Walk-in: K', 'Promo TEN10', '']) {
+    assert.equal((await pool.query(`select ${walkInNameSql('$1::text')} as name`, [note])).rows[0].name, walkInFromNote(note)?.name ?? null, note);
+  }
+});
+
 test('a card number typed or swiped into a name, an item, or a note is refused, and no row holds it', async () => {
   const sale = (over: Record<string, unknown>) => ({
     action: 'start', saleKey: newKey(), locationId: 'waunakee', buyerName: 'Kim Sample', method: 'card',
