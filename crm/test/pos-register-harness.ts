@@ -24,7 +24,7 @@ export const ITEMS = [row(1, 'Cap', ''), row(2, 'Team Shirt', 'S', { priceCents:
 export const paid = (over: Row = {}) => ({ ok: true, status: 200, body: { charged: true, methodLabel: 'Visa ending 1111', invoiceNumber: 'posabc', paymentRef: uid(700), ...over } });
 export const declined = (label: string) => ({ ok: false, status: 402, body: { charged: false, error: { code: 'charge_declined', message: `The bank did not approve ${label}. Nothing was charged. Try another card.` } } });
 
-export function register(over: { answer?: (call: Call) => unknown; school?: () => string; token?: () => string; newCard?: Row | null; mayCash?: boolean; items?: Row[]; files?: string[]; Accept?: Row } = {}) {
+export function register(over: { answer?: (call: Call) => unknown; school?: () => string; token?: () => string; newCard?: Row | null; mayCash?: boolean; items?: Row[]; files?: string[]; Accept?: Row; wait?: (fn: () => void, ms: number) => void } = {}) {
   const calls: Call[] = [];
   const toasts: string[] = [];
   const fields: Record<string, any> = {};
@@ -39,6 +39,7 @@ export function register(over: { answer?: (call: Call) => unknown; school?: () =
     },
   };
   context.scrollTo = (_x: number, y: number) => { scrolled.push(y); };
+  if (over.wait) context.setTimeout = (fn: () => void, ms: number) => { over.wait!(fn, ms); return ms > 60000 ? 0 : setTimeout(fn, ms); };
   if (over.Accept) context.Accept = over.Accept;
   context.globalThis = context;
   context.window = context;

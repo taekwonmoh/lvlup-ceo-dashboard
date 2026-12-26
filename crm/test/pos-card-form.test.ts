@@ -15,12 +15,12 @@ const VISA = '4242'.repeat(4), FOURS = '4111' + '1111'.repeat(3), MASTER = '5555
 const VISA_NUMBER = spaced(VISA);
 const form = { ready: true, environment: 'sandbox', apiLoginId: 'login-sample', clientKey: 'public-sample', message: null };
 
-type Opts = { charge?: (body: any, n: number) => unknown; answer?: (call: any) => unknown; canSave?: boolean; on?: boolean; reply?: (secure: any) => unknown; mayCash?: boolean };
+type Opts = { charge?: (body: any, n: number) => unknown; answer?: (call: any) => unknown; canSave?: boolean; on?: boolean; reply?: (secure: any) => unknown; mayCash?: boolean; wait?: (fn: () => void, ms: number) => void };
 async function open(opts: Opts = {}) {
   const seen: any[] = [];
   let charged = 0;
   const desk = register({
-    files: FILES, newCard: opts.on === false ? null : { on: true, canSave: opts.canSave !== false }, mayCash: opts.mayCash,
+    files: FILES, newCard: opts.on === false ? null : { on: true, canSave: opts.canSave !== false }, mayCash: opts.mayCash, wait: opts.wait,
     Accept: { __lvlupEnv: 'sandbox', dispatchData: (secure: any, done: (res: any) => void) => { seen.push(secure); done(opts.reply?.(secure) || { messages: { resultCode: 'Ok' }, opaqueData: { dataDescriptor: 'COMMON.ACCEPT.INAPP.PAYMENT', dataValue: 'token-' + seen.length } }); } },
     answer: call => {
       if (call.path.includes('cardForm=1')) return { ok: true, status: 200, body: { cardForm: form } };
@@ -534,6 +534,37 @@ test('after a reload the card that already paid is asked about, and either answe
   assert.equal(no.charges().length, 1);
   assert.deepEqual(no.calls.filter(call => call.body.action === 'finish').map(call => call.body.saleKey), ['pos-first-sale'], 'the first sale is finished, not this one');
   assert.equal(no.fields['pc-num'].value, '');
+});
+
+test('"No, it is the same sale" on an Other charge keeps the items that wait in the cart', async () => {
+  const desk = await open({ charge: (_body, n) => (n === 1 ? { ...TWIN, body: { ...TWIN.body, earlierPaid: { saleKey: 'pos-first-sale', hasStock: false } } } : null) });
+  await desk.walkIn();
+  desk.tap('pos-misc');
+  await desk.draw();
+  Object.assign(desk.fields, { 'pos-misc-desc': { value: 'Birthday balloons' }, 'pos-misc-amt': { value: '15.00' }, 'pos-misc-cat': { value: '' }, 'pos-misc-note': { value: '' } });
+  desk.boxes({ ...desk.card, 'pc-name': 'Kim Sample' });
+  desk.tap('pos-misc-save');
+  await desk.draw();
+  desk.tap('pos-misc-save');
+  assert.match(await desk.draw(), /Is this a second sale\?/);
+  desk.tap('pos-same-sale');
+  const html = await desk.draw();
+  assert.match(html, /That sale is done\. Nothing was charged this time\./);
+  assert.match(html, /pos-line[\s\S]*Cap/);
+  assert.doesNotMatch(html, /Cart is empty|Birthday balloons/);
+  assert.equal(desk.charges().length, 1);
+});
+
+test('a page that was loaded again right after a sale stopped looks once more a minute later', async () => {
+  let looked = 0, later: (() => void) | undefined;
+  const sale = { saleKey: 'k1', locationId: 'waunakee', buyerName: 'Reload Rae', method: 'card', lines: [{ name: 'Cap', variant: '', qty: 1 }], startedAt: new Date().toISOString(), paid: true, moneyBack: null, checkInvoice: null, totalCents: 1055 };
+  const desk = await open({ answer: call => (call.path === '/v1/pro-shop/sales/unfinished' ? { ok: true, status: 200, body: { sales: looked++ ? [sale] : [] } } : null),
+    wait: (fn, ms) => { if (ms > 60000) later = fn; } });
+  assert.doesNotMatch(await desk.draw(), /was not finished/);
+  assert.ok(later);
+  later();
+  assert.match(words(await desk.draw()), /This sale was not finished .*Reload Rae/);
+  assert.equal(looked, 2);
 });
 
 test('opening the register shows the sales at this school that stopped before the end', async () => {

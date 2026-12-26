@@ -1241,7 +1241,7 @@
     loadTax(ctx, schoolId);
     settlePay(ctx);
     loadSaved(ctx, schoolId);
-    if (askOpen) { askOpen = false; loadOpenSales(ctx); }
+    if (askOpen) { askOpen = false; loadOpenSales(ctx); askSoon(ctx); }
     if (receipt || saleNote) answerSeen = true;
     var q = productQuery.trim().toLowerCase();
     var found = cards(books().filter(function (item) { return item.active !== false; }), schoolId).filter(function (card) {
@@ -1529,6 +1529,13 @@
       openSales = (res && res.ok && res.body && Array.isArray(res.body.sales)) ? res.body.sales : [];
       if ((had || openSales.length) && ctx.render) ctx.render();
     });
+  }
+
+  /** A sale counts as stopped after a minute. A page that was loaded again right after it asks once more. */
+  function askSoon(ctx) {
+    if (!ctx.live || !root.setTimeout) return;
+    var wait = root.setTimeout(function () { if (!saleBusy) loadOpenSales(ctx); }, 65000);
+    if (wait && wait.unref) wait.unref();
   }
 
   /** '2026-12-24' as 'Dec 24, 2026', and a saved time as 'Dec 24, 3:05 PM' in Chicago. */
@@ -2119,9 +2126,10 @@
   function sameSale(ctx) {
     var first = saleTwin && saleTwin.paid;
     if (!first || saleBusy) return;
+    var other = miscOpen && !due; // Only the Other charge is done. Items waiting in the cart are another sale.
     function over(more) {
       saleBusy = false;
-      resetSale();
+      if (other && cart.length) { miscDraft = null; miscOpen = false; clearSaleState(); clearCard(); } else resetSale();
       saleNote = 'That sale is done. Nothing was charged this time.' + more;
       tell(ctx, 'ok', saleNote);
     }
