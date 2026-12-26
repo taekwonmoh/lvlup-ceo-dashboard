@@ -1,0 +1,157 @@
+/**
+ * Members as one table: everything the desk asks about a student, for a whole school at once.
+ *
+ *   GET /v1/desk/members-list?school=&view=          students who train, try, or are on hold
+ *   GET /v1/desk/members-list?school=&view=canceled  the ones who left
+ *   GET /v1/desk/members-list?school=&cards=1        only whose card needs a new one, for a login that sees payments
+ *
+ * One query reads the table, however many students there are. Visits are counted the way the profile
+ * counts them: once a day for each person, from every place a visit can be written. The price is what
+ * the next bill costs after the discount, so a student who trains for free shows $0.00. A login that
+ * may not see payments gets no money field at all. Read only: nothing charges, sends, or saves.
+ */
+import { ATTENDANCE_VISITS } from './attendance-days.ts';
+import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { LOCATION_IDS } from './automations.ts';
+import { dueDateOf, scheduledCents } from './billing-plan.ts';
+import { cardProblems } from './card-problems.ts';
+import type { RecurringBillingEnv } from './daily-recurring-billing.ts';
+import { chicagoToday } from './dates.ts';
+import { CrmError } from './errors.ts';
+import { familyHoldsNowSql } from './family-hold-now.ts';
+import { canSeeStatements } from './family-scope.ts';
+import { rankFactsSql, rankOf } from './member-portal-rank.ts';
+import { STATUS_TODAY } from './members-pipeline.ts';
+import { joinedSql } from './owner-numbers.ts';
+import { daysBetween, NOT_SEEN_DAYS } from './profile-alerts.ts';
+import type { SqlPool } from './query.ts';
+import { platformRoleOf } from './scope.ts';
+import { ageYears } from './testing-sheet.ts';
+
+export function isMembersListPath(method: string, parts: string[]): boolean {
+  return method === 'GET' && parts[0] === 'v1' && parts[1] === 'desk' && parts[2] === 'members-list' && parts.length === 3;
+}
+
+const text = (value: unknown) => String(value ?? '').trim();
+/** A login sees its own schools. Another school is not there for it. */
+function schoolsOf(actor: Actor, asked: string): string[] {
+  const mine = LOCATION_IDS.filter(id => canSeeLocation(actor, id));
+  if (!asked || asked === 'all') return mine;
+  const one = mine.filter(id => id === asked);
+  if (!one.length) throw new CrmError(404, 'not_found', 'Not found.');
+  return one;
+}
+
+const SYSTEMS = ['mini_tigers', 'tigers', 'taekwondo'];
+const GONE = ['cancelled', 'inactive'];
+const HERE = ['active', 'trial', 'hold'];
+
+/** What one bill costs on the day it is next due. */
+type Bill = { cents: number; bps: number; r27: number | null; from: string | null; crm: string | null; gymdesk: string | null; cadence: string };
+
+const MONEY_COLUMNS = `,
+         (select json_agg(json_build_object('cents', s.amount_cents, 'bps', coalesce(s.discount_bps, 0), 'r27', s.rate_2027_cents, 'from', s.rate_effective_on::text,
+                                            'crm', s.crm_next_bill_on::text, 'gymdesk', s.gymdesk_next_bill_on::text, 'cadence', s.billing_cadence) order by coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on), s.id)
+            from imported_billing_schedules s
+           where s.schedule_status = 'active' and s.membership_id in (
+                 select ms.id from membership_members mm join memberships ms on ms.id = mm.membership_id where mm.member_id = w.id and ms.status::text not in ('cancelled', 'superseded'))) as bills,
+         (select json_build_object('type', pp.method_type, 'month', pp.exp_month, 'year', pp.exp_year)
+            from (select id as profile_id, is_default from payment_profiles where family_id = w.family_id
+                  union all select profile_id, is_default from payment_profile_links where family_id = w.family_id) f
+            join payment_profiles pp on pp.id = f.profile_id and pp.link_status = 'confirmed'
+           order by f.is_default desc, pp.created_at desc limit 1) as card`;
+
+const listSql = (money: boolean) => `
+  with who as materialized (
+    select m.id, m.family_id, m.location_id, m.first_name, m.last_name, m.birth_date, m.program_label, m.started_on, m.canceled_on,
+           ${STATUS_TODAY} as state, coalesce(away.back_on, m.hold_resume_on::text) as back_on, ${rankFactsSql('m')} as rank_facts
+      from members m left join ${familyHoldsNowSql('$2::date')} away on away.member_id = m.id
+     where m.location_id = any($1::text[]) and ${STATUS_TODAY} = any($3::text[])
+  ), days as (
+    select distinct v.member_id, v.on_day from ${ATTENDANCE_VISITS} v where v.member_id in (select id from who)
+  ), belts as (
+    select e.member_id, max(e.awarded_on) as on_day from member_rank_events e where e.member_id in (select id from who) group by 1
+  ), came as (
+    select d.member_id, max(d.on_day)::text as last_on, count(*) filter (where d.on_day > $2::date - 30)::int as last_30, count(*) filter (where d.on_day > b.on_day)::int as since_belt
+      from days d left join belts b on b.member_id = d.member_id group by 1
+  )
+  select w.id::text as id, w.location_id, w.first_name, w.last_name, w.birth_date::text as birth_date, w.program_label, w.state, w.back_on, w.canceled_on::text as canceled_on, w.rank_facts,
+         c.last_on, coalesce(c.last_30, 0) as last_30, case when b.on_day is not null then coalesce(c.since_belt, 0) end as since_belt,
+         p.plan, p.cancels_on, coalesce(w.started_on::text, p.first_on) as since,
+         exists (select 1 from membership_members mm join memberships ms on ms.id = mm.membership_id
+                  where mm.member_id = w.id and ms.started_on between date_trunc('month', $2::date)::date and $2::date and ${joinedSql('ms', 'mm')}) as joined,
+         g.parent, g.phone, g.email${money ? MONEY_COLUMNS : ''}
+    from who w
+    left join came c on c.member_id = w.id
+    left join belts b on b.member_id = w.id
+    left join lateral (
+      select (array_agg(pl.name order by case when ms.status::text in ('active', 'past_due') then 0 else 1 end, ms.started_on desc nulls last))[1] as plan,
+             min(ms.started_on)::text as first_on,
+             case when bool_and(sc.id is not null) filter (where ms.status::text in ('trial', 'active', 'hold', 'past_due', 'pending_cancel')) then max(sc.effective_on)::text end as cancels_on
+        from membership_members mm join memberships ms on ms.id = mm.membership_id left join plans pl on pl.id = ms.plan_id
+        left join scheduled_cancellations sc on sc.membership_id = ms.id and sc.status = 'scheduled'
+       where mm.member_id = w.id
+    ) p on true
+    left join lateral (
+      select btrim(concat_ws(' ', gu.first_name, gu.last_name)) as parent, gu.phone, gu.email
+        from guardian_families gf join guardians gu on gu.id = gf.guardian_id where gf.family_id = w.family_id
+       order by case gf.role when 'payer' then 0 else 1 end, gu.created_at limit 1
+    ) g on true
+   order by w.first_name, w.last_name, w.id`;
+
+/** The tuition of one student: every active schedule at the price of its own next bill. */
+function priceOf(bills: Bill[], today: string) {
+  if (!bills.length) return { priceCents: null, cadence: '', nextPaymentOn: '' };
+  let priceCents = 0;
+  let nextPaymentOn = '';
+  for (const bill of bills) {
+    const due = dueDateOf({ crm_next_bill_on: bill.crm, gymdesk_next_bill_on: bill.gymdesk }) || '';
+    priceCents += scheduledCents({ amountCents: Number(bill.cents), discountBps: Number(bill.bps || 0), rate2027Cents: bill.r27 == null ? null : Number(bill.r27), rateEffectiveOn: bill.from }, due || today).amountCents;
+    if (due && (!nextPaymentOn || due < nextPaymentOn)) nextPaymentOn = due;
+  }
+  return { priceCents, cadence: text(bills[0].cadence), nextPaymentOn };
+}
+
+export async function membersList(pool: SqlPool, actor: Actor | null, search: URLSearchParams, env: RecurringBillingEnv, now = new Date()): Promise<{ status: number; body: unknown }> {
+  if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+  assertStaff(actor);
+  const schools = schoolsOf(actor, text(search.get('school')));
+  const money = canSeeStatements(actor);
+  const today = chicagoToday(now);
+  if (search.get('cards') === '1') {
+    if (!money) return { status: 200, body: { charges: false } };
+    const problems = await cardProblems(pool, env, schools, now);
+    const rows = problems.size ? (await pool.query(`select id::text as id, family_id::text as family_id from members where family_id = any($1::uuid[]) and location_id = any($2::text[])`, [[...problems.keys()], schools])).rows : [];
+    return { status: 200, body: { cardProblems: Object.fromEntries(rows.map(row => [String(row.id), problems.get(String(row.family_id))])), charges: false } };
+  }
+  const left = search.get('view') === 'canceled';
+  const rows = (await pool.query(listSql(money), [schools, today, left ? GONE : HERE])).rows as Record<string, any>[];
+  const canceled = left ? rows.length
+    : Number((await pool.query(`select count(*)::int as n from members where location_id = any($1::text[]) and status::text = any($2::text[])`, [schools, GONE])).rows[0].n);
+  const month = today.slice(5, 7);
+  return {
+    status: 200,
+    body: {
+      today, view: left ? 'canceled' : '', canceled, seesMoney: money,
+      /** The list as a file has every family's phone and email in it, so it is the owners' to take away. */
+      canDownload: platformRoleOf(actor) === 'owner',
+      members: rows.map(row => {
+        const ninja = text(row.location_id).startsWith('goninja');
+        const rank = rankOf(row.rank_facts || {});
+        const age = ageYears(text(row.birth_date) || null, today);
+        // Go Ninja goes by session, so a gap there says nothing.
+        const away = row.state === 'active' && !ninja && row.last_on ? daysBetween(text(row.last_on), today) : 0;
+        return {
+          id: text(row.id), school: text(row.location_id), firstName: text(row.first_name), lastName: text(row.last_name),
+          age, belt: rank.beltRank || rank.legacyLevel || '', /** From the first belt of the youngest to the last of the oldest. */ beltOrder: rank.catalog ? SYSTEMS.indexOf(rank.catalog.system) * 100 + rank.catalog.index : null, program: text(row.program_label), plan: text(row.plan),
+          status: text(row.state), backOn: row.state === 'hold' ? text(row.back_on) : '', leavingOn: left || row.state === 'trial' ? '' : text(row.cancels_on), canceledOn: text(row.canceled_on),
+          parent: text(row.parent), phone: text(row.phone), email: text(row.email),
+          since: text(row.since), isNew: row.joined === true && !left, birthdayOn: !left && text(row.birth_date).slice(5, 7) === month ? text(row.birth_date).slice(5) : '',
+          lastClassOn: text(row.last_on), awayDays: away >= NOT_SEEN_DAYS ? away : 0, classes30: Number(row.last_30), sinceBelt: row.since_belt == null ? null : Number(row.since_belt),
+          ...(money ? { ...priceOf(row.bills || [], today), cardType: text(row.card?.type), cardExpires: row.card?.year && row.card?.month ? `${row.card.year}-${String(row.card.month).padStart(2, '0')}` : '' } : {}),
+        };
+      }),
+      charges: false,
+    },
+  };
+}

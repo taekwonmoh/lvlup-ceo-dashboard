@@ -38,7 +38,7 @@ const text = (value: unknown) => String(value ?? '').trim();
 function awayDays(row: Record<string, unknown>, today: string): number {
   if (row.member_status !== 'active' || row.on_hold === true || !row.last_on || text(row.home).startsWith('goninja')) return 0;
   const days = daysBetween(text(row.last_on), today);
-  return days > NOT_SEEN_DAYS ? days : 0;
+  return days >= NOT_SEEN_DAYS ? days : 0;
 }
 
 export async function classList(pool: SqlPool, actor: Actor | null, sessionId: string, search: URLSearchParams, env: ClassListEnv, now = new Date()): Promise<{ status: number; body: unknown }> {

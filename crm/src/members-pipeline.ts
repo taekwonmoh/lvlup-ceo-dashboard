@@ -229,7 +229,7 @@ function memberRowView(row: MemberRow) {
 }
 
 /** A student whose family put them on hold is Active on file and on hold today. */
-const STATUS_TODAY = `case when m.status::text = 'active' and away.member_id is not null then 'hold' else m.status::text end`;
+export const STATUS_TODAY = `case when m.status::text = 'active' and away.member_id is not null then 'hold' else m.status::text end`;
 
 const MEMBER_STATUS_OF: Record<string, string> = { active: 'active', hold: 'hold', canceled: 'cancelled' };
 
