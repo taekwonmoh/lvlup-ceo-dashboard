@@ -26,6 +26,7 @@ import { chargeUnconfirmed } from './billing-collect.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { canceledLines } from './event-orders.ts';
+import { takenOffLines } from './gn-orders.ts';
 import {
   finishRefund, linesTotal, loadMoneyTaken, loadPaidPayment, lockPayment, saveMoneyBack, saveVoidedPayment, splitItemRefund, splitRefund,
   sweepUnrecordedRefunds, waitingText,
@@ -180,7 +181,8 @@ export async function handlePaymentRefund(input: {
         ? `Only ${dollars(left)} of this payment is left to give back.` : 'This whole payment was already given back.');
     }
     const leftOn = (lineNo: number) => linesTotal(paid.lines.filter(line => line.lineNo === lineNo)) - linesTotal(taken.lines.filter(line => line.lineNo === lineNo));
-    const lineNos = input.lineNos || (paid.source === 'event' && paid.lines.length > 1 ? await canceledLines(client, paid, leftOn, amountCents) : null);
+    const lineNos = input.lineNos || (paid.lines.length < 2 ? null
+      : paid.source === 'event' ? await canceledLines(client, paid, leftOn, amountCents) : paid.source === 'camp' ? await takenOffLines(client, paid, leftOn, amountCents) : null);
     const lines = lineNos ? splitItemRefund(paid.lines, taken.lines, amountCents, lineNos) : splitRefund(paid.lines, taken.lines, amountCents);
     return { left, lines };
   };

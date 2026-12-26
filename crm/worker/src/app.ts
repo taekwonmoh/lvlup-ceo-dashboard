@@ -80,13 +80,13 @@ function previewOrigin(origin: string) {
   return origin === 'https://staff.lvlupma.com' || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
 }
 
-/** Go Ninja's website is only files, so its pages call the party paths straight from the browser. Nothing else opens to it. */
+/** Go Ninja's website is only files, so its pages call the party and camp paths straight from the browser. Nothing else opens to it. */
 const GO_NINJA_SITE = new Set(['https://goninja.net', 'https://www.goninja.net']);
-const PARTY_PATHS = '/v1/public/party-booking/';
+const GO_NINJA_PATHS = ['/v1/public/party-booking/', '/v1/public/camp-booking/'];
 
 function corsHeaders(request: Request): Record<string, string> {
   const origin = request.headers.get('origin') || '';
-  if (GO_NINJA_SITE.has(origin) && new URL(request.url).pathname.startsWith(PARTY_PATHS)) {
+  if (GO_NINJA_SITE.has(origin) && GO_NINJA_PATHS.some(path => new URL(request.url).pathname.startsWith(path))) {
     return {
       'access-control-allow-origin': origin,
       'access-control-allow-methods': 'GET, POST, OPTIONS',

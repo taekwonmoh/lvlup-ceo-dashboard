@@ -11,6 +11,8 @@ import { sidesOf, type Sides } from './brand-side.ts';
 import { findCardPayload } from './card-guard.ts';
 import { CrmError } from './errors.ts';
 import { AFTER_SCHOOL_AT, isGnLocation, tidy, type GnLocation } from './gn-words.ts';
+import type { PartyDeps } from './party-orders.ts';
+import type { PartyEnv } from './party-times.ts';
 import { isUuid, type Sql, type SqlPool } from './query.ts';
 import { canDiscount, canEnroll, platformRoleOf } from './scope.ts';
 import { isOwnerActor } from './staff-access.ts';
@@ -19,10 +21,10 @@ export type Db = Pick<Sql, 'query'>;
 export type Answer = { status: number; body: Record<string, unknown> };
 export type GnInput = {
   method: string; parts: string[]; search: URLSearchParams; body: Record<string, unknown>;
-  env?: Record<string, unknown>; pool: SqlPool; actor: Actor | null;
+  env?: Record<string, unknown>; pool: SqlPool; actor: Actor | null; deps?: PartyDeps;
 };
 /** A request that passed the door. */
-export type Ctx = { pool: SqlPool; actor: Actor; sides: Sides; search: URLSearchParams; body: Record<string, unknown>; today: string; now: Date };
+export type Ctx = { pool: SqlPool; actor: Actor; sides: Sides; search: URLSearchParams; body: Record<string, unknown>; today: string; now: Date; env: PartyEnv; deps: PartyDeps };
 
 export const refuse = (status: number, code: string, message: string) => new CrmError(status, code, message);
 export const notFound = () => refuse(404, 'not_found', 'Not found.');

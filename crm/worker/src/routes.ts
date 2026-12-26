@@ -160,6 +160,7 @@ import { handleFamilyBooking, isFamilyBookingPath } from '../../src/family-booki
 import { handlePartyRsvp, isPartyBookingPath, isStaffPartyListPath, listStaffPartyBookings } from '../../src/parties.ts';
 import { handlePartyBook } from '../../src/party-book.ts';
 import { handlePartyStaff } from '../../src/party-staff.ts';
+import { CAMP_BASE, handleCampBook } from '../../src/gn-book.ts';
 import { handleGoNinja } from '../../src/gn-routes.ts';
 import { handlePublicJoin, isPublicJoinPath } from '../../src/join-pages.ts';
 import { handlePublicEnrollPlans, isPublicEnrollPlansPath, handlePublicEnroll, isPublicEnrollPath } from '../../src/public-enroll.ts';
@@ -1063,6 +1064,20 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         env,
         actor: null,
+      });
+    }
+    // Booking Go Ninja camp weeks, no-school days, and nights: dates, paying, and a family's private
+    // page. No auth. Off for each program and location until an owner turns it on.
+    if (parts[0] === 'v1' && parts[1] === 'public' && parts[2] === CAMP_BASE) {
+      return await handleCampBook({
+        method,
+        parts,
+        search: url.searchParams,
+        body: method === 'GET' ? {} : await readJson(),
+        env,
+        pool: pool as unknown as SqlPool,
+        clientIp: input.clientIp,
+        deps: { followUp: followUpDepsFromEnv(env, pool as unknown as Queryable) },
       });
     }
     // Booking a Go Ninja birthday party: open times, paying, and the guest and host pages. No
@@ -2523,6 +2538,7 @@ export async function dispatchCrm(input: {
         env,
         pool: pool as unknown as SqlPool,
         actor,
+        deps: { followUp: followUpDepsFromEnv(env, pool as unknown as Queryable) },
       });
     }
     if (isStaffPartyListPath(method, parts)) {

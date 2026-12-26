@@ -54,7 +54,7 @@ export const closeGn = () => pool.end();
 
 /** Everything a test made, and the side on for all staff with camps on at both locations. */
 export async function clearGn(): Promise<void> {
-  for (const table of ['party_bookings', 'party_slots', 'gn_visits', 'gn_spots', 'gn_kids', 'gn_session_days', 'gn_sessions', 'audit_log', 'recurring_billing_items', 'recurring_billing_runs', 'imported_billing_schedules', 'scheduled_cancellations',
+  for (const table of ['party_bookings', 'party_slots', 'gn_visits', 'gn_spots', 'gn_order_items', 'gn_order_kids', 'gn_orders', 'gn_kids', 'gn_session_days', 'gn_sessions', 'audit_log', 'recurring_billing_items', 'recurring_billing_runs', 'imported_billing_schedules', 'scheduled_cancellations',
     'membership_members', 'memberships', 'member_contacts', 'guardian_families', 'guardians', 'members', 'families']) {
     if (table === 'gn_visits') await pool.query(`update gn_visits set copied_from = null`);
     if (table === 'gn_kids') await pool.query(`update gn_kids set joined_to = null`);

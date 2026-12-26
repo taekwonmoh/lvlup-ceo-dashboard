@@ -18,14 +18,21 @@ import {
   audit, GnRefusal, isDesk, isManager, myLocation, needCamps, needManager, needOwner, notFound, notOn, readKey, readText, refuse, refuseCards, staffNames, versionSql, type Answer, type Ctx, type Db,
 } from './gn-access.ts';
 import { loadKids, type KidView } from './gn-kids.ts';
+import { spotPayments, type Payment } from './gn-places.ts';
+import { loadPrices, priceOf } from './gn-prices.ts';
 import { clockWords, isDay, isGnLocation, isKind, isTime, KIND_NAMES, KINDS, MOST_SPOTS, plusDays, signUpWords, tidy, type GnLocation, type Kind } from './gn-words.ts';
 import { isUuid, withTx, type Sql } from './query.ts';
 import { isOwnerActor } from './staff-access.ts';
 import { loadVisits } from './gn-visits.ts';
 
 export type Day = { on: string; start: string | null; end: string | null };
-export type Session = { id: string; locationId: GnLocation; kind: Kind; name: string; spots: number; status: 'on' | 'canceled'; days: Day[]; from: string; to: string; taken: number };
+export type Session = { id: string; locationId: GnLocation; kind: Kind; name: string; spots: number; status: 'on' | 'canceled'; days: Day[]; from: string; to: string;
+  /** Children on the list, and places kept by a payment that is being checked. Everything that asks how full a date is reads this number. */
+  taken: number; checking: number; bookOpen: boolean; ownPriceCents: number | null; ownAfterSchoolCents: number | null;
+};
 export type SessionView = Session & {
+  /** The full price, and what a family pays today. Null when nobody set a price. */
+  listCents: number | null; priceCents: number | null;
   left: number; signUp: string; words: string; missing: { allergies: number; pickup: number; waiver: number }; here: { in: number; pickedUp: number } | null;
 };
 
@@ -33,17 +40,24 @@ export type SessionView = Session & {
 // Reading.
 // ---------------------------------------------------------------------------
 
-const SESSION = `select s.id::text as id, s.location_id, s.kind, s.name, s.spots, s.status, d.days, d.first_day, d.last_day,
-    (select count(*)::int from gn_spots p where p.session_id = s.id and p.status = 'on') as taken
+const SESSION = `select s.id::text as id, s.location_id, s.kind, s.name, s.spots, s.status, s.book_open, s.price_cents, s.after_school_cents, d.days, d.first_day, d.last_day, c.checking,
+    (select count(*)::int from gn_spots p where p.session_id = s.id and p.status = 'on') + c.checking as taken
   from gn_sessions s
+  join lateral (select count(*)::int as checking from gn_order_items i join gn_orders o on o.id = i.order_id where i.session_id = s.id and o.status = 'checking') c on true
   join lateral (select min(x.on_day)::text as first_day, max(x.on_day)::text as last_day,
       jsonb_agg(jsonb_build_object('on', x.on_day::text, 'start', to_char(x.start_time, 'HH24:MI'), 'end', to_char(x.end_time, 'HH24:MI')) order by x.on_day) as days
     from gn_session_days x where x.session_id = s.id) d on d.first_day is not null`;
 
 const sessionOf = (row: Record<string, any>): Session => ({
   id: String(row.id), locationId: row.location_id, kind: row.kind, name: String(row.name), spots: Number(row.spots), status: row.status,
-  days: row.days, from: String(row.first_day), to: String(row.last_day), taken: Number(row.taken),
+  days: row.days, from: String(row.first_day), to: String(row.last_day), taken: Number(row.taken), checking: Number(row.checking), bookOpen: row.book_open === true,
+  ownPriceCents: row.price_cents == null ? null : Number(row.price_cents), ownAfterSchoolCents: row.after_school_cents == null ? null : Number(row.after_school_cents),
 });
+
+/** `where` is SQL from this folder about `s` and `d`, never something typed. */
+export async function findSessions(db: Db, where: string, values: unknown[]): Promise<Session[]> {
+  return (await db.query(`${SESSION} where ${where} order by d.first_day, s.location_id, s.name, s.id`, values)).rows.map(sessionOf);
+}
 
 export async function readSession(db: Db, id: string): Promise<Session | null> {
   const row = isUuid(id) ? (await db.query(`${SESSION} where s.id = $1`, [id])).rows[0] : null;
@@ -66,6 +80,13 @@ export async function lockSession(client: Sql, id: string): Promise<Session> {
   return session;
 }
 
+/** Several dates, always in the same order, so two families never wait for each other. */
+export async function lockSessions(client: Sql, ids: string[]): Promise<Map<string, Session>> {
+  const unique = [...new Set(ids)];
+  await client.query(`select id from gn_sessions where id = any($1::uuid[]) order by id for update`, [unique]);
+  return new Map((await findSessions(client, 's.id = any($1::uuid[])', [unique])).map(session => [session.id, session]));
+}
+
 /** Nothing new happens on a date that was canceled or is over. */
 export function assertLive(session: Session, today: string): void {
   if (session.status === 'canceled') throw refuse(409, 'canceled', 'This date was canceled. Nothing was saved.');
@@ -82,12 +103,14 @@ export async function sessionViews(db: Db, actor: Actor, sessions: Session[], to
   const visits = ids.length ? (await db.query(
     `select session_id::text as session_id, count(*) filter (where left_at is null)::int as "in", count(left_at)::int as "pickedUp"
        from gn_visits where session_id = any($1::uuid[]) and on_day = $2 and undone_at is null group by 1`, [ids, today])).rows : [];
+  const book = await loadPrices(db);
   return sessions.map(session => {
+    const price = priceOf(book, session, today, { inAfterSchool: false });
     const kids = spots.filter(spot => spot.session_id === session.id).map(spot => byKid.get(spot.kid_id)!);
     const day = session.status === 'on' && session.days.some(one => one.on === today);
     const visit = visits.find(row => row.session_id === session.id);
     return {
-      ...session, left: Math.max(0, session.spots - session.taken),
+      ...session, listCents: price?.listCents ?? null, priceCents: price?.cents ?? null, left: Math.max(0, session.spots - session.taken),
       ...signUpWords(session.taken, session.spots, { canceled: session.status === 'canceled', over: session.to < today }),
       missing: { allergies: kids.filter(missesAllergies).length, pickup: kids.filter(kid => !kid.pickup.length).length, waiver: kids.filter(kid => !kid.waiver.on).length },
       here: day ? { in: visit?.in ?? 0, pickedUp: visit?.pickedUp ?? 0 } : null,
@@ -169,7 +192,7 @@ export async function changeSpots(ctx: Ctx, id: string): Promise<Answer> {
 // ---------------------------------------------------------------------------
 
 export type RosterRow = {
-  spotId: string; version: string; arrives: string | null; note: string; source: string; paid: { how: string; cents: number | null; note: string } | null; kid: KidView;
+  spotId: string; version: string; arrives: string | null; note: string; source: string; paid: { how: string; cents: number | null; note: string } | null; payment: Payment | null; kid: KidView;
 };
 
 export async function rosterRows(db: Db, actor: Actor, today: string, sessionId: string, on: string, spotId: string | null = null): Promise<RosterRow[]> {
@@ -178,9 +201,11 @@ export async function rosterRows(db: Db, actor: Actor, today: string, sessionId:
        from gn_spots p where p.session_id = $1 and p.status = 'on' and ($2::uuid is null or p.id = $2)`, [sessionId, spotId])).rows;
   const { byKid } = await loadKids(db, actor, today, { kidIds: spots.map(spot => String(spot.kid_id)), twins: true });
   const visits = await loadVisits(db, { on, sessionId });
+  const payments = isDesk(actor) ? await spotPayments(db, spots.filter(spot => spot.paid_how === 'card').map(spot => spot.id), today) : new Map<string, Payment>();
   return spots.map(spot => ({
     spotId: spot.id, version: spot.version, arrives: spot.arrives ?? null, note: spot.note || '', source: spot.source,
     paid: isDesk(actor) ? { how: spot.paid_how, cents: spot.paid_cents == null ? null : Number(spot.paid_cents), note: spot.paid_note || '' } : null,
+    payment: payments.get(spot.id) ?? null,
     kid: { ...byKid.get(spot.kid_id)!, visit: visits.get(spot.kid_id) ?? null },
   })).sort((a, b) => a.kid.first.localeCompare(b.kid.first, 'en') || a.kid.last.localeCompare(b.kid.last, 'en') || a.spotId.localeCompare(b.spotId));
 }
@@ -192,16 +217,18 @@ export async function roster(ctx: Ctx, id: string): Promise<Answer> {
   if (asked && !days.includes(asked)) throw refuse(400, 'bad_date', 'This camp is not on that day.');
   const on = asked || days.find(day => day >= today) || days[days.length - 1];
   const off = (await pool.query(
-    `select p.id::text as id, p.off_by, p.off_at, p.off_reason, coalesce(m.first_name, k.first_name) as first_name, coalesce(m.last_name, k.last_name) as last_name
+    `select p.id::text as id, p.off_by, p.off_at, p.off_reason, p.refund_due_cents, coalesce(m.first_name, k.first_name) as first_name, coalesce(m.last_name, k.last_name) as last_name
        from gn_spots p join gn_kids k on k.id = p.kid_id left join members m on m.id = k.member_id where p.session_id = $1 and p.status = 'off' order by p.off_at desc, p.id`, [id])).rows;
   const name = await staffNames(pool, off.map(row => row.off_by));
+  const back = isDesk(actor) ? await spotPayments(pool, off.filter(row => row.refund_due_cents != null).map(row => row.id), today) : new Map<string, Payment>();
+  const owed = (row: Record<string, any>) => { const paid = back.get(row.id); return paid ? { dueCents: Number(row.refund_due_cents), wentBackCents: paid.wentBackCents, paymentRef: paid.paymentRef } : null; };
   return {
     status: 200,
     body: {
       session: await sessionView(pool, actor, id, today), on, canCheckIn: session.status === 'on' && on === today,
-      may: { spots: true, addKid: isDesk(actor), same: isDesk(actor), editDate: isManager(actor), facts: true, takeOffMayNot: isManager(actor), cancelDate: isManager(actor), paidOther: isOwnerActor(actor) },
+      may: { spots: true, addKid: isDesk(actor), same: isDesk(actor), editDate: isManager(actor), facts: true, takeOffMayNot: isManager(actor), cancelDate: isManager(actor), paidOther: isOwnerActor(actor), giveAllBack: isManager(actor), website: isManager(actor) },
       kids: await rosterRows(pool, actor, today, id, on),
-      off: off.map(row => ({ spotId: row.id, name: `${row.first_name} ${row.last_name}`.trim(), by: name(row.off_by), at: row.off_at ? new Date(row.off_at).toISOString() : null, reason: row.off_reason || '' })),
+      off: off.map(row => ({ spotId: row.id, name: `${row.first_name} ${row.last_name}`.trim(), by: name(row.off_by), at: row.off_at ? new Date(row.off_at).toISOString() : null, reason: row.off_reason || '', refund: owed(row) })),
       changes: await spotChanges(pool, id, 20),
     },
   };
@@ -303,6 +330,7 @@ export async function cancelSession(ctx: Ctx, id: string): Promise<Answer> {
     const session = await lockSession(client, id);
     if (session.status === 'canceled') return;
     assertLive(session, today);
+    if (session.checking) throw new GnRefusal(409, 'being_checked', 'A payment for this date is being checked. Nothing was saved. Look at it in Billing under Charges to check first.', withSession(actor, id, today));
     if (session.taken) throw new GnRefusal(409, 'has_kids', `${session.taken === 1 ? '1 kid is' : `${session.taken} kids are`} signed up. Take them off first.`, withSession(actor, id, today));
     await client.query(`update gn_sessions set status = 'canceled', updated_by = $2, updated_at = clock_timestamp() where id = $1`, [id, actor.email]);
     await audit(client, { by: actor.email, action: 'gn_session_canceled', entity: 'gn_session', id, locationId: session.locationId, text: `Canceled this date: ${reason}` });
