@@ -71,6 +71,7 @@ body[data-app="staff"] .pos-cart > .big { margin-top: 10px; }
 body[data-app="staff"] .pos-cart > .big.primary { position: sticky; bottom: 0; z-index: 1; box-shadow: 0 -10px 14px 4px var(--card); }
 .pos-cart .big.primary { white-space: normal; line-height: 1.25; }
 .pos-cart [data-act="pos-same-sale"] { scroll-margin-bottom: 16px; }
+.pos-open-sale .event-actions { flex: 1 1 280px; }
 .pos-cart > label { display: block; margin: 12px 0; }
 .pos-cart .inv-form { margin: 12px 0 0; }
 .pos-cart .pos-receipt { margin: 0 0 12px; }
