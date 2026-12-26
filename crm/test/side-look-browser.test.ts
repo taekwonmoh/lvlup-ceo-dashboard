@@ -86,13 +86,14 @@ const look = () => run(`(() => {
   const pen = document.createElement('canvas').getContext('2d'); pen.font = font;
   const top = document.elementFromPoint(100, 40);
   return {
-    wide: innerWidth, tall: innerHeight, bar: at(bar), row, rail: seen(rail) ? { ...at(rail), position: getComputedStyle(rail).position } : null,
+    // The room the page has. Where a scrollbar takes its own strip (a Windows or Linux computer), that is less than the window.
+    wide: document.documentElement.clientWidth, tall: innerHeight, bar: at(bar), row, rail: seen(rail) ? { ...at(rail), position: getComputedStyle(rail).position } : null,
     select: seen(select) ? { ...at(select), words: select.options[select.selectedIndex].text, wordsWide: Math.ceil(pen.measureText(select.options[select.selectedIndex].text).width) } : null,
     label: select ? getComputedStyle(select.closest('label')).flex : '', find: { flex: getComputedStyle(find).flex, ...at(find),
       // The words a person sees, and whether a screen reader has words to read.
       name: [...find.querySelectorAll('span')].filter(span => seen(span) && span.getBoundingClientRect().width > 2).map(span => span.textContent).join(' '),
       read: [...find.querySelectorAll('span')].some(span => getComputedStyle(span).display !== 'none' && span.getAttribute('aria-hidden') !== 'true') },
-    topLeft: top && top.closest('.sd-switch') ? 'the switch' : top ? top.tagName + '.' + String(top.className) : '', sideways: document.documentElement.scrollWidth - innerWidth,
+    topLeft: top && top.closest('.sd-switch') ? 'the switch' : top ? top.tagName + '.' + String(top.className) : '', sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
   };
 })()`);
 const names = (seen: any) => seen.row.map((one: any) => one.name).join(' ');
@@ -187,7 +188,7 @@ test('on a phone the Go Ninja side keeps its two rows: the switch, then the loca
     const seen = await look();
     assert.equal(names(seen), 'sd-switch sd-places cmd-launch bar-menu', words);
     const [first, ...second] = seen.row;
-    assert.deepEqual([first.left, first.right, first.top], [0, width, 0], words);
+    assert.deepEqual([first.left, first.right, first.top], [0, seen.wide, 0], words);
     // Release 3's menu button is in the second row. It must not fall into a third one.
     inOneRow(seen, second, words);
     assert.ok(second[0].top >= first.bottom, words);
