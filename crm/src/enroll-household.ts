@@ -22,6 +22,7 @@ import { chicagoToday } from './dates.ts';
 import { startBilling } from './enroll-billing.ts';
 import { CrmError, priceMoved } from './errors.ts';
 import { familyLeads, lockFamily, sameChild } from './first-class.ts';
+import { isFirstClassSchool } from './first-class-titles.ts';
 import { afterIntro, decideIntro, familyEmails, giveIntroCredit, introCredit, placeIntro, saveIntroSetting, startOnAt, WAITING_REQUEST, type IntroAsk } from './intro-credit.ts';
 import type { MembersPipelineEnv } from './members-pipeline.ts';
 import { assertNoPhoneText, joinName, splitName } from './names.ts';
@@ -361,6 +362,35 @@ async function unusedCredit(db: SqlPool, who: { familyId: string; memberIds: str
   return lots.filter(lot => !lot.scheduleId && !intro.has(lot.id) && creditFits(lot, bill)).reduce((sum, lot) => sum + lot.left, 0);
 }
 
+/**
+ * The leads this form finishes, locked, and which student each one is. The one it was opened from
+ * goes to the student with its name, or else to the first student. At the LVLUP schools every other
+ * open lead of the same child goes too, by the email or phone on the form or on that lead: a family
+ * that booked a free class online has a lead for each child.
+ */
+async function leadsOnForm(client: Sql, locationId: string, guardian: Guardian, students: Student[], leadId: string | null): Promise<Array<{ id: string; student: number }>> {
+  const own = leadId ? (await client.query(`select id, first_name, last_name, child_name, email, phone from leads where id = $1 and location_id = $2`, [leadId, locationId])).rows[0] : null;
+  const out = new Map<string, number>();
+  if (own) {
+    const child = own.first_name ? { first: String(own.first_name), last: String(own.last_name || '') } : nameParts(own.child_name);
+    out.set(String(own.id), Math.max(0, students.findIndex(student => !!child.first && sameChild(child, student))));
+  }
+  if (isFirstClassSchool(locationId)) {
+    for (const contact of [guardian, ...(own ? [{ email: String(own.email || ''), phone: String(own.phone || '') }] : [])]) {
+      // The same order as an online booking: the family first, then its leads.
+      await lockFamily(client, locationId, contact);
+      for (const lead of await familyLeads(client, locationId, contact)) {
+        const student = students.findIndex(row => !!lead.first && sameChild(lead, row));
+        if (student >= 0 && !out.has(lead.id)) out.set(lead.id, student);
+      }
+    }
+  }
+  const still = (await client.query(
+    `select id from leads where id = any($1::uuid[]) and (id = $2::uuid or (pipeline_status not in ('lost', 'converted') and converted_member_id is null)) order by id for update`, [[...out.keys()], leadId],
+  )).rows;
+  return still.map(row => ({ id: String(row.id), student: out.get(String(row.id))! }));
+}
+
 export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: Record<string, unknown>, env: AdsEnv & ChargeEnv): Promise<DispatchResult> {
   if (findCardPayload(body)) throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted here.');
   const locationId = text(body.locationId);
@@ -378,6 +408,7 @@ export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: 
   let out!: { familyId: string; existing: boolean; members: unknown[]; billingReady: boolean };
   try {
     out = await withTx(pool, async (client: Sql) => {
+      const leads = await leadsOnForm(client, locationId, guardian, students, leadId);
       if (leadId) {
         const lead = (await client.query(`select location_id, pipeline_status, email, converted_member_id::text as member_id from leads where id = $1 for update`, [leadId])).rows[0];
         if (!lead || String(lead.location_id) !== locationId) throw new CrmError(404, 'not_found', 'That lead is not at this school.');
@@ -437,11 +468,11 @@ export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: 
           pays: payWords(plan.interval), nextPaymentOn: billAfter(firstPaymentOn, plan.interval), ...introCreditGiven,
         });
       }
-      if (leadId) {
-        const memberId = (members[0] as { memberId: string }).memberId;
-        await client.query(`update leads set pipeline_status = 'converted', status = 'enrolled', converted_member_id = $2 where id = $1`, [leadId, memberId]);
-        await copyLeadWaivers(client, leadId, familyId, memberId, locationId);
-        await client.query(`update attributions set family_id = $2, member_id = $3 where lead_id = $1`, [leadId, familyId, memberId]);
+      for (const { id, student } of leads) {
+        const { memberId } = members[student];
+        await client.query(`update leads set pipeline_status = 'converted', status = 'enrolled', converted_member_id = $2 where id = $1`, [id, memberId]);
+        await copyLeadWaivers(client, id, familyId, memberId, locationId);
+        await client.query(`update attributions set family_id = $2, member_id = $3 where lead_id = $1`, [id, familyId, memberId]);
       }
       if (requestId) {
         await client.query(

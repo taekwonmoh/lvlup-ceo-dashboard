@@ -2,7 +2,7 @@
 -- It adds 12 weekly first classes and their 414 classes on the calendar, 30 minutes each, beside the regular class at the same time.
 -- 2 spots each, 1 for Mini Tigers. Days the school is closed come out canceled, the same way the app does it.
 -- It also ends the old first class series on January 1, and marks the 415 canceled old classes as ours, so a GymDesk class load can never bring them back.
--- Running it again changes nothing. Any number that is off stops it, and then nothing is saved.
+-- Running it again changes nothing. It also works after its undo. Any number that is off stops it, and then nothing is saved.
 -- Paste the whole file and press Run. The answer must be 12 rows, January 4 to 9, all "scheduled".
 begin;
 set local role crm_owner;
@@ -53,6 +53,11 @@ begin
   update class_sessions set desk_edited_at = now()
    where location_id = 'verona' and status = 'cancelled' and desk_edited_at is null and title ~* '\m(1st|first|trial|intro)\M' and (starts_at at time zone 'America/Chicago')::date >= first_day;
   get diagnostics n = row_count;
+  -- None left to mark is right too, when this file ran before and was taken back.
+  if n = 0 and (select count(*) from class_sessions where location_id = 'verona' and status = 'cancelled' and desk_edited_at is not null and title ~* '\m(1st|first|trial|intro)\M'
+                   and (starts_at at time zone 'America/Chicago')::date >= first_day) >= old_canceled then
+    n := old_canceled;
+  end if;
   if n <> old_canceled then raise exception 'STOP: % canceled old first classes at Verona. Expected %.', n, old_canceled; end if;
 
   update class_templates set ends_on = first_day - 1, desk_edited_at = now()

@@ -101,6 +101,9 @@ test('going back takes the new classes away, but not when a family is in one', a
   await run(kit.pool, sql(UNDO));
   assert.equal(await added(), 0);
   assert.equal(await kit.count(`class_templates`), 1);
+  // The owner may want them after all. The old classes are marked by now, and that is fine.
+  await run(kit.pool, sql(VERONA));
+  assert.equal(await added(), 414);
 });
 
 // --- the whole release, the way production runs it ------------------------------------------

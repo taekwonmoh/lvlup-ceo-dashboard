@@ -122,6 +122,39 @@ test('email and phone both matching moves the class', async () => {
   assert.equal((await kit.one(`select session_id from bookings`)).session_id, b);
 });
 
+test('a booking that moves the child’s class says which time was given up, and only to a family we are sure of', async () => {
+  const [sat, tue, wed] = [await kit.klass(), await kit.klass(), await kit.klass()];
+  const at = async (id: string) => new Date((await kit.one(`select starts_at from class_sessions where id = $1`, [id])).starts_at).toISOString();
+  assert.equal((await kit.book([{ classId: sat }])).json.classes[0].was, undefined);
+  const form = kit.form([{ classId: tue }]);
+  for (const time of ['first', 'the answer was lost, so the same press again']) {
+    const got = (await kit.api('POST', '/v1/public/first-classes/book', form)).json;
+    assert.deepEqual([got.classes[0].startsAt, got.classes[0].was], [await at(tue), await at(sat)], time);
+  }
+  assert.equal((await kit.book([{ classId: tue }])).json.classes[0].was, undefined, 'the same class again is no change');
+  // Somebody with only the phone, and an email of their own, hears nothing about Ava's class.
+  const other = (await kit.book([{ classId: wed }], { parent: { email: 'else@example.test' } })).json;
+  assert.equal(other.classes[0].was, undefined);
+  await kit.pool.query(`update leads set email = null where email = 'dana@example.test'`);
+  await kit.pool.query(`update first_class_requests set typed = null`);
+  const blank = (await kit.book([{ classId: wed }], { parent: { email: 'third@example.test' } }));
+  assert.equal(blank.json.classes?.[0]?.was, undefined, blank.text);
+});
+
+test('a new time that fills up on the change page: the family hears that the old class is still theirs', async () => {
+  const [mine, full] = [await kit.klass(), await kit.klass({ capacity: 1 })];
+  const link = (await kit.book([{ classId: mine }])).json.classes[0].link;
+  await kit.book([{ first: 'Cy', classId: full }], { parent: { phone: '6085550177', email: 'cy@example.test' } });
+  const when = (await kit.one(`select to_char(starts_at at time zone 'America/Chicago', 'FMDay, FMMonth FMDD') || ' at ' || to_char(starts_at at time zone 'America/Chicago', 'FMHH12:MI AM') as at from class_sessions where id = $1`, [mine])).at;
+  const got = (await kit.api('POST', '/v1/public/first-classes/mine/move', { link, classId: full })).json;
+  assert.deepEqual([got.error, got.message], ['spot_taken', `That spot was just taken. You still have your class on ${when}. Pick another time if you like.`]);
+  await kit.pool.query(`update class_sessions set status = 'cancelled' where id = $1`, [full]);
+  assert.match((await kit.api('POST', '/v1/public/first-classes/mine/move', { link, classId: full })).json.message, /^That class was just canceled\. You still have your class on /);
+  await kit.api('POST', '/v1/public/first-classes/mine/cancel', { link });
+  await kit.pool.query(`update class_sessions set status = 'scheduled' where id = $1`, [full]);
+  assert.equal((await kit.api('POST', '/v1/public/first-classes/mine/move', { link, classId: full })).json.message, 'That spot was just taken. Pick another time.', 'nothing to still have');
+});
+
 test('a phone or an email with a child’s name never gives out that child’s link, on an open or a full class', async () => {
   for (const over of [{ phone: '6085550222' }, { email: 'other@example.test' }]) {
     const open = await kit.klass({ capacity: 2 });
@@ -142,6 +175,15 @@ test('a phone or an email with a child’s name never gives out that child’s l
     assert.equal(known.json.error, 'spot_taken');
     await kit.wipe();
   }
+});
+
+test('the same child and email with another phone holds two spots, and Today says so on both', async () => {
+  const [one, two] = [await kit.klass(), await kit.klass()];
+  await kit.book([{ last: 'Example', classId: one }]);
+  await kit.book([{ last: 'Example', classId: two }], { parent: { phone: '608-555-0144' } });
+  const tasks = (await kit.api('GET', '/v1/first-classes/desk?locationId=verona', undefined, kit.login('front_desk'))).json.tasks;
+  assert.equal(tasks.length, 2);
+  for (const task of tasks) assert.match(task.people[0].flags.join(), /Also booked .* with another phone or email\. Same child\?/);
 });
 
 test('staff see that two leads may be one child', async () => {

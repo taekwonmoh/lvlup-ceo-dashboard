@@ -36,6 +36,7 @@ export const FIRST_CLASS_TITLES: readonly FirstClassTitle[] = [
   { title: 'first class: mini-tigers (ages 3-4)', program: 'mini_tigers', ageMin: 3, ageMax: 4 },
   { title: 'first class: beginners (ages 8+)', program: 'beginners', ageMin: 8, ageMax: null },
   { title: 'first class - ages 8+', program: 'beginners', ageMin: 8, ageMax: null },
+  { title: 'first class - beginners', program: 'beginners', ageMin: 8, ageMax: null },
   { title: 'first class : ages 8 - adult', program: 'beginners', ageMin: 8, ageMax: null },
   { title: '1st class : ages 8 - adult', program: 'beginners', ageMin: 8, ageMax: null },
   { title: '1st class : teen/adults (13+)', program: 'teens', ageMin: 13, ageMax: null },

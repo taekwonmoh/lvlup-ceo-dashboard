@@ -151,6 +151,7 @@ insert into first_class_titles (title, program, age_min, age_max) values
   ('first class: mini-tigers (ages 3-4)', 'mini_tigers', 3, 4),
   ('first class: beginners (ages 8+)', 'beginners', 8, null),
   ('first class - ages 8+', 'beginners', 8, null),
+  ('first class - beginners', 'beginners', 8, null),
   ('first class : ages 8 - adult', 'beginners', 8, null),
   ('1st class : ages 8 - adult', 'beginners', 8, null),
   ('1st class : teen/adults (13+)', 'teens', 13, null),

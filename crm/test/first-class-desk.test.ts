@@ -1,7 +1,9 @@
 /** The front desk's side of free first classes: who came, moves, phone bookings, the call list, the mark on a series, and settings. */
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { firstClassKit, type Kit } from './first-class-kit.ts';
+import { signToken } from '../src/auth.ts';
+import { chicagoToday } from '../src/dates.ts';
+import { firstClassKit, SECRET, type Kit } from './first-class-kit.ts';
 
 let kit: Kit; let desk: string; let coach: string; let owner: string;
 before(async () => { kit = await firstClassKit('crm_fc_desk'); desk = kit.login('front_desk'); coach = kit.login('coach'); owner = kit.login('owner'); });
@@ -169,6 +171,64 @@ test('another school, a coach, an owner and nobody', async () => {
   assert.equal((await api(`${id}/cancel`, {}, coach)).status, 403);
   assert.equal((await api(`${id}/here`, {}, coach)).status, 200);
   assert.equal((await api('desk?locationId=all', undefined, owner)).json.today.length, 1);
+});
+
+test('a coach reads the family’s note without a phone or an email in it. The desk reads all of it', async () => {
+  const { classId, id } = await booked();
+  await kit.pool.query(`update leads set note = 'Shy at first. Born 2020. Call grandma at 6085550999, (608) 555.0998 or 555-0997, or gran.x@example.test'`);
+  await startedAt(id, '5 minutes');
+  const roster = async (token: string) => (await kit.api('GET', `/v1/schedule/sessions/${classId}/roster`, undefined, token)).json.roster[0].note;
+  const today = async (token: string) => (await list(token)).today[0].note;
+  for (const read of [roster, today]) {
+    assert.equal(await read(coach), 'Shy at first. Born 2020. Call grandma at (phone hidden), (phone hidden) or (phone hidden), or (email hidden)');
+    assert.match(await read(desk), /6085550999.*gran\.x@example\.test/);
+  }
+});
+
+test('a call after a class says when the child may be a member already', async () => {
+  await kit.pool.query(`update first_class_settings set booking_on_at = now() - interval '60 days' where location_id = 'verona'`);
+  const { id } = await booked();
+  await startedAt(id, '26 hours');
+  assert.equal((await api(`${id}/here`, {})).status, 200);
+  assert.deepEqual((await list()).tasks.map((row: any) => [row.kind, row.people[0].flags]), [['came', []]]);
+  await kit.pool.query(
+    `with f as (insert into families default values returning id), g as (insert into guardians (first_name, last_name, email) values ('Dana', 'Example', 'dana@example.test') returning id),
+      gf as (insert into guardian_families (guardian_id, family_id, role) select g.id, f.id, 'payer' from g, f) insert into members (family_id, location_id, first_name, last_name) select id, 'verona', 'Ava', 'Example' from f`);
+  assert.deepEqual((await list()).tasks.map((row: any) => [row.kind, row.people[0].flags]), [['came', ['May already be a member']]]);
+});
+
+test('members cannot see or take a free first class spot. The desk can still put one in, and Go Ninja is as it was', async () => {
+  const env = { env: { BOOKING_ENABLED: '1' } };
+  const plan = (await kit.one(`insert into plans (location_id, name, program, interval, amount_cents) values ('verona', 'Taekwondo', 'taekwondo', 'monthly', 20900) returning id`)).id;
+  const family = async (school: string) => {
+    const f = (await kit.one(`insert into families default values returning id`)).id;
+    const m = (await kit.one(`insert into members (family_id, location_id, first_name, last_name) values ($1, $2, 'Mia', 'Member') returning id`, [f, school])).id;
+    await kit.pool.query(`with ms as (insert into memberships (family_id, plan_id, location_id, status, started_on, anchor_on) values ($1, $2, $3, 'active', '2026-01-01', '2026-01-01') returning id) insert into membership_members (membership_id, member_id) select id, $4 from ms`, [f, plan, school, m]);
+    return { m, token: signToken({ role: 'guardian', email: 'parent@example.test', locationIds: [], familyIds: [f], memberId: null, canFinance: false } as never, SECRET) };
+  };
+  const { m, token } = await family('verona');
+  const first = await kit.klass({ capacity: 1, title: 'First Class: Mini-Tigers (ages 3-4)', hours: 48 });
+  const regular = await kit.klass({ title: 'Mini Tigers', hours: 48, open: false });
+  const day = chicagoToday(new Date(Date.now() + 48 * 3600e3));
+  const schedule = async (who: string) => (await kit.api('GET', `/v1/family/schedule?from=${day}&to=${day}`, undefined, who, env)).json;
+  assert.deepEqual((await schedule(token)).sessions.map((row: any) => row.id), [regular]);
+  const tries: Array<[string, unknown]> = [['/v1/family/class-bookings', { sessionId: first, memberIds: [m] }], [`/v1/sessions/${first}/bookings`, { memberIds: [m] }], ['/v1/class-bookings', { sessionId: first, memberId: m }]];
+  for (const [path, body] of tries) {
+    const got = await kit.api('POST', path, body, token, env);
+    assert.match(got.text, /for new students trying a free class/, path + ' ' + got.text);
+  }
+  assert.match((await kit.api('POST', '/v1/family/class-bookings', { sessionId: first, memberIds: [m] }, token)).text, /for new students trying a free class/, 'the preview says it too');
+  assert.equal(await kit.count('bookings'), 0);
+  assert.equal((await kit.api('GET', '/v1/public/first-classes?school=verona')).json.classes.length, 1, 'the spot is there for a new family');
+  await kit.pool.query(`update class_sessions set status = 'cancelled', cancelled_at = now(), cancel_reason = 'x' where id = $1`, [first]);
+  assert.deepEqual((await schedule(token)).canceled, [], 'nor is a canceled one news to a member');
+  await kit.pool.query(`update class_sessions set status = 'scheduled' where id = $1`, [first]);
+  const kept = await kit.api('POST', '/v1/family/class-bookings', { sessionId: regular, memberIds: [m] }, token, env);
+  assert.equal(kept.json.booking.booked, 1, kept.text);
+  assert.equal((await kit.api('POST', `/v1/sessions/${first}/bookings`, { memberIds: [m] }, desk, env)).status, 201);
+  const ninja = await family('goninjaW');
+  const theirs = await kit.klass({ school: 'goninjaW', title: 'Ninja Movement', hours: 48 });
+  assert.deepEqual((await schedule(ninja.token)).sessions.map((row: any) => row.id), [theirs]);
 });
 
 test('the class roster carries what the desk needs, and only for a free first class', async () => {

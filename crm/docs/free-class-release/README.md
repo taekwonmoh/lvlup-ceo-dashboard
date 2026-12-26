@@ -28,7 +28,7 @@ The live CRM keeps working during and after this.
 7. `2-free-class-booking.sql`
 8. `3-auto-check-in.sql`. The new Worker needs it, even while automatic check-in is off.
 9. `4-check.sql`. Every row that has an "ok" must say true. Compare rows 20 with Schedule.
-10. `5-verona-first-classes.sql`. The answer is 12 rows, January 4 to 9, all "scheduled".
+10. `5-verona-first-classes.sql`. The answer is 12 rows, January 4 to 9, all "scheduled". It can be run again after its undo.
 
 ## C. Website, Worker, pages, in this order
 
@@ -36,6 +36,7 @@ The live CRM keeps working during and after this.
 12. Worker: deploy from the CRM branch with the private production config and `--keep-vars`. No new variable, secret, or binding.
     The timers in that config must be `"crons": ["0 12 * * *", "*/5 * * * *"]`. The second one is new. It sends free class messages and checks students in, and never bills. If the "bills at 6 AM all year" release goes along, `"0 11 * * *"` is added to these two.
     Then open `/v1/health`.
+    From here until "Booking confirmation, email" is on for a school (step 22), the CRM emails nobody about a free class. Staff tell a family the time themselves when they book one, move one, or cancel one. The shortest way through is to do part E on the same evening.
 13. CRM pages: merge the CRM pull request.
 
 ## D. Check, with every school still off
@@ -53,6 +54,7 @@ First, for each school. GymDesk is still open, so nobody notices.
 19. GymDesk: export the coming bookings and the leads.
 20. CRM, Settings, Free classes: "Bring them in", choose both files, "Check the list", then Add. Nobody gets a message.
     At Verona an old time moves to the first class of that day that fits the child. When none fits, the family is on Today to be called.
+    A class that already started today is left out, so doing this again in the evening changes nothing about it.
 
 Then, one school right after the other. It takes about two minutes each.
 
@@ -86,7 +88,14 @@ The exports hold names. Keep them in a private folder and never in a repo.
 ## G. Going back
 
 - **One school:** Settings, Free classes, "Turn off booking". It lists the families to add in GymDesk by hand. Their private links keep working. Open booking in GymDesk again.
-- **Everything:** turn off all four schools and automatic check-in. Then put back the old CRM pages, the old Worker version, and the old website, in that order. Leave the database as it is: the old Worker works with it. Private links stop working, so call the families who are booked.
+- **Everything**, in this order. Not within half an hour of midnight, when a new billing day begins, and not between 4:30 and 7:30 AM, when the daily jobs run.
+  1. Turn off booking at all four schools, and automatic check-in.
+  2. Wait a minute. Open `lvlupma.com/book` for each of the four schools and see GymDesk's times. Do not go on before that: with the old Worker the website may not hear that a school is off.
+  3. Take the five minute timer away first. The old Worker runs its daily jobs, with billing, on every timer it gets. In the private production config write `"crons": ["0 12 * * *"]`, and run `wrangler triggers deploy` with that config. If `"0 11 * * *"` went along with this release, it goes away too.
+  4. Look at the Worker's triggers in Cloudflare. `*/5 * * * *` must be gone. A change can take 15 minutes. Wait those 15 minutes, and see in the log that nothing runs every five minutes any more.
+  5. Put back the old CRM pages, then the old Worker version, then the old website. Putting back a Worker version does not change the timers.
+  6. Watch the Worker log for ten minutes. There must be no `daily_job` line. The next one is the morning timer.
+  Leave the database as it is: the old Worker works with it. Private links stop working, so call the families who are booked.
 - **Only Verona's new first classes:** `undo-5-verona-first-classes.sql`. It stops when a family is booked in one.
 - **The last bookings copy:** the `undo.sql` the tool wrote.
 - File 2 takes the first class mark off classes that are not first classes. The old marks are only in the backup.

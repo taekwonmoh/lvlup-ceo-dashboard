@@ -4,8 +4,10 @@ import assert from 'node:assert/strict';
 import { firstClassKit, type Kit } from './first-class-kit.ts';
 import { applyRegistrationsImport, loadContext, parseRosterCsv, parseScheduleCsv, planRegistrations, readBookingsCsv, registrationRef } from '../src/registrations-import.ts';
 import { chicagoToday } from '../src/dates.ts';
+import { previewGymdesk, saveGymdesk } from '../src/first-class-gymdesk.ts';
 
 let kit: Kit; let desk: string;
+const staff = { role: 'staff', platformRole: 'front_desk', email: 'desk@example.test', locationIds: ['verona'], familyIds: [], memberId: null } as never;
 before(async () => { kit = await firstClassKit('crm_fc_gymdesk'); desk = kit.login('front_desk'); });
 beforeEach(async () => { await kit.wipe(); await kit.pool.query(`delete from external_ids where system = 'gymdesk'`); });
 after(() => kit.pool.end());
@@ -173,6 +175,36 @@ test('a family booked on an old class that was canceled here goes on the new one
   assert.deepEqual([saved.add, saved.here], [1, 1], JSON.stringify(saved.rows));
   const rows = (await kit.pool.query(`select l.first_name as name, b.session_id as id from bookings b join leads l on l.id = b.lead_id where b.status = 'booked' order by 1`)).rows;
   assert.deepEqual(rows, [{ name: 'Ava', id: fits }, { name: 'Ben', id: other }]);
+});
+
+test('a first class that already started today is over: nobody is moved, asked about, or canceled, in a first file or a second one', async () => {
+  const day = on(9);
+  const at = async (clock: string) => (await kit.one(`select (($1::date + $2::time) at time zone 'America/Chicago') as at`, [day, clock])).at as Date;
+  const paste = async (clock: string, bookings: string[], step = saveGymdesk) => step(kit.pool as never, staff, { locationId: 'verona', bookings: [HEAD, ...bookings].join('\n'), leads: [LEADS, lead('p1', 'Ava'), lead('p2', 'Ben', '6085550102')].join('\n') }, await at(clock)) as Promise<any>;
+  const early = await klass(day, '16:15', 2); const late = await klass(day, '17:45', 2);
+  const mine = row('p1', day, { time: '4:15 PM' });
+  // p2 has a GymDesk time that has passed, and that we never had.
+  const files = [mine, row('p2', day, { time: '4:20 PM' })];
+  for (const step of [previewGymdesk, saveGymdesk]) {
+    const got = await paste('17:00', files, step);
+    assert.deepEqual([got.add, got.noClass, got.ignored.past], [0, 0, 2], JSON.stringify(got.rows));
+  }
+  assert.deepEqual([await kit.count('bookings'), await kit.count('leads'), await kit.count('first_class_requests')], [0, 0, 0]);
+  // Brought in at noon, and the class has started since.
+  assert.equal((await paste('12:00', [mine])).add, 1);
+  for (const status of ['Booked', 'Canceled']) {
+    const got = await paste('17:00', [row('p1', day, { time: '4:15 PM', status })]);
+    assert.deepEqual([got.add, got.cancel, got.noClass, got.ignored.past], [0, 0, 0, 1], JSON.stringify(got.rows));
+  }
+  // The desk moved them to an earlier class, and that one started. GymDesk still says 5:45.
+  assert.deepEqual(await kit.one(`select status, session_id = $1 as same, call_reason from bookings`, [early]), { status: 'booked', same: true, call_reason: null });
+  await kit.pool.query(`truncate bookings cascade`);
+  assert.equal((await paste('12:00', [row('p1', day, { time: '5:45 PM' })])).add, 1);
+  await kit.pool.query(`update bookings set session_id = $1`, [early]);
+  const got = await paste('17:00', [row('p1', day, { time: '5:45 PM' })]);
+  assert.deepEqual([got.add, got.here, got.ignored.past], [0, 0, 1]);
+  assert.equal(await kit.count(`bookings where session_id = $1`, [late]), 0);
+  assert.deepEqual((await tasks()).map((task: any) => task.kind), []);
 });
 
 async function importer(schedule: string[], people: string[], leads: string[]) {

@@ -90,6 +90,7 @@ async function plan(db: Sql, locationId: string, bookings: string, leads: string
   if (!parsed.rows.length) throw new CrmError(400, 'no_rows', 'No bookings were found in that file. Use the bookings export from GymDesk, with its first line.');
   const who = people(bookings, leads);
   const today = chicagoToday(now);
+  const clockNow = new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Chicago', hour: '2-digit', minute: '2-digit' }).format(now);
   const out: GymdeskPlan = { rows: [], ignored: { members: 0, otherClasses: 0, otherSchool: 0, past: 0, canceled: 0 }, unreadable: parsed.rejected.length };
   const sessions = (await db.query(
     `select s.id, s.title, s.trial_open, s.trial_program, s.age_min, s.age_max, s.capacity, s.starts_at, s.gymdesk_session_ref, coalesce(t.title, '') as series,
@@ -107,8 +108,8 @@ async function plan(db: Sql, locationId: string, bookings: string, leads: string
       where e.system = 'gymdesk' and e.entity_type = 'member' and e.value = any($1::text[]) group by 1`, [ids],
   )).rows.map(row => [String(row.value), row.running === true]));
   const refs = new Map((await db.query(
-    `select b.gymdesk_ref, b.id, b.lead_id, b.status, b.desk_edited_at, b.family_changed_at, s.status = 'scheduled' as running
-       from bookings b join class_sessions s on s.id = b.session_id where b.gymdesk_ref is not null and s.location_id = $1 and s.starts_at > $2::timestamptz`,
+    `select b.gymdesk_ref, b.id, b.lead_id, b.status, b.desk_edited_at, b.family_changed_at, s.status = 'scheduled' as running, s.starts_at <= $2::timestamptz as started
+       from bookings b join class_sessions s on s.id = b.session_id where b.gymdesk_ref is not null and s.location_id = $1 and (s.starts_at at time zone 'America/Chicago')::date >= ($2::timestamptz at time zone 'America/Chicago')::date`,
     [locationId, now.toISOString()],
   )).rows.map(row => [String(row.gymdesk_ref), row]));
   const known = new Map((await db.query(
@@ -127,7 +128,10 @@ async function plan(db: Sql, locationId: string, bookings: string, leads: string
     if (row.bookedOn < today) { out.ignored.past += 1; continue; }
     const personId = row.memberId || row.leadId;
     if (members.get(personId)) { out.ignored.members += 1; continue; }
-    const ref = registrationRef(locationId, personId, row.className.replace(/\s+/g, ' '), row.bookedOn, parseClock(row.classTime || '') || '');
+    const clock = parseClock(row.classTime || '') || '';
+    const ref = registrationRef(locationId, personId, row.className.replace(/\s+/g, ' '), row.bookedOn, clock);
+    // A class that already started today is over, in GymDesk or here. The next one that day is not theirs, and nobody has to call.
+    if ((row.bookedOn === today && clock && clock <= clockNow) || refs.get(ref)?.started) { out.ignored.past += 1; continue; }
     const rank = CANCELED.test(row.status) ? 0 : /^wait/.test(row.status) ? 1 : 2;
     const had = standing.get(ref);
     if (!had) standing.set(ref, { row, rank });

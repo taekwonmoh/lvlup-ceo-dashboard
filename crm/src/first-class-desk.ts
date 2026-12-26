@@ -600,13 +600,18 @@ function typedContact(typed: Typed | null, lead: Row, requestId: string): Row | 
   return email || phone ? { requestId, by: joinName(typed.parent?.first || '', typed.parent?.last || ''), email, phone } : null;
 }
 
+/** A family may type a phone or an email in the note. A coach reads the rest of it. */
+export function noteForCoach(note: string): string {
+  return note.replace(/[^\s@,;:()<>]+@[^\s@,;()<>]+\.[a-z]{2,}/gi, '(email hidden)').replace(/(?<!\d)(?:\+?1[\s.-]*)?(?:\(?\d{3}\)?[\s.-]*)?\d{3}[\s.-]*\d{4}(?!\d)/g, '(phone hidden)');
+}
+
 /** One line about a booking. A coach gets no phone, email, or parent contact. */
 function view(row: Row, contact: boolean, flags: string[] = []): Row {
   const name = String(row.child_name || row.first_name || '').trim();
   return {
     bookingId: String(row.id), leadId: String(row.lead_id), sessionId: String(row.session_id), locationId: String(row.location_id),
     name, first: String(row.first_name || splitName(name).firstName), age: String(row.child_age || ''), program: firstClassLabel(row.trial_program, null, null),
-    startsAt: new Date(row.starts_at).toISOString(), when: chicagoWhen(row.starts_at), mark: markOf(row), waiver: row.waiver === true, note: String(row.note || ''),
+    startsAt: new Date(row.starts_at).toISOString(), when: chicagoWhen(row.starts_at), mark: markOf(row), waiver: row.waiver === true, note: contact ? String(row.note || '') : noteForCoach(String(row.note || '')),
     enrolled: !!row.converted_member_id, flags, onCallList: row.on_call_list === true,
     ...(contact ? {
       parent: String(row.guardian_name || ''), phone: String(row.phone || ''), email: String(row.email || ''), texts: !!row.text_consent_at || !!row.held?.texts,
@@ -616,6 +621,7 @@ function view(row: Row, contact: boolean, flags: string[] = []): Row {
 }
 
 const MOVED = 'Moved by the family';
+const MEMBER = 'May already be a member';
 /** Things worth knowing before the class. Only staff see these; the website never says a family is known. */
 async function flagsFor(db: Sql, rows: Row[], now: Date): Promise<Map<string, string[]>> {
   const out = new Map<string, string[]>(rows.map(row => [String(row.id), []]));
@@ -654,7 +660,7 @@ async function flagsFor(db: Sql, rows: Row[], now: Date): Promise<Map<string, st
     for (const twin of twins.filter(item => String(item.lead_id) === String(row.lead_id))) {
       list.push(twin.next_at ? `Also booked ${chicagoWhen(twin.next_at)} with another phone or email. Same child?` : 'Another lead has this name and the same phone or email. Same child?');
     }
-    if (members.includes(String(row.lead_id)) && !row.converted_member_id) list.push('May already be a member');
+    if (members.includes(String(row.lead_id)) && !row.converted_member_id) list.push(MEMBER);
     for (const other of others.filter(item => String(item.lead_id) === String(row.lead_id) && String(item.id) !== String(row.id))) {
       if (other.attended) list.push(`First class before: ${dayLabel(chicagoToday(new Date(other.starts_at)))}`);
       // Somebody who did not come and was booked again is not two children.
@@ -724,15 +730,18 @@ async function deskTasks(pool: SqlPool, schools: string[] | null, bookings: (whe
     seen.set(key, task);
     out.push(task);
   }
+  // Nobody should ask a family to join when the child already did, another way.
+  const joined = async (rows: Row[]) => { const found = await flagsFor(pool, rows, now); return (row: Row) => (found.get(String(row.id)) || []).filter(flag => flag === MEMBER); };
   const calls = await bookings(
     `b.call_done_at is null and l.converted_member_id is null and s.starts_at > $2::timestamptz - interval '30 days'
      and ((b.status = 'no_show' and (b.source is null or b.desk_edited_at is not null)) or (b.status = 'cancelled' and (b.family_changed_at is not null or b.cancelled_with_class is not null)))
      and not exists (select 1 from bookings n join class_sessions ns on ns.id = n.session_id where n.lead_id = l.id and n.id <> b.id and n.status = 'booked' and (ns.starts_at > s.starts_at or ns.starts_at > $2::timestamptz))`, [at]);
+  const calledFlags = await joined(calls);
   for (const row of calls) {
     out.push({
       ...(row.status === 'no_show' ? { call: 1, calls: CALLS_AFTER_MISSED.length } : {}),
       kind: row.status === 'no_show' ? 'missed' : row.cancelled_with_class ? 'school_canceled' : 'canceled', id: String(row.id), locationId: String(row.location_id),
-      at: new Date(row.family_changed_at || row.starts_at).toISOString(), people: [view(row, true)],
+      at: new Date(row.family_changed_at || row.starts_at).toISOString(), people: [view(row, true, calledFlags(row))],
     });
   }
   // Families who came and have not joined, and families staff already called once. Only for classes since the
@@ -744,11 +753,12 @@ async function deskTasks(pool: SqlPool, schools: string[] | null, bookings: (whe
                       where n.lead_id = b.lead_id and n.id <> b.id and n.kind = 'trial' and (ns.starts_at, n.id) > (s.starts_at, b.id))
      and case when ${CAME} then ${callsDue(CALLS_AFTER_CAME, classDay, '$2::date')} > b.calls_done
               else b.status = 'no_show' and b.calls_done > 0 and ${callsDue(CALLS_AFTER_MISSED, classDay, '$2::date')} > b.calls_done end`, [today]);
+  const followFlags = await joined(followUps);
   for (const row of followUps) {
     const days = row.attended ? CALLS_AFTER_CAME : CALLS_AFTER_MISSED;
     out.push({
       kind: row.attended ? 'came' : 'missed', id: String(row.id), locationId: String(row.location_id), at: new Date(row.starts_at).toISOString(),
-      call: callOn(days, chicagoToday(new Date(row.starts_at)), today), calls: days.length, people: [view(row, true)],
+      call: callOn(days, chicagoToday(new Date(row.starts_at)), today), calls: days.length, people: [view(row, true, followFlags(row))],
     });
   }
   const asked = (await pool.query(

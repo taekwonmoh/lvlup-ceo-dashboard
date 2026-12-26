@@ -137,7 +137,7 @@
     var out = '';
     if (p) {
       var ig = p.ignored;
-      var left = [ig.members ? many(ig.members, 'member booking') : '', ig.otherClasses ? many(ig.otherClasses, 'booking') + ' in other classes' : '', ig.otherSchool ? ig.otherSchool + ' at another school' : '', ig.past ? ig.past + ' in the past' : '', ig.canceled ? ig.canceled + ' canceled' : ''].filter(Boolean);
+      var left = [ig.members ? many(ig.members, 'member booking') : '', ig.otherClasses ? many(ig.otherClasses, 'booking') + ' in other classes' : '', ig.otherSchool ? ig.otherSchool + ' at another school' : '', ig.past ? ig.past + ' already started or over' : '', ig.canceled ? ig.canceled + ' canceled' : ''].filter(Boolean);
       out = '<div class="card set-card"><h3 id="set-fcs-plan" tabindex="-1">' + esc(many(p.add, 'first class', 'first classes') + ' to add, ' + p.here + ' already here' + (p.cancel ? ', ' + p.cancel + ' to cancel' : '') + (p.noClass ? ', ' + p.noClass + ' to call' : '') + (p.wasMember ? ', ' + p.wasMember + ' to decide' : '') + (p.canceledHere ? ', ' + p.canceledHere + ' canceled here' : '') + (p.noPhone ? ', ' + p.noPhone + ' with no phone' : '')) + '</h3>' +
         (left.length ? '<p class="set-help">Left out: ' + esc(left.join(', ')) + '.</p>' : '') + (p.unreadable ? '<p class="set-note">' + many(p.unreadable, 'line') + ' could not be read.</p>' : '') +
         '<ul class="set-list">' + p.rows.map(function (row) {

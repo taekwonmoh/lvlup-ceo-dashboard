@@ -446,16 +446,20 @@ export type Booked = {
   again: boolean; event: string; requestId: string;
   /** The same press with something different: the first booking was changed to match. */
   changed?: boolean;
-  classes: Array<{ bookingId: string; leadId: string; startsAt: string; endsAt: string; program: string | null }>;
+  /** `was`: this booking took the child out of a class at that time. Said only to a family we are sure of. */
+  classes: Array<{ bookingId: string; leadId: string; startsAt: string; endsAt: string; program: string | null; was?: string }>;
 };
 
 const gone = () => new CrmError(409, 'canceled', 'That booking was canceled. Pick a time again.');
 const spotTaken = (student: number) => new CrmError(409, 'spot_taken', 'That spot was just taken. Nothing you typed was lost. Pick another time.', { student });
 
-function checkClass(row: HeldClass | undefined, locationId: string, now: Date, student?: number) {
+/** "Monday, January 4 at 4:15 PM" for a family. */
+const longWhen = (value: string) => new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(value)).replace(/\u202f/g, ' ').replace(/,? (?=\d+:)/, ' at ').replace(' at at ', ' at ');
+
+function checkClass(row: HeldClass | undefined, locationId: string, now: Date, student?: number, then = ' Pick another time.') {
   const at = student === undefined ? {} : { student };
-  if (!row || row.locationId !== locationId || !row.open) throw new CrmError(409, 'class_closed', 'That class was just canceled. Pick another time.', at);
-  if (new Date(row.startsAt).getTime() < now.getTime() + BOOK_CLOSES_MIN * 60_000) throw new CrmError(409, 'class_closed', 'It is too late to book that class online. Pick another time.', at);
+  if (!row || row.locationId !== locationId || !row.open) throw new CrmError(409, 'class_closed', `That class was just canceled.${then}`, at);
+  if (new Date(row.startsAt).getTime() < now.getTime() + BOOK_CLOSES_MIN * 60_000) throw new CrmError(409, 'class_closed', `It is too late to book that class online.${then}`, at);
   return row;
 }
 
@@ -467,7 +471,9 @@ export function wrongAge(row: OpenClass, age: string, student: number) {
 /** The bookings a request made, in the order the students were typed. `live` is false when one of them was canceled since. */
 async function bookedBy(db: Sql, requestId: string, again: boolean): Promise<Booked & { live: boolean }> {
   const rows = (await db.query(
-    `select b.id, b.lead_id, b.first_class_request_id, b.status = 'booked' and s.status = 'scheduled' as live, s.starts_at, s.ends_at, s.trial_program
+    `select b.id, b.lead_id, b.first_class_request_id, b.status = 'booked' and s.status = 'scheduled' as live, s.starts_at, s.ends_at, s.trial_program,
+            -- An older place that this press moved. For a family we are not sure of, bookOnline makes a new one, so nothing is said.
+            case when b.first_class_request_id = r.id and b.created_at < r.created_at and b.family_changed_at >= r.created_at and b.moved_from <> s.starts_at then b.moved_from end as was
        from first_class_requests r
        cross join lateral unnest(r.booking_ids) with ordinality as x(booking_id, at)
        join bookings b on b.id = x.booking_id join class_sessions s on s.id = b.session_id
@@ -482,6 +488,7 @@ async function bookedBy(db: Sql, requestId: string, again: boolean): Promise<Boo
     classes: rows.map(row => ({
       bookingId: String(row.id), leadId: String(row.lead_id), program: row.trial_program ? String(row.trial_program) : null,
       startsAt: new Date(row.starts_at).toISOString(), endsAt: new Date(row.ends_at).toISOString(),
+      ...(row.was ? { was: new Date(row.was).toISOString() } : {}),
     })),
   };
 }
@@ -826,13 +833,15 @@ export async function moveByLink(pool: SqlPool, bookingId: string, sessionId: un
     const booking = await linkedBooking(db, bookingId, now);
     if (booking.state === 'over') throw over();
     if (booking.state === 'booked' && booking.sessionId === classId) return { changed: false };
-    const row = checkClass(classes.get(classId), booking.locationId, now);
+    // A new time that does not work leaves the old class as it is, and the family has to hear that.
+    const still = booking.state === 'booked' ? ` You still have your class on ${longWhen(booking.startsAt)}. Pick another time if you like.` : ' Pick another time.';
+    const row = checkClass(classes.get(classId), booking.locationId, now, undefined, still);
     // The age is not said: whoever holds a forwarded link must not learn it.
     if (!fitsBooking(booking, row)) throw new CrmError(422, 'wrong_age', 'That class is for a different age. Pick another time.');
     // One child holds one place. An older, canceled link must not undo a newer booking.
     const other = (await comingTrials(db, [booking.leadId], now)).find(item => item.id !== bookingId && (booking.state === 'canceled' || item.sessionId === classId));
     if (other) throw new CrmError(409, 'have_newer', 'You already have another class booked. Use the newer link or call us.');
-    if (row.waiting || row.taken >= sessionSeatCapacity(row.capacity)) throw spotTaken(0);
+    if (row.waiting || row.taken >= sessionSeatCapacity(row.capacity)) throw new CrmError(409, 'spot_taken', `That spot was just taken.${still}`, { student: 0 });
     await countChange(db, bookingId);
     await putInClass(db, bookingId, classId, { byFamily: true });
     await syncLead(db, booking.leadId);

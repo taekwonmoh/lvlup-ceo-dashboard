@@ -140,7 +140,7 @@ async function bookedAnswer(pool: SqlPool, env: FirstClassRouteEnv, booked: Book
   } else told = await tell();
   return {
     ok: true, again: booked.again, ...(booked.changed ? { changed: true } : {}), event: booked.event,
-    classes: booked.classes.map((row, student) => ({ student, startsAt: row.startsAt, endsAt: row.endsAt, program: row.program, link: linkToken(env, row.bookingId) })),
+    classes: booked.classes.map((row, student) => ({ student, startsAt: row.startsAt, endsAt: row.endsAt, program: row.program, ...(row.was ? { was: row.was } : {}), link: linkToken(env, row.bookingId) })),
     told: { email: told.email, text: told.text }, waiver: await waiverReady(pool),
   };
 }

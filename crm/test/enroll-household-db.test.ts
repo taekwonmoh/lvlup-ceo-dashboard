@@ -145,6 +145,38 @@ test('enrolling from a lead keeps the parent, the waiver, and the lead in one pl
   assert.equal((await api('POST', '/v1/enroll/household', { ...body, leadId: verona })).status, 404);
 });
 
+test('every student on the form takes their own lead with them, whichever lead the form was opened from', async () => {
+  const mail = { email: 'mo@example.test', phone: '555-555-0190', guardian_name: 'Mo Park' };
+  const [ava, ben] = [await lead({ ...mail, child_name: 'Ava Park' }), await lead({ ...mail, child_name: 'Ben' })];
+  // The same child typed online with another phone, a brother who is not on the form, one at another school, and one that was closed.
+  const again = await lead({ ...mail, phone: '555-555-0191', child_name: 'Ben Park' });
+  const others = [await lead({ ...mail, child_name: 'Cy Park' }), await lead({ ...mail, child_name: 'Ben Park', location_id: 'verona' }), await lead({ ...mail, child_name: 'Ben Other' }), await lead({ ...mail, child_name: 'Ben Park', pipeline_status: 'lost' })];
+  await pool.query(`insert into lead_waivers (lead_id, waiver_version, signer_name, signed_on, minor) values ($1, 'form', 'Mo Park', '2026-12-01', true)`, [ben]);
+  const student = (firstName: string) => ({ firstName, lastName: 'Park', birthDate: '2018-05-01', planId: plan.waunakee });
+  // Opened from Ben, with Ava typed first. The desk typed another email: the family is the lead's too.
+  const res = await api('POST', '/v1/enroll/household', { locationId: 'waunakee', leadId: ben, guardian: { firstName: 'Mo', lastName: 'Park', email: 'mo.new@example.test', phone: '5555550199' }, students: [student('Ava'), student('Ben')] });
+  assert.equal(res.status, 201, JSON.stringify(res.json));
+  const [avaIs, benIs] = res.json.members.map((row: any) => row.memberId);
+  const now = async (ids: string[]) => (await pool.query(`select pipeline_status as stage, status, converted_member_id as member from leads where id = any($1::uuid[]) order by array_position($1::uuid[], id)`, [ids])).rows;
+  assert.deepEqual(await now([ava, ben, again]), [avaIs, benIs, benIs].map(member => ({ stage: 'converted', status: 'enrolled', member })));
+  assert.deepEqual((await now(others)).map(row => [row.stage, row.member]), [['new', null], ['new', null], ['new', null], ['lost', null]]);
+  assert.equal(await count('waivers where member_id = $1', [benIs]), 1, 'the waiver goes with the child who signed up on it');
+  assert.equal(await count('waivers where member_id = $1', [avaIs]), 0);
+});
+
+test('a website sign-up, or one with no lead picked, closes the lead of that child too', async () => {
+  for (const [first, how] of [['Zed', 'nothing picked'], ['Yan', 'website request']]) {
+    const mail = { email: `${first.toLowerCase()}@example.test`, phone: '' };
+    const id = await lead({ ...mail, child_name: first });
+    const requestId = how === 'website request' ? String((await pool.query(
+      `insert into enrollment_requests (location_id, plan_id, guardian_first_name, guardian_last_name, email, phone, children, request_key) values ('waunakee', $1, 'Lee', 'Marsh', $2, '', $3::jsonb, $4) returning id`,
+      [plan.waunakee, mail.email, JSON.stringify([{ firstName: first, lastName: 'Marsh' }]), 'web:' + mail.email])).rows[0].id) : null;
+    const res = await api('POST', '/v1/enroll/household', form({ requestId, guardian: { firstName: 'Lee', lastName: 'Marsh', email: mail.email, phone: '' } }, { firstName: first, lastName: 'Marsh' }));
+    assert.equal(res.status, 201, JSON.stringify(res.json));
+    assert.deepEqual((await pool.query(`select pipeline_status, converted_member_id from leads where id = $1`, [id])).rows[0], { pipeline_status: 'converted', converted_member_id: res.json.members[0].memberId }, how);
+  }
+});
+
 test('the older convert routes reuse the family, use the parent’s name, and convert once', async () => {
   const id = await lead({ email: 'Ann@example.test', guardian_name: 'Ann Reed', child_name: 'Zoe Reed', phone: '5555550103' });
   const first = await api('POST', `/v1/leads/${id}/convert`, {});

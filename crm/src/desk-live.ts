@@ -12,6 +12,7 @@ import { chicagoToday } from './dates.ts';
 import { upcomingBill } from './billing-price.ts';
 import { CrmError } from './errors.ts';
 import { isMadeUpEmail } from './email-send.ts';
+import { noteForCoach, worksTheDesk } from './first-class-desk.ts';
 import { isFirstClassSchool } from './first-class-titles.ts';
 import { schoolsTakingPayment, type CheckoutEnv } from './event-checkout.ts';
 import { listFailedPayments } from './failed-payments.ts';
@@ -702,7 +703,7 @@ export async function deskSessionRoster(pool: SqlPool, actor: Actor | null, sess
         firstName: String(row.first_name || ''),
         lastName: String(row.last_name || ''),
         ...(row.lead_id && row.kind === 'trial' && isFirstClassSchool(locationId) ? {
-          leadId: String(row.lead_id), age: String(row.child_age || ''), note: String(row.note || ''), waiver: row.waiver === true, enrolled: !!row.converted_member_id,
+          leadId: String(row.lead_id), age: String(row.child_age || ''), note: worksTheDesk(actor) ? String(row.note || '') : noteForCoach(String(row.note || '')), waiver: row.waiver === true, enrolled: !!row.converted_member_id,
           startsAt: stamp(session[0].starts_at), canceled: session[0].status !== 'scheduled',
           mark: ['present', 'late'].includes(String(row.attendance)) ? 'here' : row.status === 'no_show' ? 'absent' : '',
         } : {}),

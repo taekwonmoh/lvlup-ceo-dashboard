@@ -7,7 +7,7 @@ with old_verona as (
   values (1, '16:15'::time), (1, '16:50'), (1, '17:25'), (2, '16:45'), (3, '16:20'), (3, '16:55'), (3, '17:45'), (3, '19:05'), (4, '16:30'), (4, '17:05'), (6, '09:30'), (6, '10:05')
 ), named as (
   select location_id as school, btrim(title) as title, count(*) as n, lower(regexp_replace(btrim(title), '\s+', ' ', 'g')) in (
-         '1st class - tigers', 'first class - tigers', 'first class: tigers (ages 4-7)', 'first class: mini-tigers (ages 3-4)', 'first class: beginners (ages 8+)', 'first class - ages 8+',
+         '1st class - tigers', 'first class - tigers', 'first class: tigers (ages 4-7)', 'first class: mini-tigers (ages 3-4)', 'first class: beginners (ages 8+)', 'first class - ages 8+', 'first class - beginners',
          'first class : ages 8 - adult', '1st class : ages 8 - adult', '1st class : teen/adults (13+)', 'first class - adults (18+)', 'trial class - fitboxing') as kept
     from class_sessions where location_id in ('waunakee', 'eastmad', 'verona', 'deforest') and status = 'scheduled' and starts_at > now() and title ~* '\m(1st|first|trial|intro)\M' group by 1, 2
 )
