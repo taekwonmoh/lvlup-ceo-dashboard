@@ -18,9 +18,17 @@ A switch at the logo: LVLUP, Go Ninja, or Both. The Go Ninja side is red and bla
 
 **One child, two entries.** When two entries have the same name, each one shows the allergies and the "may NOT pick up" names of the other. That is also so when the other entry is at a location this login does not have: the page then shows only the allergies and those names, and only a login with both locations can put the two together. "Same child?" puts them together, or says they are two children. "Two children" can be taken back in Edit. Putting together cannot be undone on the page: it keeps both parents, and both can pick up.
 
-**Who can stop somebody at the door.** "May NOT pick up" takes a first and a last name. "Dad" is not taken, because it stops nobody. That goes in "Other note", which is on every list and on the paper.
+**Who can stop somebody at the door.** "May NOT pick up" takes a first and a last name. "Dad" is not taken, because it stops nobody. Nor is "Father of Avery", "Anyone else", or "Pat E.". That goes in "Other note", which is on every list and on the paper.
 
 **Picked up, and back the same day.** Press "Came back". The first visit stays on the line.
+
+**After School days.** Every child comes every school day, so no days on file means Monday to Friday. Days are only chosen for a child who comes on fewer.
+
+**A camp day.** On a no-school day or in a camp week in Waunakee, Today starts with that camp, how many are signed up, and a button to its list. There is no After School that day, so nobody "comes today". If a child comes anyway, After School has a button for it.
+
+**After midnight.** A child who came to Parent Night Out can still be picked up after midnight, for 12 hours after check-in. Today and the list keep that night on top until the last child is gone.
+
+**A student who left.** An allergy on that page still warns when a child with the same name comes back.
 
 **Two iPads.** The lists are read again every 30 seconds while they are on the screen, and before printing. The paper says when the list was read.
 
@@ -95,5 +103,4 @@ The database accepts `staff`, but do not set it. A family with a child at each b
 - Where is Parent Night Out on Feb 13, Apr 10, Apr 30, and Aug 7, 2027, and when does it end? Those dates are not made until this is known. "Add a date" makes them.
 - When does a no-school day end? It is empty now.
 - Does Verona have no-school days? None are on file.
-- Which days does each After School child come? It is not on file, so a child with no days set is on the list every weekday.
 - Allergies and pickup people are not in the GymDesk camp file. Staff ask each camp family and type them in before Jan 18.

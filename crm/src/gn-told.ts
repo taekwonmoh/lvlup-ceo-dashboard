@@ -62,12 +62,13 @@ function toldOf(row: Record<string, any>, kid: KidView): Told | null {
 
 /**
  * SQL: answers that wait, of children who still come. $1 is the children, $2 is today. When two
- * lines on one date were joined, one of the two places is gone and the child still comes.
+ * lines on one date were joined, one of the two places is gone and the child still comes. A night
+ * counts one day longer, because a child may be picked up after midnight.
  */
 const WAITING = `select c.*, c.id::text as id, c.kid_id::text as kid_id, c.no_allergies_on::text as no_allergies_on, coalesce(k.joined_to, k.id)::text as live_id, o.buyer_name, o.buyer_phone, o.created_at, o.location_id, place.session_id::text as session_id, place.kind
     from gn_order_kids c join gn_kids k on k.id = c.kid_id join gn_orders o on o.id = c.order_id
     join lateral (select s.id as session_id, s.kind from gn_order_items i join gn_spots p on p.order_item_id = i.id join gn_sessions s on s.id = p.session_id
-       where i.order_kid_id = c.id and exists (select 1 from gn_session_days d where d.session_id = s.id and d.on_day >= $2::date)
+       where i.order_kid_id = c.id and exists (select 1 from gn_session_days d where d.session_id = s.id and d.on_day >= $2::date - 1)
          and (p.status = 'on' or k.joined_to is not null and exists (select 1 from gn_spots q where q.session_id = s.id and q.kid_id = k.joined_to and q.status = 'on')) order by i.n limit 1) place on true
    where c.held and c.told_answer is null`;
 

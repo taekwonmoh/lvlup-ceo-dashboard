@@ -205,11 +205,18 @@
     var only = told(kid).filter(function (one) { return one.own; }).map(function (one) { return one.buyerName.toLowerCase(); });
     return only.length ? (kid.parents || []).filter(function (who) { return only.indexOf(who.name.toLowerCase()) < 0; }) : kid.parents || [];
   }
-  /** "Dad" and "Avery's dad" stop nobody at the door. The same rule as on the server. */
+  /** "Dad" and "Avery's dad" stop nobody at the door. The same words as isFullName in src/gn-words.ts. */
+  var KIN = /^(step|god|grand|great)*(dad|daddy|father|mom|mommy|mum|mother|parents?)$|^grand(ma|pa)$|^granny$/;
+  var BEFORE_A_NAME = /^((step|half)*(brother|sister|sibling|son|daughter)|uncle|aunt|auntie|cousin|guardian|boyfriend|girlfriend|husband|wife|partner|ex|step|neighbor|nanny|babysitter|friend|his|her|their|the|my|a|unknown|bio|biological|birth|non|adoptive|legal|former|current)$/;
+  var NOT_A_NAME = /^(of|anyone|anybody|someone|somebody|everyone|everybody|nobody|others|people|family|relatives?|except|besides|unless|without|from|who|not|any|only|custodial|noncustodial)$/;
+  var LETTERS = { ø: 'o', ł: 'l', đ: 'd', ð: 'd', ı: 'i', æ: 'ae', œ: 'oe', ß: 'ss', þ: 'th' };
   function halfName(name) {
-    var kin = /^(step)?(dad|daddy|father|mom|mommy|mum|mother|grandma|grandpa|granny|grandmother|grandfather)$/i;
-    var words = String(name || '').trim().split(/\s+/).filter(Boolean);
-    return words.length < 2 || kin.test(words[0]) && words.length < 3 || kin.test(words[words.length - 1]) || /['’]s\s/.test(name);
+    var tidy = String(name || '').replace(/\s+/g, ' ').trim();
+    var words = tidy.replace(/^([^,]+),\s*([^,]+)$/, '$2 $1').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f'’‘`.]/g, '').replace(/[øłđðıæœßþ]/g, function (letter) { return LETTERS[letter]; })
+      .split(/[^\p{L}\p{N}]+/u).filter(function (word) { return word && !/^(jr|sr|ii|iii|mr|mrs|ms|dr)$/.test(word); });
+    while (words.length && (KIN.test(words[0]) || BEFORE_A_NAME.test(words[0]))) words.shift();
+    var last = words[words.length - 1] || '';
+    return words.length < 2 || last.length < 2 || words.some(function (word) { return NOT_A_NAME.test(word); }) || KIN.test(last) || /['’]s\s/.test(tidy);
   }
   function halfNameWords(name) { return 'Type the first and last name. “' + name + '” cannot stop anybody at the door.'; }
 
@@ -235,15 +242,17 @@
       return '<span class="gn-fact"><span>' + row[0] + ':</span> ' + (row[1] ? ctx.esc(row[1]) : '<span class="gn-missing">Not set yet</span>') + '</span>';
     }).join('');
   }
+  /** Every After School child comes on every school day, so days are only on file when it is fewer. */
+  var EVERY_DAY = 'Monday to Friday';
   function daysHtml(kid) {
-    if (!kid.days || !kid.days.length) return '<span class="gn-missing">Not set yet</span>';
+    if (!kid.days || !kid.days.length) return '<span class="gn-fact">' + EVERY_DAY + '</span>';
     var words = DAYS.filter(function (day) { return kid.days.indexOf(day[0]) >= 0; }).map(function (day) { return day[2]; });
     return '<span class="gn-days" role="img" aria-label="' + words.join(', ') + '">' + DAYS.map(function (day) { return '<i class="' + (kid.days.indexOf(day[0]) >= 0 ? 'on' : '') + '">' + day[1].charAt(0) + '</i>'; }).join('') + '</span>';
   }
 
   /* ---- here, picked up, undo ---- */
   function keyOf(how) { return how.program + '-' + (how.spotId || how.memberId); }
-  /** how: { program, memberId, spotId, canCheckIn, changed(visit) } */
+  /** how: { program, memberId, spotId, canCheckIn, canPickUp, changed(visit) }. Without canPickUp it is the same as canCheckIn. */
   function visitHtml(ctx, kid, how) {
     var key = keyOf(how);
     var visit = kid.visit;
@@ -252,14 +261,15 @@
     var bad = wrong[key] ? '<span class="gn-wrong" role="alert">' + ctx.icon('alert') + '<span>' + ctx.esc(wrong[key]) + '</span></span>' : '';
     function act(what, label, cls, hidden) { return button(ctx, what, label + (hidden ? '<span class="gn-sr"> ' + hidden + '</span>' : ''), { id: what + '-' + key, 'data-key': key, disabled: !!busy[key] }, cls); }
     var before = ((visit && visit.earlier) || []).map(function (one) { return '<span class="gn-quiet">Before that: here ' + clockOf(one.arrivedAt) + ', picked up ' + clockOf(one.leftAt) + (one.pickedUpBy ? ' by ' + ctx.esc(one.pickedUpBy) : '') + '</span>'; }).join('');
+    var open = how.canPickUp == null ? how.canCheckIn : how.canPickUp;
     var html;
     if (!visit) html = how.canCheckIn ? act('gk-here', busy[key] ? 'Saving' : 'Check in', 'gn-in', name) : '';
     else if (!visit.leftAt) {
       html = '<span class="gn-state here">' + ctx.icon('check') + '<span>Here since ' + clockOf(visit.arrivedAt) + '</span></span>' +
-        (how.canCheckIn ? act('gk-pick', 'Picked up', 'gn-in out', name) + act('gk-undo-here', 'Undo', 'gn-undo', 'the check-in of ' + name) : '');
+        (open ? act('gk-pick', 'Picked up', 'gn-in out', name) + act('gk-undo-here', 'Undo', 'gn-undo', 'the check-in of ' + name) : '');
     } else {
       html = '<span class="gn-state left"><span>Picked up ' + clockOf(visit.leftAt) + (visit.pickedUpBy ? ' by ' + ctx.esc(visit.pickedUpBy) : '') + '</span></span>' +
-        (visit.releasedBy ? '<span class="gn-quiet">Saved by ' + ctx.esc(visit.releasedBy) + ((visit.idChecked || []).length ? '. ID looked at' : '') + '</span>' : '') + (how.canCheckIn ? act('gk-undo-left', 'Undo', 'gn-undo', 'the pickup of ' + name) + act('gk-back', 'Came back', 'gn-undo', name + ' is here again') : '');
+        (visit.releasedBy ? '<span class="gn-quiet">Saved by ' + ctx.esc(visit.releasedBy) + ((visit.idChecked || []).length ? '. ID looked at' : '') + '</span>' : '') + (open ? act('gk-undo-left', 'Undo', 'gn-undo', 'the pickup of ' + name) : '') + (how.canCheckIn ? act('gk-back', 'Came back', 'gn-undo', name + ' is here again') : '');
     }
     return '<div class="gn-visit">' + html + before + bad + '</div>';
   }
@@ -360,7 +370,7 @@
     var card = function (kid, label) {
       var parent = kid.parentName || people(kid.parents).join(', ');
       var list = (kid.allergies || []).map(function (row) { return row.text || row; });
-      return '<div class="gn-who"><p class="gn-line"><strong>' + label + '</strong></p><p class="gn-quiet">' + ctx.esc([titled(kid), parent ? 'Parent: ' + parent : 'No parent on file', kid.memberId ? 'Has a student page' : 'Added at Go Ninja'].join(' · ')) + '</p>' +
+      return '<div class="gn-who"><p class="gn-line"><strong>' + label + '</strong></p><p class="gn-quiet">' + ctx.esc([titled(kid), parent ? 'Parent: ' + parent : kid.parentElsewhere ? 'A parent is on file at another location, and your login cannot see the name' : 'No parent on file', kid.memberId ? 'Has a student page' : 'Added at Go Ninja'].join(' · ')) + '</p>' +
         (kid.allergies ? '<p class="gn-line">' + ownAllergyHtml(ctx, { allergies: list.map(function (text) { return { text: text }; }), noAllergiesOn: kid.noAllergiesOn }) + '</p>' : '') + (people(kid.mayNot).length ? '<p class="gn-no">' + ctx.icon('x') + '<span>May NOT pick up: ' + ctx.esc(people(kid.mayNot).join(', ')) + '</span></p>' : '') + '</div>';
     };
     return (pair.bad ? '<div class="gn-wrong box" id="gk-bad" role="alert" tabindex="-1">' + ctx.icon('alert') + '<span>' + ctx.esc(pair.bad) + '</span></div>' : '') +
@@ -507,7 +517,7 @@
     var was = mine.kid;
     var names = function (list) { return (list || []).filter(function (row) { return row && row.name; }).map(function (row) { return [row.name, row.relation ? '(' + row.relation + ')' : '', row.phone, row.note].filter(Boolean).join(' '); }).join(', ') || NOTHING; };
     var all = [['Allergies', function (k) { return (k.allergies || []).map(function (row) { return row.text; }).join('. ') || (k.noAllergiesOn ? 'No allergies' : NOTHING); }], ['Who can pick up', function (k) { return names(k.pickup); }], ['May not pick up', function (k) { return names(k.mayNot); }],
-      ['Grade', function (k) { return k.grade || 'Not set yet'; }], ['School', function (k) { return k.school || 'Not set yet'; }], ['Getting here', function (k) { return k.arrives || 'Not set yet'; }], ['Days', function (k) { return (k.days || []).join(', ') || 'Not set yet'; }], ['Note', function (k) { return k.note || NOTHING; }],
+      ['Grade', function (k) { return k.grade || 'Not set yet'; }], ['School', function (k) { return k.school || 'Not set yet'; }], ['Getting here', function (k) { return k.arrives || 'Not set yet'; }], ['Days', function (k) { return DAYS.filter(function (day) { return (k.days || []).indexOf(day[0]) >= 0; }).map(function (day) { return day[2]; }).join(', ') || EVERY_DAY; }], ['Note', function (k) { return k.note || NOTHING; }],
       ['Emergency', function (k) { return names(k.emergency); }], ['Waiver', function (k) { var w = k.waiver || {}; return [w.on ? 'signed ' + dayText(w.on, { month: 'short', day: 'numeric', year: 'numeric' }) : '', w.note].filter(Boolean).join(', ') || NOTHING; }],
       ['Child', function (k) { return fullName(k); }], ['Birthday', function (k) { return k.birthDate ? dayText(k.birthDate, { month: 'short', day: 'numeric', year: 'numeric' }) : NOTHING; }], ['Age', function (k) { return k.age == null || k.age === '' ? NOTHING : String(k.age); }],
       ['Parent', function (k) { return (k.parents || []).filter(function (row) { return row && row.name; }).map(function (row) { return [row.name, row.phone, row.email].filter(Boolean).join(' '); }).join(', ') || NOTHING; }]];
@@ -547,7 +557,7 @@
       (how.days ? '<div class="gn-field"><span id="gk-days-label">Days</span><div class="gn-seg" role="group" aria-labelledby="gk-days-label">' + DAYS.map(function (day) {
         var on = v.days.indexOf(day[0]) >= 0;
         return '<button type="button" id="gk-day-' + day[0] + '" data-act="gk-day" data-day="' + day[0] + '" class="' + (on ? 'on' : '') + '" aria-pressed="' + on + '" aria-label="' + day[2] + '">' + day[1] + '</button>';
-      }).join('') + '</div></div>' : '') + '</section>' +
+      }).join('') + '</div>' + (v.days.length ? '' : '<p class="gn-quiet">No day chosen means every school day, Monday to Friday.</p>') + '</div>' : '') + '</section>' +
       '<section class="gn-part"><h3>Emergency and waiver</h3><div class="gn-two">' + field(ctx, 'emergencyName', 'Who to call', v.emergencyName, ' maxlength="120"') + field(ctx, 'emergencyPhone', 'Phone', v.emergencyPhone, ' type="tel" inputmode="tel" maxlength="40"') + '</div>' +
       '<div class="gn-two">' + field(ctx, 'waiverOn', 'Waiver signed on', v.waiverOn, ' type="date"') + field(ctx, 'waiverNote', 'Note about the waiver', v.waiverNote) + '</div>' +
       '<label for="gk-f-note">Other note<textarea id="gk-f-note" rows="2" maxlength="500">' + esc(v.note) + '</textarea></label></section>';

@@ -134,3 +134,25 @@ test('an earlier day, a weekend, and a child whose membership ended while they w
   await addStudent({ first: 'Blake' });
   assert.equal((await list(front, '', new Date('2027-01-23T21:00:00Z'))).kids.find((kid: any) => kid.first === 'Blake').comesToday, false);
 });
+
+test('a no-school day: nobody comes to After School, the camp is named, and a child who came anyway stays on the list', async () => {
+  const on = '2027-01-18', now = new Date('2027-01-18T15:00:00Z');
+  const { memberId } = await addStudent({ first: 'Avery' });
+  await addStudent({ first: 'Blake' });
+  const come = (body: any) => body.kids.filter((kid: any) => kid.comesToday).length;
+  const seen = await list(front, '', now);
+  assert.deepEqual([seen.camp, come(seen)], [null, 2]);
+  await addDate({ on: [on], locationId: 'goninjaV' });
+  await addDate({ on: [on], kind: 'parent_night_out', name: 'Parent Night Out' });
+  assert.deepEqual([(await list(front, '', now)).camp, come(await list(front, '', now))], [null, 2]);
+  const id = await addDate({ on: [on] });
+  const day = await list(front, '', now);
+  assert.deepEqual([day.camp, come(day), day.kids.length], [{ id, name: 'No School Day Camp' }, 0, 2]);
+  assert.equal((await ask(front, 'POST', 'visits', { program: 'after_school', memberId }, now)).status, 201);
+  assert.deepEqual([(await list(front, '', now)).here], [1]);
+  await pool.query(`update gn_sessions set status = 'canceled' where id = $1`, [id]);
+  assert.equal((await list(front, '', now)).camp, null);
+  await pool.query(`update gn_sessions set status = 'on' where id = $1`, [id]);
+  await pool.query(`update gn_settings set camps_on = false where location_id = 'goninjaW'`);
+  assert.equal((await list(front, '', now)).camp, null);
+});

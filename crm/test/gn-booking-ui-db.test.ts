@@ -464,6 +464,8 @@ test('Book for a caller says that "Dad" stops nobody before anything is sent', a
   const next = await open(front, '#camps/book');
   await fill(next, week);
   next.has('First and last name');
+  const { isFullName } = await import('../src/gn-words.ts'), half = (next.desk.context.CrmGnKid as any).halfName;
+  for (const name of ['Dad', 'Avery’s dad', 'Uncle Bob', 'Uncle Bob Sample', 'Pat E.', 'Pat O’Brien', 'Father of Avery', 'Anyone else', 'Zoë Sample', 'Sample, Pat', 'Pat Sample Jr.', 'Jo Ma', 'His parents', 'Łucja Øster', '']) assert.equal(half(name), !isFullName(name), name);
   await next.type('gc-k1-noName', 'Dad');
   await next.press('gc-pay');
   next.has('cannot stop anybody at the door');

@@ -44,6 +44,7 @@ It needs migrations 221 to 223. It can run before the pages are on: nobody sees 
 ## Running it again with a newer file
 
 - The same file twice changes nothing.
+- Two children under one GymDesk number stay two, also when only the middle or the last name is another one (Mary Ann and Mary Beth). A new last name is only taken over when no other child in the file can be that line.
 - The number of spots is never changed. A child or a row that staff changed or took off is left alone.
 - A child who is missing from the newer file is not taken off. The row says "Not in the newest GymDesk list."
 - A date staff added by hand is used and not made twice. A canceled date gets no children.

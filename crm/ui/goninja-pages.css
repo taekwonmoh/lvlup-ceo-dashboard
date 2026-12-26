@@ -24,6 +24,8 @@ body[data-app="staff"] .gn-empty .big, body[data-app="staff"] .gn-error .big { w
 .gn-wait i { height: 44px; border-radius: 10px; background: #ececee; }
 
 /* ---- Today ---- */
+.gn-now { margin: 0; font-size: 15px; line-height: 1.45; }
+.gn-now strong { display: block; font-size: 22px; line-height: 1.25; }
 .gn-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin: 0 0 14px; }
 .gn-stat { display: flex; flex-direction: column; justify-content: center; gap: 2px; min-height: 96px; padding: 14px 16px; border: 1px solid #e5e5e7; border-top: 4px solid #d80000; border-radius: 14px; background: #fff; color: #111; font: inherit; text-align: left; cursor: pointer; }
 .gn-stat b { font-size: 28px; line-height: 1.1; font-variant-numeric: tabular-nums; }

@@ -273,3 +273,42 @@ test('checked in again after the pickup under the other entry: both lines stay, 
   const list = await roster(camp), { visit } = list.kids[0].kid;
   assert.deepEqual([visit.leftAt, visit.earlier.length, visit.earlier[0].pickedUpBy, list.session.here], [null, 1, 'Jordan Sample', { in: 1, pickedUp: 0 }]);
 });
+
+test('an After School child who is a student of another school: found, added to a camp, and "Same child?" answered by the Waunakee desk', async () => {
+  const kid = await addStudent({ first: 'Avery', last: 'Sample', locationId: 'waunakee', plan: null });
+  const { membershipId } = await addStudent({ first: 'Blake' });
+  await pool.query(`insert into membership_members (membership_id, member_id) values ($1, $2)`, [membershipId, kid.memberId]);
+  const camp = await addDate({ on: [day(3)] }), twin = await putKid(camp, { ...allergic });
+  const [row] = (await school()).filter((one: any) => one.first === 'Avery');
+  assert.deepEqual([row.kidId, row.twins[0].canJoin], [null, true]);
+  const answer = (same: boolean | null) => ask(front, 'POST', 'kids/same', { one: { memberId: kid.memberId }, other: { kidId: twin.kidId }, same });
+  for (const same of [false, null]) assert.equal((await answer(same)).status, 200, String(same));
+  const other = await addDate({ on: [day(4)], kind: 'parent_night_out' });
+  assert.deepEqual((await ask(front, 'GET', 'kids?q=aver')).body.kids.map((found: any) => found.memberId).sort(), [kid.memberId, null].sort());
+  const added = await ask(front, 'POST', `sessions/${other}/kids`, { key: newKey(), memberId: kid.memberId });
+  assert.equal(added.status, 201, JSON.stringify(added.body));
+  const joined = await answer(true);
+  assert.deepEqual([joined.status, joined.body.kid?.allergies[0].text], [200, 'Peanuts'], JSON.stringify(joined.body));
+  // A student of the other school who is not in After School stays unknown here.
+  const stranger = await addStudent({ first: 'Casey', locationId: 'waunakee', plan: null });
+  assert.deepEqual(code(await ask(front, 'POST', `sessions/${other}/kids`, { key: newKey(), memberId: stranger.memberId })), [404, 'not_found']);
+  assert.deepEqual(code(await ask(front, 'POST', 'kids/same', { one: { memberId: stranger.memberId }, other: { kidId: twin.kidId }, same: false })), [404, 'not_found']);
+});
+
+test('the allergy of a student who left still warns on a child with the same name', async () => {
+  const gone = await addStudent({ first: 'Avery', medical: 'Bees. EpiPen in the bag', plan: null });
+  await pool.query(`update members set status = 'cancelled' where id = $1`, [gone.memberId]);
+  const camp = await addDate();
+  await putKid(camp, { first_name: 'Avery' });
+  const [row] = (await ask(front, 'GET', `sessions/${camp}`)).body.kids;
+  assert.deepEqual(row.kid.twins.map((twin: any) => [twin.memberId, twin.allergies, twin.canJoin]), [[gone.memberId, ['Bees. EpiPen in the bag'], true]]);
+});
+
+test('a parent at a location this login does not have is not named, and the page knows there is one', async () => {
+  await putKid(await addDate({ locationId: 'goninjaV', on: [day(3)] }), { ...allergic, location_id: 'goninjaV', parent_name: 'Kim Verona' });
+  await addStudent({ first: 'Avery' });
+  const seen = async (who?: any) => (await school(who))[0].twins.map((twin: any) => [twin.parentName, twin.parentElsewhere]);
+  assert.deepEqual([await seen(), await seen(both)], [[['', true]], [['Kim Verona', false]]]);
+  await pool.query(`update gn_kids set parent_name = null, parent_phone = null, parent_email = null`);
+  assert.deepEqual(await seen(), [['', false]]);
+});

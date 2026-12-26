@@ -296,12 +296,20 @@ begin
         and (exists (select 1 from membership_members mm join memberships ms on ms.id = mm.membership_id where mm.member_id = m.id and ms.location_id = loc
                        and ms.gymdesk_member_id in (select jsonb_array_elements_text(p->'gymdeskIds')))
           or (p->>'email' <> '' and replace(gn_name(concat_ws(' ', m.first_name, m.last_name)), ' ', '') = whole and exists (select 1 from guardian_families gf join guardians g on g.id = gf.guardian_id where gf.family_id = m.family_id and lower(g.email) = p->>'email')));
-    if hits <> 1 then student := null; end if;
+    -- Mary Ann and Mary Beth under one number are not both the student Mary: then nobody is linked, and the page asks.
+    if hits <> 1 or exists (select 1 from members m, jsonb_array_elements(d->'kids') e where m.id = student and e->>'ref' <> p->>'ref' and replace(gn_name(concat_ws(' ', m.first_name, m.last_name)), ' ', '') <> whole
+        and gn_one_name(concat_ws(' ', m.first_name, m.last_name), concat_ws(' ', e->>'first', e->>'last')) and exists (select 1 from jsonb_array_elements_text(e->'numbers') n where p->'numbers' ? n)) then student := null; end if;
     -- Every line this child already has: from an earlier list, as the student, and typed by hand with the same name and the same email or phone.
     lines := array(select x.id from gn_kids x where x.joined_to is null and (
         x.id in (select coalesce(y.joined_to, y.id) from gn_kids y where y.gymdesk_ref = any (refs)
-          -- The same number and first name: GymDesk has a new last name for this child.
-          or (y.gymdesk_ref like '%:%' and split_part(y.gymdesk_ref, ':', 1) in (select jsonb_array_elements_text(p->'numbers')) and gn_name(y.first_name) = gn_name(p->>'first')))
+          -- The same number and first name: GymDesk has a new last name for this child. Only for a child without a line of
+          -- its own, and only a line that no other child in this file can be: Mary Ann and Mary Beth are two children.
+          or (y.gymdesk_ref like '%:%' and split_part(y.gymdesk_ref, ':', 1) in (select jsonb_array_elements_text(p->'numbers')) and gn_name(y.first_name) = gn_name(p->>'first')
+            and not exists (select 1 from gn_kids z where z.gymdesk_ref = any (refs))
+            and not exists (select 1 from jsonb_array_elements(d->'kids') e where e->'refs' ? y.gymdesk_ref and e->>'ref' <> p->>'ref')
+            and (select count(*) from jsonb_array_elements(d->'kids') e where gn_name(e->>'first') = gn_name(p->>'first') and exists (select 1 from jsonb_array_elements_text(e->'numbers') n where p->'numbers' ? n)) = 1
+            and (gn_one_name(concat_ws(' ', y.first_name, y.last_name), concat_ws(' ', p->>'first', p->>'last'))
+              or split_part(reverse(gn_name(y.last_name)), ' ', 1) <> split_part(reverse(gn_name(p->>'last')), ' ', 1))))
         or x.member_id = student
         or (x.gymdesk_ref is null and x.location_id = loc and replace(gn_name(concat_ws(' ', x.first_name, x.last_name)), ' ', '') = whole
           and ((p->>'email' <> '' and lower(btrim(x.parent_email)) = p->>'email') or (length(regexp_replace(p->>'phone', '[^0-9]', '', 'g')) = 10 and regexp_replace(x.parent_phone, '[^0-9]', '', 'g') = regexp_replace(p->>'phone', '[^0-9]', '', 'g')))))
@@ -356,7 +364,7 @@ begin
   update bring_over_counts set n = (
     with every as materialized (
         select x.id, x.member_id, x.not_same, x.may_be, gn_name(concat_ws(' ', coalesce(m.first_name, x.first_name), coalesce(m.last_name, x.last_name))) as n from gn_kids x left join members m on m.id = x.member_id where x.joined_to is null
-        union all select null, m.id, '{}', '{}', gn_name(concat_ws(' ', m.first_name, m.last_name)) from members m where m.status::text not in ('cancelled', 'inactive') and not exists (select 1 from gn_kids y where y.member_id = m.id)),
+        union all select null, m.id, '{}', '{}', gn_name(concat_ws(' ', m.first_name, m.last_name)) from members m where not exists (select 1 from gn_kids y where y.member_id = m.id)),
       named as materialized (select *, replace(n, ' ', '') as whole, string_to_array(n, ' ') as words, gn_runs(n) as runs from every)
     select count(*) from named x where x.id in (select value::uuid from jsonb_each_text(kid_of)) and exists (select 1 from named y where y.id is distinct from x.id and not (y.member_id is not null and x.member_id is not null)
       and not (x.not_same && array[y.id, y.member_id]) and not (y.not_same && array[x.id, x.member_id]) and not (y.id = any (x.may_be)) and not (x.id = any (y.may_be))
