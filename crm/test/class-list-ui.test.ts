@@ -1,6 +1,7 @@
 /** The list inside an open class: marks, notes, first-class children, walk-ins, and checking in the rest. Invented people. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import { openDesk, type Reply, type Sent } from './live-desk-harness.ts';
 import { ANA, BEN, CLASS, full, ok, stage, TODAY } from './live-desk-fixtures.ts';
 
@@ -284,4 +285,36 @@ test('Did not come and a missed class work from this list as they did', async ()
   assert.match(words(), /It uses up a class of that week\. Cancel booking/);
   await page.tap('missed-ask', 'Cancel booking');
   assert.match(words(), /Cancel this booking\? Then it does not use up a class\. Yes, cancel it Keep it/);
+});
+
+/** The clock of the page goes on by this much. */
+const later = (page: { context: unknown }, ms: number) => vm.runInContext(`{ const Was = Date; globalThis.Date = class extends Was { constructor(...a) { if (a.length) super(...a); else super(Was.now() + ${ms}); } static now() { return Was.now() + ${ms}; } }; }`, page.context as vm.Context);
+
+test('when another desk takes a check-in back, this desk sees it at the next look at the list', async () => {
+  const { page, state, words } = await desk([child('b1', ANA, 'Ana'), child('b2', BEN, 'Ben')], {}, call => {
+    if (call.path === '/v1/checkins') return ok({ result: 'duplicate', id: 'k1', checkedInAt: '2026-12-26T22:25:00Z' });
+    return undefined;
+  });
+  state.rows = [child('b1', ANA, 'Ana', { checkedInAt: '2026-12-26T22:25:00Z', inThisClass: true }), child('b2', BEN, 'Ben')];
+  await page.click('ci-go', { 'data-id': ANA, 'data-name': 'Ana Sample', 'data-session': CLASS, 'data-school': 'waunakee' });
+  assert.match(words(), /1 in, 1 to come/);
+  state.rows = [child('b1', ANA, 'Ana'), child('b2', BEN, 'Ben')]; // the other desk pressed Undo
+  later(page, 30000);
+  (page.context as any).CrmClassList.tick();
+  await page.settle();
+  assert.match(words(), /0 in, 2 to come/);
+  assert.match(page.html(), new RegExp(`data-act="ci-go" data-id="${ANA}"`));
+});
+
+test('a check-in this desk only heard about from Today goes too, but one for another class stays', async () => {
+  const today = (memberId: string, sessionId: string) => ({ memberId, sessionId, date: TODAY, at: '2026-12-26T22:25:00Z', className: 'Color Belts', locationId: 'waunakee', firstName: 'x', lastName: 'y' });
+  const { page } = await desk([child('b1', ANA, 'Ana', { checkedInAt: '2026-12-26T22:25:00Z', inThisClass: true }), child('b2', BEN, 'Ben')]);
+  const checkIn = (page.context as any).CrmCheckIn;
+  const now = Date.now() + 864e5;
+  checkIn.seed({ recentCheckins: [today(ANA, CLASS), today(BEN, 'another-class')] }, TODAY, now, 'all');
+  assert.deepEqual([checkIn.isIn(ANA), checkIn.isIn(BEN)], [true, true]);
+  for (const id of [ANA, BEN]) checkIn.notIn(id, CLASS, now + 1);
+  assert.deepEqual([checkIn.isIn(ANA), checkIn.isIn(BEN)], [false, true]);
+  checkIn.seed({ recentCheckins: [] }, TODAY, now + 2, 'all');
+  assert.equal(checkIn.isIn(BEN), false, 'the next look at Today');
 });

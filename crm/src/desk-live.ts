@@ -266,7 +266,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       pool,
       `select * from (
          select distinct on (v.member_id, v.on_day)
-                v.member_id, v.on_day as checkin_on, v.class_name, v.location_id, v.at, v.source, m.first_name, m.last_name
+                v.member_id, v.on_day as checkin_on, v.class_name, v.location_id, v.at, v.source, v.session_id, m.first_name, m.last_name
            from ${ATTENDANCE_VISITS} v
            join members m on m.id = v.member_id
           where v.on_day = $2::date
@@ -462,6 +462,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
         at: stamp(row.at),
         bySystem: row.source === 'system',
         className: row.class_name ? String(row.class_name) : '',
+        sessionId: row.session_id ? String(row.session_id) : '',
         locationId: String(row.location_id || ''),
         firstName: String(row.first_name || ''),
         lastName: String(row.last_name || ''),

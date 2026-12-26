@@ -1,11 +1,13 @@
 /* Check-in on the live desk: Find, a profile, a class list, and the door desk. The server is
  * asked first, and the screen says "In at 4:32 PM" only after it answers. */
 (function (root) {
-  var here = {};      // member id -> { at } for today
+  var here = {};      // member id -> { at } for today. One saved here also has `saved`, when the server said yes, and its school. One from
+                      // the server has `seen`, when it was asked, and the class in `seenIn`
   var hereOn = '';    // the day `here` is about
   var busy = {};      // member id -> true while the server is asked
   var cards = [];     // the result bar: the newest check-in, or one for each child of "Check in all", and every one that failed.
                       // { memberId, name, tone ('wait', 'ok' or 'bad'), text, action, sessionId, school, checkinId }
+  var LAGS = 90000;   // Today's own list can be up to a minute old when it comes from the database's memory
   var STAYS = 60000;  // a good result leaves by itself after a minute
   var leaving = null;
   var door = { q: '', hits: null, state: '', seq: 0 };
@@ -55,17 +57,32 @@
     try { next.setSelectionRange(caret, caret); } catch (err) { /* older browsers */ }
   }
 
-  /** Today's check-ins from the server, so a second person at the desk sees them too. */
-  function seed(pack, today) {
+  /**
+   * Today's check-ins from the server, so a second person at the desk sees them too. `asked` is when this
+   * page asked, and `scope` the school it asked for, or 'all'.
+   */
+  function seed(pack, today, asked, scope) {
     if (hereOn !== today) { here = {}; hereOn = today; }
     var rows = (pack && pack.recentCheckins) || [];
-    // Someone else may have said "Did not come" since. What a person here just saved is kept.
+    // Another desk may have pressed Undo or "Did not come" since. Only what was saved here just before this was asked, or after, is kept.
     Object.keys(here).forEach(function (id) {
-      if (here[id].bySystem && !rows.some(function (row) { return row.memberId === id; })) delete here[id];
+      var mine = here[id];
+      if (mine.saved && (!asked || mine.saved > asked - LAGS || (scope && scope !== 'all' && scope !== mine.school))) return;
+      if (!rows.some(function (row) { return row.memberId === id; })) delete here[id];
     });
     rows.forEach(function (row) {
-      if (row.date === today && row.memberId && !here[row.memberId]) here[row.memberId] = { at: row.at, bySystem: row.bySystem };
+      if (row.date === today && row.memberId && !here[row.memberId]) here[row.memberId] = { at: row.at, bySystem: row.bySystem, seenIn: row.sessionId || '', seen: asked || 0 };
     });
+  }
+
+  /**
+   * The class list, asked for after this page knew the child was in for this class (or at the door, on this page),
+   * says the child is not in: another desk took it back.
+   */
+  function notIn(id, sessionId, asked) {
+    var mine = here[id];
+    if (!mine) return;
+    if (mine.saved ? (!mine.sessionId || mine.sessionId === sessionId) && mine.saved < asked - 5000 : mine.seenIn === sessionId && mine.seen < asked) delete here[id];
   }
 
   function reasonFor(res, name, place) {
@@ -112,7 +129,7 @@
         draw(ctx);
         return;
       }
-      here[who.id] = { at: res.body.checkedInAt, sessionId: opts.sessionId || '' };
+      here[who.id] = { at: res.body.checkedInAt, sessionId: opts.sessionId || '', saved: Date.now(), school: who.school };
       card.tone = 'ok';
       card.checkinId = res.body.id || '';
       card.text = res.body.result === 'recorded' ? inText(res.body.checkedInAt) : 'Already in at ' + clock(res.body.checkedInAt);
@@ -338,7 +355,7 @@
   }
 
   root.CrmCheckIn = {
-    start: start, startAll: startAll, isIn: function (id) { return !!here[id]; }, seed: seed, clock: clock, handle: handle, onInput: onInput,
+    start: start, startAll: startAll, isIn: function (id) { return !!here[id]; }, seed: seed, notIn: notIn, clock: clock, handle: handle, onInput: onInput,
     barHtml: barHtml, settle: function () { settle(); }, buttonHtml: buttonHtml, rosterHtml: rosterHtml, doorHtml: doorHtml, loadAhead: loadAhead, aheadHtml: aheadHtml,
   };
 

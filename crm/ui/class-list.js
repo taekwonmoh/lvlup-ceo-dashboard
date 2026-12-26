@@ -44,6 +44,9 @@
       }
       st.error = '';
       st.data = res.body;
+      if (root.CrmCheckIn.notIn) res.body.roster.forEach(function (row) {
+        if (row.memberId && !row.checkedInAt && !row.inThisClass) root.CrmCheckIn.notIn(row.memberId, st.id, st.at);
+      });
       place(st, Date.now() - st.touched > STILL);
       draw(st);
       askCards(st);

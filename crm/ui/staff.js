@@ -8216,13 +8216,15 @@
     if (!liveDesk() || !liveSignedIn()) { ui.crmToday = null; ui.crmTodayError = ''; return; }
     // Counted, not compared by school: a one-school login goes from "all" to its school without asking again.
     var seq = ui.todaySeq = (ui.todaySeq || 0) + 1;
+    var asked = Date.now();
+    var askedFor = store.schoolScope || 'all';
     uiLib.api('/v1/desk/today?' + liveScopeQuery()).then(function (res) {
       // Asked again since, for another school or a reload. That answer is on the way.
       if (seq !== ui.todaySeq) return;
       if (res.ok && res.body && (res.body.source === 'crm' || res.body.live === true)) {
         ui.crmToday = res.body;
         ui.crmTodayError = '';
-        if (window.CrmCheckIn) window.CrmCheckIn.seed(res.body, store.today);
+        if (window.CrmCheckIn) window.CrmCheckIn.seed(res.body, store.today, asked, askedFor);
         ui.crmVitals = {
           enabled: true,
           revenueCents: res.body.revenueCents,
