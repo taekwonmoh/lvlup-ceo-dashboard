@@ -34,10 +34,10 @@ export function isClassListPath(method: string, parts: string[]): boolean {
 
 const text = (value: unknown) => String(value ?? '').trim();
 
-/** Away counts from the last class before this one. Go Ninja goes by session, so a gap there says nothing. */
-function awayDays(row: Record<string, unknown>, today: string): number {
+/** From the last class before this one to the day of this one, or to today when it is still to come. Go Ninja goes by session, so a gap there says nothing. */
+function awayDays(row: Record<string, unknown>, until: string): number {
   if (row.member_status !== 'active' || row.on_hold === true || !row.last_on || text(row.home).startsWith('goninja')) return 0;
-  const days = daysBetween(text(row.last_on), today);
+  const days = daysBetween(text(row.last_on), until);
   return days >= NOT_SEEN_DAYS ? days : 0;
 }
 
@@ -63,7 +63,8 @@ export async function classList(pool: SqlPool, actor: Actor | null, sessionId: s
     `select ${ROSTER_COLUMNS},
             m.birth_date::text as birth_date, m.program_label, m.status::text as member_status, m.location_id as home, m.family_id::text as family_id,
             m.medical_notes, m.restrictions, case when m.id is not null then ${rankFactsSql('m')} end as rank_facts,
-            coalesce(m.status::text = 'hold' or away.member_id is not null, false) as on_hold,
+            -- On the day of this class. The Members list only knows about now, so it says nothing about a class that is over.
+            coalesce((m.status::text = 'hold' and ($2::date = $3::date or ($2::date > $3::date and coalesce(m.hold_resume_on > $2::date, true)))) or away.member_id is not null, false) as on_hold,
             seen.last_on::text as last_on,
             (select n.body from member_notes n where n.member_id = m.id and n.pinned and n.deleted_at is null and n.visibility = 'staff' order by n.pinned_at desc nulls last, n.created_at desc limit 1) as pinned_note,
             l.id::text as lead_id, l.child_age, coalesce(nullif(btrim(l.guardian_name), ''), nullif(btrim(concat_ws(' ', l.guardian_first_name, l.guardian_last_name)), ''), '') as lead_parent,
@@ -71,7 +72,7 @@ export async function classList(pool: SqlPool, actor: Actor | null, sessionId: s
             (select a.status::text from attendance a where a.lead_id = b.lead_id and a.session_id = b.session_id limit 1) as lead_attendance,
             exists (select 1 from attendance a where a.lead_id = b.lead_id and a.attended_on < $2::date and a.status in ('present', 'late')) as lead_came_before
        ${ROSTER_FROM}
-       left join ${familyHoldsNowSql('$3::date')} away on away.member_id = m.id
+       left join ${familyHoldsNowSql('$2::date')} away on away.member_id = m.id
        left join lateral (select max(v.on_day) as last_on from ${ATTENDANCE_VISITS} v where v.member_id = b.member_id and v.on_day < $2::date) seen on true
       where ${ROSTER_WHERE}
       order by first_name, last_name, b.id`,
@@ -103,12 +104,13 @@ export async function classList(pool: SqlPool, actor: Actor | null, sessionId: s
           };
         }
         const rank = rankOf((row.rank_facts || {}) as Parameters<typeof rankOf>[0]);
-        const birthday = birthdayText(text(row.birth_date), today);
+        // The words are about today: "Turns 9 on Friday." After the class nobody has to know.
+        const birthday = day < today ? '' : birthdayText(text(row.birth_date), today);
         const age = ageYears(text(row.birth_date) || null, day);
         return {
           ...rosterRow(row, access), age: age == null ? '' : String(age), belt: rank.beltRank || rank.legacyLevel || '', program: text(row.program_label), school: text(row.home),
           marks: {
-            medical: medicalNote(row), birthday, birthdayToday: / today\.$/.test(birthday), firstClass: !row.last_on, awayDays: awayDays(row, today),
+            medical: medicalNote(row), birthday, birthdayToday: day === today && / today\.$/.test(birthday), firstClass: !row.last_on, awayDays: awayDays(row, day < today ? day : today),
             onHold: row.on_hold === true && !text(row.home).startsWith('goninja'), note: text(row.pinned_note).slice(0, 400),
           },
           ...(cards ? { cardProblem: cards.get(text(row.family_id)) || '' } : {}),

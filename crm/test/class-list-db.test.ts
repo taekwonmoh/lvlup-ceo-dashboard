@@ -113,6 +113,24 @@ test('medical, birthday, first class, away, hold and a pinned note are each on t
   assert.equal(of(body, '06').marks.note, 'Ask about the new uniform.');
 });
 
+test('a class from three weeks ago says what was true that day, and one next week what is true then', async () => {
+  const then = plus(TODAY, -21);
+  const id = await makeClass({ minutes: -21 * 1440 });
+  const next = await makeClass({ minutes: 7 * 1440 });
+  const born = String(Number(TODAY.slice(0, 4)) - 9) + TODAY.slice(4);
+  await child(1, { birth_date: born });
+  await child(2);
+  await child(3, { status: 'hold' });
+  await child(4, { status: 'hold', hold_resume_on: plus(TODAY, 5) });
+  await came(uuid(1), plus(then, -2)); await came(uuid(1), plus(TODAY, -4));
+  await came(uuid(2), plus(then, -16)); await came(uuid(2), plus(TODAY, -15));
+  for (const n of [3, 4]) await came(uuid(n), plus(then, -2));
+  for (const session of [id, next]) for (const n of [1, 2, 3, 4]) await book(session, uuid(n));
+  const marks = async (session: string) => (await list(session)).body.roster.map((row: any) => [row.lastName, row.marks.awayDays, row.marks.birthdayToday, row.marks.birthday, row.marks.onHold]);
+  assert.deepEqual(await marks(id), [['01', 0, false, '', false], ['02', 16, false, '', false], ['03', 0, false, '', false], ['04', 0, false, '', false]]);
+  assert.deepEqual(await marks(next), [['01', 0, false, 'Turns 9 today.', false], ['02', 15, false, '', false], ['03', 0, false, '', true], ['04', 0, false, '', false]]);
+});
+
 test('Go Ninja has no away and no hold', async () => {
   const id = await makeClass({ school: 'goninjaW' });
   await child(1, { location_id: 'goninjaW', status: 'hold' });
