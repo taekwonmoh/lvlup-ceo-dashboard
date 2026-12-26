@@ -31,6 +31,9 @@ create table if not exists gn_visits (
   constraint gn_visits_undone_chk check ((undone_at is null) = (undone_by is null) and (undone_at is null) = (undone_what is null))
 );
 
+-- Its own line, so a copy of this table without it gets it too.
+alter table gn_visits add column if not exists id_name text;
+
 -- Here once at a time. A child who was picked up and comes back the same day has a second line.
 create unique index if not exists gn_visits_one_uidx
   on gn_visits (kid_id, on_day, program, coalesce(session_id, '00000000-0000-0000-0000-000000000000'::uuid)) where undone_at is null and left_at is null;
@@ -43,6 +46,8 @@ comment on column gn_visits.picked_up_how is
 
 comment on column gn_visits.id_checked is
   'Names on the “may NOT pick up” list that are close to picked_up_by. released_by looked at an ID and said it is somebody else.';
+comment on column gn_visits.id_name is
+  'The name on the photo ID of the person who took the child home. released_by looked at it and typed it. Needed when somebody may NOT pick up the child and this person is no parent on file and not on the pickup list.';
 
 -- Two rows are one child. Everything moves to keep_id and nothing is lost: every allergy and every
 -- person who may not pick up stays, and an empty fact is filled from the other row. gone_id stays

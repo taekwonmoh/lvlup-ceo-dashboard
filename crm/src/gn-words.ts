@@ -103,7 +103,8 @@ export function nameWords(name: unknown): string[] {
 export const sameName = (a: unknown, b: unknown): boolean => { const x = nameWords(a).join(''); return x !== '' && x === nameWords(b).join(''); };
 
 /** The words, and every row of words next to each other as one: "o", "brien", and "obrien". */
-const runs = (words: string[]): string[] => words.flatMap((_, from) => words.slice(from).map((_, n) => words.slice(from, from + n + 1).join('')));
+const rows = (words: string[]): string[][] => words.flatMap((_, from) => words.slice(from).map((_, n) => words.slice(from, from + n + 1)));
+const runs = (words: string[]): string[] => rows(words).map(row => row.join(''));
 const inside = (words: string[], other: string[]): boolean => { const all = runs(other); return words.every(word => all.includes(word)); };
 /** All words of one name are in the other, like a middle name that is written only once. Both have two words or more. */
 const covers = (x: string[], y: string[]): boolean => x.length > 1 && y.length > 1 && (inside(x, y) || inside(y, x));
@@ -112,9 +113,10 @@ const covers = (x: string[], y: string[]): boolean => x.length > 1 && y.length >
 export const maybeOneName = (a: unknown, b: unknown): boolean => sameName(a, b) || covers(nameWords(a), nameWords(b));
 
 /**
- * Whether the person at the door may be somebody on the "may not pick up" list. It asks too
- * often on purpose: a wrong ask costs a look at an ID, a missed one can give the child away. A nickname,
- * a middle name, a second last name, or one wrong letter in the first and in the last name must not let them past.
+ * Whether the person at the door may be somebody on the "may not pick up" list: a nickname, a middle
+ * name, a second last name, or one wrong letter in the first and in the last name. It cannot know every way
+ * to write a name (Kim Lee, Kim Li), so it is only extra help. What holds is in whoIsHere: while anybody is on
+ * that list, somebody who is not on file for pickup needs a photo ID.
  */
 export function mayBe(person: unknown, listed: unknown): boolean {
   const [who, not] = [nameWords(person), nameWords(listed)];
@@ -129,10 +131,13 @@ export function mayBe(person: unknown, listed: unknown): boolean {
 /** "Pat E." for Pat Example. */
 const isInitial = (short: string[], long: string[]): boolean => short.length === 1 && short[0].length === 1 && long.some(word => word.startsWith(short[0]));
 /** A name with a wrong letter: Exampel for Example, Smyth for Smith, Le for Lee. Two wrong letters only in a longer name that starts the same. */
-const isTypo = (a: string[], b: string[]): boolean => runs(a).some(x => runs(b).some(y => {
-  const short = Math.min(x.length, y.length), off = short < 2 ? 9 : lettersOff(x, y);
-  return off <= 1 || (off === 2 && short > 4 && x[0] === y[0]);
-}));
+function isTypo(a: string[], b: string[]): boolean {
+  const [these, those] = lastNames(a, b);
+  return these.some(x => those.some(y => {
+    const short = Math.min(x.length, y.length), off = short < 2 ? 9 : lettersOff(x, y);
+    return off <= 1 || (off === 2 && short > 4 && x[0] === y[0]);
+  }));
+}
 /** How many letters are wrong, missing, or too many. Two letters in the wrong order are one mistake. */
 function lettersOff(a: string, b: string): number {
   if (Math.abs(a.length - b.length) > 2) return 9;
@@ -146,7 +151,16 @@ function lettersOff(a: string, b: string): number {
   }
   return rows[a.length][b.length];
 }
-const sharesOne = (a: string[], b: string[]): boolean => { const all = runs(b); return runs(a).some(word => all.includes(word)); };
+/** Small words inside a last name. Alone they say nothing: De Leon and De La Cruz are two names. */
+const LINK = /^(de|del|la|las|los|van|von|der|den)$/;
+/** The last names of two people to compare. "Van" counts alone only when it is all there is, like Kim Van. */
+function lastNames(a: string[], b: string[]): [string[], string[]] {
+  const isLink = (word: string) => LINK.test(word);
+  if (a.every(isLink) || b.every(isLink)) return [runs(a), runs(b)];
+  const without = (words: string[]) => rows(words).filter(row => !row.every(isLink)).map(row => row.join(''));
+  return [without(a), without(b)];
+}
+const sharesOne = (a: string[], b: string[]): boolean => { const [x, y] = lastNames(a, b); return x.some(word => y.includes(word)); };
 
 type Near = 'same' | 'close' | 'family' | null;
 /**
@@ -191,19 +205,21 @@ function withoutWho(words: string[]): string[] {
   return from < 0 ? [] : words.slice(from);
 }
 /**
- * Whether this can stop somebody at the door, on the list of the child `child`.
+ * Whether this can stop somebody at the door. `first` and `last` are the child's.
  *   yes  a first and a last name
  *   ask  it has a word that often tells who somebody is, and is a name too: Marc Parent, The Nguyen, Guy Sample. Staff say once that it is the full name.
  *   no   "Dad", "Avery's dad", "Older brother", "Court order", "Uncle Bob", "Papa Joe", "White truck", "Pat E.", and "Avery parent" for the child Avery.
  */
-export function fullNameKind(name: unknown, child: unknown = ''): 'yes' | 'ask' | 'no' {
+export function fullNameKind(name: unknown, first: unknown = '', lastOf: unknown = ''): 'yes' | 'ask' | 'no' {
   const all = nameWords(name), last = all[all.length - 1] ?? '', rest = withoutWho(all);
   // One letter is not a last name. "Pat J Sample" is fine.
   if (all.length < 2 || last.length < 2 || all.some(word => NOT_A_NAME.test(word)) || /['’]s\s/.test(tidy(name)) || / in laws?( |$)/.test(all.join(' '))) return 'no';
   if (rest.some(word => KIN.test(word) || RELATIVE.test(word))) return 'no';
-  // The child's own name and who it is. The child can be a Parent too.
-  const own = nameWords(child), isOwn = (word: string) => own.includes(word) || own.some(one => word === one + 's');
-  if (all.some(isOwn) && all.some(word => tellsWho(word) && !isOwn(word)) && all.every(word => tellsWho(word) || isOwn(word))) return 'no';
+  // The child's own name and who it is: "Avery parent", "Sample dad". The child can be a Parent too.
+  // Son Nguyen for the child Avery Nguyen is a name: only the last name is the child's, and Son is a first name.
+  const isOf = (names: string[], word: string) => names.some(one => word === one || word === one + 's');
+  const firsts = nameWords(first), own = [...firsts, ...nameWords(lastOf)], who = all.filter(word => !isOf(own, word));
+  if (who.length && who.length < all.length && who.every(tellsWho) && (all.some(word => isOf(firsts, word)) || !who.every(word => A_FIRST_NAME_TOO.test(word)))) return 'no';
   // Two words, and the first is Son, My, or The: a whole name, or "The driver".
   if (all.length === 2 && tellsWho(all[0])) return A_FIRST_NAME_TOO.test(all[0]) && (last === 'her' || (!tellsWho(last) && !SAYS_NO_NAME.test(last))) ? 'ask' : 'no';
   const parts = rest.filter(word => word.length > 1), isName = (word: string) => !tellsWho(word) && !SAYS_NO_NAME.test(word) && !LOOKS.test(word);
@@ -211,4 +227,4 @@ export function fullNameKind(name: unknown, child: unknown = ''): 'yes' | 'ask' 
   return parts.some((word, at) => !isName(word) && !(LOOKS.test(word) && at > 0)) ? 'ask' : 'yes';
 }
 /** A name that can go on the list, also when staff are asked about it first. */
-export const isFullName = (name: unknown, child?: unknown): boolean => fullNameKind(name, child) !== 'no';
+export const isFullName = (name: unknown, first?: unknown, last?: unknown): boolean => fullNameKind(name, first, last) !== 'no';

@@ -101,8 +101,10 @@ export function ninja(more: Row = {}) {
       }
       const is = (list: Row[]) => list.some((row) => row.name.toLowerCase() === body.name.trim().toLowerCase());
       if (is(one.mayNot)) return no(409, 'may_not_pick_up', `${body.name} may NOT pick up ${one.first}. Do not let ${one.first} leave. Call the parent.`);
+      const barred = [...one.mayNot, ...(one.twins || []).flatMap((twin: Row) => twin.mayNot || [])];
+      if (!is(one.parents) && !is(one.pickup) && barred.length && !body.idName) return no(409, 'check_id', `Somebody may NOT pick up ${one.first}. Look at this person’s photo ID first.`, { needId: true });
       if (!is(one.parents) && !is(one.pickup) && !body.parentSaidYes) return no(409, 'not_on_list', `${body.name} is not on ${one.first}'s pickup list. Call the parent first.`);
-      one.visit = { ...one.visit, leftAt: TODAY + 'T22:55:00.000Z', pickedUpBy: body.name, how: is(one.parents) ? 'parent' : is(one.pickup) ? 'pickup' : 'parent_said_yes', releasedBy: 'Sam Test' };
+      one.visit = { ...one.visit, leftAt: TODAY + 'T22:55:00.000Z', pickedUpBy: body.name, how: is(one.parents) ? 'parent' : is(one.pickup) ? 'pickup' : 'parent_said_yes', releasedBy: 'Sam Test', idName: body.idName || null };
       return ok({ visit: one.visit });
     }
     if (path === '/v1/goninja/kids/same') {

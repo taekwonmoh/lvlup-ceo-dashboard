@@ -234,12 +234,12 @@ function personName(value: unknown): string {
  * Looks at each new name on the "may NOT pick up" list. "Dad", or "Avery parent" for the child Avery, would stop nobody,
  * because nobody at the door gives that name. A name like Marc Parent is asked about once: `full` is the yes, and it is not saved.
  */
-function checkMayNot(facts: Facts, child: string, onFile: MayNot[]): void {
+function checkMayNot(facts: Facts, child: { first: unknown; last: unknown }, onFile: MayNot[]): void {
   if (!facts.has('may_not')) return;
   const people = facts.get('may_not') as Array<MayNot & { full: boolean }>;
   for (const { name, full } of people) {
     if (onFile.some(person => person.name === name)) continue;
-    const kind = fullNameKind(name, child);
+    const kind = fullNameKind(name, child.first, child.last);
     if (kind === 'no') throw refuse(400, 'bad_name', `Type the first and last name of who may NOT pick up. “${name}” cannot stop anybody at the door. If you do not know the name yet, write it in “Other note”. Nothing was saved.`);
     if (kind === 'ask' && !full) throw new GnRefusal(409, 'is_full_name', `Is “${name}” the person’s full name? Only a first and a last name can stop somebody at the door. If not, change it below. Nothing was saved.`, async () => ({ ask: name }));
   }
@@ -326,7 +326,7 @@ export async function saveFacts(client: Sql, actor: Actor, row: KidRow, version:
     const next = (facts.get('may_not') as MayNot[]).map(({ name, note }) => plain({ name, note }));
     if (list<MayNot>(row.may_not).some(person => !next.includes(plain(person)))) needManager(actor, 'take a name off this list or change it');
     const child = row.member_id ? (await client.query(`select first_name, last_name from members where id = $1`, [row.member_id])).rows[0] : row;
-    checkMayNot(facts, `${facts.get('first_name') ?? child.first_name} ${facts.get('last_name') ?? child.last_name}`, list<MayNot>(row.may_not));
+    checkMayNot(facts, { first: facts.get('first_name') ?? child.first_name, last: facts.get('last_name') ?? child.last_name }, list<MayNot>(row.may_not));
   }
   const changed = [...facts].filter(([column, value]) => plain(row[column]) !== plain(value));
   if (!changed.length) return false;
@@ -353,7 +353,7 @@ export async function newKid(client: Sql, actor: Actor, locationId: GnLocation, 
   const facts = readFacts(actor, { ...extra, first: '', last: '', ...typed }, today);
   if (!facts.get('birth_date') && facts.get('age') == null) throw refuse(400, 'bad_age', 'Type the child’s birth date or age. Nothing was saved.');
   if (!facts.get('parent_name') || !facts.get('parent_phone')) throw refuse(400, 'bad_child', 'Type a parent’s name and phone number. Nothing was saved.');
-  checkMayNot(facts, `${facts.get('first_name')} ${facts.get('last_name')}`, []);
+  checkMayNot(facts, { first: facts.get('first_name'), last: facts.get('last_name') }, []);
   const columns = [...facts.keys()];
   const id = String((await client.query(
     `insert into gn_kids (location_id, created_by, updated_by, staff_changed_at, no_allergies_by, ${columns.join(', ')})

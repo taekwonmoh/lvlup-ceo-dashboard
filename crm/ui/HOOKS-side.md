@@ -33,6 +33,7 @@ Everything here is off until `GET /v1/staff/me` answers with `sides`. Without th
 - A list with Check in goes through `CrmGnKid.steady(...)`, so no child moves under a finger. `staff.js` calls `fresh()` when another page opens.
 - `staff.js` calls `CrmGnKid.refresh(ctx)` every 30 seconds and when the page comes back to the front.
 - A person with `barred: true` is on the "may NOT pick up" list. Use `CrmGnKid.people(list)` for anybody shown as able to pick up. It leaves them out.
+- While anybody is on that list, also on another entry of the child, a name that is typed goes with `idName`, the name staff read on a photo ID. Without it the server answers `check_id` with `needId: true`. Names chosen from the list go without it.
 - "Keep typing" goes through `CrmGnKid.keepTyping(ctx)`. It puts the cursor back in the box it was in, so a box of a form has an id that starts with `gk-f-` or `cd-f-`.
 - A phone number is plain text on these pages, never a link.
 - `CrmGnKid.noteHtml(kid)` shows "Other note". Use it wherever the allergies of a child are shown.
