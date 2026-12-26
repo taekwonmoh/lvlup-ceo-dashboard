@@ -3,7 +3,8 @@
 -- The Memberships page works out the category from the plan names (src/membership-category.ts).
 -- These two tables hold only what a person at a school decided, and that always wins:
 --
---   member_categories           one student, by hand. Kept over every later load, until their plan is changed.
+--   member_categories           one student, by hand. Kept over every later load, until staff change them
+--                               to a plan of another category.
 --   membership_name_categories  every membership with that name at one school.
 --
 -- A category is a label for staff. Nothing that makes a bill, a receipt, or the price list for
@@ -18,6 +19,8 @@ create table if not exists member_categories (
   member_id uuid primary key references members (id) on delete cascade,
   category text not null
     check (category in ('legacy', 'adp', 'tiger_leaders', 'standard', 'mini_tigers', 'fitboxing') or category ~ '^own:.{1,200}$'),
+  -- The school it was picked at. A category that starts with "own:" counts only there, and where it is sold too.
+  location_id text not null references locations (id),
   picked_by text not null check (char_length(btrim(picked_by)) between 1 and 200),
   picked_at timestamptz not null default now()
 );

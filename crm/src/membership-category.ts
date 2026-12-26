@@ -78,8 +78,13 @@ export function highest(categories: Array<string | null>): string | null {
 /**
  * The category of one person. `chosen` is what staff picked for them, and it always wins.
  * `lines` are the categories of everything they are on now, from guessCategory() or a saved row.
+ * `unnamed`: one of those has no name. Fitboxing is an extra next to a membership, so it does not
+ * say what that one is, and staff still have to place them.
  */
-export const personCategory = (chosen: string | null, lines: Array<string | null>): string | null => chosen || highest(lines);
+export function personCategory(chosen: string | null, lines: Array<string | null>, unnamed = false): string | null {
+  const best = highest(lines);
+  return chosen || (best === 'fitboxing' && unnamed ? null : best);
+}
 
 /** `tuition`: the payment's own category says it was for a membership. `at`: the school it was paid at. */
 export type PaidTuition = { on: string; words: string; tuition: boolean; at?: string };

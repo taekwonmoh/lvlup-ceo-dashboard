@@ -50,6 +50,10 @@ test('an add-on or an upgrade puts the person higher, and what staff picked wins
   assert.equal(highest([null, null]), null);
   assert.equal(personCategory(null, [null, 'standard']), 'standard');
   assert.equal(personCategory('mini_tigers', ['legacy']), 'mini_tigers');
+  assert.equal(personCategory(null, ['fitboxing', null]), 'fitboxing', 'next to a team fee');
+  assert.equal(personCategory(null, ['fitboxing', null], true), null, 'next to a membership with no name');
+  assert.equal(personCategory('standard', ['fitboxing', null], true), 'standard');
+  assert.equal(personCategory(null, ['adp', 'fitboxing', null], true), 'adp');
   assert.deepEqual(['LVLUP - ADP Add-On', 'ADP Add On for MPK students', 'Legacy Upgrade', 'Leadership Supplement', 'Legacy Training Team'].map(isAddOn), [true, true, true, true, false]);
 });
 
