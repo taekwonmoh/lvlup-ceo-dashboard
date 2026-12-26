@@ -1,63 +1,92 @@
 # Free class booking: release steps
 
-Branch `claude/crm-free-class-live`. Everything starts off. Nothing reaches a family until an owner turns a school on and picks a message.
-Migrations 186 (split payments) and 189 (funnel) are not in this release. Do not run them.
+For one person, from top to bottom. Stop at the first thing that is not as written here.
 
-Do not deploy between 4:30 and 7:30 AM Chicago. Never run a GymDesk class load for Verona. Do not edit a weekly class at Verona with "all future days" before January 2.
+- CRM: branch `claude/crm-free-class-live`. Website: branch `claude/free-class-live` in the lvlupma-website repo.
+- Everything starts off. No family sees or gets anything new until part E.
+- The release also carries automatic check-in (off) and the birthday marker. Both came with the branch.
+- The SQL files are in `crm/docs/free-class-release/`. Paste each one whole into the Supabase SQL editor. Each saves everything or nothing, and shows its answer as a table. An error means nothing from that file was saved. "lock timeout" means somebody was using the table: run the same file again.
+- Never run a GymDesk class load for Verona. Until January 2, do not edit a weekly Verona class with "all future days".
+- Do not run migrations 186 (split payments) and 189 (funnel). They are not in this release.
 
 ## A. Before
 
-1. Merge this branch into what is live. If main moved since `2229799`, run the whole test suite again after the merge.
-2. Take a Supabase backup. Write down the Worker version that is live now, and the commit of the live pages.
-3. Run `1-look-before.sql` (read only) and keep the answers.
-   - Part b: every real first class must say "keeps the mark". Write down any that says "LOSES THE MARK". A school lead marks it again in Schedule after step 11.
-   - Part d: the canceled column must add up to 415, and nothing may still be running. If not, stop and find out why.
+1. Pick an evening after the last class. No deploy between 4:30 and 7:30 AM Chicago.
+2. Open a pull request for each branch. If main moved, merge main into the branch and wait until every test is green again. **Do not merge yet: main is what the live pages are built from.**
+3. Take a Supabase backup.
+4. Write down the version of the Worker that is live, and the last commit of main in both repos. Part G needs them.
+5. Run `0-before.sql`. It only reads. Rows 1 to 8 must say true. Keep the answer.
+   - Rows 20: the classes families will be offered.
+   - Rows 21: class names that sound like a first class but are not known. A real one is marked by hand in Schedule after step 13.
+   - Row 22: Verona families whose first class was canceled. They come up on Today to be called.
 
-## B. Database (safe while the old Worker is live)
+## B. Database
 
-Each file is one transaction. Stop at the first error. An error saves nothing from that file.
+The live CRM keeps working during and after this.
 
-4. `migrations/187_intro_credit.sql`, then `insert into schema_migrations (name) values ('187_intro_credit.sql') on conflict do nothing;`. It starts off at every school.
-5. `2-stop-if-too-many-doubles.sql`. It must say OK.
-6. `migrations/188_free_class_booking.sql`, then its row in `schema_migrations` the same way.
-7. `3-check-after-188.sql`. It must say OK. Compare its list with Schedule.
-8. `4-verona-first-classes.sql`. It must say 12 weekly first classes and 414 classes, and list 12 rows for January 4 to 9. Running it again changes nothing.
+6. `1-intro-credit.sql`
+7. `2-free-class-booking.sql`
+8. `3-auto-check-in.sql`. The new Worker needs it, even while automatic check-in is off.
+9. `4-check.sql`. Every row that has an "ok" must say true. Compare rows 20 with Schedule.
+10. `5-verona-first-classes.sql`. The answer is 12 rows, January 4 to 9, all "scheduled".
 
 ## C. Website, Worker, pages, in this order
 
-9. Website branch for the free class page. A visitor sees no change while every school is off. `/my-class` has to work before a message is turned on.
-10. Worker. No new variable, secret, or binding. In the production config the timers stay `"crons": ["0 12 * * *", "*/5 * * * *"]`. If the six in the morning release goes along, `"0 11 * * *"` is added to those two. The 5 minute timer checks students in and sends free class messages. It never starts billing.
-11. CRM pages.
+11. Website: merge its pull request and wait until the site is built. Visitors see no change.
+12. Worker: deploy from the CRM branch with the private production config and `--keep-vars`. No new variable, secret, or binding.
+    The timers in that config must be `"crons": ["0 12 * * *", "*/5 * * * *"]`. The second one is new. It sends free class messages and checks students in, and never bills. If the "bills at 6 AM all year" release goes along, `"0 11 * * *"` is added to these two.
+    Then open `/v1/health`.
+13. CRM pages: merge the CRM pull request.
 
 ## D. Check, with every school still off
 
-- `GET /v1/public/first-classes/schools` on the production Worker answers `{"on":[]}`.
-- `lvlupma.com/book` still shows GymDesk for all four schools.
-- CRM, Today: "First classes today" opens. Settings, Free classes: each LVLUP school says Off with a short list of what is left.
-- The Worker log has no `auto_checkin` or `first_class_messages` line with `failed`.
-- The next morning: the daily jobs ran once, as before.
+14. `/v1/public/first-classes/schools` on the production Worker answers `{"on":[]}`.
+15. `lvlupma.com/book` still shows GymDesk's times for all four schools.
+16. CRM, Today: "First classes today" opens. Settings, Free classes: every LVLUP school says Off.
+17. The Worker log has no `failed` line for `auto_checkin` or `first_class_messages` after ten minutes.
+18. The next morning: the daily jobs ran once, as always.
 
-## E. Turning on all four schools in one evening (owner)
+## E. All four schools on, in one evening (owner)
 
-Do steps 12 to 16 for Waunakee, East Madison, Verona, and DeForest, then 17 to 19 once.
+First, for each school. GymDesk is still open, so nobody notices.
 
-12. GymDesk: take first class booking off the public page and the widget. Stop its automations for new bookings.
-13. GymDesk: export the coming bookings and the leads.
-14. CRM, Settings, Free classes: press "Bring them in", choose both files, "Check the list", then press Add. Nobody gets a message. Then press "I closed it".
-    At Verona a booking at an old time goes on the first class of that day that fits the child, and "Call them" is on Today. When nothing fits, the family is on Today to be called.
-15. Press "Turn on". Pick "Booking confirmation, email". Without it the CRM asks for a separate yes. Only the four approved messages can be picked.
-16. Press "Turn on booking".
-17. After a minute open `lvlupma.com/book?location=waunakee`, `east-madison`, `verona`, and `deforest`. The times must be the ones in Schedule.
-18. Export and bring in the GymDesk bookings once more for each school, for anybody who booked there in between. Doing it twice adds nobody twice.
-19. Book one class with a made-up name and the owner's own email and phone. See it on Today, change it from the private link, then press Not real.
-20. Same evening or the next morning: make the calls on Today, Verona first. Families whose time changed do not know it yet.
+19. GymDesk: export the coming bookings and the leads.
+20. CRM, Settings, Free classes: "Bring them in", choose both files, "Check the list", then Add. Nobody gets a message.
+    At Verona an old time moves to the first class of that day that fits the child. When none fits, the family is on Today to be called.
 
-The $100 same-day credit is separate: CRM, Settings, Memberships, "Same-day intro credit", one switch for each school.
-The reminder text and the missed class text also need timed messages to be on for the whole CRM.
+Then, one school right after the other. It takes about two minutes each.
 
-## F. Going back
+21. GymDesk: take first class booking off the public page and the widget, and stop its messages for new bookings. In the CRM press "I closed it".
+22. Press "Turn on" and pick "Booking confirmation, email". Pick others only if the owner said yes to them. Their words are in `free-class-live-words.md`.
+23. Press "Turn on booking". While the waiver still has sample wording the button says "Turn on booking anyway". Families then sign at the desk.
 
-- One school: Settings, Free classes, "Turn off booking". It lists the families to add in GymDesk by hand. Their private links keep working. Open booking in GymDesk again.
-- All of it: turn off the four schools, then put back the old pages, the old Worker version, and the old website, in that order. Leave the database as it is. The old Worker runs with it. Private links stop working with the old Worker, so call the families who are booked.
-- Only Verona's new classes: `4-undo-verona-first-classes.sql`. It stops when a family is booked in one.
-- Migration 188 takes the first class mark off classes that are not first classes. To put the old marks back, use the backup.
+Then, once for all four.
+
+24. After a minute open `lvlupma.com/book?location=waunakee`, `east-madison`, `verona`, and `deforest`. The times must be the ones in Schedule, with no December 31 or January 1.
+25. Do steps 19 and 20 once more for each school, for anybody who booked in GymDesk in between. Nobody is added twice.
+26. Book one class with a made-up name and the owner's own email and phone. See it on Today. Change the time from the private link. Then press "Not real" on Today.
+27. Make the calls on Today, Verona first. Families whose time changed do not know it yet.
+
+Separate switches, only when the owner wants them:
+- $100 same-day credit: Settings, Memberships, "Same-day intro credit", one for each school.
+- The reminder text and the missed class text also need timed messages on for the whole CRM.
+
+## F. GymDesk booking off completely (members' classes)
+
+This comes when families can book their own classes in the CRM, and by January 2 at the latest, because Verona's new times are only in the CRM. First classes are not part of it: step 25 did those. The full steps are in `docs/crm/GYMDESK-BOOKINGS-COPY.md`.
+
+28. The day before: export the Bookings list of all four schools, with the same days. Run the tool, `check.sql`, then `apply.sql`. Read every LOOK line.
+29. On the day: close member booking in GymDesk at all four schools.
+30. Right after: make new exports and do step 28 again. Run `check.sql` one last time. New, Booked again, and Canceled must all be 0.
+31. Call the Verona families the table lists as more than 45 minutes away from their old time.
+32. Settings, Class booking, for each school: turn on "Check students in when class starts", First day January 2. Look at "Bookings that will not check in" on Today first, and fix those.
+
+The exports hold names. Keep them in a private folder and never in a repo.
+
+## G. Going back
+
+- **One school:** Settings, Free classes, "Turn off booking". It lists the families to add in GymDesk by hand. Their private links keep working. Open booking in GymDesk again.
+- **Everything:** turn off all four schools and automatic check-in. Then put back the old CRM pages, the old Worker version, and the old website, in that order. Leave the database as it is: the old Worker works with it. Private links stop working, so call the families who are booked.
+- **Only Verona's new first classes:** `undo-5-verona-first-classes.sql`. It stops when a family is booked in one.
+- **The last bookings copy:** the `undo.sql` the tool wrote.
+- File 2 takes the first class mark off classes that are not first classes. The old marks are only in the backup.

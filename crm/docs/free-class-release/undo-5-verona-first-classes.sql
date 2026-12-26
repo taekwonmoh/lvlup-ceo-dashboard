@@ -1,5 +1,9 @@
--- Undo of step 4. Takes the 12 new Verona first class series and their classes away. It stops when a family is booked in one of them.
+-- UNDO of file 5. Only when going back. Takes the 12 new Verona first class series and their classes away. It stops when a family is booked in one of them.
 -- The old series stay ended, and the old classes stay canceled.
+begin;
+set local role crm_owner;
+set local lock_timeout = '8s';
+set local statement_timeout = '120s';
 do $$
 declare
   n int;
@@ -13,3 +17,5 @@ begin
   delete from class_templates where location_id = 'verona' and trial_open and starts_on = '2027-01-02';
   raise notice 'OK: % series taken away.', n;
 end $$;
+commit;
+select 'The new Verona first classes are gone.' as result;

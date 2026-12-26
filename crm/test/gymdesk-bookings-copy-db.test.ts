@@ -107,6 +107,7 @@ async function week() {
   await cls('waunakee', '2027-01-04', '17:35', 'LVLUP - Intermediate');
   await cls('verona', '2026-12-29', '16:30', 'LVLUP Tigers');
   await cls('verona', '2027-01-05', '16:45', 'Tigers');
+  await cls('verona', '2027-01-05', '16:45', 'First Class: Tigers (ages 4-7)', { capacity: 2 }); // for new families only, beside the regular class
   await cls('verona', '2027-01-05', '16:30', 'First Class - Tigers', { status: 'cancelled' });
   await cls('verona', '2027-01-05', '16:15', 'Mini Tigers');
   await cls('verona', '2027-01-05', '17:55', 'INT/ADV', { minutes: 45 });

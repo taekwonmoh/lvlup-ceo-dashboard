@@ -706,8 +706,9 @@ test('the same child enrolled at once from the family page and from their lead g
       api('POST', `/v1/families/${family}/members`, { person: { firstName: first, lastName: 'Vale', birthDate: '2016-05-01' }, planId: plan.waunakee, introOn: today }),
       api('POST', '/v1/members/pipeline/convert-with-plan', { leadId: id, planId: plan.waunakee, introOn: today }),
     ]);
-    assert.ok(both.some(res => res.status < 300), JSON.stringify(both.map(res => res.json)));
-    for (const res of both) if (res.status >= 300) assert.equal(res.json.error.code, 'intro_credit_changed', JSON.stringify(res.json));
+    // The second one is refused either way: at the credit, or, when it comes a moment later, because the child is already enrolled.
+    assert.equal(both.filter(res => res.status < 300).length, 1, JSON.stringify(both.map(res => res.json)));
+    for (const res of both) if (res.status >= 300) assert.ok(['intro_credit_changed', 'already_member'].includes(res.json.error.code), JSON.stringify(res.json));
     assert.equal(await n('intro_credits where first_key = $1', [first.toLowerCase()]), 1, first);
     given += 1;
   }

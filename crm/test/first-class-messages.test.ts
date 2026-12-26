@@ -1,6 +1,7 @@
 /** What is sent about a free class, when, and mostly when nothing is. Fake senders, invented people, a fixed clock. */
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { firstClassKit, SECRET, type Kit } from './first-class-kit.ts';
 import { afterClassEmail, APPROVED_WORDS, confirmEmail, confirmText, messageSamples, MESSAGE_KEYS, runFirstClassMessages, sendChange, sendConfirmation, type Person } from '../src/first-class-messages.ts';
 import { noticeDepsFor } from '../src/member-notices.ts';
@@ -294,6 +295,19 @@ test('the approved words are the ones the owner read on Dec 25, 2026, letter for
   assert.equal(by['reminder_text/Child'].text, "Reminder: Ava's free class at LVLUP DeForest is tomorrow at 4:30 PM. Arrive 10 min early. Need a new time? (their private link) - Team LVLUP");
   assert.equal(by['missed/Child, text'].text, 'We missed Ava at LVLUP DeForest. Want a new time? Just reply. - Team LVLUP');
   assert.deepEqual(Object.entries(by).filter(([, sample]) => sample.approved).map(([name]) => name).sort(), ['confirm_email/Child', 'confirm_text/Child', 'missed/Child, text', 'reminder_text/Child']);
+});
+
+test('the page with the words for the owner has every line families can get, and says which are approved', () => {
+  approveReal();
+  const page = readFileSync(new URL('../docs/free-class-release/free-class-live-words.md', import.meta.url), 'utf8');
+  const [yes, waiting] = page.split('## Waiting for a yes');
+  for (const item of messageSamples('waunakee', 10000)) {
+    for (const sample of item.samples) {
+      const lines = [sample.subject ? `Subject: ${sample.subject}` : '', ...sample.text.split('\n\nLVLUP Waunakee\n')[0].split('\n')].filter(Boolean);
+      for (const line of lines) assert.ok((sample.approved ? yes : page).includes(`\n${line}\n`), `${item.name}, ${sample.about}: ${line}`);
+      assert.equal((sample.approved ? yes : waiting).includes(`**${item.name}`), true, item.name);
+    }
+  }
 });
 
 test('with every switch on, only the approved words reach a family', async () => {

@@ -1,8 +1,13 @@
--- 4. Verona's first classes at the new times, from January 2 to August 31, 2027. Run once, after migration 188.
+-- FILE 5. Verona's first classes at the new times, from January 2 to August 31, 2027. After file 4.
 -- It adds 12 weekly first classes and their 414 classes on the calendar, 30 minutes each, beside the regular class at the same time.
 -- 2 spots each, 1 for Mini Tigers. Days the school is closed come out canceled, the same way the app does it.
 -- It also ends the old first class series on January 1, and marks the 415 canceled old classes as ours, so a GymDesk class load can never bring them back.
 -- Running it again changes nothing. Any number that is off stops it, and then nothing is saved.
+-- Paste the whole file and press Run. The answer must be 12 rows, January 4 to 9, all "scheduled".
+begin;
+set local role crm_owner;
+set local lock_timeout = '8s';
+set local statement_timeout = '120s';
 do $$
 declare
   first_day constant date := '2027-01-02';
@@ -74,7 +79,8 @@ begin
   if n <> 414 then raise exception 'STOP: % classes would go on the calendar. Expected 414.', n; end if;
   raise notice 'OK: 12 weekly first classes and 414 classes added at Verona.';
 end $$;
+commit;
 
--- What is on the calendar in the first full week. Expect 12 rows, January 4 to 9.
 select to_char(starts_at at time zone 'America/Chicago', 'Dy Mon DD, HH12:MI AM') as class_time, title, capacity as spots, status
-  from class_sessions where location_id = 'verona' and trial_open and (starts_at at time zone 'America/Chicago')::date between '2027-01-04' and '2027-01-09' order by starts_at;
+  from class_sessions where template_id in (select id from class_templates where location_id = 'verona' and trial_open and starts_on = '2027-01-02')
+   and (starts_at at time zone 'America/Chicago')::date between '2027-01-04' and '2027-01-09' order by starts_at;

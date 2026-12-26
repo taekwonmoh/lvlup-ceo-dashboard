@@ -118,6 +118,8 @@ async function findHousehold(db: Sql, guardian: Guardian): Promise<Record<string
  * `enrolledAt` is the school when they already have a membership with this brand.
  */
 export async function saveStudent(client: Sql, familyId: string, locationId: string, student: Student): Promise<{ memberId: string; enrolledAt: string; enrolledSchool?: string }> {
+  // One enrollment of a family at a time, whichever page it comes from, or one child could get two memberships. Held until the transaction ends.
+  await client.query(`select pg_advisory_xact_lock(hashtext($1))`, ['students:' + familyId]);
   const row = await findStudent(client, familyId, locationId, student);
   if (row?.enrolled) return { memberId: String(row.id), enrolledAt: String(row.school), enrolledSchool: String(row.location_id) };
   if (row) {

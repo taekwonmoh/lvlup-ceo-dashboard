@@ -2,9 +2,29 @@
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import pg from 'pg';
+import { listMigrationFiles, migrationsDir } from '../src/migrate.ts';
+import { bootstrapDatabase } from './bootstrap.ts';
 import { firstClassKit, type Kit } from './first-class-kit.ts';
 
-const sql = (name: string) => readFileSync(new URL(`../docs/free-class-release/${name}.sql`, import.meta.url), 'utf8');
+/** Production runs these as crm_owner. The role has another name here, for the reason in migrations-readiness-db.test.ts. */
+const file = (name: string) => readFileSync(new URL(`../docs/free-class-release/${name}.sql`, import.meta.url), 'utf8');
+const plain = (text: string) => text.replaceAll("'crm_owner'", "'crm_plain_owner'").replaceAll('set local role crm_owner', 'set local role crm_plain_owner');
+/** In the first tests the tables belong to the test login, so the files run as that login. */
+const sql = (name: string) => file(name).replaceAll('set local role crm_owner;', '');
+async function run(pool: pg.Pool, text: string): Promise<Record<string, any>[]> {
+  const db = await pool.connect();
+  try {
+    const out = await db.query(text) as unknown as pg.QueryResult | pg.QueryResult[];
+    return (Array.isArray(out) ? out.at(-1)! : out).rows;
+  } catch (err) {
+    await db.query('rollback');
+    throw err;
+  } finally {
+    db.release();
+  }
+}
+const [VERONA, UNDO] = ['5-verona-first-classes', 'undo-5-verona-first-classes'];
 const TIMES: Array<[number, string, string]> = [
   [1, '16:15', 'Mini Tigers'], [1, '16:50', 'Tigers'], [1, '17:25', 'Beginners'], [2, '16:45', 'Tigers'], [3, '16:20', 'Mini Tigers'], [3, '16:55', 'All Ranks 8+'], [3, '17:45', 'Tigers'],
   [3, '19:05', 'Adults'], [4, '16:30', 'Tigers'], [4, '17:05', 'Beginners'], [6, '09:30', 'Tigers'], [6, '10:05', 'All Ranks 8+'],
@@ -32,7 +52,7 @@ const added = () => kit.count(`class_sessions s join class_templates t on t.id =
 
 test('Verona gets 12 weekly first classes at the new times, once, and families can book them', async () => {
   await kit.pool.query(`insert into class_closures (location_id, closed_on, bookings_policy, note) values ('verona', '2027-01-06', 'cancel', 'Closed')`);
-  await kit.pool.query(sql('4-verona-first-classes'));
+  await run(kit.pool, sql(VERONA));
   assert.equal(await added(), 414);
   assert.equal(await kit.count(`class_sessions s join class_templates t on t.id = s.template_id where t.starts_on = '2027-01-02' and s.status = 'cancelled'`), 4, 'the closed Wednesday');
   assert.equal(await kit.count(`class_sessions where status = 'cancelled' and desk_edited_at is null`), 0, 'a GymDesk load cannot bring an old one back');
@@ -42,7 +62,7 @@ test('Verona gets 12 weekly first classes at the new times, once, and families c
   assert.deepEqual(week.map(row => [row.d, row.t]), TIMES.map(([d, t]) => [d, t]));
   assert.ok(week.every(row => row.long === 30));
   // Again: nothing changes.
-  await kit.pool.query(sql('4-verona-first-classes'));
+  await run(kit.pool, sql(VERONA));
   assert.equal(await added(), 414);
   // The app would put exactly the same classes on the calendar, so its own button adds nothing.
   const owner = kit.login('owner');
@@ -57,38 +77,95 @@ test('Verona gets 12 weekly first classes at the new times, once, and families c
 });
 
 test('a number that is off stops it, and nothing is saved', async () => {
-  const run = () => kit.pool.query(sql('4-verona-first-classes'));
+  const again = () => run(kit.pool, sql(VERONA));
   const none = async (why: string) => {
     assert.equal(await kit.count(`class_templates`), 1, why);
     assert.equal(await kit.count(`class_sessions where desk_edited_at is not null`), 0, why);
   };
   const { id } = await kit.one(`select id from class_sessions where status = 'cancelled' limit 1`);
   await kit.pool.query(`update class_sessions set status = 'scheduled' where id = $1`, [id]);
-  await assert.rejects(run(), /STOP: 1 old first classes still run/); await none('one still runs');
+  await assert.rejects(again(), /STOP: 1 old first classes still run/); await none('one still runs');
   await kit.pool.query(`delete from class_sessions where id = $1`, [id]);
-  await assert.rejects(run(), /STOP: 414 canceled old first classes at Verona. Expected 415/); await none('one is missing');
+  await assert.rejects(again(), /STOP: 414 canceled old first classes at Verona. Expected 415/); await none('one is missing');
   await kit.pool.query(`delete from class_sessions where title = 'Adults'`);
-  await assert.rejects(run(), /STOP: only 11 of the 12 times/); await none('another timetable');
+  await assert.rejects(again(), /STOP: only 11 of the 12 times/); await none('another timetable');
 });
 
 test('going back takes the new classes away, but not when a family is in one', async () => {
-  await kit.pool.query(sql('4-verona-first-classes'));
+  await run(kit.pool, sql(VERONA));
   const klass = await kit.one(`select id from class_sessions where template_id is not null and trial_open and title like 'First Class%' order by starts_at limit 1`);
   await kit.pool.query(`insert into leads (location_id, guardian_name, child_name, source) values ('verona', 'Dana Example', 'Ava', 'x')`);
   await kit.pool.query(`insert into bookings (session_id, kind, lead_id, status) select $1, 'trial', id, 'booked' from leads`, [klass.id]);
-  await assert.rejects(kit.pool.query(sql('4-undo-verona-first-classes')), /STOP: 1 bookings/);
+  await assert.rejects(run(kit.pool, sql(UNDO)), /STOP: 1 bookings/);
   await kit.pool.query(`delete from bookings`);
-  await kit.pool.query(sql('4-undo-verona-first-classes'));
+  await run(kit.pool, sql(UNDO));
   assert.equal(await added(), 0);
   assert.equal(await kit.count(`class_templates`), 1);
 });
 
-test('the checks read, count and stop', async () => {
-  await kit.pool.query(sql('1-look-before'));
-  await kit.pool.query(sql('2-stop-if-too-many-doubles'));
-  await assert.rejects(kit.pool.query(sql('3-check-after-188')), /STOP: no first class is marked in the next 4 weeks at/);
-  for (const school of ['waunakee', 'eastmad', 'deforest']) await kit.klass({ school });
-  await kit.pool.query(sql('3-check-after-188'));
-  await kit.pool.query(`update first_class_settings set booking_on = true where location_id = 'deforest'`);
-  try { await assert.rejects(kit.pool.query(sql('3-check-after-188')), /STOP: a school or a message is on/); } finally { await kit.pool.query(`update first_class_settings set booking_on = false`); }
+// --- the whole release, the way production runs it ------------------------------------------
+
+const NAME = 'crm_fc_release_steps';
+const STEPS = [['1-intro-credit', '187_intro_credit.sql'], ['2-free-class-booking', '188_free_class_booking.sql'], ['3-auto-check-in', '198_auto_checkin.sql']];
+
+test('each step is the migration itself, word for word', () => {
+  for (const [step, name] of STEPS) {
+    const body = /-- migration:start\n([\s\S]*)\n-- migration:end/.exec(file(step))?.[1];
+    assert.equal(body, readFileSync(`${migrationsDir}/${name}`, 'utf8').trimEnd(), step);
+  }
+});
+
+test('from today\'s database to the end, in order, by the role that owns the tables, twice', async t => {
+  bootstrapDatabase(NAME);
+  const pool = new pg.Pool({ connectionString: `postgres://crm:crm@127.0.0.1:5432/${NAME}` });
+  t.after(async () => {
+    await pool.query(`begin; set local role crm_plain_owner; alter default privileges in schema public revoke all on tables from anon, authenticated; commit`).catch(() => undefined);
+    await pool.end();
+  });
+  for (const role of ['crm_plain_owner', 'anon', 'authenticated']) await pool.query(`do $$ begin create role ${role} nologin; exception when duplicate_object or unique_violation then null; end $$`);
+  await pool.query(`grant crm_plain_owner to crm`).catch(() => undefined);
+  await pool.query(`grant crm_app to crm_plain_owner with admin option`).catch(() => undefined);
+  await pool.query(`grant create, temp on database ${NAME} to crm_plain_owner; alter schema public owner to crm_plain_owner`);
+  await run(pool, `begin; set local role crm_plain_owner; create table schema_migrations (name text primary key, applied_at timestamptz not null default now()); commit`);
+  for (const name of (await listMigrationFiles()).filter(item => !STEPS.some(step => step[1] === item))) {
+    await run(pool, `begin; set local role crm_plain_owner;\n${readFileSync(`${migrationsDir}/${name}`, 'utf8')}\n; insert into schema_migrations (name) values ('${name}'); commit`);
+  }
+  await run(pool, `begin; set local role crm_plain_owner; alter default privileges in schema public grant all on tables to anon, authenticated; commit`);
+  const add = (school: string, title: string, days: string, clock: string, over = '') => pool.query(
+    `insert into class_sessions (location_id, title, starts_at, ends_at, capacity, trial_open, occurrence_on${over ? ', status' : ''})
+     select $1, $2, (d + $3::time) at time zone 'America/Chicago', (d + $3::time) at time zone 'America/Chicago' + interval '30 minutes', 2, true, d::date${over ? `, '${over}'` : ''} from (select * from ${days}) x(d)`, [school, title, clock]);
+  const soon = `generate_series(current_date + 1, current_date + 20, interval '1 day')`;
+  for (const school of ['waunakee', 'eastmad', 'deforest']) { await add(school, '1st Class - Tigers', soon, '16:30'); await add(school, 'LVLUP - Beginners', soon, '17:00'); }
+  await add('waunakee', 'Trial Class - New', soon, '18:00');
+  for (const [dow, at, title] of TIMES) await add('verona', title, `(select g from generate_series('2027-01-02'::timestamp, '2027-01-29', interval '1 day') g where extract(dow from g) = ${dow})`, at);
+  await add('verona', 'First Class - Tigers', `(select '2027-01-02'::timestamp + (n % 200) * interval '1 day' from generate_series(1, 415) n)`, '16:30', 'cancelled');
+  await pool.query(`insert into class_closures (location_id, closed_on, bookings_policy, note) select l, d::date, 'cancel', 'New Year' from unnest(array['waunakee','eastmad','verona','deforest']) l, unnest(array['2026-12-31','2027-01-01']) d`);
+
+  const step = (name: string) => run(pool, plain(file(name)));
+  const wrong = (rows: Record<string, any>[]) => rows.filter(row => row.ok === false).map(row => row.what);
+  const shape = async () => JSON.stringify((await pool.query(`select table_name || '.' || column_name || ' ' || data_type as line from information_schema.columns where table_schema = 'public'
+     union all select conrelid::regclass || ' ' || conname || ' ' || pg_get_constraintdef(oid) from pg_constraint where connamespace = 'public'::regnamespace union all select indexdef from pg_indexes where schemaname = 'public' order by 1`)).rows);
+
+  const before = await step('0-before');
+  assert.deepEqual(wrong(before), []);
+  assert.match(before.find(row => row.n === 21)?.answer, /^Trial Class - New \(20\)$/, 'a name 188 does not know is shown before anything changes');
+  await assert.rejects(step('2-free-class-booking'), /STOP\. 187_intro_credit\.sql is not in yet/);
+  await assert.rejects(step('3-auto-check-in'), /STOP\. 188_free_class_booking\.sql is not in yet/);
+  for (const [name] of STEPS) assert.match((await step(name))[0].result, /is saved/);
+  const after = await step('4-check');
+  assert.deepEqual(wrong(after), []);
+  assert.equal(await count(`class_sessions where trial_open and title = 'LVLUP - Beginners'`), 0, 'an ordinary class is not offered');
+  const week = await step('5-verona-first-classes');
+  assert.deepEqual([week.length, new Set(week.map(row => row.status)).size, week[0].status], [12, 1, 'scheduled']);
+
+  const saved = await shape();
+  await pool.query(`update first_class_settings set booking_on = true where location_id = 'deforest'`);
+  for (const [name] of STEPS) await step(name);
+  assert.equal((await step('5-verona-first-classes')).length, 12);
+  assert.equal(await shape(), saved, 'a second run changes nothing');
+  assert.equal(await count(`first_class_settings where booking_on`), 1, 'and turns no school off');
+  assert.deepEqual(wrong(await step('4-check')), ['free class booking and all its messages are off at the four schools']);
+  assert.equal((await step('undo-5-verona-first-classes'))[0].result, 'The new Verona first classes are gone.');
+
+  async function count(from: string) { return Number((await pool.query(`select count(*)::int as n from ${from}`)).rows[0].n); }
 });
