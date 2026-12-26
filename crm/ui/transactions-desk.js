@@ -405,7 +405,7 @@
         // Once it was sent and not answered, a changed amount would be a second refund.
         (refund.unsure ? close.replace('Cancel', 'Close') : '<button type="button" class="ghost" data-act="tx-refund-back"' + off + '>Back</button>') + '</div>';
     } else body = alert + '<div class="pipe-actions">' + close + '</div>';
-    return '<div class="sheet"><button type="button" class="sheet-back" data-act="tx-refund-close" aria-label="Close"' + off + '></button>' +
+    return '<div class="sheet' + (campOf(row) ? ' tx-camp' : '') + '"><button type="button" class="sheet-back" data-act="tx-refund-close" aria-label="Close"' + off + '></button>' +
       '<div class="panel" role="dialog" aria-modal="true" aria-label="Refund"><h2>Refund</h2>' +
       '<p class="lede">' + esc([row.memberName, row.description || row.kind, day(row.paidOn), ctx.money(row.amountCents)].filter(Boolean).join(' · ')) + '</p>' + body +
       (refund.step === 'edit' ? '<p class="meta">A refund does not cancel a membership, class, event, or shop order. Do that separately.' + (row.monthNote ? ' ' + esc(row.monthNote) : '') + '</p>' : '') + '</div></div>';

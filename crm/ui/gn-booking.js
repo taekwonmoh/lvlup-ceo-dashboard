@@ -350,7 +350,7 @@
       var parts = [
         row.payer ? ['payer', row.payer.name + ', who paid, can pick up', [row.payer.relation, row.payer.phone].filter(Boolean).join(', ')] : null,
         (row.pickup || []).length ? ['pickup', row.pickup.length > 1 ? 'These people can pick up' : 'This person can pick up', name(row.pickup)] : null,
-        (row.mayNot || []).length ? ['may_not', 'May NOT pick up: ' + row.mayNot.map(function (who) { return who.name; }).join(', '), row.mayNot.map(function (who) { return [who.parent ? who.name + ' is a parent on file. Ask an owner first, and look at the court paper.' : '', who.note].filter(Boolean).join(' '); }).filter(Boolean).join('. ')] : null,
+        (row.mayNot || []).length ? ['may_not', 'May NOT pick up: ' + row.mayNot.map(function (who) { return who.name; }).join(', '), row.mayNot.map(function (who) { return [who.note ? '“' + who.note + '”.' : '', who.parent ? who.name + ' is a parent on file. Ask an owner first, and look at the court paper.' : ''].filter(Boolean).join(' '); }).filter(Boolean).join('. ')] : null,
         row.emergency ? ['emergency', 'New emergency contact', [row.emergency.name, row.emergency.phone].filter(Boolean).join(', ')] : null,
         row.noAllergies ? ['no_allergies', 'No allergies', 'Nothing is on file now.'] : null,
         row.waiver ? ['waiver', 'The waiver ' + row.waiver.signer + ' signed', 'Signed online on ' + short(row.waiver.on) + '. ' + row.waiver.signer + ' is not a parent on file, so the waiver is missing until you use this.'] : null,

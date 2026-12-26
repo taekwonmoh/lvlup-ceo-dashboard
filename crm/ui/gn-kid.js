@@ -189,11 +189,12 @@
   function twinNot(kid) { return [].concat.apply([], (kid.twins || []).map(function (twin) { return twin.toldMayNot || []; })); }
   function notWords(list) { return list.map(function (who) { return who.name + (who.note ? ' (“' + who.note + '”)' : ''); }).join(', ') + ' may NOT pick up'; }
   function waiverTold(kid) { var one = told(kid).filter(function (row) { return row.waiver; })[0]; return one ? 'Signed online by ' + one.waiver.signer + ', not a parent on file' : ''; }
-  function toldWords(one) {
+  /** `people`: only what matters at the door. */
+  function toldWords(one, people) {
     var who = function (list) { return list.map(function (person) { return person.name + (person.relation ? ' (' + person.relation + ')' : ''); }).join(', '); };
     var can = (one.pickup || []).slice();
     if (one.payer) can.unshift(one.payer);
-    return [can.length ? who(can) + ' can pick up' : '', (one.mayNot || []).length ? notWords(one.mayNot) : '', one.emergency ? 'Emergency contact ' + [one.emergency.name, one.emergency.phone].filter(Boolean).join(' ') : '', one.waiver ? 'Waiver signed by ' + one.waiver.signer + ', not a parent on file' : ''].filter(Boolean).join('. ');
+    return [can.length ? who(can) + ' can pick up' : '', (one.mayNot || []).length ? notWords(one.mayNot) : '', one.emergency ? 'Emergency contact ' + [one.emergency.name, one.emergency.phone].filter(Boolean).join(' ') : '', one.waiver && !people ? 'Waiver signed by ' + one.waiver.signer + ', not a parent on file' : ''].filter(Boolean).join('. ');
   }
   function twinWords(kid) { return notWords(twinNot(kid)) + '. That was about another ' + fullName(kid) + ' on file. Ask if it is the same child.'; }
   /** In a table column there is only room for who may and who may not. */
@@ -202,7 +203,7 @@
       var names = function (list) { return list.map(function (person) { return person.name; }).join(', '); };
       var can = (one.payer ? [one.payer] : []).concat(one.pickup || []);
       if (cell) return can.length || (one.mayNot || []).length ? '<span class="gn-told"><span><strong>Not confirmed</strong>' + (can.length ? '<br>' + ctx.esc(names(can)) : '') + (one.mayNot.length ? '<br>May NOT: ' + ctx.esc(one.mayNot.map(function (who) { return who.name + (who.note ? ' (“' + who.note + '”)' : ''); }).join(', ')) : '') + '</span></span>' : '';
-      var words = toldWords(one);
+      var words = toldWords(one, true);
       return words ? '<span class="gn-told">' + ctx.icon('alert') + '<span><strong>Typed online, not confirmed:</strong> ' + ctx.esc(words) + '.' + (one.own ? ' Another child has this name.' : '') + '</span></span>' : '';
     }).join('') + (twinNot(kid).length ? '<span class="gn-told">' + (cell ? '' : ctx.icon('alert')) + '<span><strong>' + (cell ? 'Not confirmed' : 'Typed online, not confirmed:') + '</strong> ' + ctx.esc(twinWords(kid)) + '</span></span>' : '');
   }
@@ -360,7 +361,7 @@
       (sheet.bad ? '<div class="gn-wrong box' + (sheet.stop ? ' stop' : '') + '" id="gk-bad" role="alert" tabindex="-1">' + ctx.icon('alert') + '<span>' + esc(sheet.bad) + '</span></div>' : '') +
       (sheet.near.length ? button(ctx, 'gk-not', 'I looked at an ID. ' + esc(sheet.tried.name) + ' is not ' + esc(sheet.near.join(' or ')), { id: 'gk-not', disabled: sheet.busy }, 'big') : '') +
       (list.length ? '<div class="gn-people">' + list.map(function (who, index) {
-        return button(ctx, 'gk-by', '<strong>' + esc(who.name) + '</strong><span>' + esc([who.words, who.phone].filter(Boolean).join(' · ')) + '</span>' + (who.toldNot ? '<span class="gn-person-not">Named online as may NOT pick up. Ask a manager first.</span>' : ''), { id: 'gk-by-' + index, 'data-name': who.name, disabled: sheet.busy }, 'gn-person' + (who.toldNot ? ' ask' : ''));
+        return button(ctx, 'gk-by', '<strong>' + esc(who.name) + '</strong><span>' + esc([who.words, who.toldNot ? '' : who.phone].filter(Boolean).join(' · ')) + '</span>' + (who.toldNot ? '<span class="gn-person-not">Named online as may NOT pick up. Ask a manager first.</span>' : ''), { id: 'gk-by-' + index, 'data-name': who.name, disabled: sheet.busy }, 'gn-person' + (who.toldNot ? ' ask' : ''));
       }).join('') + '</div>' : '<p class="gn-missing">' + (no.length ? 'Nobody else is on file for pickup' : 'Pickup: ' + NOTHING) + '. Ask for the name, and call the parent first.</p>') +
       (sheet.ask ? '<div class="gn-other gn-check"><strong>' + esc(sheet.tried.name) + '</strong><label for="gk-check-what">What did you check?<input id="gk-check-what" autocomplete="off" maxlength="200" value="' + esc(sheet.ask.what) + '"></label><label for="gk-check-who">With whom?<input id="gk-check-who" autocomplete="off" maxlength="80" value="' + esc(sheet.ask.who) + '"></label><p class="gn-quiet">Both are saved with this pickup.</p>' +
         (sheet.other || !list.length ? '' : button(ctx, 'gk-check-save', sheet.busy ? 'Saving' : 'I checked. ' + esc(sheet.tried.name) + ' takes ' + esc(kid.first || 'the child'), { id: 'gk-check-save', disabled: sheet.busy }, 'big primary')) + '</div>' : '') +
