@@ -45,15 +45,15 @@ test('a waiver page for one student and the profile of another do not ask the se
 test('signing a waiver and taking a payment open in front of the profile, not behind it', async () => {
   const page = await desk('#members', waivers);
   await page.click('open', { 'data-id': ANA });
-  assert.match(page.html(), /class="who-head"/);
+  assert.match(page.html(), /class="member-top"/);
   await page.click('waiver-sign-open', { 'data-person': ANA });
-  assert.doesNotMatch(page.html(), /class="who-head"/);
+  assert.doesNotMatch(page.html(), /class="member-top"/);
   assert.match(page.text(), /I agree\./, 'the waiver itself is on screen');
   await page.click('waiver-back');
-  assert.match(page.html(), /class="who-head"/, 'Back returns to the profile');
+  assert.match(page.html(), /class="member-top"/, 'Back returns to the profile');
   await page.click('open', { 'data-id': ANA });
   await page.click('profile-charge', { 'data-id': ANA });
-  assert.doesNotMatch(page.html(), /class="who-head"/);
+  assert.doesNotMatch(page.html(), /class="member-top"/);
   assert.match(page.text(), /Cart/);
 });
 

@@ -19,9 +19,11 @@ import { wantingReceipts } from './tuition-receipts.ts';
 import { familyHoldsNowSql } from './family-hold-now.ts';
 import { canSeeStatements } from './family-scope.ts';
 import { attachPortalRanks } from './member-portal-rank.ts';
+import { profileTop } from './profile-alerts.ts';
 import { orderRevenueSql, shopRowCountsSql } from './gymdesk-orders.ts';
 import { importedCentsSql, importedInLedgerSql, importedPaidSql } from './payments-ledger.ts';
 import { maySetPrice, membershipLifecycleEnabled, type MembershipLifecycleEnv } from './membership-lifecycle.ts';
+import type { RecurringBillingEnv } from './daily-recurring-billing.ts';
 import type { SqlPool } from './query.ts';
 import type { RefundEnv } from './refund-access.ts';
 import { canEnroll, canSeeFamilyHolds, platformRoleOf } from './scope.ts';
@@ -1063,6 +1065,7 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
         })),
       },
       profile: profileView(person, facts, ranked),
+      top: await profileTop(pool, actor, env as RecurringBillingEnv, { person, lastClassOn: String(facts.last_class_on || ''), money }),
       contacts: contacts.map(contactView),
       charges: false,
       sample: false,

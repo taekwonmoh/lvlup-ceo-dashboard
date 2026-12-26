@@ -117,6 +117,31 @@ function upcoming(lines: PlanLine[], student: Student, actor: Actor): CreditPaym
     });
 }
 
+/**
+ * A student's next payment as the morning run will make it, with any credit, one-time price, and
+ * card fee, and what pays for it. Null when nothing is due in the next `days`.
+ */
+export async function nextPaymentOf(db: Queryable, actor: Actor, memberId: string, today: string, days = 100) {
+  const student = await loadStudent(db, actor, memberId);
+  const mine = new Set(student.schedules.filter(row => row.mine).map(row => row.id));
+  if (!mine.size) return null;
+  const due = student.schedules.filter(row => row.mine && row.dueOn).map(row => row.dueOn!).sort()[0] || today;
+  const plan = await planBillingRun(db, {
+    on: [addDays(today, days), due].sort()[1], since: today, locationIds: [...new Set(student.schedules.map(row => row.locationId))], scheduleIds: student.schedules.map(row => row.id),
+  });
+  const line = plan.lines.filter(row => row.kind === 'due' && row.billOn >= today && mine.has(row.scheduleId) && owed(row) && canSeeLocation(actor, row.locationId))
+    .sort((a, b) => a.billOn.localeCompare(b.billOn))[0];
+  if (!line) return null;
+  const byHand = takenElsewhere(line) || line.reason === 'pays_in_person';
+  return {
+    on: line.billOn, amountCents: line.totalCents,
+    /** In that amount: the card fee, where the school passes it on. */
+    feeCents: line.feeCents,
+    how: byHand ? 'desk' as const : line.method ? 'saved' as const : line.noMethod ? 'none' as const : 'unknown' as const,
+    methodLabel: byHand ? '' : line.method?.label || '',
+  };
+}
+
 export type CreditChoice = {
   appliesTo: 'payment' | 'student' | 'family';
   locationId: string;

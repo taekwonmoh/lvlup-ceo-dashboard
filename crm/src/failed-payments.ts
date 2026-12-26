@@ -46,14 +46,14 @@ export type FailedPayment = {
 /** Cash and check families inside their few days are not a problem yet. */
 const isAlert = (line: { reason: string | null }) => line.reason !== 'pays_in_person';
 
-async function oldFailures(pool: SqlPool, locationIds: string[]): Promise<FailedPayment[]> {
+async function oldFailures(pool: SqlPool, locationIds: string[], familyId: string | null): Promise<FailedPayment[]> {
   return (await pool.query(
     `select d.id::text as id, d.member_id::text as member_id, m.family_id::text as family_id, d.location_id, d.amount_cents, d.attempt,
             d.first_failed_on::text as failed_on, coalesce(d.decline_reason, 'Declined.') as reason, btrim(concat_ws(' ', m.first_name, m.last_name)) as name
        from billing_dunning d left join members m on m.id = d.member_id
-      where d.status = 'open' and d.location_id = any($1::text[])
+      where d.status = 'open' and d.location_id = any($1::text[]) and ($2::uuid is null or m.family_id = $2::uuid)
       order by d.first_failed_on, d.id`,
-    [locationIds],
+    [locationIds, familyId],
   )).rows.map(row => ({
     id: row.id, kind: 'old' as const, memberId: row.member_id, familyId: row.family_id, memberName: row.name || 'Member not known', locationId: row.location_id, planName: '',
     dueOn: row.failed_on, amountCents: row.amount_cents == null ? null : Number(row.amount_cents), reason: row.reason, attempt: Number(row.attempt || 0),
@@ -62,7 +62,7 @@ async function oldFailures(pool: SqlPool, locationIds: string[]): Promise<Failed
 }
 
 /** Students on autopay whose family has only expired cards. The next charge will fail. */
-async function expiredCards(pool: SqlPool, locationIds: string[], today: string) {
+async function expiredCards(pool: SqlPool, locationIds: string[], today: string, familyId: string | null = null) {
   return (await pool.query(
     `select m.family_id::text as family_id, min(m.id::text) as member_id, min(m.location_id) as location_id,
             string_agg(btrim(concat_ws(' ', m.first_name, m.last_name)), ', ' order by m.first_name, m.id) as names
@@ -73,17 +73,17 @@ async function expiredCards(pool: SqlPool, locationIds: string[], today: string)
                      union select profile_id, family_id from payment_profile_links) f
                join payment_profiles pp on pp.id = f.profile_id and pp.link_status = 'confirmed' and pp.payment_profile_id is not null
               group by 1) cards on cards.family_id = m.family_id and cards.all_expired
-      where m.location_id = any($1::text[]) and m.status::text = 'active'
+      where m.location_id = any($1::text[]) and m.status::text = 'active' and ($3::uuid is null or m.family_id = $3::uuid)
         and exists (select 1 from membership_members mm join memberships ms on ms.id = mm.membership_id
                      where mm.member_id = m.id and ms.status::text in ('active', 'past_due') and not ms.manual_payment)
       group by m.family_id order by 4`,
-    [locationIds, today],
+    [locationIds, today, familyId],
   )).rows.map(row => ({ familyId: String(row.family_id), memberId: String(row.member_id), memberName: String(row.names), locationId: String(row.location_id) }));
 }
 
-export async function listFailedPayments(pool: SqlPool, env: RecurringBillingEnv, locationIds: string[], now: Date) {
+async function readFailures(pool: SqlPool, env: RecurringBillingEnv, locationIds: string[], now: Date, familyId: string | null = null) {
   const today = chicagoToday(now);
-  const { chargingOn, items, waiting, plansToPick, canceledButListed } = await billsWaiting(pool, env, locationIds, today);
+  const { chargingOn, items, waiting, plansToPick, canceledButListed } = await billsWaiting(pool, env, locationIds, today, familyId);
   const toPick = new Set(plansToPick.flatMap(pick => pick.plans.map(plan => plan.scheduleId)));
   const charging = await schoolsCharging(pool, env, now);
   const payments: FailedPayment[] = [
@@ -108,18 +108,19 @@ export async function listFailedPayments(pool: SqlPool, env: RecurringBillingEnv
       planName: line.planName, dueOn: line.dueOn, amountCents: line.totalCents, reason: line.reasonText || '', attempt: 0,
       nextText: 'Waiting for a decision', note: null, canRetry: false,
     })),
-    ...await oldFailures(pool, locationIds),
+    ...await oldFailures(pool, locationIds, familyId),
   ];
   // Nobody should call these families about a declined card. The dispute has its own note under Payments to look at.
   const disputed = new Set(items.filter(item => item.reason === 'payment_disputed').map(item => item.id));
   const unclear = items.filter(item => item.status === 'unconfirmed');
   const listed = new Set([...payments, ...unclear].map(row => row.familyId));
-  const expired = (await expiredCards(pool, locationIds, today)).filter(row => !listed.has(row.familyId));
+  const expired = (await expiredCards(pool, locationIds, today, familyId)).filter(row => !listed.has(row.familyId));
   // Tried, and the bank or the card said no, or the bank took the money back. Anything else on the list was never tried, or says nothing about the family's card.
   // While GymDesk may have this month, or may still collect it, somebody looks there before anybody calls.
   const refused = new Set(items.filter(item => !item.gymdeskShows && !item.gymdeskPaid.length).filter(item => (item.status === 'declined' && item.reason !== 'payment_disputed') || (item.status === 'error' && item.firstFailedOn)).map(item => item.id));
-  const declined = new Set(payments.filter(row => row.kind === 'old' || refused.has(row.id)).map(row => row.familyId || row.id));
-  return {
+  const saidNo = payments.filter(row => row.kind === 'old' || refused.has(row.id));
+  const declined = new Set(saidNo.map(row => row.familyId || row.id));
+  return { saidNo, page: {
     payments, expired, chargingOn, unclearCount: unclear.length, charged: false,
     /** For the Today tile. A family with two failed payments, or a failed payment and an old card, counts once. */
     families: new Set([...payments.filter(row => !disputed.has(row.id)), ...unclear].map(row => row.familyId || row.id)).size + expired.length,
@@ -127,7 +128,21 @@ export async function listFailedPayments(pool: SqlPool, env: RecurringBillingEnv
     declinedFamilies: declined.size,
     /** And the ones with only expired cards, before the next try. The rest wait for somebody to look. */
     expiredFamilies: expired.length,
-  };
+  } };
+}
+
+export async function listFailedPayments(pool: SqlPool, env: RecurringBillingEnv, locationIds: string[], now: Date) {
+  return (await readFailures(pool, env, locationIds, now)).page;
+}
+
+/**
+ * One family's part of that same list, for a student's page: the payments the card or bank said no
+ * to, and whether every saved card is expired now, or will be on the day of the next payment.
+ */
+export async function familyFailures(pool: SqlPool, env: RecurringBillingEnv, input: { familyId: string; locationIds: string[]; now: Date; nextOn: string | null }) {
+  const { saidNo, page } = await readFailures(pool, env, input.locationIds, input.now, input.familyId);
+  const later = page.expired.length || !input.nextOn ? [] : await expiredCards(pool, input.locationIds, input.nextOn, input.familyId);
+  return { declined: saidNo, cardExpired: page.expired.length > 0, cardExpiresBeforeNext: later.length > 0 };
 }
 
 export function isFailedPaymentsPath(method: string, parts: string[]): boolean {

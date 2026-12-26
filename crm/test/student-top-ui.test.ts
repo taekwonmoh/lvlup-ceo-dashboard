@@ -1,0 +1,133 @@
+/** The student's page: what is at the top, who sees money, brothers and sisters, and the small links. */
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { ANA, CLASS, EVENT, full, ok, PROFILE, TODAY } from './live-desk-fixtures.ts';
+import { openDesk, type Reply, type Sent } from './live-desk-harness.ts';
+
+const [ABE, GUS, FAR] = [21, 22, 23].map(n => '00000000-0000-4000-8000-0000000000' + n);
+const DECLINED = { kind: 'declined', tone: 'bad', title: 'Payment declined Dec 20', text: '$159.00. The card has expired.' };
+const TOP = {
+  nextPayment: { on: '2027-01-05', amountCents: 15900, feeCents: 0, how: 'saved', methodLabel: 'Visa ending 1234' },
+  alerts: [DECLINED, { kind: 'medical', tone: 'warn', title: 'Medical note', text: 'Peanuts' }],
+};
+const kid = (id: string, firstName: string, more = {}) => ({ id, firstName, lastName: 'Alder', status: 'active', locationId: 'waunakee', ...more });
+const pack = (over: Record<string, unknown> = {}) => ({
+  memberId: ANA, familyId: '00000000-0000-4000-8000-0000000000f1', locationId: 'waunakee', canSeeMoney: true, canSeeFamilyHolds: true, upcoming: { amountCents: 15900, nextBillOn: '2027-01-05', planName: 'Standard' }, memberships: [], payments: [],
+  attendance: [], contacts: [], profile: PROFILE, charges: false, sample: false,
+  family: { guardians: [], members: [kid(ANA, 'Ana'), kid(ABE, 'Abe'), kid(GUS, 'Gus', { status: 'cancelled' }), kid(FAR, 'Fay', { locationId: 'deforest' })] }, top: TOP, ...over,
+});
+const open = (desk: Record<string, unknown>, more: (call: Sent) => Reply | undefined = () => undefined) =>
+  openDesk('#member/' + ANA, full, call => more(call) || (call.path.startsWith('/v1/desk/members/') ? ok(desk) : undefined));
+const drawer = (page: { html: () => string }) => page.html().split('class="drawer"')[1] || '';
+const top = (page: { html: () => string }) => drawer(page).split('<header class="member-top">')[1].split('</header>')[0].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+
+test('the declined payment and the next payment are at the top, above everything else', async () => {
+  const page = await open(pack());
+  assert.match(top(page), /Ana Alder Active Age 10 · Orange Belt · .*Waunakee.*Next payment Jan 5, \$159\.00 , Visa ending 1234.*Payment declined Dec 20 \$159\.00\. The card has expired\..*Medical note Peanuts/);
+  assert.match(drawer(page), /class="mt-alert bad" role="alert"/);
+  const all = drawer(page);
+  assert.ok(all.indexOf('mt-alerts') < all.indexOf('Book a class') && all.indexOf('mt-alerts') < all.indexOf('data-channel="text"'));
+});
+
+test('a login without payment rights sees no payment and no declined card, even if one were sent', async () => {
+  const page = await open(pack({ canSeeMoney: false }));
+  assert.match(top(page), /Medical note Peanuts/);
+  assert.doesNotMatch(top(page), /declined|Next payment|\$|Visa|Payments/);
+});
+
+test('an older server sends no top part, and the page still opens', async () => {
+  const page = await open(pack({ top: undefined }));
+  assert.match(top(page), /Ana Alder/);
+  assert.doesNotMatch(drawer(page), /mt-alerts|mt-next/);
+});
+
+test('without its file the page opens as before', async () => {
+  const page = await open(pack());
+  (page.context as any).CrmMemberTop = undefined;
+  await page.click('close');
+  await page.click('open', { 'data-id': ANA });
+  assert.match(drawer(page), /class="who-head"/);
+  assert.match(drawer(page), /data-act="ci-go"/);
+});
+
+test('a sister is checked in from her brother’s page, and each child of Check in all has an own request and Undo', async () => {
+  const taken: string[] = [];
+  const page = await open(pack(), call => {
+    if (call.path === '/v1/staff/me') return ok({ email: 'kim@example.test', name: 'Kim', role: 'staff', locationIds: ['waunakee'], allSchools: false });
+    if (call.method === 'POST' && call.path === '/v1/checkins') { taken.push((call.body as any).memberId); return ok({ result: 'recorded', id: 'c-' + (call.body as any).memberId, checkedInAt: TODAY + 'T22:32:00.000Z' }); }
+    if (call.method === 'DELETE') { taken.push('undo ' + call.path.split('/').pop()); return ok({ removed: true }); }
+    return undefined;
+  });
+  assert.doesNotMatch(top(page), /Fay/, 'a brother at a school this login may not open is not named');
+  assert.match(top(page), /Abe Check in Gus Canceled Check in all 2/);
+  await page.click('ci-go', { 'data-id': ABE, 'data-name': 'Abe Alder', 'data-school': 'waunakee' });
+  assert.deepEqual(taken, [ABE]);
+  assert.match(drawer(page), /<strong>Abe Alder<\/strong> In at/);
+  assert.doesNotMatch(top(page), /Check in all/, 'one left, so its own button is enough');
+  await page.click('ci-undo', { 'data-id': ABE });
+  taken.length = 0;
+  await page.click('mt-all');
+  assert.deepEqual(taken, [ANA, ABE]);
+  for (const id of [ANA, ABE]) assert.match(drawer(page), new RegExp('data-act="ci-undo" data-id="' + id + '"'));
+  await page.click('ci-undo', { 'data-id': ANA });
+  assert.equal(taken[2], 'undo c-' + ANA);
+  assert.match(drawer(page), /<strong>Abe Alder<\/strong> In at/, 'the other child stays in');
+});
+
+test('the small links open the form, and nothing is saved until its own button', async () => {
+  const page = await open(pack(), call => call.path === '/v1/members/pipeline/hold' && call.method === 'POST' ? ok({ status: 'hold' }) : undefined);
+  const small = drawer(page).split('class="mt-small"')[1];
+  assert.match(small, />Place on hold<.*>Cancel membership</);
+  assert.doesNotMatch(drawer(page), /Pipeline/);
+  const before = page.sent.length;
+  await page.click('pipe-transition', { 'data-tx': 'hold', 'data-id': ANA });
+  assert.match(drawer(page), /Put this student on hold/);
+  await page.click('ps-close');
+  assert.equal(page.sent.length, before);
+  assert.match(drawer(page), />Place on hold</);
+});
+
+test('hold, resume, bring back: only the link that fits, and none at Go Ninja', async () => {
+  const links = async (status: string, more: Record<string, unknown> = {}, school = 'waunakee') => {
+    const page = await open(pack({ locationId: school, family: { guardians: [], members: [kid(ANA, 'Ana', { status, locationId: school })] }, ...more }), call => call.path === '/v1/staff/me' ? ok({ email: 'kim@example.test', name: 'Kim', role: 'staff', locationIds: ['waunakee', 'goninjaW', 'goninjaV'], allSchools: true })
+      : call.path === '/v1/members' ? ok({ members: [{ id: ANA, firstName: 'Ana', lastName: 'Alder', locationId: school, status }] }) : undefined);
+    return [...drawer(page).matchAll(/data-act="pipe-transition" data-tx="(\w+)"/g)].map(row => row[1]).join();
+  };
+  assert.equal(await links('active'), 'hold,cancel');
+  assert.equal(await links('hold'), 'resume');
+  assert.equal(await links('active', { profile: { ...PROFILE, status: 'hold' } }), 'cancel', 'a hold the family placed is changed on that hold');
+  assert.equal(await links('cancelled'), 'reactivate');
+  for (const school of ['goninjaW', 'goninjaV']) for (const status of ['active', 'hold', 'cancelled']) assert.equal(await links(status, {}, school), '');
+});
+
+test('a class that was booked and came to is one line', async () => {
+  const visit = (source: string, more = {}) => ({ date: '2026-12-22', className: 'Color Belts', locationId: 'waunakee', source, ...more });
+  const page = await open(pack({ attendance: [visit('booking', { status: 'booked' }), visit('checkin'), visit('booking', { status: 'cancelled', className: 'Sparring' }), visit('booking', { status: 'booked', className: 'Sparring' }), visit('checkin', { date: '2026-12-21' })] }));
+  const rows = drawer(page).split('visit-list">')[1].split('<h2')[0].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  assert.match(rows, /^Color Belts [^·]*Dec 22 · checked in Sparring [^·]*Dec 22 · booked Color Belts [^·]*Dec 21 · checked in$/);
+});
+
+test('the student opens over the class list and the event list, and closing shows the list again', async () => {
+  for (const [hash, sheet] of [['#class/' + CLASS, 'roster-sheet'], ['#event/' + EVENT, 'event-sheet']]) {
+    const page = await openDesk(hash, full, call => call.path.startsWith('/v1/desk/members/') ? ok(pack()) : undefined);
+    await page.click('open', { 'data-id': ANA });
+    const html = page.html();
+    assert.ok(html.indexOf(sheet) > 0 && html.indexOf('class="drawer"') > html.indexOf(sheet), sheet + ' is behind the student');
+    await page.click('pm-add', { 'data-id': ANA });
+    assert.ok(page.html().indexOf('pm-sheet') > page.html().indexOf('class="drawer"'), 'the card form is in front of the student');
+    page.back(); await page.settle();
+    await page.click('close');
+    assert.match(page.html(), new RegExp(sheet));
+    assert.doesNotMatch(page.html(), /class="drawer"/);
+  }
+});
+
+test('the family’s own messages are on the page, and nobody else’s', async () => {
+  const chat = (id: string, more: Record<string, unknown>) => ({ id, channel: 'sms', address: '+16085550142', name: 'Pat Alder', memberId: null, preview: 'We are late', lastFrom: 'them', at: TODAY + 'T20:00:00Z', unread: 1, ...more });
+  const page = await open(pack({ family: { members: [kid(ANA, 'Ana')], guardians: [{ id: 'g', firstName: 'Pat', lastName: 'Alder', phones: ['(608) 555-0142'], emails: [], gets: [] }] } }), call => call.path.startsWith('/v1/messages/conversations')
+    ? ok({ conversations: [chat('in_1', {}), chat('in_2', { address: '+16085550999', name: 'Someone Else', preview: 'Other family' }), chat('in_3', { channel: 'email', address: 'x@example.test', memberId: ANA, preview: 'By student' })] }) : undefined);
+  const part = drawer(page).split('id="part-messages"')[1].split('id="part-notes"')[0];
+  assert.match(part, /We are late/);
+  assert.match(part, /By student/);
+  assert.doesNotMatch(part, /Other family/);
+});

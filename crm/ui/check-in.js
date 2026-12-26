@@ -4,7 +4,8 @@
   var here = {};      // member id -> { at } for today
   var hereOn = '';    // the day `here` is about
   var busy = {};      // member id -> true while the server is asked
-  var card = null;    // { memberId, name, tone, text, action, sessionId, school, checkinId }
+  var cards = [];     // what the server said, newest check-in only, or one for each child of "Check in all":
+                      // { memberId, name, tone, text, action, sessionId, school, checkinId }
   var door = { q: '', hits: null, state: '', seq: 0 };
 
   var STATUS = { hold: 'on hold', cancelled: 'canceled' };
@@ -59,19 +60,27 @@
     return { text: 'That did not save. ' + name + ' was not checked in.', action: 'again' };
   }
 
-  /** who: { id, name, school }. A class sends its own id and school. */
+  function cardOf(id) { return cards.filter(function (row) { return row.memberId === id; })[0] || null; }
+  /** One result for each student, in the order they came in. */
+  function put(card) {
+    var at = cards.map(function (row) { return row.memberId; }).indexOf(card.memberId);
+    if (at < 0) cards.push(card); else cards[at] = card;
+    return card;
+  }
+
+  /** who: { id, name, school }. A class sends its own id and school. `together` keeps the results of the others. */
   function start(ctx, who, opts) {
     opts = opts || {};
     if (!who || !who.id || busy[who.id]) return;
     busy[who.id] = true;
-    card = null;
+    if (!opts.together) cards = [];
     draw(ctx);
     var body = { memberId: who.id, locationId: who.school, source: 'staff' };
     if (opts.sessionId) body.sessionId = opts.sessionId;
     if (opts.anyway) body.checkinOverride = true;
     ctx.api('/v1/checkins', { method: 'POST', body: body }).then(function (res) {
       delete busy[who.id];
-      card = { memberId: who.id, name: who.name, school: who.school, sessionId: opts.sessionId || '' };
+      var card = put({ memberId: who.id, name: who.name, school: who.school, sessionId: opts.sessionId || '' });
       var saved = res.ok && res.body && (res.body.result === 'recorded' || res.body.result === 'duplicate');
       if (!saved) {
         var why = reasonFor(res, who.name, ctx.school(who.school).name);
@@ -89,20 +98,26 @@
     });
   }
 
-  function undo(ctx) {
-    if (!card || !card.checkinId || busy[card.memberId]) return;
-    var was = card;
+  /** One request for each child. Each has its own answer and its own Undo. */
+  function startAll(ctx, people) {
+    cards = [];
+    (people || []).forEach(function (who) { start(ctx, who, { together: true }); });
+  }
+
+  function undo(ctx, id) {
+    var was = id ? cardOf(id) : cards[0];
+    if (!was || !was.checkinId || busy[was.memberId]) return;
     busy[was.memberId] = true;
     draw(ctx);
     ctx.api('/v1/checkins/' + encodeURIComponent(was.checkinId), { method: 'DELETE' }).then(function (res) {
       delete busy[was.memberId];
       if (!res.ok) {
-        card = { memberId: was.memberId, name: was.name, tone: 'bad', text: res.offline ? 'The CRM did not answer. Try Undo again.' : 'That was not undone. ' + was.name + ' is still checked in.', action: 'undo', checkinId: was.checkinId };
+        put({ memberId: was.memberId, name: was.name, tone: 'bad', text: res.offline ? 'The CRM did not answer. Try Undo again.' : 'That was not undone. ' + was.name + ' is still checked in.', action: 'undo', checkinId: was.checkinId });
         draw(ctx);
         return;
       }
       delete here[was.memberId];
-      card = { memberId: was.memberId, name: was.name, tone: 'ok', text: 'Check-in removed.', action: '' };
+      put({ memberId: was.memberId, name: was.name, tone: 'ok', text: 'Check-in removed.', action: '' });
       draw(ctx);
       ctx.changed(was.memberId);
     });
@@ -113,14 +128,14 @@
   }
 
   /** The result. Every version names the student. */
-  function cardHtml(esc) {
-    if (!card) return '';
-    var act = card.action === 'undo' ? '<button type="button" class="textbtn" data-act="ci-undo">Undo</button>'
+  function cardHtml(esc) { return cards.map(function (card) { return oneCard(esc, card); }).join(''); }
+  function oneCard(esc, card) {
+    var act = card.action === 'undo' ? '<button type="button" class="textbtn" data-act="ci-undo" data-id="' + esc(card.memberId) + '">Undo</button>'
       : card.action === 'again' ? '<button type="button" class="textbtn" data-act="ci-go"' + attrs(esc, { id: card.memberId, name: card.name, school: card.school }, card.sessionId) + '>Try again</button>'
       : card.action === 'anyway' ? '<button type="button" class="textbtn" data-act="ci-anyway"' + attrs(esc, { id: card.memberId, name: card.name, school: card.school }, card.sessionId) + '>Check in anyway</button>'
       : card.action === 'mark-anyway' ? '<button type="button" class="textbtn" data-act="ci-mark" data-came="1" data-anyway="1" data-booking="' + esc(card.bookingId) + '"' + attrs(esc, { id: card.memberId, name: card.name, school: card.school }) + '>Check in anyway</button>' : '';
     return '<div class="ci-card ' + card.tone + '" role="' + (card.tone === 'bad' ? 'alert"><span>' : 'status"><span><strong>' + esc(card.name) + '</strong> ') + esc(card.text) + '</span>' +
-      '<span class="ci-acts">' + act + '<button type="button" class="textbtn" data-act="ci-close">Close</button></span></div>';
+      '<span class="ci-acts">' + act + '<button type="button" class="textbtn" data-act="ci-close" data-id="' + esc(card.memberId) + '">Close</button></span></div>';
   }
 
   /** One button that turns into the time once the person is in. inAt is a time the page already knows. */
@@ -170,13 +185,13 @@
   function mark(ctx, who, bookingId, came, anyway) {
     if (!bookingId || busy[who.id]) return;
     busy[who.id] = true;
-    card = null;
+    cards = [];
     draw(ctx);
     ctx.api('/v1/schedule/bookings/' + encodeURIComponent(bookingId) + '/came', { method: 'POST', body: anyway ? { came: came, checkinOverride: true } : { came: came } }).then(function (res) {
       delete busy[who.id];
       if (res.ok) { delete here[who.id]; draw(ctx); ctx.changed(who.id); return; }
       var error = (res.body && res.body.error) || {};
-      card = { memberId: who.id, name: who.name, school: who.school, tone: 'bad', bookingId: bookingId };
+      var card = put({ memberId: who.id, name: who.name, school: who.school, tone: 'bad', bookingId: bookingId });
       if (came && error.code in WHY) {
         var why = reasonFor(res, who.name, ctx.school(who.school).name);
         card.text = why.text;
@@ -286,15 +301,15 @@
     else if (act === 'ci-mark') mark(ctx, who, el.getAttribute('data-booking') || '', el.getAttribute('data-came') === '1', el.getAttribute('data-anyway') === '1');
     else if (act === 'ci-ahead') { aheadOpen = !aheadOpen; draw(ctx); if (aheadOpen) loadAhead(ctx); }
     else if (act === 'ci-ahead-load') loadAhead(ctx);
-    else if (act === 'ci-undo') undo(ctx);
-    else if (act === 'ci-close') { card = null; draw(ctx); }
+    else if (act === 'ci-undo') undo(ctx, el.getAttribute('data-id') || '');
+    else if (act === 'ci-close') { var shut = el.getAttribute('data-id'); cards = cards.filter(function (row) { return !!shut && row.memberId !== shut; }); draw(ctx); }
     else if (act === 'ci-find') find(ctx);
     else if (act === 'ci-profile') ctx.openMember(who.id, el);
     return true;
   }
 
   root.CrmCheckIn = {
-    start: start, seed: seed, clock: clock, handle: handle, onInput: onInput,
+    start: start, startAll: startAll, isIn: function (id) { return !!here[id]; }, seed: seed, clock: clock, handle: handle, onInput: onInput,
     cardHtml: cardHtml, buttonHtml: buttonHtml, rosterHtml: rosterHtml, doorHtml: doorHtml, loadAhead: loadAhead, aheadHtml: aheadHtml,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

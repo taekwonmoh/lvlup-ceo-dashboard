@@ -152,3 +152,17 @@ export function bootDesk(hash: string, first: Answer, width = 0) {
     },
   };
 }
+
+export type Sent = { method: string; path: string; body: any };
+/** A page with every write kept in `sent`. `special` answers first, then `rest`. Clicks wait for the answers. */
+export async function openDesk(hash: string, rest: Answer, special: (sent: Sent, query: URLSearchParams) => Reply | undefined = () => undefined, width = 1280) {
+  const sent: Sent[] = [];
+  const page = bootDesk(hash, (path, body, method = 'GET', query = new URLSearchParams()) => {
+    const call = { method, path, body };
+    if (method !== 'GET') sent.push(call);
+    return special(call, query) ?? rest(path, body, method, query);
+  }, width);
+  await page.settle();
+  const click = async (act: string, attrs: Record<string, string> = {}) => { page.click(act, attrs); await page.settle(); };
+  return { ...page, sent, click, posts: (path: string) => sent.filter(row => row.path === path), text: () => page.html().replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ') };
+}

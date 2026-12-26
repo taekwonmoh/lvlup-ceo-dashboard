@@ -1063,7 +1063,7 @@
     };
   }
 
-  /** The result shows once: pinned in the open profile (it names the student, who may be someone
+  /** The result shows once: at the top of the open profile (it names the student, who may be someone
    * else found with Find), in the open class, or at the top of the page. */
   function checkInCard(where) {
     if (!liveDesk() || !window.CrmCheckIn) return '';
@@ -1106,6 +1106,7 @@
     ui.incidentOpen = '';
     ui.noteEditId = '';
     ui.memberEdit = null;
+    ui.pipeStep = null;
     ui.memberDeskError = '';
     ui.notesError = '';
     var opened = findPerson(ui.drawer);
@@ -4112,7 +4113,7 @@
       return '<div class="card member-note" data-note="' + esc(row.id) + '">' + badge + '<div class="meta">' + esc(meta) + '</div>' + body + '</div>';
     }).join('');
     var empty = rows.length ? '' : ui.notesError ? tryAgainHtml(ui.notesError, 'retry-profile') : '<p class="quiet">' + (who.live && !list ? 'Loading notes.' : 'No notes yet.') + '</p>';
-    return '<h2>Notes</h2><div class="member-notes" data-member="' + esc(who.id) + '">' + cards + empty +
+    return '<h2 id="part-notes">Notes</h2><div class="member-notes" data-member="' + esc(who.id) + '">' + cards + empty +
       '<label>Add a note<textarea id="note-add-body" rows="3" placeholder="Write a note for this profile"></textarea></label>' +
       '<button type="button" class="big primary" data-act="note-add">Add note</button></div>';
   }
@@ -4142,6 +4143,7 @@
       if (res.body.upcoming && res.body.upcoming.amountCents) who.planCents = res.body.upcoming.amountCents;
       if (window.CrmUpcomingPayment) window.CrmUpcomingPayment.load(moneyCtx(), who.id);
       if (window.CrmFamilyHolds && !ui.actorCoach && res.body.canSeeFamilyHolds !== false) window.CrmFamilyHolds.load(moneyCtx(), who.id);
+      if (window.CrmMemberTop) window.CrmMemberTop.load(memberTopCtx(), res.body);
       ui.holdScroll = true;
       render();
     });
@@ -4155,15 +4157,62 @@
     return row.notCheckedIn ? 'not checked in' : 'booked';
   }
 
-  function memberHistoryHtml(who) {
-    if (!who || !who.live) return '';
+  /** One line for each class on a day. Being checked in says more than having booked it. */
+  function visitsOf(rows) {
+    function weight(row) { return row.source !== 'booking' ? 2 : !row.status || row.status === 'booked' ? 1 : 0; }
+    var kept = [];
+    (rows || []).forEach(function (row) {
+      var at = kept.map(function (have) { return have.date === row.date && have.className === row.className && have.locationId === row.locationId; }).indexOf(true);
+      if (at < 0) kept.push(row);
+      else if (weight(row) > weight(kept[at])) kept[at] = row;
+    });
+    return kept;
+  }
+
+  function attendanceHtml(who) {
     var desk = (ui.memberDesk && ui.memberDesk[who.id]) || null;
-    if (!desk) return '<h2>Attendance</h2><p class="quiet">Loading attendance.</p><h2>Payment history</h2><p class="quiet">Loading payments.</p>';
-    var attendance = (desk.attendance || []).slice(0, 12).map(function (row) {
-      return '<div class="card"><strong>' + esc(row.className || 'Class') + '</strong><div class="meta">' + esc((row.date ? rules.prettyDate(row.date) : '') + ' · ' + attendanceWord(row)) + '</div></div>';
-    }).join('') || '<p class="quiet">No attendance on file yet.</p>';
-    if (desk.canSeeMoney === false) return '<h2>Attendance</h2>' + attendance;
-    return '<h2>Attendance</h2>' + attendance + '<h2>Payment history</h2>' + window.CrmTransactions.memberHtml(moneyCtx(), desk.payments);
+    var rows = desk ? visitsOf(desk.attendance).slice(0, 12).map(function (row) {
+      return '<div><strong>' + esc(row.className || 'Class') + '</strong><span class="meta">' + esc((row.date ? rules.prettyDate(row.date) : '') + ' · ' + attendanceWord(row)) + '</span></div>';
+    }).join('') : '';
+    return '<h2 id="part-attendance">Attendance</h2>' + (!desk ? '<p class="quiet">Loading attendance.</p>' : rows ? '<div class="card visit-list">' + rows + '</div>' : '<p class="quiet">No attendance on file yet.</p>');
+  }
+
+  function paymentHistoryHtml(who) {
+    var desk = (ui.memberDesk && ui.memberDesk[who.id]) || null;
+    if (!desk) return '<h2>Payment history</h2><p class="quiet">Loading payments.</p>';
+    return desk.canSeeMoney === false ? '' : '<h2>Payment history</h2>' + window.CrmTransactions.memberHtml(moneyCtx(), desk.payments);
+  }
+
+  function memberHistoryHtml(who) {
+    return !who || !who.live ? '' : attendanceHtml(who) + paymentHistoryHtml(who);
+  }
+
+  function memberTopCtx() {
+    return {
+      ui: ui, esc: esc, api: uiLib.api, render: render, money: uiLib.money, when: histWhen, school: uiLib.school, can: can,
+      maySee: maySeeSchool, checkIn: checkInCtx(), face: faceHtml, openMember: openMember,
+      openChat: center() ? function (el) { openMessagesHub('family'); center().handle('mc-open', el, centerCtx()); } : null,
+    };
+  }
+  function memberTopWho(who, desk) {
+    var row = ((desk && desk.family && desk.family.members) || []).filter(function (kid) { return kid.id === who.id; })[0];
+    return Object.assign({}, who, { name: row ? (row.firstName + ' ' + row.lastName).trim() : memberNameParts(who).name, status: (row && row.status) || who.status });
+  }
+
+  /** Hold, cancel, and coming back, as small links under the membership. The form asks first, and nothing is saved until its own button.
+   * Go Ninja has no holds and no cancelling. The rules are the pipeline's: see pipeActions. */
+  function membershipLinks(who, desk, status) {
+    if (!desk || !desk.profile || ui.actorCoach || String(who.school || '').indexOf('goninja') === 0) return '';
+    var step = ui.pipeStep && ui.pipeStep.id === who.id && ui.pipeStep.tx !== 'keep' ? window.CrmPipeStep.html(esc, ui, who.id, store.today) : '';
+    if (step) return '<div id="part-step">' + step + '</div>';
+    var ends = (ui.cancelByMembership && ui.cancelByMembership[who.id]) || null;
+    var familyHold = status === 'active' && desk.profile.status === 'hold';
+    var links = status === 'cancelled' || status === 'inactive' ? [['reactivate', 'Bring this student back']]
+      : status === 'active' || status === 'hold' ? [familyHold ? null : status === 'hold' ? ['resume', 'Resume'] : ['hold', 'Place on hold'], status === 'hold' && !ends ? null : ['cancel', ends ? 'Change last day' : 'Cancel membership']] : [];
+    links = links.filter(Boolean);
+    return links.length ? '<p class="mt-small">' + links.map(function (row) {
+      return '<button type="button" class="textbtn" data-act="pipe-transition" data-tx="' + row[0] + '" data-id="' + esc(who.id) + '">' + row[1] + '</button>';
+    }).join('') + '</p>' : '';
   }
 
   // Real counts from the server. 12 classes is the minimum to sign up for testing (src/eligibility.ts).
@@ -4230,34 +4279,40 @@
   /** The live profile shows only what the server sent about this student. */
   function liveDrawerInner(who) {
     var desk = (ui.memberDesk && ui.memberDesk[who.id]) || null;
-    var row = desk && desk.family ? (desk.family.members || []).filter(function (kid) { return kid.id === who.id; })[0] : null;
-    var name = row ? (row.firstName + ' ' + row.lastName).trim() : memberNameParts(who).name;
-    var status = (row && row.status) || who.status;
+    var shown = memberTopWho(who, desk);
+    var status = shown.status;
     var pinned = orderedNotes(notesFor(who) || []).filter(function (note) { return note.pinned; })[0];
     var rank = [who.belt, who.legacyLevel, who.collarLevel].filter(Boolean).join(' · ');
+    var down = ui.memberDeskError && !desk;
+    var top = window.CrmMemberTop && who.role !== 'parent' ? window.CrmMemberTop : null;
+    var oldHead = '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(shown.name) + '</h1><p class="lede">' + esc([who.programLabel || who.program, uiLib.school(who.school).name].filter(Boolean).join(' · ') + statusBit(desk && desk.profile && desk.profile.status === 'hold' ? 'hold' : status)) + '</p></div></div>' +
+      '<div class="profile-bar">' + (who.school ? window.CrmCheckIn.buttonHtml(esc, { id: who.id, name: shown.name, school: who.school }, { cls: 'big primary' }) : '') + '</div>';
     return '<div class="sheet-pin">' + (pinned ? '<div class="pin-note">Pinned note · ' + esc(pinned.body) + '</div>' : '<span></span>') +
-      '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button>' + checkInCard('drawer') + '</div>' +
-      '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(name) + '</h1>' + registrationBadgeHtml(who) + '<p class="lede">' + esc([who.programLabel || who.program, uiLib.school(who.school).name].filter(Boolean).join(' · ') + statusBit(desk && desk.profile && desk.profile.status === 'hold' ? 'hold' : status)) + '</p>' + (who.role === 'parent' ? '' : viewAsButton(who, true)) + '</div></div>' +
-      '<div class="profile-bar">' + (who.school ? window.CrmCheckIn.buttonHtml(esc, { id: who.id, name: name, school: who.school }, { cls: 'big primary' }) : '') +
+      '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button></div>' + checkInCard('drawer') +
+      (top ? top.html(memberTopCtx(), shown, desk) : oldHead) +
+      (ui.memberDeskError ? tryAgainHtml(ui.memberDeskError, 'retry-profile') : '') +
+      '<div class="profile-bar">' +
       (can('messaging') ? '<button type="button" class="big" data-act="compose-member" data-id="' + esc(who.id) + '" data-channel="text">Text</button>' +
       '<button type="button" class="big" data-act="compose-member" data-id="' + esc(who.id) + '" data-channel="email">Email</button>' : '') +
-      (who.school && can('pos') ? '<button type="button" class="big" data-act="profile-charge" data-id="' + esc(who.id) + '">Take payment</button>' : '') + '</div>' +
-      (ui.memberDeskError ? tryAgainHtml(ui.memberDeskError, 'retry-profile') : '') +
+      (who.school && can('pos') ? '<button type="button" class="big" data-act="profile-charge" data-id="' + esc(who.id) + '">Take payment</button>' : '') +
+      (who.role === 'parent' ? '' : viewAsButton(who, true)) + '</div>' +
       (who.school ? window.CrmClassBook.html(classBookCtx(), who, desk && desk.profile ? desk.profile.age : null) : '') +
-      (ui.memberDeskError && !desk ? '' : window.CrmMemberInfo.html(esc, who, desk, ui)) +
-      window.CrmMemberEdit.memberHtml(esc, ui, desk) +
-      notesSection(who) +
-      '<h2>Rank</h2>' + blackBeltPanel(who) + (rank ? '<p>' + esc(rank) + '</p>' : '<p class="quiet">No rank on file.</p>') +
+      (down ? '' : attendanceHtml(who)) +
+      '<h2 id="part-belt">Belt</h2>' + blackBeltPanel(who) + (rank ? '<p>' + esc(rank) + '</p>' : '<p class="quiet">No belt on file.</p>') +
       sinceLastBelt(desk && desk.profile) +
-      window.CrmWaiversLive.profileCard(staffWaiverCtx(), who.id) +
-      (ui.memberDeskError && !desk ? '' : window.CrmUpcomingPayment.html(moneyCtx(), who, desk)) +
-      (ui.memberDeskError && !desk ? '' : memberHistoryHtml(who)) +
+      '<div id="part-payments">' + (down ? '' : window.CrmUpcomingPayment.html(moneyCtx(), who, desk) + paymentHistoryHtml(who)) +
       cardUpdateLinkPanel(who) +
-      paymentToolsPanel(who) +
-      '<h2>Membership</h2><div class="card">' + (ui.memberDeskError && !desk ? '<strong>' + esc(who.plan) + '</strong>' : window.CrmPlanChange.html(planChangeCtx(), who, desk)) + '<p class="meta">To put this student on hold, bring them back, or cancel, use Pipeline.</p><button type="button" class="big" data-act="member-stage" data-stage="' + (status === 'hold' || (desk && desk.profile && desk.profile.status === 'hold') ? 'hold' : status === 'cancelled' ? 'canceled' : 'active') + '">Open Pipeline</button></div>' +
+      paymentToolsPanel(who) + '</div>' +
+      (down ? '' : window.CrmMemberInfo.html(esc, who, desk, ui)) +
+      window.CrmMemberEdit.memberHtml(esc, ui, desk) +
+      (top ? top.messagesHtml(memberTopCtx(), shown, desk) : '') +
+      notesSection(who) +
+      window.CrmWaiversLive.profileCard(staffWaiverCtx(), who.id) +
+      incidentsPanel(who) +
+      '<h2>Membership</h2><div class="card">' + (down ? '<strong>' + esc(who.plan) + '</strong>' : window.CrmPlanChange.html(planChangeCtx(), who, desk)) + '</div>' +
       (window.CrmFamilyHolds && !ui.actorCoach ? window.CrmFamilyHolds.profileHtml(moneyCtx(), who.id) : '') +
       scheduledCancelPanel(who) +
-      incidentsPanel(who);
+      membershipLinks(who, desk, status);
   }
 
   function drawer() {
@@ -10032,7 +10087,14 @@
   function pipeTransition(tx, id) {
     if (!tx || !id) return;
     if (liveDesk() && tx === 'convert') { openEnrollment(id); return; }
-    if (liveDesk()) { window.CrmPipeStep.open(ui, tx, id, store.today); ui.holdScroll = true; render(); return; }
+    if (liveDesk()) {
+      window.CrmPipeStep.open(ui, tx, id, store.today);
+      ui.holdScroll = true;
+      render();
+      var step = ui.drawer === id ? document.getElementById('part-step') : null;
+      if (step && step.scrollIntoView) step.scrollIntoView({ block: 'center' });
+      return;
+    }
     ui.pipelineBusy = id;
     if (uiLib.dataMode() !== 'live' || !uiLib.token()) {
       toast('ok', (PIPE_TX_LABEL[tx] || 'Updated') + '. Pipeline edits are gated off — nothing charged.');
@@ -11202,12 +11264,18 @@
     }
     if (act === 'open' || act === 'open-member') { openMember(el.getAttribute('data-id'), el); return; }
     if (window.CrmClassBook && window.CrmClassBook.handle(act, el, classBookCtx())) return;
+    if (ui.drawer && window.CrmMemberTop) {
+      var topWho = findPerson(ui.drawer);
+      var topDesk = (ui.memberDesk && ui.memberDesk[ui.drawer]) || null;
+      if (window.CrmMemberTop.handle(act, el, memberTopCtx(), memberTopWho(topWho, topDesk), topDesk)) return;
+    }
     if (window.CrmPipeStep && window.CrmPipeStep.handle(act, el, {
       ui: ui, api: uiLib.api, render: render, toast: toast,
       reload: function (id) {
         // The profile reads its cancellation again too.
         if (ui.cancelProfileLoaded) ui.cancelProfileLoaded[id] = '';
         if (ui.cancelByMembership) delete ui.cancelByMembership[id];
+        if (ui.drawer === id) loadMemberDesk(findPerson(id));
         pullPipeline();
         pullLiveMembers();
       },

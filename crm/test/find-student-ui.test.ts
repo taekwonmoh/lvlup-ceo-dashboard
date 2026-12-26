@@ -2,25 +2,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ANA, BEN, full, ok } from './live-desk-fixtures.ts';
-import { bootDesk, type Reply } from './live-desk-harness.ts';
+import { openDesk, type Reply, type Sent } from './live-desk-harness.ts';
 
-type Sent = { method: string; path: string; body: any };
 const NOON = '2026-12-24T22:32:00.000Z';
 const CAL = '00000000-0000-4000-8000-000000000003';
 const LEE = '00000000-0000-4000-8000-0000000000f1';
 const recorded = ok({ result: 'recorded', id: 'c1', checkedInAt: NOON }, 201);
 
 async function desk(hash: string, special: (sent: Sent, query: URLSearchParams) => Reply | undefined = () => undefined, width = 1280) {
-  const sent: Sent[] = [];
-  const page = bootDesk(hash, (path, body, method = 'GET', query = new URLSearchParams()) => {
-    const call = { method, path, body };
-    if (method !== 'GET') sent.push(call);
-    return special(call, query) ?? full(path);
-  }, width);
-  await page.settle();
-  const click = async (act: string, attrs: Record<string, string> = {}) => { page.click(act, attrs); await page.settle(); };
+  const page = await openDesk(hash, full, special, width);
   const find = async (q: string) => { page.click('cmd-open'); page.typeInto('cmd-q', q); await page.settle(); };
-  return { ...page, sent, click, find, posts: (path: string) => sent.filter(row => row.path === path), text: () => page.html().replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ') };
+  return { ...page, find };
 }
 const hits = (...members: object[]) => (call: Sent) => call.path === '/v1/checkins' ? recorded : call.path === '/v1/members/search' ? ok({ members }) : undefined;
 const ana = { id: ANA, kind: 'student', name: 'Ana Alder', locationId: 'waunakee', status: 'active', rank: 'Orange Belt', age: 10, parent: 'Pat Alder' };
@@ -146,7 +138,7 @@ test('Members, a student, then Back: the same page, and X does the same as Back'
 test('typing, a filter, Find and a message add nothing to Back', async () => {
   const page = await desk('#members');
   const at = page.depth();
-  page.typeInto('q', 'ana'); await page.settle();
+  page.typeInto('people-q', 'ana'); await page.settle();
   await page.click('filter', { 'data-id': 'hold' });
   await page.find('ana');
   await page.click('cmd-close');

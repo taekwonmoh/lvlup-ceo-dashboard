@@ -126,7 +126,7 @@
           ? '<div class="info-remove"><span>Remove ' + esc(name) + '?</span><button type="button" class="textbtn bad" data-act="info-contact-remove-yes" data-id="' + esc(c.id) + '">Remove</button><button type="button" class="textbtn" data-act="info-contact-remove-no">Keep</button></div>'
           : '<div class="info-row-acts"><button type="button" class="textbtn" data-act="info-contact-edit" data-id="' + esc(c.id) + '">Edit</button><button type="button" class="textbtn" data-act="info-contact-remove" data-id="' + esc(c.id) + '">Remove</button></div>') + '</div>';
     }).join('');
-    return '<h2>Parents and contacts</h2>' + (parents || '<p class="quiet">No parent on file.</p>') + contacts +
+    return '<h2 id="part-family">Parents and contacts</h2>' + (parents || '<p class="quiet">No parent on file.</p>') + contacts +
       (st.form && !st.form.id ? formHtml(esc, st, kids) : '<button type="button" class="big" data-act="info-contact-new">Add another phone or email</button>');
   }
 

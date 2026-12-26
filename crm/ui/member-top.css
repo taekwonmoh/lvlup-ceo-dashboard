@@ -1,0 +1,60 @@
+/* The top of a student's page, and the small links at the bottom. */
+.member-top { display: grid; gap: 12px; margin: 4px 0 12px; }
+.member-top p, .member-top ul { margin: 0; }
+.mt-head { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px 14px; align-items: center; }
+.mt-head > .avatar { width: 64px; height: 64px; }
+.mt-head > .avatar .face { font-size: 24px; }
+.mt-who h1 { margin: 0; font-size: 24px; line-height: 1.2; overflow-wrap: anywhere; }
+.mt-name { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.member-top .mt-about { margin-top: 4px; color: var(--muted); font-size: 14px; line-height: 1.4; }
+.badge.warn { background: var(--warn-bg); color: var(--warn-ink); }
+.mt-in { grid-column: 1 / -1; }
+.mt-in > .big { width: 100%; margin: 0; }
+.mt-in > .ci-in { display: flex; align-items: center; justify-content: center; min-height: 48px; border-radius: 12px; background: var(--green-bg); }
+.mt-next { font-size: 15px; line-height: 1.4; }
+.mt-next > strong, .mt-next > span { white-space: nowrap; }
+.mt-bad { color: var(--bad); font-weight: 600; }
+.mt-alerts { display: grid; gap: 8px; padding: 0; list-style: none; }
+.mt-alert { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 10px; align-items: start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
+.mt-alert > i { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: #fff; font-style: normal; font-weight: 700; font-size: 13px; }
+.mt-alert.bad { background: var(--bad-soft); border-color: var(--bad); }
+.mt-alert.bad > i { background: var(--bad); }
+.mt-alert.warn { background: var(--warn-bg); border-color: var(--warn-line); }
+.mt-alert.warn > i { background: var(--warn); }
+.mt-alert.info { background: var(--accent-soft); border-color: transparent; }
+.mt-kids { display: flex; flex-wrap: wrap; gap: 8px; }
+.mt-kid { display: inline-flex; align-items: center; gap: 4px; min-height: 48px; padding: 2px 4px 2px 0; border: 1px solid var(--line); border-radius: 999px; background: #fff; }
+.mt-kid-name { min-height: 44px; padding: 0 8px 0 16px; border: 0; border-radius: 999px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.mt-kid-name .meta { display: block; line-height: 1.2; }
+.mt-kid > .chip { min-height: 40px; margin: 0; }
+.mt-kid > .ci-in { padding: 0 12px 0 4px; font-size: 14px; }
+.mt-all { min-height: 48px; margin: 0; }
+.mt-links { display: flex; gap: 0; margin: 0 -4px; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--line); }
+.mt-links::-webkit-scrollbar { display: none; }
+.mt-links > button { flex: 1 0 auto; min-height: 44px; padding: 0 10px; border: 0; background: none; color: var(--accent); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+[id^="part-"] { scroll-margin-top: 84px; }
+.mt-chat { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; margin-bottom: 8px; text-align: left; }
+.mt-chat > span:first-child { min-width: 0; }
+.mt-chat strong { display: block; }
+.mt-chat > span:first-child .meta { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.mt-when { flex: none; text-align: right; }
+.mt-write { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0; }
+.mt-write > .big { width: 100%; min-width: 0; margin: 0; }
+.mt-small { display: flex; flex-wrap: wrap; gap: 0 20px; margin: 4px 0 0; }
+.mt-small > .textbtn { min-height: 44px; padding: 0; color: var(--muted); font-size: 13px; font-weight: 500; }
+
+/* The pinned note and Close share one line, so the student starts higher on the page. */
+body[data-app="staff"] :is(.drawer, .ipad-split-detail) .sheet-pin { grid-template-columns: minmax(0, 1fr) auto; align-items: center; top: calc(-16px - env(safe-area-inset-top)); margin-top: calc(-16px - env(safe-area-inset-top)); padding-top: calc(12px + env(safe-area-inset-top)); padding-bottom: 8px; }
+body[data-app="staff"] .drawer .panel > .ci-card, .ipad-split-detail > .ci-card { margin: 0 0 8px; padding: 2px 14px; }
+body[data-app="staff"] .drawer .sheet-close { width: auto; min-height: 44px; margin: 0; justify-self: end; }
+body[data-app="staff"] :is(.drawer, .ipad-split-detail) .profile-bar { margin: 0 0 16px; }
+body[data-app="staff"] :is(.drawer, .ipad-split-detail) .profile-bar > * { width: 100%; min-width: 0; min-height: 48px; margin: 0; }
+.visit-list { padding-top: 4px; padding-bottom: 4px; }
+.visit-list > div { display: flex; flex-wrap: wrap; gap: 0 12px; align-items: baseline; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.visit-list > div:last-child { border-bottom: 0; }
+@media (min-width: 761px) {
+  .mt-head { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .mt-in { grid-column: auto; }
+  .mt-in > .big { width: auto; min-width: 128px; }
+  .mt-in > .ci-in { padding: 0 16px; }
+}
