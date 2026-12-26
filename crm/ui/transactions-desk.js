@@ -357,7 +357,9 @@
     if (!parts) return;
     var owed = parts.filter(function (part) { return part.owedCents > 0; });
     refund.choose = true;
-    choosePart(ctx, owed.length === 1 ? owed[0].itemId : !owed.length && mayAll(refund.row) ? 'all' : '');
+    // One comes and one is off the list: a person says for whom it is. The whole payment is never the first choice then.
+    var mixed = parts.some(function (part) { return part.state === 'on'; }) && parts.some(function (part) { return part.state !== 'on'; });
+    choosePart(ctx, owed.length === 1 ? owed[0].itemId : !owed.length && !mixed && mayAll(refund.row) ? 'all' : '');
   }
   function partWords(ctx, part) {
     var back = part.wentBackCents ? ctx.money(part.wentBackCents) + ' went back already. ' : '';

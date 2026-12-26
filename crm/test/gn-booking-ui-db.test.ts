@@ -547,6 +547,44 @@ test('two children to give back: one is chosen first, and the amount follows', a
   assert.match(page.html(), /id="tx-refund-amount"[^>]*readonly[^>]*value="615\.34"/);
 });
 
+test('a week taken off too late while another one still comes: a manager chooses that child, and the window says it is given anyway', async () => {
+  await allowRefunds();
+  const one = await addWeek({ name: 'Week 1' }), late = await addWeek({ name: 'Week 2', from: 10 });
+  await pay({ children: [kid([one, late])] });
+  settledNow();
+  const row = (await roster(late)).kids[0];
+  await ask(owner, 'POST', `${STAFF}/spots/${row.spotId}/remove`, { version: row.version, reason: 'Sick' });
+  const page = await money();
+  await page.press('tx-refund', refundOf(page));
+  page.has('Off the list. By the rule nothing goes back. You can still give back $307.67.');
+  page.has('Still on the list. $307.67 is for this child.');
+  assert.doesNotMatch(page.html(), /id="tx-refund-amount"/, 'nobody is chosen for the person: not the whole payment, and not this child');
+  await page.press('tx-refund-part', { 'data-id': row.payment.itemId });
+  assert.match(page.html(), /id="tx-refund-amount"[^>]*value="307\.67"/);
+  await page.type('tx-refund-reason', 'The grandmother died');
+  await page.press('tx-refund-review');
+  page.has('By the rule nothing goes back for this child. You give it back anyway.');
+  await page.press('tx-refund-send');
+  const sent = page.sent(/\/refund$/)[0].body;
+  assert.deepEqual([sent.itemId, sent.anyway, sent.everybody, sent.amountCents], [row.payment.itemId, true, undefined, 30767]);
+  page.has('$307.67 was refunded.');
+});
+
+test('the whole payment, chosen on purpose: the page says that it is for everybody', async () => {
+  await allowRefunds();
+  await pay({ children: [kid([await addWeek({ name: 'Week 1' }), await addWeek({ name: 'Week 2', from: 67 })])] });
+  settledNow();
+  const page = await money();
+  await page.press('tx-refund', refundOf(page));
+  await page.press('tx-refund-part', { 'data-id': 'all' });
+  await page.type('tx-refund-reason', 'The camp is not held');
+  await page.press('tx-refund-review');
+  await page.press('tx-refund-send');
+  const sent = page.sent(/\/refund$/)[0].body;
+  assert.deepEqual([sent.everybody, sent.itemId, sent.anyway], [true, undefined, undefined]);
+  page.has('$615.34 was refunded.');
+});
+
 test('the first camp is over: a manager finds the list and gives another week, the desk does not', async () => {
   const [one, two] = [await addWeek({ name: 'Week 1' }), await addWeek({ name: 'Week 2', from: 67 })];
   await pay({ children: [kid([one])] });
@@ -589,6 +627,22 @@ test('somebody tried to book a child who is on the date: the desk sees who, and 
   page.has('Families can book Riley Sample online again.');
   page.hasNo('Somebody tried to book');
   assert.equal((await pay({ children: [kid([next])] })).status, 200);
+});
+
+test('the child is on the date no more: the desk reads that, not that the child is there, and one press puts it away', async () => {
+  const week = await addWeek({ name: 'Week 1' });
+  await pay({ children: [kid([week])] });
+  assert.equal((await pay({ children: [kid([week])], buyer: { name: 'Sam Stranger', email: 'sam@example.test', phone: '608-555-0123' } })).status, 402);
+  const row = (await roster(week)).kids[0];
+  await ask(owner, 'POST', `${STAFF}/spots/${row.spotId}/remove`, { version: row.version, reason: 'Sick' });
+  const page = await open(front, '#camps');
+  page.has('Riley is on no list for this.');
+  page.has('The website books for this child again.');
+  page.hasNo('It was the family');
+  page.hasNo('is on this date already');
+  const [{ id }] = (await attention()).bookStops;
+  await page.press('gb-stop-open', { 'data-id': id });
+  page.hasNo('Somebody tried to book');
 });
 
 test('the date is over and another child has the name: the question is still there, with the button that answers it', async () => {
