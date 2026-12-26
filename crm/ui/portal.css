@@ -2413,6 +2413,9 @@ ul.roster-list { list-style: none; padding-left: 0; }
 .roster-add-actions, .roster-add-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 .roster-add-buttons { margin-top: 10px; }
 @media (max-width: 420px) { .roster-add-grid { grid-template-columns: 1fr; } }
+.roster-hits .rowbtn .meta, .roster-picked .meta { display: block; }
+.roster-hits { max-height: 340px; overflow-y: auto; }
+.roster-picked { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border: 1px solid var(--accent); background: var(--accent-soft); border-radius: 12px; }
 .shift-day.off { opacity: 0.72; }
 .more-sheet, .roster-sheet, .event-sheet, .compose-sheet, .mp-sheet { z-index: 40; }
 .more-sheet .sheet-back, .roster-sheet .sheet-back, .event-sheet .sheet-back, .compose-sheet .sheet-back, .mp-sheet .sheet-back {

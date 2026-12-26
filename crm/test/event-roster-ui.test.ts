@@ -16,11 +16,11 @@ const ROSTER = (more = {}) => ok({ eventId: EVENT, title: 'Winter Camp', capacit
   { id: RID, memberId: ANA, name: 'Ana <b>Alder</b>', kind: 'member', status: 'registered', registeredAt: '2026-12-20T15:00:00.000Z', payment: null },
 ], ...more });
 
-async function events(special: (path: string, method: string, body: any) => Reply | undefined = () => undefined) {
+async function events(special: (path: string, method: string, body: any, query: URLSearchParams) => Reply | undefined = () => undefined) {
   const sent: { path: string; body: any }[] = [];
-  const page = bootDesk('#events', (path, body, method = 'GET') => {
+  const page = bootDesk('#events', (path, body, method = 'GET', query = new URLSearchParams()) => {
     if (method !== 'GET') sent.push({ path, body });
-    const reply = special(path, method, body) ?? (path === '/v1/desk/events' ? EVENTS() : path === `/v1/events/${EVENT}/roster` ? ROSTER() : full(path));
+    const reply = special(path, method, body, query) ?? (path === '/v1/desk/events' ? EVENTS() : path === `/v1/events/${EVENT}/roster` ? ROSTER() : full(path));
     if (reply === OFFLINE) throw new TypeError('offline');
     return reply;
   }, 1280);
@@ -49,7 +49,8 @@ test('adding someone says waitlist or roster only as the CRM answered, and nothi
   ];
   for (const [reply, says] of cases) {
     const page = await events((path, method) => (method === 'POST' && path.endsWith('/register') ? reply : undefined));
-    page.fields['roster-member'] = BEN;
+    await page.click('roster-mode', { 'data-mode': 'member' });
+    await page.click('roster-pick', { 'data-event': EVENT, 'data-id': BEN, 'data-name': 'Ben Birch' });
     await page.click('roster-register', { 'data-event': EVENT, 'data-kind': 'member' });
     assert.match(page.text(), says);
     if (reply.status !== 201) assert.doesNotMatch(page.text(), /Added to the/);
@@ -106,4 +107,45 @@ test('the editor keeps the id of each saved price option and says how families w
   assert.match(page.html(), /id="event-fee-note">[^<]*families and guests pay it when they sign up online/);
   const off = await events(path => (path === '/v1/desk/events' ? EVENTS({ payOnlineSchools: [] }) : undefined));
   assert.match(off.html(), /id="event-fee-note">[^<]*told to call the school/);
+});
+
+test('a student who is not in the first 200 is found by typing, at the event’s school, and added', async () => {
+  const asked: URLSearchParams[] = [];
+  const far = '00000000-0000-4000-8000-0000000003e7';
+  const page = await events((path, method, _body, query) => {
+    if (path === '/v1/members/search') {
+      asked.push(query);
+      return ok({ members: [
+        { id: far, name: 'Zoe Zeller', first: 'Zoe', locationId: 'waunakee', rank: 'Red', parent: 'Lee Zeller', status: 'active' },
+        { id: ANA, name: 'Ana Alder', locationId: 'waunakee', rank: '', parent: '', status: 'active' },
+      ] });
+    }
+    return method === 'POST' && path.endsWith('/register') ? ok({ persisted: true, draft: { status: 'registered' } }, 201) : undefined;
+  });
+  await page.click('roster-mode', { 'data-mode': 'member' });
+  assert.match(page.html(), /<label for="roster-q">Student at Waunakee<\/label><input id="roster-q" type="search"/);
+  assert.doesNotMatch(page.html(), /<select id="roster-member"/, 'no list that stops at 200');
+  await page.click('roster-register', { 'data-event': EVENT, 'data-kind': 'member' });
+  assert.match(page.text(), /Find the student first, then tap the name\./);
+  assert.equal(page.sent.length, 0);
+  page.typeInto('roster-q', 'zel', { 'data-event': EVENT });
+  await page.settle();
+  assert.equal(asked[0].get('q'), 'zel');
+  assert.equal(asked[0].get('locationId'), 'waunakee');
+  assert.match(page.text(), /Zoe Zeller\s*Red · Waunakee · Parent Lee Zeller/);
+  assert.match(page.html(), new RegExp(`data-id="${ANA}"[^>]*disabled>[\\s\\S]*?Already on the roster`));
+  await page.click('roster-pick', { 'data-event': EVENT, 'data-id': far, 'data-name': 'Zoe Zeller', 'data-about': 'Red' });
+  await page.click('roster-register', { 'data-event': EVENT, 'data-kind': 'member' });
+  assert.equal(page.sent[0].path, `/v1/events/${EVENT}/register`);
+  assert.equal(page.sent[0].body.memberId, far);
+  assert.match(page.text(), /Added to the roster/);
+});
+
+test('when the student search fails it says so, and never says nobody matches', async () => {
+  const page = await events(path => path.startsWith('/v1/members/search') ? { status: 500, body: {} } : undefined);
+  await page.click('roster-mode', { 'data-mode': 'member' });
+  page.typeInto('roster-q', 'zel', { 'data-event': EVENT });
+  await page.settle();
+  assert.match(page.text(), /The search did not load\. Try again/);
+  assert.doesNotMatch(page.text(), /No student matches/);
 });

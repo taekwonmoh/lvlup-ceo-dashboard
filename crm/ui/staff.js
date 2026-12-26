@@ -2711,13 +2711,13 @@
     return head + memberStageSwitch() + '<h1>' + title + '</h1><p class="lede">' + lede + '</p>' +
       '<label>Search<input id="people-q" placeholder="' + (liveDesk() ? 'Search members' : 'Search the sample studio') + '" value="' + esc(ui.query) + '"></label>' +
       '<div class="chips">' +
-      chip('all', 'All') + chip('active', 'Active') + chip('hold', 'Hold') + chip('cancelled', 'Canceled') + chip('expired', 'Expired Card') + chip('trial', 'Tag · Trial') + (liveDesk() ? '' : chip('alex', 'Sold by Alex')) +
+      chip('all', 'All') + chip('active', 'Active') + chip('hold', 'Hold') + chip('cancelled', 'Canceled') + chip('expired', 'Expired Card') + chip('trial', liveDesk() ? 'Trial' : 'Tag · Trial') + (liveDesk() ? '' : chip('alex', 'Sold by Alex')) +
       '</div><div class="stack">' + (rosterStatus || (rows.length ? rows.map(function (row) {
         var statusBit = (row.status === 'hold' || row.status === 'cancelled' || row.status === 'canceled') ? (' · ' + row.status) : '';
-        var meta = esc([row.belt, row.tag].filter(Boolean).join(' · ') + (liveDesk() ? '' : statusBit) + ' · ' + uiLib.school(row.school).name);
+        var meta = esc((liveDesk() && row.status === 'trial' ? [row.belt === 'Member' ? '' : row.belt, 'Trial'] : [row.belt, row.tag]).filter(Boolean).join(' · ') + (liveDesk() ? '' : statusBit) + ' · ' + uiLib.school(row.school).name);
         if (studio) return studio.line(studioCtx(), row, 'open', meta, view === 'members' ? viewAsButton(row) : '');
         return '<button type="button" class="rowbtn roster-row" data-act="open" data-id="' + esc(row.id) + '"><span class="avatar belt-gold">' + faceHtml(row) + '</span><span><strong>' + esc(row.first + ' ' + row.last) + '</strong><span class="meta">' + meta + '</span></span></button>';
-      }).join('') : '<p class="empty-state"><strong>No one in this view.</strong> Clear the search or switch the filter.</p>')) + '</div>';
+      }).join('') : '<p class="empty-state"><strong>No one in this view.</strong> ' + (liveDesk() && ui.filter === 'trial' ? 'New families with a trial class booked are under Trials.' : 'Clear the search or switch the filter.') + '</p>')) + '</div>';
   }
 
   function chip(id, label) {
@@ -2740,13 +2740,14 @@
     return source.filter(function (row) {
       if (row.role === 'parent') return false;
       var isLead = row.status === 'lead' || row.role === 'lead' || row.tag === 'Trial';
-      if (leads ? !isLead : isLead) return false;
+      // Trial students are in this list only when the Trial filter asks for them.
+      if (leads ? !isLead : isLead && ui.filter !== 'trial') return false;
       if (q && !memberMatchesQuery(row, q) && String(row.tag || '').toLowerCase().indexOf(q) < 0) return false;
       if (ui.filter === 'active') return row.status === 'active' || row.status === 'past_due';
       if (ui.filter === 'hold') return row.status === 'hold';
       if (ui.filter === 'cancelled') return row.status === 'cancelled' || row.status === 'canceled';
       if (ui.filter === 'expired') return row.card === 'expired';
-      if (ui.filter === 'trial') return row.tag === 'Trial';
+      if (ui.filter === 'trial') return row.tag === 'Trial' || row.status === 'trial';
       if (ui.filter === 'alex') return row.soldBy === 'Alex Sample';
       return true;
     });
@@ -3600,7 +3601,7 @@
         '<label>Account number<input id="pm-bank-account" inputmode="numeric" autocomplete="off" maxlength="17"></label>' +
         '<label>Account type<select id="pm-bank-type"><option value="checking">Checking</option><option value="savings">Savings</option></select></label>'
       : '<label>Card number<input id="pm-card-pan" inputmode="numeric" autocomplete="cc-number" maxlength="19"></label>' +
-        '<div class="pm-sheet-row"><label>Expiry<input id="pm-card-exp" inputmode="numeric" autocomplete="cc-exp" placeholder="MM/YY" maxlength="7"></label>' +
+        '<div class="pm-sheet-row"><label>Expiry<input id="pm-card-exp" inputmode="numeric" autocomplete="cc-exp" placeholder="MM/YY" maxlength="9"></label>' +
         '<label>Code<input id="pm-card-cvv" inputmode="numeric" autocomplete="cc-csc" maxlength="4"></label></div>';
     return '<div class="sheet pm-sheet"><button type="button" class="sheet-back" data-act="pm-sheet-close" aria-label="Close"></button>' +
       '<div class="panel" role="dialog" aria-modal="true" aria-label="Add a payment method">' +
@@ -3692,6 +3693,21 @@
       if (el) el.value = '';
     });
   }
+  /** 1229, 12/29, 12 / 2029 and 122029 are all December 2029. Null when it is not a month and a year. */
+  function readExpiry(text) {
+    var clean = String(text || '').replace(/\s/g, '');
+    var m = clean.match(/^(\d{1,2})[\/.-](\d{2}|\d{4})$/) || clean.match(/^(\d{2})(\d{2}|\d{4})$/) || clean.match(/^(\d)(\d{2})$/);
+    if (!m || Number(m[1]) < 1 || Number(m[1]) > 12) return null;
+    return { month: ('0' + m[1]).slice(-2), year: m[2].length === 2 ? '20' + m[2] : m[2] };
+  }
+  /** Puts the slash in while the date is typed. What was already typed with a slash is left alone. */
+  function typeExpiry(box) {
+    var text = box.value;
+    var digits = text.replace(/\D/g, '');
+    if (text.indexOf('/') >= 0 || !/^\d+$/.test(text)) return;
+    if (digits.length === 1 && digits > '1') box.value = '0' + digits + '/';
+    else if (digits.length > 2) box.value = digits.slice(0, 2) + '/' + digits.slice(2, 6);
+  }
   function savePaymentMethodSheet() {
     var sheet = ui.pmSheet;
     if (!sheet || ui.payBusy) return;
@@ -3722,13 +3738,13 @@
       var pan = ((document.getElementById('pm-card-pan') || {}).value || '').replace(/[ -]/g, '');
       var expRaw = ((document.getElementById('pm-card-exp') || {}).value || '').trim();
       var cvv = ((document.getElementById('pm-card-cvv') || {}).value || '').trim();
-      var m = expRaw.match(/^(\d{1,2})\s*\/\s*(\d{2,4})$/);
-      if (pan.length < 12 || !m || cvv.length < 3) {
-        sheet.error = 'Enter the card number, expiry, and code.';
+      var exp = readExpiry(expRaw);
+      if (pan.length < 12 || !exp || cvv.length < 3) {
+        sheet.error = pan.length < 12 || cvv.length < 3 || !expRaw ? 'Enter the card number, expiry, and code.' : 'Enter the expiry as month and year, like 12/29.';
         render();
         return;
       }
-      payload = { cardData: { cardNumber: pan, month: m[1].length === 1 ? '0' + m[1] : m[1], year: m[2].length === 2 ? '20' + m[2] : m[2], cardCode: cvv } };
+      payload = { cardData: { cardNumber: pan, month: exp.month, year: exp.year, cardCode: cvv } };
     }
     ui.payBusy = true; sheet.error = ''; render();
     loadAcceptJs(accept.environment).then(function (Accept) {
@@ -5243,11 +5259,11 @@
     var mode = ui.rosterAdd;
     var form;
     if (mode === 'member') {
-      var opts = roster().slice(0, 200).map(function (m) {
+      var opts = live ? '' : roster().slice(0, 200).map(function (m) {
         return '<option value="' + esc(m.id) + '">' + esc(m.first + ' ' + m.last) + '</option>';
       }).join('');
-      form = '<div class="roster-add"><label>Member<select id="roster-member"><option value="">Pick a member…</option>' + opts + '</select></label>' + priceNote +
-        '<div class="roster-add-actions"><button type="button" class="big primary" data-act="roster-register" data-event="' + esc(row.id) + '" data-kind="member">Add to roster</button>' +
+      form = '<div class="roster-add">' + (live ? rosterFindHtml(row, list) : '<label>Member<select id="roster-member"><option value="">Pick a member…</option>' + opts + '</select></label>') + priceNote +
+        '<div class="roster-add-actions"><button type="button" class="big primary" data-act="roster-register" data-event="' + esc(row.id) + '" data-kind="member"' + (live && !rosterFind(row.id).pick ? ' disabled' : '') + '>Add to roster</button>' +
         '<button type="button" class="big" data-act="roster-mode" data-mode="">Cancel</button></div></div>';
     } else if (mode === 'guest') {
       form = '<div class="roster-add"><label>Guest name<input id="roster-guest-name" type="text" placeholder="Walk-in name" maxlength="60"></label>' +
@@ -5266,6 +5282,66 @@
       (activeItems ? '<ul class="roster-list">' + activeItems + '</ul>' : '<p class="quiet">No one on the roster yet.</p>') +
       cancelledBlock +
       form;
+  }
+
+  /** The student box on an event. It asks the server, so a school with 400 students has all 400. */
+  function rosterFind(eventId) {
+    if (!ui.rosterFind || ui.rosterFind.event !== eventId) ui.rosterFind = { event: eventId, q: '', all: false, hits: null, state: '', seq: 0, pick: null };
+    return ui.rosterFind;
+  }
+
+  function rosterFindHtml(row, list) {
+    var find = rosterFind(row.id);
+    var school = row.allSchools ? '' : row.locationId || '';
+    if (find.pick) {
+      return '<div class="roster-picked"><span><strong>' + esc(find.pick.name) + '</strong><span class="meta">' + esc(find.pick.about) + '</span></span>' +
+        '<button type="button" class="textbtn" data-act="roster-unpick" data-event="' + esc(row.id) + '">Change</button></div>';
+    }
+    var hits = (find.hits || []).map(function (hit) {
+      var on = list.some(function (a) { return a.memberId === hit.id && a.status !== 'cancelled'; });
+      var about = [hit.rank, uiLib.school(hit.locationId).name, hit.parent ? 'Parent ' + hit.parent : ''].filter(Boolean).join(' · ') + statusBit(hit.status);
+      return '<button type="button" class="rowbtn roster-hit" data-act="roster-pick" data-event="' + esc(row.id) + '" data-id="' + esc(hit.id) + '" data-name="' + esc(hit.name) + '" data-about="' + esc(about) + '"' + (on ? ' disabled' : '') + '>' +
+        '<span><strong>' + esc(hit.name) + '</strong><span class="meta">' + esc(on ? 'Already on the roster' : about) + '</span></span></button>';
+    }).join('');
+    var place = school && !find.all ? ' at ' + uiLib.school(school).name : '';
+    var several = !ui.allowedSchools || ui.allowedSchools.length > 1;
+    return '<label for="roster-q">Student' + esc(place) + '</label><input id="roster-q" type="search" data-event="' + esc(row.id) + '" autocomplete="off" placeholder="Name, parent or phone number" value="' + esc(find.q) + '">' +
+      (find.state === 'loading' && !hits ? '<p class="quiet" role="status">Looking…</p>' : '') +
+      (find.state === 'error' ? tryAgainHtml('The search did not load.', 'roster-find') : '') +
+      (find.state === 'ready' && !hits ? '<p class="quiet">No student matches' + esc(place) + '.</p>' : '') +
+      (hits ? '<div class="stack roster-hits">' + hits + '</div>' : '') +
+      (school && several && find.q.trim().length > 1 && !find.all ? '<button type="button" class="textbtn" data-act="roster-everywhere" data-event="' + esc(row.id) + '">Look at my other schools too</button>' : '');
+  }
+
+  function pullRosterFind() {
+    var find = ui.rosterFind;
+    if (!find) return;
+    var row = catalogEvents().filter(function (item) { return item.id === find.event; })[0] || {};
+    var seq = find.seq += 1;
+    if (find.q.trim().length < 2) { find.hits = null; find.state = ''; keepTyping(); return; }
+    // Drawn again when the answer comes, not on every letter.
+    if (!find.hits) { find.state = 'loading'; }
+    uiLib.api('/v1/members/search?q=' + encodeURIComponent(find.q.trim()) + '&limit=25' + (row.locationId && !row.allSchools && !find.all ? '&locationId=' + encodeURIComponent(row.locationId) : '')).then(function (res) {
+      if (ui.rosterFind !== find || seq !== find.seq) return;
+      var ok = res.ok && res.body && Array.isArray(res.body.members);
+      find.state = ok ? 'ready' : 'error';
+      find.hits = ok ? res.body.members : null;
+      keepTyping();
+    });
+  }
+
+  /** Draws again and puts the cursor back where the person is typing. */
+  function keepTyping() {
+    var box = document.activeElement;
+    var id = box && box.id;
+    var caret = -1;
+    try { caret = box && typeof box.selectionStart === 'number' ? box.selectionStart : -1; } catch (err) { /* inputs without selection */ }
+    ui.holdScroll = true;
+    render();
+    var again = id && document.getElementById(id);
+    if (!again) return;
+    again.focus();
+    if (caret >= 0) try { again.setSelectionRange(caret, caret); } catch (err) { /* inputs without selection */ }
   }
 
   // Add a member or a walk-in guest to an event roster. Optimistic / demo-first; when
@@ -5290,10 +5366,11 @@
       body = { guest: { name: name, email: email || undefined, age: age || undefined }, waitlist: status === 'waitlisted' };
     } else {
       var sel = document.getElementById('roster-member');
-      var mid = sel ? sel.value : '';
-      if (!mid) { toast('bad', 'Pick a member.'); return; }
+      var picked = live ? rosterFind(eventId).pick : null;
+      var mid = live ? (picked ? picked.id : '') : sel ? sel.value : '';
+      if (!mid) { toast('bad', live ? 'Find the student first, then tap the name.' : 'Pick a member.'); return; }
       var m = roster().filter(function (x) { return x.id === mid; })[0];
-      var mname = m ? (m.first + ' ' + m.last) : 'Member';
+      var mname = picked ? picked.name : m ? (m.first + ' ' + m.last) : 'Member';
       if (list.some(function (a) { return a.kind === 'member' && a.memberId === mid && a.status !== 'cancelled'; })) {
         toast('bad', mname + ' is already on this roster.');
         return;
@@ -5317,6 +5394,7 @@
         else if (!answer.persisted) toast('bad', attendee.name + ' was not added. Event sign-ups are turned off in the CRM.');
         else {
           ui.rosterAdd = '';
+          ui.rosterFind = null;
           toast('ok', noteFor(answer.draft && answer.draft.status));
         }
         loadLiveEventRoster(eventId);
@@ -10603,7 +10681,11 @@
       render();
       return;
     }
-    if (act === 'roster-mode') { ui.rosterAdd = el.getAttribute('data-mode') || ''; render(); return; }
+    if (act === 'roster-mode') { ui.rosterAdd = el.getAttribute('data-mode') || ''; ui.rosterFind = null; ui.holdScroll = true; render(); return; }
+    if (act === 'roster-pick') { rosterFind(el.getAttribute('data-event')).pick = { id: el.getAttribute('data-id'), name: el.getAttribute('data-name'), about: el.getAttribute('data-about') || '' }; ui.holdScroll = true; render(); return; }
+    if (act === 'roster-unpick') { rosterFind(el.getAttribute('data-event')).pick = null; ui.holdScroll = true; render(); return; }
+    if (act === 'roster-everywhere') { rosterFind(el.getAttribute('data-event')).all = true; pullRosterFind(); return; }
+    if (act === 'roster-find') { pullRosterFind(); return; }
     if (act === 'roster-register') { ui.holdScroll = true; registerAttendee(el.getAttribute('data-event'), el.getAttribute('data-kind')); return; }
     if (act === 'roster-cancel') { ui.holdScroll = true; cancelAttendee(el.getAttribute('data-event'), el.getAttribute('data-rid')); return; }
     if (act === 'roster-move') { ui.holdScroll = true; openMove(el.getAttribute('data-event'), el.getAttribute('data-rid')); return; }
@@ -10653,6 +10735,7 @@
       var pv = el.getAttribute('data-view') || 'members';
       if (pv === 'legacy' || pv === 'pipeline' || pv === 'ads' || pv === 'social' || pv === 'audience' || pv === 'reviews' || (pv === 'settings' && canOpenSettings())) {
         ui.tab = 'people';
+        ui.moreOpen = false;
         ui.peopleView = pv;
         ui.hqDetail = '';
         if (pv === 'pipeline') {
@@ -10735,7 +10818,6 @@
       return;
     }
     if (act === 'hq-goto') {
-        ui.moreOpen = false;
       var target = el.getAttribute('data-target') || '';
       if (target === 'proshop' && window.CrmFloorDesk) {
         ui.tab = 'floor';
@@ -12780,6 +12862,8 @@
     if (window.CrmMemberEdit && window.CrmMemberEdit.onInput(event.target, ui)) return;
     if (window.CrmClassBook && window.CrmClassBook.onInput(event.target, ui)) return;
     if (window.CrmPipeStep && window.CrmPipeStep.onInput(event.target, ui)) return;
+    if (event.target.id === 'roster-q') { rosterFind(event.target.getAttribute('data-event')).q = event.target.value; pullRosterFind(); return; }
+    if (event.target.id === 'pm-card-exp') { typeExpiry(event.target); return; }
     if (window.CrmCheckIn && window.CrmCheckIn.onInput(event.target, checkInCtx())) return;
     if (membersList() && membersList().onInput && membersList().onInput(event.target, membersListCtx())) return;
     if (ui.tab === 'pos' && window.CrmPosDesk && window.CrmPosDesk.onInput(event)) {

@@ -43,3 +43,21 @@ test('the iPad menu stays on screen under the top rows, with its own scroll', ()
   for (const rule of [/position: sticky/, /top: calc\(113px \+ env/, /align-self: flex-start/, /height: calc\(100dvh - 113px/, /overflow-y: auto/]) assert.match(rail, rule);
   assert.ok(Number(/z-index: (\d+)/.exec(rail)![1]) < 19, 'under the school row');
 });
+
+test('the Trial filter shows the trial students, and only them', async () => {
+  const page = await openDesk('#members', full, call => call.path === '/v1/members' ? ok({ members: [
+    { id: 'm1', firstName: 'Ana', lastName: 'Alder', locationId: 'waunakee', status: 'active' },
+    { id: 'm2', firstName: 'Tess', lastName: 'Tryout', locationId: 'waunakee', status: 'trial' },
+  ] }) : undefined);
+  await page.click('filter', { 'data-id': 'trial' });
+  assert.match(page.text(), /Tess Tryout/);
+  assert.doesNotMatch(page.text(), /Ana Alder|No one in this view/);
+});
+
+test('the link picker of a message has no membership part while there is no page to offer', async () => {
+  const page = await openDesk('#today', full);
+  await page.click('compose-open');
+  await page.click('compose-link-open');
+  assert.match(page.text(), /Insert link/);
+  assert.doesNotMatch(page.html(), /Membership plans|gymdesk\.com/i);
+});
