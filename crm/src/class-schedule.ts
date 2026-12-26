@@ -242,7 +242,7 @@ async function insertTemplate(db: Sql, t: TemplateFields): Promise<string> {
 }
 
 /** The days a class runs in a window. A class that is switched off runs on none. */
-function templateDates(t: { weekdays: number[]; weekOfMonth?: number | null; startsOn?: string | null; endsOn?: string | null; active?: boolean }, from: string, through: string): string[] {
+export function templateDates(t: { weekdays: number[]; weekOfMonth?: number | null; startsOn?: string | null; endsOn?: string | null; active?: boolean }, from: string, through: string): string[] {
   return t.active === false ? [] : occurrenceDates(t, from, through);
 }
 
@@ -250,7 +250,7 @@ function templateDates(t: { weekdays: number[]; weekOfMonth?: number | null; sta
  * Adds the dated classes that are missing. A day the school is closed gets a canceled
  * class, so opening the day again brings it back.
  */
-async function addSessions(db: Sql, templateId: string, dates: string[]): Promise<number> {
+export async function addSessions(db: Sql, templateId: string, dates: string[]): Promise<number> {
   if (!dates.length) return 0;
   const res = await db.query(
     `insert into class_sessions

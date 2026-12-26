@@ -155,6 +155,7 @@ import { handleRankEvents, isRankEventPath } from '../../src/rank-events.ts';
 import { handleEventsPublic, listMemberSiteEvents } from '../../src/events-public.ts';
 import { deskVitals, isDeskVitalsPath } from '../../src/desk-vitals.ts';
 import { classList, isClassListPath } from '../../src/class-list.ts';
+import { handleExtendClasses, isExtendClassesPath } from '../../src/extend-classes.ts';
 import { isMembersListPath, membersList } from '../../src/members-list.ts';
 import { handleDeskLive, isDeskLivePath } from '../../src/desk-live.ts';
 import { isStaffMePath, staffMe } from '../../src/staff-me.ts';
@@ -1344,6 +1345,7 @@ export async function dispatchCrm(input: {
         body: method === 'GET' ? {} : await readJson(),
       });
     }
+    if (isExtendClassesPath(method, parts)) return await handleExtendClasses({ method, actor, env, pool: pool as unknown as SqlPool, body: method === 'GET' ? {} : await readJson() });
     if (isClassSchedulePath(method, parts)) {
       return await handleClassSchedule({
         method,

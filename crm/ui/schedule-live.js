@@ -12,7 +12,7 @@
   var WEEKS_AHEAD = 56;
 
   // templates and staff are null until the server answers.
-  var live = { templates: null, staff: null, closures: [], failed: false };
+  var live = { templates: null, staff: null, closures: [], extend: null, failed: false };
   // What is on screen: view is '', 'class', 'cancel', or 'copy'.
   var at = fresh();
   var host = null;
@@ -55,11 +55,13 @@
 
   function load(ctx) {
     host = ctx;
-    return Promise.all([ctx.api('/v1/schedule/templates'), ctx.api('/v1/schedule/staff'), ctx.api('/v1/schedule/closures')]).then(function (res) {
+    return Promise.all([ctx.api('/v1/schedule/templates'), ctx.api('/v1/schedule/staff'), ctx.api('/v1/schedule/closures'), ctx.api('/v1/schedule/extend')]).then(function (res) {
       live.failed = !(res[0].ok && res[0].body && res[0].body.templates);
       if (!live.failed) live.templates = res[0].body.templates;
       if (res[1].ok && res[1].body && res[1].body.staff) live.staff = res[1].body.staff;
       if (res[2].ok && res[2].body && res[2].body.closures) live.closures = res[2].body.closures;
+      // An older server has no such page. The switch is then not drawn.
+      live.extend = res[3].ok && res[3].body && res[3].body.schools ? res[3].body : null;
       ctx.render();
     });
   }
@@ -72,7 +74,7 @@
     host = ctx;
     var esc = ctx.esc;
     var tool = function (view, act, label) { return '<button type="button" class="chip' + (at.view === view ? ' on' : '') + '" data-act="' + act + '">' + label + '</button>'; };
-    var tools = '<div class="chips" aria-label="Class tools">' + tool('class', 'sched-new', 'Add a class') + tool('cancel', 'sched-exceptions', 'Cancel classes') + tool('copy', 'sched-copy', 'Copy from school') + '</div>' + backOnHtml(ctx);
+    var tools = '<div class="chips" aria-label="Class tools">' + tool(at.draft && (at.draft.templateId || at.draft.sessionId) ? 'edit' : 'class', 'sched-new', 'Add a class') + tool('cancel', 'sched-exceptions', 'Cancel classes') + tool('copy', 'sched-copy', 'Copy from school') + '</div>' + backOnHtml(ctx);
     if (at.view === 'class') return tools + formHtml(ctx);
     if (at.view === 'cancel') return tools + cancelHtml(ctx);
     if (at.view === 'copy') return tools + copyHtml(ctx);
@@ -80,9 +82,35 @@
     var blocks = schools(ctx).map(function (id) {
       var rows = live.templates.filter(function (row) { return row.location_id === id && row.active !== false && (!row.ends_on || row.ends_on >= ctx.asOf); });
       if (!rows.length) return '';
-      return '<details' + (schools(ctx).length === 1 ? ' open' : '') + '><summary><strong>' + esc(schoolName(id)) + '</strong> <span class="meta">' + classes(rows.length) + '</span></summary><div class="cc-list">' + rows.map(function (row) { return templateRow(ctx, row); }).join('') + '</div></details>';
+      return '<details' + (schools(ctx).length === 1 ? ' open' : '') + '><summary><strong>' + esc(schoolName(id)) + '</strong> <span class="meta">' + classes(rows.length) + '</span></summary>' + extendHtml(ctx, id, rows) + '<div class="cc-list">' + rows.map(function (row) { return templateRow(ctx, row); }).join('') + '</div></details>';
     }).join('');
     return tools + '<section class="card sched-manager" id="sched-manager"><h2>Weekly classes</h2>' + (blocks || '<p class="quiet">No weekly classes at this school yet.</p>') + '</section>';
+  }
+
+  /** "Aug 31, 2027". A last day can be a year away, so the year is always said. */
+  function dayAndYear(ctx, iso) { return ctx.rules.prettyDate(iso).replace(/^\w+, /, '') + ', ' + iso.slice(0, 4); }
+
+  function extendOn(id) {
+    return !!live.extend && live.extend.available && live.extend.schools.some(function (row) { return row.locationId === id && row.on; });
+  }
+  /** The switch that keeps this school's weekly classes going, and what it does not cover. */
+  function extendHtml(ctx, id, rows) {
+    if (!live.extend || !live.extend.available) return '';
+    var esc = ctx.esc;
+    var on = extendOn(id);
+    var ends = rows.filter(function (row) { return row.ends_on; }).map(function (row) { return row.ends_on; }).sort();
+    return '<div class="sl-extend"><span><strong id="sl-extend-' + esc(id) + '">Keep classes on the calendar 8 weeks ahead</strong><span class="meta">' +
+      (on ? 'On. Every morning the next days are added, and days you canceled stay canceled.' : 'Off. Weekly classes stop when the last added week is over.') + '</span>' +
+      (ends.length ? '<span class="meta">' + (ends.length === rows.length ? 'Every class here has a last day' : classes(ends.length) + (ends.length === 1 ? ' has' : ' have') + ' a last day') +
+        (ends[0] === ends[ends.length - 1] ? ', ' + esc(dayAndYear(ctx, ends[0])) : ', the first on ' + esc(dayAndYear(ctx, ends[0]))) + '. ' + (ends.length === 1 ? 'It is' : 'They are') + ' never added past it.</span>' : '') + '</span>' +
+      (live.extend.mayChange ? '<button type="button" class="pill-toggle' + (on ? ' on' : '') + '" role="switch" aria-checked="' + on + '" aria-labelledby="sl-extend-' + esc(id) + '" data-act="sched-extend" data-school="' + esc(id) + '"' + (at.busy ? ' disabled' : '') + '><span class="pill-knob"></span></button>' : '') + '</div>';
+  }
+  /** Why a class is not kept going, while the switch is on. */
+  function leftAloneText(row) {
+    var one = !extendOn(row.location_id) || row.ends_on ? null : live.extend.leftAlone.filter(function (left) { return left.id === row.id; })[0];
+    if (!one) return '';
+    if (one.why === 'stopped') return 'Not added by itself: it has had no class for two weeks.';
+    return (one.days.length ? one.days.map(function (d) { return DAYS[d]; }).join(' and ') + ' not added by itself' : 'Not added by itself') + ': the last two were canceled. Put one back, or add 8 more weeks, to keep it going.';
   }
 
   function templateRow(ctx, row) {
@@ -91,7 +119,8 @@
     var teacher = teachers(row).join(', ') || 'No instructor';
     var short = !row.ends_on && (!through || through < addDays(ctx.asOf, 28));
     return '<div class="cc-row cc-done"><span><strong>' + esc(row.title) + '</strong><span class="meta">' + esc(daysOf(row).map(function (d) { return DAYS[d]; }).join(' ') + ' · ' + ctx.rules.prettyTime(row.start_local) + ' · ' + teacher) + '</span>' +
-      '<span class="meta">' + (through ? 'On the calendar through ' + esc(ctx.rules.prettyDate(through)) : 'Not on the calendar yet') + '</span></span><span>' +
+      '<span class="meta">' + (through ? 'On the calendar through ' + esc(dayAndYear(ctx, through)) : 'Not on the calendar yet') + (row.ends_on ? ' · Last day ' + esc(dayAndYear(ctx, row.ends_on)) : '') + '</span>' +
+      (leftAloneText(row) ? '<span class="meta sl-left">' + esc(leftAloneText(row)) + '</span>' : '') + '</span><span class="sl-acts">' +
       (short ? button('sched-more', 'Add 8 more weeks', ' data-id="' + esc(row.id) + '"', 'textbtn') : '') +
       button('sched-edit-series', 'Edit', ' data-id="' + esc(row.id) + '"', 'textbtn') + '</span></div>';
   }
@@ -394,7 +423,17 @@
       at.view = 'class';
       at.draft = draftFrom(template(cls ? cls.templateId : id), cls, ctx);
       ctx.ui.classOpen = '';
+      // The form is on the Schedule page. From Today, or anywhere else, that page has to open first.
+      if (ctx.openSchedule) ctx.openSchedule();
       ctx.render();
+      var draft = at.draft;
+      // Coming from Today, the weekly classes may not be here yet. Without them the form could only change this one day.
+      if (cls && cls.templateId && !draft.templateId) load(ctx).then(function () {
+        if (at.draft !== draft || !template(cls.templateId)) return;
+        var typed = { title: draft.title, startLocal: draft.startLocal, durationMin: draft.durationMin, capacity: draft.capacity, substitute: draft.substitute };
+        at.draft = Object.assign(draftFrom(template(cls.templateId), cls, ctx), typed);
+        ctx.render();
+      });
       return true;
     }
     if (act === 'sched-save') {
@@ -451,6 +490,16 @@
         return post(ctx, '/v1/schedule/open-day', { locationId: schoolId, on: at.day || ctx.asOf }).then(function (res) {
           if (res.ok && res.body && res.body.persisted) ctx.toast('ok', 'The day is open. ' + classes(res.body.restored) + ' back on.' + restoredText(res.body));
           else ctx.toast('bad', said(res, 'The day was not opened.'));
+        });
+      });
+    }
+    if (act === 'sched-extend') {
+      var turnOn = !extendOn(schoolId);
+      return run(ctx, function () {
+        return post(ctx, '/v1/schedule/extend', { locationId: schoolId, on: turnOn }).then(function (res) {
+          if (!(res.ok && res.body && res.body.persisted)) { ctx.toast('bad', said(res, 'This was not changed.')); return; }
+          ctx.toast(res.body.failed ? 'bad' : 'ok', !turnOn ? 'Off. Classes already on the calendar stay there.'
+            : 'On. ' + (res.body.added ? classes(res.body.added) + ' added to the calendar.' : 'Nothing had to be added today.') + (res.body.failed ? ' ' + classes(res.body.failed) + ' could not be added. They are tried again tomorrow morning.' : ''));
         });
       });
     }
