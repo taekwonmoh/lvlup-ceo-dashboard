@@ -133,12 +133,20 @@ create table if not exists gn_order_kids (
   waiver_signer text,
   waiver_version text,
   waiver_text_hash text,
+  made_kid boolean not null default false,
+  held boolean not null default false,
+  told_answer text check (told_answer in ('used', 'not_used')),
+  told_at timestamptz,
+  told_by text,
+  applied jsonb check (jsonb_typeof(applied) = 'object'),
   unique (order_id, n),
   constraint gn_order_kids_allergy_answer_chk check (allergies is null or no_allergies_on is null),
   constraint gn_order_kids_waiver_chk check ((waiver_signed_at is null) = (waiver_signer is null) and (waiver_signed_at is null) = (waiver_text_hash is null))
 );
 
 comment on table gn_order_kids is 'A child of one payment, as the family typed it, with the answers they gave. kid_id is the child on the lists. It can be a row that was joined to another one.';
+comment on column gn_order_kids.held is 'Typed on the website about a child we already had, or who has the same name as one. Anybody can type that, so who can pick up, who may not, and the emergency contact wait here until staff asked a parent on file.';
+comment on column gn_order_kids.applied is 'What of a held answer is on the child now. told_answer is what staff pressed, and is empty again when the family changes something.';
 
 -- One child on one date, and what it cost. Its line in the payments has this id as ref_id.
 create table if not exists gn_order_items (
@@ -178,6 +186,7 @@ alter table gn_spots add column if not exists refund_due_cents integer check (re
 alter table gn_spots add column if not exists used_move boolean not null default false;
 alter table gn_spots add column if not exists moved_from uuid references gn_spots (id);
 alter table gn_spots add column if not exists moved_difference_cents integer;
+alter table gn_spots add column if not exists kept_back_cents integer check (kept_back_cents >= 0);
 alter table gn_spots drop constraint if exists gn_spots_paid_how_check;
 alter table gn_spots add constraint gn_spots_paid_how_check check (paid_how in ('not_paid', 'gymdesk', 'other', 'card'));
 alter table gn_spots drop constraint if exists gn_spots_card_chk;
@@ -189,6 +198,7 @@ comment on column gn_spots.order_item_id is 'Paid by card in the CRM: paid_how i
 comment on column gn_spots.refund_due_cents is 'What was owed back when the child was taken off, by the rule or by a manager. The refund itself is in the payments.';
 comment on column gn_spots.used_move is 'The child was moved too late for a refund, so there is none later either.';
 comment on column gn_spots.moved_difference_cents is 'After a move: what the new date costs more, or less, than was paid. Nobody was charged or given anything for it.';
+comment on column gn_spots.kept_back_cents is 'The money went back and staff said the child still comes. How much had gone back then, so the page asks again when more does.';
 
 -- The same as in 223, and a card payment is never lost when two lines become one.
 create or replace function gn_join_kids(keep_id uuid, gone_id uuid, who text) returns void
@@ -230,7 +240,9 @@ begin
     when g.parent_email is not null and not (lower(btrim(g.parent_email)) = any (emails)) and not (one_parent and k.parent_email is null) then 'Another parent email: ' end;
   if kind is not null then also := also || (kind || concat_ws(' ', g.parent_name, g.parent_phone, g.parent_email)); end if;
   -- A parent on file could always pick up, so that stays true.
-  if g.parent_name is not null and not one_parent and not (replace(gn_name(g.parent_name), ' ', '') = any (names)) then
+  -- Not somebody who only paid on the website for a child with this name: nobody asked the parent on file yet.
+  if g.parent_name is not null and not one_parent and not (replace(gn_name(g.parent_name), ' ', '') = any (names))
+     and not exists (select 1 from gn_order_kids c where c.kid_id = gone_id and c.held and c.told_answer is null) then
     more := jsonb_build_array(jsonb_build_object('name', g.parent_name, 'phone', coalesce(g.parent_phone, ''), 'relation', 'Parent'));
   end if;
   if (g.emergency_name is not null or g.emergency_phone is not null) and (k.emergency_name is not null or k.emergency_phone is not null)

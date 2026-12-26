@@ -25,11 +25,12 @@ import { priceCharge } from './billing-rules.ts';
 import { assertSchoolNotPaused } from './charge-ledger.ts';
 import { sqlClaimStore, type ClaimStore } from './gateway-claim.ts';
 import { audit, type Answer, type Db } from './gn-access.ts';
-import { keepAnswers, studentAllergies, type Care, type Signed } from './gn-answers.ts';
+import { careOf, waiverOf, type Care, type Signed } from './gn-answers.ts';
 import { KID, kidOfStudent, lockLiveKid, type KidRow } from './gn-kids.ts';
 import { CAMP_PAY, familyLink, ITEM_WENT_BACK } from './gn-places.ts';
 import { bookSettings, CampRefusal, goodToKnow, loadPrices, placeWords, priceOf, refundWords, whenWords, type Price, type PriceBook, type Special } from './gn-prices.ts';
 import { findSessions, lockSessions, type Session } from './gn-sessions.ts';
+import { keepOrHold, payerCanPickUp } from './gn-told.ts';
 import { sameName, type GnLocation, type Kind } from './gn-words.ts';
 import { CLAIM_ANSWER, whyDeclined, type CardAnswer, type PartyDeps } from './party-orders.ts';
 import { NOTHING, type PartyEnv } from './party-times.ts';
@@ -89,13 +90,15 @@ const CATEGORY: Record<Kind, string> = { summer_week: 'gn_summer_camp', no_schoo
 const isPerson = (email: string) => email.toLowerCase() !== PARTY_EMAIL;
 
 // ---------------------------------------------------------------------------
-// Who is on file. Only a name together with a parent's own email or phone counts.
+// Who is on file. Only a name together with a parent's own email or phone counts, and the birth
+// date when both have one. Anybody can type these, so no answer to the website says what was found.
 // ---------------------------------------------------------------------------
 
 type Contact = { email: string; phone: string };
-type OnFile = { first: string; last: string; contacts: Array<{ email: string | null; phone: string | null }> };
-function isThisChild(row: OnFile, child: Pick<OrderChild, 'first' | 'last'>, buyer: Contact): boolean {
+type OnFile = { first: string; last: string; birth_date: string | null; contacts: Array<{ email: string | null; phone: string | null }> };
+function isThisChild(row: OnFile, child: Pick<OrderChild, 'first' | 'last' | 'birthDate'>, buyer: Contact): boolean {
   if (!sameName(`${row.first} ${row.last}`, `${child.first} ${child.last}`)) return false;
+  if (row.birth_date && child.birthDate && row.birth_date !== child.birthDate) return false;
   const phone = digits(buyer.phone), email = buyer.email.trim().toLowerCase();
   return row.contacts.some(one => (phone.length === 10 && digits(one.phone) === phone) || (email !== '' && isPerson(email) && String(one.email ?? '').trim().toLowerCase() === email));
 }
@@ -103,14 +106,17 @@ function isThisChild(row: OnFile, child: Pick<OrderChild, 'first' | 'last'>, buy
 /** SQL: the parents of student `m`, as [{email, phone}]. */
 const PARENTS = `coalesce((select jsonb_agg(jsonb_build_object('email', g.email, 'phone', g.phone)) from guardian_families gf join guardians g on g.id = gf.guardian_id where gf.family_id = m.family_id), '[]')`;
 
-/** Which of these children are in After School now. One read for all, so an answer takes as long for a stranger as for a member. */
-async function inAfterSchool(db: Db, children: OrderChild[], buyer: Contact | null, today: string): Promise<Map<string, string>> {
+/**
+ * Which of these children are in After School now. One read for all, so an answer takes as long for
+ * a stranger as for a member. On the website the birth date has to be on file and the same.
+ */
+async function inAfterSchool(db: Db, children: OrderChild[], buyer: Contact | null, today: string, website: boolean): Promise<Map<string, string>> {
   const found = new Map<string, string>();
   const ids = (await afterSchoolStudents(db, today)).map(student => student.memberId);
   if (!ids.length) return found;
-  const rows = (await db.query(`select m.id::text as id, k.id::text as kid_id, m.first_name as first, m.last_name as last, ${PARENTS} as contacts from members m left join gn_kids k on k.member_id = m.id where m.id = any($1::uuid[])`, [ids])).rows;
+  const rows = (await db.query(`select m.id::text as id, k.id::text as kid_id, m.first_name as first, m.last_name as last, m.birth_date::text as birth_date, ${PARENTS} as contacts from members m left join gn_kids k on k.member_id = m.id where m.id = any($1::uuid[])`, [ids])).rows;
   for (const child of children) {
-    const hit = rows.find(row => (child.memberId ? row.id === child.memberId : child.kidId ? row.kid_id === child.kidId : buyer && isThisChild(row as OnFile, child, buyer)));
+    const hit = rows.find(row => (child.memberId ? row.id === child.memberId : child.kidId ? row.kid_id === child.kidId : buyer && isThisChild(row as OnFile, child, buyer) && (!website || (row.birth_date && row.birth_date === child.birthDate))));
     if (hit) found.set(child.ref, String(hit.id));
   }
   return found;
@@ -119,11 +125,11 @@ async function inAfterSchool(db: Db, children: OrderChild[], buyer: Contact | nu
 /** Children in this payment who have a place on a date already, or one that is being checked. */
 async function alreadyThere(db: Db, sessions: Session[], children: OrderChild[], buyer: Contact | null): Promise<Array<{ ref: string; sessionId: string }>> {
   const rows = (await db.query(
-    `select p.session_id::text as session_id, k.id::text as kid_id, k.member_id::text as member_id, coalesce(m.first_name, k.first_name) as first, coalesce(m.last_name, k.last_name) as last,
+    `select p.session_id::text as session_id, k.id::text as kid_id, k.member_id::text as member_id, coalesce(m.first_name, k.first_name) as first, coalesce(m.last_name, k.last_name) as last, coalesce(m.birth_date, k.birth_date)::text as birth_date,
             jsonb_build_array(jsonb_build_object('email', k.parent_email, 'phone', k.parent_phone)) || case when m.id is null then '[]' else ${PARENTS} end as contacts
        from gn_spots p join gn_kids k on k.id = p.kid_id left join members m on m.id = k.member_id where p.status = 'on' and p.session_id = any($1::uuid[])
      union all
-     select i.session_id::text, c.asked_kid_id::text, coalesce(c.asked_member_id, c.after_school_member_id)::text, c.first_name, c.last_name, jsonb_build_array(jsonb_build_object('email', o.buyer_email, 'phone', o.buyer_phone))
+     select i.session_id::text, c.asked_kid_id::text, coalesce(c.asked_member_id, c.after_school_member_id)::text, c.first_name, c.last_name, c.birth_date::text, jsonb_build_array(jsonb_build_object('email', o.buyer_email, 'phone', o.buyer_phone))
        from gn_order_items i join gn_orders o on o.id = i.order_id join gn_order_kids c on c.id = i.order_kid_id where o.status = 'checking' and i.session_id = any($1::uuid[])`, [sessions.map(session => session.id)])).rows;
   return children.flatMap(child => child.sessionIds.filter(id => rows.some(row => row.session_id === id && (
     (child.kidId && row.kid_id === child.kidId) || (child.memberId && row.member_id === child.memberId) || (buyer && isThisChild(row as OnFile, child, buyer))))).map(sessionId => ({ ref: child.ref, sessionId })));
@@ -134,12 +140,12 @@ async function alreadyThere(db: Db, sessions: Session[], children: OrderChild[],
 // ---------------------------------------------------------------------------
 
 export type Plan = { quote: CampQuote; items: Array<{ child: OrderChild; session: Session; price: Price }>; afterSchool: Map<string, string> };
-type Ask = { locationId: string; children: OrderChild[]; buyer: Contact | null; today: string; sessions: Map<string, Session>; book?: PriceBook };
+type Ask = { locationId: string; children: OrderChild[]; buyer: Contact | null; today: string; sessions: Map<string, Session>; channel: 'online' | 'desk'; book?: PriceBook };
 
 /** Today's price of every child on every date, and the card fee this location passes on, split over them to the cent. */
 export async function planCamp(db: Db, ask: Ask): Promise<Plan> {
   const book = ask.book ?? await loadPrices(db);
-  const afterSchool = await inAfterSchool(db, ask.children, ask.buyer, ask.today);
+  const afterSchool = await inAfterSchool(db, ask.children, ask.buyer, ask.today, ask.channel === 'online');
   const items = ask.children.flatMap(child => child.sessionIds.map(id => {
     const session = ask.sessions.get(id)!;
     const price = priceOf(book, session, ask.today, { inAfterSchool: afterSchool.has(child.ref), special: child.special });
@@ -196,18 +202,24 @@ function assertPlaces(sessions: Map<string, Session>, children: OrderChild[]): v
   throw new CampRefusal(409, 'full', `${words} Nothing was booked and nothing was charged.`, { sessionIds: short.map(session => session.id) });
 }
 
-async function assertNotThere(db: Db, sessions: Map<string, Session>, children: OrderChild[], buyer: Contact | null): Promise<void> {
+/** The website never says which child, or which date: whoever typed the name may be anybody. The desk hears all of it. */
+async function assertNotThere(db: Db, sessions: Map<string, Session>, children: OrderChild[], buyer: Contact | null, channel: 'online' | 'desk'): Promise<void> {
   const places = await alreadyThere(db, [...sessions.values()], children, buyer);
   if (!places.length) return;
+  if (channel === 'online') throw new CampRefusal(409, 'call_us', `We could not book this online. ${NOTHING} Call us at ${PARTY_PHONE}.`);
   const words = places.map(place => `${children.find(child => child.ref === place.ref)!.first} is already on ${placeWords(sessions.get(place.sessionId)!)}.`).join(' ');
   throw new CampRefusal(409, 'already_on', `${words} ${NOTHING}`, { places });
 }
 
-/** The price of a set of dates. Spots are looked at too, so a family hears about a full week before typing a card. */
-export async function quoteCamp(db: Db, input: { locationId: string; children: OrderChild[]; buyer: Contact | null; today: string; may: (session: Session) => boolean }): Promise<CampQuote> {
+/**
+ * The price of a set of dates. Spots are looked at too, so a family hears about a full week before
+ * typing a card. Whether a child is on a date already is only said to the desk. The website looks
+ * at that when somebody pays, before the card is charged.
+ */
+export async function quoteCamp(db: Db, input: { locationId: string; children: OrderChild[]; buyer: Contact | null; today: string; channel: 'online' | 'desk'; may: (session: Session) => boolean }): Promise<CampQuote> {
   const sessions = await readDates(db, input.locationId, input.children, input.may);
   assertPlaces(sessions, input.children);
-  await assertNotThere(db, sessions, input.children, input.buyer);
+  if (input.channel === 'desk') await assertNotThere(db, sessions, input.children, input.buyer, 'desk');
   return (await planCamp(db, { ...input, sessions })).quote;
 }
 
@@ -236,7 +248,7 @@ function placeClaimStore(pool: SqlPool, draft: Draft): ClaimStore {
         `select 1 from gn_orders where location_id = $1 and lower(buyer_email) = lower($2) and status = 'checking' limit 1`, [draft.locationId, draft.buyer.email])).rowCount) {
         throw new CampRefusal(409, 'payment_being_checked', 'An earlier payment of yours is still being checked. Do not pay again. Call us and we will tell you if it went through.');
       }
-      await assertNotThere(client, sessions, draft.children, draft.buyer);
+      await assertNotThere(client, sessions, draft.children, draft.buyer, draft.channel);
       assertPlaces(sessions, draft.children);
       // Somebody may have changed a price between the quote and now.
       const plan = await planCamp(client, { ...draft, sessions });
@@ -363,7 +375,6 @@ async function putOnLists(client: Sql, order: CampOrder): Promise<void> {
   const added = new Map<string, number>();
   for (const child of kids) {
     const kid = await childOnFile(client, order, child);
-    await client.query(`update gn_order_kids set kid_id = $2 where id = $1`, [child.id, kid.id]);
     for (const item of items.filter(one => one.order_kid_id === child.id)) {
       const session = sessions.get(item.session_id)!;
       const there = (await client.query(`select 1 from gn_spots where session_id = $1 and kid_id = $2 and status = 'on'`, [session.id, kid.id])).rowCount;
@@ -400,21 +411,22 @@ export async function giveSpot(client: Sql, spot: { session: Session; kid: KidRo
 /**
  * The child on the lists, locked. The one the desk chose, the After School student, or a child of
  * Go Ninja with this name and this email or phone. Otherwise a new line, and the lists say when
- * another child has the same name. What was typed is added and never takes a warning away.
+ * another child has the same name. What was typed is added and never takes a warning away. What
+ * the website says about a child we already have waits until staff asked a parent (gn-told.ts).
  */
 async function childOnFile(client: Sql, order: CampOrder, child: Record<string, any>): Promise<KidRow> {
   const student = child.asked_member_id ?? (child.asked_kid_id ? null : child.after_school_member_id);
   let kid = student ? await kidOfStudent(client, String(student), order.locationId, order.recordedBy) : child.asked_kid_id ? await lockLiveKid(client, String(child.asked_kid_id)) : null;
   if (!kid) {
     const rows = (await client.query(
-      `select k.id::text as kid_id, k.member_id::text as member_id, coalesce(m.first_name, k.first_name) as first, coalesce(m.last_name, k.last_name) as last,
+      `select k.id::text as kid_id, k.member_id::text as member_id, coalesce(m.first_name, k.first_name) as first, coalesce(m.last_name, k.last_name) as last, coalesce(m.birth_date, k.birth_date)::text as birth_date,
               jsonb_build_array(jsonb_build_object('email', k.parent_email, 'phone', k.parent_phone)) || case when m.id is null then '[]' else ${PARENTS} end as contacts
          from gn_kids k left join members m on m.id = k.member_id where k.joined_to is null
        union all
-       select null, m.id::text, m.first_name, m.last_name, ${PARENTS} from members m
+       select null, m.id::text, m.first_name, m.last_name, m.birth_date::text, ${PARENTS} from members m
         where m.location_id in ('goninjaW', 'goninjaV') and m.status::text not in ('cancelled', 'inactive') and not exists (select 1 from gn_kids k where k.member_id = m.id)
        order by 2 nulls last, 1`)).rows;
-    const hit = rows.find(row => isThisChild(row as OnFile, { first: child.first_name, last: child.last_name }, order.buyer));
+    const hit = rows.find(row => isThisChild(row as OnFile, { first: child.first_name, last: child.last_name, birthDate: child.birth_date ?? null }, order.buyer));
     if (hit) kid = hit.kid_id ? await lockLiveKid(client, hit.kid_id) : await kidOfStudent(client, hit.member_id, order.locationId, order.recordedBy);
   }
   const isNew = !kid;
@@ -426,14 +438,10 @@ async function childOnFile(client: Sql, order: CampOrder, child: Record<string, 
     kid = (await client.query(`${KID} where k.id = $1`, [id])).rows[0] as KidRow;
     await audit(client, { by: order.recordedBy, action: 'gn_kid_added', entity: 'gn_kid', id: String(id), locationId: order.locationId, text: 'Added this child with a booking.', more: { orderId: order.id } });
   }
-  await keepAnswers(client, kid, { answers: careOf(child), before: null, by: order.recordedBy, from: isNew ? null : order.buyer.name, studentSays: await studentAllergies(client, kid.member_id), waiver: waiverOf(child) });
+  await client.query(`update gn_order_kids set kid_id = $2, made_kid = $3 where id = $1`, [child.id, kid.id, isNew]);
+  await keepOrHold(client, kid, { ...child, kid_id: String(kid.id), made_kid: isNew }, { care: careOf(child), before: null, by: order.recordedBy, buyerName: order.buyer.name, desk: order.channel === 'desk', waiver: waiverOf(child) });
   return (await client.query(`${KID} where k.id = $1`, [kid.id])).rows[0] as KidRow;
 }
-
-export const careOf = (child: Record<string, any>): Care => ({
-  allergies: child.allergies ?? null, noAllergies: !!child.no_allergies_on, emergencyName: child.emergency_name ?? null, emergencyPhone: child.emergency_phone ?? null, pickup: child.pickup ?? [], mayNot: child.may_not ?? [],
-});
-export const waiverOf = (child: Record<string, any>) => (child.waiver_signed_at ? { on: new Date(child.waiver_signed_at), signer: String(child.waiver_signer), version: String(child.waiver_version) } : null);
 
 // ---------------------------------------------------------------------------
 // Looking again.
@@ -476,21 +484,6 @@ export async function finishCampOrders(pool: SqlPool): Promise<{ found: number; 
   return { found: rows.length, finished, refunded: await dropRefundedPlaces(pool) };
 }
 
-/**
- * Which lines of a camp payment a refund is for: the children who were taken off, or never had a
- * spot, when the amount is exactly theirs, or when it is only one. Null: over the whole payment.
- */
-export async function takenOffLines(db: Pick<Sql, 'query'>, paid: { lines: Array<{ lineNo: number; refId: string | null }> }, left: (lineNo: number) => number, refundCents: number): Promise<number[] | null> {
-  const off = new Set((await db.query(
-    `select i.id::text as id from gn_order_items i where i.id::text = any($1::text[]) and not exists (select 1 from gn_spots p where p.order_item_id = i.id and p.status = 'on')`,
-    [paid.lines.map(line => line.refId).filter(Boolean)])).rows.map(row => String(row.id)));
-  const lines = paid.lines.filter(line => line.refId && off.has(line.refId) && left(line.lineNo) > 0).map(line => line.lineNo);
-  if (!lines.length) return null;
-  if (lines.reduce((sum, lineNo) => sum + left(lineNo), 0) === refundCents) return lines;
-  const one = lines.find(lineNo => left(lineNo) === refundCents) ?? (lines.length === 1 && left(lines[0]) > refundCents ? lines[0] : null);
-  return one == null ? null : [one];
-}
-
 // ---------------------------------------------------------------------------
 // What the family sees.
 // ---------------------------------------------------------------------------
@@ -527,15 +520,18 @@ export const placeView = (place: Place) => {
   };
 };
 
+/** Whether the desk lets the person who paid take the child. When that is not a parent on file, somebody calls that parent first. */
+export const pickupWords = (can: boolean) => ({ youCanPickUp: can, pickupWords: can ? null : 'We will call the parent we have on file before you can pick up.' });
+
 export async function campConfirmation(db: Db, order: CampOrder, places: Place[], deps: PartyDeps): Promise<Record<string, unknown>> {
   const place = partyPlace(order.locationId), settings = await bookSettings(db, order.locationId);
   const children = [...new Set(places.map(one => one.orderKidId))].map(id => places.filter(one => one.orderKidId === id));
   const call = places.filter(one => one.status === 'call');
   const live = places.some(one => one.status === 'on');
-  const kinds = [...new Set(places.map(one => one.session.kind))];
+  const kinds = [...new Set(places.map(one => one.session.kind))], may = await payerCanPickUp(db, order.id);
   return {
     invoiceNumber: order.invoiceNumber, paidOn: order.createdOn, locationId: order.locationId, school: place.school, placeName: place.placeName, address: place.address, mapUrl: place.mapUrl, buyerName: order.buyer.name,
-    children: children.map(mine => ({ first: mine[0].first, places: mine.map(placeView) })),
+    children: children.map(mine => ({ first: mine[0].first, ...pickupWords(may.get(mine[0].orderKidId) !== false), places: mine.map(placeView) })),
     lines: [
       ...order.quote.lines.map(line => ({ label: `${line.name}, ${line.when}, ${line.child}`, amountCents: line.cents })),
       ...(order.quote.cardFeeCents ? [{ label: 'Card fee', amountCents: order.quote.cardFeeCents }] : []),

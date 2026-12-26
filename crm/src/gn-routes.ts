@@ -7,11 +7,12 @@
 import { afterSchool } from './after-school.ts';
 import { chicagoToday } from './dates.ts';
 import { door, GnRefusal, notFound, type Answer, type Ctx, type GnInput } from './gn-access.ts';
-import { booking, deskBook, deskCard, deskOrder, deskQuote, giveDate, moveAnswered, openSession, priceSession, saveBooking, savePrices } from './gn-booking-staff.ts';
+import { booking, deskBook, deskCard, deskOrder, deskQuote, giveDate, keepSpot, moveAnswered, openSession, priceSession, saveBooking, savePrices } from './gn-booking-staff.ts';
 import { findAnyone } from './gn-find.ts';
 import { changeKid, findKids, sameKid } from './gn-kids.ts';
 import { addSession, cancelSession, changeSpots, editSession, listSessions, roster, switches } from './gn-sessions.ts';
-import { addKid, changeSpot, moveSpot, removeSpot, studentSpots } from './gn-spots.ts';
+import { addKid, changeSpot, moveSpot, putBack, removeSpot, studentSpots } from './gn-spots.ts';
+import { answerTold } from './gn-told.ts';
 import { checkIn, pickedUp, undoVisit } from './gn-visits.ts';
 
 /** `now` is only for tests around midnight and the clock changes. */
@@ -51,6 +52,9 @@ function run(ctx: Ctx, method: string, parts: string[]): Promise<Answer> {
     case 'PATCH spots/:id': return changeSpot(ctx, id);
     case 'POST spots/:id/remove': return removeSpot(ctx, id);
     case 'POST spots/:id/move': return moveSpot(ctx, id);
+    case 'POST spots/:id/back': return putBack(ctx, id);
+    case 'POST spots/:id/keep': return keepSpot(ctx, id);
+    case 'POST told/:id': return answerTold(ctx, id);
     case 'GET booking': return booking(ctx);
     case 'PUT booking': return saveBooking(ctx);
     case 'PUT prices': return savePrices(ctx);

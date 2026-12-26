@@ -219,18 +219,21 @@ export async function roster(ctx: Ctx, id: string): Promise<Answer> {
   if (asked && !days.includes(asked)) throw refuse(400, 'bad_date', 'This camp is not on that day.');
   const on = asked || days.find(day => day >= today) || days[days.length - 1];
   const off = (await pool.query(
-    `select p.id::text as id, p.off_by, p.off_at, p.off_reason, p.refund_due_cents, coalesce(m.first_name, k.first_name) as first_name, coalesce(m.last_name, k.last_name) as last_name
+    `select p.id::text as id, p.off_by, p.off_at, p.off_reason, p.refund_due_cents, p.order_item_id::text as item_id, ${versionSql('p.updated_at')} as version,
+            p.order_item_id is not null and not exists (select 1 from gn_spots x where (x.order_item_id = p.order_item_id and x.status = 'on') or x.moved_from = p.id) as last, coalesce(m.first_name, k.first_name) as first_name, coalesce(m.last_name, k.last_name) as last_name
        from gn_spots p join gn_kids k on k.id = p.kid_id left join members m on m.id = k.member_id where p.session_id = $1 and p.status = 'off' order by p.off_at desc, p.id`, [id])).rows;
   const name = await staffNames(pool, off.map(row => row.off_by));
-  const back = isDesk(actor) ? await spotPayments(pool, off.filter(row => row.refund_due_cents != null).map(row => row.id), today) : new Map<string, Payment>();
-  const owed = (row: Record<string, any>) => { const paid = back.get(row.id); return paid ? { dueCents: Number(row.refund_due_cents), wentBackCents: paid.wentBackCents, paymentRef: paid.paymentRef } : null; };
+  const back = isDesk(actor) ? await spotPayments(pool, off.filter(row => row.item_id).map(row => row.id), today) : new Map<string, Payment>();
+  const owed = (row: Record<string, any>) => { const paid = back.get(row.id); return paid && row.refund_due_cents != null ? { dueCents: Number(row.refund_due_cents), wentBackCents: paid.wentBackCents, paymentRef: paid.paymentRef } : null; };
   return {
     status: 200,
     body: {
       session: await sessionView(pool, actor, id, today), on, canCheckIn: session.status === 'on' && on === today,
       may: { spots: true, addKid: isDesk(actor), same: isDesk(actor), editDate: isManager(actor), facts: true, takeOffMayNot: isManager(actor), cancelDate: isManager(actor), paidOther: isOwnerActor(actor), giveAllBack: isManager(actor), website: isManager(actor) },
       kids: await rosterRows(pool, actor, today, id, on),
-      off: off.map(row => ({ spotId: row.id, name: `${row.first_name} ${row.last_name}`.trim(), by: name(row.off_by), at: row.off_at ? new Date(row.off_at).toISOString() : null, reason: row.off_reason || '', refund: owed(row) })),
+      off: off.map(row => ({ spotId: row.id, name: `${row.first_name} ${row.last_name}`.trim(), by: name(row.off_by), at: row.off_at ? new Date(row.off_at).toISOString() : null, reason: row.off_reason || '', refund: owed(row),
+        version: row.version, itemId: row.item_id ?? null, sessionId: id, kind: session.kind, canPutBack: isDesk(actor) && row.last === true && back.get(row.id)?.wentBackCents === 0 && (session.status !== 'on' || session.to >= today),
+      })),
       changes: await spotChanges(pool, id, 20),
     },
   };

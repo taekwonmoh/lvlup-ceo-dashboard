@@ -9,6 +9,8 @@
  */
 import { reopenRefundedBills, reopenReturnedBill, reopenSettledBills } from './billing-items.ts';
 import { asDay } from './dates.ts';
+import { CrmError } from './errors.ts';
+import { campRefundLines } from './gn-owed.ts';
 import type { Queryable } from './payment-link.ts';
 import { splitCents, TUITION_KINDS } from './payments-ledger.ts';
 import { addPaymentTask } from './payment-tasks.ts';
@@ -385,7 +387,7 @@ export async function saveOutsideMoneyBack(client: Sql, paid: PaidPayment, back:
   const taken = (await loadMoneyTaken(client, [paid.paymentRef])).get(paid.paymentRef) || { cents: 0, lines: [] };
   const cents = Math.min(back.amountCents ?? paid.totalCents, paid.totalCents - taken.cents);
   if (cents <= 0) return 0;
-  const lines = splitRefund(paid.lines, taken.lines, cents);
+  const lines = splitItemRefund(paid.lines, taken.lines, cents, await campLinesOf(client, paid, taken.lines, cents));
   const saved = await saveMoneyBack(client, {
     claimKey: back.claimKey, type: back.type, paid, lines, on: back.on,
     transactionId: back.transactionId, invoiceNumber: null, reason: back.reason, actorEmail: 'authorize.net',
@@ -398,6 +400,17 @@ export async function saveOutsideMoneyBack(client: Sql, paid: PaidPayment, back:
     await reopenSettledBills(client, { paymentRef: paid.paymentRef, kinds: TUITION_KINDS, backCents: tuition, why });
   }
   return saved ? cents : 0;
+}
+
+/** A part of a camp payment comes off the child who was taken off, when that is clear. Otherwise it is spread, and the Camps page asks about every child it touched. */
+async function campLinesOf(client: Sql, paid: PaidPayment, taken: MoneyLine[], cents: number): Promise<number[]> {
+  const all = paid.lines.map(line => line.lineNo);
+  if (paid.source !== 'camp') return all;
+  const left = (lineNo: number) => linesTotal(paid.lines.filter(line => line.lineNo === lineNo)) - linesTotal(taken.filter(line => line.lineNo === lineNo));
+  try { return await campRefundLines(client, paid, left, cents, null) ?? all; } catch (err) {
+    if (err instanceof CrmError) return all;
+    throw err;
+  }
 }
 
 /**

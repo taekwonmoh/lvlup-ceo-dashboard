@@ -10,6 +10,7 @@
  *   GET  /v1/goninja/orders/:key
  *   POST /v1/goninja/orders/:id/place       a spot for a child who was paid for and has none
  *   POST /v1/goninja/moves/:itemId/done     a family's question about moving is answered
+ *   POST /v1/goninja/spots/:id/keep         the money went back, and the child still comes
  *
  * Only an owner turns booking on or saves a waiver. A manager sets prices and opens dates. Nothing
  * here gives money back: it says what is owed, and staff press the ordinary refund.
@@ -30,6 +31,8 @@ import {
   ANY_DAY, bookSettings, CampRefusal, fullPrice, HIGHEST_CENTS, loadPrices, LOWEST_CENTS, openDates, placeWords, priceVersion, refundWords, switchColumn, whyClosed, type Special,
 } from './gn-prices.ts';
 import { assertLive, findSessions, lockSessions, mySession, sessionView, withSession, type Session } from './gn-sessions.ts';
+import { lockSpot, whereIsSpot } from './gn-spots.ts';
+import { toldRows } from './gn-told.ts';
 import { isDay, isKind, KIND_NAMES, KINDS, signUpWords, tidy, type GnLocation, type Kind } from './gn-words.ts';
 import { closePaymentTask } from './payment-tasks.ts';
 import { merchantAccountFor } from './billing.ts';
@@ -95,10 +98,16 @@ async function attention(ctx: Ctx, locationId: GnLocation): Promise<Record<strin
   const owed = (await pool.query(
     `select x.*, p.id::text as spot_id, p.session_id::text as session_now, p.off_at, least(p.refund_due_cents, x.cents + x.fee_cents - x.went_back)::int as owed from gn_spots p join lateral (${PAID_ITEM} where i.id = p.order_item_id) x on true
       where p.status = 'off' and x.location_id = $1 and p.refund_due_cents > 0 and x.went_back < x.cents + x.fee_cents order by p.off_at, p.id limit 200`, [locationId])).rows;
-  const ids = [...without.map(row => row.bought), ...asked.flatMap(row => [row.session_now, row.asked_session]), ...owed.map(row => row.session_now)].filter(Boolean);
+  // Given back, canceled, or taken back by the bank, and the child is still on the list.
+  const back = (await pool.query(
+    `select x.*, p.id::text as spot_id, p.session_id::text as session_now, ${versionSql('p.updated_at')} as version,
+            (select b.entry_type from manual_payments b where b.refund_of = x.payment_ref::uuid and b.ref_id = x.item_id and b.entry_type <> 'payment' and b.status = 'paid' order by b.recorded_at desc limit 1) as how
+       from gn_spots p join lateral (${PAID_ITEM} where i.id = p.order_item_id) x on true
+      where p.status = 'on' and x.location_id = $1 and x.went_back > coalesce(p.kept_back_cents, 0) and exists (select 1 from gn_session_days d where d.session_id = p.session_id and d.on_day >= $2::date) order by p.id limit 200`, [locationId, today])).rows;
+  const ids = [...without.map(row => row.bought), ...asked.flatMap(row => [row.session_now, row.asked_session]), ...owed.map(row => row.session_now), ...back.map(row => row.session_now)].filter(Boolean);
   const sessions = new Map((ids.length ? await findSessions(pool, 's.id = any($1::uuid[])', [[...new Set(ids)]]) : []).map(session => [session.id, session]));
   const names = new Map((await pool.query(`select i.id::text as id, c.first_name || ' ' || c.last_name as name from gn_order_items i join gn_order_kids c on c.id = i.order_kid_id where i.id = any($1::uuid[])`,
-    [[...without, ...asked, ...owed].map(row => row.item_id)])).rows.map(row => [String(row.id), String(row.name)]));
+    [[...without, ...asked, ...owed, ...back].map(row => row.item_id)])).rows.map(row => [String(row.id), String(row.name)]));
   const refund = owed.length || without.length ? await mayRefund(pool, env as Record<string, unknown>, actor) : { can: false, note: null };
   const words = (id: string) => placeWords(sessions.get(id)!);
   const iso = (value: unknown) => new Date(value as string).toISOString();
@@ -119,9 +128,31 @@ async function attention(ctx: Ctx, locationId: GnLocation): Promise<Record<strin
       };
     }),
     refundsOwed: owed.map(row => ({
-      spotId: row.spot_id, child: names.get(row.item_id), date: words(row.session_now), buyerName: row.buyer_name, paymentRef: row.payment_ref ?? null, invoiceNumber: row.invoice_number, refundCents: Number(row.owed), canRefund: refund.can && !!row.payment_ref, refundNote: refund.note,
+      spotId: row.spot_id, itemId: row.item_id, child: names.get(row.item_id), date: words(row.session_now), buyerName: row.buyer_name, paymentRef: row.payment_ref ?? null, invoiceNumber: row.invoice_number, refundCents: Number(row.owed), canRefund: refund.can && !!row.payment_ref, refundNote: refund.note,
     })),
+    moneyBack: back.map(row => ({
+      spotId: row.spot_id, itemId: row.item_id, sessionId: row.session_now, kind: sessions.get(row.session_now)!.kind, version: row.version, child: names.get(row.item_id), date: words(row.session_now), buyerName: row.buyer_name, buyerPhone: row.buyer_phone,
+      invoiceNumber: row.invoice_number, paidCents: Number(row.cents) + Number(row.fee_cents), wentBackCents: Number(row.went_back), words: `${WENT_BACK[row.how] ?? 'The money went back.'} Is this child still coming?`,
+    })),
+    told: await toldRows(ctx, locationId),
   };
+}
+const WENT_BACK: Record<string, string> = { refund: 'The money went back.', void: 'The payment was canceled, so no money was taken.', return: 'The bank took the money back.', chargeback: 'The cardholder disputed the payment, and the bank took the money back.' };
+
+/** The money went back, and staff asked: the child still comes. Asked again when more goes back. */
+export async function keepSpot(ctx: Ctx, spotId: string): Promise<Answer> {
+  const { pool, actor, today } = ctx, sessionId = await whereIsSpot(ctx, spotId);
+  needDesk(actor, 'answer this');
+  const place = await withTx(pool, async client => {
+    const { session, spot } = await lockSpot(ctx, client, sessionId, spotId);
+    const item = spot.order_item_id ? (await client.query(`${PAID_ITEM} where i.id = $1`, [spot.order_item_id])).rows[0] : null, back = Number(item?.went_back ?? 0);
+    if (!back) throw refuse(409, 'changed', 'No money went back for this child. Nothing was changed.');
+    if (Number(spot.kept_back_cents ?? 0) === back) return session.locationId;
+    await client.query(`update gn_spots set kept_back_cents = $2, updated_by = $3, updated_at = clock_timestamp() where id = $1`, [spotId, back, actor.email]);
+    await audit(client, { by: actor.email, action: 'gn_spot_kept', entity: 'gn_spot', id: spotId, locationId: session.locationId, text: `$${(back / 100).toFixed(2)} went back for ${placeWords(session)}, and the child still comes.`, more: { itemId: item!.item_id, wentBackCents: back } });
+    return session.locationId;
+  });
+  return { status: 200, body: { session: await sessionView(pool, actor, sessionId, today), attention: await attention(ctx, place) } };
 }
 
 export async function saveBooking(ctx: Ctx): Promise<Answer> {
@@ -317,7 +348,7 @@ export function deskQuote(ctx: Ctx): Promise<Answer> {
   needDesk(ctx.actor, 'book for a caller');
   return campAnswers(async () => {
     const { pool, body, today } = ctx, { locationId, children } = await readCart(ctx, false), buyer = isObject(body.buyer) ? body.buyer : null;
-    return { status: 200, body: { ...await quoteCamp(pool, { locationId, children, today, may: deskMay(today), buyer: buyer ? { email: tidy(buyer.email).toLowerCase(), phone: tidy(buyer.phone) } : null }) } };
+    return { status: 200, body: { ...await quoteCamp(pool, { locationId, children, today, channel: 'desk', may: deskMay(today), buyer: buyer ? { email: tidy(buyer.email).toLowerCase(), phone: tidy(buyer.phone) } : null }) } };
   });
 }
 

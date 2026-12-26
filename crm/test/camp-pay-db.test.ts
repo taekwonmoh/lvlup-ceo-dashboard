@@ -291,16 +291,17 @@ test('one payment is for one location, and each location has its own bank accoun
   assert.deepEqual([verona.status, verona.body.confirmation.totalCents, verona.body.confirmation.school, gateway.sent.at(-1)!.login], [200, 29738, 'Verona', 'login-goninja-verona']);
 });
 
-test('After School price: only with the child’s name and a parent’s email or phone, and never a hint about who is a member', async () => {
+test('After School price: only with the child’s name, birth date, and a parent’s email or phone, and never a hint about who is a member', async () => {
   await afterSchoolStudent();
   const id = await addWeek({ kind: 'no_school_day', name: 'No School Day Camp', from: 30 });
-  const casey = (over = {}) => kid([id], { first: 'Casey', last: 'Student', afterSchool: true, ...over });
+  const casey = (over = {}) => kid([id], { first: 'Casey', last: 'Student', birthDate: '2017-09-01', afterSchool: true, ...over });
   const cents = async (child: any, who: any) => { const { body } = await quote({ children: [child], buyer: who }); return [body.lines[0].cents, body.lines[0].offWords, body.afterSchoolNotFound]; };
   assert.deepEqual(await cents(casey(), { email: 'morgan@example.test', phone: '' }), [3500, 'After School price', []]);
   assert.deepEqual(await cents(casey({ first: 'casey ' }), { email: '', phone: '608 555 0177' }), [3500, 'After School price', []]);
   assert.deepEqual(await cents(casey({ afterSchool: false }), { email: 'Morgan@example.test', phone: '' }), [3500, 'After School price', []], 'found by itself');
   const right = [7000, null, ['a']];
-  for (const [child, who] of [[casey(), buyer], [casey({ first: 'Nobody' }), { email: 'morgan@example.test', phone: '' }], [casey({ first: 'Nobody' }), buyer], [casey(), undefined], [casey(), { email: 'contact@letsgoninja.com', phone: '' }]]) {
+  for (const [child, who] of [[casey(), buyer], [casey({ first: 'Nobody' }), { email: 'morgan@example.test', phone: '' }], [casey({ first: 'Nobody' }), buyer], [casey(), undefined], [casey(), { email: 'contact@letsgoninja.com', phone: '' }],
+    [casey({ birthDate: '2017-09-02' }), { email: 'morgan@example.test', phone: '' }], [casey({ birthDate: null }), { email: 'morgan@example.test', phone: '608 555 0177' }]]) {
     assert.deepEqual(await cents(child, who), right, JSON.stringify([child, who]));
   }
   // What a stranger gets is word for word what somebody who made a child up gets.
@@ -322,7 +323,8 @@ test('the same child is not sold the same date twice, and somebody else with tha
   const [one, two] = [await addWeek(), await addWeek({ from: 67 })];
   assert.equal((await pay({ children: [kid([one])] })).status, 200);
   const twice = await pay({ children: [kid([one, two])], expectedTotalCents: 61534 });
-  assert.deepEqual([...code(twice), twice.body.places], [409, 'already_on', [{ ref: 'a', sessionId: one }]]);
+  assert.deepEqual([...code(twice), twice.body], [409, 'call_us', { error: { code: 'call_us', message: 'We could not book this online. Nothing was charged. Call us at (608) 602-4300.' } }]);
+  assert.equal(gateway.moneySent().length, 1);
   assert.equal((await pay({ children: [kid([two])] })).status, 200);
   assert.equal((await pool.query('select 1 from gn_kids')).rowCount, 1, 'the same family and name is the same child');
   assert.equal((await pay({ children: [kid([one])], buyer: { name: 'Lee Other', email: 'lee@example.test', phone: '608-555-0188' } })).status, 200);
@@ -335,6 +337,8 @@ test('what is typed is checked before any card is charged', async () => {
     ['bad_key', { key: 'short' }], ['bad_location', { locationId: 'waunakee' }], ['bad_name', { buyer: { ...buyer, name: '' } }], ['bad_email', { buyer: { ...buyer, email: 'x' } }], ['bad_phone', { buyer: { ...buyer, phone: '555' } }],
     ['no_places', { children: [] }], ['no_places', { children: [kid([])] }], ['bad_child', { children: [{ ...good, last: '' }] }], ['bad_birth_date', { children: [{ ...good, birthDate: null }] }], ['bad_birth_date', { children: [{ ...good, birthDate: day(3) }] }],
     ['bad_age', { children: [{ ...good, birthDate: '2024-01-01' }] }], ['same_twice', { children: [kid([id, id])] }], ['same_twice', { children: [good, { ...good, ref: 'b' }] }],
+    ['same_twice', { children: [kid([id], { first: 'Zoe' }), kid([id], { ref: 'b', first: 'Zoë' })] }], ['same_twice', { children: [kid([id], { last: 'O’Sample' }), kid([soon], { ref: 'b', last: 'O Sample' })] }],
+    ['full_name_needed', { children: [{ ...good, care: { ...good.care, mayNot: [{ name: 'Dad' }] } }] }],
     ['too_many', { children: Array.from({ length: 7 }, (_, i) => kid([id], { ref: `r${i}`, first: `Kid${String.fromCharCode(65 + i)}` })) }],
     ['allergies_needed', { children: [{ ...good, care: { ...good.care, allergies: '' } }] }], ['say_no_allergies', { children: [{ ...good, care: { ...good.care, allergies: 'None' } }] }], ['emergency_needed', { children: [{ ...good, care: { ...good.care, emergencyPhone: '' } }] }],
     ['bad_people', { children: [{ ...good, care: { ...good.care, mayNot: [{ name: 'pat sample' }] } }] }], ['must_agree', { agreed: false }], ['not_open', { children: [kid([soon])] }], ['not_open', { children: [kid([closed])] }], ['not_open', { children: [kid(['nope'])] }],

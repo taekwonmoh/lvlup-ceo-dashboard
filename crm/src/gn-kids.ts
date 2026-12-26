@@ -23,6 +23,7 @@ import {
   audit, GnRefusal, isDesk, needDesk, needManager, notFound, notOn, readPhone, readText, refuse, refuseCards, versionSql, type Answer, type Ctx, type Db,
 } from './gn-access.ts';
 import { AFTER_SCHOOL_AT, ageOn, closeTo, isDay, maybeOneName, nameWords, isFullName, phoneWords, sameName, saysSomething, tidy, WEEKDAYS, type GnLocation } from './gn-words.ts';
+import { loadTold, releaseHeld, type Told } from './gn-told.ts';
 import { joinName } from './names.ts';
 import { isUuid, withTx, type Sql } from './query.ts';
 import { SCHOOL_LIST } from './school-scope.ts';
@@ -46,6 +47,8 @@ export type KidView = {
   waiver: { on: string | null; note: string | null }; note: string; visit: unknown; twins: Twin[];
   /** Staff said these are another child. The page can bring the question back. */
   apart: Twin[];
+  /** Typed on the website and not confirmed by a parent on file. See gn-told.ts. */
+  told: Told[];
 };
 
 export type KidRow = Record<string, any>;
@@ -97,7 +100,7 @@ export async function loadKids(db: Db, actor: Actor, today: string, want: { kidI
       mayNot: list<MayNot>(row?.may_not),
       emergency: [...mine<Person & { from: From }>('emergency'), ...(row?.emergency_name || row?.emergency_phone ? [{ name: words(row.emergency_name), phone: words(row.emergency_phone), relation: '', from: 'goninja' as const }] : [])],
       grade: row?.grade ?? null, school: row?.school ?? null, arrives: row?.arrives ?? null, days: row?.days?.length ? WEEKDAYS.filter(day => row.days.includes(day)) : null,
-      waiver: { on: row?.waiver_on ?? null, note: row?.waiver_note ?? null }, note: words(row?.note), visit: null, twins: [], apart: [],
+      waiver: { on: row?.waiver_on ?? null, note: row?.waiver_note ?? null }, note: words(row?.note), visit: null, twins: [], apart: [], told: [],
     };
   };
   const byMemberId = new Map(members.map(row => [String(row.id), row]));
@@ -109,7 +112,7 @@ export async function loadKids(db: Db, actor: Actor, today: string, want: { kidI
   }
   for (const [id, member] of byMemberId) if (!byMember.has(id)) byMember.set(id, view(null, member));
   const all = [...new Set([...byKid.values(), ...byMember.values()])];
-  if (want.twins) await findTwins(db, actor, today, all);
+  if (want.twins) { await findTwins(db, actor, today, all); await loadTold(db, all, today); }
   for (const kid of all) {
     const listed = [...kid.mayNot, ...kid.twins.flatMap(twin => twin.mayNot)];
     for (const person of [...kid.parents, ...kid.pickup, ...kid.emergency]) if (listed.some(one => closeTo(person.name, one.name) === 'same')) person.barred = true;
@@ -418,7 +421,11 @@ export async function sameKid(ctx: Ctx): Promise<Answer> {
   await mayUse(one);
   if (same !== null && !(same === false && await isShown(ctx, one, other))) await mayUse(other);
   if (same === null && !(await isShown(ctx, one, other))) throw notFound();
-  const kidId = await withTx(pool, client => decide(client, actor, one, other, same));
+  const kidId = await withTx(pool, async client => {
+    const id = await decide(client, actor, one, other, same);
+    if (same === false) for (const which of [one.kidId, other.kidId].filter(Boolean)) await releaseHeld(client, which);
+    return id;
+  });
   return { status: 200, body: { kid: same ? await loadKid(pool, actor, today, kidId) : await viewOf(ctx, one) } };
 }
 

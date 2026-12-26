@@ -2,7 +2,8 @@
  * Give money back on a payment in the ledger.
  *
  * POST /v1/billing/payments/:paymentRef/refund
- *   { amountCents, reason, idempotencyKey, confirm: true }
+ *   { amountCents, reason, idempotencyKey, confirm: true, itemId? }
+ * itemId is only for a camp payment: the child and date the money is for. See gn-owed.ts.
  *
  * The browser says which payment and how much. The original amount, the school, the
  * Authorize.net account, the transaction, and the card's last four all come from the ledger
@@ -26,7 +27,7 @@ import { chargeUnconfirmed } from './billing-collect.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { canceledLines } from './event-orders.ts';
-import { takenOffLines } from './gn-orders.ts';
+import { campRefundLines } from './gn-owed.ts';
 import {
   finishRefund, linesTotal, loadMoneyTaken, loadPaidPayment, lockPayment, saveMoneyBack, saveVoidedPayment, splitItemRefund, splitRefund,
   sweepUnrecordedRefunds, waitingText,
@@ -80,6 +81,8 @@ function chooseAction(paid: PaidPayment, details: TransactionDetails, amountCent
   }
   if (details.status === 'settledSuccessfully') return 'refund';
   if (amountCents !== paid.totalCents) {
+    // The whole amount would also take back the dates the children still come to.
+    if (paid.source === 'camp') throw new CrmError(409, 'not_settled', 'This payment has not settled yet, which usually happens overnight. Press Refund again tomorrow. Nothing was sent.');
     throw new CrmError(409, 'not_settled',
       'This payment has not settled yet, which usually happens overnight. You can give back the whole amount now, or part of it tomorrow. Nothing was sent.');
   }
@@ -109,7 +112,7 @@ function readRequest(body: Record<string, unknown>) {
   if (/\d(?:[ -]?\d){12,18}/.test(reason)) throw new CrmError(400, 'card_not_allowed', 'Leave card numbers out of the reason.');
   const key = String(body.idempotencyKey ?? '');
   if (!/^[A-Za-z0-9_-]{16,64}$/.test(key)) throw new CrmError(400, 'idempotency_required', 'This refund needs a new request number. Close it and start again.');
-  return { amountCents, reason, claimKey: `refund:${key}` };
+  return { amountCents, reason, claimKey: `refund:${key}`, itemId: body.itemId == null || body.itemId === '' ? null : String(body.itemId) };
 }
 
 const UNCLEAR_TEXT = 'Authorize.net did not give a clear answer. The money may have gone back. Do not try again. In about 5 minutes it is listed under Billing, Charges to check, for someone to look up.';
@@ -158,7 +161,7 @@ export async function handlePaymentRefund(input: {
   const { actor, pool, env, deps = {} } = input;
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertCanRefund(actor);
-  const { amountCents, reason, claimKey } = readRequest(input.body);
+  const { amountCents, reason, claimKey, itemId } = readRequest(input.body);
   const paid = await loadPaidPayment(pool, { paymentRef: assertUuid(input.paymentRef) });
   if (!paid || !canSeeLocation(actor, paid.locationId)) throw new CrmError(404, 'payment_not_found', 'That payment is not in the CRM.');
 
@@ -181,8 +184,8 @@ export async function handlePaymentRefund(input: {
         ? `Only ${dollars(left)} of this payment is left to give back.` : 'This whole payment was already given back.');
     }
     const leftOn = (lineNo: number) => linesTotal(paid.lines.filter(line => line.lineNo === lineNo)) - linesTotal(taken.lines.filter(line => line.lineNo === lineNo));
-    const lineNos = input.lineNos || (paid.lines.length < 2 ? null
-      : paid.source === 'event' ? await canceledLines(client, paid, leftOn, amountCents) : paid.source === 'camp' ? await takenOffLines(client, paid, leftOn, amountCents) : null);
+    const lineNos = input.lineNos || (paid.source === 'camp' ? await campRefundLines(client, paid, leftOn, amountCents, itemId)
+      : paid.source === 'event' && paid.lines.length > 1 ? await canceledLines(client, paid, leftOn, amountCents) : null);
     const lines = lineNos ? splitItemRefund(paid.lines, taken.lines, amountCents, lineNos) : splitRefund(paid.lines, taken.lines, amountCents);
     return { left, lines };
   };

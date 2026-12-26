@@ -12,21 +12,23 @@
  *
  * docs/crm/GN-CAMP-BOOKING.md is the agreement with the pages. The browser names dates, people,
  * and a card token. Prices, spots, the fee, and who is in After School are read here. No answer
- * says who is on a list, or whether a child is a member. The private page works when booking is
- * off, moves nobody, and gives nothing back.
+ * says who is on a list. The After School price is the one thing that says a child is in After
+ * School, so it is given only when the name, the birth date, and a parent's phone or email are all
+ * the ones on file. The private page works when booking is off, moves nobody, and gives nothing back.
  */
 import { cleanEmail, cleanName } from './events-public.ts';
 import { audit, refuseCards, type Answer } from './gn-access.ts';
-import { keepAnswers, missingOf, readCare, readWaiver, studentAllergies, type Care } from './gn-answers.ts';
+import { careOf, missingOf, readCare, readWaiver, waiverOf, type Care } from './gn-answers.ts';
 import { lockLiveKid } from './gn-kids.ts';
 import {
-  campAnswer, campClaimKey, campConfirmation, careOf, chargeCamp, isSamePress, loadCampOrder, orderPlaces, placeView, quoteCamp, readCampOrder, samePress, waiverOf, type Buyer, type CampOrder, type OrderChild, type Place,
+  campAnswer, campClaimKey, campConfirmation, chargeCamp, isSamePress, loadCampOrder, orderPlaces, pickupWords, placeView, quoteCamp, readCampOrder, samePress, type Buyer, type CampOrder, type OrderChild, type Place,
 } from './gn-orders.ts';
 import {
   bookingOff, bookSettings, CampRefusal, goodToKnow, loadPrices, MAX_AGE, MIN_AGE, onWebsite, owedBack, placeWords, priceOf, programsOn, refundWords, stepWords, whenWords, type BookSettings,
 } from './gn-prices.ts';
 import { findSessions, readSession, type Session } from './gn-sessions.ts';
-import { ageOn, GN_LOCATIONS, isDay, isGnLocation, isKind, KIND_NAMES, KINDS, signUpWords, tidy, type GnLocation, type Kind } from './gn-words.ts';
+import { keepOrHold, payerCanPickUp } from './gn-told.ts';
+import { ageOn, GN_LOCATIONS, isDay, isGnLocation, isKind, KIND_NAMES, KINDS, sameName, signUpWords, tidy, type GnLocation, type Kind } from './gn-words.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { readPhone, readWords, refuseCardNumbers } from './party-book.ts';
@@ -103,8 +105,9 @@ export function readChildren(value: unknown, today: string, options: { complete:
   const places = children.reduce((sum, child) => sum + child.sessionIds.length, 0);
   if (!places) throw bad('no_places', 'Choose at least one date.');
   if (places > MOST_PLACES) throw bad('too_many', `One payment can have up to ${MOST_PLACES} dates. Pay for the others after.`);
-  const names = children.filter(child => child.first && child.last).map(child => `${child.first} ${child.last}`.toLowerCase());
-  if (new Set(names).size !== names.length) throw bad('same_twice', 'Two children have the same name. Put all dates of one child together.');
+  // The rule of the lists: capitals, accents, and marks do not make another child.
+  const names = children.filter(child => child.first && child.last).map(child => `${child.first} ${child.last}`);
+  if (names.some((name, i) => names.slice(0, i).some(other => sameName(other, name)))) throw bad('same_twice', 'Two children have the same name. Put all dates of one child together.');
   return children;
 }
 
@@ -179,15 +182,26 @@ async function websiteRule({ pool, env, today }: Ctx, settings: BookSettings) {
   return (session: Session) => on[session.kind] && onWebsite(session, today);
 }
 
+const QUOTES = 200;
+async function quoteLimit({ pool, env }: Ctx, who: string, endpoint: string): Promise<void> {
+  try { await assertRateLimit(pool, env, { ip: who, endpoint, limit: QUOTES }); } catch (err) {
+    if (!(err instanceof CrmError) || err.status !== 429) throw err;
+    const seconds = Number(env.PUBLIC_RATE_WINDOW_SEC) || 600;
+    const row = (await pool.query(`select extract(epoch from min(created_at) + ($2 || ' seconds')::interval - now()) as wait from public_rate_events where bucket_key = $1 and created_at > now() - ($2 || ' seconds')::interval`, [`${endpoint}|${who.slice(0, 120)}`, String(seconds)])).rows[0];
+    const minutes = Math.max(1, Math.ceil(Number(row?.wait ?? seconds) / 60));
+    throw new CampRefusal(429, 'rate_limited', `The total changed very often. Wait ${minutes === 1 ? '1 minute' : `${minutes} minutes`}, then press Try again. ${NOTHING}`);
+  }
+}
+
 async function quote(ctx: Ctx): Promise<Answer> {
   const { pool, env, body, today, ip } = ctx;
-  // Also what stops somebody from trying names and phone numbers for the After School price.
-  await assertRateLimit(pool, env, { ip, endpoint: 'camp-quote:ip', limit: 40 });
+  // Every tick of a date asks again, so a family that looks around needs many.
+  await quoteLimit(ctx, ip, 'camp-quote:ip');
   const locationId = readLocation(body.locationId), children = readChildren(body.children, today, { complete: false }), buyer = maybeBuyer(body.buyer);
-  if (buyer?.email) await assertRateLimit(pool, env, { ip: buyer.email, endpoint: 'camp-quote:email', limit: 40 });
+  if (buyer?.email) await quoteLimit(ctx, buyer.email, 'camp-quote:email');
   const may = await websiteRule(ctx, await bookSettings(pool, locationId));
   checkAges(children, await findSessions(pool, 's.id = any($1::uuid[])', [children.flatMap(child => child.sessionIds)]));
-  return { status: 200, body: { ...await quoteCamp(pool, { locationId, children, buyer, today, may }) } };
+  return { status: 200, body: { ...await quoteCamp(pool, { locationId, children, buyer, today, channel: 'online', may }) } };
 }
 
 const DECLINES_PER_HOUR = 10;
@@ -244,7 +258,7 @@ async function familyPage(ctx: Ctx, order: CampOrder): Promise<Answer> {
   const { pool, today, deps } = ctx;
   const places = await orderPlaces(pool, order.id), settings = await bookSettings(pool, order.locationId);
   const kids = (await pool.query(`${ORDER_KIDS} where c.order_id = $1 order by c.n`, [order.id])).rows;
-  const base = await campConfirmation(pool, order, places, deps);
+  const base = await campConfirmation(pool, order, places, deps), may = await payerCanPickUp(pool, order.id);
   // Any date of the same programs with room, on the website or not: staff look at it and call.
   const moving = [...new Set(places.filter(place => canAsk(place, today)).map(place => place.session.kind))];
   const dates = moving.length ? (await findSessions(pool, `s.location_id = $1 and s.kind = any($2::text[]) and s.status = 'on' and d.first_day::date > $3::date`, [order.locationId, moving, today])).filter(one => one.taken < one.spots) : [];
@@ -257,7 +271,7 @@ async function familyPage(ctx: Ctx, order: CampOrder): Promise<Answer> {
         const mine = places.filter(place => place.orderKidId === kid.id), care = careOf(kid), signed = waiverOf(kid);
         const comes = mine.some(place => place.status === 'on');
         return {
-          id: kid.id, first: kid.first_name, last: kid.last_name, answers: care, missing: comes ? missingOf(care, { needed: !!settings.waiver, signed: !!signed }) : [],
+          id: kid.id, first: kid.first_name, last: kid.last_name, ...pickupWords(may.get(kid.id) !== false), answers: care, missing: comes ? missingOf(care, { needed: !!settings.waiver, signed: !!signed }) : [],
           waiver: signed ? { signedOn: chicagoToday(signed.on), signer: signed.signer } : settings.waiver ? 'needed' : 'at_desk',
           places: mine.map(place => {
             const to = place.asked?.sessionId ? asked.get(place.asked.sessionId) : null;
@@ -290,11 +304,9 @@ async function saveChild(ctx: Ctx, order: CampOrder, childId: string): Promise<v
     await client.query(
       `update gn_order_kids set allergies = $2, no_allergies_on = $3, emergency_name = $4, emergency_phone = $5, pickup = $6::jsonb, may_not = $7::jsonb where id = $1`,
       [childId, care.allergies, care.noAllergies ? row.no_allergies_on ?? ctx.today : null, care.emergencyName, care.emergencyPhone, JSON.stringify(care.pickup), JSON.stringify(care.mayNot)]);
-    if (kid) await keepAnswers(client, kid, { answers: care, before, by: 'Online', from: madeHere(kid, order) ? null : order.buyer.name, studentSays: await studentAllergies(client, kid.member_id), waiver: null });
+    if (kid) await keepOrHold(client, kid, row, { care, before, by: 'Online', buyerName: order.buyer.name, waiver: null });
   });
 }
-/** The child came with a booking of this family, so nobody else typed the people on it. */
-const madeHere = (kid: Record<string, any>, order: CampOrder) => !kid.member_id && String(kid.parent_email ?? '').toLowerCase() === order.buyer.email.toLowerCase();
 
 async function sign(ctx: Ctx, order: CampOrder): Promise<void> {
   const { pool, body } = ctx, settings = await bookSettings(pool, order.locationId);
@@ -307,7 +319,7 @@ async function sign(ctx: Ctx, order: CampOrder): Promise<void> {
       const saved = (await client.query(
         `update gn_order_kids set waiver_signed_at = now(), waiver_signer = $2, waiver_version = $3, waiver_text_hash = $4 where id = $1 and waiver_signed_at is null returning waiver_signed_at, waiver_signer, waiver_version`,
         [row.id, signature.signer, signature.version, signature.hash])).rows[0];
-      if (saved && kid) await keepAnswers(client, kid, { answers: careOf(row), before: careOf(row), by: 'Online', from: madeHere(kid, order) ? null : order.buyer.name, studentSays: await studentAllergies(client, kid.member_id), waiver: waiverOf(saved) });
+      if (saved && kid) await keepOrHold(client, kid, row, { care: careOf(row), before: careOf(row), by: 'Online', buyerName: order.buyer.name, waiver: waiverOf(saved) });
     }
   });
 }

@@ -70,12 +70,12 @@ test('a child of After School keeps the student’s allergies, and the page neve
   const student = await afterSchoolStudent();
   await pool.query(`update members set medical_notes = 'Asthma' where id = $1`, [student]);
   const id = await addWeek({ kind: 'no_school_day', from: 30 });
-  const paid = await pay({ children: [kid([id], { first: 'Casey', last: 'Student', care: { ...kid([]).care, allergies: '', noAllergies: true } })], buyer: { ...buyer, email: 'morgan@example.test' } });
+  const paid = await pay({ children: [kid([id], { first: 'Casey', last: 'Student', birthDate: '2017-09-01', care: { ...kid([]).care, allergies: '', noAllergies: true } })], buyer: { ...buyer, email: 'morgan@example.test' } });
   assert.equal(paid.status, 200, JSON.stringify(paid.body));
   const { kid: shown } = (await roster(id)).kids[0];
   assert.deepEqual([shown.allergies.map((one: any) => one.text), shown.noAllergiesOn], [['Asthma'], null]);
   assert.ok(!JSON.stringify((await family(familyCode(paid))).body).includes('Asthma'));
-  assert.deepEqual(shown.pickup.map((one: any) => [one.name, one.relation]), [['Pat Sample', 'Grandparent, added online']]);
+  assert.deepEqual([shown.pickup, shown.told[0].pickup.map((one: any) => [one.name, one.relation])], [[], [['Pat Sample', 'Grandparent']]], 'not on the pickup list until a parent on file was asked');
 });
 
 test('a waiver is signed for every child, only in the words that are there now, and is needed once', async () => {

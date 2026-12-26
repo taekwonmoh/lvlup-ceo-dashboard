@@ -10,7 +10,7 @@ import { cleanName } from './events-public.ts';
 import { audit, type Db } from './gn-access.ts';
 import type { KidRow, MayNot, Person } from './gn-kids.ts';
 import { CampRefusal, type BookSettings } from './gn-prices.ts';
-import { nameWords, sameName, saysSomething, tidy } from './gn-words.ts';
+import { isFullName, nameWords, sameName, saysSomething, tidy } from './gn-words.ts';
 import { readWords } from './party-book.ts';
 import type { Sql } from './query.ts';
 
@@ -41,6 +41,13 @@ function personName(value: unknown, about: About): string {
   return name;
 }
 
+/** "Dad" stops nobody at the door, because nobody there gives that name. One that was saved earlier can stay: then staff ask before anybody leaves with the child. */
+function mayNotName(value: unknown, about: About, before: MayNot[]): string {
+  const name = personName(value, about);
+  if (!isFullName(name) && !before.some(old => sameName(old.name, name))) throw bad(about, 'full_name_needed', `Type the first and last name. “${name}” cannot stop anybody at the door.`);
+  return name;
+}
+
 /**
  * `before` is what this family said earlier, for a part of the answers. Without it everything has
  * to be there. `mustAnswer` is off for the desk: a caller can be asked later.
@@ -64,7 +71,7 @@ export function readCare(value: unknown, about: About, options: { before?: Care;
     }));
   }
   if (has('mayNot')) {
-    const next = people(body.mayNot, about, 'The “may NOT pick up” list').map(person => ({ name: personName(person.name, about), note: readWords(person.note, 200, 'The note') }));
+    const next = people(body.mayNot, about, 'The “may NOT pick up” list').map(person => ({ name: mayNotName(person.name, about, before?.mayNot ?? []), note: readWords(person.note, 200, 'The note') }));
     // A family adds a name here. Taking one off is for staff, who ask first.
     care.mayNot = [...next, ...(before?.mayNot ?? []).filter(old => !next.some(person => sameName(person.name, old.name)))];
     if (care.mayNot.length > 10) throw bad(about, 'too_long', 'The “may NOT pick up” list can have up to 10 names. Call us to add more.');
@@ -82,6 +89,12 @@ export function readCare(value: unknown, about: About, options: { before?: Care;
 export const missingOf = (care: Care, waiver: { needed: boolean; signed: boolean }): string[] => [
   ...(care.allergies || care.noAllergies ? [] : ['allergies']), ...(care.emergencyName && care.emergencyPhone ? [] : ['emergency']), ...(waiver.needed && !waiver.signed ? ['waiver'] : []),
 ];
+
+/** The answers in a row of gn_order_kids. */
+export const careOf = (child: Record<string, any>): Care => ({
+  allergies: child.allergies ?? null, noAllergies: !!child.no_allergies_on, emergencyName: child.emergency_name ?? null, emergencyPhone: child.emergency_phone ?? null, pickup: child.pickup ?? [], mayNot: child.may_not ?? [],
+});
+export const waiverOf = (child: Record<string, any>) => (child.waiver_signed_at ? { on: new Date(child.waiver_signed_at), signer: String(child.waiver_signer), version: String(child.waiver_version) } : null);
 
 // ---------------------------------------------------------------------------
 // The waiver.

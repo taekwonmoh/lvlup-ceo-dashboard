@@ -35,6 +35,8 @@ export async function clearCamps(): Promise<void> {
   await pool.query(`delete from membership_members where member_id in (select id from members where location_id like 'goninja%')`);
   await pool.query(`delete from memberships where location_id like 'goninja%'`);
   await pool.query(`delete from members where location_id like 'goninja%'`);
+  await pool.query(`delete from guardian_families where guardian_id in (select id from guardians where first_name = 'Morgan')`);
+  await pool.query(`delete from guardians where first_name = 'Morgan'`);
   await pool.query(PRICES);
   await pool.query(`insert into crm_sides (open_to) values ('staff') on conflict (only_row) do update set open_to = 'staff'`);
   await pool.query(`delete from gn_settings`);

@@ -11,11 +11,14 @@
  * newest one, with the earlier ones under it, and asks before it starts another.
  * The "may not pick up" list is read while the child is locked. There is no way past a name on it.
  * A name that is only close to one, like a parent with the same last name, needs a look at an ID.
+ * So does everybody when the list has only a word like "Dad": it stops nobody by itself.
+ * What somebody typed on the website about a child we already had opens nothing and bars no parent on
+ * file. The person it names is released only after a call to a parent on file.
  */
 import { afterSchoolStudents } from './after-school.ts';
 import { GnRefusal, needAfterSchool, needCamps, notFound, refuse, staffNames, type Answer, type Ctx, type Db } from './gn-access.ts';
 import { kidOfStudent, loadKid, lockLiveKid, type KidView } from './gn-kids.ts';
-import { AFTER_SCHOOL_AT, clockWords, closeTo, nameWords, sameName, tidy } from './gn-words.ts';
+import { AFTER_SCHOOL_AT, clockWords, closeTo, isFullName, nameWords, sameName, tidy } from './gn-words.ts';
 import { isUuid, withTx, type Sql } from './query.ts';
 
 export type Visit = { id: string; arrivedAt: string; arrivedBy: string; leftAt: string | null; pickedUpBy: string | null; how: string | null; releasedBy: string | null; idChecked: string[]; /** Here and picked up before this one, the same day. */ earlier: Visit[] };
@@ -131,22 +134,32 @@ export function whoIsHere(kid: KidView, typed: unknown, parentSaidYes: boolean, 
   const name = tidy(typed), first = kid.first;
   if (name.length > 80 || /[<>@]|\d{4}/.test(name)) throw refuse(400, 'bad_name', 'Type the first and last name of the person who is here.');
   const looked = Array.isArray(isNot) ? isNot.map(tidy) : [];
-  const listed = [...kid.mayNot, ...kid.twins.flatMap(twin => twin.mayNot)].map(person => ({ name: person.name, near: closeTo(name, person.name) }));
+  const listed = [...kid.mayNot, ...kid.twins.flatMap(twin => twin.mayNot)].map(person => ({ name: person.name, near: closeTo(name, person.name) ?? (isFullName(person.name) ? null : 'unknown' as const) }));
   const same = listed.find(person => person.near === 'same');
   if (same) throw refuse(409, 'may_not_pick_up', `${same.name} may NOT pick up ${first}. Do not let ${first} leave. Call the parent.`);
   const near = listed.filter(person => person.near), open = near.filter(person => !looked.includes(tidy(person.name)));
   if (open.length) {
     const names = [...new Set(open.map(person => person.name))], who = names.join(' and ');
     const isClose = open.some(person => person.near === 'close');
+    if (!isClose && open.some(person => person.near === 'unknown')) {
+      throw new GnRefusal(409, 'check_id', `“${who}” may NOT pick up ${first}, and nobody wrote the full name. Look at a photo ID and call the parent. Is ${name} somebody else?`, async () => ({ near: names }));
+    }
     throw new GnRefusal(409, isClose ? 'may_not_pick_up' : 'check_id', isClose
       ? `“${name}” is close to ${who}, who may NOT pick up ${first}. Do not let ${first} leave. Call the parent. If a photo ID shows it is somebody else, say so below.`
       : `${who} may NOT pick up ${first} and has the same last name. Look at a photo ID. Is ${name} somebody else?`, async () => ({ near: names }));
   }
   const idChecked = [...new Set(near.map(person => person.name))];
-  if (kid.parents.some(person => sameName(person.name, name))) return { name, how: 'parent', idChecked };
-  if (kid.pickup.some(person => sameName(person.name, name))) return { name, how: 'pickup', idChecked };
+  const told = kid.told ?? [], paid = told.find(one => one.payer && sameName(one.payer.name, name));
+  // A line of the website with the name of another child: its "parent" is only who typed it.
+  const onlyPaid = !!paid && kid.parents.length === 1 && sameName(paid.buyerName, kid.parents[0].name);
+  if (!onlyPaid && kid.parents.some(person => sameName(person.name, name))) return { name, how: 'parent', idChecked };
+  const not = told.find(one => one.mayNot.some(person => ['same', 'close'].includes(closeTo(name, person.name) ?? '')));
+  if (not && !parentSaidYes) throw refuse(409, 'not_on_list', `${not.buyerName} told us on the website that ${name} may NOT pick up ${first}. Nobody confirmed that yet. Call the parent on file first.`);
+  if (!not && kid.pickup.some(person => sameName(person.name, name))) return { name, how: 'pickup', idChecked };
   if (nameWords(name).length < 2) throw refuse(400, 'bad_name', 'Type the first and last name of the person who is here.');
   if (parentSaidYes) return { name, how: 'parent_said_yes', idChecked };
+  if (onlyPaid) throw refuse(409, 'not_on_list', `${name} paid for ${first} on the website. Another child with this name is on file, and nobody said yet whether it is the same child. Call the parent of that child first.`);
+  if (paid || told.some(one => one.pickup.some(person => sameName(person.name, name)))) throw refuse(409, 'not_on_list', `${name} ${paid ? 'paid' : 'was added'} on the website, and nobody confirmed that this person can pick up ${first}. Call the parent on file first.`);
   throw refuse(409, 'not_on_list', `${name} is not on ${first}’s pickup list. Call the parent first.`);
 }
 
