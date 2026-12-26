@@ -8,6 +8,7 @@ import { addDays } from '../src/billing.ts';
 import type { Actor } from '../src/auth.ts';
 import { billedPlaces, upcomingPayments, type UpcomingLine } from '../src/upcoming-family-payments.ts';
 import { applyRealHouseholdOp } from '../src/profile-household-apply.ts';
+import { runDueCancellations } from '../src/scheduled-cancel.ts';
 import { ENV, makeWorld, type Kid } from './billing-world.ts';
 
 let w: Awaited<ReturnType<typeof makeWorld>>;
@@ -416,4 +417,81 @@ test('a credit that ends before a declined payment is tried again is promised to
   assert.deepEqual((await stillToCome(w.pool as any, ['waunakee'], '2027-01-05')).bills.map(bill => [bill.on, bill.name.split(' ')[0], bill.cents]), [['2027-01-06', 'Ben', 10000], ['2027-01-09', 'Cy', 10000]]);
   await w.through('2027-01-05', '2027-01-10');
   assert.deepEqual(w.charges.slice(1).map(charge => [charge.at, charge.cents]), asked.map(row => [row[0], row[2]]), 'and that is what the runs took');
+});
+
+/** What the page says each morning, and what that day's run then takes. */
+async function days(kid: Kid, from: string, to: string, morning: () => Promise<unknown> = async () => undefined) {
+  const said: Record<string, unknown[]> = {};
+  for (let day = from; day <= to; day = addDays(day, 1)) {
+    w.at(day);
+    await morning();
+    said[day] = (await page(kid)).lines.map(line => [line.kind, line.day, line.amountCents]);
+    await w.run();
+  }
+  return said;
+}
+/** Payments the page promised for a day up to this one. */
+const promisedBy = (said: Record<string, unknown[]>, last: string) => (Object.values(said).flat() as unknown[][]).filter(line => line[0] === 'charge' && String(line[1]) <= last);
+const hold = (kid: Kid, from: string, to: string | null) => w.pool.query(
+  `insert into membership_freezes (membership_id, start_on, end_on, auto_resume, status, billing_mode) values ($1, $2, $3, $4, 'active', 'keep_day_prorate')`, [kid.membership, from, to, !!to]);
+
+test('a declined bill that waits for a hold to end uses the credit first, and the next one says what it really costs', async () => {
+  const kid = await w.kid({ name: 'Ada', dueOn: '2027-02-01', cents: 20900 });
+  w.answers.set(kid.profile, ['decline']);
+  await w.through('2027-02-01', '2027-02-02');
+  await credit(kid, 25000);
+  await hold(kid, '2027-02-03', '2027-02-20');
+  const said = await days(kid, '2027-02-03', '2027-03-01');
+  for (const day of ['2027-02-04', '2027-02-10', '2027-02-20', '2027-02-21']) assert.deepEqual(said[day], [['covered', '2027-02-21', 0], ['charge', '2027-03-01', 16800]], day);
+  assert.deepEqual(w.charges.map(charge => [charge.at, charge.cents]), [['2027-02-01', 20900], ['2027-03-01', 16800]], 'and that is what the runs took');
+});
+
+test('a declined bill stays on the page while the plan is on hold', async () => {
+  const kid = await w.kid({ name: 'Ada', dueOn: '2027-02-01', cents: 20900 });
+  w.answers.set(kid.profile, ['decline', 'decline', 'decline', 'decline']);
+  await w.at('2027-02-01').run();
+  await w.pool.query(`update recurring_billing_items set needs_staff = true, retry_on = null where schedule_id = $1`, [kid.schedule]);
+  await hold(kid, '2027-02-03', '2027-02-20');
+  w.at('2027-02-10');
+  assert.deepEqual(short((await page(kid)).lines), [['charge', '2027-03-01', 'Ada', 20900], ['unknown', null, 'Ada', 0]]);
+  // Nobody has set a day for the hold to end.
+  await w.pool.query('delete from membership_freezes');
+  await hold(kid, '2027-02-03', null);
+  assert.deepEqual((await page(kid)).lines.map(line => line.kind).sort(), ['hold', 'unknown']);
+});
+
+test('a payment moved past the end of the membership is left out once memberships end by themselves', async () => {
+  const kid = await w.kid({ name: 'Ada', dueOn: '2027-01-31', cents: 5000, cadence: 'weekly' });
+  await w.pool.query(`update memberships set ends_on = '2027-02-01', status = 'pending_cancel' where id = $1`, [kid.membership]);
+  await w.pool.query(`insert into scheduled_cancellations (membership_id, location_id, received_on, earliest_completion_on, effective_on, created_by) values ($1, 'waunakee', '2027-01-02', '2027-02-01', '2027-02-02', 'lead@example.test')`, [kid.membership]);
+  await w.pool.query(`insert into scheduled_payment_overrides (membership_id, due_on, original_amount_cents, new_due_on, skip, created_by) values ($1, '2027-01-31', 5000, '2027-02-06', false, 'lead@example.test')`, [kid.membership]);
+  const before = async () => { w.at('2027-01-28'); return short((await page(kid)).lines); };
+  await w.pool.query('update recurring_billing_config set finish_memberships = false');
+  assert.deepEqual(await before(), [['charge', '2027-02-06', 'Ada', 5000]]);
+  await w.pool.query('update recurring_billing_config set finish_memberships = true');
+  assert.deepEqual(await before(), []);
+  await days(kid, '2027-01-29', '2027-02-08', () => runDueCancellations(w.pool as any, { asOf: w.today(), actorEmail: 'system' } as any));
+  assert.deepEqual(w.charges, []);
+  await w.pool.query('update recurring_billing_config set finish_memberships = false');
+});
+
+test('a family that paid twice is told to ask, because the run stops the next bill for a person', async () => {
+  // Paid at the desk and in GymDesk, while the bill waits for the day it was moved to.
+  const kid = await w.kid({ name: 'Ada', dueOn: '2027-01-25', cents: 9800, cadence: 'every_2_weeks' });
+  await hold(kid, '2027-01-30', '2027-02-15');
+  await w.pool.query(`insert into scheduled_payment_overrides (membership_id, due_on, original_amount_cents, new_due_on, skip, created_by) values ($1, '2027-01-25', 9800, '2027-02-07', false, 'lead@example.test')`, [kid.membership]);
+  await w.at('2027-01-20').gymdeskPaid(kid, '2027-01-20', 9800);
+  for (const day of ['2027-01-26', '2027-01-29']) await w.at(day).deskPaid(kid.family, day, 5000, { memberId: kid.member });
+  const said = await days(kid, '2027-01-30', '2027-03-01');
+  assert.deepEqual([w.charges, promisedBy(said, '2027-03-01')], [[], []]);
+});
+
+test('two children and a payment nobody can place: neither next bill is promised', async () => {
+  const ada = await w.kid({ name: 'Ada', dueOn: '2027-01-25', cents: 9800 });
+  await w.kid({ name: 'Ben', family: ada.family, dueOn: '2027-01-28', cents: 9800, card: false });
+  await w.at('2027-01-23').deskPaid(ada.family, '2027-01-23', 19600);
+  await w.through('2027-01-24', '2027-01-27');
+  await w.gymdeskPaid(ada, '2027-01-27', 9800);
+  const said = await days(ada, '2027-01-28', '2027-03-01');
+  assert.deepEqual([w.charges, promisedBy(said, '2027-03-01')], [[], []]);
 });

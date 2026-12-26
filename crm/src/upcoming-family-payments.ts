@@ -14,7 +14,7 @@
  */
 import { LOCATION_IDS } from './automations.ts';
 import { nextRun, schoolsCharging } from './billing-next-run.ts';
-import { planBillingRun, type PlanLine, type PlanReason } from './billing-plan.ts';
+import { loadHolds, planBillingRun, type PlanLine, type PlanReason } from './billing-plan.ts';
 import { addDays } from './billing.ts';
 import type { ChargeEnv } from './charge-gate.ts';
 import { asDay, chicagoToday } from './dates.ts';
@@ -82,7 +82,7 @@ export type CardProblem = {
 export type FamilyPlace = { familyId: string; schoolId: string };
 export type Upcoming = { through: string; lines: UpcomingLine[]; problems: CardProblem[] };
 
-type Schedule = { id: string; familyId: string; schoolId: string; dueOn: string | null; paidThrough: string | null; members: string[] };
+type Schedule = { id: string; familyId: string; schoolId: string; dueOn: string | null; paidThrough: string | null; members: string[]; membershipId: string; cancelOn: string | null };
 
 /** Nothing happens on such a day, and the plan's own next day says what comes after it. */
 const PASSED = new Set<PlanReason | null>(['already_handled', 'skipped_by_staff', 'moved_by_staff', 'no_charge', 'already_paid', 'gymdesk_payment', 'crm_payment']);
@@ -147,13 +147,14 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
   const charging = await schoolsCharging(db, env, now);
   const schedules = (await db.query(
     `/* upcoming */
-     select s.id::text as id, ms.family_id::text as family_id, s.location_id, coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on)::text as due_on, greatest(s.paid_through_on, ms.paid_through_on)::text as paid_through,
+     select s.id::text as id, ms.id::text as membership_id, ms.family_id::text as family_id, s.location_id, coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on)::text as due_on,
+            (select min(c.effective_on)::text from scheduled_cancellations c where c.membership_id = ms.id and c.status = 'scheduled') as cancel_on, greatest(s.paid_through_on, ms.paid_through_on)::text as paid_through,
             (select array_agg(mm.member_id::text) from membership_members mm where mm.membership_id = ms.id) as members
        from imported_billing_schedules s join memberships ms on ms.id = s.membership_id
       where ms.family_id = any($1::uuid[]) and s.schedule_status in ('active', 'paused')
         and ms.status::text not in ('cancelled', 'superseded', 'trial')`,
     [families],
-  )).rows.map((row): Schedule => ({ id: String(row.id), familyId: String(row.family_id), schoolId: String(row.location_id), dueOn: asDay(row.due_on), paidThrough: asDay(row.paid_through), members: ((row.members as string[]) || []).map(String) }));
+  )).rows.map((row): Schedule => ({ id: String(row.id), membershipId: String(row.membership_id), cancelOn: asDay(row.cancel_on), familyId: String(row.family_id), schoolId: String(row.location_id), dueOn: asDay(row.due_on), paidThrough: asDay(row.paid_through), members: ((row.members as string[]) || []).map(String) }));
   // A plan with a price and no schedule: something is owed one day, and nobody here knows when.
   const noSchedule = (await db.query(
     `/* upcoming */
@@ -196,9 +197,22 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
     found.push(...planned.filter(row => !row.dueOn).map(row => unknownPayment(row, whoIs(row.members))));
     if (!planned.length) return found;
     // From the next run on: what runs out before it, like a credit, is not used any more.
-    const plan = async (on: string) => (await planBillingRun(db, { on, since: run, locationIds: [...LOCATION_IDS], scheduleIds: planned.map(row => row.id), env })).lines;
+    let finishes = false;
+    const plan = async (on: string) => {
+      const { config, lines } = await planBillingRun(db, { on, since: run, locationIds: [...LOCATION_IDS], scheduleIds: planned.map(row => row.id), env, paidBefore });
+      finishes = config.finishMemberships;
+      return lines;
+    };
+    /** Declined bills a credit pays on a day already looked at. */
+    const paidBefore = new Map<string, PlanLine['creditUses']>();
     const billedOn = (line: PlanLine) => [line.billOn || line.dueOn, run].sort()[1];
     const answered = new Set<string>();
+    /** The first bill at each school that waits because nobody can say which one a payment the family made is for. */
+    const doubts = new Map<string, string>();
+    const doubt = (line: PlanLine) => {
+      if (line.action !== 'decide' || line.reason === 'partial_payment' || !line.openPayments.some(payment => payment.source === 'ledger')) return;
+      doubts.set(line.locationId, [doubts.get(line.locationId) || line.billOn, line.billOn].sort()[0]);
+    };
     const add = (line: PlanLine, on: string) => {
       const key = line.itemId || `${line.scheduleId}:${line.dueOn}`;
       if (answered.has(key)) return;
@@ -208,6 +222,10 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
         creditCents: line.creditCents, method: line.method?.label || '', methodId: line.method?.profileId || null, again: line.kind === 'retry',
       };
       const place = { familyId: base.familyId, schoolId: line.locationId };
+      doubt(line);
+      // The membership is over by then, so that morning takes nothing. A bill moved past the end is not collected, and a person settles a declined one.
+      const ends = planned.find(row => row.id === line.scheduleId)?.cancelOn;
+      if (finishes && ends && on >= ends) { if (line.kind === 'retry') found.push(unknownPayment(place, base.who, base.plan)); return; }
       if (line.blockedBy || line.deskOnly) found.push(unknownPayment(place, base.who, base.plan));
       // The school's daily limit is about how much is sent in one morning. The bill is due that day all the
       // same. One that has already waited since an earlier day may need a person, so no day is promised.
@@ -215,7 +233,10 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
         found.push({ kind: 'charge', ...base });
         if (line.itemId) tries.set(line.itemId, { on, cents: line.totalCents });
       }
-      else if (line.reason === 'account_credit') found.push({ kind: 'covered', ...base, amountCents: 0, feeCents: 0, method: '', methodId: null });
+      else if (line.reason === 'account_credit') {
+        found.push({ kind: 'covered', ...base, amountCents: 0, feeCents: 0, method: '', methodId: null });
+        if (line.itemId) paidBefore.set(line.itemId, line.creditUses);
+      }
       else if (line.reason === 'pays_in_person') found.push({ kind: 'in_person', ...base, method: '', methodId: null, feeCents: 0, amountCents: line.tuitionCents });
       else if (line.action === 'no_method') found.push({ kind: 'no_card', ...base, why: WHY[line.reason!] || 'none' });
       // A person looks at this one first, so neither the day nor the amount is certain.
@@ -226,6 +247,16 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
     const ahead = await plan([through, run].sort()[1]);
     const days = new Set<string>(ahead.some(line => line.kind === 'retry' || line.dueOn <= run) ? [run] : []);
     for (const line of ahead) for (const day of [line.billOn, line.dueOn, line.until, line.moveTo, line.retryOn]) if (day && day > run && day <= through) days.add(day);
+    // A declined bill waits while its membership is on hold, and the run looks at it again the morning after.
+    const waiting = new Map(ahead.filter(line => line.kind === 'retry').map(line => [line.itemId!, line]));
+    if (waiting.size) {
+      const theirs = planned.filter(row => [...waiting.values()].some(line => line.scheduleId === row.id)).map(row => row.membershipId);
+      for (const hold of [...(await loadHolds(db, theirs)).values()].flat()) {
+        const after = hold.endOn ? addDays(hold.endOn, 1) : '';
+        if (after > run && after <= through) days.add(after);
+      }
+    }
+    const paused = new Map<string, PlanLine>();
     const holding = new Set<string>();
     const open = new Map<string, PlanLine>();
     /** Plans that cost nothing on the last day this page looked at. */
@@ -236,6 +267,7 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
       for (const line of await plan(on)) {
         if (only && line.scheduleId !== only) continue;
         if (line.kind === 'retry') {
+          if (line.reason === 'on_hold') paused.set(line.itemId!, line);
           if (line.retryOn && line.retryOn <= on && !stuck.has(line.itemId!)) stuck.set(line.itemId!, line.reason);
           if (line.action === 'charge' || line.reason === 'over_day_cap') add(line, on);
           else if (line.action === 'settle' && line.reason === 'account_credit') add(line, on);
@@ -256,6 +288,7 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
           continue;
         }
         if (PAST.has(line.reason)) {
+          doubt(line);
           if (answered.has(`${line.scheduleId}:${line.dueOn}`)) continue;
           open.set(line.scheduleId, line);
           if (line.nextOn) next.set(line.scheduleId, line.nextOn);
@@ -283,8 +316,12 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
       if (!hasLine(row.id) && !open.has(row.id) && !free.has(row.id)) found.push(unknownPayment(row, whoIs(row.members)));
     }
     for (const [id, line] of open) if (!hasLine(id)) found.push(unknownPayment({ familyId: line.familyId || '', schoolId: line.locationId }, whoIs(line.memberIds), line.planName));
+    // Still owed, and no run on this page takes it. Nobody may read that all is well.
+    for (const [id, line] of paused) if (!answered.has(id)) found.push(unknownPayment({ familyId: line.familyId || '', schoolId: line.locationId }, whoIs(line.memberIds), line.planName));
+    // That payment may be for any bill after it as well, and then the run does not charge it.
+    const certain = found.map(line => (line.kind === 'charge' && line.day! > (doubts.get(line.schoolId) || '9') ? unknownPayment(line, line.who, line.plan) : line));
     // Two open questions about one student are one thing to ask the school.
-    return found.filter((line, i) => line.kind !== 'unknown' || found.findIndex(other => other.kind === 'unknown' && other.schoolId === line.schoolId && other.who === line.who) === i);
+    return certain.filter((line, i) => line.kind !== 'unknown' || certain.findIndex(other => other.kind === 'unknown' && other.schoolId === line.schoolId && other.who === line.who) === i);
   }
 
   /** The first problem at each place that a new card would fix. */
