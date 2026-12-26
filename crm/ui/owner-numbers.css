@@ -39,6 +39,11 @@ body[data-app="staff"] .on-notes { margin: 16px 0; color: var(--muted); font-siz
 body[data-app="staff"] .on-notes summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; color: var(--accent); font-weight: 600; }
 body[data-app="staff"] .on-notes ul { margin: 0; padding-left: 18px; }
 body[data-app="staff"] .on-notes li { margin: 4px 0; }
+body[data-app="staff"] .on-gaps { margin: 16px 0 0; color: var(--muted); font-size: 14px; line-height: 1.45; }
+body[data-app="staff"] .on-gaps p { margin: 0 0 4px; }
+body[data-app="staff"] .on-gaps ul { margin: 0; padding: 0; list-style: none; }
+body[data-app="staff"] .on-gaps li { margin: 4px 0; }
+body[data-app="staff"] .on-gaps strong { color: var(--fg); }
 
 @media (min-width: 640px) {
   body[data-app="staff"] .on-row { grid-template-columns: repeat(5, minmax(0, 1fr)); }
@@ -81,6 +86,8 @@ body[data-app="staff"] button.on-person { cursor: pointer; }
 body[data-app="staff"] button.on-person:hover strong:first-child { color: var(--accent); }
 body[data-app="staff"] .on-person-name { min-width: 0; }
 body[data-app="staff"] .on-person-name .meta { display: block; margin: 0; }
+
+body[data-app="staff"] .on-group { margin: 20px 2px 8px; font-size: 15px; }
 
 /* This morning. */
 body[data-app="staff"] .on-morning { padding: 16px 18px; border-left: 4px solid var(--accent); }

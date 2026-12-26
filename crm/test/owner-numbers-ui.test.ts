@@ -108,8 +108,12 @@ test('each Billing page has its own address, so going back and loading again lan
   await go('#billing');
   assert.doesNotMatch(page.html(), /class="on-table"/);
   assert.match(page.html(), /data-view="billing" aria-pressed="true"/);
+  await page.click('tab', { 'data-tab': 'today' });
+  await page.click('tab', { 'data-tab': 'money' });
   await page.click('money-view', { 'data-view': 'tax' });
   assert.equal(at(), '#sales-tax');
+  await page.click('tab', { 'data-tab': 'money' });
+  assert.equal(at(), '#sales-tax', 'the menu keeps the page that is open');
   await go('#doing');
   assert.match(page.html(), /class="on-table"/);
   const direct = await open('#doing', (path, _body, _method, query) => (path === '/v1/financials/summary' && query.get('view') === 'doing' ? doing(query) : undefined));

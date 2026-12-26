@@ -133,7 +133,7 @@
         more > 0 ? ctx.money(more) + ' of GymDesk shop payments with no order is in the list and not in the number above.' : more < 0 ? ctx.money(-more) + ' more is in the number above and not in the list.' : '',
       ].filter(Boolean).join(' ')) + '</li>';
     });
-    return lines.length ? '<div class="on-gaps"><p>GymDesk did not match all of its shop sales with a payment, so the list of payments has a different total here:</p><ul>' + lines.join('') + '</ul></div>' : '';
+    return lines.length ? '<div class="on-gaps"><p>GymDesk did not match all of its shop sales with a payment, so the list a number opens has a different total here:</p><ul>' + lines.join('') + '</ul></div>' : '';
   }
 
   function doingPath(ctx, more) {

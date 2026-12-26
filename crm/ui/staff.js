@@ -6096,6 +6096,9 @@
     return mine ? mine[0] : items.length ? items[0][0] : 'billing';
   }
 
+  /** The address of the Billing page that is open, so going back and loading again land on it. */
+  function moneyHash() { return { run: '#billing-run', transactions: '#transactions', tax: '#sales-tax', doing: '#doing' }[ui.moneyView] || '#billing'; }
+
   function moneyNav() {
     var items = moneyViews();
     return '<div class="chips hq-subnav" aria-label="Billing">' + items.map(function (it) {
@@ -10501,8 +10504,7 @@
     if (act === 'money-view') {
       var mvPick = el.getAttribute('data-view');
       ui.moneyView = (mvPick === 'doing' || mvPick === 'run' || (mvPick === 'payroll' && pageReady('money', 'payroll')) || mvPick === 'transactions' || mvPick === 'tax') ? mvPick : 'billing';
-      // Each page its own address, so going back or loading again lands on it.
-      try { history.replaceState(null, '', { run: '#billing-run', transactions: '#transactions', tax: '#sales-tax', doing: '#doing' }[ui.moneyView] || '#billing'); } catch (err) { /* file preview */ }
+      try { history.replaceState(null, '', moneyHash()); } catch (err) { /* file preview */ }
       if (window.CrmBillingRun) window.CrmBillingRun.reload();
       render();
       return;
@@ -10715,7 +10717,7 @@
       var tabHash = {
         today: '#today', radar: '#radar', people: '#members', schedule: '#schedule', events: '#events',
         'private-lessons': '#private-lessons',
-        shift: '#shift', floor: '#floor', pos: '#pos', money: '#billing', inbox: '#messages',
+        shift: '#shift', floor: '#floor', pos: '#pos', money: moneyHash(), inbox: '#messages',
         waivers: '#waivers', pulse: '#pulse', memberships: '#memberships',
       };
       if (ui.tab === 'memberships' && membershipsDesk()) membershipsDesk().open(ui);
