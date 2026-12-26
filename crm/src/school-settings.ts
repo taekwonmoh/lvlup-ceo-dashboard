@@ -6,6 +6,7 @@
  *   GET   /v1/settings/:locationId/history
  *   POST  /v1/settings/:locationId/plans      a new membership
  *   PATCH /v1/settings/:locationId/plans/:id  { version, changes }
+ *   POST  /v1/settings/:locationId/placements which membership a student is in (membership-placement.ts)
  *
  * Every value shown is the one the CRM obeys now. A section that was never saved
  * keeps today's behaviour, and the first save stores all of its values. The version
@@ -31,6 +32,7 @@ import { checkinEnabled, type DoorCheckinEnv } from './door-checkin.ts';
 import { CrmError } from './errors.ts';
 import { eventPaymentsOn, saveEventPayments } from './event-orders.ts';
 import { isGoNinja } from './go-ninja.ts';
+import { placementView, savePlacement } from './membership-placement.ts';
 import { inGroups, TUITION_INTERVALS } from './plan-offers.ts';
 import { loadMerchantFee } from './pos-method.ts';
 import { newCardOn, saveNewCardOn } from './pos-new-card.ts';
@@ -544,13 +546,15 @@ function planValues(row: Record<string, any>): Values {
 function planView(row: Record<string, any>) {
   return {
     ...planValues(row),
+    active: row.active !== false,
+    offered: row.offered === true,
     id: String(row.id),
     version: versionOf(planValues(row)),
     name: String(row.name),
     priceCents: Number(row.amount_cents),
     program: row.program,
     programName: PLAN_PROGRAMS[row.program] || row.program,
-    interval: row.interval,
+    interval: String(row.interval),
     members: Number(row.members) || 0,
   };
 }
@@ -564,10 +568,16 @@ async function listPlans(db: Sql, locationId: string) {
 export async function membershipsView(pool: SqlPool, actor: Actor, locationId: string): Promise<Result> {
   let canChange = true;
   try { assertSettingsAccess(actor, locationId, { money: true }); } catch { canChange = false; }
-  const plans = (await listPlans(pool, locationId)).map(plan => ({ ...plan, amountCents: plan.priceCents, name: plan.name }));
+  const plans = inGroups((await listPlans(pool, locationId)).map(plan => ({ ...plan, amountCents: plan.priceCents })));
+  const selling = plans.filter(plan => plan.offered && plan.active);
+  // An old price with one member on it says what that member pays. A school with nothing for sale still enrolls from the old list.
+  const shown = canSeeMoney(actor) || !selling.length ? plans : selling;
   return {
     status: 200,
-    body: { locationId, plans: inGroups(plans), can: { change: canChange, oldPrices: canSeeMoney(actor) } },
+    body: {
+      locationId, plans: shown, can: { change: canChange, oldPrices: canSeeMoney(actor) },
+      placement: await placementView(pool, actor, locationId, plans, canChange),
+    },
   };
 }
 
@@ -696,7 +706,7 @@ async function savePlan(
 export function isSchoolSettingsPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'settings' || !parts[2]) return false;
   if (method === 'GET') return parts.length === 3 || (parts.length === 4 && parts[3] === 'history');
-  if (method === 'POST') return parts.length === 4 && parts[3] === 'plans';
+  if (method === 'POST') return parts.length === 4 && (parts[3] === 'plans' || parts[3] === 'placements');
   return method === 'PATCH' && (parts.length === 4 || (parts.length === 5 && parts[3] === 'plans'));
 }
 
@@ -709,6 +719,7 @@ export async function handleSchoolSettings(ctx: {
   if (!isLocationId(locationId)) throw new CrmError(404, 'not_found', 'Unknown school.');
   if (method !== 'GET' && findCardPayload(body)) throw new CrmError(400, 'card_not_allowed', 'Settings cannot hold card details.');
   if (method === 'GET') return parts[3] ? readHistory(pool, actor, locationId) : readSettings(pool, actor, env, locationId);
+  if (method === 'POST' && parts[3] === 'placements') return savePlacement(pool, actor, locationId, () => listPlans(pool, locationId), body);
   if (method === 'POST') return createPlan(pool, actor, locationId, body);
   if (parts[3] === 'plans') return savePlan(pool, actor, locationId, String(parts[4] || ''), body);
   return saveSettings(pool, actor, env, locationId, parts[3], body);
