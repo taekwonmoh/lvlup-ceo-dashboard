@@ -48,6 +48,7 @@ import type { WaiverEnforcementEnv } from './waiver-enforcement.ts';
 import { canOverrideRegistrationBlock, classBookingRules, getRegistrationEligibility } from './registration-eligibility.ts';
 import { assertStaffFamilyScope, assertStatementAccess } from './family-scope.ts';
 import { assertHoldLimits } from './school-settings-read.ts';
+import { partyMoved } from './party-book.ts';
 import { assertUuid, type SqlPool } from './query.ts';
 
 export type Db = {
@@ -881,10 +882,10 @@ export async function handlePlatform(input: {
     const locationId = search.get('locationId') || '';
     staffSchool(actor, locationId);
     const rows = await pool.query(
-      `select b.id, b.host_name, b.host_email, b.child_name, b.payment_status, b.charged, b.status,
-              p.name as package_name, s.starts_at
+      `select b.id, b.host_name, b.host_email, b.child_name, b.payment_status, b.payment_status = 'paid' as charged, b.status,
+              coalesce(p.name, b.package_name) as package_name, s.starts_at
        from party_bookings b
-       join party_packages p on p.id = b.package_id
+       left join party_packages p on p.id = b.package_id
        join party_slots s on s.id = b.slot_id
        where b.location_id = $1 and b.status = 'booked'
        order by s.starts_at`,
@@ -1020,77 +1021,8 @@ async function publicRoutes(input: {
     const addons = await pool.query(`select id, name, price_cents from party_addons where location_id = $1 and active`, [locationId]);
     return { status: 200, body: { packages: packages.rows, addons: addons.rows } };
   }
-  if (method === 'GET' && parts[2] === 'goninja' && parts[3] === 'slots') {
-    const locationId = search.get('locationId') || '';
-    const slots = await pool.query(
-      `select s.id, s.starts_at, s.ends_at
-       from party_slots s
-       where s.location_id = $1 and s.status = 'open'
-         and not exists (select 1 from party_bookings b where b.slot_id = s.id and b.status not in ('cancelled', 'canceled'))
-       order by s.starts_at`,
-      [locationId],
-    );
-    return { status: 200, body: { slots: slots.rows } };
-  }
-  if (method === 'POST' && parts[2] === 'goninja' && parts[3] === 'bookings' && !parts[4]) {
-    const accessKey = randomUUID();
-    assertUuid(String(body.slotId || ''));
-    assertUuid(String(body.packageId || ''));
-    if (!String(body.hostName || '').trim() || !String(body.hostEmail || '').includes('@')) throw new CrmError(400, 'bad_booking', 'A name and email are required.');
-    await assertPublicWriteLimits(pool as unknown as SqlPool, guardEnv, { endpoint: 'party_booking', ip: input.clientIp, email: body.hostEmail, target: 'all', perTarget: 20 });
-    try {
-      const saved = await withTx(pool, async client => {
-        const slot = await client.query(`select id, location_id from party_slots where id = $1 and status = 'open' and starts_at > now() for update`, [body.slotId]);
-        if (!slot.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
-        const taken = await client.query(`select 1 from party_bookings where slot_id = $1 and status not in ('cancelled', 'canceled')`, [body.slotId]);
-        if (taken.rowCount) throw new CrmError(409, 'slot_taken', 'That party time is already booked.');
-        const lead = await client.query(
-          `insert into leads (location_id, guardian_name, email, child_name, child_age, source, status, pipeline_status, utm)
-           values ($1, $2, $3, $4, $5, 'goninja_party', 'new', 'new', $6::jsonb) returning id`,
-          [slot.rows[0].location_id, body.hostName, String(body.hostEmail || '').toLowerCase(), body.childName, String(body.childAge), JSON.stringify(body.utm || {})],
-        );
-        const booking = await client.query(
-          `insert into party_bookings
-             (slot_id, package_id, location_id, lead_id, host_name, host_email, child_name, child_age, guest_count, access_key_hash)
-           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) returning id`,
-          [body.slotId, body.packageId, slot.rows[0].location_id, lead.rows[0].id, body.hostName, String(body.hostEmail).toLowerCase(), body.childName, String(body.childAge), body.guestCount || 1, hashKey(accessKey)],
-        );
-        for (const addonId of body.addonIds || []) {
-          await client.query(`insert into party_booking_addons (booking_id, addon_id) values ($1, $2)`, [booking.rows[0].id, addonId]);
-        }
-        await client.query(
-          `insert into attributions (lead_id, location_id, source_type, source_id) values ($1, $2, 'party', $3)`,
-          [lead.rows[0].id, slot.rows[0].location_id, booking.rows[0].id],
-        );
-        await client.query(
-          `insert into parties (location_id, lead_id, party_on, package_name, headcount)
-           select $1, $2, (s.starts_at at time zone 'America/Chicago')::date, p.name, $3
-           from party_slots s, party_packages p where s.id = $4 and p.id = $5`,
-          [slot.rows[0].location_id, lead.rows[0].id, body.guestCount || 1, body.slotId, body.packageId],
-        );
-        return booking.rows[0].id as string;
-      });
-      return { status: 201, body: { bookingId: saved, accessKey, charged: false, paymentStatus: 'unpaid' } };
-    } catch (err) {
-      if (err && typeof err === 'object' && (err as { code?: string }).code === '23505') {
-        throw new CrmError(409, 'slot_taken', 'That party time is already booked.');
-      }
-      throw err;
-    }
-  }
-  if (method === 'POST' && parts[2] === 'goninja' && parts[5] === 'payment') {
-    const booking = await pool.query(`select access_key_hash, payment_status from party_bookings where id = $1`, [parts[4]]);
-    if (!booking.rowCount || !keysMatch(booking.rows[0].access_key_hash, body.accessKey || '')) {
-      throw new CrmError(404, 'not_found', 'Not found.');
-    }
-    const opaque = body.opaqueData?.dataValue || '';
-    if (!body.opaqueData?.dataDescriptor || String(opaque).length < 8) {
-      throw new CrmError(400, 'bad_token', 'An Accept.js token is required.');
-    }
-    const intent = body.pay === 'full' ? 'full_intent' : 'deposit_intent';
-    await pool.query(`update party_bookings set payment_status = $2 where id = $1`, [parts[4], intent]);
-    return { status: 200, body: { submitted: false, charged: false, paymentStatus: intent } };
-  }
+  // These listed party times and booked one without payment. Parties are booked in party-book.ts now.
+  if (parts[2] === 'goninja' && (parts[3] === 'slots' || parts[3] === 'bookings')) return partyMoved();
   if (method === 'GET' && parts[2] === 'trials') {
     const age = Number(search.get('age') || 0);
     const locationId = search.get('locationId') || '';
