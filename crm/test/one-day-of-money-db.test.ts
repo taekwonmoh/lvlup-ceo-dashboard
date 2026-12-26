@@ -66,6 +66,8 @@ before(async () => {
   await allowRefunds();
   await pool.query(`insert into families (id, display_name) values ($1, 'Sky Shy')`, [SHY_FAMILY]);
   await pool.query(`insert into members (id, family_id, location_id, first_name, last_name, status) values ($1, $2, 'waunakee', 'Sky', 'Shy', 'active')`, [SHY_MEMBER, SHY_FAMILY]);
+  await pool.query(`with g as (insert into guardians (email, first_name, last_name) values ('sky@example.test', 'Pat', 'Shy') returning id)
+    insert into guardian_families (family_id, guardian_id, role) select $1, id, 'payer' from g`, [SHY_FAMILY]);
   for (const [family, digits] of [[FAMILY, '0001'], [SHY_FAMILY, '0002']]) {
     await storeVaultedProfile(pool as any, {
       merchantLocationId: 'waunakee', familyId: family, customerProfileId: '9100000' + digits, paymentProfileId: '8100000' + digits,
