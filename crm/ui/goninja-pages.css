@@ -42,6 +42,8 @@ body[data-app="staff"] .gn-empty .big, body[data-app="staff"] .gn-error .big { w
 button.gn-name { cursor: pointer; min-height: 28px; text-decoration: underline; text-decoration-color: #c9c9cc; text-underline-offset: 3px; }
 button.gn-name:hover { text-decoration-color: #111; }
 
+#gn-found { outline: 3px solid #1d4ed8; outline-offset: 3px; border-radius: 4px; scroll-margin: 170px 0 120px; }
+
 /* ---- facts ---- */
 .gn-allergy, .gn-no, .gn-wrong, .gn-words, .gn-done, .gn-state { display: flex; align-items: flex-start; gap: 6px; line-height: 1.35; overflow-wrap: anywhere; }
 .gn-allergy .ico, .gn-no .ico, .gn-wrong .ico, .gn-words .ico, .gn-done .ico, .gn-state .ico, .gn-tag .ico { width: 16px; height: 16px; flex: none; margin-top: 2px; stroke-width: 2.25; }
@@ -82,7 +84,7 @@ p.gn-line { margin: 8px 0 12px; }
 .gn-seg { display: inline-flex; max-width: 100%; padding: 3px; overflow-x: auto; border: 1px solid #e5e5e7; border-radius: 12px; background: #fff; }
 .gn-seg button { flex: 1 0 auto; min-height: 44px; min-width: 44px; padding: 0 13px; border: 0; border-radius: 9px; background: transparent; color: #111; font: inherit; font-size: 15px; font-weight: 650; white-space: nowrap; cursor: pointer; }
 .gn-seg button.on { background: #0a0a0a; color: #fff; }
-.gn-seg.days { margin: 12px 0 4px; }
+.gn-seg.days { flex-wrap: wrap; margin: 12px 0 4px; }
 .gn-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 15px; }
 body[data-app="staff"] .gn-table th { padding: 8px 10px; color: #5f5f66; font-size: 13px; font-weight: 700; text-align: left; vertical-align: bottom; }
 body[data-app="staff"] .gn-table td { padding: 12px 10px; border-top: 1px solid #ececee; border-bottom: 0; vertical-align: top; overflow-wrap: anywhere; }
@@ -167,7 +169,7 @@ body[data-app="staff"] .gn-spots-row .big { flex: 1 1 80px; width: auto; min-hei
 }
 @media (max-width: 899px) {
   .gn-camps.nights { grid-template-columns: minmax(0, 1fr); }
-  .gn-camps.nights .gn-list { order: -1; }
+  .gn-camps.nights:not(.tonight) .gn-list { order: -1; }
   .gn-camps.chosen .gn-list, .gn-head.behind { display: none; }
   body[data-app="staff"] .gn-back { display: inline-block; }
 }
@@ -177,6 +179,8 @@ body[data-app="staff"] .gn-spots-row .big { flex: 1 1 80px; width: auto; min-hei
   .gn-card { padding: 14px; }
   .gn-rows .gn-visit { max-width: 152px; }
   .gn-seg { display: flex; }
+  .gn-seg button { flex: 1 1 auto; padding: 0 5px; font-size: 14px; }
+  .gn-seg.days button { flex: 1 1 54px; }
   .gn-two.paid { grid-template-columns: 1fr; }
 }
 

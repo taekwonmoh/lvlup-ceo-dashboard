@@ -1,7 +1,7 @@
 /* Today on the Go Ninja side: who comes to After School, today's party, what needs a look, and
  * what is coming up. It asks each list once and shares the answer with that list's own page. */
 (function (root) {
-  var FEW = 8; // children on this page. The After School page has everybody.
+  var FEW = 8; // of each on this page: not here yet, and here. The After School page has everybody.
 
   function kit() { return root.CrmGnKid; }
   function addDays(date, n) { return new Date(Date.parse(date + 'T12:00:00Z') + n * 86400000).toISOString().slice(0, 10); }
@@ -37,14 +37,17 @@
     if (answer.state === 'error') return section('After School', k.errorHtml(ctx, answer.message, 'gh-retry'));
     if (!answer.body) return section('After School', wait('Loading the list.') + '<div class="gn-wait" aria-hidden="true"><i></i><i></i><i></i></div>');
     var today = answer.body.kids.filter(function (kid) { return !kid.startsLater && (kid.comesToday || kid.visit); });
-    // First who is not here yet, then who is waiting for a parent.
-    var list = today.filter(function (kid) { return !kid.visit; }).concat(today.filter(function (kid) { return kid.visit && !kid.visit.leftAt; }));
-    var gone = today.length - list.length;
-    var html = list.slice(0, FEW).map(function (kid) {
+    // First who is not here yet, then who is waiting for a parent. A child who is checked in or picked up
+    // stays on the same line with Undo, so a second press never lands on the next child.
+    var todo = today.filter(function (kid) { return !kid.visit; });
+    var here = today.filter(function (kid) { return kid.visit && !kid.visit.leftAt; });
+    var list = k.steady('home', ctx.today, todo.slice(0, FEW).concat(here.slice(0, FEW)), today, function (kid) { return kid.memberId; });
+    var gone = today.filter(function (kid) { return kid.visit && kid.visit.leftAt && list.indexOf(kid) < 0; }).length;
+    var html = list.map(function (kid) {
       return '<li><div class="gn-row-words"><strong class="gn-name">' + ctx.esc(k.titled(kid)) + '</strong>' + k.pickupHtml(ctx, kid) + k.allergyHtml(ctx, kid) + '</div>' + k.visitHtml(ctx, kid, desk.how(ctx, answer.body, kid)) + '</li>';
     }).join('');
     return section('After School' + (ctx.locations.length > 1 ? ' in Waunakee' : ''), (html ? '<ul class="gn-rows">' + html + '</ul>' : '<p class="gn-quiet">' + (gone ? 'Everybody was picked up.' : 'Nobody comes today.') + '</p>') +
-      (list.length > FEW ? k.button(ctx, 'gh-go', 'See all ' + list.length + ' kids', { 'data-hash': '#afterschool' }, 'big') : '') + (gone && html ? '<p class="gn-quiet">' + k.plural(gone, 'kid') + ' picked up already.</p>' : ''), all);
+      (today.length - gone > list.length ? k.button(ctx, 'gh-go', 'See all ' + today.length + ' kids', { 'data-hash': '#afterschool' }, 'big') : '') + (gone && html ? '<p class="gn-quiet">' + k.plural(gone, 'kid') + ' picked up already.</p>' : ''), all);
   }
 
   function partyHtml(ctx, list, parties) {
@@ -120,7 +123,7 @@
       stat(ctx, '#messages', ctx.unread, (ctx.unread === 1 ? 'Message to answer' : 'Messages to answer') + (ctx.unread && ctx.scope !== 'all' && ctx.side.schools([]).length > 1 ? ' at both locations' : ''));
     return '<div class="gn-head"><div><h1>' + k.dayText(ctx.today, { weekday: 'long', month: 'long', day: 'numeric' }) + '</h1><p class="lede">Go Ninja ' + ctx.locations.map(ctx.side.name).join(' and ') + '</p></div>' +
       (ctx.mayEnroll ? '<div class="gn-head-acts"><button type="button" class="big" data-act="open-enroll">Enroll a child</button></div>' : '') + '</div>' +
-      '<div class="gn-stats">' + stats + '</div><div class="gn-home' + (after ? '' : ' one') + '">' + (after ? '<div>' + kidsHtml(ctx, after) + '</div>' : '') + '<div>' + (list.length ? partyHtml(ctx, list, parties) : '') + lookHtml(ctx, after, list, parties, sessions) + nextHtml(ctx, parties, sessions) + '</div></div>';
+      '<div class="gn-stats">' + stats + '</div><div class="gn-home' + (after ? '' : ' one') + '">' + (after ? '<div>' + kidsHtml(ctx, after) + '</div>' : '') + '<div>' + (list.length ? partyHtml(ctx, list, parties) : '') + lookHtml(ctx, after, list, parties, sessions) + nextHtml(ctx, parties, sessions) + '</div></div>' + (ctx.side.signOutHtml ? ctx.side.signOutHtml(ctx) : '');
   }
 
   function handle(act, el, ctx) {
@@ -129,14 +132,26 @@
     var member = el.getAttribute('data-member');
     var party = el.getAttribute('data-party');
     if (member) { ctx.openMember(member); ctx.render(); return true; }
-    if (party) {
-      ctx.go('#parties');
-      root.CrmPartyDesk.handle('pd-party', { getAttribute: function (name) { return name === 'data-id' ? party : null; } }, ctx.parties);
-      return true;
-    }
+    if (party) { openParty(ctx, party); return true; }
     ctx.go(el.getAttribute('data-hash'));
     return true;
   }
 
-  root.CrmGoNinjaHome = { page: page, handle: handle, onInput: function () { return false; }, reset: function () {} };
+  /** A child in Find: opens the list the child is on, at that child. Nobody is checked in from Find. */
+  function openFound(ctx, id) {
+    var one = ctx.side.foundHit(id);
+    if (!one) return;
+    if (ctx.scope !== 'all' && ctx.scope !== one.locationId) { ctx.side.to(one.locationId); ctx.moved(true); }
+    if (one.partyId) { openParty(ctx, one.partyId); return; }
+    if (root.CrmAfterSchool) root.CrmAfterSchool.reset();
+    ctx.go(one.where === 'after_school' ? '#afterschool' : '#' + (one.kind === 'parent_night_out' ? 'nights/' : 'camps/') + one.sessionId);
+    kit().seek(ctx, one.memberId || one.kidId);
+    ctx.render();
+  }
+  function openParty(ctx, party) {
+    ctx.go('#parties');
+    root.CrmPartyDesk.handle('pd-party', { getAttribute: function (name) { return name === 'data-id' ? party : null; } }, ctx.parties);
+  }
+
+  root.CrmGoNinjaHome = { page: page, openFound: openFound, handle: handle, onInput: function () { return false; }, reset: function () {} };
 })(typeof window !== 'undefined' ? window : globalThis);

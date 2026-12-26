@@ -52,6 +52,11 @@ body[data-app="staff"] .school-bar:has(.sd-list) { z-index: 46; overflow: visibl
 body[data-app="staff"] .sd-ask h1 { margin: 0 0 8px; font-size: 24px; }
 .sd-ask h1:focus { outline: none; }
 .sd-ask p { margin: 0 0 16px; line-height: 1.45; }
+.sd-out { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin: 20px 0 0; padding: 14px 0 0; border-top: 1px solid var(--line); }
+.sd-out p { flex: 1 1 200px; min-width: 0; margin: 0; color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
+body[data-app="staff"] .sd-out .big { flex: none; width: auto; min-height: 46px; margin: 0; }
+.sd-note { display: flex; align-items: center; gap: 6px; margin: 4px 0; color: var(--muted); font-size: 14px; }
+.sd-note .ico { width: 16px; height: 16px; flex: none; }
 .sd-ask-acts { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
 body[data-app="staff"] .sd-ask .big { min-height: 56px; font-size: 17px; }
 

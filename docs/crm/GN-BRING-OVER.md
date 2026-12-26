@@ -32,6 +32,9 @@ It needs migrations 221 to 223. It can run before the pages are on: nobody sees 
 
 - A pass puts the child on every week of that summer.
 - A child who is in GymDesk twice, with the same name and the same email or no email on one of them, is one child here. The same name with two different emails is kept apart and listed as a problem.
+- Two names under one GymDesk number are two children, such as a brother and a sister. They are listed as a problem, so somebody looks.
+- A child who is on a list already, typed by hand with the same name and the same email or phone, is joined with the GymDesk line. Allergies, pickup people, and check-ins of both stay together. The counts say how many were joined.
+- A child who only has the same name as another child or student is not joined. The counts say how many, and the list asks staff: "Same child?"
 - A child is linked to a student only when the name is the same and either the GymDesk number or a parent's email is too, and there is only one.
 - GymDesk's file has no allergies, pickup people, waiver, age, or parent name. The list shows "Nothing on file" until staff ask.
 - With `--payments`, the price that was paid is shown without the card fee. No payment, more than one, or money given back is marked "Please check" on the child's row.

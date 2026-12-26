@@ -28,5 +28,10 @@ Everything here is off until `GET /v1/staff/me` answers with `sides`. Without th
 - A missing allergy, medical or pickup fact says "Nothing on file".
 - A problem always has words or an icon, not only red.
 - Every save that got no answer says so. The same press again sends the same `key` or the same `was`, so nothing is saved twice.
-- `CrmSide.focusOn(id)` puts the cursor somewhere after the next draw. Use it whenever the button that was pressed goes away.
+- `CrmSide.focusOn(id)` puts the cursor somewhere after the next draw. Use it whenever the button that was pressed goes away. With `'show'` as the second word the page also moves there, for a list that opens far below.
+- Everything that saves goes through `CrmGnKid.send(ctx, path, options)`, not `ctx.api`. A list that was asked for before the save is then thrown away and read again.
+- A list with Check in goes through `CrmGnKid.steady(...)`, so no child moves under a finger. `staff.js` calls `fresh()` when another page opens.
+- `staff.js` calls `CrmGnKid.refresh(ctx)` every 30 seconds and when the page comes back to the front.
+- A person with `barred: true` is on the "may NOT pick up" list. Use `CrmGnKid.people(list)` for anybody shown as able to pick up. It leaves them out.
+- `CrmGnKid.dirty()` and `CrmCampsDesk.dirty()` say if something is typed and not saved.
 - A box with `data-fresh` takes its text from the page's own state and is not filled again after a draw. `data-select` selects its text when the cursor arrives.
