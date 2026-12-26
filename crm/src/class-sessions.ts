@@ -10,6 +10,7 @@
  *   POST  /v1/schedule/open-day               { locationId, on }
  *   GET   /v1/schedule/staff                  the active staff names a class can be given to
  *
+ * Cancel, restore, close-day, and open-day are for a manager or an owner (owner-rules.ts).
  * Every change is one transaction and marks the class as edited here, so the GymDesk
  * import leaves it alone. Nothing here charges. Only notify sends, and once per family.
  */
@@ -17,14 +18,20 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { toE164 } from './automation-run.ts';
 import { isLocationId } from './automations.ts';
 import { BOOKED_AGAIN } from './booking-again.ts';
+import { allowedByStaff, classAccessFor, decide } from './class-access.ts';
+import { fillClasses, fillOpenSeats, lockForRoom } from './class-seats.ts';
 import { chicagoToday, chicagoWhen } from './dates.ts';
 import { isValidEmail } from './email-send.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
+import { syncLeadsOfSession, withTxAgain } from './first-class.ts';
+import { sendChange, type FirstClassMessageEnv } from './first-class-messages.ts';
+import { isFirstClassSchool } from './first-class-titles.ts';
 import { CrmError } from './errors.ts';
 import { moveAnchorOffVisit } from './first-checkin-anchor.ts';
 import { memberNoticeContact, noticeDepsFor, sendMemberNotice, type NoticeEnv } from './member-notices.ts';
-import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
+import { assertUuid, rethrowDb, type Sql, type SqlPool } from './query.ts';
 import { returnSessionCredits } from './schedule-booking.ts';
+import { assertCanCancelClass } from './owner-rules.ts';
 import { assertSwitch } from './staff-access.ts';
 
 type Row = Record<string, any>;
@@ -117,7 +124,15 @@ async function takeBackAutoCheckins(db: Sql, sessionId: string): Promise<void> {
        and auto_checkin_at is not null and auto_checkin_note is distinct from $2`, [sessionId, BOOKED_AGAIN]);
 }
 
-/** Cancels a locked class and frees its seats. Returns how many people were booked. */
+/** Class, then leads, then bookings: the order a family booking online locks in, so neither waits on the other. */
+async function lockLeads(db: Sql, sessionId: string): Promise<void> {
+  await db.query(`select id from leads where id in (select lead_id from bookings where session_id = $1 and lead_id is not null) order by id for update`, [sessionId]);
+}
+
+/**
+ * Cancels a locked class and frees its seats. Returns how many people were booked. The students get
+ * room in the week again: call lockForRoom() for all the classes first, and fillClasses() at the end.
+ */
 export async function cancelLockedSession(db: Sql, actor: Actor, sessionId: string, locationId: string, reason: string, closureId: string | null = null): Promise<number> {
   await db.query(
     `update class_sessions
@@ -126,6 +141,7 @@ export async function cancelLockedSession(db: Sql, actor: Actor, sessionId: stri
       where id = $1`,
     [sessionId, actor.email, reason || null, closureId],
   );
+  await lockLeads(db, sessionId);
   const freed = await db.query(
     `update bookings set cancelled_with_class = status, status = 'cancelled'
       where session_id = $1 and status in ('booked', 'waitlist') returning id`,
@@ -133,15 +149,19 @@ export async function cancelLockedSession(db: Sql, actor: Actor, sessionId: stri
   );
   await returnSessionCredits(db, freed.rows.map(row => String(row.id)));
   await takeBackAutoCheckins(db, sessionId);
+  await syncLeadsOfSession(db, sessionId);
   await note(db, actor, 'class_canceled', sessionId, locationId);
   return freed.rowCount || 0;
 }
 
 /**
  * Puts a canceled class back with the people who were booked. A returned class credit is
- * used again; someone whose month has none left stays off, and is named so staff can act.
+ * used again; someone who has no class left on the membership stays off, and is named so staff can act.
+ * Where classes are limited, that is final: the next time the class is canceled and put back, only the
+ * people who were in it then come back.
+ * Call lockForRoom() for all the classes first. `limited` is there only where classes are limited by membership.
  */
-export async function restoreLockedSession(db: Sql, actor: Actor, sessionId: string, locationId: string): Promise<{ rebooked: number; notRebooked: string[]; told: { memberId: string; name: string }[] }> {
+export async function restoreLockedSession(db: Sql, actor: Actor, sessionId: string, locationId: string): Promise<{ rebooked: number; notRebooked: string[]; told: { memberId: string; name: string }[]; toldTrials: string[]; limited?: true }> {
   // Staff may have told these families it was off. Only this cancellation counts, not an older one.
   const toldThem = Boolean((await db.query(
     `select 1 from audit_log a join class_sessions s on s.id = a.entity_id
@@ -155,8 +175,9 @@ export async function restoreLockedSession(db: Sql, actor: Actor, sessionId: str
       where id = $1`,
     [sessionId],
   );
+  await lockLeads(db, sessionId);
   const seats = await db.query(
-    `select b.id, b.member_id, b.cancelled_with_class, b.credit_ledger_id, b.credit_returned_at,
+    `select b.id, b.member_id, b.lead_id, b.cancelled_with_class, b.credit_ledger_id, b.credit_returned_at,
             coalesce(m.first_name || ' ' || m.last_name, l.child_name, 'A student') as who
        from bookings b left join members m on m.id = b.member_id left join leads l on l.id = b.lead_id
       where b.session_id = $1 and b.status = 'cancelled' and b.cancelled_with_class is not null
@@ -165,51 +186,92 @@ export async function restoreLockedSession(db: Sql, actor: Actor, sessionId: str
   );
   const notRebooked: string[] = [];
   let rebooked = 0;
+  // Someone who booked another class that week meanwhile may have none left for this one.
+  const ids = seats.rows.filter(seat => seat.member_id).map(seat => String(seat.member_id));
+  const access = await classAccessFor(db, sessionId, ids, true);
+  const allowed = access ? await allowedByStaff(db, sessionId, ids) : new Set<string>();
+  const staysOff = async (seat: Row) => {
+    notRebooked.push(String(seat.who));
+    if (access) await db.query(`/* class-access */ update bookings set cancelled_with_class = null where id = $1`, [seat.id]);
+  };
+  const toldTrials: string[] = [];
   for (const seat of seats.rows) {
+    // They picked another class while this one was off. That one stands.
+    if (seat.lead_id && (await db.query(
+      `select 1 from bookings b join class_sessions s on s.id = b.session_id
+        where b.lead_id = $1 and b.kind = 'trial' and b.id <> $2 and b.status in ('booked', 'waitlist') and s.status = 'scheduled' and s.starts_at > now() limit 1`, [seat.lead_id, seat.id],
+    )).rowCount) continue;
+    const student = access?.students.get(String(seat.member_id));
+    if (access && student && !allowed.has(student.id) && decide(student, access.cls).rule) { await staysOff(seat); continue; }
     if (seat.credit_ledger_id && seat.credit_returned_at) {
       const used = await db.query(
         `update session_credit_ledger set used = used + 1, updated_at = now()
           where id = $1 and used + 1 + expired <= granted + rolled_in`,
         [seat.credit_ledger_id],
       );
-      if (!used.rowCount) { notRebooked.push(String(seat.who)); continue; }
+      if (!used.rowCount) { await staysOff(seat); continue; }
     }
     await db.query(
       `update bookings set status = cancelled_with_class, cancelled_with_class = null, credit_returned_at = null where id = $1`,
       [seat.id],
     );
+    if (seat.lead_id && toldThem) {
+      // The same time in moved_from means "it was off and is back on": a call for the desk until it is done.
+      await db.query(`update bookings b set moved_from = s.starts_at, confirmed_at = null, confirmed_by = null from class_sessions s where s.id = b.session_id and b.id = $1`, [seat.id]);
+      toldTrials.push(String(seat.id));
+    }
     rebooked += 1;
   }
+  await syncLeadsOfSession(db, sessionId);
+  // The seat of somebody who stays off goes to the next one waiting.
+  if (access) await fillOpenSeats(db, sessionId);
   await note(db, actor, 'class_restored', sessionId, locationId);
   const told = toldThem ? seats.rows.filter(seat => seat.member_id).map(seat => ({ memberId: String(seat.member_id), name: String(seat.who) })) : [];
-  return { rebooked, notRebooked, told };
+  return { rebooked, notRebooked, told, toldTrials, ...(access ? { limited: true as const } : {}) };
 }
 
 async function cancelSession(pool: SqlPool, actor: Actor | null, id: string, body: Row) {
   const reason = cleanReason(body.reason);
-  return withTx(pool, async db => {
+  return withTxAgain(pool, async db => {
+    const waits = await lockForRoom(db, { sessionIds: [assertUuid(id)] });
     const session = await lockSession(db, actor, id);
+    assertCanCancelClass(actor!);
     if (session.status === 'cancelled') return { status: 200, body: { persisted: true, id, status: 'cancelled', people: 0 } };
     if (new Date(session.ends_at) <= new Date()) throw new CrmError(409, 'class_over', 'That class is already over.');
     if (await someoneCheckedIn(db, id)) throw new CrmError(409, 'has_checkins', 'Students are already checked in to that class, so it cannot be canceled.');
     const people = await cancelLockedSession(db, actor!, id, String(session.location_id), reason);
+    await fillClasses(db, waits);
     return { status: 200, body: { persisted: true, id, status: 'cancelled', people } };
   });
 }
 
-async function restoreSession(pool: SqlPool, actor: Actor | null, id: string) {
-  return withTx(pool, async db => {
+async function restoreSession(pool: SqlPool, actor: Actor | null, id: string, env: NoticeEnv | undefined) {
+  const out = await withTxAgain(pool, async db => {
+    await lockForRoom(db, { sessionIds: [assertUuid(id)] });
     const session = await lockSession(db, actor, id);
-    if (session.status === 'scheduled') return { status: 200, body: { persisted: true, id, status: 'scheduled', rebooked: 0, notRebooked: [], told: [] } };
+    assertCanCancelClass(actor!, 'Only a manager or an owner can put a canceled class back.');
+    if (session.status === 'scheduled') return { status: 200, body: { persisted: true, id, status: 'scheduled', rebooked: 0, notRebooked: [], told: [] }, trials: [] };
     if (new Date(session.ends_at) <= new Date()) throw new CrmError(409, 'class_over', 'That class time has passed.');
-    const back = await restoreLockedSession(db, actor!, id, String(session.location_id));
-    return { status: 200, body: { persisted: true, id, status: 'scheduled', ...back } };
+    const { toldTrials, ...back } = await restoreLockedSession(db, actor!, id, String(session.location_id));
+    return { status: 200, body: { persisted: true, id, status: 'scheduled', ...back }, trials: toldTrials };
   });
+  await tellBackOn(pool, env, out.trials);
+  return { status: out.status, body: out.body };
+}
+
+/** Free-class families who heard it was off hear it is on. Anyone not reached stays on the desk's call list. */
+async function tellBackOn(pool: SqlPool, env: NoticeEnv | undefined, bookingIds: string[]) {
+  for (const id of bookingIds) {
+    const told = await sendChange(pool, (env || {}) as FirstClassMessageEnv, id, 'moved');
+    if (told.email || told.text) await pool.query(`update bookings set confirmed_at = now(), confirmed_by = 'message' where id = $1`, [id]);
+  }
 }
 
 /** Changes one day. Bookings stay. A substitute covers the day without renaming the class. */
-async function editSession(pool: SqlPool, actor: Actor | null, id: string, body: Row) {
-  return withTx(pool, async db => {
+async function editSession(pool: SqlPool, actor: Actor | null, id: string, body: Row, env: NoticeEnv | undefined) {
+  let trials: string[] = [];
+  const out = await withTxAgain(pool, async db => {
+    trials = [];
     const session = await lockSession(db, actor, id);
     if (session.status !== 'scheduled') throw new CrmError(409, 'class_canceled', 'That class is canceled. Put it back before changing it.');
     if (new Date(session.ends_at) <= new Date()) throw new CrmError(409, 'class_over', 'That class is already over.');
@@ -241,8 +303,13 @@ async function editSession(pool: SqlPool, actor: Actor | null, id: string, body:
     if (moves && new Date(saved.rows[0].starts_at) > new Date()) await takeBackAutoCheckins(db, id);
     else if (moves) await db.query(`update checkins set checked_in_at = $2 where class_session_id = $1 and source = 'system'`, [id, saved.rows[0].starts_at]);
     await note(db, actor!, 'class_day_changed', id, String(session.location_id));
+    if (moves && isFirstClassSchool(session.location_id)) {
+      trials = (await db.query(`select id from bookings where session_id = $1 and kind = 'trial' and lead_id is not null and status = 'booked'`, [id])).rows.map(row => String(row.id));
+    }
     return { status: 200, body: { persisted: true, id, startsAt: new Date(saved.rows[0].starts_at).toISOString(), substitute: substitute || '', oldTime: moves ? await waitingFor(db, [id]) : 0 } };
   });
+  for (const booking of trials) await sendChange(pool, (env || {}) as FirstClassMessageEnv, booking, 'moved');
+  return out;
 }
 
 /**
@@ -255,7 +322,7 @@ async function closeDay(pool: SqlPool, actor: Actor | null, body: Row) {
   const { locationId, on } = closureTarget(actor, body);
   const reason = cleanReason(body.reason);
   if (on < chicagoToday()) throw new CrmError(400, 'past_day', 'That day has already passed.');
-  return withTx(pool, async db => {
+  return withTxAgain(pool, async db => {
     await db.query(LOCK_SCHOOL, [locationId]);
     const closureId = String(((await db.query(
       `select id from class_closures where location_id = $1 and closed_on = $2::date and template_id is null limit 1`, [locationId, on],
@@ -263,13 +330,12 @@ async function closeDay(pool: SqlPool, actor: Actor | null, body: Row) {
       `insert into class_closures (location_id, closed_on, bookings_policy, note) values ($1, $2::date, 'cancel', $3) returning id`,
       [locationId, on, reason || null],
     )).rows[0]).id);
-    const sessions = await db.query(
-      `select id, title from class_sessions
+    // Locked in id order, as a family booking two classes does.
+    const ofDay = `from class_sessions
         where location_id = $1 and status = 'scheduled' and ends_at > now()
-          and (starts_at at time zone 'America/Chicago')::date = $2::date
-        order by starts_at, id for update`,
-      [locationId, on],
-    );
+          and (starts_at at time zone 'America/Chicago')::date = $2::date`;
+    const waits = await lockForRoom(db, { sessionIds: (await db.query(`select id ${ofDay}`, [locationId, on])).rows.map(row => String(row.id)) });
+    const sessions = await db.query(`select id, title ${ofDay} order by id for update`, [locationId, on]);
     const canceled: string[] = [];
     const kept: string[] = [];
     let people = 0;
@@ -279,41 +345,48 @@ async function closeDay(pool: SqlPool, actor: Actor | null, body: Row) {
       people += await cancelLockedSession(db, actor!, id, locationId, reason, closureId);
       canceled.push(id);
     }
+    await fillClasses(db, waits);
     return { status: 200, body: { persisted: true, closed: true, on, locationId, sessions: canceled, people, kept } };
   });
 }
 
-async function openDay(pool: SqlPool, actor: Actor | null, body: Row) {
+async function openDay(pool: SqlPool, actor: Actor | null, body: Row, env: NoticeEnv | undefined) {
   const { locationId, on } = closureTarget(actor, body);
-  return withTx(pool, async db => {
+  let trials: string[] = [];
+  const out = await withTxAgain(pool, async db => {
+    trials = [];
     await db.query(LOCK_SCHOOL, [locationId]);
     const closures = await db.query(
       `select id from class_closures where location_id = $1 and closed_on = $2::date and template_id is null`, [locationId, on],
     );
     if (!closures.rowCount) throw new CrmError(404, 'not_closed', 'That day is not closed.');
     const ids = closures.rows.map(row => row.id);
-    const sessions = await db.query(
-      `select id from class_sessions where cancelled_closure_id = any($1::uuid[]) and status = 'cancelled' and ends_at > now() order by starts_at, id for update`,
-      [ids],
-    );
+    const closed = `from class_sessions where cancelled_closure_id = any($1::uuid[]) and status = 'cancelled' and ends_at > now()`;
+    await lockForRoom(db, { sessionIds: (await db.query(`select id ${closed}`, [ids])).rows.map(row => String(row.id)) });
+    const sessions = await db.query(`select id ${closed} order by id for update`, [ids]);
+    let limited = false;
     let rebooked = 0;
     const notRebooked: string[] = [];
     const told = new Map<string, { memberId: string; name: string }>();
     for (const row of sessions.rows) {
       const back = await restoreLockedSession(db, actor!, String(row.id), locationId);
+      limited = limited || back.limited === true;
       rebooked += back.rebooked;
       notRebooked.push(...back.notRebooked);
+      trials.push(...back.toldTrials);
       for (const person of back.told) told.set(person.memberId, person);
     }
     await db.query(`delete from class_closures where id = any($1::uuid[])`, [ids]);
-    return { status: 200, body: { persisted: true, closed: false, on, locationId, restored: sessions.rowCount || 0, rebooked, notRebooked, told: [...told.values()] } };
+    return { status: 200, body: { persisted: true, closed: false, on, locationId, restored: sessions.rowCount || 0, rebooked, notRebooked, told: [...told.values()], ...(limited ? { limited } : {}) } };
   });
+  await tellBackOn(pool, env, trials);
+  return out;
 }
 
 function closureTarget(actor: Actor | null, body: Row): { locationId: string; on: string } {
   const locationId = String(body.locationId || '');
   if (!isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Pick a school.');
-  staffAt(actor, locationId);
+  assertCanCancelClass(staffAt(actor, locationId));
   return { locationId, on: cleanDay(body.on) };
 }
 
@@ -375,6 +448,13 @@ async function notifySession(pool: SqlPool, actor: Actor | null, id: string, env
   let families = 0;
   let notReached = 0;
   for (const seat of seats.rows) {
+    if (!seat.member_id && isFirstClassSchool(session.location_id)) {
+      // A free-class family is told by the school's own switch. Either way they are on the desk's call list.
+      const told = await sendChange(pool, (env || {}) as FirstClassMessageEnv, String(seat.id), 'canceled_by_school', new Date(), deps, new Date(session.cancelled_at).toISOString());
+      if (told.email || told.text) families += 1;
+      else notReached += 1;
+      continue;
+    }
     const contact = seat.member_id
       ? await memberNoticeContact(pool, String(seat.member_id))
       : { memberName: String(seat.child_name || ''), guardianName: String(seat.guardian_name || ''), email: String(seat.email || ''), phone: String(seat.phone || '') };
@@ -415,14 +495,14 @@ export async function handleClassSession(ctx: {
   const [, , area, id, action] = parts;
   try {
     if (area === 'sessions') {
-      if (method === 'PATCH' && !action) return await editSession(pool, actor, id, body);
+      if (method === 'PATCH' && !action) return await editSession(pool, actor, id, body, ctx.env);
       if (method === 'POST' && action === 'cancel') return await cancelSession(pool, actor, id, body);
-      if (method === 'POST' && action === 'restore') return await restoreSession(pool, actor, id);
+      if (method === 'POST' && action === 'restore') return await restoreSession(pool, actor, id, ctx.env);
       if (method === 'POST' && action === 'notify') return await notifySession(pool, actor, id, ctx.env);
     } else if (method === 'GET' && area === 'closures') return await listClosures(pool, actor, ctx.search);
     else if (method === 'GET' && area === 'staff') return await listClassStaff(pool, actor);
     else if (method === 'POST' && area === 'close-day') return await closeDay(pool, actor, body);
-    else if (method === 'POST' && area === 'open-day') return await openDay(pool, actor, body);
+    else if (method === 'POST' && area === 'open-day') return await openDay(pool, actor, body, ctx.env);
   } catch (err) {
     rethrowDb(err);
   }

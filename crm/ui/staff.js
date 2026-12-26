@@ -293,9 +293,6 @@
     // INCIDENTS_ENABLED off → preview/local only, writes nothing.
     incidentForm: false,
     incidentOpen: '',
-    incidentType: 'injury',
-    incidentSeverity: 'low',
-    incidentGuardian: false,
     incidentsLive: {},   // GET /v1/incidents?member=UUID results, by member id
     incidentsLoaded: {}, // one-time load guard, by member id
     incidentBusy: false,
@@ -420,15 +417,20 @@
     return true;
   }
 
-  if (location.hash === '#leads' || location.hash === '#trials') {
+  /** Every stage of the pipeline has its own address, so Back returns to the stage that was open. */
+  function stageHash(stage) { return stage === 'active' || stage === 'hold' || stage === 'canceled' ? '#pipeline/' + stage : stage === 'trials' ? '#trials' : '#leads'; }
+  /** The stage an address names, or ''. "#pipeline" is an old link, and has always opened on Leads. */
+  function stageOf(hash) { return hash === '#pipeline' ? 'leads' : ['leads', 'trials', 'active', 'hold', 'canceled'].filter(function (stage) { return stageHash(stage) === hash; })[0] || ''; }
+  if (stageOf(location.hash)) {
     ui.tab = 'people';
     ui.peopleView = 'pipeline';
-    ui.pipelineBucket = location.hash === '#trials' ? 'trials' : 'leads';
+    ui.pipelineBucket = stageOf(location.hash);
   }
-  if (location.hash === '#camp' || location.hash === '#academy' || location.hash === '#members' || location.hash === '#legacy' || location.hash === '#cancels' || location.hash === '#pipeline' || location.hash === '#ads') {
+  if (location.hash === '#camp' || location.hash === '#academy' || location.hash === '#members' || location.hash === '#legacy' || location.hash === '#cancels' || location.hash === '#ads') {
     ui.tab = 'people';
     ui.peopleView = location.hash.slice(1);
   }
+  if (location.hash.indexOf('#members/') === 0) { ui.tab = 'people'; ui.peopleView = 'members'; }
   openSettingsHash(location.hash);
   if (PEOPLE_HASH[location.hash]) { ui.tab = 'people'; ui.peopleView = PEOPLE_HASH[location.hash]; }
   if (location.hash === '#signin') { ui.signOpen = true; ui.tab = 'today'; }
@@ -437,7 +439,6 @@
   if (location.hash === '#lobby') {
     ui.tab = 'today';
     ui.todayView = 'desk';
-    history.replaceState(null, '', '#today');
   }
 
   var startParams = new URLSearchParams(location.search);
@@ -502,6 +503,8 @@
     ui.tab = 'money';
     ui.moneyView = 'run';
   }
+  if (location.hash === '#sales-tax') { ui.tab = 'money'; ui.moneyView = 'tax'; }
+  if (location.hash === '#doing') { ui.tab = 'money'; ui.moneyView = 'doing'; }
   if (window.CrmPosDesk && window.CrmPosDesk.ownsHash(location.hash)) {
     window.CrmPosDesk.openHash(location.hash);
     ui.tab = 'pos';
@@ -556,9 +559,20 @@
     }, 6000);
   }
 
+  var MONEY_KEYS = ['revenue', 'billing', 'payroll', 'reports', 'pos'];
+  /** Payments can be off at one of a person's schools. "All schools" shows the ones where they are on. */
+  function moneyAt(school) {
+    return !ui.moneySchools || (school === 'all' ? ui.moneySchools.length > 0 : ui.moneySchools.indexOf(school) >= 0);
+  }
+  /** Only an owner records cash and paper checks. The server holds the rule. */
+  function mayCash() { return !liveDesk() || ui.mayCash === true; }
+  /** A manager or an owner cancels a class or closes a day. */
+  function mayCancelClass() { return !liveDesk() || ui.mayCancelClass === true; }
+
   /** What this login may use, from the switches the server sent. The server checks each one again. */
-  function can(key) {
+  function can(key, school) {
     if (!liveDesk()) return true;
+    if (MONEY_KEYS.indexOf(key) >= 0 && !moneyAt(school || store.schoolScope || 'all')) return false;
     // The server refuses money pages to an instructor login that has no switches.
     if (!ui.access) return !(ui.actorCoach && (key === 'pos' || key === 'billing' || key === 'revenue'));
     return ui.access[key] === true;
@@ -573,10 +587,18 @@
   /** A lead, operations, or an admin publishes events. */
   function canPublish() { return can('events') && ui.mayPublish !== false; }
   function noAccessHtml(id) {
+    if (id !== 'memberships' && ui.moneySchools && ui.moneySchools.length && !moneyAt(store.schoolScope || 'all')) {
+      return '<h1>' + (id === 'pos' ? 'Pro Shop' : 'Billing') + '</h1><div class="note" role="note">Payments at ' + esc(uiLib.school(store.schoolScope).name) + ' are not on your login. Pick ' + esc(ui.moneySchools.map(function (row) { return uiLib.school(row).name; }).join(' or ')) + ' at the top. An owner can change this in Settings, Staff access.</div>';
+    }
     if (id === 'memberships') return '<h1>Memberships</h1><div class="note" role="note">Your login does not enroll students, so it cannot open this page.</div>';
     return '<h1>' + (id === 'pos' ? 'Pro Shop' : 'Billing') + '</h1><div class="note" role="note">Your login cannot use ' + (id === 'pos' ? 'the shop' : 'billing') + '. An owner can turn it on in Settings, Staff access.</div>';
   }
-  function schoolId() { return store.staffSchool || 'waunakee'; }
+  /** The school a new class, event, or clock-in starts on. Always one this login has, also before anybody picked one. */
+  function schoolId() {
+    var id = store.staffSchool || 'waunakee';
+    var allowed = ui.allowedSchools;
+    return liveDesk() && allowed && allowed.length && allowed.indexOf(id) < 0 ? allowed[0] : id;
+  }
 
   function schoolOptions() {
     var lib = window.LvlupSchoolHome;
@@ -642,11 +664,13 @@
       ? '<button type="button" class="school-gear" data-act="people-view" data-view="settings" aria-label="Settings" title="Settings">' +
         '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg><span>Settings</span></button>'
       : '';
-    return '<div class="school-bar"><label for="school-scope">School<select id="school-scope">' + options.map(function (row) {
+    return '<div class="school-bar"><label for="school-scope"><span class="bar-word">School</span><select id="school-scope">' + options.map(function (row) {
       return '<option value="' + esc(row.id) + '"' + (row.id === current ? ' selected' : '') + '>' + esc(row.name) + '</option>';
     }).join('') + '</select></label>' +
-      '<button type="button" class="cmd-launch" data-act="cmd-open" aria-keyshortcuts="/ Control+K Meta+K"><span>Find a student or a page</span><kbd>/</kbd></button>' +
-      classic + composeHeaderBtn() + gear + '</div>';
+      '<button type="button" class="cmd-launch" data-act="cmd-open" aria-keyshortcuts="/ Control+K Meta+K"><svg class="ico find-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4"></path></svg><span class="find-long">Find a student or a page</span><span class="find-short" aria-hidden="true">Find</span><kbd>/</kbd></button>' +
+      classic + composeHeaderBtn() + gear +
+      // A phone has one row: the school, Find, and this. The dashboard link, Settings and New message are in the menu.
+      (liveDesk() ? '<button type="button" class="bar-menu" data-act="more" aria-label="Menu" aria-expanded="' + (ui.moreOpen ? 'true' : 'false') + '"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"></path></svg></button>' : '') + '</div>';
   }
 
   function mq(query) {
@@ -675,6 +699,7 @@
           var btn = tabButton(tab, 'full');
           if (tab[0] === 'people') btn += leadsRailButton();
           if (tab[0] === 'events') btn += partyMenu('railbtn');
+          if (tab[0] === 'money') btn += doingRailButton();
           return btn;
         }).join('') + (group[0] === 'desk' ? clockLink('railbtn') : '');
     }).join('');
@@ -704,7 +729,7 @@
     if (!railIsExpanded()) return html;
     var extra = myTabs().filter(function (tab) {
       return ['today', 'schedule', 'people', 'memberships', 'events', 'private-lessons', 'inbox', 'pos'].indexOf(tab[0]) < 0;
-    }).map(function (tab) { return tabButton(tab, 'full'); }).join('');
+    }).map(function (tab) { return tabButton(tab, 'full') + (tab[0] === 'money' ? doingRailButton() : ''); }).join('');
     return html + '<p class="rail-label">More</p>' + extra + leadsRailButton() + clockLink('railbtn');
   }
 
@@ -752,20 +777,23 @@
       ui.liveSessionsError = '';
       ui.crmToday = null;
       ui.crmTodayError = '';
+      // These are the last school's numbers too.
+      ui.crmVitals = null;
       ui.liveLeads = null;
       ui.hqLive = null;
+      ui.homeRosters = {};
       pullForSchool();
     }
     render();
   }
 
   function tabButton(tab, kind) {
-    var on = ui.tab === tab[0] && !(ui.partyScreen && tab[0] === 'today' && (kind !== 'short' || isIpad()) && partyMenu('railbtn'));
+    var on = ui.tab === tab[0] && !(ui.partyScreen && tab[0] === 'today' && partyMenu('railbtn'));
     var label = kind === 'short' ? tab[3] : tab[1];
     if (tab[0] === 'floor') {
       var floorHash = String(location.hash || '');
-      if (floorHash === '#card-rescue' || floorHash === '#rescue') label = kind === 'short' ? 'Rescue' : 'Card rescue';
-      else if (floorHash === '#failed-payments' || floorHash === '#dunning') label = kind === 'short' ? 'Failed' : 'Failed payments';
+      if (!liveDesk() && (floorHash === '#card-rescue' || floorHash === '#rescue')) label = kind === 'short' ? 'Rescue' : 'Card rescue';
+      else if (/^#(failed-payments|dunning|card-rescue|rescue)$/.test(floorHash)) label = kind === 'short' ? 'To fix' : 'Payments to fix';
     }
     if (tab[0] === 'people') askPipelineCount();
     var badge = tab[0] === 'people' ? countBadge(pipelineCounts().leads) : (tab[0] === 'inbox' && center() ? countBadge(center().badge(ui)) : '');
@@ -773,17 +801,23 @@
       '<span class="nav-ico">' + uiLib.icon(tab[2]) + badge + '</span><span>' + esc(label) + '</span></button>';
   }
 
-  function render() {
+  function render() { if (window.CrmSteady) window.CrmSteady.around(renderNow); else renderNow(); }
+  function renderNow() {
     if (window.CrmLivePages) window.CrmLivePages.settle(ui);
     ensureProductivity();
     if (window.CrmScheduler) window.CrmScheduler.use(window.CrmScheduler.ensureState(store.scheduleState));
     if (window.CrmWaivers) window.CrmWaivers.use(window.CrmWaivers.ensureState(store.waivers));
     var keepY = ui.holdScroll ? window.scrollY : null;
-    // The drawer and the payment sheet scroll on their own, so hold those too.
-    var keepPanels = ui.holdScroll ? ['.drawer .panel', '.mp-sheet .panel', '.ipad-split-detail'].map(function (sel) {
-      var panel = document.querySelector(sel);
+    if (!nav.queued) nav.y = window.scrollY;
+    // The same student, class or event stays where it was read to. The payment sheet starts each step at its top.
+    var panelOf = { '.drawer .panel': ui.drawer, '.roster-sheet .panel': ui.classOpen, '.event-sheet .panel': ui.eventFocus,
+      '.ipad-split-detail': ui.tab === 'schedule' ? ui.classOpen : ui.drawer, '.ipad-split-master': [ui.tab, ui.peopleView, ui.pipelineBucket].join(' '),
+      '.cmd-list': 'find ' + (ui.cmdQuery || ''), '.roster-hits': ui.rosterFind && ui.rosterFind.hits };
+    var keepPanels = Object.keys(panelOf).concat(ui.holdScroll ? ['.mp-sheet .panel'] : []).map(function (sel) {
+      var panel = panelOf[sel] === (ui.panelOf || {})[sel] ? document.querySelector(sel) : null;
       return [sel, panel ? panel.scrollTop : -1];
-    }) : [];
+    });
+    ui.panelOf = panelOf;
     document.body.setAttribute('data-layout', isIpadLandscape() ? 'ipad-land' : isIpadPortrait() ? 'ipad-port' : (mq('(max-width: 767px)') ? 'phone' : 'desktop'));
     if (liveDesk() && !liveSignedIn()) {
       clearParties();
@@ -797,16 +831,19 @@
     }
     var pmTyped = ui.pmSheet ? readPaymentFields() : null;
     var partyTyped = partyDesk() ? partyDesk().keep() : null;
+    var noteAt = noteCursor();
     document.getElementById('app').innerHTML =
-      uiLib.header('staff') +
+      (liveDesk() ? uiLib.header('staff').replace('class="utility"', 'class="utility desk-title"') : uiLib.header('staff')) +
       schoolBar() +
       '<div class="desk">' + staffRail() + '<main class="desk-main">' +
-      uiLib.toast(ui.toast) + checkInCard('page') +
+      uiLib.toast(ui.toast) +
       screen() +
       '</main></div>' +
       '<nav class="bottom staff-tabs" aria-label="Front desk">' +
       bottomNav() +
-      '</nav>' + composeFab() + moreSheet() + walkinPaymentSheet() + connectSheet() + drawer() + classRosterSheet() + eventDetailSheet() + qboDrawer() +
+      '</nav>' + composeFab() + moreSheet() + connectSheet() +
+      // From the back to the front: the class list or event, the student opened from it, then payments and messages.
+      classRosterSheet() + eventDetailSheet() + drawer() + checkInBar() + walkinPaymentSheet() + qboDrawer() +
       (window.CrmTransactions ? window.CrmTransactions.dialog(moneyCtx()) : '') +
       (window.CrmBillingRun ? window.CrmBillingRun.dialog(moneyCtx()) : '') +
       (partyDesk() ? partyDesk().dialog(partyCtx()) : '') +
@@ -816,6 +853,8 @@
       (window.CrmStudio ? window.CrmStudio.bubbleHtml(studioCtx()) : '');
     if (pmTyped) restorePaymentFields(pmTyped);
     if (partyTyped) partyDesk().restore(partyTyped);
+    if (noteAt) noteCursor(noteAt);
+    if (liveDesk() && ui.tab === 'today' && window.CrmLiveHome) window.CrmLiveHome.measure(document);
     document.querySelectorAll('.roster-select-page').forEach(function (box) {
       box.indeterminate = box.getAttribute('data-mixed') === '1';
     });
@@ -834,6 +873,10 @@
       panel.scrollTop = row[1];
     });
     ui.holdScroll = false;
+    // Going back: the page may still be loading, so ask for the old place again until it is tall enough.
+    if (nav.wantY != null) { if (Date.now() > nav.wantUntil) nav.wantY = null; else window.scrollTo(0, nav.wantY); }
+    queueAddress();
+    if (window.CrmFirstClass) window.CrmFirstClass.refocus();
     if (window.CrmStudio) window.CrmStudio.placeQuick();
     if (window.CrmMessageCompose) {
       window.CrmMessageCompose.trackFocus(['msg-body', 'msg-subject', 'staff-draft', 'review-message']);
@@ -867,6 +910,236 @@
     }
   }
 
+  /* ---- Back, and a link for every page, student, class and event ----
+   * go(hash) names the page. syncAddress() runs once after a tap, compares what is open now with
+   * the browser's history entry, and adds one entry when a page, a student, a class or an event
+   * was opened. Typing, filters, Find, messages and payment sheets are never in an entry, so Back
+   * cannot open one again or repeat what it did. An entry holds { page, layers, y, from }. */
+  var nav = { page: location.hash || '', now: null, y: 0, wantY: null, wantUntil: 0, queued: false, leaving: false, replace: false, arrived: false, skipHash: null };
+  var LAYER_HASH = /^#(class|event|member)\/([^/]+)$/;
+  try { history.scrollRestoration = 'manual'; } catch (err) { /* older browsers */ }
+
+  function go(hash, push) {
+    if (!nav.queued) nav.y = window.scrollY;
+    nav.page = hash;
+    if (push === false) nav.replace = true;
+    queueAddress();
+  }
+
+  function queueAddress() {
+    if (nav.queued) return;
+    nav.queued = true;
+    Promise.resolve().then(syncAddress);
+  }
+
+  /** The page that is showing, whichever way it was opened. */
+  function pageAddress() {
+    var said = nav.page;
+    var ours = function (desk, other) { return desk && desk.ownsHash(said) ? said : other; };
+    if (ui.tab === 'today') return ui.partyScreen ? '#parties' : '#today';
+    if (ui.tab === 'people') {
+      if (ui.peopleView === 'pipeline') return stageHash(ui.pipelineBucket);
+      if (ui.peopleView === 'settings') return said.indexOf('#settings') === 0 ? said : '#settings';
+      if (ui.peopleView === 'belttest') return '#testing';
+      if (!ui.peopleView || ui.peopleView === 'members') return said.indexOf('#members/') === 0 ? said : '#members';
+      return '#' + ui.peopleView;
+    }
+    if (ui.tab === 'inbox') return { family: '#inbox', history: '#messages-history', system: '#messages-system' }[ui.inboxView] || '#messages';
+    if (ui.tab === 'money') return { run: '#billing-run', transactions: '#transactions', tax: '#sales-tax', doing: '#doing' }[ui.moneyView] || '#billing';
+    if (ui.tab === 'pos') return ours(window.CrmPosDesk, '#pos');
+    if (ui.tab === 'floor') return ours(window.CrmFloorDesk, '#floor');
+    if (ui.tab === 'pulse') return ours(window.CrmPulse, '#pulse');
+    return '#' + (ui.tab || 'today');
+  }
+
+  /** What is open over the page, from the back to the front. */
+  function layersNow() {
+    return [ui.classOpen ? '#class/' + ui.classOpen : '', ui.eventFocus ? '#event/' + ui.eventFocus : '', ui.drawer ? '#member/' + ui.drawer : '', ui.waiverScreen ? '#waiver' : ''].filter(Boolean);
+  }
+
+  function entryKey(entry) { return [entry.page].concat(entry.layers).join(' '); }
+  function linkOf(entry) {
+    var links = entry.layers.filter(function (layer) { return LAYER_HASH.test(layer); });
+    return links.length ? links[links.length - 1] : entry.page;
+  }
+  function ownEntry(state) { return state && state.desk === 1 && Array.isArray(state.layers) ? state : null; }
+  function writeEntry(how, entry) {
+    nav.now = entry;
+    try { history[how](entry, '', linkOf(entry)); } catch (err) { /* file preview */ }
+  }
+
+  function syncAddress() {
+    nav.queued = false;
+    if (nav.leaving || ui.profileScreen || (liveDesk() && !liveSignedIn())) return;
+    var here = { desk: 1, page: pageAddress(), layers: layersNow(), y: 0, from: '' };
+    var was = ownEntry(history.state);
+    nav.page = here.page;
+    var arrived = nav.arrived;
+    nav.arrived = false;
+    if (!was) { // the first page. An old saved link keeps its own words until something is opened.
+      nav.replace = false;
+      nav.now = here;
+      try { history.replaceState(here, ''); } catch (err) { /* file preview */ }
+      return;
+    }
+    if (entryKey(was) === entryKey(here)) { nav.replace = false; return; }
+    if (arrived) { // Back or Forward brought us here. A step added now would hold a person on this page and drop Forward.
+      nav.replace = false;
+      here.from = was.from;
+      here.y = was.y;
+      writeEntry('replaceState', here);
+      return;
+    }
+    var samePage = was.page === here.page;
+    // Closing what a tap opened is the same as Back, so the two never pile up.
+    if (samePage && here.layers.length < was.layers.length && was.from === entryKey(here)) {
+      nav.leaving = true;
+      history.back();
+      return;
+    }
+    if (nav.replace || (samePage && here.layers.length < was.layers.length)) {
+      here.from = was.from;
+      here.y = was.y;
+      nav.replace = false;
+      writeEntry('replaceState', here);
+      return;
+    }
+    try { history.replaceState(Object.assign({}, was, { y: nav.y }), ''); } catch (err) { /* file preview */ }
+    here.from = entryKey(was);
+    writeEntry('pushState', here);
+    if (!samePage) { nav.wantY = null; window.scrollTo(0, 0); }
+  }
+
+  /** A form or a message that is open on top. Back closes it first and leaves the page alone. */
+  function closeTopSheet() {
+    if (document.getElementById('enroll-desk-root')) { // It asks first when something is typed.
+      if (typeof KeyboardEvent === 'function') document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      return true;
+    }
+    var open = [].slice.call(document.querySelectorAll('.cmd-back, .sheet:not(.roster-sheet):not(.event-sheet) > .sheet-back'));
+    var top = open[open.length - 1];
+    if (!top) return false;
+    // A payment that is being sent keeps its button off, so the sheet stays until the answer.
+    if (!top.disabled) top.click();
+    return true;
+  }
+
+  function readAddress(hash) {
+    var link = LAYER_HASH.exec(hash);
+    var page = nav.now ? nav.now.page : link ? { class: '#schedule', event: '#events', member: '#members' }[link[1]] : '';
+    return { desk: 1, page: link ? page : hash || '#today', layers: link ? [hash] : [], y: 0, from: nav.now ? entryKey(nav.now) : '' };
+  }
+
+  /** A link that was cut off or damaged opens the page under it, not an empty screen. */
+  function linkId(text) { try { return decodeURIComponent(text); } catch (e) { return ''; } }
+
+  function openLayers(layers) {
+    var want = { class: '', event: '', member: '' };
+    (layers || []).forEach(function (layer) { var part = LAYER_HASH.exec(layer); if (part) want[part[1]] = linkId(part[2]); });
+    ui.waiverScreen = '';
+    if (ui.classOpen !== want.class) { ui.classOpen = want.class; ui.classLink = want.class && !classById(want.class) ? want.class : ''; ui.liveSessionRoster = null; if (want.class && liveSignedIn()) pullSessionRoster(want.class); }
+    if ((ui.eventFocus || '') !== want.event) { if (want.event) openEvent(want.event); else closeEvent(); }
+    if ((ui.drawer || '') !== want.member) { if (want.member) openMember(want.member); else closeMember(); }
+  }
+
+  /** Puts a page, and what was open over it, back on the screen. Nothing is sent. */
+  function showEntry(entry) {
+    var samePage = pageAddress() === entry.page;
+    nav.page = entry.page;
+    nav.arrived = true;
+    ui.cmdOpen = false;
+    ui.moreOpen = false;
+    if (!samePage) { ui.classOpen = ''; closeEvent(); closeMember(); ui.waiverScreen = ''; ui.partyScreen = ''; showPage(entry.page); }
+    openLayers(entry.layers);
+    if (samePage) ui.holdScroll = true;
+    else { nav.wantY = entry.y || 0; nav.wantUntil = Date.now() + 5000; }
+    render();
+  }
+
+  window.addEventListener('popstate', function () {
+    var entry = ownEntry(history.state);
+    nav.skipHash = location.hash;
+    if (nav.leaving) { // we asked for this step ourselves
+      nav.leaving = false;
+      nav.now = entry;
+      queueAddress();
+      return;
+    }
+    if (nav.now && closeTopSheet()) {
+      try { history.pushState(nav.now, '', linkOf(nav.now)); } catch (err) { /* file preview */ }
+      nav.skipHash = location.hash;
+      return;
+    }
+    var stays = entry && ui.drawer && entry.layers.indexOf('#member/' + ui.drawer) >= 0;
+    var keepsEvent = entry && ui.eventFocus && entry.layers.indexOf('#event/' + ui.eventFocus) >= 0;
+    if (nav.now && ((!stays && !mayLeaveMember()) || (!keepsEvent && !mayLeaveEvent()))) {
+      try { history.pushState(nav.now, '', linkOf(nav.now)); } catch (err) { /* file preview */ }
+      nav.skipHash = location.hash;
+      return;
+    }
+    if (!entry) { entry = readAddress(location.hash); try { history.replaceState(entry, ''); } catch (err) { /* file preview */ } }
+    nav.now = entry;
+    showEntry(entry);
+  });
+  // Leaving the CRM, or a reload. The browser asks in its own words.
+  window.addEventListener('beforeunload', function (event) { if (memberTyped() || eventTyped() || noteLeft()) { event.preventDefault(); event.returnValue = ''; } });
+  ['wheel', 'touchstart', 'keydown', 'mousedown'].forEach(function (kind) {
+    document.addEventListener(kind, function () { nav.wantY = null; }, { passive: true, capture: true });
+  });
+
+  /** Changes to an event that are not saved yet. */
+  function eventTyped() { return !!ui.eventEditor && ui.eventTyped === true; }
+  function mayLeaveEvent() {
+    if (!eventTyped()) return true;
+    if (!window.confirm('Close without saving? What you typed will be gone.')) return false;
+    ui.eventTyped = false;
+    return true;
+  }
+  /** A note that was typed and not saved, on any student. It is still there after Back, and gone after a reload. */
+  function noteLeft() { return Object.keys(ui.noteDrafts || {}).some(function (id) { return String(ui.noteDrafts[id] || '').trim() !== ''; }); }
+  /** A form on the student's page that nobody saved: their details, a parent's, or a new incident. Notes are kept, so they are not asked about. */
+  function memberTyped() { return !!ui.drawer && ((incidentTyped(ui.drawer) && !ui.incidentBusy) || !!(window.CrmMemberEdit && window.CrmMemberEdit.typed && window.CrmMemberEdit.typed(ui, ui.drawer))); }
+  /** Asked before Close, Back or another student. False means: stay on this one, with everything as it was typed. */
+  function mayLeaveMember() {
+    if (!memberTyped()) return true;
+    if (!window.confirm('Close without saving? What you typed will be gone.')) return false;
+    incidentDone(ui.drawer);
+    ui.memberEdit = null;
+    return true;
+  }
+
+  function closeMember() {
+    ui.drawer = '';
+    ui.drawerRefused = '';
+    if (window.CrmPlanChange) window.CrmPlanChange.close();
+    ui.lifeForm = '';
+    ui.incidentForm = false;
+    ui.incidentOpen = '';
+  }
+
+  /** The event's details and who is signed up. A link can arrive before the events do. */
+  function openEvent(id) {
+    openEventEditor(id, true);
+    ui.eventFocus = id;
+    ui.rosterAdd = '';
+    var row = catalogEvents().filter(function (item) { return item.id === id; })[0];
+    ui.eventWaiting = row ? '' : id;
+    if (!row) return;
+    if (rosterUsesLiveApi(row)) setRosterLoadState(id, 'loading', '');
+    render();
+    loadLiveEventRoster(id);
+  }
+
+  function closeEvent() {
+    if (!ui.eventFocus) return;
+    ui.eventTyped = false;
+    ui.eventFocus = '';
+    ui.eventEditor = '';
+    ui.eventWaiting = '';
+    ui.rosterAdd = '';
+    closeMove();
+  }
+
   function checkInCtx() {
     return {
       ui: ui, esc: esc, api: uiLib.api, render: render, school: uiLib.school,
@@ -874,19 +1147,65 @@
       openMember: openMember,
       changed: function (id) {
         pullLiveToday();
+        if (ui.tab === 'today') askHomeRosters(true);
+        if (window.CrmClassList && window.CrmClassList.changed) window.CrmClassList.changed(id);
         if (ui.classOpen) pullSessionRoster(ui.classOpen);
         if (ui.drawer === id) loadMemberDesk(findPerson(id));
       },
     };
   }
 
-  /** The result shows once: pinned in the open profile (it names the student, who may be someone
-   * else found with Find), in the open class, or at the top of the page. */
-  function checkInCard(where) {
+  /** The result of a check-in, in one place for every page: a bar over the bottom of the screen. It names the
+   * student, who may be someone else found with Find. Another page starts without the good results of the last. */
+  function checkInBar() {
     if (!liveDesk() || !window.CrmCheckIn) return '';
-    var place = ui.drawer ? 'drawer' : classById(ui.classOpen) ? 'class' : 'page';
-    return place === where ? window.CrmCheckIn.cardHtml(esc) : '';
+    if (ui.checkInTab !== ui.tab) { ui.checkInTab = ui.tab; window.CrmCheckIn.settle(); }
+    return window.CrmCheckIn.barHtml(esc, ui.cmdOpen ? 'find' : ui.drawer || ui.eventFocus || classById(ui.classOpen) ? 'sheet' : 'page');
   }
+
+  /* ---- Pages that live in their own files (see ui/HOOKS.md) ----
+   * Each is used only when its file is on the page. Without it, the page is as it was. */
+
+  /** For CrmClassList. where: 'sheet' (the class list over the page), 'side' (beside the calendar), 'below' (under it) or 'today'. */
+  function classListCtx(where) {
+    return {
+      ui: ui, esc: esc, api: uiLib.api, render: function () { ui.holdScroll = true; render(); }, rules: rules, school: uiLib.school,
+      today: store.today, now: clockNow(), where: where || 'sheet', can: can, checkIn: checkInCtx(), toast: toast,
+      openMember: openMember, compose: can('messaging') ? openQuickCompose : null,
+      // lead: { id, name, parent, age, locationId, status }. Opens the trials page at that lead.
+      openLead: function (lead) {
+        ui.classOpen = '';
+        ui.memberSearchHits = [lead].concat((ui.memberSearchHits || []).filter(function (row) { return row.id !== lead.id; }));
+        goLead(lead.id);
+      },
+      enroll: !ui.actorCoach ? function (leadId) { ui.classOpen = ''; openEnrollment(leadId); } : null,
+      // Today's card of first classes, the calls, and the pipeline say the same child came.
+      leadMarked: function () {
+        if (window.CrmFirstClass) window.CrmFirstClass.load(firstCtx());
+        if (ui.peopleView === 'pipeline') pullPipeline();
+      },
+      isOpen: function (id) { return ui.classOpen === id || (ui.tab === 'today' && (ui.homeOpen || []).indexOf(id) >= 0); },
+    };
+  }
+
+  /** For CrmMembersList. The view is in the address ("#members/card-problem"), so Back keeps it. */
+  function membersListCtx() {
+    var said = pageAddress();
+    return {
+      ui: ui, esc: esc, api: uiLib.api, render: function () { ui.holdScroll = true; render(); }, rules: rules, school: uiLib.school,
+      today: store.today, scope: store.schoolScope || 'all', can: can, seesMoney: can('billing'), toast: toast, money: uiLib.money,
+      openMember: openMember, compose: can('messaging') ? openQuickCompose : null,
+      beside: isIpadLandscape() && !!ui.drawer, ready: !!ui.deskAnswered,
+      view: membersView(said),
+      setView: function (view) { go(view ? '#members/' + encodeURIComponent(view) : '#members', false); ui.holdScroll = true; render(); },
+    };
+  }
+  /** A link that was cut off or damaged opens the plain list. */
+  function membersView(said) {
+    try { return said.indexOf('#members/') === 0 ? decodeURIComponent(said.slice(9)) : ''; } catch (e) { return ''; }
+  }
+  function membersList() { return liveDesk() && ui.tab === 'people' && (ui.peopleView || 'members') === 'members' && window.CrmMembersList && !window.CrmMembersList.off && window.CrmMembersList || null; }
+  function seesDoing() { return liveDesk() && !!window.CrmOwnerNumbers && seesMoney(); }
 
   function classBookCtx() {
     return {
@@ -903,13 +1222,18 @@
   /** The profile opens over the page it was tapped on. A student outside the loaded list still
    * opens. Their school stays blank until the row or the server says it: a wrong one would send
    * their check-in or payment to the wrong school. */
+  var STUDENT_ID = /^[0-9a-f]{8}-[0-9a-f-]{27}$/i;
   function openMember(id, row) {
     if (!id) return;
+    var again = id === ui.drawer;
+    if (!again && !mayLeaveMember()) { ui.holdScroll = true; render(); return; }
+    captureEventEditorDraft(); // The event under the student keeps what was typed.
     if (liveDesk() && !findPerson(id)) {
       ui.knownPeople = ui.knownPeople || {};
       ui.knownPeople[id] = Object.assign(mapMember({ id: id, name: (row && row.getAttribute('data-name')) || 'Student' }), { school: (row && row.getAttribute('data-school')) || '' });
     }
     ui.drawer = id;
+    ui.drawerRefused = liveDesk() && !STUDENT_ID.test(id) ? id : '';
     ui.waiverScreen = ''; // The sign page is about one student. Another profile closes it.
     ui.leadPick = '';
     ui.holdScroll = true;
@@ -917,14 +1241,17 @@
     ui.editPay = false;
     ui.lifeForm = '';
     ui.transferDraft = null;
-    ui.incidentForm = false;
+    if (!again) ui.incidentForm = false;
     ui.incidentOpen = '';
     ui.noteEditId = '';
-    ui.memberEdit = null;
+    // A form that was started for this student is still here when the page was left without closing them.
+    if (!ui.memberEdit || ui.memberEdit.id !== id) ui.memberEdit = null;
+    ui.pipeStep = null;
     ui.memberDeskError = '';
     ui.notesError = '';
     var opened = findPerson(ui.drawer);
     render();
+    if (ui.drawerRefused) return;
     loadMemberNotes(opened);
     loadBlackBeltCard(opened);
     loadMemberDesk(opened);
@@ -953,7 +1280,8 @@
   function schedCtx() {
     var allowed = ui.allowedSchools;
     return Object.assign({
-      rules: rules, classById: classById, sessions: ui.liveSessions, reloadSessions: pullLiveSessions, compose: can('messaging') ? openQuickCompose : null,
+      rules: rules, classById: classById, sessions: ui.liveSessions, reloadSessions: pullLiveSessions, compose: can('messaging') ? openQuickCompose : null, mayCancel: mayCancelClass(),
+      openSchedule: function () { if (ui.tab !== 'schedule') { ui.tab = 'schedule'; ui.drawer = ''; ui.moreOpen = false; go('#schedule'); } },
       schools: previewSchools().map(function (row) { return row.id; }).filter(function (id) { return !allowed || !allowed.length || allowed.indexOf(id) >= 0; }),
     }, studioCtx());
   }
@@ -964,6 +1292,7 @@
       money: uiLib.money,
       school: uiLib.school,
       people: deskPeople,
+      mayCash: mayCash(),
       store: store,
       schoolId: function () { return currentScope() || 'all'; },
       save: save,
@@ -994,16 +1323,22 @@
       api: uiLib.api,
       live: uiLib.dataMode() === 'live',
       token: uiLib.token,
-      checkIn: checkInCtx(), can: can,
+      checkIn: checkInCtx(), can: can, mayCash: mayCash(),
     };
+  }
+
+  /** The school of the open profile. Its payments follow that school, not the one picked at the top. */
+  function personSchool() {
+    var who = ui.drawer ? findPerson(ui.drawer) : null;
+    return who ? who.school : '';
   }
 
   /** Payment panels keep the page where it is when they redraw. */
   function moneyCtx() {
     return Object.assign(floorCtx(), {
       render: function () { ui.holdScroll = true; render(); },
-      mayBill: can('billing'),
-      mayTake: can('pos'),
+      mayBill: can('billing', personSchool()),
+      mayTake: can('pos', personSchool()),
       memberChanged: function (id) { if (ui.drawer === id) loadMemberDesk(findPerson(id)); },
     });
   }
@@ -1011,7 +1346,7 @@
   /** The Go Ninja party board, or null in the preview studio, which shows sample parties. */
   function partyDesk() { return uiLib.dataMode() === 'live' ? window.CrmPartyDesk || null : null; }
   /** A shared iPad: the next person never sees the parties, contacts, or forms of the one before. */
-  function clearParties() { if (window.CrmPartyDesk && window.CrmPartyDesk.reset) window.CrmPartyDesk.reset(); }
+  function clearParties() { ['CrmPartyDesk', 'CrmClassList', 'CrmMembersList'].forEach(function (name) { if (window[name] && window[name].reset) window[name].reset(); }); }
   /** Who the server says is signed in. Somebody else than before starts with nothing on screen. */
   function setActor(email) {
     if (ui.actorEmail && email && ui.actorEmail !== email) clearParties();
@@ -1052,7 +1387,7 @@
       prettyDate: rules.prettyDate,
       prettyTime: rules.prettyTime,
       replaceHash: function (hash) {
-        try { history.replaceState(null, '', hash); } catch (err) { /* file preview */ }
+        go(hash);
       },
     };
   }
@@ -1065,6 +1400,8 @@
       api: uiLib.api,
       render: render,
       toast: toast,
+      can: can,
+      schoolId: function () { return currentScope() || 'all'; },
     };
   }
 
@@ -1124,7 +1461,7 @@
       var mv = moneyViewNow();
       // Charges and refunds with no clear answer. Empty on a normal day, and in sample data.
       var checks = window.CrmPaymentChecks && mv !== 'payroll' ? window.CrmPaymentChecks.chargesHtml(moneyCtx()) : '';
-      return moneyNav() + checks + (mv === 'run' && window.CrmBillingRun ? window.CrmBillingRun.page(moneyCtx()) : mv === 'payroll' ? payrollView() : mv === 'transactions' ? (uiLib.dataMode() === 'live' && window.CrmTransactions ? window.CrmTransactions.page(moneyCtx()) : transactionsView()) : mv === 'tax' ? (window.CrmGrowth && window.CrmGrowth.taxReportHtml ? window.CrmGrowth.taxReportHtml(studioCtx()) : money()) : money());
+      return moneyNav() + checks + (mv === 'doing' && window.CrmOwnerNumbers ? window.CrmOwnerNumbers.html(moneyCtx()) : mv === 'run' && window.CrmBillingRun ? window.CrmBillingRun.page(moneyCtx()) : mv === 'payroll' ? payrollView() : mv === 'transactions' ? (uiLib.dataMode() === 'live' && window.CrmTransactions ? window.CrmTransactions.page(moneyCtx()) : transactionsView()) : mv === 'tax' ? (window.CrmGrowth && window.CrmGrowth.taxReportHtml ? window.CrmGrowth.taxReportHtml(studioCtx()) : money()) : money());
     }
     if (ui.tab === 'inbox') return inbox();
     if (ui.tab === 'pos' && window.CrmPosDesk) return window.CrmPosDesk.page(posCtx());
@@ -1276,7 +1613,15 @@
       var dt = new Date(Date.UTC(Number(parts[0]), Number(parts[1]) - 1, 1));
       return new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(dt);
     }
-    if (id === 'cycle') return rules.cycleTheme(store.today);
+    if (id === 'cycle') {
+      // Go Ninja does not follow the LVLUP cycles. Its list repeats every 8 weeks.
+      var ninja = String(prodSchool()).indexOf('goninja') === 0;
+      var week = window.CrmProductivity ? window.CrmProductivity.cycleWeekIndex(store.today, ninja ? 'goninja' : 'lvlup') : 0;
+      if (ninja) return week ? 'week ' + week + ' of 8' : '';
+      var cycle = window.CrmCycles.at(store.today);
+      if (cycle.phase === 'break') return cycle.theme + ' · belt test done';
+      return rules.cycleTheme(store.today) + (week ? ' · week ' + week + (cycle.weeksInCycle ? ' of ' + cycle.weeksInCycle : '') : '');
+    }
     return rules.prettyDate(store.today);
   }
 
@@ -1284,7 +1629,7 @@
     var primary = BOTTOM.map(function (id) {
       return TABS.filter(function (tab) { return tab[0] === id; })[0];
     }).filter(Boolean);
-    var moreOn = ui.moreOpen || ui.tab === 'memberships' || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse' || ui.tab === 'radar' || ui.tab === 'private-lessons';
+    var moreOn = ui.moreOpen || (ui.partyScreen && ui.tab === 'today' && partyMenu('big')) || ui.tab === 'memberships' || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse' || ui.tab === 'radar' || ui.tab === 'private-lessons';
     return primary.map(function (tab) { return tabButton(tab, 'short'); }).join('') +
       '<button type="button" class="navbtn' + (moreOn ? ' on' : '') + '" data-act="more"' + (moreOn ? ' aria-current="page"' : '') + '>' +
       '<span class="nav-ico">' + uiLib.icon('grid') + (center() ? countBadge(center().badge(ui)) : '') + '</span><span>More</span></button>';
@@ -1300,12 +1645,16 @@
       }).join('');
     }).join('');
     var leadsOn = ui.tab === 'people' && ui.peopleView === 'pipeline' && (ui.pipelineBucket || 'leads') === 'leads';
-    return '<div class="sheet more-sheet"><button type="button" class="sheet-back" data-act="more-off" aria-label="Close"></button><div class="panel" role="dialog" aria-label="More"><h2>More</h2><p class="lede">' + (liveDesk() ? (can('pos') && can('billing') && can('messaging') ? 'Sell something, check a failed card, or send a message.' : 'Every other page.') : 'Clock in, sell something, check a failed card, or send a message.') + '</p>' + clockLink('big') +
+    return '<div class="sheet more-sheet"><button type="button" class="sheet-back" data-act="more-off" aria-label="Close"></button><div class="panel" role="dialog" aria-label="More"><h2>More</h2><p class="lede">' + (liveDesk() ? (can('pos') && can('billing') && can('messaging') ? 'Sell something, check a failed card, or send a message.' : 'Every other page.') : 'Clock in, sell something, check a failed card, or send a message.') + '</p>' +
+      (liveDesk() && can('messaging') ? '<button type="button" class="big" data-act="compose-open">New message</button>' : '') + clockLink('big') +
       '<p class="rail-label">Members</p>' +
       '<button type="button" class="big' + (leadsOn ? ' primary' : '') + '" data-act="member-stage" data-stage="leads">Leads' + countBadge(pipelineCounts().leads) + '</button>' +
       (pageReady('people', 'legacy') ? '<button type="button" class="big' + (ui.tab === 'people' && ui.peopleView === 'legacy' ? ' primary' : '') + '" data-act="people-view" data-view="legacy">Legacy roster</button>' : '') +
       partyMenu('big') + body +
-      '<button type="button" class="big' + (ui.tab === 'waivers' ? ' primary' : '') + '" data-act="tab" data-tab="waivers">' + (liveDesk() ? 'Waivers' : 'Waiver rules') + '</button></div></div>';
+      (seesDoing() ? '<button type="button" class="big" data-act="cmd-go" data-kind="page" data-tab="money" data-hash="#doing" data-money="doing">How we are doing</button>' : '') +
+      '<button type="button" class="big' + (ui.tab === 'waivers' ? ' primary' : '') + '" data-act="tab" data-tab="waivers">' + (liveDesk() ? 'Waivers' : 'Waiver rules') + '</button>' +
+      (liveDesk() && canOpenSettings() ? '<button type="button" class="big' + (ui.tab === 'people' && ui.peopleView === 'settings' ? ' primary' : '') + '" data-act="people-view" data-view="settings">Settings</button>' : '') +
+      (liveDesk() ? classicDashLink().replace('class="classic-dash"', 'class="big"') : '') + '</div></div>';
   }
 
   function cmdPages() {
@@ -1316,95 +1665,143 @@
       { kind: 'page', tab: 'people', title: 'Legacy roster', hint: 'Levels and collars', hash: '#legacy' },
       { kind: 'page', tab: 'people', title: 'Leads', hint: 'New leads in the pipeline', hash: '#leads' },
       { kind: 'page', tab: 'people', title: 'Trials', hint: 'Booked and attended trials', hash: '#trials' },
-      { kind: 'page', tab: 'schedule', title: 'Schedule', hint: 'This week’s classes', hash: '#schedule' },
+      { kind: 'page', tab: 'schedule', title: 'Schedule', hint: 'This week’s classes', words: 'class cancel class calendar book', hash: '#schedule' },
       { kind: 'page', tab: 'events', title: 'Events', hint: 'Create a camp, a test, or a party', hash: '#events' },
       { kind: 'page', tab: 'private-lessons', title: 'Private Lessons', hint: 'Instructors and upcoming lesson slots', hash: '#private-lessons' },
       { kind: 'page', tab: 'shift', title: 'My Shift', hint: 'Clock in and today’s tasks', hash: '#shift' },
       { kind: 'page', tab: 'pos', title: 'Pro Shop', hint: 'Sell an item or another charge', hash: '#pos', pos: 'register' },
       { kind: 'page', tab: 'pos', title: 'Pro Shop orders', hint: 'Mark a pickup or something to order', hash: '#fulfillment', pos: 'fulfillment' },
       { kind: 'page', tab: 'floor', title: 'Door desk', hint: 'Who is at the door', hash: '#floor' },
-      { kind: 'page', tab: 'floor', title: 'Failed payments', hint: 'Declined payments, and tuition that waits for an answer', hash: '#failed-payments', floor: '#failed-payments' },
-      { kind: 'page', tab: 'floor', title: 'Card rescue', hint: 'Families whose card was declined', hash: '#card-rescue', floor: '#card-rescue' },
+      { kind: 'page', tab: 'floor', title: 'Payments to fix', hint: 'Failed payments, expired cards, card rescue, and tuition that waits for an answer', words: 'declined bounced past due owe', hash: '#failed-payments', floor: '#failed-payments' },
       { kind: 'page', tab: 'inbox', title: 'Messages', hint: 'Every text and email, in and out', hash: '#messages' },
       { kind: 'page', tab: 'money', title: 'Billing', hint: 'Payments and balances', hash: '#billing' },
       { kind: 'page', tab: 'pulse', title: 'Class feedback', hint: 'How class went', hash: '#pulse' },
     ];
     if (liveDesk()) {
+      // The same rights as the menu. The words are what staff type when they do not know the page's name.
+      moneyViews().forEach(function (view) {
+        if (view[0] === 'transactions') rows.push({ kind: 'page', tab: 'money', title: 'Transactions', hint: 'Every payment, with refunds and receipts', words: 'refund receipt payment charge history', hash: '#transactions', money: 'transactions' });
+        if (view[0] === 'tax') rows.push({ kind: 'page', tab: 'money', title: 'Sales tax', hint: 'Tax collected at each school, to file or export', words: 'tax export report file', hash: '#sales-tax', money: 'tax' });
+      });
       rows = rows.filter(function (row) { return pageReady('tab', row.tab) && row.hash !== '#legacy' && tabAllowed(row.tab) && (!row.floor || can('billing')); });
       rows.push({ kind: 'clock', title: 'Clock in or out', hint: 'Opens the staff time clock' });
     }
-    if (myTabs().some(function (tab) { return tab[0] === 'memberships'; })) rows.push({ kind: 'page', tab: 'memberships', title: 'Memberships', hint: 'Prices for sale, and who is on each', hash: '#memberships' });
-    if (partyDesk() && partyDesk().mine(partyCtx())) rows.push({ kind: 'page', tab: 'today', title: 'Parties', hint: 'Go Ninja birthday parties and their times', hash: '#parties' });
-    if (seesMoney()) rows.push({ kind: 'page', tab: 'money', title: 'Billing run', hint: 'Who gets charged next, and what needs a decision', hash: '#billing-run', money: 'run' });
+    if (myTabs().some(function (tab) { return tab[0] === 'memberships'; })) rows.push({ kind: 'page', tab: 'memberships', title: 'Memberships', hint: 'Prices for sale, and who is on each', words: 'price plan tuition', hash: '#memberships' });
+    if (partyDesk() && partyDesk().mine(partyCtx())) rows.push({ kind: 'page', tab: 'today', title: 'Parties', hint: 'Go Ninja birthday parties and their times', words: 'party book', hash: '#parties' });
+    if (seesDoing()) rows.push({ kind: 'page', tab: 'money', title: 'How we are doing', hint: 'Money and students, against last month and last year', words: 'revenue numbers compare month year joined left', hash: '#doing', money: 'doing' });
+    if (seesMoney()) rows.push({ kind: 'page', tab: 'money', title: 'Billing run', hint: 'Who gets charged next, and what needs a decision', words: 'tuition autopay charge draft', hash: '#billing-run', money: 'run' });
     if (canOpenSettings()) {
       rows.push({ kind: 'page', tab: 'people', title: 'Settings', hint: 'Staff access, schools, and each school’s settings', hash: '#settings', settings: true });
     }
     return rows;
   }
 
+  var FIND_FIRST = 8; // rows shown before "Show all"
+
+  /** Find looks at every school this login may see. The school picker does not hide a student. */
+  function maySeeSchool(id) { return !id || !ui.allowedSchools || !ui.allowedSchools.length || ui.allowedSchools.indexOf(id) >= 0; }
+
+  function findWords(row) {
+    var place = uiLib.school(row.locationId);
+    // The parent comes early: two students with one name are told apart by it, and a phone cuts off the end of a long line.
+    return [row.age != null && row.age !== '' ? 'Age ' + row.age : '', row.parent ? 'Parent ' + row.parent : '', row.belt && row.belt !== 'Member' ? row.belt : '', place && place.name ? place.name : ''].filter(Boolean).join(' · ');
+  }
+
+  /** Students and leads for what is typed. The loaded roster answers at once. The server then
+   * adds age, a parent's name, leads, canceled students, and people at the login's other schools. */
+  function findPeople(q) {
+    var hits = mergeMemberSearchHits(q, true);
+    var starts = function (name) { return String(name || '').toLowerCase().split(' ').some(function (_, i, words) { return words.slice(i).join(' ').indexOf(q) === 0; }) ? 0 : 1; };
+    var people = roster().filter(function (row) {
+      if (!row || row.role === 'parent') return false;
+      if (liveDesk() && !maySeeSchool(memberSchoolId(row))) return false;
+      return memberMatchesQuery(row, q);
+    }).map(function (row) {
+      return { kind: 'member', id: row.id, title: memberNameParts(row).name || 'Student', belt: row.belt || '', locationId: memberSchoolId(row), parent: row.guardianName || '', status: row.status || '' };
+    });
+    people.sort(function (a, b) { return starts(a.title) - starts(b.title); });
+    people = people.slice(0, 25);
+    hits.forEach(function (hit) {
+      var known = people.filter(function (row) { return row.id === hit.id; })[0];
+      if (known) { known.age = hit.age; known.parent = hit.parent || known.parent; if (hit.belt) known.belt = hit.belt; known.status = hit.status || known.status; }
+      else if (people.length < 25) people.push(hit);
+    });
+    people.forEach(function (row) { row.hint = findWords(row); });
+    return people;
+  }
+
   function cmdResults() {
     var q = (ui.cmdQuery || '').trim().toLowerCase();
     var pages = cmdPages().filter(function (row) {
-      if (!q) return row.kind === 'clock' || row.hash === '#today' || row.hash === '#members' || row.hash === '#pos' || row.hash === '#shift' || row.hash === '#failed-payments' || row.hash === '#card-rescue' || row.hash === '#settings';
-      return (row.title + ' ' + row.hint).toLowerCase().indexOf(q) >= 0;
+      if (!q) return row.kind === 'clock' || row.hash === '#today' || row.hash === '#members' || row.hash === '#pos' || row.hash === '#shift' || row.hash === '#failed-payments' || row.hash === '#settings';
+      // Every typed word starts a word of the page, so "riv" is a name and not Private Lessons.
+      var words = (row.title + ' ' + row.hint + ' ' + (row.words || '')).toLowerCase().split(/[^a-z0-9]+/);
+      return q.split(/\s+/).every(function (typed) { return words.some(function (word) { return word.indexOf(typed) === 0; }); });
     });
     var people = [];
     if (q) {
       ensureLiveMembers();
-      people = roster().filter(function (row) {
-        if (!row || row.role === 'parent') return false;
-        if (liveDesk() && !inView(memberSchoolId(row))) return false;
-        return memberMatchesQuery(row, q);
-      }).slice(0, 6).map(function (row) {
-        var names = memberNameParts(row);
-        var place = uiLib.school(memberSchoolId(row));
-        return {
-          kind: 'member',
-          id: row.id,
-          title: names.name || 'Student',
-          hint: (row.belt || 'Student') + (place && place.name ? ' · ' + place.name : '') + (liveDesk() ? statusBit(row.status) : ''),
-        };
-      });
-      mergeMemberSearchHits(q).forEach(function (hit) {
-        if (people.some(function (row) { return row.id === hit.id; })) return;
-        if (people.length >= 6) return;
-        people.push(hit);
-      });
+      people = findPeople(q);
+      var count = people.length;
+      if (count > FIND_FIRST && !ui.cmdAll) people = people.slice(0, FIND_FIRST).concat([{ kind: 'more', title: 'Show all ' + (count >= 25 ? 'matches' : count), hint: count >= 25 ? 'The first 25. Type more of the name to narrow it down.' : '' }]);
     }
-    var checkins = [];
-    if (people.length) {
-      checkins = [{ kind: 'checkin', id: people[0].id, title: 'Check in ' + people[0].title, hint: 'Mark them here now' }];
-    }
-    var all = checkins.concat(people, pages);
+    var all = people.concat(pages);
     if (ui.cmdActive >= all.length) ui.cmdActive = 0;
     if (ui.cmdActive < 0) ui.cmdActive = 0;
     return all;
   }
 
-  /** Nothing for an active student, so the list stays short. */
+  /** Nothing for an active student, so the line stays short. */
   function statusBit(status) {
     if (!status || status === 'active' || status === 'Active') return '';
     return ' · ' + ({ hold: 'on hold', cancelled: 'canceled', past_due: 'past due' }[status] || String(status).replace('_', ' '));
   }
 
+  function findBadge(row) {
+    if (row.kind === 'lead') return '<span class="badge">Lead</span>';
+    var word = { hold: 'On hold', cancelled: 'Canceled', inactive: 'Canceled', past_due: 'Past due', trial: 'Trial' }[row.status];
+    return word ? '<span class="badge">' + word + '</span>' : '';
+  }
+
+  /** One row of Find. A tap or Enter opens it. Checking in is its own button, so a search never checks anyone in. */
+  function findRow(row, index) {
+    var on = index === ui.cmdActive;
+    var open = '<button type="button" id="cmd-row-' + index + '" class="cmd-hit' + (on ? ' on' : '') + '" data-act="cmd-go" data-kind="' + esc(row.kind) + '" data-id="' + esc(row.id || '') + '" data-tab="' + esc(row.tab || '') + '" data-hash="' + esc(row.hash || '') + '" data-pos="' + esc(row.pos || '') + '" data-floor="' + esc(row.floor || '') + '" data-money="' + esc(row.money || '') + '" data-settings="' + (row.settings ? '1' : '') + '" role="option" aria-selected="' + (on ? 'true' : 'false') + '"><strong>' + (row.kind === 'member' || row.kind === 'lead' ? '<span>' + esc(row.title) + '</span> ' + findBadge(row) : esc(row.title)) + '</strong>' + (row.hint ? '<span class="meta">' + esc(row.hint) + '</span>' : '') + '</button>';
+    if (row.kind === 'lead' || (row.kind === 'member' && (row.status === 'cancelled' || row.status === 'inactive'))) return '<div class="cmd-person">' + open + '</div>';
+    if (row.kind !== 'member') return open;
+    var button = liveDesk() && window.CrmCheckIn ? window.CrmCheckIn.buttonHtml(esc, { id: row.id, name: row.title, school: row.locationId })
+      : '<button type="button" class="chip" data-act="cmd-checkin" data-id="' + esc(row.id) + '">Check in</button>';
+    return '<div class="cmd-person">' + open + button + '</div>';
+  }
+
   function cmdPalette() {
     if (!ui.cmdOpen) return '';
     var rows = cmdResults();
-    var list = rows.length ? rows.map(function (row, index) {
-      return '<button type="button" class="cmd-hit' + (index === ui.cmdActive ? ' on' : '') + '" data-act="cmd-go" data-kind="' + esc(row.kind) + '" data-id="' + esc(row.id || '') + '" data-tab="' + esc(row.tab || '') + '" data-hash="' + esc(row.hash || '') + '" data-pos="' + esc(row.pos || '') + '" data-floor="' + esc(row.floor || '') + '" data-settings="' + (row.settings ? '1' : '') + '" role="option" aria-selected="' + (index === ui.cmdActive ? 'true' : 'false') + '"><strong>' + esc(row.title) + '</strong><span class="meta">' + esc(row.hint) + '</span></button>';
-    }).join('') : '<p class="empty-state"><strong>Nothing matches.</strong> ' + (liveDesk() ? 'Try the last name, a parent’s name, or a phone number.' : 'Try a first name, or a page like Schedule or Pro Shop.') + '</p>';
-    // A failed roster is not "nothing matches". Say so, and offer the retry.
-    var rosterFailed = (ui.cmdQuery || '').trim() && liveDesk() && ui.liveMembersState === 'error' ? liveRosterStatusHtml() : '';
-    return '<div class="cmd-layer"><button type="button" class="cmd-back" data-act="cmd-close" aria-label="Close search"></button><div class="cmd-panel" role="dialog" aria-modal="true" aria-label="Search"><label for="cmd-q">Find a student or a page</label><input id="cmd-q" value="' + esc(ui.cmdQuery || '') + '" placeholder="' + (liveDesk() ? 'Name, phone, or page' : 'Riley, Schedule, Pro Shop') + '" autocomplete="off" role="combobox" aria-expanded="true" aria-autocomplete="list">' + rosterFailed + '<div class="cmd-list" role="listbox">' + list + '</div><p class="meta">Enter opens the highlighted row. Esc closes.</p></div></div>';
+    var looking = liveDesk() && (ui.cmdQuery || '').trim().length > 1 && ui.memberSearchState === 'loading';
+    var list = rows.length ? rows.map(findRow).join('')
+      : looking ? '<p class="quiet">Looking…</p>'
+      : liveDesk() && (ui.cmdQuery || '').trim() && (ui.liveMembersState === 'error' || ui.memberSearchState === 'error') ? ''
+      : '<p class="empty-state"><strong>Nothing matches.</strong> ' + (liveDesk() ? 'Try the last name, a parent’s name, or a phone number.' : 'Try a first name, or a page like Schedule or Pro Shop.') + '</p>';
+    // A failed roster or search is not "nothing matches". Say so, and offer the retry. It goes under rows that are already there, so they stay where they are.
+    var rosterFailed = (ui.cmdQuery || '').trim() && liveDesk() && ui.liveMembersState === 'error' ? liveRosterStatusHtml()
+      : liveDesk() && ui.memberSearchState === 'error' ? '<p class="info-error" role="alert">The search did not load, so some people may be missing. <button type="button" class="textbtn" data-act="cmd-again">Try again</button></p>' : '';
+    return '<div class="cmd-layer"><button type="button" class="cmd-back" data-act="cmd-close" aria-label="Close search"></button><div class="cmd-panel" role="dialog" aria-modal="true" aria-label="Search"><div class="cmd-top"><label for="cmd-q">Find a student or a page</label><button type="button" class="textbtn" data-act="cmd-close">Close</button></div><input id="cmd-q" value="' + esc(ui.cmdQuery || '') + '" placeholder="' + (liveDesk() ? 'Name, phone, or page' : 'Riley, Schedule, Pro Shop') + '" autocomplete="off" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="cmd-list" aria-activedescendant="cmd-row-' + (ui.cmdActive || 0) + '">' + (rows.length ? '' : rosterFailed) + '<div class="cmd-list" id="cmd-list" role="listbox" aria-label="Results">' + list + '</div>' + (rows.length ? rosterFailed : '') + '<p class="meta cmd-hint">Enter opens the student. Esc closes.</p></div></div>';
   }
 
+  /** From Find, the student opens over the page you are on, so Back returns to it. */
   function goMember(id) {
     ui.cmdOpen = false;
-    ui.tab = 'people';
-    ui.peopleView = 'members';
     ui.profileScreen = '';
-    try { history.replaceState(null, '', '#members'); } catch (err) { /* file preview */ }
     openMember(id);
+  }
+
+  /** A lead opens in Leads, with their card first. */
+  function goLead(id) {
+    var hit = (ui.memberSearchHits || []).filter(function (row) { return row.id === id; })[0];
+    ui.foundLead = hit ? { kind: 'lead', id: hit.id, name: hit.name, guardianName: hit.parent, childAge: hit.age, locationId: hit.locationId, pipelineStatus: hit.status } : null;
+    openMemberStage(hit && hit.status !== 'new' ? 'trials' : 'leads');
+    ui.leadPick = id;
+    render();
   }
 
   function goClock() {
@@ -1419,8 +1816,40 @@
     ui.waiverScreen = '';
     ui.classOpen = '';
     partyDesk().open();
-    try { history.replaceState(null, '', '#parties'); } catch (err) { /* file preview */ }
+    go('#parties');
     window.scrollTo(0, 0);
+  }
+
+  function openFind() {
+    ui.cmdOpen = true;
+    ui.cmdQuery = '';
+    ui.cmdActive = 0;
+    ui.cmdAll = false;
+    ui.memberSearchState = '';
+    ensureLiveMembers();
+    ui.holdScroll = true;
+    render();
+    focusFind();
+  }
+
+  function focusFind() {
+    var box = document.getElementById('cmd-q');
+    if (!box || !box.focus) return;
+    box.focus();
+    try { box.setSelectionRange(box.value.length, box.value.length); } catch (err) { /* older browsers */ }
+  }
+
+  /** The row the arrow keys are on, when the list is longer than its box. */
+  function seeActive() {
+    var row = document.querySelector('.cmd-hit.on');
+    if (row && row.scrollIntoView) row.scrollIntoView({ block: 'nearest' });
+  }
+
+  function showAllFound() {
+    ui.cmdAll = true;
+    ui.holdScroll = true;
+    render();
+    focusFind();
   }
 
   function goPage(item) {
@@ -1439,7 +1868,7 @@
       ui.tab = 'people';
       ui.peopleView = 'settings';
       if (settingsDesk()) settingsDesk().open(ui); else pullAdmin();
-      try { history.replaceState(null, '', '#settings'); } catch (err) { /* file preview */ }
+      go('#settings');
       render();
       return;
     }
@@ -1458,7 +1887,7 @@
       if (window.CrmBillingRun) window.CrmBillingRun.reload();
     }
     if (ui.tab === 'pulse' && window.CrmPulse) window.CrmPulse.openHash('#pulse');
-    try { if (item.hash) history.replaceState(null, '', item.hash); } catch (err) { /* file preview */ }
+    if (item.hash) go(item.hash);
     render();
   }
 
@@ -1569,8 +1998,6 @@
     var list = sheetRows(phase[0]);
     var done = list.filter(function (task) { return taskChecked(task); }).length;
     var width = list.length ? Math.round((done / list.length) * 100) : 0;
-    var weekNote = '';
-    if (phase[0] === 'cycle' && lib) weekNote = ' · week ' + lib.cycleWeekIndex(store.today) + ' of 8';
     var rows = list.length ? list.map(function (task) {
       var mark = taskChecked(task);
       var chip = lib ? '<span class="cat-chip cat-' + esc(task.category || 'other') + '">' + esc(lib.categoryLabel(task.category)) + '</span>' : '';
@@ -1579,7 +2006,7 @@
         '<span class="meta">' + esc(detail) + '</span></span></button>';
     }).join('') : '<p class="quiet">Nothing on this sheet for this school today.</p>';
     return '<section id="task-sheets"><h2>Daily, Weekly, Monthly, and Cycle</h2><p class="meta">Same lists as the staff dashboard. A check here also clears it from the time plan.</p>' +
-      '<div class="chips" role="group" aria-label="Task sheet">' + chips + '</div><h3>' + esc(phase[1]) + ' · ' + esc(sheetWhen(phase[0])) + esc(weekNote) + '</h3><p class="meta">' + done + ' of ' + list.length + ' complete</p><div class="bar" aria-hidden="true"><span style="width:' + width + '%"></span></div>' +
+      '<div class="chips" role="group" aria-label="Task sheet">' + chips + '</div><h3>' + esc(phase[1]) + ' · ' + esc(sheetWhen(phase[0])) + '</h3><p class="meta">' + done + ' of ' + list.length + ' complete</p><div class="bar" aria-hidden="true"><span style="width:' + width + '%"></span></div>' +
       rows + '</section>';
   }
 
@@ -1846,7 +2273,7 @@
       (ui.newMenuOpen ? '<div class="quick-menu">' +
         '<button type="button" data-act="open-enroll">🥋 Enroll or upgrade someone</button>' +
         '<button type="button" data-act="open-giftcards">🎁 Issue a gift card</button>' +
-        '<button type="button" data-act="mp-walkin-open">💵 Record cash or a check</button>' +
+        (mayCash() ? '<button type="button" data-act="mp-walkin-open">💵 Record cash or a check</button>' : '') +
         '</div>' : '') + '</div>';
     // Greeting and the Vital Stats dashboard lead (event banners sit between the
     // Today tiles and the tuition check). Classes and pickups stay in the
@@ -1898,21 +2325,96 @@
     return lib.staffListHtml(lib.staffGroups(new Date(), inView));
   }
 
-  /** Live Today. A login without billing access gets the desk first; everyone else gets Vital Stats first. */
+  /** Live Today. A login that sees the company's money gets Vital Stats first. Everyone else gets the class
+   * that is on now or next, open with its list. */
   function liveToday(pulse) {
     if (!liveSignedIn()) return '<div class="card sign-card"><h3>Sign in to start</h3><p>Use the same Google account as the staff dashboard.</p><button type="button" class="big primary" data-act="sign-open">Sign in</button></div>';
-    var desk = window.CrmLiveHome.deskHtml({
+    var note = ui.liveNote ? uiLib.liveNote(ui.liveNote) : '';
+    // Which of the two pages this is comes with the login. Until then nothing is drawn that would trade places.
+    if (!ui.deskAnswered) return note + '<p class="quiet" role="status">Loading today…</p>' + uiLib.signCard('staff');
+    var home = window.CrmLiveHome;
+    var scope = store.schoolScope || 'all';
+    var about = {
       esc: esc, today: ui.crmToday, todayError: ui.crmTodayError,
       radar: window.CrmRetentionRadar ? window.CrmRetentionRadar.state.live : null,
       radarError: window.CrmRetentionRadar ? window.CrmRetentionRadar.state.error : '',
       leads: pipelineCounts().leads,
       scope: store.schoolScope || 'all', school: uiLib.school, time: rules.prettyTime,
       sessions: ui.liveSessions, sessionsError: ui.liveSessionsError, classes: liveClassesToday(),
-      clockUrl: window.CrmLivePages.clockUrl, canSell: can('pos'), canEnroll: !ui.actorCoach,
+      firstToday: window.CrmFirstClass ? window.CrmFirstClass.todayHtml(firstCtx()) : '', firstTasks: window.CrmFirstClass ? window.CrmFirstClass.tasksHtml(firstCtx()) : '', firstBook: !!window.CrmFirstClass && window.CrmFirstClass.canBook(),
+      clockUrl: window.CrmLivePages.clockUrl, canSell: can('pos'), mayCash: mayCash(), canBill: can('billing'), canEnroll: !ui.actorCoach,
+      numbersFirst: ui.canFinance === true, now: clockNow(), earlierOpen: ui.homeEarlier === true, list: homeList, counts: homeCounts, pick: ui.homeClass || '',
       ahead: ui.actorLead ? window.CrmCheckIn.aheadHtml(esc, uiLib.school, store.schoolScope || 'all') : '',
-    }) + birthdaysInClassHtml(hqData()) + partyTeaser();
-    var note = ui.liveNote ? uiLib.liveNote(ui.liveNote) : '';
-    return note + (ui.canFinance ? pulse + desk : desk + pulse) + uiLib.signCard('staff');
+    };
+    ui.homeOpen = home.openIds(about);
+    askHomeRosters();
+    about.listLoading = !window.CrmClassList && ui.homeOpen.some(function (id) { return !ui.homeRosters[id].rows && !ui.homeRosters[id].error; });
+    var desk = home.deskHtml(about) + birthdaysInClassHtml(hqData()) + partyTeaser();
+    if (!ui.canFinance) return note + desk + pulse + uiLib.signCard('staff');
+    // The morning card (package 4) is above everything for a login that sees the money.
+    var morning = window.CrmOwnerNumbers ? window.CrmOwnerNumbers.morningHtml(moneyCtx()) : '';
+    var waiting = !ui.crmTodayError && (!ui.crmToday || (!ui.liveEvents && !ui.liveEventsError));
+    return note + morning + home.room('numbers', scope, waiting, pulse, ui.crmTodayError || ui.liveEventsError) + desk + uiLib.signCard('staff');
+  }
+
+  /* The lists of the classes that are open on Today: session id -> { rows, canMark, error }. */
+  function askHomeRosters(again) {
+    ui.homeRosters = ui.homeRosters || {};
+    (ui.homeOpen || []).forEach(function (id) {
+      if (window.CrmClassList || (ui.homeRosters[id] && !again)) { ui.homeRosters[id] = ui.homeRosters[id] || {}; return; }
+      var was = ui.homeRosters[id] = ui.homeRosters[id] || {};
+      uiLib.api('/v1/schedule/sessions/' + encodeURIComponent(id) + '/roster').then(function (res) {
+        var ok = res.ok && res.body && Array.isArray(res.body.roster);
+        // A list that is already on screen stays when a later try does not answer.
+        if (!ok && was.rows) return;
+        ui.homeRosters[id] = ok ? { rows: res.body.roster, canMark: res.body.canMark === true } : { error: res.offline ? 'The CRM did not answer. This list did not load.' : 'This list did not load.' };
+        ui.holdScroll = true;
+        render();
+      });
+    });
+  }
+
+  /** The list inside an open class on Today. It is the list the class itself shows. */
+  function homeList(cls) {
+    if (window.CrmClassList) return { own: true, html: window.CrmClassList.html(cls, classListCtx('today')) };
+    var mine = (ui.homeRosters || {})[cls.id] || {};
+    if (mine.error) return { html: tryAgainHtml(mine.error, 'retry-home-rosters') };
+    var was = [ui.liveSessionRoster, ui.liveSessionCanMark, ui.liveSessionRosterError];
+    ui.liveSessionRoster = mine.rows || null; ui.liveSessionCanMark = mine.canMark === true; ui.liveSessionRosterError = '';
+    var html = liveRosterHtml(cls);
+    ui.liveSessionRoster = was[0]; ui.liveSessionCanMark = was[1]; ui.liveSessionRosterError = was[2];
+    return { html: html };
+  }
+  function homeCounts(id) {
+    var rows = ((ui.homeRosters || {})[id] || {}).rows;
+    if (!rows) return null;
+    var seats = rows.filter(function (row) { return row.status === 'booked'; });
+    return { booked: seats.length, checkedIn: seats.filter(function (row) { return row.inThisClass || row.checkedInAt; }).length };
+  }
+
+  /** Today moves on by itself: the next class opens a quarter of an hour before it starts, and a child
+   * checked in at another desk shows here. Only while the page is on screen and nothing is open over it. */
+  function keepTodayFresh() {
+    if (!liveDesk() || !liveSignedIn() || ui.tab !== 'today' || document.hidden) return;
+    if (ui.drawer || ui.classOpen || ui.eventFocus || ui.cmdOpen || ui.composeOpen || ui.moreOpen || ui.newMenuOpen) return;
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || '')) return;
+    askHomeRosters(true);
+    pullLiveSessions(true);
+  }
+
+  /** What the free first class code may use from this page. */
+  function firstCtx() {
+    return {
+      ui: ui, api: uiLib.api, render: render, toast: toast, scope: store.schoolScope || 'all', school: uiLib.school,
+      enroll: function (leadId) { openEnrollment(leadId); },
+      book: function (here) { openEnrollment('', here ? 'walk-in' : 'trial'); },
+      changed: function () {
+        pullLiveToday();
+        pullLiveSessions();
+        if (ui.classOpen) pullSessionRoster(ui.classOpen);
+        if (ui.peopleView === 'pipeline') pullPipeline();
+      },
+    };
   }
 
   function liveClassesToday() {
@@ -2072,7 +2574,7 @@
 
   /** Someone Find returned who is not in the loaded roster, such as a canceled student. */
   function searchPerson(id) {
-    var hit = (ui.memberSearchHits || []).filter(function (row) { return row.id === id; })[0];
+    var hit = (ui.memberSearchHits || []).filter(function (row) { return row.id === id && row.kind !== 'lead'; })[0];
     if (hit) return mapMember({ id: hit.id, name: hit.name, locationId: hit.locationId, status: hit.status, planName: hit.membership || '', rankName: hit.rank || '', familyId: hit.familyId, familyName: hit.familyName });
     return (ui.knownPeople && ui.knownPeople[id]) || null;
   }
@@ -2207,6 +2709,11 @@
     var on = ui.tab === 'people' && ui.peopleView === 'pipeline' && (ui.pipelineBucket || 'leads') === 'leads';
     return '<button type="button" class="railbtn rail-sub' + (on ? ' on' : '') + '" data-act="member-stage" data-stage="leads"' + (on ? ' aria-current="page"' : '') + '><span>Leads</span>' + countBadge(pipelineCounts().leads) + '</button>';
   }
+  function doingRailButton() {
+    if (!seesDoing()) return '';
+    var on = ui.tab === 'money' && moneyViewNow() === 'doing';
+    return '<button type="button" class="railbtn rail-sub' + (on ? ' on' : '') + '" data-act="cmd-go" data-kind="page" data-tab="money" data-hash="#doing" data-money="doing"' + (on ? ' aria-current="page"' : '') + '><span>How we are doing</span></button>';
+  }
   function askPipelineCount() {
     if (uiLib.dataMode() !== 'live' || !uiLib.token() || ui.pipelineLive || ui.pipelineCountAsked) return;
     ui.pipelineCountAsked = true;
@@ -2240,10 +2747,10 @@
       ui.pipelineLive = null;
       ui.pipelineCountAsked = true;
       pullPipeline();
-      try { history.replaceState(null, '', stage === 'trials' ? '#trials' : stage === 'leads' ? '#leads' : '#pipeline'); } catch (err) { /* file preview */ }
+      go(stageHash(ui.pipelineBucket));
     } else {
       ui.peopleView = 'members';
-      try { history.replaceState(null, '', '#members'); } catch (err) { /* file preview */ }
+      go('#members');
     }
     render();
   }
@@ -2252,6 +2759,7 @@
     if (!isIpadLandscape()) return html;
     var view = ui.peopleView || 'members';
     if (view !== 'members' && view !== 'pipeline' && view !== 'leads') return html;
+    if (!ui.drawer && membersList()) return html; // the table has the whole width until a student is opened
     var detail = ui.drawer
       ? drawerInner()
       : (ui.leadPick ? leadDetailHtml(ui.leadPick) : '<div class="ipad-empty"><strong>Select a person</strong><p>Tap a name to keep the list in place and open the profile here.</p></div>');
@@ -2327,6 +2835,7 @@
           return '<div class="card"><strong>' + esc((row.first || '') + ' ' + (row.last || '')) + '</strong><span class="meta">' + esc((row.status || '') + ' · ' + uiLib.school(row.locationId).name + (row.source ? ' · ' + row.source : '')) + '</span></div>';
         }).join('') : '<p class="empty-state"><strong>No leads in this view.</strong></p>') + '</div>' + leadPager;
     }
+    if (view === 'members' && membersList()) return head + memberStageSwitch() + '<h1>Members</h1>' + membersList().html(membersListCtx());
     if (liveDesk() && view === 'members') ensureLiveMembers();
     var rosterStatus = (liveDesk() && view === 'members') ? liveRosterStatusHtml() : '';
     var rows = rosterStatus ? [] : filtered();
@@ -2337,13 +2846,13 @@
     return head + memberStageSwitch() + '<h1>' + title + '</h1><p class="lede">' + lede + '</p>' +
       '<label>Search<input id="people-q" placeholder="' + (liveDesk() ? 'Search members' : 'Search the sample studio') + '" value="' + esc(ui.query) + '"></label>' +
       '<div class="chips">' +
-      chip('all', 'All') + chip('active', 'Active') + chip('hold', 'Hold') + chip('cancelled', 'Canceled') + chip('expired', 'Expired Card') + chip('trial', 'Tag · Trial') + (liveDesk() ? '' : chip('alex', 'Sold by Alex')) +
+      chip('all', 'All') + chip('active', 'Active') + chip('hold', 'Hold') + chip('cancelled', 'Canceled') + chip('expired', 'Expired Card') + chip('trial', liveDesk() ? 'Trial' : 'Tag · Trial') + (liveDesk() ? '' : chip('alex', 'Sold by Alex')) +
       '</div><div class="stack">' + (rosterStatus || (rows.length ? rows.map(function (row) {
         var statusBit = (row.status === 'hold' || row.status === 'cancelled' || row.status === 'canceled') ? (' · ' + row.status) : '';
-        var meta = esc([row.belt, row.tag].filter(Boolean).join(' · ') + (liveDesk() ? '' : statusBit) + ' · ' + uiLib.school(row.school).name);
+        var meta = esc((liveDesk() && row.status === 'trial' ? [row.belt === 'Member' ? '' : row.belt, 'Trial'] : [row.belt, row.tag]).filter(Boolean).join(' · ') + (liveDesk() ? '' : statusBit) + ' · ' + uiLib.school(row.school).name);
         if (studio) return studio.line(studioCtx(), row, 'open', meta, view === 'members' ? viewAsButton(row) : '');
         return '<button type="button" class="rowbtn roster-row" data-act="open" data-id="' + esc(row.id) + '"><span class="avatar belt-gold">' + faceHtml(row) + '</span><span><strong>' + esc(row.first + ' ' + row.last) + '</strong><span class="meta">' + meta + '</span></span></button>';
-      }).join('') : '<p class="empty-state"><strong>No one in this view.</strong> Clear the search or switch the filter.</p>')) + '</div>';
+      }).join('') : '<p class="empty-state"><strong>No one in this view.</strong> ' + (liveDesk() && ui.filter === 'trial' ? 'New families with a trial class booked are under Trials.' : 'Clear the search or switch the filter.') + '</p>')) + '</div>';
   }
 
   function chip(id, label) {
@@ -2366,13 +2875,14 @@
     return source.filter(function (row) {
       if (row.role === 'parent') return false;
       var isLead = row.status === 'lead' || row.role === 'lead' || row.tag === 'Trial';
-      if (leads ? !isLead : isLead) return false;
+      // Trial students are in this list only when the Trial filter asks for them.
+      if (leads ? !isLead : isLead && ui.filter !== 'trial') return false;
       if (q && !memberMatchesQuery(row, q) && String(row.tag || '').toLowerCase().indexOf(q) < 0) return false;
       if (ui.filter === 'active') return row.status === 'active' || row.status === 'past_due';
       if (ui.filter === 'hold') return row.status === 'hold';
       if (ui.filter === 'cancelled') return row.status === 'cancelled' || row.status === 'canceled';
       if (ui.filter === 'expired') return row.card === 'expired';
-      if (ui.filter === 'trial') return row.tag === 'Trial';
+      if (ui.filter === 'trial') return row.tag === 'Trial' || row.status === 'trial';
       if (ui.filter === 'alex') return row.soldBy === 'Alex Sample';
       return true;
     });
@@ -2938,7 +3448,7 @@
             '<button type="button" class="chip' + (row.followUpStatus === 'open' ? ' on' : '') + '" data-act="inc-status" data-id="' + esc(row.id) + '" data-status="open">Open</button>' +
             '<button type="button" class="chip' + (row.followUpStatus === 'resolved' ? ' on' : '') + '" data-act="inc-status" data-id="' + esc(row.id) + '" data-status="resolved">Resolved</button>' +
             '</div>' +
-            '<label>Add a follow-up note<textarea id="inc-note-' + esc(row.id) + '" rows="2" placeholder="What changed, who you spoke with…"></textarea></label>' +
+            '<label>Add a follow-up note<textarea id="inc-note-' + esc(row.id) + '" rows="2" data-note-for="inc-note ' + esc(row.id) + '" placeholder="What changed, who you spoke with…">' + esc(noteTyped('inc-note ' + row.id) || '') + '</textarea></label>' +
             '<button type="button" class="big primary" data-act="inc-note" data-id="' + esc(row.id) + '">Save follow-up</button>'
           : '<p class="meta">This is a seeded sample incident, so follow-up edits are read-only. Log a new incident to try the flow.</p>') +
         '</div>'
@@ -2958,22 +3468,36 @@
       '</div>';
   }
 
+  /** What is typed in a new report is kept for its student until it is saved or closed, like a note. */
+  function incidentKeys(id) { return ['inc-desc ' + id, 'inc-action ' + id]; }
+  function incidentTyped(id) { return !!id && incidentKeys(id).some(function (key) { return !!(noteTyped(key) || '').trim(); }); }
+  function incidentPicks(id) {
+    ui.incidentPicks = ui.incidentPicks || {};
+    return ui.incidentPicks[id] = ui.incidentPicks[id] || { type: 'injury', severity: 'low', guardian: false, occurred: store.today };
+  }
+  function incidentDone(id) {
+    incidentKeys(id).forEach(function (key) { noteDone(key); });
+    if (ui.incidentPicks) delete ui.incidentPicks[id];
+    if (ui.drawer === id) ui.incidentForm = false;
+  }
+
   function incidentForm(who) {
-    if (!ui.incidentForm) {
+    if (!ui.incidentForm && !incidentTyped(who.id)) {
       return '<button type="button" class="big" data-act="inc-log-open">Log an incident</button>';
     }
+    var picks = incidentPicks(who.id);
     var typeSel = '<select id="inc-type">' + INCIDENT_TYPES.map(function (t) {
-      return '<option value="' + t[0] + '"' + (ui.incidentType === t[0] ? ' selected' : '') + '>' + esc(t[1]) + '</option>';
+      return '<option value="' + t[0] + '"' + (picks.type === t[0] ? ' selected' : '') + '>' + esc(t[1]) + '</option>';
     }).join('') + '</select>';
     var sevSel = '<select id="inc-severity">' + INCIDENT_SEVERITY.map(function (s) {
-      return '<option value="' + s[0] + '"' + (ui.incidentSeverity === s[0] ? ' selected' : '') + '>' + esc(s[1]) + '</option>';
+      return '<option value="' + s[0] + '"' + (picks.severity === s[0] ? ' selected' : '') + '>' + esc(s[1]) + '</option>';
     }).join('') + '</select>';
     return '<div class="card inc-form">' +
       '<div class="inc-form-row"><label>Type' + typeSel + '</label><label>Severity' + sevSel + '</label></div>' +
-      '<label>Occurred<input id="inc-occurred" type="date" value="' + esc(store.today) + '"></label>' +
-      '<label>What happened<textarea id="inc-desc" rows="3" placeholder="Describe the incident"></textarea></label>' +
-      '<label>Action taken<textarea id="inc-action" rows="2" placeholder="What you did at the time (optional)"></textarea></label>' +
-      '<label class="inc-check"><input type="checkbox" id="inc-guardian"' + (ui.incidentGuardian ? ' checked' : '') + '> Guardian notified</label>' +
+      '<label>Occurred<input id="inc-occurred" type="date" value="' + esc(picks.occurred) + '"></label>' +
+      '<label>What happened<textarea id="inc-desc" rows="3" data-note-for="' + esc(incidentKeys(who.id)[0]) + '" placeholder="Describe the incident">' + esc(noteTyped(incidentKeys(who.id)[0]) || '') + '</textarea></label>' +
+      '<label>Action taken<textarea id="inc-action" rows="2" data-note-for="' + esc(incidentKeys(who.id)[1]) + '" placeholder="What you did at the time (optional)">' + esc(noteTyped(incidentKeys(who.id)[1]) || '') + '</textarea></label>' +
+      '<label class="inc-check"><input type="checkbox" id="inc-guardian"' + (picks.guardian ? ' checked' : '') + '> Guardian notified</label>' +
       '<div class="pipe-actions"><button type="button" class="big primary" data-act="inc-save">Save incident</button>' +
       '<button type="button" class="ghost" data-act="inc-cancel">Cancel</button></div>' +
       '<p class="meta">' + (incidentLive(who.id) || liveDesk()
@@ -3021,7 +3545,7 @@
     return status === 'used' ? 'ok' : status === 'expired' || status === 'void' ? 'warn' : '';
   }
   function cardUpdateLinkPanel(who) {
-    if (!who || who.role === 'parent' || (liveDesk() && !ui.cardUpdateLinksOn) || !can('billing')) return '';
+    if (!who || who.role === 'parent' || (liveDesk() && !ui.cardUpdateLinksOn) || !can('billing', who.school)) return '';
     if (cardLinkLive(who.id)) loadCardLinksLive(who.id);
     var links = (cardLinkLive(who.id) ? (ui.cardLinks[who.id] || []) : []).slice();
     var fresh = ui.cardLinkNew[who.id];
@@ -3176,13 +3700,13 @@
     return out;
   }
   function paymentToolsPanel(who) {
-    if (!who || who.role === 'parent' || !(can('pos') || can('billing'))) return '';
+    if (!who || who.role === 'parent' || !(can('pos', who.school) || can('billing', who.school))) return '';
     if (payLive(who.id)) loadPaymentMethodsLive(who.id);
     var cards = (payLive(who.id) ? (ui.pmLiveData[who.id] || []) : []).slice();
 
     var cardList = !cards.length && ui.pmError && ui.pmError[who.id] ? '<p class="info-error" role="alert">Saved payment methods did not load.</p><button type="button" class="big" data-act="retry-payments" data-id="' + esc(who.id) + '">Try again</button>'
       : !cards.length && payLive(who.id) && !ui.pmLiveData[who.id] ? '<p class="quiet">Loading payment methods…</p>'
-      : window.CrmWallet ? window.CrmWallet.listHtml(esc, cards, ui.pmDrafts, !can('billing')) : '';
+      : window.CrmWallet ? window.CrmWallet.listHtml(esc, cards, ui.pmDrafts, !can('billing', who.school)) : '';
 
     // Plan builder preview (client-side math).
     var totalCents = Math.round((parseFloat(ui.planTotal) || 0) * 100);
@@ -3198,9 +3722,9 @@
     var cardGate = ui.cardOnFileOn
       ? 'Card and account numbers go straight to Authorize.net and are never saved here. Adding one charges nothing.'
       : 'Payment methods cannot be added right now.';
-    return '<h2>Payments</h2>' + (can('pos') ? manualPaymentCard(who) : '') +
+    return '<h2>Payments</h2>' + (can('pos', who.school) && mayCash() ? manualPaymentCard(who) : '') +
       '<div class="card"><div class="meta">Payment methods on file</div>' + cardList +
-      (!can('billing') ? '' : '<button type="button" class="big primary" data-act="pm-add" data-id="' + esc(who.id) + '"' + (ui.payBusy ? ' disabled' : '') + '>Add a payment method</button>' +
+      (!can('billing', who.school) ? '' : '<button type="button" class="big primary" data-act="pm-add" data-id="' + esc(who.id) + '"' + (ui.payBusy ? ' disabled' : '') + '>Add a payment method</button>' +
       '<p class="meta">' + cardGate + '</p>') + '</div>' +
       paymentMethodSheet(who) + (window.CrmWallet ? window.CrmWallet.sheetHtml(esc, ui, who.id) : '') +
       (payLive(who.id) && window.CrmPlanDesk ? window.CrmPlanDesk.html(moneyCtx(), who, cards) : liveDesk() ? '' : '<div class="card plan-build"><div class="meta">Payment plan</div>' +
@@ -3226,7 +3750,7 @@
         '<label>Account number<input id="pm-bank-account" inputmode="numeric" autocomplete="off" maxlength="17"></label>' +
         '<label>Account type<select id="pm-bank-type"><option value="checking">Checking</option><option value="savings">Savings</option></select></label>'
       : '<label>Card number<input id="pm-card-pan" inputmode="numeric" autocomplete="cc-number" maxlength="19"></label>' +
-        '<div class="pm-sheet-row"><label>Expiry<input id="pm-card-exp" inputmode="numeric" autocomplete="cc-exp" placeholder="MM/YY" maxlength="7"></label>' +
+        '<div class="pm-sheet-row"><label>Expiry<input id="pm-card-exp" inputmode="numeric" autocomplete="cc-exp" placeholder="MM/YY" maxlength="9"></label>' +
         '<label>Code<input id="pm-card-cvv" inputmode="numeric" autocomplete="cc-csc" maxlength="4"></label></div>';
     return '<div class="sheet pm-sheet"><button type="button" class="sheet-back" data-act="pm-sheet-close" aria-label="Close"></button>' +
       '<div class="panel" role="dialog" aria-modal="true" aria-label="Add a payment method">' +
@@ -3318,6 +3842,21 @@
       if (el) el.value = '';
     });
   }
+  /** 1229, 12/29, 12 / 2029 and 122029 are all December 2029. Null when it is not a month and a year. */
+  function readExpiry(text) {
+    var clean = String(text || '').replace(/\s/g, '');
+    var m = clean.match(/^(\d{1,2})[\/.-](\d{2}|\d{4})$/) || clean.match(/^(\d{2})(\d{2}|\d{4})$/) || clean.match(/^(\d)(\d{2})$/);
+    if (!m || Number(m[1]) < 1 || Number(m[1]) > 12) return null;
+    return { month: ('0' + m[1]).slice(-2), year: m[2].length === 2 ? '20' + m[2] : m[2] };
+  }
+  /** Puts the slash in while the date is typed. What was already typed with a slash is left alone. */
+  function typeExpiry(box) {
+    var text = box.value;
+    var digits = text.replace(/\D/g, '');
+    if (text.indexOf('/') >= 0 || !/^\d+$/.test(text)) return;
+    if (digits.length === 1 && digits > '1') box.value = '0' + digits + '/';
+    else if (digits.length > 2) box.value = digits.slice(0, 2) + '/' + digits.slice(2, 6);
+  }
   function savePaymentMethodSheet() {
     var sheet = ui.pmSheet;
     if (!sheet || ui.payBusy) return;
@@ -3348,13 +3887,13 @@
       var pan = ((document.getElementById('pm-card-pan') || {}).value || '').replace(/[ -]/g, '');
       var expRaw = ((document.getElementById('pm-card-exp') || {}).value || '').trim();
       var cvv = ((document.getElementById('pm-card-cvv') || {}).value || '').trim();
-      var m = expRaw.match(/^(\d{1,2})\s*\/\s*(\d{2,4})$/);
-      if (pan.length < 12 || !m || cvv.length < 3) {
-        sheet.error = 'Enter the card number, expiry, and code.';
+      var exp = readExpiry(expRaw);
+      if (pan.length < 12 || !exp || cvv.length < 3) {
+        sheet.error = pan.length < 12 || cvv.length < 3 || !expRaw ? 'Enter the card number, expiry, and code.' : 'Enter the expiry as month and year, like 12/29.';
         render();
         return;
       }
-      payload = { cardData: { cardNumber: pan, month: m[1].length === 1 ? '0' + m[1] : m[1], year: m[2].length === 2 ? '20' + m[2] : m[2], cardCode: cvv } };
+      payload = { cardData: { cardNumber: pan, month: exp.month, year: exp.year, cardCode: cvv } };
     }
     ui.payBusy = true; sheet.error = ''; render();
     loadAcceptJs(accept.environment).then(function (Accept) {
@@ -3490,7 +4029,7 @@
       (ui.manualPaymentsOn ? '' : ' Recording is turned off for now, so nothing is saved.') + '</p></div>';
   }
   function walkinPaymentSheet() {
-    if (!ui.mpWalkinOpen) return '';
+    if (!ui.mpWalkinOpen || !mayCash()) return '';
     return '<div class="sheet mp-sheet"><button type="button" class="sheet-back" data-act="mp-walkin-close" aria-label="Close"></button>' +
       '<div class="panel" role="dialog" aria-label="Record cash or a check"><h2>Record cash or a check</h2>' +
       '<p class="lede">For someone without a member profile. For a member, open their profile and record it there so it shows in their history.</p>' +
@@ -3642,8 +4181,8 @@
     if (!who || !who.id) return;
     var desc = (document.getElementById('inc-desc') || {}).value || '';
     if (!desc.trim()) { toast('bad', 'Describe what happened first.'); return; }
-    var type = (document.getElementById('inc-type') || {}).value || ui.incidentType;
-    var severity = (document.getElementById('inc-severity') || {}).value || ui.incidentSeverity;
+    var type = (document.getElementById('inc-type') || {}).value || incidentPicks(who.id).type;
+    var severity = (document.getElementById('inc-severity') || {}).value || incidentPicks(who.id).severity;
     var occurred = (document.getElementById('inc-occurred') || {}).value || store.today;
     var action = (document.getElementById('inc-action') || {}).value || '';
     var guardian = !!(document.getElementById('inc-guardian') || {}).checked;
@@ -3669,7 +4208,7 @@
             description: inc.description, actionTaken: inc.actionTaken, followUpStatus: inc.followUpStatus,
             guardianNotified: inc.guardianNotified, createdBy: inc.createdBy, followups: [], live: true,
           }].concat(ui.incidentsLive[who.id] || []);
-          ui.incidentForm = false; ui.incidentGuardian = false;
+          incidentDone(who.id);
           toast('ok', 'Incident saved. The parent was not messaged.');
           render();
           return;
@@ -3694,8 +4233,7 @@
     };
     store.incidents = store.incidents || {};
     store.incidents[who.id] = [record].concat(store.incidents[who.id] || []);
-    ui.incidentForm = false;
-    ui.incidentGuardian = false;
+    incidentDone(who.id);
     save();
     toast('ok', 'Incident recorded in this preview. INCIDENTS_ENABLED is off, so nothing was sent and no guardian was notified.');
   }
@@ -3721,6 +4259,7 @@
         row.followUpStatus = res.body.incident.followUpStatus;
         row.guardianNotified = res.body.incident.guardianNotified;
       }
+      if (patch.note) noteDone('inc-note ' + id, patch.note);
       if (row && patch.note) row.followups = (row.followups || []).concat([{ note: patch.note, createdAt: new Date().toISOString() }]);
       toast('ok', okMsg);
       render();
@@ -3748,6 +4287,7 @@
     var list = (store.incidents && store.incidents[who.id]) || [];
     var row = list.filter(function (r) { return r.id === id; })[0];
     if (!row) return;
+    noteDone('inc-note ' + id);
     row.followups = (row.followups || []).concat([{ note: note, createdAt: new Date().toISOString() }]);
     save();
     toast('ok', 'Follow-up saved in this preview. Nothing was sent.');
@@ -3832,6 +4372,31 @@
     return (list || []).filter(function (row) { return row.pinned && row.id !== exceptId; }).length;
   }
 
+  /** What is typed in a note box, until the server has it. The page is drawn again while somebody writes. */
+  function noteTyped(id) { return (ui.noteDrafts || {})[id]; }
+  function noteDone(id, text) { if (ui.noteDrafts && (text == null || (ui.noteDrafts[id] || '').trim() === text)) delete ui.noteDrafts[id]; }
+  function noteInput(box) {
+    var on = box && box.getAttribute ? box.getAttribute('data-note-for') : '';
+    if (!on) return false;
+    ui.noteDrafts = ui.noteDrafts || {};
+    ui.noteDrafts[on] = box.value;
+    return true;
+  }
+  /** Which text a box holds: a note, an incident, a search box that keeps its own words (data-caret), or a line of the form for a student's or parent's details. */
+  function boxKey(box) { return box && box.id && box.getAttribute ? box.getAttribute('data-note-for') || box.getAttribute('data-caret') || (box.getAttribute('data-me') ? 'me ' + ui.drawer : '') : ''; }
+  /** Without `at`: where the cursor is, when it is in such a box. With it: puts the cursor back, if that box is still on the page. */
+  function noteCursor(at) {
+    if (!at) {
+      var box = document.activeElement;
+      return boxKey(box) ? { id: box.id, on: boxKey(box), from: box.selectionStart, to: box.selectionEnd, top: box.scrollTop } : null;
+    }
+    var again = document.getElementById(at.id);
+    if (!again || boxKey(again) !== at.on) return null;
+    again.focus({ preventScroll: true });
+    try { again.setSelectionRange(at.from, at.to); again.scrollTop = at.top; } catch (err) { /* older browsers */ }
+    return null;
+  }
+
   function notesSection(who) {
     var list = notesFor(who);
     var rows = orderedNotes(list || []);
@@ -3841,8 +4406,8 @@
       var when = noteStamp(row);
       var meta = noteAuthor(row) + (when ? ' · ' + when : '');
       var body = editing
-        ? '<label>Edit note<textarea id="note-edit-body" rows="4">' + esc(row.body) + '</textarea></label>' +
-          '<div class="note-actions"><button type="button" class="big primary" data-act="note-save" data-id="' + esc(row.id) + '">Save note</button>' +
+        ? '<label>Edit note<textarea id="note-edit-body" rows="4" data-note-for="' + esc(row.id) + '">' + esc(noteTyped(row.id) == null ? row.body : noteTyped(row.id)) + '</textarea></label>' +
+          '<div class="note-actions"><button type="button" class="big primary" data-act="note-save" data-id="' + esc(row.id) + '"' + (ui.noteBusy && ui.noteBusy[row.id] ? ' disabled' : '') + '>Save note</button>' +
           '<button type="button" class="big" data-act="note-edit-cancel">Cancel</button></div>'
         : '<p class="note-body">' + esc(row.body) + '</p>' +
           '<div class="note-actions">' +
@@ -3852,9 +4417,9 @@
       return '<div class="card member-note" data-note="' + esc(row.id) + '">' + badge + '<div class="meta">' + esc(meta) + '</div>' + body + '</div>';
     }).join('');
     var empty = rows.length ? '' : ui.notesError ? tryAgainHtml(ui.notesError, 'retry-profile') : '<p class="quiet">' + (who.live && !list ? 'Loading notes.' : 'No notes yet.') + '</p>';
-    return '<h2>Notes</h2><div class="member-notes" data-member="' + esc(who.id) + '">' + cards + empty +
-      '<label>Add a note<textarea id="note-add-body" rows="3" placeholder="Write a note for this profile"></textarea></label>' +
-      '<button type="button" class="big primary" data-act="note-add">Add note</button></div>';
+    return '<h2 id="part-notes">Notes</h2><div class="member-notes" data-member="' + esc(who.id) + '">' + cards + empty +
+      '<label>Add a note<textarea id="note-add-body" rows="3" data-note-for="' + esc(who.id) + '" placeholder="Write a note for this profile">' + esc(noteTyped(who.id) || '') + '</textarea></label>' +
+      '<button type="button" class="big primary" data-act="note-add"' + (ui.noteBusy && ui.noteBusy[who.id] ? ' disabled' : '') + '>Add note</button></div>';
   }
 
   function loadMemberDesk(who) {
@@ -3862,6 +4427,14 @@
     ui.memberDesk = ui.memberDesk || {};
     uiLib.api('/v1/desk/members/' + encodeURIComponent(who.id)).then(function (res) {
       if (ui.drawer !== who.id) return;
+      // A link to someone this login may not see. The server decides, and nothing about them is shown.
+      if ((res.status === 403 || res.status === 404) && !(ui.liveMembers || []).some(function (row) { return row.id === who.id; })) {
+        ui.drawerRefused = who.id;
+        ui.holdScroll = true;
+        render();
+        return;
+      }
+      ui.drawerRefused = '';
       ui.memberDeskError = res.ok && res.body ? '' : 'This student’s details did not load.' + (res.offline ? ' The CRM did not answer.' : '');
       if (ui.memberDeskError) { ui.holdScroll = true; render(); return; }
       ui.memberDesk[who.id] = res.body;
@@ -3874,6 +4447,7 @@
       if (res.body.upcoming && res.body.upcoming.amountCents) who.planCents = res.body.upcoming.amountCents;
       if (window.CrmUpcomingPayment) window.CrmUpcomingPayment.load(moneyCtx(), who.id);
       if (window.CrmFamilyHolds && !ui.actorCoach && res.body.canSeeFamilyHolds !== false) window.CrmFamilyHolds.load(moneyCtx(), who.id);
+      if (window.CrmMemberTop) window.CrmMemberTop.load(memberTopCtx(), res.body, who);
       ui.holdScroll = true;
       render();
     });
@@ -3887,15 +4461,62 @@
     return row.notCheckedIn ? 'not checked in' : 'booked';
   }
 
-  function memberHistoryHtml(who) {
-    if (!who || !who.live) return '';
+  /** One line for each class on a day. Being checked in says more than having booked it. */
+  function visitsOf(rows) {
+    function weight(row) { return row.source !== 'booking' ? 2 : !row.status || row.status === 'booked' ? 1 : 0; }
+    var kept = [];
+    (rows || []).forEach(function (row) {
+      var at = kept.map(function (have) { return have.date === row.date && have.className === row.className && have.locationId === row.locationId; }).indexOf(true);
+      if (at < 0) kept.push(row);
+      else if (weight(row) > weight(kept[at])) kept[at] = row;
+    });
+    return kept;
+  }
+
+  function attendanceHtml(who) {
     var desk = (ui.memberDesk && ui.memberDesk[who.id]) || null;
-    if (!desk) return '<h2>Attendance</h2><p class="quiet">Loading attendance.</p><h2>Payment history</h2><p class="quiet">Loading payments.</p>';
-    var attendance = (desk.attendance || []).slice(0, 12).map(function (row) {
-      return '<div class="card"><strong>' + esc(row.className || 'Class') + '</strong><div class="meta">' + esc((row.date ? rules.prettyDate(row.date) : '') + ' · ' + attendanceWord(row)) + '</div></div>';
-    }).join('') || '<p class="quiet">No attendance on file yet.</p>';
-    if (desk.canSeeMoney === false) return '<h2>Attendance</h2>' + attendance;
-    return '<h2>Attendance</h2>' + attendance + '<h2>Payment history</h2>' + window.CrmTransactions.memberHtml(moneyCtx(), desk.payments);
+    var rows = desk ? visitsOf(desk.attendance).slice(0, 12).map(function (row) {
+      return '<div><strong>' + esc(row.className || 'Class') + '</strong><span class="meta">' + esc((row.date ? rules.prettyDate(row.date) : '') + ' · ' + attendanceWord(row)) + '</span></div>';
+    }).join('') : '';
+    return '<h2 id="part-attendance">Attendance</h2>' + (!desk ? '<p class="quiet">Loading attendance.</p>' : rows ? '<div class="card visit-list">' + rows + '</div>' : '<p class="quiet">No attendance on file yet.</p>');
+  }
+
+  function paymentHistoryHtml(who) {
+    var desk = (ui.memberDesk && ui.memberDesk[who.id]) || null;
+    if (!desk) return '<h2>Payment history</h2><p class="quiet">Loading payments.</p>';
+    return desk.canSeeMoney === false ? '' : '<h2>Payment history</h2>' + window.CrmTransactions.memberHtml(moneyCtx(), desk.payments);
+  }
+
+  function memberHistoryHtml(who) {
+    return !who || !who.live ? '' : attendanceHtml(who) + paymentHistoryHtml(who);
+  }
+
+  function memberTopCtx() {
+    return {
+      ui: ui, esc: esc, api: uiLib.api, render: render, money: uiLib.money, when: histWhen, school: uiLib.school, can: can,
+      maySee: maySeeSchool, checkIn: checkInCtx(), face: faceHtml, openMember: openMember,
+      openChat: center() ? function (el) { openMessagesHub('family'); center().handle('mc-open', el, centerCtx()); } : null,
+    };
+  }
+  function memberTopWho(who, desk) {
+    var row = ((desk && desk.family && desk.family.members) || []).filter(function (kid) { return kid.id === who.id; })[0];
+    return Object.assign({}, who, { name: row ? (row.firstName + ' ' + row.lastName).trim() : memberNameParts(who).name, status: (row && row.status) || who.status });
+  }
+
+  /** Hold, cancel, and coming back, as small links under the membership. The form asks first, and nothing is saved until its own button.
+   * Go Ninja has no holds and no cancelling. The rules are the pipeline's: see pipeActions. */
+  function membershipLinks(who, desk, status) {
+    if (!desk || !desk.profile || ui.actorCoach || String(who.school || '').indexOf('goninja') === 0) return '';
+    var step = ui.pipeStep && ui.pipeStep.id === who.id && ui.pipeStep.tx !== 'keep' ? window.CrmPipeStep.html(esc, ui, who.id, store.today) : '';
+    if (step) return '<div id="part-step">' + step + '</div>';
+    var ends = (ui.cancelByMembership && ui.cancelByMembership[who.id]) || null;
+    var familyHold = status === 'active' && desk.profile.status === 'hold';
+    var links = status === 'cancelled' || status === 'inactive' ? [['reactivate', 'Bring this student back']]
+      : status === 'active' || status === 'hold' ? [familyHold ? null : status === 'hold' ? ['resume', 'Resume'] : ['hold', 'Place on hold'], status === 'hold' && !ends ? null : ['cancel', ends ? 'Change last day' : 'Cancel membership']] : [];
+    links = links.filter(Boolean);
+    return links.length ? '<p class="mt-small">' + links.map(function (row) {
+      return '<button type="button" class="textbtn" data-act="pipe-transition" data-tx="' + row[0] + '" data-id="' + esc(who.id) + '">' + row[1] + '</button>';
+    }).join('') + '</p>' : '';
   }
 
   // Real counts from the server. 12 classes is the minimum to sign up for testing (src/eligibility.ts).
@@ -3910,6 +4531,7 @@
   function drawerInner() {
     if (!ui.drawer) return '';
     var who = findPerson(ui.drawer);
+    if (ui.drawerRefused === ui.drawer) return '<div class="sheet-pin"><span></span><button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button></div><p class="empty-state" role="alert">This student could not be opened with your login.</p>';
     if (liveDesk()) return liveDrawerInner(who);
     if (!who.note && !notesFor(who)) who.note = who.live ? 'No pinned note yet.' : 'No note yet.';
     who.stripes = who.stripes || 0;
@@ -3961,34 +4583,41 @@
   /** The live profile shows only what the server sent about this student. */
   function liveDrawerInner(who) {
     var desk = (ui.memberDesk && ui.memberDesk[who.id]) || null;
-    var row = desk && desk.family ? (desk.family.members || []).filter(function (kid) { return kid.id === who.id; })[0] : null;
-    var name = row ? (row.firstName + ' ' + row.lastName).trim() : memberNameParts(who).name;
-    var status = (row && row.status) || who.status;
+    var shown = memberTopWho(who, desk);
+    var status = shown.status;
     var pinned = orderedNotes(notesFor(who) || []).filter(function (note) { return note.pinned; })[0];
-    var rank = [who.belt, who.legacyLevel, who.collarLevel].filter(Boolean).join(' · ');
+    // "Member" is what the list says when there is no belt.
+    var rank = [who.belt === 'Member' ? '' : who.belt, who.legacyLevel, who.collarLevel].filter(Boolean).join(' · ');
+    var down = ui.memberDeskError && !desk;
+    var top = window.CrmMemberTop && who.role !== 'parent' ? window.CrmMemberTop : null;
+    var oldHead = '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(shown.name) + '</h1><p class="lede">' + esc([who.programLabel || who.program, uiLib.school(who.school).name].filter(Boolean).join(' · ') + statusBit(desk && desk.profile && desk.profile.status === 'hold' ? 'hold' : status)) + '</p></div></div>' +
+      '<div class="profile-bar">' + (who.school ? window.CrmCheckIn.buttonHtml(esc, { id: who.id, name: shown.name, school: who.school }, { cls: 'big primary' }) : '') + '</div>';
     return '<div class="sheet-pin">' + (pinned ? '<div class="pin-note">Pinned note · ' + esc(pinned.body) + '</div>' : '<span></span>') +
-      '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button>' + checkInCard('drawer') + '</div>' +
-      '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(name) + '</h1>' + registrationBadgeHtml(who) + '<p class="lede">' + esc([who.programLabel || who.program, uiLib.school(who.school).name].filter(Boolean).join(' · ') + statusBit(desk && desk.profile && desk.profile.status === 'hold' ? 'hold' : status)) + '</p>' + (who.role === 'parent' ? '' : viewAsButton(who, true)) + '</div></div>' +
-      '<div class="profile-bar">' + (who.school ? window.CrmCheckIn.buttonHtml(esc, { id: who.id, name: name, school: who.school }, { cls: 'big primary' }) : '') +
+      '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button></div>' +
+      (top ? top.html(memberTopCtx(), shown, desk) : oldHead) +
+      (ui.memberDeskError ? tryAgainHtml(ui.memberDeskError, 'retry-profile') : '') +
+      '<div class="profile-bar">' +
       (can('messaging') ? '<button type="button" class="big" data-act="compose-member" data-id="' + esc(who.id) + '" data-channel="text">Text</button>' +
       '<button type="button" class="big" data-act="compose-member" data-id="' + esc(who.id) + '" data-channel="email">Email</button>' : '') +
-      (who.school && can('pos') ? '<button type="button" class="big" data-act="profile-charge" data-id="' + esc(who.id) + '">Take payment</button>' : '') + '</div>' +
-      (ui.memberDeskError ? tryAgainHtml(ui.memberDeskError, 'retry-profile') : '') +
+      (who.school && can('pos', who.school) ? '<button type="button" class="big" data-act="profile-charge" data-id="' + esc(who.id) + '">Take payment</button>' : '') +
+      (who.role === 'parent' ? '' : viewAsButton(who, true)) + '</div>' +
       (who.school ? window.CrmClassBook.html(classBookCtx(), who, desk && desk.profile ? desk.profile.age : null) : '') +
-      (ui.memberDeskError && !desk ? '' : window.CrmMemberInfo.html(esc, who, desk, ui)) +
-      window.CrmMemberEdit.memberHtml(esc, ui, desk) +
-      notesSection(who) +
-      '<h2>Rank</h2>' + blackBeltPanel(who) + (rank ? '<p>' + esc(rank) + '</p>' : '<p class="quiet">No rank on file.</p>') +
+      (down ? '' : attendanceHtml(who)) +
+      '<h2 id="part-belt">Belt</h2>' + blackBeltPanel(who) + (rank ? '<p>' + esc(rank) + '</p>' : '<p class="quiet">No belt on file.</p>') +
       sinceLastBelt(desk && desk.profile) +
-      window.CrmWaiversLive.profileCard(staffWaiverCtx(), who.id) +
-      (ui.memberDeskError && !desk ? '' : window.CrmUpcomingPayment.html(moneyCtx(), who, desk)) +
-      (ui.memberDeskError && !desk ? '' : memberHistoryHtml(who)) +
+      '<div id="part-payments">' + (down ? '' : window.CrmUpcomingPayment.html(moneyCtx(), who, desk) + paymentHistoryHtml(who)) +
       cardUpdateLinkPanel(who) +
-      paymentToolsPanel(who) +
-      '<h2>Membership</h2><div class="card">' + (ui.memberDeskError && !desk ? '<strong>' + esc(who.plan) + '</strong>' : window.CrmPlanChange.html(planChangeCtx(), who, desk)) + '<p class="meta">To put this student on hold, bring them back, or cancel, use Pipeline.</p><button type="button" class="big" data-act="member-stage" data-stage="' + (status === 'hold' || (desk && desk.profile && desk.profile.status === 'hold') ? 'hold' : status === 'cancelled' ? 'canceled' : 'active') + '">Open Pipeline</button></div>' +
+      paymentToolsPanel(who) + '</div>' +
+      (down ? '' : window.CrmMemberInfo.html(esc, who, desk, ui)) +
+      window.CrmMemberEdit.memberHtml(esc, ui, desk) +
+      (top ? top.messagesHtml(memberTopCtx(), shown, desk) : '') +
+      notesSection(who) +
+      window.CrmWaiversLive.profileCard(staffWaiverCtx(), who.id) +
+      incidentsPanel(who) +
+      '<h2>Membership</h2><div class="card">' + (down ? '<strong>' + esc(who.plan) + '</strong>' : window.CrmPlanChange.html(planChangeCtx(), who, desk)) + '</div>' +
       (window.CrmFamilyHolds && !ui.actorCoach ? window.CrmFamilyHolds.profileHtml(moneyCtx(), who.id) : '') +
       scheduledCancelPanel(who) +
-      incidentsPanel(who);
+      membershipLinks(who, desk, status);
   }
 
   function drawer() {
@@ -4026,7 +4655,7 @@
     return {
       api: uiLib.api, toast: toast, render: render, reload: pullLiveEvents, esc: esc, today: store.today, day: rules.prettyDate,
       event: function (id) { return catalogEvents().filter(function (item) { return item.id === id; })[0]; },
-      closeEditor: function () { ui.eventEditor = ''; ui.eventFocus = ''; ui.eventName = ''; ui.portalTouched = false; render(); },
+      closeEditor: function () { ui.eventTyped = false; ui.eventEditor = ''; ui.eventFocus = ''; ui.eventName = ''; ui.portalTouched = false; render(); },
     };
   }
 
@@ -4106,6 +4735,7 @@
   }
 
   function openEventEditor(id, silent) {
+    ui.eventTyped = false;
     ui.eventEditor = id || 'new';
     ui.portalTouched = false;
     var row = id && id !== 'new' ? catalogEvents().filter(function (item) { return item.id === id; })[0] : null;
@@ -4770,7 +5400,7 @@
       var pill = a.status === 'waitlisted' ? '<span class="badge">Waitlisted</span>'
         : a.status === 'cancelled' ? '<span class="badge">Cancelled</span>'
         : '<span class="badge portal">Registered</span>';
-      var kindTag = a.kind === 'guest' ? '<span class="meta"> · Guest</span>' : '';
+      var kindTag = a.kind === 'guest' ? '<span class="meta">Guest</span>' : '';
       var rank = a.rankLabel ? '<span class="meta roster-rank">' + esc(a.rankLabel) + '</span>' : '';
       var school = a.homeLocationId ? '<span class="meta roster-school">' + esc(eventLocLabel(a.homeLocationId)) + '</span>' : '';
       var signed = rosterSignupLabel(a.registeredAt);
@@ -4785,9 +5415,11 @@
         : '';
       var owes = a.unpaid && a.status === 'registered';
       if (owes) meta += '<span class="meta roster-flag">Not paid' + (a.unpaid.amountCents ? ', ' + uiLib.money(a.unpaid.amountCents) : '') + '</span>';
-      var take = owes && can('pos') ? '<button type="button" class="textbtn" data-act="roster-pay" data-event="' + esc(row.id) + '" data-rid="' + esc(a.rid) + '">Take ' + (a.unpaid.amountCents ? uiLib.money(a.unpaid.amountCents) : 'payment') + '</button>' : '';
+      var take = owes && can('pos', row.school || row.locationId) ? '<button type="button" class="textbtn" data-act="roster-pay" data-event="' + esc(row.id) + '" data-rid="' + esc(a.rid) + '">Take ' + (a.unpaid.amountCents ? uiLib.money(a.unpaid.amountCents) : 'payment') + '</button>' : '';
       return '<li class="roster-item' + (a.status === 'cancelled' ? ' is-cancelled' : '') + '">' +
-        '<span class="roster-who"><strong>' + esc(a.name) + '</strong>' + kindTag + meta + flag + '</span>' +
+        (liveDesk() && a.kind === 'member' && a.memberId && maySeeSchool(a.homeLocationId)
+          ? '<button type="button" class="roster-who" data-act="open-member" data-id="' + esc(a.memberId) + '" data-name="' + esc(a.name) + '" data-school="' + esc(a.homeLocationId) + '"><strong>' + esc(a.name) + '</strong>' + kindTag + meta + flag + '</button>'
+          : '<span class="roster-who"><strong>' + esc(a.name) + '</strong>' + kindTag + meta + flag + '</span>') +
         '<span class="roster-end">' + pill + take + move + remove + '</span></li>';
     }
     var activeItems = active.concat(waits).map(itemHtml).join('');
@@ -4806,11 +5438,11 @@
     var mode = ui.rosterAdd;
     var form;
     if (mode === 'member') {
-      var opts = roster().slice(0, 200).map(function (m) {
+      var opts = live ? '' : roster().slice(0, 200).map(function (m) {
         return '<option value="' + esc(m.id) + '">' + esc(m.first + ' ' + m.last) + '</option>';
       }).join('');
-      form = '<div class="roster-add"><label>Member<select id="roster-member"><option value="">Pick a member…</option>' + opts + '</select></label>' + priceNote +
-        '<div class="roster-add-actions"><button type="button" class="big primary" data-act="roster-register" data-event="' + esc(row.id) + '" data-kind="member">Add to roster</button>' +
+      form = '<div class="roster-add">' + (live ? rosterFindHtml(row, list) : '<label>Member<select id="roster-member"><option value="">Pick a member…</option>' + opts + '</select></label>') + priceNote +
+        '<div class="roster-add-actions"><button type="button" class="big primary" data-act="roster-register" data-event="' + esc(row.id) + '" data-kind="member"' + (live && !rosterFind(row.id).pick ? ' disabled' : '') + '>Add to roster</button>' +
         '<button type="button" class="big" data-act="roster-mode" data-mode="">Cancel</button></div></div>';
     } else if (mode === 'guest') {
       form = '<div class="roster-add"><label>Guest name<input id="roster-guest-name" type="text" placeholder="Walk-in name" maxlength="60"></label>' +
@@ -4829,6 +5461,67 @@
       (activeItems ? '<ul class="roster-list">' + activeItems + '</ul>' : '<p class="quiet">No one on the roster yet.</p>') +
       cancelledBlock +
       form;
+  }
+
+  /** The student box on an event. It asks the server, so a school with 400 students has all 400. */
+  function rosterFind(eventId) {
+    if (!ui.rosterFind || ui.rosterFind.event !== eventId) ui.rosterFind = { event: eventId, q: '', all: false, hits: null, state: '', seq: 0, pick: null };
+    return ui.rosterFind;
+  }
+
+  function rosterFindHtml(row, list) {
+    var find = rosterFind(row.id);
+    var school = row.allSchools ? '' : row.locationId || '';
+    if (find.pick) {
+      return '<div class="roster-picked"><span><strong>' + esc(find.pick.name) + '</strong><span class="meta">' + esc(find.pick.about) + '</span></span>' +
+        '<button type="button" class="textbtn" data-act="roster-unpick" data-event="' + esc(row.id) + '">Change</button></div>';
+    }
+    var hits = (find.hits || []).map(function (hit) {
+      var on = list.some(function (a) { return a.memberId === hit.id && a.status !== 'cancelled'; });
+      var about = [hit.rank, uiLib.school(hit.locationId).name, hit.parent ? 'Parent ' + hit.parent : ''].filter(Boolean).join(' · ') + statusBit(hit.status);
+      return '<button type="button" class="rowbtn roster-hit" data-act="roster-pick" data-event="' + esc(row.id) + '" data-id="' + esc(hit.id) + '" data-name="' + esc(hit.name) + '" data-about="' + esc(about) + '"' + (on ? ' disabled' : '') + '>' +
+        '<span><strong>' + esc(hit.name) + '</strong><span class="meta">' + esc(on ? 'Already on the roster' : about) + '</span></span></button>';
+    }).join('');
+    var place = school && !find.all ? ' at ' + uiLib.school(school).name : '';
+    var several = !ui.allowedSchools || ui.allowedSchools.length > 1;
+    return '<label for="roster-q">Student' + esc(place) + '</label><input id="roster-q" type="search" data-event="' + esc(row.id) + '" autocomplete="off" placeholder="Name, parent or phone number" value="' + esc(find.q) + '">' +
+      (find.state === 'loading' && !hits ? '<p class="quiet" role="status">Looking…</p>' : '') +
+      (find.state === 'error' ? tryAgainHtml('The search did not load.', 'roster-find') : '') +
+      (find.state === 'ready' && !hits ? '<p class="quiet">No student matches' + esc(place) + '.</p>' : '') +
+      (hits ? '<div class="stack roster-hits">' + hits + '</div>' : '') +
+      (find.hits && find.hits.length >= 10 ? '<p class="quiet">The first ' + find.hits.length + '. Type more of the name.</p>' : '') +
+      (school && several && find.q.trim().length > 1 && !find.all ? '<button type="button" class="textbtn" data-act="roster-everywhere" data-event="' + esc(row.id) + '">Look at my other schools too</button>' : '');
+  }
+
+  function pullRosterFind() {
+    var find = ui.rosterFind;
+    if (!find) return;
+    var row = catalogEvents().filter(function (item) { return item.id === find.event; })[0] || {};
+    var seq = find.seq += 1;
+    if (find.q.trim().length < 2) { find.hits = null; find.state = ''; keepTyping(); return; }
+    // Drawn again when the answer comes, not on every letter.
+    if (!find.hits) { find.state = 'loading'; }
+    uiLib.api('/v1/members/search?q=' + encodeURIComponent(find.q.trim()) + '&limit=25' + (row.locationId && !row.allSchools && !find.all ? '&locationId=' + encodeURIComponent(row.locationId) : '')).then(function (res) {
+      if (ui.rosterFind !== find || seq !== find.seq) return;
+      var ok = res.ok && res.body && Array.isArray(res.body.members);
+      find.state = ok ? 'ready' : 'error';
+      find.hits = ok ? res.body.members : null;
+      keepTyping();
+    });
+  }
+
+  /** Draws again and puts the cursor back where the person is typing. */
+  function keepTyping() {
+    var box = document.activeElement;
+    var id = box && box.id;
+    var caret = -1;
+    try { caret = box && typeof box.selectionStart === 'number' ? box.selectionStart : -1; } catch (err) { /* inputs without selection */ }
+    ui.holdScroll = true;
+    render();
+    var again = id && document.getElementById(id);
+    if (!again) return;
+    again.focus();
+    if (caret >= 0) try { again.setSelectionRange(caret, caret); } catch (err) { /* inputs without selection */ }
   }
 
   // Add a member or a walk-in guest to an event roster. Optimistic / demo-first; when
@@ -4853,10 +5546,11 @@
       body = { guest: { name: name, email: email || undefined, age: age || undefined }, waitlist: status === 'waitlisted' };
     } else {
       var sel = document.getElementById('roster-member');
-      var mid = sel ? sel.value : '';
-      if (!mid) { toast('bad', 'Pick a member.'); return; }
+      var picked = live ? rosterFind(eventId).pick : null;
+      var mid = live ? (picked ? picked.id : '') : sel ? sel.value : '';
+      if (!mid) { toast('bad', live ? 'Find the student first, then tap the name.' : 'Pick a member.'); return; }
       var m = roster().filter(function (x) { return x.id === mid; })[0];
-      var mname = m ? (m.first + ' ' + m.last) : 'Member';
+      var mname = picked ? picked.name : m ? (m.first + ' ' + m.last) : 'Member';
       if (list.some(function (a) { return a.kind === 'member' && a.memberId === mid && a.status !== 'cancelled'; })) {
         toast('bad', mname + ' is already on this roster.');
         return;
@@ -4880,6 +5574,7 @@
         else if (!answer.persisted) toast('bad', attendee.name + ' was not added. Event sign-ups are turned off in the CRM.');
         else {
           ui.rosterAdd = '';
+          ui.rosterFind = null;
           toast('ok', noteFor(answer.draft && answer.draft.status));
         }
         loadLiveEventRoster(eventId);
@@ -5423,7 +6118,7 @@
         '<div class="ev-manage-list">' + past.map(eventManageRow).join('') + '</div></details>' : '') +
       '<details class="ev-calendar-wrap"><summary>Calendar view' + (isGoNinjaScope ? '' : ' &amp; testing cycles') + '</summary>' +
       eventsCalendar() +
-      ((!isGoNinjaScope && window.CrmRankEvents) ? window.CrmRankEvents.cycleCardHtml(esc) : '') +
+      ((!isGoNinjaScope && window.CrmRankEvents) ? window.CrmRankEvents.cycleCardHtml(esc, store.today) : '') +
       '</details></div>';
   }
 
@@ -5452,7 +6147,7 @@
     var shifts = (ui.liveShifts || []).slice(0, 6).map(function (row) {
       return '<div class="card"><strong>' + esc(row.role || 'Shift') + '</strong><div class="meta">' + esc((row.shift_date || row.date || '') + ' · ' + (row.start_local || '') + '–' + (row.end_local || '')) + '</div></div>';
     }).join('');
-    var scheduleWhere = (store.schoolScope || 'all') === 'all' ? 'All Schools' : uiLib.school(schoolId()).name;
+    var scheduleWhere = (store.schoolScope || 'all') === 'all' ? 'All Schools' : uiLib.school(store.schoolScope).name;
     var manager = window.CrmScheduler ? window.CrmScheduler.panelHtml(schedCtx()) : '';
     var ready = window.CrmScheduler && !liveDesk() ? window.CrmScheduler.readyHtml(deskPeople(), store.today, esc, inView) : '';
     var formOpen = ui.schedOpen === 'new' || ui.schedOpen === 'edit' || ui.schedOpen === 'exceptions' || (liveDesk() && window.CrmScheduleLive.formOpen());
@@ -5611,7 +6306,7 @@
         var blockH = Math.max(28, (dur / 60) * px - 3);
         var inset = Math.min(cls.lane, 2) * 12;
         var where = (store.schoolScope || 'all') === 'all' ? uiLib.school(cls.locationId).name + ' · ' : '';
-        html += '<button type="button" class="tg-class ' + (cls.program === 'Go Ninja' ? 'ninja' : 'lvlup') + (cls.status === 'cancelled' ? ' off' : '') + '" style="top:' + top + 'px;height:' + blockH + 'px;left:' + (inset + 2) + 'px;right:4px" data-act="class-open" data-id="' + esc(cls.id) + '"><b>' + esc(cls.title) + '</b><small>' + esc(where + rules.prettyTime(cls.time)) + '</small></button>';
+        html += '<button type="button" class="tg-class ' + (cls.program === 'Go Ninja' ? 'ninja' : 'lvlup') + (cls.status === 'cancelled' ? ' off' : '') + '" style="top:' + top + 'px;height:' + blockH + 'px;left:' + (inset + 2) + 'px;right:4px" data-act="class-open" data-id="' + esc(cls.id) + '"><b>' + esc(cls.title) + '</b><small>' + (cls.firstClass ? 'First class · ' : '') + esc(where + rules.prettyTime(cls.time)) + '</small></button>';
       });
       html += '</div>';
     }
@@ -5653,7 +6348,7 @@
       : cls.status === 'cancelled' ? '<span class="meta">Cancelled · ' + (cls.bookingsPolicy === 'cancel' ? 'bookings cancelled' : 'bookings kept') + '</span>' : '';
     return '<button type="button" class="card signup-row' + (full ? ' full' : '') + (cls.status === 'cancelled' ? ' off' : '') + '" data-act="class-open" data-id="' + esc(cls.id) + '">' +
       '<span class="signup-time">' + esc(rules.prettyTime(cls.time)) + '</span>' +
-      '<span class="signup-name"><strong>' + esc(cls.title) + '</strong> <span class="meta">' + esc(uiLib.school(cls.locationId).name) + '</span>' + cancelled + '</span>' +
+      '<span class="signup-name"><strong>' + esc(cls.title) + '</strong> <span class="meta">' + esc(uiLib.school(cls.locationId).name) + '</span>' + (cls.firstClass ? ' <span class="badge">First class</span>' : '') + cancelled + '</span>' +
       '<span class="signup-count">' + counts.enrolled + '/' + counts.capacity + wait + '</span>' +
       '<span class="bar" aria-hidden="true"><span style="width:' + pct + '%"></span></span></button>';
   }
@@ -5713,17 +6408,48 @@
     return '<div class="note" role="alert"><p>' + esc(message) + '</p><button type="button" class="big" data-act="' + act + '">Try again</button></div>';
   }
 
+  /** Only where classes are limited by membership: a missed class counts until staff cancel the booking. */
+  function missedHtml(row, name, said) {
+    if (!row.missed) return '';
+    var ask = ui.missedAsk === row.id;
+    var off = ui.missedBusy ? ' disabled' : '';
+    return '<div class="ci-missed"><span>' + (ask ? 'Cancel this booking? Then it does not use up a class.' : (said ? '' : 'Did not check in. ') + 'It uses up a class of that week.') + '</span>' +
+      (ask ? '<button type="button" class="textbtn" data-act="missed-cancel" data-id="' + esc(row.id) + '" aria-label="Yes, cancel the booking of ' + esc(name) + '"' + off + '>Yes, cancel it</button><button type="button" class="textbtn" data-act="missed-ask" data-id=""' + off + '>Keep it</button>'
+        : '<button type="button" class="textbtn" data-act="missed-ask" data-id="' + esc(row.id) + '" aria-label="Cancel the booking of ' + esc(name) + '"' + off + '>Cancel booking</button>') + '</div>';
+  }
+
+  function cancelMissed(id) {
+    if (ui.missedBusy) return;
+    var open = ui.classOpen;
+    ui.missedBusy = true;
+    ui.holdScroll = true;
+    render();
+    uiLib.api('/v1/bookings/' + encodeURIComponent(id) + '/cancel', { method: 'POST', body: {} }).then(function (res) {
+      ui.missedBusy = false;
+      ui.missedAsk = '';
+      if (res.ok && res.body && res.body.cancelled) toast('ok', 'Booking canceled. It does not use up a class now.');
+      else toast('bad', res.offline ? 'The CRM did not answer. Open the class again to see if it was canceled.' : ((res.body && res.body.error && res.body.error.message) || 'The booking was not canceled.'));
+      ui.holdScroll = true;
+      render();
+      if (open && ui.classOpen === open) pullSessionRoster(open);
+      // The same class can be open on Today, behind the list or by itself.
+      if (ui.tab === 'today') askHomeRosters(true);
+      if (window.CrmClassList && window.CrmClassList.changed) window.CrmClassList.changed('');
+    });
+  }
+
   /** One line per student with a check-in button on the day of the class. */
   function liveRosterHtml(cls) {
     if (ui.liveSessionRosterError) return tryAgainHtml(ui.liveSessionRosterError, 'retry-roster');
     if (!ui.liveSessionRoster) return '<p class="quiet">Loading the list…</p>';
     if (!ui.liveSessionRoster.length) return '<p class="quiet">No one is booked in this class yet.</p>';
     function line(row) {
+      if (row.leadId && window.CrmFirstClass) return window.CrmFirstClass.rosterHtml(row, cls.locationId, window.CrmFirstClass.canBook());
       var name = ((row.firstName || '') + ' ' + (row.lastName || '')).trim() || 'Student';
       var state = row.kind === 'trial' || !row.memberId ? { action: '<span class="badge">Trial</span>' }
         : window.CrmCheckIn.rosterHtml(esc, { id: row.memberId, name: name, school: cls.locationId }, row, { sessionId: cls.id, today: cls.date === store.today, canMark: ui.liveSessionCanMark });
-      var label = '<strong>' + esc(name) + '</strong>' + (state.note ? '<span class="meta' + (state.good ? ' ci-in' : '') + '">' + esc(state.note) + '</span>' : '');
-      return '<div class="ci-row">' + (row.memberId ? '<button type="button" class="ci-who" data-act="open-member" data-id="' + esc(row.memberId) + '" data-name="' + esc(name) + '">' + label + '</button>' : '<span class="ci-who">' + label + '</span>') + state.action + '</div>';
+      var label = '<strong>' + esc(name) + '</strong>' + (state.note ? '<span class="meta' + (state.good ? ' ci-in' : '') + '">' + esc(state.note) + '</span>' : '') + (row.accessNote ? '<span class="ci-note">' + esc(row.accessNote) + '</span>' : '');
+      return '<div class="ci-row">' + (row.memberId ? '<button type="button" class="ci-who" data-act="open-member" data-id="' + esc(row.memberId) + '" data-name="' + esc(name) + '">' + label + '</button>' : '<span class="ci-who">' + label + '</span>') + state.action + '</div>' + missedHtml(row, name, state.note);
     }
     var waiting = ui.liveSessionRoster.filter(function (row) { return row.status === 'waitlist'; });
     return ui.liveSessionRoster.filter(function (row) { return row.status !== 'waitlist'; }).map(line).join('') +
@@ -5736,6 +6462,7 @@
     }
     var cls = classById(ui.classOpen);
     if (!cls) return '<div class="ipad-empty"><strong>Class roster</strong><p>That class is not on this day.</p></div>';
+    var ownList = liveDesk() ? window.CrmClassList : null;
     var roster = rosterNames(cls);
     var names = roster.enrolled.map(function (row) {
       return '<li>' + esc(row.label) + row.badge + '</li>';
@@ -5746,10 +6473,9 @@
     return '<div class="roster-pane"><div class="split"><h2>' + esc(cls.title) + '</h2>' +
       '<button type="button" class="sheet-close" data-act="class-close">' + uiLib.icon('x') + ' Close</button></div>' +
       '<p class="lede">' + esc(rules.prettyDate(cls.date) + ' · ' + rules.prettyTime(cls.time) + ' · ' + uiLib.school(cls.locationId).name) + '</p>' +
-      checkInCard('class') +
-      '<p class="meta">' + (liveDesk() ? signupCounts(cls).enrolled + ' booked' + (signupCounts(cls).capacity ? ', room for ' + signupCounts(cls).capacity : '') + '.' : roster.counts.enrolled + ' of ' + roster.counts.capacity + ' enrolled. Sample names.') + '</p>' +
+      (ownList ? '' : '<p class="meta">' + (liveDesk() ? signupCounts(cls).enrolled + ' booked' + (signupCounts(cls).capacity ? ', room for ' + signupCounts(cls).capacity : '') + '.' : roster.counts.enrolled + ' of ' + roster.counts.capacity + ' enrolled. Sample names.') + '</p>') +
       classComposeActions(cls) +
-      (liveDesk() ? liveRosterHtml(cls) : '<ul class="roster-list">' + names + '</ul>' + wait) +
+      (ownList ? ownList.html(cls, classListCtx(isIpadLandscape() && ui.tab === 'schedule' ? 'side' : 'sheet')) : liveDesk() ? liveRosterHtml(cls) : '<ul class="roster-list">' + names + '</ul>' + wait) +
       (window.CrmScheduler ? window.CrmScheduler.rosterExtra(cls, schedCtx()) : '') +
       (liveDesk() ? '' : '<button type="button" class="big" data-act="duplicate" data-id="' + esc(cls.id) + '">Duplicate session</button>') + '</div>';
   }
@@ -5787,6 +6513,7 @@
   function bookingList() {
     if (liveDesk()) {
       var openClass = ui.classOpen && classById(ui.classOpen);
+      if (openClass && window.CrmClassList) return window.CrmClassList.html(openClass, classListCtx('below'));
       return openClass ? liveRosterHtml(openClass) : '<p class="quiet">Tap a class to see who is booked.</p>';
     }
     var ids = classesHere(ui.day).map(function (cls) { return cls.id; });
@@ -6028,6 +6755,12 @@
     toast('ok', 'Account names saved on this iPad. Nothing was posted to QuickBooks.');
   }
 
+  /** "All schools" is not all of them when payments are off at one. Say which ones the page covers. */
+  function moneyScopeNote() {
+    if (!ui.moneySchools || !ui.moneySchools.length || (store.schoolScope || 'all') !== 'all') return '';
+    return '<div class="note">Payments here are for ' + esc(ui.moneySchools.map(function (row) { return uiLib.school(row).name; }).join(' and ')) + ' only.</div>';
+  }
+
   function money() {
     var fin = previewFinancials();
     if (liveDesk() && ui.liveBilling && ui.liveBilling.tiles) {
@@ -6057,6 +6790,7 @@
       '<div class="card"><div class="meta">Last month</div><div class="price">' + esc(uiLib.money(fin.lastMonthCents)) + '</div></div>' +
       '<div class="card"><div class="meta">Scheduled</div><div class="price">' + esc(uiLib.money(fin.scheduledCents)) + '</div></div>' +
       '<div class="card"><div class="meta">Past due</div><div class="price">' + esc(uiLib.money(fin.pastDueCents)) + '</div></div></div>';
+    if (liveDesk() && ui.liveBilling && window.CrmOwnerNumbers) tiles = window.CrmOwnerNumbers.billingTiles(moneyCtx(), ui.liveBilling);
     var categories = fin.categories.map(function (row) {
       return '<div class="card"><div class="split"><strong>' + esc(row.name) + '</strong><span class="tabular">' + esc(uiLib.money(row.cents)) + '</span></div><div class="bar"><span style="width:' + Math.round((row.cents / max) * 100) + '%"></span></div></div>';
     }).join('');
@@ -6075,10 +6809,10 @@
       cardCampaignPanel() +
       '</div></details>';
     var taxReport = window.CrmGrowth && window.CrmGrowth.taxReportHtml && (!liveDesk() || seesMoney()) ? window.CrmGrowth.taxReportHtml(studioCtx()) : '';
-    return '<h1>Billing</h1>' + uiLib.liveNote(ui.liveNote) + liveMoney + scopeNote +
+    return '<h1>Billing</h1>' + uiLib.liveNote(ui.liveNote) + liveMoney + scopeNote + moneyScopeNote() +
       '<p class="lede">' + (liveDesk() ? ((seesTotals() ? 'Payments collected, before sales tax and card fees. Scheduled and pending payments are not counted. ' : '') + (ui.chargesOn ? 'Card charges are on.' : 'Card charges are off.')) : 'Sign in with finance access to load the live summary. Nothing is charged.') + '</p>' +
       '<div class="note">' + esc((data && data.tuitionNote) || 'Belt testing is included with tuition.') + '</div>' +
-      '<div class="fin-section-head"><h2>' + (seesTotals() ? 'This month' : 'Payments') + '</h2>' + (can('pos') ? '<button type="button" class="textbtn" data-act="mp-walkin-open">Record cash or a check</button>' : '') + '<button type="button" class="textbtn" data-act="money-view" data-view="transactions">See all transactions →</button></div>' +
+      '<div class="fin-section-head"><h2>' + (seesTotals() ? 'This month' : 'Payments') + '</h2>' + (can('pos') && mayCash() ? '<button type="button" class="textbtn" data-act="mp-walkin-open">Record cash or a check</button>' : '') + '<button type="button" class="textbtn" data-act="money-view" data-view="transactions">See all transactions →</button></div>' +
       (!liveDesk() ? tiles + '<h2>Income by category</h2>' + categories + '<h2>Sold by</h2>' + soldBy
         : !seesTotals() ? ''
         : ui.liveBilling ? tiles + '<h2>Income by category</h2>' + categories
@@ -6088,13 +6822,14 @@
   }
 
   /** Finance access. The server decides; this only hides a page that would refuse. */
-  function seesMoney() { return liveDesk() && ui.seesMoney === true; }
+  function seesMoney() { return liveDesk() && ui.seesMoney === true && moneyAt(store.schoolScope || 'all'); }
 
   /** The Billing pages this login can open. Payroll still runs on made-up hours, so it is not on the live desk. */
   function moneyViews() {
-    var items = [['billing', 'Billing'], ['run', 'Billing run'], ['transactions', 'Transactions'], ['tax', 'Sales tax'], ['payroll', 'Payroll']];
+    var items = [['billing', 'Billing'], ['doing', 'How we are doing'], ['run', 'Billing run'], ['transactions', 'Transactions'], ['tax', 'Sales tax'], ['payroll', 'Payroll']];
     return items.filter(function (it) {
       if (!pageReady('money', it[0])) return false;
+      if (it[0] === 'doing') return seesDoing();
       if (it[0] === 'run') return seesMoney();
       if (!liveDesk()) return true;
       return it[0] === 'tax' ? seesMoney() : can('billing');
@@ -6889,15 +7624,9 @@
       composeIcon() + '<span>New Message</span></button>';
   }
 
-  /** On a phone the button floats, so pages with their own buttons go without it. */
-  function composeFits() {
-    if (ui.drawer || ui.eventFocus || ui.classOpen || ui.moreOpen || ui.waiverScreen || ui.partyScreen || ui.pipeStep) return false;
-    if (ui.tab === 'people') return ui.peopleView !== 'settings';
-    return ['today', 'radar', 'schedule', 'inbox', 'pulse'].indexOf(ui.tab) >= 0;
-  }
-
   function composeFab() {
-    if (!can('messaging') || (liveDesk() && !composeFits())) return '';
+    if (liveDesk()) return ''; // it covered names and buttons. The menu, a student, a class and Messages each have their own.
+    if (!can('messaging')) return '';
     if (ui.tab === 'inbox' && ui.inboxView === 'family' && ui.center && ui.center.open) return ''; // it would cover the reply box
     if (ui.composeOpen) return '';
     return '<button type="button" class="compose-fab" data-act="compose-open" aria-label="Compose">' +
@@ -6992,7 +7721,7 @@
     ui.drawer = '';
     ui.profileScreen = '';
     var hash = ui.inboxView === 'family' ? '#inbox' : (ui.inboxView === 'history' ? '#messages-history' : (ui.inboxView === 'system' ? '#messages-system' : '#messages'));
-    try { history.replaceState(null, '', hash); } catch (err) { /* file preview */ }
+    go(hash);
     pullInbox();
     render();
   }
@@ -7485,16 +8214,21 @@
 
   function pullLiveToday() {
     if (!liveDesk() || !liveSignedIn()) { ui.crmToday = null; ui.crmTodayError = ''; return; }
-    var scope = store.schoolScope || 'all';
+    // Counted, not compared by school: a one-school login goes from "all" to its school without asking again.
+    var seq = ui.todaySeq = (ui.todaySeq || 0) + 1;
+    var asked = Date.now();
+    var askedFor = store.schoolScope || 'all';
     uiLib.api('/v1/desk/today?' + liveScopeQuery()).then(function (res) {
-      if (schoolChanged(scope)) return;
+      // Asked again since, for another school or a reload. That answer is on the way.
+      if (seq !== ui.todaySeq) return;
       if (res.ok && res.body && (res.body.source === 'crm' || res.body.live === true)) {
         ui.crmToday = res.body;
         ui.crmTodayError = '';
-        if (window.CrmCheckIn) window.CrmCheckIn.seed(res.body, store.today);
+        if (window.CrmCheckIn) window.CrmCheckIn.seed(res.body, store.today, asked, askedFor);
         ui.crmVitals = {
           enabled: true,
           revenueCents: res.body.revenueCents,
+          collected: res.body.collected,
           headcount: res.body.headcount,
         };
         render();
@@ -7515,6 +8249,10 @@
         ui.liveEvents = res.body.events;
         ui.payOnlineSchools = res.body.payOnlineSchools || [];
         ui.liveEventsError = '';
+        if (ui.eventWaiting) {
+          openEvent(ui.eventWaiting);
+          if (ui.eventWaiting) { closeEvent(); toast('bad', 'That event did not open. It may be removed, or at a school that is not chosen here.'); return; }
+        }
         render();
       } else if (liveDesk()) {
         ui.liveEventsError = res.offline
@@ -7525,7 +8263,16 @@
     });
   }
 
-  function pullLiveSessions() {
+  /** A link to a class that is not in the list that just came. */
+  function deadClassLink() {
+    if (!ui.classLink || ui.classLink !== ui.classOpen) return;
+    ui.classLink = '';
+    if (classById(ui.classOpen)) return;
+    ui.classOpen = '';
+    toast('bad', 'That class did not open. It may be over, removed, or at a school that is not chosen here.');
+  }
+
+  function pullLiveSessions(again) {
     if (!liveDesk() || !liveSignedIn()) { ui.liveSessions = []; return; }
     // Today needs one week. The calendar asks for the wider range when it opens.
     var wide = ui.tab === 'schedule' || !!ui.sessionsLiveLoaded;
@@ -7536,7 +8283,8 @@
     var seq = ui.sessionsSeq;
     uiLib.api('/v1/schedule/sessions?from=' + encodeURIComponent(from) + '&through=' + encodeURIComponent(through) + '&to=' + encodeURIComponent(through) + ((store.schoolScope && store.schoolScope !== 'all') ? '&locationId=' + encodeURIComponent(store.schoolScope) : '')).then(function (res) {
       if (seq !== ui.sessionsSeq) return;
-      if (res.ok && res.body && Array.isArray(res.body.sessions)) { ui.liveSessions = res.body.sessions; ui.liveSessionsError = ''; }
+      if (res.ok && res.body && Array.isArray(res.body.sessions)) { ui.liveSessions = res.body.sessions; ui.liveSessionsError = ''; deadClassLink(); }
+      else if (again === true && ui.liveSessions) return; // the list on screen stays
       else ui.liveSessionsError = 'Classes did not load.' + (res.offline ? ' The CRM did not answer.' : '');
       ui.holdScroll = true;
       render();
@@ -7564,6 +8312,7 @@
   function pullLiveDesk() {
     if (!liveDesk() || !liveSignedIn()) return;
     uiLib.api('/v1/staff/me').then(function (res) {
+      ui.deskAnswered = true;
       if (!res.ok || !res.body) {
         ui.billingError = ui.billingError || 'These totals did not load.';
         render();
@@ -7577,6 +8326,11 @@
       ui.settingsRight = res.body.access ? res.body.access.settings === true : res.body.allSchools === true || res.body.role === 'admin';
       ui.canFinance = res.body.canFinance === true;
       ui.access = res.body.access || null;
+      ui.moneySchools = res.body.moneySchools || null;
+      // An older CRM does not say, so an owner is the login that sees every school.
+      ui.mayCash = res.body.canTakeCash == null ? res.body.allSchools === true : res.body.canTakeCash === true;
+      ui.mayCancelClass = res.body.canCancelClass !== false;
+      ui.freeClassSchools = res.body.freeClassSchools || null;
       // Instructors do not enroll anyone, so they do not get the Memberships page.
       ui.mayEnroll = res.body.canEnroll !== false;
       pullBillingSummary();
@@ -7593,6 +8347,7 @@
     pullLiveLeads();
     pullHq();
     if (ui.schoolsKnown) pullBillingSummary();
+    if (window.CrmFirstClass) window.CrmFirstClass.load(firstCtx());
     ui.pipelineCountAsked = false;
     if (ui.peopleView === 'ads') pullAds();
     if (window.CrmRetentionRadar) window.CrmRetentionRadar.pull(radarCtx());
@@ -8176,6 +8931,9 @@
       return '<button type="button" class="big pipe-act" data-act="pipe-transition" data-tx="' + act + '" data-id="' + esc(row.id) + '">' + esc(label) + '</button>';
     };
     if (row.kind === 'lead') {
+      if (liveDesk() && window.CrmFirstClass && window.CrmFirstClass.here(row.locationId)) {
+        return window.CrmFirstClass.leadHtml(row, window.CrmFirstClass.canBook()) + (row.firstClass && row.firstClass.mark === 'here' ? '' : btn('convert', 'Enroll'));
+      }
       if (row.pipelineStatus === 'trial_booked') return btn('convert', 'Convert to member');
       return btn('book-trial', 'Book a trial') + btn('convert', 'Convert');
     }
@@ -8195,7 +8953,7 @@
       ? '<span class="badge origin">' + esc(row.sourceBadge || 'lvlupma.com') + '</span>'
       : '';
     var sub = row.kind === 'lead'
-      ? (row.guardianName ? row.guardianName + (row.childAge ? ' · age ' + row.childAge : '') : '') + (row.trialOn ? ' · trial ' + rules.prettyDate(row.trialOn) : '')
+      ? (row.guardianName ? row.guardianName + (row.childAge ? ' · age ' + row.childAge : '') : '') + (row.trialOn && !row.firstClass ? ' · trial ' + rules.prettyDate(row.trialOn) : '')
       : (row.cancelsOn ? 'Ends ' + rules.prettyDate(row.cancelsOn) + ' · ' : '') + (row.programLabel || 'Member') + (row.rankLabel ? ' · ' + row.rankLabel : '') +
         (row.familyHold ? ' · placed online by the family' : '') + (row.holdResumeOn ? ' · resumes ' + rules.prettyDate(row.holdResumeOn) : '') +
         (row.cancelReason ? ' · ' + row.cancelReason : '');
@@ -8214,7 +8972,10 @@
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="pipe-bucket" data-bucket="' + b[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
         esc(b[1]) + (typeof n === 'number' ? ' <span class="chip-count">' + n + '</span>' : '') + '</button>';
     }).join('');
+    // The lead Find opened comes first, also when the school picker is on another school.
+    var found = ui.foundLead && ui.foundLead.id === ui.leadPick && (bucket === 'leads' || bucket === 'trials') ? ui.foundLead : null;
     var rows = (data0.rows || []);
+    if (found) rows = [rows.filter(function (row) { return row.id === found.id; })[0] || found].concat(rows.filter(function (row) { return row.id !== found.id; }));
     var waiting = liveDesk() && !(ui.pipelineLive && ui.pipelineLive.status === bucket);
     var body = waiting ? (ui.pipelineError ? tryAgainHtml(ui.pipelineError, 'retry-pipeline') : '<p class="quiet">Loading…</p>')
       : rows.length ? rows.map(pipeCard).join('') : bucket === 'hold' && liveDesk() && !ui.actorCoach && window.CrmFamilyHolds && window.CrmFamilyHolds.listed() ? '<p class="quiet">No one is on hold today.</p>' : '<p class="quiet">No one in this stage' + (liveDesk() ? '' : ' for this scope') + '.</p>';
@@ -8731,6 +9492,7 @@
       schools: (data.schools || []).map(function (row) { return [row.id, row.name]; }),
       events: events,
       plans: mergeLib ? mergeLib.MEMBERSHIP_SIGNUP_LINKS : [],
+      freeClasses: mergeLib && ui.freeClassSchools ? mergeLib.freeClassLinks(ui.freeClassSchools.filter(inView), function (id) { return uiLib.school(id).name; }) : [],
     };
   }
 
@@ -9748,9 +10510,9 @@
 
   /** The live enrollment form. With a lead it opens filled in, so a trial becomes a member with a membership. `kind` 'trial' opens the lead form. */
   function openEnrollment(leadId, kind) {
-    var lead = leadId ? ((ui.pipelineLive && ui.pipelineLive.rows) || []).concat(ui.liveLeads || []).filter(function (row) { return row.id === leadId; })[0] : null;
+    var lead = leadId ? ((ui.pipelineLive && ui.pipelineLive.rows) || []).concat(ui.liveLeads || [], ui.foundLead || []).filter(function (row) { return row.id === leadId; })[0] : null;
     window.CrmEnrollLive.open({
-      api: uiLib.api, apiBase: uiLib.apiBase, today: store.today, reload: function () {
+      api: uiLib.api, apiBase: uiLib.apiBase, today: store.today, mayCash: mayCash(), reload: function () {
         pullLiveMembers();
         if (leadId) pullPipeline();
         // The Memberships page counts who is on each price.
@@ -9758,14 +10520,21 @@
       },
       schools: schoolOptions().filter(function (row) { return row.id !== 'all'; }),
       openProfile: function (id) { openMember(id); },
-      leadSaved: function () { if (ui.peopleView === 'pipeline') { ui.pipelineLive = null; pullPipeline(); } pullLiveDesk(); render(); },
+      leadSaved: function () { if (ui.peopleView === 'pipeline') { ui.pipelineLive = null; pullPipeline(); } pullLiveDesk(); if (window.CrmFirstClass) firstCtx().changed(); render(); },
     }, (lead && (lead.locationId || lead.school)) || schoolId(), leadId, kind);
   }
 
   function pipeTransition(tx, id) {
     if (!tx || !id) return;
     if (liveDesk() && tx === 'convert') { openEnrollment(id); return; }
-    if (liveDesk()) { window.CrmPipeStep.open(ui, tx, id, store.today); ui.holdScroll = true; render(); return; }
+    if (liveDesk()) {
+      window.CrmPipeStep.open(ui, tx, id, store.today);
+      ui.holdScroll = true;
+      render();
+      var step = ui.drawer === id ? document.getElementById('part-step') : null;
+      if (step && step.scrollIntoView) step.scrollIntoView({ block: 'center' });
+      return;
+    }
     ui.pipelineBusy = id;
     if (uiLib.dataMode() !== 'live' || !uiLib.token()) {
       toast('ok', (PIPE_TX_LABEL[tx] || 'Updated') + '. Pipeline edits are gated off — nothing charged.');
@@ -10053,6 +10822,8 @@
     var act = el.getAttribute('data-act');
     if (window.CrmCheckIn && window.CrmCheckIn.handle(act, el, checkInCtx())) return;
     if (partyDesk() && partyDesk().handle(act, el, partyCtx())) return;
+    if (liveDesk() && window.CrmClassList && window.CrmClassList.handle(act, el, classListCtx())) return;
+    if (membersList() && membersList().handle(act, el, membersListCtx())) return;
     if (window.CrmMemberEdit && window.CrmMemberEdit.handle(act, el, {
       ui: ui, api: uiLib.api, render: render, toast: toast,
       pack: function (id) { return (ui.memberDesk || {})[id]; },
@@ -10069,6 +10840,9 @@
     if (act === 'retry-cancel') { ui.cancelProfileLoaded[ui.drawer] = ''; ui.holdScroll = true; render(); return; }
     if (act === 'retry-billing') { pullBillingSummary(); render(); return; }
     if (act === 'retry-cardlinks') { ui.cardLinksLoaded[ui.drawer] = false; ui.cardLinksError[ui.drawer] = false; ui.holdScroll = true; render(); return; }
+    if (act === 'home-class') { ui.homeClass = el.getAttribute('data-id') || ''; ui.holdScroll = true; render(); return; }
+    if (act === 'home-earlier') { ui.homeEarlier = !ui.homeEarlier; ui.holdScroll = true; render(); return; }
+    if (act === 'retry-home-rosters') { ui.homeRosters = {}; ui.holdScroll = true; render(); return; }
     if (act === 'retry-roster') { ui.holdScroll = true; pullSessionRoster(ui.classOpen); render(); return; }
     if (act === 'retry-members') { ui.holdScroll = true; pullLiveMembers(); render(); return; }
     if (act === 'retry-private-lessons') { ui.holdScroll = true; pullPrivateLessons(); render(); return; }
@@ -10145,14 +10919,17 @@
       return;
     }
     if (act === 'event-close') {
-      ui.eventFocus = '';
-      ui.eventEditor = '';
-      ui.rosterAdd = '';
-      closeMove();
+      if (!mayLeaveEvent()) return;
+      closeEvent();
+      ui.holdScroll = true;
       render();
       return;
     }
-    if (act === 'roster-mode') { ui.rosterAdd = el.getAttribute('data-mode') || ''; render(); return; }
+    if (act === 'roster-mode') { ui.rosterAdd = el.getAttribute('data-mode') || ''; ui.rosterFind = null; ui.holdScroll = true; render(); return; }
+    if (act === 'roster-pick') { rosterFind(el.getAttribute('data-event')).pick = { id: el.getAttribute('data-id'), name: el.getAttribute('data-name'), about: el.getAttribute('data-about') || '' }; ui.holdScroll = true; render(); return; }
+    if (act === 'roster-unpick') { rosterFind(el.getAttribute('data-event')).pick = null; ui.holdScroll = true; render(); return; }
+    if (act === 'roster-everywhere') { rosterFind(el.getAttribute('data-event')).all = true; pullRosterFind(); return; }
+    if (act === 'roster-find') { pullRosterFind(); return; }
     if (act === 'roster-register') { ui.holdScroll = true; registerAttendee(el.getAttribute('data-event'), el.getAttribute('data-kind')); return; }
     if (act === 'roster-cancel') { ui.holdScroll = true; cancelAttendee(el.getAttribute('data-event'), el.getAttribute('data-rid')); return; }
     if (act === 'roster-move') { ui.holdScroll = true; openMove(el.getAttribute('data-event'), el.getAttribute('data-rid')); return; }
@@ -10169,7 +10946,7 @@
     if (act === 'today-view') {
       var nextView = el.getAttribute('data-view');
       ui.todayView = nextView === 'tasks' ? 'tasks' : 'desk';
-      history.replaceState(null, '', ui.todayView === 'tasks' ? '#tasks' : '#today');
+      go(ui.todayView === 'tasks' ? '#tasks' : '#today');
       render();
       return;
     }
@@ -10182,7 +10959,7 @@
       ui.peopleView = 'metrics';
       var chosen = el.getAttribute('data-school');
       if (chosen) applyScope(chosen, false);
-      history.replaceState(null, '', '#metrics');
+      go('#metrics');
       return;
     }
     if (act === 'metrics-ask' || act === 'metrics-ask-go') {
@@ -10202,21 +10979,21 @@
       var pv = el.getAttribute('data-view') || 'members';
       if (pv === 'legacy' || pv === 'pipeline' || pv === 'ads' || pv === 'social' || pv === 'audience' || pv === 'reviews' || (pv === 'settings' && canOpenSettings())) {
         ui.tab = 'people';
+        ui.moreOpen = false;
         ui.peopleView = pv;
         ui.hqDetail = '';
         if (pv === 'pipeline') {
-          var pipeHash = ui.pipelineBucket === 'trials' ? '#trials' : ((ui.pipelineBucket || 'leads') === 'leads' ? '#leads' : '#pipeline');
-          try { history.replaceState(null, '', pipeHash); } catch (err) { /* file preview */ }
+          go(stageHash(ui.pipelineBucket));
           pullPipeline();
         }
         else if (pv === 'ads') pullAds();
         else if (pv === 'social') pullSocial();
         else if (pv === 'legacy') {
-          try { history.replaceState(null, '', '#legacy'); } catch (err) { /* file preview */ }
+          go('#legacy');
         }
         else if (pv === 'settings') {
           if (settingsDesk()) settingsDesk().open(ui); else pullAdmin();
-          try { history.replaceState(null, '', '#settings'); } catch (err) { /* file preview */ }
+          go('#settings');
         }
         else if (pv === 'audience') {
           openMessagesHub('compose');
@@ -10233,7 +11010,7 @@
       Object.keys(SETTINGS_HASH).forEach(function (hash) {
         if (SETTINGS_HASH[hash] === nextTab) settingsHash = hash;
       });
-      try { history.replaceState(null, '', settingsHash); } catch (err) { /* file preview */ }
+      go(settingsHash);
       render();
       return;
     }
@@ -10308,8 +11085,7 @@
     if (act === 'pipe-bucket') {
       ui.pipelineBucket = el.getAttribute('data-bucket') || 'leads';
       ui.pipelineLive = null;
-      var bucketHash = ui.pipelineBucket === 'trials' ? '#trials' : (ui.pipelineBucket === 'leads' ? '#leads' : '#pipeline');
-      try { history.replaceState(null, '', bucketHash); } catch (err) { /* file preview */ }
+      go(stageHash(ui.pipelineBucket));
       pullPipeline();
       render();
       return;
@@ -10370,7 +11146,7 @@
     if (act === 'compose-member') {
       var memberId = el.getAttribute('data-id');
       var member = findPerson(memberId);
-      var memberName = member ? (((member.first || member.firstName || '') + ' ' + (member.last || member.lastName || '')).trim() || memberId) : memberId;
+      var memberName = member ? (((member.first || member.firstName || '') + ' ' + (member.last || member.lastName || '')).trim() || memberId) : el.getAttribute('data-name') || memberId;
       openQuickCompose({
         channel: el.getAttribute('data-channel') === 'email' ? 'email' : 'sms',
         replace: true,
@@ -10511,7 +11287,7 @@
     // --- Financials → Payroll (record / calc / export only; never pays) ---
     if (act === 'money-view') {
       var mvPick = el.getAttribute('data-view');
-      ui.moneyView = (mvPick === 'run' || (mvPick === 'payroll' && pageReady('money', 'payroll')) || mvPick === 'transactions' || mvPick === 'tax') ? mvPick : 'billing';
+      ui.moneyView = (mvPick === 'doing' || mvPick === 'run' || (mvPick === 'payroll' && pageReady('money', 'payroll')) || mvPick === 'transactions' || mvPick === 'tax') ? mvPick : 'billing';
       if (window.CrmBillingRun) window.CrmBillingRun.reload();
       render();
       return;
@@ -10558,7 +11334,7 @@
     }
     // --- Incidents (member record; INCIDENTS_ENABLED off ⇒ preview) ---
     if (act === 'inc-log-open') { ui.incidentForm = true; ui.holdScroll = true; render(); return; }
-    if (act === 'inc-cancel') { ui.incidentForm = false; ui.holdScroll = true; render(); return; }
+    if (act === 'inc-cancel') { incidentDone(ui.drawer); ui.holdScroll = true; render(); return; }
     if (act === 'inc-save') { saveIncident(); return; }
     if (act === 'inc-open') {
       var incId = el.getAttribute('data-id') || '';
@@ -10632,18 +11408,14 @@
       render();
       return;
     }
-    if (act === 'cmd-open') {
-      ui.cmdOpen = true;
-      ui.cmdQuery = '';
-      ui.cmdActive = 0;
-      ensureLiveMembers();
-      render();
-      return;
-    }
+    if (act === 'cmd-open') { openFind(); return; }
     if (act === 'cmd-close') { ui.cmdOpen = false; render(); return; }
+    if (act === 'cmd-checkin') { checkInPerson(el.getAttribute('data-id'), false); return; }
+    if (act === 'cmd-again') { ui.holdScroll = true; pullMemberSearch(ui.cmdQuery); render(); focusFind(); return; }
     if (act === 'cmd-go') {
       var cmdKind = el.getAttribute('data-kind') || 'page';
-      if (cmdKind === 'checkin') { checkInPerson(el.getAttribute('data-id'), false); return; }
+      if (cmdKind === 'more') { showAllFound(); return; }
+      if (cmdKind === 'lead') { goLead(el.getAttribute('data-id') || ''); return; }
       if (cmdKind === 'member') { goMember(el.getAttribute('data-id') || ''); return; }
       if (cmdKind === 'clock') { goClock(); return; }
       goPage({
@@ -10651,6 +11423,7 @@
         hash: el.getAttribute('data-hash') || '',
         pos: el.getAttribute('data-pos') || '',
         floor: el.getAttribute('data-floor') || '',
+        money: el.getAttribute('data-money') || '',
         settings: el.getAttribute('data-settings') === '1',
       });
       return;
@@ -10671,7 +11444,7 @@
       var posTab = el.getAttribute('data-pos-tab') || 'register';
       if (window.CrmPosDesk) window.CrmPosDesk.openTab(posTab);
       var posHash = posTab === 'inventory' ? '#inventory' : (posTab === 'fulfillment' ? '#fulfillment' : '#pos');
-      try { history.replaceState(null, '', posHash); } catch (err) { /* file preview */ }
+      go(posHash);
       render();
       return;
     }
@@ -10681,6 +11454,7 @@
     if (window.CrmPaymentChecks && window.CrmPaymentChecks.handle(act, el, floorCtx())) return;
     if (window.CrmTransactions && window.CrmTransactions.handle(act, el, moneyCtx())) return;
     if (window.CrmPlanDesk && window.CrmPlanDesk.handle(act, el, moneyCtx())) return;
+    if (window.CrmOwnerNumbers && window.CrmOwnerNumbers.handle(act, el, moneyCtx())) return;
     if (window.CrmBillingRun && window.CrmBillingRun.handle(act, el, moneyCtx())) return;
     if (window.CrmFamilyHolds && window.CrmFamilyHolds.handle(act, el, moneyCtx(), ui.drawer)) return;
     if (window.CrmUpcomingPayment && window.CrmUpcomingPayment.handle(act, el, moneyCtx(), (ui.memberDesk || {})[ui.drawer])) return;
@@ -10739,7 +11513,7 @@
         if (center()) { tabHash.inbox = '#messages-history'; if (ui.center) ui.center.open = null; pullInbox(); }
       }
       if (tabHash[ui.tab]) {
-        try { history.replaceState(null, '', tabHash[ui.tab]); } catch (err) { /* file preview */ }
+        go(tabHash[ui.tab]);
       }
       if (ui.tab === 'pulse' && window.CrmPulse) window.CrmPulse.openHash('#pulse');
       if (ui.tab === 'radar' && window.CrmRetentionRadar) window.CrmRetentionRadar.pull(radarCtx());
@@ -10756,7 +11530,7 @@
       ui.tab = 'people';
       ui.peopleView = 'metrics';
       var opened = el.getAttribute('data-school');
-      history.replaceState(null, '', '#metrics');
+      go('#metrics');
       if (opened) applyScope(opened, false);
       else render();
       return;
@@ -10828,7 +11602,7 @@
       pullLiveLeads();
       return;
     }
-    if (act === 'close') { ui.drawer = ''; if (window.CrmPlanChange) window.CrmPlanChange.close(); ui.lifeForm = ''; ui.incidentForm = false; ui.incidentOpen = ''; render(); return; }
+    if (act === 'close') { if (!mayLeaveMember()) return; closeMember(); ui.holdScroll = true; render(); return; }
     if (act === 'life-plans') { ui.transferDraft = readTransfer(); pullTransferPlans(ui.transferDraft.locationId, el.getAttribute('data-old') === '1'); ui.holdScroll = true; render(); return; }
     if (act === 'life-open') { ui.transferDraft = null; ui.transferPlans = null; ui.lifeForm = el.getAttribute('data-form') || ''; ui.holdScroll = true; render(); return; }
     if (act === 'life-cancel') { ui.lifeForm = ''; ui.holdScroll = true; render(); return; }
@@ -10847,7 +11621,7 @@
     if (act === 'pay-edit') { ui.editPay = true; render(); return; }
     if (act === 'pay-save') { savePay(); return; }
     if (act === 'pay-undo') { delete store.paymentPreview[ui.drawer]; ui.editPay = false; save(); toast('ok', 'Draft restored. Nothing was charged.'); return; }
-    if (act === 'note-edit-cancel') { ui.noteEditId = ''; ui.holdScroll = true; render(); return; }
+    if (act === 'note-edit-cancel') { noteDone(ui.noteEditId); ui.noteEditId = ''; ui.holdScroll = true; render(); return; }
     if (act === 'note-edit') { ui.noteEditId = el.getAttribute('data-id') || ''; ui.holdScroll = true; render(); return; }
     if (act === 'note-add' || act === 'note-save' || act === 'note-pin' || act === 'note-delete') {
       var noteWho = findPerson(ui.drawer);
@@ -10861,18 +11635,30 @@
         var noteText = noteBox ? (noteBox.value || '').trim() : '';
         if (!noteText) { toast('bad', 'Write a note first.'); return; }
         if (liveNotes) {
+          // A second tap before the answer would save the same note twice.
+          var saving = act === 'note-add' ? noteWho.id : noteId;
+          var busyNotes = ui.noteBusy = ui.noteBusy || {};
+          if (busyNotes[saving]) return;
+          busyNotes[saving] = true;
+          var answered = function () {
+            delete busyNotes[saving];
+            [].slice.call(document.querySelectorAll('[data-act="' + act + '"]')).forEach(function (button) { button.disabled = false; });
+          };
+          el.disabled = true;
           var payload = act === 'note-add' ? { body: noteText } : { id: noteId, body: noteText };
           var method = act === 'note-add' ? 'POST' : 'PATCH';
           uiLib.api('/v1/members/' + encodeURIComponent(noteWho.id) + '/notes', { method: method, body: payload }).then(function (res) {
+            answered();
             if (res.offline) { toast('bad', 'The CRM did not answer. Nothing was saved.'); return; }
             if (!res.ok) {
               toast('bad', (res.body && res.body.error && res.body.error.message) || 'That note could not be saved.');
               return;
             }
+            noteDone(act === 'note-add' ? noteWho.id : noteId, noteText);
             ui.noteEditId = '';
             toast('ok', act === 'note-add' ? 'Note added.' : 'Note saved.');
             loadMemberNotes(noteWho);
-          });
+          }, function () { answered(); toast('bad', 'The CRM did not answer. Look if the note is there before you save it again.'); });
           return;
         }
         if (!ui.profileNotes[noteWho.id]) ui.profileNotes[noteWho.id] = [];
@@ -10888,6 +11674,7 @@
             createdAt: new Date().toISOString(),
           });
         } else if (noteRow) noteRow.body = noteText;
+        noteDone(act === 'note-add' ? noteWho.id : noteId);
         ui.noteEditId = '';
         syncNoteBanner(noteWho);
         toast('ok', act === 'note-add' ? 'Note added in this preview.' : 'Note saved in this preview.');
@@ -10944,13 +11731,20 @@
       return;
     }
     if (act === 'open' || act === 'open-member') { openMember(el.getAttribute('data-id'), el); return; }
+    if (window.CrmFirstClass && window.CrmFirstClass.handle(act, el, firstCtx())) return;
     if (window.CrmClassBook && window.CrmClassBook.handle(act, el, classBookCtx())) return;
+    if (ui.drawer && window.CrmMemberTop) {
+      var topWho = findPerson(ui.drawer);
+      var topDesk = (ui.memberDesk && ui.memberDesk[ui.drawer]) || null;
+      if (window.CrmMemberTop.handle(act, el, memberTopCtx(), memberTopWho(topWho, topDesk), topDesk)) return;
+    }
     if (window.CrmPipeStep && window.CrmPipeStep.handle(act, el, {
       ui: ui, api: uiLib.api, render: render, toast: toast,
       reload: function (id) {
         // The profile reads its cancellation again too.
         if (ui.cancelProfileLoaded) ui.cancelProfileLoaded[id] = '';
         if (ui.cancelByMembership) delete ui.cancelByMembership[id];
+        if (ui.drawer === id) loadMemberDesk(findPerson(id));
         pullPipeline();
         pullLiveMembers();
       },
@@ -11061,7 +11855,7 @@
       ui.inboxView = (nextInbox === 'history' || nextInbox === 'system' || nextInbox === 'compose') ? nextInbox : 'family';
       pullInbox();
       var inboxHash = ui.inboxView === 'family' ? '#inbox' : (ui.inboxView === 'history' ? '#messages-history' : (ui.inboxView === 'system' ? '#messages-system' : '#messages'));
-      try { history.replaceState(null, '', inboxHash); } catch (err) { /* file preview */ }
+      go(inboxHash);
       render();
       return;
     }
@@ -11082,6 +11876,8 @@
       return;
     }
     if (act === 'lead-pick') {
+      // Drawing the card again would close the list somebody just opened on it.
+      if (/^(INPUT|SELECT|OPTION|TEXTAREA|LABEL)$/.test(event.target.tagName)) return;
       ui.leadPick = el.getAttribute('data-id') || '';
       ui.holdScroll = true;
       render();
@@ -11102,7 +11898,7 @@
       ui.tab = 'shift';
       ui.moreOpen = false;
       ui.drawer = '';
-      history.replaceState(null, '', '#shift');
+      go('#shift');
       render();
       if (el.getAttribute('data-focus') === 'time') {
         var timeCard = document.getElementById('have-time');
@@ -11125,7 +11921,9 @@
       render();
       return;
     }
-    if (act === 'class-close') { ui.classOpen = ''; ui.liveSessionRoster = null; render(); return; }
+    if (act === 'missed-ask') { ui.missedAsk = el.getAttribute('data-id') || ''; ui.holdScroll = true; render(); return; }
+    if (act === 'missed-cancel') { cancelMissed(el.getAttribute('data-id') || ''); return; }
+    if (act === 'class-close') { ui.classOpen = ''; ui.liveSessionRoster = null; ui.holdScroll = true; render(); return; }
     if (act === 'log-cat') { ui.logCategory = el.getAttribute('data-id') || 'other'; render(); return; }
     if (act === 'log-min') { ui.logMinutes = Number(el.getAttribute('data-min')) || 15; render(); return; }
     if (act === 'log-save') { saveWorkLog(); return; }
@@ -11981,20 +12779,26 @@
     };
   }
 
-  function mergeMemberSearchHits(query) {
+  /** everySchool is Find. The other lists stay on the school that is picked, and on current students. */
+  function mergeMemberSearchHits(query, everySchool) {
     var q = String(query || '').trim().toLowerCase();
     if (!q || ui.memberSearchQuery !== q) return [];
     return (ui.memberSearchHits || []).filter(function (hit) {
       if (!hit || !hit.id) return false;
-      if (liveDesk() && !inView(hit.locationId)) return false;
-      return true;
+      if (everySchool) return maySeeSchool(hit.locationId);
+      if (hit.kind === 'lead' || hit.status === 'cancelled' || hit.status === 'inactive') return false;
+      return !liveDesk() || inView(hit.locationId);
     }).map(function (hit) {
       var place = uiLib.school(hit.locationId);
       return {
-        kind: 'member',
+        kind: hit.kind === 'lead' ? 'lead' : 'member',
         id: hit.id,
         title: hit.name || 'Student',
         hint: (hit.rank || 'Student') + (place && place.name ? ' · ' + place.name : ''),
+        belt: hit.rank || '',
+        age: hit.age,
+        parent: hit.parent || '',
+        status: hit.status || '',
         locationId: hit.locationId,
         familyName: hit.familyName || '',
         schoolName: place && place.name ? place.name : '',
@@ -12005,24 +12809,31 @@
 
   function pullMemberSearch(query) {
     var q = String(query || '').trim();
+    ui.memberSearchSeq += 1;
     if (!liveDesk() || !liveSignedIn() || q.length < 2) {
       ui.memberSearchHits = [];
       ui.memberSearchQuery = q.toLowerCase();
+      ui.memberSearchState = '';
       return;
     }
-    ui.memberSearchSeq += 1;
     var seq = ui.memberSearchSeq;
-    uiLib.api('/v1/members/search?q=' + encodeURIComponent(q) + '&limit=10').then(function (res) {
+    ui.memberSearchState = 'loading';
+    uiLib.api('/v1/members/search?q=' + encodeURIComponent(q) + '&limit=25&find=1').then(function (res) {
       if (seq !== ui.memberSearchSeq) return;
+      var ok = res.ok && res.body && Array.isArray(res.body.members);
+      ui.memberSearchState = ok ? 'ready' : 'error';
       ui.memberSearchQuery = q.toLowerCase();
-      ui.memberSearchHits = (res.ok && res.body && Array.isArray(res.body.members)) ? res.body.members : [];
+      ui.memberSearchHits = ok ? res.body.members : [];
       ui.holdScroll = true;
-      var activeId = document.activeElement && document.activeElement.id;
+      var box = document.activeElement;
+      var activeId = box && box.id;
+      var caret = -1;
+      try { caret = box && typeof box.selectionStart === 'number' ? box.selectionStart : -1; } catch (err) { /* inputs without selection */ }
       render();
       var again = activeId && document.getElementById(activeId);
       if (again) {
         again.focus();
-        try { again.setSelectionRange(again.value.length, again.value.length); } catch (err) { /* inputs without selection */ }
+        if (caret >= 0) try { again.setSelectionRange(caret, caret); } catch (err) { /* inputs without selection */ }
       }
     });
   }
@@ -12071,7 +12882,7 @@
 
   /** The month's totals are only for a login with Revenue. The server decides; this keeps from asking for a refusal. */
   function seesTotals() {
-    return !liveDesk() || (ui.access ? ui.access.revenue === true : ui.canFinance === true || ui.allowedSchools == null);
+    return !liveDesk() || ((ui.access ? ui.access.revenue === true : ui.canFinance === true || ui.allowedSchools == null) && moneyAt(currentScope() || 'all'));
   }
 
   /** The school in the top bar. "All schools" is one question for an owner, and one per school for anybody else. */
@@ -12079,7 +12890,7 @@
     if (!liveDesk()) return ['all'];
     var scope = currentScope();
     if (scope && scope !== 'all') return [scope];
-    return ui.allowedSchools == null ? ['all'] : ui.allowedSchools.slice();
+    return ui.moneySchools ? ui.moneySchools.slice() : ui.allowedSchools == null ? ['all'] : ui.allowedSchools.slice();
   }
 
   /** One summary out of several schools' summaries. */
@@ -12099,6 +12910,13 @@
     ['collected', 'stillExpected', 'pastDue'].forEach(function (key) {
       tiles[key] = { cents: list.reduce(function (sum, one) { return sum + ((one.tiles[key] && one.tiles[key].cents) || 0); }, 0) };
     });
+    // Counts and dates too, when every school sent them. Families are not added: one can owe at two schools.
+    function every(key, field) { return list.every(function (one) { return one.tiles[key] && one.tiles[key][field] != null; }); }
+    function sum(key, field) { return list.reduce(function (n, one) { return n + one.tiles[key][field]; }, 0); }
+    ['salesTax', 'cardFees'].forEach(function (key) { if (every(key, 'cents')) tiles[key] = { cents: sum(key, 'cents') }; });
+    if (every('stillExpected', 'count')) Object.assign(tiles.stillExpected, { count: sum('stillExpected', 'count'), beforeCount: every('stillExpected', 'beforeCount') ? sum('stillExpected', 'beforeCount') : 0, unsureCount: every('stillExpected', 'unsureCount') ? sum('stillExpected', 'unsureCount') : 0, from: list[0].tiles.stillExpected.from, through: list[0].tiles.stillExpected.through });
+    if (every('pastDue', 'count')) tiles.pastDue.count = sum('pastDue', 'count');
+    if (every('pastDue', 'gymdesk')) tiles.pastDue.gymdesk = list.reduce(function (all, one) { return { cents: all.cents + one.tiles.pastDue.gymdesk.cents, count: all.count + one.tiles.pastDue.gymdesk.count }; }, { cents: 0, count: 0 });
     return {
       asOf: list[0].asOf, tiles: tiles, months: add(all('months'), function (row) { return row.key; }, 'collectedCents'),
       categories: add(all('categories'), function (row) { return row.id || row.label; }, 'cents').sort(function (a, b) { return b.cents - a.cents; }),
@@ -12128,6 +12946,7 @@
     // A new sign-in, school, or data mode may load what was refused before.
     if (ui.privateLessonsError) { ui.privateLessonsAsked = false; ui.privateLessonsError = ''; }
     if (window.CrmPosDesk && window.CrmPosDesk.clearLoadError) window.CrmPosDesk.clearLoadError();
+    if (window.CrmMembersList && window.CrmMembersList.clearLoadError) window.CrmMembersList.clearLoadError();
     if (uiLib.dataMode() !== 'live') {
       ui.liveNote = '';
       ui.chargesOn = false;
@@ -12248,6 +13067,9 @@
     if (ui.peopleView === 'pipeline') pullPipeline();
     if (ui.peopleView === 'ads') pullAds();
     if (ui.peopleView === 'social') pullSocial();
+    // A link opened these before the sign-in was back.
+    if (ui.classOpen) pullSessionRoster(ui.classOpen);
+    if (ui.drawer && !(ui.memberDesk || {})[ui.drawer]) openMember(ui.drawer);
   }
 
   function pullTuition() {
@@ -12310,13 +13132,21 @@
     event.preventDefault();
     if (window.CrmGrowth) window.CrmGrowth.move(event.dataTransfer.getData('text/plain'), col.getAttribute('data-stage'), studioCtx());
   });
+  function inEventForm(el) { return !!ui.eventEditor && !!el && !!el.closest && !!el.closest('[data-event-editor]'); }
+  // Enter in a form of ours never loads the page again. Each form has its own button.
+  document.addEventListener('submit', function (event) { if (event.target && event.target.getAttribute && !event.target.getAttribute('action')) event.preventDefault(); });
   document.getElementById('app').addEventListener('input', function (event) {
+    if (noteInput(event.target)) return;
     if (window.CrmMemberInfo && window.CrmMemberInfo.onInput(event.target, ui)) return;
     if (partyDesk() && partyDesk().onInput(event.target, partyCtx())) return;
     if (window.CrmMemberEdit && window.CrmMemberEdit.onInput(event.target, ui)) return;
     if (window.CrmClassBook && window.CrmClassBook.onInput(event.target, ui)) return;
     if (window.CrmPipeStep && window.CrmPipeStep.onInput(event.target, ui)) return;
+    if (event.target.id === 'roster-q') { rosterFind(event.target.getAttribute('data-event')).q = event.target.value; pullRosterFind(); return; }
+    if (event.target.id === 'pm-card-exp') { typeExpiry(event.target); return; }
     if (window.CrmCheckIn && window.CrmCheckIn.onInput(event.target, checkInCtx())) return;
+    if (liveDesk() && window.CrmClassList && window.CrmClassList.onInput && window.CrmClassList.onInput(event.target, classListCtx())) return;
+    if (membersList() && membersList().onInput && membersList().onInput(event.target, membersListCtx())) return;
     if (ui.tab === 'pos' && window.CrmPosDesk && window.CrmPosDesk.onInput(event)) {
       ui.holdScroll = true;
       render();
@@ -12413,6 +13243,7 @@
     if (event.target.id === 'cmd-q') {
       ui.cmdQuery = event.target.value;
       ui.cmdActive = 0;
+      ui.cmdAll = false;
       ui.holdScroll = true;
       ensureLiveMembers();
       pullMemberSearch(ui.cmdQuery);
@@ -12447,6 +13278,7 @@
     if (event.target.id === 'msg-body') ui.msgBody = event.target.value;
     if (event.target.id === 'msg-subject') ui.msgSubject = event.target.value;
     if (event.target.id === 'event-name') ui.eventName = event.target.value;
+    if (inEventForm(event.target)) ui.eventTyped = true;
     if (event.target.id === 'desk-initials') deskState().initials = event.target.value;
     if (event.target.id === 'one-title') ui.oneTitle = event.target.value;
     if (event.target.id === 'log-desc') ui.logDesc = event.target.value;
@@ -12542,7 +13374,9 @@
     }));
   }
   document.getElementById('app').addEventListener('change', function (event) {
+    if (inEventForm(event.target)) ui.eventTyped = true;
     if (event.target.id && String(event.target.id).indexOf('hold-') === 0) { paintHoldPreview(); return; }
+    if (window.CrmFirstClass && window.CrmFirstClass.onInput(event.target, firstCtx())) return;
     if (event.target.id === 'life-loc') { ui.transferDraft = readTransfer(); ui.transferDraft.planId = ''; ui.holdScroll = true; render(); return; }
     if (settingsDesk() && settingsDesk().change(event.target, settingsCtx(), true)) return;
     if (membershipsDesk() && membershipsDesk().change(event.target, settingsCtx())) return;
@@ -12766,9 +13600,10 @@
       ui.milestoneDraft[mcKey] = { enabled: mcCur.enabled, delayHours: mcCur.delayHours, channel: event.target.value };
       return;
     }
-    if (event.target.id === 'inc-type') { ui.incidentType = event.target.value; return; }
-    if (event.target.id === 'inc-severity') { ui.incidentSeverity = event.target.value; return; }
-    if (event.target.id === 'inc-guardian') { ui.incidentGuardian = !!event.target.checked; return; }
+    if (event.target.id === 'inc-type') { incidentPicks(ui.drawer).type = event.target.value; return; }
+    if (event.target.id === 'inc-severity') { incidentPicks(ui.drawer).severity = event.target.value; return; }
+    if (event.target.id === 'inc-occurred') { incidentPicks(ui.drawer).occurred = event.target.value; return; }
+    if (event.target.id === 'inc-guardian') { incidentPicks(ui.drawer).guardian = !!event.target.checked; return; }
     if (event.target.id === 'log-student') { ui.logStudent = event.target.value; return; }
     if (event.target.id === 'prod-staff') {
       var chosen = window.CrmProductivity && window.CrmProductivity.staffById(event.target.value);
@@ -12797,17 +13632,13 @@
     if (meta && (key === 'k' || key === 'K')) {
       event.preventDefault();
       ui.cmdOpen = !ui.cmdOpen;
-      if (ui.cmdOpen) { ui.cmdQuery = ''; ui.cmdActive = 0; ensureLiveMembers(); }
+      if (ui.cmdOpen) { openFind(); return; }
       render();
       return;
     }
     if (!ui.cmdOpen && !typing && key === '/') {
       event.preventDefault();
-      ui.cmdOpen = true;
-      ui.cmdQuery = '';
-      ui.cmdActive = 0;
-      ensureLiveMembers();
-      render();
+      openFind();
       return;
     }
     if (!ui.cmdOpen && !ui.composeOpen && !typing && (key === 'c' || key === 'C') && !meta) {
@@ -12834,6 +13665,7 @@
       ui.cmdActive = Math.min(results.length - 1, ui.cmdActive + 1);
       ui.holdScroll = true;
       render();
+      seeActive();
       return;
     }
     if (key === 'ArrowUp') {
@@ -12841,19 +13673,29 @@
       ui.cmdActive = Math.max(0, ui.cmdActive - 1);
       ui.holdScroll = true;
       render();
+      seeActive();
       return;
     }
     if (key === 'Enter' && results.length) {
       event.preventDefault();
       var picked = results[ui.cmdActive] || results[0];
-      if (picked.kind === 'checkin') checkInPerson(picked.id, false);
+      if (picked.kind === 'more') showAllFound();
+      else if (picked.kind === 'lead') goLead(picked.id);
       else if (picked.kind === 'member') goMember(picked.id);
       else if (picked.kind === 'clock') goClock();
       else goPage(picked);
     }
   });
   window.addEventListener('hashchange', function () {
-    var hash = location.hash;
+    // popstate has already shown this one.
+    if (nav.skipHash === location.hash) { nav.skipHash = null; return; }
+    if (ownEntry(history.state) || LAYER_HASH.test(location.hash)) { showEntry(ownEntry(history.state) || readAddress(location.hash)); return; }
+    showPage(location.hash);
+    render();
+  });
+  /** Turns an address into the page it names. It draws the page, and changes nothing else. */
+  function showPage(hash) {
+    nav.page = hash;
     var opened = profileBoot();
     if (opened) {
       ui.tab = 'people';
@@ -12871,21 +13713,24 @@
       render();
       return;
     }
-    if (hash === '#leads' || hash === '#trials') {
+    if (stageOf(hash)) {
       ui.profileScreen = '';
       ui.tab = 'people';
       ui.peopleView = 'pipeline';
-      ui.pipelineBucket = hash === '#trials' ? 'trials' : 'leads';
+      ui.pipelineBucket = stageOf(hash);
       ui.drawer = '';
       ui.moreOpen = false;
+      ui.pipelineLive = null;
+      pullPipeline();
       render();
       return;
     }
-    if (hash === '#camp' || hash === '#academy' || hash === '#members' || hash === '#legacy' || hash === '#pipeline' || hash === '#ads' || PEOPLE_HASH[hash]) {
+    if (hash === '#camp' || hash === '#academy' || hash === '#members' || hash === '#legacy' || hash === '#ads' || PEOPLE_HASH[hash]) {
       ui.profileScreen = '';
       ui.tab = 'people';
       ui.peopleView = PEOPLE_HASH[hash] || hash.slice(1);
       ui.drawer = '';
+      if (hash === '#ads') pullAds();
       render();
       return;
     }
@@ -12895,6 +13740,16 @@
       render();
       return;
     }
+    if (hash.indexOf('#members/') === 0) { ui.tab = 'people'; ui.peopleView = 'members'; ui.moreOpen = false; render(); return; }
+    if (hash === '#radar' || hash === '#retention') {
+      ui.tab = 'radar';
+      ui.moreOpen = false;
+      if (window.CrmRetentionRadar) window.CrmRetentionRadar.pull(radarCtx());
+      render();
+      return;
+    }
+    if (hash === '#private-lessons') { ui.tab = 'private-lessons'; ui.moreOpen = false; pullPrivateLessons(); render(); return; }
+    if (hash === '#parties') { ui.tab = 'today'; ui.partyScreen = 'list'; if (partyDesk()) openPartyBoard(); render(); return; }
     if (hash === '#schedule') { ui.tab = 'schedule'; ui.moreOpen = false; render(); return; }
     if (hash === '#events') { ui.tab = 'events'; ui.moreOpen = false; render(); return; }
     if (hash === '#inbox' || hash === '#messages' || hash === '#compose' || hash === '#audience' || hash === '#messages-history' || hash === '#messages-system') {
@@ -12908,9 +13763,10 @@
       render();
       return;
     }
+    if (hash === '#sales-tax' || hash === '#doing') { ui.tab = 'money'; ui.moneyView = hash === '#doing' ? 'doing' : 'tax'; ui.moreOpen = false; render(); return; }
     if (hash === '#billing' || hash === '#money' || hash === '#transactions' || hash === '#transactions-refund') {
       ui.tab = 'money';
-      ui.moneyView = hash === '#transactions' || hash === '#transactions-refund' ? 'transactions' : (ui.moneyView || 'billing');
+      ui.moneyView = hash === '#transactions' || hash === '#transactions-refund' ? 'transactions' : 'billing';
       ui.moreOpen = false;
       render();
       return;
@@ -12920,13 +13776,6 @@
       ui.moneyView = 'run';
       if (window.CrmBillingRun) window.CrmBillingRun.reload();
       ui.moreOpen = false;
-      render();
-      return;
-    }
-    if (hash === '#parties' && partyDesk()) {
-      ui.tab = 'today';
-      ui.partyScreen = 'list';
-      openPartyBoard();
       render();
       return;
     }
@@ -12977,10 +13826,9 @@
     if (hash === '#lobby') {
       ui.tab = 'today';
       ui.todayView = 'desk';
-      history.replaceState(null, '', '#today');
       render();
     }
-  });
+  }
   // Another tab saved something. Take it, but keep the school this tab is on.
   window.addEventListener('storage', function () {
     var scope = store.schoolScope;
@@ -13004,6 +13852,17 @@
   setInterval(function () {
     if (center() && !document.hidden) center().poll(centerCtx());
   }, 45000);
+  setInterval(keepTodayFresh, 60000);
+  // A link to a student, a class or an event, or a reload while one was open. It loads after sign-in.
+  var bootEntry = ownEntry(history.state) || (LAYER_HASH.test(location.hash) ? readAddress(location.hash) : null);
+  if (bootEntry && bootEntry.layers.length) {
+    showPage(bootEntry.page);
+    openLayers(bootEntry.layers);
+  }
+  // A family can book, move, or cancel while Today is open. Nothing is redrawn unless it changed.
+  setInterval(function () {
+    if (window.CrmFirstClass && liveSignedIn() && ui.tab === 'today' && !document.hidden) window.CrmFirstClass.poll(firstCtx());
+  }, 90000);
   var bootSignedIn = liveSignedIn();
   if (uiLib.dataMode() === 'live') pullLive();
   render();

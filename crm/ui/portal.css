@@ -740,6 +740,7 @@ th, td { text-align: left; padding: 10px 6px; border-bottom: 1px solid var(--lin
 }
 .kpi span { display: block; color: var(--muted); font-size: 12px; font-weight: 700; }
 .kpi strong { font-size: 28px; font-weight: 750; }
+.kpi .kpi-also { margin-top: 2px; font-variant-numeric: tabular-nums; }
 .roster-row { display: flex; align-items: center; gap: 10px; }
 
 @media (min-width: 980px) {
@@ -1023,6 +1024,15 @@ body[data-app="staff"] .cal { width: 100%; }
 body[data-app="staff"] .cal button { min-width: 0; padding: 0; }
 body[data-app="staff"] .sheet,
 body[data-app="staff"] .drawer { z-index: 60; }
+/* On a computer the class list, the event and the student open from the right at full height.
+ * The student is a little narrower, so the list they were tapped in stays in sight behind. */
+@media (min-width: 1181px) {
+  body[data-app="staff"] .drawer .panel { width: min(500px, 100%); max-height: none; }
+  body[data-app="staff"] .roster-sheet,
+  body[data-app="staff"] .event-sheet { align-items: stretch; justify-content: flex-end; }
+  body[data-app="staff"] .roster-sheet .panel,
+  body[data-app="staff"] .event-sheet .panel { width: min(680px, 100%); height: 100%; max-height: none; margin: 0; border-radius: 0; }
+}
 body[data-app="staff"] .sheet-pin {
   position: sticky;
   top: 0;
@@ -2363,7 +2373,9 @@ ul.roster-list { list-style: none; padding-left: 0; }
   padding: 8px 10px; border: 1px solid var(--line, #e2e8f0); border-radius: 10px; margin: 6px 0;
   background: var(--surface, #fff); font-weight: 600; }
 .roster-item .roster-who { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.roster-item button.roster-who { flex: 1; min-height: 44px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .roster-item .roster-who strong { font-weight: 800; }
+.roster-item button.roster-who > strong:first-child { text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
 .roster-item .roster-who .meta { font-weight: 600; }
 .roster-item .roster-end { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 @media (max-width: 560px) {
@@ -2404,6 +2416,9 @@ ul.roster-list { list-style: none; padding-left: 0; }
 .roster-add-actions, .roster-add-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 .roster-add-buttons { margin-top: 10px; }
 @media (max-width: 420px) { .roster-add-grid { grid-template-columns: 1fr; } }
+.roster-hits .rowbtn .meta, .roster-picked .meta { display: block; }
+.roster-hits { max-height: 340px; overflow-y: auto; }
+.roster-picked { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border: 1px solid var(--accent); background: var(--accent-soft); border-radius: 12px; }
 .shift-day.off { opacity: 0.72; }
 .more-sheet, .roster-sheet, .event-sheet, .compose-sheet, .mp-sheet { z-index: 40; }
 .more-sheet .sheet-back, .roster-sheet .sheet-back, .event-sheet .sheet-back, .compose-sheet .sheet-back, .mp-sheet .sheet-back {
@@ -2414,11 +2429,13 @@ ul.roster-list { list-style: none; padding-left: 0; }
   min-height: 0;
 }
 .more-sheet .panel, .roster-sheet .panel, .event-sheet .panel, .compose-sheet .panel, .mp-sheet .panel { position: relative; z-index: 1; }
-body[data-app="staff"] .event-sheet .panel {
-  margin: 0 10px calc(84px + env(safe-area-inset-bottom));
-  border-radius: 22px;
-  width: auto;
-  max-height: calc(100% - 108px);
+@media (max-width: 767px) {
+  body[data-app="staff"] .event-sheet .panel {
+    margin: 0 10px calc(84px + env(safe-area-inset-bottom));
+    border-radius: 22px;
+    width: auto;
+    max-height: calc(100% - 108px);
+  }
 }
 .event-sheet .event-banner-media { border-radius: 16px; overflow: hidden; margin-bottom: 8px; }
 .event-qr { width: 180px; margin: 8px 0 12px; background: #fff; border-radius: 12px; padding: 8px; }
@@ -2507,6 +2524,15 @@ body[data-app="staff"] .time-custom .big { width: auto; min-width: 88px; }
 .cc-cancelled { margin-top: 10px; }
 .cc-cancelled-k { font-size: 11px; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); margin: 6px 0; }
 .cc-row.cc-done { justify-content: space-between; opacity: 0.85; cursor: default; }
+.sl-extend { display: flex; gap: 8px 16px; align-items: center; justify-content: space-between; margin: 4px 0 12px; padding: 12px 14px; border-radius: 12px; background: var(--accent-soft); }
+.sl-extend .meta { display: block; margin-top: 2px; }
+.sl-extend .pill-toggle::before { content: ''; position: absolute; inset: -10px -4px; }
+.cc-row .sl-acts { display: flex; flex-wrap: wrap; flex: none; gap: 0 18px; align-items: center; justify-content: flex-end; max-width: 45%; }
+.cc-row .sl-left { color: var(--warn-ink); }
+@media (max-width: 600px) {
+  .cc-row:has(.sl-left) { flex-wrap: wrap; gap: 2px 12px; }
+  .cc-row:has(.sl-left) .sl-acts { max-width: none; margin-left: auto; }
+}
 .cc-empty { color: var(--muted); padding: 16px 2px; }
 .cc-reason { display: grid; gap: 10px; margin: 14px 0; }
 .cc-field { display: grid; gap: 4px; }
@@ -2869,6 +2895,8 @@ button.kpi { width: 100%; font: inherit; color: inherit; text-align: left; curso
   color: var(--ink);
 }
 .vital-aside { color: var(--muted); font-size: 13px; font-weight: 750; }
+.vital-also { display: block; margin-top: 2px; color: var(--muted); font-size: 13px; font-weight: 650; }
+.vital-also b { color: var(--ink); font-weight: 750; font-variant-numeric: tabular-nums; }
 .vital-delta {
   display: inline-flex;
   align-items: center;
@@ -2970,6 +2998,15 @@ button.kpi { width: 100%; font: inherit; color: inherit; text-align: left; curso
   font-variant-numeric: tabular-nums;
   font-size: 14px;
 }
+.vital-parts { max-width: 440px; margin: 8px 0 0; font-size: 14px; }
+.vital-parts div { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; }
+.vital-parts dt { color: var(--muted); font-weight: 650; }
+.vital-parts dd { margin: 0; font-weight: 750; font-variant-numeric: tabular-nums; }
+.vital-parts .sum { border-top: 1px solid var(--line); margin-top: 3px; padding-top: 8px; }
+.vital-parts .sum dt { color: var(--ink); font-weight: 750; }
+.vital-parts .off { padding-top: 0; font-size: 12px; }
+.vital-parts .off dd { color: var(--muted); font-weight: 650; }
+.vital-parts-note { max-width: 440px; margin: 6px 0 0; color: var(--muted); font-size: 12px; line-height: 1.4; }
 .vital-today-kicker {
   margin: 14px 0 0;
   color: var(--muted);
@@ -4016,7 +4053,12 @@ body[data-app="staff"] .gd-mail-btn {
 }
 .compose-link-sheet { z-index: 50; }
 .compose-link-sheet .panel { max-height: min(86vh, 720px); overflow: auto; }
+.compose-link-sheet h3 { margin: 18px 0 8px; }
 .compose-link-row { min-height: 44px; }
+@media (min-width: 900px) {
+  body[data-app="staff"] .compose-link-sheet { align-items: center; justify-content: center; }
+  body[data-app="staff"] .compose-link-sheet .panel { width: min(560px, 92vw); height: auto; border-radius: 20px; }
+}
 .compose-link-row .meta { display: block; }
 .family-compose .compose-tags,
 .review-compose .compose-tags { margin-top: 8px; }
@@ -4141,7 +4183,7 @@ body[data-app="staff"] .cmd-panel {
   background: #fff;
   box-shadow: var(--shadow-lg);
 }
-body[data-app="staff"] .cmd-list { display: grid; gap: 4px; margin-top: 8px; max-height: min(50vh, 420px); overflow: auto; }
+body[data-app="staff"] .cmd-list { display: grid; gap: 4px; margin-top: 8px; max-height: min(62vh, 640px); overflow: auto; }
 body[data-app="staff"] .cmd-hit {
   display: flex;
   flex-direction: column;
@@ -4155,9 +4197,35 @@ body[data-app="staff"] .cmd-hit {
   background: transparent;
   text-align: left;
 }
+/* A student in Find: the row opens them, and checking in is its own button beside it. */
+body[data-app="staff"] .cmd-person { display: flex; gap: 8px; align-items: center; }
+body[data-app="staff"] .cmd-person .cmd-hit { flex: 1; min-width: 0; }
+body[data-app="staff"] .cmd-person > .chip { flex: none; min-height: 44px; }
+body[data-app="staff"] .cmd-person > .ci-in { flex: none; padding-right: 8px; }
+/* The age and the parent's name come a moment after the name. The room for them is there from the start, so no row moves under a finger. */
+body[data-app="staff"] .cmd-person .cmd-hit { justify-content: center; height: 60px; }
+body[data-app="staff"] .cmd-person .cmd-hit > strong { display: flex; align-items: center; max-width: 100%; }
+body[data-app="staff"] .cmd-person .cmd-hit > strong > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body[data-app="staff"] .cmd-person .cmd-hit .badge { flex: none; }
+body[data-app="staff"] .cmd-person .cmd-hit .meta { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow-wrap: anywhere; }
+@media (max-width: 767px) {
+  body[data-app="staff"] .cmd-person .cmd-hit { height: 76px; }
+  body[data-app="staff"] .cmd-person .cmd-hit .meta { -webkit-line-clamp: 2; }
+}
+body[data-app="staff"] .cmd-hit .badge { margin-left: 4px; padding: 1px 8px; background: var(--ice); vertical-align: 1px; }
+body[data-app="staff"] .cmd-top { display: flex; justify-content: space-between; align-items: center; }
+body[data-app="staff"] .cmd-top .textbtn { min-height: 44px; }
+body[data-app="staff"] .cmd-hint { margin: 8px 0 0; }
 body[data-app="staff"] .cmd-hit.on,
 body[data-app="staff"] .cmd-hit:hover,
 body[data-app="staff"] .cmd-hit:focus-visible { background: var(--ice); outline: none; }
+@media (max-width: 767px) {
+  /* On a phone the keyboard takes the bottom half, so Find starts at the top. */
+  body[data-app="staff"] .cmd-panel { margin-top: 12px; }
+  /* It ends above the check-in bar. */
+  body[data-app="staff"] .cmd-list { max-height: calc(100vh - 226px); max-height: calc(100dvh - 226px); }
+}
+@media (hover: none) { body[data-app="staff"] .cmd-hint { display: none; } }
 @media (max-width: 700px) {
   body[data-app="staff"] .cmd-launch { flex-basis: 100%; }
   body[data-app="staff"] .school-bar .school-gear { margin-left: auto; }
@@ -4488,3 +4556,44 @@ button.mc-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .fam-hold-email { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
 .fam-hold-address { user-select: all; -webkit-user-select: all; overflow-wrap: anywhere; }
 .fam-hold-email .textbtn { min-height: 44px; }
+
+/* The live desk's top. The school row sticks right under the title, with no gap. A phone has no title row. The bottom bar covers less without a floating button, so the page ends sooner. */
+.find-ico, .find-short, .bar-menu { display: none; }
+body[data-app="staff"] .utility.desk-title { height: calc(44px + env(safe-area-inset-top)); padding-top: env(safe-area-inset-top); }
+body[data-app="staff"] .desk-title + .school-bar { top: calc(44px + env(safe-area-inset-top)); }
+body[data-app="staff"] .ci-who { display: flex; flex-direction: column; justify-content: center; align-items: flex-start; min-height: 44px; }
+@media (min-width: 768px) and (max-width: 1180px) {
+  body[data-app="staff"] .utility.desk-title { height: calc(52px + env(safe-area-inset-top)); }
+  body[data-app="staff"] .desk-title + .school-bar { top: calc(52px + env(safe-area-inset-top)); }
+}
+@media (min-width: 1181px) {
+  body[data-app="staff"] .desk-title ~ .desk .rail { top: 97px; max-height: calc(100vh - 97px); }
+}
+@media (min-width: 768px) and (max-width: 960px) {
+  body[data-app="staff"] .desk-title + .school-bar .compose-header-btn { display: inline-flex; min-width: 44px; margin-left: 0; padding: 0 12px; }
+  body[data-app="staff"] .desk-title + .school-bar .compose-header-btn span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+}
+@media (max-width: 960px) {
+  body[data-app="staff"] .school-bar ~ .desk .desk-main { padding-bottom: calc(100px + env(safe-area-inset-bottom, 0px)); }
+}
+@media (max-width: 767px) {
+  body[data-app="staff"] .utility.desk-title { display: none; }
+  body[data-app="staff"] .desk-title + .school-bar { top: 0; flex-wrap: nowrap; gap: 8px; padding: calc(6px + env(safe-area-inset-top)) 10px 6px; }
+  body[data-app="staff"] .desk-title + .school-bar label { flex: 1 1 60%; width: auto; min-width: 0; }
+  body[data-app="staff"] .desk-title + .school-bar select { width: 100%; min-width: 0; text-overflow: ellipsis; }
+  .desk-title + .school-bar .bar-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  body[data-app="staff"] .desk-title + .school-bar .cmd-launch { flex: 1 1 40%; justify-content: center; gap: 8px; }
+  .desk-title + .school-bar .find-ico { display: block; width: 18px; height: 18px; flex: none; }
+  .desk-title + .school-bar .find-short { display: inline; }
+  .desk-title + .school-bar :is(.find-long, kbd, .classic-dash, .compose-header-btn, .school-gear) { display: none; }
+  .desk-title + .school-bar .bar-menu { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 44px; height: 44px; padding: 0; border: 1px solid var(--silver-2); border-radius: 12px; background: #ffffff; color: #101620; }
+  .desk-title + .school-bar .bar-menu .ico { width: 22px; height: 22px; }
+  body[data-app="staff"] .desk-title ~ .desk .week-day h3 { top: calc(56px + env(safe-area-inset-top)); }
+  body[data-app="staff"].has-new-version .desk-title + .school-bar { top: 56px; }
+  body[data-app="staff"].has-new-version .desk-title ~ .desk .week-day h3 { top: 112px; }
+}
+@media (min-width: 768px) and (max-width: 900px) {
+  body[data-app="staff"].has-new-version .desk-title + .school-bar { top: 108px; }
+  body[data-app="staff"] .desk-title ~ .desk .week-day h3 { top: 112px; }
+  body[data-app="staff"].has-new-version .desk-title ~ .desk .week-day h3 { top: 168px; }
+}

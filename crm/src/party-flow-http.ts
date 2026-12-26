@@ -5,7 +5,9 @@
  * Abandoned holds expire after 15 minutes on read and before hold/book checks.
  * Sends stay off unless outbound is live. Live Authorize.net is refused.
  */
+import { canSeeLocation, moneyRefused, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
+import { canSeeStatements } from './family-scope.ts';
 import { assertPublicWriteLimits, type PublicGuardEnv } from './public-guard.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
 import {
@@ -294,7 +296,12 @@ export async function handlePartyFlowHttp(input: {
   if (isRoster || (method === 'GET' && parts[1] === 'parties' && parts[2] === 'waivers')) {
     staffOnly(input.actor);
     const store = await loadPartyStore(pool, search.get('locationId') || '');
-    const roster = await rosterFromDb(pool, store, search.get('locationId') || '', search.get('date') || '');
+    const school = search.get('locationId') || '';
+    const found = await rosterFromDb(pool, store, school, search.get('date') || '');
+    const who = input.actor as Actor;
+    // What a party paid shows only to a login with the money side at that school.
+    const roster = canSeeLocation(who, school) && canSeeStatements(who, school) ? found
+      : { ...found, parties: found.parties.map(row => ({ ...row, paidCents: null as unknown as number, partyPriceCents: null as unknown as number })) };
     if (parts[2] === 'waivers' || parts[3] === 'sheet') {
       return { status: 200, body: parts[2] === 'waivers' ? roster : null, text: parts[3] === 'sheet' || parts[2] === 'waivers' ? printableHeadcount(roster) : undefined, contentType: 'text/plain; charset=utf-8' };
     }
@@ -315,6 +322,10 @@ export async function handlePartyFlowHttp(input: {
       return { status: 200, body: { childFirst: booking.childFirst, slug: booking.slug, shortAlias: booking.shortAlias, charged: false, sent: false } };
     }
     if (parts[2] === 'bookings' && parts[4] === 'refund') {
+      const booking = store.bookings.find(row => row.bookingKey === parts[3] || row.id === parts[3]);
+      const who = input.actor as Actor;
+      if (booking && !canSeeLocation(who, booking.locationId)) throw new CrmError(404, 'not_found', 'Booking not found.');
+      if (booking && !canSeeStatements(who, booking.locationId)) throw moneyRefused(booking.locationId);
       const refund = await refundPartyBooking(store, env, parts[3]);
       await persist(pool, store, refund.booking);
       return { status: 200, body: { refundStatus: refund.refundStatus, refundTxnId: refund.refundTxnId, charged: false, sent: false } };

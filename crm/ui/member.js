@@ -87,8 +87,6 @@
   }
 
   var CATALOG = { taekwondo: taekwondoRanks(), tigers: tigerRanks(), mini_tigers: miniTigerRanks() };
-  var CYCLE = { taekwondo: 9, tigers: 8, mini_tigers: 6 };
-  var SPC = 4;
   var MAX_SELF_DELTA = 2;
 
   function ladder(system) { return CATALOG[system] ? CATALOG[system].map(function (r) { return assign({}, r); }) : []; }
@@ -100,19 +98,13 @@
   function rankIndexOf(system, key) { var r = rankByKey(system, key); return r ? r.index : -1; }
   function nextRank(system, idx) { var list = CATALOG[system] || []; return list[idx + 1] ? assign({}, list[idx + 1]) : null; }
 
-  function addDays(day, days) {
-    var p = String(day).split('-').map(Number);
-    var dt = new Date(Date.UTC(p[0], p[1] - 1, p[2]));
-    dt.setUTCDate(dt.getUTCDate() + days);
-    return dt.toISOString().slice(0, 10);
-  }
-  // Mirror of projectedTestDate() in rank.ts: weeksOut = ceil(cycleWeeks*(SPC-earned)/SPC).
-  function projectedTest(system, currentIdx, stripesEarned, asOf) {
-    if (!nextRank(system, currentIdx)) return null;
-    var cycleWeeks = CYCLE[system] || 9;
-    var earned = Math.max(0, Math.min(SPC, Math.floor(stripesEarned) || 0));
-    var weeksOut = Math.ceil((cycleWeeks * (SPC - earned)) / SPC);
-    return { date: addDays(asOf, weeksOut * 7), weeksOut: weeksOut };
+  // Mirror of projectedTestDate() in rank.ts. The dates and the rule live in ui/cycles.js.
+  function projectedTest(system, currentIdx, promotedOn, asOf) {
+    if (system === 'mini_tigers' || !nextRank(system, currentIdx) || !root.CrmCycles) return null;
+    if (system === 'taekwondo' && currentIdx >= rankIndexOf('taekwondo', 'bb1')) return null;
+    var test = root.CrmCycles.testFor(asOf, promotedOn);
+    if (!test) return null;
+    return { date: test.testFrom, weeksOut: Math.max(0, Math.ceil(root.CrmCycles.daysBetween(asOf, test.testFrom) / 7)) };
   }
 
   function prettyDate(iso) {
@@ -249,7 +241,7 @@
       selfReported = opts.pending.toKey === '' ? syntheticWhite(system) : rankByKey(system, opts.pending.toKey);
       if (selfReported) projIdx = selfReported.index;
     }
-    var proj = projectedTest(system, projIdx, stripes, asOf);
+    var proj = projectedTest(system, projIdx, who && who.lastPromotionOn, asOf);
     return {
       system: system, hasLadder: true,
       verified: verified, selfReported: selfReported, nextRank: nextRank(system, projIdx),
@@ -651,7 +643,7 @@
       banners + nextHtml + (who.role !== 'parent' ? beltStrip(who) : '') + readyHtml + refer +
       '<div class="tiles">' +
       tile('classes', 'Book a Class', 'See this week') +
-      tile('practice', 'Practice Videos', rules.cycleTheme(store.today)) +
+      tile('practice', 'Practice Videos', who.program === 'Go Ninja' ? 'Coming soon' : rules.cycleTheme(store.today)) +
       tile('shop', 'Pro Shop', shopAtDesk() ? 'See gear and sizes' : 'Pickup or ship') +
       tile('events', 'Events', 'Tests and nights out') +
       '</div>';
@@ -693,6 +685,8 @@
 
   function fmtTestDate(iso) {
     if (!iso) return '';
+    var test = window.CrmCycles.nextTest(iso);
+    if (test && test.testFrom === iso) return window.CrmCycles.testLabel(test);
     try { return new Date(iso + 'T12:00:00').toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }); }
     catch (err) { return iso; }
   }
@@ -734,7 +728,7 @@
         '<span class="belt-arrow" aria-hidden="true">›</span>' +
         beltCell(state.nextRank, 'belt-next', 'Next belt') +
       '</div>' +
-      (state.projectedTestDate ? '<p class="belt-eta">🥋 Projected test · <strong>' + esc(fmtTestDate(state.projectedTestDate)) + '</strong></p>' : '') +
+      (state.projectedTestDate ? '<p class="belt-eta">🥋 Next belt test · <strong>' + esc(fmtTestDate(state.projectedTestDate)) + '</strong></p>' : '') +
       pendingNote(state, who) + '</section>';
   }
 
@@ -751,7 +745,7 @@
     }
     var nextLine = state.hasLadder && state.nextRank
       ? '<div class="belt-next-row">' + belts.beltIcon(state.nextRank) + '<div><strong>Next · ' + esc(state.nextRank.name) + '</strong>' +
-        (state.projectedTestDate ? '<div class="meta">Projected test ' + esc(fmtTestDate(state.projectedTestDate)) + '</div>' : '') + '</div></div>'
+        (state.projectedTestDate ? '<div class="meta">Next belt test ' + esc(fmtTestDate(state.projectedTestDate)) + '</div>' : '') + '</div></div>'
       : (state.hasLadder ? '<p class="meta">🎉 Top of the ladder — degree tests are set by your instructor.</p>'
         : '<p class="meta">Go Ninja progresses by skill level. Your coach sets the next level.</p>');
     var editBtn = state.hasLadder
@@ -2063,9 +2057,16 @@ function hostPanel() {
     }
     return '';
   }
+  function comingSoon(who, theme) {
+    return '<h1>Practice at home</h1><p class="lede">' + esc(who.belt) + ' belt · ' + esc(theme) + (/not set yet/.test(theme) ? '' : ' cycle') + '</p>' +
+      '<div class="card"><h3>Coming soon</h3><p>This cycle’s videos are not posted yet.</p></div>';
+  }
   function practice(who) {
     var theme = rules.cycleTheme(store.today);
     var library = rankLibrarySection(who);
+    if (who.program === 'Go Ninja') {
+      return '<h1>Practice at home</h1><div class="card"><h3>Coming soon</h3><p>Go Ninja practice videos are not posted yet.</p></div>' + library;
+    }
     if (uiLib.dataMode() === 'live') {
       if (!uiLib.token()) {
         return '<h1>Practice at home</h1><p class="lede">Sign in to load this cycle’s videos.</p>' + library;
@@ -2081,9 +2082,7 @@ function hostPanel() {
       if (pack.unavailable) {
         return '<h1>Practice at home</h1><p class="lede">' + esc(who.belt) + ' belt · ' + esc(cycleName) + ' cycle</p><div class="card"><h3>Coming soon</h3><p>Videos load for a signed-in member. Nothing was charged.</p></div>' + library;
       }
-      if (cycle.cycleNo === 1 || cycleName === 'Discipline') {
-        return '<h1>Practice at home</h1><p class="lede">' + esc(who.belt) + ' belt · ' + esc(cycleName) + ' cycle</p><div class="card"><h3>Coming soon</h3><p>This cycle’s videos are not posted yet.</p></div>' + library;
-      }
+      if (pack.comingSoon) return comingSoon(who, cycleName) + library;
       var lessons = pack.lessons || [];
       if (!lessons.length) return '<h1>Practice at home</h1><p class="lede">Tap a student. Videos follow their belt and this cycle.</p>' + library;
       return '<h1>Practice at home</h1><p class="lede">' + esc(who.belt) + ' belt · ' + esc(cycleName) + ' cycle</p>' +
@@ -2099,6 +2098,7 @@ function hostPanel() {
             '<button type="button" class="big' + (done ? ' ok' : '') + '" data-act="practiced" data-id="' + esc(id) + '">' + (done ? 'Practiced today' : 'Mark practiced today') + '</button></div>';
         }).join('') + library;
     }
+    if (!window.CrmCycles.at(store.today).videos) return comingSoon(who, theme) + library;
     var videos = rules.videosFor(who, theme);
     if (!videos.length) return '<h1>Practice at home</h1><p class="lede">Tap a student. Videos follow their belt and this cycle.</p>' + library;
     return '<h1>Practice at home</h1><p class="lede">' + esc(who.belt) + ' belt · ' + esc(theme) + ' cycle</p>' +

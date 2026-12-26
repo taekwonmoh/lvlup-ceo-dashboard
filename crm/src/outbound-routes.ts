@@ -9,7 +9,8 @@
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
-import { isUuid } from './query.ts';
+import { isUuid, type Sql } from './query.ts';
+import { dropStaleTexts } from './first-class-messages.ts';
 import { resendSender } from './email-resend.ts';
 import { twilioSender } from './sms-twilio.ts';
 import { isValidE164 } from './sms-send.ts';
@@ -125,7 +126,9 @@ export async function handleOutbound(input: {
     checkSuppressed: (channel, address) => isSuppressed(input.pool, channel, address),
   };
   if (input.parts[2] === 'flush') {
-    const counts = await flushDeferred(env, deps, input.now || new Date());
+    const now = input.now || new Date();
+    await dropStaleTexts(input.pool as Sql, log, now);
+    const counts = await flushDeferred(env, deps, now);
     return { status: 200, body: { ...counts, sent: counts.flushed > 0 } };
   }
 

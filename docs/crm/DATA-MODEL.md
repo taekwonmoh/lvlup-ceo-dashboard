@@ -56,6 +56,10 @@ Profile edits, household membership, and the field audit are specified in [PROFI
 
 One-time money (Legacy investment, leadership uniform, a birthday party deposit, a prepaid year) is an invoice with no change to `next_bill_on`, or a prepaid membership whose `next_bill_on` is the day after the term.
 
+### Which membership somebody belongs to
+
+The Memberships page groups people by category: Legacy, ADP, Tiger Leaders, Standard, Mini-Tigers, Fitboxing, or a membership the school sells under a name of its own. `src/membership-category.ts` reads the category from the plan name. An add-on or an upgrade puts the person in the higher one. `member_categories` is a choice staff made for one student, and `membership_name_categories` is a choice for a plan name at one school. A choice for the student wins, then the choice for the name, then the name itself. The import never writes these tables. A move to another school, or to another way of paying for the same kind of plan, keeps a choice for the student. When staff change the student to a plan of another category, the new plan decides, and staff can place them again. A membership a school sells under a name of its own counts at another school only when that school sells it too. Somebody with Fitboxing and a plan with no name is "Not placed yet", with the Fitboxing noted. One membership's own name always counts, also when its bill is not joined to it. Both are labels: billing, receipts, holds, and the enrollment list never read them. A plan named only "Standard" means GymDesk gave no name, so those people are "Not placed yet" until staff pick. Go Ninja is not sorted.
+
 ## Ranks and testing
 
 ATA Songahm for LVLUP color belts, stored as data so a wrong stripe rule is a row change:

@@ -16,7 +16,7 @@
  * staff whose own schools are every school. To anyone else it does not exist.
  */
 import { assertLocationId, listsEverySchool } from './automations.ts';
-import { platformRoleOf, type Actor } from './auth.ts';
+import { platformRoleOf, textShown, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { sentTo } from './inbound-match.ts';
 import { renderStaffMessage } from './message-merge.ts';
@@ -122,8 +122,8 @@ async function listConversations(pool: Sql, actor: Actor, search: URLSearchParam
         return {
           ...view(row, allowed),
           id: `in_${row.id}`,
-          subject: row.subject == null ? null : String(row.subject),
-          preview: String((answered ? row.out_body : row.body) || '').replace(/\s+/g, ' ').trim().slice(0, 140),
+          subject: row.subject == null ? null : textShown(actor, String(row.location_id), String(row.subject)),
+          preview: textShown(actor, row.location_id == null ? null : String(row.location_id), String((answered ? row.out_body : row.body) || '')).replace(/\s+/g, ' ').trim().slice(0, 140),
           lastFrom: answered ? 'us' : 'them',
           at: answered ? row.out_at : row.received_at,
           unread: Number(row.unread) || 0,
@@ -177,7 +177,9 @@ async function readConversation(pool: Sql, actor: Actor, id: string, env: Outbou
     status: 200,
     body: {
       conversation: { id, ...await describe(pool, anchor), deliveryOn: channelLive(env, anchor.channel) },
-      messages: rows.reverse(),
+      messages: rows.reverse().map(row => ({
+        ...row, subject: textShown(actor, anchor.locationId, row.subject), body: textShown(actor, anchor.locationId, row.body),
+      })),
     },
   };
 }

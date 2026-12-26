@@ -92,7 +92,7 @@ test('a decline is final, and an unclear answer is never called a decline or cha
   const store = memoryClaimStore();
   const declined = await charge({}, { store, fetch: reply({ responseCode: '2', errors: [{ errorCode: '2', errorText: 'This transaction has been declined.' }] }) });
   assert.equal(declined.status, 402);
-  assert.match(declined.body.error.message, /Visa ending 1111 was not charged. This transaction has been declined/);
+  assert.match(declined.body.error.message, /The bank did not approve Visa ending 1111\. Nothing was charged\. Try another card\./);
   assert.equal(store.rows.get('pos-sale-0001')?.retryOn ?? null, null, 'no later retry');
 
   const lost = memoryClaimStore();
@@ -168,7 +168,7 @@ test('the register shows which card and the full total, charges it, then moves s
   assert.equal(desk.calls[0].body.paymentMethodId, VISA);
   assert.equal(desk.calls[0].body.expectedTotalCents, 633);
   assert.match(after, /\$6\.33 charged to Visa ending 1111/);
-  assert.match(after, /Cart is empty/);
+  assert.match(after, /<h2>Done</); assert.doesNotMatch(after, /pos-line/);
   assert.doesNotMatch(after, /[Ss]andbox|[Pp]ractice|TEAM10|Nothing was charged/);
 });
 
@@ -178,7 +178,7 @@ test('a charge that went through is never reported as not charged when stock fai
   desk.tap('pos-checkout');
   const html = await desk.settle();
   assert.match(html, /charged to Visa ending 1111\. Stock did not update for Hair Bow/);
-  assert.match(html, /Cart is empty/);
+  assert.match(html, /<h2>Done</); assert.doesNotMatch(html, /pos-line/);
 });
 
 test('a dropped connection keeps the same sale number, and a decline moves no stock', async () => {
@@ -187,7 +187,7 @@ test('a dropped connection keeps the same sale number, and a decline moves no st
   await ringUp(desk, 'card');
   desk.tap('pos-checkout');
   const unsure = await desk.settle();
-  assert.match(unsure, /may or may not have been charged/);
+  assert.match(unsure, /We do not know yet if this went through/);
   assert.match(unsure, /Start a new sale/);
   desk.tap('pos-checkout');
   await desk.settle();
@@ -224,7 +224,7 @@ test('cash is called recorded only when the server saved the tax and total on th
     const html = await desk.settle();
     assert.doesNotMatch(html, /cash recorded/);
     assert.match(html, /payment was saved, but the saved amount may not be \$6\.33/);
-    assert.match(html, /Cart is empty/, 'it is saved, so it must not be rung up again');
+    assert.match(html, /<h2>Done</); assert.doesNotMatch(html, /pos-line/, 'it is saved, so it must not be rung up again');
   }
 });
 
@@ -272,6 +272,9 @@ test('a guest card sale and a sale with no school are stopped', async () => {
   const desk = register(() => paid);
   await ringUp(desk, 'card');
   desk.tap('pos-guest');
+  desk.tap('pos-checkout');
+  assert.match(await desk.settle(), /Choose how they are paying first/, 'the card went with the member');
+  desk.tap('pos-pay', 'card');
   desk.tap('pos-checkout');
   assert.match(await desk.settle(), /Choose the member whose card/);
   const everywhere = register(() => paid, 'all');

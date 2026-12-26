@@ -72,9 +72,9 @@ export function inGroups<T extends { name: string; program: string; interval: st
     || a.name.localeCompare(b.name));
 }
 
-/** An old price is for a special case, so it takes a login that sees money. */
-export function assertMaySell(actor: Actor, plan: { listed?: unknown }): void {
-  if (plan.listed === true || canSeeMoney(actor)) return;
+/** An old price is for a special case, so it takes a login that sees money at that school. */
+export function assertMaySell(actor: Actor, plan: { listed?: unknown }, locationId: string): void {
+  if (plan.listed === true || canSeeMoney(actor, locationId)) return;
   throw new CrmError(403, 'old_price', 'That is an old price. Pick a membership that is for sale, or ask a manager.');
 }
 
@@ -90,7 +90,7 @@ export async function planToSell(db: Sql, actor: Actor, planId: string, location
     [assertUuid(planId), locationId],
   )).rows[0];
   if (!row) throw new CrmError(404, 'bad_plan', 'That membership is not offered at this school.');
-  assertMaySell(actor, { listed: row.listed });
+  assertMaySell(actor, { listed: row.listed }, locationId);
   return { ...row, id: String(row.id), amount_cents: Number(row.amount_cents) } as PlanForSale;
 }
 

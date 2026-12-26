@@ -10,7 +10,7 @@ import { migrate } from '../src/migrate.ts';
 import type { Actor } from '../src/auth.ts';
 import { chicagoToday } from '../src/dates.ts';
 import { handleManualPayment, type ManualPaymentBody } from '../src/manual-payment.ts';
-import type { PossibleDuplicate } from '../src/manual-payment-duplicates.ts';
+import { findPossibleDuplicates, type PossibleDuplicate } from '../src/manual-payment-duplicates.ts';
 import { bootstrapDatabase, grantCrmApp } from './bootstrap.ts';
 
 const URL = 'postgres://crm:crm@127.0.0.1:5432/crm_manual_payment_test';
@@ -27,7 +27,12 @@ function actor(locationIds = ['waunakee', 'verona']): Actor {
   return { role: 'staff', email: 'staff@example.test', locationIds, familyIds: [], memberId: null, canFinance: false, exp: 9999999999 };
 }
 
-async function send(over: Partial<ManualPaymentBody>, who = actor()) {
+/** Only an owner records a check, so the route is called as one. */
+function boss(): Actor {
+  return { ...actor([]), role: 'admin', email: 'owner@example.test', canFinance: true };
+}
+
+async function send(over: Partial<ManualPaymentBody>, who = boss()) {
   const res = await handleManualPayment({
     method: 'POST', parts: ['v1', 'pos', 'manual-payment'], search: new URLSearchParams(), actor: who,
     body: { method: 'check', memberId: kid, lineItems: [{ category: 'tuition', amountCents: 15000 }], ...over } as Record<string, unknown>,
@@ -103,9 +108,13 @@ test('does not warn for another family, autopay, unpaid rows, another amount, or
 
 test('never reveals a payment at a school the actor cannot see', async () => {
   await imported({ member: veronaSibling, location: 'verona' });
-  assert.equal((await send({}, actor(['waunakee']))).status, 201);
-  await pool.query('delete from manual_payments');
-  assert.equal((await send({}, actor())).status, 409);
+  const familyId = (await pool.query(`select family_id from members where id = $1`, [kid])).rows[0].family_id;
+  const look = (who: Actor) => findPossibleDuplicates(pool, who, {
+    memberId: kid, familyId, locationId: 'waunakee', method: 'check', checkNumber: '', note: '', paidOn: TODAY,
+    lines: [{ category: 'tuition', lineTotalCents: 15000 }], priceCents: 15000, totalCents: 15000,
+  } as any);
+  assert.equal((await look(actor(['waunakee']))).length, 0);
+  assert.equal((await look(actor())).length, 1);
 });
 
 test('a line of a split payment matches the GymDesk row for that line', async () => {

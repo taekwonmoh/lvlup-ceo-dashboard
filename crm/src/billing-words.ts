@@ -17,7 +17,7 @@ export const REASON_TEXT: Record<PlanReason | SchoolBlock, string> = {
   moved_by_staff: 'Staff moved this bill to a later day.',
   no_charge: 'The price is $0.',
   already_paid: 'Already paid through this date.',
-  pays_in_person: 'Pays by cash or check. Collect it at the desk.',
+  pays_in_person: 'Pays by cash or check. An owner records it.',
   retry_later: 'Declined. It will be tried again.',
   over_day_cap: 'The school reached its limit for the day.',
   two_schedules: 'This membership has two billing schedules. Neither is charged until one is stopped.',

@@ -1,7 +1,7 @@
 /**
  * Automations and family messaging routes. Delivery stays off.
  */
-import type { Actor } from './auth.ts';
+import { textShown, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { platformRoleOf } from './scope.ts';
 import { AUTOMATION_CATALOG } from './automation-catalog.ts';
@@ -440,6 +440,12 @@ const SYSTEM_LABEL: Record<string, string> = {
   waiver_request: 'Waiver request',
 };
 
+/** The text parts of a saved message, with amounts taken out where this login has no money side. */
+function renderedShown(actor: Actor, locationId: string, value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return textShown(actor, locationId, value);
+  return Object.fromEntries(Object.entries(value).map(([key, field]) => [key, textShown(actor, locationId, field)]));
+}
+
 /** A short, single-line preview of a message body. */
 function previewOf(value: unknown, max = 140): string {
   const text = String(value || '').replace(/\s+/g, ' ').trim();
@@ -581,8 +587,8 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
       locationId: row.location_id || null,
       // Opens the conversation with that phone or email.
       conversationId: row.source === 'in' || (row.source === 'out' && row.destination) ? String(row.id).replace(':', '_') : null,
-      subjectOrPreview,
-      body: row.body == null ? null : previewOf(row.body, 600),
+      subjectOrPreview: textShown(actor, row.location_id, subjectOrPreview),
+      body: row.body == null ? null : textShown(actor, row.location_id, previewOf(row.body, 600)),
       status: row.status,
       at: row.at,
     };
@@ -696,7 +702,7 @@ export async function handleComms(input: {
        limit 100`,
       [locationId, role, actor.locationIds],
     );
-    return { status: 200, body: { sent: false, runs: rows.rows } };
+    return { status: 200, body: { sent: false, runs: rows.rows.map(row => ({ ...row, rendered: renderedShown(actor, row.location_id, row.rendered) })) } };
   }
 
   if (parts[1] === 'messages' && parts[2] === 'unread' && method === 'GET') {
@@ -730,7 +736,7 @@ export async function handleComms(input: {
        limit 100`,
       [role, actor.locationIds],
     );
-    return { status: 200, body: { sent: false, delivered: false, dryRun: true, items: rows.rows } };
+    return { status: 200, body: { sent: false, delivered: false, dryRun: true, items: rows.rows.map(row => ({ ...row, payload: renderedShown(actor, row.location_id, row.payload) })) } };
   }
 
   if (parts[1] === 'messages' && parts[2] === 'history' && method === 'GET') {
@@ -762,7 +768,7 @@ export async function handleComms(input: {
        order by coalesce(t.last_message_at, t.created_at) desc`,
       [scope, actor.locationIds, locationId, status],
     );
-    return { status: 200, body: { threads: rows.rows } };
+    return { status: 200, body: { threads: rows.rows.map(row => ({ ...row, subject: textShown(actor, row.location_id, row.subject) })) } };
   }
 
   if (parts[1] === 'messages' && parts[2] === 'threads' && method === 'POST' && !parts[3]) {
@@ -811,7 +817,11 @@ export async function handleComms(input: {
     const family = platformRoleOf(actor) === 'family';
     return {
       status: 200,
-      body: { thread, messages: messages.rows, ...(family ? {} : { destinations: await threadDestinations(pool, thread) }) },
+      body: {
+        thread: { ...thread, subject: textShown(actor, thread.location_id, thread.subject) },
+        messages: messages.rows.map(row => ({ ...row, body: textShown(actor, thread.location_id, row.body) })),
+        ...(family ? {} : { destinations: await threadDestinations(pool, thread) }),
+      },
     };
   }
 

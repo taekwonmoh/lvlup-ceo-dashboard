@@ -63,6 +63,8 @@ export type OutboundRequest = {
   recordText?: boolean;
   /** Hand the key to the mail service too, so asking it again within a day sends no second email. */
   sendOnce?: boolean;
+  /** Written on the log instead of the start of the message, when that would hold a private link. */
+  previewNote?: string;
   now?: Date;
 };
 
@@ -340,7 +342,7 @@ export async function deliverOutbound(
     await writeLog(deps.log, baseEntry(req, 'failed', reason));
     return result(req, 'failed', reason);
   }
-  const preview = previewForLog(req.kind, rendered, req.channel);
+  const preview = req.previewNote || previewForLog(req.kind, rendered, req.channel);
   // Where it went, for the message center. Never for a sign-in code or a redirected test.
   const record = req.kind === 'staff_2fa' || plan.originalMasked ? null : {
     to,

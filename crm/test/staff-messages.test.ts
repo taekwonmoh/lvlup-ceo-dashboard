@@ -291,3 +291,19 @@ test('staff see where a thread reply goes; the family copy of the thread does no
   const sent = await call({ channel: 'sms', body: 'Yes' }, { parts: ['v1', 'messages', 'threads', id, 'reply'] });
   assert.deepEqual(sent.body.to, ['+15555550106', '+15555550107']);
 });
+
+test('a family from a free class can be written to like any other, at the school of the lead', async () => {
+  const lead = (await pool.query(`insert into leads (location_id, guardian_name, child_name, phone, email) values ('waunakee', 'Robin Lee', 'Sky Lee', '6085550177', 'robin@example.test') returning id`)).rows[0].id;
+  const desk = { ...who(), platformRole: 'front_desk' } as Actor;
+  const review = await call({ channel: 'sms', body: 'Hi, see you and {first_name} at five.', memberIds: [lead] }, { actor: desk });
+  assert.equal(review.body.sent, false);
+  assert.equal(review.s.texts.length, 0, 'a review sends nothing');
+  assert.deepEqual(review.body.recipients.map((row: any) => [row.name, row.to.map((to: any) => [to.address, to.name, to.relation, to.on])]), [['Sky', [['+16085550177', 'Robin Lee', 'Parent', true]]]]);
+  const sent = await call({ channel: 'sms', body: 'See you at five.', memberIds: [lead], confirm: true }, { actor: desk });
+  assert.deepEqual(sent.s.texts.map(text => text.to), ['+16085550177']);
+  const row = (await pool.query(`select member_id, location_id, payload->>'text' as text from outbound_message_log where payload->>'to' = '+16085550177'`)).rows;
+  assert.deepEqual(row, [{ member_id: null, location_id: 'waunakee', text: 'See you at five.' }]);
+  for (const actor of [{ ...desk, locationIds: ['verona'] }, { ...who(), platformRole: 'coach' }] as Actor[]) {
+    await assert.rejects(call({ channel: 'sms', body: 'Hi.', memberIds: [lead] }, { actor }), (error: CrmError) => error.status === 404);
+  }
+});

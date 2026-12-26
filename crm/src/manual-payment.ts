@@ -27,8 +27,9 @@
  * many times it is sent. Any other payment is recorded as the amount received.
  */
 import { CrmError } from './errors.ts';
+import { assertCanTakeCash } from './owner-rules.ts';
 import { assertFinance, assertStaff, canSeeLocation, type Actor } from './auth.ts';
-import { findCardPayload } from './card-guard.ts';
+import { findCardPayload, holdsCardNumber } from './card-guard.ts';
 import { assertNoCardCharge, cashKey, earlierCash, itemList, lockSaleNumber } from './earlier-charge.ts';
 import { claimKeyOk } from './gateway-claim.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
@@ -169,7 +170,8 @@ export type ManualPaymentDraft = {
  */
 export function buildManualPaymentDraft(body: ManualPaymentBody, today: string = chicagoToday()): ManualPaymentDraft {
   // A card number must never reach this endpoint — cash/check carries no card.
-  if (findCardPayload(body as Record<string, unknown>)) {
+  const words = [body.note, ...(Array.isArray(body.lineItems) ? body.lineItems : []).map(line => line?.description)];
+  if (findCardPayload(body as Record<string, unknown>) || words.some(holdsCardNumber)) {
     throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted here. This records cash or a check.');
   }
   const method = String(body.method || '').trim().toLowerCase();
@@ -490,7 +492,8 @@ export async function handleManualPayment(input: {
     return { status: 200, body: { payments: rows } };
   }
 
-  // POST /v1/pos/manual-payment — validate + price, then (gated) record.
+  // POST /v1/pos/manual-payment — validate + price, then (gated) record. Every payment here is cash or a check.
+  assertCanTakeCash(actor);
   const draft = buildManualPaymentDraft(body as ManualPaymentBody);
   if (!manualPaymentsEnabled(env)) {
     return {

@@ -24,7 +24,7 @@ const to = () => gateway.emails.map(mail => String([mail.to].flat()[0]));
 const status = async (ref: string) => (await pool.query(`select receipt_status from manual_payments where payment_ref = $1 limit 1`, [ref])).rows[0].receipt_status;
 const ask = (who: string, method: string, path: string, body?: unknown, opts = {}) =>
   call(who, method, path, body, opts).catch((err: any) => { if (!err.status) throw err; return { status: err.status as number, body: { error: { code: err.code } } as any }; });
-const cash = (over: Record<string, unknown> = {}) => ask(desk, 'POST', '/v1/pos/manual-payment', {
+const cash = (over: Record<string, unknown> = {}) => ask(owner, 'POST', '/v1/pos/manual-payment', {
   method: 'cash', register: true, memberId: MEMBER, locationId: 'waunakee', confirmDuplicate: true, expectedTotalCents: 4220, lineItems: [BOW], ...over,
 });
 let card = '';
@@ -179,7 +179,7 @@ test('the school’s own From address is enough to send', async () => {
 
 test('tuition paid by cash or check from the profile: paid once always emails, one month follows the parent’s choice', async () => {
   await allowRefunds();
-  const profile = (over: Record<string, unknown>) => ask(desk, 'POST', '/v1/pos/manual-payment', {
+  const profile = (over: Record<string, unknown>) => ask(owner, 'POST', '/v1/pos/manual-payment', {
     method: 'check', memberId: MEMBER, confirmDuplicate: true, lineItems: [{ category: 'tuition', description: 'One year', amountCents: 120000 }], ...over,
   });
   const once = await profile({ tuitionPaidOnce: true });

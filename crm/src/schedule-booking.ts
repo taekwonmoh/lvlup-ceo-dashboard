@@ -4,6 +4,8 @@
  * Session credits here are class visits, separate from prepaid renewal rollover.
  */
 import type { Actor } from './auth.ts';
+import { assertClassAccess, classAccessFor, doorNote } from './class-access.ts';
+import { lockForRoom, openSeats, settleWaitlist, waitingPastLimit } from './class-seats.ts';
 import { CrmError } from './errors.ts';
 import { holdBlocksVisit, membershipFrozenOn, staffOverrideRequested } from './hold-gate.ts';
 import { classBookingRules, enforceRegistration, type RegistrationBillingEnv } from './registration-eligibility.ts';
@@ -15,6 +17,9 @@ import { bookedAgain, leaveCheckinToStaff } from './booking-again.ts';
 import { assertClassNotOver } from './booking-settings.ts';
 import { attendanceCountsFor, programsCredited, sessionSeatCapacity } from './eligibility.ts';
 import { isLocationId } from './automations.ts';
+import { syncLead } from './first-class.ts';
+import { sendConfirmation } from './first-class-messages.ts';
+import { isFirstClassSchool } from './first-class-titles.ts';
 import { parseHomeSchool, SCHOOL_LIST } from './school-scope.ts';
 import { fireDryRun, toE164 } from './automation-run.ts';
 import { memberNoticeContact, noticeDepsFor, sendMemberNotice, type NoticeEnv } from './member-notices.ts';
@@ -230,20 +235,29 @@ export async function returnSessionCredits(db: Sql, bookingIds: string[]): Promi
   );
 }
 
+/** The caller holds the class. A free first class lead that gets the place is put on the desk's list to be called. */
 export async function promoteEarliestWaitlist(db: Sql, sessionId: string): Promise<{ id: string; memberId: string | null; leadId: string | null } | null> {
+  const skip = await waitingPastLimit(db, sessionId);
   const next = await db.query(
     `update bookings set status = 'booked'
      where id = (
        select id from bookings
-       where session_id = $1 and status = 'waitlist'
+       where session_id = $1 and status = 'waitlist'${skip.length ? ' and (member_id is null or member_id <> all($2::uuid[]))' : ''}
        order by created_at, id
        limit 1
      )
      returning id, member_id, lead_id`,
-    [sessionId],
+    skip.length ? [sessionId, skip] : [sessionId],
   );
   if (!next.rowCount) return null;
   const row = next.rows[0];
+  if (row.lead_id) {
+    const lvlup = await db.query(
+      `update bookings b set call_reason = 'promoted', confirmed_at = null, confirmed_by = null from class_sessions s
+        where b.id = $1 and s.id = b.session_id and b.kind = 'trial' and s.location_id in ('waunakee', 'eastmad', 'verona', 'deforest') returning b.id`, [row.id],
+    );
+    if (lvlup.rowCount) await syncLead(db, String(row.lead_id));
+  }
   return {
     id: String(row.id),
     memberId: row.member_id ? String(row.member_id) : null,
@@ -272,6 +286,7 @@ export async function createStaffBookings(pool: SqlPool, actor: Actor | null, bo
   const leadIds = Array.isArray(body.leadIds) ? body.leadIds.map(id => assertUuid(String(id))) : [];
   if (!memberIds.length && !leadIds.length) throw new CrmError(400, 'bad_booking', 'Send memberIds or leadIds.');
   try {
+    const movedUp = await settleWaitlist(pool, sessionId);
     const created = await withTx(pool, async client => {
       const session = await client.query(
         `select id, location_id, capacity, waitlist_capacity, status, starts_at, ends_at, title from class_sessions where id = $1 for update`,
@@ -284,6 +299,7 @@ export async function createStaffBookings(pool: SqlPool, actor: Actor | null, bo
       assertClassNotOver(session.rows[0].ends_at, new Date());
       const on = chicagoToday(new Date(session.rows[0].starts_at));
       const rules = await classBookingRules(client, env, school);
+      const access = await classAccessFor(client, sessionId, memberIds, true);
       const saved = [];
       for (const memberId of memberIds) {
         const member = await client.query(`select id, location_id from members where id = $1`, [memberId]);
@@ -292,10 +308,14 @@ export async function createStaffBookings(pool: SqlPool, actor: Actor | null, bo
           throw new CrmError(403, 'no_location_access', 'That membership is not valid at this school.');
         }
         const held = await client.query(
-          `select 1 from bookings where session_id = $1 and member_id = $2 and status in ('booked', 'waitlist') limit 1`,
+          `select id, status from bookings where session_id = $1 and member_id = $2 and status in ('booked', 'waitlist') limit 1`,
           [sessionId, memberId],
         );
-        if (held.rowCount) throw new CrmError(409, 'already_booked', 'Already booked in this class.');
+        // They were waiting, and just got the seat that was open.
+        if (movedUp.has(memberId)) { saved.push({ id: movedUp.get(memberId)!, status: 'booked', memberId, leadId: null }); continue; }
+        const heldId = held.rowCount ? String(held.rows[0].id) : '';
+        const takesSeat = access !== null && held.rows[0]?.status === 'waitlist' && await openSeats(client, sessionId) > 0;
+        if (heldId && !takesSeat) throw new CrmError(409, 'already_booked', 'Already booked in this class.');
         const again = await bookedAgain(client, sessionId, memberId, false);
         const frozen = await membershipFrozenOn(client, memberId, on, school);
         if (holdBlocksVisit(frozen, staffOverrideRequested(body))) {
@@ -310,6 +330,14 @@ export async function createStaffBookings(pool: SqlPool, actor: Actor | null, bo
           overrideReason: body.overrideReason ?? body.override_reason,
           ...rules,
         });
+        await assertClassAccess(client, access, staff, memberId, body.accessReason);
+        if (takesSeat) {
+          await client.query(`update bookings set status = 'booked' where id = $1`, [heldId]);
+          await consumeSessionCredit(client, memberId, on, heldId);
+          if (again) await leaveCheckinToStaff(client, heldId);
+          saved.push({ id: heldId, status: 'booked', memberId, leadId: null });
+          continue;
+        }
         const status = await seatStatus(client, sessionId, Number(session.rows[0].capacity), Number(session.rows[0].waitlist_capacity));
         const row = await client.query(
           `insert into bookings (session_id, kind, member_id, status) values ($1, 'member', $2, $3) returning id, status, member_id`,
@@ -323,12 +351,16 @@ export async function createStaffBookings(pool: SqlPool, actor: Actor | null, bo
         const lead = await client.query(`select id, location_id from leads where id = $1`, [leadId]);
         if (!lead.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
         if (String(lead.rows[0].location_id) !== school) throw new CrmError(403, 'no_location_access', 'That lead is at another school.');
+        const held = await client.query(
+          `select 1 from bookings where session_id = $1 and lead_id = $2 and status in ('booked', 'waitlist') limit 1`, [sessionId, leadId],
+        );
+        if (held.rowCount) throw new CrmError(409, 'already_booked', 'Already booked in this class.');
         const status = await seatStatus(client, sessionId, Number(session.rows[0].capacity), Number(session.rows[0].waitlist_capacity));
         const row = await client.query(
           `insert into bookings (session_id, kind, lead_id, status) values ($1, 'trial', $2, $3) returning id, status, lead_id`,
           [sessionId, leadId, status],
         );
-        await client.query(`update leads set pipeline_status = 'trial_booked' where id = $1`, [leadId]);
+        await syncLead(client, leadId);
         saved.push({ id: row.rows[0].id, status: row.rows[0].status, memberId: null, leadId: row.rows[0].lead_id });
       }
       return { status: 201 as const, body: { bookings: saved, sent: false as boolean, sessionId, school, startsAt: new Date(session.rows[0].starts_at).toISOString(), title: String(session.rows[0].title || '') } };
@@ -357,6 +389,12 @@ async function confirmNewBookings(
   for (const booking of created.bookings) {
     if (booking.status !== 'booked') continue;
     const trial = !booking.memberId && !!booking.leadId;
+    if (trial && isFirstClassSchool(created.school)) {
+      // The school's own switches and the parent's yes to texts decide these.
+      const told = await sendConfirmation(pool, env || {}, [booking.id]);
+      sent += Number(told.email) + Number(told.text);
+      continue;
+    }
     let email = '';
     let phone = '';
     let memberName = '';
@@ -482,11 +520,11 @@ export async function duplicateSession(pool: SqlPool, actor: Actor | null, sessi
       const copy = await client.query(
         `insert into class_sessions (
            template_id, location_id, title, starts_at, ends_at, capacity, status, program,
-           waitlist_capacity, trial_open, age_min, age_max
+           waitlist_capacity, trial_open, trial_program, age_min, age_max
          )
          select template_id, location_id, title, $2::timestamptz,
                 $2::timestamptz + (ends_at - starts_at), capacity, 'scheduled', program,
-                waitlist_capacity, trial_open, age_min, age_max
+                waitlist_capacity, trial_open, trial_program, age_min, age_max
          from class_sessions where id = $1
          returning id`,
         [sessionId, startsAt],
@@ -691,9 +729,10 @@ export async function recordAttendance(pool: SqlPool, actor: Actor | null, body:
         [sessionId, programCode],
       );
     }
+    const accessNote = sessionId ? await doorNote(pool, locationId, memberId, sessionId, attendedOn) : '';
     return {
       status: 201,
-      body: { id: saved.rows[0].id, sessionId: saved.rows[0].session_id, source: saved.rows[0].source, attendedOn },
+      body: { id: saved.rows[0].id, sessionId: saved.rows[0].session_id, source: saved.rows[0].source, attendedOn, ...(accessNote ? { accessNote } : {}) },
     };
   } catch (err) {
     rethrowDb(err);
@@ -736,6 +775,15 @@ export async function releaseNoShows(pool: SqlPool, actor: Actor | null, asOf: D
   const staff = requireStaff(actor);
   if (staff.role !== 'admin' && staff.role !== 'staff') throw new CrmError(403, 'forbidden', 'Staff only.');
   return withTx(pool, async client => {
+    // The classes and everybody who may move up, before the first seat, so two jobs cannot block each other.
+    const late = await client.query(
+      `/* class-access */ select distinct b.session_id::text as id from bookings b join class_sessions s on s.id = b.session_id join locations l on l.id = s.location_id
+        where b.status = 'booked' and l.class_limits_on and l.no_show_grace_min is not null
+          and s.starts_at + (l.no_show_grace_min * interval '1 minute') <= $1::timestamptz
+          and not exists (select 1 from attendance a where a.session_id = b.session_id and a.status = 'present' and (a.member_id = b.member_id or a.lead_id = b.lead_id))`,
+      [asOf.toISOString()],
+    );
+    await lockForRoom(client, { sessionIds: late.rows.map(row => String(row.id)) });
     const due = await client.query(
       `select b.id, b.session_id, b.member_id, b.lead_id, s.location_id, s.starts_at, l.no_show_grace_min
        from bookings b
@@ -744,6 +792,8 @@ export async function releaseNoShows(pool: SqlPool, actor: Actor | null, asOf: D
        where b.status = 'booked'
          and l.no_show_grace_min is not null
          and s.starts_at + (l.no_show_grace_min * interval '1 minute') <= $1::timestamptz
+         -- A free first class is marked here or not here by staff. Releasing it would lose the record.
+         and not (b.kind = 'trial' and b.lead_id is not null and l.id in ('waunakee', 'eastmad', 'verona', 'deforest'))
          and not exists (
            select 1 from attendance a
            where a.session_id = b.session_id

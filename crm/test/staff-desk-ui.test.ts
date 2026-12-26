@@ -46,23 +46,31 @@ test('a class list checks a student into that class', async () => {
   assert.equal(page.posts('/v1/checkins')[0].body.sessionId, CLASS);
 });
 
+test('a missed class that counts can be canceled on the class list, after a second press', async () => {
+  const SEAT = 'b0000000-0000-4000-8000-0000000000b7';
+  let gone = false;
+  const row = (over = {}) => ({ id: SEAT, memberId: ANA, firstName: 'Ana', lastName: '<b>Alder', status: 'released', checkedInAt: null, attendance: null, ...over });
+  const page = await desk('#today', call => call.path === `/v1/schedule/sessions/${CLASS}/roster` ? ok({ roster: gone ? [] : [row({ missed: true, accessNote: '' }), row({ id: 'x', memberId: 'x', firstName: 'Old', lastName: 'Way' })] })
+    : call.path === `/v1/bookings/${SEAT}/cancel` ? (gone = true, ok({ cancelled: true, promotedBookingId: null })) : undefined);
+  await page.click('class-open', { 'data-id': CLASS });
+  // Early in the day the class is also open on the page behind the list.
+  assert.deepEqual([...new Set([...page.html().matchAll(/data-act="missed-ask"[^>]*data-id="([^"]+)"/g)].map(found => found[1]))], [SEAT], 'only on the row the server marked');
+  assert.doesNotMatch(page.html(), /<b>Alder/);
+  await page.click('missed-ask', { 'data-id': SEAT });
+  assert.equal(page.posts(`/v1/bookings/${SEAT}/cancel`).length, 0);
+  assert.match(page.text(), /Cancel this booking\? Then it does not use up a class\./);
+  await page.click('missed-cancel', { 'data-id': SEAT });
+  assert.equal(page.posts(`/v1/bookings/${SEAT}/cancel`).length, 1);
+  assert.match(page.text(), /Booking canceled\. It does not use up a class now\./);
+  assert.doesNotMatch(page.html(), /missed-ask/);
+});
+
 test('the door desk finds a real student and checks them in', async () => {
   const page = await desk('#door', checkin(() => recorded));
   page.typeInto('ci-q', 'ald');
   await page.settle();
   assert.match(page.text(), /Ana Alder/);
   await page.click('ci-go', who);
-  assert.equal(page.posts('/v1/checkins').length, 1);
-  assert.match(page.text(), /In at 4:32 PM/);
-});
-
-test('Find checks in the student it found', async () => {
-  const page = await desk('#today', checkin(() => recorded));
-  await page.click('cmd-open');
-  page.typeInto('cmd-q', 'ana');
-  await page.settle();
-  assert.match(page.text(), /Check in Ana Alder/);
-  await page.click('cmd-go', { 'data-kind': 'checkin', 'data-id': ANA });
   assert.equal(page.posts('/v1/checkins').length, 1);
   assert.match(page.text(), /In at 4:32 PM/);
 });
@@ -133,17 +141,43 @@ test('booking a student without a card asks for a reason, then sends it', async 
   assert.match(page.text(), /Booked:/);
 });
 
+test('a class past the membership asks for a short reason, and the reason goes with that class only', async () => {
+  const says = 'Ana Alder: Class 3 this week. The membership gives 2. Write a short reason to book anyway.';
+  const page = await booking(body => body.accessReason ? ok({ bookings: [{ id: 'b', status: 'booked' }] }, 201) : refuse(409, 'class_access_reason', says));
+  await page.click('cb-book', { 'data-id': ANA });
+  assert.ok(page.text().includes(says));
+  assert.match(page.text(), /Reason for the extra class.*Book anyway/);
+  await page.click('cb-book', { 'data-id': ANA });
+  assert.equal(page.posts(BOOK).length, 1, 'an empty reason is not sent');
+  page.fields['cb-limit'] = 'Makeup';
+  await page.click('cb-book', { 'data-id': ANA });
+  assert.deepEqual(page.posts(BOOK)[1].body, { memberId: ANA, accessReason: 'Makeup' });
+  assert.match(page.text(), /Booked:/);
+  assert.doesNotMatch(page.text(), /Reason for the extra class/);
+});
+
+test('a check-in past the membership is saved, and the note is shown beside it', async () => {
+  const page = await desk('#members', checkin(() => ({ ...recorded, body: { ...(recorded.body as object), accessNote: 'Class 3 this week. The <b>membership</b> gives 2.' } })));
+  await page.click('open', { 'data-id': ANA });
+  await page.click('ci-go', who);
+  assert.match(page.text(), /Ana Alder In at 4:32 PM/);
+  assert.match(page.html(), /class="ci-note">Class 3 this week\. The &lt;b&gt;/);
+});
+
 test('booking says waitlist, refused, or no answer exactly as the server did', async () => {
   for (const [reply, says] of [
     [ok({ bookings: [{ id: 'b', status: 'waitlist' }] }, 201), /On the waitlist for/],
     [refuse(409, 'no_payment_method', 'Add a card first.'), /Add a card first\. Nothing was booked/],
     [refuse(403, 'forbidden', 'Your login cannot book classes.'), /Nothing was booked/],
+    [refuse(409, 'account_check', 'Something on this account needs a look before booking. Ask an owner.'), /needs a look before booking\. Ask an owner\. Nothing was booked/],
+    [refuse(409, 'override_reason_required', 'Something on this account needs a look. Write a reason to book anyway.'), /needs a look\. Write a reason to book anyway\./],
     [OFFLINE, /The CRM did not answer/],
   ] as [Reply, RegExp][]) {
     const page = await booking(() => reply);
     await page.click('cb-book', { 'data-id': ANA });
     assert.match(page.text(), says);
     assert.doesNotMatch(page.text(), /Booked:/);
+    if (/needs a look/.test(says.source)) assert.doesNotMatch(page.text(), /past-due/, 'payments are not on this login there');
   }
 });
 
@@ -259,7 +293,7 @@ test('a refusal is shown even when another student’s profile is open', async (
   await page.click('cmd-open');
   page.typeInto('cmd-q', 'ana');
   await page.settle();
-  await page.click('cmd-go', { 'data-kind': 'checkin', 'data-id': ANA });
+  await page.click('ci-go', who);
   assert.equal(page.posts('/v1/checkins').length, 1);
   assert.match(page.html(), /class="drawer"/);
   assert.match(page.text(), /Ana Alder needs to sign a waiver first\. Nothing was recorded/);
@@ -324,7 +358,7 @@ test('a profile opened without the member list waits for the student’s own sch
     : call.path !== detail ? undefined : broken ? refuse(500, 'internal') : ok({ ...full(detail).body as object, locationId: 'verona' }));
   await page.click('class-open', { 'data-id': CLASS });
   await page.click('open-member', { 'data-id': ANA, 'data-name': 'Ana Alder' });
-  const profile = () => page.html().slice(page.html().indexOf('class="drawer"'), page.html().indexOf('roster-sheet'));
+  const profile = () => page.html().slice(page.html().indexOf('class="drawer"'));
   assert.match(profile(), /<h1>Ana Alder<\/h1>/);
   assert.doesNotMatch(profile(), /data-act="(ci-go|profile-charge|cb-book)"/);
   assert.doesNotMatch(profile(), /Waunakee/);
@@ -340,6 +374,28 @@ test('picking a school on the radar does not hide absent students on Today', asy
   assert.match(page.text(), /No students in this filter/);
   await page.click('tab', { 'data-tab': 'today' });
   assert.match(page.text(), /1 student has been away 14 days or more/);
+});
+
+test('Today says apart who has been away and who has no class on record', async () => {
+  const sum = { urgent: 5, away: 3, noClass: 2, bySchool: [{ locationId: 'waunakee', urgent: 5, away: 1, noClass: 2 }] };
+  const page = await desk('#today', call => call.path === '/v1/retention-radar' ? ok({ rows: [], summary: sum }) : undefined);
+  assert.match(page.text(), /3 students have been away 14 days or more/);
+  assert.match(page.text(), /2 students have no class on record/);
+  assert.doesNotMatch(page.text(), /5 students/);
+});
+
+test('a note is saved once, also when Add note is tapped twice, and a note that did not save can be sent again', async () => {
+  let bad = true;
+  const page = await desk('#member/' + ANA, call => call.method === 'POST' && call.path.endsWith('/notes') ? (bad ? { status: 500, body: {} } : ok({ id: 'n9' })) : undefined);
+  const notes = () => page.sent.filter(row => row.method === 'POST' && row.path.endsWith('/notes')).length;
+  page.typeInto('note-add-body', 'Mom called', { 'data-note-for': ANA });
+  page.click('note-add');
+  await page.click('note-add');
+  assert.equal(notes(), 1);
+  bad = false;
+  page.click('note-add');
+  await page.click('note-add');
+  assert.equal(notes(), 2, 'the first one was refused, so it may be sent again');
 });
 
 test('a cancellation or link that did not load is never reported as none', async () => {

@@ -20,6 +20,7 @@ import { addDays } from './holds.ts';
 import { endMembership, ownMemberships, refuseOverFamilyHold } from './billing-schedule.ts';
 import { recordApprovedHoldFreeze } from './membership-lifecycle.ts';
 import { CrmError } from './errors.ts';
+import { dropIntroCredit } from './intro-credit.ts';
 import { assertPublicWriteLimits, type PublicGuardEnv } from './public-guard.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { assertHoldLimits, cancelNoticeDays } from './school-settings-read.ts';
@@ -647,6 +648,7 @@ export async function runDueCancellations(pool: SqlPool, input: {
           endsOn: endsOnForCancel(row.effective_on, row.prior_ends_on ? String(row.prior_ends_on) : null),
           today: input.asOf,
         });
+        await dropIntroCredit(client, { membershipId: String(row.membership_id), by: input.actorEmail });
         // A student with no other plan has left. One with another plan is still a member.
         await client.query(
           `update members m

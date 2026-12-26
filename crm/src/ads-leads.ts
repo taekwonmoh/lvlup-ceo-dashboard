@@ -237,7 +237,7 @@ export function hasAdClick(attr: Record<string, string>): boolean {
   return CLICK_KEYS.some(key => Boolean(attr[key]));
 }
 
-function phone10(phone: string | null): string {
+export function phone10(phone: string | null): string {
   const digits = String(phone || '').replace(/\D/g, '');
   if (digits.length < 10) return '';
   return digits.slice(-10);
@@ -607,6 +607,8 @@ export function conversionEvents(input: {
   leadActionId?: string | null;
   trialActionId?: string | null;
   enrollActionId?: string | null;
+  /** The id the web page gave its own ad event, so the ad account counts the two as one. */
+  sharedEventId?: string | null;
 }): ConversionEvent[] {
   const em = hashEmail(input.email);
   const ph = hashPhone(input.phone);
@@ -621,11 +623,11 @@ export function conversionEvents(input: {
   const googleAction = input.stage === 'lead' ? input.leadActionId : input.stage === 'trial' ? input.trialActionId : input.enrollActionId;
   const out: ConversionEvent[] = [];
   for (const name of metaNames) {
-    const eventId = `meta:${name}:${input.leadId}`;
+    const eventId = `meta:${name}:${input.sharedEventId || input.leadId}`;
     const data: Record<string, unknown> = {
       event_name: name,
       event_time: input.eventTime,
-      event_id: eventId,
+      event_id: input.sharedEventId || eventId,
       action_source: input.actionSource,
       user_data: userData,
     };
@@ -638,7 +640,7 @@ export function conversionEvents(input: {
     });
   }
   const click = input.gclid || input.gbraid || input.wbraid || null;
-  const eventId = `google:${googleName}:${input.leadId}`;
+  const eventId = `google:${googleName}:${input.sharedEventId || input.leadId}`;
   const conversion: Record<string, unknown> = {
     conversionAction: googleAction && input.customerId ? `customers/${input.customerId}/conversionActions/${googleAction}` : null,
     conversionDateTime: googleDateTime(input.eventTime),
@@ -673,6 +675,7 @@ export async function queueAdStage(db: Sql, input: {
   email?: string | null;
   phone?: string | null;
   valueCents?: number | null;
+  sharedEventId?: string | null;
 }): Promise<number> {
   const lead = await db.query(`select email, phone, source from leads where id = $1`, [input.leadId]);
   const row = lead.rows[0] as { email?: string | null; phone?: string | null; source?: string | null } | undefined;
@@ -701,6 +704,7 @@ export async function queueAdStage(db: Sql, input: {
     leadActionId: cfg?.google_lead_action_id == null ? null : String(cfg.google_lead_action_id),
     trialActionId: cfg?.google_trial_action_id == null ? null : String(cfg.google_trial_action_id),
     enrollActionId: cfg?.google_enroll_action_id == null ? null : String(cfg.google_enroll_action_id),
+    sharedEventId: input.sharedEventId,
   });
   let n = 0;
   for (const event of events) {

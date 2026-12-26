@@ -6,6 +6,7 @@
  *   GET   /v1/settings/:locationId/history
  *   POST  /v1/settings/:locationId/plans      a new membership
  *   PATCH /v1/settings/:locationId/plans/:id  { version, changes }
+ *   POST  /v1/settings/:locationId/placements which membership a student is in (membership-placement.ts)
  *
  * Every value shown is the one the CRM obeys now. A section that was never saved
  * keeps today's behaviour, and the first save stores all of its values. The version
@@ -31,8 +32,12 @@ import { checkinEnabled, type DoorCheckinEnv } from './door-checkin.ts';
 import { CrmError } from './errors.ts';
 import { eventPaymentsOn, saveEventPayments } from './event-orders.ts';
 import { isGoNinja } from './go-ninja.ts';
+import { introMonths, introSetting } from './intro-credit.ts';
+import { placementView, savePlacement } from './membership-placement.ts';
+import type { Queryable } from './payment-link.ts';
 import { inGroups, TUITION_INTERVALS } from './plan-offers.ts';
 import { loadMerchantFee } from './pos-method.ts';
+import { newCardOn, saveNewCardOn } from './pos-new-card.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { reviewLinkInForce, saveReviewLink } from './review-link.ts';
 import { noticePolicyFromEnv, type HoldCancelEnv } from './scheduled-cancel.ts';
@@ -138,6 +143,7 @@ const CHECKS: Record<SettingsSection, Record<string, Check>> = {
     bankBps: percent('The bank fee', FEE_LIMITS.bankBps, 100),
     bankFixedCents: cents('The fixed part of the bank fee', FEE_LIMITS.bankFixedCents),
     eventPayments: flag('Take payment online for events'),
+    deskNewCard: flag('Take a new card at the register'),
   },
   memberships: {
     cancelNoticeDays: whole('Cancellation notice', 0, 365),
@@ -160,7 +166,7 @@ const CHECKS: Record<SettingsSection, Record<string, Check>> = {
 
 const FEE_KEYS = ['passFee', 'cardBps', 'cardFixedCents', 'bankBps', 'bankFixedCents'];
 /** Tax and fees change what every family pays, so only an owner edits them. */
-const OWNER_KEYS = [...FEE_KEYS, 'shopTaxMilli', 'eventPayments'];
+const OWNER_KEYS = [...FEE_KEYS, 'shopTaxMilli', 'eventPayments', 'deskNewCard'];
 /** Kept on the school's own row, not with the booking rules, so turning it on saves no booking rule. */
 const AUTO_CHECKIN_KEYS = ['autoCheckin', 'autoCheckinFrom'];
 
@@ -223,6 +229,7 @@ async function inForce(db: Sql, env: Env, locationId: string, section: SettingsS
         bankBps: fee.achFeeBps,
         bankFixedCents: fee.achFeeCents,
         eventPayments: await eventPaymentsOn(db, locationId),
+        deskNewCard: await newCardOn(db, locationId),
       },
       saved: true,
     };
@@ -292,6 +299,7 @@ async function store(db: Sql, env: Env, locationId: string, section: SettingsSec
       if (!updated.rowCount) throw new CrmError(409, 'no_card_account', 'This school has no card account set up yet, so its fee cannot be saved.');
     }
     if (changed(['shopTaxMilli'])) await saveShopTax(db, locationId, next.shopTaxMilli as number, by);
+    if (changed(['deskNewCard'])) await saveNewCardOn(db, locationId, next.deskNewCard as boolean);
     if (changed(['eventPayments'])) await saveEventPayments(db, locationId, next.eventPayments as boolean, by);
     return;
   }
@@ -376,7 +384,7 @@ export async function saveSettings(
   const staff = assertSettingsAccess(actor, locationId, { money: name === 'payments' });
   const changes = cleanChanges(CHECKS[name], body.changes);
   if (OWNER_KEYS.some(key => key in changes) && !isOwnerActor(staff)) {
-    throw new CrmError(403, 'owner_only', 'Only an owner can change sales tax, fees, or online event payments.');
+    throw new CrmError(403, 'owner_only', 'Only an owner can change sales tax, fees, online event payments, or new cards at the register.');
   }
   if (name === 'memberships' && isGoNinja(locationId) && changes.familyHolds === true) {
     throw new CrmError(409, 'go_ninja', 'Go Ninja classes are sold by the session, so families cannot place holds there. This stays off.');
@@ -384,7 +392,7 @@ export async function saveSettings(
   if (AUTO_CHECKIN_KEYS.some(key => key in changes) && !isOwnerActor(staff)) {
     throw new CrmError(403, 'owner_only', 'Only an owner can change automatic check-in.');
   }
-  if (changes.eventPayments === true) await assertCardsWorkOnline(pool, env, locationId);
+  if (changes.eventPayments === true || changes.deskNewCard === true) await assertCardsWorkOnline(pool, env, locationId);
   await withTx(pool, async db => {
     await lockSchool(db, locationId);
     const current = await inForce(db, env, locationId, name);
@@ -464,7 +472,7 @@ async function statusView(db: Sql, env: Env, locationId: string) {
 
 export async function readSettings(pool: SqlPool, actor: Actor | null, env: Env, locationId: string): Promise<Result> {
   const staff = assertSettingsAccess(actor, locationId);
-  const money = canSeeMoney(staff);
+  const money = canSeeMoney(staff, locationId);
   const sections: Values = {};
   for (const section of SECTIONS) {
     if (section === 'payments' && !money) continue;
@@ -491,7 +499,7 @@ async function readHistory(pool: SqlPool, actor: Actor | null, locationId: strin
         and ($3 or section not in ('payments', 'plans'))
       order by changed_at desc
       limit 200`,
-    [locationId, isOwnerActor(staff), canSeeMoney(staff)],
+    [locationId, isOwnerActor(staff), canSeeMoney(staff, locationId)],
   );
   return {
     status: 200,
@@ -540,13 +548,15 @@ function planValues(row: Record<string, any>): Values {
 function planView(row: Record<string, any>) {
   return {
     ...planValues(row),
+    active: row.active !== false,
+    offered: row.offered === true,
     id: String(row.id),
     version: versionOf(planValues(row)),
     name: String(row.name),
     priceCents: Number(row.amount_cents),
     program: row.program,
     programName: PLAN_PROGRAMS[row.program] || row.program,
-    interval: row.interval,
+    interval: String(row.interval),
     members: Number(row.members) || 0,
   };
 }
@@ -560,10 +570,18 @@ async function listPlans(db: Sql, locationId: string) {
 export async function membershipsView(pool: SqlPool, actor: Actor, locationId: string): Promise<Result> {
   let canChange = true;
   try { assertSettingsAccess(actor, locationId, { money: true }); } catch { canChange = false; }
-  const plans = (await listPlans(pool, locationId)).map(plan => ({ ...plan, amountCents: plan.priceCents, name: plan.name }));
+  const plans = inGroups((await listPlans(pool, locationId)).map(plan => ({ ...plan, amountCents: plan.priceCents })));
+  const selling = plans.filter(plan => plan.offered && plan.active);
+  // An old price with one member on it says what that member pays. A school with nothing for sale still enrolls from the old list.
+  const shown = canSeeMoney(actor, locationId) || !selling.length ? plans : selling;
   return {
     status: 200,
-    body: { locationId, plans: inGroups(plans), can: { change: canChange, oldPrices: canSeeMoney(actor) } },
+    body: {
+      locationId, plans: shown, can: { change: canChange, oldPrices: canSeeMoney(actor, locationId) },
+      placement: await placementView(pool, actor, locationId, plans, canChange),
+      // An LVLUP offer. Go Ninja has none.
+      ...(isGoNinja(locationId) ? {} : { introCredit: { ...await introSetting(pool as unknown as Queryable, locationId), ...(canSeeMoney(actor, locationId) ? { months: await introMonths(pool as unknown as Queryable, locationId) } : {}) } }),
+    },
   };
 }
 
@@ -692,7 +710,7 @@ async function savePlan(
 export function isSchoolSettingsPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'settings' || !parts[2]) return false;
   if (method === 'GET') return parts.length === 3 || (parts.length === 4 && parts[3] === 'history');
-  if (method === 'POST') return parts.length === 4 && parts[3] === 'plans';
+  if (method === 'POST') return parts.length === 4 && (parts[3] === 'plans' || parts[3] === 'placements');
   return method === 'PATCH' && (parts.length === 4 || (parts.length === 5 && parts[3] === 'plans'));
 }
 
@@ -705,6 +723,7 @@ export async function handleSchoolSettings(ctx: {
   if (!isLocationId(locationId)) throw new CrmError(404, 'not_found', 'Unknown school.');
   if (method !== 'GET' && findCardPayload(body)) throw new CrmError(400, 'card_not_allowed', 'Settings cannot hold card details.');
   if (method === 'GET') return parts[3] ? readHistory(pool, actor, locationId) : readSettings(pool, actor, env, locationId);
+  if (method === 'POST' && parts[3] === 'placements') return savePlacement(pool, actor, locationId, () => listPlans(pool, locationId), body);
   if (method === 'POST') return createPlan(pool, actor, locationId, body);
   if (parts[3] === 'plans') return savePlan(pool, actor, locationId, String(parts[4] || ''), body);
   return saveSettings(pool, actor, env, locationId, parts[3], body);

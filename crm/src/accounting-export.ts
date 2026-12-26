@@ -47,7 +47,8 @@ import {
   type QboLedgerLine,
 } from './qbo-export.ts';
 import { readCatalog, type MapPool } from './qbo-export-routes.ts';
-import { importedCentsSql, importedInLedgerSql, importedPaidSql } from './payments-ledger.ts';
+import { orderItemsSql, orderListedSql, shopRowCountsSql } from './gymdesk-orders.ts';
+import { importedCentsSql, importedInLedgerSql, importedPaidSql, importedPriceSql, importedTotalSql, movedMoneySql } from './payments-ledger.ts';
 import { paymentsCsv } from './payments-export.ts';
 import type { SqlPool } from './query.ts';
 import {
@@ -561,7 +562,7 @@ function reportCsv(rows: SalesTaxReportRow[], totals: SalesTaxReportRow): string
 async function readLedgerPayments(pool: SqlPool, from: string, to: string, locations: string[]) {
   try {
     const res = await pool.query(
-      `select location_id, kind, amount_cents, (entry_type = 'payment' and line_no = 1) as counts,
+      `select location_id, kind, amount_cents, (entry_type = 'payment' and line_no = 1) as counts, paid_on::text as on_day, description, invoice_number as invoice, 'crm' as source,
               case when needs_details
                      or (tax_cents = 0 and method in ('cash', 'check') and kind in ('retail', 'gn_retail'))
                    then null else tax_cents end as tax_cents
@@ -581,9 +582,10 @@ async function readLedgerPayments(pool: SqlPool, from: string, to: string, locat
 async function readPaidPayments(pool: SqlPool, from: string, to: string, locations: string[]) {
   try {
     const res = await pool.query(
-      `select location_id, kind, ${importedCentsSql('imported_payments')} as amount_cents, ${importedCentsSql('imported_payments', 'tax_cents')} as tax_cents
+      `select location_id, kind, ${importedCentsSql('imported_payments')} as amount_cents, ${importedCentsSql('imported_payments', 'tax_cents')} as tax_cents,
+              paid_on::text as on_day, description, invoice_ref as invoice, 'gymdesk' as source
          from imported_payments
-        where ${importedPaidSql('imported_payments')}
+        where ${importedPaidSql('imported_payments')} and ${movedMoneySql('kind')}
           and paid_on >= $1::date and paid_on <= $2::date
           and location_id = any($3::text[])
           and not ${importedInLedgerSql('imported_payments')}`,
@@ -594,7 +596,7 @@ async function readPaidPayments(pool: SqlPool, from: string, to: string, locatio
     if (!dbMissing(err)) throw err;
     try {
       const res = await pool.query(
-        `select location_id, kind, amount_cents, null::integer as tax_cents
+        `select location_id, kind, amount_cents, null::integer as tax_cents, paid_on::text as on_day
            from imported_payments
           where lower(coalesce(status, '')) = 'paid'
             and paid_on >= $1::date and paid_on <= $2::date
@@ -609,9 +611,53 @@ async function readPaidPayments(pool: SqlPool, from: string, to: string, locatio
   }
 }
 
+/** GymDesk shop orders, each one once: not one that is also a GymDesk payment or in the ledger. The same orders Transactions lists. */
+async function readShopOrders(pool: SqlPool, from: string, to: string, locations: string[]) {
+  try {
+    const res = await pool.query(
+      `select o.location_id, 'retail' as kind, ${importedCentsSql('o')} as amount_cents, ${importedCentsSql('o', 'tax_cents')} as tax_cents,
+              o.sold_on::text as on_day, ${orderItemsSql('o')} as description, coalesce(nullif(o.invoice_ref, ''), o.order_number) as invoice, 'gymdesk' as source
+         from imported_shop_orders o
+        where ${importedPaidSql('o')} and o.sold_on >= $1::date and o.sold_on <= $2::date
+          and o.location_id = any($3::text[]) and ${orderListedSql('o')}`,
+      [from, to, locations],
+    );
+    return (res.rows || []) as Array<Record<string, unknown>>;
+  } catch (err) {
+    if (!dbMissing(err)) throw err;
+    return [];
+  }
+}
+
 /**
- * Simple Billing sales-tax report. Gross sales come from paid imported payments and the
- * CRM's payments ledger, before tax and fees. Refund rows subtract.
+ * Older GymDesk shop rows with no order and no payment beside them. Revenue counts them. They have
+ * no invoice, so Transactions and this report cannot list them, and the page says how many there are.
+ */
+export async function unlistedSales(pool: SqlPool, from: string, to: string, locations: string[]): Promise<Array<{ locationId: string; count: number; salesCents: number; taxCents: number; totalCents: number }>> {
+  try {
+    return (await pool.query(
+      `select s.location_id, count(*)::int as n, coalesce(sum(greatest(${importedPriceSql('s')}, ${importedTotalSql('s')})), 0)::bigint as total, coalesce(sum(${importedPriceSql('s')}), 0)::bigint as cents, coalesce(sum(s.tax_cents), 0)::bigint as tax
+         from imported_pro_shop_sales s
+        where lower(s.status) = 'paid' and ${shopRowCountsSql('s')} and s.sold_on >= $1::date and s.sold_on <= $2::date and s.location_id = any($3::text[])
+          and not exists (select 1 from imported_payments p where p.location_id = s.location_id and p.paid_on = s.sold_on and ${importedPaidSql('p')}
+                            and ${importedTotalSql('p')} = ${importedTotalSql('s')} and coalesce(p.gymdesk_member_id, '') = coalesce(s.gymdesk_member_id, ''))
+        group by s.location_id`,
+      [from, to, locations],
+    )).rows.map(row => ({ locationId: String(row.location_id), count: Number(row.n) || 0, salesCents: Number(row.cents) || 0, taxCents: Number(row.tax) || 0, totalCents: Number(row.total) || 0 }));
+  } catch (err) {
+    if (!dbMissing(err)) throw err;
+    return [];
+  }
+}
+
+/** How many sales the page lists. The totals always have all of them. */
+const LISTED_SALES = 2000;
+
+/**
+ * Simple Billing sales-tax report. Gross sales come from paid imported payments, GymDesk shop
+ * orders, and the CRM's payments ledger, before tax and fees. Refund rows subtract. The rows are
+ * the ones Transactions lists, so its Sales tax column adds up to the same number, less the tax
+ * of what GymDesk gave back.
  * Tax collected is the recorded tax_cents on those rows. A payment with no
  * recorded tax adds $0.00 collected — the report never estimates a tax amount.
  * Taxable vs exempt follows a recorded tax amount when present; otherwise the
@@ -628,8 +674,11 @@ export async function salesTaxReport(pool: SqlPool, input: SalesTaxReportInput):
 
   const payments = [
     ...await readPaidPayments(pool, input.from, input.to, scope.locations),
+    ...await readShopOrders(pool, input.from, input.to, scope.locations),
     ...await readLedgerPayments(pool, input.from, input.to, scope.locations),
   ];
+  const unlisted = (await unlistedSales(pool, input.from, input.to, scope.locations))
+    .reduce((sum, row) => ({ count: sum.count + row.count, salesCents: sum.salesCents + row.salesCents, taxCents: sum.taxCents + row.taxCents }), { count: 0, salesCents: 0, taxCents: 0 });
   const rates: Record<string, { ratePercent: number; categories: TaxCategoryToggles | null }> = {};
   for (const id of scope.locations) {
     try {
@@ -648,6 +697,12 @@ export async function salesTaxReport(pool: SqlPool, input: SalesTaxReportInput):
   const byLoc: Record<string, SalesTaxReportRow> = {};
   for (const id of scope.locations) byLoc[id] = emptyReportRow(id, rates[id]?.ratePercent || 0);
 
+  type Month = { month: string; locationId: string; taxableSalesCents: number; exemptSalesCents: number; taxCollectedCents: number };
+  const months = new Map<string, Month>();
+  const sales: Array<{ on: string; locationId: string; description: string; invoice: string; source: string; salesCents: number; taxCents: number | null }> = [];
+  let noTaxSaved = { count: 0, salesCents: 0 };
+  let zeroTax = { count: 0, salesCents: 0 };
+
   for (const raw of payments) {
     const locationId = String(raw.location_id || '');
     const row = byLoc[locationId];
@@ -657,19 +712,26 @@ export async function salesTaxReport(pool: SqlPool, input: SalesTaxReportInput):
     // A ledger payment has one row per item, and a refund is not another payment.
     if (raw.counts !== false) row.paymentCount += 1;
     const recorded = raw.tax_cents != null && raw.tax_cents !== '';
-    if (recorded) {
-      const tax = Number(raw.tax_cents) || 0;
-      row.taxCollectedCents += tax;
-      row.recordedTaxCents += tax;
-      if (tax !== 0) row.taxableSalesCents += amount;
-      else row.exemptSalesCents += amount;
-    } else {
-      if (raw.counts !== false) row.unrecordedTaxCount += 1;
-      const taxable = categoryTaxable(paymentTaxCategory(String(raw.kind || '')), rates[locationId]?.categories);
-      if (taxable) row.taxableSalesCents += amount;
-      else row.exemptSalesCents += amount;
+    const tax = recorded ? Number(raw.tax_cents) || 0 : 0;
+    const taxed = recorded ? tax !== 0 : categoryTaxable(paymentTaxCategory(String(raw.kind || '')), rates[locationId]?.categories);
+    const on = String(raw.on_day || '').slice(0, 10);
+    if (on) {
+      const key = on.slice(0, 7) + ' ' + locationId;
+      const month = months.get(key) || { month: on.slice(0, 7), locationId, taxableSalesCents: 0, exemptSalesCents: 0, taxCollectedCents: 0 };
+      month[taxed ? 'taxableSalesCents' : 'exemptSalesCents'] += amount;
+      month.taxCollectedCents += tax;
+      months.set(key, month);
     }
+    if (taxed && amount) sales.push({ on, locationId, description: String(raw.description || ''), invoice: String(raw.invoice || ''), source: String(raw.source || ''), salesCents: amount, taxCents: recorded ? tax : null });
+    if (taxed && !recorded && amount) noTaxSaved = { count: noTaxSaved.count + 1, salesCents: noTaxSaved.salesCents + amount };
+    if (recorded && !tax && amount > 0 && raw.source === 'gymdesk' && paymentTaxCategory(String(raw.kind || '')) === 'proshop') zeroTax = { count: zeroTax.count + 1, salesCents: zeroTax.salesCents + amount };
+    row.taxCollectedCents += tax;
+    row.recordedTaxCents += tax;
+    if (!recorded && raw.counts !== false) row.unrecordedTaxCount += 1;
+    if (taxed) row.taxableSalesCents += amount;
+    else row.exemptSalesCents += amount;
   }
+  sales.sort((a, b) => b.on.localeCompare(a.on) || a.locationId.localeCompare(b.locationId) || a.invoice.localeCompare(b.invoice));
 
   const rows = scope.locations.map(id => {
     const row = byLoc[id];
@@ -728,6 +790,16 @@ export async function salesTaxReport(pool: SqlPool, input: SalesTaxReportInput):
         unrecordedTaxCount: totals.unrecordedTaxCount,
         taxSource: totals.taxSource,
       },
+      /** One row for each school and month, oldest first. */
+      months: [...months.values()].sort((a, b) => a.month.localeCompare(b.month) || scope.locations.indexOf(a.locationId) - scope.locations.indexOf(b.locationId)),
+      /** The taxed sales behind the totals, newest first. A null tax was never saved. */
+      sales: sales.slice(0, LISTED_SALES),
+      salesCount: sales.length,
+      /** Shop sales with no tax saved. They are in the taxed sales and add nothing to the tax. */
+      noTaxSaved,
+      /** GymDesk shop sales it saved with $0.00 tax. They are in the exempt sales, because the tax was saved, and somebody should know. */
+      zeroTax,
+      unlisted,
       note,
       csv,
       filename: `sales-tax-report-${tag}-${stamp}.csv`,

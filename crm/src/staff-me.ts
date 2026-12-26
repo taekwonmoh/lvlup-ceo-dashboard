@@ -5,8 +5,10 @@
  * returns the display name, first name, role, and school grants. It never
  * returns a sample name. Read-only.
  */
-import { assertStaff, type Actor } from './auth.ts';
+import { assertStaff, moneySchoolsOnly, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
+import { schoolsOn } from './first-class.ts';
+import { canCancelClass, canTakeCash } from './owner-rules.ts';
 import type { SqlPool } from './query.ts';
 import { canEnroll, platformRoleOf } from './scope.ts';
 
@@ -21,6 +23,14 @@ export type StaffMe = {
   canFinance: boolean;
   canEnroll: boolean;
   access: Actor['access'] | null;
+  /** Only an owner records cash and paper checks. */
+  canTakeCash: boolean;
+  /** A manager or an owner cancels a class or closes a day. */
+  canCancelClass: boolean;
+  /** Schools whose free first classes families book on the website, so staff can send that page. */
+  freeClassSchools: string[];
+  /** The schools where this login has the money side. Null means all of its schools. */
+  moneySchools: string[] | null;
 };
 
 export function isStaffMePath(method: string, parts: string[]): boolean {
@@ -62,7 +72,7 @@ export async function lookupStaffProfile(pool: SqlPool, email: string): Promise<
   }
 }
 
-export function staffMeFromActor(actor: Actor, profile: { name: string; homeLocationId: string | null }): StaffMe {
+export function staffMeFromActor(actor: Actor, profile: { name: string; homeLocationId: string | null }, freeClassSchools: string[] = []): StaffMe {
   const name = profile.name;
   const firstName = firstNameOf(name, actor.email);
   const allSchools = actor.role === 'admin' && actor.locationIds.length === 0;
@@ -77,6 +87,10 @@ export function staffMeFromActor(actor: Actor, profile: { name: string; homeLoca
     canFinance: actor.canFinance === true,
     canEnroll: canEnroll(platformRoleOf(actor)),
     access: actor.access ?? null,
+    canTakeCash: canTakeCash(actor),
+    canCancelClass: canCancelClass(actor),
+    freeClassSchools,
+    moneySchools: moneySchoolsOnly(actor),
   };
 }
 
@@ -84,7 +98,7 @@ export async function staffMe(pool: SqlPool, actor: Actor | null): Promise<{ sta
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
   const profile = await lookupStaffProfile(pool, actor.email);
-  return { status: 200, body: staffMeFromActor(actor, profile) };
+  return { status: 200, body: staffMeFromActor(actor, profile, await schoolsOn(pool)) };
 }
 
 export async function actorWithStaffName(pool: SqlPool, actor: Actor): Promise<Actor & { name: string; firstName: string }> {

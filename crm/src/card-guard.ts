@@ -5,6 +5,29 @@
  * reuse it without a circular import.
  */
 
+const checkDigitOk = (digits: string) => [...digits].reverse().reduce((total, digit, at) => {
+  const n = at % 2 ? Number(digit) * 2 : Number(digit);
+  return total + (n > 9 ? n - 9 : n);
+}, 0) % 10 === 0;
+
+/**
+ * A card number inside other text, such as a name or a description: typed, with or without a date after
+ * it, or put there by a card reader. A phone number is too short to be one. Keep in step with `holds`
+ * in crm/ui/pos-card.js.
+ */
+export function holdsCardNumber(text: unknown): boolean {
+  const flat = String(text ?? '').replace(/[\s.-]+/g, ' ');
+  if (/%?B[\d ]{12,23}\^|;\d{12,19}=|\d{16}/i.test(flat)) return true;
+  return (flat.match(/\d+(?: \d+)*/g) || []).some(run => run.split(' ').some((_part, from, parts) => {
+    let all = '';
+    for (const part of parts.slice(from)) {
+      all += part;
+      if (/^[2-6](?:\d{12,15}|\d{18})$/.test(all) && checkDigitOk(all)) return true;
+    }
+    return false;
+  }));
+}
+
 const CARD_KEYS = /^(cardnumber|card_number|cvv|cvc|pan|accountnumber|account_number)$/i;
 
 /**

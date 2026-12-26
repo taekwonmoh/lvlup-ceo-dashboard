@@ -28,7 +28,6 @@ import {
   rankIndex,
   ranksFor,
   submitRankCorrection,
-  testingCycleWeeks,
 } from '../src/rank.ts';
 import type { Actor } from '../src/auth.ts';
 import type { SqlPool } from '../src/query.ts';
@@ -120,27 +119,15 @@ test('every belt system is exported and non-empty', () => {
   for (const s of BELT_SYSTEMS) assert.ok(ranksFor(s).length > 0);
 });
 
-test('projectedTestDate follows the per-program testing cycle', () => {
-  assert.equal(testingCycleWeeks('taekwondo'), 9);
-  assert.equal(testingCycleWeeks('tigers'), 8);
-  assert.equal(testingCycleWeeks('mini_tigers'), 6);
-  // 0 stripes ⇒ a full cycle out
-  const tk = projectedTestDate('taekwondo', 0, 0, '2026-01-01')!;
-  assert.equal(tk.weeksOut, 9);
-  assert.equal(tk.date, '2026-03-05'); // 2026-01-01 + 63 days
-  // half the stripes ⇒ about half the cycle (ceil(9*2/4)=5)
-  const half = projectedTestDate('taekwondo', 0, 2, '2026-01-01')!;
-  assert.equal(half.weeksOut, 5);
-  // all stripes ⇒ test due now
-  const due = projectedTestDate('tigers', 0, 4, '2026-01-01')!;
-  assert.equal(due.weeksOut, 0);
-  assert.equal(due.date, '2026-01-01');
-  // tigers cycle (8 wk) and mini cycle (6 wk) differ at 0 stripes
-  assert.equal(projectedTestDate('tigers', 0, 0, '2026-01-01')!.weeksOut, 8);
-  assert.equal(projectedTestDate('mini_tigers', 0, 0, '2026-01-01')!.weeksOut, 6);
+test('projectedTestDate is the next real belt test, whatever the stripes', () => {
+  assert.deepEqual(projectedTestDate('taekwondo', 0, null, '2027-01-10'), { date: '2027-03-12', weeksOut: 9 });
+  assert.deepEqual(projectedTestDate('tigers', 0, null, '2027-01-10'), { date: '2027-03-12', weeksOut: 9 });
+  // no belt test for Mini Tigers, and degree black belts go by years in rank
+  assert.equal(projectedTestDate('mini_tigers', 0, null, '2027-01-10'), null);
+  assert.equal(projectedTestDate('taekwondo', 15, null, '2027-01-10')!.date, '2027-03-12'); // Red/Black
+  assert.equal(projectedTestDate('taekwondo', 16, null, '2027-01-10'), null); // 1st Degree
   // top of the ladder ⇒ no next test
-  assert.equal(projectedTestDate('taekwondo', 24, 0, '2026-01-01'), null);
-  assert.equal(projectedTestDate('mini_tigers', 5, 0, '2026-01-01'), null);
+  assert.equal(projectedTestDate('taekwondo', 24, null, '2027-01-10'), null);
 });
 
 // ===========================================================================
@@ -414,8 +401,9 @@ test('getMemberRank returns verified + pending self-report + next belt + project
   assert.equal(b.pendingRequests[0].toRank, 'green_decided');
   // projection + next belt are driven off the self-reported rank (green_decided, idx 6)
   assert.equal(b.nextRank.key, 'purple_recommended');
-  assert.ok(typeof b.projectedTestDate === 'string');
-  assert.equal(b.projectedTestWeeksOut, 9);
+  const next = projectedTestDate('taekwondo', 6);
+  assert.equal(b.projectedTestDate, next ? next.date : null);
+  assert.equal(b.projectedTestWeeksOut, next ? next.weeksOut : null);
 });
 
 test('getMemberRank: staff in-school may read; a member with no belt gets an empty shell', async () => {

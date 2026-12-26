@@ -13,6 +13,7 @@
 import type { Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { brandForLocation } from './events.ts';
+import { isFirstClassSchool } from './first-class-titles.ts';
 import { platformRoleOf } from './scope.ts';
 
 export const HOME_SCHOOL_CLASS_MESSAGE =
@@ -50,6 +51,15 @@ export function assertFamilyHomeSchoolClass(
   if (!memberAtHomeSchool(memberLocationId, sessionLocationId)) {
     throw new CrmError(403, 'wrong_school', HOME_SCHOOL_CLASS_MESSAGE);
   }
+}
+
+/**
+ * At the LVLUP schools a free first class is for a new student. It has one or two spots, so a
+ * member in one would close it to the website. Staff can still put a member in by hand.
+ */
+export function assertNotFirstClass(actor: Actor, session: { location_id?: unknown; trial_open?: unknown }): void {
+  if (platformRoleOf(actor) !== 'family' || session.trial_open !== true || !isFirstClassSchool(session.location_id)) return;
+  throw new CrmError(409, 'first_class_only', 'This class is for new students trying a free class. Pick another class.');
 }
 
 export function eventIsAllSchools(row: EventVisibilityRow): boolean {

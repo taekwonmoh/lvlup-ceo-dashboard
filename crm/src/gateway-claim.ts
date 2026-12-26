@@ -10,6 +10,7 @@
  * No card number, bank account, or raw gateway body is stored.
  */
 import type { Queryable } from './payment-link.ts';
+import { FRESH } from './query.ts';
 
 export type ClaimKind = 'charge' | 'refund' | 'void';
 export type ClaimStatus = 'pending' | 'approved' | 'declined' | 'voided' | 'error';
@@ -192,7 +193,7 @@ export function sqlClaimStore(client: Queryable): ClaimStore {
         `select idempotency_key, kind, location_id, amount_cents, invoice_number, status,
                 gateway_trans_id, ref_trans_id, attempt_count, automatic_retries,
                 needs_staff, staff_reason, retry_on, first_failed_on, detail
-         from billing_gateway_claims where idempotency_key = $1`,
+         from billing_gateway_claims where idempotency_key = $1 ${FRESH}`,
         [key],
       );
       if (!res.rowCount) return null;
@@ -216,7 +217,7 @@ export function sqlClaimStore(client: Queryable): ClaimStore {
         `select idempotency_key, kind, location_id, amount_cents, invoice_number, status,
                 gateway_trans_id, ref_trans_id, attempt_count, automatic_retries,
                 needs_staff, staff_reason, retry_on, first_failed_on, detail
-         from billing_gateway_claims where idempotency_key = $1`,
+         from billing_gateway_claims where idempotency_key = $1 ${FRESH}`,
         [key],
       );
       if (!res.rowCount) return;

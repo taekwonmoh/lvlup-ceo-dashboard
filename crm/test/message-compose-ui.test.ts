@@ -46,5 +46,5 @@ test('tag chips keep a 44px target and wrap', () => {
 test('event links point at the working preview page, not a branded 404', () => {
   assert.match(merge, /staff\.lvlupma\.com\/crm\/preview\/event\.html/);
   assert.equal(merge.includes('https://lvlupma.com/events/'), false);
-  assert.match(merge, /lvlupwaunakee\.gymdesk\.com\/signup\/v\/Ax182/);
+  assert.doesNotMatch(merge, /gymdesk\.com/, 'the old sign-up pages are gone');
 });

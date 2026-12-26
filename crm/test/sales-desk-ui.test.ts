@@ -279,6 +279,7 @@ test('cash keeps its sale number until the answer is clear', async () => {
   const desk = boot({ answer: path => (path === '/v1/pos/manual-payment' ? replies.shift() : null) });
   await desk.settle();
   desk.tap('pos-add', { 'data-id': uid(3) });
+  desk.tap('pos-guest');
   desk.tap('pos-pay', { 'data-id': 'cash' });
   await desk.settle();
   desk.tap('pos-checkout');

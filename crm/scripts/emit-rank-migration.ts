@@ -1,4 +1,5 @@
-/** Prints migration 005. Run from crm/: node --experimental-strip-types scripts/emit-rank-migration.ts */
+/** Printed migration 005 once. Migration 005 is history: do not print it again. Cycle dates now change in
+ *  ui/cycles.js and reach the database in a new migration (see 192). */
 import { CYCLES } from '../src/cycles.ts';
 import { lessonsFor, type Lesson } from '../src/curriculum.ts';
 import {

@@ -38,6 +38,7 @@ function makeMock(billing = false) {
 
   const query = async (sql: string, params: unknown[] = []) => {
     const q = sql.replace(/\s+/g, ' ').trim().toLowerCase();
+    if (q.includes('/* class-access */')) return { rows: [], rowCount: 0 }; // classes are not limited here
     if (q === 'begin' || q === 'commit' || q === 'rollback') return empty;
     if (q.includes('registration-eligibility')) {
       return {
@@ -83,7 +84,7 @@ function makeMock(billing = false) {
       return empty;
     }
     // Staff marked nobody here "Did not come".
-    if (q.includes("status = 'no_show' limit 1")) return { rows: [], rowCount: 0 };
+    if (q.includes("status = 'no_show' or (")) return { rows: [], rowCount: 0 };
     if (q.includes('from bookings where session_id') && q.includes('and member_id =') && q.includes("'booked', 'waitlist'")) {
       const held = bookings.find(b => b.sessionId === String(params[0]) && b.memberId === String(params[1]) && (b.status === 'booked' || b.status === 'waitlist'));
       return held ? { rows: [{ id: held.id, status: held.status }], rowCount: 1 } : empty;

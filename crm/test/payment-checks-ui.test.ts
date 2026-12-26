@@ -51,6 +51,13 @@ test('unclear charges are listed with their names escaped, and nothing shows whe
   assert.equal(await offline.show('chargesHtml'), '');
 });
 
+test('a walk-in is listed by the name and email they gave, and an older CRM still says when nobody is known', async () => {
+  const walkIn = await boot(() => ({ ok: true, body: { charges: [{ ...CHARGE, memberName: 'Lost <Larry', walkIn: { email: 'larry@example.test' } }] } })).show('chargesHtml');
+  assert.match(walkIn, /<strong>Lost &lt;Larry \(walk-in\)<\/strong>/);
+  assert.match(walkIn, /Hair Bow · larry@example\.test/);
+  assert.match(await boot(() => ({ ok: true, body: { charges: [{ ...CHARGE, memberName: '' }] } })).show('chargesHtml'), /Member not known/);
+});
+
 test('"It went through" needs a transaction ID, and says saved only after the server does', async () => {
   let save: any = { ok: false, status: 409, body: { error: { message: 'That transaction is already saved on another payment.' } } };
   const page = boot((_path, options) => (options?.method === 'POST' ? save : { ok: true, body: { charges: [CHARGE] } }));

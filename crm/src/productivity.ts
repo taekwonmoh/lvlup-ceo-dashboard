@@ -8,6 +8,7 @@
  */
 import { assertStaff, type Actor } from './auth.ts';
 import { findCardPayload } from './charge-gate.ts';
+import { cycleBook } from './cycles.ts';
 import { chicagoToday } from './dates.ts';
 import { assertDeskSchool } from './desk.ts';
 import { CrmError } from './errors.ts';
@@ -18,8 +19,9 @@ export const HIGH_VALUE_WEIGHT = 4;
 export const MIN_MINUTES = 5;
 export const MAX_MINUTES = 480;
 export const QUICK_MINUTES = [10, 20, 30, 60, 90, 120, 180] as const;
-export const CYCLE_ANCHOR = '2026-10-19';
-export const CYCLE_DAYS = 56;
+/** Go Ninja does not follow the LVLUP cycles. Its cycle list keeps repeating every 8 weeks from this Monday. */
+export const NINJA_ANCHOR = '2026-10-19';
+export const NINJA_DAYS = 56;
 
 export type Cadence = 'daily' | 'weekly' | 'monthly' | 'cycle' | 'once';
 export type Phase = 'daily' | 'weekly' | 'monthly' | 'cycle' | 'backlog';
@@ -212,11 +214,19 @@ export function daysBetween(start: string, end: string) {
   return Math.round((b - a) / 86400000);
 }
 
-export function cycleStart(iso: string) {
-  const elapsed = daysBetween(CYCLE_ANCHOR, iso);
-  if (elapsed >= 0) return addDays(CYCLE_ANCHOR, Math.floor(elapsed / CYCLE_DAYS) * CYCLE_DAYS);
-  const steps = Math.ceil(-elapsed / CYCLE_DAYS);
-  return addDays(CYCLE_ANCHOR, -steps * CYCLE_DAYS);
+/** First day of the cycle task list. LVLUP dates come from ui/cycles.js. */
+export function cycleStart(iso: string, brand = 'lvlup') {
+  if (brand !== 'goninja') return cycleBook.at(iso).startOn;
+  const elapsed = daysBetween(NINJA_ANCHOR, iso);
+  return addDays(NINJA_ANCHOR, Math.floor(elapsed / NINJA_DAYS) * NINJA_DAYS);
+}
+
+/** Last day to finish week 1, 2, 3... of the list, or the whole list when week is 0. */
+function cycleDue(iso: string, week: number, brand: string) {
+  const start = cycleStart(iso, brand);
+  if (week) return addDays(brand === 'goninja' ? start : cycleBook.firstMonday(start), week * 7 - 1);
+  const next = brand === 'goninja' ? null : cycleBook.at(iso).nextStartOn;
+  return next ? addDays(next, -1) : addDays(start, NINJA_DAYS - 1);
 }
 
 export function monthEnd(iso: string) {
@@ -229,11 +239,9 @@ export function weekdayOf(iso: string) {
   return new Date(iso + 'T12:00:00Z').getUTCDay();
 }
 
-export function cycleWeekIndex(iso: string) {
-  const n = Math.floor(daysBetween(cycleStart(iso), iso) / 7) + 1;
-  if (n < 1) return 1;
-  if (n > 8) return 8;
-  return n;
+export function cycleWeekIndex(iso: string, brand = 'lvlup') {
+  if (brand !== 'goninja') return cycleBook.at(iso).week;
+  return Math.floor(daysBetween(cycleStart(iso, brand), iso) / 7) + 1;
 }
 
 export function brandOf(school: string) {
@@ -248,10 +256,7 @@ export function dueDate(task: ProdTask, onDate: string) {
     return addDays(mondayOf(onDate), 6);
   }
   if (task.cadence === 'monthly') return monthEnd(onDate);
-  const start = cycleStart(onDate);
-  const week = task.cycleWeek || 0;
-  if (!week) return addDays(start, CYCLE_DAYS - 1);
-  return addDays(start, week * 7 - 1);
+  return cycleDue(onDate, task.cycleWeek || 0, task.brand || 'lvlup');
 }
 
 export function periodKey(task: ProdTask, onDate: string) {
@@ -259,7 +264,7 @@ export function periodKey(task: ProdTask, onDate: string) {
   if (task.cadence === 'daily') return onDate;
   if (task.cadence === 'weekly') return mondayOf(onDate);
   if (task.cadence === 'monthly') return onDate.slice(0, 7);
-  const start = cycleStart(onDate);
+  const start = cycleStart(onDate, task.brand || 'lvlup');
   const week = task.cycleWeek || 0;
   return week ? start + ':w' + week : start;
 }
@@ -271,7 +276,7 @@ export function scheduledOn(task: ProdTask, onDate: string) {
     const weeks = Math.floor(daysBetween(mondayOf(from), mondayOf(onDate)) / 7);
     if (weeks < 0 || weeks % task.everyWeeks !== 0) return false;
   }
-  if (task.cadence === 'cycle' && task.cycleWeek) return task.cycleWeek <= cycleWeekIndex(onDate);
+  if (task.cadence === 'cycle' && task.cycleWeek) return task.cycleWeek <= cycleWeekIndex(onDate, task.brand || 'lvlup');
   return true;
 }
 

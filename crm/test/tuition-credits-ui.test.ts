@@ -152,6 +152,7 @@ test('the billing run shows the price, the credit, and payments covered whole', 
   const page = desk({ '/v1/admin/billing/config': config, '/v1/admin/billing/attention': { items: [], waiting: [] }, '/v1/admin/billing/preview': { on: '2027-01-05', asOf: '2027-01-04T18:00:00Z', gymdeskPaymentsThrough: {}, lines: [line],
     totals: { chargeCount: 1, tuitionCents: 7900, feeCents: 0, totalCents: 7900, readyCount: 0, readyCents: 0, skippedCount: 1, decisionCount: 0, creditCents: 26000, coveredCount: 1 } } }, '#billing-run');
   await page.settle();
+  page.click('br-fold', { 'data-id': 'who' });
   assert.match(page.text(), /\$239\.00 less a \$160\.00 credit/);
   assert.match(page.text(), /Credits take \$260\.00 off\. 1 payment is covered whole, with no charge\./);
 });

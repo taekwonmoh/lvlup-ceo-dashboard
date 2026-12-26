@@ -12,6 +12,7 @@
 import { canSeeLocation, type Actor } from './auth.ts';
 import { applyImportedDiscount, dueDateOf, feeCentsFor, loadSchoolBilling, merchantAccountId, scheduledCents, type CountedSale, type PlanReason } from './billing-plan.ts';
 import { planFamily } from './billing-family.ts';
+import { schoolsTakenOver } from './billing-next-run.ts';
 import { saveOwedAgain } from './billing-items.ts';
 import { reasonText } from './billing-words.ts';
 import { findCardPayload } from './card-guard.ts';
@@ -52,12 +53,14 @@ const seesMoney = (actor: Actor) => (actor.access ? actor.access.revenue === tru
 
 /**
  * Who takes a bill due before the school's start date. GymDesk does, for a membership that
- * came from there. A membership made here is unknown to GymDesk, so only the desk can.
+ * came from there, until that date is here. From then on GymDesk bills nobody at the school.
+ * A membership made here is unknown to GymDesk, so only the desk can.
  */
 async function whoCollects(db: Queryable, row: Record<string, any>, dueOn: string | null): Promise<{ gymdeskCollects: boolean; deskCollects: boolean }> {
   const school = (await loadSchoolBilling(db, chicagoToday())).get(merchantAccountId(String(row.location_id), row.merchant_location_id));
   const notHere = !school?.startOn || !school.gate.liveEnabled || (dueOn !== null && dueOn < school.startOn);
-  return { gymdeskCollects: notHere && row.source !== 'crm', deskCollects: notHere && row.source === 'crm' };
+  const takenOver = notHere && (await schoolsTakenOver(db))(String(row.location_id), row.merchant_location_id);
+  return { gymdeskCollects: notHere && !takenOver && row.source !== 'crm', deskCollects: notHere && row.source === 'crm' };
 }
 
 /**

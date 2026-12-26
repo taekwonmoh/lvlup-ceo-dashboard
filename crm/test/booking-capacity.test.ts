@@ -137,7 +137,7 @@ function makeMock(): Mock {
       return { rows: [{ ok: schools.has(String(params[1])) }], rowCount: 1 };
     }
     // Staff marked nobody here "Did not come".
-    if (q.includes("status = 'no_show' limit 1")) return { rows: [], rowCount: 0 };
+    if (q.includes("status = 'no_show' or (")) return { rows: [], rowCount: 0 };
     // Double-book pre-check.
     if (q.includes('from bookings where session_id') && q.includes('and member_id =') && q.includes("'booked', 'waitlist'")) {
       if (state.blindHeldCheck) return empty;
@@ -174,6 +174,7 @@ function makeMock(): Mock {
     if (q.includes('hold-window')) return { rows: [{ n: 0, checkin_override: false }], rowCount: 1 };
     if (q.includes('from recurring_billing_config')) return { rows: [{ enabled: false, dry_run: true }], rowCount: 1 };
     if (q.includes('from gymdesk_settings')) return empty;
+    if (q.includes('/* class-access */') || q.includes("status = 'waitlist' and member_id is not null")) return empty; // classes are not limited here
     throw new Error('unexpected SQL: ' + sql);
   };
 

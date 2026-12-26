@@ -44,10 +44,13 @@
     "traces": { "enabled": true }
   },
 
-  // Two timers, told apart in src/timers.ts: the daily jobs (billing is one of them) at 12:00 UTC,
-  // and the automatic check-in every 5 minutes.
+  // The daily jobs (billing is one of them) start at 6:00 AM in Wisconsin all year: 11:00 UTC in
+  // summer, 12:00 UTC in winter. src/daily-timer.ts lets only the right one work. Keep both.
+  // The one every 5 minutes checks students in and sends the free class messages. src/timers.ts keeps
+  // it away from billing. An older Worker does not: it bills at every timer, so take this one away
+  // before you ever go back to one.
   "triggers": {
-    "crons": ["0 12 * * *", "*/5 * * * *"]
+    "crons": ["0 11 * * *", "0 12 * * *", "*/5 * * * *"]
   },
 
   // A NEW Hyperdrive config for the production database. Replace the placeholder.

@@ -171,7 +171,7 @@ test('gate OFF: a draft, persisted:false, charged:false, no inserts', async () =
   const { pool, inserts } = fakePool();
   const res = await handleManualPayment({
     method: 'POST', parts: ['v1', 'pos', 'manual-payment'], search: new URLSearchParams(),
-    actor: actor('staff'), body: body() as Record<string, unknown>, pool, env: { MANUAL_PAYMENTS_ENABLED: '0' },
+    actor: actor('admin'), body: body() as Record<string, unknown>, pool, env: { MANUAL_PAYMENTS_ENABLED: '0' },
   });
   assert.equal(res.status, 200);
   const b = res.body as Record<string, unknown>;
@@ -186,7 +186,7 @@ test('gate ON member: inserts one row per line, resolves family_id, charged:fals
   const { pool, inserts, log } = fakePool({ member: { locationId: 'waunakee', familyId: FAMILY_UUID } });
   const res = await handleManualPayment({
     method: 'POST', parts: ['v1', 'pos', 'manual-payment'], search: new URLSearchParams(),
-    actor: actor('staff'),
+    actor: actor('admin'),
     body: body({ method: 'check', checkNumber: '1042', lineItems: [{ category: 'tuition', amountCents: 10000 }, { category: 'retail', amountCents: 3000 }] }) as Record<string, unknown>,
     pool, env: { MANUAL_PAYMENTS_ENABLED: '1' },
   });
@@ -279,7 +279,7 @@ test('a possible duplicate answers 409 and writes nothing until staff confirm', 
   const imported = [{ paid_on: '2026-12-20', amount_cents: 12000, method_label: 'Check', detail: 'December', name: 'Riley Sample' }];
   const send = (pool: SqlPool, over: Partial<ManualPaymentBody>, flag = '1') => handleManualPayment({
     method: 'POST', parts: ['v1', 'pos', 'manual-payment'], search: new URLSearchParams(),
-    actor: actor('staff'), body: body(over) as Record<string, unknown>, pool, env: { MANUAL_PAYMENTS_ENABLED: flag },
+    actor: actor('admin'), body: body(over) as Record<string, unknown>, pool, env: { MANUAL_PAYMENTS_ENABLED: flag },
   });
   const warned = fakePool({ imported });
   const res = await send(warned.pool, {});

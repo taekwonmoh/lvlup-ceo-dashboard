@@ -3,7 +3,8 @@
  * SQL and validators stay in crm/src. This file only routes.
  */
 import type pg from 'pg';
-import { verifyToken, assertAdmin, assertStaff, assertFinance, canSeeLocation, type Actor } from '../../src/auth.ts';
+import { verifyToken, assertAdmin, assertStaff, assertFinance, canSeeLocation, moneyReaches, statusShown, type Actor } from '../../src/auth.ts';
+import { actorForRoute } from '../../src/money-schools.ts';
 import { assertRouteAccess } from '../../src/staff-access.ts';
 import { dispatchViewAs, startViewAs, viewAsToken } from '../../src/view-as.ts';
 import { handleFamilyHolds, handleStaffFamilyHolds, isFamilyHoldPath, isStaffFamilyHoldPath } from '../../src/family-holds.ts';
@@ -17,6 +18,7 @@ import { buildChargeProfileRequest, buildGetCustomerProfileRequest, getCustomerP
 import { curriculumForRank, presentLesson } from '../../src/curriculum.ts';
 import { activeCycle } from '../../src/cycles.ts';
 import { financialReport, financialsSummary, scopeAllowed, schoolsInScope } from '../../src/financials.ts';
+import { howWeAreDoing } from '../../src/owner-numbers.ts';
 import { liveFinancialsSummary } from '../../src/financials-live.ts';
 import { handleGrowthHttp } from '../../src/growth-routes.ts';
 import { handleQuickbooksHttp } from '../../src/qbo-export-routes.ts';
@@ -104,6 +106,7 @@ import { handlePayroll, isPayrollPath } from '../../src/payroll.ts';
 import { handleConversionEnroll, isConversionEnrollPath } from '../../src/conversion-enroll.ts';
 import { handleFamilyEnroll, isFamilyEnrollPath } from '../../src/family-enroll.ts';
 import { handleEnrollHousehold, isEnrollHouseholdPath } from '../../src/enroll-household.ts';
+import { handleFirstClassPublic, handleFirstClassStaff, isFirstClassStaffPath, isPublicFirstClassPath } from '../../src/first-class-routes.ts';
 import { handleMembershipLifecycle, isMembershipLifecyclePath } from '../../src/membership-lifecycle.ts';
 import { handleHoldCancelStaff, handlePublicHoldCancel, isHoldCancelStaffPath, isPublicHoldCancelPath } from '../../src/scheduled-cancel.ts';
 import { chicagoToday } from '../../src/dates.ts';
@@ -120,6 +123,7 @@ import { handleReviewAutomation, isReviewAutomationPath } from '../../src/review
 import { handleIncidents, isIncidentsPath } from '../../src/incidents.ts';
 import { handleHouseholdDiscounts, isHouseholdDiscountsPath } from '../../src/household-discount-rules.ts';
 import { handleSchoolSettings, isSchoolSettingsPath } from '../../src/school-settings.ts';
+import { handleClassAccessSettings, isClassAccessSettingsPath } from '../../src/class-access-settings.ts';
 import { handleGiftcards, isGiftcardsPath } from '../../src/giftcards-store.ts';
 import { handleCardUpdateLinks, handlePublicCardUpdate, isCardUpdateLinksPath, isPublicCardUpdatePath } from '../../src/card-update-links.ts';
 import { handleCardRescue, handlePublicCardRescue, isCardRescuePath, isPublicCardRescuePath } from '../../src/card-rescue.ts';
@@ -152,6 +156,9 @@ import { handleEventRegistration, isEventRegistrationPath } from '../../src/even
 import { handleRankEvents, isRankEventPath } from '../../src/rank-events.ts';
 import { handleEventsPublic, listMemberSiteEvents } from '../../src/events-public.ts';
 import { deskVitals, isDeskVitalsPath } from '../../src/desk-vitals.ts';
+import { classList, isClassListPath } from '../../src/class-list.ts';
+import { handleExtendClasses, isExtendClassesPath } from '../../src/extend-classes.ts';
+import { isMembersListPath, membersList } from '../../src/members-list.ts';
 import { handleDeskLive, isDeskLivePath } from '../../src/desk-live.ts';
 import { isStaffMePath, staffMe } from '../../src/staff-me.ts';
 import { handlePublicEvents } from '../../src/event-links.ts';
@@ -601,15 +608,17 @@ function memberView(row: Record<string, unknown>, actor: Actor) {
     collarLevel: row.collarLevel ?? null,
   };
   if (actor.role === 'member') return base;
+  const school = String(row.location_id || '');
+  const money = actor.role === 'guardian' ? !actor.viewAs?.hideMoney : moneyReaches(actor, school);
   const billing = {
     biller: row.biller || null,
-    membershipStatus: row.membership_status || null,
+    membershipStatus: row.membership_status ? statusShown(actor, school, String(row.membership_status)) : null,
     membershipId: row.membership_id || null,
-    nextBillOn: row.next_bill_on || null,
-    paidThroughOn: row.paid_through_on || null,
+    nextBillOn: money ? row.next_bill_on || null : null,
+    paidThroughOn: money ? row.paid_through_on || null : null,
     // An instructor login sees no amounts, like the profile and the statements.
-    amountCents: actor.role === 'guardian' || canSeeStatements(actor) ? row.amount_cents || null : null,
-    cardExpired: row.card_expired === true,
+    amountCents: money && (actor.role === 'guardian' || canSeeStatements(actor)) ? row.amount_cents || null : null,
+    cardExpired: money && row.card_expired === true,
     interval: row.interval || null,
   };
   if (actor.role === 'guardian') return { ...base, ...billing };
@@ -669,6 +678,9 @@ export async function dispatchCrm(input: {
   fbSignature?: string;
   /** Client IP (cf-connecting-ip) for rate-limiting the public endpoints. */
   clientIp?: string;
+  /** The visitor's address as lvlupma.com passes it on. Anyone can write this header, so it only ever adds a limit. */
+  visitor?: string;
+  userAgent?: string;
   /** Shared secret header for POST /v1/integrations/roster-feed. */
   rosterFeedToken?: string;
   /** Shared secret header for POST /v1/integrations/ads/intake. */
@@ -1138,6 +1150,14 @@ export async function dispatchCrm(input: {
         today: chicagoToday(),
       });
     }
+    // Free first classes, called by lvlupma.com. The school's own switch decides, and no answer
+    // names a family or a child.
+    if (isPublicFirstClassPath(parts)) {
+      return await handleFirstClassPublic({
+        method, parts, search: url.searchParams, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env,
+        clientIp: input.clientIp, visitor: input.visitor, userAgent: input.userAgent,
+      });
+    }
     if (isPublicPlatformPath(parts)) {
       const result = await platformCtx(null);
       if (result) return result;
@@ -1150,6 +1170,8 @@ export async function dispatchCrm(input: {
     }
     let actor = await signIn();
     assertRouteAccess(method, parts, actor);
+    // From here a money route sees only the schools where this login has the money side.
+    actor = actorForRoute(method, parts, actor, url.searchParams);
     const viewAs = viewAsFamilyDecision(env, actor, input.viewAsFamily || url.searchParams.get('viewAsFamily'));
     if ('error' in viewAs) {
       return { status: 400, body: { error: { code: 'bad_family', message: 'Family id must be a uuid.' } } };
@@ -1340,6 +1362,7 @@ export async function dispatchCrm(input: {
         body: method === 'GET' ? {} : await readJson(),
       });
     }
+    if (isExtendClassesPath(method, parts)) return await handleExtendClasses({ method, actor, env, pool: pool as unknown as SqlPool, body: method === 'GET' ? {} : await readJson() });
     if (isClassSchedulePath(method, parts)) {
       return await handleClassSchedule({
         method,
@@ -2069,6 +2092,11 @@ export async function dispatchCrm(input: {
         env,
       });
     }
+    // Settings, Memberships: what each plan gives, what kind each class is, and the switch
+    // for each LVLUP school. Before the Settings area, which owns the rest of this path.
+    if (isClassAccessSettingsPath(method, parts)) {
+      return await handleClassAccessSettings(pool as unknown as SqlPool, actor, method, parts, method === 'GET' ? {} : await readJson());
+    }
     // The Settings area: one read per school, one partial save per section, and its
     // history. Gated by role and school inside, not by an env flag. Never charges or sends.
     if (isSchoolSettingsPath(method, parts)) {
@@ -2138,6 +2166,11 @@ export async function dispatchCrm(input: {
     // before the generic /v1/members routes and alongside the pipeline routes
     // (convert-with-plan is not a pipeline action, so the two never collide).
     // The desk's enrollment form, and website signups waiting for staff.
+    if (isFirstClassStaffPath(parts)) {
+      return await handleFirstClassStaff({
+        method, parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env,
+      });
+    }
     if (isEnrollHouseholdPath(method, parts)) {
       return await handleEnrollHousehold({
         parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env,
@@ -2376,6 +2409,8 @@ export async function dispatchCrm(input: {
       assertStaff(actor);
       return await deskVitals(pool as unknown as SqlPool, actor, env, url.searchParams.get('asOf') || undefined);
     }
+    if (isClassListPath(method, parts)) return await classList(pool as unknown as SqlPool, actor, parts[3], url.searchParams, env);
+    if (isMembersListPath(method, parts)) return await membersList(pool as unknown as SqlPool, actor, url.searchParams, env);
     if (isDeskLivePath(method, parts)) {
       return await handleDeskLive({
         method,
@@ -2639,6 +2674,8 @@ export async function dispatchCrm(input: {
       return await searchMembersForDesk(pool, actor, {
         q: url.searchParams.get('q'),
         limit: url.searchParams.get('limit'),
+        find: url.searchParams.get('find'),
+        locationId: url.searchParams.get('locationId'),
       });
     }
 
@@ -2846,7 +2883,7 @@ export async function dispatchCrm(input: {
     }
     if (method === 'GET' && url.pathname === '/v1/cycles/active') {
       assertStaff(actor);
-      return { status: 200, body: activeCycle(url.searchParams.get('asOf') || '2026-11-24') };
+      return { status: 200, body: activeCycle(url.searchParams.get('asOf') || undefined) };
     }
     if (method === 'GET' && url.pathname === '/v1/curriculum') {
       assertStaff(actor);
@@ -2854,7 +2891,7 @@ export async function dispatchCrm(input: {
       const found = curriculumForRank({
         program: url.searchParams.get('program') || '',
         rank: url.searchParams.get('rank') || '',
-        asOf: url.searchParams.get('asOf') || '2026-11-24',
+        asOf: url.searchParams.get('asOf') || undefined,
         locationId: url.searchParams.get('locationId'),
         overlays: overlays as Array<'legacy' | 'competition' | 'xma' | 'go_ninja'>,
       });
@@ -2873,7 +2910,7 @@ export async function dispatchCrm(input: {
     if (method === 'GET' && url.pathname === '/v1/home/summary') {
       assertStaff(actor);
       try {
-        return { status: 200, body: homeSummary(url.searchParams.get('scope') || 'all', url.searchParams.get('asOf') || '2026-11-24') };
+        return { status: 200, body: homeSummary(url.searchParams.get('scope') || 'all', url.searchParams.get('asOf') || '2026-11-24', url.searchParams.get('asOf') || chicagoToday()) };
       } catch (err) {
         return { status: 404, body: { error: { code: 'not_found', message: err instanceof Error ? err.message : 'Unknown scope.' } } };
       }
@@ -2947,6 +2984,11 @@ export async function dispatchCrm(input: {
       catch (err) {
         return { status: 404, body: { error: { code: 'not_found', message: err instanceof Error ? err.message : 'Unknown scope.' } } };
       }
+      if (parts[2] === 'summary' && url.searchParams.get('view') === 'doing') {
+        // Without a school, a login gets the schools it may see. A school or brand it names is checked the way the summary is.
+        if (url.searchParams.has('scope') && !scopeAllowed(actor, scope)) throw new CrmError(403, 'forbidden', 'That scope is outside your schools.');
+        return { status: 200, body: await howWeAreDoing(pool as unknown as SqlPool, actor!, { range: url.searchParams.get('range'), scope: url.searchParams.get('scope'), list: url.searchParams.get('list') }) };
+      }
       if (!scopeAllowed(actor, scope)) throw new CrmError(403, 'forbidden', 'That scope is outside your schools.');
       const query = {
         scope,
@@ -2958,7 +3000,7 @@ export async function dispatchCrm(input: {
       };
       try {
         if (parts[2] === 'reports') return { status: 200, body: financialReport(parts[3], query) };
-        return { status: 200, body: await liveFinancialsSummary(pool as unknown as SqlPool, actor, query) };
+        return { status: 200, body: await liveFinancialsSummary(pool as unknown as SqlPool, actor, query, env) };
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Unknown report.';
         const missing = /Unknown report/.test(message);

@@ -1,6 +1,5 @@
 /* Shared preview rules. No network. No card numbers. No phone numbers. */
 (function (root) {
-  var THEMES = ['Discipline', 'Belief', 'Communication', 'Respect', 'Self-Esteem', 'Honesty'];
   var VIMEO = 'https://player.vimeo.com/video/76979871?badge=0&autopause=0&player_id=0&texttrack=false';
   var PICKUP = ['ordered', 'ready_for_pickup', 'picked_up'];
   var SHIP = ['ordered', 'packed', 'shipped', 'delivered'];
@@ -57,14 +56,9 @@
     return hour + ':' + min + ' ' + suffix;
   }
 
+  /** Life skill on a date. Dates live in ui/cycles.js. */
   function cycleTheme(iso) {
-    var start = Date.parse('2026-10-19T00:00:00Z');
-    var day = Date.parse(String(iso) + 'T00:00:00Z');
-    var elapsed = Math.floor((day - start) / 86400000);
-    var index = 5;
-    if (elapsed >= 0) index = (5 + Math.floor(elapsed / 56)) % 6;
-    else index = (5 - (Math.ceil((-elapsed) / 56) % 6) + 6) % 6;
-    return THEMES[index];
+    return root.CrmCycles.theme(iso);
   }
 
   function nextFulfillmentStatus(method, status) {

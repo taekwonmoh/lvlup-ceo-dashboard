@@ -314,6 +314,13 @@ test('staff session reads the same roster with full names', async () => {
   assert.equal(body.attendees.every(row => row.isOwnFamily === false), true);
 });
 
+test('staff at another school get 404 for a class roster, and never a name', async () => {
+  const mock = makeMock();
+  seed(mock);
+  await assert.rejects(() => getFamilySessionRoster(mock.pool, { ...staff(), locationIds: ['verona'] }, WAUNAKEE_SESSION),
+    (err: unknown) => err instanceof CrmError && err.status === 404);
+});
+
 test('HTTP family roster returns 200 for a same-school guardian token', async () => {
   const mock = makeMock();
   seed(mock);

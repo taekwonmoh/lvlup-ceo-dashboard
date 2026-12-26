@@ -1,0 +1,130 @@
+/* The register: who is paying, item tiles, the cart, and the new-card form.
+   Colors and type come from tokens.css. Loaded after portal.css. */
+
+/* Who is paying. Always the first thing on the page. */
+.pos-who { display: flex; align-items: center; justify-content: space-between; gap: 10px 14px; flex-wrap: wrap; margin: 12px 0; padding: 10px 10px 10px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
+.pos-who.is-empty { border-color: var(--warn-line); background: var(--warn-bg); }
+.pos-who p { margin: 0; flex: 1 1 150px; min-width: 0; font-size: 16px; overflow-wrap: anywhere; }
+.pos-who strong { font-weight: 700; }
+.pos-who-acts { display: flex; gap: 8px; flex: none; }
+.pos-earlier { display: flex; align-items: center; justify-content: space-between; gap: 10px 14px; flex-wrap: wrap; margin-bottom: 14px; }
+.pos-earlier p { flex: 1 1 240px; margin: 0; }
+body[data-app="staff"] .pos-earlier .big { flex: none; width: auto; min-height: 44px; margin: 0; padding: 8px 16px; }
+body[data-app="staff"] .pos-who-acts .big, body[data-app="staff"] .pos-find .event-actions .big { width: auto; min-height: 44px; margin: 0; padding: 8px 16px; }
+.pos-find { margin: 0 0 12px; }
+.pos-find label { display: block; margin: 0; }
+.pos-find-rows { display: grid; gap: 8px; margin: 10px 0 0; }
+.pos-find .event-actions { margin-top: 10px; }
+.pos-ways { margin: 12px 0 4px; }
+.pos-resume { max-width: 640px; margin: 16px 0; }
+.pos-resume .event-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+body[data-app="staff"] .pos-resume .event-actions .big { width: auto; margin: 0; padding: 8px 18px; }
+
+.pos-page[data-pos="register"] > .lede { display: none; }
+/* Items on the left, the cart on the right. On a phone and an iPad held upright the cart is a sheet. */
+.pos-floor { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
+.pos-tools { display: flex; align-items: flex-end; gap: 10px; margin-bottom: 12px; }
+.pos-tools label { flex: 1 1 auto; margin: 0; min-width: 0; }
+body[data-app="staff"] .pos-tools .big { flex: none; width: auto; min-height: 48px; margin: 0; padding: 8px 16px; }
+.pos-items { display: grid; grid-template-columns: repeat(auto-fill, minmax(158px, 1fr)); gap: 10px; grid-auto-flow: dense; align-items: stretch; }
+.pos-items > .empty-state { grid-column: 1 / -1; }
+body[data-app="staff"] .pos-item { margin: 0; padding: 0; display: flex; flex-direction: column; overflow: hidden; }
+.pos-item-main { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 10px; flex: 1 1 auto; width: 100%; min-height: 132px; padding: 12px; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.pos-item-main:active { background: var(--accent-soft); }
+.pos-item-main:focus-visible, .pos-size:focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; border-radius: 12px; }
+.pos-item-main .pos-thumb { width: 56px; height: 56px; }
+.pos-item-words { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pos-item-words strong { font-size: 15px; line-height: 1.25; overflow-wrap: anywhere; }
+.pos-item-price { font-weight: 600; font-variant-numeric: tabular-nums; }
+.pos-item-in { position: absolute; top: 12px; right: 12px; min-width: 26px; height: 26px; padding: 0 8px; border-radius: 13px; background: var(--accent); color: var(--accent-ink); font-size: 13px; font-weight: 700; line-height: 26px; text-align: center; }
+body[data-app="staff"] .pos-item.open { grid-column: 1 / -1; border-color: var(--accent); }
+.pos-item.open .pos-item-main { flex-direction: row; align-items: center; min-height: 0; }
+.pos-sizes { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; padding: 0 12px 12px; }
+.pos-size { display: flex; flex-wrap: wrap; align-items: baseline; align-content: center; justify-content: center; gap: 2px 7px; min-height: 52px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--fg); font: inherit; font-variant-numeric: tabular-nums; cursor: pointer; }
+.pos-size strong { font-size: 16px; }
+.pos-size span { color: var(--muted); font-size: 14px; }
+.pos-size:active { border-color: var(--accent); background: var(--accent-soft); }
+.pos-size.none { background: #f3f4f6; color: var(--muted); border-style: dashed; }
+.pos-none { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 0 12px 12px; padding: 10px 12px; border-radius: 12px; background: var(--warn-bg); color: var(--warn-ink); }
+.pos-none p { margin: 0; flex: 1 1 220px; }
+body[data-app="staff"] .pos-none .big { width: auto; margin: 0; padding: 8px 16px; }
+
+.pos-added { display: inline-block; margin-left: 10px; padding: 3px 10px; border-radius: 99px; background: var(--green-bg); color: var(--green); font-size: 13px; font-weight: 700; animation: pos-added 2.4s ease-in forwards; }
+@keyframes pos-added { 0% { transform: scale(.9); opacity: .3; } 12%, 75% { transform: none; opacity: 1; } 100% { opacity: 0; } }
+
+.pos-cart-head { display: flex; align-items: center; gap: 6px 14px; margin-bottom: 6px; }
+.pos-cart-head h2 { margin: 0; }
+.pos-cart-head .textbtn { min-height: 44px; }
+.pos-cart-head h2 + .textbtn, .pos-cart-head .pos-added + .textbtn, .pos-cart-for + .textbtn { margin-left: auto; }
+.pos-cart-for { min-width: 0; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.pos-cart-head .textbtn { flex: none; }
+body[data-app="staff"] .pos-cart .pos-line { padding: 6px 0; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; }
+.pos-cart .pos-line > div:nth-child(2) { font-variant-numeric: tabular-nums; }
+.pos-cart .pos-line .textbtn { min-height: 44px; }
+.pos-cart .pos-line > div:last-child { grid-column: 2 / -1; }
+.pos-cart .pos-line + .split { margin-top: 12px; }
+.pos-cart-head h2, .pos-cart-for { line-height: 24px; }
+body[data-app="staff"] .pos-cart .pos-total { margin: 12px 0; padding: 12px 0 0; border: 0; border-top: 1px solid var(--line); background: transparent; font-size: 17px; }
+.pos-cart .pos-total strong { font-variant-numeric: tabular-nums; }
+body[data-app="staff"] .pos-cart > .big { margin-top: 10px; }
+.pos-cart .pos-line .textbtn { color: var(--muted); font-weight: 600; }
+/* While a payment has no answer, nothing here can be added. */
+.pos-wares[inert] { opacity: .45; }
+/* The charge button stays in reach however long the cart or the card form is. */
+body[data-app="staff"] .pos-cart > .big.primary { position: sticky; bottom: 0; z-index: 1; box-shadow: 0 -10px 14px 4px var(--card); }
+.pos-cart .big.primary { white-space: normal; line-height: 1.25; }
+.pos-cart [data-act="pos-same-sale"] { scroll-margin-bottom: 16px; }
+.pos-open-sale .event-actions { flex: 1 1 280px; }
+.pos-cart > label { display: block; margin: 12px 0; }
+.pos-cart .inv-form { margin: 12px 0 0; }
+.pos-cart .pos-receipt { margin: 0 0 12px; }
+
+@media (min-width: 1000px) {
+  .pos-floor { grid-template-columns: minmax(0, 1fr) minmax(340px, 400px); }
+  .pos-side { position: sticky; top: 120px; }
+  /* Short enough that the charge button is on the screen before anybody scrolls, also on an iPad held sideways. */
+  .pos-side .pos-cart { max-height: max(420px, calc(100vh - 256px)); max-height: max(420px, calc(100dvh - 256px)); overflow-y: auto; margin: 0; }
+  .pos-scrim, .pos-bar, .pos-cart-close, .pos-cart-for { display: none; }
+  /* The bar over the items has the buttons. This one says who pays, right over what they pay, and stays when the page or the cart is scrolled. */
+  body[data-app="staff"] .pos-side .pos-cart { padding: 12px 16px 14px; }
+  .pos-who-in { position: sticky; top: -12px; z-index: 2; margin: 0 -16px 6px; padding: 10px 16px 6px; background: var(--card); }
+  .pos-who-in .pos-who { margin: 0; padding: 10px 14px; border-radius: 12px; background: var(--accent-soft); border-color: transparent; }
+  .pos-who-in .pos-who.is-empty { background: var(--warn-bg); }
+  .pos-who-in .pos-who-acts { display: none; }
+}
+
+@media (max-width: 999px) {
+  .pos-side .pos-added { display: none; }
+  .pos-register.has-bar { padding-bottom: 76px; }
+  .pos-side { display: none; }
+  .pos-side.open { display: flex; align-items: flex-end; justify-content: center; position: fixed; inset: 0; z-index: 58; }
+  .pos-scrim { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; background: rgba(11, 15, 23, 0.46); }
+  .pos-side .pos-cart { position: relative; width: 100%; max-width: 640px; max-height: calc(100vh - 40px); max-height: calc(100dvh - 40px); margin: 0; padding: 14px 16px calc(20px + env(safe-area-inset-bottom, 0px)); overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; border-radius: 20px 20px 0 0; }
+  .pos-side .pos-cart-head { position: sticky; top: -14px; z-index: 2; margin: -14px -16px 4px; padding: 10px 16px; background: var(--card); border-bottom: 1px solid var(--line); }
+  .pos-who-in .pos-who { margin: 10px 0; }
+  .pos-bar { position: fixed; left: 10px; right: 10px; bottom: calc(86px + env(safe-area-inset-bottom, 0px)); z-index: 32; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 8px 8px 18px; border-radius: 16px; background: var(--obsidian); color: #fff; box-shadow: var(--shadow-lg); }
+  .pos-bar p { margin: 0; min-width: 0; font-size: 16px; font-variant-numeric: tabular-nums; }
+  body[data-app="staff"] .pos-bar .big { flex: none; width: auto; min-width: 104px; min-height: 44px; margin: 0; padding: 8px 18px; }
+  body:has(.pos-bar) .compose-fab { display: none !important; }
+  body:has(.pos-side.open) { overflow: hidden; }
+}
+@media (prefers-reduced-motion: reduce) { .pos-added { animation: none; } }
+
+/* The card form for a card that is not saved. */
+.pos-newcard { margin: 12px 0; padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
+.pos-newcard .pc-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+.pos-newcard .pc-field { position: relative; display: block; margin: 0 0 12px; font-weight: 600; }
+.pos-newcard .pc-field input { display: block; width: 100%; min-height: 48px; margin-top: 4px; font-size: 17px; font-variant-numeric: tabular-nums; }
+.pos-newcard .pc-field input[aria-invalid="true"] { border-color: var(--bad); }
+.pos-newcard .pc-num input { padding-right: 96px; }
+.pos-newcard .pc-brand { position: absolute; right: 14px; top: 38px; font-size: 14px; font-weight: 700; color: var(--accent); pointer-events: none; }
+.pos-newcard .pc-err { display: block; padding-top: 4px; font-size: 13px; font-weight: 500; line-height: 1.35; color: var(--bad); }
+.pos-newcard .pc-err:empty { display: none; }
+.pos-newcard .pc-save { display: flex; align-items: center; gap: 10px; min-height: 44px; margin: 0; }
+.pos-newcard .pc-save input { width: 22px; height: 22px; flex: none; }
+.pos-newcard .meta { margin: 4px 0 0; }
+@media (max-width: 420px) { .pos-newcard .pc-row:has(.pc-name) { grid-template-columns: 1fr; } }
+/* An iPad held upright has its menu on the left, so the bar sits beside it and at the bottom. */
+@media (min-width: 768px) and (max-width: 999px) {
+  .pos-bar { left: 104px; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); }
+}

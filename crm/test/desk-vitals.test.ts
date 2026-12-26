@@ -45,6 +45,8 @@ test('revenue and headcount come from invoices and memberships', async () => {
   assert.equal(body.source, 'crm');
   assert.equal(body.revenueCents, 12000);
   assert.equal(body.priorRevenueCents, 8000);
+  // Invoices only here: all of it is revenue, so the total is the same.
+  assert.deepEqual((res.body as { collected: unknown }).collected, { taxCents: 0, feeCents: 0, totalCents: 12000, refundedCents: 0 });
   assert.equal(body.headcount, 42);
   assert.equal(body.charges, false);
   assert.ok(seen.some(sql => sql.includes('from invoice_lines')));
@@ -67,6 +69,7 @@ test('a login without the revenue switch still gets headcount and not revenue', 
   const res = await deskVitals(db, desk, { CRM_VITALS_ENABLED: '1' }, '2026-12-12');
   const body = res.body as { revenueCents: number | null; headcount: number };
   assert.equal(body.revenueCents, null);
+  assert.equal((res.body as { collected: unknown }).collected, null);
   assert.equal(body.headcount, 7);
   assert.equal(seen.some(sql => sql.includes('from invoice_lines')), false);
 });

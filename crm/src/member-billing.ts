@@ -21,6 +21,8 @@ import {
   type ChargeEnv,
 } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
+import { householdIds, oldPayments } from './family-payment-history.ts';
+import { guardianFamilies } from './member-payment-methods.ts';
 import { chosenDefault, linkDefaultSql } from './payment-link.ts';
 import type { SqlPool } from './query.ts';
 
@@ -44,6 +46,19 @@ export function memberFamilyScope(actor: Actor | null): string[] {
   return familyIds;
 }
 
+/**
+ * The families whose money this login may read: only the ones it is a parent of, the same as on the
+ * saved cards. A parent can be a student in somebody else's family too, and that family's payments
+ * are not theirs. A login that is only a student gets `guardian_only`.
+ */
+async function moneyActor(pool: SqlPool, actor: Actor | null): Promise<Actor> {
+  memberFamilyScope(actor);
+  return { ...actor!, familyIds: await guardianFamilies(pool, actor!) };
+}
+
+/** The schools a staff person may see, when one looks at a family's page. Null: all of them. */
+const schoolsSeen = (actor: Actor | null): string[] | null => actor?.viewAs?.locationIds ?? null;
+
 export type HistoryKind = 'charge' | 'refund' | 'credit' | 'adjustment';
 export type HistoryStatus = 'paid' | 'due' | 'failed' | 'returned' | 'posted';
 
@@ -58,6 +73,16 @@ export type BillingHistoryItem = {
   label: string;
   invoiceNumber?: string;
   locationId?: string;
+  /** First name of the student, or students, it was for. */
+  who?: string;
+  /** What it was for, and how it was paid, in words. */
+  what?: string;
+  method?: string;
+  /** In amountCents already. Negative on a refund. */
+  taxCents?: number;
+  feeCents?: number;
+  /** What this line adds to the money the family paid: below zero on a refund, 0 on a credit, a planned payment, or one that failed. */
+  moneyCents?: number;
 };
 
 function num(value: unknown): number {
@@ -80,6 +105,7 @@ function chargeHistoryItem(row: Record<string, unknown>): BillingHistoryItem {
     label,
     invoiceNumber: row.invoice_number ? String(row.invoice_number) : undefined,
     locationId: row.location_id ? String(row.location_id) : undefined,
+    moneyCents: mapped === 'paid' ? num(row.amount_cents) : 0,
   };
 }
 
@@ -102,8 +128,10 @@ const LINE_BREAK = '\u001f';
 /** A payment the school took: card, cash, or check. The amount includes tax and fee. */
 function paymentHistoryItem(row: Record<string, unknown>): BillingHistoryItem {
   const back = String(row.entry_type || 'payment') !== 'payment';
-  const what = [whatFor(row.description), String(row.method_label || '')].filter(Boolean).join(' · ');
+  const was = whatFor(row.description), method = String(row.method_label || '');
+  const what = [was, method].filter(Boolean).join(' · ');
   const label = back ? 'Money returned' : 'Payment';
+  const sign = back ? -1 : 1;
   return {
     id: String(row.id || ''),
     kind: back ? 'refund' : 'charge',
@@ -113,6 +141,12 @@ function paymentHistoryItem(row: Record<string, unknown>): BillingHistoryItem {
     label: what ? `${label}: ${what}` : label,
     invoiceNumber: row.invoice_number ? String(row.invoice_number) : undefined,
     locationId: row.location_id ? String(row.location_id) : undefined,
+    what: was || undefined,
+    method: method || undefined,
+    who: row.who ? String(row.who) : undefined,
+    taxCents: sign * Math.abs(num(row.tax_cents)),
+    feeCents: sign * Math.abs(num(row.fee_cents)),
+    moneyCents: sign * Math.abs(num(row.amount_cents)),
   };
 }
 
@@ -129,6 +163,9 @@ function adjustmentHistoryItem(row: Record<string, unknown>): BillingHistoryItem
     amountCents: amount,
     status: kind === 'refund' ? 'returned' : 'posted',
     label: row.reason ? `${label} — ${String(row.reason)}` : label,
+    locationId: row.location_id ? String(row.location_id) : undefined,
+    // Only the older refunds that reached the card are read here. A credit moves no money.
+    moneyCents: kind === 'refund' || kind === 'void' ? -Math.abs(amount) : 0,
   };
 }
 
@@ -140,17 +177,22 @@ function creditHistoryItem(row: Record<string, unknown>): BillingHistoryItem {
     date: String(row.occurred_on || ''),
     amountCents: num(row.amount_cents),
     status: 'posted',
+    locationId: row.location_id ? String(row.location_id) : undefined,
+    moneyCents: 0,
     label: row.action === 'applied' ? `Credit used on the ${due} tuition payment` : `Credit given back from the ${due} tuition payment`,
   };
 }
 
 /**
  * The member's billing history: recurring tuition charges (from the write-ahead
- * charge ledger, scoped to their family's memberships) and any refunds / credits
- * / adjustments posted to their family. Most recent first. Read-only.
+ * charge ledger, scoped to their family's memberships), what they paid in GymDesk, and any
+ * refunds / credits / adjustments posted to their family. Most recent first. Read-only.
+ * What a household paid before it was merged into this one is here too. Staff who look at a
+ * family's page get only their own schools' lines, and `leftOut` says that there are more.
  */
-export async function billingHistory(pool: SqlPool, input: MemberBillingActor): Promise<{ items: BillingHistoryItem[] }> {
+export async function billingHistory(pool: SqlPool, input: MemberBillingActor): Promise<{ items: BillingHistoryItem[]; askSchool: boolean; leftOut: boolean }> {
   const familyIds = memberFamilyScope(input.actor);
+  const households = await householdIds(pool, familyIds);
   const charges = await pool.query(
     `select l.id::text as id,
             l.location_id,
@@ -161,17 +203,22 @@ export async function billingHistory(pool: SqlPool, input: MemberBillingActor): 
        from billing_charge_ledger l
        join memberships m on m.id = l.membership_id
       where m.family_id = any($1::uuid[]) and l.status not in ('settled', 'waived')
-        -- A second or later try adds one digit to the invoice number (gatewayInvoiceNumber).
+        -- A second or later try adds one digit to the invoice number (gatewayInvoiceNumber). The payment
+        -- can be another household's: it stays with who paid when a student moves or two are merged.
         and not exists (select 1 from manual_payments p
-                         where p.family_id = m.family_id and l.invoice_number in (p.invoice_number, left(p.invoice_number, -1)))
+                         where (p.family_id = any($1::uuid[]) or p.membership_id = l.membership_id)
+                           and p.invoice_number = any (select l.invoice_number || n from unnest('{"",0,1,2,3,4,5,6,7,8,9}'::text[]) n))
       order by l.period_on desc, l.created_at desc
       limit 300`,
-    [familyIds],
+    [households],
   );
   const payments = await pool.query(
     `select payment_ref::text as id, entry_type, location_id,
             to_char(paid_on, 'YYYY-MM-DD') as paid_on,
             sum(total_cents)::int as amount_cents,
+            sum(tax_cents)::int as tax_cents,
+            sum(fee_cents)::int as fee_cents,
+            string_agg(distinct (select m.first_name from members m where m.id = member_id), ' and ') as who,
             min(invoice_number) as invoice_number,
             min(method_label) as method_label,
             coalesce(string_agg(description, chr(31) order by line_no), '') as description
@@ -179,11 +226,12 @@ export async function billingHistory(pool: SqlPool, input: MemberBillingActor): 
       where family_id = any($1::uuid[]) and status = 'paid'
       group by payment_ref, entry_type, location_id, paid_on
       order by paid_on desc
-      limit 300`,
-    [familyIds],
+      limit 3000`,
+    [households],
   );
   const adjustments = await pool.query(
     `select id::text as id,
+            location_id,
             kind,
             amount_cents,
             to_char(occurred_on, 'YYYY-MM-DD') as occurred_on,
@@ -195,25 +243,29 @@ export async function billingHistory(pool: SqlPool, input: MemberBillingActor): 
         and not (kind in ('refund', 'void') and gateway_status <> 'submitted')
       order by occurred_on desc
       limit 300`,
-    [familyIds],
+    [households],
   );
   // A bill shows what was collected. The credit on it is its own line, without the staff note.
   const credits = await pool.query(
     `select e.id::text as id, e.action, e.amount_cents, to_char(e.bill_date, 'YYYY-MM-DD') as bill_date,
-            to_char(e.created_at at time zone 'America/Chicago', 'YYYY-MM-DD') as occurred_on
-       from tuition_credit_events e
+            to_char(e.created_at at time zone 'America/Chicago', 'YYYY-MM-DD') as occurred_on, c.location_id
+       from tuition_credit_events e join tuition_credits c on c.id = e.credit_id
       where e.family_id = any($1::uuid[]) and e.action in ('applied', 'returned') and e.bill_date is not null
       order by e.created_at desc
       limit 300`,
-    [familyIds],
+    [households],
   );
+  const old = await oldPayments(pool, familyIds);
   const items = [
+    ...old.items,
     ...charges.rows.map(chargeHistoryItem),
     ...payments.rows.map(paymentHistoryItem),
     ...adjustments.rows.map(adjustmentHistoryItem),
     ...credits.rows.map(creditHistoryItem),
   ].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.id.localeCompare(b.id)));
-  return { items };
+  const seen = schoolsSeen(input.actor);
+  const shown = seen ? items.filter(item => !!item.locationId && seen.includes(item.locationId)) : items;
+  return { items: shown, askSchool: old.askSchool, leftOut: shown.length < items.length };
 }
 
 export type MemberBalance = {
@@ -236,26 +288,28 @@ export type MemberBalance = {
  */
 export async function currentBalance(pool: SqlPool, input: MemberBillingActor): Promise<MemberBalance> {
   const familyIds = memberFamilyScope(input.actor);
+  const seen = schoolsSeen(input.actor);
   const failed = await pool.query(
     `select coalesce(sum(l.amount_cents), 0)::int as past_due_cents,
             count(*)::int as past_due_count
        from billing_charge_ledger l
        join memberships m on m.id = l.membership_id
       where m.family_id = any($1::uuid[])
-        and l.status = 'failed'`,
-    [familyIds],
+        and l.status = 'failed' and ($2::text[] is null or l.location_id = any($2::text[]))`,
+    [familyIds, seen],
   );
   const opening = await pool.query(
     `select coalesce(sum(owed_cents), 0)::int as owed_cents,
             coalesce(sum(creditable_cents), 0)::int as creditable_cents
        from imported_account_balances
-      where family_id = any($1::uuid[])`,
-    [familyIds],
+      where family_id = any($1::uuid[]) and ($2::text[] is null or location_id = any($2::text[]))`,
+    [familyIds, seen],
   );
   const credits = await pool.query(
     `select coalesce(sum(remaining_cents), 0)::int as cents from tuition_credits
-      where family_id = any($1::uuid[]) and voided = false and remaining_cents > 0 and (expires_on is null or expires_on >= $2::date)`,
-    [familyIds, chicagoToday()],
+      where family_id = any($1::uuid[]) and voided = false and remaining_cents > 0 and (expires_on is null or expires_on >= $2::date)
+        and ($3::text[] is null or location_id = any($3::text[]))`,
+    [familyIds, chicagoToday(), seen],
   );
   const pastDueCents = num(failed.rows[0]?.past_due_cents);
   const pastDueCount = num(failed.rows[0]?.past_due_count);
@@ -332,7 +386,8 @@ async function familyCards(pool: SqlPool, familyIds: string[]): Promise<FamilyCa
  * the opaque CIM profile ids are kept server-side, off this response.
  */
 export async function cardsOnFile(pool: SqlPool, input: MemberBillingActor): Promise<MaskedCardOnFile[]> {
-  return (await familyCards(pool, memberFamilyScope(input.actor)))
+  const seen = schoolsSeen(input.actor);
+  return (await familyCards(pool, memberFamilyScope(input.actor))).filter(card => !seen || seen.includes(card.locationId))
     .map(({ brand, type, expMonth, expYear, isDefault, linkStatus }) => ({ brand, type, expMonth, expYear, isDefault, linkStatus }));
 }
 
@@ -393,12 +448,13 @@ async function payBalanceImpl(
   env: ChargeEnv,
   input: MemberBillingActor & { amountCents: number },
 ): Promise<PayBalancePreview> {
-  const familyIds = memberFamilyScope(input.actor);
+  const actor = await moneyActor(pool, input.actor);
+  const familyIds = actor.familyIds;
   const cents = Math.round(num(input.amountCents));
   if (!Number.isInteger(cents) || cents <= 0) {
     throw new CrmError(400, 'bad_amount', 'A payment amount must be a positive number of cents.');
   }
-  const balance = await currentBalance(pool, { actor: input.actor });
+  const balance = await currentBalance(pool, { actor });
   const profile = await resolveChargeProfile(pool, familyIds);
   const body: ChargeBody = profile
     ? {
@@ -441,22 +497,28 @@ export type MemberBillingSummary = {
   items: BillingHistoryItem[];
   balance: MemberBalance;
   cardsOnFile: MaskedCardOnFile[];
+  /** Some earlier payments could not be tied to this family for certain, so they are not listed and the page says to ask the school. */
+  askSchoolAboutEarlier?: true;
+  /** Only when staff look at a family's page: lines of schools they may not see are left out, so nothing here adds up to a year. */
+  otherSchoolsLeftOut?: true;
   charged: false;
   preview: true;
 };
 
 /** The GET /v1/me/billing payload: history + balance + masked cards, all member-scoped. */
 export async function memberBillingSummary(pool: SqlPool, input: MemberBillingActor): Promise<MemberBillingSummary> {
-  // Scope is checked by each read; call them in parallel.
+  const mine = { actor: await moneyActor(pool, input.actor) };
   const [history, balance, cards] = await Promise.all([
-    billingHistory(pool, input),
-    currentBalance(pool, input),
-    cardsOnFile(pool, input),
+    billingHistory(pool, mine),
+    currentBalance(pool, mine),
+    cardsOnFile(pool, mine),
   ]);
   return {
     items: history.items,
     balance,
     cardsOnFile: cards,
+    ...(history.askSchool ? { askSchoolAboutEarlier: true as const } : {}),
+    ...(history.leftOut ? { otherSchoolsLeftOut: true as const } : {}),
     charged: false,
     preview: true,
   };

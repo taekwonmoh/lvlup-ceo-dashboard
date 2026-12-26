@@ -80,11 +80,11 @@ The 3rd paying member at a school, ordered by start date, is 30% off at Waunakee
 
 `next_bill_on` is the date the draft runs, not the date the period ends. For a 4-week plan the period is `[next_bill_on, next_bill_on + 28 days)`.
 
-The job runs once a day after 06:00 Chicago. It also runs on demand for one membership (staff “charge now”), which uses the same function and the same idempotency key. A second click does not create a second charge.
+The job runs once a day at 6:00 AM Chicago time. It also runs on demand for one membership (staff “charge now”), which uses the same function and the same idempotency key. A second click does not create a second charge.
 
 ## Daily imported-schedule runner
 
-`crm/src/daily-recurring-billing.ts` is the cron runner for `imported_billing_schedules`. The Worker `scheduled()` handler fires at 12:00 UTC. Migration `166_recurring_billing_runs.sql` adds `recurring_billing_config` (defaults `enabled = false`, `dry_run = true`), `recurring_billing_runs`, and `recurring_billing_items` with `UNIQUE (schedule_id, bill_date)`. No new Worker text binding is used.
+`crm/src/daily-recurring-billing.ts` is the cron runner for `imported_billing_schedules`. It starts at 6:00 AM in Wisconsin all year. The Worker has two timers, 11:00 UTC (6 AM in summer) and 12:00 UTC (6 AM in winter), and `crm/src/daily-timer.ts` lets only the one that lands on 6 AM work. The 5 AM one does nothing. The 7 AM one does nothing either, except on a day whose billing never started. Migration `166_recurring_billing_runs.sql` adds `recurring_billing_config` (defaults `enabled = false`, `dry_run = true`), `recurring_billing_runs`, and `recurring_billing_items` with `UNIQUE (schedule_id, bill_date)`. No new Worker text binding is used.
 
 A dry-run writes planned rows and does not call Authorize.net, advance `crm_next_bill_on`, or send a receipt. Live charging also needs `BILLING_CHARGES_ENABLED=1`, `AUTHORIZENET_MODE=live`, `AUTHORIZENET_LIVE=1`, and a live unpaused `merchant_accounts` row. Finance staff can preview with `POST /v1/admin/billing/run` (defaults to dry-run) and read `GET /v1/admin/billing/runs`.
 

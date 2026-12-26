@@ -57,7 +57,7 @@ function boot() {
   const ring = (after: number) => { for (const row of once.splice(0)) if (row.after === after) row.run(); else once.push(row); };
   return { state, bars, timers, listeners, ring, press, sent, money, version: context.CrmVersion, settle: async () => { for (let i = 0; i < 20; i += 1) await new Promise(done => setImmediate(done)); } };
 }
-const publish = (page: ReturnType<typeof boot>, at = OPENED + HOUR) => { page.state.served = html.replace('20261225-readiness', '20270102-next'); page.state.publishedAt = at; };
+const publish = (page: ReturnType<typeof boot>, at = OPENED + HOUR) => { page.state.served = html.replace(/\?v=[^"]+/, '?v=20990101-next'); page.state.publishedAt = at; };
 
 test('an open page says so once a newer one is published, and only a person reloads it', async () => {
   const page = boot();

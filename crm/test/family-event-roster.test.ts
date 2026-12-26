@@ -353,7 +353,7 @@ test('missing event gets 404', async () => {
   );
 });
 
-test('staff session reads any event roster with full names, kind, and cancelled rows', async () => {
+test('staff read the roster of their own school, and of an event open to every school, with full names, kind, and cancelled rows', async () => {
   const mock = makeMock();
   seed(mock);
   const body = await getFamilyEventRoster(mock.pool, staff(), LOCAL_EVENT) as {
@@ -362,8 +362,10 @@ test('staff session reads any event roster with full names, kind, and cancelled 
   assert.equal(body.attendees.some(row => row.displayName === 'Maya Moh' && row.kind === 'member' && row.home_location_id === 'waunakee'), true);
   assert.equal(body.attendees.some(row => row.displayName === 'Casey Gone' && row.status === 'cancelled'), true);
   assert.equal(body.attendees.some(row => row.displayName === 'Guest (name not imported)' && row.kind === 'lead'), true);
-  const other = await getFamilyEventRoster(mock.pool, staff(), OTHER_SCHOOL);
-  assert.equal((other as { eventId: string }).eventId, OTHER_SCHOOL);
+  const every = { ...staff(), role: 'admin' as const, locationIds: [] };
+  await assert.rejects(() => getFamilyEventRoster(mock.pool, staff(), OTHER_SCHOOL), (err: unknown) => err instanceof CrmError && err.status === 404);
+  assert.equal((await getFamilyEventRoster(mock.pool, every, OTHER_SCHOOL) as { eventId: string }).eventId, OTHER_SCHOOL);
+  assert.equal((await getFamilyEventRoster(mock.pool, { ...staff(), locationIds: ['verona'] }, ALL_EVENT) as { eventId: string }).eventId, ALL_EVENT);
   const draft = await getFamilyEventRoster(mock.pool, staff(), UNPUBLISHED);
   assert.equal((draft as { eventId: string }).eventId, UNPUBLISHED);
 });

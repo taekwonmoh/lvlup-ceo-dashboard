@@ -13,7 +13,7 @@ const js = readFileSync(join(root, '../ui/staff.js'), 'utf8');
 const css = readFileSync(join(root, '../ui/portal.css'), 'utf8');
 
 test('the profile drawer has a Notes section with add, edit, pin, and delete', () => {
-  assert.match(js, /<h2>Notes<\/h2>/);
+  assert.match(js, /<h2 id="part-notes">Notes<\/h2>/);
   assert.match(js, /Imported from GymDesk/);
   assert.match(js, /data-act="note-add"/);
   assert.match(js, /data-act="note-save"/);
