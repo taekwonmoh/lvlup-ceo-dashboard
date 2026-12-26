@@ -84,9 +84,8 @@ test('event links use the working preview page and skip past or cancelled rows',
   assert.equal(rows[0].school, 'East Madison');
 });
 
-test('membership links are the verified live GymDesk signup pages', () => {
-  assert.ok(MEMBERSHIP_SIGNUP_LINKS.every(row => row.url.startsWith('https://') && row.payOnline));
-  assert.ok(MEMBERSHIP_SIGNUP_LINKS.some(row => row.url === 'https://lvlupwaunakee.gymdesk.com/signup/v/Ax182'));
+test('no GymDesk page is offered for a message', () => {
+  assert.ok(MEMBERSHIP_SIGNUP_LINKS.every(row => row.url.startsWith('https://') && !/gymdesk/i.test(row.url)));
   assert.equal(insertLinkText({ name: 'Winter tournament', url: 'https://example.test/e' }, 'sms'), 'https://example.test/e');
   assert.equal(insertLinkText({ name: 'Winter tournament', url: 'https://example.test/e' }, 'email'), 'Winter tournament: https://example.test/e');
 });

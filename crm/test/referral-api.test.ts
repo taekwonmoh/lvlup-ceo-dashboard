@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { signToken } from '../src/auth.ts';
 import { migrate } from '../src/migrate.ts';
 import { createApp } from '../src/server.ts';
+import { onlineTrial } from './book-online.ts';
 import { bootstrapDatabase, grantCrmApp } from './bootstrap.ts';
 
 const URL = 'postgres://crm:crm@127.0.0.1:5432/crm_referral_bonus_test';
@@ -87,8 +88,8 @@ async function tuitionMembership(familyId: string, on: string, cents: number) {
 async function trialSession(title: string) {
   const starts = new Date(Date.now() + 5 * 86400000).toISOString();
   const session = await pool.query(
-    `insert into class_sessions (location_id, title, starts_at, ends_at, capacity, status, trial_open, age_min, age_max)
-     values ('waunakee', $1, $2, $3, 8, 'scheduled', true, 4, 12) returning id`,
+    `insert into class_sessions (location_id, title, starts_at, ends_at, capacity, status, trial_open, trial_program, age_min, age_max)
+     values ('waunakee', $1, $2, $3, 8, 'scheduled', true, 'tigers', 4, 12) returning id`,
     [title, starts, new Date(Date.now() + 5 * 86400000 + 3600000).toISOString()],
   );
   return session.rows[0].id as string;
@@ -98,6 +99,7 @@ before(async () => {
   bootstrapDatabase('crm_referral_bonus_test');
   pool = new pg.Pool({ connectionString: URL });
   await migrate(pool);
+  await pool.query(`update first_class_settings set booking_on = true where location_id = 'waunakee'`);
   grantCrmApp();
   const app = createApp(pool);
   const server = createServer((req, res) => { void app.handle(req, res); });
@@ -125,25 +127,25 @@ test('ref on the trial and enroll forms attributes a code and blocks self and du
   assert.equal(code.status, 201, JSON.stringify(code.json));
   assert.match(code.json.shareUrl, /\?ref=/);
   const session = await trialSession('Referral trial');
-  const trial = await api('POST', '/v1/public/trials?ref=' + code.json.code, undefined, {
+  const trial = await onlineTrial(pool, 'waunakee', {
+    referralCode: code.json.code,
     sessionId: session,
     guardianName: 'Parker Sample',
     email: 'parker.sample@example.test',
     childName: 'Rowan Sample',
     childAge: '8',
-    source: 'website',
   });
-  assert.equal(trial.status, 201, JSON.stringify(trial.json));
-  assert.equal(trial.json.referral.status, 'trial_booked');
-  const again = await api('POST', '/v1/public/trials?ref=' + code.json.code, undefined, {
+  assert.equal(trial.referral, 'trial_booked');
+  const again = await onlineTrial(pool, 'waunakee', {
+    referralCode: code.json.code,
     sessionId: session,
     guardianName: 'Parker Sample',
     email: 'parker.sample@example.test',
     childName: 'Robin Sample',
     childAge: '8',
   });
-  assert.equal(again.status, 409);
-  assert.equal(again.json.error.code, 'duplicate_referral');
+  // The class is booked either way. A code this family already used is not counted twice.
+  assert.equal(again.referral, null);
   const self = await api('POST', '/v1/public/enroll?ref=' + code.json.code, undefined, {
     locationId: 'waunakee',
     guardianName: 'Jordan Sample',
@@ -194,7 +196,7 @@ test('the first successful tuition draft confirms the referral and the next draf
     locationId: 'waunakee',
   });
   const session = await trialSession('Bonus trial');
-  const trial = await api('POST', '/v1/public/trials', undefined, {
+  const trial = await onlineTrial(pool, 'waunakee', {
     sessionId: session,
     guardianName: 'Avery Sample',
     email: 'avery.friend@example.test',
@@ -202,9 +204,8 @@ test('the first successful tuition draft confirms the referral and the next draf
     childAge: '8',
     referralCode: minted.json.code,
   });
-  assert.equal(trial.status, 201, JSON.stringify(trial.json));
   const lead = token('staff', { platformRole: 'school_lead', locationIds: ['waunakee'] });
-  const converted = await api('POST', '/v1/leads/' + trial.json.leadId + '/convert', lead);
+  const converted = await api('POST', '/v1/leads/' + trial.leadId + '/convert', lead);
   assert.equal(converted.status, 200, JSON.stringify(converted.json));
   assert.equal(converted.json.referral.status, 'converted');
   const referredMembership = await tuitionMembership(converted.json.familyId, '2026-12-01', 5000);
@@ -298,16 +299,16 @@ test('a cancel inside the wait window reverses the bonus and one outside does no
   });
   async function book(email: string, child: string) {
     const session = await trialSession(child);
-    const trial = await api('POST', '/v1/public/trials?ref=' + code.json.code, undefined, {
+    const trial = await onlineTrial(pool, 'waunakee', {
+      referralCode: code.json.code,
       sessionId: session,
       guardianName: child + ' Guardian',
       email,
       childName: child,
       childAge: '8',
     });
-    assert.equal(trial.status, 201, JSON.stringify(trial.json));
     const lead = token('staff', { platformRole: 'school_lead', locationIds: ['waunakee'] });
-    const converted = await api('POST', '/v1/leads/' + trial.json.leadId + '/convert', lead);
+    const converted = await api('POST', '/v1/leads/' + trial.leadId + '/convert', lead);
     assert.equal(converted.status, 200, JSON.stringify(converted.json));
     const membershipId = await tuitionMembership(converted.json.familyId, '2026-12-01', 4000);
     const draft = await api('POST', '/v1/billing/drafts', admin, { membershipId, on: '2026-12-01' });

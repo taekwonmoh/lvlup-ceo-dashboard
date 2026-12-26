@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { signToken } from '../src/auth.ts';
 import { migrate } from '../src/migrate.ts';
 import { createApp } from '../src/server.ts';
+import { onlineTrial } from './book-online.ts';
 import { bootstrapDatabase, grantCrmApp } from './bootstrap.ts';
 
 const URL = 'postgres://crm:crm@127.0.0.1:5432/crm_platform_test';
@@ -182,27 +183,23 @@ test('import, shadow billing, journey, booking, geofence, party, and trial conve
   const party = await api('POST', '/v1/public/goninja/bookings', undefined, { hostName: 'Riley Sample', hostEmail: 'riley.sample@example.test' });
   assert.equal(party.status, 410, 'a party is booked and paid in party-book.ts');
 
+  await pool.query(`update first_class_settings set booking_on = true where location_id = 'waunakee'`);
   const trialSession = await pool.query(
-    `insert into class_sessions (location_id, title, starts_at, ends_at, capacity, status, trial_open, age_min, age_max)
-     values ('waunakee', 'Fixture trial', $1, $2, 8, 'scheduled', true, 5, 7) returning id`,
+    `insert into class_sessions (location_id, title, starts_at, ends_at, capacity, status, trial_open, trial_program, age_min, age_max)
+     values ('waunakee', 'Fixture trial', $1, $2, 8, 'scheduled', true, 'tigers', 5, 7) returning id`,
     [new Date(Date.now() + 2 * 86400000).toISOString(), new Date(Date.now() + 2 * 86400000 + 3600000).toISOString()],
   );
-  const trial = await api('POST', '/v1/public/trials', undefined, {
+  const trial = await onlineTrial(pool, 'waunakee', {
     sessionId: trialSession.rows[0].id,
     guardianName: 'Jordan Sample',
     email: 'jordan.sample@example.test',
     childName: 'Parker Sample',
     childAge: '6',
-    source: 'website',
-    utm: { source: 'fixture' },
-    waiver: { version: 'fixture-2026-09', signerName: 'Jordan Sample', signature: 'Jordan Sample', signedOn: '2026-11-01' },
   });
-  assert.equal(trial.status, 201, JSON.stringify(trial.json));
-  assert.equal(trial.json.accountRequired, false);
   const lead = token('staff', { platformRole: 'school_lead', locationIds: ['waunakee'] });
-  const converted = await api('POST', '/v1/leads/' + trial.json.leadId + '/convert', lead);
+  const converted = await api('POST', '/v1/leads/' + trial.leadId + '/convert', lead);
   assert.equal(converted.status, 200, JSON.stringify(converted.json));
-  await pool.query(`update leads set created_at = '2026-12-31T19:30:00-06' where id = $1`, [trial.json.leadId]);
+  await pool.query(`update leads set created_at = '2026-12-31T19:30:00-06' where id = $1`, [trial.leadId]);
   const timeline = await api('GET', '/v1/families/' + converted.json.familyId + '/timeline', admin);
   assert.ok(timeline.json.events.length >= 1);
   assert.deepEqual(timeline.json.events.filter((row: { kind: string }) => row.kind === 'lead').map((row: { on: string }) => row.on.slice(0, 10)), ['2026-12-31']);

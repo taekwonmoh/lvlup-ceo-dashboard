@@ -7,7 +7,7 @@
     people: ['members', 'leads', 'pipeline', 'audience', 'ads', 'map', 'funnel', 'belttest', 'settings'],
     floor: ['door', 'dunning', 'rescue'],
     inbox: ['history', 'family', 'compose'],
-    money: ['billing', 'run', 'transactions', 'tax'],
+    money: ['billing', 'doing', 'run', 'transactions', 'tax'],
   };
   // Staff clock in on the dashboard kiosk. Payroll reads those hours.
   var CLOCK_URL = '/#clock';

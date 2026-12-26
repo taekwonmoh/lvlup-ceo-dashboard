@@ -118,6 +118,9 @@ export function importedInLedgerSql(alias: string): string {
   return `exists (select 1 from manual_payments lp where lp.gateway_trans_id = ${alias}.gateway_txn_ref and lp.entry_type = 'payment')`;
 }
 
+/** SQL: GymDesk lists referral rewards and skipped invoices as payments. No money moved, so every total leaves them out. */
+export const movedMoneySql = (kind: string) => `(lower(coalesce(${kind}, '')) not like '%referral%' and lower(coalesce(${kind}, '')) not like '%skip%')`;
+
 /** SQL: everything a family paid on an imported GymDesk payment, tax and card fee included. $0 on a free one. */
 export const importedTotalSql = (a: string) =>
   `coalesce(${a}.total_cents, ${a}.amount_cents + coalesce(${a}.tax_cents, 0) + coalesce(${a}.fee_cents, 0))`;
@@ -156,6 +159,28 @@ export function importedCentsSql(alias: string, column: 'amount_cents' | 'tax_ce
   return `(case when coalesce(${alias}.refunded_cents, 0) <= 0 or ${total} <= 0 then ${cents}
     else greatest(0, ${cents} - round(${alias}.refunded_cents::numeric * ${cents} / ${total}))::int end)`;
 }
+
+/**
+ * SQL columns for one imported GymDesk row: cents (the price, as importedCentsSql has it), tax_cents,
+ * total_cents (what the family paid and GymDesk kept), and refunded_cents. The card fee is
+ * total_cents - cents - tax_cents, so the parts always add up to the total, even when a part
+ * refund does not divide evenly. A row given back in full adds only to refunded_cents. The
+ * table must have refunded_cents, and the caller keeps rows importedPaidOrBackSql says yes to.
+ */
+export function importedPartsSql(alias: string): string {
+  const paid = importedPaidSql(alias);
+  const price = importedCentsSql(alias);
+  const total = `greatest(${price}, ${importedTotalSql(alias)} - greatest(0, coalesce(${alias}.refunded_cents, 0)))`;
+  const tax = `least(greatest(0, coalesce(${importedCentsSql(alias, 'tax_cents')}, 0)), ${total} - ${price})`;
+  return `case when ${paid} then ${price} else 0 end as cents,
+    case when ${paid} then ${tax} else 0 end as tax_cents,
+    case when ${paid} then ${total} else 0 end as total_cents,
+    case when lower(${alias}.status) = 'refunded' then coalesce(nullif(${alias}.refunded_cents, 0), ${importedTotalSql(alias)})
+      else greatest(0, coalesce(${alias}.refunded_cents, 0)) end as refunded_cents`;
+}
+
+/** SQL: an imported GymDesk payment that was collected, or was given back in full. */
+export const importedPaidOrBackSql = (alias: string) => `lower(coalesce(${alias}.status, '')) in ('paid', 'refunded')`;
 
 function text(value: unknown, max: number): string | null {
   const clean = String(value ?? '').trim().slice(0, max);

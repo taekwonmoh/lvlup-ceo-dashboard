@@ -5,8 +5,8 @@
  * Belt testing is included with tuition. The fee is always $0.
  */
 import catalog from '../fixtures/studio-ops.json' with { type: 'json' };
-import { assertStaff, type Actor } from './auth.ts';
-import { gridFromRows, participationCsv, participationReport, signupTracker } from './testing-participation.ts';
+import { assertStaff, moneyReaches, type Actor } from './auth.ts';
+import { gridFromRows, participationCsv, participationReport, signupTracker, upcomingCycle } from './testing-participation.ts';
 import { findCardPayload } from './charge-gate.ts';
 import { CrmError } from './errors.ts';
 import type { SqlPool } from './query.ts';
@@ -160,7 +160,7 @@ function hidden(person: StudioPerson, asOf: string, states: RetentionState) {
   return !!state.snoozeUntil && state.snoozeUntil >= asOf;
 }
 
-export function ownerPulse(asOf: string, states: RetentionState = {}) {
+export function ownerPulse(asOf: string, states: RetentionState = {}, showMoney: (locationId: string) => boolean = () => true) {
   assertDate(asOf);
   const schools = STUDIO_SCHOOLS.map(school => {
     const rows = students().filter(person => person.school === school.id && !hidden(person, asOf, states));
@@ -174,8 +174,8 @@ export function ownerPulse(asOf: string, states: RetentionState = {}) {
       missedClassRisk: rows.filter(person => missBand(daysBetween(person.lastCheckIn, asOf))).length,
       readyToTest: rows.filter(person => testingReadiness(person, asOf).band === 'ready').length,
       attendanceToday: school.attendance,
-      mtdCollectedCents: school.collectedCents,
-      mtdDraftsCents: school.draftsCents,
+      mtdCollectedCents: showMoney(school.id) ? school.collectedCents : null,
+      mtdDraftsCents: showMoney(school.id) ? school.draftsCents : null,
       ...FEE,
     };
   });
@@ -499,7 +499,8 @@ export async function handleStudio(input: {
   const head = parts[2] || '';
 
   if (method === 'GET' && head === 'testing-signup' && parts.length === 3) {
-    const res = await optionalQuery(pool, "select location_id, week_key, signed_up from testing_signups where cycle_id = '2026-c6'");
+    const cycle = upcomingCycle(asOf);
+    const res = cycle && await optionalQuery(pool, 'select location_id, week_key, signed_up from testing_signups where cycle_id = $1', [cycle.id]);
     const grid = gridFromRows(res?.rows || []);
     return { status: 200, body: { ...signupTracker(asOf, {}, grid || undefined), charges: false, sends: false } };
   }
@@ -527,7 +528,7 @@ export async function handleStudio(input: {
     const marks = await loadMarks(pool);
     const extras = await loadQuizExtras(pool);
     const locationId = search.get('locationId') || 'waunakee';
-    const pulse = ownerPulse(asOf, states);
+    const pulse = ownerPulse(asOf, states, id => !input.actor || moneyReaches(input.actor, id));
     if (head === 'pulse') return { status: 200, body: pulse };
     return {
       status: 200,

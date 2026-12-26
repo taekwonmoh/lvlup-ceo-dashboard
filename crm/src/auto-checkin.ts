@@ -149,6 +149,8 @@ export function isCamePath(method: string, parts: string[]): boolean {
  * Staff say whether a booked student came. Either way the automatic check-in leaves that student
  * alone for this class. "Did not come" takes the check-in away, so the class stops counting toward
  * belts. It sends nothing, charges nothing, gives no class credit back, and offers the seat to nobody.
+ * Taking that back puts back what was there: the check-in when there was one, and nothing when there
+ * was not. Where the automatic check-in is on for the class, the student is checked in either way.
  */
 export async function markCame(pool: SqlPool, actor: Actor | null, bookingId: string, body: Record<string, unknown>, env: Env) {
   if (!checkinEnabled(env)) throw new CrmError(503, 'checkin_disabled', 'Door check-in is not enabled.');
@@ -157,10 +159,11 @@ export async function markCame(pool: SqlPool, actor: Actor | null, bookingId: st
   assertUuid(bookingId);
   if (typeof body.came !== 'boolean') throw new CrmError(400, 'bad_field', 'Say if the student came or not.');
   const came = body.came;
-  const memberId = await withTx(pool, async db => {
+  const { memberId, visited } = await withTx(pool, async db => {
     const session = (await db.query(
-      `select s.id, s.location_id, s.starts_at, s.program, s.status, s.starts_at <= now() as started, ${CLASS_DAY}::text as on_day, ${ORDINARY_CLASS} as ordinary
-         from class_sessions s join bookings b on b.session_id = s.id where b.id = $1 for update of s`, [bookingId],
+      `select s.id, s.location_id, s.starts_at, s.program, s.status, s.starts_at <= now() as started, ${CLASS_DAY}::text as on_day, ${ORDINARY_CLASS} as ordinary,
+              coalesce(l.auto_checkin_on and ${CLASS_DAY} >= l.auto_checkin_from, false) as automatic
+         from class_sessions s join bookings b on b.session_id = s.id join locations l on l.id = s.location_id where b.id = $1 for update of s`, [bookingId],
     )).rows[0];
     if (!session || !canSeeLocation(actor, String(session.location_id))) throw new CrmError(404, 'not_found', 'Not found.');
     const booking = (await db.query(
@@ -177,35 +180,61 @@ export async function markCame(pool: SqlPool, actor: Actor | null, bookingId: st
     )).rowCount) throw new CrmError(409, 'booked_again', 'This student has a newer reservation in this class. Open the class again and use that one.');
     if (!canMarkCame(actor, session.on_day)) throw new CrmError(403, 'too_late', 'This can be changed until the end of the day after class. A school lead can still change it.');
     const row = { ...session, session_id: session.id, member_id: booking.member_id, family_id: booking.family_id };
-    if (came) await setCame(db, row, env, staffOverrideRequested(body));
-    else await setDidNotCome(db, row);
+    const before = came && booking.status === 'no_show' ? await beforeDidNotCome(db, bookingId) : null;
+    const undoOnly = !!before && !before.checkedIn && !session.automatic;
+    let detail: { before: Before } | null = null;
+    if (undoOnly) await restoreMark(db, row, before.mark);
+    else if (came) await setCame(db, row, env, staffOverrideRequested(body), before?.mark ?? 'present');
+    else {
+      const was = await setDidNotCome(db, row);
+      // A second tap changes nothing, and must not forget what the first one took away.
+      if (booking.status === 'booked' || was.checkedIn || was.mark) detail = { before: { ...was, autoAt: booking.auto_checkin_at, autoNote: booking.auto_checkin_note } };
+    }
     await db.query(
-      `update bookings set status = $2, auto_checkin_at = now(), auto_checkin_note = null where id = $1`, [bookingId, came ? 'booked' : 'no_show'],
+      `update bookings set status = $2, auto_checkin_at = case when $3 then $4::timestamptz else now() end, auto_checkin_note = $5 where id = $1`,
+      [bookingId, came ? 'booked' : 'no_show', undoOnly, undoOnly ? before.autoAt : null, undoOnly ? before.autoNote : null],
     );
     await db.query(
-      `insert into audit_log (actor_email, action, entity_type, entity_id, location_id) values ($1, $2, 'booking', $3, $4)`,
-      [actor.email, came ? 'class.came' : 'class.did_not_come', bookingId, session.location_id],
+      `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail, at) values ($1, $2, 'booking', $3, $4, $5::jsonb, clock_timestamp())`,
+      [actor.email, undoOnly ? 'class.mark_undone' : came ? 'class.came' : 'class.did_not_come', bookingId, session.location_id, detail && JSON.stringify(detail)],
     );
-    return String(booking.member_id);
+    return { memberId: String(booking.member_id), visited: came && (!undoOnly || !!before.mark) };
   }).catch(rethrowDb);
-  if (came) await firstVisit(pool, memberId, env);
+  if (visited) await firstVisit(pool, memberId, env);
   return { status: 200, body: { id: bookingId, memberId, came } };
 }
 
-async function setCame(db: Sql, row: Record<string, any>, env: Env, staffOverride: boolean): Promise<void> {
+/** What "Did not come" took away: a check-in, a mark on the class sheet, and what the automatic check-in had said. */
+type Before = { checkedIn: boolean; mark: string | null; autoAt: string | null; autoNote: string | null };
+
+/** Null when the seat was not marked by "Did not come" last, such as after a check-in was taken back on the list. */
+async function beforeDidNotCome(db: Sql, bookingId: string): Promise<Before | null> {
+  const last = (await db.query(
+    `select detail->'before' as before from audit_log where entity_type = 'booking' and entity_id = $1
+        and (action in ('class.came', 'class.mark_undone') or (action = 'class.did_not_come' and detail ? 'before')) order by at desc limit 1`, [bookingId],
+  )).rows[0];
+  return last?.before ?? null;
+}
+
+async function restoreMark(db: Sql, row: Record<string, any>, mark: string | null): Promise<void> {
+  if (mark) await db.query(`update attendance set status = $3::attendance_status where session_id = $1 and member_id = $2 and status = 'absent'`, [row.session_id, row.member_id, mark]);
+}
+
+async function setCame(db: Sql, row: Record<string, any>, env: Env, staffOverride: boolean, mark: string): Promise<void> {
   const refused = await visitRefusal(db, env, { memberId: row.member_id, locationId: row.location_id, on: row.on_day, staffOverride });
   if (refused) throw refused;
-  await db.query(`update attendance set status = 'present' where session_id = $1 and member_id = $2 and status = 'absent'`, [row.session_id, row.member_id]);
+  await restoreMark(db, row, mark);
   await writeCheckin(db, row, 'staff');
 }
 
-async function setDidNotCome(db: Sql, row: Record<string, any>): Promise<void> {
-  await db.query(`delete from checkins where class_session_id = $1 and member_id = $2`, [row.session_id, row.member_id]);
+async function setDidNotCome(db: Sql, row: Record<string, any>): Promise<{ checkedIn: boolean; mark: string | null }> {
+  const forClass = await db.query(`delete from checkins where class_session_id = $1 and member_id = $2`, [row.session_id, row.member_id]);
+  const mark = (await db.query(`select status::text as status from attendance where session_id = $1 and member_id = $2 and status <> 'absent' for update`, [row.session_id, row.member_id])).rows[0]?.status ?? null;
   await db.query(`update attendance set status = 'absent' where session_id = $1 and member_id = $2 and status <> 'absent'`, [row.session_id, row.member_id]);
   // A door check-in names no class. It was for this one when the student had no other class there that day, it
   // came between an hour before class and the end of it, and no other class there started nearer to it. Someone
   // who missed this class and walked in to a later one was here, so that check-in stays.
-  await db.query(
+  const atDoor = await db.query(
     `delete from checkins c
       where c.member_id = $2 and c.class_session_id is null and c.location_id = $3 and c.checkin_on = $4::date
         and exists (
@@ -221,4 +250,5 @@ async function setDidNotCome(db: Sql, row: Record<string, any>): Promise<void> {
     [row.session_id, row.member_id, row.location_id, row.on_day],
   );
   await moveAnchorOffVisit(db, row.member_id, row.on_day);
+  return { checkedIn: Boolean(forClass.rowCount || atDoor.rowCount), mark };
 }

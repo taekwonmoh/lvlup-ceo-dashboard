@@ -88,6 +88,7 @@ test('two rows of the same size are one choice from the row this school has, and
   desk.tap('pos-add', { 'data-id': uid(1) });
   await desk.settle();
   desk.tap('pos-add', { 'data-id': uid(1) });
+  desk.tap('pos-guest');
   desk.tap('pos-pay', { 'data-id': 'cash' });
   await desk.settle();
   desk.tap('pos-checkout');
@@ -99,20 +100,21 @@ test('two rows of the same size are one choice from the row this school has, and
   assert.equal(priced[0].options.length, 2, 'different prices are never merged');
 });
 
-test('a size must be chosen before Add, and a hidden item is not on the register', async () => {
+test('a size must be chosen before anything is added, and a hidden item is not on the register', async () => {
   const desk = boot([...dobok, row(9, 'Old gloves', 'S', { active: false })]);
   await desk.settle();
   const before = await desk.settle();
-  assert.equal(count(before, /class="card pos-product"/g), 1);
-  assert.doesNotMatch(before, /Old gloves| selected>/);
-  assert.match(before, /<option value="">Choose one<\/option>/);
-  assert.match(before, /YM · 0 here/);
-  assert.match(before, /data-act="pos-add" data-id="[^"]+" disabled>Choose a size first/);
+  assert.equal(count(before, /class="card pos-item"/g), 1);
+  assert.doesNotMatch(before, /Old gloves|class="pos-size/);
   desk.tap('pos-add', { 'data-id': uid(1) });
-  assert.match(desk.toasts.join(), /Choose a size or color first/);
-  assert.match(await desk.settle(), /Cart is empty/);
-  desk.change('pos-variant', uid(1), uid(2) + '\tYM');
-  desk.tap('pos-add', { 'data-id': uid(1) });
+  const sizes = await desk.settle();
+  assert.match(sizes, /Cart is empty/);
+  assert.match(sizes, /class="pos-size none"[^>]*><strong>YM<\/strong><span>0<\/span>/);
+  desk.tap('pos-add', { 'data-id': uid(1), 'data-key': uid(2) + '\tYM' });
+  const none = await desk.settle();
+  assert.match(none, /Cart is empty/, 'one tap never sells a size nobody has');
+  assert.match(none, /None left in YM at Waunakee\..*Sell it and order one/);
+  desk.tap('pos-add', { 'data-id': uid(1), 'data-key': uid(2) + '\tYM', 'data-order': '1' });
   const after = await desk.settle();
   assert.match(after, /YM · ×1/);
   assert.match(after, /1 not here\. It goes on Orders/);
@@ -137,6 +139,8 @@ test('an item hidden after it went in the cart stops the sale before money', asy
   gone.tap('pos-add', { 'data-id': uid(2) });
   gone.tap('pos-hide', { 'data-id': uid(2), 'data-on': '' });
   assert.match(await gone.settle(), /No longer in the shop/);
+  gone.tap('pos-guest');
+  gone.tap('pos-pay', { 'data-id': 'cash' });
   gone.tap('pos-checkout');
   await gone.settle();
   assert.equal(gone.calls.some(call => /pos\/|sales/.test(call.path)), false);
@@ -148,6 +152,8 @@ test('a sale is noted before the money and finished after it, and short pieces a
   });
   await desk.settle();
   desk.tap('pos-add', { 'data-id': uid(1) });
+  desk.tap('pos-guest');
+  desk.tap('pos-pay', { 'data-id': 'cash' });
   desk.tap('pos-checkout');
   const html = await desk.settle();
   assert.deepEqual(desk.calls.map(call => call.path + (call.body.action ? ' ' + call.body.action : '')), ['/v1/pro-shop/sales/stock start', '/v1/pos/manual-payment', '/v1/pro-shop/sales/stock finish']);
@@ -174,7 +180,7 @@ test('Charge on another member while a sale is starting changes nothing about th
     });
     await desk.settle();
     desk.tap('pos-add', { 'data-id': uid(1) });
-    if (method === 'card') desk.tap('pos-member', { 'data-id': MEMBER });
+    if (method === 'card') desk.tap('pos-member', { 'data-id': MEMBER }); else desk.tap('pos-guest');
     desk.tap('pos-pay', { 'data-id': method });
     await desk.settle();
     desk.tap('pos-checkout');
@@ -191,8 +197,8 @@ test('Charge on another member while a sale is starting changes nothing about th
     assert.equal(money[0].path, method === 'card' ? '/v1/pos/charge' : '/v1/pos/manual-payment');
     if (method === 'card') assert.deepEqual([money[0].body.memberId, money[0].body.paymentMethodId], [MEMBER, 'card-riley']);
     else assert.deepEqual([money[0].body.method, money[0].body.memberId], ['cash', undefined]);
-    assert.match(html, method === 'card' ? /Riley Sample · Waunakee · Visa ending 1111/ : /Guest · Waunakee · Cash/);
-    assert.equal(desk.calls.at(-1)?.body.buyerName, method === 'card' ? 'Riley Sample' : 'Guest');
+    assert.match(html, method === 'card' ? /Riley Sample · Waunakee · Visa ending 1111/ : /Walk-in · Waunakee · Cash/);
+    assert.equal(desk.calls.at(-1)?.body.buyerName, method === 'card' ? 'Riley Sample' : 'Walk-in');
     desk.desk.startCharge(OTHER, 'waunakee');
     await desk.settle();
     assert.match(await desk.settle(), /Visa ending 2222/, 'the next charge can start once the sale is done');
@@ -203,15 +209,19 @@ test('Charge waits while the last payment is unclear, and a page error frees the
   const lost = boot([row(1, 'Bow', '')], { answer: path => (/manual/.test(path) ? { ok: false, status: 0, offline: true, body: null } : null) });
   await lost.settle();
   lost.tap('pos-add', { 'data-id': uid(1) });
+  lost.tap('pos-guest');
+  lost.tap('pos-pay', { 'data-id': 'cash' });
   lost.tap('pos-checkout');
   await lost.settle();
   lost.desk.startCharge(OTHER, 'waunakee');
   assert.match(lost.toasts.at(-1) || '', /not settled/);
-  assert.match(await lost.settle(), /Sale for Guest/);
+  assert.match(await lost.settle(), /Paying: <strong>Walk-in<\/strong>, cash/);
 
   const broken = boot([row(1, 'Bow', '')], { answer: path => (/manual/.test(path) ? Promise.reject(new Error('broken')) : null) });
   await broken.settle();
   broken.tap('pos-add', { 'data-id': uid(1) });
+  broken.tap('pos-guest');
+  broken.tap('pos-pay', { 'data-id': 'cash' });
   broken.tap('pos-checkout');
   const html = await broken.settle();
   assert.match(html, /may or may not be saved/);
@@ -219,6 +229,8 @@ test('Charge waits while the last payment is unclear, and a page error frees the
   const after = boot([row(1, 'Bow', '')], { answer: (_path, body) => (body?.action === 'finish' ? Promise.reject(new Error('broken')) : null) });
   await after.settle();
   after.tap('pos-add', { 'data-id': uid(1) });
+  after.tap('pos-guest');
+  after.tap('pos-pay', { 'data-id': 'cash' });
   after.tap('pos-checkout');
   assert.match(await after.settle(), /The sale went through[\s\S]*Do not ring it up again/);
   assert.match(await after.settle(), /Cart is empty/);
@@ -228,6 +240,7 @@ test('a sale that comes to nothing is saved as no charge, even with Card on file
   const desk = boot([row(1, 'Bow', '')], { promos: [{ code: 'FREE', kind: 'percent', percent: 100, amountCents: null, active: true, brand: 'shared', startsAt: null, endsAt: null }] });
   await desk.settle();
   desk.tap('pos-add', { 'data-id': uid(1) });
+  desk.tap('pos-member', { 'data-id': MEMBER });
   desk.tap('pos-pay', { 'data-id': 'card' });
   desk.type('pos-promo', 'free');
   await desk.settle();
@@ -240,6 +253,8 @@ test('a refused start takes no payment, and a refused payment drops the sale', a
   const refused = boot([row(1, 'Bow', '')], { answer: (_path, body) => (body?.action === 'start' ? { ok: false, status: 403, body: { error: { message: 'That school is outside your access.' } } } : null) });
   await refused.settle();
   refused.tap('pos-add', { 'data-id': uid(1) });
+  refused.tap('pos-guest');
+  refused.tap('pos-pay', { 'data-id': 'cash' });
   refused.tap('pos-checkout');
   assert.match(await refused.settle(), /outside your access\. No payment was taken/);
   assert.equal(refused.calls.length, 1);
@@ -247,6 +262,8 @@ test('a refused start takes no payment, and a refused payment drops the sale', a
   const declined = boot([row(1, 'Bow', '')], { answer: path => (/manual/.test(path) ? { ok: false, status: 400, body: { error: { message: 'Not recorded.' } } } : null) });
   await declined.settle();
   declined.tap('pos-add', { 'data-id': uid(1) });
+  declined.tap('pos-guest');
+  declined.tap('pos-pay', { 'data-id': 'cash' });
   declined.tap('pos-checkout');
   const html = await declined.settle();
   assert.equal(declined.calls.at(-1)?.body.action, 'drop');
@@ -257,12 +274,14 @@ test('when the stock step never answers, staff are sent to Orders to finish it, 
   const desk = boot([row(1, 'Bow', '')], { answer: (_path, body) => (body?.action === 'finish' && body.lines ? { ok: false, status: 0, offline: true, body: null } : null) });
   await desk.settle();
   desk.tap('pos-add', { 'data-id': uid(1) });
+  desk.tap('pos-guest');
+  desk.tap('pos-pay', { 'data-id': 'cash' });
   desk.tap('pos-checkout');
   const html = await desk.settle();
   assert.equal(desk.calls.filter(call => call.body.action === 'finish').length, 2, 'one more try by itself');
   assert.equal(desk.calls.some(call => /adjust/.test(call.path)), false, 'never a second way of taking the same stock');
   assert.match(html, /cash recorded\. Stock did not update\. Open Orders and press Update stock/);
-  assert.match(html, /Cart is empty/);
+  assert.match(html, /<h2>Done</); assert.doesNotMatch(html, /pos-line/);
 
   const saleKey = desk.calls[0].body.saleKey;
   desk.server.open = [{ saleKey, locationId: 'waunakee', buyerName: 'Riley <b>', method: 'cash', lines: [{ name: 'Bow', variant: '', qty: 1 }], startedAt: '2026-12-24T21:05:00Z' }];
@@ -436,9 +455,11 @@ test('a color typed on a size is part of what staff choose', async () => {
     await desk.settle();
   }
   assert.deepEqual([desk.calls[0].body.variants[0].label, desk.calls[1].body.variants[0].label], ['Navy, YM', 'Red, YM']);
-  const register = await desk.open('register');
-  assert.match(register, />Navy, YM · 3 here</);
-  assert.match(register, />Red, YM · 3 here</);
+  await desk.open('register');
+  desk.tap('pos-sizes', { 'data-id': uid(1) });
+  const register = await desk.settle();
+  assert.match(register, /><strong>Navy, YM<\/strong><span>3<\/span></);
+  assert.match(register, /><strong>Red, YM<\/strong><span>3<\/span></);
   for (const id of Object.keys(desk.fields)) delete desk.fields[id];
   desk.tap('pos-edit', { 'data-id': uid(1) });
   const again = await desk.settle();
@@ -492,9 +513,9 @@ test('a promo code that does not count here says why and takes nothing off', asy
 test('the register shows a page of products at a time', async () => {
   const desk = boot(Array.from({ length: 30 }, (_, n) => row(100 + n, 'Product ' + n, '')));
   await desk.settle();
-  assert.equal(count(await desk.settle(), /class="card pos-product"/g), 24);
+  assert.equal(count(await desk.settle(), /class="card pos-item"/g), 24);
   desk.tap('pos-more');
-  assert.equal(count(await desk.settle(), /class="card pos-product"/g), 30);
+  assert.equal(count(await desk.settle(), /class="card pos-item"/g), 30);
 });
 
 test('the old Floor Desk shop editor is gone, so it cannot blank sizes or counts', () => {

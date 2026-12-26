@@ -75,7 +75,7 @@ export async function afterSchool(ctx: Ctx): Promise<Answer> {
   const { byKid, byMember } = await loadKids(pool, actor, today, { memberIds: students.map(student => student.memberId), kidIds: [...visits.keys()], twins: true });
   const camp = sides.camps.includes(AFTER_SCHOOL_AT) ? await campOn(pool, on) : null;
   // Nothing on file about days is every school day, Monday to Friday.
-  const money = canSeeStatements(actor), weekday = camp ? undefined : WEEKDAYS[weekdayOf(on) - 1];
+  const money = canSeeStatements(actor, AFTER_SCHOOL_AT), weekday = camp ? undefined : WEEKDAYS[weekdayOf(on) - 1];
   const kids: Row[] = students.map(student => {
     const kid = byMember.get(student.memberId)!;
     const startsLater = !!student.startsOn && student.startsOn > on;

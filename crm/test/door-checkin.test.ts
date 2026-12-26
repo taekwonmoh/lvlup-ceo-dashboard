@@ -59,6 +59,7 @@ function makeMock(): Mock {
   const query = async (sql: string, params: unknown[] = []) => {
     seenSql.push(sql);
     const q = sql.toLowerCase();
+    if (q.includes('/* class-access */')) return { rows: [], rowCount: 0 }; // classes are not limited here
 
     if (q.includes('hold-window')) return { rows: [{ n: 0, checkin_override: false }], rowCount: 1 };
     if (q.includes('from members where id =')) {

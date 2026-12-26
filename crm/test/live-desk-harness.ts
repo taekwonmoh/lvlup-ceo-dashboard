@@ -34,8 +34,11 @@ function fits(query: string, width: number) {
   return (!min || width >= Number(min[1])) && (!max || width <= Number(max[1]));
 }
 
-/** `saved` is what this browser already had in localStorage. */
-export function bootDesk(hash: string, first: Answer, width = 0, saved: Record<string, string> = {}) {
+/**
+ * clock is the time on the wall at the school, like '16:25'. Left out, it is the real time.
+ * `saved` is what this browser already had in localStorage.
+ */
+export function bootDesk(hash: string, first: Answer, width = 0, clock = '', saved: Record<string, string> = {}) {
   let answer = first;
   const calls: string[] = [];
   /** Form fields a test has filled in, by element id. */
@@ -52,16 +55,36 @@ export function bootDesk(hash: string, first: Answer, width = 0, saved: Record<s
   session.setItem('test', '1');
   const kept = memory();
   for (const [key, value] of Object.entries(saved)) kept.setItem(key, value);
+  const onWindow: Record<string, Handler[]> = {};
+  const location = { href: 'https://staff.lvlupma.com/crm/' + hash, pathname: '/crm/', search: '', hash, hostname: 'staff.lvlupma.com', origin: 'https://staff.lvlupma.com' };
+  /** Enough of the browser's history for the Back button. */
+  const entries: { hash: string; state: unknown }[] = [{ hash, state: null }];
+  let at = 0;
+  const goTo = (value: string) => { location.hash = value; location.href = 'https://staff.lvlupma.com/crm/' + value; };
+  const write = (state: unknown, url: unknown) => ({ state, hash: url == null || url === '' ? location.hash : new URL(String(url), location.href).hash });
+  const step = (by: number) => {
+    if (!entries[at + by]) return;
+    at += by;
+    goTo(entries[at].hash);
+    setImmediate(() => { for (const fn of onWindow.popstate || []) fn({ state: entries[at].state }); });
+  };
+  const history = {
+    scrollRestoration: 'auto',
+    get state() { return entries[at].state; },
+    get length() { return entries.length; },
+    replaceState(state: unknown, _title: string, url?: string) { entries[at] = write(state, url); goTo(entries[at].hash); },
+    pushState(state: unknown, _title: string, url?: string) { entries.splice(at + 1, entries.length, write(state, url)); at += 1; goTo(entries[at].hash); },
+    back() { step(-1); }, forward() { step(1); },
+  };
   const context: Record<string, unknown> = {
     console, URL, URLSearchParams, Promise, Intl,
-    location: { href: 'https://staff.lvlupma.com/crm/' + hash, pathname: '/crm/', search: '', hash, hostname: 'staff.lvlupma.com', origin: 'https://staff.lvlupma.com' },
-    history: { replaceState() {}, pushState() {} },
+    location, history,
     navigator: { userAgent: 'test', clipboard: null },
     sessionStorage: session,
     localStorage: kept,
     matchMedia: (query: string) => ({ matches: width > 0 && fits(query, width), addEventListener() {}, addListener() {} }),
     innerWidth: width || 1280, innerHeight: 900, scrollY: 0, scrollTo() {},
-    addEventListener: (type: string, fn: Handler) => listen('window ' + type, fn), removeEventListener() {},
+    addEventListener: (type: string, fn: Handler) => { (onWindow[type] = onWindow[type] || []).push(fn); }, removeEventListener() {},
     setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
     requestAnimationFrame: () => 0,
     document: {
@@ -87,6 +110,11 @@ export function bootDesk(hash: string, first: Answer, width = 0, saved: Record<s
   context.window = context;
   context.self = context;
   vm.createContext(context);
+  if (clock) vm.runInContext(`{ const Real = Date;
+    const part = new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Chicago', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Real()).split(':').map(Number);
+    const want = '${clock}'.split(':').map(Number);
+    const by = ((want[0] - part[0]) * 60 + want[1] - part[1]) * 60000;
+    globalThis.Date = class extends Real { constructor(...a) { if (a.length) super(...a); else super(Real.now() + by); } static now() { return Real.now() + by; } }; }`, context);
   const html = read('../index.html');
   for (const [, code] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) vm.runInContext(code, context);
   const files = [...html.matchAll(/<script src="\.\/([^"?]+)[^"]*"/g)].map((row) => row[1]);
@@ -100,22 +128,36 @@ export function bootDesk(hash: string, first: Answer, width = 0, saved: Record<s
     context,
     fields,
     html: () => app.innerHTML,
+    /** Another address in the address bar, or a link inside the page. The browser adds a step for it that carries nothing. */
+    go(to: string) { if (to !== location.hash) history.pushState(null, '', to); for (const fn of onWindow.hashchange || []) fn({}); },
     count: (path: string) => calls.filter((row) => row === path).length,
     total: () => calls.length,
     paths: () => calls.slice(),
     answerWith(next: Answer) { answer = next; },
     /** An event of the document, or of the window as 'window popstate'. */
-    fire(type: string, event: Record<string, unknown> = {}) { let on = true; for (const fn of handlers[type] || []) if (on) fn({ preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() { on = false; }, ...event } as any); },
+    fire(type: string, event: Record<string, unknown> = {}) { let on = true; for (const fn of (type.startsWith('window ') ? onWindow[type.slice(7)] : handlers[type]) || []) if (on) fn({ preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() { on = false; }, ...event } as any); },
     async settle() { for (let i = 0; i < 400; i += 1) await new Promise((resolve) => setImmediate(resolve)); },
     click(act: string, attrs: Record<string, string> = {}) {
       const el = { getAttribute: (name: string) => (name === 'data-act' ? act : attrs[name] ?? null), closest: (_sel: string): unknown => null, classList: { contains: () => false } };
       el.closest = (sel: string) => (sel === '[data-act]' ? el : null);
       for (const fn of handlers.click || []) fn({ target: el, preventDefault() {}, stopPropagation() {} });
     },
+    /** The address after the #, and how many steps Back would take. */
+    where: () => location.hash,
+    depth: () => at,
+    back() { history.back(); },
+    forward() { history.forward(); },
+    press(key: string) {
+      for (const fn of handlers.keydown || []) fn({ key, target: { tagName: 'INPUT' }, preventDefault() {}, stopPropagation() {} });
+    },
+    /** True when the browser would ask before it leaves the page. */
+    leaving() { let asks = false; for (const fn of onWindow.beforeunload || []) fn({ preventDefault() { asks = true; } }); return asks; },
+    /** Enter in a form with no address of its own. True when the page stays. */
+    submit() { let stays = false; for (const fn of handlers.submit || []) fn({ target: { getAttribute: () => null }, preventDefault() { stays = true; } }); return stays; },
     /** Tells the page that another tab changed what this browser saves. */
     otherTab(change: (saved: { getItem: (key: string) => string | null; setItem: (key: string, value: string) => void }) => void) {
       change(context.localStorage as ReturnType<typeof memory>);
-      for (const fn of handlers['window storage'] || []) fn({});
+      for (const fn of onWindow.storage || []) fn({});
     },
     /** Types in a box, flips a switch (boolean), or picks from a list. */
     type(act: string, attrs: Record<string, string>, value: string | boolean) {
@@ -127,10 +169,30 @@ export function bootDesk(hash: string, first: Answer, width = 0, saved: Record<s
       for (const kind of ['input', 'change']) for (const fn of handlers[kind] || []) fn({ target: el, preventDefault() {}, stopPropagation() {} });
     },
     /** Types in the box with this id, and leaves the text there to be read. */
-    typeInto(id: string, value: string, attrs: Record<string, string> = {}) {
+    typeInto(id: string, value: string, attrs: Record<string, string> = {}, within = '') {
       fields[id] = value;
-      const el = { id, value, getAttribute: (name: string) => (name === 'id' ? id : attrs[name] ?? null), closest: () => null, matches: () => false, classList: { contains: () => false } };
+      const el = { id, value, getAttribute: (name: string) => (name === 'id' ? id : attrs[name] ?? null), closest: (sel: string) => (within && sel === within ? {} : null), matches: () => false, classList: { contains: () => false } };
       for (const fn of handlers.input || []) fn({ target: el, preventDefault() {}, stopPropagation() {} });
     },
   };
+}
+
+export type Sent = { method: string; path: string; body: any };
+/** A page with every write kept in `sent`. `special` answers first, then `rest`. Clicks wait for the answers. */
+export async function openDesk(hash: string, rest: Answer, special: (sent: Sent, query: URLSearchParams) => Reply | undefined = () => undefined, width = 1280, clock = '') {
+  const sent: Sent[] = [];
+  const page = bootDesk(hash, (path, body, method = 'GET', query = new URLSearchParams()) => {
+    const call = { method, path, body };
+    if (method !== 'GET') sent.push(call);
+    return special(call, query) ?? rest(path, body, method, query);
+  }, width, clock);
+  await page.settle();
+  const click = async (act: string, attrs: Record<string, string> = {}) => { page.click(act, attrs); await page.settle(); };
+  /** A tap on a button that is really on the page: its act and its words, with whatever it carries. */
+  const tap = async (act: string, words: string) => {
+    const found = [...page.html().matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)].filter(([, attrs, inside]) => attrs.includes(`data-act="${act}"`) && inside.replace(/<[^>]*>/g, '').includes(words)).pop();
+    if (!found) throw new Error(`no ${act} button says ${words}`);
+    await click(act, Object.fromEntries([...found[1].matchAll(/([\w-]+)="([^"]*)"/g)].map(row => [row[1], row[2]])));
+  };
+  return { ...page, sent, click, tap, posts: (path: string) => sent.filter(row => row.path === path), text: () => page.html().replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ') };
 }

@@ -37,16 +37,13 @@ test('live desk index cache-busts every script and stylesheet', () => {
   assert.equal(html.includes('sample-roster.js'), false);
   const assets = [...html.matchAll(/\b(?:href|src)="(\.\/[^"]+)"/g)].map((row) => row[1]);
   assert.ok(assets.length >= 20);
-  for (const asset of assets) {
-    assert.match(asset, /\?v=(20261225-(readiness|holds|refunds)|20261226-desk|20261227-loads|20261228-guards|20261229-receipts|20261230-release|20261231-golive|20270101-better|20270102-school|20270102-party|20270103-goninja)$/, asset);
-  }
-  assert.match(html, /src="\.\/ui\/upcoming-payment\.js\?v=20261231-golive"/);
-  assert.match(html, /src="\.\/ui\/staff\.js\?v=20270103-goninja"/);
-  for (const file of ['side\\.js', 'side\\.css', 'goninja-pages\\.css', 'gn-kid\\.js', 'goninja-home\\.js', 'after-school\\.js', 'camps-desk\\.js', 'growth-desk\\.js', 'retention-radar\\.js', 'live-pages\\.js', 'portal\\.js', 'message-center\\.js', 'party-desk\\.js', 'settings-desk\\.js']) assert.match(html, new RegExp(`\\./ui/${file}\\?v=20270103-goninja"`));
-  for (const file of ['party-desk\\.css', 'transactions-desk\\.js']) assert.match(html, new RegExp(`\\./ui/${file}\\?v=20270102-party"`));
-  assert.match(html, /src="\.\/ui\/live-desk-data\.js\?v=20261225-readiness"/);
-  assert.match(html, /src="\.\/ui\/studio-ops\.js\?v=20261225-readiness"/);
-  assert.match(html, /src="\.\/ui\/pos-desk\.js\?v=20270103-goninja"/);
+  // One tag for all of them, so that a page never runs with a new file beside an old one.
+  for (const asset of assets) assert.match(asset, /\?v=20270106-sides$/, asset);
+  for (const file of ['staff.js', 'party-desk.js', 'member-top.js', 'owner-numbers.js', 'class-limits.js', 'memberships-desk.js', 'pos-card.js']) assert.ok(assets.includes(`./ui/${file}?v=20270106-sides`), file);
+  // The files of the two sides are in the same list, with the same tag.
+  for (const file of ['side.js', 'side.css', 'goninja-pages.css', 'gn-kid.js', 'goninja-home.js', 'after-school.js', 'camps-desk.js', 'growth-desk.js', 'retention-radar.js', 'live-pages.js', 'portal.js', 'message-center.js', 'party-desk.css', 'transactions-desk.js', 'settings-desk.js', 'pos-desk.js', 'upcoming-payment.js', 'live-desk-data.js', 'studio-ops.js']) assert.ok(assets.includes(`./ui/${file}?v=20270106-sides`), file);
+  // Each file is there once.
+  assert.equal(new Set(assets).size, assets.length);
 });
 
 test('live studio merge never appends sample catalog students', () => {

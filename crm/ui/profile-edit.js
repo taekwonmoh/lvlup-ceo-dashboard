@@ -668,7 +668,7 @@
     var state = B.stateFor(person, {});
     if (!state || !state.verified) return '';
     var next = state.hasLadder && state.nextRank
-      ? '<div class="meta">Next · ' + esc(state.nextRank.name) + (state.projectedTestDate ? ' · projected ' + esc(B.prettyDate(state.projectedTestDate)) : '') + '</div>'
+      ? '<div class="meta">Next · ' + esc(state.nextRank.name) + (state.projectedTestDate ? ' · next belt test ' + esc(B.prettyDate(state.projectedTestDate)) : '') + '</div>'
       : (state.hasLadder ? '<div class="meta">Top of the ladder — degree tests are set by the instructor.</div>'
         : '<div class="meta">Go Ninja progresses by skill level, set by the coach.</div>');
     var btn = state.hasLadder

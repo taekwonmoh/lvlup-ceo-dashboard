@@ -40,6 +40,7 @@ export type NoticeInput = {
   requiresAutomation?: boolean;
   fields: TemplateFields;
   renderedOverride?: OutboundRequest['renderedOverride'];
+  previewNote?: string;
   now?: Date;
 };
 
@@ -127,6 +128,7 @@ export async function sendMemberNotice(
     marketingOptIn: input.marketingOptIn,
     fields: input.fields,
     ...(input.renderedOverride ? { renderedOverride: input.renderedOverride } : {}),
+    ...(input.previewNote ? { previewNote: input.previewNote } : {}),
     ...(input.now ? { now: input.now } : {}),
   }, deps);
   if (delivered.status === 'disabled') return dry('delivery_off');

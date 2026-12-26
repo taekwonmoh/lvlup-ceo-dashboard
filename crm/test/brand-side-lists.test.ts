@@ -265,7 +265,8 @@ test('who am I: the same answer as before until the sides are on for this login'
   const logins = [owner, everySchool, staff('goninjaW'), staff('waunakee')];
   const was = [];
   for (const actor of logins) was.push(JSON.stringify(await me(actor)));
-  assert.equal(was[0], '{"email":"owner@example.test","name":"","firstName":"Owner","role":"admin","locationIds":[],"homeLocationId":null,"allSchools":true,"canFinance":true,"canEnroll":true,"access":null}');
+  // Release 3's answer, letter for letter: nothing of the sides is in it.
+  assert.equal(was[0], '{"email":"owner@example.test","name":"","firstName":"Owner","role":"admin","locationIds":[],"homeLocationId":null,"allSchools":true,"canFinance":true,"canEnroll":true,"access":null,"canTakeCash":true,"canCancelClass":true,"freeClassSchools":[],"moneySchools":null}');
   const set = (value: string) => pool.query(`insert into crm_sides (open_to) values ($1) on conflict (only_row) do update set open_to = excluded.open_to`, [value]);
   await set('off');
   for (const [i, actor] of logins.entries()) assert.equal(JSON.stringify(await me(actor)), was[i]);

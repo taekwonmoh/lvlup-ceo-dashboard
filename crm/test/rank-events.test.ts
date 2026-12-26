@@ -13,6 +13,7 @@ import type { SqlPool } from '../src/query.ts';
 import type { Actor } from '../src/auth.ts';
 import { CrmError } from '../src/errors.ts';
 
+await import('../ui/cycles.js');
 await import('../ui/rank-events.js');
 await import('../ui/class-scheduler.js');
 
@@ -85,7 +86,7 @@ function visits() {
     { id: 'h1', date: '2026-06-01', weight: 1, status: 'present', program: 'songahm', membershipStartedOn: '2024-09-03', kind: 'class' },
     { id: 'h2', date: '2026-09-01', weight: 1, status: 'present', program: 'songahm', membershipStartedOn: '2024-09-03', kind: 'class' },
     { id: 'h3', date: '2026-12-20', weight: 1, status: 'present', program: 'songahm', membershipStartedOn: '2024-09-03', kind: 'class' },
-    { id: 'p1', date: '2026-12-22', weight: 1, status: 'present', program: 'songahm', membershipStartedOn: '2024-09-03', kind: 'private' },
+    { id: 'p1', date: '2027-01-05', weight: 1, status: 'present', program: 'songahm', membershipStartedOn: '2024-09-03', kind: 'private' },
   ];
 }
 
@@ -133,7 +134,7 @@ test('competition labels match DEGREE_REQUIREMENTS and add no new counts', () =>
   }
 });
 
-test('curriculum dates match cycles.ts and cycle 6 is kept', () => {
+test('the card, the attendance restart, and cycles.ts read one list of dates', () => {
   const got = api.curriculumCycles();
   assert.equal(got.length, CYCLES.length);
   got.forEach((row, i) => {
@@ -145,40 +146,42 @@ test('curriculum dates match cycles.ts and cycle 6 is kept', () => {
   const schedule = api.testingCycleSchedule();
   assert.equal(schedule.statedPerYear, 5);
   assert.equal(schedule.confirmed, true);
-  assert.equal(schedule.curriculumPerYear, 6);
-  assert.equal(schedule.curriculumCycle6TestOn, '2026-12-12');
-  assert.equal(schedule.participationCycle6TestOn, '2026-12-14');
-  assert.ok(schedule.curriculum.some(row => row.cycleNo === 6 && row.theme === 'Honesty' && row.testOn === '2026-12-12'));
-  assert.ok(CYCLES.some(row => row.cycleNo === 6 && row.theme === 'Honesty' && row.startOn === '2026-10-19' && row.testOn === '2026-12-12'));
-  assert.ok(CYCLES.some(row => row.cycleNo === 1 && row.theme === 'Discipline' && row.startOn === '2026-12-14'));
+  assert.equal(schedule.curriculumPerYear, 5);
+  assert.equal(schedule.curriculumCycle6TestOn, '2026-12-19');
+  assert.ok(CYCLES.some(row => row.cycleNo === 6 && row.theme === 'Honesty' && row.startOn === '2026-10-19' && row.testOn === '2026-12-19'));
+  assert.equal(CYCLES.some(row => row.startOn > '2026-10-19' && row.theme === 'Honesty'), false, 'no Honesty cycle in 2027');
   for (const theme of ['Discipline', 'Belief', 'Communication', 'Respect', 'Self-Esteem', 'Honesty']) {
     assert.ok(CYCLES.some(row => row.theme === theme), theme);
   }
   assert.deepEqual(schedule.testingCycles.map(row => row.label), ['1/5', '2/5', '3/5', '4/5', '5/5']);
   assert.deepEqual(schedule.testingCycles.map(row => [row.startOn, row.testFriday, row.testSaturday]), [
-    ['2026-12-21', '2027-03-12', '2027-03-13'],
+    ['2027-01-02', '2027-03-12', '2027-03-13'],
     ['2027-03-15', '2027-05-21', '2027-05-22'],
     ['2027-05-24', '2027-07-30', '2027-07-31'],
-    ['2027-08-02', '2027-10-08', '2027-10-09'],
-    ['2027-10-11', '2027-12-17', '2027-12-18'],
+    ['2027-08-02', '2027-10-01', '2027-10-02'],
+    ['2027-10-04', '2027-12-17', '2027-12-18'],
   ]);
   assert.equal(schedule.nextCycleStartOn, '2027-12-20');
   assert.deepEqual(schedule.confirmedStarts, [
-    '2026-12-21', '2027-03-15', '2027-05-24', '2027-08-02', '2027-10-11', '2027-12-20',
+    '2027-01-02', '2027-03-15', '2027-05-24', '2027-08-02', '2027-10-04', '2027-12-20',
   ]);
   assert.equal(schedule.confirmedStarts.includes('2026-12-14'), false);
   const card = api.cycleCardHtml(value => String(value));
   assert.equal((card.match(/data-cycle="/g) || []).length, 5);
   assert.match(card, /1\/5/);
   assert.match(card, /5\/5/);
-  assert.match(card, /Monday, December 21, 2026/);
+  assert.match(card, /starts Saturday, January 2, 2027/);
   assert.match(card, /Friday-Saturday, March 12-13, 2027/);
+  assert.match(card, /Friday-Saturday, October 1-2, 2027/);
   assert.match(card, /Monday, December 20, 2027/);
   assert.equal(card.includes('not confirmed'), false);
   // The life-skill theme is folded into each testing cycle, not a separate card.
   assert.match(card, /Discipline/); // cycle 1/5
   assert.match(card, /Self-Esteem/); // cycle 5/5
-  assert.match(card, /Honesty/); // the next cycle after 5/5
+  assert.equal(card.includes('Honesty'), false); // no Honesty cycle in 2027
+  assert.match(card, /life skill is not set yet/); // the cycle after 5/5
+  assert.match(card, /a student needs 10 classes since the last promotion\. A new cycle does not start that count over\./);
+  assert.doesNotMatch(card, /starts over|start over:/);
   assert.equal(card.includes('Curriculum calendar'), false);
   assert.equal(card.includes('data-curriculum="'), false);
   assert.equal(card.includes('2026-12-14'), false);
@@ -494,12 +497,12 @@ test('color belts reset on a confirmed cycle date; degree black belts do not', (
   assert.equal(armed.since, '2027-03-15');
   assert.equal(armed.cycleApplied, true);
   assert.equal(armed.reason, 'confirmed_dates');
-  const firstMonday = api.effectiveProgressSince({
+  const firstDay = api.effectiveProgressSince({
     canonicalId: 'songahm.red_black',
-    asOf: '2026-12-21',
+    asOf: '2027-01-02',
   });
-  assert.equal(firstMonday.since, '2026-12-21');
-  assert.equal(firstMonday.cycleApplied, true);
+  assert.equal(firstDay.since, '2027-01-02');
+  assert.equal(firstDay.cycleApplied, true);
   const beforeFirst = api.effectiveProgressSince({
     canonicalId: 'mini_tiger.white',
     asOf: '2026-12-04',
@@ -511,7 +514,7 @@ test('color belts reset on a confirmed cycle date; degree black belts do not', (
     canonicalId: 'tiger.white',
     asOf: '2027-12-19',
   });
-  assert.equal(afterLastTest.since, '2027-10-11');
+  assert.equal(afterLastTest.since, '2027-10-04');
   const nextCycle = api.effectiveProgressSince({
     canonicalId: 'songahm.camo_recommended',
     asOf: '2027-12-20',
@@ -529,21 +532,21 @@ test('color belts reset on a confirmed cycle date; degree black belts do not', (
   assert.equal(api.resetsOnTestingCycle('ata_instructor.red_collar'), false);
   const history = [
     { id: 'before', date: '2026-12-01', weight: 1, status: 'present', program: 'songahm', membershipStartedOn: '2024-09-03', kind: 'class' },
-    { id: 'after', date: '2026-12-22', weight: 1, status: 'present', program: 'songahm', membershipStartedOn: '2024-09-03', kind: 'class' },
+    { id: 'after', date: '2027-01-05', weight: 1, status: 'present', program: 'songahm', membershipStartedOn: '2024-09-03', kind: 'class' },
   ];
-  const window = api.effectiveProgressSince({ canonicalId: 'songahm.yellow', asOf: '2026-12-22' });
+  const window = api.effectiveProgressSince({ canonicalId: 'songahm.yellow', asOf: '2027-01-05' });
   const counted = api.promotionCredits(history, { program: 'songahm', progressSince: window.since, privateLessonClasses: 1 });
-  assert.equal(window.since, '2026-12-21');
+  assert.equal(window.since, '2027-01-02');
   assert.equal(counted.credits, 1);
   assert.equal(counted.kept, history.length);
   assert.equal(history.length, 2);
-  const yellow = scheduler.progressFor({ id: 'riley', role: 'student', belt: 'Yellow' }, '2026-12-21');
-  assert.equal(yellow.cycleResetOn, '2026-12-21');
+  const yellow = scheduler.progressFor({ id: 'riley', role: 'student', belt: 'Yellow' }, '2027-01-02');
+  assert.equal(yellow.cycleResetOn, '2027-01-02');
   assert.equal(yellow.credits, 0);
   const still = scheduler.progressFor({ id: 'riley', role: 'student', belt: 'Yellow' }, '2026-12-04');
   assert.equal(still.cycleResetOn, null);
   assert.equal(still.credits, 18);
-  const blackBelt = scheduler.progressFor({ id: 'skyler', role: 'student', belt: 'Black' }, '2026-12-21');
+  const blackBelt = scheduler.progressFor({ id: 'skyler', role: 'student', belt: 'Black' }, '2027-01-02');
   assert.equal(blackBelt.cycleResetOn, null);
   assert.equal(blackBelt.credits, 36);
   const ninja = scheduler.progressFor({ id: 'avery', role: 'student', belt: 'White' }, '2027-03-16');
@@ -717,7 +720,7 @@ test('testing-cycle and private-lesson reads do not write', async () => {
   });
   assert.equal(schedule.schedule.statedPerYear, 5);
   assert.equal(schedule.schedule.confirmed, true);
-  assert.equal(schedule.schedule.confirmedStarts[0], '2026-12-21');
+  assert.equal(schedule.schedule.confirmedStarts[0], '2027-01-02');
   assert.equal(schedule.schedule.confirmedStarts.includes('2026-12-14'), false);
   assert.equal(schedule.persisted, false);
   assert.equal(schedule.charges, false);

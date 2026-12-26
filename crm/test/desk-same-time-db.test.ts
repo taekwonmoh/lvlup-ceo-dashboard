@@ -30,7 +30,7 @@ function pausing(match: RegExp, between: () => Promise<unknown>) {
 const LOOKED = /c\.detail->'due'->>'key' = \$1/;
 const take = async (how: 'cash' | 'card', db: unknown, cents = 15000) => {
   try {
-    return await call(desk, 'POST', how === 'cash' ? '/v1/pos/manual-payment' : '/v1/pos/charge', {
+    return await call(how === 'cash' ? owner() : desk, 'POST', how === 'cash' ? '/v1/pos/manual-payment' : '/v1/pos/charge', {
       ...sale(cents), due: { scheduleId: schedule, dueOn: '2026-11-19' },
       ...(how === 'cash' ? { method: 'cash', register: true, saleKey: `same-time-${++n}00000000`, confirmDuplicate: true } : { paymentMethodId: card, idempotencyKey: `same-time-${++n}00000000` }),
     }, { pool: db });

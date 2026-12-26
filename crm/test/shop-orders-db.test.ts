@@ -121,7 +121,7 @@ test('a total below what the schools have is raised before stock moves', async (
   assert.deepEqual(await count(damaged), { total: 2, schools: { verona: 2 } });
   const sold = await low();
   const sale = { saleKey: 'pos-healed-0001', locationId: 'verona', method: 'cash', buyerName: 'Guest', lines: [{ itemId: sold, name: 'Tee', variant: '', qty: 8 }] };
-  const done = await call('POST', '/v1/pro-shop/sales/stock', verona, { action: 'finish', ...sale });
+  const done = await call('POST', '/v1/pro-shop/sales/stock', admin, { action: 'finish', ...sale });
   assert.deepEqual([done.body.done, done.body.queued.length], [true, 0]);
   assert.deepEqual(await count(sold), { total: 2, schools: { verona: 2 } });
 });
@@ -211,7 +211,7 @@ test('finishing a sale takes stock once and queues what the shelf did not have',
     saleKey: 'pos-finish-0001', locationId: 'waunakee', method: 'cash', buyerName: 'Riley Sample',
     lines: [{ itemId: id, name: 'Dobok', variant: 'YM', qty: 2 }, { itemId: id, name: 'Dobok', variant: 'YL', qty: 2 }, { itemId: gift, name: 'Gift card', qty: 1 }],
   };
-  const send = (action: string, over: Record<string, unknown> = {}, actor = desk) => call('POST', '/v1/pro-shop/sales/stock', actor, { action, ...sale, ...over });
+  const send = (action: string, over: Record<string, unknown> = {}, actor = admin) => call('POST', '/v1/pro-shop/sales/stock', actor, { action, ...sale, ...over });
   await send('start');
   assert.equal((await count(id)).total, 3, 'starting a sale moves nothing');
   await assert.rejects(send('finish', { lines: undefined }, staff('verona')), code('not_found'));
@@ -228,7 +228,7 @@ test('finishing a sale takes stock once and queues what the shelf did not have',
 
 test('a paid sale that never finished is listed until staff settle it', async () => {
   const id = await item(5, { waunakee: 5 });
-  const start = (saleKey: string, method: string) => call('POST', '/v1/pro-shop/sales/stock', desk, {
+  const start = (saleKey: string, method: string) => call('POST', '/v1/pro-shop/sales/stock', method === 'cash' ? admin : desk, {
     action: 'start', saleKey, method, locationId: 'waunakee', buyerName: 'Avery Sample', lines: [{ itemId: id, name: 'Tee', variant: '', qty: 1 }],
   });
   for (const [key, method] of [['pos-open-cash1', 'cash'], ['pos-open-card1', 'card'], ['pos-open-card2', 'card'], ['pos-open-drop1', 'cash']]) await start(key, method);
@@ -317,7 +317,7 @@ test('a product saves all its sizes at once, or none of them', async () => {
 test('a new size starts at none, so a sale before the first count goes on Orders. Gift cards are not counted', async () => {
   const shared = { name: 'Focus Mitt', brand: 'lvlup', category: 'Gear', priceCents: 3000 };
   const mitt = (await call('POST', '/v1/shop/inventory/group', desk, { shared, sizes: [{ label: 'S' }] })).body.items[0];
-  const sold = await call('POST', '/v1/pro-shop/sales/stock', desk, {
+  const sold = await call('POST', '/v1/pro-shop/sales/stock', admin, {
     action: 'finish', saleKey: 'pos-newsize-0001', locationId: 'waunakee', method: 'cash', buyerName: 'Guest', lines: [{ itemId: mitt.id, name: 'Focus Mitt', variant: 'S', qty: 3 }],
   });
   assert.deepEqual(sold.body.queued.map((line: any) => line.qty), [3]);

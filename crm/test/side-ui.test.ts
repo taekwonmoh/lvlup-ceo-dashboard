@@ -16,7 +16,7 @@ const PLACES = ['goninjaW', 'goninjaV'];
 const NOT_A_LIST = ['/v1/health', '/v1/me', '/v1/staff/me', '/v1/me/prefs'];
 
 async function boot(hash: string, S = ninja(), saved: Record<string, string> = {}, width = 1360) {
-  const desk = bootDesk(hash, S.answer, width, saved);
+  const desk = bootDesk(hash, S.answer, width, '', saved);
   await desk.settle();
   return { desk, S, html: () => desk.html(), text: () => desk.html().replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ') };
 }
@@ -67,7 +67,7 @@ test('the page waits for the login before it asks a list on a saved side', async
   const S = ninja();
   const real = S.answer;
   S.answer = async (path: string, ...rest: any[]) => { if (path === '/v1/staff/me') await gate; return real(path, ...rest); };
-  const desk = bootDesk('#today', S.answer, 1360, NINJA);
+  const desk = bootDesk('#today', S.answer, 1360, '', NINJA);
   await desk.settle();
   assert.deepEqual([...new Set(lists(S).map((row: any) => row.path))].filter((path) => path !== '/v1/members'), []);
   let_in(null);
@@ -294,7 +294,9 @@ test('the Retention Radar of the LVLUP side asks for LVLUP, and has no Go Ninja 
     const asked = S.calls.filter((row: any) => row.path === '/v1/retention-radar');
     assert.ok(asked.length && asked.every((row: any) => new URLSearchParams(row.query).get('side') === side), JSON.stringify(asked));
     const buttons = [...html().matchAll(/data-act="rr-school" data-id="(\w+)"/g)].map((hit) => hit[1]);
-    assert.ok(buttons.includes('waunakee'));
+    // The LVLUP side always has one school at the top, so the list is that school's and has no school buttons. Both offers every school.
+    if (side) { assert.deepEqual(buttons, []); assert.match(html(), /hold returns at LVLUP Waunakee\./); }
+    else assert.ok(buttons.includes('waunakee') && buttons.includes('verona'));
     assert.equal(buttons.some((one) => PLACES.includes(one)), side === null);
   }
 });
@@ -447,7 +449,7 @@ const CHILDREN = { status: 200, body: { members: [
 
 test('Compose on the Go Ninja side never shows the name of an LVLUP child, an LVLUP link, or a rank', async () => {
   const open = async (side: string | null, members = CHILDREN) => {
-    const at = await boot('#members', ninja({ replies: { '/v1/members': members } }), side ? { lvlupStaffSide: JSON.stringify({ side, [side]: 'all' }) } : {});
+    const at = await boot('#members', ninja({ freeClassSchools: ['waunakee'], replies: { '/v1/members': members } }), side ? { lvlupStaffSide: JSON.stringify({ side, [side]: 'all' }) } : {});
     at.desk.click('compose-open');
     await at.desk.settle();
     return at;
@@ -470,9 +472,10 @@ test('Compose on the Go Ninja side never shows the name of an LVLUP child, an LV
   go.desk.click('compose-links');
   await go.desk.settle();
   const state = (at: any) => { at.desk.click('compose-link-open'); return at.html().slice(at.html().indexOf('data-compose="links"')); };
-  assert.equal(/Black Belt|Mini Tigers|East Madison/.test(state(go)), false);
-  assert.match(state(go), /Movement Academy/);
-  assert.match(state(both), /Black Belt Journey/);
+  // The link to a free first class is for an LVLUP school. Both has it, and the Go Ninja side does not.
+  assert.equal(/Black Belt|Mini Tigers|East Madison|free first class|lvlupma\.com\/book/i.test(state(go)), false);
+  assert.match(state(go), /<h2>Insert link<\/h2>/);
+  assert.match(state(both), /Book a free first class/);
 });
 
 test('the shop, Members and Events of the Go Ninja side use its own words', async () => {
@@ -480,7 +483,7 @@ test('the shop, Members and Events of the Go Ninja side use its own words', asyn
   const events = { status: 200, body: { charges: false, events: [camp({ locationId: '', allSchools: true })] } };
   const shop = await boot('#pos', ninja(), NINJA);
   assert.match(shop.html(), /id="pos-q"[^>]*placeholder="Shirt or size"/);
-  assert.match((await boot('#pos')).html(), /id="pos-q"[^>]*placeholder="Tee, belt, or size"/);
+  assert.match((await boot('#pos')).html(), /id="pos-q"[^>]*placeholder="Shirt, belt, or size"/);
   const members = await boot('#members', ninja(), NINJA);
   assert.match(members.html(), /data-id="cancelled"[^>]*>Left</);
   assert.equal(/Canceled/.test(members.text()), false);
@@ -505,9 +508,9 @@ test('Find says that a child left, not that somebody canceled, on the Go Ninja s
     return html().slice(html().lastIndexOf('id="cmd-q"')).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
   };
   const side = await hint(NINJA);
-  assert.match(side, /Nico Jump.*· left/);
+  assert.match(side, /Nico Jump\s+Left /);
   assert.equal(/cancel/i.test(side), false);
-  assert.match(await hint({}), /Nico Jump.*· canceled/);
+  assert.match(await hint({}), /Nico Jump\s+Canceled /);
 });
 
 test('Leads on the Go Ninja side has no filter with LVLUP events, also when it comes from Both', async () => {
@@ -532,4 +535,43 @@ test('Leads on the Go Ninja side has no filter with LVLUP events, also when it c
 test('party times and event labels have no blue border on the Go Ninja side', () => {
   const css = readFileSync(new URL('../ui/side.css', import.meta.url), 'utf8');
   for (const name of ['.pd-time.booked', '.badge.portal']) assert.match(css, new RegExp('html\\[data-side="goninja"\\] ' + name.replace(/\./g, '\\.') + ' \\{ border-color: #f0c4c4;'));
+});
+
+test('Back in Both and on the LVLUP side is the CRM\'s own, and on the Go Ninja side it adds no entry of that kind', async () => {
+  const { desk } = await boot('#today');
+  const mine = () => (desk.context.history as any).state;
+  const open = async (tab: string) => { desk.click('tab', { 'data-tab': tab }); await desk.settle(); };
+  // Both: every page is one step, and Back goes to the page before.
+  assert.equal(mine().desk, 1);
+  const start = desk.depth();
+  await open('schedule');
+  assert.deepEqual([desk.where(), desk.depth(), mine().desk], ['#schedule', start + 1, 1]);
+  desk.back();
+  await desk.settle();
+  assert.deepEqual([desk.where(), desk.depth()], ['#today', start]);
+  await open('schedule');
+  // The LVLUP side opens on Today, as one more step. Its pages are steps of the same kind.
+  desk.click('sd-set', { 'data-side': 'lvlup' });
+  await desk.settle();
+  assert.deepEqual([desk.where(), desk.depth(), mine().desk], ['#today', start + 2, 1]);
+  await open('schedule');
+  assert.deepEqual([desk.where(), desk.depth(), mine().desk], ['#schedule', start + 3, 1]);
+  // The Go Ninja side marks its own steps, and leaves no entry of the other kind behind.
+  desk.click('sd-set', { 'data-side': 'goninja' });
+  desk.click('sd-pick', { 'data-id': 'goninjaW' });
+  await desk.settle();
+  assert.deepEqual([desk.where(), mine().gn, mine().desk], ['#today', 1, undefined]);
+  desk.click('gh-go', { 'data-hash': '#afterschool' });
+  await desk.settle();
+  assert.deepEqual([desk.where(), mine().gn, mine().desk], ['#afterschool', 1, undefined]);
+  // Both again: Today, with its own address, is the CRM's own entry. The next page is one step, and Back takes it back.
+  desk.click('sd-set', { 'data-side': 'both' });
+  await desk.settle();
+  assert.deepEqual([desk.where(), mine().desk, mine().page], ['#today', 1, '#today']);
+  const both = desk.depth();
+  await open('schedule');
+  assert.deepEqual([desk.where(), desk.depth(), mine().desk], ['#schedule', both + 1, 1]);
+  desk.back();
+  await desk.settle();
+  assert.deepEqual([desk.where(), desk.depth(), mine().desk], ['#today', both, 1]);
 });

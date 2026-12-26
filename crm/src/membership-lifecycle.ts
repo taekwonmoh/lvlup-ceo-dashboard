@@ -37,7 +37,7 @@
  *     phone payload is rejected defensively on every entry point, gate or no gate.
  */
 import { AUTOMATION_CATALOG } from './automation-catalog.ts';
-import { assertStaff, canSeeLocation, canSeeMoney, type Actor } from './auth.ts';
+import { assertStaff, canSeeLocation, canSeeMoney, moneyReaches, type Actor } from './auth.ts';
 import {
   deliverySnapshot,
   isLocationId,
@@ -60,7 +60,8 @@ import {
   type BillingMode,
   type HoldPreview,
 } from './hold-proration.ts';
-import { goNinjaVisitSql } from './go-ninja.ts';
+import { goNinjaVisitSql, isGoNinja } from './go-ninja.ts';
+import { dropIntroCredit } from './intro-credit.ts';
 import { assertMaySell, ON_THE_LIST, payWords } from './plan-offers.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { assertHoldLimits } from './school-settings-read.ts';
@@ -255,7 +256,7 @@ async function loadTargetPlan(pool: SqlPool, actor: Actor, planId: string, locat
   if (String(plan.location_id) !== locationId) {
     throw new CrmError(400, 'bad_plan', 'That plan is for a different school.');
   }
-  if (String(plan.id) !== fromPlanId) assertMaySell(actor, plan);
+  if (String(plan.id) !== fromPlanId) assertMaySell(actor, plan, locationId);
   return plan;
 }
 
@@ -1329,7 +1330,8 @@ export type TransferInput = {
 };
 
 /** An agreed price is a discount by another name, so it takes the same right. */
-export function maySetPrice(actor: Actor): boolean {
+export function maySetPrice(actor: Actor, locationId?: string): boolean {
+  if (locationId !== undefined && !moneyReaches(actor, locationId)) return false;
   return canSeeMoney(actor) || canDiscount(platformRoleOf(actor));
 }
 
@@ -1361,6 +1363,8 @@ async function applyTransfer(client: Sql, transfer: {
     );
   }
   await client.query(`update membership_transfers set applied_at = now() where id = $1`, [transfer.id]);
+  // The same-day intro credit is for LVLUP tuition only.
+  if (isGoNinja(transfer.locationId) && !isGoNinja(String(before.location_id))) await dropIntroCredit(client, { membershipId: transfer.membershipId, by: 'plan change' });
   // An imported plan can name the wrong rhythm, so two of them that agree prove nothing. A plan for sale is right.
   const cadence = before.new_interval === before.old_interval && !before.sold_now ? null : String(before.new_interval);
   const changed = await changeBillingPlan(client, {

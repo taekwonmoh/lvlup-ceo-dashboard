@@ -6,6 +6,9 @@ export type Sql = {
   release?: () => void;
 };
 
+/** SQL: always true. A query that asks now() is never answered from a kept copy, so an old answer cannot decide about money. */
+export const FRESH = 'and now() is not null';
+
 export type SqlPool = Sql & { connect: () => Promise<Sql> };
 
 export async function withTx<T>(pool: SqlPool, fn: (client: Sql) => Promise<T>): Promise<T> {
@@ -21,6 +24,23 @@ export async function withTx<T>(pool: SqlPool, fn: (client: Sql) => Promise<T>):
   } finally {
     client.release?.();
   }
+}
+
+/**
+ * The same question asked again gets the first answer, without asking the database. Only for work
+ * that writes nothing, and only while one request is answered.
+ */
+export function readOnce(db: Pick<Sql, 'query'>): Pick<Sql, 'query'> {
+  const known = new Map<string, Awaited<ReturnType<Sql['query']>>>();
+  return {
+    query: async (text, params) => {
+      const key = JSON.stringify([text, params ?? []]);
+      if (!known.has(key)) known.set(key, await db.query(text, params));
+      const { rows, rowCount } = known.get(key)!;
+      // Every caller gets rows of its own, so nobody changes what the next one reads.
+      return { rows: structuredClone(rows), rowCount };
+    },
+  };
 }
 
 /**

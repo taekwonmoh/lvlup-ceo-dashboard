@@ -12,7 +12,7 @@ const MILO = id(2001);
 
 async function boot(hash: string, more: any = {}, place = 'goninjaW', width = 1360) {
   const S = ninja(more);
-  const desk = bootDesk(hash, S.answer, width, saved(place));
+  const desk = bootDesk(hash, S.answer, width, '', saved(place));
   await desk.settle();
   // A person is never as fast as a test: each press comes a second after the one before. `tap` is the press itself.
   vm.runInContext('(() => { const real = Date.now; let later = 0; Date.now = () => real() + later; globalThis.wait = (ms) => { later += ms; }; })()', desk.context as any);
@@ -313,7 +313,7 @@ test('names and notes are text, never code', async () => {
   Object.assign(S.sessions[0].kids[0], { note: bad, arrives: bad, kid: kid(10, bad, bad, evil) });
   S.sessions[0].base.name = bad;
   for (const hash of ['#today', '#afterschool', '#nights', '#nights/' + NIGHT]) {
-    const desk = bootDesk(hash, S.answer, 1360, saved('goninjaW'));
+    const desk = bootDesk(hash, S.answer, 1360, '', saved('goninjaW'));
     await desk.settle();
     assert.equal(desk.html().includes('<img src=x'), false, hash);
     assert.ok(desk.html().includes('&lt;img'), hash);
@@ -796,7 +796,8 @@ test('tonight is above the other dates on a phone, the days of a week all fit, a
   assert.match(css, /\.gn-seg\.days \{ flex-wrap: wrap;/);
   const today = await boot('#today', {}, 'goninjaW', 390);
   assert.equal(today.html().includes('compose-fab'), false);
-  assert.match((await boot('#members', {}, 'goninjaW', 390)).html(), /compose-fab/);
+  // The floating button is gone from every page of the live CRM since release 3, so it covers nothing anywhere.
+  assert.equal((await boot('#members', {}, 'goninjaW', 390)).html().includes('compose-fab'), false);
 });
 
 test('leaving the CRM asks first when something is typed and not saved', async () => {
@@ -823,13 +824,14 @@ function browser(page: Page) {
   const at = page.desk.context.location as any;
   const list = [{ hash: at.hash, state: null as any }];
   let i = 0;
-  const put = (state: any, hash: string) => { at.hash = hash; at.href = at.origin + '/crm/' + hash; return { hash, state }; };
+  // A step written with no address keeps the one it has, as in a browser.
+  const put = (state: any, to?: string) => { const hash = to == null || to === '' ? at.hash : to; at.hash = hash; at.href = at.origin + '/crm/' + hash; return { hash, state }; };
   let more = 0; // the page asked for one more step back
   page.desk.context.history = {
     back: () => { more += 1; },
     get state() { return list[i].state; },
-    replaceState: (state: any, _: string, hash: string) => { list[i] = put(state, hash); },
-    pushState: (state: any, _: string, hash: string) => { list.splice(i + 1, 99, put(state, hash)); i += 1; },
+    replaceState: (state: any, _: string, hash?: string) => { list[i] = put(state, hash); },
+    pushState: (state: any, _: string, hash?: string) => { list.splice(i + 1, 99, put(state, hash)); i += 1; },
   };
   const doc = page.desk.context.document as any;
   const buttons = (find: RegExp) => [...page.html().matchAll(find)].map(hit => ({ disabled: / disabled/.test(hit[0].split('>').at(-2) || hit[0]), click: () => page.desk.click(hit[1] || hit[2] || hit[3]) }));

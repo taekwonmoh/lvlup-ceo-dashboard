@@ -45,7 +45,7 @@ test('live Pro Shop starts empty and never paints the sample register', () => {
   assert.equal(html.includes('LVLUP Team Tee'), false);
   assert.equal(html.includes('Rank belt'), false);
   assert.equal(html.includes('Riley Sample'), false);
-  assert.match(html, /Loading the GymDesk Pro Shop|GymDesk Pro Shop catalog could not be loaded|No GymDesk Pro Shop items/);
+  assert.match(html, /Loading the Pro Shop|Pro Shop catalog could not be loaded|No Pro Shop items/);
 });
 
 test('preview Pro Shop still uses the sample register', () => {

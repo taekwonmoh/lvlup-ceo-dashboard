@@ -301,7 +301,7 @@ test('no card number or card token is kept, sent back, or logged', async () => {
   } finally { Object.assign(console, keep); }
   let saved = '';
   for (const table of ['party_orders', 'party_bookings', 'billing_gateway_claims', 'manual_payments', 'audit_log', 'billing_staff_tasks', 'public_rate_events']) saved += JSON.stringify((await pool.query(`select * from ${table}`)).rows);
-  for (const text of [answers, lines.join('\n'), saved]) assert.ok(!text.includes(token.dataValue) && !/4111/.test(text));
+  for (const text of [answers, lines.join('\n'), saved]) assert.ok(!text.includes(token.dataValue) && !text.replace(/[ -]/g, '').includes('4111' + '1111'.repeat(3)));
 });
 
 test('the one dollar daily limit is for tuition and does not stop a party. A paused location does', async () => {

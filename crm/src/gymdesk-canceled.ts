@@ -5,7 +5,8 @@
  * back, and the next load then brings the plan in.
  */
 import type { Queryable } from './payment-link.ts';
-import { asDay } from './dates.ts';
+import { schoolsTakenOver } from './billing-next-run.ts';
+import { asDay, chicagoToday } from './dates.ts';
 
 /** SQL: the student behind a GymDesk member number. */
 const studentSql = (gymdeskId: string) => `coalesce((select x.id from members x where x.firebase_student_key = 'gymdesk_' || ${gymdeskId}),
@@ -23,10 +24,13 @@ export type StillListed = {
   /** GymDesk's own next bill. */
   nextBillOn: string | null;
   canceledOn: string | null;
+  /** False where the CRM bills the school: GymDesk charges nobody there any more. */
+  gymdeskCharges: boolean;
 };
 
 /** Canceled here, listed on a plan in the newest load, and nobody has answered yet. */
-export async function canceledButListed(db: Queryable, locationIds: string[]): Promise<StillListed[]> {
+export async function canceledButListed(db: Queryable, locationIds: string[], today = chicagoToday()): Promise<StillListed[]> {
+  const takenOver = await schoolsTakenOver(db, today);
   return (await db.query(
     `select s.id::text as id, m.id::text as member_id, m.family_id::text as family_id, btrim(concat_ws(' ', m.first_name, m.last_name)) as names, s.location_id,
             s.plan_name, s.amount_cents, s.gymdesk_next_bill_on::text as next_on, m.canceled_on::text as canceled_on
@@ -38,6 +42,7 @@ export async function canceledButListed(db: Queryable, locationIds: string[]): P
   )).rows.map(row => ({
     scheduleId: String(row.id), memberId: String(row.member_id), familyId: row.family_id ? String(row.family_id) : null, memberNames: String(row.names), locationId: String(row.location_id),
     planName: String(row.plan_name), amountCents: Number(row.amount_cents), nextBillOn: asDay(row.next_on), canceledOn: asDay(row.canceled_on),
+    gymdeskCharges: !takenOver(String(row.location_id)),
   }));
 }
 

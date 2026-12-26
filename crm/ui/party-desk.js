@@ -147,7 +147,7 @@
     function line(title, facts, more) { return '<div class="pd-need"><strong>' + esc(title) + '</strong><div class="meta">' + esc(facts.filter(Boolean).join(' · ')) + '</div>' + (more || '') + '</div>'; }
     return '<section class="card pd-attn"><h2>Needs a look</h2>' +
       (a.paidWithoutTime || []).map(function (row) {
-        return line('Paid, but without a party time: ' + row.childName, [row.hostName, ctx.money(row.totalCents) + ' paid ' + dayText(row.paidOn, { month: 'short', day: 'numeric' }), row.wanted ? 'Wanted ' + dayText(row.wanted.date) + ', ' + clock(row.wanted.time) : '', 'Party number ' + row.invoiceNumber],
+        return line('Paid, but without a party time: ' + row.childName, [row.hostName, (row.totalCents == null ? 'Paid ' : ctx.money(row.totalCents) + ' paid ') + dayText(row.paidOn, { month: 'short', day: 'numeric' }), row.wanted ? 'Wanted ' + dayText(row.wanted.date) + ', ' + clock(row.wanted.time) : '', 'Party number ' + row.invoiceNumber],
           contacts(ctx, row) + (body.may.move ? button(ctx, 'pd-give', 'Give it a time', { 'data-id': row.orderId }) : '<p class="meta">Ask an owner or manager to give it a time.</p>'));
       }).join('') +
       (a.beingChecked || []).map(function (row) {

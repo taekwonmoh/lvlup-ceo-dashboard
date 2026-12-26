@@ -3,7 +3,7 @@
  * counts as saved only after the server answers with it. */
 (function (root) {
   var MENU = [
-    ['info', 'School info'], ['booking', 'Class booking'], ['payments', 'Payments'], ['memberships', 'Memberships'],
+    ['info', 'School info'], ['booking', 'Class booking'], ['free_classes', 'Free classes'], ['payments', 'Payments'], ['memberships', 'Memberships'],
     ['checkin', 'Check-in'], ['messages', 'Messages'], ['waivers', 'Waivers'], ['shop', 'Pro shop'], ['import', 'Import'],
     ['staff', 'Staff access'], ['connections', 'Connections'], ['history', 'History'],
   ];
@@ -43,13 +43,15 @@
       { example: true },
       { head: 'Events' },
       { key: 'eventPayments', label: 'Take payment online for events', kind: 'switch', help: 'Families and guests pay when they sign up for an event that costs money. The fee above is added if families pay it. When off, they are told to call the school.' },
+      { head: 'Register' },
+      { key: 'deskNewCard', label: 'Take a new card at the register', kind: 'switch', help: 'Staff can type in a card that is not saved, for a student or a walk-in. The number goes straight to Authorize.net and is never kept here. Turn it on, make one small sale, and refund it before staff use it.' },
     ],
     memberships: [
       { key: 'cancelNoticeDays', label: 'Days of notice to cancel a membership', kind: 'whole', help: 'Counted from the written request. Cancellations already set keep their date. Requests still waiting use the new number.' },
       { key: 'holdMaxDays', label: 'Longest hold, in days', kind: 'limit', help: 'Leave blank for no limit. Holds already set stay.' },
       { key: 'holdsPerYear', label: 'Holds allowed in 12 months', kind: 'limit', help: 'Leave blank for no limit.' },
       { head: 'Holds families place online' },
-      { key: 'familyHolds', label: 'Families can place their own hold', kind: 'switch', help: 'A parent, or an adult member, does it on the members site without waiting for staff. You see each one on the profile and in Pipeline, On Hold. While GymDesk still collects tuition, freeze the student there too.' },
+      { key: 'familyHolds', label: 'Families can place their own hold', kind: 'switch', help: 'A parent, or an adult member, does it on the members site without waiting for staff. You see each one on the profile and in Pipeline, On Hold.', gymdeskHelp: ' While GymDesk still collects tuition, freeze the student there too.' },
       { key: 'familyHoldMinMonths', label: 'Shortest hold, in months', kind: 'whole', when: 'familyHolds' },
       { key: 'familyHoldMaxDays', label: 'Longest hold for families, in days', kind: 'whole', when: 'familyHolds', help: 'One testing cycle is 70 days, which is 10 weeks.' },
       { key: 'familyHoldNoticeDays', label: 'Days ahead a family has to ask', kind: 'whole', when: 'familyHolds' },
@@ -137,6 +139,9 @@
     if (again) again.focus();
   }
 
+  /** What the class limits on the Memberships page need from here. */
+  var tools = { redraw: redraw, problem: problem };
+
   /* ---- values ---- */
 
   function trimmed(number) { return String(Number(number.toFixed(3))); }
@@ -202,7 +207,7 @@
     var off = opts.locked && opts.locked.indexOf(field.key) >= 0 ? ' disabled' : '';
     var data = ' data-act="' + (opts.act || 'set-field') + '" data-form="' + opts.form + '" data-key="' + field.key + '"' + off;
     var says = field.ninjaHelp && String(ctx.scope).indexOf('goninja') === 0 ? field.ninjaHelp : field.help;
-    var help = (says ? '<span class="set-help">' + esc(says) + '</span>' : '') +
+    var help = (says ? '<span class="set-help">' + esc(says + (opts.gymdesk && field.gymdeskHelp || '')) + '</span>' : '') +
       (opts.notes && opts.notes[field.key] ? '<span class="set-note">' + esc(opts.notes[field.key]) + '</span>' : '');
     if (field.kind === 'switch') {
       return '<label class="set-switch" for="' + id + '"><span>' + esc(field.label) + help + '</span>' +
@@ -286,7 +291,7 @@
       after = '<p class="set-help">Class size and waitlist are set on each class. <a href="#schedule">Open the schedule</a></p>';
     } else if (page === 'payments') {
       intro = paymentStatus(status);
-      if (section.ownerOnly.length) intro += '<p class="set-help">Only an owner can change sales tax, fees, and online event payments.</p>';
+      if (section.ownerOnly.length) intro += '<p class="set-help">Only an owner can change sales tax, fees, online event payments, and new cards at the register.</p>';
       after = '<h3>Emails about payments</h3>' + (status.receiptsSending ? '' : '<p class="set-help"><strong>Receipts are not being sent from the CRM yet.</strong></p>') +
         '<p class="set-help">One-time purchases always email a receipt. That means register sales, single charges, events, parties, and lessons, by card, cash, or check. A refund always emails one too, also for tuition.</p>' +
         '<p class="set-help">Monthly tuition receipts go only to parents who turn them on. Parents do that on their own profile, or you can do it for them on the student’s page.</p>' +
@@ -300,7 +305,7 @@
         (connected(status, 'text') ? 'Your school’s text number' : 'Not connected') + '</dd></dl>' +
         '<p class="set-help">These come from the email and text accounts and are not edited here.</p>';
     }
-    var opts = { form: page, locked: section.ownerOnly, notes: notesFor(section) };
+    var opts = { form: page, locked: section.ownerOnly, notes: notesFor(section), gymdesk: status.monthlyBilling === 'off' };
     var fields = fieldsOf(ctx, page);
     // Go Ninja keeps the staff rules. Everything from the first heading on is what families do online.
     if (section.goNinja) fields = fields.slice(0, fields.findIndex(function (field) { return field.head; }));
@@ -311,7 +316,8 @@
     }).join('');
     var dirty = changesOf(fieldsOf(ctx, page), section.values, draft).any;
     return intro + '<div class="card set-card">' + rows + after + '</div>' +
-      saveBar(page, dirty, state(ctx.ui).busy, ctx.esc(sc.problems[page] || '')) + (page === 'memberships' ? link('What this school sells, and every price, is on the Memberships page.', '#memberships', 'Open memberships') : '');
+      saveBar(page, dirty, state(ctx.ui).busy, ctx.esc(sc.problems[page] || '')) + (page === 'memberships' ? link('What this school sells, and every price, is on the Memberships page.', '#memberships', 'Open memberships') +
+        (!section.goNinja && root.CrmClassLimits ? root.CrmClassLimits.html(ctx, sc, tools) : '') : '');
   }
 
   function connected(status, id) { return status.connections.some(function (row) { return row.id === id && row.connected; }); }
@@ -329,6 +335,12 @@
 
   function schoolNames(ctx, ids) { return ids.length ? ids.map(ctx.school).join(', ') : 'All schools'; }
 
+  function moneyNote(ctx, person) {
+    var off = person.moneySchools ? person.schools.filter(function (id) { return person.moneySchools.indexOf(id) < 0; }) : [];
+    if (!off.length || !MONEY_KEYS.some(function (key) { return person.access[key]; })) return '';
+    return '<span class="set-help">No payments at ' + ctx.esc(off.map(ctx.school).join(', ')) + '</span>';
+  }
+
   function staffHtml(ctx) {
     var esc = ctx.esc;
     var st = state(ctx.ui);
@@ -341,7 +353,7 @@
       var on = body.accessKeys.filter(function (key) { return person.access[key.code]; }).map(function (key) { return key.label; });
       return '<li><span><strong>' + esc(person.name || person.email) + '</strong><span class="set-help">' + esc(person.email) + '</span>' +
         '<span class="set-help">' + esc([person.presetLabel || person.dashRoleLabel, person.schools.length || person.preset === 'owner' || person.firebaseRole === 'admin' ? schoolNames(ctx, person.schools) : 'No school yet'].join(' · ')) + '</span>' +
-        '<span class="set-help">' + esc(on.length ? on.join(', ') : 'No extra access') + '</span></span>' +
+        '<span class="set-help">' + esc(on.length ? on.join(', ') : 'No extra access') + '</span>' + moneyNote(ctx, person) + '</span>' +
         (person.canEdit ? '<button type="button" class="big" data-act="set-login-edit" data-id="' + esc(person.staffId) + '" aria-label="Change ' + esc(person.name || person.email) + '">Change</button>' : '') + '</li>';
     };
     var on = body.staff.filter(function (person) { return person.active; });
@@ -352,6 +364,20 @@
       (body.writeEnabled ? '' : '<p class="set-note">Changing logins is turned off right now. You can look but not edit.</p>') +
       '<div class="card set-card"><ul class="set-list">' + on.map(row).join('') + '</ul></div>' +
       (off.length ? '<details class="set-more"><summary>Turned off (' + off.length + ')</summary><div class="card set-card"><ul class="set-list">' + off.map(row).join('') + '</ul></div></details>' : '');
+  }
+
+  /** The access that shows money. With none of it on, there is nothing to choose per school. */
+  var MONEY_KEYS = ['revenue', 'billing', 'payroll', 'reports', 'pos'];
+
+  /** Someone who works at one school needs no second question. It shows from the second school on, or to turn a school back on. */
+  function moneyHtml(ctx, body, login, check) {
+    var asks = login.schools.length > 1 || login.schools.some(function (id) { return login.moneySchools.indexOf(id) < 0; });
+    if (!asks || !MONEY_KEYS.some(function (key) { return login.access[key]; })) return '';
+    var mine = body.moneySchools || body.schools;
+    return '<h3>Payments and money</h3><p class="set-help">Where they see payments, tuition, revenue, and reports, and use the register. At a school that is off, they still see students and classes.</p>' +
+      body.schools.filter(function (id) { return login.schools.indexOf(id) >= 0; }).map(function (id) {
+        return check('set-login-money', id, 'Payments at ' + ctx.school(id), '', login.moneySchools.indexOf(id) >= 0, mine.indexOf(id) < 0);
+      }).join('');
   }
 
   function loginForm(ctx, body) {
@@ -373,7 +399,7 @@
       }).join('') +
       '<h3>Schools</h3>' + (login.preset === 'owner' ? '<p class="set-help">Pick none, or all of them, for every school.</p>' : '') + body.schools.map(function (id) {
         return check('set-login-school', id, ctx.school(id), '', login.schools.indexOf(id) >= 0, false);
-      }).join('') +
+      }).join('') + moneyHtml(ctx, body, login, check) +
       '<p class="set-problem" id="set-problem" role="alert">' + esc(login.problem || '') + '</p>' +
       '<div class="set-bar">' + (login.staffId ? '<button type="button" class="big' + (login.sure ? ' danger' : '') + '" data-act="set-login-off"' + (st.busy ? ' disabled' : '') + '>' +
         (login.active ? (login.sure ? 'Yes, turn off this login' : 'Turn off login') : 'Turn login back on') + '</button>' : '') +
@@ -439,6 +465,7 @@
       }).join('') + '</div></div>';
     }
     if (!sc.status) load(ctx, sc);
+    if (page === 'free_classes') return root.CrmFirstClassSettings.html(ctx, sc.id);
     if (page === 'history') return historyHtml(ctx, sc);
     if (sc.status === 'error') return errorCard(ctx, sc.error, 'set-retry');
     if (!sc.body) return '<p class="quiet">Loading settings…</p>';
@@ -455,7 +482,10 @@
     var sc = schoolState(ctx);
     // Only an owner can compare a GymDesk file. The rules for holds and for leaving are not on the Go Ninja side:
     // it sells sessions. They are still in Both, for every location.
-    var menu = MENU.filter(function (row) { return (row[0] !== 'import' || ctx.importHtml) && !(ctx.ninja && row[0] === 'memberships'); });
+    var menu = MENU.filter(function (row) {
+      if (ctx.ninja && row[0] === 'memberships') return false;
+      return row[0] === 'import' ? ctx.importHtml : row[0] !== 'free_classes' || root.CrmFirstClassSettings;
+    });
     var here = menu.filter(function (row) { return row[0] === st.page; })[0] || menu[0];
     var place = here[0] === 'staff' || !sc ? '' : ' · ' + ctx.school(sc.id);
     return '<h1>Settings</h1><div class="set-desk"><nav class="set-menu" aria-label="Settings pages">' + menu.map(function (row) {
@@ -478,7 +508,8 @@
     if (MENU.some(function (row) { return row[0] === page; })) st.page = page;
     st.staff = null;
     st.login = null;
-    Object.keys(st.schools).forEach(function (key) { st.schools[key].status = ''; st.schools[key].history = null; });
+    if (root.CrmFirstClassSettings) root.CrmFirstClassSettings.open();
+    Object.keys(st.schools).forEach(function (key) { st.schools[key].status = ''; st.schools[key].history = null; if (st.schools[key].limits) st.schools[key].limits.status = ''; });
   }
 
   function go(ctx, id) {
@@ -532,8 +563,8 @@
     var data = st.staff.body;
     var person = data.staff.filter(function (row) { return row.staffId === id; })[0];
     st.login = person
-      ? { staffId: id, name: person.name || '', email: person.email, preset: person.preset || 'front_desk', access: Object.assign({}, person.access), schools: person.schools.slice(), active: person.active, touched: {} }
-      : { name: '', email: '', preset: 'front_desk', access: presetAccess(data, 'front_desk'), schools: data.schools.length === 1 ? data.schools.slice() : [], active: true, touched: { preset: true, access: true, schools: true } };
+      ? { staffId: id, name: person.name || '', email: person.email, preset: person.preset || 'front_desk', access: Object.assign({}, person.access), schools: person.schools.slice(), moneySchools: (person.moneySchools || person.schools).slice(), active: person.active, touched: {} }
+      : { name: '', email: '', preset: 'front_desk', access: presetAccess(data, 'front_desk'), schools: data.schools.length === 1 ? data.schools.slice() : [], moneySchools: data.schools.length === 1 ? data.schools.slice() : [], active: true, touched: { preset: true, access: true, schools: true } };
   }
 
   /** The preset's switches, minus any this login cannot give. */
@@ -561,6 +592,7 @@
       send.schools = login.schools;
       if (login.schools.length === 1) send.homeSchool = login.schools[0];
     }
+    if (login.touched.schools || login.touched.money) send.moneySchools = login.moneySchools;
     if (!login.staffId) send.email = login.email.trim();
     sendLogin(ctx, send);
   }
@@ -590,6 +622,8 @@
 
   /** Returns true when it handled the click. */
   function handle(act, el, ctx) {
+    if (String(act || '').indexOf('lim-') === 0 && root.CrmClassLimits && root.CrmClassLimits.handle(act, el, ctx, schoolState(ctx), tools)) return true;
+    if (root.CrmFirstClassSettings && ctx.scope && root.CrmFirstClassSettings.handle(act, el, ctx, ctx.scope)) return true;
     if (String(act || '').indexOf('set-') !== 0) return false;
     var st = state(ctx.ui);
     var sc = schoolState(ctx);
@@ -613,11 +647,13 @@
   }
 
   /** A box or switch is handled as it changes, not on the click that opened it. */
-  function isField(act) { return /^set-(field|login|login-access|login-school|page-pick)$/.test(act); }
+  function isField(act) { return /^set-(field|login|login-access|login-school|login-money|page-pick)$/.test(act); }
 
   /** Typing keeps the cursor: only the Save buttons and the worked example are touched. */
   function change(el, ctx, done) {
     var act = el.getAttribute && el.getAttribute('data-act');
+    if (act === 'lim-field' && root.CrmClassLimits && root.CrmClassLimits.change(el, ctx, schoolState(ctx), tools, done)) return true;
+    if (root.CrmFirstClassSettings && ctx.scope && root.CrmFirstClassSettings.change(el, ctx, ctx.scope, done)) return true;
     if (!isField(act)) return false;
     var st = state(ctx.ui);
     var key = el.getAttribute('data-key');
@@ -642,7 +678,13 @@
     } else if (act === 'set-login-access') {
       st.login.access[key] = value;
       st.login.touched.access = true;
+    } else if (act === 'set-login-money') {
+      st.login.moneySchools = st.login.moneySchools.filter(function (row) { return row !== key; }).concat(value ? [key] : []);
+      st.login.touched.money = true;
     } else {
+      // The first school comes with its payments. A school added after that starts without them.
+      var first = value && !st.login.schools.length;
+      st.login.moneySchools = st.login.moneySchools.filter(function (row) { return row !== key; }).concat(first ? [key] : []);
       st.login.schools = st.login.schools.filter(function (row) { return row !== key; }).concat(value ? [key] : []);
       st.login.touched.schools = true;
     }

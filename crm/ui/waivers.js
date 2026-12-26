@@ -1527,6 +1527,7 @@ function profileCard(person, state, mode) {
 
   root.CrmWaivers = {
     CONSENT: CONSENT,
+    DESK_CONSENT: DESK_CONSENT,
     FLAGS: FLAGS,
     MERGE_KEYS: MERGE_KEYS,
     SCHOOLS: SCHOOLS,

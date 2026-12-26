@@ -126,6 +126,17 @@ Run from `crm/`.
    production config. Do not deploy `worker/wrangler.jsonc` as production: that file
    is the sandbox Worker `lvlup-crm-api` and the sandbox Hyperdrive id.
 
+   The production file needs both daily timers and the one every 5 minutes:
+   `"crons": ["0 11 * * *", "0 12 * * *", "*/5 * * * *"]`.
+   Automatic billing starts at 6:00 AM in Wisconsin, which is one of the two, depending on
+   the season. New timers can take 15 minutes to work and one can be missed until then, so
+   do not deploy between 4:30 and 7:30 AM. Git does not keep this file, so check it in the
+   folder you deploy from. The check has to pass, not be skipped:
+   ```bash
+   node --experimental-strip-types --test --test-name-pattern="real production file" test/daily-timer.test.ts
+   ```
+   After the deploy, look in Cloudflare that all three are there: Worker → *Settings* → *Trigger Events*.
+
    Because `workers_dev: true` and **no custom domain is attached**, this ships to the
    `workers.dev` subdomain first — the Worker answers at
    `https://lvlup-crm-api-prod.<your-subdomain>.workers.dev`, **not** at `api.lvlupma.com`.
@@ -242,6 +253,22 @@ Two independent levers — a **feature flag** is the fast one and needs no redep
    The initial deploy already has all flags `0`, so there is nothing to turn off at
    first — this is the posture to return to if a later phase's flag misbehaves.
 
+**Before 2 or 3, set the timers back, if the older version has no `src/daily-timer.ts`.**
+Such a version starts the daily jobs, billing too, at every timer it gets, whatever the timer
+is for. Left with both daily timers it bills at 5:00 AM in winter, and an hour later it tries
+again what was left or had stopped. Left with a timer that goes off every few minutes, it
+bills just after midnight. A rollback does not change the timers, so do this first:
+
+- Worker → *Settings* → *Trigger Events*: leave only `0 12 * * *` and remove every other timer.
+  The version that is live now still bills once a day with it.
+- Set `"crons": ["0 12 * * *"]` in `worker/wrangler.production.jsonc` too. Git does not keep
+  that file, so checking out an older commit does not change it, and every deploy sets the
+  timers it lists.
+- Wait 15 minutes, then roll back. Do none of this between 4:30 and 7:30 AM.
+
+Billing then starts at 6:00 AM in winter and 7:00 AM in summer. Going forward again, put the
+timers back in the file before you deploy.
+
 2. **Roll back the deployed version** (reverts code **and** the bundled `vars`):
    ```bash
    wrangler deployments list --config worker/wrangler.production.jsonc     # find the prior good version id
@@ -251,7 +278,8 @@ Two independent levers — a **feature flag** is the fast one and needs no redep
    specific version id to target an earlier one. This is instant and does not rebuild.
 
 3. **Redeploy a known-good commit** (when the fix is in the source, not just a prior
-   version): check out the good commit and `wrangler deploy --config worker/wrangler.production.jsonc`
+   version): set the timers back first if that commit has no `src/daily-timer.ts` (see above),
+   check out the good commit, and `wrangler deploy --config worker/wrangler.production.jsonc`
    again.
 
 **Detaching the domain** (undo §4): remove the Custom Domain/route in the Cloudflare
@@ -286,10 +314,13 @@ Gating (must all be OFF)
 Config & validation
 [ ] wrangler.jsonc has NO route/routes/custom_domain block (api.lvlupma.com stays unattached)
 [ ] workers_dev = true
+[ ] wrangler.production.jsonc has both daily timers, 0 11 * * * and 0 12 * * *, and */5 * * * * (the check in §2 step 2 passes)
+[ ] it is not between 4:30 and 7:30 AM (the daily jobs start at 6:00 AM)
 [ ] npm run worker:dry-run is GREEN and shows every flag at 0 / sandbox
 
 After deploy
 [ ] recorded the Current Version ID (for rollback)
+[ ] Trigger Events in Cloudflare shows both daily timers and the one every 5 minutes
 [ ] GET /v1/health → ok:true, db.via "hyperdrive", db.connected true, all flags off
 [ ] GET /v1/me → 401 (route live, auth enforced)
 ```

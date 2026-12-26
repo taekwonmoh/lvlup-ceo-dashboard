@@ -4,7 +4,7 @@
  */
 import { REVIEW_URL } from './review-link.ts';
 import { randomBytes } from 'node:crypto';
-import type { Actor } from './auth.ts';
+import { moneyReadSchools, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { assertStatementAccess } from './family-scope.ts';
 import { asDay, chicagoToday } from './dates.ts';
@@ -118,13 +118,14 @@ export async function staffId(db: Db, email: string) {
   return row.rows[0]?.id || null;
 }
 
-export async function creditBalance(db: Db, familyId: string, on: string) {
+export async function creditBalance(db: Db, familyId: string, on: string, schools: string[] | null = null) {
   const row = await db.query(
     `select coalesce(sum(remaining_cents), 0)::int as cents
      from tuition_credits
      where family_id = $1 and voided = false and remaining_cents > 0
-       and (expires_on is null or expires_on >= $2::date)`,
-    [familyId, on],
+       and (expires_on is null or expires_on >= $2::date)
+       and ($3::text[] is null or location_id = any($3::text[]))`,
+    [familyId, on, schools],
   );
   return row.rows[0].cents as number;
 }
@@ -990,10 +991,11 @@ export async function handleRolloverRoutes(input: {
 
     if (method === 'GET') {
       assertStatementAccess(actor);
-      const credits = await listCredits(pool, familyId);
+      const mine = moneyReadSchools(actor);
+      const credits = (await listCredits(pool, familyId)).filter(row => !mine || mine.includes(String(row.locationId)));
       return {
         status: 200,
-        body: { familyId, balanceCents: await creditBalance(pool, familyId, today), credits, charged: false },
+        body: { familyId, balanceCents: await creditBalance(pool, familyId, today, mine), credits, charged: false },
       };
     }
     if (method === 'POST') {

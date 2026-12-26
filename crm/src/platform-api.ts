@@ -4,7 +4,7 @@
  */
 import { promoteMember } from './promote.ts';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { assertAdmin, type Actor } from './auth.ts';
+import { assertAdmin, moneyReaches, moneyReadSchools, textShown, type Actor } from './auth.ts';
 import { canApproveHolds, canEnroll, platformRoleOf } from './scope.ts';
 import { CrmError } from './errors.ts';
 import { adsConversionsEnabled, captureWebsiteAttribution, hasAdClick, queueAdStage, saveWebsiteAttribution } from './ads-leads.ts';
@@ -29,7 +29,7 @@ import { assertQboOffline, companyForSchool, instructorBill } from './qbo.ts';
 import { payoutReport, type PayRule, type TaughtLesson } from './payouts.ts';
 import { activeCycle } from './cycles.ts';
 import { currentRankOrder } from './current-rank.ts';
-import { curriculumForRank, presentLesson } from './curriculum.ts';
+import { curriculumForRank, cycleHasVideos, presentLesson } from './curriculum.ts';
 import { handleComms } from './comms-routes.ts';
 import { advanceReferral, attributeReferral, creditBalance, handleRolloverRoutes } from './rollover-routes.ts';
 import { referralCodeFrom } from './referral-bonus.ts';
@@ -43,13 +43,17 @@ import {
   familyHasLocationAccess,
   noteFirstCheckin,
 } from './schedule-booking.ts';
+import { doorNote } from './class-access.ts';
+import { settleWaitlist } from './class-seats.ts';
 import { bookMembersIntoClass, cancelMemberBooking } from './class-booking.ts';
 import type { WaiverEnforcementEnv } from './waiver-enforcement.ts';
-import { canOverrideRegistrationBlock, classBookingRules, getRegistrationEligibility } from './registration-eligibility.ts';
-import { assertStaffFamilyScope, assertStatementAccess } from './family-scope.ts';
+import { canOverrideRegistrationBlock, classBookingRules, eligibilityShown, getRegistrationEligibility } from './registration-eligibility.ts';
+import { assertStaffFamilyScope, assertStatementAccess, canSeeStatements } from './family-scope.ts';
 import { assertHoldLimits } from './school-settings-read.ts';
+import { sendConfirmation } from './first-class-messages.ts';
+import { isFirstClassSchool } from './first-class-titles.ts';
 import { partyMoved } from './party-book.ts';
-import { assertUuid, type SqlPool } from './query.ts';
+import { assertUuid, type Sql, type SqlPool } from './query.ts';
 
 export type Db = {
   query: (sql: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount: number | null }>;
@@ -193,6 +197,9 @@ export async function handlePlatform(input: {
   const role = platformRoleOf(actor);
   const body = (input.body || {}) as Record<string, any>;
 
+  /** A message in the timeline keeps no amounts for a login without the money side at every school. */
+  const shown = (row: Record<string, any>) => (row.kind === 'message' ? { ...row, label: textShown(actor, null, row.label) } : row);
+
   const rolloverHit = await handleRolloverRoutes({ method, parts, search, actor, body, pool });
   if (rolloverHit) return rolloverHit;
 
@@ -248,9 +255,7 @@ export async function handlePlatform(input: {
     return {
       status: 200,
       body: {
-        allowed: eligibility.allowed,
-        reasons: eligibility.reasons,
-        amountDue: eligibility.amountDue,
+        ...eligibilityShown(actor, eligibility),
         canOverride: canOverrideRegistrationBlock(actor),
       },
     };
@@ -290,7 +295,7 @@ export async function handlePlatform(input: {
     const today = chicagoToday(now);
     if (!rank.rowCount) {
       const cycle = activeCycle(today);
-      return { status: 200, body: { lessons: [], cycle: { cycleNo: cycle.cycleNo, theme: cycle.theme }, pushSent: false } };
+      return { status: 200, body: { lessons: [], cycle: { cycleNo: cycle.cycleNo, theme: cycle.theme }, comingSoon: !cycleHasVideos(cycle.cycleNo), pushSent: false } };
     }
     const found = curriculumForRank({ program: rank.rows[0].program, rank: rank.rows[0].name, asOf: today });
     const lessons = (found?.sections || []).flatMap(section => section.lessons.map(lesson => presentLesson(lesson)));
@@ -298,7 +303,8 @@ export async function handlePlatform(input: {
       status: 200,
       body: {
         lessons,
-        cycle: found ? { cycleNo: found.cycle.cycleNo, theme: found.cycle.theme } : null,
+        cycle: found?.cycle ? { cycleNo: found.cycle.cycleNo, theme: found.cycle.theme } : null,
+        comingSoon: found?.comingSoon ?? false,
         pushSent: false,
       },
     };
@@ -379,6 +385,7 @@ export async function handlePlatform(input: {
       now,
       requireGeofence: false,
       sessionId: body.sessionId || null,
+      forStaff: role !== 'family',
     }) };
   }
 
@@ -786,18 +793,19 @@ export async function handlePlatform(input: {
                 else amount_cents
               end), 0)::int as cents
        from ledger_entries where family_id = $1 and shadow = false and occurred_on >= $2 and occurred_on < $3
+          and ($4::text[] is null or location_id = any($4::text[]))
        group by 1 order by 1`,
-      [parts[2], `${year}-01-01`, `${Number(year) + 1}-01-01`],
+      [parts[2], `${year}-01-01`, `${Number(year) + 1}-01-01`, moneyReadSchools(actor)],
     );
     const total = rows.rows.reduce((sum, row) => sum + row.cents, 0);
-    const balance = await creditBalance(pool, parts[2], chicagoToday(now));
+    const balance = await creditBalance(pool, parts[2], chicagoToday(now), moneyReadSchools(actor));
     return { status: 200, body: { year: Number(year), months: rows.rows, totalCents: total, creditBalanceCents: balance, delivery: 'not_sent' } };
   }
 
   if (method === 'GET' && parts[1] === 'families' && parts[3] === 'timeline') {
     await assertStaffFamilyScope(pool, actor, parts[2]);
-    const events = await loadFamilyTimeline(pool, parts[2]);
-    return { status: 200, body: { events: events.rows } };
+    const events = await loadFamilyTimeline(pool, parts[2], canSeeStatements(actor) ? moneyReadSchools(actor) : []);
+    return { status: 200, body: { events: events.rows.map(shown) } };
   }
 
   if (method === 'GET' && parts[1] === 'members' && parts[3] === 'timeline') {
@@ -807,9 +815,9 @@ export async function handlePlatform(input: {
     if (role !== 'family' && role !== 'owner' && !actor.locationIds.includes(member.rows[0].location_id)) {
       throw new CrmError(404, 'not_found', 'Not found.');
     }
-    const events = await loadFamilyTimeline(pool, member.rows[0].family_id);
+    const events = await loadFamilyTimeline(pool, member.rows[0].family_id, canSeeStatements(actor) ? moneyReadSchools(actor) : []);
     const rows = events.rows.filter(row => !row.member_id || row.member_id === member.rows[0].id);
-    return { status: 200, body: { events: rows } };
+    return { status: 200, body: { events: rows.map(shown) } };
   }
 
   if (method === 'GET' && parts[1] === 'families' && parts[3] === 'switcher') {
@@ -891,8 +899,10 @@ export async function handlePlatform(input: {
        order by s.starts_at`,
       [locationId],
     );
+    // Whether a party is paid is money, so it stays out at a school without that side.
+    const paid = canSeeStatements(actor, locationId) ? rows.rows : rows.rows.map(row => ({ ...row, payment_status: null, charged: null }));
     // An instructor login never gets the email of a family.
-    const parties = canEnroll(role) ? rows.rows : rows.rows.map(({ host_email: _email, ...party }) => party);
+    const parties = canEnroll(role) ? paid : paid.map(({ host_email: _email, ...party }) => party);
     return { status: 200, body: { parties } };
   }
 
@@ -948,7 +958,7 @@ export async function handlePlatform(input: {
   return null;
 }
 
-async function loadFamilyTimeline(pool: PoolLike, familyId: string) {
+async function loadFamilyTimeline(pool: PoolLike, familyId: string, moneySchools: string[] | null) {
   return pool.query(
     `select 'attendance' as kind, a.attended_on as on, a.source as label, a.member_id::text as member_id
      from attendance a join members m on m.id = a.member_id where m.family_id = $1
@@ -976,7 +986,7 @@ async function loadFamilyTimeline(pool: PoolLike, familyId: string) {
      union all
      select 'ledger', l.occurred_on, l.source_type, l.member_id::text
      from ledger_entries l
-     where l.family_id = $1 and l.shadow = false
+     where l.family_id = $1 and l.shadow = false and ($2::text[] is null or l.location_id = any($2::text[]))
      union all
      select 'lead', (ld.created_at at time zone 'America/Chicago')::date, ld.pipeline_status, null
      from leads ld
@@ -1000,7 +1010,33 @@ async function loadFamilyTimeline(pool: PoolLike, familyId: string) {
      where m.family_id = $1
        and f.status in ('active', 'ended')
      order by 2, 1`,
-    [familyId],
+    [familyId, moneySchools],
+  );
+}
+
+/** The waiver typed on the older trial form, when it sent one. */
+async function saveTrialWaiver(client: Sql, leadId: string, body: any, minor: boolean) {
+  if (!body.waiver?.version || !body.waiver?.signerName) return;
+  const child = splitName(String(body.childName || ''));
+  const signer = splitName(String(body.waiver.signerName));
+  await client.query(
+    `insert into lead_waivers
+       (lead_id, waiver_version, signer_name, signed_on, minor, first_name, last_name,
+        guardian_first_name, guardian_last_name, signature_data, signed_by_guardian_name)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+    [
+      leadId,
+      body.waiver.version,
+      body.waiver.signerName,
+      body.waiver.signedOn || chicagoToday(),
+      minor,
+      child.firstName || null,
+      child.lastName || null,
+      signer.firstName || null,
+      signer.lastName || null,
+      body.waiver.signature || body.waiver.signatureData || null,
+      body.waiver.signerName,
+    ],
   );
 }
 
@@ -1028,6 +1064,8 @@ async function publicRoutes(input: {
   if (method === 'GET' && parts[2] === 'trials') {
     const age = Number(search.get('age') || 0);
     const locationId = search.get('locationId') || '';
+    // The LVLUP schools have their own page. Its form, limits, and private link are not here.
+    if (isFirstClassSchool(locationId)) return { status: 200, body: { sessions: [] } };
     const rows = await pool.query(
       `select id, title, starts_at, capacity, age_min, age_max from class_sessions
        where location_id = $1 and trial_open and status = 'scheduled'
@@ -1050,6 +1088,8 @@ async function publicRoutes(input: {
     );
     if (!session.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
     const row = session.rows[0];
+    // Nothing is saved, signed, or sent from here for an LVLUP school. lvlupma.com/book checks the form first.
+    if (isFirstClassSchool(row.location_id)) throw new CrmError(409, 'book_online', 'Book free classes for this school at lvlupma.com/book.');
     await assertPublicWriteLimits(pool as unknown as SqlPool, guardEnv, { endpoint: 'trial', ip: input.clientIp, email, target: sessionId, perTarget: 30 });
     if ((row.age_min != null && age < row.age_min) || (row.age_max != null && age > row.age_max)) {
       throw new CrmError(422, 'age', 'That class is for a different age group.');
@@ -1069,6 +1109,7 @@ async function publicRoutes(input: {
       });
     }
     const attribution = captureWebsiteAttribution(body);
+    await settleWaitlist(pool as unknown as SqlPool, sessionId);
     const saved = await withTx(pool, async client => {
       const open = (await client.query(
         `select status, starts_at, capacity from class_sessions where id = $1 and trial_open for update`,
@@ -1118,28 +1159,7 @@ async function publicRoutes(input: {
         `insert into bookings (session_id, kind, lead_id, status) values ($1, 'trial', $2, 'booked') returning id`,
         [row.id, lead.rows[0].id],
       );
-      if (body.waiver?.version && body.waiver?.signerName) {
-        const signer = splitName(String(body.waiver.signerName));
-        await client.query(
-          `insert into lead_waivers
-             (lead_id, waiver_version, signer_name, signed_on, minor, first_name, last_name,
-              guardian_first_name, guardian_last_name, signature_data, signed_by_guardian_name)
-           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-          [
-            lead.rows[0].id,
-            body.waiver.version,
-            body.waiver.signerName,
-            body.waiver.signedOn || chicagoToday(),
-            minor,
-            child.firstName || null,
-            child.lastName || null,
-            signer.firstName || null,
-            signer.lastName || null,
-            body.waiver.signature || body.waiver.signatureData || null,
-            body.waiver.signerName,
-          ],
-        );
-      }
+      await saveTrialWaiver(client, String(lead.rows[0].id), body, minor);
       await client.query(
         `insert into attributions (lead_id, location_id, source_type, source_id) values ($1, $2, 'trial', $3)`,
         [lead.rows[0].id, row.location_id, booking.rows[0].id],
@@ -1289,6 +1309,8 @@ async function checkInFamily(pool: PoolLike, input: {
   now: Date;
   requireGeofence: boolean;
   sessionId?: string | null;
+  /** Only staff read the note about how many classes a week the membership gives. */
+  forStaff?: boolean;
 }) {
   const family = await pool.query(`select geofence_checkin_opt_in from families where id = $1`, [input.familyId]);
   if (!family.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
@@ -1357,7 +1379,8 @@ async function checkInFamily(pool: PoolLike, input: {
       [booking.session_id, booking.member_id, input.locationId, attendedOn, input.source],
     );
     await noteFirstCheckin(pool, booking.member_id, attendedOn);
-    checkedIn.push({ memberId: booking.member_id, sessionId: booking.session_id, source: input.source });
+    const accessNote = input.forStaff ? await doorNote(pool as unknown as Sql, input.locationId, booking.member_id, booking.session_id, attendedOn) : '';
+    checkedIn.push({ memberId: booking.member_id, sessionId: booking.session_id, source: input.source, ...(accessNote ? { accessNote } : {}) });
   }
   return {
     checkedIn,

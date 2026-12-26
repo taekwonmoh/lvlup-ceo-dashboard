@@ -4,15 +4,16 @@
  * DATABASE_URL is the local fallback. Neither value is logged or returned.
  * Charges, QuickBooks, and message delivery stay off unless a later approval flips them.
  *
- * scheduled() runs timers.ts, which picks the work by which timer went off. The billing step
- * of the daily jobs only charges when the database config is on (it defaults to enabled = false and dry_run = true), the school has a
+ * scheduled() runs timers.ts, which picks the work by which timer went off. The daily jobs start
+ * at 6:00 AM in Wisconsin (src/daily-timer.ts). Their billing step
+ * only charges when the database config is on (it defaults to enabled = false and dry_run = true), the school has a
  * start date, and the existing charge flags are on.
  */
 import { handleWorkerRequest, type CrmWorkerEnv } from './app.ts';
 import { workerLoaders } from './fixtures.ts';
 import { createCrmPool, resolveDatabase } from './db.ts';
-import { runTimer } from './timers.ts';
 import type { SqlPool } from '../../src/query.ts';
+import { runTimer } from './timers.ts';
 
 const loaders = workerLoaders();
 
@@ -34,7 +35,7 @@ export default {
     const pool = createCrmPool(source.connectionString);
     const work = (async () => {
       try {
-        await runTimer(event.cron, pool as unknown as SqlPool, env);
+        await runTimer(event, pool as unknown as SqlPool, env);
       } catch (err) {
         const message = err instanceof Error ? err.message : 'cron_failed';
         console.error(JSON.stringify({ event: 'timer_failed', cron: event.cron, message }));

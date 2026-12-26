@@ -33,7 +33,7 @@ test('a lead sees the totals of their own schools, never asks for every school, 
   const page = await open('#billing', money, lead);
   const scopes = () => page.asked.filter(row => row.includes('/v1/financials/summary')).map(row => /scope=(\w+)/.exec(row)![1]);
   assert.deepEqual([...new Set(scopes())].sort(), ['verona', 'waunakee']);
-  assert.match(page.text(), /Collected \$125\.00 Last month \$250\.00 Scheduled \$2\.00 Past due \$4\.00/);
+  assert.match(page.text(), /Revenue this month \$125\.00 .*Revenue last month \$250\.00 .*Still to come \$2\.00 .*Past due \$4\.00/);
   assert.match(page.text(), /Tuition \$125\.00/);
   // One school that does not answer is not left out quietly.
   const half = await open('#billing', (path, body, method, query) => (query?.get('scope') === 'verona' ? { status: 500, body: {} } : money(path, body, method, query)), lead);
@@ -116,6 +116,8 @@ test('a hold says to stop GymDesk too, and only when GymDesk charges the student
   assert.equal(await said('hold', { nextBillOn: null, gymdeskCharges: false }), 'On hold.');
   assert.match(await said('resume', { membershipActive: true, nextBillOn: '2027-02-09', gymdeskCharges: true }), /Next payment Feb 9, 2027\. End the hold in GymDesk too/);
   assert.doesNotMatch(await said('resume', { membershipActive: true, nextBillOn: '2027-02-09', gymdeskCharges: false }), /GymDesk/);
+  assert.equal(await said('cancel', { gymdeskCharges: true }), 'Canceled. This CRM will not bill them. GymDesk still does, so cancel them there too.');
+  assert.equal(await said('cancel', { gymdeskCharges: false }), 'Canceled. This CRM will not bill them.');
 });
 
 test('the saved card note names GymDesk only for a family GymDesk charges', async () => {

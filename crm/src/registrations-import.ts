@@ -9,14 +9,17 @@
  * The connected database must be the project ref passed in. Production refs
  * are refused unless allowProduction is set.
  */
-import { createHash } from 'node:crypto';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import type { Dirent } from 'node:fs';
 import path from 'node:path';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
+import { DID_NOT_COME } from './booking-again.ts';
 import { findCardPayload } from './card-guard.ts';
 import { CrmError } from './errors.ts';
+import { syncLead } from './first-class.ts';
+import { firstClassTitle, isFirstClassSchool } from './first-class-titles.ts';
 import { parseTable } from './gymdesk.ts';
+import { normName, parseClock, registrationRef, sha } from './gymdesk-refs.ts';
 import {
   parseBookingsCsv,
   parseExportDate,
@@ -37,6 +40,8 @@ import {
   type MovementRosterRow,
 } from './goninja-cutover.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
+
+export { normName, parseClock, registrationRef, sha };
 
 export const IMPORT_SOURCE = 'gymdesk_import';
 export const CUTOVER_AS_OF = '2026-12-24';
@@ -97,14 +102,6 @@ export function emptyMoney(): MoneyTables {
   };
 }
 
-export function normName(value: string): string {
-  return String(value || '')
-    .replace(/[\u2018\u2019\u201B\u2032`]/g, "'")
-    .trim()
-    .replace(/\s+/g, ' ')
-    .toLowerCase();
-}
-
 const SCHOOL_FOLDERS: Record<string, string> = {
   'goninja-waunakee': 'goninjaW',
   'goninja-verona': 'goninjaV',
@@ -115,31 +112,9 @@ export function canonicalSchoolFolder(name: string): string {
   return SCHOOL_FOLDERS[name.trim().toLowerCase()] || '';
 }
 
-export function sha(parts: string[]): string {
-  return createHash('sha256').update(parts.join('\n')).digest('hex');
-}
-
-export function registrationRef(locationId: string, personId: string, session: string, date: string, time: string): string {
-  return sha(['reg', locationId, personId, normName(session), date, time]);
-}
-
 /** One GymDesk session occurrence. Recurring open slots reuse session_id across dates. */
 export function occurrenceKey(locationId: string, sessionRef: string, date: string, start: string): string {
   return `${locationId}|${sessionRef}|${date}|${start}`;
-}
-
-export function parseClock(raw: string): string | null {
-  const v = String(raw || '').trim().toLowerCase().replace(/\s+/g, '');
-  const match = v.match(/^(\d{1,2}):(\d{2})(?::\d{2})?([ap]m)?$/);
-  if (!match) return null;
-  let hour = Number(match[1]);
-  const minute = Number(match[2]);
-  const ap = match[3] || '';
-  if (!Number.isInteger(hour) || minute > 59) return null;
-  if (ap === 'pm' && hour < 12) hour += 12;
-  if (ap === 'am' && hour === 12) hour = 0;
-  if (hour > 23) return null;
-  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
 }
 
 /** "Booking: <session> - <date time>" from a GymDesk payment description. */
@@ -2819,19 +2794,23 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
   }
   for (const row of [...diff.templates.insert, ...diff.templates.update]) {
     if (diff.templates.insert.includes(row)) {
+      // Only a new series is marked as a first class by its title. After that the mark is the staff's.
+      const first = isFirstClassSchool(row.locationId) ? firstClassTitle(row.title) : null;
       out.push({
         sql: `with created as (
           insert into class_templates (
             location_id, program, title, weekday, start_local, duration_min, capacity, active,
-            instructor, instructors, waitlist_capacity, fee_mode, price_cents, session_kind, starts_on, ends_on
+            instructor, instructors, waitlist_capacity, fee_mode, price_cents, session_kind, starts_on, ends_on,
+            trial_open, trial_program, age_min, age_max
           ) values (
             $1, $2::program_code, $3, $4, $5::time, $6, $7, $8,
-            $9, array[$9]::text[], $10, $11, $12, 'class', $13::date, $14::date
+            $9, array[$9]::text[], $10, $11, $12, 'class', $13::date, $14::date,
+            $16, $17, $18, $19
           ) returning id
         )
         insert into external_ids (entity_type, entity_id, system, value)
         select 'class', id, 'gymdesk', $15 from created`,
-        params: [row.locationId, row.program, row.title, row.weekday, `${row.startLocal}:00`, row.durationMin, row.capacity, row.active, row.instructor, row.waitlistCapacity, row.feeMode, row.priceCents, row.startsOn, row.endsOn, row.key],
+        params: [row.locationId, row.program, row.title, row.weekday, `${row.startLocal}:00`, row.durationMin, row.capacity, row.active, row.instructor, row.waitlistCapacity, row.feeMode, row.priceCents, row.startsOn, row.endsOn, row.key, first !== null, first?.program ?? null, first?.ageMin ?? null, first?.ageMax ?? null],
       });
     } else {
       out.push({
@@ -2846,7 +2825,27 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
       });
     }
   }
+  const perDay = new Map<string, number>();
+  for (const row of plan.sessions) perDay.set(occurrenceKey(row.locationId, row.sessionRef, row.occurrenceOn, ''), (perDay.get(occurrenceKey(row.locationId, row.sessionRef, row.occurrenceOn, '')) || 0) + 1);
   for (const row of [...diff.sessions.insert, ...diff.sessions.update]) {
+    // GymDesk moved a class to another time that day. The class here moves with its free first
+    // class families, and the desk calls them. A class staff changed here stays as it is.
+    if (isFirstClassSchool(row.locationId) && perDay.get(occurrenceKey(row.locationId, row.sessionRef, row.occurrenceOn, '')) === 1) {
+      out.push({
+        sql: `with was as (
+          select cs.id, cs.starts_at from class_sessions cs
+           where cs.location_id = $1 and cs.gymdesk_session_ref = $2 and cs.occurrence_on = $3::date and cs.desk_edited_at is null
+             and cs.starts_at <> (($3::date + $4::time) at time zone 'America/Chicago')
+             and (select count(*) from class_sessions o where o.location_id = $1 and o.gymdesk_session_ref = $2 and o.occurrence_on = $3::date) = 1
+        ), moved as (
+          update class_sessions cs set starts_at = (($3::date + $4::time) at time zone 'America/Chicago'), ends_at = (($3::date + $5::time) at time zone 'America/Chicago')
+            from was where cs.id = was.id returning cs.id, cs.starts_at, was.starts_at as old_start
+        )
+        update bookings b set call_reason = 'school_moved', moved_from = moved.old_start, confirmed_at = null, confirmed_by = null
+          from moved where b.session_id = moved.id and moved.starts_at > now() and b.kind = 'trial' and b.lead_id is not null and b.status = 'booked'`,
+        params: [row.locationId, row.sessionRef, row.occurrenceOn, row.startLocal, row.endLocal],
+      });
+    }
     // A class added here first has no GymDesk key yet. Give it one, so the class is not
     // added a second time. A class staff changed here is never touched below. A class new to
     // this school's closed day comes in canceled, so opening the day puts it back.
@@ -2862,14 +2861,15 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
       sql: `insert into class_sessions (
         template_id, location_id, title, starts_at, ends_at, capacity, status, program, waitlist_capacity,
         occurrence_on, fee_mode, price_cents, session_kind, trial_open, gymdesk_session_ref, import_batch,
-        cancelled_at, cancel_reason, cancelled_closure_id, desk_edited_at
+        cancelled_at, cancel_reason, cancelled_closure_id, desk_edited_at, trial_program, age_min, age_max
       )
       select e.entity_id, $2, $3,
         (($4::date + $5::time) at time zone 'America/Chicago'),
         (($4::date + $6::time) at time zone 'America/Chicago'),
-        $7, case when shut.id is null then $8 else 'cancelled' end, $9, $10, $4::date, $11, $12, 'class', true, $13, $14,
-        shut.at, shut.note, shut.id, shut.at
+        $7, case when shut.id is null then $8 else 'cancelled' end, $9, $10, $4::date, $11, $12, 'class', $15 or ct.trial_open, $13, $14,
+        shut.at, shut.note, shut.id, shut.at, ct.trial_program, case when ct.trial_open then ct.age_min end, case when ct.trial_open then ct.age_max end
       from external_ids e
+      join class_templates ct on ct.id = e.entity_id
       left join lateral (
         select c.id, c.note, now() as at from class_closures c
          where $8 = 'scheduled' and c.closed_on = $4::date and c.template_id is null and (c.location_id is null or c.location_id = $2)
@@ -2891,7 +2891,7 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
         fee_mode = excluded.fee_mode, price_cents = excluded.price_cents, import_batch = excluded.import_batch,
         cancelled_at = excluded.cancelled_at, cancel_reason = excluded.cancel_reason,
         cancelled_closure_id = excluded.cancelled_closure_id, desk_edited_at = excluded.desk_edited_at`,
-      params: [row.templateKey, row.locationId, row.title, row.occurrenceOn, row.startLocal, row.endLocal, row.capacity, row.status, row.program, row.waitlistCapacity, row.feeMode, row.priceCents, row.sessionRef, batch],
+      params: [row.templateKey, row.locationId, row.title, row.occurrenceOn, row.startLocal, row.endLocal, row.capacity, row.status, row.program, row.waitlistCapacity, row.feeMode, row.priceCents, row.sessionRef, batch, !isFirstClassSchool(row.locationId)],
     });
   }
   for (const row of [...diff.events.insert, ...diff.events.update]) {
@@ -2971,6 +2971,17 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
   }
   for (const row of [...diff.bookings.insert, ...diff.bookings.update]) {
     const lead = leadLink(row.leadId);
+    if (isFirstClassSchool(row.locationId) && row.kind === 'trial') {
+      // The time is part of GymDesk's name for a booking. When the class moved, ours takes the new name.
+      out.push({
+        sql: `update bookings b set gymdesk_ref = $3 from class_sessions s
+          where s.id = b.session_id and s.location_id = $1 and s.gymdesk_session_ref = $2 and s.occurrence_on = $6::date
+            and b.source = 'gymdesk_import' and b.desk_edited_at is null and b.gymdesk_ref <> $3 and b.status in ('booked', 'waitlist')
+            and b.lead_id = coalesce($4::uuid, (select entity_id from external_ids where system = 'gymdesk' and entity_type = 'lead' and value = $5))
+            and not exists (select 1 from bookings taken where taken.gymdesk_ref = $3)`,
+        params: [row.locationId, row.sessionRef, row.ref, lead.direct, lead.key, row.occurrenceOn],
+      });
+    }
     out.push({
       sql: `insert into bookings (
         session_id, kind, member_id, lead_id, status, source, gymdesk_ref, booked_at, recurrence_group, import_batch, cancelled_with_class
@@ -2985,14 +2996,19 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
       where s.location_id = $1 and s.gymdesk_session_ref = $2
         and s.occurrence_on = $13::date
         and (s.desk_edited_at is not null or to_char(s.starts_at at time zone 'America/Chicago', 'HH24:MI') = $14)
+        -- Already booked here, on the website or by the desk. One child, one place.
+        and not exists (
+          select 1 from bookings o where o.session_id = s.id and o.status in ('booked', 'waitlist') and o.gymdesk_ref is distinct from $8
+            and o.lead_id = coalesce($5::uuid, (select entity_id from external_ids where system = 'gymdesk' and entity_type = 'lead' and value = $6)))
       on conflict (gymdesk_ref) where gymdesk_ref is not null
       do update set session_id = excluded.session_id,
-        status = case when bookings.cancelled_with_class is not null or (bookings.status = 'no_show' and bookings.auto_checkin_at is not null and bookings.session_id = excluded.session_id)
+        status = case when bookings.cancelled_with_class is not null or (bookings.auto_checkin_at is not null and ${DID_NOT_COME('bookings')} and bookings.session_id = excluded.session_id)
           then bookings.status else excluded.status end, booked_at = excluded.booked_at,
         -- A seat moved to another class is a new question: did the student come to that one?
         auto_checkin_at = case when bookings.session_id = excluded.session_id then bookings.auto_checkin_at end,
         auto_checkin_note = case when bookings.session_id = excluded.session_id then bookings.auto_checkin_note end,
-        recurrence_group = excluded.recurrence_group, import_batch = excluded.import_batch`,
+        recurrence_group = excluded.recurrence_group, import_batch = excluded.import_batch
+      where bookings.desk_edited_at is null`,
       params: [row.locationId, row.sessionRef, row.kind, row.memberId, lead.direct, lead.key, row.status, row.ref, row.bookedAt, row.recurrenceGroup, batch, row.memberKey || '', row.occurrenceOn, row.startLocal],
     });
   }
@@ -3598,8 +3614,46 @@ export async function applyRegistrationsImport(pool: SqlPool, plan: Registration
   if (!statements.length) return diff.counts;
   await withTx(pool, async client => {
     for (const statement of statements) await client.query(statement.sql, statement.params);
+    await followFirstClasses(client, [...diff.bookings.insert, ...diff.bookings.update].filter(row => row.kind === 'trial' && isFirstClassSchool(row.locationId)).map(row => row.ref),
+      plan.sessions.filter(row => isFirstClassSchool(row.locationId)));
   });
   return diff.counts;
+}
+
+/**
+ * What the four LVLUP schools' free first classes need after an import, the same as when staff
+ * cancel a class or book one: families in a class that is now canceled are on the desk's call
+ * list, a class that is back on has them again, and a closed lead with a class coming is open.
+ */
+async function followFirstClasses(db: Sql, bookingRefs: string[], sessions: Array<{ locationId: string; sessionRef: string }>): Promise<void> {
+  const leads = new Set<string>();
+  const add = (rows: Array<Record<string, unknown>>) => rows.forEach(row => leads.add(String(row.lead_id)));
+  const mine = [[...new Set(sessions.map(row => row.locationId))], [...new Set(sessions.map(row => row.sessionRef))]];
+  if (sessions.length) {
+    add((await db.query(
+      `update bookings b set cancelled_with_class = b.status, status = 'cancelled' from class_sessions s
+        where s.id = b.session_id and s.location_id = any($1::text[]) and s.gymdesk_session_ref = any($2::text[]) and s.status = 'cancelled' and s.starts_at > now()
+          and b.kind = 'trial' and b.lead_id is not null and b.status in ('booked', 'waitlist') returning b.lead_id`, mine,
+    )).rows);
+    add((await db.query(
+      `update bookings b set status = b.cancelled_with_class, cancelled_with_class = null, call_reason = 'back_on', confirmed_at = null, confirmed_by = null from class_sessions s
+        where s.id = b.session_id and s.location_id = any($1::text[]) and s.gymdesk_session_ref = any($2::text[]) and s.status = 'scheduled' and s.desk_edited_at is null and s.starts_at > now()
+          and b.kind = 'trial' and b.lead_id is not null and b.status = 'cancelled' and b.cancelled_with_class is not null and b.desk_edited_at is null
+          and not exists (select 1 from bookings o join class_sessions os on os.id = o.session_id
+                           where o.lead_id = b.lead_id and o.id <> b.id and o.kind = 'trial' and o.status in ('booked', 'waitlist') and os.status = 'scheduled' and os.starts_at > now())
+        returning b.lead_id`, mine,
+    )).rows);
+  }
+  if (bookingRefs.length) {
+    add((await db.query(
+      `select distinct b.lead_id from bookings b join class_sessions s on s.id = b.session_id where b.gymdesk_ref = any($1::text[]) and b.lead_id is not null and s.starts_at > now()`, [bookingRefs],
+    )).rows);
+    await db.query(
+      `update leads l set pipeline_status = 'new', status = 'new' where l.pipeline_status = 'lost'
+        and exists (select 1 from bookings b join class_sessions s on s.id = b.session_id where b.lead_id = l.id and b.gymdesk_ref = any($1::text[]) and b.status in ('booked', 'waitlist') and s.status = 'scheduled' and s.starts_at > now())`, [bookingRefs],
+    );
+  }
+  for (const id of [...leads].sort()) await syncLead(db, id);
 }
 
 export type ImportArgs = {

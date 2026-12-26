@@ -6,13 +6,18 @@ import type { ChargeEnv } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
 import type { Queryable } from './payment-link.ts';
 
-/** The morning job's time in worker/wrangler.jsonc. 6:00 AM in Wisconsin, 7:00 AM in summer. */
-export const RUN_HOUR_UTC = 12;
+/** The morning run starts at 6:00 AM in Wisconsin all year. daily-timer.ts starts it. */
+export const RUN_HOUR = 6;
+/** The timers in worker/wrangler.jsonc: 6:00 AM is 11:00 UTC in summer and 12:00 UTC in winter. */
+export const TIMER_HOURS_UTC = [11, 12];
 
+const hours = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', hour: 'numeric', hourCycle: 'h23' });
+export const chicagoHour = (at: Date): number => Number(hours.format(at));
+
+/** The first 6:00 AM after this moment. */
 export function nextRun(now: Date): { on: string; at: string } {
-  const at = new Date(now);
-  at.setUTCHours(RUN_HOUR_UTC, 0, 0, 0);
-  if (at <= now) at.setUTCDate(at.getUTCDate() + 1);
+  const timers = [0, 1].flatMap(day => TIMER_HOURS_UTC.map(hour => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + day, hour))));
+  const at = timers.find(time => time > now && chicagoHour(time) === RUN_HOUR)!;
   return { on: chicagoToday(at), at: at.toISOString() };
 }
 
@@ -34,6 +39,20 @@ export async function schoolsCharging(db: Queryable, env: ChargeEnv, now: Date):
   return locationId => {
     const school = schools.get(merchantAccountId(locationId, null));
     return !!school?.startOn && school.startOn <= on && schoolChargeAllowed(school.gate, 'live');
+  };
+}
+
+/**
+ * The schools the CRM has taken over from GymDesk: automatic billing is on, also there, and the first
+ * day has come. GymDesk bills nobody there any more. An owner's pause of the school does not change that.
+ */
+export async function schoolsTakenOver(db: Queryable, on = chicagoToday()): Promise<(locationId: string, merchantLocationId?: string | null) => boolean> {
+  const config = await loadBillingConfig(db);
+  if (!config.enabled || config.dryRun) return () => false;
+  const schools = await loadSchoolBilling(db, on);
+  return (locationId, merchantLocationId = null) => {
+    const school = schools.get(merchantAccountId(locationId, merchantLocationId));
+    return !!school?.startOn && school.startOn <= on && school.gate.liveEnabled;
   };
 }
 

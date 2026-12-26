@@ -141,6 +141,9 @@ function makeMock(seed: { staff?: Row[]; grants?: Row[]; locations?: Row[]; plan
         return { rows: [], rowCount: 1 };
       }
 
+      // This pretend database has no column for payments per school, as before migration 190.
+      if (q.includes('from pg_attribute')) return { rows: [], rowCount: 0 };
+
       // --- locations ---
       if (q.includes('from locations')) {
         if (q.includes('where id = $1')) {
