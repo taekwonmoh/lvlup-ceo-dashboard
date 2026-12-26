@@ -43,6 +43,8 @@
       { example: true },
       { head: 'Events' },
       { key: 'eventPayments', label: 'Take payment online for events', kind: 'switch', help: 'Families and guests pay when they sign up for an event that costs money. The fee above is added if families pay it. When off, they are told to call the school.' },
+      { head: 'Register' },
+      { key: 'deskNewCard', label: 'Take a new card at the register', kind: 'switch', help: 'Staff can type in a card that is not saved, for a student or a walk-in. The number goes straight to Authorize.net and is never kept here. Turn it on, make one small sale, and refund it before staff use it.' },
     ],
     memberships: [
       { key: 'cancelNoticeDays', label: 'Days of notice to cancel a membership', kind: 'whole', help: 'Counted from the written request. Cancellations already set keep their date. Requests still waiting use the new number.' },
@@ -283,7 +285,7 @@
       after = '<p class="set-help">Class size and waitlist are set on each class. <a href="#schedule">Open the schedule</a></p>';
     } else if (page === 'payments') {
       intro = paymentStatus(status);
-      if (section.ownerOnly.length) intro += '<p class="set-help">Only an owner can change sales tax, fees, and online event payments.</p>';
+      if (section.ownerOnly.length) intro += '<p class="set-help">Only an owner can change sales tax, fees, online event payments, and new cards at the register.</p>';
       after = '<h3>Emails about payments</h3>' + (status.receiptsSending ? '' : '<p class="set-help"><strong>Receipts are not being sent from the CRM yet.</strong></p>') +
         '<p class="set-help">One-time purchases always email a receipt. That means register sales, single charges, events, parties, and lessons, by card, cash, or check. A refund always emails one too, also for tuition.</p>' +
         '<p class="set-help">Monthly tuition receipts go only to parents who turn them on. Parents do that on their own profile, or you can do it for them on the student’s page.</p>' +

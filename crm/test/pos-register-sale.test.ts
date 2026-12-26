@@ -92,7 +92,7 @@ test('a decline is final, and an unclear answer is never called a decline or cha
   const store = memoryClaimStore();
   const declined = await charge({}, { store, fetch: reply({ responseCode: '2', errors: [{ errorCode: '2', errorText: 'This transaction has been declined.' }] }) });
   assert.equal(declined.status, 402);
-  assert.match(declined.body.error.message, /Visa ending 1111 was not charged. This transaction has been declined/);
+  assert.match(declined.body.error.message, /The bank did not approve Visa ending 1111\. Nothing was charged\. Try another card\./);
   assert.equal(store.rows.get('pos-sale-0001')?.retryOn ?? null, null, 'no later retry');
 
   const lost = memoryClaimStore();

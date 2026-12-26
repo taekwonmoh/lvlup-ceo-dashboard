@@ -17,7 +17,8 @@
  * register sale carries sales tax on shop items and no card or bank processing fee. The
  * exception is a tuition bill taken from a profile (`due`, see desk-due.ts): it adds the
  * same fee the billing run would, and settles that bill. An approved sale is saved to the payments ledger. Staff/admin only. No card number is
- * accepted.
+ * accepted. A card typed in at the desk arrives as a token (`opaqueData`) in place of the saved
+ * method, and may be for someone who is not a student. See pos-new-card.ts.
  */
 import { askAboutUnclearTwin, earlierCharge } from './earlier-charge.ts';
 import { CrmError } from './errors.ts';
@@ -30,7 +31,8 @@ import { assertSchoolNotPaused } from './charge-ledger.ts';
 import { chicagoToday } from './dates.ts';
 import { resolveDue, tellIfSpotCanceled } from './desk-due.ts';
 import { settleAfterDeskPayment } from './desk-settle.ts';
-import { loadMerchantFee, resolveSavedMethod } from './pos-method.ts';
+import { loadMerchantFee, resolveSavedMethod, savedMethodLabel } from './pos-method.ts';
+import { declineWords, newCardForm, newCardForPage, newCardMethod, readNewCard, walkInNote } from './pos-new-card.ts';
 import type { Queryable } from './payment-link.ts';
 import { recordGatewayPayment, spreadTaxAndFee, type GatewayPayment } from './payments-ledger.ts';
 import type { Sql, SqlPool } from './query.ts';
@@ -173,10 +175,11 @@ export function buildPosChargeDraft(body: PosChargeBody): PosChargeDraft {
   if (findCardPayload(body as Record<string, unknown>)) {
     throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted. Charge a saved payment method.');
   }
+  const newCard = readNewCard(body as Record<string, unknown>);
   const memberId = String(body.memberId || '').trim();
-  if (!memberId) throw new CrmError(400, 'member_required', 'A member is required.');
+  if (!memberId && !newCard) throw new CrmError(400, 'member_required', 'A member is required.');
   const paymentMethodId = String(body.paymentMethodId || '').trim();
-  if (!paymentMethodId) throw new CrmError(400, 'method_required', 'Choose a payment method.');
+  if (!paymentMethodId && !newCard) throw new CrmError(400, 'method_required', 'Choose a payment method.');
   const rawLines = Array.isArray(body.lineItems) ? body.lineItems : [];
   if (rawLines.length === 0) throw new CrmError(400, 'no_lines', 'Add at least one charge line.');
   if (rawLines.length > MAX_LINES) throw new CrmError(400, 'too_many_lines', `A charge holds at most ${MAX_LINES} lines.`);
@@ -235,12 +238,15 @@ export async function handlePosCharge(input: {
     if (!canSeeLocation(actor, locationId)) throw new CrmError(403, 'forbidden', 'That school is outside your schools.');
     if (!input.db) throw new CrmError(500, 'db_required', 'The sales tax rate could not be read.');
     const taxRateMilli = await shopTaxMilli(input.db as unknown as Sql, locationId, chicagoToday());
-    return { status: 200, body: { categories: POS_REVENUE_CATEGORIES, locationId, taxRateMilli } };
+    const newCard = await newCardForPage(input.db, env, actor, locationId);
+    const cardForm = newCard && input.search?.get('cardForm') === '1' ? await newCardForm(input.db, env, locationId, { fetch: input.fetch }) : null;
+    return { status: 200, body: { categories: POS_REVENUE_CATEGORIES, locationId, taxRateMilli, ...(newCard ? { newCard } : {}), ...(cardForm ? { cardForm } : {}) } };
   }
 
   // POST /v1/pos/charge — validate + price the cart. Throws CrmError on bad input
   // (surfaced as the gateway's standard error envelope by the dispatcher).
   const draft = buildPosChargeDraft(body as PosChargeBody);
+  const newCard = readNewCard(body);
   const enabled = posChargesEnabled(env);
   if (!enabled) {
     return {
@@ -279,12 +285,14 @@ export async function handlePosCharge(input: {
   });
   if (earlier) return earlier;
   const on = chicagoToday();
-  const saved = await resolveSavedMethod(input.db, actor, {
-    memberId: draft.memberId, locationId: draft.locationId, paymentMethodId: draft.paymentMethodId, on,
-  });
+  const saved = newCard
+    ? await newCardMethod(input.db, env, actor, newCard, draft)
+    : await resolveSavedMethod(input.db, actor, {
+      memberId: draft.memberId, locationId: draft.locationId, paymentMethodId: draft.paymentMethodId, on,
+    });
   await assertSchoolNotPaused(input.db, saved.merchantLocationId);
   const sale = await priceSale(input.db, { lines: draft.lines, locationId: draft.locationId, promoCode: body.promoCode, on });
-  const due = await resolveDue(input.db, actor, body.due, { memberId: draft.memberId, locationId: draft.locationId, lines: draft.lines, nothing: 'Nothing was charged.' });
+  const due = await resolveDue(input.db, actor, body.due, { memberId: draft.memberId || null, locationId: draft.locationId, lines: draft.lines, nothing: 'Nothing was charged.' });
   // The register absorbs the processing cost, except on tuition. Only sales tax is added to a sale.
   const fee = due?.addsFee ? await loadMerchantFee(input.db, saved.merchantLocationId) : { ...DEFAULT_PROCESSING_FEE, passThrough: false };
   const { taxCents, taxRateMilli } = sale;
@@ -293,7 +301,7 @@ export async function handlePosCharge(input: {
   const priced = spreadTaxAndFee(sale.lines.map(line => ({ ...line, amountCents: line.lineTotalCents })), 0, feeCents);
   assertAgreedTotal(body.expectedTotalCents, totalCents, 'Nothing was charged.');
   const twin = await askAboutUnclearTwin(input.db, {
-    key, memberId: draft.memberId, paymentProfileId: saved.paymentProfileId, amountCents: totalCents, methodLabel: saved.label, checkedInvoice: body.checkedInvoice,
+    key, memberId: draft.memberId, paymentProfileId: saved.paymentProfileId, last4: saved.last4, locationId: draft.locationId, amountCents: totalCents, methodLabel: saved.label, checkedInvoice: body.checkedInvoice,
   });
   if (twin) return twin;
   // Unique per sale, so a second sale of the same item is not refused as a duplicate.
@@ -302,18 +310,18 @@ export async function handlePosCharge(input: {
     claimKey: key,
     locationId: draft.locationId,
     merchantLocationId: saved.merchantLocationId,
-    memberId: draft.memberId,
+    memberId: draft.memberId || null,
     familyId: saved.familyId,
     paidOn: on,
     method: saved.method,
     methodLabel: saved.label,
     invoiceNumber,
-    customerProfileId: saved.customerProfileId,
-    paymentProfileId: saved.paymentProfileId,
+    customerProfileId: saved.customerProfileId || null,
+    paymentProfileId: saved.paymentProfileId || null,
     brand: saved.brand,
     last4: saved.last4,
     source: 'pos',
-    note: sale.promoCode ? `Promo ${sale.promoCode}` : null,
+    note: [newCard?.walkIn ? walkInNote(newCard.walkIn) : '', sale.promoCode ? `Promo ${sale.promoCode}` : ''].filter(Boolean).join('. ') || null,
     recordedBy: actor.email,
     lines: sale.lines.map((line, index) => ({
       category: line.category, description: line.description, amountCents: line.lineTotalCents,
@@ -327,6 +335,8 @@ export async function handlePosCharge(input: {
     idempotencyKey: key,
     customerProfileId: saved.customerProfileId,
     paymentProfileId: saved.paymentProfileId,
+    // Only to Authorize.net. The claim saves `detail`, which does not hold it.
+    ...(newCard ? { opaqueData: newCard.opaqueData } : {}),
     listCents: sale.totalCents,
     invoiceNumber,
     locationId: draft.locationId,
@@ -343,14 +353,19 @@ export async function handlePosCharge(input: {
   let receiptEmail: ReceiptStatus | null = null;
   let paymentRef: string | null = null;
   if (result.charged) {
+    if (newCard && result.last4) {
+      // What was really charged, not what the page said it was.
+      const brand = result.brand || saved.brand;
+      Object.assign(payment, { brand, last4: result.last4, methodLabel: savedMethodLabel(brand, result.last4, 'card') });
+    }
     const row = await recordGatewayPayment(input.db, { ...payment, transactionId: result.transactionId });
     await tellIfSpotCanceled(input.db, due, {
-      locationId: draft.locationId, memberId: draft.memberId, paymentRef: row.paymentRef ?? null, invoiceNumber, totalCents, what: draft.lines[0].description || 'an event',
+      locationId: draft.locationId, memberId: draft.memberId || null, paymentRef: row.paymentRef ?? null, invoiceNumber, totalCents, what: draft.lines[0].description || 'an event',
     });
     await settleAfterDeskPayment(input.db as unknown as SqlPool, { familyId: saved.familyId, memberId: draft.memberId, kinds: sale.lines.map(line => line.category) });
-    receiptEmail = await emailSaleReceipt(input.db, input.followUp, row.paymentRef);
+    receiptEmail = await emailSaleReceipt(input.db, input.followUp, row.paymentRef, newCard?.walkIn?.email ? { sendKey: key, email: newCard.walkIn.email } : undefined);
     paymentRef = row.paymentRef;
-  } else if (input.followUp && !unconfirmed) {
+  } else if (input.followUp && !unconfirmed && draft.memberId) {
     await followUpCollectResult(input.followUp, result, {
       source,
       locationId: draft.locationId,
@@ -365,7 +380,7 @@ export async function handlePosCharge(input: {
   }
   const error = result.charged ? null : unconfirmed
     ? { code: 'charge_unconfirmed', message: `Authorize.net did not confirm this charge to ${saved.label}. Look for ${invoiceNumber} in Authorize.net before trying again.` }
-    : { code: 'charge_declined', message: `${saved.label} was not charged. ${result.failureMessage || 'The payment did not go through.'}` };
+    : { code: 'charge_declined', message: declineWords(saved.label, saved.method, result) };
   return {
     status: result.charged ? 200 : unconfirmed ? 502 : 402,
     body: {
@@ -381,7 +396,7 @@ export async function handlePosCharge(input: {
       staffReason: result.staffReason,
       transactionId: result.transactionId,
       invoiceNumber,
-      methodLabel: saved.label,
+      methodLabel: payment.methodLabel,
       outcome: result.outcome,
       priced: result.priced,
       subtotalCents: sale.subtotalCents,

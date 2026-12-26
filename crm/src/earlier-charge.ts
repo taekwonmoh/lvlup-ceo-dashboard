@@ -105,23 +105,26 @@ export async function assertNoCardCharge(db: Queryable, saleKey: string): Promis
  * nobody has an answer for yet. After a reload the page starts a new sale number, so the
  * number alone cannot catch it. Staff who checked send the earlier invoice number back.
  */
-async function unclearTwin(db: Queryable, input: { key: string; memberId: string; paymentProfileId: string; amountCents: number }): Promise<string | null> {
+async function unclearTwin(db: Queryable, input: { key: string; memberId: string; paymentProfileId: string; last4: string | null; locationId: string; amountCents: number }): Promise<string | null> {
   const row = (await db.query(
     `select c.invoice_number from billing_gateway_claims c
       where c.kind = 'charge' and c.idempotency_key <> $1
-        and c.detail->>'memberId' = $2 and c.detail->>'paymentProfileId' = $3 and c.amount_cents = $4
+        -- A card typed in at the desk has no profile, and a walk-in no member. Then the school and the last four say it is the same card.
+        and (c.detail->>'memberId' = $2 and c.detail->>'paymentProfileId' = $3
+          or c.location_id = $5 and c.detail->>'last4' = $6 and ($3 = '' or c.detail->>'paymentProfileId' is null))
+        and c.amount_cents = $4
         and (c.status = 'pending' or c.staff_reason = 'unconfirmed')
         and c.created_at > now() - interval '2 days'
         and not exists (select 1 from manual_payments p where p.claim_key = c.idempotency_key and p.entry_type = 'payment')
       order by c.created_at desc limit 1`,
-    [input.key, input.memberId, input.paymentProfileId, input.amountCents],
+    [input.key, input.memberId, input.paymentProfileId, input.amountCents, input.locationId, input.last4],
   )).rows[0];
   return row ? String(row.invoice_number || '') : null;
 }
 
 /** The answer when such a charge is waiting and nobody has said they looked it up. Null: go on. */
 export async function askAboutUnclearTwin(db: Queryable, input: {
-  key: string; memberId: string; paymentProfileId: string; amountCents: number; methodLabel: string; checkedInvoice: unknown;
+  key: string; memberId: string; paymentProfileId: string; last4: string | null; locationId: string; amountCents: number; methodLabel: string; checkedInvoice: unknown;
 }): Promise<{ status: number; body: Record<string, unknown> } | null> {
   const twin = await unclearTwin(db, input);
   if (twin === null || String(input.checkedInvoice ?? '') === twin) return null;
@@ -154,7 +157,7 @@ export async function earlierCharge(input: {
   const claim = await withLedgerAnswer(input.db, input.store!, found);
   const detail = claim.detail as GatewayPayment | null | undefined;
   if (claim.kind !== 'charge' || claim.locationId !== input.locationId || !canSeeLocation(input.actor, claim.locationId)
-    || (detail && detail.memberId !== input.memberId)) {
+    || (detail && (detail.memberId ?? '') !== input.memberId)) {
     throw new CrmError(409, 'key_in_use', 'That sale number was used for another sale. Refresh the page and start again.');
   }
   const label = detail?.methodLabel || 'the saved payment method';

@@ -84,7 +84,7 @@ export async function handleOneOffCharge(input: {
   await assertSchoolNotPaused(db, saved.merchantLocationId);
   assertAgreedTotal(body.expectedTotalCents, priced.totalCents, 'Nothing was charged.');
   const twin = await askAboutUnclearTwin(db, {
-    key, memberId, paymentProfileId: saved.paymentProfileId, amountCents: priced.totalCents, methodLabel: saved.label, checkedInvoice: body.checkedInvoice,
+    key, memberId, paymentProfileId: saved.paymentProfileId, last4: saved.last4, locationId, amountCents: priced.totalCents, methodLabel: saved.label, checkedInvoice: body.checkedInvoice,
   });
   if (twin) return twin;
   const invoiceNumber = `one${key.replace(/[^A-Za-z0-9]/g, '').slice(-17)}`;
