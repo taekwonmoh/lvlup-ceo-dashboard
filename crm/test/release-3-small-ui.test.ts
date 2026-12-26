@@ -94,3 +94,10 @@ test('a note that was typed and not saved asks before a reload', async () => {
   page.typeInto('note-add-body', 'Talk to Pat about the test', { 'data-note-for': ANA });
   assert.equal(page.leaving(), true);
 });
+
+test('a login with one school starts on that school, not on Waunakee', async () => {
+  const page = await desk('#schedule', { platformRole: 'school_lead', locationIds: ['verona'], allSchools: false });
+  assert.match(page.html(), /class="lede">Verona\. Tap a class/);
+  await page.click('event-new');
+  assert.match(page.html(), /id="event-location"[\s\S]*?<option value="verona" selected>/);
+});

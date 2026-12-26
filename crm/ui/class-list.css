@@ -58,15 +58,15 @@ button.cl-mark[aria-expanded="true"] { box-shadow: 0 0 0 2px currentColor; }
 .cl-hit:last-child { border-bottom: 0; }
 
 /* A phone: what else staff can say stands under the button, and every row of the list is as tall. */
-@container (max-width: 519px) {
+@container (max-width: 539px) {
   .marks-too .cl-row { min-height: 84px; }
   .cl-act .ci-acts { flex-direction: column; }
   body[data-app="staff"] .cl-act .ci-acts > * { min-height: 34px; padding-top: 0; padding-bottom: 0; }
   body[data-app="staff"] .cl-act .ci-acts > .chip[data-act="ci-go"] { min-height: 42px; }
 }
 /* Room beside the name: the marks go there. */
-@container (min-width: 520px) {
-  .cl-row { grid-template-columns: minmax(150px, 300px) minmax(0, 1fr) auto; }
+@container (min-width: 540px) {
+  .cl-row { grid-template-columns: minmax(150px, 300px) minmax(136px, 1fr) auto; } /* 136: the longest mark, beside the buttons and never under them */
   .cl-row > .cl-marks { grid-column: 2; grid-row: 1; padding: 0; }
   .cl-row > .cl-act, .cl-row.has-marks > .cl-act { grid-column: 3; grid-row: 1; }
   .marks-too .cl-act { min-width: 232px; text-align: right; }

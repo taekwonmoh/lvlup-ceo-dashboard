@@ -593,7 +593,12 @@
     if (id === 'memberships') return '<h1>Memberships</h1><div class="note" role="note">Your login does not enroll students, so it cannot open this page.</div>';
     return '<h1>' + (id === 'pos' ? 'Pro Shop' : 'Billing') + '</h1><div class="note" role="note">Your login cannot use ' + (id === 'pos' ? 'the shop' : 'billing') + '. An owner can turn it on in Settings, Staff access.</div>';
   }
-  function schoolId() { return store.staffSchool || 'waunakee'; }
+  /** The school a new class, event, or clock-in starts on. Always one this login has, also before anybody picked one. */
+  function schoolId() {
+    var id = store.staffSchool || 'waunakee';
+    var allowed = ui.allowedSchools;
+    return liveDesk() && allowed && allowed.length && allowed.indexOf(id) < 0 ? allowed[0] : id;
+  }
 
   function schoolOptions() {
     var lib = window.LvlupSchoolHome;
@@ -6142,7 +6147,7 @@
     var shifts = (ui.liveShifts || []).slice(0, 6).map(function (row) {
       return '<div class="card"><strong>' + esc(row.role || 'Shift') + '</strong><div class="meta">' + esc((row.shift_date || row.date || '') + ' · ' + (row.start_local || '') + '–' + (row.end_local || '')) + '</div></div>';
     }).join('');
-    var scheduleWhere = (store.schoolScope || 'all') === 'all' ? 'All Schools' : uiLib.school(schoolId()).name;
+    var scheduleWhere = (store.schoolScope || 'all') === 'all' ? 'All Schools' : uiLib.school(store.schoolScope).name;
     var manager = window.CrmScheduler ? window.CrmScheduler.panelHtml(schedCtx()) : '';
     var ready = window.CrmScheduler && !liveDesk() ? window.CrmScheduler.readyHtml(deskPeople(), store.today, esc, inView) : '';
     var formOpen = ui.schedOpen === 'new' || ui.schedOpen === 'edit' || ui.schedOpen === 'exceptions' || (liveDesk() && window.CrmScheduleLive.formOpen());

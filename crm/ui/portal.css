@@ -4053,7 +4053,12 @@ body[data-app="staff"] .gd-mail-btn {
 }
 .compose-link-sheet { z-index: 50; }
 .compose-link-sheet .panel { max-height: min(86vh, 720px); overflow: auto; }
+.compose-link-sheet h3 { margin: 18px 0 8px; }
 .compose-link-row { min-height: 44px; }
+@media (min-width: 900px) {
+  body[data-app="staff"] .compose-link-sheet { align-items: center; justify-content: center; }
+  body[data-app="staff"] .compose-link-sheet .panel { width: min(560px, 92vw); height: auto; border-radius: 20px; }
+}
 .compose-link-row .meta { display: block; }
 .family-compose .compose-tags,
 .review-compose .compose-tags { margin-top: 8px; }
