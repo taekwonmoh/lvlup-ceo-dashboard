@@ -7,7 +7,7 @@
   var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   var at = fresh();
 
-  function fresh() { return { school: '', seq: 0, asked: 0, data: null, gone: null, cards: null, error: '', goneError: '', loading: false, view: '', q: '', sort: '', down: false, shown: STEP, picked: {}, box: null, ctx: null }; }
+  function fresh() { return { school: '', seq: 0, asked: 0, data: null, gone: null, cards: null, next: null, cardsError: false, lateError: false, error: '', goneError: '', loading: false, view: '', q: '', sort: '', down: false, shown: STEP, picked: {}, box: null, ctx: null }; }
 
   /* ---- the lists ---- */
 
@@ -64,9 +64,10 @@
     { key: 'belts', words: 'Since belt', title: 'Classes since the last belt', num: true, by: function (row) { return row.sinceBelt; }, down: true },
     { key: 'since', words: 'Joined', by: function (row) { return row.since || null; }, down: true },
     { key: 'price', words: 'Price', num: true, money: true, by: function (row) { return row.priceCents; }, down: true },
-    { key: 'next', words: 'Next payment', money: true, by: function (row) { return row.nextPaymentOn || null; } },
+    { key: 'next', words: 'Next payment', money: true, by: function (row) { return nextOn(row) || null; } },
     { key: 'card', words: 'Card', money: true, by: function (row) { return problem(row) ? '0' + problem(row) : row.cardExpires ? '1' + row.cardExpires : null; } },
   ];
+  function nextOn(row) { return here(row) && at.next && at.next[row.id] || ''; }
   function columns() { return COLUMNS.filter(function (one) { return !one.money || at.data.seesMoney; }); }
   function sorted(rows) {
     var column = COLUMNS.filter(function (one) { return one.key === (at.sort || 'name'); })[0];
@@ -117,8 +118,13 @@
     if (!at.data.seesMoney) { at.cards = null; return; }
     var own = at;
     at.ctx.api('/v1/desk/members-list?cards=1&school=' + encodeURIComponent(school)).then(function (res) {
-      if (own !== at || !res.ok || !res.body || !res.body.cardProblems) return;
-      at.cards = res.body.cardProblems;
+      if (own !== at) return;
+      var ok = res.ok && res.body && res.body.cardProblems;
+      if (ok) at.cards = res.body.cardProblems;
+      // What was known a moment ago is better than nothing.
+      if (ok && res.body.nextPayments) at.next = res.body.nextPayments;
+      at.lateError = !at.next;
+      at.cardsError = !at.cards;
       draw();
     });
   }
@@ -126,7 +132,8 @@
   /** Under the search box everything is drawn by itself, so a letter typed does not draw the whole page. */
   function draw() {
     var box = root.document && root.document.getElementById('ml-results');
-    if (box && box.insertAdjacentHTML) { box.innerHTML = resultsHtml(); return; }
+    var fill = function () { box.innerHTML = resultsHtml(); };
+    if (box && box.insertAdjacentHTML) { if (root.CrmSteady) root.CrmSteady.around(fill); else fill(); return; }
     if (at.ctx) at.ctx.render();
   }
 
@@ -137,6 +144,8 @@
     return MONTHS[Number(on.slice(5, 7)) - 1] + ' ' + Number(on.slice(8, 10)) + (on.slice(0, 4) === today.slice(0, 4) ? '' : ', ' + on.slice(0, 4));
   }
   var EVERY = { every_4_weeks: ' / 4 weeks', weekly: ' / week', every_2_weeks: ' / 2 weeks', every_6_months: ' / 6 months', yearly: ' / year' };
+  /** A yearly fee beside a monthly tuition: two prices, never one sum. */
+  function alsoPays(row) { return (row.alsoPays || []).map(function (one) { return at.ctx.money(one.cents) + (EVERY[one.cadence] || ' / month'); }); }
   function cardWords(row) { return row.cardExpires ? row.cardExpires.slice(5) + '/' + row.cardExpires.slice(2, 4) : row.cardType === 'bank' ? 'Bank' : ''; }
   function phone(row) { return row.phone && root.CrmMemberInfo ? root.CrmMemberInfo.address(row.phone) : row.phone || ''; }
 
@@ -151,7 +160,6 @@
       row.isNew && key !== 'new' ? ['New', 'new'] : null,
       row.awayDays ? ['Away ' + row.awayDays + ' days', 'warn'] : null,
       here(row) && row.birthdayOn && key === 'birthdays' ? ['Birthday ' + day(today.slice(0, 5) + row.birthdayOn, today), 'glad'] : null,
-      problem(row) ? [problem(row), 'bad'] : null,
     ].filter(Boolean);
   }
 
@@ -160,13 +168,22 @@
     return '<button type="button" class="ml-pick" role="checkbox" aria-checked="' + on + '" data-act="ml-pick" data-id="' + at.ctx.esc(id) + '" aria-label="' + at.ctx.esc(words) + '"><span class="box" aria-hidden="true"></span></button>';
   }
 
+  /** Under the name where the columns do not fit. Whose card has a problem comes a moment after the list, so it goes
+   * in this line and in the Card column, which are there already: a new mark would make the row grow under a finger. */
+  function lineHtml(row) {
+    var esc = at.ctx.esc;
+    var age = row.age == null ? '' : 'Age ' + row.age;
+    var more = [row.belt || row.program, row.parent].filter(Boolean).join(' · ');
+    return (problem(row) ? '<b class="ml-bad ml-card">' + esc(problem(row)) + (age || more ? ' · ' : '') + '</b>' : '') + esc(age) + (more ? '<span class="ml-far">' + (age ? ' · ' : '') + esc(more) + '</span>' : '');
+  }
+
   function cell(row, column, key) {
     var esc = at.ctx.esc;
     var today = at.data.today;
     if (column.key === 'name') {
       return '<button type="button" class="ml-name" data-act="open" data-id="' + esc(row.id) + '">' + esc(nameOf(row)) + '</button>' +
         '<span class="ml-marks">' + marks(row, key).map(function (one) { return '<span class="ml-mark ' + one[1] + '">' + esc(one[0]) + '</span>'; }).join('') + '</span>' +
-        '<span class="ml-line meta">' + esc([row.age == null ? '' : 'Age ' + row.age, row.belt || row.program, row.parent].filter(Boolean).join(' · ')) + '</span>' +
+        '<span class="ml-line meta">' + lineHtml(row) + '</span>' +
         (at.school === 'all' ? '<span class="meta ml-school">' + esc(at.ctx.school(row.school).name) + '</span>' : '');
     }
     if (column.key === 'age') return row.age == null ? '' : String(row.age);
@@ -177,15 +194,15 @@
     if (column.key === 'month') return String(row.classes30);
     if (column.key === 'belts') return row.sinceBelt == null ? '' : String(row.sinceBelt);
     if (column.key === 'since') return esc(day(row.since, today));
-    if (column.key === 'price') return row.priceCents == null ? '' : esc(at.ctx.money(row.priceCents)) + (EVERY[row.cadence] ? '<span class="meta">' + esc(EVERY[row.cadence].slice(3)) + '</span>' : '');
-    if (column.key === 'next') return esc(day(row.nextPaymentOn, today));
-    return problem(row) ? '<span class="ml-bad">' + esc(cardWords(row) || 'Needs one') + '</span>' : esc(cardWords(row));
+    if (column.key === 'price') return row.priceCents == null ? '' : esc(at.ctx.money(row.priceCents)) + (EVERY[row.cadence] ? '<span class="meta">' + esc(EVERY[row.cadence].slice(3)) + '</span>' : '') + alsoPays(row).map(function (words) { return '<span class="meta">+ ' + esc(words) + '</span>'; }).join('');
+    if (column.key === 'next') return at.next || !here(row) ? esc(day(nextOn(row), today)) : '<span class="meta">' + (at.lateError ? 'Not loaded' : '…') + '</span>';
+    return problem(row) ? '<b class="ml-bad"' + (cardWords(row) ? ' title="' + esc(problem(row) + ', ' + cardWords(row)) + '"' : '') + '>' + esc(problem(row).replace(/^Card (\w)/, function (all, first) { return first.toUpperCase(); })) + '</b>' : esc(cardWords(row));
   }
 
   function rowsHtml(rows, key) {
     var list = columns();
     return rows.map(function (row) {
-      return '<tr data-act="open" data-id="' + at.ctx.esc(row.id) + '"><td class="ml-c-pick">' + pickButton(row.id, 'Choose ' + nameOf(row)) + '</td>' + list.map(function (column) {
+      return '<tr data-act="open" data-id="' + at.ctx.esc(row.id) + '" data-steady="ml|' + at.ctx.esc(row.id) + '"><td class="ml-c-pick">' + pickButton(row.id, 'Choose ' + nameOf(row)) + '</td>' + list.map(function (column) {
         return '<td class="ml-c-' + column.key + (column.num ? ' num' : '') + '">' + cell(row, column, key) + '</td>';
       }).join('') + '</tr>';
     }).join('');
@@ -214,6 +231,8 @@
   function listCount(list, said) {
     // Nobody has asked for the ones who left yet. The server says how many there are, while nothing is typed or picked.
     if (list[0] === 'canceled' && !at.gone) return at.q.trim() || said.program || said.belt ? '' : at.data.canceled;
+    // Its button is there from the start, so the rows do not move down when the answer comes.
+    if (list[0] === 'card-problem' && !at.cards && at.data.seesMoney) return '';
     return rowsOf(list, said.program, said.belt).length;
   }
 
@@ -249,6 +268,9 @@
       if (!at.goneAsked && !at.goneError) loadGone(at.school);
       return head + (at.goneError ? '<div class="note" role="alert"><p>' + esc(at.goneError) + '</p><button type="button" class="big" data-act="ml-again">Try again</button></div>' : '<p class="quiet" role="status">Loading…</p>');
     }
+    if (said.key === 'card-problem' && !at.cards && at.data.seesMoney) {
+      return head + (at.cardsError ? '<div class="note" role="alert"><p>The cards did not load.</p><button type="button" class="big" data-act="ml-again">Try again</button></div>' : '<p class="quiet" role="status">Loading…</p>');
+    }
     if (!rows.length) {
       var elsewhere = at.q.trim() ? LISTS.slice(0, 5).filter(function (list) { return list[0] !== said.key && rowsOf(list, '', '').length; }) : [];
       return head + '<p class="empty-state"><strong>' + (at.q.trim() ? 'Nobody in ' + esc(said.list[1]) + ' matches.' : 'Nobody is in this list.') + '</strong> ' +
@@ -260,7 +282,7 @@
     // On a phone one number fits beside the name: the one the list is sorted by, or the last class.
     var by = ['plan', 'month', 'belts', 'since', 'price', 'next', 'card'].indexOf(at.sort) >= 0 ? at.sort : 'last';
     var what = columns().filter(function (column) { return column.key === by; })[0];
-    var table = '<table data-by="' + by + '" class="ml-table' + (ctx.beside ? ' beside' : '') + (said.key === 'card-problem' ? ' show-card' : '') + '"><thead><tr><th class="ml-c-pick"></th>' + columns().map(function (column) {
+    var table = '<table data-by="' + by + '" class="ml-table' + (ctx.beside ? ' beside' : '') + '"><thead><tr><th class="ml-c-pick"></th>' + columns().map(function (column) {
       var on = (at.sort || 'name') === column.key;
       return '<th scope="col" class="ml-c-' + column.key + (column.num ? ' num' : '') + '"' + (on ? ' aria-sort="' + (at.down ? 'descending' : 'ascending') + '"' : '') + '><button type="button" data-act="ml-sort" data-key="' + column.key + '"' + (column.title ? ' title="' + esc(column.title) + '"' : '') + '>' + esc(column.words) + '<span class="ml-arrow" aria-hidden="true">' + (on ? (at.down ? '↓' : '↑') : '') + '</span></button></th>';
     }).join('') + '</tr></thead><tbody id="ml-rows">' + rowsHtml(rows.slice(0, at.shown), said.key) + '</tbody></table>';
@@ -297,10 +319,10 @@
     var status = { active: 'Active', trial: 'Trial', hold: 'On hold', cancelled: 'Canceled', inactive: 'Inactive' };
     var money = at.data.seesMoney;
     var lines = [['First name', 'Last name', 'School', 'Status', 'Age', 'Program', 'Belt', 'Membership', 'Parent', 'Phone', 'Email', 'Joined', 'Last class', 'Classes in the last 30 days', 'Classes since the last belt', 'Last day']
-      .concat(money ? ['Price', 'Billed', 'Next payment', 'Card expires', 'Card problem'] : [])];
+      .concat(money ? ['Price', 'Billed', 'Also pays', 'Next payment', 'Card expires', 'Card problem'] : [])];
     rows.forEach(function (row) {
       lines.push([row.firstName, row.lastName, at.ctx.school(row.school).name, status[row.status] || row.status, row.age, row.program, row.belt, row.plan, row.parent, phone(row), row.email, row.since, row.lastClassOn, row.classes30, row.sinceBelt, row.leavingOn || row.canceledOn]
-        .concat(money ? [row.priceCents == null ? '' : (row.priceCents / 100).toFixed(2), row.priceCents == null ? '' : (EVERY[row.cadence] || ' / month').slice(3), row.nextPaymentOn, row.cardExpires, problem(row)] : []));
+        .concat(money ? [row.priceCents == null ? '' : (row.priceCents / 100).toFixed(2), row.priceCents == null ? '' : (EVERY[row.cadence] || ' / month').slice(3), alsoPays(row).join(', '), at.next || !here(row) ? nextOn(row) : 'Not loaded', row.cardExpires, problem(row)] : []));
     });
     return '\ufeff' + lines.map(function (line) { return line.map(csvCell).join(','); }).join('\r\n') + '\r\n';
   }
@@ -323,7 +345,7 @@
     at.ctx = ctx;
     var said = parts(at.view);
     if (act === 'ml-list') ctx.setView(address(el.getAttribute('data-view'), said.program, said.belt));
-    else if (act === 'ml-again') { at.error = ''; at.goneError = ''; load(); draw(); }
+    else if (act === 'ml-again') { at.error = ''; at.goneError = ''; at.cardsError = false; load(); draw(); }
     else if (act === 'ml-more') more();
     else if (act === 'ml-pick') { var id = el.getAttribute('data-id'); if (at.picked[id]) delete at.picked[id]; else at.picked[id] = true; draw(); }
     else if (act === 'ml-all') { var rows = listRows(); var every = rows.every(function (row) { return at.picked[row.id]; }); rows.forEach(function (row) { if (every) delete at.picked[row.id]; else at.picked[row.id] = true; }); draw(); }

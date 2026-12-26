@@ -23,6 +23,8 @@ const SOON = (at => (at > 1439 ? '23:59' : String(Math.floor(at / 60)).padStart(
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const kids = Array.from({ length: 14 }, (_, i) => ({ id: i ? '00000000-0000-4000-8000-0000000005' + (10 + i) : ANA, name: i === 1 ? 'Maximiliana Montgomery-Sample' : 'Kid' + (10 + i) + ' Sample' }));
 
+const i3 = (id: string) => (Number(id.slice(-1)) % 2 ? 'Card declined' : 'Card expired');
+
 let came: Record<string, string> = {};
 let taken: string[] = [];
 let canMark = false;
@@ -32,12 +34,23 @@ let family = 1;         // brothers and sisters of the open student
 let away = false;       // the open student was not seen for a while, until today
 let elsewhere = false;  // checked in today, but not for this class
 let search = { wait: 0, fails: false };
-async function answer(path: string, method: string, body: any): Promise<Reply> {
+let cardsWait = -1;     // how long whose card has a problem takes. Below zero this login does not ask
+async function answer(path: string, method: string, body: any, query = new URLSearchParams()): Promise<Reply> {
+  if (cardsWait >= 0) {
+    const rights = { billing: true, pos: true, messaging: true };
+    if (path === '/v1/staff/me') return ok({ email: 'kim@example.test', name: 'Kim', role: 'staff', locationIds: ['waunakee'], allSchools: false, canFinance: false, access: rights });
+    if (path === '/v1/me') return ok({ role: 'staff', platformRole: 'front_desk', email: 'kim@example.test', name: 'Kim', locationIds: ['waunakee'], access: rights });
+    if (path === '/v1/desk/members-list') {
+      if (query.get('cards')) { await pause(cardsWait); return ok({ cardProblems: Object.fromEntries(kids.filter((_, i) => i % 3 === 0).map(kid => [kid.id, i3(kid.id)])), nextPayments: Object.fromEntries(kids.map(kid => [kid.id, '2027-11-28'])), charges: false }); }
+      return ok({ today: TODAY, seesMoney: true, canDownload: true, canceled: 3, charges: false, members: kids.map((kid, i) => ({ id: kid.id, school: 'waunakee', firstName: kid.name.split(' ')[0], lastName: kid.name.split(' ')[1], age: i === 3 ? null : 9, belt: 'Orange', beltOrder: 201, program: 'Taekwondo', plan: 'Standard 2x week', status: 'active', backOn: '', leavingOn: '', canceledOn: '', parent: i === 3 ? '' : 'Pat', phone: i % 2 ? '6085550101' : '', email: '', since: '2025-01-05', isNew: i === 4, birthdayOn: '', lastClassOn: TODAY, awayDays: i === 6 ? 20 : 0, classes30: 8, sinceBelt: 3, priceCents: 16900, cadence: 'monthly', alsoPays: i === 5 ? [{ cents: 5000, cadence: 'yearly' }] : [], cardType: 'card', cardExpires: i === 9 ? '' : '2029-04' })) });
+    }
+    if (path.startsWith('/v1/desk/class-list/') && query.get('cards')) await pause(cardsWait);
+  }
   if (path === '/v1/schedule/sessions') return ok({ sessions: [{ id: KIDS, title: second ? 'Color Belts' : 'Kids Class', time: second ? SOON : NOW, date: TODAY, dur: 45, locationId: 'waunakee', capacity: 20, booked: second ? 18 : 14, waitlisted: 0, checkedIn: Object.keys(came).length, status: 'scheduled', instructor: 'Kim' },
     ...(second ? [{ id: KIDS.replace(/1$/, '2'), title: 'Mini Tigers', time: SOON, date: TODAY, dur: 45, locationId: 'waunakee', capacity: 20, booked: 5, waitlisted: 0, checkedIn: 0, status: 'scheduled', instructor: 'Lee' }] : [])] });
   const list = path.startsWith('/v1/desk/class-list/');
   if (list || path.endsWith('/roster')) return ok({ ...(list ? { date: TODAY, status: 'scheduled', autoCheckin: true, canSeeLeads: true, instructor: 'Kim' } : {}), canMark, roster: kids.map((kid, i) => ({ id: 'b' + i, memberId: kid.id, firstName: kid.name.split(' ')[0], lastName: kid.name.split(' ')[1], status: 'booked', kind: 'member', checkedInAt: came[kid.id] || null, inThisClass: !elsewhere && !!came[kid.id], attendance: '', bySystem: false, notInBecause: '',
-    ...(list ? { age: '9', belt: 'Orange Belt', marks: { medical: i % 5 ? '' : 'Peanuts', firstClass: i % 7 === 2, awayDays: i % 4 === 1 ? 21 : 0 } } : {}) })) });
+    ...(list ? { age: '9', belt: 'Orange Belt', marks: { medical: i % 5 ? '' : 'Peanuts', firstClass: i % 7 === 2, awayDays: i % 4 === 1 ? 21 : 0 } } : {}), ...(cardsWait >= 0 && query.get('cards') && i % 3 === 0 ? { cardProblem: i3(kid.id) } : {}) })) });
   if (path === '/v1/members') return ok({ members: kids.map(kid => ({ id: kid.id, firstName: kid.name.split(' ')[0], lastName: kid.name.split(' ')[1], locationId: 'waunakee', status: 'active' })) });
   if (path === '/v1/members/search') {
     await pause(search.wait);
@@ -57,11 +70,11 @@ let dir = '';
 let origin = '';
 let ws: WebSocket;
 const server = createServer(async (req, res) => {
-  const path = new URL(req.url || '/', 'http://x').pathname;
+  const { pathname: path, searchParams } = new URL(req.url || '/', 'http://x');
   const parts: Buffer[] = [];
   for await (const part of req) parts.push(part as Buffer);
   if (path.startsWith('/v1/')) {
-    const reply = await answer(path, req.method || 'GET', parts.length ? JSON.parse(Buffer.concat(parts).toString()) : undefined);
+    const reply = await answer(path, req.method || 'GET', parts.length ? JSON.parse(Buffer.concat(parts).toString()) : undefined, searchParams);
     res.writeHead(reply.status, { 'content-type': 'application/json' });
     res.end(JSON.stringify(reply.body));
     return;
@@ -284,4 +297,56 @@ test('a time beside "Did not come" is in line with it', { skip }, async () => {
     const [time, button] = await run(`[...document.querySelector('.roster-pane .ci-acts:has(> .ci-in)').children].map(el => { const words = document.createRange(); words.selectNodeContents(el); const at = words.getBoundingClientRect(); return at.top + at.height / 2; })`);
     assert.ok(Math.abs(time - button) <= 2, `${time} and ${button}`);
   } finally { elsewhere = canMark = false; }
+});
+
+for (const [width, height] of [[360, 812], [375, 812], [820, 1180], [1024, 768], [1440, 900]]) test(`Whose card has a problem comes late, and no row moves for it, at ${width}`, { skip }, async () => {
+  try {
+    cardsWait = 1200;
+    await open('#today', width, height);
+    await until(`document.querySelectorAll('.home-class-list .ci-row').length === 14`);
+    await pause(400);
+    const was = await spots('.home-class-list .ci-row');
+    assert.doesNotMatch(await run(`document.querySelector('.home-class-list').innerText`), /Card (expired|declined)/);
+    await until(`/Card (expired|declined)/.test(document.querySelector('.home-class-list').innerText)`);
+    assert.equal(await spots('.home-class-list .ci-row'), was);
+
+    await open('#members', width, height);
+    await until(`document.querySelectorAll('#ml-rows tr').length === 14`);
+    await pause(400);
+    const rows = await spots('#ml-rows tr');
+    const cells = await spots('#ml-rows .ml-pick, #ml-rows .ml-name');
+    assert.doesNotMatch(await run(`document.getElementById('ml-rows').innerText`), /expired|declined/i);
+    await until(`/expired|declined/i.test(document.getElementById('ml-rows').innerText)`);
+    assert.equal(await spots('#ml-rows tr'), rows);
+    assert.equal(await spots('#ml-rows .ml-pick, #ml-rows .ml-name'), cells);
+    assert.equal(await run('document.documentElement.scrollWidth <= innerWidth'), true);
+  } finally { cardsWait = -1; }
+});
+
+test('a tap right after the rows moved is ignored, and the next one gets the child who is there', { skip }, async () => {
+  await open('#today', 375, 812);
+  await until(`document.querySelectorAll('.home-class-list [data-act="ci-go"]').length === 14`);
+  await pause(500);
+  // Somebody else checked in the first two. Nobody touched this screen for more than a minute, so they go to the end.
+  came = { [kids[0].id]: new Date().toISOString(), [kids[1].id]: new Date().toISOString() };
+  /** A finger at one place, `wait` after the row there changed. A real click has a detail of 1. */
+  const finger = (wait: number) => run(`(async () => {
+    const button = document.querySelectorAll('.home-class-list [data-act="ci-go"]')[3]; button.scrollIntoView({ block: 'center' });
+    const at = button.getBoundingClientRect(); const spot = [at.left + at.width / 2, at.top + at.height / 2];
+    const under = () => document.elementFromPoint(...spot).closest('[data-act="ci-go"]')?.getAttribute('data-id');
+    const was = under();
+    if (!window.__later) { window.__later = true; const real = Date.now; Date.now = () => real() + 61000; CrmClassList.tick(); }
+    for (let i = 0; ${wait} === 0 && i < 400 && under() === was; i += 1) await new Promise(done => setTimeout(done, 5));
+    await new Promise(done => setTimeout(done, ${wait}));
+    const id = under();
+    document.elementFromPoint(...spot).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+    return [was, id];
+  })()`);
+  const [was, now] = await finger(0);
+  assert.notEqual(now, was, 'another child came under the finger');
+  await pause(300);
+  assert.deepEqual(taken, [], 'nobody is checked in by that tap');
+  const [, there] = await finger(450);
+  await saved(1);
+  assert.deepEqual(taken, [there]);
 });

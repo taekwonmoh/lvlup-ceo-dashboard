@@ -137,14 +137,12 @@
 
   function notes(row, st) {
     var m = row.marks || {};
-    var card = st.ctx.can('billing') && st.cards[row.memberId];
     return [
       m.medical ? ['medical', 'Medical', 'warn', m.medical] : null,
       m.firstClass ? ['first', 'First class', 'new', ''] : null,
       m.birthday ? ['birthday', m.birthdayToday ? 'Birthday today' : 'Birthday', 'glad', m.birthday] : null,
       m.onHold ? ['hold', 'On hold', '', ''] : null,
       m.awayDays ? ['away', 'Away ' + m.awayDays + ' days', '', ''] : null,
-      card ? ['card', card, 'bad', ''] : null,
       m.note ? ['note', 'Note', '', m.note] : null,
     ].filter(Boolean);
   }
@@ -198,15 +196,17 @@
     var who = { id: row.memberId, name: name, school: st.cls.locationId };
     var act = lead ? { html: leadAction(st, row), why: '' } : memberAction(st, row, who);
     var phone = row.phone ? (root.CrmMemberInfo ? root.CrmMemberInfo.address(row.phone) : row.phone) : '';
+    // It comes a moment after the list, so it goes in a line that every row has: no row may grow under a finger.
+    var card = !lead && st.ctx.can('billing') && st.cards[row.memberId];
     var about = lead ? [row.age ? 'Age ' + row.age : '', row.parent ? 'Parent ' + row.parent : ''] : [row.age ? 'Age ' + row.age : '', row.belt || row.program];
     var marks = notes(row, st);
     if (lead && !marks.length) marks.push(st.old ? ['trial', 'Trial', 'new', ''] : ['trial', 'Free class', 'new', '']);
     var open = marks.filter(function (one) { return one[3] && st.open[row.id] === one[0]; })[0];
-    var inner = '<span class="cl-face" aria-hidden="true">' + esc(name.slice(0, 1).toUpperCase()) + '</span><span class="cl-name"><strong>' + esc(name) + '</strong><span class="meta">' + esc(about.filter(Boolean).join(' · ')) + '</span></span>';
+    var inner = '<span class="cl-face" aria-hidden="true">' + esc(name.slice(0, 1).toUpperCase()) + '</span><span class="cl-name"><strong>' + esc(name) + '</strong><span class="meta">' + (card ? '<b class="cl-card">' + esc(card) + '</b>' : '') + esc((card ? [''] : []).concat(about.filter(Boolean)).join(' · ')) + '</span></span>';
     var face = lead && !st.data.canSeeLeads ? '<span class="ci-who">' + inner + '</span>'
       : '<button type="button" class="ci-who" data-act="' + (lead ? 'cl-openlead' : 'cl-open') + '" data-list="' + esc(st.id) + '" data-id="' + esc(lead ? row.id : row.memberId) + '" data-name="' + esc(name) + '" data-school="' + esc(row.school || st.cls.locationId) + '">' + inner + '</button>';
     var contact = lead && phone ? '<div class="cl-contact"><span>' + esc(phone) + '</span>' + (st.ctx.compose ? button(st, 'cl-text', 'Text', ' data-id="' + esc(row.id) + '" aria-label="Text ' + esc(row.parent || name) + '"', 'textbtn') : '') + (st.data.canSeeLeads ? button(st, 'cl-openlead', 'Open lead', ' data-id="' + esc(row.id) + '"', 'textbtn') : '') + '</div>' : '';
-    return '<div class="cl-item"><div class="ci-row cl-row' + (marks.length ? ' has-marks' : '') + '">' + face +
+    return '<div class="cl-item" data-steady="' + esc(['cl', st.ctx.where, st.id, row.id].join('|')) + '"><div class="ci-row cl-row' + (marks.length ? ' has-marks' : '') + '">' + face +
       (marks.length ? '<span class="cl-marks">' + marks.map(function (one) { return mark(st, row, one[0], one[1], one[2], one[3]); }).join('') + '</span>' : '') +
       '<span class="cl-act">' + act.html + '</span></div>' +
       (act.why ? '<p class="ci-note cl-under">' + esc(act.why) + '</p>' : '') + (row.accessNote ? '<p class="ci-note cl-under">' + esc(row.accessNote) + '</p>' : '') + contact +
@@ -304,14 +304,16 @@
     var body = '';
     if (st.hits === 'loading') body = '<p class="quiet">Looking…</p>';
     else if (st.hits === 'error') body = '<p class="quiet">The search did not load. Type again to retry.</p>';
-    else if (st.hits) body = st.hits.map(function (hit) {
+    // The one a reason is asked for stands in the box above, with its own button.
+    else if (st.hits) body = st.hits.filter(function (hit) { return !st.why || st.why.id !== hit.id; }).map(function (hit) {
       var row = st.data.roster.filter(function (one) { return one.memberId === hit.id && one.status !== 'no_show'; })[0];
       var about = [hit.rank, hit.parent ? 'Parent ' + hit.parent : '', hit.status === 'hold' ? 'On hold' : hit.status === 'trial' ? 'Trial' : ''].filter(Boolean).join(' · ');
       var act = row ? (isIn(st, row) ? '<span class="ci-in">Already in</span>' : row.status === 'waitlist' || !today(st) ? '<span class="meta">Already on the list</span>' : root.CrmCheckIn.buttonHtml(esc, { id: hit.id, name: hit.name, school: st.cls.locationId }, { sessionId: st.id }))
         : button(st, 'cl-add', st.adding === hit.id ? 'Adding…' : today(st) ? 'Add and check in' : 'Add', ' data-id="' + esc(hit.id) + '" data-name="' + esc(hit.name) + '"' + (st.adding ? ' disabled' : ''));
       return '<div class="ci-row cl-hit"><button type="button" class="ci-who" data-act="cl-open" data-list="' + esc(st.id) + '" data-id="' + esc(hit.id) + '" data-name="' + esc(hit.name) + '" data-school="' + esc(hit.locationId) + '"><strong>' + esc(hit.name) + '</strong><span class="meta">' + esc(about) + '</span></button>' + act + '</div>';
-    }).join('') || '<p class="quiet">No student at this school matches. Try the last name or a parent’s name.</p>';
+    }).join('') || (st.why ? '' : '<p class="quiet">No student at this school matches. Try the last name or a parent’s name.</p>');
     return '<div class="cl-add"><label for="' + box + '">' + (today(st) ? 'Somebody is here who is not on the list?' : 'Add a student') + '</label><input id="' + box + '" type="search" autocomplete="off" placeholder="Type a name" data-list="' + esc(st.id) + '" data-caret="' + esc(st.id) + '" value="' + esc(st.q) + '">' +
+      (st.why ? whyHtml(st) : '') +
       (st.addSaid ? '<div class="note" role="alert"><p>' + esc(st.addSaid.text) + '</p>' + button(st, 'cl-open', 'Open ' + esc(st.addSaid.name), ' data-id="' + esc(st.addSaid.id) + '" data-name="' + esc(st.addSaid.name) + '" data-school="' + esc(st.cls.locationId) + '"', 'textbtn') + '</div>' : '') + body + '</div>';
   }
 
@@ -328,17 +330,40 @@
     });
   }
 
+  /** The server books this student only with a reason. It keeps the reason with the booking, the same as on the student's page. */
+  var REASONS = {
+    class_access_reason: { field: 'accessReason', least: 3, most: 200, label: 'Reason for the extra class', short: 'Write a short reason first.' },
+    override_reason_required: { field: 'overrideReason', least: 8, most: 500, label: 'Reason for adding them anyway', short: 'Write a reason, at least a few words.' },
+  };
+  function whyHtml(st) {
+    var esc = st.ctx.esc;
+    var why = st.why;
+    var box = 'cl-why-' + st.ctx.where;
+    return '<div class="note cl-why" role="group" aria-label="' + esc('Reason to add ' + why.name) + '"><p role="alert">' + esc(why.said || why.text) + '</p><label for="' + box + '">' + esc(REASONS[why.code].label) + '</label>' +
+      '<input id="' + box + '" type="text" autocomplete="off" maxlength="' + REASONS[why.code].most + '" data-list="' + esc(st.id) + '" data-caret="' + esc('why ' + st.id) + '" value="' + esc(why.reasons[REASONS[why.code].field] || '') + '">' +
+      '<div class="cl-why-acts">' + button(st, 'cl-why', st.adding ? 'Adding…' : 'Add anyway', st.adding ? ' disabled' : '', 'chip on') + button(st, 'cl-why-no', 'Do not add', st.adding ? ' disabled' : '') + '</div></div>';
+  }
+
   /** Booked first. Only a seat that was saved is checked in, and a refused one says why in the server's words. */
-  function add(st, id, name) {
+  function add(st, id, name, reasons) {
     if (st.adding) return;
     st.adding = id;
     st.addSaid = null;
+    if (!reasons) st.why = null;
     st.touched = Date.now();
     draw(st);
-    st.ctx.api('/v1/sessions/' + encodeURIComponent(st.id) + '/bookings', { method: 'POST', body: { memberId: id } }).then(function (res) {
+    st.ctx.api('/v1/sessions/' + encodeURIComponent(st.id) + '/bookings', { method: 'POST', body: Object.assign({ memberId: id }, reasons) }).then(function (res) {
       st.adding = '';
       var error = (res.body && res.body.error) || {};
       var seat = res.ok && res.body && res.body.bookings && res.body.bookings[0];
+      if (!seat && REASONS[error.code]) {
+        // It names one question at a time, so a reason that was given already is kept.
+        st.why = { id: id, name: name, code: error.code, reasons: Object.assign({}, reasons), said: '',
+          text: name + ' was not added. ' + (error.code === 'override_reason_required' ? 'This family has a past-due balance or no card on file.' : message(res, 'This class is not in the membership.').replace(name + ': ', '').replace(/ ?Write a short reason to book anyway\.?/, '')) };
+        draw(st);
+        return;
+      }
+      st.why = null;
       if (!seat && error.code !== 'already_booked') {
         st.addSaid = { id: id, name: name, text: name + ' was not added. ' + message(res, 'That did not save.') };
         draw(st);
@@ -405,17 +430,29 @@
     else if (act === 'cl-rest-no') { st.rest = null; draw(st); }
     else if (act === 'cl-rest-yes') checkRest(st);
     else if (act === 'cl-undo') undoOne(st, id);
+    else if (act === 'cl-why-no') { st.why = null; draw(st); }
+    else if (act === 'cl-why' && st.why) {
+      var rule = REASONS[st.why.code];
+      if (String(st.why.reasons[rule.field] || '').trim().length < rule.least) { st.why.said = rule.short; draw(st); }
+      else { st.why.said = ''; st.why.reasons[rule.field] = st.why.reasons[rule.field].trim(); add(st, st.why.id, st.why.name, st.why.reasons); }
+    }
     else if (act === 'cl-add') add(st, id, el.getAttribute('data-name') || 'This student');
     return true;
   }
 
   function onInput(target) {
+    if (String((target && target.id) || '').indexOf('cl-why-') === 0) {
+      var asks = lists[target.getAttribute('data-list')];
+      if (asks && asks.why) { asks.why.reasons[REASONS[asks.why.code].field] = target.value; asks.touched = Date.now(); }
+      return true;
+    }
     if (String((target && target.id) || '').indexOf('cl-q-') !== 0) return false;
     var st = lists[target.getAttribute('data-list')];
     if (!st) return true;
     st.q = target.value;
     st.touched = Date.now();
     st.addSaid = null;
+    st.why = null;
     clearTimeout(at.box);
     // Waits for the typing to stop for a moment, so a name is one question and not eight.
     at.box = setTimeout(function () { search(st); }, 200);

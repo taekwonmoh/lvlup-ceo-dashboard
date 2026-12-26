@@ -137,6 +137,35 @@ test('a refused booking says why in the server’s words, and checks nobody in',
   assert.equal(page.posts('/v1/checkins').length, 0);
 });
 
+test('a walk-in the class limit stops gets a box for the reason, and the reason goes with the booking', async () => {
+  const { page, state, words } = await desk([child('b1', ANA, 'Ana')], {}, call => {
+    if (call.path === '/v1/members/search') return ok({ members: [found] });
+    if (call.path === '/v1/checkins') return ok({ result: 'recorded', id: 'k9', checkedInAt: '2026-12-26T22:25:00Z' });
+    if (!call.path.endsWith('/bookings')) return undefined;
+    if (!call.body.accessReason) return { status: 409, body: { error: { code: 'class_access_reason', message: 'Wren Walker: This class is for ADP and Legacy members only. Write a short reason to book anyway.' } } };
+    if (!call.body.overrideReason) return { status: 409, body: { error: { code: 'override_reason_required', message: 'Add a reason to book this member.' } } };
+    state.rows = [...state.rows, child('b9', WALK, 'Wren')];
+    return ok({ bookings: [{ id: 'b9', status: 'booked' }] }, 201);
+  });
+  const booked = () => page.posts(`/v1/sessions/${CLASS}/bookings`).map(row => row.body);
+  page.typeInto('cl-q-sheet', 'wren', { 'data-list': CLASS });
+  await page.settle();
+  await page.tap('cl-add', 'Add and check in');
+  assert.match(words(), /Wren Walker was not added\. This class is for ADP and Legacy members only\. Reason for the extra class Add anyway Do not add/);
+  await page.tap('cl-why', 'Add anyway');
+  assert.match(words(), /Write a short reason first\./);
+  assert.equal(booked().length, 1, 'nothing is sent without a reason');
+  page.typeInto('cl-why-sheet', ' Trying the ADP class ', { 'data-list': CLASS });
+  await page.tap('cl-why', 'Add anyway');
+  assert.match(words(), /past-due balance or no card on file\. Reason for adding them anyway/);
+  page.typeInto('cl-why-sheet', 'Paying at the desk today', { 'data-list': CLASS });
+  await page.tap('cl-why', 'Add anyway');
+  assert.deepEqual(booked(), [{ memberId: WALK }, { memberId: WALK, accessReason: 'Trying the ADP class' }, { memberId: WALK, accessReason: 'Trying the ADP class', overrideReason: 'Paying at the desk today' }]);
+  assert.match(words(), /1 in, 1 to come/);
+  assert.doesNotMatch(words(), /Add anyway/);
+  page.typeInto('cl-q-sheet', 'wren', { 'data-list': CLASS });
+});
+
 test('a walk-in to a full class goes to the waitlist, and is not checked in', async () => {
   const { page, words } = await desk([child('b1', ANA, 'Ana')], {}, call => call.path === '/v1/members/search' ? ok({ members: [found] })
     : call.path.endsWith('/bookings') ? ok({ bookings: [{ id: 'b9', status: 'waitlist' }] }, 201) : undefined);
@@ -185,7 +214,7 @@ test('a card that needs a new one is asked for beside the list, and only for a l
     return query.get('cards') ? ok({ ...ANY, roster: [child('b1', ANA, 'Ana', { cardProblem: 'Card expired' })] }) : undefined;
   };
   assert.doesNotMatch((await desk([child('b1', ANA, 'Ana')], {}, answer)).words(), /Card/);
-  assert.match((await desk([child('b1', ANA, 'Ana')], {}, answer, '16:20', { billing: true })).words(), /Card expired/);
+  assert.match((await desk([child('b1', ANA, 'Ana')], {}, answer, '16:20', { billing: true })).words(), /Ana Sample Card expired · Age 9 · Orange Belt/);
 });
 
 test('while somebody works in the list no row moves, and the list is read again by itself only while it is open', async () => {

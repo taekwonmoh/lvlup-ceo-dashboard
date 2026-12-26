@@ -7,6 +7,10 @@ escapes every value with `ctx.esc`. `ctx.render()` draws again and keeps the pag
 An act is the `data-act` of a button. `handle(act, el, ctx)` returns true when the act was its own, so each
 file starts its acts with its own letters.
 
+## window.CrmSteady (steady.js)
+
+`around(draw)` draws, and compares where each row with `data-steady="list|row"` was and is. A tap on a row that was somewhere else less than 400 ms ago is ignored, so a tap aimed at one child never lands on another. `render()` in `staff.js` goes through it. A file that draws a part of the page by itself calls it too. It is only the last guard: what comes after the list, like whose card has a problem, goes in a line or a column that is already there, so no row grows.
+
 ## window.CrmClassList (class-list.js), acts `cl-`
 
 | Call | When |
@@ -34,7 +38,7 @@ The list comes from `/v1/desk/class-list/:id`. A server from before it answers 4
 | `off` | True after the server said it has no such list. `staff.js` then draws the search box, the filters and the rows it had before. |
 
 `ctx`: as above, plus `scope ('all' or a school id), seesMoney, money(cents), view, setView(view), beside`.
-`view` is what follows `#members/` in the address. `setView` changes it without a new step for Back, so Back from a student returns to the same view. `ready` is false until the server has said which schools this login has, so nothing is loaded twice. The view is the list, the program and the belt, like `away~Taekwondo~Orange`. `beside` is true on an iPad held sideways with a student open next to the list: use two-line rows. A row opens a student with `data-act="open"` and `data-id`.
+`view` is what follows `#members/` in the address. `setView` changes it without a new step for Back, so Back from a student returns to the same view. `ready` is false until the server has said which schools this login has, so nothing is loaded twice. Whose card has a problem and each next payment come from `?cards=1`, a moment after the list. Until then the page says so. The view is the list, the program and the belt, like `away~Taekwondo~Orange`. `beside` is true on an iPad held sideways with a student open next to the list: use two-line rows. A row opens a student with `data-act="open"` and `data-id`.
 
 ## window.CrmOwnerNumbers (owner-numbers.js), acts `on-`
 

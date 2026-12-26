@@ -16,7 +16,7 @@ const PEOPLE = [
   who(4, 'Dot', { status: 'hold', backOn: day(9) }), who(5, 'Eli', { status: 'trial', belt: '' }), who(6, 'Fay', { leavingOn: day(12) }),
 ];
 const GONE = [who(7, 'Gus', { status: 'cancelled', canceledOn: '2026-10-01' })];
-const money = (rows: Row[]) => rows.map((row, i) => ({ ...row, priceCents: i ? 16900 : 0, cadence: i === 1 ? 'every_4_weeks' : 'monthly', nextPaymentOn: day(5), cardType: 'card', cardExpires: '2029-04' }));
+const money = (rows: Row[]) => rows.map((row, i) => ({ ...row, priceCents: i ? 16900 : 0, cadence: i === 1 ? 'every_4_weeks' : 'monthly', alsoPays: i === 2 ? [{ cents: 5000, cadence: 'yearly' }] : [], cardType: 'card', cardExpires: '2029-04' }));
 
 async function members(more: Row = {}, special: (sent: Sent, query: URLSearchParams) => Reply | undefined = () => undefined, hash = '#members', access: Row = {}, width = 1440) {
   const page = await openDesk(hash, full, (call, query) => {
@@ -27,7 +27,7 @@ async function members(more: Row = {}, special: (sent: Sent, query: URLSearchPar
     if (call.path === '/v1/me') return ok({ role: 'staff', platformRole: 'front_desk', email: 'kim@example.test', locationIds: ['waunakee'], access: rights });
     if (call.path !== '/v1/desk/members-list') return undefined;
     const body = { today: TODAY, seesMoney: false, canDownload: false, canceled: 1, charges: false, ...more };
-    if (query.get('cards')) return ok({ cardProblems: { [id(1)]: 'Card expired' }, charges: false });
+    if (query.get('cards')) return ok({ cardProblems: { [id(1)]: 'Card expired' }, nextPayments: { [id(2)]: day(5) }, charges: false });
     return ok({ ...body, members: query.get('view') === 'canceled' ? (body.seesMoney ? money(GONE) : GONE) : body.seesMoney ? money(PEOPLE) : PEOPLE });
   }, width);
   const names = () => [...page.html().matchAll(/class="ml-name"[^>]*>(\w+)/g)].map(row => row[1]);
@@ -90,9 +90,24 @@ test('money is there only when the server sends it, and a student who trains for
   assert.doesNotMatch(plain.page.html(), /data-key="price"|ml-c-card|\$/);
   assert.equal(plain.page.html().includes('data-view="card-problem"'), false);
   const { page } = await members({ seesMoney: true });
-  assert.match(page.text(), /Ana Card expired|Ana Sample Away 20 days Card expired/);
+  assert.match(page.text(), /Ana Sample Away 20 days Card expired · Age 9/);
+  assert.match(page.html(), /ml-c-card"><b class="ml-bad" title="Card expired, 04\/29">Expired</);
+  assert.match(page.html(), /ml-c-price num">\$169\.00<span class="meta">\+ \$50\.00 \/ year</);
+  assert.equal([...page.html().matchAll(/ml-c-next">([^<]+)</g)].length, 1, 'only the one who has a next payment shows a day');
   assert.match(page.html(), /ml-c-price num">\$0\.00</);
   assert.match(page.html(), /ml-c-price num">\$169\.00<span class="meta">4 weeks</);
+});
+
+test('until the cards and the next payments are here the page says so, and a failed answer is not a list with nobody in it', async () => {
+  const broken = (call: Sent, query: URLSearchParams) => call.path === '/v1/desk/members-list' && query.get('cards') ? { status: 500, body: {} } : undefined;
+  const { page } = await members({ seesMoney: true, canDownload: true }, broken);
+  assert.match(page.html(), /data-view="card-problem" aria-pressed="false">Card problem</, 'its button is there from the start');
+  assert.match(page.html(), /ml-c-next"><span class="meta">Not loaded</);
+  assert.match((page.context as any).CrmMembersList.csv(money([PEOPLE[1]])), /,month,,Not loaded,/);
+  await page.click('ml-list', { 'data-view': 'card-problem' });
+  assert.match(page.text(), /The cards did not load\. Try again/);
+  const only = await members({ seesMoney: true }, (call, query) => call.path === '/v1/desk/members-list' && query.get('cards') ? ok({ cardProblems: {}, charges: false }) : undefined);
+  assert.match(only.page.html(), /ml-c-next"><span class="meta">Not loaded</, 'the cards came, the days did not');
 });
 
 test('Text opens the message box with exactly the ones who are ticked, and sends nothing', async () => {
@@ -131,7 +146,7 @@ test('only an owner gets the file, and no cell in it can run as a formula', asyn
   assert.deepEqual(['=1+1', '+1', '-1', '@a', '\tx', 'Ann', 'a,b', 'say "hi"', null].map(csvCell), ["'=1+1", "'+1", "'-1", "'@a", "'\tx", 'Ann', '"a,b"', '"say ""hi"""', '']);
   const file: string = csv(money([who(8, '=HYPERLINK("http://bad")')]));
   assert.match(file, /\r\n"'=HYPERLINK\(""http:\/\/bad""\)",Sample,Waunakee,Active,9,/);
-  assert.match(file, /,0\.00,month,/);
+  assert.match(file, /,0\.00,month,,/);
 });
 
 test('60 rows are drawn first, and the rest when they are asked for', async () => {

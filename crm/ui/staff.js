@@ -782,7 +782,8 @@
       '<span class="nav-ico">' + uiLib.icon(tab[2]) + badge + '</span><span>' + esc(label) + '</span></button>';
   }
 
-  function render() {
+  function render() { if (window.CrmSteady) window.CrmSteady.around(renderNow); else renderNow(); }
+  function renderNow() {
     if (window.CrmLivePages) window.CrmLivePages.settle(ui);
     ensureProductivity();
     if (window.CrmScheduler) window.CrmScheduler.use(window.CrmScheduler.ensureState(store.scheduleState));

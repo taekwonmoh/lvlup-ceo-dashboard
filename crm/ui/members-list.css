@@ -37,6 +37,11 @@ body[data-app="staff"] .ml-table .ml-c-pick { width: 44px; padding: 0; text-alig
 .ml-bad { color: var(--bad); font-weight: 700; }
 .ml-table td .meta { display: block; }
 .ml-table td.ml-c-price, .ml-table td.ml-c-next, .ml-table td.ml-c-last, .ml-table td.ml-c-since, .ml-table td.ml-c-card { width: 1%; white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* The day and the card come a moment after the list. Both columns are as wide as their longest words from the start,
+ * or another column gets narrower then, its words break, and the row grows. */
+.ml-table td:is(.ml-c-next, .ml-c-card)::after { display: block; height: 0; overflow: hidden; visibility: hidden; font-weight: 700; }
+.ml-table td.ml-c-next::after { content: "Nov 28, 2027"; }
+.ml-table td.ml-c-card::after { content: "Declined"; }
 .ml-table th.num, .ml-table td.num { width: 1%; }
 .ml-table .ml-c-name { min-width: 150px; }
 .ml-table .ml-c-parent .meta { white-space: nowrap; }
@@ -64,8 +69,9 @@ body[data-app="staff"] .ml-table .ml-c-pick { width: 44px; padding: 0; text-alig
 @container (max-width: 1080px) { .ml-table .ml-c-belts { display: none; } }
 @container (max-width: 940px) {
   .ml-table .ml-c-age, .ml-table .ml-c-card, .ml-table .ml-c-next { display: none; }
-  .ml-table.show-card .ml-c-card { display: table-cell; }
-  .ml-table.show-card .ml-c-plan { display: none; }
+  .ml-line { display: block !important; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ml-line::before { content: "\200b"; } /* the line is as tall before the card is known */
+  .ml-far { display: none; }
 }
 @container (max-width: 779px) {
   .ml-table .ml-c-plan { display: none; }
@@ -80,11 +86,11 @@ body[data-app="staff"] .ml-table .ml-c-pick { width: 44px; padding: 0; text-alig
   .ml-table, .ml-table tbody { display: block; }
   .ml-table thead { display: none; }
   .ml-table tr { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: center; min-height: 64px; border-bottom: 1px solid var(--line); }
-  body[data-app="staff"] .ml-table td, .ml-table.show-card .ml-c-card { display: none; padding: 8px 0; border: 0; }
+  body[data-app="staff"] .ml-table td { display: none; padding: 8px 0; border: 0; }
   body[data-app="staff"] .ml-table .ml-c-pick, body[data-app="staff"] .ml-table .ml-c-name { display: block; }
   body[data-app="staff"] .ml-table .ml-c-last { display: block; padding-left: 10px; color: var(--muted); font-size: 13px; text-align: right; }
   .ml-name { margin-right: 7px; font-size: 16px; }
-  .ml-line { display: block !important; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ml-far { display: inline; }
   .ml-what { display: block; margin-left: auto; }
   .ml-table .ml-c-name .ml-marks { display: inline-flex; margin: 0; vertical-align: 2px; }
   .ml-table td.num { width: auto; }
