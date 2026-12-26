@@ -1,0 +1,218 @@
+/**
+ * Camps from GymDesk: the files are read without showing a name, and the SQL is run on a real
+ * database. Invented people. Nothing is sent, charged, or counted as CRM income.
+ */
+import { after, before, beforeEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type pg from 'pg';
+import { bringOverSql, planBringOver, plannedDates, reportLines } from '../src/gn-bring-over.ts';
+import { addStudent, ask, clearGn, closeGn, front, lead, openGn, owner, pool } from './gn-desk.ts';
+
+const AS_OF = '2027-01-10';
+const NOW = new Date('2027-01-10T18:00:00Z');
+const q = (cells: string[]) => cells.map(cell => '"' + cell.replace(/"/g, '""') + '"').join(',');
+const HEAD = 'Session,Instructor,Date,Time,Member ID,Name,Email,Phone,Membership,Booked on,Checked in,Source';
+const book = (session: string, date: string, id: string, name: string, email = `${id.toLowerCase()}@example.test`) => q([session, '', date, '7:45am', id, name, email, '5550100101', '', '12/01/2026 1:00pm', 'No', 'Website']);
+const file = (...rows: string[]) => [HEAD, ...rows].join('\n') + '\n';
+const JAN18 = 'Go Ninja No School Day Camp 1/18', JAN29 = 'Go Ninja No School Day Camp 1/29';
+const WEEK1 = 'Go Ninja Summer Camp- Week 1 (6/14-6/18)', WEEK3 = 'Go Ninja Summer Camp- Week 3 (6/28-7/2)', PASS = 'Go Ninja Summer Camp 2027 Pass';
+const ROWS = [
+  book("Mia's Birthday Party - 4 people", '01/16/2027', 'P1', 'Mia Testfield'),
+  book(JAN18, '01/18/2027', 'A1', 'Avery Sample'),
+  book(JAN18, '01/18/2027', 'B1', 'Blake O\'Test'),
+  book(JAN29, '01/29/2027', 'A1', 'Avery Sample'),
+  // The same child has a second number under After School, without an email.
+  book(WEEK1, '06/14/2027', 'A2', 'Avery Sample', ''),
+  book(WEEK3, '06/28/2027', 'A1', 'Avery Sample'),
+  book(PASS, '06/14/2027', 'C1', 'Example, Cameron'),
+  book(JAN18, '12/18/2026', 'D1', 'Devon Past'),
+];
+const CSV = file(...ROWS);
+const PAY_HEAD = 'Scheduled,Charge Date,Member ID,Name,Description,Invoice #,Status,Type,Amount,Tax,Processing Fee,Total,Refunded,Billed to,Transaction ID,Payment Class,Sign-up Channel';
+const pay = (id: string, session: string, date: string, total: string, fee: string, refunded = '', status = 'Paid') => q(['', '12/01/2026', id, 'Not Read', `Booking: ${session} - ${date} 7:45am`, '', status, 'Payment Card', '', '0', fee, total, refunded, '', '', '', '']);
+const PAYMENTS = [PAY_HEAD, pay('A1', JAN18, '01/18/2027', '$72.03', '$2.03'), pay('A1', JAN29, '01/29/2027', '$36.02', '$1.02', '$10.00'), pay('A2', WEEK1, '06/14/2027', '$299.00', '$0.00'),
+  pay('C1', PASS, '06/14/2027', '$2,527.22', '$71.22'), pay('A1', WEEK3, '06/28/2027', '$254.15', '0'), pay('A1', WEEK3, '06/28/2027', '$254.15', '0')].join('\n') + '\n';
+
+const plan = (csv: string | null = CSV, payments: string | null = PAYMENTS, locationId = 'goninjaW') => planBringOver({ locationId, csv, payments, asOf: AS_OF });
+type Ran = { code: string; counts: Record<string, number> };
+async function run(sql: string): Promise<Ran> {
+  const client = await pool.connect();
+  try {
+    const rows = (await client.query(sql) as unknown as pg.QueryResult[]).filter(result => result.command === 'SELECT' && result.rows.length).flatMap(result => result.rows);
+    return { code: rows.find(row => row.code)!.code, counts: Object.fromEntries(rows.filter(row => row.n != null).map(row => [row.what, Number(row.n)])) };
+  } catch (err) { await client.query('rollback'); throw err; } finally { client.release(); }
+}
+const save = async (from = plan()) => run(bringOverSql(from, (await run(bringOverSql(from))).code));
+const rows = async (sql: string, params: unknown[] = []) => (await pool.query(sql, params)).rows;
+const everything = async () => JSON.stringify([await rows('select * from gn_sessions order by id'), await rows('select * from gn_session_days order by 1, 2'), await rows('select * from gn_kids order by id'), await rows('select * from gn_spots order by id'), await rows('select * from audit_log order by id')]);
+const sessionOn = async (day: string) => (await rows(`select s.id from gn_sessions s where (select min(on_day) from gn_session_days d where d.session_id = s.id) = $1`, [day]))[0].id;
+const names = ['Avery', 'Blake', 'Cameron', 'Sample', 'Example', 'example.test', '5550100101', '010-0101'];
+
+before(() => openGn('crm_gn_bring_over'));
+after(closeGn);
+beforeEach(clearGn);
+
+test('the 2027 dates are made for each location, 40 spots each, and nobody sees them until the location is on', async () => {
+  await pool.query(`update gn_settings set camps_on = false`);
+  for (const [locationId, noSchool, weeks] of [['goninjaW', 6, 10], ['goninjaV', 0, 5]] as const) {
+    const done = await save(plan(null, null, locationId));
+    assert.equal(done.counts['dates added'], noSchool + weeks);
+    const made = await rows(`select kind, spots, status, count(*)::int as n from gn_sessions where location_id = $1 group by 1, 2, 3 order by 1`, [locationId]);
+    assert.deepEqual(made, [...(noSchool ? [{ kind: 'no_school_day', spots: 40, status: 'on', n: noSchool }] : []), { kind: 'summer_week', spots: 40, status: 'on', n: weeks }]);
+  }
+  assert.equal((await rows(`select 1 from gn_kids`)).length + (await rows(`select 1 from gn_spots`)).length + (await rows(`select 1 from gn_sessions where kind = 'parent_night_out'`)).length, 0);
+  assert.equal((await ask(owner, 'GET', 'sessions?side=goninja', {}, NOW)).status, 404);
+  await ask(owner, 'PUT', 'switches', { locationId: 'goninjaW', camps: true });
+  const { sessions } = (await ask(front, 'GET', 'sessions?side=goninja', {}, NOW)).body;
+  assert.deepEqual([sessions.length, sessions[0].from, sessions[0].name, sessions[8].name, sessions[8].from, sessions[8].to, sessions[8].days[4], sessions[15].to], [16, '2027-01-18', 'No School Day Camp', 'Summer Camp Week 3', '2027-06-28', '2027-07-02', { on: '2027-07-02', start: '07:45', end: '16:30' }, '2027-08-27']);
+  for (const locationId of ['goninjaW', 'goninjaV'] as const) for (const date of plannedDates(locationId).filter(one => one.kind === 'summer_week')) assert.deepEqual([date.days.length, new Date(date.days[0].on + 'T12:00:00Z').getUTCDay()], [5, 1]);
+  assert.match(reportLines(plan(null, null)).join('\n'), /Parent Night Out dates without a location\. Not made\..*2027-02-13, 2027-04-10, 2027-04-30, 2027-08-07/);
+});
+
+test('the counts match the file, a pass is on every week, and no name reaches the screen', () => {
+  const read = plan();
+  assert.deepEqual(read.counts, { rows: 8, past: 1, passes: 1, twice: 0, leftOut: { 'birthday parties and party times': 1 }, planned: 16 });
+  assert.deepEqual([read.kids.length, read.spots.length], [3, 15]);
+  const cameron = read.kids.find(kid => kid.first === 'Cameron')!;
+  assert.deepEqual([cameron.last, read.spots.filter(spot => spot.kid === cameron.ref).length], ['Example', 10]);
+  assert.deepEqual(read.problems.map(row => [row.date, row.code]), [['2027-01-18', 'no_payment'], ['2027-01-29', 'refunded'], ['2027-06-28', 'two_payments']]);
+  for (const text of names) assert.ok(!reportLines(read).join('\n').includes(text), text);
+  assert.equal(plan(file(...ROWS, ROWS[1])).counts.twice, 1);
+});
+
+test('check, then save: what was paid is kept as it was, and it is never CRM income', async () => {
+  const before = await everything();
+  const checked = await run(bringOverSql(plan()));
+  assert.equal(await everything(), before);
+  assert.match(checked.code, /^[0-9A-F]{8}$/);
+  const done = await run(bringOverSql(plan(), checked.code));
+  assert.deepEqual(done, checked);
+  assert.deepEqual([done.counts['children added'], done.counts['places added'], done.counts['NOW: 2027-01-18 No School Day Camp'], done.counts['NOW: 2027-06-14 Summer Camp Week 1'], done.counts['NOW: 2027-06-21 Summer Camp Week 2']], [3, 15, 2, 2, 1]);
+  const paid = await rows(`select k.first_name, k.last_name, s.name, p.paid_how, p.paid_cents, p.paid_note from gn_spots p join gn_kids k on k.id = p.kid_id join gn_sessions s on s.id = p.session_id
+    where s.name in ('No School Day Camp', 'Summer Camp Week 1', 'Summer Camp Week 3') order by k.first_name, (select min(on_day) from gn_session_days d where d.session_id = s.id)`);
+  assert.deepEqual(paid.map(row => [row.first_name, row.name, row.paid_how, row.paid_cents, row.paid_note]), [
+    ['Avery', 'No School Day Camp', 'gymdesk', 7000, null], ['Avery', 'No School Day Camp', 'gymdesk', null, 'GymDesk shows money was given back. Please check.'], ['Avery', 'Summer Camp Week 1', 'gymdesk', 29900, null],
+    ['Avery', 'Summer Camp Week 3', 'gymdesk', null, 'GymDesk has more than one payment for this. Please check.'], ['Blake', 'No School Day Camp', 'not_paid', null, 'No payment was found in GymDesk. Please check.'],
+    ['Cameron', 'Summer Camp Week 1', 'gymdesk', null, 'Summer pass for every week, $2456.00 for all of them.'], ['Cameron', 'Summer Camp Week 3', 'gymdesk', null, 'Summer pass for every week, $2456.00 for all of them.']]);
+  assert.equal(paid[4].last_name, 'O\'Test');
+  for (const table of ['manual_payments', 'imported_payments', 'members', 'leads']) assert.equal((await rows(`select 1 from ${table}`)).length, 0, table);
+  // The list asks the desk to fill in what GymDesk does not say.
+  const roster = (await ask(front, 'GET', `sessions/${await sessionOn('2027-01-18')}`, {}, NOW)).body;
+  assert.deepEqual([roster.session.missing, roster.kids[0].kid.allergies, roster.kids[0].kid.noAllergiesOn, roster.kids[0].kid.parents[0].phone], [{ allergies: 2, pickup: 2, waiver: 2 }, [], null, '(555) 010-0101']);
+});
+
+test('a second run changes nothing, and a code from another check is refused', async () => {
+  const { code } = await run(bringOverSql(plan()));
+  await run(bringOverSql(plan(), code));
+  const was = await everything();
+  // The same SQL again: nothing is left to do, so it ends quietly.
+  const again = await run(bringOverSql(plan(), code));
+  assert.deepEqual([again.counts['children added'], again.counts['places added'], again.counts['places already here'], again.counts['dates already here']], [0, 0, 15, 16]);
+  assert.equal(await everything(), was);
+  const newer = plan(file(...ROWS, book(JAN29, '01/29/2027', 'E1', 'Emery Test')));
+  await assert.rejects(run(bringOverSql(newer, code)), /STOP: this is not what the check showed/);
+  assert.equal(await everything(), was);
+  // Somebody added a child between the check and the save.
+  const next = await run(bringOverSql(newer));
+  await ask(front, 'POST', `sessions/${await sessionOn('2027-01-18')}/kids`, { key: 'press-between', new: { first: 'Finley', last: 'Test', age: 7, parentName: 'Sam Test', parentPhone: '5550100105' } }, NOW);
+  await assert.rejects(run(bringOverSql(newer, next.code)), /Run the check again/);
+  assert.equal((await save(newer)).counts['places added'], 1);
+  assert.throws(() => bringOverSql(plan(), 'abc'), /check code is 8/);
+});
+
+test('a newer file never undoes what staff did, and a child who is gone from it is only marked', async () => {
+  await save();
+  const jan18 = await sessionOn('2027-01-18'), jan29 = await sessionOn('2027-01-29');
+  await ask(front, 'POST', `sessions/${jan18}/spots`, { was: 40, spots: 45 }, NOW);
+  const [avery, blake] = (await ask(front, 'GET', `sessions/${jan18}`, {}, NOW)).body.kids;
+  assert.equal((await ask(front, 'POST', `spots/${avery.spotId}/remove`, { version: avery.version, reason: 'Family is away' }, NOW)).status, 200);
+  assert.equal((await ask(front, 'POST', 'kids', { kidId: blake.kid.kidId, version: blake.kid.version, allergies: 'Milk', parentName: 'Lee Test' }, NOW)).status, 200);
+  await ask(lead, 'PATCH', `spots/${blake.spotId}`, { version: blake.version, paidHow: 'gymdesk', paidNote: 'Paid by grandma' }, NOW);
+  // Blake has a new phone in GymDesk, and Avery is gone from Jan 29.
+  const newer = plan(file(ROWS[0], ROWS[1], ROWS[2].replace('5550100101', '5550100109'), ...ROWS.slice(4)));
+  const done = await save(newer);
+  assert.deepEqual([done.counts['places staff changed or took off, left alone'], done.counts['places not in this list, to check'], done.counts['NOW: 2027-01-18 No School Day Camp'], done.counts['NOW: 2027-01-29 No School Day Camp']], [2, 1, 1, 1]);
+  const kid = (await rows(`select * from gn_kids where first_name = 'Blake'`))[0];
+  assert.deepEqual([kid.allergies, kid.parent_name, kid.parent_phone], ['Milk', 'Lee Test', '(555) 010-0101']);
+  assert.equal((await rows(`select spots from gn_sessions where id = $1`, [jan18]))[0].spots, 45);
+  const [gone] = (await ask(front, 'GET', `sessions/${jan29}`, {}, NOW)).body.kids;
+  assert.match(gone.note, /^Not in the newest GymDesk list/);
+  const was = await everything();
+  await save(newer);
+  assert.equal(await everything(), was);
+  // Back in the next file: the mark goes away.
+  assert.equal((await save()).counts['places updated'], 1);
+  assert.equal((await ask(front, 'GET', `sessions/${jan29}`, {}, NOW)).body.kids[0].note, '');
+});
+
+test('a child who is a student is linked, only when it is certain', async () => {
+  const student = await addStudent({ first: 'Avery', last: 'Sample', gymdeskId: 'A2', medical: 'Peanuts' });
+  await addStudent({ first: 'Somebody', last: 'Else', gymdeskId: 'B1' });
+  await addStudent({ first: 'Cameron', last: 'Example', parentEmail: 'c1@example.test', plan: null });
+  await addStudent({ first: 'Cameron', last: 'Example', plan: null });
+  // Checked in to After School before the lists came: it is the same child.
+  const here = await ask(front, 'POST', 'visits', { program: 'after_school', memberId: student.memberId }, NOW);
+  assert.equal(here.status, 201, JSON.stringify(here.body));
+  assert.equal((await save()).counts['children added'], 2);
+  const linked = await rows(`select k.first_name, k.member_id is not null as student from gn_kids k order by 1`);
+  assert.deepEqual(linked, [{ first_name: 'Avery', student: true }, { first_name: 'Blake', student: false }, { first_name: 'Cameron', student: true }]);
+  const { kids } = (await ask(front, 'GET', `sessions/${await sessionOn('2027-01-18')}`, {}, NOW)).body;
+  assert.deepEqual([kids[0].kid.kidId, kids[0].kid.allergies], [here.body.kidId, [{ text: 'Peanuts', from: 'student' }]]);
+  const was = await everything();
+  await save();
+  assert.equal(await everything(), was);
+});
+
+test('a date added by hand is used, and a canceled one gets no children', async () => {
+  const made = await ask(owner, 'POST', 'sessions', { key: 'press-by-hand', locationId: 'goninjaW', kind: 'no_school_day', name: 'MLK Day Camp', days: [{ on: '2027-01-18', start: '08:00', end: '16:00' }] }, NOW);
+  await ask(front, 'POST', `sessions/${made.body.session.id}/spots`, { was: 40, spots: 1 }, NOW);
+  const other = await ask(owner, 'POST', 'sessions', { key: 'press-by-hand-2', locationId: 'goninjaW', kind: 'no_school_day', name: 'Gone', days: [{ on: '2027-01-29' }] }, NOW);
+  await ask(owner, 'POST', `sessions/${other.body.session.id}/cancel`, { reason: 'School is open' }, NOW);
+  const done = await save();
+  assert.deepEqual([done.counts['dates added'], done.counts['places on a canceled date, left out']], [14, 1]);
+  const { session } = (await ask(front, 'GET', `sessions/${made.body.session.id}`, {}, NOW)).body;
+  assert.deepEqual([session.name, session.spots, session.taken, session.words], ['MLK Day Camp', 1, 2, '2 kids are signed up. Nobody is removed. Sign-up is closed.']);
+});
+
+test('a file for the other location, a camp that cannot be read, and a file that is something else all stop', () => {
+  assert.throws(() => plan(CSV, null, 'goninjaV'), /not a week of this location/);
+  assert.throws(() => plan(file(book('Go Ninja Summer Camp- Week 9', '06/14/2027', 'A1', 'Avery Sample'))), /^Error: Line 2 is a camp or a night with a date that cannot be read/);
+  assert.throws(() => plan('a,b\n1,2\n'), /not a GymDesk bookings file/);
+  assert.throws(() => plan(HEAD + '\n'), /no rows/);
+  assert.throws(() => plan(CSV, null, 'waunakee'), /goninjaW or goninjaV/);
+  const night = plan(file(book('Go Ninja Parent Night Out', '02/13/2027', 'A1', 'Avery Sample')));
+  assert.deepEqual(night.dates.find(date => date.kind === 'parent_night_out')?.days, [{ on: '2027-02-13', start: '07:45', end: null }]);
+  const twins = plan(file(ROWS[1], book(JAN18, '01/18/2027', 'Z9', 'Avery Sample')));
+  assert.deepEqual([twins.kids.length, twins.problems.filter(row => row.code === 'same_name').map(row => row.date)], [2, ['2027-01-18']]);
+});
+
+test('the tool writes private files outside the code, first the check and then the save', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'gn-bring-over-')), root = fileURLToPath(new URL('..', import.meta.url));
+  try {
+    writeFileSync(join(folder, 'list.csv'), CSV);
+    const tool = (...args: string[]) => spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', join(root, 'scripts/gn-bring-over.ts'), '--location', 'goninjaW', '--as-of', AS_OF, ...args], { encoding: 'utf8' });
+    const list = ['--csv', join(folder, 'list.csv')], out = join(folder, 'out');
+    const first = tool(...list, '--out', out);
+    assert.equal(first.status, 0, first.stderr);
+    for (const text of names) assert.ok(!(first.stdout + readFileSync(join(out, 'problems.txt'), 'utf8')).includes(text), text);
+    assert.match(readFileSync(join(out, 'check.sql'), 'utf8'), /\nrollback;\n$/);
+    assert.ok(!existsSync(join(out, 'apply.sql')));
+    assert.equal(statSync(join(out, 'check.sql')).mode & 0o777, 0o600);
+    assert.equal(tool(...list, '--out', out, '--code', '0123ABCD').status, 0);
+    assert.match(readFileSync(join(out, 'apply.sql'), 'utf8'), /'0123ABCD'[\s\S]*\ncommit;\n$/);
+    // A new check takes the old apply.sql away.
+    assert.equal(tool(...list, '--out', out).status, 0);
+    assert.ok(!existsSync(join(out, 'apply.sql')));
+    for (const [args, words] of [[[...list, '--out', join(root, 'out')], /inside a git repository/], [['--out', out], /Missing --csv/], [[...list, '--dates-only', '--out', out], /does not read a file/], [[...list, '--out', out, '--code', 'x'], /check code/]] as const) {
+      const bad = tool(...args);
+      assert.equal(bad.status, 1);
+      assert.match(bad.stderr, words);
+    }
+    assert.match(tool('--dates-only', '--check-only').stdout, /Only the dates are made[\s\S]*Dates: 16/);
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});
