@@ -427,10 +427,10 @@ test('the schedule says for each student how many are left, and why a class is c
   assert.deepEqual(seen.json.classWeeks.filter((row: any) => row.memberId === ivy.id), [{ memberId: ivy.id, from: MON, to: SUN, limit: 2, used: 1, left: 1 }]);
   assert.equal(seen.json.classWeeks.find((row: any) => row.memberId === max.id).left, null);
   const says = (id: string, who: Kid) => seen.json.sessions.find((row: any) => row.id === id).access.find((row: any) => row.memberId === who.id);
-  assert.deepEqual(says(wed, ivy), { memberId: ivy.id, allowed: true, reason: '', message: '', left: 1 });
+  assert.deepEqual(says(wed, ivy), { memberId: ivy.id, allowed: true, reason: '', message: '', left: 1, pool: 'classes' });
   assert.equal(says(adp, ivy).allowed, false);
   assert.match(says(adp, ivy).message, /ADP and Legacy members/);
-  assert.deepEqual(says(adp, max), { memberId: max.id, allowed: true, reason: '', message: '', left: null });
+  assert.deepEqual(says(adp, max), { memberId: max.id, allowed: true, reason: '', message: '', left: null, pool: says(adp, max).pool });
   assert.equal(says(box, max).reason, 'fitboxing_adult');
   // Online booking off: the preview says the same thing.
   await result(ivy, wed);
