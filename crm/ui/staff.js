@@ -7412,6 +7412,7 @@
       weekday: dow,
       turnsAge: 9,
       classes: [{ title: ninja ? 'Ninja class' : 'Tigers', program: ninja ? 'goninja' : 'tigers', startLocal: '16:00' }],
+      inClass: true,
     }];
   }
 
@@ -7424,10 +7425,10 @@
       var age = (b.turnsAge != null && b.turnsAge > 0) ? ('turns ' + b.turnsAge) : '';
       var meta = [when, age, uiLib.school(b.locationId).name].filter(Boolean).join(' · ');
       return '<div class="card bday-row"><div class="split"><strong>🎂 ' + esc(b.name) + '</strong>' +
-        (isToday ? '<span class="badge ok">In class today</span>' : '') + '</div>' +
+        (isToday && b.inClass === true ? '<span class="badge ok">In class today</span>' : '') + '</div>' +
         '<span class="meta">' + esc(meta) + '</span></div>';
     }).join('');
-    return '<div class="bday-wrap"><h3 class="hq-sub">Birthdays in class</h3><div class="bday-list">' + items + '</div></div>';
+    return '<div class="bday-wrap"><h3 class="hq-sub">Birthdays</h3><div class="bday-list">' + items + '</div></div>';
   }
 
   function hqData() {
