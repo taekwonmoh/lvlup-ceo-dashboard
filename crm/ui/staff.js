@@ -13063,7 +13063,7 @@
       render();
       return;
     }
-    if (openNinjaHash(hash)) { render(); return; }
+    if (openNinjaHash(hash)) { window.scrollTo(0, 0); render(); return; }
     if (hash === '#today') {
       ui.partyScreen = '';
       ui.tab = 'today';

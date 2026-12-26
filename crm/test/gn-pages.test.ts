@@ -484,11 +484,14 @@ test('a name close to a barred one: the page asks for an ID, and the parent can 
 
 test('two entries with one name: the allergy and the "may not" of the other one show everywhere, and one press puts them together', async () => {
   const page = await boot('#today');
-  page.S.after[1].twins = [twinOf()];
+  page.S.after[1].twins = [twinOf(), twinOf({ kidId: id(1901), mayNot: [] })]; // two more entries that say the same: one line
   page.wait(61000);
   page.desk.click('cmd-close');
   await page.desk.settle();
-  for (const words of ['Another Ivy Fern on file has: Bee stings. Ask if it is the same child.', 'Another Ivy Fern on file: may NOT be picked up by Casey Blocked. Ask if it is the same child.']) page.has(words);
+  for (const words of ['Another Ivy Fern on file has: Bee stings. Ask if it is the same child.', 'Another Ivy Fern on file: may NOT be picked up by Casey Blocked. Ask if it is the same child.']) {
+    page.has(words);
+    assert.equal(page.text().split(words).length, 2, 'once');
+  }
   await page.press('gh-go', { 'data-hash': '#afterschool' });
   page.has('Another Ivy Fern on file has: Bee stings.');
   await page.press('gk-same', { 'data-kid': id(1002) });

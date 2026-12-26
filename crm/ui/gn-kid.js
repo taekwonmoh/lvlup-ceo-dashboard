@@ -150,9 +150,19 @@
   /* ---- words ---- */
   /** `cell` is for a table column that already says what it is. */
   function allergyHtml(ctx, kid, cell) {
-    return ownAllergyHtml(ctx, kid, cell) + (kid.twins || []).filter(function (twin) { return (twin.allergies || []).length; }).map(function (twin) {
-      return '<span class="gn-allergy">' + ctx.icon('alert') + '<span>Another ' + ctx.esc(fullName(twin)) + ' on file has: ' + ctx.esc(twin.allergies.join('. ')) + '. Ask if it is the same child.</span></span>';
-    }).join('');
+    var more = alsoSaid(kid).allergies;
+    return ownAllergyHtml(ctx, kid, cell) + (more.length ? '<span class="gn-allergy">' + ctx.icon('alert') + '<span>Another ' + ctx.esc(fullName(kid)) + ' on file has: ' + ctx.esc(more.join('. ')) + '. Ask if it is the same child.</span></span>' : '');
+  }
+  /** What other entries with this child's name say, and this one does not. Each thing once. */
+  function alsoSaid(kid) {
+    var out = { allergies: [], mayNot: [] };
+    var low = function (words) { return String(words || '').toLowerCase().trim(); };
+    var add = function (list, words, own) { if (words && list.concat(own).map(low).indexOf(low(words)) < 0) list.push(words); };
+    (kid.twins || []).forEach(function (twin) {
+      (twin.allergies || []).forEach(function (words) { add(out.allergies, words, (kid.allergies || []).map(function (row) { return row.text; })); });
+      (twin.mayNot || []).forEach(function (who) { add(out.mayNot, who.name, (kid.mayNot || []).map(function (row) { return row.name; })); });
+    });
+    return out;
   }
   function ownAllergyHtml(ctx, kid, cell) {
     var list = (kid.allergies || []).map(function (row) { return row.text; }).filter(Boolean);
@@ -171,9 +181,7 @@
     var words = parents.concat(others).join(', ');
     return '<span class="gn-pickup">' + (words ? lead + ctx.esc(words) + (others.length ? '' : '. <span class="gn-missing">Others: ' + NOTHING + '</span>') : '<span class="gn-missing">' + lead + NOTHING + '</span>') + '</span>' +
       (no.length ? '<span class="gn-no">' + ctx.icon('x') + '<span>May NOT pick up: ' + ctx.esc(no.join(', ')) + '</span></span>' : '') +
-      (kid.twins || []).filter(function (twin) { return (twin.mayNot || []).length; }).map(function (twin) {
-        return '<span class="gn-no">' + ctx.icon('x') + '<span>Another ' + ctx.esc(fullName(twin)) + ' on file: may NOT be picked up by ' + ctx.esc(people(twin.mayNot).join(', ')) + '. Ask if it is the same child.</span></span>';
-      }).join('');
+      (alsoSaid(kid).mayNot.length ? '<span class="gn-no">' + ctx.icon('x') + '<span>Another ' + ctx.esc(fullName(kid)) + ' on file: may NOT be picked up by ' + ctx.esc(alsoSaid(kid).mayNot.join(', ')) + '. Ask if it is the same child.</span></span>' : '');
   }
   /** Two entries with the same name. Only a person can tell if it is one child. */
   function sameButton(ctx, kid, may, id) {
@@ -270,7 +278,7 @@
     var kid = row.kid;
     var esc = ctx.esc;
     var no = (kid.mayNot || []).filter(function (who) { return who.name; });
-    (kid.twins || []).forEach(function (twin) { no = no.concat((twin.mayNot || []).map(function (who) { return { name: who.name, note: 'From another ' + fullName(twin) + ' on file. ' + (who.note || '') }; })); });
+    no = no.concat(alsoSaid(kid).mayNot.map(function (name) { return { name: name, note: 'From another ' + fullName(kid) + ' on file. Ask if it is the same child.' }; }));
     var may = function (who) { return who.name && !who.barred; };
     var list = (kid.parents || []).filter(may).map(function (who) { return { name: who.name, words: 'Parent', phone: who.phone }; })
       .concat((kid.pickup || []).filter(may).map(function (who) { return { name: who.name, words: who.relation || 'On the pickup list', phone: who.phone }; }));
@@ -313,7 +321,7 @@
     };
     return (pair.bad ? '<div class="gn-wrong box" id="gk-bad" role="alert" tabindex="-1">' + ctx.icon('alert') + '<span>' + ctx.esc(pair.bad) + '</span></div>' : '') +
       '<p>There are two entries with this name. If it is one child, allergies and pickup must be together.</p>' + card(pair.one, 'This one') + card(pair.other, 'The other one') +
-      '<div class="gn-foot">' + button(ctx, 'gk-same-no', 'No, two children', { disabled: pair.busy }, 'big') + button(ctx, 'gk-same-yes', pair.busy ? 'Saving' : 'Yes, one child', { disabled: pair.busy }, 'big primary') + '</div><p class="gn-quiet">Yes puts everything together. Nothing on either one is lost.</p>';
+      '<div class="gn-foot">' + button(ctx, 'gk-same-no', 'No, two children', { disabled: pair.busy }, 'big') + button(ctx, 'gk-same-yes', pair.busy ? 'Saving' : 'Yes, one child', { disabled: pair.busy }, 'big') + '</div><p class="gn-quiet">Yes puts everything on file together. It cannot be taken apart again, so ask the parent when you are not sure.</p>';
   }
   function savePair(ctx, same) {
     var mine = pair;
@@ -576,6 +584,6 @@
     allergyHtml: allergyHtml, pickupHtml: pickupHtml, schoolHtml: schoolHtml, daysHtml: daysHtml, visitHtml: visitHtml, openForm: openForm, dialog: dialog, handle: handle, onInput: onInput, reset: reset,
     // shared by the other Go Ninja pages
     DAYS: DAYS, NOTHING: NOTHING, UNSURE: UNSURE, said: said, codeOf: codeOf, silent: silent, dayText: dayText, clock: clock, clockOf: clockOf, dayOf: dayOf, plural: plural, newKey: newKey, fullName: fullName, titled: titled,
-    ask: ask, forget: forget, stale: stale, each: each, kept: kept, refresh: refresh, again: again, send: send, seek: seek, foundId: foundId, steady: steady, fresh: fresh, dirty: dirty, sameButton: sameButton, askPair: askPair, people: people, errorHtml: errorHtml, button: button, sheetHtml: sheetHtml, leaveHtml: leaveHtml, factsHtml: factsHtml, field: field,
+    ask: ask, forget: forget, stale: stale, each: each, kept: kept, refresh: refresh, again: again, send: send, seek: seek, foundId: foundId, steady: steady, fresh: fresh, dirty: dirty, sameButton: sameButton, alsoSaid: alsoSaid, askPair: askPair, people: people, errorHtml: errorHtml, button: button, sheetHtml: sheetHtml, leaveHtml: leaveHtml, factsHtml: factsHtml, field: field,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

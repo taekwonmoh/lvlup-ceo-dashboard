@@ -268,9 +268,8 @@
         var pain = (kid.allergies || []).map(function (a) { return a.text; }).filter(Boolean).join('. ');
         var who = plain((kid.pickup || []).filter(function (p) { return !p.barred; }));
         var no = (kid.mayNot || []).map(function (p) { return p.name; });
-        var twins = (kid.twins || []).filter(function (twin) { return (twin.allergies || []).length || (twin.mayNot || []).length; }).map(function (twin) {
-          return '<br><strong>CHECK: another ' + esc(ctx, k.fullName(twin)) + ' on file' + (twin.allergies.length ? '. ALLERGY: ' + esc(ctx, twin.allergies.join('. ')) : '') + (twin.mayNot.length ? '. May NOT be picked up by ' + esc(ctx, twin.mayNot.map(function (p) { return p.name; }).join(', ')) : '') + '. Ask if it is the same child.</strong>';
-        }).join('');
+        var more = k.alsoSaid(kid);
+        var twins = more.allergies.length || more.mayNot.length ? '<br><strong>CHECK: another ' + esc(ctx, k.fullName(kid)) + ' on file' + (more.allergies.length ? '. ALLERGY: ' + esc(ctx, more.allergies.join('. ')) : '') + (more.mayNot.length ? '. May NOT be picked up by ' + esc(ctx, more.mayNot.join(', ')) : '') + '. Ask if it is the same child.</strong>' : '';
         return '<tr><td><strong>' + esc(ctx, k.fullName(kid)) + '</strong>' + (kid.age != null ? '<br>Age ' + esc(ctx, kid.age) : '') + '</td><td>' + (pain ? '<strong>ALLERGY: ' + esc(ctx, pain) + '</strong>' : kid.noAllergiesOn ? 'No allergies. A parent told us on ' + k.dayText(String(kid.noAllergiesOn).slice(0, 10)) + '.' : k.NOTHING) + twins + '</td><td>' +
           (who.length ? lines(who) : k.NOTHING) + (no.length ? '<br><strong>May NOT pick up: ' + esc(ctx, no.join(', ')) + '</strong>' : '') + '</td><td>' + (lines(plain(kid.parents, 'parent').concat(plain(kid.emergency))) || k.NOTHING) + '</td><td>' + (esc(ctx, row.arrives || kid.arrives || '') || 'Not set yet') + '</td><td></td><td></td></tr>';
       }).join('') + '</tbody></table></section>';
