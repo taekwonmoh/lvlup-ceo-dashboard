@@ -240,9 +240,11 @@
     var days = (s.days || []);
     var canceled = s.status !== 'on';
     var add = body.may.addKid && !canceled && s.to >= ctx.today;
+    // A missing time is asked for at the top. A time that is there is changed at the bottom, away from Check in.
+    var editDate = body.may.editDate && !canceled && s.to >= ctx.today ? k.button(ctx, 'cd-edit', timeSet(s) ? 'Change the name or time' : 'Set the time', { id: 'cd-edit' }, 'textbtn') : '';
     return '<section class="gn-card gn-roster" aria-labelledby="cd-title">' + back + '<div class="gn-roster-head"><div><h2 id="cd-title" tabindex="-1">' + (night ? k.dayText(s.from, { weekday: 'long', month: 'long', day: 'numeric' }) : esc(ctx, s.name) + ' · ' + dates(s, true)) + '</h2>' +
       '<p class="gn-quiet">' + times(s) + ' · ' + ctx.side.name(s.locationId) + (s.here ? ' · ' + s.here.in + ' here now · ' + s.here.pickedUp + ' picked up' : '') + '</p>' +
-      (body.may.editDate && !canceled && s.to >= ctx.today ? k.button(ctx, 'cd-edit', timeSet(s) ? 'Change the name or time' : 'Set the time', { id: 'cd-edit' }, 'textbtn') : '') + '</div>' +
+      (timeSet(s) ? '' : editDate) + '</div>' +
       '<div class="gn-head-acts">' + (body.kids.length ? k.button(ctx, 'cd-print', printing === s.id ? 'Getting the list' : 'Print the list', { id: 'cd-print', 'data-id': s.id, disabled: !!printing }, 'big') : '') + (add ? k.button(ctx, 'cd-add', 'Add a child', { id: 'cd-add', disabled: s.signUp !== 'open' }, 'big primary') : '') + '</div></div>' +
       (row.message ? '<p class="gn-old" role="status">' + esc(ctx, row.message) + '</p>' : '') +
       (oldPrint === s.id ? '<div class="gn-old" role="alert" id="cd-old" tabindex="-1"><p>The CRM did not answer. The list on this screen is from ' + k.clockOf(new Date(row.read).toISOString()) + '. A child added after that is not on it.</p>' + k.button(ctx, 'cd-print-old', 'Print it anyway', {}, 'big') + '</div>' : '') + spotsHtml(ctx, s, 'r') + missingHtml(ctx, s) +
@@ -253,7 +255,7 @@
       (body.kids.length ? (night ? kidsRows(ctx, body) : kidsTable(ctx, body)) + (!body.canCheckIn && !canceled ? '<p class="gn-quiet">Check in opens on the day.</p>' : '') : '<div class="gn-empty"><p><strong>Nobody is signed up yet.</strong></p></div>') +
       (body.off && body.off.length ? '<details class="gn-more"><summary>Taken off the list (' + body.off.length + ')</summary><ul>' + body.off.map(function (one) { return '<li>' + esc(ctx, one.name) + ': ' + esc(ctx, one.reason) + '. ' + esc(ctx, one.by) + ', ' + k.dayText(k.dayOf(one.at)) + ' ' + k.clockOf(one.at) + '</li>'; }).join('') + '</ul></details>' : '') +
       (body.changes && body.changes.length ? '<details class="gn-more"><summary>Changes to the number (' + body.changes.length + ')</summary><ul>' + body.changes.map(function (one) { return '<li>From ' + one.from + ' to ' + one.to + '. ' + esc(ctx, one.by) + ', ' + k.dayText(k.dayOf(one.at)) + ' ' + k.clockOf(one.at) + '</li>'; }).join('') + '</ul></details>' : '') +
-      (body.may.cancelDate && !canceled && !s.taken && s.to >= ctx.today ? k.button(ctx, 'cd-stop', 'Cancel this date', { id: 'cd-stop' }, 'textbtn') : '') + '</section>' + printHtml(ctx, body, row.read);
+      (timeSet(s) ? editDate : '') + (body.may.cancelDate && !canceled && !s.taken && s.to >= ctx.today ? k.button(ctx, 'cd-stop', 'Cancel this date', { id: 'cd-stop' }, 'textbtn') : '') + '</section>' + printHtml(ctx, body, row.read);
   }
 
   /** Paper. Every allergy and every missing fact is a word, so it reads the same in black and white. */

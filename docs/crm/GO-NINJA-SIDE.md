@@ -12,6 +12,16 @@ A switch at the logo: LVLUP, Go Ninja, or Both. The Go Ninja side is red and bla
 
 **Number of spots.** Every date starts at 40. Any Go Ninja login presses the number, types a new one, and presses Save. A number lower than the kids signed up removes nobody and closes sign-up. Each change keeps who, from, to, and when. If two people change it at the same time, the second one sees the first change and nothing is lost.
 
+**The name and the time of a date.** A manager or an owner opens the date and presses "Change the name or time". It counts for every day of that date.
+
+**Who may not pick up.** That name is never shown as somebody who can. A name that is close to it (Bob for Robert, or the same last name) stops the pickup until staff look at a photo ID and say it is another person. The list keeps that an ID was looked at.
+
+**One child, two entries.** When two entries have the same name, each one shows the allergies and the "may NOT pick up" names of the other. "Same child?" puts them together, or keeps them apart for good. Putting together cannot be undone on the page.
+
+**Two iPads.** The lists are read again every 30 seconds while they are on the screen, and before printing. The paper says when the list was read.
+
+**Find** opens the list a child is on: After School, a camp, a night, or a party. It checks nobody in.
+
 **Not in this build:** booking and paying online, Movement Academy, one calendar, Book again, and opening the side to all staff. "Paid?" on a list is a note. It never charges a card. No page here sends a message by itself.
 
 ## Merge first
