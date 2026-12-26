@@ -5527,7 +5527,8 @@
   // What happened to the email about a sign-up, in the CRM's own answer.
   function signupEmailWords(mail) {
     if (!mail) return '';
-    if (mail.status === 'sent') return mail.to && mail.to.length ? ' An email went to ' + mail.to.join(' and ') + '.' : ' An email was sent.';
+    if (mail.status === 'sent') return (mail.to && mail.to.length ? ' An email went to ' + mail.to.join(' and ') + '.' : ' An email was sent.') +
+      (mail.bounced ? ' ' + mail.bounced.join(' and ') + ' does not work. Ask the family for a new one.' : '');
     return {
       later: ' The email did not go out yet. The CRM tries again tomorrow morning.',
       no_email: ' There is no email on file, so no email was sent.',

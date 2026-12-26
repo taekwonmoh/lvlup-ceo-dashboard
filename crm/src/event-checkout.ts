@@ -33,7 +33,7 @@ import { deskEventPayments } from './desk-due.ts';
 import type { Queryable } from './payment-link.ts';
 import { applyDiscounts, loadDiscounts, normalizeCode } from './discounts.ts';
 import { CrmError } from './errors.ts';
-import { emailSignup, noteSignup, orderSignupEmail, type SignupEmail } from './event-signup-email.ts';
+import { emailSignup, noteSignup, onlyTyped, orderSignupEmail, type SignupEmail } from './event-signup-email.ts';
 import { validateEventFormData } from './event-custom-fields.ts';
 import { eventBookingEnabled } from './event-links.ts';
 import {
@@ -282,7 +282,8 @@ function orderAnswer(order: EventOrder, declined?: string): Answer {
 async function orderAnswered(pool: SqlPool, deps: CheckoutDeps, order: EventOrder, now: SignupEmail | null = null): Promise<Answer> {
   const answer = orderAnswer(order);
   const confirmation = now || await orderSignupEmail(pool, deps.followUp, order).catch(() => null);
-  return confirmation ? { ...answer, body: { ...answer.body as object, confirmation } } : answer;
+  if (!confirmation) return answer;
+  return { ...answer, body: { ...answer.body, confirmation: order.familyId ? confirmation : onlyTyped(confirmation, order.buyerEmail) } };
 }
 
 function claimKeyFor(value: unknown): string {

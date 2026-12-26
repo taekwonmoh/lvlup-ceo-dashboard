@@ -27,7 +27,7 @@
 import { CrmError } from './errors.ts';
 import { withTx, type SqlPool, type Sql } from './query.ts';
 import { lockEventForSignup } from './event-seats.ts';
-import { earlierSignupEmail, emailSignup, noteSignup } from './event-signup-email.ts';
+import { earlierSignupEmail, emailSignup, noteSignup, onlyTyped } from './event-signup-email.ts';
 import type { FollowUpDeps } from './payment-followup.ts';
 import { assertPublicWriteLimits, type PublicGuardEnv } from './public-guard.ts';
 import { priceLabel, publicEventUrl, chicagoToday, eventBookingEnabled } from './event-links.ts';
@@ -590,7 +590,7 @@ export async function handleEventsPublic(input: {
     const { registration, note, mine } = await persistPublicBooking(pool, event, preview, body, waitlist ? (listCents > 0 ? 'Pay to sign up.' : 'You can sign up.') : null,
       { email: actor?.email || '', familyIds: actor?.familyIds || [], followUp });
     const email = registration.already ? await earlierSignupEmail(pool, followUp, [registration.registrationId]).catch(() => ({ status: 'none' as const, to: [] })) : await emailSignup(pool, followUp, note);
-    return { status: 201, body: { booking: registration, confirmation: mine ? email : { ...email, to: [] }, persisted: true, charges: false } };
+    return { status: 201, body: { booking: registration, confirmation: mine && registration.buyer === 'member' ? email : onlyTyped(email, registration.guestEmail), persisted: true, charges: false } };
   }
   throw new CrmError(405, 'method_not_allowed', 'Use GET or POST.');
 }

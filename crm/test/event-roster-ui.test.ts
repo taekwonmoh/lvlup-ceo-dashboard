@@ -47,6 +47,7 @@ test('adding someone says waitlist or roster only as the CRM answered, and nothi
     [{ status: 409, body: { error: { code: 'conflict', message: 'Ben is already signed up.' } } }, /Ben is already signed up/],
     ...([
       [{ status: 'sent', to: ['pat@example.test', 'lee@example.test'] }, /Nothing was charged\. .*An email went to pat@example\.test and lee@example\.test\./],
+      [{ status: 'sent', to: ['lee@example.test'], bounced: ['pat@example.test'] }, /An email went to lee@example\.test\. pat@example\.test does not work\. Ask the family for a new one\./],
       [{ status: 'no_email', to: [] }, /There is no email on file, so no email was sent\./],
       [{ status: 'bounced', to: [] }, /The email on file does not work, so no email was sent\./],
       [{ status: 'later', to: [] }, /The email did not go out yet\./],

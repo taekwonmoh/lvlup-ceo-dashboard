@@ -62,7 +62,7 @@ const takeCash = (registrationId: string, memberId?: string) => ask(owner, 'POST
 const mails = () => gateway.emails.map(mail => [mail.to].flat().join(','));
 const last = () => gateway.emails.at(-1)!;
 const roster = async (event: Ev) => (await pool.query(`select status from event_registrations where event_id = $1 order by registered_at nulls first, status`, [event.id])).rows.map(row => row.status);
-const owed = async () => (await pool.query(`select 1 from transactional_messages where status = 'sending' and idempotency_key like 'event-signup:%'`)).rowCount;
+const owed = async () => (await pool.query(`select distinct split_part(idempotency_key, ':', 2) from transactional_messages where status = 'sending' and idempotency_key like 'event-signup:%'`)).rowCount;
 const tasks = async () => (await pool.query(`select title, body from billing_staff_tasks where status = 'open' order by created_at`)).rows;
 /** The next morning: everything of today is an hour old, and the two email jobs run, twice. */
 async function morning(env: Env = {}) {
@@ -151,15 +151,16 @@ test('family app, paid: the sign-up and the receipt are one email, and Email rec
   const event = await addEvent(PRICED);
   const key = newKey();
   const res = await familyPay(event, { key });
-  assert.deepEqual([res.body.status, res.body.confirmation], ['paid', { status: 'sent', to: ['parent@example.test'] }]);
-  assert.deepEqual(mails(), ['parent@example.test', 'second@example.test']);
+  const both = { status: 'sent', to: ['parent@example.test', 'second@example.test'] };
+  assert.deepEqual([res.body.status, res.body.confirmation], ['paid', both]);
+  assert.deepEqual(mails(), both.to);
   assert.equal(last().subject, 'Riley is signed up: Kick Camp');
   assert.equal(last().text, [
     'Hi Jordan,', '', 'Riley is signed up for Kick Camp.', '', `When: ${DAY}, 8:00 AM to 12:00 PM`, `Where: LVLUP Waunakee, ${STREET}`,
     'Paid: $36.05 ($35.00 plus a $1.05 card fee), Visa ending in 1111', `Receipt number: ${res.body.receipt.invoiceNumber}`, '',
     'Need to change something? Just reply to this email.', '', 'See you there!', '', '- Team LVLUP'].join('\n'));
-  assert.deepEqual((await familyPay(event, { key })).body.confirmation, { status: 'sent', to: ['parent@example.test'] });
-  assert.equal((await ask(parent, 'GET', `/v1/family/event-checkout/${key}`)).body.confirmation.status, 'sent');
+  assert.deepEqual((await familyPay(event, { key })).body.confirmation, both);
+  assert.deepEqual((await ask(parent, 'GET', `/v1/family/event-checkout/${key}`)).body.confirmation, both);
   await morning();
   assert.equal(gateway.emails.length, 2, 'the same press and the morning job send nothing');
 
@@ -335,6 +336,203 @@ test('waitlist to a spot: paying online, or staff move them to an event with roo
   assert.equal(second.body.confirmation, undefined);
   await morning();
   assert.equal(gateway.emails.filter(mail => /Good news|signed up for/.test(mail.text)).length, 1);
+});
+
+// ---------------------------------------------------------------------------
+// Never two, never a wrong address.
+// ---------------------------------------------------------------------------
+
+/** Somebody answers the one charge nobody was sure about. */
+async function settle(outcome: object) {
+  await pool.query(`update billing_gateway_claims set updated_at = now() - interval '1 hour'`);
+  const [open] = (await ask(manager, 'GET', '/v1/billing/charges-to-check')).body.charges;
+  const res = await ask(manager, 'POST', `/v1/billing/charges-to-check/${encodeURIComponent(open.key)}`, outcome);
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+}
+const cardAtDesk = (registrationId: string) => ask(owner, 'POST', '/v1/pos/charge', {
+  memberId: MEMBER, locationId: 'waunakee', paymentMethodId: CARD, saleKey: newKey(), idempotencyKey: newKey(), expectedTotalCents: 3500, due: { registrationId },
+  lineItems: [{ kind: 'misc', category: 'events', description: 'Kick Camp', amountCents: 3500, qty: 1 }],
+});
+const second = () => pool.query(`update guardians set secondary_email = 'second@example.test' where email = 'parent@example.test'`);
+
+test('an event staff made for all schools is from the school of the student: LVLUP for LVLUP, Go Ninja for Go Ninja', async () => {
+  const made = await ask(owner, 'POST', '/v1/events/admin', { name: 'All School Picnic', eventType: 'other', startsOn: inDays(9), startTime: '10:00', memberPriceCents: 0, nonMemberPriceCents: 0, allSchools: true }, { EVENTS_WRITE_ENABLED: '1' });
+  assert.ok(made.status < 300, JSON.stringify(made.body));
+  await pool.query(`update events set published = true`);
+  const event = (await pool.query(`select id, slug, brand, location_id from events`)).rows[0];
+  assert.deepEqual([event.brand, event.location_id], [null, null]);
+  const env = { RESEND_FROM_LVLUP: '' };
+  await staff(event, { memberId: NO_EMAIL_MEMBER }, env);
+  await pool.query(`update members set email = 'quinn@example.test' where id = $1`, [NO_EMAIL_MEMBER]);
+  try {
+    for (const press of [() => ask(owner, 'POST', `/v1/events/${event.id}/register`, { memberId: MEMBER }, env), () => family(event, { memberIds: [SIBLING] }, env), () => book(event, { locationId: 'waunakee' }, env)]) {
+      const before = gateway.emails.length;
+      const res = await press();
+      assert.equal(gateway.emails.length, before + 1, JSON.stringify(res.body));
+      assert.match(last().from, /^LVLUP Waunakee </);
+      assert.match(last().text, /Call LVLUP Waunakee at \(608\) 850-7094\.[^]*- Team LVLUP$/);
+      assert.doesNotMatch(last().text, /Go Ninja/);
+    }
+    await pool.query(`delete from event_registrations`);
+    await pool.query(`update members set location_id = 'goninjaV' where id = $1`, [MEMBER]);
+    await ask(owner, 'POST', `/v1/events/${event.id}/register`, { memberId: MEMBER }, env);
+    assert.match(last().from, /^Go Ninja Verona </);
+    assert.match(last().text, /- Team Go Ninja$/);
+    assert.doesNotMatch(last().text, /LVLUP/);
+  } finally {
+    await pool.query(`update members set location_id = 'waunakee' where id = $1`, [MEMBER]);
+    await pool.query(`update members set email = null where id = $1`, [NO_EMAIL_MEMBER]);
+  }
+});
+
+test('public link: a stranger who types a parent’s email never sees the other address on file', async () => {
+  await pool.query(`update guardians set secondary_email = 'private-second@example.test' where email = 'parent@example.test'`);
+  await pool.query(`insert into discount_definitions (code, label, value_kind, value_percent, applies_to, trigger) values ('FREEDAY', 'Free day', 'percent', 100, 'event', 'code')`);
+  const stranger = { name: 'Total Stranger', email: 'parent@example.test' };
+  const typed = { status: 'sent', to: ['parent@example.test'] };
+  const answers = [await book(await addEvent(), stranger)];
+  for (const body of [{ promoCode: 'FREEDAY', expectedTotalCents: 0 }, {}]) {
+    const event = await addEvent(PRICED);
+    const key = newKey();
+    answers.push(await guestPay(event, { ...stranger, ...body, key }), await guestPay(event, { ...stranger, ...body, key }), await ask('', 'GET', `/v1/public/events/${event.slug}/orders/${key}`));
+  }
+  for (const res of answers) {
+    assert.deepEqual(res.body.confirmation, typed, JSON.stringify(res.body));
+    assert.doesNotMatch(JSON.stringify(res.body), /private-second/);
+  }
+  await recordBounce(pool as any, 'parent@example.test');
+  const only = await book(await addEvent(), stranger);
+  assert.deepEqual(only.body.confirmation, { status: 'sent', to: [] }, 'the other address got it, and the page does not name it');
+});
+
+test('a payment being checked, staff add the student meanwhile, then it is found paid: one email with the receipt', async () => {
+  const event = await addEvent(PRICED);
+  gateway.answer = 'drop';
+  assert.equal((await familyPay(event)).status, 202);
+  gateway.answer = 'approve';
+  assert.equal((await staff(event)).body.confirmation.status, 'with_payment');
+  await morning();
+  assert.deepEqual([gateway.emails.length, await owed()], [0, 1], 'nobody knows yet if they paid, so it waits');
+  await settle({ outcome: 'charged', transactionId: '40099990001' });
+  await finishEventOrders(pool as any);
+  await sendLateSignupEmails(pool as any, followUpDepsFromEnv(ENV as any, pool as any));
+  assert.equal(gateway.emails.length, 0, 'the receipt carries it, also when this job runs first');
+  await morning();
+  await morning();
+  assert.deepEqual([mails(), await owed(), await roster(event)], [['parent@example.test'], 0, ['registered']]);
+  assert.match(last().text, /Riley is signed up for Kick Camp\.[^]*Paid: \$36\.05[^]*Receipt number: /);
+});
+
+test('the same, but it was declined: the sign-up email goes out alone', async () => {
+  const event = await addEvent(PRICED);
+  gateway.answer = 'drop';
+  await familyPay(event);
+  await staff(event);
+  await settle({ outcome: 'not_charged' });
+  await morning();
+  assert.deepEqual([mails(), await owed()], [['parent@example.test'], 0]);
+  assert.doesNotMatch(last().text, /Paid|Receipt number/);
+});
+
+test('an event tomorrow does not wait for a payment being checked, and the later receipt does not sign them up a second time', async () => {
+  const event = await addEvent({ ...PRICED, starts_on: inDays(1) });
+  gateway.answer = 'drop';
+  await familyPay(event);
+  await staff(event);
+  await morning();
+  assert.equal(gateway.emails.length, 1);
+  assert.match(last().text, /Riley is signed up for Kick Camp/);
+  await settle({ outcome: 'charged', transactionId: '40099990002' });
+  await morning();
+  assert.equal(gateway.emails.length, 2);
+  assert.doesNotMatch(last().text, /signed up/);
+  assert.match(last().text, /Total: \$36\.05/);
+});
+
+test('a card at the desk with no clear answer: the email waits, and goes out once with the receipt', async () => {
+  const added = await staff(await addEvent(PRICED));
+  gateway.answer = 'drop';
+  const sale = await cardAtDesk(added.body.registrationId);
+  assert.equal(sale.body.error?.code, 'charge_unconfirmed', JSON.stringify(sale.body));
+  await morning();
+  assert.deepEqual([gateway.emails.length, await owed(), (await tasks()).filter(row => /sign-up/.test(row.title)).length], [0, 1, 0]);
+  gateway.answer = 'approve';
+  await settle({ outcome: 'charged', transactionId: '40099990009' });
+  await morning();
+  await morning();
+  assert.deepEqual([mails(), await owed()], [['parent@example.test'], 0]);
+  assert.match(last().text, /Riley is signed up for Kick Camp\.[^]*Paid: \$35\.00/);
+});
+
+test('the page names the address that got it, and the one that does not work', async () => {
+  await second();
+  await recordBounce(pool as any, 'parent@example.test');
+  const really = { status: 'sent', to: ['second@example.test'], bounced: ['parent@example.test'] };
+  const event = await addEvent(PRICED);
+  const key = newKey();
+  assert.deepEqual((await familyPay(event, { key })).body.confirmation, really);
+  assert.deepEqual((await familyPay(event, { key })).body.confirmation, really);
+  assert.deepEqual((await family(await addEvent())).body.registration.confirmation, really);
+  assert.deepEqual((await staff(await addEvent())).body.confirmation, really);
+  assert.deepEqual([...new Set(mails())], ['second@example.test']);
+  await morning();
+  assert.deepEqual([gateway.emails.length, await owed(), (await tasks()).length], [3, 0, 0], 'somebody in the family was told each time');
+});
+
+test('one of two addresses missed it: only that one is tried again, and staff hear when it still did not work', async () => {
+  await second();
+  const desks = async () => takeCash((await staff(await addEvent(PRICED))).body.registrationId, MEMBER);
+  for (const press of [async () => family(await addEvent()), async () => familyPay(await addEvent(PRICED)), desks]) {
+    for (const works of [true, false]) {
+      gateway.emails.length = gateway.mailKeys.length = 0;
+      await pool.query(`delete from billing_staff_tasks`);
+      gateway.mail = ['down', 'down', 'down'];
+      const res = await press();
+      const said = res.body.registration?.confirmation || res.body.confirmation;
+      if (said) assert.deepEqual(said, { status: 'sent', to: ['second@example.test'] });
+      else assert.equal(res.body.receiptEmail, 'sent');
+      gateway.mail = works ? [] : Array(9).fill('down');
+      await morning();
+      gateway.mail = [];
+      await morning();
+      assert.deepEqual([mails(), await owed()], [works ? ['second@example.test', 'parent@example.test'] : ['second@example.test'], 0]);
+      const about = await tasks();
+      assert.equal(about.length, works ? 0 : 1, JSON.stringify(about));
+      if (!works) assert.deepEqual(about[0], { title: 'A sign-up email could not be sent',
+        body: `Riley Sample: Kick Camp, ${DAY}, 8:00 AM to 12:00 PM. The email went to second@example.test, but it may not have reached parent@example.test. Please make sure they know the day, the time, and the place.` });
+      await clearMoney();
+      CARD = await saveCard(FAMILY, 'waunakee', '01');
+    }
+  }
+});
+
+test('an event with its price only in the options is a paid event: one email, with the receipt', async () => {
+  const priced = async (over = {}) => {
+    const event = await addEvent(over);
+    await pool.query(`insert into event_price_tiers (event_id, name, amount_cents, sort) values ($1, 'Half day', 3500, 0), ($1, 'Full day', 5000, 1)`, [event.id]);
+    return event;
+  };
+  const added = await staff(await priced());
+  assert.equal(added.body.confirmation.status, 'with_payment');
+  await takeCash(added.body.registrationId, MEMBER);
+  await morning();
+  assert.equal(gateway.emails.length, 1);
+  assert.match(last().text, /Riley is signed up for Kick Camp\.[^]*Paid: \$35\.00, Cash/);
+
+  const waits = await staff(await addEvent({ capacity: 1, registered: 1, name: 'Busy Camp' }), { memberId: SIBLING });
+  const moved = await ask(desk, 'POST', `/v1/events/registrations/${waits.body.registrationId}/move`, { targetEventId: (await priced({ name: 'Open Camp' })).id });
+  assert.deepEqual([moved.body.status, moved.body.confirmation.status], ['registered', 'with_payment']);
+});
+
+test('staff send the same guest twice: one spot and one email', async () => {
+  const event = await addEvent();
+  const guest = { guest: { name: 'Lou Walker', email: 'lou@example.test' } };
+  const answers = await Promise.all([staff(event, guest), staff(event, guest)]);
+  assert.deepEqual(answers.map(res => res.status).sort(), [201, 409]);
+  assert.equal(answers.find(res => res.status === 409)!.body.error.message, 'That guest is already on this roster.');
+  assert.equal((await staff(event, { guest: { name: 'lou walker', email: 'LOU@example.test' } })).status, 409);
+  assert.deepEqual([await roster(event), mails()], [['registered'], ['lou@example.test']]);
+  assert.equal((await staff(event, { guest: { name: 'Sam Walker', email: 'lou@example.test' } })).status, 201, 'a brother with the same email is another guest');
 });
 
 // ---------------------------------------------------------------------------

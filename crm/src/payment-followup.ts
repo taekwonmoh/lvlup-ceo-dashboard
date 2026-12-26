@@ -119,8 +119,6 @@ export type PaymentEvent = {
   memberId?: string | null;
   familyId?: string | null;
   email?: string | null;
-  /** Every address, when there is more than one. It wins over `email`. */
-  emails?: string[];
   /** Marketing opt-out. Recorded and ignored for these messages. */
   marketingOptOut?: boolean;
   hardSuppressed?: boolean;
@@ -248,7 +246,6 @@ async function logActivity(deps: FollowUpDeps, event: PaymentEvent, kind: Activi
 function payerOf(event: PaymentEvent, channel: 'email' | 'sms'): Recipient {
   return {
     email: channel === 'email' ? (event.email || null) : null,
-    ...(channel === 'email' && event.emails ? { emails: event.emails } : {}),
     phone: channel === 'sms' ? (event.phone || null) : null,
     hardSuppressed: event.hardSuppressed === true,
   };

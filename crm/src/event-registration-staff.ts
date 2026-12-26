@@ -417,6 +417,10 @@ function spotPrice(event: PublicEvent, buyer: Buyer): { amountCents: number | nu
   return { amountCents: prices.length === 1 ? prices[0] : null };
 }
 
+/** The desk still has to take money for this spot, so the email about it waits for the receipt. The price they picked, or what the roster asks for. */
+const costsMoney = (event: PublicEvent, buyer: Buyer, tierId: string | null = null): boolean =>
+  basePriceCents(event, buyer, tierId) > 0 || (!tierId && spotPrice(event, buyer) !== null);
+
 async function loadRoster(pool: SqlPool, actor: Actor, found: PublicEvent, enabled: boolean): Promise<RosterView> {
   await finishOrdersFor(pool, found.id);
   const event = await loadEventById(pool, found.id) ?? found;
@@ -475,6 +479,17 @@ async function assertNotAlreadyRegistered(pool: Sql, eventId: string, memberId: 
   if (found.rows.length) throw new CrmError(409, 'already_registered', 'That member is already on this roster.');
 }
 
+/** The same guest again, after a lost answer or from a second device. With no email nobody can tell, so that one is added. */
+async function assertGuestNotAdded(client: Sql, eventId: string, guest: CleanGuest): Promise<void> {
+  if (!guest.email) return;
+  const found = await client.query(
+    `select 1 from event_registrations r join leads l on l.id = r.lead_id
+      where r.event_id = $1 and r.status <> 'cancelled' and lower(btrim(l.email)) = $2
+        and lower(btrim(coalesce(nullif(btrim(l.child_name), ''), l.guardian_name))) = lower($3) limit 1`,
+    [eventId, guest.email, guest.name]);
+  if (found.rows.length) throw new CrmError(409, 'already_registered', 'That guest is already on this roster.');
+}
+
 /** Record a walk-in guest as a lightweight lead; returns its id. */
 async function createGuestLead(pool: Sql, guest: CleanGuest, locationId: string): Promise<string> {
   const inserted = await pool.query(
@@ -530,6 +545,7 @@ async function persistRegistration(
       );
       registrationId = String(inserted.rows[0].id);
     } else {
+      await assertGuestNotAdded(client, event.id, draft.attendee.guest);
       const leadId = await createGuestLead(client, draft.attendee.guest, resolvedLocationId);
       const inserted = await client.query(
         `insert into event_registrations (event_id, lead_id, status)
@@ -542,7 +558,7 @@ async function persistRegistration(
       await client.query('update events set registered = coalesce(registered, 0) + 1 where id = $1', [event.id]);
     }
     const note = await noteSignup(client, followUp, {
-      eventId: event.id, saved: [{ id: registrationId, status }], email: null, unpaid: status === 'registered' && draft.priceCents > 0,
+      eventId: event.id, saved: [{ id: registrationId, status }], email: null, unpaid: status === 'registered' && costsMoney(event, draft.buyer, draft.tierId),
     });
     return { id: registrationId, status, note };
   });
@@ -946,10 +962,10 @@ async function transferRegistration(
     for (const row of [loaded.source, loaded.target]) assertEventSchool(actor, row.location_id);
     const decided = decideMove(loaded, override);
     await writeMove(client, loaded, decided, actor);
-    const spot = loaded.reg.status === 'waitlisted' && decided.status === 'registered';
+    const spot = loaded.reg.status === 'waitlisted' && decided.status === 'registered' ? await loadEventById(client, decided.toEventId) : null;
     return { plan: decided, note: spot ? await noteSignup(client, followUp, {
       eventId: decided.toEventId, saved: [{ id: decided.registrationId, status: 'registered' }], email: null, waitedFor: decided.fromEventName,
-      unpaid: listPrice(loaded.target, loaded.reg.member_id ? 'member' : 'guest') > 0,
+      unpaid: costsMoney(spot, loaded.reg.member_id ? 'member' : 'guest'),
     }) : null };
   });
   // Off the waitlist: that email says it all, so the notice about a move is not sent as well.

@@ -112,8 +112,6 @@ export type TransactionalOutcome = {
   channel: 'email' | 'sms' | null;
   reason: string | null;
   providerMessageId: string | null;
-  /** The addresses it reached, when it was sent to a list of them. */
-  to?: string[];
 };
 
 /**
@@ -684,15 +682,14 @@ async function sendEmailFanout(
   let failed: TransactionalOutcome | null = null;
   let unclear: TransactionalOutcome | null = null;
   let anySuppressed = false;
-  const reached: string[] = [];
   for (const to of tos) {
     const result = await send(deps, spec, 'email', to, subject, body, from);
-    if (result.status === 'sent') { reached.push(to); if (!sent) sent = result; continue; }
+    if (result.status === 'sent') { if (!sent) sent = result; continue; }
     if (result.status === 'suppressed') { anySuppressed = true; continue; }
     if (result.status === 'unclear') unclear = result;
     if (result.status === 'failed' && !failed) failed = result;
   }
-  if (sent) return spec.recipient.emails ? { ...sent, to: reached } : sent;
+  if (sent) return sent;
   if (unclear) return unclear;
   if (failed) return failed;
   if (anySuppressed) return outcome(spec.kind, 'suppressed', null, 'hard_suppressed');

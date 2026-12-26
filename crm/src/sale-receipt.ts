@@ -22,13 +22,13 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { recurringInvoiceNumber } from './billing-plan.ts';
 import { asDay } from './dates.ts';
 import { CrmError } from './errors.ts';
-import { signupOfPayment, signupTold } from './event-signup-email.ts';
+import { emailAnswer, paidEmailKey, signupOfPayment, signupTold, tellEach } from './event-signup-email.ts';
 import { buyerEmail } from './family-payer.ts';
-import { loadMoneyTaken, loadPaidPayment, type PaidPayment } from './money-back.ts';
+import { loadMoneyTaken, loadPaidPayment, saleReceiptKey, type PaidPayment } from './money-back.ts';
 import { recipientKey } from './outbound.ts';
 import { accountEmailDeps, applyPaymentFollowUp, receiptEmailsSending, type FollowUpDeps, type PaymentEvent } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
-import { addPaymentTask, closePaymentTasks } from './payment-tasks.ts';
+import { addPaymentTask, closePaymentTasks, type PaymentTask } from './payment-tasks.ts';
 import { PART_COUNTED, TUITION_KINDS } from './payments-ledger.ts';
 import { assertUuid } from './query.ts';
 import { platformRoleOf } from './scope.ts';
@@ -74,21 +74,20 @@ async function saleFacts(db: Queryable, paid: PaidPayment) {
 }
 
 async function send(db: Queryable, followUp: FollowUpDeps, event: Partial<PaymentEvent> & Pick<PaymentEvent, 'outcome' | 'source' | 'amountCents' | 'on' | 'invoiceNumber' | 'receiptKey' | 'email'>, paid: PaidPayment): Promise<ReceiptStatus> {
-  if (!event.email && !event.emails?.length) return 'no_email';
+  if (!event.email) return 'no_email';
   const { receipt } = await applyPaymentFollowUp(accountEmailDeps(followUp, db), {
     locationId: paid.locationId, memberId: paid.memberId, familyId: paid.familyId, transactionId: null, paidBy: paidWith(paid),
     purpose: paid.lines.map(line => line.description).filter(Boolean).join(', ').slice(0, 120) || 'Payment', ...event,
   });
-  if (receipt?.status === 'sent' || receipt?.status === 'duplicate') return 'sent';
-  if (receipt?.status === 'disabled') return 'off';
-  if (receipt?.status === 'sending') return 'sending';
-  return receipt?.status === 'suppressed' ? 'bounced' : 'not_sent';
+  return emailAnswer(receipt);
 }
 
 type Told = {
   status: ReceiptStatus;
   /** Of several parents, the ones this did not reach. No screen says who, so the morning job looks after them. */
   missed: Array<{ email: string; firstName: string; status: ReceiptStatus }>;
+  /** A sign-up email that one address has and another may not, after the last try. */
+  task?: PaymentTask;
   /** The morning job writes the answer down itself, after its tasks. Until then the next morning looks at this payment again. */
   save?: () => Promise<unknown>;
 };
@@ -140,6 +139,7 @@ async function sendReceiptOf(db: Queryable, followUp: FollowUpDeps | undefined, 
   if (!paymentRef) return only('not_sent');
   let status: ReceiptStatus = 'off';
   let missed: Told['missed'] = [];
+  let task: PaymentTask | undefined;
   /** The morning job still has something to send for this payment. */
   let open = false;
   try {
@@ -161,8 +161,7 @@ async function sendReceiptOf(db: Queryable, followUp: FollowUpDeps | undefined, 
           : paid.lines.map(line => ({ description: line.description || 'Item', qty: line.qty, amountCents: line.amountCents })),
         taxCents: sum('taxCents'), feeCents: sum('feeCents'), givenBackCents,
       };
-      // A card payment keeps its key if the ledger saves it again under another id.
-      const key = `sale:${paid.transactionId || paymentRef}`;
+      const key = saleReceiptKey(paid);
       const allBack = givenBackCents > 0 && givenBackCents >= paid.totalCents;
       const plain = tuition || allBack || (asked && paid.source === 'event' && ['sent', 'before', 'off', 'not_asked'].includes(before!));
       const signup = plain ? null : await signupOfPayment(db, paid);
@@ -178,16 +177,18 @@ async function sendReceiptOf(db: Queryable, followUp: FollowUpDeps | undefined, 
         }
       } else if (allBack) status = 'not_asked'; // "Thank you for your payment" now would only confuse them.
       else if (signup) {
-        status = await send(db, followUp!, { ...receipt, ...words, email: null, emails: signup.emails, receiptKey: key }, paid);
-        // The family still has to be told the day and the time, so the morning job tries this one again too.
-        open = !how.last && !!signup.noteId && status === 'not_sent';
+        const told = await tellEach(signup.emails, email => send(db, followUp!, { ...receipt, ...words, email, receiptKey: paidEmailKey(paid, email, signup.buyer) }, paid));
+        status = told.status;
+        // The family still has to be told the day and the time, so the morning job tries this one again too, also when only one address missed it.
+        open = !how.last && told.missed.length > 0 && (status === 'sent' || (status === 'not_sent' && signup.noteIds.length > 0));
+        if (how.last && status === 'sent' && told.missed.length) task = { key: `signup-email:${paymentRef}`, locationId: paid.locationId, memberId: paid.memberId, paymentRef, invoiceNumber: paid.invoiceNumber, ...signup.missedTask(told.to, told.missed) };
       } else ({ status, missed } = await toEach(db, paid, tuition, false, (email, who) => send(db, followUp!, { ...receipt, email, receiptKey: `${key}${who}` }, paid)));
-      if (signup?.noteId && status === 'sent') await signupTold(db, signup.noteId);
+      if (signup && status === 'sent' && !open) await signupTold(db, signup.noteIds);
     }
     const waits = open || (!how.last && (missed.length > 0 || (how.online === true && NOT_REACHED.has(status))));
     if (status !== 'sending' && !waits && (!asked || status === 'sent')) {
       const save = () => db.query(`update manual_payments set receipt_status = $2 where payment_ref = $1 and entry_type = 'payment' and receipt_status is distinct from 'sent'`, [paymentRef, status]);
-      if (how.last) return { status, missed, save };
+      if (how.last) return { status, missed, task, save };
       await save();
     }
     return { status, missed };
@@ -274,12 +275,13 @@ export async function sendLateSaleReceipts(db: Queryable, followUp: FollowUpDeps
     const refund = row.entry_type !== 'payment';
     const paid = await loadPaidPayment(db, { paymentRef: String(refund ? row.refund_of : row.ref) });
     if (!paid) continue;
-    const { status, missed, save } = refund
+    const { status, missed, task, save } = refund
       ? await sendRefundOf(db, followUp, paid, {
         kind: row.entry_type as 'refund' | 'void', amountCents: Number(row.cents), on: asDay(row.paid_on)!, invoiceNumber: row.invoice_number as string | null, claimKey: String(row.claim_key),
       }, true)
       : await sendReceiptOf(db, followUp, paid.paymentRef, { last: true });
     if (status === 'sent') sent += 1;
+    if (task) await addPaymentTask(db, task);
     for (const parent of missed) {
       await addPaymentTask(db, missedReceiptTask({
         ref: String(row.ref), locationId: paid.locationId, memberId: paid.memberId, paymentRef: paid.paymentRef, invoiceNumber: paid.invoiceNumber,
