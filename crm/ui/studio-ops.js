@@ -789,6 +789,81 @@
       '<div class="vital-trends" data-range="' + range + '">' + cards + '</div>';
   }
 
+  /** Go Ninja Today: revenue by month, and After School kids or parties when the answer has them. */
+  function ninjaTrendsHtml(ctx) {
+    var esc = ctx.esc;
+    var liveToday = ctx.ui && ctx.ui.crmToday ? ctx.ui.crmToday : null;
+    if (ctx.ui && ctx.ui.crmTodayError) return '<section class="pulse vital gn-numbers" aria-label="Go Ninja numbers"><p class="quiet">Trends did not load.</p></section>';
+    if (!liveToday) return '';
+    var months = Array.isArray(liveToday.months) ? liveToday.months : [];
+    if (!months.length) return '';
+    var noMoney = liveToday.revenueCents == null;
+    var range = ctx.ui && ctx.ui.vitalRange === 12 ? 12 : 6;
+    var rows = months.slice(-range);
+    var openId = ctx.ui && ctx.ui.vitalOpen || '';
+    var ids = ctx.locations || [];
+    var place = ids.length === 1 ? ((SCHOOLS[ids[0]] && SCHOOLS[ids[0]].short) || ids[0]) : 'Both locations';
+    function finite(value) { return typeof value === 'number' && isFinite(value); }
+    function monthOf(row) { return row.yearLabel || trendMonthMeta(row.key).yearLabel; }
+    function labelOf(row) { return row.label && row.label.length > 2 ? row.label : trendMonthMeta(row.key).label; }
+    var metrics = [];
+    if (!noMoney && rows.every(function (row) { return finite(row.revenueCents); })) {
+      metrics.push({ id: 'revenue', title: 'Total revenue' + revenueOnly(liveToday), kind: 'bar', good: 'up', pick: function (row) { return row.revenueCents; }, text: function (row) { return moneyText(row.revenueCents); }, tip: function (row) { return moneyText(row.revenueCents); } });
+    }
+    if (rows.every(function (row) { return finite(row.afterSchoolKids); })) {
+      metrics.push({ id: 'afterschool', title: 'After School kids', kind: 'line', good: 'up', pick: function (row) { return row.afterSchoolKids; }, text: function (row) { return String(row.afterSchoolKids); }, tip: function (row) { return String(row.afterSchoolKids) + ' kids'; } });
+    }
+    if (rows.every(function (row) { return finite(row.parties); })) {
+      metrics.push({ id: 'parties', title: 'Parties', kind: 'line-ink', good: 'up', pick: function (row) { return row.parties; }, text: function (row) { return String(row.parties); }, tip: function (row) { return String(row.parties) + (row.parties === 1 ? ' party' : ' parties'); } });
+    }
+    if (!metrics.length) return '';
+    var cards = metrics.map(function (metric) {
+      var last = rows[rows.length - 1];
+      var prior = rows.length > 1 ? rows[rows.length - 2] : null;
+      var open = openId === metric.id;
+      var chosenKey = ctx.ui && ctx.ui.vitalPoint;
+      var chosen = rows.filter(function (row) { return row.key === chosenKey; })[0] || last;
+      var took = metric.id === 'revenue' ? collectedOf(last) : null;
+      var expand = '';
+      if (open) {
+        var parts = metric.id === 'revenue' ? collectedPartsHtml(esc, chosen) : '';
+        var hits = rows.map(function (row) {
+          var on = row.key === chosen.key ? ' on' : '';
+          return '<button type="button" class="' + on.trim() + '" data-act="vital-point" data-id="' + metric.id + '" data-month="' + esc(row.key) + '" data-value="' + esc(metric.tip(row)) + '" aria-label="' + esc(monthOf(row) + ', ' + metric.tip(row)) + '" aria-pressed="' + (on ? 'true' : 'false') + '"></button>';
+        }).join('');
+        var axis = rows.map(function (row) { return '<span>' + esc(labelOf(row)) + '</span>'; }).join('');
+        expand = '<div class="vital-expand"><div class="vital-plot">' + trendSvg(metric.kind, rows, metric.pick, true) +
+          '<div class="vital-hits" style="--n:' + rows.length + '">' + hits + '</div></div>' +
+          '<div class="vital-axis" style="--n:' + rows.length + '">' + axis + '</div>' +
+          '<p class="vital-readout">' + esc(monthOf(chosen)) + (parts ? '' : ' · ' + esc(metric.tip(chosen))) + '</p>' + parts + '</div>';
+      }
+      var sparkHits = rows.map(function (row) {
+        return '<span class="vital-hit"><span class="vital-tip">' + esc(labelOf(row)) + ' · ' + esc(metric.tip(row)) + '</span></span>';
+      }).join('');
+      var spark = '<span class="vital-spark">' + trendSvg(metric.kind, rows, metric.pick, false) +
+        '<span class="spark-hits" style="--n:' + rows.length + '" aria-hidden="true">' + sparkHits + '</span></span>';
+      return '<article class="vital-card' + (open ? ' open' : '') + (metric.kind === 'line-ink' ? ' ink' : '') + '" data-metric="' + metric.id + '">' +
+        '<button type="button" class="vital-card-hit" data-act="vital-card" data-id="' + metric.id + '" aria-expanded="' + (open ? 'true' : 'false') + '">' +
+        '<span class="vital-k">' + esc(metric.title) + '</span>' +
+        '<span class="vital-top"><strong>' + esc(metric.text(last)) + '</strong>' +
+        (prior ? trendDelta(esc, metric.pick(last), metric.pick(prior), metric.good) : '') + '</span>' +
+        (took ? '<span class="vital-also">Total collected <b>' + esc(moneyText(took.totalCents)) + '</b></span>' : '') +
+        (open ? '' : spark) +
+        '<span class="vital-hint"><span class="vital-hint-tap">' + (open ? 'Tap to close' : 'Tap for months') + '</span><span class="vital-hint-hover">Hover a bar for its month</span></span></button>' +
+        expand + '</article>';
+    }).join('');
+    var sixOn = range === 6;
+    var tookNow = !noMoney ? collectedOf(liveToday) : null;
+    var tile = noMoney || !finite(liveToday.revenueCents) ? '' : '<div class="kpis vital-kpis vital-today"><div class="kpi"><span>' + esc('Revenue this month' + revenueOnly(liveToday)) + '</span><strong>' + esc(moneyText(liveToday.revenueCents)) + '</strong>' +
+      (tookNow ? '<span class="kpi-also">Total collected ' + esc(moneyText(tookNow.totalCents)) + '</span>' : '') + '</div></div>';
+    return '<section class="pulse vital gn-numbers" aria-label="Go Ninja numbers"><div class="pulse-head"><h2>Numbers</h2><p class="meta">' + esc(place) + '. Revenue and the lists come from the live CRM.</p></div>' +
+      '<div class="vital-feature"><div class="vital-tools"><div class="segment vital-range" role="group" aria-label="Trend range">' +
+      '<button type="button" class="' + (sixOn ? 'on' : '') + '" data-act="vital-range" data-months="6" aria-pressed="' + (sixOn ? 'true' : 'false') + '">6 mo</button>' +
+      '<button type="button" class="' + (sixOn ? '' : 'on') + '" data-act="vital-range" data-months="12" aria-pressed="' + (sixOn ? 'false' : 'true') + '">12 mo</button></div>' +
+      '<p class="vital-sample"><strong>Live trend data.</strong> ' + esc((noMoney ? 'The lists' : 'Revenue and the lists') + ' at ' + place + ' come from the live CRM.') + '</p></div>' +
+      '<div class="vital-trends" data-range="' + range + '">' + cards + '</div>' + tile + '</div></section>';
+  }
+
   function pulseHtml(ctx) {
     var esc = ctx.esc;
     var picked = scopeNow(ctx);
@@ -1553,6 +1628,7 @@
     scoreAttempt: scoreAttempt,
     testingReadiness: testingReadiness,
     pulseHtml: pulseHtml,
+    ninjaTrendsHtml: ninjaTrendsHtml,
     vitalSeries: vitalSeries,
     switcher: switcher,
     line: line,

@@ -38,10 +38,10 @@ test('live desk index cache-busts every script and stylesheet', () => {
   const assets = [...html.matchAll(/\b(?:href|src)="(\.\/[^"]+)"/g)].map((row) => row[1]);
   assert.ok(assets.length >= 20);
   // One tag for all of them, so that a page never runs with a new file beside an old one.
-  for (const asset of assets) assert.match(asset, /\?v=20270107-navbadge$/, asset);
-  for (const file of ['staff.js', 'party-desk.js', 'member-top.js', 'owner-numbers.js', 'class-limits.js', 'memberships-desk.js', 'pos-card.js']) assert.ok(assets.includes(`./ui/${file}?v=20270107-navbadge`), file);
+  for (const asset of assets) assert.match(asset, /\?v=20270108-schoolwaiver$/, asset);
+  for (const file of ['staff.js', 'party-desk.js', 'member-top.js', 'owner-numbers.js', 'class-limits.js', 'memberships-desk.js', 'pos-card.js']) assert.ok(assets.includes(`./ui/${file}?v=20270108-schoolwaiver`), file);
   // The files of the two sides are in the same list, with the same tag.
-  for (const file of ['side.js', 'side.css', 'goninja-pages.css', 'gn-kid.js', 'goninja-home.js', 'after-school.js', 'camps-desk.js', 'growth-desk.js', 'retention-radar.js', 'live-pages.js', 'portal.js', 'message-center.js', 'party-desk.css', 'transactions-desk.js', 'settings-desk.js', 'pos-desk.js', 'upcoming-payment.js', 'live-desk-data.js', 'studio-ops.js']) assert.ok(assets.includes(`./ui/${file}?v=20270107-navbadge`), file);
+  for (const file of ['side.js', 'side.css', 'goninja-pages.css', 'gn-kid.js', 'goninja-home.js', 'after-school.js', 'camps-desk.js', 'growth-desk.js', 'retention-radar.js', 'live-pages.js', 'portal.js', 'message-center.js', 'party-desk.css', 'transactions-desk.js', 'settings-desk.js', 'pos-desk.js', 'upcoming-payment.js', 'live-desk-data.js', 'studio-ops.js']) assert.ok(assets.includes(`./ui/${file}?v=20270108-schoolwaiver`), file);
   // Each file is there once.
   assert.equal(new Set(assets).size, assets.length);
 });

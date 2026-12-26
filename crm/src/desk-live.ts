@@ -6,7 +6,9 @@
 import { ATTENDANCE_VISITS, ORDINARY_CLASS } from './attendance-days.ts';
 import { assertStaff, canSeeLocation, forMoney, moneyPart, moneyReaches, statusShown, type Actor } from './auth.ts';
 import { canMarkCame } from './auto-checkin.ts';
+import { isGoNinjaAfterschool } from './billing.ts';
 import { readSide, sideSchools } from './brand-side.ts';
+import { AFTER_SCHOOL_AT } from './gn-words.ts';
 import { addSums, collectedOf, GYMDESK_PAYMENT_ROWS, GYMDESK_SHOP_ROWS, LEDGER_ROWS, MONEY_SUMS, NO_MONEY, readSums, type MoneySums } from './collected-revenue.ts';
 import { joinedSql } from './owner-numbers.ts';
 import { leftSql, trainsNowSql } from './students-now.ts';
@@ -222,6 +224,74 @@ async function countWhere(pool: SqlPool, sql: string, params: unknown[]): Promis
   return num(rows[0]?.n);
 }
 
+/**
+ * After School kids at the end of each month, from memberships that covered that month.
+ * Only Waunakee has After School. A missing table leaves the series out.
+ */
+async function ninjaAfterSchoolByMonth(pool: SqlPool, scope: string[] | null, months: string[], asOf: string): Promise<Map<string, number> | null> {
+  if (scope && !scope.includes(AFTER_SCHOOL_AT)) return null;
+  try {
+    const rows = (await pool.query(
+      `select mm.member_id::text as member_id, ms.started_on::text as started_on, ms.ends_on::text as ends_on,
+              p.name as plan_name,
+              (select s.plan_name from imported_billing_schedules s
+                where s.membership_id = ms.id and s.location_id = ms.location_id
+                order by (s.gymdesk_missing_at is null) desc, s.imported_at desc, s.id limit 1) as line_plan
+         from memberships ms
+         join membership_members mm on mm.membership_id = ms.id
+         join members m on m.id = mm.member_id
+         left join plans p on p.id = ms.plan_id
+        where ms.location_id = $1
+          and m.status::text not in ('cancelled', 'inactive')`,
+      [AFTER_SCHOOL_AT],
+    )).rows;
+    const kids = rows.filter(row => isGoNinjaAfterschool(AFTER_SCHOOL_AT, String(row.line_plan || row.plan_name || '')));
+    const out = new Map<string, number>();
+    for (const key of months) {
+      const start = key + '-01';
+      const end = monthEnd(key) < asOf ? monthEnd(key) : asOf;
+      const seen = new Set<string>();
+      for (const kid of kids) {
+        const started = String(kid.started_on || '');
+        const ended = kid.ends_on ? String(kid.ends_on) : '';
+        if (started && started > end) continue;
+        if (ended && ended < start) continue;
+        seen.add(String(kid.member_id));
+      }
+      out.set(key, seen.size);
+    }
+    return out;
+  } catch (err) {
+    if (missingSchema(err)) return null;
+    throw err;
+  }
+}
+
+/** Booked parties in each month, by the Chicago day of the party. A missing table leaves the series out. */
+async function ninjaPartiesByMonth(pool: SqlPool, scope: string[] | null, start: string, end: string, asOf: string): Promise<Map<string, number> | null> {
+  try {
+    const rows = (await pool.query(
+      `select to_char((coalesce(b.party_starts_at, s.starts_at) at time zone 'America/Chicago'), 'YYYY-MM') as month,
+              count(*)::int as n
+         from party_bookings b
+         join party_slots s on s.id = b.slot_id
+        where b.status not in ('cancelled', 'canceled')
+          and ($1::text[] is null or s.location_id = any ($1::text[]))
+          and (coalesce(b.party_starts_at, s.starts_at) at time zone 'America/Chicago')::date >= $2::date
+          and (coalesce(b.party_starts_at, s.starts_at) at time zone 'America/Chicago')::date < $3::date
+          and (coalesce(b.party_starts_at, s.starts_at) at time zone 'America/Chicago')::date <= $4::date
+        group by 1`,
+      [scope, start, end, asOf],
+    )).rows;
+    const out = new Map<string, number>();
+    for (const row of rows) out.set(String(row.month), num(row.n));
+    return out;
+  } catch (err) {
+    if (missingSchema(err)) return null;
+    throw err;
+  }
+}
+
 export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLSearchParams): Promise<{ status: number; body: unknown }> {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
@@ -405,18 +475,19 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
 
   const thisMonth = money?.get(months[months.length - 1]) || NO_MONEY;
   const activeSeries = reconstructActiveMonths(members, months, enrolledMap, canceledMap);
+  const ninja = readSide(search) === 'goninja';
+  const afterSchool = ninja ? await ninjaAfterSchoolByMonth(pool, scope, months, asOf) : null;
+  const parties = ninja ? await ninjaPartiesByMonth(pool, scope, trendStart, window.nextStart, asOf) : null;
   const series = months.map((key, index) => {
     const newEnrollments = enrolledMap.get(key) || 0;
     const cancels = canceledMap.get(key) || 0;
     const trials = trialsMap.get(key) || 0;
     const leads = leadsMap.get(key) || 0;
     const activeStudents = activeSeries[index] || 0;
-    return {
+    const row: Record<string, unknown> = {
       key,
       label: key.slice(5),
       activeStudents,
-      revenueCents: money?.get(key)?.cents || 0,
-      collected: money && collectedOf(money.get(key) || NO_MONEY),
       newEnrollments,
       cancels,
       trials,
@@ -424,6 +495,14 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       attritionPct: attritionPct(cancels, activeStudents),
       conversionPct: trials > 0 ? Math.round(((joinedMap.get(key) || 0) / trials) * 1000) / 10 : 0,
     };
+    // LVLUP keeps the answer it had: a month without Revenue still has 0. Go Ninja leaves money out.
+    if (!ninja || money) {
+      row.revenueCents = money?.get(key)?.cents || 0;
+      row.collected = money && collectedOf(money.get(key) || NO_MONEY);
+    }
+    if (afterSchool) row.afterSchoolKids = afterSchool.get(key) || 0;
+    if (parties) row.parties = parties.get(key) || 0;
+    return row;
   });
 
   const schools = await safeQuery(

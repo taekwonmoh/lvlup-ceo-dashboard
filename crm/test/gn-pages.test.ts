@@ -222,6 +222,29 @@ test('a login that may not enroll has no Enroll button', async () => {
   }
 });
 
+test('Today shows Go Ninja revenue by month, with 6 months and 12 months, above the other cards', async () => {
+  const page = await boot('#today', {}, 'all');
+  page.has('Total revenue');
+  page.has('Total collected');
+  page.has('Revenue this month');
+  page.has('After School kids');
+  page.has('Parties');
+  page.has('6 mo');
+  page.has('12 mo');
+  assert.match(page.html(), /data-range="6"/);
+  assert.equal(/Attrition rate|Trials who became members|Active students/.test(page.text()), false);
+  assert.ok(page.html().indexOf('gn-numbers') < page.html().indexOf('gn-stats'), 'numbers sit above the other cards');
+  await page.press('vital-range', { 'data-months': '12' });
+  assert.match(page.html(), /data-range="12"/);
+  const one = await boot('#today', {}, 'goninjaV');
+  one.has('Total revenue');
+  assert.equal(one.text().includes('After School kids'), false);
+  const hidden = await boot('#today', { may: { facts: true, takeOffMayNot: true, pickupNames: true, money: false, same: true } }, 'all');
+  assert.equal(/Total revenue|Total collected|Revenue this month/.test(hidden.text()), false);
+  hidden.has('After School kids');
+  hidden.has('5 After-school kids today');
+});
+
 test('Today shows who comes, the party, what needs a look and what is next, each with one button', async () => {
   const page = await boot('#today', {}, 'all');
   page.has('5 After-school kids today');

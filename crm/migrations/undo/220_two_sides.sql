@@ -1,5 +1,6 @@
 -- Takes back 220_two_sides.sql. Not run by migrate: this folder is only for undoing by hand.
 -- Undo 223, 222 and 221 first. It stops, and changes nothing, while the sides are on for anyone.
+-- The list of named logins (232) is a column of this table, so it goes with it, and 232 is forgotten too.
 
 begin;
 set local lock_timeout = '5s';
@@ -13,5 +14,5 @@ end $guard$;
 
 drop table if exists crm_sides;
 
-delete from schema_migrations where name = '220_two_sides.sql';
+delete from schema_migrations where name in ('220_two_sides.sql', '232_sides_named_logins.sql');
 commit;

@@ -304,3 +304,30 @@ test('a parent token with no staff claim gets family ids from the directory', as
   assert.deepEqual(staff.json.familyIds, ['fam_sample', 'fam_other']);
   assert.equal(lookups, 1, 'a staff claim still loads family ids for a parent who is also staff');
 });
+
+test('only email_verified true in the signed token marks the sign-in email as verified, on every way to a login', async () => {
+  const { publicKey, privateKey } = makeKeyPair();
+  const certs = { k: spkiPemFromX509(certPemFor(publicKey)) };
+  const staffRow = (email: string) => ({ role: 'staff' as const, email, locationIds: ['goninjaW'], familyIds: [], memberId: null, canFinance: false, platformRole: 'school_lead' as const, exp: 0 });
+  const ways = {
+    claim: createFirebaseVerifier({ projectId: PROJECT, certProvider: { getCerts: async () => certs } }),
+    staffRow: createFirebaseVerifier({ projectId: PROJECT, certProvider: { getCerts: async () => certs }, lookupStaff: async email => staffRow(email) }),
+    parent: createFirebaseVerifier({ projectId: PROJECT, certProvider: { getCerts: async () => certs }, lookupParent: async () => ({ role: 'guardian', familyIds: ['fam_sample'], memberId: null }) }),
+    parked: createFirebaseVerifier({ projectId: PROJECT, certProvider: { getCerts: async () => certs }, parkedAllowlist: new Set(['lead@example.test']) }),
+  };
+  const claims = { email: 'Lead@Example.test', crm: { role: 'staff', schools: ['goninjaW'] } };
+  for (const [name, verify] of Object.entries(ways)) {
+    const actor = await verify(idToken(privateKey, 'k', claims));
+    assert.deepEqual([actor.email, actor.emailVerified], ['lead@example.test', true], name);
+    // Sign-in still takes a token without the claim, as before. It is only not marked.
+    for (const mark of [undefined, null, 'true', 1]) {
+      const plain = await verify(idToken(privateKey, 'k', { ...claims, email_verified: mark }));
+      assert.deepEqual([plain.email, 'emailVerified' in plain], ['lead@example.test', false], `${name} ${String(mark)}`);
+    }
+    await assert.rejects(verify(idToken(privateKey, 'k', { ...claims, email_verified: false })), (err: any) => err.status === 401, name);
+  }
+  // The mark is for the Worker's own checks. /v1/me answers with the keys it had before.
+  const me = await call('/v1/me', flags(), { token: idToken(privateKey, 'k', claims), verifyFirebase: ways.claim });
+  assert.deepEqual([me.status, me.json.email, 'emailVerified' in me.json], [200, 'lead@example.test', false]);
+  assert.deepEqual(Object.keys(me.json).sort(), ['canFinance', 'email', 'exp', 'familyIds', 'locationIds', 'memberId', 'platformRole', 'role', 'roleAssumed']);
+});

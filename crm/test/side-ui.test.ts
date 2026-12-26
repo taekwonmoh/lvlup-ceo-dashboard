@@ -41,6 +41,12 @@ test('a saved side is forgotten when the login has no sides, and the page asks a
 test('an owner starts at Both and sees the same page with the switch on it', async () => {
   const { desk, S, html, text } = await boot('#today');
   assert.match(html(), /id="sd-btn-rail"[^>]*aria-expanded="false"[^>]*aria-label="Both\. Change to another side"/);
+  const rail = /id="sd-btn-rail"[\s\S]*?<\/button>/.exec(html());
+  assert.ok(rail);
+  assert.match(rail![0], /class="sd-pair"/);
+  assert.match(rail![0], /sd-logo lv/);
+  assert.match(rail![0], /sd-logo go/);
+  assert.equal(rail![0].includes('sd-both'), false);
   assert.match(html(), /id="school-scope"/);
   assert.equal(S.calls.some((row: any) => row.query.includes('side=')), false);
   desk.click('sd-menu', { 'data-where': 'rail' });
@@ -177,6 +183,13 @@ test('a login with one location has no location buttons to press', async () => {
   assert.equal(html().includes('data-act="sd-pick"'), false);
   assert.match(text(), /Go Ninja Verona/);
   assert.equal(html().includes('#afterschool'), false);
+});
+
+test('on a phone Both stays the word Both, with no logo on the light button', async () => {
+  const { html } = await boot('#today', ninja(), {}, 375);
+  assert.match(html(), /id="sd-btn-phone"[^>]*aria-label="Both\. Change to another side"/);
+  assert.match(html(), /class="sd-both">Both</);
+  assert.equal(/sd-btn-phone[\s\S]*sd-logo/.test(html().slice(html().indexOf('sd-btn-phone'), html().indexOf('sd-btn-phone') + 400)), false);
 });
 
 test('a phone has the small switch at the top, five buttons at the bottom, and the switch again in More', async () => {
