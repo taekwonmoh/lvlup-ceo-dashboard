@@ -4,6 +4,8 @@
 .gn-quiet { color: #5f5f66; font-size: 13px; line-height: 1.4; }
 .gn-missing { color: #5f5f66; font-size: 14px; }
 p.gn-quiet { margin: 6px 0; }
+p.gn-quiet:empty { display: none; }
+.gn-phone { white-space: nowrap; }
 .gn-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px 16px; margin: 0 0 14px; }
 body[data-app="staff"] .gn-head h1 { margin: 0; font-size: 26px; line-height: 1.15; }
 body[data-app="staff"] .gn-head .lede { margin: 4px 0 0; font-size: 15px; color: #5f5f66; }
@@ -239,6 +241,10 @@ p.gn-count { margin: 12px 0 2px; }
 .gn-said { font-size: 14px; font-style: italic; overflow-wrap: anywhere; }
 .gn-rule { margin: 10px 0; padding: 12px 14px; border-radius: 12px; background: #f3f3f4; font-size: 15px; line-height: 1.45; overflow-wrap: anywhere; }
 .gn-rule > strong { display: block; margin: 0 0 2px; }
+/* The rule of one program, when a page names more than one. */
+.gn-rule-of { display: block; }
+.gn-rule-of + .gn-rule-of { margin-top: 8px; }
+.gn-rule-of > strong { display: block; }
 .gn-rule.back { background: #e6f5ec; }
 .gn-rule.ask { background: #fff1d6; }
 .gn-pay h3 { margin-top: 4px; }

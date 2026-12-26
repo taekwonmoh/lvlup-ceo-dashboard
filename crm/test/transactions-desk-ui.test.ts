@@ -486,6 +486,11 @@ test('the refund window opens from another page with the amount and the reason f
   assert.match(good.page.calls[0].path, /q=pos1/);
   assert.match(good.page.calls[0].path, /locationId=goninjaW/);
   assert.match((await open({}, { amountCents: 99999 })).html, /value="21\.10"/);
+  // The other page read this payment before $5 went back: no window, so what is kept is never offered as owed.
+  const old = await open({ refundableCents: ROW.amountCents - 500 }, { wentBackCents: 0 });
+  assert.match(old.problem, /went back on this payment meanwhile/);
+  assert.equal(old.html, '');
+  assert.equal((await open({ refundableCents: ROW.amountCents - 500 }, { wentBackCents: 500 })).problem, '');
   assert.match((await open({ paymentRef: 'another' })).problem, /was not found in the payment history/);
   assert.match((await open({ canRefund: false, waitingCents: 100 })).problem, /no clear answer yet/);
   const refused = await open({ canRefund: false });

@@ -123,7 +123,19 @@
     var care = '<label for="gc-' + id + 'allergies">' + (kid.found ? 'A new allergy or medical note' : 'Allergies and medical') + '<textarea id="gc-' + id + 'allergies" data-fresh rows="2" maxlength="500"' + (v.noAllergies || B.busy ? ' disabled' : '') + '>' + ctx.esc(v.allergies || '') + '</textarea></label>' + (kid.found ? '' : tick(ctx, id + 'noAllergies', v.noAllergies, 'The parent says: no allergies.')) +
       '<div class="gn-two">' + box(ctx, id + 'emergencyName', 'Emergency contact', v.emergencyName) + box(ctx, id + 'emergencyPhone', 'Their phone', v.emergencyPhone, ' type="tel" inputmode="tel" maxlength="30"') + '</div><div class="gn-two">' +
       box(ctx, id + 'pickName', 'Who else can pick up', v.pickName) + box(ctx, id + 'pickPhone', 'Their phone', v.pickPhone, ' type="tel" inputmode="tel" maxlength="30"') + '</div><div class="gn-two">' + box(ctx, id + 'noName', 'Who may NOT pick up <small>First and last name</small>', v.noName) + box(ctx, id + 'noNote', 'Why, if they say', v.noNote, ' maxlength="200"') + '</div>';
-    return '<section class="gn-card">' + head + who + datesHtml(ctx, kid) + (kid.found && !kid.more ? k.button(ctx, 'gc-more', 'Add an allergy or a pickup person', { 'data-ref': kid.ref }, 'textbtn') : '<h3>Allergies and pickup</h3><p class="gn-quiet">' + (kid.found ? 'What is on file stays. This is added.' : 'No time on the phone? Leave it empty. The family gets a private page for it, and the list says “' + k.NOTHING + '” until then.') + '</p>' + care) + '</section>';
+    return '<section class="gn-card">' + head + who + youngHtml(ctx, kid) + creditHtml(ctx, kid) + datesHtml(ctx, kid) + (kid.found && !kid.more ? k.button(ctx, 'gc-more', 'Add an allergy or a pickup person', { 'data-ref': kid.ref }, 'textbtn') : '<h3>Allergies and pickup</h3><p class="gn-quiet">' + (kid.found ? 'What is on file stays. This is added.' : 'No time on the phone? Leave it empty. The family gets a private page for it, and the list says “' + k.NOTHING + '” until then.') + '</p>' + care) + '</section>';
+  }
+  /** The first day this child is booked for, and how old the child is then. The desk may book a younger child: this only says so. */
+  function youngWords(ctx, kid) {
+    var from = kid.dates.map(function (id) { var s = camps().find(ctx, id); return s ? s.from : ''; }).filter(Boolean).sort()[0] || ctx.today;
+    return kit().youngWords(text(kid.found ? kid.found.first : kid.v.first), kid.found ? kid.found.birthDate : kid.v.birthDate, kid.found ? kid.found.age : kid.v.age, from);
+  }
+  function youngHtml(ctx, kid) { return '<p class="gn-quiet" id="gc-' + kid.ref + '-young" aria-live="polite">' + ctx.esc(youngWords(ctx, kid)) + '</p>'; }
+  /** A child with a free credit needs no card for that date. */
+  function creditHtml(ctx, kid) {
+    return kid.found && desk().creditsFor ? desk().creditsFor(ctx, kid.found).map(function (one) {
+      return '<p class="gn-rule ask"><strong>' + ctx.esc(kid.found.first) + ' has a free credit</strong>' + ctx.esc(one.words) + ' ' + kit().button(ctx, 'gb-credit', 'Use it, no card', { id: 'gb-credit-c-' + one.id, 'data-id': one.id }, 'textbtn') + '</p>';
+    }).join('') : '';
   }
   function datesHtml(ctx, kid) {
     var row = camps().data(ctx);
@@ -161,6 +173,16 @@
       return '<dt>' + ctx.esc(line.name) + '<span class="gn-quiet">' + ctx.esc([names[line.ref] || line.child, line.when, line.offWords].filter(Boolean).join(' · ')) + '</span></dt><dd>' + ctx.money(line.cents) + (line.offCents ? '<s class="gn-quiet">' + ctx.money(line.listCents) + '</s>' : '') + '</dd>';
     }).join('') + (q.cardFeeCents ? '<dt>Card fee</dt><dd>' + ctx.money(q.cardFeeCents) + '</dd>' : '') + '<dt class="sum">Total</dt><dd class="sum">' + ctx.money(q.totalCents) + '</dd></dl>';
   }
+  /** What a family gets back, for the programs in this booking. All of them until a date is chosen. */
+  function rulesHtml(ctx, body) {
+    if (!body) return 'Loading.';
+    if (!body.refundRules) return ctx.esc(body.refundWords);
+    var kinds = {};
+    B.kids.forEach(function (kid) { kid.dates.forEach(function (id) { var s = camps().find(ctx, id); if (s) kinds[s.kind] = true; }); });
+    var some = body.refundRules.filter(function (rule) { return rule.kinds.some(function (kind) { return kinds[kind]; }); });
+    if (some.length === 1) return ctx.esc(some[0].words);
+    return (some.length ? some : body.refundRules).map(function (rule) { return '<span class="gn-rule-of"><strong>' + ctx.esc(rule.name) + '</strong> ' + ctx.esc(rule.words) + '</span>'; }).join('');
+  }
   function payCfg(ctx) { return B.place ? kit().ask(ctx, 'pay|' + B.place, '/v1/goninja/pay-config?locationId=' + encodeURIComponent(B.place)) : null; }
   function cardHtml(ctx) {
     var cfg = payCfg(ctx);
@@ -196,7 +218,7 @@
       B.kids.map(function (kid, n) { return kidHtml(ctx, kid, n); }).join('') + (B.kids.length < 6 ? k.button(ctx, 'gc-add', 'Add another child', { id: 'gc-add', disabled: B.busy }, 'big gn-add') : '') +
       '<section class="gn-card"><h2>Who is calling?</h2>' + box(ctx, 'b-name', 'Parent’s name', B.buyer.name) + '<div class="gn-two">' + box(ctx, 'b-phone', 'Phone', B.buyer.phone, ' type="tel" inputmode="tel" maxlength="30"') + box(ctx, 'b-email', 'Email', B.buyer.email, ' type="email" inputmode="email" maxlength="120"') + '</div><p class="gn-quiet">No email? Type contact@letsgoninja.com. A child in After School gets that price by itself.</p></section><section class="gn-card">' + specialHtml(ctx) + '</section>' +
       '</div><aside class="gn-card gn-pay-card"><h2>Price and payment</h2><div aria-live="polite">' + priceHtml(ctx) + '</div>' +
-      '<div class="gn-rule"><strong>Tell the family</strong>' + ctx.esc(first ? first.refundWords : 'Loading.') + '</div>' + tick(ctx, 'told', B.told, 'I told them, and they agree.') + cardHtml(ctx) +
+      '<div class="gn-rule"><strong>Tell the family</strong>' + rulesHtml(ctx, first) + '</div>' + tick(ctx, 'told', B.told, 'I told them, and they agree.') + cardHtml(ctx) +
       '<div id="gc-error" tabindex="-1">' + (B.error && !B.at ? '<p class="gn-wrong box" role="alert">' + ctx.icon('alert') + '<span>' + ctx.esc(B.error) + '</span></p>' : '') + '</div>' +
       k.button(ctx, 'gc-pay', B.busy ? 'Working. Keep this page open' : B.quote ? 'Take ' + ctx.money(B.quote.totalCents) : 'Take the payment', { id: 'gc-pay', disabled: !ready }, 'big primary gn-take') + '</aside></div>';
   }
@@ -462,6 +484,8 @@
       kid.v[part[1]] = target.type === 'checkbox' ? target.checked : target.value;
       if (target.type === 'checkbox') { if (target.checked) kid.v.allergies = ''; ctx.render(); }
       if (part[1] === 'first' || part[1] === 'last') price(ctx, true);
+      var young = el('gc-' + kid.ref + '-young');
+      if (young) young.textContent = youngWords(ctx, kid);
     }
     return true;
   }

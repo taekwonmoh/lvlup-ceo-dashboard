@@ -161,8 +161,25 @@
     var other = names.filter(function (name, at) { return name.toLowerCase() !== low && names.indexOf(name) === at; });
     return other.length ? other.join(' and ') + ', maybe the same child,' : 'Another ' + fullName(kid) + ' on file';
   }
-  /** "Other note" in the form: an inhaler in the bag, or a second parent. Wherever the child is on a list. */
-  function noteHtml(ctx, kid) { return kid.note ? '<span class="gn-note"><strong>Note:</strong> ' + ctx.esc(kid.note).replace(/\n+/g, '<br>') + '</span>' : ''; }
+  /** "Other note" in the form: an inhaler in the bag, or a second parent. Wherever the child is on a list, always
+   *  under the allergies and who may NOT pick up. A long one is shortened, and one tap shows all of it. */
+  var SHORT = 160;
+  var allOf = {};
+  function noteHtml(ctx, kid) {
+    if (!kid.note) return '';
+    var id = String(kid.kidId || kid.memberId || '');
+    var lines = kid.note.split(/\n+/).filter(Boolean);
+    var long = kid.note.length > SHORT || lines.length > 2;
+    var words = long && !allOf[id] ? lines.slice(0, 2).join('\n').slice(0, SHORT).replace(/\s+\S*$/, '') + ' …' : kid.note;
+    return '<span class="gn-note"><strong>Note:</strong> ' + ctx.esc(words).replace(/\n+/g, '<br>') + '</span>' + (long ? button(ctx, 'gk-note', (allOf[id] ? 'Show less' : 'Show all') + '<span class="gn-sr"> of the note about ' + ctx.esc(fullName(kid)) + '</span>', { 'data-id': id, 'aria-expanded': allOf[id] ? 'true' : 'false' }, 'textbtn gn-note-all') : '');
+  }
+  /** Online the youngest age is 7. Anybody on staff may add a younger child, so this is only said, and stops nothing. */
+  function youngWords(first, birthDate, age, onDay) {
+    var years = null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(String(birthDate || '')) && birthDate > '1990') years = Number(onDay.slice(0, 4)) - Number(birthDate.slice(0, 4)) - (onDay.slice(5) < birthDate.slice(5) ? 1 : 0);
+    else if (age != null && /^\d{1,2}$/.test(String(age).trim())) years = Number(age);
+    return years == null || years < 0 || years >= 7 ? '' : (first || 'This child') + ' is under 7. The website books from age 7. You can add ' + (first || 'the child') + ' here.';
+  }
   /** What other entries with this child's name say, and this one does not. Each thing once. */
   function alsoSaid(kid) {
     var out = { allergies: [], mayNot: [] };
@@ -182,6 +199,8 @@
   }
   /** Without anybody who is also on the "may not pick up" list. */
   function people(list, word) { return (list || []).filter(function (row) { return row && row.name && !row.barred; }).map(function (row) { return row.name + (word || row.relation ? ' (' + (word || row.relation) + ')' : ''); }); }
+  /** Who may NOT pick up, each name once. Two notes about one person are two rows on file, and both are on the child's page. */
+  function notNames(kid) { return (kid.mayNot || []).map(function (row) { return String(row.name || '').trim(); }).filter(function (name, at, all) { return name && all.map(function (one) { return one.toLowerCase(); }).indexOf(name.toLowerCase()) === at; }); }
   /* ---- typed on the website and not confirmed ----
    * Anybody can type a child's name there, so none of it opens the door or bars a parent. Somebody
    * named there as "may NOT pick up" leaves with the child only after staff wrote what they checked. */
@@ -231,7 +250,7 @@
   function pickupHtml(ctx, kid, cell) {
     var parents = people(sureParents(kid), 'parent');
     var others = people(kid.pickup);
-    var no = people(kid.mayNot).map(function (name) { return name.replace(/ \(.*$/, ''); });
+    var no = notNames(kid);
     var lead = cell ? '' : 'Pickup: ';
     // A parent is known from the family. Who else may come is a fact of its own, and it can be missing.
     var words = parents.concat(others).join(', ');
@@ -434,7 +453,7 @@
       var parent = kid.parentName || people(kid.parents).join(', ');
       var list = (kid.allergies || []).map(function (row) { return row.text || row; });
       return '<div class="gn-who"><p class="gn-line"><strong>' + label + '</strong></p><p class="gn-quiet">' + ctx.esc([titled(kid), parent ? 'Parent: ' + parent : kid.parentElsewhere ? 'A parent is on file at another location, and your login cannot see the name' : 'No parent on file', kid.memberId ? 'Has a student page' : 'Added at Go Ninja'].join(' · ')) + '</p>' +
-        (kid.allergies ? '<p class="gn-line">' + ownAllergyHtml(ctx, { allergies: list.map(function (text) { return { text: text }; }), noAllergiesOn: kid.noAllergiesOn }) + '</p>' : '') + (people(kid.mayNot).length ? '<p class="gn-no">' + ctx.icon('x') + '<span>May NOT pick up: ' + ctx.esc(people(kid.mayNot).join(', ')) + '</span></p>' : '') + (saidNot(kid).length ? '<p class="gn-line"><span class="gn-told">' + ctx.icon('alert') + '<span><strong>Typed online, not confirmed:</strong> ' + ctx.esc(notWords(saidNot(kid))) + '</span></span></p>' : '') + '</div>';
+        (kid.allergies ? '<p class="gn-line">' + ownAllergyHtml(ctx, { allergies: list.map(function (text) { return { text: text }; }), noAllergiesOn: kid.noAllergiesOn }) + '</p>' : '') + (notNames(kid).length ? '<p class="gn-no">' + ctx.icon('x') + '<span>May NOT pick up: ' + ctx.esc(notNames(kid).join(', ')) + '</span></p>' : '') + (saidNot(kid).length ? '<p class="gn-line"><span class="gn-told">' + ctx.icon('alert') + '<span><strong>Typed online, not confirmed:</strong> ' + ctx.esc(notWords(saidNot(kid))) + '</span></span></p>' : '') + '</div>';
     };
     return (pair.bad ? '<div class="gn-wrong box" id="gk-bad" role="alert" tabindex="-1">' + ctx.icon('alert') + '<span>' + ctx.esc(pair.bad) + '</span></div>' : '') +
       '<p>' + (pair.other.renamed ? 'GymDesk has a new name under the number of ' + ctx.esc(fullName(pair.one)) + ' and ' + ctx.esc(fullName(pair.other)) + '. It may be one child with a corrected name, or a brother or sister.' : 'There are two entries with this name.') + ' If it is one child, allergies and pickup must be together.</p>' + card(pair.one, 'This one') + card(pair.other, 'The other one') +
@@ -631,7 +650,7 @@
       }).join('') + '</div>' + (v.days.length ? '' : '<p class="gn-quiet">No day chosen means every school day, Monday to Friday.</p>') + '</div>' : '') + '</section>' +
       '<section class="gn-part"><h3>Emergency and waiver</h3><div class="gn-two">' + field(ctx, 'emergencyName', 'Who to call', v.emergencyName, ' maxlength="120"') + field(ctx, 'emergencyPhone', 'Phone', v.emergencyPhone, ' type="tel" inputmode="tel" maxlength="40"') + '</div>' +
       '<div class="gn-two">' + field(ctx, 'waiverOn', 'Waiver signed on', v.waiverOn, ' type="date"') + field(ctx, 'waiverNote', 'Note about the waiver', v.waiverNote) + '</div>' + (waiverTold(kid) ? '<p class="gn-quiet">' + esc(waiverTold(kid)) + '. It does not count yet.</p>' : '') +
-      '<label for="gk-f-note">Other note<textarea id="gk-f-note" rows="2" maxlength="500">' + esc(v.note) + '</textarea></label></section>';
+      '<label for="gk-f-note">Other note<textarea id="gk-f-note" rows="' + (String(v.note).length > 160 ? 6 : 2) + '" maxlength="4000">' + esc(v.note) + '</textarea></label></section>';
   }
   /** The way back from "No, two children". */
   function apartHtml(ctx) {
@@ -695,6 +714,7 @@
 
   function handle(act, el, ctx) {
     if (String(act || '').indexOf('gk-') !== 0) return false;
+    if (act === 'gk-note') { var noted = el.getAttribute('data-id'); allOf[noted] = !allOf[noted]; ctx.render(); return true; }
     var key = el.getAttribute('data-key');
     if (key && early(key)) return true;
     if (act === 'gk-here' || act === 'gk-back') {
@@ -778,7 +798,8 @@
   root.CrmGnKid = {
     allergyHtml: allergyHtml, pickupHtml: pickupHtml, schoolHtml: schoolHtml, daysHtml: daysHtml, visitHtml: visitHtml, openForm: openForm, dialog: dialog, handle: handle, onInput: onInput, reset: reset,
     // shared by the other Go Ninja pages
+    notNames: notNames,
     DAYS: DAYS, NOTHING: NOTHING, UNSURE: UNSURE, said: said, codeOf: codeOf, silent: silent, dayText: dayText, clock: clock, clockOf: clockOf, dayOf: dayOf, plural: plural, newKey: newKey, fullName: fullName, titled: titled,
-    ask: ask, forget: forget, stale: stale, each: each, kept: kept, refresh: refresh, again: again, send: send, seek: seek, foundId: foundId, steady: steady, fresh: fresh, dirty: dirty, sameButton: sameButton, alsoSaid: alsoSaid, toldWords: toldWords, twinWords: twinWords, twinNot: twinNot, waiverTold: waiverTold, sureParents: sureParents, halfName: halfName, halfNameWords: halfNameWords, otherName: otherName, noteHtml: noteHtml, askPair: askPair, people: people, errorHtml: errorHtml, button: button, sheetHtml: sheetHtml, leaveHtml: leaveHtml, keepTyping: keepTyping, factsHtml: factsHtml, field: field,
+    youngWords: youngWords, ask: ask, forget: forget, stale: stale, each: each, kept: kept, refresh: refresh, again: again, send: send, seek: seek, foundId: foundId, steady: steady, fresh: fresh, dirty: dirty, sameButton: sameButton, alsoSaid: alsoSaid, toldWords: toldWords, twinWords: twinWords, twinNot: twinNot, waiverTold: waiverTold, sureParents: sureParents, halfName: halfName, halfNameWords: halfNameWords, otherName: otherName, noteHtml: noteHtml, askPair: askPair, people: people, errorHtml: errorHtml, button: button, sheetHtml: sheetHtml, leaveHtml: leaveHtml, keepTyping: keepTyping, factsHtml: factsHtml, field: field,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

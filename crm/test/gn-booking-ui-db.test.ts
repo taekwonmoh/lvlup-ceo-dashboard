@@ -274,7 +274,7 @@ test('a paid child: what was paid, what goes back today, another week, and off t
   const page = await open(owner, '#camps/' + week);
   await page.press('cd-spot', { 'data-id': spot });
   page.has('Paid by card: $307.67');
-  page.has('If you take Riley off today');
+  page.has('If you take Riley off now');
   page.has('Jordan Sample');
   assert.doesNotMatch(page.html(), /id="cd-f-paidHow"/, 'a card payment is not a note somebody can change');
   await page.press('cd-move');
@@ -565,6 +565,152 @@ test('a cheaper week: after the move a manager gives the difference back in one 
   await page.press('tx-refund-close');
   page.hasNo('Is Riley Sample still coming?');
   assert.deepEqual([await taken(two), (await attention()).moneyBack], [1, []]);
+});
+
+test('two managers have the window for one price difference open: the second reads what went back meanwhile, and gives nothing', async () => {
+  await allowRefunds();
+  const one = await addWeek({ name: 'Week 1' }), two = await addWeek({ name: 'Week 2', from: 67 });
+  await pool.query(`update gn_sessions set price_cents = 20000 where id = $1`, [two]);
+  await pay({ children: [kid([one])] });
+  settledNow();
+  const first = (await roster(one)).kids[0];
+  await ask(owner, 'POST', `${STAFF}/spots/${first.spotId}/move`, { version: first.version, sessionId: two });
+  const { spotId } = (await roster(two)).kids[0], pages = [await open(lead, '#camps/' + two), await open(owner, '#camps/' + two)];
+  for (const page of pages) {
+    await page.press('cd-spot', { 'data-id': spotId });
+    await page.press('cd-part');
+    assert.match(page.html(), /id="tx-refund-amount"[^>]*value="99\.00"/);
+    page.has('The new date costs less');
+    await page.press('tx-refund-review');
+  }
+  await pages[0].press('tx-refund-send');
+  pages[0].has('$99.00 was refunded.');
+  await pages[1].press('tx-refund-send');
+  assert.deepEqual(pages[1].sent(/\/refund$/).map(call => [call.body.wentBackCents, call.body.keptFor]), [[0, 'difference']]);
+  pages[1].has('$99.00 went back meanwhile. Look again.');
+  assert.doesNotMatch(pages[1].html(), /id="tx-refund-amount"[^>]*value="99\.00"/);
+  assert.deepEqual([(await roster(two)).kids[0].payment.wentBackCents, gateway.moneySent().length], [9900, 2]);
+  // Who still means it reads on the last step that something went back already.
+  pages[1].hasNo('The new date costs less');
+  assert.match(pages[1].html(), /id="tx-refund-reason"[^>]*value=""/);
+  await pages[1].type('tx-refund-amount', '10.00');
+  await pages[1].type('tx-refund-reason', 'Emailed on Dec 28');
+  await pages[1].press('tx-refund-review');
+  pages[1].has(/\$99\.00 already went back/);
+  await pages[1].press('tx-refund-send');
+  assert.deepEqual([pages[1].sent(/\/refund$/)[1].body.wentBackCents, (await roster(two)).kids[0].payment.wentBackCents], [9900, 10900]);
+});
+
+/** The night starts in this many hours now, by the clock in Wisconsin. */
+async function startsIn(id: string, hours: number) {
+  const wall = (options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago', ...options }).format(new Date(Date.now() + hours * 3_600_000));
+  await pool.query(`update gn_session_days set on_day = $2, start_time = $3::time, end_time = null where session_id = $1`, [id, wall({ year: 'numeric', month: '2-digit', day: '2-digit' }), wall({ hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })]);
+}
+/** Riley paid for a night when it was weeks away. Now it starts in 20 hours. */
+async function paidNight() {
+  const id = await addWeek({ kind: 'parent_night_out', name: 'Night one' }), paid = await pay({ children: [kid([id])] });
+  assert.equal(paid.body.status, 'paid', JSON.stringify(paid.body.error));
+  await startsIn(id, 20);
+  return id;
+}
+test('a night in less than 24 hours: the desk reads that a free credit comes, takes the child off, and uses it for the next night', async () => {
+  const soon = await paidNight(), next = await addWeek({ kind: 'parent_night_out', name: 'Night two' });
+  const { spotId } = (await roster(soon)).kids[0], desk = await open(front, '#nights/' + soon);
+  await desk.press('cd-spot', { 'data-id': spotId });
+  desk.has(/less than 24 hours, so no money goes back\. The family gets one free credit for another Parent Night Out date\./);
+  await desk.press('cd-off');
+  desk.has('No money, but one free credit');
+  assert.doesNotMatch(desk.html(), /id="gb-f-all"/);
+  desk.hasNo('Move instead');
+  await desk.type('gb-f-reason', 'Riley is sick');
+  await desk.press('gb-off-save');
+  desk.has('Use the credit now');
+  const credit = (await ask(front, 'GET', `${STAFF}/credits`)).body.credits[0];
+  await desk.press('gb-credit', { id: 'gb-credit-now', 'data-id': credit.id });
+  desk.has('A free date for Riley Sample');
+  assert.doesNotMatch(desk.html(), new RegExp('id="gb-to-' + soon), 'not the date it came from');
+  await desk.press('gb-to', { 'data-id': next });
+  await desk.press('gb-credit-save');
+  desk.has('Nothing was charged.');
+  const there = await open(front, '#nights/' + next);
+  there.has('With a free credit');
+  assert.deepEqual([await taken(next), await taken(soon), gateway.moneySent().length], [1, 0, 1]);
+});
+
+test('a credit that waits: it is on the list of free credits, and a manager ends it and gives the money instead', async () => {
+  const soon = await paidNight();
+  await allowRefunds();
+  settledNow();
+  const row = (await roster(soon)).kids[0];
+  await ask(front, 'POST', `${STAFF}/spots/${row.spotId}/remove`, { version: row.version, reason: 'Riley is sick' });
+  const boss = await open(lead, '#nights/' + soon);
+  boss.has('1 kid has one free date');
+  await boss.press('gb-credits');
+  boss.has(/One free Parent Night Out date, from \w{3},? \w{3} \d/);
+  const credit = (await ask(lead, 'GET', `${STAFF}/credits`)).body.credits[0];
+  await boss.press('gb-credit-end', { 'data-id': credit.id });
+  await boss.type('gb-f-money', true);
+  await boss.press('gb-credit-end-save');
+  boss.has('Type why, in a few words.');
+  await boss.type('gb-f-reason', 'The family moves away');
+  await boss.press('gb-credit-end-save');
+  boss.has('The credit ended');
+  await boss.press('gb-refund-now');
+  await boss.press('tx-refund-review');
+  await boss.press('tx-refund-send');
+  boss.has('$36.02 was refunded.');
+});
+
+test('taken off after the start: a manager gives the credit from the list, the desk cannot', async () => {
+  const night = await paidNight();
+  await pool.query(`update gn_session_days set on_day = $2 where session_id = $1`, [night, day(-1)]);
+  const row = (await roster(night)).kids[0];
+  assert.equal((await ask(front, 'POST', `${STAFF}/spots/${row.spotId}/remove`, { version: row.version, reason: 'Did not come' })).status, 200);
+  const desk = await open(front, '#nights/' + night), boss = await open(lead, '#nights/' + night);
+  assert.doesNotMatch(desk.html(), /data-act="gb-credit-give"/);
+  const [, version] = boss.html().match(/data-act="gb-credit-give"[^>]*data-version="([^"]+)"/) ?? boss.html().match(/data-version="([^"]+)"[^>]*data-act="gb-credit-give"/)!;
+  await boss.press('gb-credit-give', { 'data-id': row.spotId, 'data-from': night, 'data-name': 'Riley Sample', 'data-version': version });
+  await boss.type('gb-f-reason', 'Riley was sick, the mom called');
+  await boss.press('gb-credit-give-save');
+  boss.has('Riley Sample has one free credit now.');
+  assert.equal((await ask(front, 'GET', `${STAFF}/credits`)).body.credits.length, 1);
+});
+
+test('a long note about a child is short on the list, under the allergies, and one press shows all of it', async () => {
+  const week = await addWeek({ name: 'Week 1' });
+  await pay({ children: [kid([week])] });
+  await pool.query(`update gn_kids set note = $1`, ['Inhaler in the bag\nTyped online by Lee Sample about Rob Hood, who may NOT pick up: He may come on Fridays\nThe last words of it']);
+  const page = await open(front, '#camps/' + week), { kid: child } = (await roster(week)).kids[0];
+  page.has('Inhaler in the bag');
+  assert.doesNotMatch(page.html().split('class="gn-print')[0], /The last words of it/);
+  assert.equal(page.html().indexOf('Peanuts') < page.html().indexOf('Inhaler in the bag'), true, 'the allergy is above the note');
+  await page.press('gk-note', { 'data-id': child.kidId });
+  assert.match(page.html().split('class="gn-print')[0], /The last words of it/);
+  page.has('Show less');
+});
+
+test('two notes about one person who may NOT pick up: the lists say the name once, and the page of the child shows both notes', async () => {
+  const week = await addWeek({ name: 'Week 1' });
+  await pay({ children: [kid([week])] });
+  await pool.query(`update gn_kids set may_not = $1`, [JSON.stringify([{ name: 'Rob Hood', note: 'Court paper' }, { name: 'rob hood', note: 'Drives a red car' }, { name: 'Terry Stranger', note: '' }])]);
+  const page = await open(front, '#camps/' + week), { spotId } = (await roster(week)).kids[0];
+  assert.equal(page.html().split('May NOT pick up: Rob Hood, Terry Stranger').length - 1, 2, 'the list and the paper');
+  page.hasNo(/Rob Hood, rob hood/i);
+  await page.press('cd-facts', { 'data-id': spotId });
+  assert.match(page.html(), /value="Court paper"/);
+  assert.match(page.html(), /value="Drives a red car"/);
+});
+
+test('a child under 7: the desk reads it, and books the child all the same', async () => {
+  const night = await addWeek({ kind: 'parent_night_out', name: 'Night one' }), page = await open(front, '#nights/book');
+  await page.press('gc-new', { 'data-ref': 'k1' });
+  await page.type('gc-k1-first', 'Uma');
+  await page.type('gc-k1-last', 'Young');
+  await page.type('gc-k1-age', '5');
+  await page.type(`gc-k1-date-${night}`, true);
+  page.has('Uma is under 7. The website books from age 7. You can add Uma here.');
+  page.has(/24 hours or more before the start time/);
+  page.hasNo('14 or more days');
 });
 
 test('the front desk moves to a cheaper week: it reads who can give the difference back, and has no button for it', async () => {

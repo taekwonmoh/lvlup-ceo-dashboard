@@ -7,7 +7,7 @@ Everything here is off until `GET /v1/staff/me` answers with `sides`. Without th
 | `side.js` (`CrmSide`) | The side and location of this device, the one table of menus (`MENU`), which pages belong to one side (`ONLY`), which pages need one location first (`ONE_PLACE`), and the switch at the logo |
 | `goninja-home.js` (`CrmGoNinjaHome`) | Today on the Go Ninja side. Clicks start with `gh-` |
 | `after-school.js` (`CrmAfterSchool`) | After School, Waunakee only. Clicks start with `ak-` |
-| `gn-booking.js` (`CrmGnBooking`) | Booking of camps and nights: the switch for goninja.net, the prices, one date on or off the website, "Needs a look", a child who was paid for by card, moving, taking off, and the camps on a student's page. Clicks start with `gb-` |
+| `gn-booking.js` (`CrmGnBooking`) | Booking of camps and nights: the switch for goninja.net, the prices, one date on or off the website, "Needs a look", a child who was paid for by card, moving, taking off, free credits, and the camps on a student's page. Clicks start with `gb-` |
 | `gn-caller.js` (`CrmGnCaller`) | "Book for a caller" at `#camps/book` and `#nights/book`: children, dates, the price from the server, and the card. Clicks start with `gc-` |
 | `camps-desk.js` (`CrmCampsDesk`) | Camps, no-school days and Parent Night Out, the number of spots, one roster, and the paper. Clicks start with `cd-` |
 | `gn-kid.js` (`CrmGnKid`) | One child on any of those pages: allergy and pickup words, check in, picked up, and the facts form. Clicks start with `gk-` |
@@ -46,6 +46,8 @@ Everything here is off until `GET /v1/staff/me` answers with `sides`. Without th
 - **A new day.** `newDay()` in `staff.js` runs with the 30-second refresh, only for a login with the two sides.
 - `CrmGnKid.dirty()` and `CrmCampsDesk.dirty()` say if something is typed and not saved.
 - A box with `data-fresh` takes its text from the page's own state and is not filled again after a draw. `data-select` selects its text when the cursor arrives.
+- **What a family gets back.** The page never works it out. A row has `rule` or `payment.refund` from the server, and `GET booking` has `refundRules`, one line for each program. An older Worker sends one `refundWords`, and then the page shows that.
+- **Refund windows.** `CrmTransactionsDesk` reads the payment again when a refund window opens and sends `wentBackCents`, what had gone back at that moment. A page that opens the window itself passes `about.wentBackCents` with what it showed.
 - **Booking needs the new Worker.** `CrmGnBooking.ready(ctx)` is true when `GET sessions` says `may.booking`. Until then no button, price or tag of `gn-booking.js` and `gn-caller.js` shows, and nothing new is asked.
 - **A price is never worked out on the page.** It comes from `orders/quote`, and the payment sends that total back. A total that changed is shown again and not charged.
 - **A payment has one key.** `campPay` in this tab keeps the key and the location, before the payment is sent. A lost answer is looked up with it. The name of the family and the card are never kept.
