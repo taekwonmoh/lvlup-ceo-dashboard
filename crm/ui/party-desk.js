@@ -274,7 +274,7 @@
     if (p.needsCheck) html += '<section class="card pd-attn"><h2>Check this party</h2><p>' + esc(p.needsCheckReason || 'Something about this party is not certain.') + '</p>' + (may.book ? button(ctx, 'pd-right', 'It is right', { disabled: !!S.busy }) : '') + '</section>';
     if (give) {
       html += '<section class="card pd-attn"><h2>Still to give back: ' + esc(ctx.money(give.refundCents)) + '</h2>' + (give.canRefund ? '<p class="meta">Nothing was given back yet.</p>' + button(ctx, 'pd-refund', 'Refund ' + ctx.money(give.refundCents) + ' now', { 'data-ref': give.paymentRef, 'data-cents': give.refundCents, disabled: !!S.busy }, 'big primary')
-        : '<p>Ask an owner or manager to refund ' + esc(ctx.money(give.refundCents)) + '.</p>') + '</section>';
+        : '<p>' + esc(give.refundNote || 'Ask an owner or manager to refund ' + ctx.money(give.refundCents) + '.') + '</p>') + '</section>';
     }
     if (p.allergies || p.notes) html += '<section class="card pd-care">' + (p.allergies ? '<p><strong>Allergies</strong> ' + esc(p.allergies) + '</p>' : '') + (p.notes ? '<p><strong>Notes</strong> ' + esc(p.notes) + '</p>' : '') + '</section>';
     html += '<div class="pd-cols"><section class="card"><h2>The party</h2><dl class="pd-facts"><dt>Birthday child</dt><dd>' + esc(childText(p.child)) + '</dd>' + (p.secondChild ? '<dt>Second birthday child</dt><dd>' + esc(childText(p.secondChild)) + '</dd>' : '') +
@@ -649,7 +649,7 @@
         acts(button(ctx, 'pd-cancel-save', s.busy ? 'Canceling' : 'Cancel this party', { disabled: s.busy }, 'big danger'))];
     }
     if (s.kind === 'canceled') {
-      return ['The party is canceled', '<p role="status">' + esc(s.text) + '</p>' + (s.paymentRef && s.cents ? s.canRefund ? '' : '<p>Ask an owner or manager to refund ' + esc(ctx.money(s.cents)) + '.</p>' : '') +
+      return ['The party is canceled', '<p role="status">' + esc(s.text) + '</p>' + (s.paymentRef && s.cents ? s.canRefund ? '' : '<p>' + esc(s.refundNote || 'Ask an owner or manager to refund ' + ctx.money(s.cents) + '.') + '</p>' : '') +
         acts(s.paymentRef && s.cents && s.canRefund ? button(ctx, 'pd-refund', 'Refund ' + ctx.money(s.cents) + ' now', { 'data-ref': s.paymentRef, 'data-cents': s.cents, disabled: s.busy }, 'big primary') : '')];
     }
     if (s.kind === 'switch') {
@@ -876,7 +876,7 @@
       if (String(s.f.reason || '').trim().length < 3 || !s.f.old) { s.error = !s.f.old && String(s.f.reason || '').trim().length >= 3 ? 'Choose what happens to the time.' : 'Write why it is canceled.'; ctx.render(); return true; }
       save(ctx, '/v1/parties/bookings/' + p.id + '/cancel', { method: 'POST', body: { version: p.version, reason: s.f.reason.trim(), oldTime: s.f.old, feeCents: null } }, function (body) {
         keepParty(body.booking);
-        S.sheet = { kind: 'canceled', f: {}, busy: false, error: '', text: body.text, cents: body.refundCents, paymentRef: body.paymentRef, canRefund: body.canRefund };
+        S.sheet = { kind: 'canceled', f: {}, busy: false, error: '', text: body.text, cents: body.refundCents, paymentRef: body.paymentRef, canRefund: body.canRefund, refundNote: body.refundNote };
       });
       return true;
     }

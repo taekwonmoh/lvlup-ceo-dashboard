@@ -18,7 +18,7 @@ import type { CollectEnv } from './billing-collect.ts';
 import { CrmError } from './errors.ts';
 import type { PublicGuardEnv } from './public-guard.ts';
 import { isUuid, type Sql } from './query.ts';
-import { loadAcceptPublicConfig, type VaultEnv } from './staff-payment-vault.ts';
+import { acceptEnvironment, loadAcceptPublicConfig, type VaultEnv } from './staff-payment-vault.ts';
 import { isPartyLocation, PARTY_EMAIL, PARTY_MINUTES, PARTY_PACKAGE } from './party-words.ts';
 
 export type PartyEnv = CollectEnv & VaultEnv & PublicGuardEnv & { PARTY_BOOKING_ENABLED?: string; STAFF_REFUNDS_ENABLED?: string };
@@ -71,14 +71,17 @@ export async function publicBooking(db: Db, env: PartyEnv | undefined, locationI
 }
 
 export type CardForm = { ready: true; environment: 'sandbox' | 'live'; apiLoginId: string; clientKey: string } | { ready: false; message: string };
-/** What the browser's card form needs. It has to belong to the account the charge goes to. */
+/**
+ * What the browser's card form needs. It has to belong to the account the charge goes to, and
+ * to the same side of Authorize.net: a live charge never takes a card read by the test form.
+ */
 export async function partyCardForm(db: Sql, env: PartyEnv, locationId: string, fetchImpl?: typeof fetch): Promise<CardForm> {
   const off = { ready: false as const, message: 'Cards cannot be taken for this location right now.' };
   if (!takesCards(env, locationId)) return off;
   const { merchantLocationId } = merchantAccountFor(locationId);
   const paused = (await db.query(`select 1 from merchant_accounts where location_id = $1 and billing_paused`, [merchantLocationId])).rows[0];
   const form = paused ? null : await loadAcceptPublicConfig(db, env, locationId, { fetch: fetchImpl });
-  if (!form?.clientKeyConfigured || form.apiLoginId !== merchantCredentials(env, merchantLocationId).apiLoginId) return off;
+  if (!form?.clientKeyConfigured || form.apiLoginId !== merchantCredentials(env, merchantLocationId).apiLoginId || form.environment !== acceptEnvironment(env)) return off;
   return { ready: true, environment: form.environment, apiLoginId: form.apiLoginId, clientKey: form.clientKey };
 }
 

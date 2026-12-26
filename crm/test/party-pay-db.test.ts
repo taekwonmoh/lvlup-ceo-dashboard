@@ -94,6 +94,20 @@ test('a real-mode party at each location: its own price, login, and address, one
   assert.equal((await parties()).length, 2);
 });
 
+test('the card form and the charge are on the same side of Authorize.net, or there is no form', async () => {
+  await addSlot(30);
+  const form = async (env: Record<string, string>) => (await ask('', 'GET', `${BASE}/pay-config?locationId=goninjaW`, undefined, env)).body;
+  const turnOn = (env: Record<string, string>) => ask(owner, 'PUT', '/v1/parties/settings/goninjaW', { bookingOn: true }, env);
+  // The account row still says sandbox while the Worker charges live cards: the test form would refuse every real card.
+  assert.equal((await form(LIVE)).ready, false);
+  assert.deepEqual(code(await turnOn(LIVE)), [409, 'no_card_account']);
+  await pool.query(`update merchant_accounts set environment = 'live' where location_id = 'goninja_waunakee'`);
+  try {
+    assert.deepEqual([(await form(LIVE)).environment, (await turnOn(LIVE)).status], ['live', 200]);
+    assert.equal((await form({})).ready, false);
+  } finally { await pool.query(`update merchant_accounts set environment = 'sandbox' where location_id = 'goninja_waunakee'`); }
+});
+
 test('one press that arrives five times at once charges once', async () => {
   const slotId = await addSlot();
   const key = newKey();

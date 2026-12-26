@@ -35,7 +35,7 @@ import {
 import { closePaymentTask } from './payment-tasks.ts';
 import { loadMerchantFee } from './pos-method.ts';
 import { isUuid, withTx, type Sql, type SqlPool } from './query.ts';
-import { canRefund, cardRefundsOn } from './refund-access.ts';
+import { canRefund, cardRefundsOffText, cardRefundsOn } from './refund-access.ts';
 import { canDiscount, canEnroll, platformRoleOf } from './scope.ts';
 import { assertSwitch, isOwnerActor } from './staff-access.ts';
 import { readOpaqueData } from './staff-payment-vault.ts';
@@ -145,6 +145,12 @@ function boardParty(party: PartyRow, guests: GuestRow[], desk: boolean): BoardTi
   };
 }
 
+/** Whether this login can refund a card now. Somebody who may, while card refunds are off, is told that and not to ask a manager. */
+async function mayRefund(pool: SqlPool, env: PartyEnv, actor: Actor): Promise<{ can: boolean; note: string | null }> {
+  if (!canRefund(actor)) return { can: false, note: null };
+  return await cardRefundsOn(pool, env) ? { can: true, note: null } : { can: false, note: await cardRefundsOffText(pool) };
+}
+
 async function attention(pool: SqlPool, env: PartyEnv, actor: Actor, locationId: string) {
   const orders = (await pool.query(
     `select o.*, to_char(o.created_at at time zone 'America/Chicago', 'YYYY-MM-DD') as created_on from party_orders o
@@ -157,7 +163,7 @@ async function attention(pool: SqlPool, env: PartyEnv, actor: Actor, locationId:
        from party_bookings b join party_slots s on s.id = b.slot_id join party_orders o on o.id = b.order_id ${LEDGER}
       where b.location_id = $1 and b.status in ('canceled', 'cancelled') and b.payment_source = 'card' and b.refund_due_cents > 0) x
       where x.refund_due_cents > x.went_back order by x.starts_at limit 200`, [locationId])).rows;
-  const may = canRefund(actor) && await cardRefundsOn(pool, env);
+  const refund = await mayRefund(pool, env, actor);
   return {
     paidWithoutTime: orders.filter(order => order.needsTime).map(order => ({
       orderId: order.id, childName: `${order.details.child.first} ${order.details.child.last}`, hostName: order.buyerName, hostPhone: order.buyerPhone, hostEmail: order.buyerEmail,
@@ -168,7 +174,7 @@ async function attention(pool: SqlPool, env: PartyEnv, actor: Actor, locationId:
     })),
     needsCheck: check.map(row => ({ id: row.id, date: row.date, time: row.time, childName: row.child_name, reason: row.needs_check_reason })),
     refundsOwed: owed.map(row => ({
-      id: row.id, childName: row.child_name, date: row.date, paymentRef: maybe(row.payment_ref), refundCents: Number(row.refund_due_cents) - Number(row.went_back), canRefund: may && !!row.payment_ref,
+      id: row.id, childName: row.child_name, date: row.date, paymentRef: maybe(row.payment_ref), refundCents: Number(row.refund_due_cents) - Number(row.went_back), canRefund: refund.can && !!row.payment_ref, refundNote: refund.note,
     })),
   };
 }
@@ -420,9 +426,9 @@ async function cancelParty(input: Input, id: string): Promise<Answer> {
     return { ...out, card };
   });
   const paymentRef = math.card ? await paymentOf(pool, seen) : null;
-  const may = !!paymentRef && math.refundCents > 0 && canRefund(actor) && await cardRefundsOn(pool, env);
+  const refund = paymentRef && math.refundCents > 0 ? await mayRefund(pool, env, actor) : { can: false, note: null };
   const text = !math.card ? ELSEWHERE : math.refundCents ? `The party is canceled. ${money(math.refundCents)} still has to be refunded. No money has moved yet.` : 'The party is canceled. Nothing goes back.';
-  return { status: 200, body: { booking: await partyView(pool, actor, id), refundCents: math.refundCents, paymentRef, canRefund: may, text } };
+  return { status: 200, body: { booking: await partyView(pool, actor, id), refundCents: math.refundCents, paymentRef, canRefund: refund.can, refundNote: refund.note, text } };
 }
 
 const partyFull = (room: number) => refuse(409, 'party_full', room ? `There is room for ${room} more ${room === 1 ? 'child' : 'children'}. Nothing was saved.` : 'The guest list is full. Nothing was saved.');

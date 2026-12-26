@@ -200,9 +200,11 @@ test('canceling: everything back at 21 days, $100 kept at 20, never below zero, 
   assert.equal(gateway.moneySent().filter(row => row.transactionType !== 'authCaptureTransaction').length, 0);
   // The board says what is still owed. It goes when the ordinary refund is done.
   assert.deepEqual((await board()).body.attention.refundsOwed.map((row: any) => row.refundCents), [20767, 30767]);
+  // While card refunds are off, an owner is told that, and not to go and ask an owner.
+  assert.deepEqual((await board()).body.attention.refundsOwed.map((row: any) => [row.canRefund, row.refundNote]), Array(2).fill([false, 'Card refunds are turned off. An owner can turn them on in Billing.']));
   await allowRefunds();
   const owed = (await board()).body.attention.refundsOwed[0];
-  assert.equal(owed.canRefund, true);
+  assert.deepEqual([owed.canRefund, owed.refundNote], [true, null]);
   for (const txn of gateway.transactions.values()) txn.status = 'settledSuccessfully';
   const back = await ask(owner, 'POST', `/v1/billing/payments/${owed.paymentRef}/refund`, { confirm: true, amountCents: owed.refundCents, reason: 'Party canceled', idempotencyKey: 'refund-for-party-1' });
   assert.ok(back.status < 300, JSON.stringify(back.body));

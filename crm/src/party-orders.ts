@@ -225,9 +225,9 @@ async function confirmation(db: Db, order: PartyOrder, settings: PartySettings, 
     totalCents: quote.totalCents, methodLabel: order.methodLabel || 'Card',
     guestLink: when ? guestLink(booking!.guest_code) : null, hostLink: when ? hostLink(booking!.host_code) : null,
     goodToKnow: hostGoodToKnow(order.locationId), cancelRule: cancelRuleWords(settings), phone: PARTY_PHONE, text: PARTY_TEXT, email: PARTY_EMAIL,
-    receiptEmail: receiptEmailsSending(followUp) && order.buyerEmail !== PARTY_EMAIL ? order.buyerEmail : null,
+    receiptEmail: !canceled && receiptEmailsSending(followUp) && order.buyerEmail !== PARTY_EMAIL ? order.buyerEmail : null,
     ...(when ? {} : {
-      needsCall: true as const,
+      needsCall: true as const, ...(canceled ? { canceled: true as const } : {}),
       message: canceled ? 'This party was canceled. Call us with any questions.' : 'Your payment went through, but this party time is no longer free. We will call you to set your time.',
     }),
   };

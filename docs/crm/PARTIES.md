@@ -13,7 +13,7 @@ Two switches have to be on, and both start off.
 | `PARTY_BOOKING_ENABLED` is `1` | The Worker's settings | With a release |
 | `party_settings.booking_on` for the location | Party board, Settings | An owner |
 
-An owner can turn a location on only when it can take cards through its own Authorize.net login, it has one active price named **Ninja Party** in `party_packages`, and at least one party time is open. To stop online booking at once, an owner turns the location off. Guest pages, host pages, and the desk keep working.
+An owner can turn a location on only when it can take cards through its own Authorize.net login, it has one active price named **Ninja Party** in `party_packages`, and at least one party time is open. The account row in `merchant_accounts` also has to be on the same side of Authorize.net as the Worker: `environment` is `live` when the Worker charges live cards. If they differ, there is no card form and the location cannot be turned on, because the test card form refuses every real card. To stop online booking at once, an owner turns the location off. Guest pages, host pages, and the desk keep working.
 
 The price comes from `party_packages`: $299 in Waunakee and $279 in Verona, the same as the GymDesk booking pages on December 25, 2026. The card fee is the one set for the location's Authorize.net account.
 
@@ -77,6 +77,8 @@ If money arrives for a time that somebody else has by then, the board lists it u
 ## Canceling and refunds
 
 Canceling a party moves no money. It works out what goes back: everything the family paid, with the card fee, minus what is kept. The party then stays under **Refunds owed** until the ordinary refund in Transactions is done. A manager can type another amount to keep.
+
+Card refunds have their own switch in Billing. While it is off, the party page says so to an owner or manager. Everybody else is told to ask one.
 
 A party that was paid in GymDesk or another way has no refund here. Give the money back where it was paid.
 

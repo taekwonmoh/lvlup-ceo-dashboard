@@ -104,7 +104,7 @@ export type Confirmation = {
   placeName: string; address: string; mapUrl: string; childFirst: string; secondChildFirst: string | null; hostName: string; childrenExpected: number | null;
   lines: Array<{ label: string; amountCents: number }>; totalCents: number; methodLabel: string;
   guestLink: string | null; hostLink: string | null; goodToKnow: string[]; cancelRule: string;
-  phone: string; text: string; email: string; receiptEmail: string | null; needsCall?: true; message?: string;
+  phone: string; text: string; email: string; receiptEmail: string | null; needsCall?: true; canceled?: true; message?: string;
 };
 export type BoardParty = {
   id: string; childName: string; childAge: string; hostName: string; hostPhone?: string; hostEmail?: string;

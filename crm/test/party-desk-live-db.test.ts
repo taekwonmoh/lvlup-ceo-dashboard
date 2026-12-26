@@ -229,3 +229,23 @@ test('a party brought over from GymDesk opens on the staff page and the host pag
   assert.equal(gateway.moneySent().length, 0);
   assert.equal((await ledger()).length, 0);
 });
+
+test('an owner is told when card refunds are off, and the family sees that the party is canceled', async () => {
+  const slot = await addSlot(30);
+  const key = 'press-of-pay-canceled';
+  assert.equal((await pay(slot, { key })).status, 200);
+  const id = (await parties())[0].id;
+  await pool.query(`update payment_controls set allow_card_refunds = false`);
+  const boss = open(owner);
+  await monthsTo(boss, id);
+  await boss.press('pd-party', { 'data-id': id });
+  await boss.press('pd-cancel');
+  boss.type('pd-s-reason', 'Family is sick');
+  boss.type('pd-s-old-open', 'open');
+  assert.match(await boss.press('pd-cancel-save'), /Card refunds are turned off\. An owner can turn them on in Billing/);
+  await boss.press('pd-close');
+  assert.match(await boss.settle(), /Card refunds are turned off/);
+  assert.doesNotMatch(boss.html(), /Ask an owner or manager|data-act="pd-refund"/);
+  const seen = (await ask('', 'GET', `${BASE}/orders/${key}`)).body.confirmation;
+  assert.deepEqual([seen.canceled, seen.date, seen.guestLink, seen.hostLink, seen.receiptEmail], [true, null, null, null, null]);
+});
