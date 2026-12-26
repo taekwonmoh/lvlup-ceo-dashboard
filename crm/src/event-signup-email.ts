@@ -234,6 +234,8 @@ export type SignupNote = {
   unpaid?: boolean;
   /** Staff gave them a spot here from the waitlist of this event. */
   waitedFor?: string | null;
+  /** From the online checkout. The guest may have a spot staff added before, and an email about it. */
+  ordered?: boolean;
 };
 
 /**
@@ -246,6 +248,12 @@ export async function noteSignup(client: Sql, followUp: FollowUpDeps | undefined
   try {
     const event = await loadEvent(client, note.eventId);
     if (!event || !sendsSignupEmail(event)) return null;
+    if (note.ordered) {
+      const ids = note.saved.map(row => row.id);
+      if (await allTold(client as unknown as Queryable, event.id, ids)) return null;
+      // The one that waited for a payment at the desk has nothing to wait for now. This one tells it all.
+      for (const old of await takeNotes(client as unknown as Queryable, ids)) await dropNote(client as unknown as Queryable, old);
+    }
     const home = (await client.query(`${PEOPLE} where r.id = $1`, [note.saved[0].id])).rows[0]?.home as string | null;
     const school = senderOf(event, home);
     if (!school) return null;
@@ -412,14 +420,13 @@ const takeNotes = async (db: Queryable, registrationIds: string[]): Promise<stri
   [registrationIds, ACTION, KEY, WITH_RECEIPT, WAITING_PAYMENT])).rows.map(row => String(row.id));
 
 /** All of them were told already that they have this spot: staff added them, and that email went out before the payment was clear. */
-async function allTold(db: Queryable, event: EventRow, people: Person[]): Promise<boolean> {
+async function allTold(db: Queryable, eventId: string, registrationIds: string[]): Promise<boolean> {
   const rows = (await db.query(
     `select distinct a.entity_id::text as id from audit_log a join transactional_messages t on t.kind = 'receipt' and t.status = 'sent' and starts_with(t.idempotency_key, $3 || a.id::text || ':')
       where a.entity_type = 'event_registration' and a.entity_id = any($1::uuid[]) and a.action = $2 and a.detail->>'eventId' = $4 and a.detail->'was'->>0 = 'registered'`,
-    [people.map(person => person.id), ACTION, KEY, event.id])).rows;
-  return rows.length === people.length;
+    [registrationIds, ACTION, KEY, eventId])).rows;
+  return rows.length === registrationIds.length;
 }
-
 
 /**
  * The sign-up a payment was for, or null for any other payment. Null too when nobody on it still has
@@ -433,16 +440,20 @@ export async function signupOfPayment(db: Queryable, paid: PaidPayment): Promise
     if (!order) return null;
     // In the order the family picked them.
     const picked = (order.attendees as Array<{ memberId: string | null }>).map(person => person.memberId);
-    const people = ((await db.query(`${PEOPLE} where r.order_id = $1 and r.status = 'registered'`, [order.id])).rows as Person[])
+    const all = ((await db.query(`${PEOPLE} where r.order_id = $1`, [order.id])).rows as Person[])
       .sort((a, b) => picked.indexOf(a.member_id) - picked.indexOf(b.member_id));
+    const people = all.filter(person => person.status === 'registered');
     const event = people.length ? await loadEvent(db as unknown as Sql, people[0].event_id) : null;
     if (!event || !sendsSignupEmail(event) || people.some(person => person.event_id !== event.id)) return null;
-    if (await allTold(db, event, people)) return null;
+    if (await allTold(db, event.id, people.map(person => person.id))) return null;
     const buyer = await buyerEmail(db, paid);
     const { emails, name } = await withSecond(db, buyer);
     // Staff added them while the payment was being checked, and that email still waits.
     const noteIds = await takeNotes(db, people.map(person => person.id));
-    return { words: wordsFor(event, people, name || firstWord(order.buyer_name)), emails, buyer, noteIds, missedTask: missedTask({ people, event }) };
+    const words = wordsFor(event, people, name || firstWord(order.buyer_name));
+    // Somebody was taken off since. The payment is still the whole one, so it says who it was for.
+    if (all.length > people.length) words.paidFor = namesOf(all)(all);
+    return { words, emails, buyer, noteIds, missedTask: missedTask({ people, event }) };
   }
   // The desk took it for one spot. The first payment for that spot carries the email that waited for it.
   const spot = paid.lines.length === 1 ? paid.lines[0].refId : null;
@@ -474,6 +485,8 @@ export async function orderSignupEmail(db: Queryable, followUp: FollowUpDeps | u
     const saved = row.receipt_status;
     const { to, bounced } = await whoHasIt(db, emails, email => paidEmailKey(paid, email, order.buyerEmail));
     if (to.length || saved === 'sent') return answered('sent', to, bounced);
+    // Nothing on file works. The payment itself only says so after the morning job.
+    if (!saved && emails.length && bounced.length === emails.length) return { status: 'bounced', to: [] };
     return { status: saved === 'no_email' || saved === 'bounced' || saved === 'off' ? saved : saved === 'not_asked' ? 'none' : 'later', to: [] };
   }
   const note = await lastNote(db, (await db.query(`select id::text as id from event_registrations where order_id = $1`, [order.id])).rows.map(row => String(row.id)));

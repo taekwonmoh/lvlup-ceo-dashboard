@@ -9,7 +9,8 @@
  * such as a year paid at once, is a one-time purchase. Money that goes back always emails, for
  * tuition too: to whoever paid, and to every parent who asked for tuition receipts, one email for
  * each address. A payment that was canceled or given back in full before its receipt went out
- * sends no receipt any more: that other email already told them.
+ * sends no receipt any more: that other email already told them. Somebody who still has a spot at an
+ * event is told about the spot, with no payment in it.
  *
  * The receipt of an event is also its sign-up email (event-signup-email.ts): one email, never two.
  * Once it reached the family, Email receipt sends the plain receipt again.
@@ -22,7 +23,7 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { recurringInvoiceNumber } from './billing-plan.ts';
 import { asDay } from './dates.ts';
 import { CrmError } from './errors.ts';
-import { emailAnswer, paidEmailKey, signupOfPayment, signupTold, tellEach } from './event-signup-email.ts';
+import { emailAnswer, paidEmailKey, signupOfPayment, signupTold, soonOr, tellEach } from './event-signup-email.ts';
 import { buyerEmail } from './family-payer.ts';
 import { loadMoneyTaken, loadPaidPayment, saleReceiptKey, type PaidPayment } from './money-back.ts';
 import { recipientKey } from './outbound.ts';
@@ -38,8 +39,9 @@ import { receiptParents } from './tuition-receipts.ts';
 
 /**
  * off: receipt emails are off for the whole CRM. not_asked: tuition, and no parent turned receipts
- * on, or all of the money went back before the receipt went out. bounced: the address on file does not work. sending: another request is sending it right now.
- * That one writes down how it went, so 'sending' is an answer for a screen and is never saved.
+ * on, or all of the money went back before the receipt went out. bounced: the address on file does not work.
+ * sending: another request is sending it right now, or the mail service is slow and nobody waited for it.
+ * How it went is written down later, so 'sending' is an answer for a screen and is never saved.
  * part_sent: tuition, several parents asked for receipts, and not all of them got it.
  */
 export type ReceiptStatus = 'sent' | 'off' | 'not_asked' | 'no_email' | 'bounced' | 'not_sent' | 'sending' | 'part_sent';
@@ -120,12 +122,19 @@ const failed = (event: string, ref: string, err: unknown): ReceiptStatus => {
  * several requests ask at once: one takes it first (transactional.ts) and the others wait for it.
  * `online`: nobody at a desk sees the answer. One that did not go out is left for the morning job,
  * which tries once more with the same key and gives the desk a task when it still cannot.
+ * The page never waits long for the mail service. One it did not wait for is the morning job's too.
  */
 export async function emailSaleReceipt(db: Queryable, followUp: FollowUpDeps | undefined, paymentRef: string | null, asked?: {
   /** Staff pressed Email receipt. It goes out again, to the address they typed or to whoever paid. */
   sendKey: string; email: string | null;
 }, online = false): Promise<ReceiptStatus> {
-  return (await sendReceiptOf(db, followUp, paymentRef, { asked, online })).status;
+  const how = { asked, online };
+  const work = sendReceiptOf(db, followUp, paymentRef, how);
+  // Staff who pressed Email receipt wait for the answer. Everybody else has paid, and goes on.
+  const told = asked ? await work : await soonOr<Told | null>(work, null);
+  if (told) return told.status;
+  how.online = true;
+  return 'sending';
 }
 
 async function sendReceiptOf(db: Queryable, followUp: FollowUpDeps | undefined, paymentRef: string | null, how: {
@@ -163,7 +172,7 @@ async function sendReceiptOf(db: Queryable, followUp: FollowUpDeps | undefined, 
       };
       const key = saleReceiptKey(paid);
       const allBack = givenBackCents > 0 && givenBackCents >= paid.totalCents;
-      const plain = tuition || allBack || (asked && paid.source === 'event' && ['sent', 'before', 'off', 'not_asked'].includes(before!));
+      const plain = tuition || (asked && paid.source === 'event' && ['sent', 'before', 'off', 'not_asked'].includes(before!));
       const signup = plain ? null : await signupOfPayment(db, paid);
       const words = signup ? { signup: signup.words } : {};
       if (asked) {
@@ -175,9 +184,10 @@ async function sendReceiptOf(db: Queryable, followUp: FollowUpDeps | undefined, 
           // This parent has it now. The morning job only writes to the others.
           if (open) await noteDeskCopy(db, paid, billNumber ? tuitionReceiptKey(billNumber, email!) : `${key}:${recipientKey(email!)}`);
         }
-      } else if (allBack) status = 'not_asked'; // "Thank you for your payment" now would only confuse them.
+      } else if (allBack && !signup) status = 'not_asked'; // "Thank you for your payment" now would only confuse them.
       else if (signup) {
-        const told = await tellEach(signup.emails, email => send(db, followUp!, { ...receipt, ...words, email, receiptKey: paidEmailKey(paid, email, signup.buyer) }, paid));
+        // Another email told them that all of the money went back. They still have the spot, so this one is only about that.
+        const told = await tellEach(signup.emails, email => send(db, followUp!, { ...receipt, ...words, ...(allBack ? { amountCents: 0 } : {}), email, receiptKey: paidEmailKey(paid, email, signup.buyer) }, paid));
         status = told.status;
         // The family still has to be told the day and the time, so the morning job tries this one again too, also when only one address missed it.
         open = !how.last && told.missed.length > 0 && (status === 'sent' || (status === 'not_sent' && signup.noteIds.length > 0));

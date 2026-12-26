@@ -13,7 +13,7 @@ import { handleEmailInbound } from '../src/email-inbound.ts';
 import { followUpDepsFromEnv } from '../src/payment-followup.ts';
 import { SCHOOL_SENDERS, schoolPhone } from '../src/school-senders.ts';
 import { recordBounce } from './receipt-help.ts';
-import { call as rawCall, clearMoney, closeDesk, desk, ENV, FAMILY, gateway, login, manager, MEMBER, openDesk, owner, parent, pool, saveCard, TODAY } from './money-desk.ts';
+import { allowRefunds, call as rawCall, clearMoney, closeDesk, desk, ENV, FAMILY, gateway, login, manager, MEMBER, openDesk, owner, parent, pool, saveCard, TODAY } from './money-desk.ts';
 
 const FLAGS = { EVENT_REGISTRATION_ENABLED: '1', EVENT_PUBLIC_BOOKING_ENABLED: '1', CARD_ON_FILE_ENABLED: '1' };
 const SIBLING = '00000000-0000-4000-8000-0000000000c3';
@@ -62,6 +62,7 @@ const takeCash = (registrationId: string, memberId?: string) => ask(owner, 'POST
 const mails = () => gateway.emails.map(mail => [mail.to].flat().join(','));
 const last = () => gateway.emails.at(-1)!;
 const roster = async (event: Ev) => (await pool.query(`select status from event_registrations where event_id = $1 order by registered_at nulls first, status`, [event.id])).rows.map(row => row.status);
+const seats = async (event: Ev) => (await pool.query(`select registered from events where id = $1`, [event.id])).rows[0].registered;
 const owed = async () => (await pool.query(`select distinct split_part(idempotency_key, ':', 2) from transactional_messages where status = 'sending' and idempotency_key like 'event-signup:%'`)).rowCount;
 const tasks = async () => (await pool.query(`select title, body from billing_staff_tasks where status = 'open' order by created_at`)).rows;
 /** The next morning: everything of today is an hour old, and the two email jobs run, twice. */
@@ -533,6 +534,146 @@ test('staff send the same guest twice: one spot and one email', async () => {
   assert.equal((await staff(event, { guest: { name: 'lou walker', email: 'LOU@example.test' } })).status, 409);
   assert.deepEqual([await roster(event), mails()], [['registered'], ['lou@example.test']]);
   assert.equal((await staff(event, { guest: { name: 'Sam Walker', email: 'lou@example.test' } })).status, 201, 'a brother with the same email is another guest');
+});
+
+const KIM = { guest: { name: 'casey', email: 'KIM@example.test' } };
+
+test('a guest staff added who then pays online keeps that one spot, and gets one email with the receipt', async () => {
+  const event = await addEvent(PRICED);
+  assert.equal((await staff(event, KIM)).body.confirmation.status, 'with_payment');
+  const paid = await guestPay(event);
+  assert.deepEqual([paid.body.status, paid.body.confirmation], ['paid', { status: 'sent', to: ['kim@example.test'] }], JSON.stringify(paid.body));
+  await morning();
+  assert.deepEqual([mails(), await owed(), await roster(event), await seats(event)], [['kim@example.test'], 0, ['registered'], 1]);
+  assert.match(last().text, /^Hi Kim,\n\nCasey is signed up for Kick Camp\.[^]*Paid: \$36\.05/);
+  const again = await guestPay(event);
+  assert.deepEqual([again.status, again.body.error.code, gateway.moneySent().length], [409, 'already_registered', 1]);
+});
+
+test('a guest whose payment is being checked, and staff add them meanwhile: one spot and one email', async () => {
+  const event = await addEvent(PRICED);
+  gateway.answer = 'drop';
+  assert.equal((await guestPay(event)).status, 202);
+  gateway.answer = 'approve';
+  assert.equal((await staff(event, KIM)).body.confirmation.status, 'with_payment');
+  await morning();
+  assert.deepEqual([gateway.emails.length, await owed()], [0, 1]);
+  await settle({ outcome: 'charged', transactionId: '40099990031' });
+  await finishEventOrders(pool as any);
+  await morning();
+  await morning();
+  assert.deepEqual([mails(), await owed(), await roster(event), await seats(event)], [['kim@example.test'], 0, ['registered'], 1]);
+  assert.match(last().text, /Casey is signed up for Kick Camp\.[^]*Paid: \$36\.05[^]*Receipt number: /);
+});
+
+test('a guest who was told already gets a plain receipt, a promo code for everything ends the wait, and the waitlist moves up', async () => {
+  await pool.query(`insert into discount_definitions (code, label, value_kind, value_percent, applies_to, trigger) values ('FREEDAY', 'Free day', 'percent', 100, 'event', 'code')`);
+  const free = { promoCode: 'FREEDAY', expectedTotalCents: 0 };
+  for (const told of [true, false]) {
+    for (const body of [{}, free]) {
+      const event = await addEvent(PRICED);
+      gateway.emails.length = 0;
+      await staff(event, KIM);
+      if (told) await morning();
+      const res = await guestPay(event, body);
+      assert.deepEqual([res.body.status, res.body.confirmation], ['paid', { status: 'sent', to: ['kim@example.test'] }], JSON.stringify(res.body));
+      await morning();
+      await morning();
+      assert.equal(gateway.emails.filter(mail => /signed up/.test(mail.text)).length, 1, JSON.stringify([told, body, gateway.emails.map(mail => mail.text)]));
+      assert.deepEqual([gateway.emails.length, await owed(), await roster(event), await seats(event)], [told && body !== free ? 2 : 1, 0, ['registered'], 1]);
+    }
+  }
+  const full = await addEvent({ ...PRICED, capacity: 1, registered: 1 });
+  await staff(full, KIM);
+  await pool.query(`update events set capacity = 2 where id = $1`, [full.id]);
+  assert.equal((await guestPay(full)).body.status, 'paid');
+  assert.deepEqual([await roster(full), await seats(full)], [['registered'], 2]);
+});
+
+test('a guest who paid at the desk is not charged again online, and another guest with the same email is', async () => {
+  const event = await addEvent(PRICED);
+  await takeCash((await staff(event, KIM)).body.registrationId);
+  const again = await guestPay(event);
+  assert.deepEqual([again.status, again.body.error.message], [409, 'Casey is already signed up for this event. Nothing was charged.']);
+  assert.deepEqual([gateway.moneySent().length, await roster(event), await seats(event)], [0, ['registered'], 1]);
+  assert.equal((await guestPay(event, { child: 'Drew' })).body.status, 'paid');
+  assert.deepEqual([await roster(event), await seats(event)], [['registered', 'registered'], 2]);
+});
+
+test('a parent who pays with an address that does not work reads that on the page', async () => {
+  await recordBounce(pool as any, 'parent@example.test');
+  const event = await addEvent(PRICED);
+  const key = newKey();
+  const bad = { status: 'bounced', to: [] };
+  assert.deepEqual((await familyPay(event, { key })).body.confirmation, bad);
+  assert.deepEqual((await ask(parent, 'GET', `/v1/family/event-checkout/${key}`)).body.confirmation, bad);
+  await morning();
+  assert.deepEqual((await familyPay(event, { key })).body.confirmation, bad);
+  assert.deepEqual([gateway.emails.length, (await tasks()).length], [0, 1]);
+  await recordBounce(pool as any, 'kim@example.test');
+  assert.deepEqual((await guestPay(event)).body.confirmation, bad);
+});
+
+test('all of the money went back before the email went out: whoever still has the spot is told about it, with no payment in it', async () => {
+  for (const online of [true, false]) {
+    for (const stays of [true, false]) {
+      await allowRefunds();
+      const event = await addEvent(PRICED);
+      gateway.mail = Array(9).fill('down');
+      if (online) await familyPay(event);
+      else await cardAtDesk((await staff(event)).body.registrationId);
+      gateway.mail = [];
+      const { ref, cents } = (await pool.query(`select payment_ref as ref, sum(total_cents)::int as cents from manual_payments where entry_type = 'payment' group by 1`)).rows[0];
+      const back = await ask(owner, 'POST', `/v1/billing/payments/${ref}/refund`, { amountCents: cents, reason: 'mistake', confirm: true, key: newKey(), idempotencyKey: newKey(), refundKey: newKey() });
+      assert.equal(back.status, 201, JSON.stringify(back.body));
+      if (!stays) await pool.query(`update event_registrations set status = 'cancelled' where event_id = $1`, [event.id]);
+      await morning();
+      await morning();
+      assert.deepEqual(gateway.emails.map(mail => mail.subject), ['Your charge from LVLUP Waunakee was canceled', ...(stays ? ['Riley is signed up: Kick Camp'] : [])]);
+      if (stays) assert.doesNotMatch(last().text, /Paid|Receipt number|Given back|\$/);
+      assert.deepEqual([await owed(), (await tasks()).length], [0, 0], JSON.stringify([online, stays]));
+      await clearMoney();
+      CARD = await saveCard(FAMILY, 'waunakee', '01');
+    }
+  }
+});
+
+test('one of two was taken off before the email went out: it says who the payment was for', async () => {
+  const event = await addEvent(PRICED);
+  gateway.mail = Array(9).fill('down');
+  await familyPay(event, { memberIds: [MEMBER, SIBLING], expectedTotalCents: 7210 });
+  gateway.mail = [];
+  await pool.query(`update event_registrations set status = 'cancelled' where event_id = $1 and member_id = $2`, [event.id, SIBLING]);
+  await morning();
+  assert.equal(gateway.emails.length, 1);
+  assert.equal(last().subject, 'Riley is signed up: Kick Camp');
+  assert.match(last().text, /Paid: \$72\.10 \(\$70\.00 plus a \$2\.10 card fee\), Visa ending in 1111\nThis payment was for Riley and Morgan\.\nReceipt number: /);
+  await familyPay(await addEvent(PRICED), { memberIds: [MEMBER, SIBLING], expectedTotalCents: 7210 });
+  assert.doesNotMatch(last().text, /This payment was for/);
+});
+
+test('a mail service that does not answer keeps nobody waiting after they paid, online or at the desk, and each address still gets one email', async () => {
+  await second();
+  const [event, other] = [await addEvent(PRICED), await addEvent({ ...PRICED, name: 'Desk Camp' })];
+  const added = await staff(other);
+  gateway.mailMs = 60_000;
+  const start = Date.now();
+  const timed = async (work: Promise<{ body: any }>) => ({ body: (await work).body, ms: Date.now() - start });
+  const [online, desks] = await Promise.all([timed(familyPay(event)), timed(takeCash(added.body.registrationId, MEMBER))]);
+  gateway.mailMs = 0;
+  // Two addresses at 10 seconds each took 20. The page goes on after 8, and a busy computer needs some room.
+  assert.ok(online.ms < 18_000 && desks.ms < 18_000, `${online.ms} ms online, ${desks.ms} ms at the desk`);
+  assert.deepEqual([online.body.status, online.body.confirmation, desks.body.receiptEmail], ['paid', { status: 'later', to: [] }, 'sending']);
+  assert.deepEqual([await roster(event), await roster(other)], [['registered'], ['registered']]);
+  // What was started goes on by itself. Nobody reads its answer, so the desk payment is the morning job's too.
+  for (let i = 0; i < 100 && gateway.emails.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 100));
+  await new Promise(resolve => setTimeout(resolve, 3_000));
+  await morning();
+  await morning();
+  const each = gateway.emails.map(mail => `${mail.to} ${mail.subject}`).sort();
+  assert.deepEqual(each, ['parent@example.test Riley is signed up: Desk Camp', 'parent@example.test Riley is signed up: Kick Camp',
+    'second@example.test Riley is signed up: Desk Camp', 'second@example.test Riley is signed up: Kick Camp']);
+  assert.deepEqual([await owed(), (await tasks()).length], [0, 0]);
 });
 
 // ---------------------------------------------------------------------------

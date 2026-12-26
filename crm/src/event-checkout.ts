@@ -320,7 +320,7 @@ async function chargeOrder(pool: SqlPool, env: CheckoutEnv, deps: CheckoutDeps, 
       const held = await holdEventSeats(client, draft) === 'held';
       const saved = (await settleEventOrder(client, draft.claimKey, { charged: true, transactionId: null }))!;
       const seats = held ? (await client.query(`select id::text as id, status from event_registrations where order_id = $1`, [saved.id])).rows : [];
-      return { saved, note: await noteSignup(client, deps.followUp, { eventId: event.id, saved: seats as Array<{ id: string; status: string }>, email: draft.buyerEmail }) };
+      return { saved, note: await noteSignup(client, deps.followUp, { eventId: event.id, saved: seats as Array<{ id: string; status: string }>, email: draft.buyerEmail, ordered: true }) };
     });
     return orderAnswered(pool, deps, saved, note ? await emailSignup(pool, deps.followUp, note) : null);
   }

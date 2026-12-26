@@ -254,6 +254,8 @@ export type SignupWords = {
   where: string | null;
   /** The event they waited for, when staff gave them a spot in this one. */
   waitedFor?: string | null;
+  /** Everybody the payment was for, when somebody on it is not signed up now. */
+  paidFor?: string[];
   /** A reply reaches the school. When it does not, the email gives the phone number. */
   canReply?: boolean;
 };
@@ -364,6 +366,7 @@ function signupEmail(info: ReceiptInfo, signup: SignupWords): RenderedMessage {
     ];
     const before = info.amountCents - (info.taxCents || 0) - (info.feeCents || 0);
     lines.push(`Paid: ${formatMoney(info.amountCents)}${extra.length ? ` (${formatMoney(before)} plus ${extra.join(' and ')})` : ''}${paidWith ? `, ${paidWith}` : ''}`);
+    if (signup.paidFor?.length) lines.push(`This payment was for ${nameList(signup.paidFor)}.`);
     if (info.givenBackCents) lines.push(`Given back since then: ${formatMoney(info.givenBackCents)}`);
     lines.push(`Receipt number: ${info.invoiceNumber}`);
   }
