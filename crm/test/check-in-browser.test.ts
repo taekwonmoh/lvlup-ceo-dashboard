@@ -238,6 +238,33 @@ test('two classes at one time: the list under their buttons stays where it is at
   } finally { second = false; }
 });
 
+test('a wide font: the button is as wide while it says “Checking in…”, and no row under it moves', { skip }, async () => {
+  second = true;
+  try {
+    for (const width of [360, 390, 430]) {
+      await open('#today', width, 844);
+      await until(`document.querySelectorAll('.home-class-list .ci-row').length === 14`);
+      // Wider letters than any font on this machine, as on a phone with its own font.
+      await run(`document.head.insertAdjacentHTML('beforeend', '<style>* { letter-spacing: 1.2px !important; }</style>')`);
+      const places = `JSON.stringify([...document.querySelectorAll('.home-class-list .ci-row')].map(row => Math.round(row.getBoundingClientRect().top)))`;
+      // The page draws the button again in the tap itself, so this reads it while the answer is on its way.
+      const [was, wide, busy, text, now] = await run(`(() => {
+        const button = () => document.querySelectorAll('.home-class-list [data-act="ci-go"]')[1];
+        const out = [${places}, button().getBoundingClientRect().width];
+        const id = button().getAttribute('data-id');
+        button().click();
+        const again = document.querySelector('.home-class-list [data-id="' + id + '"][data-act="ci-go"]');
+        return out.concat([again.getBoundingClientRect().width, again.innerText.trim(), ${places}]);
+      })()`);
+      assert.equal(text, 'Checking in…', 'at ' + width);
+      assert.equal(busy, wide, 'at ' + width);
+      assert.equal(now, was, 'at ' + width);
+      await until(`document.querySelector('.ci-bar [data-act="ci-undo"]')`);
+      assert.equal(await run(places), was, 'at ' + width);
+    }
+  } finally { second = false; }
+});
+
 test('brothers and sisters: no button moves in a check-in, and the second tap gets the right child', { skip }, async () => {
   try {
     for (family of [3, 4]) for (const width of [360, 375, 390, 820, 1024]) {

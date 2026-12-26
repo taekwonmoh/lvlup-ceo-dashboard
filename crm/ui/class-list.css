@@ -42,6 +42,9 @@ button.cl-mark[aria-expanded="true"] { box-shadow: 0 0 0 2px currentColor; }
 
 /* The button and the time that takes its place are the same size, so no row moves. */
 .cl-act .chip, .cl-act .ci-in, .cl-act .cl-absent { box-sizing: border-box; min-width: 112px; min-height: 44px; margin: 0; text-align: center; }
+/* The button is as wide while it says "Checking in…" as before, in any font. A wider one would wrap the name beside it and move every row under it. */
+.cl-act .chip[data-act="ci-go"] { width: 112px; overflow: hidden; white-space: nowrap; }
+.cl-act .chip[data-act="ci-go"]:disabled { padding-left: 2px; padding-right: 2px; }
 .cl-act .ci-in, .cl-act .cl-absent { display: inline-flex; align-items: center; justify-content: center; font-size: 14px; }
 .cl-act .cl-absent { color: var(--muted); font-weight: 600; }
 .cl-act .chip[data-act="ci-mark"], .cl-act .cl-quiet { border-color: transparent; background: none; color: var(--muted); font-weight: 600; }

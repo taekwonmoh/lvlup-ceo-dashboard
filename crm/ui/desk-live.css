@@ -37,10 +37,14 @@ body:has(.ci-bar) .toast-float { margin-bottom: 72px; }
 :is(.home-class-list, .roster-pane) > .ci-row > .ci-who { padding: 0; }
 :is(.home-class-list, .roster-pane) > .ci-row > .ci-who > strong { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 1.25; overflow-wrap: break-word; }
 :is(.ci-row, .ci-row > .ci-acts, .cmd-person) > :is(.chip[data-act="ci-go"], .ci-in) { box-sizing: border-box; min-width: 116px; text-align: center; }
+/* The same width while it says "Checking in…", so nothing beside or under it moves. */
+:is(.ci-row, .ci-row > .ci-acts, .cmd-person) > .chip[data-act="ci-go"] { width: 116px; overflow: hidden; white-space: nowrap; }
+:is(.ci-row, .ci-row > .ci-acts, .cmd-person) > .chip[data-act="ci-go"]:disabled { padding-left: 2px; padding-right: 2px; }
 /* Two buttons on a phone: narrower ones, and three lines for a long name in the same height. */
 @media (max-width: 767px) {
   .ci-row > .ci-acts { gap: 6px; }
   .ci-row > .ci-acts > :is(.chip[data-act], .ci-in) { min-width: 104px; padding-inline: 4px; font-size: 14px; }
+  .ci-row > .ci-acts > .chip[data-act="ci-go"] { width: 104px; }
   .ci-row:has(> .ci-acts) { gap: 8px; }
   :is(.home-class-list, .roster-pane) > .ci-row:has(> .ci-acts) > .ci-who > strong { -webkit-line-clamp: 3; font-size: 15px; line-height: 1.2; }
 }
