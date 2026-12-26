@@ -197,11 +197,13 @@ test('messages that arrive late, and a brother’s check-in, leave the note and 
   const note = () => run(`(() => { const box = document.getElementById('note-add-body'); return [box.value, document.activeElement === box, box.selectionStart, Math.round(box.getBoundingClientRect().top)].join('|'); })()`);
   const was = await note();
   assert.match(was, /^Mom called about the uniform size\|true\|3\|/);
+  // The text, the focus, and the cursor must be the same. The box may sit one pixel off where a half pixel is rounded the other way.
+  const still = (now: string, text?: string) => { const [a, b] = [now.split('|'), was.split('|')]; assert.deepEqual([a.slice(0, 3), Math.abs(Number(a[3]) - Number(b[3])) <= 1], [b.slice(0, 3), true], text || now + ' was ' + was); };
   await until(`document.getElementById('mt-messages').innerText.includes('Hello 3')`);
-  assert.equal(await note(), was);
+  still(await note());
   await run(`document.querySelector('.mt-kid [data-act="ci-go"]').click()`);
   await until(`document.querySelector('.ci-bar [data-act="ci-undo"]')`);
-  assert.equal(await note(), was);
+  still(await note());
   chatsWait = 0;
   asked = 0;
   await send('Page.navigate', { url: 'about:blank' });
@@ -223,13 +225,15 @@ test('two classes at one time: the list under their buttons stays where it is at
     for (const width of [360, 390, 393, 430]) {
       await open('#today', width, 844);
       await until(`document.querySelectorAll('.home-class-list .ci-row').length === 14`);
-      await run(`scrollTo(0, 120)`);
+      // Both buttons sit high on the screen, clear of the Undo bar that comes up at the bottom after a check-in, whatever the font.
+      await run(`scrollTo(0, scrollY + document.querySelector('.home-class-list [data-id="${kids[2].id}"][data-act="ci-go"]').getBoundingClientRect().top - 160)`);
       const [first, next] = [await middle(`.home-class-list [data-id="${kids[2].id}"][data-act="ci-go"]`), await middle(`.home-class-list [data-id="${kids[4].id}"][data-act="ci-go"]`)];
       await press(first.x, first.y);
       await pause(600);
       await press(next.x, next.y);
       await saved(2);
-      assert.deepEqual(taken, [kids[2].id, kids[4].id], 'at ' + width);
+      const hit = taken.length < 2 ? await run(`(() => { const el = document.elementFromPoint(${next.x}, ${next.y}); return ' hit ' + (el ? el.tagName + '.' + el.className : 'nothing') + ' at ${Math.round(next.y)}'; })()`) : '';
+      assert.deepEqual(taken, [kids[2].id, kids[4].id], 'at ' + width + hit);
     }
   } finally { second = false; }
 });
