@@ -17,7 +17,7 @@ import { CrmError } from './errors.ts';
 export const OPEN_HEADS = new Set([
   // People, classes, belts, and the desk. The desk, member, family, HQ, and event pages check each school themselves.
   'attendance', 'audience', 'black-belts', 'bookings', 'check-ins', 'checkins', 'class-bookings', 'class-scheduler',
-  'classes', 'custom-statuses', 'desk', 'documents', 'events', 'families', 'family', 'family-holds', 'geo', 'grok-ata',
+  'classes', 'custom-statuses', 'desk', 'documents', 'events', 'families', 'family', 'family-holds', 'first-classes', 'geo', 'grok-ata',
   'hold-cancel-requests', 'holds', 'hq', 'incidents', 'kiosk-sessions', 'leads', 'legacy', 'legacy-refresh', 'member-groups', 'members',
   'members.csv', 'midterm-refresh', 'notes', 'parties', 'pathways', 'private-lessons', 'profile', 'promotions', 'rank-events',
   'rank-refresh', 'rank-requests', 'rank-progress', 'ranks', 'retention-radar', 'reviews', 'roster', 'schedule', 'scheduled-cancellations',

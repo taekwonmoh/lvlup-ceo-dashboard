@@ -106,6 +106,7 @@ import { handlePayroll, isPayrollPath } from '../../src/payroll.ts';
 import { handleConversionEnroll, isConversionEnrollPath } from '../../src/conversion-enroll.ts';
 import { handleFamilyEnroll, isFamilyEnrollPath } from '../../src/family-enroll.ts';
 import { handleEnrollHousehold, isEnrollHouseholdPath } from '../../src/enroll-household.ts';
+import { handleFirstClassPublic, handleFirstClassStaff, isFirstClassStaffPath, isPublicFirstClassPath } from '../../src/first-class-routes.ts';
 import { handleMembershipLifecycle, isMembershipLifecyclePath } from '../../src/membership-lifecycle.ts';
 import { handleHoldCancelStaff, handlePublicHoldCancel, isHoldCancelStaffPath, isPublicHoldCancelPath } from '../../src/scheduled-cancel.ts';
 import { chicagoToday } from '../../src/dates.ts';
@@ -677,6 +678,9 @@ export async function dispatchCrm(input: {
   fbSignature?: string;
   /** Client IP (cf-connecting-ip) for rate-limiting the public endpoints. */
   clientIp?: string;
+  /** The visitor's address as lvlupma.com passes it on. Anyone can write this header, so it only ever adds a limit. */
+  visitor?: string;
+  userAgent?: string;
   /** Shared secret header for POST /v1/integrations/roster-feed. */
   rosterFeedToken?: string;
   /** Shared secret header for POST /v1/integrations/ads/intake. */
@@ -1144,6 +1148,14 @@ export async function dispatchCrm(input: {
         env,
         clientIp: input.clientIp,
         today: chicagoToday(),
+      });
+    }
+    // Free first classes, called by lvlupma.com. The school's own switch decides, and no answer
+    // names a family or a child.
+    if (isPublicFirstClassPath(parts)) {
+      return await handleFirstClassPublic({
+        method, parts, search: url.searchParams, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env,
+        clientIp: input.clientIp, visitor: input.visitor, userAgent: input.userAgent,
       });
     }
     if (isPublicPlatformPath(parts)) {
@@ -2154,6 +2166,11 @@ export async function dispatchCrm(input: {
     // before the generic /v1/members routes and alongside the pipeline routes
     // (convert-with-plan is not a pipeline action, so the two never collide).
     // The desk's enrollment form, and website signups waiting for staff.
+    if (isFirstClassStaffPath(parts)) {
+      return await handleFirstClassStaff({
+        method, parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env,
+      });
+    }
     if (isEnrollHouseholdPath(method, parts)) {
       return await handleEnrollHousehold({
         parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env,

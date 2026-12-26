@@ -39,6 +39,7 @@ import {
   addDays, classAccessFor, decide, familyWords, isLvlupSchool, loadClasses, loadStudents, mondayOf, studentWeek, type StudentWeek,
 } from './class-access.ts';
 import { CrmError } from './errors.ts';
+import { FIRST_CLASS_SCHOOLS } from './first-class-titles.ts';
 import { holdBlocksVisit, membershipFrozenOn, refuseEventOnHold } from './hold-gate.ts';
 import { classBookingRules, getRegistrationEligibility, registrationBlockMessage } from './registration-eligibility.ts';
 import { lockEventForSignup } from './event-seats.ts';
@@ -49,6 +50,7 @@ import { DID_NOT_COME, MARKED_ABSENT } from './booking-again.ts';
 import {
   assertFamilyHomeSchoolClass,
   assertMemberCanRegisterEvent,
+  assertNotFirstClass,
   eventIsAllSchools,
   memberAtHomeSchool,
   memberCanSeeEvent,
@@ -258,11 +260,12 @@ type SessionRow = {
   status: string;
   starts_at?: string;
   ends_at?: string;
+  trial_open?: boolean;
 };
 
 async function loadSession(db: Sql, sessionId: string): Promise<SessionRow> {
   const found = await db.query(
-    `select id, location_id, capacity, waitlist_capacity, status, starts_at, ends_at from class_sessions where id = $1`,
+    `select id, location_id, capacity, waitlist_capacity, status, starts_at, ends_at, trial_open from class_sessions where id = $1`,
     [sessionId],
   );
   if (!found.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
@@ -416,6 +419,7 @@ export async function bookFamilyForClass(
   for (const member of members) {
     assertFamilyHomeSchoolClass(actor, member.locationId, session.location_id);
   }
+  assertNotFirstClass(actor, session);
   const bookingSettings = await loadSchoolBookingSettings(pool, String(session.location_id));
   if (session.starts_at) {
     assertBookingWindow(bookingSettings, sessionWindowFromRow(session as unknown as Record<string, unknown>), new Date(), actor);
@@ -1051,8 +1055,10 @@ export async function listFamilySchedule(
       where s.location_id = any($1::text[])
         and (s.status = 'scheduled' or (s.cancelled_at is not null and s.cancel_reason is distinct from 'No longer on the schedule'))
         and (s.starts_at at time zone 'America/Chicago')::date between $2::date and $3::date
+        -- A free first class is for a new student, so a member does not see one.
+        and not (s.trial_open and s.location_id = any($4::text[]))
       order by s.starts_at, s.title`,
-    [schools, from, to],
+    [schools, from, to, FIRST_CLASS_SCHOOLS],
   );
   const limits = await familyClassLimits(pool, rows.rows.filter(row => row.status !== 'cancelled').map(row => ({ id: String(row.id), locationId: String(row.location_id) })), members, now, selfOf(family));
   // Only a suggestion, so a problem with it never keeps the classes from loading.

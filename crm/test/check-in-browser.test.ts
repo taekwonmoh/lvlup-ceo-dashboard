@@ -368,9 +368,10 @@ test('a double tap on Undo does not check the same child in again, and the next 
       await run(`${row}.scrollIntoView({ block: 'center' })`);
       const before = taken.length;
       await tap('cl-undo');
-      // The second tap comes the moment Check in stands where Undo was.
-      await run(`(async () => { for (let i = 0; i < 400 && !${row}.querySelector('[data-act="ci-go"]'); i += 1) await new Promise(done => setTimeout(done, 5)); })()`);
-      await tap('ci-go');
+      // The second tap comes the moment Check in stands where Undo was. In one go, so a busy computer cannot put a second between them.
+      await run(`(async () => { for (let i = 0; i < 400 && !${row}.querySelector('[data-act="ci-go"]'); i += 1) await new Promise(done => setTimeout(done, 5));
+        const at = ${row}.querySelector('[data-act="ci-go"]').getBoundingClientRect();
+        document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })); })()`);
       await pause(450);
       assert.equal(taken.length, before, 'not checked in again at ' + width);
       await tap('ci-go');

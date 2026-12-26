@@ -43,6 +43,9 @@ import { keepMemberships, scheduleMemberCancel } from './scheduled-cancel.ts';
 import { CrmError } from './errors.ts';
 import { adsConversionsEnabled, queueAdStage, type AdsEnv } from './ads-leads.ts';
 import { copyLeadWaivers, matchHousehold, nameParts, saveStudent } from './enroll-household.ts';
+import { classOfLeads, moveBookedClass, worksTheDesk, type LeadClass } from './first-class-desk.ts';
+import { isFirstClassSchool } from './first-class-titles.ts';
+import { dropIntroCredit } from './intro-credit.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 
 // ===========================================================================
@@ -167,7 +170,8 @@ function leadDisplayName(row: LeadRow): string {
   return String(row.guardian_name || '').trim() || 'Lead';
 }
 
-function leadView(row: LeadRow) {
+/** `contact` is false for a coach, who gets no parent's email here, as on Today. */
+function leadView(row: LeadRow, firstClass: LeadClass | null, contact: boolean) {
   return {
     kind: 'lead' as const,
     id: String(row.id),
@@ -176,10 +180,11 @@ function leadView(row: LeadRow) {
     name: leadDisplayName(row),
     guardianName: row.guardian_name ? String(row.guardian_name) : null,
     childAge: row.child_age ? String(row.child_age) : null,
-    email: row.email ? String(row.email) : null,
+    email: contact && row.email ? String(row.email) : null,
     source: row.source ? String(row.source) : null,
     sourceBadge: sourceBadge(row.source),
     trialOn: dateText(row.trial_on),
+    firstClass,
     createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at,
   };
 }
@@ -321,6 +326,7 @@ export async function listPipeline(
   if (bucket === 'leads' || bucket === 'trials') {
     const statusList = bucket === 'leads' ? ['new'] : ['trial_booked', 'trial_attended'];
     const params: unknown[] = [scope, statusList, like];
+    const contact = worksTheDesk(staff);
     let eventClause = '';
     if (eventId) {
       params.push(eventId);
@@ -348,12 +354,14 @@ export async function listPipeline(
          and pipeline_status = any ($2::text[])
          and ($3::text is null
               or guardian_name ilike $3 or first_name ilike $3 or last_name ilike $3
-              or child_name ilike $3 or email ilike $3)${sourceClause}${eventClause}
+              or child_name ilike $3${contact ? ' or email ilike $3' : ''})${sourceClause}${eventClause}
        order by coalesce(trial_on, (created_at at time zone 'America/Chicago')::date) desc nulls last, created_at desc
        limit 500`,
       params,
     );
-    rows = (r.rows as LeadRow[]).map(leadView);
+    const found = r.rows as LeadRow[];
+    const classes = await classOfLeads(pool, found.filter(row => isFirstClassSchool(row.location_id)).map(row => String(row.id)));
+    rows = found.map(row => leadView(row, classes.get(String(row.id)) || null, contact));
   } else {
     const memberStatus = MEMBER_STATUS_OF[bucket];
     const params: unknown[] = [scope, memberStatus, like, chicagoToday()];
@@ -456,6 +464,11 @@ export async function bookTrial(
     throw new CrmError(409, 'bad_transition', `A ${current} lead cannot book a trial.`);
   }
   const idempotent = current === 'trial_booked' && dateText(row.trial_on) === trialOn;
+  // A lead with a real class gets the real class moved, or the roster and the lead would disagree.
+  if (!idempotent) {
+    const moved = await moveBookedClass(pool, staff, String(row.id), String(row.location_id), trialOn);
+    if (moved) return { status: 200, body: { leadId: String(row.id), pipelineStatus: 'trial_booked', trialOn, idempotent: false, charged: false } };
+  }
   if (!idempotent) {
     await pool.query(
       `update leads set pipeline_status = 'trial_booked', trial_on = $2::date where id = $1`,
@@ -522,7 +535,7 @@ export async function insertConvertedMember(client: Sql, row: ConvertibleLead): 
   return { memberId, familyId, enrolledAt };
 }
 
-function leadToMemberName(row: ConvertibleLead): { first: string; last: string } {
+export function leadToMemberName(row: ConvertibleLead): { first: string; last: string } {
   const first = String(row.first_name || '').trim();
   const last = String(row.last_name || '').trim();
   if (first) return { first, last: last || first };
@@ -758,6 +771,7 @@ export async function cancelMember(
   await withTx(pool, async client => {
     for (const membershipId of await ownMemberships(client, String(row.id), ['trial', 'active', 'hold', 'past_due', 'pending_cancel'])) {
       await endMembership(client, { membershipId, endsOn: canceledOn, today });
+      await dropIntroCredit(client, { membershipId, by: staff.email });
     }
     await client.query(
       `update members

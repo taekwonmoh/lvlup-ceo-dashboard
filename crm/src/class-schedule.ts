@@ -185,7 +185,7 @@ export function occurrenceDates(
 
 const SELECT_TEMPLATE = `select id, location_id, program, title, weekdays, weekday,
   to_char(start_local, 'HH24:MI') as start_local, duration_min, capacity, waitlist_capacity,
-  instructors, room, rank_range, age_min, age_max, credit_weight, credit_program, fee_mode,
+  instructors, room, rank_range, age_min, age_max, trial_open, trial_program, credit_weight, credit_program, fee_mode,
   price_cents, drop_in_cents, book_open_hours, book_close_min, cancel_cutoff_min, session_kind,
   plan_codes, week_of_month, starts_on::text as starts_on, ends_on::text as ends_on, active, instructor,
   (select max(cs.occurrence_on)::text from class_sessions cs where cs.template_id = class_templates.id) as scheduled_through`;
@@ -258,7 +258,7 @@ export async function addSessions(db: Sql, templateId: string, dates: string[]):
        (template_id, location_id, title, starts_at, ends_at, capacity, status, program,
         waitlist_capacity, age_min, age_max, occurrence_on, credit_weight, credit_program,
         fee_mode, price_cents, drop_in_cents, session_kind, book_open_hours, book_close_min, cancel_cutoff_min,
-        cancelled_at, cancel_reason, cancelled_closure_id, desk_edited_at)
+        cancelled_at, cancel_reason, cancelled_closure_id, desk_edited_at, trial_open, trial_program)
      select t.id, t.location_id, t.title,
             (day.on_day + t.start_local) at time zone 'America/Chicago',
             ((day.on_day + t.start_local) at time zone 'America/Chicago') + make_interval(mins => t.duration_min),
@@ -266,7 +266,7 @@ export async function addSessions(db: Sql, templateId: string, dates: string[]):
             t.credit_weight, t.credit_program, t.fee_mode, t.price_cents, t.drop_in_cents, t.session_kind,
             t.book_open_hours, t.book_close_min, t.cancel_cutoff_min,
             case when shut.id is null then null else now() end, shut.note, shut.id,
-            case when shut.id is null then null else now() end
+            case when shut.id is null then null else now() end, t.trial_open, t.trial_program
        from class_templates t
        cross join unnest($2::date[]) as day(on_day)
        left join lateral (
@@ -328,9 +328,11 @@ async function assertMayEndOrBringBack(db: Sql, actor: Actor, templateId: string
  * longer runs is canceled and its bookings freed. Spots never drop below the people booked.
  */
 async function applyToFuture(db: Sql, actor: Actor, templateId: string, t: TemplateFields, from: string) {
+  // Locked in id order, as a family booking two classes does. The list below is by day.
   const waits = await lockForRoom(db, { sessionIds: (await db.query(
     `select id from class_sessions where template_id = $1 and occurrence_on >= $2::date and starts_at > now()`, [templateId, from],
   )).rows.map(row => String(row.id)) });
+  await db.query(`select id from class_sessions where template_id = $1 and occurrence_on >= $2::date and starts_at > now() order by id for update`, [templateId, from]);
   const rows = (await db.query(
     `select id, occurrence_on::text as on_day, status, detached, cancel_reason, location_id,
             starts_at <> (occurrence_on + $3::time) at time zone 'America/Chicago' as moves
@@ -375,6 +377,7 @@ async function applyToFuture(db: Sql, actor: Actor, templateId: string, t: Templ
             ends_at = ((cs.occurrence_on + t.start_local) at time zone 'America/Chicago') + make_interval(mins => t.duration_min),
             capacity = case when cs.own_capacity then cs.capacity
               else greatest(t.capacity, (select count(*)::int from bookings b where b.session_id = cs.id and b.status = 'booked')) end,
+            trial_open = case when cs.location_id like 'goninja%' then cs.trial_open else t.trial_open end, trial_program = t.trial_program,
             waitlist_capacity = t.waitlist_capacity, age_min = t.age_min, age_max = t.age_max,
             credit_weight = t.credit_weight, credit_program = t.credit_program, fee_mode = t.fee_mode,
             price_cents = t.price_cents, drop_in_cents = t.drop_in_cents, session_kind = t.session_kind,
@@ -499,6 +502,7 @@ export async function copyTemplates(env: ScheduleBuilderEnv, pool: SqlPool, acto
         );
         if (there.rowCount) continue;
         const id = await insertTemplate(db, t);
+        await db.query(`update class_templates set trial_open = $2, trial_program = $3 where id = $1`, [id, row.trial_open === true, row.trial_program]);
         sessions += await addSessions(db, id, templateDates(t, from, through));
         copied += 1;
       }

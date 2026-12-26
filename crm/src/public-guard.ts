@@ -29,11 +29,11 @@ function intEnv(v: string | undefined, def: number, min: number, max: number): n
  * otherwise records this request. A blank IP (unknown) is not limited here — the edge layer
  * covers that case. Opportunistically prunes old rows for the bucket.
  */
-export async function assertRateLimit(pool: Sql, env: PublicGuardEnv, input: { ip: string; endpoint: string; limit?: number }): Promise<void> {
+export async function assertRateLimit(pool: Sql, env: PublicGuardEnv, input: { ip: string; endpoint: string; limit?: number; windowSec?: number }): Promise<void> {
   const ip = String(input.ip || '').trim();
   if (!ip) return; // unknown IP — leave it to the edge layer; never key the whole world into one bucket
   const limit = input.limit ?? intEnv(env.PUBLIC_RATE_LIMIT, 12, 1, 10000);
-  const windowSec = intEnv(env.PUBLIC_RATE_WINDOW_SEC, 600, 10, 86400);
+  const windowSec = input.windowSec ?? intEnv(env.PUBLIC_RATE_WINDOW_SEC, 600, 10, 86400);
   const bucket = input.endpoint + '|' + ip.slice(0, 120);
   try {
     const row = (await pool.query(
@@ -55,7 +55,7 @@ export async function assertRateLimit(pool: Sql, env: PublicGuardEnv, input: { i
  * The one address Cloudflare reports for every call another Worker makes, so for every visitor who
  * comes through the website's own proxy. A limit on it would lock out the whole website.
  */
-const WEBSITE_PROXY_IP = '2a06:98c0:3600::103';
+export const WEBSITE_PROXY_IP = '2a06:98c0:3600::103';
 
 /**
  * Limits for public writes: the visitor's address, then the email typed in, then what is being

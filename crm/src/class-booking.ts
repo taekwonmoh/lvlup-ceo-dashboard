@@ -13,7 +13,7 @@ import { chicagoToday } from './dates.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
 import { CrmError } from './errors.ts';
 import { holdBlocksVisit, membershipFrozenOn, staffOverrideRequested } from './hold-gate.ts';
-import { assertFamilyHomeSchoolClass } from './home-school.ts';
+import { assertFamilyHomeSchoolClass, assertNotFirstClass } from './home-school.ts';
 import { assertUuid, rethrowDb, withTx, type SqlPool } from './query.ts';
 import { classBookingRules, enforceRegistration, type RegistrationBillingEnv } from './registration-eligibility.ts';
 import { consumeSessionCredit, familyHasLocationAccess, promoteEarliestWaitlist, returnSessionCredits } from './schedule-booking.ts';
@@ -42,6 +42,7 @@ export async function bookMembersIntoClass(
       const school = String(session.location_id);
       if (!family && !canSeeLocation(actor, school)) throw new CrmError(404, 'not_found', 'Not found.');
       if (session.status !== 'scheduled') throw new CrmError(409, 'session_closed', 'That class is not open for booking.');
+      assertNotFirstClass(actor, session);
       const settings = await loadSchoolBookingSettings(client, school);
       assertBookingWindow(settings, sessionWindowFromRow(session), now, actor);
       // Every person is checked before any seat is written, so a household with children at

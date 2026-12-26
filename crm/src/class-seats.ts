@@ -10,9 +10,10 @@
  *
  * ONE LOCK ORDER, for everything that gives, frees, or puts back a seat:
  *   1. the school's row, without blocking a new row that points at it (for no key update)
- *   2. the class rows, by start time and then id, all of them at once
+ *   2. the class rows, by id, all of them at once, as a family booking two free classes does
  *   3. the students, by id, all of them at once (lockStudents)
- *   4. the bookings
+ *   4. the leads of free first classes, by id
+ *   5. the bookings
  * A second round of 2 or 3 in one transaction is only for rows it already holds.
  */
 import { allowedByStaff, classAccessFor, decide, loadClasses, lockStudents, LVLUP_SQL } from './class-access.ts';
@@ -51,7 +52,7 @@ export async function lockForRoom(db: Sql, from: { sessionIds?: string[]; bookin
   );
   if (!found.rows.some(row => row.limited)) return [];
   const ids = [...new Set(found.rows.map(row => String(row.id)))];
-  await db.query(`/* class-access */ select id from class_sessions where id = any($1::uuid[]) order by starts_at, id for update`, [ids]);
+  await db.query(`/* class-access */ select id from class_sessions where id = any($1::uuid[]) order by id for update`, [ids]);
   const people = await db.query(
     `/* class-access */ select distinct member_id::text as id from bookings
       where session_id = any($1::uuid[]) and member_id is not null and (status = 'waitlist' or cancelled_with_class is not null)`,

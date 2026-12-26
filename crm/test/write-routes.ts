@@ -12,6 +12,8 @@ export type WriteRoute = [least: Least, method: string, path: string, body?: Rec
 const school = { locationId: 'waunakee' };
 
 export const WRITES: WriteRoute[] = [
+  ['owner', 'PATCH', '/v1/first-classes/settings/waunakee', { version: 0, booking: true }],
+  ['desk', 'POST', '/v1/first-classes/gymdesk/save', school],
   ['desk', 'POST', '/v1/pos/charge', school],
   ['owner', 'POST', '/v1/pos/manual-payment', school],
   ['manager', 'POST', '/v1/billing/charges', school],
@@ -83,6 +85,7 @@ export const WRITES: WriteRoute[] = [
   ['owner', 'POST', '/v1/settings/waunakee/plans', {}],
   ['owner', 'PATCH', `/v1/settings/waunakee/plans/${ID}`, {}],
   ['owner', 'POST', '/v1/settings/waunakee/placements', {}],
+  ['owner', 'POST', '/v1/enroll/intro-credit', { ...school, on: true, amountCents: 10000 }],
   ['owner', 'POST', '/v1/plan-catalog/plans', school],
   ['owner', 'PATCH', `/v1/plan-catalog/plans/${ID}`, {}],
   ['owner', 'DELETE', `/v1/plan-catalog/plans/${ID}`],

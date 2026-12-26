@@ -871,6 +871,7 @@
     // Going back: the page may still be loading, so ask for the old place again until it is tall enough.
     if (nav.wantY != null) { if (Date.now() > nav.wantUntil) nav.wantY = null; else window.scrollTo(0, nav.wantY); }
     queueAddress();
+    if (window.CrmFirstClass) window.CrmFirstClass.refocus();
     if (window.CrmStudio) window.CrmStudio.placeQuick();
     if (window.CrmMessageCompose) {
       window.CrmMessageCompose.trackFocus(['msg-body', 'msg-subject', 'staff-draft', 'review-message']);
@@ -1156,6 +1157,12 @@
         ui.classOpen = '';
         ui.memberSearchHits = [lead].concat((ui.memberSearchHits || []).filter(function (row) { return row.id !== lead.id; }));
         goLead(lead.id);
+      },
+      enroll: !ui.actorCoach ? function (leadId) { ui.classOpen = ''; openEnrollment(leadId); } : null,
+      // Today's card of first classes, the calls, and the pipeline say the same child came.
+      leadMarked: function () {
+        if (window.CrmFirstClass) window.CrmFirstClass.load(firstCtx());
+        if (ui.peopleView === 'pipeline') pullPipeline();
       },
       isOpen: function (id) { return ui.classOpen === id || (ui.tab === 'today' && (ui.homeOpen || []).indexOf(id) >= 0); },
     };
@@ -2306,6 +2313,7 @@
       leads: pipelineCounts().leads,
       scope: store.schoolScope || 'all', school: uiLib.school, time: rules.prettyTime,
       sessions: ui.liveSessions, sessionsError: ui.liveSessionsError, classes: liveClassesToday(),
+      firstToday: window.CrmFirstClass ? window.CrmFirstClass.todayHtml(firstCtx()) : '', firstTasks: window.CrmFirstClass ? window.CrmFirstClass.tasksHtml(firstCtx()) : '', firstBook: !!window.CrmFirstClass && window.CrmFirstClass.canBook(),
       clockUrl: window.CrmLivePages.clockUrl, canSell: can('pos'), mayCash: mayCash(), canBill: can('billing'), canEnroll: !ui.actorCoach,
       numbersFirst: ui.canFinance === true, now: clockNow(), earlierOpen: ui.homeEarlier === true, list: homeList, counts: homeCounts, pick: ui.homeClass || '',
       ahead: ui.actorLead ? window.CrmCheckIn.aheadHtml(esc, uiLib.school, store.schoolScope || 'all') : '',
@@ -2364,6 +2372,21 @@
     if (/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || '')) return;
     askHomeRosters(true);
     pullLiveSessions(true);
+  }
+
+  /** What the free first class code may use from this page. */
+  function firstCtx() {
+    return {
+      ui: ui, api: uiLib.api, render: render, toast: toast, scope: store.schoolScope || 'all', school: uiLib.school,
+      enroll: function (leadId) { openEnrollment(leadId); },
+      book: function (here) { openEnrollment('', here ? 'walk-in' : 'trial'); },
+      changed: function () {
+        pullLiveToday();
+        pullLiveSessions();
+        if (ui.classOpen) pullSessionRoster(ui.classOpen);
+        if (ui.peopleView === 'pipeline') pullPipeline();
+      },
+    };
   }
 
   function liveClassesToday() {
@@ -6254,7 +6277,7 @@
         var blockH = Math.max(28, (dur / 60) * px - 3);
         var inset = Math.min(cls.lane, 2) * 12;
         var where = (store.schoolScope || 'all') === 'all' ? uiLib.school(cls.locationId).name + ' · ' : '';
-        html += '<button type="button" class="tg-class ' + (cls.program === 'Go Ninja' ? 'ninja' : 'lvlup') + (cls.status === 'cancelled' ? ' off' : '') + '" style="top:' + top + 'px;height:' + blockH + 'px;left:' + (inset + 2) + 'px;right:4px" data-act="class-open" data-id="' + esc(cls.id) + '"><b>' + esc(cls.title) + '</b><small>' + esc(where + rules.prettyTime(cls.time)) + '</small></button>';
+        html += '<button type="button" class="tg-class ' + (cls.program === 'Go Ninja' ? 'ninja' : 'lvlup') + (cls.status === 'cancelled' ? ' off' : '') + '" style="top:' + top + 'px;height:' + blockH + 'px;left:' + (inset + 2) + 'px;right:4px" data-act="class-open" data-id="' + esc(cls.id) + '"><b>' + esc(cls.title) + '</b><small>' + (cls.firstClass ? 'First class · ' : '') + esc(where + rules.prettyTime(cls.time)) + '</small></button>';
       });
       html += '</div>';
     }
@@ -6296,7 +6319,7 @@
       : cls.status === 'cancelled' ? '<span class="meta">Cancelled · ' + (cls.bookingsPolicy === 'cancel' ? 'bookings cancelled' : 'bookings kept') + '</span>' : '';
     return '<button type="button" class="card signup-row' + (full ? ' full' : '') + (cls.status === 'cancelled' ? ' off' : '') + '" data-act="class-open" data-id="' + esc(cls.id) + '">' +
       '<span class="signup-time">' + esc(rules.prettyTime(cls.time)) + '</span>' +
-      '<span class="signup-name"><strong>' + esc(cls.title) + '</strong> <span class="meta">' + esc(uiLib.school(cls.locationId).name) + '</span>' + cancelled + '</span>' +
+      '<span class="signup-name"><strong>' + esc(cls.title) + '</strong> <span class="meta">' + esc(uiLib.school(cls.locationId).name) + '</span>' + (cls.firstClass ? ' <span class="badge">First class</span>' : '') + cancelled + '</span>' +
       '<span class="signup-count">' + counts.enrolled + '/' + counts.capacity + wait + '</span>' +
       '<span class="bar" aria-hidden="true"><span style="width:' + pct + '%"></span></span></button>';
   }
@@ -6392,6 +6415,7 @@
     if (!ui.liveSessionRoster) return '<p class="quiet">Loading the list…</p>';
     if (!ui.liveSessionRoster.length) return '<p class="quiet">No one is booked in this class yet.</p>';
     function line(row) {
+      if (row.leadId && window.CrmFirstClass) return window.CrmFirstClass.rosterHtml(row, cls.locationId, window.CrmFirstClass.canBook());
       var name = ((row.firstName || '') + ' ' + (row.lastName || '')).trim() || 'Student';
       var state = row.kind === 'trial' || !row.memberId ? { action: '<span class="badge">Trial</span>' }
         : window.CrmCheckIn.rosterHtml(esc, { id: row.memberId, name: name, school: cls.locationId }, row, { sessionId: cls.id, today: cls.date === store.today, canMark: ui.liveSessionCanMark });
@@ -8279,6 +8303,7 @@
     pullLiveLeads();
     pullHq();
     if (ui.schoolsKnown) pullBillingSummary();
+    if (window.CrmFirstClass) window.CrmFirstClass.load(firstCtx());
     ui.pipelineCountAsked = false;
     if (ui.peopleView === 'ads') pullAds();
     if (window.CrmRetentionRadar) window.CrmRetentionRadar.pull(radarCtx());
@@ -8862,6 +8887,9 @@
       return '<button type="button" class="big pipe-act" data-act="pipe-transition" data-tx="' + act + '" data-id="' + esc(row.id) + '">' + esc(label) + '</button>';
     };
     if (row.kind === 'lead') {
+      if (liveDesk() && window.CrmFirstClass && window.CrmFirstClass.here(row.locationId)) {
+        return window.CrmFirstClass.leadHtml(row, window.CrmFirstClass.canBook()) + (row.firstClass && row.firstClass.mark === 'here' ? '' : btn('convert', 'Enroll'));
+      }
       if (row.pipelineStatus === 'trial_booked') return btn('convert', 'Convert to member');
       return btn('book-trial', 'Book a trial') + btn('convert', 'Convert');
     }
@@ -8881,7 +8909,7 @@
       ? '<span class="badge origin">' + esc(row.sourceBadge || 'lvlupma.com') + '</span>'
       : '';
     var sub = row.kind === 'lead'
-      ? (row.guardianName ? row.guardianName + (row.childAge ? ' · age ' + row.childAge : '') : '') + (row.trialOn ? ' · trial ' + rules.prettyDate(row.trialOn) : '')
+      ? (row.guardianName ? row.guardianName + (row.childAge ? ' · age ' + row.childAge : '') : '') + (row.trialOn && !row.firstClass ? ' · trial ' + rules.prettyDate(row.trialOn) : '')
       : (row.cancelsOn ? 'Ends ' + rules.prettyDate(row.cancelsOn) + ' · ' : '') + (row.programLabel || 'Member') + (row.rankLabel ? ' · ' + row.rankLabel : '') +
         (row.familyHold ? ' · placed online by the family' : '') + (row.holdResumeOn ? ' · resumes ' + rules.prettyDate(row.holdResumeOn) : '') +
         (row.cancelReason ? ' · ' + row.cancelReason : '');
@@ -10447,7 +10475,7 @@
       },
       schools: schoolOptions().filter(function (row) { return row.id !== 'all'; }),
       openProfile: function (id) { openMember(id); },
-      leadSaved: function () { if (ui.peopleView === 'pipeline') { ui.pipelineLive = null; pullPipeline(); } pullLiveDesk(); render(); },
+      leadSaved: function () { if (ui.peopleView === 'pipeline') { ui.pipelineLive = null; pullPipeline(); } pullLiveDesk(); if (window.CrmFirstClass) firstCtx().changed(); render(); },
     }, (lead && (lead.locationId || lead.school)) || schoolId(), leadId, kind);
   }
 
@@ -11646,6 +11674,7 @@
       return;
     }
     if (act === 'open' || act === 'open-member') { openMember(el.getAttribute('data-id'), el); return; }
+    if (window.CrmFirstClass && window.CrmFirstClass.handle(act, el, firstCtx())) return;
     if (window.CrmClassBook && window.CrmClassBook.handle(act, el, classBookCtx())) return;
     if (ui.drawer && window.CrmMemberTop) {
       var topWho = findPerson(ui.drawer);
@@ -11790,6 +11819,8 @@
       return;
     }
     if (act === 'lead-pick') {
+      // Drawing the card again would close the list somebody just opened on it.
+      if (/^(INPUT|SELECT|OPTION|TEXTAREA|LABEL)$/.test(event.target.tagName)) return;
       ui.leadPick = el.getAttribute('data-id') || '';
       ui.holdScroll = true;
       render();
@@ -13283,6 +13314,7 @@
   }
   document.getElementById('app').addEventListener('change', function (event) {
     if (event.target.id && String(event.target.id).indexOf('hold-') === 0) { paintHoldPreview(); return; }
+    if (window.CrmFirstClass && window.CrmFirstClass.onInput(event.target, firstCtx())) return;
     if (event.target.id === 'life-loc') { ui.transferDraft = readTransfer(); ui.transferDraft.planId = ''; ui.holdScroll = true; render(); return; }
     if (settingsDesk() && settingsDesk().change(event.target, settingsCtx(), true)) return;
     if (membershipsDesk() && membershipsDesk().change(event.target, settingsCtx())) return;
@@ -13765,6 +13797,10 @@
     showPage(bootEntry.page);
     openLayers(bootEntry.layers);
   }
+  // A family can book, move, or cancel while Today is open. Nothing is redrawn unless it changed.
+  setInterval(function () {
+    if (window.CrmFirstClass && liveSignedIn() && ui.tab === 'today' && !document.hidden) window.CrmFirstClass.poll(firstCtx());
+  }, 90000);
   var bootSignedIn = liveSignedIn();
   if (uiLib.dataMode() === 'live') pullLive();
   render();

@@ -137,13 +137,17 @@
 
   function notes(row, st) {
     var m = row.marks || {};
+    // Only a child in a free first class has these: what the family wrote, and the waiver to sign before the first kick.
+    var lead = isLead(row) && row.startsAt;
     return [
       m.medical ? ['medical', 'Medical', 'warn', m.medical] : null,
       m.firstClass ? ['first', 'First class', 'new', ''] : null,
       m.birthday ? ['birthday', m.birthdayToday ? 'Birthday today' : 'Birthday', 'glad', m.birthday] : null,
       m.onHold ? ['hold', 'On hold', '', ''] : null,
       m.awayDays ? ['away', 'Away ' + m.awayDays + ' days', '', ''] : null,
-      m.note ? ['note', 'Note', '', m.note] : null,
+      m.note || (lead && row.note) ? ['note', 'Note', '', m.note || row.note] : null,
+      lead && row.enrolled ? ['enrolled', 'Enrolled', 'glad', ''] : null,
+      lead && row.waiver === false ? ['waiver', 'Waiver not signed', 'warn', ''] : null,
     ].filter(Boolean);
   }
 
@@ -177,16 +181,28 @@
     var esc = st.ctx.esc;
     var id = ' data-id="' + esc(row.id) + '"';
     var acts = [];
-    // The first class pages say who came. Without them the desk only sees who to greet.
-    if (root.CrmFirstClass && !st.old && row.status !== 'waitlist') {
-      if (row.inThisClass) acts.push('<span class="ci-in">Here</span>', button(st, 'cl-lead', 'Undo', id + ' data-how="undo"', 'chip cl-quiet'));
-      else if (row.status === 'no_show') acts.push('<span class="cl-absent">Did not come</span>', button(st, 'cl-lead', 'Undo', id + ' data-how="undo"', 'chip cl-quiet'));
-      else if (today(st) && minutes(st.ctx.now) >= minutes(st.cls.time) - 60) {
-        acts.push(button(st, 'cl-lead', 'Here', id + ' data-how="here"' + (row.busy ? ' disabled' : '') + ' aria-label="Here, ' + esc(nameOf(row)) + '"'));
-        if (minutes(st.ctx.now) >= minutes(st.cls.time)) acts.push(button(st, 'cl-lead', 'Did not come', id + ' data-how="absent"' + (row.busy ? ' disabled' : ''), 'chip cl-quiet'));
+    var off = row.busy ? ' disabled' : '';
+    var say = function (how, label, cls) { return button(st, 'cl-lead', label, id + ' data-how="' + how + '" aria-label="' + esc(label + ', ' + nameOf(row)) + '"' + off, cls); };
+    var undo = row.enrolled ? '' : say('undo', 'Undo', 'chip cl-quiet');
+    // Only a class that families book online can be marked this way. Elsewhere the desk just sees who to greet.
+    if (row.startsAt && row.status !== 'waitlist' && !row.canceled) {
+      var began = st.data.canMark === true || (today(st) && minutes(st.ctx.now) >= minutes(st.cls.time));
+      if (row.inThisClass) acts.push('<span class="ci-in">Here</span>', undo);
+      else if (row.status === 'no_show') acts.push('<span class="cl-absent">Did not come</span>', undo);
+      else if (!row.enrolled && (began || (today(st) && minutes(st.ctx.now) >= minutes(st.cls.time) - 120))) {
+        acts.push(say('here', 'Here'));
+        if (began) acts.push(say('absent', 'Did not come', 'chip cl-quiet'));
       }
     } else if (row.inThisClass) acts.push('<span class="ci-in">Came</span>');
+    acts = acts.filter(Boolean);
     return acts.length ? '<span class="ci-acts">' + acts.join('') + '</span>' : '';
+  }
+
+  /** An older class nobody marked is asked about before this one can be. */
+  function firstHtml(st, row) {
+    if (!row.first) return '';
+    var id = ' data-id="' + st.ctx.esc(row.id) + '"' + (row.busy ? ' disabled' : '');
+    return '<div class="note" role="group"><p>' + st.ctx.esc(row.first.message) + '</p><span class="ci-acts">' + button(st, 'cl-first', 'Yes, they came', id + ' data-how="here"') + button(st, 'cl-first', 'No', id + ' data-how="absent"') + button(st, 'cl-first', 'Never mind', id, 'textbtn') + '</span></div>';
   }
 
   function rowHtml(st, row) {
@@ -205,13 +221,13 @@
     var inner = '<span class="cl-face" aria-hidden="true">' + esc(name.slice(0, 1).toUpperCase()) + '</span><span class="cl-name"><strong>' + esc(name) + '</strong><span class="meta">' + (card ? '<b class="cl-card">' + esc(card) + '</b>' : '') + esc((card ? [''] : []).concat(about.filter(Boolean)).join(' · ')) + '</span></span>';
     var face = lead && !st.data.canSeeLeads ? '<span class="ci-who">' + inner + '</span>'
       : '<button type="button" class="ci-who" data-act="' + (lead ? 'cl-openlead' : 'cl-open') + '" data-list="' + esc(st.id) + '" data-id="' + esc(lead ? row.id : row.memberId) + '" data-name="' + esc(name) + '" data-school="' + esc(row.school || st.cls.locationId) + '">' + inner + '</button>';
-    var contact = lead && phone ? '<div class="cl-contact"><span>' + esc(phone) + '</span>' + (st.ctx.compose ? button(st, 'cl-text', 'Text', ' data-id="' + esc(row.id) + '" aria-label="Text ' + esc(row.parent || name) + '"', 'textbtn') : '') + (st.data.canSeeLeads ? button(st, 'cl-openlead', 'Open lead', ' data-id="' + esc(row.id) + '"', 'textbtn') : '') + '</div>' : '';
+    var contact = lead && phone ? '<div class="cl-contact"><span>' + esc(phone) + '</span>' + (st.ctx.compose ? button(st, 'cl-text', 'Text', ' data-id="' + esc(row.id) + '" aria-label="Text ' + esc(row.parent || name) + '"', 'textbtn') : '') + (st.data.canSeeLeads ? button(st, 'cl-openlead', 'Open lead', ' data-id="' + esc(row.id) + '"', 'textbtn') : '') + (st.data.canSeeLeads && st.ctx.enroll && row.startsAt && row.inThisClass && !row.enrolled ? button(st, 'cl-enroll', 'Enroll now', ' data-id="' + esc(row.id) + '" aria-label="Enroll ' + esc(name) + '"', 'textbtn') : '') + '</div>' : '';
     return '<div class="cl-item" data-steady="' + esc(['cl', st.ctx.where, st.id, row.id].join('|')) + '"><div class="ci-row cl-row' + (marks.length ? ' has-marks' : '') + '">' + face +
       (marks.length ? '<span class="cl-marks">' + marks.map(function (one) { return mark(st, row, one[0], one[1], one[2], one[3]); }).join('') + '</span>' : '') +
       '<span class="cl-act">' + act.html + '</span></div>' +
       (act.why ? '<p class="ci-note cl-under">' + esc(act.why) + '</p>' : '') + (row.accessNote ? '<p class="ci-note cl-under">' + esc(row.accessNote) + '</p>' : '') + contact +
       (open ? '<p class="cl-open ' + open[2] + '"><strong>' + esc(open[1]) + '</strong> ' + esc(open[3]) + '</p>' : '') +
-      missedHtml(st, row) + (row.said ? '<p class="info-error" role="alert">' + esc(row.said) + '</p>' : '') + '</div>';
+      firstHtml(st, row) + missedHtml(st, row) + (row.said ? '<p class="info-error" role="alert">' + esc(row.said) + '</p>' : '') + '</div>';
   }
 
   /* ---- check in the rest ---- */
@@ -382,15 +398,36 @@
 
   function markLead(st, row, how) {
     if (row.busy) return;
-    row.busy = true; row.said = '';
+    row.busy = true; row.said = ''; row.first = null;
     draw(st);
-    st.ctx.api('/v1/first-classes/' + encodeURIComponent(row.id) + '/' + how, { method: 'POST', body: { startsAt: st.data.startsAt } }).then(function (res) {
+    sendMark(st, row.id, how, row.startsAt || st.data.startsAt).then(function (res) {
       row.busy = false;
+      var asks = (res.body && res.body.mark) || null;
+      if (!res.ok && asks && res.body.error && res.body.error.code === 'mark_first') { row.first = Object.assign({ message: res.body.error.message, how: how }, asks); draw(st); return; }
       if (!res.ok) { row.said = message(res, 'That did not save. Try again.'); draw(st); return; }
       row.inThisClass = how === 'here';
       row.status = how === 'absent' ? 'no_show' : 'booked';
       draw(st);
       load(st, true);
+      if (st.ctx.leadMarked) st.ctx.leadMarked();
+    });
+  }
+
+  function sendMark(st, bookingId, how, startsAt) {
+    return st.ctx.api('/v1/first-classes/' + encodeURIComponent(bookingId) + '/' + how, { method: 'POST', body: { startsAt: startsAt } });
+  }
+
+  /** The older class first, then the press they made in the first place. */
+  function markOlder(st, row, how) {
+    var first = row.first;
+    if (!first || row.busy) return;
+    if (!how) { row.first = null; draw(st); return; }
+    row.busy = true; row.said = '';
+    draw(st);
+    sendMark(st, first.bookingId, how, first.startsAt).then(function (res) {
+      row.busy = false;
+      if (!res.ok) { row.said = message(res, 'That did not save. Try again.'); draw(st); return; }
+      markLead(st, row, first.how);
     });
   }
 
@@ -425,6 +462,8 @@
     else if (act === 'cl-openlead' && row) ctx.openLead({ id: row.leadId, name: nameOf(row), parent: row.parent, age: row.age, locationId: row.school || st.cls.locationId, status: row.leadStatus });
     else if (act === 'cl-text' && row && ctx.compose) ctx.compose({ channel: 'sms', replace: true, recipients: [{ memberId: row.leadId, name: nameOf(row) + (row.parent ? ' (parent ' + row.parent + ')' : '') }] });
     else if (act === 'cl-lead' && row) markLead(st, row, el.getAttribute('data-how'));
+    else if (act === 'cl-first' && row) markOlder(st, row, el.getAttribute('data-how'));
+    else if (act === 'cl-enroll' && row && st.ctx.enroll) st.ctx.enroll(row.leadId);
     else if (act === 'cl-again') { st.error = ''; load(st); draw(st); }
     else if (act === 'cl-rest') { st.rest = { ask: true }; draw(st); }
     else if (act === 'cl-rest-no') { st.rest = null; draw(st); }

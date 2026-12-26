@@ -34,9 +34,10 @@
     if (ctx.leads) rows.push(item(esc, people(ctx.leads, 'new lead', 'new leads'), 'Call or book a trial', 'data-act="member-stage" data-stage="leads"'));
     if (away) rows.push(item(esc, people(away, 'student has', 'students have') + ' been away 14 days or more', 'Open Retention Radar', 'data-act="tab" data-tab="radar"'));
     if (ctx.ahead) rows.push(ctx.ahead);
+    var calls = ctx.firstTasks || '';
     var known = today && (away != null || ctx.radarError);
     return '<section class="needs-you" aria-label="What needs you"><h2>What needs you</h2>' +
-      (rows.join('') || (known ? (ctx.radarError || failed === null ? '' : '<p class="quiet">Nothing is waiting.</p>') : ctx.todayError ? '<p class="quiet">This did not load.</p>' : '<p class="quiet">Loading…</p>')) +
+      (rows.join('') + calls || (known ? (ctx.radarError || failed === null ? '' : '<p class="quiet">Nothing is waiting.</p>') : ctx.todayError ? '<p class="quiet">This did not load.</p>' : '<p class="quiet">Loading…</p>')) +
       (failed === null ? '<p class="quiet">Tuition to look at could not be counted. Open Payments to fix to check.</p>' : '') +
       (ctx.radarError ? '<p class="quiet">The list of quiet students did not load. Open Retention Radar to try again.</p>' : '') + '</section>';
   }
@@ -191,13 +192,13 @@
     var today = ctx.today;
     var failed = today ? today.failedPayments : undefined;
     var acts = '<div class="desk-now-acts"><button type="button" class="big primary" data-act="cmd-open">Find or check in</button>' +
-      (ctx.canEnroll === false ? '' : '<button type="button" class="big" data-act="open-enroll">Enroll a student</button>') + (ctx.canSell === false ? '' : '<button type="button" class="big" data-act="open-pos">Sell something</button>' + (ctx.mayCash === false ? '' : '<button type="button" class="big" data-act="mp-walkin-open">Record cash or a check</button>')) +
+      (ctx.canEnroll === false ? '' : '<button type="button" class="big" data-act="open-enroll">Enroll a student</button>') + (ctx.firstBook ? '<button type="button" class="big" data-act="fc-new">Book a first class</button>' : '') + (ctx.canSell === false ? '' : '<button type="button" class="big" data-act="open-pos">Sell something</button>' + (ctx.mayCash === false ? '' : '<button type="button" class="big" data-act="mp-walkin-open">Record cash or a check</button>')) +
       '<a class="big" href="' + esc(ctx.clockUrl) + '" target="_blank" rel="noopener">Clock in or out</a></div>';
     var hideTuition = today ? failed === undefined : !ctx.canBill;
     var tiles = '<div class="kpis"><div class="kpi"><span>Classes today</span><strong>' + (ctx.sessions ? ctx.classes.filter(function (cls) { return cls.status !== 'cancelled'; }).length : '—') + '</strong></div>' +
       tile(esc, 'Checked in', today ? today.attendanceToday : null) + (hideTuition ? '' : '<a class="kpi" href="#failed-payments"><span>Tuition to look at</span><strong>' + esc(failed == null ? '—' : String(failed)) + '</strong></a>') + '</div>';
     var needs = room('needs', ctx.scope, !ctx.todayError && (!today || (!ctx.radar && !ctx.radarError)), needsHtml(ctx), ctx.todayError || ctx.radarError);
-    var classes = room('classes', ctx.scope, !ctx.sessionsError && (!ctx.sessions || !!ctx.listLoading), classesHtml(ctx), ctx.sessionsError);
+    var classes = (ctx.firstToday || '') + room('classes', ctx.scope, !ctx.sessionsError && (!ctx.sessions || !!ctx.listLoading), classesHtml(ctx), ctx.sessionsError);
     return '<section class="live-desk-now" aria-label="Front desk">' + (ctx.numbersFirst ? acts + tiles + needs + classes : classes + acts + needs + tiles) + '</section>';
   }
 

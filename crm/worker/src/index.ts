@@ -11,8 +11,8 @@
 import { handleWorkerRequest, type CrmWorkerEnv } from './app.ts';
 import { workerLoaders } from './fixtures.ts';
 import { createCrmPool, resolveDatabase } from './db.ts';
-import { runTimer } from './timers.ts';
 import type { SqlPool } from '../../src/query.ts';
+import { runTimer } from './timers.ts';
 
 const loaders = workerLoaders();
 

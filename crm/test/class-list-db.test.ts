@@ -170,6 +170,41 @@ test('a first-class child brings the parent’s name, and the phone only for a l
   assert.ok(!('phone' in seen));
 });
 
+test('a child in a free first class: Here, Did not come and Undo from the list, on both lists', async () => {
+  const id = await makeClass({ minutes: -10 });
+  const startsAt = (await list(id)).body.startsAt;
+  await pool.query(`update leads set note = 'Shy at first. Call 608-555-0199.' where id = $1`, [LEAD]);
+  await child(1);
+  await book(id, uuid(1));
+  const booking = String((await one(`insert into bookings (session_id, kind, lead_id, status) values ($1, 'trial', $2, 'booked') returning id`, [id, LEAD])).id);
+  const read = async (path: string, who = DESK) => (await (await handleWorkerRequest(new Request(`https://crm.test${path}`, { headers: { authorization: 'Bearer ' + who } }), env, undefined, { pool })).json() as any).roster.find((row: any) => row.id === booking);
+  const press = async (how: string, who = DESK) => (await handleWorkerRequest(new Request(`https://crm.test/v1/first-classes/${booking}/${how}`, { method: 'POST', headers: { authorization: 'Bearer ' + who, 'content-type': 'application/json' }, body: JSON.stringify({ startsAt }) }), env, undefined, { pool })).status;
+  const seen = async () => Promise.all([`/v1/desk/class-list/${id}`, `/v1/schedule/sessions/${id}/roster`].map(async path => { const row = await read(path); return [row.leadId, row.mark, row.status, row.inThisClass, row.waiver, row.enrolled, row.canceled, row.startsAt === startsAt]; }));
+  const both = (mark: string, status: string, here: boolean) => Array(2).fill([LEAD, mark, status, here, false, false, false, true]);
+  assert.deepEqual(await seen(), both('', 'booked', false));
+  assert.equal(await press('here', COACH), 200, 'an instructor may say who came');
+  assert.deepEqual(await seen(), both('here', 'booked', true));
+  assert.equal(await press('undo'), 200);
+  assert.deepEqual(await seen(), both('', 'booked', false));
+  assert.equal(await press('absent'), 200);
+  assert.deepEqual(await seen(), both('absent', 'no_show', false));
+  assert.equal(await press('undo'), 200);
+  assert.deepEqual(await seen(), both('', 'booked', false));
+  assert.equal((await one(`select count(*)::int as n from checkins`)).n, 0, 'a child who is not a student yet has no check-in');
+  assert.equal((await read(`/v1/desk/class-list/${id}`)).note, 'Shy at first. Call 608-555-0199.');
+  assert.doesNotMatch((await read(`/v1/desk/class-list/${id}`, COACH)).note, /0199/);
+  await pool.query(`update leads set note = null, pipeline_status = 'trial_booked' where id = $1`, [LEAD]);
+});
+
+test('a trial at Go Ninja is only a name on the list: families do not book those online', async () => {
+  const id = await makeClass({ school: 'goninjaW' });
+  await pool.query(`insert into leads (id, location_id, guardian_name, child_name) values ($1, 'goninjaW', 'Pat Example', 'Nim') on conflict do nothing`, [uuid(777)]);
+  await pool.query(`insert into bookings (session_id, kind, lead_id, status) values ($1, 'trial', $2, 'booked')`, [id, uuid(777)]);
+  const [row] = (await list(id, token({ locationIds: ['goninjaW'] }))).body.roster;
+  assert.equal(row.firstName, 'Nim');
+  assert.ok(!('mark' in row) && !('startsAt' in row));
+});
+
 test('the list knows when the system checks the class in, and who said "Did not come"', async () => {
   const id = await makeClass({ minutes: -10 });
   await child(1); await child(2);

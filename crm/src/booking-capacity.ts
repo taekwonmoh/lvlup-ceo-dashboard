@@ -44,7 +44,7 @@ import { sessionSeatCapacity } from './eligibility.ts';
 import { assertClassAccess, classAccessFor } from './class-access.ts';
 import { cancelMissed, fillClasses, lockForRoom, openSeats, settleWaitlist } from './class-seats.ts';
 import { familyHasLocationAccess, promoteEarliestWaitlist, returnSessionCredits } from './schedule-booking.ts';
-import { assertFamilyHomeSchoolClass } from './home-school.ts';
+import { assertFamilyHomeSchoolClass, assertNotFirstClass } from './home-school.ts';
 import { waiverGate, type WaiverEnforcementEnv } from './waiver-enforcement.ts';
 import { classBookingRules, enforceRegistration, type RegistrationBillingEnv } from './registration-eligibility.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
@@ -153,7 +153,7 @@ export async function bookClassSeat(pool: SqlPool, actor: Actor | null, body: Re
       // lock a plain count-then-insert lets two requests both see the last seat.
       const session = await client.query(
         `select id, location_id, capacity, waitlist_capacity, status, starts_at, ends_at,
-                cancel_cutoff_min, book_close_min, book_open_hours
+                cancel_cutoff_min, book_close_min, book_open_hours, trial_open
          from class_sessions where id = $1 for update`,
         [sessionId],
       );
@@ -162,6 +162,7 @@ export async function bookClassSeat(pool: SqlPool, actor: Actor | null, body: Re
       if (session.rows[0].status !== 'scheduled') {
         throw new CrmError(409, 'session_closed', 'That class is not open for booking.');
       }
+      assertNotFirstClass(actor, session.rows[0]);
       const bookingSettings = await loadSchoolBookingSettings(client, school);
       assertBookingWindow(bookingSettings, sessionWindowFromRow(session.rows[0]), new Date(), actor);
 

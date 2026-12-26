@@ -32,7 +32,9 @@ import { checkinEnabled, type DoorCheckinEnv } from './door-checkin.ts';
 import { CrmError } from './errors.ts';
 import { eventPaymentsOn, saveEventPayments } from './event-orders.ts';
 import { isGoNinja } from './go-ninja.ts';
+import { introMonths, introSetting } from './intro-credit.ts';
 import { placementView, savePlacement } from './membership-placement.ts';
+import type { Queryable } from './payment-link.ts';
 import { inGroups, TUITION_INTERVALS } from './plan-offers.ts';
 import { loadMerchantFee } from './pos-method.ts';
 import { newCardOn, saveNewCardOn } from './pos-new-card.ts';
@@ -577,6 +579,8 @@ export async function membershipsView(pool: SqlPool, actor: Actor, locationId: s
     body: {
       locationId, plans: shown, can: { change: canChange, oldPrices: canSeeMoney(actor, locationId) },
       placement: await placementView(pool, actor, locationId, plans, canChange),
+      // An LVLUP offer. Go Ninja has none.
+      ...(isGoNinja(locationId) ? {} : { introCredit: { ...await introSetting(pool as unknown as Queryable, locationId), ...(canSeeMoney(actor, locationId) ? { months: await introMonths(pool as unknown as Queryable, locationId) } : {}) } }),
     },
   };
 }

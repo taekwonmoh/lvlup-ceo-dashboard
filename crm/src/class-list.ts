@@ -15,7 +15,7 @@ import { cardProblems } from './card-problems.ts';
 import { classAccessFor } from './class-access.ts';
 import type { RecurringBillingEnv } from './daily-recurring-billing.ts';
 import { chicagoToday } from './dates.ts';
-import { ROSTER_COLUMNS, ROSTER_FROM, ROSTER_WHERE, rosterRow } from './desk-live.ts';
+import { firstClassFacts, ROSTER_COLUMNS, ROSTER_FROM, ROSTER_WHERE, rosterRow } from './desk-live.ts';
 import { checkinEnabled, type DoorCheckinEnv } from './door-checkin.ts';
 import { CrmError } from './errors.ts';
 import { familyHoldsNowSql } from './family-hold-now.ts';
@@ -99,6 +99,7 @@ export async function classList(pool: SqlPool, actor: Actor | null, sessionId: s
           return {
             ...rosterRow(row, null), kind: 'lead', leadId: text(row.lead_id), age: text(row.child_age), belt: '', program: '',
             inThisClass: came, attendance: text(row.lead_attendance), marks: { firstClass: row.lead_came_before !== true },
+            ...firstClassFacts({ ...row, attendance: text(row.lead_attendance) }, actor, { locationId: school, startsAt: cls.starts_at, status: cls.status }),
             parent: text(row.lead_parent), leadStatus: text(row.lead_status), school: text(row.lead_school) || school,
             ...(seesPhones ? { phone: text(row.lead_phone) } : {}),
           };

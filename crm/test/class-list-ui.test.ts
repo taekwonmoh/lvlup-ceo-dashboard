@@ -92,21 +92,63 @@ test('an instructor sees a first-class child and the parent, with no number and 
   assert.doesNotMatch(sheet(), /cl-openlead|cl-text/);
 });
 
-test('with the first class pages there, Here saves through their route', async () => {
-  let rows = [lead()];
-  const { page, state, words, sheet } = await desk(rows, {}, call => {
-    if (call.path !== '/v1/first-classes/bk-lead/here') return undefined;
-    state.rows = [lead({ inThisClass: true })];
-    return ok({ saved: true });
+/** What the server adds for a child in a class that families book online. */
+const AT = TODAY + 'T22:30:00.000Z';
+const free = (over: Row = {}): Row => lead({ startsAt: AT, mark: '', waiver: true, enrolled: false, canceled: false, note: '', ...over });
+
+test('Here, Did not come and Undo for a first-class child save through their own route', async () => {
+  const { page, state, words, sheet } = await desk([free({ waiver: false, note: 'Shy <b>at</b> first' }), child('b1', ANA, 'Ana')], {}, call => {
+    const how = /^\/v1\/first-classes\/bk-lead\/(here|absent|undo)$/.exec(call.path)?.[1];
+    if (!how) return undefined;
+    state.rows = [free(how === 'here' ? { inThisClass: true, mark: 'here' } : how === 'absent' ? { status: 'no_show', mark: 'absent' } : {}), child('b1', ANA, 'Ana')];
+    return ok({ ok: true, mark: how === 'undo' ? '' : how });
   });
-  (page.context as any).CrmFirstClass = {};
-  await page.tap('cl-note', '').catch(() => undefined);
-  await page.click('cl-again', { 'data-list': CLASS });
+  assert.match(words(), /First class Note Waiver not signed/);
+  await page.tap('cl-note', 'Note');
+  assert.match(sheet(), /Shy &lt;b&gt;at/);
   assert.match(sheet(), /data-act="cl-lead"[^>]*>Here</);
   assert.doesNotMatch(words(), /Did not come/, 'nobody is late before the class starts');
   await page.tap('cl-lead', 'Here');
-  assert.deepEqual(page.posts('/v1/first-classes/bk-lead/here').map(row => row.body), [{ startsAt: TODAY + 'T22:30:00.000Z' }]);
+  assert.deepEqual(page.posts('/v1/first-classes/bk-lead/here').map(row => row.body), [{ startsAt: AT }]);
+  assert.match(words(), /1 in, 1 to come/);
+  assert.match(words(), /Here Undo/);
+  assert.match(sheet(), /data-act="cl-enroll"/);
+  await page.tap('cl-lead', 'Undo');
+  assert.match(words(), /0 in, 2 to come/);
+  state.more = { canMark: true };
+  await page.click('cl-again', { 'data-list': CLASS });
+  await page.tap('cl-lead', 'Did not come');
+  assert.equal(page.posts('/v1/first-classes/bk-lead/absent').length, 1);
+  assert.match(words(), /1 did not come/);
+  await page.tap('cl-lead', 'Undo');
+  assert.equal(page.posts('/v1/first-classes/bk-lead/undo').length, 2);
+  assert.match(words(), /0 in, 2 to come/);
+});
+
+test('an older class nobody marked is asked about first, then the press goes through', async () => {
+  const older = TODAY.slice(0, 8) + '20T22:30:00.000Z';
+  let asks = true;
+  const { page, state, words } = await desk([free()], {}, call => {
+    if (call.path === '/v1/first-classes/old-1/absent') { asks = false; return ok({ ok: true, mark: 'absent' }); }
+    if (call.path !== '/v1/first-classes/bk-lead/here') return undefined;
+    if (asks) return { status: 409, body: { error: { code: 'mark_first', message: 'Did Sky come on Dec 20? Mark that class first.' }, mark: { bookingId: 'old-1', startsAt: older } } };
+    state.rows = [free({ inThisClass: true, mark: 'here' })];
+    return ok({ ok: true, mark: 'here' });
+  });
+  await page.tap('cl-lead', 'Here');
+  assert.match(words(), /Did Sky come on Dec 20\? Mark that class first\. Yes, they came No Never mind/);
+  await page.tap('cl-first', 'No');
+  assert.deepEqual(page.posts('/v1/first-classes/old-1/absent').map(row => row.body), [{ startsAt: older }]);
   assert.match(words(), /1 in, 0 to come/);
+  assert.doesNotMatch(words(), /Mark that class first/);
+});
+
+test('a child who has joined, and one in a canceled class, have nothing to press', async () => {
+  const joined = await desk([free({ enrolled: true, inThisClass: true, mark: 'here' })]);
+  assert.match(joined.words(), /Enrolled Here/);
+  assert.doesNotMatch(joined.sheet(), /data-act="cl-(lead|enroll)"/);
+  const off = await desk([free({ canceled: true })]);
+  assert.doesNotMatch(off.sheet(), /data-act="cl-lead"/);
 });
 
 const found = { id: WALK, kind: 'student', name: 'Wren Walker', locationId: 'waunakee', status: 'active', rank: 'White Belt', age: 8, parent: 'Pat Walker' };

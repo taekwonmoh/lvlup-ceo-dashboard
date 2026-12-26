@@ -40,7 +40,9 @@ const LEAD = token({ platformRole: 'school_lead', email: 'lead@example.test', lo
 const OWNER = token({ role: 'admin', platformRole: 'owner', email: 'owner@example.test', locationIds: [] });
 const parentOf = (familyId: string) => token({ role: 'guardian', platformRole: undefined, email: 'parent@example.test', locationIds: [], familyIds: [familyId] });
 
-async function api(method: string, path: string, body?: unknown, who = DESK, over: Partial<CrmWorkerEnv> = {}) {
+/** Only a manager or an owner cancels a class or closes a day. owner-rules-db.test.ts holds who is refused. */
+const CLASS_OFF = /\/schedule\/(sessions\/[^/]+\/(cancel|restore)|(close|open)-day)$/;
+async function api(method: string, path: string, body?: unknown, who = CLASS_OFF.test(path) ? LEAD : DESK, over: Partial<CrmWorkerEnv> = {}) {
   const res = await handleWorkerRequest(new Request('https://crm.test' + path, {
     method, headers: { authorization: 'Bearer ' + who, 'content-type': 'application/json' }, body: body == null ? undefined : JSON.stringify(body),
   }), env(over), undefined, { pool });
