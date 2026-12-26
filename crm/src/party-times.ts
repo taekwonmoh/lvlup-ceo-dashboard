@@ -263,6 +263,11 @@ export async function closeTime(client: Sql, slotId: string, note: unknown, by: 
   return (await readSlot(client, slotId))!;
 }
 
+/** Another time that is on the board is too close to this one. */
+export const overlapsOther = async (client: Sql, slotId: string): Promise<boolean> => !!(await client.query(
+  `select 1 from party_slots s join party_slots me on me.id = $1 where s.location_id = me.location_id and s.id <> me.id and s.status <> 'inactive'
+      and s.starts_at < me.ends_at and s.ends_at > me.starts_at limit 1`, [slotId])).rowCount;
+
 export async function openTime(client: Sql, slotId: string, locationId: string, by: string): Promise<Slot> {
   await lockLocation(client, locationId);
   const slot = (await lockSlots(client, [slotId])).get(slotId);
@@ -271,9 +276,7 @@ export async function openTime(client: Sql, slotId: string, locationId: string, 
   if (slot.paying || slot.reason === 'paying') throw beingChecked();
   if (slot.past) throw inPast();
   if (slot.status === 'open') return slot;
-  if ((await client.query(
-    `select 1 from party_slots s join party_slots me on me.id = $1 where s.location_id = me.location_id and s.id <> me.id and s.status <> 'inactive'
-        and s.starts_at < me.ends_at and s.ends_at > me.starts_at limit 1`, [slotId])).rowCount) throw overlaps();
+  if (await overlapsOther(client, slotId)) throw overlaps();
   await setSlot(client, slotId, { status: 'open', by });
   return (await readSlot(client, slotId))!;
 }

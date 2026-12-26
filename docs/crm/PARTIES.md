@@ -72,11 +72,15 @@ This happens when the answer from Authorize.net gets lost. The family sees "Your
 
 Do not take a second payment before this is settled. If Authorize.net sends its own notice first, the party books itself.
 
-If money arrives for a time that somebody else has by then, the board lists it under **Paid without a time**, and staff get a task. Call the family, then pick a new time for it there. It never makes a second party.
+If money arrives for a time that somebody else has by then, the board lists it under **Paid without a time**, and staff get a task. Call the family, then pick a new time for it there. It never makes a second party. If you give the whole payment back instead, it leaves the list and the task closes. It cannot be given a time after that.
 
 ## Canceling and refunds
 
 Canceling a party moves no money. It works out what goes back: everything the family paid, with the card fee, minus what is kept. The party then stays under **Refunds owed** until the ordinary refund in Transactions is done. A manager can type another amount to keep.
+
+The order does not matter. If an owner refunded first, that amount is taken off, and the party page and the cancel form say how much was given back already. When nothing is left, there is no refund button.
+
+The time a party leaves can be opened for others. If another time on the board overlaps it, it stays closed, and the answer says so.
 
 Card refunds have their own switch in Billing. While it is off, the party page says so to an owner or manager. Everybody else is told to ask one.
 
@@ -88,6 +92,7 @@ The family that booked gets two links. One is for their guests. The other is the
 
 - A guest family adds each child and can change the list until the party starts.
 - A guest family never sees other guests. The host sees first names, a last initial, ages, who signed, and that there is an allergy note. The host never sees another family's email, phone, or allergy words.
+- A family that said yes in GymDesk answers once more on the new link. Each child takes over its own line on the list, by name, or by email when the name is different, so nobody is counted twice.
 - When a party moves, the same links show the new time. When it is canceled, they say so.
 
 The CRM sends no message to guests. The only email is the one-time purchase receipt to whoever paid, and only while receipts are on.
@@ -104,7 +109,7 @@ The CRM sends no message to guests. The only email is the one-time purchase rece
 | Book a party that was paid another way | yes | no | no | no |
 | Turn online booking on or off, change the waiver | yes | no | no | no |
 
-Everyone sees only the locations on their login. Booking by card also needs the card payments switch on the login. Every change is saved with who made it.
+Everyone sees only the locations on their login. Booking by card also needs the card payments switch on the login. Every change is saved with who made it. Signing out, or signing in as somebody else, clears every party that was open on that iPad.
 
 ## The code
 

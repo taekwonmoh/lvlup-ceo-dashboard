@@ -781,6 +781,7 @@
     }) : [];
     document.body.setAttribute('data-layout', isIpadLandscape() ? 'ipad-land' : isIpadPortrait() ? 'ipad-port' : (mq('(max-width: 767px)') ? 'phone' : 'desktop'));
     if (liveDesk() && !liveSignedIn()) {
+      clearParties();
       document.getElementById('app').innerHTML =
         uiLib.header('staff') +
         '<main class="live-signin">' +
@@ -1004,6 +1005,13 @@
 
   /** The Go Ninja party board, or null in the preview studio, which shows sample parties. */
   function partyDesk() { return uiLib.dataMode() === 'live' ? window.CrmPartyDesk || null : null; }
+  /** A shared iPad: the next person never sees the parties, contacts, or forms of the one before. */
+  function clearParties() { if (window.CrmPartyDesk && window.CrmPartyDesk.reset) window.CrmPartyDesk.reset(); }
+  /** Who the server says is signed in. Somebody else than before starts with nothing on screen. */
+  function setActor(email) {
+    if (ui.actorEmail && email && ui.actorEmail !== email) clearParties();
+    ui.actorEmail = email;
+  }
   function partyCtx() {
     return Object.assign(moneyCtx(), {
       known: !liveDesk() || ui.schoolsKnown === true, allowed: ui.allowedSchools, inView: inView, loadAccept: loadAcceptJs,
@@ -7552,7 +7560,7 @@
         render();
         return;
       }
-      ui.actorEmail = res.body.email || ui.actorEmail;
+      setActor(res.body.email || ui.actorEmail);
       ui.actorName = res.body.name || '';
       ui.actorFirstName = res.body.firstName || '';
       ui.allowedSchools = res.body.allSchools ? null : (res.body.locationIds || []);
@@ -10064,7 +10072,7 @@
     if (act === 'open-giftcards') { ui.newMenuOpen = false; if (window.CrmGiftCards) { if (window.CrmGiftCards.configure) window.CrmGiftCards.configure({ api: uiLib.api, live: uiLib.dataMode() === 'live' && !!uiLib.token() }); window.CrmGiftCards.openDesk(); } render(); return; }
     if (act === 'toast-off') { ui.toast = null; render(); return; }
     if (uiLib.handleAuthAct(act, function (tone, text) {
-      if (tone === 'ok') { ui.actorName = ''; ui.actorFirstName = ''; }
+      if (tone === 'ok') { ui.actorName = ''; ui.actorFirstName = ''; clearParties(); }
       if (tone === 'ok' && (act === 'auth-code' || act === 'auth-token' || act === 'auth-firebase' || act === 'auth-firebase-user' || act === 'sign-out')) pullLive();
       toast(tone, text);
     })) return;
@@ -12251,7 +12259,7 @@
       // On the live desk /v1/staff/me says which schools, whichever of the two answers first.
       if (!ui.schoolsKnown) ui.allowedSchools = (res.body.role === 'admin' && !(res.body.locationIds && res.body.locationIds.length)) ? null : (res.body.locationIds || []);
       ui.seesMoney = res.body.access ? res.body.access.revenue === true : res.body.role === 'admin' || res.body.canFinance === true;
-      ui.actorEmail = res.body.email || '';
+      setActor(res.body.email || '');
       // This answer often has no name. /v1/staff/me does, whichever of the two comes first.
       ui.actorName = res.body.name || ui.actorName || '';
       ui.actorFirstName = res.body.firstName || ui.actorFirstName || '';

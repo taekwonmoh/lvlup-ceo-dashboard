@@ -97,7 +97,8 @@ test('the board shows each time as it is, and what needs a look', async () => {
   // The list older pages read has the same party, and says it was paid.
   const old = (await ask(front, 'GET', '/v1/parties/bookings?locationId=goninjaW')).body.bookings;
   assert.deepEqual(old.map((row: any) => [row.charged]), [[true]]);
-  assert.equal((await ask(front, 'GET', '/v1/parties?locationId=goninjaW')).status, 200);
+  const mail = async (who: string) => (await ask(who, 'GET', '/v1/parties?locationId=goninjaW')).body.parties.map((row: any) => [row.id, row.child_name, row.host_email]);
+  assert.deepEqual([await mail(front), await mail(instructor)], [[[id, 'Riley Sample', 'jordan@example.test']], [[id, 'Riley Sample', undefined]]]);
 });
 
 test('the desk books by card, with $50 more under two weeks unless a manager takes it off', async () => {
@@ -237,4 +238,58 @@ test('old staff paths say to refresh the page', async () => {
     assert.deepEqual([got.status, got.body.error.message], [410, 'Refresh the page to use the new party screen.'], `${method} ${path}`);
   }
   assert.ok(child && token);
+});
+
+const refund = async (paymentRef: string, amountCents: number, key: string) => {
+  await allowRefunds();
+  for (const txn of gateway.transactions.values()) txn.status = 'settledSuccessfully';
+  const back = await ask(owner, 'POST', `/v1/billing/payments/${paymentRef}/refund`, { confirm: true, amountCents, reason: 'Party canceled', idempotencyKey: key });
+  assert.ok(back.status < 300, JSON.stringify(back.body));
+};
+const kept = async () => (await ledger()).reduce((sum, row) => sum + Number(row.amount_cents) + Number(row.tax_cents) + Number(row.fee_cents), 0);
+
+test('money that went back before the cancel is not asked for again', async () => {
+  const { id } = await booked(16);
+  await refund((await open(id)).payment.paymentRef, 20767, 'refund-went-back-first-1');
+  const party = await open(id);
+  assert.deepEqual([party.payment.refundedCents, party.cancelPreview.feeCents, party.cancelPreview.refundCents, party.cancelPreview.text],
+    [20767, 10000, 0, 'The party is 16 days away. $100.00 is kept. $207.67 was already given back. Nothing more is owed.']);
+  const done = (await ask(lead, 'POST', `${one(id)}/cancel`, { version: party.version, reason: 'Family is sick', oldTime: 'open', feeCents: null })).body;
+  assert.deepEqual([done.refundCents, done.wentBackCents, done.canRefund, done.text], [0, 20767, false, 'The party is canceled. $207.67 was already given back. Nothing more is owed.']);
+  assert.deepEqual([(await board()).body.attention.refundsOwed, await kept()], [[], 10000]);
+});
+
+test('a part that went back first is taken off what is still owed, and it is never below zero', async () => {
+  const some = await booked(16);
+  await refund((await open(some.id)).payment.paymentRef, 5000, 'refund-went-back-part-1');
+  assert.match((await open(some.id)).cancelPreview.text, /\$100\.00 is kept\. \$50\.00 was already given back\. \$157\.67 still goes back\./);
+  const done = (await ask(owner, 'POST', `${one(some.id)}/cancel`, { version: (await open(some.id)).version, reason: 'Family is sick', oldTime: 'open', feeCents: null })).body;
+  assert.deepEqual([done.refundCents, done.canRefund], [15767, true]);
+  assert.match(done.text, /\$157\.67 still has to be refunded\. That part has not moved yet\./);
+  assert.deepEqual((await board()).body.attention.refundsOwed.map((row: any) => row.refundCents), [15767]);
+  await refund(done.paymentRef, 15767, 'refund-went-back-part-2');
+  assert.deepEqual([(await board()).body.attention.refundsOwed, await kept()], [[], 10000]);
+
+  const all = await booked(17, { host: { ...host, email: 'all@example.test' } });
+  await refund((await open(all.id)).payment.paymentRef, 30767, 'refund-went-back-all-01');
+  const preview = (await open(all.id)).cancelPreview;
+  assert.deepEqual([preview.feeCents, preview.refundCents], [0, 0]);
+  assert.match(preview.text, /\$307\.67 was already given back\. Nothing more is owed\./);
+});
+
+test('a time that another one overlaps is not opened when its party moves or is canceled', async () => {
+  for (const what of ['cancel', 'move'] as const) {
+    await clearParties();
+    const first = await booked(30);
+    // A GymDesk party at 2:00, on top of the one at 1:00.
+    await addSlot(30, '14:00', 'goninjaW', { status: 'closed', reason: 'gymdesk' });
+    const spare = await addSlot(40);
+    const done = await ask(lead, 'POST', `${one(first.id)}/${what}`, { version: (await open(first.id)).version, reason: 'Family is sick', slotId: spare, oldTime: 'open', feeCents: null });
+    assert.equal(done.status, 200, JSON.stringify(done.body));
+    assert.equal(done.body.oldTimeNote, 'The old time stays closed, because another party time is too close to it.');
+    if (what === 'cancel') assert.match(done.body.text, /The old time stays closed/);
+    assert.match((await open(first.id)).history[0].text, /The old time stays closed, because/);
+    assert.deepEqual(await slotRow(first.slotId), { status: 'closed', reason: 'staff' });
+    assert.deepEqual(code(await pay(first.slotId, { host: { ...host, email: 'next@example.test' } })), [409, 'slot_taken']);
+  }
 });

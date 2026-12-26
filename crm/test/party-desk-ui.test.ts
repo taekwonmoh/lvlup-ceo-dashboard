@@ -579,3 +579,84 @@ test('with the API from before, the board says it is not ready and the rest of t
   assert.doesNotMatch(desk.html(), /party board|<h1>Parties/);
   assert.match(desk.html(), /Today/);
 });
+
+/* ---- Money that went back before the cancel, and the next person on the same iPad ---- */
+
+test('a party whose money went back already shows it, reads it again before a cancel, and offers no second refund', async () => {
+  const page = await openParty();
+  assert.doesNotMatch(page.html(), /Given back/);
+  // An owner refunded in Transactions while this party was open.
+  const refunded = { ...PARTY, payment: { ...PARTY.payment, refundedCents: 20767 }, cancelPreview: { ...PARTY.cancelPreview, refundCents: 0, text: 'The party is 11 days away. $100.00 is kept. $207.67 was already given back. Nothing more is owed.' } };
+  page.answers['GET /v1/parties/bookings/p1'] = ok(refunded);
+  page.answers['POST /v1/parties/bookings/p1/cancel'] = ok({ booking: { ...refunded, status: 'canceled' }, refundCents: 0, wentBackCents: 20767, paymentRef: 'ref-1', canRefund: false, text: 'The party is canceled. $207.67 was already given back. Nothing more is owed.' });
+  const sheet = await page.press('pd-cancel');
+  assert.match(sheet, /\$207\.67 was already given back\. Nothing more is owed\./);
+  assert.match(sheet, /<dt>Given back<\/dt><dd>\$207\.67<\/dd>/);
+  assert.doesNotMatch(sheet, /does not give any money back yet/);
+  page.type('pd-s-reason', 'Family is sick');
+  page.type('pd-s-old-open', 'open');
+  const done = await page.press('pd-cancel-save');
+  assert.match(done, /Nothing more is owed/);
+  assert.doesNotMatch(done, /data-act="pd-refund"|Ask an owner/);
+});
+
+test('a move says when the old time had to stay closed', async () => {
+  const page = await openParty({}, { 'POST /v1/parties/bookings/p1/move': ok({ ...PARTY, date: '2027-01-30', oldTimeNote: 'The old time stays closed, because another party time is too close to it.' }) });
+  await page.press('pd-move');
+  page.type('pd-s-slot', 'open2');
+  page.type('pd-s-old-open', 'open');
+  assert.match(await page.press('pd-move-save'), /Moved to [^<]*\. The old time stays closed, because another party time is too close to it\. Tell the family\./);
+});
+
+test('nothing of the last person is left after a reset, not even from an answer that was still on its way', async () => {
+  const page = await openParty();
+  await page.press('pd-edit');
+  assert.match(page.html(), /jordan@example\.test/);
+  let answer: (reply: Reply) => void = () => {};
+  page.answers['PATCH /v1/parties/bookings/p1'] = () => new Promise<Reply>(resolve => { answer = resolve; });
+  page.type('pd-s-notes', 'Something typed');
+  page.desk.handle('pd-edit-save', { getAttribute: () => null }, page.ctx);
+  page.desk.reset();
+  answer(ok(PARTY));
+  await page.settle();
+  const coachView = { ...PARTY, hostEmail: undefined, hostPhone: undefined, payment: null, may: COACH };
+  page.answers['GET /v1/parties/bookings/p1'] = ok(coachView);
+  page.answers['GET /v1/parties/board'] = ok(board({ may: COACH }));
+  await page.show();
+  page.desk.handle('pd-party', { getAttribute: (key: string) => (key === 'data-id' ? 'p1' : null) }, page.ctx);
+  assert.match(page.html(), /Loading the party/);
+  await page.settle();
+  assert.doesNotMatch(page.html(), /jordan@example\.test|6085550123|Something typed|Visa/);
+});
+
+test('signing out, or another person signing in, clears the parties on the real page', async () => {
+  let who: any = OWNER;
+  const desk = bootDesk('#today', path => {
+    if (path === '/v1/me' || path === '/v1/staff/me') return ok(who);
+    if (path === '/v1/parties/board') return ok(board());
+    if (path === '/v1/parties/bookings/p1') return ok(PARTY);
+    return ok(path === '/v1/health' ? { ok: true, charges: true } : {});
+  });
+  await desk.settle();
+  desk.click('party-list');
+  await desk.settle();
+  desk.click('pd-party', { 'data-id': 'p1' });
+  await desk.settle();
+  const read = () => desk.count('/v1/parties/bookings/p1');
+  assert.equal(read(), 1);
+  desk.click('pd-board');
+  desk.click('pd-party', { 'data-id': 'p1' });
+  await desk.settle();
+  assert.equal(read(), 1, 'the same person does not wait for it again');
+  desk.click('sign-out');
+  await desk.settle();
+  assert.doesNotMatch(desk.html(), /jordan@example\.test/);
+  who = { ...OWNER, email: 'coach@example.test' };
+  (desk.context.CrmUi as any).setFirebaseIdToken('ddd.eee.fff');
+  desk.click('party-list');
+  await desk.settle();
+  desk.click('pd-party', { 'data-id': 'p1' });
+  assert.match(desk.html(), /Loading the party/);
+  await desk.settle();
+  assert.equal(read(), 2);
+});

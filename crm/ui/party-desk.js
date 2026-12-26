@@ -16,6 +16,7 @@
   var S = fresh();
 
   function fresh() { return { loc: '', month: '', view: 'board', id: '', cache: {}, note: null, sheet: null, book: null, panel: false, waiver: null, started: false }; }
+  /** Another person may be next on this iPad, so nothing that was read or typed stays. An answer still on its way is dropped. */
   function reset() { S = fresh(); }
 
   function signedIn(ctx) { return ctx.live && ctx.api && ctx.token ? String(ctx.token() || '') : ''; }
@@ -238,6 +239,7 @@
     var pay = p.payment;
     return pay ? 'Paid ' + ctx.money(pay.totalCents) + (pay.methodLabel ? ' by ' + pay.methodLabel : '') + (pay.paidOn ? ' on ' + dayText(pay.paidOn, { month: 'short', day: 'numeric', year: 'numeric' }) : '') + ', invoice ' + pay.invoiceNumber : 'Paid by card';
   }
+  function givenBack(p) { return (p.payment && p.payment.refundedCents) || 0; }
   function childText(child) { return child ? [child.first, child.last].filter(Boolean).join(' ') + (child.age ? ', ' + child.age : ', age not known') : ''; }
   function linkRow(ctx, id, label, hint, url) {
     return '<div class="pd-link"><label for="' + id + '">' + ctx.esc(label) + '<input id="' + id + '" readonly value="' + ctx.esc(url) + '"></label>' + button(ctx, 'pd-copy', 'Copy', { 'data-from': id, 'aria-label': 'Copy ' + label.toLowerCase() }) + '<p class="meta">' + ctx.esc(hint) + '</p></div>';
@@ -273,12 +275,12 @@
       '<p class="pd-when">' + esc(when(p)) + '</p><p class="meta">' + esc(name(ctx, p.locationId)) + '</p>';
     if (p.needsCheck) html += '<section class="card pd-attn"><h2>Check this party</h2><p>' + esc(p.needsCheckReason || 'Something about this party is not certain.') + '</p>' + (may.book ? button(ctx, 'pd-right', 'It is right', { disabled: !!S.busy }) : '') + '</section>';
     if (give) {
-      html += '<section class="card pd-attn"><h2>Still to give back: ' + esc(ctx.money(give.refundCents)) + '</h2>' + (give.canRefund ? '<p class="meta">Nothing was given back yet.</p>' + button(ctx, 'pd-refund', 'Refund ' + ctx.money(give.refundCents) + ' now', { 'data-ref': give.paymentRef, 'data-cents': give.refundCents, disabled: !!S.busy }, 'big primary')
+      html += '<section class="card pd-attn"><h2>Still to give back: ' + esc(ctx.money(give.refundCents)) + '</h2>' + (givenBack(p) ? '<p class="meta">' + esc(ctx.money(givenBack(p))) + ' was already given back.</p>' : '') + (give.canRefund ? (givenBack(p) ? '' : '<p class="meta">Nothing was given back yet.</p>') + button(ctx, 'pd-refund', 'Refund ' + ctx.money(give.refundCents) + ' now', { 'data-ref': give.paymentRef, 'data-cents': give.refundCents, disabled: !!S.busy }, 'big primary')
         : '<p>' + esc(give.refundNote || 'Ask an owner or manager to refund ' + ctx.money(give.refundCents) + '.') + '</p>') + '</section>';
     }
     if (p.allergies || p.notes) html += '<section class="card pd-care">' + (p.allergies ? '<p><strong>Allergies</strong> ' + esc(p.allergies) + '</p>' : '') + (p.notes ? '<p><strong>Notes</strong> ' + esc(p.notes) + '</p>' : '') + '</section>';
     html += '<div class="pd-cols"><section class="card"><h2>The party</h2><dl class="pd-facts"><dt>Birthday child</dt><dd>' + esc(childText(p.child)) + '</dd>' + (p.secondChild ? '<dt>Second birthday child</dt><dd>' + esc(childText(p.secondChild)) + '</dd>' : '') +
-      (p.hostName ? '<dt>Booked by</dt><dd>' + esc(p.hostName) + '</dd>' : '') + (p.paid ? '<dt>Payment</dt><dd>' + esc(paidText(ctx, p)) + '</dd>' : '') +
+      (p.hostName ? '<dt>Booked by</dt><dd>' + esc(p.hostName) + '</dd>' : '') + (p.paid ? '<dt>Payment</dt><dd>' + esc(paidText(ctx, p)) + '</dd>' : '') + (givenBack(p) ? '<dt>Given back</dt><dd>' + esc(ctx.money(givenBack(p))) + '</dd>' : '') +
       (p.childrenExpected ? '<dt>Children they expect</dt><dd>' + esc(p.childrenExpected) + '</dd>' : '') + '<dt>Children on the list</dt><dd>' + esc(p.counted) + ' of 25</dd>' +
       (p.extraDueAtPartyCents ? '<dt>Due at the party</dt><dd>' + esc(ctx.money(p.extraDueAtPartyCents) + ' for ' + plural(p.extraChildren, 'child', 'children') + ' above 20') + '</dd>' : '') + '</dl>' + contacts(ctx, p) +
       (live && (may.book || may.move || may.cancel) ? '<div class="pd-acts">' + (may.book ? button(ctx, 'pd-edit', 'Edit details') : '') + (may.move ? button(ctx, 'pd-move', 'Move') : '') + (may.cancel ? button(ctx, 'pd-cancel', 'Cancel the party', null, 'big danger') : '') + '</div>' : '') + '</section>';
@@ -573,7 +575,9 @@
     sheet.busy = true;
     sheet.error = '';
     ctx.render();
+    var mineNow = S;
     ctx.api(path, options).then(function (res) {
+      if (S !== mineNow) return;
       sheet.busy = false;
       stale();
       if (res && res.ok) {
@@ -645,7 +649,9 @@
         acts(button(ctx, s.kind === 'move' ? 'pd-move-save' : 'pd-give-save', s.busy ? 'Saving' : s.kind === 'move' ? 'Move the party' : 'Book this time', { disabled: s.busy }, 'big primary'))];
     }
     if (s.kind === 'cancel') {
-      return ['Cancel the party', '<p class="lede">' + esc(s.about) + '</p>' + (s.preview ? '<p class="note">' + esc(s.preview.text) + '</p>' : '') + field('reason', 'Why is it canceled?', 'autocomplete="off" maxlength="200"') + choice(ctx, s, 'What happens to the time?') + '<p class="meta">This does not give any money back yet. The CRM tells nobody, so tell the family yourself.</p>' +
+      // Money may have gone back in Transactions since this party was opened, so the newest answer is shown.
+      var preview = (current() || {}).cancelPreview || s.preview;
+      return ['Cancel the party', '<p class="lede">' + esc(s.about) + '</p>' + (preview ? '<p class="note">' + esc(preview.text) + '</p>' : '') + field('reason', 'Why is it canceled?', 'autocomplete="off" maxlength="200"') + choice(ctx, s, 'What happens to the time?') + '<p class="meta">' + (preview && preview.refundCents ? 'This does not give any money back yet. ' : '') + 'The CRM tells nobody, so tell the family yourself.</p>' +
         acts(button(ctx, 'pd-cancel-save', s.busy ? 'Canceling' : 'Cancel this party', { disabled: s.busy }, 'big danger'))];
     }
     if (s.kind === 'canceled') {
@@ -699,8 +705,10 @@
     if (S.busy || !p || !p.payment || !root.CrmTransactions) return;
     S.busy = true;
     ctx.render();
+    var mineNow = S;
     var about = { paymentRef: ref, invoiceNumber: p.payment.invoiceNumber, locationId: p.locationId, amountCents: cents, reason: 'Party canceled' };
     root.CrmTransactions.openRefund(ctx, about).then(function (problem) {
+      if (S !== mineNow) return;
       S.busy = false;
       if (problem) S.note = { tone: 'bad', text: problem };
       S.sheet = null;
@@ -762,7 +770,7 @@
 
   function handle(act, node, ctx) {
     // The refund window closed. What is still to give back may be different now.
-    if (act === 'tx-refund-close' && ctx.shown) { stale(); return false; }
+    if (act === 'tx-refund-close') { stale(); return false; }
     if (act.indexOf('pd-') !== 0) return false;
     if (!signedIn(ctx)) return true;
     var at = function (key) { return node.getAttribute(key) || ''; };
@@ -808,7 +816,9 @@
       draft.busy = true;
       draft.error = '';
       ctx.render();
+      var waiverOf = S;
       ctx.api('/v1/parties/settings/' + loc, { method: 'PUT', body: { waiverText: draft.text.trim() ? draft.text : '' } }).then(function (res) {
+        if (S !== waiverOf) return;
         draft.busy = false;
         stale();
         if (res && res.ok) { if (S.waiver === draft) S.waiver = null; ctx.toast('ok', draft.text.trim() ? 'The waiver is saved.' : 'The waiver is empty. Families sign at the desk.'); } else draft.error = silent(res) ? 'The connection dropped. Press Save again.' : said(res, 'That was not saved.');
@@ -842,12 +852,14 @@
       return true;
     }
     if (act === 'pd-refund') { refund(ctx, at('data-ref'), Number(at('data-cents'))); return true; }
-    if (!p) return true;
+    if (!p) { if (s) { s.error = 'The party did not load. Close this and open it again.'; ctx.render(); } return true; }
     if (act === 'pd-right') {
       if (S.busy) return true;
       S.busy = true;
       ctx.render();
+      var rightOf = S;
       ctx.api('/v1/parties/bookings/' + p.id, { method: 'PATCH', body: { version: p.version, clearNeedsCheck: true } }).then(function (res) {
+        if (S !== rightOf) return;
         S.busy = false;
         stale();
         if (res && res.ok) { keepParty(res.body); flash('Saved. This party is right.'); } else S.note = { tone: 'bad', text: codeOf(res) === 'changed' ? 'Somebody else just changed this party. Look at it again.' : wentWrong(res) };
@@ -868,10 +880,10 @@
     if (act === 'pd-move') { forget('open|' + S.loc); S.loc = p.locationId; openSheet(ctx, 'move', { about: p.child.first + ', now ' + when(p), was: p }); return true; }
     if (act === 'pd-move-save' && s) {
       if (!s.f.slot || !s.f.old) { s.error = !s.f.slot ? 'Choose the new time.' : 'Choose what happens to the old time.'; ctx.render(); return true; }
-      save(ctx, '/v1/parties/bookings/' + p.id + '/move', { method: 'POST', body: { version: p.version, slotId: s.f.slot, oldTime: s.f.old } }, function (body) { keepParty(body); flash('Moved to ' + when(body) + '. Tell the family.'); });
+      save(ctx, '/v1/parties/bookings/' + p.id + '/move', { method: 'POST', body: { version: p.version, slotId: s.f.slot, oldTime: s.f.old } }, function (body) { keepParty(body); flash('Moved to ' + when(body) + '. ' + (body.oldTimeNote ? body.oldTimeNote + ' ' : '') + 'Tell the family.'); });
       return true;
     }
-    if (act === 'pd-cancel') { openSheet(ctx, 'cancel', { about: p.child.first + ', ' + when(p), preview: p.cancelPreview }); return true; }
+    if (act === 'pd-cancel') { S.cache['party|' + p.id].at = 0; openSheet(ctx, 'cancel', { about: p.child.first + ', ' + when(p), preview: p.cancelPreview }); return true; }
     if (act === 'pd-cancel-save' && s) {
       if (String(s.f.reason || '').trim().length < 3 || !s.f.old) { s.error = !s.f.old && String(s.f.reason || '').trim().length >= 3 ? 'Choose what happens to the time.' : 'Write why it is canceled.'; ctx.render(); return true; }
       save(ctx, '/v1/parties/bookings/' + p.id + '/cancel', { method: 'POST', body: { version: p.version, reason: s.f.reason.trim(), oldTime: s.f.old, feeCents: null } }, function (body) {

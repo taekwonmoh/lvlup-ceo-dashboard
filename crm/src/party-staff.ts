@@ -23,10 +23,10 @@ import {
   birthdayChildren, birthdayWaiver, countChildren, extraChildren, isCanceled, isToddler, loadParty, lockParty, partyGuests, sha256, signed, spotsLeft, type GuestRow, type PartyRow,
 } from './party-guests.ts';
 import {
-  auditParty, chargeParty, hostOf, orderOf, partyAnswer, partyClaimKey, quoteParty, readPartyOrder, samePress, writeParty, type Answer, type PartyDeps, type PartyOrder,
+  auditParty, chargeParty, dropRefundedOrders, hostOf, LEDGER, orderOf, orderWentBack, partyAnswer, partyClaimKey, quoteParty, readPartyOrder, samePress, WENT_BACK, writeParty, type Answer, type PartyDeps, type PartyOrder,
 } from './party-orders.ts';
 import {
-  addTime, addWeekly, closeTime, isFree, LIVE, lockLocation, lockSlots, NOTHING, openTime, openTimeCount, partyCardForm, partyPrice, partySettings, readDay, readSlot, setSlot,
+  addTime, addWeekly, closeTime, isFree, LIVE, lockLocation, lockSlots, NOTHING, openTime, openTimeCount, overlapsOther, partyCardForm, partyPrice, partySettings, readDay, readSlot, setSlot,
   slotTaken, whenSql, whyNotOn, type PartyEnv, type PartySettings, type Slot,
 } from './party-times.ts';
 import {
@@ -84,12 +84,6 @@ async function myParty(pool: Db, actor: Actor, id: string): Promise<PartyRow> {
 // ---------------------------------------------------------------------------
 // The board.
 // ---------------------------------------------------------------------------
-
-/** SQL: what already went back on the payment of order `o`: refunded, voided, returned by the bank, or disputed. */
-const WENT_BACK = `coalesce((select -sum(b.amount_cents + b.tax_cents + b.fee_cents) from manual_payments b
-   where b.entry_type in ('refund', 'void', 'return', 'chargeback') and b.status = 'paid' and b.refund_of = pay.payment_ref), 0)::int`;
-/** SQL: join the ledger payment of order `o` as `pay`. */
-const LEDGER = `left join lateral (select p.payment_ref from manual_payments p where p.claim_key = o.claim_key and p.entry_type = 'payment' limit 1) pay on true`;
 
 const childName = (party: PartyRow) => String(party.child_name || party.child_first || '').trim();
 
@@ -152,6 +146,7 @@ async function mayRefund(pool: SqlPool, env: PartyEnv, actor: Actor): Promise<{ 
 }
 
 async function attention(pool: SqlPool, env: PartyEnv, actor: Actor, locationId: string) {
+  await dropRefundedOrders(pool, locationId);
   const orders = (await pool.query(
     `select o.*, to_char(o.created_at at time zone 'America/Chicago', 'YYYY-MM-DD') as created_on from party_orders o
       where o.location_id = $1 and (o.needs_time or o.status = 'checking') order by o.created_at limit 200`, [locationId])).rows.map(orderOf);
@@ -184,16 +179,20 @@ async function attention(pool: SqlPool, env: PartyEnv, actor: Actor, locationId:
 // ---------------------------------------------------------------------------
 
 /** What is kept and what goes back, by the rule, when the party is canceled today. */
-export function cancelMath(party: PartyRow, settings: PartySettings, feeCents: number | null = null) {
+export function cancelMath(party: PartyRow, settings: PartySettings, feeCents: number | null = null, wentBackCents = 0) {
   const daysAhead = Number(party.days_ahead);
   const paidCents = party.payment_source === 'card' ? Number(party.order_cents) || 0 : 0;
-  const fee = Math.min(paidCents, feeCents ?? (daysAhead >= settings.fullRefundDays ? 0 : settings.cancelFeeCents));
-  const refundCents = paidCents - fee;
+  // What was given back already cannot be kept any more.
+  const fee = Math.min(Math.max(0, paidCents - wentBackCents), feeCents ?? (daysAhead >= settings.fullRefundDays ? 0 : settings.cancelFeeCents));
+  const owedCents = paidCents - fee;
+  const refundCents = Math.max(0, owedCents - wentBackCents);
   const away = daysAhead === 0 ? 'today' : `${daysAhead} ${daysAhead === 1 ? 'day' : 'days'} away`;
   const text = party.payment_source !== 'card' ? ELSEWHERE
+    : wentBackCents ? `The party is ${away}. ${fee ? `${money(fee)} is kept. ` : ''}${backWords(wentBackCents, refundCents)}`
     : fee ? `The party is ${away}. ${money(fee)} is kept and ${money(refundCents)} goes back.` : `The party is ${away}. All of the ${money(paidCents)} goes back.`;
-  return { daysAhead, paidCents, feeCents: fee, refundCents, text };
+  return { daysAhead, paidCents, feeCents: fee, owedCents, wentBackCents, refundCents, text };
 }
+const backWords = (wentBack: number, left: number) => `${money(wentBack)} was already given back. ${left ? `${money(left)} still goes back.` : 'Nothing more is owed.'}`;
 const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 const ELSEWHERE = 'This party was not paid in the CRM. Give any money back where it was paid.';
 
@@ -209,6 +208,7 @@ async function partyView(db: Db, actor: Actor, id: string): Promise<Record<strin
   const desk = isDesk(actor);
   const counted = countChildren(party, guests);
   const card = party.payment_source === 'card';
+  const wentBack = card && party.order_id ? await orderWentBack(db, party.order_id) : 0;
   const child: Child = { first: party.child_first || childName(party), last: party.child_last || '', age: ageOf(party.child_age) };
   const base = {
     id, version: party.version, status: isCanceled(party) ? 'canceled' : 'booked', locationId: party.location_id, school: partyPlace(party.location_id).school, slotId: party.slot_id,
@@ -222,8 +222,8 @@ async function partyView(db: Db, actor: Actor, id: string): Promise<Record<strin
   return {
     ...base, hostEmail: party.host_email, hostPhone: party.host_phone || '', notes: party.notes || '', extraDueAtPartyCents: extraChildren(counted) * EXTRA_CHILD_CENTS,
     paid: party.payment_source ?? null, outsideNote: party.outside_note ?? null, needsCheckReason: party.needs_check_reason ?? null,
-    payment: card ? { invoiceNumber: party.invoice_number, totalCents: Number(party.order_cents), methodLabel: party.card_label || 'Card', paidOn: party.paid_on, paymentRef: await paymentOf(db, party) } : null,
-    guestLink: guestLink(party.guest_code), hostLink: hostLink(party.host_code), cancelPreview: cancelMath(party, settings),
+    payment: card ? { invoiceNumber: party.invoice_number, totalCents: Number(party.order_cents), methodLabel: party.card_label || 'Card', paidOn: party.paid_on, paymentRef: await paymentOf(db, party), refundedCents: wentBack } : null,
+    guestLink: guestLink(party.guest_code), hostLink: hostLink(party.host_code), cancelPreview: cancelMath(party, settings, null, wentBack),
     ...(isCanceled(party) ? { canceledAt: party.canceled_at, cancelReason: party.cancel_reason, cancelFeeCents: party.cancel_fee_cents, refundDueCents: party.refund_due_cents } : {}),
     history: history.map(row => ({ at: new Date(row.at).toISOString(), by: row.actor_email, text: row.text })),
   };
@@ -372,9 +372,14 @@ const readOldTime = (value: unknown): 'open' | 'closed' => {
   if (value !== 'open' && value !== 'closed') throw refuse(400, 'bad_old_time', 'Say if the old time opens for others or stays closed.');
   return value;
 };
-/** The time a party leaves. One that has passed is never opened. */
-const leaveTime = (client: Sql, slot: Slot, oldTime: 'open' | 'closed', by: string) =>
-  setSlot(client, slot.id, oldTime === 'open' && !slot.past ? { status: 'open', by } : { status: 'closed', reason: 'staff', by });
+const KEPT_CLOSED = 'The old time stays closed, because another party time is too close to it.';
+/** The time a party leaves. One that has passed, or that another time on the board overlaps, is never opened. */
+async function leaveTime(client: Sql, slot: Slot, oldTime: 'open' | 'closed', by: string): Promise<{ opened: boolean; note: string | null }> {
+  const crossed = oldTime === 'open' && !slot.past && await overlapsOther(client, slot.id);
+  const opened = oldTime === 'open' && !slot.past && !crossed;
+  await setSlot(client, slot.id, opened ? { status: 'open', by } : { status: 'closed', reason: 'staff', note: crossed ? 'Another party time is too close' : null, by });
+  return { opened, note: crossed ? KEPT_CLOSED : null };
+}
 
 async function moveParty(input: Input, id: string): Promise<Answer> {
   const { actor, body, pool } = input;
@@ -382,7 +387,7 @@ async function moveParty(input: Input, id: string): Promise<Answer> {
   const oldTime = readOldTime(body.oldTime);
   const target = await mySlot(pool, actor, body.slotId);
   if (target.locationId !== seen.location_id) throw refuse(409, 'other_location', 'Choose a time at the same location.');
-  await withTx(pool, async client => {
+  const oldTimeNote = await withTx(pool, async client => {
     const slots = await lockSlots(client, [seen.slot_id, target.id]);
     const party = (await lockParty(client, 'id', id))!;
     assertBooked(party);
@@ -394,11 +399,12 @@ async function moveParty(input: Input, id: string): Promise<Answer> {
     await client.query(
       `update party_bookings b set slot_id = s.id, party_starts_at = s.starts_at, party_ends_at = s.ends_at, moved_at = now(), moved_by = $3, staff_changed_at = now(), updated_at = clock_timestamp()
          from party_slots s where b.id = $1 and s.id = $2`, [id, to.id, actor.email]);
-    await leaveTime(client, from, oldTime, actor.email);
+    const left = await leaveTime(client, from, oldTime, actor.email);
     await setSlot(client, to.id, { status: 'closed', reason: party.payment_source === 'gymdesk' ? 'gymdesk' : 'booked', by: actor.email });
-    await auditParty(client, id, party.location_id, actor.email, 'party_moved', `Moved from ${partyWhen(from.date, from.time)} to ${partyWhen(to.date, to.time)}. The old time ${oldTime === 'open' && !from.past ? 'is open for others' : 'stays closed'}.`, { fromSlotId: from.id, toSlotId: to.id });
+    await auditParty(client, id, party.location_id, actor.email, 'party_moved', `Moved from ${partyWhen(from.date, from.time)} to ${partyWhen(to.date, to.time)}. ${left.note || `The old time ${left.opened ? 'is open for others' : 'stays closed'}.`}`, { fromSlotId: from.id, toSlotId: to.id });
+    return left.note;
   });
-  return { status: 200, body: await partyView(pool, actor, id) };
+  return { status: 200, body: { ...await partyView(pool, actor, id), oldTimeNote } };
 }
 
 async function cancelParty(input: Input, id: string): Promise<Answer> {
@@ -415,20 +421,28 @@ async function cancelParty(input: Input, id: string): Promise<Answer> {
     assertBooked(party);
     if (party.slot_id !== seen.slot_id) throw changed();
     assertVersion(party, body.version);
-    const out = cancelMath(party, await partySettings(client, party.location_id), fee as number | null);
+    const out = cancelMath(party, await partySettings(client, party.location_id), fee as number | null, party.payment_source === 'card' && party.order_id ? await orderWentBack(client, party.order_id) : 0);
     const card = party.payment_source === 'card';
     await client.query(
       `update party_bookings set status = 'canceled', flow_state = 'canceled', canceled_at = now(), canceled_by = $2, cancel_reason = $3, cancel_fee_cents = $4, refund_due_cents = $5,
-              needs_check = false, staff_changed_at = now(), updated_at = clock_timestamp() where id = $1`, [id, actor.email, reason, card ? out.feeCents : null, card ? out.refundCents : null]);
-    await leaveTime(client, from, oldTime, actor.email);
-    await auditParty(client, id, party.location_id, actor.email, 'party_canceled', `Canceled: ${reason}. ${card ? `${money(out.feeCents)} is kept and ${money(out.refundCents)} is to be refunded.` : 'It was not paid in the CRM.'}`,
-      { slotId: from.id, paidCents: out.paidCents, feeCents: out.feeCents, refundCents: out.refundCents, byRule: fee === null });
-    return { ...out, card };
+              needs_check = false, staff_changed_at = now(), updated_at = clock_timestamp() where id = $1`, [id, actor.email, reason, card ? out.feeCents : null, card ? out.owedCents : null]);
+    const left = await leaveTime(client, from, oldTime, actor.email);
+    await auditParty(client, id, party.location_id, actor.email, 'party_canceled', `Canceled: ${reason}. ${card ? out.wentBackCents ? `${money(out.feeCents)} is kept. ${backWords(out.wentBackCents, out.refundCents)}` : `${money(out.feeCents)} is kept and ${money(out.refundCents)} is to be refunded.` : 'It was not paid in the CRM.'}${left.note ? ` ${left.note}` : ''}`,
+      { slotId: from.id, paidCents: out.paidCents, feeCents: out.feeCents, wentBackCents: out.wentBackCents, refundCents: out.refundCents, byRule: fee === null });
+    return { ...out, card, oldTimeNote: left.note };
   });
   const paymentRef = math.card ? await paymentOf(pool, seen) : null;
   const refund = paymentRef && math.refundCents > 0 ? await mayRefund(pool, env, actor) : { can: false, note: null };
-  const text = !math.card ? ELSEWHERE : math.refundCents ? `The party is canceled. ${money(math.refundCents)} still has to be refunded. No money has moved yet.` : 'The party is canceled. Nothing goes back.';
-  return { status: 200, body: { booking: await partyView(pool, actor, id), refundCents: math.refundCents, paymentRef, canRefund: refund.can, refundNote: refund.note, text } };
+  const already = math.wentBackCents ? `${money(math.wentBackCents)} was already given back. ` : '';
+  const text = !math.card ? ELSEWHERE : math.refundCents ? `The party is canceled. ${already}${money(math.refundCents)} still has to be refunded. ${already ? 'That part has not moved yet.' : 'No money has moved yet.'}`
+    : already ? `The party is canceled. ${already}Nothing more is owed.` : 'The party is canceled. Nothing goes back.';
+  return {
+    status: 200,
+    body: {
+      booking: await partyView(pool, actor, id), refundCents: math.refundCents, wentBackCents: math.wentBackCents, paymentRef, canRefund: refund.can, refundNote: refund.note,
+      oldTimeNote: math.oldTimeNote, text: math.oldTimeNote ? `${text} ${math.oldTimeNote}` : text,
+    },
+  };
 }
 
 const partyFull = (room: number) => refuse(409, 'party_full', room ? `There is room for ${room} more ${room === 1 ? 'child' : 'children'}. Nothing was saved.` : 'The guest list is full. Nothing was saved.');
@@ -485,6 +499,9 @@ async function giveTime(input: Input, orderId: string): Promise<Answer> {
   if (target.locationId !== found.location_id) throw refuse(409, 'other_location', 'Choose a time at the location that was paid.');
   const id = await withTx(pool, async client => {
     const order = orderOf((await client.query(`select o.*, to_char(o.created_at, 'YYYY-MM-DD') as created_on from party_orders o where o.id = $1 for update of o`, [orderId])).rows[0]);
+    if (!order.bookingId && order.status === 'paid' && await orderWentBack(client, order.id) >= order.totalCents) {
+      throw refuse(409, 'refunded', 'This payment was given back, so there is nothing to book. Nothing was changed.');
+    }
     if (!order.needsTime || order.bookingId) throw refuse(409, 'already_booked', 'This payment already has its party. Nothing was changed.');
     const slot = (await lockSlots(client, [target.id])).get(target.id);
     if (!isFree(slot)) throw refuse(409, 'slot_taken', 'That time is not open any more. Nothing was changed. Choose another time.');
