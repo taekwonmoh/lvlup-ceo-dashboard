@@ -29,9 +29,11 @@ The list comes from `/v1/desk/class-list/:id`. A server from before it answers 4
 | `html(ctx)` | Members, under the heading and the Members / Leads switch. It replaces the search box, the filters and the rows. |
 | `handle(act, el, ctx)` | Taps while Members is open. |
 | `onInput(target, ctx)` | Optional. Typing while Members is open. Return true when the box was its own. |
+| `reset()` | Another person signed in. |
+| `off` | True after the server said it has no such list. `staff.js` then draws the search box, the filters and the rows it had before. |
 
 `ctx`: as above, plus `scope ('all' or a school id), seesMoney, money(cents), view, setView(view), beside`.
-`view` is what follows `#members/` in the address. `setView` changes it without a new step for Back, so Back from a student returns to the same view. `beside` is true on an iPad held sideways with a student open next to the list: use two-line rows. A row opens a student with `data-act="open"` and `data-id`.
+`view` is what follows `#members/` in the address. `setView` changes it without a new step for Back, so Back from a student returns to the same view. `ready` is false until the server has said which schools this login has, so nothing is loaded twice. The view is the list, the program and the belt, like `away~Taekwondo~Orange`. `beside` is true on an iPad held sideways with a student open next to the list: use two-line rows. A row opens a student with `data-act="open"` and `data-id`.
 
 ## window.CrmOwnerNumbers (owner-numbers.js), acts `on-`
 

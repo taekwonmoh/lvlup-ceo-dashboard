@@ -430,6 +430,7 @@
     ui.tab = 'people';
     ui.peopleView = location.hash.slice(1);
   }
+  if (location.hash.indexOf('#members/') === 0) { ui.tab = 'people'; ui.peopleView = 'members'; }
   openSettingsHash(location.hash);
   if (PEOPLE_HASH[location.hash]) { ui.tab = 'people'; ui.peopleView = PEOPLE_HASH[location.hash]; }
   if (location.hash === '#signin') { ui.signOpen = true; ui.tab = 'today'; }
@@ -1152,12 +1153,12 @@
       ui: ui, esc: esc, api: uiLib.api, render: function () { ui.holdScroll = true; render(); }, rules: rules, school: uiLib.school,
       today: store.today, scope: store.schoolScope || 'all', can: can, seesMoney: can('billing'), toast: toast, money: uiLib.money,
       openMember: openMember, compose: can('messaging') ? openQuickCompose : null,
-      beside: isIpadLandscape() && !!ui.drawer,
+      beside: isIpadLandscape() && !!ui.drawer, ready: !!ui.deskAnswered,
       view: said.indexOf('#members/') === 0 ? decodeURIComponent(said.slice(9)) : '',
       setView: function (view) { go(view ? '#members/' + encodeURIComponent(view) : '#members', false); ui.holdScroll = true; render(); },
     };
   }
-  function membersList() { return liveDesk() && ui.tab === 'people' && (ui.peopleView || 'members') === 'members' && window.CrmMembersList || null; }
+  function membersList() { return liveDesk() && ui.tab === 'people' && (ui.peopleView || 'members') === 'members' && window.CrmMembersList && !window.CrmMembersList.off && window.CrmMembersList || null; }
   function seesDoing() { return liveDesk() && !!window.CrmOwnerNumbers && seesMoney(); }
 
   function classBookCtx() {

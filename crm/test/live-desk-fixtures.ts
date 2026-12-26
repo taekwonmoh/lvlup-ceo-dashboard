@@ -91,8 +91,8 @@ const NOT_KIMS: Reply = { status: 403, body: { error: { code: 'forbidden', messa
 export function full(path: string): Reply {
   if (path.startsWith('/v1/admin/billing/')) return NOT_KIMS;
   if (path === '/v1/members/pipeline') return ok(pipeline(asked));
-  // A server from before the class list. The page then asks for the plain list of the class, as it always did.
-  if (path.startsWith('/v1/desk/class-list/')) return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
+  // A server from before the class list and the members table. The page then uses the lists it always had.
+  if (path.startsWith('/v1/desk/class-list/') || path === '/v1/desk/members-list') return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
   return ok(FULL[path] ?? {});
 }
 export function stage(name: string) { asked = name; }

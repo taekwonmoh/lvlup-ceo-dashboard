@@ -1,0 +1,99 @@
+/* Members as one table (members-list.js). One table for every screen: on a phone, and beside an open student,
+ * each row is two lines. */
+.ml { container-type: inline-size; }
+.ml-search input { width: 100%; max-width: 460px; min-height: 48px; box-sizing: border-box; }
+#ml-results { margin-top: 12px; }
+.ml-lists { display: flex; flex-wrap: wrap; gap: 8px 28px; }
+.ml-lists .chips { gap: 8px; margin: 0; align-items: center; }
+.ml-ready > .meta { margin-right: 2px; }
+.ml-n { margin-left: 2px; color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; }
+.chip.on .ml-n { color: inherit; opacity: .8; }
+.ml-picks { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.ml-tools { display: flex; flex-wrap: wrap; gap: 0 16px; align-items: center; justify-content: space-between; margin-top: 8px; }
+.ml-tools > .ml-picks { order: 1; margin: 0; }
+.ml-picks select { flex: 0 1 auto; width: auto; min-width: 0; max-width: 220px; min-height: 44px; margin: 0; }
+.ml-small { display: none; }
+
+.ml-act { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; min-height: 52px; }
+.ml-act > .chip { margin: 0; }
+.ml-what { display: none; }
+.ml-pick { display: inline-flex; gap: 10px; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.ml-all { justify-content: flex-start; padding: 0 8px 0 11px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.ml-pick .box { position: relative; flex: none; width: 22px; height: 22px; border: 2px solid #9aa3b2; border-radius: 6px; background: var(--surface); box-sizing: border-box; }
+.ml-pick:not([aria-checked="false"]) .box { border-color: var(--accent); background: var(--accent); }
+.ml-pick[aria-checked="true"] .box::after { content: ""; position: absolute; left: 5px; top: 1px; width: 5px; height: 10px; border: solid var(--accent-ink); border-width: 0 2.5px 2.5px 0; transform: rotate(42deg); }
+.ml-pick[aria-checked="mixed"] .box::after { content: ""; position: absolute; left: 3px; right: 3px; top: 8px; height: 2.5px; background: var(--accent-ink); }
+
+.ml-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 14px; }
+body[data-app="staff"] .ml-table th { position: sticky; top: var(--ml-top, 97px); z-index: 3; padding: 0; border-bottom: 1px solid var(--line); background: var(--surface); text-align: left; white-space: nowrap; }
+.ml-table th button { display: inline-flex; gap: 4px; align-items: center; min-height: 44px; margin: 0; padding: 0 7px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
+.ml-table th[aria-sort] button { color: var(--fg); }
+.ml-arrow { display: inline-block; width: 10px; }
+body[data-app="staff"] .ml-table td { padding: 8px 7px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.ml-table tbody tr { cursor: pointer; }
+body[data-app="staff"] .ml-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.ml-table .num button { flex-direction: row-reverse; }
+body[data-app="staff"] .ml-table .ml-c-pick { width: 44px; padding: 0; text-align: center; }
+.ml-bad { color: var(--bad); font-weight: 700; }
+.ml-table td .meta { display: block; }
+.ml-table td.ml-c-price, .ml-table td.ml-c-next, .ml-table td.ml-c-last, .ml-table td.ml-c-since, .ml-table td.ml-c-card { width: 1%; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ml-table th.num, .ml-table td.num { width: 1%; }
+.ml-table .ml-c-name { min-width: 150px; }
+.ml-table .ml-c-parent .meta { white-space: nowrap; }
+.ml-name { display: inline; padding: 0; border: 0; background: none; color: var(--fg); font: inherit; font-size: 15px; font-weight: 700; text-align: left; cursor: pointer; }
+.ml-marks { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+.ml-marks:empty { display: none; }
+.ml-mark { display: inline-flex; align-items: center; min-height: 22px; padding: 0 8px; border: 1px solid var(--line); border-radius: 999px; box-sizing: border-box; color: var(--muted); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.ml-mark.warn { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn-ink); }
+.ml-mark.new { border-color: transparent; background: var(--accent-soft); color: var(--accent); }
+.ml-mark.glad { border-color: transparent; background: var(--teal-bg); color: var(--teal); }
+.ml-mark.bad { border-color: transparent; background: var(--bad-soft); color: var(--bad); }
+.ml-line, .ml-email { display: none !important; }
+.ml-more { display: block; margin: 12px auto; }
+
+/* Over the bottom of the screen while somebody is chosen, so it is there wherever the list is. */
+.ml-bar { position: sticky; bottom: 16px; z-index: 5; display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; width: fit-content; max-width: 100%; margin: 14px auto 0; padding: 8px 14px 8px 18px; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); box-shadow: var(--shadow-lg); box-sizing: border-box; }
+.ml-bar strong { margin-right: 8px; font-variant-numeric: tabular-nums; }
+.ml-bar .chip { margin: 0; }
+.ml-bar .textbtn { min-height: 44px; margin: 0; padding: 0 6px; }
+
+@media (hover: hover) { .ml-table tbody tr:hover td { background: #f8fafc; } }
+@container (min-width: 1240px) { .ml-table .ml-email { display: block !important; } }
+/* What there is less room for goes first. Every number is on the student's page too. */
+@container (max-width: 1259px) { .ml-table .ml-c-since { display: none; } }
+@container (max-width: 1080px) { .ml-table .ml-c-belts { display: none; } }
+@container (max-width: 940px) {
+  .ml-table .ml-c-age, .ml-table .ml-c-card, .ml-table .ml-c-next { display: none; }
+  .ml-table.show-card .ml-c-card { display: table-cell; }
+  .ml-table.show-card .ml-c-plan { display: none; }
+}
+@container (max-width: 779px) {
+  .ml-table .ml-c-plan { display: none; }
+  .ml-hint { display: none; }
+}
+@container (max-width: 659px) {
+  .ml-tools { display: block; margin-top: 0; }
+  .ml-lists { display: none; }
+  .ml-small { display: block; }
+  .ml-picks { display: grid; grid-template-columns: 1fr 1fr; margin-top: 0; }
+  .ml-picks select { width: 100%; max-width: none; }
+  .ml-table, .ml-table tbody { display: block; }
+  .ml-table thead { display: none; }
+  .ml-table tr { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: center; min-height: 64px; border-bottom: 1px solid var(--line); }
+  body[data-app="staff"] .ml-table td, .ml-table.show-card .ml-c-card { display: none; padding: 8px 0; border: 0; }
+  body[data-app="staff"] .ml-table .ml-c-pick, body[data-app="staff"] .ml-table .ml-c-name { display: block; }
+  body[data-app="staff"] .ml-table .ml-c-last { display: block; padding-left: 10px; color: var(--muted); font-size: 13px; text-align: right; }
+  .ml-name { font-size: 16px; }
+  .ml-line { display: block !important; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ml-what { display: block; margin-left: auto; }
+  .ml-table .ml-c-name .ml-marks { display: inline-flex; margin: 0 0 0 7px; vertical-align: 2px; }
+  .ml-table td.num { width: auto; }
+  body[data-app="staff"] .ml-table[data-by="plan"] .ml-c-last, body[data-app="staff"] .ml-table[data-by="month"] .ml-c-last, body[data-app="staff"] .ml-table[data-by="belts"] .ml-c-last, body[data-app="staff"] .ml-table[data-by="since"] .ml-c-last,
+  body[data-app="staff"] .ml-table[data-by="price"] .ml-c-last, body[data-app="staff"] .ml-table[data-by="next"] .ml-c-last, body[data-app="staff"] .ml-table[data-by="card"] .ml-c-last { display: none; }
+  body[data-app="staff"] .ml-table[data-by="plan"] .ml-c-plan, body[data-app="staff"] .ml-table[data-by="month"] .ml-c-month, body[data-app="staff"] .ml-table[data-by="belts"] .ml-c-belts, body[data-app="staff"] .ml-table[data-by="since"] .ml-c-since,
+  body[data-app="staff"] .ml-table[data-by="price"] .ml-c-price, body[data-app="staff"] .ml-table[data-by="next"] .ml-c-next, body[data-app="staff"] .ml-table[data-by="card"] .ml-c-card { display: block; width: auto; max-width: 120px; padding-left: 10px; color: var(--muted); font-size: 13px; text-align: right; }
+  .ml-bar { bottom: calc(92px + env(safe-area-inset-bottom)); }
+}
+@media (min-width: 768px) and (max-width: 1366px) { .ml { --ml-top: calc(113px + env(safe-area-inset-top)); } }
+.ipad-split-master .ml { --ml-top: 0px; }
+.ipad-split-master .ml-bar { bottom: 12px; }
