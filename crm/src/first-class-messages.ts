@@ -565,4 +565,3 @@ export async function runFirstClassMessages(db: Sql, env: FirstClassMessageEnv, 
   }
   return { ran: true, sent };
 }
-
