@@ -51,9 +51,9 @@ const CHANGES_PER_HOUR = 20;
 
 /** Families this login is a guardian of. Fails closed on anything else. */
 export async function guardianFamilies(pool: SqlPool, actor: Actor): Promise<string[]> {
-  if (actor.viewAs) {
-    if (actor.role === 'guardian') return actor.familyIds;
-  } else if (actor.familyIds.length) {
+  // Staff look at a family where nobody has an email yet, so there is no login to check.
+  if (actor.viewAs && actor.role === 'guardian' && !actor.email) return actor.familyIds;
+  if (actor.familyIds.length) {
     const rows = (await pool.query(
       `select distinct gf.family_id::text as id
          from guardians g join guardian_families gf on gf.guardian_id = g.id

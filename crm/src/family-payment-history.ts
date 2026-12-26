@@ -14,6 +14,9 @@
  *   - nothing where two parents share the bill, because GymDesk does not say which of them paid.
  * When something was left out for one of the last two reasons, `askSchool` is true and the page
  * says so. A total that is short must never look complete.
+ *
+ * Two households that were merged are one family: what either of them paid belongs to it. A login
+ * that is still on the one that was merged away keeps what was paid there, and is told to ask.
  */
 import type { BillingHistoryItem } from './member-billing.ts';
 import { orderItemsSql, orderListedSql } from './gymdesk-orders.ts';
@@ -76,6 +79,24 @@ function itemsOf(row: Row, what: string): BillingHistoryItem[] {
   }];
 }
 
+/** SQL: each of these families with every household that was merged into it, however many steps ago. */
+const HOUSE = `with recursive house as (
+  select f.id as root, f.id from families f where f.id = any($1::uuid[])
+  union select house.root, f.id from families f join house on f.merged_into = house.id)`;
+
+/** These families, and every household that was merged into one of them. */
+export async function householdIds(db: Queryable, familyIds: string[]): Promise<string[]> {
+  const rows = (await db.query(`/* households */ ${HOUSE} select distinct id::text as id from house`, [familyIds])).rows;
+  return [...new Set([...familyIds, ...rows.map((row: Row) => String(row.id))])];
+}
+
+/** One of these was merged into a household this login is not on, and its students went there. */
+export async function mergedAway(db: Queryable, familyIds: string[]): Promise<boolean> {
+  return (await db.query(
+    `/* households */ ${HOUSE} select 1 from families f where f.id = any($1::uuid[]) and f.merged_into is not null and f.merged_into not in (select id from house) limit 1`, [familyIds],
+  )).rows.length > 0;
+}
+
 /**
  * Families where two parents each pay a part. Neither may see the other's money, so what cannot be
  * put to one of them is left out. Read only when that table is here.
@@ -83,31 +104,35 @@ function itemsOf(row: Row, what: string): BillingHistoryItem[] {
 export async function sharedBills(db: Queryable, familyIds: string[]): Promise<string[]> {
   const known = (await db.query(`/* old-payments */ select to_regclass('payment_splits') is not null as known`)).rows[0];
   if (known?.known !== true) return [];
-  return (await db.query(`select distinct family_id::text as id from payment_splits where family_id = any($1::uuid[])`, [familyIds])).rows.map((row: Row) => String(row.id));
+  return (await db.query(`${HOUSE} select distinct root::text as id from house where exists (select 1 from payment_splits p where p.family_id = house.id)`, [familyIds])).rows.map((row: Row) => String(row.id));
 }
 
-/** SQL: the day this student last came from or went to another household. Null for nearly everybody. */
-const movedOnSql = (member: string) => `(select max((pa.at at time zone 'America/Chicago')::date) from profile_audit pa
-  where pa.entity_id = ${member} and pa.entity_type = 'member' and pa.action = 'household.move' and pa.field = 'householdId')`;
+/**
+ * SQL: the day this student last came from a household that is not one of `mine`. Null for nearly
+ * everybody. A move between two families of the same parent changes nothing about who paid.
+ */
+const movedOnSql = (member: string, mine: string) => `(select max((pa.at at time zone 'America/Chicago')::date) from profile_audit pa
+  where pa.entity_id = ${member} and pa.entity_type = 'member' and pa.action = 'household.move' and pa.field = 'householdId' and coalesce(pa.old_value, '') <> all(${mine}))`;
 
 /** Every GymDesk payment and shop order these families paid, and each refund as its own line. */
 export async function oldPayments(db: Queryable, familyIds: string[]): Promise<OldPayments> {
   const split = await sharedBills(db, familyIds);
-  const open = familyIds.filter(id => !split.includes(id));
+  const mine = await householdIds(db, familyIds);
+  const open = split.length ? await householdIds(db, familyIds.filter(id => !split.includes(id))) : mine;
   const payments = (await db.query(
     `/* old-payments */
      select ${COLUMNS('ip', 'ip.paid_on')}, coalesce(ip.description, '') as description, lower(coalesce(ip.kind, '')) as kind, m.first_name as who, m.family_id::text as family_id,
-            coalesce(ip.paid_on < ${movedOnSql('m.id')}, false) as before_move
+            coalesce(ip.paid_on < ${movedOnSql('m.id', '$1::text[]')}, false) as before_move
        from members m join imported_payments ip on ip.member_id = m.id
       where m.family_id = any($1::uuid[]) and (${importedPaidSql('ip')} or ${allBackSql('ip')}) and ${importedTotalSql('ip')} > 0
         and ${moneySql} and not ${importedInLedgerSql('ip')}
       order by ip.paid_on desc, ip.id`,
-    [familyIds],
+    [mine],
   )).rows;
   const orders = (await db.query(
     `/* old-payments */
      select ${COLUMNS('o', 'o.sold_on')}, ${orderItemsSql('o')} as description, m.first_name as who,
-            coalesce(o.sold_on < ${movedOnSql('m.id')}, false) as before_move
+            coalesce(o.sold_on < ${movedOnSql('m.id', '$2::text[]')}, false) as before_move
        from imported_shop_orders o left join members m on m.id = o.member_id
       where (m.family_id = any($1::uuid[]) or (o.member_id is null and o.family_id = any($1::uuid[])))
         and (${importedPaidSql('o')} or ${allBackSql('o')}) and o.total_cents > 0 and ${orderListedSql('o')}
@@ -121,22 +146,25 @@ export async function oldPayments(db: Queryable, familyIds: string[]): Promise<O
             and not exists (select 1 from guardians g join guardian_families gf on gf.guardian_id = g.id
                 where gf.family_id <> all($1::uuid[]) and lower(btrim(o.customer_email)) in (lower(btrim(g.email)), lower(btrim(g.secondary_email)), lower(btrim(g.email_2))))))
       order by o.sold_on desc, o.id`,
-    [open],
+    [open, mine],
   )).rows;
   // The household the student left has none of these either, so its page has to say so too.
   const left = (await db.query(
     `/* old-payments */
-     select 1 from profile_audit pa join imported_payments ip on ip.member_id = pa.entity_id
-      where pa.entity_type = 'member' and pa.action = 'household.move' and pa.field = 'householdId' and pa.old_value = any($1::text[])
-        and ip.paid_on < (pa.at at time zone 'America/Chicago')::date and ${importedPaidSql('ip')} limit 1`,
-    [familyIds],
+     select 1 from profile_audit pa
+      where pa.entity_type = 'member' and pa.action = 'household.move' and pa.field = 'householdId' and pa.old_value = any($1::text[]) and coalesce(pa.new_value, '') <> all($1::text[])
+        and (exists (select 1 from imported_payments ip where ip.member_id = pa.entity_id and ip.paid_on < (pa.at at time zone 'America/Chicago')::date
+                       and ${importedPaidSql('ip')} and ${importedTotalSql('ip')} > 0 and ${moneySql})
+          or exists (select 1 from imported_shop_orders o where o.member_id = pa.entity_id and o.sold_on < (pa.at at time zone 'America/Chicago')::date
+                       and ${importedPaidSql('o')} and o.total_cents > 0)) limit 1`,
+    [mine],
   )).rows.length > 0;
-  const mine = payments.filter((row: Row) => open.includes(String(row.family_id)) && row.before_move !== true);
+  const theirs = payments.filter((row: Row) => open.includes(String(row.family_id)) && row.before_move !== true);
   return {
     items: [
-      ...mine.flatMap((row: Row) => itemsOf(row, shortNumbers(String(row.description).trim()) || FOR[row.kind] || 'Payment')),
+      ...theirs.flatMap((row: Row) => itemsOf(row, shortNumbers(String(row.description).trim()) || FOR[row.kind] || 'Payment')),
       ...orders.filter((row: Row) => row.before_move !== true).flatMap((row: Row) => itemsOf(row, shortNumbers(String(row.description)) || 'Shop order')),
     ],
-    askSchool: left || split.length > 0 || mine.length < payments.length || orders.some((row: Row) => row.before_move === true),
+    askSchool: left || split.length > 0 || await mergedAway(db, familyIds) || theirs.length < payments.length || orders.some((row: Row) => row.before_move === true),
   };
 }

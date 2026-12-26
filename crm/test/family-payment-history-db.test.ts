@@ -4,6 +4,9 @@ import assert from 'node:assert/strict';
 import { methodWords, shortNumbers } from '../src/family-payment-history.ts';
 import { memberBillingSummary, type BillingHistoryItem } from '../src/member-billing.ts';
 import type { Actor } from '../src/auth.ts';
+import { lookupParentByEmail } from '../src/parent-identity.ts';
+import { applyRealHouseholdOp } from '../src/profile-household-apply.ts';
+import { startViewAs } from '../src/view-as.ts';
 import { makeWorld, type Kid } from './billing-world.ts';
 
 let w: Awaited<ReturnType<typeof makeWorld>>;
@@ -13,7 +16,24 @@ after(async () => { await w?.pool.end(); });
 beforeEach(async () => { await w.reset(); await w.pool.query('truncate imported_shop_orders, profile_audit cascade'); });
 
 const parent = (...families: string[]): Actor => ({ role: 'guardian', email: 'parent@example.test', locationIds: [], familyIds: families, memberId: null, canFinance: false, platformRole: 'family', exp: 9999999999 });
-const page = (...families: string[]) => memberBillingSummary(w.pool as any, { actor: parent(...families) });
+/** What a parent of these families gets. */
+async function page(...families: string[]) {
+  const guardian = await w.one(`insert into guardians (email, first_name, last_name) values ('parent@example.test', 'Pat', 'Sample') on conflict (email) do update set first_name = excluded.first_name returning id`);
+  await w.pool.query('delete from guardian_families where guardian_id = $1', [guardian.id]);
+  for (const family of families) await w.pool.query(`insert into guardian_families (family_id, guardian_id, role) values ($1, $2, 'contact')`, [family, guardian.id]);
+  return memberBillingSummary(w.pool as any, { actor: parent(...families) });
+}
+const emailOf = async (family: string) => String((await w.one('select g.email from guardians g join guardian_families gf on gf.guardian_id = g.id where gf.family_id = $1 order by g.created_at limit 1', [family])).email);
+/** The same login the family site gets, through the real door. */
+async function signIn(email: string) {
+  const match = await lookupParentByEmail(w.pool as any, email);
+  return w.login({ role: match!.role, email, familyIds: match!.familyIds, memberId: match!.memberId, canFinance: false, platformRole: 'family' });
+}
+const billing = async (email: string) => w.call(await signIn(email), 'GET', '/v1/me/billing');
+const household = (op: 'move' | 'merge', body: Record<string, unknown>) => applyRealHouseholdOp({
+  pool: w.pool as any, env: { PROFILE_EDIT_ENABLED: '1' } as any, op, body, actor: { role: 'admin', email: 'owner@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: true, platformRole: 'owner', exp: 9999999999 },
+});
+const whats = (items: BillingHistoryItem[]) => items.map(item => item.what || item.label).sort();
 const money = (items: BillingHistoryItem[]) => items.map(item => [item.date, item.kind, item.amountCents, item.moneyCents]);
 const total = (items: BillingHistoryItem[], year: string) => items.filter(item => item.date.startsWith(year)).reduce((sum, item) => sum + item.moneyCents!, 0);
 
@@ -147,4 +167,122 @@ test('no more of a card number than its last four digits is ever sent', () => {
   assert.equal(shortNumbers('Paid with 4111 1111 1111 1111 on 2026-05-01'), 'Paid with 1111 on 2026-05-01');
   assert.equal(shortNumbers('May 2026-05-01 2026-05-31'), 'May 2026-05-01 2026-05-31');
   assert.deepEqual(['Visa ****1111', 'Visa ending in 1111', 'Payment Card', 'Cash', '4111111111111111'].map(methodWords), ['Visa ending 1111', 'Visa ending 1111', 'Card', 'Cash', '1111']);
+});
+
+test('a parent who is a student in another family gets only their own family, and a student login gets no payments', async () => {
+  const mine = await w.kid({ name: 'Mine' });
+  const other = await w.kid({ name: 'Uncle' });
+  await gymdesk(mine, { description: 'Mine' });
+  await gymdesk(other, { description: 'Theirs', total_cents: 99900 });
+  await w.deskPaid(other.family, '2027-01-04', 7000);
+  const email = await emailOf(mine.family);
+  const grown = await w.kid({ name: 'Grown', family: other.family, card: false });
+  await w.pool.query('update members set email = $2 where id = $1', [grown.member, email]);
+  assert.equal((await lookupParentByEmail(w.pool as any, email))!.familyIds.length, 2, 'the login itself reaches both');
+  const seen = (await billing(email)).body;
+  assert.deepEqual([whats(seen.items), total(seen.items, '2026'), seen.cardsOnFile.length], [['Mine'], 10300, 1]);
+  // Staff who look at that page get the same, cards included.
+  const view = await startViewAs(w.pool as any, { role: 'admin', email: 'owner@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: true, platformRole: 'owner', exp: 9999999999 }, { memberId: mine.member }) as any;
+  const token = 'Bearer ' + view.body.url.split('viewas=')[1];
+  assert.deepEqual(whats((await w.call(token, 'GET', '/v1/me/billing')).body.items), ['Mine']);
+  assert.deepEqual((await w.call(token, 'GET', '/v1/me/payment-methods')).body.schools.map((school: any) => school.familyId), [mine.family]);
+  // A teenager with a login of their own.
+  await w.pool.query(`update members set email = 'teen@example.test' where id = $1`, [grown.member]);
+  for (const [method, path] of [['GET', '/v1/me/billing'], ['POST', '/v1/me/billing/pay']]) {
+    await assert.rejects(async () => {
+      const answer = await w.call(await signIn('teen@example.test'), method, path, { amountCents: 100 });
+      if (answer.status >= 400) throw Object.assign(new Error(answer.body.error.message), answer.body.error);
+    }, (err: any) => err.code === 'guardian_only', path);
+  }
+});
+
+test('staff who look at a family see only the payments of their own schools, and are told there are more', async () => {
+  const kid = await w.kid({ name: 'Ada' });
+  await gymdesk(kid, { location_id: 'verona', description: 'Verona tuition' });
+  await gymdesk(kid, { description: 'Waunakee tuition' });
+  await w.deskPaid(kid.family, '2027-01-03', 3000, { locationId: 'verona', lines: [{ category: 'tuition', description: 'Verona desk', amountCents: 3000 }] });
+  await w.pool.query(`insert into account_adjustments (occurred_on, location_id, family_id, kind, amount_cents, reason, gateway_status, actor_email, idempotency_key)
+    values ('2027-01-06', 'verona', $1, 'credit', 900, 'Goodwill', 'none', 'lead@example.test', 'v')`, [kid.family]);
+  const lot = await w.one(`insert into tuition_credits (family_id, location_id, amount_cents, remaining_cents, reason, note) values ($1, 'verona', 4000, 4000, 'manual_staff', 'x') returning id`, [kid.family]);
+  await w.pool.query(`insert into tuition_credit_events (credit_id, family_id, action, amount_cents, remaining_cents, bill_date) values ($1, $2, 'applied', 500, 4000, '2027-01-04')`, [lot.id, kid.family]);
+  await w.pool.query(`insert into billing_charge_ledger (membership_id, location_id, period_on, invoice_number, amount_cents, status) values ($1, 'verona', '2027-01-02', 'r-verona-1', 2500, 'failed')`, [kid.membership]);
+  await w.card(kid.family, 'verona', '81990444');
+  const look = async (platformRole: string, locationIds: string[]) => {
+    const role = platformRole === 'owner' ? 'admin' : 'staff';
+    const view = await startViewAs(w.pool as any, { role, email: `${platformRole}@example.test`, locationIds, familyIds: [], memberId: null, canFinance: false, platformRole, exp: 9999999999 } as any, { memberId: kid.member }) as any;
+    return (await w.call('Bearer ' + view.body.url.split('viewas=')[1], 'GET', '/v1/me/billing')).body;
+  };
+  for (const role of ['school_lead', 'front_desk', 'ops']) {
+    const seen = await look(role, ['waunakee']);
+    assert.deepEqual([whats(seen.items), seen.otherSchoolsLeftOut, seen.balance.pastDueCents, seen.balance.creditCents, seen.cardsOnFile.length], [['Waunakee tuition'], true, 0, 0, 1], role);
+    assert.ok(!/verona/i.test(JSON.stringify(seen)), role);
+  }
+  const both = await look('school_lead', ['waunakee', 'verona']);
+  assert.deepEqual([both.items.length, both.otherSchoolsLeftOut, both.balance.pastDueCents, both.balance.creditCents], [6, undefined, 2500, 4000]);
+  assert.equal((await look('owner', [])).items.length, 6);
+  const family = (await billing(await emailOf(kid.family))).body;
+  assert.deepEqual([family.items.length, family.otherSchoolsLeftOut], [6, undefined]);
+});
+
+test('two households that are merged are one family, with every payment of both once', async () => {
+  const from = await w.kid({ name: 'Src', dueOn: '2027-01-02' });
+  const into = await w.kid({ name: 'Dst', dueOn: '2027-06-02' });
+  await gymdesk(from, { description: 'Src old' });
+  await gymdesk(into, { description: 'Dst old' });
+  await order({ family_id: from.family, customer_email: await emailOf(from.family) }, 'Src tee');
+  await w.at('2027-01-02').run();
+  const charge = await w.one(`select payment_ref, total_cents from manual_payments where family_id = $1`, [from.family]);
+  assert.equal(charge.total_cents, 10000, 'the morning run took it from the first household');
+  await w.deskPaid(from.family, '2027-01-04', 12000);
+  await w.deskPaid(into.family, '2027-01-05', 5000);
+  await w.pool.query(`insert into account_adjustments (occurred_on, location_id, family_id, kind, amount_cents, reason, gateway_status, original_trans_id, actor_email, idempotency_key)
+    values ('2027-01-05', 'waunakee', $1, 'refund', 2000, 'Overpaid', 'submitted', '60001', 'lead@example.test', 'm')`, [from.family]);
+  const [left, right] = [await emailOf(from.family), await emailOf(into.family)];
+  await household('merge', { sourceId: from.family, targetId: into.family, confirm: true });
+  const seen = (await billing(right)).body;
+  assert.deepEqual([total(seen.items, '2027'), total(seen.items, '2026'), seen.items.length, seen.askSchoolAboutEarlier], [10000 + 12000 + 5000 - 2000, 10300 * 2 + 2110, 7, undefined]);
+  // Whoever is still on the one that was merged away keeps what was paid there, and is told to ask.
+  const old = (await billing(left)).body;
+  assert.deepEqual([total(old.items, '2027'), old.askSchoolAboutEarlier], [20000, true]);
+  assert.ok(!whats(old.items).includes('Dst old'));
+  // A second merge, and a parent who is on both ends of it.
+  const last = await w.kid({ name: 'Last', dueOn: '2027-06-02' });
+  await household('merge', { sourceId: into.family, targetId: last.family, confirm: true });
+  assert.equal(total((await billing(await emailOf(last.family))).body.items, '2027'), 25000);
+  const both = await page(from.family, last.family);
+  assert.deepEqual([total(both.items, '2027'), both.items.length, both.askSchoolAboutEarlier], [25000, 7, undefined]);
+});
+
+test('after a move, what the first household was charged stays with it and is not in the other one’s total', async () => {
+  const kid = await w.kid({ name: 'Mover', dueOn: '2027-01-02' });
+  const next = await w.kid({ name: 'Dst', dueOn: '2027-06-02' });
+  await w.at('2027-01-02').run();
+  await household('move', { memberId: kid.member, householdId: next.family });
+  assert.equal(total((await page(kid.family)).items, '2027'), 10000);
+  assert.deepEqual((await page(next.family)).items, []);
+});
+
+test('a move between two families of the same parent hides nothing', async () => {
+  const kid = await w.kid({ name: 'Mover' });
+  const next = await w.kid({ name: 'Dst' });
+  await gymdesk(kid, { description: 'Before' });
+  await household('move', { memberId: kid.member, householdId: next.family });
+  const both = await page(kid.family, next.family);
+  assert.deepEqual([whats(both.items), both.askSchoolAboutEarlier], [['Before'], undefined]);
+  assert.deepEqual((await page(next.family)).items, []);
+});
+
+test('a student who moved with only a shop order leaves a note at both households', async () => {
+  const kid = await w.kid({ name: 'Mover' });
+  const next = await w.kid({ name: 'Dst' });
+  await order({ member_id: kid.member, family_id: kid.family, gymdesk_member_id: kid.gymdesk }, 'Only a tee');
+  await household('move', { memberId: kid.member, householdId: next.family });
+  for (const family of [kid.family, next.family]) {
+    const seen = await page(family);
+    assert.deepEqual([seen.items, seen.askSchoolAboutEarlier], [[], true]);
+  }
+  // Nothing was bought before, so there is nothing to ask about.
+  const other = await w.kid();
+  await household('move', { memberId: other.member, householdId: next.family });
+  assert.equal((await page(other.family)).askSchoolAboutEarlier, undefined);
 });
