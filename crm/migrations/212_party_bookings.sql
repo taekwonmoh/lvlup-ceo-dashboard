@@ -59,6 +59,10 @@ alter table party_rsvps add column if not exists waiver_signed_at timestamptz;
 alter table party_rsvps add column if not exists waiver_version text;
 alter table party_rsvps add column if not exists waiver_text_hash text;
 alter table party_rsvps add column if not exists staff_changed_at timestamptz;
+alter table party_rsvps add column if not exists desk_note text not null default '';
+comment on column party_rsvps.allergy_note is 'What the family typed on the guest page. The family reads it back and can change it.';
+comment on column party_rsvps.desk_note is
+  'What staff wrote about this child. Only staff read it. A family that answers never sees, changes, or clears it.';
 
 -- party_rsvps already has an index on booking_id, from 134.
 create index if not exists party_rsvps_submit_idx on party_rsvps (submit_key_hash) where submit_key_hash is not null;

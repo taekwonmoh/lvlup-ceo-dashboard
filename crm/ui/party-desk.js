@@ -255,7 +255,7 @@
   function guestHtml(ctx, g, may) {
     var esc = ctx.esc;
     return '<li><div><strong>' + esc([g.first, g.last].filter(Boolean).join(' ')) + (g.age !== '' && g.age != null ? ', ' + esc(g.age) : '') + '</strong>' + (g.isBirthdayChild ? ' <span class="badge">Birthday child</span>' : '') + (g.toddler ? ' <span class="badge">Under 4, not counted</span>' : '') +
-      '<div class="meta">' + esc([g.parentName, g.parentPhone, g.parentEmail].filter(Boolean).join(' · ')) + '</div>' + (g.allergyNote ? '<div class="pd-allergy">Allergies: ' + esc(g.allergyNote) + '</div>' : '') +
+      '<div class="meta">' + esc([g.parentName, g.parentPhone, g.parentEmail].filter(Boolean).join(' · ')) + '</div>' + (g.allergyNote ? '<div class="pd-allergy">Allergies: ' + esc(g.allergyNote) + '</div>' : '') + (g.deskNote ? '<div class="pd-allergy">Note from the desk: ' + esc(g.deskNote) + '</div>' : '') +
       '<div class="meta">' + (g.waiver === 'signed' ? 'Waiver signed' + (g.waiverSigner ? ' by ' + esc(g.waiverSigner) : '') : 'Waiver: sign at the desk') + '</div></div>' + (may ? button(ctx, 'pd-guest', 'Change', { 'data-id': g.id, 'aria-label': 'Change ' + g.first }, 'textbtn') : '') + '</li>';
   }
 
@@ -282,7 +282,7 @@
     html += '<div class="pd-cols"><section class="card"><h2>The party</h2><dl class="pd-facts"><dt>Birthday child</dt><dd>' + esc(childText(p.child)) + '</dd>' + (p.secondChild ? '<dt>Second birthday child</dt><dd>' + esc(childText(p.secondChild)) + '</dd>' : '') +
       (p.hostName ? '<dt>Booked by</dt><dd>' + esc(p.hostName) + '</dd>' : '') + (p.paid ? '<dt>Payment</dt><dd>' + esc(paidText(ctx, p)) + '</dd>' : '') + (givenBack(p) ? '<dt>Given back</dt><dd>' + esc(ctx.money(givenBack(p))) + '</dd>' : '') +
       (p.childrenExpected ? '<dt>Children they expect</dt><dd>' + esc(p.childrenExpected) + '</dd>' : '') + '<dt>Children on the list</dt><dd>' + esc(p.counted) + ' of 25</dd>' +
-      (p.extraDueAtPartyCents ? '<dt>Due at the party</dt><dd>' + esc(ctx.money(p.extraDueAtPartyCents) + ' for ' + plural(p.extraChildren, 'child', 'children') + ' above 20') + '</dd>' : '') + '</dl>' + contacts(ctx, p) +
+      (p.extraDueAtPartyCents ? '<dt>Due at the party</dt><dd>' + esc(ctx.money(p.extraDueAtPartyCents) + ' for ' + plural(p.extraChildren, 'child', 'children') + ' above 20') + '<div class="meta">Before you ask for it, look for a child who is on the list twice.</div></dd>' : '') + '</dl>' + contacts(ctx, p) +
       (live && (may.book || may.move || may.cancel) ? '<div class="pd-acts">' + (may.book ? button(ctx, 'pd-edit', 'Edit details') : '') + (may.move ? button(ctx, 'pd-move', 'Move') : '') + (may.cancel ? button(ctx, 'pd-cancel', 'Cancel the party', null, 'big danger') : '') + '</div>' : '') + '</section>';
     if (p.guestLink || p.hostLink) {
       html += '<section class="card"><h2>Links to give the family</h2>' + (live ? '' : '<p class="meta">Both links now say that the party is canceled.</p>') +
@@ -612,7 +612,9 @@
       var t = s.slot;
       var head = ['Party time', '<p class="lede">' + esc(when(t)) + '<br>' + esc(name(ctx, S.loc)) + '</p>'];
       if (t.state === 'checking') return [head[0], head[1] + '<p>A payment for this time is being checked. Do not book it. It is kept until there is an answer.</p>' + acts('')];
-      if (t.state === 'closed') return [head[0], head[1] + '<p>This time is closed.' + (t.reason === 'gymdesk' ? ' GymDesk has it.' : '') + '</p>' + (t.note ? '<p class="meta">' + esc(t.note) + '</p>' : '') + acts(may.times ? button(ctx, 'pd-time-open', s.busy ? 'Opening' : 'Open it again', { disabled: s.busy }, 'big primary') : '')];
+      if (t.state === 'closed') return [head[0], head[1] + '<p>This time is closed.' + (t.reason === 'gymdesk' ? ' GymDesk has it.' : '') + '</p>' + (t.note ? '<p class="meta">' + esc(t.note) + '</p>' : '') +
+        (may.times && t.reason === 'gymdesk' ? '<p>Look in GymDesk first. If nothing is there, you can open it, or keep it closed so that another time close to it can be opened.</p>' : '') +
+        acts(may.times ? button(ctx, 'pd-time-open', s.busy ? 'Saving' : 'Open it again', { disabled: s.busy }, 'big primary') + (t.reason === 'gymdesk' ? button(ctx, 'pd-time-close', 'Nothing is there', { disabled: s.busy }) : '') : '')];
       return [head[0], head[1] + (may.book ? button(ctx, 'pd-book', 'Book this time', { disabled: s.busy }, 'big primary') : '') + (may.times ? '<div class="pd-close">' + field('note', 'Why is it closed? (optional)', 'maxlength="200" autocomplete="off"') + button(ctx, 'pd-time-close', s.busy ? 'Closing' : 'Close this time', { disabled: s.busy }) + '</div>' : '') + acts('')];
     }
     if (s.kind === 'add') {
@@ -641,7 +643,8 @@
     if (s.kind === 'guest') {
       if (s.remove) return ['Take off the list', '<p>Take ' + esc(f.first) + ' off the guest list?</p>' + acts(button(ctx, 'pd-guest-gone', s.busy ? 'Saving' : 'Take off the list', { disabled: s.busy }, 'big danger'))];
       return [s.id ? 'Change this guest' : 'Add a guest', '<div class="pd-three">' + field('first', 'First name') + field('last', 'Last name') + field('age', 'Age', 'inputmode="numeric" autocomplete="off" maxlength="2"') + '</div><p class="meta">A child under 4 does not count toward the 25.</p>' +
-        field('parentName', 'Parent', 'autocomplete="off" maxlength="80"') + field('parentPhone', 'Phone (optional)', 'type="tel" autocomplete="off" maxlength="30"') + field('parentEmail', 'Email (optional)', 'type="email" autocomplete="off" maxlength="120"') + field('allergyNote', 'Allergies', 'autocomplete="off" maxlength="500"') +
+        field('parentName', 'Parent', 'autocomplete="off" maxlength="80"') + field('parentPhone', 'Phone (optional)', 'type="tel" autocomplete="off" maxlength="30"') + field('parentEmail', 'Email (optional)', 'type="email" autocomplete="off" maxlength="120"') + (s.wrote ? '<p class="meta">The family wrote: ' + esc(s.wrote) + '</p>' : '') +
+        field('deskNote', 'Allergies or a note from the desk', 'autocomplete="off" maxlength="500"') + '<p class="meta">Only staff read this. The family cannot see it or clear it.</p>' +
         acts(button(ctx, 'pd-guest-save', s.busy ? 'Saving' : 'Save', { disabled: s.busy }, 'big primary') + (s.id ? button(ctx, 'pd-guest-off', 'Take off the list', { disabled: s.busy }) : ''))];
     }
     if (s.kind === 'move' || s.kind === 'give') {
@@ -763,7 +766,7 @@
       var none = s.id && s.noAge && !String(f.age || '').trim();
       if (!none && (!/^\d{1,2}$/.test(String(f.age || '').trim()) || Number(f.age) > 17)) { s.error = 'Enter the age, from 0 to 17.'; ctx.render(); return; }
       if (!String(f.parentName || '').trim()) { s.error = 'Enter the name of a parent.'; ctx.render(); return; }
-      body = { first: f.first.trim(), last: String(f.last || '').trim(), age: none ? null : Number(f.age), parentName: String(f.parentName || '').trim(), parentEmail: String(f.parentEmail || '').trim() || null, parentPhone: String(f.parentPhone || '').trim() || null, allergyNote: String(f.allergyNote || '').trim() };
+      body = { first: f.first.trim(), last: String(f.last || '').trim(), age: none ? null : Number(f.age), parentName: String(f.parentName || '').trim(), parentEmail: String(f.parentEmail || '').trim() || null, parentPhone: String(f.parentPhone || '').trim() || null, deskNote: String(f.deskNote || '').trim() };
     }
     save(ctx, '/v1/parties/bookings/' + p.id + '/guests' + (s.id ? '/' + encodeURIComponent(s.id) : ''), { method: s.id ? 'PATCH' : 'POST', body: body }, function () { flash(remove ? 'Taken off the list.' : s.id ? 'Saved.' : 'Added to the list.'); });
   }
@@ -871,7 +874,7 @@
     if (act === 'pd-edit-save' && s) { saveEdit(ctx); return true; }
     if (act === 'pd-guest') {
       var guest = (p.guests || []).filter(function (row) { return row.id === at('data-id'); })[0];
-      openSheet(ctx, 'guest', { id: guest ? guest.id : '', noAge: !!guest && !String(guest.age == null ? '' : guest.age), f: guest ? { first: guest.first || '', last: guest.last || '', age: guest.age == null ? '' : String(guest.age), parentName: guest.parentName || '', parentPhone: guest.parentPhone || '', parentEmail: guest.parentEmail || '', allergyNote: guest.allergyNote || '' } : {} });
+      openSheet(ctx, 'guest', { id: guest ? guest.id : '', noAge: !!guest && !String(guest.age == null ? '' : guest.age), wrote: guest ? guest.allergyNote || '' : '', f: guest ? { first: guest.first || '', last: guest.last || '', age: guest.age == null ? '' : String(guest.age), parentName: guest.parentName || '', parentPhone: guest.parentPhone || '', parentEmail: guest.parentEmail || '', deskNote: guest.deskNote || '' } : {} });
       return true;
     }
     if (act === 'pd-guest-save' && s) { saveGuest(ctx, false); return true; }

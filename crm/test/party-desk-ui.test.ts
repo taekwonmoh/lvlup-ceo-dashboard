@@ -35,7 +35,7 @@ const PARTY = {
   hostPhone: '6085550123', child: { first: 'Riley', last: 'Sample', age: 7 }, secondChild: null, allergies: 'Peanuts', notes: 'Bring <i>cake</i>', childrenExpected: 14, counted: 22, spotsLeft: 3, extraChildren: 2,
   extraDueAtPartyCents: 1000, paid: 'card', payment: { invoiceNumber: 'pty123', totalCents: 30767, methodLabel: 'Visa ending 1111', paidOn: '2026-12-28', paymentRef: 'ref-1' }, outsideNote: null,
   guestLink: 'https://goninja.net/party?g=abc', hostLink: 'https://goninja.net/party?h=def', needsCheck: false, needsCheckReason: null,
-  guests: [{ id: 'g1', first: 'Avery', last: 'Sample', age: '6', toddler: false, isBirthdayChild: false, parentName: 'Casey Sample', parentEmail: 'casey@example.test', parentPhone: '6085550124', allergyNote: 'Dairy', waiver: 'signed', waiverSigner: 'Casey Sample', waiverSignedAt: null, status: 'rsvp' }],
+  guests: [{ id: 'g1', first: 'Avery', last: 'Sample', age: '6', toddler: false, isBirthdayChild: false, parentName: 'Casey Sample', parentEmail: 'casey@example.test', parentPhone: '6085550124', allergyNote: 'Dairy', deskNote: 'Has an EpiPen', waiver: 'signed', waiverSigner: 'Casey Sample', waiverSignedAt: null, status: 'rsvp' }],
   birthdayWaiver: 'needed', cancelPreview: { daysAhead: 11, paidCents: 30767, feeCents: 10000, refundCents: 20767, text: 'The party is 11 days away. $100.00 is kept and $207.67 goes back.' },
   history: [{ at: '2026-12-28T18:00:00Z', by: 'sam@example.test', text: 'Booked.' }], may: ALL,
 };
@@ -213,6 +213,17 @@ test('a time is closed once however often it is pressed, and opened again', asyn
   const before = page.sent('GET', '/v1/parties/board').length;
   assert.match(await page.press('pd-time-open'), /That overlaps another time\./);
   assert.ok(page.sent('GET', '/v1/parties/board').length > before, 'the board is read again');
+});
+
+test('a time GymDesk has can be said to be nothing, and stays closed', async () => {
+  const held = { slotId: 'gym1', date: '2027-01-30', time: '14:00', end: '15:45', state: 'closed', reason: 'gymdesk', note: 'Held in GymDesk', party: null };
+  const page = mount({ 'GET /v1/parties/board': ok(board({ times: [held, TIMES.find(row => row.slotId === 'shut1')] })), 'POST /v1/parties/times/gym1/close': ok({}) });
+  await page.show();
+  assert.doesNotMatch(await page.press('pd-time', { 'data-id': 'shut1' }), /Nothing is there/);
+  await page.press('pd-close');
+  assert.match(await page.press('pd-time', { 'data-id': 'gym1' }), /Look in GymDesk first[\s\S]*Nothing is there/);
+  await page.press('pd-time-close');
+  assert.equal(page.sent('POST', '/v1/parties/times/gym1/close').length, 1);
 });
 
 test('adding every week shows what it adds first, and a changed answer asks again', async () => {
@@ -411,7 +422,7 @@ const openParty = async (party: object = {}, answers: Answers = {}, over: any = 
 test('the party page has the family, the money, the guests, and links to copy', async () => {
   const page = await openParty();
   const html = page.html();
-  for (const word of ['Sat, Jan 16, 2027, 1:00 PM to 2:45 PM', 'tel:6085550123', 'sms:6085550123', 'mailto:jordan@example.test', 'Peanuts', 'Bring &lt;i>cake', 'Paid $307.67 by Visa ending 1111', 'invoice pty123', '22 of 25', '$10.00 for 2 children above 20', 'Waiver signed by Casey Sample', 'Allergies: Dairy']) assert.ok(html.includes(word), word);
+  for (const word of ['Sat, Jan 16, 2027, 1:00 PM to 2:45 PM', 'tel:6085550123', 'sms:6085550123', 'mailto:jordan@example.test', 'Peanuts', 'Bring &lt;i>cake', 'Paid $307.67 by Visa ending 1111', 'invoice pty123', '22 of 25', '$10.00 for 2 children above 20', 'on the list twice', 'Allergies: Dairy', 'Note from the desk: Has an EpiPen', 'Waiver signed by Casey Sample', 'Allergies: Dairy']) assert.ok(html.includes(word), word);
   page.fields['pd-guest-link'] = { value: PARTY.guestLink };
   await page.press('pd-copy', { 'data-from': 'pd-guest-link' });
   assert.deepEqual([page.copied, page.toasts], [[PARTY.guestLink], ['Copied. Send it to the family yourself. The CRM sends nothing.']]);
@@ -461,9 +472,11 @@ test('a guest is added, changed, and taken off, and a full list shows the words 
   assert.match(await page.press('pd-guest-save'), /Enter the first and last name/);
   for (const [id, value] of [['first', 'Blake'], ['last', 'Sample'], ['age', '0'], ['parentName', 'Lee Sample']]) page.type('pd-s-' + id, value);
   assert.match(await page.press('pd-guest-save'), /The guest list is full\./);
-  assert.deepEqual({ ...page.sent('POST', '/v1/parties/bookings/p1/guests')[0].body }, { first: 'Blake', last: 'Sample', age: 0, parentName: 'Lee Sample', parentEmail: null, parentPhone: null, allergyNote: '' });
+  assert.deepEqual({ ...page.sent('POST', '/v1/parties/bookings/p1/guests')[0].body }, { first: 'Blake', last: 'Sample', age: 0, parentName: 'Lee Sample', parentEmail: null, parentPhone: null, deskNote: '' });
   await page.press('pd-close');
-  await page.press('pd-guest', { 'data-id': 'g1' });
+  const sheet = await page.press('pd-guest', { 'data-id': 'g1' });
+  assert.match(sheet, /The family wrote: Dairy/);
+  assert.match(sheet, /id="pd-s-deskNote"[^>]*value="Has an EpiPen"/);
   await page.press('pd-guest-off');
   assert.match(await page.press('pd-guest-gone'), /Taken off the list/);
   assert.deepEqual({ ...page.sent('PATCH', '/v1/parties/bookings/p1/guests/g1')[0].body }, { remove: true });

@@ -80,7 +80,11 @@ Canceling a party moves no money. It works out what goes back: everything the fa
 
 The order does not matter. If an owner refunded first, that amount is taken off, and the party page and the cancel form say how much was given back already. When nothing is left, there is no refund button.
 
-The time a party leaves can be opened for others. If another time on the board overlaps it, it stays closed, and the answer says so.
+The time a party leaves can be opened for others. If another time that is open, sold, or being paid for overlaps it, it stays closed, and the answer says so.
+
+Two times that overlap can never both be sold. A time that is only closed blocks nothing. So after a party at an unusual start, such as 2:00 PM, is canceled, keep that time closed and open the normal ones around it. If 2:00 PM was opened again, close it first.
+
+A time that GymDesk holds, or that was not clear in its list, blocks the times next to it until a manager looks. Look it up in GymDesk. If nothing is there, choose the time on the board and press **Nothing is there**. It stays closed, and the times next to it can be opened.
 
 Card refunds have their own switch in Billing. While it is off, the party page says so to an owner or manager. Everybody else is told to ask one.
 
@@ -92,7 +96,11 @@ The family that booked gets two links. One is for their guests. The other is the
 
 - A guest family adds each child and can change the list until the party starts.
 - A guest family never sees other guests. The host sees first names, a last initial, ages, who signed, and that there is an allergy note. The host never sees another family's email, phone, or allergy words.
-- A family that said yes in GymDesk answers once more on the new link. Each child takes over its own line on the list, by name, or by email when the name is different, so nobody is counted twice.
+- A family that said yes in GymDesk answers once more on the new link. Each child takes over its own line on the list, by name. In the family's first answer the email counts too, and so does the parent's own name when only one person on the list has it.
+- When a family changes its answer, each child keeps its own line, also when a name is fixed. A child added later never takes the line of a brother or sister.
+- A family that answers again on another phone, with the same email and the same child, is told that the child is already on the list. Nothing is added.
+- Some doubles cannot be seen by the CRM, such as another name together with another email. Before you ask a family to pay for more than 20 children, look for a child who is on the list twice and take the extra line off.
+- What staff write about a child is a note from the desk. Only staff read it. A family never sees it or clears it, whoever answers for that child. What the family types is shown next to it. The family that booked sees only that there is a note.
 - When a party moves, the same links show the new time. When it is canceled, they say so.
 
 The CRM sends no message to guests. The only email is the one-time purchase receipt to whoever paid, and only while receipts are on.

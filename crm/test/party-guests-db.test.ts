@@ -25,7 +25,7 @@ const seeHost = (to: Party) => ask('', 'GET', `${BASE}/host/${to.host}`);
 /** More than twenty answers in ten minutes from one place is refused, and a test is one place. */
 const forget = () => pool.query('delete from public_rate_events');
 async function fill(to: Party, spots: number): Promise<void> {
-  for (let left = spots; left > 0; left -= 6) assert.equal((await rsvp(to, { children: kids(Math.min(6, left)) })).status, 200);
+  for (let left = spots; left > 0; left -= 6) assert.equal((await rsvp(to, { email: `fill${left}@example.test`, children: kids(Math.min(6, left)) })).status, 200);
 }
 const waiverOn = async (text = 'Our waiver, first words.') => (await ask(owner, 'PUT', '/v1/parties/settings/goninjaW', { waiverText: text })).body.waiverVersion as string;
 
@@ -42,7 +42,7 @@ test('child 25 fits and child 26 does not, also when the last families answer at
   assert.deepEqual([(await see(one)).body.state, (await seeHost(one)).body.counted], ['full', 25]);
   // Under 4 is on the list and takes no spot.
   const small = await rsvp(one, { children: [kid('Baby', 3)] });
-  assert.deepEqual([small.status, small.body.children], [200, [{ first: 'Baby', last: 'Guest', age: 3, countsTowardSpots: false }]]);
+  assert.deepEqual([small.status, small.body.children], [200, [{ id: small.body.children[0].id, first: 'Baby', last: 'Guest', age: 3, countsTowardSpots: false }]]);
   const host = (await seeHost(one)).body;
   assert.deepEqual([host.counted, host.extraChildren, host.extraDueAtPartyCents, host.guests.length], [25, 5, 2500, 25]);
 });
@@ -153,11 +153,11 @@ test('what a guest types is checked, and a sixth of a class cannot be sent at on
 test('the desk adds a guest, changes one, and takes one off', async () => {
   const one = await party();
   const guests = `/v1/parties/bookings/${one.id}/guests`;
-  const added = await ask(front, 'POST', guests, { first: 'Drew', last: 'Desk', age: 6, parentName: 'Lee Desk', parentEmail: null, parentPhone: null, allergyNote: '' });
+  const added = await ask(front, 'POST', guests, { first: 'Drew', last: 'Desk', age: 6, parentName: 'Lee Desk', parentEmail: null, parentPhone: null, deskNote: '' });
   assert.deepEqual([added.status, added.body.counted, added.body.guests[0].first], [200, 2, 'Drew']);
   const id = added.body.guests[0].id;
-  const younger = await ask(front, 'PATCH', `${guests}/${id}`, { first: 'Drew', last: 'Desk', age: 3, parentName: 'Lee Desk', allergyNote: 'eggs' });
-  assert.deepEqual([younger.body.counted, younger.body.guests[0].toddler, younger.body.guests[0].allergyNote], [1, true, 'eggs']);
+  const younger = await ask(front, 'PATCH', `${guests}/${id}`, { first: 'Drew', last: 'Desk', age: 3, parentName: 'Lee Desk', deskNote: 'eggs' });
+  assert.deepEqual([younger.body.counted, younger.body.guests[0].toddler, younger.body.guests[0].deskNote, younger.body.guests[0].allergyNote], [1, true, 'eggs', '']);
   const off = await ask(front, 'PATCH', `${guests}/${id}`, { remove: true });
   assert.deepEqual([off.body.guests[0].status, (await seeHost(one)).body.guests.length], ['cancelled', 0]);
   await fill(one, 24);
@@ -184,7 +184,7 @@ test('sixteen children come over from GymDesk, their families answer on the new 
   const { party: one, again, list } = await fromGymdesk();
   const version = await waiverOn();
   assert.deepEqual(await money(one), [16, 9, 0]);
-  await pool.query(`update party_rsvps set allergy_note = 'eggs', staff_changed_at = now() where child_first = 'Kid' and parent_email = 'f3@example.test'`);
+  await pool.query(`update party_rsvps set desk_note = 'eggs', staff_changed_at = now() where parent_email = 'f3@example.test'`);
   for (const [i, [name, email]] of FRIENDS.entries()) {
     await forget();
     const said = await rsvp(one, { parentName: `Parent ${name}`, email: i % 2 ? email.toUpperCase() : 'another@example.test', allergyNote: i === 3 ? '' : 'milk', children: [named(i % 3 ? name : name.toLowerCase())], waiver: { agreed: true, signerName: 'Pat Guest', version } });
@@ -195,7 +195,7 @@ test('sixteen children come over from GymDesk, their families answer on the new 
   const rows = await list();
   assert.equal(rows.length, 16);
   assert.ok(rows.every(row => row.gymdesk_ref && (row.is_birthday_child || (row.child_age === '7' && row.waiver_accepted && row.parent_name.startsWith('Parent') && row.staff_changed_at))));
-  assert.deepEqual(rows.filter(row => row.allergy_note === 'eggs').length, 1, 'what the desk wrote about an allergy stays');
+  assert.deepEqual(rows.filter(row => row.desk_note === 'eggs').length, 1, 'what the desk wrote about an allergy stays');
   await again();
   assert.deepEqual([await money(one), (await list()).filter(row => row.child_age === '7').length], [[16, 9, 0], 15]);
 });
@@ -245,4 +245,108 @@ test('a full GymDesk list still lets its own families answer, and nobody new', a
   assert.deepEqual(code(await rsvp(one, { email: 'f2@example.test', children: [named('Kid c Friend'), kid('Brother')] })), [409, 'party_full']);
   assert.equal((await money(one))[0], 26);
   assert.equal((await see(await party())).body.listedCanAnswer, false);
+});
+
+// ---- What the desk wrote, doubles, and names that are fixed ----
+
+const deskWrites = async (to: Party, first: string, deskNote: string) => {
+  const guest = (await ask(front, 'GET', `/v1/parties/bookings/${to.id}`)).body.guests.find((row: any) => row.first === first);
+  const said = await ask(front, 'PATCH', `/v1/parties/bookings/${to.id}/guests/${guest.id}`, { first, last: guest.last, age: null, parentName: 'Not known', parentEmail: guest.parentEmail, deskNote });
+  assert.equal(said.status, 200, JSON.stringify(said.body));
+};
+const names = async (to: Party) => (await seeHost(to)).body.guests.map((row: any) => row.first).sort();
+const LEO_IVY: Listed[] = [['Mia Birthday', 'mia@example.test'], ['Leo Sample', 'sam@example.test'], ['Ivy Sample', 'sam@example.test']];
+const sam = { parentName: 'Sam Sample', email: 'sam@example.test', allergyNote: '' };
+
+test('somebody else who types the name of a child never gets what the desk wrote about that child', async () => {
+  const { party: one } = await fromGymdesk([['Mia Birthday', 'mia@example.test'], ['Ivy Other', 'other@example.test']]);
+  await deskWrites(one, 'Ivy', 'asthma, inhaler in bag');
+  const submitKey = newKey();
+  const path = `${BASE}/party/${one.guest}/rsvp/${submitKey}`;
+  const stranger = { parentName: 'Not Theparent', email: 'stranger@example.test', allergyNote: '', children: [named('Ivy Other')] };
+  const answers = [await rsvp(one, { ...stranger, submitKey }), await ask('', 'GET', path), await ask('', 'POST', path, { ...stranger, waiver: null }), await rsvp(one, { ...stranger, submitKey }), await see(one), await seeHost(one)];
+  for (const said of answers) {
+    assert.equal(said.status, 200, JSON.stringify(said.body));
+    assert.doesNotMatch(JSON.stringify(said.body), /asthma|inhaler|desk_?note/i);
+  }
+  assert.equal(answers[1].body.allergyNote, '');
+  assert.equal(answers[5].body.guests[0].hasAllergyNote, true, 'the family that booked sees that there is one');
+  const staff = (await ask(front, 'GET', `/v1/parties/bookings/${one.id}`)).body.guests.find((row: any) => row.first === 'Ivy');
+  assert.deepEqual([staff.deskNote, staff.allergyNote], ['asthma, inhaler in bag', '']);
+});
+
+test('a family that leaves the allergy box empty, twice, or fixes a name, never clears what the desk wrote', async () => {
+  const { party: one, list } = await fromGymdesk(LEO_IVY);
+  await deskWrites(one, 'Leo', 'peanut, carries EpiPen');
+  const submitKey = newKey();
+  const path = `${BASE}/party/${one.guest}/rsvp/${submitKey}`;
+  const note = async () => (await list()).filter(row => row.desk_note).map(row => [row.child_first, row.desk_note, row.allergy_note]);
+  await rsvp(one, { ...sam, submitKey, children: [named('Leo Sample')] });
+  assert.deepEqual(await note(), [['Leo', 'peanut, carries EpiPen', '']]);
+  const change = async (body: Record<string, unknown>) => assert.equal((await ask('', 'POST', path, { ...sam, waiver: null, ...body })).status, 200);
+  await change({ children: [named('Leo Sample', 6)] });
+  assert.deepEqual(await note(), [['Leo', 'peanut, carries EpiPen', '']]);
+  await change({ children: [named('Leon Sample', 6)], allergyNote: 'milk' });
+  assert.deepEqual(await note(), [['Leon', 'peanut, carries EpiPen', 'milk']]);
+  await change({ children: [] });
+  await change({ children: [named('Leon Sample', 6)] });
+  assert.deepEqual(await note(), [['Leon', 'peanut, carries EpiPen', '']], 'their own words go when they clear them');
+});
+
+test('fixing the name of one child never takes a brother or sister off the list', async () => {
+  for (const says of ['which line', 'nothing'] as const) {
+    await clearParties();
+    const { party: one, list } = await fromGymdesk(LEO_IVY);
+    const submitKey = newKey();
+    const path = `${BASE}/party/${one.guest}/rsvp/${submitKey}`;
+    const first = await rsvp(one, { ...sam, submitKey, children: [named('Leo Sample')] });
+    const line = first.body.children[0].id;
+    assert.deepEqual([(await money(one))[0], await names(one)], [3, ['Ivy', 'Leo']]);
+    const with_ = (name: string, id: string | null) => ({ ...named(name), ...(says === 'nothing' ? {} : { id }) });
+    const fixed = await ask('', 'POST', path, { ...sam, waiver: null, children: [with_('Leon Sample', line)] });
+    assert.deepEqual([fixed.status, fixed.body.children[0].id, (await money(one))[0], await names(one)], [200, line, 3, ['Ivy', 'Leon']]);
+    // A child who is added later is new, and Ivy is still there.
+    await ask('', 'POST', path, { ...sam, waiver: null, children: [with_('Leon Sample', line), with_('Max Sample', null)] });
+    assert.deepEqual([(await money(one))[0], await names(one)], [4, ['Ivy', 'Leon', 'Max']]);
+    if (says === 'nothing') continue;
+    // Leon comes off and the name of Max is fixed at once: Max keeps his own line.
+    const max = (await list()).find(row => row.child_first === 'Max').id;
+    const both = await ask('', 'POST', path, { ...sam, waiver: null, children: [with_('Maxim Sample', max)] });
+    assert.deepEqual([both.body.children.map((row: any) => row.id), await names(one)], [[max], ['Ivy', 'Maxim']]);
+    // A line of another family is not taken by naming it.
+    const ivy = (await list()).find(row => row.child_first === 'Ivy').id;
+    await ask('', 'POST', path, { ...sam, waiver: null, children: [with_('Zed Sample', ivy)] });
+    assert.deepEqual(await names(one), ['Ivy', 'Zed']);
+  }
+});
+
+test('a parent with another email in GymDesk is not counted twice, unless two people have that name', async () => {
+  const { party: one } = await fromGymdesk([['Mia Birthday', 'mia@example.test'], ['Pat Guest', 'work@example.test'], ['Al Twin', 'al1@example.test'], ['Al Twin', 'al2@example.test']]);
+  assert.equal((await money(one))[0], 4);
+  await rsvp(one, { email: 'home@example.test', children: [kid('Casey')] });
+  assert.deepEqual([(await money(one))[0], await names(one)], [4, ['Al', 'Al', 'Casey']]);
+  await rsvp(one, { parentName: 'Al Twin', email: 'home2@example.test', children: [named('Bo Twin')] });
+  assert.equal((await money(one))[0], 5, 'nobody can tell which Al this is, so no line is taken');
+});
+
+test('the same family on two phones is on the list once, and is told so', async () => {
+  const { party: gym } = await fromGymdesk(LEO_IVY);
+  for (const [one, before] of [[gym, 3], [await party(), 2]] as const) {
+    assert.equal((await rsvp(one, { ...sam, children: [named('Leo Sample')] })).status, 200);
+    assert.equal((await money(one))[0], before);
+    const second = newKey();
+    const again = await rsvp(one, { ...sam, submitKey: second, email: 'SAM@example.test', children: [named('leo sample'), named('New Sample')] });
+    assert.deepEqual(code(again), [409, 'already_listed']);
+    assert.match(again.body.error.message, /^leo is already on the list\. Nothing was saved\./);
+    assert.equal((await money(one))[0], before);
+    // The same press, without Leo. Ivy keeps her own line.
+    assert.equal((await rsvp(one, { ...sam, submitKey: second, children: [named('New Sample')] })).status, 200);
+    assert.equal((await money(one))[0], before + 1);
+    const path = `${BASE}/party/${one.guest}/rsvp/${second}`;
+    assert.deepEqual(code(await ask('', 'POST', path, { ...sam, waiver: null, children: [named('New Sample'), named('Leo Sample')] })), [409, 'already_listed']);
+    // Another family with a child of that name is another child.
+    assert.equal((await rsvp(one, { parentName: 'Kim Other', email: 'kim@example.test', children: [named('Leo Sample')] })).status, 200);
+    assert.equal((await money(one))[0], before + 2);
+  }
+  assert.ok((await names(gym)).includes('Ivy'));
 });

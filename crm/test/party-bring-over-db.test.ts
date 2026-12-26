@@ -413,3 +413,27 @@ test('a guest who answered on the new link before GymDesk listed them is one gue
   await apply(MIA);
   assert.deepEqual(await coming(), ['Ana', 'Cleo', 'Drew', 'Mia'], 'an answer on our page stays, whatever GymDesk says later');
 });
+
+test('after staff canceled a party at an unusual time and sell the normal ones, the list can be loaded again', async () => {
+  const odd = file(row("Mia's Birthday Party", '01/16/2027', '2:00pm', 'M1', 'Mia Test'));
+  await apply(odd);
+  const party = await partyAt('2027-01-16 14:00');
+  assert.ok(party);
+  await pool.query(`update party_bookings set status = 'canceled', canceled_at = now(), staff_changed_at = now() where id = $1`, [party.id]);
+  await pool.query(`update party_slots set closed_reason = 'staff', updated_by = 'lead@example.test' where id = $1`, [party.slot_id]);
+  await addTime('2027-01-16 13:00');
+  await pool.query(`insert into party_slots (location_id, starts_at, ends_at, status, closed_reason, created_by) values ('goninjaW', '2027-01-17 14:00 America/Chicago', '2027-01-17 15:45 America/Chicago', 'closed', 'gymdesk', 'x')`);
+  await pool.query(`delete from party_slots where starts_at = '2027-01-17 13:00 America/Chicago'`);
+  await addTime('2027-01-17 13:00');
+  await apply(odd);
+  assert.deepEqual([(await slotAt('2027-01-16 13:00')).status, (await slotAt('2027-01-17 13:00')).status, (await slotAt('2027-01-16 14:00')).status], ['open', 'open', 'closed']);
+  await crmParty(String((await slotAt('2027-01-16 14:00')).id));
+  await assert.rejects(apply(MIA.replace(/1:00pm/g, '5:30pm')), /STOP: 1 open times overlap a time that is taken/, 'a sold time still counts');
+});
+
+test('a parent who answered with another email before GymDesk listed them is one guest', async () => {
+  await apply(MIA);
+  const party = await partyAt('2027-01-16 13:00');
+  await pool.query(`insert into party_rsvps (booking_id, child_first, child_last, child_age, parent_name, parent_email, status, waiver_document_code, guest_token_hash, submit_key_hash) values ($1, 'Cleo', 'New', '6', 'Pat New', 'home@example.test', 'rsvp', 'x', 't', 'k')`, [party.id]);
+  assert.equal((await apply(MIA + row("Mia's Birthday Party", '01/16/2027', '1:00pm', 'N1', 'Pat New', 'work@example.test', '12/01/2026 1:00pm') + '\n'))['guests added'], 0);
+});

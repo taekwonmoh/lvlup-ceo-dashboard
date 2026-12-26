@@ -74,6 +74,48 @@ test('closing and opening: not a time with a party, and not one that is being pa
   assert.deepEqual(code(await press('open', paying)), [409, 'being_checked']);
 });
 
+test('after a party at an unusual time is canceled, the normal times around it can be sold again', async () => {
+  for (const oldTime of ['closed', 'open'] as const) {
+    await clearParties();
+    const [one, odd, three] = [await addSlot(30, '13:00'), await addSlot(30, '14:00'), await addSlot(30, '15:15')];
+    const paid = await pay(odd);
+    assert.equal(paid.status, 200, JSON.stringify(paid.body));
+    // What the GymDesk tool does with the times next to a party.
+    await pool.query(`update party_slots set status = 'closed', closed_reason = 'gymdesk', closed_note = 'Overlaps a GymDesk party' where id = any($1::uuid[])`, [[one, three]]);
+    const press = (what: string, id: string) => ask(lead, 'POST', `${T}/${id}/${what}`, {});
+    const refused = await press('open', one);
+    assert.deepEqual(code(refused), [409, 'overlaps']);
+    assert.match(refused.body.error.message, /Another party time, 2:00 PM, is too close/);
+    const id = (await pool.query(`select id from party_bookings where slot_id = $1`, [odd])).rows[0].id;
+    const { version } = (await ask(lead, 'GET', `/v1/parties/bookings/${id}`)).body;
+    const canceled = await ask(lead, 'POST', `/v1/parties/bookings/${id}/cancel`, { version, reason: 'Family is sick', oldTime, feeCents: null });
+    assert.deepEqual([canceled.status, canceled.body.oldTimeNote, (await slotRow(odd)).status], [200, null, oldTime]);
+    if (oldTime === 'open') {
+      assert.match((await press('open', one)).body.error.message, /close 2:00 PM first/);
+      assert.equal((await press('close', odd)).status, 200);
+    }
+    assert.deepEqual([(await press('open', one)).status, (await press('open', three)).status], [200, 200]);
+    assert.deepEqual(code(await press('open', odd)), [409, 'overlaps'], 'and never two times that cross');
+    assert.equal((await pay(one, { host: { name: 'Jordan Sample', email: 'next@example.test', phone: '608-555-0123' } })).status, 200);
+  }
+});
+
+test('a time GymDesk has something at blocks the times next to it until a manager looked', async () => {
+  const [one, odd] = [await addSlot(30, '13:00', 'goninjaW', { status: 'closed', reason: 'gymdesk' }), await addSlot(30, '14:00', 'goninjaW', { status: 'closed', reason: 'gymdesk' })];
+  await pool.query(`update party_slots set import_batch = 'gymdesk-bring-over:hold' where id = $1`, [odd]);
+  const press = (what: string, id: string, who = lead) => ask(who, 'POST', `${T}/${id}/${what}`, {});
+  const refused = await press('open', one);
+  assert.deepEqual(code(refused), [409, 'gymdesk_hold']);
+  assert.match(refused.body.error.message, /GymDesk has something at 2:00 PM/);
+  assert.deepEqual(code(await ask(lead, 'POST', T, { locationId: 'goninjaW', date: await dayAhead(30), time: '15:15' })), [409, 'gymdesk_hold']);
+  assert.deepEqual(code(await press('close', odd, front)), [403, 'forbidden']);
+  assert.equal((await press('close', odd)).status, 200);
+  assert.deepEqual(await slotRow(odd), { status: 'closed', reason: 'staff' });
+  assert.equal((await press('open', one)).status, 200);
+  // A time that was never on the board, next to one that is only closed.
+  assert.equal((await ask(lead, 'POST', T, { locationId: 'goninjaW', date: await dayAhead(30), time: '15:15' })).status, 201);
+});
+
 test('closing a time and paying for it at once: one of the two', async () => {
   for (let round = 0; round < 5; round += 1) {
     const slotId = await addSlot(20 + round);

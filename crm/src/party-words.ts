@@ -117,6 +117,10 @@ export type BoardTime = {
 export type PartyMay = { times: boolean; book: boolean; takeCard: boolean; outside: boolean; move: boolean; cancel: boolean; settings: boolean };
 export type PartyGuest = {
   id: string; first: string; last: string; age: string; toddler: boolean; isBirthdayChild: boolean;
-  parentName: string; parentEmail?: string; parentPhone?: string | null; allergyNote: string;
+  parentName: string; parentEmail?: string; parentPhone?: string | null;
+  /** What the family typed. */
+  allergyNote: string;
+  /** What staff wrote. The family never sees it. */
+  deskNote: string;
   waiver: 'signed' | 'at_desk'; waiverSigner: string | null; waiverSignedAt: string | null; status: 'rsvp' | 'cancelled';
 };

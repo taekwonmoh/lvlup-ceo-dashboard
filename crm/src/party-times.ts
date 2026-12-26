@@ -19,7 +19,7 @@ import { CrmError } from './errors.ts';
 import type { PublicGuardEnv } from './public-guard.ts';
 import { isUuid, type Sql } from './query.ts';
 import { acceptEnvironment, loadAcceptPublicConfig, type VaultEnv } from './staff-payment-vault.ts';
-import { isPartyLocation, PARTY_EMAIL, PARTY_MINUTES, PARTY_PACKAGE } from './party-words.ts';
+import { clock, isPartyLocation, PARTY_EMAIL, PARTY_MINUTES, PARTY_PACKAGE } from './party-words.ts';
 
 export type PartyEnv = CollectEnv & VaultEnv & PublicGuardEnv & { PARTY_BOOKING_ENABLED?: string; STAFF_REFUNDS_ENABLED?: string };
 type Db = Pick<Sql, 'query'>;
@@ -199,7 +199,27 @@ export async function lockLocation(client: Sql, locationId: string): Promise<voi
   await client.query(`select id from locations where id = $1 for no key update`, [locationId]);
 }
 
-const overlaps = () => refuse('overlaps', 'Another party time is too close to that one. A party is 1 hour 45 minutes. Nothing was changed.');
+/**
+ * SQL: nobody else can be at the school at this time. It is open, sold, being paid for, or
+ * GymDesk has something there that nobody looked at yet. A time that is only closed is not.
+ */
+export const takenSql = (alias: string) => `(${alias}.status not in ('closed', 'inactive') or ${alias}.closed_reason = 'paying' or (${alias}.status = 'closed' and ${alias}.closed_reason = 'gymdesk' and ${alias}.import_batch like '%:hold')
+    or exists (select 1 from party_bookings tb where tb.slot_id = ${alias}.id and tb.${LIVE}) or exists (select 1 from party_orders po where po.slot_id = ${alias}.id and po.status = 'checking'))`;
+
+type Close = { time: string; open: boolean; hold: boolean };
+/** The first taken time that is too close to this start, or null. */
+async function tooClose(client: Sql, locationId: string, startsAt: string, exceptId: string | null = null): Promise<Close | null> {
+  const row = (await client.query(
+    `select ${hour('s.starts_at')} as time, s.status = 'open' as open, coalesce(s.import_batch like '%:hold', false) and s.closed_reason is not distinct from 'gymdesk' as hold
+       from party_slots s where s.location_id = $1 and s.id is distinct from $3::uuid and ${takenSql('s')}
+        and s.starts_at < $2::timestamptz + ${LENGTH} and s.ends_at > $2::timestamptz order by s.starts_at limit 1`, [locationId, startsAt, exceptId])).rows[0];
+  return row ? { time: String(row.time), open: row.open === true, hold: row.hold === true } : null;
+}
+function overlaps(other: Close) {
+  const at = clock(other.time);
+  if (other.hold) return refuse('gymdesk_hold', `GymDesk has something at ${at}, and that is too close to that one. Look it up in GymDesk. If nothing is there, choose ${at} on the board and press "Nothing is there". Nothing was changed.`);
+  return refuse('overlaps', `Another party time, ${at}, is too close to that one. A party is 1 hour 45 minutes. Nothing was changed.${other.open ? ` To have this one instead, close ${at} first.` : ''}`);
+}
 const inPast = () => new CrmError(400, 'in_past', 'That time has passed. Nothing was changed.');
 
 export async function addTime(client: Sql, input: { locationId: string; date: unknown; time: unknown; by: string }): Promise<Slot> {
@@ -208,11 +228,12 @@ export async function addTime(client: Sql, input: { locationId: string; date: un
   const at = `(($2::date + $3::time) at time zone 'America/Chicago')`;
   const found = (await client.query(
     `select ${at} <= now() as past, exists (select 1 from party_slots s where s.location_id = $1 and s.status <> 'inactive' and s.starts_at = ${at}) as same,
-            exists (select 1 from party_slots s where s.location_id = $1 and s.status <> 'inactive' and s.starts_at < ${at} + ${LENGTH} and s.ends_at > ${at}) as crosses`,
+            ${at}::text as starts_at`,
     [input.locationId, date, time])).rows[0];
   if (found.past) throw inPast();
   if (found.same) throw refuse('time_exists', 'That time is already on the board. Nothing was changed.');
-  if (found.crosses) throw overlaps();
+  const crosses = await tooClose(client, input.locationId, found.starts_at);
+  if (crosses) throw overlaps(crosses);
   const made = await client.query(
     `insert into party_slots (location_id, starts_at, ends_at, status, created_by, updated_by) values ($1, ${at}, ${at} + ${LENGTH}, 'open', $4, $4) returning id`,
     [input.locationId, date, time, input.by]);
@@ -256,17 +277,19 @@ const beingChecked = () => refuse('being_checked', 'A payment for that time is b
 export async function closeTime(client: Sql, slotId: string, note: unknown, by: string): Promise<Slot> {
   const slot = (await lockSlots(client, [slotId])).get(slotId);
   if (!slot || slot.status === 'inactive') throw new CrmError(404, 'not_found', 'That time was not found.');
-  if (slot.hasParty || slot.reason === 'gymdesk') throw hasParty();
+  if (slot.hasParty) throw hasParty();
   if (slot.paying) throw beingChecked();
   // A double tap closes once.
-  if (slot.status === 'open') await setSlot(client, slotId, { status: 'closed', reason: 'staff', note: String(note ?? '').trim().slice(0, 200) || null, by });
+  // GymDesk had something there, and a manager looked: from now on it is only closed.
+  if (slot.status === 'open' || slot.reason === 'gymdesk') await setSlot(client, slotId, { status: 'closed', reason: 'staff', note: String(note ?? '').trim().slice(0, 200) || null, by });
   return (await readSlot(client, slotId))!;
 }
 
-/** Another time that is on the board is too close to this one. */
-export const overlapsOther = async (client: Sql, slotId: string): Promise<boolean> => !!(await client.query(
-  `select 1 from party_slots s join party_slots me on me.id = $1 where s.location_id = me.location_id and s.id <> me.id and s.status <> 'inactive'
-      and s.starts_at < me.ends_at and s.ends_at > me.starts_at limit 1`, [slotId])).rowCount;
+/** A taken time that is too close to this one. */
+export async function overlapsOther(client: Sql, slotId: string): Promise<Close | null> {
+  const me = (await client.query(`select location_id, starts_at::text as starts_at from party_slots where id = $1`, [slotId])).rows[0];
+  return me ? tooClose(client, String(me.location_id), String(me.starts_at), slotId) : null;
+}
 
 export async function openTime(client: Sql, slotId: string, locationId: string, by: string): Promise<Slot> {
   await lockLocation(client, locationId);
@@ -276,7 +299,8 @@ export async function openTime(client: Sql, slotId: string, locationId: string, 
   if (slot.paying || slot.reason === 'paying') throw beingChecked();
   if (slot.past) throw inPast();
   if (slot.status === 'open') return slot;
-  if (await overlapsOther(client, slotId)) throw overlaps();
+  const crosses = await overlapsOther(client, slotId);
+  if (crosses) throw overlaps(crosses);
   await setSlot(client, slotId, { status: 'open', by });
   return (await readSlot(client, slotId))!;
 }

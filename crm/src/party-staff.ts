@@ -234,7 +234,7 @@ const ageOf = (value: unknown): number | string => (/^\d{1,2}$/.test(String(valu
 function guestView(guest: GuestRow, desk: boolean): PartyGuest {
   return {
     id: guest.id, first: guest.child_first, last: guest.child_last, age: String(guest.child_age ?? ''), toddler: guest.participant_role === 'toddler', isBirthdayChild: guest.is_birthday_child === true,
-    parentName: guest.parent_name, ...(desk ? { parentEmail: guest.parent_email, parentPhone: guest.parent_phone ?? null } : {}), allergyNote: guest.allergy_note || '',
+    parentName: guest.parent_name, ...(desk ? { parentEmail: guest.parent_email, parentPhone: guest.parent_phone ?? null } : {}), allergyNote: guest.allergy_note || '', deskNote: guest.desk_note || '',
     waiver: signed(guest) ? 'signed' : 'at_desk', waiverSigner: signed(guest) ? guest.waiver_signer_name : null,
     waiverSignedAt: guest.waiver_signed_at ? new Date(guest.waiver_signed_at).toISOString() : null, status: guest.status === 'rsvp' ? 'rsvp' : 'cancelled',
   };
@@ -471,17 +471,17 @@ async function saveGuest(input: Input, id: string, guestId: string | null): Prom
     if (!toddler && !old?.is_birthday_child && others + 1 > MAX_CHILDREN) throw partyFull(spotsLeft(others));
     const parentEmail = body.parentEmail ? cleanEmail(body.parentEmail) : '';
     const values = [kid.first, kid.last, String(age), cleanName(body.parentName, 'The name of the parent'), parentEmail, body.parentPhone ? readPhone(body.parentPhone) : null,
-      readWords(body.allergyNote, 500, 'Allergies'), toddler ? 'toddler' : 'participant', !toddler];
+      readWords(body.deskNote, 500, 'The note'), toddler ? 'toddler' : 'participant', !toddler];
     if (old) {
       // Another child is on this line now, so what was signed for the first one does not count.
       const renamed = `${old.child_first} ${old.child_last}`.toLowerCase() !== `${kid.first} ${kid.last}`.toLowerCase();
       await client.query(
-        `update party_rsvps set child_first = $2, child_last = $3, child_age = $4, parent_name = $5, parent_email = $6, parent_phone = $7, allergy_note = $8, participant_role = $9,
+        `update party_rsvps set child_first = $2, child_last = $3, child_age = $4, parent_name = $5, parent_email = $6, parent_phone = $7, desk_note = $8, participant_role = $9,
                 counts_toward_cap = $10, status = 'rsvp', staff_changed_at = now()${renamed ? `, waiver_accepted = false, waiver_signed_at = null, waiver_signer_name = '', waiver_version = null, waiver_text_hash = null` : ''}
           where id = $1`, [old.id, ...values]);
     } else {
       await client.query(
-        `insert into party_rsvps (booking_id, guest_token_hash, child_first, child_last, child_age, parent_name, parent_email, parent_phone, allergy_note, participant_role, counts_toward_cap,
+        `insert into party_rsvps (booking_id, guest_token_hash, child_first, child_last, child_age, parent_name, parent_email, parent_phone, desk_note, participant_role, counts_toward_cap,
                                   status, waiver_document_code, staff_changed_at)
          values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'rsvp', 'birthday_waiver_guest', now())`, [id, sha256(`${id}:${randomBytes(24).toString('hex')}:0`), ...values]);
     }

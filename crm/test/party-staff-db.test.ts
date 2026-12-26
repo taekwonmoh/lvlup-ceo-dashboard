@@ -69,7 +69,7 @@ test('who may do what, on every path', async () => {
   assert.equal((await parties()).length, 1);
 });
 async function rsvpOne(id: string) {
-  return ask(front, 'POST', `${one(id)}/guests`, { first: 'Casey', last: 'Guest', age: 6, parentName: 'Pat Guest', parentEmail: 'pat@example.test', parentPhone: '608-555-0177', allergyNote: 'milk' });
+  return ask(front, 'POST', `${one(id)}/guests`, { first: 'Casey', last: 'Guest', age: 6, parentName: 'Pat Guest', parentEmail: 'pat@example.test', parentPhone: '608-555-0177', deskNote: 'milk' });
 }
 
 test('an instructor sees the party and the allergies, and no email, phone, money, notes, or links', async () => {
@@ -281,8 +281,9 @@ test('a time that another one overlaps is not opened when its party moves or is 
   for (const what of ['cancel', 'move'] as const) {
     await clearParties();
     const first = await booked(30);
-    // A GymDesk party at 2:00, on top of the one at 1:00.
-    await addSlot(30, '14:00', 'goninjaW', { status: 'closed', reason: 'gymdesk' });
+    // Another party at 2:00, on top of the one at 1:00.
+    const paid = await pay(await addSlot(30, '14:00'), { host: { ...host, email: 'second@example.test' } });
+    assert.equal(paid.status, 200, JSON.stringify(paid.body));
     const spare = await addSlot(40);
     const done = await ask(lead, 'POST', `${one(first.id)}/${what}`, { version: (await open(first.id)).version, reason: 'Family is sick', slotId: spare, oldTime: 'open', feeCents: null });
     assert.equal(done.status, 200, JSON.stringify(done.body));

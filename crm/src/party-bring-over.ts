@@ -6,6 +6,7 @@
 import { createHash } from 'node:crypto';
 import { parseExportDate, parseExportDateTime } from './gymdesk-export.ts';
 import { partySlotRef } from './goninja-cutover.ts';
+import { takenSql } from './party-times.ts';
 import { MAX_CHILDREN, PARTY_EMAIL, PARTY_MINUTES, isPartyLocation } from './party-words.ts';
 import { parseCsv } from './qbo-export.ts';
 
@@ -441,7 +442,7 @@ begin
         -- This family answered on the new guest link before GymDesk's list had it. It is one guest, not two.
         select o.* into old from party_rsvps o where o.booking_id = bid and o.gymdesk_ref is null and o.status = 'rsvp'
             and (${plain("o.child_first || o.child_last")} = ${plain("(g->>'first') || (g->>'last')")}
-              or (g->>'email' <> '' and lower(o.parent_email) = g->>'email' and o.is_birthday_child = (g->>'isChild')::boolean and not exists (
+              or (((g->>'email' <> '' and lower(o.parent_email) = g->>'email') or ${plain("o.parent_name")} = ${plain("(g->>'first') || (g->>'last')")}) and o.is_birthday_child = (g->>'isChild')::boolean and not exists (
                 select 1 from jsonb_array_elements(p->'guests') n(x) where ${plain("o.child_first || o.child_last")} = ${plain("(n.x->>'first') || (n.x->>'last')")})))
           order by ${plain("o.child_first || o.child_last")} = ${plain("(g->>'first') || (g->>'last')")} desc, lower(o.parent_email) = g->>'email' desc, o.created_at limit 1 for update of o;
         if found then
@@ -527,7 +528,7 @@ begin
     update bring_over_counts set n = n + 1 where what = case when changed = 0 then 'times left alone' else 'times opened' end;
   end loop;
 
-  select count(*) into hit from party_slots o join party_slots c on c.location_id = loc and c.id <> o.id and c.status = 'closed' and c.closed_reason in ('gymdesk', 'booked', 'paying')
+  select count(*) into hit from party_slots o join party_slots c on c.location_id = loc and c.id <> o.id and c.status = 'closed' and ${takenSql('c')}
      and c.starts_at < o.ends_at and c.ends_at > o.starts_at where o.location_id = loc and o.status in ('open', 'held') and o.starts_at > now();
   if hit > 0 then raise exception 'STOP: % open times overlap a time that is taken. Nothing was changed.', hit; end if;
 end $bring$;
