@@ -150,10 +150,13 @@ async function findTwins(db: Db, actor: Actor, today: string, kids: KidView[]): 
   }).filter(pair => pair.others.length);
   if (!pairs.length) return;
   const others = pairs.flatMap(pair => pair.others);
+  // Everybody on the After School list is known to the Waunakee desk, also a student of another school.
+  const hidden = (row: Other) => !row.places.some(place => canSeeLocation(actor, place));
+  const school = canSeeLocation(actor, AFTER_SCHOOL_AT) && others.some(row => row.member_id && hidden(row)) ? (await afterSchoolStudents(db, today)).map(student => student.memberId) : [];
   const { byKid, byMember } = await loadKids(db, actor, today, { kidIds: others.map(row => row.kid_id).filter(Boolean) as string[], memberIds: others.filter(row => !row.kid_id).map(row => row.member_id!) });
   for (const { kid, me, renamed, others: found } of pairs) {
     for (const row of found) {
-      const other = (row.kid_id ? byKid.get(row.kid_id) : byMember.get(row.member_id!))!, seen = row.places.some(place => canSeeLocation(actor, place)), students = !!(row.member_id && kid.memberId);
+      const other = (row.kid_id ? byKid.get(row.kid_id) : byMember.get(row.member_id!))!, seen = !hidden(row) || school.includes(String(row.member_id)), students = !!(row.member_id && kid.memberId);
       const twin: Twin = {
         canJoin: seen && !students, renamed: renamed(row), kidId: other.kidId, memberId: other.memberId, first: other.first, last: other.last, age: other.age, parentName: seen ? other.parents[0]?.name || '' : '', parentElsewhere: !seen && other.parents.length > 0,
         allergies: other.allergies.map(item => item.text), noAllergiesOn: seen ? other.noAllergiesOn : null, mayNot: other.mayNot,
@@ -162,6 +165,8 @@ async function findTwins(db: Db, actor: Actor, today: string, kids: KidView[]): 
       if (students && !twin.allergies.length && !twin.mayNot.length) continue;
       (saidApart(kid, me?.not_same || [], other, row.not_same) ? kid.apart : kid.twins).push(twin);
     }
+    // The page asks about the first one. One that this login cannot join must not stand before one it can.
+    kid.twins.sort((a, b) => Number(b.canJoin) - Number(a.canJoin));
   }
 }
 

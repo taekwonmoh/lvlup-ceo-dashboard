@@ -14,6 +14,7 @@ import {
 } from './gn-access.ts';
 import { decide, kidOfStudent, loadKids, lockLiveKid, mayUseKid, mayUseStudent, newKid, readFacts, sameChild, saveFacts, type Found, type KidRow, type OnList } from './gn-kids.ts';
 import { assertLive, lockSession, mySession, rosterRows, sessionView, withSession, type RosterRow, type Session } from './gn-sessions.ts';
+import { stillHereSql } from './gn-visits.ts';
 import { maybeOneName, signUpWords } from './gn-words.ts';
 import { isUuid, withTx, type Sql } from './query.ts';
 
@@ -196,7 +197,7 @@ export async function changeSpot(ctx: Ctx, spotId: string): Promise<Answer> {
 }
 
 export async function removeSpot(ctx: Ctx, spotId: string): Promise<Answer> {
-  const { pool, actor, body, today } = ctx;
+  const { pool, actor, body, today, now } = ctx;
   const sessionId = await whereIsSpot(ctx, spotId);
   needDesk(actor, 'take a child off');
   refuseCards(body);
@@ -204,7 +205,8 @@ export async function removeSpot(ctx: Ctx, spotId: string): Promise<Answer> {
   if (!reason || reason.length < 3) throw refuse(400, 'reason_required', 'Write why. Nothing was saved.');
   await withTx(pool, async client => {
     const { session, spot, first } = await lockSpot(ctx, client, sessionId, spotId);
-    const here = (await client.query(`select 1 from gn_visits where kid_id = $1 and session_id = $2 and on_day = $3 and undone_at is null and left_at is null`, [spot.kid_id, sessionId, today])).rows[0];
+    // Also after midnight, while a child from last evening waits for a parent.
+    const here = (await client.query(`select 1 from gn_visits v where v.kid_id = $1 and v.session_id = $2 and ((v.on_day = $3 and v.undone_at is null and v.left_at is null) or (${stillHereSql('$3', '$4')}))`, [spot.kid_id, sessionId, today, now])).rows[0];
     if (here) throw refuse(409, 'still_here', `${first} is here now. Press Picked up first.`);
     await client.query(
       `update gn_spots set status = 'off', off_by = $2, off_at = clock_timestamp(), off_reason = $3, staff_changed_at = clock_timestamp(), updated_by = $2, updated_at = clock_timestamp() where id = $1`, [spotId, actor.email, reason]);
