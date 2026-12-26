@@ -46,15 +46,20 @@
 
   /* ---- today's classes ----
    * The one that matters now comes first, open with its list: a class that starts within a quarter
-   * of an hour, or else the one going on, or else the next one. Classes that start together share the
+   * of an hour, or else the one going on, or else the next one. A class keeps its place for its own
+   * first quarter of an hour, when children still walk in. Classes that start together share the
    * place, with a button for each. */
   var SOON = 15;
+  var HANDS_OFF = 20000; // after a tap the lists stay where they are for this long, so the next tap meets the same children
+  var touched = 0;
+  var lastOpen = { key: '', start: null };
+  if (root.document && root.document.addEventListener) ['pointerdown', 'keydown'].forEach(function (kind) { root.document.addEventListener(kind, function () { touched = Date.now(); }, true); });
   var OPEN_MOST = 3; // more than this at one time means several schools are on screen, so none opens by itself
 
   function minutes(time) { var at = String(time || '').split(':'); return Number(at[0]) * 60 + Number(at[1]); }
 
-  /** { open, running, later, earlier }: what is on screen, in order. now is "16:25". */
-  function plan(classes, now) {
+  /** { open, running, later, earlier }: what is on screen, in order. now is "16:25". `keep`: the start of the class that stays open while somebody is at work in it. */
+  function plan(classes, now, keep) {
     var at = minutes(now);
     var rows = classes.map(function (cls) {
       var start = minutes(cls.time);
@@ -64,17 +69,27 @@
     var real = rows.filter(function (row) { return row.cls.status !== 'cancelled' && row.state !== 'over'; });
     var next = real.filter(function (row) { return row.state === 'next'; })[0];
     var on = real.filter(function (row) { return row.state === 'on'; }).pop();
-    var lead = next && next.wait <= SOON ? next : on || next;
-    var open = lead ? real.filter(function (row) { return row.start === lead.start; }) : [];
+    var busy = on && at - on.start < SOON;
+    var lead = next && next.wait <= SOON && !busy ? next : on || next;
+    var stays = keep == null ? [] : rows.filter(function (row) { return row.start === keep && row.cls.status !== 'cancelled'; });
+    var open = stays.length ? stays : lead ? real.filter(function (row) { return row.start === lead.start; }) : [];
     if (open.length > OPEN_MOST) open = [];
     function left(state) { return rows.filter(function (row) { return row.state === state && open.indexOf(row) < 0; }); }
     return { open: open, running: left('on'), later: left('next'), earlier: left('over') };
   }
 
+  /** The same for the page: right after a tap the open class does not change. */
+  function planNow(ctx) {
+    var key = (ctx.classes[0] || {}).date + '|' + ctx.classes.map(function (cls) { return cls.id; }).join();
+    var day = plan(ctx.classes, ctx.now, lastOpen.key === key && Date.now() - touched < HANDS_OFF ? lastOpen.start : null);
+    lastOpen = { key: key, start: day.open.length ? day.open[0].start : null };
+    return day;
+  }
+
   /** The classes that open by themselves. Money first for an owner, so theirs stay closed. */
   function openIds(ctx) {
     if (ctx.numbersFirst || !ctx.sessions || ctx.sessionsError) return [];
-    return plan(ctx.classes, ctx.now).open.map(function (row) { return row.cls.id; });
+    return planNow(ctx).open.map(function (row) { return row.cls.id; });
   }
 
   function whenText(row) {
@@ -141,12 +156,12 @@
     if (ctx.sessionsError) return '<h2>Classes</h2><div class="note" role="alert"><p>' + esc(ctx.sessionsError) + '</p><button type="button" class="big" data-act="retry-sessions">Try again</button></div>';
     if (!ctx.sessions) return '<h2>Classes</h2><p class="quiet">Loading classes…</p>';
     if (!ctx.classes.length) return '<h2>Classes</h2><p class="quiet">No classes today.</p>';
-    var day = plan(ctx.classes, ctx.now);
+    var day = planNow(ctx);
     if (ctx.numbersFirst) { day.running = day.running.concat(day.open.filter(function (row) { return row.state === 'on'; })); day.later = day.open.filter(function (row) { return row.state === 'next'; }).concat(day.later); day.open = []; }
     var draw = function (row) { return classRow(ctx, row); };
     var left = day.open.concat(day.running, day.later).filter(function (row) { return row.cls.status !== 'cancelled'; });
     var first = day.open[0];
-    var html = first ? '<h2>' + (first.state === 'on' ? 'On now' : 'Next class') + '</h2>' + sameTime(ctx, day.open) + openClass(ctx, shown(ctx, day.open)) : '';
+    var html = first ? '<h2>' + (first.state === 'on' ? 'On now' : first.state === 'over' ? 'Just ended' : 'Next class') + '</h2>' + sameTime(ctx, day.open) + openClass(ctx, shown(ctx, day.open)) : '';
     if (!left.length) html += '<h2>Classes</h2><p class="quiet">No more classes today.</p>';
     if (day.running.length) html += (first && first.state === 'on' ? '' : '<h2>On now</h2>') + day.running.map(draw).join('');
     if (day.later.length) html += '<h2>Later today</h2>' + day.later.map(draw).join('');

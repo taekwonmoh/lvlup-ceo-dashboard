@@ -57,8 +57,33 @@ test('which class is open: a quarter of an hour before the next one it is the ne
   assert.equal(open('17:14'), 'Kids Class', 'still on, and the next is more than a quarter of an hour away');
   assert.equal(open('17:16'), 'Teens Class');
   assert.equal(open('19:20'), '');
+  const close = [row('1', 'Tots Class', '16:30'), row('2', 'Kids Class', '16:45'), row('3', 'Teens Class', '17:15')];
+  assert.deepEqual(['16:29', '16:31', '16:44', '16:45', '16:59', '17:00'].map(now => open(now, close)), ['Tots Class', 'Tots Class', 'Tots Class', 'Kids Class', 'Kids Class', 'Teens Class'],
+    'a class that just started keeps its list open while children walk in');
   assert.equal(open('16:25', [row('1', 'Kids Class', '16:30', { status: 'cancelled' }), row('2', 'Teens Class', '17:30')]), 'Teens Class', 'a canceled class does not open');
   assert.equal(open('16:25', ['A', 'B', 'C', 'D'].map(name => row(name, name, '16:30'))), '', 'four schools at once: none opens by itself');
+});
+
+test('right after a tap the open class stays, so the next tap meets the same children', async () => {
+  const day = [row(KIDS, 'Kids Class', '16:30'), row(TEENS, 'Teens Class', '17:30')];
+  const page = await today('17:14', { sessions: day });
+  const live = page.context as any;
+  const first = /class="card home-class" aria-label="([^"]*)"/;
+  const redraw = async (tap: boolean) => {
+    if (tap) page.press('Shift');
+    await page.click('toast-off');
+    return first.exec(main(page.html()))?.[1];
+  };
+  assert.equal(await redraw(false), 'Kids Class');
+  const at = async (minutes: number, tap: boolean) => {
+    const Real = live.Date;
+    live.Date = class extends Real { constructor(...a: any[]) { if (a.length) super(...a); else super(Real.now() + minutes * 60000); } static now() { return Real.now() + minutes * 60000; } };
+    const seen = await redraw(tap);
+    live.Date = Real;
+    return seen;
+  };
+  assert.equal(await at(2, true), 'Kids Class', 'somebody is checking children in');
+  assert.equal(await at(3, false), 'Teens Class', 'nobody has touched the page for a while');
 });
 
 test('two classes at the same time have a button each', async () => {
