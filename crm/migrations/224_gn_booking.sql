@@ -1,0 +1,285 @@
+-- Booking and paying for Go Ninja camp weeks, no-school days, and Parent Night Out: prices, one
+-- payment for several weeks and children, and what each place was paid with.
+--
+-- Numbered 224. It follows 223_gn_visits.sql.
+-- Additive and idempotent. Safe to re-run. Does not charge, send, or delete rows. It adds the
+-- owner's prices, and never writes over one that is there.
+-- Safe to apply before the new Worker. Nothing can be booked: every switch and every date starts off.
+
+-- ---------------------------------------------------------------------------
+-- Switches, the waiver, and prices.
+-- ---------------------------------------------------------------------------
+
+alter table gn_settings add column if not exists book_weeks_on boolean not null default false;
+alter table gn_settings add column if not exists book_days_on boolean not null default false;
+alter table gn_settings add column if not exists book_nights_on boolean not null default false;
+alter table gn_settings add column if not exists refund_days integer not null default 14 check (refund_days between 0 and 120);
+alter table gn_settings add column if not exists waiver_text text;
+alter table gn_settings add column if not exists waiver_version text;
+
+comment on column gn_settings.book_weeks_on is 'Families can book Summer Camp on goninja.net. Off until an owner turns it on. Turning it off touches nobody who paid.';
+comment on column gn_settings.book_days_on is 'The same for no-school days.';
+comment on column gn_settings.book_nights_on is 'The same for Parent Night Out.';
+comment on column gn_settings.refund_days is 'A child taken off this many days or more before the first day gets everything back.';
+comment on column gn_settings.waiver_text is 'The words a family signs, exactly as an owner saved them. Empty: they sign at the front desk.';
+
+alter table gn_sessions add column if not exists book_open boolean not null default false;
+alter table gn_sessions add column if not exists price_cents integer check (price_cents between 100 and 500000);
+alter table gn_sessions add column if not exists after_school_cents integer check (after_school_cents between 100 and 500000);
+
+comment on column gn_sessions.book_open is 'This date is on the website, when its program is on. Off for every new date, so nothing is sold by accident.';
+comment on column gn_sessions.price_cents is 'Its own price. Empty: the usual one in gn_prices.';
+
+create table if not exists gn_prices (
+  location_id text not null references locations (id) check (location_id in ('goninjaW', 'goninjaV')),
+  kind text not null check (kind in ('summer_week', 'no_school_day', 'parent_night_out')),
+  from_day date not null default '2000-01-01',
+  cents integer not null check (cents between 100 and 500000),
+  after_school_cents integer check (after_school_cents between 100 and 500000),
+  updated_by text,
+  updated_at timestamptz not null default now(),
+  primary key (location_id, kind, from_day)
+);
+
+comment on table gn_prices is
+  'The full price for one child. A date uses the row with the newest from_day that is not after its first day. 2000-01-01 is for every date.';
+
+create table if not exists gn_price_steps (
+  location_id text not null references locations (id) check (location_id in ('goninjaW', 'goninjaV')),
+  kind text not null check (kind in ('summer_week', 'no_school_day', 'parent_night_out')),
+  until_day date not null,
+  percent_off integer not null check (percent_off between 1 and 90),
+  updated_by text,
+  updated_at timestamptz not null default now(),
+  primary key (location_id, kind, until_day)
+);
+
+comment on table gn_price_steps is
+  'Early prices: percent_off for somebody who pays on or before until_day, Wisconsin calendar. The first step that has not ended counts.';
+
+-- The owner's prices of Dec 25, 2026. One that is there already stays.
+insert into gn_prices (location_id, kind, from_day, cents, after_school_cents)
+select v.location_id, v.kind, v.from_day::date, v.cents, v.after_school_cents from (values
+    ('goninjaW', 'summer_week', '2000-01-01', 29900, null::integer), ('goninjaW', 'summer_week', '2027-08-01', 31900, null), ('goninjaV', 'summer_week', '2000-01-01', 28900, null),
+    ('goninjaW', 'no_school_day', '2000-01-01', 7000, 3500), ('goninjaV', 'no_school_day', '2000-01-01', 7000, 3500),
+    ('goninjaW', 'parent_night_out', '2000-01-01', 3500, null), ('goninjaV', 'parent_night_out', '2000-01-01', 3500, null)
+  ) v(location_id, kind, from_day, cents, after_school_cents)
+ where exists (select 1 from locations l where l.id = v.location_id)
+   and not exists (select 1 from gn_prices p where p.location_id = v.location_id and p.kind = v.kind and p.updated_by is not null)
+on conflict do nothing;
+
+insert into gn_price_steps (location_id, kind, until_day, percent_off)
+select v.location_id, 'summer_week', v.until_day::date, v.percent_off from (values
+    ('goninjaW', '2026-12-31', 10), ('goninjaW', '2027-02-28', 5), ('goninjaV', '2026-12-31', 10), ('goninjaV', '2027-02-28', 5)
+  ) v(location_id, until_day, percent_off)
+ where exists (select 1 from locations l where l.id = v.location_id)
+   and not exists (select 1 from gn_prices p where p.location_id = v.location_id and p.kind = 'summer_week' and p.updated_by is not null)
+on conflict do nothing;
+
+-- ---------------------------------------------------------------------------
+-- One payment.
+-- ---------------------------------------------------------------------------
+
+-- One press of Pay, with the same key as its row in billing_gateway_claims. While it is
+-- 'checking' its places count as taken. It holds no card number and no card token.
+create table if not exists gn_orders (
+  id uuid primary key default gen_random_uuid(),
+  claim_key text not null unique check (claim_key ~ '^camp:[A-Za-z0-9_-]{16,64}$'),
+  location_id text not null references locations (id) check (location_id in ('goninjaW', 'goninjaV')),
+  merchant_location_id text not null,
+  channel text not null check (channel in ('online', 'desk')),
+  buyer_name text not null,
+  buyer_email text not null,
+  buyer_phone text not null,
+  quote jsonb not null,
+  total_cents integer not null check (total_cents > 0),
+  invoice_number text not null unique,
+  method_label text,
+  last4 text check (last4 ~ '^[0-9]{4}$'),
+  transaction_id text,
+  status text not null default 'checking' check (status in ('checking', 'paid', 'declined')),
+  family_code text not null unique default replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', ''),
+  recorded_by text not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists gn_orders_checking_idx on gn_orders (location_id, created_at) where status = 'checking';
+create index if not exists gn_orders_buyer_idx on gn_orders (location_id, lower(buyer_email));
+
+comment on table gn_orders is 'A payment for Go Ninja camps and nights. checking: nobody knows yet whether the card was charged, so its places are kept and it is never charged again.';
+comment on column gn_orders.family_code is 'In the private link of the family. Whoever has it sees this booking.';
+
+-- What the family typed. gn_kids is what staff read; the private page shows only this.
+create table if not exists gn_order_kids (
+  id uuid primary key default gen_random_uuid(),
+  order_id uuid not null references gn_orders (id),
+  n integer not null,
+  first_name text not null,
+  last_name text not null,
+  birth_date date,
+  age integer check (age between 0 and 17),
+  after_school_member_id uuid references members (id),
+  asked_kid_id uuid references gn_kids (id),
+  asked_member_id uuid references members (id),
+  kid_id uuid references gn_kids (id),
+  allergies text,
+  no_allergies_on date,
+  emergency_name text,
+  emergency_phone text,
+  pickup jsonb not null default '[]' check (jsonb_typeof(pickup) = 'array'),
+  may_not jsonb not null default '[]' check (jsonb_typeof(may_not) = 'array'),
+  waiver_signed_at timestamptz,
+  waiver_signer text,
+  waiver_version text,
+  waiver_text_hash text,
+  unique (order_id, n),
+  constraint gn_order_kids_allergy_answer_chk check (allergies is null or no_allergies_on is null),
+  constraint gn_order_kids_waiver_chk check ((waiver_signed_at is null) = (waiver_signer is null) and (waiver_signed_at is null) = (waiver_text_hash is null))
+);
+
+comment on table gn_order_kids is 'A child of one payment, as the family typed it, with the answers they gave. kid_id is the child on the lists. It can be a row that was joined to another one.';
+
+-- One child on one date, and what it cost. Its line in the payments has this id as ref_id.
+create table if not exists gn_order_items (
+  id uuid primary key default gen_random_uuid(),
+  order_id uuid not null references gn_orders (id),
+  order_kid_id uuid not null references gn_order_kids (id),
+  n integer not null,
+  session_id uuid not null references gn_sessions (id),
+  list_cents integer not null check (list_cents > 0),
+  cents integer not null check (cents > 0),
+  fee_cents integer not null default 0 check (fee_cents >= 0),
+  price_kind text not null check (price_kind in ('full', 'early', 'after_school', 'special')),
+  percent_off integer check (percent_off between 0 and 100),
+  price_reason text,
+  needs_place boolean not null default false,
+  needs_place_why text,
+  move_asked_at timestamptz,
+  move_asked_session uuid references gn_sessions (id),
+  move_asked_note text,
+  unique (order_id, n),
+  unique (order_kid_id, session_id),
+  constraint gn_order_items_special_chk check (price_kind <> 'special' or price_reason is not null)
+);
+
+create index if not exists gn_order_items_session_idx on gn_order_items (session_id);
+create index if not exists gn_order_items_place_idx on gn_order_items (order_id) where needs_place;
+
+comment on table gn_order_items is 'One child on one date in a payment. session_id is what was bought, and stays when the child moves. Where the child is now is in gn_spots.';
+comment on column gn_order_items.needs_place is 'The money came and there was no spot. Staff give the child another date, or give the money back.';
+
+-- ---------------------------------------------------------------------------
+-- A place paid by card.
+-- ---------------------------------------------------------------------------
+
+alter table gn_spots add column if not exists order_item_id uuid references gn_order_items (id);
+alter table gn_spots add column if not exists refund_due_cents integer check (refund_due_cents >= 0);
+alter table gn_spots add column if not exists used_move boolean not null default false;
+alter table gn_spots add column if not exists moved_from uuid references gn_spots (id);
+alter table gn_spots add column if not exists moved_difference_cents integer;
+alter table gn_spots drop constraint if exists gn_spots_paid_how_check;
+alter table gn_spots add constraint gn_spots_paid_how_check check (paid_how in ('not_paid', 'gymdesk', 'other', 'card'));
+alter table gn_spots drop constraint if exists gn_spots_card_chk;
+alter table gn_spots add constraint gn_spots_card_chk check ((paid_how = 'card') = (order_item_id is not null));
+create unique index if not exists gn_spots_item_uidx on gn_spots (order_item_id) where status = 'on' and order_item_id is not null;
+create index if not exists gn_spots_items_idx on gn_spots (order_item_id) where order_item_id is not null;
+
+comment on column gn_spots.paid_how is
+  'card: paid in the CRM, and order_item_id is the payment. The rest is a note for the desk, never CRM income. gymdesk: paid in GymDesk. other: an owner says it was paid another way.';
+comment on column gn_spots.refund_due_cents is 'What was owed back when the child was taken off, by the rule or by a manager. The refund itself is in the payments.';
+comment on column gn_spots.used_move is 'The child was moved too late for a refund, so there is none later either.';
+comment on column gn_spots.moved_difference_cents is 'After a move: what the new date costs more, or less, than was paid. Nobody was charged or given anything for it.';
+
+-- The same as in 223, and a card payment is never lost when two lines become one.
+create or replace function gn_join_kids(keep_id uuid, gone_id uuid, who text) returns void
+language plpgsql set search_path = public, pg_temp as $join$
+declare
+  k gn_kids%rowtype; g gn_kids%rowtype; a gn_spots%rowtype; b gn_spots%rowtype; v gn_visits%rowtype; w gn_visits%rowtype; also text[] := '{}'; twice boolean;
+begin
+  perform 1 from gn_sessions where id in (select session_id from gn_spots where kid_id in (keep_id, gone_id)) order by id for update;
+  perform 1 from gn_kids where id in (keep_id, gone_id) order by id for update;
+  select * into k from gn_kids where id = keep_id;
+  select * into g from gn_kids where id = gone_id;
+  if g.joined_to = keep_id then return; end if;
+  if k.id is null or g.id is null or k.id = g.id or k.joined_to is not null or g.joined_to is not null or g.member_id is not null then
+    raise exception 'gn_join_kids: these two rows cannot be joined';
+  end if;
+
+  -- What does not fit in a field of its own is written in the note, so nobody loses a phone number.
+  if g.parent_phone is not null and (k.member_id is not null or (k.parent_phone is not null and k.parent_phone is distinct from g.parent_phone)) then
+    also := also || ('Another parent phone: ' || concat_ws(' ', g.parent_name, g.parent_phone));
+  end if;
+  if (g.emergency_name is not null or g.emergency_phone is not null) and (k.emergency_name is not null or k.emergency_phone is not null)
+     and (g.emergency_name, g.emergency_phone) is distinct from (k.emergency_name, k.emergency_phone) then
+    also := also || ('Another emergency contact: ' || concat_ws(' ', g.emergency_name, g.emergency_phone));
+  end if;
+
+  update gn_kids set
+    allergies = case when k.allergies is null then g.allergies when g.allergies is null or lower(btrim(g.allergies)) = lower(btrim(k.allergies)) then k.allergies else k.allergies || '. ' || g.allergies end,
+    no_allergies_on = case when k.allergies is null and g.allergies is null then coalesce(k.no_allergies_on, g.no_allergies_on) end,
+    no_allergies_by = case when k.allergies is null and g.allergies is null then case when k.no_allergies_on is not null then k.no_allergies_by else g.no_allergies_by end end,
+    pickup = k.pickup || coalesce((select jsonb_agg(x) from jsonb_array_elements(g.pickup) x where not exists (select 1 from jsonb_array_elements(k.pickup) y where lower(y->>'name') = lower(x->>'name'))), '[]'),
+    may_not = k.may_not || coalesce((select jsonb_agg(x) from jsonb_array_elements(g.may_not) x where not (k.may_not @> jsonb_build_array(x))), '[]'),
+    birth_date = coalesce(k.birth_date, g.birth_date), age = coalesce(k.age, g.age),
+    parent_name = coalesce(k.parent_name, g.parent_name), parent_phone = coalesce(k.parent_phone, g.parent_phone), parent_email = coalesce(k.parent_email, g.parent_email),
+    emergency_name = case when k.emergency_name is null and k.emergency_phone is null then g.emergency_name else k.emergency_name end,
+    emergency_phone = case when k.emergency_name is null and k.emergency_phone is null then g.emergency_phone else k.emergency_phone end,
+    grade = coalesce(k.grade, g.grade), school = coalesce(k.school, g.school), arrives = coalesce(k.arrives, g.arrives), days = coalesce(k.days, g.days),
+    waiver_on = coalesce(k.waiver_on, g.waiver_on), waiver_note = coalesce(k.waiver_note, g.waiver_note),
+    note = nullif(concat_ws(E'\n', k.note, case when g.note is distinct from k.note then g.note end, nullif(array_to_string(also, E'\n'), '')), ''),
+    not_same = array(select distinct x from unnest(k.not_same || g.not_same) x where x not in (keep_id, gone_id)),
+    staff_changed_at = clock_timestamp(), updated_by = who, updated_at = clock_timestamp()
+  where id = keep_id;
+
+  -- Both on one date is one place. The one with a payment written on it gives it to the one that stays.
+  for b in select * from gn_spots where kid_id = gone_id and status = 'on' order by id for update loop
+    select * into a from gn_spots where session_id = b.session_id and kid_id = keep_id and status = 'on' for update;
+    continue when not found;
+    -- A card payment goes with the place it paid for. When both were paid, the second one is owed back and the page shows it.
+    twice := b.order_item_id is not null and a.paid_how <> 'not_paid';
+    update gn_spots set status = 'off', off_by = who, off_at = clock_timestamp(), off_reason = 'The same child was on this list twice.',
+      refund_due_cents = case when twice then b.paid_cents end, order_item_id = case when twice then b.order_item_id end,
+      paid_how = case when b.order_item_id is not null and not twice then 'not_paid' else b.paid_how end, paid_cents = case when b.order_item_id is not null and not twice then null else b.paid_cents end,
+      staff_changed_at = clock_timestamp(), updated_by = who, updated_at = clock_timestamp() where id = b.id;
+    update gn_spots set
+      paid_how = case when a.paid_how = 'not_paid' then b.paid_how else a.paid_how end,
+      paid_cents = case when a.paid_how = 'not_paid' then b.paid_cents else a.paid_cents end,
+      paid_note = case when a.paid_how = 'not_paid' then coalesce(b.paid_note, a.paid_note) else a.paid_note end,
+      order_item_id = case when a.paid_how = 'not_paid' then b.order_item_id else a.order_item_id end,
+      used_move = a.used_move or b.used_move, moved_difference_cents = case when a.paid_how = 'not_paid' then b.moved_difference_cents else a.moved_difference_cents end,
+      arrives = coalesce(a.arrives, b.arrives),
+      note = nullif(concat_ws('. ', a.note, case when b.note is distinct from a.note then b.note end, case when a.paid_how <> 'not_paid' and b.paid_how in ('gymdesk', 'other') then 'The other line said it was paid too: ' || concat_ws(' ', b.paid_how, '$' || round(b.paid_cents / 100.0, 2), b.paid_note) end), ''),
+      staff_changed_at = clock_timestamp(), updated_by = who, updated_at = clock_timestamp() where id = a.id;
+  end loop;
+  update gn_spots set kid_id = keep_id where kid_id = gone_id;
+
+  -- Checked in twice on one day is one visit. The line that says who picked the child up counts.
+  for w in select * from gn_visits where kid_id = gone_id and undone_at is null order by id for update loop
+    select * into v from gn_visits where kid_id = keep_id and undone_at is null and on_day = w.on_day and program = w.program and session_id is not distinct from w.session_id for update;
+    continue when not found;
+    update gn_visits set undone_at = clock_timestamp(), undone_by = who, undone_what = 'here' where id = case when v.left_at is null and w.left_at is not null then v.id else w.id end;
+  end loop;
+  update gn_visits set kid_id = keep_id where kid_id = gone_id;
+
+  update gn_kids set not_same = array_replace(not_same, gone_id, keep_id) where gone_id = any (not_same);
+  update gn_kids set joined_to = keep_id where joined_to = gone_id;
+  update gn_kids set joined_to = keep_id, joined_by = who, joined_at = clock_timestamp(), updated_by = who, updated_at = clock_timestamp() where id = gone_id;
+  insert into audit_log (actor_email, action, entity_type, entity_id, location_id, at, detail)
+    values (who, 'gn_kids_joined', 'gn_kid', keep_id, k.location_id, clock_timestamp(), jsonb_build_object('text', 'Put two lines for this child together.', 'before', to_jsonb(k), 'other', to_jsonb(g)));
+end $join$;
+
+revoke all on function gn_join_kids(uuid, uuid, text) from public;
+
+alter table gn_prices enable row level security;
+alter table gn_price_steps enable row level security;
+alter table gn_orders enable row level security;
+alter table gn_order_kids enable row level security;
+alter table gn_order_items enable row level security;
+
+do $$ begin
+  if exists (select 1 from pg_roles where rolname = 'anon') then
+    execute 'revoke all on gn_prices, gn_price_steps, gn_orders, gn_order_kids, gn_order_items from anon, authenticated';
+    execute 'revoke all on function gn_join_kids(uuid, uuid, text) from anon, authenticated';
+  end if;
+end $$;
