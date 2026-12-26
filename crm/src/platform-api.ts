@@ -29,7 +29,7 @@ import { assertQboOffline, companyForSchool, instructorBill } from './qbo.ts';
 import { payoutReport, type PayRule, type TaughtLesson } from './payouts.ts';
 import { activeCycle } from './cycles.ts';
 import { currentRankOrder } from './current-rank.ts';
-import { curriculumForRank, presentLesson } from './curriculum.ts';
+import { curriculumForRank, cycleHasVideos, presentLesson } from './curriculum.ts';
 import { handleComms } from './comms-routes.ts';
 import { advanceReferral, attributeReferral, creditBalance, handleRolloverRoutes } from './rollover-routes.ts';
 import { referralCodeFrom } from './referral-bonus.ts';
@@ -295,7 +295,7 @@ export async function handlePlatform(input: {
     const today = chicagoToday(now);
     if (!rank.rowCount) {
       const cycle = activeCycle(today);
-      return { status: 200, body: { lessons: [], cycle: { cycleNo: cycle.cycleNo, theme: cycle.theme }, pushSent: false } };
+      return { status: 200, body: { lessons: [], cycle: { cycleNo: cycle.cycleNo, theme: cycle.theme }, comingSoon: !cycleHasVideos(cycle.cycleNo), pushSent: false } };
     }
     const found = curriculumForRank({ program: rank.rows[0].program, rank: rank.rows[0].name, asOf: today });
     const lessons = (found?.sections || []).flatMap(section => section.lessons.map(lesson => presentLesson(lesson)));
@@ -303,7 +303,8 @@ export async function handlePlatform(input: {
       status: 200,
       body: {
         lessons,
-        cycle: found ? { cycleNo: found.cycle.cycleNo, theme: found.cycle.theme } : null,
+        cycle: found?.cycle ? { cycleNo: found.cycle.cycleNo, theme: found.cycle.theme } : null,
+        comingSoon: found?.comingSoon ?? false,
         pushSent: false,
       },
     };

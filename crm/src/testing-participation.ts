@@ -1,7 +1,9 @@
 /**
  * Pre-test sign-up pace and post-cycle participation.
+ * LVLUP schools only: Go Ninja does not follow the testing cycles.
  * Counts are sandbox figures. Belt testing is included with tuition.
  */
+import { cycleBook } from './cycles.ts';
 import { CrmError } from './errors.ts';
 
 export const TEST_SCHOOLS = [
@@ -9,8 +11,6 @@ export const TEST_SCHOOLS = [
   { id: 'verona', name: 'LVLUP Verona', active: 110 },
   { id: 'eastmad', name: 'LVLUP East Madison', active: 90 },
   { id: 'deforest', name: 'LVLUP DeForest', active: 70 },
-  { id: 'goninjaW', name: 'Go Ninja Waunakee', active: 48 },
-  { id: 'goninjaV', name: 'Go Ninja Verona', active: 36 },
 ] as const;
 
 export type TestSchoolId = typeof TEST_SCHOOLS[number]['id'];
@@ -29,24 +29,27 @@ const SIGNED: Record<TestSchoolId, Record<WeekKey, number>> = {
   verona: { w4: 18, w3: 30, w2: 48, w1: 66, test: 77 },
   eastmad: { w4: 12, w3: 22, w2: 36, w1: 49, test: 58 },
   deforest: { w4: 8, w3: 14, w2: 21, w1: 28, test: 35 },
-  goninjaW: { w4: 14, w3: 18, w2: 24, w1: 29, test: 34 },
-  goninjaV: { w4: 6, w3: 10, w2: 14, w1: 18, test: 22 },
 };
 
-export const UPCOMING_CYCLE = { id: '2026-c6', name: 'Cycle 6', testOn: '2026-12-14', status: 'upcoming' as const };
+/** The cycle whose belt test is today or next, or null when none is on the list. Dates live in ui/cycles.js. */
+export function upcomingCycle(asOf: string) {
+  const row = cycleBook.nextTest(asOf);
+  if (!row) return null;
+  return { id: row.id, name: `Cycle ${row.cycleNo}`, theme: row.theme, testFrom: row.testFrom, testOn: row.testOn, status: 'upcoming' as const };
+}
 
 export const COMPLETED_CYCLES = [
   {
-    id: '2026-c5', name: 'Cycle 5', testOn: '2026-10-19',
-    tested: { waunakee: 91, verona: 70, eastmad: 52, deforest: 31, goninjaW: 30, goninjaV: 19 } as Record<TestSchoolId, number>,
+    id: '2026-c5', name: 'Cycle 5', testOn: cycleBook.byId('2026-c5')!.testOn,
+    tested: { waunakee: 91, verona: 70, eastmad: 52, deforest: 31 } as Record<TestSchoolId, number>,
   },
   {
-    id: '2026-c4', name: 'Cycle 4', testOn: '2026-08-17',
-    tested: { waunakee: 84, verona: 64, eastmad: 48, deforest: 28, goninjaW: 26, goninjaV: 16 } as Record<TestSchoolId, number>,
+    id: '2026-c4', name: 'Cycle 4', testOn: cycleBook.byId('2026-c4')!.testOn,
+    tested: { waunakee: 84, verona: 64, eastmad: 48, deforest: 28 } as Record<TestSchoolId, number>,
   },
   {
-    id: '2026-c3', name: 'Cycle 3', testOn: '2026-06-15',
-    tested: { waunakee: 78, verona: 60, eastmad: 44, deforest: 25, goninjaW: 22, goninjaV: 14 } as Record<TestSchoolId, number>,
+    id: '2026-c3', name: 'Cycle 3', testOn: cycleBook.byId('2026-c3')!.testOn,
+    tested: { waunakee: 78, verona: 60, eastmad: 44, deforest: 25 } as Record<TestSchoolId, number>,
   },
 ];
 
@@ -89,8 +92,6 @@ export function gridFromRows(rows: Array<{ location_id?: string; locationId?: st
     verona: { ...SIGNED.verona },
     eastmad: { ...SIGNED.eastmad },
     deforest: { ...SIGNED.deforest },
-    goninjaW: { ...SIGNED.goninjaW },
-    goninjaV: { ...SIGNED.goninjaV },
   };
   let used = 0;
   for (const row of rows) {
@@ -104,7 +105,9 @@ export function gridFromRows(rows: Array<{ location_id?: string; locationId?: st
 }
 
 export function signupTracker(asOf: string, extra: Partial<Record<TestSchoolId, number>> = {}, signed: Record<TestSchoolId, Record<WeekKey, number>> = SIGNED) {
-  const current = checkpointFor(asOf, UPCOMING_CYCLE.testOn);
+  const cycle = upcomingCycle(asOf);
+  // No test on the list: every week stays closed and nothing is counted.
+  const current = cycle && checkpointFor(asOf, cycle.testFrom);
   const currentIndex = SIGNUP_WEEKS.findIndex(week => week.id === current);
   const weeks = SIGNUP_WEEKS.map((week, index) => {
     const open = index <= currentIndex;
@@ -126,13 +129,13 @@ export function signupTracker(asOf: string, extra: Partial<Record<TestSchoolId, 
       schools,
     };
   });
-  const now = weeks.find(week => week.current)!;
+  const now = weeks[Math.max(0, currentIndex)];
   const previous = weeks[currentIndex - 1];
   return {
     asOf,
-    cycle: UPCOMING_CYCLE,
+    cycle,
     includedWithTuition: true as const,
-    current: now.id,
+    current,
     weeks,
     schools: now.schools,
     total: { active: now.active, count: now.count, percent: now.percent },

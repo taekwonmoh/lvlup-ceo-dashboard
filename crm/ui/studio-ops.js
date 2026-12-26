@@ -1008,13 +1008,12 @@
     return '<h1>Miss you</h1><p class="lede">Active students who have not checked in for 7, 14, or 21 days. The check-in is a draft. Nothing is sent.</p>' + blocks;
   }
 
+  /* LVLUP schools only. Go Ninja does not follow the testing cycles. */
   var TEST_SCHOOLS = [
     { id: 'waunakee', name: 'LVLUP Waunakee', active: 140 },
     { id: 'verona', name: 'LVLUP Verona', active: 110 },
     { id: 'eastmad', name: 'LVLUP East Madison', active: 90 },
     { id: 'deforest', name: 'LVLUP DeForest', active: 70 },
-    { id: 'goninjaW', name: 'Go Ninja Waunakee', active: 48 },
-    { id: 'goninjaV', name: 'Go Ninja Verona', active: 36 },
   ];
   var SIGNUP_WEEKS = [
     { id: 'w4', title: '4 weeks out' },
@@ -1028,13 +1027,11 @@
     verona: { w4: 18, w3: 30, w2: 48, w1: 66, test: 77 },
     eastmad: { w4: 12, w3: 22, w2: 36, w1: 49, test: 58 },
     deforest: { w4: 8, w3: 14, w2: 21, w1: 28, test: 35 },
-    goninjaW: { w4: 14, w3: 18, w2: 24, w1: 29, test: 34 },
-    goninjaV: { w4: 6, w3: 10, w2: 14, w1: 18, test: 22 },
   };
   var COMPLETED = [
-    { id: '2026-c5', name: 'Cycle 5', testOn: '2026-10-19', tested: { waunakee: 91, verona: 70, eastmad: 52, deforest: 31, goninjaW: 30, goninjaV: 19 } },
-    { id: '2026-c4', name: 'Cycle 4', testOn: '2026-08-17', tested: { waunakee: 84, verona: 64, eastmad: 48, deforest: 28, goninjaW: 26, goninjaV: 16 } },
-    { id: '2026-c3', name: 'Cycle 3', testOn: '2026-06-15', tested: { waunakee: 78, verona: 60, eastmad: 44, deforest: 25, goninjaW: 22, goninjaV: 14 } },
+    { id: '2026-c5', name: 'Cycle 5', tested: { waunakee: 91, verona: 70, eastmad: 52, deforest: 31 } },
+    { id: '2026-c4', name: 'Cycle 4', tested: { waunakee: 84, verona: 64, eastmad: 48, deforest: 28 } },
+    { id: '2026-c3', name: 'Cycle 3', tested: { waunakee: 78, verona: 60, eastmad: 44, deforest: 25 } },
   ];
 
   function pct(part, whole) {
@@ -1042,8 +1039,16 @@
     return Math.round((part / whole) * 100);
   }
 
+  /** The cycle whose belt test is today or next, or null when none is on the list. Dates live in ui/cycles.js. */
+  function upcomingTest(asOf) { return globalThis.CrmCycles.nextTest(asOf); }
+
+  function daysToTest(asOf) {
+    return Math.round((Date.parse(upcomingTest(asOf).testFrom + 'T00:00:00Z') - Date.parse(asOf + 'T00:00:00Z')) / 86400000);
+  }
+
   function checkpoint(asOf) {
-    var days = Math.round((Date.parse('2026-12-14T00:00:00Z') - Date.parse(asOf + 'T00:00:00Z')) / 86400000);
+    if (!upcomingTest(asOf)) return null;
+    var days = daysToTest(asOf);
     if (days <= 0) return 'test';
     if (days <= 7) return 'w1';
     if (days <= 14) return 'w2';
@@ -1054,7 +1059,7 @@
   function signupBoard(asOf, store) {
     var adds = store ? bag(store).signupAdds : {};
     var current = checkpoint(asOf);
-    var currentIndex = 0;
+    var currentIndex = -1;
     SIGNUP_WEEKS.forEach(function (week, index) { if (week.id === current) currentIndex = index; });
     var weeks = SIGNUP_WEEKS.map(function (week, index) {
       var open = index <= currentIndex;
@@ -1068,7 +1073,8 @@
       var count = schools.reduce(function (sum, row) { return sum + row.count; }, 0);
       return { id: week.id, title: week.title, open: open, current: week.id === current, active: active, count: count, percent: open ? pct(count, active) : 0, schools: schools };
     });
-    return { current: current, weeks: weeks, schools: weeks[currentIndex].schools, total: { active: weeks[currentIndex].active, count: weeks[currentIndex].count, percent: weeks[currentIndex].percent } };
+    var now = weeks[Math.max(0, currentIndex)];
+    return { current: current, weeks: weeks, schools: now.schools, total: { active: now.active, count: now.count, percent: now.percent } };
   }
 
   function signupPct(locationId, asOf, store) {
@@ -1083,6 +1089,8 @@
 
   function signupHtml(ctx) {
     var esc = ctx.esc;
+    var test = upcomingTest(ctx.asOf);
+    if (!test) return '<section class="signup"><h2>Sign-up countdown</h2><p class="lede">The next test days are not set yet.</p></section>';
     var board = signupBoard(ctx.asOf, ctx.store);
     var now = board.weeks.filter(function (week) { return week.current; })[0];
     var prior = null;
@@ -1095,10 +1103,12 @@
       var label = week.open ? week.count + ' / ' + week.active + ' = ' + week.percent + '%' : 'Not yet';
       return '<div class="signup-row' + (week.current ? ' on' : '') + '"><div class="split"><strong>' + esc(week.title) + (week.current ? ' · now' : '') + '</strong><span>' + esc(label) + '</span></div>' + (week.open ? meter(week.percent) : '') + '</div>';
     }).join('');
-    return '<section class="signup"><h2>Sign-up countdown · Cycle 6</h2><p class="lede">Test week of Dec 14. ' + esc(now.title) + '. Signed up / active students. Included with tuition.</p>' +
+    return '<section class="signup"><h2>Sign-up countdown · Cycle ' + test.cycleNo + ' · ' + esc(test.theme) + '</h2><p class="lede">Belt test ' + esc(globalThis.CrmCycles.testLabel(test)) + '. ' + (daysToTest(ctx.asOf) > 28 ? 'The countdown starts 4 weeks before the test' : esc(now.title)) + '. Signed up / active students. Included with tuition.</p>' +
       '<div class="card"><div class="split"><strong>All schools</strong><span class="tabular">' + board.total.count + ' / ' + board.total.active + ' = ' + board.total.percent + '%</span></div>' + meter(board.total.percent) + ramp + '</div>' +
       schools + '<h3>Ramp</h3>' + weeks + '</section>';
   }
+
+  function testDay(cycleId) { return globalThis.CrmCycles.byId(cycleId).testOn; }
 
   function cycleReport(cycleId) {
     var cycle = COMPLETED.filter(function (row) { return row.id === cycleId; })[0] || COMPLETED[0];
@@ -1108,7 +1118,7 @@
     });
     var active = schools.reduce(function (sum, row) { return sum + row.active; }, 0);
     var tested = schools.reduce(function (sum, row) { return sum + row.tested; }, 0);
-    return { id: cycle.id, name: cycle.name, testOn: cycle.testOn, schools: schools, total: { active: active, tested: tested, percent: pct(tested, active) } };
+    return { id: cycle.id, name: cycle.name, testOn: testDay(cycle.id), schools: schools, total: { active: active, tested: tested, percent: pct(tested, active) } };
   }
 
   function reportCsv(cycleId) {
@@ -1142,7 +1152,7 @@
     var compare = compareId && compareId !== cycleId ? cycleReport(compareId) : null;
     function options(selected) {
       return COMPLETED.map(function (cycle) {
-        return '<option value="' + esc(cycle.id) + '"' + (cycle.id === selected ? ' selected' : '') + '>' + esc(cycle.name + ' · ' + cycle.testOn) + '</option>';
+        return '<option value="' + esc(cycle.id) + '"' + (cycle.id === selected ? ' selected' : '') + '>' + esc(cycle.name + ' · ' + testDay(cycle.id)) + '</option>';
       }).join('');
     }
     function column(report) {

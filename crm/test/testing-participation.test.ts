@@ -37,9 +37,10 @@ test('sign-up pace is signed up over active students, with no price', () => {
   const board = signupTracker('2026-11-27');
   assert.equal(board.current, 'w3');
   assert.equal(board.includedWithTuition, true);
-  assert.equal(board.total.count, 136);
-  assert.equal(board.total.active, 494);
-  assert.equal(board.total.percent, 28);
+  assert.equal(board.total.count, 108);
+  assert.equal(board.total.active, 410);
+  assert.equal(board.total.percent, 26);
+  assert.deepEqual(board.schools.map(row => row.locationId), ['waunakee', 'verona', 'eastmad', 'deforest'], 'Go Ninja does not follow the testing cycles');
   const waunakee = board.schools.find(row => row.locationId === 'waunakee');
   assert.equal(waunakee && waunakee.count, 42);
   assert.equal(waunakee && waunakee.percent, 30);
@@ -53,11 +54,11 @@ test('sign-up pace is signed up over active students, with no price', () => {
 
 test('post-cycle report is tested over the active student body', () => {
   const cycle = cycleReport('2026-c5');
-  assert.equal(cycle.total.tested, 293);
-  assert.equal(cycle.total.percent, 59);
-  assert.equal(cycle.schools.find(row => row.locationId === 'goninjaV')!.percent, 53);
+  assert.equal(cycle.total.tested, 244);
+  assert.equal(cycle.total.percent, 60);
+  assert.equal(cycle.schools.find(row => row.locationId === 'deforest')!.percent, 44);
   const csv = participationCsv('2026-c5');
-  assert.match(csv, /All schools,494,293,59/);
+  assert.match(csv, /All schools,410,244,60/);
   assert.equal(csv.includes('$'), false);
   assert.equal(ui.reportCsv('2026-c5'), csv);
   const earlier = cycleReport('2026-c4');
@@ -69,12 +70,15 @@ test('participation routes are staff-only and return the sample cycles', async (
   const signup = await call('/v1/studio/testing-signup?asOf=2026-11-27', token());
   assert.equal(signup.status, 200);
   assert.equal(signup.json.current, 'w3');
-  assert.equal(signup.json.total.percent, 28);
+  assert.equal(signup.json.total.percent, 26);
+  const none = await call('/v1/studio/testing-signup?asOf=2028-01-05', token());
+  assert.equal(none.status, 200);
+  assert.equal(none.json.cycle, null);
   assert.equal(signup.text.includes('$'), false);
   const report = await call('/v1/studio/testing-report?cycle=2026-c5&compare=2026-c4', token());
   assert.equal(report.status, 200);
-  assert.equal(report.json.primary.total.percent, 59);
-  assert.equal(report.json.compare.total.percent, 54);
+  assert.equal(report.json.primary.total.percent, 60);
+  assert.equal(report.json.compare.total.percent, 55);
   const file = await call('/v1/studio/testing-report.csv?cycle=2026-c5', token());
   assert.equal(file.status, 200);
   assert.equal(file.csv, true);

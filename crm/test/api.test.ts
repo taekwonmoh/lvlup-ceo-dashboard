@@ -181,7 +181,7 @@ test('staff import, family scope, quotes, and schedule adapters', async () => {
   assert.ok(alias.rows[0].n > 100);
   const cycles = await pool.query(`select theme, test_on::text as test_on from curriculum_cycles where start_on = '2026-10-19'`);
   assert.equal(cycles.rows[0].theme, 'Honesty');
-  assert.equal(String(cycles.rows[0].test_on).slice(0, 10), '2026-12-12');
+  assert.equal(String(cycles.rows[0].test_on).slice(0, 10), '2026-12-19');
 
   const home = await api('GET', '/v1/home/summary?scope=all&asOf=2026-11-24', admin);
   assert.equal(home.status, 200);

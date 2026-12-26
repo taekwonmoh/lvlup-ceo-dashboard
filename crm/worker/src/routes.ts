@@ -2883,7 +2883,7 @@ export async function dispatchCrm(input: {
     }
     if (method === 'GET' && url.pathname === '/v1/cycles/active') {
       assertStaff(actor);
-      return { status: 200, body: activeCycle(url.searchParams.get('asOf') || '2026-11-24') };
+      return { status: 200, body: activeCycle(url.searchParams.get('asOf') || undefined) };
     }
     if (method === 'GET' && url.pathname === '/v1/curriculum') {
       assertStaff(actor);
@@ -2891,7 +2891,7 @@ export async function dispatchCrm(input: {
       const found = curriculumForRank({
         program: url.searchParams.get('program') || '',
         rank: url.searchParams.get('rank') || '',
-        asOf: url.searchParams.get('asOf') || '2026-11-24',
+        asOf: url.searchParams.get('asOf') || undefined,
         locationId: url.searchParams.get('locationId'),
         overlays: overlays as Array<'legacy' | 'competition' | 'xma' | 'go_ninja'>,
       });
@@ -2910,7 +2910,7 @@ export async function dispatchCrm(input: {
     if (method === 'GET' && url.pathname === '/v1/home/summary') {
       assertStaff(actor);
       try {
-        return { status: 200, body: homeSummary(url.searchParams.get('scope') || 'all', url.searchParams.get('asOf') || '2026-11-24') };
+        return { status: 200, body: homeSummary(url.searchParams.get('scope') || 'all', url.searchParams.get('asOf') || '2026-11-24', url.searchParams.get('asOf') || chicagoToday()) };
       } catch (err) {
         return { status: 404, body: { error: { code: 'not_found', message: err instanceof Error ? err.message : 'Unknown scope.' } } };
       }

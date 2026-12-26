@@ -14,11 +14,9 @@
  * or "red_black" — not "degree". Degree black belts (1st–9th) do not reset on
  * a cycle boundary. Go Ninja, Legacy, and instructor collars are not on this rule.
  *
- * Testing cycles: Mike confirmed 5 for 2027. Each one starts the Monday after
- * the previous belt-test weekend. Color-belt promotion attendance resets on
- * those Mondays. The curriculum calendar in cycles.ts is still six 8-week
- * cycles, and cycle 6 is kept. 2026-12-14 is the 2027 curriculum-year start,
- * not a testing-cycle start.
+ * Cycle dates come from crm/ui/cycles.js. A testing cycle and its life-skill
+ * videos are the same cycle. From 2027 on, color-belt promotion attendance
+ * restarts on the day each cycle starts.
  */
 (function (root) {
   var JUMPS = {
@@ -206,66 +204,13 @@
     };
   }
 
-  var THEMES = [
-    ['Discipline', 'Do the right thing even when it is hard.'],
-    ['Belief', 'Believe you can, then train like it.'],
-    ['Communication', 'Say it clearly and listen all the way.'],
-    ['Respect', 'Respect yourself, your partners, and the school.'],
-    ['Self-Esteem', 'Know your worth and keep growing.'],
-    ['Honesty', 'Tell the truth and own the work.'],
-  ];
+  /** The first year whose cycle starts restart color-belt attendance. */
+  var RESTART_YEAR = 2027;
 
-  var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-
-  function longDate(iso) {
-    var parts = String(iso || '').split('-');
-    if (parts.length < 3) return String(iso || '');
-    return MONTHS[Number(parts[1]) - 1] + ' ' + Number(parts[2]) + ', ' + parts[0];
+  function cycleBook() {
+    if (!root.CrmCycles) throw new Error('Load ui/cycles.js before ui/rank-events.js is used.');
+    return root.CrmCycles;
   }
-
-  function weekendLabel(friday, saturday) {
-    var start = String(friday || '').split('-');
-    var end = String(saturday || '').split('-');
-    return MONTHS[Number(start[1]) - 1] + ' ' + Number(start[2]) + '-' + Number(end[2]) + ', ' + start[0];
-  }
-
-  /** Confirmed 2027 belt-test weekends. The cycle starts the following Monday.
-   *  The first Monday is after the December 18-19, 2026 test, not 2026-12-14.
-   */
-  var TESTING_CYCLES = [
-    { cycleNo: 1, startOn: '2026-12-21', testFriday: '2027-03-12', testSaturday: '2027-03-13' },
-    { cycleNo: 2, startOn: '2027-03-15', testFriday: '2027-05-21', testSaturday: '2027-05-22' },
-    { cycleNo: 3, startOn: '2027-05-24', testFriday: '2027-07-30', testSaturday: '2027-07-31' },
-    { cycleNo: 4, startOn: '2027-08-02', testFriday: '2027-10-08', testSaturday: '2027-10-09' },
-    { cycleNo: 5, startOn: '2027-10-11', testFriday: '2027-12-17', testSaturday: '2027-12-18' },
-  ];
-  /** Monday after Test 5/5. The next cycle's attendance window starts here. */
-  var NEXT_TESTING_CYCLE_START = '2027-12-20';
-
-  /** Same dates as cycles.ts. Six themes per curriculum year. Cycle 6 is kept. */
-  var CURRICULUM = [
-    ['2026-01-12', '2026-03-07'],
-    ['2026-03-09', '2026-05-02'],
-    ['2026-05-04', '2026-06-27'],
-    ['2026-06-29', '2026-08-22'],
-    ['2026-08-24', '2026-10-17'],
-    ['2026-10-19', '2026-12-12'],
-    ['2026-12-14', '2027-02-06'],
-    ['2027-02-08', '2027-04-03'],
-    ['2027-04-05', '2027-05-29'],
-    ['2027-05-31', '2027-07-24'],
-    ['2027-07-26', '2027-09-18'],
-    ['2027-09-20', '2027-11-13'],
-  ].map(function (row, i) {
-    var theme = THEMES[i % 6];
-    return {
-      cycleNo: (i % 6) + 1,
-      theme: theme[0],
-      motto: theme[1],
-      startOn: row[0],
-      testOn: row[1],
-    };
-  });
 
   var PRIVATE_PLACEHOLDER = 1;
 
@@ -876,51 +821,39 @@
   }
 
   function curriculumCycles() {
-    return CURRICULUM.map(function (row) {
-      return {
-        cycleNo: row.cycleNo,
-        theme: row.theme,
-        motto: row.motto,
-        startOn: row.startOn,
-        testOn: row.testOn,
-      };
-    });
+    return cycleBook().list();
   }
 
   function testingCycles() {
-    return TESTING_CYCLES.map(function (row) {
+    var rows = cycleBook().forYear(RESTART_YEAR);
+    return rows.map(function (row) {
       return {
         cycleNo: row.cycleNo,
-        of: 5,
-        label: row.cycleNo + '/5',
+        of: rows.length,
+        label: row.cycleNo + '/' + rows.length,
+        theme: row.theme,
         startOn: row.startOn,
-        testFriday: row.testFriday,
-        testSaturday: row.testSaturday,
+        testFriday: row.testFrom,
+        testSaturday: row.testOn,
       };
     });
   }
 
   function testingCycleSchedule() {
+    var book = cycleBook();
     var cycles = curriculumCycles();
-    var cycle6 = null;
-    cycles.forEach(function (row) {
-      if (row.cycleNo === 6 && row.startOn === '2026-10-19') cycle6 = row;
-    });
     var testing = testingCycles();
-    var starts = testing.map(function (row) { return row.startOn; });
-    starts.push(NEXT_TESTING_CYCLE_START);
     return {
-      statedPerYear: 5,
+      statedPerYear: testing.length,
       confirmed: true,
-      confirmedStarts: starts,
+      confirmedStarts: testing.map(function (row) { return row.startOn; }).concat([book.nextStartOn]),
       testingCycles: testing,
-      nextCycleStartOn: NEXT_TESTING_CYCLE_START,
-      curriculumPerYear: 6,
+      nextCycleStartOn: book.nextStartOn,
+      curriculumPerYear: testing.length,
       curriculumCount: cycles.length,
       curriculum: cycles,
-      curriculumCycle6TestOn: cycle6 ? cycle6.testOn : null,
-      participationCycle6TestOn: '2026-12-14',
-      note: 'Mike confirmed 5 testing cycles for 2027. Each cycle starts the Monday after the previous test weekend. Color-belt promotion attendance resets on those Mondays and on the Monday the next cycle begins. Degree black belts do not reset. Go Ninja, Legacy, and instructor collars are not on this rule. Check-in history is kept. The curriculum calendar still has six 8-week cycles, and cycle 6 is kept. 2026-12-14 is the 2027 curriculum-year start, not a testing-cycle start. The participation report lists Cycle 6 on 2026-12-14. The curriculum belt test for that cycle is 2026-12-12.',
+      curriculumCycle6TestOn: book.byId('2026-c6').testOn,
+      note: 'The owner confirmed 5 cycles for 2027, each 9 to 11 weeks long. The life-skill videos and the belt test follow the same cycle. Cycle 1 starts Saturday, January 2, 2027. The others start on the Monday after a belt test. Color-belt promotion attendance restarts on the day each cycle starts. Degree black belts do not restart. Go Ninja, Legacy, and instructor collars are not on this rule. Check-in history is kept. Honesty, the last cycle of 2026, is current until January 1, 2027. The cycle that starts December 20, 2027 has no life skill or test days yet.',
     };
   }
 
@@ -1343,25 +1276,38 @@
       (groups || '<p class="quiet">No black belts in this view.</p>') + '</section>';
   }
 
-  function cycleCardHtml(esc) {
+  function dayLabel(iso) {
+    var days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    return days[new Date(iso + 'T12:00:00Z').getUTCDay()] + ', ' + cycleBook().longDate(iso);
+  }
+
+  function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }
+
+  /** Where the school is today, in one or two plain sentences. */
+  function cycleNowText(now) {
+    var next = now.nextStartOn
+      ? (now.nextTheme || 'The next cycle') + ' starts ' + dayLabel(now.nextStartOn) + '.'
+      : '';
+    if (!now.theme) return 'A new cycle started ' + dayLabel(now.startOn) + '. Its life skill and test days are not set yet.';
+    if (now.phase === 'upcoming') return now.theme + ' starts ' + dayLabel(now.startOn) + '.';
+    if (now.phase === 'break') return 'The ' + now.theme + ' belt test is done (' + cycleBook().testLabel(now) + '). ' + next;
+    var week = now.theme + ', week ' + now.week + ' of ' + now.weeksInCycle + '. ';
+    if (now.phase === 'test') return week + 'It is belt test time (' + cycleBook().testLabel(now) + ').';
+    return week + plural(now.daysUntilTest, 'day') + ' until the belt test (' + cycleBook().testLabel(now) + ').';
+  }
+
+  function cycleCardHtml(esc, today) {
     var schedule = testingCycleSchedule();
-    // The testing cycle and the life-skill curriculum run on the same cadence, so each
-    // testing cycle carries its life-skill theme instead of a separate curriculum calendar.
-    var testing = (schedule.testingCycles || []).map(function (row) {
-      var theme = THEMES[(row.cycleNo - 1) % THEMES.length] || ['', ''];
-      var skill = theme[0]
-        ? '<span class="cycle-skill">' + esc(theme[0]) + '</span> '
-        : '';
+    var testing = schedule.testingCycles.map(function (row) {
       return '<li data-cycle="' + row.cycleNo + '" data-start="' + esc(row.startOn) + '" data-test-friday="' + esc(row.testFriday) + '" data-test-saturday="' + esc(row.testSaturday) + '">' +
-        skill + '<strong>' + esc(row.label) + '</strong> <span class="meta">starts Monday, ' + esc(longDate(row.startOn)) + ' · test weekend Friday-Saturday, ' + esc(weekendLabel(row.testFriday, row.testSaturday)) + '</span></li>';
+        '<span class="cycle-skill">' + esc(row.theme) + '</span> <strong>' + esc(row.label) + '</strong> <span class="meta">starts ' + esc(dayLabel(row.startOn)) + ' · belt test Friday-Saturday, ' + esc(cycleBook().testLabel({ testFrom: row.testFriday, testOn: row.testSaturday })) + '</span></li>';
     }).join('');
-    var nextTheme = THEMES[(schedule.testingCycles || []).length % THEMES.length] || ['', ''];
-    var nextSkill = nextTheme[0] ? ' (' + esc(nextTheme[0]) + ')' : '';
     return '<section class="card" id="testing-cycle-card"><h2>Testing cycles</h2>' +
-      '<p>Five testing cycles for 2027, each tied to its life-skill theme. Color-belt promotion attendance resets on each Monday start. Check-in history stays.</p>' +
+      (today ? '<p id="testing-cycle-now"><strong>Now:</strong> ' + esc(cycleNowText(cycleBook().at(today))) + '</p>' : '') +
+      '<p>Five cycles for 2027. The life skill, the practice videos, and the belt test go together. To test, a student needs 10 classes since the last promotion. A new cycle does not start that count over.</p>' +
       '<ul class="cycle-list" id="testing-cycle-list">' + testing + '</ul>' +
-      '<p class="meta">The next testing cycle starts Monday, ' + esc(longDate(schedule.nextCycleStartOn)) + nextSkill + '.</p>' +
-      '<p class="meta">Color belts on this reset: Mini Tigers, Tigers, Songahm color belts, and Red/Black. Degree black belts (1st through 9th) keep their promotion attendance across a cycle. Go Ninja, Legacy, and instructor collars are not on this rule.</p>' +
+      '<p class="meta">The next cycle starts ' + esc(dayLabel(schedule.nextCycleStartOn)) + '. Its life skill is not set yet.</p>' +
+      '<p class="meta">Go Ninja, Legacy, and instructor collars do not follow these cycles.</p>' +
       '</section>';
   }
 

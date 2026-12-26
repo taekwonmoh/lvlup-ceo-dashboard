@@ -1592,7 +1592,15 @@
       var dt = new Date(Date.UTC(Number(parts[0]), Number(parts[1]) - 1, 1));
       return new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(dt);
     }
-    if (id === 'cycle') return rules.cycleTheme(store.today);
+    if (id === 'cycle') {
+      // Go Ninja does not follow the LVLUP cycles. Its list repeats every 8 weeks.
+      var ninja = String(prodSchool()).indexOf('goninja') === 0;
+      var week = window.CrmProductivity ? window.CrmProductivity.cycleWeekIndex(store.today, ninja ? 'goninja' : 'lvlup') : 0;
+      if (ninja) return week ? 'week ' + week + ' of 8' : '';
+      var cycle = window.CrmCycles.at(store.today);
+      if (cycle.phase === 'break') return cycle.theme + ' · belt test done';
+      return rules.cycleTheme(store.today) + (week ? ' · week ' + week + (cycle.weeksInCycle ? ' of ' + cycle.weeksInCycle : '') : '');
+    }
     return rules.prettyDate(store.today);
   }
 
@@ -1968,8 +1976,6 @@
     var list = sheetRows(phase[0]);
     var done = list.filter(function (task) { return taskChecked(task); }).length;
     var width = list.length ? Math.round((done / list.length) * 100) : 0;
-    var weekNote = '';
-    if (phase[0] === 'cycle' && lib) weekNote = ' · week ' + lib.cycleWeekIndex(store.today) + ' of 8';
     var rows = list.length ? list.map(function (task) {
       var mark = taskChecked(task);
       var chip = lib ? '<span class="cat-chip cat-' + esc(task.category || 'other') + '">' + esc(lib.categoryLabel(task.category)) + '</span>' : '';
@@ -1978,7 +1984,7 @@
         '<span class="meta">' + esc(detail) + '</span></span></button>';
     }).join('') : '<p class="quiet">Nothing on this sheet for this school today.</p>';
     return '<section id="task-sheets"><h2>Daily, Weekly, Monthly, and Cycle</h2><p class="meta">Same lists as the staff dashboard. A check here also clears it from the time plan.</p>' +
-      '<div class="chips" role="group" aria-label="Task sheet">' + chips + '</div><h3>' + esc(phase[1]) + ' · ' + esc(sheetWhen(phase[0])) + esc(weekNote) + '</h3><p class="meta">' + done + ' of ' + list.length + ' complete</p><div class="bar" aria-hidden="true"><span style="width:' + width + '%"></span></div>' +
+      '<div class="chips" role="group" aria-label="Task sheet">' + chips + '</div><h3>' + esc(phase[1]) + ' · ' + esc(sheetWhen(phase[0])) + '</h3><p class="meta">' + done + ' of ' + list.length + ' complete</p><div class="bar" aria-hidden="true"><span style="width:' + width + '%"></span></div>' +
       rows + '</section>';
   }
 
@@ -6089,7 +6095,7 @@
         '<div class="ev-manage-list">' + past.map(eventManageRow).join('') + '</div></details>' : '') +
       '<details class="ev-calendar-wrap"><summary>Calendar view' + (isGoNinjaScope ? '' : ' &amp; testing cycles') + '</summary>' +
       eventsCalendar() +
-      ((!isGoNinjaScope && window.CrmRankEvents) ? window.CrmRankEvents.cycleCardHtml(esc) : '') +
+      ((!isGoNinjaScope && window.CrmRankEvents) ? window.CrmRankEvents.cycleCardHtml(esc, store.today) : '') +
       '</details></div>';
   }
 

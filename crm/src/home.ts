@@ -2,7 +2,7 @@
  *  and the revenue goals are round sandbox figures, not the staff-dashboard goals.
  */
 
-import { activeCycle } from './cycles.ts';
+import { activeCycle, cycleBook } from './cycles.ts';
 
 export const HOME_SCHOOLS = ['waunakee', 'eastmad', 'verona', 'deforest', 'goninjaW', 'goninjaV'] as const;
 export type HomeSchool = typeof HOME_SCHOOLS[number];
@@ -143,7 +143,7 @@ export const BIRTHDAY_QUEUE = [
 ];
 
 export const UPCOMING_EVENTS = [
-  { id: 'belt', title: 'Cycle 6 belt test', locationId: 'waunakee' as HomeSchool, when: 'Sat Dec 12', kind: 'belt_test' },
+  { id: 'belt', title: 'Cycle 6 belt test', locationId: 'waunakee' as HomeSchool, when: cycleBook.testLabel(cycleBook.byId('2026-c6')), kind: 'belt_test' },
   { id: 'clinic', title: 'Sparring clinic', locationId: 'verona' as HomeSchool, when: 'Sat Nov 28', kind: 'clinic' },
   { id: 'party', title: 'Birthday party', locationId: 'goninjaW' as HomeSchool, when: 'Sat Nov 28', kind: 'party' },
   { id: 'camp', title: 'Holiday camp', locationId: 'eastmad' as HomeSchool, when: 'Mon Dec 21', kind: 'camp' },
@@ -193,7 +193,8 @@ function fillPct(rows: Array<Fill | null | undefined>) {
   return Math.round((filled / capacity) * 1000) / 10;
 }
 
-export function homeSummary(scope: string, asOf = '2026-11-24') {
+/** The figures are samples as of asOf. The cycle is the real one on cycleOn. */
+export function homeSummary(scope: string, asOf = '2026-11-24', cycleOn = asOf) {
   const ids = schoolsInScope(scope);
   const rows = ids.map(id => HOME_FIXTURE[id]);
   const brand = scope === 'goninja' || rows.every(row => row.brand === 'goninja')
@@ -224,7 +225,8 @@ export function homeSummary(scope: string, asOf = '2026-11-24') {
     brand,
     asOf,
     schools: ids,
-    cycle: activeCycle(asOf),
+    // Go Ninja does not follow the LVLUP cycles.
+    cycle: brand === 'goninja' ? null : activeCycle(cycleOn),
     members: {
       active,
       gained,

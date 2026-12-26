@@ -16,6 +16,8 @@ export type PortalRank = {
   system: BeltSystem | null;
   rankKey: string | null;
   catalog: BeltRank | null;
+  /** Last belt promotion on file, not counting Legacy levels. YYYY-MM-DD. */
+  promotedOn: string | null;
 };
 
 const EMPTY: PortalRank = {
@@ -26,6 +28,7 @@ const EMPTY: PortalRank = {
   system: null,
   rankKey: null,
   catalog: null,
+  promotedOn: null,
 };
 
 const BELT_PROGRAMS = new Set(['songahm', 'taekwondo', 'tiger', 'tigers', 'mini_tiger', 'mini_tigers', 'goninja', 'mpk']);
@@ -42,6 +45,7 @@ type EventRow = {
   program_code: string;
   name: string;
   canonical_id: string | null;
+  awarded_on: string | null;
 };
 
 type LegacyRow = {
@@ -224,7 +228,7 @@ async function loadEvents(pool: Sql, ids: string[]): Promise<EventRow[]> {
   const withCanonical = await queryOrEmpty<EventRow>(
     pool,
     `select e.member_id::text as member_id, r.program_code, r.name, r.canonical_id,
-            e.awarded_on, e.created_at
+            e.awarded_on::text as awarded_on, e.created_at
        from member_rank_events e
        join ranks r on r.id = e.rank_id
       where e.member_id = any($1::uuid[])
@@ -235,7 +239,7 @@ async function loadEvents(pool: Sql, ids: string[]): Promise<EventRow[]> {
   return queryOrEmpty<EventRow>(
     pool,
     `select e.member_id::text as member_id, r.program_code, r.name, null::text as canonical_id,
-            e.awarded_on, e.created_at
+            e.awarded_on::text as awarded_on, e.created_at
        from member_rank_events e
        join ranks r on r.id = e.rank_id
       where e.member_id = any($1::uuid[])
@@ -306,7 +310,7 @@ type RankFacts = {
 export const rankFactsSql = (m: string): string => `json_build_object(
   'label', ${m}.rank_label, 'location', ${m}.location_id,
   'status', (select json_build_object('belt_system', st.belt_system, 'verified_rank_key', st.verified_rank_key) from member_belt_status st where st.member_id = ${m}.id limit 1),
-  'events', (select json_agg(json_build_object('program_code', r.program_code, 'name', r.name, 'canonical_id', r.canonical_id) order by e.awarded_on desc, e.created_at desc)
+  'events', (select json_agg(json_build_object('program_code', r.program_code, 'name', r.name, 'canonical_id', r.canonical_id, 'awarded_on', e.awarded_on) order by e.awarded_on desc, e.created_at desc)
                from member_rank_events e join ranks r on r.id = e.rank_id where e.member_id = ${m}.id),
   'legacy', (select json_build_object('level', lp.level, 'collar_key', lp.collar_key, 'belt_label', lp.belt_label, 'level_dates', lp.level_dates) from legacy_progress lp where lp.member_id = ${m}.id limit 1))`;
 
@@ -321,6 +325,7 @@ export function rankOf(facts: RankFacts): PortalRank {
     if (!SKIP_BELT_PROGRAMS.has(program)) beltEvent = beltEvent || row;
   }
   const rank = emptyPortalRank();
+  rank.promotedOn = beltEvent?.awarded_on ? String(beltEvent.awarded_on).slice(0, 10) : null;
   const system = facts.status ? normalizeSystem(facts.status.belt_system) : null;
   const legacy = facts.legacy;
   Object.assign(rank, (system && facts.status ? beltFromCatalog(system, facts.status.verified_rank_key) : null)
