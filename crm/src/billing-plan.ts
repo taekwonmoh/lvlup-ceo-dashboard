@@ -1070,15 +1070,13 @@ export async function planBillingRun(db: Queryable, input: {
   tryCredit?: TuitionLot;
   /** Plan and school changes set for a later day, to look at the bills after them. Keyed by membership. The run itself never gives this: it applies a change on its morning, before it plans. */
   changes?: Map<string, PlannedChange>;
-  /** For a sum of first tries only: a credit that a declined bill will use stays with that bill, also when it ends before the next try. The runs until then keep it there too. */
-  keepForRetries?: boolean;
   /** For a day ahead: leave out bills an earlier run will have dealt with, so they do not use up the daily limit. */
   only?: (line: PlanLine) => boolean;
 }): Promise<BillingPlan> {
   const { on } = input;
   const config = input.config || await loadBillingConfig(db);
   // The day the money is really taken: the one staff moved the payment to, or the day it is tried again.
-  const dayFor = (line: PlanLine) => (input.since ? [input.since, line.kind === 'due' || input.keepForRetries ? line.billOn : line.retryOn && line.retryOn <= on ? line.retryOn : ''].sort()[1] : on);
+  const dayFor = (line: PlanLine) => (input.since ? [input.since, line.kind === 'due' ? line.billOn : line.retryOn && line.retryOn <= on ? line.retryOn : ''].sort()[1] : on);
   // Who comes first for a credit. A bill that waits to be tried again keeps its place, as it does in every run until then.
   const turnOf = (line: PlanLine) => (input.since ? [input.since, line.billOn].sort()[1] : on);
   const schools = await loadSchoolBilling(db, on, input.assume);
@@ -1398,9 +1396,9 @@ const beforeStart = (schools: Map<string, SchoolBilling>, { row, line }: Draft):
  */
 function takeCredits(drafts: Draft[], lots: TuitionLot[], dayFor: (line: PlanLine) => string, turnOf: (line: PlanLine) => string): void {
   if (!lots.length) return;
-  const take = (draft: Draft, from: TuitionLot[]) => {
+  const take = (draft: Draft, from: TuitionLot[], day: string) => {
     const { line } = draft;
-    const uses = useLots(from, line, line.tuitionCents, dayFor(line));
+    const uses = useLots(from, line, line.tuitionCents, day);
     if (!uses.length) return;
     for (const use of uses) {
       const same = line.creditUses.find(row => row.creditId === use.creditId);
@@ -1411,9 +1409,26 @@ function takeCredits(drafts: Draft[], lots: TuitionLot[], dayFor: (line: PlanLin
   };
   // Looking ahead, a payment moved to a later day comes after the ones collected before it. In a run every day is the same.
   const inOrder = [...drafts].sort((a, b) => turnOf(a.line).localeCompare(turnOf(b.line)) || a.line.dueOn.localeCompare(b.line.dueOn));
-  for (const draft of inOrder) take(draft, lots.filter(lot => lot.scheduleId && lot.dueOn === draft.line.dueOn));
+  for (const draft of inOrder) take(draft, lots.filter(lot => lot.scheduleId && lot.dueOn === draft.line.dueOn), dayFor(draft.line));
+  const again = new Set<Draft>();
+  /** The day of the next try: a credit that ended while it waited is gone, and what is still there takes its place. */
+  const retried = (draft: Draft) => {
+    again.delete(draft);
+    const { line } = draft;
+    const gone = line.creditUses.filter(use => lots.some(lot => lot.id === use.creditId && lot.expiresOn && lot.expiresOn < dayFor(line)));
+    if (!gone.length) return;
+    line.creditUses = line.creditUses.filter(use => !gone.includes(use));
+    setCredit(line, line.creditCents - usedCents(gone));
+    take(draft, lots, dayFor(line));
+  };
   const waits = ({ line, item }: Draft) => !!line.reason || (!!item && (item.needsStaff || !item.retryOn));
-  for (const draft of [...inOrder.filter(row => !waits(row)), ...inOrder.filter(row => waits(row) && !row.line.reason && row.item?.reason !== 'payment_disputed')]) take(draft, lots);
+  for (const draft of [...inOrder.filter(row => !waits(row)), ...inOrder.filter(row => waits(row) && !row.line.reason && row.item?.reason !== 'payment_disputed')]) {
+    // Every run until a declined bill is tried again keeps a credit for it, so no other bill gets that credit in between.
+    for (const other of again) if (dayFor(other.line) <= turnOf(draft.line)) retried(other);
+    take(draft, lots, turnOf(draft.line));
+    if (dayFor(draft.line) > turnOf(draft.line)) again.add(draft);
+  }
+  for (const draft of again) retried(draft);
 }
 
 /** The price stays the same. What the credit does not cover is collected. */

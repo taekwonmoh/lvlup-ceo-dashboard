@@ -79,7 +79,7 @@ export async function stillToCome(db: SqlPool, locationIds: string[], today: str
   const { changes, noBill } = await comingChanges(db, today, through);
   // One plan with every school in it, like the daily run. A student may move here, and a family's credit
   // is used once, on whichever of its bills comes first, so a part of the families or schools would be wrong.
-  const { lines } = await planBillingRun(db, { on: through, since: today, locationIds: [...LOCATION_IDS], config, changes, keepForRetries: true });
+  const { lines } = await planBillingRun(db, { on: through, since: today, locationIds: [...LOCATION_IDS], config, changes });
   const bySchool: Record<string, ComingSchool> = Object.fromEntries(locationIds.map(id => [id, { cents: 0, count: 0, unsureCount: 0, beforeCount: 0, beforeCents: 0 }]));
   const bills: ComingBill[] = [];
   for (const id of noBill) if (bySchool[id]) bySchool[id].unsureCount += 1;

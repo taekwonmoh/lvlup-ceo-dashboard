@@ -395,3 +395,25 @@ test('the family site gets it with the saved cards, another family’s never, an
   assert.deepEqual([w.charges.length, calls.filter(name => name === 'createTransactionRequest').length], [0, 0]);
   assert.equal((await ask('GET')).cardProblem, '');
 });
+
+test('a credit that ends before a declined payment is tried again is promised to nobody', async () => {
+  const { planBillingRun } = await import('../src/billing-plan.ts');
+  const { stillToCome } = await import('../src/still-to-come.ts');
+  const ada = await w.kid({ name: 'Ada', dueOn: '2027-01-04' });
+  await w.kid({ name: 'Ben', family: ada.family, dueOn: '2027-01-06', card: false });
+  await w.kid({ name: 'Cy', family: ada.family, dueOn: '2027-01-09', card: false });
+  w.answers.set(ada.profile, ['decline']);
+  await w.through('2027-01-01', '2027-01-04');
+  const give = (cents: number, ends: string | null) => w.pool.query(`insert into tuition_credits (family_id, location_id, amount_cents, remaining_cents, reason, note, expires_on) values ($1, 'waunakee', $2, $2, 'manual_staff', 'Helped at camp', $3)`, [ada.family, cents, ends]);
+  await give(3000, '2027-01-06');
+  await give(2000, null);
+  w.at('2027-01-05');
+  // The run of Jan 6 keeps both credits for Ada's older bill. On Jan 7, when it is tried, the first one has ended.
+  const { lines } = await page(ada);
+  const asked = lines.filter(line => line.day! < '2027-02-01').map(line => [line.day, line.who, line.amountCents]);
+  assert.deepEqual(asked, [['2027-01-06', 'Ben', 10000], ['2027-01-07', 'Ada', 8000], ['2027-01-09', 'Cy', 10000]]);
+  // The owner's "still to come" counts the first tries with the same amounts. Ada's is under Past due.
+  assert.deepEqual((await stillToCome(w.pool as any, ['waunakee'], '2027-01-05')).bills.map(bill => [bill.on, bill.name.split(' ')[0], bill.cents]), [['2027-01-06', 'Ben', 10000], ['2027-01-09', 'Cy', 10000]]);
+  await w.through('2027-01-05', '2027-01-10');
+  assert.deepEqual(w.charges.slice(1).map(charge => [charge.at, charge.cents]), asked.map(row => [row[0], row[2]]), 'and that is what the runs took');
+});
