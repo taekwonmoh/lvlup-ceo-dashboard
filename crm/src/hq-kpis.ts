@@ -381,8 +381,9 @@ async function loadUpcomingEvents(pool: SqlPool, scope: string[] | null, asOf: s
 //     program is one the member is enrolled in (plans.program via the active
 //     membership). class_templates.weekday is the getUTCDay() convention
 //     (0=Sunday … 6=Saturday), same as the rest of the scheduler.
-// Richer signals (exact per-session booking/attendance, upgrade tiers that
-// attend a base-program class) are a documented follow-up, not v1.
+// The weekly timetable only decides who is on the list. It does not know about holidays
+// or who is coming, so the "In class today" badge needs `inClass`: a booking in a class
+// that is still on that day, or a check-in that day.
 
 export type BirthdayClass = { title: string; program: string; startLocal: string | null };
 
@@ -399,6 +400,11 @@ export type BirthdayInClass = {
   turnsAge: number | null;
   /** The matching class template(s) that meet that day, for the "which class" line. */
   classes: BirthdayClass[];
+  /**
+   * True only when the student is booked into a class that is really on that day, or is
+   * already checked in. The weekly timetable alone does not know about closed days.
+   */
+  inClass: boolean;
 };
 
 /** Default heads-up window: today plus the next 6 days. Clamped to 1..31. */
@@ -523,6 +529,7 @@ export function birthdaysInClass(
         weekday: dow,
         turnsAge,
         classes,
+        inClass: false, // loadBirthdaysInClass fills this in from bookings and check-ins
       });
     }
   }
@@ -534,7 +541,30 @@ async function loadBirthdaysInClass(pool: SqlPool, scope: string[] | null, asOf:
     loadActiveMembersWithPrograms(pool, scope),
     loadActiveTemplates(pool, scope),
   ]);
-  return birthdaysInClass(members, templates, asOf, windowDays);
+  const rows = birthdaysInClass(members, templates, asOf, windowDays);
+  if (!rows.length) return rows;
+  const attending = await loadAttending(pool, rows.map(row => row.memberId), asOf, addDays(asOf, clampWindow(windowDays) - 1));
+  return rows.map(row => ({ ...row, inClass: attending.has(row.memberId + '|' + row.date) }));
+}
+
+/** The days these students are booked into a class that is still on, or checked in. */
+async function loadAttending(pool: SqlPool, memberIds: string[], from: string, through: string): Promise<Set<string>> {
+  const r = await pool.query(
+    `select b.member_id, to_char(cs.starts_at at time zone 'America/Chicago', 'YYYY-MM-DD') as day
+     from bookings b join class_sessions cs on cs.id = b.session_id
+     where b.member_id = any ($1::uuid[])
+       and b.status = 'booked'
+       and cs.status = 'scheduled'
+       and (cs.starts_at at time zone 'America/Chicago')::date between $2::date and $3::date
+     union
+     select a.member_id, to_char(a.attended_on, 'YYYY-MM-DD') as day
+     from attendance a
+     where a.member_id = any ($1::uuid[])
+       and a.status in ('present', 'late')
+       and a.attended_on between $2::date and $3::date`,
+    [memberIds, from, through],
+  );
+  return new Set(r.rows.map(row => String(row.member_id) + '|' + String(row.day)));
 }
 
 // ---------------------------------------------------------------------------
