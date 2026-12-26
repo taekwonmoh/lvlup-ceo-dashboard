@@ -77,8 +77,8 @@ const pickWhere = (details: Row | undefined) => ({
   ...(typeof details?.field === 'string' ? { field: details.field } : {}), ...(typeof details?.student === 'number' ? { student: details.student } : {}),
 });
 
-async function waiverReady(db: Sql): Promise<'ready' | 'at_school'> {
-  const found = (await loadWaiverText(db)).find(row => row.code === 'trial_class');
+async function waiverReady(db: Sql, locationId?: string | null): Promise<'ready' | 'at_school'> {
+  const found = (await loadWaiverText(db, locationId)).find(row => row.code === 'trial_class');
   return found && !isExampleText(found) ? 'ready' : 'at_school';
 }
 
@@ -141,7 +141,7 @@ async function bookedAnswer(pool: SqlPool, env: FirstClassRouteEnv, booked: Book
   return {
     ok: true, again: booked.again, ...(booked.changed ? { changed: true } : {}), event: booked.event,
     classes: booked.classes.map((row, student) => ({ student, startsAt: row.startsAt, endsAt: row.endsAt, program: row.program, ...(row.was ? { was: row.was } : {}), link: linkToken(env, row.bookingId) })),
-    told: { email: told.email, text: told.text }, waiver: await waiverReady(pool),
+    told: { email: told.email, text: told.text }, waiver: await waiverReady(pool, (await pool.query(`select location_id from bookings b join class_sessions s on s.id = b.session_id where b.id = $1`, [ids[0]])).rows[0]?.location_id),
   };
 }
 
@@ -152,7 +152,7 @@ async function waiver(pool: SqlPool, bookingId: string, ctx: { body: Row; client
   const { body } = ctx;
   const booking = await linkedBooking(pool, bookingId, now);
   if (booking.state !== 'booked') throw new CrmError(409, 'over', 'This class has started or was canceled. You can sign at the school.');
-  const templates = await loadWaiverText(pool);
+  const templates = await loadWaiverText(pool, booking.locationId);
   const template = templates.find(row => row.code === 'trial_class');
   if (!template || isExampleText(template)) throw new CrmError(409, 'example_text', 'You can sign the waiver when you arrive.');
   const version = template.versions.at(-1)!;

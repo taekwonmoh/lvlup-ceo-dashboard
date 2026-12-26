@@ -12,7 +12,10 @@ import { evaluateCoverage, loadCoverageInput, type MemberCoverage } from './waiv
 import { loadWaiverSettings, waiverEnforcementEnabled, waiverStatusBlocks } from './waiver-enforcement.ts';
 import { storeSignedRecords, type WaiverEnv } from './waiver-routes.ts';
 import { loadMembershipSignatures } from './waiver-signatures.ts';
-import { isExampleText, loadWaiverText, type WaiverTemplate, type WaiverVersion } from './waiver-text.ts';
+import {
+  WAIVER_TEXT_MAX, isExampleText, isLvlupWaiverSchool, isSchoolWaiver, loadWaiverLibrary, loadWaiverText,
+  schoolTexts, type WaiverTemplate, type WaiverVersion,
+} from './waiver-text.ts';
 
 type SignEngine = {
   isMinor: (person: Record<string, unknown>) => boolean;
@@ -39,7 +42,7 @@ export async function handleMemberWaivers(input: {
   try {
     if (parts[2] === 'missing') return await missingList(pool, actor, env, input.search.get('locationId') || '');
     if (parts[2] === 'settings') return method === 'GET' ? await readSettings(pool, env) : await saveSettings(pool, actor, env, body);
-    if (parts[2] === 'text') return method === 'GET' ? { status: 200, body: { templates: (await loadWaiverText(pool)).map(textView) } } : await publishText(pool, actor, parts[3], body);
+    if (parts[2] === 'text') return method === 'GET' ? { status: 200, body: { templates: (await loadWaiverLibrary(pool)).map(textView), textMax: WAIVER_TEXT_MAX } } : await publishText(pool, actor, parts[3], body);
     const memberId = assertUuid(parts[3]);
     if (method === 'GET') return await memberView(pool, actor, env, memberId);
     return await signAtDesk(pool, actor, memberId, body, input.clientIp);
@@ -109,12 +112,23 @@ async function visibleMember(db: Sql, actor: Actor, memberId: string, lock = fal
   return row;
 }
 
-function textView(template: WaiverTemplate) {
+function signView(template: WaiverTemplate) {
   const version = template.versions.at(-1)!;
   return {
     code: template.code, title: template.title, brand: template.brand, versionId: version.id, versionNumber: version.number, body: version.body, sections: version.sections,
     sample: isExampleText(template),
   };
+}
+
+function textView(template: WaiverTemplate) {
+  const shared = template.versions.filter(row => !row.locationId);
+  const version = (shared.length ? shared : template.versions).at(-1)!;
+  const view = {
+    code: template.code, title: template.title, brand: template.brand, versionId: version.id, versionNumber: version.number, body: version.body, sections: version.sections,
+    sample: isExampleText({ ...template, versions: shared.length ? shared : template.versions }),
+    perSchool: isSchoolWaiver(template.code),
+  };
+  return isSchoolWaiver(template.code) ? { ...view, schools: schoolTexts(template) } : view;
 }
 
 async function coverageOf(db: Sql, memberId: string): Promise<{ coverage: MemberCoverage | null; signed: Awaited<ReturnType<typeof loadMembershipSignatures>> }> {
@@ -129,7 +143,7 @@ async function memberView(pool: SqlPool, actor: Actor, env: WaiverEnv, memberId:
   const [settings, { coverage, signed }, templates, guardians] = [
     await loadWaiverSettings(pool),
     await coverageOf(pool, memberId),
-    await loadWaiverText(pool),
+    await loadWaiverText(pool, String(member.location_id)),
     (await pool.query(
       `select g.first_name, g.last_name from guardian_families gf join guardians g on g.id = gf.guardian_id where gf.family_id = $1 order by gf.role = 'payer' desc, g.first_name`,
       [member.family_id],
@@ -144,7 +158,7 @@ async function memberView(pool: SqlPool, actor: Actor, env: WaiverEnv, memberId:
       status,
       blocked: waiverEnforcementEnabled(env) && !settings.paused && waiverStatusBlocks(status, settings),
       guardians: guardians.map(row => [row.first_name, row.last_name].filter(Boolean).join(' ')).filter(Boolean),
-      needs: (coverage?.templates || []).filter(row => isOpen(row.status)).flatMap(row => templates.filter(t => t.code === row.templateCode).map(textView)),
+      needs: (coverage?.templates || []).filter(row => isOpen(row.status)).flatMap(row => templates.filter(t => t.code === row.templateCode).map(signView)),
       signed: signed.map(row => ({
         title: templates.find(t => t.code === row.templateCode)?.title || 'Waiver', signedOn: row.signedOn, recordId: row.recordId,
       })).sort((a, b) => String(b.signedOn).localeCompare(String(a.signedOn))),
@@ -161,7 +175,7 @@ async function signAtDesk(pool: SqlPool, actor: Actor, memberId: string, body: R
     const { coverage } = await coverageOf(client, memberId);
     const due = (coverage?.templates || []).filter(row => isOpen(row.status));
     if (!due.length) throw new CrmError(409, 'already_signed', 'This waiver is already signed.');
-    const templates = await loadWaiverText(client);
+    const templates = await loadWaiverText(client, String(member.location_id));
     if (due.some(row => templates.some(t => t.code === row.templateCode && isExampleText(t)))) {
       throw new CrmError(409, 'example_text', 'Ask the owner to add the school’s waiver first. Nothing was signed.');
     }
@@ -199,26 +213,39 @@ async function signAtDesk(pool: SqlPool, actor: Actor, memberId: string, body: R
 async function publishText(pool: SqlPool, actor: Actor, code: string, body: Record<string, any>) {
   assertAdmin(actor);
   const text = String(body.body || '').trim();
-  if (text.length < 40 || text.length > 8000) throw new CrmError(400, 'bad_text', 'The waiver needs between 40 and 8,000 characters.');
+  if (text.length < 40 || text.length > WAIVER_TEXT_MAX) throw new CrmError(400, 'bad_text', 'The waiver needs between 40 and 20,000 characters.');
+  const locationId = body.locationId == null || body.locationId === '' ? null : String(body.locationId);
+  if (locationId && (!isSchoolWaiver(code) || !isLvlupWaiverSchool(locationId))) {
+    throw new CrmError(400, 'bad_school', 'Only a LVLUP school can have its own trial or membership wording.');
+  }
   const saved = await withTx(pool, async client => {
     await client.query(`select code from waiver_templates where code = $1 for update`, [code]);
-    const template = (await loadWaiverText(client)).find(row => row.code === code);
-    if (!template) throw new CrmError(404, 'not_found', 'Not found.');
-    const now = template.versions.at(-1)!;
+    const library = (await loadWaiverLibrary(client)).find(row => row.code === code);
+    if (!library) throw new CrmError(404, 'not_found', 'Not found.');
+    const scoped = locationId
+      ? library.versions.filter(row => row.locationId === locationId)
+      : library.versions.filter(row => !row.locationId);
+    const fallback = library.versions.filter(row => !row.locationId);
+    const now = (scoped.length ? scoped : fallback).at(-1);
+    if (!now) throw new CrmError(404, 'not_found', 'Not found.');
     if (body.versionId !== now.id) throw new CrmError(409, 'text_changed', 'Someone else changed this waiver. Open it again.');
     const sections = now.sections.map(row => ({ ...row, body: String(body.sections?.[row.id] ?? row.body).trim() }));
-    if (sections.some(row => row.body.length < 8)) throw new CrmError(400, 'bad_text', 'Every section needs its wording.');
+    if (sections.some(row => row.body.length < 8 || row.body.length > WAIVER_TEXT_MAX)) throw new CrmError(400, 'bad_text', 'Every section needs its wording.');
     if (CONTACT.test([text, ...sections.map(row => row.body)].join('\n'))) throw new CrmError(400, 'phone_not_accepted', 'A waiver cannot include a phone number.');
-    const next: WaiverVersion = { id: `${code}-v${now.number + 1}`, number: now.number + 1, requireResign: body.requireResign === true, published: true, body: text, sections };
+    const number = (scoped.at(-1)?.number || 0) + 1;
+    const next: WaiverVersion = {
+      id: locationId ? `${code}-${locationId}-v${number}` : `${code}-v${number}`,
+      number, requireResign: body.requireResign === true, published: true, body: text, sections, locationId,
+    };
     await client.query(
-      `insert into waiver_template_versions (id, template_code, version_number, body, sections, require_resign, published) values ($1, $2, $3, $4, $5::jsonb, $6, true)`,
-      [next.id, code, next.number, next.body, JSON.stringify(sections), next.requireResign],
+      `insert into waiver_template_versions (id, template_code, version_number, body, sections, require_resign, published, location_id) values ($1, $2, $3, $4, $5::jsonb, $6, true, $7)`,
+      [next.id, code, next.number, next.body, JSON.stringify(sections), next.requireResign, locationId],
     );
     await client.query(
       `insert into audit_log (actor_email, action, entity_type, detail) values ($1, 'waiver_text_published', 'waiver_template', $2::jsonb)`,
-      [actor.email || null, JSON.stringify({ version: next.id })],
+      [actor.email || null, JSON.stringify({ version: next.id, locationId })],
     );
-    return textView({ ...template, versions: [...template.versions, next] });
+    return textView({ ...library, versions: [...library.versions, next] });
   });
   return { status: 201, body: { persisted: true, template: saved } };
 }

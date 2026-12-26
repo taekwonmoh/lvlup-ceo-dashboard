@@ -3084,8 +3084,22 @@ button.kpi { width: 100%; font: inherit; color: inherit; text-align: left; curso
 .matrix-cell span { font-size: 10px; font-weight: 700; color: var(--muted); }
 .matrix-cell.on { background: #dcfce7; color: #166534; border-color: #86efac; }
 .matrix-cell.on span { color: #166534; }
-.sign-scroll { max-height: 220px; overflow: auto; border: 1px solid var(--line); border-radius: 16px; padding: 12px 14px; background: #fff; margin: 8px 0 12px; }
+.waiver-wording, .waiver-editor, .waiver-pick { background: #fff; }
+.waiver-pick { border: 1px solid var(--line); border-radius: 16px; padding: 8px 10px 12px; }
+.waiver-schools { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 4px; }
+.waiver-editor { background: #fff; }
+.waiver-editor textarea { width: 100%; box-sizing: border-box; min-height: 220px; background: #fff; color: var(--fg); font: inherit; line-height: 1.45; border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+.waiver-count { margin: -4px 0 12px; }
+.sign-scroll { max-height: min(52vh, 420px); overflow: auto; border: 1px solid var(--line); border-radius: 16px; padding: 12px 14px; background: #fff; margin: 8px 0 12px; }
 .sign-scroll p { margin: 0 0 10px; }
+@media (min-width: 768px) and (max-width: 1180px) {
+  .waiver-editor textarea { min-height: 280px; }
+  .waiver-schools .chip { min-height: 44px; }
+}
+@media (min-width: 1181px) {
+  .waiver-editor { max-width: 760px; }
+  .waiver-editor textarea { min-height: 360px; }
+}
 .sign-pad { width: 100%; height: 150px; border: 1px dashed #cbd5e1; border-radius: 16px; background: #fff; touch-action: none; display: block; }
 .typed-sign { font-family: "Segoe Script", "Snell Roundhand", cursive; font-size: 28px; margin: 0; }
 .doc-card h3 { margin-top: 8px; }
