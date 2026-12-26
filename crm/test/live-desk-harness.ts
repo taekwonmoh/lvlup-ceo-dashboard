@@ -143,6 +143,11 @@ export function bootDesk(hash: string, first: Answer, width = 0, clock = '') {
     press(key: string) {
       for (const fn of handlers.keydown || []) fn({ key, target: { tagName: 'INPUT' }, preventDefault() {}, stopPropagation() {} });
     },
+    /** Tells the page that another tab changed what this browser saves. */
+    otherTab(change: (saved: { getItem: (key: string) => string | null; setItem: (key: string, value: string) => void }) => void) {
+      change(context.localStorage as ReturnType<typeof memory>);
+      for (const fn of onWindow.storage || []) fn({});
+    },
     /** Types in a box, flips a switch (boolean), or picks from a list. */
     type(act: string, attrs: Record<string, string>, value: string | boolean) {
       const box = typeof value === 'boolean';
