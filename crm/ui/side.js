@@ -494,6 +494,7 @@
   function onHash(event) {
     if (stepping() && event.newURL && event.newURL !== root.location.href) event.stopImmediatePropagation();
     else if (going) root.setTimeout(function () { going = false; }, 0); // after the page was opened
+    else if (stepping()) { var sheet = root.document.querySelector('.sheet-back'); if (sheet) sheet.click(); } // another address was typed: a form does not stay over that page
   }
 
   /* ---- taps and keys ---- */
