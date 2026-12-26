@@ -117,6 +117,7 @@
       card.checkinId = res.body.id || '';
       card.text = res.body.result === 'recorded' ? inText(res.body.checkedInAt) : 'Already in at ' + clock(res.body.checkedInAt);
       card.action = res.body.result === 'recorded' && card.checkinId ? 'undo' : '';
+      card.note = res.body.accessNote || '';
       draw(ctx);
       ctx.changed(who.id);
     });
@@ -162,7 +163,7 @@
       : card.action === 'again' ? '<button type="button" class="textbtn" data-act="ci-go"' + attrs(esc, { id: card.memberId, name: card.name, school: card.school }, card.sessionId) + '>Try again</button>'
       : card.action === 'anyway' ? '<button type="button" class="textbtn" data-act="ci-anyway"' + attrs(esc, { id: card.memberId, name: card.name, school: card.school }, card.sessionId) + '>Check in anyway</button>'
       : card.action === 'mark-anyway' ? '<button type="button" class="textbtn" data-act="ci-mark" data-came="1" data-anyway="1" data-booking="' + esc(card.bookingId) + '"' + attrs(esc, { id: card.memberId, name: card.name, school: card.school }) + '>Check in anyway</button>' : '';
-    return '<div class="ci-card ' + card.tone + '" role="' + (card.tone === 'bad' ? 'alert"><span>' : 'status"><span><strong>' + esc(card.name) + '</strong> ') + esc(card.text) + '</span>' +
+    return '<div class="ci-card ' + card.tone + '" role="' + (card.tone === 'bad' ? 'alert"><span>' : 'status"><span><strong>' + esc(card.name) + '</strong> ') + esc(card.text) + (card.note ? '<span class="ci-note">' + esc(card.note) + '</span>' : '') + '</span>' +
       '<span class="ci-acts">' + act + '<button type="button" class="textbtn" data-act="ci-close" data-id="' + esc(card.memberId) + '">Close</button></span></div>';
   }
 

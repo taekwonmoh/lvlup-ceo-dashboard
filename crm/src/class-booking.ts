@@ -6,6 +6,8 @@
 import { canSeeLocation, type Actor } from './auth.ts';
 import { bookedAgain, leaveCheckinToStaff } from './booking-again.ts';
 import { seatDecision } from './booking-capacity.ts';
+import { assertClassAccess, classAccessFor } from './class-access.ts';
+import { cancelMissed, fillClasses, lockForRoom, openSeats, settleWaitlist } from './class-seats.ts';
 import { assertBookingWindow, assertCancelWindow, loadSchoolBookingSettings, sessionWindowFromRow } from './booking-settings.ts';
 import { chicagoToday } from './dates.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
@@ -32,6 +34,7 @@ export async function bookMembersIntoClass(
   if (!memberIds.length) throw new CrmError(400, 'bad_booking', 'Choose who to book.');
   const family = platformRoleOf(actor) === 'family';
   try {
+    const movedUp = await settleWaitlist(pool, sessionId);
     return await withTx(pool, async client => {
       const found = await client.query(`select * from class_sessions where id = $1 for update`, [sessionId]);
       const session = found.rows[0];
@@ -55,13 +58,19 @@ export async function bookMembersIntoClass(
       }
       const rules = await classBookingRules(client, env, school, settings);
       const on = chicagoToday(new Date(session.starts_at));
+      const access = await classAccessFor(client, sessionId, memberIds, true);
       const results: Array<{ id: string; status: string }> = [];
       for (const memberId of memberIds) {
         const held = await client.query(
-          `select status from bookings where session_id = $1 and member_id = $2 and status in ('booked', 'waitlist') limit 1`,
+          `select id, status from bookings where session_id = $1 and member_id = $2 and status in ('booked', 'waitlist') limit 1`,
           [sessionId, memberId],
         );
-        if (held.rowCount) {
+        // They were waiting, and just got the seat that was open.
+        if (movedUp.has(memberId)) { results.push({ id: movedUp.get(memberId)!, status: 'booked' }); continue; }
+        const heldId = held.rowCount ? String(held.rows[0].id) : '';
+        // Waiting, with a seat open: they get it, or read why their membership cannot.
+        const takesSeat = access !== null && held.rows[0]?.status === 'waitlist' && await openSeats(client, sessionId) > 0;
+        if (heldId && !takesSeat) {
           throw new CrmError(409, 'already_booked', held.rows[0].status === 'waitlist' ? 'Already on the waitlist for this class.' : 'Already booked in this class.');
         }
         const again = await bookedAgain(client, sessionId, memberId, family);
@@ -82,6 +91,14 @@ export async function bookMembersIntoClass(
           asOf: chicagoToday(now),
           ...rules,
         });
+        await assertClassAccess(client, access, actor, memberId, body.accessReason, now);
+        if (takesSeat) {
+          await client.query(`update bookings set status = 'booked' where id = $1`, [heldId]);
+          await consumeSessionCredit(client, memberId, on, heldId);
+          if (again) await leaveCheckinToStaff(client, heldId);
+          results.push({ id: heldId, status: 'booked' });
+          continue;
+        }
         const seats = (await client.query(
           `select count(*) filter (where status = 'booked')::int as booked, count(*) filter (where status = 'waitlist')::int as waiting
              from bookings where session_id = $1`,
@@ -113,12 +130,17 @@ export async function bookMembersIntoClass(
  * Cancels one seat. A family can cancel its own child, staff only at their school, and
  * nobody can cancel a seat the student already used. Before class starts the class credit
  * goes back and the next person on the waitlist gets the seat.
+ *
+ * Where classes are limited by membership, staff can also cancel a missed class, so that it no
+ * longer uses up one of the week's classes. And a student who gets room in the week this way may
+ * move up in another class where they wait.
  */
 export async function cancelMemberBooking(pool: SqlPool, actor: Actor, bookingId: string, now: Date) {
   assertUuid(bookingId);
   const family = platformRoleOf(actor) === 'family';
   try {
     return await withTx(pool, async client => {
+      const waits = await lockForRoom(client, { bookingIds: [bookingId] });
       // Class row first, then the booking: the order every other booking path locks in.
       const session = (await client.query(
         `select s.* from class_sessions s join bookings b on b.session_id = s.id where b.id = $1 for update of s`,
@@ -138,6 +160,10 @@ export async function cancelMemberBooking(pool: SqlPool, actor: Actor, bookingId
         : canSeeLocation(actor, String(session.location_id));
       if (!mine) throw new CrmError(404, 'not_found', 'Not found.');
       if (booking.attended) throw new CrmError(409, 'already_attended', 'This student was checked in to the class, so it cannot be canceled.');
+      if (!family && (booking.status === 'released' || booking.status === 'no_show') && await cancelMissed(client, bookingId, String(session.id))) {
+        await fillClasses(client, waits);
+        return { status: 200, body: { cancelled: true, promotedBookingId: null } };
+      }
       if (booking.status !== 'booked' && booking.status !== 'waitlist') {
         return { status: 200, body: { cancelled: true, promotedBookingId: null } };
       }
@@ -148,6 +174,7 @@ export async function cancelMemberBooking(pool: SqlPool, actor: Actor, bookingId
         await returnSessionCredits(client, [bookingId]);
         if (session.status === 'scheduled') promoted = (await promoteEarliestWaitlist(client, String(session.id)))?.id || null;
       }
+      if (booking.status === 'booked') await fillClasses(client, waits);
       return { status: 200, body: { cancelled: true, promotedBookingId: promoted } };
     });
   } catch (err) {

@@ -121,6 +121,7 @@ import { handleReviewAutomation, isReviewAutomationPath } from '../../src/review
 import { handleIncidents, isIncidentsPath } from '../../src/incidents.ts';
 import { handleHouseholdDiscounts, isHouseholdDiscountsPath } from '../../src/household-discount-rules.ts';
 import { handleSchoolSettings, isSchoolSettingsPath } from '../../src/school-settings.ts';
+import { handleClassAccessSettings, isClassAccessSettingsPath } from '../../src/class-access-settings.ts';
 import { handleGiftcards, isGiftcardsPath } from '../../src/giftcards-store.ts';
 import { handleCardUpdateLinks, handlePublicCardUpdate, isCardUpdateLinksPath, isPublicCardUpdatePath } from '../../src/card-update-links.ts';
 import { handleCardRescue, handlePublicCardRescue, isCardRescuePath, isPublicCardRescuePath } from '../../src/card-rescue.ts';
@@ -2069,6 +2070,11 @@ export async function dispatchCrm(input: {
         pool: pool as unknown as SqlPool,
         env,
       });
+    }
+    // Settings, Memberships: what each plan gives, what kind each class is, and the switch
+    // for each LVLUP school. Before the Settings area, which owns the rest of this path.
+    if (isClassAccessSettingsPath(method, parts)) {
+      return await handleClassAccessSettings(pool as unknown as SqlPool, actor, method, parts, method === 'GET' ? {} : await readJson());
     }
     // The Settings area: one read per school, one partial save per section, and its
     // history. Gated by role and school inside, not by an env flag. Never charges or sends.

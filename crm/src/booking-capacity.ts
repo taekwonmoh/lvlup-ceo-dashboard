@@ -41,6 +41,8 @@ import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { holdBlocksVisit, membershipFrozenOn, staffOverrideRequested } from './hold-gate.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
+import { assertClassAccess, classAccessFor } from './class-access.ts';
+import { cancelMissed, fillClasses, lockForRoom, openSeats, settleWaitlist } from './class-seats.ts';
 import { familyHasLocationAccess, promoteEarliestWaitlist, returnSessionCredits } from './schedule-booking.ts';
 import { assertFamilyHomeSchoolClass } from './home-school.ts';
 import { waiverGate, type WaiverEnforcementEnv } from './waiver-enforcement.ts';
@@ -143,6 +145,7 @@ export async function bookClassSeat(pool: SqlPool, actor: Actor | null, body: Re
   const sessionId = assertUuid(String(body.sessionId || body.session_id || ''));
   const memberId = assertUuid(String(body.memberId || body.member_id || ''));
   try {
+    const movedUp = await settleWaitlist(pool, sessionId);
     return await withTx(pool, async (client: Sql) => {
       // Atomic last-seat guard: lock the session row so concurrent bookings on
       // the same session serialize. The second waiter blocks here until the first
@@ -172,6 +175,21 @@ export async function bookClassSeat(pool: SqlPool, actor: Actor | null, body: Re
       if (platformRoleOf(actor) !== 'family' && !await familyHasLocationAccess(client, memberId, school)) {
         throw new CrmError(403, 'no_location_access', 'That membership is not valid at this school.');
       }
+      const answer = (result: string, id: string) => ({
+        status: 201,
+        body: {
+          result,
+          id,
+          sessionId,
+          memberId,
+          locationId: school,
+          // Scheduling only: a reserved or waitlisted seat never charges.
+          charged: false,
+          sent: false,
+        },
+      });
+      // They were waiting, and just got the seat that was open.
+      if (movedUp.has(memberId)) return answer('booked', movedUp.get(memberId)!);
       const sessionOn = chicagoToday(new Date(session.rows[0].starts_at));
       const frozen = await membershipFrozenOn(client, memberId, sessionOn, school);
       const staffVisit = platformRoleOf(actor) !== 'family';
@@ -201,14 +219,24 @@ export async function bookClassSeat(pool: SqlPool, actor: Actor | null, body: Re
 
       // Double-book guard, inside the locked transaction: a member already holding
       // an active (booked or waitlist) seat for this session is refused.
+      const access = await classAccessFor(client, sessionId, [memberId], true);
       const held = await client.query(
         `select id, status from bookings where session_id = $1 and member_id = $2 and status in ('booked', 'waitlist') limit 1`,
         [sessionId, memberId],
       );
+      const again = !held.rowCount || held.rows[0].status === 'waitlist' ? await bookedAgain(client, sessionId, memberId, !staffVisit) : false;
       if (held.rowCount) {
+        const heldId = String(held.rows[0].id);
+        // Waiting, with a seat open: they get it, or read why their membership cannot.
+        if (access && held.rows[0].status === 'waitlist' && await openSeats(client, sessionId) > 0) {
+          await assertClassAccess(client, access, actor, memberId, body.accessReason);
+          await client.query(`update bookings set status = 'booked' where id = $1`, [heldId]);
+          if (again) await leaveCheckinToStaff(client, heldId);
+          return answer('booked', heldId);
+        }
         throw new CrmError(409, 'already_booked', 'That member is already on this class.');
       }
-      const again = await bookedAgain(client, sessionId, memberId, !staffVisit);
+      await assertClassAccess(client, access, actor, memberId, body.accessReason);
 
       const booked = await client.query(
         `select count(*)::int as n from bookings where session_id = $1 and status = 'booked'`,
@@ -242,19 +270,7 @@ export async function bookClassSeat(pool: SqlPool, actor: Actor | null, body: Re
         throw new CrmError(409, 'already_booked', 'That member is already on this class.');
       }
       if (again) await leaveCheckinToStaff(client, String(row.rows[0].id));
-      return {
-        status: 201,
-        body: {
-          result: String(row.rows[0].status),
-          id: String(row.rows[0].id),
-          sessionId,
-          memberId,
-          locationId: school,
-          // Scheduling only: a reserved or waitlisted seat never charges.
-          charged: false,
-          sent: false,
-        },
-      };
+      return answer(String(row.rows[0].status), String(row.rows[0].id));
     });
   } catch (err) {
     rethrowDb(err);
@@ -274,6 +290,7 @@ export async function cancelClassSeat(pool: SqlPool, actor: Actor | null, body: 
   const bookingId = assertUuid(String(body.bookingId || body.booking_id || ''));
   try {
     return await withTx(pool, async (client: Sql) => {
+      const waits = await lockForRoom(client, { bookingIds: [bookingId] });
       // Class row first, then the booking: the order every other booking path locks in.
       await client.query(`select id from class_sessions where id = (select session_id from bookings where id = $1) for update`, [bookingId]);
       // Lock the booking row so the cancel and the waitlist promotion cannot race
@@ -310,6 +327,8 @@ export async function cancelClassSeat(pool: SqlPool, actor: Actor | null, body: 
         promoted = seat?.id || null;
         await returnSessionCredits(client, [bookingId]);
       }
+      const missed = (found.status === 'released' || found.status === 'no_show') && platformRoleOf(actor) !== 'family';
+      if (wasBooked || (missed && await cancelMissed(client, bookingId, String(found.session_id)))) await fillClasses(client, waits);
       return {
         status: 200,
         body: {

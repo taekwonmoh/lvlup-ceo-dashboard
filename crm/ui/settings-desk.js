@@ -139,6 +139,9 @@
     if (again) again.focus();
   }
 
+  /** What the class limits on the Memberships page need from here. */
+  var tools = { redraw: redraw, problem: problem };
+
   /* ---- values ---- */
 
   function trimmed(number) { return String(Number(number.toFixed(3))); }
@@ -310,7 +313,8 @@
     }).join('');
     var dirty = changesOf(FIELDS[page], section.values, draft).any;
     return intro + '<div class="card set-card">' + rows + after + '</div>' +
-      saveBar(page, dirty, state(ctx.ui).busy, ctx.esc(sc.problems[page] || '')) + (page === 'memberships' ? link('What this school sells, and every price, is on the Memberships page.', '#memberships', 'Open memberships') : '');
+      saveBar(page, dirty, state(ctx.ui).busy, ctx.esc(sc.problems[page] || '')) + (page === 'memberships' ? link('What this school sells, and every price, is on the Memberships page.', '#memberships', 'Open memberships') +
+        (!section.goNinja && root.CrmClassLimits ? root.CrmClassLimits.html(ctx, sc, tools) : '') : '');
   }
 
   function connected(status, id) { return status.connections.some(function (row) { return row.id === id && row.connected; }); }
@@ -476,7 +480,7 @@
     if (MENU.some(function (row) { return row[0] === page; })) st.page = page;
     st.staff = null;
     st.login = null;
-    Object.keys(st.schools).forEach(function (key) { st.schools[key].status = ''; st.schools[key].history = null; });
+    Object.keys(st.schools).forEach(function (key) { st.schools[key].status = ''; st.schools[key].history = null; if (st.schools[key].limits) st.schools[key].limits.status = ''; });
   }
 
   function go(ctx, id) {
@@ -588,6 +592,7 @@
 
   /** Returns true when it handled the click. */
   function handle(act, el, ctx) {
+    if (String(act || '').indexOf('lim-') === 0 && root.CrmClassLimits && root.CrmClassLimits.handle(act, el, ctx, schoolState(ctx), tools)) return true;
     if (String(act || '').indexOf('set-') !== 0) return false;
     var st = state(ctx.ui);
     var sc = schoolState(ctx);
@@ -616,6 +621,7 @@
   /** Typing keeps the cursor: only the Save buttons and the worked example are touched. */
   function change(el, ctx, done) {
     var act = el.getAttribute && el.getAttribute('data-act');
+    if (act === 'lim-field' && root.CrmClassLimits && root.CrmClassLimits.change(el, ctx, schoolState(ctx), tools, done)) return true;
     if (!isField(act)) return false;
     var st = state(ctx.ui);
     var key = el.getAttribute('data-key');

@@ -10,9 +10,15 @@ export const BOOKED_AGAIN = 'booked_again';
 
 export const MARKED_ABSENT = 'The school marked this student as not at this class, so it cannot be booked again. If that is a mistake, ask the front desk.';
 
+/**
+ * SQL: staff marked this booking "Did not come". It stays so when they then cancel the booking, so that the
+ * missed class no longer uses up one of the week's classes (class-seats.ts, cancelMissed).
+ */
+export const DID_NOT_COME = (b: string) => `(${b}.status = 'no_show' or (${b}.status = 'cancelled' and ${b}.auto_checkin_at is not null and ${b}.auto_checkin_note is null))`;
+
 export async function markedAbsent(db: Sql, sessionId: string, memberId: string): Promise<boolean> {
   return Boolean((await db.query(
-    `select 1 from bookings where session_id = $1 and member_id = $2 and status = 'no_show' limit 1`, [sessionId, memberId],
+    `select 1 from bookings b where b.session_id = $1 and b.member_id = $2 and ${DID_NOT_COME('b')} limit 1`, [sessionId, memberId],
   )).rowCount);
 }
 

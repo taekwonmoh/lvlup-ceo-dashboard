@@ -46,6 +46,24 @@ test('a class list checks a student into that class', async () => {
   assert.equal(page.posts('/v1/checkins')[0].body.sessionId, CLASS);
 });
 
+test('a missed class that counts can be canceled on the class list, after a second press', async () => {
+  const SEAT = 'b0000000-0000-4000-8000-0000000000b7';
+  let gone = false;
+  const row = (over = {}) => ({ id: SEAT, memberId: ANA, firstName: 'Ana', lastName: '<b>Alder', status: 'released', checkedInAt: null, attendance: null, ...over });
+  const page = await desk('#today', call => call.path === `/v1/schedule/sessions/${CLASS}/roster` ? ok({ roster: gone ? [] : [row({ missed: true, accessNote: '' }), row({ id: 'x', memberId: 'x', firstName: 'Old', lastName: 'Way' })] })
+    : call.path === `/v1/bookings/${SEAT}/cancel` ? (gone = true, ok({ cancelled: true, promotedBookingId: null })) : undefined);
+  await page.click('class-open', { 'data-id': CLASS });
+  assert.equal(page.html().split('data-act="missed-ask"').length - 1, 1, 'only on the row the server marked');
+  assert.doesNotMatch(page.html(), /<b>Alder/);
+  await page.click('missed-ask', { 'data-id': SEAT });
+  assert.equal(page.posts(`/v1/bookings/${SEAT}/cancel`).length, 0);
+  assert.match(page.text(), /Cancel this booking\? Then it does not use up a class\./);
+  await page.click('missed-cancel', { 'data-id': SEAT });
+  assert.equal(page.posts(`/v1/bookings/${SEAT}/cancel`).length, 1);
+  assert.match(page.text(), /Booking canceled\. It does not use up a class now\./);
+  assert.doesNotMatch(page.html(), /missed-ask/);
+});
+
 test('the door desk finds a real student and checks them in', async () => {
   const page = await desk('#door', checkin(() => recorded));
   page.typeInto('ci-q', 'ald');
@@ -120,6 +138,29 @@ test('booking a student without a card asks for a reason, then sends it', async 
   await page.click('cb-book', { 'data-id': ANA });
   assert.deepEqual(page.posts(BOOK)[1].body, { memberId: ANA, overrideReason: 'Card is coming Friday' });
   assert.match(page.text(), /Booked:/);
+});
+
+test('a class past the membership asks for a short reason, and the reason goes with that class only', async () => {
+  const says = 'Ana Alder: Class 3 this week. The membership gives 2. Write a short reason to book anyway.';
+  const page = await booking(body => body.accessReason ? ok({ bookings: [{ id: 'b', status: 'booked' }] }, 201) : refuse(409, 'class_access_reason', says));
+  await page.click('cb-book', { 'data-id': ANA });
+  assert.ok(page.text().includes(says));
+  assert.match(page.text(), /Reason for the extra class.*Book anyway/);
+  await page.click('cb-book', { 'data-id': ANA });
+  assert.equal(page.posts(BOOK).length, 1, 'an empty reason is not sent');
+  page.fields['cb-limit'] = 'Makeup';
+  await page.click('cb-book', { 'data-id': ANA });
+  assert.deepEqual(page.posts(BOOK)[1].body, { memberId: ANA, accessReason: 'Makeup' });
+  assert.match(page.text(), /Booked:/);
+  assert.doesNotMatch(page.text(), /Reason for the extra class/);
+});
+
+test('a check-in past the membership is saved, and the note is shown beside it', async () => {
+  const page = await desk('#members', checkin(() => ({ ...recorded, body: { ...(recorded.body as object), accessNote: 'Class 3 this week. The <b>membership</b> gives 2.' } })));
+  await page.click('open', { 'data-id': ANA });
+  await page.click('ci-go', who);
+  assert.match(page.text(), /Ana Alder In at 4:32 PM/);
+  assert.match(page.html(), /class="ci-note">Class 3 this week\. The &lt;b&gt;/);
 });
 
 test('booking says waitlist, refused, or no answer exactly as the server did', async () => {

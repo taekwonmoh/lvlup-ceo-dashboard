@@ -15,6 +15,7 @@ import type { Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { assertStaff, canSeeLocation } from './auth.ts';
 import { isLocationId } from './automations.ts';
+import { fillClasses, lockForRoom } from './class-seats.ts';
 import { cancelLockedSession, restoreLockedSession, waitingFor } from './class-sessions.ts';
 import { chicagoToday } from './dates.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
@@ -288,6 +289,9 @@ const NOT_ON_SCHEDULE = 'No longer on the schedule';
  * longer runs is canceled and its bookings freed. Spots never drop below the people booked.
  */
 async function applyToFuture(db: Sql, actor: Actor, templateId: string, t: TemplateFields, from: string) {
+  const waits = await lockForRoom(db, { sessionIds: (await db.query(
+    `select id from class_sessions where template_id = $1 and occurrence_on >= $2::date and starts_at > now()`, [templateId, from],
+  )).rows.map(row => String(row.id)) });
   const rows = (await db.query(
     `select id, occurrence_on::text as on_day, status, detached, cancel_reason, location_id,
             starts_at <> (occurrence_on + $3::time) at time zone 'America/Chicago' as moves
@@ -338,6 +342,7 @@ async function applyToFuture(db: Sql, actor: Actor, templateId: string, t: Templ
     [update],
   );
   const added = await addSessions(db, templateId, dates);
+  await fillClasses(db, waits);
   return {
     changed: changed.rowCount || 0, added, canceled, people,
     keptLarger: changed.rows.filter(row => row.kept_larger === true).length,
@@ -431,7 +436,7 @@ export async function copyTemplates(env: ScheduleBuilderEnv, pool: SqlPool, acto
   if (!scheduleBuilderEnabled(env)) return { status: 200, body: { enabled: false, persisted: false } };
   try {
     return await withTx(pool, async db => {
-      await db.query(`select id from locations where id = $1 for update`, [toSchool]);
+      await db.query(`select id from locations where id = $1 for no key update`, [toSchool]);
       const source = (await db.query(`${SELECT_TEMPLATE} from class_templates where location_id = $1 and active order by start_local, title`, [fromSchool])).rows;
       let copied = 0;
       let sessions = 0;

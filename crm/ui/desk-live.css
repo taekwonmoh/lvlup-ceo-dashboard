@@ -26,7 +26,11 @@
 body[data-app="staff"] .roster-pane, body[data-app="staff"] :is(.drawer .panel, .ipad-split-detail) { padding-bottom: 92px; }
 body:has(.ci-bar) .toast-float { margin-bottom: 72px; }
 .ci-acts { display: inline-flex; align-items: center; gap: 12px; }
+.ci-note { display: block; color: var(--warn-ink); font-size: .85rem; font-weight: 500; }
 .ci-in { color: var(--green); font-weight: 600; white-space: nowrap; }
+.ci-missed { display: flex; flex-wrap: wrap; gap: 0 12px; align-items: center; padding: 4px 0 8px; border-bottom: 1px solid var(--line); color: var(--warn-ink); font-size: .85rem; }
+.ci-row:has(+ .ci-missed) { border-bottom: 0; }
+.ci-missed .textbtn { min-height: 44px; }
 .ci-row { display: flex; gap: 12px; align-items: center; justify-content: space-between; min-height: 48px; padding: 6px 0; border-bottom: 1px solid var(--line); }
 /* One height before, during and after a check-in, when the time comes under the name. */
 :is(.home-class-list, .roster-pane) > .ci-row { box-sizing: border-box; min-height: 64px; padding: 2px 0; }
