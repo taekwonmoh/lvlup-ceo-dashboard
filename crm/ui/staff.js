@@ -779,7 +779,8 @@
     if (!nav.queued) nav.y = window.scrollY;
     // The same student, class or event stays where it was read to. The payment sheet starts each step at its top.
     var panelOf = { '.drawer .panel': ui.drawer, '.roster-sheet .panel': ui.classOpen, '.event-sheet .panel': ui.eventFocus,
-      '.ipad-split-detail': ui.tab === 'schedule' ? ui.classOpen : ui.drawer, '.ipad-split-master': [ui.tab, ui.peopleView, ui.pipelineBucket].join(' ') };
+      '.ipad-split-detail': ui.tab === 'schedule' ? ui.classOpen : ui.drawer, '.ipad-split-master': [ui.tab, ui.peopleView, ui.pipelineBucket].join(' '),
+      '.cmd-list': 'find ' + (ui.cmdQuery || ''), '.roster-hits': ui.rosterFind && ui.rosterFind.hits };
     var keepPanels = Object.keys(panelOf).concat(ui.holdScroll ? ['.mp-sheet .panel'] : []).map(function (sel) {
       var panel = panelOf[sel] === (ui.panelOf || {})[sel] ? document.querySelector(sel) : null;
       return [sel, panel ? panel.scrollTop : -1];
@@ -796,19 +797,19 @@
       return;
     }
     var pmTyped = ui.pmSheet ? readPaymentFields() : null;
-    document.getElementById('app').innerHTML =
     var noteAt = noteCursor();
+    document.getElementById('app').innerHTML =
       (liveDesk() ? uiLib.header('staff').replace('class="utility"', 'class="utility desk-title"') : uiLib.header('staff')) +
       schoolBar() +
       '<div class="desk">' + staffRail() + '<main class="desk-main">' +
-      uiLib.toast(ui.toast) + checkInCard('page') +
+      uiLib.toast(ui.toast) +
       screen() +
       '</main></div>' +
       '<nav class="bottom staff-tabs" aria-label="Front desk">' +
       bottomNav() +
       '</nav>' + composeFab() + moreSheet() + connectSheet() +
       // From the back to the front: the class list or event, the student opened from it, then payments and messages.
-      classRosterSheet() + eventDetailSheet() + drawer() + walkinPaymentSheet() + qboDrawer() +
+      classRosterSheet() + eventDetailSheet() + drawer() + checkInBar() + walkinPaymentSheet() + qboDrawer() +
       (window.CrmTransactions ? window.CrmTransactions.dialog(moneyCtx()) : '') +
       (window.CrmBillingRun ? window.CrmBillingRun.dialog(moneyCtx()) : '') +
       composeSheet() +
@@ -816,8 +817,8 @@
       cmdPalette() +
       (window.CrmStudio ? window.CrmStudio.bubbleHtml(studioCtx()) : '');
     if (pmTyped) restorePaymentFields(pmTyped);
-    if (liveDesk() && ui.tab === 'today' && window.CrmLiveHome) window.CrmLiveHome.measure(document);
     if (noteAt) noteCursor(noteAt);
+    if (liveDesk() && ui.tab === 'today' && window.CrmLiveHome) window.CrmLiveHome.measure(document);
     document.querySelectorAll('.roster-select-page').forEach(function (box) {
       box.indeterminate = box.getAttribute('data-mixed') === '1';
     });
@@ -1073,12 +1074,12 @@
     };
   }
 
-  /** The result shows once: at the top of the open profile (it names the student, who may be someone
-   * else found with Find), in the open class, or at the top of the page. */
-  function checkInCard(where) {
+  /** The result of a check-in, in one place for every page: a bar over the bottom of the screen. It names the
+   * student, who may be someone else found with Find. Another page starts without the good results of the last. */
+  function checkInBar() {
     if (!liveDesk() || !window.CrmCheckIn) return '';
-    var place = ui.cmdOpen ? 'find' : ui.drawer ? 'drawer' : classById(ui.classOpen) ? 'class' : 'page';
-    return place === where ? window.CrmCheckIn.cardHtml(esc) : '';
+    if (ui.checkInTab !== ui.tab) { ui.checkInTab = ui.tab; window.CrmCheckIn.settle(); }
+    return window.CrmCheckIn.barHtml(esc, ui.cmdOpen ? 'find' : ui.drawer || ui.eventFocus || classById(ui.classOpen) ? 'sheet' : 'page');
   }
 
   /* ---- Pages that live in their own files (see ui/HOOKS.md) ----
@@ -1646,7 +1647,7 @@
     // A failed roster or search is not "nothing matches". Say so, and offer the retry.
     var rosterFailed = (ui.cmdQuery || '').trim() && liveDesk() && ui.liveMembersState === 'error' ? liveRosterStatusHtml()
       : liveDesk() && ui.memberSearchState === 'error' ? '<p class="info-error" role="alert">The search did not load, so some people may be missing. <button type="button" class="textbtn" data-act="cmd-again">Try again</button></p>' : '';
-    return '<div class="cmd-layer"><button type="button" class="cmd-back" data-act="cmd-close" aria-label="Close search"></button><div class="cmd-panel" role="dialog" aria-modal="true" aria-label="Search"><div class="cmd-top"><label for="cmd-q">Find a student or a page</label><button type="button" class="textbtn" data-act="cmd-close">Close</button></div><input id="cmd-q" value="' + esc(ui.cmdQuery || '') + '" placeholder="' + (liveDesk() ? 'Name, phone, or page' : 'Riley, Schedule, Pro Shop') + '" autocomplete="off" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="cmd-list" aria-activedescendant="cmd-row-' + (ui.cmdActive || 0) + '">' + checkInCard('find') + rosterFailed + '<div class="cmd-list" id="cmd-list" role="listbox" aria-label="Results">' + list + '</div><p class="meta cmd-hint">Enter opens the student. Esc closes.</p></div></div>';
+    return '<div class="cmd-layer"><button type="button" class="cmd-back" data-act="cmd-close" aria-label="Close search"></button><div class="cmd-panel" role="dialog" aria-modal="true" aria-label="Search"><div class="cmd-top"><label for="cmd-q">Find a student or a page</label><button type="button" class="textbtn" data-act="cmd-close">Close</button></div><input id="cmd-q" value="' + esc(ui.cmdQuery || '') + '" placeholder="' + (liveDesk() ? 'Name, phone, or page' : 'Riley, Schedule, Pro Shop') + '" autocomplete="off" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="cmd-list" aria-activedescendant="cmd-row-' + (ui.cmdActive || 0) + '">' + rosterFailed + '<div class="cmd-list" id="cmd-list" role="listbox" aria-label="Results">' + list + '</div><p class="meta cmd-hint">Enter opens the student. Esc closes.</p></div></div>';
   }
 
   /** From Find, the student opens over the page you are on, so Back returns to it. */
@@ -1688,6 +1689,12 @@
     if (!box || !box.focus) return;
     box.focus();
     try { box.setSelectionRange(box.value.length, box.value.length); } catch (err) { /* older browsers */ }
+  }
+
+  /** The row the arrow keys are on, when the list is longer than its box. */
+  function seeActive() {
+    var row = document.querySelector('.cmd-hit.on');
+    if (row && row.scrollIntoView) row.scrollIntoView({ block: 'nearest' });
   }
 
   function showAllFound() {
@@ -4224,13 +4231,6 @@
     return (list || []).filter(function (row) { return row.pinned && row.id !== exceptId; }).length;
   }
 
-  function notesSection(who) {
-    var list = notesFor(who);
-    var rows = orderedNotes(list || []);
-    var cards = rows.map(function (row) {
-      var editing = ui.noteEditId === row.id;
-      var badge = row.source === 'gymdesk_import' ? '<span class="badge">Imported from GymDesk</span> ' : '';
-      var when = noteStamp(row);
   /** What is typed in a note box, until the server has it. The page is drawn again while somebody writes. */
   function noteTyped(id) { return (ui.noteDrafts || {})[id]; }
   function noteDone(id, text) { if (ui.noteDrafts && (text == null || (ui.noteDrafts[id] || '').trim() === text)) delete ui.noteDrafts[id]; }
@@ -4253,6 +4253,13 @@
     return null;
   }
 
+  function notesSection(who) {
+    var list = notesFor(who);
+    var rows = orderedNotes(list || []);
+    var cards = rows.map(function (row) {
+      var editing = ui.noteEditId === row.id;
+      var badge = row.source === 'gymdesk_import' ? '<span class="badge">Imported from GymDesk</span> ' : '';
+      var when = noteStamp(row);
       var meta = noteAuthor(row) + (when ? ' · ' + when : '');
       var body = editing
         ? '<label>Edit note<textarea id="note-edit-body" rows="4" data-note-for="' + esc(row.id) + '">' + esc(noteTyped(row.id) == null ? row.body : noteTyped(row.id)) + '</textarea></label>' +
@@ -4442,7 +4449,7 @@
     var oldHead = '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(shown.name) + '</h1><p class="lede">' + esc([who.programLabel || who.program, uiLib.school(who.school).name].filter(Boolean).join(' · ') + statusBit(desk && desk.profile && desk.profile.status === 'hold' ? 'hold' : status)) + '</p></div></div>' +
       '<div class="profile-bar">' + (who.school ? window.CrmCheckIn.buttonHtml(esc, { id: who.id, name: shown.name, school: who.school }, { cls: 'big primary' }) : '') + '</div>';
     return '<div class="sheet-pin">' + (pinned ? '<div class="pin-note">Pinned note · ' + esc(pinned.body) + '</div>' : '<span></span>') +
-      '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button></div>' + checkInCard('drawer') +
+      '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button></div>' +
       (top ? top.html(memberTopCtx(), shown, desk) : oldHead) +
       (ui.memberDeskError ? tryAgainHtml(ui.memberDeskError, 'retry-profile') : '') +
       '<div class="profile-bar">' +
@@ -5335,6 +5342,7 @@
       (find.state === 'error' ? tryAgainHtml('The search did not load.', 'roster-find') : '') +
       (find.state === 'ready' && !hits ? '<p class="quiet">No student matches' + esc(place) + '.</p>' : '') +
       (hits ? '<div class="stack roster-hits">' + hits + '</div>' : '') +
+      (find.hits && find.hits.length >= 10 ? '<p class="quiet">The first ' + find.hits.length + '. Type more of the name.</p>' : '') +
       (school && several && find.q.trim().length > 1 && !find.all ? '<button type="button" class="textbtn" data-act="roster-everywhere" data-event="' + esc(row.id) + '">Look at my other schools too</button>' : '');
   }
 
@@ -5343,7 +5351,6 @@
     if (!find) return;
     var row = catalogEvents().filter(function (item) { return item.id === find.event; })[0] || {};
     var seq = find.seq += 1;
-      (find.hits && find.hits.length >= 10 ? '<p class="quiet">The first ' + find.hits.length + '. Type more of the name.</p>' : '') +
     if (find.q.trim().length < 2) { find.hits = null; find.state = ''; keepTyping(); return; }
     // Drawn again when the answer comes, not on every letter.
     if (!find.hits) { find.state = 'loading'; }
@@ -6288,7 +6295,6 @@
     return '<div class="roster-pane"><div class="split"><h2>' + esc(cls.title) + '</h2>' +
       '<button type="button" class="sheet-close" data-act="class-close">' + uiLib.icon('x') + ' Close</button></div>' +
       '<p class="lede">' + esc(rules.prettyDate(cls.date) + ' · ' + rules.prettyTime(cls.time) + ' · ' + uiLib.school(cls.locationId).name) + '</p>' +
-      checkInCard('class') +
       (ownList ? '' : '<p class="meta">' + (liveDesk() ? signupCounts(cls).enrolled + ' booked' + (signupCounts(cls).capacity ? ', room for ' + signupCounts(cls).capacity : '') + '.' : roster.counts.enrolled + ' of ' + roster.counts.capacity + ' enrolled. Sample names.') + '</p>') +
       classComposeActions(cls) +
       (ownList ? ownList.html(cls, classListCtx(isIpadLandscape() && ui.tab === 'schedule' ? 'side' : 'sheet')) : liveDesk() ? liveRosterHtml(cls) : '<ul class="roster-list">' + names + '</ul>' + wait) +
@@ -11415,6 +11421,7 @@
               toast('bad', (res.body && res.body.error && res.body.error.message) || 'That note could not be saved.');
               return;
             }
+            noteDone(act === 'note-add' ? noteWho.id : noteId, noteText);
             ui.noteEditId = '';
             toast('ok', act === 'note-add' ? 'Note added.' : 'Note saved.');
             loadMemberNotes(noteWho);
@@ -11423,7 +11430,6 @@
         }
         if (!ui.profileNotes[noteWho.id]) ui.profileNotes[noteWho.id] = [];
         if (act === 'note-add') {
-            noteDone(act === 'note-add' ? noteWho.id : noteId, noteText);
           ui.profileNotes[noteWho.id].unshift({
             id: 'local-' + Date.now(),
             body: noteText,
@@ -11435,6 +11441,7 @@
             createdAt: new Date().toISOString(),
           });
         } else if (noteRow) noteRow.body = noteText;
+        noteDone(act === 'note-add' ? noteWho.id : noteId);
         ui.noteEditId = '';
         syncNoteBanner(noteWho);
         toast('ok', act === 'note-add' ? 'Note added in this preview.' : 'Note saved in this preview.');
@@ -11443,7 +11450,6 @@
         return;
       }
       if (!noteRow && !liveNotes) return;
-        noteDone(act === 'note-add' ? noteWho.id : noteId);
       if (act === 'note-pin') {
         var nextPin = !(noteRow && noteRow.pinned);
         if (nextPin && pinnedNoteCount(noteList, noteId) >= 3) {
@@ -12879,6 +12885,7 @@
     if (window.CrmGrowth) window.CrmGrowth.move(event.dataTransfer.getData('text/plain'), col.getAttribute('data-stage'), studioCtx());
   });
   document.getElementById('app').addEventListener('input', function (event) {
+    if (noteInput(event.target)) return;
     if (window.CrmMemberInfo && window.CrmMemberInfo.onInput(event.target, ui)) return;
     if (window.CrmMemberEdit && window.CrmMemberEdit.onInput(event.target, ui)) return;
     if (window.CrmClassBook && window.CrmClassBook.onInput(event.target, ui)) return;
@@ -12887,7 +12894,6 @@
     if (event.target.id === 'pm-card-exp') { typeExpiry(event.target); return; }
     if (window.CrmCheckIn && window.CrmCheckIn.onInput(event.target, checkInCtx())) return;
     if (membersList() && membersList().onInput && membersList().onInput(event.target, membersListCtx())) return;
-    if (noteInput(event.target)) return;
     if (ui.tab === 'pos' && window.CrmPosDesk && window.CrmPosDesk.onInput(event)) {
       ui.holdScroll = true;
       render();
@@ -13402,6 +13408,7 @@
       ui.cmdActive = Math.min(results.length - 1, ui.cmdActive + 1);
       ui.holdScroll = true;
       render();
+      seeActive();
       return;
     }
     if (key === 'ArrowUp') {
@@ -13409,6 +13416,7 @@
       ui.cmdActive = Math.max(0, ui.cmdActive - 1);
       ui.holdScroll = true;
       render();
+      seeActive();
       return;
     }
     if (key === 'Enter' && results.length) {

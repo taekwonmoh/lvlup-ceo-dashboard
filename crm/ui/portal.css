@@ -4177,7 +4177,6 @@ body[data-app="staff"] .cmd-person > .ci-in { flex: none; padding-right: 8px; }
 body[data-app="staff"] .cmd-hit .badge { margin-left: 4px; padding: 1px 8px; background: var(--ice); vertical-align: 1px; }
 body[data-app="staff"] .cmd-top { display: flex; justify-content: space-between; align-items: center; }
 body[data-app="staff"] .cmd-top .textbtn { min-height: 44px; }
-body[data-app="staff"] .cmd-panel .ci-card { margin: 8px 0 0; }
 body[data-app="staff"] .cmd-hint { margin: 8px 0 0; }
 body[data-app="staff"] .cmd-hit.on,
 body[data-app="staff"] .cmd-hit:hover,
@@ -4185,7 +4184,8 @@ body[data-app="staff"] .cmd-hit:focus-visible { background: var(--ice); outline:
 @media (max-width: 767px) {
   /* On a phone the keyboard takes the bottom half, so Find starts at the top. */
   body[data-app="staff"] .cmd-panel { margin-top: 12px; }
-  body[data-app="staff"] .cmd-list { max-height: calc(100vh - 210px); max-height: calc(100dvh - 210px); }
+  /* It ends above the check-in bar. */
+  body[data-app="staff"] .cmd-list { max-height: calc(100vh - 226px); max-height: calc(100dvh - 226px); }
 }
 @media (hover: none) { body[data-app="staff"] .cmd-hint { display: none; } }
 @media (max-width: 700px) {

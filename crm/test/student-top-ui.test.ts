@@ -138,3 +138,54 @@ test('the family’s own messages are on the page, and nobody else’s', async (
   assert.match(part, /By student/);
   assert.doesNotMatch(part, /Other family/);
 });
+
+test('Check in all is only for this school. A sister at another school keeps her own button', async () => {
+  const taken: string[] = [];
+  const page = await open(pack(), call => {
+    if (call.path === '/v1/staff/me') return ok({ email: 'kim@example.test', name: 'Kim', role: 'staff', locationIds: ['waunakee', 'deforest'], allSchools: false });
+    if (call.method === 'POST' && call.path === '/v1/checkins') { taken.push((call.body as any).memberId); return ok({ result: 'recorded', id: 'c', checkedInAt: TODAY + 'T22:32:00.000Z' }); }
+    return undefined;
+  });
+  assert.match(top(page), /Fay LVLUP DeForest Check in|Fay DeForest Check in/);
+  assert.match(top(page), /Check in all 2/);
+  await page.click('mt-all');
+  assert.deepEqual(taken, [ANA, ABE]);
+});
+
+test('a note being written stays through a check-in, belongs to one student, and goes when it is saved', async () => {
+  let refuse = true;
+  const page = await open(pack(), call => call.method === 'POST' && call.path === '/v1/checkins' ? ok({ result: 'recorded', id: 'c', checkedInAt: TODAY + 'T22:32:00.000Z' })
+    : call.method === 'POST' && call.path.endsWith('/notes') ? (refuse ? { status: 500, body: {} } : ok({ id: 'n9' })) : undefined);
+  const box = () => /<textarea id="note-add-body"[^>]*>([^<]*)</.exec(drawer(page))?.[1];
+  page.typeInto('note-add-body', 'Mom called <b>', { 'data-note-for': ANA });
+  await page.click('ci-go', { 'data-id': ABE, 'data-name': 'Abe Alder', 'data-school': 'waunakee' });
+  assert.equal(box(), 'Mom called &lt;b&gt;');
+  await page.click('open', { 'data-id': ABE });
+  assert.equal(box(), '');
+  await page.click('open', { 'data-id': ANA });
+  await page.click('note-add');
+  assert.equal(box(), 'Mom called &lt;b&gt;', 'not saved, so not gone');
+  refuse = false;
+  await page.click('note-add');
+  assert.equal(box(), '');
+});
+
+test('a student without a belt is told as that, not as "Member"', async () => {
+  const page = await open(pack({ profile: { ...PROFILE, rank: '' } }), call => call.path === '/v1/members' ? ok({ members: [{ id: ANA, firstName: 'Ana', lastName: 'Alder', locationId: 'waunakee', status: 'active' }] }) : undefined);
+  const belt = drawer(page).split('id="part-belt"')[1].split('<h2')[0].split('id="part-payments"')[0];
+  assert.match(belt, /No belt on file\./);
+  assert.doesNotMatch(belt, /Member/);
+});
+
+test('the bar keeps a check-in that failed, and drops a good one on another page', async () => {
+  let fails = true;
+  const page = await open(pack(), call => call.path === '/v1/checkins' ? (fails ? { status: 500, body: {} } : ok({ result: 'recorded', id: 'c', checkedInAt: TODAY + 'T22:32:00.000Z' })) : undefined);
+  const bar = () => (page.html().split('class="ci-bar"')[1] || '').split('class="cmd-layer"')[0].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+  await page.click('ci-go', { 'data-id': ANA, 'data-name': 'Ana Alder', 'data-school': 'waunakee' });
+  fails = false;
+  await page.click('ci-go', { 'data-id': ABE, 'data-name': 'Abe Alder', 'data-school': 'waunakee' });
+  assert.match(bar(), /Ana Alder was not checked in\. Try again Close Abe Alder In at 4:32 PM Undo Close/);
+  await page.click('open-pos');
+  assert.match(bar(), /Ana Alder was not checked in/);
+  assert.doesNotMatch(bar(), /Abe/);
+});

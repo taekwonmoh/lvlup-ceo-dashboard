@@ -33,7 +33,8 @@ test('Enter opens the student and checks nobody in; Check in is its own button w
   await page.find('alder');
   await page.click('ci-go', { 'data-id': CAL, 'data-name': 'Cal Alder', 'data-school': 'verona' });
   assert.deepEqual(page.posts('/v1/checkins').map(row => row.body), [{ memberId: CAL, locationId: 'verona', source: 'staff' }]);
-  assert.match(page.html(), /class="cmd-layer"[\s\S]*Cal Alder[\s\S]*In at 4:32 PM[\s\S]*data-act="ci-undo"/);
+  assert.match(page.html(), /class="cmd-layer"[\s\S]*Cal Alder[\s\S]*In at 4:32 PM/);
+  assert.match(page.html(), /class="ci-bar" data-over="find">[\s\S]*Cal Alder[\s\S]*In at 4:32 PM[\s\S]*data-act="ci-undo"/, 'the result and Undo are in the bar, not above the list');
 });
 
 test('Find shows eight people, then all of them, and says who left and who is a lead', async () => {

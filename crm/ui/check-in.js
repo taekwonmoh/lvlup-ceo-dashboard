@@ -4,8 +4,10 @@
   var here = {};      // member id -> { at } for today
   var hereOn = '';    // the day `here` is about
   var busy = {};      // member id -> true while the server is asked
-  var cards = [];     // what the server said, newest check-in only, or one for each child of "Check in all":
-                      // { memberId, name, tone, text, action, sessionId, school, checkinId }
+  var cards = [];     // the result bar: the newest check-in, or one for each child of "Check in all", and every one that failed.
+                      // { memberId, name, tone ('wait', 'ok' or 'bad'), text, action, sessionId, school, checkinId }
+  var STAYS = 60000;  // a good result leaves by itself after a minute
+  var leaving = null;
   var door = { q: '', hits: null, state: '', seq: 0 };
 
   var STATUS = { hold: 'on hold', cancelled: 'canceled' };
@@ -22,7 +24,25 @@
     return clock(at) ? 'In at ' + clock(at) : 'Came today';
   }
 
-  function draw(ctx) { ctx.ui.holdScroll = true; ctx.render(); }
+  function draw(ctx) { ctx.ui.holdScroll = true; ctx.render(); leaveLater(); }
+
+  /** Takes the bar off the page itself. Drawing the page again could wipe what somebody is typing. */
+  function leaveLater() {
+    clearTimeout(leaving);
+    leaving = null;
+    if (!cards.some(function (row) { return row.tone === 'ok'; })) return;
+    leaving = setTimeout(function () {
+      var bar = root.document && root.document.querySelector('.ci-bar');
+      if (bar && bar.contains(root.document.activeElement)) { leaveLater(); return; }
+      settle();
+      if (bar && !cards.length) bar.remove();
+      else if (bar) [].slice.call(bar.querySelectorAll('.ci-card.ok')).forEach(function (row) { row.remove(); });
+    }, STAYS);
+    if (leaving && leaving.unref) leaving.unref(); // the tests run without a browser
+  }
+
+  /** Good results are done with. One that failed stays until somebody closes it or it works. */
+  function settle(exceptId) { cards = cards.filter(function (row) { return row.tone === 'bad' && row.memberId !== exceptId; }); }
 
   /** Someone at the desk is still typing when an answer lands. Leave the cursor where it was. */
   function drawTyping(ctx) {
@@ -73,15 +93,19 @@
     opts = opts || {};
     if (!who || !who.id || busy[who.id]) return;
     busy[who.id] = true;
-    if (!opts.together) cards = [];
+    if (!opts.together) settle(who.id);
+    // The bar is there from the tap on, so nothing comes up under the next tap when the answer lands.
+    put({ memberId: who.id, name: who.name, tone: 'wait', text: 'Checking in…' });
     draw(ctx);
     var body = { memberId: who.id, locationId: who.school, source: 'staff' };
     if (opts.sessionId) body.sessionId = opts.sessionId;
     if (opts.anyway) body.checkinOverride = true;
     ctx.api('/v1/checkins', { method: 'POST', body: body }).then(function (res) {
       delete busy[who.id];
-      var card = put({ memberId: who.id, name: who.name, school: who.school, sessionId: opts.sessionId || '' });
+      var card = { memberId: who.id, name: who.name, school: who.school, sessionId: opts.sessionId || '' };
       var saved = res.ok && res.body && (res.body.result === 'recorded' || res.body.result === 'duplicate');
+      // Another student was tapped since. The time in the list says this one is in, and the bar is about the newest.
+      if (!saved || cardOf(who.id)) put(card);
       if (!saved) {
         var why = reasonFor(res, who.name, ctx.school(who.school).name);
         card.tone = 'bad'; card.text = why.text; card.action = why.action || '';
@@ -100,7 +124,8 @@
 
   /** One request for each child. Each has its own answer and its own Undo. */
   function startAll(ctx, people) {
-    cards = [];
+    settle();
+    (people || []).filter(function (who) { return !busy[who.id]; }).forEach(function (who) { put({ memberId: who.id, name: who.name, tone: 'wait', text: 'Checking in…' }); });
     (people || []).forEach(function (who) { start(ctx, who, { together: true }); });
   }
 
@@ -127,10 +152,13 @@
     return ' data-id="' + esc(who.id) + '" data-name="' + esc(who.name) + '" data-school="' + esc(who.school) + '"' + (sessionId ? ' data-session="' + esc(sessionId) + '"' : '');
   }
 
-  /** The result. Every version names the student. */
-  function cardHtml(esc) { return cards.map(function (card) { return oneCard(esc, card); }).join(''); }
+  /** The results, in a bar over the bottom of the screen. It takes no room in the page, so no list moves under a finger.
+   * over: 'page', 'sheet' (a class, an event or a student is open) or 'find'. Every version names the student. */
+  function barHtml(esc, over) {
+    return cards.length ? '<div class="ci-bar" data-over="' + (over || 'page') + '">' + cards.map(function (card) { return oneCard(esc, card); }).join('') + '</div>' : '';
+  }
   function oneCard(esc, card) {
-    var act = card.action === 'undo' ? '<button type="button" class="textbtn" data-act="ci-undo" data-id="' + esc(card.memberId) + '">Undo</button>'
+    var act = card.action === 'undo' ? '<button type="button" class="textbtn" data-act="ci-undo" data-id="' + esc(card.memberId) + '"' + (busy[card.memberId] ? ' disabled' : '') + '>Undo</button>'
       : card.action === 'again' ? '<button type="button" class="textbtn" data-act="ci-go"' + attrs(esc, { id: card.memberId, name: card.name, school: card.school }, card.sessionId) + '>Try again</button>'
       : card.action === 'anyway' ? '<button type="button" class="textbtn" data-act="ci-anyway"' + attrs(esc, { id: card.memberId, name: card.name, school: card.school }, card.sessionId) + '>Check in anyway</button>'
       : card.action === 'mark-anyway' ? '<button type="button" class="textbtn" data-act="ci-mark" data-came="1" data-anyway="1" data-booking="' + esc(card.bookingId) + '"' + attrs(esc, { id: card.memberId, name: card.name, school: card.school }) + '>Check in anyway</button>' : '';
@@ -185,7 +213,7 @@
   function mark(ctx, who, bookingId, came, anyway) {
     if (!bookingId || busy[who.id]) return;
     busy[who.id] = true;
-    cards = [];
+    settle(who.id);
     draw(ctx);
     ctx.api('/v1/schedule/bookings/' + encodeURIComponent(bookingId) + '/came', { method: 'POST', body: anyway ? { came: came, checkinOverride: true } : { came: came } }).then(function (res) {
       delete busy[who.id];
@@ -310,6 +338,13 @@
 
   root.CrmCheckIn = {
     start: start, startAll: startAll, isIn: function (id) { return !!here[id]; }, seed: seed, clock: clock, handle: handle, onInput: onInput,
-    cardHtml: cardHtml, buttonHtml: buttonHtml, rosterHtml: rosterHtml, doorHtml: doorHtml, loadAhead: loadAhead, aheadHtml: aheadHtml,
+    barHtml: barHtml, settle: function () { settle(); }, buttonHtml: buttonHtml, rosterHtml: rosterHtml, doorHtml: doorHtml, loadAhead: loadAhead, aheadHtml: aheadHtml,
   };
+
+  // On a phone or iPad the keyboard lies over the bottom of the page. The bar sits on top of it.
+  var view = root.visualViewport;
+  if (view && root.document && view.addEventListener) view.addEventListener('resize', function () {
+    var keys = view.scale > 1.01 ? 0 : Math.max(0, Math.round(root.innerHeight - view.height - view.offsetTop));
+    root.document.documentElement.style.setProperty('--keyboard', keys + 'px');
+  });
 })(typeof window !== 'undefined' ? window : globalThis);

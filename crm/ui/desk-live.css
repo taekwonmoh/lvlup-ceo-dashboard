@@ -1,10 +1,36 @@
 /* Live staff desk: check-in results, class lists, profile actions, and Today. */
-.ci-card { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; margin: 0 0 12px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 12px; }
-.ci-card.ok { background: var(--green-bg); border-color: var(--green); }
-.ci-card.bad { background: var(--bad-soft); border-color: var(--bad); }
+/* The result of a check-in lies over the bottom of the screen. It takes no room in the page, so a list never moves under a finger. */
+.ci-bar { --at: calc(20px + env(safe-area-inset-bottom)); position: fixed; z-index: 55; left: 12px; right: 12px; bottom: max(var(--at), calc(var(--keyboard, 0px) + 8px)); box-sizing: border-box; max-width: 460px; max-height: 50vh; margin: 0 auto; overflow-y: auto; border: 1px solid var(--line-2); border-radius: 16px; background: #fff; box-shadow: 0 10px 32px rgba(15, 23, 42, 0.22); }
+.ci-bar[data-over="sheet"] { z-index: 60; }
+.ci-bar[data-over="find"] { z-index: 101; }
+.ci-card { display: flex; gap: 12px; align-items: center; justify-content: space-between; min-height: 60px; padding: 6px 6px 6px 16px; box-sizing: border-box; }
+.ci-card + .ci-card { border-top: 1px solid var(--line-2); }
+.ci-card > span:first-child { min-width: 0; line-height: 1.3; }
+.ci-card strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+.ci-card.ok { background: var(--green-bg); color: var(--green); font-weight: 600; }
+.ci-card.wait { color: var(--muted); }
+.ci-card.bad { background: var(--bad-soft); }
+.ci-card .ci-acts { flex: none; gap: 0; }
+.ci-card .textbtn { min-height: 48px; padding: 0 12px; }
+@media (max-width: 767px) {
+  .ci-bar { --at: calc(84px + env(safe-area-inset-bottom)); } /* over the menu */
+  .ci-card.bad { flex-wrap: wrap; justify-content: flex-end; gap: 0 12px; padding-top: 12px; }
+  .ci-card.bad > span:first-child { flex: 1 1 100%; padding-right: 10px; }
+  .ci-bar:not([data-over="page"]) { --at: calc(12px + env(safe-area-inset-bottom)); }
+}
+@media (min-width: 768px) {
+  /* A student, class or event is a panel at the right, and the bar belongs to it. */
+  .ci-bar[data-over="sheet"] { left: auto; right: 16px; width: 430px; }
+}
+/* The end of a list can always be scrolled clear of the bar. */
+body[data-app="staff"] .roster-pane, body[data-app="staff"] :is(.drawer .panel, .ipad-split-detail) { padding-bottom: 92px; }
+body:has(.ci-bar) .toast-float { margin-bottom: 72px; }
 .ci-acts { display: inline-flex; gap: 12px; }
 .ci-in { color: var(--green); font-weight: 600; white-space: nowrap; }
 .ci-row { display: flex; gap: 12px; align-items: center; justify-content: space-between; min-height: 48px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+/* One height before, during and after a check-in, when the time comes under the name. */
+:is(.home-class-list, .roster-pane) > .ci-row { box-sizing: border-box; min-height: 64px; }
+:is(.ci-row, .cmd-person) > :is(.chip[data-act="ci-go"], .ci-in) { box-sizing: border-box; min-width: 116px; text-align: center; }
 .ci-row > .chip, .ci-acts > .chip { flex: none; min-height: 44px; }
 .ci-who { flex: 1; min-width: 0; padding: 4px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .ci-who .meta { display: block; }

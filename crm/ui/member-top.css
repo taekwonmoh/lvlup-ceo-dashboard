@@ -45,7 +45,6 @@
 
 /* The pinned note and Close share one line, so the student starts higher on the page. */
 body[data-app="staff"] :is(.drawer, .ipad-split-detail) .sheet-pin { grid-template-columns: minmax(0, 1fr) auto; align-items: center; top: calc(-16px - env(safe-area-inset-top)); margin-top: calc(-16px - env(safe-area-inset-top)); padding-top: calc(12px + env(safe-area-inset-top)); padding-bottom: 8px; }
-body[data-app="staff"] .drawer .panel > .ci-card, .ipad-split-detail > .ci-card { margin: 0 0 8px; padding: 2px 14px; }
 body[data-app="staff"] .drawer .sheet-close { width: auto; min-height: 44px; margin: 0; justify-self: end; }
 body[data-app="staff"] :is(.drawer, .ipad-split-detail) .profile-bar { margin: 0 0 16px; }
 body[data-app="staff"] :is(.drawer, .ipad-split-detail) .profile-bar > * { width: 100%; min-width: 0; min-height: 48px; margin: 0; }

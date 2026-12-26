@@ -11,13 +11,13 @@ file starts its acts with its own letters.
 
 | Call | When |
 |---|---|
-| `html(cls, ctx)` | The list inside an open class: the class sheet, beside the calendar, and the open class on Today. It draws its own count. The title, Close, Text, Email and the check-in result stay in `staff.js`. |
+| `html(cls, ctx)` | The list inside an open class: the class sheet, beside the calendar, and the open class on Today. It draws its own count. The title, Close, Text and Email stay in `staff.js`. |
 | `handle(act, el, ctx)` | Every tap, after `ci-`. |
 | `changed(memberId)` | Optional. A check-in, an undo or a "Did not come" was saved. |
 
 `cls` is a row of `/v1/schedule/sessions` (`id, locationId, title, date, time, dur, booked, waitlisted, capacity, instructor, status`, and today `checkedIn`).
 `ctx`: `ui, esc, api, render, rules, school(id), today, now ("16:25"), where ('sheet' | 'side' | 'today'), can(key), checkIn, toast, openMember(id), openLead(lead), compose, isOpen(sessionId)`.
-Use `CrmCheckIn.buttonHtml(esc, who, { sessionId })` for the button. The file loads and refreshes its own list, and stops when `ctx.isOpen(id)` is false or the page is hidden. On Today a person can move between two classes that start together, so keep one list for each class id.
+Use `CrmCheckIn.buttonHtml(esc, who, { sessionId })` for the button. The result and Undo show in a bar over the bottom of the screen (`CrmCheckIn.barHtml`, drawn once by `staff.js`), so a list must not show it again. A row keeps the same height before, during and after a check-in, or the next tap lands on the wrong student. The file loads and refreshes its own list, and stops when `ctx.isOpen(id)` is false or the page is hidden. On Today a person can move between two classes that start together, so keep one list for each class id.
 
 ## window.CrmMembersList (members-list.js), acts `ml-`
 
