@@ -100,20 +100,21 @@ test('two rows of the same size are one choice from the row this school has, and
   assert.equal(priced[0].options.length, 2, 'different prices are never merged');
 });
 
-test('a size must be chosen before Add, and a hidden item is not on the register', async () => {
+test('a size must be chosen before anything is added, and a hidden item is not on the register', async () => {
   const desk = boot([...dobok, row(9, 'Old gloves', 'S', { active: false })]);
   await desk.settle();
   const before = await desk.settle();
-  assert.equal(count(before, /class="card pos-product"/g), 1);
-  assert.doesNotMatch(before, /Old gloves| selected>/);
-  assert.match(before, /<option value="">Choose one<\/option>/);
-  assert.match(before, /YM · 0 here/);
-  assert.match(before, /data-act="pos-add" data-id="[^"]+" disabled>Choose a size first/);
+  assert.equal(count(before, /class="card pos-item"/g), 1);
+  assert.doesNotMatch(before, /Old gloves|class="pos-size/);
   desk.tap('pos-add', { 'data-id': uid(1) });
-  assert.match(desk.toasts.join(), /Choose a size or color first/);
-  assert.match(await desk.settle(), /Cart is empty/);
-  desk.change('pos-variant', uid(1), uid(2) + '\tYM');
-  desk.tap('pos-add', { 'data-id': uid(1) });
+  const sizes = await desk.settle();
+  assert.match(sizes, /Cart is empty/);
+  assert.match(sizes, /class="pos-size none"[^>]*><strong>YM<\/strong><span>0<\/span>/);
+  desk.tap('pos-add', { 'data-id': uid(1), 'data-key': uid(2) + '\tYM' });
+  const none = await desk.settle();
+  assert.match(none, /Cart is empty/, 'one tap never sells a size nobody has');
+  assert.match(none, /None left in YM at Waunakee\..*Sell it and order one/);
+  desk.tap('pos-add', { 'data-id': uid(1), 'data-key': uid(2) + '\tYM', 'data-order': '1' });
   const after = await desk.settle();
   assert.match(after, /YM · ×1/);
   assert.match(after, /1 not here\. It goes on Orders/);
@@ -454,9 +455,11 @@ test('a color typed on a size is part of what staff choose', async () => {
     await desk.settle();
   }
   assert.deepEqual([desk.calls[0].body.variants[0].label, desk.calls[1].body.variants[0].label], ['Navy, YM', 'Red, YM']);
-  const register = await desk.open('register');
-  assert.match(register, />Navy, YM · 3 here</);
-  assert.match(register, />Red, YM · 3 here</);
+  await desk.open('register');
+  desk.tap('pos-sizes', { 'data-id': uid(1) });
+  const register = await desk.settle();
+  assert.match(register, /><strong>Navy, YM<\/strong><span>3<\/span></);
+  assert.match(register, /><strong>Red, YM<\/strong><span>3<\/span></);
   for (const id of Object.keys(desk.fields)) delete desk.fields[id];
   desk.tap('pos-edit', { 'data-id': uid(1) });
   const again = await desk.settle();
@@ -510,9 +513,9 @@ test('a promo code that does not count here says why and takes nothing off', asy
 test('the register shows a page of products at a time', async () => {
   const desk = boot(Array.from({ length: 30 }, (_, n) => row(100 + n, 'Product ' + n, '')));
   await desk.settle();
-  assert.equal(count(await desk.settle(), /class="card pos-product"/g), 24);
+  assert.equal(count(await desk.settle(), /class="card pos-item"/g), 24);
   desk.tap('pos-more');
-  assert.equal(count(await desk.settle(), /class="card pos-product"/g), 30);
+  assert.equal(count(await desk.settle(), /class="card pos-item"/g), 30);
 });
 
 test('the old Floor Desk shop editor is gone, so it cannot blank sizes or counts', () => {

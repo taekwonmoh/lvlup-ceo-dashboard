@@ -106,8 +106,7 @@ test('completing a preview sale updates stock and states that nothing was charge
   const notes: string[] = [];
   const local = ctx();
   local.toast = (_tone: string, text: string) => { notes.push(text); };
-  desk.onInput({ target: { value: 'pos-tee\tYM / Navy', getAttribute: (name) => (name === 'data-act' ? 'pos-variant' : 'pos-tee') } });
-  assert.equal(desk.handle('pos-add', { getAttribute: (name) => (name === 'data-id' ? 'pos-tee' : '') }, local), true);
+  assert.equal(desk.handle('pos-add', { getAttribute: (name) => (name === 'data-id' ? 'pos-tee' : name === 'data-key' ? 'pos-tee\tYM / Navy' : '') }, local), true);
   assert.equal(desk.handle('pos-checkout', { getAttribute: () => '' }, local), true);
   const html = desk.page(local);
   assert.match(html, /Nothing was charged/);

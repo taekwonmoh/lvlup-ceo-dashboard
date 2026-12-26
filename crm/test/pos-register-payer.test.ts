@@ -10,7 +10,7 @@ test('the bar at the top names the student and their card, and the button says t
   const desk = await start();
   const empty = await desk.draw();
   assert.match(empty, /No one chosen[\s\S]*data-act="pos-find"[^>]*>Find student<[\s\S]*data-act="pos-guest"[^>]*>Walk-in</);
-  assert.ok(empty.indexOf('class="pos-who') < empty.indexOf('class="pos-grid'), 'before the items');
+  assert.ok(empty.indexOf('class="pos-who') < empty.indexOf('class="pos-items'), 'before the items');
   desk.tap('pos-find');
   desk.type('pos-member-q', 'sam');
   assert.match(await desk.draw(), new RegExp(`data-act="pos-member" data-id="${SAM}"><strong>Sam Sample</strong><span class="meta">Waunakee`));
@@ -56,6 +56,7 @@ test('a login that may not take cash sees no Cash and no Check, and cannot be le
   await desk.draw();
   assert.equal(desk.calls.length, 0);
   const owner = await start({ mayCash: true });
+  owner.tap('pos-add', { 'data-id': CAP });
   owner.tap('pos-guest');
   assert.match(await owner.draw(), />Cash<[\s\S]*>Check</);
 });

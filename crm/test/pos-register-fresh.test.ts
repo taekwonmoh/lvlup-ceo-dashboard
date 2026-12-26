@@ -35,8 +35,9 @@ test('New sale puts away the buyer, the items, the promo, the note, and Other ch
   const desk = await start();
   await sellToSam(desk);
   desk.type('pos-promo', 'SAVE');
+  assert.match(await desk.draw(), /Sam Sample[\s\S]*value="SAVE"/);
   desk.tap('pos-misc');
-  assert.match(await desk.draw(), /Sam Sample[\s\S]*SAVE|SAVE[\s\S]*Sam Sample/);
+  assert.match(await desk.draw(), /pos-misc-desc[\s\S]*Back to the cart/);
   desk.tap('pos-new-sale');
   const html = await desk.draw();
   assert.doesNotMatch(html, /Sam Sample|SAVE|ending 1111|pos-misc-desc/);

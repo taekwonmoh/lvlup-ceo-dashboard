@@ -115,6 +115,13 @@
   var payPicked = false;
   /** The name search is open. */
   var finding = false;
+  /** Phone and iPad upright: the cart is a sheet, and it is up. */
+  var cartOpen = false;
+  /** The item whose sizes are showing, and the size staff tapped that has none left. */
+  var sizesFor = '';
+  var noneLeft = '';
+  /** When the last item went in the cart, for the word "Added". */
+  var addedAt = 0;
   var saleSchool = '';
   var receipt = null;
   var liveDeskBoot = typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true;
@@ -132,7 +139,6 @@
   };
   var itemForm = null;
   var adjustForm = null;
-  var picks = {};
   var promos = liveDeskBoot ? [] : [SAMPLE_PROMO];
   var promosFailed = false;
   /** Schools this staff member may sell and count for. Null until the catalog loads. */
@@ -211,7 +217,10 @@
     miscDraft = null;
     miscOpen = false;
     due = null;
-    picks = {};
+    cartOpen = false;
+    sizesFor = '';
+    noneLeft = '';
+    addedAt = 0;
     askResume = false;
     clearSaleState();
     clearSaved();
@@ -228,7 +237,7 @@
     var kept = answerSeen ? null : { receipt: receipt, note: saleNote };
     resetSale();
     saleSchool = '';
-    if (kept) { receipt = kept.receipt; saleNote = kept.note; answerSeen = false; }
+    if (kept) { receipt = kept.receipt; saleNote = kept.note; answerSeen = false; cartOpen = true; }
   }
 
   /** The person in a sign-in token. A renewed token is still the same person. */
@@ -382,9 +391,11 @@
     return root.CrmShopGroups.groupItems(rows, function (item) { return onHand(item, schoolId); });
   }
 
-  function chosenOption(card) {
-    if (card.options.length === 1) return card.options[0];
-    return card.options.filter(function (option) { return option.key === picks[card.id]; })[0] || null;
+  /** What is left here after what is already in this cart. Null when nobody counts the item. */
+  function left(item, schoolId) {
+    var have = schoolId ? onHand(item, schoolId) : null;
+    if (have == null) return null;
+    return Math.max(0, have - cart.reduce(function (sum, line) { return sum + (line.itemId === item.id ? line.qty : 0); }, 0));
   }
 
   function priceText(money, card) {
@@ -774,8 +785,8 @@
     return { cash: 'cash', check: 'a check', preview: 'no charge' }[payMethod] || '';
   }
 
-  /** Who is paying, and with what. Always the first thing on the register. */
-  function whoBar(ctx) {
+  /** Who is paying, and with what. Always the first thing on the register, and at the top of the open cart sheet. */
+  function whoLine(ctx) {
     var esc = ctx.esc;
     var row = buyerRow(ctx);
     var stop = saleBusy ? ' disabled' : '';
@@ -786,12 +797,20 @@
         '<div class="pos-who-acts"><button type="button" class="big" data-act="pos-find"' + stop + '>' + (finding ? 'Close' : 'Change') + '</button></div></div>'
       : '<div class="pos-who is-empty"><p><strong>No one chosen</strong></p>' +
         '<div class="pos-who-acts"><button type="button" class="big' + (finding ? '' : ' primary') + '" data-act="pos-find"' + stop + '>' + (finding ? 'Close' : 'Find student') + '</button>' + (finding ? '' : walkIn) + '</div></div>';
-    if (!finding) return bar;
+    return bar;
+  }
+
+  function whoBar(ctx) { return whoLine(ctx) + (cartOpen ? '' : finderHtml(ctx)); }
+
+  function finderHtml(ctx) {
+    if (!finding) return '';
+    var esc = ctx.esc;
+    var walkIn = '<button type="button" class="big" data-act="pos-guest">Walk-in</button>';
     var query = memberQuery.trim().toLowerCase();
     var matches = query ? people(ctx).filter(function (person) {
       return ((person.first || '') + ' ' + (person.last || '')).toLowerCase().indexOf(query) >= 0;
     }).slice(0, 8) : [];
-    return bar + '<div class="pos-find card"><label>Student name<input id="pos-member-q" value="' + esc(memberQuery) + '" placeholder="Start typing a name" autocomplete="off"></label>' +
+    return '<div class="pos-find card"><label>Student name<input id="pos-member-q" value="' + esc(memberQuery) + '" placeholder="Start typing a name" autocomplete="off"></label>' +
       '<div class="pos-find-rows">' + matches.map(function (person) {
         return '<button type="button" class="pos-saved-row" data-act="pos-member" data-id="' + esc(person.id) + '"><strong>' + esc(person.first + ' ' + person.last) + '</strong>' +
           (person.school ? '<span class="meta">' + esc(schoolName(person.school)) + '</span>' : '') + '</button>';
@@ -1024,9 +1043,103 @@
       '<button type="button" class="big" data-act="pos-new-sale">Start a new sale</button></div></section>';
   }
 
-  function registerPage(ctx) {
+  /** An item with none left is sold only when staff say so. It then goes on Orders to be ordered. */
+  function noneLeftHtml(ctx, card, option, schoolId) {
+    var esc = ctx.esc;
+    return '<div class="pos-none"><p>None left' + (option.variant ? ' in ' + esc(option.label) : '') + ' at ' + esc(schoolName(schoolId)) + '. You can sell it now and order one for them.</p>' +
+      '<button type="button" class="big" data-act="pos-add" data-id="' + esc(card.id) + '" data-key="' + esc(option.key) + '" data-order="1">Sell it and order one</button></div>';
+  }
+
+  /** One item. No sizes: one tap adds it. With sizes: the tap opens them, each with what is left. */
+  function itemTile(ctx, card, schoolId) {
+    var esc = ctx.esc;
+    var many = card.options.length > 1;
+    var only = many ? null : card.options[0];
+    var empty = only && left(findItem(only.itemId), schoolId) === 0;
+    var open = sizesFor === card.id;
+    var inCart = cart.reduce(function (sum, line) { return sum + (card.options.some(function (option) { return option.itemId === line.itemId && option.variant === line.variant; }) ? line.qty : 0); }, 0);
+    var html = '<article class="card pos-item' + (open ? ' open' : '') + '">' +
+      '<button type="button" class="pos-item-main" data-act="' + (many || empty ? 'pos-sizes' : 'pos-add') + '" data-id="' + esc(card.id) + '"' + (many || empty ? ' aria-expanded="' + (open ? 'true' : 'false') + '"' : '') + '>' +
+      thumbHtml(only && only.photoUrl ? only : card, esc) +
+      '<span class="pos-item-words"><strong>' + esc(card.name) + '</strong><span class="pos-item-price">' + esc(priceText(ctx.money, card)) + '</span>' +
+      '<span class="meta">' + esc([only && only.variant ? only.label : '', hereText(card.rows, schoolId)].filter(Boolean).join(' · ')) + '</span></span>' +
+      (inCart ? '<span class="pos-item-in" aria-label="' + inCart + ' in the cart">' + inCart + '</span>' : '') + '</button>';
+    if (!open) return html + '</article>';
+    if (!many) return html + (empty ? noneLeftHtml(ctx, card, only, schoolId) : '') + '</article>';
+    var asked = card.options.filter(function (option) { return option.key === noneLeft; })[0];
+    // Over the sizes, so a phone shows it without scrolling.
+    return html + (asked && left(findItem(asked.itemId), schoolId) === 0 ? noneLeftHtml(ctx, card, asked, schoolId) : '') + '<div class="pos-sizes" role="group" aria-label="Sizes of ' + esc(card.name) + '">' + card.options.map(function (option) {
+      var item = findItem(option.itemId);
+      // A row that holds several sizes has one count for all of them, so it says nothing about one size unless it is 0.
+      var have = left(item, schoolId);
+      if (have && (item.variants || []).length > 1) have = null;
+      return '<button type="button" class="pos-size' + (have === 0 ? ' none' : '') + '" data-act="pos-add" data-id="' + esc(card.id) + '" data-key="' + esc(option.key) + '" aria-label="' + esc(option.label + (have == null ? '' : have ? ', ' + have + ' left' : ', none left')) + '">' +
+        '<strong>' + esc(option.label) + '</strong>' + (have == null ? '' : '<span>' + have + '</span>') + (card.minPriceCents === card.maxPriceCents ? '' : '<span class="pos-size-price">' + esc(ctx.money(option.priceCents)) + '</span>') + '</button>';
+    }).join('') + '</div></article>';
+  }
+
+  function justAdded() { return addedAt && Date.now() - addedAt < 2500 ? '<span class="pos-added" role="status">Added</span>' : ''; }
+
+  function noteHtml(ctx) {
+    return saleNote ? '<p class="' + (receipt ? 'meta' : 'note') + '" role="status">' + ctx.esc(saleNote) + '</p>' : '';
+  }
+
+  /** The cart: a column that stays in view on a wide screen, a sheet on a phone or an iPad held upright. */
+  function cartPanel(ctx, sale) {
     var esc = ctx.esc;
     var money = ctx.money;
+    var schoolId = sale.schoolId;
+    var lines = sale.lines;
+    var schools = schoolRows();
+    var started = lines.length || miscOpen || receipt || buyer.kind !== 'none';
+    var selling = schools.length > 1
+      ? '<p class="meta">Selling at</p><div class="chips pos-schools">' + schools.map(function (row) {
+        var on = row[0] === schoolId;
+        return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="pos-school" data-id="' + esc(row[0]) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(row[1]) + '</button>';
+      }).join('') + '</div>' : '<p class="meta">Selling at ' + esc(schoolName(schoolId)) + '</p>';
+    var body;
+    if (miscOpen) {
+      body = (due ? '' : selling) + payPicker(ctx) + savedPicker(ctx) + unclearCardHtml(ctx) + miscForm(ctx) +
+        '<button type="button" class="big" data-act="pos-misc">' + (due ? 'Cancel this payment' : lines.length ? 'Back to the cart' : 'Cancel') + '</button>';
+    } else if (!lines.length) {
+      body = (receipt ? renderReceipt(ctx, receipt) + '<button type="button" class="big primary" data-act="pos-new-sale">New sale</button>' : noteHtml(ctx) + selling) +
+        '<p class="empty-state"><strong>Cart is empty.</strong> Tap an item to add it.</p>';
+    } else {
+      body = selling + lines.map(function (line, index) {
+        var owed = sale.short.filter(function (row) { return row.itemId === line.itemId && row.variant === line.variant; })[0];
+        return '<div class="pos-line"><div><strong>' + esc(line.name) + '</strong><div class="meta">' + esc((line.variant ? line.variant + ' · ' : '') + '×' + line.qty) + '</div>' +
+          (line.gone ? '<div class="note">No longer in the shop. Remove it to go on.</div>' : owed ? '<div class="meta">' + owed.qty + ' not here. It goes on Orders to be ordered.</div>' : '') + '</div>' +
+          '<div>' + esc(money(line.priceCents * line.qty)) + '</div>' +
+          '<button type="button" class="textbtn" data-act="pos-remove" data-index="' + index + '" aria-label="Remove ' + esc(line.name + (line.variant ? ', ' + line.variant : '')) + '">Remove</button></div>';
+      }).join('') +
+        '<label>Promo code<input id="pos-promo" value="' + esc(promoCode) + '" placeholder="' + (ctx.live ? 'Optional' : 'TEAM10') + '" autocomplete="off"></label>' +
+        (sale.promoProblem ? '<p class="note" role="status">' + esc(sale.promoProblem) + ' No discount is applied.</p>' : '') +
+        (sale.quote.discountCents ? '<div class="split"><span>Promo</span><strong>−' + esc(money(sale.quote.discountCents)) + '</strong></div>' : '') +
+        (sale.tax ? '<div class="split"><span>' + esc(taxLabel()) + '</span><strong>' + esc(money(sale.tax)) + '</strong></div>' : '') +
+        '<div class="pos-total"><span>Total</span><strong>' + esc(money(sale.total)) + '</strong></div>' +
+        payPicker(ctx) + savedPicker(ctx) + unclearCardHtml(ctx) + noteHtml(ctx) +
+        '<button type="button" class="big primary" data-act="pos-checkout"' + (saleBusy ? ' disabled' : '') + '>' + esc(checkoutLabel(ctx, schoolId, sale.total)) + '</button>';
+    }
+    return '<div class="pos-side' + (cartOpen ? ' open' : '') + '"><button type="button" class="pos-scrim" data-act="pos-cart-close" aria-label="Close the cart"></button>' +
+      '<div class="card pos-cart" id="pos-cart"><div class="pos-cart-head"><h2>' + (due ? 'Payment' : miscOpen ? 'Other charge' : receipt && !lines.length ? 'Done' : 'Cart') + '</h2>' + justAdded() +
+      (started && !saleBusy && !(receipt && !lines.length) ? '<button type="button" class="textbtn" data-act="pos-new-sale">New sale</button>' : '') +
+      '<button type="button" class="textbtn pos-cart-close" data-act="pos-cart-close">Close</button></div>' +
+      '<div class="pos-who-in">' + whoLine(ctx) + '</div>' + (cartOpen ? finderHtml(ctx) : '') + body +
+      (saleUnsure ? '<button type="button" class="big" data-act="pos-new-sale">Start a new sale</button>' : '') +
+      (lines.length || miscOpen ? '<p class="meta">' + (ctx.live
+        ? 'A card is charged right away. ' + (ctx.mayCash === false ? 'Only an owner can take cash or a check. ' : 'Cash and checks are recorded as income. ') + 'No charge only updates stock.'
+        : 'Nothing here charges a card. This is a practice register.') + '</p>' : '') + '</div></div>';
+  }
+
+  /** Phone and iPad upright: the total is always at the bottom once there is something to pay. */
+  function cartBar(ctx, sale) {
+    if (!sale.lines.length && !miscOpen) return '';
+    var text = miscOpen ? (due ? due.title : 'Other charge') : piecesText() + ', ' + ctx.money(sale.total);
+    return '<div class="pos-bar"><p><strong>' + ctx.esc(text) + '</strong>' + justAdded() + '</p><button type="button" class="big primary" data-act="pos-cart-open">Review</button></div>';
+  }
+
+  function registerPage(ctx) {
+    var esc = ctx.esc;
     var schoolId = sellingSchool(ctx);
     if (askResume && cart.length && !waiting()) return resumeHtml(ctx, schoolId);
     askResume = false;
@@ -1038,71 +1151,33 @@
     var found = cards(books().filter(function (item) { return item.active !== false; }), schoolId).filter(function (card) {
       return !q || cardText(card).indexOf(q) >= 0;
     });
-    var gridItems = found.slice(0, shown);
-    var grid = gridItems.length ? gridItems.map(function (card) {
-      var option = chosenOption(card);
-      var item = option ? findItem(option.itemId) : null;
-      var choice = card.options.length > 1
-        ? '<label>Size or color<select data-act="pos-variant" data-id="' + esc(card.id) + '"><option value="">Choose one</option>' + card.options.map(function (row) {
-          var from = findItem(row.itemId);
-          // A row that holds several sizes has one count for all of them.
-          var have = schoolId && (from.variants || []).length < 2 ? onHand(from, schoolId) : null;
-          var text = row.label + (have == null ? '' : ' · ' + have + ' here') + (card.minPriceCents === card.maxPriceCents ? '' : ' · ' + money(row.priceCents));
-          return '<option value="' + esc(row.key) + '"' + (option === row ? ' selected' : '') + '>' + esc(text) + '</option>';
-        }).join('') + '</select></label>'
-        : (option.variant ? '<div class="meta">' + esc(option.label) + '</div>' : '');
-      return '<article class="card pos-product">' + thumbHtml(option && option.photoUrl ? option : card, esc) + '<div><strong>' + esc(card.name) + '</strong>' +
-        '<div class="meta">' + esc(card.category) + ' · ' + esc(option ? money(option.priceCents) : priceText(money, card)) + '</div>' +
-        '<div class="meta">' + esc(hereText(item ? [item] : card.rows, schoolId)) + '</div></div>' + choice +
-        '<button type="button" class="big primary" data-act="pos-add" data-id="' + esc(card.id) + '"' + (option ? '' : ' disabled') + '>' + (option ? 'Add' : 'Choose a size first') + '</button></article>';
-    }).join('') : (liveDeskNow() && !books().length
-      ? '<p class="empty-state"><strong>' + esc(liveShopState === 'loading' ? 'Loading the GymDesk Pro Shop…' : liveShopState === 'error' ? 'The Pro Shop catalog is not loaded.' : 'No GymDesk Pro Shop items in this view.') + '</strong></p>'
+    var grid = found.length ? found.slice(0, shown).map(function (card) { return itemTile(ctx, card, schoolId); }).join('') : (liveDeskNow() && !books().length
+      ? '<p class="empty-state"><strong>' + esc(liveShopState === 'loading' ? 'Loading the Pro Shop…' : liveShopState === 'error' ? 'The Pro Shop items did not load.' : 'No Pro Shop items yet.') + '</strong></p>'
       : '<p class="empty-state"><strong>No item matches that.</strong> Try a shorter name, or use Other charge.</p>');
-
     var lines = cartLines();
     var quote = currentQuote(schoolId);
-    var promoProblem = promoFor(schoolId).problem;
-    var short = schoolId ? planSale(books(), schoolId, lines).short : [];
     var tax = ctx.live && payMethod !== 'preview' ? taxOn(quote.totalCents) : 0;
-    var lineHtml = lines.length ? lines.map(function (line, index) {
-      var owed = short.filter(function (row) { return row.itemId === line.itemId && row.variant === line.variant; })[0];
-      return '<div class="pos-line"><div><strong>' + esc(line.name) + '</strong><div class="meta">' +
-        esc(line.variant || line.sku) + ' · ×' + line.qty + '</div>' +
-        (line.gone ? '<div class="note">No longer in the shop. Remove it to go on.</div>' : owed ? '<div class="meta">' + owed.qty + ' not here. It goes on Orders to be ordered.</div>' : '') + '</div>' +
-        '<div>' + esc(money(line.priceCents * line.qty)) + '</div>' +
-        '<button type="button" class="textbtn" data-act="pos-remove" data-index="' + index + '">Remove</button></div>';
-    }).join('') : '<p class="empty-state"><strong>Cart is empty.</strong> Tap Add on an item.</p>';
-    var discountLine = quote.discountCents
-      ? '<div class="split"><span>Promo</span><strong>−' + esc(money(quote.discountCents)) + '</strong></div>'
-      : '';
+    var sale = {
+      schoolId: schoolId, lines: lines, quote: quote, tax: tax, total: quote.totalCents + tax, promoProblem: promoFor(schoolId).problem,
+      short: schoolId ? planSale(books(), schoolId, lines).short : [],
+    };
+    keepSheetPlace();
+    return '<section class="pos-register' + (cartBar(ctx, sale) ? ' has-bar' : '') + '" aria-label="Register">' + whoBar(ctx) +
+      '<div class="pos-floor"><div class="pos-shelf"><div class="pos-tools"><label>Search items<input id="pos-q" value="' + esc(productQuery) + '" placeholder="Shirt, belt, or size" autocomplete="off"></label>' +
+      (miscOpen ? '' : '<button type="button" class="big" data-act="pos-misc">Other charge</button>') + '</div>' +
+      '<div class="pos-items">' + grid + '</div>' + moreButton(found.length) + '</div>' + cartPanel(ctx, sale) + '</div>' + cartBar(ctx, sale) + '</section>';
+  }
 
-    var schoolChips = schoolRows().map(function (row) {
-      var on = row[0] === schoolId;
-      return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="pos-school" data-id="' + esc(row[0]) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(row[1]) + '</button>';
-    }).join('');
-    var receiptHtml = receipt ? renderReceipt(ctx, receipt) : '';
-
-    return '<section class="pos-register" aria-label="Register">' + whoBar(ctx) +
-      '<div class="pos-layout"><div><label>Search products<input id="pos-q" value="' + esc(productQuery) + '" placeholder="Tee, belt, or size" autocomplete="off"></label>' +
-      '<div class="pos-grid">' + grid + '</div>' + moreButton(found.length) + '</div>' +
-      '<div class="card pos-cart"><h2>Cart</h2>' +
-      '<p class="meta">Selling at</p><div class="chips">' + schoolChips + '</div>' +
-      lineHtml +
-      '<label>Promo code<input id="pos-promo" value="' + esc(promoCode) + '" placeholder="' + (ctx.live ? 'Optional' : 'TEAM10') + '" autocomplete="off"></label>' +
-      (promoProblem ? '<p class="note" role="status">' + esc(promoProblem) + ' No discount is applied.</p>' : '') +
-      discountLine +
-      (tax ? '<div class="split"><span>' + esc(taxLabel()) + '</span><strong>' + esc(money(tax)) + '</strong></div>' : '') +
-      '<div class="pos-total"><span>Total</span><strong>' + esc(money(quote.totalCents + tax)) + '</strong></div>' +
-      payPicker(ctx) + savedPicker(ctx) + unclearCardHtml(ctx) +
-      '<button type="button" class="big primary" data-act="pos-checkout"' + (lines.length && !saleBusy ? '' : ' disabled') + '>' + esc(checkoutLabel(ctx, schoolId, quote.totalCents + tax)) + '</button>' +
-      '<button type="button" class="big" data-act="pos-misc">' + (due ? 'Cancel this payment' : miscOpen ? 'Hide other charge' : 'Other charge') + '</button>' +
-      miscForm(ctx) +
-      (saleNote ? '<p class="' + (saleUnsure || saleTwin ? 'note' : 'meta') + '" role="status">' + esc(saleNote) + '</p>' : '') +
-      (saleUnsure ? '<button type="button" class="big" data-act="pos-new-sale">Start a new sale</button>' : '') +
-      '<p class="meta">' + (ctx.live
-        ? 'A card is charged right away. ' + (ctx.mayCash === false ? 'Only an owner can take cash or a check. ' : 'Cash and checks are recorded as income. ') + 'No charge only updates stock.'
-        : 'Nothing here charges a card. This is a practice register.') + '</p>' +
-      '</div></div>' + receiptHtml + '</section>';
+  /** staff.js draws the whole page again on every tap. The open sheet stays where it was scrolled. */
+  function keepSheetPlace() {
+    if (!cartOpen || typeof document === 'undefined') return;
+    var before = document.getElementById('pos-cart');
+    var y = before ? before.scrollTop : 0;
+    if (!y) return;
+    Promise.resolve().then(function () {
+      var after = document.getElementById('pos-cart');
+      if (after) after.scrollTop = y;
+    });
   }
 
   function renderReceipt(ctx, row) {
@@ -1483,7 +1558,7 @@
   }
 
   function saveButton(ctx, school, total, plain) {
-    return '<button type="button" class="big primary" data-act="pos-misc-save"' + (saleBusy ? ' disabled' : '') + '>' +
+    return noteHtml(ctx) + '<button type="button" class="big primary" data-act="pos-misc-save"' + (saleBusy ? ' disabled' : '') + '>' +
       ctx.esc(saleBusy ? 'Working…' : total && chosenMethod() && payMethod === 'card' ? chargeLabel(ctx, 'misc', school, total) : ctx.live && payMethod === 'card' ? 'Review charge' : plain) + '</button>';
   }
 
@@ -1775,10 +1850,15 @@
     };
     // The sale is over. Only its receipt stays, so the next person starts with an empty register.
     var done = receipt;
+    var up = cartOpen;
+    // An Other charge was taken while items waited in the cart. They are the same buyer's next sale.
+    var rest = cart.length ? { cart: cart, buyer: buyer, promo: promoCode } : null;
     saleBusy = false;
     saleUnsure = '';
     resetSale();
+    if (rest) { cart = rest.cart; buyer = rest.buyer; promoCode = rest.promo; }
     receipt = done;
+    cartOpen = up;
     saleNote = note;
     answerSeen = false;
     salesChanged();
@@ -2366,10 +2446,6 @@
       setDeskStatus(lastCtx, [event.target.getAttribute('data-id')], event.target.value);
       return true;
     }
-    if ((event.target && event.target.getAttribute && event.target.getAttribute('data-act') === 'pos-variant')) {
-      picks[event.target.getAttribute('data-id')] = event.target.value;
-      return true;
-    }
     return false;
   }
 
@@ -2430,25 +2506,40 @@
     }
     if (act === 'pos-guest') { payFor({ kind: 'guest', id: '' }); if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-member') { payFor({ kind: 'member', id: el.getAttribute('data-id') || '' }); if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-cart-open' || act === 'pos-cart-close') { cartOpen = act === 'pos-cart-open'; finding = false; if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-sizes') { sizesFor = sizesFor === el.getAttribute('data-id') ? '' : el.getAttribute('data-id'); noneLeft = ''; if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-add') {
       var id = el.getAttribute('data-id');
       var card = cards(books().filter(function (row) { return row.active !== false; }), sellingSchool(ctx)).filter(function (row) { return row.id === id; })[0];
       if (!card) return true;
-      var option = chosenOption(card);
-      if (!option) { toast(ctx, 'bad', 'Choose a size or color first.'); return true; }
+      var key = el.getAttribute('data-key');
+      var option = card.options.length === 1 ? card.options[0] : card.options.filter(function (row) { return row.key === key; })[0];
+      var here = option ? findItem(option.itemId) : null;
+      if (!option || (left(here, sellingSchool(ctx)) === 0 && el.getAttribute('data-order') !== '1')) {
+        // No size picked yet, or none left. Show it, and add nothing.
+        sizesFor = card.id;
+        noneLeft = option ? option.key : '';
+        if (ctx && ctx.render) ctx.render();
+        return true;
+      }
+      if (receipt) { receipt = null; saleNote = ''; cartOpen = false; }
       var existing = cart.filter(function (line) { return line.itemId === option.itemId && line.variant === option.variant; })[0];
       if (existing) existing.qty += 1;
       else cart.push({ itemId: option.itemId, variant: option.variant, qty: 1 });
+      sizesFor = '';
+      noneLeft = '';
+      addedAt = Date.now();
       if (ctx && ctx.render) ctx.render();
       return true;
     }
     if (act === 'pos-remove') {
       cart.splice(Number(el.getAttribute('data-index')), 1);
+      addedAt = 0;
       if (ctx && ctx.render) ctx.render();
       return true;
     }
     if (act === 'pos-checkout') { checkout(ctx); return true; }
-    if (act === 'pos-misc') { miscOpen = !miscOpen; if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-misc') { miscOpen = !miscOpen; if (miscOpen && receipt) { receipt = null; saleNote = ''; } cartOpen = miscOpen || (cartOpen && cart.length > 0); if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-misc-save') { saveMisc(ctx); return true; }
     if (act === 'pos-desk-school') { deskSchool = el.getAttribute('data-id') || 'all'; deskSelected = {}; if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-desk-filter') { deskFilter = el.getAttribute('data-id') || 'open'; deskSelected = {}; if (ctx && ctx.render) ctx.render(); return true; }
@@ -2530,7 +2621,6 @@
     }
     if (act === 'pos-adj-cancel') { adjustForm = null; if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-adj-save') { saveAdjust(ctx); return true; }
-    if (act === 'pos-variant') return true;
     return false;
   }
 
@@ -2641,6 +2731,7 @@
     buyer = { kind: 'member', id: memberId };
     saleSchool = locationId || '';
     miscOpen = true;
+    cartOpen = true;
     // staff.js opens the register's page right after this. That is this visit, not a new one.
     filledIn = true;
     drawnFor = null;
