@@ -164,7 +164,7 @@ export function ninja(more: Row = {}) {
     S.calls.push({ method, path, query: String(query), body });
     const set = S.replies[method + ' ' + path] ?? S.replies[path];
     if (set !== undefined) { const reply = typeof set === 'function' ? set(body, query) : set; if (reply !== undefined) return reply; }
-    if (path === '/v1/staff/me') return ok({ email: 'sam@example.test', name: 'Sam Test', firstName: 'Sam', role: S.who.role, platformRole: S.who.platformRole, locationIds: S.places || ['waunakee', 'verona', 'eastmad', 'deforest', 'goninjaW', 'goninjaV'], allSchools: !S.places, canFinance: S.who.platformRole === 'owner', ...(S.sides ? { sides: S.sides } : {}) });
+    if (path === '/v1/staff/me') return ok({ email: 'sam@example.test', name: 'Sam Test', firstName: 'Sam', role: S.who.role, platformRole: S.who.platformRole, canEnroll: S.who.canEnroll ?? S.who.platformRole !== 'instructor', locationIds: S.places || ['waunakee', 'verona', 'eastmad', 'deforest', 'goninjaW', 'goninjaV'], allSchools: !S.places, canFinance: S.who.platformRole === 'owner', ...(S.sides ? { sides: S.sides } : {}) });
     if (path === '/v1/me') return ok({ role: 'staff', platformRole: S.who.platformRole, email: 'sam@example.test', name: 'Sam Test', firstName: 'Sam', locationIds: S.places || [] });
     if (path === '/v1/messages/unread') return ok({ count: S.unread, conversations: S.unread, sides: { lvlup: 4, goninja: S.unread } });
     if (path === '/v1/parties/board') {
