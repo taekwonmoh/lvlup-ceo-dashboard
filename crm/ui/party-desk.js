@@ -55,7 +55,7 @@
   function name(ctx, id) { var school = ctx.school(id); return (school && school.name) || id; }
 
   /** Reads once, keeps the answer a minute, and leaves the old one on screen while it reads again. */
-  function ask(ctx, key, path) {
+  function ask(ctx, key, path, list) {
     var had = S.cache[key];
     if (had && (had.busy || had.state === 'error' || had.state === 'old' || Date.now() - had.at < 60000)) return had;
     var row = { at: Date.now(), busy: true, state: had && had.body ? 'ready' : 'loading', body: had ? had.body : null, message: '' };
@@ -64,9 +64,11 @@
       if (S.cache[key] !== row) return;
       row.busy = false;
       row.at = Date.now();
-      if (res && res.ok && res.body) { row.state = 'ready'; row.body = res.body; }
+      // An answer without its list is not one this page can show, so it never takes Today down with it.
+      var strange = res && res.ok && (!res.body || (list && !Array.isArray(res.body[list])));
+      if (res && res.ok && !strange) { row.state = 'ready'; row.body = res.body; row.body.may = row.body.may || {}; }
       else {
-        row.state = res && (res.status === 404 || res.status === 410) ? 'old' : 'error';
+        row.state = strange || (res && (res.status === 404 || res.status === 410)) ? 'old' : 'error';
         row.body = null;
         row.message = res && res.status === 401 ? 'You are signed out. Sign in again to see the parties.' : silent(res) ? '' : said(res, '');
       }
@@ -78,7 +80,7 @@
   function stale() { Object.keys(S.cache).forEach(function (key) { S.cache[key].at = 0; S.cache[key].busy = false; }); }
   function forget(key) { delete S.cache[key]; }
 
-  function boardOf(ctx, loc, from, to, key) { return ask(ctx, key || 'board|' + loc + '|' + from, '/v1/parties/board?locationId=' + loc + '&from=' + from + '&to=' + to); }
+  function boardOf(ctx, loc, from, to, key) { return ask(ctx, key || 'board|' + loc + '|' + from, '/v1/parties/board?locationId=' + loc + '&from=' + from + '&to=' + to, 'times'); }
   function monthBoard(ctx) { return boardOf(ctx, S.loc, S.month + '-01', lastDay(S.month)); }
   function party(ctx, id) { return ask(ctx, 'party|' + id, '/v1/parties/bookings/' + encodeURIComponent(id)); }
 
@@ -87,7 +89,9 @@
       return attrs[at] === true ? ' ' + at : attrs[at] === false || attrs[at] == null ? '' : ' ' + at + '="' + ctx.esc(attrs[at]) + '"';
     }).join('') + '>' + ctx.esc(label) + '</button>';
   }
-  function input(ctx, id, label, value, more) { return '<label for="' + id + '">' + ctx.esc(label) + '<input id="' + id + '" value="' + ctx.esc(value == null ? '' : value) + '" ' + (more || 'autocomplete="off"') + '></label>'; }
+  /** The words about a wrong box stand under that box, where the person is looking. */
+  function wrong(ctx, id) { return S.view === 'book' && S.book && S.book.error && S.book.at === id ? '<span class="pd-wrong" role="alert">' + ctx.esc(S.book.error) + '</span>' : ''; }
+  function input(ctx, id, label, value, more) { return '<label for="' + id + '">' + ctx.esc(label) + '<input id="' + id + '" value="' + ctx.esc(value == null ? '' : value) + '" ' + (more || 'autocomplete="off"') + '>' + wrong(ctx, id) + '</label>'; }
   function alertHtml(ctx, text) { return text ? '<p class="note" role="alert">' + ctx.esc(text) + '</p>' : ''; }
   function noteHtml(ctx) { return S.note ? '<div class="pd-flash ' + S.note.tone + '" role="' + (S.note.tone === 'bad' ? 'alert' : 'status') + '">' + ctx.esc(S.note.text) + '</div>' : ''; }
   function failedHtml(ctx, row, what) {
@@ -198,7 +202,7 @@
     var facts = [
       ['Open times ahead', String(s.openTimes)], ['Price', s.priceCents ? ctx.money(s.priceCents) : 'No price'],
       ['Card fee', fee.passThrough ? (fee.percentBps / 100) + '%' + (fee.fixedCents ? ' and ' + ctx.money(fee.fixedCents) : '') + ', paid by the family' : 'Not added'],
-      ['Families book', 'At least ' + s.minDaysOnline + ' days ahead'], ['Booked later by the desk', ctx.money(s.lateFeeCents) + ' more'],
+      ['Families book', 'At least ' + s.minDaysOnline + ' days ahead'], ['Closer than that, by the desk', ctx.money(s.lateFeeCents) + ' more'],
       ['Canceled ' + s.fullRefundDays + ' or more days ahead', 'Everything is given back'], ['Canceled later', ctx.money(s.cancelFeeCents) + ' is kept'],
     ];
     html += '<dl class="pd-facts">' + facts.map(function (fact) { return '<dt>' + esc(fact[0]) + '</dt><dd>' + esc(fact[1]) + '</dd>'; }).join('') + '</dl>';
@@ -359,12 +363,12 @@
     function field(key, label, more) { return input(ctx, 'pd-b-' + key, label, b.d[key], (more || 'autocomplete="off" maxlength="60"') + off); }
     var cfg = b.how === 'card' && may.takeCard !== false ? ask(ctx, 'pay|' + b.loc, '/v1/parties/pay-config?locationId=' + b.loc) : null;
     var ready = cfg && cfg.body && cfg.body.ready;
-    var pay = b.how === 'outside' ? '<label for="pd-b-outsideNote">How was it paid?<input id="pd-b-outsideNote" maxlength="200" autocomplete="off" value="' + esc(b.d.outsideNote || '') + '"' + off + '></label><p class="note">This marks the party as paid. It is not counted as CRM income.</p>'
+    var pay = b.how === 'outside' ? '<label for="pd-b-outsideNote">How was it paid?<input id="pd-b-outsideNote" maxlength="200" autocomplete="off" value="' + esc(b.d.outsideNote || '') + '"' + off + '>' + wrong(ctx, 'pd-b-outsideNote') + '</label><p class="note">This marks the party as paid. It is not counted as CRM income.</p>'
       : may.takeCard === false ? '<p class="note">Your login cannot take a card. An owner can turn that on in Settings, Staff access.</p>'
         : !cfg.body ? cfg.state === 'loading' ? '<p class="quiet" role="status">Loading the card form.</p>' : '<p class="note" role="alert">' + esc(cfg.message || 'The card form did not load.') + '</p>' + button(ctx, 'pd-retry', 'Try again')
           : !ready ? '<p class="note" role="alert">' + esc(cfg.body.message || 'Cards cannot be taken at this location right now.') + '</p>'
-            : '<label for="pd-pan">Card number<input id="pd-pan" inputmode="numeric" autocomplete="off" maxlength="23"' + off + '></label><div class="pd-three"><label for="pd-exp">Expires<input id="pd-exp" inputmode="numeric" autocomplete="off" placeholder="MM/YY" maxlength="7"' + off + '></label>' +
-              '<label for="pd-cvv">Security code<input id="pd-cvv" inputmode="numeric" autocomplete="off" maxlength="4"' + off + '></label><label for="pd-zip">Billing ZIP<input id="pd-zip" inputmode="numeric" autocomplete="off" maxlength="10"' + off + '></label></div><p class="meta">The card goes straight to Authorize.net. The number is never saved here.</p>';
+            : '<label for="pd-pan">Card number<input id="pd-pan" inputmode="numeric" autocomplete="off" maxlength="23"' + off + '>' + wrong(ctx, 'pd-pan') + '</label><div class="pd-three"><label for="pd-exp">Expires<input id="pd-exp" inputmode="numeric" autocomplete="off" placeholder="MM/YY" maxlength="7"' + off + '>' + wrong(ctx, 'pd-exp') + '</label>' +
+              '<label for="pd-cvv">Security code<input id="pd-cvv" inputmode="numeric" autocomplete="off" maxlength="4"' + off + '>' + wrong(ctx, 'pd-cvv') + '</label><label for="pd-zip">Billing ZIP<input id="pd-zip" inputmode="numeric" autocomplete="off" maxlength="10"' + off + '>' + wrong(ctx, 'pd-zip') + '</label></div><p class="meta">The card goes straight to Authorize.net. The number is never saved here.</p>';
     var can = !b.busy && !b.pick && (b.how === 'outside' || (ready && b.quote));
     return button(ctx, 'pd-leave', 'Back to the board', { disabled: b.busy }, 'textbtn pd-back') + '<h1>Book a party</h1><p class="pd-when">' + esc(when(b.slot)) + '</p><p class="meta">' + esc(name(ctx, b.loc)) + '</p>' +
       (b.pick ? '<section class="card pd-attn">' + alertHtml(ctx, b.error) + '<p class="meta">What you typed stays. Choose another time.</p>' + openTimes(ctx, 'pd-b-slot', '', b.slot.slotId) + '</section>' : '') +
@@ -376,13 +380,14 @@
       '<label for="pd-b-allergies">Allergies<textarea id="pd-b-allergies" rows="2" maxlength="500"' + off + '>' + esc(b.d.allergies || '') + '</textarea></label><label for="pd-b-notes">Notes<textarea id="pd-b-notes" rows="2" maxlength="1000"' + off + '>' + esc(b.d.notes || '') + '</textarea></label></section>' +
       '<section class="card pd-form"><h2>Payment</h2>' + (may.outside ? '<div class="pd-tabs" role="group" aria-label="How it is paid">' + [['card', 'Card'], ['outside', 'Paid another way']].map(function (how) { return button(ctx, 'pd-how', how[1], { 'data-how': how[0], 'aria-pressed': b.how === how[0] ? 'true' : 'false', disabled: b.busy }, 'chip' + (b.how === how[0] ? ' on' : '')); }).join('') + '</div>' : '') +
       '<div aria-live="polite">' + priceHtml(ctx, b) + '</div>' + (may.times && (b.waive || (b.quote && b.quote.lateFeeCents)) ? '<label class="pd-tick"><input type="checkbox" id="pd-b-waive"' + (b.waive ? ' checked' : '') + off + '> Leave off the $50</label>' : '') + pay +
-      (b.pick ? '' : '<div id="pd-error" tabindex="-1">' + alertHtml(ctx, b.error) + '</div>') +
+      (b.pick ? '' : '<div id="pd-error" tabindex="-1">' + (b.at ? '' : alertHtml(ctx, b.error)) + '</div>') +
       button(ctx, 'pd-pay', b.busy ? 'Working. Keep this page open' : b.how === 'outside' ? 'Book as paid' : 'Take ' + (b.quote ? ctx.money(b.quote.totalCents) : 'the payment'), { disabled: !can }, 'big primary') + '</section></div>';
   }
 
   function problem(ctx, text, at) {
     S.book.busy = false;
     S.book.error = text;
+    S.book.at = at || '';
     ctx.render();
     if (S.book) S.book.clearCard = false;
     var node = el(at || 'pd-error');
@@ -436,11 +441,11 @@
   function pay(ctx) {
     var b = S.book;
     if (!b || b.busy || b.pick || b.step !== 'form') return;
-    var wrong = formProblem(b);
+    var bad = formProblem(b);
     var outside = b.how === 'outside';
-    var read = !wrong && !outside ? readCard() : {};
-    wrong = wrong || read.problem;
-    if (wrong) { problem(ctx, wrong[0], wrong[1]); return; }
+    var read = !bad && !outside ? readCard() : {};
+    bad = bad || read.problem;
+    if (bad) { problem(ctx, bad[0], bad[1]); return; }
     if (!outside && !b.quote) return;
     var config = !outside && S.cache['pay|' + b.loc].body;
     var d = b.d;
@@ -557,7 +562,7 @@
 
   /* ---- Sheets ---- */
 
-  function openSheet(ctx, kind, data) { S.sheet = Object.assign({ kind: kind, f: {}, busy: false, error: '' }, data || {}); ctx.render(); }
+  function openSheet(ctx, kind, data) { S.note = null; S.sheet = Object.assign({ kind: kind, f: {}, busy: false, error: '' }, data || {}); ctx.render(); }
   function slotOnBoard(ctx, id) { var row = monthBoard(ctx); return ((row.body && row.body.times) || []).filter(function (time) { return time.slotId === id; })[0]; }
   function wentWrong(res) { return silent(res) ? 'The connection dropped. Close this and look at the board to see if it was saved.' : said(res, 'That was not saved.'); }
 

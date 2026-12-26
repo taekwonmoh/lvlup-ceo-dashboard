@@ -51,7 +51,8 @@ button.pd-time:hover { border-color: var(--accent); }
 .pd-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .pd-acts .big { flex: 1 1 130px; width: auto; }
 .pd-link { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; align-items: end; margin-bottom: 12px; }
-.pd-link .big { width: auto; margin: 0; }
+.pd .pd-link label { margin: 0; }
+.pd-link .big { width: auto; min-height: 48px; margin: 0; }
 .pd-link .meta { grid-column: 1 / -1; margin: 0; }
 .pd-guests, .pd-history { list-style: none; margin: 0; padding: 0; }
 .pd-guests li { display: flex; justify-content: space-between; gap: 10px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
@@ -62,7 +63,7 @@ button.pd-time:hover { border-color: var(--accent); }
 .pd input, .pd select, .pd textarea, .pd-sheet input, .pd-sheet select, .pd-sheet textarea { width: 100%; min-width: 0; min-height: 48px; font-size: 16px; }
 .pd-form h2:not(:first-child) { margin-top: 18px; }
 .pd-form .meta, .pd-sheet .meta { margin: 4px 0; }
-.pd-three { display: grid; grid-template-columns: 1fr 1fr 84px; gap: 0 10px; align-items: end; }
+.pd-three { display: grid; grid-template-columns: 1fr 1fr 116px; gap: 0 10px; align-items: start; }
 .pd-two { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
 label.pd-tick { display: flex; align-items: center; gap: 10px; min-height: 44px; margin: 4px 0; font-size: 15px; }
 .pd .pd-tick input, .pd-sheet .pd-tick input { flex: none; width: 22px; height: 22px; min-height: 0; margin: 0; }
@@ -70,11 +71,13 @@ label.pd-tick { display: flex; align-items: center; gap: 10px; min-height: 44px;
 .pd-choice legend { font-weight: 700; }
 .pd-close { margin-top: 14px; padding-top: 6px; border-top: 1px solid var(--line); }
 #pd-error:focus { outline: none; }
+.pd-wrong { margin: 6px 0 0; color: var(--bad); font-size: 14px; }
 
 .pd-sheet { z-index: 45; }
 .pd-sheet .sheet-back { position: absolute; inset: 0; min-height: 0; border: 0; background: transparent; }
 .pd-sheet .panel { position: relative; z-index: 1; padding-bottom: calc(24px + env(safe-area-inset-bottom)); }
 @media (min-width: 700px) {
+  .pd-need .big, .pd-switch .big { width: auto; min-width: 200px; }
   .pd-sheet { align-items: center; justify-content: center; }
   .pd-sheet .panel { width: min(560px, calc(100% - 40px)); border-radius: 22px; }
 }

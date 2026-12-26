@@ -755,7 +755,7 @@
   }
 
   function tabButton(tab, kind) {
-    var on = ui.tab === tab[0];
+    var on = ui.tab === tab[0] && !(ui.partyScreen && tab[0] === 'today' && (kind !== 'short' || isIpad()) && partyMenu('railbtn'));
     var label = kind === 'short' ? tab[3] : tab[1];
     if (tab[0] === 'floor') {
       var floorHash = String(location.hash || '');

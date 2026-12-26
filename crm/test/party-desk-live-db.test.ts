@@ -1,0 +1,231 @@
+/**
+ * The real party page and the real refund window against the real staff API, with a pretend
+ * Authorize.net. Also: a party brought over from GymDesk on the staff page, the host page, and the website.
+ */
+import { after, before, beforeEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+import { bringOverSql, planBringOver } from '../src/party-bring-over.ts';
+import { allowRefunds, gateway, pool } from './money-desk.ts';
+import { addSlot, ask, BASE, clearParties, closeParties, code, front, instructor, lead, ledger, lvlupLead, openParties, owner, parties, pay, slotRow, token } from './party-desk.ts';
+
+const read = (path: string) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8');
+
+/** The page for one login. Every request goes to the real dispatcher. */
+function open(who: string) {
+  const root: any = {
+    crypto: globalThis.crypto, scrollTo() {}, setTimeout: () => 0, navigator: {},
+    sessionStorage: (() => { const rows: Record<string, string> = {}; return { getItem: (key: string) => rows[key] ?? null, setItem: (key: string, value: string) => { rows[key] = value; }, removeItem: (key: string) => { delete rows[key]; } }; })(),
+  };
+  const fields: Record<string, any> = {};
+  const calls: string[] = [];
+  const toasts: string[] = [];
+  const context = vm.createContext({ globalThis: root, document: { getElementById: (id: string) => fields[id] || null, activeElement: null }, Date, Intl, Uint8Array, URLSearchParams, encodeURIComponent });
+  for (const file of ['transactions-desk.js', 'party-desk.js']) vm.runInContext(read('../ui/' + file), context);
+  const ctx: any = {
+    live: true, known: true, allowed: null, shown: true, inView: () => true, can: () => true, mayBill: true, mayTake: true, token: () => 'token-1', render() {}, memberChanged() {},
+    toast: (_kind: string, text: string) => { toasts.push(text); }, school: (id: string) => ({ name: id === 'goninjaV' ? 'Go Ninja Verona' : 'Go Ninja Waunakee' }), schoolId: () => 'goninjaW',
+    esc: (value: unknown) => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'), money: (cents: number) => '$' + (cents / 100).toFixed(2),
+    loadAccept: async () => ({ dispatchData: (_data: unknown, done: (out: unknown) => void) => done({ messages: { resultCode: 'Ok' }, opaqueData: token }) }),
+    api: async (path: string, options: any = {}) => {
+      calls.push(`${options.method || 'GET'} ${path.split('?')[0]}`);
+      const reply = await ask(who, options.method || 'GET', path, options.body && JSON.parse(JSON.stringify(options.body)));
+      return { ok: reply.status < 300, status: reply.status, body: JSON.parse(JSON.stringify(reply.body)), offline: false };
+    },
+  };
+  const html = () => root.CrmPartyDesk.page(ctx) + root.CrmPartyDesk.dialog(ctx) + root.CrmTransactions.dialog(ctx);
+  let waiting = 0;
+  const api = ctx.api;
+  ctx.api = (...args: unknown[]) => { waiting += 1; return api(...args).finally(() => { waiting -= 1; }); };
+  const settle = async () => { for (let quiet = 0; quiet < 3;) { await new Promise(resolve => setTimeout(resolve, 5)); quiet = waiting ? 0 : quiet + 1; if (!waiting) html(); } return html(); };
+  return {
+    html, settle, fields, calls, toasts,
+    press: async (act: string, attrs: Record<string, string> = {}) => {
+      const node = { getAttribute: (key: string) => attrs[key] ?? null };
+      if (!root.CrmPartyDesk.handle(act, node, ctx)) root.CrmTransactions.handle(act, node, ctx);
+      return settle();
+    },
+    type: (id: string, value: string | boolean) => root.CrmPartyDesk.onInput(typeof value === 'boolean' ? { id, checked: value } : { id, value }, ctx),
+  };
+}
+type Page = ReturnType<typeof open>;
+
+const monthsTo = async (page: Page, slotId: string) => {
+  await page.settle();
+  for (let i = 0; i < 14 && !page.html().includes(`data-id="${slotId}"`); i += 1) await page.press('pd-month', { 'data-n': '1' });
+  return page.html();
+};
+const fill = (page: Page) => {
+  for (const [id, value] of Object.entries({ hostName: 'Jordan Sample', hostPhone: '608-555-0123', hostEmail: 'jordan@example.test', childFirst: 'Riley', childLast: 'Sample', childAge: '7', children: '14' })) page.type('pd-b-' + id, value);
+  for (const [id, value] of Object.entries({ 'pd-pan': '4111111111111111', 'pd-exp': '12/39', 'pd-cvv': '123', 'pd-zip': '53597' })) page.fields[id] = { value, focus() {} };
+};
+const bookBy = async (page: Page, slotId: string) => {
+  await monthsTo(page, slotId);
+  await page.press('pd-time', { 'data-id': slotId });
+  await page.press('pd-book');
+  fill(page);
+};
+
+before(() => openParties('crm_party_desk_live'));
+after(closeParties);
+beforeEach(clearParties);
+
+test('the desk takes a card, the party opens, and a canceled party stays owed until the refund went through', async () => {
+  const slot = await addSlot(30);
+  const later = await addSlot(37);
+  const desk = open(front);
+  await bookBy(desk, slot);
+  assert.match(desk.html(), /Take \$307\.67/);
+  const html = await desk.press('pd-pay');
+  assert.match(html, /The party is booked and paid\. Party number pty/);
+  assert.match(html, /Paid \$307\.67 by Visa ending 1111/);
+  assert.match(html, /pd-guest-link/);
+  assert.doesNotMatch(html, /data-act="pd-(move|cancel)"/);
+  assert.deepEqual([(await parties()).length, gateway.moneySent().length], [1, 1]);
+  const id = (await parties())[0].id;
+
+  const manager = open(lead);
+  await monthsTo(manager, id);
+  await manager.press('pd-party', { 'data-id': id });
+  await manager.press('pd-move');
+  assert.match(manager.html(), new RegExp(`option value="${later}"`));
+  manager.type('pd-s-slot', later);
+  manager.type('pd-s-old-open', 'open');
+  assert.match(await manager.press('pd-move-save'), /Moved to /);
+  assert.deepEqual([(await slotRow(slot)).status, (await slotRow(later)).status], ['open', 'closed']);
+
+  await allowRefunds();
+  const boss = open(owner);
+  await monthsTo(boss, id);
+  await boss.press('pd-party', { 'data-id': id });
+  assert.match(await boss.press('pd-cancel'), /All of the \$307\.67 goes back/);
+  boss.type('pd-s-reason', 'Family is sick');
+  boss.type('pd-s-old-open', 'open');
+  const canceled = await boss.press('pd-cancel-save');
+  assert.match(canceled, /still has to be refunded\. No money has moved yet/);
+  assert.equal(gateway.moneySent().length, 1);
+  const ref = /data-act="pd-refund" data-ref="([^"]+)" data-cents="30767"/.exec(canceled)![1];
+  const windowHtml = await boss.press('pd-refund', { 'data-ref': ref, 'data-cents': '30767' });
+  assert.match(windowHtml, /value="307\.67"/);
+  await boss.press('tx-refund-close');
+  assert.match(await boss.settle(), /Still to give back: \$307\.67/);
+  await boss.press('pd-refund', { 'data-ref': ref, 'data-cents': '30767' });
+  boss.fields['tx-refund-amount'] = { value: '307.67' };
+  boss.fields['tx-refund-reason'] = { value: 'Party canceled' };
+  await boss.press('tx-refund-review');
+  await boss.press('tx-refund-send');
+  await boss.press('tx-refund-close');
+  assert.doesNotMatch(await boss.settle(), /Still to give back/);
+  assert.equal((await ledger()).reduce((sum, row) => sum + Number(row.amount_cents) + Number(row.fee_cents), 0), 0);
+});
+
+test('a part refund before settlement is refused in the server words and stays owed', async () => {
+  const slot = await addSlot(16);
+  const desk = open(owner);
+  await bookBy(desk, slot);
+  await desk.press('pd-pay');
+  await allowRefunds();
+  assert.match(await desk.press('pd-cancel'), /\$100\.00 is kept/);
+  desk.type('pd-s-reason', 'Family is sick');
+  desk.type('pd-s-old-closed', 'closed');
+  const [, ref, cents] = /data-act="pd-refund" data-ref="([^"]+)" data-cents="(\d+)"/.exec(await desk.press('pd-cancel-save'))!;
+  assert.equal(cents, '20767');
+  await desk.press('pd-refund', { 'data-ref': ref, 'data-cents': cents });
+  desk.fields['tx-refund-amount'] = { value: '207.67' };
+  desk.fields['tx-refund-reason'] = { value: 'Party canceled' };
+  await desk.press('tx-refund-review');
+  assert.match(await desk.press('tx-refund-send'), /settle/i);
+  await desk.press('tx-refund-close');
+  assert.match(await desk.settle(), /Still to give back: \$207\.67/);
+});
+
+test('two people take the same time: the second keeps the form and nothing is charged for it', async () => {
+  const slot = await addSlot(30);
+  const other = await addSlot(31);
+  const slow = open(front);
+  await bookBy(slow, slot);
+  assert.equal((await pay(slot)).status, 200);
+  const html = await slow.press('pd-pay');
+  assert.match(html, /Someone just booked that time\. Nothing was charged/);
+  assert.match(html, /value="Jordan Sample"/);
+  assert.equal(gateway.moneySent().length, 1);
+  slow.type('pd-b-slot', other);
+  await slow.settle();
+  assert.match(await slow.press('pd-pay'), /The party is booked and paid/);
+  assert.equal(gateway.moneySent().length, 2);
+});
+
+test('a declined card books nothing, and a dropped answer is being checked with no way to charge again', async () => {
+  const slot = await addSlot(30);
+  const desk = open(front);
+  await bookBy(desk, slot);
+  gateway.answer = 'decline';
+  assert.match(await desk.press('pd-pay'), /Your card was not charged/);
+  assert.equal((await slotRow(slot)).status, 'open');
+  fill(desk);
+  gateway.answer = 'drop';
+  const html = await desk.press('pd-pay');
+  assert.match(html, /This payment is being checked\. Do not charge again\./);
+  assert.doesNotMatch(html, /data-act="pd-pay"/);
+  await desk.press('pd-leave');
+  assert.match(await monthsTo(desk, slot), /A payment is being checked/);
+});
+
+test('times, the switch, and who sees what', async () => {
+  const boss = open(owner);
+  await boss.settle();
+  await boss.press('pd-add');
+  const day = (await pool.query(`select to_char((now() at time zone 'America/Chicago')::date + 20, 'YYYY-MM-DD') as day`)).rows[0].day;
+  boss.type('pd-s-date', day);
+  boss.type('pd-s-time', '13:00');
+  assert.match(await boss.press('pd-add-once'), /Added: /);
+  const slot = (await pool.query(`select id from party_slots`)).rows[0].id;
+  await boss.press('pd-add');
+  boss.type('pd-s-date', day);
+  boss.type('pd-s-time', '14:00');
+  assert.match(await boss.press('pd-add-once'), /too close to that one\. A party is 1 hour 45 minutes/);
+  await boss.press('pd-close');
+  await boss.press('pd-time', { 'data-id': slot });
+  boss.type('pd-s-note', 'Snow');
+  await boss.press('pd-time-close');
+  assert.match(boss.html(), /Snow/);
+  await boss.press('pd-time', { 'data-id': slot });
+  await boss.press('pd-time-open');
+  assert.equal((await slotRow(slot)).status, 'open');
+  assert.match(await boss.press('pd-panel'), /\$299\.00/);
+  await boss.press('pd-switch', { 'data-on': '0' });
+  await boss.press('pd-switch-save');
+  assert.equal((await ask('', 'GET', `${BASE}/open-times?locationId=goninjaW`)).body.on, false);
+  await boss.press('pd-time', { 'data-id': slot });
+  await boss.press('pd-time-close');
+  await boss.press('pd-switch', { 'data-on': '1' });
+  assert.match(await boss.press('pd-switch-save'), /No party times are open here/);
+  await boss.press('pd-close');
+  boss.type('pd-w-text', 'Exactly these words.');
+  await boss.press('pd-waiver');
+  assert.match(await boss.settle(), /Now in use: /);
+
+  const coach = open(instructor);
+  assert.doesNotMatch(await coach.settle(), /Booking on the website|Add times|did not load/);
+  assert.match(await open(lvlupLead).settle(), /not ready yet/);
+});
+
+test('a party brought over from GymDesk opens on the staff page and the host page, and its time cannot be sold', async () => {
+  const asOf = '2026-12-26';
+  const plan = planBringOver({ locationId: 'goninjaW', csv: read('./fixtures/party-bring-over/goninjaW.csv'), times: JSON.parse(read('./fixtures/party-bring-over/times.json')), asOf });
+  await pool.query(bringOverSql(plan));
+  const [row] = (await pool.query(`select b.id, b.slot_id, b.host_code from party_bookings b where b.child_name = 'Mia'`)).rows;
+  const desk = open(front);
+  await monthsTo(desk, row.id);
+  const html = await desk.press('pd-party', { 'data-id': row.id });
+  assert.match(html, /Paid in GymDesk/);
+  assert.doesNotMatch(html, /Refund|\$\d/);
+  const page = await ask('', 'GET', `${BASE}/host/${row.host_code}`);
+  assert.equal(page.status, 200);
+  assert.doesNotMatch(JSON.stringify(page.body), /totalCents":\d/);
+  assert.deepEqual(code(await pay(row.slot_id)), [409, 'slot_taken']);
+  assert.equal(gateway.moneySent().length, 0);
+  assert.equal((await ledger()).length, 0);
+});

@@ -160,6 +160,7 @@ test('signed out, loading, failed, old API, and an empty month each say what the
     await old.settle();
     assert.equal(old.desk.card(old.ctx), '');
   }
+  assert.match(await mount({ 'GET /v1/parties/board': ok({}) }).show(), /not ready yet/);
   assert.match(await mount({ 'GET /v1/parties/board': no(401, 'signed_out') }).show(), /You are signed out/);
   assert.match(await mount({ 'GET /v1/parties/board': ok(board({ times: [] })) }).show(), /No party times in January 2027/);
 });
