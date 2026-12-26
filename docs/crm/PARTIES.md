@@ -109,6 +109,8 @@ The family that booked gets two links. One is for their guests. The other is the
 
 The CRM sends no message to guests. The only email is the one-time purchase receipt to whoever paid, and only while receipts are on.
 
+**The look.** Everything a family or guest opens is on goninja.net. It carries the Go Ninja name, logo, red, black, and white, and nothing of LVLUP. The receipt does too: the sender is Go Ninja, and it gives (608) 602-4300. Set `RESEND_FROM_GONINJA` or `RESEND_FROM_GONINJAW` and `RESEND_FROM_GONINJAV` on the Worker. If only the shared `RESEND_FROM` is set, the sender's name still says Go Ninja, but the address is the shared one. The old party pages under `crm/preview/` only send people to goninja.net.
+
 **Waivers.** An owner pastes the waiver for a location in Settings. Until then, the pages say that parents sign at the front desk, and nothing is marked as signed. Each save makes a new version, such as `2026-12-26-1`. A parent signs the version that is on the page. If it changed since they opened the page, they read the new one first. Every version's words stay in `audit_log`.
 
 ## Who can do what

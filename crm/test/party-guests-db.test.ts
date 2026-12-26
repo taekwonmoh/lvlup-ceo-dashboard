@@ -440,6 +440,17 @@ test('answering for one child by mistake and correcting it to the other puts the
   }
 });
 
+test('a child who is on another line of the family already does not come back a second time', async () => {
+  const { party: one } = await fromGymdesk(LEO_IVY);
+  await deskWrites(one, 'Leo', 'eggs');
+  const change = await answers(one, sam, [named('Leo Sample')]);
+  await change(['Max Sample']); // Leo's line, under another name
+  await change(['Max Sample', 'Leo Sample'], [0, null]);
+  await change(['Ivy Sample', 'Leo Sample'], [0, 1]);
+  assert.deepEqual([(await money(one))[0], await names(one)], [3, ['Ivy', 'Leo']]);
+  assert.deepEqual([(await line(one, 'Leo'))[0].deskNote, (await line(one, 'Ivy'))[0].deskNote], ['eggs', '']);
+});
+
 test('a note next to a child with another name says whose note it is, until the desk says it is about this child', async () => {
   const { party: one } = await fromGymdesk(LEO_IVY);
   await deskWrites(one, 'Leo', 'carries an EpiPen');

@@ -269,9 +269,11 @@ async function saveRsvp(pool: SqlPool, code: string, submitKey: unknown, body: R
     const asking = kids.filter((kid, index) => !own[index].row || guestName(own[index].row!) !== kidName(kid));
     const found = fromGymdesk(guests, asking, parent, !change && !answered.length);
     const rows = kids.map((kid, index) => found[asking.indexOf(kid)] ?? own[index].row);
-    // Lines a child moved away from. One that GymDesk listed may be a brother or sister, so it goes back on the list.
-    const left = own.flatMap(({ place }, index) => (place && !rows.includes(place) ? [{ from: place, to: rows[index]! }] : []));
-    const givenBack = left.map(move => move.from).filter(guest => guest.listed_as);
+    // Lines a child moved away from. One that GymDesk listed may be a brother or sister, so it goes back on the list,
+    // unless this family answers for that child on another line. A note goes to the child it is about, when that one comes too.
+    const named = (name: string | null) => kids.findIndex(kid => kidName(kid) === plainName(name));
+    const left = own.flatMap(({ place }, index) => (place && !rows.includes(place) ? [{ from: place, to: rows[named(noteFor(place))] ?? rows[index]! }] : []));
+    const givenBack = left.map(move => move.from).filter(guest => guest.listed_as && named(gymdeskName(guest)) < 0);
     const isBirthday = (kid: Kid) => rows[kids.indexOf(kid)]?.is_birthday_child === true;
     const others = countChildren(party, [
       ...guests.filter(guest => !mine.includes(guest) && !found.includes(guest)),

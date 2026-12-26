@@ -324,6 +324,14 @@ test('the receipt goes to whoever paid, once, and only while receipts are on', a
   assert.equal((await pay(slotId, { key })).body.confirmation.receiptEmail, 'jordan@example.test');
   await pay(slotId, { key });
   assert.deepEqual(gateway.emails.map(mail => mail.to).flat(), ['jordan@example.test']);
+  // Go Ninja only: the name, the sender, the number, and the logo.
+  const [mail] = gateway.emails as unknown as Array<Record<string, any>>;
+  assert.equal(mail.subject, 'Your receipt from Go Ninja Waunakee');
+  assert.match(mail.from, /^Go Ninja /);
+  assert.match(mail.text, /Questions\? Call Go Ninja Waunakee at \(608\) 602-4300\./);
+  assert.match(mail.text, /\nLocation: Go Ninja Waunakee\n/);
+  assert.match(mail.html, /<img src="https:\/\/[^"]*goninja-logo\.png" alt="Go Ninja" height="128"/);
+  assert.doesNotMatch(`${mail.from} ${mail.subject} ${mail.text} ${mail.html.replace(/src="[^"]*"/g, '')}`, /lvlup/i);
   // A party makes no lead, so no automatic message can start from it.
   assert.equal((await pool.query(`select count(*)::int as n from leads`)).rows[0].n, 0);
 });

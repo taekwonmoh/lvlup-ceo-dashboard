@@ -4,26 +4,28 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex">
-<title>RSVP</title>
-<!--
-  Public birthday RSVP.
-  goninja.net and lvlupma.com serve /events/<slug>.
-  Sample data unless ?api= or ?testApi= points at a permitted CRM origin.
-  See docs/crm/PARTIES.md.
--->
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="../ui/tokens.css">
-<link rel="stylesheet" href="../ui/event-page.css">
-<link rel="stylesheet" href="../ui/party-page.css">
+<title>Birthday parties | Go Ninja</title>
+<link rel="icon" type="image/png" href="../../images/goninja-logo.png">
+<!-- Families book, answer an invitation, and see their guest list on goninja.net. The pages that
+     were here before showed sample parties. This one only sends people to the right place. -->
+<style>
+  body { margin: 0; background: #fff; color: #111; font: 17px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+  header { background: #000; padding: 14px 20px; }
+  header img { display: block; height: 44px; width: auto; }
+  main { max-width: 34rem; margin: 0 auto; padding: 28px 20px 48px; }
+  h1 { font-size: 28px; line-height: 1.2; margin: 0 0 12px; }
+  a.go { display: inline-block; background: #d90000; color: #fff; font-weight: 700; text-decoration: none; padding: 14px 22px; border-radius: 10px; margin: 8px 0 20px; }
+  a.go:focus-visible { outline: 3px solid #111; outline-offset: 3px; }
+</style>
 </head>
-<body data-app="party">
-<div id="app"></div>
-<noscript><p>Turn on JavaScript to RSVP.</p></noscript>
-<script src="../ui/staff-env.js"></script>
-<script src="../ui/waivers.js"></script>
-<script src="../ui/parties.js"></script>
-<script src="../ui/party-page.js"></script>
+<body data-brand="goninja">
+<header><img src="../../images/goninja-logo-white.png" alt="Go Ninja"></header>
+<main>
+  <h1>Go Ninja birthday parties are on goninja.net</h1>
+  <p>See open party times and book there.</p>
+  <a class="go" href="https://goninja.net/birthday-parties">Go to goninja.net</a>
+  <p>Were you invited, or did you book already? Open the link you were sent.</p>
+  <p>Questions? Call (608) 602-4300, text (608) 200-5253, or email contact@letsgoninja.com.</p>
+</main>
 </body>
 </html>
