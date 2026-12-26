@@ -1,0 +1,142 @@
+/* Today on the Go Ninja side: who comes to After School, today's party, what needs a look, and
+ * what is coming up. It asks each list once and shares the answer with that list's own page. */
+(function (root) {
+  var FEW = 8; // children on this page. The After School page has everybody.
+
+  function kit() { return root.CrmGnKid; }
+  function addDays(date, n) { return new Date(Date.parse(date + 'T12:00:00Z') + n * 86400000).toISOString().slice(0, 10); }
+  function count(list) { return (list || []).length; }
+
+  function partiesOn(ctx) { return !!root.CrmPartyDesk && root.CrmPartyDesk.mine(ctx.parties); }
+  /** Today and the next seven days, one answer for each location. */
+  function boards(ctx) {
+    if (!partiesOn(ctx)) return [];
+    return ctx.locations.map(function (id) { return { id: id, row: kit().ask(ctx, 'board|' + id + '|' + ctx.today, '/v1/parties/board?locationId=' + id + '&from=' + ctx.today + '&to=' + addDays(ctx.today, 7), 'times') }; });
+  }
+  function booked(list) {
+    var out = [];
+    list.forEach(function (one) { ((one.row.body && one.row.body.times) || []).forEach(function (time) { if (time.state === 'booked' && time.party) out.push(Object.assign({ place: one.id }, time)); }); });
+    return out.sort(function (a, b) { return (a.date + a.time).localeCompare(b.date + b.time); });
+  }
+
+  function stat(ctx, hash, number, words) {
+    return '<button type="button" class="gn-stat" data-act="gh-go" data-hash="' + hash + '"><b>' + (number == null ? '<span aria-hidden="true">…</span><span class="gn-sr">Loading</span>' : number) + '</b><span>' + words + '</span></button>';
+  }
+  function row(lead, title, words, button) {
+    return '<li>' + (lead ? '<strong class="gn-lead">' + lead + '</strong>' : '') + '<div class="gn-row-words"><strong>' + title + '</strong>' + (words ? '<span class="gn-quiet">' + words + '</span>' : '') + '</div>' + (button || '') + '</li>';
+  }
+  function open(ctx, attrs, hidden) { return kit().button(ctx, 'gh-go', 'Open<span class="gn-sr"> ' + ctx.esc(hidden) + '</span>', attrs, 'gn-in'); }
+  function section(title, html, link) { return '<section class="gn-card"><div class="gn-card-head"><h2>' + title + '</h2>' + (link || '') + '</div>' + html + '</section>'; }
+  function wait(words) { return '<p class="quiet" role="status">' + words + '</p>'; }
+  function nameOf(ctx, party) { return ctx.esc(party.childName || 'Birthday child'); }
+
+  function kidsHtml(ctx, answer) {
+    var k = kit();
+    var desk = root.CrmAfterSchool;
+    var all = k.button(ctx, 'gh-go', 'See all', { 'data-hash': '#afterschool', id: 'gh-all' }, 'textbtn');
+    if (answer.state === 'error') return section('After School', k.errorHtml(ctx, answer.message, 'gh-retry'));
+    if (!answer.body) return section('After School', wait('Loading the list.') + '<div class="gn-wait" aria-hidden="true"><i></i><i></i><i></i></div>');
+    var today = answer.body.kids.filter(function (kid) { return !kid.startsLater && (kid.comesToday || kid.visit); });
+    // First who is not here yet, then who is waiting for a parent.
+    var list = today.filter(function (kid) { return !kid.visit; }).concat(today.filter(function (kid) { return kid.visit && !kid.visit.leftAt; }));
+    var gone = today.length - list.length;
+    var html = list.slice(0, FEW).map(function (kid) {
+      return '<li><div class="gn-row-words"><strong class="gn-name">' + ctx.esc(k.titled(kid)) + '</strong>' + k.pickupHtml(ctx, kid) + k.allergyHtml(ctx, kid) + '</div>' + k.visitHtml(ctx, kid, desk.how(ctx, answer.body, kid)) + '</li>';
+    }).join('');
+    return section('After School' + (ctx.locations.length > 1 ? ' in Waunakee' : ''), (html ? '<ul class="gn-rows">' + html + '</ul>' : '<p class="gn-quiet">' + (gone ? 'Everybody was picked up.' : 'Nobody comes today.') + '</p>') +
+      (list.length > FEW ? k.button(ctx, 'gh-go', 'See all ' + list.length + ' kids', { 'data-hash': '#afterschool' }, 'big') : '') + (gone && html ? '<p class="gn-quiet">' + k.plural(gone, 'kid') + ' picked up already.</p>' : ''), all);
+  }
+
+  function partyHtml(ctx, list, parties) {
+    var k = kit();
+    var bad = list.filter(function (one) { return one.row.state === 'error'; })[0];
+    if (bad) return section('Today’s party', k.errorHtml(ctx, bad.row.message, 'gh-retry'));
+    if (list.some(function (one) { return !one.row.body; })) return section('Today’s party', wait('Loading the parties.'));
+    var today = parties.filter(function (time) { return time.date === ctx.today; });
+    return section(today.length > 1 ? 'Today’s parties' : 'Today’s party', today.length ? '<ul class="gn-rows">' + today.map(function (time) {
+      var p = time.party;
+      return row(k.clock(time.time), nameOf(ctx, p) + (p.childAge ? ' turns ' + ctx.esc(p.childAge) : ''), [(p.children != null ? p.children + ' of ' + p.maxChildren + ' kids' : ''), p.waiversSigned != null ? k.plural(p.waiversSigned, 'waiver') + ' signed' : '', list.length > 1 ? ctx.side.name(time.place) : ''].filter(Boolean).join(' · '),
+        open(ctx, { 'data-party': p.id }, nameOf(ctx, p)));
+    }).join('') + '</ul>' : '<p class="gn-quiet">No party today.</p>');
+  }
+
+  /** Each line says what is wrong in words, and has one button. */
+  function lookHtml(ctx, after, list, parties, sessions) {
+    var k = kit();
+    var rows = [];
+    if (root.CrmPartyDesk && root.CrmPartyDesk.pending()) rows.push(row('', 'A party payment has no answer yet', 'Do not charge again. Open the party board.', open(ctx, { 'data-hash': '#parties' }, 'the party board')));
+    list.forEach(function (one) {
+      var a = (one.row.body && one.row.body.attention) || {};
+      var n = count(a.paidWithoutTime) + count(a.beingChecked) + count(a.needsCheck) + count(a.refundsOwed);
+      if (n) rows.push(row('', k.plural(n, 'party needs', 'parties need') + ' a look', ctx.side.name(one.id), open(ctx, { 'data-hash': '#parties' }, 'the party board')));
+    });
+    parties.filter(function (time) { return time.party.waiversMissing > 0 && time.date <= addDays(ctx.today, 3); }).forEach(function (time) {
+      rows.push(row('', k.plural(time.party.waiversMissing, 'party guest has', 'party guests have') + ' no waiver', nameOf(ctx, time.party) + '’s party, ' + (time.date === ctx.today ? 'today' : k.dayText(time.date, { weekday: 'long' })), open(ctx, { 'data-party': time.party.id }, nameOf(ctx, time.party))));
+    });
+    ((after && after.body && after.body.kids) || []).filter(function (kid) { return kid.tuition && kid.tuition.declined; }).forEach(function (kid) {
+      rows.push(row('', ctx.esc(k.fullName(kid)) + '’s card was declined', 'After School' + (kid.tuition.weeklyCents != null ? ', ' + ctx.money(kid.tuition.weeklyCents) : ''), open(ctx, { 'data-member': kid.memberId }, k.fullName(kid))));
+    });
+    ((sessions && sessions.body && sessions.body.sessions) || []).filter(function (s) { return s.status === 'on' && s.from <= addDays(ctx.today, 7); }).forEach(function (s) {
+      var words = ctx.esc(s.name) + ', ' + root.CrmCampsDesk.dates(s) + (ctx.locations.length > 1 ? ', ' + ctx.side.name(s.locationId) : '');
+      var hash = '#' + (s.kind === 'parent_night_out' ? 'nights/' : 'camps/') + s.id;
+      if (s.taken > s.spots) rows.push(row('', s.taken + ' kids for ' + s.spots + ' spots', words + '. Sign-up is closed.', open(ctx, { 'data-hash': hash }, s.name)));
+      if (s.missing && s.missing.allergies > 0) rows.push(row('', k.plural(s.missing.allergies, 'kid has', 'kids have') + ' nothing on file about allergies', words, open(ctx, { 'data-hash': hash }, s.name)));
+    });
+    return rows.length ? section('Needs a look', '<ul class="gn-rows">' + rows.join('') + '</ul>') : '';
+  }
+
+  function nextHtml(ctx, parties, sessions) {
+    var k = kit();
+    var rows = [];
+    var by = {};
+    parties.filter(function (time) { return time.date > ctx.today; }).forEach(function (time) { (by[time.date] = by[time.date] || []).push(time); });
+    Object.keys(by).sort().slice(0, 3).forEach(function (date) {
+      rows.push([date, row(k.dayText(date, { weekday: 'short' }), k.plural(by[date].length, 'party', 'parties'), by[date].map(function (time) { return k.clock(time.time); }).join(', '), open(ctx, { 'data-hash': '#parties' }, 'the parties'))]);
+    });
+    ((sessions && sessions.body && sessions.body.sessions) || []).filter(function (s) { return s.status === 'on'; }).slice(0, 4).forEach(function (s) {
+      rows.push([s.from, row(k.dayText(s.from), ctx.esc(s.name), s.taken + ' signed up · ' + (s.signUp === 'open' ? k.plural(s.left, 'spot') + ' left' : ctx.esc(s.signUp === 'full' ? 'Full' : 'Sign-up is closed')) + (ctx.locations.length > 1 ? ' · ' + ctx.side.name(s.locationId) : ''),
+        open(ctx, { 'data-hash': '#' + (s.kind === 'parent_night_out' ? 'nights/' : 'camps/') + s.id }, s.name))]);
+    });
+    if (sessions && sessions.state === 'error') return section('Coming up', k.errorHtml(ctx, sessions.message, 'gh-retry'));
+    if (sessions && !sessions.body) return section('Coming up', wait('Loading the dates.'));
+    rows.sort(function (a, b) { return a[0].localeCompare(b[0]); });
+    return section('Coming up', rows.length ? '<ul class="gn-rows">' + rows.map(function (one) { return one[1]; }).join('') + '</ul>' : '<p class="gn-quiet">Nothing in the next days.</p>');
+  }
+
+  function page(ctx) {
+    var k = kit();
+    var after = root.CrmAfterSchool && root.CrmAfterSchool.on(ctx) ? root.CrmAfterSchool.data(ctx) : null;
+    var sessions = root.CrmCampsDesk && root.CrmCampsDesk.on(ctx) ? root.CrmCampsDesk.data(ctx) : null;
+    var list = boards(ctx);
+    var parties = booked(list);
+    var loaded = !list.some(function (one) { return !one.row.body; });
+    var today = parties.filter(function (time) { return time.date === ctx.today; }).length;
+    var night = ((sessions && sessions.body && sessions.body.sessions) || []).filter(function (s) { return s.kind === 'parent_night_out' && s.status === 'on'; })[0];
+    var camp = ((sessions && sessions.body && sessions.body.sessions) || []).filter(function (s) { return s.kind !== 'parent_night_out' && s.status === 'on'; })[0];
+    var kids = after && after.body ? root.CrmAfterSchool.counts(after.body.kids).today : after && after.state === 'error' ? '?' : null;
+    var stats = (after ? stat(ctx, '#afterschool', kids, 'After-school ' + (kids === 1 ? 'kid' : 'kids') + ' today') : '') +
+      (list.length ? stat(ctx, '#parties', loaded ? today : list.some(function (one) { return one.row.state === 'error'; }) ? '?' : null, today === 1 ? 'Party today' : 'Parties today') : '') +
+      (night ? stat(ctx, '#nights/' + night.id, night.taken, 'Signed up for Parent Night Out, ' + k.dayText(night.from)) : camp ? stat(ctx, '#camps/' + camp.id, camp.taken, 'Signed up for ' + ctx.esc(camp.name) + ', ' + k.dayText(camp.from)) : '') +
+      stat(ctx, '#messages', ctx.unread, ctx.unread === 1 ? 'Message to answer' : 'Messages to answer');
+    return '<div class="gn-head"><div><h1>' + k.dayText(ctx.today, { weekday: 'long', month: 'long', day: 'numeric' }) + '</h1><p class="lede">Go Ninja ' + ctx.locations.map(ctx.side.name).join(' and ') + '</p></div>' +
+      (ctx.mayEnroll ? '<div class="gn-head-acts"><button type="button" class="big" data-act="open-enroll">Enroll a child</button></div>' : '') + '</div>' +
+      '<div class="gn-stats">' + stats + '</div><div class="gn-home' + (after ? '' : ' one') + '">' + (after ? '<div>' + kidsHtml(ctx, after) + '</div>' : '') + '<div>' + (list.length ? partyHtml(ctx, list, parties) : '') + lookHtml(ctx, after, list, parties, sessions) + nextHtml(ctx, parties, sessions) + '</div></div>';
+  }
+
+  function handle(act, el, ctx) {
+    if (String(act || '').indexOf('gh-') !== 0) return false;
+    if (act === 'gh-retry') { kit().stale('after|'); kit().stale('sessions|'); kit().stale('board|'); ctx.render(); return true; }
+    var member = el.getAttribute('data-member');
+    var party = el.getAttribute('data-party');
+    if (member) { ctx.openMember(member); ctx.render(); return true; }
+    if (party) {
+      ctx.go('#parties');
+      root.CrmPartyDesk.handle('pd-party', { getAttribute: function (name) { return name === 'data-id' ? party : null; } }, ctx.parties);
+      return true;
+    }
+    ctx.go(el.getAttribute('data-hash'));
+    return true;
+  }
+
+  root.CrmGoNinjaHome = { page: page, handle: handle, onInput: function () { return false; }, reset: function () {} };
+})(typeof window !== 'undefined' ? window : globalThis);

@@ -38,10 +38,11 @@ test('live desk index cache-busts every script and stylesheet', () => {
   const assets = [...html.matchAll(/\b(?:href|src)="(\.\/[^"]+)"/g)].map((row) => row[1]);
   assert.ok(assets.length >= 20);
   for (const asset of assets) {
-    assert.match(asset, /\?v=(20261225-(readiness|holds|refunds)|20261226-desk|20261227-loads|20261228-guards|20261229-receipts|20261230-release|20261231-golive|20270101-better|20270102-party)$/, asset);
+    assert.match(asset, /\?v=(20261225-(readiness|holds|refunds)|20261226-desk|20261227-loads|20261228-guards|20261229-receipts|20261230-release|20261231-golive|20270101-better|20270102-party|20270103-goninja)$/, asset);
   }
   assert.match(html, /src="\.\/ui\/upcoming-payment\.js\?v=20261231-golive"/);
-  assert.match(html, /src="\.\/ui\/staff\.js\?v=20270102-party"/);
+  assert.match(html, /src="\.\/ui\/staff\.js\?v=20270103-goninja"/);
+  for (const file of ['side\\.js', 'side\\.css', 'goninja-pages\\.css', 'gn-kid\\.js', 'goninja-home\\.js', 'after-school\\.js', 'camps-desk\\.js', 'live-pages\\.js', 'portal\\.js', 'message-center\\.js']) assert.match(html, new RegExp(`\\./ui/${file}\\?v=20270103-goninja"`));
   for (const file of ['party-desk\\.js', 'party-desk\\.css', 'transactions-desk\\.js']) assert.match(html, new RegExp(`\\./ui/${file}\\?v=20270102-party"`));
   assert.match(html, /src="\.\/ui\/live-desk-data\.js\?v=20261225-readiness"/);
   assert.match(html, /src="\.\/ui\/studio-ops\.js\?v=20261225-readiness"/);

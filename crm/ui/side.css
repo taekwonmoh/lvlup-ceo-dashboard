@@ -1,0 +1,127 @@
+/* The switch between LVLUP, Go Ninja and both, and the colors of the Go Ninja side.
+   Every color of that side is under html[data-side="goninja"], so nothing changes without it. */
+
+/* ---- the switch ---- */
+.sd-switch { position: relative; min-width: 0; }
+.sd-now { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 54px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 12px; background: #fff; color: var(--fg); font: inherit; text-align: left; cursor: pointer; }
+.sd-now:focus-visible, .sd-choice:focus-visible, .sd-places button:focus-visible { outline: 3px solid #1d4ed8; outline-offset: 2px; }
+.sd-now .sd-arrows { width: 18px; height: 18px; flex: none; }
+.sd-still { cursor: default; }
+.sd-logo { display: block; width: auto; height: 30px; }
+.sd-logo.lv { height: 28px; }
+.sd-both { font-size: 16px; }
+.sd-rail { margin: 0 0 10px; }
+.sd-list { position: fixed; z-index: 60; width: 272px; margin-top: 6px; padding: 8px; border: 1px solid #e5e5e7; border-radius: 14px; background: #fff; color: #111; box-shadow: 0 16px 48px rgba(0, 0, 0, 0.24); }
+.sd-choice { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 58px; padding: 8px; border: 0; border-radius: 10px; background: transparent; color: #111; font: inherit; text-align: left; cursor: pointer; }
+.sd-choice:hover { background: #f3f4f6; }
+.sd-choice .ico { width: 18px; height: 18px; flex: none; color: #d80000; }
+.sd-tile { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 74px; height: 38px; border: 1px solid #e5e5e7; border-radius: 10px; background: #fff; }
+.sd-tile.goninja { background: #0a0a0a; border-color: #0a0a0a; }
+.sd-tile .sd-logo { height: 22px; }
+.sd-tile .sd-logo.go { height: 20px; }
+.sd-all { font-weight: 800; font-size: 14px; }
+.sd-words { display: grid; gap: 1px; flex: 1; min-width: 0; font-size: 13px; line-height: 1.3; color: #57575c; }
+.sd-words strong { font-size: 15px; color: #111; }
+body[data-app="staff"] .sd-choice .nav-badge { position: static; margin: 0; min-width: 22px; height: 22px; font-size: 12px; }
+.sd-switch.sd-more { margin: 4px 0 14px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+/* The iPad rail blurs what is behind it, and that would cut the list off. */
+body[data-app="staff"] .rail:has(.sd-switch) { -webkit-backdrop-filter: none; backdrop-filter: none; }
+body[data-app="staff"] .rail:has(.sd-list) { z-index: 46; overflow: visible; }
+body[data-app="staff"] .school-bar:has(.sd-list) { z-index: 46; overflow: visible; }
+
+.sd-phone { display: none; }
+@media (max-width: 767px) {
+  .sd-phone { display: block; flex: none; }
+  .sd-phone .sd-now { min-height: 44px; padding: 6px 8px; gap: 4px; }
+  .sd-phone .sd-logo { height: 22px; }
+  body[data-app="staff"] .school-bar:has(.sd-phone) label { flex: 1 1 0; width: auto; min-width: 0; }
+  .sd-phone .sd-list { left: 10px; width: min(300px, calc(100vw - 20px)); }
+}
+@media (min-width: 768px) and (max-width: 1023px) {
+  .rail:not(.is-expanded) .sd-now { flex-direction: column; justify-content: center; gap: 2px; min-height: 52px; padding: 6px 2px; }
+  .rail:not(.is-expanded) .sd-logo.go { height: 20px; }
+  .rail:not(.is-expanded) .sd-both { font-size: 13px; }
+}
+@media (min-width: 1024px) and (max-width: 1180px) {
+  .rail.is-collapsed .sd-now { flex-direction: column; justify-content: center; gap: 2px; padding: 6px 2px; }
+  .rail.is-collapsed .sd-logo.go { height: 20px; }
+}
+
+/* ---- the question which location ---- */
+.sd-ask { max-width: 560px; margin: 24px auto; padding: 24px; border: 1px solid var(--line); border-radius: 16px; background: #fff; }
+body[data-app="staff"] .sd-ask h1 { margin: 0 0 8px; font-size: 24px; }
+.sd-ask h1:focus { outline: none; }
+.sd-ask p { margin: 0 0 16px; line-height: 1.45; }
+.sd-ask-acts { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+body[data-app="staff"] .sd-ask .big { min-height: 56px; font-size: 17px; }
+
+/* ---- the Go Ninja side ---- */
+html[data-side="goninja"] {
+  --accent: #d80000;
+  --accent-ink: #ffffff;
+  --accent-soft: #fdeeee;
+  --accent-2: #ef3b3b;
+  --compose: #d80000;
+  --compose-shadow: 0 8px 24px rgba(216, 0, 0, 0.26), 0 2px 6px rgba(15, 23, 42, 0.08);
+  --line: #e5e5e7;
+  --fg: #111111;
+  --muted: #5f5f66;
+}
+html[data-side="goninja"], html[data-side="goninja"] body[data-app="staff"] { background: #f6f6f7; }
+html[data-side="goninja"] body[data-app="staff"] .desk { background: transparent; }
+html[data-side="goninja"] body[data-app="staff"] .utility { display: none; }
+html[data-side="goninja"] body[data-app="staff"] .school-bar { top: 0; background: #fff; -webkit-backdrop-filter: none; backdrop-filter: none; border-bottom: 1px solid var(--line); }
+html[data-side="goninja"] .compose-header-btn { font-weight: 700; }
+/* The register offers every location of the login. On this side it offers this side's only. */
+html[data-side="goninja"] [data-act="pos-school"]:not([data-id^="goninja"]) { display: none; }
+
+.sd-places { display: inline-flex; flex: none; padding: 3px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.sd-places button { min-height: 44px; padding: 0 13px; border: 0; border-radius: 9px; background: transparent; color: #111; font: inherit; font-size: 15px; font-weight: 650; cursor: pointer; }
+.sd-places button.on { background: #0a0a0a; color: #fff; }
+body[data-app="staff"] .school-bar .sd-one { padding: 0 6px; font-weight: 700; color: #111; }
+
+html[data-side="goninja"] body[data-app="staff"] .rail { background: #0a0a0a; border-right: 0; color: #c9c9cc; scrollbar-color: #3a3a3d transparent; }
+html[data-side="goninja"] body[data-app="staff"] .rail-label { color: #97979d; }
+html[data-side="goninja"] body[data-app="staff"] .rail .railbtn { color: #d6d6d9; border-radius: 11px; }
+html[data-side="goninja"] body[data-app="staff"] .rail .railbtn:hover { background: #1d1d1f; }
+html[data-side="goninja"] body[data-app="staff"] .rail .railbtn.on { background: #d80000; color: #fff; }
+html[data-side="goninja"] body[data-app="staff"] .rail .railbtn:focus-visible, html[data-side="goninja"] .rail .sd-now:focus-visible { outline: 3px solid #fff; outline-offset: -3px; }
+html[data-side="goninja"] body[data-app="staff"] .rail .nav-badge { background: #fff; color: #0a0a0a; box-shadow: none; }
+html[data-side="goninja"] body[data-app="staff"] .rail-toggle { color: #c9c9cc; }
+html[data-side="goninja"] .rail .sd-now, html[data-side="goninja"] .sd-phone .sd-now { border-color: #3a3a3d; background: #0a0a0a; color: #fff; }
+html[data-side="goninja"] body[data-app="staff"] .staff-tabs .nav-badge { background: #d80000; }
+html[data-side="goninja"] body[data-app="staff"] .more-sheet .rail-label { color: var(--muted); }
+
+@media (min-width: 768px) {
+  html[data-side="goninja"] body[data-app="staff"] { --sd-rail: 232px; }
+  html[data-side="goninja"] body[data-app="staff"] .rail { position: fixed; top: 0; bottom: 0; left: 0; height: 100vh; height: 100dvh; width: var(--sd-rail); min-width: var(--sd-rail); max-height: none; padding: max(14px, env(safe-area-inset-top)) 12px 16px; }
+  html[data-side="goninja"] body[data-app="staff"] .school-bar { margin-left: var(--sd-rail); min-height: 64px; padding: 9px 24px; gap: 10px; flex-wrap: nowrap; }
+  html[data-side="goninja"] body[data-app="staff"] .desk { padding-left: var(--sd-rail); min-height: calc(100vh - 64px); }
+  html[data-side="goninja"] body[data-app="staff"] .desk-main { padding: 20px 24px 40px; }
+  html[data-side="goninja"] body[data-app="staff"] .cmd-launch { border-radius: 12px; min-width: 0; }
+  html[data-side="goninja"] body[data-app="staff"] .cmd-launch span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-weight: 500; }
+}
+@media (min-width: 768px) and (max-width: 1023px) {
+  html[data-side="goninja"] body[data-app="staff"] { --sd-rail: 88px; }
+  html[data-side="goninja"] body[data-app="staff"] .rail { padding-left: 6px; padding-right: 6px; }
+  html[data-side="goninja"] body[data-app="staff"] .rail.is-expanded { width: 248px; min-width: 248px; z-index: 47; }
+  html[data-side="goninja"] body[data-app="staff"] .school-bar { padding: 9px 16px; }
+  html[data-side="goninja"] body[data-app="staff"] .desk-main { padding: 16px 16px 120px; }
+  html[data-side="goninja"] body[data-app="staff"] .school-bar .classic-dash { display: none; }
+}
+@media (min-width: 1024px) and (max-width: 1180px) {
+  html[data-side="goninja"] body[data-app="staff"] { --sd-rail: 208px; }
+  html[data-side="goninja"] body[data-app="staff"]:has(.rail.is-collapsed) { --sd-rail: 88px; }
+  html[data-side="goninja"] body[data-app="staff"] .school-bar .classic-dash { display: none; }
+}
+@media (max-width: 767px) {
+  .sd-long { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  html[data-side="goninja"] body[data-app="staff"] .school-bar { flex-wrap: wrap; gap: 8px; padding: 0 12px 8px; }
+  html[data-side="goninja"] .sd-phone { flex: 1 0 100%; margin: 0 -12px; padding: 6px 12px; background: #0a0a0a; }
+  html[data-side="goninja"] .sd-phone .sd-now { width: auto; min-width: 116px; padding: 6px 10px; }
+  html[data-side="goninja"] .sd-places button { padding: 0 10px; }
+  html[data-side="goninja"] body[data-app="staff"] .school-bar .cmd-launch { flex: 1 1 60px; min-width: 0; }
+  html[data-side="goninja"] body[data-app="staff"] .school-bar .cmd-launch span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+  html[data-side="goninja"] body[data-app="staff"] .school-bar kbd, html[data-side="goninja"] body[data-app="staff"] .school-bar .classic-dash, html[data-side="goninja"] body[data-app="staff"] .school-bar .school-gear { display: none; }
+}
+html[data-side="goninja"] body[data-app="staff"] .sd-list .nav-badge, html[data-side="goninja"] body[data-app="staff"] .sd-more .nav-badge { background: #d80000; color: #fff; }
