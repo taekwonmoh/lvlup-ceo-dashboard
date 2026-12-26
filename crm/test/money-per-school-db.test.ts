@@ -406,3 +406,45 @@ test('the migration changes nobody: every saved school keeps its payments', asyn
   assert.ok(rows.n > 0);
   assert.equal(rows.n, rows.on_now);
 });
+
+// ---- A login with one school, and a family with a child at another one too ----------------
+
+test('a login with one school never reads what the family owes, paid, or has as credit at the other one', async () => {
+  const family = '00000000-0000-4000-8000-0000000000d5';
+  const child = '00000000-0000-4000-8000-0000000000e5', other = '00000000-0000-4000-8000-0000000000e6';
+  const year = TODAY.slice(0, 4);
+  const one = (platformRole: string, access: Record<string, boolean>) => login({ email: platformRole + '@example.test', platformRole, locationIds: ['waunakee'], canFinance: access.revenue === true, access: { ...Object.fromEntries(Object.keys(everything).map(key => [key, false])), ...access } });
+  const lead = one('school_lead', everything), front = one('front_desk', { billing: true, pos: true }), teacher = one('coach', {});
+  await pool.query(`insert into families (id) values ($1)`, [family]);
+  await pool.query(`insert into members (id, family_id, location_id, first_name, last_name, status) values ($1, $3, 'waunakee', 'Hal', 'Both', 'active'), ($2, $3, 'eastmad', 'Ida', 'Both', 'active')`, [child, other, family]);
+  const plan = (await pool.query(`select id from plans where location_id = 'waunakee' limit 1`)).rows[0].id;
+  const row = (await pool.query(`insert into memberships (family_id, location_id, plan_id, status, biller, started_on, anchor_on) values ($1, 'waunakee', $2, 'active', 'lvlup', '2026-01-01', '2026-01-01') returning id`, [family, plan])).rows[0].id;
+  await pool.query(`insert into membership_members (membership_id, member_id) values ($1, $2)`, [row, child]);
+  await owes(family, 'eastmad', 43210);
+  for (const [school, credit, paidCents, member] of [['waunakee', 71108, 20900, child], ['eastmad', 73574, 43999, other]] as const) {
+    await pool.query(`insert into tuition_credits (family_id, location_id, amount_cents, remaining_cents, reason, note) values ($1, $2, $3, $3, 'manual_staff', 'Helped at camp')`, [family, school, credit]);
+    await pool.query(`insert into ledger_entries (family_id, member_id, location_id, occurred_on, amount_cents, source_type, source_id, shadow) values ($1, $2, $3, $4::date, $5, 'membership', gen_random_uuid(), false)`, [family, member, school, TODAY, paidCents]);
+  }
+  try {
+    const kinds = (body: any) => body.events.filter((event: any) => event.kind === 'ledger').length;
+    const all = { owed: await answer(owner, 'GET', `/v1/members/${child}/eligibility`), credits: await answer(owner, 'GET', `/v1/families/${family}/credits`), paid: await answer(owner, 'GET', `/v1/families/${family}/statements?year=${year}`), time: await answer(owner, 'GET', `/v1/families/${family}/timeline`) };
+    assert.deepEqual([all.owed.body.amountDue, all.credits.body.balanceCents, all.credits.body.credits.length, all.paid.body.totalCents, all.paid.body.creditBalanceCents, kinds(all.time.body)], [43210, 144682, 2, 64899, 144682, 2], 'an owner sees both schools');
+    for (const who of [lead, front]) {
+      const owed = await answer(who, 'GET', `/v1/members/${child}/eligibility`);
+      assert.deepEqual([owed.status, owed.body.amountDue, owed.body.reasons.includes('past_due'), owed.body.reasons.includes('account_check')], [200, null, false, true]);
+      const credits = await answer(who, 'GET', `/v1/families/${family}/credits`);
+      assert.deepEqual([credits.body.balanceCents, credits.body.credits.map((credit: any) => credit.locationId)], [71108, ['waunakee']]);
+      const paid = await answer(who, 'GET', `/v1/families/${family}/statements?year=${year}`);
+      assert.deepEqual([paid.body.totalCents, paid.body.creditBalanceCents], [20900, 71108]);
+      assert.equal(kinds((await answer(who, 'GET', `/v1/families/${family}/timeline`)).body), 1);
+    }
+    const owed = await answer(teacher, 'GET', `/v1/members/${child}/eligibility`);
+    assert.deepEqual([owed.body.amountDue, owed.body.reasons], [null, ['account_check']]);
+    assert.equal(kinds((await answer(teacher, 'GET', `/v1/families/${family}/timeline`)).body), 0, 'no payments on the login, so none here');
+    // What is owed at their own school is said as before to a login with payments, and never to one without.
+    await pool.query(`update imported_account_balances set location_id = 'waunakee' where family_id = $1`, [family]);
+    assert.deepEqual([(await answer(front, 'GET', `/v1/members/${child}/eligibility`)).body.amountDue, (await answer(teacher, 'GET', `/v1/members/${child}/eligibility`)).body.amountDue], [43210, null]);
+  } finally {
+    await pool.query(`delete from imported_account_balances where family_id = $1`, [family]);
+  }
+});

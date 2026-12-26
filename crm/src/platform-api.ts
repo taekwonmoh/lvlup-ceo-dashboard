@@ -4,7 +4,7 @@
  */
 import { promoteMember } from './promote.ts';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { assertAdmin, moneyReaches, moneySchoolsOnly, textShown, type Actor } from './auth.ts';
+import { assertAdmin, moneyReaches, moneyReadSchools, textShown, type Actor } from './auth.ts';
 import { canApproveHolds, canEnroll, platformRoleOf } from './scope.ts';
 import { CrmError } from './errors.ts';
 import { adsConversionsEnabled, captureWebsiteAttribution, hasAdClick, queueAdStage, saveWebsiteAttribution } from './ads-leads.ts';
@@ -795,16 +795,16 @@ export async function handlePlatform(input: {
        from ledger_entries where family_id = $1 and shadow = false and occurred_on >= $2 and occurred_on < $3
           and ($4::text[] is null or location_id = any($4::text[]))
        group by 1 order by 1`,
-      [parts[2], `${year}-01-01`, `${Number(year) + 1}-01-01`, moneySchoolsOnly(actor)],
+      [parts[2], `${year}-01-01`, `${Number(year) + 1}-01-01`, moneyReadSchools(actor)],
     );
     const total = rows.rows.reduce((sum, row) => sum + row.cents, 0);
-    const balance = await creditBalance(pool, parts[2], chicagoToday(now), moneySchoolsOnly(actor));
+    const balance = await creditBalance(pool, parts[2], chicagoToday(now), moneyReadSchools(actor));
     return { status: 200, body: { year: Number(year), months: rows.rows, totalCents: total, creditBalanceCents: balance, delivery: 'not_sent' } };
   }
 
   if (method === 'GET' && parts[1] === 'families' && parts[3] === 'timeline') {
     await assertStaffFamilyScope(pool, actor, parts[2]);
-    const events = await loadFamilyTimeline(pool, parts[2], moneySchoolsOnly(actor));
+    const events = await loadFamilyTimeline(pool, parts[2], canSeeStatements(actor) ? moneyReadSchools(actor) : []);
     return { status: 200, body: { events: events.rows.map(shown) } };
   }
 
@@ -815,7 +815,7 @@ export async function handlePlatform(input: {
     if (role !== 'family' && role !== 'owner' && !actor.locationIds.includes(member.rows[0].location_id)) {
       throw new CrmError(404, 'not_found', 'Not found.');
     }
-    const events = await loadFamilyTimeline(pool, member.rows[0].family_id, moneySchoolsOnly(actor));
+    const events = await loadFamilyTimeline(pool, member.rows[0].family_id, canSeeStatements(actor) ? moneyReadSchools(actor) : []);
     const rows = events.rows.filter(row => !row.member_id || row.member_id === member.rows[0].id);
     return { status: 200, body: { events: rows.map(shown) } };
   }

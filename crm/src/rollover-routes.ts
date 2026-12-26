@@ -4,7 +4,7 @@
  */
 import { REVIEW_URL } from './review-link.ts';
 import { randomBytes } from 'node:crypto';
-import { moneyReaches, moneySchoolsOnly, type Actor } from './auth.ts';
+import { moneyReadSchools, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { assertStatementAccess } from './family-scope.ts';
 import { asDay, chicagoToday } from './dates.ts';
@@ -991,10 +991,11 @@ export async function handleRolloverRoutes(input: {
 
     if (method === 'GET') {
       assertStatementAccess(actor);
-      const credits = (await listCredits(pool, familyId)).filter(row => moneyReaches(actor, row.locationId));
+      const mine = moneyReadSchools(actor);
+      const credits = (await listCredits(pool, familyId)).filter(row => !mine || mine.includes(String(row.locationId)));
       return {
         status: 200,
-        body: { familyId, balanceCents: await creditBalance(pool, familyId, today, moneySchoolsOnly(actor)), credits, charged: false },
+        body: { familyId, balanceCents: await creditBalance(pool, familyId, today, mine), credits, charged: false },
       };
     }
     if (method === 'POST') {

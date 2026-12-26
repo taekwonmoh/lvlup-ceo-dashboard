@@ -111,6 +111,16 @@ export function moneySchoolsOnly(actor: Actor): string[] | null {
   return actor.moneySchools ? actor.moneySchools.slice() : null;
 }
 
+/**
+ * The schools whose payments this login may read about, for a family that can have a child at
+ * another one. Null is every school: an owner, and a parent looking at their own family.
+ * `moneySchools` alone is not enough, because it is only set when it is fewer than the login's schools.
+ */
+export function moneyReadSchools(actor: Actor): string[] | null {
+  if (actor.role !== 'staff' && !(actor.role === 'admin' && actor.access && actor.locationIds.length)) return null;
+  return actor.locationIds.filter(id => moneyReaches(actor, id));
+}
+
 /** Past due is about payments, so a login without the money side at that school reads it as active. */
 export function statusShown(actor: Actor, locationId: string, status: string): string {
   return status === 'past_due' && (actor.viewAs?.hideMoney === true || !moneyReaches(actor, locationId)) ? 'active' : status;

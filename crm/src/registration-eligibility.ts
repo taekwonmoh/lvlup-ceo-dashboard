@@ -12,13 +12,14 @@
  * This module does not charge, does not call a gateway, and does not log
  * amounts or member contact details.
  */
-import { moneyReaches, type Actor } from './auth.ts';
+import { canSeeLocation, type Actor } from './auth.ts';
 import { merchantAccountKey } from './billing.ts';
 import { schoolsCharging } from './billing-next-run.ts';
 import { loadSchoolBookingSettings } from './booking-settings.ts';
 import type { ChargeEnv } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { canSeeStatements } from './family-scope.ts';
 import { newestTriedSql } from './gymdesk-loaded.ts';
 import { cardIsExpired } from './payment-link.ts';
 import { importedPriceSql } from './payments-ledger.ts';
@@ -365,14 +366,14 @@ export const HIDDEN_BLOCK_MESSAGE = 'Something on this account needs a look befo
 
 /**
  * The answer as this login may read it. A family's debt can sit at a school where the
- * login has no payments, whichever school the caller asked about, so the amount shows only
- * when every school behind it is one where they do. Otherwise the reason only says that
+ * login does not work or has no payments, whichever school the caller asked about, so the
+ * amount shows only when every school behind it is one where they do. Otherwise the reason only says that
  * somebody who can see the account should look.
  */
 export function eligibilityShown(actor: Actor | null, found: RegistrationEligibility): {
   allowed: boolean; reasons: Array<RegistrationReason | 'account_check'>; amountDue: number | null;
 } {
-  const sees = (school: string | null | undefined) => !actor || moneyReaches(actor, school);
+  const sees = (school: string | null | undefined) => !actor || (canSeeStatements(actor, school) && canSeeLocation(actor, String(school || '')));
   const amount = sees(found.homeSchool) && sees(found.locationId) && (found.dueSchools || []).every(sees);
   const reasons = found.reasons.map(reason =>
     (reason === 'past_due' ? amount : sees(found.locationId)) ? reason : 'account_check' as const);
