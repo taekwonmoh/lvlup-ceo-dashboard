@@ -5,6 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { holdsCardNumber } from '../src/card-guard.ts';
 import { CAP, declined, NEW, paid, register, SAM } from './pos-register-harness.ts';
 
 const FILES = ['shop-groups.js', 'pos-card.js', 'pos-desk.js'];
@@ -147,6 +148,36 @@ test('the security code is sent, also when the page is drawn again right after C
   desk.tap('pos-checkout');
   assert.match(await desk.draw(), /charged to Visa ending 4242\.[^<]*The card is saved for the family/);
   assert.deepEqual(desk.seen.map(secure => [secure.cardData.cardNumber, secure.cardData.month, secure.cardData.year, secure.cardData.cardCode]), Array(2).fill(['4242424242424242', '12', '2031', '123']));
+});
+
+test('a card number typed or swiped into the name, the email, or a description never leaves the page', async () => {
+  const SWIPE = '%B4111111111111111^SAMPLE/KIM^29121010000000000000?';
+  for (const [box, bad] of [['pc-name', 'Kim 4111 1111 1111 1111 12/29'], ['pc-name', SWIPE], ['pc-name', ';4111111111111111=29121010000000000000?'], ['pc-name', '4111-1111-1111-1111'], ['pc-email', '4111111111111111@example.test']]) {
+    const desk = await open();
+    await desk.walkIn();
+    desk.boxes({ ...desk.card, 'pc-name': 'Kim', 'pc-email': '', [box]: bad });
+    assert.ok((await desk.draw()).includes(`id="${box}-err" role="alert">Type the card number in the Card number box.<`), bad);
+    desk.tap('pos-checkout');
+    await desk.draw();
+    assert.deepEqual([desk.calls.length, desk.seen.length], [0, 0], bad);
+  }
+  const other = await open();
+  other.tap('pos-guest');
+  other.tap('pos-misc');
+  await other.draw();
+  Object.assign(other.fields, { 'pos-misc-desc': { value: 'Gift' }, 'pos-misc-amt': { value: '15.00' }, 'pos-misc-cat': { value: '' }, 'pos-misc-note': { value: 'card 4111 1111 1111 1111' } });
+  other.boxes({ ...other.card, 'pc-name': 'Kim' });
+  other.tap('pos-misc-save');
+  other.tap('pos-misc-save');
+  await other.draw();
+  assert.equal(other.calls.length, 0);
+  assert.match(other.toasts.at(-1) || '', /Take the card number out/);
+  // The page and the server say the same about every one of these.
+  const { holds } = other.context.CrmPosCard;
+  for (const [text, is] of [['Kim 4111 1111 1111 1111 12/29', true], [SWIPE, true], ['411111111111111112/29', true], ['41111111111111111229', true], ['3782 822463 10005', true], ['%B3782 822463 10005^SAMPLE/KIM^2912', true],
+    ['Kim Sample 608-555-0100', false], ['Kim 608-555-0100 608-555-0101', false], ['Order 2027-01-15 #1234', false], ['', false], ["O'Brien-Sample", false]] as const) {
+    assert.deepEqual([holds(text), holdsCardNumber(text)], [is, is], text);
+  }
 });
 
 test('the card is kept for the family only when the box is ticked, after the charge, and never as the default', async () => {

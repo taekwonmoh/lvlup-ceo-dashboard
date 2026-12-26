@@ -12,7 +12,7 @@ import { canSeeLocation, type Actor } from './auth.ts';
 import { hasOwnMerchantLogin, merchantCredentials, type SubmitChargeDeps } from './authorize.ts';
 import { merchantAccountFor } from './billing.ts';
 import type { CollectEnv } from './billing-collect.ts';
-import { findCardPayload } from './card-guard.ts';
+import { findCardPayload, holdsCardNumber } from './card-guard.ts';
 import { CrmError } from './errors.ts';
 import type { Queryable } from './payment-link.ts';
 import { TUITION_KINDS } from './payments-ledger.ts';
@@ -36,23 +36,12 @@ export type NewCard = {
 
 const BRANDS = ['Visa', 'Mastercard', 'American Express', 'Discover'];
 
-const checkDigitOk = (digits: string) => [...digits].reverse().reduce((total, digit, at) => {
-  const n = at % 2 ? Number(digit) * 2 : Number(digit);
-  return total + (n > 9 ? n - 9 : n);
-}, 0) % 10 === 0;
-
-/** A card number written into a name or a description, also with a date after it. A phone number is too short to be one. */
-function holdsCardNumber(text: string): boolean {
-  return [13, 14, 15, 16, 19].some(length => [...text.matchAll(new RegExp(`(?<!\\d)(?=([2-6](?:[ .-]?\\d){${length - 1}})(?!\\d))`, 'g'))]
-    .some(found => checkDigitOk(found[1].replace(/\D/g, ''))));
-}
-
 /** What the page sent for a new card, or null when this sale is for a saved one. Looks at nothing but the request. */
 export function readNewCard(body: Record<string, unknown>): NewCard | null {
   if (body.opaqueData == null) return null;
   const walkIn = body.walkIn && typeof body.walkIn === 'object' ? body.walkIn as Record<string, unknown> : null;
   const lines = Array.isArray(body.lineItems) ? body.lineItems as Array<Record<string, unknown> | null> : [];
-  const typed = [walkIn?.name, walkIn?.email, body.promoCode, ...lines.map(line => line?.description)].map(value => String(value ?? ''));
+  const typed = [walkIn?.name, walkIn?.email, body.promoCode, ...lines.map(line => line?.description)];
   if (findCardPayload(body) || typed.some(holdsCardNumber)) {
     throw refuse(400, 'card_not_allowed', 'A card number was sent where it does not belong. Type it only into the card form.');
   }

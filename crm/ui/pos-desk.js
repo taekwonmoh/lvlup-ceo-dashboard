@@ -2790,6 +2790,7 @@
     };
     settlePay(ctx);
     var cents = dollarsToCents(draft.amount);
+    if (cardForm() && (cardForm().holds(draft.desc) || cardForm().holds(draft.note))) { toast(ctx, 'bad', 'Take the card number out of the description and the note. Type it only in the Card number box.'); return; }
     if (!draft.desc) { toast(ctx, 'bad', 'Add a description.'); return; }
     if (cents == null || cents <= 0) { toast(ctx, 'bad', 'Enter an amount.'); return; }
     var quote = quoteCart([{ priceCents: cents, qty: 1 }], null);

@@ -75,6 +75,24 @@
     return all.slice(0, 2) + '/' + all.slice(2);
   }
 
+  /**
+   * A card number in a box that is not for one, typed or swiped. Those boxes go to our server. Keep in
+   * step with holdsCardNumber in crm/src/card-guard.ts.
+   */
+  function holds(text) {
+    var flat = String(text || '').replace(/[\s.-]+/g, ' ');
+    if (/%?B[\d ]{12,23}\^|;\d{12,19}=|\d{16}/i.test(flat)) return true;
+    return (flat.match(/\d+(?: \d+)*/g) || []).some(function (run) {
+      return run.split(' ').some(function (_part, from, parts) {
+        for (var to = from, all = ''; to < parts.length; to += 1) {
+          all += parts[to];
+          if (/^[2-6](?:\d{12,15}|\d{18})$/.test(all) && luhn(all)) return true;
+        }
+        return false;
+      });
+    });
+  }
+
   /** "Visa ending 1234" once the number is in, else "a new card". The page and the button say the same. */
   function name() {
     var num = digits(value('pc-num') || (kept && kept.values['pc-num']) || '');
@@ -203,6 +221,8 @@
 
   /* ---- the card itself ---- */
 
+  var NOT_HERE = 'Type the card number in the Card number box.';
+
   /** Every box, checked. The first one that is wrong is where the typing goes next. */
   function check() {
     var num = digits(value('pc-num'));
@@ -210,8 +230,8 @@
     var code = digits(value('pc-cvv'));
     var amex = brandOf(num) === 'American Express';
     var email = value('pc-email').trim();
-    say('pc-name', box('pc-name') && !value('pc-name').trim() ? 'Type the name of whoever is paying.' : '');
-    say('pc-email', email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? 'That email does not look right. Fix it, or leave it blank.' : '');
+    say('pc-name', holds(value('pc-name')) ? NOT_HERE : box('pc-name') && !value('pc-name').trim() ? 'Type the name of whoever is paying.' : '');
+    say('pc-email', holds(email) ? NOT_HERE : email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? 'That email does not look right. Fix it, or leave it blank.' : '');
     say('pc-num', !num ? 'Type the card number.' : num.length < 13 || !luhn(num) ? 'That card number is not right. Check it.' : '');
     say('pc-exp', !date ? 'Type the date like 12/29.' : gone(date) ? 'That card has expired.' : '');
     say('pc-cvv', code.length !== (amex ? 4 : 3) ? (amex ? 'Type the 4 digits on the front.' : 'Type the 3 digits on the back.') : '');
@@ -295,6 +315,7 @@
     var id = el ? el.id : '';
     if (FIELDS.indexOf(id) < 0) return false;
     if (problems[id]) say(id, '');
+    if ((id === 'pc-name' || id === 'pc-email') && holds(el.value)) say(id, NOT_HERE);
     var erasing = /^delete/.test(String(event.inputType || ''));
     if (id === 'pc-num') {
       var typed = String(el.value || '');
@@ -326,5 +347,5 @@
     return true;
   }
 
-  root.CrmPosCard = { html: html, handle: handle, onInput: onInput, check: check, read: read, clear: clear, name: name };
+  root.CrmPosCard = { html: html, handle: handle, onInput: onInput, check: check, read: read, clear: clear, holds: holds, name: name };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

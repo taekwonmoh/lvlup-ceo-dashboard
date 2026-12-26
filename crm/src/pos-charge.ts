@@ -23,7 +23,7 @@
 import { askAboutUnclearTwin, earlierCharge } from './earlier-charge.ts';
 import { CrmError } from './errors.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
-import { findCardPayload } from './card-guard.ts';
+import { findCardPayload, holdsCardNumber } from './card-guard.ts';
 import { isLocationId } from './automations.ts';
 import { chargeStoredProfile, type CollectEnv } from './billing-collect.ts';
 import { DEFAULT_PROCESSING_FEE, priceCharge } from './billing-rules.ts';
@@ -176,6 +176,9 @@ export function buildPosChargeDraft(body: PosChargeBody): PosChargeDraft {
     throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted. Charge a saved payment method.');
   }
   const newCard = readNewCard(body as Record<string, unknown>);
+  if ((Array.isArray(body.lineItems) ? body.lineItems : []).some(line => holdsCardNumber(line?.description))) {
+    throw new CrmError(400, 'card_not_allowed', 'Take the card number out of the description. Nothing was charged.');
+  }
   const memberId = String(body.memberId || '').trim();
   if (!memberId && !newCard) throw new CrmError(400, 'member_required', 'A member is required.');
   const paymentMethodId = String(body.paymentMethodId || '').trim();

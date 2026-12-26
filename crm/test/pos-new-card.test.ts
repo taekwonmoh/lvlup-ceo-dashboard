@@ -234,6 +234,32 @@ test('a lost answer is never called a decline, and the same card is asked about 
   assert.equal((await sell(desk, { checkedInvoice: lost.body.invoiceNumber })).status, 200, 'somebody looked it up');
 });
 
+test('a card number typed or swiped into a name, an item, or a note is refused, and no row holds it', async () => {
+  const sale = (over: Record<string, unknown>) => ({
+    action: 'start', saleKey: newKey(), locationId: 'waunakee', buyerName: 'Kim Sample', method: 'card',
+    lines: [{ itemId: '00000000-0000-4000-8000-00000000aa01', name: 'Team Shirt', variant: 'M', qty: 1 }], ...over,
+  });
+  const NUMBER = '4111 1111 1111 1111';
+  const SWIPE = '%B4111111111111111^SAMPLE/KIM^29121010000000000000?';
+  const line = { itemId: '00000000-0000-4000-8000-00000000aa01', name: 'Team Shirt', variant: 'M', qty: 1 };
+  const order = { locationId: 'waunakee', buyerName: 'Kim Sample', itemName: 'Team Shirt', kind: 'special' };
+  for (const [path, body] of [
+    ['/v1/pro-shop/sales/stock', sale({ buyerName: `Kim ${NUMBER} 12/29` })], ['/v1/pro-shop/sales/stock', sale({ buyerName: SWIPE })],
+    ['/v1/pro-shop/sales/stock', sale({ lines: [{ ...line, name: `Shirt ${NUMBER}` }] })], ['/v1/pro-shop/sales/stock', sale({ action: 'finish', buyerName: `Kim ${NUMBER}` })],
+    ['/v1/pro-shop/desk', { ...order, buyerName: `Kim ${NUMBER}` }], ['/v1/pro-shop/desk', { ...order, note: SWIPE }],
+    ['/v1/pos/charge', { memberId: MEMBER, locationId: 'waunakee', paymentMethodId: 'x', lineItems: [{ ...shirt, description: `Shirt, ${NUMBER}` }] }],
+    ['/v1/pos/manual-payment', { method: 'cash', locationId: 'waunakee', note: `card ${NUMBER}`, lineItems: [shirt] }],
+  ] as const) {
+    const res = await ask(owner, 'POST', path, body);
+    assert.deepEqual([res.status, res.body.error?.code], [400, 'card_not_allowed'], JSON.stringify(body));
+    assert.doesNotMatch(res.body.error.message, /4111/);
+  }
+  for (const table of ['pro_shop_sale_stock', 'pro_shop_desk_lines', 'manual_payments', 'billing_gateway_claims']) {
+    assert.equal((await pool.query(`select 1 from ${table} t where t::text ~ '4111' limit 1`)).rowCount, 0, table);
+  }
+  assert.equal((await ask(desk, 'POST', '/v1/pro-shop/sales/stock', sale({ buyerName: 'Kim Sample 608-555-0100' }))).status, 200);
+});
+
 test('a receipt goes to the email that was typed, once, and to nobody when it was left blank', async () => {
   const key = newKey();
   const res = await sell(desk, { idempotencyKey: key, walkIn: { name: 'Kim Sample', email: 'kim@example.test' } });

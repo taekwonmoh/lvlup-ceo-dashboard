@@ -5,7 +5,7 @@
  */
 import { CrmError } from './errors.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
-import { findCardPayload } from './charge-gate.ts';
+import { findCardPayload, holdsCardNumber } from './card-guard.ts';
 import { canSeeLocation, type Actor } from './auth.ts';
 import { chicagoToday } from './dates.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
@@ -130,7 +130,7 @@ function cleanText(raw: unknown, field: string, max: number, required: boolean):
 }
 
 function rejectUnsafe(body: Record<string, unknown>) {
-  if (findCardPayload(body)) throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted.');
+  if (findCardPayload(body) || [body.buyerName, body.itemName, body.note].some(holdsCardNumber)) throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted.');
   const banned = findPhoneKey(body);
   if (banned) throw new CrmError(400, 'contact_not_allowed', 'This form does not take a phone number.');
 }

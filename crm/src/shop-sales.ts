@@ -12,7 +12,7 @@
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
-import { findCardPayload } from './charge-gate.ts';
+import { findCardPayload, holdsCardNumber } from './card-guard.ts';
 import { chicagoToday } from './dates.ts';
 import { CARD_MAY_HAVE_PAID, cashKey } from './earlier-charge.ts';
 import { CrmError } from './errors.ts';
@@ -241,7 +241,10 @@ export async function handleSaleStock(input: {
   assertStaff(actor);
   try {
     if (method === 'GET') return { status: 200, body: await listUnfinished(pool, actor) };
-    if (findCardPayload(body)) throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted.');
+    const words = [body.buyerName, ...(Array.isArray(body.lines) ? body.lines : []).flatMap(line => [line?.name, line?.variant])];
+    if (findCardPayload(body) || words.some(holdsCardNumber)) {
+      throw new CrmError(400, 'card_not_allowed', 'A card number was typed where it does not belong. Type it only in the Card number box.');
+    }
     const saleKey = String(body.saleKey || '');
     if (!/^[A-Za-z0-9:_-]{8,80}$/.test(saleKey)) throw new CrmError(400, 'bad_key', 'This sale has no sale number. Refresh the page and try again.');
     const action = String(body.action || '');
