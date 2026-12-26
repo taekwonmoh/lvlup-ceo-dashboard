@@ -1,132 +1,122 @@
-# Birthday party RSVPs
+# Go Ninja birthday parties
 
-Families who book a birthday party can see who has RSVP'd any time before the party starts. This replaces the GymDesk guest-RSVP flow for the **January 1, 2027** cutover. February 2, 2027 is not the booking date. It is only a fallback morning for tuition drafts.
+Families book and pay for a party on goninja.net. Staff see every party on the party board. This is only for Go Ninja Waunakee (`goninjaW`) and Go Ninja Verona (`goninjaV`), and only for birthday parties.
 
-`PARTY_RSVP_ENABLED` stays `0` in `crm/worker/wrangler.jsonc`. `PARTY_HOST_VIEW_DAYS` is `7`. This build does not write a booking, does not charge a card, and does not send a message. Every party response has `persisted: false`, `charged: false`, `submitted: false`, and `sent: false`. Turning the flag on later still does not persist or send until a later change says so.
+A party is never saved without being paid. It was paid here by card, it was paid in GymDesk before the move, or an owner wrote down that it was paid another way.
 
-The sample names are the preview family (Jordan, Avery, Riley, Parker, and other Sample names). There is no live roster in this repo.
+## Turning it on
 
-## Link choice
+Two switches have to be on, and both start off.
 
-The guest RSVP reuses the public event link from [EVENT-LINKS.md](EVENT-LINKS.md).
+| Switch | Where | Who |
+|---|---|---|
+| `PARTY_BOOKING_ENABLED` is `1` | The Worker's settings | With a release |
+| `party_settings.booking_on` for the location | Party board, Settings | An owner |
 
-| Brand | Guest RSVP |
+An owner can turn a location on only when it can take cards through its own Authorize.net login, it has one active price named **Ninja Party** in `party_packages`, and at least one party time is open. To stop online booking at once, an owner turns the location off. Guest pages, host pages, and the desk keep working.
+
+The price comes from `party_packages`: $299 in Waunakee and $279 in Verona, the same as the GymDesk booking pages on December 25, 2026. The card fee is the one set for the location's Authorize.net account.
+
+## The rules, and where they are kept
+
+| Rule | Value | Kept in |
+|---|---|---|
+| Families book online at least | 14 days ahead | `party_settings.min_days_online` |
+| The desk can book sooner, for | $50 more when it is less than 14 days | `late_days`, `late_fee_cents` |
+| Everything goes back when canceled | 21 or more days ahead | `full_refund_days` |
+| Kept when canceled later | $100 | `cancel_fee_cents` |
+| Children on the list | 20 included, 25 at most, $5 for each one above 20, paid at the party | `src/party-words.ts` |
+| Age that takes a spot | 4 and up | `src/party-words.ts` |
+
+Days are calendar days in Wisconsin. The birthday child counts, and so does a second one.
+
+## How a party is paid
+
+1. The family picks a time. The page asks for the total.
+2. They fill in the form. The card goes from the browser to Authorize.net, which gives back a token. Our server never sees the card number.
+3. When they press Pay, one database transaction takes the time and saves the payment attempt. Then the card is charged, once.
+4. The answer decides what happens next.
+
+Each press of Pay has its own key. The same key never charges twice, also when the page is reloaded or the button is pressed again. If the total changed by even a cent, nothing is charged and the page shows the new total.
+
+## What each state means
+
+A time (`party_slots`):
+
+| On the board | In the table | Meaning |
+|---|---|---|
+| Open | `open` | Can be booked |
+| Booked | `closed`, `booked` or `gymdesk`, with a party | A party has it |
+| Being checked | `closed`, `paying` | A payment for it has no clear answer yet |
+| Closed | `closed`, `staff` | Staff closed it. Only staff open it again |
+| Closed, GymDesk | `closed`, `gymdesk`, with no party | Taken in GymDesk, and the party is not in the CRM yet |
+| Not shown | `inactive` | An old sample time |
+
+A payment (`party_orders`):
+
+| Status | Meaning |
 |---|---|
-| Go Ninja | `https://goninja.net/events/<slug>` |
-| LVLUP | `https://lvlupma.com/events/<slug>` |
+| `checking` | Nobody knows yet. The time is held and the card is not sent again |
+| `paid`, with a party | Booked |
+| `paid`, `needs_time` | Paid, but the time was gone. Staff have to give it a time |
+| `declined` | Not charged. The time is open again |
 
-The slug is the birthday child's first name and last name run together, lowercase, with no spaces: `averysample`. That is the GymDesk shortened alias (`firstnamelastname`) in the event-slug alphabet. If that link is already used, the next one ends in `-2`, then `-3`.
+## When a payment has no clear answer
 
-The host list is not on that link. It is `https://goninja.net/party-host/<token>` or `https://lvlupma.com/party-host/<token>`. The token is unguessable and is not derived from the slug, so forwarding the RSVP link does not open the guest list. A member who is the host also sees that same list in the member app.
+This happens when the answer from Authorize.net gets lost. The family sees "Your payment is being checked. Do not pay again." The time stays held.
 
-The websites should keep serving `/events/<slug>` as [EVENT-LINKS.md](EVENT-LINKS.md) describes. When `event` is a party (or the party payload is what the slug returns), render the RSVP page instead of the paid Book form. Do not add a second public path for the guest form. The host path is the only extra route: `/party-host/<token>`.
+1. Open **Billing, Charges to check**. The payment is there, with its invoice number, which starts with `pty`.
+2. Look up that number in the location's own Authorize.net account.
+3. If it was approved, choose that it was charged and type the transaction number. The party is booked right away, and the family's page shows it.
+4. If it is not there, or it was declined, choose that it was not charged. The time opens again. Tell the family they can book again.
 
-Working previews:
+Do not take a second payment before this is settled. If Authorize.net sends its own notice first, the party books itself.
 
-- Guest RSVP: `crm/preview/party.html?slug=averysample`
-- Host list: `crm/preview/party-host.html?token=samplehostavery8c2f19ab6d704e31aa`
-- Live TEST or sandbox: add `?testApi=https://<worker>.workers.dev` (or `?api=` for a permitted origin). Sample data stays the default.
-- Member app (bottom tabs): `crm/preview/member.html?person=avery&host=averysample#parties`
-- Staff list (bottom tabs): `crm/preview/staff.html?parties=list`
+If money arrives for a time that somebody else has by then, the board lists it under **Paid without a time**, and staff get a task. Call the family, then pick a new time for it there. It never makes a second party.
 
-The tokens in those links are preview fixtures. They are not live secrets.
+## Canceling and refunds
 
-## What a booking creates
+Canceling a party moves no money. It works out what goes back: everything the family paid, with the card fee, minus what is kept. The party then stays under **Refunds owed** until the ordinary refund in Transactions is done. A manager can type another amount to keep.
 
-A booked party has the host family, the birthday child, the school, the date and time, the package, the guest capacity, and the brand. Brand follows the school. `goninjaW` and `goninjaV` are Go Ninja. The other four schools are LVLUP.
+A party that was paid in GymDesk or another way has no refund here. Give the money back where it was paid.
 
-Guest capacity is **25** unless the package says otherwise.
+## Guests
 
-| Package | Capacity |
+The family that booked gets two links. One is for their guests. The other is their own page with the guest list.
+
+- A guest family adds each child and can change the list until the party starts.
+- A guest family never sees other guests. The host sees first names, a last initial, ages, who signed, and that there is an allergy note. The host never sees another family's email, phone, or allergy words.
+- When a party moves, the same links show the new time. When it is canceled, they say so.
+
+The CRM sends no message to guests. The only email is the one-time purchase receipt to whoever paid, and only while receipts are on.
+
+**Waivers.** An owner pastes the waiver for a location in Settings. Until then, the pages say that parents sign at the front desk, and nothing is marked as signed. Each save makes a new version, such as `2026-12-26-1`. A parent signs the version that is on the page. If it changed since they opened the page, they read the new one first. Every version's words stay in `audit_log`.
+
+## Who can do what
+
+| | Owner | School lead, ops | Front desk | Instructor |
+|---|---|---|---|---|
+| See the board and a party | yes | yes | yes | no email, phone, money, notes, or links |
+| Book by card, change details, add guests | yes | yes | yes | no |
+| Take off the $50, move, cancel, add or close times | yes | yes | no | no |
+| Book a party that was paid another way | yes | no | no | no |
+| Turn online booking on or off, change the waiver | yes | no | no | no |
+
+Everyone sees only the locations on their login. Booking by card also needs the card payments switch on the login. Every change is saved with who made it.
+
+## The code
+
+| File | What it does |
 |---|---|
-| Ninja party | 12 |
-| Ninja party plus cake table | 25 |
-| Martial arts party | 16 |
-| Martial arts party plus cake table | 25 |
+| `src/party-book.ts` | The public booking paths |
+| `src/party-guests.ts` | The guest page, the host page, and counting children |
+| `src/party-staff.ts` | The party board |
+| `src/party-orders.ts` | Charging, and what each answer does |
+| `src/party-times.ts` | Settings, prices, and times |
+| `src/party-words.ts` | Addresses, contacts, rules in words |
 
-The booking response includes the public slug, the host token, and the page copy. The older `POST /v1/public/goninja/bookings` route still writes a slot booking when a database is attached. This RSVP build does not add a write to that route. `POST /v1/public/parties` is the dry-run that returns the page and then forgets it. A following GET for that new slug is 404.
+Public paths start with `/v1/public/party-booking/`. goninja.net calls them straight from the browser, so the Worker allows that website for those paths and no others. Staff paths start with `/v1/parties/`.
 
-Sample parties that are already full use a smaller capacity (Morgan is 2, Eden is 1) so the waitlist and the contact-the-host message can be seen without twenty-five rows. Those numbers are on the booking, not a change to the package table.
+Paths from before this answer 410 and do nothing: everything else under `/v1/public/party-booking`, `/v1/public/goninja/slots` and `/bookings`, and the old staff paths. `party-flow.ts`, `party-flow-http.ts`, and the booking half of `parties.ts` are not reachable any more and can be deleted in a later release. `/v1/public/parties/<slug>` still answers with made-up sample parties and saves nothing.
 
-## Guest RSVP
-
-The page title is `RSVP for Avery Sample Birthday Party`. The headline is `Celebrate Avery's Birthday at Go Ninja!`. LVLUP uses the same shape: `Celebrate Riley's Birthday at LVLUP!`.
-
-Go Ninja asks for an RSVP for each child taking part, and says socks are required and grip socks are sold on-site. LVLUP asks for an RSVP for each attendee participating in the party, and asks for comfortable clothing.
-
-The form collects the child's first and last name, age, parent name, email, an optional allergy note, and the shared party guest waiver. The price is **Included**. There is no payment field. A phone number is rejected. A card or sandbox payment token is rejected.
-
-Spots left are capacity minus confirmed RSVPs. A full party with `fullPolicy: "waitlist"` offers the waitlist. A full party with `fullPolicy: "contact_host"` shows "This party is full. Contact the host to ask about a spot." That message does not include the host's email or a phone number.
-
-A guest can change or cancel their own RSVP with the token from the RSVP response, until the party starts. Cancelling a confirmed spot promotes the oldest waitlisted child. No message is sent about that.
-
-RSVPs close when the party starts (`rsvp_closed`).
-
-### Waiver
-
-`requiredPartyWaivers(context)` in `crm/src/party-waiver.ts` calls `requiredWaivers` from the shared library. A guest gets the Party Guest Waiver (`birthday_waiver_guest`, template `party_guest`). A Go Ninja host gets the Go Ninja Membership Waiver (`birthday_waiver_host`). A LVLUP host gets the LVLUP Membership Waiver. `acceptPartyWaiver` runs the shared signer and stores the template version and document hash on the RSVP result. The public RSVP page scrolls that waiver and asks for initials on marked sections. The signer draws on the pad or types a name, then accepts the electronic-signature consent. A stroke that is too short is refused. The sample record keeps a PNG when the signature is drawn. It is not a second waiver system. See [WAIVERS.md](WAIVERS.md). The consent text is sample wording and is not legal advice.
-
-## Host list
-
-The host sees a live list from the booking until the start time:
-
-- child first name and last initial (`Quinn S.`)
-- age
-- waiver signed or missing
-- an allergy flag, not the note text
-- RSVP time in America/Chicago
-- totals: RSVP'd, capacity, waivers missing
-
-The page has **Share RSVP link**, a QR code of that same public link, and a reminder the host can copy and then text or email themselves. The share target is the public `/events/<slug>` link, not the host token. Parent emails, parent names, and phone numbers are not on this page. There is no `sms:` or `tel:` link.
-
-At the start time the list becomes read-only. It expires `PARTY_HOST_VIEW_DAYS` after the start (default 7, overridable per booking from 0 to 60). An expired token is `410 host_link_expired` and the guest list is not returned.
-
-The member app shows the list when `hostMemberId` is the signed-in student. Jordan Sample, the sample parent, sees Avery, Riley, and Parker. Booking a party from the member app creates the RSVP page in the preview and opens the host list. That copy lives in this browser only.
-
-## Staff
-
-Today, upcoming, and started-but-not-expired parties show RSVP counts. The detail has the full guest list: child name, age, parent name, email, allergy note, waiver, and time. Check-in and waiver sheets are on that page and can be printed. Printing does not send anything.
-
-**Preview party-guest leads** marks confirmed guests for the existing `lead_party_guest` workflow (`party_guest` tag, subject "Thanks for celebrating with us"). The response is `sent: false`, `persisted: false`, and `delivery: "not_sent"`. There is no send button. The per-school follow-up stays manual until a later change turns delivery on, and this build cannot turn it on.
-
-## API
-
-Local base URL is `http://127.0.0.1:8787`. Public routes do not require a token. They read the sample catalog. They do not write Postgres.
-
-| Method | Path |
-|---|---|
-| POST | `/v1/public/parties` |
-| GET | `/v1/public/parties/{slug}` |
-| POST | `/v1/public/parties/{slug}/rsvp` |
-| POST | `/v1/public/parties/{slug}/rsvp/{token}` |
-| POST | `/v1/public/parties/{slug}/rsvp/{token}/cancel` |
-| GET | `/v1/public/party-host/{token}` |
-| GET | `/v1/public/party-booking/rsvp/{slug}` |
-| POST | `/v1/public/party-booking/rsvp/{slug}` |
-| GET | `/v1/public/party-booking/host/{token}` |
-| GET | `/v1/parties/rsvp` |
-| GET | `/v1/parties/rsvp/{id}` |
-| GET | `/v1/parties/rsvp/{id}/sheets` |
-| POST | `/v1/parties/rsvp/{id}/leads` |
-
-Staff routes need a staff or admin token. A guardian is `403`. A phone field is `400 phone_not_accepted`. A payment field is `400 payment_not_accepted`.
-
-While `CRM_PARKED=1`, public party paths stay closed unless `CRM_PARKED_ALLOWLIST` contains the opt-in token `public-party`. That token is not a Worker binding. Production stays parked with no public party access unless someone adds that token. Staff `/v1/parties` routes stay on the allowlist either way.
-
-## Schema
-
-`crm/migrations/026_party_rsvp.sql` adds capacity, brand, slug, host-view days, and the host-token hash on `party_bookings`, plus `party_rsvps` and a one-row `party_rsvp_settings` (default capacity 25, host list 7 days). The ordered copy is `crm/supabase/migrations/20261201000026_party_rsvp.sql`. Do not apply either file to a live database. RLS is on. There is no anon policy and no policy that opens these tables. The RSVP table has no phone column. `parent_email` is for staff. The host list does not read it.
-
-## GymDesk parity
-
-| GymDesk today | This build |
-|---|---|
-| Paid birthday party booking | Still the party booking. The guest page is a separate free RSVP. `charged` stays false. |
-| Staff add a $0 guest RSVP on that session, capacity 25 unless the package says otherwise | Created with the booking. Default 25. Package capacities are in the table above. |
-| Each guest child RSVPs and signs the waiver | Child, age, parent name, email, optional allergy note, shared party guest waiver with initials and a drawn or typed signature. No payment. |
-| Staff shorten the link on the branded domain, alias `firstnamelastname`, and email it | `goninja.net/events/averysample` (or `lvlupma.com`). The host copies the link or the reminder. Nothing is emailed. |
-| Page title `RSVP for [First Last] Birthday Party` | Same title. |
-| Headline `Celebrate [First]'s Birthday at Go Ninja!` | Same headline. LVLUP names LVLUP. |
-| Go Ninja: RSVP for each child, socks required, grip socks sold on-site | Same sentences. |
-| LVLUP: each attendee participating, comfortable clothing | Same sentences. |
-| After the party, a LEAD - PARTY GUEST follow-up per school | Staff can preview the `lead_party_guest` tag. It is not sent. |
+Migrations: 210 (times and settings), 211 (payments), 212 (party details). Each can run twice. The undo files are in `migrations/undo/`.

@@ -2,8 +2,9 @@ import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runDailyJobs } from '../src/daily-jobs.ts';
 import { reconcileWebhookEvent } from '../src/authnet-webhook.ts';
+import { collectedRevenue } from '../src/collected-revenue.ts';
 import { withTx } from '../src/query.ts';
-import { ENV, gateway, pool, TODAY } from './money-desk.ts';
+import { allowRefunds, ENV, gateway, pool, TODAY } from './money-desk.ts';
 import {
   addSlot, ask, BASE, child, clearParties, closeParties, code, dayAhead, front, host, ledger, newKey, openParties, orderRow, owner, parties, pay, slotRow, token, TOTAL,
 } from './party-desk.ts';
@@ -308,7 +309,7 @@ test('the receipt goes to whoever paid, once, and only while receipts are on', a
   assert.equal((await pay(slotId, { key })).body.confirmation.receiptEmail, 'jordan@example.test');
   await pay(slotId, { key });
   assert.deepEqual(gateway.emails.map(mail => mail.to).flat(), ['jordan@example.test']);
-  // Staff send it again: the address comes from the party's payment.
+  // A party makes no lead, so no automatic message can start from it.
   assert.equal((await pool.query(`select count(*)::int as n from leads`)).rows[0].n, 0);
 });
 
@@ -330,3 +331,19 @@ test('ten declined cards in an hour stop paying online at that location only', a
   assert.deepEqual(codes, [402, 402, 402, 402, 402, 429]);
 });
 
+
+test('the money reports have the party under birthday parties, and part of it can be refunded the ordinary way', async () => {
+  const slotId = await addSlot(5);
+  const made = await ask(front, 'POST', '/v1/parties/bookings', { host, child, secondChild: null, allergies: '', notes: '', childrenExpected: 10, pay: 'card', key: newKey(), slotId, expectedTotalCents: 35912, opaqueData: token });
+  assert.equal(made.status, 200, JSON.stringify(made.body));
+  const money = async () => (await collectedRevenue(pool as any, ['goninjaW'], TODAY, await dayAhead(1))).map(row => [row.category, row.cents]);
+  assert.deepEqual(await money(), [['gn_parties', 34900]]);
+  const file = await ask(owner, 'GET', `/v1/accounting/export?format=csv&from=${TODAY}&to=${TODAY}&location=goninjaW`) as any;
+  assert.deepEqual([file.status, /Birthday party/.test(file.text)], [200, true]);
+  await allowRefunds();
+  for (const txn of gateway.transactions.values()) txn.status = 'settledSuccessfully';
+  const { payment_ref: ref } = (await ledger())[0];
+  const back = await ask(owner, 'POST', `/v1/billing/payments/${ref}/refund`, { confirm: true, amountCents: 25912, reason: 'Party canceled', idempotencyKey: 'refund-part-of-party' });
+  assert.ok(back.status < 300, JSON.stringify(back.body));
+  assert.equal((await pool.query(`select sum(amount_cents + tax_cents + fee_cents)::int as left from manual_payments`)).rows[0].left, 10000);
+});

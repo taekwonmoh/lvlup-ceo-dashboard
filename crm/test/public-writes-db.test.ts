@@ -77,17 +77,17 @@ test('one email cannot flood the lead list, and another family still gets throug
   assert.equal((await send('other@example.test')).status, 201);
 });
 
-test('a party request needs a real future slot, and one email is limited', async () => {
+test('no public path writes a party that is not paid', async () => {
   const pack = (await pool.query(`insert into party_packages (location_id, name, duration_min, price_cents, deposit_cents) values ('goninjaW', 'Party', 90, 1000, 100) returning id`)).rows[0].id;
-  const slot = async (days: number) => (await pool.query(
-    `insert into party_slots (location_id, starts_at, ends_at) values ('goninjaW', now() + $1::int * interval '1 day', now() + $1::int * interval '1 day' + interval '1 hour') returning id`, [days],
-  )).rows[0].id;
-  const book = (slotId: string, hostEmail = 'host@example.test') => api('POST', '/v1/public/goninja/bookings', { slotId, packageId: pack, hostName: 'Pat Host', hostEmail, childName: 'Kit', childAge: '6' });
-  assert.equal((await book(await slot(-1))).status, 404);
-  assert.equal((await book('nope')).status, 400);
-  const got = [];
-  for (let i = 1; i <= 13; i++) got.push((await book(await slot(i))).status);
-  assert.equal(got.at(-1), 429);
+  const slotId = (await pool.query(
+    `insert into party_slots (location_id, starts_at, ends_at) values ('goninjaW', now() + interval '20 days', now() + interval '20 days 1 hour') returning id`)).rows[0].id;
+  const body = { slotId, packageId: pack, locationId: 'goninjaW', hostName: 'Pat Host', hostEmail: 'host@example.test', childName: 'Kit', childAge: '6' };
+  for (const path of ['/v1/public/goninja/bookings', '/v1/public/goninja/bookings/x/payment', '/v1/public/party-booking', '/v1/public/party-booking/bookings', '/v1/public/party-booking/hold', '/v1/public/party-booking/book/x/pay']) {
+    const got = await api('POST', path, body);
+    assert.deepEqual([got.status, got.json.error.code], [410, 'moved'], path);
+  }
+  assert.equal(await count('select count(*)::int n from party_bookings'), 0);
+  assert.equal((await pool.query('select status from party_slots where id = $1', [slotId])).rows[0].status, 'open');
 });
 
 test('typing a known parent’s email into a signup form changes nothing about that parent', async () => {
