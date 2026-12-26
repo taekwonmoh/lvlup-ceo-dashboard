@@ -18,6 +18,8 @@ const ROOT = new URL('../', import.meta.url);
 const KIDS = '00000000-0000-4000-8000-0000000000c1';
 const TODAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago' }).format(new Date());
 const NOW = new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Chicago', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date());
+/** Nine minutes from now, on the same day. */
+const SOON = (at => (at > 1439 ? '23:59' : String(Math.floor(at / 60)).padStart(2, '0') + ':' + String(at % 60).padStart(2, '0')))(Number(NOW.slice(0, 2)) * 60 + Number(NOW.slice(3)) + 9);
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const kids = Array.from({ length: 14 }, (_, i) => ({ id: i ? '00000000-0000-4000-8000-0000000005' + (10 + i) : ANA, name: i === 1 ? 'Maximiliana Montgomery-Sample' : 'Kid' + (10 + i) + ' Sample' }));
 
@@ -25,14 +27,26 @@ let came: Record<string, string> = {};
 let taken: string[] = [];
 let canMark = false;
 let chatsWait = 0;
+let second = false;     // another class starts at the same time
+let family = 1;         // brothers and sisters of the open student
+let away = false;       // the open student was not seen for a while, until today
+let elsewhere = false;  // checked in today, but not for this class
+let search = { wait: 0, fails: false };
 async function answer(path: string, method: string, body: any): Promise<Reply> {
-  if (path === '/v1/schedule/sessions') return ok({ sessions: [{ id: KIDS, title: 'Kids Class', time: NOW, date: TODAY, dur: 45, locationId: 'waunakee', capacity: 20, booked: 14, waitlisted: 0, checkedIn: Object.keys(came).length, status: 'scheduled', instructor: 'Kim' }] });
-  if (path.endsWith('/roster')) return ok({ canMark, roster: kids.map((kid, i) => ({ id: 'b' + i, memberId: kid.id, firstName: kid.name.split(' ')[0], lastName: kid.name.split(' ')[1], status: 'booked', kind: 'member', checkedInAt: came[kid.id] || null, inThisClass: !!came[kid.id], attendance: '', bySystem: false, notInBecause: '' })) });
-  if (path === '/v1/members/search') return ok({ members: kids.map(kid => ({ id: kid.id, kind: 'student', name: kid.name, locationId: 'waunakee', status: 'active', rank: 'White', age: 9, parent: 'Pat' })) });
+  if (path === '/v1/schedule/sessions') return ok({ sessions: [{ id: KIDS, title: second ? 'Color Belts' : 'Kids Class', time: second ? SOON : NOW, date: TODAY, dur: 45, locationId: 'waunakee', capacity: 20, booked: second ? 18 : 14, waitlisted: 0, checkedIn: Object.keys(came).length, status: 'scheduled', instructor: 'Kim' },
+    ...(second ? [{ id: KIDS.replace(/1$/, '2'), title: 'Mini Tigers', time: SOON, date: TODAY, dur: 45, locationId: 'waunakee', capacity: 20, booked: 5, waitlisted: 0, checkedIn: 0, status: 'scheduled', instructor: 'Lee' }] : [])] });
+  if (path.endsWith('/roster')) return ok({ canMark, roster: kids.map((kid, i) => ({ id: 'b' + i, memberId: kid.id, firstName: kid.name.split(' ')[0], lastName: kid.name.split(' ')[1], status: 'booked', kind: 'member', checkedInAt: came[kid.id] || null, inThisClass: !elsewhere && !!came[kid.id], attendance: '', bySystem: false, notInBecause: '' })) });
+  if (path === '/v1/members') return ok({ members: kids.map(kid => ({ id: kid.id, firstName: kid.name.split(' ')[0], lastName: kid.name.split(' ')[1], locationId: 'waunakee', status: 'active' })) });
+  if (path === '/v1/members/search') {
+    await pause(search.wait);
+    if (search.fails) return { status: 500, body: {} };
+    return ok({ members: kids.map((kid, i) => ({ id: kid.id, kind: 'student', name: kid.name, locationId: 'waunakee', status: search.wait && i === 2 ? 'cancelled' : search.wait && i === 3 ? 'hold' : 'active', rank: i % 2 ? 'White' : 'Black Belt Recommended', age: 9, parent: i % 3 ? 'Pat' : 'Alexandria Montgomery-Sample' })) });
+  }
   if (path === '/v1/checkins' && method === 'POST') { await pause(200); taken.push(body.memberId); came[body.memberId] = new Date().toISOString(); return ok({ result: 'recorded', id: 'c' + taken.length, checkedInAt: came[body.memberId] }); }
   if (path === '/v1/messages/conversations') { await pause(chatsWait); return ok({ conversations: Array.from({ length: 4 }, (_, i) => ({ id: 'v' + i, memberId: ANA, name: 'Pat', address: 'pat@example.test', channel: 'email', lastFrom: 'them', preview: 'Hello ' + i, at: new Date().toISOString(), unread: 0 })) }); }
   if (path === '/v1/desk/members/' + ANA) return ok({ memberId: ANA, familyId: 'f1', locationId: 'waunakee', canSeeMoney: true, memberships: [], payments: [], attendance: [], contacts: [], profile: PROFILE,
-    family: { guardians: [], members: [{ id: ANA, firstName: 'Ana', lastName: 'Alder', status: 'active', locationId: 'waunakee' }, { id: kids[2].id, firstName: 'Ben', lastName: 'Alder', status: 'active', locationId: 'waunakee' }] } });
+    top: { nextPayment: null, alerts: away && !came[ANA] ? [{ kind: 'not_seen', tone: 'warn', title: 'Not seen for 20 days', text: 'Last class Dec 5.' }] : [] },
+    family: { guardians: [], members: ['Ana', 'Ben', 'Eli', 'Finn', 'Gia'].slice(0, family + 1).map((firstName, i) => ({ id: i ? kids[i + 1].id : ANA, firstName, lastName: 'Alder', status: 'active', locationId: 'waunakee' })) } });
   return full(path);
 }
 
@@ -80,6 +94,11 @@ async function open(hash: string, width: number, height: number) {
   await until("document.readyState === 'complete' && !!window.CrmUi");
   await run("CrmUi.setFirebaseIdToken('aaa.bbb.ccc'); window.dispatchEvent(new Event('hashchange'))");
 }
+const resize = (width: number, height: number) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+/** Where every match is, from the top left. */
+const spots = (selector: string) => run(`[...document.querySelectorAll('${selector}')].map(el => { const at = el.getBoundingClientRect(); return [Math.round(at.left), Math.round(at.top)].join(','); }).join(' ')`);
+const middle = (selector: string) => run(`(() => { const at = document.querySelector('${selector}').getBoundingClientRect(); return { x: at.left + at.width / 2, y: at.top + at.height / 2 }; })()`);
+const saved = async (count: number) => { for (let i = 0; i < 60 && taken.length < count; i += 1) await pause(50); };
 /** A real press at a place on the screen, whatever is there. */
 async function press(x: number, y: number) { for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }); }
 
@@ -147,6 +166,7 @@ test('messages that arrive late, and a brother’s check-in, leave the note and 
   chatsWait = 1200;
   await open('#member/' + ANA, 820, 1180);
   await until(`document.getElementById('mt-messages')?.innerText.includes('Loading')`);
+  await pause(500); // the rest of the page is in
   await run(`(() => { const box = document.getElementById('note-add-body'); box.scrollIntoView({ block: 'center' }); box.focus(); })()`);
   await send('Input.insertText', { text: 'Mom called about the uniform size' });
   await run(`document.getElementById('note-add-body').setSelectionRange(3, 3)`);
@@ -159,4 +179,108 @@ test('messages that arrive late, and a brother’s check-in, leave the note and 
   await until(`document.querySelector('.ci-bar [data-act="ci-undo"]')`);
   assert.equal(await note(), was);
   chatsWait = 0;
+});
+
+test('two classes at one time: the list under their buttons stays where it is at every phone width', { skip }, async () => {
+  second = true;
+  try {
+    await open('#today', 390, 844);
+    await until(`document.querySelectorAll('.home-same .chip').length === 2 && document.querySelectorAll('.home-class-list .ci-row').length === 14`);
+    const tops = async () => { const out: Record<number, string> = {}; for (let width = 360; width <= 430; width += 1) { await resize(width, 844); out[width] = await spots('.home-same .chip, .home-class-list .ci-row'); } return out; };
+    const was = await tops();
+    await resize(390, 844);
+    await run(`document.querySelector('.home-class-list [data-act="ci-go"]').click()`);
+    await until(`document.querySelector('.home-class').innerText.includes('In 1 of 14')`);
+    assert.deepEqual(await tops(), was);
+    for (const width of [360, 390, 393, 430]) {
+      await open('#today', width, 844);
+      await until(`document.querySelectorAll('.home-class-list .ci-row').length === 14`);
+      await run(`scrollTo(0, 120)`);
+      const [first, next] = [await middle(`.home-class-list [data-id="${kids[2].id}"][data-act="ci-go"]`), await middle(`.home-class-list [data-id="${kids[4].id}"][data-act="ci-go"]`)];
+      await press(first.x, first.y);
+      await pause(600);
+      await press(next.x, next.y);
+      await saved(2);
+      assert.deepEqual(taken, [kids[2].id, kids[4].id], 'at ' + width);
+    }
+  } finally { second = false; }
+});
+
+test('brothers and sisters: no button moves in a check-in, and the second tap gets the right child', { skip }, async () => {
+  try {
+    for (family of [3, 4]) for (const width of [360, 375, 390, 820, 1024]) {
+      const [height, about] = [width > 1000 ? 768 : 844, `${family} at ${width}`];
+      const kid = (i: number) => `.mt-kid:nth-child(${i}) [data-act="ci-go"]`;
+      for (const pair of [[1, family], [2, 3], [0, 2]]) { // 0 is the student whose page is open, who was away for a while
+        away = pair[0] === 0;
+        await open('#member/' + ANA, width, height);
+        await until(`document.querySelectorAll('.mt-kid').length === ${family}` + (away ? ` && document.querySelector('.member-top').innerText.includes('Not seen')` : ''));
+        await pause(400);
+        const places = () => run(`[...document.querySelectorAll('.mt-kid, .mt-kid-name, .mt-kid > :last-child, .mt-in > *')].map(el => { const at = el.getBoundingClientRect(); return Math.round(at.left + at.width / 2) + ',' + Math.round(at.top + at.height / 2); }).join(' ')`);
+        const was = await places();
+        const [first, next] = [await middle(pair[0] ? kid(pair[0]) : '.mt-in > button'), await middle(kid(pair[1]))];
+        await press(first.x, first.y);
+        await until(`document.querySelector('.ci-bar .wait')`);
+        assert.equal(await places(), was, 'while the server is asked, ' + about);
+        await until(`document.querySelector('.ci-bar [data-act="ci-undo"]')`);
+        await pause(300);
+        if (away) assert.doesNotMatch(await run(`document.querySelector('.member-top').innerText`), /Not seen/);
+        assert.equal(await places(), was, 'after the answer, ' + about);
+        await press(next.x, next.y);
+        await saved(2);
+        assert.deepEqual(taken, pair.map(i => (i ? kids[i + 1].id : ANA)), about);
+        assert.equal(await run(`document.querySelector('.mt-family').scrollWidth <= document.querySelector('.mt-family').clientWidth`), true, about);
+      }
+    }
+  } finally { family = 1; away = false; }
+});
+
+test('a very long name does not move the rows under it either', { skip }, async () => {
+  try {
+    for (canMark of [false, true]) for (const width of [360, 375, 390]) {
+      await open('#today', width, 844);
+      await until(`document.querySelectorAll('.home-class-list .ci-row').length === 14`);
+      await run(`document.querySelector('[data-act="class-open"]').click()`);
+      for (const list of ['.home-class-list', '.roster-pane']) {
+        came = {};
+        await until(`document.querySelectorAll('${list} [data-act="ci-go"]').length > 7`);
+        await pause(300);
+        const was = await spots(list + ' .ci-row');
+        await run(`document.querySelector('${list} [data-id="${kids[1].id}"][data-act="ci-go"]')?.click()`);
+        await until(`document.querySelector('.ci-bar [data-act="ci-undo"]')`);
+        await pause(300);
+        assert.equal(await spots(list + ' .ci-row'), was, `${list} at ${width}, canMark ${canMark}`);
+      }
+    }
+  } finally { canMark = false; }
+});
+
+for (const width of [360, 375, 820]) test(`Find at ${width}: the rows stay where they are when the server adds ages and parents, or fails`, { skip }, async () => {
+  try {
+    for (search of [{ wait: 1200, fails: false }, { wait: 1200, fails: true }]) {
+      await open('#today', width, 812);
+      await until(`document.querySelectorAll('.home-class-list .ci-row').length === 14`);
+      await run(`(() => { ${places.Find.show} })()`);
+      await until(`document.querySelectorAll('.cmd-list .cmd-person').length > 7`);
+      await pause(200);
+      const was = await spots('.cmd-list .cmd-person');
+      assert.doesNotMatch(await run(`document.querySelector('.cmd-list').innerText`), /Age 9/);
+      await until(search.fails ? `document.querySelector('.cmd-panel .info-error')` : `document.querySelector('.cmd-list').innerText.includes('Age 9')`);
+      assert.equal(await spots('.cmd-list .cmd-person'), was);
+      if (!search.fails) assert.match(await run(`document.querySelector('.cmd-list').innerText`), /Canceled[\s\S]*On hold/);
+    }
+  } finally { search = { wait: 0, fails: false }; }
+});
+
+test('a time beside "Did not come" is in line with it', { skip }, async () => {
+  try {
+    elsewhere = canMark = true;
+    await open('#today', 1440, 900);
+    came[kids[2].id] = new Date().toISOString();
+    await until(`document.querySelectorAll('.home-class-list .ci-row').length === 14`);
+    await run(`document.querySelector('[data-act="class-open"]').click()`);
+    await until(`document.querySelector('.roster-pane .ci-acts > .ci-in')`);
+    const [time, button] = await run(`[...document.querySelector('.roster-pane .ci-acts:has(> .ci-in)').children].map(el => { const words = document.createRange(); words.selectNodeContents(el); const at = words.getBoundingClientRect(); return at.top + at.height / 2; })`);
+    assert.ok(Math.abs(time - button) <= 2, `${time} and ${button}`);
+  } finally { elsewhere = canMark = false; }
 });

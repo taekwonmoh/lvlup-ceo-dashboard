@@ -25,12 +25,14 @@
 /* The end of a list can always be scrolled clear of the bar. */
 body[data-app="staff"] .roster-pane, body[data-app="staff"] :is(.drawer .panel, .ipad-split-detail) { padding-bottom: 92px; }
 body:has(.ci-bar) .toast-float { margin-bottom: 72px; }
-.ci-acts { display: inline-flex; gap: 12px; }
+.ci-acts { display: inline-flex; align-items: center; gap: 12px; }
 .ci-in { color: var(--green); font-weight: 600; white-space: nowrap; }
 .ci-row { display: flex; gap: 12px; align-items: center; justify-content: space-between; min-height: 48px; padding: 6px 0; border-bottom: 1px solid var(--line); }
 /* One height before, during and after a check-in, when the time comes under the name. */
-:is(.home-class-list, .roster-pane) > .ci-row { box-sizing: border-box; min-height: 64px; }
-:is(.ci-row, .cmd-person) > :is(.chip[data-act="ci-go"], .ci-in) { box-sizing: border-box; min-width: 116px; text-align: center; }
+:is(.home-class-list, .roster-pane) > .ci-row { box-sizing: border-box; min-height: 64px; padding: 2px 0; }
+:is(.home-class-list, .roster-pane) > .ci-row > .ci-who { padding: 0; }
+:is(.home-class-list, .roster-pane) > .ci-row > .ci-who > strong { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 1.25; overflow-wrap: anywhere; }
+:is(.ci-row, .ci-row > .ci-acts, .cmd-person) > :is(.chip[data-act="ci-go"], .ci-in) { box-sizing: border-box; min-width: 116px; text-align: center; }
 .ci-row > .chip, .ci-acts > .chip { flex: none; min-height: 44px; }
 .ci-who { flex: 1; min-width: 0; padding: 4px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .ci-who .meta { display: block; }
@@ -63,6 +65,10 @@ body[data-app="staff"] .railbtn.rail-sub { width: calc(100% - 28px); }
 .home-class-head strong, .home-class-head .meta { display: block; }
 .home-when { flex: none; color: var(--muted); font-weight: 600; font-size: 14px; }
 .home-when.on { color: var(--green); }
+/* The line over an open class keeps its height when somebody is checked in. */
+.home-class-head > span:first-child { min-width: 0; }
+.home-class-head > .home-when { width: 112px; text-align: right; }
+.home-class-head .meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .home-class-list > :last-child { border-bottom: 0; }
 .home-fold { display: flex; gap: 12px; align-items: center; justify-content: space-between; width: 100%; min-height: 48px; margin: 8px 0; padding: 8px 16px; border: 1px solid var(--line); border-radius: 12px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 @media (min-width: 1000px) {

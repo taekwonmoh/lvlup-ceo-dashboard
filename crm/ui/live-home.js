@@ -113,13 +113,14 @@
     return countText(seen || row.cls, row);
   }
 
-  /** Two classes that start together: one button each, so neither list hides the other. */
+  /** Two classes that start together: one button each, so neither list hides the other. How many are in is said
+   * over the list only: a button that grew with it moved the whole list under the next tap. */
   function sameTime(ctx, open) {
     if (open.length < 2) return '';
     var on = shown(ctx, open);
     return '<div class="chips home-same" aria-label="Classes at this time">' + open.map(function (row) {
       var place = ctx.scope === 'all' ? ctx.school(row.cls.locationId).name + ', ' : '';
-      return '<button type="button" class="chip' + (row === on ? ' on' : '') + '" data-act="home-class" data-id="' + ctx.esc(row.cls.id) + '" aria-pressed="' + (row === on) + '">' + ctx.esc(place + row.cls.title + ' · ' + openCount(ctx, row)) + '</button>';
+      return '<button type="button" class="chip' + (row === on ? ' on' : '') + '" data-act="home-class" data-id="' + ctx.esc(row.cls.id) + '" aria-pressed="' + (row === on) + '">' + ctx.esc(place + row.cls.title) + '</button>';
     }).join('') + '</div>';
   }
 
@@ -128,7 +129,7 @@
     var cls = row.cls;
     var list = ctx.list ? ctx.list(cls) : { html: '' };
     var count = openCount(ctx, row);
-    var about = [aboutText(ctx, row), list.own ? '' : count, cls.waitlisted ? cls.waitlisted + ' waiting' : ''].filter(Boolean).join(' · ');
+    var about = [list.own ? '' : count, aboutText(ctx, row), cls.waitlisted ? cls.waitlisted + ' waiting' : ''].filter(Boolean).join(' · ');
     return '<section class="card home-class" aria-label="' + esc(cls.title) + '"><button type="button" class="home-class-head" data-act="class-open" data-id="' + esc(cls.id) + '"><span><strong>' + esc(ctx.time(cls.time) + ' · ' + cls.title) + '</strong><span class="meta">' + esc(about) + '</span></span>' +
       (whenText(row) ? '<span class="home-when ' + row.state + '">' + esc(whenText(row)) + '</span>' : '') + '</button>' +
       '<div class="home-class-list' + (list.own ? '' : ' two') + '">' + list.html + '</div></section>';
