@@ -10,7 +10,8 @@
  *   - a shop order by that number, by the card charge of such a payment, or by an email that only
  *     this family has. The loaders also match some orders by the buyer's name and the item. Those
  *     are left out here;
- *   - nothing from before a student changed households. GymDesk does not say which household paid;
+ *   - nothing from before a student changed households, or from that same day. GymDesk gives a day and
+ *     no hour, and does not say which household paid;
  *   - nothing where two parents share the bill, because GymDesk does not say which of them paid.
  * When something was left out for one of the last two reasons, `askSchool` is true and the page
  * says so. A total that is short must never look complete.
@@ -122,7 +123,7 @@ export async function oldPayments(db: Queryable, familyIds: string[]): Promise<O
   const payments = (await db.query(
     `/* old-payments */
      select ${COLUMNS('ip', 'ip.paid_on')}, coalesce(ip.description, '') as description, lower(coalesce(ip.kind, '')) as kind, m.first_name as who, m.family_id::text as family_id,
-            coalesce(ip.paid_on < ${movedOnSql('m.id', '$1::text[]')}, false) as before_move
+            coalesce(ip.paid_on <= ${movedOnSql('m.id', '$1::text[]')}, false) as before_move
        from members m join imported_payments ip on ip.member_id = m.id
       where m.family_id = any($1::uuid[]) and (${importedPaidSql('ip')} or ${allBackSql('ip')}) and ${importedTotalSql('ip')} > 0
         and ${moneySql} and not ${importedInLedgerSql('ip')}
@@ -132,7 +133,7 @@ export async function oldPayments(db: Queryable, familyIds: string[]): Promise<O
   const orders = (await db.query(
     `/* old-payments */
      select ${COLUMNS('o', 'o.sold_on')}, ${orderItemsSql('o')} as description, m.first_name as who,
-            coalesce(o.sold_on < ${movedOnSql('m.id', '$2::text[]')}, false) as before_move
+            coalesce(o.sold_on <= ${movedOnSql('m.id', '$2::text[]')}, false) as before_move
        from imported_shop_orders o left join members m on m.id = o.member_id
       where (m.family_id = any($1::uuid[]) or (o.member_id is null and o.family_id = any($1::uuid[])))
         and (${importedPaidSql('o')} or ${allBackSql('o')}) and o.total_cents > 0 and ${orderListedSql('o')}
@@ -153,9 +154,9 @@ export async function oldPayments(db: Queryable, familyIds: string[]): Promise<O
     `/* old-payments */
      select 1 from profile_audit pa
       where pa.entity_type = 'member' and pa.action = 'household.move' and pa.field = 'householdId' and pa.old_value = any($1::text[]) and coalesce(pa.new_value, '') <> all($1::text[])
-        and (exists (select 1 from imported_payments ip where ip.member_id = pa.entity_id and ip.paid_on < (pa.at at time zone 'America/Chicago')::date
+        and (exists (select 1 from imported_payments ip where ip.member_id = pa.entity_id and ip.paid_on <= (pa.at at time zone 'America/Chicago')::date
                        and ${importedPaidSql('ip')} and ${importedTotalSql('ip')} > 0 and ${moneySql})
-          or exists (select 1 from imported_shop_orders o where o.member_id = pa.entity_id and o.sold_on < (pa.at at time zone 'America/Chicago')::date
+          or exists (select 1 from imported_shop_orders o where o.member_id = pa.entity_id and o.sold_on <= (pa.at at time zone 'America/Chicago')::date
                        and ${importedPaidSql('o')} and o.total_cents > 0)) limit 1`,
     [mine],
   )).rows.length > 0;

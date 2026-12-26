@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { methodWords, shortNumbers } from '../src/family-payment-history.ts';
 import { memberBillingSummary, type BillingHistoryItem } from '../src/member-billing.ts';
 import type { Actor } from '../src/auth.ts';
+import { chicagoToday } from '../src/dates.ts';
 import { lookupParentByEmail } from '../src/parent-identity.ts';
 import { applyRealHouseholdOp } from '../src/profile-household-apply.ts';
 import { startViewAs } from '../src/view-as.ts';
@@ -148,6 +149,25 @@ test('after a student changes households neither one sees the earlier payments, 
   const [from, to] = [await page(kid.family), await page(next.family)];
   assert.deepEqual([from.items.map(item => item.what), from.askSchoolAboutEarlier], [['Stayed'], true]);
   assert.deepEqual([to.items.map(item => item.what), to.askSchoolAboutEarlier], [['After'], true]);
+});
+
+test('a payment or a shop order on the day of the move is shown to neither household, and both are told to ask', async () => {
+  const today = chicagoToday();
+  for (const what of ['payment', 'order']) {
+    const kid = await w.kid({ name: 'Mover' });
+    const next = await w.kid({ name: 'Dst' });
+    if (what === 'payment') await gymdesk(kid, { paid_on: today, description: 'That day' });
+    else await order({ member_id: kid.member, family_id: kid.family, gymdesk_member_id: kid.gymdesk, sold_on: today }, 'That day');
+    await household('move', { memberId: kid.member, householdId: next.family });
+    for (const family of [kid.family, next.family]) {
+      const seen = await page(family);
+      assert.deepEqual([seen.items, seen.askSchoolAboutEarlier], [[], true], what);
+    }
+    // The day after, it is the new household's.
+    await w.pool.query(`update imported_payments set paid_on = paid_on + 1 where member_id = $1`, [kid.member]);
+    await w.pool.query(`update imported_shop_orders set sold_on = sold_on + 1 where member_id = $1`, [kid.member]);
+    assert.deepEqual(whats((await page(next.family)).items), ['That day'], what);
+  }
 });
 
 test('two parents who share the bill see no GymDesk payment, because it does not say who paid', async () => {
