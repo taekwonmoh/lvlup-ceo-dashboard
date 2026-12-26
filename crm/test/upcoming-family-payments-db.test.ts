@@ -6,7 +6,7 @@ import { familyMethods } from '../src/payment-method-service.ts';
 import { chicagoToday } from '../src/dates.ts';
 import { addDays } from '../src/billing.ts';
 import type { Actor } from '../src/auth.ts';
-import { upcomingPayments, type UpcomingLine } from '../src/upcoming-family-payments.ts';
+import { billedPlaces, upcomingPayments, type UpcomingLine } from '../src/upcoming-family-payments.ts';
 import { ENV, makeWorld, type Kid } from './billing-world.ts';
 
 let w: Awaited<ReturnType<typeof makeWorld>>;
@@ -111,6 +111,56 @@ test('a family never reads that nothing is scheduled unless that is certain', as
 test('a yearly payment far away is listed, not called nothing', async () => {
   const kid = await w.kid({ dueOn: '2027-08-01', cadence: 'yearly', cents: 180000 });
   assert.deepEqual(short((await page(kid)).lines).map(line => [line[0], line[1], line[3]]), [['charge', '2027-08-01', 180000]]);
+});
+
+test('a far payment is only that plan’s next one, not a brother’s bill of the same day', async () => {
+  const ada = await w.kid({ name: 'Ada', dueOn: '2027-01-05' });
+  await w.kid({ name: 'Ben', family: ada.family, dueOn: '2027-08-05', cadence: 'yearly', cents: 180000, card: false });
+  assert.deepEqual(short((await page(ada)).lines), [['charge', '2027-01-05', 'Ada', 10000], ['charge', '2027-02-05', 'Ada', 10000], ['charge', '2027-08-05', 'Ben', 180000]]);
+});
+
+test('a family that paid ahead sees the first payment after that, however far it is', async () => {
+  for (const [cadence, first] of [['monthly', '2028-01-15'], ['every_4_weeks', '2028-01-14'], ['every_2_weeks', '2028-01-14'], ['weekly', '2028-01-07']]) {
+    const kid = await w.kid({ name: 'Ada', dueOn: '2027-01-15', cadence });
+    await w.pool.query(`update imported_billing_schedules set paid_through_on = '2027-12-31' where id = $1`, [kid.schedule]);
+    assert.deepEqual(short((await page(kid)).lines), [['charge', first, 'Ada', 10000]], cadence);
+  }
+  // Further than anybody can look.
+  const far = await w.kid({ name: 'Ada', dueOn: '2027-01-15', cadence: 'weekly' });
+  await w.pool.query(`update imported_billing_schedules set paid_through_on = '2030-12-31' where id = $1`, [far.schedule]);
+  assert.deepEqual(short((await page(far)).lines), [['unknown', null, 'Ada', 0]]);
+});
+
+test('a bill at another school than the student is listed, with the card that is really charged', async () => {
+  const kid = await w.kid({ name: 'Ada', dueOn: '2027-01-05' });
+  await w.pool.query(`update members set location_id = 'eastmad' where id = $1`, [kid.member]);
+  await w.card(kid.family, 'eastmad', '81990333');
+  // Whoever asks for the student's school alone still never reads that nothing is scheduled.
+  assert.deepEqual(short((await page(kid, ENV, ['eastmad'])).lines), [['unknown', null, '', 0]]);
+  const { lines } = await page(kid, ENV, (await billedPlaces(w.pool as any, [kid.family], w.today())).map(place => place.schoolId));
+  assert.deepEqual(lines.map(line => [line.day, line.schoolId, line.method]), ['2027-01-05', '2027-02-05'].map(day => [day, 'waunakee', `Visa ending ${kid.profile.slice(-4)}`]));
+  await w.through('2027-01-01', '2027-01-05');
+  assert.deepEqual(w.charges.map(charge => [charge.at, charge.cents, charge.profile]), [['2027-01-05', 10000, kid.profile]]);
+  // A plan that ended, or was always free, does not bring its school back.
+  await w.pool.query(`update memberships set status = 'cancelled' where id = $1`, [kid.membership]);
+  assert.deepEqual(await billedPlaces(w.pool as any, [kid.family], w.today()), []);
+});
+
+test('the family site and staff who look at it get the school of the bill', async () => {
+  const today = chicagoToday();
+  for (const school of ['waunakee', 'eastmad']) await w.startOn(school, addDays(today, -60));
+  const kid = await w.kid({ name: 'Ada', dueOn: addDays(today, 4) });
+  await w.pool.query(`update members set location_id = 'eastmad' where id = $1`, [kid.member]);
+  await expires(kid, 1, 2020);
+  const email = (await w.one('select g.email from guardians g join guardian_families gf on gf.guardian_id = g.id where gf.family_id = $1', [kid.family])).email;
+  const mine = (await w.call(w.login({ role: 'guardian', email, familyIds: [kid.family], canFinance: false, platformRole: 'family' }), 'GET', '/v1/me/payment-methods')).body;
+  assert.deepEqual(mine.schools.map((school: any) => [school.id, school.students]), [['waunakee', ['Ada']], ['eastmad', ['Ada']]]);
+  assert.deepEqual([mine.cardProblem, mine.cardProblems[0].schoolId, mine.upcoming.lines[0].day, mine.upcoming.lines[0].kind], ['expired', 'waunakee', addDays(today, 4), 'no_card']);
+  // Staff of the new school may not see the old one's money. They are not told that there is none.
+  const { startViewAs } = await import('../src/view-as.ts');
+  const view = await startViewAs(w.pool as any, { role: 'staff', email: 'lead@example.test', locationIds: ['eastmad'], familyIds: [], memberId: null, canFinance: false, platformRole: 'school_lead', exp: 9999999999 }, { memberId: kid.member }) as any;
+  const theirs = (await w.call('Bearer ' + view.body.url.split('viewas=')[1], 'GET', '/v1/me/payment-methods')).body;
+  assert.deepEqual([theirs.schools.map((school: any) => school.id), theirs.methods, theirs.upcoming.lines.map((line: any) => [line.kind, line.schoolId])], [['eastmad'], [], [['unknown', 'eastmad']]]);
 });
 
 test('the school’s daily limit does not hide a payment', async () => {

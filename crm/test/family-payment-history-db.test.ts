@@ -245,6 +245,8 @@ test('two households that are merged are one family, with every payment of both 
   const old = (await billing(left)).body;
   assert.deepEqual([total(old.items, '2027'), old.askSchoolAboutEarlier], [20000, true]);
   assert.ok(!whats(old.items).includes('Dst old'));
+  const cards = (await w.call(await signIn(left), 'GET', '/v1/me/payment-methods')).body;
+  assert.deepEqual(cards.upcoming.lines.map((line: any) => line.kind), ['unknown'], 'the bills went to the other household, so this is not "nothing"');
   // A second merge, and a parent who is on both ends of it.
   const last = await w.kid({ name: 'Last', dueOn: '2027-06-02' });
   await household('merge', { sourceId: into.family, targetId: last.family, confirm: true });

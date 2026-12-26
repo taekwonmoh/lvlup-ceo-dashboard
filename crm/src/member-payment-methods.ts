@@ -24,6 +24,7 @@ import type { attemptCreateProfile } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { cardOnFileEnabled, type FlexiblePaymentsEnv } from './flexible-payments.ts';
+import { mergedAway } from './family-payment-history.ts';
 import { schoolName } from './payment-followup.ts';
 import { cardIsExpired } from './payment-link.ts';
 import {
@@ -34,7 +35,7 @@ import { savedMethodLabel } from './pos-method.ts';
 import { assertUuid, isUuid, type SqlPool } from './query.ts';
 import { SCHOOL_LIST } from './school-scope.ts';
 import { fillMissingCardDetails, loadAcceptPublicConfig, onFileNote, vaultMemberPaymentMethod } from './staff-payment-vault.ts';
-import { unknownPayment, upcomingPayments } from './upcoming-family-payments.ts';
+import { billedPlaces, unknownPayment, upcomingPayments } from './upcoming-family-payments.ts';
 
 export function isMemberPaymentMethodsPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'me' || parts[2] !== 'payment-methods') return false;
@@ -66,16 +67,18 @@ export async function guardianFamilies(pool: SqlPool, actor: Actor): Promise<str
   throw new CrmError(403, 'guardian_only', 'Only a parent or guardian on the account can see payment methods.');
 }
 
+/** Every school where these families have a student or a bill. The card that is charged is the one saved where the bill is. */
 async function loadPlaces(pool: SqlPool, actor: Actor, familyIds: string[]): Promise<Place[]> {
   const rows = (await pool.query(
     `select family_id::text as family_id, location_id, array_agg(first_name order by first_name) as students
        from members where family_id = any($1::uuid[]) group by 1, 2`,
     [familyIds],
   )).rows;
+  const billed = await billedPlaces(pool, familyIds, chicagoToday());
   const visible = actor.viewAs?.locationIds;
   const order = SCHOOL_LIST.map(school => String(school.id));
-  return rows
-    .map(row => ({ familyId: String(row.family_id), schoolId: String(row.location_id), students: (row.students as string[]).map(String) }))
+  const attends = rows.map((row): Place => ({ familyId: String(row.family_id), schoolId: String(row.location_id), students: (row.students as string[]).map(String) }));
+  return [...attends, ...billed.filter(place => !attends.some(other => other.familyId === place.familyId && other.schoolId === place.schoolId))]
     .filter(place => order.includes(place.schoolId) && (!visible || visible.includes(place.schoolId)))
     .sort((a, b) => order.indexOf(a.schoolId) - order.indexOf(b.schoolId) || a.familyId.localeCompare(b.familyId));
 }
@@ -133,7 +136,7 @@ async function familyNames(pool: SqlPool, places: Place[]): Promise<string> {
   return [...new Set(rows.map(row => String(row.name).trim()).filter(Boolean))].join(' and ');
 }
 
-async function wallet(pool: SqlPool, env: FlexiblePaymentsEnv, places: Place[], canEdit: boolean) {
+async function wallet(pool: SqlPool, env: FlexiblePaymentsEnv, families: string[], places: Place[], canEdit: boolean) {
   // Schools move over from GymDesk one at a time.
   const drafting = await schoolsCharging(pool, env, new Date());
   const draftsHere = places.length > 0 && places.every(place => drafting(place.schoolId));
@@ -171,6 +174,8 @@ async function wallet(pool: SqlPool, env: FlexiblePaymentsEnv, places: Place[], 
     console.error(JSON.stringify({ event: 'upcoming_payments_failed', message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
     return { through: '', lines: here.map(place => unknownPayment(place)), problems: [] };
   });
+  // The students and their bills went to another household, and this login is not on that one yet.
+  if (await mergedAway(pool, families)) lines.push(unknownPayment({ familyId: '', schoolId: '' }));
   return {
     methods,
     schools: places.map(place => ({ id: place.schoolId, name: schoolName(place.schoolId), familyId: place.familyId, students: place.students })),
@@ -213,7 +218,7 @@ export async function handleMemberPaymentMethods(input: {
       for (const place of places) unnamed.push(...(await familyMethods(pool, place.familyId, place.schoolId)).filter(m => !m.last4).map(m => m.id));
       await fillMissingCardDetails({ pool, env, profileIds: [...new Set(unnamed)], fetchProfile: input.fetchProfile, gatewayDeps: input.gatewayDeps });
     }
-    return { status: 200, body: await wallet(pool, env, places, canEdit) };
+    return { status: 200, body: await wallet(pool, env, families, places, canEdit) };
   }
 
   // Also refused centrally. A staff view must never reach the card form or a write.
@@ -277,7 +282,7 @@ export async function handleMemberPaymentMethods(input: {
       }, deps);
       replaced = result.removed;
     }
-    const after = await wallet(pool, env, places, canEdit);
+    const after = await wallet(pool, env, families, places, canEdit);
     const now = after.methods.find(m => m.id === saved.profileId && m.familyId === place.familyId) ?? null;
     // Its own old date is not another card that had expired.
     const wasDefault = before.some(m => m.id === saved.profileId && m.isDefault);
@@ -320,5 +325,5 @@ export async function handleMemberPaymentMethods(input: {
     }, deps);
     if (!result.removed) return refused(result);
   }
-  return { status: 200, body: await wallet(pool, env, places, canEdit) };
+  return { status: 200, body: await wallet(pool, env, families, places, canEdit) };
 }

@@ -7,8 +7,8 @@
  * fee, and the card itself are the ones that run will use. Nothing here is worked out twice.
  *
  * A family never reads that nothing is scheduled unless that is certain. A school this app does not
- * bill yet, a bill a person has to look at first, a date nobody knows, and a bill two parents share
- * are all `unknown`, and the page tells the parent to ask the school.
+ * bill yet, a bill a person has to look at first, a date nobody knows, a bill two parents share, and
+ * one at a school this login may not see are all `unknown`, and the page says to ask the school.
  *
  * Reads only. Nothing here charges a card or sends a message.
  */
@@ -76,7 +76,7 @@ export type CardProblem = {
 export type FamilyPlace = { familyId: string; schoolId: string };
 export type Upcoming = { through: string; lines: UpcomingLine[]; problems: CardProblem[] };
 
-type Schedule = { id: string; familyId: string; schoolId: string; dueOn: string | null; members: string[] };
+type Schedule = { id: string; familyId: string; schoolId: string; dueOn: string | null; paidThrough: string | null; members: string[] };
 
 /** Nothing happens on such a day, and the plan's own next day says what comes after it. */
 const PASSED = new Set<PlanReason | null>(['already_handled', 'skipped_by_staff', 'moved_by_staff', 'no_charge', 'already_paid', 'gymdesk_payment', 'crm_payment']);
@@ -93,6 +93,34 @@ const RECURRING = `('weekly', 'every_2_weeks', 'every_4_weeks', 'monthly', 'ever
 export const unknownPayment = (place: FamilyPlace, who = '', plan = ''): UpcomingLine => ({
   kind: 'unknown', day: null, familyId: place.familyId, schoolId: place.schoolId, who, plan, amountCents: 0, feeCents: 0, creditCents: 0, method: '', methodId: null, again: false,
 });
+
+/** SQL: this plan costs something one day, and no schedule says when. */
+const NO_SCHEDULE = `ms.status::text in ('active', 'hold', 'pending_cancel', 'past_due') and (ms.next_bill_on is not null or exists (
+    select 1 from plans p where p.id = ms.plan_id and p.interval::text in ${RECURRING} and p.amount_cents > 0))
+  and not exists (select 1 from imported_billing_schedules s where s.membership_id = ms.id)`;
+const RUNNING = `(ms.ends_on is null or ms.ends_on >= $2::date)`;
+
+/**
+ * Every school that still bills these families, with the students it is for. It is not always the
+ * school a student goes to now: a student can change schools before the bill does, and then the
+ * card that is charged is the one saved at the old school.
+ */
+export async function billedPlaces(db: Queryable, families: string[], today: string): Promise<Array<FamilyPlace & { students: string[] }>> {
+  return (await db.query(
+    `/* upcoming */
+     select ms.family_id::text as family_id, b.location_id, coalesce(array_agg(distinct m.first_name) filter (where m.id is not null), '{}') as students
+       from (select s.membership_id, s.location_id from imported_billing_schedules s
+              where s.schedule_status in ('active', 'paused') and greatest(s.amount_cents, s.rate_2027_cents) > 0
+             union select s.membership_id, i.location_id from recurring_billing_items i join imported_billing_schedules s on s.id = i.schedule_id
+              where i.status in ('declined', 'error') and i.live_claim is not null
+             union select ms.id, ms.location_id from memberships ms where ms.family_id = any($1::uuid[]) and ${NO_SCHEDULE}) b
+       join memberships ms on ms.id = b.membership_id
+       left join membership_members mm on mm.membership_id = ms.id left join members m on m.id = mm.member_id
+      where ms.family_id = any($1::uuid[]) and ms.status::text not in ('cancelled', 'superseded', 'trial') and ${RUNNING}
+      group by 1, 2 order by 1, 2`,
+    [families, today],
+  )).rows.map(row => ({ familyId: String(row.family_id), schoolId: String(row.location_id), students: (row.students as string[]).map(String) }));
+}
 
 /**
  * `methods` are the family's saved ones at each place, already read by the caller.
@@ -111,21 +139,18 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
   const charging = await schoolsCharging(db, env, now);
   const schedules = (await db.query(
     `/* upcoming */
-     select s.id::text as id, ms.family_id::text as family_id, s.location_id, coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on)::text as due_on,
+     select s.id::text as id, ms.family_id::text as family_id, s.location_id, coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on)::text as due_on, greatest(s.paid_through_on, ms.paid_through_on)::text as paid_through,
             (select array_agg(mm.member_id::text) from membership_members mm where mm.membership_id = ms.id) as members
        from imported_billing_schedules s join memberships ms on ms.id = s.membership_id
       where ms.family_id = any($1::uuid[]) and s.schedule_status in ('active', 'paused')
         and ms.status::text not in ('cancelled', 'superseded', 'trial')`,
     [families],
-  )).rows.map((row): Schedule => ({ id: String(row.id), familyId: String(row.family_id), schoolId: String(row.location_id), dueOn: asDay(row.due_on), members: ((row.members as string[]) || []).map(String) }));
+  )).rows.map((row): Schedule => ({ id: String(row.id), familyId: String(row.family_id), schoolId: String(row.location_id), dueOn: asDay(row.due_on), paidThrough: asDay(row.paid_through), members: ((row.members as string[]) || []).map(String) }));
   // A plan with a price and no schedule: something is owed one day, and nobody here knows when.
   const noSchedule = (await db.query(
     `/* upcoming */
      select distinct ms.family_id::text as family_id, ms.location_id
-       from memberships ms left join plans p on p.id = ms.plan_id
-      where ms.family_id = any($1::uuid[]) and ms.status::text in ('active', 'hold', 'pending_cancel', 'past_due') and (ms.ends_on is null or ms.ends_on >= $2::date)
-        and (ms.next_bill_on is not null or (p.interval::text in ${RECURRING} and p.amount_cents > 0))
-        and not exists (select 1 from imported_billing_schedules s where s.membership_id = ms.id)`,
+       from memberships ms where ms.family_id = any($1::uuid[]) and ${RUNNING} and ${NO_SCHEDULE}`,
     [families, today],
   )).rows.map(row => ({ familyId: String(row.family_id), schoolId: String(row.location_id) }));
   const names = new Map((await db.query(`/* upcoming */ select id::text as id, first_name from members where family_id = any($1::uuid[])`, [families])).rows.map(row => [String(row.id), String(row.first_name || '')]));
@@ -144,6 +169,10 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
       const said = out.lines.some(line => line.familyId === familyId && line.schoolId === place.schoolId && line.kind === 'unknown');
       if (!said && (noSchedule.some(row => row.familyId === familyId && row.schoolId === place.schoolId) || (here.length > 0 && !charging(place.schoolId)))) out.lines.push(unknownPayment(place));
     }
+    // A bill at a school that is not one of these places. Its line is not shown, and the page must not look complete.
+    const hidden = lines.some(line => !seen(line.schoolId)) || mine.some(row => !seen(row.schoolId) && !charging(row.schoolId))
+      || noSchedule.some(row => row.familyId === familyId && !seen(row.schoolId));
+    if (hidden && !out.lines.some(line => line.familyId === familyId && line.kind === 'unknown' && !line.who)) out.lines.push(unknownPayment(places[0]));
     out.problems.push(...await problems(places, mine));
   }
   out.lines.sort((a, b) => (a.day || '9').localeCompare(b.day || '9') || a.who.localeCompare(b.who));
@@ -155,7 +184,8 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
     const dated = planned.filter(row => row.dueOn);
     found.push(...planned.filter(row => !row.dueOn).map(row => unknownPayment(row, whoIs(row.members))));
     if (!planned.length) return found;
-    const plan = async (on: string) => (await planBillingRun(db, { on, since: today, locationIds: [...LOCATION_IDS], scheduleIds: planned.map(row => row.id), env })).lines;
+    // From the next run on: what runs out before it, like a credit, is not used any more.
+    const plan = async (on: string) => (await planBillingRun(db, { on, since: run, locationIds: [...LOCATION_IDS], scheduleIds: planned.map(row => row.id), env })).lines;
     const billedOn = (line: PlanLine) => [line.billOn || line.dueOn, run].sort()[1];
     const answered = new Set<string>();
     const add = (line: PlanLine, on: string) => {
@@ -184,10 +214,13 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
     for (const line of ahead) for (const day of [line.billOn, line.dueOn, line.until, line.moveTo, line.retryOn]) if (day && day > run && day <= through) days.add(day);
     const holding = new Set<string>();
     const open = new Map<string, PlanLine>();
-    /** Reads one day, and says when each plan that had nothing that day comes next. */
-    const look = async (on: string): Promise<Map<string, string>> => {
+    /** Plans that cost nothing on the last day this page looked at. */
+    const free = new Set<string>();
+    /** Reads one day, for one plan or for all, and says when each plan that had nothing that day comes next. */
+    const look = async (on: string, only = ''): Promise<Map<string, string>> => {
       const next = new Map<string, string>();
       for (const line of await plan(on)) {
+        if (only && line.scheduleId !== only) continue;
         if (line.kind === 'retry') {
           if (line.action === 'charge') add(line, on);
           else if (line.action === 'settle' && line.reason === 'account_credit') add(line, on);
@@ -214,6 +247,7 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
           continue;
         }
         if (OVER.has(line.reason)) { answered.add(line.scheduleId); continue; }
+        if (line.reason === 'no_charge') free.add(line.scheduleId); else free.delete(line.scheduleId);
         if (PASSED.has(line.reason)) { const day = line.moveTo || line.nextOn; if (day) next.set(line.scheduleId, day); continue; }
         if (billedOn(line) === on) add(line, on);
       }
@@ -222,15 +256,16 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
     let last = new Map<string, string>();
     for (const day of [...days].sort()) last = new Map([...last, ...await look(day)]);
 
-    // A plan whose next payment is further away, like one that is paid by the year.
+    // A plan whose next payment is further away, like one that is paid by the year, or paid ahead.
     const hasLine = (id: string) => answered.has(id) || holding.has(id) || [...answered].some(key => key.startsWith(`${id}:`));
     for (const row of dated.filter(row => !hasLine(row.id))) {
-      let day = [row.dueOn!, last.get(row.id) || ''].sort()[1];
-      for (let step = 0; step < 4 && day && !hasLine(row.id); step += 1) {
-        if (day <= through) break;
-        const next = await look(day);
-        day = next.get(row.id) && next.get(row.id)! > day ? next.get(row.id)! : '';
+      let day = [row.dueOn!, last.get(row.id) || '', row.paidThrough ? addDays(row.paidThrough, 1) : ''].sort()[2];
+      for (let step = 0; step < 4 && day > through && !hasLine(row.id); step += 1) {
+        const next = (await look(day, row.id)).get(row.id);
+        day = next && next > day ? next : '';
       }
+      // Not found, and it does cost something. So nobody may read that nothing is scheduled.
+      if (!hasLine(row.id) && !open.has(row.id) && !free.has(row.id)) found.push(unknownPayment(row, whoIs(row.members)));
     }
     for (const [id, line] of open) if (!hasLine(id)) found.push(unknownPayment({ familyId: line.familyId || '', schoolId: line.locationId }, whoIs(line.memberIds), line.planName));
     // Two open questions about one student are one thing to ask the school.
@@ -282,7 +317,7 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
       [mine.map(row => row.id)],
     )).rows;
     if (!open.length) return [];
-    const { lines } = await planBillingRun(db, { on: run, since: today, locationIds: [...LOCATION_IDS], scheduleIds: mine.map(row => row.id), env });
+    const { lines } = await planBillingRun(db, { on: run, since: run, locationIds: [...LOCATION_IDS], scheduleIds: mine.map(row => row.id), env });
     return open.flatMap(row => {
       const line = lines.find(item => item.itemId === row.id);
       if (!line || line.action === 'settle' || line.gymdeskShows || line.gymdeskPaid.length || line.newMethod || !NEEDS_CARD.has(line.reason)) return [];
