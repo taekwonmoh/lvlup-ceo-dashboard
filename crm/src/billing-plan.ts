@@ -1064,7 +1064,8 @@ export async function planBillingRun(db: Queryable, input: {
 }): Promise<BillingPlan> {
   const { on } = input;
   const config = input.config || await loadBillingConfig(db);
-  const dayFor = (line: PlanLine) => (input.since ? [input.since, line.dueOn].sort()[1] : on);
+  // The day the money is really taken: the one staff moved the payment to, or the day it is tried again.
+  const dayFor = (line: PlanLine) => (input.since ? [input.since, line.kind === 'due' ? line.billOn : line.retryOn && line.retryOn <= on ? line.retryOn : ''].sort()[1] : on);
   const schools = await loadSchoolBilling(db, on, input.assume);
   const items = (await db.query(
     `select i.id::text as id, i.schedule_id::text as schedule_id, i.location_id, i.bill_date::text as due_on, i.status, i.reason, i.amount_cents, i.credit_cents,

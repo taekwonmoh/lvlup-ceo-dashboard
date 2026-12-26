@@ -163,6 +163,26 @@ test('the family site and staff who look at it get the school of the bill', asyn
   assert.deepEqual([theirs.schools.map((school: any) => school.id), theirs.methods, theirs.upcoming.lines.map((line: any) => [line.kind, line.schoolId])], [['eastmad'], [], [['unknown', 'eastmad']]]);
 });
 
+test('a credit that ends before the day a payment was moved to is not taken off, and a card is read for that day too', async () => {
+  const kid = await w.kid({ name: 'Ada', dueOn: '2027-01-03', cents: 15000 });
+  await w.pool.query(`insert into scheduled_payment_overrides (membership_id, due_on, original_amount_cents, new_due_on, created_by) values ($1, '2027-01-03', 15000, '2027-01-23', 'lead@example.test')`, [kid.membership]);
+  await credit(kid, 3000);
+  await w.pool.query(`update tuition_credits set expires_on = '2027-01-16'`);
+  const { lines } = await page(kid);
+  assert.deepEqual(lines.map(line => [line.day, line.amountCents, line.creditCents]), [['2027-01-23', 15000, 0], ['2027-02-03', 15000, 0]]);
+  await w.through('2027-01-01', '2027-02-03');
+  assert.deepEqual(w.charges.map(charge => [charge.at, charge.cents]), lines.map(line => [line.day, line.amountCents]));
+});
+
+test('a credit that ends today is not promised once this morning’s run is over', async () => {
+  const kid = await w.kid({ dueOn: '2027-01-02' });
+  await credit(kid, 3000);
+  await w.pool.query(`update tuition_credits set expires_on = '2027-01-01'`);
+  const places = [{ familyId: kid.family, schoolId: 'waunakee', methods: await familyMethods(w.pool as any, kid.family, 'waunakee', w.today()) }];
+  const { lines } = await upcomingPayments(w.pool as any, ENV, { places, now: new Date('2027-01-01T20:00:00Z') });
+  assert.deepEqual([lines[0].day, lines[0].amountCents], ['2027-01-02', 10000]);
+});
+
 test('the school’s daily limit does not hide a payment', async () => {
   const kid = await w.kid({ dueOn: '2027-01-05' });
   await w.pool.query('update merchant_accounts set billing_day_cap_cents = 100');
