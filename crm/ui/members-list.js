@@ -20,6 +20,7 @@
     ['leaving', 'Leaving', function (row) { return here(row) && !!row.leavingOn; }],
     ['canceled', 'Canceled', function (row) { return !here(row); }],
     ['away', 'Away 14 days', function (row) { return row.awayDays > 0; }, 'ready'],
+    ['no-class', 'No class on record', function (row) { return row.noClass === true; }, 'ready'],
     ['new', 'New this month', function (row) { return row.isNew; }, 'ready'],
     ['birthdays', 'Birthday this month', function (row) { return here(row) && !!row.birthdayOn; }, 'ready'],
     ['card-problem', 'Card problem', function (row) { return !!problem(row); }, 'ready'],

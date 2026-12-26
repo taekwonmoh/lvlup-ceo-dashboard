@@ -236,6 +236,25 @@ test('a login sees its own schools, and Go Ninja has nobody away', async () => {
   assert.equal(of(all.body, 3).awayDays, 0);
 });
 
+test('Today and the Members list count the same students as away, and as never seen', async () => {
+  await child(1); await came(1, plus(-14));
+  await child(2); await came(2, plus(-40));
+  await child(3); await came(3, plus(-13));
+  await child(4, { started_on: plus(-30) }); // here for a month, and no class on record
+  await child(5, { started_on: plus(-5) }); // new, so nothing to say yet
+  await child(6, { status: 'hold', started_on: plus(-90) }); await came(6, plus(-30));
+  await child(7, { status: 'trial', started_on: plus(-20) }); // Leads look after a trial
+  await child(8, { location_id: 'goninjaW', started_on: plus(-90) }); await came(8, plus(-60));
+  await child(9, { location_id: 'verona', started_on: plus(-90) }); await came(9, plus(-20));
+  const rows = (await list('school=all', OWNER)).body.members;
+  const res = await handleWorkerRequest(new Request('https://crm.test/v1/retention-radar?bucket=all', { headers: { authorization: 'Bearer ' + OWNER } }), env, undefined, { pool });
+  const { summary } = (await res.json()) as any;
+  const listed = (school: string) => { const mine = rows.filter((row: any) => !school || row.school === school); return [mine.filter((row: any) => row.awayDays > 0).length, mine.filter((row: any) => row.noClass).length]; };
+  assert.deepEqual(listed(''), [3, 1]);
+  assert.deepEqual([summary.away, summary.noClass], listed(''));
+  for (const school of summary.bySchool) assert.deepEqual([school.away, school.noClass], listed(school.locationId), school.locationId);
+});
+
 test('600 students take as many questions as one', async () => {
   await child(1);
   await list('school=waunakee');

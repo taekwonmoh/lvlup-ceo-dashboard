@@ -36,6 +36,15 @@ async function members(more: Row = {}, special: (sent: Sent, query: URLSearchPar
   return { page, names, type, pickIn };
 }
 
+test('students who were never in a class have their own list, and it is not there when there are none', async () => {
+  const none = await members();
+  assert.doesNotMatch(none.page.html(), /No class on record/);
+  const { page, names } = await members({}, (call, query) => call.path === '/v1/desk/members-list' && !query.get('cards') && !query.get('view') ? ok({ today: TODAY, canceled: 0, members: [who(1, 'Ana'), who(2, 'Ben', { lastClassOn: '', noClass: true })] }) : undefined);
+  await page.tap('ml-list', 'No class on record');
+  assert.deepEqual(names(), ['Ben']);
+  assert.equal(page.where(), '#members/no-class');
+});
+
 test('every number beside a list is the number of rows it opens', async () => {
   const { page, names } = await members({ seesMoney: true });
   const lists = [...page.html().matchAll(/data-act="ml-list" data-view="([^"]*)"[^>]*>([^<]*)<span class="ml-n">(\d+)</g)].map(row => [row[1], row[2].trim(), Number(row[3])] as const);

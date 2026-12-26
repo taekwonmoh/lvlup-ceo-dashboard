@@ -24,6 +24,7 @@ import {
   type OutboundEnv,
 } from './outbound.ts';
 import { isSuppressed } from './message-suppressions.ts';
+import { NOT_SEEN_DAYS } from './profile-alerts.ts';
 import { SCHOOL_SENDERS, schoolSender } from './school-senders.ts';
 import { resendSender } from './email-resend.ts';
 import { twilioSender } from './sms-twilio.ts';
@@ -477,8 +478,12 @@ function presentRow(row: MemberScan, hit: RadarHit) {
   };
 }
 
-function summarize(rows: Array<ReturnType<typeof presentRow> & { snoozed: boolean }>, locations: string[]) {
-  const empty = () => ({ all: 0, urgent: 0, warning: 0, newMember: 0, holdReturn: 0, snoozed: 0 });
+/**
+ * `away` and `noClass` are what Today says, by the same rule as the Members list: seen before and not
+ * for 14 days, or never seen at all. Go Ninja goes by session, so a gap there says nothing, and Leads look after a trial.
+ */
+function summarize(rows: Array<ReturnType<typeof presentRow> & { snoozed: boolean }>, locations: string[], trials: Set<string>) {
+  const empty = () => ({ all: 0, urgent: 0, warning: 0, newMember: 0, holdReturn: 0, snoozed: 0, away: 0, noClass: 0 });
   const bySchool = locations.map(id => ({ locationId: id, label: schoolLabel(id), ...empty() }));
   const totals = empty();
   const schoolMap = new Map(bySchool.map(row => [row.locationId, row]));
@@ -494,6 +499,9 @@ function summarize(rows: Array<ReturnType<typeof presentRow> & { snoozed: boolea
       if (row.risk === 'warning') target.warning += 1;
       if (row.risk === 'new_member') target.newMember += 1;
       if (row.risk === 'hold_return') target.holdReturn += 1;
+      if (row.risk !== 'hold_return' && row.daysSince >= NOT_SEEN_DAYS && !row.locationId.startsWith('goninja') && !trials.has(row.memberId)) {
+        if (row.lastCheckinOn) target.away += 1; else target.noClass += 1;
+      }
     };
     bump(totals);
     if (school) bump(school);
@@ -529,7 +537,7 @@ async function listRadar(pool: Sql, actor: Actor, search: URLSearchParams, env: 
     const rank = (row: typeof a) => row.snoozed ? 5 : row.risk === 'new_member' ? 0 : row.risk === 'hold_return' ? 1 : row.risk === 'urgent' ? 2 : 3;
     return rank(a) - rank(b) || b.daysSince - a.daysSince || a.name.localeCompare(b.name);
   });
-  const summary = summarize(hits, locations);
+  const summary = summarize(hits, locations, new Set(scanned.filter(row => row.memberStatus === 'trial').map(row => row.id)));
   const shown = hits.filter(row => {
     if (bucket === 'snoozed') return row.snoozed;
     if (row.snoozed) return false;

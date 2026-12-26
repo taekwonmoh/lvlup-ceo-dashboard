@@ -67,7 +67,7 @@ const MONEY_COLUMNS = `,
 
 const listSql = (money: boolean) => `
   with who as materialized (
-    select m.id, m.family_id, m.location_id, m.first_name, m.last_name, m.birth_date, m.program_label, m.started_on, m.canceled_on,
+    select m.id, m.family_id, m.location_id, m.first_name, m.last_name, m.birth_date, m.program_label, m.started_on, m.canceled_on, (m.created_at at time zone 'America/Chicago')::date::text as created_on,
            ${STATUS_TODAY} as state, coalesce(away.back_on, m.hold_resume_on::text) as back_on, ${rankFactsSql('m')} as rank_facts
       from members m left join ${familyHoldsNowSql('$2::date')} away on away.member_id = m.id
      where m.location_id = any($1::text[]) and ${STATUS_TODAY} = any($3::text[])
@@ -81,7 +81,7 @@ const listSql = (money: boolean) => `
   )
   select w.id::text as id, w.location_id, w.first_name, w.last_name, w.birth_date::text as birth_date, w.program_label, w.state, w.back_on, w.canceled_on::text as canceled_on, w.rank_facts,
          c.last_on, coalesce(c.last_30, 0) as last_30, case when b.on_day is not null then coalesce(c.since_belt, 0) end as since_belt,
-         p.plan, p.cancels_on, coalesce(w.started_on::text, p.first_on) as since,
+         p.plan, p.cancels_on, coalesce(w.started_on::text, p.first_on) as since, w.created_on,
          exists (select 1 from membership_members mm join memberships ms on ms.id = mm.membership_id
                   where mm.member_id = w.id and ms.started_on between date_trunc('month', $2::date)::date and $2::date and ${joinedSql('ms', 'mm')}) as joined,
          g.parent, g.phone, g.email${money ? MONEY_COLUMNS : ''}
@@ -165,14 +165,15 @@ export async function membersList(pool: SqlPool, actor: Actor | null, search: UR
         const rank = rankOf(row.rank_facts || {});
         const age = ageYears(text(row.birth_date) || null, today);
         // Go Ninja goes by session, so a gap there says nothing.
-        const away = row.state === 'active' && !ninja && row.last_on ? daysBetween(text(row.last_on), today) : 0;
+        const trains = row.state === 'active' && !ninja;
+        const away = trains && row.last_on ? daysBetween(text(row.last_on), today) : 0;
         return {
           id: text(row.id), school: text(row.location_id), firstName: text(row.first_name), lastName: text(row.last_name),
           age, belt: rank.beltRank || rank.legacyLevel || '', /** From the first belt of the youngest to the last of the oldest. */ beltOrder: rank.catalog ? SYSTEMS.indexOf(rank.catalog.system) * 100 + rank.catalog.index : null, program: text(row.program_label), plan: text(row.plan),
           status: text(row.state), backOn: row.state === 'hold' ? text(row.back_on) : '', leavingOn: left || row.state === 'trial' ? '' : text(row.cancels_on), canceledOn: text(row.canceled_on),
           parent: text(row.parent), phone: text(row.phone), email: text(row.email),
           since: text(row.since), isNew: row.joined === true && !left, birthdayOn: !left && text(row.birth_date).slice(5, 7) === month ? text(row.birth_date).slice(5) : '',
-          lastClassOn: text(row.last_on), awayDays: away >= NOT_SEEN_DAYS ? away : 0, classes30: Number(row.last_30), sinceBelt: row.since_belt == null ? null : Number(row.since_belt),
+          lastClassOn: text(row.last_on), awayDays: away >= NOT_SEEN_DAYS ? away : 0, noClass: trains && !row.last_on && daysBetween(text(row.since || row.created_on), today) >= NOT_SEEN_DAYS, classes30: Number(row.last_30), sinceBelt: row.since_belt == null ? null : Number(row.since_belt),
           ...(money && moneyReaches(actor, text(row.location_id)) ? { ...priceOf(row.bills || [], today, text(row.location_id)), cardType: text(row.card?.type), cardExpires: row.card?.year && row.card?.month ? `${row.card.year}-${String(row.card.month).padStart(2, '0')}` : '' } : {}),
         };
       }),

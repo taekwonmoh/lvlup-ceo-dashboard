@@ -3,13 +3,15 @@
 (function (root) {
   function people(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
 
-  /** Quiet students from the Retention Radar, for the school on screen. */
+  /**
+   * Quiet students from the Retention Radar, for the school on screen: the ones who came before, and the ones with
+   * no class on record. The Members list counts them the same way. An older server has them in one number.
+   */
   function quiet(ctx) {
     var sum = ctx.radar && ctx.radar.summary;
     if (!sum) return null;
-    if (ctx.scope === 'all') return Number(sum.urgent) || 0;
-    var row = (sum.bySchool || []).filter(function (school) { return school.locationId === ctx.scope; })[0];
-    return row ? Number(row.urgent) || 0 : 0;
+    var row = ctx.scope === 'all' ? sum : (sum.bySchool || []).filter(function (school) { return school.locationId === ctx.scope; })[0] || {};
+    return { away: Number(row.away == null ? row.urgent : row.away) || 0, noClass: Number(row.noClass) || 0 };
   }
 
   function item(esc, text, about, attrs) {
@@ -32,7 +34,9 @@
     if (failed && expired) rows.push(item(esc, people(expired, 'family has only expired cards', 'families have only expired cards'), 'Open the list and ask for a new card', list));
     if (look > 0) rows.push(item(esc, people(look, 'family has a tuition payment that needs a look', 'families have a tuition payment that needs a look'), 'Open the list before you call anybody', list));
     if (ctx.leads) rows.push(item(esc, people(ctx.leads, 'new lead', 'new leads'), 'Call or book a trial', 'data-act="member-stage" data-stage="leads"'));
-    if (away) rows.push(item(esc, people(away, 'student has', 'students have') + ' been away 14 days or more', 'Open Retention Radar', 'data-act="tab" data-tab="radar"'));
+    var radar = 'data-act="tab" data-tab="radar"';
+    if (away && away.away) rows.push(item(esc, people(away.away, 'student has', 'students have') + ' been away 14 days or more', 'Open Retention Radar', radar));
+    if (away && away.noClass) rows.push(item(esc, people(away.noClass, 'student has', 'students have') + ' no class on record', 'Open Retention Radar', radar));
     if (ctx.ahead) rows.push(ctx.ahead);
     var calls = ctx.firstTasks || '';
     var known = today && (away != null || ctx.radarError);

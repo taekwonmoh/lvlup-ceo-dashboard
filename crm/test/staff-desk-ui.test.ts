@@ -376,6 +376,14 @@ test('picking a school on the radar does not hide absent students on Today', asy
   assert.match(page.text(), /1 student has been away 14 days or more/);
 });
 
+test('Today says apart who has been away and who has no class on record', async () => {
+  const sum = { urgent: 5, away: 3, noClass: 2, bySchool: [{ locationId: 'waunakee', urgent: 5, away: 1, noClass: 2 }] };
+  const page = await desk('#today', call => call.path === '/v1/retention-radar' ? ok({ rows: [], summary: sum }) : undefined);
+  assert.match(page.text(), /3 students have been away 14 days or more/);
+  assert.match(page.text(), /2 students have no class on record/);
+  assert.doesNotMatch(page.text(), /5 students/);
+});
+
 test('a cancellation or link that did not load is never reported as none', async () => {
   let broken = true;
   const cancel = `/v1/members/${ANA}/scheduled-cancel`;
