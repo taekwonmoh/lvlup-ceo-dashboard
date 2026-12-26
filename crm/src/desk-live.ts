@@ -11,7 +11,7 @@ import { joinedSql } from './owner-numbers.ts';
 import { leftSql, trainsNowSql } from './students-now.ts';
 import { canSeeRevenue } from './desk-vitals.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
-import { classAccessFor, classNote, usesUpClass } from './class-access.ts';
+import { classAccessFor, classNote, usesUpClass, type ClassAccess } from './class-access.ts';
 import { chicagoToday } from './dates.ts';
 import { upcomingBill } from './billing-price.ts';
 import { CrmError } from './errors.ts';
@@ -545,18 +545,8 @@ export async function deskSessions(pool: SqlPool, actor: Actor | null, search: U
   return { status: 200, body: { sessions, from: range.from, through: range.through, charges: false, sample: false } };
 }
 
-export async function deskSessionRoster(pool: SqlPool, actor: Actor | null, sessionId: string): Promise<{ status: number; body: unknown }> {
-  if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
-  assertStaff(actor);
-  const session = await safeQuery(pool, `select s.id, s.location_id, s.title, (s.starts_at at time zone 'America/Chicago')::date::text as on_day,
-            s.starts_at <= now() and s.status = 'scheduled' and ${ORDINARY_CLASS} as can_mark
-       from class_sessions s where s.id = $1`, [sessionId]);
-  if (!session[0]) throw new CrmError(404, 'not_found', 'Not found.');
-  const locationId = String(session[0].location_id);
-  if (!canSeeLocation(actor, locationId)) throw new CrmError(404, 'not_found', 'Not found.');
-  const rows = await safeQuery(
-    pool,
-    `select b.id, b.status, b.kind, b.member_id,
+/** SQL: one row for each seat of class $1. The class list (src/class-list.ts) reads the same rows, with more about each child. */
+export const ROSTER_COLUMNS = `b.id, b.status, b.kind, b.member_id,
             coalesce(
               (select max(c.checked_in_at) from checkins c where c.member_id = b.member_id and c.class_session_id = b.session_id),
               (select max(c.checked_in_at) from checkins c where c.member_id = b.member_id and c.class_session_id is null
@@ -566,19 +556,49 @@ export async function deskSessionRoster(pool: SqlPool, actor: Actor | null, sess
             b.auto_checkin_note,
             (b.status in ('released', 'no_show') or (coalesce(b.status, 'booked') = 'booked' and cs.ends_at <= now())) as missed,
             coalesce(m.first_name, l.child_name, l.first_name, '') as first_name,
-            coalesce(m.last_name, l.last_name, '') as last_name
-       from bookings b
+            coalesce(m.last_name, l.last_name, '') as last_name`;
+export const ROSTER_FROM = `from bookings b
        join class_sessions cs on cs.id = b.session_id
        left join members m on m.id = b.member_id
-       left join leads l on l.id = b.lead_id
-      where b.session_id = $1
+       left join leads l on l.id = b.lead_id`;
+export const ROSTER_WHERE = `b.session_id = $1
         and coalesce(b.status, 'booked') <> 'cancelled'
         -- Marked "Did not come", then booked in again: only the newer reservation is shown.
         and not (b.status = 'no_show' and exists (
-          select 1 from bookings o where o.session_id = b.session_id and o.member_id = b.member_id and o.id <> b.id and o.status in ('booked', 'waitlist')))
-      order by first_name, last_name`,
-    [sessionId],
-  );
+          select 1 from bookings o where o.session_id = b.session_id and o.member_id = b.member_id and o.id <> b.id and o.status in ('booked', 'waitlist')))`;
+
+export function rosterRow(row: Record<string, unknown>, access: ClassAccess | null) {
+  return {
+    id: String(row.id),
+    status: String(row.status || 'booked'),
+    kind: String(row.kind || 'member'),
+    memberId: row.member_id ? String(row.member_id) : '',
+    checkedInAt: stamp(row.checked_in_at),
+    attendance: row.attendance ? String(row.attendance) : '',
+    bySystem: row.class_checkin === 'system',
+    inThisClass: Boolean(row.class_checkin) || ['present', 'late'].includes(String(row.attendance)),
+    notInBecause: row.auto_checkin_note ? String(row.auto_checkin_note) : '',
+    firstName: String(row.first_name || ''),
+    lastName: String(row.last_name || ''),
+    ...(access && row.member_id ? {
+      accessNote: classNote(access, String(row.member_id), row.status === 'waitlist'),
+      // A missed class uses up a class of the week until staff cancel the booking.
+      missed: row.missed === true && !row.class_checkin && !['present', 'late'].includes(String(row.attendance || ''))
+        && (row.status !== 'booked' || !row.checked_in_at) && usesUpClass(access, String(row.member_id)),
+    } : {}),
+  };
+}
+
+export async function deskSessionRoster(pool: SqlPool, actor: Actor | null, sessionId: string): Promise<{ status: number; body: unknown }> {
+  if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+  assertStaff(actor);
+  const session = await safeQuery(pool, `select s.id, s.location_id, s.title, (s.starts_at at time zone 'America/Chicago')::date::text as on_day,
+            s.starts_at <= now() and s.status = 'scheduled' and ${ORDINARY_CLASS} as can_mark
+       from class_sessions s where s.id = $1`, [sessionId]);
+  if (!session[0]) throw new CrmError(404, 'not_found', 'Not found.');
+  const locationId = String(session[0].location_id);
+  if (!canSeeLocation(actor, locationId)) throw new CrmError(404, 'not_found', 'Not found.');
+  const rows = await safeQuery(pool, `select ${ROSTER_COLUMNS} ${ROSTER_FROM} where ${ROSTER_WHERE} order by first_name, last_name`, [sessionId]);
   const access = await classAccessFor(pool, sessionId, rows.filter(row => row.member_id).map(row => String(row.member_id)));
   return {
     status: 200,
@@ -588,25 +608,7 @@ export async function deskSessionRoster(pool: SqlPool, actor: Actor | null, sess
       title: String(session[0].title || ''),
       // Class has started and this person may still say who came.
       canMark: session[0].can_mark === true && canMarkCame(actor, String(session[0].on_day)),
-      roster: rows.map(row => ({
-        id: String(row.id),
-        status: String(row.status || 'booked'),
-        kind: String(row.kind || 'member'),
-        memberId: row.member_id ? String(row.member_id) : '',
-        checkedInAt: stamp(row.checked_in_at),
-        attendance: row.attendance ? String(row.attendance) : '',
-        bySystem: row.class_checkin === 'system',
-        inThisClass: Boolean(row.class_checkin) || ['present', 'late'].includes(String(row.attendance)),
-        notInBecause: row.auto_checkin_note ? String(row.auto_checkin_note) : '',
-        firstName: String(row.first_name || ''),
-        lastName: String(row.last_name || ''),
-        ...(access && row.member_id ? {
-          accessNote: classNote(access, String(row.member_id), row.status === 'waitlist'),
-          // A missed class uses up a class of the week until staff cancel the booking.
-          missed: row.missed === true && !row.class_checkin && !['present', 'late'].includes(String(row.attendance || ''))
-            && (row.status !== 'booked' || !row.checked_in_at) && usesUpClass(access, String(row.member_id)),
-        } : {}),
-      })),
+      roster: rows.map(row => rosterRow(row, access)),
       charges: false,
     },
   };

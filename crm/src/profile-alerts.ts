@@ -24,9 +24,9 @@ export type ProfileAlert = {
 };
 export type ProfileTop = { alerts: ProfileAlert[]; nextPayment: Awaited<ReturnType<typeof nextPaymentOf>> };
 
-const NOT_SEEN_DAYS = 14;
+export const NOT_SEEN_DAYS = 14;
 const dollars = (cents: number) => '$' + (cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const daysBetween = (from: string, to: string) => Math.round((Date.parse(to + 'T12:00:00Z') - Date.parse(from + 'T12:00:00Z')) / 86_400_000);
+export const daysBetween = (from: string, to: string) => Math.round((Date.parse(to + 'T12:00:00Z') - Date.parse(from + 'T12:00:00Z')) / 86_400_000);
 const text = (value: unknown) => String(value ?? '').trim();
 
 /** The birthday in the next six days, or today. Feb 29 is Mar 1 in a year without one. */
@@ -44,6 +44,10 @@ export function birthdayText(birthDate: string, today: string): string {
   return '';
 }
 
+/** What an instructor has to know before class. "None" and the like is no note. */
+export const medicalNote = (person: Record<string, unknown>): string =>
+  [text(person.medical_notes), text(person.restrictions)].filter(note => note && !/^(none|no|n\/?a|nka|nkda|-)\.?$/i.test(note)).join(' ');
+
 /** What needs no payment rights. */
 export function studentAlerts(input: { person: Record<string, unknown>; lastClassOn: string; lastDay: string; today: string }): ProfileAlert[] {
   const { person, today } = input;
@@ -55,7 +59,7 @@ export function studentAlerts(input: { person: Record<string, unknown>; lastClas
   if (input.lastDay && !gone) {
     out.push({ kind: 'last_day', tone: 'warn', title: input.lastDay < today ? 'Last day passed' : `Last day ${prettyDay(input.lastDay)}`, text: input.lastDay < today ? `It was ${prettyDay(input.lastDay)}.` : 'The membership ends then.' });
   }
-  const medical = [text(person.medical_notes), text(person.restrictions)].filter(note => note && !/^(none|no|n\/?a|nka|nkda|-)\.?$/i.test(note)).join(' ');
+  const medical = medicalNote(person);
   if (medical) out.push({ kind: 'medical', tone: 'warn', title: 'Medical note', text: medical });
   const birthday = gone ? '' : birthdayText(text(person.birth_date), today);
   if (birthday) out.push({ kind: 'birthday', tone: 'info', title: 'Birthday this week', text: birthday });
