@@ -1,0 +1,85 @@
+# The Go Ninja side of the CRM
+
+A switch at the logo: LVLUP, Go Ninja, or Both. The Go Ninja side is red and black, has its own short menu, and shows only Go Ninja children, families, and messages. Everything is **off** until somebody turns it on.
+
+| Page | What staff do there |
+|---|---|
+| Today | See who comes, today's party, what needs a look, and what is next |
+| After School | Waunakee only. Check a child in, then say who picked the child up |
+| Camps | Camp weeks and no-school days. Change the number of spots, add or take off a child, check in, picked up, print |
+| Parent Night Out | The same, for one night |
+| Parties, Messages, Shop, Billing, Failed payments | Today's pages, for Go Ninja only |
+
+**Number of spots.** Every date starts at 40. Any Go Ninja login presses the number, types a new one, and presses Save. A number lower than the kids signed up removes nobody and closes sign-up. Each change keeps who, from, to, and when. If two people change it at the same time, the second one sees the first change and nothing is lost.
+
+**Not in this build:** booking and paying online, Movement Academy, one calendar, Book again, and opening the side to all staff. "Paid?" on a list is a note. It never charges a card. No page here sends a message by itself.
+
+## Merge first
+
+1. The parties release (`claude/crm-ninja-booking`, migrations 210 to 212). This branch already contains an older copy of it. Merge the newest one.
+2. The joined CRM branch on `origin/main`: better-base, better-find, better-numbers, better-register, better-family-pay, and free-class-live. Join this branch **after** them. Several of them change the same menu, Today, and Find code in `crm/ui/staff.js`.
+3. After the join, give every changed page file in `crm/index.html` one new version tag, and put the same tag in `test/live-desk.test.ts` and `test/live-roster-search.test.ts`. Then run the whole suite again.
+4. `claude/crm-owner-rules` and the walls between the brands (see "Never yet") before any login that is not an owner gets the side.
+
+Not needed first: belt tests, cycles, and the GymDesk class bookings copy.
+
+## Release order
+
+Nobody sees a change after steps 1 to 3.
+
+1. **Database.** Back up. Run migrations 220, 221, 222, and 223. They only add tables and can run twice.
+2. **Worker.** No new setting is needed.
+3. **Pages.**
+4. Sign in as an owner and as a front desk login. Both must look like today.
+5. **Turn on for the owners** (below) and look at After School and Today.
+6. **Load the camp lists** from GymDesk with new files. The steps are in `GN-BRING-OVER.md`. Compare each count with GymDesk before saving.
+7. **Turn on camps** at each location (below).
+8. Print one list and check it against GymDesk.
+
+The camp lists must be live and checked **by Jan 11, 2027**. The first no-school day is Jan 18. Print the Jan 18 list from GymDesk before the account closes, whatever happens here.
+
+## Turn on
+
+**The side, for the owners.** Run in the database:
+
+```sql
+insert into crm_sides (open_to, updated_by) values ('owners', 'your name')
+on conflict (only_row) do update
+  set open_to = excluded.open_to, updated_by = excluded.updated_by, updated_at = now();
+```
+
+Reload the CRM. A small arrow appears at the logo. Everybody else sees no change.
+
+**Camps and Parent Night Out, one location at a time.** There is no button for this. Run it once for `goninjaW` and once for `goninjaV`:
+
+```sql
+insert into gn_settings (location_id, camps_on, updated_by) values ('goninjaW', true, 'your name')
+on conflict (location_id) do update
+  set camps_on = excluded.camps_on, updated_by = excluded.updated_by, updated_at = now();
+```
+
+An owner's sign-in can do the same with `PUT /v1/goninja/switches` and `{ "locationId": "goninjaW", "camps": true }`. That way it also goes in the history.
+
+Until then Camps and Parent Night Out are not in the menu.
+
+## Turn off
+
+- **Everything:** `update crm_sides set open_to = 'off', updated_by = 'your name', updated_at = now();` On the next page load everyone is on today's CRM. The lists stay in the database.
+- **Camps at one location:** the same command with `false` in place of `true`.
+- **Undo the tables:** only when nothing real was saved. Turn everything off, then run the files in `crm/migrations/undo/` in this order: 223, 222, 221, 220. Each one stops and changes nothing if there are dates, children, or pickups in it. If it stops, leave the tables. They do no harm while the side is off.
+
+## Never yet: `open_to = 'staff'`
+
+The database accepts `staff`, but do not set it. A family with a child at each brand still shows its LVLUP details in a few older places (message history, statements, contacts, payments on the student page). Those need the walls first. The owners must also say who works at Go Ninja.
+
+## How it was checked
+
+`test/gn-worker-db.test.ts` runs the whole path from sign-in to answer. `gn-spots-db`, `gn-visits-db`, `gn-bring-over-db`, `brand-side*`, and `after-school-db` check the database rules. `gn-pages` and `side-ui` check the pages. How the page files fit together is in `crm/ui/HOOKS-side.md`.
+
+## Open questions
+
+- Where is Parent Night Out on Feb 13, Apr 10, Apr 30, and Aug 7, 2027, and when does it end? Those dates are not made until this is known. "Add a date" makes them.
+- When does a no-school day end? It is empty now.
+- Does Verona have no-school days? None are on file.
+- Which days does each After School child come? It is not on file, so a child with no days set is on the list every weekday.
+- Allergies and pickup people are not in the GymDesk camp file. Staff ask each camp family and type them in before Jan 18.
