@@ -108,7 +108,14 @@
     return rows.length ? section('Needs a look', '<ul class="gn-rows">' + rows.join('') + '</ul>') : '';
   }
 
-  function nextHtml(ctx, parties, sessions) {
+  /** Where camps are off, nobody may think that there are none: the sign-ups are still only in GymDesk. */
+  function campsOffHtml(ctx) {
+    var ready = (ctx.side.sides() || {}).camps || [];
+    var off = ctx.locations.filter(function (id) { return ready.indexOf(id) < 0; });
+    return off.length ? '<p class="gn-quiet">Camps, no-school days and Parent Night Out' + (off.length < ctx.locations.length ? ' in ' + ctx.side.name(off[0]) : '') + ' are not in the CRM yet. Look in GymDesk.</p>' : '';
+  }
+
+  function nextHtml(ctx, list, parties, sessions) {
     var k = kit();
     var rows = [];
     var by = {};
@@ -123,7 +130,8 @@
     if (sessions && sessions.state === 'error') return section('Coming up', k.errorHtml(ctx, sessions.message, 'gh-retry'));
     if (sessions && !sessions.body) return section('Coming up', wait('Loading the dates.'));
     rows.sort(function (a, b) { return a[0].localeCompare(b[0]); });
-    return section('Coming up', rows.length ? '<ul class="gn-rows">' + rows.map(function (one) { return one[1]; }).join('') + '</ul>' : '<p class="gn-quiet">Nothing in the next days.</p>');
+    var none = list.some(function (one) { return !one.row.body && one.row.state !== 'error'; }) ? 'Loading.' : sessions ? 'Nothing in the next days.' : list.length ? 'No party in the next 7 days.' : '';
+    return section('Coming up', (rows.length ? '<ul class="gn-rows">' + rows.map(function (one) { return one[1]; }).join('') + '</ul>' : none ? wait(none) : '') + campsOffHtml(ctx));
   }
 
   function page(ctx) {
@@ -149,7 +157,7 @@
     var running = runningHtml(ctx, sessions), tonight = runningHtml(ctx, sessions, true);
     return '<div class="gn-head"><div><h1>' + k.dayText(ctx.today, { weekday: 'long', month: 'long', day: 'numeric' }) + '</h1><p class="lede">Go Ninja ' + ctx.locations.map(ctx.side.name).join(' and ') + '</p></div>' +
       (ctx.mayEnroll ? '<div class="gn-head-acts"><button type="button" class="big" data-act="open-enroll">Enroll a child</button></div>' : '') + '</div>' +
-      '<div class="gn-stats">' + stats + '</div><div class="gn-home' + (after ? '' : ' one') + '">' + (after ? '<div>' + running + kidsHtml(ctx, after) + tonight + '</div>' : '') + '<div>' + (after ? '' : running + tonight) + (list.length ? partyHtml(ctx, list, parties) : '') + lookHtml(ctx, after, list, parties, sessions) + nextHtml(ctx, parties, sessions) + '</div></div>' + (ctx.side.signOutHtml ? ctx.side.signOutHtml(ctx) : '');
+      '<div class="gn-stats">' + stats + '</div><div class="gn-home' + (after ? '' : ' one') + '">' + (after ? '<div>' + running + kidsHtml(ctx, after) + tonight + '</div>' : '') + '<div>' + (after ? '' : running + tonight) + (list.length ? partyHtml(ctx, list, parties) : '') + lookHtml(ctx, after, list, parties, sessions) + nextHtml(ctx, list, parties, sessions) + '</div></div>' + (ctx.side.signOutHtml ? ctx.side.signOutHtml(ctx) : '');
   }
 
   function handle(act, el, ctx) {

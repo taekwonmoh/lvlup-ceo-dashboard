@@ -47,10 +47,9 @@ A switch at the logo: LVLUP, Go Ninja, or Both. The Go Ninja side is red and bla
 
 ## Merge first
 
-1. The parties release (`claude/crm-ninja-booking`, migrations 210 to 212). This branch already contains an older copy of it. Merge the newest one.
-2. The joined CRM branch on `origin/main`: better-base, better-find, better-numbers, better-register, better-family-pay, and free-class-live. Join this branch **after** them. Several of them change the same menu, Today, and Find code in `crm/ui/staff.js`.
-3. After the join, give every changed page file in `crm/index.html` one new version tag, and put the same tag in `test/live-desk.test.ts` and `test/live-roster-search.test.ts`. Then run the whole suite again.
-4. `claude/crm-owner-rules` and the walls between the brands (see "Never yet") before any login that is not an owner gets the side.
+1. The parties release (`claude/crm-ninja-booking`, pull request 415, migrations 198 and 210 to 212). It is in this branch. It must be live before this branch is merged or deployed.
+2. The branches that are not on `main` yet (better-base, better-find, better-numbers, better-register, better-family-pay, free-class-live) come after this one. Several of them change the same menu, Today, and Find code in `crm/ui/staff.js`. Give every changed page file a new version tag then, and put the same tag in `test/live-desk.test.ts` and `test/live-roster-search.test.ts`.
+3. `claude/crm-owner-rules` and the walls between the brands (see "Never yet") before any login that is not an owner gets the side.
 
 Not needed first: belt tests, cycles, and the GymDesk class bookings copy.
 
@@ -91,7 +90,9 @@ on conflict (location_id) do update
 
 An owner's sign-in can do the same with `PUT /v1/goninja/switches` and `{ "locationId": "goninjaW", "camps": true }`. That way it also goes in the history.
 
-Until then Camps and Parent Night Out are not in the menu.
+Until then Camps and Parent Night Out are not in the menu, and Today says: "Camps, no-school days and Parent Night Out are not in the CRM yet. Look in GymDesk."
+
+**Load and check the camp lists first.** The words on Today go away when camps are on, so an empty list would look like nobody signed up.
 
 ## Turn off
 

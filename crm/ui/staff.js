@@ -1156,6 +1156,8 @@
   /** What an answer that is on its way was asked for. The side, or the school, may change meanwhile, and
    *  then a slow answer must not replace the newer one. */
   function askedFor() { return sideNow() + '|' + (sideNow() === 'both' ? store.schoolScope || 'all' : window.CrmSide.scope()); }
+  /** Camps are on at every Go Ninja location on the screen. */
+  function gnCampsOn() { var on = (window.CrmSide.sides() || {}).camps || []; return window.CrmSide.here().every(function (id) { return on.indexOf(id) >= 0; }); }
   function gnFiles() { return sideNow() === 'goninja' ? [window.CrmGnKid, window.CrmCampsDesk, window.CrmAfterSchool, window.CrmGoNinjaHome].filter(Boolean) : []; }
   function gnDialogs() {
     var ctx = gnFiles().length ? gnCtx() : null;
@@ -5565,7 +5567,7 @@
         (list.length ? '<div class="ev-manage-list">' + list.map(eventManageRow).join('') + '</div>' : '<p class="quiet">' + esc(emptyText) + '</p>');
     }
     var head = '<div class="sched-head"><div class="sched-title"><h1>Events</h1>' +
-      '<p class="lede">' + esc(where) + (sideNow() === 'goninja' ? '. Events for families. Camps, Parent Night Out and parties have their own pages.' : '. Camps, tournaments, parties, belt tests, and nights out — managed here, separate from the class schedule.') + (liveEventsOn() ? ' Families see an event only after you publish it.' : '') + '</p></div>' +
+      '<p class="lede">' + esc(where) + (sideNow() === 'goninja' ? (gnCampsOn() ? '. Events for families. Camps, Parent Night Out and parties have their own pages.' : '. What families can read about an event. Who signed up for a camp or a Parent Night Out is still in GymDesk. Parties have their own page.') : '. Camps, tournaments, parties, belt tests, and nights out — managed here, separate from the class schedule.') + (liveEventsOn() ? ' Families see an event only after you publish it.' : '') + '</p></div>' +
       (can('events') ? '<button type="button" class="big primary sched-add" data-act="event-new">+ Create event</button>' : '') + '</div>';
     return '<div class="events-page">' + head + (liveDesk() ? '' : uiLib.liveNote(ui.liveNote)) +
       '<div class="event-tools"><div class="chips" aria-label="Event filter">' + chips + '</div></div>' +

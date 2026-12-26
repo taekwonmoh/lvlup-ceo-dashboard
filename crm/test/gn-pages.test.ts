@@ -1334,3 +1334,20 @@ test('a name that looks like "who it is" is asked about once, and Yes saves it',
   await page.press('gk-save');
   assert.deepEqual(page.sent().at(-1).body.mayNot, [{ name: 'The Tran', note: '' }]);
 });
+
+test('while camps are off, Today never says that nothing is coming up: it says where the sign-ups are', async () => {
+  const sides = (camps: string[]) => ({ sides: { list: ['both', 'lvlup', 'goninja'], start: 'both', goninja: ['goninjaW', 'goninjaV'], lvlup: ['waunakee'], afterSchool: ['goninjaW'], camps }, noParties: true });
+  const next = (page: Page) => page.text(page.html().split('<h2>Coming up')[1]);
+  const off = await boot('#today', sides([]), 'all');
+  assert.match(next(off), /No party in the next 7 days\. +Camps, no-school days and Parent Night Out are not in the CRM yet\. Look in GymDesk\./);
+  assert.equal(/Nothing in the next days/.test(off.html()), false);
+  assert.equal(/>Camps<|Parent Night Out</.test(off.html()), false, 'and the menu has no page for them');
+  assert.equal(off.S.calls.some((row: any) => row.path.startsWith('/v1/goninja/sessions')), false);
+  // A saved link to one of those pages opens Today.
+  for (const hash of ['#camps', '#nights', '#camps/' + WEEK]) assert.match((await boot(hash, sides([]), 'all')).text(), /Coming up .*not in the CRM yet/);
+  (await boot('#events', sides([]), 'all')).has('Who signed up for a camp or a Parent Night Out is still in GymDesk.');
+  (await boot('#events', {}, 'all')).has('Camps, Parent Night Out and parties have their own pages.');
+  assert.match(next(await boot('#today', sides(['goninjaW']), 'all')), /Camps, no-school days and Parent Night Out in Verona are not in the CRM yet/);
+  assert.equal(/not in the CRM yet/.test((await boot('#today', sides(['goninjaW']), 'goninjaW')).html()), false);
+  assert.equal(/not in the CRM yet/.test((await boot('#today', {}, 'all')).html()), false);
+});
