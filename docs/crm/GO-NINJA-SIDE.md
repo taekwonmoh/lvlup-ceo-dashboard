@@ -14,6 +14,8 @@ A switch at the logo: LVLUP, Go Ninja, or Both. The Go Ninja side is red and bla
 
 **The name and the time of a date.** A manager or an owner opens the date and presses "Change the name or time". It counts for every day of that date.
 
+**Money on this side.** Check-in, pick-up, and the lists are for every staff login at the location. The weekly tuition, the next bill, and a declined card on After School, and "Paid?" on a camp or a night, show only to a login that has payments at that Go Ninja location (the staff access screen, payments per school). Without it the desk still adds a child: the sign-up starts as not paid yet, and there is no Paid box. Such a login cannot write how something was paid.
+
 **Who may not pick up.** That name is never shown as somebody who can, and nobody with that name gets past it.
 
 - **Somebody who is not on file.** While anybody may NOT pick up a child, everybody who is not a parent on file or on the pickup list needs a photo ID first. The page says: "Somebody may NOT pick up Avery. Look at this person's photo ID first." Staff type the name that is on the ID and tick "I looked at the photo ID." The parent's yes is still needed too. If the ID has the name that may not pick up, the pickup stops. The CRM keeps the name on the ID, who saved it, and when. A name on another entry that may be the same child counts too.

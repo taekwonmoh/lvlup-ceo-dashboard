@@ -320,7 +320,7 @@
         box(ctx, 'parentName', 'Parent’s name', v.parentName, ' maxlength="120"') + '<div class="gn-two">' + box(ctx, 'parentPhone', 'Parent’s phone', v.parentPhone, ' type="tel" inputmode="tel" maxlength="40"') + box(ctx, 'parentEmail', 'Parent’s email', v.parentEmail, ' type="email" inputmode="email" maxlength="200"') + '</div></section>' +
         '<section class="gn-part"><h3>Allergies and medical</h3><label for="cd-f-allergies">What must we know?<textarea id="cd-f-allergies" data-fresh rows="2" maxlength="500"' + (v.noAllergies ? ' disabled' : '') + '>' + esc(ctx, v.allergies) + '</textarea></label><label class="gn-tick"><input type="checkbox" id="cd-f-noAllergies" data-fresh' + (v.noAllergies ? ' checked' : '') + '> No allergies. A parent told us today.</label></section>' +
         '<section class="gn-part"><h3>Who else can pick up?</h3><div class="gn-two">' + box(ctx, 'who', 'Name', v.who || '', ' maxlength="120"') + box(ctx, 'whoPhone', 'Phone', v.whoPhone || '', ' type="tel" inputmode="tel" maxlength="40"') + '</div><p class="gn-quiet">More people can be added later with Edit.</p></section>' : '') +
-      '<section class="gn-part"><h3>This sign-up</h3>' + box(ctx, 'arrives', 'Getting here', v.arrives, ' maxlength="120" placeholder="Dropped off, bus"') + paidFields(ctx, v, sheet.may.paidOther) + box(ctx, 'note', 'Note', v.note) + '</section>' + foot(ctx, 'cd-add-save', 'Add ' + (fresh ? 'this child' : esc(ctx, sheet.kid.first)), true);
+      '<section class="gn-part"><h3>This sign-up</h3>' + box(ctx, 'arrives', 'Getting here', v.arrives, ' maxlength="120" placeholder="Dropped off, bus"') + (sheet.may.paid === false ? '' : paidFields(ctx, v, sheet.may.paidOther)) + box(ctx, 'note', 'Note', v.note) + '</section>' + foot(ctx, 'cd-add-save', 'Add ' + (fresh ? 'this child' : esc(ctx, sheet.kid.first)), true);
   }
   function cents(words) {
     var text = String(words || '').replace(/[$,\s]/g, '');
@@ -335,6 +335,8 @@
     var money = v.paidHow === 'not_paid' ? null : cents(v.paid);
     if (money !== null && isNaN(money)) { stopWith(ctx, 'Type the amount like 70 or 70.50.'); return; }
     var body = { key: mine.key, arrives: v.arrives.trim(), paidHow: v.paidHow, paidCents: money, paidNote: v.paidHow === 'not_paid' ? '' : v.paidNote.trim(), note: v.note.trim() };
+    // Without payments at this location there is no Paid box, and nothing about it is sent. The sign-up starts as not paid yet.
+    if (mine.may.paid === false) { delete body.paidHow; delete body.paidCents; delete body.paidNote; }
     if (mine.kid) { if (mine.kid.kidId) body.kidId = mine.kid.kidId; else body.memberId = mine.kid.memberId; }
     else {
       if (!v.first.trim() || !v.last.trim()) { stopWith(ctx, 'Type the child’s first and last name.'); return; }

@@ -10,7 +10,7 @@
  */
 import { type Actor } from './auth.ts';
 import {
-  audit, GnRefusal, needCamps, needDesk, needOwner, notFound, readKey, readText, refuse, refuseCards, versionSql, type Answer, type Ctx, type Db,
+  audit, GnRefusal, needCamps, needDesk, needOwner, needPaid, notFound, readKey, readText, refuse, refuseCards, versionSql, type Answer, type Ctx, type Db,
 } from './gn-access.ts';
 import { decide, kidOfStudent, loadKids, lockLiveKid, mayUseKid, mayUseStudent, newKid, readFacts, sameChild, saveFacts, type Found, type KidRow, type OnList } from './gn-kids.ts';
 import { assertLive, lockSession, mySession, rosterRows, sessionView, withSession, type RosterRow, type Session } from './gn-sessions.ts';
@@ -74,7 +74,7 @@ const isObject = (value: unknown): value is Record<string, unknown> => !!value &
 
 export async function addKid(ctx: Ctx, sessionId: string): Promise<Answer> {
   const { pool, actor, body, today } = ctx;
-  await mySession(ctx, sessionId);
+  const place = (await mySession(ctx, sessionId)).locationId;
   needDesk(actor, 'add a child');
   refuseCards(body);
   const key = readKey(body.key);
@@ -82,6 +82,8 @@ export async function addKid(ctx: Ctx, sessionId: string): Promise<Answer> {
   const typed = isObject(body.new) ? body.new : null;
   const kidId = typed ? '' : String(body.kidId ?? ''), memberId = typed || kidId ? '' : String(body.memberId ?? '');
   const spot = readSpot(actor, body);
+  // "Not paid yet" is what every new sign-up starts with. Anything else is written where the login has the money side.
+  if ((spot.get('paid_how') ?? 'not_paid') !== 'not_paid' || spot.get('paid_cents') != null || spot.get('paid_note')) needPaid(actor, place);
   assertPaid(actor, { paid_how: String(spot.get('paid_how') ?? 'not_paid'), paid_cents: spot.get('paid_cents'), paid_note: spot.get('paid_note') }, null);
   if (kidId) await mayUseKid(ctx, kidId);
   else if (memberId) await mayUseStudent(ctx, memberId);
@@ -181,6 +183,8 @@ export async function changeSpot(ctx: Ctx, spotId: string): Promise<Answer> {
   const typed = readSpot(actor, body);
   await withTx(pool, async client => {
     const { session, spot } = await lockSpot(ctx, client, sessionId, spotId);
+    // Also when it is what is on file already, so a guess is never answered.
+    if ([...typed.keys()].some(column => column.startsWith('paid_'))) needPaid(actor, session.locationId);
     const changed = [...typed].filter(([column, value]) => (spot[column] ?? null) !== (value ?? null));
     if (!changed.length) return;
     const next = { ...spot, ...Object.fromEntries(changed) } as { paid_how: string; paid_cents: unknown; paid_note: unknown };

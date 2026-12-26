@@ -15,7 +15,7 @@
 import { canSeeLocation, type Actor } from './auth.ts';
 import { readSide, sideSchools } from './brand-side.ts';
 import {
-  audit, GnRefusal, isDesk, isManager, myLocation, needCamps, needManager, needOwner, notFound, notOn, readKey, readText, refuse, refuseCards, staffNames, versionSql, type Answer, type Ctx, type Db,
+  audit, GnRefusal, isDesk, isManager, myLocation, needCamps, needManager, needOwner, notFound, notOn, readKey, readText, refuse, refuseCards, seesPaid, staffNames, versionSql, type Answer, type Ctx, type Db,
 } from './gn-access.ts';
 import { loadKids, type KidView } from './gn-kids.ts';
 import { clockWords, isDay, isGnLocation, isKind, isTime, KIND_NAMES, KINDS, MOST_SPOTS, plusDays, signUpWords, tidy, type GnLocation, type Kind } from './gn-words.ts';
@@ -181,13 +181,13 @@ export type RosterRow = {
 
 export async function rosterRows(db: Db, actor: Actor, today: string, sessionId: string, on: string, spotId: string | null = null): Promise<RosterRow[]> {
   const spots = (await db.query(
-    `select p.id::text as id, p.kid_id::text as kid_id, p.arrives, p.note, p.source, p.paid_how, p.paid_cents, p.paid_note, ${versionSql('p.updated_at')} as version
-       from gn_spots p where p.session_id = $1 and p.status = 'on' and ($2::uuid is null or p.id = $2)`, [sessionId, spotId])).rows;
+    `select p.id::text as id, p.kid_id::text as kid_id, p.arrives, p.note, p.source, p.paid_how, p.paid_cents, p.paid_note, ${versionSql('p.updated_at')} as version, s.location_id
+       from gn_spots p join gn_sessions s on s.id = p.session_id where p.session_id = $1 and p.status = 'on' and ($2::uuid is null or p.id = $2)`, [sessionId, spotId])).rows;
   const { byKid } = await loadKids(db, actor, today, { kidIds: spots.map(spot => String(spot.kid_id)), twins: true });
   const visits = await loadVisits(db, { on, sessionId });
   return spots.map(spot => ({
     spotId: spot.id, version: spot.version, arrives: spot.arrives ?? null, note: spot.note || '', source: spot.source,
-    paid: isDesk(actor) ? { how: spot.paid_how, cents: spot.paid_cents == null ? null : Number(spot.paid_cents), note: spot.paid_note || '' } : null,
+    paid: seesPaid(actor, String(spot.location_id)) ? { how: spot.paid_how, cents: spot.paid_cents == null ? null : Number(spot.paid_cents), note: spot.paid_note || '' } : null,
     kid: { ...byKid.get(spot.kid_id)!, visit: visits.get(spot.kid_id) ?? null },
   })).sort((a, b) => a.kid.first.localeCompare(b.kid.first, 'en') || a.kid.last.localeCompare(b.kid.last, 'en') || a.spotId.localeCompare(b.spotId));
 }
@@ -208,7 +208,7 @@ export async function roster(ctx: Ctx, id: string): Promise<Answer> {
     body: {
       session: await sessionView(pool, actor, id, today), on, canCheckIn: live && on === today,
       canPickUp: live && canFinish(kids.map(row => row.kid.visit as Visit | null).filter(visit => visit !== null), on, { today, now }),
-      may: { spots: true, addKid: isDesk(actor), same: isDesk(actor), editDate: isManager(actor), facts: true, takeOffMayNot: isManager(actor), pickupNames: isDesk(actor), cancelDate: isManager(actor), paidOther: isOwnerActor(actor) },
+      may: { spots: true, addKid: isDesk(actor), same: isDesk(actor), editDate: isManager(actor), facts: true, takeOffMayNot: isManager(actor), pickupNames: isDesk(actor), cancelDate: isManager(actor), paid: seesPaid(actor, session.locationId), paidOther: isOwnerActor(actor) },
       kids,
       off: off.map(row => ({ spotId: row.id, name: `${row.first_name} ${row.last_name}`.trim(), by: name(row.off_by), at: row.off_at ? new Date(row.off_at).toISOString() : null, reason: row.off_reason || '' })),
       changes: await spotChanges(pool, id, 20),

@@ -235,6 +235,27 @@ test('Today shows who comes, the party, what needs a look and what is next, each
   assert.equal(one.text().includes('Nora turns 8'), false);
 });
 
+test('a desk login without payments at the location adds a child with no Paid box, and sends nothing about how it was paid', async () => {
+  const withMoney = await boot('#nights/' + NIGHT);
+  await withMoney.press('cd-add');
+  await withMoney.press('cd-new');
+  assert.match(withMoney.html(), /id="cd-f-paidHow"/);
+  const page = await boot('#nights/' + NIGHT, { who: { role: 'staff', platformRole: 'front_desk' }, may: { facts: true, takeOffMayNot: false, pickupNames: true, money: false, same: true }, paidOther: false });
+  assert.equal(/>Paid<|Waiver, paid/.test(page.html()), false);
+  await page.press('cd-add');
+  await page.press('cd-new');
+  assert.equal(/cd-f-paidHow|No card is charged here/.test(page.html()), false);
+  page.desk.typeInto('cd-f-first', 'Wren');
+  page.desk.typeInto('cd-f-last', 'Cole');
+  page.desk.typeInto('cd-f-parentName', 'Robin Cole');
+  page.desk.typeInto('cd-f-parentPhone', '(555) 010-0177');
+  page.desk.typeInto('cd-f-age', '6');
+  await page.press('cd-add-save');
+  const [sent] = page.sent().map((row: any) => row.body);
+  assert.deepEqual(Object.keys(sent).filter(key => key.startsWith('paid')), []);
+  page.has('Wren Cole, 6');
+});
+
 test('a child is added once: found by name, or new with a parent, and the same press never makes two', async () => {
   const path = `POST /v1/goninja/sessions/${NIGHT}/kids`;
   const page = await boot('#nights/' + NIGHT, { replies: { [path]: { status: 0, body: null } } });

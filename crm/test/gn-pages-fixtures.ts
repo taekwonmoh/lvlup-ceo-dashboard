@@ -177,7 +177,7 @@ export function ninja(more: Row = {}) {
       }
       if (at[2] === 'cancel') { row.base.status = 'canceled'; return ok({ session: view(row) }); }
       const on = query.get('on') || (row.base.days.find((day: Row) => day.on >= TODAY) || row.base.days[0]).on;
-      return ok({ session: view(row), on, canCheckIn: on === TODAY, canPickUp: on === TODAY || !!row.late, may: { spots: S.spots, addKid: true, facts: S.may.facts, takeOffMayNot: S.may.takeOffMayNot, pickupNames: S.may.pickupNames, same: S.may.same, editDate: S.who.platformRole === 'owner', cancelDate: S.who.platformRole === 'owner', paidOther: S.paidOther }, kids: row.kids.map((one: Row) => (S.may.money ? one : { ...one, paid: null })), off: row.off, changes: row.changes });
+      return ok({ session: view(row), on, canCheckIn: on === TODAY, canPickUp: on === TODAY || !!row.late, may: { spots: S.spots, addKid: true, facts: S.may.facts, takeOffMayNot: S.may.takeOffMayNot, pickupNames: S.may.pickupNames, same: S.may.same, editDate: S.who.platformRole === 'owner', cancelDate: S.who.platformRole === 'owner', paid: !!S.may.money, paidOther: S.paidOther }, kids: row.kids.map((one: Row) => (S.may.money ? one : { ...one, paid: null })), off: row.off, changes: row.changes });
     }
     if (at[0] === 'spots') {
       const row = S.sessions.find((one: Row) => one.kids.some((spot: Row) => spot.spotId === at[1]));
