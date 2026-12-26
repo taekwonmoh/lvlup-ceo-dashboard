@@ -1072,6 +1072,8 @@ export async function planBillingRun(db: Queryable, input: {
   changes?: Map<string, PlannedChange>;
   /** For a day ahead: declined bills a credit pays on an earlier day than `on`, and what each one takes. They are done by then, and that credit is gone. */
   paidBefore?: Map<string, CreditUse[]>;
+  /** For a day ahead, for the list of coming payments only: what is over or closed by `on` counts as over. The desk asks about today, so it never gives this: a payment is not taken during a hold because the hold ends later. */
+  promise?: boolean;
   /** For a day ahead: leave out bills an earlier run will have dealt with, so they do not use up the daily limit. */
   only?: (line: PlanLine) => boolean;
 }): Promise<BillingPlan> {
@@ -1157,9 +1159,9 @@ export async function planBillingRun(db: Queryable, input: {
     // Owed to the school it was billed at, even if the student has moved since.
     const row = item.locationId === current.locationId ? current
       : { ...current, locationId: item.locationId, merchantId: merchantAccountId(item.locationId, null) };
-    // Looking ahead to a day inside a hold does not put an older bill on hold today, and a hold that is over by then stops nothing.
+    // Looking ahead to a day inside a hold does not put an older bill on hold today. For a promise, a hold that is over by then stops nothing.
     const now = input.since || on;
-    const running = holds.get(row.membershipId || '')?.filter(hold => hold.startOn <= now && (!hold.endOn || hold.endOn >= [now, on].sort()[1]));
+    const running = holds.get(row.membershipId || '')?.filter(hold => hold.startOn <= now && (!hold.endOn || hold.endOn >= (input.promise ? [now, on].sort()[1] : now)));
     // One only the desk takes is never tried by itself, so a hold after its day does not stop the desk either. One over its day does until it ends.
     const stop = deskTakes(schools, row, item.dueOn) ? notBillable(row, item.dueOn, on, running)
       : notBillable(row, item.dueOn, on, holds.get(row.membershipId || '')) || (running?.length ? { reason: 'on_hold' as const } : null);
@@ -1263,7 +1265,7 @@ export async function planBillingRun(db: Queryable, input: {
   const creditable = drafts.filter(draft => draft.open && !draft.line.deskOnly && !(draft.line.kind === 'due' && beforeStart(schools, draft)));
   takeCredits(creditable, lots, dayFor, turnOf);
   matchGymdesk(drafts, payments.gymdesk, lots);
-  const held = matchLedger(drafts, payments, lots, !!input.since);
+  const held = matchLedger(drafts, payments, lots, input.promise);
   takeCredits(creditable.filter(draft => draft.open), lots, dayFor, turnOf);
   holdUnclearGymdesk(drafts, payments.gymdesk, held);
   holdPending(drafts.filter(draft => !beforeStart(schools, draft)), await loadPending(db, { gymdeskIds: [...new Set(rows.map(row => row.gymdeskMemberId).filter(Boolean))], families, from: gymdeskFrom, on }), held);

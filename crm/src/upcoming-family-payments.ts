@@ -199,7 +199,7 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
     // From the next run on: what runs out before it, like a credit, is not used any more.
     let finishes = false;
     const plan = async (on: string) => {
-      const { config, lines } = await planBillingRun(db, { on, since: run, locationIds: [...LOCATION_IDS], scheduleIds: planned.map(row => row.id), env, paidBefore });
+      const { config, lines } = await planBillingRun(db, { on, since: run, promise: true, locationIds: [...LOCATION_IDS], scheduleIds: planned.map(row => row.id), env, paidBefore });
       finishes = config.finishMemberships;
       return lines;
     };
