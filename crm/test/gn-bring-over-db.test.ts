@@ -168,6 +168,52 @@ test('a child who is a student is linked, only when it is certain', async () => 
   assert.equal(await everything(), was);
 });
 
+test('a child typed by hand, or a camp child who is a student now, is one child and is on a list once', async () => {
+  await pool.query(`insert into gn_sessions (location_id, kind, name, source) values ('goninjaW', 'no_school_day', 'No School Day Camp', 'crm')`);
+  const jan18 = (await rows(`insert into gn_session_days (session_id, on_day) select id, '2027-01-18' from gn_sessions returning session_id as id`))[0].id;
+  // The desk typed Avery with the phone that GymDesk has. Blake came from an older list with an allergy, and is a student since.
+  const typed = await ask(front, 'POST', `sessions/${jan18}/kids`, { key: 'press-avery-1', new: { first: 'Avery', last: 'Sample', age: 7, parentName: 'Jordan Sample', parentPhone: '5550100101' }, facts: { allergies: 'Peanuts' } }, NOW);
+  assert.equal(typed.status, 201, JSON.stringify(typed.body));
+  await save(plan(file(ROWS[2])));
+  const blake = (await rows(`select id from gn_kids where first_name = 'Blake'`))[0].id;
+  await ask(front, 'POST', 'kids', { kidId: blake, version: (await ask(front, 'GET', `sessions/${jan18}`, {}, NOW)).body.kids[1].kid.version, allergies: 'Milk' }, NOW);
+  const student = await addStudent({ first: 'Blake', last: 'O\'Test', gymdeskId: 'B1' });
+  await ask(front, 'POST', 'visits', { program: 'after_school', memberId: student.memberId }, NOW);
+  assert.equal((await rows(`select 1 from gn_kids`)).length, 3);
+
+  const done = await save();
+  assert.deepEqual([done.counts['children added'], done.counts['children who were here twice, joined'], done.counts['NOW: 2027-01-18 No School Day Camp'], done.counts['children with the name of another child or student, the page asks staff']], [1, 1, 2, 0]);
+  const { kids } = (await ask(front, 'GET', `sessions/${jan18}`, {}, NOW)).body;
+  assert.deepEqual(kids.map((row: any) => [row.kid.first, row.kid.memberId, row.kid.allergies[0].text, row.kid.twins.length]), [['Avery', null, 'Peanuts', 0], ['Blake', student.memberId, 'Milk', 0]]);
+  const was = await everything();
+  await save();
+  assert.equal(await everything(), was);
+});
+
+test('a student with the same name and nothing else the same is counted, and the page asks', async () => {
+  await addStudent({ first: 'Avery', last: 'Sample', gymdeskId: 'Z1', medical: 'Peanuts' });
+  const done = await save(plan(file(ROWS[1])));
+  assert.equal(done.counts['children with the name of another child or student, the page asks staff'], 1);
+  const { kids } = (await ask(front, 'GET', `sessions/${await sessionOn('2027-01-18')}`, {}, NOW)).body;
+  assert.deepEqual([kids[0].kid.memberId, kids[0].kid.twins[0].allergies], [null, ['Peanuts']]);
+});
+
+test('two children under one GymDesk number stay two, also when a newer file has only one of them', async () => {
+  const one = book(JAN18, '01/18/2027', 'F1', 'Avery Sample'), two = book(JAN18, '01/18/2027', 'F1', 'Blake Sample');
+  const read = plan(file(one, two));
+  assert.deepEqual([read.kids.map(kid => kid.first).sort(), read.spots.length, read.counts.twice, read.problems.filter(row => row.code === 'two_names').length], [['Avery', 'Blake'], 2, 0, 1]);
+  await save(plan(file(one)));
+  await save(read);
+  const names = async () => (await rows(`select first_name from gn_kids order by 1`)).map(row => row.first_name);
+  assert.deepEqual(await names(), ['Avery', 'Blake']);
+  const done = await save(plan(file(two)));
+  assert.deepEqual([await names(), done.counts['places not in this list, to check']], [['Avery', 'Blake'], 1]);
+  // A middle name is the same child, and so is a new last name.
+  assert.equal(plan(file(one, book(JAN29, '01/29/2027', 'F1', 'Avery Lee Sample'))).kids.length, 1);
+  await save(plan(file(book(JAN18, '01/18/2027', 'F1', 'Avery Test'))));
+  assert.deepEqual((await rows(`select first_name, last_name from gn_kids order by 1`)).map(row => row.first_name + ' ' + row.last_name), ['Avery Test', 'Blake Sample']);
+});
+
 test('a date added by hand is used, and a canceled one gets no children', async () => {
   const made = await ask(owner, 'POST', 'sessions', { key: 'press-by-hand', locationId: 'goninjaW', kind: 'no_school_day', name: 'MLK Day Camp', days: [{ on: '2027-01-18', start: '08:00', end: '16:00' }] }, NOW);
   await ask(front, 'POST', `sessions/${made.body.session.id}/spots`, { was: 40, spots: 1 }, NOW);
