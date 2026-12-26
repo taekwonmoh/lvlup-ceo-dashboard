@@ -21,7 +21,7 @@ export const OPEN_HEADS = new Set([
   'hold-cancel-requests', 'holds', 'hq', 'incidents', 'kiosk-sessions', 'leads', 'legacy', 'legacy-refresh', 'member-groups', 'members',
   'members.csv', 'midterm-refresh', 'notes', 'parties', 'pathways', 'private-lessons', 'profile', 'promotions', 'rank-events',
   'rank-refresh', 'rank-requests', 'rank-progress', 'ranks', 'retention-radar', 'reviews', 'roster', 'schedule', 'scheduled-cancellations',
-  'sessions', 'statuses', 'studio', 'tags', 'testing-events', 'waivers',
+  'sessions', 'statuses', 'studio', 'tags', 'testing-events', 'tournaments', 'waivers',
   // Messages. Amounts are left out of the text at a school without the money side.
   'automation-steps', 'automations', 'broadcasts', 'concierge', 'messages', 'outbound', 'templates',
   // The login itself, its settings, and setup jobs that keep their own checks.
