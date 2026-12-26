@@ -855,7 +855,7 @@ test('"No, two children" says what it hides and asks once more, and Edit has the
   await page.press('cmd-close');
   page.has('Ivey Fern, maybe the same child, has: Bee stings.');
   await page.press('gk-same', { 'data-kid': id(1002) });
-  page.has('GymDesk has a new first name under the number of Ivy Fern and Ivey Fern.');
+  page.has('GymDesk has a new name under the number of Ivy Fern and Ivey Fern.');
 });
 
 test('a child who was picked up can be checked in again, and the first visit stays in sight', async () => {
@@ -1083,4 +1083,48 @@ test('"Is this one child?" says that a parent is on file elsewhere when the logi
   const none = await boot('#afterschool', { after: [kid(2, 'Ivy', 'Fern', { comesToday: true, twins: [twinOf({ parentName: '', parentElsewhere: false })] })] });
   await none.press('gk-same', { 'data-kid': id(1002) });
   none.has('No parent on file');
+});
+
+test('with both locations, each number box of a camp or a night says which location it is for', async () => {
+  const boxes = (page: Page) => [...page.html().matchAll(/<button type="button" class="gn-stat"[\s\S]*?<\/button>/g)].map(hit => page.text(hit[0]).trim()).filter(words => words.includes('Signed up'));
+  const page = await boot('#today', {}, 'all');
+  assert.deepEqual(boxes(page), ['6 Signed up for Parent Night Out, today · Waunakee']);
+  // No camp and no night today: the next night is a box for each location that has it that day.
+  Object.assign(page.S.sessions[0].base, { from: ahead(7), to: ahead(7), days: [{ on: ahead(7), start: '18:00', end: '21:00' }] });
+  await again(page);
+  assert.deepEqual(boxes(page).map(words => words.replace(/, [A-Z][a-z]{2} \d+/, '')).sort(), ['0 Signed up for Parent Night Out · Verona', '6 Signed up for Parent Night Out · Waunakee']);
+  // The same camp week at both.
+  for (const at of [4, 6]) Object.assign(page.S.sessions[at].base, { from: ahead(0), to: ahead(4), days: [0, 1, 2, 3, 4].map(n => ({ on: ahead(n), start: '08:30', end: '16:30' })) });
+  await again(page);
+  assert.deepEqual(boxes(page).sort(), ['1 Signed up for Week 1: Ninja Games, today · Verona', '31 Signed up for Week 1: Ninja Games, today · Waunakee']);
+  // One location chosen: its name is in the head of the page already.
+  const one = await boot('#today', {}, 'goninjaW');
+  assert.deepEqual(boxes(one), ['6 Signed up for Parent Night Out, today']);
+});
+
+test('a second press on X, Escape or Back does not answer "What you typed is not saved"', async () => {
+  const page = await boot('#camps/' + WEEK);
+  const web = browser(page);
+  const spot = page.S.sessions[4].kids[0].spotId;
+  await page.press('cd-facts', { 'data-id': spot });
+  page.desk.typeInto('gk-f-note', 'Uses an inhaler');
+  // Escape and a tap beside the sheet press the same X.
+  for (const _ of [1, 2, 3]) { page.tap('gk-close'); await page.desk.settle(); }
+  for (const _ of [1, 2]) await web.back();
+  page.has('What you typed is not saved.');
+  assert.match(page.html(), /id="gk-f-note"[^>]*>Uses an inhaler</);
+  await page.press('gk-leave', {});
+  assert.match(page.html(), /id="gk-f-note"[^>]*>Uses an inhaler</);
+  assert.equal(page.text().includes('What you typed is not saved.'), false);
+  await page.press('gk-close');
+  await page.press('gk-leave', { 'data-yes': '1' });
+  assert.equal(page.html().includes('gn-sheet'), false);
+  // The forms of a camp list do the same.
+  await page.press('cd-spot', { 'data-id': spot });
+  page.desk.typeInto('cd-f-note', 'Comes at nine');
+  for (const _ of [1, 2, 3]) { page.tap('cd-close'); await page.desk.settle(); }
+  page.has('What you typed is not saved.');
+  assert.match(page.html(), /value="Comes at nine"/);
+  await page.press('cd-leave', { 'data-yes': '1' });
+  assert.equal(page.html().includes('gn-sheet'), false);
 });

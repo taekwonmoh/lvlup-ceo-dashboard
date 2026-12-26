@@ -333,7 +333,7 @@
         (kid.allergies ? '<p class="gn-line">' + ownAllergyHtml(ctx, { allergies: list.map(function (text) { return { text: text }; }), noAllergiesOn: kid.noAllergiesOn }) + '</p>' : '') + (people(kid.mayNot).length ? '<p class="gn-no">' + ctx.icon('x') + '<span>May NOT pick up: ' + ctx.esc(people(kid.mayNot).join(', ')) + '</span></p>' : '') + '</div>';
     };
     return (pair.bad ? '<div class="gn-wrong box" id="gk-bad" role="alert" tabindex="-1">' + ctx.icon('alert') + '<span>' + ctx.esc(pair.bad) + '</span></div>' : '') +
-      '<p>' + (pair.other.renamed ? 'GymDesk has a new first name under the number of ' + ctx.esc(fullName(pair.one)) + ' and ' + ctx.esc(fullName(pair.other)) + '. It may be one child with a corrected name, or a brother or sister.' : 'There are two entries with this name.') + ' If it is one child, allergies and pickup must be together.</p>' + card(pair.one, 'This one') + card(pair.other, 'The other one') +
+      '<p>' + (pair.other.renamed ? 'GymDesk has a new name under the number of ' + ctx.esc(fullName(pair.one)) + ' and ' + ctx.esc(fullName(pair.other)) + '. It may be one child with a corrected name, or a brother or sister.' : 'There are two entries with this name.') + ' If it is one child, allergies and pickup must be together.</p>' + card(pair.one, 'This one') + card(pair.other, 'The other one') +
       (pair.sure ? sureHtml(ctx) : answerHtml(ctx));
   }
   /** Only somebody with both locations can put two entries together, and two student pages stay two. */
@@ -608,7 +608,8 @@
     else if (act === 'gk-other-save') pickedUp(ctx, String(sheet.name || '').trim(), sheet.yes);
     else if (act === 'gk-close') {
       if ((sheet && sheet.busy) || (form && form.busy) || (pair && pair.busy)) return true;
-      if (form && !form.leave && Object.keys(changes()).length) { form.leave = true; ctx.side.focusOn('gk-leave-no'); } else close(ctx);
+      // X, Escape and Back do not answer the question. Only its own two buttons do.
+      if (form && Object.keys(changes()).length) { form.leave = true; ctx.side.focusOn('gk-leave-no'); } else close(ctx);
       ctx.render();
     }
     else if (act === 'gk-leave') { if (el.getAttribute('data-yes')) close(ctx); else form.leave = false; ctx.render(); }

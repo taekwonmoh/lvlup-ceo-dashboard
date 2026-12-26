@@ -662,7 +662,8 @@
     else if (act === 'cd-stop-save') { saveStop(ctx); return true; }
     else if (act === 'cd-close') {
       if (!sheet || sheet.busy) return true;
-      if (sheet.touched && !sheet.leave) { sheet.leave = true; if (sheet.step === 'find') closeSheet(ctx); else ctx.side.focusOn('cd-leave-no'); } else closeSheet(ctx);
+      // X, Escape and Back do not answer "What you typed is not saved". Only its own two buttons do.
+      if (sheet.touched && sheet.step !== 'find') { sheet.leave = true; ctx.side.focusOn('cd-leave-no'); } else closeSheet(ctx);
     }
     else if (act === 'cd-leave') { if (el.getAttribute('data-yes')) closeSheet(ctx); else sheet.leave = false; }
     ctx.render();

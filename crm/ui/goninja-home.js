@@ -134,16 +134,17 @@
     var parties = booked(list);
     var loaded = !list.some(function (one) { return !one.row.body; });
     var today = parties.filter(function (time) { return time.date === ctx.today; }).length;
-    // A camp of today comes before everything else. Without one it is the next night, or the next camp.
+    // A camp of today comes before everything else. Without one it is the next night, or the next camp, at every location that has it that day.
     var now = dates(sessions).filter(function (s) { return isToday(ctx, s); });
     var next = dates(sessions).filter(function (s) { return s.to >= ctx.today && !isToday(ctx, s); });
-    var night = now.filter(isNight)[0] || (now.length ? null : next.filter(isNight)[0] || next[0]);
+    var first = next.filter(isNight)[0] || next[0];
+    var nights = now.length ? now.filter(isNight) : next.filter(function (s) { return s.from === first.from && s.kind === first.kind; });
     var kids = after && after.body ? root.CrmAfterSchool.counts(after.body.kids).today : after && after.state === 'error' ? '?' : null;
-    var signedUp = function (s) { return stat(ctx, hashOf(s), s.taken, 'Signed up for ' + ctx.esc(s.name) + ', ' + (isToday(ctx, s) ? 'today' : k.dayText(s.from))); };
+    var signedUp = function (s) { return stat(ctx, hashOf(s), s.taken, 'Signed up for ' + ctx.esc(s.name) + ', ' + (isToday(ctx, s) ? 'today' : k.dayText(s.from)) + (ctx.locations.length > 1 ? ' · ' + ctx.side.name(s.locationId) : '')); };
     var noSchool = !!(after && after.body && after.body.camp) && !kids;
     var stats = now.filter(function (s) { return !isNight(s); }).map(signedUp).join('') + (after && !noSchool ? stat(ctx, '#afterschool', kids, 'After-school ' + (kids === 1 ? 'kid' : 'kids') + ' today') : '') +
       (list.length ? stat(ctx, '#parties', loaded ? today : list.some(function (one) { return one.row.state === 'error'; }) ? '?' : null, today === 1 ? 'Party today' : 'Parties today') : '') +
-      (night ? signedUp(night) : '') +
+      nights.map(signedUp).join('') +
       stat(ctx, '#messages', ctx.unread, (ctx.unread === 1 ? 'Message to answer' : 'Messages to answer') + (ctx.unread && ctx.scope !== 'all' && ctx.side.schools([]).length > 1 ? ' at both locations' : ''));
     var running = runningHtml(ctx, sessions), tonight = runningHtml(ctx, sessions, true);
     return '<div class="gn-head"><div><h1>' + k.dayText(ctx.today, { weekday: 'long', month: 'long', day: 'numeric' }) + '</h1><p class="lede">Go Ninja ' + ctx.locations.map(ctx.side.name).join(' and ') + '</p></div>' +
