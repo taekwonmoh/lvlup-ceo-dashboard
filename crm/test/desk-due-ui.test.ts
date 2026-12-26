@@ -136,6 +136,9 @@ test('the roster says who has not paid and takes the payment for that spot', asy
   assert.match(page.text(), /Event payment Board Clinic · Kim Sample.*more than one price\. Enter the one they chose/);
   page.fields['pos-misc-amt'] = '20.00';
   await page.click('pos-misc-save');
+  assert.equal(page.sent.length, 0, 'nobody has said how they are paying');
+  await page.click('pos-pay', { 'data-id': 'cash' });
+  await page.click('pos-misc-save');
   const { body } = page.sent[0];
   assert.deepEqual([body.due, body.memberId, body.method, body.expectedTotalCents, body.lineItems[0].category], [{ registrationId: GUEST }, undefined, 'cash', 2000, 'events']);
   assert.match(page.text(), /\$20\.00 cash recorded/);

@@ -106,9 +106,11 @@
   var invQuery = '';
   var invFilter = 'all';
   var cart = [];
-  var buyer = { kind: 'guest', id: '' };
+  /** 'none' until somebody says who is paying, 'guest' for a walk-in, or 'member'. */
+  var buyer = nobody();
   var promoCode = '';
-  var payMethod = 'cash';
+  /** '' until a way to pay is picked. Never cash by itself. */
+  var payMethod = '';
   var saleSchool = '';
   var receipt = null;
   var liveDeskBoot = typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true;
@@ -170,6 +172,89 @@
   /** The buyer's saved methods at the school making the sale. */
   var saved = null;
   var savedId = '';
+  /** Somebody left with items in the cart and came back. Ask before going on. */
+  var askResume = false;
+  /** The register was just opened for one student or one payment, so opening its page is not a new visit. */
+  var filledIn = false;
+  /** This visit was already looked at, so the draw right after does not do it again. */
+  var arrived = false;
+  /** False while a finished sale has not been on the screen yet. */
+  var answerSeen = true;
+  /** The school at the top of the page, and the login, when the register was last drawn. */
+  var drawnFor = null;
+
+  function nobody() { return { kind: 'none', id: '' }; }
+
+  /** A charge or a payment is on its way, or its answer never came. Nothing may empty the sale then. */
+  function waiting() { return saleBusy || saleUnsure === 'charge' || saleUnsure === 'cash'; }
+
+  /**
+   * An empty register: no buyer, no card, no items, no promo, no note, no open question. The one
+   * place a sale is put away. While a charge has no answer it does nothing and returns false.
+   */
+  function resetSale() {
+    if (waiting()) return false;
+    cart = [];
+    buyer = nobody();
+    memberQuery = '';
+    promoCode = '';
+    payMethod = '';
+    saleNote = '';
+    receipt = null;
+    answerSeen = true;
+    miscDraft = null;
+    miscOpen = false;
+    due = null;
+    picks = {};
+    askResume = false;
+    clearSaleState();
+    clearSaved();
+    return true;
+  }
+
+  /** Somebody opened the register. An unfinished cart waits for an answer. Anything else starts empty. */
+  function arrive() {
+    arrived = true;
+    if (filledIn) { filledIn = false; return; }
+    if (waiting()) return;
+    if (cart.length) { askResume = true; return; }
+    // The answer to a sale that finished while the page was elsewhere is shown once.
+    var kept = answerSeen ? null : { receipt: receipt, note: saleNote };
+    resetSale();
+    saleSchool = '';
+    if (kept) { receipt = kept.receipt; saleNote = kept.note; answerSeen = false; }
+  }
+
+  /** The person in a sign-in token. A renewed token is still the same person. */
+  function whoSignedIn(ctx) {
+    var token = ctx && typeof ctx.token === 'function' ? String(ctx.token() || '') : '';
+    var part = token.split('.')[1];
+    if (!part || typeof root.atob !== 'function') return token ? 'someone' : '';
+    try {
+      var claims = JSON.parse(root.atob(part.replace(/-/g, '+').replace(/_/g, '/')));
+      return String(claims.email || claims.sub || 'someone');
+    } catch (err) { return 'someone'; }
+  }
+
+  /** Runs on every draw of the page: another school or another login never sees the last sale. */
+  function lookWho(ctx) {
+    var now = { school: ctx && ctx.schoolId ? String(ctx.schoolId() || '') : '', who: whoSignedIn(ctx) };
+    var before = drawnFor;
+    drawnFor = now;
+    if (before && (before.school !== now.school || before.who !== now.who) && resetSale()) saleSchool = '';
+    // staff.js puts the new page in place after this returns, so the old one says where staff were.
+    var away = typeof document !== 'undefined' && typeof document.getElementsByClassName === 'function' && !document.getElementsByClassName('pos-page').length;
+    if (away && !arrived) arrive();
+    arrived = false;
+    filledIn = false;
+  }
+
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener('click', function (event) {
+      var el = event.target && event.target.closest ? event.target.closest('[data-act]') : null;
+      if (el && el.getAttribute('data-act') === 'sign-out' && resetSale()) saleSchool = '';
+    });
+  }
 
   function cloneItems(rows) {
     return JSON.parse(JSON.stringify(rows));
@@ -183,19 +268,15 @@
     shopTax = null;
     view = 'register';
     productQuery = '';
-    memberQuery = '';
     invQuery = '';
     invFilter = 'all';
-    cart = [];
-    buyer = { kind: 'guest', id: '' };
-    promoCode = '';
-    payMethod = 'cash';
+    saleBusy = false;
+    saleUnsure = '';
+    resetSale();
     saleSchool = '';
-    receipt = null;
-    miscDraft = null;
-    due = null;
-    clearSaleState();
-    clearSaved();
+    filledIn = false;
+    arrived = false;
+    drawnFor = null;
     items = (typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true) ? [] : sampleItems();
     liveItems = (typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true) ? [] : null;
     liveKey = '';
@@ -203,9 +284,7 @@
     liveShopError = '';
     itemForm = null;
     adjustForm = null;
-    picks = {};
     promos = (typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true) ? [] : [SAMPLE_PROMO];
-    saleNote = '';
     deskLines = (typeof globalThis !== 'undefined' && globalThis.CRM_LIVE_DESK === true) ? [] : cloneItems(SEED_DESK);
     deskState = '';
     deskError = '';
@@ -221,7 +300,6 @@
     promosFailed = false;
     mySchools = null;
     shown = PAGE_SIZE;
-    miscOpen = false;
   }
 
   function liveDeskNow() {
@@ -513,9 +591,9 @@
   }
 
   function buyerLabel(ctx) {
-    if (buyer.kind !== 'member') return 'Guest';
+    if (buyer.kind !== 'member') return 'Walk-in';
     var row = people(ctx).filter(function (p) { return p.id === buyer.id; })[0];
-    return row ? (row.first + ' ' + row.last) : 'Guest';
+    return row ? (row.first + ' ' + row.last) : 'Walk-in';
   }
 
   /**
@@ -856,12 +934,39 @@
       (rows.length === 1 && (rows[0].variants || []).length > 1 ? ', all sizes together' : '');
   }
 
+  function pieces() { return cart.reduce(function (sum, line) { return sum + line.qty; }, 0); }
+
+  /** "2 items" */
+  function piecesText() { return pieces() + (pieces() === 1 ? ' item' : ' items'); }
+
+  /** A student pays with a saved card unless staff pick something else. Cash is never picked by itself. */
+  function settlePay(ctx) {
+    if (!payMethod && buyer.kind === 'member') payMethod = 'card';
+  }
+
+  /** Asked before anything else, so the next person never adds to somebody else's cart. */
+  function resumeHtml(ctx, schoolId) {
+    var esc = ctx.esc;
+    var row = buyerRow(ctx);
+    var quote = currentQuote(schoolId);
+    return '<section class="card pos-resume" aria-label="Unfinished sale"><h2>' +
+      esc(row ? 'Continue the sale for ' + row.first + '?' : buyer.kind === 'guest' ? 'Continue the sale for the walk-in?' : 'Continue the sale you started?') + '</h2>' +
+      '<p>' + esc(piecesText() + ' in the cart: ' + cartLines().map(function (line) { return line.name + (line.variant ? ', ' + line.variant : '') + (line.qty > 1 ? ' × ' + line.qty : ''); }).join('; ') + '. ' + ctx.money(quote.totalCents) + ' before tax.') + '</p>' +
+      (saleNote ? '<p class="note">' + esc(saleNote) + '</p>' : '') +
+      '<div class="event-actions"><button type="button" class="big primary" data-act="pos-resume">Continue this sale</button>' +
+      '<button type="button" class="big" data-act="pos-new-sale">Start a new sale</button></div></section>';
+  }
+
   function registerPage(ctx) {
     var esc = ctx.esc;
     var money = ctx.money;
     var schoolId = sellingSchool(ctx);
+    if (askResume && cart.length && !waiting()) return resumeHtml(ctx, schoolId);
+    askResume = false;
+    settlePay(ctx);
     loadSaved(ctx, schoolId);
     loadTax(ctx, schoolId);
+    if (receipt || saleNote) answerSeen = true;
     var q = productQuery.trim().toLowerCase();
     var found = cards(books().filter(function (item) { return item.active !== false; }), schoolId).filter(function (card) {
       return !q || cardText(card).indexOf(q) >= 0;
@@ -913,8 +1018,8 @@
       return '<button type="button" class="chip" data-act="pos-member" data-id="' + esc(row.id) + '">' +
         esc(row.first + ' ' + row.last) + '</button>';
     }).join('');
-    var who = buyer.kind === 'guest'
-      ? 'Guest'
+    var who = buyer.kind !== 'member'
+      ? (buyer.kind === 'guest' ? 'Walk-in' : 'no one yet')
       : (function () {
         var row = people(ctx).filter(function (p) { return p.id === buyer.id; })[0];
         return row ? (row.first + ' ' + row.last) : 'Member';
@@ -1477,11 +1582,9 @@
       sellTo: function (sale) {
         if (saleBusy || saleUnsure) { toast(ctx, 'bad', 'The last sale on the register is not settled. Finish it first.'); return; }
         view = 'register';
+        resetSale();
         buyer = sale.memberId ? { kind: 'member', id: sale.memberId } : { kind: 'guest', id: '' };
         saleSchool = sale.locationId;
-        saleNote = '';
-        receipt = null;
-        clearSaved();
       },
     };
   }
@@ -1493,6 +1596,7 @@
   function page(ctx) {
     var esc = ctx.esc;
     lastCtx = ctx;
+    lookWho(ctx);
     pull(ctx);
     return '<div class="pos-page" data-pos="' + esc(view) + '"><h1>Pro Shop</h1>' +
       '<p class="lede">Sell an item, charge something else, mark a pickup, or review sales history.</p>' +
@@ -1616,7 +1720,7 @@
       id: paid && paid.reference ? paid.reference : (ctx && ctx.live ? 'No charge' : 'POS-SAMPLE-' + String(Date.now()).slice(-4)),
       buyer: payer.name,
       locationId: locationId,
-      methodLabel: (paid && paid.methodLabel) || METHOD_LABELS[payer.method] || 'Cash',
+      methodLabel: (paid && paid.methodLabel) || METHOD_LABELS[payer.method] || 'No charge',
       lines: lines,
       discountCents: quote.discountCents,
       taxCents: (paid && paid.taxCents) || 0,
@@ -1628,8 +1732,14 @@
       // The receipt did not reach anyone, so staff can type an address.
       emailRef: paid && paid.paymentRef && ['no_email', 'bounced', 'not_sent'].indexOf(paid.receiptEmail) >= 0 ? paid.paymentRef : '',
     };
+    // The sale is over. Only its receipt stays, so the next person starts with an empty register.
+    var done = receipt;
+    saleBusy = false;
+    saleUnsure = '';
+    resetSale();
+    receipt = done;
     saleNote = note;
-    clearSaleState();
+    answerSeen = false;
     salesChanged();
     toast(ctx, paid && (paid.stockFailed || paid.amountUnsure) ? 'bad' : 'ok', note);
   }
@@ -1800,7 +1910,10 @@
       if (shopTax && shopTax.state === 'error') { shopTax = null; return 'The sales tax rate did not load. Trying again now. Nothing was charged.'; }
       return 'The sales tax rate is still loading. Try again in a moment.';
     }
-    if (payMethod !== 'card' || !totalCents) return '';
+    if (!totalCents) return '';
+    if (buyer.kind === 'none') return 'Say who is paying first. Find the student, or tap Walk-in.';
+    if (!payMethod) return 'Choose how they are paying first.';
+    if (payMethod !== 'card') return '';
     var member = buyerRow(ctx);
     if (!member || !isUuid(member.id)) return 'Choose the member whose card you are charging.';
     if (!saved || saved.state === 'loading') return 'Saved payment methods are still loading. Try again in a moment.';
@@ -1910,6 +2023,7 @@
     }
     var gone = lines.filter(function (line) { return line.gone; })[0];
     if (gone) { stopSale(ctx, gone.name + ' is no longer in the shop. Remove it from the cart first.', saleUnsure); return; }
+    settlePay(ctx);
     var locationId = sellingSchool(ctx);
     var quote = currentQuote(locationId);
     var live = ctx && ctx.live && ctx.api;
@@ -2239,12 +2353,23 @@
     if (['pos-school', 'pos-pay', 'pos-guest', 'pos-member', 'pos-add', 'pos-remove', 'pos-saved', 'pos-misc'].indexOf(act) >= 0) dropTwin();
     // Another buyer or school is another sale. The payment the register was opened for is then not this one.
     if (due && ['pos-school', 'pos-guest', 'pos-member', 'pos-misc', 'pos-new-sale'].indexOf(act) >= 0) { due = null; miscDraft = null; miscOpen = act === 'pos-misc'; }
-    if (act === 'pos-new-sale') { cart = []; miscDraft = null; miscOpen = false; saleNote = ''; clearSaleState(); clearSaved(); if (ctx && ctx.render) ctx.render(); return true; }
+    // Staff say the last one is settled, so this may go on from an answer that never came. A charge still on its way may not.
+    if (act === 'pos-new-sale') { saleUnsure = ''; resetSale(); if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-resume') { askResume = false; if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-saved') { savedId = el.getAttribute('data-id') || ''; if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-saved-retry') { clearSaved(); if (ctx && ctx.render) ctx.render(); return true; }
-    if (act === 'pos-school') { saleSchool = el.getAttribute('data-id') || ''; miscDraft = null; if (ctx && ctx.render) ctx.render(); return true; }
-    if (act === 'pos-pay') { payMethod = el.getAttribute('data-id') || 'cash'; clearSaved(); if (ctx && ctx.render) ctx.render(); return true; }
-    if (act === 'pos-guest') { buyer = { kind: 'guest', id: '' }; if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-school') {
+      var nextSchool = el.getAttribute('data-id') || '';
+      var lastSchool = sellingSchool(ctx);
+      // The cards, the tax, and the stock are the school's, so another school is another sale. Picking the first one is not.
+      if (lastSchool && nextSchool !== lastSchool) resetSale();
+      saleSchool = nextSchool;
+      miscDraft = null;
+      if (ctx && ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'pos-pay') { payMethod = el.getAttribute('data-id') || ''; clearSaved(); if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-guest') { buyer = { kind: 'guest', id: '' }; clearSaved(); if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-member') { buyer = { kind: 'member', id: el.getAttribute('data-id') || '' }; clearSaved(); if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-add') {
       var id = el.getAttribute('data-id');
@@ -2359,7 +2484,7 @@
     deskSelected = {};
     if (hash === '#inventory') view = 'inventory';
     else if (hash === '#fulfillment') view = 'fulfillment';
-    else view = 'register';
+    else { view = 'register'; arrive(); }
     return true;
   }
 
@@ -2367,7 +2492,7 @@
     deskState = '';
     deskSelected = {};
     if (next === 'inventory' || next === 'fulfillment' || next === 'sales') view = next;
-    else view = 'register';
+    else { view = 'register'; arrive(); }
   }
 
   function saveMisc(ctx) {
@@ -2441,7 +2566,7 @@
   function startDue(what) {
     if (!startCharge(what.memberId, what.locationId)) return;
     due = what;
-    if (!what.memberId) { buyer = { kind: 'guest', id: '' }; payMethod = 'cash'; }
+    if (!what.memberId) { buyer = { kind: 'guest', id: '' }; payMethod = ''; }
   }
 
   /** Open the register on a member, ready to charge their saved card. */
@@ -2451,17 +2576,15 @@
         : 'The last sale is not settled. Check it or start a new sale, then tap Charge again.');
       return false;
     }
-    due = null;
+    resetSale();
     view = 'register';
     buyer = { kind: 'member', id: memberId };
-    memberQuery = '';
-    if (locationId) saleSchool = locationId;
+    saleSchool = locationId || '';
     payMethod = 'card';
     miscOpen = true;
-    miscDraft = null;
-    saleNote = '';
-    receipt = null;
-    clearSaved();
+    // staff.js opens the register's page right after this. That is this visit, not a new one.
+    filledIn = true;
+    drawnFor = null;
     return true;
   }
 
@@ -2477,6 +2600,7 @@
     clearLoadError: clearLoadError,
     onInput: onInput,
     reset: reset,
+    resetSale: function () { return resetSale(); },
     quoteCart: quoteCart,
     applySaleToStock: applySaleToStock,
     planSale: planSale,
