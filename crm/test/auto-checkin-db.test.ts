@@ -743,7 +743,9 @@ test('the 5 minute timer never runs the daily jobs, and an unknown timer runs no
   console.log = console.error = () => {};
   try {
     await runTimer(AUTO_CHECKIN_CRON, watched, env());
-    assert.deepEqual([seen.length, /auto_checkin_on/.test(seen[0])], [1, true]);
+    // Who to check in, then whether a free class message is on. Nothing else.
+    assert.deepEqual([seen.length, /auto_checkin_on/.test(seen[0]), /from first_class_settings/.test(seen[1])], [2, true, true]);
+    assert.ok(!seen.some(sql => /billing|job_runs/.test(sql)));
     seen.length = 0;
     for (const cron of ['*/15 * * * *', '* * * * *', undefined]) await runTimer(cron, watched, env());
     assert.equal(seen.length, 0);
