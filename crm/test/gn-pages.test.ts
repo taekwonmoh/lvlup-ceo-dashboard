@@ -676,8 +676,12 @@ function browser(page: Page) {
       assert.ok(i >= 0, 'Back left the CRM');
       Object.assign(at, { hash: list[i].hash, href: at.origin + '/crm/' + list[i].hash });
       const went = at.href;
+      const later: (() => void)[] = [], real = page.desk.context.setTimeout;
+      page.desk.context.setTimeout = (fn: () => void, ms: number) => { if (!ms) later.push(fn); return 0; };
       page.desk.fire('window popstate', { state: list[i].state });
       page.desk.fire('window hashchange', { newURL: went });
+      page.desk.context.setTimeout = real;
+      for (const fn of later) fn();
       await page.desk.settle();
     },
   };
@@ -719,6 +723,16 @@ test('Back goes one page back on the Go Ninja side, closes what is open first, a
   page.has('Waunakee · 6 kids');
   await web.back();
   page.has('See all');
+  // Another address typed in the browser is not Back. A sheet does not stay over the new page.
+  await page.press('gh-go', { 'data-hash': '#afterschool' });
+  await page.press('gk-pick', { 'data-key': 'after_school-' + id(2003) });
+  assert.match(page.html(), /id="gk-title"/);
+  page.desk.context.history = { state: null, replaceState() {}, pushState() {} };
+  Object.assign(page.desk.context.location as any, { hash: '#billing', href: 'https://staff.lvlupma.com/crm/#billing' });
+  page.desk.fire('window popstate', { state: null });
+  page.desk.fire('window hashchange', { newURL: 'https://staff.lvlupma.com/crm/#billing' });
+  await page.desk.settle();
+  assert.equal(/id="gk-title"/.test(page.html()), false);
   // The other side keeps the addresses it had.
   const both = await boot('#today', {}, 'goninjaW');
   await both.press('sd-set', { 'data-side': 'both' });
@@ -797,6 +811,18 @@ test('"No, two children" says what it hides and asks once more, and Edit has the
   assert.deepEqual(page.sent().at(-1).body, { one: { kidId: id(1002) }, other: { kidId: id(1900) }, same: null });
   await page.press('gk-close');
   page.has('Another Ivy Fern on file has: Bee stings.');
+  // Only this one has the allergy: the other one would lose the warning, so the question comes too.
+  page.S.after[1].twins = [twinOf({ allergies: [], mayNot: [] })];
+  page.S.after[1].allergies = [{ text: 'Milk', from: 'gn' }];
+  page.wait(61000);
+  await page.press('cmd-close');
+  await page.press('gk-same', { 'data-kid': id(1002) });
+  const before = page.sent().length;
+  await page.press('gk-same-no');
+  assert.equal(page.sent().length, before);
+  page.has('Only this one has: Milk. After “two children” each one shows only its own.');
+  await page.press('gk-close');
+  page.S.after[1].allergies = [];
   // The other entry is at a location this login cannot open: it warns, and only an owner puts them together.
   page.S.after[1].twins = [twinOf({ canJoin: false, parentName: '' })];
   page.wait(61000);

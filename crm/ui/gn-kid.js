@@ -341,12 +341,17 @@
         : pair.one.memberId && pair.other.memberId ? 'Both have a student page. If it is one child, write the allergy and the pickup names on both pages.'
           : 'The other entry is at a location you cannot open. If it is one child, ask an owner to put them together. Until then the warning stays here.') + '</p>';
   }
-  /** What stops showing on this child after "No". */
-  function lost() { return alsoSaid({ allergies: pair.one.allergies, mayNot: pair.one.mayNot, twins: [pair.other] }); }
+  /** What only one of the two has. After "No" it stops showing for the other one. */
+  function lost() {
+    return [['Only the other one has: ', pair.one, pair.other], ['Only this one has: ', pair.other, pair.one]].map(function (way) {
+      var own = (way[1].allergies || []).map(function (row) { return { text: row.text || row }; });
+      var more = alsoSaid({ allergies: own, mayNot: way[1].mayNot, twins: [way[2]] });
+      var list = more.allergies.concat(more.mayNot.map(function (name) { return 'May NOT pick up: ' + name; }));
+      return list.length ? way[0] + list.join('. ') + '.' : '';
+    }).filter(Boolean);
+  }
   function sureHtml(ctx) {
-    var more = lost();
-    var list = more.allergies.concat(more.mayNot.map(function (name) { return 'May NOT pick up: ' + name; }));
-    return '<div class="gn-foot ask" role="alert"><strong id="gk-sure" tabindex="-1">Only the other one has: ' + ctx.esc(list.join('. ')) + '. After “two children” this no longer shows for ' + ctx.esc(pair.one.first || 'this child') + '. Did you ask the parent?</strong>' +
+    return '<div class="gn-foot ask" role="alert"><strong id="gk-sure" tabindex="-1">' + ctx.esc(lost().join(' ')) + ' After “two children” each one shows only its own. Did you ask the parent?</strong>' +
       button(ctx, 'gk-sure-back', 'Go back', { disabled: pair.busy }, 'big primary') + button(ctx, 'gk-same-no', pair.busy ? 'Saving' : 'Yes, they are two children', { disabled: pair.busy }, 'big') + '</div>';
   }
   /** Takes a "two children" back. The warnings show again and the list asks again. */
@@ -592,7 +597,7 @@
       pickedUp(ctx, sheet.tried.name, sheet.other ? sheet.yes : sheet.tried.yes);
     }
     else if (act === 'gk-same') openPair(ctx, el);
-    else if (act === 'gk-same-no' && pair && !pair.sure && lost().allergies.concat(lost().mayNot).length) { pair.sure = true; ctx.side.focusOn('gk-sure'); ctx.render(); }
+    else if (act === 'gk-same-no' && pair && !pair.sure && lost().length) { pair.sure = true; ctx.side.focusOn('gk-sure'); ctx.render(); }
     else if (act === 'gk-sure-back') { pair.sure = false; ctx.side.focusOn('gk-title'); ctx.render(); }
     else if (act === 'gk-same-yes' || act === 'gk-same-no') savePair(ctx, act === 'gk-same-yes');
     else if (act === 'gk-apart') askAgain(ctx, Number(el.getAttribute('data-at')));
