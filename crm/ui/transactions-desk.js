@@ -195,11 +195,19 @@
     return bits.join(' · ');
   }
 
+  /** A walk-in's note starts with their name, and the title already has it. */
+  function noteText(row) {
+    var note = String(row.note || '');
+    var said = 'Walk-in: ' + String(row.memberName || '').replace(/ \(walk-in\)$/, '');
+    if (!/ \(walk-in\)$/.test(row.memberName || '') || note.indexOf(said) !== 0) return note;
+    return note.slice(said.length).replace(/^ \(([^()]*)\)/, 'Email $1').replace(/^\. /, '');
+  }
+
   function rowHtml(ctx, row, index, where) {
     var esc = ctx.esc;
     var school = ctx.school(row.locationId);
     var facts = [day(row.paidOn), where === 'list' ? (school && school.name) || row.locationId : '', row.method, statusText(ctx, row)].filter(Boolean).join(' · ');
-    var more = [parts(ctx, row), row.invoiceNumber ? 'Invoice ' + row.invoiceNumber : '', row.transactionId ? 'Transaction ' + row.transactionId : '', row.note,
+    var more = [parts(ctx, row), row.invoiceNumber ? 'Invoice ' + row.invoiceNumber : '', row.transactionId ? 'Transaction ' + row.transactionId : '', noteText(row),
       row.source === 'gymdesk' && row.type === 'payment' && (row.status === 'paid' || row.status === 'approved') ? 'Taken in GymDesk, so refund it there' : ''].filter(Boolean).join(' · ');
     var title = where === 'list' ? [row.memberName || 'No name', row.description || row.kind].filter(Boolean).join(' · ') : row.description || row.kind || 'Payment';
     return '<div class="card tx-live"><div class="split"><strong>' + esc(title) + '</strong><strong class="tabular' + (row.amountCents < 0 ? ' tx-neg' : '') + '">' + esc(ctx.money(row.type === 'credit' ? Math.abs(row.creditCents) : row.amountCents)) + '</strong></div>' +

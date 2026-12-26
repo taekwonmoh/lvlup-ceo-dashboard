@@ -33,6 +33,7 @@ import { eventPaymentsOn, saveEventPayments } from './event-orders.ts';
 import { isGoNinja } from './go-ninja.ts';
 import { inGroups, TUITION_INTERVALS } from './plan-offers.ts';
 import { loadMerchantFee } from './pos-method.ts';
+import { newCardOn, saveNewCardOn } from './pos-new-card.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { reviewLinkInForce, saveReviewLink } from './review-link.ts';
 import { noticePolicyFromEnv, type HoldCancelEnv } from './scheduled-cancel.ts';
@@ -138,6 +139,7 @@ const CHECKS: Record<SettingsSection, Record<string, Check>> = {
     bankBps: percent('The bank fee', FEE_LIMITS.bankBps, 100),
     bankFixedCents: cents('The fixed part of the bank fee', FEE_LIMITS.bankFixedCents),
     eventPayments: flag('Take payment online for events'),
+    deskNewCard: flag('Take a new card at the register'),
   },
   memberships: {
     cancelNoticeDays: whole('Cancellation notice', 0, 365),
@@ -160,7 +162,7 @@ const CHECKS: Record<SettingsSection, Record<string, Check>> = {
 
 const FEE_KEYS = ['passFee', 'cardBps', 'cardFixedCents', 'bankBps', 'bankFixedCents'];
 /** Tax and fees change what every family pays, so only an owner edits them. */
-const OWNER_KEYS = [...FEE_KEYS, 'shopTaxMilli', 'eventPayments'];
+const OWNER_KEYS = [...FEE_KEYS, 'shopTaxMilli', 'eventPayments', 'deskNewCard'];
 /** Kept on the school's own row, not with the booking rules, so turning it on saves no booking rule. */
 const AUTO_CHECKIN_KEYS = ['autoCheckin', 'autoCheckinFrom'];
 
@@ -223,6 +225,7 @@ async function inForce(db: Sql, env: Env, locationId: string, section: SettingsS
         bankBps: fee.achFeeBps,
         bankFixedCents: fee.achFeeCents,
         eventPayments: await eventPaymentsOn(db, locationId),
+        deskNewCard: await newCardOn(db, locationId),
       },
       saved: true,
     };
@@ -292,6 +295,7 @@ async function store(db: Sql, env: Env, locationId: string, section: SettingsSec
       if (!updated.rowCount) throw new CrmError(409, 'no_card_account', 'This school has no card account set up yet, so its fee cannot be saved.');
     }
     if (changed(['shopTaxMilli'])) await saveShopTax(db, locationId, next.shopTaxMilli as number, by);
+    if (changed(['deskNewCard'])) await saveNewCardOn(db, locationId, next.deskNewCard as boolean);
     if (changed(['eventPayments'])) await saveEventPayments(db, locationId, next.eventPayments as boolean, by);
     return;
   }
@@ -376,7 +380,7 @@ export async function saveSettings(
   const staff = assertSettingsAccess(actor, locationId, { money: name === 'payments' });
   const changes = cleanChanges(CHECKS[name], body.changes);
   if (OWNER_KEYS.some(key => key in changes) && !isOwnerActor(staff)) {
-    throw new CrmError(403, 'owner_only', 'Only an owner can change sales tax, fees, or online event payments.');
+    throw new CrmError(403, 'owner_only', 'Only an owner can change sales tax, fees, online event payments, or new cards at the register.');
   }
   if (name === 'memberships' && isGoNinja(locationId) && changes.familyHolds === true) {
     throw new CrmError(409, 'go_ninja', 'Go Ninja classes are sold by the session, so families cannot place holds there. This stays off.');
@@ -384,7 +388,7 @@ export async function saveSettings(
   if (AUTO_CHECKIN_KEYS.some(key => key in changes) && !isOwnerActor(staff)) {
     throw new CrmError(403, 'owner_only', 'Only an owner can change automatic check-in.');
   }
-  if (changes.eventPayments === true) await assertCardsWorkOnline(pool, env, locationId);
+  if (changes.eventPayments === true || changes.deskNewCard === true) await assertCardsWorkOnline(pool, env, locationId);
   await withTx(pool, async db => {
     await lockSchool(db, locationId);
     const current = await inForce(db, env, locationId, name);

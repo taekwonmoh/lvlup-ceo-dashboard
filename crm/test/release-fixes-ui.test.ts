@@ -54,7 +54,7 @@ test('signing a waiver and taking a payment open in front of the profile, not be
   await page.click('open', { 'data-id': ANA });
   await page.click('profile-charge', { 'data-id': ANA });
   assert.doesNotMatch(page.html(), /class="member-top"/);
-  assert.match(page.text(), /Cart/);
+  assert.match(page.text(), /Other charge.*Paying: Ana Alder/s);
 });
 
 test('payroll with made-up hours is not on the live desk, however it is reached', async () => {

@@ -332,3 +332,18 @@ test('automatic check-in is a switch and a first day, and only an owner can touc
   assert.match(manager.html(), /data-key="autoCheckin" disabled/);
   assert.match(manager.html(), /data-key="autoCheckinFrom" disabled/);
 });
+
+test('only an owner sees the new card switch as something to turn on, and it is off to start', async () => {
+  const load = (ownerOnly: string[]) => () => { const page = body(); Object.assign(page.sections.payments, { ownerOnly, values: { ...page.sections.payments.values, deskNewCard: false } }); return ok(page); };
+  const owner = boot('#settings', { load: load([]) });
+  await owner.settle();
+  await owner.go('payments');
+  assert.match(owner.html(), /Take a new card at the register/);
+  owner.set('payments', 'deskNewCard', true);
+  await owner.save('payments');
+  assert.deepEqual(owner.sent.at(-1)!.body.changes, { deskNewCard: true });
+  const old = boot('#settings');
+  await old.settle();
+  await old.go('payments');
+  assert.doesNotMatch(old.html(), /data-key="deskNewCard"[^>]*checked/, 'a CRM from before this shows it off');
+});

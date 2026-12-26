@@ -445,7 +445,8 @@ test('turning monthly tuition off leaves the register open, and only an owner cl
   try {
     const off = await school(owner, { on: false });
     assert.deepEqual([off.on, off.paused], [false, false]);
-    assert.equal((await attempt(sale())).body.charged, true, 'the register does not look at the tuition switch');
+    const first = await attempt(sale());
+    assert.equal(first.body.charged, true, 'the register does not look at the tuition switch');
     const paused = await school(owner, { paused: true });
     assert.deepEqual([paused.on, paused.paused], [false, true]);
     await assert.rejects(attempt(sale()), refused('school_paused'));
@@ -454,7 +455,7 @@ test('turning monthly tuition off leaves the register open, and only an owner cl
     await assert.rejects(attempt(sale()), refused('school_paused'));
     const again = await school(owner, { paused: false });
     assert.deepEqual([again.on, again.paused], [false, false], 'starting payments again does not turn tuition on');
-    assert.equal((await attempt(sale())).body.charged, true);
+    assert.equal((await attempt(sale({ checkedInvoice: first.body.invoiceNumber }))).body.charged, true);
     const audited = (await pool.query(`select detail->>'paused' as paused from audit_log where action = 'billing_school_changed' and detail ? 'paused' order by at`)).rows;
     assert.deepEqual(audited.map(row => row.paused), ['true', 'false']);
   } finally {

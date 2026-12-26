@@ -64,7 +64,7 @@
 
   function chargeRow(ctx, row) {
     var esc = ctx.esc;
-    var facts = [whenText(row.chargedAt), schoolName(row.locationId), row.methodLabel, row.description].filter(Boolean).join(' · ');
+    var facts = [whenText(row.chargedAt), schoolName(row.locationId), row.methodLabel, row.description, row.walkIn && row.walkIn.email].filter(Boolean).join(' · ');
     var find = row.invoiceNumber ? 'Invoice number ' + row.invoiceNumber : 'Look for this amount and date in Authorize.net.';
     var back = row.kind === 'refund' || row.kind === 'void';
     if (row.transactionId) find = (back ? 'Refund of transaction ID ' : 'Transaction ID ') + row.transactionId + ' · ' + find;
@@ -75,7 +75,7 @@
       : row.kind === 'void' ? 'Nobody knows if this charge was canceled. Do not refund it again until someone has looked.'
       : back ? 'Nobody knows if this money went back. Do not refund it again until someone has looked. If Authorize.net is holding it for review, leave it here until it is approved or declined.'
         : row.kind === 'tuition' ? 'This is a tuition charge from the daily billing run. ' + (row.reason || '') : row.reason || '';
-    return '<div class="card"><div class="split"><strong>' + esc(row.memberName || 'Member not known') + '</strong><strong>' + esc((back ? 'Refund ' : '') + ctx.money(row.amountCents)) + '</strong></div>' +
+    return '<div class="card"><div class="split"><strong>' + esc(row.walkIn ? row.memberName + ' (walk-in)' : row.memberName || 'Member not known') + '</strong><strong>' + esc((back ? 'Refund ' : '') + ctx.money(row.amountCents)) + '</strong></div>' +
       '<div class="meta">' + esc(facts) + '</div><div class="meta">' + esc(find) + '</div>' +
       (why ? '<p class="meta">' + esc(why) + '</p>' : '') + actions(ctx, row) + '</div>';
   }

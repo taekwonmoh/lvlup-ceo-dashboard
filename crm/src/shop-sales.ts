@@ -12,7 +12,7 @@
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
-import { findCardPayload } from './charge-gate.ts';
+import { findCardPayload, holdsCardNumber } from './card-guard.ts';
 import { chicagoToday } from './dates.ts';
 import { CARD_MAY_HAVE_PAID, cashKey } from './earlier-charge.ts';
 import { CrmError } from './errors.ts';
@@ -201,11 +201,12 @@ export async function finishPaidSales(pool: SqlPool): Promise<{ found: number; f
 async function listUnfinished(pool: SqlPool, actor: Actor) {
   const rows = (await pool.query(
     `select s.sale_key, s.location_id, s.buyer_name, s.method, s.lines, s.created_at, c.status as claim_status, c.invoice_number,
-            exists (select 1 from manual_payments p where p.claim_key = '${cashKey('')}' || s.sale_key and p.entry_type = 'payment') as recorded
+            c.amount_cents, exists (select 1 from manual_payments p where p.claim_key = '${cashKey('')}' || s.sale_key and p.entry_type = 'payment') as recorded
        from pro_shop_sale_stock s
        left join billing_gateway_claims c on c.idempotency_key = s.sale_key and s.method = 'card'
       where s.status = 'open' and s.location_id = any($1::text[])
-        and s.created_at < now() - interval '1 minute'
+        -- Not one a desk is still finishing. That takes a moment after the card was charged.
+        and (s.created_at < now() - interval '1 minute' or (c.status = 'approved' and c.updated_at < now() - interval '5 seconds'))
         and (s.method <> 'card' or c.status in ('approved', 'pending')
           or (c.status = 'declined' and c.staff_reason = 'unconfirmed'))
       order by s.created_at desc limit 100`,
@@ -220,6 +221,8 @@ async function listUnfinished(pool: SqlPool, actor: Actor) {
       method: String(row.method),
       lines: row.lines as SaleLine[],
       startedAt: new Date(row.created_at).toISOString(),
+      /** What was sent to the card. Null for a sale without one. */
+      totalCents: row.amount_cents == null ? null : Number(row.amount_cents),
       /** False: the cash or check was never recorded, so this may not be a sale at all. */
       paid: row.method === 'cash' || row.method === 'check' ? row.recorded === true : row.method === 'none' || row.claim_status === 'approved',
       /** 'returned' or 'unclear' when all the money went back, or may have. */
@@ -241,7 +244,10 @@ export async function handleSaleStock(input: {
   assertStaff(actor);
   try {
     if (method === 'GET') return { status: 200, body: await listUnfinished(pool, actor) };
-    if (findCardPayload(body)) throw new CrmError(400, 'card_not_allowed', 'Card numbers are not accepted.');
+    const words = [body.buyerName, ...(Array.isArray(body.lines) ? body.lines : []).flatMap(line => [line?.name, line?.variant])];
+    if (findCardPayload(body) || words.some(holdsCardNumber)) {
+      throw new CrmError(400, 'card_not_allowed', 'A card number was typed where it does not belong. Type it only in the Card number box.');
+    }
     const saleKey = String(body.saleKey || '');
     if (!/^[A-Za-z0-9:_-]{8,80}$/.test(saleKey)) throw new CrmError(400, 'bad_key', 'This sale has no sale number. Refresh the page and try again.');
     const action = String(body.action || '');

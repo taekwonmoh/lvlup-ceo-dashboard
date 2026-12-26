@@ -29,6 +29,7 @@ import { assertCanRefund, type RefundEnv } from './refund-access.ts';
 import { platformRoleOf } from './scope.ts';
 import { finishPaidSale, loadSale, saleOrderKey, type SaleRow } from './shop-sales.ts';
 import { lockStock, saveStock } from './shop-stock.ts';
+import { walkInNameSql } from './walk-in.ts';
 
 type Piece = { itemId: string | null; name: string; variant: string };
 
@@ -258,7 +259,8 @@ async function everHeld(client: Sql, state: SaleState): Promise<Held[]> {
 export async function buyerName(db: Sql, state: Pick<SaleState, 'paid' | 'sale'>): Promise<string> {
   if (state.sale) return state.sale.buyer_name;
   const member = state.paid.memberId
-    ? (await db.query(`select btrim(concat_ws(' ', first_name, last_name)) as name from members where id = $1`, [state.paid.memberId])).rows[0] : null;
+    ? (await db.query(`select btrim(concat_ws(' ', first_name, last_name)) as name from members where id = $1`, [state.paid.memberId])).rows[0]
+    : (await db.query(`select ${walkInNameSql('max(note)')} as name from manual_payments where payment_ref = $1 and entry_type = 'payment'`, [state.paid.paymentRef])).rows[0];
   return String(member?.name || 'Guest').slice(0, 80);
 }
 
