@@ -29,11 +29,13 @@ Both are shared by all four LVLUP schools, and only an owner changes them.
 - `class_access_plans`: a plan name, its group, and classes a week (blank is no limit). Groups: `standard`, `adp`, `legacy`, `tigers` (Tiger Leaders), `competition` (the add-on), `fitboxing`, `other`, and `fee` (a certification or a booking fee, which gives nothing).
 - `class_access_titles`: a class title, its kind, and whether it uses up a class. Kinds: `regular`, `adp` (ADP and Legacy), `legacy`, `competition`, `tigers`, `fitboxing`, `everybody`.
 
-Names are compared by `class_name_key()`, so capitals, spaces, and kinds of dash do not matter. The migration fills in a first guess, shown as "Please check" until an owner saves it. A name with no row is "Not set yet" and limits nobody. A new class series takes the kind of its title. [class-limits-check.sql](class-limits-check.sql) lists the live names with no row. It only reads.
+Names are compared by `class_name_key()`, so capitals, spaces, and kinds of dash do not matter. The migration fills in a first guess, shown as "Please check" until an owner saves it. A name with no row is "Not set yet" and limits nobody. A new class series takes the kind of its title. [class-limits-check.sql](class-limits-check.sql) lists the live names with no row, and the memberships with two plan names. It only reads.
 
 A student's plan names come from the active and paused billing lines, base plan and add-ons, and from the plan itself when there is no line. The best plan wins. A change of plan that waits for its day counts from that day.
 
-**After the last day** of a membership the student keeps the rule of the membership that ended last, with the add-ons it had at the end, until there is a new membership or a trial.
+**After the last day** of a membership the student keeps the rule of the membership that ended last, with the add-ons it had at the end, until there is a new membership or a trial. An add-on or Fitboxing that is billed much later than the membership, such as once a year, never hides it.
+
+**An add-on on the same membership as the main plan.** A change of plan renames every billing line on that membership, so the add-on is gone from that day, for billing and for classes. The check file lists these students under "two plans on one membership". Before a school is turned on, give each of those add-ons its own membership.
 
 **Two students on one membership.** A billing line belongs to the student whose GymDesk number it has (`members.firebase_student_key` or `external_ids`), and a student with a line of their own does not get the other one's add-on. A line that belongs to nobody counts for both. When that leaves a doubt, the list in Settings ("See who this would stop") names the students. Fix it by giving each their own membership.
 
@@ -52,10 +54,10 @@ A student's plan names come from the active and paused billing lines, base plan 
 | Family booking (`/v1/family/class-bookings`, `/v1/class-bookings`, `/v1/sessions/:id/bookings`) | Refused with the reason and what they can still do. Code `class_access`. The waitlist follows the same rule. |
 | Staff booking (the same paths, and `/v1/bookings`) | 409 `class_access_reason`. Sent again with `accessReason` (3 to 200 letters), it books and is logged in `class_access_overrides`, for that student and class only. |
 | Moving up from the waitlist | A student whose week is full is passed over and keeps their place, unless staff allowed them. See "Open seats" below. |
-| A canceled class or closed day put back | A student with no class left stays off and is named in `notRebooked`. |
+| A canceled class or closed day put back | A student with no class left stays off and is named in `notRebooked`. That is final: if the class is canceled and put back again, only the people who were in it then come back. |
 | Door, kiosk, class list | Never refused. Staff get `accessNote` in the answer. |
 | Class list on the desk | `accessNote` beside each student, worked out when the list is read. So it also covers check-ins the system writes by itself. |
-| GymDesk copy | Bookings are copied as they are. |
+| GymDesk copy | Bookings are copied as they are. One that was canceled here comes back with the next copy, as long as GymDesk still has it. |
 
 **A new way to book, such as a series or a move to another class, must call `settleWaitlist` before its transaction, and `classAccessFor(..., true)` and `assertClassAccess` before it writes the seat.** To move a class, cancel the old seat first, in the same transaction.
 
@@ -66,6 +68,7 @@ A student who was passed over can leave a class with an open seat and a waitlist
 - When a student gets room in the week again, the classes where they wait that week are filled, the earliest class first, and in each class first come, first served. That happens when a booking is canceled, staff cancel a missed class, or the school cancels a class, a day, or part of a series.
 - Every new booking first gives the open seats of that class to the students already waiting who may have one. So nobody gets ahead of them.
 - A waiting student who books a class with an open seat gets it, or reads why not. On the website the button says "Take the open spot".
+- Nobody moves up into a class that has begun when a booking in it is canceled.
 - A new plan, a hold, a larger class, or turning the switch off fills no seat by itself. The next booking of that class does.
 
 ## One lock order

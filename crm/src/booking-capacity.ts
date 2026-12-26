@@ -40,7 +40,7 @@ import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { holdBlocksVisit, membershipFrozenOn, staffOverrideRequested } from './hold-gate.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
-import { assertClassAccess, classAccessFor } from './class-access.ts';
+import { assertClassAccess, classAccessFor, loadClasses } from './class-access.ts';
 import { cancelMissed, fillClasses, lockForRoom, openSeats, settleWaitlist } from './class-seats.ts';
 import { familyHasLocationAccess, promoteEarliestWaitlist, returnSessionCredits } from './schedule-booking.ts';
 import { assertFamilyHomeSchoolClass } from './home-school.ts';
@@ -313,10 +313,14 @@ export async function cancelClassSeat(pool: SqlPool, actor: Actor | null, body: 
       }
       let promoted: string | null = null;
       if (wasBooked) {
-        // A confirmed seat opened up: promote the first waitlisted member.
-        const seat = await promoteEarliestWaitlist(client, String(found.session_id));
-        promoted = seat?.id || null;
-        if (new Date(found.starts_at) > new Date()) await returnSessionCredits(client, [bookingId]);
+        // A confirmed seat opened up: promote the first waitlisted member. Where classes are limited,
+        // not into a class that has begun: it would use up one of their classes that week.
+        const ahead = new Date(found.starts_at) > new Date();
+        if (ahead || !(await loadClasses(client, [String(found.session_id)])).size) {
+          const seat = await promoteEarliestWaitlist(client, String(found.session_id));
+          promoted = seat?.id || null;
+        }
+        if (ahead) await returnSessionCredits(client, [bookingId]);
       }
       const missed = (found.status === 'released' || found.status === 'no_show') && platformRoleOf(actor) !== 'family';
       if (wasBooked || (missed && await cancelMissed(client, bookingId, String(found.session_id)))) await fillClasses(client, waits);

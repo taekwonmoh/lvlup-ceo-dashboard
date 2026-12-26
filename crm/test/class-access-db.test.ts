@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import { signToken } from '../src/auth.ts';
 import { addDays, decide, loadClasses, loadStudents, longDay, mondayOf } from '../src/class-access.ts';
+import { endMembership } from '../src/billing-schedule.ts';
 import { chicagoToday } from '../src/dates.ts';
 import { migrate } from '../src/migrate.ts';
 import { presetAccess } from '../src/staff-access.ts';
@@ -264,6 +265,75 @@ test('a day that is opened again also leaves out whoever filled the week', async
   await result(ivy, await lesson(WED));
   const back = await api('POST', '/v1/schedule/open-day', { locationId: 'waunakee', on: TUE });
   assert.deepEqual([back.json.rebooked, back.json.notRebooked], [2, ['Ivy Test']]);
+});
+
+/** Two ways to call classes off and put them back: one class, or the whole day. */
+const OFF_AND_ON: Record<string, (sessionId: string) => [off: () => ReturnType<typeof api>, on: () => ReturnType<typeof api>]> = {
+  class: id => [() => api('POST', `/v1/schedule/sessions/${id}/cancel`, {}), () => api('POST', `/v1/schedule/sessions/${id}/restore`)],
+  day: () => [() => api('POST', '/v1/schedule/close-day', { locationId: 'waunakee', on: TUE }), () => api('POST', '/v1/schedule/open-day', { locationId: 'waunakee', on: TUE })],
+};
+const seated = async (sessionId: string) => (await pool.query(
+  `select m.first_name from bookings b join members m on m.id = b.member_id where b.session_id = $1 and b.status = 'booked' order by 1`, [sessionId])).rows.map(row => row.first_name);
+
+test('a class put back twice brings back only who was in it the last time, and is never overfilled', async () => {
+  for (const [way, pick] of Object.entries(OFF_AND_ON)) {
+    for (const table of ['bookings', 'class_sessions']) await pool.query(`delete from ${table}`);
+    const [kim, zoe] = [await kid('Kim', [STANDARD]), await kid('Zoe', [STANDARD])];
+    const tue = await lesson(TUE, { capacity: 1 });
+    const [off, on] = pick(tue);
+    await result(kim, tue);
+    await result(kim, await lesson(MON));
+    await off();
+    const wed = await result(kim, await lesson(WED));
+    assert.equal(wed.result, 'booked', way);
+    let back = await on();
+    assert.deepEqual([back.status, back.json.rebooked, back.json.notRebooked], [200, 0, ['Kim Test']], way);
+    assert.equal((await result(zoe, tue)).result, 'booked', way);
+    // Kim has a class left again. The seat is Zoe's all the same.
+    await api('POST', `/v1/bookings/${wed.bookingId}/cancel`, {}, kim.who);
+    await off();
+    back = await on();
+    assert.deepEqual([back.status, back.json.rebooked, back.json.notRebooked], [200, 1, []], way);
+    assert.deepEqual(await seated(tue), ['Zoe'], way);
+  }
+});
+
+test('a student who stayed off and then booked the class again never stops it from being put back', async () => {
+  for (const [way, pick] of Object.entries(OFF_AND_ON)) {
+    for (const table of ['bookings', 'class_sessions']) await pool.query(`delete from ${table}`);
+    const kim = await kid('Kim', [STANDARD]);
+    const tue = await lesson(TUE);
+    const [off, on] = pick(tue);
+    await result(kim, tue);
+    await result(kim, await lesson(MON));
+    await off();
+    const wed = await result(kim, await lesson(WED));
+    assert.deepEqual((await on()).json.notRebooked, ['Kim Test'], way);
+    await api('POST', `/v1/bookings/${wed.bookingId}/cancel`, {}, kim.who);
+    assert.equal((await result(kim, tue)).result, 'booked', way);
+    await off();
+    const back = await on();
+    assert.deepEqual([back.status, back.json.rebooked], [200, 1], `${way}: ${JSON.stringify(back.json)}`);
+    assert.deepEqual(await seated(tue), ['Kim'], way);
+  }
+});
+
+test('a student who stays off for want of a class credit stays off too, and with the switch off nothing changes', async () => {
+  for (const on of [true, false]) {
+    await limitsOn('waunakee', on);
+    const kim = await kid('Kim', [ADP]);
+    const tue = await lesson(TUE);
+    await result(kim, tue);
+    // The class used a credit, and the credit is gone by the time the class is put back.
+    const ledger = next();
+    await pool.query(`insert into session_credit_ledger (id, membership_id, period_start, granted, used) values ($1, $2, $3, 1, 1)`, [ledger, kim.membership, MON]);
+    await pool.query(`update bookings set credit_ledger_id = $2 where session_id = $1`, [tue, ledger]);
+    await api('POST', `/v1/schedule/sessions/${tue}/cancel`, {});
+    await pool.query(`update session_credit_ledger set used = 1 where id = $1`, [ledger]);
+    assert.deepEqual((await api('POST', `/v1/schedule/sessions/${tue}/restore`)).json.notRebooked, ['Kim Test']);
+    const row = await one(`select status, cancelled_with_class from bookings where session_id = $1`, [tue]);
+    assert.deepEqual([row.status, row.cancelled_with_class], ['cancelled', on ? null : 'booked'], on ? 'on' : 'off, as before');
+  }
 });
 
 test('an ADP class is closed to Standard and open with ADP, Legacy, or an add-on', async () => {
@@ -829,6 +899,45 @@ test('the membership that ended last decides, with the add-ons it had at the end
   for (const day of [MON, TUE, WED]) assert.equal((await result(eli, await lesson(day))).result, 'booked');
 });
 
+test('an add-on billed much later or much sooner never hides the membership after it ends', async () => {
+  const YEARLY = addDays(today, 220);
+  const due = (who: Kid, name: string, on: string) => pool.query(`update imported_billing_schedules set gymdesk_next_bill_on = $3 where membership_id = $1 and plan_name = $2`, [who.membership, name, on]);
+  const end = (who: Kid) => endMembership(pool, { membershipId: who.membership, endsOn: today, today });
+  const [adp, team] = [await lesson(FRI, { title: 'LVLUP Athlete Development' }), await lesson(FRI, { title: 'Competition Team Class', time: '18:00' })];
+  // The team add-on is due in the summer, the membership in five days. Then the other way around.
+  for (const [main, extra] of [[addDays(today, 5), YEARLY], [YEARLY, addDays(today, 5)]]) {
+    const ivy = await kid('Ivy', [STANDARD, TEAM]);
+    await due(ivy, STANDARD, main);
+    await due(ivy, TEAM, extra);
+    const rule = async (when: string) => {
+      const facts = (await loadStudents(pool, [ivy.id], MON, MON)).get(ivy.id)!;
+      const says = (cls: string) => loadClasses(pool, [cls]).then(found => decide(facts, found.get(cls)!));
+      assert.equal((await says(await lesson(MON))).limit, 2, when);
+      assert.deepEqual([(await says(adp)).rule, (await says(team)).rule], ['adp_class', ''], when);
+    };
+    await rule('before the end');
+    await end(ivy);
+    await rule('after the end');
+    for (const day of [MON, TUE]) assert.equal((await result(ivy, await lesson(day))).result, 'booked');
+    assert.equal((await result(ivy, await lesson(WED))).reason, 'week_limit');
+    assert.equal((await result(ivy, adp)).reason, 'adp_class');
+    assert.equal((await result(ivy, team)).result, 'booked');
+  }
+  // Fitboxing on the same membership does not hide it either.
+  const box = 'LVLUP Fitboxing : Unlimited';
+  const ben = await kid('Ben', [STANDARD, box]);
+  await due(ben, box, YEARLY);
+  await end(ben);
+  assert.equal((await result(ben, await lesson(MON))).result, 'booked');
+  assert.equal((await result(ben, await lesson(TUE, { title: 'Fitboxing' }))).result, 'booked');
+  // An add-on that stopped long before the end is gone, also on a yearly membership.
+  const max = await kid('Max', [STANDARD, TEAM]);
+  await due(max, STANDARD, YEARLY);
+  await due(max, TEAM, addDays(today, -90));
+  await end(max);
+  assert.equal((await result(max, team)).reason, 'competition_class');
+});
+
 // ---------------------------------------------------------------------------
 // Room in the week again.
 // ---------------------------------------------------------------------------
@@ -947,6 +1056,24 @@ test('the older paths and the desk give the seat too, and staff can give it with
   assert.equal((await desk(waits.full, waits.ivy.id)).json.error.code, 'already_booked', 'no seat is open');
 });
 
+test('canceling a seat in a class that has begun moves nobody up, and with the switch off it still does', async () => {
+  for (const on of [true, false]) {
+    for (const path of ['/v1/class-bookings', '/v1/bookings']) {
+      await limitsOn('waunakee', on);
+      const [ada, ivy] = [await kid('Ada', [TIGERS]), await kid('Ivy', [STANDARD])];
+      const cls = await lesson(MON, { capacity: 1 });
+      const seat = (await desk(cls, ada.id)).json.bookings[0];
+      assert.equal((await desk(cls, ivy.id)).json.bookings[0].status, 'waitlist');
+      await pool.query(`update class_sessions set starts_at = now() - interval '2 hours', ends_at = now() - interval '1 hour' where id = $1`, [cls]);
+      const res = await api('POST', `${path}/${seat.id}/cancel`, {});
+      const moves = !on && path === '/v1/class-bookings';
+      assert.deepEqual([res.status, res.json.cancelled, Boolean(res.json.promotedBookingId)], [200, true, moves], `${path} ${on}`);
+      assert.deepEqual([await status(cls, ada.id), await status(cls, ivy.id)], ['cancelled', moves ? 'booked' : 'waitlist'], `${path} ${on}`);
+      assert.equal((await loadStudents(pool, [ivy.id], today, today)).get(ivy.id)!.visits.length, moves ? 1 : 0);
+    }
+  }
+});
+
 test('nobody gets ahead of a waiting student who may have the seat', async () => {
   for (const who of ['member', 'waiting', 'staff', 'refused']) {
     const at = await passedOver(who === 'waiting' ? ['Ben'] : []);
@@ -969,14 +1096,16 @@ test('many at once: no class is overfilled, no week goes past its limit, and nob
     await Promise.all(kids.flatMap((who, n) => [0, 1, 2].map(k => result(who, small[(n + k) % 4]))));
     const held = async () => (await pool.query(`select b.id, b.session_id, b.member_id, b.status, s.starts_at from bookings b join class_sessions s on s.id = b.session_id where b.session_id = any($1::uuid[]) and b.status in ('booked', 'waitlist')`, [small])).rows;
     const rows = await held();
-    const answers = await Promise.all([
+    // Off and on twice, while the others book and cancel.
+    const twice = async (off: () => ReturnType<typeof api>, on: () => ReturnType<typeof api>) => { const said = []; for (const press of [off, on, off, on]) said.push(await press()); return said; };
+    const answers = (await Promise.all([
       ...rows.filter((_, n) => n % 2 === round % 2).map((row, n) => api('POST', `/v1/${n % 2 ? 'bookings' : 'class-bookings'}/${row.id}/cancel`, {}, n % 3 ? DESK : kids.find(who => who.id === row.member_id)!.who)),
       ...kids.map((who, n) => family(who, small[(n + 3) % 4])),
       ...kids.map((who, n) => desk(small[(n + round) % 4], who.id)),
-      api('POST', `/v1/schedule/sessions/${small[round % 4]}/cancel`, {}).then(() => api('POST', `/v1/schedule/sessions/${small[round % 4]}/restore`)),
-      api('POST', '/v1/schedule/close-day', { locationId: 'waunakee', on: days[(round + 1) % 4] }).then(() => api('POST', '/v1/schedule/open-day', { locationId: 'waunakee', on: days[(round + 1) % 4] })),
-    ]);
-    assert.deepEqual(answers.filter(res => res.status >= 500).map(res => res.json), [], 'nothing was blocked');
+      twice(() => api('POST', `/v1/schedule/sessions/${small[round % 4]}/cancel`, {}), () => api('POST', `/v1/schedule/sessions/${small[round % 4]}/restore`)),
+      twice(() => api('POST', '/v1/schedule/close-day', { locationId: 'waunakee', on: days[(round + 1) % 4] }), () => api('POST', '/v1/schedule/open-day', { locationId: 'waunakee', on: days[(round + 1) % 4] })),
+    ])).flat();
+    assert.deepEqual(answers.filter(res => res.status >= 500 || res.json.error?.code === 'conflict').map(res => res.json), [], 'nothing was blocked');
     const now = await held();
     for (const id of small) assert.ok(now.filter(row => row.session_id === id && row.status === 'booked').length <= 2, 'overfilled');
     for (const who of kids) assert.ok(now.filter(row => row.member_id === who.id && row.status === 'booked').length <= 2, 'past the week');
@@ -1038,5 +1167,17 @@ test('the read-only check lists names the two lists do not cover, and no people'
   assert.ok(rows.some(row => row.list === 'membership' && row.name === 'Quokka Plan' && row.how_many === 1 && row.schools === 'waunakee'));
   assert.ok(rows.some(row => row.list === 'class' && row.name === 'Specialty Class: XMA'));
   assert.equal(rows.some(row => /Movie Night|Zed|Fitboxing$/.test(row.name)), false);
+  // An add-on on the same membership as the main plan is listed, because a change of plan takes it away.
+  const both = await kid('Zed', [STANDARD, TEAM]);
+  const listed = async (list: string) => (await pool.query(sql)).rows.filter(row => row.list === list && row.name === '2026-2027 competition team (adp members) + black belt journey - flex (fees)').map(row => row.how_many);
+  const [now, ended] = [await listed('two plans on one membership'), await listed('two plans, ended')];
+  assert.ok(now[0] >= 1);
+  const plan = next();
+  await pool.query(`insert into plans (id, location_id, name, program, amount_cents, interval) values ($1, 'waunakee', $2, 'leadership', 9000, 'monthly')`, [plan, ADP]);
+  await pool.query(`insert into membership_transfers (membership_id, to_plan_id, to_location_id, effective_on, applied_at) values ($1, $2, 'waunakee', $3, null)`, [both.membership, plan, WED]);
+  const team = async (day: string) => result(both, await lesson(day, { title: 'Competition Team Class' }));
+  assert.deepEqual([(await team(TUE)).result, (await team(WED)).reason], ['booked', 'competition_class']);
+  await endMembership(pool, { membershipId: both.membership, endsOn: today, today });
+  assert.deepEqual([(await listed('two plans on one membership'))[0] ?? 0, (await listed('two plans, ended'))[0]], [now[0] - 1, (ended[0] ?? 0) + 1]);
   assert.doesNotMatch(sql, /insert|update|delete|first_name|last_name/i);
 });

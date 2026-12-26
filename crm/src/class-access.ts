@@ -46,7 +46,9 @@ export const LIVE_MEMBERSHIP_SQL = `ms.status::text in ('active', 'past_due', 'h
  * SQL: what student `mm` has on membership `ms`, as one row. `names` are the plan names. The billing
  * lines name the real plan, base and add-ons, also a line that is not joined to a membership yet.
  * Without one, the name on the plan itself. An ended membership has only stopped lines, so there the
- * ones that were still billing in its last month count.
+ * ones that were still billing at the end count: main plans within a month of the main plan that was
+ * due last, and an add-on, a fee, or Fitboxing within a month of that or of the last day. A yearly
+ * add-on is due long after the main plan, and must not hide it.
  *
  * Two students on one membership: a student with a billing line of their own has those lines, and the
  * lines that belong to nobody. A student without one has them all, and then `unclear` is true when
@@ -55,6 +57,7 @@ export const LIVE_MEMBERSHIP_SQL = `ms.status::text in ('active', 'past_due', 'h
 export const PLAN_NAMES_SQL = `(
   with lines as (
     select s.plan_name, s.schedule_status in ('active', 'paused') as going, coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on, '-infinity'::date) as due,
+           not exists (select 1 from class_access_plans c where c.name_key = public.class_name_key(s.plan_name) and c.plan_group in ('competition', 'fee', 'fitboxing')) as main,
            (select x.member_id from membership_members x join members n on n.id = x.member_id
              where x.membership_id = ms.id and (select count(*) from membership_members y where y.membership_id = ms.id) > 1
                and (n.firebase_student_key = 'gymdesk_' || s.gymdesk_member_id
@@ -64,9 +67,12 @@ export const PLAN_NAMES_SQL = `(
      where s.schedule_status in ('active', 'paused', 'cancelled')
        and (s.membership_id = ms.id
          or (s.membership_id is null and s.gymdesk_member_id = ms.gymdesk_member_id and s.location_id = ms.location_id))
+  ), last as (
+    select coalesce(max(due) filter (where main), max(due)) as due from lines
   ), kept as (
     select plan_name, owner from lines
-     where going or (ms.status::text = 'cancelled' and not exists (select 1 from lines where going) and due >= (select max(due) from lines) - 31)
+     where going or (ms.status::text = 'cancelled' and not exists (select 1 from lines where going)
+       and due >= (select case when lines.main then last.due else least(last.due, ms.ends_on) end - 31 from last))
   ), mine as (
     select plan_name, owner from kept
      where owner is null or owner = mm.member_id or not exists (select 1 from kept o where o.owner = mm.member_id)

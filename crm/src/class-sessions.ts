@@ -126,6 +126,8 @@ export async function cancelLockedSession(db: Sql, actor: Actor, sessionId: stri
 /**
  * Puts a canceled class back with the people who were booked. A returned class credit is
  * used again; someone who has no class left on the membership stays off, and is named so staff can act.
+ * Where classes are limited, that is final: the next time the class is canceled and put back, only the
+ * people who were in it then come back.
  * Call lockForRoom() for all the classes first. `limited` is there only where classes are limited by membership.
  */
 export async function restoreLockedSession(db: Sql, actor: Actor, sessionId: string, locationId: string): Promise<{ rebooked: number; notRebooked: string[]; told: { memberId: string; name: string }[]; limited?: true }> {
@@ -156,16 +158,20 @@ export async function restoreLockedSession(db: Sql, actor: Actor, sessionId: str
   const ids = seats.rows.filter(seat => seat.member_id).map(seat => String(seat.member_id));
   const access = await classAccessFor(db, sessionId, ids, true);
   const allowed = access ? await allowedByStaff(db, sessionId, ids) : new Set<string>();
+  const staysOff = async (seat: Row) => {
+    notRebooked.push(String(seat.who));
+    if (access) await db.query(`/* class-access */ update bookings set cancelled_with_class = null where id = $1`, [seat.id]);
+  };
   for (const seat of seats.rows) {
     const student = access?.students.get(String(seat.member_id));
-    if (access && student && !allowed.has(student.id) && decide(student, access.cls).rule) { notRebooked.push(String(seat.who)); continue; }
+    if (access && student && !allowed.has(student.id) && decide(student, access.cls).rule) { await staysOff(seat); continue; }
     if (seat.credit_ledger_id && seat.credit_returned_at) {
       const used = await db.query(
         `update session_credit_ledger set used = used + 1, updated_at = now()
           where id = $1 and used + 1 + expired <= granted + rolled_in`,
         [seat.credit_ledger_id],
       );
-      if (!used.rowCount) { notRebooked.push(String(seat.who)); continue; }
+      if (!used.rowCount) { await staysOff(seat); continue; }
     }
     await db.query(
       `update bookings set status = cancelled_with_class, cancelled_with_class = null, credit_returned_at = null where id = $1`,
