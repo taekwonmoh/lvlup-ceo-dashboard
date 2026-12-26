@@ -21,12 +21,14 @@ import { loadKids, type KidView } from './gn-kids.ts';
 import { clockWords, isDay, isGnLocation, isKind, isTime, KIND_NAMES, KINDS, MOST_SPOTS, plusDays, signUpWords, tidy, type GnLocation, type Kind } from './gn-words.ts';
 import { isUuid, withTx, type Sql } from './query.ts';
 import { isOwnerActor } from './staff-access.ts';
-import { loadVisits } from './gn-visits.ts';
+import { canFinish, loadVisits, stillHereSql, type Visit } from './gn-visits.ts';
 
 export type Day = { on: string; start: string | null; end: string | null };
 export type Session = { id: string; locationId: GnLocation; kind: Kind; name: string; spots: number; status: 'on' | 'canceled'; days: Day[]; from: string; to: string; taken: number };
 export type SessionView = Session & {
   left: number; signUp: string; words: string; missing: { allergies: number; pickup: number; waiver: number }; here: { in: number; pickedUp: number } | null;
+  /** Came last evening and not picked up yet. The list of a night that is over stays open for them. */
+  late: number;
 };
 
 // ---------------------------------------------------------------------------
@@ -75,7 +77,7 @@ export function assertLive(session: Session, today: string): void {
 export const missesAllergies = (kid: KidView) => !kid.allergies.length && !kid.noAllergiesOn;
 
 /** What the page shows for each date: spots left, what is still missing, and who is here today. */
-export async function sessionViews(db: Db, actor: Actor, sessions: Session[], today: string): Promise<SessionView[]> {
+export async function sessionViews(db: Db, actor: Actor, sessions: Session[], today: string, now = new Date()): Promise<SessionView[]> {
   const ids = sessions.map(session => session.id);
   const spots = ids.length ? (await db.query(`select session_id::text as session_id, kid_id::text as kid_id from gn_spots where status = 'on' and session_id = any($1::uuid[])`, [ids])).rows : [];
   const { byKid } = await loadKids(db, actor, today, { kidIds: [...new Set(spots.map(spot => String(spot.kid_id)))] });
@@ -83,6 +85,7 @@ export async function sessionViews(db: Db, actor: Actor, sessions: Session[], to
     // Children, not lines: one who was picked up and came back is here.
     `select session_id::text as session_id, count(*) filter (where is_in)::int as "in", count(*) filter (where not is_in)::int as "pickedUp"
        from (select session_id, kid_id, bool_or(left_at is null) as is_in from gn_visits where session_id = any($1::uuid[]) and on_day = $2 and undone_at is null group by 1, 2) q group by 1`, [ids, today])).rows : [];
+  const late = ids.length ? (await db.query(`select v.session_id::text as session_id, count(distinct v.kid_id)::int as n from gn_visits v where v.session_id = any($1::uuid[]) and ${stillHereSql('$2', '$3')} group by 1`, [ids, today, now])).rows : [];
   return sessions.map(session => {
     const kids = spots.filter(spot => spot.session_id === session.id).map(spot => byKid.get(spot.kid_id)!);
     const day = session.status === 'on' && session.days.some(one => one.on === today);
@@ -92,6 +95,7 @@ export async function sessionViews(db: Db, actor: Actor, sessions: Session[], to
       ...signUpWords(session.taken, session.spots, { canceled: session.status === 'canceled', over: session.to < today }),
       missing: { allergies: kids.filter(missesAllergies).length, pickup: kids.filter(kid => !kid.pickup.length).length, waiver: kids.filter(kid => !kid.waiver.on).length },
       here: day ? { in: visit?.in ?? 0, pickedUp: visit?.pickedUp ?? 0 } : null,
+      late: late.find(row => row.session_id === session.id)?.n ?? 0,
     };
   });
 }
@@ -106,7 +110,7 @@ export const withSession = (actor: Actor, id: string, today: string) => async (d
 export const sessionMay = (actor: Actor) => ({ addDate: isManager(actor), addKid: isDesk(actor), spots: true });
 
 export async function listSessions(ctx: Ctx): Promise<Answer> {
-  const { pool, actor, sides, search, today } = ctx;
+  const { pool, actor, sides, search, today, now } = ctx;
   const asked = search.get('locationId');
   // No side and no location is the Go Ninja side: there is nothing else on this path.
   const mine = asked && asked !== 'all' && readSide(search) !== 'goninja' ? [myLocation(actor, asked)] : sideSchools(actor, readSide(search) ?? 'goninja', asked);
@@ -117,9 +121,10 @@ export async function listSessions(ctx: Ctx): Promise<Answer> {
   const from = search.get('from') || today, to = search.get('to') || plusDays(isDay(from) ? from : today, 400);
   if (!isDay(from) || !isDay(to) || to < from || plusDays(from, 800) < to) throw refuse(400, 'bad_date', 'Choose up to two years.');
   const rows = (await pool.query(
-    `${SESSION} where s.location_id = any($1::text[]) and s.kind = any($2::text[]) and d.last_day::date >= $3::date and d.first_day::date <= $4::date
-      order by d.first_day, s.location_id, s.name, s.id limit 500`, [places, kinds.length ? kinds : [...KINDS], from, to])).rows.map(sessionOf);
-  return { status: 200, body: { today, may: sessionMay(actor), sessions: await sessionViews(pool, actor, rows, today) } };
+    `${SESSION} where s.location_id = any($1::text[]) and s.kind = any($2::text[]) and d.first_day::date <= $4::date
+        and (d.last_day::date >= $3::date or ($3::date = $5::date and exists (select 1 from gn_visits v where v.session_id = s.id and ${stillHereSql('$5', '$6')})))
+      order by d.first_day, s.location_id, s.name, s.id limit 500`, [places, kinds.length ? kinds : [...KINDS], from, to, today, now])).rows.map(sessionOf);
+  return { status: 200, body: { today, may: sessionMay(actor), sessions: await sessionViews(pool, actor, rows, today, now) } };
 }
 
 // ---------------------------------------------------------------------------
@@ -187,7 +192,7 @@ export async function rosterRows(db: Db, actor: Actor, today: string, sessionId:
 }
 
 export async function roster(ctx: Ctx, id: string): Promise<Answer> {
-  const { pool, actor, search, today } = ctx;
+  const { pool, actor, search, today, now } = ctx;
   const session = await mySession(ctx, id);
   const days = session.days.map(day => day.on), asked = search.get('on');
   if (asked && !days.includes(asked)) throw refuse(400, 'bad_date', 'This camp is not on that day.');
@@ -196,12 +201,14 @@ export async function roster(ctx: Ctx, id: string): Promise<Answer> {
     `select p.id::text as id, p.off_by, p.off_at, p.off_reason, coalesce(m.first_name, k.first_name) as first_name, coalesce(m.last_name, k.last_name) as last_name
        from gn_spots p join gn_kids k on k.id = p.kid_id left join members m on m.id = k.member_id where p.session_id = $1 and p.status = 'off' order by p.off_at desc, p.id`, [id])).rows;
   const name = await staffNames(pool, off.map(row => row.off_by));
+  const kids = await rosterRows(pool, actor, today, id, on), live = session.status === 'on';
   return {
     status: 200,
     body: {
-      session: await sessionView(pool, actor, id, today), on, canCheckIn: session.status === 'on' && on === today,
+      session: await sessionView(pool, actor, id, today), on, canCheckIn: live && on === today,
+      canPickUp: live && canFinish(kids.map(row => row.kid.visit as Visit | null).filter(visit => visit !== null), on, { today, now }),
       may: { spots: true, addKid: isDesk(actor), same: isDesk(actor), editDate: isManager(actor), facts: true, takeOffMayNot: isManager(actor), cancelDate: isManager(actor), paidOther: isOwnerActor(actor) },
-      kids: await rosterRows(pool, actor, today, id, on),
+      kids,
       off: off.map(row => ({ spotId: row.id, name: `${row.first_name} ${row.last_name}`.trim(), by: name(row.off_by), at: row.off_at ? new Date(row.off_at).toISOString() : null, reason: row.off_reason || '' })),
       changes: await spotChanges(pool, id, 20),
     },

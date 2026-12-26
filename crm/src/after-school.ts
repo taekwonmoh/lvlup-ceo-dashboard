@@ -6,6 +6,8 @@
  * The list is every student on a live After School membership, with what is on file for safety
  * and who is here. The weekly price and the next bill show only on a login that may see
  * billing. Nothing here charges or changes a bill.
+ * `camp` is the camp in Waunakee that day. There is no After School then, so nobody "comes today",
+ * and a child who was checked in anyway stays on the list.
  */
 import { canSeeStatements } from './family-scope.ts';
 import { isGoNinjaAfterschool } from './billing.ts';
@@ -53,10 +55,17 @@ export async function afterSchoolStudents(db: Db, on: string, memberId: string |
   return [...students.values()];
 }
 
+/** The Go Ninja camp in Waunakee on `on`: a no-school day or a camp week. Then there is no After School. */
+async function campOn(db: Db, on: string): Promise<{ id: string; name: string } | null> {
+  return (await db.query(
+    `select s.id::text as id, s.name from gn_sessions s join gn_session_days d on d.session_id = s.id
+      where s.location_id = $1 and s.kind in ('no_school_day', 'summer_week') and s.status = 'on' and d.on_day = $2 order by s.kind, s.created_at, s.id limit 1`, [AFTER_SCHOOL_AT, on])).rows[0] as { id: string; name: string } ?? null;
+}
+
 type Row = KidView & { comesToday: boolean; startsOn: string | null; startsLater: boolean; lastDay: string | null; tuition: Tuition | null };
 
 export async function afterSchool(ctx: Ctx): Promise<Answer> {
-  const { pool, actor, search, today } = ctx;
+  const { pool, actor, sides, search, today } = ctx;
   needAfterSchool(ctx, search.get('locationId') || AFTER_SCHOOL_AT);
   const on = search.get('on') || today;
   if (!isDay(on) || on > today || on < plusDays(today, -60)) throw refuse(400, 'bad_date', 'Choose today or one of the last 60 days.');
@@ -64,7 +73,9 @@ export async function afterSchool(ctx: Ctx): Promise<Answer> {
   const visits = await loadVisits(pool, { on, sessionId: null });
   // A child who was here stays on that day's list, also when the membership ended since.
   const { byKid, byMember } = await loadKids(pool, actor, today, { memberIds: students.map(student => student.memberId), kidIds: [...visits.keys()], twins: true });
-  const money = canSeeStatements(actor), weekday = WEEKDAYS[weekdayOf(on) - 1];
+  const camp = sides.camps.includes(AFTER_SCHOOL_AT) ? await campOn(pool, on) : null;
+  // Nothing on file about days is every school day, Monday to Friday.
+  const money = canSeeStatements(actor), weekday = camp ? undefined : WEEKDAYS[weekdayOf(on) - 1];
   const kids: Row[] = students.map(student => {
     const kid = byMember.get(student.memberId)!;
     const startsLater = !!student.startsOn && student.startsOn > on;
@@ -81,7 +92,7 @@ export async function afterSchool(ctx: Ctx): Promise<Answer> {
   return {
     status: 200,
     body: {
-      locationId: AFTER_SCHOOL_AT, on, canCheckIn: on === today, count: kids.filter(kid => !kid.startsLater).length,
+      locationId: AFTER_SCHOOL_AT, on, camp, canCheckIn: on === today, count: kids.filter(kid => !kid.startsLater).length,
       here: lines.filter(visit => !visit.leftAt).length, pickedUp: lines.filter(visit => visit.leftAt).length,
       may: { facts: true, same: isDesk(actor), takeOffMayNot: isManager(actor), money }, kids,
     },

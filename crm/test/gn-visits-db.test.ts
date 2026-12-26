@@ -127,7 +127,7 @@ test('undo keeps both lines, and only today', async () => {
   assert.deepEqual([...code(await ask(front, 'POST', `visits/${visit.id}/undo`, { what: 'here' }))], [409, 'changed']);
   assert.equal((await here(spotId)).status, 201);
   assert.equal((await lines()).length, 3);
-  await pool.query(`update gn_visits set on_day = on_day - 1 where undone_at is null`);
+  await pool.query(`update gn_visits set on_day = on_day - 1, arrived_at = arrived_at - interval '1 day' where undone_at is null`);
   const today = (await lines())[2].id;
   for (const [path, body] of [['undo', { what: 'here' }], ['left', { name: 'Jordan Sample' }]] as const) assert.deepEqual(code(await ask(front, 'POST', `visits/${today}/${path}`, body)), [409, 'day_over']);
 });
@@ -217,4 +217,31 @@ test('"Dad" cannot go on the "may NOT pick up" list, and the page says what to d
     assert.match(words(said), /first and last name.*cannot stop anybody.*“Other note”\. Nothing was saved\./);
   }
   assert.equal((await put([{ name: 'Uncle Pat Example' }])).status, 200);
+});
+
+test('Parent Night Out ends after midnight: the list stays, the child is picked up and that can be undone, and nobody is checked in', async () => {
+  const on = '2027-02-13', evening = new Date('2027-02-14T03:00:00Z'), after = new Date('2027-02-14T06:05:00Z'), morning = new Date('2027-02-14T16:00:00Z');
+  const night = await addDate({ on: [on], kind: 'parent_night_out', name: 'Parent Night Out' });
+  const [avery, blake] = [await putKid(night, { first_name: 'Avery' }), await putKid(night, { first_name: 'Blake' })];
+  const visits = [];
+  for (const kid of [avery, blake]) {
+    const made = await here(kid.spotId, front, evening);
+    assert.equal(made.status, 201);
+    // The database writes the real time. These two came at 9 PM.
+    await pool.query(`update gn_visits set arrived_at = $2 where id = $1`, [made.body.visit.id, evening]);
+    visits.push(made.body.visit.id);
+  }
+  const list = async (now: Date) => (await ask(front, 'GET', 'sessions?side=goninja', {}, now)).body.sessions.map((one: any) => [one.id, one.late, one.here]);
+  const roster = async (now: Date) => { const { body } = await ask(front, 'GET', `sessions/${night}`, {}, now); return [body.on, body.canCheckIn, body.canPickUp]; };
+  assert.deepEqual([await list(evening), await roster(evening)], [[[night, 0, { in: 2, pickedUp: 0 }]], [on, true, true]]);
+  assert.deepEqual([await list(after), await roster(after)], [[[night, 2, null]], [on, false, true]]);
+  const gone = await ask(front, 'POST', `visits/${visits[0]}/left`, { name: 'Jordan Sample' }, after);
+  assert.equal(gone.status, 200, JSON.stringify(gone.body));
+  assert.deepEqual([(await list(after))[0][1], await roster(after)], [1, [on, false, true]]);
+  const undone = await ask(front, 'POST', `visits/${visits[0]}/undo`, { what: 'left' }, after);
+  assert.deepEqual([undone.status, undone.body.visit.leftAt], [200, null]);
+  assert.equal((await ask(front, 'POST', `visits/${undone.body.visit.id}/left`, { name: 'Jordan Sample' }, after)).status, 200);
+  assert.deepEqual(code(await here(avery.spotId, front, after)), [409, 'not_today']);
+  assert.deepEqual(code(await ask(front, 'POST', `visits/${visits[1]}/left`, { name: 'Jordan Sample' }, new Date('2027-02-14T15:01:00Z'))), [409, 'day_over']);
+  assert.deepEqual([await list(morning), await roster(morning)], [[], [on, false, false]]);
 });

@@ -3,9 +3,10 @@
  *
  *   POST /v1/goninja/visits             Here
  *   POST /v1/goninja/visits/:id/left    Picked up, by whom
- *   POST /v1/goninja/visits/:id/undo    a mistake, today only
+ *   POST /v1/goninja/visits/:id/undo    a mistake, the same day only
  *
- * The day is always today, by the server. Each line says which login pressed it. An undo closes
+ * The day is always today, by the server. Parent Night Out can end after midnight, so a child who
+ * came last evening can still be picked up, and that can be undone, for LATE_HOURS. Each line says which login pressed it. An undo closes
  * the line and, for a pick up, writes a new one with the same arrival, so both stay.
  * A child who was picked up and comes back the same day gets a second line. The page shows the
  * newest one, with the earlier ones under it, and asks before it starts another.
@@ -15,7 +16,7 @@
 import { afterSchoolStudents } from './after-school.ts';
 import { GnRefusal, needAfterSchool, needCamps, notFound, refuse, staffNames, type Answer, type Ctx, type Db } from './gn-access.ts';
 import { kidOfStudent, loadKid, lockLiveKid, type KidView } from './gn-kids.ts';
-import { AFTER_SCHOOL_AT, clockWords, closeTo, nameWords, sameName, tidy } from './gn-words.ts';
+import { AFTER_SCHOOL_AT, clockWords, closeTo, nameWords, plusDays, sameName, tidy } from './gn-words.ts';
 import { isUuid, withTx, type Sql } from './query.ts';
 
 export type Visit = { id: string; arrivedAt: string; arrivedBy: string; leftAt: string | null; pickedUpBy: string | null; how: string | null; releasedBy: string | null; idChecked: string[]; /** Here and picked up before this one, the same day. */ earlier: Visit[] };
@@ -46,6 +47,10 @@ export async function loadVisits(db: Db, input: { on: string; sessionId: string 
   return new Map([...byKid].map(([kidId, lines]) => [kidId, newest(lines)]));
 }
 
+/** Whether the lines of `on` can still be finished: today, or last evening while somebody who came then is not long here. */
+export const canFinish = (visits: Iterable<Visit>, on: string, when: Pick<Ctx, 'today' | 'now'>): boolean =>
+  on === when.today || [...visits].some(visit => isOpen({ on_day: on, arrived_at: visit.arrivedAt }, when));
+
 /** What counts now for the same child, day, and program. */
 async function current(db: Db, row: VisitRow): Promise<Visit | null> {
   const lines = await views(db, (await db.query(
@@ -53,6 +58,13 @@ async function current(db: Db, row: VisitRow): Promise<Visit | null> {
   return lines.length ? newest(lines) : null;
 }
 const currentOf = async (db: Db, id: string): Promise<Visit | null> => current(db, (await db.query(`${VISIT} where v.id = $1`, [id])).rows[0]);
+
+const LATE_HOURS = 12;
+/** SQL: a child who came yesterday, not long ago, and was not picked up. $today and $now are the parameters. */
+export const stillHereSql = (today: string, now: string) => `v.undone_at is null and v.left_at is null and v.on_day = ${today}::date - 1 and v.arrived_at > ${now}::timestamptz - interval '${LATE_HOURS} hours'`;
+/** Whether a line can still be finished or undone: today's, and last evening's until some hours after midnight. */
+const isOpen = (row: VisitRow, { today, now }: Pick<Ctx, 'today' | 'now'>): boolean =>
+  row.on_day === today || (row.on_day === plusDays(today, -1) && +now - +new Date(row.arrived_at) < LATE_HOURS * 3_600_000);
 
 const changed = (row: VisitRow) => new GnRefusal(409, 'changed', 'Somebody else changed this just now. Look again.', async db => ({ visit: await current(db, row) }));
 
@@ -161,7 +173,7 @@ export async function pickedUp(ctx: Ctx, id: string): Promise<Answer> {
       const [was] = await views(client, [row]);
       throw new GnRefusal(409, 'already_picked_up', `${kid.first} was already picked up at ${clockWords(new Date(was.leftAt!), now)} by ${was.pickedUpBy}. ${was.releasedBy} saved it.`, async () => ({ visit: was }));
     }
-    if (row.on_day !== today) throw refuse(409, 'day_over', 'This was another day. It cannot be changed here.');
+    if (!isOpen(row, ctx)) throw refuse(409, 'day_over', 'This was another day. It cannot be changed here.');
     const { name, how, idChecked } = whoIsHere(kid, body.name, body.parentSaidYes === true, body.isNot);
     await client.query(`update gn_visits set left_at = clock_timestamp(), picked_up_by = $2, picked_up_how = $3, released_by = $4, id_checked = $5 where id = $1`, [id, name, how, actor.email, idChecked.length ? idChecked : null]);
   });
@@ -176,7 +188,7 @@ export async function undoVisit(ctx: Ctx, id: string): Promise<Answer> {
   await withTx(pool, async client => {
     const row = await lockVisit(client, visit);
     if (row.undone_at) throw changed(row);
-    if (row.on_day !== today) throw refuse(409, 'day_over', 'This was another day. It cannot be undone here.');
+    if (!isOpen(row, ctx)) throw refuse(409, 'day_over', 'This was another day. It cannot be undone here.');
     if (what === 'left' && !row.left_at) throw changed(row);
     if (what === 'here' && row.left_at) throw refuse(409, 'undo_left_first', `${(await loadKid(client, actor, today, row.kid_id)).first} was picked up. Undo that first.`);
     if (what === 'left' && (await current(client, row))?.id !== row.id) throw refuse(409, 'came_back', `${(await loadKid(client, actor, today, row.kid_id)).first} came back after this and was checked in again. Undo that first.`);
