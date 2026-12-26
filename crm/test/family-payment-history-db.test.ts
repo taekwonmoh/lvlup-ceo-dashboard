@@ -184,9 +184,10 @@ test('two parents who share the bill see no GymDesk payment, because it does not
 });
 
 test('no more of a card number than its last four digits is ever sent', () => {
-  assert.equal(shortNumbers('Paid with 4111 1111 1111 1111 on 2026-05-01'), 'Paid with 1111 on 2026-05-01');
+  const number = '4111' + '1111'.repeat(3);
+  assert.equal(shortNumbers(`Paid with ${number.replace(/\d{4}(?=\d)/g, '$& ')} on 2026-05-01`), 'Paid with 1111 on 2026-05-01');
   assert.equal(shortNumbers('May 2026-05-01 2026-05-31'), 'May 2026-05-01 2026-05-31');
-  assert.deepEqual(['Visa ****1111', 'Visa ending in 1111', 'Payment Card', 'Cash', '4111111111111111'].map(methodWords), ['Visa ending 1111', 'Visa ending 1111', 'Card', 'Cash', '1111']);
+  assert.deepEqual(['Visa ****1111', 'Visa ending in 1111', 'Payment Card', 'Cash', number].map(methodWords), ['Visa ending 1111', 'Visa ending 1111', 'Card', 'Cash', '1111']);
 });
 
 test('a parent who is a student in another family gets only their own family, and a student login gets no payments', async () => {

@@ -542,7 +542,7 @@ async function listRadar(pool: Sql, actor: Actor, search: URLSearchParams, env: 
   // Who to call. The same parent the check-in message goes to, and a login that opens this list can read it on the profile.
   const families = new Map(scanned.map(row => [row.id, row.familyId]));
   const parents = await payingParents(pool as unknown as SqlPool, [...new Set(shown.flatMap(row => families.get(row.memberId) || []))]);
-  const visible = shown.map(row => { const parent = parents.get(families.get(row.memberId) || ''); return { ...row, contact: parent?.phone ? { name: parent.name, phone: parent.phone } : null }; });
+  const visible = shown.map(row => { const parent = parents.get(families.get(row.memberId) || ''); return { ...row, contact: parent?.phone ? { name: parent.name, phone: parent.phone, ...(parent.noTexts ? { noTexts: true } : {}) } : null }; });
   return {
     status: 200,
     body: {

@@ -123,15 +123,15 @@
       (bill.followupNote ? '<p class="fp-note"><span class="meta">Last note</span> ' + esc(bill.followupNote) + '</p>' : '') + actsHtml(ctx, bill, links, open) + '</div>';
   }
 
-  /** The parent who pays. Call opens the phone, and Text opens a message for you to write. Neither sends anything. */
+  /** The parent who pays, with the number to call. Text opens a message for you to write, sent from the school's own number. */
   function contactHtml(ctx, card) {
     var esc = ctx.esc;
     var who = card.contact;
     if (!who || !(who.phone || who.email)) return '';
-    var digits = String(who.phone || '').replace(/[^\d+]/g, '');
-    return '<div class="fp-contact"><div><strong>' + esc(who.name || 'Parent') + '</strong><div class="meta">' + esc([phoneText(who.phone), who.phone ? '' : who.email].filter(Boolean).join(' · ')) + (who.noTexts ? ' · asked not to be texted' : '') + '</div></div><div class="fp-reach">' +
-      (digits ? '<a class="big" href="tel:' + esc(digits) + '" aria-label="Call ' + esc(who.name || 'the parent') + '">Call</a>' : '') +
-      (digits && !who.noTexts && card.memberId && ctx.can && ctx.can('messaging') ? '<button type="button" class="big" data-act="compose-member" data-id="' + esc(card.memberId) + '" data-channel="text">Text</button>' : '') + '</div></div>';
+    var student = card.bills.filter(function (bill) { return bill.memberId === card.memberId; })[0];
+    var text = who.phone && !who.noTexts && card.memberId && ctx.can && ctx.can('messaging');
+    return '<div class="fp-contact"><div><strong>' + esc(who.name || 'Parent') + '</strong><div class="meta">' + esc([phoneText(who.phone), who.phone ? '' : who.email].filter(Boolean).join(' · ')) + (who.noTexts ? ' · asked not to be texted' : '') + '</div></div>' +
+      (text ? '<div class="fp-reach"><button type="button" class="big" data-act="compose-member" data-id="' + esc(card.memberId) + '" data-name="' + esc((student && student.memberName) || card.names) + '" data-channel="text" aria-label="Text ' + esc(who.name || 'the parent') + '">Text</button></div>' : '') + '</div>';
   }
 
   function cardHtml(ctx, card, links) {

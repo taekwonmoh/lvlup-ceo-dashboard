@@ -174,7 +174,7 @@
     return '<div class="pos-newcard" role="group" aria-label="New card">' +
       (ask.walkIn ? '<div class="pc-row">' + field(ctx, 'pc-name', 'Name', 'maxlength="80" value="' + ctx.esc(ask.name || '') + '"' + stop) +
         field(ctx, 'pc-email', 'Email for the receipt', 'type="email" inputmode="email" autocapitalize="none" maxlength="200" placeholder="Optional"' + stop) + '</div>' : '') +
-      field(ctx, 'pc-num', 'Card number', 'inputmode="numeric" maxlength="23" placeholder="0000 0000 0000 0000"' + stop) +
+      field(ctx, 'pc-num', 'Card number', 'inputmode="numeric" maxlength="23" placeholder="1234 1234 1234 1234"' + stop) +
       '<div class="pc-row">' + field(ctx, 'pc-exp', 'Expires', 'inputmode="numeric" maxlength="9" placeholder="MM/YY"' + stop) +
       field(ctx, 'pc-cvv', 'Security code', 'inputmode="numeric" maxlength="4" placeholder="3 or 4 digits"' + stop) + '</div>' +
       (ask.offerSave ? '<label class="check pc-save"><input type="checkbox" id="pc-save"' + stop + '> Save this card for the family</label>' : '') +

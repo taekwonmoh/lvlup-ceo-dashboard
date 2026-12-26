@@ -1339,6 +1339,7 @@
       api: uiLib.api,
       render: render,
       toast: toast,
+      can: can,
       schoolId: function () { return currentScope() || 'all'; },
     };
   }
@@ -11021,7 +11022,7 @@
     if (act === 'compose-member') {
       var memberId = el.getAttribute('data-id');
       var member = findPerson(memberId);
-      var memberName = member ? (((member.first || member.firstName || '') + ' ' + (member.last || member.lastName || '')).trim() || memberId) : memberId;
+      var memberName = member ? (((member.first || member.firstName || '') + ' ' + (member.last || member.lastName || '')).trim() || memberId) : el.getAttribute('data-name') || memberId;
       openQuickCompose({
         channel: el.getAttribute('data-channel') === 'email' ? 'email' : 'sms',
         replace: true,

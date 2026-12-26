@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import { full, ok } from './live-desk-fixtures.ts';
 import { bootDesk, type Reply } from './live-desk-harness.ts';
 
-const TEL = ['t', 'e', 'l'].join('') + ':';
 type Special = (path: string, body: any, method: string, query: URLSearchParams) => Reply | undefined;
 async function open(hash: string, special: Special = () => undefined, me: Record<string, unknown> = {}) {
   const asked: string[] = [];
@@ -254,7 +253,7 @@ test('Payments to fix: one card for each family, and both old links open it', as
   const page = await fixDesk('#failed-payments');
   assert.match(page.text(), /3 families · \$154\.50 past due/);
   assert.match(page.text(), /Declined \(1\).*Avery Sample, Blair Sample \$154\.50.*Pat Payer \(555\) 555-0101.*The bank declined this card\. Next try Dec 29.*Last note Left a voicemail\..*Card expired \(1\).*Drew Later.*Needs a look \(1\).*Casey Other/);
-  assert.match(page.html(), new RegExp('<a class="big" href="' + TEL + '5555550101" aria-label="Call Pat Payer">Call</a>'));
+  assert.doesNotMatch(page.html(), /<a [^>]*>Call|href="t/, 'the number is only words');
   // Two families can be texted. The third asked not to be.
   assert.equal((page.html().match(/data-act="compose-member"/g) || []).length, 2);
   assert.match(page.text(), /GymDesk could not collect \(1, \$77\.00\)/);
@@ -309,7 +308,9 @@ test('Radar opens on the school at the top, follows it, and shows twenty at a ti
   assert.equal(shown(), 20);
   assert.doesNotMatch(page.text(), /Quiet 1 waunakee/);
   assert.match(page.text(), /45 All at-risk.*20 of 45/);
-  assert.match(page.html(), new RegExp('href="' + TEL + '5555550101" aria-label="Call Pat Payer">Call<'));
+  assert.match(page.text(), /Pat Payer · \(555\) 555-0101/);
+  assert.equal((page.html().match(/data-act="compose-member"/g) || []).length, 1, 'only the parent with a number');
+  assert.doesNotMatch(page.html(), /<a [^>]*>Call|href="t/, 'the number is only words');
   await page.click('rr-more');
   assert.equal(shown(), 40);
   await page.click('rr-more');

@@ -173,10 +173,19 @@
     state.shown = PAGE;
   }
 
-  /** Opens the phone. It sends nothing. */
-  function callHtml(ctx, item) {
-    var digits = String((item.contact && item.contact.phone) || '').replace(/[^\d+]/g, '');
-    return digits ? '<a href="tel:' + esc(ctx, digits) + '" aria-label="Call ' + esc(ctx, item.contact.name || item.name) + '">Call</a>' : '';
+  /** The parent to call. The number is only words, because a text always goes out from the CRM. */
+  function parentLine(ctx, item) {
+    var who = item.contact;
+    if (!who || !who.phone) return '';
+    var digits = String(who.phone).replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '');
+    var phone = digits.length === 10 ? '(' + digits.slice(0, 3) + ') ' + digits.slice(3, 6) + '-' + digits.slice(6) : String(who.phone);
+    return '<div class="rr-meta">' + esc(ctx, [who.name || 'Parent', phone, who.noTexts ? 'asked not to be texted' : ''].filter(Boolean).join(' · ')) + '</div>';
+  }
+
+  /** Opens a message for you to write. It sends nothing by itself. */
+  function textHtml(ctx, item) {
+    return item.contact && item.contact.phone && !item.contact.noTexts && ctx.can && ctx.can('messaging')
+      ? '<button type="button" data-act="compose-member" data-id="' + esc(ctx, item.memberId) + '" data-name="' + esc(ctx, item.name) + '" data-channel="text">Text</button>' : '';
   }
 
   function page(ctx) {
@@ -226,9 +235,10 @@
       html += '<div class="rr-badges">' + (one ? '' : '<span class="rr-badge">' + esc(ctx, item.schoolLabel) + '</span>') + '<span class="rr-badge ' + esc(ctx, item.risk) + '">' + esc(ctx, item.riskLabel) + '</span></div></div>';
       html += '<div class="rr-meta">' + (item.lastCheckinOn ? 'Last class ' + esc(ctx, pretty(item.lastCheckinOn)) + ' · ' + item.daysSince + ' days ago' : 'No check-ins yet') + '</div>';
       html += '<div class="rr-meta">' + esc(ctx, outreachLine(item)) + (item.snoozedUntil ? ' · Snoozed until ' + esc(ctx, pretty(item.snoozedUntil)) : '') + '</div>';
+      html += parentLine(ctx, item);
       html += '<div class="rr-acts">';
       var open = state.more[item.memberId] === true;
-      html += '<button type="button" class="primary" data-act="rr-send" data-id="' + esc(ctx, item.memberId) + '">Send Check-In Message</button>' + callHtml(ctx, item);
+      html += '<button type="button" class="primary" data-act="rr-send" data-id="' + esc(ctx, item.memberId) + '">Send Check-In Message</button>' + textHtml(ctx, item);
       if (ctx.live) html += '<button type="button" data-act="open-member" data-id="' + esc(ctx, item.memberId) + '" data-name="' + esc(ctx, item.name) + '" data-school="' + esc(ctx, item.locationId) + '">Open profile</button>';
       html += '<button type="button" data-act="rr-row-more" data-id="' + esc(ctx, item.memberId) + '" aria-expanded="' + open + '">' + (open ? 'Less' : 'More') + '</button>';
       if (open) {

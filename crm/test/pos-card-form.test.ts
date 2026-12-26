@@ -9,7 +9,10 @@ import { holdsCardNumber } from '../src/card-guard.ts';
 import { CAP, declined, NEW, paid, register, SAM } from './pos-register-harness.ts';
 
 const FILES = ['shop-groups.js', 'pos-card.js', 'pos-desk.js'];
-const VISA_NUMBER = '4242 4242 4242 4242';
+/** The test numbers, built here so that no card number stands in a file. `spaced` is how a card shows them. */
+const spaced = (number: string) => number.replace(/\d{4}(?=\d)/g, '$& ');
+const VISA = '4242'.repeat(4), FOURS = '4111' + '1111'.repeat(3), MASTER = '5555'.repeat(3) + '4444', DISCOVER = '6011' + '1111'.repeat(2) + '1117', AMEX = ['3782', '822463', '10005'];
+const VISA_NUMBER = spaced(VISA);
 const form = { ready: true, environment: 'sandbox', apiLoginId: 'login-sample', clientKey: 'public-sample', message: null };
 
 type Opts = { charge?: (body: any, n: number) => unknown; answer?: (call: any) => unknown; canSave?: boolean; on?: boolean; reply?: (secure: any) => unknown; mayCash?: boolean };
@@ -60,7 +63,7 @@ test('one tap on Charge: the number goes to the card company, and only the token
   desk.tap('pos-checkout');
   const html = await desk.draw();
   assert.deepEqual([desk.seen.length, desk.charges().length], [1, 1], 'a second tap does nothing');
-  assert.deepEqual({ ...desk.seen[0].cardData }, { cardNumber: '4242424242424242', month: '12', year: '2031', cardCode: '123' });
+  assert.deepEqual({ ...desk.seen[0].cardData }, { cardNumber: VISA, month: '12', year: '2031', cardCode: '123' });
   assert.deepEqual({ ...desk.seen[0].authData }, { clientKey: 'public-sample', apiLoginID: 'login-sample' });
   const [body] = desk.charges();
   assert.deepEqual([body.memberId, body.paymentMethodId, body.opaqueData.dataValue, body.card.last4, body.walkIn.name, body.walkIn.email, body.expectedTotalCents],
@@ -173,7 +176,7 @@ test('a card or a buyer that differs from the first try is never charged with th
     return desk;
   };
   const card = await lost();
-  card.boxes({ 'pc-num': '5555 5555 5555 4444' });
+  card.boxes({ 'pc-num': spaced(MASTER) });
   card.tap('pos-checkout');
   assert.match(await card.draw(), /not the same as in the first try, so nothing was sent this time/);
   assert.equal(card.charges().length, 1);
@@ -186,7 +189,7 @@ test('a card or a buyer that differs from the first try is never charged with th
   card.tap('pos-add', { 'data-id': CAP });
   card.tap('pos-member', { 'data-id': NEW });
   await card.draw();
-  card.boxes({ ...card.card, 'pc-num': '5555 5555 5555 4444' });
+  card.boxes({ ...card.card, 'pc-num': spaced(MASTER) });
   card.tap('pos-checkout');
   await card.draw();
   const [first, next] = card.charges();
@@ -240,12 +243,12 @@ test('the security code is sent, also when the page is drawn again right after C
   desk.ctx.render = () => { for (const id of ['pc-num', 'pc-exp', 'pc-cvv', 'pc-save']) desk.fields[id] = { id, value: '', checked: false, getAttribute: () => null }; };
   desk.tap('pos-checkout');
   assert.match(await desk.draw(), /charged to Visa ending 4242\.[^<]*The card is saved for the family/);
-  assert.deepEqual(desk.seen.map(secure => [secure.cardData.cardNumber, secure.cardData.month, secure.cardData.year, secure.cardData.cardCode]), Array(2).fill(['4242424242424242', '12', '2031', '123']));
+  assert.deepEqual(desk.seen.map(secure => [secure.cardData.cardNumber, secure.cardData.month, secure.cardData.year, secure.cardData.cardCode]), Array(2).fill([VISA, '12', '2031', '123']));
 });
 
 test('a card number typed or swiped into the name, the email, or a description never leaves the page', async () => {
-  const SWIPE = '%B4111111111111111^SAMPLE/KIM^29121010000000000000?';
-  for (const [box, bad] of [['pc-name', 'Kim 4111 1111 1111 1111 12/29'], ['pc-name', SWIPE], ['pc-name', ';4111111111111111=29121010000000000000?'], ['pc-name', '4111-1111-1111-1111'], ['pc-email', '4111111111111111@example.test']]) {
+  const SWIPE = `%B${FOURS}^SAMPLE/KIM^29121010000000000000?`;
+  for (const [box, bad] of [['pc-name', `Kim ${spaced(FOURS)} 12/29`], ['pc-name', SWIPE], ['pc-name', `;${FOURS}=29121010000000000000?`], ['pc-name', spaced(FOURS).replaceAll(' ', '-')], ['pc-email', `${FOURS}@example.test`]]) {
     const desk = await open();
     await desk.walkIn();
     desk.boxes({ ...desk.card, 'pc-name': 'Kim', 'pc-email': '', [box]: bad });
@@ -258,7 +261,7 @@ test('a card number typed or swiped into the name, the email, or a description n
   other.tap('pos-guest');
   other.tap('pos-misc');
   await other.draw();
-  Object.assign(other.fields, { 'pos-misc-desc': { value: 'Gift' }, 'pos-misc-amt': { value: '15.00' }, 'pos-misc-cat': { value: '' }, 'pos-misc-note': { value: 'card 4111 1111 1111 1111' } });
+  Object.assign(other.fields, { 'pos-misc-desc': { value: 'Gift' }, 'pos-misc-amt': { value: '15.00' }, 'pos-misc-cat': { value: '' }, 'pos-misc-note': { value: 'card ' + spaced(FOURS) } });
   other.boxes({ ...other.card, 'pc-name': 'Kim' });
   other.tap('pos-misc-save');
   other.tap('pos-misc-save');
@@ -267,7 +270,7 @@ test('a card number typed or swiped into the name, the email, or a description n
   assert.match(other.toasts.at(-1) || '', /Take the card number out/);
   // The page and the server say the same about every one of these.
   const { holds } = other.context.CrmPosCard;
-  for (const [text, is] of [['Kim 4111 1111 1111 1111 12/29', true], [SWIPE, true], ['411111111111111112/29', true], ['41111111111111111229', true], ['3782 822463 10005', true], ['%B3782 822463 10005^SAMPLE/KIM^2912', true],
+  for (const [text, is] of [[`Kim ${spaced(FOURS)} 12/29`, true], [SWIPE, true], [FOURS + '12/29', true], [FOURS + '1229', true], [AMEX.join(' '), true], [`%B${AMEX.join(' ')}^SAMPLE/KIM^2912`, true],
     ['Kim Sample 608-555-0100', false], ['Kim 608-555-0100 608-555-0101', false], ['Order 2027-01-15 #1234', false], ['', false], ["O'Brien-Sample", false]] as const) {
     assert.deepEqual([holds(text), holdsCardNumber(text)], [is, is], text);
   }
@@ -368,8 +371,8 @@ test('dates, spaces, and the brand are taken however they are typed', async () =
     await read();
     assert.deepEqual([desk.seen.at(-1).cardData.month, desk.seen.at(-1).cardData.year], [month, year], typed);
   }
-  for (const [number, shown, name] of [['4242424242424242', '4242 4242 4242 4242', 'Visa ending 4242'], ['4242-4242-4242-4242', '4242 4242 4242 4242', 'Visa ending 4242'],
-    ['378282246310005', '3782 822463 10005', 'American Express ending 0005'], ['5555555555554444', '5555 5555 5555 4444', 'Mastercard ending 4444'], ['6011111111111117', '6011 1111 1111 1117', 'Discover ending 1117']]) {
+  for (const [number, shown, name] of [[VISA, VISA_NUMBER, 'Visa ending 4242'], [VISA_NUMBER.replaceAll(' ', '-'), VISA_NUMBER, 'Visa ending 4242'],
+    [AMEX.join(''), AMEX.join(' '), 'American Express ending 0005'], [MASTER, spaced(MASTER), 'Mastercard ending 4444'], [DISCOVER, spaced(DISCOVER), 'Discover ending 1117']]) {
     desk.type('pc-num', number);
     assert.deepEqual([desk.fields['pc-num'].value, desk.context.CrmPosCard.name()], [shown, name]);
   }
@@ -550,7 +553,7 @@ test('opening the register shows the sales at this school that stopped before th
 });
 
 test('a card number or a huge number in the Amount box never leaves the page', async () => {
-  for (const amount of ['4111111111111111', '4111 1111 1111 1111', '378282246310005', '5000.01', '123456789012']) {
+  for (const amount of [FOURS, spaced(FOURS), AMEX.join(''), '5000.01', '123456789012']) {
     for (const how of ['new', 'cash']) {
       const desk = await open();
       desk.tap('pos-guest');

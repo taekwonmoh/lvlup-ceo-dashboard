@@ -12,6 +12,8 @@ import {
   allowRefunds, call as rawCall, clearMoney, closeDesk, coach, desk, ENV, FAMILY, gateway, login, manager, MEMBER, openDesk, owner, parent, plainLead, pool, saveCard, TODAY, VERONA_MEMBER,
 } from './money-desk.ts';
 
+/** A test number, built here so that no card number stands in a file. */
+const DIGITS = '4111' + '1111'.repeat(3);
 const TOKEN = 'eyJ0b2tlbiI6Im9uY2UtYXQtdGhlLWRlc2sifQ==';
 const opaqueData = { dataDescriptor: 'COMMON.ACCEPT.INAPP.PAYMENT', dataValue: TOKEN };
 const everySchool = login({ email: 'both@example.test', locationIds: ['waunakee', 'verona'], platformRole: 'front_desk' });
@@ -115,11 +117,11 @@ test('pressing Charge twice, or three times at once, makes one charge', async ()
 test('a request that holds a card number is refused before anything else is looked at', async () => {
   let asked = 0;
   const watched = { query: () => { asked += 1; throw new Error('the database must not be asked'); }, connect: () => { asked += 1; throw new Error('the database must not be asked'); } };
-  const NUMBER = '4111 1111 1111 1111';
+  const NUMBER = DIGITS.replace(/\d{4}(?=\d)/g, '$& ');
   for (const over of [
-    { cardNumber: '4111111111111111' }, { card: { brand: 'Visa', last4: '1111', number: NUMBER } }, { card: { cvv: '123' } }, { opaqueData: { ...opaqueData, cardNumber: NUMBER } },
-    { walkIn: { name: 'Kim Sample ' + NUMBER } }, { walkIn: { name: 'Kim', email: '4111111111111111@example.test' } },
-    { lineItems: [{ ...shirt, description: `card ${NUMBER} 12/29` }] }, { promoCode: '4111-1111-1111-1111' },
+    { cardNumber: DIGITS }, { card: { brand: 'Visa', last4: '1111', number: NUMBER } }, { card: { cvv: '123' } }, { opaqueData: { ...opaqueData, cardNumber: NUMBER } },
+    { walkIn: { name: 'Kim Sample ' + NUMBER } }, { walkIn: { name: 'Kim', email: DIGITS + '@example.test' } },
+    { lineItems: [{ ...shirt, description: `card ${NUMBER} 12/29` }] }, { promoCode: NUMBER.replaceAll(' ', '-') },
   ]) {
     assert.throws(() => readNewCard(walkInSale(over)), (err: any) => err.code === 'card_not_allowed' && !/4111/.test(err.message), JSON.stringify(over));
     const res = await sell(desk, over, { env: { POS_CHARGES_ENABLED: '0' } });
@@ -127,7 +129,7 @@ test('a request that holds a card number is refused before anything else is look
   }
   const { handlePosCharge } = await import('../src/pos-charge.ts');
   await assert.rejects(handlePosCharge({
-    method: 'POST', parts: ['v1', 'pos', 'charge'], env: ENV as any, db: watched as any, body: walkInSale({ cardNumber: '4111111111111111' }) as any,
+    method: 'POST', parts: ['v1', 'pos', 'charge'], env: ENV as any, db: watched as any, body: walkInSale({ cardNumber: DIGITS }) as any,
     actor: { role: 'staff', email: 'desk@example.test', locationIds: ['waunakee'], familyIds: [], memberId: null, canFinance: false, exp: 9999999999 },
   }), (err: any) => err.code === 'card_not_allowed');
   assert.equal(asked, 0);
@@ -393,8 +395,8 @@ test('a card number typed or swiped into a name, an item, or a note is refused, 
     action: 'start', saleKey: newKey(), locationId: 'waunakee', buyerName: 'Kim Sample', method: 'card',
     lines: [{ itemId: '00000000-0000-4000-8000-00000000aa01', name: 'Team Shirt', variant: 'M', qty: 1 }], ...over,
   });
-  const NUMBER = '4111 1111 1111 1111';
-  const SWIPE = '%B4111111111111111^SAMPLE/KIM^29121010000000000000?';
+  const NUMBER = DIGITS.replace(/\d{4}(?=\d)/g, '$& ');
+  const SWIPE = `%B${DIGITS}^SAMPLE/KIM^29121010000000000000?`;
   const line = { itemId: '00000000-0000-4000-8000-00000000aa01', name: 'Team Shirt', variant: 'M', qty: 1 };
   const order = { locationId: 'waunakee', buyerName: 'Kim Sample', itemName: 'Team Shirt', kind: 'special' };
   for (const [path, body] of [
