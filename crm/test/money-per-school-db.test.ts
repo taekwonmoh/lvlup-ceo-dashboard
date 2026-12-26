@@ -25,6 +25,7 @@ const LEAK = /76543|765\.43|65,?437|654\.37|54321|543\.21/;
 /** The price on the website. Everybody may see that one. */
 const LIST_PRICE = 23400;
 let membership = '';
+let veronaClass = '';
 
 async function answer(who: string, method: string, path: string, body?: unknown) {
   try {
@@ -53,6 +54,8 @@ before(async () => {
       [school, member, family, cents, TODAY, `test-nonce-000000000000-${school}`]);
   }
   await pool.query(`update members set status = 'past_due' where id = $1`, [VERONA_MEMBER]).catch(() => undefined);
+  veronaClass = String((await pool.query(`insert into class_sessions (location_id, title, starts_at, ends_at, capacity) values ('verona', 'Tigers', now() + interval '1 hour', now() + interval '2 hours', 20) returning id`)).rows[0].id);
+  await pool.query(`insert into bookings (session_id, member_id, kind, status) values ($1, $2, 'member', 'booked')`, [veronaClass, VERONA_MEMBER]);
   await paidByCard();
   await paidByCard({
     locationId: 'verona', merchantLocationId: 'verona', memberId: VERONA_MEMBER, familyId: VERONA_FAMILY,
@@ -85,13 +88,14 @@ const READS = [
   `/v1/pos/manual-payments?memberId=${VERONA_MEMBER}`, '/v1/pro-shop/orders', '/v1/pro-shop/sales', '/v1/pro-shop/sales/history', '/v1/pro-shop/sales/unfinished', '/v1/referrals', '/v1/reports/ar-aging', '/v1/reports/ar',
   '/v1/reports/income', '/v1/reports/income.csv', '/v1/reports/funnel', '/v1/reports/scheduled-tuition', '/v1/reports/members', '/v1/reports/memberships', '/v1/retention/report', '/v1/roster/alerts', '/v1/settings/waunakee', '/v1/settings/verona',
   '/v1/settings/verona/plans', '/v1/settings/verona/history', '/v1/staff/me', '/v1/studio/growth', '/v1/studio/overview', '/v1/studio/pulse', '/v1/studio/retention', '/v1/tax/report', '/v1/tuition-credits', `/v1/tuition-credits?memberId=${VERONA_MEMBER}`,
+  '/v1/desk/members-list', '/v1/desk/members-list?school=verona', '/v1/desk/class-list/@S', '/v1/desk/class-list/@S?cards=1', '/v1/financials/summary?view=doing&range=month', '/v1/first-classes', '/v1/schedule/extend',
 ];
 
 test('no page, list, search, total, or export shows an amount from the school where payments are off', async () => {
   const shown: string[] = [];
   const seenByFull: string[] = [];
   for (const read of READS) {
-    const path = read.replace('@M', membership);
+    const path = read.replace('@M', membership).replace('@S', veronaClass);
     for (const extra of ['', 'locationId=verona', 'location_id=verona', 'scope=verona', 'locationId=all', 'scope=all']) {
       const at = path + (extra ? (path.includes('?') ? '&' : '?') + extra : '');
       const mine = await answer(limited, 'GET', at);
@@ -144,6 +148,18 @@ test('the person still sees the student there, without the money', async () => {
   assert.equal(profile.status, 200);
   assert.doesNotMatch(profile.text, /past_due/);
   assert.match((await answer(limited, 'GET', `/v1/desk/members/${MEMBER}`)).text, /150|15000/);
+});
+
+test('the class list, the members list, and a profile follow the same rule', async () => {
+  const listed = async (who: string) => (await answer(who, 'GET', '/v1/desk/members-list')).body.members.find((row: any) => row.id === VERONA_MEMBER);
+  assert.deepEqual([(await listed(full)).priceCents, !!(await listed(limited)), (await listed(limited)).priceCents, (await listed(limited)).cardType], [76543, true, undefined, undefined]);
+  const inClass = async (who: string) => (await answer(who, 'GET', `/v1/desk/class-list/${veronaClass}?cards=1`)).body.roster.find((row: any) => row.memberId === VERONA_MEMBER);
+  assert.ok('cardProblem' in await inClass(full));
+  assert.equal('cardProblem' in await inClass(limited), false);
+  const top = async (who: string) => (await answer(who, 'GET', `/v1/desk/members/${VERONA_MEMBER}`)).body;
+  assert.notEqual((await top(full)).top?.nextPayment, null);
+  assert.equal((await top(limited)).top?.nextPayment ?? null, null);
+  assert.doesNotMatch(JSON.stringify((await top(limited)).top ?? {}), /declin|card/i);
 });
 
 test('totals say which schools they cover', async () => {

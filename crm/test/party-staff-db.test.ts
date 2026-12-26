@@ -1,6 +1,6 @@
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { allowRefunds, gateway, parent, pool } from './money-desk.ts';
+import { allowRefunds, gateway, login, parent, pool } from './money-desk.ts';
 import {
   addSlot, ask, BASE, child, clearParties, closeParties, code, dayAhead, form, front, host, instructor, lead, ledger, lvlupLead, newKey, openParties, ops, otherLead, owner, parties, pay, slotRow, token, TOTAL,
 } from './party-desk.ts';
@@ -293,4 +293,18 @@ test('a time that another one overlaps is not opened when its party moves or is 
     assert.deepEqual(await slotRow(first.slotId), { status: 'closed', reason: 'staff' });
     assert.deepEqual(code(await pay(first.slotId, { host: { ...host, email: 'next@example.test' } })), [409, 'slot_taken']);
   }
+});
+
+test('a login with payments off at this location sees the party and the guests, and no money, and takes none', async () => {
+  const { id } = await booked();
+  const unpaid = login({ role: 'staff', email: 'desk4@example.test', platformRole: 'front_desk', locationIds: ['goninjaW'], moneySchools: [] });
+  const [own, shown] = [await open(id), await open(id, unpaid)];
+  assert.ok(own.payment.totalCents > 0 && own.cancelPreview.paidCents > 0);
+  assert.deepEqual([shown.hostName, shown.payment, shown.paid, shown.cancelPreview], [own.hostName, null, null, null]);
+  assert.deepEqual([shown.may.book, shown.may.takeCard, shown.may.cancel], [true, false, false]);
+  const cents = String(own.payment.totalCents);
+  for (const text of [JSON.stringify(shown), JSON.stringify((await board(unpaid)).body)]) assert.ok(!text.includes(cents) && !text.includes((own.payment.totalCents / 100).toFixed(2)), text.slice(0, 300));
+  const slotId = await addSlot(40);
+  assert.deepEqual(code(await atDesk(slotId, {}, unpaid)), [403, 'no_money_here']);
+  assert.equal(gateway.sent.length, 1, 'only the family paid');
 });
