@@ -44,7 +44,7 @@ test('live desk index cache-busts every script and stylesheet', () => {
   assert.match(html, /src="\.\/ui\/staff\.js\?v=20270101-better"/);
   assert.match(html, /src="\.\/ui\/live-desk-data\.js\?v=20261225-readiness"/);
   assert.match(html, /src="\.\/ui\/studio-ops\.js\?v=20261225-readiness"/);
-  assert.match(html, /src="\.\/ui\/pos-desk\.js\?v=20261231-golive"/);
+  assert.match(html, /src="\.\/ui\/pos-desk\.js\?v=20270101-better"/);
 });
 
 test('live studio merge never appends sample catalog students', () => {

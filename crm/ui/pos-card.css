@@ -106,3 +106,7 @@ body[data-app="staff"] .pos-cart > .big.primary { position: sticky; bottom: 0; z
 .pos-newcard .pc-save input { width: 22px; height: 22px; flex: none; }
 .pos-newcard .meta { margin: 4px 0 0; }
 @media (max-width: 420px) { .pos-newcard .pc-row:has(.pc-name) { grid-template-columns: 1fr; } }
+/* An iPad held upright has its menu on the left, so the bar sits beside it and at the bottom. */
+@media (min-width: 768px) and (max-width: 999px) {
+  .pos-bar { left: 104px; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); }
+}
