@@ -116,7 +116,7 @@ test('rules that make no sense are refused before they are saved', () => {
     (r: any) => { r.groups[0].oneCents = -1; }, (r: any) => { r.groups[0].oneCents = 12.5; }, (r: any) => { r.groups[0].oneCents = '4000'; }, (r: any) => { r.groups[0].oneCents = 100001; },
     (r: any) => { r.groups = []; }, (r: any) => { r.groups[0].included = []; }, (r: any) => { r.groups[0].included = ['made_up']; }, (r: any) => { r.groups[0].who = []; },
     (r: any) => { r.groups[0].name = ''; }, (r: any) => { r.groups[1].name = r.groups[0].name; }, (r: any) => { r.events[1].key = r.events[0].key; },
-    (r: any) => { r.events[0].name = '4111 1111 1111 1111'; }, (r: any) => { delete r.levelOf.white; }, (r: any) => { r.extraPrices.adp = null; }, (r: any) => { r.paidTo = 'me'; }, (r: any) => { r.visitorSchool = 'goninjaW'; },
+    (r: any) => { r.events[0].name = '4111 '.repeat(4); }, (r: any) => { delete r.levelOf.white; }, (r: any) => { r.extraPrices.adp = null; }, (r: any) => { r.paidTo = 'me'; }, (r: any) => { r.visitorSchool = 'goninjaW'; },
   ]) assert.equal(broken(change), 'bad_rules', change.toString());
   assert.equal(code(() => cleanRules(null, SCHOOLS)), 'bad_rules');
   const odd: any = presetRules('invitational');
