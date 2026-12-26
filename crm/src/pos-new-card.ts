@@ -134,6 +134,9 @@ export async function newCardMethod(db: Queryable, env: CollectEnv, actor: Actor
 /** Who bought it, kept on the payment. A walk-in has no profile to say so. */
 export const walkInNote = (walkIn: WalkIn) => `Walk-in: ${walkIn.name}${walkIn.email ? ` (${walkIn.email})` : ''}`;
 
+/** The bank did not say no: a number, date, or code was typed wrong, or the form timed out. The page keeps what was typed. */
+export const canRetype = (code: string | null | undefined) => ['6', '7', '44', '45', '65', '78', 'E00114'].includes(String(code || ''));
+
 /** Why the card was not charged, for somebody standing at the counter. Authorize.net's own text is for merchants. */
 export function declineWords(label: string, method: 'card' | 'bank', result: { failureCode?: string | null; failureMessage?: string | null }): string {
   const again = method === 'card' ? 'Try another card.' : 'Try another way to pay.';

@@ -119,7 +119,7 @@ test('nothing empties the sale while a charge is on its way, and its answer is s
   desk.desk.openTab('register');
   const html = await desk.draw();
   assert.match(html, /\$10\.55 charged to Visa ending 1111/, 'the answer that came while they were elsewhere');
-  assert.match(html, /Cart is empty/);
+  assert.match(html, /<h2>Done</); assert.doesNotMatch(html, /pos-line/);
   assert.equal(desk.charges().length, 1);
   desk.desk.openTab('register');
   assert.doesNotMatch(await desk.draw(), /ending 1111/, 'shown once');
@@ -131,9 +131,9 @@ test('an answer that never came keeps the sale through every way of leaving, unt
   desk.tap('pos-checkout');
   await desk.draw();
   desk.leave();
-  assert.match(await desk.draw(), /may or may not have been charged/);
+  assert.match(await desk.draw(), /We do not know yet if this went through/);
   desk.clickOnPage('sign-out');
-  assert.match(await desk.draw(), /may or may not have been charged/);
+  assert.match(await desk.draw(), /We do not know yet if this went through/);
   desk.tap('pos-new-sale');
   assert.doesNotMatch(await desk.draw(), /Sam Sample|may or may not/);
 });

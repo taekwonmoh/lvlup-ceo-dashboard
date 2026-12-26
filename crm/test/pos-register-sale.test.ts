@@ -168,7 +168,7 @@ test('the register shows which card and the full total, charges it, then moves s
   assert.equal(desk.calls[0].body.paymentMethodId, VISA);
   assert.equal(desk.calls[0].body.expectedTotalCents, 633);
   assert.match(after, /\$6\.33 charged to Visa ending 1111/);
-  assert.match(after, /Cart is empty/);
+  assert.match(after, /<h2>Done</); assert.doesNotMatch(after, /pos-line/);
   assert.doesNotMatch(after, /[Ss]andbox|[Pp]ractice|TEAM10|Nothing was charged/);
 });
 
@@ -178,7 +178,7 @@ test('a charge that went through is never reported as not charged when stock fai
   desk.tap('pos-checkout');
   const html = await desk.settle();
   assert.match(html, /charged to Visa ending 1111\. Stock did not update for Hair Bow/);
-  assert.match(html, /Cart is empty/);
+  assert.match(html, /<h2>Done</); assert.doesNotMatch(html, /pos-line/);
 });
 
 test('a dropped connection keeps the same sale number, and a decline moves no stock', async () => {
@@ -187,7 +187,7 @@ test('a dropped connection keeps the same sale number, and a decline moves no st
   await ringUp(desk, 'card');
   desk.tap('pos-checkout');
   const unsure = await desk.settle();
-  assert.match(unsure, /may or may not have been charged/);
+  assert.match(unsure, /We do not know yet if this went through/);
   assert.match(unsure, /Start a new sale/);
   desk.tap('pos-checkout');
   await desk.settle();
@@ -224,7 +224,7 @@ test('cash is called recorded only when the server saved the tax and total on th
     const html = await desk.settle();
     assert.doesNotMatch(html, /cash recorded/);
     assert.match(html, /payment was saved, but the saved amount may not be \$6\.33/);
-    assert.match(html, /Cart is empty/, 'it is saved, so it must not be rung up again');
+    assert.match(html, /<h2>Done</); assert.doesNotMatch(html, /pos-line/, 'it is saved, so it must not be rung up again');
   }
 });
 

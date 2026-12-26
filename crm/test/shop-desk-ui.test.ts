@@ -281,7 +281,7 @@ test('when the stock step never answers, staff are sent to Orders to finish it, 
   assert.equal(desk.calls.filter(call => call.body.action === 'finish').length, 2, 'one more try by itself');
   assert.equal(desk.calls.some(call => /adjust/.test(call.path)), false, 'never a second way of taking the same stock');
   assert.match(html, /cash recorded\. Stock did not update\. Open Orders and press Update stock/);
-  assert.match(html, /Cart is empty/);
+  assert.match(html, /<h2>Done</); assert.doesNotMatch(html, /pos-line/);
 
   const saleKey = desk.calls[0].body.saleKey;
   desk.server.open = [{ saleKey, locationId: 'waunakee', buyerName: 'Riley <b>', method: 'cash', lines: [{ name: 'Bow', variant: '', qty: 1 }], startedAt: '2026-12-24T21:05:00Z' }];

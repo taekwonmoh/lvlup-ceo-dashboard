@@ -179,6 +179,10 @@
   var saleTwin = null;
   /** The same charge, kept until this sale is over or is for somebody else: { invoice, buyerId }. Cash could pay it a second time. */
   var unclearCard = null;
+  /** The last saved card was declined, so a different card is offered under the reason. */
+  var offerNew = false;
+  /** The one-time token of a new card whose charge has no answer yet, so it can be asked about again. Gone with the sale. */
+  var sentCard = null;
   /** The buyer's saved methods at the school making the sale. */
   var saved = null;
   var savedId = '';
@@ -192,6 +196,15 @@
   var answerSeen = true;
   /** The school at the top of the page, and the login, when the register was last drawn. */
   var drawnFor = null;
+
+  /** The form for a card that is not saved, in pos-card.js. The register works without that file. */
+  function cardForm() { return root.CrmPosCard || null; }
+  function clearCard() { if (cardForm()) cardForm().clear(); }
+
+  /** An owner turned on new cards at the school making the sale, and the page has the form for it. */
+  function newCardOn(ctx) {
+    return !!(ctx && ctx.live && cardForm() && shopTax && shopTax.key === sellingSchool(ctx) && shopTax.newCard);
+  }
 
   function nobody() { return { kind: 'none', id: '' }; }
 
@@ -224,6 +237,7 @@
     askResume = false;
     clearSaleState();
     clearSaved();
+    clearCard();
     return true;
   }
 
@@ -608,7 +622,7 @@
   }
 
   function buyerLabel(ctx) {
-    if (buyer.kind !== 'member') return 'Walk-in';
+    if (buyer.kind !== 'member') return (buyer.kind === 'guest' && due && due.who) || 'Walk-in';
     var row = people(ctx).filter(function (p) { return p.id === buyer.id; })[0];
     return row ? (row.first + ' ' + row.last) : 'Walk-in';
   }
@@ -747,6 +761,8 @@
     saleTwin = null;
     unclearCard = null;
     miscAgreed = '';
+    offerNew = false;
+    sentCard = null;
   }
 
   /** What a card charge is for. A different cart, buyer, card, school, or total is a different sale. */
@@ -766,8 +782,15 @@
     saleNote = '';
   }
 
+  /** The card this sale would go to: a saved one, or the one typed in. Null when there is none yet. */
+  function payCard() {
+    if (payMethod === 'new' && cardForm()) return { id: 'new:' + cardForm().name(), label: cardForm().name(), methodType: 'card' };
+    return payMethod === 'card' ? chosenMethod() : null;
+  }
+
   function chargeLabel(ctx, kind, locationId, cents) {
-    var method = chosenMethod();
+    var method = payCard();
+    if (saleUnsure === 'charge') return 'Check this charge';
     return checkedFor(saleOf(kind, buyer.id, method.id, locationId, cents)) ? 'We checked. Charge ' + ctx.money(cents) + ' again'
       : 'Charge ' + ctx.money(cents) + ' to ' + methodName(method);
   }
@@ -780,9 +803,17 @@
 
   /** What the bar at the top says after the name. The charge button uses the same words. */
   function payingWith() {
-    var method = payMethod === 'card' ? chosenMethod() : null;
+    var method = payCard();
     if (method) return methodName(method);
     return { cash: 'cash', check: 'a check', preview: 'no charge' }[payMethod] || '';
+  }
+
+  /** While a new card is typed its name changes in place, so the bar and the button follow without a new draw. */
+  function withCardName(ctx, text) {
+    var html = ctx.esc(text);
+    if (payMethod !== 'new' || !cardForm()) return html;
+    var words = ctx.esc(cardForm().name());
+    return '<span>' + html.split(words).join('<span data-pc-name>' + words + '</span>') + '</span>';
   }
 
   /** Who is paying, and with what. Always the first thing on the register, and at the top of the open cart sheet. */
@@ -793,7 +824,7 @@
     var name = row ? row.first + ' ' + row.last : buyer.kind === 'guest' ? (due && due.who) || 'Walk-in' : buyer.kind === 'member' ? 'Student' : '';
     var walkIn = '<button type="button" class="big" data-act="pos-guest"' + stop + '>Walk-in</button>';
     var bar = name
-      ? '<div class="pos-who"><p>Paying: <strong>' + esc(name) + '</strong>' + (payingWith() ? ', ' + esc(payingWith()) : '') + '</p>' +
+      ? '<div class="pos-who"><p>Paying: <strong>' + esc(name) + '</strong>' + (payingWith() ? ', ' + withCardName(ctx, payingWith()) : '') + '</p>' +
         '<div class="pos-who-acts"><button type="button" class="big" data-act="pos-find"' + stop + '>' + (finding ? 'Close' : 'Change') + '</button></div></div>'
       : '<div class="pos-who is-empty"><p><strong>No one chosen</strong></p>' +
         '<div class="pos-who-acts"><button type="button" class="big' + (finding ? '' : ' primary') + '" data-act="pos-find"' + stop + '>' + (finding ? 'Close' : 'Find student') + '</button>' + (finding ? '' : walkIn) + '</div></div>';
@@ -822,6 +853,7 @@
   function payChoices(ctx) {
     var out = [];
     if (buyer.kind === 'member') out.push(['card', 'Card on file']);
+    if (newCardOn(ctx)) out.push(['new', 'New card']);
     if (ctx.mayCash !== false) out.push(['cash', 'Cash'], ['check', 'Check']);
     out.push(['preview', 'No charge']);
     return out;
@@ -835,6 +867,16 @@
       var on = payMethod === row[0];
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="pos-pay" data-id="' + row[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + ctx.esc(row[1]) + '</button>';
     }).join('') + '</div>' + (cardless ? '<p class="note">A walk-in cannot pay by card at this school yet. Ask an owner to take the payment.</p>' : '');
+  }
+
+  /** The form for a card that is not saved. Kept for the family only when staff tick the box, at the student's own school. */
+  function newCardHtml(ctx) {
+    if (payMethod !== 'new' || !newCardOn(ctx)) return '';
+    var row = buyerRow(ctx);
+    return cardForm().html(ctx, {
+      school: sellingSchool(ctx), busy: saleBusy, walkIn: buyer.kind === 'guest', name: (due && due.who) || '',
+      offerSave: !!(row && shopTax.newCard.canSave && row.school === sellingSchool(ctx)),
+    });
   }
 
   /** Before cash or a check is taken from a buyer whose card may already have paid. */
@@ -870,7 +912,7 @@
 
   /** Who pays and how, read once at the tap. Nothing tapped while the sale runs can change it. */
   function currentPayer(ctx) {
-    return { method: payMethod, member: buyerRow(ctx), name: buyerLabel(ctx), saved: chosenMethod(), promo: String(promoCode).trim().toUpperCase() };
+    return { method: payMethod, member: buyerRow(ctx), name: buyerLabel(ctx), typed: null, saved: chosenMethod(), promo: String(promoCode).trim().toUpperCase() };
   }
 
   /** Read the buyer's saved methods once per buyer and school. */
@@ -906,6 +948,8 @@
       var rate = res && res.ok && res.body ? Number(res.body.taxRateMilli) : NaN;
       shopTax.state = rate >= 0 ? 'ready' : 'error';
       shopTax.rateMilli = rate >= 0 ? rate : 0;
+      // Sent only where an owner turned it on. A CRM from before this says nothing, and the choice is not shown.
+      shopTax.newCard = (res && res.ok && res.body && res.body.newCard && res.body.newCard.on === true && res.body.newCard) || null;
       if (ctx.render) ctx.render();
     });
   }
@@ -933,7 +977,7 @@
     if (!saved || saved.state === 'loading') return '<p class="meta" role="status">Loading saved payment methods.</p>';
     if (saved.state === 'error') return '<p class="note">Saved payment methods did not load. <button type="button" class="textbtn" data-act="pos-saved-retry">Try again</button></p>';
     if (!saved.methods.length) {
-      return '<p class="note">' + esc(row.first) + ' has no saved payment method at ' + esc(schoolName(school)) + '. Add one on their profile' + (ctx.mayCash === false ? ', or ask an owner to take cash or a check' : ', or choose another way to pay') + '.</p>';
+      return '<p class="note">' + esc(row.first) + ' has no saved payment method at ' + esc(schoolName(school)) + (newCardOn(ctx) ? '. Tap New card to type one in' : '. Add one on their profile') + (ctx.mayCash === false ? ', or ask an owner to take cash or a check' : ', or choose another way to pay') + '.</p>';
     }
     return '<div class="pos-saved" role="radiogroup" aria-label="Charge to">' + saved.methods.map(function (method) {
       var gone = expiredMethod(method);
@@ -998,7 +1042,7 @@
     if (cents && !payMethod) return 'Choose how they pay';
     if (!cents || payMethod === 'preview') return 'Finish with no charge';
     if (payMethod === 'cash' || payMethod === 'check') return 'Record ' + ctx.money(cents) + ' ' + payMethod;
-    return chosenMethod() ? chargeLabel(ctx, 'item', locationId, cents) : 'Choose a card for ' + ctx.money(cents);
+    return payCard() ? chargeLabel(ctx, 'item', locationId, cents) : 'Choose a card for ' + ctx.money(cents);
   }
 
   function cardText(card) {
@@ -1027,7 +1071,12 @@
   function settlePay(ctx) {
     // Cash and checks are for an owner. The server says who may.
     if (ctx && ctx.mayCash === false && (payMethod === 'cash' || payMethod === 'check')) { payMethod = ''; payPicked = false; }
+    if (payMethod === 'new' && !newCardOn(ctx) && !waiting()) { payMethod = ''; payPicked = false; }
     if (!payMethod && buyer.kind === 'member') payMethod = 'card';
+    if (payPicked || buyer.kind === 'none' || waiting() || !newCardOn(ctx)) return;
+    // Nothing saved that can be charged, so the next card is a new one.
+    var none = buyer.kind === 'guest' || (saved && saved.state === 'ready' && !saved.methods.some(function (method) { return !expiredMethod(method); }));
+    if (none) payMethod = 'new';
   }
 
   /** Asked before anything else, so the next person never adds to somebody else's cart. */
@@ -1081,7 +1130,8 @@
   function justAdded() { return addedAt && Date.now() - addedAt < 2500 ? '<span class="pos-added" role="status">Added</span>' : ''; }
 
   function noteHtml(ctx) {
-    return saleNote ? '<p class="' + (receipt ? 'meta' : 'note') + '" role="status">' + ctx.esc(saleNote) + '</p>' : '';
+    return saleNote ? '<p class="' + (receipt ? 'meta' : 'note') + '" role="status">' + ctx.esc(saleNote) + '</p>' +
+      (offerNew && payMethod === 'card' && newCardOn(ctx) ? '<button type="button" class="big" data-act="pos-pay" data-id="new">Use a different card</button>' : '') : '';
   }
 
   /** The cart: a column that stays in view on a wide screen, a sheet on a phone or an iPad held upright. */
@@ -1099,11 +1149,11 @@
       }).join('') + '</div>' : '<p class="meta">Selling at ' + esc(schoolName(schoolId)) + '</p>';
     var body;
     if (miscOpen) {
-      body = (due ? '' : selling) + payPicker(ctx) + savedPicker(ctx) + unclearCardHtml(ctx) + miscForm(ctx) +
+      body = (due ? '' : selling) + payPicker(ctx) + savedPicker(ctx) + newCardHtml(ctx) + unclearCardHtml(ctx) + miscForm(ctx) +
         '<button type="button" class="big" data-act="pos-misc">' + (due ? 'Cancel this payment' : lines.length ? 'Back to the cart' : 'Cancel') + '</button>';
     } else if (!lines.length) {
-      body = (receipt ? renderReceipt(ctx, receipt) + '<button type="button" class="big primary" data-act="pos-new-sale">New sale</button>' : noteHtml(ctx) + selling) +
-        '<p class="empty-state"><strong>Cart is empty.</strong> Tap an item to add it.</p>';
+      body = receipt ? renderReceipt(ctx, receipt) + '<button type="button" class="big primary" data-act="pos-new-sale">New sale</button>'
+        : noteHtml(ctx) + selling + '<p class="empty-state"><strong>Cart is empty.</strong> Tap an item to add it.</p>';
     } else {
       body = selling + lines.map(function (line, index) {
         var owed = sale.short.filter(function (row) { return row.itemId === line.itemId && row.variant === line.variant; })[0];
@@ -1117,14 +1167,14 @@
         (sale.quote.discountCents ? '<div class="split"><span>Promo</span><strong>−' + esc(money(sale.quote.discountCents)) + '</strong></div>' : '') +
         (sale.tax ? '<div class="split"><span>' + esc(taxLabel()) + '</span><strong>' + esc(money(sale.tax)) + '</strong></div>' : '') +
         '<div class="pos-total"><span>Total</span><strong>' + esc(money(sale.total)) + '</strong></div>' +
-        payPicker(ctx) + savedPicker(ctx) + unclearCardHtml(ctx) + noteHtml(ctx) +
-        '<button type="button" class="big primary" data-act="pos-checkout"' + (saleBusy ? ' disabled' : '') + '>' + esc(checkoutLabel(ctx, schoolId, sale.total)) + '</button>';
+        payPicker(ctx) + savedPicker(ctx) + newCardHtml(ctx) + unclearCardHtml(ctx) + noteHtml(ctx) +
+        '<button type="button" class="big primary" data-act="pos-checkout"' + (saleBusy ? ' disabled' : '') + '>' + withCardName(ctx, checkoutLabel(ctx, schoolId, sale.total)) + '</button>';
     }
     return '<div class="pos-side' + (cartOpen ? ' open' : '') + '"><button type="button" class="pos-scrim" data-act="pos-cart-close" aria-label="Close the cart"></button>' +
       '<div class="card pos-cart" id="pos-cart"><div class="pos-cart-head"><h2>' + (due ? 'Payment' : miscOpen ? 'Other charge' : receipt && !lines.length ? 'Done' : 'Cart') + '</h2>' + justAdded() +
       (started && !saleBusy && !(receipt && !lines.length) ? '<button type="button" class="textbtn" data-act="pos-new-sale">New sale</button>' : '') +
       '<button type="button" class="textbtn pos-cart-close" data-act="pos-cart-close">Close</button></div>' +
-      '<div class="pos-who-in">' + whoLine(ctx) + '</div>' + (cartOpen ? finderHtml(ctx) : '') + body +
+      (receipt && !lines.length ? '' : '<div class="pos-who-in">' + whoLine(ctx) + '</div>') + (cartOpen ? finderHtml(ctx) : '') + body +
       (saleUnsure ? '<button type="button" class="big" data-act="pos-new-sale">Start a new sale</button>' : '') +
       (lines.length || miscOpen ? '<p class="meta">' + (ctx.live
         ? 'A card is charged right away. ' + (ctx.mayCash === false ? 'Only an owner can take cash or a check. ' : 'Cash and checks are recorded as income. ') + 'No charge only updates stock.'
@@ -1143,9 +1193,9 @@
     var schoolId = sellingSchool(ctx);
     if (askResume && cart.length && !waiting()) return resumeHtml(ctx, schoolId);
     askResume = false;
+    loadTax(ctx, schoolId);
     settlePay(ctx);
     loadSaved(ctx, schoolId);
-    loadTax(ctx, schoolId);
     if (receipt || saleNote) answerSeen = true;
     var q = productQuery.trim().toLowerCase();
     var found = cards(books().filter(function (item) { return item.active !== false; }), schoolId).filter(function (card) {
@@ -1162,15 +1212,15 @@
       short: schoolId ? planSale(books(), schoolId, lines).short : [],
     };
     keepSheetPlace();
-    return '<section class="pos-register' + (cartBar(ctx, sale) ? ' has-bar' : '') + '" aria-label="Register">' + whoBar(ctx) +
-      '<div class="pos-floor"><div class="pos-shelf"><div class="pos-tools"><label>Search items<input id="pos-q" value="' + esc(productQuery) + '" placeholder="Shirt, belt, or size" autocomplete="off"></label>' +
+    return '<section class="pos-register' + (cartBar(ctx, sale) ? ' has-bar' : '') + '" aria-label="Register">' +
+      '<div class="pos-floor"><div class="pos-shelf">' + whoBar(ctx) + '<div class="pos-tools"><label>Search items<input id="pos-q" value="' + esc(productQuery) + '" placeholder="Shirt, belt, or size" autocomplete="off"></label>' +
       (miscOpen ? '' : '<button type="button" class="big" data-act="pos-misc">Other charge</button>') + '</div>' +
       '<div class="pos-items">' + grid + '</div>' + moreButton(found.length) + '</div>' + cartPanel(ctx, sale) + '</div>' + cartBar(ctx, sale) + '</section>';
   }
 
-  /** staff.js draws the whole page again on every tap. The open sheet stays where it was scrolled. */
+  /** staff.js draws the whole page again on every tap. The cart stays where it was scrolled. */
   function keepSheetPlace() {
-    if (!cartOpen || typeof document === 'undefined') return;
+    if (typeof document === 'undefined' || (receipt && !cart.length)) return;
     var before = document.getElementById('pos-cart');
     var y = before ? before.scrollTop : 0;
     if (!y) return;
@@ -1553,13 +1603,13 @@
 
   /** The fee a card or bank payment adds. Only tuition has one here. The server works it out again. */
   function dueFee() {
-    var method = payMethod === 'card' ? chosenMethod() : null;
+    var method = payCard();
     return due && method ? (method.methodType === 'bank' ? due.bankFeeCents : due.cardFeeCents) || 0 : 0;
   }
 
   function saveButton(ctx, school, total, plain) {
     return noteHtml(ctx) + '<button type="button" class="big primary" data-act="pos-misc-save"' + (saleBusy ? ' disabled' : '') + '>' +
-      ctx.esc(saleBusy ? 'Working…' : total && chosenMethod() && payMethod === 'card' ? chargeLabel(ctx, 'misc', school, total) : ctx.live && payMethod === 'card' ? 'Review charge' : plain) + '</button>';
+      withCardName(ctx, saleBusy ? 'Working…' : total && payCard() ? chargeLabel(ctx, 'misc', school, total) : ctx.live && (payMethod === 'card' || payMethod === 'new') ? 'Review charge' : plain) + '</button>';
   }
 
   /** The form when the register was opened to take one payment. */
@@ -1828,7 +1878,7 @@
     return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(value || ''));
   }
 
-  var METHOD_LABELS = { card: 'Card on file', cash: 'Cash', check: 'Check', preview: 'No charge' };
+  var METHOD_LABELS = { card: 'Card on file', new: 'New card', cash: 'Cash', check: 'Check', preview: 'No charge' };
 
   /** `paid` is what takePayment returned. A preview sale passes null. */
   function finishSale(ctx, lines, quote, locationId, paid, note, payer) {
@@ -1862,7 +1912,15 @@
     saleNote = note;
     answerSeen = false;
     salesChanged();
-    toast(ctx, paid && (paid.stockFailed || paid.amountUnsure) ? 'bad' : 'ok', note);
+    if (paid && (paid.stockFailed || paid.amountUnsure)) toast(ctx, 'bad', note);
+    else tell(ctx, 'ok', note);
+    // The sale is done either way. Whether the card was kept is told when it is known.
+    if (paid && paid.keeping) paid.keeping.then(function (text) {
+      if (receipt !== done) { toast(ctx, /not saved/.test(text) ? 'bad' : 'ok', done.buyer + ':' + text); return; }
+      done.note += text;
+      saleNote = done.note;
+      if (ctx.render) ctx.render();
+    });
   }
 
   /** The items at their shop price. The server takes off the promo and adds the tax. */
@@ -1881,20 +1939,65 @@
     return body;
   }
 
+  /** The cart says it itself when it is on the screen. A message over the page would then cover the charge button. */
+  function tell(ctx, tone, text) {
+    var shown = view === 'register' && typeof document !== 'undefined' && document.getElementById('pos-cart') && (cartOpen || root.innerWidth >= 1000);
+    if (!shown) toast(ctx, tone, text);
+    else if (ctx && ctx.render) ctx.render();
+  }
+
   function stopSale(ctx, message, unsure) {
     saleBusy = false;
     saleUnsure = unsure || '';
     saleNote = message;
-    toast(ctx, 'bad', message);
+    tell(ctx, 'bad', message);
     return null;
+  }
+
+  var CHECK_IT = 'Tap Check this charge. It will not charge twice.';
+  function onCard(payer) { return payer.method === 'card' || payer.method === 'new'; }
+
+  /**
+   * Make the typed card into something that can be charged once, then go on. The number itself never
+   * comes back here. Anything else goes on right away.
+   */
+  function withCard(ctx, payer, go) {
+    if (payer.method !== 'new') return go();
+    if (saleUnsure === 'charge' && sentCard) { payer.typed = sentCard; return go(); }
+    if (!cardForm().check()) return stopSale(ctx, 'Check the card first.' + (saleUnsure ? '' : ' Nothing was charged.'), saleUnsure);
+    var unsure = saleUnsure;
+    saleBusy = true;
+    saleNote = '';
+    var card = cardForm().read();
+    if (ctx.render) ctx.render();
+    return card.then(function (typed) {
+      payer.typed = typed;
+      if (typed.walkIn && typed.walkIn.name) payer.name = typed.walkIn.name;
+      go();
+    }, function (err) {
+      stopSale(ctx, (err && err.message) || 'The card could not be read.', unsure);
+      if (!unsure) saleNote += ' Nothing was charged.';
+      if (ctx.render) ctx.render();
+    });
+  }
+
+  /** After the charge, and only when staff ticked it. A card that could not be kept never undoes a sale that was paid. */
+  function keepCard(ctx, member, typed) {
+    var sorry = ' The card was not saved. ';
+    return ctx.api('/v1/payment-methods', { method: 'POST', body: {
+      memberId: member.id, methodType: 'card', setAsDefault: false, opaqueData: typed.save.opaqueData, expMonth: typed.save.expMonth, expYear: typed.save.expYear,
+    } }).then(function (res) {
+      if (res && res.status === 201 && res.body && res.body.persisted) return ' The card is saved for the family.' + (res.body.message ? ' ' + res.body.message : '');
+      return sorry + errorText(res, 'Add it on their profile.');
+    }, function () { return sorry + 'Add it on their profile.'; });
   }
 
   /** Something failed in this page mid-sale. Say what is known, and free the register. */
   function saleBroke(ctx, payer, paid) {
     if (!paid) {
-      return stopSale(ctx, payer.method === 'card'
-        ? 'Something went wrong, so this card may or may not have been charged. Tap the charge button again to check. It will not charge twice.'
-        : 'Something went wrong, so this sale may or may not be saved. Try again. A match will not be recorded twice.', payer.method === 'card' ? 'charge' : 'cash');
+      return stopSale(ctx, onCard(payer)
+        ? 'Something went wrong, so we do not know yet if this went through. ' + CHECK_IT
+        : 'Something went wrong, so this sale may or may not be saved. Try again. A match will not be recorded twice.', onCard(payer) ? 'charge' : 'cash');
     }
     clearSaleState();
     return stopSale(ctx, 'The sale went through, but this page did not finish. Do not ring it up again. If it is on Orders under Sales to finish, press Update stock.');
@@ -1909,7 +2012,7 @@
       return Promise.resolve({ charged: false, methodLabel: 'No charge', taxCents: 0, reference: '' });
     }
     var member = input.payer.member;
-    if (input.payer.method === 'card') return chargeSaved(ctx, input, member);
+    if (onCard(input.payer)) return chargeCard(ctx, input, member);
     return recordCash(ctx, input, member);
   }
 
@@ -1917,27 +2020,34 @@
     return (res && res.body && res.body.error && res.body.error.message) || fallback;
   }
 
-  function chargeSaved(ctx, input, member) {
-    var method = input.payer.saved;
+  function chargeCard(ctx, input, member) {
+    var typed = input.payer.typed;
+    var method = typed ? { id: 'new:' + typed.name, label: typed.name } : input.payer.saved;
+    var buyerId = member ? member.id : '';
     if (!saleKey) saleKey = 'pos-' + root.crypto.randomUUID();
-    var sale = saleOf(input.kind, member.id, method.id, input.locationId, input.quote.totalCents + input.taxCents + (input.feeCents || 0));
+    var sale = saleOf(input.kind, buyerId, method.id, input.locationId, input.quote.totalCents + input.taxCents + (input.feeCents || 0));
     var checked = checkedFor(sale);
     saleTwin = null;
     if (checked) unclearCard = null;
     return ctx.api('/v1/pos/charge', { method: 'POST', body: saleBody(input, {
       checkedInvoice: checked || undefined,
-      memberId: member.id,
+      memberId: buyerId,
       locationId: input.locationId,
-      paymentMethodId: method.id,
+      paymentMethodId: typed ? undefined : method.id,
+      opaqueData: typed ? typed.opaqueData : undefined,
+      card: typed ? typed.card : undefined,
+      walkIn: typed && !member ? typed.walkIn : undefined,
       idempotencyKey: saleKey,
     }) }).then(function (res) {
       var body = (res && res.body) || {};
       if (res && res.ok && body.charged) {
-        return { charged: true, methodLabel: body.methodLabel || method.label, taxCents: body.taxCents == null ? input.taxCents : body.taxCents, feeCents: input.feeCents || 0, reference: body.invoiceNumber || '', paymentRef: body.paymentRef || '', receiptEmail: body.receiptEmail };
+        return { charged: true, methodLabel: body.methodLabel || method.label, taxCents: body.taxCents == null ? input.taxCents : body.taxCents, feeCents: input.feeCents || 0, reference: body.invoiceNumber || '', paymentRef: body.paymentRef || '', receiptEmail: body.receiptEmail,
+          keeping: typed && typed.save && member ? keepCard(ctx, member, typed) : null };
       }
+      sentCard = typed;
       // The sale number is kept, so trying again cannot charge a second time.
       if (!res || res.offline || body.unconfirmed || res.status >= 500) {
-        return stopSale(ctx, errorText(res, 'The connection dropped, so this card may or may not have been charged. Tap the charge button again to check. It will not charge twice.'), 'charge');
+        return stopSale(ctx, 'We do not know yet if this went through. ' + errorText(res, 'The connection dropped.') + ' ' + CHECK_IT, 'charge');
       }
       var code = body.error && body.error.code;
       // The buyer or school changed after a first try that may have been charged. Keep the number, so only a new sale can go on.
@@ -1945,15 +2055,19 @@
       if (code === 'earlier_sale_charged' || code === 'earlier_sale_recorded') return earlierSale(ctx, res);
       if (signInProblem(res)) return stopSale(ctx, errorText(res, '') + ' The first try may still have gone through.', saleUnsure);
       saleKey = '';
+      sentCard = null;
       if (code === 'earlier_charge_unclear') {
         stopSale(ctx, errorText(res, ''));
         saleTwin = { invoice: String(body.earlierInvoice || ''), sale: sale };
-        unclearCard = { invoice: saleTwin.invoice, buyerId: member.id };
+        unclearCard = { invoice: saleTwin.invoice, buyerId: buyerId };
         if (ctx.render) ctx.render();
         return null;
       }
       if (res.demo) return stopSale(ctx, 'Sign in to charge a card. Nothing was charged.');
       if (res.ok) return stopSale(ctx, 'Card charges are turned off. Nothing was charged.');
+      // A wrong date or code can be fixed in the boxes. A card the bank said no to is taken out of them.
+      if (typed && code === 'charge_declined' && !body.retype) clearCard();
+      offerNew = !typed && ['charge_declined', 'card_expired', 'no_saved_method'].indexOf(code) >= 0;
       return stopSale(ctx, errorText(res, 'The card was not charged.'));
     });
   }
@@ -2034,6 +2148,7 @@
     if (!totalCents) return '';
     if (buyer.kind === 'none') return 'Say who is paying first. Find the student, or tap Walk-in.';
     if (!payMethod) return 'Choose how they are paying first.';
+    if (payMethod === 'new') return newCardOn(ctx) ? '' : 'New cards are not taken at the register at this school.';
     if (payMethod !== 'card') return '';
     var member = buyerRow(ctx);
     if (!member || !isUuid(member.id)) return 'Choose the member whose card you are charging.';
@@ -2164,12 +2279,17 @@
       finishSale(ctx, lines, quote, locationId, null, 'Preview sale. Nothing was charged.' + owedNote(planned.short), payer);
       return;
     }
+    withCard(ctx, payer, function () { ringUp(ctx, payer, lines, quote, locationId, planned); });
+  }
+
+  /** The checked sale: note it, take the money, then move the stock. */
+  function ringUp(ctx, payer, lines, quote, locationId, planned) {
     if (!saleKey) saleKey = 'pos-' + root.crypto.randomUUID();
     var sale = {
       saleKey: saleKey,
       locationId: locationId,
       buyerName: payer.name,
-      method: payer.method === 'preview' || !quote.totalCents ? 'none' : payer.method,
+      method: payer.method === 'preview' || !quote.totalCents ? 'none' : onCard(payer) ? 'card' : payer.method,
       lines: lines.map(function (line) { return { itemId: line.itemId, name: line.name, variant: line.variant, qty: line.qty }; }),
     };
     var settled = null;
@@ -2425,6 +2545,7 @@
   function onInput(event) {
     var id = event && event.target ? event.target.id : '';
     if (view === 'sales' && root.CrmSalesDesk && event && event.target) return root.CrmSalesDesk.onInput(event.target);
+    if (cardForm() && cardForm().onInput(event)) return false;
     if (id === 'pos-q') { productQuery = event.target.value; shown = PAGE_SIZE; return true; }
     if (id === 'pos-member-q') { memberQuery = event.target.value; return true; }
     if (id === 'pos-inv-q') { invQuery = event.target.value; shown = PAGE_SIZE; return true; }
@@ -2457,10 +2578,13 @@
     payMethod = '';
     payPicked = false;
     clearSaved();
+    clearCard();
+    offerNew = false;
   }
 
   function handle(act, el, ctx) {
     if (!act || act.indexOf('pos-') !== 0) return false;
+    if (act.indexOf('pos-card-') === 0) return cardForm() ? cardForm().handle(act, el, ctx) : false;
     if (act.indexOf('pos-sales-') === 0) return root.CrmSalesDesk ? root.CrmSalesDesk.handle(act, el, ctx, salesShop(ctx)) : false;
     if (act === 'pos-retry') { clearLoadError(); if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-tab') {
@@ -2495,7 +2619,13 @@
       if (ctx && ctx.render) ctx.render();
       return true;
     }
-    if (act === 'pos-pay') { payMethod = el.getAttribute('data-id') || ''; payPicked = !!payMethod; if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-pay') {
+      payMethod = el.getAttribute('data-id') || '';
+      payPicked = !!payMethod;
+      if (offerNew) { offerNew = false; saleNote = ''; }
+      if (ctx && ctx.render) ctx.render();
+      return true;
+    }
     if (act === 'pos-find') {
       finding = !finding;
       memberQuery = '';
@@ -2680,9 +2810,10 @@
     if (problem) { stopSale(ctx, problem, saleUnsure); return; }
     var taxCents = draft.taxable && payMethod !== 'preview' ? taxOn(cents) : 0;
     // Show the full total and the card, then charge on the next tap.
-    if (payMethod === 'card') {
+    if (payMethod === 'card' || payMethod === 'new') {
+      if (payMethod === 'new' && !cardForm().check()) { stopSale(ctx, 'Check the card first.' + (saleUnsure ? '' : ' Nothing was charged.'), saleUnsure); return; }
       var total = cents + taxCents + feeCents;
-      var agreed = savedId + '|' + total;
+      var agreed = payCard().id + '|' + total;
       draft.total = total;
       if (miscAgreed !== agreed) {
         miscAgreed = agreed;
@@ -2691,22 +2822,24 @@
         return;
       }
     }
-    saleBusy = true;
-    saleNote = '';
-    if (ctx.render) ctx.render();
-    takePayment(ctx, {
-      kind: 'misc',
-      payer: payer,
-      locationId: draft.locationId,
-      quote: quote,
-      note: draft.note,
-      taxCents: taxCents,
-      feeCents: feeCents,
-      due: taking ? taking.id : null,
-      lines: paymentLines(lines, taking ? taking.category : miscRevenue(draft.cat, draft.locationId)),
-    }).then(function (paid) {
-      if (paid) done(paid, paidNote(ctx, paid, cents));
-    }).catch(function () { saleBroke(ctx, payer, settled); });
+    withCard(ctx, payer, function () {
+      saleBusy = true;
+      saleNote = '';
+      if (ctx.render) ctx.render();
+      takePayment(ctx, {
+        kind: 'misc',
+        payer: payer,
+        locationId: draft.locationId,
+        quote: quote,
+        note: draft.note,
+        taxCents: taxCents,
+        feeCents: feeCents,
+        due: taking ? taking.id : null,
+        lines: paymentLines(lines, taking ? taking.category : miscRevenue(draft.cat, draft.locationId)),
+      }).then(function (paid) {
+        if (paid) done(paid, paidNote(ctx, paid, cents));
+      }).catch(function () { saleBroke(ctx, payer, settled); });
+    });
   }
 
   /**

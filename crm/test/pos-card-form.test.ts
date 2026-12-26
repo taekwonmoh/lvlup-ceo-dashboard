@@ -1,0 +1,247 @@
+/**
+ * A new card at the register, from the boxes to the finished sale. Accept.js is a stand-in that
+ * hands back tokens. Invented people and test numbers. Nothing leaves this file.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { CAP, declined, NEW, paid, register, SAM } from './pos-register-harness.ts';
+
+const FILES = ['shop-groups.js', 'pos-card.js', 'pos-desk.js'];
+const VISA_NUMBER = '4242 4242 4242 4242';
+const form = { ready: true, environment: 'sandbox', apiLoginId: 'login-sample', clientKey: 'public-sample', message: null };
+
+type Opts = { charge?: (body: any, n: number) => unknown; answer?: (call: any) => unknown; canSave?: boolean; on?: boolean; reply?: (secure: any) => unknown; mayCash?: boolean };
+async function open(opts: Opts = {}) {
+  const seen: any[] = [];
+  let charged = 0;
+  const desk = register({
+    files: FILES, newCard: opts.on === false ? null : { on: true, canSave: opts.canSave !== false }, mayCash: opts.mayCash,
+    Accept: { __lvlupEnv: 'sandbox', dispatchData: (secure: any, done: (res: any) => void) => { seen.push(secure); done(opts.reply?.(secure) || { messages: { resultCode: 'Ok' }, opaqueData: { dataDescriptor: 'COMMON.ACCEPT.INAPP.PAYMENT', dataValue: 'token-' + seen.length } }); } },
+    answer: call => {
+      if (call.path.includes('cardForm=1')) return { ok: true, status: 200, body: { cardForm: form } };
+      const said = opts.answer?.(call);
+      if (said) return said;
+      return call.path === '/v1/pos/charge' ? opts.charge?.(call.body, ++charged) || paid({ methodLabel: 'Visa ending 4242' }) : null;
+    },
+  });
+  desk.desk.openTab('register');
+  await desk.draw();
+  const boxes = (values: Record<string, string>, save = false) => {
+    for (const id of ['pc-num', 'pc-exp', 'pc-cvv', 'pc-save', ...('pc-name' in values ? ['pc-name', 'pc-email'] : [])]) desk.fields[id] ||= { id, value: '', checked: false, getAttribute: () => null };
+    for (const [id, value] of Object.entries(values)) desk.type(id, value);
+    desk.fields['pc-save'].checked = save;
+  };
+  const walkIn = async () => { desk.tap('pos-add', { 'data-id': CAP }); desk.tap('pos-guest'); return desk.draw(); };
+  const card = { 'pc-num': VISA_NUMBER, 'pc-exp': '1231', 'pc-cvv': '123' };
+  return { ...desk, seen, boxes, walkIn, card };
+}
+const button = (html: string) => (html.match(/data-act="pos-checkout"[^>]*>(.*?)<\/button>/s) || ['', ''])[1].replace(/<[^>]*>/g, '');
+
+test('a walk-in starts on New card, and the bar and the button say which card once it is typed', async () => {
+  const desk = await open();
+  const html = await desk.walkIn();
+  assert.match(html, /class="chip on" data-act="pos-pay" data-id="new"/);
+  assert.match(html, /id="pc-num"/);
+  assert.equal(button(html), 'Charge $10.55 to a new card');
+  desk.boxes({ ...desk.card, 'pc-name': 'Kim Sample' });
+  const typed = await desk.draw();
+  assert.equal(button(typed), 'Charge $10.55 to Visa ending 4242');
+  assert.match(typed.replace(/<[^>]*>/g, ''), /Paying: Walk-in, Visa ending 4242/);
+  assert.doesNotMatch(typed, /4242 4242/, 'the number is only in its box, never in the page we write');
+});
+
+test('one tap on Charge: the number goes to the card company, and only the token comes to us', async () => {
+  const desk = await open();
+  await desk.walkIn();
+  desk.boxes({ ...desk.card, 'pc-name': 'Kim Sample', 'pc-email': 'kim@example.test' });
+  desk.tap('pos-checkout');
+  desk.tap('pos-checkout');
+  const html = await desk.draw();
+  assert.deepEqual([desk.seen.length, desk.charges().length], [1, 1], 'a second tap does nothing');
+  assert.deepEqual({ ...desk.seen[0].cardData }, { cardNumber: '4242424242424242', month: '12', year: '2031', cardCode: '123' });
+  assert.deepEqual({ ...desk.seen[0].authData }, { clientKey: 'public-sample', apiLoginID: 'login-sample' });
+  const [body] = desk.charges();
+  assert.deepEqual([body.memberId, body.paymentMethodId, body.opaqueData.dataValue, body.card.last4, body.walkIn.name, body.walkIn.email, body.expectedTotalCents],
+    ['', undefined, 'token-1', '4242', 'Kim Sample', 'kim@example.test', 1055]);
+  assert.doesNotMatch(JSON.stringify(desk.calls), /4242 ?4242|"123"/, 'no call to us holds the number or the code');
+  assert.equal(desk.calls.find(call => call.body.action === 'start')!.body.buyerName, 'Kim Sample');
+  assert.match(html, /\$10\.55 charged to Visa ending 4242/);
+  assert.match(html, /Kim Sample · /);
+  assert.deepEqual([desk.fields['pc-num'].value, desk.fields['pc-cvv'].value], ['', ''], 'the boxes are empty when the sale is over');
+});
+
+test('a student with a saved card starts on it; one with none starts on New card', async () => {
+  const desk = await open();
+  desk.tap('pos-add', { 'data-id': CAP });
+  desk.tap('pos-member', { 'data-id': SAM });
+  assert.equal(button(await desk.draw()), 'Charge $10.55 to Visa ending 1111');
+  desk.tap('pos-member', { 'data-id': NEW });
+  const html = await desk.draw();
+  assert.match(html, /class="chip on" data-act="pos-pay" data-id="new"/);
+  assert.doesNotMatch(html, /id="pc-name"/, 'we know who a student is');
+});
+
+test('a declined saved card keeps the cart and the buyer, says why, and offers a different card', async () => {
+  const desk = await open({ charge: (_body, n) => (n === 1 ? declined('Visa ending 1111') : null) });
+  desk.tap('pos-add', { 'data-id': CAP });
+  desk.tap('pos-member', { 'data-id': SAM });
+  await desk.draw();
+  desk.tap('pos-checkout');
+  const no = await desk.draw();
+  assert.match(no, /The bank did not approve Visa ending 1111\. Nothing was charged\. Try another card\./);
+  assert.match(no, /Paying: <strong>Sam Sample/);
+  assert.match(no, /pos-line/);
+  assert.match(no, /data-act="pos-pay" data-id="new">Use a different card/);
+  desk.tap('pos-pay', { 'data-id': 'new' });
+  assert.doesNotMatch(await desk.draw(), /did not approve/);
+  desk.boxes(desk.card);
+  desk.tap('pos-checkout');
+  assert.match(await desk.draw(), /charged to Visa ending 4242/);
+  const [first, second] = desk.charges();
+  assert.notEqual(first.idempotencyKey, second.idempotencyKey);
+  assert.deepEqual([second.memberId, second.walkIn], [SAM, undefined]);
+});
+
+test('a declined new card keeps everything but the card; a wrong code keeps the card too', async () => {
+  const desk = await open({ charge: (_body, n) => (n === 1 ? { ok: false, status: 402, body: { retype: true, error: { code: 'charge_declined', message: 'Visa ending 4242 was not charged. The security code is not right. Check it and try again.' } } } : n === 2 ? declined('Visa ending 4242') : null) });
+  await desk.walkIn();
+  desk.boxes({ ...desk.card, 'pc-name': 'Kim Sample' });
+  desk.tap('pos-checkout');
+  assert.match(await desk.draw(), /The security code is not right/);
+  assert.equal(desk.fields['pc-num'].value, VISA_NUMBER);
+  desk.tap('pos-checkout');
+  const no = await desk.draw();
+  assert.match(no, /The bank did not approve Visa ending 4242/);
+  assert.match(no, /pos-line/);
+  assert.equal(desk.fields['pc-num'].value, '');
+});
+
+test('a lost answer says so, and the next tap asks about the same charge with the same number and token', async () => {
+  const desk = await open({ charge: (_body, n) => (n === 1 ? { ok: false, offline: true, status: 0, body: null } : null) });
+  await desk.walkIn();
+  desk.boxes({ ...desk.card, 'pc-name': 'Kim Sample' });
+  desk.tap('pos-checkout');
+  const lost = await desk.draw();
+  assert.match(lost, /We do not know yet if this went through/);
+  assert.equal(button(lost), 'Check this charge');
+  assert.equal(desk.desk.resetSale(), false);
+  // Somebody looked at another page meanwhile, so the boxes are gone.
+  for (const id of Object.keys(desk.fields)) delete desk.fields[id];
+  desk.leave();
+  desk.tap('pos-checkout');
+  assert.match(await desk.draw(), /charged to Visa ending 4242/);
+  const [first, second] = desk.charges();
+  assert.deepEqual([second.idempotencyKey, second.opaqueData.dataValue], [first.idempotencyKey, first.opaqueData.dataValue]);
+  assert.equal(desk.seen.length, 1);
+});
+
+test('the card is kept for the family only when the box is ticked, after the charge, and never as the default', async () => {
+  const saved = () => ({ ok: true, status: 201, body: { persisted: true, message: null } });
+  for (const [tick, answer, words] of [[false, saved, /charged to Visa ending 4242\.(?! The card)/], [true, saved, /The card is saved for the family\./],
+    [true, () => ({ ok: false, status: 409, body: { error: { code: 'x', message: 'That card is already saved.' } } }), /charged to Visa ending 4242\.[^<]*The card was not saved\. That card is already saved\./]] as const) {
+    const desk = await open({ answer: call => (call.path === '/v1/payment-methods' ? answer() : null) });
+    desk.tap('pos-add', { 'data-id': CAP });
+    desk.tap('pos-member', { 'data-id': NEW });
+    const html = await desk.draw();
+    assert.match(html, /<input type="checkbox" id="pc-save">/, 'off to start');
+    desk.boxes(desk.card, tick);
+    desk.tap('pos-checkout');
+    assert.match(await desk.draw(), words);
+    const kept = desk.calls.filter(call => call.path === '/v1/payment-methods');
+    assert.equal(kept.length, tick ? 1 : 0);
+    if (tick) {
+      assert.deepEqual([kept[0].body.memberId, kept[0].body.setAsDefault, kept[0].body.opaqueData.dataValue, kept[0].body.expMonth, kept[0].body.expYear], [NEW, false, 'token-2', 12, 2031]);
+      assert.ok(desk.calls.findIndex(call => call.path === '/v1/pos/charge') < desk.calls.indexOf(kept[0]));
+    }
+  }
+  const cannot = await open({ canSave: false });
+  cannot.tap('pos-member', { 'data-id': NEW });
+  cannot.tap('pos-add', { 'data-id': CAP });
+  assert.doesNotMatch(await cannot.draw(), /pc-save/);
+});
+
+test('with the switch off, or a CRM or page from before this, New card is not there and nobody starts on cash', async () => {
+  const off = await open({ on: false });
+  const html = await off.walkIn();
+  assert.doesNotMatch(html, /New card|pc-num/);
+  assert.equal(button(html), 'Choose how they pay');
+  const without = register({ newCard: { on: true, canSave: true } });
+  without.desk.openTab('register');
+  await without.draw();
+  without.tap('pos-guest');
+  without.tap('pos-add', { 'data-id': CAP });
+  assert.doesNotMatch(await without.draw(), /New card/, 'the register works without the card file');
+  const staff = await open({ mayCash: false });
+  const only = await staff.walkIn();
+  assert.doesNotMatch(only, /data-id="(cash|check)"/);
+  assert.match(only, /data-id="new"/);
+});
+
+test('dates, spaces, and the brand are taken however they are typed', async () => {
+  const desk = await open();
+  await desk.walkIn();
+  for (const [typed, shown, month, year] of [['1231', '12/31', '12', '2031'], ['12/31', '12/31', '12', '2031'], ['12/2031', '12/2031', '12', '2031'], ['122031', '12/2031', '12', '2031'], ['1/31', '01/31', '01', '2031'], ['12 / 31', '12/31', '12', '2031']]) {
+    desk.boxes({ ...desk.card, 'pc-exp': typed, 'pc-name': 'Kim' });
+    assert.equal(desk.fields['pc-exp'].value, shown, typed);
+    const { read } = desk.context.CrmPosCard;
+    await read();
+    assert.deepEqual([desk.seen.at(-1).cardData.month, desk.seen.at(-1).cardData.year], [month, year], typed);
+  }
+  for (const [number, shown, name] of [['4242424242424242', '4242 4242 4242 4242', 'Visa ending 4242'], ['4242-4242-4242-4242', '4242 4242 4242 4242', 'Visa ending 4242'],
+    ['378282246310005', '3782 822463 10005', 'American Express ending 0005'], ['5555555555554444', '5555 5555 5555 4444', 'Mastercard ending 4444'], ['6011111111111117', '6011 1111 1111 1117', 'Discover ending 1117']]) {
+    desk.type('pc-num', number);
+    assert.deepEqual([desk.fields['pc-num'].value, desk.context.CrmPosCard.name()], [shown, name]);
+  }
+});
+
+test('a wrong box is named under that box, and nothing is sent', async () => {
+  const desk = await open();
+  await desk.walkIn();
+  desk.boxes({ 'pc-num': '4242 4242 4242 4241', 'pc-exp': '0120', 'pc-cvv': '12', 'pc-name': '', 'pc-email': 'kim' });
+  desk.tap('pos-checkout');
+  const html = await desk.draw();
+  for (const [id, words] of [['pc-name', 'Type the name of whoever is paying.'], ['pc-email', 'That email does not look right. Fix it, or leave it blank.'], ['pc-num', 'That card number is not right. Check it.'], ['pc-exp', 'That card has expired.'], ['pc-cvv', 'Type the 3 digits on the back.']]) {
+    assert.ok(html.includes(`id="${id}-err" role="alert">${words}<`), id);
+  }
+  assert.deepEqual([desk.seen.length, desk.charges().length], [0, 0]);
+  assert.equal(desk.calls.filter(call => call.body?.action === 'start').length, 0, 'no sale is started for a card that cannot be charged');
+});
+
+test('when the card company says a box is wrong, it is under that box, and the sale stays', async () => {
+  const desk = await open({ reply: () => ({ messages: { resultCode: 'Error', message: [{ code: 'E_WC_15', text: 'Please provide valid CVV.' }] } }) });
+  await desk.walkIn();
+  desk.boxes({ ...desk.card, 'pc-name': 'Kim Sample' });
+  desk.tap('pos-checkout');
+  const html = await desk.draw();
+  assert.match(html, /id="pc-cvv-err" role="alert">That security code is not right\.</);
+  assert.match(html, /That security code is not right\. Nothing was charged\./);
+  assert.match(html, /pos-line/);
+  assert.equal(desk.charges().length, 0);
+});
+
+test('an Other charge takes a new card too: the total first, then the charge', async () => {
+  const desk = await open();
+  desk.tap('pos-guest');
+  desk.tap('pos-misc');
+  await desk.draw();
+  Object.assign(desk.fields, { 'pos-misc-desc': { value: 'Birthday balloons' }, 'pos-misc-amt': { value: '15.00' }, 'pos-misc-cat': { value: '' }, 'pos-misc-note': { value: '' } });
+  desk.boxes({ ...desk.card, 'pc-name': 'Kim Sample' });
+  desk.tap('pos-misc-save');
+  assert.match((await desk.draw()).replace(/<\/?span[^>]*>/g, ''), /Charge \$15\.00 to Visa ending 4242/);
+  assert.equal(desk.charges().length, 0);
+  desk.tap('pos-misc-save');
+  assert.match(await desk.draw(), /\$15\.00 charged to Visa ending 4242/);
+  assert.equal(desk.charges().length, 1);
+});
+
+test('the page loads the card file before the register, and nothing in it keeps or logs a number', () => {
+  for (const page of ['../index.html', '../preview/staff.html']) {
+    const html = readFileSync(new URL(page, import.meta.url), 'utf8');
+    assert.ok(html.indexOf('ui/pos-card.js') > 0 && html.indexOf('ui/pos-card.js') < html.indexOf('ui/pos-desk.js'), page);
+    assert.match(html, /ui\/pos-card\.css/);
+  }
+  const code = readFileSync(new URL('../ui/pos-card.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(code, /localStorage|sessionStorage|console\.|indexedDB|document\.cookie/);
+  assert.match(code, /'https:\/\/js\.authorize\.net\/v1\/Accept\.js'/);
+});

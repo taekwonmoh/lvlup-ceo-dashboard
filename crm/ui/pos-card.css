@@ -17,6 +17,7 @@ body[data-app="staff"] .pos-who-acts .big, body[data-app="staff"] .pos-find .eve
 .pos-resume .event-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
 body[data-app="staff"] .pos-resume .event-actions .big { width: auto; margin: 0; padding: 8px 18px; }
 
+.pos-page[data-pos="register"] > .lede { display: none; }
 /* Items on the left, the cart on the right. On a phone and an iPad held upright the cart is a sheet. */
 .pos-floor { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
 .pos-tools { display: flex; align-items: flex-end; gap: 10px; margin-bottom: 12px; }
@@ -35,7 +36,7 @@ body[data-app="staff"] .pos-item { margin: 0; padding: 0; display: flex; flex-di
 .pos-item-in { position: absolute; top: 12px; right: 12px; min-width: 26px; height: 26px; padding: 0 8px; border-radius: 13px; background: var(--accent); color: var(--accent-ink); font-size: 13px; font-weight: 700; line-height: 26px; text-align: center; }
 body[data-app="staff"] .pos-item.open { grid-column: 1 / -1; border-color: var(--accent); }
 .pos-item.open .pos-item-main { flex-direction: row; align-items: center; min-height: 0; }
-.pos-sizes { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; padding: 0 12px 12px; }
+.pos-sizes { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; padding: 0 12px 12px; }
 .pos-size { display: flex; flex-wrap: wrap; align-items: baseline; align-content: center; justify-content: center; gap: 2px 7px; min-height: 52px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--fg); font: inherit; font-variant-numeric: tabular-nums; cursor: pointer; }
 .pos-size strong { font-size: 16px; }
 .pos-size span { color: var(--muted); font-size: 14px; }
@@ -59,6 +60,8 @@ body[data-app="staff"] .pos-cart .pos-total { margin: 12px 0; padding: 12px 0 0;
 .pos-cart .pos-total strong { font-variant-numeric: tabular-nums; }
 body[data-app="staff"] .pos-cart > .big { margin-top: 10px; }
 .pos-cart .pos-line .textbtn { color: var(--muted); font-weight: 600; }
+/* The charge button stays in reach however long the cart or the card form is. */
+body[data-app="staff"] .pos-cart > .big.primary { position: sticky; bottom: 0; z-index: 1; box-shadow: 0 -10px 14px 4px var(--card); }
 .pos-cart .big.primary { white-space: normal; line-height: 1.25; }
 .pos-cart > label { display: block; margin: 12px 0; }
 .pos-cart .inv-form { margin: 12px 0 0; }
@@ -66,13 +69,14 @@ body[data-app="staff"] .pos-cart > .big { margin-top: 10px; }
 
 @media (min-width: 1000px) {
   .pos-floor { grid-template-columns: minmax(0, 1fr) minmax(340px, 400px); }
-  .pos-side { position: sticky; top: var(--pos-top, 84px); }
-  .pos-side .pos-cart { max-height: calc(100vh - var(--pos-top, 84px) - 16px); max-height: calc(100dvh - var(--pos-top, 84px) - 16px); overflow-y: auto; margin: 0; }
+  .pos-side { position: sticky; top: 120px; }
+  /* Short enough that the charge button is on the screen before anybody scrolls, also on an iPad held sideways. */
+  .pos-side .pos-cart { max-height: max(420px, calc(100vh - 256px)); max-height: max(420px, calc(100dvh - 256px)); overflow-y: auto; margin: 0; }
   .pos-scrim, .pos-bar, .pos-cart-close, .pos-who-in { display: none; }
 }
 
 @media (max-width: 999px) {
-  .pos-page[data-pos="register"] > .lede, .pos-side .pos-added { display: none; }
+  .pos-side .pos-added { display: none; }
   .pos-register.has-bar { padding-bottom: 76px; }
   .pos-side { display: none; }
   .pos-side.open { display: flex; align-items: flex-end; justify-content: center; position: fixed; inset: 0; z-index: 58; }
@@ -87,3 +91,18 @@ body[data-app="staff"] .pos-cart > .big { margin-top: 10px; }
   body:has(.pos-side.open) { overflow: hidden; }
 }
 @media (prefers-reduced-motion: reduce) { .pos-added { animation: none; } }
+
+/* The card form for a card that is not saved. */
+.pos-newcard { margin: 12px 0; padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
+.pos-newcard .pc-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+.pos-newcard .pc-field { position: relative; display: block; margin: 0 0 12px; font-weight: 600; }
+.pos-newcard .pc-field input { display: block; width: 100%; min-height: 48px; margin-top: 4px; font-size: 17px; font-variant-numeric: tabular-nums; }
+.pos-newcard .pc-field input[aria-invalid="true"] { border-color: var(--bad); }
+.pos-newcard .pc-num input { padding-right: 96px; }
+.pos-newcard .pc-brand { position: absolute; right: 14px; top: 38px; font-size: 14px; font-weight: 700; color: var(--accent); pointer-events: none; }
+.pos-newcard .pc-err { display: block; padding-top: 4px; font-size: 13px; font-weight: 500; line-height: 1.35; color: var(--bad); }
+.pos-newcard .pc-err:empty { display: none; }
+.pos-newcard .pc-save { display: flex; align-items: center; gap: 10px; min-height: 44px; margin: 0; }
+.pos-newcard .pc-save input { width: 22px; height: 22px; flex: none; }
+.pos-newcard .meta { margin: 4px 0 0; }
+@media (max-width: 420px) { .pos-newcard .pc-row:has(.pc-name) { grid-template-columns: 1fr; } }

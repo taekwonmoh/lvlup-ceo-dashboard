@@ -32,7 +32,7 @@ import { chicagoToday } from './dates.ts';
 import { resolveDue, tellIfSpotCanceled } from './desk-due.ts';
 import { settleAfterDeskPayment } from './desk-settle.ts';
 import { loadMerchantFee, resolveSavedMethod, savedMethodLabel } from './pos-method.ts';
-import { declineWords, newCardForm, newCardForPage, newCardMethod, readNewCard, walkInNote } from './pos-new-card.ts';
+import { canRetype, declineWords, newCardForm, newCardForPage, newCardMethod, readNewCard, walkInNote } from './pos-new-card.ts';
 import type { Queryable } from './payment-link.ts';
 import { recordGatewayPayment, spreadTaxAndFee, type GatewayPayment } from './payments-ledger.ts';
 import type { Sql, SqlPool } from './query.ts';
@@ -385,6 +385,7 @@ export async function handlePosCharge(input: {
     status: result.charged ? 200 : unconfirmed ? 502 : 402,
     body: {
       ...(error ? { error } : {}),
+      ...(error?.code === 'charge_declined' && canRetype(result.failureCode) ? { retype: true as const } : {}),
       enabled: true as const,
       persisted: result.submitted || result.duplicate || result.inFlight,
       charged: result.charged,
