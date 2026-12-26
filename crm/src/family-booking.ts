@@ -39,6 +39,7 @@ import {
   addDays, classAccessFor, decide, familyWords, isLvlupSchool, loadClasses, loadStudents, mondayOf, studentWeek, type StudentWeek,
 } from './class-access.ts';
 import { CrmError } from './errors.ts';
+import { membersNeedingEasyWaiver } from './waiver-easy.ts';
 import { FIRST_CLASS_SCHOOLS } from './first-class-titles.ts';
 import { holdBlocksVisit, membershipFrozenOn, refuseEventOnHold } from './hold-gate.ts';
 import { classBookingRules, getRegistrationEligibility, registrationBlockMessage } from './registration-eligibility.ts';
@@ -430,6 +431,11 @@ export async function bookFamilyForClass(
     const results = await previewClassSeats(pool, session, members, env, selfOf(actor));
     await addWeeks(pool, sessionId, results);
     return summariseClass(session, results, { enabled: false, mode: 'preview', persisted: false });
+  }
+
+  const unsigned = await membersNeedingEasyWaiver(pool, members.map(member => member.id));
+  if (unsigned.length) {
+    throw new CrmError(409, 'waiver_required', 'Sign the waiver, then this booking continues. Nothing you picked was lost.');
   }
 
   // Gate ON — book each member live through the existing per-member path, in order,

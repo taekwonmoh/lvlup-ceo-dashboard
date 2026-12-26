@@ -163,8 +163,9 @@ export function sealBindingRecord(
     throw new CrmError(400, 'typed_name_required', 'Type the signer’s name.');
   }
   rejectContact(typedName, 'A name cannot include a phone number.');
-  if (!/^drawn:[0-9 ,]+$/.test(String(source.drawnSignature || ''))) {
-    throw new CrmError(400, 'drawn_signature_required', 'Draw a signature.');
+  const mark = String(source.drawnSignature || '');
+  if (!/^drawn:[0-9 ,]+$/.test(mark) && !/^initials:[A-Za-z]{2,4}$/.test(mark)) {
+    throw new CrmError(400, 'drawn_signature_required', 'Draw a signature, or type initials.');
   }
   const minor = source.minor === true;
   const relationship = minor ? String(source.relationship || '') : '';
@@ -347,7 +348,8 @@ export function renderWaiverPdf(record: BindingRecord): Uint8Array {
   ];
   const groups: string[][] = [];
   for (let i = 0; i < lines.length; i += 36) groups.push(lines.slice(i, i + 36));
-  groups.push(['Drawn signature', 'Typed name: ' + record.typedName, 'Record hash: ' + record.recordHash]);
+  const initials = record.drawnSignature.startsWith('initials:') ? record.drawnSignature.slice(9) : '';
+  groups.push([initials ? 'Initials: ' + initials : 'Drawn signature', 'Typed name: ' + record.typedName, 'Record hash: ' + record.recordHash]);
 
   const objs = new Map<number, string>();
   objs.set(3, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
@@ -358,7 +360,7 @@ export function renderWaiverPdf(record: BindingRecord): Uint8Array {
     const pageId = id++;
     kids.push(pageId);
     const ops = textOps(group);
-    if (index === groups.length - 1) ops.push(...pathOps(decodeDrawn(record.drawnSignature)));
+    if (index === groups.length - 1 && !record.drawnSignature.startsWith('initials:')) ops.push(...pathOps(decodeDrawn(record.drawnSignature)));
     const stream = ops.join('\n');
     objs.set(contentId, '<< /Length ' + Buffer.byteLength(stream, 'latin1') + ' >>\nstream\n' + stream + '\nendstream');
     objs.set(pageId, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents ' + contentId + ' 0 R /Resources << /Font << /F1 3 0 R >> >> >>');

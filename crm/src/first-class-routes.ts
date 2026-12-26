@@ -29,6 +29,9 @@ import { assertRateLimit, WEBSITE_PROXY_IP, type PublicGuardEnv } from './public
 import { withTx, type Sql, type SqlPool } from './query.ts';
 import { storeSignedRecords } from './waiver-routes.ts';
 import { isExampleText, loadWaiverText } from './waiver-text.ts';
+import {
+  easySignEnabled, matchedTrialLeads, publicTrialWaiver, signTrialLeads, trialWaiverNeeded,
+} from './waiver-easy.ts';
 
 export type FirstClassRouteEnv = FirstClassMessageEnv & PublicGuardEnv;
 type Row = Record<string, any>;
@@ -75,7 +78,38 @@ export async function handleFirstClassPublic(ctx: {
 }
 const pickWhere = (details: Row | undefined) => ({
   ...(typeof details?.field === 'string' ? { field: details.field } : {}), ...(typeof details?.student === 'number' ? { student: details.student } : {}),
+  ...(details?.waiver ? { waiver: details.waiver } : {}),
 });
+
+async function requireTrialSignature(pool: SqlPool, form: { locationId: string; parent: { email: string; phone: string }; students: Array<{ first: string }> }, body: Row) {
+  const matched = (await matchedTrialLeads(pool, form.locationId, form.parent.email, form.parent.phone, form.students)).filter((row): row is { id: string } => !!row);
+  const already = matched.length === form.students.length && !(await trialWaiverNeeded(pool, form.locationId, matched));
+  if (already) return;
+  const pack = await publicTrialWaiver(pool, form.locationId);
+  if (!pack.ready) return;
+  const signed = body.signature && typeof body.signature === 'object' ? body.signature as Row : body;
+  const hasMark = (Array.isArray(signed.points) && signed.points.length >= 8) || /^[A-Za-z]{2,4}$/.test(String(signed.initials || ''));
+  if (!hasMark) throw new CrmError(409, 'waiver_required', 'Sign the waiver before booking. Nothing you typed was lost.', { waiver: pack.waiver });
+}
+
+async function saveTrialSignatures(pool: SqlPool, form: { locationId: string; parent: { first: string; last: string }; students: Array<{ first: string; last?: string; years?: number | null }> }, body: Row, booked: { classes: Array<{ leadId: string }> }, ctx: { clientIp?: string; visitor?: string; userAgent?: string }) {
+  const signed = body.signature && typeof body.signature === 'object' ? body.signature as Row : body;
+  const hasMark = (Array.isArray(signed.points) && signed.points.length >= 8) || /^[A-Za-z]{2,4}$/.test(String(signed.initials || ''));
+  if (!hasMark) return;
+  const leads = [];
+  for (const [at, row] of booked.classes.entries()) {
+    const student = form.students[at];
+    leads.push({ id: row.leadId, name: [student?.first, student?.last].filter(Boolean).join(' ') || student?.first || 'Student', minor: (student?.years ?? 0) < 18 });
+  }
+  await signTrialLeads(pool, {
+    locationId: form.locationId,
+    leads,
+    guardianName: `${form.parent.first} ${form.parent.last}`,
+    signature: { method: signed.method === 'initials' ? 'initials' : 'drawn', points: signed.points, initials: signed.initials, photoOptOut: signed.photoOptOut, versionId: signed.versionId || signed.version },
+    ip: ctx.visitor || ctx.clientIp,
+    userAgent: ctx.userAgent,
+  });
+}
 
 async function waiverReady(db: Sql, locationId?: string | null): Promise<'ready' | 'at_school'> {
   const found = (await loadWaiverText(db, locationId)).find(row => row.code === 'trial_class');
@@ -92,6 +126,12 @@ async function answer(ctx: Parameters<typeof handleFirstClassPublic>[0], now: Da
     return { status: 200, body: { school, on: true, form: formStamp(env, now), classes: (await openClasses(pool, school, now)).map(publicClass) } };
   }
   if (method !== 'POST') throw new CrmError(405, 'method', 'Method not allowed.');
+  if (action === 'waiver' && parts.length === 4) {
+    const school = String(body.school || '');
+    if (!linksReady(env) || !isFirstClassSchool(school)) throw new CrmError(404, 'not_found', 'Not found.');
+    await limitVisitor(pool, env, ctx, 'waiver', 20);
+    return { status: 200, body: await publicTrialWaiver(pool, school) };
+  }
   if ((action === 'book' || action === 'ask') && parts.length === 4) {
     if (!linksReady(env)) throw new CrmError(409, 'school_off', 'Booking moved. Pick your time again.');
     if (String(body.website ?? '').trim() || !formStampOk(env, body.form, now)) throw new CrmError(400, 'press_again', 'That did not go through. Press the button again.');
@@ -107,7 +147,10 @@ async function answer(ctx: Parameters<typeof handleFirstClassPublic>[0], now: Da
     const before = await repeatOf(pool, form);
     const visitor = visitorKey(env, callers(ctx)[0] || '');
     if (!before) await limitVisitor(pool, env, ctx, 'book', 6, 12);
-    return { status: 200, body: await bookedAnswer(pool, env, before || await bookOnline(pool, env, form, now, visitor), now) };
+    if (await easySignEnabled(pool)) await requireTrialSignature(pool, form, body);
+    const booked = before || await bookOnline(pool, env, form, now, visitor);
+    if (await easySignEnabled(pool)) await saveTrialSignatures(pool, form, body, booked, ctx);
+    return { status: 200, body: await bookedAnswer(pool, env, booked, now) };
   }
   if (action !== 'mine') throw new CrmError(404, 'not_found', 'Not found.');
   await limitVisitor(pool, env, ctx, 'mine', 30);

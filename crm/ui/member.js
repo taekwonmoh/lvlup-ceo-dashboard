@@ -1925,6 +1925,7 @@ function hostPanel() {
   }
 
   function documents(who) {
+    if (uiLib.dataMode() === 'live' && uiLib.token() && window.CrmWaiverEasy) return liveDocuments();
     var lib = window.CrmWaivers;
     if (!lib) return '<h1>Documents</h1><p class="quiet">Waiver library did not load.</p>';
     lib.use(lib.ensureState(store.waivers));
@@ -1934,6 +1935,45 @@ function hostPanel() {
     }
     if (ui.waiverScreen === 'sign') return lib.signingHtml(memberSignPlan());
     return lib.documentsHtml(who, data.family, lib._state);
+  }
+
+  function liveDocuments() {
+    var pack = ui.liveWaivers;
+    if (!pack) {
+      uiLib.api('/v1/family/waivers').then(function (res) {
+        ui.liveWaivers = res.ok ? res.body : { on: false, students: [], failed: true };
+        render();
+      });
+      return '<h1>Documents</h1><p class="quiet">Loading waivers…</p>';
+    }
+    if (ui.waiverScreen === 'sign' && ui.easyPlan) return window.CrmWaiverEasy.html(ui.easyPlan);
+    var needs = (pack.students || []).filter(function (row) { return row.needsSign; });
+    var signed = (pack.students || []).filter(function (row) { return row.signed; });
+    if (!pack.on) return '<h1>Documents</h1><p class="quiet">Waiver signing is not turned on yet.</p>';
+    return '<h1>Documents</h1><p class="lede">Sign once for each student. A later booking will not ask again.</p>' +
+      (needs.length ? needs.map(function (row) {
+        return '<article class="card"><h3>' + esc(row.firstName + ' ' + row.lastName) + '</h3><button type="button" class="big primary" data-act="easy-open" data-id="' + esc(row.memberId) + '">Sign</button></article>';
+      }).join('') : '<p class="quiet">Nothing waiting.</p>') +
+      (signed.length ? '<h2>Signed</h2>' + signed.map(function (row) { return '<p>' + esc(row.firstName + ' ' + row.lastName) + ' · signed</p>'; }).join('') : '');
+  }
+
+  function openEasySign(memberIds, after) {
+    var pack = ui.liveWaivers;
+    var students = ((pack && pack.students) || []).filter(function (row) { return memberIds.indexOf(row.memberId) >= 0 && row.needsSign; });
+    if (!students.length) { if (after) after(); return; }
+    ui.waiverScreen = 'sign';
+    ui.easyAfter = after || null;
+    ui.easyPlan = {
+      method: 'drawn',
+      signerName: students[0].signerName || '',
+      submitLabel: after ? 'Sign and continue' : 'Sign',
+      students: students,
+      waiver: students[0].waiver,
+      memberIds: students.map(function (row) { return row.memberId; }),
+    };
+    if (ui.tab !== 'documents' && !after) ui.tab = 'documents';
+    render();
+    window.CrmWaiverEasy.mount(document);
   }
 
   function memberSignPlan() {
@@ -2145,6 +2185,33 @@ function hostPanel() {
     var act = el.getAttribute('data-act');
     var who = person();
     if (act === 'toast-off') { ui.toast = null; render(); return; }
+    if (act === 'easy-open') {
+      var openId = el.getAttribute('data-id');
+      var start = function () { openEasySign([openId]); };
+      if (ui.liveWaivers) start();
+      else uiLib.api('/v1/family/waivers').then(function (pack) { ui.liveWaivers = pack.ok ? pack.body : { students: [] }; start(); });
+      return;
+    }
+    if (act === 'easy-method' && ui.easyPlan) { ui.easyPlan.method = el.getAttribute('data-id') || 'drawn'; window.CrmWaiverEasy.clear(); render(); window.CrmWaiverEasy.mount(document); return; }
+    if (act === 'easy-clear') { window.CrmWaiverEasy.clear(); render(); window.CrmWaiverEasy.mount(document); return; }
+    if (act === 'easy-submit' && ui.easyPlan) {
+      var mark = window.CrmWaiverEasy.read(document);
+      ui.easyPlan.busy = true;
+      render();
+      uiLib.api('/v1/family/waivers/sign', { method: 'POST', body: { memberIds: ui.easyPlan.memberIds, method: mark.method, initials: mark.initials, points: mark.points, photoOptOut: mark.photoOptOut, versionId: ui.easyPlan.waiver && ui.easyPlan.waiver.versionId } }).then(function (res) {
+        ui.easyPlan.busy = false;
+        if (!res.ok) { toast('bad', (res.body && res.body.error && res.body.error.message) || 'The waiver was not saved.'); render(); return; }
+        ui.liveWaivers = null;
+        ui.waiverScreen = '';
+        var next = ui.easyAfter;
+        ui.easyAfter = null;
+        ui.easyPlan = null;
+        toast('ok', 'Waiver signed.');
+        if (next) next();
+        else render();
+      });
+      return;
+    }
     if (window.CrmWaivers && window.CrmWaivers.handle(act, el, waiverCtx())) return;
     if (window.CrmPulse && window.CrmPulse.handle(act, el, memberPulseCtx(who))) return;
     if (window.CrmMyHold && window.CrmMyHold.handle(act, el, holdCtx(who))) return;
@@ -2359,6 +2426,19 @@ function hostPanel() {
         if (!livePickIds.length) { toast('bad', 'Pick at least one person.'); return; }
         uiLib.api('/v1/family/class-bookings', { method: 'POST', body: { sessionId: fbId, memberIds: livePickIds } }).then(function (res) {
           if (res.offline) { toast('bad', 'The live API is offline. Nothing was booked.'); return; }
+          if (!res.ok && res.body && res.body.error && res.body.error.code === 'waiver_required') {
+            uiLib.api('/v1/family/waivers').then(function (pack) {
+              ui.liveWaivers = pack.ok ? pack.body : ui.liveWaivers;
+              openEasySign(livePickIds, function () {
+                uiLib.api('/v1/family/class-bookings', { method: 'POST', body: { sessionId: fbId, memberIds: livePickIds } }).then(function (again) {
+                  if (!again.ok) { toast('bad', (again.body && again.body.error && again.body.error.message) || 'That booking could not be saved.'); return; }
+                  toast('ok', 'Booked.');
+                  loadLiveReservations();
+                });
+              });
+            });
+            return;
+          }
           if (!res.ok) {
             toast('bad', (res.body && res.body.error && res.body.error.message) || 'That booking could not be saved.');
             return;

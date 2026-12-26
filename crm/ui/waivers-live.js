@@ -166,7 +166,10 @@
     if (ctx.ui.waiverScreen === 'record') {
       var c = at.copy;
       if (!c) return button('waiver-back', 'Back', '', 'textbtn') + '<p class="quiet">Loading the signed copy…</p>';
-      return button('waiver-back', 'Back', '', 'textbtn') + '<h1>Signed waiver</h1><p class="meta">' + esc(c.participant_name) + ' · signed by ' + esc(c.typed_name) + (c.relationship ? ' (' + esc(c.relationship) + ')' : '') + '</p>' +
+      var mark = c.signature_method === 'initials' || String(c.drawn_signature || '').indexOf('initials:') === 0
+        ? 'Initials ' + esc(c.signer_initials || String(c.drawn_signature || '').replace('initials:', ''))
+        : 'Drawn signature';
+      return button('waiver-back', 'Back', '', 'textbtn') + '<h1>Signed waiver</h1><p class="meta">' + esc(c.participant_name) + ' · signed by ' + esc(c.typed_name) + (c.relationship ? ' (' + esc(c.relationship) + ')' : '') + ' · ' + mark + '</p>' +
         '<div class="card waiver-copy">' + root.CrmWaivers.renderMarkup(c.signed_text, { participant_name: '', guardian_name: '', date: '', school: '', brand: '' }) + '</div>';
     }
     var id = ctx.ui.waiverPerson;

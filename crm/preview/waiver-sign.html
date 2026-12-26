@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Sign the waiver · Preview</title>
+<link rel="stylesheet" href="../ui/tokens.css">
+<link rel="stylesheet" href="../ui/portal.css">
+<link rel="stylesheet" href="../ui/waiver-easy.css">
+<style>
+  body { margin: 0; background: #ffffff; color: #111827; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif; }
+  main { padding: 20px 16px 40px; }
+  .brand { height: 36px; width: 120px; background: #0058f8; -webkit-mask: url(../../images/lvlup-logo-white.png) left center / contain no-repeat; mask: url(../../images/lvlup-logo-white.png) left center / contain no-repeat; }
+</style>
+</head>
+<body>
+<main>
+  <div class="brand" role="img" aria-label="LVLUP Martial Arts"></div>
+  <div id="app"></div>
+</main>
+<script src="../ui/waiver-easy.js"></script>
+<script>
+  var params = new URLSearchParams(location.search);
+  var method = params.get('method') === 'initials' ? 'initials' : 'drawn';
+  var plan = {
+    method: method,
+    initials: method === 'initials' ? 'DE' : '',
+    signerName: 'Dana Example',
+    submitLabel: 'Sign and continue',
+    students: [{ firstName: 'Ava' }, { firstName: 'Sam' }],
+    waiver: {
+      school: params.get('school') === 'deforest' ? 'DeForest' : 'Verona',
+      photoChoice: params.get('school') === 'deforest',
+      consent: 'I agree that this electronic signature is the same as a handwritten signature under the federal ESIGN Act and the Uniform Electronic Transactions Act (UETA). I can ask the school for a paper copy.',
+      bodyHtml: '<p><strong>Sample trial waiver</strong></p><p>Ava and Sam may try a class at ' + (params.get('school') === 'deforest' ? 'DeForest' : 'Verona') + '. This preview uses invented names only.</p><p>Training includes movement, games, and contact. The parent signing below accepts that risk for each student named here.</p>',
+      sections: [{ title: 'School rules', bodyHtml: '<p>We will follow the school rules during the visit.</p>' }]
+    }
+  };
+  var app = document.getElementById('app');
+  function draw() {
+    app.innerHTML = window.CrmWaiverEasy.html(plan);
+    window.CrmWaiverEasy.mount(app);
+  }
+  app.addEventListener('click', function (event) {
+    var el = event.target.closest('[data-act]');
+    if (!el) return;
+    if (el.getAttribute('data-act') === 'easy-method') { plan.method = el.getAttribute('data-id'); window.CrmWaiverEasy.clear(); draw(); }
+    if (el.getAttribute('data-act') === 'easy-clear') { window.CrmWaiverEasy.clear(); draw(); }
+  });
+  draw();
+</script>
+</body>
+</html>
