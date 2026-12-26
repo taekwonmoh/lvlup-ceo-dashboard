@@ -310,6 +310,16 @@
     Array.prototype.forEach.call(document.querySelectorAll('[data-pc-name]'), function (el) { el.textContent = words; });
   }
 
+  /** The charge button stays at the bottom of the cart, over whatever is under it. The box being typed in, and what is said under it, is never there. */
+  function reveal(el) {
+    var cart = el.closest && el.closest('.pos-cart');
+    if (!cart || !el.scrollIntoView) return;
+    var button = cart.querySelector('.big.primary');
+    var at = el.getBoundingClientRect();
+    var low = Math.min(cart.getBoundingClientRect().bottom, button ? button.getBoundingClientRect().top : Infinity);
+    if (at.bottom + 40 > low || at.top < cart.getBoundingClientRect().top + 120) el.scrollIntoView({ block: 'center' });
+  }
+
   function next(from, to) {
     var el = box(to);
     if (el && el.focus && document.activeElement === from) el.focus();
@@ -351,6 +361,10 @@
     setup = null;
     if (ctx && ctx.render) ctx.render();
     return true;
+  }
+
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener('focusin', function (event) { if (event.target && FIELDS.indexOf(event.target.id) >= 0) reveal(event.target); });
   }
 
   root.CrmPosCard = { html: html, handle: handle, onInput: onInput, check: check, read: read, clear: clear, fill: fill, holds: holds, name: name };

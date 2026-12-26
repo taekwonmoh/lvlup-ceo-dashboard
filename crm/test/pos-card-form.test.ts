@@ -285,6 +285,20 @@ test('a sale that comes to nothing never asks for a card', async () => {
   assert.equal(desk.calls.find(call => call.body.action === 'start')!.body.method, 'none');
 });
 
+test('a box that takes the typing is never left behind the charge button', async () => {
+  const desk = await open();
+  await desk.walkIn();
+  const moved: string[] = [];
+  const at = (top: number, height = 48) => () => ({ top, bottom: top + height });
+  const cart = { getBoundingClientRect: at(40, 772), querySelector: () => ({ getBoundingClientRect: at(749) }) };
+  const box = (id: string, top: number) => ({ id, closest: () => cart, getBoundingClientRect: at(top), scrollIntoView: (how: { block: string }) => { moved.push(id + ' ' + how.block); } });
+  desk.focusOn(box('pc-num', 500));
+  desk.focusOn(box('pc-exp', 755));
+  desk.focusOn(box('pc-cvv', 755));
+  desk.focusOn({ ...box('pos-promo', 755) });
+  assert.deepEqual(moved, ['pc-exp center', 'pc-cvv center']);
+});
+
 test('the card is kept for the family only when the box is ticked, after the charge, and never as the default', async () => {
   const saved = () => ({ ok: true, status: 201, body: { persisted: true, message: null } });
   for (const [tick, answer, words] of [[false, saved, /charged to Visa ending 4242\.(?! The card)/], [true, saved, /The card is saved for the family\./],
