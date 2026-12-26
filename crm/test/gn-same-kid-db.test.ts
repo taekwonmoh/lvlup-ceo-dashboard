@@ -312,3 +312,29 @@ test('a parent at a location this login does not have is not named, and the page
   await pool.query(`update gn_kids set parent_name = null, parent_phone = null, parent_email = null`);
   assert.deepEqual(await seen(), [['', false]]);
 });
+
+test('more than two entries: the one this login can join comes first, and the other one still warns', async () => {
+  // Noa is in After School, on a Waunakee camp list, and has an entry at Verona with an allergy.
+  const noa = { first_name: 'Noa', last_name: 'Reed' };
+  await putKid(await addDate({ locationId: 'goninjaV', on: [day(3)] }), { ...noa, location_id: 'goninjaV', allergies: 'Peanuts' });
+  const camp = await addDate({ on: [day(3)] }), { kidId } = await putKid(camp, noa);
+  await putKid(await addDate({ locationId: 'goninjaV', on: [day(4)] }), { ...noa, location_id: 'goninjaV', allergies: 'Milk' });
+  const { memberId } = await addStudent({ first: 'Noa', last: 'Reed' });
+  const [line] = await school(), [row] = (await roster(camp)).kids;
+  assert.deepEqual([line.twins.map((twin: any) => twin.canJoin), line.twins[0].kidId], [[true, false, false], kidId]);
+  assert.deepEqual([row.kid.twins.map((twin: any) => twin.canJoin), row.kid.twins[0].memberId], [[true, false, false], memberId]);
+  assert.deepEqual(line.twins.flatMap((twin: any) => twin.allergies).sort(), ['Milk', 'Peanuts']);
+});
+
+test('an After School child of an LVLUP school: the camp list and the After School list say the same', async () => {
+  const kid = await addStudent({ first: 'Avery', locationId: 'waunakee', plan: null });
+  const camp = await addDate({ on: [day(3)] }), { kidId } = await putKid(camp, avery);
+  const seen = async (who = front) => (await roster(camp, who)).kids[0].kid.twins.map((twin: any) => [twin.canJoin, twin.parentElsewhere, twin.parentName]);
+  // Not in After School: an LVLUP student this login does not know. It has nothing to warn about, and it is asked about.
+  assert.deepEqual(await seen(), [[false, true, '']]);
+  const { membershipId } = await addStudent({ first: 'Blake' });
+  await pool.query(`insert into membership_members (membership_id, member_id) values ($1, $2)`, [membershipId, kid.memberId]);
+  assert.deepEqual(await seen(), [[true, false, 'Jordan Sample']]);
+  assert.deepEqual((await school()).find((row: any) => row.memberId === kid.memberId).twins.map((twin: any) => twin.canJoin), [true]);
+  assert.equal((await ask(front, 'POST', 'kids/same', { one: { kidId }, other: { memberId: kid.memberId }, same: true })).status, 200);
+});

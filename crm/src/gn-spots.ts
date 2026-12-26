@@ -210,7 +210,7 @@ export async function changeSpot(ctx: Ctx, spotId: string): Promise<Answer> {
 }
 
 export async function removeSpot(ctx: Ctx, spotId: string): Promise<Answer> {
-  const { pool, actor, body, today } = ctx;
+  const { pool, actor, body, today, now } = ctx;
   const sessionId = await whereIsSpot(ctx, spotId);
   needDesk(actor, 'take a child off');
   refuseCards(body);
@@ -221,7 +221,7 @@ export async function removeSpot(ctx: Ctx, spotId: string): Promise<Answer> {
   if (giveBack === 'all') needManager(actor, 'give everything back');
   await withTx(pool, async client => {
     const { session, spot, first } = await lockSpot(ctx, client, sessionId, spotId);
-    await assertNotHere(client, spot, sessionId, today, first);
+    await assertNotHere(client, spot, sessionId, today, now, first);
     const paid = spot.order_item_id ? (await spotPayments(client, [spotId], today)).get(spotId)! : null;
     const { refundDays } = await bookSettings(client, session.locationId);
     const due = paid ? owedBack(session, today, refundDays, { cents: paid.cents, wentBackCents: paid.wentBackCents, usedMove: spot.used_move === true }, giveBack === 'all') : null;
@@ -247,8 +247,8 @@ function assertLater(actor: Actor, to: Session, today: string): void {
 }
 
 /** A child who is here now has to be picked up first. A night can end after midnight, so last evening counts too. */
-async function assertNotHere(client: Sql, spot: Record<string, any>, sessionId: string, today: string, first: string): Promise<void> {
-  const here = (await client.query(`select 1 from gn_visits v where v.kid_id = $1 and v.session_id = $2 and (v.on_day = $3 and v.undone_at is null and v.left_at is null or ${stillHereSql('$3', 'now()')})`, [spot.kid_id, sessionId, today])).rows[0];
+async function assertNotHere(client: Sql, spot: Record<string, any>, sessionId: string, today: string, now: Ctx['now'], first: string): Promise<void> {
+  const here = (await client.query(`select 1 from gn_visits v where v.kid_id = $1 and v.session_id = $2 and (v.on_day = $3 and v.undone_at is null and v.left_at is null or ${stillHereSql('$3', '$4')})`, [spot.kid_id, sessionId, today, now])).rows[0];
   if (here) throw refuse(409, 'still_here', `${first} is here now. Press Picked up first.`);
 }
 
@@ -268,7 +268,7 @@ export async function moveSpot(ctx: Ctx, spotId: string): Promise<Answer> {
     if (to.kind !== from.kind) throw refuse(409, 'other_program', 'Choose a date of the same program. Nothing was changed.');
     if (from.status === 'canceled' || from.to >= today) assertLive(from, today); else assertLater(actor, to, today);
     assertLive(to, today);
-    await assertNotHere(client, spot, from.id, today, first);
+    await assertNotHere(client, spot, from.id, today, ctx.now, first);
     if ((await client.query(`select 1 from gn_spots where session_id = $1 and kid_id = $2 and status = 'on'`, [to.id, kid.id])).rowCount) throw refuse(409, 'already_on', `${first} is already on that date. Nothing was changed.`);
     assertRoom(to, ctx);
     const item = spot.order_item_id ? (await client.query(`select * from gn_order_items where id = $1 for update`, [spot.order_item_id])).rows[0] : null;

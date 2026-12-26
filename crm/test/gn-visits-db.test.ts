@@ -245,3 +245,51 @@ test('Parent Night Out ends after midnight: the list stays, the child is picked 
   assert.deepEqual(code(await ask(front, 'POST', `visits/${visits[1]}/left`, { name: 'Jordan Sample' }, new Date('2027-02-14T15:01:00Z'))), [409, 'day_over']);
   assert.deepEqual([await list(morning), await roster(morning)], [[], [on, false, false]]);
 });
+
+test('after midnight a child who is still here cannot be taken off the list, as before midnight', async () => {
+  const on = '2027-02-13', evening = new Date('2027-02-14T02:00:00Z'), after = new Date('2027-02-14T06:05:00Z');
+  const night = await addDate({ on: [on], kind: 'parent_night_out', name: 'Parent Night Out' });
+  const avery = await putKid(night, { first_name: 'Avery' });
+  const visit = (await here(avery.spotId, front, evening)).body.visit.id;
+  await pool.query(`update gn_visits set arrived_at = $2 where id = $1`, [visit, evening]);
+  const { version } = (await ask(front, 'GET', `sessions/${night}`, {}, evening)).body.kids[0];
+  const off = (now: Date) => ask(front, 'POST', `spots/${avery.spotId}/remove`, { version, reason: 'Wrong list' }, now);
+  for (const now of [evening, after]) assert.deepEqual([...code(await off(now)), words(await off(now))], [409, 'still_here', 'Avery is here now. Press Picked up first.']);
+  const list = (await ask(front, 'GET', `sessions/${night}`, {}, after)).body;
+  assert.deepEqual([list.kids.length, list.canPickUp, list.session.late], [1, true, 1]);
+  assert.equal((await ask(front, 'POST', `visits/${visit}/left`, { name: 'Jordan Sample' }, after)).status, 200);
+  assert.equal((await off(after)).status, 200);
+});
+
+test('a child who was picked up and then taken off the list is not counted as picked up, so "not here yet" is right', async () => {
+  const { id, spotId, session } = await kidHere();
+  for (let n = 0; n < 4; n += 1) await putKid(session);
+  await left(id, 'Jordan Sample');
+  const view = async () => { const { session: one } = (await ask(front, 'GET', `sessions/${session}`)).body; return [one.taken, one.here]; };
+  assert.deepEqual(await view(), [5, { in: 0, pickedUp: 1 }]);
+  const { version } = (await ask(front, 'GET', `sessions/${session}`)).body.kids.find((row: any) => row.spotId === spotId);
+  assert.equal((await ask(front, 'POST', `spots/${spotId}/remove`, { version, reason: 'Went home sick' })).status, 200);
+  assert.deepEqual(await view(), [4, { in: 0, pickedUp: 0 }]);
+  assert.equal((await lines()).length, 1);
+});
+
+test('one wrong letter, or a word in front of the name, does not let a barred person past', async () => {
+  for (const [listed, person] of [['Pat Example', 'Pat Exampel'], ['Pat Smith', 'Pat Smyth'], ['Boyfriend Rick Stone', 'Rick S'], ['Son Tran', 'Son Tram']]) {
+    await clearGn();
+    const { id, kidId } = await kidHere({ may_not: '[]', staff_changed_at: null });
+    const put = await ask(lead, 'POST', 'kids', { kidId, version: null, mayNot: [{ name: listed }] });
+    assert.equal(put.status, 200, JSON.stringify(put.body));
+    const asked = await left(id, person, front, { parentSaidYes: true });
+    assert.deepEqual([...code(asked), asked.body.near], [409, 'may_not_pick_up', [listed]], person);
+    const gone = await left(id, person, front, { parentSaidYes: true, isNot: [listed] });
+    assert.deepEqual([gone.status, gone.body.visit?.idChecked], [200, [listed]]);
+  }
+});
+
+test('Marc Parent, Son Tran and My Nguyen go on the "may NOT pick up" list, and "Older brother" does not', async () => {
+  const { kidId } = await putKid(await addDate(), { first_name: 'Avery', staff_changed_at: null });
+  const put = (name: string) => ask(lead, 'POST', 'kids', { kidId, version: null, mayNot: [{ name }] });
+  for (const name of ['Older brother', 'Dads girlfriend', 'Court order', 'See note', 'No one', 'Pat Unknown']) assert.deepEqual(code(await put(name)), [400, 'bad_name'], name);
+  const saved = await ask(lead, 'POST', 'kids', { kidId, version: null, mayNot: ['Marc Parent', 'Son Tran', 'My Nguyen'].map(name => ({ name })) });
+  assert.deepEqual([saved.status, saved.body.kid?.mayNot.length], [200, 3], JSON.stringify(saved.body));
+});

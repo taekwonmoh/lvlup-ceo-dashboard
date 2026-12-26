@@ -65,15 +65,17 @@ export function ageOn(birthDate: unknown, today: string): number | null {
 
 /** One sentence that names nothing: "none", "n/a", "no known allergies", "none reported by mom". */
 const NO_ALLERGIES = 'allerg(?:y|ies|ens?|ic)', NO_WORDS = `known|reported|noted|listed|given|on file|at this time|at the moment|right now|currently|now|that (?:we|i) know of|that (?:we|i) am aware of|to report|drug|food|medical|medicine|medication|dietary|${NO_ALLERGIES}|(?:condition|issue|concern|restriction|problem|need|note)s?|or|and|other|any|special`;
+/** "No food" and "No medicine" can be what to do, not a missing fact, unless the note also says allergy, known, reported, or restriction. */
+const MAY_BE_A_RULE = /\b(?:food|drug|medicine|medication|needs?|special|other)\b/, ABOUT_A_FACT = new RegExp(`\\b(?:known|reported|noted|listed|on file|that (?:we|i) know of|that (?:we|i) am aware of|to report|${NO_ALLERGIES}|(?:condition|issue|concern|restriction|problem)s?)\\b`);
 const NOTHING_SAID = new RegExp(`^(?:none|no|nil|nothing|not any|n ?a|not applicable|does not apply|nka|nkda|nkfa|-+)$|^(?:none|no|not|nothing|has no|there are no)(?: (?:${NO_WORDS}))+$|^(?:is )?not allergic(?: to (?:anything|any foods?))?$`);
 /**
  * "None", "n/a", "No known allergies (NKDA)", and the like on a student's page do not say who was
  * asked, so they count as nothing written. Each part is read alone, and one that names anything
- * counts: "No nuts", "None known, but asthma", "NKDA. EpiPen in bag", "No known allergies except peanuts".
+ * counts: "No nuts", "No medicine", "None known, but asthma", "NKDA. EpiPen in bag", "No known allergies except peanuts".
  */
 export function saysSomething(text: unknown): boolean {
   const parts = String(text ?? '').toLowerCase().replace(/[’‘]/g, "'").replace(/\bn\s*\/\s*a\b/g, 'na').split(/[.,;:!?/()\[\]\n]+|\s-+\s/).map(part => part.replace(/\s+/g, ' ').trim());
-  return parts.some(part => part !== '' && !NOTHING_SAID.test(part));
+  return parts.some(part => part !== '' && (!NOTHING_SAID.test(part) || (MAY_BE_A_RULE.test(part) && !ABOUT_A_FACT.test(part))));
 }
 
 // ---------------------------------------------------------------------------
@@ -119,33 +121,75 @@ export function mayBe(person: unknown, listed: unknown): boolean {
   if (sameName(person, listed) || inside(not, who) || inside(who, not)) return true;
   const [first, ...last] = who, [notFirst, ...notLast] = not;
   const startsTheSame = first.startsWith(notFirst) || notFirst.startsWith(first) || (first.length > 2 && first.slice(0, 3) === notFirst.slice(0, 3));
-  return startsTheSame && (sharesOne(last, notLast) || isInitial(last, notLast) || isInitial(notLast, last));
+  return startsTheSame && (sharesOne(last, notLast) || isInitial(last, notLast) || isInitial(notLast, last) || isTypo(last, notLast));
 }
 /** "Pat E." for Pat Example. */
 const isInitial = (short: string[], long: string[]): boolean => short.length === 1 && short[0].length === 1 && long.some(word => word.startsWith(short[0]));
+/** A last name with a wrong letter: Exampel for Example, Smyth for Smith. Two wrong letters only in a longer name that starts the same. */
+const isTypo = (a: string[], b: string[]): boolean => runs(a).some(x => runs(b).some(y => {
+  const short = Math.min(x.length, y.length), off = short < 3 ? 9 : lettersOff(x, y);
+  return off <= 1 || (off === 2 && short > 4 && x[0] === y[0]);
+}));
+/** How many letters are wrong, missing, or too many. Two letters in the wrong order are one mistake. */
+function lettersOff(a: string, b: string): number {
+  if (Math.abs(a.length - b.length) > 2) return 9;
+  const rows = [Array.from({ length: b.length + 1 }, (_, j) => j)];
+  for (let i = 1; i <= a.length; i += 1) {
+    rows[i] = [i];
+    for (let j = 1; j <= b.length; j += 1) {
+      rows[i][j] = Math.min(rows[i - 1][j] + 1, rows[i][j - 1] + 1, rows[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) rows[i][j] = Math.min(rows[i][j], rows[i - 2][j - 2] + 1);
+    }
+  }
+  return rows[a.length][b.length];
+}
 const sharesOne = (a: string[], b: string[]): boolean => { const all = runs(b); return runs(a).some(word => all.includes(word)); };
 
+type Near = 'same' | 'close' | 'family' | null;
 /**
  * How close the person at the door is to a name on the "may not pick up" list.
  *   same    it is that name, also with a middle name. Nobody gets past.
- *   close   it may be that person under a short name: Pat and Patrick. Staff look at an ID.
+ *   close   it may be that person under a short name, Pat and Patrick, or with a wrong letter. Staff look at an ID.
  *   family  only the last name is the same. Bob and Robert look like this, so staff look too.
+ * "Boyfriend Rick Stone" is also read as Rick Stone. Son and My can be a first name, so the whole name is read too.
  */
-export function closeTo(person: unknown, listed: unknown): 'same' | 'close' | 'family' | null {
-  const [who, not] = [nameWords(person), nameWords(listed)];
-  if (sameName(person, listed) || covers(who, not)) return 'same';
-  if (mayBe(person, listed)) return 'close';
+export function closeTo(person: unknown, listed: unknown): Near {
+  const whole = howClose(nameWords(person), nameWords(listed));
+  const [who, not] = [withoutWho(nameWords(person)), withoutWho(nameWords(listed))];
+  // One word that is left says little, so it counts only when the whole name said nothing.
+  if (whole === 'same' || !who.length || !not.length || (whole && (who.length < 2 || not.length < 2))) return whole;
+  const bare = howClose(who, not), order: Near[] = ['same', 'close', 'family', null];
+  return order[Math.min(order.indexOf(whole), order.indexOf(bare))];
+}
+function howClose(who: string[], not: string[]): Near {
+  if (sameName(who.join(' '), not.join(' ')) || covers(who, not)) return 'same';
+  if (mayBe(who.join(' '), not.join(' '))) return 'close';
   return sharesOne(who.slice(1), not.slice(1)) ? 'family' : null;
 }
 
-const KIN = /^(step|god|grand|great)*(dad|daddy|father|mom|mommy|mum|mother|parents?)$|^grand(ma|pa)$|^granny$/;
-const BEFORE_A_NAME = /^((step|half)*(brother|sister|sibling|son|daughter)|uncle|aunt|auntie|cousin|guardian|boyfriend|girlfriend|husband|wife|partner|ex|step|neighbor|nanny|babysitter|friend|his|her|their|the|my|a|unknown|bio|biological|birth|non|adoptive|legal|former|current)$/;
-/** Words that tell who somebody is, and are in no name. */
-const NOT_A_NAME = /^(of|anyone|anybody|someone|somebody|everyone|everybody|nobody|others|people|family|relatives?|except|besides|unless|without|from|who|not|any|only|custodial|noncustodial)$/;
-/** A first and a last name. "Dad", "Avery's dad", "Father of Avery", "Uncle Bob", and "Pat E." stop nobody at the door. */
+/** Words for a relative. They are no name. One parent is: Marc Parent. */
+const KIN = /^(step|god|grand|great)*(dad|daddy|father|mom|mommy|mum|mother)s?$|^(step|god|grand|great)+parents?$|^parents$|^grand(ma|pa)s?$|^granny$/;
+/** Words in front of a name that tell who somebody is. A last name can look like some of them: Heung Son, Maxine Friend. */
+const BEFORE_A_NAME = /^((step|half)*(brother|sister|sibling|son|daughter)s?|uncle|aunt|auntie|cousin|parent|guardian|boyfriend|girlfriend|husband|wife|partner|ex|step|neighbor|nanny|babysitter|friend|his|her|their|the|my|a|bio|biological|birth|non|adoptive|legal|former|current|older|oldest|younger|youngest|big|little|other|another|both|new|old|male|female|no|this|that)$/;
+/** Of these, the ones that are a first name too: Son Tran, My Nguyen, See Vang. */
+const A_FIRST_NAME_TOO = /^(son|my|her|see)$/;
+/** Words that can be in a name, but are none when nothing else is there: "Court paper", "Foster parent", "See below". */
+const SAYS_NO_NAME = /^(court|see|one|two|foster|single|host|elder|twin|papers?|below|above|office|driver|man|woman|guy|lady|person|kids?|child|children|teacher|coach|sitter|roommate|stranger)$/;
+/** Words that are in no name. */
+const NOT_A_NAME = /^(of|anyone|anybody|someone|somebody|something|everyone|everybody|nobody|others|people|family|relatives?|except|besides|unless|without|from|who|not|any|only|custodial|noncustodial|custody|unknown|unsure|orders?|restraining|notes?|names?|lastname|file|paperwork|tbd)$/;
+const tellsWho = (word: string): boolean => KIN.test(word) || BEFORE_A_NAME.test(word);
+/** "Uncle Bob Sample" is Bob Sample. */
+function withoutWho(words: string[]): string[] {
+  const from = words.findIndex(word => !tellsWho(word));
+  return from < 0 ? [] : words.slice(from);
+}
+/** A first and a last name. "Dad", "Avery's dad", "Older brother", "Court order", "Uncle Bob", and "Pat E." stop nobody at the door. */
 export function isFullName(name: unknown): boolean {
-  const words = nameWords(name);
-  while (words.length && (KIN.test(words[0]) || BEFORE_A_NAME.test(words[0]))) words.shift();
+  const all = nameWords(name), last = all[all.length - 1] ?? '';
   // One letter is not a last name. "Pat J Sample" is fine.
-  return words.length > 1 && words[words.length - 1].length > 1 && !words.some(word => NOT_A_NAME.test(word)) && !KIN.test(words[words.length - 1]) && !/['’]s\s/.test(tidy(name));
+  if (all.length < 2 || last.length < 2 || KIN.test(last) || all.some(word => NOT_A_NAME.test(word)) || /['’]s\s/.test(tidy(name))) return false;
+  const words = withoutWho(all), isName = (word: string) => !tellsWho(word) && !SAYS_NO_NAME.test(word);
+  if (all.length === 2 && A_FIRST_NAME_TOO.test(all[0]) && (isName(last) || last === 'her')) return true;
+  // "Avery's other parent" is somebody, and Marc Parent is a name.
+  return words.length > 1 && words.some(isName) && !(last === 'parent' && !isName(words[words.length - 2]));
 }

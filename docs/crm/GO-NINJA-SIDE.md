@@ -14,11 +14,11 @@ A switch at the logo: LVLUP, Go Ninja, or Both. The Go Ninja side is red and bla
 
 **The name and the time of a date.** A manager or an owner opens the date and presses "Change the name or time". It counts for every day of that date.
 
-**Who may not pick up.** That name is never shown as somebody who can. A name that is close to it (Bob for Robert, or the same last name) stops the pickup until staff look at a photo ID and say it is another person. The list keeps that an ID was looked at.
+**Who may not pick up.** That name is never shown as somebody who can. A name that is close to it (Bob for Robert, the same last name, or a wrong letter like Exampel for Example) stops the pickup until staff look at a photo ID and say it is another person. The list keeps that an ID was looked at.
 
 **One child, two entries.** When two entries have the same name, each one shows the allergies and the "may NOT pick up" names of the other. That is also so when the other entry is at a location this login does not have: the page then shows only the allergies and those names, and only a login with both locations can put the two together. "Same child?" puts them together, or says they are two children. "Two children" can be taken back in Edit. Putting together cannot be undone on the page: it keeps both parents, and both can pick up.
 
-**Who can stop somebody at the door.** "May NOT pick up" takes a first and a last name. "Dad" is not taken, because it stops nobody. Nor is "Father of Avery", "Anyone else", or "Pat E.". That goes in "Other note", which is on every list and on the paper.
+**Who can stop somebody at the door.** "May NOT pick up" takes a first and a last name. "Dad" is not taken, because it stops nobody. Nor is "Father of Avery", "Older brother", "Court order", or "Pat E.". Real names like Marc Parent or Son Tran are taken. That goes in "Other note", which is on every list and on the paper.
 
 **Picked up, and back the same day.** Press "Came back". The first visit stays on the line.
 
@@ -26,7 +26,7 @@ A switch at the logo: LVLUP, Go Ninja, or Both. The Go Ninja side is red and bla
 
 **A camp day.** On a no-school day or in a camp week in Waunakee, Today starts with that camp, how many are signed up, and a button to its list. There is no After School that day, so nobody "comes today". If a child comes anyway, After School has a button for it.
 
-**After midnight.** A child who came to Parent Night Out can still be picked up after midnight, for 12 hours after check-in. Today and the list keep that night on top until the last child is gone.
+**After midnight.** A child who came to Parent Night Out can still be picked up after midnight, for 12 hours after check-in. Today and the list keep that night on top until the last child is gone. A child who is still here cannot be taken off the list.
 
 **A student who left.** An allergy on that page still warns when a child with the same name comes back.
 

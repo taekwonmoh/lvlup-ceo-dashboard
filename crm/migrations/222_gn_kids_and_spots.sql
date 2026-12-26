@@ -57,6 +57,7 @@ create table if not exists gn_kids (
   note text,
   source text not null default 'crm' check (source in ('crm', 'gymdesk')),
   gymdesk_ref text,
+  gymdesk_refs text[] not null default '{}',
   staff_changed_at timestamptz,
   created_by text,
   created_at timestamptz not null default now(),
@@ -84,6 +85,8 @@ comment on column gn_kids.joined_to is
 comment on column gn_kids.not_same is 'Rows with the same name that staff said are another child.';
 comment on column gn_kids.may_be is
   'Rows under the same GymDesk number whose name is not in the newest list any more. It may be this child under an older name, so the page asks.';
+comment on column gn_kids.gymdesk_refs is
+  'Every GymDesk number of this child with the name it had there, as codes. GymDesk can have one child twice, and a later list may have only the second number.';
 comment on column gn_kids.staff_changed_at is 'Staff changed this child in the CRM. Loading a newer GymDesk list never overwrites it.';
 
 -- One child on one camp week or night.
