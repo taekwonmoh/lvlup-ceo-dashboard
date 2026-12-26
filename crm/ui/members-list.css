@@ -66,14 +66,18 @@ body[data-app="staff"] .ml-table .ml-c-pick { width: 44px; padding: 0; text-alig
 @container (min-width: 1240px) { .ml-table .ml-email { display: block !important; } }
 /* What there is less room for goes first. Every number is on the student's page too. */
 @container (max-width: 1259px) { .ml-table .ml-c-since { display: none; } }
-@container (max-width: 1080px) { .ml-table .ml-c-belts { display: none; } }
+@container (min-width: 660px) and (max-width: 1160px) {
+  .ml-table .ml-c-belts { display: none; }
+  body[data-app="staff"] .ml-table td:not(.ml-c-pick) { padding-left: 6px; padding-right: 6px; }
+  .ml-table th button { padding: 0 6px; }
+}
 @container (max-width: 940px) {
   .ml-table .ml-c-age, .ml-table .ml-c-card, .ml-table .ml-c-next { display: none; }
   .ml-line { display: block !important; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ml-line::before { content: "\200b"; } /* the line is as tall before the card is known */
   .ml-far { display: none; }
 }
-@container (max-width: 779px) {
+@container (max-width: 840px) {
   .ml-table .ml-c-plan { display: none; }
   .ml-hint { display: none; }
 }
