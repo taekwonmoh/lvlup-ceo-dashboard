@@ -147,7 +147,7 @@
       padding: 8px 1px;
       text-align: center;
     }
-    body[data-app="staff"] .railbtn > span:not(.nav-ico),
+    body[data-app="staff"] .railbtn > span:not(.nav-ico):not(.nav-badge),
     body[data-app="staff"] .rail-toggle span {
       display: block;
       max-width: 100%;
@@ -192,7 +192,7 @@
       padding: 8px 10px;
       gap: 10px;
     }
-    body[data-app="staff"] .rail.is-expanded .railbtn > span:not(.nav-ico),
+    body[data-app="staff"] .rail.is-expanded .railbtn > span:not(.nav-ico):not(.nav-badge),
     body[data-app="staff"] .rail.is-expanded .rail-toggle span {
       font-size: 15px;
     }
@@ -257,7 +257,7 @@
       padding: 8px 1px;
       text-align: center;
     }
-    body[data-app="staff"] .rail.is-collapsed .railbtn > span:not(.nav-ico),
+    body[data-app="staff"] .rail.is-collapsed .railbtn > span:not(.nav-ico):not(.nav-badge),
     body[data-app="staff"] .rail.is-collapsed .rail-toggle span {
       display: block;
       font-size: 10px;

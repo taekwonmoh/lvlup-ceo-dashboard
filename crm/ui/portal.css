@@ -943,6 +943,15 @@ body[data-app="staff"] .railbtn .nav-ico {
 body[data-app="staff"] .railbtn .nav-ico .nav-badge {
   box-shadow: 0 0 0 2px var(--bg);
 }
+/* A wide side-menu row puts its count on the right, beside the label, so the icon stays visible. */
+body[data-app="staff"] .rail .railbtn > .nav-badge {
+  margin-left: auto;
+  flex: none;
+}
+/* Desktop Leads is an inset row. Its count sits 8px in from the other rows, so those counts step in to match. */
+@media (min-width: 1181px) {
+  body[data-app="staff"] .rail .railbtn:not(.rail-sub) > .nav-badge { margin-right: 8px; }
+}
 body[data-app="staff"] .member-stage {
   width: 100%; max-width: 100%; overflow: hidden; margin: 0 0 12px;
   grid-template-columns: repeat(3, minmax(0, 1fr));
