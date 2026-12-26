@@ -78,6 +78,9 @@ export const isToddler = (age: unknown) => age !== '' && age != null && Number(a
 
 export const signed = (guest: GuestRow) => guest.waiver_accepted === true;
 
+/** On the list from GymDesk, and nobody answered for this child on our page yet. */
+const unclaimed = (guest: GuestRow) => guest.source === 'gymdesk_import' && !guest.submit_key_hash;
+
 type State = 'open' | 'full' | 'closed' | 'canceled';
 const stateOf = (party: PartyRow, counted: number): State =>
   (isCanceled(party) ? 'canceled' : party.started ? 'closed' : spotsLeft(counted) < 1 ? 'full' : 'open');
@@ -90,14 +93,17 @@ const childFirst = (party: PartyRow): string => String(party.child_first || part
 // ---------------------------------------------------------------------------
 
 async function guestView(db: Db, party: PartyRow): Promise<Record<string, unknown>> {
-  const counted = countChildren(party, await partyGuests(db, party.id));
+  const guests = await partyGuests(db, party.id);
+  const counted = countChildren(party, guests);
   const state = stateOf(party, counted);
   if (state === 'canceled') return { state, childFirst: childFirst(party), ...contacts };
   const { waiver } = await partySettings(db, party.location_id);
   const place = partyPlace(party.location_id);
   return {
     state, childFirst: childFirst(party), secondChildFirst: secondFirst(party), school: place.school, date: party.date, time: party.time, end: party.end,
-    address: place.address, mapUrl: place.mapUrl, goodToKnow: guestGoodToKnow(party.location_id, !!waiver), spotsLeft: spotsLeft(counted), waiver, ...contacts,
+    address: place.address, mapUrl: place.mapUrl, goodToKnow: guestGoodToKnow(party.location_id, !!waiver), spotsLeft: spotsLeft(counted),
+    // A family that said yes in GymDesk takes no new spot, so it can still answer here.
+    listedCanAnswer: coming(guests).some(unclaimed), waiver, ...contacts,
   };
 }
 
@@ -126,6 +132,27 @@ const waiverChanged = (settings: PartySettings): Answer => ({
 
 const sameChild = (guest: GuestRow, kid: Kid) => `${guest.child_first} ${guest.child_last}`.trim().toLowerCase() === `${kid.first} ${kid.last}`.trim().toLowerCase();
 
+const plainName = (...parts: unknown[]) => parts.join('').normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+
+/**
+ * A family that said yes in GymDesk is on the list already, and answers again here with the new
+ * link. Each child takes over its own row, so nobody is counted twice. The name decides, and the
+ * email when two have the same name. What is left with this email was the same family under
+ * another name: a parent's, or one with a typing mistake.
+ */
+function fromGymdesk(guests: GuestRow[], kids: Kid[], parentName: string, email: string): Array<GuestRow | undefined> {
+  const free = guests.filter(unclaimed);
+  const theirs = (guest: GuestRow) => !!guest.parent_email && String(guest.parent_email).toLowerCase() === email.toLowerCase();
+  const take = (fits: (guest: GuestRow) => boolean): GuestRow | undefined => {
+    const found = free.filter(fits).sort((a, b) => Number(b.status === 'rsvp') - Number(a.status === 'rsvp') || Number(theirs(b)) - Number(theirs(a)))[0];
+    if (found) free.splice(free.indexOf(found), 1);
+    return found;
+  };
+  const rows = kids.map(kid => take(guest => plainName(guest.child_first, guest.child_last) === plainName(kid.first, kid.last)));
+  return rows.map(row => row ?? take(guest => guest.status === 'rsvp' && !guest.is_birthday_child
+    && (theirs(guest) || (!guest.parent_email && plainName(guest.child_first, guest.child_last) === plainName(parentName)))));
+}
+
 async function saveRsvp(pool: SqlPool, code: string, submitKey: unknown, body: Record<string, unknown>, change: boolean): Promise<Answer> {
   const key = String(submitKey ?? '');
   if (!/^[A-Za-z0-9_-]{16,64}$/.test(key)) throw new CrmError(400, 'bad_key', 'Refresh the page and try again. Nothing was saved.');
@@ -151,29 +178,47 @@ async function saveRsvp(pool: SqlPool, code: string, submitKey: unknown, body: R
       ? { name: cleanName(body.parentName, 'Your name'), email: cleanEmail(body.email), phone: body.phone ? readPhone(body.phone) : null }
       : { name: String(mine[0].parent_name), email: String(mine[0].parent_email), phone: mine[0].parent_phone as string | null };
     const allergies = readWords(body.allergyNote, 500, 'Allergies');
-    const others = countChildren(party, guests.filter(guest => !mine.includes(guest)));
-    const need = kids.filter(kid => !isToddler(kid.age)).length;
-    if (need && others + need > MAX_CHILDREN) {
+    // Each child keeps its own row: the one this family has for it, also when it was off the list, or the one from GymDesk.
+    const own = kids.map(kid => was.find(guest => sameChild(guest, kid)) ?? mine.find(guest => sameChild(guest, kid)));
+    const fresh = kids.filter((_, index) => !own[index]);
+    const found = fromGymdesk(guests, fresh, parent.name, parent.email);
+    const rows = kids.map((kid, index) => own[index] ?? found[fresh.indexOf(kid)]);
+    const isBirthday = (kid: Kid) => rows[kids.indexOf(kid)]?.is_birthday_child === true;
+    const others = countChildren(party, guests.filter(guest => !mine.includes(guest) && !found.includes(guest)));
+    // The birthday child is counted with or without a row.
+    const need = kids.filter(kid => !isToddler(kid.age) && !isBirthday(kid)).length;
+    // GymDesk may have let more than 25 in. A family that is on the list can still answer for itself.
+    if (need && others + need > Math.max(MAX_CHILDREN, countChildren(party, guests))) {
       const room = spotsLeft(others);
       throw new CrmError(409, 'party_full', room ? `There is room for ${room} more ${room === 1 ? 'child' : 'children'}. Nothing was saved.` : 'The guest list is full. Nothing was saved. Ask the family that invited you.');
     }
+    // Everybody of this family is off the list first, and who is on it now goes back on below.
+    for (const guest of mine) await client.query(`update party_rsvps set status = 'cancelled', guest_token_hash = $2 where id = $1`, [guest.id, sha256(`${keyHash}:off:${guest.id}`)]);
     for (const [index, kid] of kids.entries()) {
+      const token = sha256(`${party.id}:${key}:${index}`);
+      const row = rows[index];
+      // staff_changed_at: loading GymDesk's list again leaves this row alone.
+      if (row) await client.query(`update party_rsvps set guest_token_hash = $2, submit_key_hash = $3, staff_changed_at = case when source = 'gymdesk_import' then now() else staff_changed_at end where id = $1`, [row.id, token, keyHash]);
       const sign = signature ?? was.filter(guest => sameChild(guest, kid) && signed(guest))
         .map(guest => ({ signer: guest.waiver_signer_name, version: guest.waiver_version, hash: guest.waiver_text_hash, at: guest.waiver_signed_at }))[0];
-      const toddler = isToddler(kid.age);
+      const birthday = isBirthday(kid);
+      const toddler = !birthday && isToddler(kid.age);
       await client.query(
         `insert into party_rsvps (booking_id, submit_key_hash, guest_token_hash, child_first, child_last, child_age, parent_name, parent_email, parent_phone, allergy_note, status,
-                                  participant_role, counts_toward_cap, waiver_document_code, waiver_signer_name, waiver_accepted, waiver_signed_at, waiver_version, waiver_text_hash)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'rsvp', $11, $12, 'birthday_waiver_guest', $13, $14, case when $14 then coalesce($15::timestamptz, now()) end, $16, $17)
+                                  participant_role, counts_toward_cap, waiver_document_code, waiver_signer_name, waiver_accepted, waiver_signed_at, waiver_version, waiver_text_hash, is_birthday_child)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'rsvp', $11, $12, 'birthday_waiver_guest', $13, $14, case when $14 then coalesce($15::timestamptz, now()) end, $16, $17, $18)
          on conflict (guest_token_hash) do update set child_first = excluded.child_first, child_last = excluded.child_last, child_age = excluded.child_age,
            parent_name = excluded.parent_name, parent_email = excluded.parent_email, parent_phone = excluded.parent_phone, allergy_note = excluded.allergy_note, status = 'rsvp',
            participant_role = excluded.participant_role, counts_toward_cap = excluded.counts_toward_cap, waiver_signer_name = excluded.waiver_signer_name,
-           waiver_accepted = excluded.waiver_accepted, waiver_signed_at = excluded.waiver_signed_at, waiver_version = excluded.waiver_version, waiver_text_hash = excluded.waiver_text_hash`,
-        [party.id, keyHash, sha256(`${party.id}:${key}:${index}`), kid.first, kid.last, String(kid.age), parent.name, parent.email, parent.phone, allergies,
-          toddler ? 'toddler' : 'participant', !toddler, sign?.signer ?? '', !!sign, sign && 'at' in sign ? sign.at : null, sign?.version ?? null, sign?.hash ?? null]);
+           waiver_accepted = excluded.waiver_accepted, waiver_signed_at = excluded.waiver_signed_at, waiver_version = excluded.waiver_version, waiver_text_hash = excluded.waiver_text_hash, is_birthday_child = excluded.is_birthday_child`,
+        // What the desk wrote about an allergy is not lost when the family leaves the box empty.
+        [party.id, keyHash, token, kid.first, kid.last, String(kid.age), parent.name, parent.email, parent.phone, allergies || (row && !row.submit_key_hash ? String(row.allergy_note || '') : ''),
+          toddler ? 'toddler' : 'participant', !toddler, sign?.signer ?? '', !!sign, sign && 'at' in sign ? sign.at : null, sign?.version ?? null, sign?.hash ?? null, birthday]);
     }
-    const kept = kids.map((_, index) => sha256(`${party.id}:${key}:${index}`));
-    await client.query(`update party_rsvps set status = 'cancelled' where booking_id = $1 and submit_key_hash = $2 and not guest_token_hash = any($3::text[])`, [party.id, keyHash, kept]);
+    // Nobody of this family comes, so nobody of it stays on GymDesk's part of the list.
+    if (!kids.length) await client.query(
+      `update party_rsvps set status = 'cancelled', submit_key_hash = $3, staff_changed_at = now()
+        where booking_id = $1 and source = 'gymdesk_import' and submit_key_hash is null and not is_birthday_child and parent_email <> '' and lower(parent_email) = lower($2)`, [party.id, parent.email, keyHash]);
     return rsvpAnswer(client, party, (await partyGuests(client, party.id)).filter(guest => guest.submit_key_hash === keyHash));
   });
 }
