@@ -107,6 +107,7 @@ function mockPool(): SqlPool & { calls: Array<{ sql: string; params: unknown[] }
   const calls: Array<{ sql: string; params: unknown[] }> = [];
   const run = async (sql: string, params: unknown[] = []) => {
     calls.push({ sql, params });
+    if (/select location_id from members/i.test(sql)) return { rows: [{ location_id: 'verona' }], rowCount: 1 };
     if (/insert into waiver_signed_records/i.test(sql)) return { rows: [{ id: params[0] }], rowCount: 1 };
     if (/insert into member_waiver_imports/i.test(sql)) return { rows: [{ id: 'import-sample' }], rowCount: 1 };
     if (/from waiver_signed_records/i.test(sql)) {
@@ -293,7 +294,10 @@ test('flag on writes a binding row and serves its PDF', async () => {
     method: 'POST',
     parts: ['v1', 'waivers', 'sign'],
     actor: staff,
-    body: signInput(false),
+    body: {
+      ...signInput(false),
+      children: [child('00000000-0000-4000-8000-000000000021', 'Skyler Sample', 'fitboxing_adult', false, { fit_risk: 'SS' }, { fit_health: true })],
+    },
     clientIp: '203.0.113.9',
     env: { WAIVER_BINDING_ENABLED: '1', WAIVER_SIGN_PERSIST_ENABLED: '1' },
     pool,
