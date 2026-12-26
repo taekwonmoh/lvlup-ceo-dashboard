@@ -1,0 +1,571 @@
+/* Booking of camps and nights, for staff: the switch for goninja.net, the prices, one date on or off
+ * the website, what needs a look, and one paid child: what was paid, what goes back today, moving,
+ * and taking off. "Book for a caller" is in gn-caller.js.
+ * No money moves here. Refund opens the ordinary refund window, and a person presses it there.
+ * Everything waits until the server says `may.booking`, so this file also works with the Worker from before. */
+(function (root) {
+  var UNIT = { summer_week: 'week', no_school_day: 'day', parent_night_out: 'night' };
+  var COPIED = 'Copied. Send it to the family yourself. The CRM sends nothing.';
+  var open = false;   // the panel with the switch and the prices
+  var placeAt = '';   // the location in it, when both are on screen
+  var sheet = null;
+  var opener = '';
+  var refunding = ''; // the refund window is being opened for this one
+  var trouble = '';   // why it did not open
+  var opening = {};   // dates that are going on or off the website
+  var wrong = {};     // what the server said about one
+
+  function kit() { return root.CrmGnKid; }
+  function camps() { return root.CrmCampsDesk; }
+  function enc(id) { return encodeURIComponent(id); }
+  function short(date) { return kit().dayText(date, { month: 'short', day: 'numeric', year: 'numeric' }); }
+  function hashOf(s) { return '#' + (s.kind === 'parent_night_out' ? 'nights/' : 'camps/') + (s.id || s.sessionId); }
+
+  /* ---- reading ---- */
+  function places(ctx) { var list = (ctx.side.sides() || {}).camps || []; return ctx.locations.filter(function (id) { return list.indexOf(id) >= 0; }); }
+  /** The server knows about booking, and this login may see it. */
+  function ready(ctx) { var body = camps() && camps().on(ctx) ? camps().data(ctx).body : null; return !!(body && body.may.booking); }
+  function data(ctx, place) { return kit().ask(ctx, 'booking|' + place, '/v1/goninja/booking?locationId=' + enc(place), 'programs'); }
+  function bodyOf(ctx, place) { return ready(ctx) ? data(ctx, place).body : null; }
+  function put(body) { if (body && body.locationId) kit().each('booking|' + body.locationId, function (had) { Object.assign(had, body); }); }
+  function putAttention(place, attention) { if (attention) kit().each('booking|' + place, function (had) { had.attention = attention; }); }
+  function reread() { ['booking|', 'sessions|', 'roster|', 'kidspots|'].forEach(kit().stale); }
+  function program(body, kind) { return body ? body.programs.filter(function (row) { return row.kind === kind; })[0] || null : null; }
+  /** Some location on the screen lets this login take a card for a caller. */
+  function mayBook(ctx) { return ready(ctx) && places(ctx).some(function (id) { var body = data(ctx, id).body; return !!(body && body.may.book); }); }
+  function datesOf(ctx, place, kind) {
+    var body = camps().data(ctx).body;
+    return ((body && body.sessions) || []).filter(function (s) { return s.locationId === place && (!kind || s.kind === kind) && s.status === 'on' && s.to >= ctx.today; });
+  }
+
+  /* ---- words ---- */
+  function tag(ctx, tone, icon, words) { return '<span class="gn-tag ' + tone + '">' + (icon ? ctx.icon(icon) : '') + ctx.esc(words) + '</span>'; }
+  function priceHtml(ctx, s) {
+    if (s.listCents == null) return tag(ctx, 'warn', 'alert', 'No price yet');
+    return '<span class="gn-price">' + ctx.money(s.priceCents) + (s.priceCents < s.listCents ? '<span class="gn-quiet"> now, ' + ctx.money(s.listCents) + ' full price</span>' : '') + '</span>';
+  }
+  /** On a date: is it on the website, and what does it cost today. */
+  function siteHtml(ctx, s) {
+    if (s.bookOpen === undefined || !ready(ctx) || s.status !== 'on' || s.to < ctx.today) return '';
+    var one = program(bodyOf(ctx, s.locationId), s.kind);
+    var words = s.from <= ctx.today ? '' : !s.bookOpen ? tag(ctx, '', '', 'Not on the website') : one && one.live ? tag(ctx, 'ok', 'check', 'On the website') : tag(ctx, '', '', 'Ready. The website is off');
+    return '<p class="gn-site">' + words + priceHtml(ctx, s) + '</p>' + (s.checking ? '<p class="gn-quiet">' + (s.checking === 1 ? '1 of these spots is' : s.checking + ' of these spots are') + ' kept for a payment that is being checked.</p>' : '');
+  }
+  function priceWords(ctx, prices) {
+    return prices.map(function (row) { return ctx.money(row.cents) + (row.from ? ' from ' + short(row.from) : ''); }).join(', then ') || 'No price yet';
+  }
+  function earlyWords(ctx, early) {
+    var rows = (early || []).map(function (step) { return step.percentOff + '% off through ' + short(step.until) + (step.until < ctx.today ? ' (ended)' : ''); });
+    return rows.length ? rows.join(', then ') : 'None';
+  }
+  function facts(ctx, rows) { return '<dl class="gn-facts">' + rows.filter(Boolean).map(function (row) { return '<dt>' + row[0] + '</dt><dd>' + row[1] + '</dd>'; }).join('') + '</dl>'; }
+  function box(ctx, id, label, value, attrs) { return '<label for="gb-f-' + id + '">' + label + '<input id="gb-f-' + id + '" data-fresh autocomplete="off" value="' + ctx.esc(value == null ? '' : value) + '"' + (attrs || ' maxlength="200"') + '></label>'; }
+  function wrongHtml(ctx) { return sheet.bad ? '<div class="gn-wrong box" id="gk-bad" role="alert" tabindex="-1">' + ctx.icon('alert') + '<span>' + ctx.esc(sheet.bad) + '</span></div>' : ''; }
+  function foot(ctx, act, label, tone) {
+    if (sheet.leave) return kit().leaveHtml(ctx, 'gb-leave');
+    return '<div class="gn-foot">' + kit().button(ctx, 'gb-close', 'Close', { disabled: sheet.busy }, 'big') + (act ? kit().button(ctx, act, sheet.busy ? 'Saving' : label, { disabled: sheet.busy || sheet.off }, 'big ' + (tone || 'primary')) : '') + '</div>';
+  }
+  function cents(words) {
+    var text = String(words == null ? '' : words).replace(/[$,\s]/g, '');
+    if (!text) return null;
+    return /^\d{1,6}(\.\d{1,2})?$/.test(text) ? Math.round(Number(text) * 100) : NaN;
+  }
+  function dollars(value) { return value == null ? '' : value % 100 ? (value / 100).toFixed(2) : String(value / 100); }
+
+  /* ---- booking on goninja.net: the switch, the prices, the dates ---- */
+  function panelHtml(ctx) {
+    if (!ready(ctx)) return '';
+    var k = kit();
+    var ids = places(ctx);
+    if (ids.indexOf(placeAt) < 0) placeAt = ids[0];
+    var on = [];
+    var known = true;
+    ids.forEach(function (id) {
+      var body = data(ctx, id).body;
+      if (!body) known = false;
+      ctx.kinds.forEach(function (kind) { var one = program(body, kind); if (one && one.on) on.push(one.name + (ids.length > 1 ? ' in ' + ctx.side.name(id) : '')); });
+    });
+    var html = '<section class="gn-card gn-net"><button type="button" class="gn-fold" id="gb-fold" data-act="gb-fold" aria-expanded="' + open + '"><span class="gn-row-words"><strong>Prices and booking on goninja.net</strong><span class="gn-quiet">' +
+      (on.length ? 'Families can book ' + ctx.esc(on.join(' and ')) : known ? 'Families cannot book here online yet' : 'Loading') + '</span></span>' + (known ? tag(ctx, on.length ? 'ok' : '', on.length ? 'check' : '', on.length ? 'On' : 'Off') : '') + '<span class="gn-arrow" aria-hidden="true">' + (open ? '−' : '+') + '</span></button>';
+    if (!open) return html + '</section>';
+    if (ids.length > 1) html += '<div class="gn-seg" role="group" aria-label="Location">' + ids.map(function (id) { return '<button type="button" id="gb-place-' + id + '" data-act="gb-place" data-id="' + id + '" class="' + (id === placeAt ? 'on' : '') + '" aria-pressed="' + (id === placeAt) + '">' + ctx.side.name(id) + '</button>'; }).join('') + '</div>';
+    var row = data(ctx, placeAt);
+    if (row.state === 'error') return html + k.errorHtml(ctx, row.message, 'gb-retry') + '</section>';
+    if (!row.body) return html + '<p class="quiet" role="status">Loading.</p></section>';
+    var body = row.body;
+    html += ctx.kinds.map(function (kind) { return programHtml(ctx, body, program(body, kind)); }).join('');
+    var fee = body.cardFee || {};
+    return html + '<div class="gn-prog"><h3>The same for every date</h3>' + facts(ctx, [
+      ['Money back', ctx.esc(body.refundWords)],
+      ['Card fee', fee.passThrough ? (fee.percentBps / 100) + '%' + (fee.fixedCents ? ' and ' + ctx.money(fee.fixedCents) : '') + ', paid by the family' : 'Not added'],
+      ['Waiver', body.waiverVersion ? 'Families sign it online. Saved ' + short(String(body.waiverVersion).slice(0, 10)) + '.' : 'Not saved yet. Families sign at the front desk.'],
+    ]) + (body.may.switches ? k.button(ctx, 'gb-waiver', body.waiverText ? 'Read or change the waiver' : 'Add the waiver', { id: 'gb-waiver' }, 'big') : '') + '</div></section>';
+  }
+
+  function programHtml(ctx, body, one) {
+    if (!one) return '';
+    var k = kit();
+    var list = datesOf(ctx, body.locationId, one.kind).filter(function (s) { return s.from > ctx.today; });
+    var student = one.prices.filter(function (row) { return row.afterSchoolCents != null; });
+    var count = list.filter(function (s) { return s.bookOpen; }).length;
+    return '<div class="gn-prog"><div class="gn-prog-head"><h3>' + ctx.esc(one.name) + '</h3>' + tag(ctx, one.live ? 'ok' : one.on ? 'warn' : '', one.live ? 'check' : one.on ? 'alert' : '', one.live ? 'On' : one.on ? 'On, but closed' : 'Off') + '</div>' +
+      (one.whyNot && (one.on || body.may.switches) ? '<p class="gn-words' + (one.on ? ' shut' : '') + '"><span>' + ctx.esc(one.whyNot) + '</span></p>' : '') +
+      facts(ctx, [
+        ['Price for each child', ctx.esc(priceWords(ctx, one.prices))],
+        student.length ? ['Child in After School', ctx.esc(student.map(function (row) { return ctx.money(row.afterSchoolCents) + (row.from ? ' from ' + short(row.from) : ''); }).join(', then '))] : null,
+        ['Early price', ctx.esc(earlyWords(ctx, one.early))],
+      ]) +
+      '<div class="gn-row-acts">' + (body.may.switches ? k.button(ctx, 'gb-switch', one.on ? 'Turn off' : 'Turn on', { id: 'gb-switch-' + one.kind, 'data-kind': one.kind, disabled: !one.on && !one.canTurnOn }, one.on ? 'big' : 'big primary') : '') +
+      (body.may.prices ? k.button(ctx, 'gb-prices', 'Change the prices', { id: 'gb-prices-' + one.kind, 'data-kind': one.kind }, 'big') : '') + '</div>' +
+      (list.length ? '<p class="gn-quiet gn-count">' + count + ' of ' + list.length + (list.length === 1 ? ' date is' : ' dates are') + ' open for the website.' + (body.may.dates ? '' : ' An owner or a manager opens them.') + '</p>' : '<p class="gn-quiet">No dates yet.</p>') +
+      (body.may.dates && list.length ? '<ul class="gn-lines">' + list.map(function (s) {
+        return '<li><span class="gn-row-words"><strong>' + ctx.esc(s.name) + '</strong><span class="gn-quiet">' + camps().dates(s) + ' · ' + (s.listCents == null ? 'No price yet' : ctx.money(s.listCents)) + '</span>' + (wrong[s.id] ? '<span class="gn-wrong" role="alert">' + ctx.icon('alert') + '<span>' + ctx.esc(wrong[s.id]) + '</span></span>' : '') + '</span>' + openButton(ctx, s, 'p') + '</li>';
+      }).join('') + '</ul>' : '') + '</div>';
+  }
+  /** One press opens or closes one date. The tag beside it says what it is now. */
+  function openButton(ctx, s, at) {
+    var busy = !!opening[s.id];
+    return '<button type="button" role="switch" aria-checked="' + !!s.bookOpen + '" class="gn-switch' + (s.bookOpen ? ' on' : '') + '" id="gb-open-' + at + '-' + s.id + '" data-act="gb-open" data-id="' + s.id + '" data-at="' + at + '"' + (busy ? ' disabled' : '') + '><i aria-hidden="true"></i><span>' + (busy ? 'Saving' : s.bookOpen ? 'Open' : 'Closed') + '<span class="gn-sr"> for booking on the website: ' + ctx.esc(s.name + ', ' + camps().dates(s)) + '</span></span></button>';
+  }
+  /** On the roster, for a manager. */
+  function dateActsHtml(ctx, s, may) {
+    if (!may.website || s.bookOpen === undefined || s.status !== 'on' || s.to < ctx.today || !ready(ctx)) return '';
+    return '<div class="gn-dateacts">' + (s.from > ctx.today ? '<span class="gn-quiet">Website</span>' + openButton(ctx, s, 'r') : '') + kit().button(ctx, 'gb-date', 'Change the price', { id: 'gb-date', 'data-id': s.id }, 'textbtn') + '</div>' +
+      (wrong[s.id] ? '<p class="gn-wrong" role="alert">' + ctx.icon('alert') + '<span>' + ctx.esc(wrong[s.id]) + '</span></p>' : '');
+  }
+  function setOpen(ctx, id, at) {
+    var s = camps().find(ctx, id);
+    if (!s || opening[id]) return;
+    opening[id] = true;
+    delete wrong[id];
+    ctx.render();
+    kit().send(ctx, '/v1/goninja/sessions/' + enc(id) + '/booking', { method: 'POST', body: { open: !s.bookOpen } }).then(function (res) {
+      delete opening[id];
+      if (res && res.body && res.body.session) camps().put(res.body.session);
+      if (res && res.ok) kit().stale('booking|');
+      else wrong[id] = kit().silent(res) ? kit().UNSURE + ' Press it again.' : kit().said(res, 'This was not saved. Try again.');
+      ctx.side.focusOn('gb-open-' + at + '-' + id, true);
+      ctx.render();
+    });
+  }
+
+  /* ---- what needs a look ---- */
+  /** One line for each thing, with the words for this page and for Today. */
+  function needs(ctx) {
+    if (!ready(ctx)) return [];
+    var out = [];
+    places(ctx).forEach(function (place) {
+      var a = ((data(ctx, place).body || {}).attention) || {};
+      var where = places(ctx).length > 1 ? ctx.side.name(place) : '';
+      (a.withoutPlace || []).forEach(function (row) { out.push({ kind: 'place', place: place, row: row, id: row.itemId, title: row.child + ' was paid for and has no spot', words: ['Wanted ' + row.wanted, row.why, ctx.money(row.paidCents) + ' paid', where] }); });
+      (a.movesAsked || []).forEach(function (row) { out.push({ kind: 'move', place: place, row: row, id: row.itemId, title: row.child + '’s family asks to move', words: ['Now on ' + row.from, row.to ? 'To ' + row.to.when + '. ' + row.to.words : 'No date chosen', where], quote: row.note }); });
+      (a.refundsOwed || []).forEach(function (row) { out.push({ kind: 'refund', place: place, row: row, id: row.spotId, title: 'Still to give back: ' + ctx.money(row.refundCents), words: [row.child + ' was taken off ' + row.date, row.buyerName, where] }); });
+      (a.beingChecked || []).forEach(function (row) { out.push({ kind: 'check', place: place, row: row, id: row.orderId, title: 'A payment of ' + ctx.money(row.totalCents) + ' is being checked', words: [row.places.join('. '), row.buyerName, 'Since ' + kit().dayText(kit().dayOf(row.since)) + ', ' + kit().clockOf(row.since), where] }); });
+    });
+    return out;
+  }
+  function lookHtml(ctx) {
+    var k = kit();
+    var list = needs(ctx);
+    var late = root.CrmGnCaller && root.CrmGnCaller.pending();
+    if (!list.length && !late && !trouble) return '';
+    return '<section class="gn-card gn-look" aria-labelledby="gb-look"><h2 id="gb-look" tabindex="-1">Needs a look</h2>' +
+      (trouble ? '<p class="gn-wrong" id="gb-trouble" role="alert" tabindex="-1">' + ctx.icon('alert') + '<span>' + ctx.esc(trouble) + '</span></p>' : '') + '<ul class="gn-rows">' +
+      (late ? '<li><div class="gn-row-words"><strong>A payment from this page has no answer yet</strong><span class="gn-quiet">Do not charge again.</span></div>' + k.button(ctx, 'gb-late', 'See what happened', {}, 'gn-in') + '</li>' : '') +
+      list.map(function (one) {
+        var row = one.row;
+        var acts = one.kind === 'place' ? k.button(ctx, 'gb-place-kid', 'Give a date', { id: 'gb-place-' + one.id, 'data-id': one.id }, 'gn-in') + (row.canRefund ? refundButton(ctx, one, row.paidCents, 'textbtn') : '')
+          : one.kind === 'move' ? k.button(ctx, 'gb-asked', 'Move', { id: 'gb-asked-' + one.id, 'data-id': one.id }, 'gn-in') + k.button(ctx, 'gb-answer', 'No move', { id: 'gb-answer-' + one.id, 'data-id': one.id }, 'textbtn')
+            : one.kind === 'refund' && row.canRefund ? refundButton(ctx, one, row.refundCents, 'gn-in')
+              : one.kind === 'check' && ctx.can && (ctx.can('billing') || ctx.can('revenue')) ? k.button(ctx, 'gb-checks', 'Open', { id: 'gb-checks-' + one.id }, 'gn-in') : '';
+        var extra = one.kind === 'check' ? 'Do not charge again. The spot is kept until there is an answer.' : one.kind === 'refund' && !row.canRefund ? row.refundNote || 'Ask an owner or a manager to refund it.' : one.kind === 'place' && !row.canRefund && row.refundNote ? row.refundNote : '';
+        return '<li><div class="gn-row-words"><strong>' + ctx.esc(one.title) + '</strong><span class="gn-quiet">' + ctx.esc(one.words.filter(Boolean).join(' · ')) + '</span>' + (one.quote ? '<span class="gn-said">“' + ctx.esc(one.quote) + '”</span>' : '') +
+          (row.buyerPhone ? '<span class="gn-quiet">Call ' + ctx.esc(row.buyerName) + ': <strong class="gn-phone">' + ctx.esc(row.buyerPhone) + '</strong></span>' : '') + (extra ? '<span class="gn-quiet">' + ctx.esc(extra) + '</span>' : '') + '</div>' + (acts ? '<div class="gn-visit">' + acts + '</div>' : '') + '</li>';
+      }).join('') + '</ul></section>';
+  }
+  function refundButton(ctx, one, amount, cls) { return kit().button(ctx, 'gb-refund', refunding === one.id ? 'Opening' : 'Refund ' + ctx.money(amount), { id: 'gb-refund-' + one.id, 'data-id': one.id, disabled: !!refunding }, cls); }
+  function needOf(ctx, id) { return needs(ctx).filter(function (one) { return one.id === id; })[0] || null; }
+  /** The same things for Today, each with the page it opens. */
+  function todayRows(ctx) {
+    return (root.CrmGnCaller && root.CrmGnCaller.pending() ? [{ title: 'A camp payment has no answer yet', words: 'Do not charge again.', hash: '#camps/book' }] : []).concat(needs(ctx).map(function (one) {
+      return { title: one.title, words: one.words.filter(Boolean).join(' · '), hash: one.row.kind === 'parent_night_out' ? '#nights' : '#camps' };
+    }));
+  }
+
+  /** The refund window of Billing, for this payment. Somebody presses it there. */
+  function refund(ctx, id, place, about) {
+    if (refunding || !root.CrmTransactions || !root.CrmTransactions.openRefund) return;
+    refunding = id;
+    trouble = '';
+    ctx.render();
+    root.CrmTransactions.openRefund(ctx, Object.assign({ locationId: place }, about)).then(function (problem) {
+      refunding = '';
+      trouble = problem || '';
+      if (problem) ctx.side.focusOn('gb-trouble', 'show');
+      ctx.render();
+    });
+  }
+  /** The refund window closed, so what is still owed may be different. */
+  function refundClosed() { if (kit()) reread(); }
+
+  /* ---- one child who was paid for by card ---- */
+  /** In the list of children. */
+  function paidHtml(ctx, row) {
+    var p = row.payment;
+    if (!p) return '<span>Paid by card' + (row.paid.cents != null ? ', ' + ctx.money(row.paid.cents) : '') + '</span>';
+    return '<span>Paid by card, ' + ctx.money(p.cents) + '</span><span class="gn-quiet">' + ctx.esc(p.priceWords + (p.reason ? '. ' + p.reason : '')) + '</span>' +
+      (p.wentBackCents ? '<span class="gn-quiet">' + ctx.money(p.wentBackCents) + ' was given back</span>' : '') + (p.asked ? tag(ctx, 'warn', 'alert', 'Asks to move') : '');
+  }
+  /** On top of the sign-up of this child. */
+  function paymentHtml(ctx, row) {
+    var p = row.payment;
+    var esc = ctx.esc;
+    if (!p) return '';
+    return '<section class="gn-pay"><h3>Paid by card: ' + ctx.money(p.cents) + '</h3>' + facts(ctx, [
+      ['When', short(p.paidOn) + ', ' + esc(p.methodLabel)],
+      ['Price', esc(p.priceWords) + (p.reason ? '<span class="gn-quiet"> ' + esc(p.reason) + '</span>' : '')],
+      ['Booked by', esc(p.buyerName) + '<br>' + esc([p.buyerPhone, p.buyerEmail].filter(Boolean).join(' · '))],
+      ['Payment number', esc(p.invoiceNumber)],
+      p.wentBackCents ? ['Given back', ctx.money(p.wentBackCents)] : null,
+      p.difference ? ['Other price', esc(p.difference.words)] : null,
+    ]) + '<p class="gn-rule' + (p.refund.all ? ' back' : '') + '"><strong>If you take ' + esc(row.kid.first || 'this child') + ' off today</strong>' + esc(p.refund.words) + '</p>' +
+      (p.asked ? '<p class="gn-rule ask"><strong>The family asks to move' + (p.asked.when ? ' to ' + esc(p.asked.when) : '') + '</strong>' + (p.asked.note ? '“' + esc(p.asked.note) + '”' : 'No note.') + '</p>' : '') + '</section>';
+  }
+  function linkHtml(ctx, link) {
+    return '<div class="gn-link"><label for="gb-link">Private page of this family<input id="gb-link" data-fresh readonly value="' + ctx.esc(link) + '"></label>' + kit().button(ctx, 'gb-copy', 'Copy', { 'data-from': 'gb-link' }, 'big') + '</div><p class="gn-quiet">There they sign the waiver, add pickup people, and ask to move.</p>';
+  }
+  function copy(ctx, id) {
+    var node = root.document.getElementById(id);
+    if (!node) return;
+    var byHand = function () { node.focus(); if (node.select) node.select(); ctx.toast('bad', 'Copying did not work here. The link is selected, so copy it yourself.'); };
+    if (!root.navigator || !root.navigator.clipboard || !root.navigator.clipboard.writeText) { byHand(); return; }
+    root.navigator.clipboard.writeText(node.value).then(function () { ctx.toast('ok', COPIED); }, byHand);
+  }
+
+  /* ---- sheets ---- */
+  function openSheet(ctx, next, from, first) { sheet = Object.assign({ bad: '', busy: false, touched: false, leave: false }, next); opener = from || ''; ctx.side.focusOn(first || 'gk-title'); ctx.render(); }
+  function closeSheet(ctx) { if (opener) ctx.side.focusOn(opener, true); sheet = null; opener = ''; }
+  function stopWith(ctx, words) { sheet.bad = words; ctx.side.focusOn('gk-bad'); ctx.render(); }
+  /** Sends, and shows what the server said when it was not saved. `done(body)` runs after it was. */
+  function save(ctx, path, options, done, twice) {
+    var mine = sheet;
+    if (mine.busy) return;
+    mine.busy = true;
+    mine.bad = '';
+    ctx.render();
+    kit().send(ctx, path, options).then(function (res) {
+      mine.busy = false;
+      var body = (res && res.body) || {};
+      if (body.session) camps().put(body.session);
+      if (body.from) camps().put(body.from);
+      if (res && res.ok) { done(body, mine); ctx.render(); return; }
+      if (mine.refused) mine.refused(res, body);
+      mine.bad = kit().silent(res) ? kit().UNSURE + (twice || ' Press Save again. It will not save twice.') : mine.bad || kit().said(res, 'This was not saved. Try again.');
+      if (sheet === mine) ctx.side.focusOn('gk-bad');
+      ctx.render();
+    });
+  }
+  function shut(ctx, mine, words) { if (sheet === mine) closeSheet(ctx); if (words) ctx.toast('ok', words); }
+
+  /** The dates a child can go to, as buttons. */
+  function dateList(ctx, asked) {
+    var list = datesOf(ctx, sheet.place, sheet.program).filter(function (s) { return s.id !== sheet.from; });
+    if (asked) list = list.filter(function (s) { return s.id === asked; }).concat(list.filter(function (s) { return s.id !== asked; }));
+    if (!list.length) return '<p class="gn-missing">There is no other date of this program at this location.</p>';
+    return '<div class="gn-people" role="group" aria-label="Dates">' + list.map(function (s) {
+      var full = s.signUp !== 'open';
+      var on = sheet.to === s.id;
+      return '<button type="button" class="gn-person gn-pick' + (on ? ' on' : '') + '" id="gb-to-' + s.id + '" data-act="gb-to" data-id="' + s.id + '" aria-pressed="' + on + '"' + (full || sheet.busy ? ' disabled' : '') + '><strong>' + ctx.esc(s.name) + '</strong><span>' + camps().dates(s) + ' · ' + (full ? 'Full' : kit().plural(s.left, 'spot') + ' left') + (s.listCents != null ? ' · ' + ctx.money(s.listCents) : '') + '</span>' +
+        (s.id === asked ? '<span class="gn-tag warn">The family asks for this one</span>' : '') + (on ? '<span class="gn-pick-on">' + ctx.icon('check') + '</span>' : '') + '</button>';
+    }).join('') + '</div>';
+  }
+  function picked(ctx) { return sheet.to ? camps().find(ctx, sheet.to) : null; }
+
+  var BODY = {
+    'switch': function (ctx) {
+      var list = datesOf(ctx, sheet.place, sheet.program).filter(function (s) { return s.bookOpen && s.from > ctx.today; });
+      if (!sheet.on) return ['Turn ' + sheet.name + ' off?', '<p>Families can then no longer book it online for Go Ninja ' + ctx.side.name(sheet.place) + '. goninja.net says that booking is closed. Everybody who paid stays on the list.</p>' + wrongHtml(ctx) + foot(ctx, 'gb-switch-save', 'Turn off')];
+      sheet.off = !sheet.sure;
+      return ['Turn ' + sheet.name + ' on?', '<p>Families can then book and pay on goninja.net for Go Ninja ' + ctx.side.name(sheet.place) + '. These dates are open:</p><ul class="gn-lines">' + list.map(function (s) {
+        return '<li><span class="gn-row-words"><strong>' + ctx.esc(s.name) + '</strong><span class="gn-quiet">' + camps().dates(s) + ' · ' + (s.listCents == null ? 'No price yet' : ctx.money(s.priceCents)) + '</span></span><strong>' + s.taken + ' of ' + s.spots + ' kids</strong></li>';
+      }).join('') + '</ul><label class="gn-tick"><input type="checkbox" id="gb-f-sure" data-fresh' + (sheet.sure ? ' checked' : '') + '> The sign-ups from GymDesk are on these lists already. The numbers are right.</label>' + wrongHtml(ctx) + foot(ctx, 'gb-switch-save', 'Turn on')];
+    },
+    prices: function (ctx) {
+      var k = kit();
+      var v = sheet.values;
+      var student = sheet.program === 'no_school_day' && sheet.place === 'goninjaW' || v.prices.some(function (row) { return row.student; });
+      return ['Prices of ' + sheet.name, '<p class="gn-quiet">Go Ninja ' + ctx.side.name(sheet.place) + '. A new price counts for new bookings only. Nobody who paid is charged more.</p>' + wrongHtml(ctx) +
+        '<section class="gn-part"><h3>Price for each child, each ' + UNIT[sheet.program] + '</h3>' + v.prices.map(function (row, i) {
+          return '<div class="gn-pricerow">' + (i ? box(ctx, 'prices-' + i + '-from', 'From this first day', row.from, ' type="date"') : '<p class="gn-any">Every date</p>') + box(ctx, 'prices-' + i + '-dollars', 'Price, dollars', row.dollars, ' type="text" inputmode="decimal" maxlength="9"') +
+            (student ? box(ctx, 'prices-' + i + '-student', 'In After School', row.student, ' type="text" inputmode="decimal" maxlength="9"') : '') + (i ? k.button(ctx, 'gb-less', 'Remove', { 'data-list': 'prices', 'data-at': i }, 'textbtn') : '') + '</div>';
+        }).join('') + k.button(ctx, 'gb-more', 'Another price from a later day', { 'data-list': 'prices', disabled: v.prices.length > 7 }, 'textbtn') + '</section>' +
+        '<section class="gn-part"><h3>Early price</h3>' + v.early.map(function (row, i) {
+          return '<div class="gn-pricerow">' + box(ctx, 'early-' + i + '-percent', 'Percent off', row.percent, ' type="text" inputmode="numeric" maxlength="2"') + box(ctx, 'early-' + i + '-until', 'Last day', row.until, ' type="date"') + k.button(ctx, 'gb-less', 'Remove', { 'data-list': 'early', 'data-at': i }, 'textbtn') + '</div>';
+        }).join('') + (v.early.length ? '<p class="gn-quiet">The first one that has not ended counts. It ends at midnight.</p>' : '') + k.button(ctx, 'gb-more', 'Add an early price', { 'data-list': 'early', disabled: v.early.length > 7 }, 'textbtn') + '</section>' + foot(ctx, 'gb-prices-save', 'Save the prices')];
+    },
+    date: function (ctx) {
+      var s = camps().find(ctx, sheet.id);
+      var usual = sheet.own == null ? s.listCents : null;
+      return ['Price of this date', '<p class="gn-quiet">' + ctx.esc(s.name) + ', ' + camps().dates(s) + ', ' + ctx.side.name(s.locationId) + '</p>' + wrongHtml(ctx) + box(ctx, 'dollars', 'Its own full price, dollars', sheet.values.dollars, ' type="text" inputmode="decimal" maxlength="9" placeholder="' + (usual != null ? ctx.esc(dollars(usual)) : '') + '"') +
+        (s.kind === 'no_school_day' && s.locationId === 'goninjaW' || sheet.values.student ? box(ctx, 'student', 'For a child in After School, dollars', sheet.values.student, ' type="text" inputmode="decimal" maxlength="9"') : '') +
+        '<p class="gn-quiet">Leave it empty for the usual price. An early price still takes its percent off. Nobody who paid is charged more.</p>' + foot(ctx, 'gb-date-save', 'Save')];
+    },
+    waiver: function (ctx) {
+      return ['Waiver for families', '<p>Paste the exact words. Families sign these words from the moment you save. What was signed before stays as it was.</p>' + wrongHtml(ctx) + '<label for="gb-f-waiver">Waiver for Go Ninja ' + ctx.side.name(sheet.place) + '<textarea id="gb-f-waiver" data-fresh rows="12" maxlength="40000">' + ctx.esc(sheet.values.waiver) + '</textarea></label><p class="gn-quiet">Leave it empty, and families sign at the front desk.</p>' + foot(ctx, 'gb-waiver-save', 'Save the waiver')];
+    },
+    move: function (ctx) {
+      var to = picked(ctx);
+      var late = sheet.payment && !sheet.payment.refund.all && !sheet.payment.wentBackCents;
+      return ['Move ' + ctx.esc(sheet.child), '<p>Now on ' + ctx.esc(sheet.now) + '. ' + (sheet.paid ? 'What was paid goes along. Nothing is charged or given back.' : '') + '</p>' + wrongHtml(ctx) + dateList(ctx, sheet.asked) +
+        (to ? (late ? '<p class="gn-quiet">After this move there is no refund, because it is too late for one now.</p>' : '') + box(ctx, 'note', 'Note, if you like', sheet.values.note) : '') + (sheet.off = !to, foot(ctx, 'gb-move-save', to ? 'Move to ' + ctx.esc(to.name) : 'Choose a date'))];
+    },
+    place: function (ctx) {
+      var to = picked(ctx);
+      return ['A date for ' + ctx.esc(sheet.child), '<p>' + ctx.esc(sheet.buyer) + ' paid for ' + ctx.esc(sheet.now) + ', and there was no spot left. Call the family first.</p>' + wrongHtml(ctx) + dateList(ctx, '') + (sheet.off = !to, foot(ctx, 'gb-place-save', to ? 'Put on ' + ctx.esc(to.name) : 'Choose a date'))];
+    },
+    answer: function (ctx) {
+      return [ctx.esc(sheet.child) + ' does not move', '<p>Use this after you talked with the family. ' + ctx.esc(sheet.child) + ' stays on ' + ctx.esc(sheet.now) + '. The CRM sends nothing.</p>' + wrongHtml(ctx) + box(ctx, 'note', 'What did you agree on?', sheet.values.note) + foot(ctx, 'gb-answer-save', 'Done, no move')];
+    },
+    off: function (ctx) {
+      var p = sheet.payment;
+      var left = Math.max(0, p.cents - p.wentBackCents);
+      var all = p.refund.cents > 0;
+      var amount = sheet.all ? left : p.refund.cents;
+      return ['Take off ' + ctx.esc(sheet.child), '<p class="gn-quiet">' + ctx.esc(sheet.now) + '</p>' + wrongHtml(ctx) + '<p class="gn-rule' + (all ? ' back' : '') + '"><strong>' + (all ? ctx.money(p.refund.cents) + ' goes back' : 'No money goes back') + '</strong>' + ctx.esc(p.refund.words) + '</p>' +
+        (!all && left && sheet.may.giveAllBack ? '<label class="gn-tick"><input type="checkbox" id="gb-f-all" data-fresh' + (sheet.all ? ' checked' : '') + '> Give everything back anyway, ' + ctx.money(left) + '. For when we canceled.</label>' : '') +
+        (!all && !sheet.all && left ? '<p>The family can also move to another date.' + ' ' + kit().button(ctx, 'gb-off-move', 'Move instead', {}, 'textbtn') + '</p>' : '') + box(ctx, 'reason', 'Why?', sheet.values.reason) +
+        (amount ? '<p class="gn-quiet">The refund is the next step. You press it there.</p>' : '') + foot(ctx, 'gb-off-save', amount ? 'Take off, then refund ' + ctx.money(amount) : 'Take off the list')];
+    },
+    /** After a move, or after a child was taken off: what is left to do. */
+    after: function (ctx) {
+      var r = sheet.refund;
+      return [ctx.esc(sheet.title), '<p class="gn-done" role="status">' + ctx.icon('check') + '<span>' + ctx.esc(sheet.words) + '</span></p>' + (sheet.more ? '<p class="gn-rule ask">' + ctx.esc(sheet.more) + '</p>' : '') +
+        (r && r.cents && !r.canRefund ? '<p>' + ctx.esc(r.refundNote || 'Ask an owner or a manager to refund it. It stays under Needs a look.') + '</p>' : '') +
+        (r && r.cents && r.canRefund ? '<p class="gn-quiet">Not now? It stays under Needs a look.</p>' : '') +
+        '<div class="gn-foot">' + kit().button(ctx, 'gb-close', r && r.cents && r.canRefund ? 'Later' : 'Done', {}, r && r.canRefund ? 'big' : 'big primary') + (r && r.cents && r.canRefund ? kit().button(ctx, 'gb-refund-now', 'Refund ' + ctx.money(r.cents), {}, 'big primary') : '') + '</div>'];
+    },
+  };
+  function dialog(ctx) {
+    if (!sheet) return '';
+    var said = BODY[sheet.what](ctx);
+    return kit().sheetHtml(ctx, said[0], said[1], 'gb-close', sheet.what === 'prices' || sheet.what === 'waiver');
+  }
+
+  function openPrices(ctx, kind, from) {
+    var body = bodyOf(ctx, placeAt);
+    var one = program(body, kind);
+    if (!one) return;
+    var values = {
+      prices: one.prices.map(function (row) { return { from: row.from || '', dollars: dollars(row.cents), student: dollars(row.afterSchoolCents) }; }),
+      early: one.early.map(function (row) { return { percent: String(row.percentOff), until: row.until }; }),
+    };
+    if (!values.prices.length || values.prices[0].from) values.prices.unshift({ from: '', dollars: '', student: '' });
+    openSheet(ctx, {
+      what: 'prices', place: placeAt, program: kind, name: one.name, was: one.version, values: values,
+      refused: function (res, said) {
+        if (kit().codeOf(res) !== 'changed' || !said.version) return;
+        this.was = said.version;
+        this.bad = 'Somebody else changed these prices just now to: ' + priceWords(ctx, said.prices) + '. Early price: ' + earlyWords(ctx, said.early) + '. What you typed is still here. Save again to use yours.';
+        kit().stale('booking|');
+      },
+    }, from);
+  }
+  function savePrices(ctx) {
+    var v = sheet.values;
+    var prices = [];
+    var early = [];
+    for (var i = 0; i < v.prices.length; i += 1) {
+      var row = v.prices[i];
+      var amount = cents(row.dollars);
+      var student = cents(row.student);
+      if (amount == null || isNaN(amount) || (student != null && isNaN(student))) { stopWith(ctx, 'Type every price like 299 or 299.50.'); return; }
+      if (i && !row.from) { stopWith(ctx, 'Choose the first day of the later price.'); return; }
+      prices.push({ from: i ? row.from : null, cents: amount, afterSchoolCents: student });
+    }
+    for (var j = 0; j < v.early.length; j += 1) {
+      if (!/^[1-9]\d?$/.test(String(v.early[j].percent).trim()) || !v.early[j].until) { stopWith(ctx, 'An early price needs a percent, like 5, and its last day.'); return; }
+      early.push({ until: v.early[j].until, percentOff: Number(v.early[j].percent) });
+    }
+    save(ctx, '/v1/goninja/prices', { method: 'PUT', body: { locationId: sheet.place, kind: sheet.program, was: sheet.was, prices: prices, early: early } }, function (body, mine) {
+      put(body);
+      kit().stale('sessions|');
+      kit().stale('roster|');
+      shut(ctx, mine, 'The new prices are saved.');
+    }, ' Press Save the prices again.');
+  }
+  function saveDate(ctx) {
+    var amount = cents(sheet.values.dollars);
+    var student = cents(sheet.values.student);
+    if ((amount != null && isNaN(amount)) || (student != null && isNaN(student))) { stopWith(ctx, 'Type the price like 299 or 299.50.'); return; }
+    save(ctx, '/v1/goninja/sessions/' + enc(sheet.id) + '/price', { method: 'POST', body: { cents: amount, afterSchoolCents: student, was: { cents: sheet.own, afterSchoolCents: sheet.ownStudent } } }, function (body, mine) { shut(ctx, mine, 'The price is saved.'); });
+  }
+
+  /** `about`: { spotId, version, sessionId, child, now, place, program, paid, payment, asked, may } */
+  function openMove(ctx, about, from) {
+    var good = about.asked && datesOf(ctx, about.place, about.program).some(function (s) { return s.id === about.asked && s.signUp === 'open' && s.id !== about.sessionId; });
+    openSheet(ctx, Object.assign({}, about, { what: 'move', from: about.sessionId, to: good ? about.asked : '', values: { note: '' }, bad: '', off: false, touched: false, refused: changedSpot(ctx) }), from);
+  }
+  function openOff(ctx, about, from) { openSheet(ctx, Object.assign({}, about, { what: 'off', all: false, values: { reason: '' }, refused: changedSpot(ctx) }), from); }
+  /** Somebody else changed this sign-up. The next press is against what is there now. */
+  function changedSpot(ctx) {
+    return function (res, body) {
+      if (kit().codeOf(res) !== 'changed') return;
+      reread();
+      if (!body.row) { this.off = true; this.bad = 'Somebody else took this child off or moved the child just now. Nothing was saved. Close this and look at the list.'; return; }
+      camps().putRow(this.sessionId, body.row);
+      this.version = body.row.version;
+      this.payment = body.row.payment || this.payment;
+    };
+  }
+  function aboutRow(row, s, may) {
+    return { spotId: row.spotId, version: row.version, sessionId: s.id, child: kit().fullName(row.kid), now: s.name + ', ' + camps().dates(s), place: s.locationId, program: s.kind, paid: !!(row.paid && row.paid.how !== 'not_paid'), payment: row.payment || null, asked: row.payment && row.payment.asked ? row.payment.asked.sessionId : '', may: may };
+  }
+
+  function saveMove(ctx) {
+    var mine = sheet;
+    save(ctx, '/v1/goninja/spots/' + enc(mine.spotId) + '/move', { method: 'POST', body: { version: mine.version, sessionId: mine.to, note: mine.values.note.trim() } }, function (body) {
+      camps().dropRow(mine.sessionId, mine.spotId);
+      reread();
+      var words = mine.child + ' is on ' + (body.session ? body.session.name + ', ' + camps().dates(body.session) : 'the new date') + ' now.';
+      if (sheet !== mine) return;
+      if (body.difference) sheet = { what: 'after', title: 'Moved', words: words, more: body.difference.words + ' Tell the family, and settle it if you agreed on that.', refund: null };
+      else shut(ctx, mine, words + ' Tell the family. The CRM sends nothing.');
+      ctx.side.focusOn('gk-title');
+    }, ' Close this, look at the lists, and try again.');
+  }
+  function saveOff(ctx) {
+    var mine = sheet;
+    var reason = mine.values.reason.trim();
+    if (reason.length < 3) { stopWith(ctx, 'Type why, in a few words.'); return; }
+    save(ctx, '/v1/goninja/spots/' + enc(mine.spotId) + '/remove', { method: 'POST', body: Object.assign({ version: mine.version, reason: reason }, mine.all ? { giveBack: 'all' } : {}) }, function (body) {
+      camps().dropRow(mine.sessionId, mine.spotId);
+      reread();
+      if (sheet !== mine) return;
+      if (body.refund && body.refund.cents) {
+        sheet = { what: 'after', title: mine.child + ' is off the list', words: 'The spot is free again.', more: body.refund.words, refund: body.refund, place: mine.place, spotId: mine.spotId, reason: reason };
+        ctx.side.focusOn('gk-title');
+      } else shut(ctx, mine, mine.child + ' is off this list. ' + ((body.refund && body.refund.words) || ''));
+    }, ' Close this, look at the list, and try again.');
+  }
+
+  /* ---- the student's page ---- */
+  function studentHtml(ctx, memberId) {
+    if (!memberId || !ready(ctx)) return '';
+    var k = kit();
+    var row = k.ask(ctx, 'kidspots|' + memberId, '/v1/goninja/kids/spots?memberId=' + enc(memberId), 'spots');
+    var html = '<h2>Camps and Parent Night Out</h2><div class="card gn-kidspots">';
+    if (row.state === 'error') return html + '<p>' + ctx.esc(row.message) + '</p>' + k.button(ctx, 'gb-kidspots', 'Try again', {}, 'big') + '</div>';
+    if (!row.body) return html + '<p class="quiet" role="status">Loading.</p></div>';
+    var list = row.body.spots;
+    return html + (list.length ? '<ul class="gn-rows">' + list.map(function (one) {
+      return '<li><div class="gn-row-words"><strong>' + ctx.esc(one.name) + '</strong><span class="gn-quiet">' + ctx.esc([one.when, ctx.side.name(one.locationId), one.over ? 'Over' : ''].filter(Boolean).join(' · ')) + '</span><span class="gn-quiet">' + ctx.esc({ card: 'Paid by card', gymdesk: 'Paid in GymDesk', other: 'Paid another way' }[one.paid.how] || 'Not paid yet') + (one.paid.cents != null && one.paid.how !== 'not_paid' ? ', ' + ctx.money(one.paid.cents) : '') + '</span>' +
+        (one.refund ? '<span class="gn-quiet">If taken off today: ' + ctx.esc(one.refund) + '</span>' : '') + (one.askedToMove ? tag(ctx, 'warn', 'alert', 'Asks to move') : '') + '</div>' + (one.over ? '' : k.button(ctx, 'gb-list', 'Open', { 'data-hash': hashOf(one), 'data-place': one.locationId, 'data-member': memberId }, 'gn-in')) + '</li>';
+    }).join('') + '</ul>' : '<p class="quiet">Not signed up for a camp or a night.</p>') + (root.CrmGnCaller && mayBook(ctx) ? k.button(ctx, 'gb-caller', 'Book a camp for this child', { 'data-member': memberId }, 'big') : '') + '</div>';
+  }
+
+  /* ---- taps ---- */
+  function handle(act, el, ctx) {
+    if (String(act || '').indexOf('gb-') !== 0) return false;
+    var id = el.getAttribute('data-id');
+    var kind = el.getAttribute('data-kind');
+    var one;
+    var s;
+    if (act === 'gb-fold') open = !open;
+    else if (act === 'gb-place') placeAt = id;
+    else if (act === 'gb-retry') kit().stale('booking|');
+    else if (act === 'gb-kidspots') kit().stale('kidspots|');
+    else if (act === 'gb-late') { ctx.go('#camps/book'); return true; }
+    else if (act === 'gb-checks') { ctx.go('#billing'); return true; }
+    else if (act === 'gb-list') {
+      var place = el.getAttribute('data-place');
+      if (ctx.scope !== 'all' && ctx.scope !== place) { ctx.side.to(place); ctx.moved(true); }
+      ctx.go(el.getAttribute('data-hash'));
+      kit().seek(ctx, el.getAttribute('data-member'));
+    }
+    else if (act === 'gb-caller') { root.CrmGnCaller.start(ctx, { memberId: el.getAttribute('data-member') }); return true; }
+    else if (act === 'gb-open') { setOpen(ctx, id, el.getAttribute('data-at')); return true; }
+    else if (act === 'gb-switch') {
+      one = program(bodyOf(ctx, placeAt), kind);
+      if (one) openSheet(ctx, { what: 'switch', place: placeAt, program: kind, name: one.name, on: !one.on, sure: false }, el.id);
+      return true;
+    }
+    else if (act === 'gb-switch-save') {
+      if (sheet.on && !sheet.sure) return true;
+      var on = {};
+      on[sheet.program] = sheet.on;
+      save(ctx, '/v1/goninja/booking', { method: 'PUT', body: { locationId: sheet.place, on: on } }, function (body, mine) { put(body); shut(ctx, mine, mine.name + ' is ' + (mine.on ? 'on. Families can book it on goninja.net.' : 'off on goninja.net.')); }, ' Press the button again.');
+      return true;
+    }
+    else if (act === 'gb-prices') { openPrices(ctx, kind, el.id); return true; }
+    else if (act === 'gb-more') { sheet.values[el.getAttribute('data-list')].push(el.getAttribute('data-list') === 'early' ? { percent: '', until: '' } : { from: '', dollars: '', student: '' }); sheet.touched = true; ctx.side.focusOn('gb-f-' + el.getAttribute('data-list') + '-' + (sheet.values[el.getAttribute('data-list')].length - 1) + (el.getAttribute('data-list') === 'early' ? '-percent' : '-from')); }
+    else if (act === 'gb-less') { sheet.values[el.getAttribute('data-list')].splice(Number(el.getAttribute('data-at')), 1); sheet.touched = true; }
+    else if (act === 'gb-prices-save') { savePrices(ctx); return true; }
+    else if (act === 'gb-date') {
+      s = camps().find(ctx, id);
+      if (s) openSheet(ctx, { what: 'date', id: id, own: s.ownPriceCents, ownStudent: s.ownAfterSchoolCents, values: { dollars: dollars(s.ownPriceCents), student: dollars(s.ownAfterSchoolCents) },
+        refused: function (res, body) { if (kit().codeOf(res) === 'changed' && body.session) { this.own = body.session.ownPriceCents; this.ownStudent = body.session.ownAfterSchoolCents; this.bad = 'Somebody else changed this price just now to ' + (this.own == null ? 'the usual price' : ctx.money(this.own)) + '. Save again to use yours.'; } } }, el.id, 'gb-f-dollars');
+      return true;
+    }
+    else if (act === 'gb-date-save') { saveDate(ctx); return true; }
+    else if (act === 'gb-waiver') { openSheet(ctx, { what: 'waiver', place: placeAt, values: { waiver: bodyOf(ctx, placeAt).waiverText || '' } }, el.id); return true; }
+    else if (act === 'gb-waiver-save') {
+      save(ctx, '/v1/goninja/booking', { method: 'PUT', body: { locationId: sheet.place, waiverText: sheet.values.waiver.trim() } }, function (body, mine) { put(body); shut(ctx, mine, body.waiverVersion ? 'The waiver is saved. Families sign these words now.' : 'Saved. Families sign at the front desk.'); });
+      return true;
+    }
+    else if (act === 'gb-to') { sheet.to = id; sheet.touched = true; sheet.bad = ''; ctx.side.focusOn('gb-to-' + id, true); }
+    else if (act === 'gb-asked') {
+      one = needOf(ctx, id);
+      if (one) openMove(ctx, { spotId: one.row.spotId, version: one.row.version, sessionId: one.row.sessionId, child: one.row.child, now: one.row.from, place: one.place, program: (camps().find(ctx, one.row.sessionId) || {}).kind, paid: true, payment: null, asked: one.row.to ? one.row.to.sessionId : '', may: {} }, el.id);
+      return true;
+    }
+    else if (act === 'gb-move-save') { saveMove(ctx); return true; }
+    else if (act === 'gb-answer') { one = needOf(ctx, id); if (one) openSheet(ctx, { what: 'answer', itemId: id, place: one.place, child: one.row.child, now: one.row.from, values: { note: '' } }, el.id, 'gb-f-note'); return true; }
+    else if (act === 'gb-answer-save') {
+      save(ctx, '/v1/goninja/moves/' + enc(sheet.itemId) + '/done', { method: 'POST', body: { note: sheet.values.note.trim() } }, function (body, mine) { putAttention(mine.place, body.attention); kit().stale('roster|'); shut(ctx, mine, 'Done. ' + mine.child + ' stays.'); });
+      return true;
+    }
+    else if (act === 'gb-place-kid') { one = needOf(ctx, id); if (one) openSheet(ctx, { what: 'place', orderId: one.row.orderId, itemId: id, place: one.place, program: one.row.kind, child: one.row.child, now: one.row.wanted, buyer: one.row.buyerName, from: '', to: '', values: {} }, el.id); return true; }
+    else if (act === 'gb-place-save') {
+      save(ctx, '/v1/goninja/orders/' + enc(sheet.orderId) + '/place', { method: 'POST', body: { itemId: sheet.itemId, sessionId: sheet.to } }, function (body, mine) {
+        putAttention(mine.place, body.attention);
+        reread();
+        var words = mine.child + ' is on ' + (body.session ? body.session.name : 'the list') + ' now.';
+        if (sheet === mine && body.difference) { sheet = { what: 'after', title: 'On the list', words: words, more: body.difference.words, refund: null }; ctx.side.focusOn('gk-title'); } else shut(ctx, mine, words);
+      }, ' Close this and look at the list.');
+      return true;
+    }
+    else if (act === 'gb-off-move') { openMove(ctx, sheet, opener); return true; }
+    else if (act === 'gb-off-save') { saveOff(ctx); return true; }
+    else if (act === 'gb-refund') {
+      one = needOf(ctx, id);
+      if (one) refund(ctx, id, one.place, { paymentRef: one.row.paymentRef, invoiceNumber: one.row.invoiceNumber, amountCents: one.kind === 'place' ? one.row.paidCents : one.row.refundCents, reason: one.kind === 'place' ? 'No spot was left' : 'Taken off ' + one.row.date });
+      return true;
+    }
+    else if (act === 'gb-refund-now') { var was = sheet; closeSheet(ctx); refund(ctx, was.spotId, was.place, { paymentRef: was.refund.paymentRef, invoiceNumber: was.refund.invoiceNumber, amountCents: was.refund.cents, reason: was.reason }); return true; }
+    else if (act === 'gb-copy') { copy(ctx, el.getAttribute('data-from')); return true; }
+    else if (act === 'gb-close') {
+      if (!sheet || sheet.busy) return true;
+      if (sheet.touched && !sheet.leave && sheet.what !== 'switch') { sheet.leave = true; ctx.side.focusOn('gb-leave-no'); } else closeSheet(ctx);
+    }
+    else if (act === 'gb-leave') { if (el.getAttribute('data-yes')) closeSheet(ctx); else sheet.leave = false; }
+    ctx.render();
+    return true;
+  }
+  function onInput(target, ctx) {
+    var id = String(target.id || '');
+    if (id.indexOf('gb-f-') !== 0 || !sheet) return false;
+    var part = id.slice(5).split('-');
+    if (part[0] === 'sure' || part[0] === 'all') { sheet[part[0]] = target.checked; ctx.render(); return true; }
+    if (part.length === 3) { if (sheet.values[part[0]][Number(part[1])]) sheet.values[part[0]][Number(part[1])][part[2]] = target.value; }
+    else sheet.values[part[0]] = target.value;
+    sheet.touched = true;
+    return true;
+  }
+  function dirty() { return !!(sheet && sheet.touched); }
+  function reset() { open = false; placeAt = ''; sheet = null; opener = refunding = trouble = ''; opening = {}; wrong = {}; }
+
+  root.CrmGnBooking = {
+    ready: ready, data: data, bodyOf: bodyOf, places: places, program: program, mayBook: mayBook, datesOf: datesOf, siteHtml: siteHtml, panelHtml: panelHtml, dateActsHtml: dateActsHtml, lookHtml: lookHtml, todayRows: todayRows, paidHtml: paidHtml, paymentHtml: paymentHtml, linkHtml: linkHtml,
+    openMove: openMove, openOff: openOff, aboutRow: aboutRow, studentHtml: studentHtml, refundClosed: refundClosed, copy: copy, facts: facts, reread: reread, dialog: dialog, handle: handle, onInput: onInput, dirty: dirty, reset: reset,
+  };
+})(typeof window !== 'undefined' ? window : globalThis);

@@ -1,0 +1,351 @@
+/**
+ * Camps on the real staff page against the real staff API, with a pretend payment company: the switch
+ * and the prices, "Book for a caller", a paid child, moving, taking off, the refund window, and what needs a look.
+ */
+import { after, before, beforeEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { bootDesk, type Reply } from './live-desk-harness.ts';
+import { full } from './live-desk-fixtures.ts';
+import { addWeek, afterSchoolStudent, ask, attention, clearCamps, closeCamps, day, EARLY, front, instructor, kid, lead, openCamps, owner, pay, roster, STAFF, taken, token } from './camps-desk.ts';
+import { allowRefunds, gateway, pool } from './money-desk.ts';
+
+const REAL = /^\/v1\/(goninja|staff\/me|billing|parties)/;
+type Over = (method: string, path: string, body: any) => Reply | undefined | Promise<Reply | undefined>;
+
+async function open(who: string, hash: string, over: Over = () => undefined, place = 'goninjaW', width = 1360) {
+  let waiting = 0;
+  const calls: { method: string; path: string; body: any }[] = [];
+  const answer = async (path: string, body: any, method = 'GET', query = new URLSearchParams()): Promise<Reply> => { waiting += 1; try { return await reply(path, body, method, query); } finally { waiting -= 1; } };
+  const reply = async (path: string, body: any, method: string, query: URLSearchParams): Promise<Reply> => {
+    calls.push({ method, path, body });
+    const said = await over(method, path, body);
+    if (said) return said;
+    if (REAL.test(path)) { const reply = await ask(who, method, path + (String(query) ? '?' + query : ''), body); return { status: reply.status, body: JSON.parse(JSON.stringify(reply.body)) }; }
+    return full(path) as Reply;
+  };
+  const desk = bootDesk(hash, answer, width, { lvlupStaffSide: JSON.stringify({ side: 'goninja', goninja: place }) });
+  desk.context.setTimeout = (fn: () => void, ms = 0) => { if (ms <= 3000) fn(); return 0; }; // not the 5 second look, and a toast stays
+  const cards: any[] = [];
+  desk.context.Accept = { dispatchData: (data: any, done: (out: unknown) => void) => { cards.push(data); done({ messages: { resultCode: 'Ok' }, opaqueData: token }); } };
+  (desk.context.Accept as any).__lvlupEnv = 'sandbox';
+  const quiet = async () => { for (let still = 0; still < 3;) { await desk.settle(); still = waiting ? 0 : still + 1; if (waiting) await new Promise(resolve => setTimeout(resolve, 5)); } };
+  await quiet();
+  const text = () => desk.html().replace(/<style[\s\S]*?<\/style>/g, '').replace(/<[^>]+>/g, ' ').replace(/&#39;|’/g, "'").replace(/\s+/g, ' ');
+  return {
+    desk, calls, cards, text, quiet, html: () => desk.html(),
+    press: async (act: string, attrs: Record<string, string> = {}) => { desk.click(act, attrs); await quiet(); },
+    type: async (id: string, value: string | boolean) => {
+      if (typeof value === 'string') desk.typeInto(id, value);
+      else desk.fire('input', { target: { id, type: 'checkbox', checked: value, value: 'on', getAttribute: (name: string) => (name === 'id' ? id : null), closest: () => null, matches: () => false, classList: { contains: () => false } } });
+      await quiet();
+    },
+    has: (words: string | RegExp) => assert.match(text(), typeof words === 'string' ? new RegExp(words.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) : words),
+    hasNo: (words: string | RegExp) => assert.doesNotMatch(text(), typeof words === 'string' ? new RegExp(words.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) : words),
+    sent: (path: string | RegExp) => calls.filter(row => row.method !== 'GET' && (typeof path === 'string' ? row.path === path : path.test(row.path))),
+  };
+}
+type Page = Awaited<ReturnType<typeof open>>;
+
+/** The whole form of one new child. */
+async function fill(page: Page, week: string, ref = 'k1') {
+  await page.press('gc-new', { 'data-ref': ref });
+  for (const [id, value] of Object.entries({ first: 'Riley', last: 'Sample', age: '9', allergies: 'Peanuts', emergencyName: 'Pat Sample', emergencyPhone: '608-555-0124', noName: 'Kai Sample' })) await page.type(`gc-${ref}-${id}`, value);
+  await page.type(`gc-${ref}-date-${week}`, true);
+  for (const [id, value] of Object.entries({ name: 'Jordan Sample', phone: '608-555-0123', email: 'jordan@example.test' })) await page.type('gc-b-' + id, value);
+  await page.type('gc-told', true);
+  await card(page);
+}
+async function card(page: Page, n = 1) { for (const [id, value] of Object.entries({ pan: '4111' + '1111'.repeat(3), exp: '12/39', cvv: '123', zip: '53597' })) await page.type(`gc-${id}-${n}`, value); }
+
+before(() => openCamps('crm_gn_booking_ui'));
+after(closeCamps);
+beforeEach(clearCamps);
+
+test('the switch, the prices and the dates: an owner turns booking on, a manager changes prices and dates, the desk only looks', async () => {
+  await pool.query(`update gn_settings set book_weeks_on = false`);
+  await pool.query(EARLY);
+  const week = await addWeek({ open: false, name: 'Week 1' });
+  const manager = await open(lead, '#camps');
+  manager.has('Prices and booking on goninja.net');
+  manager.has('Not on the website');
+  await manager.press('gb-fold');
+  manager.has('0 of 1 date is open for the website.');
+  assert.doesNotMatch(manager.html(), /data-act="gb-switch"/);
+  assert.match(manager.html(), /role="switch" aria-checked="false"[^>]*data-act="gb-open"/);
+  await manager.press('gb-open', { 'data-id': week, 'data-at': 'p' });
+  manager.has('1 of 1 date is open for the website.');
+  manager.has('Ready. The website is off');
+
+  await manager.press('gb-prices', { 'data-kind': 'summer_week' });
+  await manager.type('gb-f-prices-0-dollars', '31x');
+  await manager.press('gb-prices-save');
+  manager.has('Type every price like 299 or 299.50.');
+  assert.equal(manager.sent('/v1/goninja/prices').length, 0);
+  await manager.type('gb-f-prices-0-dollars', '310');
+  await manager.press('gb-prices-save');
+  manager.has('The new prices are saved.');
+  manager.has('$310.00');
+  const change = manager.sent('/v1/goninja/prices')[0].body;
+  assert.deepEqual([change.prices, change.early.length], [[{ from: null, cents: 31000, afterSchoolCents: null }], 2]);
+
+  const boss = await open(owner, '#camps');
+  await boss.press('gb-fold');
+  await boss.press('gb-switch', { 'data-kind': 'summer_week' });
+  boss.has('Turn Summer Camp on?');
+  boss.has('0 of 40 kids');
+  await boss.press('gb-switch-save');
+  assert.equal(boss.sent('/v1/goninja/booking').length, 0, 'the box about the GymDesk lists comes first');
+  await boss.type('gb-f-sure', true);
+  await boss.press('gb-switch-save');
+  assert.deepEqual(boss.sent('/v1/goninja/booking')[0].body, { locationId: 'goninjaW', on: { summer_week: true } });
+  boss.has('On the website');
+
+  const desk = await open(front, '#camps/' + week);
+  await desk.press('gb-fold');
+  assert.doesNotMatch(desk.html(), /data-act="gb-(switch|prices|open|date|waiver)"/);
+  desk.has('An owner or a manager opens them.');
+  desk.has('Book for a caller');
+  const coach = await open(instructor, '#camps/' + week);
+  assert.doesNotMatch(coach.html(), /data-act="g[bc]-/);
+  assert.equal(coach.calls.some(row => row.path === '/v1/goninja/booking'), false);
+});
+
+test('two managers at once: the prices of the other one are said, and the second Save is against them', async () => {
+  await addWeek();
+  const page = await open(lead, '#camps');
+  await page.press('gb-fold');
+  await page.press('gb-prices', { 'data-kind': 'summer_week' });
+  const now = (await ask(owner, 'GET', `${STAFF}/booking?locationId=goninjaW`)).body.programs[0];
+  await ask(owner, 'PUT', `${STAFF}/prices`, { locationId: 'goninjaW', kind: 'summer_week', was: now.version, prices: [{ from: null, cents: 32000, afterSchoolCents: null }], early: [] });
+  await page.type('gb-f-prices-0-dollars', '305');
+  await page.press('gb-prices-save');
+  page.has('Somebody else changed these prices just now to: $320.00.');
+  assert.match(page.html(), /id="gb-f-prices-0-dollars"[^>]*value="305"/);
+  await page.press('gb-prices-save');
+  page.has('The new prices are saved.');
+  page.has('$305.00');
+});
+
+test('one date gets its own price, and an empty box puts the usual one back', async () => {
+  const week = await addWeek();
+  const page = await open(lead, '#camps/' + week);
+  await page.press('gb-date', { 'data-id': week });
+  await page.type('gb-f-dollars', '250');
+  await page.press('gb-date-save');
+  assert.deepEqual(page.sent(/\/price$/)[0].body, { cents: 25000, afterSchoolCents: null, was: { cents: null, afterSchoolCents: null } });
+  page.has('$250.00');
+  await page.press('gb-date', { 'data-id': week });
+  await page.type('gb-f-dollars', '');
+  await page.press('gb-date-save');
+  page.has('$299.00');
+});
+
+test('Book for a caller: one new child pays by card, and the list, the price and the private link are there', async () => {
+  const week = await addWeek({ name: 'Week 1' });
+  const page = await open(front, '#camps/' + week);
+  await page.press('gc-open', { 'data-id': week });
+  page.has('Book for a caller');
+  assert.match(page.html(), /id="gc-k1-find"/);
+  await page.press('gc-new', { 'data-ref': 'k1' });
+  assert.match(page.html(), new RegExp(`id="gc-k1-date-${week}"[^>]*checked`), 'the date of the list is chosen already');
+  page.has('Total $307.67');
+  await page.press('gc-pay');
+  page.has('Type the first name.');
+  assert.equal(page.cards.length, 0);
+  await fill(page, week);
+  page.has('Take $307.67');
+  await page.press('gc-pay');
+  page.has('Paid. Riley is signed up');
+  assert.match(page.html(), /id="gb-link"[^>]*value="https:\/\/[^"]+#[\w-]+"/);
+  const sent = page.sent('/v1/goninja/orders')[0].body;
+  assert.equal(sent.expectedTotalCents, 30767);
+  assert.deepEqual(sent.children[0].care, { allergies: 'Peanuts', emergencyName: 'Pat Sample', emergencyPhone: '608-555-0124', mayNot: [{ name: 'Kai Sample', note: '' }] });
+  assert.ok(!JSON.stringify(page.calls).includes('4111' + '1111'), 'the card number never goes to our server');
+  assert.equal(page.cards[0].cardData.zip, '53597');
+  assert.equal((page.desk.context.sessionStorage as any).getItem('campPay'), null);
+  assert.equal(await taken(week), 1);
+  await page.press('gc-list', { 'data-hash': '#camps/' + week });
+  page.has('Paid by card, $307.67');
+});
+
+test('two children in one payment: the second starts with the same dates, and the 10% needs its reason', async () => {
+  await pool.query(EARLY);
+  const week = await addWeek({ name: 'Week 1' });
+  const other = await addWeek({ name: 'Week 2', from: 67 });
+  const page = await open(front, '#camps/book');
+  await fill(page, week);
+  await page.type('gc-k1-date-' + other, true);
+  await page.press('gc-add');
+  await page.press('gc-new', { 'data-ref': 'k2' });
+  for (const [id, value] of Object.entries({ first: 'Rowan', last: 'Sample', age: '7' })) await page.type('gc-k2-' + id, value);
+  assert.match(page.html(), new RegExp(`id="gc-k2-date-${other}"[^>]*checked`));
+  await page.type('gc-k2-date-' + other, false);
+  await page.press('gc-special');
+  assert.match(page.html(), /id="gc-s-percent"[^>]*value="10"/);
+  assert.doesNotMatch(page.html(), /data-act="gc-how"/, 'only a manager gives another price');
+  page.has('$269.10');
+  await page.press('gc-pay');
+  page.has('Write why, in a few words.');
+  await page.type('gc-s-reason', 'Emailed on Dec 28');
+  await page.press('gc-pay');
+  page.has('Paid. Riley and Rowan are signed up');
+  const list = await roster(week);
+  assert.deepEqual(list.kids.map((row: any) => [row.kid.first, row.payment.reason]), [['Riley', 'Emailed on Dec 28'], ['Rowan', 'Emailed on Dec 28']]);
+  assert.equal(await taken(other), 1);
+});
+
+test('a student on file keeps what is on file, and a child in After School pays the After School price', async () => {
+  const memberId = await afterSchoolStudent();
+  const off = await addWeek({ kind: 'no_school_day', name: 'No School Day' });
+  const page = await open(front, '#camps/book');
+  await page.type('gc-k1-find', 'Casey');
+  page.has('Casey Student');
+  await page.press('gc-use', { 'data-ref': 'k1', 'data-at': '0' });
+  page.has('Add an allergy or a pickup person');
+  await page.type('gc-k1-date-' + off, true);
+  page.has('After School price');
+  page.has('Total $36.02');
+  await page.type('gc-b-name', 'Morgan Student');
+  await page.type('gc-b-email', 'morgan@example.test');
+  await page.type('gc-b-phone', '608-555-0177');
+  await page.type('gc-told', true);
+  await card(page);
+  await page.press('gc-pay');
+  page.has('Paid. Casey is signed up');
+  assert.equal(page.sent('/v1/goninja/orders')[0].body.children[0].memberId, memberId);
+  const child = await open(front, '#camps');
+  await child.press('cd-member', { 'data-id': memberId });
+  child.has('Camps and Parent Night Out');
+  child.has('No School Day');
+  child.has('Paid by card, $36.02');
+});
+
+test('a declined card, a changed total and a lost answer never charge twice', async () => {
+  const week = await addWeek();
+  const page = await open(front, '#camps/book');
+  await fill(page, week);
+  gateway.answer = 'decline';
+  await page.press('gc-pay');
+  gateway.answer = 'approve';
+  page.has('Nothing was charged.');
+  assert.match(page.html(), /id="gc-pan-2"/, 'the declined card is gone from the page');
+  assert.match(page.html(), /id="gc-k1-first"[^>]*value="Riley"/);
+  await pool.query(`update gn_prices set cents = 31000 where location_id = 'goninjaW' and kind = 'summer_week'`);
+  await card(page, 2);
+  await page.press('gc-pay');
+  page.has('Take $318.99');
+  page.hasNo('Paid. Riley');
+  const sales = () => gateway.sent.filter(row => row.name === 'createTransactionRequest').length;
+  const before = sales();
+  await page.press('gc-pay');
+  page.has('Paid. Riley is signed up');
+  assert.equal(sales(), before + 1);
+});
+
+test('a lost answer is looked up by its key, also after the page was loaded again', async () => {
+  const week = await addWeek();
+  let lost = true;
+  const page = await open(front, '#camps/book', async (method, path, body) => {
+    if (method === 'POST' && path === '/v1/goninja/orders' && lost) { lost = false; await ask(front, method, path, body); return { status: 504, body: null }; }
+    return undefined;
+  });
+  await fill(page, week);
+  await page.press('gc-pay');
+  page.has('Paid. Riley is signed up');
+  assert.equal(page.sent('/v1/goninja/orders').length, 1);
+  assert.equal(await taken(week), 1);
+
+  const key = page.sent('/v1/goninja/orders')[0].body.key;
+  const again = await open(front, '#camps');
+  (again.desk.context.sessionStorage as any).setItem('campPay', JSON.stringify({ key, locationId: 'goninjaW' }));
+  await again.press('gb-fold');
+  again.has('A payment from this page has no answer yet');
+  await again.press('gb-late');
+  again.has('Paid. Riley is signed up');
+});
+
+test('a paid child: what was paid, what goes back today, another week, and off the list with the refund window', async () => {
+  await allowRefunds();
+  const week = await addWeek({ name: 'Week 1' });
+  const next = await addWeek({ name: 'Week 2', from: 67 });
+  await addWeek({ name: 'Week 3', from: 74, spots: 0 });
+  await pay({ children: [kid([week])] });
+  const spot = (await roster(week)).kids[0].spotId;
+  const page = await open(owner, '#camps/' + week);
+  await page.press('cd-spot', { 'data-id': spot });
+  page.has('Paid by card: $307.67');
+  page.has('If you take Riley off today');
+  page.has('Jordan Sample');
+  assert.doesNotMatch(page.html(), /id="cd-f-paidHow"/, 'a card payment is not a note somebody can change');
+  await page.press('cd-move');
+  assert.match(page.html(), /Week 3<\/strong><span>[^<]*Full/);
+  await page.press('gb-to', { 'data-id': next });
+  await page.press('gb-move-save');
+  page.has('Riley Sample is on Week 2');
+  page.has('Nobody is signed up yet.');
+  assert.deepEqual([await taken(week), await taken(next)], [0, 1]);
+
+  const second = await open(owner, '#camps/' + next);
+  const moved = (await roster(next)).kids[0].spotId;
+  await second.press('cd-spot', { 'data-id': moved });
+  await second.press('cd-off');
+  second.has('$307.67 goes back');
+  await second.press('gb-off-save');
+  second.has('Type why, in a few words.');
+  await second.type('gb-f-reason', 'The family asked');
+  await second.press('gb-off-save');
+  second.has('Riley Sample is off the list');
+  second.has('Refund $307.67');
+  const refunds = () => second.calls.filter(row => row.method === 'POST' && /refund/.test(row.path)).length;
+  assert.equal(refunds(), 0, 'nothing is given back by itself');
+  await second.press('gb-refund-now');
+  assert.match(second.html(), /data-act="tx-refund-review"/);
+  assert.equal(refunds(), 0);
+  await second.press('tx-refund-close');
+  second.has('Still to give back: $307.67');
+  assert.equal((await attention()).refundsOwed.length, 1);
+});
+
+test('less than 14 days before: no money goes back, moving is offered, and only a manager can give it back anyway', async () => {
+  const soon = await addWeek({ name: 'Week 1', from: 9 });
+  await addWeek({ name: 'Week 2', from: 16 });
+  await pay({ children: [kid([soon])] });
+  const spot = (await roster(soon)).kids[0].spotId;
+  const desk = await open(front, '#camps/' + soon);
+  await desk.press('cd-spot', { 'data-id': spot });
+  await desk.press('cd-off');
+  desk.has('No money goes back');
+  desk.has('Move instead');
+  assert.doesNotMatch(desk.html(), /id="gb-f-all"/);
+  await desk.press('gb-off-move');
+  desk.has('Move Riley Sample');
+  const boss = await open(lead, '#camps/' + soon);
+  await boss.press('cd-spot', { 'data-id': spot });
+  await boss.press('cd-off');
+  await boss.type('gb-f-all', true);
+  await boss.type('gb-f-reason', 'We canceled this week');
+  await boss.press('gb-off-save');
+  assert.equal(boss.sent(/\/remove$/)[0].body.giveBack, 'all');
+  assert.equal((await attention()).refundsOwed[0].refundCents, 30767);
+});
+
+test('needs a look: a family asks to move, on Today and on Camps, and staff answer it', async () => {
+  const week = await addWeek({ name: 'Week 1' });
+  const next = await addWeek({ name: 'Week 2', from: 67 });
+  const paid = await pay({ children: [kid([week])] });
+  const item = paid.body.confirmation.children[0].places[0].itemId;
+  const code = paid.body.confirmation.familyLink.split('#')[1];
+  const asked = await ask('', 'POST', `/v1/public/camp-booking/family/${code}/move`, { itemId: item, sessionId: next, note: 'Vacation' });
+  assert.equal(asked.status, 200, JSON.stringify(asked.body));
+  const today = await open(front, '#today');
+  today.has("Riley Sample's family asks to move");
+  today.has('Book a camp for a caller');
+  const page = await open(front, '#camps/' + week);
+  page.has('Asks to move');
+  page.has('Vacation');
+  await page.press('gb-asked', { 'data-id': item });
+  assert.match(page.html(), new RegExp(`data-id="${next}" aria-pressed="true"`), 'the week the family wants is chosen already');
+  await page.press('gb-move-save');
+  assert.equal(await taken(next), 1);
+  page.hasNo("family asks to move");
+});

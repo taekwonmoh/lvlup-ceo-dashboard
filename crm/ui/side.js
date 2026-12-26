@@ -7,7 +7,7 @@
   var HOME = { goninja: ['goninjaW', 'goninjaV'], lvlup: ['waunakee', 'verona', 'eastmad', 'deforest'] };
   var TITLE = { goninja: 'Go Ninja', lvlup: 'LVLUP', both: 'Both' };
   /** Ids that start like this keep their text and their cursor over a redraw. */
-  var OURS = /^(sd|gh|ak|cd|gk)-/;
+  var OURS = /^(sd|gh|ak|cd|gk|gb|gc)-/;
 
   /* ---- the one table ----
    * where: r = rail, b = phone bar, m = More, f = Find. need: a list in `sides` that may not be empty. */
@@ -104,7 +104,7 @@
     host.ui.listScope = host.ui.growthScope = bag.schoolScope;
   }
   function resetPages() {
-    ['CrmGoNinjaHome', 'CrmAfterSchool', 'CrmCampsDesk', 'CrmGnKid'].forEach(function (key) { if (root[key] && root[key].reset) root[key].reset(); });
+    ['CrmGoNinjaHome', 'CrmAfterSchool', 'CrmCampsDesk', 'CrmGnKid', 'CrmGnBooking', 'CrmGnCaller'].forEach(function (key) { if (root[key] && root[key].reset) root[key].reset(); });
     // The register keeps the location of the last sale. That location decides which bank account gets the money.
     clearShop();
   }

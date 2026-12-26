@@ -1,9 +1,11 @@
 /* Camps and Parent Night Out on the Go Ninja side: every date with its number of spots, the roster,
  * add a child by hand, and a roster to print. The number is changed right where it is shown.
- * Nothing here takes money, and nobody is ever removed by a lower number. */
+ * Nobody is ever removed by a lower number. Money, prices and the website are in gn-booking.js, and
+ * "Book for a caller" is in gn-caller.js. Both show only when the server knows about booking. */
 (function (root) {
   var KIND = { summer_week: 'Camp week', no_school_day: 'No-school day', parent_night_out: 'Parent Night Out' };
   var PAID = { not_paid: 'Not paid yet', gymdesk: 'Paid in GymDesk', other: 'Paid another way' };
+  var PAID_WORDS = Object.assign({ card: 'Paid by card' }, PAID); // nobody chooses "by card". The payment does that
   var boxes = {};    // the number box of one date, while it is open or just saved
   var onDay = {};    // the day of a camp that is on screen
   var more = {};     // on a phone: the rows that show everything
@@ -15,6 +17,9 @@
 
   function kit() { return root.CrmGnKid; }
   function esc(ctx, words) { return ctx.esc(words); }
+  function desk() { return root.CrmGnBooking; }
+  function booking(ctx) { return desk() && desk().ready(ctx) ? desk() : null; }
+  function site(ctx, s) { return booking(ctx) ? desk().siteHtml(ctx, s) : ''; }
 
   /* ---- reading ---- */
   function listKey(ctx) { return 'sessions|' + ctx.scope; }
@@ -129,7 +134,7 @@
   }
   function card(ctx, s, open, both) {
     return '<li class="gn-week' + (open ? ' on' : '') + (s.status !== 'on' ? ' off' : '') + '">' + titleButton(ctx, s, esc(ctx, s.name), open) +
-      '<span class="gn-quiet">' + dates(s) + (both ? ' · ' + ctx.side.name(s.locationId) : '') + '</span>' + spotsHtml(ctx, s, 'l') +
+      '<span class="gn-quiet">' + dates(s) + (both ? ' · ' + ctx.side.name(s.locationId) : '') + '</span>' + site(ctx, s) + spotsHtml(ctx, s, 'l') +
       kit().button(ctx, 'cd-open', 'Open the list<span class="gn-sr"> of ' + esc(ctx, s.name + ', ' + dates(s)) + '</span>', { 'data-id': s.id, 'data-kind': s.kind }, 'textbtn') + '</li>';
   }
   function campList(ctx, sessions, openId) {
@@ -147,7 +152,7 @@
   function nightList(ctx, sessions, openId) {
     var both = ctx.locations.length > 1;
     return '<section class="gn-card gn-next"><h2>' + (sessions.length > 1 ? 'All dates' : 'Dates') + '</h2><ul class="gn-dates">' + sessions.map(function (s) {
-      return '<li class="' + (s.id === openId ? 'on' : '') + '"><div class="gn-date">' + titleButton(ctx, s, dates(s), s.id === openId) + '<span class="gn-quiet">' + times(s) + (both ? ' · ' + ctx.side.name(s.locationId) : '') + '</span></div>' + spotsHtml(ctx, s, 'l') + '</li>';
+      return '<li class="' + (s.id === openId ? 'on' : '') + '"><div class="gn-date">' + titleButton(ctx, s, dates(s), s.id === openId) + '<span class="gn-quiet">' + times(s) + (both ? ' · ' + ctx.side.name(s.locationId) : '') + '</span></div>' + site(ctx, s) + spotsHtml(ctx, s, 'l') + '</li>';
     }).join('') + '</ul></section>';
   }
 
@@ -160,13 +165,15 @@
     var name = night ? 'Parent Night Out' : 'Camps';
     var where = ctx.locations.map(ctx.side.name).join(' and ');
     if (!on(ctx)) return '<div class="gn-head"><div><h1>' + name + '</h1></div></div><div class="gn-empty"><p>' + name + (night ? ' is' : ' are') + ' not turned on for ' + where + ' yet.</p></div>';
+    if (ctx.ui.gnOpen === 'book' && root.CrmGnCaller && desk()) return root.CrmGnCaller.page(ctx);
     var row = data(ctx);
     var openId = ctx.ui.gnOpen || '';
     var body = row.body;
     var head = '<div class="gn-head' + (openId ? ' behind' : '') + '"><div><h1>' + name + '</h1><p class="lede"' + (body ? '' : ' role="status"') + '>' + where + (body || row.state === 'error' ? '' : '. Loading the dates.') + '</p></div>' +
-      (body && body.may.addDate ? '<div class="gn-head-acts">' + k.button(ctx, 'cd-date', 'Add a date', { id: 'cd-date' }, 'big primary') + '</div>' : '') + '</div>' + (row.message && body ? '<p class="gn-old" role="status">' + esc(ctx, row.message) + '</p>' : '');
+      (body && (body.may.addDate || caller(ctx)) ? '<div class="gn-head-acts">' + (body.may.addDate ? k.button(ctx, 'cd-date', 'Add a date', { id: 'cd-date' }, caller(ctx) ? 'big' : 'big primary') : '') + (caller(ctx) ? k.button(ctx, 'gc-open', 'Book for a caller', { id: 'gc-open' }, 'big primary') : '') + '</div>' : '') + '</div>' + (row.message && body ? '<p class="gn-old" role="status">' + esc(ctx, row.message) + '</p>' : '');
     if (row.state === 'error') return head + k.errorHtml(ctx, row.message, 'cd-retry');
     if (!body) return head + '<div class="gn-wait" aria-hidden="true"><i></i><i></i><i></i></div>';
+    if (booking(ctx)) head += '<div class="gn-booking' + (openId ? ' behind' : '') + '">' + desk().lookHtml(ctx) + desk().panelHtml(ctx) + '</div>';
     var sessions = body.sessions.filter(function (s) { return ctx.kinds.indexOf(s.kind) >= 0; });
     if (!sessions.length && !openId) return head + '<div class="gn-empty"><p><strong>No dates yet.</strong></p><p>' + (body.may.addDate ? 'Press Add a date. Every date starts with 40 spots.' : 'An owner or a manager adds the dates.') + '</p></div>';
     // The next date is open already, as long as there is room for it beside or under the list.
@@ -178,6 +185,8 @@
     var tonight = night && shown && sessions.some(function (s) { return s.id === shown && s.from === ctx.today; });
     return head + '<div class="gn-camps' + (night ? ' nights' : '') + (tonight ? ' tonight' : '') + (openId ? ' chosen' : '') + '">' + (night ? open + '<div class="gn-list">' + nightList(ctx, sessions, shown) + '</div>' : '<div class="gn-list">' + campList(ctx, sessions, shown) + '</div>' + open) + '</div>';
   }
+
+  function caller(ctx) { return !!(booking(ctx) && root.CrmGnCaller && desk().mayBook(ctx)); }
 
   /* ---- one roster ---- */
   function how(ctx, body, row) {
@@ -193,9 +202,11 @@
     var w = kid.waiver || {};
     return w.on ? '<span class="gn-tag ok">' + ctx.icon('check') + (cell ? 'Signed ' : 'Waiver signed ') + kit().dayText(w.on) + '</span>' : '<span class="gn-tag warn">' + ctx.icon('alert') + (cell ? '' : 'Waiver: ') + (w.note ? esc(ctx, w.note) : 'Nothing on file') + '</span>';
   }
-  function paidHtml(ctx, paid) {
+  function paidHtml(ctx, row) {
+    var paid = row.paid;
     if (!paid) return '';
-    return '<span>' + (PAID[paid.how] || 'Not paid yet') + (paid.cents != null && paid.how !== 'not_paid' ? ', ' + ctx.money(paid.cents) : '') + '</span>' + (paid.note ? '<span class="gn-quiet">' + esc(ctx, paid.note) + '</span>' : '');
+    if (paid.how === 'card' && desk()) return desk().paidHtml(ctx, row);
+    return '<span>' + (PAID_WORDS[paid.how] || 'Not paid yet') + (paid.cents != null && paid.how !== 'not_paid' ? ', ' + ctx.money(paid.cents) : '') + '</span>' + (paid.note ? '<span class="gn-quiet">' + esc(ctx, paid.note) + '</span>' : '');
   }
   function childActs(ctx, body, row, table) {
     var name = '<span class="gn-sr"> ' + esc(ctx, kit().fullName(row.kid)) + '</span>';
@@ -217,7 +228,7 @@
       var kid = row.kid;
       return '<tr role="row"' + (more[row.spotId] ? ' class="open"' : '') + '><td role="cell" class="who"><div>' + nameHtml(ctx, kid) + '<span class="gn-quiet">' + (kid.age != null ? 'Age ' + esc(ctx, kid.age) : 'Age: ' + k.NOTHING) + '</span>' + k.noteHtml(ctx, kid) + childActs(ctx, body, row, true) + '</div></td>' +
         cell('Getting here', (row.arrives || kid.arrives ? esc(ctx, row.arrives || kid.arrives) : '<span class="gn-missing">Not set yet</span>') + (row.note ? '<span class="gn-quiet">' + esc(ctx, row.note) + '</span>' : ''), 'wide') +
-        cell('Who can pick up', k.pickupHtml(ctx, kid, true), 'wide') + cell('Allergies and medical', k.allergyHtml(ctx, kid, true), 'care') + cell('Waiver', waiverHtml(ctx, kid, true), 'extra') + (paid ? cell('Paid', paidHtml(ctx, row.paid), 'extra') : '') +
+        cell('Who can pick up', k.pickupHtml(ctx, kid, true), 'wide') + cell('Allergies and medical', k.allergyHtml(ctx, kid, true), 'care') + cell('Waiver', waiverHtml(ctx, kid, true), 'extra') + (paid ? cell('Paid', paidHtml(ctx, row), 'extra') : '') +
         (visits ? '<td role="cell" class="act"><div>' + k.visitHtml(ctx, kid, how(ctx, body, row)) + '</div></td>' : '') + '</tr>';
     }).join('') + '</tbody></table></div>';
   }
@@ -225,7 +236,7 @@
     var k = kit();
     return '<ul class="gn-rows">' + body.kids.map(function (row) {
       var kid = row.kid;
-      return '<li><div class="gn-row-words"><strong class="gn-name"' + k.foundId(kid) + '>' + esc(ctx, k.titled(kid)) + '</strong>' + k.pickupHtml(ctx, kid) + k.allergyHtml(ctx, kid) + k.noteHtml(ctx, kid) + '<span class="gn-line">' + waiverHtml(ctx, kid) + (row.paid ? '<span class="gn-quiet">' + (PAID[row.paid.how] || 'Not paid yet') + (row.paid.cents != null && row.paid.how !== 'not_paid' ? ', ' + ctx.money(row.paid.cents) : '') + '</span>' : '') + '</span>' +
+      return '<li><div class="gn-row-words"><strong class="gn-name"' + k.foundId(kid) + '>' + esc(ctx, k.titled(kid)) + '</strong>' + k.pickupHtml(ctx, kid) + k.allergyHtml(ctx, kid) + k.noteHtml(ctx, kid) + '<span class="gn-line">' + waiverHtml(ctx, kid) + (row.paid ? '<span class="gn-quiet">' + (PAID_WORDS[row.paid.how] || 'Not paid yet') + (row.paid.cents != null && row.paid.how !== 'not_paid' ? ', ' + ctx.money(row.paid.cents) : '') + '</span>' : '') + (row.payment && row.payment.asked ? '<span class="gn-tag warn">' + ctx.icon('alert') + 'Asks to move</span>' : '') + '</span>' +
         (row.note ? '<span class="gn-quiet">' + esc(ctx, row.note) + '</span>' : '') + childActs(ctx, body, row) + '</div>' + k.visitHtml(ctx, kid, how(ctx, body, row)) + '</li>';
     }).join('') + '</ul>';
   }
@@ -245,17 +256,23 @@
     return '<section class="gn-card gn-roster" aria-labelledby="cd-title">' + back + '<div class="gn-roster-head"><div><h2 id="cd-title" tabindex="-1">' + (night ? k.dayText(s.from, { weekday: 'long', month: 'long', day: 'numeric' }) : esc(ctx, s.name) + ' · ' + dates(s, true)) + '</h2>' +
       '<p class="gn-quiet">' + times(s) + ' · ' + ctx.side.name(s.locationId) + (s.here ? ' · ' + s.here.in + ' here now · ' + s.here.pickedUp + ' picked up' : '') + '</p>' +
       (timeSet(s) ? '' : editDate) + '</div>' +
-      '<div class="gn-head-acts">' + (body.kids.length ? k.button(ctx, 'cd-print', printing === s.id ? 'Getting the list' : 'Print the list', { id: 'cd-print', 'data-id': s.id, disabled: !!printing }, 'big') : '') + (add ? k.button(ctx, 'cd-add', 'Add a child', { id: 'cd-add', disabled: s.signUp !== 'open' }, 'big primary') : '') + '</div></div>' +
+      '<div class="gn-head-acts">' + (body.kids.length ? k.button(ctx, 'cd-print', printing === s.id ? 'Getting the list' : 'Print the list', { id: 'cd-print', 'data-id': s.id, disabled: !!printing }, 'big') : '') + (add ? k.button(ctx, 'cd-add', 'Add a child', { id: 'cd-add', disabled: s.signUp !== 'open' }, caller(ctx) ? 'big' : 'big primary') : '') + (add && chosen && caller(ctx) ? k.button(ctx, 'gc-open', 'Book for a caller', { id: 'gc-open-r', 'data-id': s.id }, 'big primary gn-narrow') : '') + '</div></div>' +
       (row.message ? '<p class="gn-old" role="status">' + esc(ctx, row.message) + '</p>' : '') +
-      (oldPrint === s.id ? '<div class="gn-old" role="alert" id="cd-old" tabindex="-1"><p>The CRM did not answer. The list on this screen is from ' + k.clockOf(new Date(row.read).toISOString()) + '. A child added after that is not on it.</p>' + k.button(ctx, 'cd-print-old', 'Print it anyway', {}, 'big') + '</div>' : '') + spotsHtml(ctx, s, 'r') + missingHtml(ctx, s) +
+      (oldPrint === s.id ? '<div class="gn-old" role="alert" id="cd-old" tabindex="-1"><p>The CRM did not answer. The list on this screen is from ' + k.clockOf(new Date(row.read).toISOString()) + '. A child added after that is not on it.</p>' + k.button(ctx, 'cd-print-old', 'Print it anyway', {}, 'big') + '</div>' : '') + site(ctx, s) + (booking(ctx) ? desk().dateActsHtml(ctx, s, body.may) : '') + spotsHtml(ctx, s, 'r') + missingHtml(ctx, s) +
       (days.length > 1 ? '<div class="gn-seg days" role="group" aria-label="Day">' + days.map(function (day) {
         var pressed = day.on === body.on;
         return '<button type="button" id="cd-day-' + day.on + '" data-act="cd-day" data-id="' + s.id + '" data-on="' + day.on + '" class="' + (pressed ? 'on' : '') + '" aria-pressed="' + pressed + '">' + k.dayText(day.on, { weekday: 'short' }) + ' ' + Number(day.on.slice(8)) + (day.on === ctx.today ? '<span class="gn-sr"> today</span>' : '') + '</button>';
       }).join('') + '</div>' : '') +
       (body.kids.length ? (night ? kidsRows(ctx, body) : kidsTable(ctx, body)) + (!body.canCheckIn && !canceled ? '<p class="gn-quiet">Check in opens on the day.</p>' : '') : '<div class="gn-empty"><p><strong>Nobody is signed up yet.</strong></p></div>') +
-      (body.off && body.off.length ? '<details class="gn-more"><summary>Taken off the list (' + body.off.length + ')</summary><ul>' + body.off.map(function (one) { return '<li>' + esc(ctx, one.name) + ': ' + esc(ctx, one.reason) + '. ' + esc(ctx, one.by) + ', ' + k.dayText(k.dayOf(one.at)) + ' ' + k.clockOf(one.at) + '</li>'; }).join('') + '</ul></details>' : '') +
+      (body.off && body.off.length ? '<details class="gn-more"><summary>Taken off the list (' + body.off.length + ')</summary><ul>' + body.off.map(function (one) { return '<li>' + esc(ctx, one.name) + ': ' + esc(ctx, one.reason) + '. ' + esc(ctx, one.by) + ', ' + k.dayText(k.dayOf(one.at)) + ' ' + k.clockOf(one.at) + (one.refund ? '. ' + backWords(ctx, one.refund) : '') + '</li>'; }).join('') + '</ul></details>' : '') +
       (body.changes && body.changes.length ? '<details class="gn-more"><summary>Changes to the number (' + body.changes.length + ')</summary><ul>' + body.changes.map(function (one) { return '<li>From ' + one.from + ' to ' + one.to + '. ' + esc(ctx, one.by) + ', ' + k.dayText(k.dayOf(one.at)) + ' ' + k.clockOf(one.at) + '</li>'; }).join('') + '</ul></details>' : '') +
       (timeSet(s) ? editDate : '') + (body.may.cancelDate && !canceled && !s.taken && s.to >= ctx.today ? k.button(ctx, 'cd-stop', 'Cancel this date', { id: 'cd-stop' }, 'textbtn') : '') + '</section>' + printHtml(ctx, body, row.read);
+  }
+
+  /** What happened to the money of a child who was taken off. */
+  function backWords(ctx, refund) {
+    var left = refund.dueCents - refund.wentBackCents;
+    return [refund.wentBackCents > 0 ? ctx.money(refund.wentBackCents) + ' was given back' : '', left > 0 ? ctx.money(left) + ' still goes back. See Needs a look' : ''].filter(Boolean).join('. ') || 'No money went back';
   }
 
   /** Paper. Every allergy and every missing fact is a word, so it reads the same in black and white. */
@@ -300,7 +317,7 @@
     var k = kit();
     var v = sheet.values;
     if (sheet.step === 'find') {
-      return '<label for="cd-find">Child’s name<input id="cd-find" data-fresh type="search" autocomplete="off" maxlength="80" placeholder="First or last name" value="' + esc(ctx, sheet.q) + '"></label>' +
+      return '<label for="cd-find">Child’s name<input id="cd-find" data-fresh type="search" autocomplete="off" maxlength="80" placeholder="First or last name" value="' + esc(ctx, sheet.q) + '"></label>' + (caller(ctx) ? '<p class="gn-quiet">Paying by card now? ' + kit().button(ctx, 'cd-caller', 'Book for a caller', {}, 'textbtn') + '</p>' : '') +
         '<div aria-live="polite">' + (sheet.findBad ? '<p class="gn-wrong">' + ctx.icon('alert') + '<span>' + esc(ctx, sheet.findBad) + '</span></p>' : sheet.finding ? '<p class="gn-quiet">Looking.</p>' : sheet.q.trim().length < 2 ? '<p class="gn-quiet">Type at least two letters. Students and kids from other camps show here.</p>' : sheet.hits && !sheet.hits.length ? '<p class="gn-quiet">Nobody with this name yet.</p>' : '') +
         (sheet.hits && sheet.hits.length ? '<div class="gn-people">' + sheet.hits.map(function (kid, index) {
           return k.button(ctx, 'cd-use', '<strong>' + esc(ctx, k.titled(kid)) + '</strong><span>' + esc(ctx, [kid.parentName ? 'Parent: ' + kid.parentName : '', kid.school].filter(Boolean).join(' · ')) + '</span>', { 'data-at': index }, 'gn-person');
@@ -395,13 +412,19 @@
     if (sheet.step === 'off') {
       return wrongHtml(ctx, sheet.bad, sheet.now) + '<p>This takes the child off this list. It does not give money back and does not tell the family.</p>' + box(ctx, 'reason', 'Why?', v.reason || '', ' maxlength="200"') + foot(ctx, 'cd-off-save', 'Take off the list');
     }
-    return wrongHtml(ctx, sheet.bad, sheet.now) + box(ctx, 'arrives', 'Getting here', v.arrives, ' maxlength="120"') + (sheet.row.paid ? paidFields(ctx, v, sheet.may.paidOther) : '') + box(ctx, 'note', 'Note', v.note) + kit().button(ctx, 'cd-off', 'Take off this list', { disabled: sheet.busy }, 'textbtn') + foot(ctx, 'cd-spot-save', 'Save');
+    var card = byCard(sheet.row);
+    var s = sessionOf(ctx, sheet.id);
+    return wrongHtml(ctx, sheet.bad, sheet.now) + (card && desk() ? desk().paymentHtml(ctx, sheet.row) : '') +
+      '<div class="gn-row-acts">' + (sheet.may.website !== undefined && desk() && s && s.to >= ctx.today ? kit().button(ctx, 'cd-move', 'Move to another date', { id: 'cd-move', disabled: sheet.busy }, 'big') : '') + kit().button(ctx, 'cd-off', 'Take off this list', { id: 'cd-off', disabled: sheet.busy }, 'big') + '</div>' +
+      '<section class="gn-part">' + box(ctx, 'arrives', 'Getting here', v.arrives, ' maxlength="120"') + (sheet.row.paid && !card ? paidFields(ctx, v, sheet.may.paidOther) : '') + box(ctx, 'note', 'Note', v.note) + '</section>' +
+      (card && sheet.row.payment && sheet.row.payment.familyLink && desk() ? '<section class="gn-part">' + desk().linkHtml(ctx, sheet.row.payment.familyLink) + '</section>' : '') + foot(ctx, 'cd-spot-save', 'Save');
   }
+  function byCard(row) { return !!(row.paid && row.paid.how === 'card'); }
   /** Somebody else saved this sign-up first. What was typed here stays, every other box takes what is on file now, and the words say what they changed. */
   function meet(ctx, mine, row) {
     var was = mine.base;
     var next = spotValues(row);
-    var paidWords = function (v) { return v.paidHow === 'not_paid' ? PAID.not_paid : [PAID[v.paidHow], v.paid ? ctx.money(cents(v.paid)) : '', v.paidNote].filter(Boolean).join(', '); };
+    var paidWords = function (v) { return v.paidHow === 'not_paid' ? PAID.not_paid : [PAID_WORDS[v.paidHow], v.paid ? ctx.money(cents(v.paid)) : '', v.paidNote].filter(Boolean).join(', '); };
     mine.now = [['Getting here', ['arrives']], ['Note', ['note']], ['Paid', ['paidHow', 'paid', 'paidNote']]].map(function (part) {
       var differs = function (a, b) { return part[1].some(function (key) { return String(a[key]).trim() !== String(b[key]).trim(); }); };
       if (!differs(mine.values, was)) part[1].forEach(function (key) { mine.values[key] = next[key]; });
@@ -415,7 +438,7 @@
     var b = sheet.base;
     var out = {};
     ['arrives', 'note'].forEach(function (key) { if (v[key].trim() !== b[key].trim()) out[key] = v[key].trim(); });
-    if (sheet.row.paid && (v.paidHow !== b.paidHow || v.paid !== b.paid || v.paidNote !== b.paidNote)) {
+    if (sheet.row.paid && !byCard(sheet.row) && (v.paidHow !== b.paidHow || v.paid !== b.paid || v.paidNote !== b.paidNote)) {
       out.paidHow = v.paidHow;
       out.paidCents = v.paidHow === 'not_paid' ? null : cents(v.paid);
       out.paidNote = v.paidHow === 'not_paid' ? '' : v.paidNote.trim();
@@ -570,11 +593,23 @@
     return k.sheetHtml(ctx, 'Cancel this date?', on + wrongHtml(ctx, sheet.bad) + box(ctx, 'reason', 'Why?', sheet.values.reason || '', ' maxlength="200"') + foot(ctx, 'cd-stop-save', 'Cancel this date'), 'cd-close');
   }
 
+  /** Another date for this child, or off the list with what the refund rule says. gn-booking.js has both. */
+  function away(ctx, what) {
+    var row = sheet.row;
+    var about = desk().aboutRow(row, sessionOf(ctx, sheet.id), sheet.may);
+    var from = opener;
+    sheet = null;
+    opener = '';
+    desk()[what](ctx, about, from);
+  }
+  function dropRow(id, spotId) { kit().each('roster|' + id + '|', function (list) { list.kids = list.kids.filter(function (row) { return row.spotId !== spotId; }); }); }
+
   /* ---- taps ---- */
   function openRow(ctx, id) { var body = opened(ctx); return body ? body.kids.filter(function (row) { return row.spotId === id; })[0] : null; }
   /** The roster on the screen. */
   function opened(ctx) {
     var id = ctx.ui.gnOpen;
+    if (id === 'book') return null;
     if (!id) { var list = (data(ctx).body || { sessions: [] }).sessions.filter(function (s) { return ctx.kinds.indexOf(s.kind) >= 0 && s.status === 'on'; })[0]; id = list && list.id; }
     return id ? roster(ctx, id).body : null;
   }
@@ -642,6 +677,9 @@
       return true;
     }
     else if (act === 'cd-spot-save') { saveSpot(ctx, false); return true; }
+    else if (act === 'cd-move') { away(ctx, 'openMove'); return true; }
+    else if (act === 'cd-caller') { var at = sheet.id; closeSheet(ctx); root.CrmGnCaller.start(ctx, { sessionId: at }); return true; }
+    else if (act === 'cd-off' && byCard(sheet.row) && sheet.row.payment && desk()) { away(ctx, 'openOff'); return true; }
     else if (act === 'cd-off') { sheet.step = 'off'; sheet.bad = ''; ctx.side.focusOn('cd-f-reason'); }
     else if (act === 'cd-off-save') { saveSpot(ctx, true); return true; }
     else if (act === 'cd-date') {
@@ -706,5 +744,7 @@
 
   root.CrmCampsDesk = {
     page: page, data: data, on: on, dialog: dialog, handle: handle, onInput: onInput, reset: reset, dirty: dirty, dates: dates, times: times, spotsHtml: spotsHtml, wordsHtml: wordsHtml, KIND: KIND,
+    // for gn-booking.js and gn-caller.js
+    find: sessionOf, put: put, putRow: putRow, dropRow: dropRow,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

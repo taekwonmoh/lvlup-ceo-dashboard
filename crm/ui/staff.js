@@ -1102,9 +1102,10 @@
     var side = window.CrmSide;
     return Object.assign(moneyCtx(), {
       ui: ui, side: side, scope: side.scope(), locations: side.here(), today: store.today, openMember: openMember, parties: partyCtx(), unread: center() ? center().badge(ui) : 0,
-      mayEnroll: ui.mayEnroll !== false, moved: sideMoved, kinds: ui.tab === 'nights' ? ['parent_night_out'] : ['summer_week', 'no_school_day'],
+      mayEnroll: ui.mayEnroll !== false, moved: sideMoved, nameOf: function (id) { var who = findPerson(id); return who ? memberNameParts(who).name : ''; }, kinds: ui.tab === 'nights' ? ['parent_night_out'] : ['summer_week', 'no_school_day'],
       go: function (hash) {
         if (hash === '#parties' && partyDesk()) { ui.tab = 'today'; ui.partyScreen = 'list'; openPartyBoard(); render(); return; }
+        if (hash === '#billing') { goPage({ tab: 'money', hash: hash }); return; }
         if (!openNinjaHash(hash)) { goPage(hash === '#messages' ? { tab: 'inbox', hash: hash } : { tab: 'floor', hash: hash, floor: hash }); return; }
         try { history.replaceState(null, '', hash); } catch (err) { /* file preview */ }
         window.scrollTo(0, 0);
@@ -1152,7 +1153,7 @@
   /** What an answer that is on its way was asked for. The side, or the location on a side, may change
    *  meanwhile. In Both, today's page keeps every answer, as before. */
   function askedFor() { return sideNow() === 'both' ? 'both' : sideNow() + '|' + window.CrmSide.scope(); }
-  function gnFiles() { return sideNow() === 'goninja' ? [window.CrmGnKid, window.CrmCampsDesk, window.CrmAfterSchool, window.CrmGoNinjaHome].filter(Boolean) : []; }
+  function gnFiles() { return sideNow() === 'goninja' ? [window.CrmGnKid, window.CrmGnBooking, window.CrmGnCaller, window.CrmCampsDesk, window.CrmAfterSchool, window.CrmGoNinjaHome].filter(Boolean) : []; }
   function gnDialogs() {
     var ctx = gnFiles().length ? gnCtx() : null;
     return gnFiles().map(function (file) { return file.dialog ? file.dialog(ctx) : ''; }).join('');
@@ -4126,6 +4127,7 @@
       (ui.memberDeskError && !desk ? '' : window.CrmMemberInfo.html(esc, who, desk, ui)) +
       window.CrmMemberEdit.memberHtml(esc, ui, desk) +
       notesSection(who) +
+      (ninja && who.role !== 'parent' && window.CrmGnBooking ? window.CrmGnBooking.studentHtml(gnCtx(), who.id) : '') +
       (ninja ? '' : '<h2>Rank</h2>' + blackBeltPanel(who) + (rank ? '<p>' + esc(rank) + '</p>' : '<p class="quiet">No rank on file.</p>') +
       sinceLastBelt(desk && desk.profile)) +
       window.CrmWaiversLive.profileCard(staffWaiverCtx(), who.id) +
@@ -10216,7 +10218,7 @@
     if (window.CrmCheckIn && window.CrmCheckIn.handle(act, el, checkInCtx())) return;
     if (partyDesk() && partyDesk().handle(act, el, partyCtx())) return;
     if (/^sd-/.test(act) && window.CrmSide && window.CrmSide.handle(act, el, sideCtx())) return;
-    if (/^(gh|ak|cd|gk)-/.test(act) && gnFiles().some(function (file) { return file.handle(act, el, gnCtx()); })) return;
+    if (/^(gh|ak|cd|gk|gb|gc)-/.test(act) && gnFiles().some(function (file) { return file.handle(act, el, gnCtx()); })) return;
     if (window.CrmMemberEdit && window.CrmMemberEdit.handle(act, el, {
       ui: ui, api: uiLib.api, render: render, toast: toast,
       pack: function (id) { return (ui.memberDesk || {})[id]; },
@@ -10846,6 +10848,7 @@
     if (window.CrmFloorDesk && window.CrmFloorDesk.handle(act, el, floorCtx())) return;
     if (window.CrmFailedDesk && window.CrmFailedDesk.handle(act, el, moneyCtx())) return;
     if (window.CrmPaymentChecks && window.CrmPaymentChecks.handle(act, el, floorCtx())) return;
+    if (act === 'tx-refund-close' && gnFiles().length && window.CrmGnBooking) window.CrmGnBooking.refundClosed();
     if (window.CrmTransactions && window.CrmTransactions.handle(act, el, moneyCtx())) return;
     if (window.CrmPlanDesk && window.CrmPlanDesk.handle(act, el, moneyCtx())) return;
     if (window.CrmBillingRun && window.CrmBillingRun.handle(act, el, moneyCtx())) return;
@@ -12480,7 +12483,7 @@
   document.getElementById('app').addEventListener('input', function (event) {
     if (window.CrmMemberInfo && window.CrmMemberInfo.onInput(event.target, ui)) return;
     if (partyDesk() && partyDesk().onInput(event.target, partyCtx())) return;
-    if (/^(gh|ak|cd|gk)-/.test(event.target.id || '') && gnFiles().some(function (file) { return file.onInput && file.onInput(event.target, gnCtx()); })) return;
+    if (/^(gh|ak|cd|gk|gb|gc)-/.test(event.target.id || '') && gnFiles().some(function (file) { return file.onInput && file.onInput(event.target, gnCtx()); })) return;
     if (window.CrmMemberEdit && window.CrmMemberEdit.onInput(event.target, ui)) return;
     if (window.CrmClassBook && window.CrmClassBook.onInput(event.target, ui)) return;
     if (window.CrmPipeStep && window.CrmPipeStep.onInput(event.target, ui)) return;
