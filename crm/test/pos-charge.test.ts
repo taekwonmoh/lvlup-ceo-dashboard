@@ -33,11 +33,11 @@ const CART = {
   ],
 };
 
-test('path matcher only claims the two POS routes', () => {
+test('path matcher only claims the POS routes', () => {
   assert.equal(isPosChargePath('GET', ['v1', 'pos', 'categories']), true);
   assert.equal(isPosChargePath('POST', ['v1', 'pos', 'charge']), true);
   assert.equal(isPosChargePath('POST', ['v1', 'pos', 'categories']), false);
-  assert.equal(isPosChargePath('GET', ['v1', 'pos', 'charge']), false);
+  assert.equal(isPosChargePath('GET', ['v1', 'pos', 'charge']), true, 'what became of one sale');
   assert.equal(isPosChargePath('POST', ['v1', 'giftcards']), false);
 });
 

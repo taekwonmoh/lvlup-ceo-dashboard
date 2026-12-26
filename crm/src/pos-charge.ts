@@ -6,6 +6,7 @@
  * bucket (the same category ids QBO export maps to income accounts).
  *
  *   - GET  /v1/pos/categories  → the revenue categories a line can use (ungated read)
+ *   - GET  /v1/pos/charge?saleKey=  → what became of one sale. Only reads.
  *   - POST /v1/pos/charge      → validate the cart, return the priced draft + the
  *                                per-category breakdown. GATED by POS_CHARGES_ENABLED.
  *
@@ -20,7 +21,7 @@
  * accepted. A card typed in at the desk arrives as a token (`opaqueData`) in place of the saved
  * method, and may be for someone who is not a student. See pos-new-card.ts.
  */
-import { askAboutUnclearTwin, earlierCharge } from './earlier-charge.ts';
+import { askAboutTwin, earlierCharge, saleState } from './earlier-charge.ts';
 import { CrmError } from './errors.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { findCardPayload, holdsCardNumber } from './card-guard.ts';
@@ -213,7 +214,7 @@ export function buildPosChargeDraft(body: PosChargeBody): PosChargeDraft {
 export function isPosChargePath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'pos') return false;
   if (method === 'GET' && parts[2] === 'categories' && parts.length === 3) return true;
-  if (method === 'POST' && parts[2] === 'charge' && parts.length === 3) return true;
+  if ((method === 'POST' || method === 'GET') && parts[2] === 'charge' && parts.length === 3) return true;
   return false;
 }
 
@@ -245,6 +246,13 @@ export async function handlePosCharge(input: {
     const newCard = await newCardForPage(input.db, env, actor, locationId);
     const cardForm = newCard && input.search?.get('cardForm') === '1' ? await newCardForm(input.db, env, locationId, { fetch: input.fetch }) : null;
     return { status: 200, body: { categories: POS_REVENUE_CATEGORIES, locationId, taxRateMilli, ...(newCard ? { newCard } : {}), ...(cardForm ? { cardForm } : {}) } };
+  }
+
+  if (method === 'GET') {
+    const key = String(input.search?.get('saleKey') || '');
+    if (!claimKeyOk(key)) throw new CrmError(400, 'bad_key', 'This sale has no sale number.');
+    if (!input.db) throw new CrmError(500, 'db_required', 'The sale could not be read.');
+    return { status: 200, body: await saleState(input.db, input.store, actor, key) };
   }
 
   // POST /v1/pos/charge — validate + price the cart. Throws CrmError on bad input
@@ -304,8 +312,8 @@ export async function handlePosCharge(input: {
   const totalCents = sale.totalCents + feeCents;
   const priced = spreadTaxAndFee(sale.lines.map(line => ({ ...line, amountCents: line.lineTotalCents })), 0, feeCents);
   assertAgreedTotal(body.expectedTotalCents, totalCents, 'Nothing was charged.');
-  const twin = await askAboutUnclearTwin(input.db, {
-    key, memberId: draft.memberId, paymentProfileId: saved.paymentProfileId, last4: saved.last4, locationId: draft.locationId, amountCents: totalCents, methodLabel: saved.label, checkedInvoice: body.checkedInvoice,
+  const twin = await askAboutTwin(input.db, {
+    alsoPaid: !due, key, memberId: draft.memberId, paymentProfileId: saved.paymentProfileId, last4: saved.last4, locationId: draft.locationId, amountCents: totalCents, methodLabel: saved.label, checkedInvoice: body.checkedInvoice,
   });
   if (twin) return twin;
   // Unique per sale, so a second sale of the same item is not refused as a duplicate.

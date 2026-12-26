@@ -134,6 +134,9 @@ test('an answer that never came keeps the sale through every way of leaving, unt
   assert.match(await desk.draw(), /We do not know yet if this went through/);
   desk.clickOnPage('sign-out');
   assert.match(await desk.draw(), /We do not know yet if this went through/);
+  // The connection is still gone, so the first tap can only say it could not check. The second one leaves it.
+  desk.tap('pos-new-sale');
+  assert.match(await desk.draw(), /could not be checked, so it may have gone through[\s\S]*Start a new sale anyway/);
   desk.tap('pos-new-sale');
   assert.doesNotMatch(await desk.draw(), /Sam Sample|may or may not/);
 });

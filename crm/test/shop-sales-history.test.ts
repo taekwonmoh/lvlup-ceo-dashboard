@@ -202,11 +202,12 @@ test('one sale number is never paid by card and by cash', async () => {
   assert.equal((await pay(cashFirst)).body.error.code, 'earlier_sale_recorded');
   assert.equal(gateway.moneySent().length, 0);
   const cardFirst = newKey('pos');
-  assert.equal((await pay(cardFirst)).body.charged, true);
+  const taken = await pay(cardFirst);
+  assert.equal(taken.body.charged, true);
   assert.equal((await cash(cardFirst, lines, 2110)).body.error.code, 'earlier_sale_charged');
   gateway.answer = 'drop';
   const unsure = newKey('pos');
-  assert.equal((await pay(unsure)).status, 502);
+  assert.equal((await pay(unsure, { checkedInvoice: taken.body.invoiceNumber })).status, 502);
   const refused = await cash(unsure, lines, 2110);
   assert.equal(refused.body.error.code, 'charge_unconfirmed');
   assert.match(refused.body.error.message, /Look for pos\w+ in Authorize\.net/);

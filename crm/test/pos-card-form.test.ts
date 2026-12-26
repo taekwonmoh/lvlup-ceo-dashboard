@@ -180,6 +180,8 @@ test('a card or a buyer that differs from the first try is never charged with th
   assert.equal(button(await card.draw()), 'Check this charge', 'the first try still has no answer');
   // The new sale asks for its own card and has its own number.
   card.tap('pos-new-sale');
+  await card.draw();
+  card.tap('pos-new-sale');
   delete card.fields['pc-name'];
   card.tap('pos-add', { 'data-id': CAP });
   card.tap('pos-member', { 'data-id': NEW });
@@ -422,6 +424,129 @@ test('the page loads the card file before the register, and nothing in it keeps 
   const code = readFileSync(new URL('../ui/pos-card.js', import.meta.url), 'utf8');
   assert.doesNotMatch(code, /localStorage|sessionStorage|console\.|indexedDB|document\.cookie/);
   assert.match(code, /'https:\/\/js\.authorize\.net\/v1\/Accept\.js'/);
+});
+
+/* ---- A first charge that went through, and whose answer was lost ---- */
+
+const LOST = { ok: false, offline: true, status: 0, body: null };
+const state = (body: Record<string, unknown>, asked: string[] = []) => (call: any) => {
+  if (!call.path.startsWith('/v1/pos/charge?')) return null;
+  asked.push(call.path);
+  return { ok: true, status: 200, body };
+};
+const words = (html: string) => html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+
+for (const [name, buyer] of [['a new card', 'pos-guest'], ['a saved card', 'pos-member']] as const) {
+  test(`Start a new sale looks the first charge up, and finishes it when it went through: ${name}`, async () => {
+    const asked: string[] = [];
+    const desk = await open({ answer: state({ state: 'paid', invoiceNumber: 'posabc' }, asked), charge: (_body, n) => (n === 1 ? LOST : paid({ methodLabel: 'Visa ending 1111', duplicate: true })) });
+    desk.tap('pos-add', { 'data-id': CAP });
+    desk.tap(buyer, { 'data-id': SAM });
+    await desk.draw();
+    if (buyer === 'pos-guest') desk.boxes({ ...desk.card, 'pc-name': 'Kim Sample' });
+    desk.tap('pos-checkout');
+    await desk.draw();
+    desk.tap('pos-new-sale');
+    const html = await desk.draw();
+    assert.match(html, /<h2>Done<[\s\S]*The first try went through\. \$10\.55 charged to Visa ending 1111/);
+    const [first, second, ...more] = desk.charges();
+    assert.deepEqual([second, more.length], [first, 0], 'the same sale number, so the server only answers what it knows');
+    assert.deepEqual(asked, ['/v1/pos/charge?saleKey=' + first.idempotencyKey]);
+    assert.equal(desk.calls.filter(call => call.body.action === 'finish').length, 1, 'its items leave the shelf once');
+    desk.tap('pos-new-sale');
+    assert.match(await desk.draw(), /Cart is empty/);
+  });
+}
+
+test('Start a new sale after an Other charge that went through shows that it did', async () => {
+  const desk = await open({ answer: state({ state: 'paid' }), charge: (_body, n) => (n === 1 ? LOST : paid({ methodLabel: 'Visa ending 4242', duplicate: true })) });
+  desk.tap('pos-guest');
+  desk.tap('pos-misc');
+  await desk.draw();
+  Object.assign(desk.fields, { 'pos-misc-desc': { value: 'Birthday balloons' }, 'pos-misc-amt': { value: '15.00' }, 'pos-misc-cat': { value: '' }, 'pos-misc-note': { value: '' } });
+  desk.boxes({ ...desk.card, 'pc-name': 'Kim Sample' });
+  desk.tap('pos-misc-save');
+  await desk.draw();
+  desk.tap('pos-misc-save');
+  await desk.draw();
+  desk.tap('pos-new-sale');
+  assert.match(await desk.draw(), /The first try went through\. \$15\.00 charged to Visa ending 4242/);
+  assert.deepEqual(desk.charges()[1], desk.charges()[0]);
+});
+
+test('Start a new sale never charges to find out: a charge that did not get there is left, and one nobody knows about takes a second tap', async () => {
+  const lose = async (answer: (call: any) => unknown) => {
+    const desk = await open({ answer, charge: () => LOST });
+    await desk.walkIn();
+    desk.boxes({ ...desk.card, 'pc-name': 'Kim Sample' });
+    desk.tap('pos-checkout');
+    await desk.draw();
+    desk.tap('pos-new-sale');
+    return desk;
+  };
+  for (const said of ['none', 'declined']) {
+    const desk = await lose(state({ state: said }));
+    const html = await desk.draw();
+    assert.match(html, /The first sale was not charged\. This is a new one\.[\s\S]*Cart is empty/);
+    assert.doesNotMatch(html, /Kim Sample/);
+    assert.equal(desk.charges().length, 1, said);
+  }
+  for (const [answer, says] of [[state({ state: 'unclear', invoiceNumber: 'posabc' }), /still no answer for the first charge\. Look for posabc in Authorize\.net/],
+    // A CRM from before this has no such answer.
+    [(call: any) => (call.path.startsWith('/v1/pos/charge?') ? { ok: false, status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } } : null), /could not be checked, so it may have gone through/]] as const) {
+    const desk = await lose(answer);
+    const html = await desk.draw();
+    assert.match(html, says);
+    assert.match(html, /Paying: <strong>Kim Sample[\s\S]*Check this charge[\s\S]*Start a new sale anyway/);
+    desk.tap('pos-new-sale');
+    assert.match(await desk.draw(), /Cart is empty/);
+    assert.equal(desk.charges().length, 1);
+  }
+});
+
+const TWIN = { ok: false, status: 409, body: { charged: false, earlierInvoice: 'posfirst', earlierPaid: { saleKey: 'pos-first-sale', hasStock: true },
+  error: { code: 'earlier_charge_unclear', message: 'This card was already charged $10.55 at 3:12 PM for Cap. Is this a second sale? Nothing was charged this time.' } } };
+
+test('after a reload the card that already paid is asked about, and either answer works', async () => {
+  const reach = async () => {
+    const desk = await open({ charge: (_body, n) => (n === 1 ? TWIN : null) });
+    await desk.walkIn();
+    desk.boxes({ ...desk.card, 'pc-name': 'Kim Sample' });
+    desk.tap('pos-checkout');
+    const html = await desk.draw();
+    assert.match(html, /already charged \$10\.55 at 3:12 PM for Cap\. Is this a second sale\?/);
+    assert.match(html, /class="big" data-act="pos-checkout">.*class="big primary" data-act="pos-same-sale">No, it is the same sale</s, 'the big button charges nothing');
+    assert.equal(button(html), 'Yes, charge $10.55 again');
+    return desk;
+  };
+  const yes = await reach();
+  yes.tap('pos-checkout');
+  assert.match(await yes.draw(), /\$10\.55 charged to Visa ending 4242/);
+  assert.deepEqual(yes.charges().map(body => body.checkedInvoice), [undefined, 'posfirst']);
+
+  const no = await reach();
+  no.tap('pos-same-sale');
+  const html = await no.draw();
+  assert.match(html, /That sale is done\. Nothing was charged this time\.[\s\S]*Cart is empty/);
+  assert.equal(no.charges().length, 1);
+  assert.deepEqual(no.calls.filter(call => call.body.action === 'finish').map(call => call.body.saleKey), ['pos-first-sale'], 'the first sale is finished, not this one');
+  assert.equal(no.fields['pc-num'].value, '');
+});
+
+test('opening the register shows the sales at this school that stopped before the end', async () => {
+  const sale = (over: Record<string, unknown>) => ({ saleKey: 'k1', locationId: 'waunakee', buyerName: 'Reload Rae', method: 'card', lines: [{ name: 'Cap', variant: '', qty: 1 }], startedAt: new Date().toISOString(), paid: true, moneyBack: null, checkInvoice: null, totalCents: 1055, ...over });
+  let sales = [sale({}), sale({ saleKey: 'k2', locationId: 'verona', buyerName: 'Other School' }), sale({ saleKey: 'k3', buyerName: 'Last Week', startedAt: new Date(Date.now() - 7 * 864e5).toISOString() })];
+  const desk = await open({ answer: call => (call.path === '/v1/pro-shop/sales/unfinished' ? { ok: true, status: 200, body: { sales } } : null) });
+  const html = await desk.draw();
+  assert.match(words(html), /This sale was not finished .*Reload Rae · Waunakee · .* Cap × 1\. The card was charged \$10\.55\./);
+  assert.doesNotMatch(html, /Other School|Last Week/);
+  assert.match(html, /data-act="pos-sale-drop"[^>]*>Remove</, 'never "did not happen" when the card was charged');
+  desk.tap('pos-sale-drop', { 'data-id': 'k1' });
+  assert.match(await desk.draw(), /Remove it\? The card stays charged\./);
+  desk.tap('pos-sale-finish', { 'data-id': 'k1' });
+  sales = [];
+  assert.doesNotMatch(await desk.draw(), /was not finished/);
+  assert.deepEqual(desk.calls.map(call => [call.body.action, call.body.saleKey]), [['finish', 'k1']]);
 });
 
 test('a card number or a huge number in the Amount box never leaves the page', async () => {

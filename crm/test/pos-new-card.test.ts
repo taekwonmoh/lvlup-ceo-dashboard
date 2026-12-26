@@ -250,6 +250,94 @@ async function register(over: Record<string, unknown> = {}, how: { finish?: bool
 }
 const student = { memberId: MEMBER, opaqueData: undefined, walkIn: undefined, card: undefined };
 
+test('a charge that went through and whose answer was lost is asked about, for a new card and a saved one', async () => {
+  const lost = await register({}, { finish: false });
+  assert.equal(lost.body.charged, true);
+  // The page was loaded again: a new sale number, and nothing on it remembers the first one.
+  const again = await register();
+  assert.deepEqual([again.status, again.body.error.code, again.body.charged, again.body.earlierInvoice], [409, 'earlier_charge_unclear', false, lost.body.invoiceNumber]);
+  assert.match(again.body.error.message, /^This card was already charged \$48\.53 at \d{1,2}:\d{2} [AP]M for Team Shirt, Water Bottle\. Is this a second sale\? Nothing was charged this time\.$/);
+  assert.deepEqual(again.body.earlierPaid, { saleKey: lost.key, hasStock: true });
+  assert.equal(gateway.moneySent().length, 1);
+  assert.equal((await register({ card: { brand: 'Visa', last4: '4242' } })).status, 200, 'another card is another sale');
+  assert.equal((await register({ checkedInvoice: lost.body.invoiceNumber })).status, 200, 'staff said it is a second sale');
+  // The first one is still not finished, so the next is asked about too. Finishing it ends that.
+  assert.equal((await register()).status, 409);
+  assert.equal((await ask(desk, 'POST', '/v1/pro-shop/sales/stock', { action: 'finish', saleKey: lost.key })).body.done, true);
+  assert.equal((await register()).status, 200, 'sales that were finished are never asked about');
+  assert.equal(gateway.moneySent().length, 4);
+
+  const paymentMethodId = await saveCard(FAMILY, 'waunakee', '02');
+  const sibling = String((await pool.query(`insert into members (family_id, location_id, first_name, last_name, status) values ($1, 'waunakee', 'Sib', 'Sample', 'active') returning id`, [FAMILY])).rows[0].id);
+  const first = await register({ ...student, paymentMethodId }, { finish: false });
+  assert.equal(first.body.charged, true, JSON.stringify(first.body));
+  const second = await register({ ...student, paymentMethodId });
+  assert.deepEqual([second.status, second.body.earlierInvoice, second.body.earlierPaid.saleKey], [409, first.body.invoiceNumber, first.key]);
+  assert.equal((await register({ ...student, paymentMethodId, memberId: sibling })).status, 200, 'the same card for another student is another sale');
+  assert.equal((await sell(desk, { ...student, paymentMethodId, locationId: 'waunakee', lineItems: [bottle], expectedTotalCents: 1688 })).status, 200, 'another total is another sale');
+  await pool.query('delete from members where id = $1', [sibling]).catch(() => undefined);
+});
+
+test('a charged sale that was taken off the list is still asked about', async () => {
+  const lost = await register({}, { finish: false });
+  assert.equal((await ask(desk, 'POST', '/v1/pro-shop/sales/stock', { action: 'drop', saleKey: lost.key })).body.dropped, true);
+  const again = await register();
+  assert.deepEqual([again.status, again.body.earlierPaid], [409, { saleKey: lost.key, hasStock: false }], 'nothing is left to finish');
+  assert.equal(gateway.moneySent().length, 1);
+});
+
+test('a charge with no shop items is asked about for ten minutes', async () => {
+  const other = { lineItems: [{ kind: 'misc', category: 'events', description: 'Replacement card', amountCents: 1500 }], expectedTotalCents: 1500 };
+  const first = await sell(desk, other);
+  assert.equal(first.body.charged, true, JSON.stringify(first.body));
+  const again = await sell(desk, other);
+  assert.equal(again.status, 409);
+  assert.match(again.body.error.message, /already charged \$15\.00 at .* for Replacement card\. Is this a second sale\?/);
+  assert.equal(again.body.earlierPaid.hasStock, false);
+  await pool.query(`update billing_gateway_claims set created_at = now() - interval '11 minutes'`);
+  assert.equal((await sell(desk, other)).status, 200);
+  assert.equal(gateway.moneySent().length, 2);
+});
+
+test('money that already went back is not called a charge', async () => {
+  await register({}, { finish: false });
+  await allowRefunds();
+  const [row] = await ledger();
+  assert.equal((await ask(owner, 'POST', `/v1/billing/payments/${row.payment_ref}/refund`, { idempotencyKey: newKey(), amountCents: 4853, reason: 'Rang it up wrong', confirm: true })).status, 201);
+  assert.equal((await register()).status, 200);
+});
+
+test('the desk can ask what became of a sale, and asking never charges', async () => {
+  const state = async (key: string, who = desk) => { const res = await ask(who, 'GET', '/v1/pos/charge?saleKey=' + encodeURIComponent(key)); return res.body.state || res.status; };
+  const never = newKey();
+  assert.equal(await state(never), 'none');
+  const ok = await register({}, { finish: false });
+  assert.equal(await state(ok.key), 'paid');
+  assert.equal(await state(ok.key, veronaDesk), 404);
+  gateway.answer = 'drop';
+  const unclear = await sell(desk, { card: { brand: 'Visa', last4: '4242' }, idempotencyKey: 'pos-state-unclear-1' });
+  assert.equal(unclear.status, 502);
+  assert.equal(await state('pos-state-unclear-1'), 'unclear');
+  gateway.answer = 'decline';
+  await sell(desk, { card: { brand: 'Visa', last4: '4343' }, idempotencyKey: 'pos-state-declined-1' });
+  assert.equal(await state('pos-state-declined-1'), 'declined');
+  const cash = await ask(owner, 'POST', '/v1/pos/manual-payment', { register: true, saleKey: 'pos-state-cash-1', locationId: 'waunakee', method: 'cash', paidOn: TODAY, lineItems: [shirt], expectedTotalCents: 3165 });
+  assert.equal(cash.status, 201, JSON.stringify(cash.body));
+  assert.equal(await state('pos-state-cash-1'), 'paid');
+  assert.equal(await state('x'), 400);
+  assert.equal(await state(ok.key, parent), 403);
+  assert.equal(gateway.moneySent().length, 3);
+});
+
+test('a paid sale nobody finished is listed right away, with what was charged', async () => {
+  const sale = await register({ walkIn: { name: 'Reload Rae' } }, { finish: false });
+  const mine = async () => (await ask(desk, 'GET', '/v1/pro-shop/sales/unfinished')).body.sales.filter((row: any) => row.saleKey === sale.key);
+  assert.deepEqual(await mine(), [], 'this second a desk may still be finishing it');
+  await pool.query(`update billing_gateway_claims set updated_at = now() - interval '6 seconds'`);
+  const [row] = await mine();
+  assert.deepEqual([row.buyerName, row.paid, row.totalCents], ['Reload Rae', true, 4853]);
+});
+
 test('a walk-in who gave an email gets the refund email, and the morning job finds them too', async () => {
   await sell(desk, { walkIn: { name: 'Dee Cline', email: 'dee@example.test' } });
   await allowRefunds();

@@ -161,6 +161,8 @@
   var deskBusy = false;
   /** Paid sales whose stock step never finished. */
   var openSales = [];
+  /** Read them again the next time the register is drawn. Somebody just opened it, or a sale was left behind. */
+  var askOpen = false;
   var dropKey = '';
   var orderForm = null;
   var deskFilter = 'open';
@@ -181,8 +183,13 @@
   var saleBusy = false;
   /** 'charge' or 'cash' after an answer that does not say whether the money moved. 'charged' when an earlier try already took it. */
   var saleUnsure = '';
-  /** An earlier charge with no answer: { invoice, sale }. Tapping the button again for that very sale says staff checked it. */
+  /**
+   * An earlier charge like this one: { invoice, sale, paid }. Nobody knows if it went through, or `paid` says it did:
+   * { saleKey, hasStock }. Tapping the button again for that very sale says it is a second one.
+   */
   var saleTwin = null;
+  /** The first charge was looked up and it is still not known, or could not be. The next tap on Start a new sale leaves it. */
+  var mayLeave = false;
   /** The same charge, kept until this sale is over or is for somebody else: { invoice, buyerId }. Cash could pay it a second time. */
   var unclearCard = null;
   /** The last saved card was declined, so a different card is offered under the reason. */
@@ -257,6 +264,7 @@
   function arrive() {
     arrived = true;
     toTop = true;
+    askOpen = true;
     if (filledIn) { filledIn = false; return; }
     if (waiting()) return;
     if (cart.length) { askResume = true; return; }
@@ -335,6 +343,7 @@
     deskMore = false;
     deskBusy = false;
     openSales = [];
+    askOpen = false;
     dropKey = '';
     orderForm = null;
     if (root.CrmSalesDesk) root.CrmSalesDesk.reset();
@@ -776,6 +785,7 @@
     saleBusy = false;
     saleUnsure = '';
     saleTwin = null;
+    mayLeave = false;
     unclearCard = null;
     miscAgreed = '';
     offerNew = false;
@@ -809,7 +819,7 @@
   function chargeLabel(ctx, kind, locationId, cents) {
     var method = payCard();
     if (saleUnsure === 'charge') return 'Check this charge';
-    return checkedFor(saleOf(kind, buyer.id, method.id, locationId, cents)) ? 'We checked. Charge ' + ctx.money(cents) + ' again'
+    return checkedFor(saleOf(kind, buyer.id, method.id, locationId, cents)) ? (saleTwin.paid ? 'Yes, charge ' : 'We checked. Charge ') + ctx.money(cents) + ' again'
       : 'Charge ' + ctx.money(cents) + ' to ' + methodName(method);
   }
 
@@ -907,6 +917,7 @@
   /** Before cash or a check is taken from a buyer whose card may already have paid. */
   function unclearCardHtml(ctx) {
     if (!unclearCard || (payMethod !== 'cash' && payMethod !== 'check') || unclearCard.buyerId !== buyer.id) return '';
+    if (unclearCard.paid) return '<p class="note" role="alert">This buyer’s card was already charged this amount. Take ' + (payMethod === 'cash' ? 'cash' : 'a check') + ' only for a second sale.</p>';
     return '<p class="note" role="alert">This buyer’s card may already have been charged. Look for ' + ctx.esc(unclearCard.invoice) + ' in Authorize.net before you take ' + (payMethod === 'cash' ? 'cash' : 'a check') + '.</p>';
   }
 
@@ -1159,6 +1170,14 @@
       (offerNew && payMethod === 'card' && newCardOn(ctx) ? '<button type="button" class="big" data-act="pos-pay" data-id="new">Use a different card</button>' : '') : '';
   }
 
+  /** The charge button. When this card already paid the same amount, the big one is the one that charges nothing, in the place that was just tapped. */
+  function payButton(ctx, act, label) {
+    var off = saleBusy ? ' disabled' : '';
+    var again = !saleBusy && saleTwin && saleTwin.paid && label.indexOf('Yes, ') === 0;
+    return '<button type="button" class="big' + (again ? '' : ' primary') + '" data-act="' + act + '"' + off + '>' + withCardName(ctx, label) + '</button>' +
+      (again ? '<button type="button" class="big primary" data-act="pos-same-sale">No, it is the same sale</button>' : '');
+  }
+
   /** The cart: a column that stays in view on a wide screen, a sheet on a phone or an iPad held upright. */
   function cartPanel(ctx, sale) {
     var esc = ctx.esc;
@@ -1194,14 +1213,14 @@
         (sale.tax ? '<div class="split"><span>' + esc(taxLabel()) + '</span><strong>' + esc(money(sale.tax)) + '</strong></div>' : '') +
         '<div class="pos-total"><span>Total</span><strong>' + esc(money(sale.total)) + '</strong></div>' +
         payPicker(ctx) + savedPicker(ctx) + newCardHtml(ctx) + unclearCardHtml(ctx) + noteHtml(ctx) +
-        '<button type="button" class="big primary" data-act="pos-checkout"' + (saleBusy ? ' disabled' : '') + '>' + withCardName(ctx, checkoutLabel(ctx, schoolId, sale.total)) + '</button>';
+        payButton(ctx, 'pos-checkout', checkoutLabel(ctx, schoolId, sale.total));
     }
     return '<div class="pos-side' + (cartOpen ? ' open' : '') + '"><button type="button" class="pos-scrim" data-act="pos-cart-close" aria-label="Close the cart"></button>' +
       '<div class="card pos-cart" id="pos-cart"><div class="pos-cart-head"><h2>' + (due ? 'Payment' : miscOpen ? 'Other charge' : receipt && !lines.length ? 'Done' : 'Cart') + '</h2>' + (receipt && !lines.length ? '' : '<span class="pos-cart-for">' + esc(whoName(ctx)) + '</span>') + justAdded() +
       (started && !waiting() && !(receipt && !lines.length) ? '<button type="button" class="textbtn" data-act="pos-new-sale">New sale</button>' : '') +
       '<button type="button" class="textbtn pos-cart-close" data-act="pos-cart-close">Close</button></div>' +
       (receipt && !lines.length ? '' : '<div class="pos-who-in">' + whoLine(ctx) + '</div>') + (cartOpen ? finderHtml(ctx) : '') + body +
-      (saleUnsure ? '<button type="button" class="big" data-act="pos-new-sale">Start a new sale</button>' : '') +
+      (saleUnsure ? '<button type="button" class="big" data-act="pos-new-sale"' + (saleBusy ? ' disabled' : '') + '>Start a new sale' + (mayLeave ? ' anyway' : '') + '</button>' : '') +
       (lines.length || miscOpen ? '<p class="meta">' + (ctx.live
         ? 'A card is charged right away. ' + (ctx.mayCash === false ? 'Only an owner can take cash or a check. ' : 'Cash and checks are recorded as income. ') + 'No charge only updates stock.'
         : 'Nothing here charges a card. This is a practice register.') + '</p>' : '') + '</div></div>';
@@ -1222,6 +1241,7 @@
     loadTax(ctx, schoolId);
     settlePay(ctx);
     loadSaved(ctx, schoolId);
+    if (askOpen) { askOpen = false; loadOpenSales(ctx); }
     if (receipt || saleNote) answerSeen = true;
     var q = productQuery.trim().toLowerCase();
     var found = cards(books().filter(function (item) { return item.active !== false; }), schoolId).filter(function (card) {
@@ -1241,7 +1261,7 @@
     keepSheetPlace();
     return '<section class="pos-register' + (cartBar(ctx, sale) ? ' has-bar' : '') + '" aria-label="Register">' +
       '<div class="pos-floor"><div class="pos-shelf">' + whoBar(ctx) +
-      (locked() ? '<p class="note" role="status">The last payment has no answer yet, so nothing can be added or changed. Check it, or start a new sale.</p>' : '') +
+      (locked() ? '<p class="note" role="status">The last payment has no answer yet, so nothing can be added or changed. Check it, or start a new sale.</p>' : openHereHtml(ctx, schoolId)) +
       '<div class="pos-wares"' + (locked() ? ' inert' : '') + '><div class="pos-tools"><label>Search items<input id="pos-q" value="' + esc(productQuery) + '" placeholder="Shirt, belt, or size" autocomplete="off"></label>' +
       (miscOpen || locked() ? '' : '<button type="button" class="big" data-act="pos-misc">Other charge</button>') + '</div>' +
       '<div class="pos-items">' + grid + '</div>' + moreButton(found.length) + '</div></div>' + cartPanel(ctx, sale) + '</div>' + cartBar(ctx, sale) + '</section>';
@@ -1261,6 +1281,9 @@
       var note = show && after && after.querySelector('.pos-sale-note');
       // A card box that needs fixing has the cursor, and it is already in view.
       if (note && cardForm() && !after.contains(document.activeElement)) cardForm().reveal(note);
+      // Both answers to "Is this a second sale?" are seen together.
+      var no = show && after && after.querySelector('[data-act="pos-same-sale"]');
+      if (no && no.scrollIntoView) no.scrollIntoView({ block: 'nearest' });
     });
   }
 
@@ -1496,9 +1519,15 @@
       }
       if (ctx.render) ctx.render();
     });
+    loadOpenSales(ctx);
+  }
+
+  function loadOpenSales(ctx) {
+    if (!ctx.live || !ctx.api) return;
     ctx.api('/v1/pro-shop/sales/unfinished').then(function (res) {
+      var had = openSales.length;
       openSales = (res && res.ok && res.body && Array.isArray(res.body.sales)) ? res.body.sales : [];
-      if (openSales.length && ctx.render) ctx.render();
+      if ((had || openSales.length) && ctx.render) ctx.render();
     });
   }
 
@@ -1587,15 +1616,30 @@
     });
   }
 
-  function openSalesHtml(ctx) {
-    if (!openSales.length) return '';
+  /** On the register: today's sales at this school that stopped before the end, so nobody rings one up twice. */
+  function openHereHtml(ctx, schoolId) {
+    var rows = openSales.filter(function (sale) {
+      return (!schoolId || sale.locationId === schoolId) && sale.saleKey !== saleKey && Date.now() - new Date(sale.startedAt).getTime() < 864e5;
+    });
+    if (!rows.length) return '';
+    var more = rows.length - 3;
+    return openSalesHtml(ctx, rows.slice(0, 3), rows.length === 1 ? 'This sale was not finished' : 'These sales were not finished', 'Look here before you charge the same person again. Update stock finishes a sale and takes its items off the shelf. It never charges.') +
+      (more > 0 ? '<p class="meta">' + more + ' more under <button type="button" class="textbtn" data-act="pos-tab" data-tab="fulfillment">Orders</button></p>' : '');
+  }
+
+  function allOpenHtml(ctx) {
+    return openSalesHtml(ctx, openSales, 'Sales to finish', 'Stock did not change for these sales. Update stock takes the pieces off the shelf and adds what is missing to Orders. It never charges.');
+  }
+
+  function openSalesHtml(ctx, rows, title, lead) {
+    if (!rows.length) return '';
     var esc = ctx.esc;
     var how = {
       card: 'The card was charged.', cash: 'Check that the cash was recorded.', check: 'Check that the check was recorded.', none: 'No charge.',
     };
-    return '<section class="card" aria-label="Sales to finish"><h2>Sales to finish</h2>' +
-      '<p class="meta">Stock did not change for these sales. Update stock takes the pieces off the shelf and adds what is missing to Orders. It never charges.</p>' +
-      openSales.map(function (sale) {
+    return '<section class="card pos-open-sales" aria-label="' + title + '"><h2>' + title + '</h2>' +
+      '<p class="meta">' + lead + '</p>' +
+      rows.map(function (sale) {
         var lines = (sale.lines || []).map(function (line) { return line.name + (line.variant ? ' · ' + line.variant : '') + ' × ' + line.qty; }).join(', ');
         var byHand = sale.method === 'cash' || sale.method === 'check';
         var unpaid = byHand && sale.paid === false;
@@ -1603,12 +1647,15 @@
         var said = gone ? 'The money for this sale was given back. If the items are still here, remove it. If the family kept them, update the stock.'
           : sale.moneyBack === 'unclear' ? 'The money for this sale may have gone back. Settle it under Billing, Charges to check, first.'
           : unpaid ? 'No ' + sale.method + ' payment was saved for this sale. ' + (ctx.mayCash === false ? 'If the family paid, ask an owner to ring it up again, then remove this one.' : 'If the family paid, ring it up again, then remove this one.')
-          : byHand && sale.paid ? 'The ' + sale.method + ' was recorded.' : how[sale.method] || '';
+          : byHand && sale.paid ? 'The ' + sale.method + ' was recorded.'
+          : sale.method === 'card' && sale.totalCents ? 'The card was charged ' + ctx.money(sale.totalCents) + '.' : how[sale.method] || '';
+        // Taking it off the list does not give the money back.
+        var charged = sale.method === 'card' && sale.totalCents && !gone && !sale.checkInvoice;
         return '<div class="pos-open-sale"><div><strong>' + esc(sale.buyerName) + '</strong> · ' + esc(schoolName(sale.locationId)) + ' · ' + esc(showWhen(sale.startedAt)) +
           '<div class="meta">' + esc(lines) + '. ' + (sale.checkInvoice ? '' : esc(said)) + '</div>' +
           (sale.checkInvoice ? '<p class="note">This card may or may not have been charged. Look for ' + esc(sale.checkInvoice) + ' in Authorize.net first. If it is there, press Update stock.</p>' : '') + '</div>' +
           '<div class="event-actions">' + (unpaid ? '' : '<button type="button" class="big primary" data-act="pos-sale-finish" data-id="' + esc(sale.saleKey) + '"' + (deskBusy ? ' disabled' : '') + '>Update stock</button>') +
-          '<button type="button" class="big" data-act="pos-sale-drop" data-id="' + esc(sale.saleKey) + '"' + (deskBusy ? ' disabled' : '') + '>' + (dropKey === sale.saleKey ? 'Remove without changing stock?' : unpaid || gone ? 'Remove' : 'This sale did not happen') + '</button></div></div>';
+          '<button type="button" class="big" data-act="pos-sale-drop" data-id="' + esc(sale.saleKey) + '"' + (deskBusy ? ' disabled' : '') + '>' + (dropKey === sale.saleKey ? (charged ? 'Remove it? The card stays charged.' : 'Remove without changing stock?') : unpaid || gone || charged ? 'Remove' : 'This sale did not happen') + '</button></div></div>';
       }).join('') + '</section>';
   }
 
@@ -1643,8 +1690,8 @@
   }
 
   function saveButton(ctx, school, total, plain) {
-    return noteHtml(ctx) + '<button type="button" class="big primary" data-act="pos-misc-save"' + (saleBusy ? ' disabled' : '') + '>' +
-      withCardName(ctx, saleBusy ? 'Working…' : total && payCard() ? chargeLabel(ctx, 'misc', school, total) : ctx.live && (payMethod === 'card' || payMethod === 'new') ? 'Review charge' : plain) + '</button>';
+    return noteHtml(ctx) + payButton(ctx, 'pos-misc-save',
+      saleBusy ? 'Working…' : total && payCard() ? chargeLabel(ctx, 'misc', school, total) : ctx.live && (payMethod === 'card' || payMethod === 'new') ? 'Review charge' : plain);
   }
 
   /** The form when the register was opened to take one payment. */
@@ -1749,7 +1796,7 @@
         '<span class="meta">' + esc(line.note || '') + '</span></div>';
     }).join('') : '<p class="empty-state"><strong>Nothing to order or hand over.</strong> Try another school or status.</p>';
     return '<section class="pos-fulfillment" aria-label="Orders">' +
-      '<p class="lede">Items still to order, receive, or hand to a family.</p>' + openSalesHtml(ctx) + orderFormHtml(ctx) +
+      '<p class="lede">Items still to order, receive, or hand to a family.</p>' + allOpenHtml(ctx) + orderFormHtml(ctx) +
       '<div class="chips">' + schoolChips + '</div>' +
       '<div class="chips">' + statusChips + '</div>' + bulk +
       (deskMore ? '<p class="note">Only the newest 500 orders are shown. Finish or cancel old ones to see the rest.</p>' : '') +
@@ -1770,7 +1817,7 @@
     return {
       schoolName: schoolName,
       showWhen: showWhen,
-      unfinishedHtml: function () { return openSalesHtml(ctx); },
+      unfinishedHtml: function () { return allOpenHtml(ctx); },
       /** Every item and size on the register, for an exchange. */
       choices: function (schoolId) {
         var out = [];
@@ -2039,6 +2086,58 @@
     return sent.run(ctx);
   }
 
+  /**
+   * Staff want to leave a sale whose answer never came. Ask what became of it first. This only reads, so
+   * a charge that never got there is not made now. One that went through is finished here, and its receipt is shown.
+   */
+  function lookBeforeLeaving(ctx) {
+    var byCard = saleUnsure === 'charge';
+    var held = saleUnsure;
+    saleBusy = true;
+    saleNote = 'Checking the first ' + (byCard ? 'charge' : 'payment') + '.';
+    if (ctx.render) ctx.render();
+    ctx.api('/v1/pos/charge?saleKey=' + encodeURIComponent(saleKey)).then(function (res) { return res || {}; }, function () { return {}; }).then(function (res) {
+      var body = (res.ok && res.body) || {};
+      saleBusy = false;
+      if (body.state === 'none' || body.state === 'declined') {
+        saleUnsure = '';
+        resetSale();
+        saleNote = 'The first sale was not ' + (byCard ? 'charged' : 'recorded') + '. This is a new one.';
+        tell(ctx, 'ok', saleNote);
+        return;
+      }
+      mayLeave = true;
+      if (body.state === 'paid' && sent) { checkAgain(ctx); return; }
+      stopSale(ctx, body.state === 'unclear'
+        ? 'There is still no answer for the first charge. Look for ' + body.invoiceNumber + ' in Authorize.net. Until somebody has, do not charge this card again for the same thing.'
+        : 'The first ' + (byCard ? 'charge' : 'payment') + ' could not be checked, so it may have gone through. Try again in a moment, or look under Billing, Transactions first.', held);
+    });
+  }
+
+  /** Staff say the charge the server found is this very sale. Finish that one, and put this one away. */
+  function sameSale(ctx) {
+    var first = saleTwin && saleTwin.paid;
+    if (!first || saleBusy) return;
+    function over(more) {
+      saleBusy = false;
+      resetSale();
+      saleNote = 'That sale is done. Nothing was charged this time.' + more;
+      tell(ctx, 'ok', saleNote);
+    }
+    if (!first.hasStock) { over(''); return; }
+    saleBusy = true;
+    if (ctx.render) ctx.render();
+    shelf(ctx, { action: 'finish', saleKey: first.saleKey }).then(function (res) {
+      var done = res.ok && res.body && res.body.done;
+      if (done) putCounts(res.body.items);
+      openSales = openSales.filter(function (sale) { return !done || sale.saleKey !== first.saleKey; });
+      deskState = '';
+      askOpen = true;
+      salesChanged();
+      over(done ? owedNote(res.body.queued || []) : ' Its stock did not update. Open Orders and press Update stock on it.');
+    });
+  }
+
   /** After the charge, and only when staff ticked it. A card that could not be kept never undoes a sale that was paid. */
   function keepCard(ctx, member, typed) {
     var sorry = ' The card was not saved. ';
@@ -2099,7 +2198,7 @@
     }) }).then(function (res) {
       var body = (res && res.body) || {};
       if (res && res.ok && body.charged) {
-        return { charged: true, methodLabel: body.methodLabel || method.label, taxCents: body.taxCents == null ? input.taxCents : body.taxCents, feeCents: input.feeCents || 0, reference: body.invoiceNumber || '', paymentRef: body.paymentRef || '', receiptEmail: body.receiptEmail,
+        return { charged: true, first: body.duplicate === true, methodLabel: body.methodLabel || method.label, taxCents: body.taxCents == null ? input.taxCents : body.taxCents, feeCents: input.feeCents || 0, reference: body.invoiceNumber || '', paymentRef: body.paymentRef || '', receiptEmail: body.receiptEmail,
           keeping: typed && typed.save && member ? keepCard(ctx, member, typed) : null };
       }
       // The sale number is kept, so trying again cannot charge a second time.
@@ -2119,8 +2218,8 @@
       }
       if (code === 'earlier_charge_unclear') {
         stopSale(ctx, errorText(res, ''));
-        saleTwin = { invoice: String(body.earlierInvoice || ''), sale: sale };
-        unclearCard = { invoice: saleTwin.invoice, buyerId: buyerId };
+        saleTwin = { invoice: String(body.earlierInvoice || ''), sale: sale, paid: body.earlierPaid || null };
+        unclearCard = { invoice: saleTwin.invoice, buyerId: buyerId, paid: !!saleTwin.paid };
         if (ctx.render) ctx.render();
         return null;
       }
@@ -2243,7 +2342,7 @@
   }
 
   function paidNote(ctx, paid, totalCents) {
-    if (paid.charged) return ctx.money(totalCents + paid.taxCents + (paid.feeCents || 0)) + ' charged to ' + paid.methodLabel + '.' + receiptText(paid.receiptEmail);
+    if (paid.charged) return (paid.first ? 'The first try went through. ' : '') + ctx.money(totalCents + paid.taxCents + (paid.feeCents || 0)) + ' charged to ' + paid.methodLabel + '.' + receiptText(paid.receiptEmail);
     if (paid.amountUnsure) return 'The ' + paid.methodLabel.toLowerCase() + ' payment was saved, but the saved amount may not be ' + ctx.money(totalCents + paid.taxCents) + '. Ask the owner to check it. Do not ring this sale up again.';
     if (paid.reference) return ctx.money(totalCents + paid.taxCents) + ' ' + paid.methodLabel.toLowerCase() + ' recorded.' + receiptText(paid.receiptEmail);
     return 'Sale completed with no charge.';
@@ -2670,8 +2769,10 @@
     if (['pos-school', 'pos-pay', 'pos-guest', 'pos-member', 'pos-add', 'pos-remove', 'pos-saved', 'pos-misc'].indexOf(act) >= 0) dropTwin();
     // Another buyer or school is another sale. The payment the register was opened for is then not this one.
     if (due && ['pos-school', 'pos-guest', 'pos-member', 'pos-misc', 'pos-new-sale'].indexOf(act) >= 0) { due = null; miscDraft = null; miscOpen = act === 'pos-misc'; }
-    // Staff say the last one is settled, so this may go on from an answer that never came. A charge still on its way may not.
-    if (act === 'pos-new-sale') { saleUnsure = ''; resetSale(); if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-same-sale') { sameSale(ctx); return true; }
+    if (act === 'pos-new-sale' && locked() && !mayLeave && ctx && ctx.live && ctx.api && saleKey) { lookBeforeLeaving(ctx); return true; }
+    // The last one was looked up, so this may go on from an answer that never came. A charge still on its way may not.
+    if (act === 'pos-new-sale') { if (locked()) askOpen = true; saleUnsure = ''; resetSale(); if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-resume') { askResume = false; if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-saved') { savedId = el.getAttribute('data-id') || ''; if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-saved-retry') { clearSaved(); if (ctx && ctx.render) ctx.render(); return true; }
