@@ -48,6 +48,19 @@
     return '<p class="note" role="alert">' + ctx.esc(list.message) + ' <button type="button" class="textbtn" data-act="fp-reload">Try again</button></p>';
   }
 
+  /** What the bank answered, in words for a phone call. Anything else is shown as it came. */
+  var PLAIN = {
+    'this transaction has been declined.': 'The bank said no to this card. It did not say why.',
+    'declined.': 'The bank said no to this card. It did not say why.',
+    'the credit card has expired.': 'The card has expired.',
+    'the credit card number is invalid.': 'The card number is not right any more.',
+  };
+  function plain(text) { return PLAIN[String(text || '').trim().toLowerCase()] || text || ''; }
+  function phoneText(phone) {
+    var digits = String(phone || '').replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '');
+    return digits.length === 10 ? '(' + digits.slice(0, 3) + ') ' + digits.slice(3, 6) + '-' + digits.slice(6) : String(phone || '');
+  }
+
   /** An older server sends no cards. Its rows are put together by family here. */
   function cardsOf(body, cases) {
     if (Array.isArray(body.cards)) return body.cards;
@@ -101,10 +114,11 @@
     var esc = ctx.esc;
     var facts = [one ? '' : bill.memberName, bill.planName, bill.dueOn ? (bill.kind === 'old' || bill.kind === 'case' ? 'declined ' : 'due ') + day(bill.dueOn) : '', bill.attempt ? 'tried ' + (bill.attempt === 1 ? 'once' : Number(bill.attempt) + ' times') : ''].filter(Boolean).join(' · ');
     var link = bill.rescue && (bill.rescue.cardUpdatedAt ? 'New card saved' : bill.rescue.linkOpened ? 'They opened the card link' : bill.rescue.linkSent ? 'Card link sent' : '');
+    facts = facts.charAt(0).toUpperCase() + facts.slice(1);
     var next = [bill.nextText, link].filter(Boolean).join(' · ');
     return '<div class="fp-bill">' + (one ? '' : '<div class="split"><strong>' + esc(facts) + '</strong><strong class="tabular">' + (bill.amountCents == null ? '' : esc(ctx.money(bill.amountCents))) + '</strong></div>') +
       (one && facts ? '<div class="meta">' + esc(facts) + '</div>' : '') +
-      '<p>' + esc(bill.reason) + '</p>' + (bill.note && bill.note !== bill.reason ? '<p class="meta">' + esc(bill.note) + '</p>' : '') +
+      '<p>' + esc(plain(bill.reason)) + '</p>' + (bill.note && bill.note !== bill.reason ? '<p class="meta">' + esc(bill.note) + '</p>' : '') +
       (next ? '<p class="fp-next"><span class="meta">Next</span> ' + esc(next) + '</p>' : '') +
       (bill.followupNote ? '<p class="fp-note"><span class="meta">Last note</span> ' + esc(bill.followupNote) + '</p>' : '') + actsHtml(ctx, bill, links, open) + '</div>';
   }
@@ -115,7 +129,7 @@
     var who = card.contact;
     if (!who || !(who.phone || who.email)) return '';
     var digits = String(who.phone || '').replace(/[^\d+]/g, '');
-    return '<div class="fp-contact"><div><strong>' + esc(who.name || 'Parent') + '</strong><div class="meta">' + esc([who.phone || '', who.phone ? '' : who.email].filter(Boolean).join(' · ')) + (who.noTexts ? ' · asked not to be texted' : '') + '</div></div><div class="fp-reach">' +
+    return '<div class="fp-contact"><div><strong>' + esc(who.name || 'Parent') + '</strong><div class="meta">' + esc([phoneText(who.phone), who.phone ? '' : who.email].filter(Boolean).join(' · ')) + (who.noTexts ? ' · asked not to be texted' : '') + '</div></div><div class="fp-reach">' +
       (digits ? '<a class="big" href="tel:' + esc(digits) + '" aria-label="Call ' + esc(who.name || 'the parent') + '">Call</a>' : '') +
       (digits && !who.noTexts && card.memberId && ctx.can && ctx.can('messaging') ? '<button type="button" class="big" data-act="compose-member" data-id="' + esc(card.memberId) + '" data-channel="text">Text</button>' : '') + '</div></div>';
   }
@@ -123,11 +137,13 @@
   function cardHtml(ctx, card, links) {
     var esc = ctx.esc;
     var bills = card.bills;
-    var total = bills.reduce(function (sum, bill) { return sum + (bill.amountCents || 0); }, 0);
+    // What is owed, so the cards add up to Past due. A bill that may be paid already shows its amount and is not owed.
+    var owed = bills.reduce(function (sum, bill) { return sum + (bill.owedCents || 0); }, 0);
+    var total = owed || bills.reduce(function (sum, bill) { return sum + (bill.amountCents || 0); }, 0);
     var at = scopeOf(ctx) === 'all' ? card.locationIds.map(function (id) { return schoolName(ctx, id); }).join(', ') : '';
     var one = bills.length === 1;
     return '<article class="card fp-card" data-family="' + esc(card.key) + '"><div class="split"><strong class="fp-names">' + esc(card.names) + '</strong><strong class="tabular fp-total">' + (total ? esc(ctx.money(total)) : '') + '</strong></div>' +
-      '<div class="meta">' + esc([at, bills.length > 1 ? count(bills.length, 'payment') : ''].filter(Boolean).join(' · ')) + '</div>' + contactHtml(ctx, card) +
+      '<div class="meta">' + esc([at, bills.length > 1 ? count(bills.length, 'payment') : '', !owed && total ? 'not counted in past due' : owed && bills.some(function (bill) { return bill.amountCents && !bill.owedCents; }) ? 'the amount is what is past due' : ''].filter(Boolean).join(' · ')) + '</div>' + contactHtml(ctx, card) +
       (card.unclearCount ? '<p>' + (card.unclearCount === 1 ? 'A charge has' : count(card.unclearCount, 'charge') + ' have') + ' no clear answer. ' + (card.unclearCount === 1 ? 'It is' : 'They are') + ' at the top of this page, under Charges to check.</p>' : '') +
       (bills.length ? bills.map(function (bill, at) { return billHtml(ctx, bill, links, one, at === bills.length - 1 ? profile(ctx, bill.memberId || card.memberId, bill.memberName, bill.locationId) : ''); }).join('')
         : (card.expired ? '<p>Every saved card is past its date, so the next payment will fail. Ask for a new card.</p>' : '') + '<div class="profile-actions">' + profile(ctx, card.memberId, card.names, card.locationId) + '</div>') + '</article>';

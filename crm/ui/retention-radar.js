@@ -188,8 +188,10 @@
     }
     var sum = summary(ctx);
     var list = visible(ctx);
+    // One school is picked at the top of the CRM, so there is nothing to pick here.
+    var one = ctx.live && state.top && state.top !== 'all';
     var html = '<section class="rr-page" id="retention-radar">';
-    html += '<div class="rr-head"><h1>Retention Radar</h1><p class="meta">Quiet students, new-member drop-off, and hold returns across your schools.' + (ctx.live ? '' : ' Sample names only in preview.') + '</p></div>';
+    html += '<div class="rr-head"><h1>Retention Radar</h1><p class="meta">Quiet students, new-member drop-off, and hold returns' + (one ? ' at ' + esc(ctx, schoolName(state.top)) : ' across your schools') + '.' + (ctx.live ? '' : ' Sample names only in preview.') + '</p></div>';
     html += ctx.live ? (state.error ? '<div class="note" role="alert"><p>' + esc(ctx, state.error) + ' This list may be out of date.</p><button type="button" class="big" data-act="rr-retry">Try again</button></div>' : '') : '<p class="rr-banner">Sample mode. Nothing is sent, and no live member is shown.</p>';
     html += '<div class="rr-summary">';
     html += stat(sum.all, 'All at-risk');
@@ -198,8 +200,6 @@
     html += stat(sum.warning, '10–13 days');
     html += stat(sum.snoozed, 'Snoozed');
     html += '</div>';
-    // One school is picked at the top of the CRM, so there is nothing to pick here.
-    var one = ctx.live && state.top && state.top !== 'all';
     if (!one) {
       html += '<div class="rr-schools">';
       (sum.bySchool || []).forEach(function (school) {
@@ -222,8 +222,8 @@
     list.slice(0, state.shown).forEach(function (item) {
       html += '<article class="rr-row" data-id="' + esc(ctx, item.memberId) + '">';
       html += '<div class="rr-row-top"><div><div class="rr-name">' + esc(ctx, item.name) + '</div><div class="rr-meta">' +
-        esc(ctx, item.program || 'Program') + (item.rank ? ' · ' + esc(ctx, item.rank) : '') + '</div></div>';
-      html += '<div class="rr-badges"><span class="rr-badge">' + esc(ctx, item.schoolLabel) + '</span><span class="rr-badge ' + esc(ctx, item.risk) + '">' + esc(ctx, item.riskLabel) + '</span></div></div>';
+        esc(ctx, [item.program, item.rank].filter(Boolean).join(' · ') || 'No program yet') + '</div></div>';
+      html += '<div class="rr-badges">' + (one ? '' : '<span class="rr-badge">' + esc(ctx, item.schoolLabel) + '</span>') + '<span class="rr-badge ' + esc(ctx, item.risk) + '">' + esc(ctx, item.riskLabel) + '</span></div></div>';
       html += '<div class="rr-meta">' + (item.lastCheckinOn ? 'Last class ' + esc(ctx, pretty(item.lastCheckinOn)) + ' · ' + item.daysSince + ' days ago' : 'No check-ins yet') + '</div>';
       html += '<div class="rr-meta">' + esc(ctx, outreachLine(item)) + (item.snoozedUntil ? ' · Snoozed until ' + esc(ctx, pretty(item.snoozedUntil)) : '') + '</div>';
       html += '<div class="rr-acts">';

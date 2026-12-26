@@ -112,7 +112,7 @@ test('with no run yet the card gives the first day, and a run that stopped comes
   assert.match(today.text(), /The morning run on [A-Z][a-z]+ \d+ stopped early at Waunakee\. Many were declined\. 3 payments were not reached\. They wait for the next run\./);
 });
 
-const contact = { name: 'Pat Payer', phone: '(555) 555-0101', email: 'pat@example.test', noTexts: false };
+const contact = { name: 'Pat Payer', phone: '555-555-0101', email: 'pat@example.test', noTexts: false };
 const bill = (over: Record<string, unknown> = {}) => ({ id: 'b1', kind: 'bill', memberId: 'm1', familyId: 'f1', memberName: 'Avery Sample', locationId: 'waunakee', planName: 'Standard', dueOn: '2026-12-26', amountCents: 10300, owedCents: 10300, reason: 'The bank declined this card.', attempt: 1, nextText: 'Tried again Dec 29', note: null, canRetry: true, rescueId: null, followupNote: null, disputed: false, ...over });
 const card = (over: Record<string, unknown> = {}) => ({ key: 'f1', familyId: 'f1', memberId: 'm1', names: 'Avery Sample', locationId: 'waunakee', locationIds: ['waunakee'], group: 'declined', owedCents: 10300, paymentIds: ['b1'], unclearCount: 0, cases: [], contact, ...over });
 const FIX = {
@@ -138,7 +138,7 @@ test('Payments to fix: one card for each family, and both old links open it', as
   }
   const page = await fixDesk('#failed-payments');
   assert.match(page.text(), /3 families · \$154\.50 past due/);
-  assert.match(page.text(), /Declined \(1\).*Avery Sample, Blair Sample \$154\.50.*Pat Payer.*The bank declined this card\. Next Tried again Dec 29.*Last note Left a voicemail\..*Card expired \(1\).*Drew Later.*Needs a look \(1\).*Casey Other/);
+  assert.match(page.text(), /Declined \(1\).*Avery Sample, Blair Sample \$154\.50.*Pat Payer \(555\) 555-0101.*The bank declined this card\. Next Tried again Dec 29.*Last note Left a voicemail\..*Card expired \(1\).*Drew Later.*Needs a look \(1\).*Casey Other/);
   assert.match(page.html(), new RegExp('<a class="big" href="' + TEL + '5555550101" aria-label="Call Pat Payer">Call</a>'));
   // Two families can be texted. The third asked not to be.
   assert.equal((page.html().match(/data-act="compose-member"/g) || []).length, 2);

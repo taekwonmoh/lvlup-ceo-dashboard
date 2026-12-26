@@ -459,7 +459,7 @@
       return '<tr><td data-label="School">' + esc(row.locationLabel || row.locationId) + '</td><td class="num" data-label="Gross Sales">' + esc(shown(row.grossSalesCents || 0)) +
         '</td><td class="num" data-label="Taxable Sales">' + esc(shown(row.taxableSalesCents || 0)) + '</td><td class="num" data-label="Exempt Sales">' + esc(shown(row.exemptSalesCents || 0)) +
         '</td><td class="num" data-label="Tax Rate (%)">' + esc(formatTaxPercent(row.taxRatePercent || 0)) + '%</td><td class="num" data-label="Sales Tax Collected">' + esc(shown(row.taxCollectedCents || 0)) +
-        '</td></tr><tr class="tax-source-row"><td colspan="6"><span class="meta">' + esc(source) + '</span></td></tr>';
+        '</td></tr>' + (row.taxSource === 'recorded' ? '' : '<tr class="tax-source-row"><td colspan="6"><span class="meta">' + esc(source) + '</span></td></tr>');
     }).join('');
     var cardsMobile = (report.rows || []).map(function (row) {
       var source = row.taxSource === 'recorded' ? 'Recorded' : row.taxSource === 'mixed' ? 'Mixed · some payments have no recorded tax' : 'No recorded tax · $0.00 collected';
@@ -469,7 +469,7 @@
         '<p>Exempt Sales <span class="tabular">' + esc(shown(row.exemptSalesCents || 0)) + '</span></p>' +
         '<p>Tax Rate <span class="tabular">' + esc(formatTaxPercent(row.taxRatePercent || 0)) + '%</span></p>' +
         '<p>Sales Tax Collected <span class="tabular">' + esc(shown(row.taxCollectedCents || 0)) + '</span></p>' +
-        '<p class="meta">' + esc(source) + '</p></article>';
+        (row.taxSource === 'recorded' ? '' : '<p class="meta">' + esc(source) + '</p>') + '</article>';
     }).join('');
     // With commas on the page. The spreadsheet has plain numbers.
     function shown(cents) { return (cents < 0 ? '-' : '') + '$' + (Math.abs(cents) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
@@ -506,7 +506,7 @@
       '<label>To<input id="tax-report-to" type="date" value="' + esc(ui.taxReportTo || win.to) + '"></label></div>' +
       '<div class="tax-report-actions"><button type="button" class="big" data-act="tax-report-run">Update report</button>' +
       '<button type="button" class="big" data-act="tax-report-csv">Export CSV</button></div>' +
-      '<p class="meta">' + esc(win.from) + ' to ' + esc(win.to) + (ui.taxReportLoading ? ' · Loading recorded payments…' : '') + '</p>' +
+      '<p class="meta">' + esc(saleDay(win.from)) + ' to ' + esc(saleDay(win.to)) + esc(', ' + win.to.slice(0, 4)) + (ui.taxReportLoading ? ' · Loading recorded payments…' : '') + '</p>' +
       '<div class="tiles money-tiles tax-report-tiles">' + cards + '</div>' +
       '<div class="tax-report-tablewrap"><table class="tax-report-table"><thead><tr>' +
       '<th>School</th><th class="num">Gross Sales</th><th class="num">Taxable Sales</th><th class="num">Exempt Sales</th><th class="num">Tax Rate (%)</th><th class="num">Sales Tax Collected</th>' +

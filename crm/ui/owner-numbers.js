@@ -59,7 +59,7 @@
     var less = now < then;
     var by = then ? Math.round(Math.abs(now - then) / Math.abs(then) * 100) : null;
     if (now === then) return { tone: '', text: 'The same' };
-    return { tone: less ? 'down' : 'up', text: by === null ? 'Up from nothing' : by === 0 ? (less ? 'Down' : 'Up') + ' less than 1%' : (less ? 'Down ' : 'Up ') + by.toLocaleString('en-US') + '%' };
+    return { tone: less ? 'down' : 'up', text: by === null ? 'Up from nothing' : by === 0 ? (less ? 'Down' : 'Up') + ' under 1%' : (less ? 'Down ' : 'Up ') + by.toLocaleString('en-US') + '%' };
   }
 
   function names(ctx, ids) { return ids.map(function (id) { var row = ctx.school(id); return (row && row.name) || id; }).join(', '); }

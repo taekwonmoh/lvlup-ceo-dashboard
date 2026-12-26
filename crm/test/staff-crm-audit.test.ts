@@ -90,8 +90,11 @@ test('billing summary reads imported payments and the payments ledger', () => {
   const live = read('../src/financials-live.ts');
   const routes = read('../worker/src/routes.ts');
   const staff = read('../ui/staff.js');
-  assert.match(live, /from imported_payments/);
-  assert.match(live, /from manual_payments/);
+  const rule = read('../src/collected-revenue.ts');
+  // One rule for every page: the summary reads collected-revenue.ts, which reads both.
+  assert.match(live, /from '\.\/collected-revenue\.ts'/);
+  assert.match(rule, /from imported_payments/);
+  assert.match(rule, /from manual_payments/);
   assert.match(routes, /liveFinancialsSummary/);
   assert.doesNotMatch(staff, /BILLING_CHARGES_ENABLED=/);
 });
