@@ -73,6 +73,8 @@ export type CoverageVersion = {
   versionNumber: number;
   requireResign: boolean;
   published: boolean;
+  /** Empty or missing means the shared wording used by every school without its own. */
+  locationId?: string | null;
 };
 
 /** A signed copy, keyed to the member (subject_id) and the exact version signed. */
@@ -155,15 +157,55 @@ function tallyInto(counts: CoverageCounts, status: CoverageStatus): void {
   else counts.notApplicable += 1;
 }
 
-/** The current (highest-numbered) PUBLISHED version for each template code. */
-function currentVersions(versions: CoverageVersion[]): Map<string, CoverageVersion> {
-  const byCode = new Map<string, CoverageVersion>();
-  for (const v of versions) {
-    if (!v.published) continue;
-    const prev = byCode.get(v.templateCode);
-    if (!prev || v.versionNumber > prev.versionNumber) byCode.set(v.templateCode, v);
+function schoolOf(version: CoverageVersion): string {
+  return version.locationId ? String(version.locationId) : '';
+}
+
+/** Published versions this school signs: its own wording when it has some, otherwise the shared wording. */
+function versionsForSchool(versions: CoverageVersion[], templateCode: string, locationId: string): CoverageVersion[] {
+  const published = versions.filter(v => v.published && v.templateCode === templateCode);
+  const own = published.filter(v => schoolOf(v) === locationId);
+  return own.length ? own : published.filter(v => !schoolOf(v));
+}
+
+function currentForSchool(versions: CoverageVersion[], templateCode: string, locationId: string): CoverageVersion | null {
+  const rows = versionsForSchool(versions, templateCode, locationId);
+  let current: CoverageVersion | null = null;
+  for (const v of rows) {
+    if (!current || v.versionNumber > current.versionNumber) current = v;
   }
-  return byCode;
+  return current;
+}
+
+/** This school's own signature beats a shared one. Version numbers restart per school, so they are not compared across schools. */
+function latestSignature(
+  sigs: CoverageSignature[],
+  versionById: Map<string, CoverageVersion>,
+  locationId: string,
+): CoverageVersion | null {
+  let best: CoverageVersion | null = null;
+  let bestScope = -1;
+  for (const sig of sigs) {
+    const row = versionById.get(sig.versionId);
+    if (!row) continue;
+    const scope = schoolOf(row) === locationId ? 2 : schoolOf(row) ? 0 : 1;
+    if (!best || scope > bestScope || (scope === bestScope && row.versionNumber > best.versionNumber)) {
+      best = row;
+      bestScope = scope;
+    }
+  }
+  return best;
+}
+
+/** A later published version in this school's chain, including the first school wording after a shared signature. */
+function versionIsAfter(candidate: CoverageVersion, signed: CoverageVersion | null, signedNumber: number): boolean {
+  if (!signed) return candidate.versionNumber > signedNumber;
+  const signedSchool = schoolOf(signed);
+  const candidateSchool = schoolOf(candidate);
+  if (signedSchool && candidateSchool === signedSchool) return candidate.versionNumber > signed.versionNumber;
+  if (!signedSchool && candidateSchool) return true;
+  if (!signedSchool && !candidateSchool) return candidate.versionNumber > signed.versionNumber;
+  return false;
 }
 
 /** A rule applies to a member when its subject type matches and its brand/location
@@ -190,15 +232,7 @@ function ruleApplies(rule: CoverageRule, member: CoverageMember): boolean {
  * on its own, never folded into "covered").
  */
 export function evaluateCoverage(input: CoverageInput, opts: { generatedAt?: string } = {}): CoverageReport {
-  const current = currentVersions(input.templateVersions);
-
-  // Published versions per template, so we can look at everything newer than a
-  // member's signed version for the re-sign test.
-  const versionsByCode = new Map<string, CoverageVersion[]>();
-  for (const v of input.templateVersions) {
-    if (!v.published) continue;
-    (versionsByCode.get(v.templateCode) ?? versionsByCode.set(v.templateCode, []).get(v.templateCode)!).push(v);
-  }
+  const versionById = new Map(input.templateVersions.map(v => [v.versionId, v]));
 
   // Signatures grouped by (member, template).
   const sigsByMemberTemplate = new Map<string, CoverageSignature[]>();
@@ -231,9 +265,10 @@ export function evaluateCoverage(input: CoverageInput, opts: { generatedAt?: str
 
     const templates: MemberTemplateResult[] = [];
     for (const templateCode of [...applicable].sort()) {
-      const cur = current.get(templateCode) ?? null;
+      const cur = currentForSchool(input.templateVersions, templateCode, member.locationId);
       const sigs = sigsByMemberTemplate.get(`${member.id}\u0000${templateCode}`) ?? [];
-      const signedVersionNumber = sigs.length ? Math.max(...sigs.map(s => s.versionNumber)) : null;
+      const signedRow = latestSignature(sigs, versionById, member.locationId);
+      const signedVersionNumber = signedRow ? signedRow.versionNumber : (sigs.length ? Math.max(...sigs.map(s => s.versionNumber)) : null);
 
       let status: CoverageStatus;
       if (!cur) {
@@ -242,15 +277,16 @@ export function evaluateCoverage(input: CoverageInput, opts: { generatedAt?: str
         status = 'not_applicable';
       } else if (signedVersionNumber === null) {
         status = 'missing';
-      } else if (signedVersionNumber >= cur.versionNumber) {
+      } else if (signedRow && signedRow.versionId === cur.versionId) {
+        status = 'covered';
+      } else if (!signedRow && signedVersionNumber >= cur.versionNumber && !schoolOf(cur)) {
         status = 'covered';
       } else {
         // Signed an older version. A re-sign is required when any newer published
-        // version up to the current one is flagged require_resign.
-        const newer = (versionsByCode.get(templateCode) ?? []).filter(
-          v => v.versionNumber > signedVersionNumber && v.versionNumber <= cur.versionNumber,
-        );
-        status = newer.some(v => v.requireResign) ? 'needs_resign' : 'covered';
+        // version in this school's chain is flagged require_resign.
+        const later = versionsForSchool(input.templateVersions, templateCode, member.locationId)
+          .filter(v => versionIsAfter(v, signedRow, signedVersionNumber));
+        status = later.some(v => v.requireResign) ? 'needs_resign' : 'covered';
       }
 
       templates.push({
@@ -405,7 +441,7 @@ export async function loadCoverageInput(
   }));
 
   const versionRows = await client.query(
-    `select template_code, id as version_id, version_number, require_resign, published
+    `select template_code, id as version_id, version_number, require_resign, published, location_id
        from waiver_template_versions
       where published = true`,
   );
@@ -415,6 +451,7 @@ export async function loadCoverageInput(
     versionNumber: Number(r.version_number),
     requireResign: r.require_resign === true,
     published: r.published !== false,
+    locationId: r.location_id == null ? null : String(r.location_id),
   }));
 
   const signatures: CoverageSignature[] = (await loadMembershipSignatures(client, templateVersions, memberId))
