@@ -72,11 +72,21 @@ This happens when the answer from Authorize.net gets lost. The family sees "Your
 
 Do not take a second payment before this is settled. If Authorize.net sends its own notice first, the party books itself.
 
-If money arrives for a time that somebody else has by then, the board lists it under **Paid without a time**, and staff get a task. Call the family, then pick a new time for it there. It never makes a second party.
+If money arrives for a time that somebody else has by then, the board lists it under **Paid without a time**, and staff get a task. Call the family, then pick a new time for it there. It never makes a second party. If you give the whole payment back instead, it leaves the list and the task closes. It cannot be given a time after that.
 
 ## Canceling and refunds
 
 Canceling a party moves no money. It works out what goes back: everything the family paid, with the card fee, minus what is kept. The party then stays under **Refunds owed** until the ordinary refund in Transactions is done. A manager can type another amount to keep.
+
+The order does not matter. If an owner refunded first, that amount is taken off, and the party page and the cancel form say how much was given back already. When nothing is left, there is no refund button.
+
+The time a party leaves can be opened for others. If another time that is open, sold, or being paid for overlaps it, it stays closed, and the answer says so.
+
+Two times that overlap can never both be sold. A time that is only closed blocks nothing. So after a party at an unusual start, such as 2:00 PM, is canceled, keep that time closed and open the normal ones around it. If 2:00 PM was opened again, close it first.
+
+A time that GymDesk holds, or that was not clear in its list, blocks the times next to it until a manager looks. Look it up in GymDesk. If nothing is there, choose the time on the board and press **Nothing is there**. It stays closed, and the times next to it can be opened.
+
+Adding a time every week follows the same rule. It also fills a day where the only thing in the way is a closed time, and the preview names those days. If nobody can have a party on one of them, close the new time after you add it.
 
 Card refunds have their own switch in Billing. While it is off, the party page says so to an owner or manager. Everybody else is told to ask one.
 
@@ -88,9 +98,18 @@ The family that booked gets two links. One is for their guests. The other is the
 
 - A guest family adds each child and can change the list until the party starts.
 - A guest family never sees other guests. The host sees first names, a last initial, ages, who signed, and that there is an allergy note. The host never sees another family's email, phone, or allergy words.
+- A family that said yes in GymDesk answers once more on the new link. Each child takes over its own line on the list, by name. In the family's first answer, two more lines are taken: one with the same email, the same first name, and less of the last name, such as "Leo S", and one in the parent's own name when it is the only line with that email. The staff page then says what the line was called before.
+- A line with any other name could be a brother or sister, so it is never taken, however close the names are. Both children stay on the list. The staff page says under the line nobody answered for that the same email answered for another child. Ask the family if it is the same child or one more.
+- When a family changes its answer, each child keeps its own line, also when a name is fixed. If the fixed name is the one GymDesk has, that line is used, and the child is on the list once. If the family had answered for a brother or sister by mistake, that child goes back on the list as GymDesk had it.
+- A family that answers again on another phone, with the same email and the same child, is told that the child is already on the list. Nothing is added.
+- Some doubles cannot be seen by the CRM, such as another name together with another email. Before you ask a family to pay for more than 20 children, look for a child who is on the list twice and take the extra line off.
+- What staff write about a child is a note from the desk. Only staff read it. A family never sees it or clears it, whoever answers for that child. What the family types is shown next to it. The family that booked sees only that there is a note.
+- A note from the desk always names the child it was written for. If the line has another name now, the page says "This note was written for Ivy Sample, not for Leon Sample". Ask the family. Then press Change and choose who the note is about.
 - When a party moves, the same links show the new time. When it is canceled, they say so.
 
 The CRM sends no message to guests. The only email is the one-time purchase receipt to whoever paid, and only while receipts are on.
+
+**The look.** Everything a family or guest opens is on goninja.net. It carries the Go Ninja name, logo, red, black, and white, and nothing of LVLUP. The receipt does too: the sender is Go Ninja, and it gives (608) 602-4300. Set `RESEND_FROM_GONINJA` or `RESEND_FROM_GONINJAW` and `RESEND_FROM_GONINJAV` on the Worker. If only the shared `RESEND_FROM` is set, the sender's name still says Go Ninja, but the address is the shared one. The old party pages under `crm/preview/` only send people to goninja.net.
 
 **Waivers.** An owner pastes the waiver for a location in Settings. Until then, the pages say that parents sign at the front desk, and nothing is marked as signed. Each save makes a new version, such as `2026-12-26-1`. A parent signs the version that is on the page. If it changed since they opened the page, they read the new one first. Every version's words stay in `audit_log`.
 
@@ -104,7 +123,7 @@ The CRM sends no message to guests. The only email is the one-time purchase rece
 | Book a party that was paid another way | yes | no | no | no |
 | Turn online booking on or off, change the waiver | yes | no | no | no |
 
-Everyone sees only the locations on their login. Booking by card also needs the card payments switch on the login. Every change is saved with who made it.
+Everyone sees only the locations on their login. Booking by card also needs the card payments switch on the login. Every change is saved with who made it. Signing out, or signing in as somebody else, clears every party that was open on that iPad.
 
 ## The code
 

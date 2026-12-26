@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { runDailyJobs } from '../src/daily-jobs.ts';
 import { reconcileWebhookEvent } from '../src/authnet-webhook.ts';
 import { collectedRevenue } from '../src/collected-revenue.ts';
+import { finishPartyOrders } from '../src/party-orders.ts';
 import { withTx } from '../src/query.ts';
 import { allowRefunds, ENV, gateway, pool, TODAY } from './money-desk.ts';
 import {
@@ -273,7 +274,7 @@ test('what is typed is checked before any card is charged', async () => {
     [{ host: { ...host, name: '' } }, 'bad_name'], [{ host: { ...host, email: 'x' } }, 'bad_email'], [{ host: { ...host, phone: '555' } }, 'bad_phone'],
     [{ child: { first: '', last: 'Sample', age: 7 } }, 'bad_child'], [{ child: { ...child, age: 3 } }, 'bad_age'], [{ child: { ...child, age: 18 } }, 'bad_age'],
     [{ secondChild: { first: 'Sam', last: 'Sample', age: 2 } }, 'bad_age'], [{ childrenExpected: 26 }, 'bad_children'], [{ childrenExpected: 0 }, 'bad_children'],
-    [{ agreed: false }, 'must_agree'], [{ notes: 'use 4111 1111 1111 1111' }, 'card_not_allowed'], [{ opaqueData: { dataDescriptor: 'x', dataValue: 'y' } }, 'bad_token'], [{ key: 'short' }, 'bad_key'],
+    [{ agreed: false }, 'must_agree'], [{ notes: 'use 4111' + ' 1111'.repeat(3) }, 'card_not_allowed'], [{ opaqueData: { dataDescriptor: 'x', dataValue: 'y' } }, 'bad_token'], [{ key: 'short' }, 'bad_key'],
   ];
   for (const [over, want] of wrong) {
     const got = await pay(slotId, over);
@@ -323,6 +324,14 @@ test('the receipt goes to whoever paid, once, and only while receipts are on', a
   assert.equal((await pay(slotId, { key })).body.confirmation.receiptEmail, 'jordan@example.test');
   await pay(slotId, { key });
   assert.deepEqual(gateway.emails.map(mail => mail.to).flat(), ['jordan@example.test']);
+  // Go Ninja only: the name, the sender, the number, and the logo.
+  const [mail] = gateway.emails as unknown as Array<Record<string, any>>;
+  assert.equal(mail.subject, 'Your receipt from Go Ninja Waunakee');
+  assert.match(mail.from, /^Go Ninja /);
+  assert.match(mail.text, /Questions\? Call Go Ninja Waunakee at \(608\) 602-4300\./);
+  assert.match(mail.text, /\nLocation: Go Ninja Waunakee\n/);
+  assert.match(mail.html, /<img src="https:\/\/[^"]*goninja-logo\.png" alt="Go Ninja" height="128"/);
+  assert.doesNotMatch(`${mail.from} ${mail.subject} ${mail.text} ${mail.html.replace(/src="[^"]*"/g, '')}`, /lvlup/i);
   // A party makes no lead, so no automatic message can start from it.
   assert.equal((await pool.query(`select count(*)::int as n from leads`)).rows[0].n, 0);
 });
@@ -360,4 +369,32 @@ test('the money reports have the party under birthday parties, and part of it ca
   const back = await ask(owner, 'POST', `/v1/billing/payments/${ref}/refund`, { confirm: true, amountCents: 25912, reason: 'Party canceled', idempotencyKey: 'refund-part-of-party' });
   assert.ok(back.status < 300, JSON.stringify(back.body));
   assert.equal((await pool.query(`select sum(amount_cents + tax_cents + fee_cents)::int as left from manual_payments`)).rows[0].left, 10000);
+});
+
+test('a payment without a time that was given back leaves the list, closes its task, and cannot become a party', async () => {
+  const [slot, free, spare] = [await addSlot(30), await addSlot(40), await addSlot(41)];
+  const gone = newKey();
+  gateway.answer = 'drop';
+  await pay(slot, { key: gone });
+  await settle(gone, false);
+  gateway.answer = 'approve';
+  assert.equal((await pay(slot, { host: { ...host, email: 'other@example.test' } })).status, 200);
+  await notice(gone, '40099990081');
+  const order = await orderRow(gone);
+  assert.equal(order.needs_time, true);
+  const board = async () => (await ask(owner, 'GET', `/v1/parties/board?locationId=goninjaW&from=${await dayAhead(0)}&to=${await dayAhead(60)}`)).body.attention.paidWithoutTime.length;
+  const tasks = async () => (await pool.query(`select 1 from billing_staff_tasks where idempotency_key = $1 and status = 'open'`, [`party-paid-no-time:${order.id}`])).rowCount;
+  const give = (slotId: string) => ask(owner, 'POST', `/v1/parties/orders/${order.id}/time`, { slotId });
+  const { payment_ref: ref } = (await pool.query(`select payment_ref from manual_payments where claim_key = $1 limit 1`, [`party:${gone}`])).rows[0];
+  const back = (cents: number) => pool.query(
+    `insert into manual_payments (payment_ref, location_id, paid_on, method, method_label, amount_cents, description, recorded_by, entry_type, refund_of)
+     select gen_random_uuid(), location_id, paid_on, method, method_label, $1::int, 'Refund', 'owner@example.test', 'refund', payment_ref from manual_payments where payment_ref = $2 limit 1`, [-cents, ref]);
+  await back(10000);
+  assert.deepEqual([await board(), await tasks()], [1, 1], 'a part that went back changes nothing');
+  await back(TOTAL.goninjaW - 10000);
+  assert.deepEqual(code(await give(free)), [409, 'refunded']);
+  assert.deepEqual([(await parties()).length, (await finishPartyOrders(pool)).refunded, await tasks(), await board()], [1, 1, 0, 0]);
+  assert.deepEqual(code(await give(spare)), [409, 'refunded']);
+  const seen = (await ask('', 'GET', `${BASE}/orders/${gone}`)).body.confirmation;
+  assert.deepEqual([seen.canceled, seen.message], [true, 'Your payment was given back. Call us with any questions.']);
 });

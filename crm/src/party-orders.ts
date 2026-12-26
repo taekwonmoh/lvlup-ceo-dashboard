@@ -22,7 +22,7 @@ import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { sqlClaimStore, type ClaimStore } from './gateway-claim.ts';
 import { receiptEmailsSending, type FollowUpDeps } from './payment-followup.ts';
-import { addPaymentTask } from './payment-tasks.ts';
+import { addPaymentTask, closePaymentTask } from './payment-tasks.ts';
 import { recordGatewayPayment, type GatewayPayment } from './payments-ledger.ts';
 import { loadMerchantFee, savedMethodLabel } from './pos-method.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
@@ -158,6 +158,28 @@ export async function settlePartyOrder(client: Sql, claimKey: string, answer: Ca
 
 export const hostOf = (order: PartyOrder): PartyHost => ({ name: order.buyerName, email: order.buyerEmail, phone: order.buyerPhone });
 
+/** SQL: join the ledger payment of order `o` as `pay`. */
+export const LEDGER = `left join lateral (select p.payment_ref from manual_payments p where p.claim_key = o.claim_key and p.entry_type = 'payment' limit 1) pay on true`;
+/** SQL: what already went back on that payment: refunded, voided, returned by the bank, or disputed. */
+export const WENT_BACK = `coalesce((select -sum(b.amount_cents + b.tax_cents + b.fee_cents) from manual_payments b
+   where b.entry_type in ('refund', 'void', 'return', 'chargeback') and b.status = 'paid' and b.refund_of = pay.payment_ref), 0)::int`;
+
+export const orderWentBack = async (db: Db, orderId: string): Promise<number> =>
+  Number((await db.query(`select ${WENT_BACK} as cents from party_orders o ${LEDGER} where o.id = $1`, [orderId])).rows[0]?.cents ?? 0);
+
+/** A payment without a time that was given back whole needs no time any more. The board and the daily job both look. */
+export async function dropRefundedOrders(pool: SqlPool, locationId: string | null = null): Promise<number> {
+  const rows = (await pool.query(
+    `select o.id from party_orders o ${LEDGER} where o.needs_time and ($1::text is null or o.location_id = $1) and ${WENT_BACK} >= o.total_cents limit 200`, [locationId])).rows;
+  for (const row of rows) {
+    await withTx(pool, async client => {
+      const done = await client.query(`update party_orders set needs_time = false, updated_at = now() where id = $1 and needs_time and booking_id is null`, [row.id]);
+      if (done.rowCount) await closePaymentTask(client as never, `party-paid-no-time:${row.id}`);
+    });
+  }
+  return rows.length;
+}
+
 /** What staff see in the party's history. `text` is the line; the rest says what changed. */
 export async function auditParty(client: Db, bookingId: string | null, locationId: string, by: string, action: string, text: string, more: Record<string, unknown> = {}, entity = 'party_booking'): Promise<void> {
   await client.query(
@@ -178,7 +200,7 @@ export async function readPartyOrder(pool: SqlPool, claimKey: string): Promise<P
 }
 
 /** The daily job. A payment that went through while the Worker stopped still becomes a party. */
-export async function finishPartyOrders(pool: SqlPool): Promise<{ found: number; finished: number }> {
+export async function finishPartyOrders(pool: SqlPool): Promise<{ found: number; finished: number; refunded: number }> {
   const rows = (await pool.query(
     `select o.claim_key from party_orders o join billing_gateway_claims c on c.idempotency_key = o.claim_key
       where o.status = 'checking' and c.updated_at < now() - interval '2 minutes' and ${CLAIM_ANSWER} is not null order by o.created_at limit 500`)).rows;
@@ -190,7 +212,7 @@ export async function finishPartyOrders(pool: SqlPool): Promise<{ found: number;
       console.error(JSON.stringify({ event: 'party_order_finish_failed', claimKey: row.claim_key, message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
     }
   }
-  return { found: rows.length, finished };
+  return { found: rows.length, finished, refunded: await dropRefundedOrders(pool) };
 }
 
 // ---------------------------------------------------------------------------
@@ -207,7 +229,9 @@ async function confirmation(db: Db, order: PartyOrder, settings: PartySettings, 
   const booking = order.bookingId ? (await db.query(
     `select b.status, b.guest_code, b.host_code, b.host_name, b.child_first, b.second_child, b.children_expected, ${whenSql('s')}
        from party_bookings b join party_slots s on s.id = b.slot_id where b.id = $1`, [order.bookingId])).rows[0] : null;
-  const canceled = booking && (booking.status === 'canceled' || booking.status === 'cancelled');
+  // Paid, no party, and no time to wait for: it was all given back.
+  const refunded = !booking && !order.needsTime;
+  const canceled = refunded || (booking && (booking.status === 'canceled' || booking.status === 'cancelled'));
   const when = booking && !canceled ? { date: String(booking.date), time: String(booking.time), end: String(booking.end) } : null;
   const place = partyPlace(order.locationId);
   const { quote, details } = order;
@@ -228,7 +252,7 @@ async function confirmation(db: Db, order: PartyOrder, settings: PartySettings, 
     receiptEmail: !canceled && receiptEmailsSending(followUp) && order.buyerEmail !== PARTY_EMAIL ? order.buyerEmail : null,
     ...(when ? {} : {
       needsCall: true as const, ...(canceled ? { canceled: true as const } : {}),
-      message: canceled ? 'This party was canceled. Call us with any questions.' : 'Your payment went through, but this party time is no longer free. We will call you to set your time.',
+      message: refunded ? 'Your payment was given back. Call us with any questions.' : canceled ? 'This party was canceled. Call us with any questions.' : 'Your payment went through, but this party time is no longer free. We will call you to set your time.',
     }),
   };
 }

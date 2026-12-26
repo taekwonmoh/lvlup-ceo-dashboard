@@ -41,7 +41,7 @@ function inScope(locationId: string | null, scope: string[] | null): boolean {
   return scope == null || (locationId != null && scope.includes(locationId));
 }
 
-function makeMock(seed: { lines?: Row[]; sessions?: Row[]; events?: Row[]; members?: Row[]; templates?: Row[] } = {}) {
+function makeMock(seed: { lines?: Row[]; sessions?: Row[]; events?: Row[]; members?: Row[]; templates?: Row[]; attending?: Row[] } = {}) {
   const lines: Row[] = (seed.lines ?? []).map(r => ({ ...r }));
   const sessions: Row[] = (seed.sessions ?? []).map(r => ({ ...r }));
   const events: Row[] = (seed.events ?? []).map(r => ({ ...r }));
@@ -107,6 +107,13 @@ function makeMock(seed: { lines?: Row[]; sessions?: Row[]; events?: Row[]; membe
       const rows = templates.filter(t =>
         (t.active ?? true) === true && inScope(t.location_id, scope));
       return { rows: rows.map(r => ({ ...r })), rowCount: rows.length };
+    }
+
+    // --- birthdays-in-class: who is booked or checked in (real Postgres: birthday-badge-db.test.ts) ---
+    if (q.includes('from bookings b join class_sessions cs')) {
+      const [ids, from, through] = params as [string[], string, string];
+      const rows = (seed.attending ?? []).filter(a => ids.includes(a.member_id) && a.day >= from && a.day <= through);
+      return { rows, rowCount: rows.length };
     }
 
     throw new Error('unexpected sql: ' + sql);
@@ -441,6 +448,9 @@ test('hqSummary wires birthdaysInClass through the DB, scoped to the actor', asy
   // Waunakee staff sees only the waunakee birthday.
   const scoped = await hqSummary(makeMock(seed).pool, { actor: staff(['waunakee']), asOf: ASOF });
   assert.equal(scoped.birthdaysInClass.length, 1);
+  assert.equal(scoped.birthdaysInClass[0].inClass, false); // the timetable alone is not a booking
+  const booked = await hqSummary(makeMock({ ...seed, attending: [{ member_id: 'wk1', day: ASOF }] }).pool, { actor: admin(), asOf: ASOF });
+  assert.deepEqual(booked.birthdaysInClass.map(b => [b.memberId, b.inClass]).sort(), [['vr1', false], ['wk1', true]]);
   assert.equal(scoped.birthdaysInClass[0].memberId, 'wk1');
   assert.equal(scoped.birthdaysInClass[0].turnsAge, 2026 - 2017);
   // Admin sees both schools.

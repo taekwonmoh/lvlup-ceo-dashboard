@@ -59,7 +59,7 @@ const monthsTo = async (page: Page, slotId: string) => {
 };
 const fill = (page: Page) => {
   for (const [id, value] of Object.entries({ hostName: 'Jordan Sample', hostPhone: '608-555-0123', hostEmail: 'jordan@example.test', childFirst: 'Riley', childLast: 'Sample', childAge: '7', children: '14' })) page.type('pd-b-' + id, value);
-  for (const [id, value] of Object.entries({ 'pd-pan': '4111111111111111', 'pd-exp': '12/39', 'pd-cvv': '123', 'pd-zip': '53597' })) page.fields[id] = { value, focus() {} };
+  for (const [id, value] of Object.entries({ 'pd-pan': '4111' + '1111'.repeat(3), 'pd-exp': '12/39', 'pd-cvv': '123', 'pd-zip': '53597' })) page.fields[id] = { value, focus() {} };
 };
 const bookBy = async (page: Page, slotId: string) => {
   await monthsTo(page, slotId);
@@ -248,4 +248,24 @@ test('an owner is told when card refunds are off, and the family sees that the p
   assert.doesNotMatch(boss.html(), /Ask an owner or manager|data-act="pd-refund"/);
   const seen = (await ask('', 'GET', `${BASE}/orders/${key}`)).body.confirmation;
   assert.deepEqual([seen.canceled, seen.date, seen.guestLink, seen.hostLink, seen.receiptEmail], [true, null, null, null, null]);
+});
+
+test('refunded in Transactions first and canceled on the board second: the $100 stays, and nothing asks for it again', async () => {
+  const slot = await addSlot(16);
+  assert.equal((await pay(slot)).status, 200);
+  await allowRefunds();
+  for (const txn of gateway.transactions.values()) txn.status = 'settledSuccessfully';
+  const id = (await parties())[0].id;
+  const boss = open(owner);
+  await monthsTo(boss, id);
+  await boss.press('pd-party', { 'data-id': id });
+  const back = await ask(owner, 'POST', `/v1/billing/payments/${(await ledger())[0].payment_ref}/refund`, { confirm: true, amountCents: 20767, reason: 'Party canceled', idempotencyKey: 'refund-then-cancel-1' });
+  assert.ok(back.status < 300, JSON.stringify(back.body));
+  assert.match(await boss.press('pd-cancel'), /\$100\.00 is kept\. \$207\.67 was already given back\. Nothing more is owed\./);
+  boss.type('pd-s-reason', 'Family is sick');
+  boss.type('pd-s-old-open', 'open');
+  assert.match(await boss.press('pd-cancel-save'), /\$207\.67 was already given back\. Nothing more is owed\./);
+  await boss.press('pd-close');
+  assert.doesNotMatch(await boss.settle(), /data-act="pd-refund"|Still to give back/);
+  assert.equal((await ledger()).reduce((sum, row) => sum + Number(row.amount_cents) + Number(row.fee_cents), 0), 10000);
 });

@@ -3,14 +3,16 @@
  * offline: it reads two files and writes SQL to a private folder. Nothing is sent or charged.
  *
  *   node --experimental-strip-types scripts/party-bring-over.ts --location goninjaW --csv <file> \
- *     --times <times.json> --out <private folder> [--as-of YYYY-MM-DD] [--check-only]
+ *     --times <times.json> --parties <how many GymDesk shows> --out <private folder> [--as-of YYYY-MM-DD]
+ *
+ * With --check-only instead of --out it writes nothing, and --parties may be left out.
  *
  * See docs/crm/PARTY-BRING-OVER.md. The screen shows counts, dates, and times, never a name.
  */
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { chicagoToday } from '../src/dates.ts';
-import { bringOverSql, checkTimes, planBringOver, reportLines } from '../src/party-bring-over.ts';
+import { bringOverSql, checkCount, checkTimes, planBringOver, reportLines } from '../src/party-bring-over.ts';
 
 function inGit(folder: string): boolean {
   let at = resolve(folder);
@@ -27,9 +29,11 @@ function options(args: string[]) {
   for (let i = 0; i < args.length; i += 1) {
     const name = args[i];
     if (name === '--check-only') { out['check-only'] = '1'; continue; }
-    if (!['--location', '--csv', '--times', '--out', '--as-of'].includes(name) || !args[i + 1] || args[i + 1].startsWith('--')) throw new Error('Not understood: ' + name);
+    if (!['--location', '--csv', '--times', '--out', '--as-of', '--parties'].includes(name) || !args[i + 1] || args[i + 1].startsWith('--')) throw new Error('Not understood: ' + name);
     out[name.slice(2)] = args[i += 1];
   }
+  if (!out['check-only'] && !out.parties) throw new Error('Missing --parties. Count the parties of this location in the GymDesk calendar, from today on, and give the number.');
+  if (out.parties && !/^\d{1,3}$/.test(out.parties)) throw new Error('--parties must be a number.');
   for (const name of ['location', 'csv', 'times', ...(out['check-only'] ? [] : ['out'])]) if (!out[name]) throw new Error('Missing --' + name + '.');
   return out;
 }
@@ -43,6 +47,7 @@ try {
   const plan = planBringOver({ locationId: opt.location, csv: read(opt.csv, 'registrations'), times: checkTimes(raw), asOf: opt['as-of'] || chicagoToday() });
   const lines = reportLines(plan);
   console.log(lines.join('\n'));
+  if (opt.parties) checkCount(plan, Number(opt.parties));
   if (opt['check-only']) console.log('Checked only. Nothing was written.');
   else {
     const folder = resolve(opt.out);

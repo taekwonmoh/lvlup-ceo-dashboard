@@ -105,10 +105,10 @@ test('all six schools send, each in its own name, and tuition paid once counts a
   for (const [locationId, merchantLocationId] of [['waunakee', 'waunakee'], ['eastmad', 'eastmad'], ['verona', 'verona'], ['deforest', 'deforest'], ['goninjaW', 'goninja_waunakee'], ['goninjaV', 'goninja_verona']]) {
     const sale = await paidByCard({ locationId, merchantLocationId, lines: [{ category: 'tuition', description: 'One year, paid once', amountCents: 120000, taxCents: 0 }] });
     assert.equal(await emailSaleReceipt(pool as any, deps(), sale.ref), 'sent', locationId);
-    seen.push(gateway.emails.at(-1)!.text.match(/School: (.*)/)![1]);
+    seen.push(gateway.emails.at(-1)!.text.match(/\n(?:School|Location): (.*)/)![1]);
   }
   assert.equal(new Set(seen).size, 6, seen.join());
-  assert.match(gateway.emails.at(-1)!.text, /Questions\? Reply to this email/);
+  assert.match(gateway.emails.at(-1)!.text, /\nLocation: Go Ninja Verona\n[\s\S]*Questions\? Call Go Ninja Verona at \(608\) 602-4300\./);
   // A month of tuition taken at the desk is tuition, so it follows each parent's own choice.
   const month = await paidByCard({ lines: [{ category: 'tuition', description: 'January tuition', amountCents: 10000, taxCents: 0 }], periodOn: '2027-01-01' } as any);
   assert.equal(await emailSaleReceipt(pool as any, deps(), month.ref), 'not_asked');

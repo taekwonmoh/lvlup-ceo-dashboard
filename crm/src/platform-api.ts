@@ -5,7 +5,7 @@
 import { promoteMember } from './promote.ts';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { assertAdmin, type Actor } from './auth.ts';
-import { canApproveHolds, platformRoleOf } from './scope.ts';
+import { canApproveHolds, canEnroll, platformRoleOf } from './scope.ts';
 import { CrmError } from './errors.ts';
 import { adsConversionsEnabled, captureWebsiteAttribution, hasAdClick, queueAdStage, saveWebsiteAttribution } from './ads-leads.ts';
 import { asDay, chicagoToday } from './dates.ts';
@@ -891,7 +891,9 @@ export async function handlePlatform(input: {
        order by s.starts_at`,
       [locationId],
     );
-    return { status: 200, body: { parties: rows.rows } };
+    // An instructor login never gets the email of a family.
+    const parties = canEnroll(role) ? rows.rows : rows.rows.map(({ host_email: _email, ...party }) => party);
+    return { status: 200, body: { parties } };
   }
 
   if (method === 'POST' && parts[1] === 'leads' && parts[3] === 'convert') {
