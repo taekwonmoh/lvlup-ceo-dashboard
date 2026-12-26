@@ -89,3 +89,16 @@ test('another school never shows the last school\'s Total collected, while it lo
   assert.match(text(), /Revenue this month \$10,000 Total collected \$10,250/);
   assert.doesNotMatch(text(), /\$77,315/);
 });
+
+test('a login with one school gets its Today page when the numbers arrive after the login does', async () => {
+  let answer: (reply: any) => void = () => {};
+  const page = bootDesk('#today', path => {
+    if (path === '/v1/desk/today') return new Promise(resolve => { answer = resolve; });
+    if (path === '/v1/staff/me') return ok({ ...(full(path).body as object), locationIds: ['verona'], allSchools: false });
+    return full(path);
+  });
+  await page.settle();
+  answer(ok(today()));
+  await page.settle();
+  assert.match(page.html().replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' '), /Revenue this month \$75,000 Total collected \$77,315/);
+});

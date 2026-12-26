@@ -7469,10 +7469,11 @@
 
   function pullLiveToday() {
     if (!liveDesk() || !liveSignedIn()) { ui.crmToday = null; ui.crmTodayError = ''; return; }
-    var asked = store.schoolScope || 'all';
+    // Counted, not compared by school: a one-school login goes from "all" to its school without asking again.
+    var seq = ui.todaySeq = (ui.todaySeq || 0) + 1;
     uiLib.api('/v1/desk/today?' + liveScopeQuery()).then(function (res) {
-      // Another school was picked since. Its own answer is on the way.
-      if (asked !== (store.schoolScope || 'all')) return;
+      // Asked again since, for another school or a reload. That answer is on the way.
+      if (seq !== ui.todaySeq) return;
       if (res.ok && res.body && (res.body.source === 'crm' || res.body.live === true)) {
         ui.crmToday = res.body;
         ui.crmTodayError = '';
