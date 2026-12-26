@@ -43,4 +43,7 @@ Everything here is off until `GET /v1/staff/me` answers with `sides`. Without th
 - **Booking needs the new Worker.** `CrmGnBooking.ready(ctx)` is true when `GET sessions` says `may.booking`. Until then no button, price or tag of `gn-booking.js` and `gn-caller.js` shows, and nothing new is asked.
 - **A price is never worked out on the page.** It comes from `orders/quote`, and the payment sends that total back. A total that changed is shown again and not charged.
 - **A payment has one key.** `campPay` in this tab keeps the key and the location, before the payment is sent. A lost answer is looked up with it. The name of the family and the card are never kept.
+- `CrmGnBooking.askButton(ctx, kid, name)` is the "Call the parent on file" button of a child with answers that wait. `CrmGnBooking.backButtons(ctx, one)` are "Put back" and "Another date" of a paid child who was taken off. Both give '' when there is nothing to press.
+- `CrmGnKid.toldHtml(ctx, kid)` shows what was typed online and is not checked. `CrmGnKid.sureParents(kid)` leaves out a parent who is not checked. Never show the others as able to pick up.
+- `CrmGnKid.halfName(name)` has the same rule as `isFullName` in `src/gn-words.ts`. A test compares both.
 - **A refund is pressed by a person.** The pages open the refund window of `transactions-desk.js`. When it closes, `staff.js` calls `CrmGnBooking.refundClosed()`, and what is still owed is read again.
