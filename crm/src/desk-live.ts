@@ -6,6 +6,7 @@
 import { ATTENDANCE_VISITS, ORDINARY_CLASS } from './attendance-days.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { canMarkCame } from './auto-checkin.ts';
+import { readSide, sideSchools } from './brand-side.ts';
 import { canSeeRevenue } from './desk-vitals.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { chicagoToday } from './dates.ts';
@@ -63,8 +64,11 @@ function missingSchema(err: unknown): boolean {
   return pg.code === '42P01' || pg.code === '42703';
 }
 
-function schoolScope(actor: Actor, locationId?: string | null): string[] | null {
-  const requested = String(locationId || '').trim();
+/** The schools to show. With `side`, only that brand's. Null means every school. */
+function schoolScope(actor: Actor, search: URLSearchParams): string[] | null {
+  const side = readSide(search);
+  if (side) return sideSchools(actor, side, search.get('locationId'));
+  const requested = String(search.get('locationId') || '').trim();
   if (requested && requested !== 'all') {
     if (!isLocationId(requested) || !canSeeLocation(actor, requested)) {
       throw new CrmError(404, 'not_found', 'Not found.');
@@ -248,7 +252,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
   const asOf = DATE_RE.test(search.get('asOf') || '') ? String(search.get('asOf')) : chicagoToday();
-  const scope = schoolScope(actor, search.get('locationId'));
+  const scope = schoolScope(actor, search);
   const window = monthWindow(asOf);
   const showRevenue = canSeeRevenue(actor);
   const showBilling = !actor.access || actor.access.billing === true;
@@ -589,7 +593,7 @@ export async function deskSessions(pool: SqlPool, actor: Actor | null, search: U
   assertStaff(actor);
   const asOf = DATE_RE.test(search.get('asOf') || '') ? String(search.get('asOf')) : chicagoToday();
   const range = sessionRange(search, asOf);
-  const scope = schoolScope(actor, search.get('locationId'));
+  const scope = schoolScope(actor, search);
   const rows = await safeQuery(
     pool,
     `select cs.id, cs.location_id, cs.title, cs.starts_at, cs.ends_at, cs.capacity, cs.status,
@@ -706,7 +710,8 @@ export async function deskSessionRoster(pool: SqlPool, actor: Actor | null, sess
 export async function deskEvents(pool: SqlPool, actor: Actor | null, search: URLSearchParams, env?: CheckoutEnv): Promise<{ status: number; body: unknown }> {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
-  const scope = schoolScope(actor, search.get('locationId'));
+  const scope = schoolScope(actor, search);
+  const side = readSide(search);
   const eventSelect = `id, location_id, name, event_type, starts_on, ends_on, start_time, end_time,
             description, brand, capacity, price_cents, member_price_cents, non_member_price_cents,
             photo_url, featured, hidden_from_students, spots_display, rank_advancement, tournament,
@@ -714,20 +719,22 @@ export async function deskEvents(pool: SqlPool, actor: Actor | null, search: URL
             (select json_agg(json_build_object('id', t.id, 'name', t.name, 'amountCents', t.amount_cents, 'memberOnly', t.member_only, 'capacity', t.capacity) order by t.sort, t.name)
                from event_price_tiers t where t.event_id = events.id and t.active) as tiers`;
   const eventWhere = `from events
-      where ($1::text[] is null or location_id = any ($1::text[]) or all_schools = true or location_id is null)
+      where case when $2::text is not null and (all_schools = true or location_id is null) then brand = $2
+                 else $1::text[] is null or location_id = any ($1::text[]) or all_schools = true or location_id is null end
       order by featured desc, starts_on nulls last, name`;
   let rows: Record<string, unknown>[] = [];
   try {
-    const found = await pool.query(`select ${eventSelect}, instructor_id ${eventWhere}`, [scope]);
+    const found = await pool.query(`select ${eventSelect}, instructor_id ${eventWhere}`, [scope, side]);
     rows = found.rows;
   } catch (err) {
     if (!missingSchema(err)) throw err;
-    rows = await safeQuery(pool, `select ${eventSelect} ${eventWhere}`, [scope]);
+    rows = await safeQuery(pool, `select ${eventSelect} ${eventWhere}`, [scope, side]);
   }
   const events = rows
     .filter(row => {
       if (!scope) return true;
-      if (row.all_schools === true || row.location_id == null) return true;
+      // An event for every school belongs to the side of its brand.
+      if (row.all_schools === true || row.location_id == null) return !side || row.brand === side;
       return scope.includes(String(row.location_id));
     })
     .map(row => ({
@@ -778,7 +785,7 @@ function pageInt(raw: string | null, fallback: number, max: number): number {
 export async function deskLeads(pool: SqlPool, actor: Actor | null, search: URLSearchParams): Promise<{ status: number; body: unknown }> {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
-  const scope = schoolScope(actor, search.get('locationId'));
+  const scope = schoolScope(actor, search);
   const q = String(search.get('q') || '').trim().toLowerCase();
   const limit = Math.max(1, pageInt(search.get('limit'), 50, 200));
   const offset = pageInt(search.get('offset'), 0, 20000);

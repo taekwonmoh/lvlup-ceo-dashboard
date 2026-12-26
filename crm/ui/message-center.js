@@ -36,7 +36,10 @@
     ctx.render();
   }
 
-  function scopeParam(ctx) { return ctx.scope && ctx.scope !== 'all' ? ['locationId=' + encodeURIComponent(ctx.scope)] : []; }
+  /** The side, when the page is on one (ui/side.js), and the chosen location. */
+  function sideParam(ctx) { return ctx.side ? ['side=' + ctx.side] : []; }
+  function scopeParam(ctx) { return sideParam(ctx).concat(ctx.scope && ctx.scope !== 'all' ? ['locationId=' + encodeURIComponent(ctx.scope)] : []); }
+  function withSide(path, ctx) { return path + (ctx.side ? '?side=' + ctx.side : ''); }
 
   /* ---- loading ---- */
 
@@ -92,8 +95,10 @@
   /** Unread count for the badge. New mail also refreshes what is on screen. */
   function poll(ctx) {
     var st = state(ctx.ui);
-    ctx.api('/v1/messages/unread').then(function (res) {
-      if (!res.ok || !res.body) return;
+    var asked = st.side = ctx.side || '';
+    ctx.api(withSide('/v1/messages/unread', ctx)).then(function (res) {
+      if (!res.ok || !res.body || st.side !== asked) return; // the side changed while this was on its way
+      if (asked && res.body.sides) st.sides = res.body.sides;
       var count = Number(res.body.count) || 0;
       var changed = count !== st.unread;
       st.unread = count;
@@ -109,7 +114,7 @@
   function loadOpen(ctx, id) {
     var st = state(ctx.ui);
     var path = '/v1/messages/conversations/' + encodeURIComponent(id);
-    ctx.api(path).then(function (res) {
+    ctx.api(withSide(path, ctx)).then(function (res) {
       if (!st.open || st.open.id !== id) return;
       if (!(res.ok && res.body && res.body.conversation)) {
         // Keep what is already on screen when a refresh fails.
@@ -121,7 +126,7 @@
       st.open.messages = res.body.messages || [];
       st.open.error = '';
       draw(ctx);
-      ctx.api(path + '/read', { method: 'POST', body: {} }).then(function (done) { if (done.ok) poll(ctx); });
+      ctx.api(path + '/read', { method: 'POST', body: ctx.side ? { side: ctx.side } : {} }).then(function (done) { if (done.ok) poll(ctx); });
     });
   }
 
@@ -147,7 +152,7 @@
         return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="' + act + '" data-val="' + o[0] + '" aria-pressed="' + on + '">' + o[1] + '</button>';
       }).join('') + '</div>';
     }
-    return '<div class="mc-filters"><label class="mc-school">School<select id="mc-school">' + ctx.schools.map(function (row) {
+    return '<div class="mc-filters"><label class="mc-school">' + (ctx.side === 'goninja' ? 'Location' : 'School') + '<select id="mc-school">' + ctx.schools.map(function (row) {
       return '<option value="' + ctx.esc(row.id) + '"' + (row.id === ctx.scope ? ' selected' : '') + '>' + ctx.esc(row.name) + '</option>';
     }).join('') + '</select></label>' +
       chips('mc-channel', 'Type', st.channel, [['', 'Texts and emails'], ['sms', 'Texts'], ['email', 'Emails']]) +

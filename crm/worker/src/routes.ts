@@ -160,6 +160,7 @@ import { handleFamilyBooking, isFamilyBookingPath } from '../../src/family-booki
 import { handlePartyRsvp, isPartyBookingPath, isStaffPartyListPath, listStaffPartyBookings } from '../../src/parties.ts';
 import { handlePartyBook } from '../../src/party-book.ts';
 import { handlePartyStaff } from '../../src/party-staff.ts';
+import { handleGoNinja } from '../../src/gn-routes.ts';
 import { handlePublicJoin, isPublicJoinPath } from '../../src/join-pages.ts';
 import { handlePublicEnrollPlans, isPublicEnrollPlansPath, handlePublicEnroll, isPublicEnrollPath } from '../../src/public-enroll.ts';
 import { handleFinanceSnapshot, handleWebsiteHandoff, isFinanceSnapshotPath, isWebsiteHandoffPath } from '../../src/website-handoff.ts';
@@ -2511,6 +2512,18 @@ export async function dispatchCrm(input: {
         deps: { followUp: followUpDepsFromEnv(env, pool as unknown as Queryable) },
       });
       if (party) return party;
+    }
+    // The Go Ninja side: After School, camps, and Parent Night Out. Off until crm_sides says so.
+    if (parts[0] === 'v1' && parts[1] === 'goninja') {
+      return await handleGoNinja({
+        method,
+        parts,
+        search: url.searchParams,
+        body: method === 'GET' ? {} : await readJson(),
+        env,
+        pool: pool as unknown as SqlPool,
+        actor,
+      });
     }
     if (isStaffPartyListPath(method, parts)) {
       return await listStaffPartyBookings(pool as unknown as SqlPool, actor, url.searchParams.get('locationId') || '');

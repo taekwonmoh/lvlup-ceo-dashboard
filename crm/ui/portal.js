@@ -645,6 +645,10 @@
     clock: '<circle cx="12" cy="12" r="8"/><path d="M12 8v5l3 2"/>',
     spark: '<path d="M12 3v4M12 17v4M4.9 6.5l2.8 2.8M16.3 14.7l2.8 2.8M3 12h4M17 12h4M4.9 17.5l2.8-2.8M16.3 9.3l2.8-2.8"/>',
     x: '<path d="M6 6l12 12M18 6 6 18"/>',
+    cake: '<path d="M4 21h16v-8H4zM4 17h16M8 13V9M12 13V9M16 13V9M8 6V5M12 6V5M16 6V5"/>',
+    tent: '<path d="M12 3 2 21h20zM12 11l-5 10M12 11l5 10"/>',
+    moon: '<path d="M20 14A8 8 0 1 1 10 4a7 7 0 0 0 10 10z"/>',
+    kids: '<path d="M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21c0-4 3-7 7-7s7 3 7 7M17 11a3 3 0 1 0 0-6M22 20c0-3-2-5-5-6"/>',
   };
 
   function logo(kind) {
@@ -677,6 +681,9 @@
     var staffOn = mode === 'staff' ? ' on' : '';
     var live = dataMode() === 'live';
     if (liveDesk()) {
+      if (mode === 'staff' && document.documentElement && document.documentElement.getAttribute && document.documentElement.getAttribute('data-side') === 'goninja') {
+        return '<div class="utility"><div class="brand-row">' + logo('go') + '</div><strong class="live-desk-title">Go Ninja Staff CRM</strong></div>';
+      }
       return '<div class="utility">' +
         '<div class="brand-row">' + logo('mark') + '</div>' +
         '<strong class="live-desk-title">LVLUP Staff CRM</strong>' +

@@ -8,6 +8,7 @@ import { assertStaff, canSeeLocation } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { findCardPayload } from './card-guard.ts';
 import { isLocationId } from './automations.ts';
+import { guardPagePickup } from './gn-kids.ts';
 import { assertNoPhoneText, joinName } from './names.ts';
 import { assertUuid, isUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { applyTaskTags, writeTag } from './tag-effects.ts';
@@ -301,6 +302,7 @@ export async function replaceContacts(pool: SqlPool, actor: Actor | null, family
     };
   });
   await withTx(pool, async client => {
+    await guardPagePickup(client, staff, familyId, cleaned.filter(contact => contact.kind === 'pickup').map(contact => ({ name: joinName(contact.firstName, contact.lastName), memberId: contact.memberId })));
     if (label) {
       await client.query(
         `update locations set contacts_label = $2

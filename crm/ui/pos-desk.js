@@ -308,7 +308,8 @@
   }
 
   function schoolRows() {
-    return mySchools ? SCHOOLS.filter(function (row) { return mySchools.indexOf(row[0]) >= 0; }) : SCHOOLS;
+    var side = root.CrmSide; // LVLUP or Go Ninja: only the locations of the side on the screen
+    return SCHOOLS.filter(function (row) { return (!mySchools || mySchools.indexOf(row[0]) >= 0) && (!side || side.holds(row[0])); });
   }
 
   function moreButton(total) {

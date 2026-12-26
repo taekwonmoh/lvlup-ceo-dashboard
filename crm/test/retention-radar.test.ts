@@ -254,6 +254,16 @@ test('queue, notes, snooze, dismiss, gated send, and check-in clear', async () =
   assert.equal(names.some(name => name.startsWith('Gone ')), false);
   assert.equal(JSON.stringify(listed.json).includes('parent@example.test'), false);
   assert.equal(listed.json.summary.bySchool.length, 6);
+  // One side of the CRM counts and lists its own locations only.
+  const sides = [];
+  for (const side of ['lvlup', 'goninja']) {
+    const mine = (await api('GET', '/v1/retention-radar?side=' + side, token('admin'))).json;
+    const places = mine.summary.bySchool.map((row: { locationId: string }) => row.locationId);
+    assert.deepEqual(places.filter((id: string) => id.startsWith('goninja')).length, side === 'goninja' ? 2 : 0);
+    assert.ok(mine.rows.every((row: { locationId: string }) => places.includes(row.locationId)));
+    sides.push(mine.summary.all);
+  }
+  assert.equal(sides[0] + sides[1], listed.json.summary.all);
 
   const staff = token('staff');
   const scoped = await api('GET', '/v1/retention-radar?asOf=' + asOf, staff);
