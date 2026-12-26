@@ -1,0 +1,67 @@
+/* The list inside an open class (class-list.js): the class sheet, beside the calendar, and Today. */
+.cl-list { container-type: inline-size; }
+.cl-head { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; min-height: 44px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.cl-head > p { margin: 0; }
+.cl-count { display: block; font-size: 17px; font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+.cl-head .meta { display: block; }
+.cl-rest { display: flex; flex: 1 1 100%; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0; }
+.cl-rest > span { flex: 1 1 200px; }
+.cl-said { padding: 8px 8px 8px 14px; border-radius: 12px; background: var(--green-bg); color: var(--green); font-weight: 600; }
+.cl-said.bad { background: var(--warn-bg); color: var(--ink); font-weight: 500; }
+.cl-said > .textbtn { flex: none; min-height: 44px; margin: 0; padding: 0 8px; }
+.cl-list h3 { margin: 16px 0 4px; }
+.cl-wait { min-height: 60px; padding-top: 12px; }
+
+.cl-item { border-bottom: 1px solid var(--line); }
+.cl-rows > .cl-item:last-child { border-bottom: 0; }
+.cl-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; row-gap: 0; align-items: center; min-height: 60px; padding: 6px 0; border: 0; box-sizing: border-box; }
+body[data-app="staff"] .cl-row > .ci-who { display: flex; flex-direction: row; justify-content: flex-start; gap: 10px; align-items: center; padding: 0; min-height: 44px; }
+.cl-face { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font-weight: 700; font-size: 15px; }
+.cl-name { flex: 1; min-width: 0; }
+.cl-name strong { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 1.25; overflow-wrap: break-word; }
+.cl-name .meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cl-marks { grid-column: 1; display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 0 6px 46px; }
+.cl-act { grid-column: 2; grid-row: 1; justify-self: end; }
+.cl-row.has-marks > .cl-act { grid-row: 1 / span 2; }
+.cl-mark { position: relative; display: inline-flex; align-items: center; min-height: 24px; padding: 0 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--muted); font: inherit; font-size: 12.5px; font-weight: 600; line-height: 1; letter-spacing: 0; white-space: nowrap; box-sizing: border-box; }
+button.cl-mark { cursor: pointer; }
+button.cl-mark::after { content: ""; position: absolute; inset: -10px -3px; } /* a finger needs more room than the word */
+button.cl-mark[aria-expanded="true"] { box-shadow: 0 0 0 2px currentColor; }
+.cl-mark.warn { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn-ink); }
+.cl-mark.new { border-color: transparent; background: var(--accent-soft); color: var(--accent); }
+.cl-mark.glad { border-color: transparent; background: var(--teal-bg); color: var(--teal); }
+.cl-mark.bad { border-color: transparent; background: var(--bad-soft); color: var(--bad); }
+.cl-open { margin: 0 0 10px 46px; padding: 10px 12px; border-radius: 12px; background: #f8fafc; overflow-wrap: anywhere; }
+.cl-open.warn { background: var(--warn-bg); color: var(--warn-ink); }
+.cl-under { margin: 0 0 8px 46px; }
+.cl-contact { display: flex; flex-wrap: wrap; gap: 0 16px; align-items: center; margin: -4px 0 6px 46px; font-variant-numeric: tabular-nums; }
+.cl-contact .textbtn { min-height: 44px; margin: 0; }
+.cl-item .ci-missed { margin-left: 46px; border-bottom: 0; }
+
+/* The button and the time that takes its place are the same size, so no row moves. */
+.cl-act .chip, .cl-act .ci-in, .cl-act .cl-absent { box-sizing: border-box; min-width: 112px; min-height: 44px; margin: 0; text-align: center; }
+.cl-act .ci-in, .cl-act .cl-absent { display: inline-flex; align-items: center; justify-content: center; font-size: 14px; }
+.cl-act .cl-absent { color: var(--muted); font-weight: 600; }
+.cl-act .chip[data-act="ci-mark"], .cl-act .cl-quiet { border-color: transparent; background: none; color: var(--muted); font-weight: 600; }
+.cl-act .ci-acts { gap: 0; }
+.cl-act .ci-in.by-system, .cl-act .ci-in { white-space: normal; max-width: 132px; line-height: 1.2; }
+
+.cl-add { padding: 12px 0 4px; }
+.cl-add > label { margin-bottom: 6px; }
+.cl-hit { min-height: 56px; }
+.cl-hit:last-child { border-bottom: 0; }
+
+/* A phone: what else staff can say stands under the button, and every row of the list is as tall. */
+@container (max-width: 519px) {
+  .marks-too .cl-row { min-height: 84px; }
+  .cl-act .ci-acts { flex-direction: column; }
+  body[data-app="staff"] .cl-act .ci-acts > * { min-height: 34px; padding-top: 0; padding-bottom: 0; }
+  body[data-app="staff"] .cl-act .ci-acts > .chip[data-act="ci-go"] { min-height: 42px; }
+}
+/* Room beside the name: the marks go there. */
+@container (min-width: 520px) {
+  .cl-row { grid-template-columns: minmax(150px, 300px) minmax(0, 1fr) auto; }
+  .cl-row > .cl-marks { grid-column: 2; grid-row: 1; padding: 0; }
+  .cl-row > .cl-act, .cl-row.has-marks > .cl-act { grid-column: 3; grid-row: 1; }
+  .marks-too .cl-act { min-width: 232px; text-align: right; }
+}

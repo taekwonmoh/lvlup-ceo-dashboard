@@ -35,7 +35,9 @@ let search = { wait: 0, fails: false };
 async function answer(path: string, method: string, body: any): Promise<Reply> {
   if (path === '/v1/schedule/sessions') return ok({ sessions: [{ id: KIDS, title: second ? 'Color Belts' : 'Kids Class', time: second ? SOON : NOW, date: TODAY, dur: 45, locationId: 'waunakee', capacity: 20, booked: second ? 18 : 14, waitlisted: 0, checkedIn: Object.keys(came).length, status: 'scheduled', instructor: 'Kim' },
     ...(second ? [{ id: KIDS.replace(/1$/, '2'), title: 'Mini Tigers', time: SOON, date: TODAY, dur: 45, locationId: 'waunakee', capacity: 20, booked: 5, waitlisted: 0, checkedIn: 0, status: 'scheduled', instructor: 'Lee' }] : [])] });
-  if (path.endsWith('/roster')) return ok({ canMark, roster: kids.map((kid, i) => ({ id: 'b' + i, memberId: kid.id, firstName: kid.name.split(' ')[0], lastName: kid.name.split(' ')[1], status: 'booked', kind: 'member', checkedInAt: came[kid.id] || null, inThisClass: !elsewhere && !!came[kid.id], attendance: '', bySystem: false, notInBecause: '' })) });
+  const list = path.startsWith('/v1/desk/class-list/');
+  if (list || path.endsWith('/roster')) return ok({ ...(list ? { date: TODAY, status: 'scheduled', autoCheckin: true, canSeeLeads: true, instructor: 'Kim' } : {}), canMark, roster: kids.map((kid, i) => ({ id: 'b' + i, memberId: kid.id, firstName: kid.name.split(' ')[0], lastName: kid.name.split(' ')[1], status: 'booked', kind: 'member', checkedInAt: came[kid.id] || null, inThisClass: !elsewhere && !!came[kid.id], attendance: '', bySystem: false, notInBecause: '',
+    ...(list ? { age: '9', belt: 'Orange Belt', marks: { medical: i % 5 ? '' : 'Peanuts', firstClass: i % 7 === 2, awayDays: i % 4 === 1 ? 21 : 0 } } : {}) })) });
   if (path === '/v1/members') return ok({ members: kids.map(kid => ({ id: kid.id, firstName: kid.name.split(' ')[0], lastName: kid.name.split(' ')[1], locationId: 'waunakee', status: 'active' })) });
   if (path === '/v1/members/search') {
     await pause(search.wait);
@@ -85,8 +87,8 @@ async function until(expression: string) {
   for (let i = 0; i < 200; i += 1) { if (await run(expression).catch(() => false)) return; await pause(50); }
   throw new Error('waited for ' + expression);
 }
-async function open(hash: string, width: number, height: number) {
-  came = {}; taken = [];
+async function open(hash: string, width: number, height: number, already: Record<string, string> = {}) {
+  came = already; taken = [];
   await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
   await send('Page.navigate', { url: 'about:blank' });
   await until("location.href === 'about:blank'");
@@ -190,7 +192,7 @@ test('two classes at one time: the list under their buttons stays where it is at
     const was = await tops();
     await resize(390, 844);
     await run(`document.querySelector('.home-class-list [data-act="ci-go"]').click()`);
-    await until(`document.querySelector('.home-class').innerText.includes('In 1 of 14')`);
+    await until(`document.querySelector('.home-class').innerText.includes('1 in, 13 to come')`);
     assert.deepEqual(await tops(), was);
     for (const width of [360, 390, 393, 430]) {
       await open('#today', width, 844);
@@ -275,8 +277,7 @@ for (const width of [360, 375, 820]) test(`Find at ${width}: the rows stay where
 test('a time beside "Did not come" is in line with it', { skip }, async () => {
   try {
     elsewhere = canMark = true;
-    await open('#today', 1440, 900);
-    came[kids[2].id] = new Date().toISOString();
+    await open('#today', 1440, 900, { [kids[2].id]: new Date().toISOString() });
     await until(`document.querySelectorAll('.home-class-list .ci-row').length === 14`);
     await run(`document.querySelector('[data-act="class-open"]').click()`);
     await until(`document.querySelector('.roster-pane .ci-acts > .ci-in')`);

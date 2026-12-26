@@ -13,11 +13,14 @@ file starts its acts with its own letters.
 |---|---|
 | `html(cls, ctx)` | The list inside an open class: the class sheet, beside the calendar, and the open class on Today. It draws its own count. The title, Close, Text and Email stay in `staff.js`. |
 | `handle(act, el, ctx)` | Every tap, after `ci-`. |
-| `changed(memberId)` | Optional. A check-in, an undo or a "Did not come" was saved. |
+| `onInput(target, ctx)` | Optional. Typing anywhere. Return true when the box was its own. |
+| `changed(memberId)` | Optional. A check-in, an undo, a "Did not come" or a canceled booking was saved. |
 
 `cls` is a row of `/v1/schedule/sessions` (`id, locationId, title, date, time, dur, booked, waitlisted, capacity, instructor, status`, and today `checkedIn`).
-`ctx`: `ui, esc, api, render, rules, school(id), today, now ("16:25"), where ('sheet' | 'side' | 'today'), can(key), checkIn, toast, openMember(id), openLead(lead), compose, isOpen(sessionId)`.
-Use `CrmCheckIn.buttonHtml(esc, who, { sessionId })` for the button. The result and Undo show in a bar over the bottom of the screen (`CrmCheckIn.barHtml`, drawn once by `staff.js`), so a list must not show it again. A row keeps the same height before, during and after a check-in, or the next tap lands on the wrong student. The file loads and refreshes its own list, and stops when `ctx.isOpen(id)` is false or the page is hidden. On Today a person can move between two classes that start together, so keep one list for each class id.
+`ctx`: `ui, esc, api, render, rules, school(id), today, now ("16:25"), where ('sheet' | 'side' | 'below' | 'today'), can(key), checkIn, toast, openMember(id), openLead(lead), compose, isOpen(sessionId)`.
+Use `CrmCheckIn.buttonHtml(esc, who, { sessionId })` for the button. The result and Undo show in a bar over the bottom of the screen (`CrmCheckIn.barHtml`, drawn once by `staff.js`), so a list must not show it again. A row keeps the same height before, during and after a check-in, or the next tap lands on the wrong student. The file loads and refreshes its own list, and stops when `ctx.isOpen(id)` is false or the page is hidden. On Today a person can move between two classes that start together, so keep one list for each class id. A search box with an id and `data-caret` keeps the cursor when the page is drawn again.
+
+The list comes from `/v1/desk/class-list/:id`. A server from before it answers 404, and the page then asks for `/v1/schedule/sessions/:id/roster`: names and check-ins as before, with no marks, no walk-in and no "Check in the rest".
 
 ## window.CrmMembersList (members-list.js), acts `ml-`
 

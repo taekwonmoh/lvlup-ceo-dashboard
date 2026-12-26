@@ -1129,7 +1129,7 @@
   /* ---- Pages that live in their own files (see ui/HOOKS.md) ----
    * Each is used only when its file is on the page. Without it, the page is as it was. */
 
-  /** For CrmClassList. where: 'sheet' (the class list over the page), 'side' (beside the calendar) or 'today'. */
+  /** For CrmClassList. where: 'sheet' (the class list over the page), 'side' (beside the calendar), 'below' (under it) or 'today'. */
   function classListCtx(where) {
     return {
       ui: ui, esc: esc, api: uiLib.api, render: function () { ui.holdScroll = true; render(); }, rules: rules, school: uiLib.school,
@@ -1290,7 +1290,7 @@
   /** The Go Ninja party board, or null in the preview studio, which shows sample parties. */
   function partyDesk() { return uiLib.dataMode() === 'live' ? window.CrmPartyDesk || null : null; }
   /** A shared iPad: the next person never sees the parties, contacts, or forms of the one before. */
-  function clearParties() { if (window.CrmPartyDesk && window.CrmPartyDesk.reset) window.CrmPartyDesk.reset(); }
+  function clearParties() { ['CrmPartyDesk', 'CrmClassList', 'CrmMembersList'].forEach(function (name) { if (window[name] && window[name].reset) window[name].reset(); }); }
   /** Who the server says is signed in. Somebody else than before starts with nothing on screen. */
   function setActor(email) {
     if (ui.actorEmail && email && ui.actorEmail !== email) clearParties();
@@ -4303,8 +4303,8 @@
     ui.noteDrafts[on] = box.value;
     return true;
   }
-  /** Which text a box holds: a note, an incident, or a line of the form for a student's or parent's details. */
-  function boxKey(box) { return box && box.id && box.getAttribute ? box.getAttribute('data-note-for') || (box.getAttribute('data-me') ? 'me ' + ui.drawer : '') : ''; }
+  /** Which text a box holds: a note, an incident, a search box that keeps its own words (data-caret), or a line of the form for a student's or parent's details. */
+  function boxKey(box) { return box && box.id && box.getAttribute ? box.getAttribute('data-note-for') || box.getAttribute('data-caret') || (box.getAttribute('data-me') ? 'me ' + ui.drawer : '') : ''; }
   /** Without `at`: where the cursor is, when it is in such a box. With it: puts the cursor back, if that box is still on the page. */
   function noteCursor(at) {
     if (!at) {
@@ -6354,6 +6354,7 @@
       if (open && ui.classOpen === open) pullSessionRoster(open);
       // The same class can be open on Today, behind the list or by itself.
       if (ui.tab === 'today') askHomeRosters(true);
+      if (window.CrmClassList && window.CrmClassList.changed) window.CrmClassList.changed('');
     });
   }
 
@@ -6431,7 +6432,7 @@
   function bookingList() {
     if (liveDesk()) {
       var openClass = ui.classOpen && classById(ui.classOpen);
-      if (openClass && window.CrmClassList) return window.CrmClassList.html(openClass, classListCtx('side'));
+      if (openClass && window.CrmClassList) return window.CrmClassList.html(openClass, classListCtx('below'));
       return openClass ? liveRosterHtml(openClass) : '<p class="quiet">Tap a class to see who is booked.</p>';
     }
     var ids = classesHere(ui.day).map(function (cls) { return cls.id; });
@@ -13014,6 +13015,7 @@
     if (event.target.id === 'roster-q') { rosterFind(event.target.getAttribute('data-event')).q = event.target.value; pullRosterFind(); return; }
     if (event.target.id === 'pm-card-exp') { typeExpiry(event.target); return; }
     if (window.CrmCheckIn && window.CrmCheckIn.onInput(event.target, checkInCtx())) return;
+    if (liveDesk() && window.CrmClassList && window.CrmClassList.onInput && window.CrmClassList.onInput(event.target, classListCtx())) return;
     if (membersList() && membersList().onInput && membersList().onInput(event.target, membersListCtx())) return;
     if (ui.tab === 'pos' && window.CrmPosDesk && window.CrmPosDesk.onInput(event)) {
       ui.holdScroll = true;
