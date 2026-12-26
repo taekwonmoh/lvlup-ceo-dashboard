@@ -141,6 +141,19 @@ test('a student who is not in the first 200 is found by typing, at the event’s
   assert.match(page.text(), /Added to the roster/);
 });
 
+test('a full list says it stops there', async () => {
+  let many = 10;
+  const page = await events(path => path === '/v1/members/search'
+    ? ok({ members: Array.from({ length: many }, (_, i) => ({ id: '00000000-0000-4000-8000-0000000004' + (10 + i), name: 'Avery Number' + i, locationId: 'waunakee', status: 'active' })) }) : undefined);
+  await page.click('roster-mode', { 'data-mode': 'member' });
+  page.typeInto('roster-q', 'avery', { 'data-event': EVENT }); await page.settle();
+  assert.match(page.text(), /The first 10\. Type more of the name\./);
+  many = 9;
+  page.typeInto('roster-q', 'avery n', { 'data-event': EVENT }); await page.settle();
+  assert.match(page.text(), /Avery Number8/);
+  assert.doesNotMatch(page.text(), /Type more of the name/);
+});
+
 test('when the student search fails it says so, and never says nobody matches', async () => {
   const page = await events(path => path.startsWith('/v1/members/search') ? { status: 500, body: {} } : undefined);
   await page.click('roster-mode', { 'data-mode': 'member' });

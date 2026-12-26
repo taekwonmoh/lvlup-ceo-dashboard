@@ -176,7 +176,7 @@ export async function searchMembersForDesk(
     kind: 'student',
     age: ageYears(row.birth_date == null ? null : String(row.birth_date), today),
   }));
-  const leads = await findLeads(pool, locations, q, digits);
+  const leads = await findLeads(pool, locations, q, digits, most);
   // A lead is worth more to the desk than a student who left, and less than one who trains.
   const here = students.filter(row => row.status !== 'cancelled');
   const gone = students.filter(row => row.status === 'cancelled');
@@ -189,7 +189,7 @@ function beginsWith(param: string): string {
 }
 
 /** Open leads. A lead who joined is found as the student they became. */
-async function findLeads(pool: Sql, locations: string[], q: string, digits: string): Promise<MemberSearchHit[]> {
+async function findLeads(pool: Sql, locations: string[], q: string, digits: string, most: number): Promise<MemberSearchHit[]> {
   const { rows } = await pool.query(
     `select l.id, l.location_id, l.pipeline_status, l.child_age,
             coalesce(nullif(btrim(coalesce(l.first_name, '') || ' ' || coalesce(l.last_name, '')), ''), nullif(btrim(l.child_name), ''), l.guardian_name) as name,
@@ -203,8 +203,8 @@ async function findLeads(pool: Sql, locations: string[], q: string, digits: stri
           or concat_ws(' ', l.guardian_first_name, l.guardian_last_name) ilike $2 escape '\\'
           or regexp_replace(coalesce(l.phone, ''), '[^0-9]', '', 'g') like $3::text)
       order by l.created_at desc
-      limit 10`,
-    [locations, '%' + escapeLike(q) + '%', digits.length >= 4 ? '%' + digits + '%' : null],
+      limit $4`,
+    [locations, '%' + escapeLike(q) + '%', digits.length >= 4 ? '%' + digits + '%' : null, most],
   );
   return rows.map((row): MemberSearchHit => {
     const name = String(row.name || '').trim();

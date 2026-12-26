@@ -84,3 +84,9 @@ test('every other search still gets current students only', async () => {
   assert.deepEqual(rows.map(row => row.name), ['Abe Alder', 'Ana Alder']);
   assert.equal('age' in rows[0], false);
 });
+
+test('more leads than fit are sent as far as Find shows them, so it can say there are more', async () => {
+  await pool.query(`insert into leads (location_id, guardian_name, child_name, source, pipeline_status) select 'waunakee', 'Rae Wolf' || g, 'Robin Wolf' || g, 'website', 'new' from generate_series(1, 30) g`);
+  assert.equal((await names('robin wolf')).length, 25);
+  assert.equal((await names('robin wolf', undefined, '&find=1&limit=5')).length, 5);
+});

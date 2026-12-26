@@ -5342,6 +5342,7 @@
     if (!find) return;
     var row = catalogEvents().filter(function (item) { return item.id === find.event; })[0] || {};
     var seq = find.seq += 1;
+      (find.hits && find.hits.length >= 10 ? '<p class="quiet">The first ' + find.hits.length + '. Type more of the name.</p>' : '') +
     if (find.q.trim().length < 2) { find.hits = null; find.state = ''; keepTyping(); return; }
     // Drawn again when the answer comes, not on every letter.
     if (!find.hits) { find.state = 'loading'; }
