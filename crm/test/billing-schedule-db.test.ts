@@ -312,7 +312,7 @@ test('a load stops lines GymDesk no longer has only while GymDesk still bills, a
   assert.deepEqual([(await lines('10000521'))[0].status, (await lines('10000522'))[0].status, (await lines('10000520'))[0].status], ['superseded', 'active', 'active']);
   assert.ok(out);
   // The CRM bills this school now. A member missing from an old export is still a member.
-  await w.pool.query(`update merchant_accounts set billing_start_on = current_date where location_id = 'waunakee'`);
+  await w.pool.query(`update merchant_accounts set billing_start_on = (now() at time zone 'America/Chicago')::date where location_id = 'waunakee'`);
   await load([{ id: '10000522' }]);
   assert.equal((await lines('10000520'))[0].status, 'active');
 });
