@@ -239,7 +239,7 @@ Nothing changes for a family in part 1. Do the parts in this order.
 ### 1. Put it live, switched off
 
 1. **Branches.** Merge the newest `origin/main`, the Go Ninja side, the party booking branch, and this one. When another branch changed the same `crm/ui` file, raise its version tag in `crm/index.html`. Run every test on the final merge.
-   The website's `main` has two changes this branch does not have (event pages, and `js/cutover.js`). The merge has conflicts in `styles.css`, `styles.min.css` and `summer-camp.html`. Keep `PROVIDER` in `js/cutover.js` at `'gymdesk'`: `'crm'` opens an older camp form that knows nothing of these prices, spots, and questions. After the merge make `script.min.js` and `styles.min.css` again and run `node --test test/cutover.test.js`.
+   The website's `main` has changes this branch does not have, also `js/cutover.js`. On Dec 26 the merge had conflicts in `styles.css`, `styles.min.css`, `script.js`, `script.min.js`, `summer-camp.html`, and eight more pages that both sides changed (`index.html`, `after-school.html`, `birthday-parties.html`, `movement-academy.html`, and four under `blog/`). Keep the camp buttons and the notice of this branch, and the rest of `main`. Keep `PROVIDER` in `js/cutover.js` at `'gymdesk'`: `'crm'` opens an older camp form that knows nothing of these prices, spots, and questions. After the merge make `script.min.js` and `styles.min.css` again and run `node --test test/cutover.test.js`.
 2. **Migrations** 221 to 224, in order. 224 (`crm/migrations/224_gn_booking.sql`) can run twice, and the Worker that is live today works with it. Every switch and every date is off.
 3. **Worker.** The staff pages of today work with it.
 4. **Staff pages.** With the Worker from before they show no new button.
