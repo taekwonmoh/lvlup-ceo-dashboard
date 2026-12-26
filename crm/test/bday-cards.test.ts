@@ -24,6 +24,8 @@ test('birthday cards keep the name, badge, and date line, and drop the class lis
   assert.equal(fn.includes('b.classes'), false);
   assert.equal(fn.includes('prettyTime'), false);
   assert.match(fn, /b\.date === store\.today/);
+  // Only a real booking or check-in shows the badge, never the weekly timetable.
+  assert.match(fn, /isToday && b\.inClass === true \? '<span class="badge ok">In class today/);
 });
 
 test('birthday card grid stays compact on phone, iPad, and desktop', () => {
