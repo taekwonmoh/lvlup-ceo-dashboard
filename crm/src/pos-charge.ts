@@ -32,7 +32,7 @@ import { chicagoToday } from './dates.ts';
 import { resolveDue, tellIfSpotCanceled } from './desk-due.ts';
 import { settleAfterDeskPayment } from './desk-settle.ts';
 import { loadMerchantFee, resolveSavedMethod, savedMethodLabel } from './pos-method.ts';
-import { canRetype, declineWords, newCardForm, newCardForPage, newCardMethod, readNewCard, walkInNote } from './pos-new-card.ts';
+import { canRetype, declineWords, newCardForm, newCardForPage, newCardMethod, readNewCard } from './pos-new-card.ts';
 import type { Queryable } from './payment-link.ts';
 import { recordGatewayPayment, spreadTaxAndFee, type GatewayPayment } from './payments-ledger.ts';
 import type { Sql, SqlPool } from './query.ts';
@@ -41,6 +41,7 @@ import { emailSaleReceipt, type ReceiptStatus } from './sale-receipt.ts';
 import { shopTaxMilli } from './tax.ts';
 import { followUpCollectResult, type FollowUpDeps } from './payment-followup.ts';
 import { claimKeyOk, type ClaimStore } from './gateway-claim.ts';
+import { walkInNote } from './walk-in.ts';
 
 export type PosChargeEnv = {
   /** Gates persistence of a POS charge. Default off. While off, draft-only. */
@@ -366,7 +367,7 @@ export async function handlePosCharge(input: {
       locationId: draft.locationId, memberId: draft.memberId || null, paymentRef: row.paymentRef ?? null, invoiceNumber, totalCents, what: draft.lines[0].description || 'an event',
     });
     await settleAfterDeskPayment(input.db as unknown as SqlPool, { familyId: saved.familyId, memberId: draft.memberId, kinds: sale.lines.map(line => line.category) });
-    receiptEmail = await emailSaleReceipt(input.db, input.followUp, row.paymentRef, newCard?.walkIn?.email ? { sendKey: key, email: newCard.walkIn.email } : undefined);
+    receiptEmail = await emailSaleReceipt(input.db, input.followUp, row.paymentRef);
     paymentRef = row.paymentRef;
   } else if (input.followUp && !unconfirmed && draft.memberId) {
     await followUpCollectResult(input.followUp, result, {

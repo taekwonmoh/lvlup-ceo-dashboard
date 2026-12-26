@@ -6,9 +6,10 @@
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { declineWords, newCardOn, readNewCard, walkInFromNote } from '../src/pos-new-card.ts';
+import { declineWords, newCardOn, readNewCard } from '../src/pos-new-card.ts';
+import { walkInFromNote, walkInNameSql } from '../src/walk-in.ts';
 import {
-  allowRefunds, call as rawCall, clearMoney, closeDesk, coach, desk, ENV, FAMILY, gateway, login, manager, MEMBER, openDesk, owner, plainLead, pool, saveCard, TODAY, VERONA_MEMBER,
+  allowRefunds, call as rawCall, clearMoney, closeDesk, coach, desk, ENV, FAMILY, gateway, login, manager, MEMBER, openDesk, owner, parent, plainLead, pool, saveCard, TODAY, VERONA_MEMBER,
 } from './money-desk.ts';
 
 const TOKEN = 'eyJ0b2tlbiI6Im9uY2UtYXQtdGhlLWRlc2sifQ==';
@@ -232,6 +233,49 @@ test('a lost answer is never called a decline, and the same card is asked about 
   assert.equal(gateway.moneySent().length, 1);
   assert.equal((await sell(desk, { card: { brand: 'Visa', last4: '4242' } })).status, 200);
   assert.equal((await sell(desk, { checkedInvoice: lost.body.invoiceNumber })).status, 200, 'somebody looked it up');
+});
+
+const SHIRT_ID = '00000000-0000-4000-8000-00000000aa01';
+/** What the register does: note the sale, take the money, and, when its answer came, finish the sale. */
+async function register(over: Record<string, unknown> = {}, how: { finish?: boolean; who?: string } = {}) {
+  const key = String(over.idempotencyKey ?? newKey());
+  const walkIn = over.walkIn as { name: string } | undefined;
+  const stock = (action: string) => ask(how.who || desk, 'POST', '/v1/pro-shop/sales/stock', {
+    action, saleKey: key, locationId: 'waunakee', buyerName: walkIn?.name || 'Kim Sample', method: 'card', lines: [{ itemId: SHIRT_ID, name: 'Team Shirt', variant: 'M', qty: 1 }],
+  });
+  assert.equal((await stock('start')).status, 200);
+  const res = await sell(how.who || desk, { ...over, idempotencyKey: key });
+  if (res.body.charged && how.finish !== false) assert.equal((await stock('finish')).status, 200);
+  return { ...res, key };
+}
+const student = { memberId: MEMBER, opaqueData: undefined, walkIn: undefined, card: undefined };
+
+test('a walk-in who gave an email gets the refund email, and the morning job finds them too', async () => {
+  await sell(desk, { walkIn: { name: 'Dee Cline', email: 'dee@example.test' } });
+  await allowRefunds();
+  const refund = async () => ask(owner, 'POST', `/v1/billing/payments/${(await ledger())[0].payment_ref}/refund`, { idempotencyKey: newKey(), amountCents: 100, reason: 'Wrong size', confirm: true });
+  for (const sent of gateway.transactions.values()) sent.status = 'settledSuccessfully';
+  const back = await refund();
+  assert.deepEqual([back.status, back.body.receipt], [201, 'sent'], JSON.stringify(back.body));
+  assert.deepEqual(gateway.emails.map(mail => String(mail.to)), ['dee@example.test', 'dee@example.test']);
+  assert.match(JSON.stringify(gateway.emails[1]), /\$1\.00/);
+
+  // The page closed before either receipt went out.
+  await clearMoney();
+  await allowRefunds();
+  const { sendLateSaleReceipts } = await import('../src/sale-receipt.ts');
+  const { followUpDepsFromEnv } = await import('../src/payment-followup.ts');
+  await sell(desk, { walkIn: { name: 'Late Lou', email: 'lou@example.test' } });
+  for (const sent of gateway.transactions.values()) sent.status = 'settledSuccessfully';
+  assert.equal((await refund()).status, 201);
+  gateway.emails.length = 0;
+  gateway.mailKeys.length = 0;
+  await pool.query('delete from transactional_messages');
+  await pool.query(`update manual_payments set receipt_status = null, recorded_at = now() - interval '1 hour'`);
+  await pool.query(`update billing_gateway_claims set created_at = now() - interval '1 hour'`);
+  assert.deepEqual(await sendLateSaleReceipts(pool as any, followUpDepsFromEnv(ENV as any, pool as any)), { found: 2, sent: 2 });
+  assert.deepEqual(gateway.emails.map(mail => String(mail.to)), ['lou@example.test', 'lou@example.test']);
+  assert.equal((await pool.query('select 1 from billing_staff_tasks')).rowCount, 0);
 });
 
 test('a card number typed or swiped into a name, an item, or a note is refused, and no row holds it', async () => {

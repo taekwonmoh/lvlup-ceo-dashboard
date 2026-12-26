@@ -20,11 +20,9 @@ import { savedMethodLabel, type SavedMethod } from './pos-method.ts';
 import { isUuid, type SqlPool } from './query.ts';
 import { assertRouteAccess } from './staff-access.ts';
 import { loadAcceptPublicConfig, readOpaqueData } from './staff-payment-vault.ts';
+import type { WalkIn } from './walk-in.ts';
 
 const refuse = (status: number, code: string, message: string) => new CrmError(status, code, `${message} Nothing was charged.`);
-
-/** Someone who is not a student. The register asks for a name, and an email only for the receipt. */
-export type WalkIn = { name: string; email: string | null };
 
 export type NewCard = {
   opaqueData: { dataDescriptor: string; dataValue: string };
@@ -118,15 +116,6 @@ export async function newCardMethod(db: Queryable, env: CollectEnv, actor: Actor
     id: '', customerProfileId: '', paymentProfileId: '', method: 'card', brand: card.brand, last4: card.last4,
     label: savedMethodLabel(card.brand, card.last4, 'card'), merchantLocationId, familyId,
   };
-}
-
-/** Who bought it, kept on the payment. A walk-in has no profile to say so. */
-export const walkInNote = (walkIn: WalkIn) => `Walk-in: ${walkIn.name}${walkIn.email ? ` (${walkIn.email})` : ''}`;
-
-/** The walk-in named in a payment's note, or null. */
-export function walkInFromNote(note: unknown): WalkIn | null {
-  const found = String(note ?? '').match(/^Walk-in: (.+?)(?: \(([^\s()]+@[^\s()]+)\))?(?:\. Promo \S+)?$/);
-  return found ? { name: found[1], email: found[2] || null } : null;
 }
 
 /** The bank did not say no: a number, date, or code was typed wrong, or the form timed out. The page keeps what was typed. */

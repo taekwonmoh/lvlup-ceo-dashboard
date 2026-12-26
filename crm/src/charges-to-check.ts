@@ -31,7 +31,7 @@ import { settleEventOrder } from './event-orders.ts';
 import { claimKeyOk } from './gateway-claim.ts';
 import { finishRefund, loadPaidPayment, lockPayment, UNCLEAR_REFUND, type RefundClaim } from './money-back.ts';
 import type { Queryable } from './payment-link.ts';
-import { walkInFromNote } from './pos-new-card.ts';
+import { walkInFromNote } from './walk-in.ts';
 import { CLAIM_COLUMNS, DAILY_BILL_SELECT, paymentFromClaim, paymentFromDailyBill, recordGatewayPayment } from './payments-ledger.ts';
 import { withTx, type Sql, type SqlPool } from './query.ts';
 import { canRefund } from './refund-access.ts';
