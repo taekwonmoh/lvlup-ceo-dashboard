@@ -1,18 +1,22 @@
 /**
  * Public membership quote and Accept.js checkout for the website join pages.
  *
- * The browser never sends a price. The quote reads the school's website catalog,
- * applies one coupon code, the school's family discount, and the same-day intro
- * credit when the server can verify it. Checkout stays off until
- * PUBLIC_ENROLL_CHECKOUT_ENABLED is "1". When that switch is on, the school's
- * configured Authorize.net gateway is used. A card number is rejected.
+ * The browser never sets the price. The quote reads the school's website catalog
+ * and one coupon. It does not look up a family, so it cannot say whether an email
+ * already trains here or had an intro class. Family discount and the same-day
+ * intro credit are applied only after the server can verify them, and an
+ * unauthenticated form never changes an existing family.
+ *
+ * Checkout stays off until crm_feature_flags.public_enroll_checkout is true.
+ * Charging still needs the existing BILLING_CHARGES_ENABLED and gateway switches.
+ * A card number is rejected.
  */
 import { CrmError } from './errors.ts';
 import type { Sql, SqlPool } from './query.ts';
 import { isLocationId } from './automations.ts';
 import { findCardPayload } from './card-guard.ts';
 import { PUBLIC_PLAN } from './conversion-enroll.ts';
-import { applyDiscounts, loadDiscounts } from './discounts.ts';
+import { applyDiscounts, loadDiscounts, recordRedemption } from './discounts.ts';
 import { chicagoToday } from './dates.ts';
 import { decideIntro, giveIntroCredit, introCredit, introPlan, introSetting, type IntroAsk } from './intro-credit.ts';
 import { storeVaultedProfile, type Queryable } from './payment-link.ts';
@@ -20,21 +24,18 @@ import { payWords } from './plan-offers.ts';
 import { readOpaqueData, type VaultEnv } from './staff-payment-vault.ts';
 import { assertRateLimit, assertCaptcha, WEBSITE_PROXY_IP, type PublicGuardEnv } from './public-guard.ts';
 import { attemptCharge, attemptCreateProfile, type ChargeEnv } from './charge-gate.ts';
-import { merchantAccountFor } from './billing.ts';
+import { addDays, merchantAccountFor, stepCadence, type Cadence } from './billing.ts';
+import { cadenceOf } from './billing-plan.ts';
 import { ensureBillingSchedule } from './billing-schedule.ts';
 import { saveStudent } from './enroll-household.ts';
 import { splitName } from './names.ts';
-import { loadWaiverText, isExampleText } from './waiver-text.ts';
+import { loadWaiverText, isExampleText, type WaiverTemplate } from './waiver-text.ts';
 import { withTx } from './query.ts';
+import { saveLedger } from './daily-recurring-billing.ts';
 
-export type PublicCheckoutEnv = PublicGuardEnv & VaultEnv & {
-  PUBLIC_ENROLL_CHECKOUT_ENABLED?: string;
+export type PublicCheckoutEnv = PublicGuardEnv & VaultEnv & ChargeEnv & {
   AUTHORIZENET_LIVE?: string;
 };
-
-export function publicEnrollCheckoutEnabled(env: PublicCheckoutEnv | undefined): boolean {
-  return env?.PUBLIC_ENROLL_CHECKOUT_ENABLED === '1';
-}
 
 export function isPublicEnrollAcceptPath(method: string, parts: string[]): boolean {
   return method === 'GET' && parts[0] === 'v1' && parts[1] === 'public' && parts[2] === 'enroll' && parts[3] === 'accept-config' && parts.length === 4;
@@ -53,6 +54,7 @@ export function isPublicEnrollWaiverPath(method: string, parts: string[]): boole
 }
 
 const WEBSITE_INTERVALS = new Set(['every_4_weeks', 'monthly', 'every_6_months', 'yearly']);
+const CHECKOUT_FLAG = 'public_enroll_checkout';
 
 type PlanRow = {
   id: string;
@@ -64,6 +66,19 @@ type PlanRow = {
 
 function str(v: unknown, max: number): string {
   return String(v == null ? '' : v).replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max);
+}
+
+/** Database switch. Missing table or row means off. */
+export async function publicEnrollCheckoutEnabled(pool: Sql | SqlPool): Promise<boolean> {
+  try {
+    const row = (await pool.query(
+      `select enabled from crm_feature_flags where key = $1`,
+      [CHECKOUT_FLAG],
+    )).rows[0] as { enabled?: boolean } | undefined;
+    return row?.enabled === true;
+  } catch {
+    return false;
+  }
 }
 
 async function loadPublicPlan(pool: Sql, school: string, planId: string): Promise<PlanRow> {
@@ -103,6 +118,14 @@ export async function yearlyPublicPlans(pool: SqlPool, school: string): Promise<
   }));
 }
 
+function assertDisplayedPrice(body: Record<string, unknown>, listCents: number): void {
+  if (body.displayedListCents == null && body.displayed_list_cents == null) return;
+  const shown = Number(body.displayedListCents ?? body.displayed_list_cents);
+  if (!Number.isInteger(shown) || shown !== listCents) {
+    throw new CrmError(409, 'price_changed', 'The membership price changed. Refresh the page and try again.');
+  }
+}
+
 export async function quotePublicEnrollment(input: {
   body: Record<string, unknown>;
   pool: SqlPool;
@@ -117,29 +140,12 @@ export async function quotePublicEnrollment(input: {
   if (!planId) throw new CrmError(400, 'no_plan', 'Please choose a membership.');
   const plan = await loadPublicPlan(input.pool as unknown as Sql, school, planId);
   const listCents = Math.max(0, Number(plan.amount_cents) || 0);
-  const code = str(input.body.coupon ?? input.body.promoCode ?? input.body.code, 40);
-  let couponCents = 0;
-  let couponLabel = '';
-  if (code) {
-    const catalog = (await loadDiscounts(input.pool as unknown as Queryable, { locationId: school, code }))
-      .filter(row => row.trigger === 'code');
-    const priced = applyDiscounts({
-      lines: [{ lineId: 'tuition', kind: 'membership', program: String(plan.program), planId: String(plan.id), amountCents: listCents }],
-      locationId: school,
-      code,
-    }, { on: chicagoToday(), customerStatus: 'new' }, catalog);
-    const applied = priced.applied.find(row => row.code && row.code.toUpperCase() === code.toUpperCase());
-    if (!applied) throw new CrmError(422, 'bad_coupon', 'That coupon code is not available for this membership.');
-    couponCents = priced.discountCents;
-    couponLabel = applied.label;
-  }
-  const afterCoupon = Math.max(0, listCents - couponCents);
-  const family = await familyDiscount(input.pool as unknown as Sql, school, str(input.body.email, 200).toLowerCase(), afterCoupon);
-  const afterFamily = Math.max(0, afterCoupon - family.cents);
+  assertDisplayedPrice(input.body, listCents);
+  const coupon = await couponOff(input.pool, school, plan, listCents, str(input.body.coupon ?? input.body.promoCode ?? input.body.code, 40));
+  const afterCoupon = Math.max(0, listCents - coupon.cents);
   const intro = await introSetting(input.pool as unknown as Queryable, school);
-  const introEligible = intro.on && introPlan(String(plan.name), afterFamily, String(plan.program || ''));
-  const verified = introEligible ? await verifiedIntro(input.pool, school, plan, afterFamily, input.body) : 0;
-  const introOffer = introEligible ? Math.min(intro.amountCents, afterFamily) : 0;
+  const introEligible = intro.on && introPlan(String(plan.name), afterCoupon, String(plan.program || ''));
+  const introOffer = introEligible ? Math.min(intro.amountCents, afterCoupon) : 0;
   return {
     school,
     planId: String(plan.id),
@@ -148,45 +154,33 @@ export async function quotePublicEnrollment(input: {
     interval: String(plan.interval),
     pays: payWords(String(plan.interval)),
     listCents,
-    couponCode: code || null,
-    couponCents,
-    couponLabel: couponLabel || null,
-    familyDiscountCents: family.cents,
-    familyDiscountPercent: family.percent,
-    introCreditCents: verified,
+    couponCode: coupon.code || null,
+    couponCents: coupon.cents,
+    couponLabel: coupon.label || null,
+    couponId: coupon.id || null,
+    familyDiscountCents: 0,
+    familyDiscountPercent: 0,
+    introCreditCents: 0,
     introOfferCents: introOffer,
-    introCreditApplies: verified > 0 ? 'verified' : introEligible ? 'same_day' : 'none',
-    dueTodayCents: Math.max(0, afterFamily - verified),
-    dueIfIntroTodayCents: Math.max(0, afterFamily - introOffer),
+    introCreditApplies: introEligible ? 'same_day' : 'none',
+    dueTodayCents: afterCoupon,
+    dueIfIntroTodayCents: Math.max(0, afterCoupon - introOffer),
     charged: false,
   };
 }
 
-async function familyDiscount(db: Sql, school: string, email: string, amountCents: number): Promise<{ cents: number; percent: number }> {
-  if (!email.includes('@') || amountCents <= 0) return { cents: 0, percent: 0 };
-  const rule = (await db.query(
-    `select percent_off, starts_at_member from family_discount_rules where location_id = $1`,
-    [school],
-  )).rows[0] as { percent_off?: number; starts_at_member?: number } | undefined;
-  if (!rule) return { cents: 0, percent: 0 };
-  const family = (await db.query(
-    `select gf.family_id
-       from guardians g join guardian_families gf on gf.guardian_id = g.id
-      where lower(g.email) = $1 or lower(g.email_2) = $1 or lower(g.secondary_email) = $1
-      limit 1`,
-    [email],
-  )).rows[0] as { family_id?: string } | undefined;
-  if (!family?.family_id) return { cents: 0, percent: 0 };
-  const count = Number((await db.query(
-    `select count(*)::int as n from memberships
-      where family_id = $1 and location_id = $2 and status::text in ('active', 'hold', 'pending_cancel', 'past_due')`,
-    [family.family_id, school],
-  )).rows[0]?.n || 0);
-  const rank = count + 1;
-  const starts = Number(rule.starts_at_member) || 3;
-  const percent = Number(rule.percent_off) || 0;
-  if (rank < starts || percent <= 0) return { cents: 0, percent: 0 };
-  return { cents: Math.min(amountCents, Math.round(amountCents * percent / 100)), percent };
+async function couponOff(pool: SqlPool, school: string, plan: PlanRow, listCents: number, code: string): Promise<{ id: string; code: string; cents: number; label: string }> {
+  if (!code) return { id: '', code: '', cents: 0, label: '' };
+  const catalog = (await loadDiscounts(pool as unknown as Queryable, { locationId: school, code }))
+    .filter(row => row.trigger === 'code');
+  const priced = applyDiscounts({
+    lines: [{ lineId: 'tuition', kind: 'membership', program: String(plan.program), planId: String(plan.id), amountCents: listCents }],
+    locationId: school,
+    code,
+  }, { on: chicagoToday(), customerStatus: 'new' }, catalog);
+  const applied = priced.applied.find(row => row.code && row.code.toUpperCase() === code.toUpperCase());
+  if (!applied) throw new CrmError(422, 'bad_coupon', 'That coupon code is not available for this membership.');
+  return { id: applied.discountId, code, cents: priced.discountCents, label: applied.label };
 }
 
 async function verifiedIntro(pool: SqlPool, school: string, plan: PlanRow, amountCents: number, body: Record<string, unknown>): Promise<number> {
@@ -222,6 +216,32 @@ function birthOf(body: Record<string, unknown>): string | null {
   return `${year}-01-01`;
 }
 
+/** Next bill is one full period after today. Paid through is the day before that bill. */
+export function firstPeriodDates(today: string, interval: string): { nextBillOn: string; paidThroughOn: string } {
+  const cadence = (cadenceOf(interval) || interval) as Cadence;
+  const nextBillOn = stepCadence(today, cadence);
+  return { nextBillOn, paidThroughOn: addDays(nextBillOn, -1) };
+}
+
+async function existingFamilyEmail(db: Sql, email: string): Promise<boolean> {
+  const row = (await db.query(
+    `select gf.family_id
+       from guardians g join guardian_families gf on gf.guardian_id = g.id
+      where lower(g.email) = $1 or lower(g.email_2) = $1 or lower(g.secondary_email) = $1
+      limit 1`,
+    [email],
+  )).rows[0];
+  return Boolean(row?.family_id);
+}
+
+/** Published membership waiver for this school. */
+export async function loadMembershipWaiver(db: Sql, school: string): Promise<WaiverTemplate> {
+  const templates = await loadWaiverText(db, school);
+  const wanted = templates.find(row => row.code === 'lvlup_membership') || templates[0];
+  if (!wanted || !wanted.versions.length) throw new CrmError(404, 'waiver_missing', 'The membership waiver is not ready yet.');
+  return wanted;
+}
+
 export async function handlePublicEnrollAccept(input: {
   search: URLSearchParams;
   pool: SqlPool;
@@ -229,10 +249,10 @@ export async function handlePublicEnrollAccept(input: {
 }): Promise<{ status: number; body: unknown }> {
   const school = str(input.search.get('school') || input.search.get('locationId'), 40);
   if (!isLocationId(school)) throw new CrmError(400, 'bad_location', 'Please choose a school.');
-  // Public Accept.js keys only. The transaction key never leaves the Worker.
   const { loadAcceptPublicConfig } = await import('./staff-payment-vault.ts');
   const config = await loadAcceptPublicConfig(input.pool as unknown as Sql, input.env, school);
   const environment = config.environment === 'live' ? 'live' : 'sandbox';
+  const checkoutEnabled = await publicEnrollCheckoutEnabled(input.pool);
   return {
     status: 200,
     body: {
@@ -241,7 +261,7 @@ export async function handlePublicEnrollAccept(input: {
       apiLoginId: config.clientKeyConfigured ? config.apiLoginId : '',
       clientKey: config.clientKeyConfigured ? config.clientKey : '',
       clientKeyConfigured: config.clientKeyConfigured,
-      checkoutEnabled: publicEnrollCheckoutEnabled(input.env),
+      checkoutEnabled,
       message: config.clientKeyConfigured ? null : 'Card entry is not set up for this school yet.',
       charged: false,
     },
@@ -257,7 +277,7 @@ export async function handlePublicEnrollQuote(input: {
   const ip = String(input.clientIp || '');
   if (ip && ip !== WEBSITE_PROXY_IP) await assertRateLimit(input.pool as unknown as Sql, input.env, { ip, endpoint: 'enroll' });
   const quote = await quotePublicEnrollment({ body: input.body, pool: input.pool });
-  return { status: 200, body: { ...quote, checkoutEnabled: publicEnrollCheckoutEnabled(input.env), charged: false } };
+  return { status: 200, body: { ...quote, checkoutEnabled: await publicEnrollCheckoutEnabled(input.pool), charged: false } };
 }
 
 export async function handlePublicEnrollCheckout(input: {
@@ -278,7 +298,7 @@ export async function handlePublicEnrollCheckout(input: {
   if (!str(input.body.guardianName ?? input.body.name, 160)) throw new CrmError(400, 'bad_guardian', 'Please enter your name.');
   if (!str(input.body.childName, 160)) throw new CrmError(400, 'bad_student', 'Please enter the student’s name.');
 
-  if (!publicEnrollCheckoutEnabled(input.env)) {
+  if (!(await publicEnrollCheckoutEnabled(input.pool))) {
     return {
       status: 200,
       body: {
@@ -294,28 +314,39 @@ export async function handlePublicEnrollCheckout(input: {
   const key = str(input.body.idempotencyKey, 80);
   if (key.length < 8) throw new CrmError(400, 'idempotency_required', 'Please try that enrollment again.');
   const prior = await readCheckout(input.pool, key);
-  if (prior) return replayCheckout(prior);
+  if (prior && prior.status !== 'declined') return replayCheckout(prior);
 
-  const waiver = assertWaiver(input.body, Number(str(input.body.childAge, 3)));
+  const waiver = await assertWaiver(input.pool, String(quote.school), input.body, Number(str(input.body.childAge, 3)));
+  if (await existingFamilyEmail(input.pool as unknown as Sql, email)) {
+    throw new CrmError(409, 'sign_in_required', 'This enrollment cannot add a student to an existing family. Sign in to the member portal, or ask the school.');
+  }
   const opaque = readOpaqueData(input.body);
-  const due = Number(quote.dueTodayCents) || 0;
-  await claimCheckout(input.pool, key, String(quote.school), email, due);
+  const plan = await loadPublicPlan(input.pool as unknown as Sql, String(quote.school), String(quote.planId));
+  const afterCoupon = Math.max(0, Number(quote.listCents) - Number(quote.couponCents || 0));
+  const introCreditCents = await verifiedIntro(input.pool, String(quote.school), plan, afterCoupon, input.body);
+  const due = Math.max(0, afterCoupon - introCreditCents);
+  const chargedQuote = { ...quote, introCreditCents, dueTodayCents: due, introCreditApplies: introCreditCents > 0 ? 'verified' : quote.introCreditApplies };
+  await claimCheckout(input.pool, key, String(quote.school), email, due, prior?.status === 'declined');
 
-  const gateway = checkoutGateway(input.env);
-  let charged = false;
   let transactionId = '';
+  let charged = false;
   try {
     const saved = await completeEnrollment({
       pool: input.pool,
       body: input.body,
-      quote,
+      quote: chargedQuote,
       email,
       opaque,
       waiver,
-      gateway,
+      env: input.env,
       vault: input.vault,
       charge: input.charge,
       key,
+      onCharged: async (id) => {
+        transactionId = id;
+        charged = true;
+        await markCharged(input.pool, key, id);
+      },
     });
     charged = saved.charged;
     transactionId = saved.transactionId;
@@ -324,20 +355,33 @@ export async function handlePublicEnrollCheckout(input: {
       persisted: true,
       charged,
       transactionId: transactionId || null,
-      quote,
+      quote: chargedQuote,
       message: charged ? 'Enrollment is complete.' : 'Enrollment is saved. The first payment was $0.',
     };
     await finishCheckout(input.pool, key, 'charged', body, transactionId);
     return { status: 201, body };
   } catch (err) {
     const code = err instanceof CrmError ? err.code : '';
+    if (transactionId) {
+      const body = {
+        enabled: true,
+        persisted: false,
+        charged: true,
+        reconcile: true,
+        transactionId,
+        quote: chargedQuote,
+        message: 'The payment went through, but enrollment was not saved. Do not pay again. The school will finish this enrollment.',
+      };
+      await finishCheckout(input.pool, key, 'reconcile', body, transactionId);
+      return { status: 202, body };
+    }
     if (code === 'gateway_unreachable' || code === 'gateway_http_error' || code === 'gateway_bad_response') {
-      const body = { enabled: true, persisted: false, charged: false, unclear: true, quote, message: 'The payment answer did not come back. Do not pay again. The school will confirm whether it went through.' };
+      const body = { enabled: true, persisted: false, charged: false, unclear: true, quote: chargedQuote, message: 'The payment answer did not come back. Do not pay again. The school will confirm whether it went through.' };
       await finishCheckout(input.pool, key, 'unclear', body, '');
       return { status: 202, body };
     }
     if (code === 'charge_declined') {
-      const body = { enabled: true, persisted: false, charged: false, declined: true, quote, message: 'The card was declined. Nothing was enrolled.' };
+      const body = { enabled: true, persisted: false, charged: false, declined: true, quote: chargedQuote, message: 'The card was declined. Nothing was enrolled. You can try a different card.' };
       await finishCheckout(input.pool, key, 'declined', body, '');
       return { status: 402, body };
     }
@@ -346,18 +390,13 @@ export async function handlePublicEnrollCheckout(input: {
   }
 }
 
-export type CheckoutGateway = {
-  vault?: typeof attemptCreateProfile;
-  charge?: typeof attemptCharge;
-};
-
-function checkoutGateway(env: PublicCheckoutEnv): ChargeEnv {
-  // The checkout switch is the only new gate. The school's existing gateway mode decides sandbox or live.
-  return { ...env, BILLING_CHARGES_ENABLED: '1' };
-}
-
-function assertWaiver(body: Record<string, unknown>, age: number): { signer: string; guardian: string; relationship: string; minor: boolean } {
+async function assertWaiver(pool: SqlPool, school: string, body: Record<string, unknown>, age: number): Promise<{ signer: string; guardian: string; relationship: string; minor: boolean; versionId: string; versionNumber: number; text: string; title: string }> {
+  const template = await loadMembershipWaiver(pool as unknown as Sql, school);
+  if (isExampleText(template)) throw new CrmError(409, 'example_waiver', 'The membership waiver is not ready to sign yet.');
+  const version = template.versions.at(-1)!;
   const waiver = body.waiver && typeof body.waiver === 'object' ? body.waiver as Record<string, unknown> : {};
+  const sent = str(waiver.versionId, 80);
+  if (!sent || sent !== version.id) throw new CrmError(409, 'waiver_changed', 'The waiver wording changed. Open it again before signing.');
   if (waiver.agreed !== true && waiver.consentAccepted !== true) throw new CrmError(400, 'waiver_required', 'Please sign the membership waiver.');
   const signer = str(waiver.signature ?? waiver.typedName ?? waiver.signerName, 120);
   if (signer.split(/\s+/).length < 2) throw new CrmError(400, 'waiver_required', 'Please type the signer’s first and last name.');
@@ -368,7 +407,7 @@ function assertWaiver(body: Record<string, unknown>, age: number): { signer: str
     if (guardian.split(/\s+/).length < 2) throw new CrmError(400, 'guardian_required', 'A parent or guardian must sign for a minor.');
     if (!['Parent', 'Guardian', 'Grandparent'].includes(relationship)) throw new CrmError(400, 'guardian_required', 'Choose how the signer is related.');
   }
-  return { signer, guardian, relationship, minor };
+  return { signer, guardian, relationship, minor, versionId: version.id, versionNumber: version.number, text: version.body, title: template.title };
 }
 
 async function completeEnrollment(input: {
@@ -377,11 +416,12 @@ async function completeEnrollment(input: {
   quote: Record<string, unknown>;
   email: string;
   opaque: { dataDescriptor: string; dataValue: string };
-  waiver: { signer: string; guardian: string; relationship: string; minor: boolean };
-  gateway: ChargeEnv;
+  waiver: { signer: string; guardian: string; relationship: string; minor: boolean; versionId: string; versionNumber: number; text: string; title: string };
+  env: PublicCheckoutEnv;
   vault?: typeof attemptCreateProfile;
   charge?: typeof attemptCharge;
   key: string;
+  onCharged: (transactionId: string) => Promise<void>;
 }): Promise<{ charged: boolean; transactionId: string }> {
   const school = String(input.quote.school);
   const guardian = splitName(str(input.body.guardianName ?? input.body.name, 160));
@@ -390,96 +430,140 @@ async function completeEnrollment(input: {
   const today = chicagoToday();
   const due = Number(input.quote.dueTodayCents) || 0;
   const merchant = merchantAccountFor(school).merchantLocationId;
-
-  const linked = await withTx(input.pool, async client => {
-    await client.query(`select pg_advisory_xact_lock(hashtext($1))`, ['public-enroll:' + input.email]);
-    const familyId = await linkPublicFamily(client, { first: guardian.firstName, last: guardian.lastName, email: input.email });
-    const student = await saveStudent(client, familyId, school, { first: child.firstName, last: child.lastName || guardian.lastName, birthDate });
-    if (student.enrolledAt) throw new CrmError(409, 'already_member', 'That student already has a membership. Please contact the school.');
-    return { familyId, memberId: student.memberId };
-  });
+  const merchantCustomerId = ('en' + input.key.replace(/[^a-zA-Z0-9]/g, '')).slice(0, 20);
 
   const vault = input.vault || attemptCreateProfile;
-  const profile = await vault(input.gateway, {
+  const profile = await vault(input.env, {
     opaqueData: input.opaque,
     locationId: school,
     merchantLocationId: merchant,
     email: input.email,
-    description: `enroll ${linked.familyId}`,
-    merchantCustomerId: linked.familyId.replace(/-/g, '').slice(0, 20),
+    description: `enroll ${input.key}`.slice(0, 40),
+    merchantCustomerId,
   });
-  if (!profile.customerPaymentProfileId) throw new CrmError(502, 'vault_failed', 'The card could not be saved.');
-  await withTx(input.pool, tx => storeVaultedProfile(tx, {
-    familyId: linked.familyId,
-    merchantLocationId: merchant,
-    customerProfileId: profile.customerProfileId,
-    paymentProfileId: profile.customerPaymentProfileId,
-    methodType: 'card',
-    environment: profile.mode,
-    isDefault: true,
-  }));
+  const paymentProfileId = profile.customerPaymentProfileId;
+  if (!paymentProfileId) throw new CrmError(502, 'vault_failed', 'The card could not be saved.');
 
   let transactionId = '';
   if (due > 0) {
     const charge = input.charge || attemptCharge;
-    const paid = await charge(input.gateway, {
-      customerProfileId: profile.customerProfileId,
-      paymentProfileId: profile.customerPaymentProfileId,
-      amountCents: due,
-      invoiceNumber: ('en' + input.key).slice(0, 20),
-      locationId: school,
-      merchantLocationId: merchant,
-    });
+    let paid;
+    try {
+      paid = await charge(input.env, {
+        customerProfileId: profile.customerProfileId,
+        paymentProfileId,
+        amountCents: due,
+        invoiceNumber: ('en' + input.key).slice(0, 20),
+        locationId: school,
+        merchantLocationId: merchant,
+      });
+    } catch (err) {
+      if (err instanceof CrmError && err.code === 'charge_declined') throw err;
+      throw err;
+    }
     if (!paid.approved) throw new CrmError(402, 'charge_declined', 'The card was declined. Nothing was enrolled.');
     transactionId = String(paid.transactionId || '');
+    if (!transactionId) throw new CrmError(502, 'gateway_bad_response', 'The payment answer did not come back.');
+    await input.onCharged(transactionId);
   }
 
   await withTx(input.pool, async client => {
+    await client.query(`select pg_advisory_xact_lock(hashtext($1))`, ['public-enroll:' + input.email]);
+    if (await existingFamilyEmail(client, input.email)) {
+      throw new CrmError(409, 'sign_in_required', 'This enrollment cannot add a student to an existing family. Sign in to the member portal, or ask the school.');
+    }
+    const familyId = await createPublicFamily(client, { first: guardian.firstName, last: guardian.lastName, email: input.email });
+    const student = await saveStudent(client, familyId, school, { first: child.firstName, last: child.lastName || guardian.lastName, birthDate });
+    if (student.enrolledAt) throw new CrmError(409, 'already_member', 'That student already has a membership. Please contact the school.');
+    await storeVaultedProfile(client, {
+      familyId,
+      merchantLocationId: merchant,
+      customerProfileId: profile.customerProfileId,
+      paymentProfileId,
+      methodType: 'card',
+      environment: profile.mode,
+      isDefault: true,
+    });
     const plan = await loadPublicPlan(client, school, String(input.quote.planId));
+    const dates = firstPeriodDates(today, String(plan.interval));
     const membershipId = String((await client.query(
-      `insert into memberships (family_id, location_id, plan_id, status, biller, started_on, anchor_on, next_bill_on, discount_bps)
-       values ($1, $2, $3, 'active', 'lvlup', $4::date, $4::date, $4::date, 0) returning id`,
-      [linked.familyId, school, plan.id, today],
+      `insert into memberships (family_id, location_id, plan_id, status, biller, started_on, anchor_on, next_bill_on, paid_through_on, discount_bps)
+       values ($1, $2, $3, 'active', 'lvlup', $4::date, $4::date, $5::date, $6::date, 0) returning id`,
+      [familyId, school, plan.id, today, dates.nextBillOn, dates.paidThroughOn],
     )).rows[0].id);
-    await client.query(`insert into membership_members (membership_id, member_id) values ($1, $2)`, [membershipId, linked.memberId]);
+    await client.query(`insert into membership_members (membership_id, member_id) values ($1, $2)`, [membershipId, student.memberId]);
     const scheduleCents = Math.max(0, Number(input.quote.listCents) - Number(input.quote.familyDiscountCents || 0));
-    await ensureBillingSchedule(client, { membershipId, amountCents: scheduleCents, cadence: String(plan.interval), firstBillOn: today });
+    await ensureBillingSchedule(client, { membershipId, amountCents: scheduleCents, cadence: String(plan.interval), firstBillOn: dates.nextBillOn });
+    if (due > 0) {
+      await saveLedger(client, {
+        membershipId,
+        locationId: school,
+        dueOn: today,
+        invoiceNumber: ('en' + input.key).slice(0, 20),
+      }, { status: 'charged', amountCents: due, transactionId });
+    }
+    if (Number(input.quote.couponCents) > 0 && input.quote.couponId) {
+      await redeemCoupon(client, String(input.quote.couponId), familyId, student.memberId, school, input.key, Number(input.quote.couponCents));
+    }
     if (Number(input.quote.introCreditCents) > 0) {
       const ask: IntroAsk = {
         locationId: school, planName: plan.name, program: plan.program, amountCents: scheduleCents,
-        memberId: linked.memberId, familyId: linked.familyId, guardianEmail: input.email,
+        memberId: student.memberId, familyId, guardianEmail: input.email,
         child: { first: child.firstName, last: child.lastName, birthDate },
         leadId: null, requestId: null, answer: null, who: 'parent', now: new Date(), onlyStudent: true,
       };
       const answer = await decideIntro(client, ask, Number(input.quote.introCreditCents));
-      await giveIntroCredit(client, answer, ask, { memberId: linked.memberId, familyId: linked.familyId, membershipId, firstPaymentOn: today, hasSchedule: true, by: 'website' });
+      await giveIntroCredit(client, answer, ask, { memberId: student.memberId, familyId, membershipId, firstPaymentOn: today, hasSchedule: true, by: 'website' });
       await client.query(
         `update tuition_credits set remaining_cents = greatest(0, remaining_cents - $2)
           where id = (select credit_id from intro_credits where membership_id = $1)`,
         [membershipId, Number(input.quote.introCreditCents)],
       );
     }
+    const guardianId = String((await client.query(
+      `select guardian_id from guardian_families where family_id = $1 limit 1`,
+      [familyId],
+    )).rows[0]?.guardian_id || '');
     await client.query(
-      `insert into waivers (family_id, member_id, location_id, waiver_version, signed_on, minor)
-       values ($1, $2, $3, $4, $5::date, $6)`,
-      [linked.familyId, linked.memberId, school, str((input.body.waiver as Record<string, unknown> | undefined)?.versionId, 80) || 'lvlup_membership', today, input.waiver.minor],
+      `insert into waivers (family_id, member_id, location_id, signer_guardian_id, waiver_version, signed_on, minor)
+       values ($1, $2, $3, $4, $5, $6::date, $7)`,
+      [familyId, student.memberId, school, guardianId || null, input.waiver.versionId, today, input.waiver.minor],
     );
-    if (transactionId) {
-      await client.query(`update memberships set paid_through_on = $2::date where id = $1`, [membershipId, today]);
-    }
+    await client.query(
+      `insert into member_documents (family_id, member_id, kind, title, signed_on, signer_guardian_id, minor)
+       values ($1, $2, 'waiver', $3, $4::date, $5, $6)`,
+      [familyId, student.memberId, `${input.waiver.title}: ${input.waiver.signer}${input.waiver.minor ? ` / ${input.waiver.guardian} (${input.waiver.relationship})` : ''}`, today, guardianId || null, input.waiver.minor],
+    );
   });
   return { charged: due > 0, transactionId };
 }
 
-async function linkPublicFamily(client: Sql, guardian: { first: string; last: string; email: string }): Promise<string> {
-  const found = (await client.query(
-    `select gf.family_id from guardians g
-       join guardian_families gf on gf.guardian_id = g.id
-      where lower(g.email) = $1 or lower(g.email_2) = $1 or lower(g.secondary_email) = $1
-      limit 1`,
-    [guardian.email],
-  )).rows[0] as { family_id?: string } | undefined;
-  if (found?.family_id) return String(found.family_id);
+async function redeemCoupon(client: Sql, discountId: string, familyId: string, memberId: string, school: string, cartRef: string, appliedCents: number): Promise<void> {
+  const locked = (await client.query(
+    `select id, usage_limit_total, usage_limit_per_customer from discount_definitions where id = $1 for update`,
+    [discountId],
+  )).rows[0] as { usage_limit_total?: number | null; usage_limit_per_customer?: number | null } | undefined;
+  if (!locked) throw new CrmError(422, 'bad_coupon', 'That coupon code is not available for this membership.');
+  if (locked.usage_limit_total != null) {
+    const used = Number((await client.query(
+      `select count(*)::int as n from discount_redemptions where discount_id = $1 and status in ('applied', 'scheduled')`,
+      [discountId],
+    )).rows[0]?.n || 0);
+    if (used >= Number(locked.usage_limit_total)) throw new CrmError(422, 'coupon_used', 'That coupon code is not available for this membership.');
+  }
+  if (locked.usage_limit_per_customer != null) {
+    const used = Number((await client.query(
+      `select count(*)::int as n from discount_redemptions where discount_id = $1 and family_id = $2 and status in ('applied', 'scheduled')`,
+      [discountId, familyId],
+    )).rows[0]?.n || 0);
+    if (used >= Number(locked.usage_limit_per_customer)) throw new CrmError(422, 'coupon_used', 'That coupon code is not available for this membership.');
+  }
+  await recordRedemption(client, {
+    discountId, familyId, memberId, locationId: school, cartRef, appliedCents, status: 'applied',
+  });
+}
+
+async function createPublicFamily(client: Sql, guardian: { first: string; last: string; email: string }): Promise<string> {
   const guardianId = String((await client.query(
     `insert into guardians (email, first_name, last_name) values ($1, $2, $3) returning id`,
     [guardian.email, guardian.first || null, guardian.last || null],
@@ -495,9 +579,7 @@ async function linkPublicFamily(client: Sql, guardian: { first: string; last: st
 export async function handlePublicEnrollWaiver(input: { search: URLSearchParams; pool: SqlPool }): Promise<{ status: number; body: unknown }> {
   const school = str(input.search.get('school'), 40);
   if (!isLocationId(school)) throw new CrmError(400, 'bad_location', 'Please choose a school.');
-  const templates = await loadWaiverText(input.pool as unknown as Sql);
-  const wanted = templates.find(row => row.code === 'lvlup_membership') || templates[0];
-  if (!wanted) throw new CrmError(404, 'waiver_missing', 'The membership waiver is not ready yet.');
+  const wanted = await loadMembershipWaiver(input.pool as unknown as Sql, school);
   const version = wanted.versions.at(-1)!;
   return {
     status: 200,
@@ -514,11 +596,11 @@ export async function handlePublicEnrollWaiver(input: { search: URLSearchParams;
   };
 }
 
-type CheckoutRow = { status: string; response: Record<string, unknown> | null };
+type CheckoutRow = { status: string; response: Record<string, unknown> | null; transaction_id?: string | null };
 
 async function readCheckout(pool: SqlPool, key: string): Promise<CheckoutRow | null> {
   try {
-    const row = (await pool.query(`select status, response from public_enroll_checkouts where idempotency_key = $1`, [key])).rows[0] as CheckoutRow | undefined;
+    const row = (await pool.query(`select status, response, transaction_id from public_enroll_checkouts where idempotency_key = $1`, [key])).rows[0] as CheckoutRow | undefined;
     return row || null;
   } catch {
     return null;
@@ -527,13 +609,23 @@ async function readCheckout(pool: SqlPool, key: string): Promise<CheckoutRow | n
 
 function replayCheckout(row: CheckoutRow): { status: number; body: unknown } {
   if (row.status === 'charged' && row.response) return { status: 200, body: { ...row.response, replayed: true } };
+  if (row.status === 'reconcile') return { status: 202, body: { ...(row.response || {}), reconcile: true, replayed: true, message: 'The payment went through, but enrollment was not saved. Do not pay again. The school will finish this enrollment.' } };
   if (row.status === 'unclear') return { status: 202, body: { ...(row.response || {}), unclear: true, replayed: true, message: 'The payment answer did not come back. Do not pay again. The school will confirm whether it went through.' } };
   if (row.status === 'pending') return { status: 409, body: { charged: false, message: 'This enrollment is already being processed.' } };
-  if (row.status === 'declined' && row.response) return { status: 402, body: { ...row.response, replayed: true } };
   return { status: 409, body: { charged: false, message: 'This enrollment was already tried. Start again if the school asks you to.' } };
 }
 
-async function claimCheckout(pool: SqlPool, key: string, school: string, email: string, amountCents: number): Promise<void> {
+async function claimCheckout(pool: SqlPool, key: string, school: string, email: string, amountCents: number, retryDecline: boolean): Promise<void> {
+  if (retryDecline) {
+    const again = await pool.query(
+      `update public_enroll_checkouts
+          set status = 'pending', amount_cents = $2, response = null, transaction_id = null, updated_at = now()
+        where idempotency_key = $1 and status = 'declined'
+        returning idempotency_key`,
+      [key, amountCents],
+    );
+    if (again.rowCount) return;
+  }
   const inserted = await pool.query(
     `insert into public_enroll_checkouts (idempotency_key, location_id, email, status, amount_cents)
      values ($1, $2, $3, 'pending', $4)
@@ -544,9 +636,18 @@ async function claimCheckout(pool: SqlPool, key: string, school: string, email: 
   if (!inserted.rowCount) throw new CrmError(409, 'checkout_replay', 'This enrollment is already being processed.');
 }
 
+async function markCharged(pool: SqlPool, key: string, transactionId: string): Promise<void> {
+  await pool.query(
+    `update public_enroll_checkouts set transaction_id = $2, updated_at = now() where idempotency_key = $1`,
+    [key, transactionId],
+  );
+}
+
 async function finishCheckout(pool: SqlPool, key: string, status: string, response: Record<string, unknown>, transactionId: string): Promise<void> {
   await pool.query(
-    `update public_enroll_checkouts set status = $2, response = $3::jsonb, transaction_id = nullif($4, ''), updated_at = now() where idempotency_key = $1`,
+    `update public_enroll_checkouts
+        set status = $2, response = $3::jsonb, transaction_id = coalesce(nullif($4, ''), transaction_id), updated_at = now()
+      where idempotency_key = $1`,
     [key, status, JSON.stringify(response), transactionId],
   );
 }

@@ -249,8 +249,7 @@ export type CrmRuntimeEnv = {
    *  writes nothing; on creates a member + membership from the person's own attended trial
    *  and sandbox-vaults the card. Never charges; the live gateway is always refused. */
   PUBLIC_ENROLL_ENABLED?: string;
-  /** Public membership checkout with Accept.js. Off quotes and does not charge. On still refuses the live gateway. */
-  PUBLIC_ENROLL_CHECKOUT_ENABLED?: string;
+  /** Public membership checkout with Accept.js. The switch is crm_feature_flags.public_enroll_checkout, default off. Charging still needs BILLING_CHARGES_ENABLED and the school's gateway mode. */
   /** Public class grid for lvlupma.com/schedule. Off returns hours only. */
   PUBLIC_SCHEDULE_ENABLED?: string;
   /** Printable Go Ninja class list. Off returns the unpublished payload. */
