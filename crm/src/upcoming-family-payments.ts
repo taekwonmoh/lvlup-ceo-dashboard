@@ -18,7 +18,7 @@ import { planBillingRun, type PlanLine, type PlanReason } from './billing-plan.t
 import { addDays } from './billing.ts';
 import type { ChargeEnv } from './charge-gate.ts';
 import { asDay, chicagoToday } from './dates.ts';
-import { sharedBills } from './family-payment-history.ts';
+import { householdIds, sharedBills } from './family-payment-history.ts';
 import type { Queryable } from './payment-link.ts';
 import type { FamilyMethod } from './payment-method-service.ts';
 import { savedMethodLabel } from './pos-method.ts';
@@ -67,10 +67,16 @@ export type CardProblem = {
   /** The next payment that needs a working card. Null when this page cannot say. */
   nextOn: string | null;
   nextCents: number | null;
-  /** declined: when it did not go through, how much, and the day it is tried again. */
+  /** declined: the last try that did not go through, and how much was tried then. */
   declinedOn: string | null;
   declinedCents: number | null;
+  /** Set only when that day's run really tries it again, with what it will take then. */
   retryOn: string | null;
+  retryCents: number | null;
+  /** What happens to a declined payment now. new_card: nothing, until a card that works is saved. Null when this page cannot say. */
+  then: 'try_again' | 'new_card' | 'school' | null;
+  /** First names, when the try was on a card that is not this family's. The student was in another household then. */
+  who: string;
 };
 
 export type FamilyPlace = { familyId: string; schoolId: string };
@@ -85,7 +91,9 @@ const PAST = new Set<PlanReason | null>(['before_start', 'older_period', 'late',
 /** This plan has no more payments. */
 const OVER = new Set<PlanReason | null>(['cancelled', 'replaced', 'trial', 'no_active_student']);
 /** A payment that was tried and did not go through, and a working card would settle it. */
-const NEEDS_CARD = new Set<PlanReason | null>([null, 'retry_later', 'declined', 'charge_error', 'record_not_found', 'answered_not_charged', 'late', 'no_saved_method', 'card_expired', 'no_default_method', 'payment_returned']);
+const NEEDS_CARD = new Set<PlanReason | null>([null, 'retry_later', 'over_day_cap', 'declined', 'charge_error', 'record_not_found', 'answered_not_charged', 'late', 'no_saved_method', 'card_expired', 'no_default_method', 'payment_returned']);
+/** The next try cannot be made, and a new card changes that. */
+const NO_CARD = new Set<PlanReason | null>(['no_saved_method', 'card_expired', 'no_default_method']);
 const WHY: Partial<Record<PlanReason, UpcomingLine['why']>> = { card_expired: 'expired', no_default_method: 'choose' };
 
 const RECURRING = `('weekly', 'every_2_weeks', 'every_4_weeks', 'monthly', 'every_6_months', 'yearly')`;
@@ -154,6 +162,9 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
     [families, today],
   )).rows.map(row => ({ familyId: String(row.family_id), schoolId: String(row.location_id) }));
   const names = new Map((await db.query(`/* upcoming */ select id::text as id, first_name from members where family_id = any($1::uuid[])`, [families])).rows.map(row => [String(row.id), String(row.first_name || '')]));
+  /** For each declined bill: the day it is tried again, or why nothing is tried on that day. */
+  const tries = new Map<string, { on: string; cents: number }>();
+  const stuck = new Map<string, PlanReason | null>();
   const whoIs = (ids: string[]) => ids.map(id => names.get(id)).filter(Boolean).sort().join(' and ');
 
   for (const familyId of families) {
@@ -200,7 +211,10 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
       if (line.blockedBy || line.deskOnly) found.push(unknownPayment(place, base.who, base.plan));
       // The school's daily limit is about how much is sent in one morning. The bill is due that day all the
       // same. One that has already waited since an earlier day may need a person, so no day is promised.
-      else if (line.action === 'charge' || (line.reason === 'over_day_cap' && line.billOn >= today)) found.push({ kind: 'charge', ...base });
+      else if (line.action === 'charge' || (line.reason === 'over_day_cap' && (line.kind === 'retry' ? line.retryOn! : line.billOn) >= today)) {
+        found.push({ kind: 'charge', ...base });
+        if (line.itemId) tries.set(line.itemId, { on, cents: line.totalCents });
+      }
       else if (line.reason === 'account_credit') found.push({ kind: 'covered', ...base, amountCents: 0, feeCents: 0, method: '', methodId: null });
       else if (line.reason === 'pays_in_person') found.push({ kind: 'in_person', ...base, method: '', methodId: null, feeCents: 0, amountCents: line.tuitionCents });
       else if (line.action === 'no_method') found.push({ kind: 'no_card', ...base, why: WHY[line.reason!] || 'none' });
@@ -222,7 +236,8 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
       for (const line of await plan(on)) {
         if (only && line.scheduleId !== only) continue;
         if (line.kind === 'retry') {
-          if (line.action === 'charge') add(line, on);
+          if (line.retryOn && line.retryOn <= on && !stuck.has(line.itemId!)) stuck.set(line.itemId!, line.reason);
+          if (line.action === 'charge' || line.reason === 'over_day_cap') add(line, on);
           else if (line.action === 'settle' && line.reason === 'account_credit') add(line, on);
           // The family has a new card, and the tries by themselves are over.
           else if (line.newMethod && line.action === 'decide' && NEEDS_CARD.has(line.reason) && !answered.has(line.itemId!)) {
@@ -283,7 +298,7 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
       const base = { familyId: place.familyId, schoolId: place.schoolId, nextOn: next?.day ?? null, nextCents: next?.amountCents ?? null };
       const bad = failed.find(row => row.schoolId === place.schoolId);
       if (bad) {
-        found.push({ kind: 'declined', ...base, method: bad.method, methodId: bad.methodId, expMonth: null, expYear: null, declinedOn: bad.on, declinedCents: bad.cents, retryOn: bad.retryOn });
+        found.push({ kind: 'declined', ...base, method: bad.method, methodId: bad.methodId, expMonth: null, expYear: null, declinedOn: bad.on, declinedCents: bad.cents, retryOn: bad.again?.on ?? null, retryCents: bad.again?.cents ?? null, then: bad.then, who: bad.who });
         continue;
       }
       const stuck = dues.find(line => line.kind === 'no_card' && line.why === 'expired');
@@ -295,7 +310,7 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
       if (!old) continue;
       found.push({
         kind: old.expired ? 'expired' : 'expires_before_next', ...base, ...(stuck ? { nextOn: stuck.day, nextCents: stuck.amountCents } : {}),
-        method: savedMethodLabel(old.brand, old.last4, old.methodType), methodId: old.id, expMonth: old.expMonth, expYear: old.expYear, declinedOn: null, declinedCents: null, retryOn: null,
+        method: savedMethodLabel(old.brand, old.last4, old.methodType), methodId: old.id, expMonth: old.expMonth, expYear: old.expYear, declinedOn: null, declinedCents: null, retryOn: null, retryCents: null, then: null, who: '',
       });
     }
     return found;
@@ -305,25 +320,32 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
    * Payments that were really tried and did not go through: the same ones Failed payments counts as
    * declined (see `refused` in failed-payments.ts). Not one the cardholder disputed, not one GymDesk
    * may have, and not one the family has already saved another card for.
+   *
+   * The amount is the one that was tried. A credit added since only changes the next try. The card is
+   * named only when it is this family's: a student can have moved here after another household's was tried.
    */
   async function failedBills(mine: Schedule[]) {
     const open = !mine.length ? [] : (await db.query(
       `/* upcoming */
-       select i.id::text as id, i.location_id, i.bill_date::text as bill_date, i.first_failed_on::text as failed_on, i.total_cents, i.method_label, i.payment_profile_id::text as profile_id
+       select i.id::text as id, i.location_id, i.bill_date::text as bill_date, coalesce((i.attempted_at at time zone 'America/Chicago')::date, i.first_failed_on, i.bill_date)::text as tried_on, i.total_cents, i.method_label, i.payment_profile_id::text as profile_id,
+              exists (select 1 from payment_profiles pp where pp.id = i.payment_profile_id and (pp.family_id = any($2::uuid[])
+                or exists (select 1 from payment_profile_links ppl where ppl.profile_id = pp.id and ppl.family_id = any($2::uuid[])))) as ours
          from recurring_billing_items i
         where i.schedule_id = any($1::uuid[]) and (i.needs_staff or i.retry_on is not null)
           and ((i.status = 'declined' and i.reason is distinct from 'payment_disputed') or (i.status = 'error' and i.first_failed_on is not null))
         order by i.bill_date desc`,
-      [mine.map(row => row.id)],
+      [mine.map(row => row.id), await householdIds(db, families)],
     )).rows;
     if (!open.length) return [];
     const { lines } = await planBillingRun(db, { on: run, since: run, locationIds: [...LOCATION_IDS], scheduleIds: mine.map(row => row.id), env });
     return open.flatMap(row => {
       const line = lines.find(item => item.itemId === row.id);
       if (!line || line.action === 'settle' || line.gymdeskShows || line.gymdeskPaid.length || line.newMethod || !NEEDS_CARD.has(line.reason)) return [];
+      const again = tries.get(String(row.id)) || null, why = stuck.has(String(row.id)) ? stuck.get(String(row.id))! : line.reason;
       return [{
-        schoolId: String(row.location_id), on: asDay(row.failed_on) || String(row.bill_date), cents: line.totalCents || Number(row.total_cents), method: String(row.method_label || ''),
-        methodId: row.profile_id == null ? null : String(row.profile_id), retryOn: line.reason === 'retry_later' || line.action === 'charge' ? [line.retryOn || run, run].sort()[1] : null,
+        schoolId: String(row.location_id), on: asDay(row.tried_on)!, cents: Number(row.total_cents), again,
+        then: again ? 'try_again' as const : NO_CARD.has(why) ? 'new_card' as const : why === 'retry_later' ? null : 'school' as const,
+        ...(row.ours === true ? { method: String(row.method_label || ''), methodId: String(row.profile_id), who: '' } : { method: '', methodId: null, who: whoIs(line.memberIds) }),
       }];
     });
   }

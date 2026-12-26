@@ -7,6 +7,7 @@ import { chicagoToday } from '../src/dates.ts';
 import { addDays } from '../src/billing.ts';
 import type { Actor } from '../src/auth.ts';
 import { billedPlaces, upcomingPayments, type UpcomingLine } from '../src/upcoming-family-payments.ts';
+import { applyRealHouseholdOp } from '../src/profile-household-apply.ts';
 import { ENV, makeWorld, type Kid } from './billing-world.ts';
 
 let w: Awaited<ReturnType<typeof makeWorld>>;
@@ -255,6 +256,93 @@ test('a declined payment says when and how much, and goes away with a new card',
   await w.pool.query(`update recurring_billing_items set needs_staff = true, retry_on = null where schedule_id = $1`, [kid.schedule]);
   ({ lines, problems } = await page(kid));
   assert.deepEqual([problems, lines[0].kind, lines[0].day], [[], 'with_school', '2027-01-04']);
+});
+
+const household = (op: 'move' | 'merge', body: Record<string, unknown>) => applyRealHouseholdOp({
+  pool: w.pool as any, env: { PROFILE_EDIT_ENABLED: '1' } as any, op, body, actor: { role: 'admin', email: 'owner@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: true, platformRole: 'owner', exp: 9999999999 },
+});
+const told = (rows: Awaited<ReturnType<typeof page>>['problems']) => rows.map(row => [row.method, row.who, row.declinedCents, row.retryOn, row.retryCents, row.then]);
+/** Declined on Jan 4, and it is the next day. */
+async function declined(input: Parameters<typeof w.kid>[0] = {}) {
+  const kid = await w.kid({ name: 'Kai', dueOn: '2027-01-04', ...input });
+  w.answers.set(kid.profile, ['decline', 'decline', 'decline', 'decline']);
+  await w.at('2027-01-04').run();
+  w.at('2027-01-05');
+  return { kid, card: `Visa ending ${kid.profile.slice(-4)}` };
+}
+
+test('after a student is moved, the new household never sees the card the other one was declined on', async () => {
+  const today = chicagoToday();
+  await w.startOn('waunakee', addDays(today, -60));
+  const kid = await w.kid({ name: 'Kai', dueOn: today });
+  const next = await w.kid({ name: 'Mila', card: false, dueOn: addDays(today, 60) });
+  w.answers.set(kid.profile, ['decline']);
+  await w.at(today).run();
+  const profile = (await w.one('select id::text as id from payment_profiles where family_id = $1', [kid.family])).id;
+  await household('move', { memberId: kid.member, householdId: next.family });
+  const email = (await w.one('select g.email from guardians g join guardian_families gf on gf.guardian_id = g.id where gf.family_id = $1', [next.family])).email;
+  const login = w.login({ role: 'guardian', email, familyIds: [next.family], canFinance: false, platformRole: 'family' });
+  const cards = (await w.call(login, 'GET', '/v1/me/payment-methods')).body, history = (await w.call(login, 'GET', '/v1/me/billing')).body;
+  assert.deepEqual(told(cards.cardProblems), [['', 'Kai', 10000, null, null, 'new_card']]);
+  assert.equal(cards.cardProblems[0].methodId, null);
+  for (const answer of [cards, history]) for (const secret of [kid.profile, profile, `ending ${kid.profile.slice(-4)}`]) assert.ok(!JSON.stringify(answer).includes(secret), secret);
+});
+
+test('a card of a household that was merged into this one, or that two households share, is still named', async () => {
+  const { kid, card } = await declined();
+  const next = await w.kid({ card: false, dueOn: '2027-06-01' });
+  await household('merge', { sourceId: kid.family, targetId: next.family, confirm: true });
+  assert.deepEqual(told((await page({ ...kid, family: next.family })).problems), [[card, '', 10000, null, null, 'new_card']]);
+  await w.reset();
+  const shared = await declined(), other = await w.kid({ card: false, dueOn: '2027-06-01' });
+  await w.pool.query(`insert into payment_profile_links (profile_id, family_id, location_id, merchant_location_id) select id, $2, location_id, location_id from payment_profiles where family_id = $1`, [shared.kid.family, other.family]);
+  await household('move', { memberId: shared.kid.member, householdId: other.family });
+  assert.deepEqual(told((await page({ ...shared.kid, family: other.family })).problems), [[shared.card, '', 10000, '2027-01-07', 10000, 'try_again']]);
+});
+
+test('no new try is promised when no card can be tried that day, and none is made', async () => {
+  const late = await w.kid({ name: 'Kai', dueOn: '2027-01-30' });
+  await expires(late, 1, 2027);
+  w.answers.set(late.profile, ['decline']);
+  await w.at('2027-01-30').run();
+  w.at('2027-01-31');
+  assert.deepEqual(told((await page(late)).problems).map(row => row.slice(2)), [[10000, null, null, 'new_card']]);
+  await w.through('2027-01-31', '2027-02-10');
+  assert.equal(w.charges.length, 1);
+  // Once the day of that try is over, a new card does not bring it back. The school takes it from here.
+  assert.deepEqual(told((await page(late)).problems).map(row => row[5]), ['school']);
+  await w.reset();
+  // Staff took the only card off.
+  const off = await declined();
+  await w.pool.query('delete from payment_profiles where family_id = $1', [off.kid.family]);
+  assert.deepEqual(told((await page(off.kid)).problems), [['', 'Kai', 10000, null, null, 'new_card']]);
+  await w.card(off.kid.family, 'waunakee', '81990999');
+  assert.deepEqual((await page(off.kid)).lines[0].day, '2027-01-05', 'and a new card is tried on the next morning');
+});
+
+test('the warning says what was tried, and what the next try takes when that is different', async () => {
+  await w.pool.query('update merchant_accounts set pass_through = true');
+  const { kid, card } = await declined();
+  await credit(kid, 4000);
+  assert.deepEqual(told((await page(kid)).problems), [[card, '', 10300, '2027-01-07', 6180, 'try_again']]);
+  await w.through('2027-01-05', '2027-01-07');
+  assert.deepEqual(w.charges.map(charge => [charge.at, charge.cents]), [['2027-01-04', 10300], ['2027-01-07', 6180]]);
+  // That one was declined too. The day and the amount are the last try's.
+  w.at('2027-01-08');
+  const again = (await page(kid)).problems[0];
+  assert.deepEqual([again.declinedOn, again.declinedCents, again.then], ['2027-01-07', 6180, 'try_again']);
+  await w.pool.query('delete from payment_profiles where family_id = $1', [kid.family]);
+  assert.equal((await page(kid)).problems[0].declinedCents, 6180, 'the card fee stays in it when there is no card any more');
+});
+
+test('the school’s daily limit does not take a new try off the page', async () => {
+  const { kid } = await declined();
+  await w.pool.query('update merchant_accounts set billing_day_cap_cents = 100');
+  for (const day of ['2027-01-05', '2027-01-07']) {
+    w.at(day);
+    const { lines, problems } = await page(kid);
+    assert.deepEqual([lines[0].day, lines[0].again, problems[0]?.retryOn], ['2027-01-07', true, '2027-01-07'], day);
+  }
 });
 
 test('a disputed payment, and one GymDesk may have, are not the family’s card to fix', async () => {
