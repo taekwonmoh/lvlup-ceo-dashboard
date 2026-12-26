@@ -18,7 +18,7 @@
  */
 import type { Actor } from './auth.ts';
 import { fetchCustomerProfile, type SubmitChargeDeps } from './authorize.ts';
-import { schoolsCharging } from './billing-next-run.ts';
+import { schoolsCharging, schoolsTakenOver } from './billing-next-run.ts';
 import { findCardPayload } from './card-guard.ts';
 import type { attemptCreateProfile } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
@@ -141,6 +141,7 @@ async function wallet(pool: SqlPool, env: FlexiblePaymentsEnv, families: string[
   const db = readOnce(pool);
   // Schools move over from GymDesk one at a time.
   const drafting = await schoolsCharging(db, env, new Date());
+  const takenOver = await schoolsTakenOver(db);
   const draftsHere = places.length > 0 && places.every(place => drafting(place.schoolId));
   const methods = [];
   const here: Array<{ familyId: string; schoolId: string; methods: FamilyMethod[] }> = [];
@@ -190,7 +191,7 @@ async function wallet(pool: SqlPool, env: FlexiblePaymentsEnv, families: string[
     familyName: await familyNames(db, places),
     canEdit,
     tuitionDraftedHere: draftsHere,
-    notice: draftsHere ? null
+    notice: places.every(place => drafting(place.schoolId) || takenOver(place.schoolId)) ? null
       : 'Tuition may still be drafted from the payment method you gave the front desk before. Call the front desk if you need that changed now.',
   };
 }

@@ -12,7 +12,7 @@ import { lockDue } from './desk-due.ts';
 import { loadMoneyTaken } from './money-back.ts';
 import type { Queryable } from './payment-link.ts';
 import { recordGatewayPayment, type GatewayPayment } from './payments-ledger.ts';
-import { withTx, type Sql, type SqlPool } from './query.ts';
+import { FRESH, withTx, type Sql, type SqlPool } from './query.ts';
 import { savedReceipt } from './sale-receipt.ts';
 
 const dollars = (cents: number) => '$' + (cents / 100).toFixed(2);
@@ -21,7 +21,7 @@ const dollars = (cents: number) => '$' + (cents / 100).toFixed(2);
 async function withLedgerAnswer(db: Queryable, store: ClaimStore, claim: ClaimRecord): Promise<ClaimRecord> {
   if (claim.status !== 'pending' && claim.staffReason !== 'unconfirmed') return claim;
   const paid = (await db.query(
-    `select gateway_trans_id from manual_payments where claim_key = $1 and entry_type = 'payment' limit 1`, [claim.key],
+    `select gateway_trans_id from manual_payments where claim_key = $1 and entry_type = 'payment' ${FRESH} limit 1`, [claim.key],
   )).rows[0];
   if (!paid) return claim;
   const answer = {
@@ -44,7 +44,7 @@ export const itemList = (lines: Array<{ description?: string | null; qty?: numbe
 export async function earlierCash(db: Queryable, saleKey: string) {
   const rows = (await db.query(
     `select payment_ref, location_id, member_id, method, method_label, description, qty, tax_cents, total_cents
-       from manual_payments where claim_key = $1 and entry_type = 'payment' order by line_no`, [cashKey(saleKey)],
+       from manual_payments where claim_key = $1 and entry_type = 'payment' ${FRESH} order by line_no`, [cashKey(saleKey)],
   )).rows;
   if (!rows.length) return null;
   const sum = (field: string) => rows.reduce((total, row) => total + Number(row[field]), 0);
@@ -92,7 +92,7 @@ export const CARD_MAY_HAVE_PAID = `(c.status <> 'declined' or c.staff_reason = '
 export async function assertNoCardCharge(db: Queryable, saleKey: string): Promise<void> {
   const claim = (await db.query(
     `select c.status, c.amount_cents, c.invoice_number from billing_gateway_claims c
-      where c.idempotency_key = $1 and ${CARD_MAY_HAVE_PAID}`, [saleKey],
+      where c.idempotency_key = $1 and ${CARD_MAY_HAVE_PAID} ${FRESH}`, [saleKey],
   )).rows[0];
   if (!claim) return;
   if (claim.status === 'approved') {

@@ -33,7 +33,7 @@ import {
   type PaidPayment, type RefundDetail,
 } from './money-back.ts';
 import type { FollowUpDeps } from './payment-followup.ts';
-import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
+import { assertUuid, FRESH, withTx, type Sql, type SqlPool } from './query.ts';
 import { assertCanRefund, cardRefundsOffText, cardRefundsOn, type RefundEnv } from './refund-access.ts';
 import { emailRefundReceipt, receiptNumber, savedRefundReceipt, type ReceiptStatus } from './sale-receipt.ts';
 
@@ -122,10 +122,10 @@ const heldText = (paid: PaidPayment) => 'Authorize.net is holding this refund fo
 /** The same request again. It is answered from what was saved and nothing is sent. */
 async function replay(pool: Sql, paid: PaidPayment, claimKey: string, amountCents: number): Promise<RefundAnswer | null> {
   const claim = (await pool.query(
-    `select status, kind, amount_cents, staff_reason, gateway_trans_id, detail from billing_gateway_claims where idempotency_key = $1`, [claimKey])).rows[0];
+    `select status, kind, amount_cents, staff_reason, gateway_trans_id, detail from billing_gateway_claims where idempotency_key = $1 ${FRESH}`, [claimKey])).rows[0];
   const saved = (await pool.query(
     `select refund_of, max(gateway_trans_id) as gateway_trans_id, -sum(total_cents)::int as cents
-       from manual_payments where claim_key = $1 and entry_type <> 'payment' group by refund_of`, [claimKey])).rows[0];
+       from manual_payments where claim_key = $1 and entry_type <> 'payment' ${FRESH} group by refund_of`, [claimKey])).rows[0];
   if (!claim && !saved) return null;
   const same = claim
     ? (claim.detail as RefundDetail | null)?.refundOf === paid.paymentRef && Number(claim.amount_cents) === amountCents

@@ -112,7 +112,7 @@ The next morning, look at the log once: the daily jobs ran one time, at 6:00.
 **Leads**
 - They can cancel a class or close a day. Instructors, the front desk, and ops cannot.
 - They see payments, bills, and money pages only at schools where that is on for them. A family with a child at another school shows only this school's part.
-- Schedule shows which weekly classes run out, and where to keep them going.
+- Schedule shows which weekly classes run out. An owner turns on what keeps them going. Leads and the desk see if it is on.
 
 **Front desk**
 - Today opens the class that matters now, with its list. It stays put while children walk in and right after a tap.
@@ -123,7 +123,7 @@ The next morning, look at the log once: the daily jobs ran one time, at 6:00.
 - Today counts students who have been away 14 days and students with no class on record apart. The Members list has the same two lists. A student somebody snoozed or dismissed on the Retention Radar is not on Today.
 - When one desk takes a check-in back, an open class list at another desk shows it within a minute.
 - "First classes today" on Today, with Here, Did not come, and More.
-- Attendance totals can go down a little. "Undo" after a class started now means "Did not come".
+- Attendance totals can go down a little. "Undo" after a class started now means "Did not come". "Undo" beside "Did not come" puts back what was there: a check-in only if there was one, or if automatic check-in is on for that class.
 
 **Coaches**
 - The class list shows medical notes to every instructor at that school, first classes, waivers, and who has been away. No money, unless their login has it at that school.
@@ -157,7 +157,7 @@ All are off after the release. Each works for one school at a time.
 | Check students in when class starts | Settings, Class booking | Owner | First day January 2 |
 | Limit classes by membership | Settings, Memberships | Owner | Run `class-limits-check.sql`, check both lists, and read who it would stop. LVLUP only |
 | Take a new card at the register | Settings, Payments, Register | Owner | One school first |
-| Keep weekly classes going | Schedule, Weekly classes | Owner, lead, or ops | One school first. Verona after January 2. Shows only while `SCHEDULE_BUILDER_ENABLED` is `1` |
+| Keep weekly classes going | Schedule, Weekly classes | Owner | One school first. Verona after January 2. Shows only while `SCHEDULE_BUILDER_ENABLED` is `1` |
 | Party booking on goninja.net | Party board, Settings | Owner | Part of the party release |
 | Families can place their own hold | Settings, Memberships | Owner | Leave it closed. It waits for the shared-plan holds release |
 

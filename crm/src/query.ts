@@ -6,6 +6,9 @@ export type Sql = {
   release?: () => void;
 };
 
+/** SQL: always true. A query that asks now() is never answered from a kept copy, so an old answer cannot decide about money. */
+export const FRESH = 'and now() is not null';
+
 export type SqlPool = Sql & { connect: () => Promise<Sql> };
 
 export async function withTx<T>(pool: SqlPool, fn: (client: Sql) => Promise<T>): Promise<T> {

@@ -21,7 +21,7 @@ import type { ClaimStore } from './gateway-claim.ts';
 import { handleOneOffCharge } from './one-off-charge.ts';
 import type { FollowUpDeps } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
-import { assertUuid } from './query.ts';
+import { assertUuid, FRESH } from './query.ts';
 import { platformRoleOf } from './scope.ts';
 
 export function isPlanPaymentPath(method: string, parts: string[]): boolean {
@@ -139,7 +139,7 @@ export async function handlePlanPayments(input: {
     if (status === 'skipped' && !canTakePlanPayments(actor)) throw notOwedIsForLeads();
     if (status === 'paid') assertCanTakeCash(actor, 'Only an owner can mark this as paid by hand. Nothing was changed.');
     const open = await db.query(
-      `select 1 from billing_gateway_claims where idempotency_key like $1 and (status = 'pending' or staff_reason = 'unconfirmed') limit 1`, [`plan:${id}:%`]);
+      `select 1 from billing_gateway_claims where idempotency_key like $1 and (status = 'pending' or staff_reason = 'unconfirmed') ${FRESH} limit 1`, [`plan:${id}:%`]);
     if (open.rowCount) throw new CrmError(409, 'charge_unconfirmed', 'Authorize.net has not confirmed a charge for this payment. Look it up under Charges to check first.');
     await db.query(
       `with closed as (update installment_payments set status = $2, paid_on = case when $2 = 'paid' then $3::date end where id = $1 and status = 'scheduled' returning id)

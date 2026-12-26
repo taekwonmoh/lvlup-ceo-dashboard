@@ -535,6 +535,30 @@ test('a declined payment is still promised when the hold starts the day after it
   assert.deepEqual(w.charges.map(charge => [charge.at, charge.cents]), [['2027-01-12', 10000], ['2027-01-15', 10000]]);
 });
 
+test('no new try is promised while a hold is anywhere between the next run and that day', async () => {
+  for (const [from, to] of [['2027-01-14', '2027-01-14'], ['2027-01-10', '2027-01-14'], ['2027-01-15', '2027-01-20']]) {
+    await w.reset();
+    const kid = await w.kid({ name: 'Ada', dueOn: '2027-01-12' });
+    w.answers.set(kid.profile, ['decline']);
+    await w.at('2027-01-12').run();
+    await hold(kid, from, to);
+    const { lines, problems } = await page(w.at('2027-01-13') && kid);
+    const label = `${from} to ${to}`;
+    assert.deepEqual(lines.filter(line => line.again && line.kind === 'charge'), [], label);
+    assert.ok(lines.some(line => line.kind === 'unknown' && line.who === 'Ada'), `${label}: it is still owed, so the page says to ask`);
+    assert.deepEqual(problems.map(problem => [problem.kind, problem.retryOn, problem.retryCents, problem.then === 'try_again']), [['declined', null, null, false]], label);
+  }
+  // Over before the next run: it is promised again, and taken.
+  await w.reset();
+  const kid = await w.kid({ name: 'Ada', dueOn: '2027-01-12' });
+  w.answers.set(kid.profile, ['decline']);
+  await w.at('2027-01-12').run();
+  await hold(kid, '2027-01-10', '2027-01-12');
+  w.at('2027-01-13');
+  const promised = await page(kid);
+  assert.deepEqual([promised.problems[0].retryOn, promised.lines[0].day], ['2027-01-15', '2027-01-15']);
+});
+
 test('a family credit at a school the family leaves is used at the other school from that day, and the page says so', async () => {
   const ada = await w.kid({ name: 'Ada', dueOn: '2027-01-14', cents: 5000 });
   const ben = await w.kid({ name: 'Ben', family: ada.family, location: 'eastmad', dueOn: '2027-01-20', card: false });

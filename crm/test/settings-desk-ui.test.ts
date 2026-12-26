@@ -289,6 +289,18 @@ test('holds families place: off, with its numbers hidden, until the switch is on
   assert.deepEqual(last.body.changes, { familyHolds: true, familyHoldNoticeDays: 10, familyEmail: 'school@example.test' });
 });
 
+test('the hold setting names GymDesk only at a school the CRM does not bill', async () => {
+  for (const [monthlyBilling, named] of [['on', false], ['paused', false], ['off', true]] as const) {
+    const mine = body();
+    mine.status = { ...mine.status, monthlyBilling };
+    const desk = boot('#settings', { load: () => ok(mine) });
+    await desk.settle();
+    await desk.go('memberships');
+    assert.match(desk.html(), /You see each one on the profile and in Pipeline, On Hold\./);
+    assert.equal(/GymDesk still collects tuition/.test(desk.html()), named, monthlyBilling);
+  }
+});
+
 test('payment settings say how receipts work, with no switch to set', async () => {
   const desk = boot('#settings');
   await desk.settle();

@@ -34,7 +34,7 @@ test('the switch says what it does, who has a last day, and turning it on says w
   assert.match(page.text(), /Keep classes on the calendar 8 weeks ahead Off\. Weekly classes stop when the last added week is over\./);
   assert.match(page.text(), /1 class has a last day, Aug 31, 2027\. It is never added past it\./);
   assert.match(page.text(), /Last day Aug 31, 2027/);
-  assert.doesNotMatch(page.text(), /not added by itself/);
+  assert.doesNotMatch(page.text(), /not added by itself|Only an owner turns this/);
   assert.match(page.text(), /Add 8 more weeks/, 'the button for one class is still there');
   await page.click('sched-extend', { 'data-school': 'waunakee' });
   assert.deepEqual(page.posts('/v1/schedule/extend').map((call: any) => call.body), [{ locationId: 'waunakee', on: true }]);
@@ -61,6 +61,7 @@ test('Add 8 more weeks is named only where its button is', async () => {
 test('somebody who may not change it sees whether it is on, and an older server shows no switch', async () => {
   const reader = await desk('#schedule', state(true, { mayChange: false }));
   assert.match(reader.text(), /On\. Every morning the next days are added/);
+  assert.match(reader.text(), /Only an owner turns this on or off\./);
   assert.doesNotMatch(reader.html(), /data-act="sched-extend"/);
   for (const answer of [null, state(false, { available: false })]) {
     const page = await desk('#schedule', answer);

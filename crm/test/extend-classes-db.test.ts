@@ -221,18 +221,21 @@ test('one class that fails is named, and the others go on', async () => {
   assert.deepEqual(await days(good), weekly(3));
 });
 
-test('a lead turns it on for their school, and it starts right away; the desk and other schools cannot', async () => {
+test('only an owner turns it on, and it starts right away; a lead, ops, and the desk see it and cannot change it', async () => {
   const id = await makeClass();
   const other = await makeClass(21, { locationId: 'verona' });
-  assert.equal((await api('POST', '/v1/schedule/extend', { locationId: 'waunakee', on: true }, DESK)).status, 403);
-  assert.equal((await api('POST', '/v1/schedule/extend', { locationId: 'verona', on: true }, LEAD)).status, 403);
-  assert.equal((await api('POST', '/v1/schedule/extend', { locationId: 'waunakee' }, LEAD)).status, 400);
-  const on = await api('POST', '/v1/schedule/extend', { locationId: 'waunakee', on: true }, LEAD);
-  assert.deepEqual([on.status, on.json.added, on.json.schools, on.json.mayChange], [200, 5, [{ locationId: 'waunakee', on: true }], true]);
+  for (const who of [LEAD, token('ops', ['waunakee']), DESK]) {
+    const refused = await api('POST', '/v1/schedule/extend', { locationId: 'waunakee', on: true }, who);
+    assert.deepEqual([refused.status, refused.json.error.message], [403, 'Only an owner changes this.']);
+    assert.equal((await api('GET', '/v1/schedule/extend', undefined, who)).json.mayChange, false);
+  }
+  assert.equal((await days(id)).length, 3, 'nothing was added');
+  assert.equal((await api('POST', '/v1/schedule/extend', { locationId: 'waunakee' }, OWNER)).status, 400);
+  const on = await api('POST', '/v1/schedule/extend', { locationId: 'waunakee', on: true }, OWNER);
+  assert.deepEqual([on.status, on.json.added, on.json.schools.filter((row: any) => row.on), on.json.mayChange], [200, 5, [{ locationId: 'waunakee', on: true }], true]);
   assert.deepEqual([(await days(id)).length, (await days(other)).length], [8, 3]);
-  assert.equal((await api('GET', '/v1/schedule/extend', undefined, DESK)).json.mayChange, false);
-  const offAgain = await api('POST', '/v1/schedule/extend', { locationId: 'waunakee', on: false }, LEAD);
-  assert.deepEqual([offAgain.json.schools[0].on, (await days(id)).length], [false, 8]);
+  const offAgain = await api('POST', '/v1/schedule/extend', { locationId: 'waunakee', on: false }, OWNER);
+  assert.deepEqual([offAgain.json.schools.some((row: any) => row.on), (await days(id)).length], [false, 8]);
   assert.deepEqual((await pool.query(`select action from audit_log where entity_type = 'location' and location_id = 'waunakee' order by at`)).rows.map(row => row.action), ['weekly_classes_on', 'weekly_classes_off']);
 });
 

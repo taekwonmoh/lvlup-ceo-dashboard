@@ -239,6 +239,55 @@ test('Did not come takes the class away for good, and one more tap puts it back'
   assert.deepEqual((await pool.query(`select action from audit_log order by at`)).rows.map(entry => entry.action), ['class.did_not_come', 'class.came']);
 });
 
+test('while the automatic check-in is off, Undo puts back what was there before Did not come', async () => {
+  const id = await makeClass();
+  const before = await one(`select status, auto_checkin_at, auto_checkin_note from bookings where id = $1`, [await book(id, CAL)]);
+  const [ana, ben] = [await book(id, ANA), await book(id, BEN)];
+  const seat = (booking: string) => one(`select status, auto_checkin_at, auto_checkin_note from bookings where id = $1`, [booking]);
+  // Ana had no check-in. Two desks said it, and one took it back.
+  await came(ana, false);
+  await came(ana, false);
+  assert.equal((await seat(ana)).status, 'no_show');
+  assert.equal((await came(ana, true)).status, 200);
+  assert.deepEqual(await seat(ana), before, 'the reservation is as it was');
+  assert.equal((await checkins()).length, 0, 'nobody checked her in, so Undo does not either');
+  // Ben had one. It comes back, and the second time around too.
+  assert.equal((await api('POST', '/v1/checkins', { memberId: BEN, locationId: 'waunakee', sessionId: id, source: 'kiosk' })).status, 201);
+  for (let turn = 0; turn < 2; turn += 1) {
+    await came(ben, false);
+    assert.equal((await checkins()).length, 0);
+    await came(ben, true);
+    assert.deepEqual((await checkins()).map(row => row.member_id), [BEN]);
+  }
+  // Checked in and then taken back by hand: Ana has nothing again, and a mark on a class sheet comes back as it was.
+  await pool.query(`insert into attendance (session_id, member_id, location_id, attended_on, status, source) values ($1, $2, 'waunakee', $3, 'late', 'staff')`, [id, CAL, dayOf(ago(0.5))]);
+  const cal = String((await one(`select id from bookings where member_id = $1`, [CAL])).id);
+  await came(cal, false);
+  assert.equal((await one(`select status from attendance`)).status, 'absent');
+  await came(cal, true);
+  assert.equal((await one(`select status from attendance`)).status, 'late');
+  assert.deepEqual((await checkins()).map(row => row.member_id), [BEN], 'a mark is not a check-in');
+  // The switch goes on the same day. The reservation Undo gave back is checked in like any other.
+  await turnOn();
+  await run();
+  assert.deepEqual((await checkins()).map(row => [row.member_id, row.source]).sort(), [[ANA, 'system'], [BEN, 'staff']]);
+});
+
+test('with the automatic check-in on, Undo checks the student in even before the timer came', async () => {
+  await turnOn();
+  const booking = await book(await makeClass({ hours: 0.01 }));
+  await came(booking, false);
+  assert.equal((await came(booking, true)).status, 200);
+  assert.deepEqual((await checkins()).map(row => row.member_id), [ANA]);
+  // From the first day on. A class before that day has nothing to do with it.
+  await pool.query(`delete from checkins`);
+  await turnOn(plus(chicagoToday(), 3));
+  const early = await book(await makeClass(), BEN);
+  await came(early, false);
+  await came(early, true);
+  assert.equal((await checkins()).length, 0);
+});
+
 test('staff can say it until the end of the next day, and a lead after that', async () => {
   const at = (platformRole: string) => ({ role: 'staff', platformRole, locationIds: ['waunakee'] }) as unknown as Actor;
   assert.deepEqual(['2027-01-02', '2027-01-03', '2027-01-04'].map(day => canMarkCame(at('front_desk'), '2027-01-02', day)), [true, true, false]);

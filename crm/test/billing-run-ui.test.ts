@@ -654,6 +654,15 @@ test('the newest GymDesk payment is shown as only that, and a school with none i
   assert.doesNotMatch(old.text(), /No GymDesk payment is in the CRM/);
 });
 
+test('at a school the CRM bills, nobody reads that GymDesk still charges a canceled student', async () => {
+  const page = desk('#billing-run', all({ [B + 'attention']: { chargingOn: true, items: [], waiting: [], plansToPick: [], canceledButListed: [{ ...STILL, gymdeskCharges: false }] } }));
+  await page.settle();
+  assert.match(page.text(), /Did this student leave\? The student is canceled here, but GymDesk still has this plan\. Nobody is billed here\./);
+  page.click('br-ask', { 'data-id': 's77', 'data-kind': 'leave_canceled', 'data-pick': '1' });
+  assert.match(page.text(), /stays canceled and is not billed here/);
+  assert.doesNotMatch(page.text(), /charged there|there too|does not stop GymDesk|next GymDesk bill/);
+});
+
 const STILL = { scheduleId: 's77', memberId: 'm77', familyId: 'f77', memberNames: '<i>Gale</i> Sample', locationId: 'waunakee', planName: 'Standard 2027', amountCents: 11000, nextBillOn: '2027-02-01', canceledOn: '2027-01-02' };
 test('a canceled student GymDesk still lists is asked about, and "Leave canceled" sends one answer', async () => {
   const page = desk('#billing-run', all({

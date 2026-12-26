@@ -105,7 +105,7 @@
       (on ? 'On. Every morning the next days are added, and days you canceled stay canceled.' : 'Off. Weekly classes stop when the last added week is over.') + '</span>' +
       (ends.length ? '<span class="meta">' + (ends.length === rows.length ? 'Every class here has a last day' : classes(ends.length) + (ends.length === 1 ? ' has' : ' have') + ' a last day') +
         (ends[0] === ends[ends.length - 1] ? ', ' + esc(dayAndYear(ctx, ends[0])) : ', the first on ' + esc(dayAndYear(ctx, ends[0]))) + '. ' + (ends.length === 1 ? 'It is' : 'They are') + ' never added past it.</span>' : '') + '</span>' +
-      (live.extend.mayChange ? '<button type="button" class="pill-toggle' + (on ? ' on' : '') + '" role="switch" aria-checked="' + on + '" aria-labelledby="sl-extend-' + esc(id) + '" data-act="sched-extend" data-school="' + esc(id) + '"' + (at.busy ? ' disabled' : '') + '><span class="pill-knob"></span></button>' : '') + '</div>';
+      (live.extend.mayChange ? '<button type="button" class="pill-toggle' + (on ? ' on' : '') + '" role="switch" aria-checked="' + on + '" aria-labelledby="sl-extend-' + esc(id) + '" data-act="sched-extend" data-school="' + esc(id) + '"' + (at.busy ? ' disabled' : '') + '><span class="pill-knob"></span></button>' : '<span class="meta">Only an owner turns this on or off.</span>') + '</div>';
   }
   /** Why a class is not kept going, while the switch is on. */
   function leftAloneText(row, short) {

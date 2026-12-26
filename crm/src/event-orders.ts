@@ -20,7 +20,7 @@ import { CrmError } from './errors.ts';
 import { lockEventForSignup } from './event-seats.ts';
 import { addPaymentTask } from './payment-tasks.ts';
 import type { Queryable } from './payment-link.ts';
-import { withTx, type Sql, type SqlPool } from './query.ts';
+import { FRESH, withTx, type Sql, type SqlPool } from './query.ts';
 
 // ---------------------------------------------------------------------------
 // The switch. No row means off.
@@ -301,7 +301,7 @@ export async function readEventOrder(pool: SqlPool, claimKey: string): Promise<E
   const order = await loadEventOrder(pool, claimKey);
   if (order?.status !== 'checking') return order;
   const claim = (await pool.query(
-    `select ${CLAIM_ANSWER} as charged, c.gateway_trans_id from billing_gateway_claims c where c.idempotency_key = $1`, [claimKey])).rows[0];
+    `select ${CLAIM_ANSWER} as charged, c.gateway_trans_id from billing_gateway_claims c where c.idempotency_key = $1 ${FRESH}`, [claimKey])).rows[0];
   if (claim?.charged == null) return order;
   return withTx(pool, client => settleEventOrder(client, claimKey, claim.charged ? { charged: true, transactionId: maybe(claim.gateway_trans_id) } : { charged: false }));
 }

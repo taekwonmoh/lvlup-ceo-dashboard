@@ -163,7 +163,7 @@ export async function billsWaiting(pool: Queryable, env: ChargeEnv, locationIds:
     /** Students whose plan GymDesk replaced, from the day of the load. Neither plan is billed until somebody picks one. */
     plansToPick: (await plansToPick(pool, locationIds)).filter(pick => !familyId || pick.familyId === familyId),
     /** Students canceled here whom GymDesk lists on a plan the CRM does not know. Nobody is billed. */
-    canceledButListed: (await canceledButListed(pool, locationIds)).filter(row => !familyId || row.familyId === familyId),
+    canceledButListed: (await canceledButListed(pool, locationIds, today)).filter(row => !familyId || row.familyId === familyId),
     /** Months both GymDesk and the CRM collected, and payments GymDesk took during a hold. The student's next bill waits for a person. */
     paidTwice: familyId ? [] : await paidTwice(pool, { locationIds, on: today }),
   };

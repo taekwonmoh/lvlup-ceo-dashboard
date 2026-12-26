@@ -16,7 +16,7 @@
  * so opening the day brings it back. Nothing is sent, and nobody is booked.
  *
  * GET  /v1/schedule/extend                       each school's switch, and the classes left alone
- * POST /v1/schedule/extend { locationId, on }    owner, school lead, or operations
+ * POST /v1/schedule/extend { locationId, on }    owner
  */
 import { assertStaff, canSeeLocation, platformRoleOf, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
@@ -120,7 +120,7 @@ async function status(pool: SqlPool, env: ScheduleBuilderEnv, actor: Actor) {
         : { id: String(row.id), why: 'canceled', days: keeps(row).length ? row.off_days as number[] : [] })),
   };
 }
-function mayChange(actor: Actor) { return ['owner', 'school_lead', 'ops'].includes(platformRoleOf(actor)); }
+function mayChange(actor: Actor) { return platformRoleOf(actor) === 'owner'; }
 
 export async function handleExtendClasses(ctx: { method: string; actor: Actor | null; pool: SqlPool; env: ScheduleBuilderEnv; body: Record<string, unknown> }) {
   const { actor, pool, env, body } = ctx;
@@ -131,7 +131,7 @@ export async function handleExtendClasses(ctx: { method: string; actor: Actor | 
     const school = String(body.locationId || '');
     if (!isLocationId(school) || typeof body.on !== 'boolean') throw new CrmError(400, 'bad_field', 'Pick a school, and on or off.');
     if (!canSeeLocation(actor, school)) throw new CrmError(403, 'forbidden', 'That school is outside your access.');
-    if (!mayChange(actor)) throw new CrmError(403, 'forbidden', 'A school lead or an owner changes this.');
+    if (!mayChange(actor)) throw new CrmError(403, 'forbidden', 'Only an owner changes this.');
     if (!scheduleBuilderEnabled(env)) return { status: 200, body: { ...await status(pool, env, actor), persisted: false } };
     await withTx(pool, async db => {
       const changed = await db.query(`update locations set extend_classes_on = $2 where id = $1 and extend_classes_on is distinct from $2`, [school, body.on]);

@@ -229,9 +229,9 @@
   function canceledHtml(ctx, view, row) {
     var esc = ctx.esc;
     return '<div class="card"><div class="split"><strong>' + esc(row.memberNames || 'Member not known') + '</strong><strong class="tabular">' + esc(ctx.money(row.amountCents)) + '</strong></div>' +
-      '<div class="meta">' + esc([schoolName(ctx, row.locationId), row.planName, row.canceledOn ? 'canceled here ' + day(row.canceledOn) : 'canceled here', row.nextBillOn ? 'next GymDesk bill ' + day(row.nextBillOn) : ''].filter(Boolean).join(' · ')) + '</div>' +
+      '<div class="meta">' + esc([schoolName(ctx, row.locationId), row.planName, row.canceledOn ? 'canceled here ' + day(row.canceledOn) : 'canceled here', row.nextBillOn && row.gymdeskCharges !== false ? 'next GymDesk bill ' + day(row.nextBillOn) : ''].filter(Boolean).join(' · ')) + '</div>' +
       '<p><strong>Did this student leave?</strong> The student is canceled here, but GymDesk still has this plan. Nobody is billed here.</p>' +
-      '<p class="meta">If the student left, stop the plan in GymDesk too, or the family is still charged there. If the student is back, open the profile and reactivate the student. The next GymDesk load brings this plan in.</p>' +
+      '<p class="meta">' + (row.gymdeskCharges === false ? '' : 'If the student left, stop the plan in GymDesk too, or the family is still charged there. ') + 'If the student is back, open the profile and reactivate the student. The next GymDesk load brings this plan in.</p>' +
       '<div class="profile-actions">' + (view.canAct ? btn('br-ask', 'Leave canceled', ' data-kind="leave_canceled" data-pick="1" data-id="' + esc(row.scheduleId) + '"') : '') +
       btn('open', 'Open profile', ' data-id="' + esc(row.memberId) + '"') + '</div></div>';
   }
@@ -239,7 +239,7 @@
   function findPlan(id) {
     var found = null;
     ((cells.attention && cells.attention.body && cells.attention.body.canceledButListed) || []).forEach(function (row) {
-      if (row.scheduleId === id) found = { id: id, tried: false, pick: { plans: [] }, row: { memberNames: row.memberNames, locationId: row.locationId, planName: row.planName, tuitionCents: row.amountCents, dueOn: row.nextBillOn, openPayments: [] } };
+      if (row.scheduleId === id) found = { id: id, tried: false, pick: { plans: [] }, row: { memberNames: row.memberNames, locationId: row.locationId, planName: row.planName, gymdeskCharges: row.gymdeskCharges, tuitionCents: row.amountCents, dueOn: row.nextBillOn, openPayments: [] } };
     });
     ((cells.attention && cells.attention.body && cells.attention.body.plansToPick) || []).forEach(function (pick) {
       pick.plans.forEach(function (plan) {
@@ -637,7 +637,7 @@
       body = '<p>From now on the student is billed ' + esc(ctx.money(row.tuitionCents)) + ' for ' + esc(row.planName) + '. The next bill is ' + esc(day(row.dueOn)) + '.</p><p>' + esc(others.join(' and ')) + ' is stopped here. Holds, payments, and a last day that were saved stay. Nothing is charged now.</p>' + noteField(ctx, 'Note (you can leave this empty)');
       go = 'Bill ' + esc(row.planName);
     } else if (ask.kind === 'leave_canceled') {
-      body = '<p>The student stays canceled and is not billed here. This is not asked again.</p><p>This does not stop GymDesk. Stop ' + esc(row.planName) + ' there too, or the family is still charged.</p>' + noteField(ctx, 'Note (you can leave this empty)');
+      body = '<p>The student stays canceled and is not billed here. This is not asked again.</p>' + (row.gymdeskCharges === false ? '' : '<p>This does not stop GymDesk. Stop ' + esc(row.planName) + ' there too, or the family is still charged.</p>') + noteField(ctx, 'Note (you can leave this empty)');
       go = 'Leave canceled';
     } else if (ask.kind === 'both_right') {
       body = '<p>' + esc([row.planName].concat(row.otherPlans.map(function (other) { return other.planName; })).join(' and ')) + '</p><p>The student is billed for both from now on, and this is not asked again. Nothing is charged now.</p>' + noteField(ctx, 'Note (you can leave this empty)');

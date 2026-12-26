@@ -14,6 +14,7 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { addDays } from './billing.ts';
 import { planFamily } from './billing-family.ts';
+import { schoolsTakenOver } from './billing-next-run.ts';
 import { planBillingRun, type PlanLine } from './billing-plan.ts';
 import { findCardPayload } from './card-guard.ts';
 import { asDay, chicagoToday } from './dates.ts';
@@ -261,12 +262,13 @@ async function loadCredits(db: Queryable, student: Student, actor: Actor, today:
 
 /**
  * Schools with payments the billing run does not collect yet, so a credit here does not change
- * those. GymDesk collects them, or the desk does when the membership was made here.
+ * those. GymDesk collects them until the CRM bills the school, or the desk does when the membership was made here.
  */
-function notHere(lines: PlanLine[], student: Student, actor: Actor) {
+async function notHere(db: Queryable, lines: PlanLine[], student: Student, actor: Actor, today: string) {
+  const takenOver = await schoolsTakenOver(db, today);
   const early = lines.filter(line => takenElsewhere(line) && canSeeLocation(actor, line.locationId));
   const schools = (madeHere: boolean) => [...new Set(early.filter(line => isMadeHere(student, line) === madeHere).map(line => line.locationId))];
-  return { gymdeskCollects: schools(false), deskCollects: schools(true) };
+  return { gymdeskCollects: schools(false).filter(id => !takenOver(id)), deskCollects: schools(true) };
 }
 
 const isMadeHere = (student: Student, line: PlanLine) => student.schedules.some(row => row.id === line.scheduleId && row.madeHere);
@@ -283,7 +285,7 @@ async function view(db: Queryable, actor: Actor, memberId: string, today: string
     choices: choicesFor(student, payments, actor),
     credits,
     leftCents: credits.filter(row => row.canCancel && row.status !== 'expired').reduce((sum, row) => sum + row.remainingCents, 0),
-    ...notHere(lines, student, actor),
+    ...await notHere(db, lines, student, actor, today),
   };
 }
 
@@ -338,6 +340,8 @@ async function creditEffect(db: Queryable, actor: Actor, student: Student, body:
     if (appliesTo === 'payment' && line && takenElsewhere(line)) {
       throw isMadeHere(student, line)
         ? new CrmError(409, 'desk_collects', 'The desk takes that payment by hand, so a credit cannot go on it. Choose the next payments, until it is used up. Nothing was changed.')
+        : (await schoolsTakenOver(db, today))(line.locationId)
+          ? new CrmError(409, 'before_start', 'That payment was due before billing started here, so a credit cannot go on it. Choose the next payments, until it is used up. Nothing was changed.')
         : new CrmError(409, 'gymdesk_collects', 'GymDesk still collects that payment. Lower it there, or choose the next payments, until it is used up. Nothing was changed.');
     }
     throw new CrmError(409, 'not_there', appliesTo === 'payment' ? 'That payment cannot take a credit any more. Load the profile again. Nothing was changed.' : 'Choose what the credit is for.');

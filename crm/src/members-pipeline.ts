@@ -768,6 +768,8 @@ export async function cancelMember(
       body: { memberId: String(row.id), status: current, scheduled: true, cancelReason: reason, canceledOn, idempotent: false, charged: false },
     };
   }
+  // Asked first: afterwards there is no plan left to ask about.
+  const gymdeskCharges = await gymdeskStillCharges(pool, { memberId: String(row.id) });
   await withTx(pool, async client => {
     for (const membershipId of await ownMemberships(client, String(row.id), ['trial', 'active', 'hold', 'past_due', 'pending_cancel'])) {
       await endMembership(client, { membershipId, endsOn: canceledOn, today });
@@ -792,6 +794,7 @@ export async function cancelMember(
     body: {
       memberId: String(row.id), status: 'cancelled', cancelReason: reason, canceledOn, idempotent: false, charged: false,
       sharedMembershipIds: shared.rows.map(item => String(item.id)),
+      gymdeskCharges,
     },
   };
 }

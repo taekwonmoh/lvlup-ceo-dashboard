@@ -25,7 +25,7 @@ import { receiptEmailsSending, type FollowUpDeps } from './payment-followup.ts';
 import { addPaymentTask, closePaymentTask } from './payment-tasks.ts';
 import { recordGatewayPayment, type GatewayPayment } from './payments-ledger.ts';
 import { loadMerchantFee, savedMethodLabel } from './pos-method.ts';
-import { withTx, type Sql, type SqlPool } from './query.ts';
+import { FRESH, withTx, type Sql, type SqlPool } from './query.ts';
 import { emailSaleReceipt } from './sale-receipt.ts';
 import { giveBack, isFree, lockSlots, NOTHING, setSlot, takeTime, whenSql, type PartyEnv, type PartyPrice, type PartySettings, type Slot } from './party-times.ts';
 import {
@@ -194,7 +194,7 @@ const CLAIM_ANSWER = `case when c.status = 'approved' then true
 export async function readPartyOrder(pool: SqlPool, claimKey: string): Promise<PartyOrder | null> {
   const order = await loadPartyOrder(pool, claimKey);
   if (order?.status !== 'checking') return order;
-  const claim = (await pool.query(`select ${CLAIM_ANSWER} as charged, c.gateway_trans_id from billing_gateway_claims c where c.idempotency_key = $1`, [claimKey])).rows[0];
+  const claim = (await pool.query(`select ${CLAIM_ANSWER} as charged, c.gateway_trans_id from billing_gateway_claims c where c.idempotency_key = $1 ${FRESH}`, [claimKey])).rows[0];
   if (claim?.charged == null) return order;
   return withTx(pool, client => settlePartyOrder(client, claimKey, claim.charged ? { charged: true, transactionId: maybe(claim.gateway_trans_id) } : { charged: false }));
 }

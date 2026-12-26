@@ -51,7 +51,7 @@
       { key: 'holdMaxDays', label: 'Longest hold, in days', kind: 'limit', help: 'Leave blank for no limit. Holds already set stay.' },
       { key: 'holdsPerYear', label: 'Holds allowed in 12 months', kind: 'limit', help: 'Leave blank for no limit.' },
       { head: 'Holds families place online' },
-      { key: 'familyHolds', label: 'Families can place their own hold', kind: 'switch', help: 'A parent, or an adult member, does it on the members site without waiting for staff. You see each one on the profile and in Pipeline, On Hold. While GymDesk still collects tuition, freeze the student there too.' },
+      { key: 'familyHolds', label: 'Families can place their own hold', kind: 'switch', help: 'A parent, or an adult member, does it on the members site without waiting for staff. You see each one on the profile and in Pipeline, On Hold.', gymdeskHelp: ' While GymDesk still collects tuition, freeze the student there too.' },
       { key: 'familyHoldMinMonths', label: 'Shortest hold, in months', kind: 'whole', when: 'familyHolds' },
       { key: 'familyHoldMaxDays', label: 'Longest hold for families, in days', kind: 'whole', when: 'familyHolds', help: 'One testing cycle is 70 days, which is 10 weeks.' },
       { key: 'familyHoldNoticeDays', label: 'Days ahead a family has to ask', kind: 'whole', when: 'familyHolds' },
@@ -207,7 +207,7 @@
     var off = opts.locked && opts.locked.indexOf(field.key) >= 0 ? ' disabled' : '';
     var data = ' data-act="' + (opts.act || 'set-field') + '" data-form="' + opts.form + '" data-key="' + field.key + '"' + off;
     var says = field.ninjaHelp && String(ctx.scope).indexOf('goninja') === 0 ? field.ninjaHelp : field.help;
-    var help = (says ? '<span class="set-help">' + esc(says) + '</span>' : '') +
+    var help = (says ? '<span class="set-help">' + esc(says + (opts.gymdesk && field.gymdeskHelp || '')) + '</span>' : '') +
       (opts.notes && opts.notes[field.key] ? '<span class="set-note">' + esc(opts.notes[field.key]) + '</span>' : '');
     if (field.kind === 'switch') {
       return '<label class="set-switch" for="' + id + '"><span>' + esc(field.label) + help + '</span>' +
@@ -302,7 +302,7 @@
         (connected(status, 'text') ? 'Your school’s text number' : 'Not connected') + '</dd></dl>' +
         '<p class="set-help">These come from the email and text accounts and are not edited here.</p>';
     }
-    var opts = { form: page, locked: section.ownerOnly, notes: notesFor(section) };
+    var opts = { form: page, locked: section.ownerOnly, notes: notesFor(section), gymdesk: status.monthlyBilling === 'off' };
     var fields = FIELDS[page];
     // Go Ninja keeps the staff rules. Everything from the first heading on is what families do online.
     if (section.goNinja) fields = fields.slice(0, fields.findIndex(function (field) { return field.head; }));

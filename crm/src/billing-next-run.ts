@@ -42,4 +42,16 @@ export async function schoolsCharging(db: Queryable, env: ChargeEnv, now: Date):
   };
 }
 
+/**
+ * The schools the CRM has taken over from GymDesk: billing is on there and the first day has come.
+ * GymDesk bills nobody there any more. An owner's pause stops charges and does not change that.
+ */
+export async function schoolsTakenOver(db: Queryable, on = chicagoToday()): Promise<(locationId: string, merchantLocationId?: string | null) => boolean> {
+  const schools = await loadSchoolBilling(db, on);
+  return (locationId, merchantLocationId = null) => {
+    const school = schools.get(merchantAccountId(locationId, merchantLocationId));
+    return !!school?.startOn && school.startOn <= on && school.gate.liveEnabled;
+  };
+}
+
 export const prettyDay = (day: string): string => new Date(day + 'T12:00:00Z').toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' });

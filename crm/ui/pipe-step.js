@@ -6,7 +6,7 @@
     'book-trial': { ask: 'Book a trial', go: 'Book trial', done: 'Trial booked.' },
     hold: { ask: 'Put this student on hold', go: 'Put on hold', done: 'On hold.' },
     resume: { ask: 'End the hold today', go: 'End hold', done: 'Off hold.' },
-    cancel: { ask: 'Cancel this student', go: 'Cancel student', done: 'Canceled. This CRM will not bill them. If GymDesk still does, cancel them there too.' },
+    cancel: { ask: 'Cancel this student', go: 'Cancel student', done: 'Canceled. This CRM will not bill them.' },
     keep: { ask: 'Take the last day off, so they stay a member?', go: 'Keep the membership', done: 'They are staying. The last day was taken off.' },
     reactivate: { ask: 'Bring this student back', go: 'Bring back', done: 'Active again.' },
   };
@@ -26,7 +26,7 @@
     }
     if (tx === 'resume' || tx === 'reactivate') return STEPS[tx].done + (body.nextBillOn ? ' Next payment ' + longDay(body.nextBillOn) + '.' : ' No payment is scheduled for them.') +
       (tx === 'resume' && body.gymdeskCharges ? ' End the hold in GymDesk too, or it may not charge them.' : '');
-    return STEPS[tx].done;
+    return STEPS[tx].done + (tx === 'cancel' && body.gymdeskCharges ? ' GymDesk still does, so cancel them there too.' : '');
   }
 
   function open(ui, tx, id, today) {

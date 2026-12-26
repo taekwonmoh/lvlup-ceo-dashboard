@@ -14,7 +14,7 @@
  */
 import { LOCATION_IDS } from './automations.ts';
 import { nextRun, schoolsCharging } from './billing-next-run.ts';
-import { loadHolds, planBillingRun, type PlanLine, type PlanReason } from './billing-plan.ts';
+import { loadHolds, planBillingRun, type Hold, type PlanLine, type PlanReason } from './billing-plan.ts';
 import { addDays } from './billing.ts';
 import type { ChargeEnv } from './charge-gate.ts';
 import { asDay, chicagoToday } from './dates.ts';
@@ -213,6 +213,8 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
       if (line.action !== 'decide' || line.reason === 'partial_payment' || !line.openPayments.some(payment => payment.source === 'ledger')) return;
       doubts.set(line.locationId, [doubts.get(line.locationId) || line.billOn, line.billOn].sort()[0]);
     };
+    /** The holds of the plans with a declined bill, by schedule. */
+    const holds = new Map<string, Hold[]>();
     const add = (line: PlanLine, on: string) => {
       const key = line.itemId || `${line.scheduleId}:${line.dueOn}`;
       if (answered.has(key)) return;
@@ -226,7 +228,9 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
       // The membership is over by then, so that morning takes nothing. A bill moved past the end is not collected, and a person settles a declined one.
       const ends = planned.find(row => row.id === line.scheduleId)?.cancelOn;
       if (finishes && ends && on >= ends) { if (line.kind === 'retry') found.push(unknownPayment(place, base.who, base.plan)); return; }
-      if (line.blockedBy || line.deskOnly) found.push(unknownPayment(place, base.who, base.plan));
+      // A hold on any morning before that try can put it off, so the day is not promised. The bill is still owed.
+      const held = line.kind === 'retry' && (holds.get(line.scheduleId) || []).some(hold => hold.startOn <= on && (!hold.endOn || hold.endOn >= run));
+      if (line.blockedBy || line.deskOnly || (held && line.reason !== 'account_credit')) found.push(unknownPayment(place, base.who, base.plan));
       // The school's daily limit is about how much is sent in one morning. The bill is due that day all the
       // same. One that has already waited since an earlier day may need a person, so no day is promised.
       else if (line.action === 'charge' || (line.reason === 'over_day_cap' && (line.kind === 'retry' ? line.retryOn! : line.billOn) >= today)) {
@@ -250,8 +254,10 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
     // A declined bill waits while its membership is on hold, and the run looks at it again the morning after.
     const waiting = new Map(ahead.filter(line => line.kind === 'retry').map(line => [line.itemId!, line]));
     if (waiting.size) {
-      const theirs = planned.filter(row => [...waiting.values()].some(line => line.scheduleId === row.id)).map(row => row.membershipId);
-      for (const hold of [...(await loadHolds(db, theirs)).values()].flat()) {
+      const theirs = planned.filter(row => [...waiting.values()].some(line => line.scheduleId === row.id));
+      const byMembership = await loadHolds(db, theirs.map(row => row.membershipId));
+      for (const row of theirs) holds.set(row.id, byMembership.get(row.membershipId) || []);
+      for (const hold of [...holds.values()].flat()) {
         const after = hold.endOn ? addDays(hold.endOn, 1) : '';
         if (after > run && after <= through) days.add(after);
       }
