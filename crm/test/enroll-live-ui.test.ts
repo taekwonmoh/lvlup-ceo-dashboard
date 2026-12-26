@@ -14,12 +14,16 @@ const quote = (cents: number) => ok({ firstPaymentOn: '2026-12-24', amountCents:
 async function form(answer: (path: string, body: any) => Res | undefined, leadId?: string) {
   const sent: { path: string; body: any }[] = [];
   const opened: string[] = [];
+  const questions: string[] = [];
+  const says = { yes: true };
+  const onWindow: Record<string, (event: any) => void> = {};
+  const onPage: Record<string, (event: any) => void> = {};
   const parts: Record<string, any> = { '.en-scroll': { scrollTop: 0 }, '[role=alert]': { scrollIntoView() {} }, '[data-enl-quote]': { innerHTML: '' } };
-  const host: any = { id: '', innerHTML: '', remove() {}, querySelector: (sel: string) => parts[sel] ?? null };
+  const host: any = { id: '', innerHTML: '', remove() { there = false; }, querySelector: (sel: string) => parts[sel] ?? null };
   let there = false;
   const context: any = {
-    console, Date, Promise, Number, setTimeout: (fn: () => void) => { setImmediate(fn); return 1; }, clearTimeout() {}, confirm: () => true,
-    document: { getElementById: () => (there ? host : null), createElement: () => host, body: { appendChild() { there = true; } }, addEventListener() {}, removeEventListener() {},
+    console, Date, Promise, Number, setTimeout: (fn: () => void) => { setImmediate(fn); return 1; }, clearTimeout() {}, confirm: (text: string) => { questions.push(text); return says.yes; }, addEventListener: (type: string, fn: any) => { onWindow[type] = fn; }, removeEventListener: (type: string) => { delete onWindow[type]; },
+    document: { getElementById: () => (there ? host : null), createElement: () => host, body: { appendChild() { there = true; } }, addEventListener: (type: string, fn: any) => { onPage[type] = fn; }, removeEventListener: (type: string) => { delete onPage[type]; },
       querySelector: (sel: string) => (sel.includes('data-enl-error') && host.innerHTML.includes('data-enl-error') ? { remove() { host.innerHTML = host.innerHTML.replace(/<div data-enl-error>.*?<\/p>/, ''); } } : sel === '[data-enl-hits]' ? { innerHTML: '' } : null) },
   };
   context.window = context;
@@ -34,7 +38,9 @@ async function form(answer: (path: string, body: any) => Res | undefined, leadId
   }, 'waunakee', leadId);
   await settle();
   return {
-    sent, opened, html: () => host.innerHTML + parts['[data-enl-quote]'].innerHTML,
+    sent, opened, questions, says, isOpen: () => there, escape: () => onPage.keydown?.({ key: 'Escape' }),
+    leaving: () => { let held = false; onWindow.beforeunload?.({ preventDefault() { held = true; } }); return held; },
+    html: () => host.innerHTML + parts['[data-enl-quote]'].innerHTML,
     type: async (key: string, value: string) => { host.oninput({ target: { value, getAttribute: () => key } }); await settle(); },
     typeNow: (key: string, value: string) => host.oninput({ target: { value, getAttribute: () => key } }),
     click: async (act: string, id = '') => { host.onclick({ target: { classList: { contains: () => false }, closest: () => ({ getAttribute: (name: string) => (name === 'data-id' ? id : act) }) } }); await settle(); },
@@ -118,4 +124,25 @@ test('a message goes away when somebody fixes what it was about, and the box bei
   f.typeNow('g.email', 'pat@example.test');
   assert.doesNotMatch(f.html(), /Enter the parent’s email/);
   assert.ok(f.html().length > before - 200, 'only the message was taken off');
+});
+
+test('Back, Escape, the X and leaving the page ask before typing is thrown away, and only then', async () => {
+  const clean = await form(() => undefined);
+  assert.equal(clean.leaving(), false);
+  clean.escape();
+  assert.deepEqual([clean.isOpen(), clean.questions.length], [false, 0], 'nothing typed, so no question');
+
+  const f = await form(path => path === '/v1/enroll/household' ? ok({ persisted: true, members: [{ memberId: 'm1', name: 'Kit Sample', planName: 'Standard', amountCents: 0 }], firstPaymentOn: '2026-12-24', billingReady: true }) : undefined);
+  await f.type('g.firstName', 'Pat');
+  f.says.yes = false;
+  f.escape(); // Back sends this key to the form
+  await f.click('close');
+  assert.deepEqual([f.isOpen(), f.leaving(), f.questions], [true, true, Array(2).fill('Close without saving? What you typed will be gone.')]);
+  await f.type('s0.planId', 'p6');
+  await f.click('enroll');
+  assert.equal(f.saves()[0].body.guardian.firstName, 'Pat', 'the typing is still there');
+  assert.match(f.html(), /Kit Sample is enrolled/);
+  assert.equal(f.leaving(), false, 'it is saved');
+  f.escape();
+  assert.deepEqual([f.isOpen(), f.questions.length], [false, 2]);
 });

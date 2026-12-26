@@ -965,7 +965,7 @@
 
   /** A form or a message that is open on top. Back closes it first and leaves the page alone. */
   function closeTopSheet() {
-    if (document.getElementById('enroll-desk-root')) {
+    if (document.getElementById('enroll-desk-root')) { // It asks first when something is typed.
       if (typeof KeyboardEvent === 'function') document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
       return true;
     }
