@@ -1,7 +1,7 @@
 /** The daily jobs start at 6:00 AM in Wisconsin all year, from two UTC timers. No database here. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { nextRun, TIMER_HOURS_UTC } from '../src/billing-next-run.ts';
 import { dailyTimer, runDailyTimer } from '../src/daily-timer.ts';
 
@@ -16,11 +16,22 @@ const fires = (iso: string, late = 0, over: Record<string, unknown> = {}) => {
   return dailyTimer({ cron: `0 ${new Date(at).getUTCHours()} * * *`, scheduledTime: at, ...over } as any, new Date(at + late));
 };
 
+const settings = (file: string) => new URL('../worker/' + file, import.meta.url);
+/** The timers in a settings file that go off once a day. Lines that are only a comment do not count. */
+const dailyCrons = (file: string) => {
+  const text = readFileSync(settings(file), 'utf8').replace(/^\s*\/\/.*$/gm, '');
+  const list = JSON.parse(text.match(/"crons"\s*:\s*(\[[^\]]*\])/)?.[1] || '[]') as string[];
+  return list.filter(cron => /^\d+ \d+ /.test(cron)).sort();
+};
+
 test('the timers that are set up are the ones the code expects', () => {
-  for (const file of ['wrangler.jsonc', 'wrangler.production.jsonc.example']) {
-    const list = JSON.parse(readFileSync(new URL('../worker/' + file, import.meta.url), 'utf8').match(/"crons": (\[[^\]]*\])/)![1]) as string[];
-    assert.deepEqual(list.filter(cron => /^\d+ \d+ /.test(cron)), CRONS, file);
-  }
+  for (const file of ['wrangler.jsonc', 'wrangler.production.jsonc.example']) assert.deepEqual(dailyCrons(file), CRONS, file);
+});
+
+// Git does not keep this file. It is only in the folder a release is made from.
+const REAL = 'wrangler.production.jsonc';
+test('the real production file has both daily timers', { skip: !existsSync(settings(REAL)) && 'not in this folder' }, () => {
+  assert.deepEqual(dailyCrons(REAL), CRONS, 'Put "crons": ["0 11 * * *", "0 12 * * *"] in worker/' + REAL);
 });
 
 test('every day for three years exactly one timer runs the jobs, at 6:00 AM, however late the code starts', () => {
