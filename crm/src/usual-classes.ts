@@ -90,10 +90,13 @@ export async function usualClasses(
   });
   if (!found.length) return [];
 
+  // Booked already, or given up: a class somebody canceled for this student is never offered again. One the
+  // school called off, with every seat in it, is no choice of the family, so that one can come back.
   const taken = await db.query(
     `/* usual-classes-taken */
      select member_id::text as member_id, session_id::text as session_id from bookings
-      where member_id = any($1::uuid[]) and session_id = any($2::uuid[]) and status in ('booked', 'waitlist')`,
+      where member_id = any($1::uuid[]) and session_id = any($2::uuid[])
+        and (status in ('booked', 'waitlist') or (status in ('cancelled', 'late_cancel') and cancelled_with_class is null))`,
     [ids, [...new Set(found.map(one => one.sessionId))]],
   );
   const booked = new Set(taken.rows.map(row => `${row.member_id}|${row.session_id}`));

@@ -113,6 +113,22 @@ test('only the family\u2019s own children, only at their own school, and only wh
   assert.deepEqual(await usual(OTHER_FAMILY), [], 'a student who left');
 });
 
+test('a class that was canceled for a student is not offered again, unless the school called it off', async () => {
+  for (const weeks of [1, 2]) { const id = await lesson(back(MON, weeks)); for (const who of [LEO, MAYA]) await seat(id, who); }
+  const monday = await lesson(MON);
+  assert.equal((await usual()).length, 2);
+  const booked = await api('POST', '/v1/family/class-bookings', parent(FAMILY), { sessionId: monday, memberIds: [LEO] });
+  assert.equal(booked.json.booking.results[0].result, 'booked', JSON.stringify(booked.json));
+  const canceled = await api('POST', `/v1/bookings/${booked.json.booking.results[0].bookingId}/cancel`, parent(FAMILY), {});
+  assert.equal(canceled.status, 200, JSON.stringify(canceled.json));
+  assert.deepEqual(await usual(), [{ memberId: MAYA, sessionId: monday }], 'the parent took Leo off this one');
+  await seat(monday, MAYA, 'late_cancel');
+  assert.deepEqual(await usual(), []);
+  await pool.query(`delete from bookings where session_id = $1`, [monday]);
+  await seat(monday, LEO, 'cancelled', 'booked');
+  assert.deepEqual((await usual()).map(row => row.memberId).sort(), [LEO, MAYA].sort(), 'the school called it off, and it is on again');
+});
+
 test('a full class is marked full, a canceled or far one is never offered', async () => {
   for (const weeks of [1, 2]) await seat(await lesson(back(MON, weeks)), LEO);
   const monday = await lesson(MON, { capacity: 1 }); await seat(monday, SAM);
