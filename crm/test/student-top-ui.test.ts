@@ -189,3 +189,64 @@ test('the bar keeps a check-in that failed, and drops a good one on another page
   assert.match(bar(), /Ana Alder was not checked in/);
   assert.doesNotMatch(bar(), /Abe/);
 });
+
+const answers = (page: { context: Record<string, unknown> }, says: boolean) => { const asked: string[] = []; page.context.confirm = (words: string) => { asked.push(words); return says; }; return asked; };
+const value = (page: { html: () => string }, id: string) => new RegExp(`<textarea id="${id}"[^>]*>([^<]*)<`).exec(drawer(page))?.[1];
+
+test('an incident report being written stays through a check-in, belongs to one student, and goes when it is saved', async () => {
+  let refuse = true;
+  const page = await open(pack(), call => call.path === '/v1/checkins' && call.method === 'POST' ? ok({ result: 'recorded', id: 'c', checkedInAt: TODAY + 'T22:32:00.000Z' })
+    : call.path === '/v1/incidents' && call.method === 'POST' ? (refuse ? { status: 500, body: {} } : ok({ saved: true, incident: { id: 'i1', type: 'injury', severity: 'low', occurredAt: TODAY, description: 'Fell', followUpStatus: 'open' } })) : undefined);
+  await page.click('inc-log-open');
+  page.typeInto('inc-desc', 'Fell in sparring <b>', { 'data-note-for': 'inc-desc ' + ANA });
+  page.typeInto('inc-action', 'Ice given', { 'data-note-for': 'inc-action ' + ANA });
+  await page.click('ci-go', { 'data-id': ABE, 'data-name': 'Abe Alder', 'data-school': 'waunakee' });
+  assert.deepEqual([value(page, 'inc-desc'), value(page, 'inc-action')], ['Fell in sparring &lt;b&gt;', 'Ice given']);
+  // Another page and back, without closing the student.
+  await page.click('open-pos');
+  page.back(); await page.settle();
+  assert.equal(value(page, 'inc-desc'), 'Fell in sparring &lt;b&gt;');
+  await page.click('inc-save');
+  assert.equal(value(page, 'inc-desc'), 'Fell in sparring &lt;b&gt;', 'not saved, so not gone');
+  refuse = false;
+  await page.click('inc-save');
+  assert.equal(value(page, 'inc-desc'), undefined, 'the form is closed');
+  await page.click('inc-log-open');
+  assert.equal(value(page, 'inc-desc'), '');
+  assert.equal(page.posts('/v1/incidents')[1].body.description, 'Fell in sparring <b>');
+});
+
+test('Back, Close and another student ask before a form with something in it is closed', async () => {
+  const forms: [string, (page: Awaited<ReturnType<typeof open>>) => Promise<void>, RegExp][] = [
+    ['incident', async page => { await page.click('inc-log-open'); page.typeInto('inc-desc', 'Fell', { 'data-note-for': 'inc-desc ' + ANA }); }, /<textarea id="inc-desc"[^>]*>Fell</],
+    ['details', async page => { await page.click('me-member'); page.typeInto('me-addressCity', 'Lodi', { 'data-me': 'addressCity' }); }, /id="me-addressCity"[^>]*value="Lodi"/],
+  ];
+  for (const [name, write, kept] of forms) for (const leave of ['back', 'close', 'sister']) {
+    const page = await openDesk('#today', full, call => call.path.startsWith('/v1/desk/members/') ? ok(pack()) : undefined);
+    const go = async () => { if (leave === 'back') { page.back(); await page.settle(); } else if (leave === 'close') await page.click('close'); else await page.click('mt-open', { 'data-id': ABE, 'data-name': 'Abe Alder', 'data-school': 'waunakee' }); };
+    await page.click('open', { 'data-id': ANA });
+    await write(page);
+    const no = answers(page, false);
+    await go(); await page.settle();
+    assert.deepEqual(no, ['Close without saving? What you typed will be gone.'], name + ' ' + leave);
+    assert.equal(page.where(), '#member/' + ANA);
+    await page.click('home-earlier'); // draws the page again
+    assert.match(drawer(page), kept, 'no: everything is still there');
+    const yes = answers(page, true);
+    await go();
+    assert.equal(yes.length, 1);
+    assert.equal(page.where(), leave === 'sister' ? '#member/' + ABE : '#today');
+    // It is really gone, and nothing is asked again.
+    if (leave !== 'sister') { await page.click('open', { 'data-id': ANA }); assert.doesNotMatch(drawer(page), kept); await page.click('close'); }
+    assert.equal(yes.length, 1);
+  }
+});
+
+test('an open form with nothing typed is closed without a question', async () => {
+  const page = await open(pack());
+  const asked = answers(page, false);
+  await page.click('inc-log-open');
+  await page.click('me-member');
+  await page.click('close');
+  assert.deepEqual([asked, page.where()], [[], '#members']);
+});

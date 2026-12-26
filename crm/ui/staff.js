@@ -292,9 +292,6 @@
     // INCIDENTS_ENABLED off → preview/local only, writes nothing.
     incidentForm: false,
     incidentOpen: '',
-    incidentType: 'injury',
-    incidentSeverity: 'low',
-    incidentGuardian: false,
     incidentsLive: {},   // GET /v1/incidents?member=UUID results, by member id
     incidentsLoaded: {}, // one-time load guard, by member id
     incidentBusy: false,
@@ -1034,13 +1031,32 @@
       nav.skipHash = location.hash;
       return;
     }
+    var stays = entry && ui.drawer && entry.layers.indexOf('#member/' + ui.drawer) >= 0;
+    if (nav.now && !stays && !mayLeaveMember()) {
+      try { history.pushState(nav.now, '', linkOf(nav.now)); } catch (err) { /* file preview */ }
+      nav.skipHash = location.hash;
+      return;
+    }
     if (!entry) { entry = readAddress(location.hash); try { history.replaceState(entry, ''); } catch (err) { /* file preview */ } }
     nav.now = entry;
     showEntry(entry);
   });
+  // Leaving the CRM, or a reload. The browser asks in its own words.
+  window.addEventListener('beforeunload', function (event) { if (memberTyped()) { event.preventDefault(); event.returnValue = ''; } });
   ['wheel', 'touchstart', 'keydown', 'mousedown'].forEach(function (kind) {
     document.addEventListener(kind, function () { nav.wantY = null; }, { passive: true, capture: true });
   });
+
+  /** A form on the student's page that nobody saved: their details, a parent's, or a new incident. Notes are kept, so they are not asked about. */
+  function memberTyped() { return !!ui.drawer && ((incidentTyped(ui.drawer) && !ui.incidentBusy) || !!(window.CrmMemberEdit && window.CrmMemberEdit.typed && window.CrmMemberEdit.typed(ui, ui.drawer))); }
+  /** Asked before Close, Back or another student. False means: stay on this one, with everything as it was typed. */
+  function mayLeaveMember() {
+    if (!memberTyped()) return true;
+    if (!window.confirm('Close without saving? What you typed will be gone.')) return false;
+    incidentDone(ui.drawer);
+    ui.memberEdit = null;
+    return true;
+  }
 
   function closeMember() {
     ui.drawer = '';
@@ -1148,6 +1164,8 @@
   var STUDENT_ID = /^[0-9a-f]{8}-[0-9a-f-]{27}$/i;
   function openMember(id, row) {
     if (!id) return;
+    var again = id === ui.drawer;
+    if (!again && !mayLeaveMember()) { ui.holdScroll = true; render(); return; }
     if (liveDesk() && !findPerson(id)) {
       ui.knownPeople = ui.knownPeople || {};
       ui.knownPeople[id] = Object.assign(mapMember({ id: id, name: (row && row.getAttribute('data-name')) || 'Student' }), { school: (row && row.getAttribute('data-school')) || '' });
@@ -1161,10 +1179,11 @@
     ui.editPay = false;
     ui.lifeForm = '';
     ui.transferDraft = null;
-    ui.incidentForm = false;
+    if (!again) ui.incidentForm = false;
     ui.incidentOpen = '';
     ui.noteEditId = '';
-    ui.memberEdit = null;
+    // A form that was started for this student is still here when the page was left without closing them.
+    if (!ui.memberEdit || ui.memberEdit.id !== id) ui.memberEdit = null;
     ui.pipeStep = null;
     ui.memberDeskError = '';
     ui.notesError = '';
@@ -3338,7 +3357,7 @@
             '<button type="button" class="chip' + (row.followUpStatus === 'open' ? ' on' : '') + '" data-act="inc-status" data-id="' + esc(row.id) + '" data-status="open">Open</button>' +
             '<button type="button" class="chip' + (row.followUpStatus === 'resolved' ? ' on' : '') + '" data-act="inc-status" data-id="' + esc(row.id) + '" data-status="resolved">Resolved</button>' +
             '</div>' +
-            '<label>Add a follow-up note<textarea id="inc-note-' + esc(row.id) + '" rows="2" placeholder="What changed, who you spoke with…"></textarea></label>' +
+            '<label>Add a follow-up note<textarea id="inc-note-' + esc(row.id) + '" rows="2" data-note-for="inc-note ' + esc(row.id) + '" placeholder="What changed, who you spoke with…">' + esc(noteTyped('inc-note ' + row.id) || '') + '</textarea></label>' +
             '<button type="button" class="big primary" data-act="inc-note" data-id="' + esc(row.id) + '">Save follow-up</button>'
           : '<p class="meta">This is a seeded sample incident, so follow-up edits are read-only. Log a new incident to try the flow.</p>') +
         '</div>'
@@ -3358,22 +3377,36 @@
       '</div>';
   }
 
+  /** What is typed in a new report is kept for its student until it is saved or closed, like a note. */
+  function incidentKeys(id) { return ['inc-desc ' + id, 'inc-action ' + id]; }
+  function incidentTyped(id) { return !!id && incidentKeys(id).some(function (key) { return !!(noteTyped(key) || '').trim(); }); }
+  function incidentPicks(id) {
+    ui.incidentPicks = ui.incidentPicks || {};
+    return ui.incidentPicks[id] = ui.incidentPicks[id] || { type: 'injury', severity: 'low', guardian: false, occurred: store.today };
+  }
+  function incidentDone(id) {
+    incidentKeys(id).forEach(function (key) { noteDone(key); });
+    if (ui.incidentPicks) delete ui.incidentPicks[id];
+    if (ui.drawer === id) ui.incidentForm = false;
+  }
+
   function incidentForm(who) {
-    if (!ui.incidentForm) {
+    if (!ui.incidentForm && !incidentTyped(who.id)) {
       return '<button type="button" class="big" data-act="inc-log-open">Log an incident</button>';
     }
+    var picks = incidentPicks(who.id);
     var typeSel = '<select id="inc-type">' + INCIDENT_TYPES.map(function (t) {
-      return '<option value="' + t[0] + '"' + (ui.incidentType === t[0] ? ' selected' : '') + '>' + esc(t[1]) + '</option>';
+      return '<option value="' + t[0] + '"' + (picks.type === t[0] ? ' selected' : '') + '>' + esc(t[1]) + '</option>';
     }).join('') + '</select>';
     var sevSel = '<select id="inc-severity">' + INCIDENT_SEVERITY.map(function (s) {
-      return '<option value="' + s[0] + '"' + (ui.incidentSeverity === s[0] ? ' selected' : '') + '>' + esc(s[1]) + '</option>';
+      return '<option value="' + s[0] + '"' + (picks.severity === s[0] ? ' selected' : '') + '>' + esc(s[1]) + '</option>';
     }).join('') + '</select>';
     return '<div class="card inc-form">' +
       '<div class="inc-form-row"><label>Type' + typeSel + '</label><label>Severity' + sevSel + '</label></div>' +
-      '<label>Occurred<input id="inc-occurred" type="date" value="' + esc(store.today) + '"></label>' +
-      '<label>What happened<textarea id="inc-desc" rows="3" placeholder="Describe the incident"></textarea></label>' +
-      '<label>Action taken<textarea id="inc-action" rows="2" placeholder="What you did at the time (optional)"></textarea></label>' +
-      '<label class="inc-check"><input type="checkbox" id="inc-guardian"' + (ui.incidentGuardian ? ' checked' : '') + '> Guardian notified</label>' +
+      '<label>Occurred<input id="inc-occurred" type="date" value="' + esc(picks.occurred) + '"></label>' +
+      '<label>What happened<textarea id="inc-desc" rows="3" data-note-for="' + esc(incidentKeys(who.id)[0]) + '" placeholder="Describe the incident">' + esc(noteTyped(incidentKeys(who.id)[0]) || '') + '</textarea></label>' +
+      '<label>Action taken<textarea id="inc-action" rows="2" data-note-for="' + esc(incidentKeys(who.id)[1]) + '" placeholder="What you did at the time (optional)">' + esc(noteTyped(incidentKeys(who.id)[1]) || '') + '</textarea></label>' +
+      '<label class="inc-check"><input type="checkbox" id="inc-guardian"' + (picks.guardian ? ' checked' : '') + '> Guardian notified</label>' +
       '<div class="pipe-actions"><button type="button" class="big primary" data-act="inc-save">Save incident</button>' +
       '<button type="button" class="ghost" data-act="inc-cancel">Cancel</button></div>' +
       '<p class="meta">' + (incidentLive(who.id) || liveDesk()
@@ -4057,8 +4090,8 @@
     if (!who || !who.id) return;
     var desc = (document.getElementById('inc-desc') || {}).value || '';
     if (!desc.trim()) { toast('bad', 'Describe what happened first.'); return; }
-    var type = (document.getElementById('inc-type') || {}).value || ui.incidentType;
-    var severity = (document.getElementById('inc-severity') || {}).value || ui.incidentSeverity;
+    var type = (document.getElementById('inc-type') || {}).value || incidentPicks(who.id).type;
+    var severity = (document.getElementById('inc-severity') || {}).value || incidentPicks(who.id).severity;
     var occurred = (document.getElementById('inc-occurred') || {}).value || store.today;
     var action = (document.getElementById('inc-action') || {}).value || '';
     var guardian = !!(document.getElementById('inc-guardian') || {}).checked;
@@ -4084,7 +4117,7 @@
             description: inc.description, actionTaken: inc.actionTaken, followUpStatus: inc.followUpStatus,
             guardianNotified: inc.guardianNotified, createdBy: inc.createdBy, followups: [], live: true,
           }].concat(ui.incidentsLive[who.id] || []);
-          ui.incidentForm = false; ui.incidentGuardian = false;
+          incidentDone(who.id);
           toast('ok', 'Incident saved. The parent was not messaged.');
           render();
           return;
@@ -4109,8 +4142,7 @@
     };
     store.incidents = store.incidents || {};
     store.incidents[who.id] = [record].concat(store.incidents[who.id] || []);
-    ui.incidentForm = false;
-    ui.incidentGuardian = false;
+    incidentDone(who.id);
     save();
     toast('ok', 'Incident recorded in this preview. INCIDENTS_ENABLED is off, so nothing was sent and no guardian was notified.');
   }
@@ -4136,6 +4168,7 @@
         row.followUpStatus = res.body.incident.followUpStatus;
         row.guardianNotified = res.body.incident.guardianNotified;
       }
+      if (patch.note) noteDone('inc-note ' + id, patch.note);
       if (row && patch.note) row.followups = (row.followups || []).concat([{ note: patch.note, createdAt: new Date().toISOString() }]);
       toast('ok', okMsg);
       render();
@@ -4163,6 +4196,7 @@
     var list = (store.incidents && store.incidents[who.id]) || [];
     var row = list.filter(function (r) { return r.id === id; })[0];
     if (!row) return;
+    noteDone('inc-note ' + id);
     row.followups = (row.followups || []).concat([{ note: note, createdAt: new Date().toISOString() }]);
     save();
     toast('ok', 'Follow-up saved in this preview. Nothing was sent.');
@@ -4251,19 +4285,22 @@
   function noteTyped(id) { return (ui.noteDrafts || {})[id]; }
   function noteDone(id, text) { if (ui.noteDrafts && (text == null || (ui.noteDrafts[id] || '').trim() === text)) delete ui.noteDrafts[id]; }
   function noteInput(box) {
-    if (!box || (box.id !== 'note-add-body' && box.id !== 'note-edit-body')) return false;
+    var on = box && box.getAttribute ? box.getAttribute('data-note-for') : '';
+    if (!on) return false;
     ui.noteDrafts = ui.noteDrafts || {};
-    ui.noteDrafts[box.getAttribute('data-note-for')] = box.value;
+    ui.noteDrafts[on] = box.value;
     return true;
   }
-  /** Without `at`: where the cursor is, when it is in a note. With it: puts the cursor back, if that note is still on the page. */
+  /** Which text a box holds: a note, an incident, or a line of the form for a student's or parent's details. */
+  function boxKey(box) { return box && box.id && box.getAttribute ? box.getAttribute('data-note-for') || (box.getAttribute('data-me') ? 'me ' + ui.drawer : '') : ''; }
+  /** Without `at`: where the cursor is, when it is in such a box. With it: puts the cursor back, if that box is still on the page. */
   function noteCursor(at) {
     if (!at) {
       var box = document.activeElement;
-      return box && box.id && box.id.indexOf('note-') === 0 && box.getAttribute && box.getAttribute('data-note-for') ? { id: box.id, on: box.getAttribute('data-note-for'), from: box.selectionStart, to: box.selectionEnd, top: box.scrollTop } : null;
+      return boxKey(box) ? { id: box.id, on: boxKey(box), from: box.selectionStart, to: box.selectionEnd, top: box.scrollTop } : null;
     }
     var again = document.getElementById(at.id);
-    if (!again || again.getAttribute('data-note-for') !== at.on) return null;
+    if (!again || boxKey(again) !== at.on) return null;
     again.focus({ preventScroll: true });
     try { again.setSelectionRange(at.from, at.to); again.scrollTop = at.top; } catch (err) { /* older browsers */ }
     return null;
@@ -11131,7 +11168,7 @@
     }
     // --- Incidents (member record; INCIDENTS_ENABLED off ⇒ preview) ---
     if (act === 'inc-log-open') { ui.incidentForm = true; ui.holdScroll = true; render(); return; }
-    if (act === 'inc-cancel') { ui.incidentForm = false; ui.holdScroll = true; render(); return; }
+    if (act === 'inc-cancel') { incidentDone(ui.drawer); ui.holdScroll = true; render(); return; }
     if (act === 'inc-save') { saveIncident(); return; }
     if (act === 'inc-open') {
       var incId = el.getAttribute('data-id') || '';
@@ -11394,7 +11431,7 @@
       pullLiveLeads();
       return;
     }
-    if (act === 'close') { closeMember(); ui.holdScroll = true; render(); return; }
+    if (act === 'close') { if (!mayLeaveMember()) return; closeMember(); ui.holdScroll = true; render(); return; }
     if (act === 'life-plans') { ui.transferDraft = readTransfer(); pullTransferPlans(ui.transferDraft.locationId, el.getAttribute('data-old') === '1'); ui.holdScroll = true; render(); return; }
     if (act === 'life-open') { ui.transferDraft = null; ui.transferPlans = null; ui.lifeForm = el.getAttribute('data-form') || ''; ui.holdScroll = true; render(); return; }
     if (act === 'life-cancel') { ui.lifeForm = ''; ui.holdScroll = true; render(); return; }
@@ -13358,9 +13395,10 @@
       ui.milestoneDraft[mcKey] = { enabled: mcCur.enabled, delayHours: mcCur.delayHours, channel: event.target.value };
       return;
     }
-    if (event.target.id === 'inc-type') { ui.incidentType = event.target.value; return; }
-    if (event.target.id === 'inc-severity') { ui.incidentSeverity = event.target.value; return; }
-    if (event.target.id === 'inc-guardian') { ui.incidentGuardian = !!event.target.checked; return; }
+    if (event.target.id === 'inc-type') { incidentPicks(ui.drawer).type = event.target.value; return; }
+    if (event.target.id === 'inc-severity') { incidentPicks(ui.drawer).severity = event.target.value; return; }
+    if (event.target.id === 'inc-occurred') { incidentPicks(ui.drawer).occurred = event.target.value; return; }
+    if (event.target.id === 'inc-guardian') { incidentPicks(ui.drawer).guardian = !!event.target.checked; return; }
     if (event.target.id === 'log-student') { ui.logStudent = event.target.value; return; }
     if (event.target.id === 'prod-staff') {
       var chosen = window.CrmProductivity && window.CrmProductivity.staffById(event.target.value);
