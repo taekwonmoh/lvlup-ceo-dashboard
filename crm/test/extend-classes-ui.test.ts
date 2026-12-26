@@ -40,7 +40,7 @@ test('the switch says what it does, who has a last day, and turning it on says w
   assert.deepEqual(page.posts('/v1/schedule/extend').map((call: any) => call.body), [{ locationId: 'waunakee', on: true }]);
   assert.match(page.text(), /On\. 12 classes added to the calendar\./);
   assert.match(page.html(), /role="switch" aria-checked="true"/);
-  assert.match(page.text(), /Wed not added by itself: the last two were canceled\. Put one back, or add 8 more weeks, to keep it going\./);
+  assert.match(page.text(), /Wed not added by itself: the last ones on the calendar were canceled\. To keep it going, put one back, or add 8 more weeks\./);
   await page.click('sched-extend', { 'data-school': 'waunakee' });
   assert.match(page.text(), /Off\. Classes already on the calendar stay there\./);
 
@@ -51,6 +51,11 @@ test('the switch says what it does, who has a last day, and turning it on says w
       return ok(state(on));
     });
   }
+});
+
+test('Add 8 more weeks is named only where its button is', async () => {
+  const page = await desk('#schedule', state(true, { leftAlone: [{ id: id(900), why: 'canceled', days: [] }] }));
+  assert.match(page.text(), /Color Belts[^]*?Not added by itself: the last ones on the calendar were canceled\. To keep it going, put one back\. Edit/);
 });
 
 test('somebody who may not change it sees whether it is on, and an older server shows no switch', async () => {

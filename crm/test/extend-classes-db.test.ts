@@ -118,6 +118,36 @@ test('taking off one of its two days keeps that day off and the other going', as
   assert.deepEqual((await api('GET', '/v1/schedule/extend')).json.leftAlone, [{ id, why: 'canceled', days: [dow(plus(5))] }]);
 });
 
+test('a class that moved to another weekday goes on there, and nothing is said about its old day', async () => {
+  await turn(true);
+  const id = await makeClass(40);
+  const moved = await api('PATCH', `/v1/schedule/templates/${id}`, {
+    locationId: 'waunakee', program: 'taekwondo', title: 'Kids', weekdays: [dow(plus(5))], startLocal: '17:00', durationMin: 45, capacity: 20, waitlistCapacity: 4, instructors: [], startsOn: today, applyTo: 'future', from: plus(1),
+  });
+  assert.equal(moved.status, 200, JSON.stringify(moved.json));
+  assert.ok((await days(id, 'cancelled')).length >= 2, 'the old days are off the calendar');
+  await extendClasses(pool, env());
+  const on = await days(id);
+  assert.deepEqual([...new Set(on.map(dow))], [dow(plus(5))]);
+  assert.ok(on[on.length - 1] > plus(DAYS_AHEAD - 7));
+  assert.deepEqual((await api('GET', '/v1/schedule/extend')).json.leftAlone, []);
+});
+
+test('a class whose only date left was canceled stays off, and is named; adding weeks by hand keeps it going', async () => {
+  await turn(true);
+  const id = await makeClass(3, { title: 'No longer offered' });
+  await cancel(id, plus(3));
+  const both = await makeClass(6, { title: 'Two days', weekdays: [dow(plus(3)), dow(plus(5))] });
+  await cancel(both, plus(5));
+  await extendClasses(pool, env());
+  assert.deepEqual(await days(id), []);
+  assert.deepEqual(await days(both), weekly(3), 'only the day that was taken off stays off');
+  assert.deepEqual((await api('GET', '/v1/schedule/extend')).json.leftAlone.sort((a: any, b: any) => a.days.length - b.days.length), [{ id, why: 'canceled', days: [] }, { id: both, why: 'canceled', days: [dow(plus(5))] }]);
+  assert.equal((await api('POST', `/v1/schedule/templates/${id}/publish`, { from: plus(1), through: plus(20) })).status, 200);
+  await extendClasses(pool, env());
+  assert.deepEqual(await days(id), weekly(10));
+});
+
 test('two weeks the school was closed do not end a class', async () => {
   await turn(true);
   const id = await makeClass();

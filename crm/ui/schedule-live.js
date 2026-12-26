@@ -106,11 +106,11 @@
       (live.extend.mayChange ? '<button type="button" class="pill-toggle' + (on ? ' on' : '') + '" role="switch" aria-checked="' + on + '" aria-labelledby="sl-extend-' + esc(id) + '" data-act="sched-extend" data-school="' + esc(id) + '"' + (at.busy ? ' disabled' : '') + '><span class="pill-knob"></span></button>' : '') + '</div>';
   }
   /** Why a class is not kept going, while the switch is on. */
-  function leftAloneText(row) {
+  function leftAloneText(row, short) {
     var one = !extendOn(row.location_id) || row.ends_on ? null : live.extend.leftAlone.filter(function (left) { return left.id === row.id; })[0];
     if (!one) return '';
     if (one.why === 'stopped') return 'Not added by itself: it has had no class for two weeks.';
-    return (one.days.length ? one.days.map(function (d) { return DAYS[d]; }).join(' and ') + ' not added by itself' : 'Not added by itself') + ': the last two were canceled. Put one back, or add 8 more weeks, to keep it going.';
+    return (one.days.length ? one.days.map(function (d) { return DAYS[d]; }).join(' and ') + ' not added by itself' : 'Not added by itself') + ': the last ones on the calendar were canceled. To keep it going, put one back' + (short ? ', or add 8 more weeks.' : '.');
   }
 
   function templateRow(ctx, row) {
@@ -120,7 +120,7 @@
     var short = !row.ends_on && (!through || through < addDays(ctx.asOf, 28));
     return '<div class="cc-row cc-done"><span><strong>' + esc(row.title) + '</strong><span class="meta">' + esc(daysOf(row).map(function (d) { return DAYS[d]; }).join(' ') + ' · ' + ctx.rules.prettyTime(row.start_local) + ' · ' + teacher) + '</span>' +
       '<span class="meta">' + (through ? 'On the calendar through ' + esc(dayAndYear(ctx, through)) : 'Not on the calendar yet') + (row.ends_on ? ' · Last day ' + esc(dayAndYear(ctx, row.ends_on)) : '') + '</span>' +
-      (leftAloneText(row) ? '<span class="meta sl-left">' + esc(leftAloneText(row)) + '</span>' : '') + '</span><span class="sl-acts">' +
+      (leftAloneText(row, short) ? '<span class="meta sl-left">' + esc(leftAloneText(row, short)) + '</span>' : '') + '</span><span class="sl-acts">' +
       (short ? button('sched-more', 'Add 8 more weeks', ' data-id="' + esc(row.id) + '"', 'textbtn') : '') +
       button('sched-edit-series', 'Edit', ' data-id="' + esc(row.id) + '"', 'textbtn') + '</span></div>';
   }

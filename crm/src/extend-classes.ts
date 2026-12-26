@@ -6,8 +6,11 @@
  * moved, or took off stays the way they left it. A class is left alone when it
  *   has a last day, is switched off, or is a belt test,
  *   has had no class on the calendar for two weeks: it stopped, and nobody asked for it back,
- *   or had its last two classes canceled by a person: somebody ended it that way. A class on
- *   more than one day is looked at day by day, so taking off its Mondays keeps its Wednesdays going.
+ *   had its last two classes canceled by a person: somebody ended it that way,
+ *   or had its very last one canceled by a person with none left after today. While the calendar is
+ *   short, that is how a class ends. A class on more than one day is looked at day by day, so taking
+ *   off its Mondays keeps its Wednesdays going. A day the class moved away from is not one of its days
+ *   any more, so nothing is said about it.
  * A day the school is closed gets the same canceled class the calendar uses for closed days,
  * so opening the day brings it back. Nothing is sent, and nobody is booked.
  *
@@ -16,7 +19,7 @@
  */
 import { assertStaff, canSeeLocation, platformRoleOf, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
-import { addSessions, scheduleBuilderEnabled, templateDates, type ScheduleBuilderEnv } from './class-schedule.ts';
+import { addSessions, NOT_ON_SCHEDULE, scheduleBuilderEnabled, templateDates, type ScheduleBuilderEnv } from './class-schedule.ts';
 import { addDays } from './class-access.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
@@ -25,14 +28,17 @@ import { rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 export const DAYS_AHEAD = 56;
 const QUIET_DAYS = 14;
 
-/** Open weekly classes with no last day, how far each is on the calendar, and the weekdays people took off its end. */
+const PERSON = `s.status = 'cancelled' and s.cancelled_closure_id is null and s.cancel_reason is distinct from '${NOT_ON_SCHEDULE}'`;
+
+/** Open weekly classes with no last day, how far each is on the calendar, and which of its weekdays people took off its end. $1 is today. */
 const OPEN = `select t.id::text as id, t.location_id, t.title, coalesce(t.weekdays, array[t.weekday])::int[] as weekdays,
     t.week_of_month, t.starts_on::text as starts_on, c.last::text as last,
     array(select day from (
-        select extract(dow from s.occurrence_on)::int as day, s.status,
+        select extract(dow from s.occurrence_on)::int as day, ${PERSON} as off, s.status = 'scheduled' and s.occurrence_on > $1::date as comes,
                row_number() over (partition by extract(dow from s.occurrence_on) order by s.occurrence_on desc) as nth
           from class_sessions s where s.template_id = t.id and s.cancelled_closure_id is null) recent
-      where nth <= 2 group by day having count(*) = 2 and bool_and(status = 'cancelled')) as off_days
+      where day = any(coalesce(t.weekdays, array[t.weekday])::int[])
+      group by day having bool_and(off) filter (where nth = 1) and (not bool_or(comes) or (count(*) > 1 and bool_and(off) filter (where nth = 2)))) as off_days
   from class_templates t
   join lateral (select max(s.occurrence_on) as last from class_sessions s where s.template_id = t.id) c on c.last is not null
  where t.active and t.ends_on is null and t.session_kind <> 'belt_test'`;
@@ -55,13 +61,13 @@ export async function extendClasses(pool: SqlPool, env: ScheduleBuilderEnv, opts
   if (!scheduleBuilderEnabled(env)) return out;
   const schools = (await schoolsOn(pool)).filter(id => !opts.school || id === opts.school);
   if (!schools.length) return out;
-  const due = (await pool.query(`${OPEN} and t.location_id = any($1::text[]) and c.last < $2::date + ${DAYS_AHEAD} order by t.location_id, t.id`, [schools, today])).rows;
+  const due = (await pool.query(`${OPEN} and t.location_id = any($2::text[]) and c.last < $1::date + ${DAYS_AHEAD} order by t.location_id, t.id`, [today, schools])).rows;
   for (const { id } of due) {
     try {
       const added = await withTx(pool, async db => {
         // Someone may be ending or moving this class right now. Theirs is saved first, then this looks again.
         await db.query(`select 1 from class_templates where id = $1 for update`, [id]);
-        const row = (await db.query(`${OPEN} and t.id = $1`, [id])).rows[0];
+        const row = (await db.query(`${OPEN} and t.id = $2`, [today, id])).rows[0];
         if (!row || !keeps(row).length || String(row.last) < addDays(today, -QUIET_DAYS)) return null;
         const last = String(row.last);
         const dates = templateDates(
@@ -91,12 +97,12 @@ async function status(pool: SqlPool, env: ScheduleBuilderEnv, actor: Actor) {
   const today = chicagoToday();
   const on = await schoolsOn(pool);
   const schools = (await pool.query(`select id from locations order by id`)).rows.map(row => String(row.id)).filter(id => canSeeLocation(actor, id));
-  const open = (await pool.query(`${OPEN} and t.location_id = any($1::text[]) order by t.start_local, t.title`, [schools])).rows;
+  const open = (await pool.query(`${OPEN} and t.location_id = any($2::text[]) order by t.start_local, t.title`, [today, schools])).rows;
   return {
     available: scheduleBuilderEnabled(env),
     mayChange: mayChange(actor),
     schools: schools.map(id => ({ locationId: id, on: on.includes(id) })),
-    /** Not extended, and why: 'stopped' has had no class for two weeks, 'canceled' had its last two classes canceled, on every day it runs or on `days`. */
+    /** Not extended, and why: 'stopped' has had no class for two weeks, 'canceled' had its last classes canceled, on every day it runs or on `days`. */
     leftAlone: open.filter(row => (row.off_days as number[]).length || String(row.last) < addDays(today, -QUIET_DAYS))
       .map(row => (String(row.last) < addDays(today, -QUIET_DAYS) ? { id: String(row.id), why: 'stopped' }
         : { id: String(row.id), why: 'canceled', days: keeps(row).length ? row.off_days as number[] : [] })),

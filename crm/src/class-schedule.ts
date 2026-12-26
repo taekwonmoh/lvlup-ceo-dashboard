@@ -281,7 +281,8 @@ export async function addSessions(db: Sql, templateId: string, dates: string[]):
   return res.rowCount || 0;
 }
 
-const NOT_ON_SCHEDULE = 'No longer on the schedule';
+/** Why a class was canceled when its weekly class moved to other days. */
+export const NOT_ON_SCHEDULE = 'No longer on the schedule';
 
 /**
  * Brings the classes already on the calendar, from one day on, in line with the edited
