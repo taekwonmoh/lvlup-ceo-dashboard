@@ -227,7 +227,7 @@ test('a time GymDesk has can be said to be nothing, and stays closed', async () 
 });
 
 test('adding every week shows what it adds first, and a changed answer asks again', async () => {
-  const page = mount({ 'POST /v1/parties/times/weekly': body => ok({ added: 48, skipped: body.preview ? [{ date: '2027-02-06', why: 'closed' }, { date: '2027-02-13', why: 'exists' }, { date: '2027-02-20', why: 'exists' }] : [] }), 'POST /v1/parties/times': ok({ slotId: 'n' }, 201) });
+  const page = mount({ 'POST /v1/parties/times/weekly': body => ok({ added: 48, nextToClosed: ['2027-02-27'], skipped: body.preview ? [{ date: '2027-02-06', why: 'closed' }, { date: '2027-02-13', why: 'exists' }, { date: '2027-02-20', why: 'exists' }] : [] }), 'POST /v1/parties/times': ok({ slotId: 'n' }, 201) });
   await page.show();
   assert.match(await page.press('pd-add'), /1 hour 45 minutes/);
   await page.press('pd-add-how', { 'data-how': 'week' });
@@ -235,6 +235,7 @@ test('adding every week shows what it adds first, and a changed answer asks agai
   for (const [id, value] of [['weekday', '6'], ['time', '13:00'], ['from', '2027-02-01'], ['to', '2027-12-31']]) page.type('pd-s-' + id, value);
   assert.match(page.html(), /Ends at 2:45 PM/);
   assert.match(await page.press('pd-add-look'), /This adds 48 times\. 3 are skipped because they are closed or already there\./);
+  assert.match(page.html(), /Look first: on Feb 27, this time overlaps one that is closed\./);
   page.type('pd-s-time', '15:00');
   assert.doesNotMatch(page.html(), /This adds/);
   await page.press('pd-add-look');
@@ -480,6 +481,22 @@ test('a guest is added, changed, and taken off, and a full list shows the words 
   await page.press('pd-guest-off');
   assert.match(await page.press('pd-guest-gone'), /Taken off the list/);
   assert.deepEqual({ ...page.sent('PATCH', '/v1/parties/bookings/p1/guests/g1')[0].body }, { remove: true });
+});
+
+test('a note that was written for another child says so on the list and in the box, and the desk decides', async () => {
+  const guest = { ...PARTY.guests[0], deskNoteFor: 'Ivy Sample', deskNoteForAnother: true, gymdeskName: 'Avery S', askAbout: null };
+  const other = { ...guest, id: 'g2', first: 'Leo', deskNote: '', deskNoteFor: null, deskNoteForAnother: false, gymdeskName: null, askAbout: 'Leon Sample' };
+  const page = await openParty({ guests: [guest, other] }, { 'PATCH /v1/parties/bookings/p1/guests/g1': ok(PARTY) });
+  const html = page.html();
+  assert.match(html, /This note was written for Ivy Sample, not for Avery Sample: Has an EpiPen/);
+  assert.match(html, /Was on the list as Avery S\./);
+  assert.match(html, /The same email answered for Leon Sample\. Ask the family/);
+  assert.doesNotMatch(html, /Note from the desk/);
+  assert.match(await page.press('pd-guest', { 'data-id': 'g1' }), /Who is this note about\? It was written for Ivy Sample\.[\s\S]*value="before" checked/);
+  page.type('pd-s-about-child', 'child');
+  await page.press('pd-guest-save');
+  const [sent] = page.sent('PATCH', '/v1/parties/bookings/p1/guests/g1');
+  assert.deepEqual([sent.body.deskNoteAbout, sent.body.deskNote], ['child', 'Has an EpiPen']);
 });
 
 test('moving asks for a time and what happens to the old one', async () => {

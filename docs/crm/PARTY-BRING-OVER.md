@@ -46,5 +46,6 @@ It needs migrations 210 to 212. Do not run it before the new Worker is live: the
 - A party that is missing from the newer file is not canceled and its time is not opened. It is marked "Not in the newest GymDesk list."
 - A time staff opened, closed, or removed stays that way.
 - The same file twice changes nothing.
+- A family may answer on the new link before GymDesk's next file lists it. It is one guest when the child's name is the same, or when GymDesk has the parent's own name. Another name with the same email is a guest of its own, because it could be a brother or sister. The party page points it out.
 
 Run it one last time before GymDesk closes in mid-January. Do not use `registrations-import.ts` for Go Ninja parties again.

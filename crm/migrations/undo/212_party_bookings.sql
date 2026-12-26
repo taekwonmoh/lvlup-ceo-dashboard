@@ -19,7 +19,8 @@ drop index if exists party_rsvps_submit_idx;
 alter table party_rsvps
   drop column if exists submit_key_hash, drop column if exists parent_phone, drop column if exists is_birthday_child,
   drop column if exists waiver_signed_at, drop column if exists waiver_version, drop column if exists waiver_text_hash,
-  drop column if exists staff_changed_at, drop column if exists desk_note;
+  drop column if exists staff_changed_at, drop column if exists desk_note,
+  drop column if exists desk_note_for, drop column if exists listed_as;
 
 alter table party_bookings drop constraint if exists party_bookings_paid_how_chk;
 alter table party_bookings drop constraint if exists party_bookings_payment_source_chk;

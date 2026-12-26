@@ -442,11 +442,14 @@ begin
         -- This family answered on the new guest link before GymDesk's list had it. It is one guest, not two.
         select o.* into old from party_rsvps o where o.booking_id = bid and o.gymdesk_ref is null and o.status = 'rsvp'
             and (${plain("o.child_first || o.child_last")} = ${plain("(g->>'first') || (g->>'last')")}
-              or (((g->>'email' <> '' and lower(o.parent_email) = g->>'email') or ${plain("o.parent_name")} = ${plain("(g->>'first') || (g->>'last')")}) and o.is_birthday_child = (g->>'isChild')::boolean and not exists (
+              -- Another name with the same email may be a brother or sister, so it is a guest of its own. Only less of the last name, or the parent's own name, is the same one.
+              or (((g->>'email' <> '' and lower(o.parent_email) = g->>'email' and ${plain('o.child_first')} = ${plain("g->>'first'")} and (starts_with(${plain('o.child_last')}, ${plain("g->>'last'")}) or starts_with(${plain("g->>'last'")}, ${plain('o.child_last')})))
+                or ${plain("o.parent_name")} = ${plain("(g->>'first') || (g->>'last')")}) and o.is_birthday_child = (g->>'isChild')::boolean and not exists (
                 select 1 from jsonb_array_elements(p->'guests') n(x) where ${plain("o.child_first || o.child_last")} = ${plain("(n.x->>'first') || (n.x->>'last')")})))
           order by ${plain("o.child_first || o.child_last")} = ${plain("(g->>'first') || (g->>'last')")} desc, lower(o.parent_email) = g->>'email' desc, o.created_at limit 1 for update of o;
         if found then
-          update party_rsvps set gymdesk_ref = g->>'ref', is_birthday_child = is_birthday_child or (g->>'isChild')::boolean, staff_changed_at = coalesce(staff_changed_at, now()) where id = old.id;
+          update party_rsvps set gymdesk_ref = g->>'ref', is_birthday_child = is_birthday_child or (g->>'isChild')::boolean, staff_changed_at = coalesce(staff_changed_at, now()),
+              listed_as = jsonb_build_object('child_first', g->>'first', 'child_last', g->>'last', 'parent_email', g->>'email', 'parent_phone', nullif(g->>'phone', ''), 'is_birthday_child', (g->>'isChild')::boolean) where id = old.id;
           continue;
         end if;
         insert into party_rsvps (booking_id, child_first, child_last, child_age, parent_name, parent_email, parent_phone, status, waiver_document_code, guest_token_hash,

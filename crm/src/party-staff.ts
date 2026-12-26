@@ -20,7 +20,7 @@ import { CrmError } from './errors.ts';
 import { cleanEmail, cleanName } from './events-public.ts';
 import { readChild, readChildName, readDetails, readExpected, readHost, readLocation, readPhone, readWords, refuseCardNumbers, sayNothingCharged } from './party-book.ts';
 import {
-  birthdayChildren, birthdayWaiver, countChildren, extraChildren, isCanceled, isToddler, loadParty, lockParty, partyGuests, sha256, signed, spotsLeft, type GuestRow, type PartyRow,
+  birthdayChildren, birthdayWaiver, countChildren, extraChildren, gymdeskName, isCanceled, isToddler, loadParty, lockParty, noteIsForAnother, partyGuests, sha256, signed, spotsLeft, type GuestRow, type PartyRow,
 } from './party-guests.ts';
 import {
   auditParty, chargeParty, dropRefundedOrders, hostOf, LEDGER, orderOf, orderWentBack, partyAnswer, partyClaimKey, quoteParty, readPartyOrder, samePress, WENT_BACK, writeParty, type Answer, type PartyDeps, type PartyOrder,
@@ -214,7 +214,7 @@ async function partyView(db: Db, actor: Actor, id: string): Promise<Record<strin
     id, version: party.version, status: isCanceled(party) ? 'canceled' : 'booked', locationId: party.location_id, school: partyPlace(party.location_id).school, slotId: party.slot_id,
     date: party.date, time: party.time, end: party.end, hostName: party.host_name, child, secondChild: party.second_child ?? null, allergies: party.allergies || '',
     childrenExpected: party.children_expected ?? null, counted, spotsLeft: spotsLeft(counted), extraChildren: extraChildren(counted),
-    needsCheck: party.needs_check === true, birthdayWaiver: birthdayWaiver(party, guests, settings), guests: guests.map(guest => guestView(guest, desk)), may: partyMay(actor),
+    needsCheck: party.needs_check === true, birthdayWaiver: birthdayWaiver(party, guests, settings), guests: guests.map(guest => guestView(guest, desk, guests)), may: partyMay(actor),
   };
   if (!desk) return { ...base, needsCheckReason: null, payment: null, history: [] };
   const history = (await db.query(
@@ -231,10 +231,21 @@ async function partyView(db: Db, actor: Actor, id: string): Promise<Record<strin
 
 const ageOf = (value: unknown): number | string => (/^\d{1,2}$/.test(String(value ?? '')) ? Number(value) : String(value ?? ''));
 
-function guestView(guest: GuestRow, desk: boolean): PartyGuest {
+/** Who already answered with the email of a line nobody answered for: the same child under another name, or a brother or sister. */
+function askAbout(guest: GuestRow, guests: GuestRow[]): string | null {
+  if (guest.status !== 'rsvp' || guest.source !== 'gymdesk_import' || guest.submit_key_hash || !guest.parent_email) return null;
+  const email = String(guest.parent_email).toLowerCase();
+  const same = guests.filter(other => other.status === 'rsvp' && other.submit_key_hash && String(other.parent_email || '').toLowerCase() === email);
+  return same.map(other => `${other.child_first} ${other.child_last}`.trim()).join(', ') || null;
+}
+
+function guestView(guest: GuestRow, desk: boolean, guests: GuestRow[]): PartyGuest {
+  const inGymdesk = gymdeskName(guest);
   return {
     id: guest.id, first: guest.child_first, last: guest.child_last, age: String(guest.child_age ?? ''), toddler: guest.participant_role === 'toddler', isBirthdayChild: guest.is_birthday_child === true,
     parentName: guest.parent_name, ...(desk ? { parentEmail: guest.parent_email, parentPhone: guest.parent_phone ?? null } : {}), allergyNote: guest.allergy_note || '', deskNote: guest.desk_note || '',
+    deskNoteFor: guest.desk_note ? guest.desk_note_for || null : null, deskNoteForAnother: noteIsForAnother(guest),
+    gymdeskName: inGymdesk && inGymdesk.toLowerCase() !== `${guest.child_first} ${guest.child_last}`.trim().toLowerCase() ? inGymdesk : null, askAbout: desk ? askAbout(guest, guests) : null,
     waiver: signed(guest) ? 'signed' : 'at_desk', waiverSigner: signed(guest) ? guest.waiver_signer_name : null,
     waiverSignedAt: guest.waiver_signed_at ? new Date(guest.waiver_signed_at).toISOString() : null, status: guest.status === 'rsvp' ? 'rsvp' : 'cancelled',
   };
@@ -470,20 +481,25 @@ async function saveGuest(input: Input, id: string, guestId: string | null): Prom
     // A birthday child is counted with or without a row.
     if (!toddler && !old?.is_birthday_child && others + 1 > MAX_CHILDREN) throw partyFull(spotsLeft(others));
     const parentEmail = body.parentEmail ? cleanEmail(body.parentEmail) : '';
+    const deskNote = readWords(body.deskNote, 1200, 'The note');
+    // The same words stay about the child they were written for. New words are about this child, unless the desk says they are not.
+    const name = `${kid.first} ${kid.last}`.trim();
+    const before = old?.desk_note ? String(old.desk_note_for || '').trim() || `${old.child_first} ${old.child_last}`.trim() : '';
+    const keeps = !!before && body.deskNoteAbout !== 'child' && (body.deskNoteAbout === 'before' || deskNote === String(old!.desk_note).trim());
     const values = [kid.first, kid.last, String(age), cleanName(body.parentName, 'The name of the parent'), parentEmail, body.parentPhone ? readPhone(body.parentPhone) : null,
-      readWords(body.deskNote, 500, 'The note'), toddler ? 'toddler' : 'participant', !toddler];
+      deskNote, toddler ? 'toddler' : 'participant', !toddler, !deskNote ? '' : keeps ? before : name];
     if (old) {
       // Another child is on this line now, so what was signed for the first one does not count.
       const renamed = `${old.child_first} ${old.child_last}`.toLowerCase() !== `${kid.first} ${kid.last}`.toLowerCase();
       await client.query(
         `update party_rsvps set child_first = $2, child_last = $3, child_age = $4, parent_name = $5, parent_email = $6, parent_phone = $7, desk_note = $8, participant_role = $9,
-                counts_toward_cap = $10, status = 'rsvp', staff_changed_at = now()${renamed ? `, waiver_accepted = false, waiver_signed_at = null, waiver_signer_name = '', waiver_version = null, waiver_text_hash = null` : ''}
+                counts_toward_cap = $10, desk_note_for = $11, status = 'rsvp', staff_changed_at = now()${renamed ? `, waiver_accepted = false, waiver_signed_at = null, waiver_signer_name = '', waiver_version = null, waiver_text_hash = null` : ''}
           where id = $1`, [old.id, ...values]);
     } else {
       await client.query(
-        `insert into party_rsvps (booking_id, guest_token_hash, child_first, child_last, child_age, parent_name, parent_email, parent_phone, desk_note, participant_role, counts_toward_cap,
+        `insert into party_rsvps (booking_id, guest_token_hash, child_first, child_last, child_age, parent_name, parent_email, parent_phone, desk_note, participant_role, counts_toward_cap, desk_note_for,
                                   status, waiver_document_code, staff_changed_at)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'rsvp', 'birthday_waiver_guest', now())`, [id, sha256(`${id}:${randomBytes(24).toString('hex')}:0`), ...values]);
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'rsvp', 'birthday_waiver_guest', now())`, [id, sha256(`${id}:${randomBytes(24).toString('hex')}:0`), ...values]);
     }
     await auditParty(client, id, party.location_id, actor.email, old ? 'party_guest_changed' : 'party_guest_added', `${old ? 'Changed' : 'Added'} ${kid.first} on the guest list.`, { guestId: old?.id ?? null });
   });

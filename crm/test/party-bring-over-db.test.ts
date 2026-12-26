@@ -414,6 +414,15 @@ test('a guest who answered on the new link before GymDesk listed them is one gue
   assert.deepEqual(await coming(), ['Ana', 'Cleo', 'Drew', 'Mia'], 'an answer on our page stays, whatever GymDesk says later');
 });
 
+test('an answer with a wrong name before GymDesk listed the family takes no brother or sister', async () => {
+  await apply(MIA);
+  const party = await partyAt('2027-01-16 13:00');
+  await pool.query(`insert into party_rsvps (booking_id, child_first, child_last, child_age, parent_name, parent_email, status, waiver_document_code, guest_token_hash, submit_key_hash) values ($1, 'Leon', 'New', '6', 'Sam New', 'sam@example.test', 'rsvp', 'x', 't', 'k')`, [party.id]);
+  const more = MIA + ['Ivy New', 'Leo New'].map((name, i) => row("Mia's Birthday Party", '01/16/2027', '1:00pm', `S${i}`, name, 'sam@example.test', '12/01/2026 1:00pm') + '\n').join('');
+  assert.equal((await apply(more))['guests added'], 2);
+  assert.deepEqual((await guestsOf(party.id)).filter(guest => guest.status === 'rsvp').map(guest => guest.child_first), ['Ana', 'Ivy', 'Leo', 'Leon', 'Mia']);
+});
+
 test('after staff canceled a party at an unusual time and sell the normal ones, the list can be loaded again', async () => {
   const odd = file(row("Mia's Birthday Party", '01/16/2027', '2:00pm', 'M1', 'Mia Test'));
   await apply(odd);

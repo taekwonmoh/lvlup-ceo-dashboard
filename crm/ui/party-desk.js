@@ -255,7 +255,8 @@
   function guestHtml(ctx, g, may) {
     var esc = ctx.esc;
     return '<li><div><strong>' + esc([g.first, g.last].filter(Boolean).join(' ')) + (g.age !== '' && g.age != null ? ', ' + esc(g.age) : '') + '</strong>' + (g.isBirthdayChild ? ' <span class="badge">Birthday child</span>' : '') + (g.toddler ? ' <span class="badge">Under 4, not counted</span>' : '') +
-      '<div class="meta">' + esc([g.parentName, g.parentPhone, g.parentEmail].filter(Boolean).join(' · ')) + '</div>' + (g.allergyNote ? '<div class="pd-allergy">Allergies: ' + esc(g.allergyNote) + '</div>' : '') + (g.deskNote ? '<div class="pd-allergy">Note from the desk: ' + esc(g.deskNote) + '</div>' : '') +
+      '<div class="meta">' + esc([g.parentName, g.parentPhone, g.parentEmail].filter(Boolean).join(' · ')) + '</div>' + (g.allergyNote ? '<div class="pd-allergy">Allergies: ' + esc(g.allergyNote) + '</div>' : '') + (g.deskNote ? '<div class="pd-allergy">' + (g.deskNoteForAnother ? 'This note was written for ' + esc(g.deskNoteFor) + ', not for ' + esc([g.first, g.last].filter(Boolean).join(' ')) + ': ' : 'Note from the desk' + (g.deskNoteFor ? ' for ' + esc(g.deskNoteFor) : '') + ': ') + esc(g.deskNote) + '</div>' : '') +
+      (g.gymdeskName ? '<div class="meta">Was on the list as ' + esc(g.gymdeskName) + '.</div>' : '') + (g.askAbout ? '<div class="meta">Nobody answered for this child on the new link yet. The same email answered for ' + esc(g.askAbout) + '. Ask the family if this is the same child or one more.</div>' : '') +
       '<div class="meta">' + (g.waiver === 'signed' ? 'Waiver signed' + (g.waiverSigner ? ' by ' + esc(g.waiverSigner) : '') : 'Waiver: sign at the desk') + '</div></div>' + (may ? button(ctx, 'pd-guest', 'Change', { 'data-id': g.id, 'aria-label': 'Change ' + g.first }, 'textbtn') : '') + '</li>';
   }
 
@@ -626,9 +627,11 @@
         (weekly ? '<div class="pd-two">' + field('from', 'From', 'type="date" min="' + today() + '"') + field('to', 'To', 'type="date" min="' + today() + '" max="' + addDays(today(), 400) + '"') + '</div>' : '');
       if (weekly && s.preview) {
         var skipped = s.preview.skipped || [];
+        var near = s.preview.nextToClosed || [];
         var crossed = skipped.filter(function (row) { return row.why === 'overlaps'; });
         html += '<div class="note" role="status">This adds ' + plural(s.preview.added, 'time') + '.' + (skipped.length ? ' ' + skipped.length + (skipped.length === 1 ? ' is' : ' are') + ' skipped because ' + (skipped.length === 1 ? 'it is' : 'they are') + ' closed or already there' + (crossed.length ? ', or overlap another time' : '') + '.' : '') + '</div>' +
-          (skipped.length ? '<p class="meta">Skipped: ' + esc(skipped.slice(0, 12).map(function (row) { return dayText(row.date, { month: 'short', day: 'numeric' }); }).join(', ') + (skipped.length > 12 ? ', and ' + (skipped.length - 12) + ' more' : '')) + '</p>' : '');
+          (skipped.length ? '<p class="meta">Skipped: ' + esc(skipped.slice(0, 12).map(function (row) { return dayText(row.date, { month: 'short', day: 'numeric' }); }).join(', ') + (skipped.length > 12 ? ', and ' + (skipped.length - 12) + ' more' : '')) + '</p>' : '') +
+          (near.length ? '<p class="meta">Look first: on ' + esc(near.slice(0, 12).map(function (day) { return dayText(day, { month: 'short', day: 'numeric' }); }).join(', ') + (near.length > 12 ? ', and ' + (near.length - 12) + ' more' : '')) + ', this time overlaps one that is closed. If nobody can have a party then, close the new time after you add it.</p>' : '');
       }
       return ['Add times', html + acts(!weekly ? button(ctx, 'pd-add-once', s.busy ? 'Adding' : 'Add this time', { disabled: s.busy }, 'big primary')
         : !s.preview ? button(ctx, 'pd-add-look', s.busy ? 'Looking' : 'See what it adds', { disabled: s.busy }, 'big primary') : button(ctx, 'pd-add-week', s.busy ? 'Adding' : 'Add ' + plural(s.preview.added, 'time'), { disabled: s.busy || !s.preview.added }, 'big primary'))];
@@ -644,7 +647,8 @@
       if (s.remove) return ['Take off the list', '<p>Take ' + esc(f.first) + ' off the guest list?</p>' + acts(button(ctx, 'pd-guest-gone', s.busy ? 'Saving' : 'Take off the list', { disabled: s.busy }, 'big danger'))];
       return [s.id ? 'Change this guest' : 'Add a guest', '<div class="pd-three">' + field('first', 'First name') + field('last', 'Last name') + field('age', 'Age', 'inputmode="numeric" autocomplete="off" maxlength="2"') + '</div><p class="meta">A child under 4 does not count toward the 25.</p>' +
         field('parentName', 'Parent', 'autocomplete="off" maxlength="80"') + field('parentPhone', 'Phone (optional)', 'type="tel" autocomplete="off" maxlength="30"') + field('parentEmail', 'Email (optional)', 'type="email" autocomplete="off" maxlength="120"') + (s.wrote ? '<p class="meta">The family wrote: ' + esc(s.wrote) + '</p>' : '') +
-        field('deskNote', 'Allergies or a note from the desk', 'autocomplete="off" maxlength="500"') + '<p class="meta">Only staff read this. The family cannot see it or clear it.</p>' +
+        field('deskNote', 'Allergies or a note from the desk', 'autocomplete="off" maxlength="1200"') +
+        (s.noteFor ? '<fieldset class="pd-choice"><legend>Who is this note about? It was written for ' + esc(s.noteFor) + '.</legend>' + [['before', s.noteFor], ['child', 'The child on this line']].map(function (row) { return '<label class="pd-tick"><input type="radio" name="pd-about" id="pd-s-about-' + row[0] + '" value="' + row[0] + '"' + (f.about === row[0] ? ' checked' : '') + '> ' + esc(row[1]) + '</label>'; }).join('') + '</fieldset>' : '') + '<p class="meta">Only staff read this. The family cannot see it or clear it.</p>' +
         acts(button(ctx, 'pd-guest-save', s.busy ? 'Saving' : 'Save', { disabled: s.busy }, 'big primary') + (s.id ? button(ctx, 'pd-guest-off', 'Take off the list', { disabled: s.busy }) : ''))];
     }
     if (s.kind === 'move' || s.kind === 'give') {
@@ -767,6 +771,7 @@
       if (!none && (!/^\d{1,2}$/.test(String(f.age || '').trim()) || Number(f.age) > 17)) { s.error = 'Enter the age, from 0 to 17.'; ctx.render(); return; }
       if (!String(f.parentName || '').trim()) { s.error = 'Enter the name of a parent.'; ctx.render(); return; }
       body = { first: f.first.trim(), last: String(f.last || '').trim(), age: none ? null : Number(f.age), parentName: String(f.parentName || '').trim(), parentEmail: String(f.parentEmail || '').trim() || null, parentPhone: String(f.parentPhone || '').trim() || null, deskNote: String(f.deskNote || '').trim() };
+      if (s.noteFor) body.deskNoteAbout = f.about;
     }
     save(ctx, '/v1/parties/bookings/' + p.id + '/guests' + (s.id ? '/' + encodeURIComponent(s.id) : ''), { method: s.id ? 'PATCH' : 'POST', body: body }, function () { flash(remove ? 'Taken off the list.' : s.id ? 'Saved.' : 'Added to the list.'); });
   }
@@ -874,7 +879,7 @@
     if (act === 'pd-edit-save' && s) { saveEdit(ctx); return true; }
     if (act === 'pd-guest') {
       var guest = (p.guests || []).filter(function (row) { return row.id === at('data-id'); })[0];
-      openSheet(ctx, 'guest', { id: guest ? guest.id : '', noAge: !!guest && !String(guest.age == null ? '' : guest.age), wrote: guest ? guest.allergyNote || '' : '', f: guest ? { first: guest.first || '', last: guest.last || '', age: guest.age == null ? '' : String(guest.age), parentName: guest.parentName || '', parentPhone: guest.parentPhone || '', parentEmail: guest.parentEmail || '', deskNote: guest.deskNote || '' } : {} });
+      openSheet(ctx, 'guest', { id: guest ? guest.id : '', noAge: !!guest && !String(guest.age == null ? '' : guest.age), wrote: guest ? guest.allergyNote || '' : '', noteFor: guest && guest.deskNoteForAnother ? guest.deskNoteFor : '', f: guest ? { first: guest.first || '', last: guest.last || '', age: guest.age == null ? '' : String(guest.age), parentName: guest.parentName || '', parentPhone: guest.parentPhone || '', parentEmail: guest.parentEmail || '', deskNote: guest.deskNote || '', about: 'before' } : {} });
       return true;
     }
     if (act === 'pd-guest-save' && s) { saveGuest(ctx, false); return true; }
@@ -915,6 +920,7 @@
       } else b.d[key] = target.value;
       return true;
     }
+    if (id.indexOf('pd-s-about-') === 0 && s) { s.f.about = target.value; return true; }
     if (id.indexOf('pd-s-old-') === 0 && s) { s.f.old = target.value; return true; }
     if (id.indexOf('pd-s-') === 0 && s) {
       s.f[id.slice(5)] = target.value;

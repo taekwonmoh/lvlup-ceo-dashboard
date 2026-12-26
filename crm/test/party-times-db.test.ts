@@ -30,7 +30,7 @@ test('weekly times: a preview writes nothing, a second run adds nothing, and a t
   const [from, to] = [await dayAhead(1), await dayAhead(28)];
   const weekday = new Date(from + 'T12:00:00Z').getUTCDay();
   const ask4 = (preview: boolean | undefined) => ask(lead, 'POST', `${T}/weekly`, { locationId: 'goninjaW', weekday, time: '10:00', from, to, preview });
-  assert.deepEqual((await ask4(undefined)).body, { added: 4, skipped: [] });
+  assert.deepEqual((await ask4(undefined)).body, { added: 4, nextToClosed: [], skipped: [] });
   assert.equal((await pool.query('select 1 from party_slots')).rowCount, 0);
   assert.equal((await ask4(false)).body.added, 4);
   const second = (await board(from, to)).times[1];
@@ -40,7 +40,7 @@ test('weekly times: a preview writes nothing, a second run adds nothing, and a t
   assert.deepEqual(await slotRow(second.slotId), { status: 'closed', reason: 'staff' });
   // One that crosses an existing party time is left out, and named.
   const crosses = (await ask(lead, 'POST', `${T}/weekly`, { locationId: 'goninjaW', weekday, time: '11:00', from, to, preview: true })).body;
-  assert.deepEqual([crosses.added, crosses.skipped[0].why], [0, 'overlaps']);
+  assert.deepEqual([crosses.added, crosses.nextToClosed, crosses.skipped.map((row: any) => row.why)], [1, [second.date], ['overlaps', 'overlaps', 'overlaps']], 'the one staff closed is named');
 });
 
 test('one time: added once, never on top of another, and never in the past', async () => {
@@ -114,6 +114,17 @@ test('a time GymDesk has something at blocks the times next to it until a manage
   assert.equal((await press('open', one)).status, 200);
   // A time that was never on the board, next to one that is only closed.
   assert.equal((await ask(lead, 'POST', T, { locationId: 'goninjaW', date: await dayAhead(30), time: '15:15' })).status, 201);
+});
+
+test('every week fills in a normal time next to one that is only closed, like one time does', async () => {
+  const day = await dayAhead(30);
+  const odd = await addSlot(30, '14:00', 'goninjaW', { status: 'closed', reason: 'gymdesk' });
+  await pool.query(`update party_slots set import_batch = 'gymdesk-bring-over:hold' where id = $1`, [odd]);
+  const weekly = async (preview: boolean) => (await ask(lead, 'POST', `${T}/weekly`, { locationId: 'goninjaW', weekday: new Date(day + 'T12:00:00Z').getUTCDay(), time: '13:00', from: day, to: day, preview })).body;
+  assert.deepEqual(await weekly(true), { added: 0, nextToClosed: [], skipped: [{ date: day, why: 'overlaps' }] }, 'GymDesk may have something there');
+  assert.equal((await ask(lead, 'POST', `${T}/${odd}/close`, {})).status, 200);
+  assert.deepEqual([(await weekly(true)), (await weekly(false)).added], [{ added: 1, nextToClosed: [day], skipped: [] }, 1]);
+  assert.deepEqual(code(await ask(lead, 'POST', `${T}/${odd}/open`, {})), [409, 'overlaps'], 'and never two times that cross');
 });
 
 test('closing a time and paying for it at once: one of the two', async () => {

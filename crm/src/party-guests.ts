@@ -11,8 +11,9 @@
  *
  * One row for each child. A family sees only its own row. The family that booked sees first
  * names, ages, and who signed, never another family's email, phone, or allergy words. What the
- * desk wrote about a child is in desk_note, and no answer here ever holds it. A waiver counts
- * as signed only when the words saved for this location were on the page.
+ * desk wrote about a child is in desk_note, and no answer here ever holds it. desk_note_for says
+ * for whom it was written, so it never stands next to another child without saying so. A waiver
+ * counts as signed only when the words saved for this location were on the page.
  */
 import { createHash } from 'node:crypto';
 import { CrmError } from './errors.ts';
@@ -141,12 +142,19 @@ const guestName = (guest: GuestRow) => plainName(guest.child_first, guest.child_
 const kidName = (kid: Kid) => plainName(kid.first, kid.last);
 const hasEmail = (guest: GuestRow, email: string) => !!guest.parent_email && String(guest.parent_email).toLowerCase() === email.toLowerCase();
 
+/** The child a note from the desk was written for. */
+const noteFor = (guest: GuestRow): string => String(guest.desk_note_for || '').trim() || `${guest.child_first} ${guest.child_last}`.trim();
+/** True when the note on this line was written for a child with another name. */
+export const noteIsForAnother = (guest: GuestRow) => !!guest.desk_note && plainName(noteFor(guest)) !== guestName(guest);
+/** The name GymDesk has for this line, or null when the line did not come from GymDesk. */
+export const gymdeskName = (guest: GuestRow): string | null => (guest.listed_as ? `${guest.listed_as.child_first ?? ''} ${guest.listed_as.child_last ?? ''}`.trim() || null : null);
+
 /**
- * The lines this family has already, one for each child it sends now. A child whose name was
- * fixed stays on its own line, so no brother or sister is taken for it, and what the desk wrote
- * about that child stays with it.
+ * For each child sent now: `row`, the line this family has for it already, and `place`, the line
+ * it was on when its name was fixed. A child whose name was fixed stays on its own line, so no
+ * brother or sister is taken for it, and what the desk wrote about that child stays with it.
  */
-function ownLines(was: GuestRow[], mine: GuestRow[], kids: Kid[]): Array<GuestRow | undefined> {
+function ownLines(was: GuestRow[], mine: GuestRow[], kids: Kid[]): Array<{ row?: GuestRow; place?: GuestRow }> {
   const free = [...mine];
   const take = (fits: (guest: GuestRow) => boolean): GuestRow | undefined => {
     const at = free.findIndex(fits);
@@ -156,32 +164,69 @@ function ownLines(was: GuestRow[], mine: GuestRow[], kids: Kid[]): Array<GuestRo
   const named = listed.map((row, index) => row ?? take(guest => sameChild(guest, kids[index])));
   // A page that does not say which line a child was on shows them in this order.
   const byPlace = kids.every(kid => kid.id === undefined);
-  return named.map((row, index) => row ?? take(guest => was.includes(guest) && (byPlace ? guest === was[index] : guest.id === kids[index].id)));
+  return named.map((row, index) => {
+    const place = listed[index] ? undefined : was.find((guest, at) => free.includes(guest) && (byPlace ? at === index : guest.id === kids[index].id));
+    return { row: row ?? take(guest => guest === place), place };
+  });
 }
 
 /**
  * A family that said yes in GymDesk is on the list already, and answers again here with the new
  * link. Each child takes over its own row, so nobody is counted twice. The name decides, and the
- * email when two have the same name. In the first answer of a family, what is left with its email
- * was the same family under another name, and so was a line with the parent's own name. Later on
- * only the name counts: a child who is added then must not take the line of a brother or sister.
+ * email when two have the same name. A line with another name could be a brother or sister, so it
+ * is never taken, however close the name is: both stay on the list, and the staff page says so.
+ * Only a family's first answer may also take a line that has the same email and first name but
+ * less of the last name, and a line in the parent's own name when it is the only one of that email.
  */
 function fromGymdesk(guests: GuestRow[], kids: Kid[], parent: { name: string; email: string }, firstAnswer: boolean): Array<GuestRow | undefined> {
   const free = guests.filter(unclaimed);
   const theirs = (guest: GuestRow) => hasEmail(guest, parent.email);
-  const take = (fits: (guest: GuestRow) => boolean): GuestRow | undefined => {
-    const found = free.filter(fits).sort((a, b) => Number(b.status === 'rsvp') - Number(a.status === 'rsvp') || Number(theirs(b)) - Number(theirs(a)))[0];
+  const take = (found: GuestRow | undefined): GuestRow | undefined => {
     if (found) free.splice(free.indexOf(found), 1);
     return found;
   };
-  const rows = kids.map(kid => take(guest => guestName(guest) === kidName(kid)));
+  const rows = kids.map(kid => take(free.filter(guest => guestName(guest) === kidName(kid))
+    .sort((a, b) => Number(b.status === 'rsvp') - Number(a.status === 'rsvp') || Number(theirs(b)) - Number(theirs(a)))[0]));
   if (!firstAnswer) return rows;
   const other = (guest: GuestRow) => guest.status === 'rsvp' && !guest.is_birthday_child;
-  // Under the parent's name with another email: only when all such lines are one person's.
-  const parents = (guest: GuestRow) => other(guest) && guestName(guest) === plainName(parent.name);
-  const onePerson = () => new Set(free.filter(parents).map(guest => String(guest.parent_email || '').toLowerCase())).size === 1;
-  return rows.map(row => row ?? take(guest => other(guest) && theirs(guest)) ?? take(guest => parents(guest) && (!guest.parent_email || onePerson())));
+  const onlyOne = (found: GuestRow[]) => (found.length === 1 ? found[0] : undefined);
+  const lessOfTheName = (kid: Kid) => onlyOne(free.filter(guest => {
+    const [had, says] = [plainName(guest.child_last), plainName(kid.last)];
+    return other(guest) && theirs(guest) && !!plainName(kid.first) && plainName(guest.child_first) === plainName(kid.first) && (had.startsWith(says) || says.startsWith(had));
+  }));
+  const emailOf = (guest: GuestRow) => String(guest.parent_email || '').toLowerCase();
+  const alone = (guest: GuestRow) => !emailOf(guest) || coming(guests).filter(row => row.source === 'gymdesk_import' && emailOf(row) === emailOf(guest)).length === 1;
+  const parents = () => {
+    const found = free.filter(guest => other(guest) && guestName(guest) === plainName(parent.name));
+    // With another email: only when all such lines are one person's.
+    const line = found.find(theirs) ?? found.find(guest => !emailOf(guest)) ?? onlyOne(found);
+    return line && alone(line) ? line : undefined;
+  };
+  return rows.map((row, index) => row ?? take(lessOfTheName(kids[index]))).map(row => row ?? take(parents()));
 }
+
+/** What the desk wrote goes along to the line a child is on now, and says who it was written for. */
+async function carryNote(client: Sql, from: GuestRow, to: GuestRow): Promise<void> {
+  const [note, has] = [String(from.desk_note || '').trim(), String(to.desk_note || '').trim()];
+  if (!note || has.includes(note)) return;
+  const words = !has ? note : `${has} / ${plainName(noteFor(from)) === plainName(noteFor(to)) ? '' : `Written for ${noteFor(from)}: `}${note}`;
+  const about = has ? noteFor(to) : noteFor(from);
+  await client.query(`update party_rsvps set desk_note = $2, desk_note_for = $3 where id = $1`, [to.id, words, about]);
+  Object.assign(to, { desk_note: words, desk_note_for: about });
+}
+
+/** What GymDesk's list says about a line, kept from the moment a family answers for it. */
+const LISTED = `jsonb_build_object('child_first', child_first, 'child_last', child_last, 'child_age', child_age, 'parent_name', parent_name, 'parent_email', parent_email, 'parent_phone', parent_phone,
+  'status', status, 'participant_role', participant_role, 'counts_toward_cap', counts_toward_cap, 'is_birthday_child', is_birthday_child, 'staff_changed_at', staff_changed_at,
+  'waiver_document_code', waiver_document_code, 'waiver_accepted', waiver_accepted, 'waiver_signed_at', waiver_signed_at, 'waiver_signer_name', waiver_signer_name,
+  'waiver_version', waiver_version, 'waiver_text_hash', waiver_text_hash)`;
+/** The line is as GymDesk listed it again, and nobody answered for it. The note from the desk stays. */
+const GIVE_BACK = `update party_rsvps p set source = 'gymdesk_import', submit_key_hash = null, listed_as = null, allergy_note = '', child_first = l.child_first, child_last = l.child_last,
+    child_age = coalesce(l.child_age, ''), parent_name = coalesce(l.parent_name, ''), parent_email = coalesce(l.parent_email, ''), parent_phone = l.parent_phone, status = coalesce(l.status, 'rsvp'),
+    participant_role = coalesce(l.participant_role, 'participant'), counts_toward_cap = coalesce(l.counts_toward_cap, true), is_birthday_child = coalesce(l.is_birthday_child, false),
+    staff_changed_at = case when p.desk_note <> '' then p.staff_changed_at else l.staff_changed_at end, waiver_document_code = coalesce(l.waiver_document_code, 'birthday_waiver_guest'),
+    waiver_accepted = coalesce(l.waiver_accepted, false), waiver_signed_at = l.waiver_signed_at, waiver_signer_name = coalesce(l.waiver_signer_name, ''), waiver_version = l.waiver_version, waiver_text_hash = l.waiver_text_hash
+  from jsonb_populate_record(null::party_rsvps, (select listed_as from party_rsvps where id = $1)) l where p.id = $1`;
 
 function alreadyListed(kids: Kid[]): CrmError {
   const names = [...new Set(kids.map(kid => kid.first))];
@@ -220,17 +265,24 @@ async function saveRsvp(pool: SqlPool, code: string, submitKey: unknown, body: R
     const answered = coming(guests).filter(guest => guest.submit_key_hash && !mine.includes(guest) && hasEmail(guest, parent.email));
     const twice = kids.filter(kid => !was.some(guest => sameChild(guest, kid)) && answered.some(guest => guestName(guest) === kidName(kid)));
     if (twice.length) throw alreadyListed(twice);
-    const fresh = kids.filter((_, index) => !own[index]);
-    const found = fromGymdesk(guests, fresh, parent, !change && !answered.length);
-    const rows = kids.map((kid, index) => own[index] ?? found[fresh.indexOf(kid)]);
+    // A fixed name may be the name GymDesk has. Then that line is this child, not a second one.
+    const asking = kids.filter((kid, index) => !own[index].row || guestName(own[index].row!) !== kidName(kid));
+    const found = fromGymdesk(guests, asking, parent, !change && !answered.length);
+    const rows = kids.map((kid, index) => found[asking.indexOf(kid)] ?? own[index].row);
+    // Lines a child moved away from. One that GymDesk listed may be a brother or sister, so it goes back on the list.
+    const left = own.flatMap(({ place }, index) => (place && !rows.includes(place) ? [{ from: place, to: rows[index]! }] : []));
+    const givenBack = left.map(move => move.from).filter(guest => guest.listed_as);
     const isBirthday = (kid: Kid) => rows[kids.indexOf(kid)]?.is_birthday_child === true;
-    const others = countChildren(party, guests.filter(guest => !mine.includes(guest) && !found.includes(guest)));
+    const others = countChildren(party, [
+      ...guests.filter(guest => !mine.includes(guest) && !found.includes(guest)),
+      ...givenBack.map(guest => ({ ...guest, status: 'rsvp', counts_toward_cap: true, is_birthday_child: false, ...guest.listed_as })),
+    ]);
     // The birthday child is counted with or without a row.
     const need = kids.filter(kid => !isToddler(kid.age) && !isBirthday(kid)).length;
     // GymDesk may have let more than 25 in. A family that is on the list can still answer for itself.
     if (need && others + need > Math.max(MAX_CHILDREN, countChildren(party, guests))) {
       const room = spotsLeft(others);
-      throw new CrmError(409, 'party_full', room ? `There is room for ${room} more ${room === 1 ? 'child' : 'children'}. Nothing was saved.` : 'The guest list is full. Nothing was saved. Ask the family that invited you.');
+      throw new CrmError(409, 'party_full', room ? `There is room for ${room} more ${room === 1 ? 'child' : 'children'}. Nothing was saved.` : `The guest list is full. Nothing was saved. ${guests.some(unclaimed) ? 'If your child is on the list already, check how the name is spelled. If not, ask' : 'Ask'} the family that invited you.`);
     }
     // Everybody of this family is off the list first, and who is on it now goes back on below.
     for (const guest of mine) await client.query(`update party_rsvps set status = 'cancelled', guest_token_hash = $2 where id = $1`, [guest.id, sha256(`${keyHash}:off:${guest.id}`)]);
@@ -238,7 +290,7 @@ async function saveRsvp(pool: SqlPool, code: string, submitKey: unknown, body: R
       const token = sha256(`${party.id}:${key}:${index}`);
       const row = rows[index];
       // staff_changed_at: loading GymDesk's list again leaves this row alone.
-      if (row) await client.query(`update party_rsvps set guest_token_hash = $2, submit_key_hash = $3, staff_changed_at = case when source = 'gymdesk_import' then now() else staff_changed_at end where id = $1`, [row.id, token, keyHash]);
+      if (row) await client.query(`update party_rsvps set listed_as = case when source = 'gymdesk_import' and submit_key_hash is null then ${LISTED} else listed_as end, guest_token_hash = $2, submit_key_hash = $3, staff_changed_at = case when source = 'gymdesk_import' then now() else staff_changed_at end where id = $1`, [row.id, token, keyHash]);
       const sign = signature ?? was.filter(guest => sameChild(guest, kid) && signed(guest))
         .map(guest => ({ signer: guest.waiver_signer_name, version: guest.waiver_version, hash: guest.waiver_text_hash, at: guest.waiver_signed_at }))[0];
       const birthday = isBirthday(kid);
@@ -254,6 +306,10 @@ async function saveRsvp(pool: SqlPool, code: string, submitKey: unknown, body: R
         // The family's own words only. desk_note is left as it is.
         [party.id, keyHash, token, kid.first, kid.last, String(kid.age), parent.name, parent.email, parent.phone, allergies,
           toddler ? 'toddler' : 'participant', !toddler, sign?.signer ?? '', !!sign, sign && 'at' in sign ? sign.at : null, sign?.version ?? null, sign?.hash ?? null, birthday]);
+    }
+    for (const move of left) {
+      if (!givenBack.includes(move.from) || plainName(noteFor(move.from)) !== plainName(gymdeskName(move.from))) await carryNote(client, move.from, move.to);
+      if (givenBack.includes(move.from)) await client.query(GIVE_BACK, [move.from.id]);
     }
     // Nobody of this family comes, so nobody of it stays on GymDesk's part of the list.
     if (!kids.length) await client.query(

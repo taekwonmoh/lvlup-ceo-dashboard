@@ -240,7 +240,8 @@ export async function addTime(client: Sql, input: { locationId: string; date: un
   return (await readSlot(client, made.rows[0].id))!;
 }
 
-export type WeeklyAnswer = { added: number; skipped: Array<{ date: string; why: 'exists' | 'closed' | 'overlaps' }> };
+/** `nextToClosed`: days that get this time although a closed time crosses it, so staff can look why it was closed. */
+export type WeeklyAnswer = { added: number; nextToClosed: string[]; skipped: Array<{ date: string; why: 'exists' | 'closed' | 'overlaps' }> };
 /** The same start on one day of the week. Local time for each date, so 1:00 PM stays 1:00 PM all year. */
 export async function addWeekly(client: Sql, input: { locationId: string; weekday: unknown; time: unknown; from: unknown; to: unknown; preview: boolean; by: string }): Promise<WeeklyAnswer> {
   const [from, to, time] = [readDay(input.from), readDay(input.to), readTime(input.time)];
@@ -256,7 +257,8 @@ export async function addWeekly(client: Sql, input: { locationId: string; weekda
      select to_char(day, 'YYYY-MM-DD') as day, $2::date > (now() at time zone 'America/Chicago')::date + 400 as too_far,
             (select case when s.status = 'inactive' or (s.status = 'closed' and coalesce(s.closed_reason, 'staff') = 'staff') then 'closed' else 'exists' end
                from party_slots s where s.location_id = $5 and s.starts_at = days.starts and not ${SAMPLE} order by s.status = 'inactive' limit 1) as same,
-            exists (select 1 from party_slots s where s.location_id = $5 and s.status <> 'inactive' and s.starts_at < days.starts + ${LENGTH} and s.ends_at > days.starts) as crosses
+            exists (select 1 from party_slots s where s.location_id = $5 and ${takenSql('s')} and s.starts_at < days.starts + ${LENGTH} and s.ends_at > days.starts) as crosses,
+            exists (select 1 from party_slots s where s.location_id = $5 and s.status = 'closed' and s.starts_at < days.starts + ${LENGTH} and s.ends_at > days.starts) as by_closed
        from days where starts > now() order by day`,
     [from, to, time, weekday, input.locationId])).rows;
   if (dates.some(row => row.too_far)) throw new CrmError(400, 'too_far', 'Add times for up to 400 days from today.');
@@ -268,7 +270,7 @@ export async function addWeekly(client: Sql, input: { locationId: string; weekda
        select $1, (d.day + $3::time) at time zone 'America/Chicago', ((d.day + $3::time) at time zone 'America/Chicago') + ${LENGTH}, 'open', $4, $4
          from unnest($2::date[]) d(day)`, [input.locationId, adding, time, input.by]);
   }
-  return { added: adding.length, skipped: dates.filter(why).map(row => ({ date: String(row.day), why: why(row)! })) };
+  return { added: adding.length, nextToClosed: dates.filter(row => !why(row) && row.by_closed).map(row => String(row.day)), skipped: dates.filter(why).map(row => ({ date: String(row.day), why: why(row)! })) };
 }
 
 const hasParty = () => refuse('has_party', 'A party has that time. Nothing was changed.');

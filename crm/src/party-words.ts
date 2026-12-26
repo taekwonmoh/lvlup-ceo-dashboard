@@ -122,5 +122,11 @@ export type PartyGuest = {
   allergyNote: string;
   /** What staff wrote. The family never sees it. */
   deskNote: string;
+  /** The child it was written for, and whether that is another name than the one on this line. */
+  deskNoteFor: string | null; deskNoteForAnother: boolean;
+  /** GymDesk's name for this line, when the family gave another one. */
+  gymdeskName: string | null;
+  /** Nobody answered for this line yet, and these children were answered for with the same email. */
+  askAbout: string | null;
   waiver: 'signed' | 'at_desk'; waiverSigner: string | null; waiverSignedAt: string | null; status: 'rsvp' | 'cancelled';
 };

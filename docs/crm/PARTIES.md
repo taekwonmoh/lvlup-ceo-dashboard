@@ -86,6 +86,8 @@ Two times that overlap can never both be sold. A time that is only closed blocks
 
 A time that GymDesk holds, or that was not clear in its list, blocks the times next to it until a manager looks. Look it up in GymDesk. If nothing is there, choose the time on the board and press **Nothing is there**. It stays closed, and the times next to it can be opened.
 
+Adding a time every week follows the same rule. It also fills a day where the only thing in the way is a closed time, and the preview names those days. If nobody can have a party on one of them, close the new time after you add it.
+
 Card refunds have their own switch in Billing. While it is off, the party page says so to an owner or manager. Everybody else is told to ask one.
 
 A party that was paid in GymDesk or another way has no refund here. Give the money back where it was paid.
@@ -96,11 +98,13 @@ The family that booked gets two links. One is for their guests. The other is the
 
 - A guest family adds each child and can change the list until the party starts.
 - A guest family never sees other guests. The host sees first names, a last initial, ages, who signed, and that there is an allergy note. The host never sees another family's email, phone, or allergy words.
-- A family that said yes in GymDesk answers once more on the new link. Each child takes over its own line on the list, by name. In the family's first answer the email counts too, and so does the parent's own name when only one person on the list has it.
-- When a family changes its answer, each child keeps its own line, also when a name is fixed. A child added later never takes the line of a brother or sister.
+- A family that said yes in GymDesk answers once more on the new link. Each child takes over its own line on the list, by name. In the family's first answer, two more lines are taken: one with the same email, the same first name, and less of the last name, such as "Leo S", and one in the parent's own name when it is the only line with that email. The staff page then says what the line was called before.
+- A line with any other name could be a brother or sister, so it is never taken, however close the names are. Both children stay on the list. The staff page says under the line nobody answered for that the same email answered for another child. Ask the family if it is the same child or one more.
+- When a family changes its answer, each child keeps its own line, also when a name is fixed. If the fixed name is the one GymDesk has, that line is used, and the child is on the list once. If the family had answered for a brother or sister by mistake, that child goes back on the list as GymDesk had it.
 - A family that answers again on another phone, with the same email and the same child, is told that the child is already on the list. Nothing is added.
 - Some doubles cannot be seen by the CRM, such as another name together with another email. Before you ask a family to pay for more than 20 children, look for a child who is on the list twice and take the extra line off.
 - What staff write about a child is a note from the desk. Only staff read it. A family never sees it or clears it, whoever answers for that child. What the family types is shown next to it. The family that booked sees only that there is a note.
+- A note from the desk always names the child it was written for. If the line has another name now, the page says "This note was written for Ivy Sample, not for Leon Sample". Ask the family. Then press Change and choose who the note is about.
 - When a party moves, the same links show the new time. When it is canceled, they say so.
 
 The CRM sends no message to guests. The only email is the one-time purchase receipt to whoever paid, and only while receipts are on.
