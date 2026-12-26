@@ -99,8 +99,10 @@
     return '<div class="card"><p role="alert">' + ctx.esc(row.message || what + ' did not load. Check the connection.') + '</p>' + button(ctx, 'pd-retry', 'Try again') + '</div>';
   }
   function contacts(ctx, row) {
-    var digits = String(row.hostPhone || '').replace(/[^\d+]/g, '');
-    var html = (digits ? '<a href="tel:' + digits + '">Call ' + ctx.esc(row.hostPhone) + '</a><a href="sms:' + digits + '">Text</a>' : '') +
+    // The number is plain text. A link would text from the person's own phone, and the CRM would never see it.
+    var ten = String(row.hostPhone || '').replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '');
+    var phone = ten.length === 10 ? '(' + ten.slice(0, 3) + ') ' + ten.slice(3, 6) + '-' + ten.slice(6) : row.hostPhone;
+    var html = (phone ? '<span class="pd-phone">Phone: ' + ctx.esc(phone) + '</span>' : '') +
       (row.hostEmail ? '<a href="mailto:' + ctx.esc(encodeURIComponent(row.hostEmail).replace(/%40/g, '@')) + '">' + ctx.esc(row.hostEmail) + '</a>' : '');
     return html ? '<div class="pd-links">' + html + '</div>' : '';
   }

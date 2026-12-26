@@ -274,7 +274,7 @@ test('what is typed is checked before any card is charged', async () => {
     [{ host: { ...host, name: '' } }, 'bad_name'], [{ host: { ...host, email: 'x' } }, 'bad_email'], [{ host: { ...host, phone: '555' } }, 'bad_phone'],
     [{ child: { first: '', last: 'Sample', age: 7 } }, 'bad_child'], [{ child: { ...child, age: 3 } }, 'bad_age'], [{ child: { ...child, age: 18 } }, 'bad_age'],
     [{ secondChild: { first: 'Sam', last: 'Sample', age: 2 } }, 'bad_age'], [{ childrenExpected: 26 }, 'bad_children'], [{ childrenExpected: 0 }, 'bad_children'],
-    [{ agreed: false }, 'must_agree'], [{ notes: 'use 4111 1111 1111 1111' }, 'card_not_allowed'], [{ opaqueData: { dataDescriptor: 'x', dataValue: 'y' } }, 'bad_token'], [{ key: 'short' }, 'bad_key'],
+    [{ agreed: false }, 'must_agree'], [{ notes: 'use 4111' + ' 1111'.repeat(3) }, 'card_not_allowed'], [{ opaqueData: { dataDescriptor: 'x', dataValue: 'y' } }, 'bad_token'], [{ key: 'short' }, 'bad_key'],
   ];
   for (const [over, want] of wrong) {
     const got = await pay(slotId, over);

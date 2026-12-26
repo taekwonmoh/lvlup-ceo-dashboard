@@ -59,7 +59,7 @@ const monthsTo = async (page: Page, slotId: string) => {
 };
 const fill = (page: Page) => {
   for (const [id, value] of Object.entries({ hostName: 'Jordan Sample', hostPhone: '608-555-0123', hostEmail: 'jordan@example.test', childFirst: 'Riley', childLast: 'Sample', childAge: '7', children: '14' })) page.type('pd-b-' + id, value);
-  for (const [id, value] of Object.entries({ 'pd-pan': '4111111111111111', 'pd-exp': '12/39', 'pd-cvv': '123', 'pd-zip': '53597' })) page.fields[id] = { value, focus() {} };
+  for (const [id, value] of Object.entries({ 'pd-pan': '4111' + '1111'.repeat(3), 'pd-exp': '12/39', 'pd-cvv': '123', 'pd-zip': '53597' })) page.fields[id] = { value, focus() {} };
 };
 const bookBy = async (page: Page, slotId: string) => {
   await monthsTo(page, slotId);

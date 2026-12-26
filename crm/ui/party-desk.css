@@ -17,7 +17,8 @@
 .pd-need:first-of-type { border-top: 0; padding-top: 0; }
 .pd-need .big { margin-top: 8px; }
 .pd-look { color: var(--warn-ink); font-weight: 700; }
-.pd-links { display: flex; flex-wrap: wrap; gap: 4px 18px; }
+.pd-links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; }
+.pd-phone { font-weight: 700; }
 .pd-links a { display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; color: var(--accent); font-weight: 700; overflow-wrap: anywhere; }
 
 .pd-month { display: flex; align-items: center; gap: 8px; margin: 14px 0 10px; }

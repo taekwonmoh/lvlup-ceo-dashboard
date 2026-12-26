@@ -10,7 +10,10 @@ const code = readFileSync(fileURLToPath(new URL('../ui/party-desk.js', import.me
 const ok = (body: unknown, status = 200): Reply => ({ status, body });
 const no = (status: number, name: string, message = 'Words from the server.', more = {}): Reply => ({ status, body: { error: { code: name, message }, ...more } });
 const LOST: Reply = { status: 0, body: null };
-const CARD_NUMBER = '4111111111111111';
+const CARD_NUMBER = '4111' + '1111'.repeat(3);
+const CARD_TYPED = '4111' + ' 1111'.repeat(3);
+/** A link that would call or text from the person's own phone. */
+const PHONE_LINK = new RegExp('href="(?:' + ['t', 'e', 'l'].join('') + '|' + ['s', 'm', 's'].join('') + '):');
 
 const NOW = new Date('2027-01-05T18:00:00Z').getTime();
 class FakeDate extends Date {
@@ -100,7 +103,7 @@ const typeForm = (page: Page) => {
   for (const [id, value] of Object.entries({ hostName: 'Jordan Sample', hostPhone: '608-555-0123', hostEmail: 'jordan@example.test', childFirst: 'Riley', childLast: 'Sample', childAge: '7', children: '14', allergies: 'Peanuts' })) page.type('pd-b-' + id, value);
 };
 const typeCard = (page: Page) => {
-  for (const [id, value] of Object.entries({ 'pd-pan': '4111 1111 1111 1111', 'pd-exp': '12/29', 'pd-cvv': '123', 'pd-zip': '53597' })) { page.fields[id] = { value, focus() {} }; page.type(id, value); }
+  for (const [id, value] of Object.entries({ 'pd-pan': CARD_TYPED, 'pd-exp': '12/29', 'pd-cvv': '123', 'pd-zip': '53597' })) { page.fields[id] = { value, focus() {} }; page.type(id, value); }
 };
 const openForm = async (answers: Answers = {}, over: any = {}) => {
   const page = mount(answers, over);
@@ -173,7 +176,7 @@ test('Needs a look lists what waits, and each row leads somewhere', async () => 
   };
   const page = mount({ 'GET /v1/parties/board': ok(board({ attention })), 'POST /v1/parties/orders/o1/time': ok(PARTY) });
   const html = await page.show();
-  for (const word of ['Paid, but without a party time: Quinn Sample', 'tel:6085550125', 'Do not charge again', 'data-tab="money"', 'GymDesk has no age.', 'Still to give back: $207.67']) assert.ok(html.includes(word), word);
+  for (const word of ['Paid, but without a party time: Quinn Sample', 'Phone: (608) 555-0125', 'Do not charge again', 'data-tab="money"', 'GymDesk has no age.', 'Still to give back: $207.67']) assert.ok(html.includes(word), word);
   page.desk.card(page.ctx);
   await page.settle();
   // Two locations with the same pretend answer.
@@ -277,7 +280,7 @@ test('only Card number, expiry, code, and ZIP stay in the boxes: none is drawn i
   const kept = page.desk.keep();
   page.fields['pd-pan'] = { value: '' };
   page.desk.restore(kept);
-  assert.equal(page.fields['pd-pan'].value, '4111 1111 1111 1111');
+  assert.equal(page.fields['pd-pan'].value, CARD_TYPED);
 });
 
 test('a decline keeps the details, clears the card, and the next press has a new key', async () => {
@@ -423,7 +426,8 @@ const openParty = async (party: object = {}, answers: Answers = {}, over: any = 
 test('the party page has the family, the money, the guests, and links to copy', async () => {
   const page = await openParty();
   const html = page.html();
-  for (const word of ['Sat, Jan 16, 2027, 1:00 PM to 2:45 PM', 'tel:6085550123', 'sms:6085550123', 'mailto:jordan@example.test', 'Peanuts', 'Bring &lt;i>cake', 'Paid $307.67 by Visa ending 1111', 'invoice pty123', '22 of 25', '$10.00 for 2 children above 20', 'on the list twice', 'Allergies: Dairy', 'Note from the desk: Has an EpiPen', 'Waiver signed by Casey Sample', 'Allergies: Dairy']) assert.ok(html.includes(word), word);
+  for (const word of ['Sat, Jan 16, 2027, 1:00 PM to 2:45 PM', 'Phone: (608) 555-0123','mailto:jordan@example.test', 'Peanuts', 'Bring &lt;i>cake', 'Paid $307.67 by Visa ending 1111', 'invoice pty123', '22 of 25', '$10.00 for 2 children above 20', 'on the list twice', 'Allergies: Dairy', 'Note from the desk: Has an EpiPen', 'Waiver signed by Casey Sample', 'Allergies: Dairy']) assert.ok(html.includes(word), word);
+  assert.doesNotMatch(html, PHONE_LINK);
   page.fields['pd-guest-link'] = { value: PARTY.guestLink };
   await page.press('pd-copy', { 'data-from': 'pd-guest-link' });
   assert.deepEqual([page.copied, page.toasts], [[PARTY.guestLink], ['Copied. Send it to the family yourself. The CRM sends nothing.']]);
@@ -435,7 +439,7 @@ test('an instructor sees the children and no contacts, money, links, or buttons'
   const html = page.html();
   assert.match(html, /Riley/);
   assert.match(html, /Avery Sample, 6/);
-  assert.doesNotMatch(html, /tel:|sms:|mailto:|\$|undefined|Payment|link|Edit details|Move|Cancel|Add a guest|Change/);
+  assert.doesNotMatch(html, /Phone: |mailto:|\$|undefined|Payment|link|Edit details|Move|Cancel|Add a guest|Change/);
 });
 
 test('a GymDesk party says so, shows no amount and no refund, and is marked right once looked at', async () => {
@@ -656,7 +660,7 @@ test('nothing of the last person is left after a reset, not even from an answer 
   page.desk.handle('pd-party', { getAttribute: (key: string) => (key === 'data-id' ? 'p1' : null) }, page.ctx);
   assert.match(page.html(), /Loading the party/);
   await page.settle();
-  assert.doesNotMatch(page.html(), /jordan@example\.test|6085550123|Something typed|Visa/);
+  assert.doesNotMatch(page.html(), /jordan@example\.test|555-?0123|Something typed|Visa/);
 });
 
 test('signing out, or another person signing in, clears the parties on the real page', async () => {

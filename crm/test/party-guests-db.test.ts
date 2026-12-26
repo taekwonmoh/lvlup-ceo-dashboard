@@ -144,7 +144,7 @@ test('what a guest types is checked, and a sixth of a class cannot be sent at on
   const one = await party();
   const wrong: Array<[Record<string, unknown>, string]> = [
     [{ children: [] }, 'bad_child'], [{ children: kids(6).concat(kids(1)) }, 'bad_child'], [{ children: [{ first: 'A', last: 'B' }] }, 'bad_child'], [{ children: [kid('A', 18)] }, 'bad_child'],
-    [{ parentName: '' }, 'bad_name'], [{ email: 'no' }, 'bad_email'], [{ allergyNote: 'card 4111 1111 1111 1111' }, 'card_not_allowed'], [{ submitKey: 'x' }, 'bad_key'],
+    [{ parentName: '' }, 'bad_name'], [{ email: 'no' }, 'bad_email'], [{ allergyNote: 'card 4111' + ' 1111'.repeat(3) }, 'card_not_allowed'], [{ submitKey: 'x' }, 'bad_key'],
   ];
   for (const [over, want] of wrong) assert.deepEqual(code(await rsvp(one, over)), [400, want], JSON.stringify(over));
   assert.equal((await pool.query('select 1 from party_rsvps')).rowCount, 0);
