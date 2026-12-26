@@ -47,30 +47,27 @@ export function comesIn(line: Pick<PlanLine, 'action' | 'reason'> & Partial<Pick
 
 export const lastOfMonth = (day: string): string => addDays(addMonths(day.slice(0, 7) + '-01', 1), -1);
 
-/** Plan and school changes set for today or later in the month, to or from these schools. */
-async function comingChanges(db: SqlPool, locationIds: string[], today: string, through: string) {
+/** Plan and school changes set for today or later in the month. */
+async function comingChanges(db: SqlPool, today: string, through: string) {
   const changes = new Map<string, PlannedChange>();
-  const schedules: string[] = [];
   const noBill: string[] = [];
   for (const row of (await db.query(
     `select distinct on (t.membership_id) t.membership_id::text as membership_id, t.effective_on::text as on_day, t.to_location_id, t.amount_cents, p.name, p.interval::text as interval,
             -- An imported plan can name the wrong rhythm. The change keeps the schedule's own when both plans say the same, like applyTransfer.
             p.interval = old.interval and not (p.offered and p.id <> ms.plan_id) as keeps_rhythm,
-            (select array_agg(s.id::text) from imported_billing_schedules s where s.membership_id = t.membership_id and s.schedule_status in ('active', 'paused')) as schedules
+            exists (select 1 from imported_billing_schedules s where s.membership_id = t.membership_id and s.schedule_status in ('active', 'paused')) as billed
        from membership_transfers t join memberships ms on ms.id = t.membership_id join plans p on p.id = t.to_plan_id left join plans old on old.id = ms.plan_id
-      where t.applied_at is null and t.effective_on between $2::date and $3::date and t.amount_cents is not null
-        and ms.status::text not in ('cancelled', 'superseded', 'trial') and (t.to_location_id = any($1::text[]) or ms.location_id = any($1::text[]))
+      where t.applied_at is null and t.effective_on between $1::date and $2::date and t.amount_cents is not null
+        and ms.status::text not in ('cancelled', 'superseded', 'trial')
       order by t.membership_id, t.effective_on, t.id`,
-    [locationIds, today, through],
+    [today, through],
   )).rows) {
     const cadence = cadenceOf(row.interval);
-    const mine = (row.schedules || []) as string[];
     // Paid ahead from here on, or no bill of its own yet: the change makes one, and only then is its day known.
-    if (!mine.length) { if (cadence && Number(row.amount_cents) > 0) noBill.push(String(row.to_location_id)); continue; }
-    schedules.push(...mine);
-    changes.set(String(row.membership_id), { on: String(row.on_day), locationId: String(row.to_location_id), planName: String(row.name), amountCents: cadence ? Number(row.amount_cents) : 0, cadence: row.keeps_rhythm ? null : cadence });
+    if (!row.billed) { if (cadence && Number(row.amount_cents) > 0) noBill.push(String(row.to_location_id)); continue; }
+    changes.set(String(row.membership_id), { on: String(row.on_day), locationId: String(row.to_location_id), planName: String(row.name), amountCents: cadence ? Number(row.amount_cents) : 0, cadence: row.keeps_rhythm ? null : cadence, stops: !cadence });
   }
-  return { changes, schedules, noBill };
+  return { changes, noBill };
 }
 
 /** `failed`: the payments of Payments to fix on that day, when the page has them already. */
@@ -79,14 +76,14 @@ export async function stillToCome(db: SqlPool, locationIds: string[], today: str
   const pastDue = new Set((failed || (await listFailedPayments(db, {}, locationIds, new Date(today + 'T18:00:00Z'))).payments).filter(row => row.owedCents > 0).map(row => row.id));
   // Looking ahead to the last day would call the first bills of the month late, and hide what else they wait for.
   const config = { ...await loadBillingConfig(db), maxDaysLate: 10000 };
-  const { lines } = await planBillingRun(db, { on: through, since: today, locationIds, config });
-  const { changes, schedules, noBill } = await comingChanges(db, locationIds, today, through);
-  // The bills of a student who changes are asked for again with the change made, at every school, because one may move here.
-  const changed = schedules.length ? (await planBillingRun(db, { on: through, since: today, locationIds: [...LOCATION_IDS], scheduleIds: schedules, config, changes })).lines : [];
+  const { changes, noBill } = await comingChanges(db, today, through);
+  // One plan with every school in it, like the daily run. A student may move here, and a family's credit
+  // is used once, on whichever of its bills comes first, so a part of the families or schools would be wrong.
+  const { lines } = await planBillingRun(db, { on: through, since: today, locationIds: [...LOCATION_IDS], config, changes });
   const bySchool: Record<string, ComingSchool> = Object.fromEntries(locationIds.map(id => [id, { cents: 0, count: 0, unsureCount: 0, beforeCount: 0, beforeCents: 0 }]));
   const bills: ComingBill[] = [];
   for (const id of noBill) if (bySchool[id]) bySchool[id].unsureCount += 1;
-  for (const line of [...lines.filter(one => !changes.has(one.membershipId || '')), ...changed]) {
+  for (const line of lines) {
     const school = bySchool[line.locationId];
     // A failed bill is under Past due, tried again or not.
     if (!school || line.kind !== 'due' || line.billOn > through || pastDue.has(`${line.scheduleId}:${line.dueOn}`)) continue;

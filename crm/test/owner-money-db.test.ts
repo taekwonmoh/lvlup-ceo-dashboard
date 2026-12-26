@@ -2,16 +2,19 @@
  * Past due, Still to come, and the sales tax report on a real local database: one rule each, and the
  * same number on every page. Invented families only. No network.
  */
+import { randomUUID } from 'node:crypto';
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { salesTaxReport } from '../src/accounting-export.ts';
 import { liveFinancialsSummary } from '../src/financials-live.ts';
 import { listFailedPayments, handleFailedPayments } from '../src/failed-payments.ts';
+import { runDailyJobs } from '../src/daily-jobs.ts';
 import { applyDueTransfers } from '../src/membership-lifecycle.ts';
 import { stillToCome } from '../src/still-to-come.ts';
+import { handleTuitionCredits } from '../src/tuition-credit-routes.ts';
 import { unpaidGymdeskFailures } from '../src/gymdesk-unpaid.ts';
 import { chicagoToday } from '../src/dates.ts';
-import { makeWorld, type World } from './billing-world.ts';
+import { ENV, makeWorld, type Kid, type World } from './billing-world.ts';
 
 let w: World;
 let ref = 0;
@@ -24,7 +27,7 @@ before(async () => { w = await makeWorld('crm_owner_money_test'); });
 after(async () => { await w.pool.end(); });
 beforeEach(async () => {
   await w.reset();
-  await w.pool.query('truncate billing_dunning, scheduled_payment_overrides, imported_shop_orders, imported_pro_shop_sales, holds, membership_transfers cascade');
+  await w.pool.query('truncate billing_dunning, scheduled_payment_overrides, imported_shop_orders, imported_pro_shop_sales, holds, membership_transfers, tuition_credits, tuition_credit_events, scheduled_cancellations cascade');
 });
 
 const add = async (table: string, row: Record<string, unknown>) => {
@@ -201,6 +204,117 @@ test('a change set for later is counted at its new price and school, and the run
   }
   assert.equal(w.charges.reduce((sum, charge) => sum + charge.cents, 0), before.cents);
   assert.equal(w.charges.length, before.count);
+});
+
+// The transfer route asks for a later day than the real today, so these are about a month a few months ahead.
+const AHEAD = new Date(Date.parse(TODAY) + 100 * 86400000).toISOString().slice(0, 7);
+const inMonth = (n: number) => `${AHEAD}-${String(n).padStart(2, '0')}`;
+/** A credit, a planned change, and a last day, each through its own route. */
+async function credit(kid: Kid, appliesTo: 'student' | 'family', cents: number) {
+  const ask = { memberId: kid.member, appliesTo, locationId: 'waunakee', amountCents: cents, reason: 'Thank you' };
+  const post = async (body: unknown) => (await handleTuitionCredits({ method: 'POST', parts: ['v1', 'tuition-credits'], search: new URLSearchParams(), actor: owner, body, pool: w.pool, now: w.deps().now } as any)) as { status: number; body: any };
+  const seen = await post(ask);
+  const saved = await post({ ...ask, confirm: true, expectedCents: seen.body.lowered[0]?.totalCents, requestKey: randomUUID() });
+  assert.ok(saved.status < 300, JSON.stringify(saved.body));
+}
+async function change(kid: Kid, school: string, cents: number, day: number) {
+  const res = await w.call(w.login(), 'POST', `/v1/memberships/${kid.membership}/transfer`, { toPlanId: await w.plan(school, `Plan ${cents}`, cents), toLocationId: school, effectiveOn: inMonth(day), amountCents: cents });
+  assert.deepEqual([res.status, res.body.waiting], [200, true], JSON.stringify(res.body));
+}
+/** What Still to come says on the 9th, and what the morning jobs charge from then to the end of the month. */
+async function saysAndCharges() {
+  const says = await stillToCome(w.pool as any, ALL, inMonth(9));
+  for (const school of ['waunakee', 'eastmad']) {
+    const own = await stillToCome(w.pool as any, [school], inMonth(9));
+    assert.deepEqual([own.cents, own.bills], [says.bySchool[school].cents, says.bills.filter(bill => bill.locationId === school)], 'one school alone says the same');
+  }
+  for (let n = 9; inMonth(n) <= says.through; n += 1) {
+    w.at(inMonth(n));
+    for (const job of await runDailyJobs(w.pool as any, ENV as any, w.deps())) assert.notEqual(job.status, 'failed', JSON.stringify(job));
+  }
+  const charged = w.charges.map(charge => [charge.at, charge.merchant, charge.cents]);
+  assert.deepEqual(says.bills.map(bill => [bill.on, bill.locationId, bill.cents]), charged);
+  return charged.map(([, , cents]) => cents);
+}
+const startAhead = async () => { for (const school of ['waunakee', 'eastmad']) await w.startOn(school, inMonth(1)); w.at(inMonth(9)); };
+
+test('a family credit is used once when one of the students has a planned change', async () => {
+  await startAhead();
+  const stays = await w.kid({ name: 'Stays', dueOn: inMonth(12) });
+  const changes = await w.kid({ name: 'Changes', family: stays.family, dueOn: inMonth(20), card: false });
+  await credit(stays, 'family', 5000);
+  await change(changes, 'waunakee', 15000, 15);
+  assert.deepEqual(await saysAndCharges(), [5000, 15000]);
+});
+
+test('what a family credit has left goes to the bill after the change', async () => {
+  await startAhead();
+  const changes = await w.kid({ name: 'Changes', dueOn: inMonth(20) });
+  const stays = await w.kid({ name: 'Stays', family: changes.family, dueOn: inMonth(12), card: false });
+  await credit(stays, 'family', 13000);
+  await change(changes, 'waunakee', 15000, 15);
+  assert.deepEqual(await saysAndCharges(), [12000]);
+});
+
+test('a credit goes along with a student who changes school, and stays when a brother or sister is still there', async () => {
+  await startAhead();
+  const moves = await w.kid({ name: 'Moves', dueOn: inMonth(20) });
+  await w.card(moves.family, 'eastmad', '81999991');
+  await credit(moves, 'student', 5000);
+  await change(moves, 'eastmad', 12000, 15);
+  assert.deepEqual(await saysAndCharges(), [7000]);
+
+  // The family's credit is Waunakee's while one of them is billed there, so East Madison takes the whole price.
+  await w.reset();
+  await w.pool.query('truncate membership_transfers, tuition_credits, tuition_credit_events cascade');
+  await startAhead();
+  const goes = await w.kid({ name: 'Goes', dueOn: inMonth(20) });
+  await w.kid({ name: 'Stays', family: goes.family, dueOn: inMonth(25), card: false });
+  await w.card(goes.family, 'eastmad', '81999992');
+  await credit(goes, 'family', 5000);
+  await change(goes, 'eastmad', 12000, 15);
+  assert.deepEqual(await saysAndCharges(), [12000, 5000]);
+});
+
+test('a credit is free for another school from the day the last student at its own school ends', async () => {
+  await startAhead();
+  const ends = await w.kid({ name: 'Ends', dueOn: inMonth(28) });
+  const too = await w.kid({ name: 'Too', family: ends.family, dueOn: inMonth(28), card: false });
+  await w.kid({ name: 'Early', location: 'eastmad', family: ends.family, dueOn: inMonth(12) });
+  await w.kid({ name: 'Late', location: 'eastmad', family: ends.family, dueOn: inMonth(22), card: false });
+  await credit(ends, 'family', 5000);
+  for (const kid of [ends, too]) {
+    const res = await w.call(w.login(), 'POST', '/v1/members/pipeline/cancel', { memberId: kid.member, reason: 'moving', canceledOn: inMonth(18) });
+    assert.deepEqual([res.status, res.body.scheduled], [200, true]);
+  }
+  assert.deepEqual(await saysAndCharges(), [10000, 5000]);
+});
+
+test('a payment moved past the change is collected last, and holds back the ones after it', async () => {
+  await startAhead();
+  const move = (kid: Kid, from: number, to: number) => add('scheduled_payment_overrides', { membership_id: kid.membership, due_on: inMonth(from), original_amount_cents: 10000, new_due_on: inMonth(to), reason: 'asked', created_by: 'owner@example.test' });
+  const moved = await w.kid({ name: 'Moved', dueOn: inMonth(12) });
+  const plain = await w.kid({ name: 'Plain', family: moved.family, dueOn: inMonth(20), card: false });
+  await move(moved, 12, 28);
+  await credit(plain, 'family', 5000);
+  await change(moved, 'waunakee', 15000, 15);
+  // The other payment is collected first, so it gets the credit.
+  assert.deepEqual(await saysAndCharges(), [5000, 15000]);
+
+  await w.reset();
+  await w.pool.query('truncate membership_transfers, scheduled_payment_overrides, tuition_credits, tuition_credit_events cascade');
+  await startAhead();
+  const weekly = await w.kid({ name: 'Weekly', dueOn: inMonth(10), cadence: 'weekly', cents: 2000 });
+  await move(weekly, 10, 26);
+  const res = await w.call(w.login(), 'POST', `/v1/memberships/${weekly.membership}/transfer`, { toPlanId: await w.plan('waunakee', 'Weekly Plus', 3000, 'weekly'), toLocationId: 'waunakee', effectiveOn: inMonth(18), amountCents: 3000 });
+  assert.equal(res.body.waiting, true);
+  // Nothing is charged before the 26th, and the three bills are 3 times the new price on every day until then.
+  for (let n = 9; n <= 26; n += 1) {
+    const now = await both(inMonth(n));
+    assert.equal(now.pastDue + now.coming, 9000, inMonth(n));
+    if (n < 26) await runDailyJobs(w.pool as any, ENV as any, w.deps());
+  }
+  assert.equal(w.charges.length, 0);
 });
 
 test('a change whose day went by without being made is counted as not sure', async () => {
