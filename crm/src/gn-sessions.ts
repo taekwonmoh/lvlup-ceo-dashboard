@@ -204,7 +204,7 @@ export async function rosterRows(db: Db, actor: Actor, today: string, sessionId:
   const payments = isDesk(actor) ? await spotPayments(db, spots.filter(spot => spot.paid_how === 'card').map(spot => spot.id), today) : new Map<string, Payment>();
   return spots.map(spot => ({
     spotId: spot.id, version: spot.version, arrives: spot.arrives ?? null, note: spot.note || '', source: spot.source,
-    paid: isDesk(actor) ? { how: spot.paid_how, cents: spot.paid_cents == null ? null : Number(spot.paid_cents), note: spot.paid_note || '' } : null,
+    paid: isDesk(actor) ? { how: spot.paid_how, cents: spot.paid_cents == null ? null : Number(spot.paid_cents), note: spot.paid_note || (spot.paid_how === 'card' ? 'Paid by card in the CRM' : '') } : null,
     payment: payments.get(spot.id) ?? null,
     kid: { ...byKid.get(spot.kid_id)!, visit: visits.get(spot.kid_id) ?? null },
   })).sort((a, b) => a.kid.first.localeCompare(b.kid.first, 'en') || a.kid.last.localeCompare(b.kid.last, 'en') || a.spotId.localeCompare(b.spotId));

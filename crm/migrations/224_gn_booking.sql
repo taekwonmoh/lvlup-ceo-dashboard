@@ -185,8 +185,7 @@ alter table gn_spots add constraint gn_spots_card_chk check ((paid_how = 'card')
 create unique index if not exists gn_spots_item_uidx on gn_spots (order_item_id) where status = 'on' and order_item_id is not null;
 create index if not exists gn_spots_items_idx on gn_spots (order_item_id) where order_item_id is not null;
 
-comment on column gn_spots.paid_how is
-  'card: paid in the CRM, and order_item_id is the payment. The rest is a note for the desk, never CRM income. gymdesk: paid in GymDesk. other: an owner says it was paid another way.';
+comment on column gn_spots.order_item_id is 'Paid by card in the CRM: paid_how is card, and this is the payment. Every other paid_how is a note for the desk, never CRM income.';
 comment on column gn_spots.refund_due_cents is 'What was owed back when the child was taken off, by the rule or by a manager. The refund itself is in the payments.';
 comment on column gn_spots.used_move is 'The child was moved too late for a refund, so there is none later either.';
 comment on column gn_spots.moved_difference_cents is 'After a move: what the new date costs more, or less, than was paid. Nobody was charged or given anything for it.';

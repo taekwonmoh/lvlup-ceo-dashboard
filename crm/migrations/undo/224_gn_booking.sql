@@ -22,8 +22,6 @@ alter table gn_spots drop constraint if exists gn_spots_card_chk;
 alter table gn_spots drop constraint if exists gn_spots_paid_how_check;
 alter table gn_spots add constraint gn_spots_paid_how_check check (paid_how in ('not_paid', 'gymdesk', 'other'));
 alter table gn_spots drop column if exists order_item_id, drop column if exists refund_due_cents, drop column if exists used_move, drop column if exists moved_from, drop column if exists moved_difference_cents;
-comment on column gn_spots.paid_how is
-  'A note for the desk, never CRM income. No money code reads it. gymdesk: paid in GymDesk. other: an owner says it was paid another way.';
 
 drop table if exists gn_order_items;
 drop table if exists gn_order_kids;
