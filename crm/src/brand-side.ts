@@ -61,12 +61,31 @@ async function rows(db: Queryable, sql: string): Promise<Record<string, any>[]> 
   }
 }
 
+/**
+ * The switch, and the single logins an owner named (232). The names are read through to_jsonb, so a database
+ * from before 232, which has no such column, answers with nobody named instead of an error (42703).
+ */
+const SWITCH_SQL = `select s.open_to, to_jsonb(s) -> 'also_logins' as also_logins from crm_sides s`;
+
+/**
+ * Whether an owner named this login for the switch. Only the whole sign-in email counts, lowercase and trimmed on
+ * both ends, and only when Google says the email is verified (`emailVerified`, set by the Firebase check alone).
+ */
+function isNamed(actor: Actor, list: unknown): boolean {
+  if (actor.emailVerified !== true || !Array.isArray(list)) return false;
+  const email = String(actor.email || '').trim().toLowerCase();
+  return !!email && list.some(one => typeof one === 'string' && one === email);
+}
+
 /** Which sides this login can switch between. Null means off for this login: today's CRM. Do not call it inside a transaction. */
 export async function sidesOf(db: Queryable, actor: Actor): Promise<Sides | null> {
   if (!isStaffRole(platformRoleOf(actor))) return null;
-  const openTo = String((await rows(db, 'select open_to from crm_sides'))[0]?.open_to || 'off');
+  const now = (await rows(db, SWITCH_SQL))[0];
+  const openTo = String(now?.open_to || 'off');
   const owner = isOwnerActor(actor);
-  if (openTo !== 'staff' && !(openTo === 'owners' && owner)) return null;
+  // 'owners' is the owners, and the logins an owner named one by one. A named login is treated as every login is
+  // under 'staff': the sides of its own locations, never Both. 'off' is off for everybody, named or not.
+  if (openTo !== 'staff' && !(openTo === 'owners' && (owner || isNamed(actor, now?.also_logins)))) return null;
 
   const goninja = SIDE_LOCATIONS.goninja.filter(id => canSeeLocation(actor, id));
   const lvlup = SIDE_LOCATIONS.lvlup.filter(id => canSeeLocation(actor, id));

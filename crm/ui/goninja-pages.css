@@ -24,6 +24,20 @@ body[data-app="staff"] .gn-empty .big, body[data-app="staff"] .gn-error .big { w
 .gn-wait i { height: 44px; border-radius: 10px; background: #ececee; }
 
 /* ---- Today ---- */
+.gn-numbers { margin: 0 0 14px; padding: 18px; border: 1px solid #e5e5e7; border-radius: 16px; background: #fff; }
+html[data-side="goninja"] .gn-numbers .vital-card { background: #fff; }
+html[data-side="goninja"] .gn-numbers .vital-spark svg rect,
+html[data-side="goninja"] .gn-numbers .vital-plot svg rect { fill: #d80000; }
+html[data-side="goninja"] .gn-numbers .vital-spark svg path,
+html[data-side="goninja"] .gn-numbers .vital-plot svg path { stroke: #111111; }
+html[data-side="goninja"] .gn-numbers .vital-spark svg path[fill]:not([fill="none"]) { fill: rgba(17, 17, 17, 0.08); stroke: none; }
+html[data-side="goninja"] .gn-numbers .vital-spark svg circle { stroke: #111111; }
+html[data-side="goninja"] .gn-numbers .vital-hit:hover,
+html[data-side="goninja"] .gn-numbers .vital-hits button.on,
+html[data-side="goninja"] .gn-numbers .vital-hits button:hover,
+html[data-side="goninja"] .gn-numbers .vital-hits button:focus-visible { background: rgba(216, 0, 0, 0.08); }
+html[data-side="goninja"] .gn-numbers .vital-card-hit:focus-visible { outline-color: rgba(216, 0, 0, 0.45); }
+html[data-side="goninja"] .gn-numbers .vital-range button.on { background: #0a0a0a; color: #fff; }
 .gn-now { margin: 0; font-size: 15px; line-height: 1.45; }
 .gn-now strong { display: block; font-size: 22px; line-height: 1.25; }
 .gn-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin: 0 0 14px; }

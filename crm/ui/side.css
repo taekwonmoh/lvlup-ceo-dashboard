@@ -10,6 +10,11 @@
 .sd-logo { display: block; width: auto; height: 30px; }
 .sd-logo.lv { height: 28px; }
 .sd-both { font-size: 16px; }
+.sd-pair { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }
+.sd-pair .sd-logo { height: 24px; max-width: 64px; width: auto; object-fit: contain; flex: none; }
+.sd-pair .sd-logo.lv { height: 24px; }
+.rail .sd-pair .sd-logo.lv { height: 32px; max-width: 68px; margin: 0; }
+.rail .sd-pair .sd-logo.go { height: 22px; max-width: 68px; }
 .sd-rail { margin: 0 0 10px; }
 .sd-list { position: fixed; z-index: 60; width: 272px; margin-top: 6px; padding: 8px; border: 1px solid #e5e5e7; border-radius: 14px; background: #fff; color: #111; box-shadow: 0 16px 48px rgba(0, 0, 0, 0.24); }
 .sd-choice { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 58px; padding: 8px; border: 0; border-radius: 10px; background: transparent; color: #111; font: inherit; text-align: left; cursor: pointer; }
@@ -62,10 +67,16 @@ body[data-app="staff"] .school-bar:has(.sd-list) { z-index: 46; overflow: visibl
   .rail:not(.is-expanded) .sd-now { flex-direction: column; justify-content: center; gap: 2px; min-height: 52px; padding: 6px 2px; }
   .rail:not(.is-expanded) .sd-logo.go { height: 20px; }
   .rail:not(.is-expanded) .sd-both { font-size: 13px; }
+  .rail:not(.is-expanded) .sd-pair { flex-direction: column; gap: 2px; }
+  .rail:not(.is-expanded) .sd-pair .sd-logo,
+  .rail:not(.is-expanded) .sd-pair .sd-logo.lv { height: 16px; max-width: 100%; margin: 0; }
 }
 @media (min-width: 1024px) and (max-width: 1180px) {
   .rail.is-collapsed .sd-now { flex-direction: column; justify-content: center; gap: 2px; padding: 6px 2px; }
   .rail.is-collapsed .sd-logo.go { height: 20px; }
+  .rail.is-collapsed .sd-pair { flex-direction: column; gap: 2px; }
+  .rail.is-collapsed .sd-pair .sd-logo,
+  .rail.is-collapsed .sd-pair .sd-logo.lv { height: 16px; max-width: 100%; margin: 0; }
 }
 
 /* ---- the question which location ---- */
