@@ -633,20 +633,20 @@ async function readShopOrders(pool: SqlPool, from: string, to: string, locations
  * Older GymDesk shop rows with no order and no payment beside them. Revenue counts them. They have
  * no invoice, so Transactions and this report cannot list them, and the page says how many there are.
  */
-async function readUnlistedSales(pool: SqlPool, from: string, to: string, locations: string[]): Promise<{ count: number; salesCents: number; taxCents: number }> {
+export async function unlistedSales(pool: SqlPool, from: string, to: string, locations: string[]): Promise<Array<{ locationId: string; count: number; salesCents: number; taxCents: number; totalCents: number }>> {
   try {
-    const row = (await pool.query(
-      `select count(*)::int as n, coalesce(sum(${importedPriceSql('s')}), 0)::bigint as cents, coalesce(sum(s.tax_cents), 0)::bigint as tax
+    return (await pool.query(
+      `select s.location_id, count(*)::int as n, coalesce(sum(greatest(${importedPriceSql('s')}, ${importedTotalSql('s')})), 0)::bigint as total, coalesce(sum(${importedPriceSql('s')}), 0)::bigint as cents, coalesce(sum(s.tax_cents), 0)::bigint as tax
          from imported_pro_shop_sales s
         where lower(s.status) = 'paid' and ${shopRowCountsSql('s')} and s.sold_on >= $1::date and s.sold_on <= $2::date and s.location_id = any($3::text[])
           and not exists (select 1 from imported_payments p where p.location_id = s.location_id and p.paid_on = s.sold_on and ${importedPaidSql('p')}
-                            and ${importedTotalSql('p')} = ${importedTotalSql('s')} and coalesce(p.gymdesk_member_id, '') = coalesce(s.gymdesk_member_id, ''))`,
+                            and ${importedTotalSql('p')} = ${importedTotalSql('s')} and coalesce(p.gymdesk_member_id, '') = coalesce(s.gymdesk_member_id, ''))
+        group by s.location_id`,
       [from, to, locations],
-    )).rows[0];
-    return { count: Number(row?.n) || 0, salesCents: Number(row?.cents) || 0, taxCents: Number(row?.tax) || 0 };
+    )).rows.map(row => ({ locationId: String(row.location_id), count: Number(row.n) || 0, salesCents: Number(row.cents) || 0, taxCents: Number(row.tax) || 0, totalCents: Number(row.total) || 0 }));
   } catch (err) {
     if (!dbMissing(err)) throw err;
-    return { count: 0, salesCents: 0, taxCents: 0 };
+    return [];
   }
 }
 
@@ -677,7 +677,8 @@ export async function salesTaxReport(pool: SqlPool, input: SalesTaxReportInput):
     ...await readShopOrders(pool, input.from, input.to, scope.locations),
     ...await readLedgerPayments(pool, input.from, input.to, scope.locations),
   ];
-  const unlisted = await readUnlistedSales(pool, input.from, input.to, scope.locations);
+  const unlisted = (await unlistedSales(pool, input.from, input.to, scope.locations))
+    .reduce((sum, row) => ({ count: sum.count + row.count, salesCents: sum.salesCents + row.salesCents, taxCents: sum.taxCents + row.taxCents }), { count: 0, salesCents: 0, taxCents: 0 });
   const rates: Record<string, { ratePercent: number; categories: TaxCategoryToggles | null }> = {};
   for (const id of scope.locations) {
     try {
@@ -700,6 +701,7 @@ export async function salesTaxReport(pool: SqlPool, input: SalesTaxReportInput):
   const months = new Map<string, Month>();
   const sales: Array<{ on: string; locationId: string; description: string; invoice: string; source: string; salesCents: number; taxCents: number | null }> = [];
   let noTaxSaved = { count: 0, salesCents: 0 };
+  let zeroTax = { count: 0, salesCents: 0 };
 
   for (const raw of payments) {
     const locationId = String(raw.location_id || '');
@@ -722,6 +724,7 @@ export async function salesTaxReport(pool: SqlPool, input: SalesTaxReportInput):
     }
     if (taxed && amount) sales.push({ on, locationId, description: String(raw.description || ''), invoice: String(raw.invoice || ''), source: String(raw.source || ''), salesCents: amount, taxCents: recorded ? tax : null });
     if (taxed && !recorded && amount) noTaxSaved = { count: noTaxSaved.count + 1, salesCents: noTaxSaved.salesCents + amount };
+    if (recorded && !tax && amount > 0 && raw.source === 'gymdesk' && paymentTaxCategory(String(raw.kind || '')) === 'proshop') zeroTax = { count: zeroTax.count + 1, salesCents: zeroTax.salesCents + amount };
     row.taxCollectedCents += tax;
     row.recordedTaxCents += tax;
     if (!recorded && raw.counts !== false) row.unrecordedTaxCount += 1;
@@ -794,6 +797,8 @@ export async function salesTaxReport(pool: SqlPool, input: SalesTaxReportInput):
       salesCount: sales.length,
       /** Shop sales with no tax saved. They are in the taxed sales and add nothing to the tax. */
       noTaxSaved,
+      /** GymDesk shop sales it saved with $0.00 tax. They are in the exempt sales, because the tax was saved, and somebody should know. */
+      zeroTax,
       unlisted,
       note,
       csv,

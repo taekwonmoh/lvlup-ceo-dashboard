@@ -163,18 +163,27 @@ export type TransactionPage = {
   totals: { paidCents: number; returnedCents: number; netCents: number };
 };
 
+/** SQL: what came in and what went back, over FOUND rows. */
+const MONEY_IN_AND_BACK = `coalesce(sum(total_cents) filter (where money and type = 'payment' and status in ('paid', 'approved', 'refunded')), 0)::bigint as paid,
+            coalesce(sum(case when not money then 0
+                              when type not in ('payment', 'credit') then -total_cents
+                              when status = 'refunded' then coalesce(nullif(imported_refund, 0), total_cents)
+                              when status in ('paid', 'approved') then imported_refund else 0 end), 0)::bigint as returned
+       from (select *, (source <> 'gymdesk' or ${movedMoneySql('kind')}) as money from (${FOUND}) f) f`;
+
+/** The total this list shows for each school on these days, for a page that opens it. */
+export async function listedBySchool(db: Queryable, locations: string[], from: string, to: string): Promise<Map<string, number>> {
+  return new Map((await db.query(`select location_id, ${MONEY_IN_AND_BACK} group by location_id`, params({ locations, from, to, limit: 0 }))).rows
+    .map(row => [String(row.location_id), (Number(row.paid) || 0) - (Number(row.returned) || 0)]));
+}
+
 export async function listTransactions(db: Queryable, actor: Actor, env: RefundEnv, filter: TransactionFilter): Promise<TransactionPage> {
   const values = params(filter);
   const rows = (await db.query(
     `select * from (${FOUND}) f order by paid_on desc, at desc, source, payment_ref, txn limit $9 offset $10`, [...values, filter.limit, filter.offset || 0])).rows;
   const byDay = (await db.query(
     `select paid_on, count(*)::int as n,
-            coalesce(sum(total_cents) filter (where money and type = 'payment' and status in ('paid', 'approved', 'refunded')), 0)::bigint as paid,
-            coalesce(sum(case when not money then 0
-                              when type not in ('payment', 'credit') then -total_cents
-                              when status = 'refunded' then coalesce(nullif(imported_refund, 0), total_cents)
-                              when status in ('paid', 'approved') then imported_refund else 0 end), 0)::bigint as returned
-       from (select *, (source <> 'gymdesk' or ${movedMoneySql('kind')}) as money from (${FOUND}) f) f group by paid_on order by paid_on desc`, values)).rows;
+            ${MONEY_IN_AND_BACK} group by paid_on order by paid_on desc`, values)).rows;
   // The total is the days added up, so the two cannot differ.
   const days = byDay.map((row): TransactionDay => ({
     on: asDay(row.paid_on) || '', count: Number(row.n) || 0, paidCents: Number(row.paid) || 0, returnedCents: Number(row.returned) || 0, netCents: (Number(row.paid) || 0) - (Number(row.returned) || 0),

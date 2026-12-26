@@ -4,6 +4,7 @@
  * Read-only. Nothing here charges, sends, or writes.
  */
 import { joinedSql } from './owner-numbers.ts';
+import { trainsNowSql } from './students-now.ts';
 import { ATTENDANCE_VISITS } from './attendance-days.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { addSums, collectedOf, GYMDESK_PAYMENT_ROWS, GYMDESK_SHOP_ROWS, LEDGER_ROWS, MONEY_SUMS, NO_MONEY, readSums, type MoneySums } from './collected-revenue.ts';
@@ -193,15 +194,15 @@ async function moneyByMonth(pool: SqlPool, scope: string[] | null, start: string
   return months;
 }
 
-async function headcount(pool: SqlPool, scope: string[] | null): Promise<number> {
+async function headcount(pool: SqlPool, scope: string[] | null, asOf: string): Promise<number> {
   const rows = await safeQuery(
     pool,
     `select count(distinct mm.member_id)::int as headcount
        from memberships m
        join membership_members mm on mm.membership_id = m.id
-      where m.status in ('active', 'past_due')
+      where ${trainsNowSql('m', 'mm.member_id', '$2::date')}
         and ($1::text[] is null or m.location_id = any ($1::text[]))`,
-    [scope],
+    [scope, asOf],
   );
   return num(rows[0]?.headcount);
 }
@@ -236,7 +237,7 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     importedTrialsThisWeek,
     failedPayments,
   ] = await Promise.all([
-    headcount(pool, scope),
+    headcount(pool, scope, asOf),
     showRevenue ? moneyByMonth(pool, scope, trendStart, window.nextStart, asOf) : Promise.resolve(null),
     countWhere(
       pool,
@@ -440,11 +441,11 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
     `select m.location_id, count(distinct mm.member_id)::int as members
        from memberships m
        join membership_members mm on mm.membership_id = m.id
-      where m.status in ('active', 'past_due')
+      where ${trainsNowSql('m', 'mm.member_id', '$2::date')}
         and ($1::text[] is null or m.location_id = any ($1::text[]))
       group by m.location_id
       order by m.location_id`,
-    [scope],
+    [scope, asOf],
   );
 
   return {

@@ -9,7 +9,6 @@
   var cells = {}; // name -> { key, state: 'loading' | 'ready' | 'error', body, message }
   var pickedDay = '';
   var opened = {};
-  var jump = ''; // the part a link on another page asked for
   var ask = null; // the open dialog
   var busy = false;
   var cards = {}; // school -> what the check of its saved cards has found so far
@@ -74,10 +73,6 @@
   /** A heading that opens and closes. What is inside loads when it is opened. */
   function fold(ctx, id, title, inside) {
     var on = opened[id] === true;
-    if (on && jump === id) {
-      jump = '';
-      setTimeout(function () { var head = document.querySelector('.br-fold-head[data-id="' + id + '"]'); if (head && head.scrollIntoView) head.scrollIntoView({ block: 'start' }); }, 60);
-    }
     return '<section class="br-fold"><button type="button" class="br-fold-head" data-act="br-fold" data-id="' + ctx.esc(id) + '" aria-expanded="' + on + '"><span>' + ctx.esc(title) + '</span><span aria-hidden="true">' + (on ? '▴' : '▾') + '</span></button>' +
       (on ? '<div class="br-fold-body">' + inside() + '</div>' : '') + '</section>';
   }
@@ -550,7 +545,7 @@
     var cell = load(ctx, 'config', 'config');
     if (cell.state !== 'ready') return html + waiting(ctx, cell, 'config');
     var view = cell.body;
-    return html + '<div class="br-page">' + stopsHtml(ctx) + morningHtml(ctx, cell) + statusHtml(ctx, view) + attentionHtml(ctx, view) + previewHtml(ctx, view) + WEBSITE_CANCELS +
+    return html + '<div class="br-page">' + stopsHtml(ctx) + morningHtml(ctx, cell) + statusHtml(ctx, view) + WEBSITE_CANCELS + attentionHtml(ctx, view) + previewHtml(ctx, view) +
       fold(ctx, 'preflight', 'Records to fix', function () { return preflightHtml(ctx); }) +
       (view.canAct ? fold(ctx, 'cards', 'Check saved cards', function () { return '<div id="br-cards">' + cardsHtml(ctx) + '</div>'; }) : '') +
       fold(ctx, 'runs', 'Past runs', function () { return runsHtml(ctx); }) +
@@ -912,11 +907,5 @@
 
   function reloadAll() { cells = {}; if (root.CrmOwnerNumbers) root.CrmOwnerNumbers.reload(); }
 
-  root.CrmBillingRun = { page: page, dialog: dialog, handle: handle, /** Ask for everything again, for somebody who comes back to the page. */ reload: reloadAll,
-    /** Opens who is charged next, or one run, for a link on another page. */
-    show: function (what, id) {
-      if (what === 'who') { opened.who = true; pickedDay = ''; }
-      if (what === 'run') { opened.runs = true; opened['run:' + id] = true; }
-      jump = what === 'run' ? 'runs' : 'who';
-    } };
+  root.CrmBillingRun = { page: page, dialog: dialog, handle: handle, /** Ask for everything again, for somebody who comes back to the page. */ reload: reloadAll };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

@@ -4,8 +4,8 @@
  * GET /v1/financials/summary?view=doing&range=today|yesterday|week|month|last|year
  *   &list=students|coming   the names behind those two numbers, asked for when somebody taps one
  *
- * Money is collected-revenue.ts, tuition to come is still-to-come.ts, and students are counted the
- * way Today counts them, so a number here is the same number on the page it opens. Days that are
+ * Money is collected-revenue.ts, tuition to come is still-to-come.ts, and students are counted by
+ * students-now.ts, the way Today counts them, so a number here is the same number on the page it opens. Days that are
  * not over are never compared with ones that are: this month so far is beside the same days of the
  * month before. A comparison the data does not reach is null, never zero. Reads only.
  */
@@ -13,10 +13,13 @@ import { canSeeLocation, type Actor } from './auth.ts';
 import { addDays, addMonths } from './billing.ts';
 import { collectedOf, collectedRevenue, GYMDESK_PAYMENT_ROWS, GYMDESK_SHOP_ROWS, LEDGER_ROWS } from './collected-revenue.ts';
 import { asDay, chicagoToday } from './dates.ts';
+import { unlistedSales } from './accounting-export.ts';
 import { CrmError } from './errors.ts';
 import { FIN_SCHOOLS, SCHOOL_META, schoolsInScope } from './financials.ts';
 import type { SqlPool } from './query.ts';
 import { lastOfMonth, stillToCome } from './still-to-come.ts';
+import { studentsNow } from './students-now.ts';
+import { listedBySchool } from './transactions.ts';
 
 export const RANGES = ['today', 'yesterday', 'week', 'month', 'last', 'year'] as const;
 export type Range = typeof RANGES[number];
@@ -99,29 +102,6 @@ const people = (rows: Array<Record<string, unknown>>): Person[] => rows.map(row 
   memberId: row.member_id == null ? null : String(row.member_id), name: String(row.name || '') || 'No name', locationId: String(row.location_id), on: String(row.on_day).slice(0, 10), plan: String(row.plan || ''),
 })).sort((a, b) => b.on.localeCompare(a.on) || a.name.localeCompare(b.name));
 
-const PAYS = `coalesce((select max(s.amount_cents) from imported_billing_schedules s where s.membership_id = ms.id and s.schedule_status = 'active'), p.amount_cents, 0) > 0`;
-
-/** The names behind Students now. */
-async function studentList(pool: SqlPool, ids: string[]) {
-  return (await pool.query(
-    `select ms.location_id, mm.member_id::text as member_id, min(btrim(concat_ws(' ', m.first_name, m.last_name))) as name, coalesce(string_agg(distinct p.name, ', '), '') as plan, bool_or(${PAYS}) as pays
-       from memberships ms join membership_members mm on mm.membership_id = ms.id join members m on m.id = mm.member_id left join plans p on p.id = ms.plan_id
-      where ms.status in ('active', 'past_due') and ms.location_id = any($1::text[])
-      group by ms.location_id, mm.member_id order by 3, 2`, [ids],
-  )).rows.map(row => ({ memberId: String(row.member_id), name: String(row.name || '') || 'No name', locationId: String(row.location_id), plan: String(row.plan), pays: row.pays === true }));
-}
-
-/** Students now, and how many of them pay: their plan has a price today. Holds and people who train for free are not in the second number. */
-async function studentsNow(pool: SqlPool, ids: string[]): Promise<Map<string, { students: number; paying: number }>> {
-  return new Map((await pool.query(
-    `select ms.location_id, count(distinct mm.member_id)::int as students,
-            count(distinct mm.member_id) filter (where ${PAYS})::int as paying
-       from memberships ms join membership_members mm on mm.membership_id = ms.id left join plans p on p.id = ms.plan_id
-      where ms.status in ('active', 'past_due') and ms.location_id = any($1::text[])
-      group by ms.location_id`, [ids],
-  )).rows.map(row => [String(row.location_id), { students: Number(row.students) || 0, paying: Number(row.paying) || 0 }]));
-}
-
 /** The first day each school has money for. Before it there is nothing to compare with. */
 async function firstDays(pool: SqlPool, ids: string[]): Promise<Map<string, string>> {
   return new Map((await pool.query(
@@ -146,15 +126,22 @@ export type DoingRow = Money & {
   locationIds: string[];
   before: Compared | null;
   lastYear: Compared | null;
+  /** What the Transactions list this number opens adds up to. Not the same when GymDesk's shop sales and shop payments do not match. */
+  listedCents: number;
+  /** Older GymDesk shop sales in totalCents that no list can show. */
+  unlisted: { count: number; cents: number };
   students: number;
   paying: number;
   joined: number;
   left: number;
   /** All revenue of the month over the students who pay now. Null for days that are not a month, and with nobody paying. */
   revenuePerMemberCents: number | null;
-  /** Tuition due from today to the end of this month. */
+  /** Tuition not paid yet and due by the end of this month. toComeBeforeCount of the bills were due before today. */
   toComeCents: number;
   toComeCount: number;
+  toComeBeforeCount: number;
+  /** More bills that wait for an answer, and are not in the amount. */
+  toComeUnsureCount: number;
   /** The CRM keeps no goals yet, so this is null and the page says so. */
   goalCents: number | null;
 };
@@ -171,8 +158,11 @@ export async function howWeAreDoing(pool: SqlPool, actor: Actor, query: { range?
   // Without a school, every school this login may see. The route refuses one it may not.
   const ids = (query.scope && query.scope !== 'all' ? schoolsInScope(query.scope) : [...FIN_SCHOOLS]).filter(id => canSeeLocation(actor, id)) as string[];
   if (query.scope && !ids.length) throw new CrmError(403, 'forbidden', 'That scope is outside your schools.');
-  if (query.list === 'students') return { view: 'doing', list: 'students', rows: await studentList(pool, ids) };
-  if (query.list === 'coming') return { view: 'doing', list: 'coming', rows: (await stillToCome(pool, ids, today)).bills };
+  if (query.list === 'students') return { view: 'doing', list: 'students', rows: await studentsNow(pool, ids, today) };
+  if (query.list === 'coming') {
+    const { bills, bySchool } = await stillToCome(pool, ids, today);
+    return { view: 'doing', list: 'coming', rows: bills, unsure: Object.fromEntries(ids.map(id => [id, bySchool[id].unsureCount])) };
+  }
   if (query.list) throw new CrmError(400, 'bad_list', 'Unknown list.');
   const spans = spansOf(range, today);
   const money = async (days: Days | null) => {
@@ -184,8 +174,9 @@ export async function howWeAreDoing(pool: SqlPool, actor: Actor, query: { range?
     }
     return by;
   };
-  const [now, before, lastYear, first, students, coming, joined, left] = await Promise.all([
-    money(spans.now), money(spans.before), money(spans.lastYear), firstDays(pool, ids), studentsNow(pool, ids), stillToCome(pool, ids, today), joinedPeople(pool, ids, spans.now), leftPeople(pool, ids, spans.now),
+  const [now, before, lastYear, first, students, coming, joined, left, listed, unlisted] = await Promise.all([
+    money(spans.now), money(spans.before), money(spans.lastYear), firstDays(pool, ids), studentsNow(pool, ids, today), stillToCome(pool, ids, today), joinedPeople(pool, ids, spans.now), leftPeople(pool, ids, spans.now),
+    listedBySchool(pool, ids, spans.now.from, spans.now.through), unlistedSales(pool, spans.now.from, spans.now.through, ids),
   ]);
   const add = (from: Map<string, Money>, list: string[]): Money => list.reduce((sum, id) => ({
     revenueCents: sum.revenueCents + (from.get(id)?.revenueCents || 0), totalCents: sum.totalCents + (from.get(id)?.totalCents || 0),
@@ -198,13 +189,16 @@ export async function howWeAreDoing(pool: SqlPool, actor: Actor, query: { range?
   const row = (id: string, kind: DoingRow['kind'], name: string, list: string[]): DoingRow => {
     const took = add(now, list);
     const sum = (read: (school: string) => number) => list.reduce((n, school) => n + read(school), 0);
-    const paying = sum(school => students.get(school)?.paying || 0);
+    const here = students.filter(student => list.includes(student.locationId));
+    const paying = here.filter(student => student.pays).length;
     return {
       id, kind, name, locationIds: list, ...took,
       before: compare(before, spans.before, list), lastYear: compare(lastYear, spans.lastYear, list),
-      students: sum(school => students.get(school)?.students || 0), paying,
+      listedCents: sum(school => listed.get(school) || 0), unlisted: unlisted.filter(one => list.includes(one.locationId)).reduce((n, one) => ({ count: n.count + one.count, cents: n.cents + one.totalCents }), { count: 0, cents: 0 }),
+      students: here.length, paying,
       joined: joined.filter(person => list.includes(person.locationId)).length, left: left.filter(person => list.includes(person.locationId)).length,
       revenuePerMemberCents: (range === 'month' || range === 'last') && paying ? Math.round(took.revenueCents / paying) : null,
+      toComeBeforeCount: sum(school => coming.bySchool[school]?.beforeCount || 0), toComeUnsureCount: sum(school => coming.bySchool[school]?.unsureCount || 0),
       toComeCents: sum(school => coming.bySchool[school]?.cents || 0), toComeCount: sum(school => coming.bySchool[school]?.count || 0),
       goalCents: null,
     };

@@ -49,6 +49,7 @@ export function bootDesk(hash: string, first: Answer, width = 0) {
   const body = node();
   const session = memory();
   session.setItem('test', '1');
+  const onWindow: Record<string, Handler[]> = {};
   const context: Record<string, unknown> = {
     console, URL, URLSearchParams, Promise, Intl,
     location: { href: 'https://staff.lvlupma.com/crm/' + hash, pathname: '/crm/', search: '', hash, hostname: 'staff.lvlupma.com', origin: 'https://staff.lvlupma.com' },
@@ -58,7 +59,7 @@ export function bootDesk(hash: string, first: Answer, width = 0) {
     localStorage: memory(),
     matchMedia: (query: string) => ({ matches: width > 0 && fits(query, width), addEventListener() {}, addListener() {} }),
     innerWidth: width || 1280, innerHeight: 900, scrollY: 0, scrollTo() {},
-    addEventListener() {}, removeEventListener() {},
+    addEventListener: (type: string, fn: Handler) => { (onWindow[type] = onWindow[type] || []).push(fn); }, removeEventListener() {},
     setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
     requestAnimationFrame: () => 0,
     document: {
@@ -97,6 +98,8 @@ export function bootDesk(hash: string, first: Answer, width = 0) {
     context,
     fields,
     html: () => app.innerHTML,
+    /** Another address in the address bar, the way Back or a link does it. */
+    go(to: string) { (context.location as { hash: string }).hash = to; for (const fn of onWindow.hashchange || []) fn({}); },
     count: (path: string) => calls.filter((row) => row === path).length,
     total: () => calls.length,
     paths: () => calls.slice(),

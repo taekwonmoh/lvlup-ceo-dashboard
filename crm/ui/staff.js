@@ -497,6 +497,8 @@
     ui.tab = 'money';
     if (location.hash === '#transactions' || location.hash === '#transactions-refund') ui.moneyView = 'transactions';
   }
+  if (location.hash === '#sales-tax') { ui.tab = 'money'; ui.moneyView = 'tax'; }
+  if (location.hash === '#doing') { ui.tab = 'money'; ui.moneyView = 'doing'; }
   if (location.hash === '#billing-run') {
     ui.tab = 'money';
     ui.moneyView = 'run';
@@ -10499,6 +10501,8 @@
     if (act === 'money-view') {
       var mvPick = el.getAttribute('data-view');
       ui.moneyView = (mvPick === 'doing' || mvPick === 'run' || (mvPick === 'payroll' && pageReady('money', 'payroll')) || mvPick === 'transactions' || mvPick === 'tax') ? mvPick : 'billing';
+      // Each page its own address, so going back or loading again lands on it.
+      try { history.replaceState(null, '', { run: '#billing-run', transactions: '#transactions', tax: '#sales-tax', doing: '#doing' }[ui.moneyView] || '#billing'); } catch (err) { /* file preview */ }
       if (window.CrmBillingRun) window.CrmBillingRun.reload();
       render();
       return;
@@ -12086,7 +12090,7 @@
     function every(key, field) { return list.every(function (one) { return one.tiles[key] && one.tiles[key][field] != null; }); }
     function sum(key, field) { return list.reduce(function (n, one) { return n + one.tiles[key][field]; }, 0); }
     ['salesTax', 'cardFees'].forEach(function (key) { if (every(key, 'cents')) tiles[key] = { cents: sum(key, 'cents') }; });
-    if (every('stillExpected', 'count')) Object.assign(tiles.stillExpected, { count: sum('stillExpected', 'count'), from: list[0].tiles.stillExpected.from, through: list[0].tiles.stillExpected.through });
+    if (every('stillExpected', 'count')) Object.assign(tiles.stillExpected, { count: sum('stillExpected', 'count'), beforeCount: every('stillExpected', 'beforeCount') ? sum('stillExpected', 'beforeCount') : 0, unsureCount: every('stillExpected', 'unsureCount') ? sum('stillExpected', 'unsureCount') : 0, from: list[0].tiles.stillExpected.from, through: list[0].tiles.stillExpected.through });
     if (every('pastDue', 'count')) tiles.pastDue.count = sum('pastDue', 'count');
     if (every('pastDue', 'gymdesk')) tiles.pastDue.gymdesk = list.reduce(function (all, one) { return { cents: all.cents + one.tiles.pastDue.gymdesk.cents, count: all.count + one.tiles.pastDue.gymdesk.count }; }, { cents: 0, count: 0 });
     return {
@@ -12894,9 +12898,10 @@
       render();
       return;
     }
+    if (hash === '#sales-tax' || hash === '#doing') { ui.tab = 'money'; ui.moneyView = hash === '#doing' ? 'doing' : 'tax'; ui.moreOpen = false; render(); return; }
     if (hash === '#billing' || hash === '#money' || hash === '#transactions' || hash === '#transactions-refund') {
       ui.tab = 'money';
-      ui.moneyView = hash === '#transactions' || hash === '#transactions-refund' ? 'transactions' : (ui.moneyView || 'billing');
+      ui.moneyView = hash === '#transactions' || hash === '#transactions-refund' ? 'transactions' : 'billing';
       ui.moreOpen = false;
       render();
       return;

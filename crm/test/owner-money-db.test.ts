@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { salesTaxReport } from '../src/accounting-export.ts';
 import { liveFinancialsSummary } from '../src/financials-live.ts';
 import { listFailedPayments, handleFailedPayments } from '../src/failed-payments.ts';
+import { applyDueTransfers } from '../src/membership-lifecycle.ts';
 import { stillToCome } from '../src/still-to-come.ts';
 import { unpaidGymdeskFailures } from '../src/gymdesk-unpaid.ts';
 import { chicagoToday } from '../src/dates.ts';
@@ -23,7 +24,7 @@ before(async () => { w = await makeWorld('crm_owner_money_test'); });
 after(async () => { await w.pool.end(); });
 beforeEach(async () => {
   await w.reset();
-  await w.pool.query('truncate billing_dunning, scheduled_payment_overrides, imported_shop_orders, imported_pro_shop_sales, holds cascade');
+  await w.pool.query('truncate billing_dunning, scheduled_payment_overrides, imported_shop_orders, imported_pro_shop_sales, holds, membership_transfers cascade');
 });
 
 const add = async (table: string, row: Record<string, unknown>) => {
@@ -78,6 +79,36 @@ test('a GymDesk failure is on its own line, and is gone when a later payment cov
   assert.equal((await failed()).pastDue.cents, 0);
 });
 
+test('a GymDesk failure stays on the list when somebody else pays, or the next month is paid', async () => {
+  const names = async (day = '2026-12-25') => (await unpaidGymdeskFailures(w.pool as any, ALL, day)).map(row => row.memberName).sort();
+  // GymDesk calls everybody it has no number for the same thing.
+  await payment({ gymdesk_member_id: 'no-number', billed_to: 'First Person', status: 'failed', paid_on: '2026-12-10', amount_cents: 3000 });
+  await payment({ gymdesk_member_id: 'no-number', billed_to: 'Other Person', paid_on: '2026-12-20', amount_cents: 20000 });
+  assert.deepEqual(await names(), ['First Person']);
+  await payment({ gymdesk_member_id: 'no-number', billed_to: 'first person ', paid_on: '2026-12-21', amount_cents: 3000 });
+  assert.deepEqual(await names(), []);
+  const kid = await w.kid({ name: 'Owes', dueOn: '2027-01-10' });
+  const mine = { gymdesk_member_id: kid.gymdesk, member_id: kid.member };
+  await payment({ ...mine, status: 'failed', paid_on: '2026-11-10', scheduled_on: '2026-11-10', invoice_ref: 'NOV' });
+  await payment({ ...mine, paid_on: '2026-12-10', scheduled_on: '2026-12-10', invoice_ref: 'DEC' });
+  assert.deepEqual(await names(), ['Owes Sample']);
+  // A month the CRM billed is another month too.
+  await w.pool.query(`update imported_billing_schedules set crm_next_bill_on = '2026-12-24' where id = $1`, [kid.schedule]);
+  for (const school of ['waunakee']) await w.startOn(school, '2026-12-20');
+  await w.at('2026-12-24').run();
+  assert.equal(w.charges.length, 1);
+  assert.deepEqual(await names(), ['Owes Sample']);
+  await payment({ ...mine, paid_on: '2026-12-22', scheduled_on: '2026-11-10', invoice_ref: 'NOV' });
+  assert.deepEqual(await names(), []);
+  // With nothing to compare, about the same amount soon after is the payment, and a month later is not.
+  const plain = await w.kid({ name: 'Plain', dueOn: '2027-01-20' });
+  await payment({ gymdesk_member_id: plain.gymdesk, member_id: plain.member, status: 'failed', paid_on: '2026-11-05' });
+  await payment({ gymdesk_member_id: plain.gymdesk, member_id: plain.member, paid_on: '2026-12-05' });
+  assert.deepEqual(await names(), ['Plain Sample']);
+  await payment({ gymdesk_member_id: plain.gymdesk, member_id: plain.member, paid_on: '2026-11-09' });
+  assert.deepEqual(await names(), []);
+});
+
 test('still to come is what the daily run will bill by the end of the month, and a hold adds nothing', async () => {
   await w.kid({ name: 'Soon', dueOn: '2027-01-15' });
   await w.kid({ name: 'Next', dueOn: '2027-02-02' });
@@ -89,6 +120,94 @@ test('still to come is what the daily run will bill by the end of the month, and
   await add('holds', { membership_id: held.membership, start_on: '2027-01-02', end_on: '2027-02-28', reason: 'travel', status: 'active' });
   const now = await ask();
   assert.deepEqual([now.cents, now.count, now.unsureCount, now.bySchool.waunakee.cents, now.bySchool.eastmad.cents, now.from, now.through], [27000, 3, 0, 18000, 9000, '2027-01-02', '2027-01-31']);
+});
+
+/** Past due and Still to come on a day, the way Billing shows them. */
+const both = async (day: string) => {
+  w.at(day);
+  const list = await failed();
+  const coming = await stillToCome(w.pool as any, ALL, day, list.payments);
+  assert.deepEqual(coming, await stillToCome(w.pool as any, ALL, day), 'the same with and without the list the page has');
+  return { pastDue: list.pastDue.cents, coming: coming.cents, count: coming.count, before: coming.beforeCount, unsure: coming.unsureCount };
+};
+
+test('a bill due today with no saved card is in one number, before the morning run and after it', async () => {
+  await w.kid({ name: 'Cardless', dueOn: '2027-01-10', card: false });
+  assert.deepEqual(await both('2027-01-09'), { pastDue: 0, coming: 10000, count: 1, before: 0, unsure: 0 });
+  assert.deepEqual(await both('2027-01-10'), { pastDue: 10000, coming: 0, count: 0, before: 0, unsure: 0 });
+  await w.at('2027-01-10').run();
+  assert.deepEqual(await both('2027-01-10'), { pastDue: 10000, coming: 0, count: 0, before: 0, unsure: 0 });
+});
+
+test('an unpaid bill is in exactly one number on every day, from before it is due until long after', async () => {
+  await w.kid({ name: 'Cash', dueOn: '2027-01-12', cents: 10000, cash: true });
+  await w.kid({ name: 'Missed', dueOn: '2027-01-14', cents: 9000 });
+  for (let n = 5; n <= 31; n += 1) {
+    const day = `2027-01-${String(n).padStart(2, '0')}`;
+    const now = await both(day);
+    assert.equal(now.pastDue + now.coming, 19000, day);
+    if (n > 12) assert.ok(now.pastDue || now.before, day);
+  }
+  assert.deepEqual(await both('2027-01-15'), { pastDue: 0, coming: 19000, count: 2, before: 2, unsure: 0 });
+  // The last days of a month are not lost on the first of the next one.
+  await w.kid({ name: 'Late', dueOn: '2027-01-30', cents: 7000, cash: true });
+  const now = await stillToCome(w.pool as any, ALL, '2027-02-01');
+  assert.deepEqual([now.bills.filter(bill => bill.before).map(bill => bill.name), now.beforeCents], [['Late Sample'], 7000]);
+});
+
+test('a bill the daily limit left over waits in Still to come, and one that GymDesk may have taken is only counted', async () => {
+  await w.pool.query(`update merchant_accounts set billing_day_cap_cents = 15000 where location_id = 'waunakee'`);
+  await w.kid({ name: 'First', dueOn: '2027-01-10' });
+  await w.kid({ name: 'Second', dueOn: '2027-01-10' });
+  await w.at('2027-01-10').run();
+  assert.equal(w.charges.length, 1);
+  assert.deepEqual(await both('2027-01-11'), { pastDue: 0, coming: 10000, count: 1, before: 1, unsure: 0 });
+  // Before a school started here, GymDesk billed.
+  await w.pool.query(`update merchant_accounts set billing_start_on = '2027-01-20' where location_id = 'waunakee'`);
+  assert.deepEqual(await both('2027-01-11'), { pastDue: 0, coming: 0, count: 0, before: 0, unsure: 0 });
+});
+
+test('a change set for later is counted at its new price and school, and the run charges the same', async () => {
+  const day = (n: number) => new Date(Date.parse(TODAY) + n * 86400000).toISOString().slice(0, 10);
+  // The transfer route asks for a later day than today, and Still to come is about one month. So a day in the middle of a month a few months ahead.
+  const month = day(100).slice(0, 7);
+  const on = (n: number) => `${month}-${String(n).padStart(2, '0')}`;
+  for (const school of ['waunakee', 'eastmad']) await w.startOn(school, on(1));
+  const [up, move, weekly] = [await w.kid({ name: 'Up', dueOn: on(20) }), await w.kid({ name: 'Move', dueOn: on(21) }), await w.kid({ name: 'Weekly', dueOn: on(10), cadence: 'weekly', cents: 2000 })];
+  const early = await w.kid({ name: 'Early', dueOn: on(12) });
+  const change = async (kid: any, school: string, name: string, cents: number, interval = 'monthly') => {
+    const res = await w.call(w.login(), 'POST', `/v1/memberships/${kid.membership}/transfer`, { toPlanId: await w.plan(school, name, cents, interval), toLocationId: school, effectiveOn: on(15), amountCents: cents });
+    assert.deepEqual([res.status, res.body.waiting], [200, true], JSON.stringify(res.body));
+  };
+  await change(up, 'waunakee', 'Legacy', 24900);
+  await change(move, 'eastmad', 'Standard', 12000);
+  await change(weekly, 'waunakee', 'Weekly Plus', 3000, 'weekly');
+  await change(early, 'waunakee', 'Legacy', 24900);
+  await w.card(move.family, 'eastmad', '81999999');
+  w.at(on(9));
+  const before = await stillToCome(w.pool as any, ALL, on(9));
+  const list = before.bills.map(bill => [bill.name, bill.on, bill.cents, bill.locationId]);
+  assert.deepEqual(list, [
+    ['Weekly Sample', on(10), 2000, 'waunakee'], ['Early Sample', on(12), 10000, 'waunakee'], ['Weekly Sample', on(17), 3000, 'waunakee'],
+    ['Up Sample', on(20), 24900, 'waunakee'], ['Move Sample', on(21), 12000, 'eastmad'], ['Weekly Sample', on(24), 3000, 'waunakee'], ...(on(31) <= before.through ? [['Weekly Sample', on(31), 3000, 'waunakee']] : []),
+  ]);
+  assert.equal(before.unsureCount, 0);
+  // One school's page has the student who comes, and not the one who leaves.
+  assert.deepEqual((await stillToCome(w.pool as any, ['eastmad'], on(9))).bills.map(bill => bill.name), ['Move Sample']);
+  // The morning job makes the change, and then bills. It is the same money.
+  for (let n = 10; on(n) <= before.through && n <= 31; n += 1) {
+    await applyDueTransfers(w.pool as any, on(n));
+    await w.at(on(n)).run();
+  }
+  assert.equal(w.charges.reduce((sum, charge) => sum + charge.cents, 0), before.cents);
+  assert.equal(w.charges.length, before.count);
+});
+
+test('a change whose day went by without being made is counted as not sure', async () => {
+  const kid = await w.kid({ name: 'Stuck', dueOn: '2027-01-20' });
+  const plan = await w.plan('waunakee', 'Legacy', 24900);
+  await add('membership_transfers', { membership_id: kid.membership, to_plan_id: plan, to_location_id: 'waunakee', from_location_id: 'waunakee', effective_on: '2027-01-05', amount_cents: 24900, applied_at: null });
+  assert.deepEqual(await both('2027-01-09'), { pastDue: 0, coming: 0, count: 0, before: 0, unsure: 1 });
 });
 
 test('Billing leaves nothing out and adds no past due or bills to a day that is over', async () => {
@@ -141,6 +260,14 @@ test('the report says which sales it cannot answer for', async () => {
   await add('imported_pro_shop_sales', { location_id: 'waunakee', gymdesk_member_id: '9', gymdesk_ref: 'shop-1', sold_on: '2026-11-11', item_name: 'Belt', qty: 1, amount_cents: 2000, tax_cents: 110, status: 'paid' });
   const body = await report();
   assert.deepEqual(body.noTaxSaved, { count: 1, salesCents: 3000 });
+  assert.deepEqual(body.zeroTax, { count: 0, salesCents: 0 });
+  // Saved as no tax, by an order and by a payment. Tuition never has any, and one given back in full is no sale.
+  await order({ amount_cents: 4000, tax_cents: 0, total_cents: 4000 });
+  await order({ amount_cents: 1000, tax_cents: 0, total_cents: 1000, refunded_cents: 1000, status: 'refunded' });
+  await payment({ kind: 'retail', amount_cents: 500, tax_cents: 0 });
+  await payment({ tax_cents: 0 });
+  const more = await report();
+  assert.deepEqual([more.zeroTax, more.noTaxSaved.count, more.totals.taxCollectedCents], [{ count: 2, salesCents: 4500 }, 1, 0]);
   assert.equal(body.unlisted.count, 1);
   assert.equal(body.totals.taxCollectedCents, 0);
 });

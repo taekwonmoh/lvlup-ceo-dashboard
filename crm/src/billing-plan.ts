@@ -1042,6 +1042,15 @@ function notBillable(row: ScheduleRow, dueOn: string, on: string, holds: Hold[] 
   return null;
 }
 
+/** What a bill on or after `on` costs, and where, once a waiting change is applied. cadence is null when it stays. */
+export type PlannedChange = { on: string; locationId: string; planName: string; amountCents: number; cadence: RecurringCadence | null };
+
+/** The schedule the way changeBillingPlan will leave it. */
+const afterChange = (row: ScheduleRow, change: PlannedChange): ScheduleRow => ({
+  ...row, locationId: change.locationId, merchantId: merchantAccountId(change.locationId, null), planName: change.planName, amountCents: change.amountCents,
+  cadence: change.cadence || row.cadence, discountBps: 0, rate2027Cents: null, rateEffectiveOn: null, changeOn: null,
+});
+
 /**
  * Every bill due on or before `on` at these schools, and what should happen to it.
  * `scheduleIds` limits it to some members. Reads only.
@@ -1059,6 +1068,8 @@ export async function planBillingRun(db: Queryable, input: {
   since?: string;
   /** A credit somebody is thinking of adding, to show what it would do. */
   tryCredit?: TuitionLot;
+  /** Plan and school changes set for a later day, to look at the bills after them. Keyed by membership. The run itself never gives this: it applies a change on its morning, before it plans. */
+  changes?: Map<string, PlannedChange>;
   /** For a day ahead: leave out bills an earlier run will have dealt with, so they do not use up the daily limit. */
   only?: (line: PlanLine) => boolean;
 }): Promise<BillingPlan> {
@@ -1164,7 +1175,10 @@ export async function planBillingRun(db: Queryable, input: {
     let stored = dueOn || '';
     let waitsUntil = '';
     let theirHolds = holds.get(row.membershipId || '');
+    const planned = input.changes?.get(row.membershipId || '');
     for (let period = 0; dueOn && dueOn <= on && period < 60; period += 1) {
+      // One moved to a later day is billed after the change.
+      if (planned && row.changeOn && (asDay(overrides.get(`${row.membershipId}:${dueOn}`)?.new_due_on) || dueOn) >= planned.on) row = afterChange(row, planned);
       const line = lineFor(row, dueOn, { paidOnDay: stored });
       const next = line.nextOn;
       const day: string = dueOn;

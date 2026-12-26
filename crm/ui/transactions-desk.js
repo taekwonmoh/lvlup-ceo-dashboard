@@ -352,7 +352,7 @@
     html += '<div class="tx-summary"><span class="meta">' + esc(body.count.toLocaleString('en-US')) + (body.count === 1 ? ' entry' : ' entries') +
       (totals && !only ? ' · Paid ' + esc(ctx.money(totals.paidCents)) + ' · Refunds taken off ' + esc(ctx.money(totals.returnedCents)) : '') + (list.busy ? ' · Checking for new payments' : '') + '</span>' +
       (totals ? '<div class="tx-sum-total"><span class="meta">' + sum[0] + '</span><strong class="tabular">' + esc(ctx.money(totals[sum[1]])) + '</strong></div>' : '') + '</div>';
-    if (totals && !only) html += '<p class="meta">Total collected is what families paid in this list, with sales tax and card fees, after refunds. Referral rewards are listed but not added in. Revenue on Today is before tax and fees. Older GymDesk shop sales can make Today differ a little from this list.</p>';
+    if (totals && !only) html += '<p class="meta">Total collected is what families paid in this list, with sales tax and card fees, after refunds. Referral rewards are listed but not added in. Revenue on Today is before tax and fees. Older GymDesk shop sales can make Today and How we are doing differ a little from this list.</p>';
     if (totals && filters.type === 'payment') html += '<p class="meta">Refunds are not taken off here. Show Everything to see Total collected.</p>';
     if (body.canExport && body.count) html += '<button type="button" class="textbtn" data-act="tx-live-csv">Download these as a spreadsheet</button>';
     html += rows.length ? daysHtml(ctx, rows, body.days, sum[1]) : '<p class="quiet">No payments match.</p>';

@@ -993,11 +993,11 @@ async function getRun(pool: SqlPool, actor: Actor, id: string) {
   if (!row) throw new CrmError(404, 'not_found', 'Not found.');
   const view = runView(row, actor, true) as ReturnType<typeof runView> & { lines: RunLine[] };
   const names = new Map((await pool.query(
-    `select mm.membership_id::text as id, string_agg(btrim(concat_ws(' ', m.first_name, m.last_name)), ', ' order by m.first_name, m.id) as names
+    `select mm.membership_id::text as id, string_agg(btrim(concat_ws(' ', m.first_name, m.last_name)), ', ' order by m.first_name, m.id) as names, min(m.id::text) as member_id
        from membership_members mm join members m on m.id = mm.member_id where mm.membership_id = any($1::uuid[]) group by 1`,
     [[...new Set(view.lines.flatMap(line => line.membershipId || []))]],
-  )).rows.map(item => [String(item.id), String(item.names)]));
-  return { status: 200, body: { ...view, lines: view.lines.map(line => ({ ...line, memberNames: names.get(line.membershipId || '') || '', reasonText: runText(line.reason) })) } };
+  )).rows.map(item => [String(item.id), { names: String(item.names), memberId: String(item.member_id) }]));
+  return { status: 200, body: { ...view, lines: view.lines.map(line => ({ ...line, memberNames: names.get(line.membershipId || '')?.names || '', memberId: names.get(line.membershipId || '')?.memberId || null, reasonText: runText(line.reason) })) } };
 }
 
 const optionalInt = (value: unknown): number | undefined => (value == null || value === '' ? undefined : Number(value));

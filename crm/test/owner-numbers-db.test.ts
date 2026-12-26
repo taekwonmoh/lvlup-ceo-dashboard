@@ -4,6 +4,8 @@
  */
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { addDays } from '../src/billing.ts';
+import { chicagoToday } from '../src/dates.ts';
 import { liveFinancialsSummary } from '../src/financials-live.ts';
 import { howWeAreDoing, spansOf } from '../src/owner-numbers.ts';
 import { makeWorld, type World } from './billing-world.ts';
@@ -17,7 +19,7 @@ after(async () => { await w.pool.end(); });
 beforeEach(async () => {
   await w.reset();
   await w.pool.query('delete from imported_payments');
-  await w.pool.query('truncate imported_shop_orders, imported_pro_shop_sales, imported_former_members, holds cascade');
+  await w.pool.query('truncate imported_shop_orders, imported_pro_shop_sales, imported_former_members, holds, membership_freezes, scheduled_cancellations cascade');
 });
 
 const add = async (table: string, row: Record<string, unknown>) => {
@@ -140,4 +142,84 @@ test('a login sees its own schools, and one without the revenue right is refused
   assert.deepEqual([now.status, now.body], [then.status, then.body]);
   assert.equal(now.status, 403);
   assert.equal((await w.call(w.login(), 'GET', path + '?view=doing&range=ever')).status, 400);
+});
+
+const TODAY = chicagoToday();
+/** How we are doing for one school, the names behind its students, and Today's headcount. They have to agree. */
+async function students(id = 'waunakee', today = TODAY) {
+  const row = find(await doing('month', today), id);
+  const list = ((await howWeAreDoing(w.pool as any, OWNER, { list: 'students' }, today) as any).rows as any[]).filter(one => one.locationId === id);
+  assert.deepEqual([list.length, list.filter(one => one.pays).length], [row.students, row.paying]);
+  const desk = (await w.call(w.login(), 'GET', '/v1/desk/today?asOf=' + today)).body as any;
+  assert.equal(desk.headcount, find(await doing('month', today), 'all').students, 'Today says the same');
+  return { names: list.map(one => one.name.split(' ')[0]), pays: list.filter(one => one.pays).map(one => one.name.split(' ')[0]), row };
+}
+
+test('a student on hold is not counted, whoever put them on hold, and comes back by itself', async () => {
+  const due = addDays(TODAY, 45);
+  const [plain, held, frozen, later] = [await w.kid({ name: 'Plain', dueOn: due }), await w.kid({ name: 'Held', dueOn: due }), await w.kid({ name: 'Frozen', dueOn: due }), await w.kid({ name: 'Later', dueOn: due })];
+  assert.deepEqual((await students()).names, ['Frozen', 'Held', 'Later', 'Plain']);
+  const ok = async (path: string, body: unknown) => { const res = await w.call(w.login(), 'POST', path, body); assert.ok(res.status < 300, JSON.stringify(res.body)); };
+  await ok('/v1/members/pipeline/hold', { memberId: held.member, reason: 'travel', resumeOn: addDays(TODAY, 30) });
+  await ok(`/v1/memberships/${frozen.membership}/freeze`, { startOn: TODAY, endOn: addDays(TODAY, 30), reason: 'travel' });
+  // A hold that has not begun leaves them here until it does.
+  await ok(`/v1/memberships/${later.membership}/freeze`, { startOn: addDays(TODAY, 10), endOn: addDays(TODAY, 40), reason: 'travel' });
+  await paid('waunakee', TODAY, 30000);
+  const now = await students();
+  assert.deepEqual([now.names, now.pays], [['Later', 'Plain'], ['Later', 'Plain']]);
+  assert.equal(now.row.revenuePerMemberCents, 15000);
+  assert.deepEqual((await students('waunakee', addDays(TODAY, 12))).names, ['Plain']);
+  assert.deepEqual((await students('waunakee', addDays(TODAY, 31))).names, ['Frozen', 'Plain']);
+  assert.ok(plain.member);
+});
+
+test('a student who gave notice counts until the last day, and then under Left', async () => {
+  await w.kid({ name: 'Stays', dueOn: addDays(TODAY, 45) });
+  const kid = await w.kid({ name: 'Leaves', dueOn: addDays(TODAY, 45) });
+  // They are gone on the day the cancellation is for, so the day before is the last one.
+  const last = addDays(TODAY, 20);
+  const res = await w.call(w.login(), 'POST', '/v1/members/pipeline/cancel', { memberId: kid.member, reason: 'moving', canceledOn: addDays(last, 1) });
+  assert.deepEqual([res.status, res.body.scheduled], [200, true]);
+  assert.equal((await w.one('select status::text as status from memberships where id = $1', [kid.membership])).status, 'pending_cancel');
+  const now = await students();
+  assert.deepEqual([now.names, now.pays, now.row.left], [['Leaves', 'Stays'], ['Leaves', 'Stays'], 0]);
+  assert.deepEqual((await students('waunakee', last)).names, ['Leaves', 'Stays']);
+  assert.deepEqual((await students('waunakee', addDays(last, 1))).names, ['Stays']);
+});
+
+test('only a student whose next bill is more than $0 pays', async () => {
+  const due = addDays(TODAY, 10);
+  await w.kid({ name: 'Normal', dueOn: due });
+  await w.kid({ name: 'Yearly', cents: 200000, planName: 'Year', cadence: 'yearly', dueOn: addDays(TODAY, 200) });
+  await w.kid({ name: 'Free', cents: 0, planCents: 19900, dueOn: due });
+  const whole = await w.kid({ name: 'Wholeoff', dueOn: due });
+  await w.pool.query('update imported_billing_schedules set discount_bps = 10000 where id = $1', [whole.schedule]);
+  const half = await w.kid({ name: 'Halfoff', dueOn: due });
+  await w.pool.query('update imported_billing_schedules set discount_bps = 5000 where id = $1', [half.schedule]);
+  const soon = await w.kid({ name: 'Soonfree', dueOn: due });
+  await w.pool.query('update imported_billing_schedules set rate_2027_cents = 0, rate_effective_on = $2::date where id = $1', [soon.schedule, due]);
+  await w.kid({ name: 'Prepaid', schedule: false, cents: 200000, planName: 'Paid year', cadence: 'prepaid_term' });
+  const ahead = await w.kid({ name: 'Ahead', schedule: false });
+  await w.pool.query('update memberships set paid_through_on = $2::date, next_bill_on = $2::date where id = $1', [ahead.membership, addDays(TODAY, 90)]);
+  await w.kid({ name: 'Nobill', schedule: false });
+  const now = await students();
+  assert.equal(now.row.students, 9);
+  assert.deepEqual(now.pays, ['Halfoff', 'Nobill', 'Normal', 'Yearly']);
+});
+
+test('when the list a number opens cannot add up to it, the page is told by how much and why', async () => {
+  const shop = (over: Record<string, unknown>) => add('imported_pro_shop_sales', { location_id: 'waunakee', gymdesk_member_id: '9', gymdesk_ref: `s-${++ref}`, sold_on: '2027-01-03', item_name: 'Belt', qty: 1, amount_cents: 2000, tax_cents: 110, status: 'paid', ...over });
+  await paid('verona', '2027-01-03', 10000);
+  await shop({});
+  await paid('waunakee', '2027-01-04', 5000, { kind: 'retail', tax_cents: 275, total_cents: 5275 });
+  // The same older sale as a row and as a payment is in both, once.
+  await shop({ location_id: 'eastmad' });
+  await paid('eastmad', '2027-01-03', 2000, { kind: 'retail', gymdesk_member_id: '9', tax_cents: 110, total_cents: 2110 });
+  const view = await doing('month', '2027-01-15');
+  const facts = (id: string) => { const row = find(view, id); return [row.totalCents, row.listedCents, row.unlisted]; };
+  assert.deepEqual(facts('waunakee'), [2110, 5275, { count: 1, cents: 2110 }]);
+  assert.deepEqual(facts('eastmad'), [2110, 2110, { count: 0, cents: 0 }]);
+  assert.deepEqual(facts('verona'), [10000, 10000, { count: 0, cents: 0 }]);
+  assert.deepEqual(facts('all'), [14220, 17385, { count: 1, cents: 2110 }]);
+  for (const row of view.schools) assert.equal(((await w.call(w.login(), 'GET', '/v1/billing/transactions?from=2027-01-01&to=2027-01-15&locationId=' + row.id)).body as any).totals.netCents, row.listedCents, row.id);
 });

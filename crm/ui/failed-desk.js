@@ -119,7 +119,7 @@
     return '<div class="fp-bill">' + (one ? '' : '<div class="split"><strong>' + esc(facts) + '</strong><strong class="tabular">' + (bill.amountCents == null ? '' : esc(ctx.money(bill.amountCents))) + '</strong></div>') +
       (one && facts ? '<div class="meta">' + esc(facts) + '</div>' : '') +
       '<p>' + esc(plain(bill.reason)) + '</p>' + (bill.note && bill.note !== bill.reason ? '<p class="meta">' + esc(bill.note) + '</p>' : '') +
-      (next ? '<p class="fp-next"><span class="meta">Next</span> ' + esc(next) + '</p>' : '') +
+      (next ? '<p class="fp-next">' + (/^next\b/i.test(next) ? '' : '<span class="meta">Next</span> ') + esc(next) + '</p>' : '') +
       (bill.followupNote ? '<p class="fp-note"><span class="meta">Last note</span> ' + esc(bill.followupNote) + '</p>' : '') + actsHtml(ctx, bill, links, open) + '</div>';
   }
 
@@ -143,7 +143,7 @@
     var at = scopeOf(ctx) === 'all' ? card.locationIds.map(function (id) { return schoolName(ctx, id); }).join(', ') : '';
     var one = bills.length === 1;
     return '<article class="card fp-card" data-family="' + esc(card.key) + '"><div class="split"><strong class="fp-names">' + esc(card.names) + '</strong><strong class="tabular fp-total">' + (total ? esc(ctx.money(total)) : '') + '</strong></div>' +
-      '<div class="meta">' + esc([at, bills.length > 1 ? count(bills.length, 'payment') : '', !owed && total ? 'not counted in past due' : owed && bills.some(function (bill) { return bill.amountCents && !bill.owedCents; }) ? 'the amount is what is past due' : ''].filter(Boolean).join(' · ')) + '</div>' + contactHtml(ctx, card) +
+      '<div class="meta">' + esc([at, bills.length > 1 ? count(bills.length, 'payment') : '', !owed && total && bills.some(function (bill) { return bill.owedCents != null; }) ? 'not counted in past due' : owed && bills.some(function (bill) { return bill.amountCents && !bill.owedCents; }) ? 'the amount is what is past due' : ''].filter(Boolean).join(' · ')) + '</div>' + contactHtml(ctx, card) +
       (card.unclearCount ? '<p>' + (card.unclearCount === 1 ? 'A charge has' : count(card.unclearCount, 'charge') + ' have') + ' no clear answer. ' + (card.unclearCount === 1 ? 'It is' : 'They are') + ' at the top of this page, under Charges to check.</p>' : '') +
       (bills.length ? bills.map(function (bill, at) { return billHtml(ctx, bill, links, one, at === bills.length - 1 ? profile(ctx, bill.memberId || card.memberId, bill.memberName, bill.locationId) : ''); }).join('')
         : (card.expired ? '<p>Every saved card is past its date, so the next payment will fail. Ask for a new card.</p>' : '') + '<div class="profile-actions">' + profile(ctx, card.memberId, card.names, card.locationId) + '</div>') + '</article>';

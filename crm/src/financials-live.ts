@@ -110,7 +110,7 @@ export async function liveFinancialsSummary(
   const failed = now ? await orNothing(async () => [await listFailedPayments(pool, env, ids, new Date())]) : [];
   const pastDue = failed[0]?.pastDue || { cents: 0, count: 0, families: 0, bySchool: {} as Record<string, PastDueSchool> };
   const gymdesk = now ? await orNothing(() => unpaidGymdeskFailures(pool, ids, asOf)) : [];
-  const coming = now ? await stillToCome(pool, ids, asOf) : null;
+  const coming = now ? await stillToCome(pool, ids, asOf, asOf === chicagoToday() ? failed[0]?.payments ?? [] : undefined) : null;
 
   const total = collectedRows.reduce((sum, row) => addSums(sum, row), NO_MONEY);
   const parts = collectedOf(total);
@@ -158,6 +158,8 @@ export async function liveFinancialsSummary(
         cents: comingCents, pastDueMembershipCents: 0, pastDueOtherCents: 0, rows: [],
         /** The bills behind it, the days they are due, and how many more wait for a person. Null for a day that is over. */
         count: coming ? coming.count : null, from: coming?.from ?? null, through: coming?.through ?? null, unsureCount: coming?.unsureCount ?? 0,
+        /** Of the bills in count, the ones that were due before today and are not under Past due yet. */
+        beforeCount: coming?.beforeCount ?? 0, beforeCents: coming?.beforeCents ?? 0,
       },
       pastDue: {
         cents: pastDue.cents,

@@ -7,7 +7,7 @@
   var SCHOOLS = ['waunakee', 'eastmad', 'verona', 'deforest', 'goninjaW', 'goninjaV'];
   var range = 'month';
   var cells = {}; // name -> { key, at, state: 'loading' | 'ready' | 'error', body, message }
-  var sheet = null; // { kind: 'joined' | 'left' | 'students' | 'coming' | 'member', id, all }
+  var sheet = null; // { kind: 'joined' | 'left' | 'students' | 'coming' | 'member' | 'run' | 'next', id, all }
   var FRESH = 60000;
   var SHOWN = 60;
 
@@ -64,13 +64,16 @@
 
   function names(ctx, ids) { return ids.map(function (id) { var row = ctx.school(id); return (row && row.name) || id; }).join(', '); }
 
-  function comparedHtml(ctx, row, field, label) {
+  /** Today is not over, so it has no full day beside it. Early on the first of a month or on a Monday the longer ranges are only today, too. */
+  function onlyToday(view) { return view.now.from === view.now.through && view.now.through === view.today; }
+
+  function comparedHtml(ctx, view, row, field, label) {
     var esc = ctx.esc;
     var with_ = row[field];
     if (!with_) return '<div class="on-cell on-vs" data-label="' + esc(label) + '"><strong class="on-none">No data</strong></div>';
-    var moved = change(with_.againstCents, with_.totalCents);
+    var moved = onlyToday(view) ? null : change(with_.againstCents, with_.totalCents);
     return '<div class="on-cell on-vs" data-label="' + esc(label) + '"><strong class="tabular">' + esc(ctx.money(with_.totalCents)) + '</strong>' +
-      '<span class="on-move ' + moved.tone + '">' + esc(moved.text) + '</span>' +
+      (moved ? '<span class="on-move ' + moved.tone + '">' + esc(moved.text) + '</span>' : '<span class="on-small">whole day</span>') +
       (with_.missing.length ? '<span class="on-small">Without ' + esc(names(ctx, with_.missing)) + '</span>' : '') + '</div>';
   }
 
@@ -86,8 +89,8 @@
       '<div class="on-cell on-money" data-label="Total collected"><button type="button" class="on-num on-big tabular" data-act="on-open" data-kind="money" data-id="' + esc(row.id) + '" aria-label="' + esc(row.name + ', Total collected: ' + ctx.money(row.totalCents)) + '">' + esc(ctx.money(row.totalCents)) + '</button>' +
         '<span class="on-small">' + esc(ctx.money(row.revenueCents)) + ' revenue</span>' +
         (row.kind === 'school' && most ? '<span class="on-bar" aria-hidden="true"><i style="width:' + Math.max(0, Math.round(row.totalCents / most * 100)) + '%"></i></span>' : '') + '</div>' +
-      (view.before ? comparedHtml(ctx, row, 'before', view.range === 'week' ? 'Week before' : view.before.from === view.before.through ? 'Day before' : 'Month before') : '') +
-      comparedHtml(ctx, row, 'lastYear', 'Last year') +
+      (view.before ? comparedHtml(ctx, view, row, 'before', view.range === 'week' ? 'Week before' : view.before.from === view.before.through ? 'Day before' : 'Month before') : '') +
+      comparedHtml(ctx, view, row, 'lastYear', 'Last year') +
       (row.goalCents ? '<div class="on-cell on-vs" data-label="Goal"><strong class="tabular">' + esc(ctx.money(row.goalCents)) + '</strong><span class="on-small">' + Math.round(row.revenueCents / row.goalCents * 100) + '% there</span></div>' : '') +
       tap(ctx, 'students', row, row.students.toLocaleString('en-US'), 'Students now') +
       tap(ctx, 'joined', row, row.joined.toLocaleString('en-US'), 'Joined') +
@@ -116,7 +119,21 @@
     var beside = [];
     if (view.before) beside.push(span(view.before, view.before.from.slice(0, 4) !== view.now.from.slice(0, 4)));
     beside.push(span(view.lastYear, true));
+    if (onlyToday(view)) return '<p class="on-when"><strong>' + ctx.esc(span(view.now)) + ', so far today.</strong> Beside it: the whole of ' + ctx.esc(beside.join(' and of ')) + '.</p>';
     return '<p class="on-when"><strong>' + ctx.esc(span(view.now)) + '</strong>, against ' + ctx.esc(beside.join(' and ')) + '.</p>';
+  }
+
+  /** Where the list a number opens cannot add up to it, by how much and why. */
+  function gapsHtml(ctx, view) {
+    var lines = view.schools.filter(function (row) { return row.listedCents != null && row.listedCents !== row.totalCents; }).map(function (row) {
+      var old = row.unlisted || { count: 0, cents: 0 };
+      var more = row.listedCents - (row.totalCents - old.cents);
+      return '<li><strong>' + ctx.esc(row.name) + '</strong> shows ' + ctx.esc(ctx.money(row.listedCents)) + ' in its list. ' + ctx.esc([
+        old.count ? count(old.count, 'older GymDesk shop sale') + ', ' + ctx.money(old.cents) + ', ' + (old.count === 1 ? 'is' : 'are') + ' in the number above and cannot be listed.' : '',
+        more > 0 ? ctx.money(more) + ' of GymDesk shop payments with no order is in the list and not in the number above.' : more < 0 ? ctx.money(-more) + ' more is in the number above and not in the list.' : '',
+      ].filter(Boolean).join(' ')) + '</li>';
+    });
+    return lines.length ? '<div class="on-gaps"><p>GymDesk did not match all of its shop sales with a payment, so the list of payments has a different total here:</p><ul>' + lines.join('') + '</ul></div>' : '';
   }
 
   function doingPath(ctx, more) {
@@ -137,11 +154,15 @@
     var notes = ['Total collected is what families paid, with sales tax and card fees, after refunds. Revenue is before tax and fees.'];
     if (view.schools.concat(view.groups).some(function (row) { return row.revenuePerMemberCents !== null; })) notes.push('Revenue per member is all revenue ' + (view.range === 'month' ? 'so far this month' : 'last month') + ', divided by the students who pay now.');
     if (view.schools.some(function (row) { return !row.lastYear; })) notes.push('No data means the CRM has no payments from that school that far back.');
+    notes.push('Students on hold are not under Students now. A student who gave notice is, until the last day.');
     notes.push('A new plan for a student who is already here is not counted under Joined.');
+    if (view.schools.length > 1) notes.push(TWICE);
     if (view.goalsSet === false) notes.push('There is no goal here, because goals are not kept in the CRM.');
-    return out + whenHtml(ctx, view) + tableHtml(ctx, view) +
+    return out + whenHtml(ctx, view) + tableHtml(ctx, view) + gapsHtml(ctx, view) +
       '<details class="on-notes"><summary>What these numbers mean</summary><ul><li>' + notes.map(ctx.esc).join('</li><li>') + '</li></ul></details>' + sheetHtml(ctx, view) + '</div>';
   }
+
+  var TWICE = 'A student at two schools is counted at both, so all schools together can be more than Today says.';
 
   function findRow(view, id) { return view.schools.concat(view.groups).filter(function (row) { return row.id === id; })[0]; }
 
@@ -167,6 +188,7 @@
       title = sheet.kind === 'joined' ? 'Joined' : 'Left';
       list = view.people[sheet.kind].filter(here);
       total = count(list.length, 'student') + ', ' + span(view.now);
+      lead = sheet.kind === 'joined' && many ? TWICE : '';
     } else {
       var name = sheet.kind === 'coming' ? 'coming' : 'students';
       var cell = load(ctx, name, doingPath(ctx, 'list=' + name), function (body) { return Array.isArray(body.rows); });
@@ -176,7 +198,11 @@
         title = 'Still to come';
         var cents = list.reduce(function (sum, bill) { return sum + bill.cents; }, 0);
         total = wait ? '' : ctx.money(cents) + ', ' + count(list.length, 'payment');
-        lead = 'Tuition due ' + span(view.toCome) + ', before card fees. Holds, credits, and end dates are already taken into account. A payment that failed is under Past due, not here.';
+        var before = list.filter(function (bill) { return bill.before; }).length;
+        var unsure = row.locationIds.reduce(function (n, id) { return n + (((cell.body || {}).unsure || {})[id] || 0); }, 0);
+        lead = 'Tuition not paid yet and due by ' + day(view.toCome.through) + ', before card fees. Holds, credits, end dates, and planned plan changes are taken into account. ' +
+          (before ? count(before, 'payment was', 'payments were') + ' due before today. A card is charged by the next run, and cash or a check is taken at the desk. ' : '') +
+          (unsure ? count(unsure, 'more bill waits', 'more bills wait') + ' for an answer first and ' + (unsure === 1 ? 'is' : 'are') + ' not in this amount. ' : '') + 'A payment that failed is under Past due, not here.';
       } else if (sheet.kind === 'member') {
         title = 'Revenue per member';
         list = list.filter(function (person) { return person.pays; });
@@ -185,17 +211,22 @@
       } else {
         title = 'Students now';
         total = wait ? '' : count(list.length, 'student');
-        lead = 'Active memberships today. Students on hold are not counted.' + (many ? ' A student at two schools is counted at both.' : '');
+        lead = 'Everybody who trains now. Students on hold are not counted. A student who gave notice is counted until the last day.' + (many ? ' ' + TWICE : '');
       }
     }
     var shown = sheet.all ? list : list.slice(0, SHOWN);
-    return '<div class="sheet"><button type="button" class="sheet-back" data-act="on-close" aria-label="Close"></button><div class="panel on-sheet" role="dialog" aria-modal="true" aria-label="' + esc(title) + '">' +
-      '<h2>' + esc(title) + '</h2><p class="lede">' + esc(row.name) + (total ? ' · <strong>' + esc(total) + '</strong>' : '') + '</p>' + (lead ? '<p class="meta">' + esc(lead) + '</p>' : '') +
+    return sheetBox(ctx, title, row.name, total, lead,
       (wait || (shown.length ? shown.map(function (person) {
-        return personHtml(ctx, person, [person.on ? day(person.on) : '', many ? names(ctx, [person.locationId]) : '', person.plan], person.cents ? ctx.money(person.cents) : '');
+        return personHtml(ctx, person, [person.on ? (person.before ? 'was due ' : '') + day(person.on) : '', many ? names(ctx, [person.locationId]) : '', person.plan], person.cents ? ctx.money(person.cents) : '');
       }).join('') : '<p class="quiet">Nobody.</p>')) +
-      (list.length > shown.length ? '<button type="button" class="big" data-act="on-all">Show all ' + list.length.toLocaleString('en-US') + '</button>' : '') +
-      '<div class="pipe-actions"><button type="button" class="ghost" data-act="on-close">Close</button></div></div></div>';
+      (list.length > shown.length ? '<button type="button" class="big" data-act="on-all">Show all ' + list.length.toLocaleString('en-US') + '</button>' : ''));
+  }
+
+  function sheetBox(ctx, title, place, total, lead, inside) {
+    var esc = ctx.esc;
+    return '<div class="sheet"><button type="button" class="sheet-back" data-act="on-close" aria-label="Close"></button><div class="panel on-sheet" role="dialog" aria-modal="true" aria-label="' + esc(title) + '">' +
+      '<h2>' + esc(title) + '</h2><p class="lede">' + esc(place) + (total ? ' · <strong>' + esc(total) + '</strong>' : '') + '</p>' + (lead ? '<p class="meta">' + esc(lead) + '</p>' : '') +
+      inside + '<div class="pipe-actions"><button type="button" class="ghost" data-act="on-close">Close</button></div></div></div>';
   }
 
   /** Goes to a page by its link. The same link twice still has to open it. */
@@ -214,10 +245,13 @@
 
   function isMorning(run) { return run.mode === 'live' && run.triggeredBy === 'cron'; }
 
+  function runLines(ctx, id) { return load(ctx, 'run', '/v1/admin/billing/runs/' + encodeURIComponent(id), function (body) { return Array.isArray(body.lines); }); }
+
   /** The run's record for one school, when a school is picked and the run was for more of them. */
   function atSchool(ctx, run, school, many) {
     if (!school || !many) return run;
-    var one = load(ctx, 'run', '/v1/admin/billing/runs/' + encodeURIComponent(run.id), function (body) { return Array.isArray(body.lines); });
+    var one = runLines(ctx, run.id);
+    if (one.state === 'error') return { failed: true };
     if (one.state !== 'ready') return null;
     var mine = { chargedCount: 0, chargedCents: 0, declinedCount: 0, errorCount: 0, unconfirmedCount: 0, leftoverCount: 0, runDate: run.runDate, finishedAt: run.finishedAt };
     one.body.lines.forEach(function (line) {
@@ -256,6 +290,8 @@
     var start = firstStart(view, school);
     var parts = [];
     var bad = false;
+    var when = '';
+    var next = '';
     stops.forEach(function (stop) {
       bad = true;
       if (said) return;
@@ -275,8 +311,9 @@
     } else if (!run && !stops.length) parts.push('<p>The first run is on <strong>' + esc(day(start > view.nextRun.on ? start : view.nextRun.on, { weekday: 'long', month: 'long', day: 'numeric' })) + '</strong>.</p>');
     if (run) {
       var did = atSchool(ctx, run, school, view.schools.length > 1);
-      var when = run.runDate === now ? 'This morning' : day(run.runDate, { weekday: 'long', month: 'short', day: 'numeric' });
+      when = run.runDate === now ? 'This morning' : day(run.runDate, { weekday: 'long', month: 'short', day: 'numeric' });
       if (!did) parts.push('<p class="quiet" role="status">Looking up this morning.</p>');
+      else if (did.failed) parts.push('<p>' + esc(when) + ': what the run did at ' + esc(names(ctx, [school])) + ' could not be read. ' + link('on-again', 'Try again', ' data-name="run"') + '</p>');
       else {
         var also = [];
         if (did.errorCount) also.push(count(did.errorCount, 'did not go through', 'did not go through'));
@@ -284,11 +321,11 @@
         if (did.leftoverCount && !stops.length) also.push(did.leftoverCount + (did.leftoverCount === 1 ? ' waits' : ' wait') + ' for the next run');
         parts.push('<div class="on-did"><p class="on-did-line"><span class="on-did-when">' + esc(when) + ':</span> <strong>' + esc(did.chargedCount.toLocaleString('en-US')) + ' paid, <span class="tabular">' + esc(ctx.money(did.chargedCents)) + '</span>.</strong> ' +
           (did.declinedCount ? '<strong class="on-declined">' + did.declinedCount.toLocaleString('en-US') + ' declined.</strong>' : 'None declined.') + (also.length ? ' ' + esc(also.join(', ')) + '.' : '') + (run.finishedAt ? '' : ' It is still going.') + '</p>' +
-          '<div class="on-links">' + (did.chargedCount ? link('on-run', 'See who paid', ' data-id="' + esc(run.id) + '"') : '') + (did.declinedCount ? link('on-fix', 'See payments to fix') : '') + '</div></div>');
+          '<div class="on-links">' + (did.chargedCount ? link('on-run', 'See who paid') : '') + (did.declinedCount ? link('on-fix', 'See payments to fix') : '') + '</div></div>');
       }
     }
     if (on) {
-      var next = view.nextRun.on === addDays(now, 1) ? 'Tomorrow' : view.nextRun.on === now ? 'Later this morning' : day(view.nextRun.on, { weekday: 'long', month: 'short', day: 'numeric' });
+      next = view.nextRun.on === addDays(now, 1) ? 'Tomorrow' : view.nextRun.on === now ? 'Later this morning' : day(view.nextRun.on, { weekday: 'long', month: 'short', day: 'numeric' });
       if (preview.state === 'error') parts.push(said ? '' : '<p>' + esc(next) + ' could not be worked out. ' + link('on-again', 'Try again', ' data-name="next"') + '</p>');
       else if (preview.state === 'loading') parts.push('<p class="quiet" role="status">Working out the next run.</p>');
       else {
@@ -296,10 +333,41 @@
         var n = ready.readyCount == null ? ready.chargeCount : ready.readyCount;
         var cents = ready.readyCents == null ? ready.totalCents : ready.readyCents;
         parts.push('<div class="on-did"><p class="on-did-line"><span class="on-did-when">' + esc(next) + ':</span> <strong>' + (n ? esc(count(n, 'payment')) + ', <span class="tabular">' + esc(ctx.money(cents)) + '</span>' : 'nobody is due') + '.</strong></p>' +
-          (n ? '<div class="on-links">' + link('on-next', 'Show who') + '</div>' : '') + '</div>');
+          (n && Array.isArray(preview.body.lines) ? '<div class="on-links">' + link('on-next', 'Show who') + '</div>' : '') + '</div>');
       }
     }
-    return parts.join('') ? box(parts.join(''), bad ? 'bad' : '') : '';
+    var over = sheet && sheet.kind === 'run' && run ? runSheet(ctx, run, school, when) : sheet && sheet.kind === 'next' && next && preview.state === 'ready' ? nextSheet(ctx, preview.body, school, next) : '';
+    return parts.join('') ? box(parts.join(''), bad ? 'bad' : '') + over : '';
+  }
+
+  function placeOf(ctx, school) { return school ? names(ctx, [school]) : 'All your schools'; }
+  function centsOf(lines) { return lines.reduce(function (sum, line) { return sum + line.totalCents; }, 0); }
+  function byName(a, b) { return String(a.memberNames).localeCompare(String(b.memberNames)); }
+
+  function linesHtml(ctx, lines, school, facts) {
+    return lines.sort(byName).map(function (line) {
+      return personHtml(ctx, { memberId: line.memberId || null, name: line.memberNames || 'Member not known', locationId: line.locationId }, [school ? '' : names(ctx, [line.locationId])].concat(facts(line)), ctx.money(line.totalCents));
+    }).join('');
+  }
+
+  /** Everybody the run charged, first, and then the ones it could not. The same bills the card counts. */
+  function runSheet(ctx, run, school, when) {
+    var one = runLines(ctx, run.id);
+    if (one.state !== 'ready') return sheetBox(ctx, when, placeOf(ctx, school), '', '', again(ctx, one, 'run'));
+    var mine = one.body.lines.filter(function (line) { return !school || line.locationId === school; });
+    var of = function (status) { return mine.filter(function (line) { return line.status === status; }); };
+    var paid = of('charged');
+    return sheetBox(ctx, when, placeOf(ctx, school), count(paid.length, 'payment') + ', ' + ctx.money(centsOf(paid)), 'With card fees.',
+      [['Paid', paid], ['Declined', of('declined')], ['Did not go through', of('error')], ['No clear answer yet', of('unconfirmed')], ['Waits for the next run', of('leftover')]].map(function (group) {
+        return group[1].length ? '<h3 class="on-group">' + group[0] + ' (' + group[1].length.toLocaleString('en-US') + ')</h3>' + linesHtml(ctx, group[1], school, function (line) { return [line.status === 'charged' ? '' : line.reasonText]; }) : '';
+      }).join(''));
+  }
+
+  function nextSheet(ctx, body, school, next) {
+    var due = body.lines.filter(function (line) { return line.action === 'charge' && !line.blockedBy; });
+    return sheetBox(ctx, next, placeOf(ctx, school), count(due.length, 'payment') + ', ' + ctx.money(centsOf(due)), 'Charged by the morning run, with card fees. Nothing is charged from here.',
+      linesHtml(ctx, due, school, function (line) { return [line.planName, line.kind === 'retry' ? 'trying again' : '', line.method ? line.method.label : '']; }) +
+      '<button type="button" class="big" data-act="on-billing-run">Open Billing run</button>');
   }
 
   /* ---- The four numbers on Billing ---- */
@@ -321,8 +389,10 @@
     return '<div class="tiles money-tiles on-tiles">' +
       tile('Revenue this month', tiles.collected.cents, tax === null ? '' : 'Total collected ' + ctx.money(tax), 'on-month') +
       (last ? tile('Revenue last month', last.collectedCents, day(lastKey + '-01', { month: 'long' })) : '') +
-      tile('Still to come', coming.cents || 0, coming.through ? count(coming.count, 'payment') + ' by ' + day(coming.through) : 'Tuition due by the end of the month', 'on-coming') +
-      tile('Past due', due.cents || 0, due.count === 0 ? 'Nobody owes a payment' : due.families ? count(due.families, 'family', 'families') + ', ' + count(due.count, 'payment') : due.count ? count(due.count, 'payment') : '', 'on-fix') + '</div>' +
+      tile('Still to come', coming.cents || 0, coming.through ? count(coming.count, 'payment') + ' by ' + day(coming.through) + (coming.beforeCount ? ', ' + coming.beforeCount.toLocaleString('en-US') + (coming.beforeCount === 1 ? ' was' : ' were') + ' due before today' : '') +
+        (coming.unsureCount ? '. ' + count(coming.unsureCount, 'more waits', 'more wait') + ' for an answer' : '') : 'Tuition due by the end of the month', 'on-coming') +
+      // A summary from an older server has no count, and its families are from every year.
+      tile('Past due', due.cents || 0, due.count == null ? '' : due.count === 0 ? (coming.beforeCount ? count(coming.beforeCount, 'late payment is', 'late payments are') + ' under Still to come' : coming.unsureCount ? 'Nothing is past due' : 'Nobody owes a payment') : due.families ? count(due.families, 'family', 'families') + ', ' + count(due.count, 'payment') : due.count ? count(due.count, 'payment') : '', 'on-fix') + '</div>' +
       (due.gymdesk && due.gymdesk.count ? '<p class="meta on-gym">Not in Past due: ' + esc(count(due.gymdesk.count, 'payment') + ' GymDesk could not collect in the last 60 days, ' + ctx.money(due.gymdesk.cents)) + '. ' + link('on-fix', 'See them') + '</p>' : '') +
       (sheet && sheet.id === 'billing' ? sheetHtml(ctx, { schools: [{ id: 'billing', name: picked(ctx) ? names(ctx, [picked(ctx)]) : 'All your schools', locationIds: SCHOOLS }], groups: [], toCome: { from: coming.from || asOf, through: coming.through || asOf } }) : '');
   }
@@ -333,7 +403,7 @@
     if (act === 'on-range') { range = el.getAttribute('data-range') || 'month'; sheet = null; ctx.render(); return true; }
     if (act === 'on-again') {
       var name = el.getAttribute('data-name');
-      if (name === 'morning') { delete cells.config; delete cells.runs; } else delete cells[name];
+      if (name === 'morning') ['config', 'runs', 'run', 'next'].forEach(function (one) { delete cells[one]; }); else delete cells[name];
       ctx.render();
       return true;
     }
@@ -352,8 +422,8 @@
     if (act === 'on-month') { openMoney({ id: 'all' }, { from: today().slice(0, 8) + '01', through: today() }); return true; }
     if (act === 'on-coming') { sheet = { kind: 'coming', id: 'billing', all: false }; ctx.render(); return true; }
     if (act === 'on-fix') { visit('#failed-payments'); return true; }
-    if (act === 'on-next') { if (root.CrmBillingRun && root.CrmBillingRun.show) root.CrmBillingRun.show('who'); visit('#billing-run'); return true; }
-    if (act === 'on-run') { if (root.CrmBillingRun && root.CrmBillingRun.show) root.CrmBillingRun.show('run', id); visit('#billing-run'); return true; }
+    if (act === 'on-next' || act === 'on-run') { sheet = { kind: act.slice(3), id: '', all: false }; ctx.render(); return true; }
+    if (act === 'on-billing-run') { sheet = null; visit('#billing-run'); return true; }
     return true;
   }
 
