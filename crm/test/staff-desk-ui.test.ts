@@ -384,6 +384,20 @@ test('Today says apart who has been away and who has no class on record', async 
   assert.doesNotMatch(page.text(), /5 students/);
 });
 
+test('a note is saved once, also when Add note is tapped twice, and a note that did not save can be sent again', async () => {
+  let bad = true;
+  const page = await desk('#member/' + ANA, call => call.method === 'POST' && call.path.endsWith('/notes') ? (bad ? { status: 500, body: {} } : ok({ id: 'n9' })) : undefined);
+  const notes = () => page.sent.filter(row => row.method === 'POST' && row.path.endsWith('/notes')).length;
+  page.typeInto('note-add-body', 'Mom called', { 'data-note-for': ANA });
+  page.click('note-add');
+  await page.click('note-add');
+  assert.equal(notes(), 1);
+  bad = false;
+  page.click('note-add');
+  await page.click('note-add');
+  assert.equal(notes(), 2, 'the first one was refused, so it may be sent again');
+});
+
 test('a cancellation or link that did not load is never reported as none', async () => {
   let broken = true;
   const cancel = `/v1/members/${ANA}/scheduled-cancel`;

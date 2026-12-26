@@ -4407,7 +4407,7 @@
       var meta = noteAuthor(row) + (when ? ' · ' + when : '');
       var body = editing
         ? '<label>Edit note<textarea id="note-edit-body" rows="4" data-note-for="' + esc(row.id) + '">' + esc(noteTyped(row.id) == null ? row.body : noteTyped(row.id)) + '</textarea></label>' +
-          '<div class="note-actions"><button type="button" class="big primary" data-act="note-save" data-id="' + esc(row.id) + '">Save note</button>' +
+          '<div class="note-actions"><button type="button" class="big primary" data-act="note-save" data-id="' + esc(row.id) + '"' + (ui.noteBusy && ui.noteBusy[row.id] ? ' disabled' : '') + '>Save note</button>' +
           '<button type="button" class="big" data-act="note-edit-cancel">Cancel</button></div>'
         : '<p class="note-body">' + esc(row.body) + '</p>' +
           '<div class="note-actions">' +
@@ -4419,7 +4419,7 @@
     var empty = rows.length ? '' : ui.notesError ? tryAgainHtml(ui.notesError, 'retry-profile') : '<p class="quiet">' + (who.live && !list ? 'Loading notes.' : 'No notes yet.') + '</p>';
     return '<h2 id="part-notes">Notes</h2><div class="member-notes" data-member="' + esc(who.id) + '">' + cards + empty +
       '<label>Add a note<textarea id="note-add-body" rows="3" data-note-for="' + esc(who.id) + '" placeholder="Write a note for this profile">' + esc(noteTyped(who.id) || '') + '</textarea></label>' +
-      '<button type="button" class="big primary" data-act="note-add">Add note</button></div>';
+      '<button type="button" class="big primary" data-act="note-add"' + (ui.noteBusy && ui.noteBusy[who.id] ? ' disabled' : '') + '>Add note</button></div>';
   }
 
   function loadMemberDesk(who) {
@@ -11635,9 +11635,20 @@
         var noteText = noteBox ? (noteBox.value || '').trim() : '';
         if (!noteText) { toast('bad', 'Write a note first.'); return; }
         if (liveNotes) {
+          // A second tap before the answer would save the same note twice.
+          var saving = act === 'note-add' ? noteWho.id : noteId;
+          var busyNotes = ui.noteBusy = ui.noteBusy || {};
+          if (busyNotes[saving]) return;
+          busyNotes[saving] = true;
+          var answered = function () {
+            delete busyNotes[saving];
+            [].slice.call(document.querySelectorAll('[data-act="' + act + '"]')).forEach(function (button) { button.disabled = false; });
+          };
+          el.disabled = true;
           var payload = act === 'note-add' ? { body: noteText } : { id: noteId, body: noteText };
           var method = act === 'note-add' ? 'POST' : 'PATCH';
           uiLib.api('/v1/members/' + encodeURIComponent(noteWho.id) + '/notes', { method: method, body: payload }).then(function (res) {
+            answered();
             if (res.offline) { toast('bad', 'The CRM did not answer. Nothing was saved.'); return; }
             if (!res.ok) {
               toast('bad', (res.body && res.body.error && res.body.error.message) || 'That note could not be saved.');
@@ -11647,7 +11658,7 @@
             ui.noteEditId = '';
             toast('ok', act === 'note-add' ? 'Note added.' : 'Note saved.');
             loadMemberNotes(noteWho);
-          });
+          }, function () { answered(); toast('bad', 'The CRM did not answer. Look if the note is there before you save it again.'); });
           return;
         }
         if (!ui.profileNotes[noteWho.id]) ui.profileNotes[noteWho.id] = [];
