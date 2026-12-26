@@ -3,9 +3,11 @@
  *
  * GET /v1/staff/me reads the staff_users row for the verified email and
  * returns the display name, first name, role, and school grants. It never
- * returns a sample name. Read-only.
+ * returns a sample name. `sides` is there only for a login that can switch
+ * between LVLUP and Go Ninja. Read-only.
  */
 import { assertStaff, type Actor } from './auth.ts';
+import { sidesOf, type Sides } from './brand-side.ts';
 import { CrmError } from './errors.ts';
 import type { SqlPool } from './query.ts';
 import { canEnroll, platformRoleOf } from './scope.ts';
@@ -21,6 +23,7 @@ export type StaffMe = {
   canFinance: boolean;
   canEnroll: boolean;
   access: Actor['access'] | null;
+  sides?: Sides;
 };
 
 export function isStaffMePath(method: string, parts: string[]): boolean {
@@ -83,8 +86,9 @@ export function staffMeFromActor(actor: Actor, profile: { name: string; homeLoca
 export async function staffMe(pool: SqlPool, actor: Actor | null): Promise<{ status: number; body: StaffMe }> {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertStaff(actor);
-  const profile = await lookupStaffProfile(pool, actor.email);
-  return { status: 200, body: staffMeFromActor(actor, profile) };
+  const [profile, sides] = await Promise.all([lookupStaffProfile(pool, actor.email), sidesOf(pool, actor)]);
+  const me = staffMeFromActor(actor, profile);
+  return { status: 200, body: sides ? { ...me, sides } : me };
 }
 
 export async function actorWithStaffName(pool: SqlPool, actor: Actor): Promise<Actor & { name: string; firstName: string }> {
