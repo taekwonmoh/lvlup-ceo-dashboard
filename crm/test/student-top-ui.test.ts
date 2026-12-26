@@ -115,9 +115,12 @@ test('a class that was booked and came to is one line', async () => {
 });
 
 test('the student opens over the class list and the event list, and closing shows the list again', async () => {
+  const signedUp = ok({ eventId: EVENT, capacity: 9, registered: 2, checking: [], attendees: [
+    { id: 'r1', memberId: ANA, name: 'Ana Alder', kind: 'member', status: 'registered', home_location_id: 'waunakee' }, { id: 'r2', memberId: null, name: 'Riley Guest', kind: 'lead', status: 'registered' }] });
   for (const [hash, sheet] of [['#class/' + CLASS, 'roster-sheet'], ['#event/' + EVENT, 'event-sheet']]) {
-    const page = await openDesk(hash, full, call => call.path.startsWith('/v1/desk/members/') ? ok(pack()) : undefined);
-    await page.click('open', { 'data-id': ANA });
+    const page = await openDesk(hash, full, call => call.path.startsWith('/v1/desk/members/') ? ok(pack()) : call.path === `/v1/events/${EVENT}/roster` ? signedUp : undefined);
+    if (sheet === 'event-sheet') await assert.rejects(page.tap('open-member', 'Riley Guest'), /no open-member/, 'a guest has no page');
+    await page.tap('open-member', 'Ana Alder');
     const html = page.html();
     assert.ok(html.indexOf(sheet) > 0 && html.indexOf('class="drawer"') > html.indexOf(sheet), sheet + ' is behind the student');
     await page.click('pm-add', { 'data-id': ANA });
@@ -188,6 +191,13 @@ test('the bar keeps a check-in that failed, and drops a good one on another page
   await page.click('open-pos');
   assert.match(bar(), /Ana Alder was not checked in/);
   assert.doesNotMatch(bar(), /Abe/);
+});
+
+test('on an event list, a student at a school this login may not see is only a name', async () => {
+  const page = await openDesk('#event/' + EVENT, full, call => call.path === '/v1/staff/me' ? ok({ email: 'kim@example.test', name: 'Kim', role: 'staff', locationIds: ['waunakee'], allSchools: false })
+    : call.path === `/v1/events/${EVENT}/roster` ? ok({ eventId: EVENT, capacity: 9, registered: 1, checking: [], attendees: [{ id: 'r1', memberId: ANA, name: 'Ana Alder', kind: 'member', status: 'registered', home_location_id: 'verona' }] }) : undefined);
+  assert.match(page.html(), /<span class="roster-who"><strong>Ana Alder/);
+  await assert.rejects(page.tap('open-member', 'Ana Alder'), /no open-member/);
 });
 
 const answers = (page: { context: Record<string, unknown> }, says: boolean) => { const asked: string[] = []; page.context.confirm = (words: string) => { asked.push(words); return says; }; return asked; };

@@ -2372,7 +2372,9 @@ ul.roster-list { list-style: none; padding-left: 0; }
   padding: 8px 10px; border: 1px solid var(--line, #e2e8f0); border-radius: 10px; margin: 6px 0;
   background: var(--surface, #fff); font-weight: 600; }
 .roster-item .roster-who { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.roster-item button.roster-who { flex: 1; min-height: 44px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .roster-item .roster-who strong { font-weight: 800; }
+.roster-item button.roster-who > strong:first-child { text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
 .roster-item .roster-who .meta { font-weight: 600; }
 .roster-item .roster-end { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 @media (max-width: 560px) {

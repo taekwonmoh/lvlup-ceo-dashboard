@@ -5308,7 +5308,7 @@
       var pill = a.status === 'waitlisted' ? '<span class="badge">Waitlisted</span>'
         : a.status === 'cancelled' ? '<span class="badge">Cancelled</span>'
         : '<span class="badge portal">Registered</span>';
-      var kindTag = a.kind === 'guest' ? '<span class="meta"> · Guest</span>' : '';
+      var kindTag = a.kind === 'guest' ? '<span class="meta">Guest</span>' : '';
       var rank = a.rankLabel ? '<span class="meta roster-rank">' + esc(a.rankLabel) + '</span>' : '';
       var school = a.homeLocationId ? '<span class="meta roster-school">' + esc(eventLocLabel(a.homeLocationId)) + '</span>' : '';
       var signed = rosterSignupLabel(a.registeredAt);
@@ -5325,7 +5325,9 @@
       if (owes) meta += '<span class="meta roster-flag">Not paid' + (a.unpaid.amountCents ? ', ' + uiLib.money(a.unpaid.amountCents) : '') + '</span>';
       var take = owes && can('pos') ? '<button type="button" class="textbtn" data-act="roster-pay" data-event="' + esc(row.id) + '" data-rid="' + esc(a.rid) + '">Take ' + (a.unpaid.amountCents ? uiLib.money(a.unpaid.amountCents) : 'payment') + '</button>' : '';
       return '<li class="roster-item' + (a.status === 'cancelled' ? ' is-cancelled' : '') + '">' +
-        '<span class="roster-who"><strong>' + esc(a.name) + '</strong>' + kindTag + meta + flag + '</span>' +
+        (liveDesk() && a.kind === 'member' && a.memberId && maySeeSchool(a.homeLocationId)
+          ? '<button type="button" class="roster-who" data-act="open-member" data-id="' + esc(a.memberId) + '" data-name="' + esc(a.name) + '" data-school="' + esc(a.homeLocationId) + '"><strong>' + esc(a.name) + '</strong>' + kindTag + meta + flag + '</button>'
+          : '<span class="roster-who"><strong>' + esc(a.name) + '</strong>' + kindTag + meta + flag + '</span>') +
         '<span class="roster-end">' + pill + take + move + remove + '</span></li>';
     }
     var activeItems = active.concat(waits).map(itemHtml).join('');

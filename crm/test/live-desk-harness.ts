@@ -170,5 +170,11 @@ export async function openDesk(hash: string, rest: Answer, special: (sent: Sent,
   }, width, clock);
   await page.settle();
   const click = async (act: string, attrs: Record<string, string> = {}) => { page.click(act, attrs); await page.settle(); };
-  return { ...page, sent, click, posts: (path: string) => sent.filter(row => row.path === path), text: () => page.html().replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ') };
+  /** A tap on a button that is really on the page: its act and its words, with whatever it carries. */
+  const tap = async (act: string, words: string) => {
+    const found = [...page.html().matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)].filter(([, attrs, inside]) => attrs.includes(`data-act="${act}"`) && inside.replace(/<[^>]*>/g, '').includes(words)).pop();
+    if (!found) throw new Error(`no ${act} button says ${words}`);
+    await click(act, Object.fromEntries([...found[1].matchAll(/([\w-]+)="([^"]*)"/g)].map(row => [row[1], row[2]])));
+  };
+  return { ...page, sent, click, tap, posts: (path: string) => sent.filter(row => row.path === path), text: () => page.html().replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ') };
 }
