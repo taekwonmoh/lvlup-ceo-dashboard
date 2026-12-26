@@ -2979,7 +2979,7 @@ export async function dispatchCrm(input: {
       };
       try {
         if (parts[2] === 'reports') return { status: 200, body: financialReport(parts[3], query) };
-        return { status: 200, body: await liveFinancialsSummary(pool as unknown as SqlPool, actor, query) };
+        return { status: 200, body: await liveFinancialsSummary(pool as unknown as SqlPool, actor, query, env) };
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Unknown report.';
         const missing = /Unknown report/.test(message);

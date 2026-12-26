@@ -1,8 +1,15 @@
 /**
- * Live billing summary: imported GymDesk payments plus the CRM's own payments ledger.
- * Paid rows only. Scheduled, pending, and overdue rows stay out of collected, and so do
- * sales tax and card fees. Refunds and returned payments subtract. Read-only.
+ * Live billing summary, all of it from rules other pages use too. Read-only.
+ *
+ * Collected: collected-revenue.ts, so Billing, Today, and Transactions say the same.
+ * Past due: what the Payments to fix page lists as owed (failed-payments.ts).
+ * Still to come: the bills the daily run will come to this month (still-to-come.ts).
  */
+import { addDays, addMonths } from './billing.ts';
+import {
+  addSums, collectedOf, collectedRevenue, GYMDESK_PAYMENT_ROWS, GYMDESK_SHOP_ROWS, LEDGER_ROWS, MONEY_SUMS, NO_MONEY, readSums,
+} from './collected-revenue.ts';
+import type { RecurringBillingEnv } from './daily-recurring-billing.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import {
@@ -13,41 +20,38 @@ import {
   type FinQuery,
   type FinSchool,
 } from './financials.ts';
-import { listFailedPayments } from './failed-payments.ts';
-import { importedCentsSql, importedInLedgerSql, importedPaidSql, importedPriceSql } from './payments-ledger.ts';
+import { listFailedPayments, type PastDueSchool } from './failed-payments.ts';
+import { unpaidGymdeskFailures } from './gymdesk-unpaid.ts';
+import { stillToCome } from './still-to-come.ts';
 import type { SqlPool } from './query.ts';
 import type { Actor } from './auth.ts';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const PAID = `lower(coalesce(status, '')) = 'paid'`;
-const FAILED = `lower(coalesce(status, '')) in ('failed', 'declined', 'overdue', 'past_due', 'error')`;
-const SCHEDULED = `lower(coalesce(status, '')) in ('scheduled', 'pending', 'open')`;
 
 function missingSchema(err: unknown): boolean {
   const pg = err as { code?: string };
   return pg.code === '42P01' || pg.code === '42703';
 }
 
-async function safeQuery(pool: SqlPool, sql: string, params: unknown[] = []): Promise<Record<string, unknown>[]> {
+/** A table that is not there yet has nothing in it. Any other problem is an error, never a zero. */
+async function orNothing<T>(read: () => Promise<T[]>): Promise<T[]> {
   try {
-    const res = await pool.query(sql, params);
-    return res.rows;
+    return await read();
   } catch (err) {
     if (missingSchema(err)) return [];
     throw err;
   }
 }
 
-function num(value: unknown): number {
-  const n = Number(value);
-  return Number.isFinite(n) ? n : 0;
-}
-
-/** Sum two keyed cent lists into one, adding where keys match. */
-function mergeCents(a: Array<{ key: string; cents: number }>, b: Array<{ key: string; cents: number }>): Array<{ key: string; cents: number }> {
-  const map = new Map<string, number>();
-  for (const row of [...a, ...b]) map.set(row.key, (map.get(row.key) || 0) + row.cents);
-  return [...map.entries()].map(([key, cents]) => ({ key, cents }));
+/** Collected month by month, from the same rows as collectedRevenue. `end` is not included. */
+async function collectedByMonth(pool: SqlPool, scope: string[] | null, start: string, end: string): Promise<Array<{ month: string; cents: number }>> {
+  return (await orNothing(async () => (await pool.query(
+    `select to_char(on_day, 'YYYY-MM') as month, ${MONEY_SUMS}
+       from (${GYMDESK_PAYMENT_ROWS} union all ${GYMDESK_SHOP_ROWS} union all ${LEDGER_ROWS}) collected
+      where ($1::text[] is null or location_id = any ($1::text[])) and on_day >= $2::date and on_day < $3::date
+      group by 1 order by 1`,
+    [scope, start, end],
+  )).rows)).map(row => ({ month: String(row.month), cents: readSums(row).cents }));
 }
 
 function monthWindow(asOf: string): { start: string; nextStart: string; prevStart: string } {
@@ -83,6 +87,7 @@ export async function liveFinancialsSummary(
   pool: SqlPool,
   actor: Actor | null,
   query: FinQuery = {},
+  env: RecurringBillingEnv = {},
 ): Promise<Record<string, unknown>> {
   if (!actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   const asOf = DATE_RE.test(String(query.asOf || '')) ? String(query.asOf) : chicagoToday();
@@ -92,157 +97,32 @@ export async function liveFinancialsSummary(
   const period = periodBounds(String(query.period || 'month'), asOf, query.from, query.through);
   const locFilter = ids.length === FIN_SCHOOLS.length ? null : ids;
 
-  const collectedRows = await safeQuery(
-    pool,
-    `select location_id, coalesce(sum(${importedCentsSql('imported_payments')}), 0)::bigint as cents
-       from imported_payments
-      where ${importedPaidSql('imported_payments')}
-        and not ${importedInLedgerSql('imported_payments')}
-        and paid_on >= $1::date and paid_on <= $2::date
-        and paid_on <= $3::date
-        and ($4::text[] is null or location_id = any ($4::text[]))
-      group by location_id`,
-    [period.from, period.through, asOf, locFilter],
-  );
-  const todayRows = await safeQuery(
-    pool,
-    `select coalesce(sum(${importedCentsSql('imported_payments')}), 0)::bigint as cents
-       from imported_payments
-      where ${importedPaidSql('imported_payments')}
-        and not ${importedInLedgerSql('imported_payments')}
-        and paid_on = $1::date
-        and ($2::text[] is null or location_id = any ($2::text[]))`,
-    [asOf, locFilter],
-  );
-  const failedRows = await safeQuery(
-    pool,
-    `select location_id, coalesce(sum(${importedPriceSql('imported_payments')}), 0)::bigint as cents, count(*)::int as n
-       from imported_payments
-      where ${FAILED}
-        and paid_on <= $1::date
-        and ($2::text[] is null or location_id = any ($2::text[]))
-      group by location_id`,
-    [asOf, locFilter],
-  );
-  // Tuition the CRM's own billing could not collect: the same list as the Failed payments page.
-  // It is a list of what is open now, so an earlier day's summary leaves it out.
-  let failedNow: Awaited<ReturnType<typeof listFailedPayments>>['payments'] = [];
-  if (asOf >= chicagoToday()) {
-    try {
-      failedNow = (await listFailedPayments(pool, {}, ids, new Date())).payments;
-    } catch (err) {
-      if (!missingSchema(err)) throw err;
-    }
-  }
-  const scheduledRows = await safeQuery(
-    pool,
-    `select coalesce(sum(${importedPriceSql('imported_payments')}), 0)::bigint as cents
-       from imported_payments
-      where ${SCHEDULED}
-        and paid_on >= $1::date
-        and ($2::text[] is null or location_id = any ($2::text[]))`,
-    [asOf, locFilter],
-  );
-  const monthRows = await safeQuery(
-    pool,
-    `select to_char(paid_on, 'YYYY-MM') as month, coalesce(sum(${importedCentsSql('imported_payments')}), 0)::bigint as cents
-       from imported_payments
-      where ${importedPaidSql('imported_payments')}
-        and not ${importedInLedgerSql('imported_payments')}
-        and paid_on >= ($1::date - interval '11 months')
-        and paid_on <= $1::date
-        and ($2::text[] is null or location_id = any ($2::text[]))
-      group by 1
-      order by 1`,
-    [asOf, locFilter],
-  );
-  const kindRows = await safeQuery(
-    pool,
-    `select coalesce(nullif(kind, ''), 'other') as kind, coalesce(sum(${importedCentsSql('imported_payments')}), 0)::bigint as cents
-       from imported_payments
-      where ${importedPaidSql('imported_payments')}
-        and not ${importedInLedgerSql('imported_payments')}
-        and paid_on >= $1::date and paid_on <= $2::date
-        and paid_on <= $3::date
-        and ($4::text[] is null or location_id = any ($4::text[]))
-      group by 1
-      order by 2 desc`,
-    [period.from, period.through, asOf, locFilter],
-  );
+  // The days asked for, up to and including asOf. Never a day that has not come.
+  const through = period.through < asOf ? period.through : asOf;
+  // Every payment once, with the one rule every page uses (collected-revenue.ts): GymDesk payments,
+  // GymDesk shop orders, and what the CRM took. Before sales tax and card fees, after refunds.
+  const collectedRows = await orNothing(() => collectedRevenue(pool, locFilter, period.from, addDays(through, 1)));
+  const todayRows = await orNothing(() => collectedRevenue(pool, locFilter, asOf, addDays(asOf, 1)));
+  const monthRows = await collectedByMonth(pool, locFilter, addMonths(monthWindow(asOf).start, -11), addDays(asOf, 1));
 
-  // Payments the CRM took: cash, checks, and card charges (migrations 165 and 170).
-  // An imported row for the same card transaction is left out of the queries above, so
-  // each payment counts once. Missing table (not yet migrated) → safeQuery returns [].
-  const manualCollectedRows = await safeQuery(
-    pool,
-    `select location_id, coalesce(sum(amount_cents), 0)::bigint as cents
-       from manual_payments
-      where ${PAID}
-        and paid_on >= $1::date and paid_on <= $2::date
-        and paid_on <= $3::date
-        and ($4::text[] is null or location_id = any ($4::text[]))
-      group by location_id`,
-    [period.from, period.through, asOf, locFilter],
-  );
-  const manualTodayRows = await safeQuery(
-    pool,
-    `select coalesce(sum(amount_cents), 0)::bigint as cents
-       from manual_payments
-      where ${PAID}
-        and paid_on = $1::date
-        and ($2::text[] is null or location_id = any ($2::text[]))`,
-    [asOf, locFilter],
-  );
-  const manualMonthRows = await safeQuery(
-    pool,
-    `select to_char(paid_on, 'YYYY-MM') as month, coalesce(sum(amount_cents), 0)::bigint as cents
-       from manual_payments
-      where ${PAID}
-        and paid_on >= ($1::date - interval '11 months')
-        and paid_on <= $1::date
-        and ($2::text[] is null or location_id = any ($2::text[]))
-      group by 1`,
-    [asOf, locFilter],
-  );
-  const manualKindRows = await safeQuery(
-    pool,
-    `select coalesce(nullif(kind, ''), 'other') as kind, coalesce(sum(amount_cents), 0)::bigint as cents
-       from manual_payments
-      where ${PAID}
-        and paid_on >= $1::date and paid_on <= $2::date
-        and paid_on <= $3::date
-        and ($4::text[] is null or location_id = any ($4::text[]))
-      group by 1`,
-    [period.from, period.through, asOf, locFilter],
-  );
+  // Both are about now, so an earlier day's summary has neither.
+  const now = asOf >= chicagoToday();
+  const failed = now ? await orNothing(async () => [await listFailedPayments(pool, env, ids, new Date())]) : [];
+  const pastDue = failed[0]?.pastDue || { cents: 0, count: 0, families: 0, bySchool: {} as Record<string, PastDueSchool> };
+  const gymdesk = now ? await orNothing(() => unpaidGymdeskFailures(pool, ids, asOf)) : [];
+  const coming = now ? await stillToCome(pool, ids, asOf) : null;
 
-  // Collected with the sales above, but not income: tax is owed to the state.
-  const extraRows = await safeQuery(
-    pool,
-    `select coalesce(sum(tax_cents), 0)::bigint as tax, coalesce(sum(fee_cents), 0)::bigint as fee
-       from manual_payments
-      where ${PAID}
-        and paid_on >= $1::date and paid_on <= $2::date
-        and paid_on <= $3::date
-        and ($4::text[] is null or location_id = any ($4::text[]))`,
-    [period.from, period.through, asOf, locFilter],
-  );
-
-  const collectedBySchool = new Map(collectedRows.map(row => [String(row.location_id), num(row.cents)]));
-  for (const row of manualCollectedRows) {
-    const id = String(row.location_id);
-    collectedBySchool.set(id, (collectedBySchool.get(id) || 0) + num(row.cents));
+  const total = collectedRows.reduce((sum, row) => addSums(sum, row), NO_MONEY);
+  const parts = collectedOf(total);
+  const collectedBySchool = new Map<string, number>();
+  const byKind = new Map<string, number>();
+  for (const row of collectedRows) {
+    collectedBySchool.set(row.locationId, (collectedBySchool.get(row.locationId) || 0) + row.cents);
+    byKind.set(row.category || 'other', (byKind.get(row.category || 'other') || 0) + row.cents);
   }
-  const failedBySchool = new Map(failedRows.map(row => [String(row.location_id), { cents: num(row.cents), n: num(row.n) }]));
-  for (const row of failedNow) {
-    const school = failedBySchool.get(row.locationId) || { cents: 0, n: 0 };
-    failedBySchool.set(row.locationId, { cents: school.cents + (row.amountCents || 0), n: school.n + 1 });
-  }
-  const collectedCents = ids.reduce((sum, id) => sum + (collectedBySchool.get(id) || 0), 0);
-  const pastDueCents = ids.reduce((sum, id) => sum + (failedBySchool.get(id)?.cents || 0), 0);
-  const pastDueCount = ids.reduce((sum, id) => sum + (failedBySchool.get(id)?.n || 0), 0);
-  const scheduledCents = num(scheduledRows[0]?.cents);
-  const todayCents = num(todayRows[0]?.cents) + num(manualTodayRows[0]?.cents);
+  const collectedCents = total.cents;
+  const todayCents = todayRows.reduce((sum, row) => sum + row.cents, 0);
+  const comingCents = coming?.cents || 0;
 
   const schools = ids.map(id => ({
     locationId: id,
@@ -253,8 +133,8 @@ export async function liveFinancialsSummary(
     goalCents: 0,
     goalPct: null,
     tone: 'none' as const,
-    stillExpectedCents: 0,
-    pastDueCents: failedBySchool.get(id)?.cents || 0,
+    stillExpectedCents: coming?.bySchool[id]?.cents || 0,
+    pastDueCents: pastDue.bySchool[id]?.cents || 0,
     mrrCents: 0,
     paying: 0,
     armCents: null,
@@ -266,30 +146,37 @@ export async function liveFinancialsSummary(
     fixture: false,
     live: true,
     sample: false,
-    source: 'imported_payments+manual_payments',
+    source: 'imported_payments+imported_shop_orders+manual_payments',
     scope,
     asOf,
     period: { id: period.id, from: period.from, through: period.through },
     tiles: {
       collected: { cents: collectedCents, todayCents, goalCents: 0, goalPct: null, tone: 'none' },
-      salesTax: { cents: num(extraRows[0]?.tax) },
-      cardFees: { cents: num(extraRows[0]?.fee) },
-      stillExpected: { cents: scheduledCents, pastDueMembershipCents: 0, pastDueOtherCents: 0, rows: [] },
+      salesTax: { cents: parts.taxCents },
+      cardFees: { cents: parts.feeCents },
+      stillExpected: {
+        cents: comingCents, pastDueMembershipCents: 0, pastDueOtherCents: 0, rows: [],
+        /** The bills behind it, the days they are due, and how many more wait for a person. Null for a day that is over. */
+        count: coming ? coming.count : null, from: coming?.from ?? null, through: coming?.through ?? null, unsureCount: coming?.unsureCount ?? 0,
+      },
       pastDue: {
-        cents: pastDueCents,
-        membershipCents: pastDueCents,
+        cents: pastDue.cents,
+        membershipCents: pastDue.cents,
         otherCents: 0,
-        families: pastDueCount,
+        families: pastDue.families,
+        count: pastDue.count,
         retryScheduled: 0,
         cardExpiring: 0,
         oldestDays: 0,
         rows: [],
         otherRows: [],
+        /** Payments GymDesk could not collect and nothing later paid. Not in cents above: GymDesk is closed and nobody here is billed for them. */
+        gymdesk: { cents: gymdesk.reduce((sum, row) => sum + row.amountCents, 0), count: gymdesk.length },
       },
       projected: {
-        cents: collectedCents,
+        cents: collectedCents + comingCents,
         collectedCents,
-        expectedCents: scheduledCents,
+        expectedCents: comingCents,
         allowanceCents: 0,
         failureRate: 0,
         goalCents: 0,
@@ -301,17 +188,9 @@ export async function liveFinancialsSummary(
       stay: { months: 0, ltvCents: 0, cohort: 0 },
     },
     schools,
-    categories: mergeCents(
-      kindRows.map(row => ({ key: String(row.kind), cents: num(row.cents) })),
-      manualKindRows.map(row => ({ key: String(row.kind), cents: num(row.cents) })),
-    ).map(row => ({ id: row.key, label: row.key, cents: row.cents }))
-      .sort((a, b) => b.cents - a.cents),
-    months: mergeCents(
-      monthRows.map(row => ({ key: String(row.month), cents: num(row.cents) })),
-      manualMonthRows.map(row => ({ key: String(row.month), cents: num(row.cents) })),
-    ).sort((a, b) => a.key.localeCompare(b.key))
-      .map(row => ({ key: row.key, collectedCents: row.cents })),
+    categories: [...byKind].map(([key, cents]) => ({ id: key, label: key, cents })).sort((a, b) => b.cents - a.cents),
+    months: monthRows.map(row => ({ key: row.month, collectedCents: row.cents })),
     charges: false,
-    note: 'Collected is paid GymDesk payments plus payments taken in the CRM, before sales tax and card fees.',
+    note: 'Collected is every payment once, GymDesk\u2019s and the CRM\u2019s, before sales tax and card fees and after refunds.',
   };
 }

@@ -180,9 +180,10 @@ test('the declined tuition is one family, for one amount, on every page that cou
   assert.deepEqual((await read('/v1/billing/card-rescue')).cases.map((row: any) => [row.memberName, row.amountCents, row.status]), [['Sky Shy', 9261, 'open']]);
   assert.deepEqual((await read('/v1/admin/billing/attention')).items.map((row: any) => [row.memberNames, row.totalCents]), [['Sky Shy', 9261]]);
   assert.equal((await read('/v1/desk/today')).failedPayments, 1);
-  // GymDesk's own failed payment from yesterday is owed too.
+  // GymDesk's own failed payment from yesterday is shown beside it, not in it.
   const billing = await read('/v1/financials/summary?scope=waunakee&period=month');
-  assert.deepEqual([billing.tiles.pastDue.cents, billing.schools[0].pastDueCents], [4200 + 9261, 4200 + 9261]);
+  assert.deepEqual([billing.tiles.pastDue.cents, billing.schools[0].pastDueCents], [9261, 9261]);
+  assert.deepEqual(billing.tiles.pastDue.gymdesk, { cents: 4200, count: 1 });
   const family = 'Bearer ' + signToken({ role: 'guardian', email: 'sky@example.test', locationIds: [], familyIds: [SHY_FAMILY], memberId: null, platformRole: 'family' } as any, 'local-secret');
   const theirs = await read('/v1/me/billing', {}, family);
   assert.deepEqual([theirs.balance.pastDueCents, theirs.balance.pastDueCount, theirs.items.map((row: any) => row.status)], [9261, 1, ['failed']]);
