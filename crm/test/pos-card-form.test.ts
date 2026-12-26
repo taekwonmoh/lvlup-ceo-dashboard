@@ -423,3 +423,23 @@ test('the page loads the card file before the register, and nothing in it keeps 
   assert.doesNotMatch(code, /localStorage|sessionStorage|console\.|indexedDB|document\.cookie/);
   assert.match(code, /'https:\/\/js\.authorize\.net\/v1\/Accept\.js'/);
 });
+
+test('a card number or a huge number in the Amount box never leaves the page', async () => {
+  for (const amount of ['4111111111111111', '4111 1111 1111 1111', '378282246310005', '5000.01', '123456789012']) {
+    for (const how of ['new', 'cash']) {
+      const desk = await open();
+      desk.tap('pos-guest');
+      desk.tap('pos-pay', { 'data-id': how });
+      desk.tap('pos-misc');
+      await desk.draw();
+      Object.assign(desk.fields, { 'pos-misc-desc': { value: 'Gift' }, 'pos-misc-amt': { value: amount }, 'pos-misc-cat': { value: '' }, 'pos-misc-note': { value: '' } });
+      desk.boxes({ ...desk.card, 'pc-name': 'Kim' });
+      desk.tap('pos-misc-save');
+      desk.tap('pos-misc-save');
+      const html = await desk.draw();
+      assert.deepEqual([desk.calls.length, desk.seen.length], [0, 0], amount + ' ' + how);
+      assert.match(desk.toasts.at(-1) || '', amount.length > 12 ? /Take the card number out of the amount/ : /over \$5,000/);
+      assert.doesNotMatch(html, /Charge \$/);
+    }
+  }
+});

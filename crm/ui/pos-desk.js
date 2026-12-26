@@ -1563,6 +1563,7 @@
       soldOn: today(),
     };
     if (pick) body.itemId = pick.itemId;
+    if (cardForm() && [body.buyerName, body.itemName, body.variant, body.note].some(cardForm().holds)) { toast(ctx, 'bad', 'Take the card number out of this order. Nothing was saved.'); return; }
     if (!body.buyerName || !body.itemName) { toast(ctx, 'bad', 'Add a name and an item.'); return; }
     if (!body.locationId) { toast(ctx, 'bad', 'Choose a school.'); return; }
     if (!(ctx.live && ctx.api)) {
@@ -2839,6 +2840,9 @@
     else { view = 'register'; arrive(); }
   }
 
+  /** The server takes no more than this on one line. A number this long is a typing mistake, or a card number. */
+  var MOST_CENTS = 500000;
+
   function saveMisc(ctx) {
     if (saleBusy) return;
     if (locked()) { checkAgain(ctx); return; }
@@ -2856,9 +2860,10 @@
     };
     settlePay(ctx);
     var cents = dollarsToCents(draft.amount);
-    if (cardForm() && (cardForm().holds(draft.desc) || cardForm().holds(draft.note))) { toast(ctx, 'bad', 'Take the card number out of the description and the note. Type it only in the Card number box.'); return; }
-    if (!draft.desc) { toast(ctx, 'bad', 'Add a description.'); return; }
-    if (cents == null || cents <= 0) { toast(ctx, 'bad', 'Enter an amount.'); return; }
+    if (cardForm() && [draft.desc, draft.note, draft.amount].some(cardForm().holds)) { stopSale(ctx, 'Take the card number out of the ' + (cardForm().holds(draft.amount) ? 'amount' : 'description and the note') + '. Type it only in the Card number box.'); return; }
+    if (!draft.desc) { stopSale(ctx, 'Add a description.'); return; }
+    if (cents == null || cents <= 0) { stopSale(ctx, 'Enter an amount.'); return; }
+    if (cents > MOST_CENTS) { stopSale(ctx, 'That is over $5,000. Check the amount. Nothing was charged.'); return; }
     var quote = quoteCart([{ priceCents: cents, qty: 1 }], null);
     var lines = [{ name: draft.desc, variant: draft.cat ? (MISC_CATS.filter(function (row) { return row[0] === draft.cat; })[0] || ['', ''])[1] : '', qty: 1, priceCents: cents }];
     var payer = currentPayer(ctx);
