@@ -48,7 +48,7 @@ export async function readFirstClassSettings(pool: Sql, actor: Actor | null, env
     throw err;
   }
   const open = await openClasses(pool, school, now);
-  const waiver = (await loadWaiverText(pool)).find(item => item.code === 'trial_class');
+  const waiver = (await loadWaiverText(pool, school)).find(item => item.code === 'trial_class');
   const booked = (await pool.query(
     `select l.child_name, l.guardian_name, s.starts_at from bookings b join class_sessions s on s.id = b.session_id join leads l on l.id = b.lead_id
       where s.location_id = $1 and b.kind = 'trial' and b.status = 'booked' and b.gymdesk_ref is null and s.starts_at > $2::timestamptz order by s.starts_at limit 200`, [school, now.toISOString()],

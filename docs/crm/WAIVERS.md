@@ -143,6 +143,7 @@ The booking and check-in check runs when `WAIVER_ENFORCEMENT_ENABLED=1` and `wai
 - `GET /v1/waivers/member/{id}` and `POST /v1/waivers/member/{id}/sign` are desk signing. The name, birthday, and school come from the member record. The response says `persisted: true` only after the row is written.
 - `GET /v1/waivers/settings`, and `PUT` for an admin: `{ paused, acceptOlder }`.
 - `GET /v1/waivers/text`, and `PUT /v1/waivers/text/{code}` for an admin, publishes a new version. Families sign the published wording. The seeded wording is an example and has to be replaced.
+- The trial class waiver and the LVLUP membership waiver can have their own wording at Waunakee, East Madison, Verona, and DeForest. `PUT` with `locationId` publishes that school only. A school with no wording of its own keeps the shared wording. Go Ninja stays on the Go Ninja waiver. The body may be up to 20,000 characters. Publishing does not ask anyone to sign again unless the owner checks that box, and it sends nothing.
 
 ## API
 

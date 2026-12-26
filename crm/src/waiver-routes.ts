@@ -146,6 +146,21 @@ const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
  * A signature that names a real student counts as that student's waiver. Only that family's own
  * login, or staff at the student's school, may send one. Everyone else signs by name.
  */
+/** The school whose wording this signature uses. A real student uses that student's school. */
+async function schoolForSign(pool: SqlPool, body: Record<string, unknown>): Promise<string | null> {
+  const people = [body, ...(Array.isArray(body.children) ? body.children : [])].flatMap(row => {
+    const child = (row && typeof row === 'object' ? row : {}) as Record<string, any>;
+    return [child.id, child.subjectId, child.memberId, child.participantId, child.participant?.id];
+  }).map(id => String(id ?? '').trim().toLowerCase()).filter(id => UUID.test(id));
+  if (people.length) {
+    const found = (await pool.query(`select distinct location_id from members where id = any($1::uuid[])`, [[...new Set(people)]])).rows;
+    if (found.length === 1) return String(found[0].location_id);
+    if (found.length > 1) throw new CrmError(400, 'bad_school', 'Sign one school at a time.');
+  }
+  const named = String(body.locationId || (Array.isArray(body.children) && body.children[0] && (body.children[0] as Record<string, unknown>).locationId) || '');
+  return named || null;
+}
+
 async function assertMaySignFor(pool: SqlPool, actor: Actor | null, body: Record<string, unknown>): Promise<void> {
   const people = [body, ...(Array.isArray(body.children) ? body.children : [])].flatMap(row => {
     const child = (row && typeof row === 'object' ? row : {}) as Record<string, any>;
@@ -329,13 +344,19 @@ export async function handleWaivers(input: {
       const context = (input.body.context && typeof input.body.context === 'object')
         ? input.body.context as Record<string, unknown>
         : input.body;
+      if (bindingEnabled(input.env) && input.pool) {
+        const locationId = String(context.locationId || input.body.locationId || '');
+        const published = await loadWaiverText(input.pool, locationId || null).catch(err => { throw rethrowDb(err); });
+        if (published.length) state.templates = published;
+      }
       const pack = api.requiredWaivers(context, state);
       return { status: 200, body: offline(pack) };
     }
     if (input.method === 'POST' && head === 'sign') {
       // A family signs the wording the school published, not the built-in text.
       if (bindingEnabled(input.env) && input.pool) {
-        const published = await loadWaiverText(input.pool).catch(err => { throw rethrowDb(err); });
+        const locationId = await schoolForSign(input.pool, input.body).catch(err => { throw rethrowDb(err); });
+        const published = await loadWaiverText(input.pool, locationId).catch(err => { throw rethrowDb(err); });
         if (published.length) state.templates = published;
         const asked = (Array.isArray(input.body.children) ? input.body.children : []).map(row => String(row?.templateCode));
         if (published.some(row => asked.includes(row.code) && isExampleText(row))) {
