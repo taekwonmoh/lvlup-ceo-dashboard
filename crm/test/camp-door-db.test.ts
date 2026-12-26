@@ -107,18 +107,22 @@ test('a parent who was named online is not barred, and leaves with the child onl
   assert.deepEqual(code(await leave(next, 'Morgan Student')), [409, 'told_may_not']);
   // A name that is close is the same, and somebody on no list still needs a yes of the parent as well.
   assert.deepEqual(code(await leave(next, 'Morgan T Student')), [409, 'told_may_not']);
-  // Somebody else is as before.
-  assert.deepEqual(code(await leave(next, 'Terry Test')), [409, 'not_on_list']);
+  // Somebody who is not on file needs a photo ID, as when the name counts already.
+  const other = await leave(next, 'Terry Test');
+  assert.deepEqual([...code(other), other.body.needId, other.body.error.message], [409, 'check_id', true, 'Somebody typed online that a person may NOT pick up Casey. Look at this person’s photo ID first.'], 'the name may be written in another way');
+  assert.deepEqual(code(await leave(next, 'Terry Test', { idName: 'Terry Test' })), [409, 'not_on_list']);
+  assert.deepEqual([(await leave(next, 'Terry Test', { idName: 'Terry Test', parentSaidYes: true })).body.visit.idName], ['Terry Test']);
 });
 
-test('somebody on no list who was named needs both: what was checked, and the yes of a parent', async () => {
+test('somebody on no list who was named needs all three: what was checked, a photo ID, and the yes of a parent', async () => {
   const student = await afterSchoolStudent(), id = await addWeek();
   await pay({ children: [casey([id], { mayNot: [{ name: 'Terry Test', note: '' }] })], buyer: mother });
   const visit = await arriveSchool(student);
   const no = await leave(visit, 'Terry Test', { parentSaidYes: true });
   assert.equal(no.body.error.message, 'Somebody typed online that Terry Test may NOT pick up Casey. Ask a manager first.');
-  assert.deepEqual(code(await leave(visit, 'Terry Test', { checked })), [409, 'not_on_list']);
-  assert.equal((await leave(visit, 'Terry Test', { checked, parentSaidYes: true })).body.visit.how, 'parent_said_yes');
+  assert.deepEqual(code(await leave(visit, 'Terry Test', { checked, parentSaidYes: true })), [409, 'check_id']);
+  assert.deepEqual(code(await leave(visit, 'Terry Test', { checked, idName: 'Terry Test' })), [409, 'not_on_list']);
+  assert.equal((await leave(visit, 'Terry Test', { checked, idName: 'Terry Test', parentSaidYes: true })).body.visit.how, 'parent_said_yes');
 });
 
 test('the named person is on no list of people to call, and closing the question says what was checked', async () => {

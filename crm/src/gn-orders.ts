@@ -525,8 +525,8 @@ async function childOnFile(client: Sql, order: CampOrder, child: Record<string, 
   const isNew = !kid;
   if (!kid) {
     const id = (await client.query(
-      `insert into gn_kids (location_id, first_name, last_name, birth_date, age, parent_name, parent_phone, parent_email, created_by, updated_by, staff_changed_at)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, clock_timestamp()) returning id`,
+      `insert into gn_kids (location_id, first_name, last_name, birth_date, age, parent_name, parent_phone, parent_email, parent_by, parent_at, created_by, updated_by, staff_changed_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, clock_timestamp(), $9, $9, clock_timestamp()) returning id`,
       [order.locationId, child.first_name, child.last_name, child.birth_date, child.age, order.buyer.name, order.buyer.phone, isPerson(order.buyer.email) ? order.buyer.email : null, order.recordedBy])).rows[0].id;
     kid = (await client.query(`${KID} where k.id = $1`, [id])).rows[0] as KidRow;
     await audit(client, { by: order.recordedBy, action: 'gn_kid_added', entity: 'gn_kid', id: String(id), locationId: order.locationId, text: 'Added this child with a booking.', more: { orderId: order.id } });

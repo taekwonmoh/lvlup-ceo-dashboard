@@ -50,7 +50,8 @@ test('answers can be corrected, and what staff or another family wrote is never 
   const row = async () => (await pool.query(`select * from gn_kids where id = $1`, [spot.kid_id])).rows[0];
   const saved = await row();
   assert.equal(saved.allergies, 'Bee stings. Tree nuts');
-  assert.deepEqual(saved.pickup.map((one: any) => one.name), ['Alex Desk', 'Lee Test']);
+  assert.deepEqual(saved.pickup.map((one: any) => one.name), ['Alex Desk'], 'somebody may NOT pick up this child, so a name that is added later waits for a call');
+  assert.deepEqual(changed.body.children[0].who.pickup, [{ name: 'Lee Test', counts: false, words: 'We will call you before Lee Test can pick up.' }]);
   assert.deepEqual(saved.may_not.map((one: any) => one.name), ['Terry Test', 'Robin Test']);
   assert.ok(!/Bee|Terry|Alex/.test(JSON.stringify(changed.body)), 'the page says only what this family said');
 

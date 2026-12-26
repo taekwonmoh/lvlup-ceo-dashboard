@@ -16,6 +16,7 @@ import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { toE164 } from './automation-run.ts';
 import { isValidEmail } from './email-send.ts';
 import { CrmError } from './errors.ts';
+import { guardPagePickup } from './gn-kids.ts';
 import { familyHouseholdActor } from './parent-identity.ts';
 import { isUuid, type Sql } from './query.ts';
 
@@ -195,6 +196,7 @@ async function findContact(pool: Sql, familyIds: string[], contactId: string): P
 async function editContact(pool: Sql, actor: Actor, row: Row, body: Row): Promise<Row> {
   const v = readValues(body, contactView(row));
   await assertChild(pool, str(row.family_id), v.memberId);
+  if (row.kind === 'pickup') await guardPagePickup(pool, actor, str(row.family_id), [{ name: `${v.firstName} ${v.lastName}`, memberId: v.memberId }]);
   const saved = (await pool.query(
     `update member_contacts
         set member_id = $2, first_name = $3, last_name = $4, relationship = $5, phone = $6, email = $7,

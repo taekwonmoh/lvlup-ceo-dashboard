@@ -291,7 +291,7 @@ begin
   -- Not somebody who only paid on the website for a child with this name: nobody asked the parent on file yet.
   if g.parent_name is not null and not one_parent and not (replace(gn_name(g.parent_name), ' ', '') = any (names))
      and not exists (select 1 from gn_order_kids c where c.kid_id = gone_id and c.held and c.told_answer is null) then
-    more := jsonb_build_array(jsonb_build_object('name', g.parent_name, 'phone', coalesce(g.parent_phone, ''), 'relation', 'Parent'));
+    more := jsonb_build_array(jsonb_strip_nulls(jsonb_build_object('name', g.parent_name, 'phone', coalesce(g.parent_phone, ''), 'relation', 'Parent', 'by', g.parent_by, 'at', g.parent_at)));
   end if;
   -- Somebody staff took off one of the two lines does not come back from the other one. The note says so.
   select coalesce(jsonb_agg(distinct x), '[]') into off_names from jsonb_array_elements_text(coalesce(k.taken_off->'pickup', '[]') || coalesce(g.taken_off->'pickup', '[]')) x;
@@ -322,6 +322,7 @@ begin
     may_not = k.may_not || coalesce((select jsonb_agg(x) from jsonb_array_elements(g.may_not) x where not (k.may_not @> jsonb_build_array(x))), '[]'),
     birth_date = coalesce(k.birth_date, g.birth_date), age = coalesce(k.age, g.age),
     parent_name = case when one_parent then coalesce(k.parent_name, g.parent_name) else k.parent_name end,
+    parent_by = case when one_parent and k.parent_name is null then g.parent_by else k.parent_by end, parent_at = case when one_parent and k.parent_name is null then g.parent_at else k.parent_at end,
     parent_phone = case when one_parent then coalesce(k.parent_phone, g.parent_phone) else k.parent_phone end,
     parent_email = case when one_parent then coalesce(k.parent_email, g.parent_email) else k.parent_email end,
     emergency_name = case when k.emergency_name is null and k.emergency_phone is null then g.emergency_name else k.emergency_name end,

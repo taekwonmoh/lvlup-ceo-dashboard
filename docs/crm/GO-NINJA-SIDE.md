@@ -14,7 +14,16 @@ A switch at the logo: LVLUP, Go Ninja, or Both. The Go Ninja side is red and bla
 
 **The name and the time of a date.** A manager or an owner opens the date and presses "Change the name or time". It counts for every day of that date.
 
-**Who may not pick up.** That name is never shown as somebody who can. A name that is close to it (Bob for Robert, the same last name, or a small spelling difference like Exampel for Example, Kim Le for Kim Lee, or Jon Smyth for John Smith) stops the pickup until staff look at a photo ID and say it is another person. The list keeps that an ID was looked at.
+**Who may not pick up.** That name is never shown as somebody who can, and nobody with that name gets past it.
+
+- **Somebody who is not on file.** While anybody may NOT pick up a child, everybody who is not a parent on file or on the pickup list needs a photo ID first. The page says: "Somebody may NOT pick up Avery. Look at this person's photo ID first." Staff type the name that is on the ID and tick "I looked at the photo ID." The parent's yes is still needed too. If the ID has the name that may not pick up, the pickup stops. The CRM keeps the name on the ID, who saved it, and when. A name on another entry that may be the same child counts too.
+- **"Dad", "Grandpa", or "Mike" on file.** That does not say who it is, so while anybody may NOT pick up the child it approves nobody. The page asks for the photo ID, the name on it, and the parent's yes. Write first and last names on the pickup list and this stops. A name that can also be a word, like Marc Parent or Mike Cousin, needs the photo ID but no yes from the parent.
+- **Put on file today.** A person who was added or renamed today, on the pickup list or as a parent, needs the photo ID today. From the next day the list is enough. A night that ends after midnight counts as one day. The pickup window shows who put the name on file and when. Names from before this was kept show nothing.
+- **Who may add a name.** While anybody may NOT pick up the child, only a front desk, lead, manager, or owner login can add or rename a person on the pickup list. An instructor login can still change a phone number or take a name off. The same holds for pickup names saved on the student's page.
+- **Another name in the box** clears both ticks. Each person needs their own look at the ID and their own yes.
+- **A parent on file, or somebody on the pickup list since an earlier day, with a first and a last name.** They need no ID, except when their name is close to one that may not pick up: a short name, one wrong letter, or the same last name. Then staff look at a photo ID and say it is another person. The page does not notice every other way to write a name, so look at the names on the pickup list when you put somebody on "May NOT pick up".
+- **What the CRM cannot do.** It cannot see the ID. It believes the name staff type.
+- **A child with nobody on "May NOT pick up"** has no extra step.
 
 **One child, two entries.** When two entries have the same name, each one shows the allergies and the "may NOT pick up" names of the other. That is also so when the other entry is at a location this login does not have: the page then shows only the allergies and those names, and only a login with both locations can put the two together. "Same child?" puts them together, or says they are two children. "Two children" can be taken back in Edit. Putting together cannot be undone on the page: it keeps both parents, and both can pick up.
 

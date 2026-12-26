@@ -203,13 +203,15 @@ export async function keepOrHold(client: Sql, kid: KidRow, row: Row, said: { car
 }
 
 /**
- * The answers of a family about its own child count at once. All but one: a person staff took off the
- * pickup list, and the family types as new, waits until somebody called. Staff on the phone with the
- * caller are that somebody.
+ * The answers of a family about its own child count at once. All but two: a person staff took off the
+ * pickup list, and the family types as new, waits until somebody called. While anybody may NOT pick up
+ * the child, so does every name that is added later: the page is only as safe as its link. Staff on the
+ * phone with the caller are that somebody.
  */
 async function letCount(client: Sql, kid: KidRow, row: Row, said: { care: Care; before: Care | null; by: string; buyerName: string; desk?: boolean; waiver: ReturnType<typeof waiverOf> }, own: boolean): Promise<void> {
-  const { care, before } = said, off = takenOffOf(kid).pickup, now = waitsOf(row);
-  const ask = said.desk ? [] : care.pickup.filter(person => (before ? !has(before.pickup, person.name) || named(now.pickup, person.name) : true) && wasTakenOff(off, person.name)).map(person => person.name);
+  const { care, before } = said, off = takenOffOf(kid).pickup, now = waitsOf(row), guarded = !!before && (before.mayNot.length > 0 || (Array.isArray(kid.may_not) && kid.may_not.length > 0));
+  const isNew = (name: string) => !before || !has(before.pickup, name) || named(now.pickup, name), listed = (Array.isArray(kid.pickup) ? kid.pickup : []) as Person[];
+  const ask = said.desk ? [] : care.pickup.filter(({ name }) => isNew(name) && !has(listed, name) && (guarded || wasTakenOff(off, name))).map(person => person.name);
   await keepAnswers(client, kid, {
     answers: { ...care, pickup: care.pickup.filter(person => !named(ask, person.name)) }, before, by: said.by, from: own ? null : said.buyerName,
     studentSays: await studentAllergies(client, kid.member_id), waiver: said.waiver, alsoSaid: before?.allergies ? await alsoSaid(client, kid, row.id) : [],

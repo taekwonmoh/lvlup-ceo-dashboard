@@ -46,7 +46,7 @@ function personName(value: unknown, about: About): string {
 /** "Dad" stops nobody at the door, because nobody there gives that name. One that was saved earlier can stay: then staff ask before anybody leaves with the child. */
 function mayNotName(value: unknown, about: About, before: MayNot[]): string {
   const name = personName(value, about);
-  if (!isFullName(name, `${about.first} ${about.last ?? ''}`) && !before.some(old => sameName(old.name, name))) throw bad(about, 'full_name_needed', `Type the first and last name. “${name}” cannot stop anybody at the door.`, { name });
+  if (!isFullName(name, about.first, about.last) && !before.some(old => sameName(old.name, name))) throw bad(about, 'full_name_needed', `Type the first and last name. “${name}” cannot stop anybody at the door.`, { name });
   return name;
 }
 
@@ -210,14 +210,16 @@ export async function keepAnswers(client: Sql, kid: KidRow, said: Keep): Promise
     words.push('emergency contact');
   }
   const pickup = (Array.isArray(kid.pickup) ? kid.pickup : []) as Person[], mayNot = (Array.isArray(kid.may_not) ? kid.may_not : []) as MayNot[];
-  const signed = (person: Person): Person => (said.from ? { ...person, relation: [person.relation, 'added online'].filter(Boolean).join(', ') } : person);
+  const from = (person: Person): Person => (said.from ? { ...person, relation: [person.relation, 'added online'].filter(Boolean).join(', ') } : person);
+  // Who put the name on file, and when: the door asks for a photo ID the same day, while anybody may NOT pick up the child.
+  const signed = (person: Person): Person => ({ ...from(person), by: said.by, at: new Date().toISOString() } as Person);
   const earlier = (name: string) => before?.pickup.find(person => sameName(person.name, name));
   const gone = without(before?.pickup ?? [], answers.pickup);
   const nextPickup = [
     ...without(pickup, gone).map(person => {
       const own = earlier(person.name), now = own && answers.pickup.find(one => sameName(one.name, person.name));
       // A new phone number of the same person. One that staff wrote down stays until the family changes its own.
-      return own && now && JSON.stringify([own.name, own.phone, own.relation]) !== JSON.stringify([now.name, now.phone, now.relation]) ? signed(now) : person;
+      return own && now && JSON.stringify([own.name, own.phone, own.relation]) !== JSON.stringify([now.name, now.phone, now.relation]) ? { ...person, ...from(now) } : person;
     }),
     ...without(answers.pickup, [...pickup, ...(before?.pickup ?? [])]).map(signed),
   ];

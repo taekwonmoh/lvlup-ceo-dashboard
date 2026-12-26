@@ -1,7 +1,10 @@
 /** Here, Picked up, and Undo: who took the child home, who saved it, and nobody who may not. */
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addDate, addStudent, ask, clearGn, closeGn, coach, code, day, front, lead, newKey, openGn, pool, putKid, TODAY, verona, type Reply } from './gn-desk.ts';
+import { handleStaffContacts } from '../src/family-contacts.ts';
+import { guardPagePickup } from '../src/gn-kids.ts';
+import { replaceContacts } from '../src/profiles.ts';
+import { addDate, addStudent, ask, both, clearGn, closeGn, coach, code, day, front, history, lead, newKey, openGn, pool, putKid, TODAY, verona, type Reply } from './gn-desk.ts';
 
 before(() => openGn('crm_gn_visits'));
 after(closeGn);
@@ -11,6 +14,7 @@ const lines = async () => (await pool.query(`select *, on_day::text as on_day fr
 const here = (spotId: string, who = front, now?: Date) => ask(who, 'POST', 'visits', { program: 'session', spotId }, now);
 const left = (id: string, name: string, who = front, over: Record<string, unknown> = {}) => ask(who, 'POST', `visits/${id}/left`, { name, ...over });
 const words = (reply: Reply) => reply.body.error?.message;
+const said = (reply: Reply) => code(reply).filter(Boolean).join();
 
 async function kidHere(over: Record<string, unknown> = {}): Promise<{ id: string; kidId: string; spotId: string; session: string }> {
   const session = await addDate();
@@ -86,8 +90,9 @@ test('a parent whose name is close to one on the "may NOT" list is asked for an 
   await clearGn();
   // Somebody who is not on the list needs both: the ID and the parent.
   const { id } = await kidHere({ may_not: JSON.stringify([{ name: 'Bob Sample', note: '' }]) });
-  assert.deepEqual(code(await left(id, 'Robert Sample', front, { isNot: ['Bob Sample'] })), [409, 'not_on_list']);
-  assert.equal((await left(id, 'Robert Sample', front, { isNot: ['Bob Sample'], parentSaidYes: true })).status, 200);
+  assert.deepEqual(code(await left(id, 'Robert Sample', front, { isNot: ['Bob Sample'], idName: 'Robert Sample' })), [409, 'not_on_list']);
+  assert.deepEqual(code(await left(id, 'Robert Sample', front, { isNot: ['Bob Sample'], parentSaidYes: true })), [409, 'check_id']);
+  assert.equal((await left(id, 'Robert Sample', front, { isNot: ['Bob Sample'], idName: 'Robert Sample', parentSaidYes: true })).status, 200);
 });
 
 test('a parent who is also on the "may NOT" list is marked wherever the name is', async () => {
@@ -97,13 +102,67 @@ test('a parent who is also on the "may NOT" list is marked wherever the name is'
 });
 
 test('somebody who is not on the list needs a yes from the parent, and that is saved', async () => {
-  const { id } = await kidHere();
+  const { id } = await kidHere({ may_not: '[]' });
   assert.deepEqual(code(await left(id, 'Kim')), [400, 'bad_name']);
   assert.deepEqual(code(await left(id, '')), [400, 'bad_name']);
   const asked = await left(id, 'Kim Test');
   assert.deepEqual([...code(asked), words(asked)], [409, 'not_on_list', 'Kim Test is not on Avery’s pickup list. Call the parent first.']);
   assert.equal((await lines())[0].left_at, null);
-  assert.equal((await left(id, 'Kim Test', front, { parentSaidYes: true })).body.visit.how, 'parent_said_yes');
+  const { visit } = (await left(id, 'Kim Test', front, { parentSaidYes: true })).body;
+  assert.deepEqual([visit.how, visit.idName, visit.idChecked], ['parent_said_yes', null, []]);
+});
+
+/** Two ways to write one name, or to say it. No comparing finds them all. */
+const TWO_WAYS = [['Kim Lee', 'Kim Li'], ['Kim Lee', 'Kim Ly'], ['Pat Vue', 'Pat Wu'], ['Pat Cole', 'Pat Kohl'], ['Sarah Allen', 'Sara Alan'], ['Christina Olson', 'Kristina Olsen'], ['Shawn Smith', 'Sean Smyth'], ['Kaitlyn Meyer', 'Caitlin Meier'],
+  ['Robert Smith', 'Bob Smyth'], ['William Miller', 'Bill Miler'], ['Kim Le', 'Lee Kim'], ['Pat Le', 'Pat E'], ['Pat Example', 'Dana Test']];
+
+test('while somebody may NOT pick up a child, everybody who is not on file needs a photo ID, whatever the name is', async () => {
+  for (const [listed, person] of TWO_WAYS) {
+    await clearGn();
+    const { id } = await kidHere({ may_not: JSON.stringify([{ name: listed, note: '' }]) });
+    for (const over of [{}, { parentSaidYes: true }, { parentSaidYes: true, idName: '  ' }]) {
+      const asked = await left(id, person, front, over);
+      assert.deepEqual([...code(asked), words(asked), asked.body.needId], [409, 'check_id', 'Somebody may NOT pick up Avery. Look at this person’s photo ID first.', true], person);
+    }
+    // The ID has the name on the list: nobody gets past that, also not by typing the other name first.
+    for (const typed of [person, listed]) assert.deepEqual(code(await left(id, typed, front, { parentSaidYes: true, idName: listed, isNot: [listed] })), [409, 'may_not_pick_up'], listed);
+    assert.deepEqual(code(await left(id, person, front, { parentSaidYes: true, idName: 'Robin Park' })), [400, 'bad_name']);
+    assert.deepEqual(code(await left(id, person, front, { idName: person })), [409, 'not_on_list']);
+    assert.equal((await lines())[0].left_at, null);
+    const gone = await left(id, person, front, { parentSaidYes: true, idName: person });
+    assert.deepEqual([gone.status, gone.body.visit?.how, gone.body.visit?.idName], [200, 'parent_said_yes', person], JSON.stringify(gone.body));
+    const [line] = await lines();
+    assert.deepEqual([line.id_name, line.released_by, line.picked_up_by], [person, 'front@example.test', person]);
+  }
+});
+
+test('a parent on file and somebody on the pickup list need no ID while another person is on the "may NOT" list', async () => {
+  for (const [person, how] of [['Jordan Sample', 'parent'], ['Casey Sample', 'pickup']]) {
+    await clearGn();
+    const { visit } = (await left((await kidHere()).id, person)).body;
+    assert.deepEqual([visit?.how, visit?.idName], [how, null], person);
+  }
+});
+
+test('a name on another entry of the child, also one this login cannot open, asks everybody else for an ID', async () => {
+  const { id } = await kidHere({ may_not: '[]' });
+  const other = await putKid(await addDate({ locationId: 'goninjaV' }), { location_id: 'goninjaV', first_name: 'Avery', may_not: JSON.stringify([{ name: 'Pat Example', note: '' }]) });
+  const kim = (over: Record<string, unknown>) => left(id, 'Kim Test', front, { parentSaidYes: true, ...over });
+  assert.deepEqual(code(await kim({})), [409, 'check_id']);
+  assert.deepEqual(code(await left(id, 'Pat Example', front, { parentSaidYes: true, idName: 'Pat Example' })), [409, 'may_not_pick_up']);
+  assert.equal((await kim({ idName: 'Kim Test' })).body.visit?.idName, 'Kim Test');
+  // Staff said it is another child: then nothing more is asked.
+  await ask(front, 'POST', `visits/${id}/undo`, { what: 'left' });
+  await pool.query(`update gn_kids set not_same = array[(select kid_id from gn_visits where id = $1)] where id = $2`, [id, other.kidId]);
+  const open = (await lines()).find(line => !line.undone_at)!.id;
+  assert.equal((await left(open, 'Kim Test', front, { parentSaidYes: true })).status, 200);
+});
+
+test('the words say "the same last name" only when it is', async () => {
+  const { id } = await kidHere({ parent_name: 'Robert Sample-Test', pickup: JSON.stringify([{ name: 'Juan De Leon', phone: '', relation: 'Uncle' }, { name: 'Kim Sample', phone: '', relation: 'Aunt' }]), may_not: JSON.stringify([{ name: 'Pat Sample', note: '' }, { name: 'Rosa De La Cruz', note: '' }]) });
+  assert.equal(words(await left(id, 'Kim Sample')), 'Pat Sample may NOT pick up Avery and has the same last name. Look at a photo ID. Is Kim Sample somebody else?');
+  assert.equal(words(await left(id, 'Robert Sample-Test')), 'Pat Sample may NOT pick up Avery and has a name that is partly the same. Look at a photo ID. Is Robert Sample-Test somebody else?');
+  assert.equal((await left(id, 'Juan De Leon')).status, 200);
 });
 
 test('undo keeps both lines, and only today', async () => {
@@ -281,8 +340,9 @@ test('one wrong letter, or a word in front of the name, does not let a barred pe
     assert.equal(put.status, 200, JSON.stringify(put.body));
     const asked = await left(id, person, front, { parentSaidYes: true });
     assert.deepEqual([...code(asked), asked.body.near], [409, 'may_not_pick_up', [listed]], person);
-    const gone = await left(id, person, front, { parentSaidYes: true, isNot: [listed] });
-    assert.deepEqual([gone.status, gone.body.visit?.idChecked], [200, [listed]]);
+    assert.deepEqual(code(await left(id, person, front, { parentSaidYes: true, isNot: [listed] })), [409, 'check_id']);
+    const gone = await left(id, person, front, { parentSaidYes: true, isNot: [listed], idName: person });
+    assert.deepEqual([gone.status, gone.body.visit?.idChecked, gone.body.visit?.idName], [200, [listed], person]);
   }
 });
 
@@ -311,6 +371,32 @@ test('Marc Parent, Son Tran and My Nguyen go on the "may NOT pick up" list after
   assert.deepEqual(code(await ask(lead, 'POST', 'kids', { memberId, version: null, mayNot: [{ name: 'Rowan parent', full: true }] })), [400, 'bad_name']);
 });
 
+test('a barred parent called Son, My, The, No, or Tia with the last name of the child goes on the list, and is stopped at the door', async () => {
+  for (const [name, last] of [['Son Nguyen', 'Nguyen'], ['My Nguyen', 'Nguyen'], ['The Nguyen', 'Nguyen'], ['Son Tran', 'Tran'], ['No Lee', 'Lee'], ['Tia Lopez', 'Lopez']]) {
+    await clearGn();
+    const { id, kidId } = await kidHere({ last_name: last, may_not: '[]', staff_changed_at: null });
+    const put = (over: Record<string, unknown>) => ask(lead, 'POST', 'kids', { kidId, version: null, mayNot: [{ name, ...over }] });
+    const asked = await put({});
+    assert.deepEqual([...code(asked), asked.body.ask], [409, 'is_full_name', name]);
+    assert.equal((await put({ full: true })).status, 200, name);
+    assert.deepEqual(code(await left(id, name, front, { parentSaidYes: true, idName: name })), [409, 'may_not_pick_up'], name);
+  }
+});
+
+test('Undo of a pickup and Take off, pressed at the same moment, never stop each other in the database', async () => {
+  const session = await addDate();
+  for (let round = 0; round < 15; round += 1) {
+    const { kidId, spotId } = await putKid(session, { last_name: 'Round' + 'abcdefghijklmno'[round] });
+    const { id } = (await here(spotId)).body.visit;
+    assert.equal((await left(id, 'Jordan Sample')).status, 200);
+    const { version } = (await ask(front, 'GET', `sessions/${session}`)).body.kids.find((row: any) => row.spotId === spotId);
+    const [undo, off] = await Promise.all([ask(front, 'POST', `visits/${id}/undo`, { what: 'left' }), ask(lead, 'POST', `spots/${spotId}/remove`, { version, reason: 'Went home' })]);
+    // One waits for the other, and is told in words.
+    assert.ok([['200', '409,still_here'], ['409,off_list', '200']].some(([a, b]) => a === said(undo) && b === said(off)), `${said(undo)} and ${said(off)}`);
+    assert.equal((await pool.query(`select 1 from gn_visits v where v.kid_id = $1 and v.undone_at is null and v.left_at is null and not exists (select 1 from gn_spots p where p.kid_id = v.kid_id and p.status = 'on')`, [kidId])).rowCount, 0);
+  }
+});
+
 test('a pickup of a child who was taken off the list cannot be undone, until the child is added again', async () => {
   const { id, kidId, spotId, session } = await kidHere();
   assert.equal((await left(id, 'Jordan Sample')).status, 200);
@@ -324,4 +410,149 @@ test('a pickup of a child who was taken off the list cannot be undone, until the
   assert.equal((await ask(front, 'POST', `sessions/${session}/kids`, { key: newKey(), kidId })).status, 201);
   assert.equal((await undo()).status, 200);
   assert.deepEqual((await ask(front, 'GET', `sessions/${session}`)).body.session.here, { in: 1, pickedUp: 0 });
+});
+
+const PAT = JSON.stringify([{ name: 'Pat Example', note: 'Court paper' }]);
+const onList = (name: string, over: Record<string, unknown> = {}) => JSON.stringify([{ name, phone: '', relation: '', ...over }]);
+
+test('"Dad" or "Mike" on file approves nobody while somebody may NOT pick up: the page asks for the name on the photo ID', async () => {
+  for (const [name, barred] of [['Dad', 'Pat Example'], ['Mike', 'Michael Example'], ['Bill', 'William Example'], ['Grandpa', 'Bill Example'], ['Grandpa Bill', 'Pat Example'], ['Uncle Mike', 'Pat Example'], ['Avery’s dad', 'Pat Example'], ['Mike E', 'Pat Test']]) {
+    for (const where of ['pickup', 'parent']) {
+      await clearGn();
+      const { id, session } = await kidHere({ may_not: JSON.stringify([{ name: barred, note: '' }]), ...(where === 'pickup' ? { pickup: onList(name) } : { parent_name: name }) });
+      const { kid } = (await ask(front, 'GET', `sessions/${session}`)).body.kids[0];
+      assert.equal((where === 'pickup' ? kid.pickup : kid.parents)[0].askId, 'no_name', name);
+      for (const over of [{}, { parentSaidYes: true }]) {
+        const asked = await left(id, name, front, over);
+        assert.deepEqual([...code(asked), asked.body.needId, asked.body.noName], [409, 'check_id', true, true], name);
+        assert.equal(words(asked), `Somebody may NOT pick up Avery, and “${name}” does not say who this is. Look at this person’s photo ID first.`);
+      }
+      // "Dad" is not a name on a photo ID either, and the barred person is still stopped.
+      assert.equal((await left(id, name, front, { parentSaidYes: true, idName: name })).status, name === 'Mike E' ? 200 : 400, name);
+      if (name === 'Mike E') continue;
+      assert.deepEqual(code(await left(id, barred, front, { parentSaidYes: true, idName: barred })), [409, 'may_not_pick_up']);
+      assert.deepEqual(code(await left(id, 'Robin Park', front, { idName: 'Robin Park' })), [409, 'not_on_list']);
+      const { visit } = (await left(id, 'Robin Park', front, { parentSaidYes: true, idName: 'Robin Park' })).body;
+      assert.deepEqual([visit.how, visit.idName], ['parent_said_yes', 'Robin Park']);
+    }
+  }
+  // With nobody barred nothing is different.
+  for (const over of [{ pickup: onList('Dad') }, { parent_name: 'Dad' }, { pickup: onList('Dad', { by: 'front@example.test', at: new Date().toISOString() }) }]) {
+    await clearGn();
+    const { id, session } = await kidHere({ may_not: '[]', ...over });
+    const { kid } = (await ask(front, 'GET', `sessions/${session}`)).body.kids[0];
+    for (const person of [...kid.parents, ...kid.pickup]) assert.deepEqual([person.askId, person.added], [undefined, undefined]);
+    assert.deepEqual((await left(id, 'Dad')).body.visit?.idName, null);
+  }
+});
+
+test('a name that can be a word too, like Marc Parent or Mike Cousin, needs the ID once and no yes from the parent', async () => {
+  for (const name of ['Marc Parent', 'Mike Cousin', 'My Nguyen']) {
+    await clearGn();
+    const { id } = await kidHere({ pickup: onList(name) });
+    assert.deepEqual(code(await left(id, name)), [409, 'check_id'], name);
+    const { visit } = (await left(id, name, front, { idName: name })).body;
+    assert.deepEqual([visit?.how, visit?.idName], ['pickup', name]);
+  }
+});
+
+test('while somebody may NOT pick up, a coach cannot add or rename anybody on the pickup list, and can change a phone number', async () => {
+  const { kidId, id } = await kidHere({ may_not: JSON.stringify([{ name: 'Kim Lee', note: '' }]), staff_changed_at: null });
+  const casey = { name: 'Casey Sample', phone: '', relation: 'Aunt' };
+  const put = (who: typeof coach, pickup: unknown[], version: unknown = null, over = {}) => ask(who, 'POST', 'kids', { kidId, version, pickup, ...over });
+  for (const pickup of [[casey, { name: 'Kim Li' }], [{ ...casey, name: 'Kim Li' }], [{ ...casey, name: 'Casey' }]]) {
+    const no = await put(coach, pickup);
+    assert.deepEqual([...code(no), words(no)], [403, 'forbidden', 'Somebody may NOT pick up this child. Only the front desk can add a person or change a name on the pickup list. Nothing was saved.']);
+  }
+  assert.deepEqual(code(await left(id, 'Kim Li', coach, { parentSaidYes: true })), [409, 'check_id']);
+  const phone = await put(coach, [{ ...casey, phone: '5550100112' }]);
+  assert.deepEqual([phone.status, phone.body.kid?.pickup[0].phone, phone.body.kid?.pickup[0].added], [200, '(555) 010-0112', undefined], JSON.stringify(phone.body));
+  assert.equal((await put(front, [casey, { name: 'Kim Li' }], phone.body.kid.version)).status, 200);
+  // A name that goes on "May NOT" in the same save counts, and so does one on another entry of the child.
+  await clearGn();
+  const free = await putKid(await addDate(), { first_name: 'Blake', staff_changed_at: null });
+  assert.deepEqual(code(await ask(coach, 'POST', 'kids', { kidId: free.kidId, version: null, pickup: [{ name: 'Kim Li' }], mayNot: [{ name: 'Kim Lee' }] })), [403, 'forbidden']);
+  await putKid(await addDate({ locationId: 'goninjaV' }), { location_id: 'goninjaV', first_name: 'Blake', may_not: PAT });
+  assert.deepEqual(code(await ask(coach, 'POST', 'kids', { kidId: free.kidId, version: null, pickup: [{ name: 'Kim Li' }] })), [403, 'forbidden']);
+  // With nobody barred a coach can, as before.
+  await clearGn();
+  const open = await putKid(await addDate(), { first_name: 'Cleo', staff_changed_at: null });
+  assert.equal((await ask(coach, 'POST', 'kids', { kidId: open.kidId, version: null, pickup: [{ name: 'Kim Li' }] })).status, 200);
+});
+
+test('somebody put on the pickup list today needs the photo ID today, not the next day, and who added them is shown', async () => {
+  const { kidId, id, session, spotId } = await kidHere({ staff_changed_at: null });
+  const casey = { name: 'Casey Sample', phone: '', relation: 'Aunt' };
+  const saved = await ask(front, 'POST', 'kids', { kidId, version: null, pickup: [casey, { name: 'Robin Park', relation: 'Neighbor' }] });
+  const [old, fresh] = saved.body.kid.pickup;
+  assert.deepEqual([old.added, old.askId, fresh.added.by, fresh.askId], [undefined, undefined, 'Sam Test', 'new']);
+  const asked = await left(id, 'Robin Park', lead, { parentSaidYes: true });
+  assert.deepEqual([...code(asked), words(asked), asked.body.noName], [409, 'check_id', 'Somebody may NOT pick up Avery, and Robin Park was put on file today. Look at this person’s photo ID first.', undefined]);
+  // A new phone number by somebody else keeps who added the name. The history has it too.
+  const phone = await ask(lead, 'POST', 'kids', { kidId, version: saved.body.kid.version, pickup: [casey, { name: 'Robin Park', phone: '5550100112', relation: 'Neighbor' }] });
+  assert.deepEqual(phone.body.kid.pickup[1].added, fresh.added);
+  assert.equal((await history('gn_kid')).filter(row => row.text === 'Changed who can pick up.')[0].by, 'front@example.test');
+  const { visit } = (await left(id, 'Robin Park', front, { idName: 'Robin Park' })).body;
+  assert.deepEqual([visit.how, visit.idName], ['pickup', 'Robin Park']);
+  // Another name for the same person is a new name.
+  const renamed = await ask(lead, 'POST', 'kids', { kidId, version: phone.body.kid.version, pickup: [{ ...casey, name: 'Casey Test' }, { name: 'Robin Park', phone: '5550100112', relation: 'Neighbor' }] });
+  assert.deepEqual([renamed.body.kid.pickup[0].added.by, renamed.body.kid.pickup[0].askId], ['Alex Test', 'new']);
+  // The next day the list is the approval again.
+  await pool.query(`update gn_kids set pickup = (select jsonb_agg(x || jsonb_build_object('at', now() - interval '1 day')) from jsonb_array_elements(pickup) x) where id = $1`, [kidId]);
+  const { kid } = (await ask(front, 'GET', `sessions/${session}`)).body.kids[0];
+  assert.deepEqual([kid.pickup[1].askId, kid.pickup[1].added.by], [undefined, 'Sam Test']);
+  const back = await ask(front, 'POST', 'visits', { program: 'session', spotId, again: visit.id });
+  assert.equal((await left(back.body.visit.id, 'Robin Park')).body.visit?.idName, null);
+});
+
+test('a night that ends after midnight is one day: who was put on the list that evening still needs the ID', async () => {
+  const { kidId, id } = await kidHere({ staff_changed_at: null });
+  await pool.query(`update gn_kids set pickup = $2 where id = $1`, [kidId, onList('Robin Park', { by: 'front@example.test', at: new Date().toISOString() })]);
+  const late = new Date(Date.now() + 86_400_000);
+  // The next morning by the clock, for a child who came this evening.
+  await pool.query(`update gn_visits set arrived_at = $2 where id = $1`, [id, new Date(+late - 3_600_000)]);
+  assert.deepEqual(code(await ask(front, 'POST', `visits/${id}/left`, { name: 'Robin Park' }, late)), [409, 'check_id']);
+});
+
+test('a parent typed or renamed today needs the ID too, also after two entries were put together', async () => {
+  const { kidId, id } = await kidHere({ staff_changed_at: null });
+  const parent = await ask(front, 'POST', 'kids', { kidId, version: null, parentName: 'Robin Park' });
+  assert.deepEqual([parent.body.kid.parents[0].askId, parent.body.kid.parents[0].added.by], ['new', 'Sam Test']);
+  assert.deepEqual(code(await left(id, 'Robin Park', front, { parentSaidYes: true })), [409, 'check_id']);
+  // A new entry with another parent, put together with this one: that parent comes along, with the day.
+  const typed = { first: 'Avery', last: 'Sample', age: 7, parentName: 'Kim Li', parentPhone: '(555) 010-0155' };
+  const made = await ask(front, 'POST', `sessions/${await addDate()}/kids`, { key: newKey(), new: typed, sameChildOk: true });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  const joined = await ask(front, 'POST', 'kids/same', { one: { kidId }, other: { kidId: made.body.row.kid.kidId }, same: true });
+  assert.equal(joined.status, 200, JSON.stringify(joined.body));
+  const kim = [...joined.body.kid.pickup, ...joined.body.kid.parents].find((one: any) => one.name === 'Kim Li');
+  assert.deepEqual([kim.askId, kim.added.by], ['new', 'Sam Test']);
+  assert.deepEqual(code(await left(id, 'Kim Li')), [409, 'check_id']);
+});
+
+test('the pickup names of the student page follow the same rule: today’s needs the ID, a coach or a parent cannot add one, and a parent is not told why', async () => {
+  const { memberId, familyId } = await addStudent({ first: 'Avery' });
+  const checked = await ask(front, 'POST', 'visits', { program: 'after_school', memberId });
+  const pickup = (firstName: string, lastName: string) => ({ kind: 'pickup', firstName, lastName, memberId });
+  const put = (who: any, contacts: unknown[]) => replaceContacts(pool as any, who, familyId, { contacts }).then(() => 'saved', (err: any) => `${err.status} ${err.message}`);
+  const coachHere = { ...coach, locationIds: ['goninjaW'] };
+  assert.equal(await put(coachHere, [pickup('Casey', 'Sample')]), 'saved');
+  await pool.query(`update gn_kids set may_not = $2 where id = $1`, [checked.body.kidId, PAT]);
+  assert.match(await put(coachHere, [pickup('Casey', 'Sample'), pickup('Kim', 'Li')]), /^403 Somebody may NOT pick up this child\. Only the front desk/);
+  assert.equal(await put(coachHere, [pickup('Casey', 'Sample')]), 'saved');
+  assert.equal(await put(both, [pickup('Casey', 'Sample'), pickup('Robin', 'Park')]), 'saved');
+  const edit = async (who: any, firstName: string) => { const contact = (await pool.query(`select id from member_contacts where first_name = 'Casey'`)).rows[0].id; return handleStaffContacts({ method: 'PATCH', parts: ['v1', 'desk', 'members', memberId, 'contacts', contact], actor: who, body: { firstName, phone: '6085550112' }, pool: pool as any }).then(() => 'saved', (err: any) => err.status); };
+  assert.deepEqual([await edit(coachHere, 'Kim'), await edit(coachHere, 'Casey')], [403, 'saved']);
+  const family = { ...coach, role: 'guardian', platformRole: 'family', familyIds: [familyId], locationIds: [] } as any;
+  const said = await guardPagePickup(pool as any, family, familyId, [{ name: 'Kim Li', memberId }]).then(() => '', (err: any) => err.message);
+  assert.equal(said, 'Ask the front desk to change who can pick up. Nothing was saved.');
+  assert.deepEqual(code(await left(checked.body.visit.id, 'Robin Park')), [409, 'check_id']);
+  await pool.query(`update member_contacts set updated_at = now() - interval '2 days'`);
+  assert.equal((await left(checked.body.visit.id, 'Robin Park')).status, 200);
+  // A lead gave the parent on the student page another name today.
+  await ask(front, 'POST', `visits/${checked.body.visit.id}/undo`, { what: 'left' });
+  const open = (await lines()).find(line => !line.undone_at)!.id;
+  await pool.query(`insert into profile_audit (actor_email, actor_role, actor_kind, action, entity_type, entity_id, family_id, field, old_value, new_value) select 'lead@example.test', 'staff', 'staff', 'guardian.edit', 'guardian', guardian_id, family_id, 'firstName', 'Lou', 'Jordan' from guardian_families where family_id = $1`, [familyId]);
+  assert.deepEqual(code(await left(open, 'Jordan Sample')), [409, 'check_id']);
+  assert.equal((await left(open, 'Jordan Sample', front, { idName: 'Jordan Sample' })).body.visit?.how, 'parent');
 });

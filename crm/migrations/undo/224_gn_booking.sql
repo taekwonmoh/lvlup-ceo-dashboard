@@ -78,7 +78,7 @@ begin
   if kind is not null then also := also || (kind || concat_ws(' ', g.parent_name, g.parent_phone, g.parent_email)); end if;
   -- A parent on file could always pick up, so that stays true.
   if g.parent_name is not null and not one_parent and not (replace(gn_name(g.parent_name), ' ', '') = any (names)) then
-    more := jsonb_build_array(jsonb_build_object('name', g.parent_name, 'phone', coalesce(g.parent_phone, ''), 'relation', 'Parent'));
+    more := jsonb_build_array(jsonb_strip_nulls(jsonb_build_object('name', g.parent_name, 'phone', coalesce(g.parent_phone, ''), 'relation', 'Parent', 'by', g.parent_by, 'at', g.parent_at)));
   end if;
   if (g.emergency_name is not null or g.emergency_phone is not null) and (k.emergency_name is not null or k.emergency_phone is not null)
      and (g.emergency_name, g.emergency_phone) is distinct from (k.emergency_name, k.emergency_phone) then
@@ -99,6 +99,7 @@ begin
     may_not = k.may_not || coalesce((select jsonb_agg(x) from jsonb_array_elements(g.may_not) x where not (k.may_not @> jsonb_build_array(x))), '[]'),
     birth_date = coalesce(k.birth_date, g.birth_date), age = coalesce(k.age, g.age),
     parent_name = case when one_parent then coalesce(k.parent_name, g.parent_name) else k.parent_name end,
+    parent_by = case when one_parent and k.parent_name is null then g.parent_by else k.parent_by end, parent_at = case when one_parent and k.parent_name is null then g.parent_at else k.parent_at end,
     parent_phone = case when one_parent then coalesce(k.parent_phone, g.parent_phone) else k.parent_phone end,
     parent_email = case when one_parent then coalesce(k.parent_email, g.parent_email) else k.parent_email end,
     emergency_name = case when k.emergency_name is null and k.emergency_phone is null then g.emergency_name else k.emergency_name end,

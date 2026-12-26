@@ -80,6 +80,8 @@ async function watch(week: string, who = stranger) {
   while (!done) {
     const now = await left(), order = await ask('', 'GET', `${BASE}/orders/${key}`);
     if (seen.length && now === usual && !freed) freed = Date.now() - start;
+    // The spot was freed between the two questions. The next round says what is true.
+    if (await left() !== now) continue;
     const line = `${now - usual} ${order.status} ${order.body.status ?? order.body.error?.code}`;
     if (order.status !== 404 && seen.at(-1) !== line) seen.push(line);
     await new Promise(resolve => setTimeout(resolve, 10));
@@ -351,4 +353,20 @@ test('another child after all: the answers of the family count then, and not ove
   const now = (await rowOf(week, 'Casey')).kid;
   assert.deepEqual([now.pickup, now.emergency[0].name, now.told.map((row: any) => [names(row.pickup), row.emergency?.name, row.payer])], [[], 'Dana Desk', [[['Vee Colt'], 'Pat Sample', null]]]);
   assert.equal((await childOnPage(familyCode(paid))).youCanPickUp, true);
+});
+
+test('somebody may NOT pick up the child: a pickup name the family adds later waits for a call, and one from the first booking needs a photo ID the same day', async () => {
+  const id = await addWeek({ from: 1 }), care = { ...kid([]).care, mayNot: [{ name: 'Kai Sample', note: '' }] };
+  const link = familyCode(await pay({ children: [kid([id], { care })] })), page = await childOnPage(link);
+  const added = await saveAs(link, page, { pickup: [...page.answers.pickup, { name: 'Lee Test', phone: '608-555-0171', relation: 'Neighbor' }] });
+  assert.deepEqual(added.body.children[0].who.pickup.map((one: any) => [one.name, one.counts]), [['Pat Sample', true], ['Lee Test', false]]);
+  const [look] = (await attention()).told;
+  assert.deepEqual([look.child, look.pickup.map((one: any) => one.name)], ['Riley Sample', ['Lee Test']]);
+  const { kid: shown } = await rowOf(id);
+  assert.deepEqual(shown.pickup.map((one: any) => [one.name, one.askId, one.added.by]), [['Pat Sample', 'new', 'Online']]);
+  // Saved again without a change: asked once, and nothing else moves.
+  assert.equal((await saveAs(link, await childOnPage(link), {})).status, 200);
+  assert.equal((await attention()).told.length, 1);
+  assert.equal((await ask(front, 'POST', `${STAFF}/told/${look.orderKidId}`, { version: look.version, use: ['pickup'], asked: true })).status, 200);
+  assert.deepEqual((await childOnPage(link)).who.pickup.map((one: any) => one.counts), [true, true]);
 });

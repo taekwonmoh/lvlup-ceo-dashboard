@@ -141,7 +141,26 @@ test('what is not a name is refused, a real name that looks like it is asked abo
 });
 
 test('the child\'s own name with a word for who it is stops nobody, and a father with the child\'s name is a name', () => {
-  for (const no of ['Avery parent', 'Avery Sample parent', 'Averys parent', 'Avery’s parent', 'Avery papa', 'Parent Avery']) assert.equal(isFullName(no, 'Avery Sample'), false, no);
-  assert.equal(fullNameKind('Avery Sample', 'Avery Sample'), 'yes');
-  for (const name of ['Marc Parent', 'Avery Parent']) assert.equal(isFullName(name, 'Avery Parent'), true, name);
+  for (const no of ['Avery parent', 'Avery Sample parent', 'Averys parent', 'Avery’s parent', 'Avery papa', 'Parent Avery', 'Sample parent', 'My Avery']) assert.equal(isFullName(no, 'Avery', 'Sample'), false, no);
+  assert.equal(fullNameKind('Avery Sample', 'Avery', 'Sample'), 'yes');
+  for (const name of ['Marc Parent', 'Avery Parent']) assert.equal(isFullName(name, 'Avery', 'Parent'), true, name);
+});
+
+test('Son, My, The, No, or Tia with the last name of the child is a name, and is asked about like for any other child', () => {
+  for (const [name, last] of [['Son Nguyen', 'Nguyen'], ['My Nguyen', 'Nguyen'], ['The Nguyen', 'Nguyen'], ['Nguyen, Son', 'Nguyen'], ['Son Tran', 'Tran'], ['No Lee', 'Lee'], ['Tia Lopez', 'Lopez']]) {
+    assert.equal(fullNameKind(name, 'Avery', last), 'ask', name);
+    assert.equal(fullNameKind(name, 'Avery', 'Test'), 'ask', name);
+  }
+  // A child called Son, and the father with the same name.
+  assert.equal(fullNameKind('Son Nguyen', 'Son', 'Nguyen'), 'ask');
+  assert.equal(fullNameKind('My Nguyen', 'Son', 'Nguyen'), 'ask');
+  for (const no of ['Nguyen parent', 'The Nguyen parent', 'Nguyen family', 'Son Avery']) assert.equal(fullNameKind(no, 'Avery', 'Nguyen'), 'no', no);
+});
+
+test('De, La, or Van in both last names is not one last name', () => {
+  for (const [person, listed] of [['Juan De Leon', 'Rosa De La Cruz'], ['Ana De Luna', 'Rosa De La Cruz'], ['Pat Van Buren', 'Pat Van Dyke'], ['Pat De Soto', 'Pat De Luna'], ['Ana De La Rosa', 'Ana De La Cruz'], ['Pat Del Rio', 'Pat Del Toro']]) {
+    assert.equal(closeTo(person, listed), null, person);
+    assert.equal(closeTo(listed, person), null, listed);
+  }
+  for (const [person, listed, near] of [['Juan Cruz', 'Rosa De La Cruz', 'family'], ['Juan De La Cruz', 'Rosa Dela Cruz', 'family'], ['Pat Van Dyck', 'Pat Van Dyke', 'close'], ['Jo Van Dyke', 'Pat Vandyke', 'family'], ['Kim Van', 'Son Van', 'family'], ['Pat Van', 'Pat Van Dyke', 'same']]) assert.equal(closeTo(person, listed), near, person);
 });

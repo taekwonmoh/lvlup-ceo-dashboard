@@ -423,7 +423,8 @@ test('“Dad” may NOT pick up: refused on the website, the private page, and t
     assert.match(stop.body.error.message, /nobody wrote the full name\. Look at a photo ID and call the parent/);
   }
   assert.deepEqual(code(await leave(visit, 'Dad', { isNot: ['Dad'] })), [409, 'may_not_pick_up']);
-  const out = await leave(visit, 'Jordan Sample', { isNot: ['Dad'] });
+  assert.deepEqual([...code(await leave(visit, 'Jordan Sample', { isNot: ['Dad'] }))], [409, 'check_id'], 'put on file today, so the name on the ID is needed too');
+  const out = await leave(visit, 'Jordan Sample', { isNot: ['Dad'], idName: 'Jordan Sample' });
   assert.deepEqual([out.status, out.body.visit.how, out.body.visit.idChecked], [200, 'parent', ['Dad']]);
 });
 
