@@ -143,9 +143,11 @@ test('ending a membership later says they stay active until then', async () => {
   assert.match(page.text(), /Ends [^·]*Jan(uary)? 31/);
 });
 
-test('the phone Compose button stays off pages with their own buttons', async () => {
-  assert.match((await desk('#today', undefined, 375)).html(), /class="compose-fab"/);
-  for (const hash of ['#pos', '#settings', '#billing', '#events', '#waivers', '#door']) assert.doesNotMatch((await desk(hash, undefined, 375)).html(), /class="compose-fab"/, hash);
+test('no floating Compose button covers a phone page. A new message starts from the menu', async () => {
+  const page = await desk('#today', undefined, 375);
+  await page.click('more');
+  assert.match(page.html(), /class="sheet more-sheet"[\s\S]*data-act="compose-open">New message/);
+  for (const hash of ['#today', '#members', '#pos', '#settings', '#billing', '#events', '#waivers', '#door']) assert.doesNotMatch((await desk(hash, undefined, 375)).html(), /class="compose-fab"/, hash);
 });
 
 test('the waiver page names the school it counts', async () => {

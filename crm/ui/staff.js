@@ -637,11 +637,13 @@
       ? '<button type="button" class="school-gear" data-act="people-view" data-view="settings" aria-label="Settings" title="Settings">' +
         '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg><span>Settings</span></button>'
       : '';
-    return '<div class="school-bar"><label for="school-scope">School<select id="school-scope">' + options.map(function (row) {
+    return '<div class="school-bar"><label for="school-scope"><span class="bar-word">School</span><select id="school-scope">' + options.map(function (row) {
       return '<option value="' + esc(row.id) + '"' + (row.id === current ? ' selected' : '') + '>' + esc(row.name) + '</option>';
     }).join('') + '</select></label>' +
-      '<button type="button" class="cmd-launch" data-act="cmd-open" aria-keyshortcuts="/ Control+K Meta+K"><span>Find a student or a page</span><kbd>/</kbd></button>' +
-      classic + composeHeaderBtn() + gear + '</div>';
+      '<button type="button" class="cmd-launch" data-act="cmd-open" aria-keyshortcuts="/ Control+K Meta+K"><svg class="ico find-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4"></path></svg><span class="find-long">Find a student or a page</span><span class="find-short" aria-hidden="true">Find</span><kbd>/</kbd></button>' +
+      classic + composeHeaderBtn() + gear +
+      // A phone has one row: the school, Find, and this. The dashboard link, Settings and New message are in the menu.
+      (liveDesk() ? '<button type="button" class="bar-menu" data-act="more" aria-label="Menu" aria-expanded="' + (ui.moreOpen ? 'true' : 'false') + '"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"></path></svg></button>' : '') + '</div>';
   }
 
   function mq(query) {
@@ -795,7 +797,7 @@
     }
     var pmTyped = ui.pmSheet ? readPaymentFields() : null;
     document.getElementById('app').innerHTML =
-      uiLib.header('staff') +
+      (liveDesk() ? uiLib.header('staff').replace('class="utility"', 'class="utility desk-title"') : uiLib.header('staff')) +
       schoolBar() +
       '<div class="desk">' + staffRail() + '<main class="desk-main">' +
       uiLib.toast(ui.toast) + checkInCard('page') +
@@ -1505,13 +1507,16 @@
       }).join('');
     }).join('');
     var leadsOn = ui.tab === 'people' && ui.peopleView === 'pipeline' && (ui.pipelineBucket || 'leads') === 'leads';
-    return '<div class="sheet more-sheet"><button type="button" class="sheet-back" data-act="more-off" aria-label="Close"></button><div class="panel" role="dialog" aria-label="More"><h2>More</h2><p class="lede">' + (liveDesk() ? (can('pos') && can('billing') && can('messaging') ? 'Sell something, check a failed card, or send a message.' : 'Every other page.') : 'Clock in, sell something, check a failed card, or send a message.') + '</p>' + clockLink('big') +
+    return '<div class="sheet more-sheet"><button type="button" class="sheet-back" data-act="more-off" aria-label="Close"></button><div class="panel" role="dialog" aria-label="More"><h2>More</h2><p class="lede">' + (liveDesk() ? (can('pos') && can('billing') && can('messaging') ? 'Sell something, check a failed card, or send a message.' : 'Every other page.') : 'Clock in, sell something, check a failed card, or send a message.') + '</p>' +
+      (liveDesk() && can('messaging') ? '<button type="button" class="big" data-act="compose-open">New message</button>' : '') + clockLink('big') +
       '<p class="rail-label">Members</p>' +
       '<button type="button" class="big' + (leadsOn ? ' primary' : '') + '" data-act="member-stage" data-stage="leads">Leads' + countBadge(pipelineCounts().leads) + '</button>' +
       (pageReady('people', 'legacy') ? '<button type="button" class="big' + (ui.tab === 'people' && ui.peopleView === 'legacy' ? ' primary' : '') + '" data-act="people-view" data-view="legacy">Legacy roster</button>' : '') +
       body +
       (seesDoing() ? '<button type="button" class="big" data-act="cmd-go" data-kind="page" data-tab="money" data-hash="#doing" data-money="doing">How we are doing</button>' : '') +
-      '<button type="button" class="big' + (ui.tab === 'waivers' ? ' primary' : '') + '" data-act="tab" data-tab="waivers">' + (liveDesk() ? 'Waivers' : 'Waiver rules') + '</button></div></div>';
+      '<button type="button" class="big' + (ui.tab === 'waivers' ? ' primary' : '') + '" data-act="tab" data-tab="waivers">' + (liveDesk() ? 'Waivers' : 'Waiver rules') + '</button>' +
+      (liveDesk() && canOpenSettings() ? '<button type="button" class="big' + (ui.tab === 'people' && ui.peopleView === 'settings' ? ' primary' : '') + '" data-act="people-view" data-view="settings">Settings</button>' : '') +
+      (liveDesk() ? classicDashLink().replace('class="classic-dash"', 'class="big"') : '') + '</div></div>';
   }
 
   function cmdPages() {
@@ -7332,7 +7337,8 @@
   }
 
   function composeFab() {
-    if (!can('messaging') || (liveDesk() && !composeFits())) return '';
+    if (liveDesk()) return ''; // it covered names and buttons. The menu, a student, a class and Messages each have their own.
+    if (!can('messaging')) return '';
     if (ui.tab === 'inbox' && ui.inboxView === 'family' && ui.center && ui.center.open) return ''; // it would cover the reply box
     if (ui.composeOpen) return '';
     return '<button type="button" class="compose-fab" data-act="compose-open" aria-label="Compose">' +
@@ -10729,6 +10735,7 @@
       return;
     }
     if (act === 'hq-goto') {
+        ui.moreOpen = false;
       var target = el.getAttribute('data-target') || '';
       if (target === 'proshop' && window.CrmFloorDesk) {
         ui.tab = 'floor';

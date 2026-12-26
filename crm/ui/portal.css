@@ -4515,3 +4515,44 @@ button.mc-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .fam-hold-email { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
 .fam-hold-address { user-select: all; -webkit-user-select: all; overflow-wrap: anywhere; }
 .fam-hold-email .textbtn { min-height: 44px; }
+
+/* The live desk's top. The school row sticks right under the title, with no gap. A phone has no title row. The bottom bar covers less without a floating button, so the page ends sooner. */
+.find-ico, .find-short, .bar-menu { display: none; }
+body[data-app="staff"] .utility.desk-title { height: calc(44px + env(safe-area-inset-top)); padding-top: env(safe-area-inset-top); }
+body[data-app="staff"] .desk-title + .school-bar { top: calc(44px + env(safe-area-inset-top)); }
+body[data-app="staff"] .ci-who { display: flex; flex-direction: column; justify-content: center; align-items: flex-start; min-height: 44px; }
+@media (min-width: 768px) and (max-width: 1180px) {
+  body[data-app="staff"] .utility.desk-title { height: calc(52px + env(safe-area-inset-top)); }
+  body[data-app="staff"] .desk-title + .school-bar { top: calc(52px + env(safe-area-inset-top)); }
+}
+@media (min-width: 1181px) {
+  body[data-app="staff"]:not(.has-new-version) .desk-title ~ .desk .rail { top: 97px; max-height: calc(100vh - 97px); }
+}
+@media (min-width: 768px) and (max-width: 960px) {
+  body[data-app="staff"] .desk-title + .school-bar .compose-header-btn { display: inline-flex; min-width: 44px; margin-left: 0; padding: 0 12px; }
+  body[data-app="staff"] .desk-title + .school-bar .compose-header-btn span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+}
+@media (max-width: 960px) {
+  body[data-app="staff"] .school-bar ~ .desk .desk-main { padding-bottom: calc(100px + env(safe-area-inset-bottom, 0px)); }
+}
+@media (max-width: 767px) {
+  body[data-app="staff"] .utility.desk-title { display: none; }
+  body[data-app="staff"] .desk-title + .school-bar { top: 0; flex-wrap: nowrap; gap: 8px; padding: calc(6px + env(safe-area-inset-top)) 10px 6px; }
+  body[data-app="staff"] .desk-title + .school-bar label { flex: 1 1 60%; width: auto; min-width: 0; }
+  body[data-app="staff"] .desk-title + .school-bar select { width: 100%; min-width: 0; text-overflow: ellipsis; }
+  .desk-title + .school-bar .bar-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  body[data-app="staff"] .desk-title + .school-bar .cmd-launch { flex: 1 1 40%; justify-content: center; gap: 8px; }
+  .desk-title + .school-bar .find-ico { display: block; width: 18px; height: 18px; flex: none; }
+  .desk-title + .school-bar .find-short { display: inline; }
+  .desk-title + .school-bar :is(.find-long, kbd, .classic-dash, .compose-header-btn, .school-gear) { display: none; }
+  .desk-title + .school-bar .bar-menu { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 44px; height: 44px; padding: 0; border: 1px solid var(--silver-2); border-radius: 12px; background: #ffffff; color: #101620; }
+  .desk-title + .school-bar .bar-menu .ico { width: 22px; height: 22px; }
+  body[data-app="staff"] .desk-title ~ .desk .week-day h3 { top: calc(56px + env(safe-area-inset-top)); }
+  body[data-app="staff"].has-new-version .desk-title + .school-bar { top: 56px; }
+  body[data-app="staff"].has-new-version .desk-title ~ .desk .week-day h3 { top: 112px; }
+}
+@media (min-width: 768px) and (max-width: 900px) {
+  body[data-app="staff"].has-new-version .desk-title + .school-bar { top: 108px; }
+  body[data-app="staff"] .desk-title ~ .desk .week-day h3 { top: 112px; }
+  body[data-app="staff"].has-new-version .desk-title ~ .desk .week-day h3 { top: 168px; }
+}
