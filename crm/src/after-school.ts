@@ -94,7 +94,7 @@ export async function afterSchool(ctx: Ctx): Promise<Answer> {
     body: {
       locationId: AFTER_SCHOOL_AT, on, camp, canCheckIn: on === today, count: kids.filter(kid => !kid.startsLater).length,
       here: lines.filter(visit => !visit.leftAt).length, pickedUp: lines.filter(visit => visit.leftAt).length,
-      may: { facts: true, same: isDesk(actor), takeOffMayNot: isManager(actor), money }, kids,
+      may: { facts: true, same: isDesk(actor), takeOffMayNot: isManager(actor), pickupNames: isDesk(actor), money }, kids,
     },
   };
 }

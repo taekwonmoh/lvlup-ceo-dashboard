@@ -226,5 +226,7 @@ export function fullNameKind(name: unknown, first: unknown = '', lastOf: unknown
   if (rest.length < 2 || !(parts.some(isName) || LOOKS.test(last))) return 'no';
   return parts.some((word, at) => !isName(word) && !(LOOKS.test(word) && at > 0)) ? 'ask' : 'yes';
 }
+/** "Grandpa Bill", "Dad Sample", "Avery's dad": it tells who somebody is, so it is not the name on a photo ID. */
+export const isNoIdName = (name: unknown): boolean => { const [first = ''] = nameWords(name); return KIN.test(first) || RELATIVE.test(first) || /['’]s\s/.test(tidy(name)); };
 /** A name that can go on the list, also when staff are asked about it first. */
 export const isFullName = (name: unknown, first?: unknown, last?: unknown): boolean => fullNameKind(name, first, last) !== 'no';

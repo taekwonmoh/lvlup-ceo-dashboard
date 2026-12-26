@@ -71,6 +71,10 @@ create table if not exists gn_kids (
   constraint gn_kids_allergy_answer_chk check (allergies is null or no_allergies_on is null)
 );
 
+-- Their own lines, so a copy of this table without them gets them too.
+alter table gn_kids add column if not exists parent_by text;
+alter table gn_kids add column if not exists parent_at timestamptz;
+
 create unique index if not exists gn_kids_gymdesk_uidx on gn_kids (gymdesk_ref) where gymdesk_ref is not null;
 
 comment on table gn_kids is
@@ -78,6 +82,9 @@ comment on table gn_kids is
 comment on column gn_kids.allergies is
   'Allergies and medical, in words. Empty means nobody has said, never that there are none. See no_allergies_on.';
 comment on column gn_kids.no_allergies_on is 'The day a parent said there are none. no_allergies_by is the login that wrote it down.';
+comment on column gn_kids.pickup is
+  'Who else can pick this child up: [{name, phone, relation, by, at}]. by is the login that put the name there or changed it, and at is when.';
+comment on column gn_kids.parent_at is 'When parent_name was typed or changed in the CRM, and parent_by is the login. Empty for a name from GymDesk.';
 comment on column gn_kids.may_not is 'People who may not pick this child up: [{name, note}].';
 comment on column gn_kids.days is 'After School days. Empty means every school day.';
 comment on column gn_kids.joined_to is

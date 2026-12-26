@@ -18,9 +18,9 @@
  */
 import { afterSchoolStudents } from './after-school.ts';
 import { canSeeLocation, type Actor } from './auth.ts';
-import { asDay } from './dates.ts';
+import { asDay, chicagoToday } from './dates.ts';
 import {
-  audit, GnRefusal, isDesk, needDesk, needManager, notFound, notOn, readPhone, readText, refuse, refuseCards, versionSql, type Answer, type Ctx, type Db,
+  audit, GnRefusal, isDesk, needDesk, needManager, notFound, notOn, readPhone, readText, refuse, refuseCards, staffNames, versionSql, type Answer, type Ctx, type Db,
 } from './gn-access.ts';
 import { AFTER_SCHOOL_AT, ageOn, closeTo, isDay, maybeOneName, nameWords, fullNameKind, phoneWords, sameName, saysSomething, tidy, WEEKDAYS, type GnLocation } from './gn-words.ts';
 import { joinName } from './names.ts';
@@ -37,11 +37,21 @@ export type MayNot = { name: string; note: string };
 export type Twin = { canJoin: boolean; renamed: boolean; kidId: string | null; memberId: string | null; first: string; last: string; age: number | null; parentName: string; /** A parent is on file at a location this login does not have, so the name is not told. */ parentElsewhere: boolean; allergies: string[]; noAllergiesOn: string | null; mayNot: MayNot[] };
 /** `barred`: this name is on the "may not pick up" list, so no page says this person can pick up. */
 type Barred = { barred?: true };
+/** Who put this name on file, and when. Only told while anybody may NOT pick up the child. Names from before this was kept have none. `by` is empty for a name from the student's page. */
+type Added = { added?: { by: string; at: string } };
+/**
+ * Only while anybody may NOT pick up the child: somebody on file who needs a photo ID too.
+ *   no_name  "Dad" or "Mike" does not say who it is, so it approves nobody
+ *   look     it can be a name or not, like Marc Parent or Mike Cousin
+ *   new      put on file or given another name today
+ */
+export type AskId = 'no_name' | 'look' | 'new';
+type OnFile = Barred & Added & { askId?: AskId };
 export type KidView = {
   kidId: string | null; memberId: string | null; version: string | null; first: string; last: string; age: number | null; birthDate: string | null;
   allergies: Array<{ text: string; from: From }>; noAllergiesOn: string | null;
-  parents: Array<{ name: string; phone: string; email?: string } & Barred>;
-  pickup: Array<Person & { from: From } & Barred>; mayNot: MayNot[]; emergency: Array<Person & { from: From } & Barred>;
+  parents: Array<{ name: string; phone: string; email?: string } & OnFile>;
+  pickup: Array<Person & { from: From } & OnFile>; mayNot: MayNot[]; emergency: Array<Person & { from: From } & Barred>;
   grade: string | null; school: string | null; arrives: string | null; days: string[] | null;
   waiver: { on: string | null; note: string | null }; note: string; visit: unknown; twins: Twin[];
   /** Staff said these are another child. The page can bring the question back. */
@@ -54,6 +64,16 @@ export const KID = `select k.*, k.birth_date::text as birth_date, k.no_allergies
 
 const list = <T>(value: unknown): T[] => (Array.isArray(value) ? value as T[] : []);
 const words = (value: unknown): string => String(value ?? '').trim();
+
+/** Everybody who may NOT pick up the child, also from another entry that may be the same child. */
+export const barredFrom = (kid: KidView): MayNot[] => [...kid.mayNot, ...kid.twins.flatMap(twin => twin.mayNot)];
+/** Whether somebody on file needs a photo ID while anybody is barred. `since` is the day the child came, so a night that ends after midnight is one day. */
+export function askIdOf(kid: KidView, person: { name: string } & Added, since: string): AskId | null {
+  const kind = fullNameKind(person.name, kid.first, kid.last);
+  if (kind === 'no') return 'no_name';
+  if (person.added && chicagoToday(new Date(person.added.at)) >= since) return 'new';
+  return kind === 'ask' ? 'look' : null;
+}
 
 // ---------------------------------------------------------------------------
 // Reading.
@@ -70,22 +90,25 @@ export async function loadKids(db: Db, actor: Actor, today: string, want: { kidI
        from members m where m.id = any($1::uuid[])`, [memberIds])).rows : [];
   const families = [...new Set(members.map(row => String(row.family_id)))];
   const guardians = families.length ? (await db.query(
-    `select gf.family_id::text as family_id, g.id::text as id, g.first_name, g.last_name, g.phone, g.email
+    `select gf.family_id::text as family_id, g.id::text as id, g.first_name, g.last_name, g.phone, g.email,
+            (select jsonb_build_object('by', a.actor_email, 'at', a.at) from profile_audit a where a.entity_type = 'guardian' and a.entity_id = g.id and a.field in ('firstName', 'lastName') order by a.at desc limit 1) as named
        from guardian_families gf join guardians g on g.id = gf.guardian_id
       where gf.family_id = any($1::uuid[]) group by gf.family_id, g.id order by bool_or(gf.role = 'payer') desc, g.first_name, g.id`, [families])).rows : [];
   const contacts = families.length ? (await db.query(
-    `select c.family_id::text as family_id, c.member_id::text as member_id, c.kind, c.first_name, c.last_name, c.phone, c.relationship
+    `select c.family_id::text as family_id, c.member_id::text as member_id, c.kind, c.first_name, c.last_name, c.phone, c.relationship, c.updated_at
        from member_contacts c where c.family_id = any($1::uuid[]) and c.kind in ('pickup', 'emergency') order by c.sort_order, c.created_at, c.id`, [families])).rows : [];
+  const nameOf = await staffNames(db, [...rows.flatMap(row => [row.parent_by, ...list<Stamp>(row.pickup).map(person => person.by)]), ...guardians.map(g => g.named?.by)]);
+  const added = (by: unknown, at: unknown): Added => (at ? { added: { by: by ? nameOf(by) : '', at: new Date(at as string).toISOString() } } : {});
 
   const view = (row: KidRow | null, member: Record<string, any> | null): KidView => {
     const mine = <T extends { from: From }>(kind: string): T[] => (member ? contacts.filter(c => c.kind === kind && c.family_id === member.family_id && (!c.member_id || c.member_id === member.id)) : [])
-      .map(c => ({ name: joinName(c.first_name, c.last_name), phone: phoneWords(c.phone), relation: words(c.relationship), from: 'student' as const })) as unknown as T[];
+      .map(c => ({ name: joinName(c.first_name, c.last_name), phone: phoneWords(c.phone), relation: words(c.relationship), from: 'student' as const, ...(kind === 'pickup' ? added('', c.updated_at) : {}) })) as unknown as T[];
     const allergies = [
       ...(member ? [...new Set([member.medical_notes, member.restrictions].filter(saysSomething).map(words))].map(text => ({ text, from: 'student' as const })) : []),
       ...(row?.allergies ? [{ text: words(row.allergies), from: 'goninja' as const }] : []),
     ];
-    const family = member ? guardians.filter(g => g.family_id === member.family_id).map(g => ({ name: joinName(g.first_name, g.last_name), phone: phoneWords(g.phone), email: words(g.email) })) : [];
-    const typed = row && (row.parent_name || row.parent_phone || row.parent_email) ? [{ name: words(row.parent_name), phone: words(row.parent_phone), email: words(row.parent_email) }] : [];
+    const family = member ? guardians.filter(g => g.family_id === member.family_id).map(g => ({ name: joinName(g.first_name, g.last_name), phone: phoneWords(g.phone), email: words(g.email), ...added(g.named?.by, g.named?.at) })) : [];
+    const typed = row && (row.parent_name || row.parent_phone || row.parent_email) ? [{ name: words(row.parent_name), phone: words(row.parent_phone), email: words(row.parent_email), ...added(row.parent_by, row.parent_at) }] : [];
     const birthDate = asDay(member ? member.birth_date ?? row?.birth_date : row?.birth_date);
     return {
       kidId: row ? String(row.id) : null, memberId: member ? String(member.id) : null, version: row ? String(row.version) : null,
@@ -93,7 +116,7 @@ export async function loadKids(db: Db, actor: Actor, today: string, want: { kidI
       age: ageOn(birthDate, today) ?? (row?.age == null ? null : Number(row.age)), birthDate,
       allergies, noAllergiesOn: allergies.length ? null : row?.no_allergies_on ?? null,
       parents: (family.length ? family : typed).map(({ email, ...person }) => (isDesk(actor) ? { ...person, email } : person)),
-      pickup: [...mine<Person & { from: From }>('pickup'), ...list<Person>(row?.pickup).map(person => ({ ...person, from: 'goninja' as const }))],
+      pickup: [...mine<Person & { from: From }>('pickup'), ...list<Person & Stamp>(row?.pickup).map(({ by, at, ...person }) => ({ ...person, from: 'goninja' as const, ...added(by, at) }))],
       mayNot: list<MayNot>(row?.may_not),
       emergency: [...mine<Person & { from: From }>('emergency'), ...(row?.emergency_name || row?.emergency_phone ? [{ name: words(row.emergency_name), phone: words(row.emergency_phone), relation: '', from: 'goninja' as const }] : [])],
       grade: row?.grade ?? null, school: row?.school ?? null, arrives: row?.arrives ?? null, days: row?.days?.length ? WEEKDAYS.filter(day => row.days.includes(day)) : null,
@@ -111,8 +134,13 @@ export async function loadKids(db: Db, actor: Actor, today: string, want: { kidI
   const all = [...new Set([...byKid.values(), ...byMember.values()])];
   if (want.twins) await findTwins(db, actor, today, all);
   for (const kid of all) {
-    const listed = [...kid.mayNot, ...kid.twins.flatMap(twin => twin.mayNot)];
+    const listed = barredFrom(kid);
     for (const person of [...kid.parents, ...kid.pickup, ...kid.emergency]) if (listed.some(one => closeTo(person.name, one.name) === 'same')) person.barred = true;
+    for (const person of [...kid.parents, ...kid.pickup]) {
+      const why = listed.length && !person.barred ? askIdOf(kid, person, today) : null;
+      if (why) person.askId = why;
+      if (!listed.length) delete person.added;
+    }
   }
   return { byKid, byMember };
 }
@@ -207,6 +235,34 @@ async function rowOfStudent(client: Sql, memberId: string, locationId: string, b
 // ---------------------------------------------------------------------------
 // What was typed.
 // ---------------------------------------------------------------------------
+
+/** Who put a name on the pickup list, and when. Kept beside the name. */
+type Stamp = { by?: string; at?: string };
+const oneWay = (name: unknown): string => nameWords(name).join(' ');
+/** The names as they are saved: one that was there keeps who added it, and a new or changed one gets this login and the time. */
+function stamped(next: Person[], was: Array<Person & Stamp>, actor: Actor): Array<Person & Stamp> {
+  return next.map(person => {
+    const old = was.find(one => one.name === person.name) ?? was.find(one => oneWay(one.name) === oneWay(person.name));
+    return old ? { ...person, ...(old.at ? { by: old.by, at: old.at } : {}) } : { ...person, by: actor.email, at: new Date().toISOString() };
+  });
+}
+const DESK_ADDS = 'Somebody may NOT pick up this child. Only the front desk can add a person or change a name on the pickup list. Nothing was saved.';
+
+/**
+ * The names of kind "pickup" on a student's page count at the door too, so the same rule holds where they are saved.
+ * It asks nothing of a desk login, and nothing while the tables of the Go Ninja side are not there.
+ * A family is not told that somebody is on the list.
+ */
+export async function guardPagePickup(db: Db, actor: Actor, familyId: string, next: Array<{ name: string; memberId: unknown }>): Promise<void> {
+  if (isDesk(actor) || !next.length) return;
+  const was = (await db.query(`select member_id::text as member_id, first_name, last_name from member_contacts where family_id = $1 and kind = 'pickup'`, [familyId])).rows;
+  const isOld = (one: { name: string; memberId: unknown }) => was.some(old => oneWay(joinName(old.first_name, old.last_name)) === oneWay(one.name) && (!old.member_id || old.member_id === String(one.memberId ?? '')));
+  if (next.every(isOld) || !(await db.query(`select to_regclass('public.gn_kids') is not null as there`)).rows[0].there) return;
+  const children = (await db.query(`select id::text as id from members where family_id = $1`, [familyId])).rows.map(row => String(row.id));
+  const { byMember } = await loadKids(db, actor, chicagoToday(), { memberIds: children, twins: true });
+  if (![...byMember.values()].some(kid => barredFrom(kid).length)) return;
+  throw refuse(403, 'forbidden', actor.role === 'staff' ? DESK_ADDS : 'Ask the front desk to change who can pick up. Nothing was saved.');
+}
 
 /** Column and new value, only what was sent. */
 type Facts = Map<string, unknown>;
@@ -328,6 +384,14 @@ export async function saveFacts(client: Sql, actor: Actor, row: KidRow, version:
     const child = row.member_id ? (await client.query(`select first_name, last_name from members where id = $1`, [row.member_id])).rows[0] : row;
     checkMayNot(facts, { first: facts.get('first_name') ?? child.first_name, last: facts.get('last_name') ?? child.last_name }, list<MayNot>(row.may_not));
   }
+  if (facts.has('pickup')) {
+    const was = list<Person & Stamp>(row.pickup), next = stamped(facts.get('pickup') as Person[], was, actor);
+    facts.set('pickup', next);
+    if (!isDesk(actor) && next.some(person => !was.some(one => oneWay(one.name) === oneWay(person.name)))) {
+      const barred = list(row.may_not).length || list(facts.get('may_not')).length || barredFrom(await loadKid(client, actor, today, String(row.id))).length;
+      if (barred) throw refuse(403, 'forbidden', DESK_ADDS);
+    }
+  }
   const changed = [...facts].filter(([column, value]) => plain(row[column]) !== plain(value));
   if (!changed.length) return false;
   if (row.member_id && changed.some(([column]) => /^(first_name|last_name|birth_date|age|parent_)/.test(column))) throw refuse(400, 'bad_child', 'This child is a student. Change the name or the parent on the student’s page. Nothing was saved.');
@@ -337,6 +401,7 @@ export async function saveFacts(client: Sql, actor: Actor, row: KidRow, version:
   }
   const set = changed.map(([column], i) => `${column} = $${i + 3}${isJson(column) ? '::jsonb' : ''}`);
   if (facts.has('no_allergies_on')) set.push(`no_allergies_by = ${facts.get('no_allergies_on') ? '$2' : 'null'}`);
+  if (facts.has('parent_name') && oneWay(facts.get('parent_name')) !== oneWay(row.parent_name)) set.push('parent_by = $2', 'parent_at = clock_timestamp()');
   await client.query(
     `update gn_kids set ${set.join(', ')}, staff_changed_at = clock_timestamp(), updated_by = $2, updated_at = clock_timestamp() where id = $1`,
     [row.id, actor.email, ...changed.map(([column, value]) => (isJson(column) ? JSON.stringify(value) : value))]);
@@ -354,10 +419,11 @@ export async function newKid(client: Sql, actor: Actor, locationId: GnLocation, 
   if (!facts.get('birth_date') && facts.get('age') == null) throw refuse(400, 'bad_age', 'Type the child’s birth date or age. Nothing was saved.');
   if (!facts.get('parent_name') || !facts.get('parent_phone')) throw refuse(400, 'bad_child', 'Type a parent’s name and phone number. Nothing was saved.');
   checkMayNot(facts, { first: facts.get('first_name'), last: facts.get('last_name') }, []);
+  if (facts.has('pickup')) facts.set('pickup', stamped(facts.get('pickup') as Person[], [], actor));
   const columns = [...facts.keys()];
   const id = String((await client.query(
-    `insert into gn_kids (location_id, created_by, updated_by, staff_changed_at, no_allergies_by, ${columns.join(', ')})
-     values ($1, $2, $2, clock_timestamp(), ${facts.get('no_allergies_on') ? '$2' : 'null'}, ${columns.map((column, i) => `$${i + 3}${isJson(column) ? '::jsonb' : ''}`).join(', ')}) returning id`,
+    `insert into gn_kids (location_id, created_by, updated_by, staff_changed_at, parent_by, parent_at, no_allergies_by, ${columns.join(', ')})
+     values ($1, $2, $2, clock_timestamp(), $2, clock_timestamp(), ${facts.get('no_allergies_on') ? '$2' : 'null'}, ${columns.map((column, i) => `$${i + 3}${isJson(column) ? '::jsonb' : ''}`).join(', ')}) returning id`,
     [locationId, actor.email, ...columns.map(column => (isJson(column) ? JSON.stringify(facts.get(column)) : facts.get(column)))])).rows[0].id);
   await audit(client, { by: actor.email, action: 'gn_kid_added', entity: 'gn_kid', id, locationId, text: 'Added this child.' });
   return id;

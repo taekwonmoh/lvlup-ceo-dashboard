@@ -208,7 +208,7 @@ export async function roster(ctx: Ctx, id: string): Promise<Answer> {
     body: {
       session: await sessionView(pool, actor, id, today), on, canCheckIn: live && on === today,
       canPickUp: live && canFinish(kids.map(row => row.kid.visit as Visit | null).filter(visit => visit !== null), on, { today, now }),
-      may: { spots: true, addKid: isDesk(actor), same: isDesk(actor), editDate: isManager(actor), facts: true, takeOffMayNot: isManager(actor), cancelDate: isManager(actor), paidOther: isOwnerActor(actor) },
+      may: { spots: true, addKid: isDesk(actor), same: isDesk(actor), editDate: isManager(actor), facts: true, takeOffMayNot: isManager(actor), pickupNames: isDesk(actor), cancelDate: isManager(actor), paidOther: isOwnerActor(actor) },
       kids,
       off: off.map(row => ({ spotId: row.id, name: `${row.first_name} ${row.last_name}`.trim(), by: name(row.off_by), at: row.off_at ? new Date(row.off_at).toISOString() : null, reason: row.off_reason || '' })),
       changes: await spotChanges(pool, id, 20),

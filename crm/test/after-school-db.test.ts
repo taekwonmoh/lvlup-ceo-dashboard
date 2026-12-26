@@ -116,7 +116,7 @@ test('the price and a declined card only show on a login that may see billing', 
   await pool.query(`insert into recurring_billing_items (run_id, schedule_id, bill_date, location_id, membership_id, amount_cents, fee_cents, total_cents, status, live_claim, reason) values ($1, $2, '2027-01-19', 'goninjaW', $3, 12900, 0, 12900, 'declined', true, 'Declined.')`, [run, scheduleId, membershipId]);
   for (const who of [owner, lead]) assert.deepEqual((await list(who)).kids[0].tuition, { weeklyCents: 12900, nextBillOn: '2027-01-26', declined: true, sharedWith: [] });
   const seen = await list(coach);
-  assert.deepEqual([seen.may, seen.kids[0].tuition, seen.kids[0].parents[0].email], [{ facts: true, same: false, takeOffMayNot: false, money: false }, null, undefined]);
+  assert.deepEqual([seen.may, seen.kids[0].tuition, seen.kids[0].parents[0].email], [{ facts: true, same: false, takeOffMayNot: false, pickupNames: false, money: false }, null, undefined]);
   assert.ok(!JSON.stringify(seen).includes('12900'));
   assert.ok((await list(front)).kids[0].parents[0].email);
 });
