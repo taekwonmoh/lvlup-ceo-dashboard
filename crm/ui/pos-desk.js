@@ -151,6 +151,8 @@
   var PAGE_SIZE = 24;
   var shown = PAGE_SIZE;
   var saleNote = '';
+  /** What the note asked staff to choose. Once they choose, the note is over. */
+  var saleAsk = '';
   /** The payment was just stopped, so the reason has to be in view. */
   var noteNew = false;
   var deskLines = liveDeskBoot ? [] : cloneItems(SEED_DESK);
@@ -199,6 +201,12 @@
    * try again: the same buyer, card, school, items, and total. Nothing on the page can change it. Gone with the sale.
    */
   var sent = null;
+  /**
+   * A charge this tab sent before the page was loaded again: { key, cents, at, state, said }. state: '' while nobody
+   * knows yet, and nothing else is charged then. 'done' or 'look' once it is known, or once it is up to a person.
+   */
+  var earlier = null;
+  var earlierRead = false;
   /** The buyer's saved methods at the school making the sale. */
   var saved = null;
   var savedId = '';
@@ -324,6 +332,8 @@
     invFilter = 'all';
     saleBusy = false;
     saleUnsure = '';
+    earlier = null;
+    earlierRead = false;
     resetSale();
     saleSchool = '';
     filledIn = false;
@@ -778,7 +788,77 @@
     return scope;
   }
 
+  /* ---- a page that is loaded again while a card is being charged ---- */
+
+  var STARTED = 'crm-register-charge';
+  var STILL_ASKING = 'A charge was just started before this page was loaded again. Wait for the answer before you charge again.';
+  var LATE = 65000; // by then the unfinished sales list has it too, and a person has to look
+
+  /** Kept in this tab only: the sale number, the total, and when. No name and no card. */
+  function chargeSent(cents) {
+    try { root.sessionStorage.setItem(STARTED, JSON.stringify({ key: saleKey, cents: cents, at: Date.now() })); } catch (err) { /* private window */ }
+  }
+  function chargeSettled(key) {
+    try { if (JSON.parse(root.sessionStorage.getItem(STARTED) || '{}').key === key) root.sessionStorage.removeItem(STARTED); } catch (err) { /* private window */ }
+  }
+
+  function readEarlier(ctx) {
+    if (earlierRead || !ctx.live || !ctx.api) return;
+    earlierRead = true;
+    var was = null;
+    try { was = JSON.parse(root.sessionStorage.getItem(STARTED) || 'null'); } catch (err) { /* private window */ }
+    if (!was || !was.key || was.key === saleKey || !(Date.now() - was.at < 864e5)) return;
+    earlier = { key: String(was.key), cents: Number(was.cents) || 0, at: Number(was.at), state: '', said: '' };
+    askEarlier(ctx);
+  }
+
+  /** Ask what became of it until there is an answer. This only reads, so it never charges. */
+  function askEarlier(ctx) {
+    var mine = earlier;
+    var tell = function (state, said) { mine.state = state; mine.said = said; if (saleNote === STILL_ASKING) saleNote = saleAsk = ''; chargeSettled(mine.key); loadOpenSales(ctx); if (ctx.render) ctx.render(); };
+    ctx.api('/v1/pos/charge?saleKey=' + encodeURIComponent(mine.key)).then(function (res) { return res || {}; }, function () { return {}; }).then(function (res) {
+      if (earlier !== mine) return null;
+      var body = (res.ok && res.body) || {};
+      var past = Date.now() - mine.at;
+      var amount = ctx.money(body.totalCents || mine.cents);
+      if (body.state === 'paid') return finishEarlier(ctx, mine, amount, tell);
+      if (body.state === 'declined') return tell('done', 'The card was not charged for the sale you started before this page was loaded again. You can ring it up now.');
+      // It may still be on its way to the server, so this is believed only after a while.
+      if (body.state === 'none' && past > 20000) return tell('done', 'The sale you started before this page was loaded again was never charged. You can ring it up now.');
+      if (past > LATE) {
+        return tell('look', body.invoiceNumber
+          ? 'There is still no answer for the ' + amount + ' charge you started before this page was loaded again. Look for ' + body.invoiceNumber + ' in Authorize.net before you charge the same person again.'
+          : 'The ' + amount + ' charge you started before this page was loaded again could not be checked. Look under Billing, Transactions before you charge the same person again.');
+      }
+      var wait = root.setTimeout && root.setTimeout(function () { if (earlier === mine) askEarlier(ctx); }, 2500);
+      if (wait && wait.unref) wait.unref();
+      return null;
+    });
+  }
+
+  /** It went through, and the page that would have moved the stock is gone. */
+  function finishEarlier(ctx, mine, amount, tell) {
+    var said = 'The ' + amount + ' charge you started before this page was loaded again went through. Do not ring it up again.';
+    return shelf(ctx, { action: 'finish', saleKey: mine.key }).then(function (stock) {
+      deskState = '';
+      salesChanged();
+      if (stock.ok && stock.body && stock.body.done) {
+        putCounts(stock.body.items || []);
+        said += ' Stock is updated.' + owedNote(stock.body.queued || []);
+      } else if (stock.status !== 404 && !noShelf(stock)) said += ' Its stock did not update. Open Orders and press Update stock on it.';
+      tell('done', said);
+    });
+  }
+
+  function earlierOpen() { return !!earlier && !earlier.state; }
+  function earlierHtml(ctx) {
+    if (!earlier) return '';
+    if (!earlier.state) return '<p class="note" role="status">A charge of ' + ctx.esc(ctx.money(earlier.cents)) + ' was just started. Wait for the answer before you charge again.</p>';
+    return '<div class="note" role="status"><p>' + ctx.esc(earlier.said) + '</p><button type="button" class="big" data-act="pos-earlier-close">Close</button></div>';
+  }
+
   function clearSaleState() {
+    if (saleKey) chargeSettled(saleKey);
     // This sale is over for this page, so it no longer keeps the page from a new version.
     if (saleKey && root.CrmVersion) root.CrmVersion.forget(saleKey);
     saleKey = '';
@@ -1242,6 +1322,7 @@
     settlePay(ctx);
     loadSaved(ctx, schoolId);
     if (askOpen) { askOpen = false; loadOpenSales(ctx); askSoon(ctx); }
+    readEarlier(ctx);
     if (receipt || saleNote) answerSeen = true;
     var q = productQuery.trim().toLowerCase();
     var found = cards(books().filter(function (item) { return item.active !== false; }), schoolId).filter(function (card) {
@@ -1261,7 +1342,7 @@
     keepSheetPlace();
     return '<section class="pos-register' + (cartBar(ctx, sale) ? ' has-bar' : '') + '" aria-label="Register">' +
       '<div class="pos-floor"><div class="pos-shelf">' + whoBar(ctx) +
-      (locked() ? '<p class="note" role="status">The last payment has no answer yet, so nothing can be added or changed. Check it, or start a new sale.</p>' : openHereHtml(ctx, schoolId)) +
+      (locked() ? '<p class="note" role="status">The last payment has no answer yet, so nothing can be added or changed. Check it, or start a new sale.</p>' : earlierHtml(ctx) + openHereHtml(ctx, schoolId)) +
       '<div class="pos-wares"' + (locked() ? ' inert' : '') + '><div class="pos-tools"><label>Search items<input id="pos-q" value="' + esc(productQuery) + '" placeholder="Shirt, belt, or size" autocomplete="off"></label>' +
       (miscOpen || locked() ? '' : '<button type="button" class="big" data-act="pos-misc">Other charge</button>') + '</div>' +
       '<div class="pos-items">' + grid + '</div>' + moreButton(found.length) + '</div></div>' + cartPanel(ctx, sale) + '</div>' + cartBar(ctx, sale) + '</section>';
@@ -1626,7 +1707,7 @@
   /** On the register: today's sales at this school that stopped before the end, so nobody rings one up twice. */
   function openHereHtml(ctx, schoolId) {
     var rows = openSales.filter(function (sale) {
-      return (!schoolId || sale.locationId === schoolId) && sale.saleKey !== saleKey && Date.now() - new Date(sale.startedAt).getTime() < 864e5;
+      return (!schoolId || sale.locationId === schoolId) && sale.saleKey !== saleKey && !(earlierOpen() && sale.saleKey === earlier.key) && Date.now() - new Date(sale.startedAt).getTime() < 864e5;
     });
     if (!rows.length) return '';
     var more = rows.length - 3;
@@ -2042,6 +2123,7 @@
 
   function stopSale(ctx, message, unsure) {
     saleBusy = false;
+    saleAsk = '';
     // A clear answer. The next try is a new one, with whatever is on the page then.
     if (!unsure) sent = null;
     saleUnsure = unsure || '';
@@ -2195,6 +2277,7 @@
     var checked = input.payer.checked = input.payer.checked || checkedFor(sale);
     saleTwin = null;
     if (checked) unclearCard = null;
+    chargeSent(input.quote.totalCents + input.taxCents + (input.feeCents || 0));
     return ctx.api('/v1/pos/charge', { method: 'POST', body: saleBody(input, {
       checkedInvoice: checked || undefined,
       memberId: buyerId,
@@ -2219,6 +2302,7 @@
       if (code === 'key_in_use') return stopSale(ctx, 'This sale changed after the first try, and that try may have been charged. Nothing was charged this time. Check the first one before you start a new sale.', 'charge');
       if (code === 'earlier_sale_charged' || code === 'earlier_sale_recorded') return earlierSale(ctx, res);
       if (signInProblem(res)) return stopSale(ctx, errorText(res, '') + ' The first try may still have gone through.', saleUnsure);
+      chargeSettled(saleKey);
       saleKey = '';
       // A wrong date or code can be fixed in the boxes. A card the bank said no to is taken out of them, and the name stays.
       if (typed && ((code === 'charge_declined' && !body.retype) || saleUnsure)) {
@@ -2313,6 +2397,7 @@
       return 'The sales tax rate is still loading. Try again in a moment.';
     }
     if (!totalCents) return '';
+    if (earlierOpen()) return STILL_ASKING;
     if (buyer.kind === 'none') return 'Say who is paying first. Find the student, or tap Walk-in.';
     if (!payMethod) return 'Choose how they are paying first.';
     if (payMethod === 'new') return newCardOn(ctx) ? '' : 'New cards are not taken at the register at this school.';
@@ -2436,7 +2521,7 @@
       var badCode = promoFor(locationId).problem;
       if (badCode) { stopSale(ctx, badCode + ' Nothing was charged.'); return; }
       var problem = saleProblem(ctx, locationId, quote.totalCents, true);
-      if (problem) { stopSale(ctx, problem); return; }
+      if (problem) { stopSale(ctx, problem); saleAsk = problem; return; }
     }
     var planned = planSale(books(), locationId, lines);
     if (!planned.ok) { stopSale(ctx, planned.error); return; }
@@ -2779,6 +2864,9 @@
     if (['pos-school', 'pos-pay', 'pos-guest', 'pos-member', 'pos-add', 'pos-remove', 'pos-saved', 'pos-misc'].indexOf(act) >= 0) dropTwin();
     // Another buyer or school is another sale. The payment the register was opened for is then not this one.
     if (due && ['pos-school', 'pos-guest', 'pos-member', 'pos-misc', 'pos-new-sale'].indexOf(act) >= 0) { due = null; miscDraft = null; miscOpen = act === 'pos-misc'; }
+    // "Choose how they are paying first." is over as soon as something is chosen.
+    if (saleAsk && ['pos-school', 'pos-pay', 'pos-guest', 'pos-member', 'pos-saved', 'pos-saved-retry'].indexOf(act) >= 0) { if (saleNote === saleAsk) saleNote = ''; saleAsk = ''; }
+    if (act === 'pos-earlier-close') { earlier = null; if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-same-sale') { sameSale(ctx); return true; }
     if (act === 'pos-new-sale' && locked() && !mayLeave && ctx && ctx.live && ctx.api && saleKey) { lookBeforeLeaving(ctx); return true; }
     // The last one was looked up, so this may go on from an answer that never came. A charge still on its way may not.
@@ -2990,7 +3078,7 @@
     }
     if (!(ctx && ctx.live && ctx.api)) { done(ctx, null, 'Nothing was charged.'); return; }
     var problem = taking && payMethod === 'preview' ? (ctx.mayCash === false ? 'Choose a card.' : 'Choose cash, check, or card on file.') : saleProblem(ctx, draft.locationId, cents, draft.taxable);
-    if (problem) { stopSale(ctx, problem); return; }
+    if (problem) { stopSale(ctx, problem); saleAsk = problem; return; }
     var taxCents = draft.taxable && payMethod !== 'preview' ? taxOn(cents) : 0;
     // Show the full total and the card, then charge on the next tap.
     if (payMethod === 'card' || payMethod === 'new') {

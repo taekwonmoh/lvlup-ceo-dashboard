@@ -15,7 +15,7 @@ const VISA = '4242'.repeat(4), FOURS = '4111' + '1111'.repeat(3), MASTER = '5555
 const VISA_NUMBER = spaced(VISA);
 const form = { ready: true, environment: 'sandbox', apiLoginId: 'login-sample', clientKey: 'public-sample', message: null };
 
-type Opts = { charge?: (body: any, n: number) => unknown; answer?: (call: any) => unknown; canSave?: boolean; on?: boolean; reply?: (secure: any) => unknown; mayCash?: boolean; wait?: (fn: () => void, ms: number) => void };
+type Opts = { charge?: (body: any, n: number) => unknown; answer?: (call: any) => unknown; canSave?: boolean; on?: boolean; reply?: (secure: any) => unknown; mayCash?: boolean; wait?: (fn: () => void, ms: number) => void; before?: (context: Record<string, any>) => void };
 async function open(opts: Opts = {}) {
   const seen: any[] = [];
   let charged = 0;
@@ -29,6 +29,7 @@ async function open(opts: Opts = {}) {
       return call.path === '/v1/pos/charge' ? opts.charge?.(call.body, ++charged) || paid({ methodLabel: 'Visa ending 4242' }) : null;
     },
   });
+  opts.before?.(desk.context);
   desk.desk.openTab('register');
   await desk.draw();
   const boxes = (values: Record<string, string>, save = false) => {
@@ -600,5 +601,86 @@ test('a card number or a huge number in the Amount box never leaves the page', a
       assert.match(desk.toasts.at(-1) || '', amount.length > 12 ? /Take the card number out of the amount/ : /over \$5,000/);
       assert.doesNotMatch(html, /Charge \$/);
     }
+  }
+});
+
+/** The tab after a reload: the same tab memory, a new page, and a clock that the test moves. */
+async function reloaded(saved: Map<string, string>, says: () => unknown, more: Opts = {}) {
+  let skip = 0;
+  const timers: Array<() => void> = [];
+  const asks: string[] = [];
+  const memory = { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => { saved.set(key, value); }, removeItem: (key: string) => { saved.delete(key); } };
+  const desk = await open({ ...more, wait: (fn, ms) => { if (ms === 2500) timers.push(fn); },
+    before: context => {
+      context.sessionStorage = memory;
+      context.Date = class extends Date { constructor(...given: any[]) { super(...(given.length ? given : [Date.now() + skip]) as [number]); } static now() { return Date.now() + skip; } };
+    },
+    answer: call => { if (call.path.startsWith('/v1/pos/charge?saleKey=')) { asks.push(call.path); return says(); } return more.answer?.(call); } });
+  /** This many seconds go by, and the page asks again. */
+  const pass = async (seconds: number) => { skip += seconds * 1000; for (const fn of timers.splice(0)) fn(); return desk.draw(); };
+  return { ...desk, asks, pass };
+}
+const became = (body: any) => ({ ok: true, status: 200, body });
+/** A page that is closed while the bank is still being asked. */
+async function leftInTheMiddle() {
+  const saved = new Map<string, string>();
+  const desk = await reloaded(saved, () => became({ state: 'none' }), { charge: () => new Promise(() => {}) });
+  await desk.walkIn();
+  desk.boxes({ ...desk.card, 'pc-name': 'Kim Sample', 'pc-email': 'kim@example.test' });
+  desk.tap('pos-checkout');
+  await desk.draw();
+  assert.equal(desk.charges().length, 1);
+  return { saved, key: desk.charges()[0].idempotencyKey };
+}
+
+test('a page loaded again during a charge says so at once, charges nobody else, and then says it went through', async () => {
+  const { saved, key } = await leftInTheMiddle();
+  const kept = [...saved.values()].join(' ');
+  assert.ok(kept.includes(key));
+  assert.doesNotMatch(kept, /Kim|example|4242|1231/, 'no name and no card is kept');
+  let answer: any = { state: 'waiting' };
+  const desk = await reloaded(saved, () => became(answer));
+  assert.match(await desk.text(), /A charge of \$10\.55 was just started\. Wait for the answer before you charge again\./);
+  await desk.walkIn();
+  desk.boxes({ ...desk.card, 'pc-name': 'Lee Sample' });
+  desk.tap('pos-checkout');
+  assert.match(await desk.draw(), /A charge was just started before this page was loaded again\. Wait for the answer/);
+  assert.equal(desk.charges().length, 0);
+  assert.ok(desk.asks[0].endsWith(key));
+  answer = { state: 'paid', totalCents: 1055, invoiceNumber: 'posabc' };
+  assert.match(await desk.pass(3), /The \$10\.55 charge you started before this page was loaded again went through\. Do not ring it up again\. Stock is updated\./);
+  assert.deepEqual(desk.calls.filter(call => call.path === '/v1/pro-shop/sales/stock').map(call => [call.body.action, call.body.saleKey]), [['finish', key]]);
+  assert.equal(saved.size, 0);
+  desk.tap('pos-earlier-close');
+  assert.doesNotMatch(await desk.draw(), /loaded again/);
+  desk.boxes({ ...desk.card, 'pc-name': 'Lee Sample' });
+  desk.tap('pos-checkout');
+  await desk.draw();
+  assert.equal(desk.charges().length, 1, 'the next person can pay');
+});
+
+test('a charge the bank said no to, or that never left, frees the register, and one without an answer names what to look for', async () => {
+  const no = await reloaded((await leftInTheMiddle()).saved, () => became({ state: 'declined' }));
+  assert.match(await no.draw(), /The card was not charged for the sale you started/);
+  const never = await reloaded((await leftInTheMiddle()).saved, () => became({ state: 'none' }));
+  assert.match(await never.draw(), /was just started/, 'it may still be on its way to the server');
+  assert.match(await never.pass(21), /was never charged\. You can ring it up now\./);
+  const lost = await reloaded((await leftInTheMiddle()).saved, () => became({ state: 'unclear', invoiceNumber: 'posabc' }));
+  assert.match(await lost.pass(30), /was just started/);
+  assert.match(await lost.pass(40), /There is still no answer for the \$10\.55 charge[^<]*Look for posabc in Authorize\.net before you charge the same person again\./);
+  const old = await reloaded((await leftInTheMiddle()).saved, () => ({ ok: false, status: 0, offline: true, body: null }));
+  assert.match(await old.pass(70), /could not be checked\. Look under Billing, Transactions/);
+});
+
+test('a sale that got its answer leaves nothing behind for the next page', async () => {
+  for (const charge of [undefined, () => declined('Visa ending 4242')]) {
+    const saved = new Map<string, string>();
+    const desk = await reloaded(saved, () => became({ state: 'none' }), { charge });
+    await desk.walkIn();
+    desk.boxes({ ...desk.card, 'pc-name': 'Kim Sample' });
+    desk.tap('pos-checkout');
+    await desk.draw();
+    assert.equal(desk.charges().length, 1);
+    assert.equal(saved.size, 0);
   }
 });

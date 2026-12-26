@@ -69,9 +69,12 @@ test('nothing is taken before somebody says who is paying and how', async () => 
   desk.tap('pos-checkout');
   assert.match(await desk.draw(), /Say who is paying first\. Find the student, or tap Walk-in\./);
   desk.tap('pos-guest');
+  assert.doesNotMatch(await desk.draw(), /Say who is paying first/, 'they said');
   assert.match(await desk.draw(), />Choose how they pay</);
   desk.tap('pos-checkout');
   assert.match(await desk.draw(), /Choose how they are paying first\./);
+  desk.tap('pos-pay', { 'data-id': 'new' });
+  assert.doesNotMatch(await desk.draw(), /Choose how they are paying first/, 'they chose');
   assert.equal(desk.calls.length, 0);
 });
 
