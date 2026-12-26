@@ -216,3 +216,68 @@ test('the colors of the Go Ninja side are all under its own mark, so LVLUP keeps
     assert.match(selector, /data-side="goninja"/, selector.trim());
   }
 });
+
+test('Find on the Go Ninja side opens the list a child is on, finds camp and party children, and checks nobody in', async () => {
+  for (const [typed, title, hash, heading] of [['Theo', 'Theo Park, 6', 'After School', /<h1>After School<\/h1>/], ['Ruby', 'Ruby Stone, 7', 'Parent Night Out', /<h1>Parent Night Out<\/h1>/], ['Nora', 'Nora, 8', 'Birthday party', /data-act="pd-/]] as const) {
+    const { desk, S, html, text } = await boot('#today', ninja(), NINJA);
+    desk.context.setTimeout = (fn: () => void) => { fn(); return 0; };
+    desk.click('cmd-open');
+    desk.typeInto('cmd-q', typed);
+    await desk.settle();
+    assert.ok(text().includes(title), title);
+    assert.ok(text().includes(hash), hash);
+    assert.equal(/Mark them here now|data-kind="checkin"/.test(html()), false);
+    const row = [...html().matchAll(/data-kind="gnkid" data-id="(\d+)"[^>]*><strong>([^<]*)<\/strong><span class="meta">([^<]*)/g)].find((one) => one[3].includes(hash))!;
+    desk.click('cmd-go', { 'data-kind': 'gnkid', 'data-id': row[1] });
+    await desk.settle();
+    assert.match(html(), heading);
+    if (hash === 'Birthday party') assert.ok(S.calls.some((one: any) => one.path === '/v1/parties/bookings/00000000-0000-4000-8000-000000000601'), 'that party is opened');
+    else assert.match(html(), new RegExp(`id="gn-found"[^>]*>${typed}`));
+    assert.deepEqual(S.calls.filter((one: any) => one.method !== 'GET' && !one.path.includes('/prefs')), []);
+  }
+});
+
+test('Find says when the lists did not answer', async () => {
+  const { desk, text } = await boot('#today', ninja({ replies: { '/v1/goninja/find': { status: 0, body: null } } }), NINJA);
+  desk.context.setTimeout = (fn: () => void) => { fn(); return 0; };
+  desk.click('cmd-open');
+  desk.typeInto('cmd-q', 'Theo');
+  await desk.settle();
+  assert.match(text(), /The After School, camp and party lists did not answer\. Type again to look once more\./);
+});
+
+test('Sign out is on Today and in More of the Go Ninja side', async () => {
+  const wide = await boot('#today', ninja(), NINJA);
+  assert.match(wide.html(), /Signed in as sam@example\.test<\/p><button[^>]*data-act="sign-out">Sign out/);
+  const phone = await boot('#afterschool', ninja(), NINJA, 390);
+  assert.equal(phone.html().includes('data-act="sign-out"'), false);
+  phone.desk.click('more');
+  assert.match(phone.html(), /class="sheet more-sheet"[\s\S]*data-act="sign-out">Sign out/);
+});
+
+test('Pro Shop on the LVLUP side offers no Go Ninja location, and in Both it offers all', async () => {
+  const chips = (html: string) => [...html.matchAll(/data-act="pos-school" data-id="([^"]+)"/g)].map((row) => row[1]);
+  const lvlup = await boot('#pos', ninja(), { lvlupStaffSide: JSON.stringify({ side: 'lvlup', lvlup: 'waunakee' }) });
+  assert.ok(chips(lvlup.html()).includes('waunakee'));
+  assert.deepEqual(chips(lvlup.html()).filter((id) => PLACES.includes(id)), []);
+  assert.ok(chips((await boot('#pos')).html()).includes('goninjaW'));
+});
+
+test('a slow answer for the side just left is thrown away', async () => {
+  for (const [path, hash, field, body] of [['/v1/desk/today', '#today', 'crmToday', { source: 'crm', live: true, headcount: 777, revenueCents: 1 }], ['/v1/desk/leads', '#today', 'liveLeads', { leads: [{ id: 'old', name: 'Old Side' }], total: 1 }]] as const) {
+    const S = ninja();
+    const { desk } = await boot(hash, S, NINJA);
+    let give = () => {};
+    let asked = 0;
+    S.replies[path] = () => { asked += 1; return asked === 1 ? new Promise((done) => { give = () => done({ status: 200, body }); }) : undefined; };
+    desk.click('sd-pick', { 'data-id': 'goninjaV' });
+    await desk.settle();
+    desk.click('sd-set', { 'data-side': 'lvlup' });
+    await desk.settle();
+    const before = desk.html();
+    give();
+    await desk.settle();
+    assert.ok(asked > 1, path);
+    assert.equal(desk.html(), before, field);
+  }
+});

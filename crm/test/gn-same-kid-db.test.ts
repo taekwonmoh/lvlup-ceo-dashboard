@@ -123,7 +123,7 @@ test('Find: After School, camps, nights, and birthdays, by child, parent, or pho
   await putKid(veronaCamp, { ...avery, location_id: 'goninjaV', last_name: 'Verona', parent_name: 'Kim Test', parent_phone: '(555) 010-0199' });
   await putKid(await addDate({ on: [day(-4)] }), { ...avery, last_name: 'Past' });
   const slot = (await one(`insert into party_slots (location_id, starts_at, ends_at, status) values ('goninjaW', now() + interval '3 days', now() + interval '3 days 2 hours', 'closed') returning id`)).id;
-  await pool.query(`insert into party_bookings (slot_id, location_id, host_name, host_email, host_phone, child_name, child_age, guest_count, access_key_hash, status) values ($1, 'goninjaW', 'Lee Testfield', 'lee@example.test', '(555) 010-0155', 'Averil Testfield', '7', 10, 'invented', 'confirmed')`, [slot]);
+  await pool.query(`insert into party_bookings (slot_id, location_id, host_name, host_email, host_phone, child_name, child_age, guest_count, access_key_hash, status) values ($1, 'goninjaW', 'Lee Testfield', 'lee@example.test', '(555) 010-0155', 'Averil Testfield', '7', 10, 'invented', 'booked')`, [slot]);
   const find = async (q: string, who = front) => (await ask(who, 'GET', `find?q=${encodeURIComponent(q)}`)).body.found;
   const where = (rows: any[]) => rows.map(row => `${row.where} ${row.first} ${row.last}`);
   assert.deepEqual(where(await find('aver')), ['after_school Avery Sample', 'session Avery Sample', 'party Averil Testfield']);

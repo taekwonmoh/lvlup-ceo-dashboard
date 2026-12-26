@@ -325,7 +325,7 @@
   function moreHtml(ctx) {
     var body = menuHtml('more', ctx);
     if (body == null) return null;
-    return '<div class="sheet more-sheet"><button type="button" class="sheet-back" data-act="more-off" aria-label="Close"></button><div class="panel" role="dialog" aria-label="More"><h2>More</h2>' + switcherHtml(ctx, 'more') + body + (ctx.classic || '') + '</div></div>';
+    return '<div class="sheet more-sheet"><button type="button" class="sheet-back" data-act="more-off" aria-label="Close"></button><div class="panel" role="dialog" aria-label="More"><h2>More</h2>' + switcherHtml(ctx, 'more') + body + (ctx.classic || '') + signOutHtml(ctx) + '</div></div>';
   }
   /** The bar at the top: the logo switch for a phone, and the locations as buttons on the Go Ninja side. */
   function barHtml(html, ctx) {
@@ -342,6 +342,39 @@
     return list && list.map(function (row) {
       return { kind: 'page', menu: row.where !== 'f', tab: row.tab || (row.id === 'parties' ? 'today' : 'people'), title: row.title, hint: row.hint, hash: row.hash, floor: row.floor || '', settings: row.id === 'settings' };
     }).concat([{ kind: 'clock', title: 'Clock in or out', hint: 'Opens the staff time clock' }]);
+  }
+
+  /* ---- Find: the children on this side's own lists ---- */
+  var find = { q: '', state: '', rows: [], more: false };
+  /** Asked once for each word, a moment after the last letter. */
+  function findKids(q, ctx, api) {
+    q = String(q || '').trim();
+    if (q !== find.q) {
+      var mine = find = { q: q, state: q.length < 2 ? '' : 'wait', rows: [], more: false };
+      if (mine.state) root.setTimeout(function () {
+        if (find !== mine) return;
+        api('/v1/goninja/find?q=' + encodeURIComponent(q)).then(function (res) {
+          if (find !== mine) return;
+          mine.state = res && res.ok && res.body && Array.isArray(res.body.found) ? 'ready' : 'bad';
+          mine.rows = mine.state === 'ready' ? res.body.found : [];
+          mine.more = mine.state === 'ready' && res.body.more === true;
+          ctx.render();
+        });
+      }, 250);
+    }
+    return find.rows.map(function (one, at) {
+      var day = one.on ? new Date(one.on + 'T12:00:00Z').toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' }) : '';
+      return { kind: 'gnkid', id: String(at), title: [one.first, one.last].filter(Boolean).join(' ') + (one.age != null ? ', ' + one.age : ''), hint: [one.name, day, listOf('goninja').length > 1 ? name(one.locationId) : '', one.parentName ? 'Parent: ' + one.parentName : ''].filter(Boolean).join(' · ') };
+    });
+  }
+  function findNote(ctx) {
+    var words = find.state === 'wait' ? 'Looking on the lists.' : find.state === 'bad' ? 'The After School, camp and party lists did not answer. Type again to look once more.' : find.more ? 'There are more. Type more of the name.' : '';
+    return words ? '<p class="sd-note" role="status">' + (find.state === 'bad' ? ctx.icon('alert') : '') + '<span>' + words + '</span></p>' : '';
+  }
+  function foundHit(id) { return find.rows[Number(id)] || null; }
+
+  function signOutHtml(ctx) {
+    return '<div class="sd-out"><p>' + (ctx.ui.actorEmail ? 'Signed in as ' + ctx.esc(ctx.ui.actorEmail) : 'Signed in') + '</p><button type="button" class="big" data-act="sign-out">Sign out</button></div>';
   }
 
   /** What to show instead of the page: the login is not known yet, or one location must be chosen first. */
@@ -388,6 +421,7 @@
   }
   function restore(kept) {
     var doc = root.document;
+    showing = null;
     if (!doc || !doc.getElementById) return;
     ((kept && kept.boxes) || []).forEach(function (row) {
       var box = doc.getElementById(row[0]);
@@ -399,6 +433,7 @@
     var node = want ? doc.getElementById(want) : null;
     if (node && node.focus) {
       node.focus(focusId && !focusStill ? undefined : { preventScroll: true });
+      if (focusId && focusStill === 'show') showing = node;
       if (focusId && node.select && node.hasAttribute('data-select')) node.select();
       else if (focusId && node.value && node.selectionStart === 0) { try { node.setSelectionRange(node.value.length, node.value.length); } catch (err) { /* no cursor place */ } }
       else if (!focusId && kept && kept.from != null) { try { node.setSelectionRange(kept.from, kept.to); } catch (err) { /* no cursor place */ } }
@@ -406,8 +441,15 @@
     // A list that is still loading has not drawn its title yet, so the wish waits a few seconds.
     if (node || !focusId || (kept && kept.from != null) || Date.now() - focusAt > 5000) focusId = '';
   }
-  /** After the next draw the cursor goes here. `still` leaves the page where it is. */
-  function focusOn(id, still) { focusId = id; focusStill = !!still; focusAt = Date.now(); }
+  /** The page goes to what was asked for: the list that was opened, or the week somebody came back from.
+   *  It runs after the page is back at the height it had. */
+  function show() {
+    var node = showing;
+    showing = null;
+    if (node && node.scrollIntoView) node.scrollIntoView({ block: node.tagName === 'H2' ? 'start' : 'center' });
+  }
+  /** After the next draw the cursor goes here. `still`: true leaves the page where it is, 'show' brings the page there. */
+  function focusOn(id, still) { focusId = id; focusStill = still || false; focusAt = Date.now(); }
 
   /* ---- taps and keys ---- */
   function handle(act, el, ctx) {
@@ -453,6 +495,6 @@
   root.CrmSide = {
     use: use, learn: learn, lost: lost, now: now, waiting: waiting, set: set, query: query, schools: schools, scope: scope, place: place, name: name, here: here, pick: pick, to: to, holds: holds,
     sides: function () { return known; }, menu: menu, menuHtml: menuHtml, findRows: findRows, page: pageOf, settle: settle, asks: asks, askHtml: askHtml, placesHtml: placesHtml, switcherHtml: switcherHtml,
-    shopHtml: shopHtml, moreHtml: moreHtml, barHtml: barHtml, keep: keep, restore: restore, focusOn: focusOn, handle: handle,
+    shopHtml: shopHtml, moreHtml: moreHtml, barHtml: barHtml, keep: keep, restore: restore, show: show, findKids: findKids, findNote: findNote, foundHit: foundHit, signOutHtml: signOutHtml, focusOn: focusOn, handle: handle,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

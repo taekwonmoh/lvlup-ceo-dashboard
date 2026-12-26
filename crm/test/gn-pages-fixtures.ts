@@ -23,7 +23,7 @@ export function kid(n: number, first: string, last: string, more: Row = {}): Row
 
 export function ninja(more: Row = {}) {
   const S: Row = {
-    who: { role: 'admin', platformRole: 'owner' }, sides: SIDES, may: { facts: true, takeOffMayNot: true, money: true }, spots: true, paidOther: true, canCheckIn: true,
+    who: { role: 'admin', platformRole: 'owner' }, sides: SIDES, may: { facts: true, takeOffMayNot: true, money: true, same: true }, spots: true, paidOther: true, canCheckIn: true,
     /** Set one to change a single answer: 'METHOD path' -> a Reply, or a function of the body. */
     replies: {} as Record<string, unknown>, calls: [] as Row[], unread: 3, visits: 0, ...more,
   };
@@ -100,6 +100,20 @@ export function ninja(more: Row = {}) {
       one.visit = { ...one.visit, leftAt: TODAY + 'T22:55:00.000Z', pickedUpBy: body.name, how: is(one.parents) ? 'parent' : is(one.pickup) ? 'pickup' : 'parent_said_yes', releasedBy: 'Sam Test' };
       return ok({ visit: one.visit });
     }
+    if (path === '/v1/goninja/kids/same') {
+      const isOne = (who: Row, row: Row) => (who.kidId ? row.kidId === who.kidId : row.memberId === who.memberId);
+      const one = everybody().find((row) => isOne(body.one, row))!;
+      for (const row of everybody()) if (isOne(body.one, row) || isOne(body.other, row)) row.twins = [];
+      return ok({ kid: one });
+    }
+    if (path === '/v1/goninja/find') {
+      const q = (query.get('q') || '').toLowerCase();
+      const hit = (one: Row) => (one.first + ' ' + one.last).toLowerCase().includes(q);
+      const line = (one: Row) => ({ first: one.first, last: one.last, age: one.age, parentName: one.parents[0]?.name || '', memberId: one.memberId, kidId: one.kidId, sessionId: null, kind: null, on: null, partyId: null });
+      return ok({ found: S.after.filter(hit).map((one: Row) => ({ ...line(one), where: 'after_school', locationId: 'goninjaW', name: 'After School' }))
+        .concat('nora'.includes(q) ? [{ ...line({ first: 'Nora', last: '', age: 8, parents: [{ name: 'Robin Vale' }], memberId: null, kidId: null }), where: 'party', locationId: 'goninjaW', name: 'Birthday party', on: TODAY, partyId: id(601) }] : [])
+        .concat(S.sessions.flatMap((row: Row) => row.kids.filter((spot: Row) => hit(spot.kid)).map((spot: Row) => ({ ...line(spot.kid), where: 'session', locationId: row.base.locationId, sessionId: row.base.id, kind: row.base.kind, name: row.base.name, on: row.base.from })))).slice(0, 12), more: false });
+    }
     if (path === '/v1/goninja/kids' && method === 'GET') {
       const q = (query.get('q') || '').toLowerCase();
       return ok({ kids: everybody().filter((one) => (one.first + ' ' + one.last).toLowerCase().includes(q)).slice(0, 10).map((one) => ({ kidId: one.kidId, memberId: one.memberId, first: one.first, last: one.last, age: one.age, parentName: one.parents[0]?.name || null, school: 'Go Ninja Waunakee' })) });
@@ -125,6 +139,13 @@ export function ninja(more: Row = {}) {
     if (at[0] === 'sessions') {
       const row = find(at[1]);
       if (!row) return no(404, 'not_found', 'This date was not found.');
+      if (!at[2] && method === 'PATCH') {
+        const times = (days: Row[]) => JSON.stringify(days.map((day) => [day.on, day.start || null, day.end || null]));
+        if (body.was.name !== row.base.name || times(body.was.days) !== times(row.base.days)) return no(409, 'changed', 'Somebody else changed this date just now. Nothing was saved. Look again.', { session: view(row) });
+        row.base.name = body.name;
+        row.base.days = row.base.days.map((day: Row) => ({ on: day.on, start: body.start, end: body.end }));
+        return ok({ session: view(row) });
+      }
       if (at[2] === 'spots') {
         if (body.was !== row.base.spots && body.spots !== row.base.spots) return no(409, 'changed', `Somebody changed this to ${row.base.spots} just now. Press Save again to change it to ${body.spots}.`, { session: view(row) });
         if (body.spots === row.base.spots) return ok({ session: view(row), change: null });
@@ -143,7 +164,7 @@ export function ninja(more: Row = {}) {
       }
       if (at[2] === 'cancel') { row.base.status = 'canceled'; return ok({ session: view(row) }); }
       const on = query.get('on') || (row.base.days.find((day: Row) => day.on >= TODAY) || row.base.days[0]).on;
-      return ok({ session: view(row), on, canCheckIn: on === TODAY, may: { spots: S.spots, addKid: true, facts: S.may.facts, takeOffMayNot: S.may.takeOffMayNot, cancelDate: S.who.platformRole === 'owner', paidOther: S.paidOther }, kids: row.kids.map((one: Row) => (S.may.money ? one : { ...one, paid: null })), off: row.off, changes: row.changes });
+      return ok({ session: view(row), on, canCheckIn: on === TODAY, may: { spots: S.spots, addKid: true, facts: S.may.facts, takeOffMayNot: S.may.takeOffMayNot, same: S.may.same, editDate: S.who.platformRole === 'owner', cancelDate: S.who.platformRole === 'owner', paidOther: S.paidOther }, kids: row.kids.map((one: Row) => (S.may.money ? one : { ...one, paid: null })), off: row.off, changes: row.changes });
     }
     if (at[0] === 'spots') {
       const row = S.sessions.find((one: Row) => one.kids.some((spot: Row) => spot.spotId === at[1]));

@@ -842,6 +842,7 @@
     var billingSettings = document.querySelector('.fin-settings');
     if (billingSettings) billingSettings.addEventListener('toggle', function () { ui.billingSettingsOpen = billingSettings.open; });
     if (keepY != null) window.scrollTo(0, keepY);
+    if (window.CrmSide) window.CrmSide.show();
     keepPanels.forEach(function (row) {
       var panel = row[1] >= 0 ? document.querySelector(row[0]) : null;
       if (!panel) return;
@@ -1076,6 +1077,7 @@
     if (!said || !liveDesk() || !window.CrmSide) return false;
     ui.tab = said[1]; ui.gnOpen = said[2] || '';
     ui.partyScreen = ''; ui.drawer = ''; ui.waiverScreen = ''; ui.classOpen = ''; ui.moreOpen = false; ui.cmdOpen = false;
+    if (ui.gnOpen) window.CrmSide.focusOn('cd-title', mq('(max-width: 899px)') || 'show'); // the list that was asked for, not only its dates
     return true;
   }
   function gnCtx() {
@@ -1087,8 +1089,8 @@
         if (hash === '#parties' && partyDesk()) { ui.tab = 'today'; ui.partyScreen = 'list'; openPartyBoard(); render(); return; }
         if (!openNinjaHash(hash)) { goPage(hash === '#messages' ? { tab: 'inbox', hash: hash } : { tab: 'floor', hash: hash, floor: hash }); return; }
         try { history.replaceState(null, '', hash); } catch (err) { /* file preview */ }
+        window.scrollTo(0, 0);
         render();
-        if (!ui.gnOpen) window.scrollTo(0, 0);
       },
     });
   }
@@ -1101,11 +1103,23 @@
   /** The page of the Go Ninja side, or '' where today's page stays. */
   function gnScreen() {
     if (!liveDesk() || !window.CrmSide) return '';
+    var at = [ui.tab, ui.gnOpen, ui.partyScreen].join('|');
+    if (at !== gnAt && window.CrmGnKid) window.CrmGnKid.fresh();
+    gnAt = at;
     var ask = window.CrmSide.askHtml(sideCtx());
     if (ask || sideNow() !== 'goninja') return ask;
     var page = { today: ui.partyScreen ? null : window.CrmGoNinjaHome, afterschool: window.CrmAfterSchool, camps: window.CrmCampsDesk, nights: window.CrmCampsDesk }[ui.tab];
     return page ? page.page(gnCtx()) : '';
   }
+  var gnAt = '';
+  /** Another iPad may have checked somebody in, so the lists on the screen are read again. */
+  function gnRefresh(soon) {
+    if (document.hidden || !gnFiles().length || !window.CrmGnKid) return;
+    if (['afterschool', 'camps', 'nights'].indexOf(ui.tab) >= 0 || (ui.tab === 'today' && !ui.partyScreen)) window.CrmGnKid.refresh(gnCtx(), soon);
+  }
+  /** What an answer that is on its way was asked for. The side, or the location on a side, may change
+   *  meanwhile. In Both, today's page keeps every answer, as before. */
+  function askedFor() { return sideNow() === 'both' ? 'both' : sideNow() + '|' + window.CrmSide.scope(); }
   function gnFiles() { return sideNow() === 'goninja' ? [window.CrmGnKid, window.CrmCampsDesk, window.CrmAfterSchool, window.CrmGoNinjaHome].filter(Boolean) : []; }
   function gnDialogs() {
     var ctx = gnFiles().length ? gnCtx() : null;
@@ -1449,6 +1463,7 @@
         return {
           kind: 'member',
           id: row.id,
+          locationId: memberSchoolId(row),
           title: names.name || 'Student',
           hint: (row.belt || 'Student') + (place && place.name ? ' · ' + place.name : '') + (liveDesk() ? statusBit(row.status) : ''),
         };
@@ -1459,8 +1474,11 @@
         people.push(hit);
       });
     }
+    // A Go Ninja child is checked in on the list of the day. Find opens that list, at the child.
+    var ninja = sideNow() === 'goninja';
+    if (ninja && q) people = window.CrmSide.findKids(q, sideCtx(), uiLib.api).concat(people);
     var checkins = [];
-    if (people.length) {
+    if (people.length && !ninja && !(liveDesk() && window.CrmSide && window.CrmSide.sides() && /^goninja/.test(people[0].locationId || ''))) {
       checkins = [{ kind: 'checkin', id: people[0].id, title: 'Check in ' + people[0].title, hint: 'Mark them here now' }];
     }
     var all = checkins.concat(people, pages);
@@ -1483,7 +1501,9 @@
     }).join('') : '<p class="empty-state"><strong>Nothing matches.</strong> ' + (liveDesk() ? 'Try the last name, a parent’s name, or a phone number.' : 'Try a first name, or a page like Schedule or Pro Shop.') + '</p>';
     // A failed roster is not "nothing matches". Say so, and offer the retry.
     var rosterFailed = (ui.cmdQuery || '').trim() && liveDesk() && ui.liveMembersState === 'error' ? liveRosterStatusHtml() : '';
-    return '<div class="cmd-layer"><button type="button" class="cmd-back" data-act="cmd-close" aria-label="Close search"></button><div class="cmd-panel" role="dialog" aria-modal="true" aria-label="Search"><label for="cmd-q">Find a student or a page</label><input id="cmd-q" value="' + esc(ui.cmdQuery || '') + '" placeholder="' + (liveDesk() ? 'Name, phone, or page' : 'Riley, Schedule, Pro Shop') + '" autocomplete="off" role="combobox" aria-expanded="true" aria-autocomplete="list">' + rosterFailed + '<div class="cmd-list" role="listbox">' + list + '</div><p class="meta">Enter opens the highlighted row. Esc closes.</p></div></div>';
+    var ninja = sideNow() === 'goninja';
+    if (ninja && (ui.cmdQuery || '').trim()) rosterFailed += window.CrmSide.findNote(sideCtx());
+    return '<div class="cmd-layer"><button type="button" class="cmd-back" data-act="cmd-close" aria-label="Close search"></button><div class="cmd-panel" role="dialog" aria-modal="true" aria-label="Search"><label for="cmd-q">' + (ninja ? 'Find a child, a family or a page' : 'Find a student or a page') + '</label><input id="cmd-q" value="' + esc(ui.cmdQuery || '') + '" placeholder="' + (liveDesk() ? 'Name, phone, or page' : 'Riley, Schedule, Pro Shop') + '" autocomplete="off" role="combobox" aria-expanded="true" aria-autocomplete="list">' + rosterFailed + '<div class="cmd-list" role="listbox">' + list + '</div><p class="meta">Enter opens the highlighted row. Esc closes.</p></div></div>';
   }
 
   function goMember(id) {
@@ -1493,6 +1513,11 @@
     ui.profileScreen = '';
     try { history.replaceState(null, '', '#members'); } catch (err) { /* file preview */ }
     openMember(id);
+  }
+
+  function goFound(id) {
+    ui.cmdOpen = false;
+    window.CrmGoNinjaHome.openFound(gnCtx(), id);
   }
 
   function goClock() {
@@ -6981,6 +7006,7 @@
 
   /** On a phone the button floats, so pages with their own buttons go without it. */
   function composeFits() {
+    if (ui.tab === 'today' && sideNow() === 'goninja') return false; // it covers Check in
     if (ui.drawer || ui.eventFocus || ui.classOpen || ui.moreOpen || ui.waiverScreen || ui.partyScreen || ui.pipeStep) return false;
     if (ui.tab === 'people') return ui.peopleView !== 'settings';
     return ['today', 'radar', 'schedule', 'inbox', 'pulse'].indexOf(ui.tab) >= 0;
@@ -7575,7 +7601,9 @@
 
   function pullLiveToday() {
     if (!liveDesk() || !liveSignedIn()) { ui.crmToday = null; ui.crmTodayError = ''; return; }
+    var asked = askedFor();
     uiLib.api('/v1/desk/today?' + liveScopeQuery()).then(function (res) {
+      if (asked !== askedFor()) return; // the side or the location changed while this was on its way
       if (res.ok && res.body && (res.body.source === 'crm' || res.body.live === true)) {
         ui.crmToday = res.body;
         ui.crmTodayError = '';
@@ -7642,7 +7670,9 @@
     if (ui.query) params.push('q=' + encodeURIComponent(ui.query));
     params.push('limit=50');
     params.push('offset=' + encodeURIComponent(String(ui.leadOffset || 0)));
+    var asked = askedFor();
     uiLib.api('/v1/desk/leads?' + params.join('&')).then(function (res) {
+      if (asked !== askedFor()) return;
       var got = res.ok && res.body && Array.isArray(res.body.leads);
       ui.liveLeadsError = got ? '' : 'Leads did not load.' + (res.offline ? ' The CRM did not answer.' : '');
       ui.liveLeads = got ? res.body.leads : [];
@@ -7694,7 +7724,9 @@
     if (uiLib.dataMode() !== 'live' || !uiLib.token()) { ui.hqLive = null; return; }
     var scope = store.schoolScope || 'all';
     var q = scope === 'all' ? '' : '&locationId=' + encodeURIComponent(scope);
+    var asked = askedFor();
     uiLib.api('/v1/hq/summary?asOf=' + encodeURIComponent(store.today) + q).then(function (res) {
+      if (asked !== askedFor()) return;
       if (res.ok && res.body && res.body.revenue) { ui.hqLive = res.body; render(); }
       else ui.hqLive = null;
     });
@@ -8242,7 +8274,9 @@
         '&eventMode=' + encodeURIComponent(ui.pipelineEventMode || 'registered')
       : '';
     var src = ui.pipelineSource ? '&source=' + encodeURIComponent(ui.pipelineSource) : '';
+    var asked = askedFor();
     uiLib.api('/v1/members/pipeline?status=' + encodeURIComponent(bucket) + q + ev + src).then(function (res) {
+      if (asked !== askedFor()) return;
       if (res.ok && res.body && res.body.rows) { ui.pipelineLive = res.body; ui.pipelineError = ''; render(); return; }
       ui.pipelineLive = null;
       ui.pipelineError = 'This list did not load.' + (res.offline ? ' The CRM did not answer.' : '');
@@ -10740,6 +10774,7 @@
       if (cmdKind === 'checkin') { checkInPerson(el.getAttribute('data-id'), false); return; }
       if (cmdKind === 'member') { goMember(el.getAttribute('data-id') || ''); return; }
       if (cmdKind === 'clock') { goClock(); return; }
+      if (cmdKind === 'gnkid') { goFound(el.getAttribute('data-id')); return; }
       goPage({
         tab: el.getAttribute('data-tab') || 'today',
         hash: el.getAttribute('data-hash') || '',
@@ -12946,6 +12981,7 @@
       if (picked.kind === 'checkin') checkInPerson(picked.id, false);
       else if (picked.kind === 'member') goMember(picked.id);
       else if (picked.kind === 'clock') goClock();
+      else if (picked.kind === 'gnkid') goFound(picked.id);
       else goPage(picked);
     }
   });
@@ -13094,6 +13130,8 @@
   setInterval(function () {
     if (center() && !document.hidden && (sideNow() === 'both' || !window.CrmSide.waiting())) center().poll(centerCtx());
   }, 45000);
+  setInterval(gnRefresh, 30000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) gnRefresh(true); });
   var bootSignedIn = liveSignedIn();
   if (uiLib.dataMode() === 'live') pullLive();
   render();

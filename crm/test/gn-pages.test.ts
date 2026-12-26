@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import { bootDesk } from './live-desk-harness.ts';
 import { id, kid, ninja, no } from './gn-pages-fixtures.ts';
 
@@ -13,10 +14,15 @@ async function boot(hash: string, more: any = {}, place = 'goninjaW', width = 13
   const S = ninja(more);
   const desk = bootDesk(hash, S.answer, width, saved(place));
   await desk.settle();
+  // A person is never as fast as a test: each press comes a second after the one before. `tap` is the press itself.
+  vm.runInContext('(() => { const real = Date.now; let later = 0; Date.now = () => real() + later; globalThis.wait = (ms) => { later += ms; }; })()', desk.context as any);
+  const tap = desk.click;
+  const wait = desk.context.wait as (ms: number) => void;
+  desk.click = (act, attrs) => { wait(1000); tap(act, attrs); };
   const text = (html = desk.html()) => html.replace(/<style[\s\S]*?<\/style>/g, '').replace(/<[^>]+>/g, ' ').replace(/&#39;|’/g, "'").replace(/\s+/g, ' ');
   const press = async (act: string, attrs: Record<string, string> = {}) => { desk.click(act, attrs); await desk.settle(); };
   const sent = () => S.calls.filter((row: any) => row.method !== 'GET' && row.path.startsWith('/v1/goninja/'));
-  return { desk, S, text, press, sent, html: () => desk.html(), has: (words: string) => assert.ok(text().includes(words), words + ' <- ' + text().slice(-1500)) };
+  return { desk, S, text, press, sent, tap, wait, html: () => desk.html(), has: (words: string) => assert.ok(text().includes(words), words + ' <- ' + text().slice(-1500)) };
 }
 type Page = Awaited<ReturnType<typeof boot>>;
 const openBox = (page: Page, key: string, sessionId: string) => page.desk.click('cd-spots', { 'data-key': key + '-' + sessionId, 'data-id': sessionId });
@@ -345,4 +351,302 @@ test('the page of a child on this side has no belts, no classes, and no class ch
   // In Both it is the page of today.
   page.desk.click('sd-set', { 'data-side': 'both' });
   assert.match(info(page), /ATA #.*Rank Orange Belt/);
+});
+
+/* ---- what the checkers found on the joined pages ---- */
+const NAMES = /class="gn-name"[^>]*>([A-Z][a-z]+)/g;
+const order = (page: Page) => [...page.html().matchAll(NAMES)].map((row) => row[1]);
+const key = (n: number) => ({ 'data-key': 'after_school-' + id(2000 + n) });
+const twinOf = (more: any = {}) => ({ kidId: id(1900), memberId: null, first: 'Ivy', last: 'Fern', age: 9, parentName: 'Robin Fern', allergies: ['Bee stings'], noAllergiesOn: null, mayNot: [{ name: 'Casey Blocked', note: '' }], ...more });
+
+test('Today: a checked in child stays on the same line with Picked up and Undo, and a double press checks in one child', async () => {
+  const page = await boot('#today');
+  const before = order(page);
+  assert.ok(before.indexOf('Milo') < before.indexOf('Ivy'));
+  page.desk.click('gk-here', key(1));
+  await page.desk.settle();
+  page.tap('gk-here', key(1));
+  page.tap('gk-undo-here', key(1));
+  page.tap('gk-pick', key(1));
+  await page.desk.settle();
+  assert.deepEqual(page.sent().map((row: any) => row.body), [{ program: 'after_school', memberId: MILO }], 'the second press of a double press does nothing');
+  assert.deepEqual(order(page), before, 'nobody moves under the finger');
+  assert.match(page.html(), new RegExp(`id="gk-pick-after_school-${MILO}"`));
+  assert.match(page.html(), new RegExp(`id="gk-undo-here-after_school-${MILO}"`));
+  await page.press('gk-pick', key(1));
+  await page.press('gk-by', { 'data-name': 'Robin Fern' });
+  assert.deepEqual(order(page), before);
+  page.has('by Robin Fern');
+  await page.press('gk-undo-left', key(1));
+  assert.match(page.html(), new RegExp(`id="gk-pick-after_school-${MILO}"`));
+});
+
+test('After School: a child stays on the line in "Not here yet" and in "Not today", until another filter is chosen', async () => {
+  const page = await boot('#afterschool');
+  await page.press('ak-show', { 'data-val': 'todo' });
+  const before = order(page);
+  await page.press('gk-here', key(1));
+  assert.deepEqual(order(page), before);
+  assert.match(page.html(), new RegExp(`id="gk-undo-here-after_school-${MILO}"`));
+  await page.press('ak-show', { 'data-val': 'here' });
+  await page.press('ak-show', { 'data-val': 'todo' });
+  assert.equal(order(page).includes('Milo'), false);
+  await page.press('ak-show', { 'data-val': '' });
+  const all = order(page);
+  await page.press('gk-here', key(6)); // Zoe does not come today
+  assert.deepEqual(order(page), all);
+});
+
+test('the list on a second iPad changes by itself, and an answer from before a save is thrown away', async () => {
+  const page = await boot('#afterschool');
+  const kit = page.desk.context.CrmGnKid as any;
+  const ctx = { api: (path: string) => (page.desk.context.CrmUi as any).api(path), render: () => page.desk.click('ak-none'), side: page.desk.context.CrmSide };
+  const asked = () => page.desk.count('/v1/goninja/after-school');
+  const first = asked();
+  kit.refresh(ctx);
+  await page.desk.settle();
+  assert.equal(asked(), first, 'not twice in a row');
+  page.S.after[1].visit = { id: id(950), arrivedAt: page.S.after[2].visit.arrivedAt, arrivedBy: 'Alex Test', leftAt: null, pickedUpBy: null, how: null, releasedBy: null };
+  page.wait(30000);
+  kit.refresh(ctx);
+  await page.desk.settle();
+  assert.equal(asked(), first + 1);
+  assert.match(page.html(), new RegExp(`id="gk-pick-after_school-${id(2002)}"`), 'Ivy was checked in on the other iPad');
+  // The list is asked for, then this iPad checks in Milo, then the old answer comes.
+  let give = (_: unknown) => {};
+  const old = JSON.parse(JSON.stringify((page.S.answer('/v1/goninja/after-school') as any).body));
+  page.S.replies['/v1/goninja/after-school'] = () => new Promise((done) => { give = () => done({ status: 200, body: old }); });
+  page.wait(30000);
+  kit.refresh(ctx);
+  await page.press('gk-here', key(1));
+  delete page.S.replies['/v1/goninja/after-school'];
+  give(0);
+  await page.desk.settle();
+  assert.match(page.html(), new RegExp(`id="gk-pick-after_school-${MILO}"`), 'the old answer does not take the check-in away');
+  // No answer: the list stays and says that it is old.
+  page.S.replies['/v1/goninja/after-school'] = { status: 0, body: null };
+  page.wait(30000);
+  kit.refresh(ctx);
+  await page.desk.settle();
+  page.desk.click('ak-none');
+  page.has('This list is from before. The CRM did not answer just now.');
+  page.has('Milo Fern');
+  assert.match(readFileSync(new URL('../ui/staff.js', import.meta.url), 'utf8'), /setInterval\(gnRefresh, 30000\)/);
+});
+
+test('a barred parent or helper is nowhere a person who can pick up: not on the list, in the buttons, on the form or on paper', async () => {
+  const barred = { parents: [{ name: 'Robin Reed', phone: '(555) 010-0111', email: '' }, { name: 'Pat Reed', phone: '(555) 010-0112', email: '', barred: true }], mayNot: [{ name: 'Pat Reed', note: '' }], emergency: [{ name: 'Pat Reed', phone: '(555) 010-0112', relation: 'Parent', from: 'goninja', barred: true }] };
+  const page = await boot('#nights/' + NIGHT);
+  Object.assign(page.S.sessions[0].kids[0].kid, barred);
+  page.wait(61000);
+  await page.press('cd-more', { 'data-id': 'x' });
+  await page.desk.settle();
+  page.has('Pickup: Robin Reed (parent). Others: Nothing on file May NOT pick up: Pat Reed');
+  assert.equal(/Pickup: [^.]*Pat Reed/.test(page.text()), false);
+  const paper = page.text(page.html().split('class="gn-print"')[1]);
+  assert.match(paper, /Pat Reed \(parent\), may NOT pick up/);
+  assert.match(paper, /Pat Reed \(Parent\), may NOT pick up/);
+  const spot = { 'data-key': 'session-' + page.S.sessions[0].kids[0].spotId };
+  await page.press('gk-here', spot);
+  await page.press('gk-pick', spot);
+  assert.match(page.html(), /data-name="Robin Reed"/);
+  assert.equal(/data-name="Pat Reed"/.test(page.html()), false);
+  await page.press('gk-other-open');
+  assert.equal(page.text().includes('Call Pat Reed'), false);
+  page.has('Call Robin Reed');
+  await page.press('gk-close');
+  await page.press('cd-facts', { 'data-id': page.S.sessions[0].kids[0].spotId });
+  page.has('Parents can always pick up: Robin Reed (parent). Add anybody else.'.replace(' (parent)', ''));
+  page.has('Pat Reed may NOT pick up. The name is on the list below.');
+});
+
+test('a name close to a barred one: the page asks for an ID, and the parent can still pick up after somebody looked', async () => {
+  const page = await boot('#afterschool');
+  page.S.after[2].mayNot = [{ name: 'Rob Parker', note: '' }];
+  const left = `POST /v1/goninja/visits/${id(301)}/left`;
+  page.S.replies[left] = (body: any) => (body.isNot?.includes('Rob Parker') ? undefined : no(409, 'may_not_pick_up', 'Rob Parker may NOT pick up Theo, and the names are close. Look at a photo ID.', { near: ['Rob Parker'] }));
+  await page.press('gk-pick', key(3));
+  await page.press('gk-by', { 'data-name': 'Robin Park' });
+  page.has('Look at a photo ID.');
+  page.has('I looked at an ID. Robin Park is not Rob Parker');
+  await page.press('gk-not');
+  assert.deepEqual(page.sent().map((row: any) => row.body), [{ name: 'Robin Park', parentSaidYes: false }, { name: 'Robin Park', parentSaidYes: false, isNot: ['Rob Parker'] }]);
+  page.has('by Robin Park');
+  // A hard stop has no such button.
+  await page.press('gk-here', key(1));
+  await page.press('gk-pick', key(1));
+  await page.press('gk-other-open');
+  page.desk.typeInto('gk-other', 'Pat Fern');
+  await page.press('gk-other-save');
+  page.has('Pat Fern may NOT pick up Milo.');
+  assert.equal(page.html().includes('data-act="gk-not"'), false);
+});
+
+test('two entries with one name: the allergy and the "may not" of the other one show everywhere, and one press puts them together', async () => {
+  const page = await boot('#today');
+  page.S.after[1].twins = [twinOf()];
+  page.wait(61000);
+  page.desk.click('cmd-close');
+  await page.desk.settle();
+  for (const words of ['Another Ivy Fern on file has: Bee stings. Ask if it is the same child.', 'Another Ivy Fern on file: may NOT be picked up by Casey Blocked. Ask if it is the same child.']) page.has(words);
+  await page.press('gh-go', { 'data-hash': '#afterschool' });
+  page.has('Another Ivy Fern on file has: Bee stings.');
+  await page.press('gk-same', { 'data-kid': id(1002) });
+  page.has('Is this one child?');
+  page.has('No, two children');
+  await page.press('gk-same-yes');
+  assert.deepEqual(page.sent().map((row: any) => [row.path, row.body]), [['/v1/goninja/kids/same', { one: { kidId: id(1002) }, other: { kidId: id(1900) }, same: true }]]);
+  assert.equal(page.html().includes('gk-same'), false);
+  assert.equal(page.text().includes('Another Ivy'), false);
+  // A login that may not decide sees the warning and no button.
+  const coach = await boot('#afterschool', { may: { facts: false, takeOffMayNot: false, money: false, same: false }, after: [kid(2, 'Ivy', 'Fern', { comesToday: true, twins: [twinOf()] })] });
+  coach.has('Another Ivy Fern on file has: Bee stings.');
+  assert.equal(coach.html().includes('data-act="gk-same"'), false);
+});
+
+test('the other entry\'s allergy is on the paper of a camp too', async () => {
+  const page = await boot('#nights/' + NIGHT);
+  page.S.sessions[0].kids[2].kid.twins = [twinOf({ first: 'Nora', last: 'Vale' })];
+  page.wait(61000);
+  page.desk.click('cd-more', { 'data-id': 'x' });
+  await page.desk.settle();
+  assert.match(page.text(page.html().split('class="gn-print"')[1]), /CHECK: another Nora Vale on file\. ALLERGY: Bee stings\. May NOT be picked up by Casey Blocked\. Ask if it is the same child\./);
+});
+
+test('the same child is not put on one list twice by accident: together, or two children', async () => {
+  const add = `POST /v1/goninja/sessions/${WEEK}/kids`;
+  const page = await boot('#camps/' + WEEK);
+  page.S.replies[add] = (body: any) => (body.sameChildOk ? undefined : no(409, 'same_on_list', 'Ruby Stone is already on this list. Is it the same child?', { kids: [kid(100, 'Ruby', 'Stone', { memberId: null })] }));
+  page.desk.context.setTimeout = (fn: () => void) => { fn(); return 0; };
+  const chosen = async () => {
+    await page.press('cd-add');
+    page.desk.typeInto('cd-find', 'Milo');
+    await page.desk.settle();
+    await page.press('cd-use', { 'data-at': '0' });
+    await page.press('cd-add-save');
+  };
+  await chosen();
+  page.has('Ruby Stone is already on this list. Is it the same child?');
+  await page.press('cd-one', { 'data-at': '0' });
+  page.has('Is this one child?');
+  await page.press('gk-same-yes');
+  assert.deepEqual(page.sent().at(-1).body, { one: { kidId: id(1001) }, other: { kidId: id(1100) }, same: true });
+  await chosen();
+  await page.press('cd-add-other');
+  assert.equal(page.sent().at(-1).body.sameChildOk, true);
+  assert.equal(page.sent().at(-1).body.kidId, id(1001));
+  assert.match(page.html(), /<td><strong>Milo Fern<\/strong>/);
+});
+
+test('"Now on file" names every fact somebody else changed, also the emergency contact, the waiver and the parent', async () => {
+  const page = await boot('#nights/' + NIGHT);
+  const row = page.S.sessions[0].kids[3];
+  row.kid.memberId = null;
+  page.wait(61000);
+  page.desk.click('cd-more', { 'data-id': 'x' });
+  await page.desk.settle();
+  await page.press('cd-facts', { 'data-id': row.spotId });
+  page.desk.typeInto('gk-f-note', 'Likes the ropes');
+  page.S.replies['POST /v1/goninja/kids'] = no(409, 'changed', 'Somebody else changed this child just now.', { kid: { ...row.kid, version: 'v9', first: 'Elias', age: 8, birthDate: '2018-02-03', parents: [{ name: 'Morgan Frost', phone: '(555) 010-0150', email: 'morgan@example.test' }], emergency: [{ name: 'Uncle Bo', phone: '(555) 010-0151', relation: '', from: 'goninja' }], waiver: { on: null, note: 'Signed on paper' } } });
+  await page.press('gk-save');
+  for (const words of ['Now on file', 'Emergency: Uncle Bo (555) 010-0151', 'Waiver: Signed on paper', 'Child: Elias Frost', 'Birthday: Feb 3, 2018', 'Age: 8', 'Parent: Morgan Frost (555) 010-0150 morgan@example.test']) page.has(words);
+  assert.match(page.html(), /id="gk-f-note"[^>]*>Likes the ropes</);
+});
+
+test('Print reads the list again first. When the CRM does not answer, it says how old the list is before it prints', async () => {
+  const page = await boot('#camps/' + WEEK);
+  let printed = 0;
+  let paper = '';
+  page.desk.context.print = () => { printed += 1; paper = page.text(page.html().split('class="gn-print"')[1]); };
+  page.S.sessions.find((row: any) => row.base.id === WEEK).kids[0].kid.allergies = [{ text: 'Sesame', from: 'goninja' }];
+  await page.press('cd-print', { 'data-id': WEEK });
+  assert.equal(printed, 1);
+  assert.match(paper, /ALLERGY: Sesame/, 'what the other iPad saved is on the paper');
+  assert.match(paper, /This list was read [A-Z][a-z]{2} \d+ at \d+:\d\d [AP]M\./);
+  page.S.replies['/v1/goninja/sessions/' + WEEK] = { status: 0, body: null };
+  await page.press('cd-print', { 'data-id': WEEK });
+  assert.equal(printed, 1);
+  assert.match(page.text(), /The CRM did not answer\. The list on this screen is from \d+:\d\d [AP]M\. A child added after that is not on it\./);
+  await page.press('cd-print-old');
+  assert.equal(printed, 2);
+});
+
+test('the name and the time of a date are changed on the date, and two people at once lose nothing', async () => {
+  const page = await boot('#nights/' + NIGHT, { sessions: undefined });
+  page.S.sessions[0].base.days[0].start = page.S.sessions[0].base.days[0].end = null;
+  page.wait(61000);
+  page.desk.click('cd-more', { 'data-id': 'x' });
+  await page.desk.settle();
+  page.has('Time not set yet');
+  assert.match(page.html(), /id="cd-edit"[^>]*>Set the time</);
+  await page.press('cd-edit');
+  page.desk.typeInto('cd-f-start', '18:30');
+  await page.press('cd-edit-save');
+  page.has('Type when it starts and when it ends.');
+  page.desk.typeInto('cd-f-end', '06:00');
+  await page.press('cd-edit-save');
+  page.has('It ends before it starts. Look at AM and PM.');
+  assert.equal(page.sent().length, 0);
+  page.desk.typeInto('cd-f-end', '21:30');
+  page.S.sessions[0].base.name = 'Glow Night';
+  await page.press('cd-edit-save');
+  page.has('Somebody changed this to "Glow Night", Time not set yet just now. Press Save again to use yours.'.replace(/"/g, '&quot;').replace(/&quot;/g, page.text().includes('&quot;') ? '&quot;' : '"'));
+  await page.press('cd-edit-save');
+  const last = page.sent().at(-1);
+  assert.deepEqual([last.method, last.path, last.body.name, last.body.start, last.body.end, last.body.was.name], ['PATCH', '/v1/goninja/sessions/' + NIGHT, 'Parent Night Out', '18:30', '21:30', 'Glow Night']);
+  page.has('6:30 PM to 9:30 PM');
+  assert.match(page.html(), /id="cd-edit"[^>]*>Change the name or time</);
+  const front = await boot('#nights/' + NIGHT, { who: { role: 'staff', platformRole: 'front_desk' } });
+  assert.equal(front.html().includes('id="cd-edit"'), false);
+});
+
+test('a camp that is opened, by a tap, a link or Reload, comes on the screen, and "All camps" goes back to that week', async () => {
+  for (const [width, how] of [[1100, 'start'], [390, '']] as const) {
+    const page = await boot('#camps', {}, 'goninjaW', width);
+    const shown: any[] = [];
+    const doc = page.desk.context.document as any;
+    const real = doc.getElementById;
+    doc.getElementById = (name: string) => (page.html().includes(`id="${name}"`) && /^cd-(title|open-)/.test(name)
+      ? { id: name, tagName: name === 'cd-title' ? 'H2' : 'BUTTON', focus() {}, hasAttribute: () => false, scrollIntoView: (at: any) => shown.push([name, at.block]) } : real(name));
+    await page.press('cd-open', { 'data-id': WEEK, 'data-kind': 'summer_week' });
+    assert.deepEqual(shown, how ? [['cd-title', how]] : [], 'a phone shows the list at the top of its own page');
+    shown.length = 0;
+    await page.press('cd-back', { 'data-kind': 'camps' });
+    assert.deepEqual(shown, [['cd-open-' + WEEK, 'center']]);
+  }
+  const link = await boot('#camps/' + WEEK, {}, 'goninjaW', 1100);
+  assert.match(link.html(), /id="cd-title"/);
+  assert.match(readFileSync(new URL('../ui/staff.js', import.meta.url), 'utf8'), /if \(ui\.gnOpen\) window\.CrmSide\.focusOn\('cd-title'/);
+});
+
+test('tonight is above the other dates on a phone, the days of a week all fit, and nothing covers Check in', async () => {
+  const css = readFileSync(new URL('../ui/goninja-pages.css', import.meta.url), 'utf8');
+  const night = await boot('#nights', {}, 'goninjaW', 390);
+  assert.match(night.html(), /class="gn-camps nights tonight"/);
+  assert.match(css, /\.gn-camps\.nights:not\(\.tonight\) \.gn-list \{ order: -1; \}/);
+  const later = await boot('#nights', {}, 'goninjaV', 1100);
+  assert.match(later.html(), /class="gn-camps nights"/);
+  assert.match(css, /\.gn-seg\.days \{ flex-wrap: wrap;/);
+  const today = await boot('#today', {}, 'goninjaW', 390);
+  assert.equal(today.html().includes('compose-fab'), false);
+  assert.match((await boot('#members', {}, 'goninjaW', 390)).html(), /compose-fab/);
+});
+
+test('leaving the CRM asks first when something is typed and not saved', async () => {
+  const page = await boot('#afterschool');
+  const kit = page.desk.context.CrmGnKid as any;
+  const camps = page.desk.context.CrmCampsDesk as any;
+  await page.press('ak-edit', { 'data-id': MILO });
+  assert.equal(kit.dirty(), false);
+  page.desk.typeInto('gk-f-note', 'New note');
+  assert.equal(kit.dirty(), true);
+  await page.press('gk-close');
+  await page.press('gk-leave', { 'data-yes': '1' });
+  assert.equal(kit.dirty(), false);
+  const week = await boot('#camps/' + WEEK);
+  openBox(week, 'r', WEEK);
+  assert.equal((week.desk.context.CrmCampsDesk as any).dirty(), false);
+  typeSpots(week, 'r', WEEK, '41');
+  assert.equal((week.desk.context.CrmCampsDesk as any).dirty(), true);
+  assert.equal(camps.dirty(), false);
 });
