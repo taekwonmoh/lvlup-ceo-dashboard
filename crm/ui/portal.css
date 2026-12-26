@@ -602,6 +602,7 @@ body[data-app="staff"] .sheet, body[data-app="staff"] .drawer { position: fixed;
   body.has-new-version { padding-top: 56px; }
   body.has-new-version .utility { top: 56px; }
   body.has-new-version .school-bar { top: 108px; }
+  body[data-app="staff"].has-new-version { --rail-top: calc(169px + env(safe-area-inset-top)); }
   body[data-app="staff"].has-new-version .week-day h3 { top: 104px; }
   body.has-new-version .sheet, body.has-new-version .drawer { top: 56px; }
 }
@@ -1213,18 +1214,17 @@ body[data-app="staff"] .tx-tag { font-size: 11px; font-weight: 700; color: #c241
   body[data-app="staff"] .rail {
     display: flex;
     position: sticky;
-    top: 112px;
+    top: var(--rail-top);
     align-self: flex-start;
     width: 210px;
-    max-height: calc(100vh - 116px);
+    height: calc(100vh - var(--rail-top));
+    height: calc(100dvh - var(--rail-top));
     flex-direction: column;
     gap: 2px;
     overflow-x: hidden;
     overflow-y: auto;
-    border-right: 1px solid var(--line);
     border-bottom: 0;
     padding: 10px 8px 16px;
-    background: #fff;
   }
   body[data-app="staff"] .railbtn { width: 100%; min-height: 44px; padding: 8px 10px; gap: 8px; font-size: 15px; }
   body[data-app="staff"] .staff-tabs { display: none; }
@@ -4179,9 +4179,6 @@ body[data-app="member"] .utility .brand-logo {
   background: transparent;
   height: 22px;
 }
-body[data-app="staff"] .rail {
-  background: transparent;
-}
 body[data-app="staff"] .railbtn { font-weight: 550; }
 body[data-app="staff"] .desk-main { padding-top: 18px; }
 body[data-app="staff"] .card { padding: 14px 16px; }
@@ -4488,3 +4485,43 @@ button.mc-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .fam-hold-email { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
 .fam-hold-address { user-select: all; -webkit-user-select: all; overflow-wrap: anywhere; }
 .fam-hold-email .textbtn { min-height: 44px; }
+
+/* ---- the side menu ----
+   The look of the families' sidebar: near black, with a glow in the top left corner.
+   LVLUP and Both are blue, and so is a page with no side at all. For Go Ninja, side.css changes the --rail colors and nothing else.
+   party-page.css leaves the menu out on paper. */
+body[data-app="staff"] { --rail-top: 105px; }
+body[data-app="staff"] .rail {
+  --rail-bg: #0a0a0a;
+  --rail-glow: rgba(37, 99, 235, 0.45);
+  --rail-line: #2563eb;
+  --rail-box: rgba(37, 99, 235, 0.16);
+  border: 0;
+  color: #c0c0c0;
+  background: radial-gradient(80% 40% at 20% 0%, var(--rail-glow), transparent 60%), var(--rail-bg);
+}
+body[data-app="staff"] .rail .rail-wordmark { background-color: #fff; }
+body[data-app="staff"] .rail .rail-logo .go-mark { content: url(../../images/goninja-logo-white.png); }
+body[data-app="staff"] .rail .rail-label { color: #c0c0c0; }
+body[data-app="staff"] .rail .railbtn,
+body[data-app="staff"] .rail .navbtn,
+body[data-app="staff"] .rail .rail-toggle {
+  border: 0 solid transparent;
+  border-width: 0 3px;
+  border-radius: 10px;
+  color: rgba(255, 255, 255, 0.78);
+  font-weight: 700;
+}
+body[data-app="staff"] .rail .railbtn:hover,
+body[data-app="staff"] .rail .navbtn:hover,
+body[data-app="staff"] .rail .rail-toggle:hover { background: rgba(255, 255, 255, 0.08); }
+body[data-app="staff"] .rail .railbtn.on,
+body[data-app="staff"] .rail .navbtn.on {
+  border-left-color: var(--rail-line);
+  background: var(--rail-box);
+  color: #fff;
+}
+body[data-app="staff"] .rail .navbtn.on::after { content: none; }
+body[data-app="staff"] .rail :is(.railbtn, .navbtn, .rail-toggle):focus-visible { outline: 3px solid #fff; outline-offset: -3px; }
+body[data-app="staff"] .rail .nav-badge,
+body[data-app="staff"] .rail .nav-ico .nav-badge { background: #fff; color: #0a0a0a; box-shadow: none; }
