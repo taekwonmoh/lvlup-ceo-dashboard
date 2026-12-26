@@ -6,7 +6,7 @@ import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bootDesk, type Reply } from './live-desk-harness.ts';
 import { full } from './live-desk-fixtures.ts';
-import { addWeek, afterSchoolStudent, ask, attention, clearCamps, closeCamps, day, EARLY, front, instructor, kid, lead, openCamps, owner, pay, roster, STAFF, taken, token } from './camps-desk.ts';
+import { addWeek, afterSchoolStudent, ask, attention, clearCamps, closeCamps, day, EARLY, family, familyCode, front, instructor, kid, later, lead, night, openCamps, owner, pay, roster, rowOf, STAFF, taken, takeOff, token } from './camps-desk.ts';
 import { allowRefunds, gateway, pool } from './money-desk.ts';
 
 const REAL = /^\/v1\/(goninja|staff\/me|billing|parties)/;
@@ -392,7 +392,7 @@ test('the money went back and the child is on the list: Keep, or Take off', asyn
   page.has('Riley Sample stays on the list.');
   await page.press('gb-off-back', { 'data-id': b.spotId });
   page.has('Take off Riley Sample');
-  page.has('$307.67 went back already.');
+  page.has('$307.67 was already given back. Nothing more goes back.');
   await page.type('gb-f-reason', 'Not coming');
   await page.press('gb-off-save');
   page.hasNo('still coming?');
@@ -905,4 +905,134 @@ test('the waiver of a stranger is a line of its own on the list and in the answe
   assert.deepEqual(page.sent(/\/told\//)[0].body.use, ['waiver']);
   page.hasNo('not a parent on file');
   page.has('Signed');
+});
+
+test('Book for a caller: "Look for a child on file" keeps the allergy, the contact and the names that were typed already', async () => {
+  const memberId = await afterSchoolStudent(), off = await addWeek({ kind: 'no_school_day', name: 'No School Day' }), page = await open(front, '#camps/book');
+  await page.press('gc-new', { 'data-ref': 'k1' });
+  const typed = { first: 'Casy', last: 'Student', age: '9', allergies: 'Peanuts', emergencyName: 'Pat Sample', emergencyPhone: '608-555-0124', pickName: 'Lee Sample', pickPhone: '608-555-0125', noName: 'Kai Sample', noNote: 'Court order' };
+  for (const [id, value] of Object.entries(typed)) await page.type('gc-k1-' + id, value);
+  await page.press('gc-again', { 'data-ref': 'k1' });
+  await page.type('gc-k1-find', 'Casey');
+  await page.press('gc-use', { 'data-ref': 'k1', 'data-at': '0' });
+  page.has('On file');
+  // The part is open, so what goes along is in front of the desk.
+  assert.match(page.html(), /<textarea id="gc-k1-allergies"[^>]*>Peanuts<\/textarea>/);
+  for (const [id, value] of Object.entries({ emergencyName: 'Pat Sample', emergencyPhone: '608-555-0124', pickName: 'Lee Sample', pickPhone: '608-555-0125', noName: 'Kai Sample', noNote: 'Court order' })) assert.match(page.html(), new RegExp(`id="gc-k1-${id}"[^>]*value="${value}"`), id);
+  assert.doesNotMatch(page.html(), /id="gc-k1-(first|birthDate|age)"/);
+  await page.type('gc-k1-date-' + off, true);
+  for (const [id, value] of Object.entries({ name: 'Morgan Student', phone: '608-555-0177', email: 'morgan@example.test' })) await page.type('gc-b-' + id, value);
+  await page.type('gc-told', true);
+  await card(page);
+  await page.press('gc-pay');
+  page.has('Paid. Casey is signed up');
+  const [child] = page.sent('/v1/goninja/orders')[0].body.children;
+  assert.deepEqual([child.memberId, child.first, child.care], [memberId, undefined, { allergies: 'Peanuts', emergencyName: 'Pat Sample', emergencyPhone: '608-555-0124', pickup: [{ name: 'Lee Sample', phone: '608-555-0125', relation: '' }], mayNot: [{ name: 'Kai Sample', note: 'Court order' }] }]);
+  assert.deepEqual((await roster(off)).kids[0].kid.mayNot.map((one: any) => [one.name, one.note]), [['Kai Sample', 'Court order']]);
+});
+
+test('Book for a caller: "no allergies" stays in sight for a child on file, and with nothing typed the part stays closed', async () => {
+  await afterSchoolStudent();
+  const page = await open(front, '#camps/book');
+  await page.press('gc-new', { 'data-ref': 'k1' });
+  await page.type('gc-k1-noAllergies', true);
+  await page.press('gc-again', { 'data-ref': 'k1' });
+  await page.type('gc-k1-find', 'Casey');
+  await page.press('gc-use', { 'data-ref': 'k1', 'data-at': '0' });
+  assert.match(page.html(), /id="gc-k1-noAllergies"[^>]*checked/);
+  const plain = await open(front, '#camps/book');
+  await plain.type('gc-k1-find', 'Casey');
+  await plain.press('gc-use', { 'data-ref': 'k1', 'data-at': '0' });
+  plain.has('Add an allergy or a pickup person');
+});
+
+test('we canceled a week after a child was taken off without a refund: it needs a look, and a manager gives the money back', async () => {
+  await allowRefunds();
+  const week = await addWeek({ from: 5, name: 'Week 1' });
+  await pay({ children: [kid([week])] });
+  settledNow();
+  assert.equal((await takeOff(week)).status, 200);
+  assert.equal((await ask(lead, 'POST', `${STAFF}/sessions/${week}/cancel`, { reason: 'Snow' })).status, 200);
+  const desk = await open(front, '#camps');
+  desk.has('We canceled a date Riley Sample was taken off');
+  desk.has('Ask an owner or a manager what goes back.');
+  assert.doesNotMatch(desk.html(), /data-act="gb-canceled"/);
+  const page = await open(lead, '#camps'), [row] = (await attention(lead)).canceled;
+  await page.press('gb-canceled', { 'data-id': row.spotId });
+  page.has('What goes back for Riley Sample?');
+  page.has('We canceled, so the family gets everything back.');
+  await page.press('gb-canceled-yes');
+  page.has('Give the money back');
+  page.has('$307.67');
+  assert.deepEqual([(await attention(lead)).canceled.length, (await attention(lead)).refundsOwed[0].refundCents], [0, 30767]);
+});
+
+test('a used-up credit: a manager gives it back from the list, and the desk does not see that button', async () => {
+  await allowRefunds();
+  const first = await night(200, { name: 'Night A' });
+  await pay({ children: [kid([first])] });
+  await later(first, 20);
+  await takeOff(first);
+  const second = await night(300, { name: 'Night B' }), id = (await ask(front, 'GET', `${STAFF}/credits`)).body.credits[0].id;
+  assert.equal((await ask(front, 'POST', `${STAFF}/credits/${id}/use`, { sessionId: second })).status, 201);
+  await later(second, 3);
+  await takeOff(second);
+  const desk = await open(front, '#nights/' + second), page = await open(lead, '#nights/' + second), [off] = (await roster(second)).off;
+  desk.has('The free credit was used up');
+  assert.doesNotMatch(desk.html(), /data-act="gb-credit-give"/);
+  await page.press('gb-credit-give', { 'data-id': off.spotId, 'data-used': 'yes', 'data-from': second, 'data-name': 'Riley Sample', 'data-version': off.version });
+  page.has('Give the free credit back to Riley Sample');
+  await page.type('gb-f-reason', 'The wrong child was taken off');
+  await page.press('gb-credit-give-save');
+  page.has('Riley Sample has the free credit again.');
+  assert.deepEqual((await ask(front, 'GET', `${STAFF}/credits`)).body.credits.map((one: any) => one.id), [id]);
+});
+
+test('the window "Take off" said all the money goes back, and the 24 hours passed: it says what holds now, and the next press is right', async () => {
+  const id = await night(200, { name: 'Night A' });
+  await pay({ children: [kid([id])] });
+  const page = await open(front, '#nights/' + id), row = await rowOf(id);
+  await page.press('cd-spot', { 'data-id': row.spotId });
+  await page.press('cd-off');
+  page.has('Take off, then refund $36.02');
+  await later(id, 20);
+  await page.type('gb-f-reason', 'Sick');
+  await page.press('gb-off-save');
+  page.has('That is less than 24 hours, so no money goes back.');
+  assert.equal(await taken(id), 1);
+  await page.press('gb-off-save');
+  assert.equal(await taken(id), 0);
+  assert.deepEqual(page.sent(/\/remove$/).map(sent => sent.body.saw), [{ cents: 3602, credit: false }, { cents: 0, credit: true }]);
+});
+
+test('a waiver signed for Waunakee is missing on the list at Verona, and the list says so', async () => {
+  const version = (await ask(owner, 'PUT', `${STAFF}/booking`, { locationId: 'goninjaW', waiverText: 'The invented waiver of the first company. '.repeat(8) })).body.waiverVersion;
+  await ask(owner, 'PUT', `${STAFF}/booking`, { locationId: 'goninjaV', waiverText: 'The invented waiver of the second company. '.repeat(8) });
+  const from = await night(200), link = familyCode(await pay({ children: [kid([from])], waiver: { version, signerName: 'Jordan Sample', agreed: true } }));
+  await later(from, 20);
+  await takeOff(from);
+  const verona = await night(400, { locationId: 'goninjaV', name: 'Verona night' }), credit = (await family(link)).body.children[0].places[0].credit.id;
+  assert.equal((await family(link, `/credits/${credit}`, { sessionId: verona })).status, 200);
+  const page = await open(owner, '#nights/' + verona, undefined, 'goninjaV');
+  page.has('Signed for Waunakee, not for Verona');
+  page.has('waiver for 1 kid');
+  await pool.query(`update gn_settings set waiver_text = null, waiver_version = null`);
+});
+
+test('Book for a caller: a note about somebody who may NOT pick up, without the name, stops at the payment', async () => {
+  const week = await addWeek({ name: 'Week 1' }), page = await open(front, '#camps/book');
+  await fill(page, week);
+  await page.type('gc-k1-noName', '');
+  await page.type('gc-k1-noNote', 'Court order');
+  await page.press('gc-pay');
+  page.has('Type the first and last name of who may NOT pick up, or clear the box next to it.');
+  await page.type('gc-k1-noName', "Riley's dad");
+  await page.press('gc-pay');
+  page.has('first and last name');
+  assert.equal(page.sent('/v1/goninja/orders').length, 0);
+  await page.type('gc-k1-noName', 'Kai Sample');
+  await page.type('gc-k1-pickPhone', '608-555-0125');
+  await page.press('gc-pay');
+  page.has('Type the name of who can pick up, or clear the phone number.');
+  assert.equal(page.sent('/v1/goninja/orders').length, 0);
 });

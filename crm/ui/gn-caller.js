@@ -43,8 +43,19 @@
     var kid = B.kids.filter(function (one) { return !one.found && !one.typed; })[0];
     if (!name || B.kids.some(function (one) { return one.found && one.found.memberId === memberId; })) return;
     if (!kid) { B.count += 1; kid = newKid(B.count); B.kids.push(kid); }
-    kid.found = { memberId: memberId, kidId: null, first: name.split(' ')[0], last: name.split(' ').slice(1).join(' '), age: null, parentName: '', school: '' };
+    onFile(kid, { memberId: memberId, kidId: null, first: name.split(' ')[0], last: name.split(' ').slice(1).join(' '), age: null, parentName: '', school: '' });
     kid.q = '';
+  }
+  /** What the parent said on the phone about this child. It does not depend on which name is on file. */
+  var SAID = ['allergies', 'emergencyName', 'emergencyPhone', 'pickName', 'pickPhone', 'noName', 'noNote'];
+  /**
+   * This row is a child on file now. The name and the age come from the file. Everything else that was typed
+   * stays, and its part is open, so the desk sees what goes along.
+   */
+  function onFile(kid, found) {
+    kid.found = found;
+    ['first', 'last', 'birthDate', 'age'].forEach(function (key) { delete kid.v[key]; });
+    kid.more = !!kid.v.noAllergies || SAID.some(function (key) { return !!text(kid.v[key]); });
   }
 
   /* ---- the price ---- */
@@ -120,7 +131,7 @@
     }
     var who = kid.found ? '<div class="gn-chosen"><span class="gn-row-words"><strong>' + ctx.esc(k.titled(kid.found)) + '</strong><span class="gn-quiet">' + ctx.esc(['On file', kid.found.parentName ? 'Parent: ' + kid.found.parentName : '', kid.found.school].filter(Boolean).join(' · ')) + '</span></span>' + k.button(ctx, 'gc-again', 'Change', { 'data-ref': kid.ref, disabled: B.busy }, 'textbtn') + '</div>'
       : '<div class="gn-two">' + box(ctx, id + 'first', 'First name', v.first, ' maxlength="40"') + box(ctx, id + 'last', 'Last name', v.last, ' maxlength="40"') + '</div><div class="gn-two">' + box(ctx, id + 'birthDate', 'Birthday', v.birthDate, ' type="date"') + box(ctx, id + 'age', 'Or age', v.age, ' type="text" inputmode="numeric" maxlength="2"') + '</div>' + k.button(ctx, 'gc-again', 'Look for a child on file', { 'data-ref': kid.ref, disabled: B.busy }, 'textbtn');
-    var care = '<label for="gc-' + id + 'allergies">' + (kid.found ? 'A new allergy or medical note' : 'Allergies and medical') + '<textarea id="gc-' + id + 'allergies" data-fresh rows="2" maxlength="500"' + (v.noAllergies || B.busy ? ' disabled' : '') + '>' + ctx.esc(v.allergies || '') + '</textarea></label>' + (kid.found ? '' : tick(ctx, id + 'noAllergies', v.noAllergies, 'The parent says: no allergies.')) +
+    var care = '<label for="gc-' + id + 'allergies">' + (kid.found ? 'A new allergy or medical note' : 'Allergies and medical') + '<textarea id="gc-' + id + 'allergies" data-fresh rows="2" maxlength="500"' + (v.noAllergies || B.busy ? ' disabled' : '') + '>' + ctx.esc(v.allergies || '') + '</textarea></label>' + (kid.found && !v.noAllergies ? '' : tick(ctx, id + 'noAllergies', v.noAllergies, 'The parent says: no allergies.')) +
       '<div class="gn-two">' + box(ctx, id + 'emergencyName', 'Emergency contact', v.emergencyName) + box(ctx, id + 'emergencyPhone', 'Their phone', v.emergencyPhone, ' type="tel" inputmode="tel" maxlength="30"') + '</div><div class="gn-two">' +
       box(ctx, id + 'pickName', 'Who else can pick up', v.pickName) + box(ctx, id + 'pickPhone', 'Their phone', v.pickPhone, ' type="tel" inputmode="tel" maxlength="30"') + '</div><div class="gn-two">' + box(ctx, id + 'noName', 'Who may NOT pick up <small>First and last name</small>', v.noName) + box(ctx, id + 'noNote', 'Why, if they say', v.noNote, ' maxlength="200"') + '</div>';
     return '<section class="gn-card">' + head + who + youngHtml(ctx, kid) + creditHtml(ctx, kid) + datesHtml(ctx, kid) + (kid.found && !kid.more ? k.button(ctx, 'gc-more', 'Add an allergy or a pickup person', { 'data-ref': kid.ref }, 'textbtn') : '<h3>Allergies and pickup</h3><p class="gn-quiet">' + (kid.found ? 'What is on file stays. This is added.' : 'No time on the phone? Leave it empty. The family gets a private page for it, and the list says “' + k.NOTHING + '” until then.') + '</p>' + care) + '</section>';
@@ -259,6 +270,9 @@
       }
       if (!kid.dates.length) return ['Choose at least one date.', id + 'dates'];
       if (text(kid.v.noName) && kit().halfName(text(kid.v.noName))) return [kit().halfNameWords(text(kid.v.noName)), id + 'noName'];
+      // A box that is filled in is never left out without a word.
+      if (!text(kid.v.noName) && text(kid.v.noNote)) return ['Type the first and last name of who may NOT pick up, or clear the box next to it.', id + 'noName'];
+      if (!text(kid.v.pickName) && text(kid.v.pickPhone)) return ['Type the name of who can pick up, or clear the phone number.', id + 'pickName'];
     }
     if (text(B.buyer.name).length < 2) return ['Type the name of the parent.', 'gc-b-name'];
     if (text(B.buyer.phone).replace(/\D/g, '').length < 10) return ['Type a phone number with the area code.', 'gc-b-phone'];
@@ -436,9 +450,7 @@
     }
     else if (act === 'gc-drop') { B.kids = B.kids.filter(function (one) { return one !== kid; }); ctx.side.focusOn('gc-add', true); price(ctx); }
     else if (act === 'gc-use') {
-      kid.found = kid.hits[Number(node.getAttribute('data-at'))];
-      kid.more = false;
-      kid.v = { noAllergies: false };
+      onFile(kid, kid.hits[Number(node.getAttribute('data-at'))]);
       if (!text(B.buyer.name) && kid.found.parentName) B.buyer.name = kid.found.parentName;
       ctx.side.focusOn('gc-' + kid.ref + '-dates');
       price(ctx);

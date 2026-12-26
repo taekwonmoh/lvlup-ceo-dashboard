@@ -208,6 +208,8 @@
   /** The same, typed about another entry that may be this child. */
   function twinNot(kid) { return [].concat.apply([], (kid.twins || []).map(function (twin) { return twin.toldMayNot || []; })); }
   function notWords(list) { return list.map(function (who) { return who.name + (who.note ? ' (“' + who.note + '”)' : ''); }).join(', ') + ' may NOT pick up'; }
+  /** A waiver counts for one location. The child as the list of the location `at` shows it. */
+  function childAt(kid, at) { return at && kid.waivers ? Object.assign({}, kid, { waiver: Object.assign({ on: null, note: null }, kid.waivers[at], { at: at }) }) : kid; }
   function waiverTold(kid) { var one = told(kid).filter(function (row) { return row.waiver; })[0]; return one ? 'Signed online by ' + one.waiver.signer + ', not a parent on file' : ''; }
   /** `people`: only what matters at the door. */
   function toldWords(one, people) {
@@ -581,19 +583,22 @@
     mine.bad = mine.now = mine.ask = '';
     ctx.render();
     var who = mine.kid.kidId ? { kidId: mine.kid.kidId } : { memberId: mine.kid.memberId || mine.how.memberId };
+    var at = (mine.kid.waiver || {}).at;
+    if (at) who.waiverAt = at;
     send(ctx, '/v1/goninja/kids', { method: 'POST', body: Object.assign(who, { version: mine.kid.version || null }, change) }).then(function (res) {
       mine.busy = false;
       if (res && res.ok && res.body && res.body.kid) {
-        if (mine.how.changed) mine.how.changed(res.body.kid);
+        if (mine.how.changed) mine.how.changed(childAt(res.body.kid, at));
         if (form === mine) close(ctx);
         ctx.render();
         return;
       }
       if (codeOf(res) === 'changed' && res.body.kid) {
         // What was typed stays. The next Save is against what the other person saved, so say what that is.
-        mine.now = nowWords(mine, res.body.kid);
-        mine.kid = Object.assign({}, res.body.kid, { visit: mine.kid.visit });
-        if (mine.how.changed) mine.how.changed(res.body.kid);
+        var fresh = childAt(res.body.kid, at);
+        mine.now = nowWords(mine, fresh);
+        mine.kid = Object.assign({}, fresh, { visit: mine.kid.visit });
+        if (mine.how.changed) mine.how.changed(fresh);
       }
       if (codeOf(res) === 'is_full_name') mine.ask = String(res.body.ask || '');
       mine.bad = silent(res) ? UNSURE + ' Press Save again.' : said(res, 'This was not saved. Try again.');

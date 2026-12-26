@@ -215,9 +215,15 @@
       if (body.session.here) put(Object.assign({}, body.session, { here: { in: rows.filter(function (v) { return !v.leftAt; }).length, pickedUp: rows.filter(function (v) { return v.leftAt; }).length } }));
     } };
   }
+  /** Each location is another company, so a waiver signed for one does not count at the other. */
+  function waiverElsewhere(ctx, kid) {
+    var at = kid.waiver && kid.waiver.at;
+    var other = Object.keys(kid.waivers || {}).filter(function (id) { return at && id !== at && kid.waivers[id].on; })[0];
+    return other ? 'Signed for ' + ctx.side.name(other) + ', not for ' + ctx.side.name(at) : '';
+  }
   function waiverHtml(ctx, kid, cell) {
     var w = kid.waiver || {};
-    return w.on ? '<span class="gn-tag ok">' + ctx.icon('check') + (cell ? 'Signed ' : 'Waiver signed ') + kit().dayText(w.on) + '</span>' : '<span class="gn-tag warn">' + ctx.icon('alert') + (cell ? '' : 'Waiver: ') + esc(ctx, kit().waiverTold(kid) || w.note || 'Nothing on file') + '</span>';
+    return w.on ? '<span class="gn-tag ok">' + ctx.icon('check') + (cell ? 'Signed ' : 'Waiver signed ') + kit().dayText(w.on) + '</span>' : '<span class="gn-tag warn">' + ctx.icon('alert') + (cell ? '' : 'Waiver: ') + esc(ctx, kit().waiverTold(kid) || w.note || waiverElsewhere(ctx, kid) || 'Nothing on file') + '</span>';
   }
   function paidHtml(ctx, row) {
     var paid = row.paid;
@@ -590,6 +596,10 @@
       root.print();
     });
   }
+  /** Who was taken off this date before gets everything back too. */
+  function canceledWords(body) {
+    return ['This date is canceled.', body.creditsBack ? kit().plural(body.creditsBack, 'free credit is', 'free credits are') + ' open again.' : '', body.toLookAt ? kit().plural(body.toLookAt, 'payment needs', 'payments need') + ' an answer under Needs a look.' : ''].filter(Boolean).join(' ');
+  }
   function saveStop(ctx) {
     var mine = sheet;
     var reason = (mine.values.reason || '').trim();
@@ -600,7 +610,7 @@
     ctx.render();
     kit().send(ctx, '/v1/goninja/sessions/' + encodeURIComponent(mine.id) + '/cancel', { method: 'POST', body: { reason: reason } }).then(function (res) {
       mine.busy = false;
-      if (res && res.ok && res.body && res.body.session) { put(res.body.session); reread(mine.id); if (sheet === mine) closeSheet(ctx); ctx.toast('ok', 'This date is canceled.'); return; }
+      if (res && res.ok && res.body && res.body.session) { put(res.body.session); reread(mine.id); if (sheet === mine) closeSheet(ctx); ctx.toast('ok', canceledWords(res.body)); return; }
       mine.bad = kit().silent(res) ? kit().UNSURE + ' Close this and look at the date.' : kit().said(res, 'This was not saved. Try again.');
       if (sheet === mine) ctx.side.focusOn('gk-bad');
       ctx.render();
