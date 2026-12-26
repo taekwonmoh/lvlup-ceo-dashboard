@@ -48,7 +48,7 @@ button.gn-name:hover { text-decoration-color: #111; }
 
 /* ---- facts ---- */
 .gn-allergy, .gn-no, .gn-wrong, .gn-words, .gn-done, .gn-state { display: flex; align-items: flex-start; gap: 6px; line-height: 1.35; overflow-wrap: anywhere; }
-.gn-allergy .ico, .gn-no .ico, .gn-wrong .ico, .gn-words .ico, .gn-done .ico, .gn-state .ico, .gn-tag .ico { width: 16px; height: 16px; flex: none; margin-top: 2px; stroke-width: 2.25; }
+.gn-allergy .ico, .gn-no .ico, .gn-wrong .ico, .gn-words .ico, .gn-done .ico, .gn-state .ico, .gn-tag .ico, .gn-id .ico { width: 16px; height: 16px; flex: none; margin-top: 2px; stroke-width: 2.25; }
 .gn-allergy { color: #b00000; font-size: 14px; font-weight: 750; }
 .gn-no { margin-top: 4px; color: #b00000; font-size: 14px; font-weight: 750; }
 .gn-no .ico { padding: 1px; border: 2px solid currentColor; border-radius: 50%; }
@@ -207,6 +207,8 @@ body[data-app="staff"] .gn-sheet-head h2 { margin: 6px 0 8px; font-size: 21px; l
 .gn-person { display: grid; gap: 2px; width: 100%; min-height: 60px; padding: 10px 14px; border: 1.5px solid #111; border-radius: 13px; background: #fff; color: #111; font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
 .gn-person strong { font-size: 17px; }
 .gn-person span { color: #5f5f66; font-size: 14px; }
+.gn-person .gn-id { display: flex; align-items: flex-start; gap: 6px; color: #b00000; font-weight: 750; }
+.gn-person .gn-id span { color: inherit; }
 .gn-person:hover { background: #f6f6f7; }
 .gn-sheet label { display: block; margin: 0 0 12px; font-size: 14px; font-weight: 700; }
 .gn-sheet label input, .gn-sheet label select, .gn-sheet label textarea { display: block; width: 100%; min-width: 0; min-height: 48px; margin-top: 5px; padding: 10px 12px; border: 1px solid #a5a5ab; border-radius: 11px; background: #fff; color: #111; font: inherit; font-size: 16px; font-weight: 500; }

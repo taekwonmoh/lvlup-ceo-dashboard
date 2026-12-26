@@ -548,6 +548,104 @@ test('a name was put on the "may NOT" list just now: the open page asks for the 
   assert.deepEqual(page.sent().map((row: any) => row.body), [{ name: 'Kim Test', parentSaidYes: true }, { name: 'Kim Test', parentSaidYes: true, idName: 'Kim Test' }]);
 });
 
+test('another name in the box clears both ticks, so an ID that was looked at for one person never counts for the next', async () => {
+  const page = await boot('#afterschool');
+  await page.press('gk-here', key(1));
+  await page.press('gk-pick', key(1));
+  await page.press('gk-other-open');
+  const left = () => page.sent().filter((row: any) => row.path.endsWith('/left')).map((row: any) => row.body);
+  const type = (name: string) => page.desk.typeInto('gk-other', name);
+  // After "is not on the pickup list".
+  type('Lou Test');
+  tick(page, 'gk-saw');
+  await page.press('gk-other-save');
+  page.has("Lou Test is not on Milo's pickup list");
+  type('Robin Park');
+  await page.press('gk-other-save');
+  assert.deepEqual(left().at(-1), { name: 'Robin Park', parentSaidYes: false });
+  // After a stop for a close name: the question goes away with the name it was about.
+  const path = page.sent().at(-1).path;
+  page.S.replies['POST ' + path] = (body: any) => (body.name === 'Patrick Fern' ? no(409, 'may_not_pick_up', 'Patrick Fern is close to Pat Fern. Do not let Milo leave.', { near: ['Pat Fern'] }) : undefined);
+  type('Patrick Fern');
+  tick(page, 'gk-saw');
+  tick(page, 'gk-yes');
+  await page.press('gk-other-save');
+  page.has('I looked at an ID. Patrick Fern is not Pat Fern');
+  assert.match(page.html(), /id="gk-saw" data-fresh checked>/);
+  type('Robin Park');
+  assert.equal(page.html().includes('data-act="gk-not"'), false);
+  assert.match(page.html(), /id="gk-saw" data-fresh>/);
+  assert.match(page.html(), /id="gk-yes" data-fresh>/);
+  await page.press('gk-other-save');
+  assert.deepEqual(left().at(-1), { name: 'Robin Park', parentSaidYes: false });
+  // The same name typed again changes nothing.
+  tick(page, 'gk-saw');
+  tick(page, 'gk-yes');
+  type('Robin Park');
+  await page.press('gk-other-save');
+  assert.deepEqual(left().at(-1), { name: 'Robin Park', parentSaidYes: true, idName: 'Robin Park' });
+});
+
+test('with nobody on the "may NOT" list the yes of the parent stays when the name is changed, until somebody is put on it', async () => {
+  const page = await boot('#afterschool');
+  await page.press('gk-pick', key(3));
+  await page.press('gk-other-open');
+  page.desk.typeInto('gk-other', 'Kim Tset');
+  tick(page, 'gk-yes');
+  page.desk.typeInto('gk-other', 'Kim Test');
+  const left = `POST /v1/goninja/visits/${id(301)}/left`;
+  page.S.replies[left] = (body: any) => (body.idName && body.parentSaidYes ? undefined : no(409, 'check_id', 'Somebody may NOT pick up Theo.', { needId: true }));
+  await page.press('gk-other-save');
+  assert.equal(page.sent().at(-1).body.parentSaidYes, true);
+  // Now the yes was for the name before.
+  assert.match(page.html(), /id="gk-yes" data-fresh>/);
+  tick(page, 'gk-saw');
+  await page.press('gk-other-save');
+  assert.deepEqual(page.sent().at(-1).body, { name: 'Kim Test', parentSaidYes: false, idName: 'Kim Test' });
+});
+
+test('"Dad" on the pickup list says a photo ID is needed, and one press asks for the name on it with an empty box', async () => {
+  const page = await boot('#afterschool');
+  page.S.after[0].pickup = [{ name: 'Dad', phone: '', relation: '', from: 'goninja', askId: 'no_name' }, { name: 'Robin Park', phone: '', relation: 'Neighbor', from: 'goninja', askId: 'new', added: { by: 'Sam Test', at: new Date().toISOString() } }, { name: 'Lou Test', phone: '', relation: 'Uncle', from: 'goninja', added: { by: 'Alex Test', at: '2026-12-01T18:05:00.000Z' } }];
+  page.wait(61000);
+  page.desk.click('cmd-close');
+  await page.desk.settle();
+  await page.press('gk-here', key(1));
+  await page.press('gk-pick', key(1));
+  page.has('No first and last name on file. Photo ID needed');
+  assert.match(page.text(), /Put on file by Sam Test today at \d{1,2}:\d\d [AP]M +Photo ID needed/);
+  page.has('Put on file by Alex Test on Dec 1, 2026 at 12:05 PM');
+  assert.equal(page.text().split('Photo ID needed').length, 3, 'two people');
+  await page.press('gk-by', { 'data-name': 'Dad' });
+  page.has('“Dad” does not say who this is');
+  assert.match(page.html(), /id="gk-other"[^>]* value=""/);
+  // A person with a name goes in the box, and the ID is all that is missing.
+  await page.press('gk-by', { 'data-name': 'Robin Park' });
+  assert.match(page.html(), /id="gk-other"[^>]* value="Robin Park"/);
+  // The box shows the page's own name after a draw, never what was typed before.
+  assert.match(page.html(), /id="gk-other" data-fresh /);
+  tick(page, 'gk-saw');
+  await page.press('gk-other-save');
+  assert.deepEqual(page.sent().at(-1).body, { name: 'Robin Park', parentSaidYes: false, idName: 'Robin Park' });
+  page.has('ID looked at');
+});
+
+test('while somebody may NOT pick up, a coach sees the pickup names and cannot add or change one. With nobody barred the form is as before', async () => {
+  const may = { facts: true, takeOffMayNot: false, pickupNames: false, money: false, same: false };
+  const page = await boot('#afterschool', { who: { role: 'staff', platformRole: 'instructor' }, may });
+  await page.press('ak-edit', { 'data-id': MILO });
+  page.has('Only the front desk can add a person or change a name here.');
+  assert.equal(page.html().includes('id="gk-add-pickup"'), false);
+  assert.match(page.html(), /id="gk-f-pickup-0-name"[^>]* readonly/);
+  assert.doesNotMatch(page.html(), /id="gk-f-pickup-0-phone"[^>]* readonly/);
+  await page.press('gk-close');
+  await page.press('ak-edit', { 'data-id': id(2002) });
+  assert.match(page.html(), /id="gk-add-pickup"/);
+  const desk = await boot('#afterschool');
+  await desk.press('ak-edit', { 'data-id': MILO });
+  assert.match(desk.html(), /id="gk-add-pickup"/);
+});
+
 test('two entries with one name: the allergy and the "may not" of the other one show everywhere, and one press puts them together', async () => {
   const page = await boot('#today');
   page.S.after[1].twins = [twinOf(), twinOf({ kidId: id(1901), mayNot: [] })]; // two more entries that say the same: one line

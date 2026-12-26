@@ -258,13 +258,26 @@
 
   /* ---- who is picking up ---- */
   function openSheet(ctx, key, from) {
-    sheet = { key: key, other: false, name: '', yes: false, saw: false, needId: false, askedId: false, bad: '', stop: false, busy: false, near: [], isNot: [], tried: null };
+    sheet = { key: key, other: false, name: '', yes: false, yesFor: '', saw: false, needId: false, askedId: false, bad: '', stop: false, busy: false, near: [], isNot: [], tried: null };
     opener = from || '';
     ctx.side.focusOn('gk-title');
     ctx.render();
   }
   /** While anybody may NOT pick up this child, somebody who is not on file needs a photo ID. The server checks it too. */
   function needsId(kid) { return sheet.needId || (kid.mayNot || []).length > 0 || alsoSaid(kid).mayNot.length > 0; }
+  /** The yes of the parent. While anybody may NOT pick up this child it counts only for the name it was ticked for. */
+  function saidYes(kid) { return sheet.yes && (!needsId(kid) || sheet.yesFor === sheet.name); }
+  /** Another name in the box is another person. While anybody may NOT pick up this child, both ticks were for the one before. */
+  function renamed(ctx, name) {
+    if (name === sheet.name) return;
+    sheet.name = name;
+    if (!needsId(rows[sheet.key].kid)) return;
+    var asked = sheet.near.length > 0;
+    sheet.saw = sheet.yes = false;
+    // The question was about the name before, so it goes too.
+    if (asked) { sheet.near = []; sheet.isNot = []; sheet.bad = ''; sheet.stop = false; ctx.render(); return; }
+    ['gk-saw', 'gk-yes'].forEach(function (id) { var box = root.document && root.document.getElementById(id); if (box) box.checked = false; });
+  }
   /** `isNot`: names on the "may not" list that staff looked at an ID for. It is another person. `box`: the name was typed, not chosen. */
   function pickedUp(ctx, name, yes, box) {
     var row = rows[sheet.key];
@@ -285,7 +298,12 @@
       // Somebody else already saved it. The new line on the page says who, so the sheet closes.
       if (codeOf(res) === 'already_picked_up' || codeOf(res) === 'changed') { wrong[mine.key] = bad; close(ctx); return; }
       mine.askedId = !!(res && res.body && res.body.needId);
-      if (codeOf(res) === 'not_on_list' || mine.askedId) { mine.other = true; if (!mine.name) mine.name = name; }
+      if (codeOf(res) === 'not_on_list' || mine.askedId) {
+        mine.other = true;
+        // A name that was pressed goes in the box, but not "Dad": there staff type what the ID says.
+        var next = box ? mine.name : res.body.noName ? '' : name;
+        if (next !== mine.name) { mine.name = next; mine.saw = mine.yes = false; }
+      }
       if (mine.askedId) {
         // Somebody just put a name on that list. The page reads it again, so it says who.
         if (!needsId(row.kid)) ['after|', 'sessions|', 'roster|'].forEach(stale);
@@ -297,6 +315,13 @@
       ctx.side.focusOn('gk-bad');
     });
   }
+  /** While anybody may NOT pick up: who put this person on file and when, and if a photo ID is needed. */
+  function onFileHtml(ctx, kid, who) {
+    if (!needsId(kid)) return '';
+    var on = who.added && dayOf(who.added.at);
+    var when = on ? 'Put on file' + (who.added.by ? ' by ' + who.added.by : '') + (on === dayOf(new Date().toISOString()) ? ' today at ' : ' on ' + dayText(on, { month: 'short', day: 'numeric', year: 'numeric' }) + ' at ') + clockOf(who.added.at) : '';
+    return (when ? '<span>' + ctx.esc(when) + '</span>' : '') + (who.askId ? '<span class="gn-id">' + ctx.icon('alert') + '<span>' + (who.askId === 'no_name' ? 'No first and last name on file. ' : '') + 'Photo ID needed</span></span>' : '');
+  }
   function sheetBody(ctx) {
     var row = rows[sheet.key];
     var kid = row.kid;
@@ -304,8 +329,8 @@
     var no = (kid.mayNot || []).filter(function (who) { return who.name; });
     no = no.concat(alsoSaid(kid).mayNot.map(function (name) { return { name: name, note: 'From another entry on file, ' + (kid.twins || []).filter(function (twin) { return (twin.mayNot || []).some(function (who) { return who.name === name; }); }).map(titled).join(' and ') + '. It may be the same child.' }; }));
     var may = function (who) { return who.name && !who.barred; };
-    var list = (kid.parents || []).filter(may).map(function (who) { return { name: who.name, words: 'Parent', phone: who.phone }; })
-      .concat((kid.pickup || []).filter(may).map(function (who) { return { name: who.name, words: who.relation || 'On the pickup list', phone: who.phone }; }));
+    var list = (kid.parents || []).filter(may).map(function (who) { return { name: who.name, words: 'Parent', phone: who.phone, who: who }; })
+      .concat((kid.pickup || []).filter(may).map(function (who) { return { name: who.name, words: who.relation || 'On the pickup list', phone: who.phone, who: who }; }));
     var seen = {};
     list = list.filter(function (who) { var key = who.name.toLowerCase().trim(); if (seen[key]) return false; seen[key] = true; return true; });
     return (no.length ? '<div class="gn-stop" role="note">' + ctx.icon('x') + '<div>' + no.map(function (who) { return '<strong>May NOT pick up: ' + esc(who.name) + '</strong>' + (who.note ? '<span>' + esc(who.note) + '</span>' : ''); }).join('') + '</div></div>' : '') +
@@ -313,13 +338,13 @@
       (sheet.bad ? '<div class="gn-wrong box' + (sheet.stop ? ' stop' : '') + '" id="gk-bad" role="alert" tabindex="-1">' + ctx.icon('alert') + '<span>' + esc(sheet.bad) + '</span></div>' : '') +
       (sheet.near.length ? button(ctx, 'gk-not', 'I looked at an ID. ' + esc(sheet.tried.name) + ' is not ' + esc(sheet.near.join(' or ')), { id: 'gk-not', disabled: sheet.busy }, 'big') : '') +
       (list.length ? '<div class="gn-people">' + list.map(function (who, index) {
-        return button(ctx, 'gk-by', '<strong>' + esc(who.name) + '</strong><span>' + esc([who.words, who.phone].filter(Boolean).join(' · ')) + '</span>', { id: 'gk-by-' + index, 'data-name': who.name, disabled: sheet.busy }, 'gn-person');
+        return button(ctx, 'gk-by', '<strong>' + esc(who.name) + '</strong><span>' + esc([who.words, who.phone].filter(Boolean).join(' · ')) + '</span>' + onFileHtml(ctx, kid, who.who), { id: 'gk-by-' + index, 'data-name': who.name, disabled: sheet.busy }, 'gn-person');
       }).join('') + '</div>' : '<p class="gn-missing">' + (no.length ? 'Nobody else is on file for pickup' : 'Pickup: ' + NOTHING) + '. Ask for the name, and call the parent first.</p>') +
       (sheet.other || !list.length ? '<div class="gn-other">' + (needsId(kid) && !sheet.askedId ? '<p class="gn-no">' + ctx.icon('x') + '<span>Somebody may NOT pick up ' + esc(kid.first || 'this child') + '. Look at this person’s photo ID first.</span></p>' : '') +
-        '<label for="gk-other">' + (needsId(kid) ? 'First and last name on the photo ID' : 'First and last name of the person who is here') + '<input id="gk-other" autocomplete="off" maxlength="120" value="' + esc(sheet.name) + '"></label>' +
+        '<label for="gk-other">' + (needsId(kid) ? 'First and last name on the photo ID' : 'First and last name of the person who is here') + '<input id="gk-other" data-fresh autocomplete="off" maxlength="120" value="' + esc(sheet.name) + '"></label>' +
         (needsId(kid) ? '<label class="gn-tick"><input type="checkbox" id="gk-saw" data-fresh' + (sheet.saw ? ' checked' : '') + '> I looked at the photo ID. This is the name on it.</label>' : '') +
         '<p class="gn-quiet">' + (needsId(kid) ? '' : 'Look at an ID. ') + ((kid.parents || []).filter(function (who) { return who.phone && may(who); }).map(function (who) { return 'Call ' + esc(who.name) + ': ' + esc(who.phone); }).join('. ') || 'No parent phone on file') + '.</p>' +
-        '<label class="gn-tick"><input type="checkbox" id="gk-yes"' + (sheet.yes ? ' checked' : '') + '> I called the parent. The parent said yes.</label>' +
+        '<label class="gn-tick"><input type="checkbox" id="gk-yes"' + (saidYes(kid) ? ' checked' : '') + ' data-fresh> I called the parent. The parent said yes.</label>' +
         button(ctx, 'gk-other-save', sheet.busy ? 'Saving' : 'Picked up', { disabled: sheet.busy }, 'big primary') + '</div>'
         : button(ctx, 'gk-other-open', 'Somebody else', { disabled: sheet.busy }, 'big'));
   }
@@ -502,30 +527,32 @@
     return '<label for="gk-f-' + id + '">' + label + '<input id="gk-f-' + id + '" value="' + ctx.esc(value) + '" autocomplete="off"' + (attrs || ' maxlength="200"') + '></label>';
   }
   /** Used by the form here and by "Add a child" in camps-desk.js. */
-  function peopleRows(ctx, list, kind, mayRemove) {
+  function peopleRows(ctx, list, kind, mayRemove, mayName) {
     return list.map(function (row, index) {
       var locked = kind === 'mayNot' && row.old && !mayRemove;
       var no = index + 1;
       return '<fieldset class="gn-who"><legend class="gn-sr">' + (kind === 'mayNot' ? 'May not pick up, person ' : 'Can pick up, person ') + no + '</legend>' +
-        field(ctx, kind + '-' + index + '-name', 'Name', row.name, ' maxlength="120"' + (locked ? ' readonly' : '')) +
+        field(ctx, kind + '-' + index + '-name', 'Name', row.name, ' maxlength="120"' + (locked || mayName === false ? ' readonly' : '')) +
         (kind === 'mayNot' ? field(ctx, kind + '-' + index + '-note', 'Why, or where the paper is', row.note, ' maxlength="200"' + (locked ? ' readonly' : ''))
           : field(ctx, kind + '-' + index + '-phone', 'Phone', row.phone, ' type="tel" inputmode="tel" maxlength="40"') + field(ctx, kind + '-' + index + '-relation', 'Who is it?', row.relation, ' maxlength="60" placeholder="Aunt, neighbor"')) +
         (locked ? '<p class="gn-quiet">Only an owner or a manager can change this name.</p>' : button(ctx, 'gk-drop', 'Remove<span class="gn-sr"> person ' + no + '</span>', { 'data-list': kind, 'data-at': index }, 'textbtn')) + '</fieldset>';
-    }).join('') + (list.length < MOST ? button(ctx, 'gk-add', kind === 'mayNot' ? 'Add a name' : 'Add a person', { id: 'gk-add-' + kind, 'data-list': kind }, 'big') : '<p class="gn-quiet">Ten names is the most.</p>');
+    }).join('') + (mayName === false ? '<p class="gn-quiet">Somebody may NOT pick up this child. Only the front desk can add a person or change a name here.</p>' : list.length < MOST ? button(ctx, 'gk-add', kind === 'mayNot' ? 'Add a name' : 'Add a person', { id: 'gk-add-' + kind, 'data-list': kind }, 'big') : '<p class="gn-quiet">Ten names is the most.</p>');
   }
   function factsHtml(ctx, v, kid, how) {
     var esc = ctx.esc;
     var fromPage = (kid.allergies || []).filter(function (row) { return row.from === 'student'; }).map(function (row) { return row.text; });
     var pagePickup = (kid.pickup || []).filter(function (row) { return row.from === 'student'; });
     var barred = (kid.parents || []).concat(kid.pickup || []).filter(function (row) { return row.barred && row.name; }).map(function (row) { return row.name; }).filter(function (name, at, list) { return list.indexOf(name) === at; });
+    var some = (kid.mayNot || []).length > 0 || alsoSaid(kid).mayNot.length > 0; // somebody may NOT pick up
+    var mayName = how.may.pickupNames !== false || !some;
     return '<section class="gn-part"><h3>Allergies and medical</h3>' +
       (fromPage.length ? '<p class="gn-line">' + allergyHtml(ctx, { allergies: [{ text: fromPage.join('. ') }] }) + ' <span class="gn-quiet">This is on the student’s page. Change it there.</span></p>' : '') +
       '<label for="gk-f-allergies">What Go Ninja must know<textarea id="gk-f-allergies" rows="2" maxlength="500"' + (v.noAllergies ? ' disabled' : '') + '>' + esc(v.allergies) + '</textarea></label>' +
       (kid.noAllergiesOn && !v.noAllergies ? '<p class="gn-quiet">No allergies. A parent told us on ' + dayText(String(kid.noAllergiesOn).slice(0, 10)) + '.</p>' : '') +
       (fromPage.length ? '' : '<label class="gn-tick"><input type="checkbox" id="gk-f-noAllergies"' + (v.noAllergies ? ' checked' : '') + '> No allergies. A parent told us today.</label>') + '</section>' +
-      '<section class="gn-part"><h3>Who can pick up</h3><p class="gn-quiet">' + (people(kid.parents).length || !barred.length ? 'Parents can always pick up' + (people(kid.parents).length ? ': ' + esc(people(kid.parents).join(', ')) : '') + '. ' : '') + 'Add anybody else.</p>' +
+      '<section class="gn-part"><h3>Who can pick up</h3><p class="gn-quiet">' + (people(kid.parents).length || !barred.length ? 'Parents can always pick up' + (people(kid.parents).length ? ': ' + esc(people(kid.parents).join(', ')) : '') + '. ' : '') + (mayName ? 'Add anybody else.' + (some ? ' Type the first and last name. “Dad” or “Grandpa” needs a photo ID every time.' : '') : '') + '</p>' +
       (people(pagePickup).length ? '<p class="gn-quiet">On the student’s page: ' + esc(people(pagePickup).join(', ')) + '. Change it there.</p>' : '') +
-      (barred.length ? '<p class="gn-no">' + ctx.icon('x') + '<span>' + esc(barred.join(', ')) + ' may NOT pick up. The name is on the list below.</span></p>' : '') + peopleRows(ctx, v.pickup, 'pickup', true) + '</section>' +
+      (barred.length ? '<p class="gn-no">' + ctx.icon('x') + '<span>' + esc(barred.join(', ')) + ' may NOT pick up. The name is on the list below.</span></p>' : '') + peopleRows(ctx, v.pickup, 'pickup', true, mayName) + '</section>' +
       '<section class="gn-part"><h3>May NOT pick up</h3><p class="gn-quiet">First and last name. “Dad” cannot stop anybody. If you do not know the name yet, write it in “Other note”.</p>' + peopleRows(ctx, v.mayNot, 'mayNot', how.may.takeOffMayNot) + '</section>' +
       '<section class="gn-part"><h3>School</h3><div class="gn-two">' + field(ctx, 'grade', 'Grade', v.grade, ' maxlength="40"') + field(ctx, 'school', 'School', v.school, ' maxlength="120"') + '</div>' +
       field(ctx, 'arrives', 'Getting here', v.arrives, ' maxlength="120" placeholder="Bus 12, dropped off, we walk over"') +
@@ -616,7 +643,7 @@
     else if (act === 'gk-by') pickedUp(ctx, el.getAttribute('data-name'), false);
     else if (act === 'gk-not') {
       sheet.isNot = sheet.isNot.concat(sheet.near);
-      pickedUp(ctx, sheet.tried.name, sheet.other ? sheet.yes : sheet.tried.yes, sheet.tried.box);
+      pickedUp(ctx, sheet.tried.name, sheet.tried.box && saidYes(rows[sheet.key].kid), sheet.tried.box);
     }
     else if (act === 'gk-same') openPair(ctx, el);
     else if (act === 'gk-same-no' && pair && !pair.sure && lost().length) { pair.sure = true; ctx.side.focusOn('gk-sure'); ctx.render(); }
@@ -624,7 +651,7 @@
     else if (act === 'gk-same-yes' || act === 'gk-same-no') savePair(ctx, act === 'gk-same-yes');
     else if (act === 'gk-apart') askAgain(ctx, Number(el.getAttribute('data-at')));
     else if (act === 'gk-other-open') { sheet.other = true; ctx.side.focusOn('gk-other'); ctx.render(); }
-    else if (act === 'gk-other-save') pickedUp(ctx, String(sheet.name || '').trim(), sheet.yes, true);
+    else if (act === 'gk-other-save') pickedUp(ctx, String(sheet.name || '').trim(), saidYes(rows[sheet.key].kid), true);
     else if (act === 'gk-close') {
       if ((sheet && sheet.busy) || (form && form.busy) || (pair && pair.busy)) return true;
       // X, Escape and Back do not answer the question. Only its own two buttons do.
@@ -638,8 +665,8 @@
     return true;
   }
   function onInput(target, ctx) {
-    if (target.id === 'gk-other' && sheet) { sheet.name = target.value; return true; }
-    if (target.id === 'gk-yes' && sheet) { sheet.yes = target.checked; return true; }
+    if (target.id === 'gk-other' && sheet) { renamed(ctx, target.value); return true; }
+    if (target.id === 'gk-yes' && sheet) { sheet.yes = target.checked; sheet.yesFor = sheet.name; return true; }
     if (target.id === 'gk-saw' && sheet) { sheet.saw = target.checked; return true; }
     var v = form && form.values;
     if (!v || !typed(v, target)) return false;

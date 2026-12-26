@@ -264,7 +264,7 @@
   function printHtml(ctx, body, read) {
     var k = kit();
     var s = body.session;
-    var plain = function (list, word) { return (list || []).filter(function (p) { return p.name; }).map(function (p) { return [p.name + (word || p.relation ? ' (' + (word || p.relation) + ')' : '') + (p.barred ? ', may NOT pick up' : ''), String(p.phone || '').replace(/ /g, '\u00a0').replace(/-/g, '\u2011')].filter(Boolean).join(' '); }); };
+    var plain = function (list, word) { return (list || []).filter(function (p) { return p.name; }).map(function (p) { return [p.name + (word || p.relation ? ' (' + (word || p.relation) + ')' : '') + (p.barred ? ', may NOT pick up' : p.askId ? ', look at a photo ID' : ''), String(p.phone || '').replace(/ /g, '\u00a0').replace(/-/g, '\u2011')].filter(Boolean).join(' '); }); };
     var lines = function (list) { return list.map(function (one) { return esc(ctx, one); }).join('<br>'); };
     return '<section class="gn-print" aria-hidden="true"><h1>Go Ninja ' + ctx.side.name(s.locationId) + ': ' + esc(ctx, s.name) + '</h1><p>' + (days(s) > 1 ? dates(s, true) + '. List for ' : '') + k.dayText(body.on, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }) + '. ' + times(s) + '. ' + k.plural(s.taken, 'kid') + '. This list was read ' + (read ? k.dayText(k.dayOf(new Date(read).toISOString())) + ' at ' + k.clockOf(new Date(read).toISOString()) : 'before') + '.</p>' +
       '<table><thead><tr><th>Child</th><th>Allergies and medical</th><th>Who else can pick up</th><th>Parent and emergency phone</th><th>Getting here</th><th>In</th><th>Out, with whom</th></tr></thead><tbody>' + body.kids.map(function (row) {

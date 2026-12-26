@@ -23,7 +23,7 @@ export function kid(n: number, first: string, last: string, more: Row = {}): Row
 
 export function ninja(more: Row = {}) {
   const S: Row = {
-    who: { role: 'admin', platformRole: 'owner' }, sides: SIDES, may: { facts: true, takeOffMayNot: true, money: true, same: true }, spots: true, paidOther: true, canCheckIn: true,
+    who: { role: 'admin', platformRole: 'owner' }, sides: SIDES, may: { facts: true, takeOffMayNot: true, pickupNames: true, money: true, same: true }, spots: true, paidOther: true, canCheckIn: true,
     /** Set one to change a single answer: 'METHOD path' -> a Reply, or a function of the body. */
     replies: {} as Record<string, unknown>, calls: [] as Row[], unread: 3, visits: 0, ...more,
   };
@@ -102,8 +102,10 @@ export function ninja(more: Row = {}) {
       const is = (list: Row[]) => list.some((row) => row.name.toLowerCase() === body.name.trim().toLowerCase());
       if (is(one.mayNot)) return no(409, 'may_not_pick_up', `${body.name} may NOT pick up ${one.first}. Do not let ${one.first} leave. Call the parent.`);
       const barred = [...one.mayNot, ...(one.twins || []).flatMap((twin: Row) => twin.mayNot || [])];
-      if (!is(one.parents) && !is(one.pickup) && barred.length && !body.idName) return no(409, 'check_id', `Somebody may NOT pick up ${one.first}. Look at this person’s photo ID first.`, { needId: true });
-      if (!is(one.parents) && !is(one.pickup) && !body.parentSaidYes) return no(409, 'not_on_list', `${body.name} is not on ${one.first}'s pickup list. Call the parent first.`);
+      const known = [...one.parents, ...one.pickup].find((row: Row) => row.name.toLowerCase() === body.name.trim().toLowerCase());
+      const noName = known?.askId === 'no_name';
+      if ((!known || known.askId) && barred.length && !body.idName) return no(409, 'check_id', `Somebody may NOT pick up ${one.first}${noName ? `, and “${body.name}” does not say who this is` : ''}. Look at this person’s photo ID first.`, { needId: true, ...(noName ? { noName } : {}) });
+      if ((!known || noName) && !body.parentSaidYes) return no(409, 'not_on_list', `${body.name} is not on ${one.first}'s pickup list. Call the parent first.`);
       one.visit = { ...one.visit, leftAt: TODAY + 'T22:55:00.000Z', pickedUpBy: body.name, how: is(one.parents) ? 'parent' : is(one.pickup) ? 'pickup' : 'parent_said_yes', releasedBy: 'Sam Test', idName: body.idName || null };
       return ok({ visit: one.visit });
     }
@@ -175,7 +177,7 @@ export function ninja(more: Row = {}) {
       }
       if (at[2] === 'cancel') { row.base.status = 'canceled'; return ok({ session: view(row) }); }
       const on = query.get('on') || (row.base.days.find((day: Row) => day.on >= TODAY) || row.base.days[0]).on;
-      return ok({ session: view(row), on, canCheckIn: on === TODAY, canPickUp: on === TODAY || !!row.late, may: { spots: S.spots, addKid: true, facts: S.may.facts, takeOffMayNot: S.may.takeOffMayNot, same: S.may.same, editDate: S.who.platformRole === 'owner', cancelDate: S.who.platformRole === 'owner', paidOther: S.paidOther }, kids: row.kids.map((one: Row) => (S.may.money ? one : { ...one, paid: null })), off: row.off, changes: row.changes });
+      return ok({ session: view(row), on, canCheckIn: on === TODAY, canPickUp: on === TODAY || !!row.late, may: { spots: S.spots, addKid: true, facts: S.may.facts, takeOffMayNot: S.may.takeOffMayNot, pickupNames: S.may.pickupNames, same: S.may.same, editDate: S.who.platformRole === 'owner', cancelDate: S.who.platformRole === 'owner', paidOther: S.paidOther }, kids: row.kids.map((one: Row) => (S.may.money ? one : { ...one, paid: null })), off: row.off, changes: row.changes });
     }
     if (at[0] === 'spots') {
       const row = S.sessions.find((one: Row) => one.kids.some((spot: Row) => spot.spotId === at[1]));
