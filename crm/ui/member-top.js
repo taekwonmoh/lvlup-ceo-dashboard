@@ -86,7 +86,21 @@
 
   function digits(value) { return String(value || '').replace(/\D/g, '').slice(-10); }
   function same(a, b) { return String(a).indexOf('@') > 0 ? String(a).toLowerCase() === String(b).toLowerCase() : digits(a).length === 10 && digits(a) === digits(b); }
-  function loadChats(ctx, pack) {
+  /** Only the Messages part is drawn again, because the desk may be typing somewhere else on the page. */
+  function drawChats(ctx, who, pack) {
+    var part = root.document.getElementById('mt-messages');
+    if (!part || part.getAttribute('data-family') !== pack.familyId) return;
+    var panel = part.closest('.panel, .ipad-split-detail');
+    // What is being typed, or what is read under this part, stays where it is on the screen.
+    var typing = root.document.activeElement;
+    var held = panel && typing && panel.contains(typing) && typing !== panel ? typing : part.nextElementSibling;
+    var was = held && panel ? held.getBoundingClientRect().top : 0;
+    var hold = !!held && !!panel && (held === typing || was < panel.getBoundingClientRect().top + 60);
+    if (panel) panel.style.overflowAnchor = 'none';
+    part.innerHTML = chatsHtml(ctx, who, pack);
+    if (hold && root.document.contains(held)) panel.scrollTop += held.getBoundingClientRect().top - was;
+  }
+  function loadChats(ctx, pack, who) {
     if (!pack || !pack.familyId || !ctx.can('messaging') || !ctx.openChat) return;
     var family = pack.familyId;
     if (chats.family !== family) chats = { family: family, rows: null, error: '' };
@@ -95,12 +109,14 @@
       var ok = res.ok && res.body && Array.isArray(res.body.conversations);
       chats.error = ok ? '' : 'Messages did not load.';
       if (ok) chats.rows = res.body.conversations;
-      ctx.ui.holdScroll = true;
-      ctx.render();
+      drawChats(ctx, who, pack);
     });
   }
   function messagesHtml(ctx, who, pack) {
     var esc = ctx.esc;
+    return '<section id="mt-messages" data-family="' + ctx.esc((pack && pack.familyId) || '') + '">' + chatsHtml(ctx, who, pack) + '</section>';
+  }
+  function chatsHtml(ctx, who, pack) {
     var head = '<h2 id="part-messages">Messages</h2>';
     if (!ctx.can('messaging') || !ctx.openChat) return head + '<p class="quiet">Your login does not open messages.</p>';
     var reach = [];

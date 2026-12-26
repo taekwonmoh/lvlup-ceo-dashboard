@@ -797,6 +797,7 @@
     }
     var pmTyped = ui.pmSheet ? readPaymentFields() : null;
     document.getElementById('app').innerHTML =
+    var noteAt = noteCursor();
       (liveDesk() ? uiLib.header('staff').replace('class="utility"', 'class="utility desk-title"') : uiLib.header('staff')) +
       schoolBar() +
       '<div class="desk">' + staffRail() + '<main class="desk-main">' +
@@ -816,6 +817,7 @@
       (window.CrmStudio ? window.CrmStudio.bubbleHtml(studioCtx()) : '');
     if (pmTyped) restorePaymentFields(pmTyped);
     if (liveDesk() && ui.tab === 'today' && window.CrmLiveHome) window.CrmLiveHome.measure(document);
+    if (noteAt) noteCursor(noteAt);
     document.querySelectorAll('.roster-select-page').forEach(function (box) {
       box.indeterminate = box.getAttribute('data-mixed') === '1';
     });
@@ -4229,9 +4231,31 @@
       var editing = ui.noteEditId === row.id;
       var badge = row.source === 'gymdesk_import' ? '<span class="badge">Imported from GymDesk</span> ' : '';
       var when = noteStamp(row);
+  /** What is typed in a note box, until the server has it. The page is drawn again while somebody writes. */
+  function noteTyped(id) { return (ui.noteDrafts || {})[id]; }
+  function noteDone(id, text) { if (ui.noteDrafts && (text == null || (ui.noteDrafts[id] || '').trim() === text)) delete ui.noteDrafts[id]; }
+  function noteInput(box) {
+    if (!box || (box.id !== 'note-add-body' && box.id !== 'note-edit-body')) return false;
+    ui.noteDrafts = ui.noteDrafts || {};
+    ui.noteDrafts[box.getAttribute('data-note-for')] = box.value;
+    return true;
+  }
+  /** Without `at`: where the cursor is, when it is in a note. With it: puts the cursor back, if that note is still on the page. */
+  function noteCursor(at) {
+    if (!at) {
+      var box = document.activeElement;
+      return box && box.id && box.id.indexOf('note-') === 0 && box.getAttribute && box.getAttribute('data-note-for') ? { id: box.id, on: box.getAttribute('data-note-for'), from: box.selectionStart, to: box.selectionEnd, top: box.scrollTop } : null;
+    }
+    var again = document.getElementById(at.id);
+    if (!again || again.getAttribute('data-note-for') !== at.on) return null;
+    again.focus({ preventScroll: true });
+    try { again.setSelectionRange(at.from, at.to); again.scrollTop = at.top; } catch (err) { /* older browsers */ }
+    return null;
+  }
+
       var meta = noteAuthor(row) + (when ? ' · ' + when : '');
       var body = editing
-        ? '<label>Edit note<textarea id="note-edit-body" rows="4">' + esc(row.body) + '</textarea></label>' +
+        ? '<label>Edit note<textarea id="note-edit-body" rows="4" data-note-for="' + esc(row.id) + '">' + esc(noteTyped(row.id) == null ? row.body : noteTyped(row.id)) + '</textarea></label>' +
           '<div class="note-actions"><button type="button" class="big primary" data-act="note-save" data-id="' + esc(row.id) + '">Save note</button>' +
           '<button type="button" class="big" data-act="note-edit-cancel">Cancel</button></div>'
         : '<p class="note-body">' + esc(row.body) + '</p>' +
@@ -4243,7 +4267,7 @@
     }).join('');
     var empty = rows.length ? '' : ui.notesError ? tryAgainHtml(ui.notesError, 'retry-profile') : '<p class="quiet">' + (who.live && !list ? 'Loading notes.' : 'No notes yet.') + '</p>';
     return '<h2 id="part-notes">Notes</h2><div class="member-notes" data-member="' + esc(who.id) + '">' + cards + empty +
-      '<label>Add a note<textarea id="note-add-body" rows="3" placeholder="Write a note for this profile"></textarea></label>' +
+      '<label>Add a note<textarea id="note-add-body" rows="3" data-note-for="' + esc(who.id) + '" placeholder="Write a note for this profile">' + esc(noteTyped(who.id) || '') + '</textarea></label>' +
       '<button type="button" class="big primary" data-act="note-add">Add note</button></div>';
   }
 
@@ -4272,7 +4296,7 @@
       if (res.body.upcoming && res.body.upcoming.amountCents) who.planCents = res.body.upcoming.amountCents;
       if (window.CrmUpcomingPayment) window.CrmUpcomingPayment.load(moneyCtx(), who.id);
       if (window.CrmFamilyHolds && !ui.actorCoach && res.body.canSeeFamilyHolds !== false) window.CrmFamilyHolds.load(moneyCtx(), who.id);
-      if (window.CrmMemberTop) window.CrmMemberTop.load(memberTopCtx(), res.body);
+      if (window.CrmMemberTop) window.CrmMemberTop.load(memberTopCtx(), res.body, who);
       ui.holdScroll = true;
       render();
     });
@@ -11367,7 +11391,7 @@
     if (act === 'pay-edit') { ui.editPay = true; render(); return; }
     if (act === 'pay-save') { savePay(); return; }
     if (act === 'pay-undo') { delete store.paymentPreview[ui.drawer]; ui.editPay = false; save(); toast('ok', 'Draft restored. Nothing was charged.'); return; }
-    if (act === 'note-edit-cancel') { ui.noteEditId = ''; ui.holdScroll = true; render(); return; }
+    if (act === 'note-edit-cancel') { noteDone(ui.noteEditId); ui.noteEditId = ''; ui.holdScroll = true; render(); return; }
     if (act === 'note-edit') { ui.noteEditId = el.getAttribute('data-id') || ''; ui.holdScroll = true; render(); return; }
     if (act === 'note-add' || act === 'note-save' || act === 'note-pin' || act === 'note-delete') {
       var noteWho = findPerson(ui.drawer);
@@ -11397,6 +11421,7 @@
         }
         if (!ui.profileNotes[noteWho.id]) ui.profileNotes[noteWho.id] = [];
         if (act === 'note-add') {
+            noteDone(act === 'note-add' ? noteWho.id : noteId, noteText);
           ui.profileNotes[noteWho.id].unshift({
             id: 'local-' + Date.now(),
             body: noteText,
@@ -11416,6 +11441,7 @@
         return;
       }
       if (!noteRow && !liveNotes) return;
+        noteDone(act === 'note-add' ? noteWho.id : noteId);
       if (act === 'note-pin') {
         var nextPin = !(noteRow && noteRow.pinned);
         if (nextPin && pinnedNoteCount(noteList, noteId) >= 3) {
@@ -12859,6 +12885,7 @@
     if (event.target.id === 'pm-card-exp') { typeExpiry(event.target); return; }
     if (window.CrmCheckIn && window.CrmCheckIn.onInput(event.target, checkInCtx())) return;
     if (membersList() && membersList().onInput && membersList().onInput(event.target, membersListCtx())) return;
+    if (noteInput(event.target)) return;
     if (ui.tab === 'pos' && window.CrmPosDesk && window.CrmPosDesk.onInput(event)) {
       ui.holdScroll = true;
       render();
