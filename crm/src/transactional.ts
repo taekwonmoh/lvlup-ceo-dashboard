@@ -233,6 +233,8 @@ export type ReceiptInfo = {
   paidBy?: string | null;
   /** What went back on the sale since, on a copy sent later. */
   givenBackCents?: number;
+  /** The name on the family's bank statement when it is not this school's. */
+  statementName?: string | null;
   schoolPhone?: string | null;
   /** A receipt for automatic tuition, which a parent asked for on their profile. */
   tuition?: TuitionWords;
@@ -289,6 +291,10 @@ function dayWords(on: string, weekday = false): string {
 const oneLine = (value: unknown, max: number) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 const possessive = (name: string) => `${name}'s`;
 
+const STATEMENT = 'Your bank statement will show ';
+/** In small words: a Go Ninja payment on a card saved at an LVLUP school. */
+const statementLine = (info: ReceiptInfo): string[] => (info.statementName ? [`${STATEMENT}${oneLine(info.statementName, 60)}.`] : []);
+
 function tuitionReceipt(info: ReceiptInfo, tuition: TuitionWords): RenderedMessage {
   const school = info.locationName || brandName(info.brand);
   const students = oneLine(tuition.students, 120);
@@ -304,7 +310,7 @@ function tuitionReceipt(info: ReceiptInfo, tuition: TuitionWords): RenderedMessa
     `Date: ${dayWords(info.on)}, ${info.on.slice(0, 4)}`,
     `School: ${school}`,
     ...(paidWith ? [`Paid with: ${paidWith[0].toUpperCase()}${paidWith.slice(1)}`] : []),
-    `Receipt number: ${info.invoiceNumber}`, '',
+    `Receipt number: ${info.invoiceNumber}`, ...statementLine(info), '',
     questions(school, info.schoolPhone), '',
     `You asked for an email each time tuition is paid. To turn it off, sign in and open your profile: ${info.membersUrl || 'https://lvlupma.com/members'}`,
   ];
@@ -346,7 +352,7 @@ function renderReceipt(info: ReceiptInfo): RenderedMessage {
   }
   lines.push('', `Date: ${dayWords(info.on)}, ${info.on.slice(0, 4)}`, `${info.brand === 'goninja' ? 'Location' : 'School'}: ${school}`);
   if (paidWith) lines.push(`${canceled ? 'Charged to' : refund && !byHand ? 'Refunded to' : 'Paid with'}: ${paidWith}`);
-  lines.push(`${canceled ? 'Reference' : refund ? 'Refund' : 'Receipt'} number: ${info.invoiceNumber}`, '');
+  lines.push(`${canceled ? 'Reference' : refund ? 'Refund' : 'Receipt'} number: ${info.invoiceNumber}`, ...statementLine(info), '');
   if (canceled) lines.push('The charge was canceled before it settled, so you did not pay it. The pending charge will drop off your card or bank account. Your bank decides when, often in a few days. You will not see a separate refund.', '');
   else if (refund && !byHand) lines.push('It can take a few days for the money to show on your card or bank account.', '');
   lines.push(questions(school, info.schoolPhone));
@@ -375,7 +381,7 @@ function receiptHtml(input: { title: string; logo: string; alt: string; lines: s
   const img = input.logo
     ? `<img src="${esc(input.logo)}" alt="${esc(input.alt)}" height="128" style="height:128px;width:auto;background:transparent;border:0;display:block">`
     : '';
-  const body = input.lines.map(line => line === '' ? '<br>' : `<p style="margin:0 0 8px">${esc(line)}</p>`).join('');
+  const body = input.lines.map(line => line === '' ? '<br>' : `<p style="margin:0 0 8px${line.startsWith(STATEMENT) ? ';font-size:12px;color:#555' : ''}">${esc(line)}</p>`).join('');
   return `<div style="font-family:sans-serif;color:#1a1a1a;background:transparent">${img}${body}</div>`;
 }
 

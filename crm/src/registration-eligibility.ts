@@ -20,6 +20,7 @@ import type { ChargeEnv } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { newestTriedSql } from './gymdesk-loaded.ts';
+import { isGoNinjaAccount, LVLUP_ACCOUNTS } from './goninja-card.ts';
 import { cardIsExpired } from './payment-link.ts';
 import { importedPriceSql } from './payments-ledger.ts';
 import type { Sql } from './query.ts';
@@ -123,6 +124,7 @@ select
   m.family_id::text as family_id,
   m.location_id,
   m.status::text as member_status,
+  (select c.goninja_uses_lvlup_card from recurring_billing_config c where c.id = 1) as goninja_uses_lvlup_card,
   coalesce((
     select json_agg(json_build_object(
       'status', ms.status::text,
@@ -448,10 +450,12 @@ function exemptKind(memberStatus: string, memberships: MembershipFact[]): 'visit
   return null;
 }
 
-function profileUsable(profile: ProfileFact, merchant: string, school: string, asOf: string): boolean {
+function profileUsable(profile: ProfileFact, merchant: string, school: string, asOf: string, lvlupToo = false): boolean {
   if (profile.linkStatus !== 'confirmed') return false;
-  if (profile.merchantLocationId !== merchant) return false;
-  const linkedHere = profile.linkSchoolId === school && profile.linkMerchantId === merchant;
+  // Go Ninja can be paid from a method the family has at LVLUP, when the owner's rule is on (goninja-card.ts).
+  const atLvlup = lvlupToo && isGoNinjaAccount(merchant) && LVLUP_ACCOUNTS.includes(profile.merchantLocationId);
+  if (profile.merchantLocationId !== merchant && !atLvlup) return false;
+  const linkedHere = (atLvlup || profile.linkSchoolId === school) && profile.linkMerchantId === profile.merchantLocationId;
   if (!profile.owned && !linkedHere) return false;
   if (profile.methodType === 'bank') return true;
   return !cardIsExpired(profile.expMonth, profile.expYear, asOf);
@@ -468,6 +472,7 @@ export function evaluateRegistrationEligibility(input: {
   requirePaymentMethod?: boolean;
   /** When false, a past-due balance is reported in amountDue but does not block. */
   blockPastDue?: boolean;
+  goninjaUsesLvlupCard?: boolean;
 }): RegistrationEligibility {
   const school = input.locationId;
   const exempt = exemptKind(input.memberStatus, input.memberships);
@@ -496,7 +501,7 @@ export function evaluateRegistrationEligibility(input: {
   } catch {
     merchant = '';
   }
-  const hasMethod = input.profiles.some(profile => profileUsable(profile, merchant, school, input.asOf));
+  const hasMethod = input.profiles.some(profile => profileUsable(profile, merchant, school, input.asOf, input.goninjaUsesLvlupCard));
   if (input.requirePaymentMethod !== false && !manualPayment && !hasMethod) reasons.push('no_payment_method');
   return {
     allowed: reasons.length === 0,
@@ -547,6 +552,7 @@ export async function getRegistrationEligibility(
     asOf: opts.asOf || chicagoToday(),
     requirePaymentMethod: opts.requirePaymentMethod,
     blockPastDue: opts.blockPastDue,
+    goninjaUsesLvlupCard: row.goninja_uses_lvlup_card === true,
   }), homeSchool: home };
 }
 

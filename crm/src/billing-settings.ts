@@ -22,6 +22,7 @@ import { loadBillingConfig, loadSchoolBilling, merchantAccountId, type Recurring
 import { lineView } from './billing-words.ts';
 import type { RecurringBillingEnv } from './daily-recurring-billing.ts';
 import { chicagoToday } from './dates.ts';
+import { checkCardRuleChange } from './goninja-card-desk.ts';
 import { CrmError } from './errors.ts';
 import { dueMembershipChanges } from './membership-finish.ts';
 import { withTx, type SqlPool } from './query.ts';
@@ -105,11 +106,11 @@ function onlyFields(row: Record<string, unknown>, known: string[]): void {
   if (extra.length) throw new CrmError(400, 'bad_config', `Unknown setting: ${extra.join(', ').slice(0, 100)}. Nothing was saved.`);
 }
 
-const MAIN = ['enabled', 'dryRun', 'declineNotices', 'maxDaysLate', 'retryDays', 'finishMemberships'];
+const MAIN = ['enabled', 'dryRun', 'declineNotices', 'maxDaysLate', 'retryDays', 'finishMemberships', 'goninjaUsesLvlupCard'];
 
 export async function patchBillingConfig(pool: SqlPool, env: RecurringBillingEnv, actor: Actor, body: Record<string, unknown>, now: Date) {
   const today = chicagoToday(now);
-  onlyFields(body, [...MAIN, 'schools', 'confirm', 'expectedCount', 'expectedCents', 'expectedChanges']);
+  onlyFields(body, [...MAIN, 'schools', 'confirm', 'expectedCount', 'expectedCents', 'expectedChanges', 'expectedFamilies']);
   const changesMain = MAIN.some(key => body[key] != null);
   if (changesMain && !seesAll(actor)) throw new CrmError(403, 'forbidden', 'Only an owner of every school can change this.');
   const config = await loadBillingConfig(pool);
@@ -124,6 +125,7 @@ export async function patchBillingConfig(pool: SqlPool, env: RecurringBillingEnv
     dryRun: flag('dryRun'),
     declineNotices: flag('declineNotices'),
     finishMemberships: flag('finishMemberships'),
+    goninjaUsesLvlupCard: flag('goninjaUsesLvlupCard'),
     maxDaysLate: body.maxDaysLate == null ? null : Number(body.maxDaysLate),
     retryDays: body.retryDays == null ? null : Array.isArray(body.retryDays) ? body.retryDays.map(Number) : [],
   };
@@ -134,7 +136,7 @@ export async function patchBillingConfig(pool: SqlPool, env: RecurringBillingEnv
   }
   const next: RecurringConfig = {
     enabled: asked.enabled ?? config.enabled, dryRun: asked.dryRun ?? config.dryRun, declineNotices: asked.declineNotices ?? config.declineNotices,
-    finishMemberships: asked.finishMemberships ?? config.finishMemberships,
+    finishMemberships: asked.finishMemberships ?? config.finishMemberships, goninjaUsesLvlupCard: asked.goninjaUsesLvlupCard ?? config.goninjaUsesLvlupCard,
     maxDaysLate: maxDaysLate ?? config.maxDaysLate, retryDays: retryDays ?? config.retryDays,
   };
 
@@ -179,6 +181,7 @@ export async function patchBillingConfig(pool: SqlPool, env: RecurringBillingEnv
     const count = (await dueMembershipChanges(pool, today)).length;
     if (count !== body.expectedChanges) throw new CrmError(409, 'preview_changed', 'The list changed since you looked. Check it again. Nothing was changed.', { count });
   }
+  await checkCardRuleChange(pool, env, body, { was: config.goninjaUsesLvlupCard, wanted: asked.goninjaUsesLvlupCard }, now);
   const startsCharging = next.enabled && !next.dryRun && (!config.enabled || config.dryRun);
   // Otherwise a student whose hold is over is charged while every screen still says on hold.
   if (!next.finishMemberships && (startsCharging || (starting.length && next.enabled && !next.dryRun))) {
@@ -203,8 +206,9 @@ export async function patchBillingConfig(pool: SqlPool, env: RecurringBillingEnv
       // Only what was asked. Saving retry days from an old page must not turn billing back on.
       await client.query(
         `update recurring_billing_config set enabled = coalesce($1, enabled), dry_run = coalesce($2, dry_run), max_days_late = coalesce($3, max_days_late),
-            retry_days = coalesce($4, retry_days), decline_notices = coalesce($5, decline_notices), finish_memberships = coalesce($6, finish_memberships), updated_at = now() where id = 1`,
-        [asked.enabled, asked.dryRun, maxDaysLate, retryDays && retryDays.join(','), asked.declineNotices, asked.finishMemberships],
+            retry_days = coalesce($4, retry_days), decline_notices = coalesce($5, decline_notices), finish_memberships = coalesce($6, finish_memberships),
+            goninja_uses_lvlup_card = coalesce($7, goninja_uses_lvlup_card), updated_at = now() where id = 1`,
+        [asked.enabled, asked.dryRun, maxDaysLate, retryDays && retryDays.join(','), asked.declineNotices, asked.finishMemberships, asked.goninjaUsesLvlupCard],
       );
       await client.query(
         `insert into audit_log (actor_email, action, entity_type, detail) values ($1, 'billing_settings_changed', 'recurring_billing_config', $2::jsonb)`,

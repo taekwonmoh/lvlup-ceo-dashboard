@@ -12,7 +12,10 @@ import { isLocationId } from './automations.ts';
 import { merchantAccountFor } from './billing.ts';
 import { DEFAULT_PROCESSING_FEE, type FeeConfig, type PayMethod } from './billing-rules.ts';
 import { CrmError } from './errors.ts';
+import { assertCanCarry, borrowedMethod, savedAtLabel } from './goninja-card.ts';
 import { cardIsExpired, chosenDefault, linkDefaultSql, type Queryable } from './payment-link.ts';
+import { assertSchoolNotPaused } from './charge-ledger.ts';
+import type { SubmitChargeEnv } from './authorize.ts';
 import { isUuid } from './query.ts';
 
 export type SavedMethod = {
@@ -24,7 +27,10 @@ export type SavedMethod = {
   last4: string | null;
   /** "Visa ending 1111" */
   label: string;
+  /** The account to charge. */
   merchantLocationId: string;
+  /** The account of the school making the sale. It decides the card fee and whether payments are paused. */
+  schoolAccount: string;
   familyId: string | null;
 };
 
@@ -87,6 +93,23 @@ export async function resolveSavedMethod(db: Queryable, actor: Actor, input: {
       order by pp.created_at desc`,
     [member.family_id, merchantLocationId],
   )).rows;
+  if (!rows.some(candidate => String(candidate.id) === input.paymentMethodId)) {
+    // None of their own here can be charged, and the family has one at LVLUP that Go Ninja may use.
+    const familyId = member.family_id == null ? null : String(member.family_id);
+    const other = await borrowedMethod(db, familyId, merchantLocationId, input.on);
+    if (other && other !== 'choose' && other.profile) {
+      const profile = other.profile;
+      const label = savedAtLabel(savedMethodLabel(profile.brand, profile.last4, other.type), other.account);
+      // Nobody presses a button for another school's account without reading its name.
+      if (input.paymentMethodId === 'default') throw new CrmError(409, 'choose_method', `This family can pay with ${label}. Choose it to charge it. Nothing was charged.`);
+      if (input.paymentMethodId === profile.id) {
+        return {
+          id: profile.id, customerProfileId: profile.customerProfileId, paymentProfileId: profile.paymentProfileId, method: other.type,
+          brand: profile.brand, last4: profile.last4, label, merchantLocationId: other.account, schoolAccount: merchantLocationId, familyId,
+        };
+      }
+    }
+  }
   if (!rows.length) {
     throw new CrmError(409, 'no_saved_method', 'There is no saved payment method for this member at the school making the sale. Nothing was charged.');
   }
@@ -112,7 +135,13 @@ export async function resolveSavedMethod(db: Queryable, actor: Actor, input: {
     id: String(row.id),
     customerProfileId: String(row.customer_profile_id),
     paymentProfileId: String(row.payment_profile_id),
-    method, brand, last4, label, merchantLocationId,
+    method, brand, last4, label, merchantLocationId, schoolAccount: merchantLocationId,
     familyId: member.family_id == null ? null : String(member.family_id),
   };
+}
+
+/** Refuses while payments are paused at the school making the sale, or at the school whose account is charged. */
+export async function assertCanCharge(db: Queryable, env: SubmitChargeEnv, saved: Pick<SavedMethod, 'merchantLocationId' | 'schoolAccount'>): Promise<void> {
+  await assertSchoolNotPaused(db, saved.schoolAccount);
+  if (saved.merchantLocationId !== saved.schoolAccount) await assertCanCarry(db, env, saved.merchantLocationId);
 }

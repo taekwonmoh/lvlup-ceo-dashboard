@@ -232,7 +232,7 @@ export async function handlePaymentRefund(input: {
     const { left, lines } = await reserve(client);
     // The status was read before the lock. A void takes everything, so nothing may be back already.
     if (kind === 'void' && left !== paid.totalCents) throw new CrmError(409, 'not_settled', 'Part of this payment was already given back. Nothing was sent.');
-    const detail: RefundDetail = { refundOf: paid.paymentRef, lines, reason, actorEmail, memberId: paid.memberId, methodLabel: paid.methodLabel };
+    const detail: RefundDetail = { refundOf: paid.paymentRef, lines, reason, actorEmail, memberId: paid.memberId, methodLabel: paid.methodLabel, merchantLocationId };
     const inserted = await client.query(
       `insert into billing_gateway_claims
          (idempotency_key, kind, location_id, amount_cents, invoice_number, status, ref_trans_id, attempt_count, automatic_retries, needs_staff, detail)

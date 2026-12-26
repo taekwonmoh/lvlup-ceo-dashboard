@@ -104,6 +104,8 @@ export type RefundDetail = {
   actorEmail: string;
   memberId: string | null;
   methodLabel: string;
+  /** The account the refund was sent to. Not on refunds from before Dec 26 2026. */
+  merchantLocationId?: string;
 };
 
 /**

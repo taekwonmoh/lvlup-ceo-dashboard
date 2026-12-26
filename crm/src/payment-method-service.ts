@@ -14,7 +14,7 @@
 import { deletePaymentProfile, updateCardProfile, type BillTo } from './authorize-profiles.ts';
 import type { SubmitChargeDeps } from './authorize.ts';
 import { savedMethodLabel } from './pos-method.ts';
-import { merchantAccountFor } from './billing.ts';
+import { MERCHANT_ROUTES, merchantAccountFor } from './billing.ts';
 import { nextRun, schoolsCharging } from './billing-next-run.ts';
 import { planBillingRun } from './billing-plan.ts';
 import { chicagoToday } from './dates.ts';
@@ -25,6 +25,7 @@ import { isSuppressed } from './message-suppressions.ts';
 import { dbOutboundLog } from './outbound-log.ts';
 import { deliverOutbound, recipientKey, type OutboundDeps, type OutboundEnv } from './outbound.ts';
 import { schoolName } from './payment-followup.ts';
+import { isGoNinjaAccount, loadCardRule, loadProfiles, LVLUP_ACCOUNTS, pickFamilyMethod, ruleIsOn, savedAtLabel } from './goninja-card.ts';
 import { cardIsExpired, chosenDefault, clearFamilyDefault, linkDefaultSql, type Queryable } from './payment-link.ts';
 import { rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import type { VaultEnv } from './staff-payment-vault.ts';
@@ -128,6 +129,26 @@ export async function hasAutopay(db: Queryable, familyId: string, schoolId: stri
       limit 1`,
     [familyId, schoolId, chicagoToday()],
   )).rowCount;
+}
+
+/**
+ * The Go Ninja schools that charge this LVLUP method for this family now, and what each would charge
+ * without it. Empty while the owner's rule is off (goninja-card.ts).
+ */
+export async function usedAtNinja(db: Queryable, familyId: string, profileId: string, on = chicagoToday()): Promise<Array<{ schoolId: string; name: string; next: string | null }>> {
+  if (!(await ruleIsOn(db))) return [];
+  const profiles = (await loadProfiles(db, [familyId])).get(familyId) || [];
+  if (!profiles.some(profile => profile.id === profileId && LVLUP_ACCOUNTS.includes(profile.locationId))) return [];
+  const rule = await loadCardRule(db, [familyId], true);
+  const out = [];
+  for (const [schoolId, account] of Object.entries(MERCHANT_ROUTES)) {
+    if (!isGoNinjaAccount(account) || !(await hasAutopay(db, familyId, schoolId))) continue;
+    const pick = (from: typeof profiles) => pickFamilyMethod(from, { familyId, account, on, autopay: null, rule });
+    if (pick(profiles).profile?.id !== profileId) continue;
+    const next = pick(profiles.filter(profile => profile.id !== profileId));
+    out.push({ schoolId, name: schoolName(schoolId), next: next.profile && savedAtLabel(savedMethodLabel(next.profile.brand, next.profile.last4, next.type), next.account) });
+  }
+  return out;
 }
 
 /** True once the CRM itself drafts this school's tuition. Until then GymDesk does. */
@@ -267,9 +288,14 @@ type OtherFamily = {
   name: string;
   /** What removing the card does to their tuition, or null when nothing. */
   warning: string | null;
+  /** Go Ninja charges it for them too. */
+  ninja: string[];
   /** Their new default, when the card was theirs and one usable method is left. */
   next: FamilyMethod | null;
 };
+
+const ninjaWarning = (use: { name: string; next: string | null }, who: string) => `${use.name} also charges it for ${who}. ${use.next
+  ? `It will use ${use.next} instead.` : 'Payments there cannot be charged until another payment method is added or chosen.'}`;
 
 /** Every other family that loses this card when its owner's is removed. */
 async function otherFamilies(db: Queryable, profileId: string, familyId: string, schoolId: string): Promise<OtherFamily[]> {
@@ -297,7 +323,7 @@ async function otherFamilies(db: Queryable, profileId: string, familyId: string,
       else if (next) warning = `Tuition for ${name} will use ${next.label} instead.`;
       else if (affected) warning = `Tuition for ${name} ${chosen ? 'uses' : 'may use'} it. Choose another default on their profile.`;
     }
-    out.push({ familyId: theirs, name, warning, next });
+    out.push({ familyId: theirs, name, warning, ninja: (await usedAtNinja(db, theirs, profileId)).map(use => ninjaWarning(use, name)), next });
   }
   return out;
 }
@@ -336,11 +362,14 @@ export async function removeMethod(pool: SqlPool, env: WalletEnv, who: WalletAct
     const autopay = await hasAutopay(tx, who.familyId, who.schoolId);
     const others = method.shared ? [] : await otherFamilies(tx, method.id, who.familyId, who.schoolId);
     const school = schoolName(who.schoolId);
+    const ninja = await usedAtNinja(tx, who.familyId, method.id);
 
     if (who.by === 'family') {
       const strangers = others.filter(o => !(input.ownFamilyIds || []).includes(o.familyId));
       if (strangers.length) return refuse('shared_with_others', 'Another family also uses this payment method. Please call the front desk to remove it.');
       if (others.length) return refuse('used_by_your_family', 'This payment method is also used for your other children. Remove it there first.');
+      const stuck = ninja.find(use => !use.next);
+      if (stuck && !usable.length) return refuse('autopay_needs_method', `${stuck.name} also charges this. Add another payment method first, at ${stuck.name} or at ${school}.`);
       if (autopay && !usable.length) {
         return refuse('autopay_needs_method', await crmDraftsTuition(tx, env, who.schoolId)
           ? `Tuition at ${school} is paid from this. Add another payment method first.`
@@ -352,7 +381,8 @@ export async function removeMethod(pool: SqlPool, env: WalletEnv, who: WalletAct
       const warnings: string[] = [];
       if (method.shared) warnings.push('This belongs to another family. It is only taken off this family. The other family keeps it.');
       if (others.length) warnings.push(`It is also used by ${others.map(o => o.name).join('; ')}. They lose it too.`);
-      for (const other of others) if (other.warning) warnings.push(other.warning);
+      for (const other of others) warnings.push(...[other.warning, ...other.ninja].filter((line): line is string => !!line));
+      warnings.push(...ninja.map(use => ninjaWarning(use, 'this family')));
       if (autopay && !usable.length) warnings.push('It is the only payment method for this family’s tuition. Tuition cannot be charged until another one is added.');
       if (autopay && next && !next.isDefault) warnings.push(`Tuition will use ${next.label} instead.`);
       if (!await crmDraftsTuition(tx, env, who.schoolId)) warnings.push('GymDesk still drafts tuition and may still charge it. Remove it in GymDesk too.');

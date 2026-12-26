@@ -3,6 +3,7 @@ import { matchCimProfiles, locationIdFromName, type CimProfile, type LeadRow, ty
 import { completionsFromFirebase, type FirebaseTaskExport, type TaskDef } from './tasks.ts';
 import { punchesFromFirebase, shiftsFromFirebase, timeOffFromFirebase, type ScheduleExport } from './schedule.ts';
 import { chicagoToday } from './dates.ts';
+import { LVLUP_COVERS } from './goninja-card.ts';
 import { familyHoldsNowSql } from './family-hold-now.ts';
 import type { PromoCode } from './pricing.ts';
 import { cadenceForPlan, parseBillingFrequency } from './billing.ts';
@@ -130,7 +131,7 @@ const MEMBER_LIST_SQL = `
               and pp.link_status is distinct from 'removed'
               and pp.exp_month is not null and pp.exp_year is not null
               and (make_date(pp.exp_year::int, pp.exp_month::int, 1) + interval '1 month' - interval '1 day')::date < current_date
-         ) as card_expired
+         ) and not ${LVLUP_COVERS('m.location_id', 'm.family_id', 'current_date')} as card_expired
     from members m
     left join membership_members mm on mm.member_id = m.id
     left join memberships ms on ms.id = mm.membership_id

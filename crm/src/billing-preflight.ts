@@ -6,6 +6,7 @@ import { addDays } from './billing.ts';
 import { PAID_TWICE_NOW, PAID_TWICE_SQL } from './billing-gymdesk-check.ts';
 import { OTHER_PLANS_SQL, planBillingRun } from './billing-plan.ts';
 import { importedPaidSql, importedPriceSql } from './payments-ledger.ts';
+import { LVLUP_COVERS } from './goninja-card.ts';
 import type { Queryable } from './payment-link.ts';
 
 export type PreflightRow = {
@@ -199,7 +200,8 @@ export const CHECKS: Array<{ id: string; title: string; sql: string }> = [
            where s.location_id = any($1) and s.schedule_status = 'active' and ms.status::text in ${LIVE} and not ms.manual_payment and $2::date is not null
              and lower(coalesce(s.payment_method_type, '')) !~ '(manual|cash|check)'
              and not exists (select 1 from payment_profiles pp where pp.link_status = 'confirmed' and pp.location_id = r.merchant_location_id
-                              and (pp.family_id = ms.family_id or exists (select 1 from payment_profile_links l where l.profile_id = pp.id and l.family_id = ms.family_id)))`,
+                              and (pp.family_id = ms.family_id or exists (select 1 from payment_profile_links l where l.profile_id = pp.id and l.family_id = ms.family_id)))
+             and not ${LVLUP_COVERS('s.location_id', 'ms.family_id', '$2::date')}`,
   },
   {
     id: 'household_differs',

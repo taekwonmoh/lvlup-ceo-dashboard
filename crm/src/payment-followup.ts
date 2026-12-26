@@ -149,6 +149,8 @@ export type PaymentEvent = {
   paidBy?: string | null;
   /** What went back on the sale since, on a copy sent later. */
   givenBackCents?: number;
+  /** The name on the family's bank statement when it is not this school's. */
+  statementName?: string | null;
 };
 
 export type ActivityEntry = {
@@ -309,6 +311,7 @@ export async function applyPaymentFollowUp(deps: FollowUpDeps, event: PaymentEve
           feeCents: event.feeCents,
           paidBy: event.paidBy,
           givenBackCents: event.givenBackCents,
+          statementName: event.statementName,
           ...(event.tuition ? { tuition: event.tuition, membersUrl: memberCardUpdateUrl(env) } : {}),
         },
       });

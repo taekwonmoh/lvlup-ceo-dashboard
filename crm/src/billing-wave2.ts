@@ -8,6 +8,7 @@ import {
   addMonths, billingAnchor, draftDates, guardedPriceChange, membershipCadence, merchantAccountKey, type Cadence,
 } from './billing.ts';
 import { asDay, chicagoToday } from './dates.ts';
+import { LVLUP_COVERS } from './goninja-card.ts';
 import { CrmError } from './errors.ts';
 import { toCsv } from './financials.ts';
 import { isLocationId } from './automations.ts';
@@ -480,7 +481,7 @@ export async function filteredMembers(db: Sql, actor: Actor | null, search: URLS
     where.push(`exists (
       select 1 from payment_profiles pp
       where pp.family_id = m.family_id and pp.link_status is distinct from 'removed' and pp.exp_month is not null and pp.exp_year is not null and ${compare}
-    )`);
+    ) and not ${LVLUP_COVERS('m.location_id', 'm.family_id', `${mark}::date`)}`);
   }
   const rows = await db.query(
     `select m.id, m.family_id, m.location_id, m.first_name, m.last_name, m.status,

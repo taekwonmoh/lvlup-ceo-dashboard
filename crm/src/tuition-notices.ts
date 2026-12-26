@@ -18,6 +18,7 @@
 import { addDays } from './billing.ts';
 import { recurringInvoiceNumber, type PlanLine } from './billing-plan.ts';
 import { asDay } from './dates.ts';
+import { borrowedFrom } from './goninja-card.ts';
 import { recipientKey } from './outbound.ts';
 import { accountEmailDeps, applyPaymentFollowUp, type FollowUpDeps } from './payment-followup.ts';
 import { loadMoneyTaken } from './money-back.ts';
@@ -36,22 +37,24 @@ export type TuitionBill = {
   amountCents: number;
   /** The day it was paid, or tried. */
   on: string;
-  method: { type: string; brand: string | null; last4: string | null } | null;
+  method: { type: string; brand: string | null; last4: string | null; /** "LVLUP Waunakee", for a Go Ninja bill on a method saved there. */ savedAt?: string | null } | null;
   /** The school adds a card fee, and `amountCents` is without it: no card is picked yet. */
   beforeCardFee?: boolean;
 };
 
 export const billOf = (line: PlanLine, on: string): TuitionBill => ({
   locationId: line.locationId, familyId: line.familyId, memberId: line.memberId, membershipId: line.membershipId,
-  invoiceNumber: line.invoiceNumber, amountCents: line.totalCents, on, method: line.method,
+  invoiceNumber: line.invoiceNumber, amountCents: line.totalCents, on,
+  method: line.method && { type: line.method.type, brand: line.method.brand, last4: line.method.last4, savedAt: borrowedFrom(line.locationId, line.method.merchantLocationId) },
 });
 
 /** "the Visa ending in 4242", "the bank account ending in 6789", or '' when the last four are not known. */
 export function methodWords(method: TuitionBill['method']): string {
   const last4 = String(method?.last4 || '').replace(/\D/g, '').slice(-4);
   if (!method || last4.length !== 4) return '';
-  if (method.type === 'bank') return `the bank account ending in ${last4}`;
-  return `the ${String(method.brand || '').replace(/[^A-Za-z ]/g, '').trim().slice(0, 20) || 'card'} ending in ${last4}`;
+  const where = method.savedAt ? ` saved at ${method.savedAt}` : '';
+  if (method.type === 'bank') return `the bank account ending in ${last4}${where}`;
+  return `the ${String(method.brand || '').replace(/[^A-Za-z ]/g, '').trim().slice(0, 20) || 'card'} ending in ${last4}${where}`;
 }
 
 /** "Sam", or "Sam and Ana" when one membership covers both. */
@@ -174,7 +177,7 @@ export async function sendTuitionReceipts(db: Queryable, deps: FollowUpDeps, bil
       invoiceNumber: bill.invoiceNumber, transactionId: bill.transactionId, purpose: 'Tuition',
       memberId: bill.memberId, familyId: bill.familyId, email: parent.email,
       receiptKey: tuitionReceiptKey(bill.invoiceNumber, parent.email),
-      items: bill.items, feeCents: bill.feeCents, givenBackCents: bill.givenBackCents,
+      items: bill.items, feeCents: bill.feeCents, givenBackCents: bill.givenBackCents, statementName: bill.method?.savedAt,
       tuition: { students, parentName: parent.firstName, paidWith: methodWords(bill.method) },
     });
     let status = sent.receipt?.status ?? 'failed';
@@ -216,7 +219,7 @@ export async function sendLateReceipts(db: Queryable, deps: FollowUpDeps, on: st
        from recurring_billing_items i
        cross join lateral (
          select min(p.family_id::text) as family_id, min(p.member_id::text) as member_id, min(p.paid_on)::text as paid_on,
-                min(p.method) as method, min(p.brand) as brand, min(p.last4) as last4, min(p.gateway_trans_id) as transaction_id,
+                min(p.method) as method, min(p.brand) as brand, min(p.last4) as last4, min(p.merchant_location_id) as account, min(p.gateway_trans_id) as transaction_id,
                 sum(p.amount_cents)::int as cents, sum(p.fee_cents)::int as fee_cents, min(p.description) as description,
                 min(p.recorded_at) as recorded_at, to_char(min(p.recorded_at) at time zone 'America/Chicago', 'YYYY-MM-DD') as saved_on, min(p.payment_ref::text) as payment_ref, bool_or(p.receipt_status is not distinct from 'before') as before_receipts
            from manual_payments p
@@ -234,7 +237,7 @@ export async function sendLateReceipts(db: Queryable, deps: FollowUpDeps, on: st
     const status = givenBackCents > 0 && givenBackCents >= Number(row.cents) + Number(row.fee_cents) ? 'not_asked' : await sendTuitionReceipts(db, deps, {
       locationId: String(row.location_id), familyId: row.family_id as string | null, memberId: row.member_id as string | null, membershipId: row.membership_id as string | null,
       invoiceNumber: recurringInvoiceNumber(String(row.schedule_id), String(row.bill_date)), amountCents: Number(row.cents) + Number(row.fee_cents), on: asDay(row.paid_on) || on,
-      method: { type: String(row.method), brand: row.brand as string | null, last4: row.last4 as string | null },
+      method: { type: String(row.method), brand: row.brand as string | null, last4: row.last4 as string | null, savedAt: borrowedFrom(String(row.location_id), row.account as string | null) },
       transactionId: row.transaction_id as string | null, feeCents: Number(row.fee_cents),
       items: [{ description: String(row.description || 'Tuition'), qty: 1, amountCents: Number(row.cents) }], givenBackCents,
     }, later, !later && addDays(since, REFUSED_DAYS) <= on);
@@ -369,7 +372,7 @@ export async function sendLateDeclines(db: Queryable, deps: FollowUpDeps, now: D
   const rows = (await db.query(
     `select i.id::text as id, i.location_id, i.membership_id::text as membership_id, i.schedule_id::text as schedule_id, i.bill_date::text as bill_date,
             i.total_cents, i.attempt_count, i.retry_on::text as retry_on, to_char(i.attempted_at at time zone 'America/Chicago', 'YYYY-MM-DD') as tried_on,
-            ms.family_id::text as family_id, pp.method_type, pp.brand, pp.last4,
+            ms.family_id::text as family_id, pp.method_type, pp.brand, pp.last4, coalesce(i.merchant_location_id, pp.location_id) as account,
             (select m.id::text from membership_members mm join members m on m.id = mm.member_id
               where mm.membership_id = i.membership_id order by m.status::text in ('cancelled', 'inactive'), m.id limit 1) as member_id
        from recurring_billing_items i
@@ -390,7 +393,7 @@ export async function sendLateDeclines(db: Queryable, deps: FollowUpDeps, now: D
     const bill: TuitionBill = {
       locationId: String(row.location_id), familyId: row.family_id as string | null, memberId: row.member_id as string | null, membershipId: row.membership_id as string | null,
       invoiceNumber: recurringInvoiceNumber(String(row.schedule_id), String(row.bill_date)), amountCents: Number(row.total_cents), on: String(row.tried_on),
-      method: row.method_type == null ? null : { type: String(row.method_type), brand: row.brand as string | null, last4: row.last4 as string | null },
+      method: row.method_type == null ? null : { type: String(row.method_type), brand: row.brand as string | null, last4: row.last4 as string | null, savedAt: borrowedFrom(String(row.location_id), row.account as string | null) },
     };
     let status = 'late';
     // The email would name a day that is here or gone.

@@ -21,6 +21,7 @@ import { asDay } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { buyerEmail } from './family-payer.ts';
 import { loadMoneyTaken, loadPaidPayment, type PaidPayment } from './money-back.ts';
+import { borrowedFrom } from './goninja-card.ts';
 import { recipientKey } from './outbound.ts';
 import { accountEmailDeps, applyPaymentFollowUp, receiptEmailsSending, type FollowUpDeps, type PaymentEvent } from './payment-followup.ts';
 import type { Queryable } from './payment-link.ts';
@@ -47,7 +48,7 @@ export const receiptNumber = (paid: PaidPayment) => paid.invoiceNumber || paid.p
 function paidWith(paid: PaidPayment): string {
   if (paid.method === 'cash') return 'Cash';
   if (paid.method === 'check') return 'Check';
-  const words = methodWords({ type: paid.method, brand: paid.brand, last4: paid.last4 }).replace(/^the /, '');
+  const words = methodWords({ type: paid.method, brand: paid.brand, last4: paid.last4, savedAt: borrowedFrom(paid.locationId, paid.merchantLocationId) }).replace(/^the /, '');
   return words ? words[0].toUpperCase() + words.slice(1) : paid.methodLabel;
 }
 
@@ -72,7 +73,7 @@ async function saleFacts(db: Queryable, paid: PaidPayment) {
 async function send(db: Queryable, followUp: FollowUpDeps, event: Partial<PaymentEvent> & Pick<PaymentEvent, 'outcome' | 'source' | 'amountCents' | 'on' | 'invoiceNumber' | 'receiptKey' | 'email'>, paid: PaidPayment): Promise<ReceiptStatus> {
   if (!event.email) return 'no_email';
   const { receipt } = await applyPaymentFollowUp(accountEmailDeps(followUp, db), {
-    locationId: paid.locationId, memberId: paid.memberId, familyId: paid.familyId, transactionId: null, paidBy: paidWith(paid),
+    locationId: paid.locationId, memberId: paid.memberId, familyId: paid.familyId, transactionId: null, paidBy: paidWith(paid), statementName: borrowedFrom(paid.locationId, paid.merchantLocationId),
     purpose: paid.lines.map(line => line.description).filter(Boolean).join(', ').slice(0, 120) || 'Payment', ...event,
   });
   if (receipt?.status === 'sent' || receipt?.status === 'duplicate') return 'sent';

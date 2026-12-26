@@ -230,7 +230,7 @@ test('a bill is charged, closed, and answered with exactly what the person saw',
   assert.match(page.text(), /Charge \$103\.00 to Visa ending 2222\?/);
   page.click('br-go');
   await page.settle();
-  assert.deepEqual(page.sent.pop(), { path: B + 'items/i1/retry', body: { action: 'charge_now', confirm: true, expectedCents: 10300 } });
+  assert.deepEqual(page.sent.pop(), { path: B + 'items/i1/retry', body: { action: 'charge_now', confirm: true, expectedCents: 10300, expectedMethod: 'Visa ending 2222' } });
   assert.match(page.text(), /The payment was declined\. Nothing was charged/);
   page.click('br-close');
 
@@ -707,7 +707,7 @@ test('a bill GymDesk may still collect has two answers, and each says what it is
   await page.settle();
   assert.deepEqual(page.sent.map(sent => sent.body), [
     { action: 'paid', dueOn: '2027-01-02', note: 'GymDesk collected it', payment: 'gymdesk:gd-77' },
-    { action: 'charge_now', confirm: true, expectedCents: 10300, gymdeskSeen: [{ ref: 'gd-77', status: 'pending' }], dueOn: '2027-01-02' },
+    { action: 'charge_now', confirm: true, expectedCents: 10300, expectedMethod: 'Visa ending 1111', gymdeskSeen: [{ ref: 'gd-77', status: 'pending' }], dueOn: '2027-01-02' },
     { action: 'paid_elsewhere', note: 'GymDesk collected it', payment: 'gymdesk:gd-77' },
   ]);
 });
@@ -959,4 +959,54 @@ test('families who pay by cash or check are named that, not as work for the desk
     assert.match(page.text(), /Pays by cash or check \(1\)/);
     assert.doesNotMatch(page.text(), /Collect at the desk/);
   }
+});
+
+test('Go Ninja on LVLUP cards: the owner sees the families and the money first, and turns on exactly that', async () => {
+  const label = 'Visa ending 1234, saved at LVLUP Waunakee';
+  const look = {
+    on: false, from: '2027-01-04', through: '2027-02-13', familyCount: 1, totalCents: 23800, chooseCount: 1,
+    families: [
+      { familyId: 'f1', memberId: 'm1', memberNames: '<b>Avery</b>', locationId: 'goninjaW', account: 'waunakee', accountName: 'LVLUP Waunakee', methodLabel: label, dueCents: 23800, count: 2, firstOn: NEXT },
+      { familyId: 'f2', memberId: 'm2', memberNames: 'Blair Sample', locationId: 'goninjaW', account: null, accountName: null, methodLabel: null, dueCents: 11900, count: 1, firstOn: NEXT },
+    ],
+    accounts: [{ account: 'waunakee', name: 'LVLUP Waunakee', familyCount: 1, totalCents: 23800, dayCapCents: 100, paused: true }], schools: [{ locationId: 'goninjaW', dayCapCents: 100, billingOn: true }],
+  };
+  const page = desk('#billing-run', all({ [B + 'goninja-card']: look, ['POST ' + B + 'config']: refused('preview_changed', 'The list changed since you looked.') }));
+  await page.settle();
+  page.click('br-fold', { 'data-id': 'settings' });
+  assert.match(page.text(), /Go Ninja can use a card saved at LVLUP Off/);
+  assert.equal(page.count(B + 'goninja-card'), 0);
+  page.click('br-ask', { 'data-kind': 'ninja_card' });
+  await page.settle();
+  assert.match(page.text(), /1 family, \$238\.00 due by/);
+  assert.match(page.text(), /\$238\.00 goes to the account of LVLUP Waunakee\. Payments are paused there/);
+  assert.match(page.text(), /daily limit of both schools: .*\$1\.00/);
+  assert.match(page.text(), /1 family has cards at more than one LVLUP school/);
+  assert.ok(page.text().includes(label));
+  assert.match(page.html(), /&lt;b&gt;Avery/);
+  assert.equal(page.sent.length, 0);
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent.map(row => row.body), [{ goninjaUsesLvlupCard: true, confirm: true, expectedFamilies: 1, expectedCents: 23800 }]);
+  assert.match(page.text(), /The list changed since you looked/);
+  assert.equal(page.count(B + 'goninja-card'), 2, 'the new list is shown');
+});
+
+test('a family with cards at two LVLUP schools: staff choose one, and nothing is charged', async () => {
+  const stuck = line({ scheduleId: 's7', memberNames: 'Harper Sample', locationId: 'goninjaW', action: 'no_method', reason: 'choose_lvlup_card', noMethod: 'choose_lvlup_card', reasonText: 'Choose which one.', method: null, chargeNow: null, blockedBy: null });
+  const page = desk('#billing-run', all({
+    [B + 'attention']: { chargingOn: true, items: [], waiting: [stuck] },
+    [B + 'goninja-card/choice']: { chosenId: null, methods: [{ id: 'p1', label: 'Visa ending 1111, saved at LVLUP East Madison' }, { id: 'p2', label: 'Visa ending 2222, saved at LVLUP DeForest' }] },
+    ['POST ' + B + 'goninja-card/choice']: { chosen: true },
+  }));
+  await page.settle();
+  assert.match(page.html(), /Choose which to charge/);
+  page.click('br-ask', { 'data-kind': 'lvlup_card', 'data-id': 's7', 'data-due': NEXT, 'data-tried': '' });
+  await page.settle();
+  assert.match(page.text(), /Visa ending 2222, saved at LVLUP DeForest/);
+  assert.doesNotMatch(page.html(), /data-act="br-go"/);
+  page.click('br-lvlup', { 'data-id': 'p2' });
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent, [{ path: B + 'goninja-card/choice', body: { scheduleId: 's7', profileId: 'p2' } }]);
 });

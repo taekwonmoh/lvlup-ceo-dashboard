@@ -24,11 +24,12 @@ import type { attemptCreateProfile } from './charge-gate.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { cardOnFileEnabled, type FlexiblePaymentsEnv } from './flexible-payments.ts';
+import { borrowedMethod, savedAtLabel } from './goninja-card.ts';
 import { mergedAway } from './family-payment-history.ts';
 import { schoolName } from './payment-followup.ts';
 import { cardIsExpired } from './payment-link.ts';
 import {
-  defaultForNew, editMethod, familyMethods, nextDraft, recordAdded, removeMethod, setDefaultMethod,
+  defaultForNew, editMethod, familyMethods, merchantOf, nextDraft, recordAdded, removeMethod, setDefaultMethod, usedAtNinja,
   type FamilyMethod, type WalletActor, type WalletDeps,
 } from './payment-method-service.ts';
 import { savedMethodLabel } from './pos-method.ts';
@@ -143,10 +144,14 @@ async function wallet(pool: SqlPool, env: FlexiblePaymentsEnv, families: string[
   const drafting = await schoolsCharging(db, env, new Date());
   const draftsHere = places.length > 0 && places.every(place => drafting(place.schoolId));
   const methods = [];
-  const here: Array<{ familyId: string; schoolId: string; methods: FamilyMethod[] }> = [];
+  const paysWith: Array<string | null> = [];
+  const here: Array<{ familyId: string; schoolId: string; methods: FamilyMethod[]; covered: boolean }> = [];
   for (const place of places) {
     const list = await familyMethods(db, place.familyId, place.schoolId);
-    here.push({ familyId: place.familyId, schoolId: place.schoolId, methods: list });
+    // Go Ninja pays from this one, saved at LVLUP. It is changed there, so it is only named here.
+    const other = await borrowedMethod(db, place.familyId, merchantOf(place.schoolId), chicagoToday());
+    paysWith.push(other && other !== 'choose' && other.profile ? savedAtLabel(savedMethodLabel(other.profile.brand, other.profile.last4, other.type), other.account) : null);
+    here.push({ familyId: place.familyId, schoolId: place.schoolId, methods: list, covered: !!other });
     const next = list.length && drafting(place.schoolId) ? await nextDraft(db, place.familyId, place.schoolId) : null;
     // Several marks together mean nobody has chosen, so none of them is shown as the default.
     const decided = list.filter(m => m.isDefault).length === 1;
@@ -167,6 +172,8 @@ async function wallet(pool: SqlPool, env: FlexiblePaymentsEnv, families: string[
         shared: method.shared,
         expired: method.expired,
         editable: canEdit && !method.shared && method.methodType === 'card',
+        /** Go Ninja schools that are paid from it too. The page says so before it is removed or replaced. */
+        usedAt: (await usedAtNinja(db, place.familyId, method.id)).map(use => use.name),
         autopay: next?.profileId === method.id ? { nextOn: next.nextOn, amountCents: next.amountCents, creditCents: next.creditCents || 0, coveredOn: next.coveredOn || null } : null,
       });
     }
@@ -180,7 +187,7 @@ async function wallet(pool: SqlPool, env: FlexiblePaymentsEnv, families: string[
   if (await mergedAway(db, families)) lines.push(unknownPayment({ familyId: '', schoolId: '' }));
   return {
     methods,
-    schools: places.map(place => ({ id: place.schoolId, name: schoolName(place.schoolId), familyId: place.familyId, students: place.students })),
+    schools: places.map((place, i) => ({ id: place.schoolId, name: schoolName(place.schoolId), familyId: place.familyId, students: place.students, ...(paysWith[i] ? { paysWith: paysWith[i] } : {}) })),
     /** What is due in the next weeks, for every student. Empty means that nothing is scheduled for certain. */
     upcoming: { through, lines },
     /** '' when every card is fine. The list says which card, at which school. */
