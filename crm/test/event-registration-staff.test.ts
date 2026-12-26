@@ -535,7 +535,7 @@ test('the staff roster shows Move beside Cancel and titles the dialog Transfer R
   const js = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../ui/staff.js'), 'utf8');
   assert.match(js, /data-act="roster-move"/);
   assert.match(js, />Move</);
-  assert.match(js, /data-act="roster-cancel"[^>]*>Cancel</);
+  assert.match(js, /data-act="roster-cancel"[^\n]*'Cancel'\) \+ '<\/button>'/);
   assert.match(js, /Transfer Registration/);
   assert.match(js, /\/v1\/events\/registrations\//);
   assert.match(js, /\/v1\/events\/' \+ encodeURIComponent\(eventId\) \+ '\/roster/);
