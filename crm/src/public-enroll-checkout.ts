@@ -36,7 +36,7 @@ import { randomUUID } from 'node:crypto';
 import { storeSignedRecords } from './waiver-routes.ts';
 import { sha256Hex } from './waiver-record.ts';
 import { lookupParentByEmail } from './parent-identity.ts';
-import type { Actor } from './auth.ts';
+import { canSeeLocation, type Actor } from './auth.ts';
 
 export type PublicCheckoutEnv = PublicGuardEnv & VaultEnv & ChargeEnv & {
   AUTHORIZENET_LIVE?: string;
@@ -449,6 +449,7 @@ export async function handlePublicEnrollCheckout(input: {
         quote: chargedQuote,
         message: 'The payment went through, but enrollment was not saved. Do not pay again. The school will finish this enrollment.',
       };
+      if (chargedQuote.introFollowUp) await markIntroFollowUp(input.pool, key);
       await finishCheckout(input.pool, key, 'reconcile', body, transactionId);
       return { status: 202, body };
     }
@@ -682,22 +683,25 @@ async function assertStudentCanEnroll(pool: SqlPool, school: string, email: stri
   const open = (await pool.query(
     `select status from public_enroll_checkouts
       where location_id = $1 and lower(email) = $2 and lower(child_name) = lower($3)
-        and status in ('pending', 'unclear', 'reconcile', 'charged')
+        and status in ('pending', 'unclear', 'reconcile')
       limit 1`,
     [school, email, childName],
-  )).rows[0] as { status?: string } | undefined;
-  if (open?.status === 'charged') throw new CrmError(409, 'already_member', 'That student is already enrolled. Do not pay again.');
+  )).rows[0];
   if (open) throw new CrmError(409, 'checkout_open', 'A payment for this student is already being confirmed. Do not pay again.');
-  if (!familyId) return;
   const first = childName.trim().split(/\s+/)[0] || '';
   const member = (await pool.query(
     `select 1 from members m
       join membership_members mm on mm.member_id = m.id
       join memberships ms on ms.id = mm.membership_id
-     where m.family_id = $1 and lower(m.first_name) = lower($2)
+      join guardian_families gf on gf.family_id = m.family_id
+      join guardians g on g.id = gf.guardian_id
+     where lower(m.first_name) = lower($1)
+       and ms.location_id = $2
        and ms.status::text in ('active', 'hold', 'pending_cancel', 'past_due')
+       and (lower(g.email) = $3 or lower(g.email_2) = $3 or lower(g.secondary_email) = $3)
+       and ($4::text is null or m.family_id::text = $4)
      limit 1`,
-    [familyId, first],
+    [first, school, email, familyId],
   )).rows[0];
   if (member) throw new CrmError(409, 'already_member', 'That student already has a membership. Nothing was charged.');
 }
@@ -733,6 +737,22 @@ async function reserveCoupon(pool: SqlPool, discountId: string, cartRef: string,
 
 async function markIntroFollowUp(pool: SqlPool, key: string): Promise<void> {
   await pool.query(`update public_enroll_checkouts set intro_follow_up = true, updated_at = now() where idempotency_key = $1`, [key]);
+}
+
+export async function listIntroFollowUps(pool: SqlPool, actor: Actor | null, locationId: string): Promise<Array<{ school: string; childName: string; status: string; reconcile: boolean }>> {
+  if (!actor || (actor.role !== 'admin' && actor.role !== 'staff')) throw new CrmError(401, 'unauthorized', 'Sign in required.');
+  const schools = locationId && locationId !== 'all'
+    ? (canSeeLocation(actor, locationId) ? [locationId] : null)
+    : (actor.role === 'admin' && !actor.locationIds.length ? null : actor.locationIds);
+  if (locationId && locationId !== 'all' && !schools) throw new CrmError(404, 'not_found', 'Not found.');
+  const rows = (await pool.query(
+    `select location_id, child_name, status from public_enroll_checkouts
+      where intro_follow_up = true and status in ('charged', 'reconcile')
+        and ($1::text[] is null or location_id = any($1))
+      order by updated_at desc limit 50`,
+    [schools],
+  )).rows as Array<{ location_id: string; child_name: string; status: string }>;
+  return rows.map(row => ({ school: String(row.location_id), childName: String(row.child_name), status: String(row.status), reconcile: row.status === 'reconcile' }));
 }
 
 async function releaseCoupon(pool: SqlPool, cartRef: string): Promise<void> {

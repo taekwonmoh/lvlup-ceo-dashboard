@@ -366,6 +366,17 @@ test('a signed-in free-class family converts its trial and keeps the enrollment'
   assert.equal(seen.converted, true);
 });
 
+test('a student whose membership ended can enroll again', async () => {
+  const open = await handlePublicEnrollCheckout({
+    pool: checkoutPool(),
+    env: { AUTHORIZENET_MODE: 'sandbox', BILLING_CHARGES_ENABLED: '1' },
+    vault: async () => ({ created: true, mode: 'sandbox', customerProfileId: '111', customerPaymentProfileId: '222', duplicate: false, messages: [], raw: {} }),
+    charge: async () => ({ submitted: true, approved: true, mode: 'sandbox', transactionId: 'txn-again', responseCode: '1', authCode: null, avsResultCode: null, messages: [], brand: null, last4: null, raw: {}, paymentProfileType: 'card' }),
+    body: { ...checkoutBody, idempotencyKey: 'checkout-reenroll' },
+  });
+  assert.equal(open.status, 201);
+});
+
 test('a completed enrollment is refused before another charge', async () => {
   let charged = false;
   await assert.rejects(
@@ -426,6 +437,27 @@ test('a limited coupon redeems its own reservation after the charge', async () =
   assert.equal(redemptions[0]?.status, 'applied');
 });
 
+test('staff see intro follow-up only for their own school', async () => {
+  const { listIntroFollowUps } = await import('../src/public-enroll-checkout.ts');
+  const pool = {
+    query: async (_sql: string, params?: unknown[]) => {
+      const schools = params?.[0] as string[] | null;
+      const rows = [
+        { location_id: 'waunakee', child_name: 'Ivy Vale', status: 'charged' },
+        { location_id: 'verona', child_name: 'Sam Vale', status: 'reconcile' },
+      ].filter(row => !schools || schools.includes(row.location_id));
+      return { rows, rowCount: rows.length };
+    },
+  } as unknown as SqlPool;
+  const staff = { role: 'staff' as const, email: 'desk@example.test', locationIds: ['waunakee'], familyIds: [], memberId: null, canFinance: false, exp: 9e9 };
+  const rows = await listIntroFollowUps(pool, staff, 'all');
+  assert.deepEqual(rows.map(row => row.school), ['waunakee']);
+  await assert.rejects(
+    () => listIntroFollowUps(pool, staff, 'verona'),
+    (err: unknown) => err instanceof CrmError && err.status === 404,
+  );
+});
+
 test('an unsigned quote does not apply an intro credit from an email', async () => {
   const quote = await quotePublicEnrollment({
     pool: pool({ introOn: true }),
@@ -459,7 +491,6 @@ function checkoutPool(opts: { seen?: { nextBill?: string; paidThrough?: string; 
       return { rows: [{ idempotency_key: key }], rowCount: 1 };
     }
     if (/from public_enroll_checkouts/i.test(sql) && /status in/i.test(sql)) {
-      if (opts.completed) return { rows: [{ status: 'charged' }], rowCount: 1 };
       return { rows: opts.openCheckout ? [{ status: 'unclear' }] : [], rowCount: opts.openCheckout ? 1 : 0 };
     }
     if (/from public_enroll_checkouts/i.test(sql)) {
@@ -496,6 +527,7 @@ function checkoutPool(opts: { seen?: { nextBill?: string; paidThrough?: string; 
     }
     if (/insert into guardians/i.test(sql)) return { rows: [{ id: 'g1' }], rowCount: 1 };
     if (/insert into families/i.test(sql)) return { rows: [{ id: 'f1' }], rowCount: 1 };
+    if (/from members m/i.test(sql) && /membership_members/i.test(sql)) return { rows: opts.completed ? [{ '?column?': 1 }] : [], rowCount: opts.completed ? 1 : 0 };
     if (/from members m/i.test(sql)) return { rows: [], rowCount: 0 };
     if (/update memberships set plan_id/i.test(sql)) {
       if (opts.seen) opts.seen.converted = true;

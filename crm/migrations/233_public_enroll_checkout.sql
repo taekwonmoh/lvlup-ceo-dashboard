@@ -31,4 +31,4 @@ create index if not exists public_enroll_checkouts_student_idx
 
 create unique index if not exists public_enroll_checkouts_open_student_idx
   on public_enroll_checkouts (location_id, lower(email), lower(child_name))
-  where status in ('pending', 'unclear', 'reconcile', 'charged');
+  where status in ('pending', 'unclear', 'reconcile');
