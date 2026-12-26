@@ -21,9 +21,14 @@ create table if not exists public_enroll_checkouts (
   amount_cents integer not null check (amount_cents >= 0),
   transaction_id text,
   response jsonb,
+  intro_follow_up boolean not null default false,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
 
 create index if not exists public_enroll_checkouts_student_idx
   on public_enroll_checkouts (location_id, lower(email), lower(child_name), status);
+
+create unique index if not exists public_enroll_checkouts_open_student_idx
+  on public_enroll_checkouts (location_id, lower(email), lower(child_name))
+  where status in ('pending', 'unclear', 'reconcile', 'charged');

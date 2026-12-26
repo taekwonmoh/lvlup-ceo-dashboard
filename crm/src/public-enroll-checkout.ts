@@ -156,7 +156,7 @@ export async function quotePublicEnrollment(input: {
   const intro = await introSetting(input.pool as unknown as Queryable, school);
   const introEligible = intro.on && introPlan(String(plan.name), afterFamily, String(plan.program || ''));
   const introOffer = introEligible ? Math.min(intro.amountCents, afterFamily) : 0;
-  const verified = introEligible ? await introAnswer(input.pool, school, plan, afterFamily, input.body, input.familyId || null) : null;
+  const verified = introEligible && input.familyId ? await introAnswer(input.pool, school, plan, afterFamily, input.body, input.familyId) : null;
   const introCreditCents = verified?.code === 'given' ? Math.min(verified.creditCents, afterFamily) : 0;
   const introFollowUp = Boolean(introEligible && verified && verified.code !== 'given' && verified.code !== 'off' && verified.code !== 'not_first' && verified.code !== 'already_given' && verified.code !== 'other_day' && verified.code !== 'free');
   return {
@@ -260,17 +260,19 @@ export function firstPeriodDates(today: string, interval: string): { nextBillOn:
   return { nextBillOn, paidThroughOn: addDays(nextBillOn, -1) };
 }
 
-async function familyForEmail(db: Sql, email: string): Promise<{ familyId: string; memberships: number } | null> {
+async function familyForEmail(db: Sql, email: string): Promise<{ familyId: string; paying: number; trials: number } | null> {
   const row = (await db.query(
     `select gf.family_id,
-            (select count(*)::int from memberships m where m.family_id = gf.family_id) as memberships
+            (select count(*)::int from memberships m where m.family_id = gf.family_id and m.status::text in ('active', 'hold', 'pending_cancel', 'past_due')) as paying,
+            (select count(*)::int from memberships m where m.family_id = gf.family_id and m.status::text = 'trial') as trials
        from guardians g join guardian_families gf on gf.guardian_id = g.id
       where lower(g.email) = $1 or lower(g.email_2) = $1 or lower(g.secondary_email) = $1
       limit 1`,
     [email],
-  )).rows[0] as { family_id?: string; memberships?: number } | undefined;
+  )).rows[0] as { family_id?: string; paying?: number; trials?: number; memberships?: number } | undefined;
   if (!row?.family_id) return null;
-  return { familyId: String(row.family_id), memberships: Number(row.memberships) || 0 };
+  const paying = Number(row.paying ?? row.memberships) || 0;
+  return { familyId: String(row.family_id), paying, trials: Number(row.trials) || 0 };
 }
 
 async function signedInFamily(pool: SqlPool, verifySession: (() => Promise<Actor>) | undefined, email: string): Promise<string | null> {
@@ -377,21 +379,31 @@ export async function handlePublicEnrollCheckout(input: {
 
   const waiver = await assertWaiver(input.pool, String(quote.school), input.body, Number(str(input.body.childAge, 3)));
   const existing = await familyForEmail(input.pool as unknown as Sql, email);
-  if (existing && existing.memberships > 0 && existing.familyId !== familyId) {
-    throw new CrmError(409, 'sign_in_required', 'This family already trains here. Sign in to the member portal to add a student.');
+  if (existing && existing.familyId !== familyId) {
+    throw new CrmError(409, 'sign_in_required', 'This family already has a record. Sign in to the member portal to continue enrollment.');
   }
   await assertSchoolCanCharge(input.pool, String(quote.school));
   const childName = str(input.body.childName, 160);
-  await assertNoOpenCheckout(input.pool, String(quote.school), email, childName, key);
+  await assertStudentCanEnroll(input.pool, String(quote.school), email, childName, familyId);
   const opaque = readOpaqueData(input.body);
-  const due = Number(quote.dueTodayCents) || 0;
-  const chargedQuote = { ...quote, dueTodayCents: due };
+  let chargedQuote: Record<string, unknown> = { ...quote, dueTodayCents: Number(quote.dueTodayCents) || 0 };
+  if (!familyId) {
+    const plan = await loadPublicPlan(input.pool as unknown as Sql, String(quote.school), String(quote.planId));
+    const after = Math.max(0, Number(quote.listCents) - Number(quote.couponCents || 0));
+    const answer = await introAnswer(input.pool, String(quote.school), plan, after, input.body, null);
+    const credit = answer?.code === 'given' ? Math.min(answer.creditCents, after) : 0;
+    const follow = Boolean(answer && answer.code !== 'given' && answer.code !== 'off' && answer.code !== 'not_first' && answer.code !== 'already_given' && answer.code !== 'other_day' && answer.code !== 'free' && Number(quote.introOfferCents) > 0);
+    chargedQuote = { ...chargedQuote, introCreditCents: credit, introCreditFullCents: answer?.code === 'given' ? answer.creditCents : 0, introFollowUp: follow, dueTodayCents: Math.max(0, after - credit) };
+  }
+  const due = Number(chargedQuote.dueTodayCents) || 0;
   await claimCheckout(input.pool, key, String(quote.school), email, childName, due, prior?.status === 'declined');
-  if (Number(quote.couponCents) > 0 && quote.couponId) await reserveCoupon(input.pool, String(quote.couponId), key, Number(quote.couponCents));
 
   let transactionId = '';
   let charged = false;
   try {
+    if (Number(quote.couponCents) > 0 && quote.couponId) {
+      await reserveCoupon(input.pool, String(quote.couponId), key, Number(quote.couponCents), familyId);
+    }
     const saved = await completeEnrollment({
       pool: input.pool,
       body: input.body,
@@ -403,7 +415,7 @@ export async function handlePublicEnrollCheckout(input: {
       vault: input.vault,
       charge: input.charge,
       key,
-      familyId: familyId || (existing && existing.memberships === 0 ? existing.familyId : null),
+      familyId,
       clientIp: ip || '192.0.2.1',
       userAgent: String(input.userAgent || 'unknown'),
       onCharged: async (id) => {
@@ -422,6 +434,7 @@ export async function handlePublicEnrollCheckout(input: {
       quote: chargedQuote,
       message: charged ? 'Enrollment is complete.' : 'Enrollment is saved. The first payment was $0.',
     };
+    if (chargedQuote.introFollowUp) await markIntroFollowUp(input.pool, key);
     await finishCheckout(input.pool, key, 'charged', body, transactionId);
     return { status: 201, body };
   } catch (err) {
@@ -542,12 +555,13 @@ async function completeEnrollment(input: {
   await withTx(input.pool, async client => {
     await client.query(`select pg_advisory_xact_lock(hashtext($1))`, ['public-enroll:' + input.email]);
     const again = await familyForEmail(client, input.email);
-    if (again && again.memberships > 0 && again.familyId !== input.familyId) {
-      throw new CrmError(409, 'sign_in_required', 'This family already trains here. Sign in to the member portal to add a student.');
+    if (again && again.familyId !== input.familyId) {
+      throw new CrmError(409, 'sign_in_required', 'This family already has a record. Sign in to the member portal to continue enrollment.');
     }
-    const familyId = input.familyId || (again && again.memberships === 0 ? again.familyId : '') || await createPublicFamily(client, { first: guardian.firstName, last: guardian.lastName, email: input.email });
+    const familyId = input.familyId || await createPublicFamily(client, { first: guardian.firstName, last: guardian.lastName, email: input.email });
     const student = await saveStudent(client, familyId, school, { first: child.firstName, last: child.lastName || guardian.lastName, birthDate });
     if (student.enrolledAt) throw new CrmError(409, 'already_member', 'That student already has a membership. Please contact the school.');
+    const existingFamily = Boolean(input.familyId);
     await storeVaultedProfile(client, {
       familyId,
       merchantLocationId: merchant,
@@ -555,16 +569,28 @@ async function completeEnrollment(input: {
       paymentProfileId,
       methodType: 'card',
       environment: profile.mode,
-      isDefault: input.body.makeDefault === true || !(await familyHasDefaultCard(client, familyId)),
+      isDefault: existingFamily ? input.body.makeDefault === true : true,
     });
     const plan = await loadPublicPlan(client, school, String(input.quote.planId));
     const dates = firstPeriodDates(today, String(plan.interval));
-    const membershipId = String((await client.query(
-      `insert into memberships (family_id, location_id, plan_id, status, biller, started_on, anchor_on, next_bill_on, paid_through_on, discount_bps)
-       values ($1, $2, $3, 'active', 'lvlup', $4::date, $4::date, $5::date, $6::date, 0) returning id`,
-      [familyId, school, plan.id, today, dates.nextBillOn, dates.paidThroughOn],
-    )).rows[0].id);
-    await client.query(`insert into membership_members (membership_id, member_id) values ($1, $2)`, [membershipId, student.memberId]);
+    const trial = (await client.query(
+      `select ms.id from memberships ms join membership_members mm on mm.membership_id = ms.id
+        where mm.member_id = $1 and ms.family_id = $2 and ms.status::text = 'trial' limit 1`,
+      [student.memberId, familyId],
+    )).rows[0] as { id?: string } | undefined;
+    const membershipId = trial?.id
+      ? String((await client.query(
+        `update memberships set plan_id = $2, status = 'active', biller = 'lvlup', started_on = $3::date, anchor_on = $3::date,
+                next_bill_on = $4::date, paid_through_on = $5::date
+          where id = $1 returning id`,
+        [trial.id, plan.id, today, dates.nextBillOn, dates.paidThroughOn],
+      )).rows[0].id)
+      : String((await client.query(
+        `insert into memberships (family_id, location_id, plan_id, status, biller, started_on, anchor_on, next_bill_on, paid_through_on, discount_bps)
+         values ($1, $2, $3, 'active', 'lvlup', $4::date, $4::date, $5::date, $6::date, 0) returning id`,
+        [familyId, school, plan.id, today, dates.nextBillOn, dates.paidThroughOn],
+      )).rows[0].id);
+    if (!trial?.id) await client.query(`insert into membership_members (membership_id, member_id) values ($1, $2)`, [membershipId, student.memberId]);
     const scheduleCents = Math.max(0, Number(input.quote.listCents) - Number(input.quote.familyDiscountCents || 0));
     await ensureBillingSchedule(client, { membershipId, amountCents: scheduleCents, cadence: String(plan.interval), firstBillOn: dates.nextBillOn });
     if (due > 0) {
@@ -652,30 +678,50 @@ async function assertSchoolCanCharge(pool: SqlPool, school: string): Promise<voi
   if (row && row.tuition_billing_on !== true) throw new CrmError(409, 'tuition_billing_off', 'Tuition billing is off for this school. Nothing was charged.');
 }
 
-async function assertNoOpenCheckout(pool: SqlPool, school: string, email: string, childName: string, key: string): Promise<void> {
-  const row = (await pool.query(
+async function assertStudentCanEnroll(pool: SqlPool, school: string, email: string, childName: string, familyId: string | null): Promise<void> {
+  const open = (await pool.query(
     `select status from public_enroll_checkouts
       where location_id = $1 and lower(email) = $2 and lower(child_name) = lower($3)
-        and idempotency_key <> $4 and status in ('pending', 'unclear', 'reconcile')
+        and status in ('pending', 'unclear', 'reconcile', 'charged')
       limit 1`,
-    [school, email, childName, key],
+    [school, email, childName],
+  )).rows[0] as { status?: string } | undefined;
+  if (open?.status === 'charged') throw new CrmError(409, 'already_member', 'That student is already enrolled. Do not pay again.');
+  if (open) throw new CrmError(409, 'checkout_open', 'A payment for this student is already being confirmed. Do not pay again.');
+  if (!familyId) return;
+  const first = childName.trim().split(/\s+/)[0] || '';
+  const member = (await pool.query(
+    `select 1 from members m
+      join membership_members mm on mm.member_id = m.id
+      join memberships ms on ms.id = mm.membership_id
+     where m.family_id = $1 and lower(m.first_name) = lower($2)
+       and ms.status::text in ('active', 'hold', 'pending_cancel', 'past_due')
+     limit 1`,
+    [familyId, first],
   )).rows[0];
-  if (row) throw new CrmError(409, 'checkout_open', 'A payment for this student is already being confirmed. Do not pay again.');
+  if (member) throw new CrmError(409, 'already_member', 'That student already has a membership. Nothing was charged.');
 }
 
-async function reserveCoupon(pool: SqlPool, discountId: string, cartRef: string, appliedCents: number): Promise<void> {
+async function reserveCoupon(pool: SqlPool, discountId: string, cartRef: string, appliedCents: number, familyId: string | null): Promise<void> {
   await withTx(pool, async client => {
     const locked = (await client.query(
-      `select id, usage_limit_total from discount_definitions where id = $1 for update`,
+      `select id, usage_limit_total, usage_limit_per_customer from discount_definitions where id = $1 for update`,
       [discountId],
-    )).rows[0] as { usage_limit_total?: number | null } | undefined;
+    )).rows[0] as { usage_limit_total?: number | null; usage_limit_per_customer?: number | null } | undefined;
     if (!locked) throw new CrmError(422, 'bad_coupon', 'That coupon code is not available for this membership.');
     if (locked.usage_limit_total != null) {
       const used = Number((await client.query(
-        `select count(*)::int as n from discount_redemptions where discount_id = $1 and status in ('applied', 'scheduled')`,
-        [discountId],
+        `select count(*)::int as n from discount_redemptions where discount_id = $1 and status in ('applied', 'scheduled') and cart_ref is distinct from $2`,
+        [discountId, cartRef],
       )).rows[0]?.n || 0);
       if (used >= Number(locked.usage_limit_total)) throw new CrmError(422, 'coupon_used', 'That coupon code is not available for this membership.');
+    }
+    if (familyId && locked.usage_limit_per_customer != null) {
+      const used = Number((await client.query(
+        `select count(*)::int as n from discount_redemptions where discount_id = $1 and family_id = $2 and status in ('applied', 'scheduled') and cart_ref is distinct from $3`,
+        [discountId, familyId, cartRef],
+      )).rows[0]?.n || 0);
+      if (used >= Number(locked.usage_limit_per_customer)) throw new CrmError(422, 'coupon_used', 'That coupon code is not available for this membership.');
     }
     await client.query(
       `insert into discount_redemptions (discount_id, cart_ref, applied_cents, status)
@@ -683,6 +729,10 @@ async function reserveCoupon(pool: SqlPool, discountId: string, cartRef: string,
       [discountId, cartRef, appliedCents],
     );
   });
+}
+
+async function markIntroFollowUp(pool: SqlPool, key: string): Promise<void> {
+  await pool.query(`update public_enroll_checkouts set intro_follow_up = true, updated_at = now() where idempotency_key = $1`, [key]);
 }
 
 async function releaseCoupon(pool: SqlPool, cartRef: string): Promise<void> {
@@ -700,15 +750,15 @@ async function redeemCoupon(client: Sql, discountId: string, familyId: string, m
   if (!locked) throw new CrmError(422, 'bad_coupon', 'That coupon code is not available for this membership.');
   if (locked.usage_limit_total != null) {
     const used = Number((await client.query(
-      `select count(*)::int as n from discount_redemptions where discount_id = $1 and status in ('applied', 'scheduled')`,
-      [discountId],
+      `select count(*)::int as n from discount_redemptions where discount_id = $1 and status in ('applied', 'scheduled') and cart_ref is distinct from $2`,
+      [discountId, cartRef],
     )).rows[0]?.n || 0);
     if (used >= Number(locked.usage_limit_total)) throw new CrmError(422, 'coupon_used', 'That coupon code is not available for this membership.');
   }
   if (locked.usage_limit_per_customer != null) {
     const used = Number((await client.query(
-      `select count(*)::int as n from discount_redemptions where discount_id = $1 and family_id = $2 and status in ('applied', 'scheduled')`,
-      [discountId, familyId],
+      `select count(*)::int as n from discount_redemptions where discount_id = $1 and family_id = $2 and status in ('applied', 'scheduled') and cart_ref is distinct from $3`,
+      [discountId, familyId, cartRef],
     )).rows[0]?.n || 0);
     if (used >= Number(locked.usage_limit_per_customer)) throw new CrmError(422, 'coupon_used', 'That coupon code is not available for this membership.');
   }
@@ -788,14 +838,20 @@ async function claimCheckout(pool: SqlPool, key: string, school: string, email: 
     );
     if (again.rowCount) return;
   }
-  const inserted = await pool.query(
-    `insert into public_enroll_checkouts (idempotency_key, location_id, email, child_name, status, amount_cents)
-     values ($1, $2, $3, $4, 'pending', $5)
-     on conflict (idempotency_key) do nothing
-     returning idempotency_key`,
-    [key, school, email, childName, amountCents],
-  );
-  if (!inserted.rowCount) throw new CrmError(409, 'checkout_replay', 'This enrollment is already being processed.');
+  try {
+    const inserted = await pool.query(
+      `insert into public_enroll_checkouts (idempotency_key, location_id, email, child_name, status, amount_cents)
+       values ($1, $2, $3, $4, 'pending', $5)
+       on conflict (idempotency_key) do nothing
+       returning idempotency_key`,
+      [key, school, email, childName, amountCents],
+    );
+    if (!inserted.rowCount) throw new CrmError(409, 'checkout_replay', 'This enrollment is already being processed.');
+  } catch (err) {
+    const code = err && typeof err === 'object' ? String((err as { code?: string }).code || '') : '';
+    if (code === '23505') throw new CrmError(409, 'checkout_open', 'A payment for this student is already being confirmed. Do not pay again.');
+    throw err;
+  }
 }
 
 async function markCharged(pool: SqlPool, key: string, transactionId: string): Promise<void> {

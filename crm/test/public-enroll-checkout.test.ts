@@ -341,7 +341,101 @@ test('an existing family email is refused and the sample waiver is refused', asy
   );
 });
 
-function checkoutPool(opts: { seen?: { nextBill?: string; paidThrough?: string; firstBill?: string; ledger?: boolean; signed?: boolean }; failMembership?: boolean; saved?: { transactionId?: string; status?: string }; familyEmail?: boolean; exampleWaiver?: boolean; waiverRows?: Array<Record<string, unknown>>; tuitionOff?: boolean; paused?: boolean; openCheckout?: boolean } = {}) {
+test('an unsigned form cannot reuse a family that has no membership yet', async () => {
+  await assert.rejects(
+    () => handlePublicEnrollCheckout({
+      pool: checkoutPool({ zeroMembershipFamily: true }),
+      env: { BILLING_CHARGES_ENABLED: '1' },
+      body: { ...checkoutBody, idempotencyKey: 'checkout-booking-family' },
+    }),
+    (err: unknown) => err instanceof CrmError && err.code === 'sign_in_required',
+  );
+});
+
+test('a signed-in free-class family converts its trial and keeps the enrollment', async () => {
+  const seen: { converted?: boolean } = {};
+  const open = await handlePublicEnrollCheckout({
+    pool: checkoutPool({ trialFamily: true, seen }),
+    env: { AUTHORIZENET_MODE: 'sandbox', BILLING_CHARGES_ENABLED: '1' },
+    verifySession: async () => ({ role: 'guardian', email: 'pat@example.test', locationIds: [], familyIds: ['trial-family'], memberId: null, canFinance: false, exp: 9e9 }),
+    vault: async () => ({ created: true, mode: 'sandbox', customerProfileId: '111', customerPaymentProfileId: '222', duplicate: false, messages: [], raw: {} }),
+    charge: async () => ({ submitted: true, approved: true, mode: 'sandbox', transactionId: 'txn-trial', responseCode: '1', authCode: null, avsResultCode: null, messages: [], brand: null, last4: null, raw: {}, paymentProfileType: 'card' }),
+    body: { ...checkoutBody, idempotencyKey: 'checkout-trial' },
+  });
+  assert.equal(open.status, 201);
+  assert.equal(seen.converted, true);
+});
+
+test('a completed enrollment is refused before another charge', async () => {
+  let charged = false;
+  await assert.rejects(
+    () => handlePublicEnrollCheckout({
+      pool: checkoutPool({ completed: true }),
+      env: { BILLING_CHARGES_ENABLED: '1' },
+      charge: async () => { charged = true; throw new Error('should not charge'); },
+      body: { ...checkoutBody, idempotencyKey: 'checkout-again' },
+    }),
+    (err: unknown) => err instanceof CrmError && err.code === 'already_member',
+  );
+  assert.equal(charged, false);
+});
+
+test('a limited coupon redeems its own reservation after the charge', async () => {
+  const redemptions: Array<{ status: string; cart: string }> = [];
+  const base = checkoutPool();
+  const poolWithCoupon = {
+    query: async (sql: string, params?: unknown[]) => {
+      if (/from discount_definitions/i.test(sql) && /for update/i.test(sql)) {
+        return { rows: [{ id: 'disc-1', usage_limit_total: 1, usage_limit_per_customer: 1 }], rowCount: 1 };
+      }
+      if (/from discount_definitions/i.test(sql)) {
+        return { rows: [{
+          id: 'disc-1', code: 'SAVE10', label: 'Save 10', value_kind: 'percent', value_percent: 10, value_amount_cents: null,
+          item_ref: null, periods: null, applies_to: 'membership', scope: 'all', scope_ref: null, trigger: 'code',
+          rule_key: null, stackable: false, deferred: false, deferred_cycle: null, active: true, starts_on: null,
+          ends_on: null, usage_limit_total: 1, usage_limit_per_customer: 1, min_purchase_cents: null,
+          eligibility: 'new', location_id: 'waunakee', brand: null,
+        }], rowCount: 1 };
+      }
+      if (/insert into discount_redemptions/i.test(sql)) {
+        redemptions.push({ status: 'scheduled', cart: String(params?.[1] || '') });
+        return { rows: [], rowCount: 1 };
+      }
+      if (/count\(\*\)::int as n from discount_redemptions/i.test(sql)) {
+        const cart = String(params?.[params.length - 1] || '');
+        const n = redemptions.filter(row => row.status === 'scheduled' || row.status === 'applied').filter(row => row.cart !== cart).length;
+        return { rows: [{ n }], rowCount: 1 };
+      }
+      if (/update discount_redemptions/i.test(sql) && /status = 'applied'/i.test(sql)) {
+        const row = redemptions.find(item => item.cart === String(params?.[0] || ''));
+        if (row) row.status = 'applied';
+        return { rows: row ? [{ cart_ref: row.cart }] : [], rowCount: row ? 1 : 0 };
+      }
+      return base.query(sql, params);
+    },
+    connect: async () => ({ query: poolWithCoupon.query, release() {} }),
+  } as unknown as SqlPool;
+  const open = await handlePublicEnrollCheckout({
+    pool: poolWithCoupon,
+    env: { AUTHORIZENET_MODE: 'sandbox', BILLING_CHARGES_ENABLED: '1' },
+    vault: async () => ({ created: true, mode: 'sandbox', customerProfileId: '111', customerPaymentProfileId: '222', duplicate: false, messages: [], raw: {} }),
+    charge: async () => ({ submitted: true, approved: true, mode: 'sandbox', transactionId: 'txn-coupon', responseCode: '1', authCode: null, avsResultCode: null, messages: [], brand: null, last4: null, raw: {}, paymentProfileType: 'card' }),
+    body: { ...checkoutBody, coupon: 'SAVE10', idempotencyKey: 'checkout-coupon' },
+  });
+  assert.equal(open.status, 201);
+  assert.equal(redemptions[0]?.status, 'applied');
+});
+
+test('an unsigned quote does not apply an intro credit from an email', async () => {
+  const quote = await quotePublicEnrollment({
+    pool: pool({ introOn: true }),
+    body: { school: 'waunakee', planId: PLAN.id, email: 'pat@example.test', childName: 'Ivy Vale' },
+  });
+  assert.equal(quote.introCreditCents, 0);
+  assert.equal(quote.dueTodayCents, 22400);
+});
+
+function checkoutPool(opts: { seen?: { nextBill?: string; paidThrough?: string; firstBill?: string; ledger?: boolean; signed?: boolean; followUp?: boolean; converted?: boolean }; failMembership?: boolean; saved?: { transactionId?: string; status?: string }; familyEmail?: boolean; zeroMembershipFamily?: boolean; trialFamily?: boolean; exampleWaiver?: boolean; waiverRows?: Array<Record<string, unknown>>; tuitionOff?: boolean; paused?: boolean; openCheckout?: boolean; completed?: boolean; couponLimit?: boolean } = {}) {
   const rows = new Map<string, { status: string; response: unknown; transaction_id?: string | null }>();
   const query = async (sql: string, params?: unknown[]) => {
     if (/from crm_feature_flags/i.test(sql)) return { rows: [{ enabled: true }], rowCount: 1 };
@@ -352,7 +446,11 @@ function checkoutPool(opts: { seen?: { nextBill?: string; paidThrough?: string; 
     }
     if (/from plans p/i.test(sql)) return { rows: [PLAN], rowCount: 1 };
     if (/from intro_credit_settings/i.test(sql)) return { rows: [], rowCount: 0 };
-    if (/from guardians/i.test(sql)) return { rows: opts.familyEmail ? [{ family_id: 'existing-family', memberships: 1 }] : [], rowCount: opts.familyEmail ? 1 : 0 };
+    if (/from guardians/i.test(sql)) {
+      if (opts.trialFamily) return { rows: [{ family_id: 'trial-family', paying: 0, trials: 1 }], rowCount: 1 };
+      if (opts.zeroMembershipFamily) return { rows: [{ family_id: 'booking-family', paying: 0, trials: 0 }], rowCount: 1 };
+      return { rows: opts.familyEmail ? [{ family_id: 'existing-family', paying: 1, trials: 0, memberships: 1 }] : [], rowCount: opts.familyEmail ? 1 : 0 };
+    }
     if (/from merchant_accounts/i.test(sql)) return { rows: [{ tuition_billing_on: opts.tuitionOff ? false : true, billing_paused: opts.paused === true }], rowCount: 1 };
     if (/insert into public_enroll_checkouts/i.test(sql)) {
       const key = String(params?.[0]);
@@ -361,6 +459,7 @@ function checkoutPool(opts: { seen?: { nextBill?: string; paidThrough?: string; 
       return { rows: [{ idempotency_key: key }], rowCount: 1 };
     }
     if (/from public_enroll_checkouts/i.test(sql) && /status in/i.test(sql)) {
+      if (opts.completed) return { rows: [{ status: 'charged' }], rowCount: 1 };
       return { rows: opts.openCheckout ? [{ status: 'unclear' }] : [], rowCount: opts.openCheckout ? 1 : 0 };
     }
     if (/from public_enroll_checkouts/i.test(sql)) {
@@ -398,6 +497,13 @@ function checkoutPool(opts: { seen?: { nextBill?: string; paidThrough?: string; 
     if (/insert into guardians/i.test(sql)) return { rows: [{ id: 'g1' }], rowCount: 1 };
     if (/insert into families/i.test(sql)) return { rows: [{ id: 'f1' }], rowCount: 1 };
     if (/from members m/i.test(sql)) return { rows: [], rowCount: 0 };
+    if (/update memberships set plan_id/i.test(sql)) {
+      if (opts.seen) opts.seen.converted = true;
+      return { rows: [{ id: 'trial-ms' }], rowCount: 1 };
+    }
+    if (/from memberships ms join membership_members/i.test(sql)) {
+      return { rows: opts.trialFamily ? [{ id: 'trial-ms' }] : [], rowCount: opts.trialFamily ? 1 : 0 };
+    }
     if (/insert into memberships/i.test(sql)) {
       if (opts.failMembership) throw new Error('membership save failed');
       if (opts.seen) {
@@ -417,6 +523,10 @@ function checkoutPool(opts: { seen?: { nextBill?: string; paidThrough?: string; 
       return { rows: [{ id: 'led1' }], rowCount: 1 };
     }
     if (/from guardian_families/i.test(sql)) return { rows: [{ guardian_id: 'g1' }], rowCount: 1 };
+    if (/intro_follow_up = true/i.test(sql)) {
+      if (opts.seen) opts.seen.followUp = true;
+      return { rows: [], rowCount: 1 };
+    }
     if (/insert into waiver_signed_records/i.test(sql)) {
       if (opts.seen) opts.seen.signed = true;
       return { rows: [{ id: 'sig1' }], rowCount: 1 };
