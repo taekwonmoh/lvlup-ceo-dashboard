@@ -31,7 +31,7 @@
  * always preview (events-public persists nothing). Neither path charges — every
  * result carries `charged: false`.
  */
-import type { Actor } from './auth.ts';
+import { canSeeLocation, type Actor } from './auth.ts';
 import { chicagoToday } from './dates.ts';
 import { deskEventPayments } from './desk-due.ts';
 import type { Queryable } from './payment-link.ts';
@@ -1152,7 +1152,7 @@ function publicRosterStatus(raw: unknown, checkedIn: boolean): FamilyRosterStatu
 
 /**
  * Privacy-safe class roster for a signed-in family at the session's home school.
- * Staff sessions may read any school and see full names. Other families get 403.
+ * Staff see full names at their own schools, and 404 at another. Other families get 403.
  */
 export async function getFamilySessionRoster(
   pool: SqlPool,
@@ -1170,6 +1170,7 @@ export async function getFamilySessionRoster(
   const row = session.rows[0];
   const locationId = String(row.location_id || '');
   const staff = isStaffRosterActor(caller);
+  if (staff && !canSeeLocation(caller, locationId)) throw new CrmError(404, 'not_found', 'Not found.');
 
   let ownIds = new Set<string>();
   if (!staff) {
@@ -1297,7 +1298,8 @@ function familyEventVisibleToHousehold(
  * their household can already open on GET /v1/family/events, with First L. names
  * and no ids. A school that hides who booked hides its events' names and its own
  * students' names. An event with no school follows the viewing family's school.
- * Staff and admin may read any event and see full names.
+ * Staff see full names for an event at their own schools or one open to every school,
+ * and 404 for another school's event.
  */
 export async function getFamilyEventRoster(
   pool: SqlPool,
@@ -1318,6 +1320,9 @@ export async function getFamilyEventRoster(
   const row = found.rows[0] as Record<string, unknown>;
   const staff = isStaffRosterActor(caller);
   const today = chicagoToday(now);
+  if (staff && row.location_id && !eventIsAllSchools(row) && !canSeeLocation(caller, String(row.location_id))) {
+    throw new CrmError(404, 'not_found', 'Not found.');
+  }
 
   let household: FamilyMember[] = [];
   let ownIds = new Set<string>();
