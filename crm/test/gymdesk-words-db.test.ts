@@ -60,7 +60,12 @@ test('where the CRM bills, nobody is told that GymDesk still does, whatever date
   assert.doesNotMatch(JSON.stringify(refused.body), /GymDesk still/);
   // An owner pauses the school for an hour. That does not give the families back to GymDesk.
   await w.pool.query(`update merchant_accounts set billing_paused = true where location_id = 'waunakee'`);
-  assert.deepEqual(await told(await w.kid({ dueOn: addDays(TODAY, 6) })), { ...NOTHING, settings: 'paused' });
+  const paused = await w.kid({ dueOn: addDays(TODAY, 6) });
+  assert.deepEqual(await told(paused), { ...NOTHING, settings: 'paused' });
+  // Before automatic billing is turned on at all, nothing here has taken over.
+  await w.pool.query(`update recurring_billing_config set enabled = false`);
+  const off = await told(paused);
+  assert.deepEqual([/front desk before/.test(off.familyNotice), off.removal, off.settings], [true, true, 'off']);
 });
 
 test('where the CRM does not bill yet, the same pages still say it', async () => {

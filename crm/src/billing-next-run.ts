@@ -43,10 +43,12 @@ export async function schoolsCharging(db: Queryable, env: ChargeEnv, now: Date):
 }
 
 /**
- * The schools the CRM has taken over from GymDesk: billing is on there and the first day has come.
- * GymDesk bills nobody there any more. An owner's pause stops charges and does not change that.
+ * The schools the CRM has taken over from GymDesk: automatic billing is on, also there, and the first
+ * day has come. GymDesk bills nobody there any more. An owner's pause of the school does not change that.
  */
 export async function schoolsTakenOver(db: Queryable, on = chicagoToday()): Promise<(locationId: string, merchantLocationId?: string | null) => boolean> {
+  const config = await loadBillingConfig(db);
+  if (!config.enabled || config.dryRun) return () => false;
   const schools = await loadSchoolBilling(db, on);
   return (locationId, merchantLocationId = null) => {
     const school = schools.get(merchantAccountId(locationId, merchantLocationId));
