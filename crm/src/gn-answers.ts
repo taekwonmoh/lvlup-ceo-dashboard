@@ -77,7 +77,10 @@ export function readCare(value: unknown, about: About, options: { before?: Care;
     for (const person of people(body.mayNot, about, 'The “may NOT pick up” list').map(person => ({ name: mayNotName(person.name, about, before?.mayNot ?? []), note: readWords(person.note, 200, 'The note') }))) {
       // The same name twice, with something more about it: one name, and both notes.
       const same = next.find(one => sameName(one.name, person.name));
-      if (same) same.note = readWords(bothWords(same.note, person.note), 200, 'The note'); else next.push(person);
+      if (!same) { next.push(person); continue; }
+      const both = bothWords(same.note, person.note);
+      if (both.length > 200) throw bad(about, 'note_too_long', `${person.name} is on this list already, with a note. Both notes together can be up to 200 letters. Make the new one shorter, or call us.`, { name: person.name });
+      same.note = both;
     }
     // A family adds a name here. Taking one off is for staff, who ask first.
     care.mayNot = [...next, ...(before?.mayNot ?? []).filter(old => !next.some(person => sameName(person.name, old.name)))];
@@ -236,9 +239,11 @@ export async function keepAnswers(client: Sql, kid: KidRow, said: Keep): Promise
   const toldNow = (list: MayNot[]) => list.filter(({ name, note }) => tidy(note) && has(mayNot, name) && !(before?.mayNot ?? []).some(one => sameName(one.name, name) && one.note === note) && !mayNot.some(one => sameName(one.name, name) && hasAnswer(one.note, note)));
   const more = toldNow(answers.mayNot);
   const nextMayNot = [...mayNot.filter(old => !more.some(one => sameName(one.name, old.name) && (!tidy(old.note) || hasAnswer(one.note, old.note)))), ...more, ...without(answers.mayNot, [...mayNot, ...(before?.mayNot ?? [])])];
+  // One line for each name and booking: a new note takes the place of what the same booking said before, so nobody fills the note of a child by saving again and again.
   for (const { name, note } of toldNow(said.aboutNot ?? [])) {
-    const line = `Typed online by ${said.from ?? 'the family'} about ${name}, who may NOT pick up: ${note}`, now = String(set.note ?? kid.note ?? '');
-    if (!now.includes(line)) { set.note = [now, line].filter(Boolean).join('\n'); words.push('something about who may NOT pick up'); }
+    const about = (one: string) => `Typed online by ${said.from ?? 'the family'} about ${name}, who may NOT pick up: ${tidy(one)}`, line = about(note), now = String(set.note ?? kid.note ?? '');
+    const last = before?.mayNot.find(one => sameName(one.name, name))?.note, old = last ? about(last) : null, lines = now.split('\n');
+    if (!lines.includes(line)) { set.note = [...lines.filter(one => one && one !== old), line].join('\n'); words.push('something about who may NOT pick up'); }
   }
   if (JSON.stringify(nextPickup) !== JSON.stringify(pickup)) { set.pickup = JSON.stringify(nextPickup); words.push('who can pick up'); }
   if (JSON.stringify(nextMayNot) !== JSON.stringify(mayNot)) { set.may_not = JSON.stringify(nextMayNot); words.push('who may NOT pick up'); }

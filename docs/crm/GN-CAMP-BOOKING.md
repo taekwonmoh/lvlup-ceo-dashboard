@@ -2,7 +2,7 @@
 
 Families book and pay on goninja.net. Staff book for a caller, move a child, and see what is owed back. Everything is **off** until an owner turns it on, for each program at each location. This page is the agreement between the server and the pages.
 
-Code: `crm/src/gn-orders.ts` (money), `gn-book.ts` (website), `gn-booking-staff.ts` and `gn-places.ts` (staff), `gn-answers.ts` (allergies, pickup people, the waiver), `gn-prices.ts` (prices and switches), `gn-owed.ts` (what may be refunded), `gn-told.ts` (answers that wait for a call), migration `224_gn_booking.sql`.
+Code: `crm/src/gn-orders.ts` (money), `gn-book.ts` (website), `gn-booking-staff.ts` and `gn-places.ts` (staff), `gn-answers.ts` (allergies, pickup people, the waiver), `gn-prices.ts` (prices and switches), `gn-owed.ts` (what may be refunded), `gn-credits.ts` (free credits), `gn-told.ts` (answers that wait for a call), migration `224_gn_booking.sql`.
 
 ## The rules
 
@@ -18,7 +18,12 @@ Code: `crm/src/gn-orders.ts` (money), `gn-book.ts` (website), `gn-booking-staff.
 | No School Day Camp | $70. $35 for a child in After School |
 | Parent Night Out | $35 |
 | Card fee | Added as for parties. No sales tax |
-| Money back | All of it, card fee too, when the child is taken off **14 or more days** before the first day (Central calendar days, 14 counts). After that no money back, and the family can move to another date of the same program. Staff press the refund. It never happens by itself. The child is taken off first, and the money comes off that child's own line |
+| Money back, Summer Camp | All of it, card fee too, when the child is taken off **14 or more days** before the first day (Central calendar days, 14 counts). After that no money back, and the family can move to another week. A child who was moved less than 14 days before has no refund later |
+| Money back, No School Day Camp and Parent Night Out | All of it, card fee too, when the child is taken off **24 hours or more before the start time** (Central, also over a clock change). With less than 24 hours: no money, and one **free credit** for another date of the same program. After the start: nothing, unless a manager gives it. When the start time is not set, the hours count from midnight at the start of that day, and staff read that |
+| Money back, always | When we cancel, all of it. Staff press the refund. It never happens by itself. The child is taken off first, and the money comes off that child's own line. One function answers all of this for every page: `owedBack` in `gn-prices.ts` |
+| Ages | 7 to 17 for all three. The website refuses a younger child and says to call or text. Any staff login with the desk can add a younger child by hand, at the usual or the After School price. Children from GymDesk keep their places |
+| Passes | None are sold. The ones that were sold are honored by the GymDesk load |
+| Dates | Parent Night Out Feb 13, Apr 10, Apr 30, and Aug 7, at both locations. No school days in Waunakee only. Start times of the nights, and all end times, are not known yet: every page says "Time to be announced" or "End time to be announced" |
 | An answer nobody knows | The payment is "being checked". The spots are kept, and the card is never charged again |
 | Website booking closes | When the first day starts. Staff can book for a caller until the camp is over |
 
@@ -46,19 +51,19 @@ The website keeps its maintenance notice for each program that is not `true` her
 ```json
 {
   "on": true, "locationId": "goninjaW", "school": "Waunakee", "today": "2027-01-04",
-  "programs": [{ "kind": "summer_week", "name": "Summer Camp", "on": true, "minAge": 7, "maxAge": 17,
+  "programs": [{ "kind": "summer_week", "name": "Summer Camp", "on": true, "minAge": 7, "maxAge": 17, "refundWords": "...",
     "early": [{ "until": "2027-02-28", "percentOff": 5, "words": "5% off through Feb 28, 2027" }],
     "goodToKnow": ["..."] }],
   "sessions": [{ "sessionId": "uuid", "kind": "summer_week", "name": "Summer Camp Week 1", "when": "Jun 14 to Jun 18, 2027",
     "from": "2027-06-14", "to": "2027-06-18", "days": [{ "on": "2027-06-14", "start": "07:45", "end": "16:30" }], "start": "07:45", "end": "16:30",
     "left": 12, "full": false, "words": "12 spots left.",
     "listCents": 29900, "priceCents": 28405, "offWords": "5% off through Feb 28, 2027", "afterSchoolCents": null }],
-  "refund": { "days": 14, "words": "Take your child off 14 or more days before the first day and you get everything back. After that there is no refund, but you can move to another date." },
+  "refund": { "days": 14, "words": "...", "rules": [{ "kinds": ["summer_week"], "name": "Summer Camp", "words": "..." }, { "kinds": ["no_school_day", "parent_night_out"], "name": "...", "words": "..." }] },
   "waiver": { "version": "2027-01-04-1", "text": "..." },
   "phone": "(608) 602-4300", "text": "(608) 200-5253", "email": "contact@letsgoninja.com"
 }
 ```
-`on` is false when no program is on, and then `sessions` is empty. A full date is in the list with `full: true`. A closed or canceled date is not. `waiver: null` means the family signs at the front desk. `start` or `end` can be null: show "Time to be announced".
+`on` is false when no program is on, and then `sessions` is empty. A full date is in the list with `full: true`. A closed or canceled date is not. `refund.rules` has one line for each rule: show the ones of the dates that are chosen. `refund.words` is all of them in one text, for a page from before. `waiver: null` means the family signs at the front desk. `start` or `end` can be null: show "Time to be announced".
 
 ### `GET /pay-config?locationId=`
 `{ "ready": true, "environment": "live", "apiLoginId": "...", "clientKey": "..." }` or `{ "ready": false, "message": "..." }`. The same as for parties.
@@ -117,7 +122,7 @@ The same three answers. 404 `not_found` when nothing was charged with this key.
     "pickup": [{ "name": "Pat Sample", "counts": false, "words": "We will call you before Pat Sample can pick up." }], "mayNot": [{ "name": "...", "counts": false, "words": "We will call you before this counts. If it is urgent, call (608) 602-4300 now." }],
     "places": [{ "itemId": "uuid", "sessionId": "uuid", "kind": "summer_week", "name": "Summer Camp Week 1", "when": "...", "from": "...", "to": "...", "start": "07:45", "end": "16:30", "status": "on", "paidCents": 3602, "wentBackCents": 0 }] }],
   "lines": [{ "label": "No School Day Camp, Fri Jan 29, 2027, Riley", "amountCents": 3500 }, { "label": "Card fee", "amountCents": 102 }], "totalCents": 3602, "methodLabel": "Visa ending 1111",
-  "familyLink": "https://goninja.net/camp-spot#CODE", "goodToKnow": ["..."], "refundRule": "...",
+  "familyLink": "https://goninja.net/camp-spot#CODE", "goodToKnow": ["..."], "refundRule": "...", "refundRules": [{ "kinds": ["no_school_day"], "name": "No School Day Camp", "words": "..." }],
   "phone": "...", "text": "...", "email": "...", "receiptEmail": "a@b.c" }
 ```
 `status` of a place: `on`, `off` (taken off), or `call` (paid, and there was no spot left). With a `call` place there is also `needsCall: true` and a `message`. When `youCanPickUp` is false, show `pickupWords`: "We will call the parent we have on file before you can pick up." `pickup` and `mayNot` are the names this family typed. When `counts` is false, show `words` next to the name. A page that does not get these fields shows what it showed before.
@@ -125,13 +130,14 @@ The same three answers. 404 `not_found` when nothing was charged with this key.
 ### The private family page: `/family/:code`
 The code is after the `#` in the link, so it is in no log. It works when booking is off.
 
-- `GET /family/:code`: the confirmation, and for each child `id`, `last`, `answers` (only what **this family** said here, never what else is on file), `missing` (`"allergies"`, `"emergency"`, `"waiver"`), `version` (of these answers), `who` (`{ pickup, mayNot, emergency }`, the same lists with `counts` and `words` as on the confirmation; `emergency` is `{ counts, words }` or null), and `waiver` (`{ "signedOn", "signer" }`, `"needed"`, or `"at_desk"`). Each place has `canAskToMove`, `asked` (`{ "sessionId", "when", "note", "at" }` or null), and `refund` (`{ "daysAhead", "all": true, "words" }`). Also `waiver` with the words to sign, and `moveTo`: dates of the same programs with a spot, `{ sessionId, kind, name, when, words }`.
+- `GET /family/:code`: the confirmation, and for each child `id`, `last`, `answers` (only what **this family** said here, never what else is on file), `missing` (`"allergies"`, `"emergency"`, `"waiver"`), `version` (of these answers), `who` (`{ pickup, mayNot, emergency }`, the same lists with `counts` and `words` as on the confirmation; `emergency` is `{ counts, words }` or null), and `waiver` (`{ "signedOn", "signer" }`, `"needed"`, or `"at_desk"`). Each place has `canAskToMove`, `asked` (`{ "sessionId", "when", "note", "at" }` or null), and `refund` (`{ "daysAhead", "all", "credit", "words", "family" }`, where `family` is the sentence for the parent). A place that was taken off with a credit has `credit` (`{ "id", "state": "open" or "used", "words" }`). A date that was booked with a credit is a place with `itemId: null`, `creditId`, `withCredit: true`, and `where` and `address`, because it can be at the other location. `creditDates` are the dates a credit can be used for: `{ sessionId, locationId, school, kind, name, date, from, start, end, left, words }`. Also `waiver` with the words to sign, and `moveTo`: dates of the same programs with a spot, `{ sessionId, kind, name, when, words }`.
 - `POST /family/:code/children/:childId` with `{ "version", "care", "allergyGone" }`. `care` is as above, all of it or a part. People can be added and changed. A name on "may NOT pick up" can be added here and is only taken off by staff.
   - **Two pages open.** `version` is the one the page was shown. When somebody saved meanwhile, nothing is saved: 409 `changed`, "Somebody changed this just now. Look again, then save.", with `ref` (the child) and `page` (the whole newest page). The page shows the newest answers, keeps what the parent typed, and saves with the new version.
   - **An allergy goes away only with a yes.** When words of the allergy on file would be gone: 409 `allergy_on_file`, "“Peanuts” is on file. Is that not right any more?", with `ref` and `allergies`. The same save with `allergyGone: true` is the yes. The page shows the words on file and the words that were typed under each other. **Keep both** puts both in the box ("Peanuts. Bee stings"), and the parent looks it over and saves. **Use only the new words** is the yes. With "No allergies" the buttons are "Keep it" and "It is not right any more". What was typed is never dropped, and the question stays until it is answered.
   - **Two pages add the same name.** The phone number, the relation, and the note that were typed stay. A note about a name that may NOT pick up is added to the note that is there. When a payer who is not confirmed writes something about a name that is on file already, it goes in the child's note as "Typed online by ...", never next to the name.
   - **A page from before** sends no `version`. It can add things. It can never take the words of an allergy away: 409 `changed`, with the words to reload.
   - **Only what this family changed counts.** The new answers are compared with this family's own earlier ones. A pickup person staff took off, an emergency contact staff wrote down, and words staff added to an allergy stay as staff left them. The page says "Our staff took Vee Colt off the list. Call us at (608) 602-4300 to change that." Whoever is typed again as new waits for a call. While anybody may NOT pick up the child, every pickup person who is added here later waits for a call too.
+- `POST /family/:code/credits/:creditId` with `{ "sessionId" }`: books a date with the free credit. Nothing is charged and there is no card fee. 409 `full`, `not_open`, or `changed` carry `page` with the dates as they are now. When this child cannot be booked for another reason the answer is `credit_no`, "We could not book this date online. Your free credit is still there. ...": it never says who is on a list.
 - `POST /family/:code/waiver` with `{ "version", "signerName", "agreed": true }`: signs for every child on the page who has not signed.
 - `POST /family/:code/move` with `{ "itemId", "sessionId" (or null), "note" }`: asks. It moves nobody and holds no spot. Staff see it and call.
 - Each answers with the whole page again.
@@ -152,11 +158,12 @@ The code is after the `#` in the link, so it is in no log. It works when booking
 | `school_paused` | 409 | Card payments are paused at this location |
 | `changed` | 409 | On the private page: somebody saved meanwhile. `page` is the newest one. Nothing was saved |
 | `allergy_on_file` | 409 | On the private page: ask, then send `allergyGone: true` |
+| `credit_no` | 409 | On the private page: the date could not be booked with the credit. The words say what to do |
 | `no_waiver` | 409 | On the private page: there is nothing to sign online |
 | `rate_limited` | 429 | Wait, or call. Paying: 8 presses in 10 minutes for one email, 6 for one child. Quotes: 200 in 10 minutes for one connection. The message says how many minutes to wait |
 | `captcha_failed` | 403 | |
 | `not_found` | 404 | No such link or payment |
-| `bad_key`, `bad_location`, `bad_kind`, `bad_name`, `bad_email`, `bad_phone`, `bad_child`, `bad_birth_date`, `bad_age`, `no_places`, `too_many`, `same_twice`, `allergies_needed`, `say_no_allergies`, `emergency_needed`, `bad_people`, `full_name_needed`, `too_long`, `must_agree`, `must_sign`, `bad_token`, `card_not_allowed` | 400 | What was typed. `ref` says which child, when it is about one |
+| `bad_key`, `bad_location`, `bad_kind`, `bad_name`, `bad_email`, `bad_phone`, `bad_child`, `bad_birth_date`, `bad_age`, `no_places`, `too_many`, `same_twice`, `allergies_needed`, `say_no_allergies`, `emergency_needed`, `bad_people`, `full_name_needed`, `note_too_long`, `too_long`, `must_agree`, `must_sign`, `bad_token`, `card_not_allowed` | 400 | What was typed. `ref` says which child, when it is about one |
 
 ## Staff: `/v1/goninja`
 
@@ -174,10 +181,14 @@ The side has to be on, and the login has to have the location, as for every path
 | `POST orders` | desk with register | Book for a caller and charge the card. As `pay`, plus the fields below |
 | `GET orders/:key` | desk | What happened to a payment |
 | `POST orders/:orderId/place` `{ itemId, sessionId }` | desk | A paid child without a spot gets one |
-| `POST spots/:id/move` `{ version, sessionId, note }` | desk | To another date of the same program and location. After the first date is over: a manager, to a date still to come |
-| `POST spots/:id/remove` `{ version, reason, giveBack }` | desk | As today. `giveBack`: `"rule"` (or nothing), or `"all"` (manager: we canceled) |
+| `POST spots/:id/move` `{ version, sessionId, note }` | desk | To another date of the same program and location. After the first date is over: a manager, to a date still to come. `use_credit`: a no-school day or a night that starts in less than 24 hours is taken off, and the free credit is used for the new date |
+| `POST spots/:id/remove` `{ version, reason, giveBack }` | desk | As today. `giveBack`: `"rule"` (or nothing), `"all"` (manager: we canceled), or `"credit"` (manager: a free credit, also after the start) |
+| `GET credits` | desk | `{ today, credits, dates, may: { end } }`: every free credit nobody used, at the locations of this login, and the dates one can be used for |
+| `POST credits` `{ spotId, version, reason }` | manager | A free credit for a child who was taken off without one |
+| `POST credits/:id/use` `{ sessionId }` | desk | Puts the child on another date of the same program, at either location. No charge |
+| `POST credits/:id/end` `{ reason, money }` | manager | Ends a credit nobody used. With `money: true` the payment is owed back instead, and Refund is the next step |
 | `POST spots/:id/back` `{ version, sessionId?, note }` | desk | A paid child who was taken off, on the list again. With `sessionId` on another date of the same program and location. What was owed back is not owed any more |
-| `POST spots/:id/keep` `{ version }` | desk | Money went back, and the child still comes. Asked again when more goes back |
+| `POST spots/:id/keep` `{ version, wentBackCents }` | desk | Money went back, and the child still comes. `wentBackCents` is what the page showed. When more went back meanwhile: `changed`. Asked again when more goes back |
 | `POST told/:orderKidId` `{ version, use: ["pickup", "may_not", "emergency", "no_allergies", "payer", "waiver"], asked: true, checked: { what, with } }` | desk | A parent on file was called about what was typed online. `use` names what is right. An empty `use` uses none of it. When a "may NOT pick up" name is not used, `checked` is needed: what was checked, and with whom. Both are saved |
 | `POST visits/:id/left`, as today, plus `checked: { what, with }` | desk | Needed when somebody typed online that this person may NOT pick up the child. Without it: 409 `told_may_not` with `told: [{ name, note, buyerName }]`, and nobody leaves. It is saved with the pickup and shown on the list |
 | `POST book-stops/:id` `{ open }` | desk | Somebody tried to book a child again who has the date. `open: true`: it was the family, they can book online again now. `false`: not the family, the website stays closed for this child until the 24 hours are over. Answers `{ attention }` |
@@ -193,7 +204,7 @@ The side has to be on, and the login has to have the location, as for every path
 { "locationId": "goninjaW", "programs": [{ "kind": "summer_week", "name": "Summer Camp", "on": false, "live": false, "canTurnOn": false, "whyNot": "...", "openDates": 0,
     "version": "...", "prices": [{ "from": null, "cents": 29900, "afterSchoolCents": null }, { "from": "2027-08-01", "cents": 31900, "afterSchoolCents": null }],
     "early": [{ "until": "2026-12-31", "percentOff": 10 }, { "until": "2027-02-28", "percentOff": 5 }] }],
-  "refundDays": 14, "refundWords": "...", "waiverVersion": null, "waiverText": null, "cardFee": { "percentBps": 290, "fixedCents": 0, "passThrough": true },
+  "refundDays": 14, "refundWords": "...", "refundRules": [], "waiverVersion": null, "waiverText": null, "cardFee": { "percentBps": 290, "fixedCents": 0, "passThrough": true },
   "may": { "switches": false, "prices": false, "dates": false, "book": true, "special": false },
   "attention": { "beingChecked": [], "withoutPlace": [], "movesAsked": [], "refundsOwed": [], "moneyBack": [], "told": [], "bookStops": [] } }
 ```
@@ -206,11 +217,13 @@ The side has to be on, and the login has to have the location, as for every path
 - `told`: what was typed online about a child who was here before, and nobody on file has been asked yet.
 - `bookStops`: `{ id, child, buyerName, buyerPhone, buyerEmail, tries, at, until, state, closed, asked: [], words }`. `state` is looked up when the page asks: `on` (on that date), `checking` (a payment for it is still being checked), or `off` (on no list for this). With `off` the website books for the child again, `closed` is false, and there is only something to read. Call the parent on file, not the number that was typed.
 
-**Refunds.** `POST /v1/billing/payments/:ref/refund` reads the payment again inside its own lock, and takes four more fields for a camp payment:
+**Refunds.** `POST /v1/billing/payments/:ref/refund` reads the payment again inside its own lock, and takes more fields for a camp payment:
 
 - `itemId`: the child and date it is for. Money goes back for a child who is **off the list**, up to what is owed for that child.
 - `anyway: true`, with `itemId`: an owner or a manager gives more than is owed for a child who is off the list, for one who was taken off too late. The most is what was paid for this child. The reason is saved as always.
 - `keepsSpot: true`, with `itemId`: an owner or a manager gives back a **part** for a child who is **on the list**, and the child keeps the spot. For a price difference after a move, or an early price given later. The most is one cent less than what is left for this child.
+- `keptFor`, with `keepsSpot`: `"difference"` (the new date costs less) or `"price"` (a lower price, for example an early price given later). A lower price goes along when the child moves, a difference does not. So a child who got the early price back does not "cost more" on a week with the same price.
+- `wentBackCents`: what had gone back for this child (or for the whole payment without `itemId`) when the window opened. When that changed, nothing is sent: `changed`, "$89.10 went back meanwhile. Look again. Nothing was sent." The page reads the payment again when the window opens and shows what went back already. `keepsSpot` and `anyway` are refused without it, because then the page is from before. It works for every other kind of payment too, when it is sent.
 - `everybody: true`: the whole payment, chosen on purpose, also for the children who still come.
 
 Without one of them the server refuses what is not clear, so a page from before cannot give a whole payment back when only one child is off the list.
@@ -219,7 +232,8 @@ Without one of them the server refuses what is not clear, so a page from before 
 |---|---|
 | `still_on_list` | The child still comes, and `keepsSpot` was not sent. The message says how to give a part, and to take the child off only for all of it |
 | `take_off_first` | A part of a payment without a child, and nobody of it is off the list. Or `keepsSpot` with all that is left for the child |
-| `changed` | `keepsSpot`, and the child was taken off the list a moment ago |
+| `changed` | Money went back since the window opened, the page is from before, or the child was taken off the list a moment ago |
+| `has_credit` | The child has a free credit, or used one. A credit and the money never both. A manager ends an open credit first |
 | `which_child` | More than one child is owed, or one is off and another still comes. "Reload this page and choose the child." |
 | `nothing_owed` | By the rule nothing goes back for this child. An owner or a manager can still give it with `anyway` |
 | `forbidden` | 403. Somebody who is not an owner or a manager gives more than is owed, or a part while the child still comes |
@@ -252,14 +266,22 @@ A refund made in Authorize.net, a chargeback, or a late bank notice is only writ
 **Putting two lines together.** Everything that waits comes along. A person staff took off one of the two stays off, and the note says so. Refused with `refund_waiting` while a refund for one of them is on its way. Two payments stay two payments, each with its own refund.
 
 **Added to what is there now.** `GET sessions` has `may.booking`: this login may ask `GET booking`. The page asks only then, so it works with the Worker from before. A session has `bookOpen`, `checking` (spots kept by payments being checked, already in `taken`), `priceCents`, `ownPriceCents`, `ownAfterSchoolCents`, and `listCents`. In a roster row `paid.how` can be `"card"`, and then `row.payment` is
-`{ orderId, itemId, invoiceNumber, paymentRef, paidOn, methodLabel, cents, wentBackCents, priceWords, reason, buyerName, buyerPhone, buyerEmail, familyLink, refund: { daysAhead, cents, all, words }, difference: { cents, openCents, words } | null, keptSpotCents, asked: {...} | null }`. `openCents` is what of a lower price did not go back yet. `keptSpotCents` is what went back while the child kept the spot.
-A card payment cannot be changed by hand (`paid_by_card`). A row in `off` has `refund: { dueCents, wentBackCents, paymentRef }` when it was paid by card. A row has `canMove`, and a row in `off` has `canPutBack`: the page shows the button only then. A manager also gets the dates that ended in the last 60 days, to move a child from there.
+`{ orderId, itemId, invoiceNumber, paymentRef, paidOn, methodLabel, cents, wentBackCents, priceWords, reason, buyerName, buyerPhone, buyerEmail, familyLink, refund: { daysAhead, cents, all, credit, words, family }, difference: { cents, openCents, words } | null, keptSpotCents, asked: {...} | null }`. `openCents` is what of a lower price did not go back yet. `keptSpotCents` is what went back while the child kept the spot.
+A card payment cannot be changed by hand (`paid_by_card`). A row in `off` has `refund: { dueCents, wentBackCents, paymentRef }` when it was paid by card. A row has `canMove` and `rule` (`{ cents, credit, words }`: what taking off means now, also for a child who paid another way), and a row in `off` has `canPutBack`: the page shows the button only then. A manager also gets the dates that ended in the last 60 days, to move a child from there.
 
-**Moving.** The new date needs a spot. What was paid moves with the child. When the prices differ, `difference.words` says so: "Summer Camp Week 7, Aug 2 to Aug 6, 2027 costs $20.00 more than was paid. Nothing was charged." or "... $20.00 less than was paid. Nothing was given back." After it went back the row says "$99.00 was given back, and the child kept the spot." It is the price without the card fee, with the same discount the family had. Nothing is charged or given back by itself. `difference.giveBackCents` is what this login may give back now while the child keeps the spot, or 0. The page then has the button **Give back $99.00** right after the move. Later the same is under the child on the list, **Give back a part**. Taking the child off is never the way to give a price difference back: it frees the spot. A child who was moved less than 14 days before the first date has no refund later, because the family used the move instead.
+**Moving.** The new date needs a spot. What was paid moves with the child. When the prices differ, `difference.words` says so: "Summer Camp Week 7, Aug 2 to Aug 6, 2027 costs $20.00 more than was paid. Nothing was charged." or "... $20.00 less than was paid. Nothing was given back." After it went back the row says "$99.00 was given back, and the child kept the spot." It is the price without the card fee, with the same discount the family had. Nothing is charged or given back by itself. `difference.giveBackCents` is what this login may give back now while the child keeps the spot, or 0. The page then has the button **Give back $99.00** right after the move. Later the same is under the child on the list, **Give back a part**. Taking the child off is never the way to give a price difference back: it frees the spot. A child in Summer Camp who was moved less than 14 days before the first day has no refund later, because the family used the move instead.
 
-`move` answers `{ row, session, from, difference }`: the row on the new date, and both dates as they are now. `place` answers `{ spotId, difference, session, attention }`, and `done` answers `{ attention }`. Refusals of `move`: `forbidden` (the date is over and this is not a manager), `changed`, `full`, `same_date`, `other_location`, `other_program`, `already_on`, `still_here`, `canceled`, `over`. Of `place`, also `has_place` and `refunded`. Of `back`: `not_paid`, `refunded`, `refund_waiting`, `already_on`, `full`, `other_location`, `other_program`, `over`.
+`move` answers `{ row, session, from, difference }`: the row on the new date, and both dates as they are now. `place` answers `{ spotId, difference, session, attention }`, and `done` answers `{ attention }`. Refusals of `move`: `refund_waiting` (money for this child is on its way), `use_credit`, `forbidden` (the date is over and this is not a manager), `changed`, `full`, `same_date`, `other_location`, `other_program`, `already_on`, `still_here`, `canceled`, `over`. Of `place`, also `has_place` and `refunded`. Of `back`: `credit_used`, `use_credit`, `not_paid`, `refunded`, `refund_waiting`, `already_on`, `full`, `other_location`, `other_program`, `over`.
 
-**Taking off.** `remove` also answers `refund: { cents, words, paymentRef, invoiceNumber, canRefund, refundNote }`. Until the refund is pressed it stays under `refundsOwed`.
+**Free credits** (`gn_credits`). A credit is a record of its own: which child, from which date, used for which date, and why. It has no end date and is good for one other date of the same program, at both locations. It is for that child only.
+
+- It is made when a child is taken off a no-school day or a night too late, or by a manager. Also for a child whose money came in through GymDesk or at the desk.
+- It is used once. The new spot has `paid.how` `"credit"`: no charge, no card fee, nothing in the ledger.
+- Never the money **and** the credit. While a credit is open or used, a refund for that spot is refused (`has_credit`). When the money went back anyway (a chargeback), the credit cannot be used, and a date that was booked with it is under `moneyBack`.
+- The new date is taken off 24 hours or more ahead, or we cancel it: the credit is open again. Less than 24 hours ahead: it is used up.
+- Refusals: `used`, `changed`, `same_date`, `other_program`, `already_on`, `full`, `refunded`, `refund_waiting`, `refund_owed`, `not_paid`, `reason_required`.
+
+**Taking off.** `remove` also answers `credit` (the free credit, or null) and `refund: { cents, words, paymentRef, invoiceNumber, canRefund, refundNote }`. Until the refund is pressed it stays under `refundsOwed`.
 
 ## Money
 
@@ -290,7 +312,7 @@ Do this for one location, right before it opens. If a date opens first, it can b
 3. Follow `GN-BRING-OVER.md`: look, check, apply. The check prints the children on every date and changes nothing.
 4. **Compare.** On the Camps page read the number on each date, and put it beside the number in GymDesk. They have to be the same, or every difference has a reason in `problems.txt` (a pass counts on every week, one child who is twice in GymDesk counts once). Do not open a date that does not match.
 5. Check three children by name in each week, and every child on a pass.
-6. Set the spots of each date (40 to start), the end time of every no-school day, and the place of every night.
+6. Set the spots of each date (40 to start), the end time of every no-school day, and the start and end time of every night. The start time decides the 24 hours, so set it before a night opens.
 
 ### 3. The words
 
@@ -330,3 +352,7 @@ The same switch. The notice on goninja.net comes back by itself, the next time a
 2. **goninja.net:** publish the version from before. The notice was already back, so families see no change. The private links of families who paid stop opening, so call them, or leave the site as it is.
 3. **Staff pages and Worker:** go back to the version from before, the pages first. This is safe while nobody has paid. **After the first real payment do not take the Worker back**: the old one does not know that a card payment belongs to a child, so it cannot show it, move it, or say what is owed. Leave the switches off and repair it instead.
 4. **The database stays as it is.** The old Worker works with migration 224. `crm/migrations/undo/224_gn_booking.sql` is only for a database with no camp payment, no saved waiver, and no changed price. It stops when there is one, and when a switch is on. Put the older Worker back first.
+
+## Two notes about one person
+
+When two notes about somebody who may NOT pick up do not fit in one, the child keeps two rows with that name (`may_not`), so nothing is lost. The list and the paper say the name once (`CrmGnKid.notNames`). The child's page shows both notes.

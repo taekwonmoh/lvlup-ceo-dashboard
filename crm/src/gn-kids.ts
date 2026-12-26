@@ -345,7 +345,7 @@ export function readFacts(actor: Actor, body: Record<string, unknown>, today: st
     facts.set('waiver_on', on);
   }
   text('waiverNote', 'waiver_note', 200, 'The waiver note');
-  text('note', 'note', 500, 'The note');
+  text('note', 'note', 4000, 'The note');
   if (WHO.some(has)) {
     needDesk(actor, 'change a child’s name or parent');
     for (const [key, column, label] of [['first', 'first_name', 'first name'], ['last', 'last_name', 'last name']] as const) {

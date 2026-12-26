@@ -241,7 +241,7 @@ async function campsOf(db: Queryable, rows: Record<string, unknown>[], taken: Ma
   for (const ref of new Set(lines.map(line => String(line.ref)))) {
     const own = lines.filter(line => line.ref === ref).map(line => ({ lineNo: Number(line.line_no), refId: line.ref_id == null ? null : String(line.ref_id), cents: Number(line.cents) }));
     const back = taken.get(ref)?.lines ?? [];
-    out.set(ref, await campParts(db, { totalCents: own.reduce((sum, line) => sum + line.cents, 0), lines: own }, lineNo => ({
+    out.set(ref, await campParts(db, { totalCents: own.reduce((sum, line) => sum + line.cents, 0), lines: own.map(line => ({ ...line, amountCents: line.cents, taxCents: 0, feeCents: 0 })) }, lineNo => ({
       paid: own.find(line => line.lineNo === lineNo)?.cents ?? 0, back: linesTotal(back.filter(line => line.lineNo === lineNo)),
     }), actor));
   }

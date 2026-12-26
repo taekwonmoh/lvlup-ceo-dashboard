@@ -25,8 +25,8 @@ const NO_SCHOOL: Record<GnLocation, string[]> = {
   goninjaW: ['2027-01-18', '2027-01-29', '2027-02-26', '2027-03-19', '2027-04-30', '2027-05-28'],
   goninjaV: [],
 };
-/** On the owner's 2027 wall calendar without a location, so they are only named here. A manager adds each one with "Add a date". */
-export const NIGHTS_WITHOUT_A_PLACE = ['2027-02-13', '2027-04-10', '2027-04-30', '2027-08-07'];
+/** The 2027 nights, at both locations (the owner, Dec 26, 2026). When they start and end is not known yet, so the times are empty. */
+const NIGHTS = ['2027-02-13', '2027-04-10', '2027-04-30', '2027-08-07'];
 
 export type BroughtDate = { ref: string; kind: Kind; name: string; days: { on: string; start: string | null; end: string | null }[] };
 export type BroughtKid = { ref: string; refs: string[]; numbers: string[]; gymdeskIds: string[]; first: string; last: string; email: string; phone: string };
@@ -48,10 +48,11 @@ function week(first: string, last: string, end: string): BroughtDate['days'] {
   return days;
 }
 
-/** The camp weeks and no-school days of 2027, 40 spots each. Nobody sees them until an owner turns the location on. */
+/** The camp weeks, no-school days, and Parent Night Out dates of 2027, 40 spots each. Nobody sees them until an owner turns the location on. */
 export function plannedDates(locationId: GnLocation): BroughtDate[] {
   return [
     ...NO_SCHOOL[locationId].map(on => ({ ref: refOf('no_school_day', on), kind: 'no_school_day' as const, name: KIND_NAMES.no_school_day, days: [{ on, start: OPENS, end: null }] })),
+    ...NIGHTS.map(on => ({ ref: refOf('parent_night_out', on), kind: 'parent_night_out' as const, name: KIND_NAMES.parent_night_out, days: [{ on, start: null, end: null }] })),
     ...MONDAYS[locationId].map((on, i) => ({ ref: refOf('summer_week', on), kind: 'summer_week' as const, name: `Summer Camp Week ${i + 1}`, days: week(on, plusDays(on, 4), SUMMER_ENDS[locationId]) })),
   ];
 }
@@ -115,8 +116,12 @@ export function planBringOver(input: { locationId: string; csv?: string | null; 
     const known = plannedDates(locationId).find(date => date.ref === refOf(what.kind, what.first));
     const number = known?.name.match(/Week (\d+)$/)?.[1];
     if (what.kind === 'summer_week' && what.first.startsWith('2027') && (!known || Number(number) !== what.number)) throw new Error('A camp week in this file is not a week of this location. Check that the file is for this location. Nothing was written.');
-    if (what.last < asOf || dates.has(refOf(what.kind, what.first))) continue;
-    if (what.kind === 'no_school_day' && what.first.startsWith('2027')) problem(what.first, 'new_date', 'This no-school day is in the file and was not planned. It was added.');
+    if (what.last < asOf) continue;
+    const there = dates.get(refOf(what.kind, what.first));
+    // The file knows when a night starts, and the plan does not.
+    if (there && !there.days[0].start && what.time) there.days[0].start = what.time;
+    if (there) continue;
+    if (what.kind !== 'summer_week' && what.first.startsWith('2027')) problem(what.first, 'new_date', `This ${what.kind === 'no_school_day' ? 'no-school day' : 'Parent Night Out'} is in the file and was not planned. It was added.`);
     dates.set(refOf(what.kind, what.first), {
       ref: refOf(what.kind, what.first), kind: what.kind, name: what.kind === 'summer_week' ? `Summer Camp Week ${what.number}` : KIND_NAMES[what.kind],
       days: what.kind === 'summer_week' ? week(what.first, what.last, SUMMER_ENDS[locationId]) : [{ on: what.first, start: what.time || null, end: null }],
@@ -237,7 +242,6 @@ export function reportLines(plan: BringOver): string[] {
       'Children: ' + plan.kids.length, 'Passes for every week: ' + c.passes, 'Same child twice on one date: ' + c.twice, 'Places on a list: ' + plan.spots.length,
     ] : ['No bookings file. Only the dates are made.']),
     'Dates: ' + plan.dates.length, ...plan.dates.map(date => `  ${date.days[0].on} ${date.name}: ${on(date.ref)}`),
-    ...(NIGHTS_WITHOUT_A_PLACE.some(day => day >= plan.asOf) ? ['Parent Night Out dates without a location. Not made. A manager adds them with "Add a date": ' + NIGHTS_WITHOUT_A_PLACE.filter(day => day >= plan.asOf).join(', ')] : []),
     'Problems: ' + plan.problems.length, ...plan.problems.map(row => `  ${row.date} ${row.code}: ${row.text}`),
   ];
 }

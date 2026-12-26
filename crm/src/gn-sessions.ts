@@ -18,8 +18,10 @@ import {
   audit, GnRefusal, isDesk, isManager, myLocation, needCamps, needManager, needOwner, notFound, notOn, readKey, readText, refuse, refuseCards, staffNames, versionSql, type Answer, type Ctx, type Db,
 } from './gn-access.ts';
 import { loadKids, type KidView } from './gn-kids.ts';
+import { findCredits } from './gn-credits.ts';
 import { mayGivePart, spotPayments, stillPays, type Payment } from './gn-places.ts';
-import { loadPrices, priceOf } from './gn-prices.ts';
+import { bookSettings, hasCredits, inTime, loadPrices, owedBack, priceOf } from './gn-prices.ts';
+import { paidFor } from './gn-spots.ts';
 import { clockWords, isDay, isGnLocation, isKind, isTime, KIND_NAMES, KINDS, MOST_SPOTS, plusDays, signUpWords, tidy, type GnLocation, type Kind } from './gn-words.ts';
 import { isUuid, withTx, type Sql } from './query.ts';
 import { isOwnerActor } from './staff-access.ts';
@@ -207,20 +209,25 @@ export async function changeSpots(ctx: Ctx, id: string): Promise<Answer> {
 // ---------------------------------------------------------------------------
 
 export type RosterRow = {
-  spotId: string; version: string; arrives: string | null; note: string; source: string; paid: { how: string; cents: number | null; note: string } | null; payment: Payment | null; kid: KidView;
+  spotId: string; version: string; arrives: string | null; note: string; source: string; paid: { how: string; cents: number | null; note: string } | null; payment: Payment | null;
+  /** What the family gets when the child is taken off now. Null when nobody paid, and for a login that does not see payments. */
+  rule: { cents: number; credit: boolean; words: string } | null;
+  kid: KidView;
 };
 
-export async function rosterRows(db: Db, actor: Actor, today: string, sessionId: string, on: string, spotId: string | null = null): Promise<RosterRow[]> {
+export async function rosterRows(db: Db, actor: Actor, { today, now }: Pick<Ctx, 'today' | 'now'>, sessionId: string, on: string, spotId: string | null = null): Promise<RosterRow[]> {
   const spots = (await db.query(
-    `select p.id::text as id, p.kid_id::text as kid_id, p.arrives, p.note, p.source, p.paid_how, p.paid_cents, p.paid_note, ${versionSql('p.updated_at')} as version
+    `select p.id::text as id, p.kid_id::text as kid_id, p.arrives, p.note, p.source, p.paid_how, p.paid_cents, p.paid_note, p.credit_id, p.used_move, p.order_item_id, ${versionSql('p.updated_at')} as version
        from gn_spots p where p.session_id = $1 and p.status = 'on' and ($2::uuid is null or p.id = $2)`, [sessionId, spotId])).rows;
   const { byKid } = await loadKids(db, actor, today, { kidIds: spots.map(spot => String(spot.kid_id)), twins: true });
   const visits = await loadVisits(db, { on, sessionId });
-  const payments = isDesk(actor) ? await spotPayments(db, spots.filter(spot => spot.paid_how === 'card').map(spot => spot.id), today) : new Map<string, Payment>();
+  const payments = isDesk(actor) ? await spotPayments(db, spots.filter(spot => spot.paid_how === 'card').map(spot => spot.id), now) : new Map<string, Payment>();
+  const session = isDesk(actor) && spots.length ? (await readSession(db, sessionId))! : null, refundDays = session ? (await bookSettings(db, session.locationId)).refundDays : 0;
+  const rule = (spot: Record<string, any>) => { const paid = session && paidFor(spot, payments.get(spot.id) ?? null), back = paid && owedBack(session, now, refundDays, paid); return back ? { cents: back.cents, credit: back.credit, words: back.words } : null; };
   return spots.map(spot => ({
     spotId: spot.id, version: spot.version, arrives: spot.arrives ?? null, note: spot.note || '', source: spot.source,
-    paid: isDesk(actor) ? { how: spot.paid_how, cents: spot.paid_cents == null ? null : Number(spot.paid_cents), note: spot.paid_note || (spot.paid_how === 'card' ? 'Paid by card in the CRM' : '') } : null,
-    payment: payments.get(spot.id) ?? null,
+    paid: isDesk(actor) ? { how: spot.paid_how, cents: spot.paid_cents == null ? null : Number(spot.paid_cents), note: spot.paid_note || (spot.paid_how === 'card' ? 'Paid by card in the CRM' : spot.paid_how === 'credit' ? 'With a free credit. Nothing was charged' : '') } : null,
+    payment: payments.get(spot.id) ?? null, rule: rule(spot),
     kid: { ...byKid.get(spot.kid_id)!, visit: visits.get(spot.kid_id) ?? null },
   })).sort((a, b) => a.kid.first.localeCompare(b.kid.first, 'en') || a.kid.last.localeCompare(b.kid.last, 'en') || a.spotId.localeCompare(b.spotId));
 }
@@ -232,23 +239,26 @@ export async function roster(ctx: Ctx, id: string): Promise<Answer> {
   if (asked && !days.includes(asked)) throw refuse(400, 'bad_date', 'This camp is not on that day.');
   const on = asked || days.find(day => day >= today) || days[days.length - 1];
   const off = (await pool.query(
-    `select p.id::text as id, p.off_by, p.off_at, p.off_reason, p.refund_due_cents, coalesce(p.kept_back_cents, 0) as kept, p.order_item_id::text as item_id, ${versionSql('p.updated_at')} as version,
-            p.order_item_id is not null and not exists (select 1 from gn_spots x where (x.order_item_id = p.order_item_id and x.status = 'on') or x.moved_from = p.id) as last, coalesce(m.first_name, k.first_name) as first_name, coalesce(m.last_name, k.last_name) as last_name
+    `select p.id::text as id, p.off_by, p.off_at, p.off_reason, p.refund_due_cents, coalesce(p.kept_back_cents, 0) as kept, p.order_item_id::text as item_id, p.paid_how, ${versionSql('p.updated_at')} as version,
+            not exists (select 1 from gn_spots x where (x.order_item_id = p.order_item_id and x.status = 'on') or x.moved_from = p.id) as last, coalesce(m.first_name, k.first_name) as first_name, coalesce(m.last_name, k.last_name) as last_name
        from gn_spots p join gn_kids k on k.id = p.kid_id left join members m on m.id = k.member_id where p.session_id = $1 and p.status = 'off' order by p.off_at desc, p.id`, [id])).rows;
   const name = await staffNames(pool, off.map(row => row.off_by));
-  const back = isDesk(actor) ? await spotPayments(pool, off.filter(row => row.item_id).map(row => row.id), today) : new Map<string, Payment>();
+  const back = isDesk(actor) ? await spotPayments(pool, off.filter(row => row.item_id).map(row => row.id), now) : new Map<string, Payment>();
   const owed = (row: Record<string, any>) => { const paid = back.get(row.id); return paid && row.refund_due_cents != null ? { dueCents: Number(row.refund_due_cents), wentBackCents: paid.wentBackCents, paymentRef: paid.paymentRef } : null; };
-  const kids = await rosterRows(pool, actor, today, id, on), live = session.status === 'on';
+  const credits = new Map(isDesk(actor) && off.length ? (await findCredits(pool, 'c.from_spot_id = any($1::uuid[])', [off.map(row => row.id)])).map(credit => [credit.fromSpotId, credit]) : []);
+  // Taken off after the start, or before there was a rule: only an owner or a manager gives a credit then.
+  const mayCredit = (row: Record<string, any>) => isManager(actor) && hasCredits(session.kind) && !credits.has(row.id) && !Number(row.refund_due_cents) && row.last === true && (row.item_id ? back.has(row.id) && !back.get(row.id)!.ended : row.paid_how === 'gymdesk' || row.paid_how === 'other');
+  const kids = await rosterRows(pool, actor, ctx, id, on), live = session.status === 'on';
   return {
     status: 200,
     body: {
       session: await sessionView(pool, actor, id, today), on, canCheckIn: live && on === today,
       canPickUp: live && canFinish(kids.map(row => row.kid.visit as Visit | null).filter(visit => visit !== null), on, { today, now }),
       may: { spots: true, addKid: isDesk(actor), same: isDesk(actor), editDate: isManager(actor), facts: true, takeOffMayNot: isManager(actor), pickupNames: isDesk(actor), cancelDate: isManager(actor), paidOther: isOwnerActor(actor), giveAllBack: isManager(actor), giveBackPart: await mayGivePart(pool, ctx.env, actor), website: isManager(actor) },
-      // After the last day only a manager still gives another date.
-      kids: kids.map(row => ({ ...row, canMove: isDesk(actor) && live && (session.to >= today || isManager(actor)) })),
+      // After the last day only a manager still gives another date. A paid no-school day or night moves until 24 hours before; then there is a credit.
+      kids: kids.map(row => ({ ...row, canMove: isDesk(actor) && live && (session.to >= today || isManager(actor)) && !(row.rule && hasCredits(session.kind) && (row.paid?.how === 'credit' || !inTime(session, now, 0))) })),
       off: off.map(row => ({ spotId: row.id, name: `${row.first_name} ${row.last_name}`.trim(), by: name(row.off_by), at: row.off_at ? new Date(row.off_at).toISOString() : null, reason: row.off_reason || '', refund: owed(row),
-        version: row.version, itemId: row.item_id ?? null, sessionId: id, kind: session.kind, canPutBack: isDesk(actor) && row.last === true && back.has(row.id) && stillPays(back.get(row.id)!, Number(row.kept)) && (session.status !== 'on' || session.to >= today || isManager(actor)),
+        version: row.version, itemId: row.item_id ?? null, sessionId: id, kind: session.kind, credit: credits.get(row.id) ?? null, canGiveCredit: mayCredit(row), /** Taken off too late from a no-school day or a night: the payment stays with it. */ canMoveBack: !hasCredits(session.kind) || Number(row.refund_due_cents) > 0, canPutBack: isDesk(actor) && !!row.item_id && credits.get(row.id)?.state !== 'used' && row.last === true && back.has(row.id) && stillPays(back.get(row.id)!, Number(row.kept)) && (session.status !== 'on' || session.to >= today || isManager(actor)),
       })),
       changes: await spotChanges(pool, id, 20),
     },

@@ -20,7 +20,7 @@ alter table gn_settings add column if not exists waiver_version text;
 comment on column gn_settings.book_weeks_on is 'Families can book Summer Camp on goninja.net. Off until an owner turns it on. Turning it off touches nobody who paid.';
 comment on column gn_settings.book_days_on is 'The same for no-school days.';
 comment on column gn_settings.book_nights_on is 'The same for Parent Night Out.';
-comment on column gn_settings.refund_days is 'A child taken off this many days or more before the first day gets everything back.';
+comment on column gn_settings.refund_days is 'Summer Camp: a child taken off this many days or more before the first day gets everything back. No-school days and nights count 24 hours instead, and have credits (gn_credits).';
 comment on column gn_settings.waiver_text is 'The words a family signs, exactly as an owner saved them. Empty: they sign at the front desk.';
 
 alter table gn_sessions add column if not exists book_open boolean not null default false;
@@ -227,8 +227,9 @@ alter table gn_spots add column if not exists used_move boolean not null default
 alter table gn_spots add column if not exists moved_from uuid references gn_spots (id);
 alter table gn_spots add column if not exists moved_difference_cents integer;
 alter table gn_spots add column if not exists kept_back_cents integer check (kept_back_cents >= 0);
+alter table gn_spots add column if not exists kept_price_cents integer check (kept_price_cents >= 0);
 alter table gn_spots drop constraint if exists gn_spots_paid_how_check;
-alter table gn_spots add constraint gn_spots_paid_how_check check (paid_how in ('not_paid', 'gymdesk', 'other', 'card'));
+alter table gn_spots add constraint gn_spots_paid_how_check check (paid_how in ('not_paid', 'gymdesk', 'other', 'card', 'credit'));
 alter table gn_spots drop constraint if exists gn_spots_card_chk;
 alter table gn_spots add constraint gn_spots_card_chk check ((paid_how = 'card') = (order_item_id is not null));
 create unique index if not exists gn_spots_item_uidx on gn_spots (order_item_id) where status = 'on' and order_item_id is not null;
@@ -239,6 +240,50 @@ comment on column gn_spots.refund_due_cents is 'What was owed back when the chil
 comment on column gn_spots.used_move is 'The child was moved too late for a refund, so there is none later either.';
 comment on column gn_spots.moved_difference_cents is 'After a move: what the new date costs more, or less, than was paid. Nobody was charged or given anything for it.';
 comment on column gn_spots.kept_back_cents is 'The money went back and staff said the child still comes. How much had gone back then, without what an owner or a manager gave back on purpose while the child kept the spot, so the page asks again when more does.';
+
+comment on column gn_spots.kept_price_cents is 'Of kept_back_cents, what made the price lower, such as an early price. The rest was the difference to a cheaper week. A lower price goes along when the child moves again.';
+
+-- A no-school day or a night that was taken off in the last 24 hours: no money, and one free date of
+-- the same program for this child, at either location, without an end. A row is one credit. It is
+-- used on one spot, and is free again when that spot is taken off in time. It ends when the child is
+-- put back on the first date, or when a manager gives the money instead: never both.
+create table if not exists gn_credits (
+  id uuid primary key default gen_random_uuid(),
+  kid_id uuid not null references gn_kids (id),
+  kind text not null check (kind in ('no_school_day', 'parent_night_out')),
+  location_id text not null references locations (id) check (location_id in ('goninjaW', 'goninjaV')),
+  from_spot_id uuid not null references gn_spots (id),
+  order_item_id uuid references gn_order_items (id),
+  why text not null,
+  made_by text not null,
+  made_at timestamptz not null default now(),
+  used_spot_id uuid references gn_spots (id),
+  used_by text,
+  used_at timestamptz,
+  ended_at timestamptz,
+  ended_by text,
+  ended_why text,
+  constraint gn_credits_used_chk check ((used_spot_id is null) = (used_at is null) and (used_at is null) = (used_by is null)),
+  constraint gn_credits_ended_chk check ((ended_at is null) = (ended_by is null) and (ended_at is null) = (ended_why is null)),
+  constraint gn_credits_one_end_chk check (used_at is null or ended_at is null)
+);
+
+create unique index if not exists gn_credits_from_uidx on gn_credits (from_spot_id) where ended_at is null;
+create unique index if not exists gn_credits_item_uidx on gn_credits (order_item_id) where ended_at is null and order_item_id is not null;
+create unique index if not exists gn_credits_used_uidx on gn_credits (used_spot_id) where used_spot_id is not null;
+create index if not exists gn_credits_kid_idx on gn_credits (kid_id) where ended_at is null;
+
+comment on table gn_credits is 'One free no-school day or Parent Night Out for a child who was taken off less than 24 hours before the start. No card is charged for it and it is never income.';
+comment on column gn_credits.location_id is 'Where the first date was. The credit is good at both locations.';
+comment on column gn_credits.order_item_id is 'The card payment it came from. While the credit is there, that payment is not refunded. Empty: paid in GymDesk or another way.';
+comment on column gn_credits.used_spot_id is 'The spot it paid for. Empty again when the child was taken off that one in time.';
+
+alter table gn_spots add column if not exists credit_id uuid references gn_credits (id);
+alter table gn_spots drop constraint if exists gn_spots_credit_chk;
+alter table gn_spots add constraint gn_spots_credit_chk check ((paid_how = 'credit') = (credit_id is not null));
+create unique index if not exists gn_spots_credit_uidx on gn_spots (credit_id) where status = 'on' and credit_id is not null;
+
+comment on column gn_spots.credit_id is 'Booked with a free credit: paid_how is credit. Nothing was charged for it.';
 
 -- What is left of a line that was paid by card: with the card fee, without what went back.
 create or replace function gn_item_left(item uuid) returns integer
@@ -252,7 +297,7 @@ $left$;
 create or replace function gn_join_kids(keep_id uuid, gone_id uuid, who text) returns void
 language plpgsql set search_path = public, pg_temp as $join$
 declare
-  k gn_kids%rowtype; g gn_kids%rowtype; a gn_spots%rowtype; b gn_spots%rowtype; v gn_visits%rowtype; w gn_visits%rowtype; also text[] := '{}'; a_left integer; b_left integer; takes boolean; pays gn_spots%rowtype; goes gn_spots%rowtype;
+  k gn_kids%rowtype; g gn_kids%rowtype; a gn_spots%rowtype; b gn_spots%rowtype; v gn_visits%rowtype; w gn_visits%rowtype; also text[] := '{}'; a_left integer; b_left integer; takes boolean; closed uuid[] := '{}'; pays gn_spots%rowtype; goes gn_spots%rowtype;
   one_parent boolean; kind text; more jsonb := '[]'; off_names jsonb := '[]'; names text[] := '{}'; phones text[] := '{}'; emails text[] := '{}';
   -- What gn-bring-over.ts writes on a place that is not in the newest list.
   missing constant text := 'Not in the newest GymDesk list. It may be canceled or moved there. Please check.';
@@ -346,24 +391,30 @@ begin
       where p.entry_type = 'payment' and p.ref_id in (a.order_item_id::text, b.order_item_id::text) order by 1) r;
     a_left := gn_item_left(a.order_item_id);
     b_left := gn_item_left(b.order_item_id);
-    takes := b.paid_how <> 'not_paid' and (a.paid_how = 'not_paid' or (a.order_item_id is not null and (b.order_item_id is not null and b_left > a_left or b.order_item_id is null and a_left = 0)));
+    takes := b.paid_how <> 'not_paid' and (a.paid_how = 'not_paid' or (a.credit_id is not null and b_left > 0) or (a.order_item_id is not null and (b.order_item_id is not null and b_left > a_left or b.order_item_id is null and a_left = 0)));
     if takes then pays := b; goes := a; else pays := a; goes := b; end if;
     -- Without a card payment the closed line keeps what was written on it.
     if a.order_item_id is null and b.order_item_id is null then goes := b; end if;
     update gn_spots set status = 'off', off_by = who, off_at = clock_timestamp(), off_reason = 'The same child was on this list twice.',
-      paid_how = goes.paid_how, paid_cents = goes.paid_cents, order_item_id = goes.order_item_id, kept_back_cents = goes.kept_back_cents, used_move = goes.used_move, moved_difference_cents = goes.moved_difference_cents,
+      paid_how = goes.paid_how, paid_cents = goes.paid_cents, order_item_id = goes.order_item_id, credit_id = goes.credit_id, kept_back_cents = goes.kept_back_cents, kept_price_cents = goes.kept_price_cents, used_move = goes.used_move, moved_difference_cents = goes.moved_difference_cents,
       refund_due_cents = case when goes.order_item_id is not null then case when takes then a_left else b_left end end,
       staff_changed_at = clock_timestamp(), updated_by = who, updated_at = clock_timestamp() where id = b.id;
     update gn_spots set
-      paid_how = pays.paid_how, paid_cents = pays.paid_cents, order_item_id = pays.order_item_id, kept_back_cents = pays.kept_back_cents, moved_difference_cents = pays.moved_difference_cents,
+      paid_how = pays.paid_how, paid_cents = pays.paid_cents, order_item_id = pays.order_item_id, credit_id = pays.credit_id, kept_back_cents = pays.kept_back_cents, kept_price_cents = pays.kept_price_cents, moved_difference_cents = pays.moved_difference_cents,
       paid_note = case when takes then coalesce(b.paid_note, a.paid_note) else a.paid_note end,
       -- A late move counts for the payment it was made with. Without a payment it is only a note.
       used_move = pays.used_move or (goes.order_item_id is null and (a.used_move or b.used_move)),
       arrives = coalesce(a.arrives, b.arrives),
       note = nullif(concat_ws('. ', nullif(a.note, missing), case when b.note is distinct from a.note then nullif(b.note, missing) end, case when a.paid_how <> 'not_paid' and b.paid_how in ('gymdesk', 'other') and not takes and coalesce(b.paid_cents::text, b.paid_note) is not null then 'The other line said it was paid too: ' || concat_ws(' ', b.paid_how, '$' || round(b.paid_cents / 100.0, 2), b.paid_note) end), ''),
       staff_changed_at = clock_timestamp(), updated_by = who, updated_at = clock_timestamp() where id = a.id;
+    closed := closed || a.id || b.id;
   end loop;
   update gn_spots set kid_id = keep_id where kid_id = gone_id;
+  -- The credits go along. One that paid for a line that was closed here is free again.
+  update gn_credits set kid_id = keep_id where kid_id = gone_id;
+  update gn_credits c set used_spot_id = (select p.id from gn_spots p where p.credit_id = c.id and p.status = 'on') where c.kid_id = keep_id and c.used_spot_id is not null
+     and exists (select 1 from gn_spots p where p.credit_id = c.id and p.status = 'on' and p.id <> c.used_spot_id);
+  update gn_credits c set used_spot_id = null, used_by = null, used_at = null where c.used_spot_id = any (closed) and not exists (select 1 from gn_spots p where p.credit_id = c.id and p.status = 'on');
 
   -- Checked in twice at one time is one visit, and the line that says who picked the child up counts.
   -- Picked up under one and checked in later under the other is a child who came back: both lines stay.
@@ -393,10 +444,11 @@ alter table gn_orders enable row level security;
 alter table gn_order_kids enable row level security;
 alter table gn_order_items enable row level security;
 alter table gn_book_stops enable row level security;
+alter table gn_credits enable row level security;
 
 do $$ begin
   if exists (select 1 from pg_roles where rolname = 'anon') then
-    execute 'revoke all on gn_prices, gn_price_steps, gn_orders, gn_order_kids, gn_order_items, gn_book_stops from anon, authenticated';
+    execute 'revoke all on gn_prices, gn_price_steps, gn_orders, gn_order_kids, gn_order_items, gn_book_stops, gn_credits from anon, authenticated';
     execute 'revoke all on function gn_join_kids(uuid, uuid, text), gn_item_left(uuid) from anon, authenticated';
   end if;
 end $$;

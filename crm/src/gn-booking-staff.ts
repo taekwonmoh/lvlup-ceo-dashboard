@@ -12,6 +12,7 @@
  *   POST /v1/goninja/moves/:itemId/done     a family's question about moving is answered
  *   POST /v1/goninja/spots/:id/keep         the money went back, and the child still comes
  *   POST /v1/goninja/book-stops/:id         somebody tried to book a child online who is on the date already
+ * Free credits are in gn-credits.ts.
  *
  * Only an owner turns booking on or saves a waiver. A manager sets prices and opens dates. Nothing
  * here gives money back: it says what is owed, and staff press the ordinary refund.
@@ -27,12 +28,12 @@ import { lockLiveKid, mayUseKid, mayUseStudent } from './gn-kids.ts';
 import {
   campAnswer, campClaimKey, chargeCamp, dropRefundedPlaces, findStops, giveSpot, isSamePress, loadCampOrder, quoteCamp, readCampOrder, samePress, stillThere, type CampOrder, type OrderChild,
 } from './gn-orders.ts';
-import { mayRefund, moveDifference, PAID_ITEM, withGiveBack } from './gn-places.ts';
+import { assertStillPaid, mayRefund, moveDifference, PAID_ITEM, spotPayments, withGiveBack } from './gn-places.ts';
 import {
-  ANY_DAY, bookSettings, CampRefusal, fullPrice, HIGHEST_CENTS, loadPrices, LOWEST_CENTS, openDates, placeWords, priceVersion, refundWords, switchColumn, whyClosed, type Special,
+  ANY_DAY, bookSettings, CampRefusal, fullPrice, HIGHEST_CENTS, loadPrices, LOWEST_CENTS, openDates, MIN_AGE, placeWords, priceVersion, refundRules, refundText, refundWords, switchColumn, whyClosed, type Special,
 } from './gn-prices.ts';
 import { assertLive, findSessions, lockSessions, mySession, sessionView, withSession, type Session } from './gn-sessions.ts';
-import { assertStillPaid, lockSpot, whereIsSpot } from './gn-spots.ts';
+import { lockSpot, whereIsSpot } from './gn-spots.ts';
 import { toldRows } from './gn-told.ts';
 import { isDay, isKind, KIND_NAMES, KINDS, signUpWords, tidy, type GnLocation, type Kind } from './gn-words.ts';
 import { loadMoneyTaken, waitingText } from './money-back.ts';
@@ -76,10 +77,10 @@ async function bookingAnswer(ctx: Ctx, locationId: GnLocation): Promise<Answer> 
         const why = closed?.message ?? (dates[kind] ? null : NO_DATES);
         return {
           kind, name: KIND_NAMES[kind], on: settings.on[kind], live: settings.on[kind] && !why, canTurnOn: !why, whyNot: why, openDates: dates[kind],
-          version: priceVersion(book, locationId, kind), prices: book.usual(locationId, kind), early: book.steps(locationId, kind),
+          version: priceVersion(book, locationId, kind), prices: book.usual(locationId, kind), early: book.steps(locationId, kind), minAge: MIN_AGE[kind], refundWords: refundWords(kind, settings.refundDays),
         };
       }),
-      refundDays: settings.refundDays, refundWords: refundWords(settings.refundDays), waiverVersion: settings.waiver?.version ?? null, waiverText: settings.waiver?.text ?? null,
+      refundDays: settings.refundDays, refundWords: refundText([...KINDS], settings.refundDays), refundRules: refundRules([...KINDS], settings.refundDays), waiverVersion: settings.waiver?.version ?? null, waiverText: settings.waiver?.text ?? null,
       cardFee: { percentBps: fee.cardFeeBps, fixedCents: fee.cardFeeFixedCents, passThrough: fee.passThrough },
       may: { switches: isOwnerActor(actor), prices: isManager(actor), dates: isManager(actor), book: takesPayment(actor), special: isManager(actor) },
       attention: await attention(ctx, locationId),
@@ -100,11 +101,11 @@ async function attention(ctx: Ctx, locationId: GnLocation): Promise<Record<strin
   const owed = (await pool.query(
     `select x.*, p.id::text as spot_id, p.session_id::text as session_now, p.off_at, least(p.refund_due_cents, x.cents + x.fee_cents - x.went_back)::int as owed from gn_spots p join lateral (${PAID_ITEM} where i.id = p.order_item_id) x on true
       where p.status = 'off' and x.location_id = $1 and p.refund_due_cents > 0 and x.went_back < x.cents + x.fee_cents order by p.off_at, p.id limit 200`, [locationId])).rows;
-  // Given back, canceled, or taken back by the bank, and the child is still on the list.
+  // Given back, canceled, or taken back by the bank, and the child is still on the list: with that payment, or with a free credit from it.
   const back = (await pool.query(
     `select x.*, p.id::text as spot_id, p.session_id::text as session_now, ${versionSql('p.updated_at')} as version,
             (select b.entry_type from manual_payments b where b.refund_of = x.payment_ref::uuid and b.ref_id = x.item_id and b.entry_type <> 'payment' and b.status = 'paid' order by b.recorded_at desc limit 1) as how
-       from gn_spots p join lateral (${PAID_ITEM} where i.id = p.order_item_id) x on true
+       from gn_spots p left join gn_credits c on c.id = p.credit_id join lateral (${PAID_ITEM} where i.id = coalesce(p.order_item_id, c.order_item_id)) x on true
       where p.status = 'on' and x.location_id = $1 and x.went_back - x.given_back > coalesce(p.kept_back_cents, 0) and exists (select 1 from gn_session_days d where d.session_id = p.session_id and d.on_day >= $2::date) order by p.id limit 200`, [locationId, today])).rows;
   const ids = [...without.map(row => row.bought), ...asked.flatMap(row => [row.session_now, row.asked_session]), ...owed.map(row => row.session_now), ...back.map(row => row.session_now)].filter(Boolean);
   const sessions = new Map((ids.length ? await findSessions(pool, 's.id = any($1::uuid[])', [[...new Set(ids)]]) : []).map(session => [session.id, session]));
@@ -185,14 +186,19 @@ const WENT_BACK: Record<string, string> = { refund: 'The money went back.', void
 
 /** The money went back, and staff asked: the child still comes. Asked again when more goes back. */
 export async function keepSpot(ctx: Ctx, spotId: string): Promise<Answer> {
-  const { pool, actor, today } = ctx, sessionId = await whereIsSpot(ctx, spotId);
+  const { pool, actor, body, today, now } = ctx, sessionId = await whereIsSpot(ctx, spotId);
   needDesk(actor, 'answer this');
   const place = await withTx(pool, async client => {
     const { session, spot } = await lockSpot(ctx, client, sessionId, spotId);
-    const item = spot.order_item_id ? (await client.query(`${PAID_ITEM} where i.id = $1`, [spot.order_item_id])).rows[0] : null, back = Number(item?.went_back ?? 0) - Number(item?.given_back ?? 0);
+    const itemId = spot.order_item_id ?? (spot.credit_id ? (await client.query(`select order_item_id from gn_credits where id = $1`, [spot.credit_id])).rows[0]?.order_item_id : null);
+    const item = itemId ? (await client.query(`${PAID_ITEM} where i.id = $1`, [itemId])).rows[0] : null, back = Number(item?.went_back ?? 0) - Number(item?.given_back ?? 0);
+    // The page says how much went back when it was opened. More may have gone back since.
+    if (typeof body.wentBackCents === 'number' && item && body.wentBackCents !== Number(item.went_back)) throw refuse(409, 'changed', 'What went back changed meanwhile. Nothing was changed. Look again.');
     if (!back) throw refuse(409, 'changed', 'No money went back for this child. Nothing was changed.');
     if (Number(spot.kept_back_cents ?? 0) === back) return session.locationId;
-    await client.query(`update gn_spots set kept_back_cents = $2, updated_by = $3, updated_at = clock_timestamp() where id = $1`, [spotId, back, actor.email]);
+    // It evens out a cheaper date as far as that is open. The rest made the price lower, and goes along to the next date.
+    const more = back - Number(spot.kept_back_cents ?? 0), open = (await spotPayments(client, [spotId], now)).get(spotId)?.difference?.openCents ?? 0, price = Math.max(0, Number(spot.kept_price_cents ?? 0) + more - Math.min(open, Math.max(0, more)));
+    await client.query(`update gn_spots set kept_back_cents = $2, kept_price_cents = $4, updated_by = $3, updated_at = clock_timestamp() where id = $1`, [spotId, back, actor.email, price]);
     await audit(client, { by: actor.email, action: 'gn_spot_kept', entity: 'gn_spot', id: spotId, locationId: session.locationId, text: `$${(back / 100).toFixed(2)} went back for ${placeWords(session)}, and the child still comes.`, more: { itemId: item!.item_id, wentBackCents: back } });
     return session.locationId;
   });

@@ -28,7 +28,7 @@ import { audit, type Answer, type Db } from './gn-access.ts';
 import { careOf, waiverOf, type Care, type Signed } from './gn-answers.ts';
 import { KID, kidOfStudent, lockLiveKid, type KidRow } from './gn-kids.ts';
 import { CAMP_PAY, familyLink, ITEM_WENT_BACK } from './gn-places.ts';
-import { bookSettings, CampRefusal, goodToKnow, loadPrices, placeWords, priceOf, refundWords, whenWords, type Price, type PriceBook, type Special } from './gn-prices.ts';
+import { bookSettings, CampRefusal, goodToKnow, loadPrices, placeWords, priceOf, refundRules, refundText, whenWords, type Price, type PriceBook, type Special } from './gn-prices.ts';
 import { BEING_CHECKED, findSessions, lockSessions, type Session } from './gn-sessions.ts';
 import { keepOrHold, whoCounts } from './gn-told.ts';
 import { sameName, type GnLocation, type Kind } from './gn-words.ts';
@@ -630,7 +630,7 @@ export async function campConfirmation(db: Db, order: CampOrder, places: Place[]
       ...(order.quote.cardFeeCents ? [{ label: 'Card fee', amountCents: order.quote.cardFeeCents }] : []),
     ],
     totalCents: order.totalCents, methodLabel: order.methodLabel || 'Card', familyLink: familyLink(order.familyCode),
-    goodToKnow: [...new Set(kinds.flatMap(goodToKnow))], refundRule: refundWords(settings.refundDays), phone: PARTY_PHONE, text: PARTY_TEXT, email: PARTY_EMAIL,
+    goodToKnow: [...new Set(kinds.flatMap(goodToKnow))], refundRule: refundText(kinds, settings.refundDays), refundRules: refundRules(kinds, settings.refundDays), phone: PARTY_PHONE, text: PARTY_TEXT, email: PARTY_EMAIL,
     receiptEmail: live && receiptEmailsSending(deps.followUp) && isPerson(order.buyer.email) ? order.buyer.email : null,
     ...(call.length ? {
       needsCall: true, message: `Your payment went through, but there is no spot left for ${call.map(one => `${one.first} on ${placeWords(one.session)}`).join(', and for ')}. We will call you to choose another date or give the money back.`,

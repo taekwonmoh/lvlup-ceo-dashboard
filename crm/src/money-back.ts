@@ -108,6 +108,8 @@ export type RefundDetail = {
   methodLabel: string;
   /** A part for a child on a camp list who still comes. The lists read it, so nobody is asked whether the child comes. */
   keepsSpot?: true;
+  /** Which part that is. A lower price goes along when the child moves, and a price difference does not. */
+  keptFor?: 'difference' | 'price';
 };
 
 /**

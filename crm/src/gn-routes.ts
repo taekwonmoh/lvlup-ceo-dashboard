@@ -8,6 +8,7 @@ import { afterSchool } from './after-school.ts';
 import { chicagoToday } from './dates.ts';
 import { door, GnRefusal, notFound, type Answer, type Ctx, type GnInput } from './gn-access.ts';
 import { answerBookStop, booking, deskBook, deskCard, deskOrder, deskQuote, giveDate, keepSpot, moveAnswered, openSession, priceSession, saveBooking, savePrices } from './gn-booking-staff.ts';
+import { credits, endCredit, giveCredit, useCredit } from './gn-credits.ts';
 import { findAnyone } from './gn-find.ts';
 import { changeKid, findKids, sameKid } from './gn-kids.ts';
 import { addSession, cancelSession, changeSpots, editSession, listSessions, roster, switches } from './gn-sessions.ts';
@@ -54,6 +55,10 @@ function run(ctx: Ctx, method: string, parts: string[]): Promise<Answer> {
     case 'POST spots/:id/move': return moveSpot(ctx, id);
     case 'POST spots/:id/back': return putBack(ctx, id);
     case 'POST spots/:id/keep': return keepSpot(ctx, id);
+    case 'GET credits': return credits(ctx);
+    case 'POST credits': return giveCredit(ctx);
+    case 'POST credits/:id/use': return useCredit(ctx, id);
+    case 'POST credits/:id/end': return endCredit(ctx, id);
     case 'POST book-stops/:id': return answerBookStop(ctx, id);
     case 'POST told/:id': return answerTold(ctx, id);
     case 'GET booking': return booking(ctx);

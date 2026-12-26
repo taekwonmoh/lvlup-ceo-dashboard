@@ -11,7 +11,8 @@
  * No money moves here. "Paid" is a note for the desk and never CRM income, except "card": that is
  * a payment in the CRM, and it cannot be changed by hand. What is owed back is written down, and
  * staff press the ordinary refund.
- * Locks are always in this order: the date, the child, the spot, the visit.
+ * A no-school day or a night that is taken off in its last 24 hours gives a free credit (gn-credits.ts).
+ * Locks are always in this order: the date, the child, the spot, the visit, the payment.
  */
 import { type Actor } from './auth.ts';
 import {
@@ -19,15 +20,16 @@ import {
 } from './gn-access.ts';
 import { decide, kidOfStudent, loadKids, lockLiveKid, mayUseKid, mayUseStudent, newKid, readFacts, sameChild, saveFacts, type Found, type KidRow, type OnList } from './gn-kids.ts';
 import { assertLive, findSessions, lockSession, lockSessions, mySession, rosterRows, sessionView, withSession, type RosterRow, type Session } from './gn-sessions.ts';
-import { moveDifference, PAID_ITEM, refundAnswer, spotPayments, stillPays, withGiveBack } from './gn-places.ts';
-import { bookSettings, daysUntil, owedBack, placeWords, whenWords } from './gn-prices.ts';
+import { closeCredit, findCredits, freeCredit, makeCredit } from './gn-credits.ts';
+import { assertNothingWaiting, assertStillPaid, lockItem, moveDifference, refundAnswer, spotPayments, withGiveBack } from './gn-places.ts';
+import { bookSettings, daysUntil, hasCredits, inTime, owedBack, placeWords, whenWords, type PaidFor } from './gn-prices.ts';
 import { stillHereSql } from './gn-visits.ts';
 import { KIND_NAMES, maybeOneName, plusDays, signUpWords, tidy } from './gn-words.ts';
-import { loadMoneyTaken, lockPayment } from './money-back.ts';
 import { dollars } from './party-words.ts';
 import { isUuid, withTx, type Sql } from './query.ts';
 
-const row = async (db: Db, actor: Actor, today: string, session: string, spotId: string): Promise<RosterRow | null> => (await rosterRows(db, actor, today, session, today, spotId))[0] ?? null;
+/** One line of a list, as it is now. */
+export const row = async (db: Db, actor: Actor, at: Pick<Ctx, 'today' | 'now'>, session: string, spotId: string): Promise<RosterRow | null> => (await rosterRows(db, actor, at, session, at.today, spotId))[0] ?? null;
 
 // ---------------------------------------------------------------------------
 // How it was paid: words only.
@@ -134,7 +136,7 @@ export async function addKid(ctx: Ctx, sessionId: string): Promise<Answer> {
     await audit(client, { by: actor.email, action: 'gn_spot_added', entity: 'gn_spot', id, locationId: session.locationId, text: `Added to ${session.name}, ${session.from}.`, more: { sessionId, kidId: String(child.id) } });
     return { id, status: 201 };
   });
-  return { status: made.status, body: { row: await row(pool, actor, today, sessionId, made.id), session: await sessionView(pool, actor, sessionId, today) } };
+  return { status: made.status, body: { row: await row(pool, actor, ctx, sessionId, made.id), session: await sessionView(pool, actor, sessionId, today) } };
 }
 
 /** Children on this list with the same name, when nobody said yet that it is another child. */
@@ -179,7 +181,7 @@ export async function lockSpot(ctx: Ctx, client: Sql, sessionId: string, spotId:
   const spot = (await client.query(`select p.*, ${versionSql('p.updated_at')} as version from gn_spots p where p.id = $1`, [spotId])).rows[0];
   if (spot.version !== ctx.body.version || spot.status !== status) {
     throw new GnRefusal(409, 'changed', 'Somebody else changed this just now. Nothing was saved. Look again.',
-      async db => ({ row: await row(db, ctx.actor, ctx.today, sessionId, spotId), session: await sessionView(db, ctx.actor, sessionId, ctx.today) }));
+      async db => ({ row: await row(db, ctx.actor, ctx, sessionId, spotId), session: await sessionView(db, ctx.actor, sessionId, ctx.today) }));
   }
   return { session, other: other ? sessions.get(other) ?? null : null, spot, kid, first: await firstName(client, kid) };
 }
@@ -206,7 +208,7 @@ export async function changeSpot(ctx: Ctx, spotId: string): Promise<Answer> {
       more: { sessionId, changes: Object.fromEntries(changed.map(([column, value]) => [column, { from: spot[column] ?? null, to: value ?? null }])) },
     });
   });
-  return { status: 200, body: { row: await row(pool, actor, today, sessionId, spotId), session: await sessionView(pool, actor, sessionId, today) } };
+  return { status: 200, body: { row: await row(pool, actor, ctx, sessionId, spotId), session: await sessionView(pool, actor, sessionId, today) } };
 }
 
 export async function removeSpot(ctx: Ctx, spotId: string): Promise<Answer> {
@@ -217,24 +219,41 @@ export async function removeSpot(ctx: Ctx, spotId: string): Promise<Answer> {
   const reason = readText(body.reason, 200, 'The reason');
   if (!reason || reason.length < 3) throw refuse(400, 'reason_required', 'Write why. Nothing was saved.');
   const giveBack = body.giveBack ?? 'rule';
-  if (giveBack !== 'rule' && giveBack !== 'all') throw refuse(400, 'bad_refund', 'Choose what goes back. Nothing was saved.');
+  if (giveBack !== 'rule' && giveBack !== 'all' && giveBack !== 'credit') throw refuse(400, 'bad_refund', 'Choose what goes back. Nothing was saved.');
   if (giveBack === 'all') needManager(actor, 'give everything back');
+  if (giveBack === 'credit') needManager(actor, 'give a free credit');
   await withTx(pool, async client => {
-    const { session, spot, first } = await lockSpot(ctx, client, sessionId, spotId);
+    const { session, spot, kid, first } = await lockSpot(ctx, client, sessionId, spotId);
     await assertNotHere(client, spot, sessionId, today, now, first);
-    const paid = spot.order_item_id ? (await spotPayments(client, [spotId], today)).get(spotId)! : null;
-    const { refundDays } = await bookSettings(client, session.locationId);
-    const due = paid ? owedBack(session, today, refundDays, { cents: paid.cents, wentBackCents: paid.wentBackCents, usedMove: spot.used_move === true }, giveBack === 'all') : null;
+    if (spot.order_item_id) await lockItem(client, String(spot.order_item_id));
+    if (giveBack === 'credit' && !hasCredits(session.kind)) throw refuse(400, 'bad_refund', 'Summer Camp has no credits. The family can move to another week. Nothing was saved.');
+    const paid = spot.order_item_id ? (await spotPayments(client, [spotId], now)).get(spotId)! : null;
+    const { refundDays } = await bookSettings(client, session.locationId), terms = paidFor(spot, paid);
+    const due = terms ? owedBack(session, now, refundDays, terms, giveBack) : null;
+    // Never a credit and money: no refund is on its way, and until this is saved none can start.
+    if (due?.credit && paid) await assertNothingWaiting(client, paid.itemId);
     await client.query(
       `update gn_spots set status = 'off', off_by = $2, off_at = clock_timestamp(), off_reason = $3, refund_due_cents = $4, staff_changed_at = clock_timestamp(), updated_by = $2, updated_at = clock_timestamp() where id = $1`,
-      [spotId, actor.email, reason, due ? due.cents : null]);
+      [spotId, actor.email, reason, paid && due ? due.cents : null]);
     if (paid) await client.query(`update gn_order_items set move_asked_at = null, move_asked_session = null, move_asked_note = null where id = $1`, [paid.itemId]);
+    if (due?.credit) {
+      if (spot.credit_id) await freeCredit(client, { creditId: String(spot.credit_id), spotId, session, by: actor.email });
+      else await makeCredit(client, { spotId, kidId: String(kid.id), session, itemId: paid?.itemId ?? null, why: reason, by: actor.email });
+    }
+    const said = !due ? '' : due.credit ? spot.credit_id ? ' The free credit is there again.' : ' The family has a free credit.' : due.cents ? ` ${dollars(due.cents)} is to be refunded.` : paid ? ' No money goes back.' : '';
     await audit(client, {
-      by: actor.email, action: 'gn_spot_removed', entity: 'gn_spot', id: spotId, locationId: session.locationId, text: `Taken off ${session.name}, ${session.from}: ${reason}${due ? ` ${due.cents ? `${dollars(due.cents)} is to be refunded.` : 'No money goes back.'}` : ''}`,
-      more: { sessionId, kidId: String(spot.kid_id), ...(due ? { daysAhead: due.daysAhead, refundDueCents: due.cents, byRule: giveBack === 'rule', itemId: paid!.itemId } : {}) },
+      by: actor.email, action: 'gn_spot_removed', entity: 'gn_spot', id: spotId, locationId: session.locationId, text: `Taken off ${session.name}, ${session.from}: ${reason}${said}`,
+      more: { sessionId, kidId: String(spot.kid_id), ...(due ? { daysAhead: due.daysAhead, refundDueCents: due.cents, credit: due.credit, byRule: giveBack === 'rule', itemId: paid?.itemId ?? null } : {}) },
     });
   });
-  return { status: 200, body: { session: await sessionView(pool, actor, sessionId, today), refund: await refundAnswer(pool, ctx.env, actor, spotId) } };
+  const credit = (await findCredits(pool, 'c.used_spot_id is null and (c.from_spot_id = $1 or c.id = (select p.credit_id from gn_spots p where p.id = $1))', [spotId]))[0] ?? null;
+  return { status: 200, body: { session: await sessionView(pool, actor, sessionId, today), refund: await refundAnswer(pool, ctx.env, actor, spotId), credit } };
+}
+
+/** How a spot was paid, for the rule. Null when nobody paid. */
+export function paidFor(spot: Record<string, any>, paid: { cents: number; wentBackCents: number; ended: boolean } | null): PaidFor | null {
+  const how = spot.credit_id ? 'credit' as const : spot.order_item_id ? 'card' as const : spot.paid_how === 'gymdesk' || spot.paid_how === 'other' ? 'elsewhere' as const : null;
+  return how && { how, cents: paid?.cents ?? 0, wentBackCents: paid?.wentBackCents ?? 0, ended: paid?.ended, usedMove: spot.used_move === true };
 }
 
 /**
@@ -269,18 +288,25 @@ export async function moveSpot(ctx: Ctx, spotId: string): Promise<Answer> {
     if (from.status === 'canceled' || from.to >= today) assertLive(from, today); else assertLater(actor, to, today);
     assertLive(to, today);
     await assertNotHere(client, spot, from.id, today, ctx.now, first);
+    const terms = paidFor(spot, null);
+    if (terms && hasCredits(from.kind)) {
+      // The new date would have its own refund, so a late move would undo the 24 hours.
+      if (terms.how === 'credit') throw refuse(409, 'use_credit', `${first} is here with a free credit. Take ${first} off, and use the credit for the other date. Nothing was changed.`);
+      if (!inTime(from, ctx.now, 0)) throw refuse(409, 'use_credit', `It starts in less than 24 hours, or it began, so the payment does not move. Take ${first} off instead. Before the start the family gets a free credit, and it is good for the other date. Nothing was changed.`);
+    }
     if ((await client.query(`select 1 from gn_spots where session_id = $1 and kid_id = $2 and status = 'on'`, [to.id, kid.id])).rowCount) throw refuse(409, 'already_on', `${first} is already on that date. Nothing was changed.`);
     assertRoom(to, ctx);
     const item = spot.order_item_id ? (await client.query(`select * from gn_order_items where id = $1 for update`, [spot.order_item_id])).rows[0] : null;
-    const difference = item ? await moveDifference(client, item, to, Number(spot.kept_back_cents ?? 0)) : null;
+    if (item) await assertNothingWaiting(client, String(item.id));
+    const difference = item ? await moveDifference(client, item, to, spot) : null;
     const { refundDays } = await bookSettings(client, from.locationId);
-    // Too late for a refund and moved instead: there is none later either.
-    const usedMove = !!item && (spot.used_move === true || daysUntil(from, today) < refundDays);
+    // Summer Camp: too late for a refund and moved instead, so there is none later either.
+    const usedMove = !!item && !hasCredits(from.kind) && (spot.used_move === true || daysUntil(from, today) < refundDays);
     await client.query(
       `update gn_spots set status = 'off', off_by = $2, off_at = clock_timestamp(), off_reason = $3, staff_changed_at = clock_timestamp(), updated_by = $2, updated_at = clock_timestamp() where id = $1`, [spotId, actor.email, `Moved to ${placeWords(to)}`]);
     const id = String((await client.query(
-      `insert into gn_spots (session_id, kid_id, arrives, paid_how, paid_cents, paid_note, note, order_item_id, kept_back_cents, used_move, moved_from, moved_difference_cents, created_by, updated_by, staff_changed_at)
-       select $2, p.kid_id, p.arrives, p.paid_how, p.paid_cents, p.paid_note, p.note, p.order_item_id, p.kept_back_cents, $3, p.id, $4, $5, $5, clock_timestamp() from gn_spots p where p.id = $1 returning id`, [spotId, to.id, usedMove, difference?.cents ?? null, actor.email])).rows[0].id);
+      `insert into gn_spots (session_id, kid_id, arrives, paid_how, paid_cents, paid_note, note, order_item_id, kept_back_cents, kept_price_cents, used_move, moved_from, moved_difference_cents, created_by, updated_by, staff_changed_at)
+       select $2, p.kid_id, p.arrives, p.paid_how, p.paid_cents, p.paid_note, p.note, p.order_item_id, p.kept_back_cents, p.kept_price_cents, $3, p.id, $4, $5, $5, clock_timestamp() from gn_spots p where p.id = $1 returning id`, [spotId, to.id, usedMove, difference?.cents ?? null, actor.email])).rows[0].id);
     if (item) await client.query(`update gn_order_items set move_asked_at = null, move_asked_session = null, move_asked_note = null where id = $1`, [item.id]);
     await audit(client, {
       by: actor.email, action: 'gn_spot_moved', entity: 'gn_spot', id, locationId: from.locationId, text: `Moved from ${placeWords(from)} to ${placeWords(to)}.${difference ? ` ${difference.words}` : ''}${note ? ` ${note}` : ''}`,
@@ -288,22 +314,7 @@ export async function moveSpot(ctx: Ctx, spotId: string): Promise<Answer> {
     });
     return { id, difference };
   });
-  return { status: 200, body: { row: await row(pool, actor, today, target.id, moved.id), session: await sessionView(pool, actor, target.id, today), from: await sessionView(pool, actor, sessionId, today), difference: await withGiveBack(pool, ctx.env, actor, moved.difference) } };
-}
-
-/**
- * Before a payment buys a place again: nothing of it went back for this child, and no refund is on
- * its way. Under the lock of a refund, so a refund and this never both go through. A part an owner
- * or a manager gave back while the child kept the spot does not count, and neither does what staff
- * answered with Keep on the list (`keptCents`), as long as some of the payment is left.
- */
-export async function assertStillPaid(client: Sql, itemId: string, keptCents = 0): Promise<void> {
-  const item = async () => (await client.query(`${PAID_ITEM} where i.id = $1`, [itemId])).rows[0], ref = (await item()).payment_ref;
-  if (!ref) return;
-  await lockPayment(client, ref);
-  const now = await item(), sent = (await loadMoneyTaken(client, [ref])).get(ref);
-  if (!stillPays({ cents: Number(now.cents) + Number(now.fee_cents), wentBackCents: Number(now.went_back), keptSpotCents: Number(now.given_back) }, keptCents)) throw refuse(409, 'refunded', 'Money for this was already given back. The family can book again. Nothing was changed.');
-  if (sent?.waitingCents) throw refuse(409, 'refund_waiting', 'A refund on this payment is being sent or checked. Look again when it is done. Nothing was changed.');
+  return { status: 200, body: { row: await row(pool, actor, ctx, target.id, moved.id), session: await sessionView(pool, actor, target.id, today), from: await sessionView(pool, actor, sessionId, today), difference: await withGiveBack(pool, ctx.env, actor, moved.difference) } };
 }
 
 /**
@@ -327,50 +338,56 @@ export async function putBack(ctx: Ctx, spotId: string): Promise<Answer> {
     assertLive(to, today);
     const item = (await client.query(`select * from gn_order_items where id = $1 for update`, [spot.order_item_id])).rows[0];
     if ((await client.query(`select 1 from gn_spots where (order_item_id = $1 and status = 'on') or moved_from = $2`, [item.id, spotId])).rowCount) throw refuse(409, 'changed', `${first} is on a list for this payment already. Nothing was changed.`);
+    const credit = (await client.query(`select id::text as id, used_spot_id from gn_credits where from_spot_id = $1 and ended_at is null for update`, [spotId])).rows[0];
+    if (credit?.used_spot_id) throw refuse(409, 'credit_used', `${first} is on another date with the free credit from this one. Take ${first} off there first. Nothing was changed.`);
+    if (moving && credit) throw refuse(409, 'use_credit', `${first} has a free credit from this date. Use the credit for the other date. Nothing was changed.`);
+    if (moving && hasCredits(from.kind) && !Number(spot.refund_due_cents ?? 0)) throw refuse(409, 'use_credit', 'This was taken off too late to move the payment. An owner or a manager can give a free credit for another date. Nothing was changed.');
     await assertStillPaid(client, String(item.id), Number(spot.kept_back_cents ?? 0));
+    if (credit) await closeCredit(client, { creditId: credit.id, locationId: from.locationId, why: 'Put back on the same date.', by: actor.email });
     if ((await client.query(`select 1 from gn_spots where session_id = $1 and kid_id = $2 and status = 'on'`, [to.id, kid.id])).rowCount) throw refuse(409, 'already_on', `${first} is already on that date. Nothing was changed.`);
     assertRoom(to, ctx);
     // On the same date again nothing changes, except that what was given back since is not open any more.
-    const was = moving ? null : (await spotPayments(client, [spotId], today)).get(spotId)?.difference ?? null;
-    const difference = moving ? await moveDifference(client, item, to, Number(spot.kept_back_cents ?? 0)) : null, differenceCents = difference?.cents ?? (was ? (was.cents < 0 ? -was.openCents : was.cents) : 0);
+    const was = moving ? null : (await spotPayments(client, [spotId], ctx.now)).get(spotId)?.difference ?? null;
+    const difference = moving ? await moveDifference(client, item, to, spot) : null, differenceCents = difference?.cents ?? (was ? (was.cents < 0 ? -was.openCents : was.cents) : 0);
     const { refundDays } = await bookSettings(client, from.locationId);
     // Taken off in time and moved instead of refunded: then the new date has its own refund rule.
-    const usedMove = spot.used_move === true || (moving && !Number(spot.refund_due_cents ?? 0) && daysUntil(from, today) < refundDays);
+    const usedMove = !hasCredits(from.kind) && (spot.used_move === true || moving && !Number(spot.refund_due_cents ?? 0) && daysUntil(from, today) < refundDays);
     await client.query(
       `update gn_spots set refund_due_cents = null, off_reason = off_reason || $3, staff_changed_at = clock_timestamp(), updated_by = $2, updated_at = clock_timestamp() where id = $1`,
       [spotId, actor.email, moving ? `. Later put on ${placeWords(to)}` : '. Put back later']);
     const id = String((await client.query(
-      `insert into gn_spots (session_id, kid_id, arrives, paid_how, paid_cents, paid_note, note, order_item_id, kept_back_cents, used_move, moved_from, moved_difference_cents, created_by, updated_by, staff_changed_at)
-       select $2, $6, p.arrives, p.paid_how, p.paid_cents, p.paid_note, p.note, p.order_item_id, p.kept_back_cents, $3, p.id, $4, $5, $5, clock_timestamp() from gn_spots p where p.id = $1 returning id`, [spotId, to.id, usedMove, differenceCents || null, actor.email, kid.id])).rows[0].id);
+      `insert into gn_spots (session_id, kid_id, arrives, paid_how, paid_cents, paid_note, note, order_item_id, kept_back_cents, kept_price_cents, used_move, moved_from, moved_difference_cents, created_by, updated_by, staff_changed_at)
+       select $2, $6, p.arrives, p.paid_how, p.paid_cents, p.paid_note, p.note, p.order_item_id, p.kept_back_cents, p.kept_price_cents, $3, p.id, $4, $5, $5, clock_timestamp() from gn_spots p where p.id = $1 returning id`, [spotId, to.id, usedMove, differenceCents || null, actor.email, kid.id])).rows[0].id);
     await audit(client, {
       by: actor.email, action: 'gn_spot_put_back', entity: 'gn_spot', id, locationId: from.locationId, text: `Put back on ${placeWords(to)}${moving ? `, after ${placeWords(from)}` : ''}.${Number(spot.refund_due_cents) ? ` ${dollars(Number(spot.refund_due_cents))} is not owed any more.` : ''}${difference ? ` ${difference.words}` : ''}${note ? ` ${note}` : ''}`,
       more: { fromSpotId: spotId, sessionId: to.id, kidId: String(kid.id), itemId: String(item.id), refundDueCents: Number(spot.refund_due_cents ?? 0), differenceCents, usedMove },
     });
     return { id, difference };
   });
-  return { status: 200, body: { row: await row(pool, actor, today, target.id, made.id), session: await sessionView(pool, actor, target.id, today), from: await sessionView(pool, actor, sessionId, today), difference: await withGiveBack(pool, ctx.env, actor, made.difference) } };
+  return { status: 200, body: { row: await row(pool, actor, ctx, target.id, made.id), session: await sessionView(pool, actor, target.id, today), from: await sessionView(pool, actor, sessionId, today), difference: await withGiveBack(pool, ctx.env, actor, made.difference) } };
 }
 
 /** Every camp and night of one student from the last 60 days on. Only at locations of this login. */
 export async function studentSpots(ctx: Ctx): Promise<Answer> {
-  const { pool, actor, sides, search, today } = ctx;
+  const { pool, actor, sides, search, today, now } = ctx;
   needDesk(actor, 'see this');
   const memberId = tidy(search.get('memberId'));
   await mayUseStudent(ctx, memberId);
   const spots = (await pool.query(
-    `select p.id::text as id, p.session_id::text as session_id, p.paid_how, p.paid_cents, s.location_id from gn_spots p join gn_kids k on k.id = p.kid_id join gn_sessions s on s.id = p.session_id
+    `select p.id::text as id, p.session_id::text as session_id, p.paid_how, p.paid_cents, p.credit_id, s.location_id from gn_spots p join gn_kids k on k.id = p.kid_id join gn_sessions s on s.id = p.session_id
       where k.member_id = $1 and p.status = 'on' and s.location_id = any($2::text[]) and exists (select 1 from gn_session_days d where d.session_id = s.id and d.on_day >= $3::date)`, [memberId, sides.camps, plusDays(today, -60)])).rows;
   const sessions = spots.length ? await findSessions(pool, 's.id = any($1::uuid[])', [spots.map(spot => spot.session_id)]) : [];
-  const payments = new Map((await Promise.all([...new Set(spots.map(spot => spot.location_id))].map(place => spotPayments(pool, spots.filter(spot => spot.location_id === place && spot.paid_how === 'card').map(spot => spot.id), today)))).flatMap(found => [...found]));
+  const payments = new Map((await Promise.all([...new Set(spots.map(spot => spot.location_id))].map(place => spotPayments(pool, spots.filter(spot => spot.location_id === place && spot.paid_how === 'card').map(spot => spot.id), now)))).flatMap(found => [...found]));
   return {
     status: 200,
     body: {
       today,
+      credits: await findCredits(pool, 'c.used_spot_id is null and c.location_id = any($2::text[]) and c.kid_id = (select k.id from gn_kids k where k.member_id = $1)', [memberId, sides.camps]),
       spots: sessions.map(session => {
-        const spot = spots.find(one => one.session_id === session.id)!, payment = payments.get(spot.id) ?? null;
+        const spot = spots.find(one => one.session_id === session.id)!, payment = payments.get(spot.id) ?? null, words = payment?.refund.words ?? (spot.credit_id ? owedBack(session, now, 0, paidFor(spot, null)!).words : null);
         return {
           spotId: spot.id, sessionId: session.id, locationId: session.locationId, kind: session.kind, program: KIND_NAMES[session.kind], name: session.name, when: whenWords(session), from: session.from, to: session.to, over: session.to < today,
-          paid: { how: spot.paid_how, cents: spot.paid_cents == null ? null : Number(spot.paid_cents) }, refund: payment && session.to >= today ? payment.refund.words : null, askedToMove: !!payment?.asked,
+          paid: { how: spot.paid_how, cents: spot.paid_cents == null ? null : Number(spot.paid_cents) }, refund: session.to >= today ? words : null, askedToMove: !!payment?.asked,
         };
       }),
     },

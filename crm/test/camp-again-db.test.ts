@@ -284,6 +284,31 @@ test('something more about a name that may NOT pick up is not lost: a parent’s
   assert.match(child.note, /^Typed online by .+ about Rob Hood, who may NOT pick up: He may come on Fridays$/m);
 });
 
+test('somebody who is not confirmed saves the page again and again: one line for the name, not a longer note each time', async () => {
+  const one = await addWeek();
+  await pay({ children: [kid([one], { care: { ...care, mayNot: [{ name: 'Rob Hood', note: 'Court paper' }] } })] });
+  await pool.query(`update gn_kids set note = 'Inhaler in the bag'`);
+  const two = await addWeek({ from: 67 }), link = familyCode(await pay({ children: [kid([two], { care: { ...care, mayNot: [{ name: 'Rob Hood', note: 'He may come on Fridays' }] } })], buyer: second }));
+  for (const note of ['He may come on Mondays', 'Second line\nand a third', 'x'.repeat(200), 'He may always come']) {
+    const saved = await saveAs(link, await childOnPage(link), { mayNot: [{ name: 'Rob Hood', note }] });
+    assert.equal(saved.status, 200, JSON.stringify(saved.body.error));
+  }
+  const lines = (await rowOf(two)).kid.note.split('\n');
+  assert.equal(lines.length, 2, lines.join(' | '));
+  assert.equal(lines[0], 'Inhaler in the bag', 'what staff wrote stays');
+  assert.match(lines[1], /about Rob Hood, who may NOT pick up: He may always come$/);
+});
+
+test('two notes about one name that do not fit in 200 letters: nothing is cut off, and the refusal says which name', async () => {
+  const one = await addWeek(), link = familyCode(await pay({ children: [kid([one], { care: { ...care, mayNot: [{ name: 'Rob Hood', note: 'a'.repeat(110) }] } })] }));
+  const page = await childOnPage(link), both = (n: number) => saveAs(link, page, { mayNot: [{ name: 'Rob Hood', note: 'a'.repeat(110) }, { name: 'rob  hood', note: 'b'.repeat(n) }] });
+  const no = await both(110);
+  assert.deepEqual([no.status, no.body.error.code, no.body.ref, no.body.name], [400, 'note_too_long', page.id, 'rob hood']);
+  assert.match(no.body.error.message, /Both notes together can be up to 200 letters\. Make the new one shorter, or call us\./);
+  assert.equal((await both(88)).status, 200);
+  assert.equal((await childOnPage(link)).answers.mayNot[0].note.length, 200);
+});
+
 test('an allergy that another booking of the child still says stays on the lists', async () => {
   const one = await addWeek(), two = await addWeek({ from: 67 }), link = familyCode(await pay({ children: [kid([one])] }));
   await pay({ children: [kid([two])], buyer: second });

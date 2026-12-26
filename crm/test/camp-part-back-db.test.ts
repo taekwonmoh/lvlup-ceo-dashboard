@@ -139,12 +139,79 @@ test('after a part, the bank takes the rest or somebody refunds in Authorize.net
   assert.deepEqual((await attention()).moneyBack.map((row: any) => row.wentBackCents), [30767]);
 });
 
-test('two people at the desk give the same part back: two presses are two refunds only when both are meant, and one press is never two', async () => {
-  const { ref, itemId } = await cheaper();
-  const body = { confirm: true, amountCents: 9900, reason: 'Cheaper week', idempotencyKey: 'refund-part-same-press', itemId, keepsSpot: true };
-  const both = await Promise.all([1, 2].map(() => ask(owner, 'POST', `/v1/billing/payments/${ref}/refund`, body)));
-  assert.ok(both.some(answer => answer.status === 201), JSON.stringify(both.map(answer => answer.body)));
+test('the price difference is never given back twice: two managers press it, and a window that was open since before says so', async () => {
+  const { ref, itemId, y } = await cheaper();
+  const url = `/v1/billing/payments/${ref}/refund`, press = (key: string, more = {}) => ({ confirm: true, amountCents: 9900, reason: 'Cheaper week', idempotencyKey: `refund-part-${key}`, itemId, keepsSpot: true, keptFor: 'difference', wentBackCents: 0, ...more });
+  // One press that arrives twice is one refund.
+  const once = await Promise.all([1, 2].map(() => ask(owner, 'POST', url, press('one-press'))));
+  assert.ok(once.some(answer => answer.status === 201), JSON.stringify(once.map(answer => answer.body)));
   assert.deepEqual([await wentBack(), gateway.moneySent().length], [[['Week X, Riley', 9900]], 2]);
+  // Another manager opened the window before that, and presses now.
+  const second = await ask(lead, 'POST', url, press('two-press'));
+  assert.deepEqual([...code(second), second.body.error.message], [409, 'changed', '$99.00 went back meanwhile. Look again. Nothing was sent.']);
+  // The page of before does not say what it saw.
+  const old = await ask(owner, 'POST', url, press('old-page', { wentBackCents: undefined }));
+  assert.deepEqual([...code(old), /Reload it and look again/.test(old.body.error.message)], [409, 'changed', true]);
+  assert.deepEqual([await wentBack(), gateway.moneySent().length, (await rowOf(y)).payment.difference.openCents], [[['Week X, Riley', 9900]], 2, 0]);
+  // Somebody who looks again and still means it can give more.
+  assert.equal((await ask(lead, 'POST', url, press('meant', { wentBackCents: 9900, keptFor: 'price', amountCents: 1000 }))).status, 201);
+  assert.deepEqual(await wentBack(), [['Week X, Riley', 10900]]);
+});
+
+test('two managers at the same moment, each with an open window: one refund', async () => {
+  const { ref, itemId } = await cheaper();
+  const answers = await Promise.all([owner, lead].map((who, n) => ask(who, 'POST', `/v1/billing/payments/${ref}/refund`, { confirm: true, amountCents: 9900, reason: 'Cheaper week', idempotencyKey: `refund-part-both-${n}-press`, itemId, keepsSpot: true, wentBackCents: 0 })));
+  assert.equal(answers.filter(answer => answer.status === 201).length, 1, JSON.stringify(answers.map(answer => answer.body)));
+  assert.deepEqual([await wentBack(), gateway.moneySent().length], [[['Week X, Riley', 9900]], 2]);
+});
+
+test('a child who was taken off: the owed money, more than the rule gives, and the whole payment also look at what went back since the window opened', async () => {
+  const x = await addWeek({ name: 'Week X', from: 5 });
+  await pay({ children: [kid([x])] });
+  settleAll();
+  const ref = await refOf(), itemId = (await rowOf(x)).payment.itemId;
+  assert.equal((await takeOff(x)).body.refund.cents, 0);
+  assert.equal((await refund(ref, 10000, itemId, owner, undefined, { anyway: true })).status, 201);
+  const again = await refund(ref, 10000, itemId, owner, undefined, { anyway: true, wentBackCents: 0 });
+  assert.deepEqual(code(again), [409, 'changed']);
+  assert.deepEqual(code(await refund(ref, 10000, itemId, owner, undefined, { anyway: true, wentBackCents: undefined })), [409, 'changed'], 'a page from before');
+  assert.deepEqual(code(await refund(ref, 20767, undefined, owner, undefined, { everybody: true, wentBackCents: 0 })), [409, 'changed']);
+  assert.deepEqual(await wentBack(), [['Week X, Riley', 10000]]);
+});
+
+test('an early price that was given later goes along to another week: the same price costs nothing more, and a difference is still a difference', async () => {
+  const x = await addWeek({ name: 'Week X' }), y = await addWeek({ from: 67, name: 'Week Y' }), z = await addWeek({ from: 74, name: 'Week Z' });
+  await price(z, 20000);
+  await pay({ children: [kid([x])] });
+  settleAll();
+  const ref = await refOf(), itemId = (await rowOf(x)).payment.itemId;
+  assert.equal((await part(ref, 2990, itemId, lead, { keptFor: 'price' })).status, 201);
+  const same = await move(x, y);
+  assert.deepEqual([same.status, same.body.difference, same.body.row.payment.difference], [200, null, null], JSON.stringify(same.body.difference));
+  // The cheaper week: the family paid $269.10 for it, so the difference is what is left over that.
+  const less = await move(y, z);
+  assert.equal(less.body.difference.cents < 0, true);
+  const open = less.body.difference.giveBackCents;
+  assert.equal((await part(ref, open, itemId, lead, { keptFor: 'difference' })).status, 201);
+  // Back to a full week: the difference counts again, the early price does not.
+  const again = await move(z, x);
+  assert.equal(again.body.difference.cents, open, again.body.difference.words);
+});
+
+test('while a part is on its way nobody can move the child, so the difference is not lost', async () => {
+  const { x, y, ref, itemId } = await cheaper();
+  gateway.answer = 'drop';
+  assert.deepEqual(code(await part(ref, 9900, itemId, owner, { keptFor: 'difference' })), [502, 'refund_unconfirmed']);
+  gateway.answer = 'approve';
+  const stopped = await move(y, x);
+  assert.deepEqual(code(stopped), [409, 'refund_waiting']);
+  assert.deepEqual([await taken(x), await taken(y)], [0, 1]);
+  const { idempotency_key: claim, invoice_number: invoice, ref_trans_id: refTransId } = (await pool.query(`select idempotency_key, invoice_number, ref_trans_id from billing_gateway_claims where kind = 'refund'`)).rows[0];
+  gateway.transactions.set('40099990045', { status: 'refundSettledSuccessfully', amount: '99.00', login: 'login-goninja-waunakee', refTransId, invoice, batchId: 'b1' });
+  await pool.query(`update billing_gateway_claims set created_at = now() - interval '1 hour', updated_at = now() - interval '1 hour'`);
+  assert.equal((await ask(owner, 'POST', `/v1/billing/charges-to-check/${encodeURIComponent(claim)}`, { outcome: 'charged', transactionId: '40099990045' })).status, 200);
+  const moved = await move(y, x);
+  assert.deepEqual([moved.status, moved.body.difference.cents], [200, 9900], 'and now the move knows about it');
 });
 
 test('two entries of one child are put together after a part went back: the spot stays, each payment keeps its own number, and nobody is asked again', async () => {

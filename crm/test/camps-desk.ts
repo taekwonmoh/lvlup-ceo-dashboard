@@ -33,7 +33,10 @@ export async function clearCamps(): Promise<void> {
   await pool.query(`update gn_visits set copied_from = null`);
   await pool.query(`update gn_spots set moved_from = null`);
   await pool.query(`update gn_kids set joined_to = null`);
-  for (const table of ['gn_visits', 'gn_spots', 'gn_book_stops', 'gn_order_items', 'gn_order_kids', 'gn_orders', 'gn_kids', 'gn_session_days', 'gn_sessions', 'gn_prices', 'gn_price_steps', 'public_rate_events', 'job_runs']) await pool.query(`delete from ${table}`);
+  await pool.query(`delete from gn_visits`);
+  await pool.query(`update gn_credits set used_spot_id = null, used_by = null, used_at = null`);
+  await pool.query(`delete from gn_spots where credit_id is not null`);
+  for (const table of ['gn_credits', 'gn_spots', 'gn_book_stops', 'gn_order_items', 'gn_order_kids', 'gn_orders', 'gn_kids', 'gn_session_days', 'gn_sessions', 'gn_prices', 'gn_price_steps', 'public_rate_events', 'job_runs']) await pool.query(`delete from ${table}`);
   await pool.query(`delete from membership_members where member_id in (select id from members where location_id like 'goninja%')`);
   await pool.query(`delete from memberships where location_id like 'goninja%'`);
   await pool.query(`delete from members where location_id like 'goninja%'`);
@@ -120,9 +123,14 @@ export const saveAs = (link: string, page: any, care: Record<string, unknown>, m
 /** The payment company settled every charge, so a part of one can go back. */
 export const settleAll = () => { for (const sent of gateway.transactions.values()) sent.status = 'settledSuccessfully'; };
 let press = 0;
-/** The ordinary refund of Billing. `itemId`: one child on one date. `more`: what else the window says, like `everybody`. */
-export const refund = (paymentRef: string, amountCents: number, itemId?: string, who = owner, env?: Record<string, string>, more: Record<string, unknown> = {}) =>
-  askDesk(who, 'POST', `/v1/billing/payments/${paymentRef}/refund`, { confirm: true, amountCents, reason: 'Family trip', idempotencyKey: `refund-camps-${String(press += 1).padStart(6, '0')}`, itemId, ...more }, env);
+/** What the refund window reads when it opens: what went back already for this child, or for the whole payment. */
+export async function seenBack(paymentRef: string, itemId?: string): Promise<number | undefined> {
+  const row = (await askDesk(owner, 'GET', '/v1/billing/transactions?limit=100')).body.transactions.find((one: any) => one.paymentRef === paymentRef);
+  return itemId ? row?.camp?.find((one: any) => one.itemId === itemId)?.wentBackCents : row && row.amountCents - row.refundableCents;
+}
+/** The ordinary refund of Billing, from a window that was opened just now. `itemId`: one child on one date. `more`: what else the window says, like `everybody`, or an older `wentBackCents`. */
+export const refund = async (paymentRef: string, amountCents: number, itemId?: string, who = owner, env?: Record<string, string>, more: Record<string, unknown> = {}) =>
+  askDesk(who, 'POST', `/v1/billing/payments/${paymentRef}/refund`, { confirm: true, amountCents, reason: 'Family trip', idempotencyKey: `refund-camps-${String(press += 1).padStart(6, '0')}`, itemId, wentBackCents: await seenBack(paymentRef, itemId), ...more }, env);
 export const rowOf = async (id: string, first = 'Riley') => (await roster(id)).kids.find((one: any) => one.kid.first === first);
 export const takeOff = async (id: string, first = 'Riley', more = {}) => { const row = await rowOf(id, first); return ask(owner, 'POST', `${STAFF}/spots/${row.spotId}/remove`, { version: row.version, reason: 'Family trip', ...more }); };
 /** What went back on each line of the payments, by date and child. */

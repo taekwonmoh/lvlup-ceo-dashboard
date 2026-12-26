@@ -27,7 +27,7 @@ import { chargeUnconfirmed } from './billing-collect.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { canceledLines } from './event-orders.ts';
-import { campRefundLines, readCampAsk } from './gn-owed.ts';
+import { assertSeen, campRefundLines, keptForOf, readCampAsk, seenBack } from './gn-owed.ts';
 import {
   finishRefund, linesTotal, loadMoneyTaken, loadPaidPayment, lockPayment, saveMoneyBack, saveVoidedPayment, splitItemRefund, splitRefund,
   sweepUnrecordedRefunds, waitingText,
@@ -183,6 +183,8 @@ export async function handlePaymentRefund(input: {
       throw new CrmError(409, 'refund_exceeds_original', left
         ? `Only ${dollars(left)} of this payment is left to give back.` : 'This whole payment was already given back.');
     }
+    // The person looked at another number. For a camp payment it can be about one child, so gn-owed.ts asks.
+    if (paid.source !== 'camp' && !input.lineNos) assertSeen(seenBack(input.body), taken.cents);
     const leftOn = (lineNo: number) => linesTotal(paid.lines.filter(line => line.lineNo === lineNo)) - linesTotal(taken.lines.filter(line => line.lineNo === lineNo));
     const lineNos = input.lineNos || (paid.source === 'camp' ? await campRefundLines(client, paid, leftOn, amountCents, camp, actor)
       : paid.source === 'event' && paid.lines.length > 1 ? await canceledLines(client, paid, leftOn, amountCents) : null);
@@ -234,7 +236,7 @@ export async function handlePaymentRefund(input: {
     const { left, lines } = await reserve(client);
     // The status was read before the lock. A void takes everything, so nothing may be back already.
     if (kind === 'void' && left !== paid.totalCents) throw new CrmError(409, 'not_settled', 'Part of this payment was already given back. Nothing was sent.');
-    const detail: RefundDetail = { refundOf: paid.paymentRef, lines, reason, actorEmail, memberId: paid.memberId, methodLabel: paid.methodLabel, ...(paid.source === 'camp' && camp.keepsSpot ? { keepsSpot: true as const } : {}) };
+    const detail: RefundDetail = { refundOf: paid.paymentRef, lines, reason, actorEmail, memberId: paid.memberId, methodLabel: paid.methodLabel, ...(paid.source === 'camp' && camp.keepsSpot ? { keepsSpot: true as const, keptFor: await keptForOf(client, camp, amountCents) } : {}) };
     const inserted = await client.query(
       `insert into billing_gateway_claims
          (idempotency_key, kind, location_id, amount_cents, invoice_number, status, ref_trans_id, attempt_count, automatic_retries, needs_staff, detail)

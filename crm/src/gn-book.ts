@@ -9,25 +9,27 @@
  *   GET  /v1/public/camp-booking/orders/:key
  *   GET  /v1/public/camp-booking/family/:code            the private page of one booking
  *   POST /v1/public/camp-booking/family/:code/children/:id, /waiver, /move
+ *   POST /v1/public/camp-booking/family/:code/credits/:id   a free credit pays for another date
  *
  * docs/crm/GN-CAMP-BOOKING.md is the agreement with the pages. The browser names dates, people,
  * and a card token. Prices, spots, the fee, and who is in After School are read here. No answer
  * says who is on a list, and Pay answers for a child who is on a date as for a card that was
  * refused (what is left of a sign is in gn-orders.ts). The After School price is the one thing that
  * says a child is in After School, so it is given only when the name, the birth date, and a parent's
- * phone or email are all the ones on file. The private page works when booking is off, moves nobody,
- * and gives nothing back.
+ * phone or email are all the ones on file. The private page works when booking is off, takes nobody
+ * off, and gives nothing back. It books one thing: a date for a free credit the family has.
  */
 import { createHash } from 'node:crypto';
 import { cleanEmail, cleanName } from './events-public.ts';
 import { audit, refuseCards, type Answer } from './gn-access.ts';
 import { careOf, careVersion, missingOf, readCare, readWaiver, saysAll, waiverOf, type Care } from './gn-answers.ts';
+import { creditDate, findCredits, putOnWithCredit, type Credit } from './gn-credits.ts';
 import { lockLiveKid } from './gn-kids.ts';
 import {
   campAnswer, campClaimKey, campConfirmation, chargeCamp, isSamePress, loadCampOrder, orderPlaces, pickupWords, placeView, quoteCamp, readCampOrder, samePress, type Buyer, type CampOrder, type OrderChild, type Place,
 } from './gn-orders.ts';
 import {
-  bookingOff, bookSettings, CampRefusal, goodToKnow, loadPrices, MAX_AGE, MIN_AGE, onWebsite, owedBack, placeWords, priceOf, programsOn, refundWords, stepWords, whenWords, type BookSettings,
+  bookingOff, bookSettings, CampRefusal, goodToKnow, hasCredits, inTime, loadPrices, MAX_AGE, MIN_AGE, onWebsite, owedBack, placeWords, priceOf, programsOn, refundRules, refundText, refundWords, stepWords, whenWords, type BookSettings,
 } from './gn-prices.ts';
 import { findSessions, readSession, type Session } from './gn-sessions.ts';
 import { keepOrHold, whoCounts } from './gn-told.ts';
@@ -114,13 +116,13 @@ export function readChildren(value: unknown, today: string, options: { complete:
   return children;
 }
 
-/** Ages on the first day of each date. */
+/** Ages on the first day of each date, for the website. The desk may book a younger child: its page only says so. */
 export function checkAges(children: OrderChild[], sessions: Iterable<Session>): void {
   const all = [...sessions];
   for (const child of children.filter(one => one.birthDate)) {
     for (const session of all.filter(one => child.sessionIds.includes(one.id))) {
       const age = ageOn(child.birthDate, session.from)!, least = MIN_AGE[session.kind];
-      if (age < least) throw bad('bad_age', `${KIND_NAMES[session.kind]} is for ages ${least} and up. ${child.first} is ${age} on ${session.from === session.to ? 'that day' : 'the first day'}. Questions? Call us at ${PARTY_PHONE}.`, child.ref);
+      if (age < least) throw bad('bad_age', `${KIND_NAMES[session.kind]} is for ages ${least} and up. ${child.first} is ${age} on ${session.from === session.to ? 'that day' : 'the first day'}. Call us at ${PARTY_PHONE} or text ${PARTY_TEXT}, and we will look at it with you.`, child.ref);
     }
   }
 }
@@ -141,7 +143,7 @@ export async function campAnswers(run: () => Promise<Answer>): Promise<Answer> {
 // ---------------------------------------------------------------------------
 
 type Input = { method: string; parts: string[]; search: URLSearchParams; body: Record<string, unknown>; pool: SqlPool; env: PartyEnv; clientIp?: string; deps?: PartyDeps };
-type Ctx = Input & { today: string; deps: PartyDeps; ip: string };
+type Ctx = Input & { today: string; now: Date; deps: PartyDeps; ip: string };
 
 async function switches({ pool, env, today }: Ctx): Promise<Answer> {
   const programs: Record<string, Record<Kind, boolean>> = {};
@@ -160,7 +162,7 @@ async function open({ pool, env, today, search }: Ctx): Promise<Answer> {
     body: {
       on: kinds.length > 0, locationId, school: partyPlace(locationId).school, today,
       programs: KINDS.filter(one => !kind || one === kind).map(one => ({
-        kind: one, name: KIND_NAMES[one], on: on[one], minAge: MIN_AGE[one], maxAge: MAX_AGE, goodToKnow: goodToKnow(one),
+        kind: one, name: KIND_NAMES[one], on: on[one], minAge: MIN_AGE[one], maxAge: MAX_AGE, goodToKnow: goodToKnow(one), refundWords: refundWords(one, settings.refundDays),
         early: book.steps(locationId, one).filter(step => step.until >= today).map(step => ({ ...step, words: stepWords(step) })),
       })),
       sessions: sessions.flatMap(session => {
@@ -173,7 +175,7 @@ async function open({ pool, env, today, search }: Ctx): Promise<Answer> {
           listCents: price.listCents, priceCents: price.cents, offWords: price.words, afterSchoolCents: student.kind === 'after_school' ? student.cents : null,
         }];
       }),
-      refund: { days: settings.refundDays, words: refundWords(settings.refundDays) }, waiver: settings.waiver, ...contacts,
+      refund: { days: settings.refundDays, words: refundText(kinds.length ? kinds : [...KINDS], settings.refundDays), rules: refundRules(kinds.length ? kinds : [...KINDS], settings.refundDays) }, waiver: settings.waiver, ...contacts,
     },
   };
 }
@@ -258,16 +260,19 @@ async function familyOrder(pool: SqlPool, code: string): Promise<CampOrder> {
 }
 
 const ORDER_KIDS = `select c.*, c.id::text as id, c.birth_date::text as birth_date, c.no_allergies_on::text as no_allergies_on, c.kid_id::text as kid_id from gn_order_kids c`;
-const canAsk = (place: Place, today: string) => place.status === 'on' && place.session.from > today;
+/** A no-school day or a night moves until 24 hours before. After that there is a credit. */
+const canAsk = (place: Place, { today, now }: Pick<Ctx, 'today' | 'now'>) => place.status === 'on' && place.session.from > today && (!hasCredits(place.session.kind) || inTime(place.session, now, 0));
 
 async function familyPage(ctx: Ctx, order: CampOrder): Promise<Answer> {
-  const { pool, today, deps } = ctx;
+  const { pool, today, now, deps } = ctx;
   const places = await orderPlaces(pool, order.id), settings = await bookSettings(pool, order.locationId);
   const kids = (await pool.query(`${ORDER_KIDS} where c.order_id = $1 order by c.n`, [order.id])).rows;
   const base = await campConfirmation(pool, order, places, deps), who = await whoCounts(pool, order.id);
   // Any date of the same programs with room, on the website or not: staff look at it and call.
-  const moving = [...new Set(places.filter(place => canAsk(place, today)).map(place => place.session.kind))];
+  const moving = [...new Set(places.filter(place => canAsk(place, ctx)).map(place => place.session.kind))];
   const dates = moving.length ? (await findSessions(pool, `s.location_id = $1 and s.kind = any($2::text[]) and s.status = 'on' and d.first_day::date > $3::date`, [order.locationId, moving, today])).filter(one => one.taken < one.spots) : [];
+  const credits = (await findCredits(pool, 'c.order_item_id = any($1::uuid[])', [places.map(place => place.itemId)])).filter(credit => !credit.moneyBack || credit.state === 'used');
+  const used = await usedWith(pool, credits), openFor = await creditDates(ctx, credits);
   const asked = new Map((await findSessions(pool, 's.id = any($1::uuid[])', [places.map(place => place.asked?.sessionId).filter(Boolean)])).map(session => [session.id, session]));
   return {
     status: 200,
@@ -275,23 +280,72 @@ async function familyPage(ctx: Ctx, order: CampOrder): Promise<Answer> {
       ...base, today, waiver: settings.waiver,
       children: kids.map(kid => {
         const mine = places.filter(place => place.orderKidId === kid.id), care = careOf(kid), signed = waiverOf(kid);
-        const comes = mine.some(place => place.status === 'on');
+        const booked = credits.filter(credit => used.has(credit.usedSpotId ?? '') && mine.some(place => place.itemId === credit.itemId)), comes = mine.some(place => place.status === 'on') || booked.length > 0;
         return {
           id: kid.id, first: kid.first_name, last: kid.last_name, ...pickupWords(who.get(kid.id)?.payer !== false), answers: care, version: careVersion(care), who: { pickup: who.get(kid.id)?.pickup ?? [], mayNot: who.get(kid.id)?.mayNot ?? [], emergency: who.get(kid.id)?.emergency ?? null }, missing: comes ? missingOf(care, { needed: !!settings.waiver, signed: !!signed }) : [],
           waiver: signed ? { signedOn: chicagoToday(signed.on), signer: signed.signer } : settings.waiver ? 'needed' : 'at_desk',
-          places: mine.map(place => {
-            const to = place.asked?.sessionId ? asked.get(place.asked.sessionId) : null;
-            const back = owedBack(place.session, today, settings.refundDays, { cents: place.paidCents, wentBackCents: place.wentBackCents, usedMove: place.usedMove });
+          places: [...mine.map(place => {
+            const to = place.asked?.sessionId ? asked.get(place.asked.sessionId) : null, credit = credits.find(one => one.itemId === place.itemId);
+            const back = owedBack(place.session, now, settings.refundDays, { how: 'card', cents: place.paidCents, wentBackCents: place.wentBackCents, usedMove: place.usedMove });
             return {
-              ...placeView(place), canAskToMove: canAsk(place, today), refund: place.status === 'on' ? { daysAhead: back.daysAhead, all: back.all, words: back.words } : null,
+              ...placeView(place), canAskToMove: canAsk(place, ctx), refund: place.status === 'on' ? { daysAhead: back.daysAhead, all: back.all, credit: back.credit, words: back.words, family: back.family } : null,
+              credit: credit ? { id: credit.id, state: credit.state, words: creditWords(credit, used.get(credit.usedSpotId ?? '')) } : null,
               asked: place.asked ? { sessionId: to?.id ?? null, when: to ? placeWords(to) : null, note: place.asked.note, at: place.asked.at } : null,
             };
           }),
+          // A date that was booked with a free credit. Nothing was paid for it, so it has no item, and it can be at the other location.
+          ...booked.map(credit => {
+            const session = used.get(credit.usedSpotId!)!, back = owedBack(session, now, settings.refundDays, { how: 'credit', cents: 0, wentBackCents: 0, usedMove: false });
+            return {
+              itemId: null, creditId: credit.id, sessionId: session.id, kind: session.kind, name: session.name, when: whenWords(session), from: session.from, to: session.to, start: session.days[0].start, end: session.days[0].end, status: 'on', paidCents: 0, wentBackCents: 0,
+              withCredit: true, where: partyPlace(session.locationId).placeName, address: partyPlace(session.locationId).address, canAskToMove: false, refund: { daysAhead: back.daysAhead, all: false, credit: back.credit, words: back.words, family: back.family }, credit: null, asked: null,
+            };
+          })],
         };
       }),
+      creditDates: openFor.map(creditDate),
       moveTo: dates.map(session => ({ sessionId: session.id, kind: session.kind, name: session.name, when: whenWords(session), words: signUpWords(session.taken, session.spots).words })),
     },
   };
+}
+
+/** The date each used credit pays for, by its spot. */
+async function usedWith(pool: SqlPool, credits: Credit[]): Promise<Map<string, Session>> {
+  const rows = (await pool.query(`select id::text as id, session_id::text as session_id from gn_spots where id = any($1::uuid[]) and status = 'on'`, [credits.map(credit => credit.usedSpotId).filter(Boolean)])).rows;
+  const sessions = new Map((rows.length ? await findSessions(pool, 's.id = any($1::uuid[])', [rows.map(row => row.session_id)]) : []).map(session => [session.id, session]));
+  return new Map(rows.map(row => [String(row.id), sessions.get(row.session_id)!]));
+}
+const creditWords = (credit: Credit, on: Session | undefined): string => (credit.state === 'used' ? `The free credit for this date is used${on ? `: ${placeWords(on)}` : ''}.` : `${credit.child.split(' ')[0]} has one free ${credit.program} date. It has no end date.`);
+/** What the website books: the program is on at that location, the date is open, and it has not begun. A credit needs no card, so nothing about cards is asked. */
+async function creditRule({ pool, today }: Pick<Ctx, 'pool' | 'today'>): Promise<(session: Session) => boolean> {
+  const all = new Map(await Promise.all(GN_LOCATIONS.map(async id => [id, await bookSettings(pool, id)] as const)));
+  return session => { const settings = all.get(session.locationId)!; return settings.campsOn && settings.on[session.kind] && onWebsite(session, today); };
+}
+/** Dates at both locations for the credits nobody used yet. */
+async function creditDates(ctx: Ctx, credits: Credit[]): Promise<Session[]> {
+  const open = credits.filter(credit => credit.state === 'open'), kinds = [...new Set(open.map(credit => credit.kind))], from = new Set(open.map(credit => credit.fromSessionId));
+  if (!kinds.length) return [];
+  const may = await creditRule(ctx);
+  return (await findSessions(ctx.pool, `s.kind = any($1::text[]) and s.status = 'on' and d.first_day::date > $2::date`, [kinds, ctx.today])).filter(session => may(session) && session.taken < session.spots && !from.has(session.id));
+}
+
+const CREDIT_NO = `We could not book this date online. Your free credit is still there. Call us at ${PARTY_PHONE} or text ${PARTY_TEXT}.`;
+/** One press books one date, and the same press again changes nothing. Why a date is refused is said only when it says nothing about who is on a list. */
+async function useCredit(ctx: Ctx, order: CampOrder, creditId: string): Promise<void> {
+  const { pool, body } = ctx, sessionId = String(body.sessionId ?? '');
+  const mine = isUuid(creditId) ? (await pool.query(`select 1 from gn_credits c join gn_order_items i on i.id = c.order_item_id where c.id = $1 and i.order_id = $2`, [creditId, order.id])).rowCount : 0;
+  if (!mine) throw gone();
+  if (!isUuid(sessionId)) throw bad('no_places', 'Choose a date.');
+  const may = await creditRule(ctx);
+  try {
+    await withTx(pool, client => putOnWithCredit(client, { creditId, sessionId, by: 'Online', how: ' on the website', refuseDate: to => { if (!may(to)) throw new CampRefusal(409, 'not_open', 'This date cannot be booked any more. Your free credit is still there. Choose another date.'); } }));
+  } catch (err) {
+    if (!(err instanceof CrmError)) throw err;
+    if (err.code === 'full') throw new CampRefusal(409, 'full', 'The last spot on this date was just taken. Your free credit is still there. Choose another date.');
+    if (err.code === 'used' || err.code === 'changed') throw new CampRefusal(409, 'changed', 'This free credit was used already. Look at the dates on this page.');
+    if (err instanceof CampRefusal) throw err;
+    throw new CampRefusal(409, 'credit_no', CREDIT_NO);
+  }
 }
 
 const CHANGED = 'Somebody changed this just now. Look again, then save.';
@@ -349,7 +403,7 @@ async function askToMove(ctx: Ctx, order: CampOrder): Promise<void> {
   const { pool, body, today } = ctx;
   const place = (await orderPlaces(pool, order.id)).find(one => one.itemId === body.itemId);
   if (!place) throw gone();
-  if (!canAsk(place, today)) throw new CampRefusal(409, 'not_open', `This date cannot be moved here any more. Call us at ${PARTY_PHONE}.`, { sessionIds: [place.session.id] });
+  if (!canAsk(place, ctx)) throw new CampRefusal(409, 'not_open', `This date cannot be moved here any more. Call us at ${PARTY_PHONE}.`, { sessionIds: [place.session.id] });
   const note = readWords(body.note, 500, 'The note') || null;
   const to = body.sessionId ? await readSession(pool, String(body.sessionId)) : null;
   if (body.sessionId && (!to || to.locationId !== order.locationId || to.kind !== place.session.kind || to.status !== 'on' || to.from <= today || to.id === place.session.id)) throw new CampRefusal(409, 'not_open', 'Choose another date of the same program.', { sessionIds: [String(body.sessionId)] });
@@ -377,6 +431,13 @@ async function family(ctx: Ctx, parts: string[]): Promise<Answer> {
       throw err;
     }
   }
+  else if (what === 'credits' && parts.length === 3) {
+    try { await useCredit(ctx, order, id); } catch (err) {
+      // With the page as it is now: another date list, or the date the other parent chose.
+      if (err instanceof CampRefusal && err.status === 409) throw new CampRefusal(409, err.code, err.message, { page: (await familyPage(ctx, order)).body });
+      throw err;
+    }
+  }
   else if (what === 'waiver' && parts.length === 2) await sign(ctx, order);
   else if (what === 'move' && parts.length === 2) await askToMove(ctx, order);
   else throw gone();
@@ -394,7 +455,7 @@ async function plainly(run: () => Promise<Answer>): Promise<Answer> {
 /** `now` is only for tests around midnight. */
 export async function handleCampBook(input: Input, now = new Date()): Promise<Answer> {
   const { method, parts, pool, env } = input;
-  const ctx: Ctx = { ...input, body: isObject(input.body) ? input.body : {}, today: chicagoToday(now), deps: input.deps ?? {}, ip: String(input.clientIp || '') };
+  const ctx: Ctx = { ...input, body: isObject(input.body) ? input.body : {}, today: chicagoToday(now), now, deps: input.deps ?? {}, ip: String(input.clientIp || '') };
   const path = parts.slice(3), route = `${method} ${path[0] ?? ''}`;
   if (path[0] === 'family' && path.length > 1) return plainly(() => family(ctx, path.slice(1)));
   if (path.length === 1) {

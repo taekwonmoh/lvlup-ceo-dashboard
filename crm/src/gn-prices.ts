@@ -7,10 +7,11 @@
  * comes from the caller, so one request never sees two days around midnight.
  */
 import { createHash } from 'node:crypto';
+import { chicagoInstant, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import type { Db } from './gn-access.ts';
 import type { Session } from './gn-sessions.ts';
-import { KINDS, plusDays, type GnLocation, type Kind } from './gn-words.ts';
+import { KIND_NAMES, KINDS, plusDays, type GnLocation, type Kind } from './gn-words.ts';
 import { merchantAccountFor } from './billing.ts';
 import { takesCards, type PartyEnv } from './party-times.ts';
 import { clock, dayWords, dollars, PARTY_PHONE, PARTY_TEXT } from './party-words.ts';
@@ -29,8 +30,11 @@ export const ANY_DAY = '2000-01-01';
 export const LOWEST_CENTS = 100;
 export const HIGHEST_CENTS = 500_000;
 
-/** Summer Camp is for ages 7 and up, as goninja.net says. The course is for ages 4 and up. */
-export const MIN_AGE: Record<Kind, number> = { summer_week: 7, no_school_day: 4, parent_night_out: 4 };
+/**
+ * All three are for ages 7 and up (owner, Dec 26, 2026). The website refuses a younger child and says
+ * to call or text. The desk can always add one by hand: its pages only say that the child is younger.
+ */
+export const MIN_AGE: Record<Kind, number> = { summer_week: 7, no_school_day: 7, parent_night_out: 7 };
 export const MAX_AGE = 17;
 
 const SWITCH: Record<Kind, string> = { summer_week: 'book_weeks_on', no_school_day: 'book_days_on', parent_night_out: 'book_nights_on' };
@@ -111,26 +115,93 @@ export function whenWords(session: Pick<Session, 'from' | 'to'>): string {
 }
 export const placeWords = (session: Pick<Session, 'name' | 'from' | 'to'>) => `${session.name}, ${whenWords(session)}`;
 
-export const refundWords = (days: number) =>
-  `Take your child off ${days} or more days before the first day and you get everything back. After that there is no refund, but you can move to another date.`;
-
 const daysApart = (from: string, to: string) => Math.round((Date.parse(to + 'T12:00:00Z') - Date.parse(from + 'T12:00:00Z')) / 86_400_000);
 /** Whole calendar days in Wisconsin until the first day. Negative once it began. */
 export const daysUntil = (session: Pick<Session, 'from'>, today: string) => daysApart(today, session.from);
 
-export type OwedBack = { daysAhead: number; cents: number; all: boolean; words: string };
-/** What goes back when a child is taken off today. `paidCents` has the card fee in it. */
-export function owedBack(session: Pick<Session, 'from'>, today: string, refundDays: number, paid: { cents: number; wentBackCents: number; usedMove: boolean }, giveAll = false): OwedBack {
-  const daysAhead = daysUntil(session, today);
-  const inTime = daysAhead >= refundDays && !paid.usedMove;
-  const left = Math.max(0, paid.cents - paid.wentBackCents);
-  const cents = giveAll || inTime ? left : 0;
-  const away = daysAhead < 0 ? 'It began already.' : daysAhead === 0 ? 'It starts today.' : `It starts in ${daysAhead === 1 ? '1 day' : `${daysAhead} days`}.`;
+// ---------------------------------------------------------------------------
+// What a family gets back. Every page and every save asks owedBack, and nothing else decides it.
+// ---------------------------------------------------------------------------
+
+/** A no-school day or a night: everything back until this many hours before it starts, then a free credit until it starts. */
+export const CREDIT_HOURS = 24;
+/** Summer Camp counts days, and a late move ends the refund. The other two count hours, and have credits instead. */
+export const hasCredits = (kind: Kind) => kind !== 'summer_week';
+
+/** The rule of one program, for the family, before it pays. */
+export const refundWords = (kind: Kind, days: number): string => (hasCredits(kind)
+  ? `Cancel ${CREDIT_HOURS} hours or more before the start time and you get everything back. After that, until it starts, there is no money back, but you get one free credit for a future date of the same program. Once it has started, there is no refund and no credit.`
+  : `Take your child off ${days} or more days before the first day and you get everything back. After that there is no refund, but you can move to another date.`);
+export type RefundRule = { kinds: Kind[]; name: string; words: string };
+/** One line for each different rule of these programs: "Summer Camp", and "No School Day Camp and Parent Night Out". */
+export function refundRules(kinds: Kind[], days: number): RefundRule[] {
+  const rules: RefundRule[] = [];
+  for (const kind of KINDS.filter(one => kinds.includes(one))) {
+    const words = refundWords(kind, days), same = rules.find(rule => rule.words === words);
+    if (same) { same.kinds.push(kind); same.name += ` and ${KIND_NAMES[kind]}`; } else rules.push({ kinds: [kind], name: KIND_NAMES[kind], words });
+  }
+  return rules;
+}
+/** The same in one text, for a page that has one place for it. */
+export const refundText = (kinds: Kind[], days: number): string => { const rules = refundRules(kinds, days); return rules.length === 1 ? rules[0].words : rules.map(rule => `${rule.name}: ${rule.words}`).join(' '); };
+
+export type RuleDate = Pick<Session, 'kind' | 'from' | 'days' | 'status'>;
+/** When it starts, on the clock in Wisconsin. Without a start time it counts from the start of that day. */
+export const startsAt = (session: Pick<Session, 'from' | 'days'>): Date => chicagoInstant(session.from, session.days[0]?.start || '00:00');
+
+/** `how`: by card here, with a free credit, or in GymDesk or another way, where the CRM does not know the money. */
+export type PaidFor = { how: 'card' | 'credit' | 'elsewhere'; cents: number; wentBackCents: number; usedMove: boolean;
+  /** The money went back at the bank or in Authorize.net, and nobody said that the child still comes. */ ended?: boolean };
+export type OwedBack = {
+  daysAhead: number; cents: number; all: boolean;
+  /** The family gets one free credit, or keeps the one it used. Never together with money. */
+  credit: boolean;
+  /** For staff. */
+  words: string;
+  /** For the family, on its private page. Empty when there is nothing to say. */
+  family: string;
+};
+/** Hours until it starts, by the clock on the wall. */
+const hoursUntil = (session: RuleDate, now: Date) => (startsAt(session).getTime() - now.getTime()) / 3_600_000;
+/** Early enough for everything back. We canceled: always. */
+export const inTime = (session: RuleDate, now: Date, refundDays: number, usedMove = false): boolean => session.status === 'canceled'
+  || (hasCredits(session.kind) ? hoursUntil(session, now) >= CREDIT_HOURS : daysUntil(session, chicagoToday(now)) >= refundDays && !usedMove);
+/**
+ * What a family gets when a child is taken off now: money, a free credit, or nothing. `cents` has the
+ * card fee in it. `give` is what an owner or a manager chose instead of the rule: everything, or a credit.
+ */
+export function owedBack(session: RuleDate, now: Date, refundDays: number, paid: PaidFor, give: 'rule' | 'all' | 'credit' = 'rule'): OwedBack {
+  const daysAhead = daysUntil(session, chicagoToday(now)), left = Math.max(0, paid.cents - paid.wentBackCents), hours = hasCredits(session.kind);
+  const until = hoursUntil(session, now), begun = hours ? until <= 0 : daysAhead < 0;
+  const early = inTime(session, now, refundDays, paid.usedMove);
   const back = paid.wentBackCents ? ` ${dollars(paid.wentBackCents)} was already given back.` : '';
-  const words = giveAll || inTime ? `${away}${back} ${left ? `${paid.wentBackCents ? 'The other ' : 'All of the '}${dollars(left)} goes back.` : 'Nothing more goes back.'}`
-    : paid.usedMove ? `${away}${back} The family moved here less than ${refundDays} days before the first date, so there is no refund. They can move again.`
-    : `${away}${back} That is less than ${refundDays} days, so there is no refund. The family can move to another date.`;
-  return { daysAhead, cents, all: cents > 0, words };
+  const noTime = hours && !session.days[0]?.start && daysAhead >= 0 && session.status !== 'canceled' ? ' No start time is set, so it counts from the start of that day.' : '';
+  const away = session.status === 'canceled' ? 'We canceled this date.' : begun ? 'It began already.'
+    : hours && until < 48 ? `It starts in ${until < 1 ? 'less than 1 hour' : Math.floor(until) === 1 ? '1 hour' : `${Math.floor(until)} hours`}.`
+    : daysAhead === 0 ? 'It starts today.' : `It starts in ${daysAhead === 1 ? '1 day' : `${daysAhead} days`}.`;
+  const start = `${away}${noTime}${back}`, another = `another ${KIND_NAMES[session.kind]} date`;
+  const answer = (cents: number, credit: boolean, words: string, family: string): OwedBack => ({ daysAhead, cents, all: cents > 0, credit, words: `${start} ${words}`, family });
+  const late = `That is less than ${CREDIT_HOURS} hours, so`;
+  if (paid.how === 'credit') {
+    return give !== 'rule' || early ? answer(0, true, `The free credit comes back, for ${another}.`, `This spot was booked with a free credit. Call us ${CREDIT_HOURS} hours or more before it starts and you keep the credit.`)
+      : answer(0, false, begun ? 'The free credit is used.' : `${late} the free credit is used.`, '');
+  }
+  const elsewhere = paid.how === 'elsewhere';
+  if (give === 'all' || (give === 'rule' && early)) {
+    return elsewhere ? answer(0, false, 'The family gets the money back. It was not paid here, so give it back where it was paid.', '')
+      : answer(left, false, left ? `${paid.wentBackCents ? 'The other ' : 'All of the '}${dollars(left)} goes back.` : 'Nothing more goes back.', left ? 'If you take this off now, you get all of it back.' : '');
+  }
+  if (hours) {
+    const some = elsewhere || (left > 0 && !paid.ended);
+    if (some && (give === 'credit' || !begun)) {
+      return answer(0, true, `${give === 'credit' ? 'No' : `${late} no`} money goes back. The family gets one free credit for ${another}.`, 'It is too late for money back. Call us before it starts and you get one free credit for another date.');
+    }
+    return answer(0, false, some ? 'No money goes back, and there is no credit.' : 'Nothing more goes back.', '');
+  }
+  if (elsewhere) return answer(0, false, `That is less than ${refundDays} days, so there is no refund. The family can move to another date.`, '');
+  const move = begun ? '' : 'It is too late for money back. You can still move to another date.';
+  return paid.usedMove ? answer(0, false, `The family moved here less than ${refundDays} days before the first date, so there is no refund. They can move again.`, move)
+    : answer(0, false, `That is less than ${refundDays} days, so there is no refund. The family can move to another date.`, move);
 }
 
 /** What to know, from goninja.net. Times come from the date itself. */

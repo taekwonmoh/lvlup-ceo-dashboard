@@ -10,6 +10,9 @@ begin
   if exists (select 1 from gn_orders) then
     raise exception 'STOP: families have paid. The payments and their places must be kept.';
   end if;
+  if exists (select 1 from gn_credits) then
+    raise exception 'STOP: families have free credits. Write them down first.';
+  end if;
   if exists (select 1 from gn_settings where book_weeks_on or book_days_on or book_nights_on) then
     raise exception 'STOP: booking is on. Turn it off first.';
   end if;
@@ -18,10 +21,13 @@ begin
   end if;
 end $guard$;
 
+alter table gn_spots drop constraint if exists gn_spots_credit_chk;
+alter table gn_spots drop column if exists credit_id;
+drop table if exists gn_credits;
 alter table gn_spots drop constraint if exists gn_spots_card_chk;
 alter table gn_spots drop constraint if exists gn_spots_paid_how_check;
 alter table gn_spots add constraint gn_spots_paid_how_check check (paid_how in ('not_paid', 'gymdesk', 'other'));
-alter table gn_spots drop column if exists order_item_id, drop column if exists refund_due_cents, drop column if exists used_move, drop column if exists moved_from, drop column if exists moved_difference_cents, drop column if exists kept_back_cents;
+alter table gn_spots drop column if exists order_item_id, drop column if exists refund_due_cents, drop column if exists used_move, drop column if exists moved_from, drop column if exists moved_difference_cents, drop column if exists kept_back_cents, drop column if exists kept_price_cents;
 
 alter table gn_visits drop column if exists told_checked;
 alter table gn_kids drop column if exists taken_off;
