@@ -51,11 +51,12 @@
   function siblings(ctx, who, pack) {
     return familyOf(pack).filter(function (kid) { return kid.id !== who.id && kid.status !== 'prospect' && ctx.maySee(kid.locationId); });
   }
-  /** Everyone in the family who can be checked in now, this student first. */
+  /** Everyone in the family who can be checked in at this student's school now, this student first.
+   * A brother or sister who trains at another school keeps their own button. */
   function toCheckIn(ctx, who, pack) {
     return [{ id: who.id, name: who.name, school: who.school, status: statusOf(pack, who) }].concat(siblings(ctx, who, pack).map(function (kid) {
       return { id: kid.id, name: nameOf(kid), school: kid.locationId, status: kid.status };
-    })).filter(function (row) { return row.school && !LEFT[row.status] && row.status !== 'hold' && !root.CrmCheckIn.isIn(row.id); });
+    })).filter(function (row) { return row.school && row.school === who.school && !LEFT[row.status] && row.status !== 'hold' && !root.CrmCheckIn.isIn(row.id); });
   }
   function familyHtml(ctx, who, pack) {
     var kids = siblings(ctx, who, pack);
@@ -113,10 +114,10 @@
     });
   }
   function messagesHtml(ctx, who, pack) {
-    var esc = ctx.esc;
     return '<section id="mt-messages" data-family="' + ctx.esc((pack && pack.familyId) || '') + '">' + chatsHtml(ctx, who, pack) + '</section>';
   }
   function chatsHtml(ctx, who, pack) {
+    var esc = ctx.esc;
     var head = '<h2 id="part-messages">Messages</h2>';
     if (!ctx.can('messaging') || !ctx.openChat) return head + '<p class="quiet">Your login does not open messages.</p>';
     var reach = [];
