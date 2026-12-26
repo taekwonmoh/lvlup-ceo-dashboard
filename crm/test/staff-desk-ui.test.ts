@@ -311,7 +311,7 @@ test('a profile opened without the member list waits for the student’s own sch
     : call.path !== detail ? undefined : broken ? refuse(500, 'internal') : ok({ ...full(detail).body as object, locationId: 'verona' }));
   await page.click('class-open', { 'data-id': CLASS });
   await page.click('open-member', { 'data-id': ANA, 'data-name': 'Ana Alder' });
-  const profile = () => page.html().slice(page.html().indexOf('class="drawer"'), page.html().indexOf('roster-sheet'));
+  const profile = () => page.html().slice(page.html().indexOf('class="drawer"'));
   assert.match(profile(), /<h1>Ana Alder<\/h1>/);
   assert.doesNotMatch(profile(), /data-act="(ci-go|profile-charge|cb-book)"/);
   assert.doesNotMatch(profile(), /Waunakee/);

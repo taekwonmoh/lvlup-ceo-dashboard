@@ -103,3 +103,97 @@ test('a search that failed says so instead of "nothing matches"', async () => {
   await page.find('qqq');
   assert.match(page.text(), /The search did not load, so some people may be missing/);
 });
+
+/* ---- Back, and links ---- */
+const desks = (call: Sent) => call.path === '/v1/desk/members/' + BEN ? ok({ memberId: BEN, locationId: 'verona', profile: { status: 'hold' }, family: { members: [], guardians: [] }, contacts: [], payments: [], attendance: [] }) : undefined;
+const CLASS = '00000000-0000-4000-8000-0000000000a1';
+const EVENT = '00000000-0000-4000-8000-0000000000e1';
+const shows = (page: { html: () => string }) => ({
+  student: /class="drawer"/.test(page.html()), list: /roster-sheet/.test(page.html()), event: /event-sheet/.test(page.html()), page: /<h1>([^<]*)/.exec(page.html())?.[1],
+});
+
+test('Back walks from a student to the class list to Today', async () => {
+  const page = await desk('#today', desks);
+  const start = page.depth();
+  await page.click('class-open', { 'data-id': CLASS });
+  assert.equal(page.where(), '#class/' + CLASS);
+  await page.click('open', { 'data-id': ANA });
+  assert.equal(page.where(), '#member/' + ANA);
+  assert.deepEqual([shows(page).student, shows(page).list], [true, true]);
+  assert.ok(page.html().indexOf('roster-sheet') < page.html().indexOf('class="drawer"'), 'the student is drawn in front of the class list');
+  page.back(); await page.settle();
+  assert.deepEqual([shows(page).student, shows(page).list, page.where()], [false, true, '#class/' + CLASS]);
+  page.back(); await page.settle();
+  assert.deepEqual([shows(page).student, shows(page).list, page.depth()], [false, false, start]);
+});
+
+test('Members, a student, then Back: the same page, and X does the same as Back', async () => {
+  const page = await desk('#today');
+  await page.click('tab', { 'data-tab': 'people' });
+  assert.equal(page.where(), '#members');
+  const members = page.depth();
+  await page.click('open', { 'data-id': ANA });
+  assert.equal(page.depth(), members + 1);
+  await page.click('close');
+  assert.deepEqual([page.where(), page.depth(), shows(page).student], ['#members', members, false]);
+  await page.click('open', { 'data-id': ANA });
+  page.back(); await page.settle();
+  assert.deepEqual([page.where(), page.depth(), shows(page).student], ['#members', members, false]);
+  page.back(); await page.settle();
+  assert.match(page.html(), /class="navbtn on"[^>]*data-tab="today"|data-tab="today"[^>]*aria-current/);
+});
+
+test('typing, a filter, Find and a message add nothing to Back', async () => {
+  const page = await desk('#members');
+  const at = page.depth();
+  page.typeInto('q', 'ana'); await page.settle();
+  await page.click('filter', { 'data-id': 'hold' });
+  await page.find('ana');
+  await page.click('cmd-close');
+  await page.click('compose-open');
+  await page.click('compose-close');
+  assert.equal(page.depth(), at);
+});
+
+test('a student link opens after sign-in, and an event link too', async () => {
+  const page = await desk('#member/' + ANA);
+  assert.deepEqual([shows(page).student, page.where()], [true, '#member/' + ANA]);
+  assert.match(page.text(), /Orange Belt/);
+  await page.click('close');
+  assert.deepEqual([shows(page).student, page.where(), page.depth()], [false, '#members', 0]);
+  const event = await desk('#event/' + EVENT);
+  assert.equal(shows(event).event, true);
+  assert.match(event.text(), /Winter Camp/);
+});
+
+test('a link this login may not open says so and shows nothing else', async () => {
+  for (const id of [CAL, 'not-a-student']) for (const status of [403, 404]) {
+    const page = await desk('#member/' + id, call => call.path.startsWith('/v1/desk/members/') ? { status, body: { error: { message: 'No.' } } } : undefined);
+    const drawer = page.html().split('class="drawer"')[1].split('</nav>')[0].replace(/<svg[\s\S]*?<\/svg>/g, '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+    assert.match(drawer, /Close This student could not be opened with your login\.\s*$/);
+  }
+});
+
+test('Back after a check-in, a save and a payment page sends nothing again', async () => {
+  const page = await desk('#today', hits(ana));
+  await page.click('open', { 'data-id': ANA });
+  await page.click('ci-go', { 'data-id': ANA, 'data-name': 'Ana Alder', 'data-school': 'waunakee' });
+  await page.click('open-pos');
+  assert.equal(page.where(), '#pos');
+  const sent = page.sent.length;
+  for (let i = 0; i < 3; i += 1) { page.back(); await page.settle(); }
+  for (let i = 0; i < 3; i += 1) { page.forward(); await page.settle(); }
+  assert.equal(page.sent.length, sent);
+  assert.doesNotMatch(page.html(), /pm-sheet|mp-sheet/);
+});
+
+test('old saved links still open their pages', async () => {
+  for (const [hash, says] of [['#leads', /Members pipeline/], ['#transactions-refund', /data-view="transactions" aria-pressed="true"/], ['#radar', /Retention Radar/], ['#schedule', /Schedule/], ['#messages-history', /Messages/], ['#failed-payments', /Failed payments/]] as [string, RegExp][]) {
+    const page = await desk(hash);
+    assert.match(page.html(), says, hash);
+    assert.equal(page.where(), hash);
+    await page.click('tab', { 'data-tab': 'events' });
+    page.back(); await page.settle();
+    assert.match(page.html(), says, 'back to ' + hash);
+  }
+});

@@ -436,7 +436,6 @@
   if (location.hash === '#lobby') {
     ui.tab = 'today';
     ui.todayView = 'desk';
-    history.replaceState(null, '', '#today');
   }
 
   var startParams = new URLSearchParams(location.search);
@@ -501,6 +500,7 @@
     ui.tab = 'money';
     ui.moneyView = 'run';
   }
+  if (location.hash === '#sales-tax') { ui.tab = 'money'; ui.moneyView = 'tax'; }
   if (window.CrmPosDesk && window.CrmPosDesk.ownsHash(location.hash)) {
     window.CrmPosDesk.openHash(location.hash);
     ui.tab = 'pos';
@@ -771,11 +771,15 @@
     if (window.CrmScheduler) window.CrmScheduler.use(window.CrmScheduler.ensureState(store.scheduleState));
     if (window.CrmWaivers) window.CrmWaivers.use(window.CrmWaivers.ensureState(store.waivers));
     var keepY = ui.holdScroll ? window.scrollY : null;
-    // The drawer and the payment sheet scroll on their own, so hold those too.
-    var keepPanels = ui.holdScroll ? ['.drawer .panel', '.mp-sheet .panel', '.ipad-split-detail'].map(function (sel) {
-      var panel = document.querySelector(sel);
+    if (!nav.queued) nav.y = window.scrollY;
+    // The same student, class or event stays where it was read to. The payment sheet starts each step at its top.
+    var panelOf = { '.drawer .panel': ui.drawer, '.roster-sheet .panel': ui.classOpen, '.event-sheet .panel': ui.eventFocus,
+      '.ipad-split-detail': ui.tab === 'schedule' ? ui.classOpen : ui.drawer, '.ipad-split-master': [ui.tab, ui.peopleView, ui.pipelineBucket].join(' ') };
+    var keepPanels = Object.keys(panelOf).concat(ui.holdScroll ? ['.mp-sheet .panel'] : []).map(function (sel) {
+      var panel = panelOf[sel] === (ui.panelOf || {})[sel] ? document.querySelector(sel) : null;
       return [sel, panel ? panel.scrollTop : -1];
-    }) : [];
+    });
+    ui.panelOf = panelOf;
     document.body.setAttribute('data-layout', isIpadLandscape() ? 'ipad-land' : isIpadPortrait() ? 'ipad-port' : (mq('(max-width: 767px)') ? 'phone' : 'desktop'));
     if (liveDesk() && !liveSignedIn()) {
       document.getElementById('app').innerHTML =
@@ -796,7 +800,9 @@
       '</main></div>' +
       '<nav class="bottom staff-tabs" aria-label="Front desk">' +
       bottomNav() +
-      '</nav>' + composeFab() + moreSheet() + walkinPaymentSheet() + connectSheet() + drawer() + classRosterSheet() + eventDetailSheet() + qboDrawer() +
+      '</nav>' + composeFab() + moreSheet() + connectSheet() +
+      // From the back to the front: the class list or event, the student opened from it, then payments and messages.
+      classRosterSheet() + eventDetailSheet() + drawer() + walkinPaymentSheet() + qboDrawer() +
       (window.CrmTransactions ? window.CrmTransactions.dialog(moneyCtx()) : '') +
       (window.CrmBillingRun ? window.CrmBillingRun.dialog(moneyCtx()) : '') +
       composeSheet() +
@@ -822,6 +828,9 @@
       panel.scrollTop = row[1];
     });
     ui.holdScroll = false;
+    // Going back: the page may still be loading, so ask for the old place again until it is tall enough.
+    if (nav.wantY != null) { if (Date.now() > nav.wantUntil) nav.wantY = null; else window.scrollTo(0, nav.wantY); }
+    queueAddress();
     if (window.CrmStudio) window.CrmStudio.placeQuick();
     if (window.CrmMessageCompose) {
       window.CrmMessageCompose.trackFocus(['msg-body', 'msg-subject', 'staff-draft', 'review-message']);
@@ -853,6 +862,192 @@
         el.textContent = formatElapsed(elapsedMs(punch, Date.now()));
       }, 1000);
     }
+  }
+
+  /* ---- Back, and a link for every page, student, class and event ----
+   * go(hash) names the page. syncAddress() runs once after a tap, compares what is open now with
+   * the browser's history entry, and adds one entry when a page, a student, a class or an event
+   * was opened. Typing, filters, Find, messages and payment sheets are never in an entry, so Back
+   * cannot open one again or repeat what it did. An entry holds { page, layers, y, from }. */
+  var nav = { page: location.hash || '', now: null, y: 0, wantY: null, wantUntil: 0, queued: false, leaving: false, replace: false, skipHash: null };
+  var LAYER_HASH = /^#(class|event|member)\/([^/]+)$/;
+  try { history.scrollRestoration = 'manual'; } catch (err) { /* older browsers */ }
+
+  function go(hash, push) {
+    if (!nav.queued) nav.y = window.scrollY;
+    nav.page = hash;
+    if (push === false) nav.replace = true;
+    queueAddress();
+  }
+
+  function queueAddress() {
+    if (nav.queued) return;
+    nav.queued = true;
+    Promise.resolve().then(syncAddress);
+  }
+
+  /** The page that is showing, whichever way it was opened. */
+  function pageAddress() {
+    var said = nav.page;
+    var ours = function (desk, other) { return desk && desk.ownsHash(said) ? said : other; };
+    if (ui.tab === 'today') return ui.partyScreen ? '#parties' : '#today';
+    if (ui.tab === 'people') {
+      if (ui.peopleView === 'pipeline') return ui.pipelineBucket === 'trials' ? '#trials' : (ui.pipelineBucket || 'leads') === 'leads' ? '#leads' : '#pipeline';
+      if (ui.peopleView === 'settings') return said.indexOf('#settings') === 0 ? said : '#settings';
+      if (ui.peopleView === 'belttest') return '#testing';
+      if (!ui.peopleView || ui.peopleView === 'members') return said.indexOf('#members/') === 0 ? said : '#members';
+      return '#' + ui.peopleView;
+    }
+    if (ui.tab === 'inbox') return { family: '#inbox', history: '#messages-history', system: '#messages-system' }[ui.inboxView] || '#messages';
+    if (ui.tab === 'money') return { run: '#billing-run', transactions: '#transactions', tax: '#sales-tax', doing: '#doing' }[ui.moneyView] || '#billing';
+    if (ui.tab === 'pos') return ours(window.CrmPosDesk, '#pos');
+    if (ui.tab === 'floor') return ours(window.CrmFloorDesk, '#floor');
+    if (ui.tab === 'pulse') return ours(window.CrmPulse, '#pulse');
+    return '#' + (ui.tab || 'today');
+  }
+
+  /** What is open over the page, from the back to the front. */
+  function layersNow() {
+    return [ui.classOpen ? '#class/' + ui.classOpen : '', ui.eventFocus ? '#event/' + ui.eventFocus : '', ui.drawer ? '#member/' + ui.drawer : '', ui.waiverScreen ? '#waiver' : ''].filter(Boolean);
+  }
+
+  function entryKey(entry) { return [entry.page].concat(entry.layers).join(' '); }
+  function linkOf(entry) {
+    var links = entry.layers.filter(function (layer) { return LAYER_HASH.test(layer); });
+    return links.length ? links[links.length - 1] : entry.page;
+  }
+  function ownEntry(state) { return state && state.desk === 1 && Array.isArray(state.layers) ? state : null; }
+  function writeEntry(how, entry) {
+    nav.now = entry;
+    try { history[how](entry, '', linkOf(entry)); } catch (err) { /* file preview */ }
+  }
+
+  function syncAddress() {
+    nav.queued = false;
+    if (nav.leaving || ui.profileScreen || (liveDesk() && !liveSignedIn())) return;
+    var here = { desk: 1, page: pageAddress(), layers: layersNow(), y: 0, from: '' };
+    var was = ownEntry(history.state);
+    nav.page = here.page;
+    if (!was) { // the first page. An old saved link keeps its own words until something is opened.
+      nav.replace = false;
+      nav.now = here;
+      try { history.replaceState(here, ''); } catch (err) { /* file preview */ }
+      return;
+    }
+    if (entryKey(was) === entryKey(here)) { nav.replace = false; return; }
+    var samePage = was.page === here.page;
+    // Closing what a tap opened is the same as Back, so the two never pile up.
+    if (samePage && here.layers.length < was.layers.length && was.from === entryKey(here)) {
+      nav.leaving = true;
+      history.back();
+      return;
+    }
+    if (nav.replace || (samePage && here.layers.length < was.layers.length)) {
+      here.from = was.from;
+      here.y = was.y;
+      nav.replace = false;
+      writeEntry('replaceState', here);
+      return;
+    }
+    try { history.replaceState(Object.assign({}, was, { y: nav.y }), ''); } catch (err) { /* file preview */ }
+    here.from = entryKey(was);
+    writeEntry('pushState', here);
+    if (!samePage) { nav.wantY = null; window.scrollTo(0, 0); }
+  }
+
+  /** A form or a message that is open on top. Back closes it first and leaves the page alone. */
+  function closeTopSheet() {
+    if (document.getElementById('enroll-desk-root')) {
+      if (typeof KeyboardEvent === 'function') document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      return true;
+    }
+    var open = [].slice.call(document.querySelectorAll('.cmd-back, .sheet:not(.roster-sheet):not(.event-sheet) > .sheet-back'));
+    var top = open[open.length - 1];
+    if (!top) return false;
+    // A payment that is being sent keeps its button off, so the sheet stays until the answer.
+    if (!top.disabled) top.click();
+    return true;
+  }
+
+  function readAddress(hash) {
+    var link = LAYER_HASH.exec(hash);
+    var page = nav.now ? nav.now.page : link ? { class: '#schedule', event: '#events', member: '#members' }[link[1]] : '';
+    return { desk: 1, page: link ? page : hash || '#today', layers: link ? [hash] : [], y: 0, from: nav.now ? entryKey(nav.now) : '' };
+  }
+
+  function openLayers(layers) {
+    var want = { class: '', event: '', member: '' };
+    (layers || []).forEach(function (layer) { var part = LAYER_HASH.exec(layer); if (part) want[part[1]] = decodeURIComponent(part[2]); });
+    ui.waiverScreen = '';
+    if (ui.classOpen !== want.class) { ui.classOpen = want.class; ui.liveSessionRoster = null; if (want.class && liveSignedIn()) pullSessionRoster(want.class); }
+    if ((ui.eventFocus || '') !== want.event) { if (want.event) openEvent(want.event); else closeEvent(); }
+    if ((ui.drawer || '') !== want.member) { if (want.member) openMember(want.member); else closeMember(); }
+  }
+
+  /** Puts a page, and what was open over it, back on the screen. Nothing is sent. */
+  function showEntry(entry) {
+    var samePage = pageAddress() === entry.page && (entry.page !== '#pipeline' || ui.peopleView === 'pipeline');
+    nav.page = entry.page;
+    ui.cmdOpen = false;
+    ui.moreOpen = false;
+    if (!samePage) { ui.classOpen = ''; closeEvent(); closeMember(); ui.waiverScreen = ''; ui.partyScreen = ''; showPage(entry.page); }
+    openLayers(entry.layers);
+    if (samePage) ui.holdScroll = true;
+    else { nav.wantY = entry.y || 0; nav.wantUntil = Date.now() + 5000; }
+    render();
+  }
+
+  window.addEventListener('popstate', function () {
+    var entry = ownEntry(history.state);
+    nav.skipHash = location.hash;
+    if (nav.leaving) { // we asked for this step ourselves
+      nav.leaving = false;
+      nav.now = entry;
+      queueAddress();
+      return;
+    }
+    if (nav.now && closeTopSheet()) {
+      try { history.pushState(nav.now, '', linkOf(nav.now)); } catch (err) { /* file preview */ }
+      nav.skipHash = location.hash;
+      return;
+    }
+    if (!entry) { entry = readAddress(location.hash); try { history.replaceState(entry, ''); } catch (err) { /* file preview */ } }
+    nav.now = entry;
+    showEntry(entry);
+  });
+  ['wheel', 'touchstart', 'keydown', 'mousedown'].forEach(function (kind) {
+    document.addEventListener(kind, function () { nav.wantY = null; }, { passive: true, capture: true });
+  });
+
+  function closeMember() {
+    ui.drawer = '';
+    ui.drawerRefused = '';
+    if (window.CrmPlanChange) window.CrmPlanChange.close();
+    ui.lifeForm = '';
+    ui.incidentForm = false;
+    ui.incidentOpen = '';
+  }
+
+  /** The event's details and who is signed up. A link can arrive before the events do. */
+  function openEvent(id) {
+    openEventEditor(id, true);
+    ui.eventFocus = id;
+    ui.rosterAdd = '';
+    var row = catalogEvents().filter(function (item) { return item.id === id; })[0];
+    ui.eventWaiting = row ? '' : id;
+    if (!row) return;
+    if (rosterUsesLiveApi(row)) setRosterLoadState(id, 'loading', '');
+    render();
+    loadLiveEventRoster(id);
+  }
+
+  function closeEvent() {
+    if (!ui.eventFocus) return;
+    ui.eventFocus = '';
+    ui.eventEditor = '';
+    ui.eventWaiting = '';
+    ui.rosterAdd = '';
+    closeMove();
   }
 
   function checkInCtx() {
@@ -891,6 +1086,7 @@
   /** The profile opens over the page it was tapped on. A student outside the loaded list still
    * opens. Their school stays blank until the row or the server says it: a wrong one would send
    * their check-in or payment to the wrong school. */
+  var STUDENT_ID = /^[0-9a-f]{8}-[0-9a-f-]{27}$/i;
   function openMember(id, row) {
     if (!id) return;
     if (liveDesk() && !findPerson(id)) {
@@ -898,6 +1094,7 @@
       ui.knownPeople[id] = Object.assign(mapMember({ id: id, name: (row && row.getAttribute('data-name')) || 'Student' }), { school: (row && row.getAttribute('data-school')) || '' });
     }
     ui.drawer = id;
+    ui.drawerRefused = liveDesk() && !STUDENT_ID.test(id) ? id : '';
     ui.waiverScreen = ''; // The sign page is about one student. Another profile closes it.
     ui.leadPick = '';
     ui.holdScroll = true;
@@ -913,6 +1110,7 @@
     ui.notesError = '';
     var opened = findPerson(ui.drawer);
     render();
+    if (ui.drawerRefused) return;
     loadMemberNotes(opened);
     loadBlackBeltCard(opened);
     loadMemberDesk(opened);
@@ -1018,7 +1216,7 @@
       prettyDate: rules.prettyDate,
       prettyTime: rules.prettyTime,
       replaceHash: function (hash) {
-        try { history.replaceState(null, '', hash); } catch (err) { /* file preview */ }
+        go(hash);
       },
     };
   }
@@ -1401,12 +1599,10 @@
     return '<div class="cmd-layer"><button type="button" class="cmd-back" data-act="cmd-close" aria-label="Close search"></button><div class="cmd-panel" role="dialog" aria-modal="true" aria-label="Search"><div class="cmd-top"><label for="cmd-q">Find a student or a page</label><button type="button" class="textbtn" data-act="cmd-close">Close</button></div><input id="cmd-q" value="' + esc(ui.cmdQuery || '') + '" placeholder="' + (liveDesk() ? 'Name, phone, or page' : 'Riley, Schedule, Pro Shop') + '" autocomplete="off" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="cmd-list" aria-activedescendant="cmd-row-' + (ui.cmdActive || 0) + '">' + checkInCard('find') + rosterFailed + '<div class="cmd-list" id="cmd-list" role="listbox" aria-label="Results">' + list + '</div><p class="meta cmd-hint">Enter opens the student. Esc closes.</p></div></div>';
   }
 
+  /** From Find, the student opens over the page you are on, so Back returns to it. */
   function goMember(id) {
     ui.cmdOpen = false;
-    ui.tab = 'people';
-    ui.peopleView = 'members';
     ui.profileScreen = '';
-    try { history.replaceState(null, '', '#members'); } catch (err) { /* file preview */ }
     openMember(id);
   }
 
@@ -1466,7 +1662,7 @@
       ui.tab = 'people';
       ui.peopleView = 'settings';
       if (settingsDesk()) settingsDesk().open(ui); else pullAdmin();
-      try { history.replaceState(null, '', '#settings'); } catch (err) { /* file preview */ }
+      go('#settings');
       render();
       return;
     }
@@ -1485,7 +1681,7 @@
       if (window.CrmBillingRun) window.CrmBillingRun.reload();
     }
     if (ui.tab === 'pulse' && window.CrmPulse) window.CrmPulse.openHash('#pulse');
-    try { if (item.hash) history.replaceState(null, '', item.hash); } catch (err) { /* file preview */ }
+    if (item.hash) go(item.hash);
     render();
   }
 
@@ -2304,10 +2500,10 @@
       ui.pipelineLive = null;
       ui.pipelineCountAsked = true;
       pullPipeline();
-      try { history.replaceState(null, '', stage === 'trials' ? '#trials' : stage === 'leads' ? '#leads' : '#pipeline'); } catch (err) { /* file preview */ }
+      go(stage === 'trials' ? '#trials' : stage === 'leads' ? '#leads' : '#pipeline');
     } else {
       ui.peopleView = 'members';
-      try { history.replaceState(null, '', '#members'); } catch (err) { /* file preview */ }
+      go('#members');
     }
     render();
   }
@@ -3926,6 +4122,14 @@
     ui.memberDesk = ui.memberDesk || {};
     uiLib.api('/v1/desk/members/' + encodeURIComponent(who.id)).then(function (res) {
       if (ui.drawer !== who.id) return;
+      // A link to someone this login may not see. The server decides, and nothing about them is shown.
+      if ((res.status === 403 || res.status === 404) && !(ui.liveMembers || []).some(function (row) { return row.id === who.id; })) {
+        ui.drawerRefused = who.id;
+        ui.holdScroll = true;
+        render();
+        return;
+      }
+      ui.drawerRefused = '';
       ui.memberDeskError = res.ok && res.body ? '' : 'This student’s details did not load.' + (res.offline ? ' The CRM did not answer.' : '');
       if (ui.memberDeskError) { ui.holdScroll = true; render(); return; }
       ui.memberDesk[who.id] = res.body;
@@ -3974,6 +4178,7 @@
   function drawerInner() {
     if (!ui.drawer) return '';
     var who = findPerson(ui.drawer);
+    if (ui.drawerRefused === ui.drawer) return '<div class="sheet-pin"><span></span><button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button></div><p class="empty-state" role="alert">This student could not be opened with your login.</p>';
     if (liveDesk()) return liveDrawerInner(who);
     if (!who.note && !notesFor(who)) who.note = who.live ? 'No pinned note yet.' : 'No note yet.';
     who.stripes = who.stripes || 0;
@@ -7056,7 +7261,7 @@
     ui.drawer = '';
     ui.profileScreen = '';
     var hash = ui.inboxView === 'family' ? '#inbox' : (ui.inboxView === 'history' ? '#messages-history' : (ui.inboxView === 'system' ? '#messages-system' : '#messages'));
-    try { history.replaceState(null, '', hash); } catch (err) { /* file preview */ }
+    go(hash);
     pullInbox();
     render();
   }
@@ -7576,6 +7781,7 @@
         ui.liveEvents = res.body.events;
         ui.payOnlineSchools = res.body.payOnlineSchools || [];
         ui.liveEventsError = '';
+        if (ui.eventWaiting) openEvent(ui.eventWaiting);
         render();
       } else if (liveDesk()) {
         ui.liveEventsError = res.offline
@@ -10206,10 +10412,8 @@
       return;
     }
     if (act === 'event-close') {
-      ui.eventFocus = '';
-      ui.eventEditor = '';
-      ui.rosterAdd = '';
-      closeMove();
+      closeEvent();
+      ui.holdScroll = true;
       render();
       return;
     }
@@ -10230,7 +10434,7 @@
     if (act === 'today-view') {
       var nextView = el.getAttribute('data-view');
       ui.todayView = nextView === 'tasks' ? 'tasks' : 'desk';
-      history.replaceState(null, '', ui.todayView === 'tasks' ? '#tasks' : '#today');
+      go(ui.todayView === 'tasks' ? '#tasks' : '#today');
       render();
       return;
     }
@@ -10243,7 +10447,7 @@
       ui.peopleView = 'metrics';
       var chosen = el.getAttribute('data-school');
       if (chosen) applyScope(chosen, false);
-      history.replaceState(null, '', '#metrics');
+      go('#metrics');
       return;
     }
     if (act === 'metrics-ask' || act === 'metrics-ask-go') {
@@ -10267,17 +10471,17 @@
         ui.hqDetail = '';
         if (pv === 'pipeline') {
           var pipeHash = ui.pipelineBucket === 'trials' ? '#trials' : ((ui.pipelineBucket || 'leads') === 'leads' ? '#leads' : '#pipeline');
-          try { history.replaceState(null, '', pipeHash); } catch (err) { /* file preview */ }
+          go(pipeHash);
           pullPipeline();
         }
         else if (pv === 'ads') pullAds();
         else if (pv === 'social') pullSocial();
         else if (pv === 'legacy') {
-          try { history.replaceState(null, '', '#legacy'); } catch (err) { /* file preview */ }
+          go('#legacy');
         }
         else if (pv === 'settings') {
           if (settingsDesk()) settingsDesk().open(ui); else pullAdmin();
-          try { history.replaceState(null, '', '#settings'); } catch (err) { /* file preview */ }
+          go('#settings');
         }
         else if (pv === 'audience') {
           openMessagesHub('compose');
@@ -10294,7 +10498,7 @@
       Object.keys(SETTINGS_HASH).forEach(function (hash) {
         if (SETTINGS_HASH[hash] === nextTab) settingsHash = hash;
       });
-      try { history.replaceState(null, '', settingsHash); } catch (err) { /* file preview */ }
+      go(settingsHash);
       render();
       return;
     }
@@ -10370,7 +10574,7 @@
       ui.pipelineBucket = el.getAttribute('data-bucket') || 'leads';
       ui.pipelineLive = null;
       var bucketHash = ui.pipelineBucket === 'trials' ? '#trials' : (ui.pipelineBucket === 'leads' ? '#leads' : '#pipeline');
-      try { history.replaceState(null, '', bucketHash); } catch (err) { /* file preview */ }
+      go(bucketHash);
       pullPipeline();
       render();
       return;
@@ -10729,7 +10933,7 @@
       var posTab = el.getAttribute('data-pos-tab') || 'register';
       if (window.CrmPosDesk) window.CrmPosDesk.openTab(posTab);
       var posHash = posTab === 'inventory' ? '#inventory' : (posTab === 'fulfillment' ? '#fulfillment' : '#pos');
-      try { history.replaceState(null, '', posHash); } catch (err) { /* file preview */ }
+      go(posHash);
       render();
       return;
     }
@@ -10792,7 +10996,7 @@
         if (center()) { tabHash.inbox = '#messages-history'; if (ui.center) ui.center.open = null; pullInbox(); }
       }
       if (tabHash[ui.tab]) {
-        try { history.replaceState(null, '', tabHash[ui.tab]); } catch (err) { /* file preview */ }
+        go(tabHash[ui.tab]);
       }
       if (ui.tab === 'pulse' && window.CrmPulse) window.CrmPulse.openHash('#pulse');
       if (ui.tab === 'radar' && window.CrmRetentionRadar) window.CrmRetentionRadar.pull(radarCtx());
@@ -10809,7 +11013,7 @@
       ui.tab = 'people';
       ui.peopleView = 'metrics';
       var opened = el.getAttribute('data-school');
-      history.replaceState(null, '', '#metrics');
+      go('#metrics');
       if (opened) applyScope(opened, false);
       else render();
       return;
@@ -10881,7 +11085,7 @@
       pullLiveLeads();
       return;
     }
-    if (act === 'close') { ui.drawer = ''; if (window.CrmPlanChange) window.CrmPlanChange.close(); ui.lifeForm = ''; ui.incidentForm = false; ui.incidentOpen = ''; render(); return; }
+    if (act === 'close') { closeMember(); ui.holdScroll = true; render(); return; }
     if (act === 'life-plans') { ui.transferDraft = readTransfer(); pullTransferPlans(ui.transferDraft.locationId, el.getAttribute('data-old') === '1'); ui.holdScroll = true; render(); return; }
     if (act === 'life-open') { ui.transferDraft = null; ui.transferPlans = null; ui.lifeForm = el.getAttribute('data-form') || ''; ui.holdScroll = true; render(); return; }
     if (act === 'life-cancel') { ui.lifeForm = ''; ui.holdScroll = true; render(); return; }
@@ -11114,7 +11318,7 @@
       ui.inboxView = (nextInbox === 'history' || nextInbox === 'system' || nextInbox === 'compose') ? nextInbox : 'family';
       pullInbox();
       var inboxHash = ui.inboxView === 'family' ? '#inbox' : (ui.inboxView === 'history' ? '#messages-history' : (ui.inboxView === 'system' ? '#messages-system' : '#messages'));
-      try { history.replaceState(null, '', inboxHash); } catch (err) { /* file preview */ }
+      go(inboxHash);
       render();
       return;
     }
@@ -11155,7 +11359,7 @@
       ui.tab = 'shift';
       ui.moreOpen = false;
       ui.drawer = '';
-      history.replaceState(null, '', '#shift');
+      go('#shift');
       render();
       if (el.getAttribute('data-focus') === 'time') {
         var timeCard = document.getElementById('have-time');
@@ -11178,7 +11382,7 @@
       render();
       return;
     }
-    if (act === 'class-close') { ui.classOpen = ''; ui.liveSessionRoster = null; render(); return; }
+    if (act === 'class-close') { ui.classOpen = ''; ui.liveSessionRoster = null; ui.holdScroll = true; render(); return; }
     if (act === 'log-cat') { ui.logCategory = el.getAttribute('data-id') || 'other'; render(); return; }
     if (act === 'log-min') { ui.logMinutes = Number(el.getAttribute('data-min')) || 15; render(); return; }
     if (act === 'log-save') { saveWorkLog(); return; }
@@ -12313,6 +12517,9 @@
     if (ui.peopleView === 'pipeline') pullPipeline();
     if (ui.peopleView === 'ads') pullAds();
     if (ui.peopleView === 'social') pullSocial();
+    // A link opened these before the sign-in was back.
+    if (ui.classOpen) pullSessionRoster(ui.classOpen);
+    if (ui.drawer && !(ui.memberDesk || {})[ui.drawer]) openMember(ui.drawer);
   }
 
   function pullTuition() {
@@ -12914,7 +13121,15 @@
     }
   });
   window.addEventListener('hashchange', function () {
-    var hash = location.hash;
+    // popstate has already shown this one.
+    if (nav.skipHash === location.hash) { nav.skipHash = null; return; }
+    if (ownEntry(history.state) || LAYER_HASH.test(location.hash)) { showEntry(ownEntry(history.state) || readAddress(location.hash)); return; }
+    showPage(location.hash);
+    render();
+  });
+  /** Turns an address into the page it names. It draws the page, and changes nothing else. */
+  function showPage(hash) {
+    nav.page = hash;
     var opened = profileBoot();
     if (opened) {
       ui.tab = 'people';
@@ -12939,6 +13154,8 @@
       ui.pipelineBucket = hash === '#trials' ? 'trials' : 'leads';
       ui.drawer = '';
       ui.moreOpen = false;
+      ui.pipelineLive = null;
+      pullPipeline();
       render();
       return;
     }
@@ -12947,6 +13164,8 @@
       ui.tab = 'people';
       ui.peopleView = PEOPLE_HASH[hash] || hash.slice(1);
       ui.drawer = '';
+      if (hash === '#pipeline') { ui.pipelineLive = null; pullPipeline(); }
+      if (hash === '#ads') pullAds();
       render();
       return;
     }
@@ -12956,6 +13175,17 @@
       render();
       return;
     }
+    if (hash.indexOf('#members/') === 0) { ui.tab = 'people'; ui.peopleView = 'members'; ui.moreOpen = false; render(); return; }
+    if (hash === '#radar' || hash === '#retention') {
+      ui.tab = 'radar';
+      ui.moreOpen = false;
+      if (window.CrmRetentionRadar) window.CrmRetentionRadar.pull(radarCtx());
+      render();
+      return;
+    }
+    if (hash === '#private-lessons') { ui.tab = 'private-lessons'; ui.moreOpen = false; pullPrivateLessons(); render(); return; }
+    if (hash === '#parties') { ui.tab = 'today'; ui.partyScreen = 'list'; render(); return; }
+    if (hash === '#sales-tax') { ui.tab = 'money'; ui.moneyView = 'tax'; ui.moreOpen = false; render(); return; }
     if (hash === '#schedule') { ui.tab = 'schedule'; ui.moreOpen = false; render(); return; }
     if (hash === '#events') { ui.tab = 'events'; ui.moreOpen = false; render(); return; }
     if (hash === '#inbox' || hash === '#messages' || hash === '#compose' || hash === '#audience' || hash === '#messages-history' || hash === '#messages-system') {
@@ -12971,7 +13201,7 @@
     }
     if (hash === '#billing' || hash === '#money' || hash === '#transactions' || hash === '#transactions-refund') {
       ui.tab = 'money';
-      ui.moneyView = hash === '#transactions' || hash === '#transactions-refund' ? 'transactions' : (ui.moneyView || 'billing');
+      ui.moneyView = hash === '#transactions' || hash === '#transactions-refund' ? 'transactions' : 'billing';
       ui.moreOpen = false;
       render();
       return;
@@ -13030,10 +13260,9 @@
     if (hash === '#lobby') {
       ui.tab = 'today';
       ui.todayView = 'desk';
-      history.replaceState(null, '', '#today');
       render();
     }
-  });
+  }
   window.addEventListener('storage', function () { store = uiLib.load(); render(); });
   var layoutTick = 0;
   window.addEventListener('resize', function () {
@@ -13049,6 +13278,12 @@
   setInterval(function () {
     if (center() && !document.hidden) center().poll(centerCtx());
   }, 45000);
+  // A link to a student, a class or an event, or a reload while one was open. It loads after sign-in.
+  var bootEntry = ownEntry(history.state) || (LAYER_HASH.test(location.hash) ? readAddress(location.hash) : null);
+  if (bootEntry && bootEntry.layers.length) {
+    showPage(bootEntry.page);
+    openLayers(bootEntry.layers);
+  }
   var bootSignedIn = liveSignedIn();
   if (uiLib.dataMode() === 'live') pullLive();
   render();
