@@ -1,6 +1,7 @@
 /** The register always says who is paying and with what, and never starts on cash. Invented people. Nothing is charged. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { CAP, NEW, PAT, SAM, register } from './pos-register-harness.ts';
 
 const start = async (over = {}) => { const desk = register(over); desk.desk.openTab('register'); await desk.draw(); return desk; };
@@ -72,4 +73,18 @@ test('nothing is taken before somebody says who is paying and how', async () => 
   desk.tap('pos-checkout');
   assert.match(await desk.draw(), /Choose how they are paying first\./);
   assert.equal(desk.calls.length, 0);
+});
+
+test('the name is at the top of the cart at every width, and the register opens at the top of the page', async () => {
+  const desk = register();
+  desk.desk.startCharge(SAM, 'waunakee');
+  desk.desk.openTab('register');
+  const html = await desk.draw();
+  assert.match(html, /id="pos-cart">[\s\S]*class="pos-cart-for">Sam Sample<[\s\S]*class="pos-who-in"><div class="pos-who"><p>Paying: <strong>Sam Sample<\/strong>, Visa ending 1111/);
+  assert.deepEqual(desk.scrolled, [0]);
+  await desk.draw();
+  assert.deepEqual(desk.scrolled, [0], 'only when it is opened');
+  const css = readFileSync(new URL('../ui/pos-card.css', import.meta.url), 'utf8');
+  assert.doesNotMatch(css, /[^{}]*pos-who-in\s*(,[^{}]*)?\{\s*display:\s*none/);
+  assert.match(css, /\.pos-who-in \{ position: sticky/);
 });

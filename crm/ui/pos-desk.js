@@ -119,6 +119,8 @@
   var cartOpen = false;
   /** The cart comes to $0.00, so there is no card to ask for. Set on every draw. */
   var nothingDue = false;
+  /** The register was just opened, so the page starts at the top, where it says who is paying. */
+  var toTop = false;
   /** The item whose sizes are showing, and the size staff tapped that has none left. */
   var sizesFor = '';
   var noneLeft = '';
@@ -252,6 +254,7 @@
   /** Somebody opened the register. An unfinished cart waits for an answer. Anything else starts empty. */
   function arrive() {
     arrived = true;
+    toTop = true;
     if (filledIn) { filledIn = false; return; }
     if (waiting()) return;
     if (cart.length) { askResume = true; return; }
@@ -284,6 +287,8 @@
     if (away && !arrived) arrive();
     arrived = false;
     filledIn = false;
+    if (toTop && root.scrollTo) Promise.resolve().then(function () { root.scrollTo(0, 0); });
+    toTop = false;
   }
 
   if (typeof document !== 'undefined' && document.addEventListener) {
@@ -828,12 +833,18 @@
     return '<span>' + html.split(words).join('<span data-pc-name>' + words + '</span>') + '</span>';
   }
 
+  /** The name of whoever pays, or '' while nobody is chosen. */
+  function whoName(ctx) {
+    if (sent && waiting()) return sent.payer.name;
+    var row = buyerRow(ctx);
+    return row ? row.first + ' ' + row.last : buyer.kind === 'guest' ? (due && due.who) || 'Walk-in' : buyer.kind === 'member' ? 'Student' : '';
+  }
+
   /** Who is paying, and with what. Always the first thing on the register, and at the top of the open cart sheet. */
   function whoLine(ctx) {
     var esc = ctx.esc;
     var stop = saleBusy ? ' disabled' : '';
-    var row = buyerRow(ctx);
-    var name = sent && waiting() ? sent.payer.name : row ? row.first + ' ' + row.last : buyer.kind === 'guest' ? (due && due.who) || 'Walk-in' : buyer.kind === 'member' ? 'Student' : '';
+    var name = whoName(ctx);
     var walkIn = '<button type="button" class="big" data-act="pos-guest"' + stop + '>Walk-in</button>';
     var bar = name
       ? '<div class="pos-who"><p>Paying: <strong>' + esc(name) + '</strong>' + (payingWith() ? ', ' + withCardName(ctx, payingWith()) : '') + '</p>' +
@@ -1184,7 +1195,7 @@
         '<button type="button" class="big primary" data-act="pos-checkout"' + (saleBusy ? ' disabled' : '') + '>' + withCardName(ctx, checkoutLabel(ctx, schoolId, sale.total)) + '</button>';
     }
     return '<div class="pos-side' + (cartOpen ? ' open' : '') + '"><button type="button" class="pos-scrim" data-act="pos-cart-close" aria-label="Close the cart"></button>' +
-      '<div class="card pos-cart" id="pos-cart"><div class="pos-cart-head"><h2>' + (due ? 'Payment' : miscOpen ? 'Other charge' : receipt && !lines.length ? 'Done' : 'Cart') + '</h2>' + justAdded() +
+      '<div class="card pos-cart" id="pos-cart"><div class="pos-cart-head"><h2>' + (due ? 'Payment' : miscOpen ? 'Other charge' : receipt && !lines.length ? 'Done' : 'Cart') + '</h2>' + (receipt && !lines.length ? '' : '<span class="pos-cart-for">' + esc(whoName(ctx)) + '</span>') + justAdded() +
       (started && !waiting() && !(receipt && !lines.length) ? '<button type="button" class="textbtn" data-act="pos-new-sale">New sale</button>' : '') +
       '<button type="button" class="textbtn pos-cart-close" data-act="pos-cart-close">Close</button></div>' +
       (receipt && !lines.length ? '' : '<div class="pos-who-in">' + whoLine(ctx) + '</div>') + (cartOpen ? finderHtml(ctx) : '') + body +

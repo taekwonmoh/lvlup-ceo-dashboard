@@ -52,12 +52,15 @@ body[data-app="staff"] .pos-none .big { width: auto; margin: 0; padding: 8px 16p
 .pos-cart-head { display: flex; align-items: center; gap: 6px 14px; margin-bottom: 6px; }
 .pos-cart-head h2 { margin: 0; }
 .pos-cart-head .textbtn { min-height: 44px; }
-.pos-cart-head h2 + .textbtn, .pos-cart-head .pos-added + .textbtn { margin-left: auto; }
+.pos-cart-head h2 + .textbtn, .pos-cart-head .pos-added + .textbtn, .pos-cart-for + .textbtn { margin-left: auto; }
+.pos-cart-for { min-width: 0; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.pos-cart-head .textbtn { flex: none; }
 body[data-app="staff"] .pos-cart .pos-line { padding: 6px 0; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; }
 .pos-cart .pos-line > div:nth-child(2) { font-variant-numeric: tabular-nums; }
 .pos-cart .pos-line .textbtn { min-height: 44px; }
 .pos-cart .pos-line > div:last-child { grid-column: 2 / -1; }
 .pos-cart .pos-line + .split { margin-top: 12px; }
+.pos-cart-head h2, .pos-cart-for { line-height: 24px; }
 body[data-app="staff"] .pos-cart .pos-total { margin: 12px 0; padding: 12px 0 0; border: 0; border-top: 1px solid var(--line); background: transparent; font-size: 17px; }
 .pos-cart .pos-total strong { font-variant-numeric: tabular-nums; }
 body[data-app="staff"] .pos-cart > .big { margin-top: 10px; }
@@ -76,7 +79,13 @@ body[data-app="staff"] .pos-cart > .big.primary { position: sticky; bottom: 0; z
   .pos-side { position: sticky; top: 120px; }
   /* Short enough that the charge button is on the screen before anybody scrolls, also on an iPad held sideways. */
   .pos-side .pos-cart { max-height: max(420px, calc(100vh - 256px)); max-height: max(420px, calc(100dvh - 256px)); overflow-y: auto; margin: 0; }
-  .pos-scrim, .pos-bar, .pos-cart-close, .pos-who-in { display: none; }
+  .pos-scrim, .pos-bar, .pos-cart-close, .pos-cart-for { display: none; }
+  /* The bar over the items has the buttons. This one says who pays, right over what they pay, and stays when the page or the cart is scrolled. */
+  body[data-app="staff"] .pos-side .pos-cart { padding: 12px 16px 14px; }
+  .pos-who-in { position: sticky; top: -12px; z-index: 2; margin: 0 -16px 6px; padding: 10px 16px 6px; background: var(--card); }
+  .pos-who-in .pos-who { margin: 0; padding: 10px 14px; border-radius: 12px; background: var(--accent-soft); border-color: transparent; }
+  .pos-who-in .pos-who.is-empty { background: var(--warn-bg); }
+  .pos-who-in .pos-who-acts { display: none; }
 }
 
 @media (max-width: 999px) {
