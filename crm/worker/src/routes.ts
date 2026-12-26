@@ -1144,10 +1144,10 @@ export async function dispatchCrm(input: {
       return await handlePublicEnrollAccept({ search: url.searchParams, pool: pool as unknown as SqlPool, env });
     }
     if (isPublicEnrollQuotePath(method, parts)) {
-      return await handlePublicEnrollQuote({ body: await readJson(), pool: pool as unknown as SqlPool, env, clientIp: input.clientIp });
+      return await handlePublicEnrollQuote({ body: await readJson(), pool: pool as unknown as SqlPool, env, clientIp: input.clientIp, authorization: input.authorization, verifySession: input.authorization ? signIn : undefined });
     }
     if (isPublicEnrollCheckoutPath(method, parts)) {
-      return await handlePublicEnrollCheckout({ body: await readJson(), pool: pool as unknown as SqlPool, env, clientIp: input.clientIp });
+      return await handlePublicEnrollCheckout({ body: await readJson(), pool: pool as unknown as SqlPool, env, clientIp: input.clientIp, userAgent: input.userAgent, authorization: input.authorization, verifySession: input.authorization ? signIn : undefined });
     }
     if (isPublicEnrollWaiverPath(method, parts)) {
       return await handlePublicEnrollWaiver({ search: url.searchParams, pool: pool as unknown as SqlPool });

@@ -64,7 +64,7 @@ function pool(opts: { introOn?: boolean; coupon?: boolean; checkoutOn?: boolean;
           rowCount: 1,
         };
       }
-      if (/from guardians/i.test(sql)) return { rows: opts.familyEmail ? [{ family_id: 'existing-family' }] : [], rowCount: opts.familyEmail ? 1 : 0 };
+      if (/from guardians/i.test(sql)) return { rows: opts.familyEmail ? [{ family_id: 'existing-family', memberships: 1 }] : [], rowCount: opts.familyEmail ? 1 : 0 };
       if (/from waiver_templates/i.test(sql)) {
         const body = opts.exampleWaiver
           ? 'Sample LVLUP membership waiver for the student. This is the sample wording.'
@@ -135,7 +135,7 @@ test('a coupon reduces the catalog price, and an unknown code is refused', async
 const checkoutBody = {
   school: 'waunakee', planId: PLAN.id, email: 'pat@example.test', guardianName: 'Pat Vale', childName: 'Ivy Vale', childAge: '8',
   birthDate: '2018-01-01', displayedListCents: 22400,
-  waiver: { agreed: true, signature: 'Pat Vale', guardianName: 'Pat Vale', relationship: 'Parent', versionId: 'waiver-v3' },
+  waiver: { agreed: true, signature: 'Pat Vale', guardianName: 'Pat Vale', relationship: 'Parent', versionId: 'waiver-v3', drawnSignature: 'drawn:10,10,20,20' },
   opaqueData: { dataDescriptor: 'COMMON.ACCEPT.INAPP.PAYMENT', dataValue: 'sandbox-opaque-token-value' },
 };
 
@@ -166,7 +166,7 @@ test('checkout stays off, refuses a card number, and never charges', async () =>
 });
 
 test('a successful checkout bills the next period and records the ledger', async () => {
-  const seen: { nextBill?: string; paidThrough?: string; firstBill?: string; ledger?: boolean } = {};
+  const seen: { nextBill?: string; paidThrough?: string; firstBill?: string; ledger?: boolean; signed?: boolean } = {};
   const open = await handlePublicEnrollCheckout({
     pool: checkoutPool({ seen }),
     env: { AUTHORIZENET_MODE: 'sandbox', BILLING_CHARGES_ENABLED: '1' },
@@ -181,6 +181,49 @@ test('a successful checkout bills the next period and records the ledger', async
   assert.equal(seen.paidThrough, dates.paidThroughOn);
   assert.equal(seen.firstBill, dates.nextBillOn);
   assert.equal(seen.ledger, true);
+  assert.equal(seen.signed, true);
+});
+
+test('a held payment is unclear, keeps the transaction id, and blocks another charge', async () => {
+  const saved: { transactionId?: string; status?: string } = {};
+  const held = await handlePublicEnrollCheckout({
+    pool: checkoutPool({ saved }),
+    env: { AUTHORIZENET_MODE: 'sandbox', BILLING_CHARGES_ENABLED: '1' },
+    vault: async () => ({ created: true, mode: 'sandbox', customerProfileId: '111', customerPaymentProfileId: '222', duplicate: false, messages: [], raw: {} }),
+    charge: async () => { throw new CrmError(402, 'charge_error', 'Held for review', { responseCode: '4', transactionId: 'txn-hold' }); },
+    body: { ...checkoutBody, idempotencyKey: 'checkout-hold' },
+  });
+  assert.equal(held.status, 202);
+  assert.equal((held.body as { unclear: boolean }).unclear, true);
+  assert.equal(saved.status, 'unclear');
+  assert.equal(saved.transactionId, 'txn-hold');
+  await assert.rejects(
+    () => handlePublicEnrollCheckout({
+      pool: checkoutPool({ openCheckout: true }),
+      env: { BILLING_CHARGES_ENABLED: '1' },
+      body: { ...checkoutBody, idempotencyKey: 'checkout-second-tab' },
+    }),
+    (err: unknown) => err instanceof CrmError && err.code === 'checkout_open',
+  );
+});
+
+test('paused or off tuition billing refuses the charge', async () => {
+  await assert.rejects(
+    () => handlePublicEnrollCheckout({
+      pool: checkoutPool({ paused: true }),
+      env: { BILLING_CHARGES_ENABLED: '1' },
+      body: { ...checkoutBody, idempotencyKey: 'checkout-paused' },
+    }),
+    (err: unknown) => err instanceof CrmError && err.code === 'school_paused',
+  );
+  await assert.rejects(
+    () => handlePublicEnrollCheckout({
+      pool: checkoutPool({ tuitionOff: true }),
+      env: { BILLING_CHARGES_ENABLED: '1' },
+      body: { ...checkoutBody, idempotencyKey: 'checkout-tuition-off' },
+    }),
+    (err: unknown) => err instanceof CrmError && err.code === 'tuition_billing_off',
+  );
 });
 
 test('a decline can be retried, and an unclear timeout cannot', async () => {
@@ -298,7 +341,7 @@ test('an existing family email is refused and the sample waiver is refused', asy
   );
 });
 
-function checkoutPool(opts: { seen?: { nextBill?: string; paidThrough?: string; firstBill?: string; ledger?: boolean }; failMembership?: boolean; saved?: { transactionId?: string; status?: string }; familyEmail?: boolean; exampleWaiver?: boolean; waiverRows?: Array<Record<string, unknown>> } = {}) {
+function checkoutPool(opts: { seen?: { nextBill?: string; paidThrough?: string; firstBill?: string; ledger?: boolean; signed?: boolean }; failMembership?: boolean; saved?: { transactionId?: string; status?: string }; familyEmail?: boolean; exampleWaiver?: boolean; waiverRows?: Array<Record<string, unknown>>; tuitionOff?: boolean; paused?: boolean; openCheckout?: boolean } = {}) {
   const rows = new Map<string, { status: string; response: unknown; transaction_id?: string | null }>();
   const query = async (sql: string, params?: unknown[]) => {
     if (/from crm_feature_flags/i.test(sql)) return { rows: [{ enabled: true }], rowCount: 1 };
@@ -309,12 +352,16 @@ function checkoutPool(opts: { seen?: { nextBill?: string; paidThrough?: string; 
     }
     if (/from plans p/i.test(sql)) return { rows: [PLAN], rowCount: 1 };
     if (/from intro_credit_settings/i.test(sql)) return { rows: [], rowCount: 0 };
-    if (/from guardians/i.test(sql)) return { rows: opts.familyEmail ? [{ family_id: 'existing-family' }] : [], rowCount: opts.familyEmail ? 1 : 0 };
+    if (/from guardians/i.test(sql)) return { rows: opts.familyEmail ? [{ family_id: 'existing-family', memberships: 1 }] : [], rowCount: opts.familyEmail ? 1 : 0 };
+    if (/from merchant_accounts/i.test(sql)) return { rows: [{ tuition_billing_on: opts.tuitionOff ? false : true, billing_paused: opts.paused === true }], rowCount: 1 };
     if (/insert into public_enroll_checkouts/i.test(sql)) {
       const key = String(params?.[0]);
       if (rows.has(key)) return { rows: [], rowCount: 0 };
       rows.set(key, { status: 'pending', response: null });
       return { rows: [{ idempotency_key: key }], rowCount: 1 };
+    }
+    if (/from public_enroll_checkouts/i.test(sql) && /status in/i.test(sql)) {
+      return { rows: opts.openCheckout ? [{ status: 'unclear' }] : [], rowCount: opts.openCheckout ? 1 : 0 };
     }
     if (/from public_enroll_checkouts/i.test(sql)) {
       const row = rows.get(String(params?.[0]));
@@ -370,6 +417,10 @@ function checkoutPool(opts: { seen?: { nextBill?: string; paidThrough?: string; 
       return { rows: [{ id: 'led1' }], rowCount: 1 };
     }
     if (/from guardian_families/i.test(sql)) return { rows: [{ guardian_id: 'g1' }], rowCount: 1 };
+    if (/insert into waiver_signed_records/i.test(sql)) {
+      if (opts.seen) opts.seen.signed = true;
+      return { rows: [{ id: 'sig1' }], rowCount: 1 };
+    }
     return { rows: [], rowCount: 0 };
   };
   return {
