@@ -1,0 +1,49 @@
+# Pages of the staff desk that live in their own files
+
+`staff.js` calls these only when their file is on the page. Without the file, nothing changes and nothing
+is asked of the server. Each file is one script that sets one name on `window`, returns HTML as text, and
+escapes every value with `ctx.esc`. `ctx.render()` draws again and keeps the page where it is.
+
+An act is the `data-act` of a button. `handle(act, el, ctx)` returns true when the act was its own, so each
+file starts its acts with its own letters.
+
+## window.CrmClassList (class-list.js), acts `cl-`
+
+| Call | When |
+|---|---|
+| `html(cls, ctx)` | The list inside an open class: the class sheet, beside the calendar, and the open class on Today. It draws its own count. The title, Close, Text and Email stay in `staff.js`. |
+| `handle(act, el, ctx)` | Every tap, after `ci-`. |
+| `changed(memberId)` | Optional. A check-in, an undo or a "Did not come" was saved. |
+
+`cls` is a row of `/v1/schedule/sessions` (`id, locationId, title, date, time, dur, booked, waitlisted, capacity, instructor, status`, and today `checkedIn`).
+`ctx`: `ui, esc, api, render, rules, school(id), today, now ("16:25"), where ('sheet' | 'side' | 'today'), can(key), checkIn, toast, openMember(id), openLead(lead), compose, isOpen(sessionId)`.
+Use `CrmCheckIn.buttonHtml(esc, who, { sessionId })` for the button. The result and Undo show in a bar over the bottom of the screen (`CrmCheckIn.barHtml`, drawn once by `staff.js`), so a list must not show it again. A row keeps the same height before, during and after a check-in, or the next tap lands on the wrong student. The file loads and refreshes its own list, and stops when `ctx.isOpen(id)` is false or the page is hidden. On Today a person can move between two classes that start together, so keep one list for each class id.
+
+## window.CrmMembersList (members-list.js), acts `ml-`
+
+| Call | When |
+|---|---|
+| `html(ctx)` | Members, under the heading and the Members / Leads switch. It replaces the search box, the filters and the rows. |
+| `handle(act, el, ctx)` | Taps while Members is open. |
+| `onInput(target, ctx)` | Optional. Typing while Members is open. Return true when the box was its own. |
+
+`ctx`: as above, plus `scope ('all' or a school id), seesMoney, money(cents), view, setView(view), beside`.
+`view` is what follows `#members/` in the address. `setView` changes it without a new step for Back, so Back from a student returns to the same view. `beside` is true on an iPad held sideways with a student open next to the list: use two-line rows. A row opens a student with `data-act="open"` and `data-id`.
+
+## window.CrmOwnerNumbers (owner-numbers.js), acts `on-`
+
+| Call | When |
+|---|---|
+| `html(ctx)` | Billing, How we are doing (`#doing`). The tab, the menu entry and the Find entry show only when the file is there and the login sees revenue. |
+| `morningHtml(ctx)` | Today, above the numbers, only for a login with `canFinance`. Return `''` for nothing. |
+| `handle(act, el, ctx)` | Every tap. |
+
+`ctx` is `moneyCtx()` in `staff.js`, the same as for Billing run.
+
+## window.CrmPosCard (pos-card.js), acts `pc-`
+
+Called by `pos-desk.js`, never by `staff.js`.
+
+## window.CrmMemberTop (member-top.js), acts `mt-`
+
+The top of the student page and its messages. Without it the page opens with the old name line.

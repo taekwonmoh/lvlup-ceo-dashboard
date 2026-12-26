@@ -354,7 +354,7 @@ test('an instructor sees on hold and the day back, and not the family holds card
   page.click('open', { 'data-id': MEMBER });
   await page.settle();
   const text = flat(page.html());
-  assert.match(text, /on hold/);
+  assert.match(text, /Lane Sample On hold/);
   assert.match(text, /Status On hold/);
   assert.match(text, /Hold back Mar 1, 2027/);
   assert.doesNotMatch(text, /Family holds|GymDesk may still|Change the return date|Next payment/);

@@ -12,19 +12,8 @@
     family_last: 'familyLast', family_last_name: 'familyLast',
   };
   var EVENT_SIGNUP_ORIGIN = 'https://staff.lvlupma.com/crm/preview/event.html';
-  var MEMBERSHIP_SIGNUP_LINKS = [
-    { id: 'wk-flex', group: 'membership', name: 'Black Belt Journey', school: 'Waunakee', locationId: 'waunakee', url: 'https://lvlupwaunakee.gymdesk.com/signup/v/Ax182', payOnline: true },
-    { id: 'wk-mini', group: 'membership', name: 'Mini Tigers', school: 'Waunakee', locationId: 'waunakee', url: 'https://lvlupwaunakee.gymdesk.com/signup/v/AEG18', payOnline: true },
-    { id: 'vr-flex', group: 'membership', name: 'Black Belt Journey', school: 'Verona', locationId: 'verona', url: 'https://lvlupverona.gymdesk.com/signup/v/AbwVO', payOnline: true },
-    { id: 'vr-mini', group: 'membership', name: 'Mini Tigers', school: 'Verona', locationId: 'verona', url: 'https://lvlupverona.gymdesk.com/signup/v/6z5rJ', payOnline: true },
-    { id: 'em-flex', group: 'membership', name: 'Black Belt Journey', school: 'East Madison', locationId: 'eastmad', url: 'https://lvlupeastmadison.gymdesk.com/signup/v/AyZ0q', payOnline: true },
-    { id: 'em-mini', group: 'membership', name: 'Mini Tigers', school: 'East Madison', locationId: 'eastmad', url: 'https://lvlupeastmadison.gymdesk.com/signup/v/Dd808', payOnline: true },
-    { id: 'df-flex', group: 'membership', name: 'Black Belt Journey — Flex', school: 'DeForest', locationId: 'deforest', url: 'https://lvlupdeforest.gymdesk.com/signup?membership_id=197423', payOnline: true },
-    { id: 'df-committed', group: 'membership', name: 'Black Belt Journey — Committed', school: 'DeForest', locationId: 'deforest', url: 'https://lvlupdeforest.gymdesk.com/signup?membership_id=197425', payOnline: true },
-    { id: 'df-allin', group: 'membership', name: 'Black Belt Journey — All-In', school: 'DeForest', locationId: 'deforest', url: 'https://lvlupdeforest.gymdesk.com/signup?membership_id=197426', payOnline: true },
-    { id: 'gnw-move', group: 'membership', name: 'Movement Academy', school: 'Go Ninja Waunakee', locationId: 'goninjaW', url: 'https://goninjawaunakee.gymdesk.com/signup', payOnline: true },
-    { id: 'gnv-move', group: 'membership', name: 'Movement Academy', school: 'Go Ninja Verona', locationId: 'goninjaV', url: 'https://goninjaverona.gymdesk.com/signup', payOnline: true },
-  ];
+  // Families join on the school's own pages now. The old GymDesk sign-up pages are gone, so nothing is offered here until a page is added.
+  var MEMBERSHIP_SIGNUP_LINKS = [];
 
   function clean(value) {
     return String(value == null ? '' : value).replace(/\s+/g, ' ').trim();

@@ -43,6 +43,7 @@
     host.onchange = onChange;
     host.onclick = onClick;
     document.addEventListener('keydown', onKey);
+    if (root.addEventListener) root.addEventListener('beforeunload', onLeave);
     loadSchool();
     if (leadId) pickLead(leadId);
   }
@@ -50,9 +51,19 @@
     var host = document.getElementById('enroll-desk-root');
     if (host) host.remove();
     document.removeEventListener('keydown', onKey);
+    if (root.removeEventListener) root.removeEventListener('beforeunload', onLeave);
     at = null;
   }
-  function onKey(event) { if (event.key === 'Escape' && !(at && at.busy)) close(); }
+  function unsaved() { return !!at && at.typed === true && !at.done; }
+  /** Back, Escape, the X and a tap beside the form. Typing is not thrown away without a question. */
+  function askClose() {
+    if (at && at.busy) return;
+    if (unsaved() && !root.confirm('Close without saving? What you typed will be gone.')) return;
+    close();
+  }
+  function onKey(event) { if (event.key === 'Escape') askClose(); }
+  /** Leaving the CRM with the form open. The browser asks in its own words. */
+  function onLeave(event) { if (unsaved()) { event.preventDefault(); event.returnValue = ''; } }
 
   function loadSchool(old) {
     var mine = at;
@@ -260,7 +271,7 @@
     if (parts[0] === 'g') at.guardian[parts[1]] = value;
     else if (/^s\d+$/.test(parts[0])) at.students[Number(parts[0].slice(1))][parts[1]] = value;
     else if (key !== 'schoolId') at[key] = value;
-    if (key !== 'leadQuery') clearError();
+    if (key !== 'leadQuery') { at.typed = true; clearError(); }
     if (key === 'leadQuery') findLeads(value);
     if (/\.planId$/.test(key) || key === 'firstPaymentOn' || key === 'discountPercent') askQuote();
   }
@@ -340,12 +351,12 @@
   }
 
   function onClick(event) {
-    if (event.target.classList.contains('en-overlay')) { if (!at.busy) close(); return; }
+    if (event.target.classList.contains('en-overlay')) { askClose(); return; }
     var el = event.target.closest('[data-enl-act]');
     if (!el || !at) return;
     var act = el.getAttribute('data-enl-act');
     var id = el.getAttribute('data-id');
-    if (act === 'close') { if (!at.busy) close(); return; }
+    if (act === 'close') { askClose(); return; }
     if (at.busy) return;
     if (act === 'kind') { at.kind = id; at.error = ''; render(); askQuote(); return; }
     if (act === 'plans-retry') { loadSchool(); return; }

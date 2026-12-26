@@ -19,9 +19,11 @@ import { wantingReceipts } from './tuition-receipts.ts';
 import { familyHoldsNowSql } from './family-hold-now.ts';
 import { canSeeStatements } from './family-scope.ts';
 import { attachPortalRanks } from './member-portal-rank.ts';
+import { profileTop } from './profile-alerts.ts';
 import { orderRevenueSql, shopRowCountsSql } from './gymdesk-orders.ts';
 import { importedCentsSql, importedInLedgerSql, importedPaidSql } from './payments-ledger.ts';
 import { maySetPrice, membershipLifecycleEnabled, type MembershipLifecycleEnv } from './membership-lifecycle.ts';
+import type { RecurringBillingEnv } from './daily-recurring-billing.ts';
 import type { SqlPool } from './query.ts';
 import type { RefundEnv } from './refund-access.ts';
 import { canEnroll, canSeeFamilyHolds, platformRoleOf } from './scope.ts';
@@ -598,14 +600,20 @@ export async function deskSessions(pool: SqlPool, actor: Actor | null, search: U
             (select count(*)::int from bookings b
               where b.session_id = cs.id and coalesce(b.status, 'booked') = 'booked') as booked,
             (select count(*)::int from bookings b
-              where b.session_id = cs.id and b.status = 'waitlist') as waitlisted
+              where b.session_id = cs.id and b.status = 'waitlist') as waitlisted,
+            -- Who is in, for today only. The same rule as the class list: in this class, or in today with no class named.
+            case when (cs.starts_at at time zone 'America/Chicago')::date = $4::date then
+              (select count(*)::int from bookings b where b.session_id = cs.id and coalesce(b.status, 'booked') = 'booked' and (
+                exists (select 1 from checkins c where c.member_id = b.member_id and (c.class_session_id = cs.id
+                  or (c.class_session_id is null and c.checkin_on = (cs.starts_at at time zone 'America/Chicago')::date)))
+                or exists (select 1 from attendance a where a.member_id = b.member_id and a.session_id = cs.id and a.status in ('present', 'late')))) end as checked_in
        from class_sessions cs
        left join class_templates ct on ct.id = cs.template_id
       where ($1::text[] is null or cs.location_id = any ($1::text[]))
         and (cs.starts_at at time zone 'America/Chicago')::date >= $2::date
         and (cs.starts_at at time zone 'America/Chicago')::date <= $3::date
       order by cs.starts_at, cs.title`,
-    [scope, range.from, range.through],
+    [scope, range.from, range.through, chicagoToday()],
   );
   const sessions = rows.map(row => {
     const starts = row.starts_at instanceof Date ? row.starts_at : new Date(String(row.starts_at));
@@ -631,6 +639,7 @@ export async function deskSessions(pool: SqlPool, actor: Actor | null, search: U
       capacity: num(row.capacity),
       booked: num(row.booked),
       waitlisted: num(row.waitlisted),
+      ...(row.checked_in == null ? {} : { checkedIn: num(row.checked_in) }),
       status: String(row.status || 'scheduled'),
       instructor: row.instructor ? String(row.instructor) : '',
       substitute: row.substitute_instructor ? String(row.substitute_instructor) : '',
@@ -1063,6 +1072,7 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
         })),
       },
       profile: profileView(person, facts, ranked),
+      top: await profileTop(pool, actor, env as RecurringBillingEnv, { person, lastClassOn: String(facts.last_class_on || ''), money }),
       contacts: contacts.map(contactView),
       charges: false,
       sample: false,

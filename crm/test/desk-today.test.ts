@@ -172,7 +172,7 @@ test('the staff today screen greets at the top, then the Vital Stats dashboard, 
   assert.equal(staff.includes('function checkinMatches('), false);
   assert.equal(staff.includes('checkinQuery'), false);
   assert.equal(staff.includes('id="checkin-q"'), false);
-  assert.match(staff, /kind: 'checkin'/);
+  assert.doesNotMatch(staff, /kind: 'checkin'/); // Find opens a student. Checking in is its own button.
   assert.match(staff, /function checkInPerson\(/);
   assert.match(staff, /\/v1\/check-ins\/family/);
   assert.match(staff, /function eventsHome\(/);

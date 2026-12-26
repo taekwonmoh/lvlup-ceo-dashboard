@@ -137,3 +137,31 @@ test('staff add a card with the old number: the typed date goes with it, and Edi
   assert.doesNotMatch(desk.html(), /id="wallet-month"/);
   assert.match(desk.html(), /That card was already saved\. Its date is now 05\/31\./);
 });
+
+test('an expiry typed as 1229, 12/29 or 12 / 2029 goes to the card form as 12/2029, and a wrong one says what to type', async () => {
+  const cards: any[] = [];
+  const saved: any[] = [];
+  const desk = bootDesk('#members', (path, body, method = 'GET') => {
+    if (path === '/v1/payment-methods/accept-config') return ok({ clientKeyConfigured: true, clientKey: 'k', apiLoginId: 'l', environment: 'live' });
+    if (path === '/v1/payment-methods' && method === 'POST') { saved.push(body); return ok({ method: card({ id: 'pm1' }) }); }
+    return full(path);
+  });
+  desk.context.Accept = { __lvlupEnv: 'live', dispatchData: (sent: any, reply: (value: unknown) => void) => { cards.push(sent.cardData); reply({ messages: { resultCode: 'Ok' }, opaqueData: { dataDescriptor: 'd', dataValue: 'v' } }); } };
+  const click = async (act: string, attrs = {}) => { desk.click(act, attrs); await desk.settle(); };
+  await desk.settle();
+  await click('open', { 'data-id': ANA });
+  for (const typed of ['1229', '12/29', '12 / 2029', '122029']) {
+    await click('pm-add', { 'data-id': ANA });
+    Object.assign(desk.fields, { 'pm-card-pan': '4'.repeat(16), 'pm-card-exp': typed, 'pm-card-cvv': '123' });
+    await click('pm-sheet-save');
+    assert.equal(cards.at(-1).month + '/' + cards.at(-1).year, '12/2029', typed);
+    assert.deepEqual([saved.at(-1).expMonth, saved.at(-1).expYear], [12, 2029], typed);
+  }
+  for (const typed of ['1329', '12', '0029', '12/2']) {
+    await click('pm-add', { 'data-id': ANA });
+    Object.assign(desk.fields, { 'pm-card-pan': '4'.repeat(16), 'pm-card-exp': typed, 'pm-card-cvv': '123' });
+    await click('pm-sheet-save');
+    assert.match(desk.html(), /Enter the expiry as month and year, like 12\/29\./, typed);
+  }
+  assert.equal(saved.length, 4, 'nothing was sent for a wrong date');
+});

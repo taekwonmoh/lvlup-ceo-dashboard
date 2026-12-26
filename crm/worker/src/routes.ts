@@ -2639,6 +2639,8 @@ export async function dispatchCrm(input: {
       return await searchMembersForDesk(pool, actor, {
         q: url.searchParams.get('q'),
         limit: url.searchParams.get('limit'),
+        find: url.searchParams.get('find'),
+        locationId: url.searchParams.get('locationId'),
       });
     }
 

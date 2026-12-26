@@ -34,7 +34,8 @@ function fits(query: string, width: number) {
   return (!min || width >= Number(min[1])) && (!max || width <= Number(max[1]));
 }
 
-export function bootDesk(hash: string, first: Answer, width = 0) {
+/** clock is the time on the wall at the school, like '16:25'. Left out, it is the real time. */
+export function bootDesk(hash: string, first: Answer, width = 0, clock = '') {
   let answer = first;
   const calls: string[] = [];
   /** Form fields a test has filled in, by element id. */
@@ -49,16 +50,36 @@ export function bootDesk(hash: string, first: Answer, width = 0) {
   const body = node();
   const session = memory();
   session.setItem('test', '1');
+  const onWindow: Record<string, Handler[]> = {};
+  const location = { href: 'https://staff.lvlupma.com/crm/' + hash, pathname: '/crm/', search: '', hash, hostname: 'staff.lvlupma.com', origin: 'https://staff.lvlupma.com' };
+  /** Enough of the browser's history for the Back button. */
+  const entries: { hash: string; state: unknown }[] = [{ hash, state: null }];
+  let at = 0;
+  const goTo = (value: string) => { location.hash = value; location.href = 'https://staff.lvlupma.com/crm/' + value; };
+  const write = (state: unknown, url: unknown) => ({ state, hash: url == null || url === '' ? location.hash : new URL(String(url), location.href).hash });
+  const step = (by: number) => {
+    if (!entries[at + by]) return;
+    at += by;
+    goTo(entries[at].hash);
+    setImmediate(() => { for (const fn of onWindow.popstate || []) fn({ state: entries[at].state }); });
+  };
+  const history = {
+    scrollRestoration: 'auto',
+    get state() { return entries[at].state; },
+    get length() { return entries.length; },
+    replaceState(state: unknown, _title: string, url?: string) { entries[at] = write(state, url); goTo(entries[at].hash); },
+    pushState(state: unknown, _title: string, url?: string) { entries.splice(at + 1, entries.length, write(state, url)); at += 1; goTo(entries[at].hash); },
+    back() { step(-1); }, forward() { step(1); },
+  };
   const context: Record<string, unknown> = {
     console, URL, URLSearchParams, Promise, Intl,
-    location: { href: 'https://staff.lvlupma.com/crm/' + hash, pathname: '/crm/', search: '', hash, hostname: 'staff.lvlupma.com', origin: 'https://staff.lvlupma.com' },
-    history: { replaceState() {}, pushState() {} },
+    location, history,
     navigator: { userAgent: 'test', clipboard: null },
     sessionStorage: session,
     localStorage: memory(),
     matchMedia: (query: string) => ({ matches: width > 0 && fits(query, width), addEventListener() {}, addListener() {} }),
     innerWidth: width || 1280, innerHeight: 900, scrollY: 0, scrollTo() {},
-    addEventListener() {}, removeEventListener() {},
+    addEventListener: (type: string, fn: Handler) => { (onWindow[type] = onWindow[type] || []).push(fn); }, removeEventListener() {},
     setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
     requestAnimationFrame: () => 0,
     document: {
@@ -84,6 +105,11 @@ export function bootDesk(hash: string, first: Answer, width = 0) {
   context.window = context;
   context.self = context;
   vm.createContext(context);
+  if (clock) vm.runInContext(`{ const Real = Date;
+    const part = new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Chicago', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Real()).split(':').map(Number);
+    const want = '${clock}'.split(':').map(Number);
+    const by = ((want[0] - part[0]) * 60 + want[1] - part[1]) * 60000;
+    globalThis.Date = class extends Real { constructor(...a) { if (a.length) super(...a); else super(Real.now() + by); } static now() { return Real.now() + by; } }; }`, context);
   const html = read('../index.html');
   for (const [, code] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) vm.runInContext(code, context);
   const files = [...html.matchAll(/<script src="\.\/([^"?]+)[^"]*"/g)].map((row) => row[1]);
@@ -107,6 +133,14 @@ export function bootDesk(hash: string, first: Answer, width = 0) {
       el.closest = (sel: string) => (sel === '[data-act]' ? el : null);
       for (const fn of handlers.click || []) fn({ target: el, preventDefault() {}, stopPropagation() {} });
     },
+    /** The address after the #, and how many steps Back would take. */
+    where: () => location.hash,
+    depth: () => at,
+    back() { history.back(); },
+    forward() { history.forward(); },
+    press(key: string) {
+      for (const fn of handlers.keydown || []) fn({ key, target: { tagName: 'INPUT' }, preventDefault() {}, stopPropagation() {} });
+    },
     /** Types in a box, flips a switch (boolean), or picks from a list. */
     type(act: string, attrs: Record<string, string>, value: string | boolean) {
       const box = typeof value === 'boolean';
@@ -123,4 +157,24 @@ export function bootDesk(hash: string, first: Answer, width = 0) {
       for (const fn of handlers.input || []) fn({ target: el, preventDefault() {}, stopPropagation() {} });
     },
   };
+}
+
+export type Sent = { method: string; path: string; body: any };
+/** A page with every write kept in `sent`. `special` answers first, then `rest`. Clicks wait for the answers. */
+export async function openDesk(hash: string, rest: Answer, special: (sent: Sent, query: URLSearchParams) => Reply | undefined = () => undefined, width = 1280, clock = '') {
+  const sent: Sent[] = [];
+  const page = bootDesk(hash, (path, body, method = 'GET', query = new URLSearchParams()) => {
+    const call = { method, path, body };
+    if (method !== 'GET') sent.push(call);
+    return special(call, query) ?? rest(path, body, method, query);
+  }, width, clock);
+  await page.settle();
+  const click = async (act: string, attrs: Record<string, string> = {}) => { page.click(act, attrs); await page.settle(); };
+  /** A tap on a button that is really on the page: its act and its words, with whatever it carries. */
+  const tap = async (act: string, words: string) => {
+    const found = [...page.html().matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)].filter(([, attrs, inside]) => attrs.includes(`data-act="${act}"`) && inside.replace(/<[^>]*>/g, '').includes(words)).pop();
+    if (!found) throw new Error(`no ${act} button says ${words}`);
+    await click(act, Object.fromEntries([...found[1].matchAll(/([\w-]+)="([^"]*)"/g)].map(row => [row[1], row[2]])));
+  };
+  return { ...page, sent, click, tap, posts: (path: string) => sent.filter(row => row.path === path), text: () => page.html().replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ') };
 }

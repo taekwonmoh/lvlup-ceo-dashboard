@@ -56,17 +56,6 @@ test('the door desk finds a real student and checks them in', async () => {
   assert.match(page.text(), /In at 4:32 PM/);
 });
 
-test('Find checks in the student it found', async () => {
-  const page = await desk('#today', checkin(() => recorded));
-  await page.click('cmd-open');
-  page.typeInto('cmd-q', 'ana');
-  await page.settle();
-  assert.match(page.text(), /Check in Ana Alder/);
-  await page.click('cmd-go', { 'data-kind': 'checkin', 'data-id': ANA });
-  assert.equal(page.posts('/v1/checkins').length, 1);
-  assert.match(page.text(), /In at 4:32 PM/);
-});
-
 test('a check-in that did not save never says In', async () => {
   for (const [reply, says] of [
     [refuse(503, 'checkin_disabled'), /not turned on yet, so Ana Alder was not checked in/],
@@ -259,7 +248,7 @@ test('a refusal is shown even when another student’s profile is open', async (
   await page.click('cmd-open');
   page.typeInto('cmd-q', 'ana');
   await page.settle();
-  await page.click('cmd-go', { 'data-kind': 'checkin', 'data-id': ANA });
+  await page.click('ci-go', who);
   assert.equal(page.posts('/v1/checkins').length, 1);
   assert.match(page.html(), /class="drawer"/);
   assert.match(page.text(), /Ana Alder needs to sign a waiver first\. Nothing was recorded/);
@@ -324,7 +313,7 @@ test('a profile opened without the member list waits for the student’s own sch
     : call.path !== detail ? undefined : broken ? refuse(500, 'internal') : ok({ ...full(detail).body as object, locationId: 'verona' }));
   await page.click('class-open', { 'data-id': CLASS });
   await page.click('open-member', { 'data-id': ANA, 'data-name': 'Ana Alder' });
-  const profile = () => page.html().slice(page.html().indexOf('class="drawer"'), page.html().indexOf('roster-sheet'));
+  const profile = () => page.html().slice(page.html().indexOf('class="drawer"'));
   assert.match(profile(), /<h1>Ana Alder<\/h1>/);
   assert.doesNotMatch(profile(), /data-act="(ci-go|profile-charge|cb-book)"/);
   assert.doesNotMatch(profile(), /Waunakee/);

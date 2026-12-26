@@ -45,15 +45,15 @@ test('a waiver page for one student and the profile of another do not ask the se
 test('signing a waiver and taking a payment open in front of the profile, not behind it', async () => {
   const page = await desk('#members', waivers);
   await page.click('open', { 'data-id': ANA });
-  assert.match(page.html(), /class="who-head"/);
+  assert.match(page.html(), /class="member-top"/);
   await page.click('waiver-sign-open', { 'data-person': ANA });
-  assert.doesNotMatch(page.html(), /class="who-head"/);
+  assert.doesNotMatch(page.html(), /class="member-top"/);
   assert.match(page.text(), /I agree\./, 'the waiver itself is on screen');
   await page.click('waiver-back');
-  assert.match(page.html(), /class="who-head"/, 'Back returns to the profile');
+  assert.match(page.html(), /class="member-top"/, 'Back returns to the profile');
   await page.click('open', { 'data-id': ANA });
   await page.click('profile-charge', { 'data-id': ANA });
-  assert.doesNotMatch(page.html(), /class="who-head"/);
+  assert.doesNotMatch(page.html(), /class="member-top"/);
   assert.match(page.text(), /Cart/);
 });
 
@@ -143,9 +143,11 @@ test('ending a membership later says they stay active until then', async () => {
   assert.match(page.text(), /Ends [^·]*Jan(uary)? 31/);
 });
 
-test('the phone Compose button stays off pages with their own buttons', async () => {
-  assert.match((await desk('#today', undefined, 375)).html(), /class="compose-fab"/);
-  for (const hash of ['#pos', '#settings', '#billing', '#events', '#waivers', '#door']) assert.doesNotMatch((await desk(hash, undefined, 375)).html(), /class="compose-fab"/, hash);
+test('no floating Compose button covers a phone page. A new message starts from the menu', async () => {
+  const page = await desk('#today', undefined, 375);
+  await page.click('more');
+  assert.match(page.html(), /class="sheet more-sheet"[\s\S]*data-act="compose-open">New message/);
+  for (const hash of ['#today', '#members', '#pos', '#settings', '#billing', '#events', '#waivers', '#door']) assert.doesNotMatch((await desk(hash, undefined, 375)).html(), /class="compose-fab"/, hash);
 });
 
 test('the waiver page names the school it counts', async () => {

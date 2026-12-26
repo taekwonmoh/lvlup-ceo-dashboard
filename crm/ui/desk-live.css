@@ -1,10 +1,45 @@
 /* Live staff desk: check-in results, class lists, profile actions, and Today. */
-.ci-card { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; margin: 0 0 12px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 12px; }
-.ci-card.ok { background: var(--green-bg); border-color: var(--green); }
-.ci-card.bad { background: var(--bad-soft); border-color: var(--bad); }
-.ci-acts { display: inline-flex; gap: 12px; }
+/* The result of a check-in lies over the bottom of the screen. It takes no room in the page, so a list never moves under a finger. */
+.ci-bar { --at: calc(20px + env(safe-area-inset-bottom)); position: fixed; z-index: 55; left: 12px; right: 12px; bottom: max(var(--at), calc(var(--keyboard, 0px) + 8px)); box-sizing: border-box; max-width: 460px; max-height: 50vh; margin: 0 auto; overflow-y: auto; border: 1px solid var(--line-2); border-radius: 16px; background: #fff; box-shadow: 0 10px 32px rgba(15, 23, 42, 0.22); }
+.ci-bar[data-over="sheet"] { z-index: 60; }
+.ci-bar[data-over="find"] { z-index: 101; }
+.ci-card { display: flex; gap: 12px; align-items: center; justify-content: space-between; min-height: 60px; padding: 6px 6px 6px 16px; box-sizing: border-box; }
+.ci-card + .ci-card { border-top: 1px solid var(--line-2); }
+.ci-card > span:first-child { min-width: 0; line-height: 1.3; }
+.ci-card strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+.ci-card.ok { background: var(--green-bg); color: var(--green); font-weight: 600; }
+.ci-card.wait { color: var(--muted); }
+.ci-card.bad { background: var(--bad-soft); }
+.ci-card .ci-acts { flex: none; gap: 0; }
+.ci-card .textbtn { min-height: 48px; padding: 0 12px; }
+@media (max-width: 767px) {
+  .ci-bar { --at: calc(84px + env(safe-area-inset-bottom)); } /* over the menu */
+  .ci-card.bad { flex-wrap: wrap; justify-content: flex-end; gap: 0 12px; padding-top: 12px; }
+  .ci-card.bad > span:first-child { flex: 1 1 100%; padding-right: 10px; }
+  .ci-bar:not([data-over="page"]) { --at: calc(12px + env(safe-area-inset-bottom)); }
+}
+@media (min-width: 768px) {
+  /* A student, class or event is a panel at the right, and the bar belongs to it. */
+  .ci-bar[data-over="sheet"] { left: auto; right: 16px; width: 430px; }
+}
+/* The end of a list can always be scrolled clear of the bar. */
+body[data-app="staff"] .roster-pane, body[data-app="staff"] :is(.drawer .panel, .ipad-split-detail) { padding-bottom: 92px; }
+body:has(.ci-bar) .toast-float { margin-bottom: 72px; }
+.ci-acts { display: inline-flex; align-items: center; gap: 12px; }
 .ci-in { color: var(--green); font-weight: 600; white-space: nowrap; }
 .ci-row { display: flex; gap: 12px; align-items: center; justify-content: space-between; min-height: 48px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+/* One height before, during and after a check-in, when the time comes under the name. */
+:is(.home-class-list, .roster-pane) > .ci-row { box-sizing: border-box; min-height: 64px; padding: 2px 0; }
+:is(.home-class-list, .roster-pane) > .ci-row > .ci-who { padding: 0; }
+:is(.home-class-list, .roster-pane) > .ci-row > .ci-who > strong { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 1.25; overflow-wrap: break-word; }
+:is(.ci-row, .ci-row > .ci-acts, .cmd-person) > :is(.chip[data-act="ci-go"], .ci-in) { box-sizing: border-box; min-width: 116px; text-align: center; }
+/* Two buttons on a phone: narrower ones, and three lines for a long name in the same height. */
+@media (max-width: 767px) {
+  .ci-row > .ci-acts { gap: 6px; }
+  .ci-row > .ci-acts > :is(.chip[data-act], .ci-in) { min-width: 104px; padding-inline: 4px; font-size: 14px; }
+  .ci-row:has(> .ci-acts) { gap: 8px; }
+  :is(.home-class-list, .roster-pane) > .ci-row:has(> .ci-acts) > .ci-who > strong { -webkit-line-clamp: 3; font-size: 15px; line-height: 1.2; }
+}
 .ci-row > .chip, .ci-acts > .chip { flex: none; min-height: 44px; }
 .ci-who { flex: 1; min-width: 0; padding: 4px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .ci-who .meta { display: block; }
@@ -26,9 +61,37 @@ a.big { display: flex; align-items: center; justify-content: center; gap: 8px; }
 .need-row > span, .class-row > span { min-width: 0; }
 body[data-app="staff"] .railbtn.rail-sub { width: calc(100% - 28px); }
 
-@media (max-width: 760px) {
-  /* The Compose button floats over the page. Leave room so it never covers the last row. */
-  #app .page, #app main { padding-bottom: 160px; }
-}
 /* Long words on this button go on a second line on a phone. */
 .big[data-act="take-bill"] { white-space: normal; text-align: center; }
+
+/* Today: the class that matters now, open with its list. */
+.home-room > :first-child { margin-top: 0; }
+.home-class { margin-bottom: 12px; padding: 0 16px 8px; }
+.home-class-head { display: flex; gap: 12px; align-items: center; justify-content: space-between; width: 100%; min-height: 60px; padding: 12px 0; border: 0; border-bottom: 1px solid var(--line); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.home-class-head strong { font-size: 18px; overflow-wrap: anywhere; }
+.home-class-head strong, .home-class-head .meta { display: block; }
+.home-when { flex: none; color: var(--muted); font-weight: 600; font-size: 14px; }
+.home-when.on { color: var(--green); }
+/* The line over an open class keeps its height when somebody is checked in. */
+.home-class-head > span:first-child { min-width: 0; }
+.home-class-head > .home-when { width: 112px; text-align: right; }
+.home-class-head .meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.home-class-list > :last-child { border-bottom: 0; }
+.home-fold { display: flex; gap: 12px; align-items: center; justify-content: space-between; width: 100%; min-height: 48px; margin: 8px 0; padding: 8px 16px; border: 1px solid var(--line); border-radius: 12px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+@media (min-width: 1000px) {
+  .home-class-list.two { display: grid; grid-template-columns: 1fr 1fr; column-gap: 32px; }
+  .home-class-list.two > :not(.ci-row) { grid-column: 1 / -1; }
+}
+.class-row { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+.class-row > span:first-child { flex: 1; }
+.card.home-class { padding-top: 0; }
+.home-class > :first-child { margin-top: 0; }
+.home-same { margin: 0 0 8px; }
+.home-same > .chip { min-height: 44px; }
+
+/* The top of an open class: name and Close on one line, Text and Email side by side. */
+body[data-app="staff"] .roster-pane > .split { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; }
+body[data-app="staff"] .roster-pane > .split h2 { min-width: 0; margin: 0; }
+body[data-app="staff"] .roster-pane .sheet-close { flex: none; width: auto; min-width: 0; min-height: 44px; }
+body[data-app="staff"] .roster-pane > .compose-shortcuts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0; }
+body[data-app="staff"] .roster-pane > .compose-shortcuts .big { width: 100%; margin: 0; }

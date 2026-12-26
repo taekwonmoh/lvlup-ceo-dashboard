@@ -100,13 +100,13 @@
       '<button type="button" class="sheet-back" data-act="compose-link-close" aria-label="Close link picker"></button>' +
       '<div class="panel" role="dialog" aria-modal="true" aria-label="Insert link">' +
       '<div class="split compose-sheet-head"><h2>Insert link</h2><button type="button" class="sheet-close" data-act="compose-link-close">Close</button></div>' +
-      '<label>Search<input id="compose-link-query" placeholder="Event or membership" value="' + esc(state.query || '') + '"></label>' +
+      '<label>Search<input id="compose-link-query" placeholder="' + ((state.plans || []).length ? 'Event or membership' : 'Event') + '" value="' + esc(state.query || '') + '"></label>' +
       '<div class="chips compose-link-schools" role="group" aria-label="School">' + schoolChips + '</div>' +
       '<h3>Upcoming events</h3>' +
       (events.length ? '<div class="stack">' + events.map(rowBtn).join('') + '</div>' : '<p class="quiet">No upcoming events match.</p>') +
-      '<h3>Membership plans</h3>' +
-      (plans.length ? '<div class="stack">' + plans.map(rowBtn).join('') + '</div>' : '<p class="quiet">No membership plans match.</p>') +
-      '<p class="meta">Event links open the sign-up page that works today. Membership links open the live GymDesk signup, where a family can pay. Nothing is sent from here.</p>' +
+      (!(state.plans || []).length ? '' : '<h3>Membership plans</h3>') +
+      (!(state.plans || []).length ? '' : plans.length ? '<div class="stack">' + plans.map(rowBtn).join('') + '</div>' : '<p class="quiet">No membership plans match.</p>') +
+      '<p class="meta">An event link opens its sign-up page. Nothing is sent from here.</p>' +
       '</div></div>';
   }
 

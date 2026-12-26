@@ -108,14 +108,17 @@ function whyNotQueued(item: { status: string; attempt: number; reason: string | 
 /** Of the bills only the desk takes, the ones somebody has to answer for. The rest are taken on the profile. */
 const ASKED_AT_DESK = new Set<string>(['payment_month_unclear', 'paid_ahead', 'other_school_payment', 'gymdesk_unclear', 'payment_disputed', 'charge_unanswered']);
 
-/** Every bill waiting for a person at these schools: failed, unclear, and not yet decided. */
-export async function billsWaiting(pool: Queryable, env: ChargeEnv, locationIds: string[], today: string) {
+/**
+ * Every bill waiting for a person at these schools: failed, unclear, and not yet decided.
+ * `familyId` reads one family only, for a student's own page.
+ */
+export async function billsWaiting(pool: Queryable, env: ChargeEnv, locationIds: string[], today: string, familyId: string | null = null) {
   const config = await loadBillingConfig(pool);
   const chargingOn = liveGatesOpen(env, config);
   const items = (await pool.query(
-    `${ITEM_SQL} where i.location_id = any($1::text[]) and (i.needs_staff or i.status = 'unconfirmed' or (i.status = 'declined' and i.retry_on is not null))
+    `${ITEM_SQL} where i.location_id = any($1::text[]) and ($2::uuid is null or ms.family_id = $2::uuid) and (i.needs_staff or i.status = 'unconfirmed' or (i.status = 'declined' and i.retry_on is not null))
       order by (i.status = 'unconfirmed') desc, i.needs_staff desc, i.bill_date, i.id limit 500`,
-    [locationIds],
+    [locationIds, familyId],
   )).rows.map(itemView);
   const schools = await loadSchoolBilling(pool, today);
   // Students who joined here before billing starts are paid for at the desk. A payment that may be for more than one month is asked about.
@@ -124,7 +127,9 @@ export async function billsWaiting(pool: Queryable, env: ChargeEnv, locationIds:
   )).rows.length > 0;
   const started = desk || locationIds.some(id => (schools.get(merchantAccountId(id, null))?.startOn || '9') <= today);
   // Before any school starts there is nothing to decide, and the Today page asks for this often.
-  const lines = items.length || started ? (await planBillingRun(pool, { on: today, locationIds, config, env })).lines : [];
+  const scheduleIds = familyId ? (await pool.query(
+    `select s.id::text as id from imported_billing_schedules s join memberships ms on ms.id = s.membership_id where ms.family_id = $1::uuid`, [familyId])).rows.map(row => String(row.id)) : undefined;
+  const lines = items.length || started ? (await planBillingRun(pool, { on: today, locationIds, scheduleIds, config, env })).lines : [];
   // Tomorrow's run takes a bill today's limit left. One that is more than the whole limit is never taken, so a person has to.
   const overCap = (line: PlanLine) => line.reason === 'over_day_cap' && line.totalCents > (schools.get(line.merchantLocationId)?.dayCapCents ?? Infinity);
   const lineOf = new Map(lines.flatMap(line => (line.itemId ? [[line.itemId, line] as const] : [])));
@@ -154,11 +159,11 @@ export async function billsWaiting(pool: Queryable, env: ChargeEnv, locationIds:
       ...(overCap(line) ? { reasonText: "This bill is more than the school's daily limit, so the morning run cannot charge it. Charge it here, or raise the limit on this page, under Turn billing on or off." } : {}),
     })),
     /** Students whose plan GymDesk replaced, from the day of the load. Neither plan is billed until somebody picks one. */
-    plansToPick: await plansToPick(pool, locationIds),
+    plansToPick: (await plansToPick(pool, locationIds)).filter(pick => !familyId || pick.familyId === familyId),
     /** Students canceled here whom GymDesk lists on a plan the CRM does not know. Nobody is billed. */
-    canceledButListed: await canceledButListed(pool, locationIds),
+    canceledButListed: (await canceledButListed(pool, locationIds)).filter(row => !familyId || row.familyId === familyId),
     /** Months both GymDesk and the CRM collected, and payments GymDesk took during a hold. The student's next bill waits for a person. */
-    paidTwice: await paidTwice(pool, { locationIds, on: today }),
+    paidTwice: familyId ? [] : await paidTwice(pool, { locationIds, on: today }),
   };
 }
 
