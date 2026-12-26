@@ -301,7 +301,8 @@
 
   /**
    * The same refund window, opened from another page for one payment. about: { paymentRef,
-   * invoiceNumber, locationId, amountCents, reason }. The row is read from the payment history, so
+   * invoiceNumber, locationId, amountCents, reason }, and for a part that is owed for one thing in
+   * the payment also { itemId, maxCents }: then no more than that goes back. The row is read from the payment history, so
    * what may be given back is always what the server says. Resolves to '' or to what went wrong.
    */
   function openRefund(ctx, about) {
@@ -315,7 +316,8 @@
       var row = res.body.transactions.filter(function (item) { return item.paymentRef === about.paymentRef && item.type === 'payment'; })[0];
       if (!row) return 'This payment was not found in the payment history. Look for it in Billing, under Transactions.';
       if (!row.canRefund) return row.waitingCents ? 'A refund of this payment has no clear answer yet. It is in Billing, under Charges to check.' : 'This payment cannot be refunded here. Look at it in Billing, under Transactions.';
-      refund = { row: row, key: newKey(), step: 'edit', amount: dollars(Math.min(about.amountCents, row.refundableCents)), reason: about.reason || '', message: '', busy: false };
+      var most = Math.min(about.maxCents || row.refundableCents, row.refundableCents);
+      refund = { row: row, key: newKey(), step: 'edit', most: most, itemId: about.itemId || '', amount: dollars(Math.min(about.amountCents, most)), reason: about.reason || '', message: '', busy: false };
       ctx.render();
       return '';
     });
@@ -337,7 +339,7 @@
     var body = '';
     if (refund.step === 'edit') {
       body = '<label>Amount to give back<input id="tx-refund-amount" inputmode="decimal" autocomplete="off" value="' + esc(typed('tx-refund-amount', refund.amount)) + '"></label>' +
-        '<p class="meta">Up to ' + esc(ctx.money(row.refundableCents)) + (row.taxCents ? ', sales tax included' : '') + '.</p>' +
+        '<p class="meta">Up to ' + esc(ctx.money(refund.most)) + (row.taxCents ? ', sales tax included' : '') + '.</p>' +
         '<label>Reason<input id="tx-refund-reason" maxlength="200" autocomplete="off" value="' + esc(typed('tx-refund-reason', refund.reason)) + '"></label>' + alert +
         '<div class="pipe-actions"><button type="button" class="big primary" data-act="tx-refund-review">Next</button>' + close + '</div>';
     } else if (refund.step === 'confirm') {
@@ -360,7 +362,7 @@
     refund.reason = typed('tx-refund-reason', refund.reason).trim();
     var cents = centsOf(refund.amount);
     refund.message = !cents ? 'Enter an amount, like 21.10.'
-      : cents > refund.row.refundableCents ? 'The most you can give back is ' + ctx.money(refund.row.refundableCents) + '.'
+      : cents > refund.most ? 'The most you can give back is ' + ctx.money(refund.most) + '.'
         : !refund.reason ? 'Enter a reason.' : '';
     if (!refund.message) refund.step = 'confirm';
     ctx.render();
@@ -388,7 +390,7 @@
     mine.message = '';
     ctx.render();
     ctx.api('/v1/billing/payments/' + encodeURIComponent(mine.row.paymentRef) + '/refund', {
-      method: 'POST', body: { amountCents: centsOf(mine.amount), reason: mine.reason, confirm: true, idempotencyKey: mine.key },
+      method: 'POST', body: Object.assign({ amountCents: centsOf(mine.amount), reason: mine.reason, confirm: true, idempotencyKey: mine.key }, mine.itemId ? { itemId: mine.itemId } : {}),
     }).then(function (res) {
       mine.busy = false;
       var body = (res && res.body) || {};
@@ -545,7 +547,7 @@
       var rows = el.getAttribute('data-where') === 'member' ? memberRows : (list && list.body && list.body.transactions) || [];
       var row = rows[Number(el.getAttribute('data-index'))];
       if (!row || row.paymentRef !== el.getAttribute('data-ref')) return true;
-      refund = { row: row, key: newKey(), step: 'edit', amount: dollars(row.refundableCents), reason: '', message: '', busy: false };
+      refund = { row: row, key: newKey(), step: 'edit', most: row.refundableCents, amount: dollars(row.refundableCents), reason: '', message: '', busy: false };
       ctx.render();
       return true;
     }

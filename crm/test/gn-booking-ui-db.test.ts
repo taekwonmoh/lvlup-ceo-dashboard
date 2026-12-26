@@ -349,3 +349,123 @@ test('needs a look: a family asks to move, on Today and on Camps, and staff answ
   assert.equal(await taken(next), 1);
   page.hasNo("family asks to move");
 });
+
+const settledNow = () => { for (const sent of gateway.transactions.values()) sent.status = 'settledSuccessfully'; };
+
+test('the refund window is for one child and date: it is limited to what is owed, and says so when somebody else was faster', async () => {
+  await allowRefunds();
+  const one = await addWeek({ name: 'Week 1' }), two = await addWeek({ name: 'Week 2', from: 67 });
+  await pay({ children: [kid([one, two])] });
+  settledNow();
+  const row = (await roster(two)).kids[0];
+  await ask(owner, 'POST', `${STAFF}/spots/${row.spotId}/remove`, { version: row.version, reason: 'Vacation' });
+  const mine = await open(owner, '#camps'), other = await open(owner, '#camps');
+  await mine.press('gb-refund', { 'data-id': row.spotId });
+  mine.has('Up to $307.67');
+  await mine.type('tx-refund-amount', '400');
+  await mine.press('tx-refund-review');
+  mine.has('The most you can give back is $307.67');
+  await mine.type('tx-refund-amount', '307.67');
+  await mine.press('tx-refund-review');
+  await mine.press('tx-refund-send');
+  mine.has('$307.67 was refunded');
+  assert.equal(mine.sent(/\/refund$/)[0].body.itemId, row.payment.itemId);
+  // The other page still shows the line from before.
+  other.has('Still to give back: $307.67');
+  await other.press('gb-refund', { 'data-id': row.spotId });
+  other.has('Nothing is owed for this any more. It was already given back');
+  other.hasNo('Up to $');
+  assert.equal(other.sent(/\/refund$/).length, 0);
+});
+
+test('the money went back and the child is on the list: Keep, or Take off', async () => {
+  await allowRefunds();
+  const one = await addWeek({ name: 'Week 1' }), two = await addWeek({ name: 'Week 2', from: 67 });
+  await pay({ children: [kid([one, two])] });
+  settledNow();
+  const [a, b] = [(await roster(one)).kids[0], (await roster(two)).kids[0]];
+  await ask(owner, 'POST', `/v1/billing/payments/${a.payment.paymentRef}/refund`, { confirm: true, amountCents: 61534, reason: 'We canceled', idempotencyKey: 'refund-ui-press-1' });
+  const page = await open(front, '#camps');
+  page.has('Is Riley Sample still coming?');
+  page.has('The money went back');
+  await page.press('gb-keep', { 'data-id': a.spotId });
+  page.has('Riley Sample stays on the list.');
+  await page.press('gb-off-back', { 'data-id': b.spotId });
+  page.has('Take off Riley Sample');
+  page.has('$307.67 went back already.');
+  await page.type('gb-f-reason', 'Not coming');
+  await page.press('gb-off-save');
+  page.hasNo('still coming?');
+  assert.deepEqual([await taken(one), await taken(two), (await attention()).moneyBack], [1, 0, []]);
+});
+
+test('taken off by mistake: Put back, or Move to another date, on the list of who was taken off', async () => {
+  const one = await addWeek({ name: 'Week 1' }), two = await addWeek({ name: 'Week 2', from: 67 });
+  await pay({ children: [kid([one])] });
+  const off = async () => { const row = (await roster(one)).kids[0]; await ask(owner, 'POST', `${STAFF}/spots/${row.spotId}/remove`, { version: row.version, reason: 'Vacation' }); return row.spotId; };
+  let spot = await off();
+  const page = await open(front, '#camps/' + one);
+  page.has('Taken off the list (1)');
+  await page.press('gb-back', { 'data-id': spot, 'data-from': one });
+  page.has('Put Riley Sample back?');
+  page.has('The $307.67 is then not given back.');
+  await page.press('gb-back-save');
+  page.has('Riley Sample is on Week 1');
+  assert.deepEqual([await taken(one), (await attention()).refundsOwed], [1, []]);
+  spot = await off();
+  const next = await open(front, '#camps/' + one);
+  await next.press('gb-back-move', { 'data-id': spot, 'data-from': one });
+  next.has('Another date for Riley Sample');
+  await next.press('gb-to', { 'data-id': two });
+  await next.press('gb-back-save');
+  assert.deepEqual([await taken(one), await taken(two), next.sent(/\/back$/)[0].body.sessionId], [0, 1, two]);
+  assert.ok(!(await open(instructor, '#camps/' + one)).html().includes('data-act="gb-back"'));
+});
+
+test('typed online by somebody else: shown as not confirmed on the list, at the door, and on Today, until a parent on file was asked', async () => {
+  await afterSchoolStudent();
+  const day1 = await addWeek({ kind: 'no_school_day', from: 0, name: 'No School Day Camp' });
+  await pool.query(`update gn_session_days set on_day = $2 where session_id = $1`, [day1, day(1)]);
+  const care = { allergies: '', noAllergies: true, emergencyName: 'Sam Stranger', emergencyPhone: '608-555-0166', pickup: [{ name: 'Sam Stranger', phone: '608-555-0166', relation: 'Uncle' }], mayNot: [{ name: 'Morgan Student', note: '' }] };
+  const paid = await pay({ children: [kid([day1], { first: 'Casey', last: 'Student', birthDate: '2017-09-01', care })], buyer: { name: 'Sam Stranger', email: 'sam@example.test', phone: '608-555-0177' } });
+  assert.equal(paid.status, 200, JSON.stringify(paid.body));
+  await pool.query(`update gn_session_days set on_day = $2 where session_id = $1`, [day1, day(0)]);
+  (await open(front, '#today')).has('Confirm what was typed online about Casey Student');
+  const page = await open(front, '#camps/' + day1);
+  page.has('Sam Stranger typed: Sam Stranger (Uncle) can pick up. Morgan Student may NOT pick up. Emergency contact Sam Stranger');
+  page.has('Not confirmed Sam Stranger May NOT: Morgan Student');
+  page.has('Morgan Student (parent)');
+  const id = (await attention()).told[0].orderKidId;
+  const spot = (await roster(day1)).kids[0].spotId;
+  await page.press('gk-here', { 'data-key': 'session-' + spot });
+  await new Promise(resolve => setTimeout(resolve, 750)); // the second tap of a double tap does nothing
+  await page.press('gk-pick', { 'data-key': 'session-' + spot });
+  page.has('Typed online, not confirmed: Sam Stranger (Uncle) can pick up');
+  page.has('Call the parent on file before one of these people takes Casey.');
+  assert.ok(!page.html().includes('data-name="Sam Stranger"'), 'no button that releases with one press');
+  assert.ok(page.html().includes('data-name="Morgan Student"'));
+  await page.press('gk-close');
+  await page.press('gb-told', { 'data-id': id });
+  page.has('Morgan Student: (608) 555-0177');
+  page.has('is a parent on file. Ask an owner first');
+  assert.match(page.html(), /data-act="gb-told-use" disabled/);
+  await page.type('gb-f-use-payer', true);
+  assert.match(page.html(), /data-act="gb-told-use" disabled/, 'not before the box about the call');
+  await page.type('gb-f-asked', true);
+  await page.press('gb-told-use');
+  assert.deepEqual(page.sent(/\/told\//)[0].body.use, ['payer']);
+  page.hasNo('Not confirmed');
+  const { kid: casey } = (await roster(day1)).kids[0];
+  assert.deepEqual([casey.pickup.map((one: any) => one.name), casey.mayNot, casey.told], [['Sam Stranger'], [], []]);
+});
+
+test('Book for a caller says that "Dad" stops nobody before anything is sent', async () => {
+  const page = await open(front, '#camps/book'), week = await addWeek({ name: 'Week 1' });
+  const next = await open(front, '#camps/book');
+  await fill(next, week);
+  next.has('First and last name');
+  await next.type('gc-k1-noName', 'Dad');
+  await next.press('gc-pay');
+  next.has('cannot stop anybody at the door');
+  assert.deepEqual([next.sent(/\/orders$/).length, next.cards.length, page.cards.length], [0, 0, 0]);
+});

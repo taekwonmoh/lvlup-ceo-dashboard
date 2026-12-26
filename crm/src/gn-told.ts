@@ -22,6 +22,8 @@ import { sameName } from './gn-words.ts';
 import { isUuid, withTx, type Sql } from './query.ts';
 
 export type Told = {
+  /** This booking made the line, and another child has the same name. The parent on it is only who typed it. */
+  own: boolean;
   orderKidId: string; version: string; at: string; buyerName: string; buyerPhone: string;
   pickup: Person[];
   /** `parent`: this is a parent on file. The website never bars one. */
@@ -29,8 +31,8 @@ export type Told = {
   emergency: { name: string; phone: string } | null;
   /** The family said "no allergies", and nothing is on file. */
   noAllergies: boolean;
-  /** Who paid, when that is not a parent on file. */
-  payer: { name: string; phone: string } | null;
+  /** Who paid, when that is not a parent on file. Then this name is not in `pickup` again. */
+  payer: { name: string; phone: string; relation: string } | null;
 };
 export const TOLD_PARTS = ['pickup', 'may_not', 'emergency', 'no_allergies', 'payer'] as const;
 
@@ -41,7 +43,7 @@ const versionOf = (care: Care) => createHash('sha256').update(JSON.stringify([ca
 /** What of one booking is not on the child yet. Null when there is nothing to ask. */
 function toldOf(row: Record<string, any>, kid: KidView): Told | null {
   const care = careOf(row);
-  const own = row.made_kid && String(row.kid_id) === kid.kidId;
+  const own = row.made_kid === true && String(row.kid_id) === kid.kidId;
   // The parent on a line that this booking made is only the person who typed it.
   const parents = own ? [] : kid.parents;
   const pickup = care.pickup.filter(person => !has(kid.pickup, person.name) && !has(parents, person.name));
@@ -52,8 +54,9 @@ function toldOf(row: Record<string, any>, kid: KidView): Told | null {
   const payer = own ? kid.twins.length > 0 : !has(parents, row.buyer_name) && !has(kid.pickup, row.buyer_name);
   if (!pickup.length && !mayNot.length && !emergency && !noAllergies && !payer) return null;
   return {
-    orderKidId: String(row.id), version: versionOf(care), at: new Date(row.created_at).toISOString(), buyerName: String(row.buyer_name), buyerPhone: String(row.buyer_phone),
-    pickup, mayNot, emergency, noAllergies, payer: payer ? { name: String(row.buyer_name), phone: String(row.buyer_phone) } : null,
+    own, orderKidId: String(row.id), version: versionOf(care), at: new Date(row.created_at).toISOString(), buyerName: String(row.buyer_name), buyerPhone: String(row.buyer_phone),
+    pickup: payer ? pickup.filter(person => !sameName(person.name, row.buyer_name)) : pickup, mayNot, emergency, noAllergies,
+    payer: payer ? { name: String(row.buyer_name), phone: String(row.buyer_phone), relation: care.pickup.find(person => sameName(person.name, row.buyer_name))?.relation || '' } : null,
   };
 }
 
@@ -87,8 +90,7 @@ export async function toldRows(ctx: Ctx, locationId: string): Promise<Record<str
   return ids.flatMap(row => {
     const kid = byKid.get(String(row.live_id)), told = kid?.told.find(one => one.orderKidId === row.id);
     if (!kid || !told) return [];
-    const own = row.made_kid && row.kid_id === kid.kidId;
-    return [{ ...told, kidId: kid.kidId, memberId: kid.memberId, child: `${kid.first} ${kid.last}`.trim(), first: kid.first, parents: own ? [] : kid.parents.map(({ name, phone }) => ({ name, phone })), sameName: own, sessionId: row.session_id, kind: row.kind }];
+    return [{ ...told, kidId: kid.kidId, memberId: kid.memberId, child: `${kid.first} ${kid.last}`.trim(), first: kid.first, parents: told.own ? [] : kid.parents.map(({ name, phone }) => ({ name, phone })), sessionId: row.session_id, kind: row.kind }];
   });
 }
 
@@ -182,7 +184,7 @@ export async function answerTold(ctx: Ctx, id: string): Promise<Answer> {
     if (!told || told.version !== body.version) throw refuse(409, 'changed', 'This was answered or changed just now. Nothing was saved. Look again.');
     if (row.made_kid && row.kid_id === String(kid.id)) throw refuse(409, 'same_child_first', `Another child has this name. Say first whether it is the same child. Nothing was saved.`);
     const used = (part: string) => use.includes(part);
-    const people = [...(used('pickup') ? told.pickup : []), ...(used('payer') && told.payer && !(used('pickup') && has(told.pickup, told.payer.name)) ? [{ ...told.payer, relation: 'Paid online' }] : [])];
+    const people = [...(used('pickup') ? told.pickup : []), ...(used('payer') && told.payer ? [{ ...told.payer, relation: told.payer.relation || 'Paid online' }] : [])];
     const care: Care = {
       ...NOBODY, pickup: people, mayNot: used('may_not') ? told.mayNot.map(({ name, note }) => ({ name, note })) : [], noAllergies: used('no_allergies') && told.noAllergies,
       emergencyName: used('emergency') ? told.emergency?.name || null : null, emergencyPhone: used('emergency') ? told.emergency?.phone ?? null : null,

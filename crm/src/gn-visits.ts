@@ -151,7 +151,7 @@ export function whoIsHere(kid: KidView, typed: unknown, parentSaidYes: boolean, 
   const idChecked = [...new Set(near.map(person => person.name))];
   const told = kid.told ?? [], paid = told.find(one => one.payer && sameName(one.payer.name, name));
   // A line of the website with the name of another child: its "parent" is only who typed it.
-  const onlyPaid = !!paid && kid.parents.length === 1 && sameName(paid.buyerName, kid.parents[0].name);
+  const onlyPaid = paid?.own === true;
   if (!onlyPaid && kid.parents.some(person => sameName(person.name, name))) return { name, how: 'parent', idChecked };
   const not = told.find(one => one.mayNot.some(person => ['same', 'close'].includes(closeTo(name, person.name) ?? '')));
   if (not && !parentSaidYes) throw refuse(409, 'not_on_list', `${not.buyerName} told us on the website that ${name} may NOT pick up ${first}. Nobody confirmed that yet. Call the parent on file first.`);

@@ -282,7 +282,7 @@ test('the stranger: a paid booking puts nobody on another family’s pickup list
   assert.deepEqual([casey.memberId, casey.pickup, casey.mayNot, casey.emergency.map((one: any) => one.name), casey.parents.map((one: any) => [one.name, one.barred])], [student, [], [], ['Robin Student'], [['Morgan Student', undefined]]]);
   assert.deepEqual(casey.allergies.map((one: any) => one.text), ['Bee stings'], 'a new allergy counts at once');
   const [told] = casey.told;
-  assert.deepEqual([told.pickup[0].name, told.mayNot[0].name, told.mayNot[0].parent, told.emergency.name, told.payer.name], ['Sam Stranger', 'Morgan Student', true, 'Sam Stranger', 'Sam Stranger']);
+  assert.deepEqual([told.pickup, told.mayNot[0].name, told.mayNot[0].parent, told.emergency.name, told.payer.name], [[], 'Morgan Student', true, 'Sam Stranger', 'Sam Stranger']);
   const [look] = (await attention(front)).told;
   assert.deepEqual([look.child, look.parents, look.buyerName, look.sessionId], ['Casey Student', [{ name: 'Morgan Student', phone: '(608) 555-0177' }], 'Sam Stranger', id]);
 
@@ -306,7 +306,7 @@ test('the stranger: a paid booking puts nobody on another family’s pickup list
   const more = await family(link, `/children/${page.id}`, { care: { pickup: [...story.pickup, { name: 'Terry Stranger', phone: '608-555-0165', relation: 'Friend' }], allergies: '', noAllergies: true } });
   assert.equal(more.status, 200, JSON.stringify(more.body));
   const after = (await rowOf(id, 'Casey')).kid;
-  assert.deepEqual([after.pickup, after.mayNot, after.allergies.map((one: any) => one.text), after.told[0].pickup.map((one: any) => one.name)], [[], [], ['Bee stings'], ['Sam Stranger', 'Terry Stranger']]);
+  assert.deepEqual([after.pickup, after.mayNot, after.allergies.map((one: any) => one.text), after.told[0].pickup.map((one: any) => one.name)], [[], [], ['Bee stings'], ['Terry Stranger']]);
   assert.deepEqual(code(await leave(second, 'Terry Stranger')), [409, 'not_on_list']);
 
   // Staff ask Morgan, who says that Sam is all right and the rest is not.
@@ -315,7 +315,7 @@ test('the stranger: a paid booking puts nobody on another family’s pickup list
     [[403, 'forbidden'], [409, 'changed'], [400, 'ask_first'], [400, 'bad_answer']]);
   const used = await answer({ version, use: ['payer'], asked: true });
   assert.equal(used.status, 200, JSON.stringify(used.body));
-  assert.deepEqual([used.body.kid.pickup.map((one: any) => [one.name, one.relation]), used.body.kid.mayNot, used.body.kid.emergency.map((one: any) => one.name), used.body.kid.told], [[['Sam Stranger', 'Paid online, added online']], [], ['Robin Student'], []]);
+  assert.deepEqual([used.body.kid.pickup.map((one: any) => [one.name, one.relation]), used.body.kid.mayNot, used.body.kid.emergency.map((one: any) => one.name), used.body.kid.told], [[['Sam Stranger', 'Uncle, added online']], [], ['Robin Student'], []]);
   assert.deepEqual([(await attention()).told, (await leave(second, 'Sam Stranger')).body.visit.how], [[], 'pickup']);
   assert.equal((await family(link)).body.children[0].youCanPickUp, true);
 });
@@ -341,7 +341,7 @@ test('the stranger with his own phone number, or with another birth date: a new 
   assert.deepEqual(code(no), [409, 'not_on_list']);
   assert.match(no.body.error.message, /Another child with this name is on file/);
   const [told] = line.kid.told;
-  assert.deepEqual(code(await ask(front, 'POST', `${STAFF}/told/${told.orderKidId}`, { version: told.version, use: ['pickup'], asked: true })), [409, 'same_child_first']);
+  assert.deepEqual(code(await ask(front, 'POST', `${STAFF}/told/${told.orderKidId}`, { version: told.version, use: ['payer'], asked: true })), [409, 'same_child_first']);
 
   // "The same child": nothing of it is used by that alone.
   const joined = await ask(owner, 'POST', `${STAFF}/kids/same`, { one: { kidId: real.kid.kidId }, other: { kidId: line.kid.kidId }, same: true });

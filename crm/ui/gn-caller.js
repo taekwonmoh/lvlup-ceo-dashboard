@@ -122,7 +122,7 @@
       : '<div class="gn-two">' + box(ctx, id + 'first', 'First name', v.first, ' maxlength="40"') + box(ctx, id + 'last', 'Last name', v.last, ' maxlength="40"') + '</div><div class="gn-two">' + box(ctx, id + 'birthDate', 'Birthday', v.birthDate, ' type="date"') + box(ctx, id + 'age', 'Or age', v.age, ' type="text" inputmode="numeric" maxlength="2"') + '</div>' + k.button(ctx, 'gc-again', 'Look for a child on file', { 'data-ref': kid.ref, disabled: B.busy }, 'textbtn');
     var care = '<label for="gc-' + id + 'allergies">' + (kid.found ? 'A new allergy or medical note' : 'Allergies and medical') + '<textarea id="gc-' + id + 'allergies" data-fresh rows="2" maxlength="500"' + (v.noAllergies || B.busy ? ' disabled' : '') + '>' + ctx.esc(v.allergies || '') + '</textarea></label>' + (kid.found ? '' : tick(ctx, id + 'noAllergies', v.noAllergies, 'The parent says: no allergies.')) +
       '<div class="gn-two">' + box(ctx, id + 'emergencyName', 'Emergency contact', v.emergencyName) + box(ctx, id + 'emergencyPhone', 'Their phone', v.emergencyPhone, ' type="tel" inputmode="tel" maxlength="30"') + '</div><div class="gn-two">' +
-      box(ctx, id + 'pickName', 'Who else can pick up', v.pickName) + box(ctx, id + 'pickPhone', 'Their phone', v.pickPhone, ' type="tel" inputmode="tel" maxlength="30"') + '</div><div class="gn-two">' + box(ctx, id + 'noName', 'Who may NOT pick up', v.noName) + box(ctx, id + 'noNote', 'Why, if they say', v.noNote, ' maxlength="200"') + '</div>';
+      box(ctx, id + 'pickName', 'Who else can pick up', v.pickName) + box(ctx, id + 'pickPhone', 'Their phone', v.pickPhone, ' type="tel" inputmode="tel" maxlength="30"') + '</div><div class="gn-two">' + box(ctx, id + 'noName', 'Who may NOT pick up <small>First and last name</small>', v.noName) + box(ctx, id + 'noNote', 'Why, if they say', v.noNote, ' maxlength="200"') + '</div>';
     return '<section class="gn-card">' + head + who + datesHtml(ctx, kid) + (kid.found && !kid.more ? k.button(ctx, 'gc-more', 'Add an allergy or a pickup person', { 'data-ref': kid.ref }, 'textbtn') : '<h3>Allergies and pickup</h3><p class="gn-quiet">' + (kid.found ? 'What is on file stays. This is added.' : 'No time on the phone? Leave it empty. The family gets a private page for it, and the list says “' + k.NOTHING + '” until then.') + '</p>' + care) + '</section>';
   }
   function datesHtml(ctx, kid) {
@@ -236,6 +236,7 @@
         if (!kid.v.birthDate && !/^\d{1,2}$/.test(text(kid.v.age))) return ['Type the birthday or the age.', id + 'birthDate'];
       }
       if (!kid.dates.length) return ['Choose at least one date.', id + 'dates'];
+      if (text(kid.v.noName) && kit().halfName(text(kid.v.noName))) return [kit().halfNameWords(text(kid.v.noName)), id + 'noName'];
     }
     if (text(B.buyer.name).length < 2) return ['Type the name of the parent.', 'gc-b-name'];
     if (text(B.buyer.phone).replace(/\D/g, '').length < 10) return ['Type a phone number with the area code.', 'gc-b-phone'];
