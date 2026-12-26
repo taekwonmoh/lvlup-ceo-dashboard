@@ -249,7 +249,9 @@
     var mine = setup;
     var num = digits(value('pc-num'));
     var date = dateOf(value('pc-exp'));
-    var tick = box('pc-save');
+    // All of it is read now. The page is drawn again while the card company answers, with new, empty boxes.
+    var code = digits(value('pc-cvv'));
+    var keepIt = !!(box('pc-save') && box('pc-save').checked);
     var out = {
       card: { brand: brandOf(num), last4: num.slice(-4) }, name: name(),
       walkIn: box('pc-name') ? { name: value('pc-name').trim(), email: value('pc-email').trim() } : null,
@@ -258,13 +260,13 @@
     var secure = function () {
       return {
         authData: { clientKey: mine.form.clientKey, apiLoginID: mine.form.apiLoginId },
-        cardData: { cardNumber: num, month: String(date.month).padStart(2, '0'), year: String(date.year), cardCode: digits(value('pc-cvv')) },
+        cardData: { cardNumber: num, month: String(date.month).padStart(2, '0'), year: String(date.year), cardCode: code },
       };
     };
     return mine.ready.then(function (accept) {
       return token(accept, secure()).then(function (first) {
         out.opaqueData = first;
-        if (!tick || !tick.checked) return out;
+        if (!keepIt) return out;
         return token(accept, secure()).then(function (second) {
           out.save = { opaqueData: second, expMonth: date.month, expYear: date.year };
           return out;

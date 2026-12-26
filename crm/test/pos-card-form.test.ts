@@ -136,6 +136,19 @@ test('a lost answer says so, and the next tap asks about the same charge with th
   assert.equal(desk.seen.length, 1);
 });
 
+test('the security code is sent, also when the page is drawn again right after Charge is tapped', async () => {
+  const desk = await open({ answer: call => (call.path === '/v1/payment-methods' ? { ok: true, status: 201, body: { persisted: true } } : null) });
+  desk.tap('pos-add', { 'data-id': CAP });
+  desk.tap('pos-member', { 'data-id': NEW });
+  await desk.draw();
+  desk.boxes(desk.card, true);
+  // staff.js puts new, empty boxes on the page at every draw.
+  desk.ctx.render = () => { for (const id of ['pc-num', 'pc-exp', 'pc-cvv', 'pc-save']) desk.fields[id] = { id, value: '', checked: false, getAttribute: () => null }; };
+  desk.tap('pos-checkout');
+  assert.match(await desk.draw(), /charged to Visa ending 4242\.[^<]*The card is saved for the family/);
+  assert.deepEqual(desk.seen.map(secure => [secure.cardData.cardNumber, secure.cardData.month, secure.cardData.year, secure.cardData.cardCode]), Array(2).fill(['4242424242424242', '12', '2031', '123']));
+});
+
 test('the card is kept for the family only when the box is ticked, after the charge, and never as the default', async () => {
   const saved = () => ({ ok: true, status: 201, body: { persisted: true, message: null } });
   for (const [tick, answer, words] of [[false, saved, /charged to Visa ending 4242\.(?! The card)/], [true, saved, /The card is saved for the family\./],

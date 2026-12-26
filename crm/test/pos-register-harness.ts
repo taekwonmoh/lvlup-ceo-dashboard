@@ -28,15 +28,17 @@ export function register(over: { answer?: (call: Call) => unknown; school?: () =
   const calls: Call[] = [];
   const toasts: string[] = [];
   const fields: Record<string, any> = {};
-  const listeners: Array<(event: any) => void> = [];
+  const listeners: Array<{ type: string; fn: (event: any) => void }> = [];
+  const scrolled: number[] = [];
   let onScreen = false;
   const context: Record<string, any> = {
     CRM_LIVE_DESK: true, console, crypto: globalThis.crypto, Intl, Date, Promise, atob: globalThis.atob, setTimeout, clearTimeout, JSON,
     document: {
       getElementById: (id: string) => fields[id] || null, querySelector: () => null, querySelectorAll: () => [], activeElement: null,
-      getElementsByClassName: () => (onScreen ? [{}] : []), addEventListener: (_type: string, fn: (event: any) => void) => { listeners.push(fn); },
+      getElementsByClassName: () => (onScreen ? [{}] : []), addEventListener: (type: string, fn: (event: any) => void) => { listeners.push({ type, fn }); },
     },
   };
+  context.scrollTo = (_x: number, y: number) => { scrolled.push(y); };
   if (over.Accept) context.Accept = over.Accept;
   context.globalThis = context;
   context.window = context;
@@ -72,13 +74,14 @@ export function register(over: { answer?: (call: Call) => unknown; school?: () =
   const node = (attrs: Row) => ({ getAttribute: (name: string) => attrs[name] ?? null });
   const wait = async () => { for (let i = 0; i < 80; i += 1) await Promise.resolve(); };
   return {
-    desk, context, calls, toasts, fields, ctx,
+    desk, context, calls, toasts, scrolled, fields, ctx,
     tap: (act: string, attrs: Row = {}) => desk.handle(act, node(attrs), ctx),
     type: (id: string, value: string) => { const box = Object.assign(fields[id] || { getAttribute: () => null }, { id, value }); return desk.onInput({ target: box }); },
     draw: async (): Promise<string> => { await wait(); desk.page(ctx); onScreen = true; await wait(); return desk.page(ctx); },
     /** Another page is on the screen. The next draw is somebody coming back. */
     leave: (_seen = true) => { onScreen = false; },
-    clickOnPage: (act: string) => { const el = { ...node({ 'data-act': act }), closest: () => el } as any; for (const fn of listeners) fn({ target: el }); },
+    clickOnPage: (act: string) => { const el = { ...node({ 'data-act': act }), closest: () => el } as any; for (const { type, fn } of listeners) if (type === 'click') fn({ target: el }); },
+    focusOn: (target: any) => { for (const { type, fn } of listeners) if (type === 'focusin') fn({ target }); },
     charges: () => calls.filter(call => call.path === '/v1/pos/charge').map(call => call.body),
     text: async () => (await desk.page(ctx)).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' '),
   };
