@@ -152,7 +152,8 @@ export async function saveBooking(ctx: Ctx): Promise<Answer> {
       await audit(client, { by: actor.email, action: 'gn_booking_switch', entity: 'gn_settings', id: null, locationId, text: `Turned booking on goninja.net ${on[kind] ? 'on' : 'off'} for ${KIND_NAMES[kind]}.`, more: { kind, on: on[kind] } });
     }
     if (waiver !== undefined && waiver !== (now.waiver?.text ?? null)) {
-      const version = waiver ? `${today}-${randomBytes(3).toString('hex')}` : null;
+      // The letter keeps the day and the random part from ever reading as one long card number.
+      const version = waiver ? `${today}-v${randomBytes(3).toString('hex')}` : null;
       await client.query(`update gn_settings set waiver_text = $2, waiver_version = $3, updated_by = $4, updated_at = clock_timestamp() where location_id = $1`, [locationId, waiver, version, actor.email]);
       await audit(client, { by: actor.email, action: 'gn_waiver_saved', entity: 'gn_settings', id: null, locationId, text: waiver ? `Saved the waiver families sign online, ${version}.` : 'Took the online waiver away. Families sign at the front desk.', more: { version, before: now.waiver?.version ?? null } });
     }
