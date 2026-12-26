@@ -20,7 +20,7 @@ export type PartyTimes = {
   closedDates: string[];
 };
 export type Problem = { date: string; time: string; code: string; text: string };
-type Start = { date: string; time: string; children: Map<string, string>; people: Person[]; hold: boolean; available: boolean };
+type Start = { date: string; time: string; children: Map<string, string>; people: Person[]; hold: boolean; available: boolean; odd: boolean };
 type Person = { ref: string; memberId: string; first: string; last: string; name: string; email: string; phone: string; bookedOn: string; isChild: boolean };
 export type BroughtParty = {
   ref: string; date: string; time: string; childName: string; hostName: string; hostEmail: string; hostPhone: string;
@@ -29,7 +29,9 @@ export type BroughtParty = {
 };
 export type BringOver = {
   locationId: string; asOf: string;
-  parties: BroughtParty[]; holds: { date: string; time: string }[]; blocked: { date: string; time: string }[];
+  parties: BroughtParty[]; holds: { date: string; time: string }[];
+  /** Closed until a person looked. `other`: a camp or a class is there, so a party the CRM has at that time does not stop the tool. */
+  blocked: { date: string; time: string; other?: true }[];
   closed: { date: string; time: string }[]; open: { date: string; time: string }[];
   problems: Problem[];
   counts: { rows: number; past: number; parties: number; guests: number; holds: number; toCheck: number; twice: number; leftOut: Record<string, number> };
@@ -58,6 +60,11 @@ function leftOutKind(session: string): string {
   if (/academy|mvmt|movement/i.test(session)) return 'Movement Academy';
   return 'other';
 }
+
+/** Party titles are typed by hand, so any of these words in another title may be a party or a held time. */
+const MAY_BE_PARTY = /birth\W?day|b\W?day|part(?:y|ies)\b|\breserv|\bhold\b|\bheld\b|\bprivate\b/i;
+/** 7:45 to 4:00. The file has only the start. */
+const CAMP_MINUTES = 495;
 
 /** "Mia's Birthday Party with Ana Test" is "Mia". Empty when the title holds no name. */
 export function childNameOf(session: string): string {
@@ -113,6 +120,7 @@ export function planBringOver(input: { locationId: string; csv: string; times: P
   const problem = (date: string, time: string, code: string, text: string) => problems.push({ date, time, code, text });
   const leftOut: Record<string, number> = {};
   let past = 0, twice = 0;
+  const others = new Map<string, { date: string; time: string }>();
   const starts = new Map<string, Start>();
   for (const row of rows) {
     const session = row.get('Session');
@@ -120,12 +128,27 @@ export function planBringOver(input: { locationId: string; csv: string; times: P
     const party = !available && !hold && /birthday\s+party/i.test(session);
     const date = parseExportDate(row.get('Date')) || '', time = timeOf(row.get('Time'));
     if (date && date < asOf) { past += 1; continue; }
-    if (!party && !hold && !available) { const kind = leftOutKind(session); leftOut[kind] = (leftOut[kind] || 0) + 1; continue; }
-    if (!isDay(date) || !isTime(time)) throw new Error('Line ' + row.line + ' is a party with a date or a time that cannot be read. Nothing was written.');
+    let odd = false;
+    if (!party && !hold && !available) {
+      const kind = leftOutKind(session);
+      leftOut[kind] = (leftOut[kind] || 0) + 1;
+      odd = kind === 'other' || MAY_BE_PARTY.test(session);
+      if (!odd) {
+        // A camp or a class at a party time. Nobody can have a party then.
+        const long = kind === 'camps' || kind === 'no-school days' ? CAMP_MINUTES : PARTY_MINUTES;
+        for (const at of isDay(date) && isTime(time) ? times.weekly : []) {
+          const apart = minutes(at.time) - minutes(time);
+          if (at.weekday === weekdayOf(date) && apart < long && apart > -PARTY_MINUTES) others.set(date + ' ' + at.time, { date, time: at.time });
+        }
+        continue;
+      }
+    }
+    if (!isDay(date) || !isTime(time)) throw new Error('Line ' + row.line + (odd ? ' may be a party, and its' : ' is a party with a') + ' date or time' + (odd ? '' : ' that') + ' cannot be read. Nothing was written.');
     if (available) leftOut['open party times'] = (leftOut['open party times'] || 0) + 1;
     const key = date + ' ' + time;
-    const start: Start = starts.get(key) || { date, time, children: new Map(), people: [], hold: false, available: false };
+    const start: Start = starts.get(key) || { date, time, children: new Map(), people: [], hold: false, available: false, odd: false };
     starts.set(key, start);
+    if (odd) { start.odd = true; continue; }
     if (hold) { start.hold = true; continue; }
     // "Sample, Ivy" is Ivy Sample.
     const name = row.get('Name').replace(/^([^,]+), ?([^,]+)$/, '$2 $1');
@@ -150,7 +173,10 @@ export function planBringOver(input: { locationId: string; csv: string; times: P
       continue;
     }
     if (!start.children.size) {
-      if (start.hold) holds.push({ date, time });
+      if (start.odd) {
+        problem(date, time, 'unknown_title', 'Somebody or something is at this time in GymDesk, under a title this tool does not know. No party was written. The time is closed until somebody looks.');
+        blocked.push({ date, time });
+      } else if (start.hold) holds.push({ date, time });
       else if (start.available) {
         problem(date, time, 'booked_not_named', 'Somebody is on a time that is still called open in GymDesk. No party was written. The time is closed until somebody looks.');
         blocked.push({ date, time });
@@ -164,6 +190,10 @@ export function planBringOver(input: { locationId: string; csv: string; times: P
     let guests = start.people;
     let host: Person | null = start.people[0] || null;
     if (!childName) reasons.push('The GymDesk title does not name the birthday child.');
+    if (start.odd) {
+      reasons.push('GymDesk has something else at this same time, under another title.');
+      problem(date, time, 'something_else_too', 'This party was written, and GymDesk has another title at the same time. Look at it in GymDesk.');
+    }
     if (!host) reasons.push('Nobody is on the GymDesk list for this party.');
     else {
       const readable = start.people.every(person => person.bookedOn);
@@ -208,6 +238,13 @@ export function planBringOver(input: { locationId: string; csv: string; times: P
     });
   }
 
+  for (const at of others.values()) {
+    if ([...parties, ...holds, ...blocked].some(other => crosses(other, at))) continue;
+    problem(at.date, at.time, 'other_session', 'A camp, a class, or another session is at this party time in GymDesk. The time is closed until somebody looks.');
+    blocked.push({ ...at, other: true });
+  }
+  problems.sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+
   const taken = [...parties, ...holds, ...blocked];
   const key = (row: { date: string; time: string }) => row.date + ' ' + row.time;
   const closed = new Map<string, { date: string; time: string }>();
@@ -229,6 +266,12 @@ export function planBringOver(input: { locationId: string; csv: string; times: P
   };
 }
 
+/** Every party time in Verona is also one in Waunakee, so the times cannot show that the file is for the other location. The count can. */
+export function checkCount(plan: BringOver, expected: number): void {
+  if (plan.parties.length === expected) return;
+  throw new Error('The file has ' + plan.parties.length + ' parties for ' + plan.locationId + ', and you expected ' + expected + '. Is it the file of the other location? Nothing was written.');
+}
+
 /** For the screen and problems.txt. Dates, times, and counts only. */
 export function reportLines(plan: BringOver): string[] {
   const c = plan.counts;
@@ -244,6 +287,10 @@ export function reportLines(plan: BringOver): string[] {
 
 const MISSING_REASON = 'Not in the newest GymDesk list. It may be canceled or moved there.';
 const CHANGED_REASON = 'It changed in GymDesk after staff changed it here. Please compare the two.';
+const OTHER_FAMILY = 'Another family has this time in GymDesk now. Please call the first family. Both links are new. What was here before is in the history.';
+const OTHER_HOST = 'The birthday child and the family that booked are different in GymDesk now. Please check who has this party.';
+/** SQL: a name without capitals, spaces at the ends, or anything that is not a letter or a number. */
+const plain = (sql: string) => `regexp_replace(lower(${sql}), '[^[:alnum:]]+', '', 'g')`;
 
 /** Every character that could end the quoted text is written as an escape. */
 function inSql(value: unknown): string {
@@ -262,7 +309,7 @@ export function bringOverSql(plan: BringOver): string {
 begin;
 set local lock_timeout = '10s';
 create temp table bring_over_counts (what text primary key, n integer not null default 0) on commit drop;
-insert into bring_over_counts (what) values ('parties added'), ('parties updated'), ('parties already here'), ('parties staff changed, left alone'), ('parties not in this list, to check'),
+insert into bring_over_counts (what) values ('parties added'), ('parties updated'), ('parties already here'), ('parties staff changed, left alone'), ('parties of another family now, to check'), ('parties not in this list, to check'),
   ('guests added'), ('guests updated'), ('guests taken off'), ('times closed'), ('times opened'), ('times left alone');
 do $bring$
 declare
@@ -271,7 +318,7 @@ declare
   loc constant text := d->>'locationId';
   span constant interval := interval '${PARTY_MINUTES} minutes';
   p jsonb; g jsonb; r record; s party_slots%rowtype; b party_bookings%rowtype; old party_rsvps%rowtype;
-  st timestamptz; sid uuid; bid uuid; mark text; kind text; refs text[]; seen uuid[] := '{}'; changed integer; hit integer;
+  st timestamptz; sid uuid; bid uuid; mark text; kind text; was text; same_host boolean; other boolean; refs text[]; seen uuid[] := '{}'; changed integer; hit integer;
 begin
   perform 1 from locations where id = loc for no key update;
   if not found then raise exception 'STOP: there is no location %.', loc; end if;
@@ -282,12 +329,27 @@ begin
     st := ((p->>'date') || ' ' || (p->>'time'))::timestamp at time zone 'America/Chicago';
     mark := tool || ':' || (p->>'head') || ':' || (p->>'people');
     kind := '';
+    other := false;
     select * into b from party_bookings where gymdesk_ref = p->>'ref' for update;
-    if found then
+    hit := case when found then 1 else 0 end;
+    if hit = 1 then
       seen := seen || b.id;
       select * into s from party_slots where id = b.slot_id;
       if b.status in ('cancelled', 'canceled') or b.moved_at is not null or s.starts_at <> st then kind := 'staff'; end if;
-    else
+      same_host := (b.host_email <> '' and lower(b.host_email) = p->>'hostEmail' and b.host_email <> '${PARTY_EMAIL}') or (b.host_name <> 'Not known' and ${plain('b.host_name')} = ${plain("p->>'hostName'")});
+      -- Nobody from the first list is on this one: the time was sold again in GymDesk.
+      other := not same_host and exists (select 1 from party_rsvps o where o.booking_id = b.id and o.source = 'gymdesk_import')
+        and not exists (select 1 from party_rsvps o, jsonb_array_elements(p->'guests') n(g) where o.booking_id = b.id and o.source = 'gymdesk_import'
+          and (o.gymdesk_ref = n.g->>'ref' or ${plain("o.child_first || o.child_last")} = ${plain("(n.g->>'first') || (n.g->>'last')")} or (o.parent_email <> '' and lower(o.parent_email) = n.g->>'email')))
+        and not exists (select 1 from jsonb_array_elements(p->'guests') n(g) where ${plain('b.host_name')} = ${plain("n.g->>'name'")} or (lower(b.host_email) = n.g->>'email' and b.host_email not in ('', '${PARTY_EMAIL}')))
+        and not exists (select 1 from party_rsvps o where o.booking_id = b.id and o.source = 'gymdesk_import' and (${plain("o.child_first || o.child_last")} = ${plain("p->>'hostName'")} or (o.parent_email <> '' and lower(o.parent_email) = p->>'hostEmail')));
+      if other and kind = 'staff' then
+        -- Staff moved or canceled the first party. It lets go of this time, and the new one is a party of its own.
+        update party_bookings set gymdesk_ref = encode(sha256(convert_to(b.gymdesk_ref || ':' || b.id::text, 'UTF8')), 'hex'), import_batch = tool || ':missing', updated_at = now() where id = b.id;
+        hit := 0;
+      end if;
+    end if;
+    if hit = 0 then
       -- Staff moved a GymDesk party to this time, and then GymDesk did the same.
       select q.* into b from party_bookings q join party_slots t on t.id = q.slot_id
         where q.location_id = loc and q.source = 'gymdesk_import' and q.moved_at is not null and q.status not in ('cancelled', 'canceled')
@@ -333,6 +395,21 @@ begin
         returning id into bid;
       seen := seen || bid;
       update bring_over_counts set n = n + 1 where what = 'parties added';
+    elsif other then
+      bid := b.id;
+      was := concat_ws(', ', b.child_name, b.host_name, nullif(b.host_email, ''), nullif(b.host_phone, ''));
+      insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail) values (tool, 'party_other_family', 'party_booking', bid, loc,
+        jsonb_build_object('text', 'Another family has this time in GymDesk now. Before: ' || was || '.', 'before', to_jsonb(b)));
+      -- New links, so the first family and its guests cannot open the party of the second one.
+      update party_bookings set import_batch = mark, updated_at = now(), host_name = p->>'hostName', host_email = p->>'hostEmail', host_phone = p->>'hostPhone',
+          child_name = p->>'childName', child_first = split_part(p->>'childName', ' ', 1), child_last = default, child_age = '', second_child = null, allergies = default, notes = default,
+          children_expected = null, guest_count = greatest(1, jsonb_array_length(p->'guests')), staff_changed_at = null,
+          guest_code = replace(gen_random_uuid()::text, '-', ''), host_code = replace(gen_random_uuid()::text, '-', ''),
+          payment_status = 'paid', payment_source = 'gymdesk', party_starts_at = st, party_ends_at = st + span,
+          needs_check = true, needs_check_reason = concat_ws(' ', '${OTHER_FAMILY}', nullif(p->>'needsCheck', ''))
+        where id = bid;
+      update party_rsvps set status = 'cancelled' where booking_id = bid;
+      update bring_over_counts set n = n + 1 where what = 'parties of another family now, to check';
     else
       bid := b.id;
       if b.import_batch is not distinct from mark then
@@ -348,7 +425,8 @@ begin
         update party_bookings set import_batch = mark, updated_at = now(), host_name = p->>'hostName', host_email = p->>'hostEmail', host_phone = p->>'hostPhone',
             child_name = p->>'childName', child_first = split_part(p->>'childName', ' ', 1), guest_count = greatest(1, jsonb_array_length(p->'guests')),
             payment_status = 'paid', payment_source = 'gymdesk', party_starts_at = st, party_ends_at = st + span,
-            needs_check = p->>'needsCheck' <> '', needs_check_reason = nullif(p->>'needsCheck', '')
+            needs_check = p->>'needsCheck' <> '' or (not same_host and lower(b.child_name) <> lower(p->>'childName')),
+            needs_check_reason = nullif(concat_ws(' ', case when not same_host and lower(b.child_name) <> lower(p->>'childName') then '${OTHER_HOST}' end, nullif(p->>'needsCheck', '')), '')
           where id = bid;
         update bring_over_counts set n = n + 1 where what = 'parties updated';
       end if;
@@ -360,6 +438,16 @@ begin
       refs := refs || (g->>'ref');
       select * into old from party_rsvps where gymdesk_ref = g->>'ref' for update;
       if not found then
+        -- This family answered on the new guest link before GymDesk's list had it. It is one guest, not two.
+        select o.* into old from party_rsvps o where o.booking_id = bid and o.gymdesk_ref is null and o.status = 'rsvp'
+            and (${plain("o.child_first || o.child_last")} = ${plain("(g->>'first') || (g->>'last')")}
+              or (g->>'email' <> '' and lower(o.parent_email) = g->>'email' and o.is_birthday_child = (g->>'isChild')::boolean and not exists (
+                select 1 from jsonb_array_elements(p->'guests') n(x) where ${plain("o.child_first || o.child_last")} = ${plain("(n.x->>'first') || (n.x->>'last')")})))
+          order by ${plain("o.child_first || o.child_last")} = ${plain("(g->>'first') || (g->>'last')")} desc, lower(o.parent_email) = g->>'email' desc, o.created_at limit 1 for update of o;
+        if found then
+          update party_rsvps set gymdesk_ref = g->>'ref', is_birthday_child = is_birthday_child or (g->>'isChild')::boolean, staff_changed_at = coalesce(staff_changed_at, now()) where id = old.id;
+          continue;
+        end if;
         insert into party_rsvps (booking_id, child_first, child_last, child_age, parent_name, parent_email, parent_phone, status, waiver_document_code, guest_token_hash,
             source, gymdesk_ref, import_batch, is_birthday_child)
           values (bid, g->>'first', g->>'last', '', '', g->>'email', nullif(g->>'phone', ''), 'rsvp', case when (g->>'isChild')::boolean then 'birthday_waiver_host' else 'birthday_waiver_guest' end, g->>'ref',
@@ -396,7 +484,10 @@ begin
     end if;
     if exists (select 1 from party_slots t where t.location_id = loc and t.status <> 'inactive' and t.starts_at < st + span and t.ends_at > st
         and (exists (select 1 from party_orders o where o.slot_id = t.id and o.status = 'checking')
-          or exists (select 1 from party_bookings q where q.slot_id = t.id and q.status not in ('cancelled', 'canceled') and (t.starts_at = st or q.source is distinct from 'gymdesk_import')))) then
+          -- A party from an earlier list keeps its time closed by itself, and is marked below when its title is gone.
+          or exists (select 1 from party_bookings q where q.slot_id = t.id and q.status not in ('cancelled', 'canceled') and (q.moved_at is not null or q.source is distinct from 'gymdesk_import')))) then
+      -- The desk sold a party next to a camp or a class. That is for the desk to know.
+      if (p->>'other')::boolean then update bring_over_counts set n = n + 1 where what = 'times left alone'; continue; end if;
       raise exception 'STOP: GymDesk holds % at %, and the CRM has a party or a payment then. Nothing was changed.', p->>'date', p->>'time';
     end if;
     update party_slots set status = 'closed', held_at = null, closed_reason = 'gymdesk', closed_note = p->>'note', updated_by = tool, updated_at = now(),

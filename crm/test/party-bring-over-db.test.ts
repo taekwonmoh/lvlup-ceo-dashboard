@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { partySlotRef } from '../src/goninja-cutover.ts';
 import { migrate } from '../src/migrate.ts';
-import { bringOverSql, checkTimes, childNameOf, planBringOver, reportLines } from '../src/party-bring-over.ts';
+import { bringOverSql, checkCount, checkTimes, childNameOf, planBringOver, reportLines } from '../src/party-bring-over.ts';
 import { bootstrapDatabase } from './bootstrap.ts';
 
 const NAME = 'crm_party_bring_over';
@@ -281,17 +281,135 @@ test('the command: private files, nothing in a repository, and nothing written b
     assert.equal(checked.code, 0);
     assert.match(checked.text, /Parties: 4[\s\S]*Nothing was written/);
     assert.equal(existsSync(out), false);
-    const wrote = run('--out', out);
+    assert.match(run('--out', out).text, /Missing --parties/, 'the count is asked for before anything is written');
+    const wrong = run('--out', out, '--parties', '8');
+    assert.deepEqual([wrong.code, /has 4 parties for goninjaW, and you expected 8\. Is it the file of the other location\?/.test(wrong.text), existsSync(out)], [1, true, false]);
+    assert.equal(run('--check-only', '--parties', '8').code, 1);
+    const wrote = run('--out', out, '--parties', '4');
     assert.equal(wrote.code, 0);
     assert.doesNotMatch(wrote.text, /Mia|Testfield|@example/);
     assert.doesNotMatch(readFileSync(join(out, 'problems.txt'), 'utf8'), /Mia|Testfield|@/);
     assert.deepEqual([out, join(out, 'apply.sql'), join(out, 'problems.txt')].map(path => (statSync(path).mode & 0o777).toString(8)), ['700', '600', '600']);
-    assert.equal(run('--out', out).code, 0, 'a second run writes over the first');
-    const inRepo = run('--out', here('./not-here/deep'));
+    assert.equal(run('--out', out, '--parties', '4').code, 0, 'a second run writes over the first');
+    const inRepo = run('--out', here('./not-here/deep'), '--parties', '4');
     assert.deepEqual([inRepo.code, /inside a git repository/.test(inRepo.text), existsSync(here('./not-here'))], [1, true, false]);
     writeFileSync(join(folder, 'bad.csv'), 'a,b\n1,2\n');
-    const bad = run('--out', out, '--csv', join(folder, 'bad.csv'));
+    const bad = run('--out', out, '--parties', '4', '--csv', join(folder, 'bad.csv'));
     assert.deepEqual([bad.code, /Missing column/.test(bad.text)], [1, true]);
     assert.match(run('--out', out, '--color', 'red').text, /Not understood: --color/);
   } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+const SATURDAYS = ['01/09', '01/16', '01/23', '01/30', '02/06', '02/13', '02/20', '03/06', '03/13', '03/20', '03/27'];
+const day = (monthDay: string) => '2027-' + monthDay.replace('/', '-');
+const ODD = ["Mia's 7th Birthday", "Mia's Bday Party", "Mia's B-Day Party with Ana", 'Private Party - Sample', 'Hold for Sample Family', 'RESERVED: Sample family', "Mia's Birthday Bash", 'Birthday: Mia', "Mia's Birthday - Party", 'Sample Family 1pm', 'Birthday Boy Camp'];
+
+test('a title this tool does not know is never dropped: its time is closed, and the report says when', async () => {
+  const csv = file(...ODD.map((title, i) => row(title, SATURDAYS[i] + '/2027', '1:00pm', 'O' + i, 'Odd Person')));
+  const read = plan(csv);
+  assert.deepEqual([read.parties.length, read.blocked.length, read.problems.map(line => [line.date, line.time, line.code])], [0, ODD.length, ODD.map((_, i) => [day(SATURDAYS[i]), '13:00', 'unknown_title'])]);
+  assert.equal(read.counts.leftOut.other, ODD.length - 1);
+  assert.ok(!read.open.some(at => at.time === '13:00' && SATURDAYS.some(date => day(date) === at.date)));
+  assert.doesNotMatch(reportLines(read).join('\n'), /Mia|Sample|Odd Person/);
+  await apply(csv);
+  for (const date of SATURDAYS) assert.deepEqual([(await slotAt(day(date) + ' 13:00')).status, (await slotAt(day(date) + ' 13:00')).closed_note], ['closed', 'The GymDesk list is not clear for this time']);
+  const before = await everything();
+  await apply(csv);
+  assert.equal(await everything(), before, 'a second run changes nothing');
+  assert.throws(() => plan(file(row("Mia's 7th Birthday", '01/09/2027', 'noon-ish', 'A', 'Mia Test'))), /may be a party, and its date or time cannot be read/);
+});
+
+test('an unknown title in a newer file closes a time that was open, and a camp or a class at a party time does too', async () => {
+  await apply();
+  assert.equal((await slotAt('2027-02-06 13:00')).status, 'open');
+  const newer = CSV + row('Leo turns 6', '02/06/2027', '1:30pm', 'N1', 'Leo Odd') + '\n' + row('Summer Camp', '02/07/2027', '7:45am', 'N2', 'Camp Odd') + '\n' + row('Open Gym', '02/13/2027', '6:00pm', 'N3', 'Gym Odd') + '\n';
+  const read = plan(newer);
+  assert.deepEqual(read.problems.filter(line => /unknown_title|other_session/.test(line.code)).map(line => [line.date, line.time, line.code]), [
+    ['2027-02-06', '13:30', 'unknown_title'], ['2027-02-07', '10:45', 'other_session'], ['2027-02-07', '13:00', 'other_session'], ['2027-02-07', '15:15', 'other_session'], ['2027-02-13', '17:30', 'other_session'],
+  ]);
+  // The desk sold the time of the open gym meanwhile. A session that is not a party does not stop the tool.
+  await crmParty((await slotAt('2027-02-13 17:30')).id);
+  await apply(newer);
+  for (const at of ['2027-02-06 13:00', '2027-02-06 13:30', '2027-02-06 15:15', '2027-02-07 10:45', '2027-02-07 15:15']) assert.equal((await slotAt(at)).status, at === '2027-02-06 15:15' ? 'open' : 'closed', at);
+  assert.equal((await slotAt('2027-02-13 17:30')).closed_reason, 'booked');
+});
+
+test('a party whose title became unusual stays, is marked, and stops nothing', async () => {
+  await apply();
+  await apply(CSV.replace(/^"James’ Birthday Party - 3 people"/gm, '"James turns 8"'));
+  const james = await partyAt('2027-01-16 13:00');
+  assert.deepEqual([james.status, james.slot_status, james.needs_check], ['booked', 'closed', true]);
+  const both = plan(CSV + row('Sample Family 1pm', '01/16/2027', '1:00pm', 'N9', 'Somebody Else') + '\n');
+  assert.equal(both.parties.length, 4, 'a second title does not take the party away');
+  assert.match(both.parties[1].needsCheck, /something else at this same time/);
+});
+
+test('the count shows the wrong file, because the times cannot', () => {
+  const verona = file(row("Mia's Birthday Party", '01/09/2027', '1:00pm', 'A', 'Mia Test'), row("Leo's Birthday Party", '01/10/2027', '3:15pm', 'B', 'Leo Test'));
+  assert.equal(plan(verona).problems.length, 0);
+  assert.throws(() => checkCount(plan(verona), 15), /has 2 parties for goninjaW, and you expected 15/);
+  checkCount(plan(verona), 2);
+});
+
+const MIA = file(row("Mia's Birthday Party - 2 people", '01/16/2027', '1:00pm', 'M1', 'Mia First', 'first@example.test'), row("Mia's Birthday Party - 2 people", '01/16/2027', '1:00pm', 'M2', 'Ana Friend', 'ana@example.test', '11/05/2026 1:00pm'));
+const LEO = file(row("Leo's Birthday Party - 2 people", '01/16/2027', '1:00pm', 'L1', 'Leo Second', 'second@example.test'), row("Leo's Birthday Party - 2 people", '01/16/2027', '1:00pm', 'L2', 'Bo Friend', 'bo@example.test', '11/05/2026 1:00pm'));
+
+test('another family at the same time in a newer file gets its own links, and nobody of the first one stays', async () => {
+  await apply(MIA);
+  const first = await partyAt('2027-01-16 13:00');
+  // The desk looked at it, wrote a note, and a guest answered on the first link.
+  await pool.query(`update party_bookings set staff_changed_at = now(), needs_check = false, allergies = 'nuts', second_child = '{"first":"Zed","last":"First","age":5}', child_age = '7' where id = $1`, [first.id]);
+  await pool.query(`insert into party_rsvps (booking_id, child_first, child_last, child_age, parent_name, parent_email, status, waiver_document_code, guest_token_hash, submit_key_hash) values ($1, 'Cleo', 'Guest', '6', 'Pat', 'pat@example.test', 'rsvp', 'x', 'token', 'key')`, [first.id]);
+  assert.equal((await apply(LEO))['parties of another family now, to check'], 1);
+  const now = await partyAt('2027-01-16 13:00');
+  assert.deepEqual([now.id, now.child_name, now.host_name, now.needs_check, now.allergies, now.second_child, now.child_age], [first.id, 'Leo', 'Leo Second', true, '', null, '']);
+  assert.match(now.needs_check_reason, /^Another family has this time in GymDesk now\./);
+  assert.ok(now.guest_code !== first.guest_code && now.host_code !== first.host_code);
+  assert.deepEqual((await guestsOf(now.id)).filter(guest => guest.status === 'rsvp').map(guest => guest.child_first), ['Bo', 'Leo']);
+  assert.match((await one(`select detail->>'text' as text from audit_log where action = 'party_other_family' and entity_id = $1`, [first.id])).text, /Before: Mia, Mia First, first@example\.test/);
+  const before = await everything();
+  await apply(LEO);
+  assert.equal(await everything(), before, 'the links stay on the next run');
+});
+
+test('the same family with a new title, a new guest list, or one friend left keeps its links', async () => {
+  await apply(MIA);
+  const links = async () => { const party = await partyAt('2027-01-16 13:00'); return party.guest_code + party.host_code; };
+  const before = await links();
+  await apply(MIA.replace(/Mia's/g, "Mia Rose's").replace('"M2"', '"M9"').replace('Ana Friend', 'New Friend').replace('ana@', 'new@'));
+  assert.equal(await links(), before);
+  await apply(file(row("Leo's Birthday Party", '01/16/2027', '1:00pm', 'L1', 'Leo Second', 'second@example.test'), row("Leo's Birthday Party", '01/16/2027', '1:00pm', 'N9', 'New Friend', 'new@example.test', '11/05/2026 1:00pm')));
+  const now = await partyAt('2027-01-16 13:00');
+  assert.equal(await links(), before);
+  assert.match(now.needs_check_reason, /The birthday child and the family that booked are different/);
+});
+
+test('when staff canceled the first party and GymDesk sold the time again, the new party takes the time', async () => {
+  await apply(MIA);
+  const first = await partyAt('2027-01-16 13:00');
+  await pool.query(`update party_bookings set status = 'canceled', canceled_at = now(), staff_changed_at = now() where id = $1`, [first.id]);
+  await pool.query(`update party_slots set status = 'open', closed_reason = null, updated_by = 'lead@example.test' where id = $1`, [first.slot_id]);
+  assert.equal((await apply(MIA))['parties added'], 0);
+  assert.equal((await slotAt('2027-01-16 13:00')).status, 'open', 'the same family stays canceled');
+  assert.equal((await apply(LEO))['parties added'], 1);
+  assert.deepEqual([(await slotAt('2027-01-16 13:00')).status, await all(`select child_name, status from party_bookings order by child_name`)], ['closed', [{ child_name: 'Leo', status: 'booked' }, { child_name: 'Mia', status: 'canceled' }]]);
+  const before = await everything();
+  await apply(LEO);
+  assert.equal(await everything(), before);
+});
+
+test('a guest who answered on the new link before GymDesk listed them is one guest', async () => {
+  await apply(MIA);
+  const party = await partyAt('2027-01-16 13:00');
+  const answer = (first: string, email: string) => pool.query(
+    `insert into party_rsvps (booking_id, child_first, child_last, child_age, parent_name, parent_email, status, waiver_document_code, guest_token_hash, submit_key_hash) values ($1, $2, 'New', '6', 'Pat New', $3, 'rsvp', 'x', $2 || 't', $2)`, [party.id, first, email]);
+  await answer('Cleo', 'cleo@example.test');
+  await answer('Drew', 'drew@example.test');
+  const more = MIA + row("Mia's Birthday Party", '01/16/2027', '1:00pm', 'N1', 'Cleo New', 'other@example.test', '12/01/2026 1:00pm') + '\n' + row("Mia's Birthday Party", '01/16/2027', '1:00pm', 'N2', 'Pat New', 'drew@example.test', '12/01/2026 1:05pm') + '\n';
+  assert.equal((await apply(more))['guests added'], 0);
+  const coming = async () => (await guestsOf(party.id)).filter(guest => guest.status === 'rsvp').map(guest => guest.child_first);
+  assert.deepEqual(await coming(), ['Ana', 'Cleo', 'Drew', 'Mia']);
+  await apply(more);
+  await apply(MIA);
+  assert.deepEqual(await coming(), ['Ana', 'Cleo', 'Drew', 'Mia'], 'an answer on our page stays, whatever GymDesk says later');
 });
