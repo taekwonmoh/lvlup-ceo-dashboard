@@ -536,7 +536,7 @@ test('a declined payment is still promised when the hold starts the day after it
 });
 
 test('no new try is promised while a hold is anywhere between the next run and that day', async () => {
-  for (const [from, to] of [['2027-01-14', '2027-01-14'], ['2027-01-10', '2027-01-14'], ['2027-01-15', '2027-01-20']]) {
+  for (const [from, to] of [['2027-01-14', '2027-01-14'], ['2027-01-13', '2027-01-14'], ['2027-01-15', '2027-01-20']]) {
     await w.reset();
     const kid = await w.kid({ name: 'Ada', dueOn: '2027-01-12' });
     w.answers.set(kid.profile, ['decline']);
@@ -553,8 +553,8 @@ test('no new try is promised while a hold is anywhere between the next run and t
   const kid = await w.kid({ name: 'Ada', dueOn: '2027-01-12' });
   w.answers.set(kid.profile, ['decline']);
   await w.at('2027-01-12').run();
-  await hold(kid, '2027-01-10', '2027-01-12');
-  w.at('2027-01-13');
+  await hold(kid, '2027-01-13', '2027-01-13');
+  w.at('2027-01-14');
   const promised = await page(kid);
   assert.deepEqual([promised.problems[0].retryOn, promised.lines[0].day], ['2027-01-15', '2027-01-15']);
 });

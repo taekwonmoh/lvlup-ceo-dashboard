@@ -384,7 +384,7 @@ export async function upcomingPayments(db: Queryable, env: ChargeEnv, input: {
     const { lines } = await planBillingRun(db, { on: run, since: run, locationIds: [...LOCATION_IDS], scheduleIds: mine.map(row => row.id), env });
     return open.flatMap(row => {
       const line = lines.find(item => item.itemId === row.id);
-      if (!line || line.action === 'settle' || line.gymdeskShows || line.gymdeskPaid.length || line.newMethod || !NEEDS_CARD.has(line.reason)) return [];
+      if (!line || line.action === 'settle' || line.gymdeskShows || line.gymdeskPaid.length || line.newMethod || !(NEEDS_CARD.has(line.reason) || line.reason === 'on_hold')) return [];
       const again = tries.get(String(row.id)) || null, why = stuck.has(String(row.id)) ? stuck.get(String(row.id))! : line.reason;
       return [{
         schoolId: String(row.location_id), on: asDay(row.tried_on)!, cents: Number(row.total_cents), again, child: whoIs(line.memberIds),
