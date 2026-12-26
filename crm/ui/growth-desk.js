@@ -452,25 +452,50 @@
       ['Exempt / Non-taxable Sales', totals.exemptSalesCents],
       ['Sales Tax Collected', totals.taxCollectedCents],
     ].map(function (card) {
-      return '<div class="card"><div class="meta">' + esc(card[0]) + '</div><div class="price">' + esc(dollars(card[1] || 0)) + '</div></div>';
+      return '<div class="card"><div class="meta">' + esc(card[0]) + '</div><div class="price">' + esc(shown(card[1] || 0)) + '</div></div>';
     }).join('');
     var body = (report.rows || []).map(function (row) {
       var source = row.taxSource === 'recorded' ? 'Recorded' : row.taxSource === 'mixed' ? 'Mixed · some payments have no recorded tax' : 'No recorded tax · $0.00 collected';
-      return '<tr><td data-label="School">' + esc(row.locationLabel || row.locationId) + '</td><td class="num" data-label="Gross Sales">' + esc(dollars(row.grossSalesCents || 0)) +
-        '</td><td class="num" data-label="Taxable Sales">' + esc(dollars(row.taxableSalesCents || 0)) + '</td><td class="num" data-label="Exempt Sales">' + esc(dollars(row.exemptSalesCents || 0)) +
-        '</td><td class="num" data-label="Tax Rate (%)">' + esc(formatTaxPercent(row.taxRatePercent || 0)) + '%</td><td class="num" data-label="Sales Tax Collected">' + esc(dollars(row.taxCollectedCents || 0)) +
+      return '<tr><td data-label="School">' + esc(row.locationLabel || row.locationId) + '</td><td class="num" data-label="Gross Sales">' + esc(shown(row.grossSalesCents || 0)) +
+        '</td><td class="num" data-label="Taxable Sales">' + esc(shown(row.taxableSalesCents || 0)) + '</td><td class="num" data-label="Exempt Sales">' + esc(shown(row.exemptSalesCents || 0)) +
+        '</td><td class="num" data-label="Tax Rate (%)">' + esc(formatTaxPercent(row.taxRatePercent || 0)) + '%</td><td class="num" data-label="Sales Tax Collected">' + esc(shown(row.taxCollectedCents || 0)) +
         '</td></tr><tr class="tax-source-row"><td colspan="6"><span class="meta">' + esc(source) + '</span></td></tr>';
     }).join('');
     var cardsMobile = (report.rows || []).map(function (row) {
       var source = row.taxSource === 'recorded' ? 'Recorded' : row.taxSource === 'mixed' ? 'Mixed · some payments have no recorded tax' : 'No recorded tax · $0.00 collected';
       return '<article class="card tax-school-card"><strong>' + esc(row.locationLabel || row.locationId) + '</strong>' +
-        '<p>Gross Sales <span class="tabular">' + esc(dollars(row.grossSalesCents || 0)) + '</span></p>' +
-        '<p>Taxable Sales <span class="tabular">' + esc(dollars(row.taxableSalesCents || 0)) + '</span></p>' +
-        '<p>Exempt Sales <span class="tabular">' + esc(dollars(row.exemptSalesCents || 0)) + '</span></p>' +
+        '<p>Gross Sales <span class="tabular">' + esc(shown(row.grossSalesCents || 0)) + '</span></p>' +
+        '<p>Taxable Sales <span class="tabular">' + esc(shown(row.taxableSalesCents || 0)) + '</span></p>' +
+        '<p>Exempt Sales <span class="tabular">' + esc(shown(row.exemptSalesCents || 0)) + '</span></p>' +
         '<p>Tax Rate <span class="tabular">' + esc(formatTaxPercent(row.taxRatePercent || 0)) + '%</span></p>' +
-        '<p>Sales Tax Collected <span class="tabular">' + esc(dollars(row.taxCollectedCents || 0)) + '</span></p>' +
+        '<p>Sales Tax Collected <span class="tabular">' + esc(shown(row.taxCollectedCents || 0)) + '</span></p>' +
         '<p class="meta">' + esc(source) + '</p></article>';
     }).join('');
+    // With commas on the page. The spreadsheet has plain numbers.
+    function shown(cents) { return (cents < 0 ? '-' : '') + '$' + (Math.abs(cents) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+    function monthName(key) { return new Date(key + '-15T12:00:00Z').toLocaleDateString('en-US', { timeZone: 'UTC', month: 'long', year: 'numeric' }); }
+    function saleDay(iso) { return iso ? new Date(iso + 'T12:00:00Z').toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' }) : ''; }
+    var months = report.months || [];
+    var several = months.some(function (row) { return row.month !== months[0].month; });
+    var lastMonth = '';
+    var monthsHtml = several ? '<h3>By month</h3><div class="tax-lines" role="table">' + months.map(function (row) {
+      var head = row.month === lastMonth ? '' : '<div class="tax-month" role="row"><strong role="cell">' + esc(monthName(row.month)) + '</strong><strong role="cell" class="tabular">' + esc(shown(months.filter(function (one) { return one.month === row.month; }).reduce(function (sum, one) { return sum + one.taxCollectedCents; }, 0))) + ' tax</strong></div>';
+      lastMonth = row.month;
+      return head + '<div class="tax-line" role="row"><span role="cell">' + esc(SCHOOLS[row.locationId] || row.locationId) + '<span class="meta">' + esc(shown(row.taxableSalesCents)) + ' taxed · ' + esc(shown(row.exemptSalesCents)) + ' tax-free</span></span><strong role="cell" class="tabular">' + esc(shown(row.taxCollectedCents)) + '</strong></div>';
+    }).join('') + '</div>' : '';
+    var sales = report.sales || [];
+    var salesCount = report.salesCount || sales.length;
+    var listed = ui.taxSalesAll ? sales : sales.slice(0, 50);
+    var salesHtml = !sales.length ? '' : '<button type="button" class="tax-sales-head" data-act="tax-sales" aria-expanded="' + (ui.taxSalesOpen === true) + '"><span>Taxed sales (' + salesCount.toLocaleString('en-US') + ')</span><span aria-hidden="true">' + (ui.taxSalesOpen ? '▴' : '▾') + '</span></button>' +
+      (ui.taxSalesOpen ? '<div class="tax-lines">' + listed.map(function (row) {
+        return '<div class="tax-line"><span>' + esc(row.description || 'Shop sale') + '<span class="meta">' + esc([saleDay(row.on), SCHOOLS[row.locationId] || row.locationId, row.invoice ? 'Invoice ' + row.invoice : '', row.source === 'gymdesk' ? 'GymDesk' : ''].filter(Boolean).join(' · ')) + '</span></span>' +
+          '<span class="tax-amounts tabular"><span>' + esc(shown(row.salesCents)) + '</span><strong>' + (row.taxCents == null ? 'Tax not saved' : esc(shown(row.taxCents)) + ' tax') + '</strong></span></div>';
+      }).join('') + '</div>' + (listed.length < sales.length ? '<button type="button" class="textbtn" data-act="tax-sales-all">Show all ' + sales.length.toLocaleString('en-US') + '</button>' : '') +
+        (sales.length < salesCount ? '<p class="meta">The newest ' + sales.length.toLocaleString('en-US') + ' are listed. The totals have all of them. Choose fewer days to see the rest.</p>' : '') : '');
+    var unknown = [];
+    if (report.noTaxSaved && report.noTaxSaved.count) unknown.push(report.noTaxSaved.count.toLocaleString('en-US') + ' taxed ' + (report.noTaxSaved.count === 1 ? 'sale has' : 'sales have') + ' no sales tax saved, for ' + shown(report.noTaxSaved.salesCents) + '. ' + (report.noTaxSaved.count === 1 ? 'It is' : 'They are') + ' in Taxable Sales and add nothing to Sales Tax Collected.');
+    if (report.unlisted && report.unlisted.count) unknown.push(report.unlisted.count.toLocaleString('en-US') + ' older GymDesk shop ' + (report.unlisted.count === 1 ? 'row has' : 'rows have') + ' no order or payment beside ' + (report.unlisted.count === 1 ? 'it' : 'them') + ', for ' + shown(report.unlisted.salesCents) + ' in sales and ' + shown(report.unlisted.taxCents) + ' in tax. ' + (report.unlisted.count === 1 ? 'It is' : 'They are') + ' not in this report.');
+    var unknownHtml = unknown.length ? '<div class="note" role="note"><strong>Check before you file.</strong> ' + unknown.map(esc).join(' ') + '</div>' : '';
     return '<section class="fee-panel tax-report" id="sales-tax-report"><h2>Sales tax report</h2>' +
       '<p class="lede">Paid payments in the selected window. Tax collected is the recorded tax on those payments. A payment with no recorded tax shows $0.00 collected.</p>' +
       '<div class="chips tax-presets" aria-label="Date range">' + presets.map(function (row) {
@@ -486,16 +511,17 @@
       '<div class="tax-report-tablewrap"><table class="tax-report-table"><thead><tr>' +
       '<th>School</th><th class="num">Gross Sales</th><th class="num">Taxable Sales</th><th class="num">Exempt Sales</th><th class="num">Tax Rate (%)</th><th class="num">Sales Tax Collected</th>' +
       '</tr></thead><tbody>' + (body || '<tr><td colspan="6">No paid payments in this window.</td></tr>') +
-      '</tbody><tfoot><tr><td>Total</td><td class="num">' + esc(dollars(totals.grossSalesCents || 0)) +
-      '</td><td class="num">' + esc(dollars(totals.taxableSalesCents || 0)) + '</td><td class="num">' + esc(dollars(totals.exemptSalesCents || 0)) +
-      '</td><td></td><td class="num">' + esc(dollars(totals.taxCollectedCents || 0)) + '</td></tr></tfoot></table></div>' +
+      '</tbody><tfoot><tr><td>Total</td><td class="num">' + esc(shown(totals.grossSalesCents || 0)) +
+      '</td><td class="num">' + esc(shown(totals.taxableSalesCents || 0)) + '</td><td class="num">' + esc(shown(totals.exemptSalesCents || 0)) +
+      '</td><td></td><td class="num">' + esc(shown(totals.taxCollectedCents || 0)) + '</td></tr></tfoot></table></div>' +
       '<div class="tax-school-cards">' + (cardsMobile || '<p class="quiet">No paid payments in this window.</p>') +
       (cardsMobile ? '<article class="card tax-school-card"><strong>Total</strong>' +
-        '<p>Gross Sales <span class="tabular">' + esc(dollars(totals.grossSalesCents || 0)) + '</span></p>' +
-        '<p>Taxable Sales <span class="tabular">' + esc(dollars(totals.taxableSalesCents || 0)) + '</span></p>' +
-        '<p>Exempt Sales <span class="tabular">' + esc(dollars(totals.exemptSalesCents || 0)) + '</span></p>' +
-        '<p>Sales Tax Collected <span class="tabular">' + esc(dollars(totals.taxCollectedCents || 0)) + '</span></p></article>' : '') +
+        '<p>Gross Sales <span class="tabular">' + esc(shown(totals.grossSalesCents || 0)) + '</span></p>' +
+        '<p>Taxable Sales <span class="tabular">' + esc(shown(totals.taxableSalesCents || 0)) + '</span></p>' +
+        '<p>Exempt Sales <span class="tabular">' + esc(shown(totals.exemptSalesCents || 0)) + '</span></p>' +
+        '<p>Sales Tax Collected <span class="tabular">' + esc(shown(totals.taxCollectedCents || 0)) + '</span></p></article>' : '') +
       '</div>' +
+      monthsHtml + salesHtml + unknownHtml +
       '<p class="meta">' + esc(report.note || '') + '</p></section>';
   }
 
@@ -798,6 +824,8 @@
       ctx.render();
       return true;
     }
+    if (act === 'tax-sales') { ctx.ui.taxSalesOpen = !ctx.ui.taxSalesOpen; ctx.render(); return true; }
+    if (act === 'tax-sales-all') { ctx.ui.taxSalesAll = true; ctx.render(); return true; }
     if (act === 'tax-report-again') { ctx.ui.taxReportKey = ''; ctx.ui.taxReportError = ''; ctx.render(); return true; }
     if (act === 'tax-report-csv') {
       var report = ctx.ui.taxReportView || ctx.ui.taxReport || emptyTaxReport(ctx.ui.taxReportSchool || 'all');

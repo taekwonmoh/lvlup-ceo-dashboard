@@ -155,7 +155,7 @@ export async function payingParents(pool: SqlPool, familyIds: string[]): Promise
 /** Students on autopay whose family has only expired cards. The next charge will fail. */
 async function expiredCards(pool: SqlPool, locationIds: string[], today: string) {
   return (await pool.query(
-    `select m.family_id::text as family_id, min(m.id::text) as member_id, min(m.location_id) as location_id,
+    `select m.family_id::text as family_id, min(m.id::text) as member_id, min(m.location_id) as location_id, array_agg(distinct m.location_id) as location_ids,
             string_agg(btrim(concat_ws(' ', m.first_name, m.last_name)), ', ' order by m.first_name, m.id) as names
        from members m
        join (select f.family_id, bool_and(pp.exp_month is not null and pp.exp_year is not null
@@ -169,7 +169,7 @@ async function expiredCards(pool: SqlPool, locationIds: string[], today: string)
                      where mm.member_id = m.id and ms.status::text in ('active', 'past_due') and not ms.manual_payment)
       group by m.family_id order by 4`,
     [locationIds, today],
-  )).rows.map(row => ({ familyId: String(row.family_id), memberId: String(row.member_id), memberName: String(row.names), locationId: String(row.location_id) }));
+  )).rows.map(row => ({ familyId: String(row.family_id), memberId: String(row.member_id), memberName: String(row.names), locationId: String(row.location_id), locationIds: row.location_ids as string[] }));
 }
 
 export async function listFailedPayments(pool: SqlPool, env: RecurringBillingEnv, locationIds: string[], now: Date) {
@@ -206,7 +206,8 @@ export async function listFailedPayments(pool: SqlPool, env: RecurringBillingEnv
   const disputed = new Set(items.filter(item => item.reason === 'payment_disputed').map(item => item.id));
   const unclear = items.filter(item => item.status === 'unconfirmed');
   const listed = new Set([...payments, ...unclear].map(row => row.familyId));
-  const expired = (await expiredCards(pool, locationIds, today)).filter(row => !listed.has(row.familyId));
+  const old = await expiredCards(pool, locationIds, today);
+  const expired = old.filter(row => !listed.has(row.familyId));
   // Tried, and the bank or the card said no, or the bank took the money back. Anything else on the list was never tried, or says nothing about the family's card.
   // While GymDesk may have this month, or may still collect it, somebody looks there before anybody calls.
   const refused = new Set(items.filter(item => !item.gymdeskShows && !item.gymdeskPaid.length).filter(item => (item.status === 'declined' && item.reason !== 'payment_disputed') || (item.status === 'error' && item.firstFailedOn)).map(item => item.id));
@@ -217,7 +218,7 @@ export async function listFailedPayments(pool: SqlPool, env: RecurringBillingEnv
     if (one) { row.rescueId = one.id; row.followupNote = one.followupNote; }
   }
   const taken = new Set([...payments.flatMap(row => row.rescueId || []), ...found.filter(open => unclear.some(item => item.id === open.itemId)).map(open => open.id)]);
-  const cards = fixCards(payments.filter(row => !disputed.has(row.id)), unclear, expired, found.filter(open => !taken.has(open.id)), declined);
+  const cards = fixCards(payments.filter(row => !disputed.has(row.id)), unclear, old, found.filter(open => !taken.has(open.id)), declined);
   const count = (group: FixCard['group']) => cards.filter(card => card.group === group).length;
   return {
     payments, expired, chargingOn, unclearCount: unclear.length, charged: false,
@@ -234,7 +235,7 @@ export async function listFailedPayments(pool: SqlPool, env: RecurringBillingEnv
 
 function fixCards(
   payments: FailedPayment[], unclear: Array<{ id: string; familyId: string | null; memberId: string | null; memberNames: string; locationId: string }>,
-  expired: Array<{ familyId: string; memberId: string; memberName: string; locationId: string }>, loose: OpenCase[], declined: Set<string>,
+  expired: Array<{ familyId: string; memberId: string; memberName: string; locationId: string; locationIds: string[] }>, loose: OpenCase[], declined: Set<string>,
 ): FixCard[] {
   const cards = new Map<string, FixCard>();
   const add = (key: string, row: { familyId: string | null; memberId: string | null; memberName: string; locationId: string }, group: FixCard['group']): FixCard => {
@@ -254,7 +255,11 @@ function fixCards(
   }
   for (const item of unclear) add(item.familyId || item.id, { ...item, memberName: item.memberNames || 'Member not known' }, 'look').unclearCount += 1;
   for (const open of loose) add(open.familyId || open.id, open, 'declined').cases.push(open);
-  for (const row of expired) if (!cards.has(row.familyId)) add(row.familyId, row, 'expired');
+  // A family already on the list keeps its group. Its other school still has to show it.
+  for (const row of expired) {
+    const card = add(row.familyId, row, 'expired');
+    card.locationIds = [...new Set([...card.locationIds, ...row.locationIds])];
+  }
   // Who to call first: the most money.
   return [...cards.values()].sort((a, b) => b.owedCents - a.owedCents || a.names.localeCompare(b.names));
 }

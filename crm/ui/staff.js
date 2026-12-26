@@ -758,8 +758,8 @@
     var label = kind === 'short' ? tab[3] : tab[1];
     if (tab[0] === 'floor') {
       var floorHash = String(location.hash || '');
-      if (floorHash === '#card-rescue' || floorHash === '#rescue') label = kind === 'short' ? 'Rescue' : 'Card rescue';
-      else if (floorHash === '#failed-payments' || floorHash === '#dunning') label = kind === 'short' ? 'Failed' : 'Failed payments';
+      if (!liveDesk() && (floorHash === '#card-rescue' || floorHash === '#rescue')) label = kind === 'short' ? 'Rescue' : 'Card rescue';
+      else if (/^#(failed-payments|dunning|card-rescue|rescue)$/.test(floorHash)) label = kind === 'short' ? 'To fix' : 'Payments to fix';
     }
     if (tab[0] === 'people') askPipelineCount();
     var badge = tab[0] === 'people' ? countBadge(pipelineCounts().leads) : (tab[0] === 'inbox' && center() ? countBadge(center().badge(ui)) : '');
@@ -1033,6 +1033,7 @@
       api: uiLib.api,
       render: render,
       toast: toast,
+      schoolId: function () { return currentScope() || 'all'; },
     };
   }
 
@@ -1092,7 +1093,7 @@
       var mv = moneyViewNow();
       // Charges and refunds with no clear answer. Empty on a normal day, and in sample data.
       var checks = window.CrmPaymentChecks && mv !== 'payroll' ? window.CrmPaymentChecks.chargesHtml(moneyCtx()) : '';
-      return moneyNav() + checks + (mv === 'run' && window.CrmBillingRun ? window.CrmBillingRun.page(moneyCtx()) : mv === 'payroll' ? payrollView() : mv === 'transactions' ? (uiLib.dataMode() === 'live' && window.CrmTransactions ? window.CrmTransactions.page(moneyCtx()) : transactionsView()) : mv === 'tax' ? (window.CrmGrowth && window.CrmGrowth.taxReportHtml ? window.CrmGrowth.taxReportHtml(studioCtx()) : money()) : money());
+      return moneyNav() + checks + (mv === 'doing' && window.CrmOwnerNumbers ? window.CrmOwnerNumbers.html(moneyCtx()) : mv === 'run' && window.CrmBillingRun ? window.CrmBillingRun.page(moneyCtx()) : mv === 'payroll' ? payrollView() : mv === 'transactions' ? (uiLib.dataMode() === 'live' && window.CrmTransactions ? window.CrmTransactions.page(moneyCtx()) : transactionsView()) : mv === 'tax' ? (window.CrmGrowth && window.CrmGrowth.taxReportHtml ? window.CrmGrowth.taxReportHtml(studioCtx()) : money()) : money());
     }
     if (ui.tab === 'inbox') return inbox();
     if (ui.tab === 'pos' && window.CrmPosDesk) return window.CrmPosDesk.page(posCtx());
@@ -1291,8 +1292,7 @@
       { kind: 'page', tab: 'pos', title: 'Pro Shop', hint: 'Sell an item or another charge', hash: '#pos', pos: 'register' },
       { kind: 'page', tab: 'pos', title: 'Pro Shop orders', hint: 'Mark a pickup or something to order', hash: '#fulfillment', pos: 'fulfillment' },
       { kind: 'page', tab: 'floor', title: 'Door desk', hint: 'Who is at the door', hash: '#floor' },
-      { kind: 'page', tab: 'floor', title: 'Failed payments', hint: 'Declined payments, and tuition that waits for an answer', hash: '#failed-payments', floor: '#failed-payments' },
-      { kind: 'page', tab: 'floor', title: 'Card rescue', hint: 'Families whose card was declined', hash: '#card-rescue', floor: '#card-rescue' },
+      { kind: 'page', tab: 'floor', title: 'Payments to fix', hint: 'Failed payments, expired cards, card rescue, and tuition that waits for an answer', hash: '#failed-payments', floor: '#failed-payments' },
       { kind: 'page', tab: 'inbox', title: 'Messages', hint: 'Every text and email, in and out', hash: '#messages' },
       { kind: 'page', tab: 'money', title: 'Billing', hint: 'Payments and balances', hash: '#billing' },
       { kind: 'page', tab: 'pulse', title: 'Class feedback', hint: 'How class went', hash: '#pulse' },
@@ -1904,7 +1904,9 @@
       clockUrl: window.CrmLivePages.clockUrl, canSell: can('pos'), canEnroll: !ui.actorCoach,
     }) + birthdaysInClassHtml(hqData()) + partyTeaser();
     var note = ui.liveNote ? uiLib.liveNote(ui.liveNote) : '';
-    return note + (ui.canFinance ? pulse + desk : desk + pulse) + uiLib.signCard('staff');
+    // The morning card, unless the desk part already drew it.
+    var morning = ui.canFinance && window.CrmOwnerNumbers && desk.indexOf('on-morning') < 0 ? window.CrmOwnerNumbers.morningHtml(moneyCtx()) : '';
+    return note + morning + (ui.canFinance ? pulse + desk : desk + pulse) + uiLib.signCard('staff');
   }
 
   function liveClassesToday() {
@@ -6042,6 +6044,7 @@
       '<div class="card"><div class="meta">Last month</div><div class="price">' + esc(uiLib.money(fin.lastMonthCents)) + '</div></div>' +
       '<div class="card"><div class="meta">Scheduled</div><div class="price">' + esc(uiLib.money(fin.scheduledCents)) + '</div></div>' +
       '<div class="card"><div class="meta">Past due</div><div class="price">' + esc(uiLib.money(fin.pastDueCents)) + '</div></div></div>';
+    if (liveDesk() && ui.liveBilling && window.CrmOwnerNumbers) tiles = window.CrmOwnerNumbers.billingTiles(moneyCtx(), ui.liveBilling);
     var categories = fin.categories.map(function (row) {
       return '<div class="card"><div class="split"><strong>' + esc(row.name) + '</strong><span class="tabular">' + esc(uiLib.money(row.cents)) + '</span></div><div class="bar"><span style="width:' + Math.round((row.cents / max) * 100) + '%"></span></div></div>';
     }).join('');
@@ -6077,10 +6080,10 @@
 
   /** The Billing pages this login can open. Payroll still runs on made-up hours, so it is not on the live desk. */
   function moneyViews() {
-    var items = [['billing', 'Billing'], ['run', 'Billing run'], ['transactions', 'Transactions'], ['tax', 'Sales tax'], ['payroll', 'Payroll']];
+    var items = [['billing', 'Billing'], ['doing', 'How we are doing'], ['run', 'Billing run'], ['transactions', 'Transactions'], ['tax', 'Sales tax'], ['payroll', 'Payroll']];
     return items.filter(function (it) {
       if (!pageReady('money', it[0])) return false;
-      if (it[0] === 'run') return seesMoney();
+      if (it[0] === 'run' || it[0] === 'doing') return seesMoney();
       if (!liveDesk()) return true;
       return it[0] === 'tax' ? seesMoney() : can('billing');
     });
@@ -10495,7 +10498,7 @@
     // --- Financials → Payroll (record / calc / export only; never pays) ---
     if (act === 'money-view') {
       var mvPick = el.getAttribute('data-view');
-      ui.moneyView = (mvPick === 'run' || (mvPick === 'payroll' && pageReady('money', 'payroll')) || mvPick === 'transactions' || mvPick === 'tax') ? mvPick : 'billing';
+      ui.moneyView = (mvPick === 'doing' || mvPick === 'run' || (mvPick === 'payroll' && pageReady('money', 'payroll')) || mvPick === 'transactions' || mvPick === 'tax') ? mvPick : 'billing';
       if (window.CrmBillingRun) window.CrmBillingRun.reload();
       render();
       return;
@@ -10665,6 +10668,7 @@
     if (window.CrmPaymentChecks && window.CrmPaymentChecks.handle(act, el, floorCtx())) return;
     if (window.CrmTransactions && window.CrmTransactions.handle(act, el, moneyCtx())) return;
     if (window.CrmPlanDesk && window.CrmPlanDesk.handle(act, el, moneyCtx())) return;
+    if (window.CrmOwnerNumbers && window.CrmOwnerNumbers.handle(act, el, moneyCtx())) return;
     if (window.CrmBillingRun && window.CrmBillingRun.handle(act, el, moneyCtx())) return;
     if (window.CrmFamilyHolds && window.CrmFamilyHolds.handle(act, el, moneyCtx(), ui.drawer)) return;
     if (window.CrmUpcomingPayment && window.CrmUpcomingPayment.handle(act, el, moneyCtx(), (ui.memberDesk || {})[ui.drawer])) return;
@@ -12078,6 +12082,13 @@
     ['collected', 'stillExpected', 'pastDue'].forEach(function (key) {
       tiles[key] = { cents: list.reduce(function (sum, one) { return sum + ((one.tiles[key] && one.tiles[key].cents) || 0); }, 0) };
     });
+    // Counts and dates too, when every school sent them. Families are not added: one can owe at two schools.
+    function every(key, field) { return list.every(function (one) { return one.tiles[key] && one.tiles[key][field] != null; }); }
+    function sum(key, field) { return list.reduce(function (n, one) { return n + one.tiles[key][field]; }, 0); }
+    ['salesTax', 'cardFees'].forEach(function (key) { if (every(key, 'cents')) tiles[key] = { cents: sum(key, 'cents') }; });
+    if (every('stillExpected', 'count')) Object.assign(tiles.stillExpected, { count: sum('stillExpected', 'count'), from: list[0].tiles.stillExpected.from, through: list[0].tiles.stillExpected.through });
+    if (every('pastDue', 'count')) tiles.pastDue.count = sum('pastDue', 'count');
+    if (every('pastDue', 'gymdesk')) tiles.pastDue.gymdesk = list.reduce(function (all, one) { return { cents: all.cents + one.tiles.pastDue.gymdesk.cents, count: all.count + one.tiles.pastDue.gymdesk.count }; }, { cents: 0, count: 0 });
     return {
       asOf: list[0].asOf, tiles: tiles, months: add(all('months'), function (row) { return row.key; }, 'collectedCents'),
       categories: add(all('categories'), function (row) { return row.id || row.label; }, 'cents').sort(function (a, b) { return b.cents - a.cents; }),

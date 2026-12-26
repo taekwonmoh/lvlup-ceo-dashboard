@@ -10,6 +10,7 @@
  * existing outbound path and the existing delivery flags. Copy Message never
  * sends. Nothing here charges a card.
  */
+import { payingParents } from './failed-payments.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
 import { chicagoToday } from './dates.ts';
@@ -314,6 +315,7 @@ async function loadThresholds(pool: Sql, locations: string[]): Promise<Map<strin
 
 type MemberScan = {
   id: string;
+  familyId: string;
   locationId: string;
   name: string;
   program: string;
@@ -334,7 +336,7 @@ async function scanMembers(pool: Sql, locations: string[], asOf: string): Promis
   if (!locations.length) return [];
   try {
     const rows = await pool.query(
-      `select m.id::text as id,
+      `select m.id::text as id, m.family_id::text as family_id,
               m.location_id,
               trim(both from concat_ws(' ', coalesce(nullif(m.preferred_name, ''), m.first_name), m.last_name)) as name,
               coalesce(m.program_label, '') as program_label,
@@ -398,6 +400,7 @@ async function scanMembers(pool: Sql, locations: string[], asOf: string): Promis
     );
     return rows.rows.map(row => ({
       id: String(row.id),
+      familyId: String(row.family_id || ''),
       locationId: String(row.location_id),
       name: String(row.name || '').trim() || 'Student',
       program: String(row.program_label || ''),
@@ -527,7 +530,7 @@ async function listRadar(pool: Sql, actor: Actor, search: URLSearchParams, env: 
     return rank(a) - rank(b) || b.daysSince - a.daysSince || a.name.localeCompare(b.name);
   });
   const summary = summarize(hits, locations);
-  const visible = hits.filter(row => {
+  const shown = hits.filter(row => {
     if (bucket === 'snoozed') return row.snoozed;
     if (row.snoozed) return false;
     if (bucket === 'all') return true;
@@ -536,6 +539,10 @@ async function listRadar(pool: Sql, actor: Actor, search: URLSearchParams, env: 
     if (bucket === 'new_member') return row.risk === 'new_member';
     return true;
   }).map(({ snoozed: _snoozed, ...row }) => row);
+  // Who to call. The same parent the check-in message goes to, and a login that opens this list can read it on the profile.
+  const families = new Map(scanned.map(row => [row.id, row.familyId]));
+  const parents = await payingParents(pool as unknown as SqlPool, [...new Set(shown.flatMap(row => families.get(row.memberId) || []))]);
+  const visible = shown.map(row => { const parent = parents.get(families.get(row.memberId) || ''); return { ...row, contact: parent?.phone ? { name: parent.name, phone: parent.phone } : null }; });
   return {
     status: 200,
     body: {

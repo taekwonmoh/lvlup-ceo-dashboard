@@ -9,6 +9,7 @@
   var cells = {}; // name -> { key, state: 'loading' | 'ready' | 'error', body, message }
   var pickedDay = '';
   var opened = {};
+  var jump = ''; // the part a link on another page asked for
   var ask = null; // the open dialog
   var busy = false;
   var cards = {}; // school -> what the check of its saved cards has found so far
@@ -63,7 +64,7 @@
     return mine;
   }
   /** Everything but the switches, which a save answers with. */
-  function reload() { cells = { config: cells.config }; }
+  function reload() { cells = { config: cells.config }; if (root.CrmOwnerNumbers) root.CrmOwnerNumbers.reload(); }
 
   function waiting(ctx, cell, name) {
     if (cell.state === 'loading') return '<p class="quiet" role="status">Loading.</p>';
@@ -73,6 +74,10 @@
   /** A heading that opens and closes. What is inside loads when it is opened. */
   function fold(ctx, id, title, inside) {
     var on = opened[id] === true;
+    if (on && jump === id) {
+      jump = '';
+      setTimeout(function () { var head = document.querySelector('.br-fold-head[data-id="' + id + '"]'); if (head && head.scrollIntoView) head.scrollIntoView({ block: 'start' }); }, 60);
+    }
     return '<section class="br-fold"><button type="button" class="br-fold-head" data-act="br-fold" data-id="' + ctx.esc(id) + '" aria-expanded="' + on + '"><span>' + ctx.esc(title) + '</span><span aria-hidden="true">' + (on ? '▴' : '▾') + '</span></button>' +
       (on ? '<div class="br-fold-body">' + inside() + '</div>' : '') + '</section>';
   }
@@ -97,7 +102,7 @@
   /** A run that stopped before the end. The bills it did not get to are due like before, and not under Needs attention. Shown until another run at that school gets past it. */
   function stopsHtml(ctx) {
     var esc = ctx.esc;
-    var cell = load(ctx, 'stops', 'runs?limit=1');
+    var cell = load(ctx, 'stops', 'runs?limit=30');
     if (cell.state === 'loading') return '';
     if (cell.state === 'error') return '<p class="note" role="alert">It could not be checked whether the last run stopped early. <button type="button" class="textbtn" data-act="br-again" data-name="stops">Try again</button></p>';
     return (cell.body.stopped || []).map(function (stop) {
@@ -105,6 +110,14 @@
         (stop.notReached ? ' ' + count(stop.notReached, 'payment was', 'payments were') + ' not reached. ' + (stop.turnedOff ? (stop.notReached === 1 ? 'It is' : 'They are') + NOT_UNTIL_ON
           : (stop.notReached === 1 ? 'It waits' : 'They wait') + ' for the next run, under Who would be charged.') : '') + '</div>';
     }).join('');
+  }
+
+  /** The same card as on Today, from what this page has loaded. The next run is read once more only when another day is picked below. */
+  function morningHtml(ctx, config) {
+    if (!root.CrmOwnerNumbers) return '';
+    var on = config.body.nextRun.on;
+    var school = oneSchool(ctx);
+    return root.CrmOwnerNumbers.morningHtml(ctx, { config: config, runs: load(ctx, 'stops', 'runs?limit=30'), next: load(ctx, pickedDay && pickedDay !== on ? 'next' : 'preview', 'preview?on=' + on + (school ? '&location=' + school : '')) });
   }
 
   function families(lines) {
@@ -180,7 +193,7 @@
       (totals.creditCents ? '<p class="meta">Credits take ' + esc(ctx.money(totals.creditCents)) + ' off.' + (totals.coveredCount ? ' ' + count(totals.coveredCount, 'payment') + (totals.coveredCount === 1 ? ' is' : ' are') + ' covered whole, with no charge.' : '') + '</p>' : '') +
       (Object.keys(blocks).length ? '<div class="note" role="note"><strong>' + (totals.readyCount ? 'Some of these will not be charged.' : 'None of these will be charged as things are now.') + '</strong><ul class="br-why"><li>' + Object.keys(blocks).map(esc).join('</li><li>') + '</li></ul></div>' : '') +
       runButton(ctx, view, body, school) +
-      (charges.length ? chargesHtml(ctx, charges, 'all-charges') : '<p class="quiet">Nobody would be charged on this day.</p>') +
+      (charges.length ? fold(ctx, 'who', 'Show who (' + count(families(charges).length, 'family', 'families') + ')', function () { return chargesHtml(ctx, charges, 'all-charges'); }) : '<p class="quiet">Nobody would be charged on this day.</p>') +
       (totals.decisionCount ? '<h3>Needs a decision first</h3>' + byReason(ctx, 'decide', of(['decide', 'no_method'])) : '') +
       (totals.skippedCount ? '<h3>Not charged</h3>' + byReason(ctx, 'skip', of(['skip', 'settle'])) : '') +
       (through.length ? '<p class="meta">Newest GymDesk payment in the CRM: ' + esc(through.join(', ')) + '. The CRM does not know what GymDesk took after its last load.</p>' : '') +
@@ -537,7 +550,7 @@
     var cell = load(ctx, 'config', 'config');
     if (cell.state !== 'ready') return html + waiting(ctx, cell, 'config');
     var view = cell.body;
-    return html + '<div class="br-page">' + statusHtml(ctx, view) + stopsHtml(ctx) + WEBSITE_CANCELS + attentionHtml(ctx, view) + previewHtml(ctx, view) +
+    return html + '<div class="br-page">' + stopsHtml(ctx) + morningHtml(ctx, cell) + statusHtml(ctx, view) + attentionHtml(ctx, view) + previewHtml(ctx, view) + WEBSITE_CANCELS +
       fold(ctx, 'preflight', 'Records to fix', function () { return preflightHtml(ctx); }) +
       (view.canAct ? fold(ctx, 'cards', 'Check saved cards', function () { return '<div id="br-cards">' + cardsHtml(ctx) + '</div>'; }) : '') +
       fold(ctx, 'runs', 'Past runs', function () { return runsHtml(ctx); }) +
@@ -693,7 +706,7 @@
   }
 
   /** The switches as the server just answered. A load still on its way back is older, so it is dropped. */
-  function setConfig(ctx, body) { cells.config = { key: signedIn(ctx) + '|config', state: 'ready', body: body, message: '' }; }
+  function setConfig(ctx, body) { if (root.CrmOwnerNumbers) root.CrmOwnerNumbers.reload(); cells.config = { key: signedIn(ctx) + '|config', state: 'ready', body: body, message: '' }; }
 
   function saved(ctx, res, text) {
     setConfig(ctx, res.body);
@@ -897,5 +910,13 @@
     return true;
   }
 
-  root.CrmBillingRun = { page: page, dialog: dialog, handle: handle, /** Ask for everything again, for somebody who comes back to the page. */ reload: function () { cells = {}; } };
+  function reloadAll() { cells = {}; if (root.CrmOwnerNumbers) root.CrmOwnerNumbers.reload(); }
+
+  root.CrmBillingRun = { page: page, dialog: dialog, handle: handle, /** Ask for everything again, for somebody who comes back to the page. */ reload: reloadAll,
+    /** Opens who is charged next, or one run, for a link on another page. */
+    show: function (what, id) {
+      if (what === 'who') { opened.who = true; pickedDay = ''; }
+      if (what === 'run') { opened.runs = true; opened['run:' + id] = true; }
+      jump = what === 'run' ? 'runs' : 'who';
+    } };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

@@ -5,7 +5,10 @@
    page only says money went back when the server says so. */
 (function (root) {
   var PAGE = 50;
-  var filters = { from: '', to: '', method: '', type: '', q: '', offset: 0 };
+  // It opens on this month. `days` is the button the dates came from, and empty when somebody typed them.
+  var filters = { from: '', to: '', method: '', type: '', q: '', offset: 0, days: 'month', place: '', placeName: '', placeAt: '' };
+  var DAYS = [['today', 'Today'], ['yesterday', 'Yesterday'], ['week', 'This week'], ['month', 'This month'], ['last', 'Last month'], ['all', 'All dates']];
+  var moreOpen = false;
   var list = null; // { key, at, state: 'loading' | 'ready' | 'error', busy, body, message }
   var pageShown = false;
   var refund = null; // { row, key, step: 'edit' | 'confirm' | 'done' | 'unclear', amount, reason, message, busy }
@@ -38,11 +41,44 @@
     return Array.prototype.map.call(bytes, function (byte) { return ('0' + byte.toString(16)).slice(-2); }).join('');
   }
 
+  function today() { return new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' }); }
+  function addDays(iso, days) { return new Date(Date.parse(iso + 'T12:00:00Z') + days * 86400000).toISOString().slice(0, 10); }
+  /** The first and last day of a button, on the school's calendar. */
+  function datesOf(which) {
+    var now = today();
+    var first = now.slice(0, 8) + '01';
+    if (which === 'today') return [now, now];
+    if (which === 'yesterday') return [addDays(now, -1), addDays(now, -1)];
+    if (which === 'week') return [addDays(now, -((new Date(now + 'T12:00:00Z').getUTCDay() + 6) % 7)), now];
+    if (which === 'month') return [first, now];
+    if (which === 'last') return [addDays(first, -1).slice(0, 8) + '01', addDays(first, -1)];
+    return ['', ''];
+  }
+  /** A button's dates move with the calendar, so a page left open overnight is not a day behind. */
+  function settleDates() {
+    if (!filters.days) return;
+    var dates = datesOf(filters.days);
+    filters.from = dates[0];
+    filters.to = dates[1];
+  }
+  /** What the filter holds now, in the boxes too. They keep what was typed while the page draws again. */
+  function fill() {
+    ['from', 'to', 'method', 'type', 'q'].forEach(function (name) {
+      var node = document.getElementById('tx-' + name);
+      if (node) node.value = filters[name];
+    });
+  }
+
   function query(ctx) {
+    settleDates();
     var params = new URLSearchParams();
     ['from', 'to', 'method', 'type', 'q'].forEach(function (name) { if (filters[name]) params.set(name, filters[name]); });
     var school = ctx.schoolId ? ctx.schoolId() : 'all';
-    if (SCHOOLS.indexOf(school) >= 0) params.set('locationId', school);
+    // A school or brand another page asked for. Picking a school at the top ends it.
+    if (filters.place && !filters.placeAt) filters.placeAt = school;
+    if (filters.place && filters.placeAt !== school) filters.place = filters.placeName = filters.placeAt = '';
+    if (filters.place === 'lvlup' || filters.place === 'goninja') params.set('brand', filters.place);
+    else if (SCHOOLS.indexOf(filters.place || school) >= 0) params.set('locationId', filters.place || school);
     return params;
   }
 
@@ -202,7 +238,11 @@
     var more = [parts(ctx, row), row.invoiceNumber ? 'Invoice ' + row.invoiceNumber : '', row.transactionId ? 'Transaction ' + row.transactionId : '', row.note,
       row.source === 'gymdesk' && row.type === 'payment' && (row.status === 'paid' || row.status === 'approved') ? 'Taken in GymDesk, so refund it there' : ''].filter(Boolean).join(' · ');
     var title = where === 'list' ? [row.memberName || 'No name', row.description || row.kind].filter(Boolean).join(' · ') : row.description || row.kind || 'Payment';
-    return '<div class="card tx-live"><div class="split"><strong>' + esc(title) + '</strong><strong class="tabular' + (row.amountCents < 0 ? ' tx-neg' : '') + '">' + esc(ctx.money(row.type === 'credit' ? Math.abs(row.creditCents) : row.amountCents)) + '</strong></div>' +
+    // The day is the heading above the row.
+    if (where === 'list') facts = facts.replace(day(row.paidOn) + ' · ', '');
+    var name = where === 'list' && row.memberId
+      ? '<button type="button" class="tx-who" data-act="open-member" data-id="' + esc(row.memberId) + '" data-name="' + esc(row.memberName) + '" data-school="' + esc(row.locationId) + '">' + esc(title) + '</button>' : '<strong>' + esc(title) + '</strong>';
+    return '<div class="card tx-live"><div class="split">' + name + '<strong class="tabular' + (row.amountCents < 0 ? ' tx-neg' : '') + '">' + esc(ctx.money(row.type === 'credit' ? Math.abs(row.creditCents) : row.amountCents)) + '</strong></div>' +
       '<div class="meta">' + esc(facts) + '</div>' + (more ? '<div class="meta">' + esc(more) + '</div>' : '') +
       (row.waitingCents ? '<p class="note">' + esc(row.waitingNote || 'A refund of ' + ctx.money(row.waitingCents) + ' has no clear answer yet. It is listed under Charges to check.') + '</p>' : '') +
       (row.canRefund || row.canEmail ? '<div class="tx-acts">' : '') +
@@ -254,12 +294,40 @@
     function field(name, label, type) {
       return '<label>' + label + '<input id="tx-' + name + '" type="' + type + '" value="' + esc(typed('tx-' + name, filters[name])) + '" autocomplete="off"></label>';
     }
-    return '<div class="card tx-filters"><div class="tx-filter-grid">' + field('from', 'From', 'date') + field('to', 'To', 'date') +
-      '<label>Paid with<select id="tx-method">' + options(esc, 'method', [['', 'Anything'], ['card', 'Card'], ['bank', 'Bank account'], ['cash', 'Cash'], ['check', 'Check']]) + '</select></label>' +
-      '<label>Show<select id="tx-type">' + options(esc, 'type', [['', 'Everything'], ['payment', 'Payments'], ['returned', 'Money given back']]) + '</select></label></div>' +
+    var more = moreOpen || !filters.days || !!filters.method || !!filters.type;
+    return '<div class="chips tx-days" role="group" aria-label="Which days">' + DAYS.map(function (row) {
+      return '<button type="button" class="chip' + (filters.days === row[0] ? ' on' : '') + '" data-act="tx-days" data-days="' + row[0] + '" aria-pressed="' + (filters.days === row[0]) + '">' + row[1] + '</button>';
+    }).join('') + '</div>' +
+      '<div class="card tx-filters">' + (filters.place ? '<p class="tx-place">Only <strong>' + esc(filters.placeName || filters.place) + '</strong> <button type="button" class="textbtn" data-act="tx-place-clear">Show all of them</button></p>' : '') +
       field('q', 'Name, item, amount, invoice, or transaction number', 'search') +
+      (more ? '<div class="tx-filter-grid">' + field('from', 'From', 'date') + field('to', 'To', 'date') +
+        '<label>Paid with<select id="tx-method">' + options(esc, 'method', [['', 'Anything'], ['card', 'Card'], ['bank', 'Bank account'], ['cash', 'Cash'], ['check', 'Check']]) + '</select></label>' +
+        '<label>Show<select id="tx-type">' + options(esc, 'type', [['', 'Everything'], ['payment', 'Payments'], ['returned', 'Money given back']]) + '</select></label></div>' : '') +
       '<div class="tx-filter-actions"><button type="button" class="big primary" data-act="tx-live-filter">Search</button>' +
+      (more ? '' : '<button type="button" class="textbtn" data-act="tx-more">Other dates and filters</button>') +
       '<button type="button" class="textbtn" data-act="tx-live-clear">Clear</button></div></div>';
+  }
+
+  function dayName(iso) {
+    var now = today();
+    return (iso === now ? 'Today, ' : iso === addDays(now, -1) ? 'Yesterday, ' : '') + new Date(iso + 'T12:00:00Z').toLocaleDateString('en-US', { timeZone: 'UTC', weekday: iso >= addDays(now, -1) ? undefined : 'long', month: 'short', day: 'numeric', year: iso.slice(0, 4) === now.slice(0, 4) ? undefined : 'numeric' });
+  }
+
+  /** The rows under a line for each day. The day's total is the whole day's, from the server, and an older server sends none. */
+  function daysHtml(ctx, rows, days, field) {
+    var esc = ctx.esc;
+    var by = {};
+    (days || []).forEach(function (row) { by[row.on] = row; });
+    var last = '';
+    return rows.map(function (row, index) {
+      var head = '';
+      if (row.paidOn !== last) {
+        last = row.paidOn;
+        var whole = by[row.paidOn];
+        head = '<div class="tx-day"><h2>' + esc(dayName(row.paidOn)) + '</h2>' + (whole ? '<span class="meta">' + esc(whole.count.toLocaleString('en-US')) + (whole.count === 1 ? ' entry' : ' entries') + '</span><strong class="tabular' + (whole[field] < 0 ? ' tx-neg' : '') + '">' + esc(ctx.money(whole[field])) + '</strong>' : '') + '</div>';
+      }
+      return head + rowHtml(ctx, row, index, 'list');
+    }).join('');
   }
 
   /** The rows stay on screen while they are read again. */
@@ -272,7 +340,8 @@
     pageShown = true;
     load(ctx);
     var body = list.body;
-    var html = '<h1>Transactions</h1><p class="lede">Every payment and refund, from this CRM and from GymDesk.</p>' + historyHtml(ctx) + filterHtml(ctx);
+    var html = '<h1>Transactions</h1><p class="lede">Every payment and refund, from this CRM and from GymDesk.</p>' + filterHtml(ctx);
+    loadHistory(ctx);
     if (list.state === 'loading') return html + '<p class="quiet" role="status">Loading payments.</p>';
     if (list.state === 'error') return html + '<p class="note" role="alert">' + esc(list.message) + ' <button type="button" class="textbtn" data-act="tx-live-reload">Try again</button></p>';
     var rows = body.transactions;
@@ -286,13 +355,14 @@
     if (totals && !only) html += '<p class="meta">Total collected is what families paid in this list, with sales tax and card fees, after refunds. Referral rewards are listed but not added in. Revenue on Today is before tax and fees. Older GymDesk shop sales can make Today differ a little from this list.</p>';
     if (totals && filters.type === 'payment') html += '<p class="meta">Refunds are not taken off here. Show Everything to see Total collected.</p>';
     if (body.canExport && body.count) html += '<button type="button" class="textbtn" data-act="tx-live-csv">Download these as a spreadsheet</button>';
-    html += rows.length ? rows.map(function (row, index) { return rowHtml(ctx, row, index, 'list'); }).join('') : '<p class="quiet">No payments match.</p>';
+    html += rows.length ? daysHtml(ctx, rows, body.days, sum[1]) : '<p class="quiet">No payments match.</p>';
     if (body.count > PAGE) {
       html += '<div class="tx-summary"><button type="button" class="big" data-act="tx-live-page" data-offset="' + Math.max(0, filters.offset - PAGE) + '"' + (filters.offset ? '' : ' disabled') + '>Newer</button>' +
         '<span class="meta">' + (filters.offset + 1) + ' to ' + (filters.offset + rows.length) + ' of ' + esc(body.count.toLocaleString('en-US')) + '</span>' +
         '<button type="button" class="big" data-act="tx-live-page" data-offset="' + (filters.offset + PAGE) + '"' + (filters.offset + rows.length < body.count ? '' : ' disabled') + '>Older</button></div>';
     }
-    return html;
+    // Whether GymDesk's history is all here. It is looked up now and then, so it is under the payments.
+    return html + historyHtml(ctx);
   }
 
   var memberRows = [];
@@ -488,17 +558,26 @@
     if (!signedIn(ctx)) return false;
     if (act === 'tx-live-filter' || act === 'tx-live-clear') {
       var clear = act === 'tx-live-clear';
+      var had = { from: filters.from, to: filters.to, q: filters.q };
       ['from', 'to', 'method', 'type', 'q'].forEach(function (name) {
         var node = document.getElementById('tx-' + name);
-        if (clear && node) node.value = '';
-        filters[name] = node && !clear ? node.value.trim() : '';
+        if (clear || node) filters[name] = clear ? '' : node.value.trim();
       });
+      if (clear) { filters.days = 'month'; filters.place = filters.placeName = filters.placeAt = ''; moreOpen = false; }
+      else if (filters.from !== had.from || filters.to !== had.to) filters.days = '';
+      // Somebody who looks for a name or an amount rarely knows the month. A button after the search narrows it again.
+      else if (filters.days && filters.q && filters.q !== had.q) filters.days = 'all';
+      settleDates();
+      fill();
       if (filters.from && filters.to && filters.to < filters.from) { ctx.toast('bad', 'The last date is before the first date.'); return true; }
       filters.offset = 0;
       readAgain();
       ctx.render();
       return true;
     }
+    if (act === 'tx-days') { filters.days = el.getAttribute('data-days') || 'month'; filters.offset = 0; settleDates(); fill(); ctx.render(); return true; }
+    if (act === 'tx-more') { moreOpen = true; ctx.render(); return true; }
+    if (act === 'tx-place-clear') { filters.place = filters.placeName = filters.placeAt = ''; filters.offset = 0; ctx.render(); return true; }
     if (act === 'tx-live-page') { filters.offset = Number(el.getAttribute('data-offset')) || 0; ctx.render(); root.scrollTo(0, 0); return true; }
     if (act === 'tx-live-reload') { list = null; ctx.render(); return true; }
     if (act === 'tx-live-csv') { csv(ctx); return true; }
@@ -510,13 +589,13 @@
       return true;
     }
     if (act === 'tx-history-find') {
-      ['from', 'to', 'method', 'type', 'q'].forEach(function (name) {
-        var node = document.getElementById('tx-' + name);
-        filters[name] = name === 'q' ? el.getAttribute('data-q') || '' : '';
-        if (node) node.value = filters[name];
-      });
+      ['method', 'type'].forEach(function (name) { filters[name] = ''; });
+      filters.q = el.getAttribute('data-q') || '';
+      filters.days = 'all';
+      settleDates();
+      fill();
       filters.offset = 0;
-      // The rows are under the check, so the check folds away. It opens again where it was.
+      // The rows are at the top of the page, so the check folds away. It opens again where it was.
       if (history) history.open = false;
       readAgain();
       ctx.render();
@@ -547,5 +626,16 @@
     return false;
   }
 
-  root.CrmTransactions = { page: page, memberHtml: memberHtml, dialog: dialog, controlsHtml: controlsHtml, handle: handle };
+  /** Opens on the dates and the school another page is showing. The page itself is opened by its link. */
+  function show(want) {
+    filters = { from: want.from || '', to: want.to || '', method: want.method || '', type: want.type || '', q: '', offset: 0, days: '', place: want.place || '', placeName: want.placeName || '', placeAt: '' };
+    DAYS.forEach(function (row) {
+      var dates = datesOf(row[0]);
+      if (!filters.days && dates[0] === filters.from && dates[1] === filters.to) filters.days = row[0];
+    });
+    moreOpen = false;
+    fill();
+  }
+
+  root.CrmTransactions = { show: show, page: page, memberHtml: memberHtml, dialog: dialog, controlsHtml: controlsHtml, handle: handle };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

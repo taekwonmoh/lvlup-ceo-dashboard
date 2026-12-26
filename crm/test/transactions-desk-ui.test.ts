@@ -52,7 +52,7 @@ const posts = (page: ReturnType<typeof desk>) => page.calls.filter(call => call.
 test('the list shows real rows with names escaped, and refund only where the server allows it', async () => {
   const html = await desk(() => null).show('page');
   assert.match(html, /&lt;b>Riley&lt;\/b> · Hair Bow/);
-  assert.match(html, /Dec 1, 2026 · School waunakee · Visa ending 1111 · Paid/);
+  assert.match(html, /<div class="tx-day"><h2>[^<]*Dec 1[^<]*<\/h2>.*School waunakee · Visa ending 1111 · Paid/s);
   assert.match(html, /Sales tax \$1\.10/);
   assert.match(html, /data-act="tx-refund"/);
   assert.doesNotMatch(html, /spreadsheet|Total collected/);
