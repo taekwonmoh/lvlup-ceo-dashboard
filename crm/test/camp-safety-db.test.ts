@@ -97,7 +97,7 @@ test('refund first and take off second: a part goes back only for a child who is
   const ref = await refOf(), itemId = (await rowOf(two)).payment.itemId;
   const early = await refund(ref, 30767);
   assert.deepEqual(code(early), [409, 'take_off_first']);
-  assert.match(early.body.error.message, /Take the child off the list first/);
+  assert.match(early.body.error.message, /To give back all that was paid for a child, take the child off the list first/);
   assert.deepEqual(code(await refund(ref, 30767, itemId)), [409, 'still_on_list']);
   assert.deepEqual([await wentBack(), gateway.moneySent().length], [[], 1]);
   const off = await takeOff(two);

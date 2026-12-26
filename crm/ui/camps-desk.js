@@ -433,7 +433,7 @@
     var card = byCard(sheet.row);
     var s = sessionOf(ctx, sheet.id);
     return wrongHtml(ctx, sheet.bad, sheet.now) + (card && desk() ? desk().paymentHtml(ctx, sheet.row) : '') +
-      '<div class="gn-row-acts">' + (sheet.may.website !== undefined && desk() && s && (sheet.row.canMove === undefined ? s.to >= ctx.today : sheet.row.canMove) ? kit().button(ctx, 'cd-move', 'Move to another date', { id: 'cd-move', disabled: sheet.busy }, 'big') : '') + kit().button(ctx, 'cd-off', 'Take off this list', { id: 'cd-off', disabled: sheet.busy }, 'big') + '</div>' +
+      '<div class="gn-row-acts">' + (sheet.may.website !== undefined && desk() && s && (sheet.row.canMove === undefined ? s.to >= ctx.today : sheet.row.canMove) ? kit().button(ctx, 'cd-move', 'Move to another date', { id: 'cd-move', disabled: sheet.busy }, 'big') : '') + kit().button(ctx, 'cd-off', 'Take off this list', { id: 'cd-off', disabled: sheet.busy }, 'big') + (card && desk() && desk().partButton ? desk().partButton(ctx, sheet.row, sheet.may) : '') + '</div>' +
       '<section class="gn-part">' + box(ctx, 'arrives', 'Getting here', v.arrives, ' maxlength="120"') + (sheet.row.paid && !card ? paidFields(ctx, v, sheet.may.paidOther) : '') + box(ctx, 'note', 'Note', v.note) + '</section>' +
       (card && sheet.row.payment && sheet.row.payment.familyLink && desk() ? '<section class="gn-part">' + desk().linkHtml(ctx, sheet.row.payment.familyLink) + '</section>' : '') + foot(ctx, 'cd-spot-save', 'Save');
   }
@@ -698,6 +698,7 @@
     else if (act === 'cd-past') past = !past;
     else if (act === 'cd-past-again') kit().stale('past|');
     else if (act === 'cd-move') { away(ctx, 'openMove'); return true; }
+    else if (act === 'cd-part') { away(ctx, 'openPart'); return true; }
     else if (act === 'cd-caller') { var at = sheet.id; closeSheet(ctx); root.CrmGnCaller.start(ctx, { sessionId: at }); return true; }
     else if (act === 'cd-off' && byCard(sheet.row) && sheet.row.payment && desk()) { away(ctx, 'openOff'); return true; }
     else if (act === 'cd-off') { sheet.step = 'off'; sheet.bad = ''; ctx.side.focusOn('cd-f-reason'); }

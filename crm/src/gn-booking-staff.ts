@@ -27,7 +27,7 @@ import { lockLiveKid, mayUseKid, mayUseStudent } from './gn-kids.ts';
 import {
   campAnswer, campClaimKey, chargeCamp, dropRefundedPlaces, findStops, giveSpot, isSamePress, loadCampOrder, quoteCamp, readCampOrder, samePress, stillThere, type CampOrder, type OrderChild,
 } from './gn-orders.ts';
-import { differenceWords, mayRefund, moveDifference, PAID_ITEM } from './gn-places.ts';
+import { mayRefund, moveDifference, PAID_ITEM, withGiveBack } from './gn-places.ts';
 import {
   ANY_DAY, bookSettings, CampRefusal, fullPrice, HIGHEST_CENTS, loadPrices, LOWEST_CENTS, openDates, placeWords, priceVersion, refundWords, switchColumn, whyClosed, type Special,
 } from './gn-prices.ts';
@@ -105,7 +105,7 @@ async function attention(ctx: Ctx, locationId: GnLocation): Promise<Record<strin
     `select x.*, p.id::text as spot_id, p.session_id::text as session_now, ${versionSql('p.updated_at')} as version,
             (select b.entry_type from manual_payments b where b.refund_of = x.payment_ref::uuid and b.ref_id = x.item_id and b.entry_type <> 'payment' and b.status = 'paid' order by b.recorded_at desc limit 1) as how
        from gn_spots p join lateral (${PAID_ITEM} where i.id = p.order_item_id) x on true
-      where p.status = 'on' and x.location_id = $1 and x.went_back > coalesce(p.kept_back_cents, 0) and exists (select 1 from gn_session_days d where d.session_id = p.session_id and d.on_day >= $2::date) order by p.id limit 200`, [locationId, today])).rows;
+      where p.status = 'on' and x.location_id = $1 and x.went_back - x.given_back > coalesce(p.kept_back_cents, 0) and exists (select 1 from gn_session_days d where d.session_id = p.session_id and d.on_day >= $2::date) order by p.id limit 200`, [locationId, today])).rows;
   const ids = [...without.map(row => row.bought), ...asked.flatMap(row => [row.session_now, row.asked_session]), ...owed.map(row => row.session_now), ...back.map(row => row.session_now)].filter(Boolean);
   const sessions = new Map((ids.length ? await findSessions(pool, 's.id = any($1::uuid[])', [[...new Set(ids)]]) : []).map(session => [session.id, session]));
   const names = new Map((await pool.query(`select i.id::text as id, c.first_name || ' ' || c.last_name as name from gn_order_items i join gn_order_kids c on c.id = i.order_kid_id where i.id = any($1::uuid[])`,
@@ -189,7 +189,7 @@ export async function keepSpot(ctx: Ctx, spotId: string): Promise<Answer> {
   needDesk(actor, 'answer this');
   const place = await withTx(pool, async client => {
     const { session, spot } = await lockSpot(ctx, client, sessionId, spotId);
-    const item = spot.order_item_id ? (await client.query(`${PAID_ITEM} where i.id = $1`, [spot.order_item_id])).rows[0] : null, back = Number(item?.went_back ?? 0);
+    const item = spot.order_item_id ? (await client.query(`${PAID_ITEM} where i.id = $1`, [spot.order_item_id])).rows[0] : null, back = Number(item?.went_back ?? 0) - Number(item?.given_back ?? 0);
     if (!back) throw refuse(409, 'changed', 'No money went back for this child. Nothing was changed.');
     if (Number(spot.kept_back_cents ?? 0) === back) return session.locationId;
     await client.query(`update gn_spots set kept_back_cents = $2, updated_by = $3, updated_at = clock_timestamp() where id = $1`, [spotId, back, actor.email]);
@@ -464,14 +464,14 @@ export async function giveDate(ctx: Ctx, orderId: string): Promise<Answer> {
     await assertStillPaid(client, itemId);
     if ((await client.query(`select 1 from gn_spots where session_id = $1 and kid_id = $2 and status = 'on'`, [to.id, kid.id])).rowCount) throw refuse(409, 'already_on', `${item.first_name} is already on that date. Nothing was changed.`);
     if (to.taken >= to.spots) throw new GnRefusal(409, 'full', `All ${to.spots} spots are taken. Nothing was changed.`, withSession(actor, to.id, today));
-    const difference = to.id === bought.id ? 0 : await moveDifference(client, item, to);
-    const spotId = await giveSpot(client, { session: to, kid, item, by: actor.email, more: { difference } });
+    const difference = to.id === bought.id ? null : await moveDifference(client, item, to);
+    const spotId = await giveSpot(client, { session: to, kid, item, by: actor.email, more: { difference: difference?.cents ?? null } });
     await client.query(`update gn_order_items set needs_place = false, needs_place_why = null where id = $1`, [itemId]);
     await closePaymentTask(client as never, `camp-paid-no-place:${itemId}`);
-    await audit(client, { by: actor.email, action: 'gn_spot_given', entity: 'gn_spot', id: spotId, locationId: order.locationId, text: `Gave a child who was paid for a spot on ${placeWords(to)}.${difference ? ` ${differenceWords(to, difference)}` : ''}`, more: { orderId, itemId, sessionId: to.id, differenceCents: difference } });
-    return { spotId, difference: difference ? { cents: difference, words: differenceWords(to, difference) } : null };
+    await audit(client, { by: actor.email, action: 'gn_spot_given', entity: 'gn_spot', id: spotId, locationId: order.locationId, text: `Gave a child who was paid for a spot on ${placeWords(to)}.${difference ? ` ${difference.words}` : ''}`, more: { orderId, itemId, sessionId: to.id, differenceCents: difference?.cents ?? 0 } });
+    return { spotId, difference };
   });
-  return { status: 200, body: { ...made, session: await sessionView(pool, actor, target.id, today), attention: await attention(ctx, order.locationId) } };
+  return { status: 200, body: { ...made, difference: await withGiveBack(pool, ctx.env, actor, made.difference), session: await sessionView(pool, actor, target.id, today), attention: await attention(ctx, order.locationId) } };
 }
 
 /** The family was called, and nobody moves. A move that is made closes the question by itself. */

@@ -238,7 +238,7 @@ comment on column gn_spots.order_item_id is 'Paid by card in the CRM: paid_how i
 comment on column gn_spots.refund_due_cents is 'What was owed back when the child was taken off, by the rule or by a manager. The refund itself is in the payments.';
 comment on column gn_spots.used_move is 'The child was moved too late for a refund, so there is none later either.';
 comment on column gn_spots.moved_difference_cents is 'After a move: what the new date costs more, or less, than was paid. Nobody was charged or given anything for it.';
-comment on column gn_spots.kept_back_cents is 'The money went back and staff said the child still comes. How much had gone back then, so the page asks again when more does.';
+comment on column gn_spots.kept_back_cents is 'The money went back and staff said the child still comes. How much had gone back then, without what an owner or a manager gave back on purpose while the child kept the spot, so the page asks again when more does.';
 
 -- What is left of a line that was paid by card: with the card fee, without what went back.
 create or replace function gn_item_left(item uuid) returns integer

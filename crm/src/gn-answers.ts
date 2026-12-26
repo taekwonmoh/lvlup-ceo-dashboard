@@ -73,7 +73,12 @@ export function readCare(value: unknown, about: About, options: { before?: Care;
     }));
   }
   if (has('mayNot')) {
-    const next = people(body.mayNot, about, 'The “may NOT pick up” list').map(person => ({ name: mayNotName(person.name, about, before?.mayNot ?? []), note: readWords(person.note, 200, 'The note') }));
+    const next: MayNot[] = [];
+    for (const person of people(body.mayNot, about, 'The “may NOT pick up” list').map(person => ({ name: mayNotName(person.name, about, before?.mayNot ?? []), note: readWords(person.note, 200, 'The note') }))) {
+      // The same name twice, with something more about it: one name, and both notes.
+      const same = next.find(one => sameName(one.name, person.name));
+      if (same) same.note = readWords(bothWords(same.note, person.note), 200, 'The note'); else next.push(person);
+    }
     // A family adds a name here. Taking one off is for staff, who ask first.
     care.mayNot = [...next, ...(before?.mayNot ?? []).filter(old => !next.some(person => sameName(person.name, old.name)))];
     if (care.mayNot.length > 10) throw bad(about, 'too_long', 'The “may NOT pick up” list can have up to 10 names. Call us to add more.');
@@ -127,15 +132,17 @@ const lower = (text: unknown) => tidy(text).toLowerCase();
 const has = (list: Array<{ name: string }>, name: string) => list.some(one => sameName(one.name, name));
 const without = <T extends { name: string }>(list: T[], names: Array<{ name: string }>) => list.filter(person => !has(names, person.name));
 
-const around = (text: string | null) => `. ${lower(text)}. `;
+const around = (text: string | null) => `. ${lower(text).replace(/\.+$/, '')}. `;
 const hasAnswer = (text: string | null, answer: string) => around(text).includes(around(answer));
 /** The words without one answer in them, or null when nothing else is there. */
 function withoutAnswer(text: string | null, answer: string | null): string | null {
   if (!text || !answer || !hasAnswer(text, answer)) return text;
-  const at = around(text).indexOf(around(answer)), whole = `. ${tidy(text)}. `;
+  const at = around(text).indexOf(around(answer)), whole = `. ${tidy(text).replace(/\.+$/, '')}. `;
   return `${whole.slice(0, at)}. ${whole.slice(at + around(answer).length)}`.replace(/^[.\s]+|[.\s]+$/g, '') || null;
 }
 const allWords = (text: string | null) => lower(text).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+/** Two texts as one. Nothing is said twice when one of them has the other in it. */
+const bothWords = (one: string | null, two: string | null): string => (!two || hasAnswer(one, two) ? one ?? '' : !one || hasAnswer(two, one) ? two : `${one}${/[.!?]$/.test(one) ? '' : '.'} ${two}`);
 /** Whether every word of one answer is still somewhere in the other text. */
 export const saysAll = (text: string | null, answer: string | null): boolean => { const said = allWords(text); return allWords(answer).every(word => said.includes(word)); };
 
@@ -164,6 +171,8 @@ type Keep = {
   answers: Care; before: Care | null; by: string; from: string | null; studentSays: string | null; waiver: { on: Date; signer: string; version: string } | null;
   /** Allergies another booking of this child still says. They stay when this family takes its own answer back. */
   alsoSaid?: string[];
+  /** What somebody who is not confirmed typed about a name that is on the “may NOT pick up” list already. It goes in the note of the child, with who typed it, and never next to the name. */
+  aboutNot?: MayNot[];
 };
 /**
  * Adds the answers to a child that is already locked. `before` is what the same family said last
@@ -179,14 +188,14 @@ export async function keepAnswers(client: Sql, kid: KidRow, said: Keep): Promise
   if (answers.allergies && before?.allergies === answers.allergies) {
     // Not changed. Staff may have written more about it. Only when its words are gone they are added again: that can only make somebody more careful.
     if (!saysAll([onFile, said.studentSays].filter(Boolean).join('. '), answers.allergies)) {
-      Object.assign(set, { allergies: [onFile, answers.allergies].filter(Boolean).join('. '), no_allergies_on: null, no_allergies_by: null });
+      Object.assign(set, { allergies: bothWords(onFile, answers.allergies), no_allergies_on: null, no_allergies_by: null });
       words.push('allergies');
     }
   } else {
     // Whole answers are compared, so "nuts" is not taken for something in "peanuts". Its own earlier answer goes, unless another booking of the child says it too. What somebody else wrote stays.
     const own = before?.allergies ?? null, others = own && (said.alsoSaid ?? []).some(text => hasAnswer(text, own)) ? onFile : withoutAnswer(onFile, own);
     if (answers.allergies) {
-      const next = hasAnswer(others, answers.allergies) ? others : [others, answers.allergies].filter(Boolean).join('. ');
+      const next = bothWords(others, answers.allergies);
       if (next !== onFile) {
         Object.assign(set, { allergies: next, no_allergies_on: null, no_allergies_by: null });
         words.push('allergies');
@@ -223,9 +232,16 @@ export async function keepAnswers(client: Sql, kid: KidRow, said: Keep): Promise
     }),
     ...without(answers.pickup, [...pickup, ...(before?.pickup ?? [])]).map(signed),
   ];
-  const nextMayNot = [...mayNot, ...without(answers.mayNot, [...mayNot, ...(before?.mayNot ?? [])])];
+  // Something more about a name that is on the list already goes next to it, and what is there stays.
+  const toldNow = (list: MayNot[]) => list.filter(({ name, note }) => tidy(note) && has(mayNot, name) && !(before?.mayNot ?? []).some(one => sameName(one.name, name) && one.note === note) && !mayNot.some(one => sameName(one.name, name) && hasAnswer(one.note, note)));
+  const more = toldNow(answers.mayNot);
+  const nextMayNot = [...mayNot.filter(old => !more.some(one => sameName(one.name, old.name) && (!tidy(old.note) || hasAnswer(one.note, old.note)))), ...more, ...without(answers.mayNot, [...mayNot, ...(before?.mayNot ?? [])])];
+  for (const { name, note } of toldNow(said.aboutNot ?? [])) {
+    const line = `Typed online by ${said.from ?? 'the family'} about ${name}, who may NOT pick up: ${note}`, now = String(set.note ?? kid.note ?? '');
+    if (!now.includes(line)) { set.note = [now, line].filter(Boolean).join('\n'); words.push('something about who may NOT pick up'); }
+  }
   if (JSON.stringify(nextPickup) !== JSON.stringify(pickup)) { set.pickup = JSON.stringify(nextPickup); words.push('who can pick up'); }
-  if (nextMayNot.length !== mayNot.length) { set.may_not = JSON.stringify(nextMayNot); words.push('who may NOT pick up'); }
+  if (JSON.stringify(nextMayNot) !== JSON.stringify(mayNot)) { set.may_not = JSON.stringify(nextMayNot); words.push('who may NOT pick up'); }
   // Nobody is taken off by this. Whoever is put on the list again was confirmed by a person.
   const off = takenOffAfter(kid, { pickup: { before: [], after: nextPickup }, mayNot: { before: [], after: nextMayNot } });
   if (off) set.taken_off = off;

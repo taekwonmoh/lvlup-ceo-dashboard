@@ -339,6 +339,12 @@ body[data-app="staff"] .tx-part > span > span { font-size: 14px; }
 body[data-app="staff"] button.tx-part { border-color: #111; cursor: pointer; }
 body[data-app="staff"] button.tx-part.on { box-shadow: inset 0 0 0 1.5px #111; background: #f6f6f7; }
 body[data-app="staff"] .tx-part.still { background: #f6f6f7; }
+body[data-app="staff"] .tx-keeps { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; margin: 4px 0 14px; padding: 10px 12px; border: 1.5px solid #111; border-radius: 12px; background: #fff; color: inherit; font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+body[data-app="staff"] .tx-keeps > span:last-child { display: grid; gap: 1px; min-width: 0; }
+body[data-app="staff"] .tx-keeps > span:last-child > span { font-size: 14px; }
+.tx-keeps-box { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border: 2px solid #111; border-radius: 7px; background: #fff; color: #fff; }
+.tx-keeps.on .tx-keeps-box { background: #111; }
+.tx-keeps-box svg { width: 18px; height: 18px; stroke-width: 3; }
 .gn-person.ask { border-color: #b45309; background: #fffaf0; }
 .gn-person .gn-person-not { color: #6b3405; font-weight: 700; }
 .gn-check { margin: 0 0 12px; padding: 12px 14px; border: 2px solid #b45309; border-radius: 12px; }
@@ -395,3 +401,4 @@ body[data-app="staff"] .gn-foot .big { flex: 1; min-height: 50px; margin: 0; }
   .gn-print tr { break-inside: avoid; }
 }
 @media screen { .gn-rows .gn-state.here { white-space: nowrap; font-size: 13px; } }
+#cd-stop { margin-left: 16px; }

@@ -223,6 +223,26 @@
       ctx.render();
     });
   }
+  /** A part goes back and the child stays on the list. The same window, and a person presses it there. */
+  function givePart(ctx, part, place, reason) {
+    if (refunding || !root.CrmTransactions || !root.CrmTransactions.openRefund) return;
+    refunding = part.itemId;
+    root.CrmTransactions.openRefund(ctx, { locationId: place, paymentRef: part.paymentRef, invoiceNumber: part.invoiceNumber, itemId: part.itemId, amountCents: part.cents, keepsSpot: true, reason: reason }).then(function (problem) {
+      refunding = '';
+      if (problem) ctx.toast('bad', problem);
+      ctx.render();
+    });
+  }
+  /** On the sign-up of a paid child, for an owner or a manager. An older API does not say that it can, and then nothing is offered. */
+  function partButton(ctx, row, may) {
+    var p = row.payment;
+    return may && may.giveBackPart && p && p.paymentRef && p.cents - p.wentBackCents > 1 ? kit().button(ctx, 'cd-part', 'Give back a part', { id: 'cd-part' }, 'big') : '';
+  }
+  function openPart(ctx, about) {
+    var p = about.payment;
+    var open = p.difference ? p.difference.openCents || 0 : 0;
+    givePart(ctx, { cents: open, itemId: p.itemId, paymentRef: p.paymentRef, invoiceNumber: p.invoiceNumber }, about.place, open ? 'The new week costs less'.replace('week', UNIT[about.program] || 'date') : '');
+  }
   /** The refund window closed, so what is still owed may be different. */
   function refundClosed() { if (kit()) reread(); }
 
@@ -333,7 +353,7 @@
     },
     move: function (ctx) {
       var to = picked(ctx);
-      var late = sheet.payment && !sheet.payment.refund.all && !sheet.payment.wentBackCents;
+      var late = sheet.payment && !sheet.payment.refund.all && sheet.payment.wentBackCents < sheet.payment.cents;
       return ['Move ' + ctx.esc(sheet.child), '<p>Now on ' + ctx.esc(sheet.now) + '. ' + (sheet.paid ? 'What was paid goes along. Nothing is charged or given back.' : '') + '</p>' + wrongHtml(ctx) + dateList(ctx, sheet.asked) +
         (to ? (late ? '<p class="gn-quiet">After this move there is no refund, because it is too late for one now.</p>' : '') + box(ctx, 'note', 'Note, if you like', sheet.values.note) : '') + (sheet.off = !to, foot(ctx, 'gb-move-save', to ? 'Move to ' + ctx.esc(to.name) : 'Choose a date'))];
     },
@@ -393,7 +413,8 @@
       return [ctx.esc(sheet.title), '<p class="gn-done" role="status">' + ctx.icon('check') + '<span>' + ctx.esc(sheet.words) + '</span></p>' + (sheet.more ? '<p class="gn-rule ask">' + ctx.esc(sheet.more) + '</p>' : '') +
         (r && r.cents && !r.canRefund ? '<p>' + ctx.esc(r.refundNote || 'Ask an owner or a manager to refund it. It stays under Needs a look.') + '</p>' : '') +
         (r && r.cents && r.canRefund ? '<p class="gn-quiet">Not now? It stays under Needs a look.</p>' : '') +
-        '<div class="gn-foot">' + kit().button(ctx, 'gb-close', r && r.cents && r.canRefund ? 'Later' : 'Done', {}, r && r.canRefund ? 'big' : 'big primary') + (r && r.cents && r.canRefund ? kit().button(ctx, 'gb-refund-now', 'Refund ' + ctx.money(r.cents), {}, 'big primary') : '') + '</div>'];
+        (sheet.part ? '<p class="gn-quiet">Not now? Open ' + ctx.esc(sheet.child) + ' on the list later and press Give back a part.</p>' : '') +
+        '<div class="gn-foot">' + kit().button(ctx, 'gb-close', r && r.cents && r.canRefund || sheet.part ? 'Later' : 'Done', {}, r && r.canRefund || sheet.part ? 'big' : 'big primary') + (sheet.part ? kit().button(ctx, 'gb-part-now', 'Give back ' + ctx.money(sheet.part.cents), {}, 'big primary') : '') + (r && r.cents && r.canRefund ? kit().button(ctx, 'gb-refund-now', 'Refund ' + ctx.money(r.cents), {}, 'big primary') : '') + '</div>'];
     },
   };
   function dialog(ctx) {
@@ -472,6 +493,14 @@
     return { spotId: row.spotId, version: row.version, sessionId: s.id, child: kit().fullName(row.kid), now: s.name + ', ' + camps().dates(s), place: s.locationId, program: s.kind, paid: !!(row.paid && row.paid.how !== 'not_paid'), payment: row.payment || null, asked: row.payment && row.payment.asked ? row.payment.asked.sessionId : '', may: may };
   }
 
+  /** The new date has another price. A lower one can be given back right here, and the child stays on the list. */
+  function afterMove(ctx, mine, body, title, words) {
+    var d = body.difference;
+    var pay = (body.row && body.row.payment) || null;
+    var part = d.giveBackCents && pay ? { cents: d.giveBackCents, itemId: pay.itemId, paymentRef: pay.paymentRef, invoiceNumber: pay.invoiceNumber } : null;
+    return { what: 'after', title: title, words: words, place: mine.place, child: mine.child, part: part, refund: null,
+      more: d.words + (d.cents > 0 || d.giveBackCents === undefined ? ' Tell the family, and settle it if you agreed on that.' : part ? ' If you agreed to give it back, do it here. ' + mine.child + ' keeps the spot.' : ' Tell the family. An owner or a manager can give it back on this list, and ' + mine.child + ' keeps the spot.') };
+  }
   function saveMove(ctx) {
     var mine = sheet;
     save(ctx, '/v1/goninja/spots/' + enc(mine.spotId) + '/move', { method: 'POST', body: { version: mine.version, sessionId: mine.to, note: mine.values.note.trim() } }, function (body) {
@@ -479,7 +508,7 @@
       reread();
       var words = mine.child + ' is on ' + (body.session ? body.session.name + ', ' + camps().dates(body.session) : 'the new date') + ' now.';
       if (sheet !== mine) return;
-      if (body.difference) sheet = { what: 'after', title: 'Moved', words: words, more: body.difference.words + ' Tell the family, and settle it if you agreed on that.', refund: null };
+      if (body.difference) sheet = afterMove(ctx, mine, body, 'Moved', words);
       else shut(ctx, mine, words + ' Tell the family. The CRM sends nothing.');
       ctx.side.focusOn('gk-title');
     }, ' Close this, look at the lists, and try again.');
@@ -565,7 +594,7 @@
       var words = mine.child + ' is on ' + (body.session ? body.session.name + ', ' + camps().dates(body.session) : 'the list') + ' again.';
       if (mine.other) words = words.replace(/ again\.$/, ' now.');
       if (sheet !== mine) return;
-      if (body.difference) { sheet = { what: 'after', title: 'On the list', words: words, more: body.difference.words + ' Tell the family, and settle it if you agreed on that.', refund: null }; ctx.side.focusOn('gk-title'); }
+      if (body.difference) { sheet = afterMove(ctx, mine, body, 'On the list', words); ctx.side.focusOn('gk-title'); }
       else shut(ctx, mine, words + ' Tell the family. The CRM sends nothing.');
     }, ' Close this, look at the lists, and try again.');
   }
@@ -652,7 +681,7 @@
         putAttention(mine.place, body.attention);
         reread();
         var words = mine.child + ' is on ' + (body.session ? body.session.name : 'the list') + ' now.';
-        if (sheet === mine && body.difference) { sheet = { what: 'after', title: 'On the list', words: words, more: body.difference.words, refund: null }; ctx.side.focusOn('gk-title'); } else shut(ctx, mine, words);
+        if (sheet === mine && body.difference) { sheet = afterMove(ctx, mine, body, 'On the list', words); ctx.side.focusOn('gk-title'); } else shut(ctx, mine, words);
       }, ' Close this and look at the list.');
       return true;
     }
@@ -664,6 +693,7 @@
       return true;
     }
     else if (act === 'gb-refund-now') { var was = sheet; closeSheet(ctx); refund(ctx, was.spotId, was.place, was.reason); return true; }
+    else if (act === 'gb-part-now') { var moved = sheet; closeSheet(ctx); givePart(ctx, moved.part, moved.place, 'The new date costs less'); return true; }
     else if (act === 'gb-told') { one = needOf(ctx, id); if (one) openSheet(ctx, { what: 'told', row: one.row, place: one.place, use: {}, asked: false, values: { what: '', with: '' } }, el.id); return true; }
     else if (act === 'gb-pair') { one = needOf(ctx, id); if (one && one.row.pair) kit().askPair(ctx, one.row.pair.one, one.row.pair.other, el.id, function () { reread(); }); return true; }
     else if (act === 'gb-stop-open' || act === 'gb-stop-shut') { answerStop(ctx, id, act === 'gb-stop-open'); return true; }
@@ -701,6 +731,6 @@
 
   root.CrmGnBooking = {
     ready: ready, data: data, bodyOf: bodyOf, places: places, program: program, mayBook: mayBook, datesOf: datesOf, siteHtml: siteHtml, keptHtml: keptHtml, panelHtml: panelHtml, dateActsHtml: dateActsHtml, lookHtml: lookHtml, todayRows: todayRows, paidHtml: paidHtml, paymentHtml: paymentHtml, linkHtml: linkHtml,
-    openMove: openMove, openOff: openOff, askButton: askButton, backButtons: backButtons, aboutRow: aboutRow, studentHtml: studentHtml, refundClosed: refundClosed, copy: copy, facts: facts, reread: reread, dialog: dialog, handle: handle, onInput: onInput, dirty: dirty, reset: reset,
+    openMove: openMove, openOff: openOff, openPart: openPart, partButton: partButton, askButton: askButton, backButtons: backButtons, aboutRow: aboutRow, studentHtml: studentHtml, refundClosed: refundClosed, copy: copy, facts: facts, reread: reread, dialog: dialog, handle: handle, onInput: onInput, dirty: dirty, reset: reset,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -185,7 +185,7 @@ export async function keepOrHold(client: Sql, kid: KidRow, row: Row, said: { car
   // A signature counts by itself only from a parent on file. On a line this booking made, the parent is only who typed it.
   const signs = !!said.waiver && !kid.waiver_on && !own && (await parentNames(client, kid)).some(name => sameName(name, said.waiver!.signer));
   await keepAnswers(client, kid, {
-    answers: { ...NOBODY, allergies: care.allergies, noAllergies: own && care.noAllergies, pickup: fewer ? stays : [] }, before: fewer ? { ...NOBODY, pickup: applied!.pickup } : null,
+    answers: { ...NOBODY, allergies: care.allergies, noAllergies: own && care.noAllergies, pickup: fewer ? stays : [] }, before: before || fewer ? { ...NOBODY, pickup: fewer ? applied!.pickup : [], mayNot: before?.mayNot ?? [] } : null, aboutNot: care.mayNot,
     by, from: said.buyerName, studentSays: await studentAllergies(client, kid.member_id), waiver: signs ? said.waiver : null,
   });
   // Only what is new is asked about, and what waited already. The rest was answered, or it counted.

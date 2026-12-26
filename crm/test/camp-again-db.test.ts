@@ -234,6 +234,56 @@ test('an allergy is asked about before it is taken off, and a page that sends no
   assert.deepEqual([listed.allergies, !!listed.noAllergiesOn], [[], true]);
 });
 
+const allergiesOf = async (week: string) => (await rowOf(week)).kid.allergies.map((one: any) => one.text);
+test('three ways to change an allergy: a corrected EpiPen place, a second allergy, and two open pages: the staff list says all of it once', async () => {
+  // Only the new words: the parent saw both and said so.
+  const one = await addWeek(), first = familyCode(await pay({ children: [kid([one], { care: { ...care, allergies: 'Peanuts. EpiPen in her bag' } })] })), page = await childOnPage(first);
+  const fixed = { allergies: 'Peanuts. EpiPen is with her teacher' };
+  const asked = await saveAs(first, page, fixed);
+  assert.deepEqual([...code(asked), asked.body.allergies], [409, 'allergy_on_file', 'Peanuts. EpiPen in her bag']);
+  assert.equal((await saveAs(first, page, fixed, { allergyGone: true })).status, 200);
+  assert.deepEqual(await allergiesOf(one), ['Peanuts. EpiPen is with her teacher']);
+  // Keep both: what the page puts in the box needs no question.
+  await clearCamps();
+  const two = await addWeek(), second = familyCode(await pay({ children: [kid([two])] })), typed = await childOnPage(second);
+  assert.deepEqual(code(await saveAs(second, typed, { allergies: 'Bee stings' })), [409, 'allergy_on_file']);
+  assert.equal((await saveAs(second, typed, { allergies: 'Peanuts. Bee stings' })).status, 200);
+  assert.deepEqual(await allergiesOf(two), ['Peanuts. Bee stings']);
+  // Two pages that were both open when nothing was on file.
+  await clearCamps();
+  const three = await addWeek(), link = familyCode(await pay({ children: [kid([three], { care: { ...care, allergies: '', noAllergies: true } })] })), older = await childOnPage(link);
+  assert.equal((await saveAs(link, older, { allergies: 'Peanuts', noAllergies: false })).status, 200);
+  const late = await saveAs(link, older, { allergies: 'Bee stings', noAllergies: false });
+  assert.deepEqual(code(late), [409, 'changed']);
+  const newest = late.body.page.children[0];
+  assert.deepEqual(code(await saveAs(link, newest, { allergies: 'Bee stings' })), [409, 'allergy_on_file']);
+  assert.equal((await saveAs(link, newest, { allergies: 'Peanuts. Bee stings' })).status, 200);
+  assert.deepEqual(await allergiesOf(three), ['Peanuts. Bee stings']);
+});
+
+test('somebody who is not confirmed keeps both: the staff list has each allergy once, and nothing is lost', async () => {
+  const week = await addWeek();
+  await pay({ children: [kid([week])] });
+  const two = await addWeek({ from: 67 }), link = familyCode(await pay({ children: [kid([two])], buyer: second }));
+  assert.equal((await saveAs(link, await childOnPage(link), { allergies: 'Peanuts. Bee stings' })).status, 200);
+  assert.deepEqual(await allergiesOf(two), ['Peanuts. Bee stings']);
+});
+
+test('something more about a name that may NOT pick up is not lost: a parent’s words go next to the name, and a stranger’s in the note with who typed it', async () => {
+  const rob = { name: 'Rob Hood', note: 'Court paper' }, more = { name: 'Rob Hood', note: 'Drives a red car' };
+  const one = await addWeek(), link = familyCode(await pay({ children: [kid([one], { care: { ...care, mayNot: [rob] } })] }));
+  assert.equal((await saveAs(link, await childOnPage(link), { mayNot: [rob, more] })).status, 200);
+  const listed = async (week: string) => (await rowOf(week)).kid.mayNot.map((who: any) => [who.name, who.note]);
+  assert.deepEqual([await listed(one), (await childOnPage(link)).answers.mayNot], [[['Rob Hood', 'Court paper. Drives a red car']], [{ name: 'Rob Hood', note: 'Court paper. Drives a red car' }]]);
+  assert.equal((await saveAs(link, await childOnPage(link), { emergencyPhone: '608-555-0139' })).status, 200);
+  assert.deepEqual(await listed(one), [['Rob Hood', 'Court paper. Drives a red car']], 'saving something else says it once');
+  const two = await addWeek({ from: 67 });
+  await pay({ children: [kid([two], { care: { ...care, mayNot: [{ name: 'Rob Hood', note: 'He may come on Fridays' }] } })], buyer: second });
+  const { kid: child } = await rowOf(two);
+  assert.deepEqual(await listed(two), [['Rob Hood', 'Court paper. Drives a red car']]);
+  assert.match(child.note, /^Typed online by .+ about Rob Hood, who may NOT pick up: He may come on Fridays$/m);
+});
+
 test('an allergy that another booking of the child still says stays on the lists', async () => {
   const one = await addWeek(), two = await addWeek({ from: 67 }), link = familyCode(await pay({ children: [kid([one])] }));
   await pay({ children: [kid([two])], buyer: second });

@@ -10,7 +10,7 @@
 import { reopenRefundedBills, reopenReturnedBill, reopenSettledBills } from './billing-items.ts';
 import { asDay } from './dates.ts';
 import { CrmError } from './errors.ts';
-import { campRefundLines, OUTSIDE } from './gn-owed.ts';
+import { campRefundLines, noteKeptSpot, OUTSIDE } from './gn-owed.ts';
 import type { Queryable } from './payment-link.ts';
 import { splitCents, TUITION_KINDS } from './payments-ledger.ts';
 import { addPaymentTask } from './payment-tasks.ts';
@@ -106,6 +106,8 @@ export type RefundDetail = {
   actorEmail: string;
   memberId: string | null;
   methodLabel: string;
+  /** A part for a child on a camp list who still comes. The lists read it, so nobody is asked whether the child comes. */
+  keepsSpot?: true;
 };
 
 /**
@@ -316,11 +318,14 @@ export async function finishRefund(client: Sql, claim: RefundClaim, answer: { tr
       where idempotency_key = $1`,
     [claim.idempotency_key, answer.transactionId],
   );
-  return saveMoneyBack(client, {
+  const saved = await saveMoneyBack(client, {
     claimKey: claim.idempotency_key, type: claim.kind, paid, lines: claim.detail.lines, on: answer.on,
     transactionId: answer.transactionId, invoiceNumber: claim.invoice_number,
     reason: claim.detail.reason, actorEmail: claim.detail.actorEmail,
   });
+  const itemId = claim.detail.keepsSpot && claim.detail.lines[0]?.refId;
+  if (saved && itemId) await noteKeptSpot(client, { itemId, cents: linesTotal(claim.detail.lines), reason: claim.detail.reason, by: claim.detail.actorEmail });
+  return saved;
 }
 
 /** This refund is in the ledger already, under any request number. Ask with the payment's lock held. */

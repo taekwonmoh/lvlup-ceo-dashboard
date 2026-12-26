@@ -12,7 +12,7 @@ import { allowRefunds, gateway, pool } from './money-desk.ts';
 const REAL = /^\/v1\/(goninja|staff\/me|billing|parties)/;
 type Over = (method: string, path: string, body: any) => Reply | undefined | Promise<Reply | undefined>;
 
-async function open(who: string, hash: string, over: Over = () => undefined, place = 'goninjaW', width = 1360) {
+async function open(who: string, hash: string, over: Over = () => undefined, place = 'goninjaW', width = 1360, older: (body: any) => void = () => undefined) {
   let waiting = 0;
   const calls: { method: string; path: string; body: any }[] = [];
   const answer = async (path: string, body: any, method = 'GET', query = new URLSearchParams()): Promise<Reply> => { waiting += 1; try { return await reply(path, body, method, query); } finally { waiting -= 1; } };
@@ -20,7 +20,7 @@ async function open(who: string, hash: string, over: Over = () => undefined, pla
     calls.push({ method, path, body });
     const said = await over(method, path, body);
     if (said) return said;
-    if (REAL.test(path)) { const reply = await ask(who, method, path + (String(query) ? '?' + query : ''), body); return { status: reply.status, body: JSON.parse(JSON.stringify(reply.body)) }; }
+    if (REAL.test(path)) { const reply = await ask(who, method, path + (String(query) ? '?' + query : ''), body); const said = JSON.parse(JSON.stringify(reply.body)); older(said); return { status: reply.status, body: said }; }
     return full(path) as Reply;
   };
   const desk = bootDesk(hash, answer, width, { lvlupStaffSide: JSON.stringify({ side: 'goninja', goninja: place }) });
@@ -494,7 +494,7 @@ test('Book for a caller says that "Dad" stops nobody before anything is sent', a
 });
 
 /** The payment history of an owner, and the Refund button of its only payment. */
-const money = async () => { const page = await open(owner, '#billing'); await page.press('money-view', { 'data-view': 'transactions' }); return page; };
+const money = async (older?: (body: any) => void) => { const page = await open(owner, '#billing', undefined, 'goninjaW', 1360, older); await page.press('money-view', { 'data-view': 'transactions' }); return page; };
 const refundOf = (page: Page) => { const tag = page.html().match(/<button[^>]*data-act="tx-refund"[^>]*>/)?.[0] ?? ''; return Object.fromEntries([...tag.matchAll(/(data-(?:where|index|ref))="([^"]*)"/g)].map(found => [found[1], found[2]])); };
 
 test('the refund window of Billing says what went back, for whom, and which child the rest is for', async () => {
@@ -526,10 +526,90 @@ test('the refund window of Billing says what went back, for whom, and which chil
   const rest = await money();
   await window(rest);
   rest.has('$307.67 of this payment went back already.');
-  rest.has('Nothing can go back now');
-  rest.has('take the child off on the Camps page first');
-  assert.doesNotMatch(rest.html(), /data-act="tx-refund-review"/);
+  // An owner or a manager can give a part for the one who still comes. Nothing is filled in.
+  rest.has('Still on the list. $307.67 is for this child. You can give back a part, and the child keeps the spot.');
   assert.doesNotMatch(rest.html(), /id="tx-refund-amount"/);
+  // With an API from before nothing can be chosen, and the window says what to do.
+  const older = await money(body => { for (const one of body.transactions ?? []) for (const line of one.camp ?? []) delete line.mayKeepCents; });
+  await window(older);
+  older.has('Nothing can go back now');
+  older.has('take the child off on the Camps page first');
+  assert.doesNotMatch(older.html(), /data-act="tx-refund-review"/);
+});
+
+test('a cheaper week: after the move a manager gives the difference back in one go, and the child keeps the spot', async () => {
+  await allowRefunds();
+  const one = await addWeek({ name: 'Week 1' }), two = await addWeek({ name: 'Week 2', from: 67 });
+  await pool.query(`update gn_sessions set price_cents = 20000 where id = $1`, [two]);
+  await pay({ children: [kid([one])] });
+  settledNow();
+  const { spotId } = (await roster(one)).kids[0];
+  const page = await open(lead, '#camps/' + one);
+  await page.press('cd-spot', { 'data-id': spotId });
+  await page.press('cd-move');
+  await page.press('gb-to', { 'data-id': two });
+  await page.press('gb-move-save');
+  page.has(/costs \$99\.00 less than was paid\. Nothing was given back\. If you agreed to give it back, do it here\. Riley Sample keeps the spot\./);
+  await page.press('gb-part-now');
+  assert.match(page.html(), /id="tx-refund-amount"[^>]*value="99\.00"/);
+  assert.match(page.html(), /role="checkbox" aria-checked="true"[^>]*data-act="tx-refund-keeps"/);
+  page.has('Riley Sample keeps the spot');
+  await page.press('tx-refund-review');
+  page.has('Riley Sample keeps the spot and stays on the list.');
+  page.hasNo('You give it back anyway');
+  assert.equal(page.sent(/\/refund$/).length, 0, 'a person presses it');
+  await page.press('tx-refund-send');
+  const { itemId, amountCents, keepsSpot, anyway, everybody } = page.sent(/\/refund$/)[0].body;
+  assert.deepEqual([itemId, amountCents, keepsSpot, anyway, everybody], [(await roster(two)).kids[0].payment.itemId, 9900, true, undefined, undefined]);
+  page.has('$99.00 was refunded.');
+  await page.press('tx-refund-close');
+  page.hasNo('Is Riley Sample still coming?');
+  assert.deepEqual([await taken(two), (await attention()).moneyBack], [1, []]);
+});
+
+test('the front desk moves to a cheaper week: it reads who can give the difference back, and has no button for it', async () => {
+  await allowRefunds();
+  const one = await addWeek({ name: 'Week 1' }), two = await addWeek({ name: 'Week 2', from: 67 });
+  await pool.query(`update gn_sessions set price_cents = 20000 where id = $1`, [two]);
+  await pay({ children: [kid([one])] });
+  settledNow();
+  const page = await open(front, '#camps/' + one);
+  await page.press('cd-spot', { 'data-id': (await roster(one)).kids[0].spotId });
+  assert.doesNotMatch(page.html(), /data-act="cd-part"/);
+  await page.press('cd-move');
+  await page.press('gb-to', { 'data-id': two });
+  await page.press('gb-move-save');
+  page.has('An owner or a manager can give it back on this list, and Riley Sample keeps the spot.');
+  assert.doesNotMatch(page.html(), /data-act="gb-part-now"/);
+});
+
+test('the early price given later: a part for the child on the list, with the amount, the reason and the choice said by a person', async () => {
+  await allowRefunds();
+  const week = await addWeek({ name: 'Week 1' });
+  await pay({ children: [kid([week])] });
+  settledNow();
+  const row = (await roster(week)).kids[0], page = await open(lead, '#camps/' + week);
+  await page.press('cd-spot', { 'data-id': row.spotId });
+  await page.press('cd-part');
+  assert.match(page.html(), /id="tx-refund-amount"[^>]*value=""/);
+  await page.type('tx-refund-amount', '307.67');
+  await page.type('tx-refund-reason', 'Emailed on Dec 28');
+  await page.press('tx-refund-review');
+  page.has('The most you can give back is $307.66 while the child keeps the spot.');
+  await page.type('tx-refund-amount', '29.90');
+  await page.press('tx-refund-keeps');
+  await page.press('tx-refund-review');
+  page.has('Check the box: Riley Sample keeps the spot.');
+  await page.press('tx-refund-keeps');
+  assert.match(page.html(), /id="tx-refund-amount"[^>]*value="29\.90"/);
+  await page.press('tx-refund-review');
+  await page.press('tx-refund-send');
+  assert.deepEqual([page.sent(/\/refund$/)[0].body.keepsSpot, (await roster(week)).kids[0].payment.wentBackCents], [true, 2990]);
+  // In Billing the same child can be chosen, and the box is not checked for the person.
+  const billing = await money();
+  await billing.press('tx-refund', refundOf(billing));
+  await billing.press('tx-refund-part', { 'data-id': row.payment.itemId });
+  assert.match(billing.html(), /role="checkbox" aria-checked="false"[^>]*data-act="tx-refund-keeps"/);
 });
 
 test('two children to give back: one is chosen first, and the amount follows', async () => {

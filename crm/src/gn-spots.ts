@@ -19,7 +19,7 @@ import {
 } from './gn-access.ts';
 import { decide, kidOfStudent, loadKids, lockLiveKid, mayUseKid, mayUseStudent, newKid, readFacts, sameChild, saveFacts, type Found, type KidRow, type OnList } from './gn-kids.ts';
 import { assertLive, findSessions, lockSession, lockSessions, mySession, rosterRows, sessionView, withSession, type RosterRow, type Session } from './gn-sessions.ts';
-import { differenceWords, moveDifference, PAID_ITEM, refundAnswer, spotPayments } from './gn-places.ts';
+import { moveDifference, PAID_ITEM, refundAnswer, spotPayments, stillPays, withGiveBack } from './gn-places.ts';
 import { bookSettings, daysUntil, owedBack, placeWords, whenWords } from './gn-prices.ts';
 import { stillHereSql } from './gn-visits.ts';
 import { KIND_NAMES, maybeOneName, plusDays, signUpWords, tidy } from './gn-words.ts';
@@ -272,7 +272,7 @@ export async function moveSpot(ctx: Ctx, spotId: string): Promise<Answer> {
     if ((await client.query(`select 1 from gn_spots where session_id = $1 and kid_id = $2 and status = 'on'`, [to.id, kid.id])).rowCount) throw refuse(409, 'already_on', `${first} is already on that date. Nothing was changed.`);
     assertRoom(to, ctx);
     const item = spot.order_item_id ? (await client.query(`select * from gn_order_items where id = $1 for update`, [spot.order_item_id])).rows[0] : null;
-    const difference = item ? await moveDifference(client, item, to) : null;
+    const difference = item ? await moveDifference(client, item, to, Number(spot.kept_back_cents ?? 0)) : null;
     const { refundDays } = await bookSettings(client, from.locationId);
     // Too late for a refund and moved instead: there is none later either.
     const usedMove = !!item && (spot.used_move === true || daysUntil(from, today) < refundDays);
@@ -280,27 +280,29 @@ export async function moveSpot(ctx: Ctx, spotId: string): Promise<Answer> {
       `update gn_spots set status = 'off', off_by = $2, off_at = clock_timestamp(), off_reason = $3, staff_changed_at = clock_timestamp(), updated_by = $2, updated_at = clock_timestamp() where id = $1`, [spotId, actor.email, `Moved to ${placeWords(to)}`]);
     const id = String((await client.query(
       `insert into gn_spots (session_id, kid_id, arrives, paid_how, paid_cents, paid_note, note, order_item_id, kept_back_cents, used_move, moved_from, moved_difference_cents, created_by, updated_by, staff_changed_at)
-       select $2, p.kid_id, p.arrives, p.paid_how, p.paid_cents, p.paid_note, p.note, p.order_item_id, p.kept_back_cents, $3, p.id, $4, $5, $5, clock_timestamp() from gn_spots p where p.id = $1 returning id`, [spotId, to.id, usedMove, difference || null, actor.email])).rows[0].id);
+       select $2, p.kid_id, p.arrives, p.paid_how, p.paid_cents, p.paid_note, p.note, p.order_item_id, p.kept_back_cents, $3, p.id, $4, $5, $5, clock_timestamp() from gn_spots p where p.id = $1 returning id`, [spotId, to.id, usedMove, difference?.cents ?? null, actor.email])).rows[0].id);
     if (item) await client.query(`update gn_order_items set move_asked_at = null, move_asked_session = null, move_asked_note = null where id = $1`, [item.id]);
     await audit(client, {
-      by: actor.email, action: 'gn_spot_moved', entity: 'gn_spot', id, locationId: from.locationId, text: `Moved from ${placeWords(from)} to ${placeWords(to)}.${difference ? ` ${differenceWords(to, difference)}` : ''}${note ? ` ${note}` : ''}`,
-      more: { fromSpotId: spotId, fromSessionId: from.id, sessionId: to.id, kidId: String(kid.id), differenceCents: difference, usedMove },
+      by: actor.email, action: 'gn_spot_moved', entity: 'gn_spot', id, locationId: from.locationId, text: `Moved from ${placeWords(from)} to ${placeWords(to)}.${difference ? ` ${difference.words}` : ''}${note ? ` ${note}` : ''}`,
+      more: { fromSpotId: spotId, fromSessionId: from.id, sessionId: to.id, kidId: String(kid.id), differenceCents: difference?.cents ?? (item ? 0 : null), usedMove },
     });
-    return { id, difference: difference ? { cents: difference, words: differenceWords(to, difference) } : null };
+    return { id, difference };
   });
-  return { status: 200, body: { row: await row(pool, actor, today, target.id, moved.id), session: await sessionView(pool, actor, target.id, today), from: await sessionView(pool, actor, sessionId, today), difference: moved.difference } };
+  return { status: 200, body: { row: await row(pool, actor, today, target.id, moved.id), session: await sessionView(pool, actor, target.id, today), from: await sessionView(pool, actor, sessionId, today), difference: await withGiveBack(pool, ctx.env, actor, moved.difference) } };
 }
 
 /**
  * Before a payment buys a place again: nothing of it went back for this child, and no refund is on
- * its way. Under the lock of a refund, so a refund and this never both go through.
+ * its way. Under the lock of a refund, so a refund and this never both go through. A part an owner
+ * or a manager gave back while the child kept the spot does not count, and neither does what staff
+ * answered with Keep on the list (`keptCents`), as long as some of the payment is left.
  */
-export async function assertStillPaid(client: Sql, itemId: string): Promise<void> {
+export async function assertStillPaid(client: Sql, itemId: string, keptCents = 0): Promise<void> {
   const item = async () => (await client.query(`${PAID_ITEM} where i.id = $1`, [itemId])).rows[0], ref = (await item()).payment_ref;
   if (!ref) return;
   await lockPayment(client, ref);
   const now = await item(), sent = (await loadMoneyTaken(client, [ref])).get(ref);
-  if (Number(now.went_back)) throw refuse(409, 'refunded', 'Money for this was already given back. The family can book again. Nothing was changed.');
+  if (!stillPays({ cents: Number(now.cents) + Number(now.fee_cents), wentBackCents: Number(now.went_back), keptSpotCents: Number(now.given_back) }, keptCents)) throw refuse(409, 'refunded', 'Money for this was already given back. The family can book again. Nothing was changed.');
   if (sent?.waitingCents) throw refuse(409, 'refund_waiting', 'A refund on this payment is being sent or checked. Look again when it is done. Nothing was changed.');
 }
 
@@ -325,10 +327,12 @@ export async function putBack(ctx: Ctx, spotId: string): Promise<Answer> {
     assertLive(to, today);
     const item = (await client.query(`select * from gn_order_items where id = $1 for update`, [spot.order_item_id])).rows[0];
     if ((await client.query(`select 1 from gn_spots where (order_item_id = $1 and status = 'on') or moved_from = $2`, [item.id, spotId])).rowCount) throw refuse(409, 'changed', `${first} is on a list for this payment already. Nothing was changed.`);
-    await assertStillPaid(client, String(item.id));
+    await assertStillPaid(client, String(item.id), Number(spot.kept_back_cents ?? 0));
     if ((await client.query(`select 1 from gn_spots where session_id = $1 and kid_id = $2 and status = 'on'`, [to.id, kid.id])).rowCount) throw refuse(409, 'already_on', `${first} is already on that date. Nothing was changed.`);
     assertRoom(to, ctx);
-    const difference = moving ? await moveDifference(client, item, to) : Number(spot.moved_difference_cents ?? 0);
+    // On the same date again nothing changes, except that what was given back since is not open any more.
+    const was = moving ? null : (await spotPayments(client, [spotId], today)).get(spotId)?.difference ?? null;
+    const difference = moving ? await moveDifference(client, item, to, Number(spot.kept_back_cents ?? 0)) : null, differenceCents = difference?.cents ?? (was ? (was.cents < 0 ? -was.openCents : was.cents) : 0);
     const { refundDays } = await bookSettings(client, from.locationId);
     // Taken off in time and moved instead of refunded: then the new date has its own refund rule.
     const usedMove = spot.used_move === true || (moving && !Number(spot.refund_due_cents ?? 0) && daysUntil(from, today) < refundDays);
@@ -336,15 +340,15 @@ export async function putBack(ctx: Ctx, spotId: string): Promise<Answer> {
       `update gn_spots set refund_due_cents = null, off_reason = off_reason || $3, staff_changed_at = clock_timestamp(), updated_by = $2, updated_at = clock_timestamp() where id = $1`,
       [spotId, actor.email, moving ? `. Later put on ${placeWords(to)}` : '. Put back later']);
     const id = String((await client.query(
-      `insert into gn_spots (session_id, kid_id, arrives, paid_how, paid_cents, paid_note, note, order_item_id, used_move, moved_from, moved_difference_cents, created_by, updated_by, staff_changed_at)
-       select $2, $6, p.arrives, p.paid_how, p.paid_cents, p.paid_note, p.note, p.order_item_id, $3, p.id, $4, $5, $5, clock_timestamp() from gn_spots p where p.id = $1 returning id`, [spotId, to.id, usedMove, difference || null, actor.email, kid.id])).rows[0].id);
+      `insert into gn_spots (session_id, kid_id, arrives, paid_how, paid_cents, paid_note, note, order_item_id, kept_back_cents, used_move, moved_from, moved_difference_cents, created_by, updated_by, staff_changed_at)
+       select $2, $6, p.arrives, p.paid_how, p.paid_cents, p.paid_note, p.note, p.order_item_id, p.kept_back_cents, $3, p.id, $4, $5, $5, clock_timestamp() from gn_spots p where p.id = $1 returning id`, [spotId, to.id, usedMove, differenceCents || null, actor.email, kid.id])).rows[0].id);
     await audit(client, {
-      by: actor.email, action: 'gn_spot_put_back', entity: 'gn_spot', id, locationId: from.locationId, text: `Put back on ${placeWords(to)}${moving ? `, after ${placeWords(from)}` : ''}.${Number(spot.refund_due_cents) ? ` ${dollars(Number(spot.refund_due_cents))} is not owed any more.` : ''}${moving && difference ? ` ${differenceWords(to, difference)}` : ''}${note ? ` ${note}` : ''}`,
-      more: { fromSpotId: spotId, sessionId: to.id, kidId: String(kid.id), itemId: String(item.id), refundDueCents: Number(spot.refund_due_cents ?? 0), differenceCents: difference, usedMove },
+      by: actor.email, action: 'gn_spot_put_back', entity: 'gn_spot', id, locationId: from.locationId, text: `Put back on ${placeWords(to)}${moving ? `, after ${placeWords(from)}` : ''}.${Number(spot.refund_due_cents) ? ` ${dollars(Number(spot.refund_due_cents))} is not owed any more.` : ''}${difference ? ` ${difference.words}` : ''}${note ? ` ${note}` : ''}`,
+      more: { fromSpotId: spotId, sessionId: to.id, kidId: String(kid.id), itemId: String(item.id), refundDueCents: Number(spot.refund_due_cents ?? 0), differenceCents, usedMove },
     });
-    return { id, difference: moving && difference ? { cents: difference, words: differenceWords(to, difference) } : null };
+    return { id, difference };
   });
-  return { status: 200, body: { row: await row(pool, actor, today, target.id, made.id), session: await sessionView(pool, actor, target.id, today), from: await sessionView(pool, actor, sessionId, today), difference: made.difference } };
+  return { status: 200, body: { row: await row(pool, actor, today, target.id, made.id), session: await sessionView(pool, actor, target.id, today), from: await sessionView(pool, actor, sessionId, today), difference: await withGiveBack(pool, ctx.env, actor, made.difference) } };
 }
 
 /** Every camp and night of one student from the last 60 days on. Only at locations of this login. */

@@ -18,7 +18,7 @@ import {
   audit, GnRefusal, isDesk, isManager, myLocation, needCamps, needManager, needOwner, notFound, notOn, readKey, readText, refuse, refuseCards, staffNames, versionSql, type Answer, type Ctx, type Db,
 } from './gn-access.ts';
 import { loadKids, type KidView } from './gn-kids.ts';
-import { spotPayments, type Payment } from './gn-places.ts';
+import { mayGivePart, spotPayments, stillPays, type Payment } from './gn-places.ts';
 import { loadPrices, priceOf } from './gn-prices.ts';
 import { clockWords, isDay, isGnLocation, isKind, isTime, KIND_NAMES, KINDS, MOST_SPOTS, plusDays, signUpWords, tidy, type GnLocation, type Kind } from './gn-words.ts';
 import { isUuid, withTx, type Sql } from './query.ts';
@@ -232,7 +232,7 @@ export async function roster(ctx: Ctx, id: string): Promise<Answer> {
   if (asked && !days.includes(asked)) throw refuse(400, 'bad_date', 'This camp is not on that day.');
   const on = asked || days.find(day => day >= today) || days[days.length - 1];
   const off = (await pool.query(
-    `select p.id::text as id, p.off_by, p.off_at, p.off_reason, p.refund_due_cents, p.order_item_id::text as item_id, ${versionSql('p.updated_at')} as version,
+    `select p.id::text as id, p.off_by, p.off_at, p.off_reason, p.refund_due_cents, coalesce(p.kept_back_cents, 0) as kept, p.order_item_id::text as item_id, ${versionSql('p.updated_at')} as version,
             p.order_item_id is not null and not exists (select 1 from gn_spots x where (x.order_item_id = p.order_item_id and x.status = 'on') or x.moved_from = p.id) as last, coalesce(m.first_name, k.first_name) as first_name, coalesce(m.last_name, k.last_name) as last_name
        from gn_spots p join gn_kids k on k.id = p.kid_id left join members m on m.id = k.member_id where p.session_id = $1 and p.status = 'off' order by p.off_at desc, p.id`, [id])).rows;
   const name = await staffNames(pool, off.map(row => row.off_by));
@@ -244,11 +244,11 @@ export async function roster(ctx: Ctx, id: string): Promise<Answer> {
     body: {
       session: await sessionView(pool, actor, id, today), on, canCheckIn: live && on === today,
       canPickUp: live && canFinish(kids.map(row => row.kid.visit as Visit | null).filter(visit => visit !== null), on, { today, now }),
-      may: { spots: true, addKid: isDesk(actor), same: isDesk(actor), editDate: isManager(actor), facts: true, takeOffMayNot: isManager(actor), pickupNames: isDesk(actor), cancelDate: isManager(actor), paidOther: isOwnerActor(actor), giveAllBack: isManager(actor), website: isManager(actor) },
+      may: { spots: true, addKid: isDesk(actor), same: isDesk(actor), editDate: isManager(actor), facts: true, takeOffMayNot: isManager(actor), pickupNames: isDesk(actor), cancelDate: isManager(actor), paidOther: isOwnerActor(actor), giveAllBack: isManager(actor), giveBackPart: await mayGivePart(pool, ctx.env, actor), website: isManager(actor) },
       // After the last day only a manager still gives another date.
       kids: kids.map(row => ({ ...row, canMove: isDesk(actor) && live && (session.to >= today || isManager(actor)) })),
       off: off.map(row => ({ spotId: row.id, name: `${row.first_name} ${row.last_name}`.trim(), by: name(row.off_by), at: row.off_at ? new Date(row.off_at).toISOString() : null, reason: row.off_reason || '', refund: owed(row),
-        version: row.version, itemId: row.item_id ?? null, sessionId: id, kind: session.kind, canPutBack: isDesk(actor) && row.last === true && back.get(row.id)?.wentBackCents === 0 && (session.status !== 'on' || session.to >= today || isManager(actor)),
+        version: row.version, itemId: row.item_id ?? null, sessionId: id, kind: session.kind, canPutBack: isDesk(actor) && row.last === true && back.has(row.id) && stillPays(back.get(row.id)!, Number(row.kept)) && (session.status !== 'on' || session.to >= today || isManager(actor)),
       })),
       changes: await spotChanges(pool, id, 20),
     },
