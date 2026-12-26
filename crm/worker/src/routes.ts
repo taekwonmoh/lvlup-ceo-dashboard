@@ -154,6 +154,9 @@ import { handleEventRegistration, isEventRegistrationPath } from '../../src/even
 import { handleRankEvents, isRankEventPath } from '../../src/rank-events.ts';
 import { handleEventsPublic, listMemberSiteEvents } from '../../src/events-public.ts';
 import { deskVitals, isDeskVitalsPath } from '../../src/desk-vitals.ts';
+import { classList, isClassListPath } from '../../src/class-list.ts';
+import { handleExtendClasses, isExtendClassesPath } from '../../src/extend-classes.ts';
+import { isMembersListPath, membersList } from '../../src/members-list.ts';
 import { handleDeskLive, isDeskLivePath } from '../../src/desk-live.ts';
 import { isStaffMePath, staffMe } from '../../src/staff-me.ts';
 import { handlePublicEvents } from '../../src/event-links.ts';
@@ -1342,6 +1345,7 @@ export async function dispatchCrm(input: {
         body: method === 'GET' ? {} : await readJson(),
       });
     }
+    if (isExtendClassesPath(method, parts)) return await handleExtendClasses({ method, actor, env, pool: pool as unknown as SqlPool, body: method === 'GET' ? {} : await readJson() });
     if (isClassSchedulePath(method, parts)) {
       return await handleClassSchedule({
         method,
@@ -2383,6 +2387,8 @@ export async function dispatchCrm(input: {
       assertStaff(actor);
       return await deskVitals(pool as unknown as SqlPool, actor, env, url.searchParams.get('asOf') || undefined);
     }
+    if (isClassListPath(method, parts)) return await classList(pool as unknown as SqlPool, actor, parts[3], url.searchParams, env);
+    if (isMembersListPath(method, parts)) return await membersList(pool as unknown as SqlPool, actor, url.searchParams, env);
     if (isDeskLivePath(method, parts)) {
       return await handleDeskLive({
         method,

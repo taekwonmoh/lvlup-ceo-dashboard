@@ -11,7 +11,6 @@ const redraw = (page: Awaited<ReturnType<typeof open>>, hash: string) => page.cl
 
 test('the class list file draws the list in a class, on Today, and gets its own taps', async () => {
   const page = await openDesk('#today', full, () => undefined, 820, '17:20');
-  assert.match(page.html(), /class="ci-row"/, 'without it, the list that is there now');
   const taps: string[] = []; const changed: string[] = []; let asked: any;
   (page.context as any).CrmClassList = {
     html: (cls: any, ctx: any) => { asked = ctx; return `<p>LIST ${cls.id} ${ctx.where} ${ctx.isOpen(cls.id)}</p>`; },

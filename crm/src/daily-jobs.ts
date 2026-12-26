@@ -1,7 +1,7 @@
 /**
  * The morning job, in order: plan changes whose day came, cancellations whose day came,
  * holds that ended, bills the desk was already paid for, tuition, then payments and refunds that went through but were not saved,
- * payments the bank took back, removed cards Authorize.net has not deleted yet, and Pro Shop
+ * payments the bank took back, removed cards Authorize.net has not deleted yet, weekly classes that need more weeks, and Pro Shop
  * stock for paid sales and returns left half done.
  *
  * Each step runs on its own. A step that fails is logged and does not stop the next one,
@@ -17,6 +17,8 @@ import { refreshHoldDate } from './billing-schedule.ts';
 import { settleDeskBills } from './desk-settle.ts';
 import { runDailyRecurringBilling, type DailyRunDeps, type RecurringBillingEnv } from './daily-recurring-billing.ts';
 import { chicagoToday } from './dates.ts';
+import type { ScheduleBuilderEnv } from './class-schedule.ts';
+import { extendClasses } from './extend-classes.ts';
 import { finishEventOrders } from './event-orders.ts';
 import { finishPartyOrders } from './party-orders.ts';
 import { FINISHED_HOLDS_SQL } from './membership-finish.ts';
@@ -78,7 +80,7 @@ async function claimStep(pool: SqlPool, job: string, on: string): Promise<'go' |
   return (await pool.query(`select status from job_runs where job = $1 and run_on = $2::date`, [job, on])).rows[0]?.status === 'running' ? 'running' : 'done';
 }
 
-export async function runDailyJobs(pool: SqlPool, env: RecurringBillingEnv & WalletEnv, deps: DailyRunDeps = {}): Promise<JobResult[]> {
+export async function runDailyJobs(pool: SqlPool, env: RecurringBillingEnv & WalletEnv & ScheduleBuilderEnv, deps: DailyRunDeps = {}): Promise<JobResult[]> {
   const now = deps.now || new Date();
   const today = chicagoToday(now);
   const steps: Step[] = [
@@ -126,6 +128,11 @@ export async function runDailyJobs(pool: SqlPool, env: RecurringBillingEnv & Wal
     { job: 'removed_cards', run: async () => {
       const out = await retryGatewayDeletes(pool, env, { gateway: { fetch: deps.fetch } });
       return { partial: out.deleted < out.tried, detail: { ...out } };
+    } },
+    // Only at a school that turned it on. It adds days after the last one, and never brings a class back.
+    { job: 'weekly_classes', run: async () => {
+      const out = await extendClasses(pool, env, { today });
+      return { partial: out.failed.length > 0, detail: { ...out } };
     } },
     // Stock only. It never charges, refunds, or sends anything.
     { job: 'shop_stock', run: async () => {

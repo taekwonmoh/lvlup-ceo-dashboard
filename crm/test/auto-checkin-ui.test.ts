@@ -40,15 +40,15 @@ test('someone who could not be checked in is shown with the reason and a way in'
   const page = await openClass([
     seat('b1', ANA, 'Ana', { notInBecause: 'membership_frozen' }), seat('b2', BEN, 'Ben', { notInBecause: 'waiver_required' }), seat('b3', 'm3', 'Cal', { notInBecause: 'inactive_membership' }),
   ]);
-  assert.match(page.text(), /Ana Sample Not checked in: membership is on hold Check in/);
-  assert.match(page.text(), /Ben Sample Not checked in: needs to sign a waiver Check in/);
-  assert.match(page.text(), /Cal Sample Not checked in: no active membership at this school Check in/);
+  assert.match(page.text(), /Ana Sample Check in Not checked in: membership is on hold/);
+  assert.match(page.text(), /Ben Sample Check in Not checked in: needs to sign a waiver/);
+  assert.match(page.text(), /Cal Sample Check in Not checked in: no active membership at this school/);
 });
 
 test('any booked student can be marked as not there once class has started, before anyone checked them in', async () => {
   const page = await openClass([seat('b1', ANA, 'Ana'), seat('b2', BEN, 'Ben', { notInBecause: 'moved_up' })]);
   assert.match(page.text(), /Ana Sample Check in Did not come/);
-  assert.match(page.text(), /Ben Sample Not checked in: moved up from the waitlist after class started Check in/);
+  assert.match(page.text(), /Ben Sample Check in Not checked in: moved up from the waitlist after class started/);
   await page.click('ci-mark', who(ANA, 'Ana Sample', 'b1', ''));
   assert.deepEqual(page.sent[0].body, { came: false });
   const before = await openClass([seat('b1', ANA, 'Ana')], { canMark: false });
@@ -57,7 +57,7 @@ test('any booked student can be marked as not there once class has started, befo
 
 test('a student booked again after Did not come waits for a person', async () => {
   const page = await openClass([seat('b2', ANA, 'Ana', { notInBecause: 'booked_again' })]);
-  assert.match(page.text(), /Ana Sample Not checked in: staff said “Did not come” before this booking Check in/);
+  assert.match(page.text(), /Ana Sample Check in Not checked in: staff said “Did not come” before this booking/);
 });
 
 test('Today tells a lead which coming bookings will not check in, and why', async () => {

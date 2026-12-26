@@ -7,17 +7,24 @@ escapes every value with `ctx.esc`. `ctx.render()` draws again and keeps the pag
 An act is the `data-act` of a button. `handle(act, el, ctx)` returns true when the act was its own, so each
 file starts its acts with its own letters.
 
+## window.CrmSteady (steady.js)
+
+`around(draw)` draws, and compares where each row with `data-steady="list|row"` was and is. A tap on a row that was somewhere else less than 400 ms ago is ignored, so a tap aimed at one child never lands on another. The same goes for a button that was not in that row before, so a double tap on Undo does not check the child in again. `render()` in `staff.js` goes through it. A file that draws a part of the page by itself calls it too. It is only the last guard: what comes after the list, like whose card has a problem, goes in a line or a column that is already there, so no row grows.
+
 ## window.CrmClassList (class-list.js), acts `cl-`
 
 | Call | When |
 |---|---|
 | `html(cls, ctx)` | The list inside an open class: the class sheet, beside the calendar, and the open class on Today. It draws its own count. The title, Close, Text and Email stay in `staff.js`. |
 | `handle(act, el, ctx)` | Every tap, after `ci-`. |
-| `changed(memberId)` | Optional. A check-in, an undo or a "Did not come" was saved. |
+| `onInput(target, ctx)` | Optional. Typing anywhere. Return true when the box was its own. |
+| `changed(memberId)` | Optional. A check-in, an undo, a "Did not come" or a canceled booking was saved. |
 
 `cls` is a row of `/v1/schedule/sessions` (`id, locationId, title, date, time, dur, booked, waitlisted, capacity, instructor, status`, and today `checkedIn`).
-`ctx`: `ui, esc, api, render, rules, school(id), today, now ("16:25"), where ('sheet' | 'side' | 'today'), can(key), checkIn, toast, openMember(id), openLead(lead), compose, isOpen(sessionId)`.
-Use `CrmCheckIn.buttonHtml(esc, who, { sessionId })` for the button. The result and Undo show in a bar over the bottom of the screen (`CrmCheckIn.barHtml`, drawn once by `staff.js`), so a list must not show it again. A row keeps the same height before, during and after a check-in, or the next tap lands on the wrong student. The file loads and refreshes its own list, and stops when `ctx.isOpen(id)` is false or the page is hidden. On Today a person can move between two classes that start together, so keep one list for each class id.
+`ctx`: `ui, esc, api, render, rules, school(id), today, now ("16:25"), where ('sheet' | 'side' | 'below' | 'today'), can(key), checkIn, toast, openMember(id), openLead(lead), compose, isOpen(sessionId)`.
+Use `CrmCheckIn.buttonHtml(esc, who, { sessionId })` for the button. The result and Undo show in a bar over the bottom of the screen (`CrmCheckIn.barHtml`, drawn once by `staff.js`), so a list must not show it again. A row keeps the same height before, during and after a check-in, or the next tap lands on the wrong student. The file loads and refreshes its own list, and stops when `ctx.isOpen(id)` is false or the page is hidden. On Today a person can move between two classes that start together, so keep one list for each class id. A search box with an id and `data-caret` keeps the cursor when the page is drawn again.
+
+The list comes from `/v1/desk/class-list/:id`. A server from before it answers 404, and the page then asks for `/v1/schedule/sessions/:id/roster`: names and check-ins as before, with no marks, no walk-in and no "Check in the rest".
 
 ## window.CrmMembersList (members-list.js), acts `ml-`
 
@@ -26,9 +33,12 @@ Use `CrmCheckIn.buttonHtml(esc, who, { sessionId })` for the button. The result 
 | `html(ctx)` | Members, under the heading and the Members / Leads switch. It replaces the search box, the filters and the rows. |
 | `handle(act, el, ctx)` | Taps while Members is open. |
 | `onInput(target, ctx)` | Optional. Typing while Members is open. Return true when the box was its own. |
+| `reset()` | Another person signed in. |
+| `clearLoadError()` | A new sign-in, so a list that was refused may be asked for again. |
+| `off` | True after the server said it has no such list. `staff.js` then draws the search box, the filters and the rows it had before. |
 
 `ctx`: as above, plus `scope ('all' or a school id), seesMoney, money(cents), view, setView(view), beside`.
-`view` is what follows `#members/` in the address. `setView` changes it without a new step for Back, so Back from a student returns to the same view. `beside` is true on an iPad held sideways with a student open next to the list: use two-line rows. A row opens a student with `data-act="open"` and `data-id`.
+`view` is what follows `#members/` in the address. `setView` changes it without a new step for Back, so Back from a student returns to the same view. `ready` is false until the server has said which schools this login has, so nothing is loaded twice. Whose card has a problem and each next payment come from `?cards=1`, a moment after the list. Until then the page says so. The view is the list, the program and the belt, like `away~Taekwondo~Orange`. `beside` is true on an iPad held sideways with a student open next to the list: use two-line rows. A row opens a student with `data-act="open"` and `data-id`.
 
 ## window.CrmOwnerNumbers (owner-numbers.js), acts `on-`
 

@@ -11,7 +11,7 @@
  * schools. The tuition price never changes here, and nothing here charges a card.
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
-import { isLocationId } from './automations.ts';
+import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { addDays } from './billing.ts';
 import { planFamily } from './billing-family.ts';
 import { planBillingRun, type PlanLine } from './billing-plan.ts';
@@ -117,6 +117,11 @@ function upcoming(lines: PlanLine[], student: Student, actor: Actor): CreditPaym
     });
 }
 
+/** The first bill of these schedules from today on that is really going to be collected. */
+const nextOwed = (lines: PlanLine[], mine: Set<string>, today: string, actor: Actor, through = '9999-12-31') =>
+  lines.filter(row => row.kind === 'due' && row.billOn >= today && row.dueOn <= through && mine.has(row.scheduleId) && owed(row) && canSeeLocation(actor, row.locationId))
+    .sort((a, b) => a.billOn.localeCompare(b.billOn))[0];
+
 /**
  * A student's next payment as the morning run will make it, with any credit, one-time price, and
  * card fee, and what pays for it. Null when nothing is due in the next `days`.
@@ -129,8 +134,7 @@ export async function nextPaymentOf(db: Queryable, actor: Actor, memberId: strin
   const plan = await planBillingRun(db, {
     on: [addDays(today, days), due].sort()[1], since: today, locationIds: [...new Set(student.schedules.map(row => row.locationId))], scheduleIds: student.schedules.map(row => row.id),
   });
-  const line = plan.lines.filter(row => row.kind === 'due' && row.billOn >= today && mine.has(row.scheduleId) && owed(row) && canSeeLocation(actor, row.locationId))
-    .sort((a, b) => a.billOn.localeCompare(b.billOn))[0];
+  const line = nextOwed(plan.lines, mine, today, actor);
   if (!line) return null;
   // The plan looks months ahead, and calls every cash bill before the last one unpaid.
   const byHand = takenElsewhere(line) || line.reason === 'pays_in_person' || line.reason === 'unpaid_in_person';
@@ -142,6 +146,49 @@ export async function nextPaymentOf(db: Queryable, actor: Actor, memberId: strin
     how: byHand ? 'desk' as const : line.method ? 'saved' as const : line.noMethod ? 'none' as const : 'unknown' as const,
     methodLabel: byHand ? '' : line.method?.label || '',
   };
+}
+
+/**
+ * The day of that same next payment for every student of these schools, for a list. Student id to day,
+ * and a student with nothing to collect is not in it. One plan for everybody. The few whose first bill
+ * is further away than that, like a family that paid the year ahead, get one more.
+ */
+export async function nextPaymentDays(db: Queryable, actor: Actor, locationIds: string[], today: string, days = 100): Promise<Map<string, string>> {
+  const rows = (await db.query(
+    `with who as (select id, family_id from members where location_id = any($1::text[]) and status::text not in ('cancelled', 'inactive')),
+          mine as (select mm.member_id, ms.id, ms.family_id from membership_members mm join memberships ms on ms.id = mm.membership_id where mm.member_id in (select id from who))
+     select s.id::text as id, ms.family_id::text as family_id, coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on)::text as due_on,
+            (select array_agg(mine.member_id::text) from mine where mine.id = ms.id) as member_ids
+       from imported_billing_schedules s join memberships ms on ms.id = s.membership_id
+      where s.schedule_status = 'active' and (ms.family_id in (select family_id from who) or ms.family_id in (select family_id from mine))`, [locationIds])).rows;
+  const theirs = new Map<string, { ids: Set<string>; first: string }>();
+  for (const row of rows) {
+    const due = asDay(row.due_on);
+    for (const id of (row.member_ids as string[] | null) || []) {
+      const one = theirs.get(id) || { ids: new Set<string>(), first: '' };
+      one.ids.add(String(row.id));
+      if (due && (!one.first || due < one.first)) one.first = due;
+      theirs.set(id, one);
+    }
+  }
+  const near = addDays(today, days);
+  const found = new Map<string, string>();
+  const look = async (students: Array<[string, { ids: Set<string>; first: string }]>, on: string, scheduleIds: string[]) => {
+    if (!students.length) return;
+    const { lines } = await planBillingRun(db, { on, since: today, locationIds: [...LOCATION_IDS], scheduleIds });
+    const byId = new Map<string, PlanLine[]>();
+    for (const line of lines) byId.set(line.scheduleId, [...(byId.get(line.scheduleId) || []), line]);
+    for (const [id, one] of students) {
+      const line = nextOwed([...one.ids].flatMap(schedule => byId.get(schedule) || []), one.ids, today, actor, [near, one.first].sort()[1]);
+      if (line) found.set(id, line.billOn);
+    }
+  };
+  const far = [...theirs].filter(([, one]) => one.first > near);
+  await look([...theirs].filter(([, one]) => one.first <= near), near, rows.map(row => String(row.id)));
+  const farIds = new Set(far.flatMap(([, one]) => [...one.ids]));
+  const families = new Set(rows.filter(row => farIds.has(String(row.id))).map(row => String(row.family_id)));
+  await look(far, far.map(([, one]) => one.first).sort().reverse()[0] || near, rows.filter(row => families.has(String(row.family_id))).map(row => String(row.id)));
+  return found;
 }
 
 export type CreditChoice = {

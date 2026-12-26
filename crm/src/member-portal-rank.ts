@@ -281,63 +281,65 @@ export async function loadPortalRanks(pool: Sql, memberIds: string[]): Promise<M
     ),
   ]);
 
-  const labelById = new Map(labels.map(row => [row.id, text(row.rank_label)]));
-  const locationById = new Map(labels.map(row => [row.id, text(row.location_id)]));
+  const labelById = new Map(labels.map(row => [row.id, row]));
   const statusById = new Map(statuses.map(row => [row.member_id, row]));
   const legacyById = new Map(legacyRows.map(row => [row.member_id, row]));
-  const beltEventById = new Map<string, EventRow>();
-  const legacyEventById = new Map<string, EventRow>();
-  for (const row of events) {
-    const program = text(row.program_code).toLowerCase();
-    if (program === 'legacy') {
-      if (!legacyEventById.has(row.member_id)) legacyEventById.set(row.member_id, row);
-      continue;
-    }
-    if (SKIP_BELT_PROGRAMS.has(program)) continue;
-    if (!beltEventById.has(row.member_id)) beltEventById.set(row.member_id, row);
-  }
-
+  const eventsById = new Map<string, EventRow[]>();
+  for (const row of events) eventsById.set(row.member_id, [...(eventsById.get(row.member_id) || []), row]);
   for (const id of ids) {
-    const rank = emptyPortalRank();
-    const status = statusById.get(id);
-    if (status) {
-      const system = normalizeSystem(status.belt_system);
-      const fromStatus = system ? beltFromCatalog(system, status.verified_rank_key) : null;
-      if (fromStatus) Object.assign(rank, fromStatus);
-    }
-    if (!rank.rankName) {
-      const event = beltEventById.get(id);
-      const fromEvent = event ? beltFromEvent(event) : null;
-      if (fromEvent) Object.assign(rank, fromEvent);
-    }
-    if (!rank.rankName) {
-      const fromLabel = beltFromLabel(labelById.get(id) || '');
-      if (fromLabel) Object.assign(rank, fromLabel);
-    }
-    const legacy = legacyById.get(id);
-    if (!rank.rankName && legacy?.belt_label) {
-      const fromLegacyBelt = beltFromLabel(legacy.belt_label);
-      if (fromLegacyBelt) Object.assign(rank, fromLegacyBelt);
-    }
-
-    const legacyEvent = legacyEventById.get(id);
-    const label = labelById.get(id) || '';
-    const isLegacy = !!legacy || !!legacyEvent || isLegacyLabel(label);
-    if (isLegacy) {
-      const level = legacy?.level == null ? null : Number(legacy.level);
-      rank.legacyLevel = legacyName(
-        Number.isInteger(level) ? level : null,
-        legacyEvent ? (rankById(legacyEvent.canonical_id || '')?.name || legacyEvent.name) : (isLegacyLabel(label) ? label : null),
-      );
-      rank.collarLevel = collarLabel(
-        legacy?.collar_key ? text(legacy.collar_key) : null,
-        Number.isInteger(level) ? level : null,
-        finishedNinth(legacy?.level_dates, Number.isInteger(level) ? level : null),
-      );
-    }
-    out.set(id, stripGoNinjaRankForLvlup(locationById.get(id), rank));
+    const label = labelById.get(id);
+    out.set(id, rankOf({ label: label?.rank_label, location: label?.location_id, status: statusById.get(id), events: eventsById.get(id), legacy: legacyById.get(id) }));
   }
   return out;
+}
+
+type RankFacts = {
+  label?: string | null;
+  location?: string | null;
+  status?: Pick<StatusRow, 'belt_system' | 'verified_rank_key'> | null;
+  /** Newest first. */
+  events?: Pick<EventRow, 'program_code' | 'name' | 'canonical_id'>[] | null;
+  legacy?: Pick<LegacyRow, 'level' | 'collar_key' | 'belt_label' | 'level_dates'> | null;
+};
+
+/** SQL: what rankOf() needs about one student, for a list that asks for everything in one query. `m` is a row of members. */
+export const rankFactsSql = (m: string): string => `json_build_object(
+  'label', ${m}.rank_label, 'location', ${m}.location_id,
+  'status', (select json_build_object('belt_system', st.belt_system, 'verified_rank_key', st.verified_rank_key) from member_belt_status st where st.member_id = ${m}.id limit 1),
+  'events', (select json_agg(json_build_object('program_code', r.program_code, 'name', r.name, 'canonical_id', r.canonical_id) order by e.awarded_on desc, e.created_at desc)
+               from member_rank_events e join ranks r on r.id = e.rank_id where e.member_id = ${m}.id),
+  'legacy', (select json_build_object('level', lp.level, 'collar_key', lp.collar_key, 'belt_label', lp.belt_label, 'level_dates', lp.level_dates) from legacy_progress lp where lp.member_id = ${m}.id limit 1))`;
+
+/** One student's belt from the facts on file. Every page that names a belt goes through here. */
+export function rankOf(facts: RankFacts): PortalRank {
+  const label = text(facts.label);
+  let beltEvent: EventRow | undefined;
+  let legacyEvent: EventRow | undefined;
+  for (const row of (facts.events || []) as EventRow[]) {
+    const program = text(row.program_code).toLowerCase();
+    if (program === 'legacy') { legacyEvent = legacyEvent || row; continue; }
+    if (!SKIP_BELT_PROGRAMS.has(program)) beltEvent = beltEvent || row;
+  }
+  const rank = emptyPortalRank();
+  const system = facts.status ? normalizeSystem(facts.status.belt_system) : null;
+  const legacy = facts.legacy;
+  Object.assign(rank, (system && facts.status ? beltFromCatalog(system, facts.status.verified_rank_key) : null)
+    || (beltEvent ? beltFromEvent(beltEvent) : null)
+    || beltFromLabel(label)
+    || (legacy?.belt_label ? beltFromLabel(legacy.belt_label) : null));
+  if (legacy || legacyEvent || isLegacyLabel(label)) {
+    const level = legacy?.level == null ? null : Number(legacy.level);
+    rank.legacyLevel = legacyName(
+      Number.isInteger(level) ? level : null,
+      legacyEvent ? (rankById(legacyEvent.canonical_id || '')?.name || legacyEvent.name) : (isLegacyLabel(label) ? label : null),
+    );
+    rank.collarLevel = collarLabel(
+      legacy?.collar_key ? text(legacy.collar_key) : null,
+      Number.isInteger(level) ? level : null,
+      finishedNinth(legacy?.level_dates, Number.isInteger(level) ? level : null),
+    );
+  }
+  return stripGoNinjaRankForLvlup(text(facts.location), rank);
 }
 
 export async function attachPortalRanks<T extends { id: string }>(pool: Sql, rows: T[]): Promise<Array<T & ReturnType<typeof portalRankFields>>> {
