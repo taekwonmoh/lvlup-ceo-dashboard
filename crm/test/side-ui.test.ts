@@ -96,6 +96,12 @@ test('the LVLUP side has no Parties, and its schools only', async () => {
   assert.equal(S.calls.some((row: any) => /goninja/.test(row.query)), false);
 });
 
+test('Today on the LVLUP side counts the schools on the screen, not all six', async () => {
+  const { text } = await boot('#today', ninja(), { lvlupStaffSide: JSON.stringify({ side: 'lvlup', lvlup: 'waunakee' }) });
+  assert.match(text(), / · 1 school · /);
+  assert.equal(/ · 6 schools · /.test(text()), false);
+});
+
 test('going back to Both gives back the school that was chosen before', async () => {
   const { desk } = await boot('#today', ninja(), { lvlupStaffSchool: 'verona' });
   const before = desk.html();

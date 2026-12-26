@@ -27,8 +27,12 @@
     return ui.memberInfo;
   }
 
+  /** Belts and classes. The Go Ninja side has neither. */
+  var BELTS = ['Rank', 'Last promoted', 'Last class', 'Classes', 'Belt size'];
+
   function factsHtml(esc, pack, st) {
     var p = pack.profile;
+    var ninja = !!root.CrmSide && root.CrmSide.now() === 'goninja';
     var up = pack.upcoming || {};
     var dollars = up.amountCents ? '$' + (up.amountCents / 100).toFixed(2) : '';
     var rows = [
@@ -46,7 +50,7 @@
       ['Belt size', p.beltSize],
       ['Address', p.address],
       ['GymDesk ID', p.gymdeskMemberId],
-    ].filter(function (row) { return pack.canSeeMoney !== false || row[0] !== 'Next payment'; });
+    ].filter(function (row) { return (pack.canSeeMoney !== false || row[0] !== 'Next payment') && !(ninja && BELTS.indexOf(row[0]) >= 0); });
     // Shown only when there is something to show. The rows above always appear, so gaps are easy to spot.
     var extra = [
       ['Goes by', p.preferredName], ['Gender', title(p.gender)], ['Uniform size', p.uniformSize], ['Student email', p.email],
@@ -59,7 +63,7 @@
         '<button type="button" class="textbtn" data-act="info-ata-cancel">Cancel</button></span>' + (st.error ? '<span class="info-error" role="alert">' + esc(st.error) + '</span>' : '')
       : esc(p.ataMembershipNumber || 'Not on file') + ' <button type="button" class="textbtn" data-act="info-ata-edit">' + (p.ataMembershipNumber ? 'Edit' : 'Add') + '</button>';
     function line(label, html, quiet) { return '<div><dt>' + esc(label) + '</dt><dd' + (quiet ? ' class="quiet"' : '') + '>' + html + '</dd></div>'; }
-    return '<h2>Student info</h2><dl class="info-grid">' + line('ATA #', ata) + rows.concat(extra).map(function (row) {
+    return '<h2>Student info</h2><dl class="info-grid">' + (ninja ? '' : line('ATA #', ata)) + rows.concat(extra).map(function (row) {
       return line(row[0], esc(row[1] || 'Not on file'), !row[1]);
     }).join('') + '</dl>';
   }

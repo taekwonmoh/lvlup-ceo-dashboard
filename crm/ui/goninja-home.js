@@ -117,7 +117,7 @@
     var stats = (after ? stat(ctx, '#afterschool', kids, 'After-school ' + (kids === 1 ? 'kid' : 'kids') + ' today') : '') +
       (list.length ? stat(ctx, '#parties', loaded ? today : list.some(function (one) { return one.row.state === 'error'; }) ? '?' : null, today === 1 ? 'Party today' : 'Parties today') : '') +
       (night ? stat(ctx, '#nights/' + night.id, night.taken, 'Signed up for Parent Night Out, ' + k.dayText(night.from)) : camp ? stat(ctx, '#camps/' + camp.id, camp.taken, 'Signed up for ' + ctx.esc(camp.name) + ', ' + k.dayText(camp.from)) : '') +
-      stat(ctx, '#messages', ctx.unread, ctx.unread === 1 ? 'Message to answer' : 'Messages to answer');
+      stat(ctx, '#messages', ctx.unread, (ctx.unread === 1 ? 'Message to answer' : 'Messages to answer') + (ctx.unread && ctx.scope !== 'all' && ctx.side.schools([]).length > 1 ? ' at both locations' : ''));
     return '<div class="gn-head"><div><h1>' + k.dayText(ctx.today, { weekday: 'long', month: 'long', day: 'numeric' }) + '</h1><p class="lede">Go Ninja ' + ctx.locations.map(ctx.side.name).join(' and ') + '</p></div>' +
       (ctx.mayEnroll ? '<div class="gn-head-acts"><button type="button" class="big" data-act="open-enroll">Enroll a child</button></div>' : '') + '</div>' +
       '<div class="gn-stats">' + stats + '</div><div class="gn-home' + (after ? '' : ' one') + '">' + (after ? '<div>' + kidsHtml(ctx, after) + '</div>' : '') + '<div>' + (list.length ? partyHtml(ctx, list, parties) : '') + lookHtml(ctx, after, list, parties, sessions) + nextHtml(ctx, parties, sessions) + '</div></div>';

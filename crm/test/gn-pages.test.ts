@@ -318,3 +318,31 @@ test('an unanswered party payment stays on Today of this side until it is settle
 test('no holds, belts, testing or canceling words on these pages', async () => {
   for (const hash of ['#today', '#afterschool', '#camps', '#nights']) assert.equal(/\bhold|belt|testing|radar|private lesson|cancel (a|the) membership/i.test((await boot(hash)).text().replace(/Find .*? page/, '')), false, hash);
 });
+
+test('the next camp is above the summer, so nobody scrolls to reach tomorrow', async () => {
+  const page = await boot('#camps');
+  const [noSchool, summer] = ['No-school days', 'Camp weeks'].map(words => page.html().indexOf(`<h2>${words}</h2>`));
+  assert.ok(noSchool > 0 && summer > noSchool, `${noSchool} ${summer}`);
+});
+
+test('with one location chosen, the messages on Today say they are from both', async () => {
+  (await boot('#today', {}, 'goninjaV')).has('3 Messages to answer at both locations');
+  assert.equal((await boot('#today', {}, 'all')).text().includes('at both locations'), false);
+});
+
+test('the page of a child on this side has no belts, no classes, and no class check-in', async () => {
+  const facts = { memberId: MILO, canSeeMoney: true, upcoming: {}, family: { members: [], guardians: [] }, contacts: [], profile: { age: 7, status: 'active', rank: 'Orange Belt', beltSize: '2', totalClasses: 9, classesLast30: 2, medicalNotes: 'Peanuts' } };
+  const info = (page: Page) => page.text((page.desk.context.CrmMemberInfo as any).html(String, { id: MILO, live: true }, facts, {}));
+  const BELTS = /ATA #|Rank|Last promoted|Last class|Classes|Belt size/;
+  const row = { id: MILO, firstName: 'Milo', lastName: 'Fern', locationId: 'goninjaW', status: 'active', planName: 'After School' };
+  const page = await boot('#afterschool', { replies: { 'GET /v1/members': { status: 200, body: { members: [row] } } } });
+  assert.equal(BELTS.test(info(page)), false);
+  assert.match(info(page), /Age 7 .*Medical notes Peanuts/);
+  await page.press('ak-open', { 'data-id': MILO });
+  page.has('Take payment');
+  const classes = /data-act="ci-go"|Book a class/;
+  assert.equal(classes.test(page.html()), false);
+  // In Both it is the page of today.
+  page.desk.click('sd-set', { 'data-side': 'both' });
+  assert.match(info(page), /ATA #.*Rank Orange Belt/);
+});

@@ -131,9 +131,10 @@
   function campList(ctx, sessions, openId) {
     var both = ctx.locations.length > 1;
     return ctx.locations.map(function (place) {
-      return ['summer_week', 'no_school_day'].map(function (kind) {
+      // What comes first is first, so nobody scrolls past the summer to reach tomorrow's camp.
+      var kinds = sessions.filter(function (s) { return s.locationId === place; }).map(function (s) { return s.kind; });
+      return kinds.filter(function (kind, i) { return kinds.indexOf(kind) === i; }).map(function (kind) {
         var list = sessions.filter(function (s) { return s.locationId === place && s.kind === kind; });
-        if (!list.length) return '';
         return '<section class="gn-group"><h2>' + (both ? ctx.side.name(place) + ': ' : '') + (kind === 'summer_week' ? 'camp weeks' : 'no-school days').replace(/^./, function (first) { return both ? first : first.toUpperCase(); }) + '</h2><ul class="gn-weeks">' +
           list.map(function (s) { return card(ctx, s, s.id === openId, false); }).join('') + '</ul></section>';
       }).join('');

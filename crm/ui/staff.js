@@ -4049,7 +4049,7 @@
 
   /** The live profile shows only what the server sent about this student. */
   function liveDrawerInner(who) {
-    var ninja = sideNow() === 'goninja'; // no belts, no holds and no canceling on that side
+    var ninja = sideNow() === 'goninja'; // no belts, classes, holds or canceling on that side. After School and camps have their own Check in
     var desk = (ui.memberDesk && ui.memberDesk[who.id]) || null;
     var row = desk && desk.family ? (desk.family.members || []).filter(function (kid) { return kid.id === who.id; })[0] : null;
     var name = row ? (row.firstName + ' ' + row.lastName).trim() : memberNameParts(who).name;
@@ -4059,12 +4059,12 @@
     return '<div class="sheet-pin">' + (pinned ? '<div class="pin-note">Pinned note · ' + esc(pinned.body) + '</div>' : '<span></span>') +
       '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button>' + checkInCard('drawer') + '</div>' +
       '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(name) + '</h1>' + registrationBadgeHtml(who) + '<p class="lede">' + esc([who.programLabel || who.program, uiLib.school(who.school).name].filter(Boolean).join(' · ') + statusBit(desk && desk.profile && desk.profile.status === 'hold' ? 'hold' : status)) + '</p>' + (who.role === 'parent' ? '' : viewAsButton(who, true)) + '</div></div>' +
-      '<div class="profile-bar">' + (who.school ? window.CrmCheckIn.buttonHtml(esc, { id: who.id, name: name, school: who.school }, { cls: 'big primary' }) : '') +
+      '<div class="profile-bar">' + (who.school && !ninja ? window.CrmCheckIn.buttonHtml(esc, { id: who.id, name: name, school: who.school }, { cls: 'big primary' }) : '') +
       (can('messaging') ? '<button type="button" class="big" data-act="compose-member" data-id="' + esc(who.id) + '" data-channel="text">Text</button>' +
       '<button type="button" class="big" data-act="compose-member" data-id="' + esc(who.id) + '" data-channel="email">Email</button>' : '') +
       (who.school && can('pos') ? '<button type="button" class="big" data-act="profile-charge" data-id="' + esc(who.id) + '">Take payment</button>' : '') + '</div>' +
       (ui.memberDeskError ? tryAgainHtml(ui.memberDeskError, 'retry-profile') : '') +
-      (who.school ? window.CrmClassBook.html(classBookCtx(), who, desk && desk.profile ? desk.profile.age : null) : '') +
+      (who.school && !ninja ? window.CrmClassBook.html(classBookCtx(), who, desk && desk.profile ? desk.profile.age : null) : '') +
       (ui.memberDeskError && !desk ? '' : window.CrmMemberInfo.html(esc, who, desk, ui)) +
       window.CrmMemberEdit.memberHtml(esc, ui, desk) +
       notesSection(who) +
@@ -7940,6 +7940,7 @@
   function hqIsAdmin() { return ui.allowedSchools == null; }
 
   function hqSchoolCount() {
+    if (sideNow() !== 'both') return window.CrmSide.here().length || 1;
     if (hqIsAdmin()) {
       var all = window.LvlupSchoolHome ? window.LvlupSchoolHome.SCHOOLS : [];
       return all.length || 6;
