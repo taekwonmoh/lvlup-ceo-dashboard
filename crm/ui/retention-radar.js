@@ -25,6 +25,7 @@
     live: null,
     error: '',
     asked: '',
+    side: '',
     sheet: null,
     note: '',
     reason: '',
@@ -185,7 +186,9 @@
     });
     html += '</div>';
     html += '<div class="rr-filters">';
-    SCHOOLS.forEach(function (school) {
+    // On one side of the CRM only its own schools are answered, so only those are offered.
+    var offered = (sum.bySchool || []).map(function (school) { return school.locationId; });
+    SCHOOLS.filter(function (school) { return !ctx.side || school.id === 'all' || offered.indexOf(school.id) >= 0; }).forEach(function (school) {
       html += '<button type="button" class="rr-chip' + (state.school === school.id ? ' on' : '') + '" data-act="rr-school" data-id="' + school.id + '">' + esc(ctx, school.name) + '</button>';
     });
     html += '</div><div class="rr-buckets">';
@@ -260,8 +263,10 @@
 
   function pull(ctx) {
     if (!ctx || !ctx.live || typeof ctx.api !== 'function') return Promise.resolve();
-    // Every school, always: Today reads this same answer. The school picked here filters on screen.
-    var q = '/v1/retention-radar?bucket=' + encodeURIComponent(state.bucket);
+    // Every school of the side on the screen, always: Today reads this same answer. The school picked here filters on screen.
+    var side = ctx.side || '';
+    var q = '/v1/retention-radar?bucket=' + encodeURIComponent(state.bucket) + (side ? '&side=' + side : '');
+    if (side !== state.side) { state.side = side; state.live = null; state.school = 'all'; state.sheet = null; }
     state.asked = q;
     return ctx.api(q).then(function (res) {
       if (state.asked !== q) return;
@@ -384,6 +389,7 @@
   function reset() {
     state.school = 'all';
     state.bucket = 'all';
+    state.side = '';
     state.live = null;
     state.error = '';
     state.sheet = null;
