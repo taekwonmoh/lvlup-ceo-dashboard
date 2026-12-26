@@ -27,7 +27,14 @@ For one person, from top to bottom. Stop at the first thing that is not as writt
    |---|---|
    | `crm/docs/free-class-release/0-before.sql` | Rows 1 to 8 must say true. Row 19 says if 198 is in. |
    | `crm/docs/release-3/numbers-before-and-after.sql` | The money totals by school. See "Numbers that move" below. |
-   | `npm run migrate:status` | Pending must be exactly 187, 188, 190, 192, 199, 200, 201, 202. |
+
+7. In a terminal, in the `crm` folder of the branch, with `CRM_DATABASE_URL` set to the live database. It only reads.
+
+   ```
+   npm run migrate:status
+   ```
+
+   The last line starts with "8 migration(s) pending". The eight are exactly 187, 188, 190, 192, 199, 200, 201, 202. **Do not run the command it suggests after that**: section 2 puts them in.
 
 ## 2. Database
 
@@ -104,7 +111,7 @@ The next morning, look at the log once: the daily jobs ran one time, at 6:00.
 
 **Leads**
 - They can cancel a class or close a day. Instructors, the front desk, and ops cannot.
-- They see payments, bills, and money pages only at schools where that is on for them.
+- They see payments, bills, and money pages only at schools where that is on for them. A family with a child at another school shows only this school's part.
 - Schedule shows which weekly classes run out, and where to keep them going.
 
 **Front desk**
@@ -112,6 +119,9 @@ The next morning, look at the log once: the daily jobs ran one time, at 6:00.
 - Enter in the search opens a student. It no longer checks anybody in. Check in is its own button, with an Undo.
 - Back goes to the page before. Typed text is asked about before it is lost.
 - The register asks who is paying for each sale and never keeps the last buyer. No cash and no checks.
+- When the register is loaded again while a card is being charged, it says so at once and charges nobody else until it knows the answer. Then it says if the charge went through.
+- Today counts students who have been away 14 days and students with no class on record apart. The Members list has the same two lists. A student somebody snoozed or dismissed on the Retention Radar is not on Today.
+- When one desk takes a check-in back, an open class list at another desk shows it within a minute.
 - "First classes today" on Today, with Here, Did not come, and More.
 - Attendance totals can go down a little. "Undo" after a class started now means "Did not come".
 
@@ -120,6 +130,7 @@ The next morning, look at the log once: the daily jobs ran one time, at 6:00.
 
 **Families**
 - The CRM now sends their app coming payments, each payment that did not go through with the child's name, and what is on today. They see it when the new app is live.
+- A Go Ninja family no longer sees belts, belt tests, belt quizzes, or LVLUP upgrades in the app. A family with children at both sees them for the LVLUP children only.
 - No message goes out by itself.
 
 **The dashboard**
