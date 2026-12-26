@@ -17,10 +17,10 @@ import type { Sql } from './query.ts';
 export type Care = { allergies: string | null; noAllergies: boolean; emergencyName: string | null; emergencyPhone: string | null; pickup: Person[]; mayNot: MayNot[] };
 export type Signed = { signer: string; version: string; hash: string };
 /** Which child a refusal is about. */
-export type About = { ref?: string; first: string };
+export type About = { ref?: string; first: string; last?: string };
 
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
-const bad = (about: About, code: string, message: string) => new CampRefusal(400, code, message, about.ref ? { ref: about.ref } : {});
+const bad = (about: About, code: string, message: string, more: Record<string, unknown> = {}) => new CampRefusal(400, code, message, { ...(about.ref ? { ref: about.ref } : {}), ...more });
 
 function phoneOf(value: unknown, about: About, label: string): string | null {
   if (!tidy(value)) return null;
@@ -44,7 +44,7 @@ function personName(value: unknown, about: About): string {
 /** "Dad" stops nobody at the door, because nobody there gives that name. One that was saved earlier can stay: then staff ask before anybody leaves with the child. */
 function mayNotName(value: unknown, about: About, before: MayNot[]): string {
   const name = personName(value, about);
-  if (!isFullName(name) && !before.some(old => sameName(old.name, name))) throw bad(about, 'full_name_needed', `Type the first and last name. “${name}” cannot stop anybody at the door.`);
+  if (!isFullName(name, `${about.first} ${about.last ?? ''}`) && !before.some(old => sameName(old.name, name))) throw bad(about, 'full_name_needed', `Type the first and last name. “${name}” cannot stop anybody at the door.`, { name });
   return name;
 }
 

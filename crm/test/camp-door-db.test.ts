@@ -347,3 +347,16 @@ test('signed on a new line with the name of a child we know: joining the two bri
   }
   void day;
 });
+
+test('online, a real name that looks like a word for a relative is taken, and the child\'s own name with "parent" is refused with the name it means', async () => {
+  const id = await addWeek();
+  const no = await pay({ children: [casey([id], { mayNot: [{ name: 'Terry Test', note: '' }, { name: 'Casey parent', note: '' }] })], buyer: mother });
+  assert.deepEqual([...code(no), no.body.ref, no.body.name, await taken(id)], [400, 'full_name_needed', 'a', 'Casey parent', 0]);
+  const yes = await pay({ children: [casey([id], { mayNot: [{ name: 'Marc Parent', note: '' }] })], buyer: mother });
+  assert.equal(yes.status, 200, JSON.stringify(yes.body));
+  assert.deepEqual((await rowOf(id, 'Casey')).kid.mayNot.map((one: any) => one.name), ['Marc Parent']);
+  // The same on the private page.
+  const mine = familyCode(yes), child = (await family(mine)).body.children[0].id;
+  const page = await family(mine, `/children/${child}`, { care: { mayNot: [{ name: 'Marc Parent', note: '' }, { name: 'Casey Student parent', note: '' }] } });
+  assert.deepEqual([...code(page), page.body.name], [400, 'full_name_needed', 'Casey Student parent']);
+});

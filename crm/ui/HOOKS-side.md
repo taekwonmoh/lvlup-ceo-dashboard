@@ -35,6 +35,8 @@ Everything here is off until `GET /v1/staff/me` answers with `sides`. Without th
 - A list with Check in goes through `CrmGnKid.steady(...)`, so no child moves under a finger. `staff.js` calls `fresh()` when another page opens.
 - `staff.js` calls `CrmGnKid.refresh(ctx)` every 30 seconds and when the page comes back to the front.
 - A person with `barred: true` is on the "may NOT pick up" list. Use `CrmGnKid.people(list)` for anybody shown as able to pick up. It leaves them out.
+- "Keep typing" goes through `CrmGnKid.keepTyping(ctx)`. It puts the cursor back in the box it was in, so a box of a form has an id that starts with `gk-f-` or `cd-f-`.
+- A phone number is plain text on these pages, never a link.
 - `CrmGnKid.noteHtml(kid)` shows "Other note". Use it wherever the allergies of a child are shown.
 - **Back.** `side.js` adds one step to the browser for each Go Ninja page. Something open on top (a sheet, a child's page, Enroll, Find, one party, one conversation) gets one extra step with the same address, so Back closes that first, also on the first page after the CRM opens. A Go Ninja form asks by itself when something is typed. For the others `side.js` asks "Close without saving?". A new thing that fills the page needs its back button in `INSIDE` there. The pages of today's CRM keep their one address. When `staff.js` has its own `syncAddress`, `steps` is off and that file does it.
 - **A new day.** `newDay()` in `staff.js` runs with the 30-second refresh, only for a login with the two sides.
@@ -45,5 +47,5 @@ Everything here is off until `GET /v1/staff/me` answers with `sides`. Without th
 - **A payment has one key.** `campPay` in this tab keeps the key and the location, before the payment is sent. A lost answer is looked up with it. The name of the family and the card are never kept.
 - `CrmGnBooking.askButton(ctx, kid, name)` is the "Call the parent on file" button of a child with answers that wait. `CrmGnBooking.backButtons(ctx, one)` are "Put back" and "Another date" of a paid child who was taken off. Both give '' when there is nothing to press.
 - `CrmGnKid.toldWords(one, people)` says what was typed online and is not checked. With `people` it leaves out what does not matter at the door. `twinWords` and `twinNot` do it for another line that may be the same child, and `waiverTold(kid)` for a waiver a stranger signed. A person with `toldNot: true` was named online as may NOT pick up: show it, and let nobody go before `checked` is saved. `CrmGnKid.sureParents(kid)` leaves out a parent who is not checked. Never show the others as able to pick up.
-- `CrmGnKid.halfName(name)` has the same rule as `isFullName` in `src/gn-words.ts`. A test compares both.
+- `CrmGnKid.halfName(name)` stops only what is surely no name ("Dad", "Avery's dad"). It never stops a name that `isFullName` in `src/gn-words.ts` takes, and a test compares both. The server decides the rest.
 - **A refund is pressed by a person.** The pages open the refund window of `transactions-desk.js`. When it closes, `staff.js` calls `CrmGnBooking.refundClosed()`, and what is still owed is read again.

@@ -484,7 +484,9 @@ test('Book for a caller says that "Dad" stops nobody before anything is sent', a
   await fill(next, week);
   next.has('First and last name');
   const { isFullName } = await import('../src/gn-words.ts'), half = (next.desk.context.CrmGnKid as any).halfName;
-  for (const name of ['Dad', 'Avery’s dad', 'Uncle Bob', 'Uncle Bob Sample', 'Pat E.', 'Pat O’Brien', 'Father of Avery', 'Anyone else', 'Zoë Sample', 'Sample, Pat', 'Pat Sample Jr.', 'Jo Ma', 'His parents', 'Łucja Øster', '']) assert.equal(half(name), !isFullName(name), name);
+  // The page stops what is surely no name. It never stops one the server takes.
+  for (const name of ['Dad', 'Avery’s dad', 'Uncle Bob', 'Pat E.', 'Father of Avery', 'Anyone else', 'His parents', 'Grandpa Sample', '']) assert.deepEqual([half(name), isFullName(name)], [true, false], name);
+  for (const name of ['Uncle Bob Sample', 'Pat O’Brien', 'Zoë Sample', 'Sample, Pat', 'Pat Sample Jr.', 'Jo Ma', 'Łucja Øster', 'Marc Parent', 'Son Tran', 'My Nguyen', 'The Nguyen', 'Maxine Friend', 'Pat White', 'Heung Son', 'Guy Brown', 'Dad Bob Sample']) assert.deepEqual([half(name), isFullName(name)], [false, true], name);
   await next.type('gc-k1-noName', 'Dad');
   await next.press('gc-pay');
   next.has('cannot stop anybody at the door');

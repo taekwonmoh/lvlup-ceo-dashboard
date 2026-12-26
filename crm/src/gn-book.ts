@@ -301,7 +301,7 @@ async function saveChild(ctx: Ctx, order: CampOrder, childId: string): Promise<v
     const kid = seen.kid_id ? await lockLiveKid(client, seen.kid_id) : null;
     await client.query(`select id from gn_order_kids where id = $1 for update`, [childId]);
     const row = (await client.query(`${ORDER_KIDS} where c.id = $1`, [childId])).rows[0], before = careOf(row);
-    const care: Care = readCare(isObject(body.care) ? body.care : body, { ref: childId, first: row.first_name }, { before, mustAnswer: false });
+    const care: Care = readCare(isObject(body.care) ? body.care : body, { ref: childId, first: row.first_name, last: row.last_name }, { before, mustAnswer: false });
     // An answer that was given can be changed, and never emptied.
     if ((before.allergies || before.noAllergies) && !care.allergies && !care.noAllergies) throw bad('allergies_needed', `Tell us about allergies for ${row.first_name}, or choose “No allergies”.`, childId);
     if (before.emergencyPhone && (!care.emergencyPhone || !care.emergencyName)) throw bad('emergency_needed', `Type the name and phone number of an emergency contact for ${row.first_name}.`, childId);

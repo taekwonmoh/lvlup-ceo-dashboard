@@ -1,7 +1,7 @@
 /** Here, Picked up, and Undo: who took the child home, who saved it, and nobody who may not. */
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addDate, addStudent, ask, clearGn, closeGn, coach, code, day, front, lead, openGn, pool, putKid, TODAY, verona, type Reply } from './gn-desk.ts';
+import { addDate, addStudent, ask, clearGn, closeGn, coach, code, day, front, lead, newKey, openGn, pool, putKid, TODAY, verona, type Reply } from './gn-desk.ts';
 
 before(() => openGn('crm_gn_visits'));
 after(closeGn);
@@ -274,10 +274,10 @@ test('a child who was picked up and then taken off the list is not counted as pi
 });
 
 test('one wrong letter, or a word in front of the name, does not let a barred person past', async () => {
-  for (const [listed, person] of [['Pat Example', 'Pat Exampel'], ['Pat Smith', 'Pat Smyth'], ['Boyfriend Rick Stone', 'Rick S'], ['Son Tran', 'Son Tram']]) {
+  for (const [listed, person] of [['Pat Example', 'Pat Exampel'], ['Pat Smith', 'Pat Smyth'], ['Boyfriend Rick Stone', 'Rick S'], ['Son Tran', 'Son Tram'], ['Kim Lee', 'Kim Le'], ['Mai Wu', 'Mai Vu'], ['John Smith', 'Jon Smyth']]) {
     await clearGn();
     const { id, kidId } = await kidHere({ may_not: '[]', staff_changed_at: null });
-    const put = await ask(lead, 'POST', 'kids', { kidId, version: null, mayNot: [{ name: listed }] });
+    const put = await ask(lead, 'POST', 'kids', { kidId, version: null, mayNot: [{ name: listed, full: listed === 'Son Tran' }] });
     assert.equal(put.status, 200, JSON.stringify(put.body));
     const asked = await left(id, person, front, { parentSaidYes: true });
     assert.deepEqual([...code(asked), asked.body.near], [409, 'may_not_pick_up', [listed]], person);
@@ -286,10 +286,42 @@ test('one wrong letter, or a word in front of the name, does not let a barred pe
   }
 });
 
-test('Marc Parent, Son Tran and My Nguyen go on the "may NOT pick up" list, and "Older brother" does not', async () => {
-  const { kidId } = await putKid(await addDate(), { first_name: 'Avery', staff_changed_at: null });
+test('Marc Parent, Son Tran and My Nguyen go on the "may NOT pick up" list after one question, and "Older brother" does not', async () => {
+  const session = await addDate();
+  const { kidId } = await putKid(session, { first_name: 'Avery', staff_changed_at: null });
   const put = (name: string) => ask(lead, 'POST', 'kids', { kidId, version: null, mayNot: [{ name }] });
-  for (const name of ['Older brother', 'Dads girlfriend', 'Court order', 'See note', 'No one', 'Pat Unknown']) assert.deepEqual(code(await put(name)), [400, 'bad_name'], name);
-  const saved = await ask(lead, 'POST', 'kids', { kidId, version: null, mayNot: ['Marc Parent', 'Son Tran', 'My Nguyen'].map(name => ({ name })) });
-  assert.deepEqual([saved.status, saved.body.kid?.mayNot.length], [200, 3], JSON.stringify(saved.body));
+  for (const name of ['Older brother', 'Dads girlfriend', 'Court order', 'See note', 'No one', 'Pat Unknown', 'Papa Joe', 'Nana Sue', 'Mother in law', 'White truck', 'Call mom first', 'Avery parent', 'Avery Sample parent']) assert.deepEqual(code(await put(name)), [400, 'bad_name'], name);
+  const asked = await put('The Nguyen');
+  assert.deepEqual([...code(asked), asked.body.ask], [409, 'is_full_name', 'The Nguyen']);
+  assert.match(words(asked), /^Is “The Nguyen” the person’s full name\?.*Nothing was saved\.$/);
+  const names = ['Marc Parent', 'Son Tran', 'My Nguyen', 'The Nguyen', 'Marc A Parent', 'No Lee'];
+  const saved = await ask(lead, 'POST', 'kids', { kidId, version: null, mayNot: names.map(name => ({ name, full: true })) });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  // The answer itself is not kept on the list, and "full" does not let "Papa Joe" in.
+  const onFile = names.map(name => ({ name, note: '' }));
+  assert.deepEqual(saved.body.kid.mayNot, onFile);
+  // A name on file is not asked about again.
+  const more = await ask(lead, 'POST', 'kids', { kidId, version: saved.body.kid.version, mayNot: [...onFile, { name: 'Pat Example' }] });
+  assert.deepEqual([more.status, more.body.kid?.mayNot.length], [200, 7]);
+  assert.deepEqual(code(await ask(lead, 'POST', 'kids', { kidId, version: more.body.kid.version, mayNot: [{ name: 'Papa Joe', full: true }] })), [400, 'bad_name']);
+  // A new child, and a student, whose name is on the student's page.
+  const typed = { first: 'Blake', last: 'Sample', age: 7, parentName: 'Jordan Sample', parentPhone: '(555) 010-0101' };
+  assert.deepEqual(code(await ask(front, 'POST', `sessions/${session}/kids`, { key: newKey(), new: typed, facts: { mayNot: [{ name: 'Blake parent', full: true }] } })), [400, 'bad_name']);
+  const { memberId } = await addStudent({ first: 'Rowan', last: 'Test' });
+  assert.deepEqual(code(await ask(lead, 'POST', 'kids', { memberId, version: null, mayNot: [{ name: 'Rowan parent', full: true }] })), [400, 'bad_name']);
+});
+
+test('a pickup of a child who was taken off the list cannot be undone, until the child is added again', async () => {
+  const { id, kidId, spotId, session } = await kidHere();
+  assert.equal((await left(id, 'Jordan Sample')).status, 200);
+  const { version } = (await ask(front, 'GET', `sessions/${session}`)).body.kids.find((row: any) => row.spotId === spotId);
+  assert.equal((await ask(front, 'POST', `spots/${spotId}/remove`, { version, reason: 'Went home sick' })).status, 200);
+  const undo = () => ask(front, 'POST', `visits/${id}/undo`, { what: 'left' });
+  const stopped = await undo();
+  assert.deepEqual([...code(stopped), words(stopped)], [409, 'off_list', 'Avery was taken off the list. Add Avery to the list again first, then press Undo.']);
+  assert.deepEqual((await ask(front, 'GET', `sessions/${session}`)).body.session.here, { in: 0, pickedUp: 0 });
+  assert.equal((await lines()).length, 1);
+  assert.equal((await ask(front, 'POST', `sessions/${session}/kids`, { key: newKey(), kidId })).status, 201);
+  assert.equal((await undo()).status, 200);
+  assert.deepEqual((await ask(front, 'GET', `sessions/${session}`)).body.session.here, { in: 1, pickedUp: 0 });
 });
