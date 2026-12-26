@@ -3,6 +3,7 @@
  * come from CRM PROD tables. Missing history is 0, never a sample figure.
  * Read-only. Nothing here charges, sends, or writes.
  */
+import { joinedSql } from './owner-numbers.ts';
 import { ATTENDANCE_VISITS } from './attendance-days.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { addSums, collectedOf, GYMDESK_PAYMENT_ROWS, GYMDESK_SHOP_ROWS, LEDGER_ROWS, MONEY_SUMS, NO_MONEY, readSums, type MoneySums } from './collected-revenue.ts';
@@ -311,6 +312,8 @@ export async function deskToday(pool: SqlPool, actor: Actor | null, search: URLS
       where ($1::text[] is null or ms.location_id = any ($1::text[]))
         and ms.started_on >= $2::date and ms.started_on < $3::date
         and ms.started_on <= $4::date
+        -- A trial or a new plan for a student who is already here is not a new member. How we are doing counts the same people.
+        and ${joinedSql('ms', 'mm')}
       group by 1`,
     [scope, trendStart, trendEnd, asOf],
   );

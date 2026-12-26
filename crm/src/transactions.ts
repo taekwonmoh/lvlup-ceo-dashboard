@@ -2,7 +2,7 @@
  * The payment history: what the CRM took, what went back, and what GymDesk recorded before.
  *
  * GET /v1/billing/transactions
- *   ?from=&to=&locationId=&method=cash|check|card|bank&type=payment|returned&q=&limit=&offset=
+ *   ?from=&to=&locationId=&brand=lvlup|goninja&method=cash|check|card|bank&type=payment|returned&q=&limit=&offset=
  *   &format=csv
  * q finds a name, an item, an amount, an invoice number, or a transaction number.
  *
@@ -153,7 +153,10 @@ const params = (filter: TransactionFilter) => [
   filter.q ? filter.q.replace(/[\\%_]/g, '\\$&') : null, amountAsked(filter.q),
 ];
 
+export type TransactionDay = { on: string; count: number; paidCents: number; returnedCents: number; netCents: number };
 export type TransactionPage = {
+  /** Every day the filters match, newest first, with everything that day and not only what is on this page. */
+  days: TransactionDay[];
   transactions: Transaction[];
   count: number;
   /** Everything the filters match. GymDesk rows count only when they were paid, and referral rewards never do. */
@@ -164,14 +167,18 @@ export async function listTransactions(db: Queryable, actor: Actor, env: RefundE
   const values = params(filter);
   const rows = (await db.query(
     `select * from (${FOUND}) f order by paid_on desc, at desc, source, payment_ref, txn limit $9 offset $10`, [...values, filter.limit, filter.offset || 0])).rows;
-  const sums = (await db.query(
-    `select count(*)::int as n,
+  const byDay = (await db.query(
+    `select paid_on, count(*)::int as n,
             coalesce(sum(total_cents) filter (where money and type = 'payment' and status in ('paid', 'approved', 'refunded')), 0)::bigint as paid,
             coalesce(sum(case when not money then 0
                               when type not in ('payment', 'credit') then -total_cents
                               when status = 'refunded' then coalesce(nullif(imported_refund, 0), total_cents)
                               when status in ('paid', 'approved') then imported_refund else 0 end), 0)::bigint as returned
-       from (select *, (source <> 'gymdesk' or ${movedMoneySql('kind')}) as money from (${FOUND}) f) f`, values)).rows[0];
+       from (select *, (source <> 'gymdesk' or ${movedMoneySql('kind')}) as money from (${FOUND}) f) f group by paid_on order by paid_on desc`, values)).rows;
+  // The total is the days added up, so the two cannot differ.
+  const days = byDay.map((row): TransactionDay => ({
+    on: asDay(row.paid_on) || '', count: Number(row.n) || 0, paidCents: Number(row.paid) || 0, returnedCents: Number(row.returned) || 0, netCents: (Number(row.paid) || 0) - (Number(row.returned) || 0),
+  }));
   const taken = await loadMoneyTaken(db, rows.filter(row => row.payment_ref && row.type === 'payment').map(row => String(row.payment_ref)));
   const daily = new Set((await db.query(
     `select distinct payment_ref::text as ref from manual_payments where payment_ref = any($1::uuid[]) and entry_type = 'payment' and source = 'recurring'`,
@@ -222,9 +229,10 @@ export async function listTransactions(db: Queryable, actor: Actor, env: RefundE
       canEmail: emails && !!paymentRef && row.type === 'payment',
     };
   });
-  const paidCents = Number(sums.paid) || 0;
-  const returnedCents = Number(sums.returned) || 0;
-  return { transactions, count: Number(sums.n) || 0, totals: { paidCents, returnedCents, netCents: paidCents - returnedCents } };
+  const sum = (field: 'count' | 'paidCents' | 'returnedCents') => days.reduce((n, row) => n + row[field], 0);
+  const paidCents = sum('paidCents');
+  const returnedCents = sum('returnedCents');
+  return { transactions, count: sum('count'), days, totals: { paidCents, returnedCents, netCents: paidCents - returnedCents } };
 }
 
 const TYPE_LABEL: Record<Transaction['type'], string> = {
@@ -254,6 +262,8 @@ export async function handleTransactions(input: { actor: Actor | null; search: U
   const asked = search.get('locationId') || '';
   if (asked && !isLocationId(asked)) throw new CrmError(400, 'bad_location', 'Unknown school.');
   if (asked && !canSeeLocation(actor, asked)) throw new CrmError(403, 'forbidden', 'That school is outside your schools.');
+  const brand = search.get('brand') || '';
+  if (brand && brand !== 'lvlup' && brand !== 'goninja') throw new CrmError(400, 'bad_filter', 'Unknown brand.');
   const day = (name: string) => {
     const value = search.get(name) || '';
     if (value && (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(value)))) throw new CrmError(400, 'bad_date', 'Choose a date.');
@@ -269,7 +279,7 @@ export async function handleTransactions(input: { actor: Actor | null; search: U
     return Number.isInteger(value) && value >= 0 ? Math.min(value, max) : fallback;
   };
   const filter: TransactionFilter = {
-    locations: asked ? [asked] : LOCATION_IDS.filter(id => canSeeLocation(actor, id)),
+    locations: asked ? [asked] : LOCATION_IDS.filter(id => canSeeLocation(actor, id) && (!brand || (brand === 'goninja') === id.startsWith('goninja'))),
     from: day('from'),
     to: day('to'),
     memberId: search.get('memberId') ? assertUuid(search.get('memberId')!) : null,
@@ -287,7 +297,7 @@ export async function handleTransactions(input: { actor: Actor | null; search: U
     if (page.count > CSV_ROWS) throw new CrmError(400, 'too_many', `That is more than ${CSV_ROWS.toLocaleString('en-US')} payments. Choose fewer days.`);
     return {
       status: 200,
-      body: { format: 'csv', filename: `transactions-${asked || 'all-schools'}-${filter.from || 'start'}-to-${filter.to || chicagoToday()}.csv` },
+      body: { format: 'csv', filename: `transactions-${asked || brand || 'all-schools'}-${filter.from || 'start'}-to-${filter.to || chicagoToday()}.csv` },
       text: csv(page.transactions),
       contentType: 'text/csv; charset=utf-8',
     };
@@ -299,6 +309,7 @@ export async function handleTransactions(input: { actor: Actor | null; search: U
       transactions: page.transactions, count: page.count, limit: filter.limit, offset: filter.offset,
       // How much a school took is for people who may see revenue.
       totals: finance ? page.totals : null,
+      days: finance ? page.days : null,
       canExport: finance,
     },
   };

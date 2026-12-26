@@ -15,7 +15,9 @@ export type StillToCome = ComingSchool & {
   from: string;
   through: string;
   bySchool: Record<string, ComingSchool>;
+  bills: ComingBill[];
 };
+export type ComingBill = { memberId: string | null; name: string; locationId: string; on: string; plan: string; cents: number };
 
 /** Owed on its day, and only collected another way or later than usual. */
 const STILL_OWED = new Set<PlanReason | null>(['over_day_cap', 'pays_in_person', 'older_period', 'late', 'unpaid_in_person', 'before_start']);
@@ -32,6 +34,7 @@ export async function stillToCome(db: Queryable, locationIds: string[], today: s
   const through = lastOfMonth(today);
   const { lines } = await planBillingRun(db, { on: through, since: today, locationIds });
   const bySchool: Record<string, ComingSchool> = Object.fromEntries(locationIds.map(id => [id, { cents: 0, count: 0, unsureCount: 0 }]));
+  const bills: ComingBill[] = [];
   for (const line of lines) {
     // A failed bill that will be tried again is past due, not still to come.
     if (line.kind !== 'due' || line.billOn < today || line.billOn > through || !bySchool[line.locationId]) continue;
@@ -40,7 +43,9 @@ export async function stillToCome(db: Queryable, locationIds: string[], today: s
     if (answer !== 'yes' || !(line.tuitionCents > 0)) continue;
     bySchool[line.locationId].cents += line.tuitionCents;
     bySchool[line.locationId].count += 1;
+    bills.push({ memberId: line.memberId, name: line.memberNames || 'Member not known', locationId: line.locationId, on: line.billOn, plan: line.planName || '', cents: line.tuitionCents });
   }
   const sum = (field: keyof ComingSchool) => Object.values(bySchool).reduce((n, row) => n + row[field], 0);
-  return { from: today, through, bySchool, cents: sum('cents'), count: sum('count'), unsureCount: sum('unsureCount') };
+  bills.sort((a, b) => a.on.localeCompare(b.on) || a.name.localeCompare(b.name));
+  return { from: today, through, bySchool, bills, cents: sum('cents'), count: sum('count'), unsureCount: sum('unsureCount') };
 }

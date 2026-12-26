@@ -56,7 +56,7 @@ test('a declined bill is past due once, and paying it two days later takes it of
 
 test('an old GymDesk follow-up that was paid since stays on the list and is not owed', async () => {
   const kid = await w.kid({ name: 'Old', dueOn: '2027-01-20' });
-  await add('billing_dunning', { location_id: 'waunakee', member_id: kid.member, membership_id: kid.membership, amount_cents: 5000, status: 'failed', first_failed_on: '2026-12-20', decline_reason: 'Declined.' });
+  await add('billing_dunning', { location_id: 'waunakee', member_id: kid.member, membership_id: kid.membership, invoice_number: 'inv-old', attempt: 1, last_attempt_on: '2026-12-20', membership_status: 'active', amount_cents: 5000, status: 'open', first_failed_on: '2026-12-20', decline_reason: 'Declined.' });
   assert.equal((await failed()).pastDue.cents, 5000);
   await w.gymdeskPaid(kid, '2026-12-22', 5000);
   const after = await failed();
@@ -164,4 +164,23 @@ test('one card for a family: two bills, two students, one phone number, and Toda
   const mine = await get(person({ role: 'staff', platformRole: 'school_lead', locationIds: ['eastmad'] }));
   assert.deepEqual(mine.cards.map((row: any) => row.names), ['Cal Sample']);
   await assert.rejects(get(person({ role: 'staff', platformRole: 'coach', canFinance: false, locationIds: ['eastmad'] })), (err: any) => err.status === 403);
+});
+
+test('the days in Transactions add up to its total, whatever is chosen, and only a revenue login gets them', async () => {
+  await order({});
+  await order({ refunded_cents: 1055, status: 'refunded', sold_on: '2026-11-13' });
+  await payment({ paid_on: '2026-11-13' });
+  await payment({ paid_on: '2026-11-13', kind: 'Referral credit' });
+  await add('manual_payments', { payment_ref: crypto.randomUUID(), location_id: 'verona', paid_on: '2026-11-14', amount_cents: 2000, status: 'paid', kind: 'retail', method: 'cash', method_label: 'Cash' });
+  await add('manual_payments', { payment_ref: crypto.randomUUID(), entry_type: 'refund', location_id: 'verona', paid_on: '2026-11-15', amount_cents: -500, status: 'paid', kind: 'retail', method: 'cash', method_label: 'Cash' });
+  const get = async (more: string, who = w.login()) => (await w.call(who, 'GET', '/v1/billing/transactions?from=2026-11-01&to=2026-11-30' + more)).body as any;
+  for (const more of ['', '&type=payment', '&type=returned', '&method=cash', '&locationId=verona', '&brand=lvlup', '&limit=1&offset=2', '&q=Belt']) {
+    const body = await get(more);
+    for (const field of ['paidCents', 'returnedCents', 'netCents']) assert.equal(body.days.reduce((sum: number, row: any) => sum + row[field], 0), body.totals[field], more + ' ' + field);
+    assert.equal(body.days.reduce((sum: number, row: any) => sum + row.count, 0), body.count, more);
+  }
+  const all = await get('');
+  assert.deepEqual(all.days.map((row: any) => [row.on, row.count, row.netCents]), [['2026-11-15', 1, -500], ['2026-11-14', 1, 2000], ['2026-11-13', 3, 11055], ['2026-11-12', 1, 2110]]);
+  const plain = await get('', w.login({ role: 'staff', email: 'desk@example.test', locationIds: ['waunakee'], canFinance: false, platformRole: 'front_desk' }));
+  assert.deepEqual([plain.days, plain.totals, plain.count], [null, null, 4]);
 });
