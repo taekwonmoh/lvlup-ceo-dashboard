@@ -189,6 +189,7 @@
     growthCells: null,
     growthNote: '',
     allowedSchools: null,
+    schoolPicked: false,
     remoteTuition: null,
     rosterSchool: 'all',
     program: 'all',
@@ -593,8 +594,8 @@
   function currentScope() {
     var options = schoolOptions();
     var lib = window.LvlupSchoolHome;
+    // This page's own school. What another tab picked is only read when a page opens.
     var stored = store.schoolScope || '';
-    try { stored = localStorage.getItem('lvlupStaffSchoolScope') || stored; } catch (err) { /* keep store */ }
     var id = lib ? lib.resolveSchoolScope(stored, options) : (options.some(function (row) { return row.id === stored; }) ? stored : (options[0] && options[0].id));
     store.schoolScope = id || '';
     return store.schoolScope;
@@ -626,6 +627,9 @@
   }
   /** Hides the way in for a login without the Settings right. The server checks it again. */
   function canOpenSettings() { return settingsDesk() ? ui.settingsRight === true : isAdminStaff(); }
+
+  /** True when an answer belongs to a school that is no longer picked. A slow one must not replace the newer one. */
+  function schoolChanged(scope) { return scope !== (store.schoolScope || 'all'); }
 
   function schoolBar() {
     var options = schoolOptions();
@@ -725,6 +729,7 @@
     var lib = window.LvlupSchoolHome;
     var next = lib ? lib.resolveSchoolScope(id, options) : id;
     if (!next) return;
+    if (!fromServer) ui.schoolPicked = true;
     store.schoolScope = next;
     try { localStorage.setItem('lvlupStaffSchoolScope', next); } catch (err) { /* private mode */ }
     if (next !== 'all') store.staffSchool = next;
@@ -7468,7 +7473,9 @@
 
   function pullLiveToday() {
     if (!liveDesk() || !liveSignedIn()) { ui.crmToday = null; ui.crmTodayError = ''; return; }
+    var scope = store.schoolScope || 'all';
     uiLib.api('/v1/desk/today?' + liveScopeQuery()).then(function (res) {
+      if (schoolChanged(scope)) return;
       if (res.ok && res.body && (res.body.source === 'crm' || res.body.live === true)) {
         ui.crmToday = res.body;
         ui.crmTodayError = '';
@@ -7533,6 +7540,7 @@
     params.push('limit=50');
     params.push('offset=' + encodeURIComponent(String(ui.leadOffset || 0)));
     uiLib.api('/v1/desk/leads?' + params.join('&')).then(function (res) {
+      if (schoolChanged(scope)) return;
       var got = res.ok && res.body && Array.isArray(res.body.leads);
       ui.liveLeadsError = got ? '' : 'Leads did not load.' + (res.offline ? ' The CRM did not answer.' : '');
       ui.liveLeads = got ? res.body.leads : [];
@@ -7584,6 +7592,7 @@
     var scope = store.schoolScope || 'all';
     var q = scope === 'all' ? '' : '&locationId=' + encodeURIComponent(scope);
     uiLib.api('/v1/hq/summary?asOf=' + encodeURIComponent(store.today) + q).then(function (res) {
+      if (schoolChanged(scope)) return;
       if (res.ok && res.body && res.body.revenue) { ui.hqLive = res.body; render(); }
       else ui.hqLive = null;
     });
@@ -8131,6 +8140,7 @@
       : '';
     var src = ui.pipelineSource ? '&source=' + encodeURIComponent(ui.pipelineSource) : '';
     uiLib.api('/v1/members/pipeline?status=' + encodeURIComponent(bucket) + q + ev + src).then(function (res) {
+      if (schoolChanged(scope)) return;
       if (res.ok && res.body && res.body.rows) { ui.pipelineLive = res.body; ui.pipelineError = ''; render(); return; }
       ui.pipelineLive = null;
       ui.pipelineError = 'This list did not load.' + (res.offline ? ' The CRM did not answer.' : '');
@@ -8248,6 +8258,7 @@
     var scope = store.schoolScope || 'all';
     var q = scope === 'all' ? '' : '?locationId=' + encodeURIComponent(scope);
     uiLib.api('/v1/ads/report' + q).then(function (res) {
+      if (schoolChanged(scope)) return;
       if (res.ok && res.body && res.body.rows) { ui.adsLive = res.body; ui.adsError = ''; }
       else { ui.adsLive = null; ui.adsError = res.status === 403 ? 'Your login cannot open this report.' : 'This report did not load.'; }
       render();
@@ -12156,7 +12167,8 @@
       render();
     });
     if (liveDesk()) {
-      if (!liveSignedIn()) return;
+      // The next person to sign in opens on their own school.
+      if (!liveSignedIn()) { ui.schoolPicked = false; return; }
       pullLiveDesk();
       pullLiveEvents();
       pullLiveMembers();
@@ -12254,7 +12266,8 @@
       ui.actorLead = res.body.role === 'admin' || res.body.platformRole === 'owner' || res.body.platformRole === 'school_lead';
       uiLib.api('/v1/me/prefs').then(function (prefs) {
         var saved = prefs.ok && prefs.body ? prefs.body.home_school : '';
-        if (saved && saved !== (store.schoolScope || 'all')) applyScope(saved, true);
+        // A school picked while this was on its way stays picked.
+        if (saved && !ui.schoolPicked && saved !== (store.schoolScope || 'all')) applyScope(saved, true);
         else render();
       });
     });
@@ -12942,7 +12955,15 @@
       render();
     }
   });
-  window.addEventListener('storage', function () { store = uiLib.load(); render(); });
+  // Another tab saved something. Take it, but keep the school this tab is on.
+  window.addEventListener('storage', function () {
+    var scope = store.schoolScope;
+    var school = store.staffSchool;
+    store = uiLib.load();
+    store.schoolScope = scope;
+    store.staffSchool = school;
+    render();
+  });
   var layoutTick = 0;
   window.addEventListener('resize', function () {
     clearTimeout(layoutTick);

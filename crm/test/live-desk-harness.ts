@@ -40,6 +40,7 @@ export function bootDesk(hash: string, first: Answer, width = 0) {
   /** Form fields a test has filled in, by element id. */
   const fields: Record<string, string> = {};
   const handlers: Record<string, Handler[]> = {};
+  const windowHandlers: Record<string, Handler[]> = {};
   const listen = (type: string, fn: Handler) => { (handlers[type] = handlers[type] || []).push(fn); };
   const node = () => ({
     innerHTML: '', style: {}, addEventListener: listen, setAttribute() {}, getAttribute: () => null,
@@ -58,7 +59,7 @@ export function bootDesk(hash: string, first: Answer, width = 0) {
     localStorage: memory(),
     matchMedia: (query: string) => ({ matches: width > 0 && fits(query, width), addEventListener() {}, addListener() {} }),
     innerWidth: width || 1280, innerHeight: 900, scrollY: 0, scrollTo() {},
-    addEventListener() {}, removeEventListener() {},
+    addEventListener: (type: string, fn: Handler) => { (windowHandlers[type] = windowHandlers[type] || []).push(fn); }, removeEventListener() {},
     setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
     requestAnimationFrame: () => 0,
     document: {
@@ -106,6 +107,11 @@ export function bootDesk(hash: string, first: Answer, width = 0) {
       const el = { getAttribute: (name: string) => (name === 'data-act' ? act : attrs[name] ?? null), closest: (_sel: string): unknown => null, classList: { contains: () => false } };
       el.closest = (sel: string) => (sel === '[data-act]' ? el : null);
       for (const fn of handlers.click || []) fn({ target: el, preventDefault() {}, stopPropagation() {} });
+    },
+    /** Tells the page that another tab changed what this browser saves. */
+    otherTab(change: (saved: { getItem: (key: string) => string | null; setItem: (key: string, value: string) => void }) => void) {
+      change(context.localStorage as ReturnType<typeof memory>);
+      for (const fn of windowHandlers.storage || []) fn({});
     },
     /** Types in a box, flips a switch (boolean), or picks from a list. */
     type(act: string, attrs: Record<string, string>, value: string | boolean) {
