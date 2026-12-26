@@ -104,7 +104,7 @@ The website keeps its maintenance notice for each program that is not `true` her
 
 After such a try the website books **no** date for this child for 24 hours, always with the same words. Staff see the try under Needs a look (`bookStops`) and can open it sooner. One child can be tried 6 times in 10 minutes. The 24 hours end by themselves when the child is on none of those dates any more: the earlier payment did not go through, or staff took the child off.
 
-**What is left.** This is not perfect. The bank never hears of a try that was answered here. Somebody who tries with a card of his own, and then reads the list of tries of that card, sees that one is missing, and knows that the child is on that date. Such a person needs the child's name and the birth date or a parent's phone or email, learns one date, and then the child is closed for 24 hours and staff see who typed it.
+**What is left.** This is not perfect. The bank never hears of a try that was answered here. Somebody who tries with a card of his own, and then reads the list of tries of that card, sees that one is missing, and knows that the child is on that date. Such a person has to know the child's full name and a parent's phone number or email, learns about one date, and then the child is closed for 24 hours and staff see who typed it.
 
 ### `GET /orders/:key`
 The same three answers. 404 `not_found` when nothing was charged with this key.
