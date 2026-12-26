@@ -95,6 +95,10 @@ test('a search that failed says so instead of "nothing matches"', async () => {
   const page = await desk('#today', call => call.path === '/v1/members/search' ? { status: 500, body: {} } : undefined);
   await page.find('qqq');
   assert.match(page.text(), /The search did not load, so some people may be missing/);
+  assert.doesNotMatch(page.text(), /Nothing matches/);
+  const works = await desk('#today', hits());
+  await works.find('qqq');
+  assert.match(works.text(), /Nothing matches/);
 });
 
 /* ---- Back, and links ---- */

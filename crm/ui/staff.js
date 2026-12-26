@@ -1032,7 +1032,7 @@
     var want = { class: '', event: '', member: '' };
     (layers || []).forEach(function (layer) { var part = LAYER_HASH.exec(layer); if (part) want[part[1]] = linkId(part[2]); });
     ui.waiverScreen = '';
-    if (ui.classOpen !== want.class) { ui.classOpen = want.class; ui.liveSessionRoster = null; if (want.class && liveSignedIn()) pullSessionRoster(want.class); }
+    if (ui.classOpen !== want.class) { ui.classOpen = want.class; ui.classLink = want.class && !classById(want.class) ? want.class : ''; ui.liveSessionRoster = null; if (want.class && liveSignedIn()) pullSessionRoster(want.class); }
     if ((ui.eventFocus || '') !== want.event) { if (want.event) openEvent(want.event); else closeEvent(); }
     if ((ui.drawer || '') !== want.member) { if (want.member) openMember(want.member); else closeMember(); }
   }
@@ -1066,7 +1066,8 @@
       return;
     }
     var stays = entry && ui.drawer && entry.layers.indexOf('#member/' + ui.drawer) >= 0;
-    if (nav.now && !stays && !mayLeaveMember()) {
+    var keepsEvent = entry && ui.eventFocus && entry.layers.indexOf('#event/' + ui.eventFocus) >= 0;
+    if (nav.now && ((!stays && !mayLeaveMember()) || (!keepsEvent && !mayLeaveEvent()))) {
       try { history.pushState(nav.now, '', linkOf(nav.now)); } catch (err) { /* file preview */ }
       nav.skipHash = location.hash;
       return;
@@ -1076,11 +1077,21 @@
     showEntry(entry);
   });
   // Leaving the CRM, or a reload. The browser asks in its own words.
-  window.addEventListener('beforeunload', function (event) { if (memberTyped()) { event.preventDefault(); event.returnValue = ''; } });
+  window.addEventListener('beforeunload', function (event) { if (memberTyped() || eventTyped() || noteLeft()) { event.preventDefault(); event.returnValue = ''; } });
   ['wheel', 'touchstart', 'keydown', 'mousedown'].forEach(function (kind) {
     document.addEventListener(kind, function () { nav.wantY = null; }, { passive: true, capture: true });
   });
 
+  /** Changes to an event that are not saved yet. */
+  function eventTyped() { return !!ui.eventEditor && ui.eventTyped === true; }
+  function mayLeaveEvent() {
+    if (!eventTyped()) return true;
+    if (!window.confirm('Close without saving? What you typed will be gone.')) return false;
+    ui.eventTyped = false;
+    return true;
+  }
+  /** A note that was typed and not saved, on any student. It is still there after Back, and gone after a reload. */
+  function noteLeft() { return Object.keys(ui.noteDrafts || {}).some(function (id) { return String(ui.noteDrafts[id] || '').trim() !== ''; }); }
   /** A form on the student's page that nobody saved: their details, a parent's, or a new incident. Notes are kept, so they are not asked about. */
   function memberTyped() { return !!ui.drawer && ((incidentTyped(ui.drawer) && !ui.incidentBusy) || !!(window.CrmMemberEdit && window.CrmMemberEdit.typed && window.CrmMemberEdit.typed(ui, ui.drawer))); }
   /** Asked before Close, Back or another student. False means: stay on this one, with everything as it was typed. */
@@ -1116,6 +1127,7 @@
 
   function closeEvent() {
     if (!ui.eventFocus) return;
+    ui.eventTyped = false;
     ui.eventFocus = '';
     ui.eventEditor = '';
     ui.eventWaiting = '';
@@ -1210,6 +1222,7 @@
     if (!id) return;
     var again = id === ui.drawer;
     if (!again && !mayLeaveMember()) { ui.holdScroll = true; render(); return; }
+    captureEventEditorDraft(); // The event under the student keeps what was typed.
     if (liveDesk() && !findPerson(id)) {
       ui.knownPeople = ui.knownPeople || {};
       ui.knownPeople[id] = Object.assign(mapMember({ id: id, name: (row && row.getAttribute('data-name')) || 'Student' }), { school: (row && row.getAttribute('data-school')) || '' });
@@ -1762,6 +1775,7 @@
     var looking = liveDesk() && (ui.cmdQuery || '').trim().length > 1 && ui.memberSearchState === 'loading';
     var list = rows.length ? rows.map(findRow).join('')
       : looking ? '<p class="quiet">Looking…</p>'
+      : liveDesk() && (ui.cmdQuery || '').trim() && (ui.liveMembersState === 'error' || ui.memberSearchState === 'error') ? ''
       : '<p class="empty-state"><strong>Nothing matches.</strong> ' + (liveDesk() ? 'Try the last name, a parent’s name, or a phone number.' : 'Try a first name, or a page like Schedule or Pro Shop.') + '</p>';
     // A failed roster or search is not "nothing matches". Say so, and offer the retry. It goes under rows that are already there, so they stay where they are.
     var rosterFailed = (ui.cmdQuery || '').trim() && liveDesk() && ui.liveMembersState === 'error' ? liveRosterStatusHtml()
@@ -4636,7 +4650,7 @@
     return {
       api: uiLib.api, toast: toast, render: render, reload: pullLiveEvents, esc: esc, today: store.today, day: rules.prettyDate,
       event: function (id) { return catalogEvents().filter(function (item) { return item.id === id; })[0]; },
-      closeEditor: function () { ui.eventEditor = ''; ui.eventFocus = ''; ui.eventName = ''; ui.portalTouched = false; render(); },
+      closeEditor: function () { ui.eventTyped = false; ui.eventEditor = ''; ui.eventFocus = ''; ui.eventName = ''; ui.portalTouched = false; render(); },
     };
   }
 
@@ -4716,6 +4730,7 @@
   }
 
   function openEventEditor(id, silent) {
+    ui.eventTyped = false;
     ui.eventEditor = id || 'new';
     ui.portalTouched = false;
     var row = id && id !== 'new' ? catalogEvents().filter(function (item) { return item.id === id; })[0] : null;
@@ -8227,7 +8242,10 @@
         ui.liveEvents = res.body.events;
         ui.payOnlineSchools = res.body.payOnlineSchools || [];
         ui.liveEventsError = '';
-        if (ui.eventWaiting) openEvent(ui.eventWaiting);
+        if (ui.eventWaiting) {
+          openEvent(ui.eventWaiting);
+          if (ui.eventWaiting) { closeEvent(); toast('bad', 'That event did not open. It may be removed, or at a school that is not chosen here.'); return; }
+        }
         render();
       } else if (liveDesk()) {
         ui.liveEventsError = res.offline
@@ -8236,6 +8254,15 @@
         render();
       }
     });
+  }
+
+  /** A link to a class that is not in the list that just came. */
+  function deadClassLink() {
+    if (!ui.classLink || ui.classLink !== ui.classOpen) return;
+    ui.classLink = '';
+    if (classById(ui.classOpen)) return;
+    ui.classOpen = '';
+    toast('bad', 'That class did not open. It may be over, removed, or at a school that is not chosen here.');
   }
 
   function pullLiveSessions(again) {
@@ -8249,7 +8276,7 @@
     var seq = ui.sessionsSeq;
     uiLib.api('/v1/schedule/sessions?from=' + encodeURIComponent(from) + '&through=' + encodeURIComponent(through) + '&to=' + encodeURIComponent(through) + ((store.schoolScope && store.schoolScope !== 'all') ? '&locationId=' + encodeURIComponent(store.schoolScope) : '')).then(function (res) {
       if (seq !== ui.sessionsSeq) return;
-      if (res.ok && res.body && Array.isArray(res.body.sessions)) { ui.liveSessions = res.body.sessions; ui.liveSessionsError = ''; }
+      if (res.ok && res.body && Array.isArray(res.body.sessions)) { ui.liveSessions = res.body.sessions; ui.liveSessionsError = ''; deadClassLink(); }
       else if (again === true && ui.liveSessions) return; // the list on screen stays
       else ui.liveSessionsError = 'Classes did not load.' + (res.offline ? ' The CRM did not answer.' : '');
       ui.holdScroll = true;
@@ -10885,6 +10912,7 @@
       return;
     }
     if (act === 'event-close') {
+      if (!mayLeaveEvent()) return;
       closeEvent();
       ui.holdScroll = true;
       render();
@@ -13086,6 +13114,9 @@
     event.preventDefault();
     if (window.CrmGrowth) window.CrmGrowth.move(event.dataTransfer.getData('text/plain'), col.getAttribute('data-stage'), studioCtx());
   });
+  function inEventForm(el) { return !!ui.eventEditor && !!el && !!el.closest && !!el.closest('[data-event-editor]'); }
+  // Enter in a form of ours never loads the page again. Each form has its own button.
+  document.addEventListener('submit', function (event) { if (event.target && event.target.getAttribute && !event.target.getAttribute('action')) event.preventDefault(); });
   document.getElementById('app').addEventListener('input', function (event) {
     if (noteInput(event.target)) return;
     if (window.CrmMemberInfo && window.CrmMemberInfo.onInput(event.target, ui)) return;
@@ -13229,6 +13260,7 @@
     if (event.target.id === 'msg-body') ui.msgBody = event.target.value;
     if (event.target.id === 'msg-subject') ui.msgSubject = event.target.value;
     if (event.target.id === 'event-name') ui.eventName = event.target.value;
+    if (inEventForm(event.target)) ui.eventTyped = true;
     if (event.target.id === 'desk-initials') deskState().initials = event.target.value;
     if (event.target.id === 'one-title') ui.oneTitle = event.target.value;
     if (event.target.id === 'log-desc') ui.logDesc = event.target.value;
@@ -13324,6 +13356,7 @@
     }));
   }
   document.getElementById('app').addEventListener('change', function (event) {
+    if (inEventForm(event.target)) ui.eventTyped = true;
     if (event.target.id && String(event.target.id).indexOf('hold-') === 0) { paintHoldPreview(); return; }
     if (window.CrmFirstClass && window.CrmFirstClass.onInput(event.target, firstCtx())) return;
     if (event.target.id === 'life-loc') { ui.transferDraft = readTransfer(); ui.transferDraft.planId = ''; ui.holdScroll = true; render(); return; }

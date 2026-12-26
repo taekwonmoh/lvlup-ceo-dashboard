@@ -51,3 +51,46 @@ test('on a phone the Parties page lights More in the bottom bar, not Today', asy
   assert.match(page.html(), /Parties/);
   assert.deepEqual(lit(page.html()), ['more']);
 });
+
+const EVENT = '00000000-0000-4000-8000-0000000000e1';
+
+test('a link to a class or an event that is gone says so and leaves no empty sheet', async () => {
+  for (const [hash, says] of [['#class/00000000-0000-4000-8000-0000000000af', /That class did not open\. It may be over, removed/], ['#event/00000000-0000-4000-8000-0000000000ef', /That event did not open\. It may be removed/]] as const) {
+    const page = await desk(hash);
+    assert.match(page.html(), says);
+    assert.doesNotMatch(page.html(), /roster-sheet|event-sheet/);
+    assert.doesNotMatch(page.where(), /#class\/|#event\//);
+  }
+  const page = await desk('#event/' + EVENT);
+  assert.match(page.html(), /event-sheet/);
+  assert.doesNotMatch(page.html(), /did not open/);
+});
+
+test('an event that was changed and not saved asks before it closes, and Enter in a form never loads the page again', async () => {
+  const page = await desk('#events');
+  page.go('#event/' + EVENT);
+  await page.settle();
+  const asked: string[] = [];
+  let answer = false;
+  (page.context as any).confirm = (words: string) => { asked.push(words); return answer; };
+  page.typeInto('event-blurb', 'Bring a water bottle', {}, '[data-event-editor]');
+  await page.click('event-close');
+  assert.match(page.html(), /event-sheet/);
+  assert.equal(page.leaving(), true, 'the browser asks before a reload');
+  page.back();
+  await page.settle();
+  assert.match(page.html(), /event-sheet/, 'Back asks too');
+  assert.deepEqual(asked, Array(2).fill('Close without saving? What you typed will be gone.'));
+  answer = true;
+  await page.click('event-close');
+  assert.doesNotMatch(page.html(), /event-sheet/);
+  assert.equal(page.leaving(), false);
+  assert.equal(page.submit(), true);
+});
+
+test('a note that was typed and not saved asks before a reload', async () => {
+  const page = await desk('#member/' + ANA);
+  assert.equal(page.leaving(), false);
+  page.typeInto('note-add-body', 'Talk to Pat about the test', { 'data-note-for': ANA });
+  assert.equal(page.leaving(), true);
+});

@@ -143,6 +143,10 @@ export function bootDesk(hash: string, first: Answer, width = 0, clock = '') {
     press(key: string) {
       for (const fn of handlers.keydown || []) fn({ key, target: { tagName: 'INPUT' }, preventDefault() {}, stopPropagation() {} });
     },
+    /** True when the browser would ask before it leaves the page. */
+    leaving() { let asks = false; for (const fn of onWindow.beforeunload || []) fn({ preventDefault() { asks = true; } }); return asks; },
+    /** Enter in a form with no address of its own. True when the page stays. */
+    submit() { let stays = false; for (const fn of handlers.submit || []) fn({ target: { getAttribute: () => null }, preventDefault() { stays = true; } }); return stays; },
     /** Tells the page that another tab changed what this browser saves. */
     otherTab(change: (saved: { getItem: (key: string) => string | null; setItem: (key: string, value: string) => void }) => void) {
       change(context.localStorage as ReturnType<typeof memory>);
@@ -158,9 +162,9 @@ export function bootDesk(hash: string, first: Answer, width = 0, clock = '') {
       for (const kind of ['input', 'change']) for (const fn of handlers[kind] || []) fn({ target: el, preventDefault() {}, stopPropagation() {} });
     },
     /** Types in the box with this id, and leaves the text there to be read. */
-    typeInto(id: string, value: string, attrs: Record<string, string> = {}) {
+    typeInto(id: string, value: string, attrs: Record<string, string> = {}, within = '') {
       fields[id] = value;
-      const el = { id, value, getAttribute: (name: string) => (name === 'id' ? id : attrs[name] ?? null), closest: () => null, matches: () => false, classList: { contains: () => false } };
+      const el = { id, value, getAttribute: (name: string) => (name === 'id' ? id : attrs[name] ?? null), closest: (sel: string) => (within && sel === within ? {} : null), matches: () => false, classList: { contains: () => false } };
       for (const fn of handlers.input || []) fn({ target: el, preventDefault() {}, stopPropagation() {} });
     },
   };
