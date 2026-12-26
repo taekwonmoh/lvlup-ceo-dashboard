@@ -35,6 +35,7 @@
  * path is seat capacity + waitlist + double-book + ownership only.
  */
 import { canSeeLocation, type Actor } from './auth.ts';
+import { bookedAgain, leaveCheckinToStaff } from './booking-again.ts';
 import { platformRoleOf } from './scope.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
@@ -148,7 +149,7 @@ export async function bookClassSeat(pool: SqlPool, actor: Actor | null, body: Re
       // transaction commits, then counts the already-updated seats. Without this
       // lock a plain count-then-insert lets two requests both see the last seat.
       const session = await client.query(
-        `select id, location_id, capacity, waitlist_capacity, status, starts_at,
+        `select id, location_id, capacity, waitlist_capacity, status, starts_at, ends_at,
                 cancel_cutoff_min, book_close_min, book_open_hours
          from class_sessions where id = $1 for update`,
         [sessionId],
@@ -207,6 +208,7 @@ export async function bookClassSeat(pool: SqlPool, actor: Actor | null, body: Re
       if (held.rowCount) {
         throw new CrmError(409, 'already_booked', 'That member is already on this class.');
       }
+      const again = await bookedAgain(client, sessionId, memberId, !staffVisit);
 
       const booked = await client.query(
         `select count(*)::int as n from bookings where session_id = $1 and status = 'booked'`,
@@ -239,6 +241,7 @@ export async function bookClassSeat(pool: SqlPool, actor: Actor | null, body: Re
       if (!row.rowCount) {
         throw new CrmError(409, 'already_booked', 'That member is already on this class.');
       }
+      if (again) await leaveCheckinToStaff(client, String(row.rows[0].id));
       return {
         status: 201,
         body: {
@@ -271,11 +274,15 @@ export async function cancelClassSeat(pool: SqlPool, actor: Actor | null, body: 
   const bookingId = assertUuid(String(body.bookingId || body.booking_id || ''));
   try {
     return await withTx(pool, async (client: Sql) => {
+      // Class row first, then the booking: the order every other booking path locks in.
+      await client.query(`select id from class_sessions where id = (select session_id from bookings where id = $1) for update`, [bookingId]);
       // Lock the booking row so the cancel and the waitlist promotion cannot race
       // a second cancel on the same booking.
       const booking = await client.query(
         `select b.id, b.status, b.session_id, b.member_id, b.kind, m.family_id, s.location_id,
-                s.starts_at, s.cancel_cutoff_min
+                s.starts_at, s.cancel_cutoff_min,
+                (exists (select 1 from attendance a where a.session_id = b.session_id and a.member_id = b.member_id and a.status = 'present')
+                  or exists (select 1 from checkins c where c.class_session_id = b.session_id and c.member_id = b.member_id)) as attended
          from bookings b
          join class_sessions s on s.id = b.session_id
          left join members m on m.id = b.member_id
@@ -288,6 +295,7 @@ export async function cancelClassSeat(pool: SqlPool, actor: Actor | null, body: 
 
       const wasActive = found.status === 'booked' || found.status === 'waitlist';
       const wasBooked = found.status === 'booked';
+      if (wasActive && found.attended === true) throw new CrmError(409, 'already_attended', 'This student was checked in to the class, so it cannot be canceled.');
       if (wasActive) {
         const bookingSettings = await loadSchoolBookingSettings(client, String(found.location_id));
         assertCancelWindow(bookingSettings, sessionWindowFromRow(found), new Date(), actor);
@@ -296,11 +304,11 @@ export async function cancelClassSeat(pool: SqlPool, actor: Actor | null, body: 
         await client.query(`update bookings set status = 'cancelled' where id = $1 and status in ('booked', 'waitlist')`, [bookingId]);
       }
       let promoted: string | null = null;
-      if (wasBooked) {
-        // A confirmed seat opened up: promote the first waitlisted member.
+      if (wasBooked && !(new Date(found.starts_at) <= new Date())) {
+        // A confirmed seat opened up before class: promote the first waitlisted member.
         const seat = await promoteEarliestWaitlist(client, String(found.session_id));
         promoted = seat?.id || null;
-        if (new Date(found.starts_at) > new Date()) await returnSessionCredits(client, [bookingId]);
+        await returnSessionCredits(client, [bookingId]);
       }
       return {
         status: 200,

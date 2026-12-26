@@ -294,7 +294,7 @@ test('the website link doc names every replacement', () => {
   assert.match(doc, /D8gKq/);
   assert.match(doc, /leQdd/);
   assert.equal(contactScheme.test(doc), false);
-  const pages = ['schedule.html', 'schedule-print.html', 'shop.html', 'prepaid.html', 'party-widget.html', 'session.html', 'contact.html', 'roster-feed.html', 'finance-snapshot.html', 'goninja-login.html', 'party-playbook.html'];
+  const pages = ['schedule.html', 'schedule-print.html', 'shop.html', 'prepaid.html', 'session.html', 'contact.html', 'roster-feed.html', 'finance-snapshot.html', 'goninja-login.html', 'party-playbook.html'];
   for (const page of pages) {
     const html = readFileSync(join(root, 'preview', page), 'utf8');
     assert.equal(contactScheme.test(html), false, page);

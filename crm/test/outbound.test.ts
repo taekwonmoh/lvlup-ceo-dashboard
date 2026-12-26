@@ -332,6 +332,11 @@ test('each school has its own from identity and an env override', () => {
     'waunakee', 'eastmad', 'verona', 'deforest', 'goninjaW', 'goninjaV',
   ]);
   assert.equal(emailFromForSchool({}, 'eastmad'), 'LVLUP East Madison <eastmad@mail.lvlupma.com>');
+  // One shared address: a Go Ninja family still sees Go Ninja as the sender.
+  for (const shared of ['LVLUP Martial Arts <hello@example.test>', 'hello@example.test']) {
+    assert.equal(emailFromForSchool({ RESEND_FROM: shared }, 'goninjaW'), 'Go Ninja Waunakee <hello@example.test>');
+    assert.equal(emailFromForSchool({ RESEND_FROM: shared }, 'waunakee'), shared);
+  }
   assert.equal(
     emailFromForSchool({ RESEND_FROM_GONINJAV: 'Go Ninja Verona <verona@mail.goninjama.com>' }, 'goninjaV'),
     'Go Ninja Verona <verona@mail.goninjama.com>',

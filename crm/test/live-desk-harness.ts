@@ -34,13 +34,13 @@ function fits(query: string, width: number) {
   return (!min || width >= Number(min[1])) && (!max || width <= Number(max[1]));
 }
 
-export function bootDesk(hash: string, first: Answer, width = 0) {
+/** `saved` is what this browser already had in localStorage. */
+export function bootDesk(hash: string, first: Answer, width = 0, saved: Record<string, string> = {}) {
   let answer = first;
   const calls: string[] = [];
   /** Form fields a test has filled in, by element id. */
   const fields: Record<string, string> = {};
   const handlers: Record<string, Handler[]> = {};
-  const windowHandlers: Record<string, Handler[]> = {};
   const listen = (type: string, fn: Handler) => { (handlers[type] = handlers[type] || []).push(fn); };
   const node = () => ({
     innerHTML: '', style: {}, addEventListener: listen, setAttribute() {}, getAttribute: () => null,
@@ -50,16 +50,18 @@ export function bootDesk(hash: string, first: Answer, width = 0) {
   const body = node();
   const session = memory();
   session.setItem('test', '1');
+  const kept = memory();
+  for (const [key, value] of Object.entries(saved)) kept.setItem(key, value);
   const context: Record<string, unknown> = {
     console, URL, URLSearchParams, Promise, Intl,
     location: { href: 'https://staff.lvlupma.com/crm/' + hash, pathname: '/crm/', search: '', hash, hostname: 'staff.lvlupma.com', origin: 'https://staff.lvlupma.com' },
     history: { replaceState() {}, pushState() {} },
     navigator: { userAgent: 'test', clipboard: null },
     sessionStorage: session,
-    localStorage: memory(),
+    localStorage: kept,
     matchMedia: (query: string) => ({ matches: width > 0 && fits(query, width), addEventListener() {}, addListener() {} }),
     innerWidth: width || 1280, innerHeight: 900, scrollY: 0, scrollTo() {},
-    addEventListener: (type: string, fn: Handler) => { (windowHandlers[type] = windowHandlers[type] || []).push(fn); }, removeEventListener() {},
+    addEventListener: (type: string, fn: Handler) => listen('window ' + type, fn), removeEventListener() {},
     setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
     requestAnimationFrame: () => 0,
     document: {
@@ -102,6 +104,8 @@ export function bootDesk(hash: string, first: Answer, width = 0) {
     total: () => calls.length,
     paths: () => calls.slice(),
     answerWith(next: Answer) { answer = next; },
+    /** An event of the document, or of the window as 'window popstate'. */
+    fire(type: string, event: Record<string, unknown> = {}) { let on = true; for (const fn of handlers[type] || []) if (on) fn({ preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() { on = false; }, ...event } as any); },
     async settle() { for (let i = 0; i < 400; i += 1) await new Promise((resolve) => setImmediate(resolve)); },
     click(act: string, attrs: Record<string, string> = {}) {
       const el = { getAttribute: (name: string) => (name === 'data-act' ? act : attrs[name] ?? null), closest: (_sel: string): unknown => null, classList: { contains: () => false } };
@@ -111,7 +115,7 @@ export function bootDesk(hash: string, first: Answer, width = 0) {
     /** Tells the page that another tab changed what this browser saves. */
     otherTab(change: (saved: { getItem: (key: string) => string | null; setItem: (key: string, value: string) => void }) => void) {
       change(context.localStorage as ReturnType<typeof memory>);
-      for (const fn of windowHandlers.storage || []) fn({});
+      for (const fn of handlers['window storage'] || []) fn({});
     },
     /** Types in a box, flips a switch (boolean), or picks from a list. */
     type(act: string, attrs: Record<string, string>, value: string | boolean) {

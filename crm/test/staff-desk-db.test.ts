@@ -72,9 +72,10 @@ before(async () => {
   await pool.query(
     `insert into holds (membership_id, start_on, end_on, status, reason) values ($1, $2::date - 5, $2::date + 20, 'active', 'injury')`, [uuid(102), today],
   );
+  // Today's class lasts until midnight: one that is over cannot be booked, and these tests also run in the evening.
   await pool.query(
     `insert into class_sessions (id, location_id, title, starts_at, ends_at, capacity, waitlist_capacity, status) values
-       ($1, 'waunakee', 'Color belts', ($3::date + time '17:00') at time zone 'America/Chicago', ($3::date + time '17:45') at time zone 'America/Chicago', 12, 2, 'scheduled'),
+       ($1, 'waunakee', 'Color belts', ($3::date + time '17:00') at time zone 'America/Chicago', ($3::date + time '23:59:59') at time zone 'America/Chicago', 12, 2, 'scheduled'),
        ($2, 'waunakee', 'Small class', ($3::date + 1 + time '17:00') at time zone 'America/Chicago', ($3::date + 1 + time '17:45') at time zone 'America/Chicago', 8, 1, 'scheduled')`,
     [CLASS_NOW, CLASS_LATER, today],
   );

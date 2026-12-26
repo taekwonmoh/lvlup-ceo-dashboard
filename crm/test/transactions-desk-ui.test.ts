@@ -33,7 +33,8 @@ function boot(file: string, name: string, answer: (path: string, options: any) =
   const settle = () => new Promise(resolve => setImmediate(resolve));
   const press = async (act: string, attrs: Record<string, string> = {}) => { root[name].handle(act, { getAttribute: (key: string) => attrs[key] ?? null }, ctx); await settle(); };
   const show = async (fn: string, ...args: unknown[]) => { root[name][fn](ctx, ...args); await settle(); return String(root[name][fn](ctx, ...args)); };
-  return { show, press, calls, toasts, fields, changed };
+  const refund = (about: object): Promise<string> => root[name].openRefund(ctx, about);
+  return { show, press, calls, toasts, fields, changed, refund };
 }
 
 const ok = (body: unknown) => ({ ok: true, status: 200, body });
@@ -469,4 +470,25 @@ test('any payment can be emailed again: to the email on file, or to one staff ty
   assert.equal(new Set(sent.map(call => call.body.sendKey)).size, 1, 'one press of Email receipt is one receipt, even after a dropped answer');
   await page.press('tx-receipt-close');
   assert.equal(await page.show('dialog'), '');
+});
+
+test('the refund window opens from another page with the amount and the reason filled in', async () => {
+  const about = { paymentRef: ROW.paymentRef, invoiceNumber: 'pos1', locationId: 'goninjaW', amountCents: 1500, reason: 'Party canceled' };
+  const open = async (row: object, more = {}) => {
+    const page = desk(() => null, { ...ROW, ...row });
+    const problem = await page.refund({ ...about, ...more });
+    return { page, problem, html: await page.show('dialog') };
+  };
+  const good = await open({});
+  assert.equal(good.problem, '');
+  assert.match(good.html, /value="15\.00"/);
+  assert.match(good.html, /Party canceled/);
+  assert.match(good.page.calls[0].path, /q=pos1/);
+  assert.match(good.page.calls[0].path, /locationId=goninjaW/);
+  assert.match((await open({}, { amountCents: 99999 })).html, /value="21\.10"/);
+  assert.match((await open({ paymentRef: 'another' })).problem, /was not found in the payment history/);
+  assert.match((await open({ canRefund: false, waitingCents: 100 })).problem, /no clear answer yet/);
+  const refused = await open({ canRefund: false });
+  assert.match(refused.problem, /cannot be refunded here/);
+  assert.equal(refused.html, '');
 });

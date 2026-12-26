@@ -142,7 +142,7 @@ test('a later cancel date bills until then, and the morning job ends it', async 
   assert.equal(w.charges.length, 1);
   w.at(plus(40));
   const jobs = await runDailyJobs(w.pool as any, ENV as any, w.deps());
-  assert.deepEqual(jobs.map(job => [job.job, job.status]), [['transfers', 'done'], ['cancellations', 'done'], ['holds', 'done'], ['desk_bills', 'done'], ['billing', 'done'], ['payment_sweep', 'done'], ['event_orders', 'done'], ['refund_sweep', 'done'], ['sale_receipts', 'done'], ['returns_check', 'done'], ['removed_cards', 'done'], ['shop_stock', 'done']]);
+  assert.deepEqual(jobs.map(job => [job.job, job.status]), [['transfers', 'done'], ['cancellations', 'done'], ['holds', 'done'], ['desk_bills', 'done'], ['billing', 'done'], ['payment_sweep', 'done'], ['event_orders', 'done'], ['party_orders', 'done'], ['refund_sweep', 'done'], ['sale_receipts', 'done'], ['returns_check', 'done'], ['removed_cards', 'done'], ['shop_stock', 'done']]);
   assert.deepEqual([await student(kid), (await membership(kid)).status, (await schedule(kid)).status, w.charges.length], ['cancelled', 'cancelled', 'cancelled', 1]);
   assert.equal((await w.one(`select actor_email from audit_log where action = 'cancel_executed'`)).actor_email, 'system:daily-jobs');
 });
@@ -365,10 +365,10 @@ test('a failed step does not stop the others, and running again picks up only wh
   await w.kid();
   const broken = { query: async (sql: string, params: any) => { if (/coalesce\(f\.auto_resume/.test(sql)) throw new Error('holds broke'); return w.pool.query(sql, params); }, connect: () => w.pool.connect() };
   const first = await runDailyJobs(broken as any, ENV as any, w.deps({ budgetMs: 0 }));
-  assert.deepEqual(first.map(job => job.status), ['done', 'done', 'failed', 'done', 'partial', 'done', 'done', 'done', 'done', 'done', 'done', 'done']);
+  assert.deepEqual(first.map(job => job.status), ['done', 'done', 'failed', 'done', 'partial', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done']);
   assert.deepEqual([w.charges.length, first[4].detail.leftoverCount], [0, 2]);
   const second = await runDailyJobs(w.pool as any, ENV as any, w.deps());
-  assert.deepEqual(second.map(job => job.status), ['already_done', 'already_done', 'done', 'already_done', 'done', 'already_done', 'already_done', 'already_done', 'already_done', 'already_done', 'already_done', 'already_done']);
+  assert.deepEqual(second.map(job => job.status), ['already_done', 'already_done', 'done', 'already_done', 'done', 'already_done', 'already_done', 'already_done', 'already_done', 'already_done', 'already_done', 'already_done', 'already_done']);
   assert.equal(w.charges.length, 2);
   const third = await runDailyJobs(w.pool as any, ENV as any, w.deps());
   assert.ok(third.every(job => job.status === 'already_done'));

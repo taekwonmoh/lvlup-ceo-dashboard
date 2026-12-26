@@ -235,10 +235,12 @@ test('a stage change the server refused is not reported as done', async () => {
 
 test('each page asks for the same thing once', async () => {
   for (const hash of ['#today', '#members', '#leads', '#radar', '#door', '#map', '#funnel', '#testing', '#messages']) {
-    const page = await desk(hash);
-    const seen = page.paths();
+    // The party board is asked once for each Go Ninja location.
+    const boards: string[] = [];
+    const page = await desk(hash, (call, query) => { if (call.path === '/v1/parties/board') boards.push(String(query.get('locationId'))); return undefined; });
+    const seen = page.paths().filter(path => path !== '/v1/parties/board');
     const twice = [...new Set(seen.filter((path, i) => seen.indexOf(path) !== i))];
-    assert.deepEqual(twice, [], hash);
+    assert.deepEqual([twice, new Set(boards).size], [[], boards.length], hash);
   }
 });
 

@@ -1,10 +1,12 @@
 /**
  * Automations and family messaging routes. Delivery stays off.
  */
-import type { Actor } from './auth.ts';
+import { canSeeLocation, type Actor } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { platformRoleOf } from './scope.ts';
 import { AUTOMATION_CATALOG } from './automation-catalog.ts';
+import { readSide, SIDE_LOCATIONS, type Side } from './brand-side.ts';
+import { sideView, unfiledOnSide } from './conversations.ts';
 import { familyMarketingOptIn } from './automation-run.ts';
 import { REVIEW_URL, saveReviewLink } from './review-link.ts';
 import { threadDestinations } from './staff-messages.ts';
@@ -459,10 +461,13 @@ function previewOf(value: unknown, max = 140): string {
  * timestamp cursor. Staff-only; an owner sees every school, other staff see their own
  * locations. A row with no location is for an owner, or staff who have every school. A
  * student at a school the reader does not have is not named: the phone or email shows.
+ * With `side`, only that brand's schools, and the texts with no school sent to its number.
  * Reading only — no send path here.
  */
 async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams) {
-  const role = messageScope(actor);
+  const side = readSide(search);
+  const on = side ? sideView(actor, side, search.get('locationId')) : null;
+  const role = on ? 'side' : messageScope(actor);
   const channel = search.get('channel') || '';
   if (channel && channel !== 'email' && channel !== 'sms') {
     throw new CrmError(400, 'bad_channel', 'Channel must be email or sms.');
@@ -471,7 +476,7 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
   if (direction && direction !== 'sent' && direction !== 'received') {
     throw new CrmError(400, 'bad_direction', 'Direction must be sent or received.');
   }
-  const locationId = search.get('locationId') || '';
+  const locationId = on ? on.one : search.get('locationId') || '';
   if (locationId) canSchool(actor, assertLocationId(locationId));
   const before = search.get('before') || '';
   if (before && Number.isNaN(Date.parse(before))) {
@@ -534,7 +539,7 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          i.location_id,
          i.from_address
        from inbound_messages i
-       where ($1 = 'owner' or i.location_id = any($2::text[]))
+       where ($1 = 'owner' or i.location_id = any($2::text[]) or ${unfiledOnSide('i', '$8')})
        union all
        select
          'out:' || o.id::text,
@@ -562,7 +567,7 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
        and ($7 = '' or h.location_id = $7)
      order by h.at desc
      limit $6`,
-    [role, actor.locationIds, channel, direction, before, limit + 1, locationId],
+    [role, on ? on.allowed : actor.locationIds, channel, direction, before, limit + 1, locationId, on ? on.mark : ''],
   );
 
   const hasMore = rows.rows.length > limit;
@@ -589,6 +594,33 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
   });
   const nextBefore = hasMore ? page[page.length - 1].at : null;
   return { status: 200, body: { sent: false, items, nextBefore } };
+}
+
+/**
+ * Unread messages, one number for each side. `count` is for the side that was asked, at one
+ * school when the page names one. `both` is what a page with no side shows. It can be more than
+ * the two together, because an email with no school does not say which brand it was for.
+ */
+async function unreadBySide(pool: Pool, actor: Actor, search: URLSearchParams) {
+  const side = readSide(search)!;
+  const asked = sideView(actor, side, search.get('locationId'));
+  // A login with nothing on a side has no messages there.
+  const of = (which: Side) => SIDE_LOCATIONS[which].some(id => canSeeLocation(actor, id)) ? sideView(actor, which) : { allowed: [], mark: '' };
+  const [lvlup, goninja] = [of('lvlup'), of('goninja')];
+  const on = (schools: string, mark: string) => `(w.location_id = any(${schools}::text[]) or ${unfiledOnSide('w', mark)})`;
+  const row = (await pool.query(
+    `select coalesce(sum(n) filter (where ${on('$3', '$4')}), 0)::int as count,
+            coalesce(sum(n) filter (where ${on('$5', '$6')}), 0)::int as lvlup,
+            coalesce(sum(n) filter (where ${on('$7', '$8')}), 0)::int as goninja,
+            coalesce(sum(n) filter (where $1 = 'owner' or w.location_id = any($2::text[])), 0)::int as "both"
+       from (
+         select location_id, 'thread' as channel, '' as body, staff_unread_count as n from message_threads where status = 'open'
+         union all
+         select location_id, channel, body, 1 from inbound_messages where read_at is null
+       ) w`,
+    [messageScope(actor), actor.locationIds, asked.one ? [asked.one] : asked.allowed, asked.mark, lvlup.allowed, lvlup.mark, goninja.allowed, goninja.mark],
+  )).rows[0];
+  return { status: 200, body: { count: row.count, side: 'staff', sides: { lvlup: row.lvlup, goninja: row.goninja, both: row.both } } };
 }
 
 export async function handleComms(input: {
@@ -710,6 +742,7 @@ export async function handleComms(input: {
       return { status: 200, body: { count: rows.rows[0].count, side: 'family' } };
     }
     const scope = messageScope(actor);
+    if (readSide(search)) return unreadBySide(pool, actor, search);
     const rows = await pool.query(
       `select (select coalesce(sum(staff_unread_count), 0) from message_threads
                 where status = 'open' and ($1 = 'owner' or location_id = any($2::text[])))::int
@@ -749,8 +782,10 @@ export async function handleComms(input: {
       );
       return { status: 200, body: { threads: rows.rows } };
     }
-    const scope = staffRole(actor);
-    const locationId = search.get('locationId') || '';
+    const side = readSide(search);
+    const on = side ? sideView(actor, side, search.get('locationId')) : null;
+    const scope = on ? 'side' : staffRole(actor);
+    const locationId = on ? on.one : search.get('locationId') || '';
     if (locationId) canSchool(actor, locationId);
     const rows = await pool.query(
       `select t.*, f.display_name as family_name
@@ -760,7 +795,7 @@ export async function handleComms(input: {
          and ($3 = '' or t.location_id = $3)
          and ($4 = '' or t.status = $4)
        order by coalesce(t.last_message_at, t.created_at) desc`,
-      [scope, actor.locationIds, locationId, status],
+      [scope, on ? on.allowed : actor.locationIds, locationId, status],
     );
     return { status: 200, body: { threads: rows.rows } };
   }

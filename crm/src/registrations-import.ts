@@ -2987,7 +2987,11 @@ export function statementsFor(plan: RegistrationPlan, diff: RegistrationDiff): S
         and (s.desk_edited_at is not null or to_char(s.starts_at at time zone 'America/Chicago', 'HH24:MI') = $14)
       on conflict (gymdesk_ref) where gymdesk_ref is not null
       do update set session_id = excluded.session_id,
-        status = case when bookings.cancelled_with_class is not null then bookings.status else excluded.status end, booked_at = excluded.booked_at,
+        status = case when bookings.cancelled_with_class is not null or (bookings.status = 'no_show' and bookings.auto_checkin_at is not null and bookings.session_id = excluded.session_id)
+          then bookings.status else excluded.status end, booked_at = excluded.booked_at,
+        -- A seat moved to another class is a new question: did the student come to that one?
+        auto_checkin_at = case when bookings.session_id = excluded.session_id then bookings.auto_checkin_at end,
+        auto_checkin_note = case when bookings.session_id = excluded.session_id then bookings.auto_checkin_note end,
         recurrence_group = excluded.recurrence_group, import_batch = excluded.import_batch`,
       params: [row.locationId, row.sessionRef, row.kind, row.memberId, lead.direct, lead.key, row.status, row.ref, row.bookedAt, row.recurrenceGroup, batch, row.memberKey || '', row.occurrenceOn, row.startLocal],
     });

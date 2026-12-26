@@ -26,6 +26,7 @@ import type { Actor } from './auth.ts';
 import { canSeeLocation } from './auth.ts';
 import { CrmError } from './errors.ts';
 import { chicagoToday } from './dates.ts';
+import { guardPagePickup } from './gn-kids.ts';
 import { beltFromText, currentBelt, programHint, promoteMember, sameBelt } from './promote.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { rankById } from './ranks.ts';
@@ -365,6 +366,7 @@ export async function applyRealProfileEdit(input: {
       }
       if (hasContacts && contacts) {
         // Replace this member's emergency contacts.
+        await guardPagePickup(tx, input.actor, String(row.family_id), contacts.filter(c => c.kind === 'pickup').map(c => ({ name: `${c.firstName} ${c.lastName}`, memberId })));
         await tx.query(`delete from member_contacts where member_id = $1 and added_by is null`, [memberId]);
         for (let i = 0; i < contacts.length; i++) {
           const c = contacts[i];

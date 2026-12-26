@@ -299,6 +299,28 @@
       (memberRows.length > 12 ? '<p class="meta">Older payments are in Billing, under Transactions.</p>' : '');
   }
 
+  /**
+   * The same refund window, opened from another page for one payment. about: { paymentRef,
+   * invoiceNumber, locationId, amountCents, reason }. The row is read from the payment history, so
+   * what may be given back is always what the server says. Resolves to '' or to what went wrong.
+   */
+  function openRefund(ctx, about) {
+    var params = new URLSearchParams();
+    params.set('q', about.invoiceNumber || '');
+    if (SCHOOLS.indexOf(about.locationId) >= 0) params.set('locationId', about.locationId);
+    params.set('limit', String(PAGE));
+    params.set('offset', '0');
+    return ctx.api('/v1/billing/transactions?' + params.toString()).then(function (res) {
+      if (!res || !res.ok || !res.body || !Array.isArray(res.body.transactions)) return messageOf(res, 'The payment did not load. Try again.');
+      var row = res.body.transactions.filter(function (item) { return item.paymentRef === about.paymentRef && item.type === 'payment'; })[0];
+      if (!row) return 'This payment was not found in the payment history. Look for it in Billing, under Transactions.';
+      if (!row.canRefund) return row.waitingCents ? 'A refund of this payment has no clear answer yet. It is in Billing, under Charges to check.' : 'This payment cannot be refunded here. Look at it in Billing, under Transactions.';
+      refund = { row: row, key: newKey(), step: 'edit', amount: dollars(Math.min(about.amountCents, row.refundableCents)), reason: about.reason || '', message: '', busy: false };
+      ctx.render();
+      return '';
+    });
+  }
+
   /** Drawn on every staff page, after the page itself. */
   function dialog(ctx) {
     // A charge may be taken on another page, so the list is read again on the way back.
@@ -542,5 +564,5 @@
     return false;
   }
 
-  root.CrmTransactions = { page: page, memberHtml: memberHtml, dialog: dialog, controlsHtml: controlsHtml, handle: handle };
+  root.CrmTransactions = { page: page, memberHtml: memberHtml, dialog: dialog, openRefund: openRefund, controlsHtml: controlsHtml, handle: handle };
 })(typeof globalThis !== 'undefined' ? globalThis : window);
