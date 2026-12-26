@@ -86,7 +86,7 @@
     var words = '<b>' + s.taken + ' of ' + s.spots + '</b> kids';
     return '<div class="gn-spots-shown">' + (fixed ? '<span class="gn-spots still">' + words + '</span>'
       : '<button type="button" class="gn-spots" id="cd-n-' + key + '" data-act="cd-spots" data-key="' + key + '" data-id="' + s.id + '" aria-label="' + s.taken + ' of ' + s.spots + ' kids. Change the number of spots for ' + esc(ctx, s.name + ', ' + dates(s)) + '"><span>' + words + '</span><span class="gn-change">Change</span></button>') +
-      bar + wordsHtml(ctx, s) + (box && box.done ? '<p class="gn-done" role="status">' + ctx.icon('check') + '<span>' + esc(ctx, box.done) + '</span></p>' : '') + '</div>';
+      bar + wordsHtml(ctx, s) + (booking(ctx) ? desk().keptHtml(s) : '') + (box && box.done ? '<p class="gn-done" role="status">' + ctx.icon('check') + '<span>' + esc(ctx, box.done) + '</span></p>' : '') + '</div>';
   }
   function changed(change) { return 'Changed from ' + change.from + ' to ' + change.to + ' by ' + change.by + ', ' + kit().clockOf(change.at) + '.'; }
   function sessionOf(ctx, id) {
@@ -152,7 +152,7 @@
   function nightList(ctx, sessions, openId) {
     var both = ctx.locations.length > 1;
     return '<section class="gn-card gn-next"><h2>' + (sessions.length > 1 ? 'All dates' : 'Dates') + '</h2><ul class="gn-dates">' + sessions.map(function (s) {
-      return '<li class="' + (s.id === openId ? 'on' : '') + '"><div class="gn-date">' + titleButton(ctx, s, dates(s), s.id === openId) + '<span class="gn-quiet">' + times(s) + (both ? ' · ' + ctx.side.name(s.locationId) : '') + '</span></div>' + site(ctx, s) + spotsHtml(ctx, s, 'l') + '</li>';
+      return '<li class="' + (s.id === openId ? 'on' : '') + '"><div class="gn-date">' + titleButton(ctx, s, dates(s), s.id === openId) + '<span class="gn-quiet">' + times(s) + (both ? ' · ' + ctx.side.name(s.locationId) : '') + '</span>' + site(ctx, s) + '</div>' + spotsHtml(ctx, s, 'l') + '</li>';
     }).join('') + '</ul></section>';
   }
 
@@ -208,6 +208,7 @@
     if (paid.how === 'card' && desk()) return desk().paidHtml(ctx, row);
     return '<span>' + (PAID_WORDS[paid.how] || 'Not paid yet') + (paid.cents != null && paid.how !== 'not_paid' ? ', ' + ctx.money(paid.cents) : '') + '</span>' + (paid.note ? '<span class="gn-quiet">' + esc(ctx, paid.note) + '</span>' : '');
   }
+  function asksHtml(ctx, row) { return row.payment && row.payment.asked ? '<span class="gn-tag warn">' + ctx.icon('alert') + 'Asks to move</span>' : ''; }
   function childActs(ctx, body, row, table) {
     var name = '<span class="gn-sr"> ' + esc(ctx, kit().fullName(row.kid)) + '</span>';
     return '<span class="gn-acts">' + kit().sameButton(ctx, row.kid, body.may, row.spotId) + (body.may.facts ? kit().button(ctx, 'cd-facts', 'Edit' + name, { id: 'cd-facts-' + row.spotId, 'data-id': row.spotId }, 'textbtn') : '') +
@@ -226,7 +227,7 @@
     var heads = ['Child', 'Getting here', 'Who can pick up', 'Allergies and medical', 'Waiver'].concat(paid ? ['Paid'] : [], visits ? ['Check in'] : []);
     return '<div class="gn-table-wrap"><table class="gn-table" role="table"><thead role="rowgroup"><tr role="row">' + heads.map(function (head) { return '<th role="columnheader" scope="col">' + head + '</th>'; }).join('') + '</tr></thead><tbody role="rowgroup">' + body.kids.map(function (row) {
       var kid = row.kid;
-      return '<tr role="row"' + (more[row.spotId] ? ' class="open"' : '') + '><td role="cell" class="who"><div>' + nameHtml(ctx, kid) + '<span class="gn-quiet">' + (kid.age != null ? 'Age ' + esc(ctx, kid.age) : 'Age: ' + k.NOTHING) + '</span>' + k.noteHtml(ctx, kid) + childActs(ctx, body, row, true) + '</div></td>' +
+      return '<tr role="row"' + (more[row.spotId] ? ' class="open"' : '') + '><td role="cell" class="who"><div>' + nameHtml(ctx, kid) + '<span class="gn-quiet">' + (kid.age != null ? 'Age ' + esc(ctx, kid.age) : 'Age: ' + k.NOTHING) + '</span>' + k.noteHtml(ctx, kid) + asksHtml(ctx, row) + childActs(ctx, body, row, true) + '</div></td>' +
         cell('Getting here', (row.arrives || kid.arrives ? esc(ctx, row.arrives || kid.arrives) : '<span class="gn-missing">Not set yet</span>') + (row.note ? '<span class="gn-quiet">' + esc(ctx, row.note) + '</span>' : ''), 'wide') +
         cell('Who can pick up', k.pickupHtml(ctx, kid, true), 'wide') + cell('Allergies and medical', k.allergyHtml(ctx, kid, true), 'care') + cell('Waiver', waiverHtml(ctx, kid, true), 'extra') + (paid ? cell('Paid', paidHtml(ctx, row), 'extra') : '') +
         (visits ? '<td role="cell" class="act"><div>' + k.visitHtml(ctx, kid, how(ctx, body, row)) + '</div></td>' : '') + '</tr>';
@@ -236,7 +237,7 @@
     var k = kit();
     return '<ul class="gn-rows">' + body.kids.map(function (row) {
       var kid = row.kid;
-      return '<li><div class="gn-row-words"><strong class="gn-name"' + k.foundId(kid) + '>' + esc(ctx, k.titled(kid)) + '</strong>' + k.pickupHtml(ctx, kid) + k.allergyHtml(ctx, kid) + k.noteHtml(ctx, kid) + '<span class="gn-line">' + waiverHtml(ctx, kid) + (row.paid ? '<span class="gn-quiet">' + (PAID_WORDS[row.paid.how] || 'Not paid yet') + (row.paid.cents != null && row.paid.how !== 'not_paid' ? ', ' + ctx.money(row.paid.cents) : '') + '</span>' : '') + (row.payment && row.payment.asked ? '<span class="gn-tag warn">' + ctx.icon('alert') + 'Asks to move</span>' : '') + '</span>' +
+      return '<li><div class="gn-row-words"><strong class="gn-name"' + k.foundId(kid) + '>' + esc(ctx, k.titled(kid)) + '</strong>' + k.pickupHtml(ctx, kid) + k.allergyHtml(ctx, kid) + k.noteHtml(ctx, kid) + '<span class="gn-line">' + waiverHtml(ctx, kid) + (row.paid ? '<span class="gn-quiet">' + (PAID_WORDS[row.paid.how] || 'Not paid yet') + (row.paid.cents != null && row.paid.how !== 'not_paid' ? ', ' + ctx.money(row.paid.cents) : '') + '</span>' : '') + asksHtml(ctx, row) + '</span>' +
         (row.note ? '<span class="gn-quiet">' + esc(ctx, row.note) + '</span>' : '') + childActs(ctx, body, row) + '</div>' + k.visitHtml(ctx, kid, how(ctx, body, row)) + '</li>';
     }).join('') + '</ul>';
   }

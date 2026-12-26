@@ -7,7 +7,7 @@
   var SAVED = 'campPay';
   var CHECKING = 'This payment is being checked. Do not charge again.';
   var UNREACHED = 'We could not reach the CRM to see if this payment went through. Do not charge again yet.';
-  var KINDS = [['summer_week', 'Camp weeks'], ['no_school_day', 'No-school days'], ['parent_night_out', 'Parent Night Out']];
+  var KINDS = [['summer_week', 'Camp weeks'], ['no_school_day', 'No-school days'], ['parent_night_out', 'Night Out']];
   var B = null;    // the booking on this page. It stays while somebody looks at another page
   var timer = 0;
 
@@ -126,7 +126,6 @@
     return '<section class="gn-card">' + head + who + datesHtml(ctx, kid) + (kid.found && !kid.more ? k.button(ctx, 'gc-more', 'Add an allergy or a pickup person', { 'data-ref': kid.ref }, 'textbtn') : '<h3>Allergies and pickup</h3><p class="gn-quiet">' + (kid.found ? 'What is on file stays. This is added.' : 'No time on the phone? Leave it empty. The family gets a private page for it, and the list says “' + k.NOTHING + '” until then.') + '</p>' + care) + '</section>';
   }
   function datesHtml(ctx, kid) {
-    if (!B.place) return '<p class="gn-quiet">Choose the location first. Then the dates show here.</p>';
     var row = camps().data(ctx);
     if (!row.body) return row.state === 'error' ? kit().errorHtml(ctx, row.message, 'cd-retry') : '<p class="quiet" role="status">Loading the dates.</p>';
     var kinds = KINDS.filter(function (kind) { return desk().datesOf(ctx, B.place, kind[0]).length; });
@@ -146,11 +145,11 @@
   function specialHtml(ctx) {
     var may = (desk().bodyOf(ctx, B.place) || { may: {} }).may;
     var s = B.special;
-    if (!s) return kit().button(ctx, 'gc-special', 'Give a special price', { id: 'gc-special', disabled: B.busy || !B.place }, 'textbtn');
-    return '<div class="gn-special"><div class="gn-prog-head"><h3>Special price</h3>' + kit().button(ctx, 'gc-special-off', 'Take it away', { disabled: B.busy }, 'textbtn') + '</div>' +
+    if (!s) return '<h2>Did we promise another price?</h2>' + kit().button(ctx, 'gc-special', 'Give a special price', { id: 'gc-special', disabled: B.busy }, 'textbtn');
+    return '<div class="gn-special"><div class="gn-prog-head"><h2>Special price</h2>' + kit().button(ctx, 'gc-special-off', 'Take it away', { disabled: B.busy }, 'textbtn') + '</div>' +
       (may.special ? '<div class="gn-seg" role="group" aria-label="Kind of price"><button type="button" data-act="gc-how" data-how="percent" class="' + (s.how === 'percent' ? 'on' : '') + '" aria-pressed="' + (s.how === 'percent') + '">Percent off</button><button type="button" data-act="gc-how" data-how="cents" class="' + (s.how === 'cents' ? 'on' : '') + '" aria-pressed="' + (s.how === 'cents') + '">Dollars for each date</button></div>' : '') +
-      '<div class="gn-two">' + (s.how === 'cents' ? box(ctx, 's-dollars', 'Dollars', s.dollars, ' type="text" inputmode="decimal" maxlength="9"') : box(ctx, 's-percent', 'Percent off the full price', s.percent, ' type="text" inputmode="numeric" maxlength="2"')) + '</div>' +
-      box(ctx, 's-reason', 'Why?', s.reason, ' maxlength="200" placeholder="Emailed us on Dec 28"') + '<p class="gn-quiet">' + (may.special ? 'It replaces the early price, for every child and date in this payment.' : 'You can give an early price to a family who asked for it in time, like 10% for an email by Dec 31. An owner or a manager gives any other price.') + ' The reason is kept with the booking.</p></div>';
+      '<div class="gn-two">' + (s.how === 'cents' ? box(ctx, 's-dollars', 'Dollars', s.dollars, ' type="text" inputmode="decimal" maxlength="9"') : box(ctx, 's-percent', 'Percent off', s.percent, ' type="text" inputmode="numeric" maxlength="2"')) + '</div>' +
+      box(ctx, 's-reason', 'Why?', s.reason, ' maxlength="200" placeholder="Emailed us on Dec 28"') + '<p class="gn-quiet">' + (may.special ? 'It comes off the full price and replaces the early price, for every child and date in this payment.' : 'You can give an early price to a family who asked for it in time, like 10% for an email by Dec 31. An owner or a manager gives any other price.') + ' The reason is kept with the booking.</p></div>';
   }
   function priceHtml(ctx) {
     var q = B.quote;
@@ -189,14 +188,15 @@
     var ids = desk().places(ctx);
     var first = B.place ? desk().data(ctx, B.place).body : null;
     if (first && !first.may.book) return back + '<div class="gn-empty"><p><strong>Your login cannot take a card.</strong></p><p>An owner can turn that on in Settings, Staff access.</p></div>';
+    var title = '<div class="gn-head"><div><h1>Book for a caller</h1><p class="lede">' + (B.place ? 'Go Ninja ' + ctx.side.name(B.place) : 'A family on the phone pays by card') + '</p></div>' + (dirty() ? '<div class="gn-head-acts">' + k.button(ctx, 'gc-another', 'Start over', { disabled: B.busy }, 'big') + '</div>' : '') + '</div>';
+    var where = ids.length > 1 ? '<section class="gn-card"><h2>Which location?</h2><div class="gn-seg wide" role="group" aria-label="Location">' + ids.map(function (id) { return '<button type="button" id="gc-place-' + id + '" data-act="gc-place" data-id="' + id + '" class="' + (id === B.place ? 'on' : '') + '" aria-pressed="' + (id === B.place) + '"' + (B.busy ? ' disabled' : '') + '>' + ctx.side.name(id) + '</button>'; }).join('') + '</div></section>' : '';
+    if (!B.place) return back + title + where;
     var ready = B.quote && !B.pricing && !B.busy && payCfg(ctx) && (payCfg(ctx).body || {}).ready;
-    return back + '<div class="gn-head"><div><h1>Book for a caller</h1><p class="lede">' + (B.place ? 'Go Ninja ' + ctx.side.name(B.place) : 'A family on the phone pays by card') + '</p></div></div>' +
-      '<div class="gn-book gn-form"><div>' +
-      (ids.length > 1 ? '<section class="gn-card"><h2>Which location?</h2>' + wrong(ctx, 'gc-place') + '<div class="gn-seg wide" role="group" aria-label="Location">' + ids.map(function (id) { return '<button type="button" id="gc-place-' + id + '" data-act="gc-place" data-id="' + id + '" class="' + (id === B.place ? 'on' : '') + '" aria-pressed="' + (id === B.place) + '"' + (B.busy ? ' disabled' : '') + '>' + ctx.side.name(id) + '</button>'; }).join('') + '</div></section>' : '') +
+    return back + title + '<div class="gn-book gn-form"><div>' + where +
       B.kids.map(function (kid, n) { return kidHtml(ctx, kid, n); }).join('') + (B.kids.length < 6 ? k.button(ctx, 'gc-add', 'Add another child', { id: 'gc-add', disabled: B.busy }, 'big gn-add') : '') +
-      '<section class="gn-card"><h2>Who is calling?</h2>' + box(ctx, 'b-name', 'Parent’s name', B.buyer.name) + '<div class="gn-two">' + box(ctx, 'b-phone', 'Phone', B.buyer.phone, ' type="tel" inputmode="tel" maxlength="30"') + box(ctx, 'b-email', 'Email', B.buyer.email, ' type="email" inputmode="email" maxlength="120"') + '</div><p class="gn-quiet">No email? Type contact@letsgoninja.com. A child in After School gets that price by itself.</p></section>' +
-      '</div><aside class="gn-card gn-pay-card"><h2>Price and payment</h2><div aria-live="polite">' + priceHtml(ctx) + '</div>' + specialHtml(ctx) +
-      '<div class="gn-rule"><strong>Tell the family</strong>' + ctx.esc(first ? first.refundWords : 'When they get money back. It shows here after you choose the location.') + '</div>' + tick(ctx, 'told', B.told, 'I told them, and they agree.') + cardHtml(ctx) +
+      '<section class="gn-card"><h2>Who is calling?</h2>' + box(ctx, 'b-name', 'Parent’s name', B.buyer.name) + '<div class="gn-two">' + box(ctx, 'b-phone', 'Phone', B.buyer.phone, ' type="tel" inputmode="tel" maxlength="30"') + box(ctx, 'b-email', 'Email', B.buyer.email, ' type="email" inputmode="email" maxlength="120"') + '</div><p class="gn-quiet">No email? Type contact@letsgoninja.com. A child in After School gets that price by itself.</p></section><section class="gn-card">' + specialHtml(ctx) + '</section>' +
+      '</div><aside class="gn-card gn-pay-card"><h2>Price and payment</h2><div aria-live="polite">' + priceHtml(ctx) + '</div>' +
+      '<div class="gn-rule"><strong>Tell the family</strong>' + ctx.esc(first ? first.refundWords : 'Loading.') + '</div>' + tick(ctx, 'told', B.told, 'I told them, and they agree.') + cardHtml(ctx) +
       '<div id="gc-error" tabindex="-1">' + (B.error && !B.at ? '<p class="gn-wrong box" role="alert">' + ctx.icon('alert') + '<span>' + ctx.esc(B.error) + '</span></p>' : '') + '</div>' +
       k.button(ctx, 'gc-pay', B.busy ? 'Working. Keep this page open' : B.quote ? 'Take ' + ctx.money(B.quote.totalCents) : 'Take the payment', { id: 'gc-pay', disabled: !ready }, 'big primary gn-take') + '</aside></div>';
   }
@@ -226,7 +226,6 @@
   }
   /** What is still missing, as [words, box], or null. */
   function formProblem() {
-    if (!B.place) return ['Choose the location.', 'gc-place'];
     for (var i = 0; i < B.kids.length; i += 1) {
       var kid = B.kids[i];
       var id = 'gc-' + kid.ref + '-';
@@ -312,9 +311,11 @@
       letGo(b);
       b.cards += 1;
       b.step = 'form';
-      var why = kit().said(res, 'The card was declined.');
-      if (b.back) { b.back = false; problem(ctx, why + (/nothing was charged/i.test(why) ? '' : ' Nothing was charged.')); return; }
-      problem(ctx, why + (/nothing was charged/i.test(why) ? '' : ' Nothing was charged.'), 'gc-pan-' + b.cards);
+      // The words are for the family on the website. Here somebody at our desk reads them.
+      var why = kit().said(res, 'The card was declined.').replace(/^Your card/, 'The card').replace(/,? or call us at \(\d{3}\) \d{3}-\d{4}/, '');
+      if (!/(nothing was|not) charged/i.test(why)) why += ' Nothing was charged.';
+      if (b.back) { b.back = false; problem(ctx, why); return; }
+      problem(ctx, why, 'gc-pan-' + b.cards);
       return;
     }
     // Being refused for another reason says nothing about a first try that had no answer.
@@ -393,7 +394,7 @@
     if (act === 'gc-open') { start(ctx, { sessionId: node.getAttribute('data-id') || '' }); return true; }
     if (act === 'gc-back' || act === 'gc-list') { if (B && B.step === 'done') B = null; ctx.go(node.getAttribute('data-hash')); return true; }
     if (!B) return true;
-    if (act === 'gc-another') { B = blank(ctx); ctx.render(); return true; }
+    if (act === 'gc-another' && !B.busy && B.step !== 'checking') { B = blank(ctx); ctx.render(); return true; }
     if (act === 'gc-look') { B.busy = true; ctx.render(); lookUp(ctx, B, true); return true; }
     if (B.busy || B.step !== 'form') return true;
     var kid = kidOf(node.getAttribute('data-ref'));

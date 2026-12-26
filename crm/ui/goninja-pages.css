@@ -218,6 +218,7 @@ p.gn-count { margin: 12px 0 2px; }
 .gn-switch.on i::after { left: 21px; }
 .gn-look .gn-visit { max-width: 250px; }
 .gn-look .gn-rows > li { align-items: flex-start; }
+.gn-look .gn-rows > li:last-child { padding-bottom: 0; }
 .gn-said { font-size: 14px; font-style: italic; overflow-wrap: anywhere; }
 .gn-rule { margin: 10px 0; padding: 12px 14px; border-radius: 12px; background: #f3f3f4; font-size: 15px; line-height: 1.45; overflow-wrap: anywhere; }
 .gn-rule > strong { display: block; margin: 0 0 2px; }
@@ -234,16 +235,17 @@ body[data-app="staff"] .gn-link .big { width: auto; min-height: 48px; margin: 0 
 .gn-pick-on { position: absolute; top: 18px; right: 14px; }
 .gn-pick-on .ico { width: 20px; height: 20px; color: #111; }
 .gn-pricerow { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0 12px; }
-.gn-pricerow > label { flex: 1 1 130px; }
+.gn-pricerow > label { flex: 1 1 88px; }
+.gn-pricerow > label:has([type="date"]) { flex-basis: 140px; }
 .gn-pricerow > .gn-any { flex: 1 1 130px; margin: 0 0 26px; font-weight: 700; }
 .gn-pricerow > .textbtn { flex: none; margin: 0 0 14px; }
-.gn-sheet .panel > .textbtn, .gn-part > .textbtn, .gn-sheet p .textbtn { width: auto; min-height: 44px; padding: 0 2px; color: var(--accent); font-weight: 700; }
+.gn-sheet .panel > .textbtn, .gn-part > .textbtn, .gn-pricerow > .textbtn, .gn-sheet p .textbtn { width: auto; min-height: 44px; padding: 0 2px; color: var(--accent); font-weight: 700; }
 
 /* A form on the page, with the same boxes as in a sheet. */
 .gn-leave { width: auto; min-height: 44px; margin: 0 0 6px; padding: 0 2px; color: var(--accent); font-weight: 700; }
 .gn-book { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(320px, 1fr); gap: 14px; align-items: start; }
 .gn-book > div { min-width: 0; }
-.gn-pay-card { position: sticky; top: 76px; }
+.gn-pay-card { position: sticky; top: min(76px, calc(100vh - 730px)); }
 .gn-form label { display: block; margin: 0 0 12px; font-size: 14px; font-weight: 700; }
 .gn-form label input, .gn-form label textarea { display: block; width: 100%; min-width: 0; min-height: 48px; margin-top: 5px; padding: 10px 12px; border: 1px solid #a5a5ab; border-radius: 11px; background: #fff; color: #111; font: inherit; font-size: 16px; font-weight: 500; }
 .gn-form label textarea:disabled, .gn-form label input:disabled, .gn-form label input[readonly] { background: #f3f3f4; color: #5f5f66; }
@@ -265,7 +267,6 @@ body[data-app="staff"] .gn-add { width: 100%; margin: 0 0 14px; }
 .gn-bill dd > s { display: block; }
 .gn-bill .sum { padding-top: 10px; border-top: 1px solid #c9c9cc; font-size: 18px; font-weight: 750; }
 .gn-bill.old { opacity: .5; }
-.gn-special { margin: 8px 0; padding: 12px 14px 4px; border: 1px solid #c9c9cc; border-radius: 12px; }
 .gn-special .gn-seg { margin: 6px 0 10px; }
 body[data-app="staff"] .gn-take { width: 100%; min-height: 54px; margin: 12px 0 0; }
 .gn-answer { max-width: 640px; }

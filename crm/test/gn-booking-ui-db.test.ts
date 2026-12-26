@@ -227,7 +227,7 @@ test('a declined card, a changed total and a lost answer never charge twice', as
   gateway.answer = 'decline';
   await page.press('gc-pay');
   gateway.answer = 'approve';
-  page.has('Nothing was charged.');
+  page.has('The card was not charged.');
   assert.match(page.html(), /id="gc-pan-2"/, 'the declined card is gone from the page');
   assert.match(page.html(), /id="gc-k1-first"[^>]*value="Riley"/);
   await pool.query(`update gn_prices set cents = 31000 where location_id = 'goninjaW' and kind = 'summer_week'`);

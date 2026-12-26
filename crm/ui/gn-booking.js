@@ -42,15 +42,16 @@
   function tag(ctx, tone, icon, words) { return '<span class="gn-tag ' + tone + '">' + (icon ? ctx.icon(icon) : '') + ctx.esc(words) + '</span>'; }
   function priceHtml(ctx, s) {
     if (s.listCents == null) return tag(ctx, 'warn', 'alert', 'No price yet');
-    return '<span class="gn-price">' + ctx.money(s.priceCents) + (s.priceCents < s.listCents ? '<span class="gn-quiet"> now, ' + ctx.money(s.listCents) + ' full price</span>' : '') + '</span>';
+    return '<span class="gn-price">' + ctx.money(s.priceCents) + (s.priceCents < s.listCents ? ' <s class="gn-quiet"><span class="gn-sr">instead of </span>' + ctx.money(s.listCents) + '</s>' : '') + '</span>';
   }
   /** On a date: is it on the website, and what does it cost today. */
   function siteHtml(ctx, s) {
     if (s.bookOpen === undefined || !ready(ctx) || s.status !== 'on' || s.to < ctx.today) return '';
     var one = program(bodyOf(ctx, s.locationId), s.kind);
     var words = s.from <= ctx.today ? '' : !s.bookOpen ? tag(ctx, '', '', 'Not on the website') : one && one.live ? tag(ctx, 'ok', 'check', 'On the website') : tag(ctx, '', '', 'Ready. The website is off');
-    return '<p class="gn-site">' + words + priceHtml(ctx, s) + '</p>' + (s.checking ? '<p class="gn-quiet">' + (s.checking === 1 ? '1 of these spots is' : s.checking + ' of these spots are') + ' kept for a payment that is being checked.</p>' : '');
+    return '<p class="gn-site">' + words + priceHtml(ctx, s) + '</p>';
   }
+  function keptHtml(s) { return s.checking ? '<p class="gn-quiet">' + (s.checking === 1 ? '1 of these spots is' : s.checking + ' of these spots are') + ' kept for a payment that is being checked.</p>' : ''; }
   function priceWords(ctx, prices) {
     return prices.map(function (row) { return ctx.money(row.cents) + (row.from ? ' from ' + short(row.from) : ''); }).join(', then ') || 'No price yet';
   }
@@ -86,7 +87,7 @@
       ctx.kinds.forEach(function (kind) { var one = program(body, kind); if (one && one.on) on.push(one.name + (ids.length > 1 ? ' in ' + ctx.side.name(id) : '')); });
     });
     var html = '<section class="gn-card gn-net"><button type="button" class="gn-fold" id="gb-fold" data-act="gb-fold" aria-expanded="' + open + '"><span class="gn-row-words"><strong>Prices and booking on goninja.net</strong><span class="gn-quiet">' +
-      (on.length ? 'Families can book ' + ctx.esc(on.join(' and ')) : known ? 'Families cannot book here online yet' : 'Loading') + '</span></span>' + (known ? tag(ctx, on.length ? 'ok' : '', on.length ? 'check' : '', on.length ? 'On' : 'Off') : '') + '<span class="gn-arrow" aria-hidden="true">' + (open ? '−' : '+') + '</span></button>';
+      (on.length ? 'Families can book ' + ctx.esc(on.length > 2 ? on.slice(0, -1).join(', ') + ' and ' + on[on.length - 1] : on.join(' and ')) : known ? 'Families cannot book here online yet' : 'Loading') + '</span></span>' + (known ? tag(ctx, on.length ? 'ok' : '', on.length ? 'check' : '', on.length ? 'On' : 'Off') : '') + '<span class="gn-arrow" aria-hidden="true">' + (open ? '−' : '+') + '</span></button>';
     if (!open) return html + '</section>';
     if (ids.length > 1) html += '<div class="gn-seg" role="group" aria-label="Location">' + ids.map(function (id) { return '<button type="button" id="gb-place-' + id + '" data-act="gb-place" data-id="' + id + '" class="' + (id === placeAt ? 'on' : '') + '" aria-pressed="' + (id === placeAt) + '">' + ctx.side.name(id) + '</button>'; }).join('') + '</div>';
     var row = data(ctx, placeAt);
@@ -164,6 +165,7 @@
     });
     return out;
   }
+  function lineOf(one) { return one.words.filter(Boolean).map(function (words) { return String(words).replace(/\.$/, ''); }).join(' · '); }
   function lookHtml(ctx) {
     var k = kit();
     var list = needs(ctx);
@@ -179,7 +181,7 @@
             : one.kind === 'refund' && row.canRefund ? refundButton(ctx, one, row.refundCents, 'gn-in')
               : one.kind === 'check' && ctx.can && (ctx.can('billing') || ctx.can('revenue')) ? k.button(ctx, 'gb-checks', 'Open', { id: 'gb-checks-' + one.id }, 'gn-in') : '';
         var extra = one.kind === 'check' ? 'Do not charge again. The spot is kept until there is an answer.' : one.kind === 'refund' && !row.canRefund ? row.refundNote || 'Ask an owner or a manager to refund it.' : one.kind === 'place' && !row.canRefund && row.refundNote ? row.refundNote : '';
-        return '<li><div class="gn-row-words"><strong>' + ctx.esc(one.title) + '</strong><span class="gn-quiet">' + ctx.esc(one.words.filter(Boolean).join(' · ')) + '</span>' + (one.quote ? '<span class="gn-said">“' + ctx.esc(one.quote) + '”</span>' : '') +
+        return '<li><div class="gn-row-words"><strong>' + ctx.esc(one.title) + '</strong><span class="gn-quiet">' + ctx.esc(lineOf(one)) + '</span>' + (one.quote ? '<span class="gn-said">“' + ctx.esc(one.quote) + '”</span>' : '') +
           (row.buyerPhone ? '<span class="gn-quiet">Call ' + ctx.esc(row.buyerName) + ': <strong class="gn-phone">' + ctx.esc(row.buyerPhone) + '</strong></span>' : '') + (extra ? '<span class="gn-quiet">' + ctx.esc(extra) + '</span>' : '') + '</div>' + (acts ? '<div class="gn-visit">' + acts + '</div>' : '') + '</li>';
       }).join('') + '</ul></section>';
   }
@@ -188,7 +190,7 @@
   /** The same things for Today, each with the page it opens. */
   function todayRows(ctx) {
     return (root.CrmGnCaller && root.CrmGnCaller.pending() ? [{ title: 'A camp payment has no answer yet', words: 'Do not charge again.', hash: '#camps/book' }] : []).concat(needs(ctx).map(function (one) {
-      return { title: one.title, words: one.words.filter(Boolean).join(' · '), hash: one.row.kind === 'parent_night_out' ? '#nights' : '#camps' };
+      return { title: one.title, words: lineOf(one), hash: one.row.kind === 'parent_night_out' ? '#nights' : '#camps' };
     }));
   }
 
@@ -209,12 +211,12 @@
   function refundClosed() { if (kit()) reread(); }
 
   /* ---- one child who was paid for by card ---- */
-  /** In the list of children. */
+  /** In the column "Paid" of the list. */
   function paidHtml(ctx, row) {
     var p = row.payment;
     if (!p) return '<span>Paid by card' + (row.paid.cents != null ? ', ' + ctx.money(row.paid.cents) : '') + '</span>';
     return '<span>Paid by card, ' + ctx.money(p.cents) + '</span><span class="gn-quiet">' + ctx.esc(p.priceWords + (p.reason ? '. ' + p.reason : '')) + '</span>' +
-      (p.wentBackCents ? '<span class="gn-quiet">' + ctx.money(p.wentBackCents) + ' was given back</span>' : '') + (p.asked ? tag(ctx, 'warn', 'alert', 'Asks to move') : '');
+      (p.wentBackCents ? '<span class="gn-quiet">' + ctx.money(p.wentBackCents) + ' was given back</span>' : '');
   }
   /** On top of the sign-up of this child. */
   function paymentHtml(ctx, row) {
@@ -538,7 +540,7 @@
     else if (act === 'gb-off-save') { saveOff(ctx); return true; }
     else if (act === 'gb-refund') {
       one = needOf(ctx, id);
-      if (one) refund(ctx, id, one.place, { paymentRef: one.row.paymentRef, invoiceNumber: one.row.invoiceNumber, amountCents: one.kind === 'place' ? one.row.paidCents : one.row.refundCents, reason: one.kind === 'place' ? 'No spot was left' : 'Taken off ' + one.row.date });
+      if (one) refund(ctx, id, one.place, { paymentRef: one.row.paymentRef, invoiceNumber: one.row.invoiceNumber, amountCents: one.kind === 'place' ? one.row.paidCents : one.row.refundCents, reason: one.kind === 'place' ? 'No spot was left' : 'Taken off the list' });
       return true;
     }
     else if (act === 'gb-refund-now') { var was = sheet; closeSheet(ctx); refund(ctx, was.spotId, was.place, { paymentRef: was.refund.paymentRef, invoiceNumber: was.refund.invoiceNumber, amountCents: was.refund.cents, reason: was.reason }); return true; }
@@ -565,7 +567,7 @@
   function reset() { open = false; placeAt = ''; sheet = null; opener = refunding = trouble = ''; opening = {}; wrong = {}; }
 
   root.CrmGnBooking = {
-    ready: ready, data: data, bodyOf: bodyOf, places: places, program: program, mayBook: mayBook, datesOf: datesOf, siteHtml: siteHtml, panelHtml: panelHtml, dateActsHtml: dateActsHtml, lookHtml: lookHtml, todayRows: todayRows, paidHtml: paidHtml, paymentHtml: paymentHtml, linkHtml: linkHtml,
+    ready: ready, data: data, bodyOf: bodyOf, places: places, program: program, mayBook: mayBook, datesOf: datesOf, siteHtml: siteHtml, keptHtml: keptHtml, panelHtml: panelHtml, dateActsHtml: dateActsHtml, lookHtml: lookHtml, todayRows: todayRows, paidHtml: paidHtml, paymentHtml: paymentHtml, linkHtml: linkHtml,
     openMove: openMove, openOff: openOff, aboutRow: aboutRow, studentHtml: studentHtml, refundClosed: refundClosed, copy: copy, facts: facts, reread: reread, dialog: dialog, handle: handle, onInput: onInput, dirty: dirty, reset: reset,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

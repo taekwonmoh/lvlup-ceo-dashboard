@@ -849,3 +849,15 @@ test('"Other note" is on every list of the child, in the pickup sheet and on pap
     assert.match(page.text(paper), new RegExp('Note: ' + note + ' Note: Pays at the door'), hash);
   }
 });
+
+test('the Worker from before knows nothing about booking: no new button, no new request, and the pages work as they did', async () => {
+  for (const hash of ['#camps', '#camps/' + WEEK, '#nights', '#today', '#camps/book']) {
+    const page = await boot(hash);
+    assert.doesNotMatch(page.html(), /data-act="gb-|id="gc-|On the website|No price yet/, hash);
+    assert.equal(page.S.calls.some((row: any) => /booking|pay-config|orders|kids\/spots/.test(row.path)), false, hash);
+  }
+  const page = await boot('#camps/' + WEEK);
+  await page.press('cd-spot', { 'data-id': page.S.sessions.find((row: any) => row.base.id === WEEK).kids[1].spotId });
+  assert.doesNotMatch(page.html(), /id="cd-move"/);
+  assert.match(page.html(), /id="cd-off"/);
+});
