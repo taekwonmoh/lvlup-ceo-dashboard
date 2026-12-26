@@ -16,6 +16,7 @@
   var form = null;  // the facts form
   var pair = null;  // two entries with one name: is it one child?
   var opener = '';  // where the cursor goes back to
+  var lastBox = ''; // the box of a form the cursor was in last
   var saves = 0;    // goes up when a save starts and when it ends. A list asked before that is old
   var sought = '';  // the child Find was asked for
   var held = {};    // the order of a list while somebody works on it
@@ -285,7 +286,6 @@
       ctx.side.focusOn('gk-bad');
     });
   }
-  function phoneLink(ctx, phone) { return phone ? '<a href="tel:' + ctx.esc(String(phone).replace(/[^+\d]/g, '')) + '">' + ctx.esc(phone) + '</a>' : ''; }
   function sheetBody(ctx) {
     var row = rows[sheet.key];
     var kid = row.kid;
@@ -305,7 +305,7 @@
         return button(ctx, 'gk-by', '<strong>' + esc(who.name) + '</strong><span>' + esc([who.words, who.phone].filter(Boolean).join(' · ')) + '</span>', { id: 'gk-by-' + index, 'data-name': who.name, disabled: sheet.busy }, 'gn-person');
       }).join('') + '</div>' : '<p class="gn-missing">' + (no.length ? 'Nobody else is on file for pickup' : 'Pickup: ' + NOTHING) + '. Ask for the name, and call the parent first.</p>') +
       (sheet.other || !list.length ? '<div class="gn-other"><label for="gk-other">First and last name of the person who is here<input id="gk-other" autocomplete="off" maxlength="120" value="' + esc(sheet.name) + '"></label>' +
-        '<p class="gn-quiet">Look at an ID. ' + ((kid.parents || []).filter(function (who) { return who.phone && may(who); }).map(function (who) { return 'Call ' + esc(who.name) + ': ' + phoneLink(ctx, who.phone); }).join('. ') || 'No parent phone on file') + '.</p>' +
+        '<p class="gn-quiet">Look at an ID. ' + ((kid.parents || []).filter(function (who) { return who.phone && may(who); }).map(function (who) { return 'Call ' + esc(who.name) + ': ' + esc(who.phone); }).join('. ') || 'No parent phone on file') + '.</p>' +
         '<label class="gn-tick"><input type="checkbox" id="gk-yes"' + (sheet.yes ? ' checked' : '') + '> I called the parent. The parent said yes.</label>' +
         button(ctx, 'gk-other-save', sheet.busy ? 'Saving' : 'Picked up', { disabled: sheet.busy }, 'big primary') + '</div>'
         : button(ctx, 'gk-other-open', 'Somebody else', { disabled: sheet.busy }, 'big'));
@@ -409,7 +409,7 @@
     var ours = function (list) { return (list || []).filter(function (row) { return row.from !== 'student'; }); };
     var emergency = ours(kid.emergency)[0] || {};
     form = {
-      kid: kid, how: how, busy: false, bad: '', now: '', dirty: false, leave: false,
+      kid: kid, how: how, busy: false, bad: '', now: '', ask: '', full: [], dirty: false, leave: false,
       values: {
         allergies: ours(kid.allergies).map(function (row) { return row.text; }).join('. '), noAllergies: false, grade: kid.grade || '', school: kid.school || '', arrives: kid.arrives || '', days: (kid.days || []).slice(),
         emergencyName: emergency.name || '', emergencyPhone: emergency.phone || '', waiverOn: (kid.waiver && kid.waiver.on) || '', waiverNote: (kid.waiver && kid.waiver.note) || '', note: kid.note || '',
@@ -441,6 +441,8 @@
     if (v.days.join() !== b.days.join()) out.days = v.days.slice();
     if (JSON.stringify(trimmed(v.pickup, ['name', 'phone', 'relation'])) !== JSON.stringify(trimmed(b.pickup, ['name', 'phone', 'relation']))) out.pickup = trimmed(v.pickup, ['name', 'phone', 'relation']);
     if (JSON.stringify(trimmed(v.mayNot, ['name', 'note'])) !== JSON.stringify(trimmed(b.mayNot, ['name', 'note']))) out.mayNot = trimmed(v.mayNot, ['name', 'note']);
+    // `full`: staff said that this is the full name.
+    if (out.mayNot) out.mayNot.forEach(function (row) { if (form.full.indexOf(row.name) >= 0) row.full = true; });
     return out;
   }
   function saveForm(ctx) {
@@ -450,7 +452,7 @@
     if (!Object.keys(change).length) { close(ctx); return; }
     if ((change.pickup || []).concat(change.mayNot || []).some(function (row) { return !row.name; })) { mine.bad = 'A person on a list has no name. Type the name, or press Remove.'; ctx.side.focusOn('gk-bad'); ctx.render(); return; }
     mine.busy = true;
-    mine.bad = mine.now = '';
+    mine.bad = mine.now = mine.ask = '';
     ctx.render();
     var who = mine.kid.kidId ? { kidId: mine.kid.kidId } : { memberId: mine.kid.memberId || mine.how.memberId };
     send(ctx, '/v1/goninja/kids', { method: 'POST', body: Object.assign(who, { version: mine.kid.version || null }, change) }).then(function (res) {
@@ -467,6 +469,7 @@
         mine.kid = Object.assign({}, res.body.kid, { visit: mine.kid.visit });
         if (mine.how.changed) mine.how.changed(res.body.kid);
       }
+      if (codeOf(res) === 'is_full_name') mine.ask = String(res.body.ask || '');
       mine.bad = silent(res) ? UNSURE + ' Press Save again.' : said(res, 'This was not saved. Try again.');
       if (form === mine) ctx.side.focusOn('gk-bad');
       ctx.render();
@@ -535,6 +538,7 @@
     var v = form.values;
     var own = !form.kid.memberId && form.how.may.addKid;
     return (form.bad ? '<div class="gn-wrong box" id="gk-bad" role="alert" tabindex="-1">' + ctx.icon('alert') + '<span>' + ctx.esc(form.bad) + (form.now ? '<br><strong>Now on file</strong><br>' + ctx.esc(form.now).replace(/\n/g, '<br>') : '') + '</span></div>' : '') +
+      (form.ask ? button(ctx, 'gk-full', 'Yes, ' + ctx.esc(form.ask) + ' is the full name', { id: 'gk-full', disabled: form.busy }, 'big') : '') +
       (own ? '<section class="gn-part"><h3>Child and parent</h3><div class="gn-two">' + field(ctx, 'first', 'First name', v.first, ' maxlength="80"') + field(ctx, 'last', 'Last name', v.last, ' maxlength="80"') + '</div><div class="gn-two">' +
         field(ctx, 'birthDate', 'Birthday', v.birthDate, ' type="date"') + field(ctx, 'age', 'Or age', v.age, ' type="number" inputmode="numeric" min="2" max="17"') + '</div>' + field(ctx, 'parentName', 'Parent', v.parentName, ' maxlength="120"') + '<div class="gn-two">' +
         field(ctx, 'parentPhone', 'Parent phone', v.parentPhone, ' type="tel" inputmode="tel" maxlength="40"') + field(ctx, 'parentEmail', 'Parent email', v.parentEmail, ' type="email" inputmode="email" maxlength="200"') + '</div></section>' : '') +
@@ -544,6 +548,8 @@
   function leaveHtml(ctx, act) {
     return '<div class="gn-foot ask" role="alert"><strong>What you typed is not saved.</strong>' + button(ctx, act, 'Close without saving', { 'data-yes': '1' }, 'big') + button(ctx, act, 'Keep typing', { id: act + '-no' }, 'big primary') + '</div>';
   }
+  /** "Keep typing" puts the cursor back in the box it was in. */
+  function keepTyping(ctx) { ctx.side.focusOn(lastBox && root.document.getElementById(lastBox) ? lastBox : 'gk-title'); }
   /** Writes one box of the form into `v`. True when it knew the box. */
   function typed(v, target) {
     var id = String(target.id || '').replace(/^gk-f-/, '');
@@ -612,7 +618,8 @@
       if (form && Object.keys(changes()).length) { form.leave = true; ctx.side.focusOn('gk-leave-no'); } else close(ctx);
       ctx.render();
     }
-    else if (act === 'gk-leave') { if (el.getAttribute('data-yes')) close(ctx); else form.leave = false; ctx.render(); }
+    else if (act === 'gk-leave') { if (el.getAttribute('data-yes')) close(ctx); else { form.leave = false; keepTyping(ctx); } ctx.render(); }
+    else if (act === 'gk-full') { if (!form.busy) form.full.push(form.ask); saveForm(ctx); }
     else if (act === 'gk-save') saveForm(ctx);
     else { var v = form && form.values; if (v) { listTap(act, el, v, ctx); ctx.render(); } }
     return true;
@@ -625,13 +632,18 @@
     if (target.id === 'gk-f-noAllergies') ctx.render();
     return true;
   }
-  function reset() { cache = {}; busy = {}; wrong = {}; rows = {}; twins = {}; held = {}; pressed = {}; quiet = 0; sheet = null; form = null; pair = null; opener = ''; }
+  function reset() { cache = {}; busy = {}; wrong = {}; rows = {}; twins = {}; held = {}; pressed = {}; quiet = 0; sheet = null; form = null; pair = null; opener = lastBox = ''; }
 
   /** Leaving the CRM with something typed: the browser asks first, in its own words. */
   if (root.addEventListener) root.addEventListener('beforeunload', function (event) {
     if (!dirty() && !(root.CrmCampsDesk && root.CrmCampsDesk.dirty())) return;
     event.preventDefault();
     event.returnValue = '';
+  });
+
+  if (root.document && root.document.addEventListener) root.document.addEventListener('focusin', function (event) {
+    var id = String((event.target && event.target.id) || '');
+    if (/^(gk|cd)-f-/.test(id)) lastBox = id;
   });
 
   /** Escape closes the sheet on top, and Tab stays inside it. */
@@ -655,6 +667,6 @@
     allergyHtml: allergyHtml, pickupHtml: pickupHtml, schoolHtml: schoolHtml, daysHtml: daysHtml, visitHtml: visitHtml, openForm: openForm, dialog: dialog, handle: handle, onInput: onInput, reset: reset,
     // shared by the other Go Ninja pages
     DAYS: DAYS, NOTHING: NOTHING, UNSURE: UNSURE, said: said, codeOf: codeOf, silent: silent, dayText: dayText, clock: clock, clockOf: clockOf, dayOf: dayOf, plural: plural, newKey: newKey, fullName: fullName, titled: titled,
-    ask: ask, forget: forget, stale: stale, each: each, kept: kept, refresh: refresh, again: again, send: send, seek: seek, foundId: foundId, steady: steady, fresh: fresh, dirty: dirty, sameButton: sameButton, alsoSaid: alsoSaid, otherName: otherName, noteHtml: noteHtml, askPair: askPair, people: people, errorHtml: errorHtml, button: button, sheetHtml: sheetHtml, leaveHtml: leaveHtml, factsHtml: factsHtml, field: field,
+    ask: ask, forget: forget, stale: stale, each: each, kept: kept, refresh: refresh, again: again, send: send, seek: seek, foundId: foundId, steady: steady, fresh: fresh, dirty: dirty, sameButton: sameButton, alsoSaid: alsoSaid, otherName: otherName, noteHtml: noteHtml, askPair: askPair, people: people, errorHtml: errorHtml, button: button, sheetHtml: sheetHtml, leaveHtml: leaveHtml, keepTyping: keepTyping, factsHtml: factsHtml, field: field,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

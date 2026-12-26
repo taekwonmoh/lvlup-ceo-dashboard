@@ -113,7 +113,8 @@ export const maybeOneName = (a: unknown, b: unknown): boolean => sameName(a, b) 
 
 /**
  * Whether the person at the door may be somebody on the "may not pick up" list. It asks too
- * often on purpose: a nickname, a middle name, or a second last name must not let them past.
+ * often on purpose: a wrong ask costs a look at an ID, a missed one can give the child away. A nickname,
+ * a middle name, a second last name, or one wrong letter in the first and in the last name must not let them past.
  */
 export function mayBe(person: unknown, listed: unknown): boolean {
   const [who, not] = [nameWords(person), nameWords(listed)];
@@ -121,13 +122,15 @@ export function mayBe(person: unknown, listed: unknown): boolean {
   if (sameName(person, listed) || inside(not, who) || inside(who, not)) return true;
   const [first, ...last] = who, [notFirst, ...notLast] = not;
   const startsTheSame = first.startsWith(notFirst) || notFirst.startsWith(first) || (first.length > 2 && first.slice(0, 3) === notFirst.slice(0, 3));
-  return startsTheSame && (sharesOne(last, notLast) || isInitial(last, notLast) || isInitial(notLast, last) || isTypo(last, notLast));
+  // Jon Smyth for John Smith, Mike Le for Michael Lee. Kim Lee and Tim Lee have one last name, and "family" asks about that.
+  if (!startsTheSame) return !sharesOne(last, notLast) && (isTypo([first], [notFirst]) || (first.length > 2 && first.slice(0, 2) === notFirst.slice(0, 2))) && isTypo(last, notLast);
+  return sharesOne(last, notLast) || isInitial(last, notLast) || isInitial(notLast, last) || isTypo(last, notLast);
 }
 /** "Pat E." for Pat Example. */
 const isInitial = (short: string[], long: string[]): boolean => short.length === 1 && short[0].length === 1 && long.some(word => word.startsWith(short[0]));
-/** A last name with a wrong letter: Exampel for Example, Smyth for Smith. Two wrong letters only in a longer name that starts the same. */
+/** A name with a wrong letter: Exampel for Example, Smyth for Smith, Le for Lee. Two wrong letters only in a longer name that starts the same. */
 const isTypo = (a: string[], b: string[]): boolean => runs(a).some(x => runs(b).some(y => {
-  const short = Math.min(x.length, y.length), off = short < 3 ? 9 : lettersOff(x, y);
+  const short = Math.min(x.length, y.length), off = short < 2 ? 9 : lettersOff(x, y);
   return off <= 1 || (off === 2 && short > 4 && x[0] === y[0]);
 }));
 /** How many letters are wrong, missing, or too many. Two letters in the wrong order are one mistake. */
@@ -167,29 +170,45 @@ function howClose(who: string[], not: string[]): Near {
   return sharesOne(who.slice(1), not.slice(1)) ? 'family' : null;
 }
 
-/** Words for a relative. They are no name. One parent is: Marc Parent. */
-const KIN = /^(step|god|grand|great)*(dad|daddy|father|mom|mommy|mum|mother)s?$|^(step|god|grand|great)+parents?$|^parents$|^grand(ma|pa)s?$|^granny$/;
-/** Words in front of a name that tell who somebody is. A last name can look like some of them: Heung Son, Maxine Friend. */
-const BEFORE_A_NAME = /^((step|half)*(brother|sister|sibling|son|daughter)s?|uncle|aunt|auntie|cousin|parent|guardian|boyfriend|girlfriend|husband|wife|partner|ex|step|neighbor|nanny|babysitter|friend|his|her|their|the|my|a|bio|biological|birth|non|adoptive|legal|former|current|older|oldest|younger|youngest|big|little|other|another|both|new|old|male|female|no|this|that)$/;
-/** Of these, the ones that are a first name too: Son Tran, My Nguyen, See Vang. */
-const A_FIRST_NAME_TOO = /^(son|my|her|see)$/;
-/** Words that can be in a name, but are none when nothing else is there: "Court paper", "Foster parent", "See below". */
-const SAYS_NO_NAME = /^(court|see|one|two|foster|single|host|elder|twin|papers?|below|above|office|driver|man|woman|guy|lady|person|kids?|child|children|teacher|coach|sitter|roommate|stranger)$/;
+/** Words for a relative. They are no name. */
+const KIN = /^(step|god|grand|great)*(dad|daddy|father|mom|mommy|momma|mama|mum|mother)s?$|^(step|god|grand|great)+parents?$|^parents$|^(grand|gram)(ma|pa)s?$|^gramps$|^granny$|^poppa$|^abuel[ao]$/;
+/** Somebody of the child. No last name either: "mean uncle", "Avery neighbor". */
+const RELATIVE = /^((step|half)*(brother|sister|sibling)|step(son|daughter)|uncle|aunt|auntie|guardian|boyfriend|girlfriend|husband|wife|nanny|babysitter|neighbor)s?$/;
+/** Words in front of a name that tell who somebody is. A name can look like them: Heung Son, Maxine Friend, Marc Parent, Pat Little. */
+const BEFORE_A_NAME = /^(son|daughter|cousin|parent|partner|friend|papa|nana|tia|tio|oma|opa|ex|step|maternal|paternal|his|her|their|the|my|a|bio|biological|birth|non|adoptive|legal|former|current|older|oldest|younger|youngest|big|little|other|another|both|new|old|male|female|no|this|that)s?$/;
+/** Of these, the ones that are a whole first name too: Son Tran, My Nguyen, The Nguyen, No Lee. "Papa Joe" and "Nana Sue" are not. */
+const A_FIRST_NAME_TOO = /^(son|my|her|the|no|a|tia|tio)$/;
+/** Words that can be in a name, but are none when nothing else is there: "Court paper", "Foster parent", "See below", "Call first". */
+const SAYS_NO_NAME = /^(court|see|call|ask|tell|text|check|first|one|two|foster|single|host|elder|twin|papers?|below|above|office|driver|man|woman|guy|lady|person|kids?|child|children|teacher|coach|sitter|roommate|stranger)$/;
+/** How somebody looks. At the end it is a last name: Pat White, Kim Young. */
+const LOOKS = /^(white|black|brown|gr[ae]y|green|red|blue|silver|blond|blonde|bald|tall|short|mean|angry|young|big|little)$/;
 /** Words that are in no name. */
-const NOT_A_NAME = /^(of|anyone|anybody|someone|somebody|something|everyone|everybody|nobody|others|people|family|relatives?|except|besides|unless|without|from|who|not|any|only|custodial|noncustodial|custody|unknown|unsure|orders?|restraining|notes?|names?|lastname|file|paperwork|tbd)$/;
-const tellsWho = (word: string): boolean => KIN.test(word) || BEFORE_A_NAME.test(word);
+const NOT_A_NAME = /^(of|anyone|anybody|someone|somebody|something|everyone|everybody|nobody|others|people|family|relatives?|except|besides|unless|without|with|from|who|not|any|only|is|was|him|them|if|when|custodial|noncustodial|custody|unknown|unsure|orders?|restraining|notes?|names?|lastname|file|paperwork|tbd|police|cops?|truck|car|suv|minivan|vehicle|inlaws?)$/;
+const tellsWho = (word: string): boolean => KIN.test(word) || RELATIVE.test(word) || BEFORE_A_NAME.test(word);
 /** "Uncle Bob Sample" is Bob Sample. */
 function withoutWho(words: string[]): string[] {
   const from = words.findIndex(word => !tellsWho(word));
   return from < 0 ? [] : words.slice(from);
 }
-/** A first and a last name. "Dad", "Avery's dad", "Older brother", "Court order", "Uncle Bob", and "Pat E." stop nobody at the door. */
-export function isFullName(name: unknown): boolean {
-  const all = nameWords(name), last = all[all.length - 1] ?? '';
+/**
+ * Whether this can stop somebody at the door, on the list of the child `child`.
+ *   yes  a first and a last name
+ *   ask  it has a word that often tells who somebody is, and is a name too: Marc Parent, The Nguyen, Guy Sample. Staff say once that it is the full name.
+ *   no   "Dad", "Avery's dad", "Older brother", "Court order", "Uncle Bob", "Papa Joe", "White truck", "Pat E.", and "Avery parent" for the child Avery.
+ */
+export function fullNameKind(name: unknown, child: unknown = ''): 'yes' | 'ask' | 'no' {
+  const all = nameWords(name), last = all[all.length - 1] ?? '', rest = withoutWho(all);
   // One letter is not a last name. "Pat J Sample" is fine.
-  if (all.length < 2 || last.length < 2 || KIN.test(last) || all.some(word => NOT_A_NAME.test(word)) || /['’]s\s/.test(tidy(name))) return false;
-  const words = withoutWho(all), isName = (word: string) => !tellsWho(word) && !SAYS_NO_NAME.test(word);
-  if (all.length === 2 && A_FIRST_NAME_TOO.test(all[0]) && (isName(last) || last === 'her')) return true;
-  // "Avery's other parent" is somebody, and Marc Parent is a name.
-  return words.length > 1 && words.some(isName) && !(last === 'parent' && !isName(words[words.length - 2]));
+  if (all.length < 2 || last.length < 2 || all.some(word => NOT_A_NAME.test(word)) || /['’]s\s/.test(tidy(name)) || / in laws?( |$)/.test(all.join(' '))) return 'no';
+  if (rest.some(word => KIN.test(word) || RELATIVE.test(word))) return 'no';
+  // The child's own name and who it is. The child can be a Parent too.
+  const own = nameWords(child), isOwn = (word: string) => own.includes(word) || own.some(one => word === one + 's');
+  if (all.some(isOwn) && all.some(word => tellsWho(word) && !isOwn(word)) && all.every(word => tellsWho(word) || isOwn(word))) return 'no';
+  // Two words, and the first is Son, My, or The: a whole name, or "The driver".
+  if (all.length === 2 && tellsWho(all[0])) return A_FIRST_NAME_TOO.test(all[0]) && (last === 'her' || (!tellsWho(last) && !SAYS_NO_NAME.test(last))) ? 'ask' : 'no';
+  const parts = rest.filter(word => word.length > 1), isName = (word: string) => !tellsWho(word) && !SAYS_NO_NAME.test(word) && !LOOKS.test(word);
+  if (rest.length < 2 || !(parts.some(isName) || LOOKS.test(last))) return 'no';
+  return parts.some((word, at) => !isName(word) && !(LOOKS.test(word) && at > 0)) ? 'ask' : 'yes';
 }
+/** A name that can go on the list, also when staff are asked about it first. */
+export const isFullName = (name: unknown, child?: unknown): boolean => fullNameKind(name, child) !== 'no';

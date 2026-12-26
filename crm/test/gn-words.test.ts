@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { refuseCards } from '../src/gn-access.ts';
-import { ageOn, clockWords, closeTo, isFullName, mayBe, maybeOneName, nameWords, phoneWords, plusDays, sameName, saysSomething, signUpWords } from '../src/gn-words.ts';
+import { ageOn, clockWords, closeTo, fullNameKind, isFullName, mayBe, maybeOneName, nameWords, phoneWords, plusDays, sameName, saysSomething, signUpWords } from '../src/gn-words.ts';
 
 test('spots left, full, and more signed up than fit', () => {
   const say = (taken: number, spots: number, state = {}) => { const { signUp, words } = signUpWords(taken, spots, state); return `${signUp}: ${words}`; };
@@ -45,14 +45,17 @@ test('a phone number is shown the way people read it', () => {
   for (const typed of ['010-0101', '555-010-0101 ext 4', '+44 20 7946 0101', '']) assert.equal(phoneWords(typed), typed);
 });
 
+/** The test card of every payment company, in parts so no long number stands in a file. */
+const CARD = ['4111', '1111', '1111', '1111'];
+
 test('an id or the key of a press is never taken for a card number', () => {
   // Each holds a run of digits that passes the check digit of a card number.
-  for (const body of [{ memberId: '41111111-1111-4111-8111-1a2b3c4d5e6f' }, { key: 'ab4111111111111111cdef0123456789abcd' }]) assert.doesNotThrow(() => refuseCards(body));
-  assert.throws(() => refuseCards({ key: '4111111111111111' }), /Card numbers/);
+  for (const body of [{ memberId: '41111111-1111-4111-8111-1a2b3c4d5e6f' }, { key: `ab${CARD.join('')}cdef0123456789abcd` }]) assert.doesNotThrow(() => refuseCards(body));
+  assert.throws(() => refuseCards({ key: CARD.join('') }), /Card numbers/);
 });
 
 test('a card number is found in a note, and two phone numbers are not one', () => {
-  for (const body of [{ note: 'card 4111111111111111 ok' }, { new: { parentPhone: '4111 1111 1111 1111' } }, { pickup: [{ name: '4111-1111-1111-1111' }] }]) assert.throws(() => refuseCards(body), /Card numbers/);
+  for (const body of [{ note: `card ${CARD.join('')} ok` }, { new: { parentPhone: CARD.join(' ') } }, { pickup: [{ name: CARD.join('-') }] }]) assert.throws(() => refuseCards(body), /Card numbers/);
   refuseCards({ note: 'Call 608-555-0101 608-555-0102', phone: '(608) 555-0101', cents: 7000, key: 'press-000001' });
 });
 
@@ -114,14 +117,31 @@ test('"Boyfriend Rick Stone" is Rick Stone at the door', () => {
 });
 
 test('a wrong letter in the last name asks for an ID, and another name does not', () => {
-  for (const [person, listed] of [['Pat Exampel', 'Pat Example'], ['Pat Smyth', 'Pat Smith'], ['Pat Exmpel', 'Pat Example'], ['Patrick Exampl', 'Pat Example'], ['Pat Kline', 'Pat Cline'], ['Pat Van Dyck', 'Pat Vandyke'], ['Jon Smith', 'Jon Smit']]) {
+  for (const [person, listed] of [['Pat Exampel', 'Pat Example'], ['Pat Smyth', 'Pat Smith'], ['Pat Exmpel', 'Pat Example'], ['Patrick Exampl', 'Pat Example'], ['Pat Kline', 'Pat Cline'], ['Pat Van Dyck', 'Pat Vandyke'], ['Jon Smith', 'Jon Smit'],
+    // A last name of two letters, and one wrong letter in each name.
+    ['Kim Le', 'Kim Lee'], ['Mike Le', 'Mike Lee'], ['Kim Vu', 'Kim Vue'], ['Mai Vu', 'Mai Wu'], ['Kim Li', 'Kim Ly'], ['Pat Li', 'Pat Lo'], ['Michael Le', 'Mike Lee'], ['Joe Smyth', 'Joseph Smith'], ['Jon Smyth', 'John Smith'], ['Jo Le', 'Joe Lee'], ['Maria Exampel', 'Marla Example']]) {
     assert.equal(closeTo(person, listed), 'close', person);
     assert.equal(closeTo(listed, person), 'close', listed);
   }
-  for (const [person, listed] of [['Pat Example', 'Pat Sample'], ['Pat Li', 'Pat Lo'], ['Pat Stone', 'Pat Park'], ['Casey Exampel', 'Pat Example'], ['Pat Fern', 'Pat Fields']]) assert.equal(closeTo(person, listed), null, person);
+  for (const [person, listed] of [['Pat Example', 'Pat Sample'], ['Pat Stone', 'Pat Park'], ['Casey Exampel', 'Pat Example'], ['Pat Fern', 'Pat Fields'], ['Ann Hall', 'Bob Ball'], ['Jo Hall', 'Al Hill'], ['Bo Li', 'Al Ly'], ['Ana Lopez', 'Eva Perez']]) assert.equal(closeTo(person, listed), null, person);
+  // One last name asks as before, in softer words.
+  for (const [person, listed] of [['Kim Lee', 'Tim Lee'], ['Jan Smith', 'Jon Smith']]) assert.notEqual(closeTo(person, listed), null, person);
+  assert.equal(closeTo('Kim Lee', 'Tim Lee'), 'family');
 });
 
 test('"No medicine" and "No food" can be what to do, so the list shows them', () => {
   for (const some of ['No medicine', 'No food', 'No other food', 'No medication', 'No special needs', 'No allergies. No medicine', 'No food at this time', 'No drug']) assert.equal(saysSomething(some), true, some);
   for (const none of ['No known food or drug allergies', 'No medicine allergies', 'No food restrictions', 'No medication reported', 'No other concerns', 'No other allergies', 'No special restrictions', 'No drug or medical issues', 'No medical', 'None at this time']) assert.equal(saysSomething(none), false, none);
+});
+
+test('what is not a name is refused, a real name that looks like it is asked about once, and other names are just taken', () => {
+  for (const no of ['Papa Joe', 'Nana Sue', 'Grandpa Joe', 'Mother in law', 'Mother-in-law', 'White truck', 'Call mom first', 'Mean uncle', 'Tall man', 'White guy', 'Maternal aunt', 'Aunties boyfriend', 'Call police', 'The man', 'My son', 'Big Joe']) assert.equal(fullNameKind(no), 'no', no);
+  for (const ask of ['The Nguyen', 'Marc A Parent', 'No Lee', 'Marc Parent', 'Son Tran', 'My Nguyen', 'My Her', 'See Vang', 'Heung Son', 'Guy Brown', 'Joe Papa', 'Foster Sample']) assert.equal(fullNameKind(ask), 'ask', ask);
+  for (const yes of ['Pat Sample', 'Uncle Bob Sample', 'Papa Joe Sample', 'Pat White', 'Kim Young', 'Pat Little', 'Jude Law', 'Jo Ma', 'Son Van Tran', 'Jo Van Dyke']) assert.equal(fullNameKind(yes), 'yes', yes);
+});
+
+test('the child\'s own name with a word for who it is stops nobody, and a father with the child\'s name is a name', () => {
+  for (const no of ['Avery parent', 'Avery Sample parent', 'Averys parent', 'Avery’s parent', 'Avery papa', 'Parent Avery']) assert.equal(isFullName(no, 'Avery Sample'), false, no);
+  assert.equal(fullNameKind('Avery Sample', 'Avery Sample'), 'yes');
+  for (const name of ['Marc Parent', 'Avery Parent']) assert.equal(isFullName(name, 'Avery Parent'), true, name);
 });

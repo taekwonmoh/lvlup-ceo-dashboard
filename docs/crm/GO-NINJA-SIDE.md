@@ -14,13 +14,13 @@ A switch at the logo: LVLUP, Go Ninja, or Both. The Go Ninja side is red and bla
 
 **The name and the time of a date.** A manager or an owner opens the date and presses "Change the name or time". It counts for every day of that date.
 
-**Who may not pick up.** That name is never shown as somebody who can. A name that is close to it (Bob for Robert, the same last name, or a wrong letter like Exampel for Example) stops the pickup until staff look at a photo ID and say it is another person. The list keeps that an ID was looked at.
+**Who may not pick up.** That name is never shown as somebody who can. A name that is close to it (Bob for Robert, the same last name, or a small spelling difference like Exampel for Example, Kim Le for Kim Lee, or Jon Smyth for John Smith) stops the pickup until staff look at a photo ID and say it is another person. The list keeps that an ID was looked at.
 
 **One child, two entries.** When two entries have the same name, each one shows the allergies and the "may NOT pick up" names of the other. That is also so when the other entry is at a location this login does not have: the page then shows only the allergies and those names, and only a login with both locations can put the two together. "Same child?" puts them together, or says they are two children. "Two children" can be taken back in Edit. Putting together cannot be undone on the page: it keeps both parents, and both can pick up.
 
-**Who can stop somebody at the door.** "May NOT pick up" takes a first and a last name. "Dad" is not taken, because it stops nobody. Nor is "Father of Avery", "Older brother", "Court order", or "Pat E.". Real names like Marc Parent or Son Tran are taken. That goes in "Other note", which is on every list and on the paper.
+**Who can stop somebody at the door.** "May NOT pick up" takes a first and a last name. "Dad" is not taken, because it stops nobody. Nor is "Father of Avery", "Older brother", "Papa Joe", "Mother in law", "White truck", "Court order", "Pat E.", or the child's own name with "parent". That goes in "Other note", which is on every list and on the paper. A name with a word that often tells who somebody is, like Marc Parent or The Nguyen, is asked about once: "Is this the person's full name?" Press Yes and it is saved. The page knows many such words, not all of them, so look at the name before you save it.
 
-**Picked up, and back the same day.** Press "Came back". The first visit stays on the line.
+**Picked up, and back the same day.** Press "Came back". The first visit stays on the line. A pickup of a child who was taken off the list cannot be undone. Add the child again first, then press Undo.
 
 **After School days.** Every child comes every school day, so no days on file means Monday to Friday. Days are only chosen for a child who comes on fewer.
 

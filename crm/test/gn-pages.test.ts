@@ -25,6 +25,12 @@ async function boot(hash: string, more: any = {}, place = 'goninjaW', width = 13
   return { desk, S, text, press, sent, tap, wait, html: () => desk.html(), has: (words: string) => assert.ok(text().includes(words), words + ' <- ' + text().slice(-1500)) };
 }
 type Page = Awaited<ReturnType<typeof boot>>;
+/** Every place the page puts the cursor from now on. Only what is on the screen can take it. */
+function cursor(page: Page): () => string | undefined {
+  const doc = page.desk.context.document as any, byId = doc.getElementById, at: string[] = [];
+  doc.getElementById = (key: string) => { const node = byId(key) || (page.html().includes(`id="${key}"`) ? { id: key, value: '', hasAttribute: () => true } : null); return node && key !== 'app' && page.html().includes(`id="${key}"`) ? Object.assign(node, { focus() { at.push(key); } }) : node; };
+  return () => at.at(-1);
+}
 const openBox = (page: Page, key: string, sessionId: string) => page.desk.click('cd-spots', { 'data-key': key + '-' + sessionId, 'data-id': sessionId });
 const typeSpots = (page: Page, key: string, sessionId: string, value: string) => page.desk.typeInto('cd-spots-' + key + '-' + sessionId, value);
 
@@ -1104,7 +1110,7 @@ test('with both locations, each number box of a camp or a night says which locat
 
 test('a second press on X, Escape or Back does not answer "What you typed is not saved"', async () => {
   const page = await boot('#camps/' + WEEK);
-  const web = browser(page);
+  const web = browser(page), at = cursor(page);
   const spot = page.S.sessions[4].kids[0].spotId;
   await page.press('cd-facts', { 'data-id': spot });
   page.desk.typeInto('gk-f-note', 'Uses an inhaler');
@@ -1113,18 +1119,52 @@ test('a second press on X, Escape or Back does not answer "What you typed is not
   for (const _ of [1, 2]) await web.back();
   page.has('What you typed is not saved.');
   assert.match(page.html(), /id="gk-f-note"[^>]*>Uses an inhaler</);
+  assert.equal(at(), 'gk-leave-no');
+  // The X took the cursor. "Keep typing" gives it back to the box it was in.
+  page.desk.fire('focusin', { target: { id: 'gk-f-note' } });
+  page.desk.fire('focusin', { target: { id: 'gk-leave-no' } });
   await page.press('gk-leave', {});
   assert.match(page.html(), /id="gk-f-note"[^>]*>Uses an inhaler</);
   assert.equal(page.text().includes('What you typed is not saved.'), false);
+  assert.equal(at(), 'gk-f-note');
   await page.press('gk-close');
   await page.press('gk-leave', { 'data-yes': '1' });
   assert.equal(page.html().includes('gn-sheet'), false);
   // The forms of a camp list do the same.
   await page.press('cd-spot', { 'data-id': spot });
+  page.desk.fire('focusin', { target: { id: 'cd-f-note' } });
   page.desk.typeInto('cd-f-note', 'Comes at nine');
   for (const _ of [1, 2, 3]) { page.tap('cd-close'); await page.desk.settle(); }
   page.has('What you typed is not saved.');
   assert.match(page.html(), /value="Comes at nine"/);
+  await page.press('cd-leave', {});
+  assert.equal(at(), 'cd-f-note');
+  // A box that is gone by now: the title of the sheet.
+  page.desk.fire('focusin', { target: { id: 'gk-f-pickup-7-name' } });
+  await page.press('cd-close');
+  await page.press('cd-leave', {});
+  assert.equal(at(), 'gk-title');
+  await page.press('cd-close');
   await page.press('cd-leave', { 'data-yes': '1' });
   assert.equal(page.html().includes('gn-sheet'), false);
+});
+
+test('a name that looks like "who it is" is asked about once, and Yes saves it', async () => {
+  const page = await boot('#camps/' + WEEK);
+  const spot = page.S.sessions[4].kids[0].spotId;
+  page.S.replies['POST /v1/goninja/kids'] = (body: any) => (body.mayNot?.some((row: any) => row.name === 'The Nguyen' && !row.full) ? no(409, 'is_full_name', 'Is “The Nguyen” the person’s full name? Nothing was saved.', { ask: 'The Nguyen' }) : undefined);
+  await page.press('cd-facts', { 'data-id': spot });
+  await page.press('gk-add', { 'data-list': 'mayNot' });
+  page.desk.typeInto('gk-f-mayNot-0-name', 'The Nguyen ');
+  await page.press('gk-save');
+  page.has("Is “The Nguyen” the person's full name?");
+  page.has('Yes, The Nguyen is the full name');
+  await page.press('gk-full');
+  assert.deepEqual(page.sent().map((row: any) => row.body.mayNot), [[{ name: 'The Nguyen', note: '' }], [{ name: 'The Nguyen', note: '', full: true }]]);
+  assert.equal(page.html().includes('gn-sheet'), false);
+  // The yes was for that name only.
+  await page.press('cd-facts', { 'data-id': spot });
+  page.desk.typeInto('gk-f-mayNot-0-name', 'The Tran');
+  await page.press('gk-save');
+  assert.deepEqual(page.sent().at(-1).body.mayNot, [{ name: 'The Tran', note: '' }]);
 });

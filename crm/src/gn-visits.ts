@@ -180,6 +180,11 @@ export async function pickedUp(ctx: Ctx, id: string): Promise<Answer> {
   return { status: 200, body: { visit: await currentOf(pool, id) } };
 }
 
+/** Whether the child of a camp or a night is still on its list. Taking a child off holds the child too, so this stays true until the save is done. */
+const onList = async (client: Sql, row: VisitRow): Promise<boolean> =>
+  !!(await client.query(`select 1 from gn_spots where session_id = $1 and kid_id = $2 and status = 'on'`, [row.session_id, row.kid_id])).rowCount;
+
+/** A child who was taken off the list cannot be made "here" again: no list would show it, and nobody could press Picked up. */
 export async function undoVisit(ctx: Ctx, id: string): Promise<Answer> {
   const { pool, actor, body, today } = ctx;
   const what = body.what;
@@ -192,6 +197,10 @@ export async function undoVisit(ctx: Ctx, id: string): Promise<Answer> {
     if (what === 'left' && !row.left_at) throw changed(row);
     if (what === 'here' && row.left_at) throw refuse(409, 'undo_left_first', `${(await loadKid(client, actor, today, row.kid_id)).first} was picked up. Undo that first.`);
     if (what === 'left' && (await current(client, row))?.id !== row.id) throw refuse(409, 'came_back', `${(await loadKid(client, actor, today, row.kid_id)).first} came back after this and was checked in again. Undo that first.`);
+    if (what === 'left' && row.session_id && !(await onList(client, row))) {
+      const { first } = await loadKid(client, actor, today, row.kid_id);
+      throw refuse(409, 'off_list', `${first} was taken off the list. ${row.on_day === today ? `Add ${first} to the list again first, then press Undo.` : 'This cannot be undone now.'}`);
+    }
     await client.query(`update gn_visits set undone_at = clock_timestamp(), undone_by = $2, undone_what = $3 where id = $1`, [id, actor.email, what]);
     if (what === 'here') return;
     await client.query(
