@@ -295,3 +295,37 @@ test('a student is linked with an accent or a middle name when the number or the
   const roster = (await ask(front, 'GET', `sessions/${await sessionOn('2027-01-18')}`, {}, NOW)).body;
   assert.deepEqual(roster.kids.find((row: any) => row.kid.first === 'Blake').kid.twins.map((twin: any) => twin.first), ['Blake Lee']);
 });
+
+test('two children with one number and one first name stay two: Mary Ann and Mary Beth, and two last names', async () => {
+  for (const [a, b] of [['Mary Ann Sample', 'Mary Beth Sample'], ['Avery Sample', 'Avery Fern']]) {
+    await clearGn();
+    const one = book(JAN18, '01/18/2027', 'F1', a), two = book(JAN18, '01/18/2027', 'F1', b);
+    const names = async () => (await rows(`select btrim(concat_ws(' ', first_name, last_name)) as n from gn_kids where joined_to is null order by 1`)).map(row => row.n);
+    const both = [a, b].sort(), onCamp = async () => (await rows(`select 1 from gn_spots where status = 'on'`)).length;
+    const first = await save(plan(file(one, two)));
+    assert.deepEqual([first.counts['children added'], first.counts['places added'], await names(), await onCamp()], [2, 2, both, 2], a);
+    const again = await save(plan(file(two, one)));
+    assert.deepEqual([again.counts['children who were here twice, joined'], again.counts['children updated'], await names(), await onCamp()], [0, 0, both, 2], a);
+    // A newer file with one of them does not swallow the other.
+    await save(plan(file(two)));
+    assert.deepEqual(await names(), both, a);
+  }
+  // Mary Beth comes in a newer file without Mary Ann: only a middle name is another one, so the page asks.
+  await clearGn();
+  await save(plan(file(book(JAN18, '01/18/2027', 'F1', 'Mary Ann Sample'))));
+  const done = await save(plan(file(book(JAN18, '01/18/2027', 'F1', 'Mary Beth Sample'))));
+  assert.deepEqual([done.counts['children added'], done.counts['children with a new first name under an old GymDesk number, the page asks staff']], [1, 1]);
+});
+
+test('Mary Ann and Mary Beth are not both linked to the student Mary', async () => {
+  await addStudent({ first: 'Mary', gymdeskId: 'F1' });
+  const done = await save(plan(file(book(JAN18, '01/18/2027', 'F1', 'Mary Ann Sample'), book(JAN18, '01/18/2027', 'F1', 'Mary Beth Sample'))));
+  assert.deepEqual([done.counts['children added'], done.counts['children linked to a student'], done.counts['children with the name of another child or student, the page asks staff']], [2, 0, 2]);
+});
+
+test('a student who left is counted too, because the page warns about that allergy', async () => {
+  const { memberId } = await addStudent({ first: 'Avery', last: 'Sample', gymdeskId: 'Z1', medical: 'Peanuts' });
+  await pool.query(`update members set status = 'cancelled' where id = $1`, [memberId]);
+  const done = await save(plan(file(ROWS[1])));
+  assert.equal(done.counts['children with the name of another child or student, the page asks staff'], 1);
+});
